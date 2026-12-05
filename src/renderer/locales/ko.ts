@@ -268,7 +268,7 @@ export const ko: Record<string, string> = {
 	"sidebar.handOff.failed": "세션을 옮기지 못했어요",
 	"sidebar.menu.links": "풀 리퀘스트나 이슈 연결…",
 	"sidebar.links.title": "세션 링크",
-	"sidebar.links.description": "풀 리퀘스트, 이슈, https 페이지를 이 세션에 붙여 둬요. 에이전트도 붙일 수 있어요.",
+
 	"sidebar.links.input": "링크",
 	"sidebar.links.add": "링크 추가",
 	"sidebar.links.invalid": "https 링크를 붙여 넣어 주세요",
@@ -3754,8 +3754,7 @@ export const ko: Record<string, string> = {
 	"chat.navigator.noMatch": "맞는 메시지가 없어요",
 	"chat.navigator.matchCount": "{total}개 중 {count}개",
 	"chat.empty.title": "무엇을 만들어 볼까요?",
-	"chat.empty.subtitle": "원하는 변경을 설명하거나 아래에서 골라 시작해 보세요.",
-	"chat.empty.subtitle.chat": "무엇이든 물어보거나 아래에서 골라 시작해 보세요.",
+
 	"chat.starter.understand.title": "프로젝트 이해하기",
 	"chat.starter.understand.prompt": "이 코드베이스와 아키텍처를 설명해 줘.",
 	"chat.starter.fix.title": "문제 고치기",
@@ -9010,8 +9009,7 @@ export const ko: Record<string, string> = {
 	"bots.section.expandAll": "봇 모두 펼치기",
 	"bots.section.region": "내 봇",
 	"bots.section.openPage": "봇 열기",
-	"bots.section.emptyTitle": "나의 AI 동료",
-	"bots.section.emptyDescription": "봇은 자기 폴더에서 계속 일해요. 기억하고, 지켜보고, 알려 줘요.",
+
 	"bots.section.allHidden": "모든 봇이 일시정지되어 숨겨졌어요.",
 	"bots.section.showPaused": "보기",
 	"bots.options.label": "봇 옵션",

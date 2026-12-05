@@ -51,7 +51,7 @@ function ansiVar(key: TerminalAnsiKey): string {
 export function TerminalPreview({ scale, palette }: { scale: number; palette: TerminalPalette | null }) {
 	const color = (key: TerminalAnsiKey) => palette?.ansi[key] ?? ansiVar(key);
 	const style: CSSProperties = {
-		background: palette?.background ?? "var(--sc-surface-1)",
+		background: palette?.background ?? "var(--sc-surface-sidebar)",
 		color: palette?.foreground ?? "var(--sc-text)",
 		fontFamily: "var(--sc-font-mono)",
 		fontSize: `${fontSizeFor(scale)}px`,
@@ -60,7 +60,7 @@ export function TerminalPreview({ scale, palette }: { scale: number; palette: Te
 	return (
 		<div
 			aria-hidden="true"
-			className="mt-2 overflow-hidden rounded-(--sc-radius-md) border border-(--sc-divider) p-3"
+			className="mt-2 overflow-hidden rounded-(--sc-radius-md) border border-(--sc-line) p-3"
 			data-terminal-preview
 			style={style}
 		>
@@ -93,7 +93,7 @@ export function TerminalPreview({ scale, palette }: { scale: number; palette: Te
 function Swatch({ color }: { color: string }) {
 	return (
 		<span
-			className="inline-block size-3 rounded-sm border border-(--sc-divider) align-middle"
+			className="inline-block size-3 rounded-sm border border-(--sc-line) align-middle"
 			style={{ background: color }}
 		/>
 	);

@@ -138,12 +138,12 @@ export function WebSearchRenderer({ args, result, partialResult, isPartial, live
 		<div className={livePreview ? "omp-tool-results omp-tool-web flex flex-col gap-1.5" : "flex flex-col gap-1.5"}>
 			{!livePreview && (
 				<div className="flex items-center gap-1.5 font-mono text-omp-sm">
-					<Globe size={12} className="shrink-0 text-[var(--omp-link)]" />
-					<span className="min-w-0 flex-1 truncate text-[var(--omp-text)]">
+					<Globe className="size-(--sc-icon-sm) shrink-0 text-[var(--sc-link)]" />
+					<span className="min-w-0 flex-1 truncate text-[var(--sc-text)]">
 						{query || t("tools.websearch.fallback")}
 					</span>
 					{parsed.sources.length > 0 && (
-						<span className="shrink-0 text-omp-xs text-[var(--omp-dim)]">
+						<span className="shrink-0 text-omp-xs text-[var(--sc-text-subtle)]">
 							{t("tools.websearch.sources", { count: parsed.sources.length })}
 						</span>
 					)}
@@ -151,13 +151,13 @@ export function WebSearchRenderer({ args, result, partialResult, isPartial, live
 			)}
 
 			{parsed.error && (
-				<div className="rounded bg-[var(--omp-tool-error-bg)] px-2 py-1.5 text-omp-sm text-[var(--omp-error)]">
+				<div className="rounded bg-[var(--sc-tool-error-bg)] px-2 py-1.5 text-omp-sm text-[var(--sc-danger)]">
 					{t("tools.websearch.error", { error: parsed.error })}
 				</div>
 			)}
 
 			{!parsed.error && answer && (!livePreview || parsed.sources.length === 0) && (
-				<div className="rounded bg-[var(--omp-code-bg)] px-2 py-1.5 text-omp-sm [&_.markdown-body]:text-omp-sm">
+				<div className="rounded bg-[var(--sc-surface-elevated)] px-2 py-1.5 text-omp-sm [&_.markdown-body]:text-omp-sm">
 					<MarkdownRenderer content={answer} />
 				</div>
 			)}
@@ -166,7 +166,7 @@ export function WebSearchRenderer({ args, result, partialResult, isPartial, live
 				// Orca's search results (`NativeChatSearchResults`): one framed mono list, each hit its title then its address,
 				// muted, then its snippet; the site and the age ride in the link's tooltip.
 				<ul
-					className="space-y-0.5 rounded-(--sc-radius-lg) border border-(--sc-code-border) bg-(--sc-code-bg) p-2 font-mono text-sc-xs text-(--sc-text)"
+					className="space-y-0.5 rounded-(--sc-radius-lg) border border-(--sc-line) bg-(--sc-surface-elevated) p-2 font-mono text-sc-xs text-(--sc-text)"
 					data-web-results=""
 				>
 					{parsed.sources.slice(0, 8).map((item, i) => {
@@ -217,7 +217,7 @@ export function WebSearchRenderer({ args, result, partialResult, isPartial, live
 			)}
 
 			{!livePreview && (providerInfo || usageParts.length > 0) && !isPartial && (
-				<div className="font-mono text-omp-xs text-[var(--omp-dim)]">
+				<div className="font-mono text-omp-xs text-[var(--sc-text-subtle)]">
 					{providerInfo && (
 						<span>
 							{providerInfo}
@@ -230,7 +230,7 @@ export function WebSearchRenderer({ args, result, partialResult, isPartial, live
 			)}
 
 			{!parsed.error && !answer && parsed.sources.length === 0 && (
-				<div className="text-omp-sm italic text-[var(--omp-dim)]">
+				<div className="text-omp-sm italic text-[var(--sc-text-subtle)]">
 					{isPartial ? t("tools.websearch.searching") : t("tools.websearch.noResults")}
 				</div>
 			)}

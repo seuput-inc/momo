@@ -28,14 +28,16 @@ export function visibleToolArgs(args: Record<string, unknown>): Record<string, u
 function ValueView({ name, value }: { name: string; value: unknown }) {
 	const t = useT();
 	if (value == null || typeof value === "number" || typeof value === "boolean") {
-		return <span className="whitespace-pre-wrap break-words text-[var(--omp-muted)]">{String(value ?? "—")}</span>;
+		return (
+			<span className="whitespace-pre-wrap break-words text-[var(--sc-text-muted)]">{String(value ?? "—")}</span>
+		);
 	}
 	if (typeof value === "string" && value.length <= INLINE_VALUE_MAX_CHARS && !value.includes("\n")) {
-		return <span className="whitespace-pre-wrap break-words text-[var(--omp-muted)]">{value}</span>;
+		return <span className="whitespace-pre-wrap break-words text-[var(--sc-text-muted)]">{value}</span>;
 	}
 	return (
 		<details className="group/kv">
-			<summary className="cursor-pointer list-none text-[var(--omp-dim)] transition-colors hover:text-[var(--omp-text)]">
+			<summary className="cursor-pointer list-none text-[var(--sc-text-subtle)] transition-colors hover:text-[var(--sc-text)]">
 				<span className="select-none">{t("tools.generic.expand")}</span>
 				<span className="ml-1.5 tabular-nums opacity-70">
 					{Array.isArray(value)
@@ -59,13 +61,13 @@ function ValueView({ name, value }: { name: string; value: unknown }) {
 /** Object payload as key/value rows. */
 export function KeyValueView({ value }: { value: Record<string, unknown> }) {
 	const entries = Object.entries(value);
-	if (entries.length === 0) return <span className="text-[var(--omp-dim)]">—</span>;
+	if (entries.length === 0) return <span className="text-[var(--sc-text-subtle)]">—</span>;
 	return (
 		<div className="flex flex-col gap-0.5 font-mono text-omp-sm leading-[1.45]">
 			{entries.map(([key, val]) => (
 				<div key={key} className="flex items-start gap-2">
-					<span className="shrink-0 select-none text-[var(--omp-dim)]">{key}</span>
-					<span className="shrink-0 select-none text-[var(--omp-border-strong)]">·</span>
+					<span className="shrink-0 select-none text-[var(--sc-text-subtle)]">{key}</span>
+					<span className="shrink-0 select-none text-[var(--sc-line-strong)]">·</span>
 					<span className="min-w-0 flex-1">
 						<ValueView name={key} value={val} />
 					</span>
@@ -102,7 +104,7 @@ function SectionLabel({ children, error }: { children: string; error?: boolean }
 		<div
 			className={cx(
 				"mb-0.5 text-omp-xxs font-semibold uppercase tracking-wider",
-				error ? "text-[var(--omp-error)]" : "text-[var(--omp-dim)]",
+				error ? "text-[var(--sc-danger)]" : "text-[var(--sc-text-subtle)]",
 			)}
 		>
 			{children}
@@ -144,7 +146,7 @@ export function GenericRenderer({ args, result, isError, isPartial, partialResul
 						<ZoomableImage
 							src={image}
 							alt={t("tools.image.alt")}
-							className="max-h-72 rounded-md border border-[var(--omp-border-muted)] object-contain"
+							className="max-h-72 rounded-(--sc-radius-md) border border-[var(--sc-line)] object-contain"
 						/>
 					) : (
 						<ToolResultBody isError={isError} text={body} />
@@ -154,7 +156,7 @@ export function GenericRenderer({ args, result, isError, isPartial, partialResul
 			)}
 			{Object.keys(shownDetails).length > 0 && (
 				<details className="group/details">
-					<summary className="cursor-pointer list-none text-omp-xxs font-semibold uppercase tracking-wider text-[var(--omp-dim)] transition-colors hover:text-[var(--omp-text)]">
+					<summary className="cursor-pointer list-none text-omp-xxs font-semibold uppercase tracking-wider text-[var(--sc-text-subtle)] transition-colors hover:text-[var(--sc-text)]">
 						{t("tools.generic.details")}
 					</summary>
 					<div className="mt-1">

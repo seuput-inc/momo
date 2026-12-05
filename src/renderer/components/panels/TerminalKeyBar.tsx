@@ -64,7 +64,7 @@ export function TerminalKeyBar({
 	};
 	return (
 		<div
-			className="flex min-w-0 shrink-0 items-center gap-1 border-t border-(--sc-divider) bg-(--sc-surface-1) px-2"
+			className="flex min-w-0 shrink-0 items-center gap-1 border-t border-(--sc-line) bg-(--sc-surface-sidebar) px-2"
 			role="toolbar"
 			aria-label={t("panel.terminal.keys")}
 			data-terminal-keybar

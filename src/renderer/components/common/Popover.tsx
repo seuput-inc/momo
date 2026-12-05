@@ -35,8 +35,8 @@ const GAP = 6;
 const MARGIN = 8;
 
 /**
- * The room on the side the popover prefers, as `--omp-popover-room` on its layer, so a tall panel (the Run settings)
- * can cap itself to it (`max-h-[min(40rem,var(--omp-popover-room))]`) and scroll instead of flipping or covering the
+ * The room on the side the popover prefers, as `--sc-popover-room` on its layer, so a tall panel (the Run settings)
+ * can cap itself to it (`max-h-[min(40rem,var(--sc-popover-room))]`) and scroll instead of flipping or covering the
  * window's top bars: above its anchor the room ends under the lowest `.omp-topbar` that sits above it.
  */
 function preferredRoom(anchor: DOMRect, placement: PopoverPlacement): number {
@@ -54,7 +54,7 @@ export function PopoverSurface({ className, children }: { className?: string; ch
 	return (
 		<div
 			className={cx(
-				"omp-floating max-w-[min(22.5rem,calc(100vw-1rem))] max-h-[calc(100dvh-1rem)] overflow-y-auto rounded-(--sc-radius-lg) border border-(--sc-border-subtle) p-3 text-(--sc-text)",
+				"omp-floating max-w-[min(22.5rem,calc(100vw-1rem))] max-h-[calc(100dvh-1rem)] overflow-y-auto rounded-(--sc-radius-lg) border border-(--sc-line) p-3 text-(--sc-text)",
 				className,
 			)}
 		>
@@ -207,8 +207,8 @@ export function Popover({
 					? ({
 							left: position.left,
 							top: position.top,
-							"--omp-popover-room": `${position.room}px`,
-							"--omp-pop-origin": position.origin,
+							"--sc-popover-room": `${position.room}px`,
+							"--sc-pop-origin": position.origin,
 						} as CSSProperties)
 					: { left: 0, top: 0, opacity: 0 }
 			}

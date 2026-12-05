@@ -107,7 +107,7 @@ function progressbarAria(value: number, name: string | undefined, valueText: str
 	} as const;
 }
 
-const TRACK = "min-w-0 flex-1 overflow-hidden rounded-full bg-(--sc-surface-3)";
+const TRACK = "min-w-0 flex-1 overflow-hidden rounded-full bg-(--sc-selected)";
 
 function Frame({
 	label,
@@ -202,7 +202,7 @@ function SegmentedBar({
 							// The line before a share is the track's colour inside it: 1 px, thinning to none under 2 px.
 							boxShadow:
 								index > 0
-									? `inset clamp(0px, calc(${segment.value / whole} * 100cqw - 1px), 1px) 0 0 var(--sc-surface-3)`
+									? `inset clamp(0px, calc(${segment.value / whole} * 100cqw - 1px), 1px) 0 0 var(--sc-selected)`
 									: undefined,
 						}}
 						title={segment.label}

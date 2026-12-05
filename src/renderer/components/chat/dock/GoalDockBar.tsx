@@ -58,14 +58,14 @@ export function GoalDockBar() {
 
 	return (
 		<div
-			className="flex min-w-0 items-center gap-2 rounded-(--sc-radius-lg) border border-(--sc-border-subtle) bg-(--sc-elevated) py-1.5 pr-1.5 pl-3"
+			className="flex min-w-0 items-center gap-2 rounded-(--sc-radius-lg) border border-(--sc-line) bg-(--sc-surface-elevated) py-0.5 pr-1 pl-2"
 			data-goal-dock=""
 		>
-			<Target aria-hidden="true" className="shrink-0 text-(--sc-text-muted)" size={16} />
-			<span className="shrink-0 text-sc-md font-medium text-(--sc-text)">
+			<Target aria-hidden="true" className="size-(--sc-icon-md) shrink-0 text-(--sc-text-muted)" />
+			<span className="shrink-0 text-sc-sm font-medium text-(--sc-text)">
 				{paused ? t("dock.goal.paused") : t("dock.goal.active")}
 			</span>
-			<span className="min-w-0 flex-1 truncate text-sc-md text-(--sc-text-secondary)" title={objective}>
+			<span className="min-w-0 flex-1 truncate text-sc-sm text-(--sc-text-secondary)" title={objective}>
 				{objective}
 			</span>
 			<IconButton

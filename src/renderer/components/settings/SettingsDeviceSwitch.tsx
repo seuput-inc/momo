@@ -69,7 +69,7 @@ export function SettingsDeviceSwitch() {
 
 	return (
 		<div
-			className="settings-device-switch flex shrink-0 items-center gap-2 border-b border-(--sc-divider) px-4 py-1.5 [--hit-gap-x:10px] [--hit-gap-y:10px]"
+			className="settings-device-switch flex shrink-0 items-center gap-2 border-b border-(--sc-line) px-4 py-1.5 [--hit-gap-x:10px] [--hit-gap-y:10px]"
 			data-settings-device-switch="true"
 		>
 			<span className="shrink-0 text-sc-xs text-(--sc-text-muted)">{t("settings.device.switchLabel")}</span>

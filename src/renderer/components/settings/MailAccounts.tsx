@@ -155,7 +155,7 @@ function LocalMailAccounts() {
 						{t("mail.empty")}
 					</p>
 				) : (
-					<ul className="flex flex-col divide-y divide-(--sc-divider)" data-mail-accounts>
+					<ul className="flex flex-col divide-y divide-(--sc-line)" data-mail-accounts>
 						{accounts.map(account => {
 							const result = tests[account.id];
 							return (

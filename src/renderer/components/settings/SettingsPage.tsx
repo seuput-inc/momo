@@ -498,14 +498,14 @@ export function SettingsPage() {
 				<div className="settings-root flex h-full min-h-0 w-full flex-col">
 					<SettingsDeviceSwitch />
 					<div
-						className="settings-page flex min-h-0 w-full flex-1 bg-(--sc-bg) text-(--sc-text)"
+						className="settings-page flex min-h-0 w-full flex-1 bg-(--sc-surface-canvas) text-(--sc-text)"
 						data-settings-page="true"
 						data-stacked={stacked ? "" : undefined}
 					>
 						{showList && (
 							<nav
 								aria-labelledby="settings-page-title"
-								className="settings-nav flex shrink-0 flex-col gap-1.5 overflow-y-auto border-r border-(--sc-divider) px-2 pt-3 pb-4"
+								className="settings-nav flex shrink-0 flex-col gap-1.5 overflow-y-auto border-r border-(--sc-line) px-2 pt-3 pb-4"
 							>
 								<h1
 									className="px-2 text-sc-lg font-semibold tracking-(--sc-tracking-tight) text-(--sc-text)"
@@ -572,7 +572,7 @@ export function SettingsPage() {
 							<div className="settings-content min-h-0 min-w-0 flex-1 overflow-y-auto" ref={contentRef}>
 								<section aria-labelledby="settings-section-title" className="settings-column">
 									{host && <SettingsDeviceBanner host={host} />}
-									<header className="mb-3 border-b border-(--sc-divider) pb-2.5">
+									<header className="mb-3 border-b border-(--sc-line) pb-2.5">
 										<h2
 											className={`text-sc-xl font-semibold tracking-(--sc-tracking-tight) text-(--sc-text)${stacked && !results ? " sr-only" : ""}`}
 											id="settings-section-title"

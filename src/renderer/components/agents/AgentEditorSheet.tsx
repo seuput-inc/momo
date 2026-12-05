@@ -172,7 +172,7 @@ type PatternMode = "off" | "on" | "custom";
 
 function Section({ title, children }: { title: string; children: ReactNode }) {
 	return (
-		<section className="flex flex-col gap-4 border-t border-(--sc-divider) pt-5 first:border-t-0 first:pt-0">
+		<section className="flex flex-col gap-4 border-t border-(--sc-line) pt-5 first:border-t-0 first:pt-0">
 			<SectionLabel>{title}</SectionLabel>
 			{children}
 		</section>
@@ -585,7 +585,7 @@ function AgentEditorForm({
 						<p className="text-sc-sm text-(--sc-text-muted)">{t("agentStudio.model.empty")}</p>
 					) : (
 						<Card padding="none">
-							<ol className="flex flex-col divide-y divide-(--sc-divider)">
+							<ol className="flex flex-col divide-y divide-(--sc-line)">
 								{draft.model.map((entry, index) => {
 									const role = roleByValue.get(entry);
 									return (

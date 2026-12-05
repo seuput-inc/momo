@@ -76,7 +76,7 @@ export function CommitBox({
 	};
 
 	return (
-		<div className="flex flex-col gap-1.5 border-b border-(--sc-divider) px-3 py-2" data-commit-box>
+		<div className="flex flex-col gap-1.5 border-b border-(--sc-line) px-3 py-2" data-commit-box>
 			<div className="relative">
 				<TextArea
 					aria-label={t("scm.commit.messageLabel")}

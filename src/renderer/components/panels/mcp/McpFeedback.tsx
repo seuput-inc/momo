@@ -101,7 +101,7 @@ export function McpTestResultView({
 				<div className="mt-1 flex flex-wrap items-center gap-1">
 					{view.shown.map(name => (
 						<code
-							className="rounded-(--sc-radius-xs) bg-(--sc-surface-3) px-1.5 py-px font-mono text-sc-xs text-(--sc-text-secondary)"
+							className="rounded-(--sc-radius-xs) bg-(--sc-selected) px-1.5 py-px font-mono text-sc-xs text-(--sc-text-secondary)"
 							key={name}
 						>
 							{name}

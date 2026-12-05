@@ -124,7 +124,7 @@ export function BotTemplatesDialog({
 				}}
 			>
 				{showList && (
-					<div className="flex min-h-0 w-full min-w-0 flex-col border-(--sc-border-subtle) md:w-[44%] md:border-r">
+					<div className="flex min-h-0 w-full min-w-0 flex-col border-(--sc-line) md:w-[44%] md:border-r">
 						<div className="flex flex-col gap-2 p-3">
 							<div className="flex items-center gap-2">
 								<SearchField

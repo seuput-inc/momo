@@ -472,7 +472,7 @@ export function ProviderLoginPanel({
 				</div>
 			)}
 			{fallback && (
-				<div className="flex flex-col gap-2 border-t border-(--sc-border-subtle) pt-3" data-login-paste="true">
+				<div className="flex flex-col gap-2 border-t border-(--sc-line) pt-3" data-login-paste="true">
 					{(!remote || relayed) && (
 						<Button
 							aria-controls={pasteId}

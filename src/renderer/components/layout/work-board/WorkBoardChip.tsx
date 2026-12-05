@@ -25,7 +25,6 @@ import { useModelWait } from "../../../lib/model-wait";
 import { questionAttentionKind } from "../../../lib/question-inbox";
 import { ensureAgentReviewSubscription, useAgentReviewStore } from "../../../stores/agent-review";
 import { isAutopilotTab, isLiveAutopilot, useAutopilotStore } from "../../../stores/autopilot";
-import { useSessionStore } from "../../../stores/session";
 import { useRuntimeTabId } from "../../../stores/session-runtime-context";
 import { useSubagentsStore } from "../../../stores/subagents";
 import { useTabAwaitsAccount, useTabsStore } from "../../../stores/tabs";
@@ -193,7 +192,6 @@ export function WorkBoardChip({ children, reveal = 0 }: { children: ReactNode; r
 	useEffect(() => {
 		if (hasOpened) void import("./WorkBoardOpened").catch(() => {});
 	}, [hasOpened]);
-	const goal = useSessionStore(state => state.goal);
 	const questions = useSessionQuestions(runtimeTabId ?? activeTabId);
 	const question = questions[0]?.detail;
 	// A run's own words (cycle and area, a pause reason, a quota wait, its end): in an Autopilot tab the strip is where
@@ -252,9 +250,7 @@ export function WorkBoardChip({ children, reveal = 0 }: { children: ReactNode; r
 						(modelWait ?? t("workBoard.step.working"))
 					: running > 0
 						? `${t("workBoard.running")} · ${running}`
-						: goal
-							? t("workBoard.goal")
-							: null;
+						: null;
 	const label = baseLabel ?? lines?.[0]?.text ?? null;
 	const phoneLines = !open && lines?.length ? lines : null;
 	const start = reduced ? 0 : offset;

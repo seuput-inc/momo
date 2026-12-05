@@ -120,8 +120,8 @@ export function TodoListEditor({ model }: { model: DockModel }) {
 	return (
 		<>
 			{reminderVisible && (
-				<div className="mb-1.5 flex items-center gap-2 rounded-(--sc-radius-md) border border-(--sc-border-subtle) bg-(--sc-warning-soft) py-1 pr-1 pl-2.5">
-					<AlertTriangle aria-hidden="true" className="shrink-0 text-(--sc-warning)" size={14} />
+				<div className="mb-1.5 flex items-center gap-2 rounded-(--sc-radius-md) border border-(--sc-line) bg-(--sc-warning-soft) py-1 pr-1 pl-2.5">
+					<AlertTriangle aria-hidden="true" className="size-(--sc-icon-sm) shrink-0 text-(--sc-warning)" />
 					<div className="min-w-0 flex-1 text-sc-sm leading-snug text-(--sc-text)">
 						<span className="font-medium">{t("todoPanel.reminder")}</span>
 						<span className="text-(--sc-text-muted)">

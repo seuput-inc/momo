@@ -287,7 +287,7 @@ export function ComposerQueuePill({ onSettled }: { onSettled: () => void }) {
 				placement="top-end"
 			>
 				<div className="w-[min(28rem,calc(100vw-2rem))]" data-queue-popover>
-					<div className="border-b border-(--sc-divider) bg-(--sc-surface-1) px-2.5 py-2">
+					<div className="border-b border-(--sc-line) bg-(--sc-surface-sidebar) px-2.5 py-2">
 						<div className="flex items-center gap-1.5 text-sc-xs text-(--sc-text-muted) [--hit-gap-x:8px] [--hit-gap-y:0px]">
 							<span className="font-semibold text-(--sc-text)">{t("composerQueue.listLabel")}</span>
 							<span className="rounded-full bg-(--sc-accent-soft) px-1.5 py-px font-mono text-sc-xs font-medium text-(--sc-accent-on-soft) tabular-nums">

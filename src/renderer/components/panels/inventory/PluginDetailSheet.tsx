@@ -679,7 +679,7 @@ export function PluginDetailBody({
 						<p className="py-2 text-sc-sm text-(--sc-text-muted)">{t("pluginDetail.featuresEmpty")}</p>
 					) : (
 						<>
-							<div className="divide-y divide-(--sc-divider) border-y border-(--sc-divider)">
+							<div className="divide-y divide-(--sc-line) border-y border-(--sc-line)">
 								{detail.features.map(feature => (
 									<label className="flex cursor-pointer items-start gap-2.5 py-2.5" key={feature.id}>
 										<Checkbox
@@ -728,7 +728,7 @@ export function PluginDetailBody({
 						<p className="py-2 text-sc-sm text-(--sc-text-muted)">{t("pluginDetail.settingsEmpty")}</p>
 					) : (
 						<>
-							<div className="divide-y divide-(--sc-divider) border-y border-(--sc-divider)">
+							<div className="divide-y divide-(--sc-line) border-y border-(--sc-line)">
 								{fields.map(field => (
 									<SettingFieldRow
 										draft={drafts[field.key]}

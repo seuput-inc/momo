@@ -106,7 +106,7 @@ export default function PreviewProfilesDialog({ open, onClose, onOpenTab }: Prev
 				title={t("panel.preview.profiles.title")}
 			>
 				<div className="flex flex-col gap-3" data-preview-profiles>
-					<div className="flex min-w-0 items-center gap-2 rounded-(--sc-radius-md) border border-(--sc-divider) p-2">
+					<div className="flex min-w-0 items-center gap-2 rounded-(--sc-radius-md) border border-(--sc-line) p-2">
 						<div className="min-w-0 flex-1">
 							<div className="text-sc-sm font-medium text-(--sc-text)">
 								{t("panel.preview.profiles.temporary")}
@@ -132,7 +132,7 @@ export default function PreviewProfilesDialog({ open, onClose, onOpenTab }: Prev
 						<ul className="flex flex-col gap-2">
 							{profiles?.map(profile => (
 								<li
-									className="flex flex-col gap-2 rounded-(--sc-radius-md) border border-(--sc-divider) p-2"
+									className="flex flex-col gap-2 rounded-(--sc-radius-md) border border-(--sc-line) p-2"
 									data-preview-profile={profile.id}
 									key={profile.id}
 								>

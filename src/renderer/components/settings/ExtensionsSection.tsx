@@ -393,7 +393,7 @@ function RowGroup({ label, count, children }: { label: ReactNode; count: number;
 			<SectionLabel className="pb-1" count={count}>
 				{label}
 			</SectionLabel>
-			<div className="divide-y divide-(--sc-divider) border-y border-(--sc-divider)">{children}</div>
+			<div className="divide-y divide-(--sc-line) border-y border-(--sc-line)">{children}</div>
 		</section>
 	);
 }
@@ -740,7 +740,7 @@ function McpTab({ rpc, query }: { rpc: LazyRpc<RpcMcpServerInfo[]>; query: strin
 				tabId="mcp"
 				visible={visible.length}
 			>
-				<div className="divide-y divide-(--sc-divider) border-y border-(--sc-divider)">
+				<div className="divide-y divide-(--sc-line) border-y border-(--sc-line)">
 					{visible.map(server => (
 						<McpServerCard
 							busy={mutation.busyKey === server.name}
@@ -794,7 +794,7 @@ function CommandRow({ command }: { command: AvailableCommand }) {
 						</span>
 					)}
 					{command.input?.hint && (
-						<code className="rounded-(--sc-radius-xs) bg-(--sc-surface-3) px-1.5 py-px font-mono text-sc-xs text-(--sc-text-secondary)">
+						<code className="rounded-(--sc-radius-xs) bg-(--sc-selected) px-1.5 py-px font-mono text-sc-xs text-(--sc-text-secondary)">
 							{command.input.hint}
 						</code>
 					)}

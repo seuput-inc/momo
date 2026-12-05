@@ -233,7 +233,7 @@ function TableView({
 		<div className="min-h-0 flex-1 overflow-auto px-6 py-3 min-[1280px]:px-10" data-project-layout="table">
 			<table className="w-full border-collapse text-sc-sm">
 				<thead>
-					<tr className="border-b border-(--sc-divider) text-left text-sc-xs text-(--sc-text-muted)">
+					<tr className="border-b border-(--sc-line) text-left text-sc-xs text-(--sc-text-muted)">
 						{fields.map(field => (
 							<th className="px-2 py-1.5 font-medium whitespace-nowrap" key={field.id} scope="col">
 								{field.name}
@@ -243,7 +243,7 @@ function TableView({
 				</thead>
 				<tbody>
 					{table.rows.map(row => (
-						<tr className="border-b border-(--sc-divider) align-middle" data-project-row={row.id} key={row.id}>
+						<tr className="border-b border-(--sc-line) align-middle" data-project-row={row.id} key={row.id}>
 							{fields.map(field => (
 								<td className="max-w-72 px-2 py-1" key={field.id}>
 									{field.kind === "field" && field.dataType === "TITLE" ? (
@@ -363,7 +363,7 @@ function RoadmapView({ table, onOpen }: { table: GithubProjectTable; onOpen: (ro
 						<div className="w-62 shrink-0 truncate">
 							<ItemTitle onOpen={onOpen} row={row} />
 						</div>
-						<div className="relative h-5 flex-1 rounded-(--sc-radius-sm) bg-(--sc-surface-2)">
+						<div className="relative h-5 flex-1 rounded-(--sc-radius-sm) bg-(--sc-surface-elevated)">
 							{range ? (
 								<div
 									className="absolute inset-y-0.5 rounded-(--sc-radius-sm) bg-(--sc-accent)"

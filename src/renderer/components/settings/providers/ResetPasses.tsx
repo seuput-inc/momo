@@ -242,7 +242,7 @@ export function ResetPassControl({
 					role="img"
 					title={expiresText}
 				>
-					<Hourglass aria-hidden className="size-[0.85em] shrink-0" />
+					<Hourglass aria-hidden className="size-(--sc-icon-sm) shrink-0" />
 					{left >= 2 * DAY_MS ? `${Math.floor(left / DAY_MS)}d` : formatSpanCompact(left)}
 				</span>
 			)}

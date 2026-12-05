@@ -304,7 +304,7 @@ function BoardLanes({
 					return (
 						<section
 							aria-label={t(LANE_KEY[lane])}
-							className="flex min-h-0 flex-col gap-2 rounded-(--sc-radius-lg) bg-(--sc-surface-2) p-2"
+							className="flex min-h-0 flex-col gap-2 rounded-(--sc-radius-lg) bg-(--sc-surface-elevated) p-2"
 							data-board-lane={lane}
 							key={lane}
 						>

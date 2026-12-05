@@ -51,10 +51,10 @@ export function ThemePreview({ theme }: { theme: ThemeDefinition }) {
 				>
 					{(
 						[
-							["--omp-syntax-keyword", 2],
-							["--omp-syntax-function", 3],
-							["--omp-syntax-string", 4],
-							["--omp-syntax-number", 2],
+							["--sc-syntax-keyword", 2],
+							["--sc-syntax-function", 3],
+							["--sc-syntax-string", 4],
+							["--sc-syntax-number", 2],
 						] as const
 					).map(([token, weight]) => (
 						<span

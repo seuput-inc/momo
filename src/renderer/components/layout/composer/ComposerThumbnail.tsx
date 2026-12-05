@@ -34,14 +34,14 @@ export function ComposerThumbnail({
 	if (failed === image.src) {
 		return (
 			<span
-				className="flex size-14 flex-col items-center justify-center gap-0.5 rounded-(--sc-radius-lg) border border-(--sc-border-subtle) bg-(--sc-surface-2) text-center text-sc-xs text-(--sc-text-muted)"
+				className="flex size-14 flex-col items-center justify-center gap-0.5 rounded-(--sc-radius-lg) border border-(--sc-line) bg-(--sc-surface-elevated) text-center text-sc-xs text-(--sc-text-muted)"
 				data-composer-photo-chip=""
 				role="img"
 				data-strip-stop=""
 				tabIndex={0}
 				aria-label={t("input.attachmentPhoto", { format: formatName(mimeType) })}
 			>
-				<ImageIcon aria-hidden className="size-4" />
+				<ImageIcon aria-hidden className="size-(--sc-icon-md)" />
 				<span className="leading-tight">{t("input.attachmentPhoto", { format: formatName(mimeType) })}</span>
 				<span className="leading-tight">{sizeLabel(data)}</span>
 			</span>

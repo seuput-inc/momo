@@ -146,8 +146,8 @@ export function AskDockSlot() {
 			else element.style.setProperty("--omp-prompt-room", `${room.card}px`);
 			const dock = pane.querySelector<HTMLElement>("[data-workspace-dock]");
 			if (!dock) return;
-			if (room === null || room.dock === null) dock.style.removeProperty("--omp-dock-room");
-			else dock.style.setProperty("--omp-dock-room", `${room.dock}px`);
+			if (room === null || room.dock === null) dock.style.removeProperty("--sc-dock-room");
+			else dock.style.setProperty("--sc-dock-room", `${room.dock}px`);
 			dock.toggleAttribute("data-dock-yielded", room?.dock === 0);
 		};
 		// Written a frame later: a write inside the observer's callback resizes what it observes in that same frame,
@@ -176,7 +176,7 @@ export function AskDockSlot() {
 			observer.disconnect();
 			rows.disconnect();
 			const dock = pane.querySelector<HTMLElement>("[data-workspace-dock]");
-			dock?.style.removeProperty("--omp-dock-room");
+			dock?.style.removeProperty("--sc-dock-room");
 			dock?.removeAttribute("data-dock-yielded");
 		};
 	}, [ref]);

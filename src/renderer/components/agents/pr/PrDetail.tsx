@@ -100,7 +100,7 @@ function FileRow({
 					)}
 				</div>
 				{expanded?.phase === "loading" && (
-					<div className="border-t border-(--sc-divider) px-3 py-2">
+					<div className="border-t border-(--sc-line) px-3 py-2">
 						<div aria-label={t("prCenter.diffLoading")} className="flex flex-col gap-2" role="status">
 							<Skeleton className="h-3 w-[70%]" />
 							<Skeleton className="h-3 w-[85%]" />
@@ -110,14 +110,14 @@ function FileRow({
 				)}
 				{expanded?.phase === "error" && (
 					<InlineNotice
-						className="border-t border-(--sc-divider) px-3"
+						className="border-t border-(--sc-line) px-3"
 						live
 						title={t("prCenter.diffFailed")}
 						tone="danger"
 					/>
 				)}
 				{expanded?.phase === "ready" && (
-					<div className="overflow-x-auto border-t border-(--sc-divider) bg-(--sc-surface-1) py-1">
+					<div className="overflow-x-auto border-t border-(--sc-line) bg-(--sc-surface-sidebar) py-1">
 						<DiffView diff={expanded.diff} filePath={path} />
 					</div>
 				)}

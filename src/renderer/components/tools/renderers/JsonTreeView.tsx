@@ -28,13 +28,13 @@ function valueText(value: unknown): string {
 function Label({ name, value, text }: { name: string | undefined; value: unknown; text?: string }) {
 	const tone =
 		text !== undefined || Array.isArray(value) || asRecord(value) || value == null
-			? "text-[var(--omp-dim)]"
+			? "text-[var(--sc-text-subtle)]"
 			: typeof value === "string"
-				? "text-[var(--omp-success)]"
-				: "text-[var(--omp-accent)]";
+				? "text-[var(--sc-success)]"
+				: "text-[var(--sc-accent)]";
 	return (
 		<span className="font-mono">
-			{name !== undefined && <span className="text-[var(--omp-dim)]">{name}: </span>}
+			{name !== undefined && <span className="text-[var(--sc-text-subtle)]">{name}: </span>}
 			<span className={tone}>{text ?? valueText(value)}</span>
 		</span>
 	);
@@ -71,7 +71,7 @@ function buildTree(root: unknown, hideRootKeys: boolean, openDepth: number): Bui
 					rows++;
 					children.push({
 						id: `${id}.${index}`,
-						label: <span className="font-mono text-[var(--omp-success)]">{line || " "}</span>,
+						label: <span className="font-mono text-[var(--sc-success)]">{line || " "}</span>,
 					});
 				}
 				if (depth < openDepth) open.add(id);
@@ -101,14 +101,14 @@ export function JsonTreeView({ value, hideRootKeys = true, label, openDepth = JS
 	const built = useMemo(() => buildTree(value, hideRootKeys, openDepth), [value, hideRootKeys, openDepth]);
 	const [expanded, setExpanded] = useState(built.open);
 	return (
-		<div aria-label={label} className="rounded bg-[var(--omp-code-bg)] text-omp-sm" role="group">
+		<div aria-label={label} className="rounded bg-[var(--sc-surface-elevated)] text-omp-sm" role="group">
 			<TreeView
 				className="max-h-72 overflow-auto"
 				expanded={expanded}
 				nodes={built.nodes}
 				onExpandedChange={setExpanded}
 			/>
-			{built.truncated && <div className="px-2 pb-1 font-mono text-[var(--omp-dim)]">…</div>}
+			{built.truncated && <div className="px-2 pb-1 font-mono text-[var(--sc-text-subtle)]">…</div>}
 		</div>
 	);
 }

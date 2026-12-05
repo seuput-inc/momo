@@ -169,7 +169,7 @@ const SCOPES: Array<{ id: McpScope; labelKey: string; hintKey: string }> = [
 /** Matches Input's FieldShell label styling for non-Input controls. */
 function FieldLabel({ id, children }: { id?: string; children: ReactNode }) {
 	return (
-		<span className="mb-1.5 block text-omp-md font-medium text-(--omp-text-secondary)" id={id}>
+		<span className="mb-1.5 block text-omp-md font-medium text-(--sc-text-secondary)" id={id}>
 			{children}
 		</span>
 	);
@@ -269,7 +269,7 @@ export function McpServerWizardForm({ onCancel, onAdded, initialValues }: McpSer
 	return (
 		<div className="flex max-h-[70vh] flex-col">
 			{!sidecarReady && (
-				<p className="px-4 pt-3 text-omp-sm text-(--omp-warning)" role="status">
+				<p className="px-4 pt-3 text-omp-sm text-(--sc-warning)" role="status">
 					{t("common.notConnected")}
 				</p>
 			)}
@@ -381,7 +381,7 @@ export function McpServerWizardForm({ onCancel, onAdded, initialValues }: McpSer
 				)}
 			</div>
 
-			<div className="flex shrink-0 items-center gap-2 border-t border-(--omp-border-muted) px-4 py-3">
+			<div className="flex shrink-0 items-center gap-2 border-t border-(--sc-line) px-4 py-3">
 				<Button
 					disabled={!sidecarReady || submitting}
 					loading={testing}

@@ -140,7 +140,7 @@ export function RunChip() {
 			<Popover
 				anchorRef={triggerRef}
 				ariaLabel={title}
-				className="max-h-[min(40rem,var(--omp-popover-room,calc(100dvh-6rem)))] w-96 max-w-[calc(100vw-1rem)] overflow-y-auto"
+				className="max-h-[min(40rem,var(--sc-popover-room,calc(100dvh-6rem)))] w-96 max-w-[calc(100vw-1rem)] overflow-y-auto"
 				onClose={close}
 				open={open}
 				placement="top-start"

@@ -146,7 +146,7 @@ describe("picker search fields", () => {
 		await render(<CommandPalette />);
 		const input = document.body.querySelector("input");
 		expect(input?.getAttribute("type")).toBe("search");
-		expect(input?.className).toContain("bg-(--sc-field)");
+		expect(input?.className).toContain("bg-(--sc-surface-input)");
 	});
 
 	it("the theme picker searches through the shared search field", async () => {
@@ -155,7 +155,7 @@ describe("picker search fields", () => {
 		await render(<ThemePickerDialog />);
 		const input = document.body.querySelector("input");
 		expect(input?.getAttribute("type")).toBe("search");
-		expect(input?.className).toContain("bg-(--sc-field)");
+		expect(input?.className).toContain("bg-(--sc-surface-input)");
 	});
 
 	it.each(["BranchPickerDialog", "SessionPickerDialog"])("the %s searches through the shared search field", name => {

@@ -549,7 +549,7 @@ export function ProvidersSection({
 				{connected.length > 0 && (
 					<ul
 						aria-label={t("providerList.section.connected")}
-						className="flex flex-col divide-y divide-(--sc-divider)"
+						className="flex flex-col divide-y divide-(--sc-line)"
 						data-provider-list
 					>
 						{groups.map(group => (
@@ -583,7 +583,7 @@ export function ProvidersSection({
 					provider => provider.authKind === "oauth" && provider.loginAvailable && provider.authenticated,
 				) && (
 					<div
-						className="mx-2.5 my-2 border-t border-(--sc-divider) pt-3"
+						className="mx-2.5 my-2 border-t border-(--sc-line) pt-3"
 						data-models-rotation="true"
 						id="settings-models-rotation"
 					>

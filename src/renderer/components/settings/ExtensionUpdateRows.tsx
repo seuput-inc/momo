@@ -162,7 +162,7 @@ export function ExtensionUpdateRows() {
 			{state && builtinRows.length > 0 && (
 				<>
 					<h4
-						className="bg-(--sc-surface-1) px-3.5 py-1.5 text-sc-xs font-semibold text-(--sc-text-muted)"
+						className="bg-(--sc-surface-sidebar) px-3.5 py-1.5 text-sc-xs font-semibold text-(--sc-text-muted)"
 						data-testid="builtin-skill-update-group"
 					>
 						{t("extensionUpdate.builtinGroup")}
@@ -173,7 +173,7 @@ export function ExtensionUpdateRows() {
 				</>
 			)}
 			<h4
-				className="bg-(--sc-surface-1) px-3.5 py-1.5 text-sc-xs font-semibold text-(--sc-text-muted)"
+				className="bg-(--sc-surface-sidebar) px-3.5 py-1.5 text-sc-xs font-semibold text-(--sc-text-muted)"
 				data-testid="extension-update-group"
 			>
 				{t("extensionUpdate.group")}

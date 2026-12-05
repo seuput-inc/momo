@@ -121,7 +121,7 @@ export function ContextBreakdown({ refreshKey = 0 }: { refreshKey?: number }) {
 					<li className="col-span-4 grid grid-cols-subgrid items-center" key={row.key}>
 						<span
 							aria-hidden
-							className="size-2.5 rounded-(--sc-radius-xs) border border-(--sc-border-subtle)"
+							className="size-2.5 rounded-(--sc-radius-xs) border border-(--sc-line)"
 							style={{ backgroundColor: row.color }}
 						/>
 						<span className="truncate text-(--sc-text-secondary)">{t(`contextInspector.cat.${row.key}`)}</span>

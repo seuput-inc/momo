@@ -26,9 +26,9 @@ const DIAG_LINE_RE = /^(.+?):(\d+):(\d+)\s+\[(\w+)\]\s+(?:\[([^\]]+)\]\s+)?(.+?)
 const COLLAPSED_DIAGS = 5;
 const SEVERITY_RANK: Record<string, number> = { error: 0, warning: 1, info: 2, hint: 3 };
 const SEVERITY_COLOR: Record<string, string> = {
-	error: "var(--omp-error)",
-	warning: "var(--omp-warning)",
-	info: "var(--omp-link)",
+	error: "var(--sc-danger)",
+	warning: "var(--sc-warning)",
+	info: "var(--sc-link)",
 };
 
 /** Severity words and the parts of stock's `summarizeDiagnosticMessages` summary (`2 error(s)`), in the UI language. */
@@ -156,14 +156,14 @@ export function DiagnosticsList({ files, showPaths }: { files: readonly FileDiag
 			{rendered.map((group, gi) => (
 				<div key={group.path ?? gi}>
 					{withPath && group.path && (
-						<div className="mb-0.5 font-mono text-omp-sm text-[var(--omp-status-path)]">{group.path}</div>
+						<div className="mb-0.5 font-mono text-omp-sm text-[var(--sc-status-path)]">{group.path}</div>
 					)}
 					{group.items.map((item, ii) =>
 						item.kind === "raw" ? (
 							<div
 								data-diag-row={row++}
 								key={ii}
-								className="font-mono text-omp-sm leading-[1.55] break-words whitespace-pre-wrap text-[var(--omp-muted)]"
+								className="font-mono text-omp-sm leading-[1.55] break-words whitespace-pre-wrap text-[var(--sc-text-muted)]"
 							>
 								{item.text}
 							</div>
@@ -173,21 +173,23 @@ export function DiagnosticsList({ files, showPaths }: { files: readonly FileDiag
 								data-diag-row={row++}
 								key={ii}
 							>
-								<span className="shrink-0 tabular-nums text-[var(--omp-dim)]">
+								<span className="shrink-0 tabular-nums text-[var(--sc-text-subtle)]">
 									{item.diag.line}:{item.diag.col}
 								</span>
 								<span
 									className="shrink-0 font-semibold"
-									style={{ color: SEVERITY_COLOR[item.diag.severity] ?? "var(--omp-dim)" }}
+									style={{ color: SEVERITY_COLOR[item.diag.severity] ?? "var(--sc-text-subtle)" }}
 								>
 									{SEVERITY_LABEL_KEYS[item.diag.severity]
 										? t(SEVERITY_LABEL_KEYS[item.diag.severity])
 										: item.diag.severity}
 								</span>
-								<span className="min-w-0 break-words text-[var(--omp-text)]">
+								<span className="min-w-0 break-words text-[var(--sc-text)]">
 									{item.diag.text}
-									{item.diag.code && <span className="text-[var(--omp-dim)]"> ({item.diag.code})</span>}
-									{item.diag.source && <span className="text-[var(--omp-dim)]"> [{item.diag.source}]</span>}
+									{item.diag.code && <span className="text-[var(--sc-text-subtle)]"> ({item.diag.code})</span>}
+									{item.diag.source && (
+										<span className="text-[var(--sc-text-subtle)]"> [{item.diag.source}]</span>
+									)}
 								</span>
 							</div>
 						),
@@ -254,7 +256,7 @@ export function DiagnosticsSection({ files }: { files: readonly FileDiagnostics[
 			<div className="flex items-center gap-1.5 text-sc-xs">
 				<Icon
 					aria-hidden
-					className={cx("size-3 shrink-0", errored ? "text-(--sc-danger)" : "text-(--sc-warning)")}
+					className={cx("size-(--sc-icon-sm) shrink-0", errored ? "text-(--sc-danger)" : "text-(--sc-warning)")}
 				/>
 				<span className="font-medium text-(--sc-text-secondary)">{t("tools.diagnostics.title")}</span>
 				{summary && <span className="text-(--sc-text-subtle)">{summary}</span>}

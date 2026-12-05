@@ -183,7 +183,6 @@ describe("inline-visual-shell security and height governor", () => {
 			textSubtle: "#71717a",
 			border: "#333333",
 			borderSubtle: "#27272a",
-			divider: "#27272a",
 			accent: "#60a5fa",
 			success: "#4ade80",
 			warning: "#fbbf24",

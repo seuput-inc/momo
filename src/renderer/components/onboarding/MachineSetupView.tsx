@@ -186,7 +186,7 @@ function CodeLine({ value, label }: { value: string; label?: string }) {
 		<div className="flex min-w-0 items-start gap-1">
 			<code
 				aria-label={label}
-				className="min-w-0 flex-1 rounded-(--sc-radius-sm) bg-(--sc-code-bg) px-2 py-1 font-mono text-sc-xs break-all whitespace-pre-wrap text-(--sc-text) select-text"
+				className="min-w-0 flex-1 rounded-(--sc-radius-sm) bg-(--sc-surface-elevated) px-2 py-1 font-mono text-sc-xs break-all whitespace-pre-wrap text-(--sc-text) select-text"
 			>
 				{value}
 			</code>
@@ -473,7 +473,7 @@ export function MachineSetupView() {
 			</ol>
 
 			{focus && SETUP_DETAILED.includes(focus.phase) && (
-				<div className="flex min-w-0 flex-col gap-3 border-t border-(--sc-divider) pt-3">
+				<div className="flex min-w-0 flex-col gap-3 border-t border-(--sc-line) pt-3">
 					<SetupItemPrompt item={focus} />
 					<SetupOutput
 						details={

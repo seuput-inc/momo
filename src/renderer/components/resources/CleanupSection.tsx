@@ -167,7 +167,7 @@ export function CleanupSection({ sizes }: { sizes: readonly SpaceWorktree[] }) {
 	const first = confirm?.step === "first";
 	const approval = confirm?.approval;
 	return (
-		<section className="flex flex-col gap-1 border-t border-(--sc-border-subtle) pt-1" data-resources-cleanup>
+		<section className="flex flex-col gap-1 border-t border-(--sc-line) pt-1" data-resources-cleanup>
 			<div className="flex items-center gap-2 px-1">
 				<span className="min-w-0 flex-1 truncate text-sc-xs font-medium text-(--sc-text-secondary)">
 					{t("resources.cleanup.title")}

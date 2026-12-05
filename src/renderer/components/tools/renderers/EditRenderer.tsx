@@ -1,4 +1,4 @@
-import { ArrowRightLeft, Circle, FilePlus2, Pencil, Trash2 } from "lucide-react";
+import { ArrowRightLeft, FilePlus2, Pencil, Trash2 } from "lucide-react";
 import type { ReactNode } from "react";
 import { DiffView } from "../../../lib/diff";
 import { cx, headLines } from "../../../lib/format";
@@ -72,7 +72,14 @@ function EditHeader({
 		<div className="omp-tool-edit-heading flex items-center gap-1.5 font-mono text-sc-xs">
 			{bare || plainEdit ? null : (
 				<>
-					<Icon size={12} className={cx("shrink-0", isError ? "text-(--sc-danger)" : "text-(--sc-text-subtle)")} />
+					<Icon
+						className={[
+							"size-(--sc-icon-sm)",
+							cx("shrink-0", isError ? "text-(--sc-danger)" : "text-(--sc-text-subtle)"),
+						]
+							.filter(Boolean)
+							.join(" ")}
+					/>
 					<span
 						className={cx("shrink-0 font-semibold", isError ? "text-(--sc-danger)" : "text-(--sc-text-muted)")}
 					>
@@ -103,7 +110,7 @@ function EditHeader({
 /** A file's diff: the newest changed region on the live surface (its newest hunk kept in view), the whole diff in the transcript. */
 function EditDiff({ diff, path, livePreview }: { diff: string; path: string; livePreview?: boolean }) {
 	return (
-		<div className="omp-tool-diff-well overflow-hidden rounded-(--sc-radius-lg) border border-(--sc-code-border) bg-(--sc-code-bg)">
+		<div className="omp-tool-diff-well overflow-hidden rounded-(--sc-radius-lg) border border-(--sc-line) bg-(--sc-surface-elevated)">
 			<DiffView
 				{...(livePreview ? liveDiffProps(diff) : { diff })}
 				className={PREVIEW_SCROLL_LG}
@@ -143,7 +150,7 @@ function PerFileEditBlock({ file, livePreview }: { file: EditPerFileResult; live
 		return (
 			<div className="flex flex-col gap-1.5">
 				<EditHeader op={file.op} path={displayPath} moveTo={file.move} isError />
-				<div className="rounded bg-[var(--omp-tool-error-bg)] px-2 py-1.5 text-omp-sm text-[var(--omp-error)]">
+				<div className="rounded bg-[var(--sc-tool-error-bg)] px-2 py-1.5 text-omp-sm text-[var(--sc-danger)]">
 					{t("tools.edit.failed")}
 					<ErrorDetail className="mt-1 whitespace-pre-wrap" error={file.displayErrorText ?? file.errorText} />
 				</div>
@@ -163,7 +170,7 @@ function PerFileEditBlock({ file, livePreview }: { file: EditPerFileResult; live
 			<div className="flex flex-col gap-1.5">
 				<EditHeader op={file.op} path={displayPath} />
 				{file.op !== "create" && (
-					<div className="text-omp-sm italic text-[var(--omp-dim)]">
+					<div className="text-omp-sm italic text-[var(--sc-text-subtle)]">
 						{t("tools.edit.noChangesTo", { path: file.path })}
 					</div>
 				)}
@@ -259,8 +266,8 @@ function EditContent({
 					<PerFileEditBlock key={`${index}:${file.path}`} file={file} livePreview={livePreview} />
 				))}
 				{remaining > 0 && isPartial && (
-					<div className="flex items-center gap-1.5 text-omp-sm text-[var(--omp-dim)]">
-						<Circle aria-hidden size={7} className="fill-current text-[var(--omp-accent)]" />
+					<div className="flex items-center gap-1.5 text-omp-sm text-[var(--sc-text-subtle)]">
+						<span aria-hidden className="size-[7px] shrink-0 rounded-full bg-(--sc-accent)" />
 						{t("tools.edit.morePending", { count: remaining })}
 					</div>
 				)}
@@ -277,7 +284,7 @@ function EditContent({
 		return (
 			<div className="flex flex-col gap-1.5">
 				<EditHeader op={op} path={rawPath} moveTo={rename} isError rowShowsTarget={rowShowsTarget} />
-				<div className="max-h-72 overflow-y-auto rounded bg-[var(--omp-tool-error-bg)] px-2 py-1.5 text-omp-sm text-[var(--omp-error)]">
+				<div className="max-h-72 overflow-y-auto rounded bg-[var(--sc-tool-error-bg)] px-2 py-1.5 text-omp-sm text-[var(--sc-danger)]">
 					{t("tools.edit.failed")}
 					<ErrorDetail className="mt-1 whitespace-pre-wrap" error={cappedError} />
 					{omitted > 0 && (
@@ -338,7 +345,7 @@ function EditContent({
 			<div className="flex flex-col gap-1.5">
 				<EditHeader op={op} path={rawPath} moveTo={rename} rowShowsTarget={rowShowsTarget} />
 				{op !== "create" && (
-					<div className="text-omp-sm italic text-[var(--omp-dim)]">
+					<div className="text-omp-sm italic text-[var(--sc-text-subtle)]">
 						{rawPath ? t("tools.edit.noChangesTo", { path: rawPath }) : t("tools.edit.noChanges")}
 					</div>
 				)}
@@ -372,7 +379,9 @@ function EditContent({
 						return (
 							<div key={key} className="flex flex-col gap-1">
 								{entryPath !== undefined && (multiFileArgs || entryPath !== rawPath) && (
-									<div className="truncate font-mono text-omp-xs text-[var(--omp-dim)]">{entryPath}</div>
+									<div className="truncate font-mono text-omp-xs text-[var(--sc-text-subtle)]">
+										{entryPath}
+									</div>
 								)}
 								<EditDiff diff={entryDiff} path={entryPath ?? rawPath} livePreview={livePreview} />
 							</div>
@@ -399,8 +408,8 @@ function EditContent({
 	// exists, each target file with its operation. Live, the card heading already names the first.
 	const inputFiles = patchInput ? editInputSections(patchInput).slice(livePreview ? 1 : 0) : [];
 	const pending = isPartial ? (
-		<div className="flex items-center gap-1.5 text-omp-sm text-[var(--omp-dim)]">
-			<Circle aria-hidden size={7} className="fill-current text-[var(--omp-accent)]" />
+		<div className="flex items-center gap-1.5 text-omp-sm text-[var(--sc-text-subtle)]">
+			<span aria-hidden className="size-[7px] shrink-0 rounded-full bg-(--sc-accent)" />
 			{t("tools.edit.applying")}
 		</div>
 	) : null;
@@ -425,7 +434,7 @@ function EditContent({
 	return (
 		<div className="flex flex-col gap-1.5">
 			<EditHeader op={op} path={rawPath} moveTo={rename} rowShowsTarget={rowShowsTarget} />
-			<div className="text-omp-sm italic text-[var(--omp-dim)]">{t("tools.edit.applied")}</div>
+			<div className="text-omp-sm italic text-[var(--sc-text-subtle)]">{t("tools.edit.applied")}</div>
 		</div>
 	);
 }

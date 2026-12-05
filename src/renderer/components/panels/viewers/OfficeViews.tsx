@@ -230,10 +230,10 @@ function SheetTable({ grid }: { grid: SheetGrid }) {
 			<table className="min-w-full border-separate border-spacing-0 text-sc-sm" data-sheet-grid>
 				<thead className="sticky top-0 z-(--sc-z-sticky)">
 					<tr>
-						<th className="sticky left-0 border-b border-(--sc-border-subtle) bg-(--sc-surface-2) px-2 py-1" />
+						<th className="sticky left-0 border-b border-(--sc-line) bg-(--sc-surface-elevated) px-2 py-1" />
 						{Array.from({ length: grid.columns }, (_, c) => (
 							<th
-								className="border-b border-l border-(--sc-border-subtle) bg-(--sc-surface-2) px-2 py-1 text-center font-normal text-(--sc-text-muted)"
+								className="border-b border-l border-(--sc-line) bg-(--sc-surface-elevated) px-2 py-1 text-center font-normal text-(--sc-text-muted)"
 								key={c}
 								scope="col"
 							>
@@ -246,7 +246,7 @@ function SheetTable({ grid }: { grid: SheetGrid }) {
 					{grid.rows.map((row, r) => (
 						<tr key={r}>
 							<th
-								className="sticky left-0 border-b border-(--sc-divider) bg-(--sc-surface-2) px-2 py-0.5 text-right font-normal text-(--sc-text-muted) tabular-nums"
+								className="sticky left-0 border-b border-(--sc-line) bg-(--sc-surface-elevated) px-2 py-0.5 text-right font-normal text-(--sc-text-muted) tabular-nums"
 								scope="row"
 							>
 								{r + 1}
@@ -254,7 +254,7 @@ function SheetTable({ grid }: { grid: SheetGrid }) {
 							{row.map((cell, c) => (
 								<td
 									className={cx(
-										"max-w-96 truncate border-b border-l border-(--sc-divider) px-2 py-0.5 whitespace-pre text-(--sc-text)",
+										"max-w-96 truncate border-b border-l border-(--sc-line) px-2 py-0.5 whitespace-pre text-(--sc-text)",
 										cell.numeric && "text-right tabular-nums",
 									)}
 									key={c}
@@ -359,7 +359,7 @@ function SlideImages({ slide }: { slide: Slide }) {
 			{urls.map((url, index) => (
 				<img
 					alt={t("fileViewer.slideImage", { slide: slide.number, index: index + 1 })}
-					className="max-h-64 max-w-full rounded-(--sc-radius-sm) border border-(--sc-border-subtle) object-contain"
+					className="max-h-64 max-w-full rounded-(--sc-radius-sm) border border-(--sc-line) object-contain"
 					data-slide-image
 					key={url}
 					src={url}
@@ -377,13 +377,13 @@ function SlideCard({ slide }: { slide: Slide }) {
 		<li>
 			<article
 				aria-label={label}
-				className="rounded-(--sc-radius-md) border border-(--sc-border-subtle) p-3"
+				className="rounded-(--sc-radius-md) border border-(--sc-line) p-3"
 				data-slide={slide.number}
 			>
 				<p className="flex items-center gap-2 text-sc-xs text-(--sc-text-muted)">
 					<span className="tabular-nums">{label}</span>
 					{slide.hidden && (
-						<span className="rounded-(--sc-radius-sm) border border-(--sc-border-subtle) px-1">
+						<span className="rounded-(--sc-radius-sm) border border-(--sc-line) px-1">
 							{t("fileViewer.slideHidden")}
 						</span>
 					)}
@@ -414,7 +414,7 @@ function SlideCard({ slide }: { slide: Slide }) {
 					</p>
 				)}
 				{slide.notes.length > 0 && (
-					<details className="group/notes mt-3 border-t border-(--sc-divider) pt-2" data-slide-notes>
+					<details className="group/notes mt-3 border-t border-(--sc-line) pt-2" data-slide-notes>
 						<summary className="flex min-h-(--sc-control-sm) cursor-pointer list-none items-center gap-1 rounded-(--sc-radius-sm) text-sc-xs text-(--sc-text-muted) hover:text-(--sc-text) focus-visible:outline-(length:--sc-focus-width) focus-visible:outline-(--sc-focus-ring) [&::-webkit-details-marker]:hidden">
 							<ChevronRight aria-hidden className="size-(--sc-icon-sm) group-open/notes:rotate-90" />
 							{t("fileViewer.slideNotes")}
@@ -451,7 +451,7 @@ function SlidesLoader({ data }: { data: Uint8Array }) {
 			</ViewerToolbar>
 			<div className="min-h-0 flex-1 overflow-auto p-3">
 				{slides.length === 0 ? (
-					<p className="text-omp-sm text-(--omp-dim)">{t("fileViewer.presentationEmpty")}</p>
+					<p className="text-omp-sm text-(--sc-text-subtle)">{t("fileViewer.presentationEmpty")}</p>
 				) : (
 					<ol className="flex flex-col gap-3">
 						{slides.map(slide => (

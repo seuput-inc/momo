@@ -35,7 +35,7 @@ export function BotHoverCard({ bot, facts }: { bot: Bot; facts: BotFacts }) {
 				<p className="line-clamp-3 text-(--sc-text)">{botLineText(facts.line, bot, t)}</p>
 			)}
 			{facts.needsYou > 0 && (
-				<div className="flex flex-col gap-1 border-t border-(--sc-border-subtle) pt-2">
+				<div className="flex flex-col gap-1 border-t border-(--sc-line) pt-2">
 					<p className="font-medium text-(--sc-attention)">
 						{t("bots.hover.needsYou", { count: facts.needsYou })}
 					</p>

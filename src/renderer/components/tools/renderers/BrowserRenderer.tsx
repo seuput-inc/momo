@@ -17,7 +17,7 @@ export function BrowserRenderer({ args, result, isError, isPartial, partialResul
 	return (
 		<CaptureResult
 			livePreview={livePreview}
-			icon={<Globe size={12} className="shrink-0 text-[var(--omp-md-link)]" />}
+			icon={<Globe className="size-(--sc-icon-sm) shrink-0 text-[var(--sc-md-link)]" />}
 			action={livePreview && url ? "" : action}
 			screenshot={extractImageDataUrls(effective).at(-1)}
 			screenshotAlt={t("tools.browser.screenshotAlt")}
@@ -26,7 +26,7 @@ export function BrowserRenderer({ args, result, isError, isPartial, partialResul
 			isError={isError}
 			pendingLabel={isPartial ? t("tools.browser.navigating") : null}
 		>
-			{url && <span className="min-w-0 flex-1 truncate text-[var(--omp-md-link)]">{url}</span>}
+			{url && <span className="min-w-0 flex-1 truncate text-[var(--sc-md-link)]">{url}</span>}
 			{/* The page the agent left, reopened in the Preview panel (http(s) only, like the panel). */}
 			{/^https?:\/\//i.test(url) && !isPartial && (
 				<IconButton

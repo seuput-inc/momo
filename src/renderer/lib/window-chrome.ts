@@ -33,13 +33,13 @@ export function markChromePlatform(root: HTMLElement = document.documentElement)
 /**
  * The web page's theme-color metas follow the surface behind its browser chrome.
  */
-export function syncWindowControls(surfaceToken: "--sc-bg" | "--sc-surface-1"): () => void {
+export function syncWindowControls(): () => void {
 	const setThemeColor = window.omp?.windowChrome?.setThemeColor;
 	if (!setThemeColor) return () => {};
 	let last = "";
 	const push = () => {
 		const style = getComputedStyle(document.documentElement);
-		const color = style.getPropertyValue(surfaceToken).trim();
+		const color = style.getPropertyValue("--sc-surface-sidebar").trim();
 		if (!color || color === last) return;
 		last = color;
 		setThemeColor(color);

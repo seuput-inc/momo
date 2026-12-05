@@ -255,7 +255,7 @@ export function ResourceGate<T>({
 	);
 }
 
-const LIST = "divide-y divide-(--sc-divider) border-y border-(--sc-divider)";
+const LIST = "divide-y divide-(--sc-line) border-y border-(--sc-line)";
 
 // ============================================================================
 // Plugins tab
@@ -481,7 +481,7 @@ function TemplateRow({ template }: { template: RpcPromptTemplateInfo }) {
 				<>
 					<Badge variant="muted">{template.source}</Badge>
 					{template.argumentHint && (
-						<code className="rounded-(--sc-radius-xs) bg-(--sc-surface-3) px-1.5 py-px font-mono text-sc-xs text-(--sc-text-secondary)">
+						<code className="rounded-(--sc-radius-xs) bg-(--sc-selected) px-1.5 py-px font-mono text-sc-xs text-(--sc-text-secondary)">
 							{template.argumentHint}
 						</code>
 					)}

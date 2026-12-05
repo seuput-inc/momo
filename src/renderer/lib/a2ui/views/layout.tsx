@@ -80,9 +80,9 @@ export function CardView({ props }: ViewProps) {
 
 export function DividerView({ props }: ViewProps) {
 	return props.axis === "vertical" ? (
-		<div aria-hidden className="w-px self-stretch bg-(--sc-border-subtle)" />
+		<div aria-hidden className="w-px self-stretch bg-(--sc-line)" />
 	) : (
-		<hr className="w-full border-0 border-t border-(--sc-border-subtle)" />
+		<hr className="w-full border-0 border-t border-(--sc-line)" />
 	);
 }
 

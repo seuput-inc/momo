@@ -383,7 +383,7 @@ export function SkillsTab({ query }: { query: string }) {
 	} else if (selected) {
 		detailBody = (
 			<div className="flex min-h-full flex-col gap-5">
-				<header className="flex items-start gap-3 border-b border-(--sc-divider) pb-4">
+				<header className="flex items-start gap-3 border-b border-(--sc-line) pb-4">
 					<div className="min-w-0 flex-1">
 						<div className="flex flex-wrap items-center gap-1.5">
 							<h3 className="font-mono text-sc-lg font-semibold text-(--sc-text)">{selected.name}</h3>
@@ -455,7 +455,7 @@ export function SkillsTab({ query }: { query: string }) {
 							<ErrorDetail error={detailError} />
 						</Banner>
 					) : detail ? (
-						<div className="skills-preview-pane min-h-0 flex-1 overflow-y-auto border-t border-(--sc-divider) pt-3 text-sc-md">
+						<div className="skills-preview-pane min-h-0 flex-1 overflow-y-auto border-t border-(--sc-line) pt-3 text-sc-md">
 							<MarkdownRenderer content={detail.body} />
 						</div>
 					) : null}

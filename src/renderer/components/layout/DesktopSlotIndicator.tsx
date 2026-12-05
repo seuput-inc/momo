@@ -27,7 +27,7 @@ export function DesktopSlotIndicator() {
 	const failed = holder.revokeFailed === true;
 	return (
 		<div
-			className="fixed top-2 left-1/2 z-(--sc-z-popover) flex max-w-[min(640px,92vw)] -translate-x-1/2 items-center gap-2 rounded-(--sc-radius-full) border border-(--sc-border-subtle) bg-(--sc-elevated) py-0.5 ps-3 pe-1 text-sc-xs text-(--sc-text) shadow-(--sc-shadow-md)"
+			className="fixed top-2 left-1/2 z-(--sc-z-popover) flex max-w-[min(640px,92vw)] -translate-x-1/2 items-center gap-2 rounded-(--sc-radius-full) border border-(--sc-line) bg-(--sc-surface-popover) py-0.5 ps-3 pe-1 text-sc-xs text-(--sc-text) shadow-(--sc-shadow-md)"
 			data-desktop-slot-indicator
 			data-desktop-slot-revoke-failed={failed ? "" : undefined}
 			role="status"

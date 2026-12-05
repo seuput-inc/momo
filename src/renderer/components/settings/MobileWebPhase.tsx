@@ -82,7 +82,7 @@ function DetailsDisclosure({ text }: { text: string }) {
 	return (
 		<details className="mt-1 min-w-0 text-sc-xs" data-mobile-web-details>
 			<summary className="cursor-pointer text-(--sc-text-muted)">{t("mobileWeb.details")}</summary>
-			<pre className="mt-1 max-h-40 overflow-auto rounded-(--sc-radius-sm) bg-(--sc-surface-2) p-2 font-mono break-all whitespace-pre-wrap text-(--sc-text-secondary) select-text">
+			<pre className="mt-1 max-h-40 overflow-auto rounded-(--sc-radius-sm) bg-(--sc-surface-elevated) p-2 font-mono break-all whitespace-pre-wrap text-(--sc-text-secondary) select-text">
 				{text}
 			</pre>
 		</details>

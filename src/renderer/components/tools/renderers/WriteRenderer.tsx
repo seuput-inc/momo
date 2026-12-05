@@ -86,8 +86,8 @@ function CfgWriteView({
 	return (
 		<div className="flex flex-col gap-1" data-tool-cfg-write>
 			<div className="flex items-center gap-1.5 font-mono text-omp-sm">
-				<Settings2 size={12} className="shrink-0 text-[var(--omp-dim)]" />
-				<span className="min-w-0 truncate text-[var(--omp-muted)]">{settingPath}</span>
+				<Settings2 className="size-(--sc-icon-sm) shrink-0 text-[var(--sc-text-subtle)]" />
+				<span className="min-w-0 truncate text-[var(--sc-text-muted)]">{settingPath}</span>
 				<span className={cx("shrink-0 text-sc-xs", save ? "text-(--sc-accent)" : "text-(--sc-text-subtle)")}>
 					{t(save ? "tools.cfg.persist" : "tools.cfg.session")}
 				</span>
@@ -104,9 +104,9 @@ function CfgWriteView({
 				</div>
 			) : (
 				<div className="break-words font-mono text-omp-sm">
-					{previous !== undefined && <span className="text-[var(--omp-dim)]">{previous} </span>}
-					<span className="text-[var(--omp-dim)]">→ </span>
-					<span className="text-[var(--omp-tool-output)]">{value}</span>
+					{previous !== undefined && <span className="text-[var(--sc-text-subtle)]">{previous} </span>}
+					<span className="text-[var(--sc-text-subtle)]">→ </span>
+					<span className="text-[var(--sc-tool-output)]">{value}</span>
 				</div>
 			)}
 			{effective !== undefined && (
@@ -197,7 +197,7 @@ export function WriteRenderer({
 							maxHeightClass="max-h-72"
 						/>
 						{!livePreview && previewOmitted > 0 && (
-							<div className="text-omp-xs text-[var(--omp-dim)]">
+							<div className="text-omp-xs text-[var(--sc-text-subtle)]">
 								{t("tools.read.more", { count: previewOmitted })}
 							</div>
 						)}
@@ -224,29 +224,29 @@ export function WriteRenderer({
 				<span className="flex shrink-0">
 					<DisclosureButton
 						aria-label={t("tools.write.content")}
-						chevronClassName="size-3 text-[var(--omp-dim)]"
-						className="gap-1.5 transition-colors hover:text-[var(--omp-text)]"
+						chevronClassName="size-(--sc-icon-sm) text-[var(--sc-text-subtle)]"
+						className="gap-1.5 transition-colors hover:text-[var(--sc-text)]"
 						onToggle={() => setOpen(v => !v)}
 						open={open}
 					>
-						<FilePlus2 aria-hidden size={12} className="shrink-0 text-[var(--omp-dim)]" />
+						<FilePlus2 aria-hidden className="size-(--sc-icon-sm) shrink-0 text-[var(--sc-text-subtle)]" />
 					</DisclosureButton>
 				</span>
 				<BodyPathLink openPath={openPath} path={path} rowShowsTarget={rowShowsTarget} />
-				<span className="ml-auto flex shrink-0 items-center gap-1.5 text-omp-xs text-[var(--omp-dim)]">
+				<span className="ml-auto flex shrink-0 items-center gap-1.5 text-omp-xs text-[var(--sc-text-subtle)]">
 					{stats && !rowShowsTarget && <DiffStatChip stats={stats} />}
 					{overwritten && !diff && (
-						<span className="text-[var(--omp-warning)]">{t("tools.write.overwritten")}</span>
+						<span className="text-[var(--sc-warning)]">{t("tools.write.overwritten")}</span>
 					)}
 					{details?.madeExecutable === true && (
-						<span className="text-[var(--omp-success)]">{t("tools.write.executable")}</span>
+						<span className="text-[var(--sc-success)]">{t("tools.write.executable")}</span>
 					)}
 					{rowShowsTarget ? null : <DiagnosticsChip files={diagnostics} />}
 					<span>{t("tools.write.lines", { count: lineCount })}</span>
 				</span>
 			</div>
 			{open && isError && errorText?.head && (
-				<div className="max-h-72 overflow-y-auto rounded-lg border border-[var(--omp-error)]/35 bg-[var(--omp-error-dim)] px-3 py-2 font-mono text-omp-sm break-words whitespace-pre-wrap text-[var(--omp-error)]">
+				<div className="max-h-72 overflow-y-auto rounded-(--sc-radius-lg) border border-[var(--sc-danger)]/35 bg-[var(--sc-danger-soft)] px-3 py-2 font-mono text-omp-sm break-words whitespace-pre-wrap text-[var(--sc-danger)]">
 					{errorText.head}
 				</div>
 			)}

@@ -138,7 +138,7 @@ export function BotPane({ bot, facts, onDeleted }: { bot: Bot; facts: BotFacts; 
 			<Tabs
 				activeId={tab}
 				ariaLabel={bot.name}
-				className="border-b border-(--sc-divider) px-4 pt-1"
+				className="border-b border-(--sc-line) px-4 pt-1"
 				data-bot-pane-tabs
 				onChange={id => useBotPage.setState({ tab: id as BotPageTab })}
 				tabs={[

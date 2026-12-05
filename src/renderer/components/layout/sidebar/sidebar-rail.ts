@@ -1,7 +1,7 @@
 /**
  * The left side's first level, the rail (Orca's app rail, stablyai/orca d75eb51,
  * `src/renderer/src/components/app-rail/`; adapted, THIRD_PARTY_NOTICES.txt): its rules, apart from the component so
- * they test without a DOM. The rail is 40 px (Orca's `APP_RAIL_WIDTH`; `RAIL_PX` in boot-shell-geometry.json, `--omp-rail-w`
+ * they test without a DOM. The rail is 40 px (Orca's `APP_RAIL_WIDTH`; `RAIL_PX` in boot-shell-geometry.json, `--sc-rail-w`
  * in sidebar.css), always shown where the session list docks; the list
  * beside it is the second level, which ⌘B, the title bar's toggle and the rail's Sessions item show and hide.
  */

@@ -99,8 +99,8 @@ export type ChipProps = ChipCommon &
 
 const PILL =
 	"inline-flex h-6 max-w-full min-w-0 shrink-0 items-center gap-1 rounded-(--sc-radius-full) border px-2 text-sc-xs [&>svg]:size-(--sc-icon-sm) [&>svg]:shrink-0";
-const QUIET = "border-(--sc-border-subtle) bg-(--sc-surface-2) text-(--sc-text-secondary)";
-const WARNING = "border-(--sc-border-subtle) bg-(--sc-surface-2) text-(--sc-warning)";
+const QUIET = "border-(--sc-line) bg-(--sc-surface-elevated) text-(--sc-text-secondary)";
+const WARNING = "border-(--sc-line) bg-(--sc-surface-elevated) text-(--sc-warning)";
 
 export function Chip({
 	children,
@@ -153,7 +153,7 @@ export function Chip({
 					"transition-colors duration-(--sc-duration-fast) disabled:cursor-not-allowed disabled:opacity-50",
 					pressed
 						? "border-(--sc-accent-border) bg-(--sc-accent-soft) text-(--sc-accent-on-soft)"
-						: "border-(--sc-border) bg-transparent text-(--sc-text-secondary) enabled:hover:bg-(--sc-hover) enabled:hover:text-(--sc-text)",
+						: "border-(--sc-line-strong) bg-transparent text-(--sc-text-secondary) enabled:hover:bg-(--sc-hover) enabled:hover:text-(--sc-text)",
 					className,
 				)}
 				disabled={disabled}

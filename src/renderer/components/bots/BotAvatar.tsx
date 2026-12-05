@@ -43,7 +43,7 @@ export function BotAvatar({
 			<BotFace presence={presenceOf(mark, working)} seed={bot.id ?? bot.name} size={size} />
 			{mark && (
 				<StatusDot
-					className="absolute -right-0.5 -bottom-0.5 ring-2 ring-(--omp-sidebar-bg)"
+					className="absolute -right-0.5 -bottom-0.5 ring-2 ring-(--sc-surface-sidebar)"
 					data-bot-mark={mark}
 					decorative
 					ring={mark === "paused"}

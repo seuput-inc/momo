@@ -53,11 +53,11 @@ export function GlobRenderer({ args, result, isPartial, partialResult, livePrevi
 		<div className={livePreview ? "omp-tool-results flex flex-col gap-1" : "flex flex-col gap-1"}>
 			{!livePreview && (
 				<div className="flex items-center gap-1.5 font-mono text-omp-sm">
-					<FolderOpen size={12} className="shrink-0 text-[var(--omp-dim)]" />
-					<span className="truncate text-[var(--omp-text)]">{pattern}</span>
-					<span className="ml-auto flex shrink-0 items-center gap-1.5 text-omp-xs text-[var(--omp-dim)]">
+					<FolderOpen className="size-(--sc-icon-sm) shrink-0 text-[var(--sc-text-subtle)]" />
+					<span className="truncate text-[var(--sc-text)]">{pattern}</span>
+					<span className="ml-auto flex shrink-0 items-center gap-1.5 text-omp-xs text-[var(--sc-text-subtle)]">
 						{settled && (truncated || timedOut) && (
-							<span className="text-[var(--omp-warning)]">
+							<span className="text-[var(--sc-warning)]">
 								{t(timedOut ? "tools.glob.timedOut" : "tools.grep.truncated")}
 							</span>
 						)}
@@ -68,7 +68,7 @@ export function GlobRenderer({ args, result, isPartial, partialResult, livePrevi
 			{paths.length > 0 && (
 				<div
 					className={cx(
-						"rounded bg-[var(--omp-code-bg)] px-2 py-1 font-mono text-omp-sm leading-[1.5]",
+						"rounded bg-[var(--sc-surface-elevated)] px-2 py-1 font-mono text-omp-sm leading-[1.5]",
 						PREVIEW_SCROLL_MD,
 					)}
 				>
@@ -76,9 +76,9 @@ export function GlobRenderer({ args, result, isPartial, partialResult, livePrevi
 						<PathLink
 							key={i}
 							path={p.endsWith("/") ? p.slice(0, -1) : p}
-							className="w-full truncate whitespace-pre text-[var(--omp-muted)] transition-colors hover:bg-[var(--omp-selected-bg)]/50"
+							className="w-full truncate whitespace-pre text-[var(--sc-text-muted)] transition-colors hover:bg-[var(--sc-selected)]/50"
 						>
-							{p.endsWith("/") ? <span className="text-[var(--omp-status-path)]">{p}</span> : p}
+							{p.endsWith("/") ? <span className="text-[var(--sc-status-path)]">{p}</span> : p}
 						</PathLink>
 					))}
 				</div>

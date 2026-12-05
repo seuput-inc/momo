@@ -173,7 +173,7 @@ function Level({ label, value }: { label: string; value: number }) {
 	return (
 		<div className="grid grid-cols-[minmax(0,5rem)_1fr_2.5rem] items-center gap-2 text-sc-xs">
 			<span className="text-(--sc-text-muted)">{label}</span>
-			<div className="h-2 overflow-hidden rounded-(--sc-radius-full) bg-(--sc-border-subtle)">
+			<div className="h-2 overflow-hidden rounded-(--sc-radius-full) bg-(--sc-line)">
 				<div
 					className="h-full origin-left bg-(--sc-accent)"
 					// A level arrives every frame: scaleX on the compositor, no transition.

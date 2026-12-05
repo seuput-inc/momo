@@ -120,7 +120,7 @@ function CheckRow({ check, github }: { check: RpcPrCheck; github: boolean }) {
 				{label}
 			</DisclosureButton>
 			<Collapse open={open}>
-				<div className="border-t border-(--sc-divider) px-3 py-3">
+				<div className="border-t border-(--sc-line) px-3 py-3">
 					<CheckRun runId={runId} />
 				</div>
 			</Collapse>
@@ -219,7 +219,7 @@ export function PrChecks({
 				</div>
 			</div>
 			<Card padding="none">
-				<ul className="flex flex-col divide-y divide-(--sc-divider)">
+				<ul className="flex flex-col divide-y divide-(--sc-line)">
 					{detail.checks.map((check, index) => (
 						// One rollup can hold two checks of one name (a `check` job in two workflows).
 						<CheckRow check={check} github={onGithub} key={`${index}:${check.name}`} />

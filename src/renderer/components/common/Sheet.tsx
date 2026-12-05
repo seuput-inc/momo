@@ -121,7 +121,7 @@ export function SheetSurface({
 	return (
 		<div
 			className={cx(
-				"flex h-full flex-col border-(--sc-dialog-border) bg-(--sc-elevated) text-(--sc-text) shadow-(--sc-shadow-lg)",
+				"flex h-full flex-col border-(--sc-line) bg-(--sc-surface-popover) text-(--sc-text) shadow-(--sc-shadow-lg)",
 				PLACEMENT[placement].surface,
 				className,
 			)}
@@ -137,7 +137,7 @@ export function SheetSurface({
 			) : (
 				<div
 					className={cx(
-						"omp-sheet-head flex shrink-0 items-start justify-between gap-3 border-b border-(--sc-divider)",
+						"omp-sheet-head flex shrink-0 items-start justify-between gap-3 border-b border-(--sc-line)",
 						SHELL_HEAD_PAD,
 					)}
 				>
@@ -165,7 +165,7 @@ export function SheetSurface({
 			{footer && (
 				<div
 					className={cx(
-						"omp-sheet-foot flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-(--sc-divider)",
+						"omp-sheet-foot flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-(--sc-line)",
 						SHELL_FOOT_PAD,
 					)}
 				>

@@ -11,7 +11,7 @@ export function ResultImages({ images, livePreview }: { images: readonly string[
 			{gallery.map(image => (
 				<ZoomableImage
 					alt={image.alt}
-					className="max-h-72 w-full rounded-md border border-[var(--omp-border-muted)] object-contain"
+					className="max-h-72 w-full rounded-md border border-[var(--sc-line)] object-contain"
 					gallery={gallery}
 					key={image.src}
 					src={image.src}

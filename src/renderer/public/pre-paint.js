@@ -10,7 +10,7 @@
  * saved theme's scheme before any window opens (src/main/window-chrome.ts), so a
  * window whose renderer never picked a theme still paints the app's, not the OS's.
  * The same color goes into the page's theme-color metas, so an installed phone
- * page's status bar matches before React mounts. Fallback backgrounds are --sc-bg
+ * page's status bar matches before React mounts. Fallback backgrounds are --sc-surface-canvas
  * from theme-dark.css / theme-light.css.
  */
 (function () {

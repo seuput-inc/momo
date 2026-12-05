@@ -41,7 +41,7 @@ export function PreviewFind({ onClose }: { onClose: () => void }) {
 		<FindBar
 			autoFocus
 			canStep={Boolean(result?.total)}
-			className="flex min-w-0 shrink-0 items-center gap-1 border-b border-(--sc-divider) px-3 py-1.5"
+			className="flex min-w-0 shrink-0 items-center gap-1 border-b border-(--sc-line) px-3 py-1.5"
 			closeLabel={t("panel.preview.findClose")}
 			data-preview-find
 			label={t("panel.preview.findField")}

@@ -1,8 +1,7 @@
 /* momo Dark — default dark palette, built from `momoDark` (lib/theme-palettes.ts: Orca's near-monochrome
    neutrals). applyThemeByName() writes the built map inline when the theme is picked by name; this file paints the
    same values before any script runs (styles/tokens.test.ts keeps the two equal).
-   Only palette primitives live here; scales, derived washes and the --omp-*
-   compatibility aliases are theme-independent (tokens.css). */
+   Scales and shared transcript defaults live in tokens.css. */
 
 :root,
 :root[data-theme="dark"] {
@@ -10,22 +9,25 @@
 
 	/* ── momo palette (--sc-*) ─────────────────────────────────────── */
 	/* Surfaces: the sidebar and panels sit a step above the page, as Orca's do */
-	--sc-bg: #0a0a0a;
-	--sc-surface-1: #171717;
-	--sc-surface-2: #171717;
-	--sc-surface-3: #262626;
-	--sc-elevated: #1a1a1a;
-	--sc-field: #171717;
+	--sc-surface-canvas: #0f0f0f;
+	--sc-surface-rail: #181818;
+	--sc-surface-sidebar: #222222;
+	--sc-surface-elevated: #1a1a1a;
+	--sc-surface-popover: #2a2a2a;
+	--sc-surface-input: #232323;
 	--sc-overlay: rgba(0, 0, 0, 0.6);
 	/* Text */
 	--sc-text: #f0f0f0;
 	--sc-text-secondary: #d4d4d4;
 	--sc-text-muted: #acacac;
-	--sc-text-subtle: #999999;
+	--sc-text-subtle: #a3a3a3;
 	/* Lines */
-	--sc-divider: #1f1f1f;
-	--sc-border-subtle: #2e2e2e;
-	--sc-border: #737373;
+	--sc-line: rgba(255, 255, 255, 0.08);
+	--sc-line-strong: rgba(255, 255, 255, 0.14);
+	--sc-hover: rgba(255, 255, 255, 0.05);
+	--sc-selected: rgba(255, 255, 255, 0.08);
+	--sc-pressed: rgba(255, 255, 255, 0.11);
+	--sc-line-control: #7a7a7a;
 	/* Accent: near the text color, so a primary button, a switch and a selection read white on black */
 	--sc-accent: #e5e5e5;
 	--sc-accent-hover: #fafafa;
@@ -47,18 +49,18 @@
 
 	/* ── Domain tokens with a dark-specific value; the rest live in tokens.css ── */
 	--sc-selection: rgba(240, 240, 240, 0.2);
-	--omp-user-msg-bg: #171717;
-	--omp-tool-error-bg: rgba(255, 101, 104, 0.07);
-	--omp-md-code: #f0f0f0;
-	--omp-md-quote-border: #4a4a4a;
-	--omp-md-link: #78b0f9;
-	--omp-link: #78b0f9;
-	--omp-diff-added-bg: rgba(134, 239, 172, 0.12);
-	--omp-diff-removed-bg: rgba(255, 101, 104, 0.12);
-	--omp-syntax-keyword: #a5a7fa;
-	--omp-syntax-function: #6cc7c0;
-	--omp-syntax-string: #e3b77a;
-	--omp-syntax-number: #f0a1bd;
-	--omp-syntax-type: #9fd39a;
-	--omp-scrollbar-thumb: #494949;
+	--sc-user-msg-bg: var(--sc-surface-elevated);
+	--sc-tool-error-bg: rgba(255, 101, 104, 0.07);
+	--sc-md-code: #f0f0f0;
+	--sc-md-quote-border: #4c4c4c;
+	--sc-md-link: #78b0f9;
+	--sc-link: #78b0f9;
+	--sc-diff-added-bg: rgba(134, 239, 172, 0.12);
+	--sc-diff-removed-bg: rgba(255, 101, 104, 0.12);
+	--sc-syntax-keyword: #a5a7fa;
+	--sc-syntax-function: #6cc7c0;
+	--sc-syntax-string: #e3b77a;
+	--sc-syntax-number: #f0a1bd;
+	--sc-syntax-type: #9fd39a;
+	--omp-scrollbar-thumb: #4f4f4f;
 }

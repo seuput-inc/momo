@@ -26,7 +26,7 @@ export function NotebookOutputs({ outputs, cell }: { outputs: readonly NotebookO
 			</div>
 		) : output.kind === "html" ? (
 			<iframe
-				className="h-60 w-full resize-y rounded-(--sc-radius-md) border border-(--sc-divider) bg-white"
+				className="h-60 w-full resize-y rounded-(--sc-radius-md) border border-(--sc-line) bg-white"
 				data-cell-output="html"
 				key={k}
 				sandbox=""

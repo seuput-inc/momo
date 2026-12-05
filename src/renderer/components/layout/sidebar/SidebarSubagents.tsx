@@ -158,7 +158,7 @@ function Connector({ depth }: { depth: 0 | 1 }) {
 		<span
 			aria-hidden
 			className={cx(
-				"pointer-events-none absolute top-0 -bottom-px z-(--sc-z-raised) w-px bg-(--sc-border-subtle)",
+				"pointer-events-none absolute top-0 -bottom-px z-(--sc-z-raised) w-px bg-(--sc-line)",
 				CONNECTOR[depth],
 			)}
 			data-sidebar-subagents-connector={depth}

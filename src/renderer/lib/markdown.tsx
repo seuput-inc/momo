@@ -393,7 +393,7 @@ function MarkdownLink({ href, children, node: _node, ...props }: ComponentPropsW
 	if (typeof mentionedPath === "string" && !href)
 		return (
 			<PathMentionLink
-				className="text-[var(--omp-md-link)] underline decoration-[var(--omp-md-link-url)] hover:decoration-[var(--omp-md-link)]"
+				className="text-[var(--sc-md-link)] underline decoration-[var(--sc-md-link-url)] hover:decoration-[var(--sc-md-link)]"
 				line={Number((props as Record<string, unknown>)["data-line"]) || undefined}
 				path={mentionedPath}
 			>
@@ -454,7 +454,7 @@ function MarkdownLink({ href, children, node: _node, ...props }: ComponentPropsW
 					href={href}
 					onClick={onClick}
 					onContextMenu={onContextMenu}
-					className="text-[var(--omp-md-link)] underline decoration-[var(--omp-md-link-url)] hover:decoration-[var(--omp-md-link)]"
+					className="text-[var(--sc-md-link)] underline decoration-[var(--sc-md-link-url)] hover:decoration-[var(--sc-md-link)]"
 				>
 					{children}
 				</a>
@@ -584,7 +584,7 @@ function CodeBlock({
 	return (
 		<code
 			{...props}
-			className="px-1 py-0.5 rounded bg-[var(--omp-code-bg)] text-[var(--omp-md-code)] font-mono text-[0.9em]"
+			className="px-1 py-0.5 rounded bg-[var(--sc-surface-elevated)] text-[var(--sc-md-code)] font-mono text-[0.9em]"
 		>
 			{children}
 		</code>
@@ -593,7 +593,7 @@ function CodeBlock({
 
 function H1({ children, ...props }: ComponentPropsWithoutRef<"h1">) {
 	return (
-		<h1 {...props} className="text-xl font-bold mt-4 mb-2 text-[var(--omp-md-heading)]">
+		<h1 {...props} className="text-xl font-bold mt-4 mb-2 text-[var(--sc-md-heading)]">
 			{children}
 		</h1>
 	);
@@ -601,7 +601,7 @@ function H1({ children, ...props }: ComponentPropsWithoutRef<"h1">) {
 
 function H2({ children, ...props }: ComponentPropsWithoutRef<"h2">) {
 	return (
-		<h2 {...props} className="text-lg font-bold mt-3 mb-2 text-[var(--omp-md-heading)]">
+		<h2 {...props} className="text-lg font-bold mt-3 mb-2 text-[var(--sc-md-heading)]">
 			{children}
 		</h2>
 	);
@@ -609,7 +609,7 @@ function H2({ children, ...props }: ComponentPropsWithoutRef<"h2">) {
 
 function H3({ children, ...props }: ComponentPropsWithoutRef<"h3">) {
 	return (
-		<h3 {...props} className="text-base font-semibold mt-3 mb-1 text-[var(--omp-md-heading)]">
+		<h3 {...props} className="text-base font-semibold mt-3 mb-1 text-[var(--sc-md-heading)]">
 			{children}
 		</h3>
 	);
@@ -643,20 +643,20 @@ function Blockquote({ children, node: _node, ...props }: ComponentPropsWithoutRe
 		);
 	}
 	return (
-		<blockquote {...props} className="border-l-2 border-[var(--omp-md-quote-border)] pl-3 text-[var(--omp-md-quote)]">
+		<blockquote {...props} className="border-l-2 border-[var(--sc-md-quote-border)] pl-3 text-[var(--sc-md-quote)]">
 			{children}
 		</blockquote>
 	);
 }
 
 function Hr(props: ComponentPropsWithoutRef<"hr">) {
-	return <hr {...props} className="border-[var(--omp-md-hr)] my-4" />;
+	return <hr {...props} className="border-[var(--sc-md-hr)] my-4" />;
 }
 
 function Li({ children, className, node: _node, ...props }: ComponentPropsWithoutRef<"li"> & { node?: unknown }) {
 	// `task-list-item` (GFM, sanitize-pinned) trades the bullet for its checkbox in components.css.
 	return (
-		<li {...props} className={cx("ml-4 [&::marker]:text-[var(--omp-md-list-bullet)]", className)}>
+		<li {...props} className={cx("ml-4 [&::marker]:text-[var(--sc-md-list-bullet)]", className)}>
 			{children}
 		</li>
 	);
@@ -757,7 +757,7 @@ export function classifyImageSrc(src: string | undefined): MarkdownImageSrc {
 	return { kind: "local", path: fileUrlPath(src) };
 }
 
-const MARKDOWN_IMAGE_CLASS = `my-1 ${PREVIEW_HEIGHT_LG} max-w-full rounded-md border border-[var(--omp-border-muted)] object-contain`;
+const MARKDOWN_IMAGE_CLASS = `my-1 ${PREVIEW_HEIGHT_LG} max-w-full rounded-(--sc-radius-md) border border-[var(--sc-line)] object-contain`;
 
 /** What a local picture's read gave: its data URL, false when it failed; absent while it runs. */
 type ImageReads = ReadonlyMap<string, string | false>;
@@ -792,7 +792,7 @@ function MarkdownImageFallback({ alt, path }: { alt: string; path?: string }) {
 	return (
 		<span
 			title={path}
-			className="my-1 inline-flex max-w-full items-center gap-1.5 rounded-md border border-[var(--omp-border-muted)] px-2 py-1 text-omp-md text-[var(--omp-dim)]"
+			className="my-1 inline-flex max-w-full items-center gap-1.5 rounded-(--sc-radius-md) border border-[var(--sc-line)] px-2 py-1 text-omp-md text-[var(--sc-text-subtle)]"
 		>
 			<span className="truncate">{alt || path || "image"}</span>
 			{alt && path && <span className="truncate font-mono text-omp-xs opacity-70">{path}</span>}
@@ -810,12 +810,12 @@ function RemoteMarkdownImage({ src, alt, media }: { src: string; alt: string; me
 	return (
 		<span
 			title={src}
-			className="my-1 inline-flex max-w-full items-center gap-1.5 rounded-md border border-[var(--omp-border-muted)] px-2 py-1 text-omp-md text-[var(--omp-dim)]"
+			className="my-1 inline-flex max-w-full items-center gap-1.5 rounded-(--sc-radius-md) border border-[var(--sc-line)] px-2 py-1 text-omp-md text-[var(--sc-text-subtle)]"
 		>
 			{media ? (
-				<Film size={13} className="shrink-0" aria-hidden />
+				<Film className="size-(--sc-icon-sm) shrink-0" aria-hidden />
 			) : (
-				<ImageIcon size={13} className="shrink-0" aria-hidden />
+				<ImageIcon className="size-(--sc-icon-sm) shrink-0" aria-hidden />
 			)}
 			<span className="truncate">{alt || t(media ? "markdown.remoteMedia" : "markdown.remoteImage")}</span>
 			<a
@@ -824,7 +824,7 @@ function RemoteMarkdownImage({ src, alt, media }: { src: string; alt: string; me
 					event.preventDefault();
 					openExternal(src);
 				}}
-				className="shrink-0 truncate text-[var(--omp-md-link)] underline decoration-[var(--omp-md-link-url)] hover:decoration-[var(--omp-md-link)]"
+				className="shrink-0 truncate text-[var(--sc-md-link)] underline decoration-[var(--sc-md-link-url)] hover:decoration-[var(--sc-md-link)]"
 			>
 				{t("markdown.remoteImageOpen")}
 			</a>

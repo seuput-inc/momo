@@ -6,7 +6,7 @@
  * - `padding`: `none` for content that draws its own rows or header (a `<ul>` with dividers, a table, a picture),
  *   `sm` a line's inset, `md` default, `row` one roomy line of text and controls (px 16, py 12), `lg` a roomy block.
  * - `surface`: `none` transparent (default); `1` the figure ground; `2` quoted or read-only content; `code` a code or
- *   output box (`--sc-code-bg`); `elevated` a row docked over the transcript (`--sc-elevated`).
+ *   output box (`--sc-surface-elevated`); `elevated` a row docked over the transcript (`--sc-surface-popover`).
  * - `as`: the element (`div` default; `section`, `article`, `li`, `ul`, `dl`, `span`, `pre` for the frame that is the
  *   list, the definition list or the output itself). `button` makes the whole card one pressable target (a featured
  *   choice that opens its flow): `type="button"`, the hover wash and the kit's focus ring, dimmed while disabled. A card
@@ -35,10 +35,10 @@ const PADDING: Record<CardPadding, string> = {
 
 const SURFACE: Record<CardSurface, string> = {
 	none: "",
-	"1": "bg-(--sc-surface-1)",
-	"2": "bg-(--sc-surface-2)",
-	code: "bg-(--sc-code-bg)",
-	elevated: "bg-(--sc-elevated)",
+	"1": "bg-(--sc-surface-sidebar)",
+	"2": "bg-(--sc-surface-elevated)",
+	code: "bg-(--sc-surface-elevated)",
+	elevated: "bg-(--sc-surface-elevated)",
 };
 
 const RADIUS: Record<CardRadius, string> = {
@@ -47,7 +47,7 @@ const RADIUS: Record<CardRadius, string> = {
 };
 
 const PRESSABLE =
-	"text-left transition-colors duration-(--sc-duration-fast) ease-(--sc-ease-standard) enabled:hover:border-(--sc-border) enabled:hover:bg-(--sc-hover) focus-visible:outline-(length:--sc-focus-width) focus-visible:outline-offset-(--sc-focus-offset) focus-visible:outline-(--sc-focus-ring) disabled:cursor-not-allowed disabled:opacity-50";
+	"text-left transition-colors duration-(--sc-duration-fast) ease-(--sc-ease-standard) enabled:hover:border-(--sc-line-strong) enabled:hover:bg-(--sc-hover) focus-visible:outline-(length:--sc-focus-width) focus-visible:outline-offset-(--sc-focus-offset) focus-visible:outline-(--sc-focus-ring) disabled:cursor-not-allowed disabled:opacity-50";
 
 export type CardProps<E extends CardElement = "div"> = {
 	as?: E;
@@ -70,7 +70,7 @@ export function Card<E extends CardElement = "div">({
 	// is the chosen element's) against all of them at once.
 	return createElement(as ?? "div", {
 		className: cx(
-			"border border-(--sc-border-subtle)",
+			"border border-(--sc-line)",
 			RADIUS[radius],
 			PADDING[padding],
 			SURFACE[surface],

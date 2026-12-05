@@ -126,7 +126,7 @@ html[data-kb="open"] {
 	width: 36px;
 	height: 4px;
 	border-radius: var(--sc-radius-full);
-	background: var(--sc-border);
+	background: var(--sc-line-strong);
 }
 
 /* ── The page: the visual viewport, nothing scrolls ────────────────────────────────────────────────────── */
@@ -165,7 +165,7 @@ html[data-input="touch"] {
 	--sc-row-touch: 40px;
 	--sc-row-action: 44px;
 	/* A touch screen's scrollbars are overlays: the 9 px a desktop reserves made the column 12 / 21 px. */
-	--omp-scrollbar-size: 0px;
+	--sc-scrollbar-size: 0px;
 }
 
 html[data-input="touch"] :is(input:not([type="checkbox"], [type="radio"], [type="range"]), textarea, select) {
@@ -253,10 +253,10 @@ html[data-shell="phone"] .omp-dialog-panel--sheet:not([data-chromeless]) > div:l
 	overflow-y: auto;
 	overscroll-behavior: contain;
 	padding: 0 var(--sc-space-2) calc(var(--sc-space-2) + var(--safe-b));
-	border: 1px solid var(--sc-border-subtle);
+	border: 1px solid var(--sc-line);
 	border-bottom: 0;
 	border-radius: var(--sc-radius-xl) var(--sc-radius-xl) 0 0;
-	background: var(--sc-elevated);
+	background: var(--sc-surface-popover);
 	box-shadow: var(--sc-shadow-lg);
 }
 
@@ -313,7 +313,7 @@ html[data-input="touch"] :is([data-outbox-item], [data-restored-item], .omp-atta
 	padding-top: var(--safe-t);
 	padding-bottom: var(--safe-b);
 	padding-left: var(--safe-l);
-	background: var(--sc-surface-1);
+	background: var(--sc-surface-sidebar);
 	box-shadow: var(--sc-shadow-lg);
 }
 
@@ -386,8 +386,8 @@ html[data-shell="phone"] .omp-titlebar [data-titlebar-session-name] {
 	display: flex;
 	flex-shrink: 0;
 	align-items: stretch;
-	border-top: var(--sc-hairline) solid var(--sc-divider);
-	background: var(--sc-surface-1);
+	border-top: var(--sc-hairline) solid var(--sc-line);
+	background: var(--sc-surface-sidebar);
 	padding-bottom: var(--safe-b);
 }
 
@@ -427,7 +427,7 @@ html[data-shell] .omp-composer-region.pb-3 {
 	gap: var(--sc-space-1);
 	overflow-x: auto;
 	padding: var(--sc-space-1) var(--sc-space-2);
-	border-bottom: var(--sc-hairline) solid var(--sc-divider);
+	border-bottom: var(--sc-hairline) solid var(--sc-line);
 	scrollbar-width: none;
 }
 
@@ -451,15 +451,15 @@ html[data-shell] .omp-composer-region.pb-3 {
 /* ── Work board: a strip under the header that expands in place into the board ────────────────────────────── */
 .omp-work-chip {
 	display: flex;
-	width: min(100% - 2 * var(--omp-column-pad, var(--sc-space-3)), var(--omp-column-reading, 48rem));
+	width: min(100% - 2 * var(--sc-column-pad, var(--sc-space-3)), var(--sc-column-reading, 48rem));
 	min-height: 36px;
 	align-items: center;
 	gap: var(--sc-space-2);
 	margin: 0 auto var(--sc-space-1);
 	padding: 0 var(--sc-space-3);
-	border: var(--sc-hairline) solid var(--sc-border-subtle);
+	border: var(--sc-hairline) solid var(--sc-line);
 	border-radius: var(--sc-radius-full);
-	background: var(--sc-elevated);
+	background: var(--sc-surface-popover);
 	font-size: var(--sc-font-sm);
 	color: var(--sc-text);
 	text-align: left;
@@ -507,26 +507,26 @@ html[data-shell] .omp-composer-region.pb-3 {
 	inset-inline: 0;
 	top: 100%;
 	display: flex;
-	width: min(100% - 2 * var(--omp-column-pad, var(--sc-space-3)), var(--omp-column-reading, 48rem));
+	width: min(100% - 2 * var(--sc-column-pad, var(--sc-space-3)), var(--sc-column-reading, 48rem));
 	/* --strip-room: what its pane has on the side it opens to (WorkBoardChip's useStripRoom). */
 	max-height: min(50dvh, var(--strip-room, 50dvh));
 	flex-direction: column;
 	margin-inline: auto;
 	overflow: hidden;
-	border: var(--sc-hairline) solid var(--sc-border-subtle);
+	border: var(--sc-hairline) solid var(--sc-line);
 	border-radius: var(--sc-radius-lg);
-	background: var(--sc-elevated);
+	background: var(--sc-surface-popover);
 	box-shadow: var(--sc-shadow-md);
 	/* It grows from the strip it hangs under (`.omp-pop-in`/`.omp-pop-out` on the panel): transform and opacity only,
 	   so nothing under it is pushed or re-laid out. */
-	--omp-pop-origin: top center;
+	--sc-pop-origin: top center;
 }
 
 /* Opening upward when its pane has room above the strip (WorkBoardChip's useStripRoom): a desktop window keeps the
    strip in the dock just above the composer (the web build moves it under the header), so there it opens upward,
    clear of the composer. */
 .omp-work-strip-panel[data-opens="up"] {
-	--omp-pop-origin: bottom center;
+	--sc-pop-origin: bottom center;
 	top: auto;
 	bottom: 100%;
 	margin-bottom: var(--sc-space-1);
@@ -576,7 +576,7 @@ html[data-shell] .omp-composer-region.pb-3 {
 	position: absolute;
 	inset: 6px calc(50% - 16px);
 	border-radius: var(--sc-radius-full);
-	background: var(--sc-border);
+	background: var(--sc-line-strong);
 }
 
 html[data-gpu="software"] .omp-work-strip-panel,
@@ -903,7 +903,7 @@ html[data-shell] .omp-sheet-surface {
 
 /* Toasts sit at the top right: clear the notch / rounded corner / landscape cutout. */
 html[data-shell] .omp-toast-stack {
-	--omp-toast-top: calc(var(--safe-t) + 4.5rem);
+	--sc-toast-top: calc(var(--safe-t) + 4.5rem);
 	right: calc(var(--safe-r) + 1rem);
 	max-width: calc(100vw - var(--safe-l) - var(--safe-r) - 2rem);
 }
@@ -1052,7 +1052,6 @@ html[data-shell="phone"] {
 	--sc-button-lg: 44px;
 	--sc-switch-box: 44px;
 	--sc-font-2xs: 12px;
-	--sc-icon-lg: 16px;
 	--sc-row-touch: 36px;
 	--sc-row-action: 44px;
 	/* Rounder than the desktop, as Orca's phone app is: cards, menus and toasts 12, the composer, dialogs and sheets 16. */
@@ -1070,7 +1069,7 @@ html[data-shell="phone"] :is(.omp-topbar, .omp-sidebar-header) {
 
 /* Transcript and composer gutters: 12 px, not the desktop's reading-column margins. */
 html[data-shell="phone"] .omp-workspace-main {
-	--omp-column-pad: var(--sc-space-3);
+	--sc-column-pad: var(--sc-space-3);
 }
 
 /* Dock cards (todos, agents): one touch row each, tight to the composer. The head is
@@ -1106,16 +1105,16 @@ html[data-shell] .omp-session-pane[data-work-board-strip] :is(
 }
 
 html[data-shell="phone"] .omp-work-strip-panel {
-	width: calc(100% - 2 * var(--omp-column-pad, var(--sc-space-3)) - var(--omp-scrollbar-size, 0px));
-	margin-left: var(--omp-column-pad, var(--sc-space-3));
+	width: calc(100% - 2 * var(--sc-column-pad, var(--sc-space-3)) - var(--sc-scrollbar-size, 0px));
+	margin-left: var(--sc-column-pad, var(--sc-space-3));
 }
 
 /* Drawn 28 px (the portrait chrome budget), it reaches 10 px down over the transcript's top padding (from inside its
    1 px border) and never up, where the header's buttons reach 2 px past the bar's foot: a 36 px tap. */
 html[data-shell="phone"] .omp-work-chip {
-	width: calc(100% - 2 * var(--omp-column-pad, var(--sc-space-3)) - var(--omp-scrollbar-size, 0px));
+	width: calc(100% - 2 * var(--sc-column-pad, var(--sc-space-3)) - var(--sc-scrollbar-size, 0px));
 	min-height: 28px;
-	margin: var(--sc-space-0-5) auto var(--sc-space-0-5) var(--omp-column-pad, var(--sc-space-3));
+	margin: var(--sc-space-0-5) auto var(--sc-space-0-5) var(--sc-column-pad, var(--sc-space-3));
 	padding-inline: 10px;
 	font-size: var(--sc-font-xs);
 }
@@ -1162,7 +1161,7 @@ html[data-shell="phone"][data-input="touch"] .omp-work-chip:is([data-lines="2"],
 	flex-shrink: 0;
 	overflow: hidden;
 	border-radius: var(--sc-radius-full);
-	background: var(--sc-border);
+	background: var(--sc-line-strong);
 }
 
 .omp-work-chip-bar > span {
@@ -1231,8 +1230,8 @@ html[data-shell="phone"] :is(.omp-composer-add, .omp-composer-mic, .omp-composer
 }
 
 html[data-shell="phone"] .omp-composer-action > .omp-composer-stop-glyph {
-	width: 12px;
-	height: 12px;
+	width: var(--sc-icon-lg);
+	height: var(--sc-icon-lg);
 }
 
 /* The phone composer is always open: the field spans the box's full inner width on its own row, and the controls sit
@@ -1390,11 +1389,12 @@ html[data-shell="phone"] .omp-composer-fold-2[data-active] .omp-composer-control
    is the buttons and 8 px more: the next turn's gap is outside the turn and never held them (a 16 px reserve put them
    8 px over the reply's meta line, "2.7s", live QA Dec 2026). */
 html[data-shell="phone"] .omp-transcript-editorial {
-	--omp-turn-gap: var(--sc-space-2);
-	--omp-prompt-gap: var(--sc-space-1);
-	--omp-reply-pad-top: var(--sc-space-1);
-	--omp-reply-pad-bottom: var(--sc-space-2);
-	--omp-actions-reserve: calc(var(--omp-actions-button) + var(--sc-space-2));
+	--sc-turn-gap: var(--sc-space-2);
+	--sc-prompt-gap: var(--sc-space-1);
+	--sc-reply-pad-top: var(--sc-space-1);
+	--sc-reply-pad-bottom: var(--sc-space-2);
+	--sc-actions-button: 32px;
+	--sc-actions-reserve: calc(var(--sc-actions-button) + var(--sc-space-2));
 }
 
 html[data-shell="phone"] .omp-user-bubble {
@@ -1403,7 +1403,7 @@ html[data-shell="phone"] .omp-user-bubble {
 
 /* Work cards: a 32 px head, a 28 px outcome row and strip, 10 px side padding. */
 html[data-shell="phone"] .omp-work-head {
-	--omp-work-head-line: calc(var(--sc-font-md) * var(--sc-leading-snug));
+	--sc-work-head-line: calc(var(--sc-font-md) * var(--sc-leading-snug));
 	padding: var(--sc-space-1-5) var(--sc-space-2-5, 10px);
 	column-gap: var(--sc-space-1-5);
 }
@@ -2344,7 +2344,7 @@ html[data-input="touch"] [data-run-sheet-row] {
 
 /* Toasts: full width under the 40 px bar, one 12 px gutter each side. */
 html[data-shell="phone"] .omp-toast-stack {
-	--omp-toast-top: calc(var(--safe-t) + 48px);
+	--sc-toast-top: calc(var(--safe-t) + 48px);
 	right: calc(var(--safe-r) + var(--sc-space-3));
 	left: calc(var(--safe-l) + var(--sc-space-3));
 	width: auto;
@@ -2516,7 +2516,7 @@ html[data-shell="phone"]
 
 /* `[data-input]` outranks sidebar.css's touch rule, which may load after this sheet. */
 html[data-shell="phone"][data-input] :is(.omp-session-sidebar, .omp-sidebar-session-rename) {
-	--omp-sidebar-head-h: 44px;
+	--sc-sidebar-head-h: 44px;
 }
 
 html[data-shell] .omp-session-sidebar [data-sidebar-row-menu][data-sidebar-row-menu][data-sidebar-row-menu] {
@@ -2638,7 +2638,7 @@ html[data-input="touch"] .omp-session-sidebar [data-sidebar-group-new][data-side
 		flex: 0 0 44%;
 		min-width: 0;
 		overflow-y: auto;
-		border-right: var(--sc-hairline) solid var(--sc-divider);
+		border-right: var(--sc-hairline) solid var(--sc-line);
 	}
 
 	html[data-shell="phone"] .omp-changes > :not(.omp-changes-top) {
@@ -2716,4 +2716,13 @@ html[data-input="touch"] [data-debug-examples] {
 	gap: 14px;
 	--hit-gap-x: 14px;
 	--hit-gap-y: 14px;
+}
+
+html[data-input="touch"] [data-icon-button] {
+	min-inline-size: 32px;
+	min-block-size: 32px;
+}
+
+html[data-shell="phone"] [data-goal-dock] {
+	--sc-button-sm: 32px;
 }

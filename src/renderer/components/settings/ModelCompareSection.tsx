@@ -163,7 +163,7 @@ const COMPARATORS: Record<SortKey, (a: Row, b: Row, dir: 1 | -1) => number> = {
 type TFn = (key: string, params?: Record<string, string | number>) => string;
 
 /** Separate borders: a collapsed border would scroll away under the sticky header. */
-const CELL = "border-b border-(--sc-divider) px-3 py-2";
+const CELL = "border-b border-(--sc-line) px-3 py-2";
 
 // ============================================================================
 // Presentational pieces
@@ -432,7 +432,7 @@ export function ModelCompareSection({ onOpenBenchmark }: { onOpenBenchmark: () =
 			// the page wider than a 900px window.
 			<Card className="max-h-[70vh] overflow-auto" padding="none">
 				<table className="w-full min-w-[42rem] border-separate border-spacing-0 text-left text-sc-md">
-					<thead className="sticky top-0 z-(--sc-z-raised) bg-(--sc-surface-1)">
+					<thead className="sticky top-0 z-(--sc-z-raised) bg-(--sc-surface-sidebar)">
 						<tr>
 							<SortHeader
 								className={CELL}

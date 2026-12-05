@@ -429,7 +429,7 @@ export function SchedulesSection() {
 											<SectionLabel as="h3" count={items.length}>
 												<span title={folder}>{basename(folder) || folder}</span>
 											</SectionLabel>
-											<ul className="flex flex-col divide-y divide-(--sc-divider) border-t border-(--sc-divider)">
+											<ul className="flex flex-col divide-y divide-(--sc-line) border-t border-(--sc-line)">
 												{items.map(scheduleRow)}
 											</ul>
 										</div>
@@ -518,7 +518,7 @@ function RunRow({
 	const duration = run.status === "skipped" ? null : durationBetween(run.startedAt, run.endedAt);
 	const Chevron = open ? ChevronDown : ChevronRight;
 	return (
-		<li className="border-b border-(--sc-divider) last:border-b-0" data-schedule-run-row={run.id}>
+		<li className="border-b border-(--sc-line) last:border-b-0" data-schedule-run-row={run.id}>
 			<div className="omp-run-head flex min-w-0 items-center gap-2 py-2">
 				<Badge variant={RUN_STATUS_BADGE[run.status]}>{t(`schedules.status.${run.status}`)}</Badge>
 				{run.repeats && run.repeats > 1 ? (

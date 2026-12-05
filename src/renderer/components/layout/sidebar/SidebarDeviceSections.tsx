@@ -407,7 +407,7 @@ function DragChip({ label }: { label: (id: unknown) => string }) {
 	return createPortal(
 		<div
 			aria-hidden
-			className="pointer-events-none fixed top-0 left-0 z-(--sc-z-tooltip) flex h-7 max-w-56 items-center gap-1.5 rounded-(--sc-radius-md) border border-(--sc-border-subtle) bg-(--sc-elevated) px-2 text-sc-xs font-medium text-(--sc-text) shadow-(--sc-shadow-md)"
+			className="pointer-events-none fixed top-0 left-0 z-(--sc-z-tooltip) flex h-7 max-w-56 items-center gap-1.5 rounded-(--sc-radius-md) border border-(--sc-line) bg-(--sc-surface-popover) px-2 text-sc-xs font-medium text-(--sc-text) shadow-(--sc-shadow-md)"
 			data-device-drag-chip
 			ref={chip}
 			style={{ transform: chipTransform(start) }}

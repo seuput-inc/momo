@@ -20,7 +20,7 @@ export function ToolTextPreview({
 	return (
 		<pre
 			className={cx(
-				"whitespace-pre-wrap break-words rounded-(--sc-radius-lg) border border-(--sc-code-border) bg-(--sc-code-bg) p-2 font-mono text-sc-xs leading-[1.45]",
+				"whitespace-pre-wrap break-words rounded-(--sc-radius-lg) border border-(--sc-line) bg-(--sc-surface-elevated) p-2 font-mono text-sc-xs leading-[1.45]",
 				scrollClass,
 				isError ? "text-(--sc-danger)" : "text-(--sc-text)",
 			)}

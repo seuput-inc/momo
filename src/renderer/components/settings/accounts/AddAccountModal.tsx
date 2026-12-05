@@ -514,7 +514,7 @@ export function AddAccountModal({
 									{t("accounts.wizard.openAuthUrl")}
 								</Button>
 								<code
-									className="max-w-full truncate rounded-md bg-(--sc-elevated) px-2 py-1 font-mono text-sc-xs text-(--sc-text-muted)"
+									className="max-w-full truncate rounded-md bg-(--sc-surface-popover) px-2 py-1 font-mono text-sc-xs text-(--sc-text-muted)"
 									data-wizard-auth-url-text
 								>
 									{pendingLogin.authUrl}
@@ -586,7 +586,7 @@ export function AddAccountModal({
 			) : step === "category" ? (
 				<div className="flex flex-col gap-2" data-add-account-step="category">
 					<p className="text-sc-sm text-(--sc-text-secondary)">{t("accounts.wizard.chooseType")}</p>
-					<Card className="divide-y divide-(--sc-divider)" padding="none" radius="lg">
+					<Card className="divide-y divide-(--sc-line)" padding="none" radius="lg">
 						<ListRow
 							buttonProps={{ "data-wizard-category": "provider_cli" }}
 							description={t("accounts.wizard.cliDesc")}
@@ -631,7 +631,7 @@ export function AddAccountModal({
 								<span className="text-sc-xs font-medium text-(--sc-text-secondary)">
 									{t("accounts.wizard.selectCli")}
 								</span>
-								<Card className="divide-y divide-(--sc-divider)" padding="none" radius="md">
+								<Card className="divide-y divide-(--sc-line)" padding="none" radius="md">
 									{CLI_BACKENDS.map(backend => {
 										const itemProbe = probe?.clis.find(item => ipcBackendsEqual(item.backend, backend));
 										const selected = ipcBackendsEqual(selectedBackend, backend);
@@ -690,7 +690,7 @@ export function AddAccountModal({
 										<p className="text-sc-xs text-(--sc-text-muted)">{t("accounts.wizard.systemLogin")}</p>
 									)}
 								{activeCliProbe?.hasExistingHostLogin && (
-									<div className="mt-1 flex items-center justify-between gap-2 border-t border-(--sc-divider) pt-2">
+									<div className="mt-1 flex items-center justify-between gap-2 border-t border-(--sc-line) pt-2">
 										<span className="text-sc-xs text-(--sc-text-secondary)">
 											{t("accounts.wizard.existingHostDetected")}
 										</span>
@@ -718,7 +718,7 @@ export function AddAccountModal({
 										<span className="text-sc-xs font-medium text-(--sc-text-secondary)">
 											{t("accounts.wizard.selectProvider")}
 										</span>
-										<Card className="divide-y divide-(--sc-divider)" padding="none" radius="md">
+										<Card className="divide-y divide-(--sc-line)" padding="none" radius="md">
 											{API_BACKENDS.map(backend => {
 												const selected = ipcBackendsEqual(selectedBackend, backend);
 												const name = ipcBackendDisplayName(backend);
@@ -803,7 +803,7 @@ export function AddAccountModal({
 									value={label}
 								/>
 							</div>
-							<Card className="divide-y divide-(--sc-divider)" padding="none" radius="md">
+							<Card className="divide-y divide-(--sc-line)" padding="none" radius="md">
 								<ListRow
 									description={t("accounts.wizard.ompIsolatedDesc")}
 									onClick={() => setOmpMode("isolated")}

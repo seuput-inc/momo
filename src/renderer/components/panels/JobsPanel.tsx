@@ -71,7 +71,7 @@ export function JobsPanel() {
 		const connector = row.depth > 0 && (
 			<span
 				aria-hidden
-				className="pointer-events-none absolute top-0 h-5 w-2.5 rounded-bl-(--sc-radius-sm) border-b border-l border-(--sc-border-subtle)"
+				className="pointer-events-none absolute top-0 h-5 w-2.5 rounded-bl-(--sc-radius-sm) border-b border-l border-(--sc-line)"
 				style={{ insetInlineStart: ROW_INSET_PX + indent - ROW_INDENT_PX / 2 }}
 			/>
 		);
@@ -108,7 +108,7 @@ export function JobsPanel() {
 				style={{ paddingInlineStart: ROW_INSET_PX + indent, paddingInlineEnd: ROW_INSET_PX }}
 			>
 				{connector}
-				<div className={`${PANEL_ROW_SURFACE} border border-(--sc-border-subtle) bg-(--sc-surface-1)`}>
+				<div className={`${PANEL_ROW_SURFACE} border border-(--sc-line) bg-(--sc-surface-sidebar)`}>
 					<div className="flex min-w-0 items-start gap-2">
 						<span title={title} className="line-clamp-2 min-w-0 flex-1 text-sc-sm break-words text-(--sc-text)">
 							{title}
@@ -161,7 +161,7 @@ export function JobsPanel() {
 								{t("jobs.result")}
 							</summary>
 							<pre
-								className={`${PREVIEW_SCROLL_LG} mt-1 rounded-(--sc-radius-sm) bg-(--sc-surface-2) p-2 font-mono text-sc-xs whitespace-pre-wrap break-words text-(--sc-text-secondary)`}
+								className={`${PREVIEW_SCROLL_LG} mt-1 rounded-(--sc-radius-sm) bg-(--sc-surface-elevated) p-2 font-mono text-sc-xs whitespace-pre-wrap break-words text-(--sc-text-secondary)`}
 							>
 								<AnsiText text={preview} />
 							</pre>

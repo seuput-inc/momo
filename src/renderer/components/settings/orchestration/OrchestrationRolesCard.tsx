@@ -55,7 +55,7 @@ export function OrchestrationRolesCard({
 	}
 
 	return (
-		<Card data-orchestration-roles="true" className="divide-y divide-(--sc-divider)" padding="none" radius="lg">
+		<Card data-orchestration-roles="true" className="divide-y divide-(--sc-line)" padding="none" radius="lg">
 			{ASSIGNABLE_ROLES.map(role => (
 				<div
 					className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-3"

@@ -119,7 +119,7 @@ export function TextEditor({
 					}),
 					EditorView.theme({
 						"&": {
-							backgroundColor: "var(--sc-field)",
+							backgroundColor: "var(--sc-surface-input)",
 							color: "var(--sc-text)",
 							fontSize: "var(--sc-font-sm)",
 							height: "100%",
@@ -130,9 +130,9 @@ export function TextEditor({
 						".cm-line": { padding: "0 12px" },
 						".cm-cursor": { borderLeftColor: "var(--sc-accent)" },
 						".cm-gutters": {
-							backgroundColor: "var(--sc-field)",
+							backgroundColor: "var(--sc-surface-input)",
 							color: "var(--sc-text-subtle)",
-							borderRight: "1px solid var(--sc-divider)",
+							borderRight: "1px solid var(--sc-line)",
 						},
 						".cm-activeLineGutter": { backgroundColor: "transparent", color: "var(--sc-text)" },
 						".cm-selectionBackground, &.cm-focused .cm-selectionBackground": {
@@ -184,8 +184,8 @@ export function TextEditor({
 	return (
 		<div
 			className={cx(
-				"relative overflow-hidden rounded-(--sc-radius-md) border bg-(--sc-field) focus-within:border-(--sc-accent) focus-within:shadow-[0_0_0_3px_var(--sc-focus-glow)]",
-				invalid ? "border-(--sc-danger)" : "border-(--sc-border)",
+				"relative overflow-hidden rounded-(--sc-radius-md) border bg-(--sc-surface-input) focus-within:border-(--sc-accent) focus-within:shadow-[0_0_0_3px_var(--sc-focus-glow)]",
+				invalid ? "border-(--sc-danger)" : "border-(--sc-line-strong)",
 				className,
 			)}
 		>

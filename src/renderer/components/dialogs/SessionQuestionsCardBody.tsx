@@ -244,7 +244,7 @@ export function SessionQuestionsCardBody({
 			rows.length === 1 ? t("inbox.inline.collapsedOne") : t("inbox.inline.collapsedMany", { count: rows.length });
 		return createPortal(
 			<div
-				className="mb-2 flex items-center justify-between gap-2 rounded-(--sc-radius-lg) border border-(--sc-border-subtle) bg-(--sc-elevated) px-3 py-1.5 shadow-(--sc-shadow-sm)"
+				className="mb-2 flex items-center justify-between gap-2 rounded-(--sc-radius-lg) border border-(--sc-line) bg-(--sc-surface-popover) px-3 py-1.5 shadow-(--sc-shadow-sm)"
 				data-session-question-collapsed
 			>
 				<span className="flex min-w-0 items-center gap-2 text-sc-sm font-medium text-(--sc-text)">

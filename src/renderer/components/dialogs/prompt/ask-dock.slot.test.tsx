@@ -102,14 +102,14 @@ describe("AskDockSlot", () => {
 	it("caps the dock's cards only while a card waits", async () => {
 		await mount();
 		expect(askDock().style.getPropertyValue("--omp-prompt-room")).not.toBe("");
-		expect(dock().style.getPropertyValue("--omp-dock-room")).toBe("");
+		expect(dock().style.getPropertyValue("--sc-dock-room")).toBe("");
 
 		await showCard();
-		expect(dock().style.getPropertyValue("--omp-dock-room")).toBe("0px");
+		expect(dock().style.getPropertyValue("--sc-dock-room")).toBe("0px");
 		expect(dock().hasAttribute("data-dock-yielded")).toBe(true);
 
 		await closeCard();
-		expect(dock().style.getPropertyValue("--omp-dock-room")).toBe("");
+		expect(dock().style.getPropertyValue("--sc-dock-room")).toBe("");
 		expect(dock().hasAttribute("data-dock-yielded")).toBe(false);
 	});
 
@@ -119,7 +119,7 @@ describe("AskDockSlot", () => {
 		const element = dock();
 		await act(async () => root?.unmount());
 		root = null;
-		expect(element.style.getPropertyValue("--omp-dock-room")).toBe("");
+		expect(element.style.getPropertyValue("--sc-dock-room")).toBe("");
 		expect(element.hasAttribute("data-dock-yielded")).toBe(false);
 	});
 

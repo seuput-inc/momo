@@ -100,16 +100,16 @@ export function AccountCard({
 		<>
 			<div
 				className={cx(
-					"flex flex-wrap items-center gap-3 px-3.5 py-3 transition-colors",
+					"flex flex-wrap items-center gap-x-3 gap-y-1.5 px-3 py-2 transition-colors",
 					!account.enabled && "opacity-70",
 				)}
 				data-account-card={account.id}
 				data-account-enabled={account.enabled ? "true" : "false"}
 			>
-				<span className="flex size-8 shrink-0 items-center justify-center rounded-(--sc-radius-md) border border-(--sc-border) bg-(--sc-surface-1)">
+				<span className="flex size-8 shrink-0 items-center justify-center rounded-(--sc-radius-md) border border-(--sc-line-strong) bg-(--sc-surface-sidebar)">
 					<BackendMark backend={account.backend} className="size-4" />
 				</span>
-				<div className="min-w-0 flex-1">
+				<div className="min-w-0 flex-[1_1_14rem]" data-account-identity>
 					<div className="flex flex-wrap items-center gap-1.5">
 						<span className="truncate text-sc-md font-medium text-(--sc-text)">{account.label}</span>
 						{plan && (
@@ -133,7 +133,7 @@ export function AccountCard({
 						<p className="mt-0.5 text-sc-xs text-(--sc-danger)">{account.status.message}</p>
 					)}
 				</div>
-				<div className="flex shrink-0 items-center gap-1.5">
+				<div className="ml-auto flex max-w-full flex-wrap items-center gap-1.5">
 					<Switch
 						aria-label={t("accounts.action.toggleEnabled", { label: account.label })}
 						checked={account.enabled}

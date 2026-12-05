@@ -68,7 +68,7 @@ export function GithubNotifications({ target, targetKey }: Pick<GithubSectionPro
 					<ul aria-label={t("github.notifications.list")} className="flex flex-col">
 						{rows.map(row => (
 							<li
-								className="flex items-center gap-3 border-b border-(--sc-divider) px-2 py-2"
+								className="flex items-center gap-3 border-b border-(--sc-line) px-2 py-2"
 								data-github-notification={row.id}
 								key={row.id}
 							>

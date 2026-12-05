@@ -10,7 +10,6 @@
  */
 
 import { mix, withAlpha } from "./theme-color";
-import type { ThemeDefinition, ThemeTokens } from "./themes";
 
 export interface ThemePalette {
 	label: string;
@@ -18,16 +17,12 @@ export interface ThemePalette {
 	scheme: "dark" | "light";
 	/** Recognisable family a published palette comes from (shown in the picker), if any. */
 	origin?: string;
-	/** Page background. */
-	bg: string;
-	/** Sunken surface: sidebar, side panel, status bar, code blocks, terminal. */
-	sunken: string;
-	/** Cards and the user's message bubble. */
-	secondary: string;
-	/** Hover, secondary buttons, badges, progress track. */
-	tertiary: string;
-	/** Menus, modals, toasts. */
+	canvas: string;
+	rail: string;
+	sidebar: string;
 	elevated: string;
+	popover: string;
+	input: string;
 	text: string;
 	textSecondary: string;
 	muted: string;
@@ -35,7 +30,7 @@ export interface ThemePalette {
 	/** Decorative dividers and card edges. */
 	border: string;
 	borderMuted: string;
-	/** Interactive boundaries (inputs, buttons); at least 3:1 on the surfaces. */
+	/** Unfilled control boundary, at least 3:1 on the surfaces. */
 	borderStrong: string;
 	accent: string;
 	/** Hover and emphasis tone of the accent. */
@@ -113,17 +108,18 @@ export function ansiRow(palette: Pick<ThemePalette, "ansi" | "ansiBright" | "tex
 	return [...palette.ansi, ...bright];
 }
 
-export function buildTheme(p: ThemePalette): ThemeDefinition {
+export function buildTheme(p: ThemePalette) {
 	const dark = p.scheme === "dark";
+	const neutral = dark ? "#ffffff" : "#000000";
 	const wash = dark ? 0.12 : 0.1;
-	const tokens: ThemeTokens = {
+	const tokens = {
 		"--omp-accent": p.accent,
 		"--omp-accent-bright": p.accentBright,
 		"--omp-accent-dim": withAlpha(p.accent, 0.12),
 		"--omp-accent-glow": withAlpha(p.accent, 0.22),
-		"--omp-border": p.border,
+		"--omp-border": withAlpha(neutral, 0.08),
 		"--omp-border-accent": withAlpha(p.accent, 0.55),
-		"--omp-border-muted": p.borderMuted,
+		"--omp-border-muted": withAlpha(neutral, dark ? 0.14 : 0.13),
 		"--omp-border-strong": p.borderStrong,
 		"--omp-success": p.success,
 		"--omp-success-dim": withAlpha(p.success, 0.12),
@@ -139,97 +135,97 @@ export function buildTheme(p: ThemePalette): ThemeDefinition {
 		"--omp-working": p.working ?? p.warning,
 		"--omp-text": p.text,
 		"--omp-text-secondary": p.textSecondary,
-		"--omp-bg-primary": p.bg,
-		"--omp-bg-secondary": p.secondary,
-		"--omp-bg-tertiary": p.tertiary,
-		"--omp-bg-elevated": p.elevated,
-		"--omp-selected-bg": withAlpha(p.text, 0.07),
-		"--omp-user-msg-bg": p.secondary,
-		"--omp-user-msg-border": p.border,
-		"--omp-custom-msg-bg": p.secondary,
-		"--omp-code-bg": p.sunken,
-		"--omp-tool-pending-bg": p.secondary,
-		"--omp-tool-error-bg": withAlpha(p.error, dark ? 0.07 : 0.06),
-		"--omp-tool-output": p.textSecondary,
-		"--omp-tool-rail-running": "var(--omp-accent)",
-		"--omp-tool-rail-done": p.success,
-		"--omp-tool-rail-error": p.error,
-		"--omp-md-heading": p.text,
-		"--omp-md-link": p.link ?? p.accent,
-		"--omp-md-link-url": p.muted,
-		"--omp-md-code": p.inlineCode,
-		"--omp-md-code-block": p.text,
-		"--omp-md-code-block-border": p.border,
-		"--omp-md-quote": p.textSecondary,
-		"--omp-md-quote-border": mix(p.border, p.borderStrong, 0.4),
-		"--omp-md-hr": p.borderMuted,
-		"--omp-md-list-bullet": p.muted,
-		"--omp-diff-added": p.success,
-		"--omp-diff-added-bg": p.diffAddedBg ?? withAlpha(p.success, wash),
-		"--omp-diff-removed": p.error,
-		"--omp-diff-removed-bg": p.diffRemovedBg ?? withAlpha(p.error, wash),
-		"--omp-diff-context": p.muted,
-		"--omp-syntax-comment": p.syntax.comment,
-		"--omp-syntax-keyword": p.syntax.keyword,
-		"--omp-syntax-function": p.syntax.function,
-		"--omp-syntax-variable": p.syntax.variable,
-		"--omp-syntax-string": p.syntax.string,
-		"--omp-syntax-number": p.syntax.number,
-		"--omp-syntax-type": p.syntax.type,
-		"--omp-syntax-operator": p.syntax.operator,
-		"--omp-syntax-punctuation": p.syntax.punctuation,
-		"--omp-thinking-off": p.dim,
-		"--omp-thinking-minimal": p.muted,
-		"--omp-thinking-low": p.textSecondary,
-		"--omp-thinking-medium": p.accent,
-		"--omp-thinking-high": p.accentBright,
-		"--omp-thinking-xhigh": p.text,
-		"--omp-status-bg": p.sunken,
-		"--omp-status-model": p.textSecondary,
-		"--omp-status-path": p.muted,
-		"--omp-status-git-clean": p.success,
-		"--omp-status-git-dirty": p.warning,
-		"--omp-status-context": p.textSecondary,
-		"--omp-status-spend": p.textSecondary,
-		"--omp-status-subagents": "var(--omp-accent)",
-		"--omp-status-muted": p.muted,
-		"--omp-status-dim": p.dim,
-		"--omp-status-text": p.text,
+		"--omp-bg-primary": p.canvas,
+		"--omp-bg-secondary": p.elevated,
+		"--omp-bg-tertiary": p.rail,
+		"--omp-bg-elevated": p.popover,
+		"--omp-selected-bg": withAlpha(neutral, dark ? 0.08 : 0.06),
+		"--sc-user-msg-bg": p.elevated,
+		"--sc-user-msg-border": withAlpha(neutral, 0.08),
+		"--sc-custom-msg-bg": p.elevated,
+		"--omp-code-bg": p.sidebar,
+		"--sc-tool-pending-bg": p.elevated,
+		"--sc-tool-error-bg": withAlpha(p.error, dark ? 0.07 : 0.06),
+		"--sc-tool-output": p.textSecondary,
+		"--sc-tool-rail-running": "var(--omp-accent)",
+		"--sc-tool-rail-done": p.success,
+		"--sc-tool-rail-error": p.error,
+		"--sc-md-heading": p.text,
+		"--sc-md-link": p.link ?? p.accent,
+		"--sc-md-link-url": p.muted,
+		"--sc-md-code": p.inlineCode,
+		"--sc-md-code-block": p.text,
+		"--sc-md-code-block-border": withAlpha(neutral, 0.08),
+		"--sc-md-quote": p.textSecondary,
+		"--sc-md-quote-border": mix(p.border, p.borderStrong, 0.4),
+		"--sc-md-hr": withAlpha(neutral, 0.08),
+		"--sc-md-list-bullet": p.muted,
+		"--sc-diff-added": p.success,
+		"--sc-diff-added-bg": p.diffAddedBg ?? withAlpha(p.success, wash),
+		"--sc-diff-removed": p.error,
+		"--sc-diff-removed-bg": p.diffRemovedBg ?? withAlpha(p.error, wash),
+		"--sc-diff-context": p.muted,
+		"--sc-syntax-comment": p.syntax.comment,
+		"--sc-syntax-keyword": p.syntax.keyword,
+		"--sc-syntax-function": p.syntax.function,
+		"--sc-syntax-variable": p.syntax.variable,
+		"--sc-syntax-string": p.syntax.string,
+		"--sc-syntax-number": p.syntax.number,
+		"--sc-syntax-type": p.syntax.type,
+		"--sc-syntax-operator": p.syntax.operator,
+		"--sc-syntax-punctuation": p.syntax.punctuation,
+		"--sc-thinking-off": p.dim,
+		"--sc-thinking-minimal": p.muted,
+		"--sc-thinking-low": p.textSecondary,
+		"--sc-thinking-medium": p.accent,
+		"--sc-thinking-high": p.accentBright,
+		"--sc-thinking-xhigh": p.text,
+		"--omp-status-bg": p.sidebar,
+		"--sc-status-model": p.textSecondary,
+		"--sc-status-path": p.muted,
+		"--sc-status-git-clean": p.success,
+		"--sc-status-git-dirty": p.warning,
+		"--sc-status-context": p.textSecondary,
+		"--sc-status-spend": p.textSecondary,
+		"--sc-status-subagents": "var(--omp-accent)",
+		"--sc-status-muted": p.muted,
+		"--sc-status-dim": p.dim,
+		"--sc-status-text": p.text,
 		"--omp-muted": p.muted,
 		"--omp-dim": p.dim,
-		"--omp-link": p.link ?? p.accent,
-		"--omp-custom-msg-label": p.accent,
-		"--omp-input-bg": dark ? p.secondary : p.elevated,
-		"--omp-input-border": p.borderStrong,
+		"--sc-link": p.link ?? p.accent,
+		"--sc-custom-msg-label": p.accent,
+		"--omp-input-bg": p.input,
+		"--omp-input-border": withAlpha(neutral, dark ? 0.14 : 0.13),
 		"--omp-input-focus-border": p.focusRing ?? p.accent,
 		"--omp-input-glow": withAlpha(p.focusRing ?? p.accent, 0.22),
 		"--omp-btn-primary-bg": p.accent,
 		"--omp-btn-primary-text": p.onAccent,
-		"--omp-btn-secondary-bg": p.tertiary,
+		"--omp-btn-secondary-bg": p.rail,
 		"--omp-btn-danger-bg": p.error,
 		"--omp-btn-danger-text": p.onError,
-		"--omp-badge-bg": p.tertiary,
+		"--omp-badge-bg": p.rail,
 		"--omp-badge-text": p.textSecondary,
 		"--omp-badge-accent": p.accent,
 		"--omp-overlay-bg": p.overlay,
-		"--omp-modal-bg": p.elevated,
+		"--omp-modal-bg": p.popover,
 		"--omp-modal-border": p.border,
-		"--omp-toast-bg": p.elevated,
+		"--omp-toast-bg": p.popover,
 		"--omp-toast-text": p.text,
 		"--omp-toast-border": p.border,
-		"--omp-progress-bg": p.tertiary,
+		"--omp-progress-bg": p.rail,
 		"--omp-progress-fill": p.accent,
-		"--omp-sidebar-bg": p.sunken,
+		"--omp-sidebar-bg": p.sidebar,
 		"--omp-sidebar-item-hover": withAlpha(p.text, 0.05),
 		"--omp-sidebar-item-active": withAlpha(p.text, 0.07),
 		"--omp-selection-bg": p.selection ?? withAlpha(p.accent, 0.24),
-		"--omp-scrollbar-thumb": mix(p.bg, p.borderStrong, 0.6),
+		"--omp-scrollbar-thumb": mix(p.canvas, p.borderStrong, 0.6),
 		"--omp-scrollbar-track": "transparent",
 		"--omp-streaming-cursor": "var(--omp-accent)",
-		"--omp-panel-bg": p.sunken,
+		"--omp-panel-bg": p.sidebar,
 		"--omp-panel-border": p.borderMuted,
 		"--omp-panel-header": p.muted,
-		"--omp-titlebar-bg": p.bg,
+		"--omp-titlebar-bg": p.sidebar,
 		"--omp-titlebar-text": p.text,
 		// Orca's three elevations (main.css, ui/menu-surface.ts, ui/dialog.tsx): a hairline lift, a floating menu, a dialog
 		// with a top highlight.

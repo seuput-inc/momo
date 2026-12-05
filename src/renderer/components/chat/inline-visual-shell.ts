@@ -62,7 +62,6 @@ export interface VisualThemeTokens {
 	textSubtle: string;
 	border: string;
 	borderSubtle: string;
-	divider: string;
 	accent: string;
 	success: string;
 	warning: string;
@@ -172,7 +171,6 @@ export function buildVisualThemeCss(tokens: VisualThemeTokens): string {
 	const textSubtle = safeCssValue(tokens.textSubtle, dark ? "#71717a" : "#a1a1aa");
 	const border = safeCssValue(tokens.border, dark ? "rgba(255,255,255,0.14)" : "rgba(0,0,0,0.12)");
 	const borderSubtle = safeCssValue(tokens.borderSubtle, dark ? "rgba(255,255,255,0.09)" : "rgba(0,0,0,0.08)");
-	const divider = safeCssValue(tokens.divider, dark ? "rgba(255,255,255,0.08)" : "rgba(0,0,0,0.07)");
 	const accent = safeCssValue(tokens.accent, dark ? "#60a5fa" : "#2563eb");
 	const success = safeCssValue(tokens.success, dark ? "#4ade80" : "#16a34a");
 	const warning = safeCssValue(tokens.warning, dark ? "#fbbf24" : "#d97706");
@@ -192,18 +190,17 @@ export function buildVisualThemeCss(tokens: VisualThemeTokens): string {
 	return [
 		":root {",
 		`  color-scheme: ${tokens.scheme};`,
-		`  --sc-bg: ${bg};`,
-		`  --sc-surface-1: ${surface1};`,
-		`  --sc-surface-2: ${surface2};`,
-		`  --sc-elevated: ${elevated};`,
-		`  --sc-code-bg: ${codeBg};`,
+		`  --sc-surface-canvas: ${bg};`,
+		`  --sc-surface-sidebar: ${surface1};`,
+		`  --sc-surface-elevated: ${surface2};`,
+		`  --sc-surface-popover: ${elevated};`,
+		`  --sc-surface-elevated: ${codeBg};`,
 		`  --sc-text: ${text};`,
 		`  --sc-text-secondary: ${textSecondary};`,
 		`  --sc-text-muted: ${textMuted};`,
 		`  --sc-text-subtle: ${textSubtle};`,
-		`  --sc-border: ${border};`,
-		`  --sc-border-subtle: ${borderSubtle};`,
-		`  --sc-divider: ${divider};`,
+		`  --sc-line-strong: ${border};`,
+		`  --sc-line: ${borderSubtle};`,
 		`  --sc-accent: ${accent};`,
 		`  --sc-success: ${success};`,
 		`  --sc-warning: ${warning};`,

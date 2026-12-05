@@ -204,7 +204,7 @@ export function MarkdownComposer({
 				) : (
 					<div
 						aria-label={t("markdownComposer.preview")}
-						className="min-h-20 rounded-(--sc-radius-md) border border-(--sc-border-subtle) px-3 py-2 text-sc-sm"
+						className="min-h-20 rounded-(--sc-radius-md) border border-(--sc-line) px-3 py-2 text-sc-sm"
 						role="region"
 					>
 						{value.trim() ? (
@@ -217,7 +217,7 @@ export function MarkdownComposer({
 				{tab === "write" && listOpen && (
 					<div
 						aria-label={t("markdownComposer.mentions")}
-						className="omp-floating absolute left-0 z-10 mt-1 flex max-h-64 w-64 flex-col overflow-y-auto rounded-(--sc-radius-md) border border-(--sc-border-subtle) p-1"
+						className="omp-floating absolute left-0 z-10 mt-1 flex max-h-64 w-64 flex-col overflow-y-auto rounded-(--sc-radius-md) border border-(--sc-line) p-1"
 						id={listId}
 						role="listbox"
 					>

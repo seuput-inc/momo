@@ -110,7 +110,7 @@ function tabBox(variant: TabsVariant, active: boolean, compact: boolean | undefi
 		return cx(
 			"omp-pressable h-(--sc-hit-min) rounded-(--sc-radius-sm)",
 			active
-				? "bg-(--sc-elevated) text-(--sc-text) shadow-(--sc-shadow-sm)"
+				? "bg-(--sc-surface-popover) text-(--sc-text) shadow-(--sc-shadow-sm)"
 				: "text-(--sc-text-muted) hover:text-(--sc-text)",
 		);
 	}
@@ -236,10 +236,10 @@ export function Tabs({
 						: "items-center overflow-x-auto overflow-y-hidden",
 					!vertical &&
 						(segmented
-							? "inline-flex gap-0.5 rounded-(--sc-radius-md) bg-(--sc-surface-3) p-0.5"
+							? "inline-flex gap-0.5 rounded-(--sc-radius-md) bg-(--sc-selected) p-0.5"
 							: variant === "pills"
 								? "flex gap-1"
-								: "flex gap-1 border-b border-(--sc-divider)"),
+								: "flex gap-1 border-b border-(--sc-line)"),
 					className,
 				)}
 				onBlur={event => {
@@ -285,7 +285,7 @@ export function Tabs({
 							{tab.leading !== undefined && <span className="inline-flex shrink-0">{tab.leading}</span>}
 							<span className="min-w-0 truncate">{tab.labelContent ?? tab.label}</span>
 							{tab.badge !== undefined && (
-								<span className="ml-0.5 rounded-(--sc-radius-full) bg-(--sc-surface-3) px-1.5 text-sc-2xs tabular-nums text-(--sc-text-muted)">
+								<span className="ml-0.5 rounded-(--sc-radius-full) bg-(--sc-selected) px-1.5 text-sc-2xs tabular-nums text-(--sc-text-muted)">
 									{tab.badge}
 								</span>
 							)}

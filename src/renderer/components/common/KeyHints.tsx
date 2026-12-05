@@ -35,7 +35,7 @@ export function KeyHints({ hints, children, className, ...data }: KeyHintsProps)
 		<div
 			{...data}
 			className={cx(
-				"flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-(--sc-divider) px-3 py-1.5 text-sc-xs text-(--sc-text-muted)",
+				"flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-(--sc-line) px-3 py-1.5 text-sc-xs text-(--sc-text-muted)",
 				className,
 			)}
 		>

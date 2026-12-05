@@ -1,22 +1,22 @@
 /* Sidebar-only polish; shared controls and the theme scales stay unchanged. */
 /* A session row is two fixed lines whatever its title (the owner's approved design, 15 Nov 2026): the repository's
    picture spans both, the title is the first, the state, branch, family count and ⋯ the second.
-   Its density is ONE token, `--omp-session-row-h`, set once here (the owner's "slim" choice, 19 Nov 2026: 40 px for a
+   Its density is ONE token, `--sc-session-row-h`, set once here (the owner's "slim" choice, 19 Nov 2026: 40 px for a
    mouse, 48 px under a finger, whose 44 px hit height stays). The picture, the row's padding and the project, Chats and
    archive headers follow from it. The empty place a row leaves while the person points at the list
    (`data-sidebar-gap`, layout/sidebar/sidebar-hold.ts) is the same height. */
 :is(.omp-session-sidebar, .omp-sidebar-session-rename) {
-	--omp-session-row-h: 2.5rem;
-	--omp-session-pic: calc(var(--omp-session-row-h) - 1rem);
+	--sc-session-row-h: 2.5rem;
+	--sc-session-pic: calc(var(--sc-session-row-h) - 1rem);
 	/* The two lines' content (a 1.25 line-height title, an 18 px second line) is 36 px; the rest is the padding. */
-	--omp-session-pad: max(0px, calc((var(--omp-session-row-h) - 2.25rem) / 2));
-	--omp-sidebar-head-h: calc(var(--omp-session-row-h) * 0.6);
+	--sc-session-pad: max(0px, calc((var(--sc-session-row-h) - 2.25rem) / 2));
+	--sc-sidebar-head-h: calc(var(--sc-session-row-h) * 0.6);
 }
 
 html[data-input="touch"] :is(.omp-session-sidebar, .omp-sidebar-session-rename) {
-	--omp-session-row-h: 3rem;
-	--omp-session-pic: 1.75rem;
-	--omp-sidebar-head-h: 2rem;
+	--sc-session-row-h: 3rem;
+	--sc-session-pic: 1.75rem;
+	--sc-sidebar-head-h: 2rem;
 }
 
 /* The sidebar is rows to press and drag, not text to select (the owner's report: a drag across rows selected their
@@ -36,11 +36,11 @@ html[data-input="touch"] :is(.omp-session-sidebar, .omp-sidebar-session-rename) 
 .omp-session-sidebar .omp-sidebar-session-row,
 .omp-session-sidebar [data-sidebar-gap="session"],
 .omp-sidebar-session-rename {
-	min-height: var(--omp-session-row-h);
+	min-height: var(--sc-session-row-h);
 }
 
 .omp-session-sidebar .omp-sidebar-session-row {
-	padding-block: var(--omp-session-pad);
+	padding-block: var(--sc-session-pad);
 }
 
 .omp-session-sidebar .omp-sidebar-session-row button[data-roving-item] {
@@ -75,7 +75,7 @@ html[data-input="touch"] .omp-sidebar-bot-fold {
 /* A project, Chats or archive header (`.omp-sidebar-head`): 24 px for a mouse at the slim density, its two buttons
    square to it; under a finger 32 px (mobile.css raises a project header to `--sc-row-touch`). */
 .omp-session-sidebar .omp-sidebar-head {
-	height: var(--omp-sidebar-head-h);
+	height: var(--sc-sidebar-head-h);
 	transition: background-color var(--sc-duration-instant) var(--sc-ease-standard);
 }
 
@@ -94,18 +94,19 @@ html[data-input="touch"] .omp-sidebar-bot-fold {
 }
 
 html:not([data-input="touch"]) .omp-session-sidebar .omp-sidebar-head {
-	--sc-control-sm: var(--omp-sidebar-head-h);
+	--sc-control-sm: var(--sc-sidebar-head-h);
 }
 
 /* The second line's controls are 18 px: the family chip and the ⋯ (an 18 px square, so the branch beside a chip keeps
    a short name whole in a 248 px sidebar) keep the row at two lines. Under a finger mobile.css widens the ⋯ to its
    44 px slot and both hit areas past the line without growing it. */
-.omp-session-sidebar .omp-sidebar-session-row :is(.omp-family-chip, [data-sidebar-row-menu]) {
+.omp-session-sidebar .omp-sidebar-session-row .omp-family-chip {
 	height: 1.125rem;
 }
 
 .omp-session-sidebar .omp-sidebar-session-row [data-sidebar-row-menu] {
-	width: 1.125rem;
+	width: var(--sc-button-sm);
+	height: var(--sc-button-sm);
 }
 
 /* A session row out of view skips style, layout and paint. With 500 stored
@@ -119,7 +120,7 @@ html:not([data-input="touch"]) .omp-session-sidebar .omp-sidebar-head {
 	   `auto var(--sc-control-lg)` a row never rendered stood 44px against a
 	   rendered 36px, and with the list's scroll anchoring off, each row above the
 	   view that rendered while scrolling up moved the rows on screen by 8px. */
-	contain-intrinsic-size: auto calc(var(--omp-session-row-h) - 2 * var(--omp-session-pad));
+	contain-intrinsic-size: auto calc(var(--sc-session-row-h) - 2 * var(--sc-session-pad));
 }
 
 /* The session list keeps its scrollbar's room whether it scrolls or not, so a row's width is its own and never how
@@ -235,11 +236,11 @@ html:not([data-shell]) .omp-session-sidebar {
 	padding-left: calc(var(--sc-space-2) + var(--sc-icon-md));
 }
 
-/* A project header, this computer's and a paired computer's alike: `--omp-sidebar-head-h` for a mouse (24 px at the
+/* A project header, this computer's and a paired computer's alike: `--sc-sidebar-head-h` for a mouse (24 px at the
    slim density). Under a finger mobile.css makes this computer's a `--sc-row-touch` row; a paired computer's keeps
    `--sc-control-lg`, as before. */
 .omp-session-sidebar :is([data-workspace-group], [data-device-group] > div:first-child) {
-	min-height: var(--omp-sidebar-head-h);
+	min-height: var(--sc-sidebar-head-h);
 }
 
 html[data-input="touch"] .omp-session-sidebar [data-device-group] > div:first-child {
@@ -433,7 +434,7 @@ html[data-input="touch"] .omp-session-sidebar [data-device-group] > div:first-ch
 .omp-session-sidebar [data-sidebar-bots] {
 	padding-bottom: var(--sc-space-1-5);
 	margin-bottom: var(--sc-space-1-5);
-	border-bottom: var(--sc-hairline) solid var(--sc-sidebar-section-divider);
+	border-bottom: var(--sc-hairline) solid var(--sc-line-strong);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -462,7 +463,7 @@ html[data-input="touch"] .omp-session-sidebar [data-device-group] > div:first-ch
 	overscroll-behavior: contain;
 }
 
-/* The status bar's popover takes the room above the bar (the popover's `--omp-popover-room`) and scrolls its rows. */
+/* The status bar's popover takes the room above the bar (the popover's `--sc-popover-room`) and scrolls its rows. */
 /* The usage popover is wider than the kit's 22.5rem popover: a row holds a name, a plan and a reset on one line. */
 .omp-status-usage-popover {
 	width: min(27rem, calc(100vw - 1rem));
@@ -471,7 +472,7 @@ html[data-input="touch"] .omp-session-sidebar [data-device-group] > div:first-ch
 
 .omp-status-usage-popover .omp-usage-panel,
 .omp-status-usage-popover .omp-usage-detail {
-	max-height: min(36rem, var(--omp-popover-room, 70dvh));
+	max-height: min(36rem, var(--sc-popover-room, 70dvh));
 }
 
 /* A row's detail panel (`UsageProviderDetail.tsx`) stands beside the list in a popover with room for both, and in its
@@ -485,7 +486,7 @@ html[data-input="touch"] .omp-session-sidebar [data-device-group] > div:first-ch
 .omp-usage-split > .omp-usage-detail {
 	overflow-y: auto;
 	overscroll-behavior: contain;
-	border-left: 1px solid var(--sc-divider);
+	border-left: 1px solid var(--sc-line);
 	margin-left: 0.5rem;
 	padding-left: 0.5rem;
 }
@@ -545,27 +546,27 @@ html[data-input="touch"] .omp-session-sidebar [data-device-group] > div:first-ch
 }
 
 .omp-usage-mark > svg {
-	width: 12px;
-	height: 12px;
+	width: var(--sc-icon-sm);
+	height: var(--sc-icon-sm);
 }
 
 /* The left side's first level (Orca's app rail, `components/app-rail/AppRail.tsx`): a 40 px column of 28 px icon
-   buttons 10 px apart beside the list, the list's surface, always shown where the list docks. `--omp-rail-w` is
+   buttons 10 px apart beside the list, the list's surface, always shown where the list docks. `--sc-rail-w` is
    boot-shell-geometry.json `railPx` (boot-shell-geometry.test.ts). Sessions and the pages on top; Settings and Help at
    the foot. The current place is the selected wash; a count rides the icon's top right, cut out of the rail's color. */
 .omp-app-rail {
-	--omp-rail-w: 40px;
+	--sc-rail-w: 40px;
 	display: flex;
 	flex-direction: column;
 	flex-shrink: 0;
-	width: var(--omp-rail-w);
+	width: var(--sc-rail-w);
 	height: 100%;
 	min-height: 0;
 	/* Above the list beside it: a touch at a fraction of a pixel past the rail's last column (39.5, 39.75) is the
 	   rail's button, never the list's header the browser's hit test would otherwise prefer there. */
 	position: relative;
 	z-index: 1;
-	background: var(--sc-surface-1);
+	background: var(--sc-surface-rail);
 	-webkit-user-select: none;
 	user-select: none;
 }
@@ -578,7 +579,7 @@ html[data-input="touch"] .omp-session-sidebar [data-device-group] > div:first-ch
 	position: absolute;
 	inset-block: 0;
 	right: 0;
-	border-right: var(--sc-hairline) solid var(--sc-divider);
+	border-right: var(--sc-hairline) solid var(--sc-line);
 	pointer-events: none;
 }
 
@@ -609,8 +610,8 @@ html[data-input="touch"] .omp-session-sidebar [data-device-group] > div:first-ch
 }
 
 .omp-app-rail .omp-app-rail-item {
-	width: 28px;
-	height: 28px;
+	width: min(32px, var(--sc-button-md));
+	height: min(32px, var(--sc-button-md));
 	color: var(--sc-text-secondary);
 }
 
@@ -626,5 +627,5 @@ html[data-input="touch"] .omp-session-sidebar [data-device-group] > div:first-ch
 	min-width: 16px;
 	justify-content: center;
 	pointer-events: none;
-	box-shadow: 0 0 0 2px var(--sc-surface-1);
+	box-shadow: 0 0 0 2px var(--sc-surface-sidebar);
 }

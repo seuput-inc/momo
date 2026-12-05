@@ -49,7 +49,7 @@ function PoolFigures({ entry, t }: { entry: UsageEntry; t: Translate }) {
 	const pools = windowPools(entry.windows.filter(window => window.used !== undefined));
 	return pools.map((pool, index) => (
 		<span className="inline-flex items-center gap-1" data-usage-chip-pool={pool.group ?? ""} key={pool.group ?? ""}>
-			{index > 0 && <span className="text-(--sc-divider)">|</span>}
+			{index > 0 && <span className="text-(--sc-line)">|</span>}
 			{pool.group && <span className="text-(--sc-text)">{pool.group}</span>}
 			{[...pool.windows]
 				.sort((a, b) => (a.durationMs ?? 0) - (b.durationMs ?? 0))
@@ -168,7 +168,7 @@ export function UsageStrip() {
 							key={entry.key}
 							title={`${identity.account}: ${t(entry.state.state === "auth_expired" ? "usageView.state.authExpired" : "usageView.state.refreshFailed")}`}
 						>
-							<AlertTriangle aria-hidden className="size-3" />
+							<AlertTriangle aria-hidden className="size-(--sc-icon-sm)" />
 							<ProviderMark className="omp-usage-mark" provider={identity.mark} />
 						</span>
 					);
@@ -178,7 +178,7 @@ export function UsageStrip() {
 			<Popover
 				anchorRef={anchor}
 				ariaLabel={t("usageView.title")}
-				className="omp-status-usage-popover bg-(--sc-elevated) p-2 backdrop-blur-none"
+				className="omp-status-usage-popover bg-(--sc-surface-popover) p-2 backdrop-blur-none"
 				onClose={close}
 				open={open}
 				placement="top-start"

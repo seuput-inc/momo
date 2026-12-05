@@ -75,7 +75,7 @@ export function Switch({
 					TRACK[size],
 					checked
 						? "border-transparent bg-(--sc-accent) group-hover/switch:bg-(--sc-accent-hover)"
-						: "border-(--sc-border) bg-(--sc-field) group-hover/switch:border-(--sc-border-strong)",
+						: "border-(--sc-line-strong) bg-(--sc-surface-input) group-hover/switch:border-(--sc-line-strong)",
 				)}
 			>
 				<span

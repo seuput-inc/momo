@@ -27,9 +27,9 @@ describe("themes are distinct", () => {
 		return [
 			tokens["--omp-bg-primary"],
 			tokens["--omp-accent"],
-			tokens["--omp-syntax-keyword"],
-			tokens["--omp-syntax-string"],
-			tokens["--omp-syntax-function"],
+			tokens["--sc-syntax-keyword"],
+			tokens["--sc-syntax-string"],
+			tokens["--sc-syntax-function"],
 		];
 	};
 	const sameScheme = NAMES.flatMap(a =>

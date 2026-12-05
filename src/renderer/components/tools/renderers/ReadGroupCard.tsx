@@ -64,7 +64,7 @@ export function ReadGroupCard({
 		if (forceOpen) setOpen(true);
 	}, [forceOpen]);
 	const rows = mergeReadGroupEntries(entries);
-	const pad = inset ? "py-0.5" : "ps-(--omp-editorial-inset) pe-(--omp-editorial-edge) py-0.5";
+	const pad = inset ? "py-0.5" : "ps-(--sc-editorial-inset) pe-(--sc-editorial-edge) py-0.5";
 
 	// One primitive snapshot for this group's calls: unrelated tool events
 	// never re-render historical read groups.
@@ -87,7 +87,7 @@ export function ReadGroupCard({
 		<div className={cx("omp-read-group", pad)}>
 			<DisclosureButton
 				chevron="end"
-				chevronClassName="size-3.5 text-(--sc-text-subtle)"
+				chevronClassName="size-(--sc-icon-sm) text-(--sc-text-subtle)"
 				className={cx("omp-read-group-header", TOOL_ROW_CLASS)}
 				onToggle={() => setOpen(value => !value)}
 				open={open}

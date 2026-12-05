@@ -11,7 +11,7 @@
 import { type InputHTMLAttributes, type Ref, useCallback } from "react";
 import { cx } from "../../lib/format";
 
-const BOX = "size-4 shrink-0 cursor-pointer accent-(--sc-accent) disabled:cursor-not-allowed";
+const BOX = "omp-choice size-4 shrink-0 cursor-pointer accent-(--sc-accent) disabled:cursor-not-allowed";
 
 export interface CheckboxProps extends Omit<InputHTMLAttributes<HTMLInputElement>, "type"> {
 	/** The mixed state of a select-all box. */

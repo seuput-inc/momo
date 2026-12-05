@@ -211,8 +211,8 @@ export function ApprovalCard({
 				if (choice) choose(choice.key);
 			}}
 		>
-			<div className="mb-3 overflow-hidden rounded-(--sc-radius-lg) border border-(--sc-code-border) bg-(--sc-code-bg)">
-				<div className="flex items-center gap-2 border-b border-(--sc-divider) bg-(--sc-surface-1) px-3 py-1.5">
+			<div className="mb-3 overflow-hidden rounded-(--sc-radius-lg) border border-(--sc-line) bg-(--sc-surface-elevated)">
+				<div className="flex items-center gap-2 border-b border-(--sc-line) bg-(--sc-surface-sidebar) px-3 py-1.5">
 					<Terminal aria-hidden className="size-3.5 shrink-0 text-(--sc-text-muted)" />
 					<span className="truncate font-mono text-sc-sm font-semibold text-(--sc-text)">{toolName}</span>
 				</div>

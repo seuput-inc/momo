@@ -251,7 +251,7 @@ export function PreviewStreamView({ active, tab }: { active: boolean; tab: strin
 	};
 
 	return (
-		<div className="absolute inset-0 overflow-hidden bg-(--sc-surface-1)" data-preview-stream ref={surface}>
+		<div className="absolute inset-0 overflow-hidden bg-(--sc-surface-sidebar)" data-preview-stream ref={surface}>
 			{shown ? (
 				<img
 					alt={t("panel.preview.stream.frame")}
@@ -316,13 +316,13 @@ export function PreviewStreamView({ active, tab }: { active: boolean; tab: strin
 			/>
 			{composing.trim() && (
 				<div
-					className="pointer-events-none absolute inset-x-3 bottom-14 rounded-(--sc-radius-md) border border-(--sc-border) bg-(--sc-elevated) px-3 py-2 text-sc-md text-(--sc-text)"
+					className="pointer-events-none absolute inset-x-3 bottom-14 rounded-(--sc-radius-md) border border-(--sc-line-strong) bg-(--sc-surface-popover) px-3 py-2 text-sc-md text-(--sc-text)"
 					data-preview-stream-composing
 				>
 					{composing}
 				</div>
 			)}
-			<div className="absolute right-2 bottom-2 flex gap-1 rounded-(--sc-radius-md) bg-(--sc-elevated) p-0.5 shadow-sm">
+			<div className="absolute right-2 bottom-2 flex gap-1 rounded-(--sc-radius-md) bg-(--sc-surface-popover) p-0.5 shadow-sm">
 				<IconButton
 					data-preview-stream-copy
 					icon={<Copy />}
@@ -361,7 +361,7 @@ export function PreviewStreamView({ active, tab }: { active: boolean; tab: strin
 					{dialog?.kind === "prompt" && (
 						<input
 							aria-label={t("panel.preview.stream.dialog.input")}
-							className="h-(--sc-control-md) w-full rounded-(--sc-radius-sm) border border-(--sc-border) bg-(--sc-field) px-2 text-(--sc-text) focus-visible:outline-(length:--sc-focus-width) focus-visible:outline-(--sc-focus-ring)"
+							className="h-(--sc-control-md) w-full rounded-(--sc-radius-sm) border border-(--sc-line-strong) bg-(--sc-surface-input) px-2 text-(--sc-text) focus-visible:outline-(length:--sc-focus-width) focus-visible:outline-(--sc-focus-ring)"
 							data-preview-dialog-input
 							onChange={event => setAnswer(event.target.value)}
 							onKeyDown={event => {

@@ -372,7 +372,7 @@ export function SshSection() {
 							</section>
 
 							<aside className="ssh-detail-pane min-w-0 overflow-y-auto p-4">
-								<div className="mb-4 flex items-start gap-2 border-b border-(--sc-divider) pb-3">
+								<div className="mb-4 flex items-start gap-2 border-b border-(--sc-line) pb-3">
 									<div className="min-w-0 flex-1">
 										<h3 className="truncate text-sc-md font-semibold text-(--sc-text)">
 											{creating ? t("ssh.newHost") : draft.name || t("ssh.selectHost")}
@@ -461,7 +461,7 @@ export function SshSection() {
 									/>
 								</div>
 
-								<div className="mt-4 flex items-center justify-end gap-2 border-t border-(--sc-divider) pt-3">
+								<div className="mt-4 flex items-center justify-end gap-2 border-t border-(--sc-line) pt-3">
 									{selected?.editable && !creating && (
 										<IconButton
 											disabled={!sidecarReady || saving || testing || loading || deleting}

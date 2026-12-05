@@ -41,7 +41,7 @@ export function CodeStep({ flow }: { flow: Extract<GithubLoginFlow, { state: "co
 		<div className="mt-3 flex min-w-0 flex-col gap-3" data-testid="github-device-code">
 			<div className="flex flex-wrap items-center gap-2">
 				<span className="text-sc-sm text-(--sc-text-muted)">{t("githubAuth.code.label")}</span>
-				<code className="rounded-(--sc-radius-sm) border border-(--sc-border-subtle) px-2 py-0.5 font-mono text-sc-xl font-semibold tracking-widest text-(--sc-text) select-all">
+				<code className="rounded-(--sc-radius-sm) border border-(--sc-line) px-2 py-0.5 font-mono text-sc-xl font-semibold tracking-widest text-(--sc-text) select-all">
 					{flow.code}
 				</code>
 				<CopyButton label={t("githubAuth.code.copy")} text={flow.code} />

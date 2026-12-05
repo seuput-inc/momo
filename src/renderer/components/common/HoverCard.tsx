@@ -136,7 +136,7 @@ export function HoverCard({ content, children }: HoverCardProps) {
 								left: position?.left ?? 0,
 								top: position?.top ?? 0,
 								visibility: position ? undefined : "hidden",
-								"--omp-pop-origin": "top left",
+								"--sc-pop-origin": "top left",
 							} as CSSProperties
 						}
 					>

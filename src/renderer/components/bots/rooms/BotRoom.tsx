@@ -226,7 +226,7 @@ function RoomChat({ room, members }: { room: Room; members: readonly Bot[] }) {
 				)}
 			</div>
 			{asking.length > 0 && (
-				<div className="flex flex-col gap-1 border-t border-(--sc-border-subtle) px-4 py-2" data-bot-room-asks>
+				<div className="flex flex-col gap-1 border-t border-(--sc-line) px-4 py-2" data-bot-room-asks>
 					{asking.map(({ bot, ask }) => (
 						<div className="flex items-center gap-2 text-sc-sm" key={bot.id}>
 							<StatusDot decorative tone="attention" />
@@ -247,7 +247,7 @@ function RoomChat({ room, members }: { room: Room; members: readonly Bot[] }) {
 					))}
 				</div>
 			)}
-			<div className="border-t border-(--sc-border-subtle) px-3 py-2" data-bot-room-box>
+			<div className="border-t border-(--sc-line) px-3 py-2" data-bot-room-box>
 				<div className="flex items-end gap-2">
 					<MenuButton
 						icon={<AtSign />}
@@ -311,7 +311,7 @@ function RoomPost({
 				{bot ? (
 					<BotAvatar bot={bot} size={24} />
 				) : (
-					<span aria-hidden className="block size-6 rounded-full border border-(--sc-border-subtle)" />
+					<span aria-hidden className="block size-6 rounded-full border border-(--sc-line)" />
 				)}
 			</span>
 			<div className="min-w-0 flex-1">

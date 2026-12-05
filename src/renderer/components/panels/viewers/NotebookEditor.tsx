@@ -176,7 +176,7 @@ export function NotebookEditor({
 
 	return (
 		<div className="flex h-full min-h-0 flex-col" data-notebook-editor>
-			<div className="flex shrink-0 flex-wrap items-center gap-1 border-b border-(--sc-divider) px-3 py-1.5">
+			<div className="flex shrink-0 flex-wrap items-center gap-1 border-b border-(--sc-line) px-3 py-1.5">
 				<Button
 					disabled={!tabId}
 					icon={<CirclePlay />}
@@ -259,7 +259,7 @@ export function NotebookEditor({
 								</div>
 								<textarea
 									aria-label={t("notebook.cellLabel", { cell: index + 1 })}
-									className="min-h-10 w-full resize-y rounded-(--sc-radius-md) border border-(--sc-divider) bg-(--sc-surface-2) p-2 font-mono text-sc-sm text-(--sc-text) focus-visible:outline-(length:--sc-focus-width) focus-visible:outline-(--sc-focus-ring)"
+									className="min-h-10 w-full resize-y rounded-(--sc-radius-md) border border-(--sc-line) bg-(--sc-surface-elevated) p-2 font-mono text-sc-sm text-(--sc-text) focus-visible:outline-(length:--sc-focus-width) focus-visible:outline-(--sc-focus-ring)"
 									onChange={event => {
 										const source = event.target.value;
 										change(current => editCell(current, cell.key, { source }));

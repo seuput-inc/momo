@@ -90,7 +90,7 @@ export function AgentTemplateGallery({
 			size="md"
 			title={t("agentStudio.gallery.title")}
 		>
-			<ul className="-my-1 divide-y divide-(--sc-divider)">
+			<ul className="-my-1 divide-y divide-(--sc-line)">
 				{AGENT_TEMPLATES.map(template => {
 					const existing = byName.get(template.name);
 					return (

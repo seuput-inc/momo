@@ -254,9 +254,9 @@ export function AutoCleanupSection() {
 	}
 	const setRules = (rules: AutoCleanupRules) => void act({ kind: "cleanupRules", rules });
 	return (
-		<div className="divide-y divide-(--sc-divider) scroll-mt-4" id="setting-auto-cleanup">
+		<div className="divide-y divide-(--sc-line) scroll-mt-4" id="setting-auto-cleanup">
 			{/* Compact status header bar: aligned broom icon + title + on/off dot + Run rules now on line 1, run details cleanly beneath. */}
-			<div className="bg-(--sc-surface-1) px-3.5 py-2">
+			<div className="bg-(--sc-surface-sidebar) px-3.5 py-2">
 				<div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
 					<div className="flex min-w-0 flex-1 items-center gap-2">
 						<span

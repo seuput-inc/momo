@@ -127,7 +127,7 @@ export function ThemePickerDialog() {
 			bodyClassName="p-0"
 		>
 			<div onKeyDown={onKey}>
-				<div className="border-b border-(--sc-divider) p-4">
+				<div className="border-b border-(--sc-line) p-4">
 					<SearchField
 						controlSize="lg"
 						label={t("themePicker.search")}
@@ -167,7 +167,7 @@ export function ThemePickerDialog() {
 						>
 							<span
 								aria-hidden="true"
-								className="flex h-14 w-28 shrink-0 overflow-hidden rounded-(--sc-radius-md) border border-(--sc-border-subtle)"
+								className="flex h-14 w-28 shrink-0 overflow-hidden rounded-(--sc-radius-md) border border-(--sc-line)"
 							>
 								{entry.preview}
 							</span>

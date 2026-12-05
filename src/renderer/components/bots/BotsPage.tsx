@@ -98,7 +98,7 @@ export function BotsPage() {
 						}
 						description={t("bots.empty.description")}
 						icon={<BotIcon />}
-						title={t("bots.section.emptyTitle")}
+						title={t("bots.empty.title")}
 					/>
 				</div>
 			) : (

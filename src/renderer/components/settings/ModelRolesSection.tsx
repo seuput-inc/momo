@@ -205,7 +205,7 @@ export function ModelRolesSection() {
 							<SettingInfo text={t(`modelRoles.group.${group.id}.desc`)} />
 						</div>
 					</div>
-					<div className="divide-y divide-(--sc-divider)">
+					<div className="divide-y divide-(--sc-line)">
 						{group.roles.map(entry => (
 							<ModelRoleRow
 								busy={busyRole === entry.id}

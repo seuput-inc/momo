@@ -8,7 +8,7 @@
  * - `danger`: the confirming action of a destructive flow only (ConfirmDialog).
  * - `danger-soft`: a destructive action that asks its own confirmation next (Autopilot's Stop now): it says danger
  *   without the confirming fill.
- * Sizes map to the control scale: sm 28px, md 32px (default), lg 36px.
+ * Sizes map to the control scale: sm 24px, md 28px (default), lg 32px.
  * Icon-only actions use IconButton, never a Button without text.
  *
  * A button that cannot be pressed (`disabled`, or busy with `loading`) loses its hover and press and shows the
@@ -34,8 +34,8 @@ const PAINT: Record<ButtonVariant, { rest: string; live: string }> = {
 	},
 	// Orca's outline button: the field's ground and a hairline lift, so it reads as a control on any surface.
 	secondary: {
-		rest: "border-(--sc-border-subtle) bg-(--sc-field) text-(--sc-text) shadow-(--sc-shadow-sm)",
-		live: "hover:border-(--sc-border) hover:bg-[color-mix(in_srgb,var(--sc-text)_5%,var(--sc-field))] active:bg-[color-mix(in_srgb,var(--sc-text)_9%,var(--sc-field))]",
+		rest: "border-(--sc-line) bg-(--sc-surface-input) text-(--sc-text) shadow-(--sc-shadow-sm)",
+		live: "hover:border-(--sc-line-strong) hover:bg-[color-mix(in_srgb,var(--sc-text)_5%,var(--sc-surface-input))] active:bg-[color-mix(in_srgb,var(--sc-text)_9%,var(--sc-surface-input))]",
 	},
 	ghost: {
 		rest: "border-transparent bg-transparent text-(--sc-text-secondary)",
@@ -94,9 +94,9 @@ export function withoutPress<T extends Partial<Record<PressHandler, unknown>>>(p
 }
 
 const SIZE_CLASSES: Record<ButtonSize, string> = {
-	sm: "h-[var(--sc-button-sm,var(--sc-control-sm))] gap-1.5 rounded-(--sc-radius-sm) px-2.5 text-sc-sm [&>svg]:size-(--sc-icon-sm)",
-	md: "h-[var(--sc-button-md,var(--sc-control-md))] gap-1.5 rounded-(--sc-radius-md) px-3 text-sc-md [&>svg]:size-(--sc-icon-sm)",
-	lg: "h-[var(--sc-button-lg,var(--sc-control-lg))] gap-2 rounded-(--sc-radius-md) px-4 text-sc-md [&>svg]:size-(--sc-icon-md)",
+	sm: "h-(--sc-button-sm) gap-1.5 rounded-(--sc-radius-sm) px-2.5 text-sc-sm [&>svg]:size-(--sc-icon-sm)",
+	md: "h-(--sc-button-md) gap-2 rounded-(--sc-radius-md) px-3 text-sc-md [&>svg]:size-(--sc-icon-sm)",
+	lg: "h-(--sc-button-lg) gap-2 rounded-(--sc-radius-md) px-4 text-sc-md [&>svg]:size-(--sc-icon-md)",
 };
 
 /** Native button props, `ref` included (React 19) so Popover/Tooltip anchors can point at a Button. */

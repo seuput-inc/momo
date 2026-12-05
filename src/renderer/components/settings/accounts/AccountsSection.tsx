@@ -282,7 +282,7 @@ export function AccountsSection({ sub, device, deviceName }: AccountTargetProps)
 									<h3 className="px-1 text-sc-xs font-medium text-(--sc-text-subtle)">
 										{t(KIND_TITLE_KEY[group.kind])}
 									</h3>
-									<Card className="divide-y divide-(--sc-divider)" padding="none" radius="lg">
+									<Card className="divide-y divide-(--sc-line)" padding="none" radius="lg">
 										{group.accounts.map(account => (
 											<AccountCard
 												account={account}

@@ -314,7 +314,7 @@ export function AccountPoolsEditor({
 				/>
 			)}
 			{loaded && pools && (
-				<ul aria-label={t("accountPools.title")} className="flex flex-col divide-y divide-(--sc-divider)">
+				<ul aria-label={t("accountPools.title")} className="flex flex-col divide-y divide-(--sc-line)">
 					{agents.map(agent => (
 						<AgentPool
 							agent={agent}

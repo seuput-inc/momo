@@ -252,7 +252,7 @@ export function BotItemPage({
 			ref={root}
 			tabIndex={-1}
 		>
-			<div className="flex items-center gap-1 border-b border-(--sc-border-subtle) px-3 py-1.5" data-bot-item-nav>
+			<div className="flex items-center gap-1 border-b border-(--sc-line) px-3 py-1.5" data-bot-item-nav>
 				<Button data-bot-item-back icon={<ArrowLeft />} onClick={onBack} size="sm" variant="ghost">
 					{t("bots.items.view.back")}
 				</Button>
@@ -602,7 +602,7 @@ function CommentCard({ bot, asked, event, t }: { bot: Bot; asked?: ItemEvent; ev
 				</span>
 			</p>
 			{asked?.text && (
-				<p className="mt-1 truncate border-l-2 border-(--sc-border-subtle) pl-2 text-sc-xs text-(--sc-text-muted)">
+				<p className="mt-1 truncate border-l-2 border-(--sc-line) pl-2 text-sc-xs text-(--sc-text-muted)">
 					{questionLine(asked.text)}
 				</p>
 			)}
@@ -667,7 +667,7 @@ function EventLine({ event, device, t }: { event: ItemEvent; device?: string; t:
 						{t("bots.items.activity.changed", { by, field })} {open ? "▾" : "›"}
 					</LinkButton>
 					{open && (
-						<span className="mt-0.5 flex flex-col gap-px border-l-2 border-(--sc-border-subtle) pl-2">
+						<span className="mt-0.5 flex flex-col gap-px border-l-2 border-(--sc-line) pl-2">
 							{event.before && <del className="text-(--sc-text-muted)">{event.before}</del>}
 							{event.after && <span className="text-(--sc-text)">{event.after}</span>}
 						</span>
@@ -849,7 +849,7 @@ function CommentBox({
 	};
 	const line = replying ? questionLine(replying.decisions?.[0]?.question ?? replying.text) : "";
 	return (
-		<div className="border-t border-(--sc-border-subtle) px-3 py-2" data-bot-item-comment-box>
+		<div className="border-t border-(--sc-line) px-3 py-2" data-bot-item-comment-box>
 			{replying && line && (
 				<div
 					className="mb-1 flex min-w-0 items-center gap-1 text-sc-xs text-(--sc-text-muted)"

@@ -14,8 +14,12 @@ export const TODO_STATUS_LABEL_KEY: Record<TodoTask["status"], string> = {
 /** A task's state as a shape as well as a colour: a dashed ring, the live dot, a check, a warning, a cross. */
 export function TodoStatusIcon({ status }: { status: TodoTask["status"] }) {
 	if (status === "in_progress") return <StatusDot decorative pulse={false} size="md" tone="working" />;
-	if (status === "completed") return <CheckCircle2 aria-hidden="true" className="text-(--sc-text-muted)" size={16} />;
-	if (status === "blocked") return <AlertCircle aria-hidden="true" className="text-(--sc-warning)" size={16} />;
-	if (status === "abandoned") return <XCircle aria-hidden="true" className="text-(--sc-danger)" size={16} />;
-	return <Circle aria-hidden="true" className="text-(--sc-text-subtle)" size={16} strokeDasharray="2.5 2.5" />;
+	if (status === "completed")
+		return <CheckCircle2 aria-hidden="true" className="size-(--sc-icon-md) text-(--sc-text-muted)" />;
+	if (status === "blocked")
+		return <AlertCircle aria-hidden="true" className="size-(--sc-icon-md) text-(--sc-warning)" />;
+	if (status === "abandoned") return <XCircle aria-hidden="true" className="size-(--sc-icon-md) text-(--sc-danger)" />;
+	return (
+		<Circle aria-hidden="true" className="size-(--sc-icon-md) text-(--sc-text-subtle)" strokeDasharray="2.5 2.5" />
+	);
 }

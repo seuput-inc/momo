@@ -88,7 +88,7 @@ export function SourceControlBar({
 	};
 	return (
 		<>
-			<div className="flex flex-wrap items-center gap-1 border-b border-(--sc-divider) px-2 py-1.5" data-scm-bar>
+			<div className="flex flex-wrap items-center gap-1 border-b border-(--sc-line) px-2 py-1.5" data-scm-bar>
 				<BranchPicker branch={head.branch} disabled={blocked} requestName={requestName} rpc={rpc} runner={runner} />
 				<div className="ml-auto flex shrink-0 items-center gap-0.5">
 					<Button

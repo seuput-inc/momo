@@ -30,7 +30,7 @@ export function CiNote({ message }: { message: AgentMessage }) {
 				) : undefined
 			}
 			badge={passed ? "done" : "failed"}
-			className="omp-ci-note ps-(--omp-editorial-inset) pe-(--omp-editorial-edge) py-1"
+			className="omp-ci-note ps-(--sc-editorial-inset) pe-(--sc-editorial-edge) py-1"
 			data-ci-note={result.outcome}
 			icon={<Icon aria-hidden className={passed ? "text-(--sc-success)" : "text-(--sc-danger)"} />}
 			timestamp={message.timestamp}

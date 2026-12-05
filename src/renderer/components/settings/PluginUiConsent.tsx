@@ -103,7 +103,7 @@ export function PluginUiConsent({ visible }: { visible: boolean }) {
 				<h3 className="text-sc-sm font-medium text-(--sc-text)">{t("pluginUi.title")}</h3>
 			</div>
 			<p className="text-sc-xs text-(--sc-text-muted)">{t("pluginUi.description")}</p>
-			<div className="divide-y divide-(--sc-divider) border-y border-(--sc-divider)">
+			<div className="divide-y divide-(--sc-line) border-y border-(--sc-line)">
 				{contributions.map((c, index) => {
 					const key = `${c.plugin}\u0000${c.id}`;
 					const pending = busy === key;

@@ -117,7 +117,7 @@ export function SidebarNav() {
 						)}
 						data-destination={page}
 						data-sidebar-nav-row={row}
-						icon={<Icon strokeWidth={here ? 2.25 : 1.75} />}
+						icon={<Icon />}
 						key={row}
 						onClick={open}
 						onContextMenu={event => setMenu({ row, anchor: anchorFromEvent(event) })}

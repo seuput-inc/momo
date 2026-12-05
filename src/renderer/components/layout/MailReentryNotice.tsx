@@ -24,7 +24,7 @@ export function MailReentryNotice() {
 	};
 	const names = accounts.map(account => account.label).join(", ");
 	return (
-		<div className="shrink-0 px-(--omp-column-pad) pt-1 pb-0.5" data-mail-reentry-notice>
+		<div className="shrink-0 px-(--sc-column-pad) pt-1 pb-0.5" data-mail-reentry-notice>
 			<Banner
 				actions={
 					phone ? (
@@ -35,7 +35,7 @@ export function MailReentryNotice() {
 						</Button>
 					)
 				}
-				className="mx-auto max-w-(--omp-column-reading)"
+				className="mx-auto max-w-(--sc-column-reading)"
 				compact
 				dismissLabel={t("mail.reentry.dismiss")}
 				onDismiss={dismiss}

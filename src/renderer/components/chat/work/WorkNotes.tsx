@@ -71,7 +71,12 @@ export function WorkNotes({ messages, live = false }: { messages: readonly Agent
 									setExpanded(current => (open ? current.filter(value => value !== key) : [...current, key]))
 								}
 							>
-								<Icon size={12} aria-hidden="true" className={failed ? "omp-work-notes-failed" : undefined} />
+								<Icon
+									aria-hidden="true"
+									className={["size-(--sc-icon-sm)", failed ? "omp-work-notes-failed" : undefined]
+										.filter(Boolean)
+										.join(" ")}
+								/>
 								<span className="omp-work-notes-source">{label}</span>
 								{message.customType === "advisor" && severity && (
 									<Badge variant={variant}>{advisorSeverityLabel(severity, t)}</Badge>

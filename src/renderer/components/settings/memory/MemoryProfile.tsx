@@ -66,7 +66,7 @@ export function MemoryProfile() {
 					</h3>
 					{entries.map(entry => (
 						<div
-							className="flex min-w-0 items-center gap-2 border-b border-(--sc-divider) px-1 py-1.5 text-sc-sm"
+							className="flex min-w-0 items-center gap-2 border-b border-(--sc-line) px-1 py-1.5 text-sc-sm"
 							data-memory-profile-entry={entry.path}
 							key={entry.path}
 						>

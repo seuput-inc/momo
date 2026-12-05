@@ -258,7 +258,7 @@ export function IssueDetail({
 			</div>
 			<section
 				aria-label={t("github.issues.comments")}
-				className="flex flex-col gap-3 border-t border-(--sc-divider) pt-4"
+				className="flex flex-col gap-3 border-t border-(--sc-line) pt-4"
 			>
 				{issue.comments.map((entry, index) => (
 					<Card

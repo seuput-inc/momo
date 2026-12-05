@@ -94,7 +94,7 @@ function ChainEditor({
 			{chain.length === 0 ? (
 				<p className="px-1 py-1 text-sc-xs text-(--sc-text-muted)">{emptyHint}</p>
 			) : (
-				<div className="flex flex-col divide-y divide-(--sc-divider) rounded-(--sc-radius-md) border border-(--sc-border) bg-(--sc-surface-1)">
+				<div className="flex flex-col divide-y divide-(--sc-line) rounded-(--sc-radius-md) border border-(--sc-line-strong) bg-(--sc-surface-sidebar)">
 					{chain.map((ref, index) => {
 						const account = accountById.get(ref.accountId);
 						const { model, effort } = roleModelEffort(accounts, ref);
@@ -211,7 +211,7 @@ export function OrchestrationFallbackCard({
 					/>
 				</div>
 
-				<div className="flex flex-col gap-1.5 border-t border-(--sc-divider) pt-3">
+				<div className="flex flex-col gap-1.5 border-t border-(--sc-line) pt-3">
 					<span className="text-sc-xs font-medium text-(--sc-text-secondary)">
 						{t("orchestration.fallback.triggersTitle")}
 					</span>
@@ -237,7 +237,7 @@ export function OrchestrationFallbackCard({
 					</div>
 				</div>
 
-				<div className="flex flex-col gap-2 border-t border-(--sc-divider) pt-3">
+				<div className="flex flex-col gap-2 border-t border-(--sc-line) pt-3">
 					<span className="text-sc-xs font-medium text-(--sc-text-secondary)">
 						{t("orchestration.fallback.defaultChainTitle")}
 					</span>

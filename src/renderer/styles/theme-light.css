@@ -1,20 +1,19 @@
 /* momo Light — default light palette, built from `momoLight` (lib/theme-palettes.ts: Orca's near-monochrome
    neutrals). applyThemeByName() writes the built map inline when the theme is picked by name; this file paints the
    same values before any script runs (styles/tokens.test.ts keeps the two equal).
-   Only palette primitives live here; scales, derived washes and the --omp-*
-   compatibility aliases are theme-independent (tokens.css). */
+   Scales and shared transcript defaults live in tokens.css. */
 
 :root[data-theme="light"] {
 	color-scheme: light;
 
 	/* ── momo palette (--sc-*) ─────────────────────────────────────── */
 	/* Surfaces */
-	--sc-bg: #ffffff;
-	--sc-surface-1: #f5f5f5;
-	--sc-surface-2: #f5f5f5;
-	--sc-surface-3: #ebebeb;
-	--sc-elevated: #ffffff;
-	--sc-field: #ffffff;
+	--sc-surface-canvas: #ffffff;
+	--sc-surface-rail: #ececec;
+	--sc-surface-sidebar: #f4f4f4;
+	--sc-surface-elevated: #ffffff;
+	--sc-surface-popover: #ffffff;
+	--sc-surface-input: #ffffff;
 	--sc-overlay: rgba(0, 0, 0, 0.4);
 	/* Text */
 	--sc-text: #0a0a0a;
@@ -22,9 +21,12 @@
 	--sc-text-muted: #5c5c5c;
 	--sc-text-subtle: #666666;
 	/* Lines */
-	--sc-divider: #ededed;
-	--sc-border-subtle: #e5e5e5;
-	--sc-border: #858585;
+	--sc-line: rgba(0, 0, 0, 0.08);
+	--sc-line-strong: rgba(0, 0, 0, 0.13);
+	--sc-hover: rgba(0, 0, 0, 0.04);
+	--sc-selected: rgba(0, 0, 0, 0.06);
+	--sc-pressed: rgba(0, 0, 0, 0.09);
+	--sc-line-control: #858585;
 	/* Accent: near the text color, so a primary button, a switch and a selection read black on white */
 	--sc-accent: #171717;
 	--sc-accent-hover: #333333;
@@ -46,18 +48,18 @@
 
 	/* ── Domain tokens with a light-specific value; the rest live in tokens.css ── */
 	--sc-selection: rgba(10, 10, 10, 0.16);
-	--omp-user-msg-bg: var(--sc-surface-2);
-	--omp-tool-error-bg: rgba(200, 16, 46, 0.06);
-	--omp-md-code: #0a0a0a;
-	--omp-md-quote-border: #bfbfbf;
-	--omp-md-link: #0a56b4;
-	--omp-link: #0a56b4;
-	--omp-diff-added-bg: rgba(20, 118, 56, 0.1);
-	--omp-diff-removed-bg: rgba(200, 16, 46, 0.1);
-	--omp-syntax-keyword: #4646c0;
-	--omp-syntax-function: #0f6b75;
-	--omp-syntax-string: #865100;
-	--omp-syntax-number: #a3365c;
-	--omp-syntax-type: #2b6b3a;
+	--sc-user-msg-bg: var(--sc-surface-elevated);
+	--sc-tool-error-bg: rgba(200, 16, 46, 0.06);
+	--sc-md-code: #0a0a0a;
+	--sc-md-quote-border: #bfbfbf;
+	--sc-md-link: #0a56b4;
+	--sc-link: #0a56b4;
+	--sc-diff-added-bg: rgba(20, 118, 56, 0.1);
+	--sc-diff-removed-bg: rgba(200, 16, 46, 0.1);
+	--sc-syntax-keyword: #4646c0;
+	--sc-syntax-function: #0f6b75;
+	--sc-syntax-string: #865100;
+	--sc-syntax-number: #a3365c;
+	--sc-syntax-type: #2b6b3a;
 	--omp-scrollbar-thumb: #b6b6b6;
 }

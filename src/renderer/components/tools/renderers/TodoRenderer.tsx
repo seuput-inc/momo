@@ -20,11 +20,11 @@ interface TodoCompletionTransition {
 }
 
 const STATUS_META: Record<TodoTask["status"], { icon: typeof Circle; color: string }> = {
-	pending: { icon: Circle, color: "var(--omp-dim)" },
-	in_progress: { icon: CircleDot, color: "var(--omp-accent)" },
-	completed: { icon: CheckCircle2, color: "var(--omp-success)" },
-	blocked: { icon: XCircle, color: "var(--omp-warning)" },
-	abandoned: { icon: MinusCircle, color: "var(--omp-dim)" },
+	pending: { icon: Circle, color: "var(--sc-text-subtle)" },
+	in_progress: { icon: CircleDot, color: "var(--sc-accent)" },
+	completed: { icon: CheckCircle2, color: "var(--sc-success)" },
+	blocked: { icon: XCircle, color: "var(--sc-warning)" },
+	abandoned: { icon: MinusCircle, color: "var(--sc-text-subtle)" },
 };
 
 function asPhases(value: unknown): TodoDetailsPhase[] {
@@ -146,8 +146,8 @@ export function TodoRenderer({ args, result, isError, isPartial, partialResult }
 	if (isError) {
 		const errorText = resultBodyText(result).trim() || resultBodyText(partialResult).trim();
 		return (
-			<div className="flex items-start gap-1.5 text-omp-sm text-[var(--omp-error)]">
-				<XCircle size={12} className="mt-0.5 shrink-0" />
+			<div className="flex items-start gap-1.5 text-omp-sm text-[var(--sc-danger)]">
+				<XCircle className="size-(--sc-icon-sm) mt-0.5 shrink-0" />
 				<span className="whitespace-pre-wrap">{errorText || t("todoPanel.updateFailed")}</span>
 			</div>
 		);
@@ -156,7 +156,7 @@ export function TodoRenderer({ args, result, isError, isPartial, partialResult }
 	if (phases.length === 0) {
 		// Provider text on the fallback path (todo summary or refusal note).
 		const fallback = resultBodyText(result).trim() || resultBodyText(partialResult).trim();
-		return <div className="text-omp-sm italic text-[var(--omp-dim)]">{fallback || t("tools.todo.empty")}</div>;
+		return <div className="text-omp-sm italic text-[var(--sc-text-subtle)]">{fallback || t("tools.todo.empty")}</div>;
 	}
 
 	// Tasks that just transitioned to completed, keyed by phase — rendered in
@@ -177,12 +177,12 @@ export function TodoRenderer({ args, result, isError, isPartial, partialResult }
 
 	return (
 		<div className="flex flex-col gap-2">
-			<div className="flex items-center gap-1.5 text-omp-sm text-[var(--omp-muted)]">
-				<ListTodo size={12} className="text-[var(--omp-dim)]" />
+			<div className="flex items-center gap-1.5 text-omp-sm text-[var(--sc-text-muted)]">
+				<ListTodo className="size-(--sc-icon-sm) text-[var(--sc-text-subtle)]" />
 				{t("tools.todo.phases", { count: phases.length })}
-				<span className="text-[var(--omp-dim)]">·</span>
+				<span className="text-[var(--sc-text-subtle)]">·</span>
 				{t("tools.todo.tasks", { count: totalTasks })}
-				{isPartial && <span className="text-[var(--omp-accent)]">{t("tools.todo.updating")}</span>}
+				{isPartial && <span className="text-[var(--sc-accent)]">{t("tools.todo.updating")}</span>}
 			</div>
 			{phases.map((phase, phaseIndex) => {
 				const doneCount = phase.tasks.filter(task => task.status === "completed").length;
@@ -194,21 +194,21 @@ export function TodoRenderer({ args, result, isError, isPartial, partialResult }
 							<span
 								className={cx(
 									"text-omp-sm font-semibold",
-									isTouched ? "text-[var(--omp-accent)]" : "text-[var(--omp-text)]",
+									isTouched ? "text-[var(--sc-accent)]" : "text-[var(--sc-text)]",
 								)}
 							>
 								{multiPhase ? `${phaseRomanNumeral(phaseIndex + 1)}. ` : ""}
 								{phase.name}
 							</span>
 							<div
-								className="h-1 flex-1 overflow-hidden rounded-full bg-[var(--omp-bg-tertiary)]" // surface-ok: progress bar track
+								className="h-1 flex-1 overflow-hidden rounded-full bg-[var(--sc-selected)]" // surface-ok: progress bar track
 							>
 								<div
-									className="h-full origin-left rounded-full bg-[var(--omp-success)] transition-transform duration-(--sc-duration-med) ease-(--sc-ease-standard)"
+									className="h-full origin-left rounded-full bg-[var(--sc-success)] transition-transform duration-(--sc-duration-med) ease-(--sc-ease-standard)"
 									style={{ transform: `scaleX(${phase.tasks.length ? doneCount / phase.tasks.length : 0})` }}
 								/>
 							</div>
-							<span className="font-mono text-omp-xxs tabular-nums text-[var(--omp-dim)]">
+							<span className="font-mono text-omp-xxs tabular-nums text-[var(--sc-text-subtle)]">
 								{doneCount}/{phase.tasks.length}
 							</span>
 						</div>
@@ -223,24 +223,25 @@ export function TodoRenderer({ args, result, isError, isPartial, partialResult }
 										key={`${taskIndex}:${task.content}`}
 										className="flex items-start gap-1.5 px-1 text-omp-sm"
 									>
-										<Icon size={12} className="mt-0.5 shrink-0" style={{ color: meta.color }} />
+										<Icon className="size-(--sc-icon-sm) mt-0.5 shrink-0" style={{ color: meta.color }} />
 										<span
 											className={cx(
 												"min-w-0 flex-1 leading-[1.4]",
 												task.status === "completed" &&
 													(isNewlyCompleted
-														? "text-[var(--omp-success)] line-through"
-														: "text-[var(--omp-dim)] line-through"),
-												task.status === "abandoned" && "text-[var(--omp-dim)] line-through opacity-60",
-												task.status === "in_progress" && "text-[var(--omp-text)]",
+														? "text-[var(--sc-success)] line-through"
+														: "text-[var(--sc-text-subtle)] line-through"),
+												task.status === "abandoned" &&
+													"text-[var(--sc-text-subtle)] line-through opacity-60",
+												task.status === "in_progress" && "text-[var(--sc-text)]",
 												(task.status === "pending" || task.status === "blocked") &&
-													"text-[var(--omp-muted)]",
+													"text-[var(--sc-text-muted)]",
 											)}
 										>
 											{task.content}
 										</span>
 										{task.status === "blocked" && (
-											<span className="shrink-0 text-omp-xxs font-medium text-[var(--omp-error)]">
+											<span className="shrink-0 text-omp-xxs font-medium text-[var(--sc-danger)]">
 												{task.blocker
 													? `${t("todoPanel.status.blocked")}: ${task.blocker}`
 													: t("todoPanel.status.blocked")}

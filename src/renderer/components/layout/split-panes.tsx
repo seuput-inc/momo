@@ -274,7 +274,7 @@ export function ViewPane({
 			<section
 				aria-label={t("split.viewPaneLabel", { view: label, title: combinedTitle(parts) })}
 				className={cx(
-					"omp-view-pane relative flex min-h-0 min-w-0 flex-col overflow-hidden bg-(--sc-surface-1)",
+					"omp-view-pane relative flex min-h-0 min-w-0 flex-col overflow-hidden bg-(--sc-surface-sidebar)",
 					focused && split && "omp-session-pane--active",
 				)}
 				data-active={focused ? "true" : "false"}
@@ -285,7 +285,7 @@ export function ViewPane({
 				}}
 			>
 				<header
-					className="relative flex h-9 shrink-0 items-center gap-2 border-b border-(--sc-divider) pr-1 pl-3 text-sc-sm"
+					className="relative flex h-9 shrink-0 items-center gap-2 border-b border-(--sc-line) pr-1 pl-3 text-sc-sm"
 					{...(split ? paneDragProps(key, `${label} · ${combinedTitle(parts)}`) : {})}
 				>
 					<Icon aria-hidden className="size-(--sc-icon-sm) shrink-0 text-(--sc-text-muted)" />

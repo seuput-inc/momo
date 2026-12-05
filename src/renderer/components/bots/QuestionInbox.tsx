@@ -49,7 +49,7 @@ function QuestionField({
 				: { variant: "info" as const, label: t("attention.question") };
 	return (
 		<fieldset
-			className="min-w-0 space-y-2 rounded-(--sc-radius-lg) border border-(--sc-code-border) bg-(--sc-code-bg) p-3"
+			className="min-w-0 space-y-2 rounded-(--sc-radius-lg) border border-(--sc-line) bg-(--sc-surface-elevated) p-3"
 			data-item-id={row.source === "item" ? row.item.id : undefined}
 			data-question-row={row.source}
 			onKeyDown={event => {
@@ -269,7 +269,7 @@ export function QuestionInbox() {
 							const groupCount = group.askers.reduce((sum, entry) => sum + entry.rows.length, 0);
 							return (
 								<section className="space-y-2.5" key={group.key}>
-									<div className="flex items-baseline justify-between gap-2 border-b border-(--sc-divider) pb-1.5">
+									<div className="flex items-baseline justify-between gap-2 border-b border-(--sc-line) pb-1.5">
 										<h2 className="text-sc-md font-semibold text-(--sc-text)">{group.project}</h2>
 										<span className="text-sc-xs tabular-nums text-(--sc-text-subtle)">{groupCount}</span>
 									</div>
@@ -296,7 +296,7 @@ export function QuestionInbox() {
 					</div>
 				</div>
 				{(rows.some(row => row.source === "item") || ready.length > 0) && (
-					<footer className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-(--sc-divider) px-4 pt-2 pb-[calc(var(--safe-b)+0.5rem)]">
+					<footer className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-(--sc-line) px-4 pt-2 pb-[calc(var(--safe-b)+0.5rem)]">
 						<Button data-inbox-recommend disabled={sending || !recommended.length} onClick={recommend}>
 							{t("inbox.recommend")}
 						</Button>

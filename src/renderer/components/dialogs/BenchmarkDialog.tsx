@@ -187,7 +187,7 @@ export function BenchmarkDialog({ open, onClose }: { open: boolean; onClose: () 
 							"rounded-(--sc-radius-md) border p-3 text-sc-sm",
 							error
 								? "border-(--sc-danger) bg-(--sc-danger-soft) text-(--sc-danger-on-soft)"
-								: "border-(--sc-border-subtle) text-(--sc-text-muted)",
+								: "border-(--sc-line) text-(--sc-text-muted)",
 						)}
 					>
 						{error && (
@@ -212,7 +212,7 @@ export function BenchmarkDialog({ open, onClose }: { open: boolean; onClose: () 
 					<Card className="overflow-x-auto" padding="none">
 						<table className="w-full text-left text-sc-xs">
 							<thead className="text-(--sc-text-muted)">
-								<tr className="border-b border-(--sc-divider)">
+								<tr className="border-b border-(--sc-line)">
 									{["model", "success", "ttft", "prefill", "decode", "throughput", "cost"].map(key => (
 										<th className="px-3 py-2 font-medium" key={key}>
 											{t(`benchmark.col.${key}`)}
@@ -220,7 +220,7 @@ export function BenchmarkDialog({ open, onClose }: { open: boolean; onClose: () 
 									))}
 								</tr>
 							</thead>
-							<tbody className="divide-y divide-(--sc-divider) tabular-nums">
+							<tbody className="divide-y divide-(--sc-line) tabular-nums">
 								{result.summary.models.map(report => {
 									const succeeded = report.results.filter(item => item.ok).length;
 									return (

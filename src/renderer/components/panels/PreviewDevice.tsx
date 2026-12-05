@@ -131,11 +131,11 @@ export function PreviewDeviceScreen({
 			.catch((failure: unknown) => setInputError(failure));
 	};
 	const orientation = size ? (size.width > size.height ? "landscape" : "portrait") : undefined;
-	const shown = `max-h-full max-w-full rounded-(--sc-radius-md) border border-(--sc-border) ${android ? "cursor-pointer" : ""}`;
+	const shown = `max-h-full max-w-full rounded-(--sc-radius-md) border border-(--sc-line-strong) ${android ? "cursor-pointer" : ""}`;
 	const error = inputError ?? screen.error;
 	return (
 		<div className="flex h-full min-h-0 flex-col" data-preview-device={device.platform}>
-			<div className="flex min-w-0 items-center gap-1 border-b border-(--sc-divider) px-3 py-1">
+			<div className="flex min-w-0 items-center gap-1 border-b border-(--sc-line) px-3 py-1">
 				<span className="min-w-0 flex-1 truncate text-sc-xs font-medium text-(--sc-text)">{device.name}</span>
 				{android && (
 					<>

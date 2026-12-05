@@ -3,27 +3,24 @@
  * Palettes (the --sc-* color primitives) live in theme-light.css and
  * theme-dark.css. This file holds everything that does not change per theme:
  * the type, spacing, radius, control, icon, motion and z-index scales; the
- * derived color washes (computed from the active palette with color-mix, so
- * named themes and plugin overlays retint them for free); and the --omp-*
- * compatibility aliases that keep unmigrated surfaces painting from the new
- * palette. Usage rules: components/common/README.md and the style guide
+ * derived color washes and transcript defaults. Usage rules: components/common/README.md and the style guide
  * (OMP_GUI_STYLEGUIDE=1).
  *
- * Tailwind: write tokens as `bg-(--sc-surface-2)`, `text-(--sc-text-muted)`,
- * `border-(--sc-border)`; type steps as `text-sc-md` (global.css @theme).
+ * Tailwind: write tokens as `bg-(--sc-surface-elevated)`, `text-(--sc-text-muted)`,
+ * `border-(--sc-line-strong)`; type steps as `text-sc-md` (global.css @theme).
  *
  * Orca chat port (docs/design/orca-chat-port-plan.md, D4). Components adapted from Orca's native chat use its
  * shadcn `new-york-v4` classes; a port writes them as these tokens and Momo's own parts, never the shadcn names:
  *
  *   Orca class / variable                       Momo
- *   bg-background, --chat-canvas                bg-(--sc-bg)
- *   bg-card, bg-popover                         bg-(--sc-elevated)
- *   bg-muted, bg-secondary                      bg-(--sc-surface-2)
+ *   bg-background, --chat-canvas                bg-(--sc-surface-canvas)
+ *   bg-card, bg-popover                         bg-(--sc-surface-popover)
+ *   bg-muted, bg-secondary                      bg-(--sc-surface-elevated)
  *   bg-accent (hover fill)                      bg-(--sc-hover)
  *   text-foreground, text-card-foreground       text-(--sc-text)
  *   text-muted-foreground                       text-(--sc-text-muted)
  *   text-chat-foreground-faint                  text-(--sc-text-subtle)
- *   border-border, border-input                 border-(--sc-border-subtle) / border-(--sc-border)
+ *   border-border, border-input                 border-(--sc-line) / border-(--sc-line-strong)
  *   ring-ring                                   ring-(--sc-focus-ring)
  *   text-primary, bg-primary                    text-(--sc-accent), bg-(--sc-accent)
  *   text-status-success / -warning-text         text-(--sc-success) / text-(--sc-warning)
@@ -99,9 +96,12 @@
 	--sc-control-md: 32px;
 	--sc-control-lg: 36px;
 	--sc-hit-min: 28px;
+	--sc-button-sm: 24px;
+	--sc-button-md: 28px;
+	--sc-button-lg: 32px;
 	--sc-icon-sm: 14px;
 	--sc-icon-md: 16px;
-	--sc-icon-lg: 20px;
+	--sc-icon-lg: 18px;
 	/* ── Shell (Orca's composition, the owner's decision 25 Nov 2026) ───── */
 	--sc-topbar-h: 36px; /* every top bar: sidebar header, title bar, page bar, side panel header */
 	--sc-statusbar-h: 24px; /* the desktop status bar under the shell */
@@ -187,10 +187,10 @@
 	--sc-focus-offset: 2px;
 
 	/* ── Derived colors — follow whatever palette is active ───────────── */
-	--sc-hover: color-mix(in srgb, var(--sc-text) 5%, transparent);
-	--sc-pressed: color-mix(in srgb, var(--sc-text) 9%, transparent);
-	--sc-selected: color-mix(in srgb, var(--sc-text) 7%, transparent);
-	--sc-border-strong: color-mix(in srgb, var(--sc-border) 65%, var(--sc-text));
+
+
+
+
 	--sc-accent-soft: color-mix(in srgb, var(--sc-accent) 12%, transparent);
 	--sc-accent-border: color-mix(in srgb, var(--sc-accent) 55%, transparent);
 	--sc-focus-glow: color-mix(in srgb, var(--sc-accent) 22%, transparent);
@@ -209,144 +209,76 @@
 	--sc-info-on-soft: color-mix(in srgb, var(--sc-info) 65%, var(--sc-text));
 	--sc-attention-on-soft: color-mix(in srgb, var(--sc-attention) 65%, var(--sc-text));
 	/* An answer's reading text: Orca's chat body, 88 % of the text over the page (lib/theme-contrast.ts CHAT_TEXT_MIX). */
-	--sc-chat-text: color-mix(in srgb, var(--sc-text) 88%, var(--sc-bg));
+	--sc-chat-text: color-mix(in srgb, var(--sc-text) 88%, var(--sc-surface-canvas));
 	/* How opaque a floating surface's glass is (global.css `.omp-floating`): the Momo themes' `floating`, written
 	   inline per theme by themeExtrasFor (opaque in a theme that sets none). */
-	--sc-floating-mix: 86%;
+	--sc-floating-mix: 92%;
 	/* A toast: Orca's notice shadow, deeper than a menu's, so a notice reads above whatever it covers. */
 	--sc-shadow-notice: 0 16px 40px -8px rgb(0 0 0 / 0.28), 0 3px 8px rgb(0 0 0 / 0.12);
 	/* Derived Orca-parity surface & hairline tokens: follow every theme automatically via color-mix. */
-	--sc-code-bg: color-mix(in srgb, var(--sc-text) 2.5%, var(--sc-bg));
-	--sc-code-border: color-mix(in srgb, var(--sc-text) 8%, transparent);
-	--sc-inline-code-bg: color-mix(in srgb, var(--sc-text) 4%, var(--sc-bg));
-	--sc-inline-code-border: color-mix(in srgb, var(--sc-text) 9%, transparent);
-	--sc-composer-bg: var(--sc-field);
-	--sc-composer-border: color-mix(in srgb, var(--sc-text) 12%, transparent);
-	--sc-composer-border-focus: color-mix(in srgb, var(--sc-text) 20%, transparent);
-	--sc-dialog-border: color-mix(in srgb, var(--sc-text) 14%, transparent);
-	--sc-sidebar-section-divider: color-mix(in srgb, var(--sc-text) 12%, var(--sc-divider));
+
+
+	--sc-inline-code-bg: color-mix(in srgb, var(--sc-text) 4%, var(--sc-surface-canvas));
+
+
+
+
+
+
 	--sc-scrollbar-thumb: color-mix(in srgb, var(--sc-text-muted) 28%, transparent);
 	--sc-scrollbar-thumb-hover: color-mix(in srgb, var(--sc-text-muted) 48%, transparent);
 
-	/* ── --omp-* compatibility aliases ──────────────────────────────────
-	   Unmigrated surfaces keep reading --omp-*; each resolves to its --sc-*
-	   token. Named themes (lib/themes.ts) still write --omp-* inline, which
-	   wins over these, and mirror their palette onto --sc-* (SC_TOKEN_SOURCES). */
-	--omp-accent: var(--sc-accent);
-	--omp-accent-bright: var(--sc-accent-hover);
-	--omp-accent-dim: var(--sc-accent-soft);
-	--omp-accent-glow: var(--sc-focus-glow);
-	--omp-border: var(--sc-border-subtle);
-	--omp-border-accent: var(--sc-accent-border);
-	--omp-border-muted: var(--sc-divider);
-	--omp-border-strong: var(--sc-border);
-	--omp-success: var(--sc-success);
-	--omp-success-dim: var(--sc-success-soft);
-	--omp-error: var(--sc-danger);
-	--omp-error-dim: var(--sc-danger-soft);
-	--omp-warning: var(--sc-warning);
-	--omp-warning-dim: var(--sc-warning-soft);
-	--omp-info: var(--sc-info);
-	--omp-info-dim: var(--sc-info-soft);
-	--omp-attention: var(--sc-attention);
-	--omp-attention-dim: var(--sc-attention-soft);
-	--omp-unread: var(--sc-unread);
-	--omp-working: var(--sc-working);
-	--omp-text: var(--sc-text);
-	--omp-text-secondary: var(--sc-text-secondary);
-	--omp-bg-primary: var(--sc-bg);
-	--omp-bg-secondary: var(--sc-surface-2);
-	--omp-bg-tertiary: var(--sc-surface-3);
-	--omp-bg-elevated: var(--sc-elevated);
-	--omp-selected-bg: var(--sc-selected);
-	--omp-muted: var(--sc-text-muted);
-	--omp-dim: var(--sc-text-subtle);
-	--omp-link: var(--sc-accent);
-	--omp-input-bg: var(--sc-field);
-	--omp-input-border: var(--sc-border);
-	--omp-input-focus-border: var(--sc-accent);
-	--omp-input-glow: var(--sc-focus-glow);
-	--omp-btn-primary-bg: var(--sc-accent);
-	--omp-btn-primary-text: var(--sc-accent-fg);
-	--omp-btn-secondary-bg: var(--sc-surface-3);
-	--omp-btn-danger-bg: var(--sc-danger);
-	--omp-btn-danger-text: var(--sc-danger-fg);
-	--omp-badge-bg: var(--sc-surface-3);
-	--omp-badge-text: var(--sc-text-secondary);
-	--omp-badge-accent: var(--sc-accent);
-	--omp-overlay-bg: var(--sc-overlay);
-	--omp-modal-bg: var(--sc-elevated);
-	--omp-modal-border: var(--sc-border-subtle);
-	--omp-toast-bg: var(--sc-elevated);
-	--omp-toast-text: var(--sc-text);
-	--omp-toast-border: var(--sc-border-subtle);
-	--omp-progress-bg: var(--sc-surface-3);
-	--omp-progress-fill: var(--sc-accent);
-	--omp-sidebar-bg: var(--sc-surface-1);
-	--omp-sidebar-item-hover: var(--sc-hover);
-	--omp-sidebar-item-active: var(--sc-selected);
-	--omp-selection-bg: var(--sc-selection);
-	--omp-panel-bg: var(--sc-surface-1);
-	--omp-panel-border: var(--sc-divider);
-	--omp-panel-header: var(--sc-text-muted);
-	--omp-titlebar-bg: var(--sc-bg);
-	--omp-titlebar-text: var(--sc-text);
-	--omp-status-bg: var(--sc-surface-1);
-	--omp-shadow-sm: var(--sc-shadow-sm);
-	--omp-shadow-md: var(--sc-shadow-md);
-	--omp-shadow-lg: var(--sc-shadow-lg);
-
 	/* ── Domain tokens shared by both default palettes; theme-*.css holds the rest ── */
 	/* Transcript surfaces */
-	--omp-user-msg-border: var(--sc-border-subtle);
-	--omp-custom-msg-bg: var(--sc-surface-2);
-	--omp-custom-msg-label: var(--sc-accent);
-	--omp-code-bg: var(--sc-surface-1);
+	--sc-user-msg-border: var(--sc-line);
+	--sc-custom-msg-bg: var(--sc-surface-elevated);
+	--sc-custom-msg-label: var(--sc-accent);
+	--omp-code-bg: var(--sc-surface-sidebar);
 	/* Tool cards */
-	--omp-tool-pending-bg: var(--sc-surface-2);
-	--omp-tool-output: var(--sc-text-secondary);
-	--omp-tool-rail-running: var(--omp-accent);
-	--omp-tool-rail-done: var(--sc-success);
-	--omp-tool-rail-error: var(--sc-danger);
+	--sc-tool-pending-bg: var(--sc-surface-elevated);
+	--sc-tool-output: var(--sc-text-secondary);
+	--sc-tool-rail-running: var(--sc-accent);
+	--sc-tool-rail-done: var(--sc-success);
+	--sc-tool-rail-error: var(--sc-danger);
 	/* Markdown */
-	--omp-md-heading: var(--sc-text);
-	--omp-md-link: var(--sc-accent);
-	--omp-md-link-url: var(--sc-text-muted);
-	--omp-md-code-block: var(--sc-text);
-	--omp-md-code-block-border: var(--sc-border-subtle);
-	--omp-md-quote: var(--sc-text-secondary);
-	--omp-md-hr: var(--sc-divider);
-	--omp-md-list-bullet: var(--sc-text-muted);
+	--sc-md-heading: var(--sc-text);
+	--sc-md-link: var(--sc-accent);
+	--sc-md-link-url: var(--sc-text-muted);
+	--sc-md-code-block: var(--sc-text);
+	--sc-md-code-block-border: var(--sc-line);
+	--sc-md-quote: var(--sc-text-secondary);
+	--sc-md-hr: var(--sc-line);
+	--sc-md-list-bullet: var(--sc-text-muted);
 	/* Diff */
-	--omp-diff-added: var(--sc-success);
-	--omp-diff-removed: var(--sc-danger);
-	--omp-diff-context: var(--sc-text-muted);
+	--sc-diff-added: var(--sc-success);
+	--sc-diff-removed: var(--sc-danger);
+	--sc-diff-context: var(--sc-text-muted);
 	/* Syntax highlighting */
-	--omp-syntax-comment: var(--sc-text-subtle);
-	--omp-syntax-variable: var(--sc-text);
-	--omp-syntax-operator: var(--sc-text-secondary);
-	--omp-syntax-punctuation: var(--sc-text-muted);
+	--sc-syntax-comment: var(--sc-text-subtle);
+	--sc-syntax-variable: var(--sc-text);
+	--sc-syntax-operator: var(--sc-text-secondary);
+	--sc-syntax-punctuation: var(--sc-text-muted);
 	/* Thinking levels */
-	--omp-thinking-off: var(--sc-text-subtle);
-	--omp-thinking-minimal: var(--sc-text-muted);
-	--omp-thinking-low: var(--sc-text-secondary);
-	--omp-thinking-medium: var(--sc-accent);
-	--omp-thinking-high: var(--sc-accent-hover);
-	--omp-thinking-xhigh: var(--sc-text);
+	--sc-thinking-off: var(--sc-text-subtle);
+	--sc-thinking-minimal: var(--sc-text-muted);
+	--sc-thinking-low: var(--sc-text-secondary);
+	--sc-thinking-medium: var(--sc-accent);
+	--sc-thinking-high: var(--sc-accent-hover);
+	--sc-thinking-xhigh: var(--sc-text);
 	/* Status line */
-	--omp-status-model: var(--sc-text-secondary);
-	--omp-status-path: var(--sc-text-muted);
-	--omp-status-git-clean: var(--sc-success);
-	--omp-status-git-dirty: var(--sc-warning);
-	--omp-status-context: var(--sc-text-secondary);
-	--omp-status-spend: var(--sc-text-secondary);
-	--omp-status-subagents: var(--omp-accent);
-	--omp-status-muted: var(--sc-text-muted);
-	--omp-status-dim: var(--sc-text-subtle);
-	--omp-status-text: var(--sc-text);
+	--sc-status-model: var(--sc-text-secondary);
+	--sc-status-path: var(--sc-text-muted);
+	--sc-status-git-clean: var(--sc-success);
+	--sc-status-git-dirty: var(--sc-warning);
+	--sc-status-context: var(--sc-text-secondary);
+	--sc-status-spend: var(--sc-text-secondary);
+	--sc-status-subagents: var(--sc-accent);
+	--sc-status-muted: var(--sc-text-muted);
+	--sc-status-dim: var(--sc-text-subtle);
+	--sc-status-text: var(--sc-text);
 	/* Misc */
 	--omp-scrollbar-track: transparent;
-	--omp-streaming-cursor: var(--omp-accent);
+	--omp-streaming-cursor: var(--sc-accent);
 }
 
 /* A dark page swallows a light shadow: the notice deepens and takes a top highlight, as Orca's does.
@@ -354,12 +286,12 @@
 :root[data-theme="dark"] {
 	--sc-shadow-notice:
 		0 18px 48px -8px rgb(0 0 0 / 0.7), 0 4px 12px rgb(0 0 0 / 0.35), inset 0 1px 0 rgb(255 255 255 / 0.08);
-	--sc-code-bg: color-mix(in srgb, var(--sc-text) 4%, var(--sc-bg));
-	--sc-inline-code-bg: color-mix(in srgb, var(--sc-text) 6%, var(--sc-bg));
-	--sc-inline-code-border: color-mix(in srgb, var(--sc-text) 8%, transparent);
-	--sc-composer-bg: color-mix(in srgb, var(--sc-text) 4%, var(--sc-bg));
-	--sc-composer-border: color-mix(in srgb, var(--sc-text) 10%, transparent);
-	--sc-composer-border-focus: color-mix(in srgb, var(--sc-text) 18%, transparent);
+
+	--sc-inline-code-bg: color-mix(in srgb, var(--sc-text) 6%, var(--sc-surface-canvas));
+
+
+
+
 }
 
 @media (min-resolution: 2dppx) {

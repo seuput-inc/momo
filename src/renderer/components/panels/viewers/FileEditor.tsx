@@ -327,7 +327,7 @@ export function FileEditor({
 	);
 	return (
 		<div className="flex h-full min-h-0 flex-col" data-file-editor>
-			<div className="flex shrink-0 items-center gap-2 border-b border-(--sc-divider) px-3 py-1.5">
+			<div className="flex shrink-0 items-center gap-2 border-b border-(--sc-line) px-3 py-1.5">
 				<span aria-live="polite" className="me-auto text-sc-xs text-(--sc-text-muted)" data-editor-status>
 					{saving ? t("common.saving") : dirty ? t("common.unsaved") : t("common.saved")}
 				</span>

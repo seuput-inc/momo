@@ -43,7 +43,7 @@ export function PageLayout({
 	children,
 }: PageLayoutProps) {
 	return (
-		<div className={cx("flex min-h-0 flex-1 flex-col bg-(--sc-bg)", className)}>
+		<div className={cx("flex min-h-0 flex-1 flex-col bg-(--sc-surface-canvas)", className)}>
 			<header className={cx("omp-page-header shrink-0 pt-6", GUTTER, !tabs && "pb-4")}>
 				<div className="flex flex-wrap items-end gap-x-6 gap-y-3">
 					<div className="min-w-0 flex-1">

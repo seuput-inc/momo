@@ -326,7 +326,7 @@ export function BotItems({ bots, group, active = true, onOpen, onOrder }: BotIte
 	return (
 		<div className="flex flex-col gap-2 px-4 py-3" data-bot-items>
 			{readers}
-			<div className="flex min-h-(--sc-control-sm) items-center gap-2 border-b border-(--sc-divider) pb-1.5">
+			<div className="flex min-h-(--sc-control-sm) items-center gap-2 border-b border-(--sc-line) pb-1.5">
 				<span className="flex-1 text-sc-xs text-(--sc-text-muted)">
 					{totalKnown &&
 						(allClear
@@ -408,7 +408,7 @@ export function BotItems({ bots, group, active = true, onOpen, onOrder }: BotIte
 			)}
 			{picked.length > 0 && (
 				<div
-					className="sticky bottom-2 z-(--sc-z-raised) mx-auto flex items-center gap-1 rounded-(--sc-radius-full) border border-(--sc-dialog-border) bg-(--sc-elevated) px-3 py-1 shadow-(--sc-shadow-md)"
+					className="sticky bottom-2 z-(--sc-z-raised) mx-auto flex items-center gap-1 rounded-(--sc-radius-full) border border-(--sc-line) bg-(--sc-surface-popover) px-3 py-1 shadow-(--sc-shadow-md)"
 					data-bot-items-selection
 				>
 					<span className="text-sc-sm">{t("bots.items.selected", { count: picked.length })}</span>

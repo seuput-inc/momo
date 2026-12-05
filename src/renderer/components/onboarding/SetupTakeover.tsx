@@ -67,7 +67,7 @@ export function SetupTakeover({ open }: { open: boolean }) {
 			aria-describedby={descriptionId}
 			aria-labelledby={titleId}
 			aria-modal={!closing}
-			className={`fixed inset-0 z-(--sc-z-dialog) flex flex-col bg-(--sc-bg) text-(--sc-text) outline-none ${closing ? "omp-fade-out" : "omp-fade-in"}`}
+			className={`fixed inset-0 z-(--sc-z-dialog) flex flex-col bg-(--sc-surface-canvas) text-(--sc-text) outline-none ${closing ? "omp-fade-out" : "omp-fade-in"}`}
 			data-testid="setup-takeover"
 			inert={closing}
 			// Dropped files and links never reach the composer behind.

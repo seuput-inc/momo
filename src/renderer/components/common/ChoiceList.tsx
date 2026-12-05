@@ -71,8 +71,8 @@ export function ChoiceList({ choices, onChoose, selected, mode = "action", label
 							checked
 								? "border-(--sc-accent-border) bg-(--sc-accent-soft)"
 								: choice.tone === "danger"
-									? "border-(--sc-border-subtle) bg-(--sc-surface-1) enabled:hover:border-(--sc-danger)/40 enabled:hover:bg-(--sc-danger-soft) focus-visible:bg-(--sc-danger-soft)"
-									: "border-(--sc-border-subtle) bg-(--sc-surface-1) enabled:hover:border-(--sc-border) enabled:hover:bg-(--sc-hover) focus-visible:bg-(--sc-hover)",
+									? "border-(--sc-line) bg-(--sc-surface-sidebar) enabled:hover:border-(--sc-danger)/40 enabled:hover:bg-(--sc-danger-soft) focus-visible:bg-(--sc-danger-soft)"
+									: "border-(--sc-line) bg-(--sc-surface-sidebar) enabled:hover:border-(--sc-line-strong) enabled:hover:bg-(--sc-hover) focus-visible:bg-(--sc-hover)",
 						)}
 						data-choice={choice.key}
 						data-prompt-default={choice.primary ? "" : undefined}
@@ -90,7 +90,7 @@ export function ChoiceList({ choices, onChoose, selected, mode = "action", label
 									"mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-(--sc-radius-sm) border font-mono text-sc-xs font-medium tabular-nums transition-colors duration-(--sc-duration-fast)",
 									checked || (choice.primary && mode === "action")
 										? "border-(--sc-accent) bg-(--sc-accent) text-(--sc-accent-fg)"
-										: "border-(--sc-border) bg-(--sc-elevated) text-(--sc-text-muted)",
+										: "border-(--sc-line-strong) bg-(--sc-surface-popover) text-(--sc-text-muted)",
 								)}
 							>
 								{touch ? checked && <Check className="size-3.5" /> : index < 9 ? index + 1 : "·"}

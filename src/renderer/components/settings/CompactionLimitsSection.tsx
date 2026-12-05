@@ -162,7 +162,7 @@ export function CompactionLimitsSection() {
 			id="settings-models-compaction-limits"
 			title={t("compactionLimits.title")}
 		>
-			<div className="divide-y divide-(--sc-divider)">
+			<div className="divide-y divide-(--sc-line)">
 				{rows.map(({ key, value, text }) => {
 					const own = Object.hasOwn(globalLayer, key) && globalLayer[key] === value;
 					const point = key.endsWith("*") ? undefined : points?.bySelector.get(key);

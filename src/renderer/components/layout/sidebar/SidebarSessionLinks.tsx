@@ -65,7 +65,6 @@ export function SessionLinksDialog({
 
 	return (
 		<Modal
-			description={t("sidebar.links.description")}
 			footer={
 				<>
 					<Button onClick={onClose} variant="ghost">

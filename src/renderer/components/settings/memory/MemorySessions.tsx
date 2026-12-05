@@ -165,7 +165,7 @@ function ObservationBlock({ observation }: { observation: AiMemoryObservation })
 	const shown = long && !more ? `${observation.body.slice(0, LONG)}…` : observation.body;
 	return (
 		<div
-			className="flex min-w-0 flex-col gap-0.5 border-b border-(--sc-divider) pb-2"
+			className="flex min-w-0 flex-col gap-0.5 border-b border-(--sc-line) pb-2"
 			data-memory-observation={observation.id}
 		>
 			<p className="flex min-w-0 items-center gap-2 text-sc-xs text-(--sc-text-muted)">

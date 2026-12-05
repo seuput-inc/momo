@@ -15,7 +15,7 @@
  *   home chat; its menu renames it in place, opens its page or settings, pauses it, copies its folder, moves it in the
  *   person's order (Alt+↑/↓ too) and deletes it. Hovering it shows its details (`BotHoverCard`).
  * - The sidebar's search finds bots by name and purpose, and a bot whose chats match (FK-B09).
- * - With no bot: one quiet card with New bot and Templates (`SidebarBotsEmptyState.tsx:9-45`).
+ * - With no bots, the header still opens the creation menu.
  */
 import {
 	ArrowDown,
@@ -61,7 +61,6 @@ import {
 	Collapse,
 	ContextMenu,
 	type ContextMenuItem,
-	EmptyState,
 	HoverCard,
 	IconButton,
 	Input,
@@ -457,30 +456,7 @@ export function SidebarBots({ entries, filtering }: { entries: readonly SidebarB
 			{header}
 			<Collapse open={!folded}>
 				<div className="space-y-px" data-bot-lane>
-					{total === 0 ? (
-						<EmptyState
-							actions={
-								<>
-									<Button
-										icon={<Plus />}
-										onClick={() => openBotDialog({ kind: "new" })}
-										size="sm"
-										variant="primary"
-									>
-										{t("bots.add.new")}
-									</Button>
-									<Button onClick={() => openBotDialog({ kind: "templates" })} size="sm" variant="secondary">
-										{t("bots.add.templatesShort")}
-									</Button>
-								</>
-							}
-							className="omp-sidebar-empty"
-							data-sidebar-bots-empty
-							description={t("bots.section.emptyDescription")}
-							size="sm"
-							title={t("bots.section.emptyTitle")}
-						/>
-					) : sorted.length === 0 && !filtering ? (
+					{total === 0 ? null : sorted.length === 0 && !filtering ? (
 						<div className="omp-sidebar-empty-line">
 							<span>{t("bots.section.allHidden")}</span>
 							<Button onClick={() => view.setHidePaused(false)} size="sm" variant="ghost">

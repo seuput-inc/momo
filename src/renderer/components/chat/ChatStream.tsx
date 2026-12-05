@@ -52,7 +52,7 @@ import { type TodoSnapshot, useTodoStore } from "../../stores/todo";
 import { type ToolEntry, toolEntryKey, useToolsStore } from "../../stores/tools";
 import { useUiStore } from "../../stores/ui";
 import { webRuntime } from "../../web/runtime";
-import { BrandMark, Button, Card, Collapse, DisclosureButton, Kbd, SettingInfo, Skeleton, Spinner } from "../common";
+import { Button, Card, Collapse, DisclosureButton, Kbd, SettingInfo, Skeleton, Spinner } from "../common";
 import { createGalleryRows, GalleryRowsContext } from "../common/gallery-rows";
 import { FirstRunSetupSlot, useFirstRunActive } from "../onboarding/FirstRunSlot";
 import { ReadGroupCard } from "../tools/renderers/ReadGroupCard";
@@ -1263,19 +1263,11 @@ function SessionTranscript() {
 						!firstRunActive && (
 							// `safe`: taller than a short pane, plain centring spilled
 							// the top over the scroller's edge, out of reach, and left a sliver of the logo under the strip.
-							<div className="omp-empty-canvas flex min-h-full flex-col justify-center-safe pb-20">
-								{/* Orca's empty chat (`NativeChatEmptyState`): a mark in a circle, a small title and a quiet line under
-							    it, centred; Momo's own mark and words, and its starters below. */}
+							<div className="omp-empty-canvas flex min-h-full flex-col justify-center-safe py-6">
 								<div className="omp-empty-head flex flex-col items-center gap-3 text-center">
-									<div className="omp-empty-logo flex size-12 items-center justify-center rounded-full bg-(--sc-surface-2) text-(--sc-text)">
-										<BrandMark size={24} />
-									</div>
 									<h1 className="text-sc-md font-medium text-(--sc-text)">
 										{isChat ? t("chat.empty.title.chat") : t("chat.empty.title")}
 									</h1>
-									<p className="max-w-sm text-balance text-sc-xs text-(--sc-text-subtle)">
-										{isChat ? t("chat.empty.subtitle.chat") : t("chat.empty.subtitle")}
-									</p>
 								</div>
 								{/* Cards in a row stretch to one height, and their content centres in it: pinned to the top, a
 							    one-line card beside a two-line one (English) kept ~25 px of empty bottom. */}
@@ -1406,7 +1398,7 @@ function SessionTranscript() {
 												<>
 													<TurnStatusRow attached={liveTail} />
 													{isStreaming ? null : (
-														<ChildrenAtWork className="ps-(--omp-editorial-inset) pe-(--omp-editorial-edge)" />
+														<ChildrenAtWork className="ps-(--sc-editorial-inset) pe-(--sc-editorial-edge)" />
 													)}
 												</>
 											)}
@@ -1494,7 +1486,7 @@ function liveProcessParts(streamingMessage: AgentMessage, liveTools: ReadonlyMap
 
 /** A work row's turn frame; the pending card takes the same one so the run fills it in place. */
 const WORK_TURN_CLASS =
-	"omp-process-turn ps-(--omp-editorial-inset) pe-(--omp-editorial-edge) pt-(--omp-prompt-gap) pb-0.5";
+	"omp-process-turn ps-(--sc-editorial-inset) pe-(--sc-editorial-edge) pt-(--sc-prompt-gap) pb-0.5";
 
 /** The in-flight reply's row before message_end: nothing finalized yet, its work is all live. */
 export const STREAMING_WORK_ROW: Extract<HistoryRow, { kind: "process" }> = {
@@ -1796,7 +1788,7 @@ export function TurnStatusRow({ attached = false }: { attached?: boolean }) {
 		const waitText = waitHost ? t("chat.connectionWaitHost", { device: waitHost.name }) : t("chat.connectionWait");
 		return (
 			<div
-				className="omp-status-turn flex flex-col gap-1.5 ps-(--omp-editorial-inset) pe-(--omp-editorial-edge) py-4 text-sc-md text-(--sc-text-muted)"
+				className="omp-status-turn flex flex-col gap-1.5 ps-(--sc-editorial-inset) pe-(--sc-editorial-edge) py-4 text-sc-md text-(--sc-text-muted)"
 				data-connection-wait
 			>
 				<span aria-atomic="true" aria-live="polite" className="sr-only" role="status">
@@ -1830,7 +1822,7 @@ export function TurnStatusRow({ attached = false }: { attached?: boolean }) {
 		const resumeText = t("chat.resuming");
 		return (
 			<div
-				className="omp-status-turn flex flex-wrap items-center gap-x-2.5 gap-y-1 ps-(--omp-editorial-inset) pe-(--omp-editorial-edge) py-4 text-sc-md text-(--sc-text-muted)"
+				className="omp-status-turn flex flex-wrap items-center gap-x-2.5 gap-y-1 ps-(--sc-editorial-inset) pe-(--sc-editorial-edge) py-4 text-sc-md text-(--sc-text-muted)"
 				data-resuming
 			>
 				<span aria-atomic="true" aria-live="polite" className="sr-only" role="status">
@@ -1859,7 +1851,7 @@ export function TurnStatusRow({ attached = false }: { attached?: boolean }) {
 		const failed = (cause: unknown) => toastError({ title: t("chat.cutOff.failedAction"), error: cause });
 		return (
 			<div
-				className="omp-status-turn flex flex-wrap items-center gap-x-2.5 gap-y-1 ps-(--omp-editorial-inset) pe-(--omp-editorial-edge) py-4 text-sc-md text-(--sc-text-muted)"
+				className="omp-status-turn flex flex-wrap items-center gap-x-2.5 gap-y-1 ps-(--sc-editorial-inset) pe-(--sc-editorial-edge) py-4 text-sc-md text-(--sc-text-muted)"
 				data-cut-off={cutOff.cutOff}
 			>
 				<span aria-atomic="true" aria-live="polite" className="sr-only" role="status">
@@ -1950,7 +1942,7 @@ export function TurnStatusRow({ attached = false }: { attached?: boolean }) {
 
 	return (
 		<div
-			className="omp-status-turn flex flex-col gap-1.5 ps-(--omp-editorial-inset) pe-(--omp-editorial-edge) py-4 text-sc-md text-(--sc-text-muted)"
+			className="omp-status-turn flex flex-col gap-1.5 ps-(--sc-editorial-inset) pe-(--sc-editorial-edge) py-4 text-sc-md text-(--sc-text-muted)"
 			data-compaction-status={compactionInfo && !retryInfo ? "" : undefined}
 		>
 			<span aria-atomic="true" aria-live="polite" className="sr-only" role="status">
@@ -2068,7 +2060,7 @@ const TodoSnapshotCard = memo(function TodoSnapshotCard({ entry }: { entry: Todo
 	const cleared = total === 0;
 
 	return (
-		<div className="ml-(--omp-editorial-inset) mr-(--omp-editorial-edge) my-0.5">
+		<div className="ml-(--sc-editorial-inset) mr-(--sc-editorial-edge) my-0.5">
 			<DisclosureButton
 				chevron={cleared ? "none" : "end"}
 				chevronClassName="size-(--sc-icon-sm) text-(--sc-text-subtle)"
@@ -2083,7 +2075,7 @@ const TodoSnapshotCard = memo(function TodoSnapshotCard({ entry }: { entry: Todo
 				{!cleared && <span className="shrink-0 tabular-nums">{t("todoSnapshot.progress", { done, total })}</span>}
 			</DisclosureButton>
 			<Collapse className="flow-root" open={expanded && !cleared}>
-				<div className="mt-0.5 mb-1 ml-(--omp-step-rule-inset) space-y-0.5 border-l border-(--sc-divider) pl-3">
+				<div className="mt-0.5 mb-1 ml-(--sc-step-rule-inset) space-y-0.5 border-l border-(--sc-line) pl-3">
 					{entry.phases.map((phase, phaseIndex) => (
 						<div key={`${phase.name}-${phaseIndex}`}>
 							{entry.phases.length > 1 && (
@@ -2091,7 +2083,7 @@ const TodoSnapshotCard = memo(function TodoSnapshotCard({ entry }: { entry: Todo
 							)}
 							{phase.tasks.map((task, taskIndex) => (
 								<div key={`${task.content}-${taskIndex}`} className="flex items-center gap-2 py-0.5 text-sc-sm">
-									<span className="flex size-3.5 shrink-0 items-center justify-center [&>svg]:size-3.5">
+									<span className="flex size-(--sc-icon-sm) shrink-0 items-center justify-center [&>svg]:size-(--sc-icon-sm)">
 										<TodoStatusIcon status={task.status} />
 									</span>
 									<span className="sr-only">{t(TODO_STATUS_LABEL_KEY[task.status])}</span>
@@ -2148,14 +2140,14 @@ export function TranscriptHistoryStatus({
 			{error ? (
 				// On its own surface: it lies over the first row (the failed page's place), and bare text there read as
 				// part of the message under it (the owner's Windows PC, 4 Nov 2026).
-				<span className="pointer-events-auto flex items-center gap-2 rounded-(--sc-radius-full) border border-(--sc-border-subtle) bg-(--sc-elevated) py-1 pr-1 pl-3 shadow-(--sc-shadow-sm)">
+				<span className="pointer-events-auto flex items-center gap-2 rounded-(--sc-radius-full) border border-(--sc-line) bg-(--sc-surface-popover) py-1 pr-1 pl-3 shadow-(--sc-shadow-sm)">
 					<span>{t("chat.history.failed")}</span>
 					<Button size="sm" onClick={onRetry}>
 						{t("common.retry")}
 					</Button>
 				</span>
 			) : (
-				<span className="rounded-(--sc-radius-full) bg-(--sc-surface-2) px-2.5 py-0.5">
+				<span className="rounded-(--sc-radius-full) bg-(--sc-surface-elevated) px-2.5 py-0.5">
 					{loading ? t("chat.history.loading") : t("chat.history.updating")}
 				</span>
 			)}
@@ -2172,10 +2164,10 @@ export function TranscriptSkeleton() {
 	return (
 		<div
 			aria-label={t("chat.history.loading")}
-			className="mx-auto flex w-full flex-col gap-8 px-(--omp-column-pad) pt-10"
+			className="mx-auto flex w-full flex-col gap-8 px-(--sc-column-pad) pt-10"
 			data-testid="transcript-skeleton"
 			role="status"
-			style={{ maxWidth: "calc(var(--omp-column-reading) + 2 * var(--omp-column-pad))" }}
+			style={{ maxWidth: "calc(var(--sc-column-reading) + 2 * var(--sc-column-pad))" }}
 		>
 			{[
 				[34, [92, 78, 52]],
@@ -2237,8 +2229,8 @@ export function HistoryExpander({
 }) {
 	const t = useT();
 	return (
-		<div className="omp-history-expander-row ps-(--omp-editorial-inset) pe-(--omp-editorial-edge) py-2">
-			<span aria-hidden className="h-(--sc-hairline) min-w-3 flex-1 bg-(--sc-divider)" />
+		<div className="omp-history-expander-row ps-(--sc-editorial-inset) pe-(--sc-editorial-edge) py-2">
+			<span aria-hidden className="h-(--sc-hairline) min-w-3 flex-1 bg-(--sc-line)" />
 			<Button
 				className="omp-history-expander"
 				icon={<History />}
@@ -2251,7 +2243,7 @@ export function HistoryExpander({
 			>
 				{t("chat.compaction.showEarlier", { count })}
 			</Button>
-			<span aria-hidden className="h-(--sc-hairline) min-w-3 flex-1 bg-(--sc-divider)" />
+			<span aria-hidden className="h-(--sc-hairline) min-w-3 flex-1 bg-(--sc-line)" />
 		</div>
 	);
 }

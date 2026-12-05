@@ -42,7 +42,7 @@ export default function WhatsNewCardBody({ version, since }: { version: string; 
 	return (
 		// A full-width row with its own rule under it, so the transcript plainly starts below it: a pill floating over
 		// the scroller's top edge, with a line cut there, read as covering the transcript.
-		<div className="shrink-0 border-b border-(--sc-divider) px-(--omp-column-pad) py-2">
+		<div className="shrink-0 border-b border-(--sc-line) px-(--sc-column-pad) py-2">
 			<Banner
 				actions={
 					<Button className="ml-auto shrink-0" data-whats-new-details onClick={open} size="sm" variant="ghost">
@@ -50,7 +50,7 @@ export default function WhatsNewCardBody({ version, since }: { version: string; 
 					</Button>
 				}
 				aria-label={title}
-				className="omp-whats-new-card mx-auto max-w-(--omp-column-reading)"
+				className="omp-whats-new-card mx-auto max-w-(--sc-column-reading)"
 				compact
 				data-whats-new-card=""
 				icon={<BrandMark size={16} />}

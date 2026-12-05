@@ -70,7 +70,8 @@ export function useTodoFreshness(): TodoFreshness | null {
 
 /** The lead of a line about the list: the warning sign while it is behind the work, a neutral dot for news. */
 function FreshnessLead({ level }: { level: TodoFreshness["level"] }) {
-	if (level === "warning") return <TodoStaleIcon aria-hidden className="size-3.5 shrink-0 text-(--sc-warning)" />;
+	if (level === "warning")
+		return <TodoStaleIcon aria-hidden className="size-(--sc-icon-sm) shrink-0 text-(--sc-warning)" />;
 	return level === "info" ? <StatusDot decorative tone="neutral" /> : null;
 }
 

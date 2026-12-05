@@ -68,7 +68,7 @@ export function TooltipBubble({ id, content, shortcut, className, style }: Toolt
 	return (
 		<div
 			className={cx(
-				"pointer-events-none w-max max-w-[min(18rem,calc(100vw-1rem))] rounded-(--sc-radius-sm) bg-(--sc-text) px-2 py-1 text-sc-xs font-medium break-words whitespace-pre-line text-(--sc-bg) shadow-(--sc-shadow-md)",
+				"pointer-events-none w-max max-w-[min(18rem,calc(100vw-1rem))] rounded-(--sc-radius-sm) bg-(--sc-text) px-2 py-1 text-sc-xs font-medium break-words whitespace-pre-line text-(--sc-surface-canvas) shadow-(--sc-shadow-md)",
 				className,
 			)}
 			id={id}
@@ -266,7 +266,7 @@ export function Tooltip({ content, shortcut, side = "top", describe = true, hidd
 								left: position?.left ?? 0,
 								top: position?.top ?? 0,
 								visibility: position ? undefined : "hidden",
-								"--omp-pop-origin": ORIGIN[side],
+								"--sc-pop-origin": ORIGIN[side],
 							} as CSSProperties
 						}
 					>

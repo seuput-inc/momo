@@ -20,7 +20,7 @@ export const SPACE_POLL_MS = 2_000;
 const TREEMAP_ASPECT = 0.28;
 /** A ramp of the accent over the surface: data shares, not states, legible in both themes. */
 const FILLS = [62, 50, 40, 32, 25, 19].map(
-	share => `color-mix(in srgb, var(--sc-accent) ${share}%, var(--sc-surface-2))`,
+	share => `color-mix(in srgb, var(--sc-accent) ${share}%, var(--sc-surface-elevated))`,
 );
 
 type Translate = ReturnType<typeof useT>;
@@ -141,7 +141,7 @@ export function StoragePane({ initial, scanOnOpen = false }: { initial?: SpaceSt
 							fill={FILLS[rect.index % FILLS.length]}
 							height={rect.height}
 							key={rect.id}
-							stroke="var(--sc-surface-1)"
+							stroke="var(--sc-surface-sidebar)"
 							strokeWidth={0.4}
 							vectorEffect="non-scaling-stroke"
 							width={rect.width}
@@ -212,7 +212,7 @@ export function StoragePane({ initial, scanOnOpen = false }: { initial?: SpaceSt
 			)}
 			{analysis && <CleanupSection sizes={analysis.worktrees} />}
 			{history && (
-				<ul className="flex flex-col border-t border-(--sc-border-subtle) pt-1">
+				<ul className="flex flex-col border-t border-(--sc-line) pt-1">
 					<ResourceRow
 						bytes={history.totalBytes}
 						name={

@@ -278,7 +278,7 @@ export function PreviewFeedbackBar({
 	const highlight = (selector: string) =>
 		void window.omp.preview.page({ action: "highlight", selector }).catch(() => {});
 	return (
-		<div className="flex max-h-[45%] min-w-0 shrink-0 flex-col border-b border-(--sc-divider)" data-preview-feedback>
+		<div className="flex max-h-[45%] min-w-0 shrink-0 flex-col border-b border-(--sc-line)" data-preview-feedback>
 			<div className="flex min-w-0 items-center gap-1 px-3 py-1">
 				{visual && (
 					<div className="flex min-w-0 flex-1 items-center gap-2" data-preview-visual={visual.id}>
@@ -412,7 +412,7 @@ export function PreviewFeedbackBar({
 												<div className="flex shrink-0 flex-col items-center gap-0.5">
 													<img
 														alt={t("panel.preview.feedback.regionImage", { n: note.n })}
-														className="max-h-16 max-w-24 rounded-(--sc-radius-sm) border border-(--sc-border) object-contain"
+														className="max-h-16 max-w-24 rounded-(--sc-radius-sm) border border-(--sc-line-strong) object-contain"
 														src={`data:image/png;base64,${note.image}`}
 													/>
 													<IconButton
@@ -549,7 +549,7 @@ export function AllVisualsDialog({
 			>
 				<ul className="flex flex-col" data-preview-visual-list>
 					{records?.map(record => (
-						<li key={record.id} className="flex min-w-0 items-center gap-2 border-b border-(--sc-divider) py-2">
+						<li key={record.id} className="flex min-w-0 items-center gap-2 border-b border-(--sc-line) py-2">
 							<div className="min-w-0 flex-1">
 								<div className="truncate text-sc-sm font-medium text-(--sc-text)">{record.label}</div>
 								<Tooltip content={record.target || record.cwd} describe={false}>

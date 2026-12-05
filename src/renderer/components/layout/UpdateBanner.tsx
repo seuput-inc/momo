@@ -26,7 +26,7 @@ export function UpdateBanner() {
 	// the four-hourly poll can't resurrect a banner the user already closed.
 	if (manualCheck || status.state !== "error" || status.showInBanner === false || dismissed.error) return null;
 	return (
-		<div className="shrink-0 px-(--omp-column-pad) pt-1 pb-0.5" data-update-notice>
+		<div className="shrink-0 px-(--sc-column-pad) pt-1 pb-0.5" data-update-notice>
 			<Banner
 				actions={
 					phone ? (
@@ -42,7 +42,7 @@ export function UpdateBanner() {
 						</Button>
 					)
 				}
-				className="mx-auto max-w-(--omp-column-reading)"
+				className="mx-auto max-w-(--sc-column-reading)"
 				compact
 				dismissLabel={t("updater.dismissFailure")}
 				icon={<AlertCircle className="text-(--sc-warning)" />}

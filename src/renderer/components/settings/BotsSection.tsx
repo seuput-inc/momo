@@ -70,7 +70,7 @@ export function BotsSection() {
 			{!webRuntime() && <LegacyPeerAccess bots={bots} />}
 			<HiddenCards />
 			{bots.length === 0 ? (
-				<EmptyState size="row" title={t("bots.section.emptyTitle")} />
+				<EmptyState size="row" title={t("bots.empty.title")} />
 			) : (
 				<div className="flex flex-col gap-px" data-settings-bots>
 					{bots.map(item => (

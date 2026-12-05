@@ -97,7 +97,7 @@ function SplitDropPreview({ placement, replace }: { placement: SplitPlacement; r
 		<div aria-hidden className="omp-fade-in pointer-events-none absolute inset-0 z-(--sc-z-drawer)">
 			{!replace && (
 				<div
-					className={cx(morph, "bg-(--sc-bg) opacity-50")}
+					className={cx(morph, "bg-(--sc-surface-canvas) opacity-50")}
 					key={`pushed:${orientation}`}
 					style={{ inset: PUSHED_BOX[orientation], translate: PUSHED_SHIFT[placement] }}
 				/>
@@ -173,7 +173,7 @@ function DragChip({ title }: { title: string }) {
 			ref={ref}
 			aria-hidden
 			data-split-drag-chip
-			className="pointer-events-none fixed top-0 left-0 z-(--sc-z-tooltip) max-w-60 truncate rounded-(--sc-radius-full) border border-(--sc-border-subtle) bg-(--sc-elevated) px-2.5 py-1 text-sc-xs font-medium text-(--sc-text) opacity-0 shadow-(--sc-shadow-md) transition-opacity duration-(--sc-duration-fast) ease-(--sc-ease-standard)"
+			className="pointer-events-none fixed top-0 left-0 z-(--sc-z-tooltip) max-w-60 truncate rounded-(--sc-radius-full) border border-(--sc-line) bg-(--sc-surface-popover) px-2.5 py-1 text-sc-xs font-medium text-(--sc-text) opacity-0 shadow-(--sc-shadow-md) transition-opacity duration-(--sc-duration-fast) ease-(--sc-ease-standard)"
 		>
 			{title}
 		</div>,
@@ -204,7 +204,7 @@ export function SplitPaneHeader({ tab, parts }: { tab: SessionTab; parts: TitleP
 	const live = useTabLive(tab.id, summary, run);
 	return (
 		<header
-			className="relative flex h-9 shrink-0 items-center gap-2 border-b border-(--sc-divider) pr-1 pl-3 text-sc-sm"
+			className="relative flex h-9 shrink-0 items-center gap-2 border-b border-(--sc-line) pr-1 pl-3 text-sc-sm"
 			data-pane-running={(run.running && !run.settling) || undefined}
 			{...paneDragProps(tab.id, combinedTitle(parts))}
 		>

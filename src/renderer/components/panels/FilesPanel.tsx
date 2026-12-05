@@ -217,7 +217,7 @@ function EntryNameField({
 			defaultValue={initial}
 			spellCheck={false}
 			autoCapitalize="none"
-			className="h-(--sc-control-xs,1.5rem) w-full min-w-0 rounded-(--sc-radius-sm) border border-(--sc-border) bg-(--sc-field) px-1.5 text-sc-sm text-(--sc-text) focus-visible:outline-(length:--sc-focus-width) focus-visible:outline-(--sc-focus-ring)"
+			className="h-(--sc-control-xs,1.5rem) w-full min-w-0 rounded-(--sc-radius-sm) border border-(--sc-line-strong) bg-(--sc-surface-input) px-1.5 text-sc-sm text-(--sc-text) focus-visible:outline-(length:--sc-focus-width) focus-visible:outline-(--sc-focus-ring)"
 			data-files-name-field
 			onFocus={() => {
 				focused.current = true;
@@ -521,7 +521,7 @@ function FilePreview({
 			}}
 		>
 			{fileTabs.length > 1 && (
-				<div className="flex min-w-0 shrink-0 items-center border-b border-(--sc-divider) px-2 py-1">
+				<div className="flex min-w-0 shrink-0 items-center border-b border-(--sc-line) px-2 py-1">
 					<Tabs
 						activeId={path}
 						ariaLabel={t("filesPanel.tabs")}
@@ -549,7 +549,7 @@ function FilePreview({
 					/>
 				</div>
 			)}
-			<div className="min-h-(--sc-control-md) shrink-0 border-b border-(--sc-divider) px-2.5 py-1.5">
+			<div className="min-h-(--sc-control-md) shrink-0 border-b border-(--sc-line) px-2.5 py-1.5">
 				<div className="flex min-w-0 items-center gap-2" data-file-viewer-head>
 					<IconButton
 						icon={<ArrowLeft />}
@@ -653,7 +653,7 @@ function FilePreview({
 					</Banner>
 				</div>
 			)}
-			<div className="min-h-0 flex-1 bg-(--sc-surface-1)">
+			<div className="min-h-0 flex-1 bg-(--sc-surface-sidebar)">
 				{editing ? (
 					<FileEditor
 						autosaveHeld={pendingLeave !== null || pendingSwitch}
@@ -1442,7 +1442,7 @@ export function FilesPanel() {
 					size="sm"
 				/>
 			</PanelToolbar>
-			<div className="flex shrink-0 flex-col gap-1.5 border-b border-(--sc-divider) px-2 py-1.5">
+			<div className="flex shrink-0 flex-col gap-1.5 border-b border-(--sc-line) px-2 py-1.5">
 				<SegmentedChoice
 					aria-label={t("filesPanel.search")}
 					fit="equal"

@@ -18,7 +18,7 @@ export function ComputerRenderer({ args, result, isError, isPartial, partialResu
 		<>
 			<CaptureResult
 				livePreview={livePreview}
-				icon={<Monitor size={12} className="shrink-0 text-[var(--omp-status-path)]" />}
+				icon={<Monitor className="size-(--sc-icon-sm) shrink-0 text-[var(--sc-status-path)]" />}
 				action={typeof args.action === "string" ? args.action : ""}
 				screenshot={extractImageDataUrls(effective).at(-1)}
 				screenshotAlt={t("tools.computer.captureAlt")}
@@ -27,8 +27,8 @@ export function ComputerRenderer({ args, result, isError, isPartial, partialResu
 				isError={isError}
 				pendingLabel={isPartial ? t("tools.computer.acting") : null}
 			>
-				{coordinate && <span className="text-[var(--omp-dim)]">({coordinate})</span>}
-				{text && <span className="min-w-0 flex-1 truncate text-[var(--omp-muted)]">“{text}”</span>}
+				{coordinate && <span className="text-[var(--sc-text-subtle)]">({coordinate})</span>}
+				{text && <span className="min-w-0 flex-1 truncate text-[var(--sc-text-muted)]">“{text}”</span>}
 			</CaptureResult>
 			{isError && !livePreview && needsMacPermission(output) && <LazyMacPermissionFix />}
 		</>

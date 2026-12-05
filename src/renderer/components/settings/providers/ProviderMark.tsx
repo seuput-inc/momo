@@ -23,7 +23,7 @@ export function ProviderMark({
 			<span
 				aria-hidden
 				className={cx(
-					"flex size-5 shrink-0 items-center justify-center rounded-(--sc-radius-sm) border border-(--sc-border-subtle) text-sc-2xs leading-none font-medium text-(--sc-text-muted) uppercase select-none",
+					"flex size-5 shrink-0 items-center justify-center rounded-(--sc-radius-sm) border border-(--sc-line) text-sc-2xs leading-none font-medium text-(--sc-text-muted) uppercase select-none",
 					className,
 				)}
 				data-provider-mark="fallback"

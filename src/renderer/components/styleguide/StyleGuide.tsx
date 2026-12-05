@@ -310,7 +310,7 @@ function computeContrast(probe: HTMLElement): ContrastRow[] {
 
 function Section({ id, title, intro, children }: { id: string; title: string; intro?: string; children: ReactNode }) {
 	return (
-		<section aria-labelledby={`${id}-title`} className="border-t border-(--sc-divider) py-10">
+		<section aria-labelledby={`${id}-title`} className="border-t border-(--sc-line) py-10">
 			<h2 className="text-sc-2xl font-semibold tracking-(--sc-tracking-tight)" id={`${id}-title`}>
 				{title}
 			</h2>
@@ -331,13 +331,13 @@ function Block({ label, children, className }: { label: string; children: ReactN
 
 function Swatch({ token, value }: { token: string; value: string }) {
 	return (
-		<div className="overflow-hidden rounded-(--sc-radius-md) border border-(--sc-border-subtle)">
+		<div className="overflow-hidden rounded-(--sc-radius-md) border border-(--sc-line)">
 			<div
 				className="relative h-12"
 				// Checkerboard so translucent washes read as translucent.
 				style={{
 					backgroundImage:
-						"conic-gradient(var(--sc-surface-3) 25%, transparent 0 50%, var(--sc-surface-3) 0 75%, transparent 0)",
+						"conic-gradient(var(--sc-selected) 25%, transparent 0 50%, var(--sc-selected) 0 75%, transparent 0)",
 					backgroundSize: "12px 12px",
 				}}
 			>
@@ -637,9 +637,9 @@ export default function StyleGuide() {
 	];
 
 	return (
-		<div className="min-h-screen bg-(--sc-bg) text-(--sc-text)">
+		<div className="min-h-screen bg-(--sc-surface-canvas) text-(--sc-text)">
 			<span aria-hidden className="pointer-events-none fixed -left-[9999px]" ref={probeRef} />
-			<header className="sticky top-0 z-(--sc-z-sticky) border-b border-(--sc-divider) bg-(--sc-bg)/90 backdrop-blur">
+			<header className="sticky top-0 z-(--sc-z-sticky) border-b border-(--sc-line) bg-(--sc-surface-canvas)/90 backdrop-blur">
 				<div className="mx-auto flex max-w-[1180px] items-center gap-3 px-10 py-3">
 					<BrandMark size={22} />
 					<span className="text-sc-lg font-semibold tracking-(--sc-tracking-tight)">Momo</span>
@@ -702,7 +702,7 @@ export default function StyleGuide() {
 							</thead>
 							<tbody>
 								{TEXT_FOREGROUNDS.map(fg => (
-									<tr className="border-t border-(--sc-divider)" key={fg}>
+									<tr className="border-t border-(--sc-line)" key={fg}>
 										<td className="py-1.5 pr-3 font-mono text-sc-xs" style={{ color: `var(--sc-${fg})` }}>
 											{fg}
 										</td>
@@ -735,7 +735,7 @@ export default function StyleGuide() {
 						<table className="w-full border-collapse text-sc-sm">
 							<tbody>
 								{contrast.slice(TEXT_FOREGROUNDS.length * TEXT_SURFACES.length).map(row => (
-									<tr className="border-t border-(--sc-divider)" key={row.label}>
+									<tr className="border-t border-(--sc-line)" key={row.label}>
 										<td className="py-1.5 pr-3">{row.label}</td>
 										<td className="py-1.5 pr-3 font-mono text-sc-xs text-(--sc-text-muted)">
 											{row.foreground} / {row.background}
@@ -762,7 +762,7 @@ export default function StyleGuide() {
 					intro="Geist for Latin, the system Korean face for Hangul, the system monospace (SF Mono) for code. Steps scale with the user font-size preference (default 15px)."
 					title="Typography"
 				>
-					<Block className="divide-y divide-(--sc-divider)" label="Scale (text-sc-*)">
+					<Block className="divide-y divide-(--sc-line)" label="Scale (text-sc-*)">
 						{TYPE_STEPS.map(step => (
 							<div className="flex items-baseline gap-6 py-2.5" key={step.token}>
 								<span className="w-14 shrink-0 font-mono text-sc-xs text-(--sc-text-muted)">{step.token}</span>
@@ -807,7 +807,7 @@ export default function StyleGuide() {
 						{RADII.map(radius => (
 							<div className="text-center" key={radius}>
 								<div
-									className="size-16 border border-(--sc-border) bg-(--sc-surface-2)"
+									className="size-16 border border-(--sc-line-strong) bg-(--sc-surface-elevated)"
 									style={{ borderRadius: `var(--sc-radius-${radius})` }}
 								/>
 								<div className="mt-1.5 font-mono text-sc-2xs text-(--sc-text-muted)">{radius}</div>
@@ -815,12 +815,12 @@ export default function StyleGuide() {
 						))}
 					</Block>
 					<Block
-						className="grid grid-cols-3 gap-6 rounded-(--sc-radius-lg) bg-(--sc-surface-1) p-6"
+						className="grid grid-cols-3 gap-6 rounded-(--sc-radius-lg) bg-(--sc-surface-sidebar) p-6"
 						label="Elevation"
 					>
 						{SHADOWS.map(shadow => (
 							<div
-								className="flex h-24 items-center justify-center rounded-(--sc-radius-lg) border border-(--sc-border-subtle) bg-(--sc-elevated) font-mono text-sc-xs text-(--sc-text-muted)"
+								className="flex h-24 items-center justify-center rounded-(--sc-radius-lg) border border-(--sc-line) bg-(--sc-surface-popover) font-mono text-sc-xs text-(--sc-text-muted)"
 								key={shadow}
 								style={{ boxShadow: `var(--sc-shadow-${shadow})` }}
 							>
@@ -1148,7 +1148,7 @@ export default function StyleGuide() {
 							<SortSample />
 						</Block>
 						<Block
-							className="rounded-(--sc-radius-lg) bg-(--sc-surface-1) p-2"
+							className="rounded-(--sc-radius-lg) bg-(--sc-surface-sidebar) p-2"
 							label="ListRow (sidebar sessions)"
 						>
 							<ListRow
@@ -1289,7 +1289,7 @@ export default function StyleGuide() {
 										title: "System",
 										preview: (
 											<>
-												<span className="w-1/2 bg-(--sc-bg)" />
+												<span className="w-1/2 bg-(--sc-surface-canvas)" />
 												<span className="w-1/2 bg-(--sc-text)" />
 											</>
 										),
@@ -1297,7 +1297,7 @@ export default function StyleGuide() {
 									{
 										value: "paper",
 										title: "Paper",
-										preview: <span className="w-full bg-(--sc-surface-1)" />,
+										preview: <span className="w-full bg-(--sc-surface-sidebar)" />,
 										tooltip: "Warm white, low glare",
 									},
 									{
@@ -1621,10 +1621,7 @@ export default function StyleGuide() {
 						</Block>
 					</div>
 					<div className="grid grid-cols-2 gap-6">
-						<Block
-							className="rounded-(--sc-radius-lg) border border-(--sc-border-subtle)"
-							label="EmptyState — page"
-						>
+						<Block className="rounded-(--sc-radius-lg) border border-(--sc-line)" label="EmptyState — page">
 							<EmptyState
 								actions={
 									<>
@@ -1639,10 +1636,7 @@ export default function StyleGuide() {
 								title="No sessions yet"
 							/>
 						</Block>
-						<Block
-							className="rounded-(--sc-radius-lg) border border-(--sc-border-subtle)"
-							label="EmptyState — panel (sm)"
-						>
+						<Block className="rounded-(--sc-radius-lg) border border-(--sc-line)" label="EmptyState — panel (sm)">
 							<EmptyState
 								actions={<Button size="sm">Connect GitHub</Button>}
 								description="Pull requests appear here once the repository has a GitHub remote."
@@ -1825,7 +1819,7 @@ export default function StyleGuide() {
 							</a>
 						</HoverCard>
 					</div>
-					<div className="grid grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)] items-start gap-6 rounded-(--sc-radius-xl) bg-(--sc-surface-1) p-6">
+					<div className="grid grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)] items-start gap-6 rounded-(--sc-radius-xl) bg-(--sc-surface-sidebar) p-6">
 						<DialogSurface
 							footer={
 								<>
@@ -1857,7 +1851,7 @@ export default function StyleGuide() {
 							<SelectionActionsSample />
 						</div>
 					</div>
-					<div className="h-80 overflow-hidden rounded-(--sc-radius-xl) border border-(--sc-border-subtle) bg-(--sc-overlay)">
+					<div className="h-80 overflow-hidden rounded-(--sc-radius-xl) border border-(--sc-line) bg-(--sc-overlay)">
 						<div className="ml-auto h-full w-[420px]">
 							<SheetSurface
 								description="3 files changed · +42 −7"

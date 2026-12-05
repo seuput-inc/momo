@@ -68,7 +68,7 @@ export default function ContextUsageDetails({
 				tokens: breakdown.systemPromptTokens + breakdown.systemContextTokens + breakdown.skillsTokens,
 			},
 			// Stock's `/context` counts the context files (AGENTS.md, CLAUDE.md, …) as a category of their own.
-			{ color: "var(--omp-syntax-string)", key: "files", tokens: breakdown.instructionFilesTokens },
+			{ color: "var(--sc-syntax-string)", key: "files", tokens: breakdown.instructionFilesTokens },
 			{ color: "var(--sc-info)", key: "tools", tokens: breakdown.systemToolsTokens },
 			{ color: "var(--sc-accent)", key: "messages", tokens: breakdown.messagesTokens },
 		].filter(category => category.tokens > 0) as UsageCategory[];
@@ -88,7 +88,7 @@ export default function ContextUsageDetails({
 
 	return (
 		<>
-			<div className={cx(sheet ? "pb-2" : "border-b border-(--sc-divider) bg-(--sc-surface-1) px-4 py-3")}>
+			<div className={cx(sheet ? "pb-2" : "border-b border-(--sc-line) bg-(--sc-surface-sidebar) px-4 py-3")}>
 				<div className="flex items-baseline justify-between gap-3">
 					<span className="flex items-center text-sc-md font-medium text-(--sc-text)">
 						{t("contextUsage.title")}{" "}
@@ -149,7 +149,7 @@ export default function ContextUsageDetails({
 				)}
 
 				{!capacityKnown && (
-					<div className="rounded-(--sc-radius-md) bg-(--sc-surface-2) px-2.5 py-2 text-sc-sm text-(--sc-text-muted)">
+					<div className="rounded-(--sc-radius-md) bg-(--sc-surface-elevated) px-2.5 py-2 text-sc-sm text-(--sc-text-muted)">
 						{t("contextUsage.windowUnknown")}
 					</div>
 				)}
@@ -196,7 +196,7 @@ export default function ContextUsageDetails({
 					</div>
 				)}
 				{usage && (
-					<div className="mt-3 border-t border-(--sc-divider) pt-2 text-sc-xs">
+					<div className="mt-3 border-t border-(--sc-line) pt-2 text-sc-xs">
 						<p className="mb-1 font-medium text-(--sc-text-secondary)">{t("contextUsage.lastRequest")}</p>
 						<dl className="grid grid-cols-2 gap-x-3 gap-y-1 tabular-nums">
 							{(["input", "output", "cacheRead", "cacheWrite"] as const).map(key => (
@@ -216,7 +216,7 @@ export default function ContextUsageDetails({
 				)}
 				{promptCache && (
 					<div
-						className="mt-3 flex items-center gap-2 rounded-(--sc-radius-md) border border-(--sc-border-subtle) bg-(--sc-surface-1) px-2.5 py-1.5 text-sc-xs text-(--sc-text-muted) tabular-nums"
+						className="mt-3 flex items-center gap-2 rounded-(--sc-radius-md) border border-(--sc-line) bg-(--sc-surface-sidebar) px-2.5 py-1.5 text-sc-xs text-(--sc-text-muted) tabular-nums"
 						data-prompt-cache={promptCache.state}
 					>
 						<span
@@ -233,8 +233,8 @@ export default function ContextUsageDetails({
 			<div
 				className={
 					sheet
-						? "-mx-1 mt-2 flex flex-col gap-0.5 border-t border-(--sc-divider) pt-2"
-						: "flex flex-wrap gap-1 border-t border-(--sc-divider) bg-(--sc-surface-1) px-2 py-2"
+						? "-mx-1 mt-2 flex flex-col gap-0.5 border-t border-(--sc-line) pt-2"
+						: "flex flex-wrap gap-1 border-t border-(--sc-line) bg-(--sc-surface-sidebar) px-2 py-2"
 				}
 				data-context-actions
 			>

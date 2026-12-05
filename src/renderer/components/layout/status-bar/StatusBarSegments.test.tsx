@@ -174,7 +174,7 @@ describe("the desktop status bar", () => {
 		const surface = document.body.querySelector('[role="dialog"][aria-label="Resources"] .omp-floating');
 		expect(surface).not.toBeNull();
 		const classes = (surface?.getAttribute("class") ?? "").split(/\s+/);
-		expect(classes).toContain("bg-(--sc-elevated)");
+		expect(classes).toContain("bg-(--sc-surface-popover)");
 		expect(classes).toContain("backdrop-blur-none");
 		await act(async () => trigger?.click());
 	});

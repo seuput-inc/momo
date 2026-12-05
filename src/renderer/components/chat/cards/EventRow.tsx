@@ -27,15 +27,15 @@ const REVEAL =
 /** The row's 14 px mark with its state in a badge at the bottom right. */
 export function EventIcon({ children, badge }: { children: ReactNode; badge?: EventBadge | null }) {
 	return (
-		<span className="relative flex size-3.5 items-center justify-center [&>svg]:size-3.5">
+		<span className="relative flex size-(--sc-icon-sm) items-center justify-center [&>svg]:size-(--sc-icon-sm)">
 			{children}
 			{badge ? (
-				<span className="absolute -end-1 -bottom-1 flex size-2.5 items-center justify-center rounded-full bg-(--sc-bg)">
+				<span className="absolute -end-1 -bottom-1 flex size-2.5 items-center justify-center rounded-full bg-(--sc-surface-canvas)">
 					{badge === "running" ? (
 						<span className="size-[7px] animate-spin rounded-full border-[1.5px] border-(--sc-text-muted) border-t-transparent motion-reduce:animate-none" />
 					) : badge === "failed" ? (
-						<span className="flex size-2 items-center justify-center rounded-full bg-(--sc-danger) text-(--sc-bg)">
-							<X aria-hidden className="size-1.5" strokeWidth={4} />
+						<span className="flex size-2 items-center justify-center rounded-full bg-(--sc-danger) text-(--sc-surface-canvas)">
+							<X aria-hidden className="size-(--sc-icon-sm)" />
 						</span>
 					) : (
 						<span className="size-2 rounded-full bg-(--sc-success)" />
@@ -64,7 +64,7 @@ function EventDetails({ id, children }: { id: string; children: ReactNode }) {
 		return () => observer.disconnect();
 	}, [full]);
 	return (
-		<div className="mt-0.5 mb-1 ms-5 rounded-(--sc-radius-lg) bg-(--sc-surface-1) px-2 pt-1.5 pb-2" id={id}>
+		<div className="mt-0.5 mb-1 ms-5 rounded-(--sc-radius-lg) bg-(--sc-surface-sidebar) px-2 pt-1.5 pb-2" id={id}>
 			<div
 				className={cx(
 					"flex flex-col gap-1.5 text-sc-sm leading-5 text-(--sc-text) [overflow-wrap:anywhere]",
@@ -159,7 +159,7 @@ export function EventRow({
 					<span
 						className={cx(
 							"relative ms-auto flex h-6 shrink-0 items-center gap-1.5 ps-2",
-							"[@media(hover:hover)]:absolute [@media(hover:hover)]:end-0 [@media(hover:hover)]:top-0 [@media(hover:hover)]:bg-(--sc-bg)",
+							"[@media(hover:hover)]:absolute [@media(hover:hover)]:end-0 [@media(hover:hover)]:top-0 [@media(hover:hover)]:bg-(--sc-surface-canvas)",
 							toggles && "pointer-events-none",
 							!open && REVEAL,
 						)}
@@ -168,7 +168,7 @@ export function EventRow({
 						{toggles ? (
 							<ChevronRight
 								aria-hidden
-								className={cx("size-3.5 shrink-0 transition-transform", open && "rotate-90")}
+								className={cx("size-(--sc-icon-sm) shrink-0 transition-transform", open && "rotate-90")}
 							/>
 						) : null}
 						{hasTime ? (

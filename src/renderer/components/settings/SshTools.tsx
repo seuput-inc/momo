@@ -161,11 +161,7 @@ export function SshForwardsPanel({ target }: { target: SshTarget }) {
 		return t(`ssh.tools.status.${status.kind}`);
 	};
 	return (
-		<section
-			aria-label={t("ssh.tools.forwards")}
-			className="mt-4 border-t border-(--sc-divider) pt-3"
-			data-ssh-forwards
-		>
+		<section aria-label={t("ssh.tools.forwards")} className="mt-4 border-t border-(--sc-line) pt-3" data-ssh-forwards>
 			<div className="mb-2 flex items-center gap-2">
 				<h4 className="flex min-w-0 flex-1 items-center gap-1.5 text-sc-sm font-semibold text-(--sc-text)">
 					<ArrowRightLeft aria-hidden className="size-(--sc-icon-sm)" />

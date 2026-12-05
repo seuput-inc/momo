@@ -227,7 +227,7 @@ function CardFrame({ children }: { children: ReactNode }) {
 	const embedded = useContext(EmbeddedCard);
 	if (embedded) return <div className="omp-work-notes-body">{children}</div>;
 	return (
-		<div className="omp-custom-turn omp-fade-up ps-(--omp-editorial-inset) pe-(--omp-editorial-edge) py-3">
+		<div className="omp-custom-turn omp-fade-up ps-(--sc-editorial-inset) pe-(--sc-editorial-edge) py-3">
 			<Card className="omp-transcript-content min-w-0 px-3.5 py-3" padding="none" radius="lg">
 				{children}
 			</Card>
@@ -244,7 +244,7 @@ function CollapsibleText({ text, lines, className }: { text: string; lines: numb
 		<div>
 			<pre
 				className={cx(
-					"font-mono text-omp-sm leading-[1.55] break-words whitespace-pre-wrap text-[var(--omp-tool-output)]",
+					"font-mono text-omp-sm leading-[1.55] break-words whitespace-pre-wrap text-[var(--sc-tool-output)]",
 					!open && "max-h-60 overflow-hidden",
 					open && "max-h-80 overflow-auto",
 					className,
@@ -270,9 +270,7 @@ function CompletionRows({ children, inProcess }: { children: ReactNode; inProces
 	return (
 		<div
 			className={
-				inProcess
-					? "py-0.5"
-					: "omp-custom-turn omp-fade-up ps-(--omp-editorial-inset) pe-(--omp-editorial-edge) py-2"
+				inProcess ? "py-0.5" : "omp-custom-turn omp-fade-up ps-(--sc-editorial-inset) pe-(--sc-editorial-edge) py-2"
 			}
 		>
 			<div className={cx("space-y-0.5", !inProcess && "omp-transcript-content")}>{children}</div>
@@ -300,27 +298,33 @@ function CompletionRow({
 		<>
 			<Icon
 				aria-hidden="true"
-				className={cx(
-					"shrink-0",
-					cut || failed === undefined
-						? "text-(--sc-text-muted)"
-						: failed
-							? "text-[var(--omp-error)]"
-							: "text-[var(--omp-success)]",
-				)}
-				size={13}
+				className={[
+					"size-(--sc-icon-sm)",
+					cx(
+						"shrink-0",
+						cut || failed === undefined
+							? "text-(--sc-text-muted)"
+							: failed
+								? "text-[var(--sc-danger)]"
+								: "text-[var(--sc-success)]",
+					),
+				]
+					.filter(Boolean)
+					.join(" ")}
 			/>
-			<span className="min-w-0 truncate text-omp-md font-medium text-[var(--omp-text)]">{label}</span>
-			{meta && <span className="min-w-0 truncate text-omp-xs text-[var(--omp-dim)] tabular-nums">{meta}</span>}
+			<span className="min-w-0 truncate text-omp-md font-medium text-[var(--sc-text)]">{label}</span>
+			{meta && (
+				<span className="min-w-0 truncate text-omp-xs text-[var(--sc-text-subtle)] tabular-nums">{meta}</span>
+			)}
 		</>
 	);
-	const rowClass = "flex min-h-8 w-full items-center gap-2 rounded-md px-1.5 py-1 text-left";
+	const rowClass = "flex min-h-8 w-full items-center gap-2 rounded-(--sc-radius-md) px-1.5 py-1 text-left";
 	if (!output) return <div className={rowClass}>{content}</div>;
 	return (
 		<div>
 			<DisclosureButton
 				chevron="end"
-				chevronClassName="ms-auto size-[13px] text-[var(--omp-dim)]"
+				chevronClassName="ms-auto size-(--sc-icon-sm) text-[var(--sc-text-subtle)]"
 				className={cx(
 					"cursor-pointer transition-colors duration-(--sc-duration-instant) hover:bg-(--sc-hover) active:bg-(--sc-pressed)",
 					rowClass,
@@ -611,7 +615,7 @@ function SkillCard({ message }: { message: AgentMessage }) {
 				</div>
 			)}
 			{open && text && (
-				<div className="omp-fade-in mt-2 border-t border-(--sc-divider) pt-2">
+				<div className="omp-fade-in mt-2 border-t border-(--sc-line) pt-2">
 					<div className="mb-1 text-sc-xs font-medium text-(--sc-text-muted)">{t("chat.custom.prompt")}</div>
 					<MarkdownRenderer content={text} />
 				</div>
@@ -631,20 +635,20 @@ function CollabCard({ message }: { message: AgentMessage }) {
 	return (
 		<div
 			className={
-				embedded ? "omp-work-notes-body" : "omp-fade-up ps-(--omp-editorial-inset) pe-(--omp-editorial-edge) py-3"
+				embedded ? "omp-work-notes-body" : "omp-fade-up ps-(--sc-editorial-inset) pe-(--sc-editorial-edge) py-3"
 			}
 		>
 			<div
 				className={
 					embedded
 						? ""
-						: "omp-transcript-content rounded-xl border border-[var(--omp-user-msg-border)] bg-[var(--omp-user-msg-bg)] px-3.5 py-3 shadow-[var(--omp-shadow-sm)]"
+						: "omp-transcript-content rounded-(--sc-radius-xl) border border-[var(--sc-user-msg-border)] bg-[var(--sc-user-msg-bg)] px-3.5 py-3 shadow-[var(--sc-shadow-sm)]"
 				}
 			>
 				<div
 					className={cx(
 						"mb-1.5 text-omp-md font-bold",
-						embedded ? "text-(--sc-text-muted)" : "text-[var(--omp-accent)]",
+						embedded ? "text-(--sc-text-muted)" : "text-[var(--sc-accent)]",
 					)}
 				>
 					«{from}» ›
@@ -687,7 +691,7 @@ function IrcCard({ message }: { message: AgentMessage }) {
 				{age && !embedded && (
 					<Tooltip content={formatClock(message.timestamp)}>
 						<time
-							className="ml-auto shrink-0 font-mono text-omp-xs font-normal text-[var(--omp-dim)]"
+							className="ml-auto shrink-0 font-mono text-omp-xs font-normal text-[var(--sc-text-subtle)]"
 							tabIndex={0}
 						>
 							{age}
@@ -731,9 +735,9 @@ function HandoffCard({ message }: { message: AgentMessage }) {
 		);
 	}
 	return (
-		<div className="omp-custom-turn omp-fade-up ps-(--omp-editorial-inset) pe-(--omp-editorial-edge) py-3">
+		<div className="omp-custom-turn omp-fade-up ps-(--sc-editorial-inset) pe-(--sc-editorial-edge) py-3">
 			<div className="omp-transcript-content flex min-w-0 flex-col gap-2">
-				<DividerRow icon={<ArrowRightLeft className="size-3.5" />} label={t("chat.custom.handoff")} />
+				<DividerRow icon={<ArrowRightLeft className="size-(--sc-icon-sm)" />} label={t("chat.custom.handoff")} />
 				<Card className="omp-context-detail min-w-0 px-3 py-2" padding="none" radius="lg">
 					<MarkdownRenderer content={doc || t("chat.custom.handoffEmpty")} />
 				</Card>
@@ -751,7 +755,7 @@ export function RecapCard({ message }: { message: AgentMessage }) {
 	const text = resultText(message).trim();
 	if (!text) return null;
 	return (
-		<div className="omp-custom-turn omp-fade-up ps-(--omp-editorial-inset) pe-(--omp-editorial-edge) py-2">
+		<div className="omp-custom-turn omp-fade-up ps-(--sc-editorial-inset) pe-(--sc-editorial-edge) py-2">
 			<p
 				className="omp-transcript-content flex min-w-0 items-start gap-1.5 text-sc-sm text-(--sc-text-muted)"
 				data-recap
@@ -871,7 +875,7 @@ export function MemoryRecallNote({ message }: { message: AgentMessage }) {
 	};
 	return (
 		<div
-			className="omp-custom-turn omp-fade-up flex-col ps-(--omp-editorial-inset) pe-(--omp-editorial-edge) py-1"
+			className="omp-custom-turn omp-fade-up flex-col ps-(--sc-editorial-inset) pe-(--sc-editorial-edge) py-1"
 			data-memory-recall={recall.items.length}
 			data-open={open || undefined}
 		>
@@ -883,7 +887,7 @@ export function MemoryRecallNote({ message }: { message: AgentMessage }) {
 				onToggle={toggle}
 				open={open}
 			>
-				<Brain aria-hidden className={cx(HEADER_ICON_CLASS, "text-[var(--omp-accent)]")} />
+				<Brain aria-hidden className={cx(HEADER_ICON_CLASS, "text-[var(--sc-accent)]")} />
 				<span className="min-w-0 truncate">
 					<span className="font-medium">
 						{t(recall.items.length === 1 ? "chat.custom.memoryRecall.one" : "chat.custom.memoryRecall.other", {
@@ -896,7 +900,7 @@ export function MemoryRecallNote({ message }: { message: AgentMessage }) {
 			<Collapse className="flow-root" open={open}>
 				<ul
 					id={bodyId}
-					className="ms-[calc(var(--sc-icon-sm)+0.75rem)] mt-1 flex min-w-0 flex-col divide-y divide-(--sc-border-subtle) border-s-2 border-(--sc-border-subtle) ps-3 text-sc-sm"
+					className="ms-[calc(var(--sc-icon-sm)+0.75rem)] mt-1 flex min-w-0 flex-col divide-y divide-(--sc-line) border-s-2 border-(--sc-line) ps-3 text-sc-sm"
 					data-memory-recall-body
 				>
 					{recall.items.map((item, index) => (
@@ -946,7 +950,7 @@ export function MailNote({ message }: { message: AgentMessage }) {
 	};
 	return (
 		<div
-			className="omp-custom-turn omp-fade-up flex-col ps-(--omp-editorial-inset) pe-(--omp-editorial-edge) py-1"
+			className="omp-custom-turn omp-fade-up flex-col ps-(--sc-editorial-inset) pe-(--sc-editorial-edge) py-1"
 			data-agent-mail={kind}
 			data-open={open || undefined}
 		>
@@ -967,7 +971,7 @@ export function MailNote({ message }: { message: AgentMessage }) {
 					id={bodyId}
 					className={cx(
 						"ms-[calc(var(--sc-icon-sm)+0.75rem)] mt-1 flex min-w-0 flex-col gap-1.5 border-s-2 ps-3 text-sc-sm text-(--sc-text-secondary)",
-						waits ? "border-(--sc-warning)" : "border-(--sc-border-subtle)",
+						waits ? "border-(--sc-warning)" : "border-(--sc-line)",
 					)}
 					data-agent-mail-body
 				>
@@ -995,9 +999,12 @@ export function MailNote({ message }: { message: AgentMessage }) {
 										data-check-passed={check.passed}
 									>
 										{check.passed ? (
-											<CheckCircle2 aria-hidden className="size-3 shrink-0 text-(--sc-success)" />
+											<CheckCircle2
+												aria-hidden
+												className="size-(--sc-icon-sm) shrink-0 text-(--sc-success)"
+											/>
 										) : (
-											<XCircle aria-hidden className="size-3 shrink-0 text-(--sc-danger)" />
+											<XCircle aria-hidden className="size-(--sc-icon-sm) shrink-0 text-(--sc-danger)" />
 										)}
 										<span className="min-w-0 break-all">{check.command}</span>
 										<span className="sr-only">

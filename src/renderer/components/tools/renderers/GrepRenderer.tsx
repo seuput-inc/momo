@@ -192,33 +192,38 @@ export function GroupedMatchList({
 	if (renderedGroups.length === 0) return null;
 	return (
 		<div
-			className={cx("rounded bg-[var(--omp-code-bg)] py-1 font-mono text-omp-sm leading-[1.5]", PREVIEW_SCROLL_MD)}
+			className={cx(
+				"rounded bg-[var(--sc-surface-elevated)] py-1 font-mono text-omp-sm leading-[1.5]",
+				PREVIEW_SCROLL_MD,
+			)}
 		>
 			{renderedGroups.map((group, gi) => (
 				<div key={gi}>
 					{group.file && (
-						<PathLink path={group.file} className="w-full truncate px-2 pt-1 text-[var(--omp-status-path)]">
+						<PathLink path={group.file} className="w-full truncate px-2 pt-1 text-[var(--sc-status-path)]">
 							{group.file}
 						</PathLink>
 					)}
 					{group.lines.map((line, li) =>
 						line.kind === "gap" ? (
-							<div key={li} className="px-2 text-[var(--omp-dim)]">
+							<div key={li} className="px-2 text-[var(--sc-text-subtle)]">
 								…
 							</div>
 						) : line.kind === "meta" ? (
-							<div key={li} className="flex gap-2 px-2 text-[var(--omp-dim)]">
+							<div key={li} className="flex gap-2 px-2 text-[var(--sc-text-subtle)]">
 								<span className="w-8 shrink-0" />
 								<span className="min-w-0 flex-1 whitespace-pre">{line.content}</span>
 							</div>
 						) : (
-							<div key={li} className="flex gap-2 px-2 transition-colors hover:bg-[var(--omp-selected-bg)]/50">
-								<span className="w-8 shrink-0 text-right tabular-nums text-[var(--omp-dim)]">{line.line}</span>
+							<div key={li} className="flex gap-2 px-2 transition-colors hover:bg-[var(--sc-selected)]/50">
+								<span className="w-8 shrink-0 text-right tabular-nums text-[var(--sc-text-subtle)]">
+									{line.line}
+								</span>
 								<span
 									className={
 										line.kind === "match"
-											? "min-w-0 flex-1 whitespace-pre text-[var(--omp-muted)]"
-											: "min-w-0 flex-1 whitespace-pre text-[var(--omp-dim)]"
+											? "min-w-0 flex-1 whitespace-pre text-[var(--sc-text-muted)]"
+											: "min-w-0 flex-1 whitespace-pre text-[var(--sc-text-subtle)]"
 									}
 								>
 									<HighlightedContent content={line.content ?? ""} pattern={pattern} />
@@ -229,7 +234,7 @@ export function GroupedMatchList({
 				</div>
 			))}
 			{hidden > 0 && (
-				<div className="px-2 pt-0.5 text-[var(--omp-dim)]">{t("tools.read.more", { count: hidden })}</div>
+				<div className="px-2 pt-0.5 text-[var(--sc-text-subtle)]">{t("tools.read.more", { count: hidden })}</div>
 			)}
 		</div>
 	);
@@ -268,16 +273,16 @@ export function GrepRenderer({ args, result, isPartial, partialResult, livePrevi
 		<div className={livePreview ? "omp-tool-results flex flex-col gap-1" : "flex flex-col gap-1"}>
 			{!livePreview && (
 				<div className="flex items-center gap-1.5 font-mono text-omp-sm">
-					<Search size={12} className="shrink-0 text-[var(--omp-dim)]" />
-					<span className="truncate text-[var(--omp-accent)]">/{pattern}/</span>
-					<span className="ml-auto flex shrink-0 items-center gap-1.5 text-omp-xs text-[var(--omp-dim)]">
+					<Search className="size-(--sc-icon-sm) shrink-0 text-[var(--sc-text-subtle)]" />
+					<span className="truncate text-[var(--sc-accent)]">/{pattern}/</span>
+					<span className="ml-auto flex shrink-0 items-center gap-1.5 text-omp-xs text-[var(--sc-text-subtle)]">
 						{scope && (
 							<span className="max-w-40 truncate" title={scope}>
 								{t("tools.grep.scope", { scope })}
 							</span>
 						)}
 						{truncated && !isPartial && (
-							<span className="text-[var(--omp-warning)]">{t("tools.grep.truncated")}</span>
+							<span className="text-[var(--sc-warning)]">{t("tools.grep.truncated")}</span>
 						)}
 						<span>
 							{isPartial
@@ -299,14 +304,14 @@ export function GrepRenderer({ args, result, isPartial, partialResult, livePrevi
 				(text ? (
 					<pre
 						className={cx(
-							"whitespace-pre-wrap rounded bg-[var(--omp-code-bg)] px-2 py-1.5 font-mono text-omp-sm text-[var(--omp-tool-output)]",
+							"whitespace-pre-wrap rounded bg-[var(--sc-surface-elevated)] px-2 py-1.5 font-mono text-omp-sm text-[var(--sc-tool-output)]",
 							PREVIEW_SCROLL_SM,
 						)}
 					>
 						{text}
 					</pre>
 				) : (
-					<div className="text-omp-sm italic text-[var(--omp-dim)]">
+					<div className="text-omp-sm italic text-[var(--sc-text-subtle)]">
 						{isPartial ? t("tools.grep.searching") : t("tools.grep.noMatches")}
 					</div>
 				))}

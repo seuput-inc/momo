@@ -60,7 +60,7 @@ export default function ResourcesPopover({
 			className="flex max-h-[min(76vh,600px)] w-[min(calc(100vw-2.5rem),26rem)] flex-col gap-2"
 			data-resources-popover
 		>
-			<div className="flex items-center gap-1 border-b border-(--sc-border-subtle) pb-1">
+			<div className="flex items-center gap-1 border-b border-(--sc-line) pb-1">
 				{main ? (
 					<>
 						<div className="flex-1">
@@ -128,7 +128,7 @@ export default function ResourcesPopover({
 				</div>
 			</ConfirmingContext.Provider>
 			{view === "memory" && (
-				<div className="flex flex-col border-t border-(--sc-border-subtle) text-sc-xs">
+				<div className="flex flex-col border-t border-(--sc-line) text-sc-xs">
 					<Button
 						size="sm"
 						variant="ghost"
@@ -140,10 +140,10 @@ export default function ResourcesPopover({
 						{t("resources.cleanupLink")}
 						<ChevronRight size={14} />
 					</Button>
-					<div className="flex items-center gap-2 border-t border-(--sc-border-subtle) pt-1">
+					<div className="flex items-center gap-2 border-t border-(--sc-line) pt-1">
 						<div className="flex-1">
 							<strong>{t("resources.tab.storage")}</strong>{" "}
-							<span className="rounded bg-(--sc-surface-2) px-1 text-(--sc-text-muted)">
+							<span className="rounded bg-(--sc-surface-elevated) px-1 text-(--sc-text-muted)">
 								{t("resources.beta")}
 							</span>
 							<div className="text-(--sc-text-muted)">

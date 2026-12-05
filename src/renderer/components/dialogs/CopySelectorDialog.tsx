@@ -134,7 +134,7 @@ export function CopySelectorDialog() {
 					onKeyDown={onKeyDown}
 				>
 					<div
-						className="min-h-0 overflow-y-auto border-r border-(--sc-divider) p-2 max-sm:border-r-0 max-sm:border-b"
+						className="min-h-0 overflow-y-auto border-r border-(--sc-line) p-2 max-sm:border-r-0 max-sm:border-b"
 						ref={listRef}
 					>
 						{error ? (

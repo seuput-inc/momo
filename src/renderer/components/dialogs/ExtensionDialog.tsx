@@ -69,7 +69,7 @@ function WidgetPanel({ name, lines }: { name: string; lines: string[] }) {
 	return (
 		<div
 			aria-label={name}
-			className="pointer-events-auto rounded-(--sc-radius-lg) border border-(--sc-border-subtle) bg-(--sc-elevated) px-3 py-2 shadow-(--sc-shadow-md)"
+			className="pointer-events-auto rounded-(--sc-radius-lg) border border-(--sc-line) bg-(--sc-surface-popover) px-3 py-2 shadow-(--sc-shadow-md)"
 			role="region"
 		>
 			<div className="mb-1 text-sc-xs font-medium text-(--sc-text-muted)">{name}</div>

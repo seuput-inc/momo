@@ -66,7 +66,7 @@ allow-list beside the marker.
 | A short status or count | `Badge` (`dot` + `pulse` while live; text says the state; `size="xs"` 16 px in a dense line, `truncate` for a long one; DOM attributes reach it) | a clickable badge, a `rounded-full` span of your own |
 | A state as a coloured dot and its word (a device online, a task running) | `StatusDot` (`tone`; the word beside it, or `labelHidden` where the row already says it, `labelClassName`; `decorative` for the dot alone where the row says the state in words; `ring` hollow; `pulse`, on by default for `working`; DOM attributes reach it, no native title unless given) | a bare `size-1.5 rounded-full` span, colour with no word |
 | A section heading: the small label over a group of rows or fields, or a content page's section title | `SectionLabel` (`size` `label`/`title`; `as` `h3`/`h4`/`div`, `count`, one group `action`) | a hand `text-sc-xs uppercase` heading, a hand `text-sc-md font-semibold` `<h3>` |
-| A bordered frame around content inside a surface (a code box, a result, a table, a group of fields, a featured card) | `Card` (`padding` incl. `row`, `surface` incl. `code`/`elevated`, `radius` `md`/`lg`, `as` the element: `ul`, `dl`, `li`, `section`, `pre`, or `button` for a pressable card) | a copied `rounded-(--sc-radius-md) border border-(--sc-border-subtle)` |
+| A bordered frame around content inside a surface (a code box, a result, a table, a group of fields, a featured card) | `Card` (`padding` incl. `row`, `surface` incl. `code`/`elevated`, `radius` `md`/`lg`, `as` the element: `ul`, `dl`, `li`, `section`, `pre`, or `button` for a pressable card) | a copied `rounded-(--sc-radius-md) border border-(--sc-line)` |
 | A file path or URL on one line (a tool's location, a repository root) | `PathText` (the middle gives way, the tail stays; the full text is the tooltip) | `truncate` on the whole path, which cuts the file name |
 | A session's name on a surface (a row, a header, the title bar) | `SessionTitle` (`parts` from `lib/session-title.ts`: the name the person set, then ` · ` and the automatic title muted; the automatic part is cut first; `live` puts the working shimmer on the name) | `sessionDisplayTitle` rendered as a bare string, which drops the automatic title |
 | A persistent condition of a surface | `Banner` (one sentence, ≤ 2 actions; `neutral` for a quiet notice, `icon`, `compact` for one quiet row, `dismissLabel`; DOM attributes and `ref` reach the row) | a toast |
@@ -120,8 +120,7 @@ for `Modal`, `Sheet` or `Popover` first; these give a surface the same behaviour
 
 ## Rules every component follows
 
-- Control scale: `sm` 28 px, `md` 32 px (default), `lg` 36 px, so mixed rows line up. Touch hit areas come from
-  `styles/mobile.css`, never from drawing a control bigger.
+- Fields use 28, 32 and 36 px heights. Buttons use 24, 28 and 32 px. Touch reach is defined in `styles/mobile.css`.
 - Every control has a name: a visible label (preferred) or `aria-label`; a placeholder is an example, never the label.
 - Colour is never the only cue: a state is also a word, a shape or an icon.
 - Say the state the control has. A row whose detail shows beside or under the list (Memory's pages, a changed file,
@@ -129,8 +128,13 @@ for `Modal`, `Sheet` or `Popover` first; these give a surface the same behaviour
   Memory's rows draw from. `aria-pressed` is for a toggle the person turns on and off (a filter
   chip, a held modifier key, a pause); on a row a screen reader reads it as "toggle button, pressed". A picker row
   driven from its field is an `OptionRow` (`aria-selected`).
-- Content surfaces are colourless; the surface policy in `styles/global.css` says which tokens may paint
-  (`scripts/lint-surfaces.mjs`). Tokens and contrast floors: `styles/tokens.css`, `lib/theme-contrast.ts`.
+- Paint the workspace with `--sc-surface-canvas`, the rail with `--sc-surface-rail` and the rest of the chrome with
+  `--sc-surface-sidebar`. In-flow cards and the composer use `--sc-surface-elevated`, floating layers use
+  `--sc-surface-popover` and fields use `--sc-surface-input`. Use `--sc-line` for dividers, `--sc-line-strong` for
+  field edges and `--sc-line-control` for unfilled controls. Raised shadows belong to floating layers.
+- IconButton boxes are 24, 28 and 32 px with 14, 16 and 18 px glyphs. Inline actions use the 24 px box.
+  A visible touch action is at least 32 px. Lucide uses its default stroke of 2. Use the icon and radius tokens.
+- EmptyState uses a bare glyph and one action. An empty sidebar section keeps its creation action in its header.
 - User-visible text goes through `useT()` with the same key in `locales/en.ts` and `locales/ko.ts`.
 
 ## Adding or changing a component

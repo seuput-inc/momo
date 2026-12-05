@@ -84,7 +84,7 @@ function DockSlot({ closing, children }: { closing: boolean; children: ReactNode
 			aria-label={t("panel.title")}
 			inert={closing}
 			className={cx(
-				"omp-inspector relative flex h-full shrink-0 flex-col border-(--sc-border-subtle) bg-(--sc-surface-1)",
+				"omp-inspector relative flex h-full shrink-0 flex-col border-(--sc-line) bg-(--sc-surface-sidebar)",
 				panelSide === "left" ? "border-r" : "border-l",
 				!routeReady && "pointer-events-none",
 			)}
@@ -292,7 +292,7 @@ function SidePanelViews({ actionRef }: { actionRef: (element: HTMLDivElement | n
 		<div className="flex min-h-0 flex-1 flex-col overflow-hidden">
 			{panelTab !== "terminal" && panelTab !== "preview" && !elsewhere && (
 				<div
-					className="flex min-h-(--sc-control-md) shrink-0 items-center justify-end gap-1 border-b border-(--sc-divider) px-2 py-1 empty:hidden"
+					className="flex min-h-(--sc-control-md) shrink-0 items-center justify-end gap-1 border-b border-(--sc-line) px-2 py-1 empty:hidden"
 					data-panel-actions
 					ref={actionRef}
 				/>

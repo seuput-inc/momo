@@ -148,7 +148,7 @@ const SortableTaskRow = memo(function SortableTaskRow({ task, phaseId, onPatch }
 					<input
 						aria-label={t("todoPanel.edit")}
 						autoFocus
-						className="w-full min-w-0 rounded-(--sc-radius-sm) border border-(--sc-accent) bg-(--sc-field) px-1.5 py-0.5 text-sc-md text-(--sc-text) focus:outline-none"
+						className="w-full min-w-0 rounded-(--sc-radius-sm) border border-(--sc-accent) bg-(--sc-surface-input) px-1.5 py-0.5 text-sc-md text-(--sc-text) focus:outline-none"
 						onBlur={commit}
 						onChange={event => setDraft(event.target.value)}
 						onKeyDown={event => {
@@ -339,7 +339,7 @@ export function TodoSortableList({
 						{rest.length > 0 && (
 							<Collapse open={open}>
 								<SortableContext items={rest.map(task => task.id)} strategy={verticalListSortingStrategy}>
-									<div className="ms-2 border-s border-(--sc-border-subtle) ps-2">
+									<div className="ms-2 border-s border-(--sc-line) ps-2">
 										{rest.map(task => (
 											<SortableTaskRow key={task.id} onPatch={onPatch} phaseId={phase.id} task={task} />
 										))}

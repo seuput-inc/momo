@@ -328,7 +328,10 @@ export const ComposerToolbar = memo(function ComposerToolbar({
 			{ompVendor ? (
 				<>
 					<ProviderMark className="size-(--sc-icon-md)" provider={ompVendor} />
-					<span className="absolute -right-1 -bottom-1 flex rounded-sm bg-(--sc-elevated)" data-omp-badge>
+					<span
+						className="absolute -right-1 -bottom-1 flex rounded-(--sc-radius-sm) bg-(--sc-surface-popover)"
+						data-omp-badge
+					>
 						<BrandMark size={9} />
 					</span>
 				</>
@@ -445,7 +448,7 @@ export const ComposerToolbar = memo(function ComposerToolbar({
 						className="omp-composer-action relative"
 						data-dictation-send
 						disabled={!routeReady}
-						icon={withStopHint(<ArrowUp strokeWidth={2.25} />)}
+						icon={withStopHint(<ArrowUp />)}
 						label={t("voice.dictation.stopAndSend")}
 						{...micPress.slotProps(onStopAndSend)}
 						variant="primary"
@@ -468,9 +471,7 @@ export const ComposerToolbar = memo(function ComposerToolbar({
 								stopState ? (
 									<Square className="omp-composer-stop-glyph" fill="currentColor" />
 								) : (
-									withStopHint(
-										slot.state === "save" ? <Check strokeWidth={2.25} /> : <ArrowUp strokeWidth={2.25} />,
-									)
+									withStopHint(slot.state === "save" ? <Check /> : <ArrowUp />)
 								)
 							}
 							label={

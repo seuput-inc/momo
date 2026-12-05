@@ -158,7 +158,9 @@ export function CodeView({
 					aria-hidden
 					className={cx(
 						"sticky left-0 shrink-0 select-none pr-3 pl-2 text-right",
-						isTarget ? "bg-(--sc-selection) text-(--sc-text)" : "bg-(--sc-surface-2) text-(--sc-text-muted)",
+						isTarget
+							? "bg-(--sc-selection) text-(--sc-text)"
+							: "bg-(--sc-surface-elevated) text-(--sc-text-muted)",
 					)}
 					data-line-number
 					style={{ width: gutterWidth }}
@@ -169,7 +171,7 @@ export function CodeView({
 					<span
 						className={cx(
 							"w-[24ch] shrink-0 select-none truncate pr-3 pl-2 text-(--sc-text-muted)",
-							commit && i > 0 && "border-t border-(--sc-border-subtle)",
+							commit && i > 0 && "border-t border-(--sc-line)",
 						)}
 						data-blame-line={commit ? commit.shortSha : undefined}
 						title={commit && !commit.uncommitted ? commit.summary : undefined}

@@ -20,7 +20,11 @@ it("presents a session awaiting an account the same way in the tab list and the 
 	expect(isTabFailed(waiting)).toBe(false);
 	expect(run).toMatchObject({ failed: false, down: true, reason: undefined });
 	expect(run.signal).toEqual(tabSignalPresentation(waiting));
-	expect(run.signal).toMatchObject({ active: false, color: "var(--omp-dim)", labelKey: "input.connectAccount" });
+	expect(run.signal).toMatchObject({
+		active: false,
+		color: "var(--sc-text-subtle)",
+		labelKey: "input.connectAccount",
+	});
 });
 
 describe("tabSignalPresentation", () => {
@@ -35,7 +39,7 @@ describe("tabSignalPresentation", () => {
 		// until it is shown, so a strip full of warning dots would be a lie.
 		expect(tabSignalPresentation(tab({ status: "asleep" }))).toEqual({
 			active: false,
-			color: "var(--omp-dim)",
+			color: "var(--sc-text-subtle)",
 			labelKey: "titlebar.status.asleep",
 			running: false,
 		});
@@ -45,7 +49,7 @@ describe("tabSignalPresentation", () => {
 	it("shows a session another omp still holds as a wait, not a failure", () => {
 		expect(tabSignalPresentation(tab({ status: "error", sessionHeld: true }))).toEqual({
 			active: true,
-			color: "var(--omp-warning)",
+			color: "var(--sc-warning)",
 			labelKey: "titlebar.status.sessionHeld",
 			running: false,
 		});
@@ -55,7 +59,7 @@ describe("tabSignalPresentation", () => {
 	it("says a start that waits its turn in the start queue is waiting to start, a wait like connecting", () => {
 		expect(tabSignalPresentation(tab({ status: "starting", queued: true }))).toEqual({
 			active: true,
-			color: "var(--omp-warning)",
+			color: "var(--sc-warning)",
 			labelKey: "titlebar.status.queued",
 			running: false,
 		});
@@ -93,7 +97,7 @@ describe("tabSignalPresentation", () => {
 	it("shows a tab whose turn waits for the connection as a wait, never as an idle tab (tab strip, sidebar row, a paired device's row)", () => {
 		expect(tabSignalPresentation(tab({ status: "ready", awaitingConnection: true }))).toEqual({
 			active: true,
-			color: "var(--omp-warning)",
+			color: "var(--sc-warning)",
 			labelKey: "titlebar.status.connectionWait",
 			running: false,
 		});

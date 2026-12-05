@@ -41,7 +41,7 @@ interface Fact {
 
 function FactList({ facts }: { facts: Fact[] }) {
 	return (
-		<Card as="dl" className="divide-y divide-(--sc-divider)" padding="none" radius="lg">
+		<Card as="dl" className="divide-y divide-(--sc-line)" padding="none" radius="lg">
 			{facts.map(fact => (
 				<div className="flex items-baseline justify-between gap-4 px-4 py-2 text-sc-sm" key={fact.label}>
 					<dt className="text-(--sc-text-muted)">{fact.label}</dt>
@@ -178,7 +178,7 @@ export function SessionInsights() {
 					<SessionTitle parts={sessionTitle} />
 				</h2>
 				<span
-					className="shrink-0 rounded-(--sc-radius-xs) bg-(--sc-surface-3) px-1.5 py-0.5 font-mono text-sc-2xs text-(--sc-text-muted)"
+					className="shrink-0 rounded-(--sc-radius-xs) bg-(--sc-selected) px-1.5 py-0.5 font-mono text-sc-2xs text-(--sc-text-muted)"
 					title={stats.sessionId}
 				>
 					#{stats.sessionId.slice(0, 8)}

@@ -183,7 +183,7 @@ export function ImportBotDialog({ onClose }: { onClose: () => void }) {
 					</Button>
 				</div>
 				{picked === OTHER && (
-					<div className="flex flex-col gap-2 rounded-(--sc-radius-md) border border-(--sc-border-subtle) p-3">
+					<div className="flex flex-col gap-2 rounded-(--sc-radius-md) border border-(--sc-line) p-3">
 						<p className="text-sc-sm text-(--sc-text)">{t("bots.import.exportStep")}</p>
 						<div className="flex items-start gap-2">
 							<p className="min-w-0 flex-1 font-mono text-sc-xs text-(--sc-text-muted)">

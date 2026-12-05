@@ -422,7 +422,7 @@ export function UpdatesSection() {
 
 			{/* Card 1 — Momo App & Remote Host Updates */}
 			<UpdatesCard cardId="app">
-				<div className="bg-(--sc-surface-1) px-3.5 py-2.5" data-about-brand>
+				<div className="bg-(--sc-surface-sidebar) px-3.5 py-2.5" data-about-brand>
 					<div className="flex flex-wrap items-center gap-3">
 						<BrandMark size={36} variant="tile" />
 						<div className="min-w-0 flex-1">
@@ -463,7 +463,7 @@ export function UpdatesSection() {
 						<div className="flex shrink-0 items-center justify-end gap-1.5">{heroAction}</div>
 					</div>
 					{hasHeroDetail && (
-						<div className="mt-2.5 border-t border-(--sc-divider) pt-2">
+						<div className="mt-2.5 border-t border-(--sc-line) pt-2">
 							{offeredVersion && (
 								<p className="text-sc-xs break-words break-keep text-(--sc-text-muted)">
 									{t(

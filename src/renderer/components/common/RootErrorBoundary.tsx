@@ -49,16 +49,18 @@ function RootErrorFallback({ error }: { error: Error }) {
 	}, []);
 
 	return (
-		<main className="flex h-full w-full items-center justify-center px-6 text-[var(--omp-text)]">
-			<section className="w-full max-w-xl rounded-2xl border border-[var(--omp-border)] p-6 shadow-2xl">
-				<div className="mb-4 h-1 w-12 rounded-full bg-[var(--omp-error)]" />
+		<main className="flex h-full w-full items-center justify-center px-6 text-[var(--sc-text)]">
+			<section className="w-full max-w-xl rounded-2xl border border-[var(--sc-line)] p-6 shadow-2xl">
+				<div className="mb-4 h-1 w-12 rounded-full bg-[var(--sc-danger)]" />
 				<h1 className="font-display text-lg font-semibold">{translate("appError.title")}</h1>
-				<p className="mt-2 text-sm leading-relaxed text-[var(--omp-muted)]">{translate("appError.description")}</p>
-				<pre className="mt-4 max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-xl border border-[var(--omp-border-muted)] bg-[var(--omp-code-bg)] p-3 font-mono text-omp-sm leading-relaxed text-[var(--omp-error)]">
+				<p className="mt-2 text-sm leading-relaxed text-[var(--sc-text-muted)]">
+					{translate("appError.description")}
+				</p>
+				<pre className="mt-4 max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-xl border border-[var(--sc-line)] bg-[var(--sc-surface-elevated)] p-3 font-mono text-omp-sm leading-relaxed text-[var(--sc-danger)]">
 					{error.message}
 				</pre>
 				{logPath ? (
-					<p className="mt-3 break-all font-mono text-omp-xs leading-relaxed text-[var(--omp-dim)]">
+					<p className="mt-3 break-all font-mono text-omp-xs leading-relaxed text-[var(--sc-text-subtle)]">
 						{translate("appError.logPath", { path: logPath })}
 					</p>
 				) : null}
@@ -66,14 +68,14 @@ function RootErrorFallback({ error }: { error: Error }) {
 					<button
 						type="button"
 						onClick={() => reloadPage("error-boundary")}
-						className="omp-pressable rounded-lg bg-(--omp-btn-primary-bg) px-4 py-2 text-xs font-semibold text-(--omp-btn-primary-text) hover:brightness-110"
+						className="omp-pressable rounded-lg bg-(--sc-accent) px-4 py-2 text-xs font-semibold text-(--sc-accent-fg) hover:brightness-110"
 					>
 						{translate("appError.reload")}
 					</button>
 					<button
 						type="button"
 						onClick={() => reportOnGithub(error)}
-						className="omp-pressable rounded-lg border border-(--omp-border-muted) px-4 py-2 text-xs font-semibold text-(--omp-muted) hover:text-(--omp-text)"
+						className="omp-pressable rounded-lg border border-(--sc-line) px-4 py-2 text-xs font-semibold text-(--sc-text-muted) hover:text-(--sc-text)"
 					>
 						{translate("appError.report")}
 					</button>

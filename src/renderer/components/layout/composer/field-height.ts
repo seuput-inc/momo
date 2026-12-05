@@ -23,7 +23,7 @@ export function visibleScreenHeight(): number {
 
 /**
  * Where `field-sizing: content` is supported the field's height is CSS's (`.omp-composer-input[data-sizing]`), and
- * only its ceiling follows the pane and the visible height: `--omp-field-max` is set from the pane's own resize and
+ * only its ceiling follows the pane and the visible height: `--sc-field-max` is set from the pane's own resize and
  * the visual viewport's, never read per keystroke (the 0px measure of {@link fitFieldHeight} forced a layout of the
  * whole draft on every key: 16 ms at 30k characters). Returns the observer's cleanup; a browser without the property
  * keeps {@link fitFieldHeight}.
@@ -32,10 +32,7 @@ export function observeFieldCeiling(el: HTMLTextAreaElement): () => void {
 	const pane = el.closest<HTMLElement>(".omp-session-pane");
 	if (!pane || typeof ResizeObserver === "undefined") return () => {};
 	const apply = () =>
-		el.style.setProperty(
-			"--omp-field-max",
-			`${Math.round(fieldCeiling(pane.clientHeight, visibleScreenHeight()))}px`,
-		);
+		el.style.setProperty("--sc-field-max", `${Math.round(fieldCeiling(pane.clientHeight, visibleScreenHeight()))}px`);
 	apply();
 	const observer = new ResizeObserver(apply);
 	observer.observe(pane);
@@ -43,7 +40,7 @@ export function observeFieldCeiling(el: HTMLTextAreaElement): () => void {
 	return () => {
 		observer.disconnect();
 		window.visualViewport?.removeEventListener("resize", apply);
-		el.style.removeProperty("--omp-field-max");
+		el.style.removeProperty("--sc-field-max");
 	};
 }
 

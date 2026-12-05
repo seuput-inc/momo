@@ -595,7 +595,7 @@ export function CommandPalette() {
 			size="picker"
 		>
 			<div className="flex min-h-0 flex-1 flex-col" onKeyDown={onKeyDown}>
-				<div className="flex items-center gap-2.5 border-b border-(--sc-divider) p-4">
+				<div className="flex items-center gap-2.5 border-b border-(--sc-line) p-4">
 					{submenu && (
 						<Button
 							aria-label={`${t("palette.hintBack")}: ${submenu.label}`}
@@ -634,7 +634,7 @@ export function CommandPalette() {
 								{t("common.retry")}
 							</Button>
 						}
-						className="border-b border-(--sc-divider) px-3.5 py-1.5"
+						className="border-b border-(--sc-line) px-3.5 py-1.5"
 						detail={commandsError.cause}
 						live
 						title={commandsError.message}

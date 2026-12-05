@@ -99,8 +99,8 @@ export function ScheduleRenderer(props: ToolRendererProps) {
 		return <GenericRenderer {...props} />;
 	if (action === "run" || action === "cancel") {
 		return (
-			<div className="flex items-center gap-1.5 text-omp-sm text-[var(--omp-text)]" data-tool-schedule={action}>
-				<CalendarClock className="shrink-0 text-[var(--omp-muted)]" size={12} />
+			<div className="flex items-center gap-1.5 text-omp-sm text-[var(--sc-text)]" data-tool-schedule={action}>
+				<CalendarClock className="size-(--sc-icon-sm) shrink-0 text-[var(--sc-text-muted)]" />
 				{action === "run" ? t("tools.schedule.run") : t("tools.schedule.cancel")}
 			</div>
 		);
@@ -110,20 +110,20 @@ export function ScheduleRenderer(props: ToolRendererProps) {
 	const hook = /POST \/hooks\/([A-Za-z0-9_-]+)/.exec(resultBodyText(isPartial ? partialResult : result))?.[1];
 	return (
 		<div className="flex flex-col gap-1.5" data-tool-schedule={action}>
-			<div className="flex min-w-0 items-center gap-1.5 text-omp-sm text-[var(--omp-text)]">
-				<CalendarClock className="shrink-0 text-[var(--omp-muted)]" size={12} />
+			<div className="flex min-w-0 items-center gap-1.5 text-omp-sm text-[var(--sc-text)]">
+				<CalendarClock className="size-(--sc-icon-sm) shrink-0 text-[var(--sc-text-muted)]" />
 				<span className="min-w-0 truncate">
 					{t("tools.schedule.saved", { name: text(args.name) ?? "", when }).replace(/ · $/, "")}
 				</span>
 			</div>
 			{hook && (
 				<div
-					className="flex min-w-0 items-center gap-1.5 rounded border border-[var(--omp-border)] px-2 py-1 text-omp-sm"
+					className="flex min-w-0 items-center gap-1.5 rounded border border-[var(--sc-line)] px-2 py-1 text-omp-sm"
 					data-tool-schedule-webhook
 				>
-					<Webhook className="shrink-0 text-[var(--omp-muted)]" size={12} />
-					<span className="shrink-0 text-[var(--omp-muted)]">{t("tools.schedule.webhook")}</span>
-					<code className="min-w-0 flex-1 truncate font-mono text-[var(--omp-text)]">/hooks/{hook}</code>
+					<Webhook className="size-(--sc-icon-sm) shrink-0 text-[var(--sc-text-muted)]" />
+					<span className="shrink-0 text-[var(--sc-text-muted)]">{t("tools.schedule.webhook")}</span>
+					<code className="min-w-0 flex-1 truncate font-mono text-[var(--sc-text)]">/hooks/{hook}</code>
 					<CopyButton label={t("tools.schedule.copyUrl")} text={webhookUrl(hook)} />
 				</div>
 			)}

@@ -81,7 +81,7 @@ export function FileContentSearch({ tabId, focusSeq }: { tabId: string | undefin
 
 	return (
 		<div className="flex min-h-0 flex-1 flex-col" data-files-content-search>
-			<div className="flex shrink-0 flex-col gap-1.5 border-b border-(--sc-divider) px-3 py-2">
+			<div className="flex shrink-0 flex-col gap-1.5 border-b border-(--sc-line) px-3 py-2">
 				<div className="flex min-w-0 items-center gap-0.5">
 					<div className="min-w-0 flex-1">
 						<SearchField
@@ -119,7 +119,7 @@ export function FileContentSearch({ tabId, focusSeq }: { tabId: string | undefin
 				<div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
 					<input
 						aria-label={t("filesPanel.contentSearch.glob")}
-						className="h-(--sc-control-sm) min-w-32 flex-1 rounded-(--sc-radius-sm) border border-(--sc-border) bg-(--sc-field) px-2 font-mono text-sc-xs text-(--sc-text) focus-visible:outline-(length:--sc-focus-width) focus-visible:outline-(--sc-focus-ring)"
+						className="h-(--sc-control-sm) min-w-32 flex-1 rounded-(--sc-radius-sm) border border-(--sc-line-strong) bg-(--sc-surface-input) px-2 font-mono text-sc-xs text-(--sc-text) focus-visible:outline-(length:--sc-focus-width) focus-visible:outline-(--sc-focus-ring)"
 						placeholder={t("filesPanel.contentSearch.globPlaceholder")}
 						spellCheck={false}
 						autoCapitalize="none"

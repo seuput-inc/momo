@@ -249,7 +249,7 @@ export default function TranscriptFindBar({
 	return (
 		<FindBar
 			canStep={hits.length > 0}
-			className="omp-floating absolute top-2 right-4 z-20 flex w-80 max-w-[calc(100%-2rem)] items-center gap-1 rounded-(--sc-radius-lg) border border-(--sc-border-subtle) p-1 shadow-(--sc-shadow-md)"
+			className="omp-floating absolute top-2 right-4 z-20 flex w-80 max-w-[calc(100%-2rem)] items-center gap-1 rounded-(--sc-radius-lg) border border-(--sc-line) p-1 shadow-(--sc-shadow-md)"
 			closeLabel={t("chat.find.close")}
 			data-transcript-find
 			inputRef={inputRef}

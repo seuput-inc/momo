@@ -136,7 +136,7 @@ function AccountCard({
 			)}
 			{report && <NoteFacts notes={report.notes} t={t} />}
 			{entry.windows.length > 0 && (
-				<ul className="flex flex-col divide-y divide-(--sc-divider)">
+				<ul className="flex flex-col divide-y divide-(--sc-line)">
 					{entry.windows.map(window => {
 						const label = windowLabel(window, t);
 						const reset = resetText(window.resetsAtMs, now, t);
@@ -208,7 +208,7 @@ function HistoryChart({ series, since, now, t }: { series: Series[]; since: numb
 				{[0, 0.5, 1].map(level => (
 					<g key={level}>
 						<line
-							stroke="var(--sc-divider)"
+							stroke="var(--sc-line)"
 							strokeDasharray={level === 0 ? undefined : "3 3"}
 							x1={pad.left}
 							x2={width - pad.right}
@@ -229,7 +229,7 @@ function HistoryChart({ series, since, now, t }: { series: Series[]; since: numb
 				{days.map(day => (
 					<line
 						key={day}
-						stroke="var(--sc-divider)"
+						stroke="var(--sc-line)"
 						strokeOpacity={0.5}
 						x1={x(day)}
 						x2={x(day)}
@@ -435,7 +435,7 @@ export default function UsageDetails() {
 						{schedule.length === 0 ? (
 							<p className="text-sc-sm text-(--sc-text-muted)">{t("usageView.schedule.empty")}</p>
 						) : (
-							<ul className="flex flex-col divide-y divide-(--sc-divider) rounded-(--sc-radius-lg) border border-(--sc-border-subtle)">
+							<ul className="flex flex-col divide-y divide-(--sc-line) rounded-(--sc-radius-lg) border border-(--sc-line)">
 								{schedule.map(({ entry, name, window, at }) => (
 									<li
 										className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 px-3 py-2 text-sc-sm"
@@ -479,7 +479,7 @@ export default function UsageDetails() {
 											<th className="py-1 text-right font-medium">{t("usageView.history.used")}</th>
 										</tr>
 									</thead>
-									<tbody className="divide-y divide-(--sc-divider)">
+									<tbody className="divide-y divide-(--sc-line)">
 										{log.map(sample => (
 											<tr key={`${sample.key}\n${sample.window}\n${sample.atMs}`}>
 												<td className="py-1 pr-3 whitespace-nowrap tabular-nums text-(--sc-text-secondary)">

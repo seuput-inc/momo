@@ -173,7 +173,7 @@ function Blocks({ blocks, edits }: { blocks: readonly Block[]; edits: Edits }) {
 function ItemView({ item, edits }: { item: Item; edits: Edits }) {
 	const t = useT();
 	return (
-		<li className="ml-5 [&::marker]:text-[var(--omp-md-list-bullet)]" data-rich-item={item.key}>
+		<li className="ml-5 [&::marker]:text-[var(--sc-md-list-bullet)]" data-rich-item={item.key}>
 			{item.task ? (
 				<div className="flex items-start gap-2">
 					<Checkbox
@@ -198,7 +198,7 @@ function BlockView({ block, edits }: { block: Block; edits: Edits }) {
 		case "heading":
 			return (
 				<div
-					className={cx("mt-3 mb-1 text-[var(--omp-md-heading)]", HEADING[block.depth - 1])}
+					className={cx("mt-3 mb-1 text-[var(--sc-md-heading)]", HEADING[block.depth - 1])}
 					data-rich-block="heading"
 				>
 					<RunField edits={edits} run={block.run} />
@@ -212,7 +212,7 @@ function BlockView({ block, edits }: { block: Block; edits: Edits }) {
 			);
 		case "quote":
 			return (
-				<blockquote className="my-1.5 border-l-2 border-[var(--omp-md-quote-border)] pl-3 text-[var(--omp-md-quote)]">
+				<blockquote className="my-1.5 border-l-2 border-[var(--sc-md-quote-border)] pl-3 text-[var(--sc-md-quote)]">
 					<Blocks blocks={block.children} edits={edits} />
 				</blockquote>
 			);
@@ -229,7 +229,7 @@ function BlockView({ block, edits }: { block: Block; edits: Edits }) {
 		case "code":
 			return (
 				<div
-					className="my-2 overflow-x-auto rounded-(--sc-radius-md) bg-[var(--omp-code-bg)] p-2 font-mono text-sc-sm"
+					className="my-2 overflow-x-auto rounded-(--sc-radius-md) bg-[var(--sc-surface-elevated)] p-2 font-mono text-sc-sm"
 					data-rich-block="code"
 				>
 					{block.lang && <div className="mb-1 text-sc-xs text-(--sc-text-muted)">{block.lang}</div>}
@@ -245,7 +245,7 @@ function BlockView({ block, edits }: { block: Block; edits: Edits }) {
 								<tr className={r === 0 ? "font-semibold" : undefined} key={row[0]?.path ?? r}>
 									{row.map((cell, c) => (
 										<td
-											className="border border-(--sc-divider) px-2 py-1 align-top"
+											className="border border-(--sc-line) px-2 py-1 align-top"
 											key={cell.path}
 											style={{ textAlign: block.align[c] ?? undefined }}
 										>
@@ -259,12 +259,12 @@ function BlockView({ block, edits }: { block: Block; edits: Edits }) {
 				</div>
 			);
 		case "rule":
-			return <hr className="my-4 border-[var(--omp-md-hr)]" />;
+			return <hr className="my-4 border-[var(--sc-md-hr)]" />;
 		case "raw":
 			return (
 				<pre
 					aria-label={edits.readOnlyLabel}
-					className="my-2 overflow-x-auto rounded-(--sc-radius-md) border border-dashed border-(--sc-divider) p-2 font-mono text-sc-xs text-(--sc-text-muted) whitespace-pre-wrap"
+					className="my-2 overflow-x-auto rounded-(--sc-radius-md) border border-dashed border-(--sc-line) p-2 font-mono text-sc-xs text-(--sc-text-muted) whitespace-pre-wrap"
 					data-rich-block="raw"
 				>
 					{block.text}
@@ -344,7 +344,7 @@ export default function RichMarkdownEditor({
 			</div>
 			<div
 				aria-label={ariaLabel}
-				className="min-h-0 flex-1 overflow-auto rounded-(--sc-radius-md) border border-(--sc-border) bg-(--sc-field) px-4 py-2 text-sc-sm leading-(--sc-leading-normal) text-(--sc-text)"
+				className="min-h-0 flex-1 overflow-auto rounded-(--sc-radius-md) border border-(--sc-line-strong) bg-(--sc-surface-input) px-4 py-2 text-sc-sm leading-(--sc-leading-normal) text-(--sc-text)"
 				role="group"
 			>
 				<Blocks blocks={doc.blocks} edits={edits} />

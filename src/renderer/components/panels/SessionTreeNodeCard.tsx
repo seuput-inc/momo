@@ -64,8 +64,8 @@ const SessionTreeNodeCard = memo(function SessionTreeNodeCard({
 	return (
 		<div
 			className={cx(
-				"group absolute flex cursor-grab flex-col rounded-(--sc-radius-md) border bg-(--sc-surface-1) px-3 py-2 transition-colors duration-(--sc-duration-fast) ease-(--sc-ease-standard)",
-				entry.onActiveBranch ? "border-(--sc-border)" : "border-(--sc-border-subtle)",
+				"group absolute flex cursor-grab flex-col rounded-(--sc-radius-md) border bg-(--sc-surface-sidebar) px-3 py-2 transition-colors duration-(--sc-duration-fast) ease-(--sc-ease-standard)",
+				entry.onActiveBranch ? "border-(--sc-line-strong)" : "border-(--sc-line)",
 				selected && "ring-2 ring-(--sc-focus-ring)",
 			)}
 			data-tree-node={entry.entryId}
@@ -158,7 +158,7 @@ export function SessionRootNode({ x, y }: { x: number; y: number }) {
 	const t = useT();
 	return (
 		<div
-			className="absolute flex items-center gap-1.5 rounded-(--sc-radius-md) border border-dashed border-(--sc-border-subtle) px-2"
+			className="absolute flex items-center gap-1.5 rounded-(--sc-radius-md) border border-dashed border-(--sc-line) px-2"
 			style={{ left: x, top: y, width: TREE_NODE_WIDTH, height: TREE_ROOT_HEIGHT }}
 		>
 			<Play aria-hidden className="size-(--sc-icon-sm) shrink-0 text-(--sc-text-subtle)" />

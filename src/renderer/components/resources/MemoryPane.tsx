@@ -439,13 +439,13 @@ export function MemoryPane({
 						bytes: parts.other,
 						color: "color-mix(in srgb, var(--sc-text-muted) 55%, transparent)",
 					},
-					{ id: "free", label: t("resources.ram.free"), bytes: parts.free, color: "var(--sc-surface-2)" },
+					{ id: "free", label: t("resources.ram.free"), bytes: parts.free, color: "var(--sc-surface-elevated)" },
 				]
 			: []),
 	];
 	const cpu = momoCpu(usage);
 	const columns = (
-		<div className="flex items-center gap-2 border-b border-(--sc-border-subtle) pr-1 text-sc-xs text-(--sc-text-muted)">
+		<div className="flex items-center gap-2 border-b border-(--sc-line) pr-1 text-sc-xs text-(--sc-text-muted)">
 			{(["name", "cpu", "memory"] as const).map(s => (
 				<Button
 					size="sm"
@@ -546,15 +546,12 @@ export function MemoryPane({
 					<div className="flex flex-wrap justify-between gap-1 text-sc-xs">
 						{buckets.map(b => (
 							<span key={b.id} className="inline-flex items-center gap-1" data-resources-part={b.id}>
-								<i
-									className="size-2 rounded-full border border-(--sc-border-subtle)"
-									style={{ background: b.color }}
-								/>
+								<i className="size-2 rounded-full border border-(--sc-line)" style={{ background: b.color }} />
 								{b.label} {formatBytes(b.bytes)}
 							</span>
 						))}
 					</div>
-					<div aria-hidden className="flex h-2 overflow-hidden rounded-full bg-(--sc-surface-2)">
+					<div aria-hidden className="flex h-2 overflow-hidden rounded-full bg-(--sc-surface-elevated)">
 						{buckets.map(b => (
 							<div key={b.id} style={{ flexGrow: b.bytes, background: b.color }} />
 						))}

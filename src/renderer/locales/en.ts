@@ -266,8 +266,7 @@ export const en: Record<string, string> = {
 	"sidebar.handOff.failed": "Couldn't move the session",
 	"sidebar.menu.links": "Link a PR or issue…",
 	"sidebar.links.title": "Session links",
-	"sidebar.links.description":
-		"Attach a pull request, an issue or any https page to this session. Agents can attach them too.",
+
 	"sidebar.links.input": "Link",
 	"sidebar.links.add": "Add link",
 	"sidebar.links.invalid": "Paste an https link",
@@ -3768,8 +3767,7 @@ export const en: Record<string, string> = {
 	"chat.navigator.noMatch": "No messages match",
 	"chat.navigator.matchCount": "{count} of {total}",
 	"chat.empty.title": "What should we build?",
-	"chat.empty.subtitle": "Describe the change you want, or start from one below.",
-	"chat.empty.subtitle.chat": "Ask anything, or pick a starting point below.",
+
 	"chat.starter.understand.title": "Understand the project",
 	"chat.starter.understand.prompt": "Explain this codebase and its architecture.",
 	"chat.starter.fix.title": "Fix something",
@@ -9047,8 +9045,7 @@ export const en: Record<string, string> = {
 	"bots.section.expandAll": "Expand all bots",
 	"bots.section.region": "Your bots",
 	"bots.section.openPage": "Open Bots",
-	"bots.section.emptyTitle": "Your AI teammate",
-	"bots.section.emptyDescription": "A bot keeps working for you in its own folder: it remembers, watches and reports.",
+
 	"bots.section.allHidden": "All bots are paused and hidden.",
 	"bots.section.showPaused": "Show",
 	"bots.options.label": "Bot options",

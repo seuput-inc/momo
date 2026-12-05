@@ -148,7 +148,7 @@ export function HistorySearchOverlay({ cwd, onSelect, onClose, closing = false }
 		<div
 			ref={overlayRef}
 			className={cx(
-				"absolute right-0 bottom-full left-0 z-(--sc-z-popover) mb-2 overflow-hidden rounded-(--sc-radius-lg) border border-(--sc-border-subtle) bg-(--sc-elevated) shadow-(--sc-shadow-md) [--omp-pop-origin:bottom_center]",
+				"absolute right-0 bottom-full left-0 z-(--sc-z-popover) mb-2 overflow-hidden rounded-(--sc-radius-lg) border border-(--sc-line) bg-(--sc-surface-popover) shadow-(--sc-shadow-md) [--sc-pop-origin:bottom_center]",
 				closing ? "omp-pop-out" : "omp-pop-in",
 			)}
 			inert={closing}
@@ -156,7 +156,7 @@ export function HistorySearchOverlay({ cwd, onSelect, onClose, closing = false }
 			aria-label={t("input.history.title")}
 			aria-modal="false"
 		>
-			<div className="flex items-center gap-2 border-b border-(--sc-divider) px-3 py-2">
+			<div className="flex items-center gap-2 border-b border-(--sc-line) px-3 py-2">
 				<History aria-hidden className="size-(--sc-icon-sm) shrink-0 text-(--sc-text-muted)" />
 				<input
 					ref={inputRef}
@@ -192,7 +192,7 @@ export function HistorySearchOverlay({ cwd, onSelect, onClose, closing = false }
 				/>
 			</div>
 			<div
-				className="truncate border-b border-(--sc-divider) px-3 py-1.5 text-sc-xs text-(--sc-text-muted)"
+				className="truncate border-b border-(--sc-line) px-3 py-1.5 text-sc-xs text-(--sc-text-muted)"
 				title={shortenPath(cwd)}
 			>
 				{allWorkspaces ? t("input.history.includesLegacy") : shortenPath(cwd)}
@@ -252,7 +252,7 @@ export function HistorySearchOverlay({ cwd, onSelect, onClose, closing = false }
 				)}
 			</div>
 
-			<div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-(--sc-divider) px-3 py-1.5 text-sc-xs text-(--sc-text-muted)">
+			<div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-(--sc-line) px-3 py-1.5 text-sc-xs text-(--sc-text-muted)">
 				<span className="flex items-center gap-1.5">
 					<Kbd shortcut="↑" />
 					<Kbd shortcut="↓" />

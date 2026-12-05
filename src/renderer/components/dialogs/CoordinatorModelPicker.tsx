@@ -261,10 +261,13 @@ export function CoordinatorModelPicker() {
 							<BackendMark backend={account.backend} className="size-4" />
 						)}
 						{account.kind === "direct_api" && (
-							<KeyRound className="absolute -right-1.5 -bottom-1 size-3 rounded-sm bg-(--sc-elevated)" />
+							<KeyRound className="absolute -right-1.5 -bottom-1 size-(--sc-icon-sm) rounded-(--sc-radius-sm) bg-(--sc-surface-popover)" />
 						)}
 						{subProvider && (
-							<span className="absolute -right-1.5 -bottom-1 flex rounded-sm bg-(--sc-elevated)" data-omp-badge>
+							<span
+								className="absolute -right-1.5 -bottom-1 flex rounded-sm bg-(--sc-surface-popover)"
+								data-omp-badge
+							>
 								<BrandMark size={10} />
 							</span>
 						)}
@@ -521,7 +524,7 @@ export function CoordinatorModelPicker() {
 			size="picker-compact"
 		>
 			<div className="flex h-full min-h-0 flex-col" data-coordinator-model-picker="true">
-				<div className="flex shrink-0 items-center gap-1 border-b border-(--sc-divider) p-1.5">
+				<div className="flex shrink-0 items-center gap-1 border-b border-(--sc-line) p-1.5">
 					<div className="min-w-0 flex-1">
 						<SearchField
 							data-dialog-nofocus={pickerSearchUsesKeyboard() ? undefined : ""}
@@ -580,7 +583,7 @@ export function CoordinatorModelPicker() {
 
 				{accountTab && accountLabels && (
 					<div
-						className="flex shrink-0 items-center gap-2 border-b border-(--sc-divider) px-2 py-1"
+						className="flex shrink-0 items-center gap-2 border-b border-(--sc-line) px-2 py-1"
 						data-model-picker-account={accountTab.id}
 					>
 						<span className="shrink-0 text-sc-xs text-(--sc-text-muted)" id={`${listboxId}-account`}>
@@ -635,7 +638,7 @@ export function CoordinatorModelPicker() {
 					<InlineNotice title={t("modelPicker.retired", { model: currentSelection.modelId })} tone="warning" />
 				)}
 				{showBusyHint && (
-					<div className="shrink-0 border-b border-(--sc-divider) px-2 py-1">
+					<div className="shrink-0 border-b border-(--sc-line) px-2 py-1">
 						<InlineNotice title={t("modelPicker.busySwitchHint")} tone="warning" />
 					</div>
 				)}
@@ -765,13 +768,13 @@ export function CoordinatorModelPicker() {
 				</div>
 
 				{supportsThinking && activeAccounts.length > 0 && (
-					<div className="shrink-0 border-t border-(--sc-divider) px-3 py-2" data-model-picker-thinking>
+					<div className="shrink-0 border-t border-(--sc-line) px-3 py-2" data-model-picker-thinking>
 						<ThinkingLevelField />
 					</div>
 				)}
 				{/* Speed beside effort: only where the model in use has a faster tier (no row otherwise). */}
 				{hasSpeedModes && activeAccounts.length > 0 && (
-					<div className="shrink-0 border-t border-(--sc-divider) px-3 py-2" data-model-picker-speed>
+					<div className="shrink-0 border-t border-(--sc-line) px-3 py-2" data-model-picker-speed>
 						<SpeedModeField />
 					</div>
 				)}

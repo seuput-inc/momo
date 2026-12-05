@@ -425,8 +425,7 @@ export function AppShell({ desktopChrome }: { desktopChrome: boolean }) {
 		markChromePlatform();
 	}, []);
 	// The paired browser's theme-color follows the surface at the top-right.
-	const panelAtRight = panelDocked && panelSide === "right";
-	useEffect(() => syncWindowControls(panelAtRight ? "--sc-surface-1" : "--sc-bg"), [panelAtRight]);
+	useEffect(syncWindowControls, []);
 
 	usePanelClosedEnteringSheet(panelSheet);
 

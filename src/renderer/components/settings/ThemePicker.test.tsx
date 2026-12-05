@@ -120,7 +120,7 @@ describe("ThemePicker", () => {
 				expect(previews[index]?.getAttribute("style") ?? "", name).toContain(
 					THEMES[name].tokens["--omp-bg-primary"],
 				);
-				expect(previews[index]?.innerHTML ?? "", name).toContain(THEMES[name].tokens["--omp-syntax-keyword"]);
+				expect(previews[index]?.innerHTML ?? "", name).toContain(THEMES[name].tokens["--sc-syntax-keyword"]);
 			}
 		}
 	});

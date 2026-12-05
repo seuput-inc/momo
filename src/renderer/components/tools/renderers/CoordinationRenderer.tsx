@@ -130,21 +130,21 @@ function asMessage(value: unknown): MessageRow | undefined {
 function statusColor(status: JobStatus): string {
 	switch (status) {
 		case "completed":
-			return "var(--omp-success)";
+			return "var(--sc-success)";
 		case "failed":
-			return "var(--omp-error)";
+			return "var(--sc-danger)";
 		case "cancelled":
-			return "var(--omp-warning)";
+			return "var(--sc-warning)";
 		case "running":
-			return "var(--omp-accent)";
+			return "var(--sc-accent)";
 	}
 }
 
 function StatusIcon({ status }: { status: JobStatus }) {
 	if (status === "running") return <Spinner className="inline-flex shrink-0" inheritColor size="sm" />;
-	if (status === "completed") return <CheckCircle2 aria-hidden className="shrink-0" size={12} />;
-	if (status === "failed") return <CircleX aria-hidden className="shrink-0" size={12} />;
-	return <Ban aria-hidden className="shrink-0" size={12} />;
+	if (status === "completed") return <CheckCircle2 aria-hidden className="size-(--sc-icon-sm) shrink-0" />;
+	if (status === "failed") return <CircleX aria-hidden className="size-(--sc-icon-sm) shrink-0" />;
+	return <Ban aria-hidden className="size-(--sc-icon-sm) shrink-0" />;
 }
 
 function statusLabel(t: (key: string) => string, status: string): string {
@@ -165,10 +165,12 @@ function JobRowView({ job, t }: { job: JobRow; t: (key: string, params?: Record<
 			<span className="shrink-0" style={{ color: statusColor(job.status) }}>
 				<StatusIcon status={job.status} />
 			</span>
-			<span className="shrink-0 font-semibold text-[var(--omp-text)]">{shortText(job.id, 120)}</span>
-			{job.type && <span className="shrink-0 text-omp-xs text-[var(--omp-dim)]">{shortText(job.type, 80)}</span>}
+			<span className="shrink-0 font-semibold text-[var(--sc-text)]">{shortText(job.id, 120)}</span>
+			{job.type && (
+				<span className="shrink-0 text-omp-xs text-[var(--sc-text-subtle)]">{shortText(job.type, 80)}</span>
+			)}
 			{job.label && (
-				<span className="min-w-0 flex-1 truncate text-[var(--omp-muted)]" title={shortText(job.label, 240)}>
+				<span className="min-w-0 flex-1 truncate text-[var(--sc-text-muted)]" title={shortText(job.label, 240)}>
 					{shortText(job.label)}
 				</span>
 			)}
@@ -182,23 +184,26 @@ function JobRowView({ job, t }: { job: JobRow; t: (key: string, params?: Record<
 				/>
 			)}
 			{job.resolvedModel && (
-				<span className="max-w-40 shrink-0 truncate text-omp-xs text-[var(--omp-dim)]" title={job.resolvedModel}>
+				<span
+					className="max-w-40 shrink-0 truncate text-omp-xs text-[var(--sc-text-subtle)]"
+					title={job.resolvedModel}
+				>
 					{job.resolvedModel}
 				</span>
 			)}
 			{job.advisor && (
-				<span className="shrink-0 text-omp-xs text-[var(--omp-dim)]">{t("tools.coordination.advisor")}</span>
+				<span className="shrink-0 text-omp-xs text-[var(--sc-text-subtle)]">{t("tools.coordination.advisor")}</span>
 			)}
 			<span className="shrink-0 text-omp-xs" style={{ color: statusColor(job.status) }}>
 				{statusLabel(t, job.status)}
 			</span>
 			{job.durationMs !== undefined && (
-				<span className="shrink-0 text-omp-xs tabular-nums text-[var(--omp-dim)]">
+				<span className="shrink-0 text-omp-xs tabular-nums text-[var(--sc-text-subtle)]">
 					{formatDuration(job.durationMs)}
 				</span>
 			)}
 			{job.exitCode !== undefined && (
-				<span className="shrink-0 text-omp-xs text-[var(--omp-dim)]">
+				<span className="shrink-0 text-omp-xs text-[var(--sc-text-subtle)]">
 					{t("tools.coordination.exit", { code: job.exitCode })}
 				</span>
 			)}
@@ -213,7 +218,7 @@ function JobPreview({ job }: { job: JobRow }) {
 	return (
 		<pre
 			className={cx(
-				"mt-1 whitespace-pre-wrap break-words rounded bg-[var(--omp-code-bg)] px-2 py-1.5 font-mono text-omp-xs leading-[1.45]",
+				"mt-1 whitespace-pre-wrap break-words rounded bg-[var(--sc-surface-elevated)] px-2 py-1.5 font-mono text-omp-xs leading-[1.45]",
 				PREVIEW_SCROLL_SM,
 			)}
 		>
@@ -233,23 +238,23 @@ function AgentRowView({
 		<div className="flex min-w-0 items-center gap-2 py-1 font-mono text-omp-sm">
 			<span
 				className="h-1.5 w-1.5 shrink-0 rounded-full"
-				style={{ background: agent.live ? "var(--omp-accent)" : "var(--omp-warning)" }}
+				style={{ background: agent.live ? "var(--sc-accent)" : "var(--sc-warning)" }}
 			/>
-			<span className="shrink-0 font-semibold text-[var(--omp-text)]">{shortText(agent.id, 120)}</span>
+			<span className="shrink-0 font-semibold text-[var(--sc-text)]">{shortText(agent.id, 120)}</span>
 			{agent.activity && (
-				<span className="min-w-0 flex-1 truncate text-[var(--omp-muted)]">{shortText(agent.activity)}</span>
+				<span className="min-w-0 flex-1 truncate text-[var(--sc-text-muted)]">{shortText(agent.activity)}</span>
 			)}
 			{agent.parentId && (
-				<span className="shrink-0 text-omp-xs text-[var(--omp-dim)]">← {shortText(agent.parentId, 80)}</span>
+				<span className="shrink-0 text-omp-xs text-[var(--sc-text-subtle)]">← {shortText(agent.parentId, 80)}</span>
 			)}
 			<span
 				className="shrink-0 text-omp-xs"
-				style={{ color: agent.live ? "var(--omp-accent)" : "var(--omp-warning)" }}
+				style={{ color: agent.live ? "var(--sc-accent)" : "var(--sc-warning)" }}
 			>
 				{agent.live ? t("tools.coordination.agentRunning") : t("tools.coordination.agentStale")}
 			</span>
 			{agent.ageMs !== undefined && (
-				<span className="shrink-0 text-omp-xs tabular-nums text-[var(--omp-dim)]">
+				<span className="shrink-0 text-omp-xs tabular-nums text-[var(--sc-text-subtle)]">
 					{formatDuration(agent.ageMs)}
 				</span>
 			)}
@@ -268,18 +273,18 @@ function DaemonRowView({
 		daemon.startedAt !== undefined ? Math.max(0, (daemon.exitedAt ?? Date.now()) - daemon.startedAt) : undefined;
 	return (
 		<div className="flex min-w-0 items-center gap-2 py-1 font-mono text-omp-sm">
-			<SquareTerminal aria-hidden className="shrink-0 text-[var(--omp-dim)]" size={12} />
-			<span className="shrink-0 font-semibold text-[var(--omp-text)]">{shortText(daemon.name, 120)}</span>
+			<SquareTerminal aria-hidden className="size-(--sc-icon-sm) shrink-0 text-[var(--sc-text-subtle)]" />
+			<span className="shrink-0 font-semibold text-[var(--sc-text)]">{shortText(daemon.name, 120)}</span>
 			{daemon.state && (
-				<span className="shrink-0 text-omp-xs text-[var(--omp-muted)]">{shortText(daemon.state, 80)}</span>
+				<span className="shrink-0 text-omp-xs text-[var(--sc-text-muted)]">{shortText(daemon.state, 80)}</span>
 			)}
 			{daemon.pid !== undefined && (
-				<span className="shrink-0 text-omp-xs text-[var(--omp-dim)]">
+				<span className="shrink-0 text-omp-xs text-[var(--sc-text-subtle)]">
 					{t("tools.coordination.pid", { pid: daemon.pid })}
 				</span>
 			)}
 			{elapsed !== undefined && (
-				<span className="ml-auto shrink-0 text-omp-xs tabular-nums text-[var(--omp-dim)]">
+				<span className="ml-auto shrink-0 text-omp-xs tabular-nums text-[var(--sc-text-subtle)]">
 					{formatDuration(elapsed)}
 				</span>
 			)}
@@ -288,7 +293,7 @@ function DaemonRowView({
 }
 
 function Section({ children }: { children: ReactNode }) {
-	return <div className="max-h-56 overflow-auto rounded bg-[var(--omp-code-bg)] px-2 py-1">{children}</div>;
+	return <div className="max-h-56 overflow-auto rounded bg-[var(--sc-surface-elevated)] px-2 py-1">{children}</div>;
 }
 
 /** Renderer for the upstream `wait` coordination tool. */
@@ -310,36 +315,36 @@ export function WaitRenderer({ result, isPartial, partialResult }: ToolRendererP
 	return (
 		<div className="flex flex-col gap-1.5">
 			<div className="flex items-center gap-1.5 font-mono text-omp-sm">
-				<Icon aria-hidden className="shrink-0 text-[var(--omp-status-subagents)]" size={12} />
-				<span className="font-semibold text-[var(--omp-text)]">{t("tools.coordination.wait")}</span>
+				<Icon aria-hidden className="size-(--sc-icon-sm) shrink-0 text-[var(--sc-status-subagents)]" />
+				<span className="font-semibold text-[var(--sc-text)]">{t("tools.coordination.wait")}</span>
 				{details?.interrupted === true && (
-					<span className="text-omp-xs text-[var(--omp-dim)]">{t("tools.coordination.interrupted")}</span>
+					<span className="text-omp-xs text-[var(--sc-text-subtle)]">{t("tools.coordination.interrupted")}</span>
 				)}
 				{jobs.length > 0 && (
-					<span className="text-omp-xs text-[var(--omp-dim)]">
+					<span className="text-omp-xs text-[var(--sc-text-subtle)]">
 						{t("tools.coordination.jobs", { count: jobs.length })}
 					</span>
 				)}
 				{agents.length > 0 && (
-					<span className="text-omp-xs text-[var(--omp-dim)]">
+					<span className="text-omp-xs text-[var(--sc-text-subtle)]">
 						{t("tools.coordination.agents", { count: agents.length })}
 					</span>
 				)}
 				{isPartial && (
-					<span className="ml-auto text-omp-xs text-[var(--omp-accent)]">{t("tools.coordination.waiting")}</span>
+					<span className="ml-auto text-omp-xs text-[var(--sc-accent)]">{t("tools.coordination.waiting")}</span>
 				)}
 			</div>
 			{waited && (
-				<div className="rounded bg-[var(--omp-code-bg)] px-2 py-1.5 text-omp-sm">
-					<div className="flex items-center gap-2 font-mono text-omp-xs text-[var(--omp-dim)]">
-						<MessageCircle aria-hidden size={11} />
+				<div className="rounded bg-[var(--sc-surface-elevated)] px-2 py-1.5 text-omp-sm">
+					<div className="flex items-center gap-2 font-mono text-omp-xs text-[var(--sc-text-subtle)]">
+						<MessageCircle aria-hidden className="size-(--sc-icon-sm)" />
 						{waited.from && (
-							<span className="font-semibold text-[var(--omp-text)]">{shortText(waited.from, 120)}</span>
+							<span className="font-semibold text-[var(--sc-text)]">{shortText(waited.from, 120)}</span>
 						)}
 						{waited.replyTo && <span>{t("tools.coordination.reply")}</span>}
 					</div>
 					{waited.body && (
-						<div className="mt-0.5 whitespace-pre-wrap text-[var(--omp-muted)]">
+						<div className="mt-0.5 whitespace-pre-wrap text-[var(--sc-text-muted)]">
 							{shortText(waited.body, 2_000)}
 						</div>
 					)}
@@ -366,9 +371,9 @@ export function WaitRenderer({ result, isPartial, partialResult }: ToolRendererP
 				<Section>
 					{cancelled.map(row => (
 						<div className="flex items-center gap-2 py-1 font-mono text-omp-sm" key={String(row.id)}>
-							<Ban aria-hidden className="text-[var(--omp-warning)]" size={12} />
-							<span className="font-semibold text-[var(--omp-text)]">{shortText(String(row.id), 120)}</span>
-							<span className="text-omp-xs text-[var(--omp-warning)]">
+							<Ban aria-hidden className="size-(--sc-icon-sm) text-[var(--sc-warning)]" />
+							<span className="font-semibold text-[var(--sc-text)]">{shortText(String(row.id), 120)}</span>
+							<span className="text-omp-xs text-[var(--sc-warning)]">
 								{statusLabel(t, typeof row.status === "string" ? row.status : "cancelled")}
 							</span>
 						</div>
@@ -376,7 +381,7 @@ export function WaitRenderer({ result, isPartial, partialResult }: ToolRendererP
 				</Section>
 			)}
 			{!waited && jobs.length === 0 && agents.length === 0 && cancelled.length === 0 && text && (
-				<div className="whitespace-pre-wrap rounded bg-[var(--omp-code-bg)] px-2 py-1.5 font-mono text-omp-xs text-[var(--omp-tool-output)]">
+				<div className="whitespace-pre-wrap rounded bg-[var(--sc-surface-elevated)] px-2 py-1.5 font-mono text-omp-xs text-[var(--sc-tool-output)]">
 					{text}
 				</div>
 			)}
@@ -411,15 +416,15 @@ export function ProcReadRenderer({
 	return (
 		<div className="flex flex-col gap-1.5">
 			<div className="flex items-center gap-1.5 font-mono text-omp-sm">
-				<SquareTerminal aria-hidden className="shrink-0 text-[var(--omp-dim)]" size={12} />
-				<span className="font-semibold text-[var(--omp-text)]">{title}</span>
-				{daemon?.state && <span className="text-omp-xs text-[var(--omp-muted)]">{daemon.state}</span>}
+				<SquareTerminal aria-hidden className="size-(--sc-icon-sm) shrink-0 text-[var(--sc-text-subtle)]" />
+				<span className="font-semibold text-[var(--sc-text)]">{title}</span>
+				{daemon?.state && <span className="text-omp-xs text-[var(--sc-text-muted)]">{daemon.state}</span>}
 				{isPartial && (
-					<span className="ml-auto text-omp-xs text-[var(--omp-accent)]">{t("tools.coordination.reading")}</span>
+					<span className="ml-auto text-omp-xs text-[var(--sc-accent)]">{t("tools.coordination.reading")}</span>
 				)}
 			</div>
 			{isError ? (
-				<div className="whitespace-pre-wrap rounded bg-[var(--omp-tool-error-bg)] px-2 py-1.5 font-mono text-omp-xs text-[var(--omp-error)]">
+				<div className="whitespace-pre-wrap rounded bg-[var(--sc-tool-error-bg)] px-2 py-1.5 font-mono text-omp-xs text-[var(--sc-danger)]">
 					{shortText(resultText(effective), 4_000)}
 				</div>
 			) : null}
@@ -434,7 +439,7 @@ export function ProcReadRenderer({
 					{job && procLog && (
 						<pre
 							className={cx(
-								"mt-1 whitespace-pre-wrap break-words border-t border-[var(--omp-border-muted)] pt-1 font-mono text-omp-xs text-[var(--omp-tool-output)]",
+								"mt-1 whitespace-pre-wrap break-words border-t border-[var(--sc-line)] pt-1 font-mono text-omp-xs text-[var(--sc-tool-output)]",
 								PREVIEW_SCROLL_SM,
 							)}
 						>
@@ -449,7 +454,7 @@ export function ProcReadRenderer({
 					{daemonOutput && (
 						<pre
 							className={cx(
-								"mt-1 whitespace-pre-wrap break-words border-t border-[var(--omp-border-muted)] pt-1 font-mono text-omp-xs text-[var(--omp-tool-output)]",
+								"mt-1 whitespace-pre-wrap break-words border-t border-[var(--sc-line)] pt-1 font-mono text-omp-xs text-[var(--sc-tool-output)]",
 								PREVIEW_SCROLL_SM,
 							)}
 						>
@@ -475,7 +480,7 @@ export function ProcReadRenderer({
 			{!isError && allJobs.length === 0 && !daemon && daemons.length === 0 && agents.length === 0 && log && (
 				<pre
 					className={cx(
-						"whitespace-pre-wrap break-words rounded bg-[var(--omp-code-bg)] px-2 py-1.5 font-mono text-omp-xs text-[var(--omp-tool-output)]",
+						"whitespace-pre-wrap break-words rounded bg-[var(--sc-surface-elevated)] px-2 py-1.5 font-mono text-omp-xs text-[var(--sc-tool-output)]",
 						PREVIEW_SCROLL_SM,
 					)}
 				>
@@ -517,23 +522,23 @@ export function ProtocolWriteRenderer({
 		<div className="flex flex-col gap-1.5">
 			<div className="flex items-center gap-1.5 font-mono text-omp-sm">
 				{isAgent ? (
-					<MessageCircle aria-hidden className="shrink-0 text-[var(--omp-status-subagents)]" size={12} />
+					<MessageCircle aria-hidden className="size-(--sc-icon-sm) shrink-0 text-[var(--sc-status-subagents)]" />
 				) : (
-					<SquareTerminal aria-hidden className="shrink-0 text-[var(--omp-dim)]" size={12} />
+					<SquareTerminal aria-hidden className="size-(--sc-icon-sm) shrink-0 text-[var(--sc-text-subtle)]" />
 				)}
-				<span className="font-semibold text-[var(--omp-text)]">{title}</span>
-				<span className="min-w-0 truncate text-omp-xs text-[var(--omp-muted)]">
+				<span className="font-semibold text-[var(--sc-text)]">{title}</span>
+				<span className="min-w-0 truncate text-omp-xs text-[var(--sc-text-muted)]">
 					{isAgent ? shortText(targetId, 120) : shortText(id, 120)}
 				</span>
-				{isPartial && <Spinner className="ml-auto inline-flex text-[var(--omp-accent)]" inheritColor size="sm" />}
+				{isPartial && <Spinner className="ml-auto inline-flex text-[var(--sc-accent)]" inheritColor size="sm" />}
 			</div>
 			{content && (
-				<div className="whitespace-pre-wrap rounded bg-[var(--omp-code-bg)] px-2 py-1.5 text-omp-sm text-[var(--omp-muted)]">
+				<div className="whitespace-pre-wrap rounded bg-[var(--sc-surface-elevated)] px-2 py-1.5 text-omp-sm text-[var(--sc-text-muted)]">
 					{shortText(content, 2_000)}
 				</div>
 			)}
 			{isError && (
-				<div className="whitespace-pre-wrap rounded bg-[var(--omp-tool-error-bg)] px-2 py-1.5 font-mono text-omp-xs text-[var(--omp-error)]">
+				<div className="whitespace-pre-wrap rounded bg-[var(--sc-tool-error-bg)] px-2 py-1.5 font-mono text-omp-xs text-[var(--sc-danger)]">
 					{shortText(resultText(effective), 4_000)}
 				</div>
 			)}
@@ -555,9 +560,9 @@ export function ProtocolWriteRenderer({
 				<Section>
 					{cancelled.map(row => (
 						<div className="flex items-center gap-2 py-1 font-mono text-omp-sm" key={String(row.id)}>
-							<Ban aria-hidden className="text-[var(--omp-warning)]" size={12} />
-							<span className="font-semibold text-[var(--omp-text)]">{shortText(String(row.id), 120)}</span>
-							<span className="text-omp-xs text-[var(--omp-warning)]">
+							<Ban aria-hidden className="size-(--sc-icon-sm) text-[var(--sc-warning)]" />
+							<span className="font-semibold text-[var(--sc-text)]">{shortText(String(row.id), 120)}</span>
+							<span className="text-omp-xs text-[var(--sc-warning)]">
 								{statusLabel(t, typeof row.status === "string" ? row.status : "cancelled")}
 							</span>
 						</div>
@@ -568,9 +573,9 @@ export function ProtocolWriteRenderer({
 				<Section>
 					{receipts.map(row => (
 						<div className="flex items-center gap-2 py-1 font-mono text-omp-sm" key={String(row.to)}>
-							<Users aria-hidden className="text-[var(--omp-status-subagents)]" size={12} />
-							<span className="text-[var(--omp-text)]">{shortText(String(row.to), 120)}</span>
-							<span className="text-omp-xs text-[var(--omp-muted)]">
+							<Users aria-hidden className="size-(--sc-icon-sm) text-[var(--sc-status-subagents)]" />
+							<span className="text-[var(--sc-text)]">{shortText(String(row.to), 120)}</span>
+							<span className="text-omp-xs text-[var(--sc-text-muted)]">
 								{shortText(String(row.outcome ?? "sent"), 80)}
 							</span>
 						</div>
@@ -584,7 +589,7 @@ export function ProtocolWriteRenderer({
 				cancelled.length === 0 &&
 				receipts.length === 0 &&
 				resultText(effective) && (
-					<div className="whitespace-pre-wrap rounded bg-[var(--omp-code-bg)] px-2 py-1.5 font-mono text-omp-xs text-[var(--omp-tool-output)]">
+					<div className="whitespace-pre-wrap rounded bg-[var(--sc-surface-elevated)] px-2 py-1.5 font-mono text-omp-xs text-[var(--sc-tool-output)]">
 						{shortText(resultText(effective), 4_000)}
 					</div>
 				)}

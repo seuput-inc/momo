@@ -75,7 +75,7 @@ export function HandToBotDialog({ tabId, title, onClose }: { tabId: string; titl
 					<legend className="sr-only">{t("destination.bots")}</legend>
 					<label className="flex items-center gap-2">
 						<Radio checked={picked === NEW} name={`${formId}-bot`} onChange={() => setPicked(NEW)} />
-						<span className="inline-flex size-8 items-center justify-center rounded-(--sc-radius-md) border border-dashed border-(--sc-border)">
+						<span className="inline-flex size-8 items-center justify-center rounded-(--sc-radius-md) border border-dashed border-(--sc-line-strong)">
 							<Plus aria-hidden className="size-4" />
 						</span>
 						<span className="flex min-w-0 flex-col">

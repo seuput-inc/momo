@@ -381,7 +381,7 @@ export function FallbackModelsSection() {
 							</p>
 						</SettingsRow>
 					)}
-					<div className="divide-y divide-(--sc-divider)" data-fallback-rows="">
+					<div className="divide-y divide-(--sc-line)" data-fallback-rows="">
 						{rows.map(({ key, chain }) => {
 							const kind = selectorKind(key);
 							const isDraft = !Object.hasOwn(chains, key);

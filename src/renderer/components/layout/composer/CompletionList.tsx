@@ -116,7 +116,7 @@ export const CompletionList = memo(function CompletionList({
 		<div
 			aria-hidden={closing || undefined}
 			className={cx(
-				"absolute bottom-full left-0 z-(--sc-z-popover) mb-1 flex max-h-[60vh] w-full flex-col overflow-hidden rounded-(--sc-radius-lg) border border-(--sc-border-subtle) bg-(--sc-elevated) shadow-(--sc-shadow-md) [--omp-pop-origin:bottom_left]",
+				"absolute bottom-full left-0 z-(--sc-z-popover) mb-1 flex max-h-[60vh] w-full flex-col overflow-hidden rounded-(--sc-radius-lg) border border-(--sc-line) bg-(--sc-surface-popover) shadow-(--sc-shadow-md) [--sc-pop-origin:bottom_left]",
 				closing ? "omp-pop-out" : "omp-pop-in",
 			)}
 			data-completion-menu={menu.source}
@@ -178,7 +178,7 @@ export const CompletionList = memo(function CompletionList({
 								<RowIcon
 									aria-hidden
 									className={cx(
-										"mt-0.5 size-3.5 shrink-0",
+										"mt-0.5 size-(--sc-icon-sm) shrink-0",
 										active ? "text-(--sc-text-secondary)" : "text-(--sc-text-subtle)",
 									)}
 								/>
@@ -205,7 +205,7 @@ export const CompletionList = memo(function CompletionList({
 			</div>
 			{footer && (!touch || footer.notes.length > 0) && (
 				<div
-					className="shrink-0 border-t border-(--sc-divider) bg-(--sc-surface-1) px-3 py-1.5 text-sc-xs text-(--sc-text-muted)"
+					className="shrink-0 border-t border-(--sc-line) bg-(--sc-surface-sidebar) px-3 py-1.5 text-sc-xs text-(--sc-text-muted)"
 					data-menu-footer
 				>
 					{footer.notes.map(note => (

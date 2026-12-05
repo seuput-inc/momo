@@ -552,7 +552,7 @@ export function WorkBoard({ pane, inline = false }: { pane: HTMLElement; inline?
 							// A run is its project and the rocket, as in the title bar; the word is for screen readers.
 							<>
 								{projectLine.worktree.project}
-								<Rocket aria-hidden className="ms-1 inline size-3 align-[-0.125em]" />
+								<Rocket aria-hidden className="ms-1 inline size-(--sc-icon-sm) align-[-0.125em]" />
 								<span className="sr-only"> · {kindLabels.autopilot}</span>
 							</>
 						) : (
@@ -644,7 +644,10 @@ export function WorkBoard({ pane, inline = false }: { pane: HTMLElement; inline?
 										lead={
 											<Icon
 												aria-hidden
-												className={cx("size-3.5", live ? "text-(--sc-info)" : "text-(--sc-text-subtle)")}
+												className={cx(
+													"size-(--sc-icon-sm)",
+													live ? "text-(--sc-info)" : "text-(--sc-text-subtle)",
+												)}
 											/>
 										}
 										meta={
@@ -799,7 +802,7 @@ export function WorkBoard({ pane, inline = false }: { pane: HTMLElement; inline?
 							}
 							lead={
 								row.status === "completed" ? (
-									<Check aria-hidden className="size-3 text-(--sc-success)" />
+									<Check aria-hidden className="size-(--sc-icon-sm) text-(--sc-success)" />
 								) : row.status === "in_progress" ? (
 									<StatusDot decorative tone="info" />
 								) : row.status === "blocked" ? (
@@ -824,7 +827,7 @@ export function WorkBoard({ pane, inline = false }: { pane: HTMLElement; inline?
 									{t("workBoard.doneFolded", { count: plan.done })}
 								</span>
 							}
-							lead={<Check aria-hidden className="size-3 text-(--sc-success)" />}
+							lead={<Check aria-hidden className="size-(--sc-icon-sm) text-(--sc-success)" />}
 						/>
 					)}
 				</BoardSection>
@@ -899,12 +902,12 @@ export function WorkBoardHost() {
 		}
 	}, [reveal, tabId, form, pane]);
 	const width = form === "docked" ? workBoardWidth(paneWidth) : null;
-	// The slot and the columns' reserve read the width from the pane (components.css `--omp-board-width`).
+	// The slot and the columns' reserve read the width from the pane (components.css `--sc-board-width`).
 	useLayoutEffect(() => {
 		if (!pane || width === null) return;
-		pane.style.setProperty("--omp-board-width", `${width}px`);
+		pane.style.setProperty("--sc-board-width", `${width}px`);
 		return () => {
-			pane.style.removeProperty("--omp-board-width");
+			pane.style.removeProperty("--sc-board-width");
 		};
 	}, [pane, width]);
 	return (

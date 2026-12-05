@@ -38,13 +38,13 @@ describe("validatePluginThemeTokens", () => {
 		const { tokens, rejected } = validatePluginThemeTokens({
 			mdLink: "#ff0000",
 			thinkingLow: "oklch(0.7 0.1 200)",
-			toolOutput: "var(--omp-tool-output)",
+			toolOutput: "var(--sc-tool-output)",
 		});
 		expect(rejected).toEqual([]);
 		expect(tokens).toMatchObject({
-			"--omp-md-link": "#ff0000",
-			"--omp-thinking-low": "oklch(0.7 0.1 200)",
-			"--omp-tool-output": "var(--omp-tool-output)",
+			"--sc-md-link": "#ff0000",
+			"--sc-thinking-low": "oklch(0.7 0.1 200)",
+			"--sc-tool-output": "var(--sc-tool-output)",
 		});
 	});
 
@@ -56,7 +56,7 @@ describe("validatePluginThemeTokens", () => {
 			mdQuoteBorder: "#123456",
 		});
 		expect(rejected).toEqual(["accent", "mdCode", "toolErrorBg"]);
-		expect(tokens).toEqual({ "--omp-md-quote-border": "#123456" });
+		expect(tokens).toEqual({ "--sc-md-quote-border": "#123456" });
 	});
 
 	it("rejects malformed color values instead of truncating them", () => {
@@ -64,7 +64,7 @@ describe("validatePluginThemeTokens", () => {
 			mdLink: "#12345", // 5-digit hex is invalid CSS
 			thinkingLow: "#1234567", // 7-digit hex
 			toolOutput: "rgb(255, 0, 0", // unclosed functional
-			mdQuoteBorder: "var(--omp-md-quote-border); evil: 1", // trailing garbage
+			mdQuoteBorder: "var(--sc-md-quote-border); evil: 1", // trailing garbage
 		});
 		expect(rejected).toEqual(["mdLink", "thinkingLow", "toolOutput", "mdQuoteBorder"]);
 		expect(tokens).toEqual({});
@@ -80,12 +80,12 @@ describe("validatePluginThemeTokens", () => {
 	it("accepts nested functional colors and anchored var references", () => {
 		const { tokens, rejected } = validatePluginThemeTokens({
 			toolErrorBg: "color-mix(in oklch, oklch(0.7 0.1 200), red)",
-			mdLinkUrl: "var(--omp-md-link-url)",
+			mdLinkUrl: "var(--sc-md-link-url)",
 		});
 		expect(rejected).toEqual([]);
 		expect(tokens).toMatchObject({
-			"--omp-tool-error-bg": "color-mix(in oklch, oklch(0.7 0.1 200), red)",
-			"--omp-md-link-url": "var(--omp-md-link-url)",
+			"--sc-tool-error-bg": "color-mix(in oklch, oklch(0.7 0.1 200), red)",
+			"--sc-md-link-url": "var(--sc-md-link-url)",
 		});
 	});
 });
@@ -104,9 +104,7 @@ describe("applyPluginThemeOverlay", () => {
 			data: { themes: [{ tokens: { mdLink: "#123456" } }] },
 		});
 		await refresh;
-		expect(document.documentElement.style.getPropertyValue("--omp-md-link")).toBe(
-			THEMES.dark.tokens["--omp-md-link"],
-		);
+		expect(document.documentElement.style.getPropertyValue("--sc-md-link")).toBe(THEMES.dark.tokens["--sc-md-link"]);
 	});
 
 	it("rejects old agent colors even after the next task route has settled", async () => {
@@ -139,8 +137,8 @@ describe("applyPluginThemeOverlay", () => {
 			});
 			await pending.promise;
 			await Promise.resolve();
-			expect(document.documentElement.style.getPropertyValue("--omp-md-link")).toBe(
-				THEMES.dark.tokens["--omp-md-link"],
+			expect(document.documentElement.style.getPropertyValue("--sc-md-link")).toBe(
+				THEMES.dark.tokens["--sc-md-link"],
 			);
 		} finally {
 			stop();
@@ -150,30 +148,26 @@ describe("applyPluginThemeOverlay", () => {
 	it("writes accepted tokens as inline CSS vars", () => {
 		const rejected = applyPluginThemeOverlay({ mdLink: "#00ff00" });
 		expect(rejected).toEqual([]);
-		expect(document.documentElement.style.getPropertyValue("--omp-md-link")).toBe("#00ff00");
+		expect(document.documentElement.style.getPropertyValue("--sc-md-link")).toBe("#00ff00");
 	});
 
 	it("clears the layer on a null map", () => {
 		applyPluginThemeOverlay({ mdLink: "#00ff00" });
 		applyPluginThemeOverlay(null);
-		expect(document.documentElement.style.getPropertyValue("--omp-md-link")).toBe(
-			THEMES.dark.tokens["--omp-md-link"],
-		);
+		expect(document.documentElement.style.getPropertyValue("--sc-md-link")).toBe(THEMES.dark.tokens["--sc-md-link"]);
 	});
 
 	it("applies nothing when every token is rejected", () => {
 		const rejected = applyPluginThemeOverlay({ accent: "#ff0000", bogus: "nope" });
 		expect(rejected).toEqual(["accent", "bogus"]);
-		expect(document.documentElement.style.getPropertyValue("--omp-md-link")).toBe(
-			THEMES.dark.tokens["--omp-md-link"],
-		);
+		expect(document.documentElement.style.getPropertyValue("--sc-md-link")).toBe(THEMES.dark.tokens["--sc-md-link"]);
 	});
 
 	it("survives a named theme resolving after the overlay", () => {
 		applyPluginThemeOverlay({ mdCode: "#00ff00" });
 		markCustomThemeTokens("dark");
 		applyThemeByName("dark", { persist: false });
-		expect(document.documentElement.style.getPropertyValue("--omp-md-code")).toBe("#00ff00");
+		expect(document.documentElement.style.getPropertyValue("--sc-md-code")).toBe("#00ff00");
 	});
 
 	it("preserves plugin colors through system scheme changes with agent theme following disabled", () => {
@@ -185,6 +179,6 @@ describe("applyPluginThemeOverlay", () => {
 		dark = true;
 		applyThemeByName("system", { persist: false });
 		expect(document.documentElement.getAttribute("data-theme")).toBe("dark");
-		expect(document.documentElement.style.getPropertyValue("--omp-md-code")).toBe("#00ff00");
+		expect(document.documentElement.style.getPropertyValue("--sc-md-code")).toBe("#00ff00");
 	});
 });

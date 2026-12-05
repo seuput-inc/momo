@@ -42,7 +42,7 @@ export function ItemAnswerEditor({
 				const labelledBy = showPrompt ? `${id}-${index}` : id;
 				return (
 					<div
-						className="space-y-1.5 not-first:border-t not-first:border-(--sc-border-subtle) not-first:pt-2"
+						className="space-y-1.5 not-first:border-t not-first:border-(--sc-line) not-first:pt-2"
 						key={`${index}-${decision.question}`}
 					>
 						{showPrompt && (

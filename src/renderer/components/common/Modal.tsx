@@ -107,7 +107,7 @@ export const DialogSurface = forwardRef<HTMLDivElement, DialogSurfaceProps>(func
 	return (
 		<div
 			className={cx(
-				"flex flex-col overflow-hidden rounded-(--sc-radius-xl) border border-(--sc-dialog-border) bg-(--sc-elevated) text-(--sc-text) shadow-(--sc-shadow-lg)",
+				"flex flex-col overflow-hidden rounded-(--sc-radius-xl) border border-(--sc-line) bg-(--sc-surface-popover) text-(--sc-text) shadow-(--sc-shadow-lg)",
 				className,
 			)}
 			ref={ref}
@@ -155,7 +155,7 @@ export const DialogSurface = forwardRef<HTMLDivElement, DialogSurfaceProps>(func
 			{footer && (
 				<div
 					className={cx(
-						"omp-dialog-foot flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-(--sc-divider)",
+						"omp-dialog-foot flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-(--sc-line)",
 						SHELL_FOOT_PAD,
 					)}
 				>

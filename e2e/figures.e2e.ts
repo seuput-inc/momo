@@ -132,8 +132,8 @@ for (const theme of variants(["light", "dark"] as const)) {
 				const style = getComputedStyle(document.documentElement);
 				const read = (name: string) => style.getPropertyValue(name).trim();
 				return {
-					surface: read("--sc-surface-3"),
-					border: read("--sc-border-subtle"),
+					surface: read("--sc-selected"),
+					border: read("--sc-line"),
 					fg: read("--sc-text"),
 					muted: read("--sc-text-muted"),
 					accent: read("--sc-accent"),

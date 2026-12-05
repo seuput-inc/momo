@@ -234,7 +234,7 @@ export function ListRow({
 			)}
 		>
 			{leading && (
-				<span className="flex shrink-0 items-center text-(--sc-text-muted) [&>svg]:size-(--sc-icon-md)">
+				<span className="flex shrink-0 items-center text-(--sc-text-muted) [&>svg]:size-(--sc-icon-sm)">
 					{leading}
 				</span>
 			)}

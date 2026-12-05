@@ -1,18 +1,18 @@
 {
 	"light": "#ffffff",
-	"dark": "#0a0a0a",
+	"dark": "#0f0f0f",
 	"bootShell": {
 		"light": {
-			"surface": "#f5f5f5",
-			"border": "#e5e5e5",
+			"surface": "#f4f4f4",
+			"border": "#e0e0e0",
 			"field": "#ffffff",
 			"ink": "#17171C",
 			"accent": "#5B5BD6"
 		},
 		"dark": {
-			"surface": "#171717",
-			"border": "#2e2e2e",
-			"field": "#171717",
+			"surface": "#222222",
+			"border": "#343434",
+			"field": "#232323",
 			"ink": "#F4F4F6",
 			"accent": "#8B8DF8"
 		}

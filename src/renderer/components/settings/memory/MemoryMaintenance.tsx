@@ -116,7 +116,7 @@ export function MemoryMaintenance({ project, state }: { project: AiMemoryProject
 				<ul className="flex flex-col pb-2" data-memory-lint-list>
 					{lint.map(finding => (
 						<li
-							className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 border-b border-(--sc-divider) px-1 py-1.5 text-sc-sm"
+							className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 border-b border-(--sc-line) px-1 py-1.5 text-sc-sm"
 							data-memory-finding={finding.kind}
 							key={`${finding.kind}:${finding.message}`}
 						>

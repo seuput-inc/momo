@@ -507,7 +507,7 @@ export function MarketplaceCard({
 						<p className="py-2 text-sc-sm text-(--sc-text-muted)">{t("marketplace.availableEmpty")}</p>
 					) : (
 						<>
-							<div className="divide-y divide-(--sc-divider) border-y border-(--sc-divider)">
+							<div className="divide-y divide-(--sc-line) border-y border-(--sc-line)">
 								{(available ?? []).map(plugin => (
 									<div key={plugin.name}>
 										<AvailablePluginRow

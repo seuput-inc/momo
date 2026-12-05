@@ -38,7 +38,7 @@
 	overflow: hidden;
 	border-radius: var(--sc-radius-sm);
 	background: transparent;
-	box-shadow: inset 0 0 0 var(--sc-hairline) var(--sc-border-subtle);
+	box-shadow: inset 0 0 0 var(--sc-hairline) var(--sc-line);
 }
 
 .omp-usage-gauge-fill {

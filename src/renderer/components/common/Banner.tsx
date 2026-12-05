@@ -50,7 +50,7 @@ const VARIANTS: Record<BannerVariant, { box: string; icon: string; Icon: typeof 
 		Icon: XCircle,
 	},
 	neutral: {
-		box: "border-(--sc-border-subtle) bg-(--sc-surface-2)",
+		box: "border-(--sc-line) bg-(--sc-surface-elevated)",
 		icon: "text-(--sc-text-muted)",
 		Icon: Info,
 	},

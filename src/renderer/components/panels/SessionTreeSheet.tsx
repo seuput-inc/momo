@@ -942,7 +942,7 @@ function SessionTreeView({ tree, active }: { tree: SessionTreeController; active
 													? "var(--sc-info)"
 													: childActive
 														? "var(--sc-accent)"
-														: "var(--sc-border-subtle)"
+														: "var(--sc-line)"
 											}
 											strokeWidth={childActive || childSelected ? 1.75 : 1.25}
 										/>
@@ -969,7 +969,7 @@ function SessionTreeView({ tree, active }: { tree: SessionTreeController; active
 						</div>
 					)}
 					<div
-						className="absolute right-2 bottom-2 flex items-center gap-0.5 rounded-(--sc-radius-md) border border-(--sc-border-subtle) bg-(--sc-elevated) p-0.5 shadow-(--sc-shadow-sm)"
+						className="absolute right-2 bottom-2 flex items-center gap-0.5 rounded-(--sc-radius-md) border border-(--sc-line) bg-(--sc-surface-popover) p-0.5 shadow-(--sc-shadow-sm)"
 						onDoubleClick={event => event.stopPropagation()}
 						onPointerDown={event => event.stopPropagation()}
 					>
@@ -988,7 +988,7 @@ function SessionTreeView({ tree, active }: { tree: SessionTreeController; active
 							onClick={() => zoomBy(1.25)}
 							size="sm"
 						/>
-						<span aria-hidden className="mx-0.5 h-4 w-px bg-(--sc-divider)" />
+						<span aria-hidden className="mx-0.5 h-4 w-px bg-(--sc-line)" />
 						<IconButton icon={<Maximize />} label={t("sessionTree.fitToView")} onClick={fitToView} size="sm" />
 						<IconButton
 							disabled={Object.keys(offsets).length === 0}
@@ -1005,7 +1005,7 @@ function SessionTreeView({ tree, active }: { tree: SessionTreeController; active
 			)}
 			{canvasReady ? (
 				selectedEntry && tree.labelEditId === selectedEntry.entryId ? (
-					<div className="flex shrink-0 items-center gap-2 border-t border-(--sc-divider) px-3 py-2">
+					<div className="flex shrink-0 items-center gap-2 border-t border-(--sc-line) px-3 py-2">
 						<Tag aria-hidden className="size-(--sc-icon-sm) shrink-0 text-(--sc-text-subtle)" />
 						<div className="min-w-0 flex-1">
 							<Input
@@ -1043,7 +1043,7 @@ function SessionTreeView({ tree, active }: { tree: SessionTreeController; active
 						</Button>
 					</div>
 				) : selectedEntry ? (
-					<div className="flex max-h-36 shrink-0 flex-col gap-2 overflow-y-auto border-t border-(--sc-divider) px-3 py-2">
+					<div className="flex max-h-36 shrink-0 flex-col gap-2 overflow-y-auto border-t border-(--sc-line) px-3 py-2">
 						<div className="flex flex-wrap items-center gap-x-2 gap-y-1">
 							<RoleGlyph role={selectedEntry.role} />
 							<span
@@ -1098,7 +1098,7 @@ function SessionTreeView({ tree, active }: { tree: SessionTreeController; active
 						</div>
 					</div>
 				) : (
-					<p className="flex shrink-0 items-center gap-1 border-t border-(--sc-divider) px-3 py-1 text-sc-xs text-(--sc-text-muted)">
+					<p className="flex shrink-0 items-center gap-1 border-t border-(--sc-line) px-3 py-1 text-sc-xs text-(--sc-text-muted)">
 						<span className="min-w-0 truncate">{t("sessionTree.footerKeys")}</span>
 						<SettingInfo text={`${t("sessionTree.footerTree")} ${t("sessionTree.footerHint")}`} />
 					</p>

@@ -80,7 +80,7 @@ function CellStatus({ cell }: { cell: CellView }) {
 		<span className="ml-auto flex shrink-0 items-center gap-1.5 text-sc-xs tabular-nums text-(--sc-text-subtle)">
 			{cell.status === "running" && <Spinner size="sm" spin />}
 			{cell.status === "error" && (
-				<CircleX aria-label={t("tools.eval.error")} className="size-3 text-(--sc-danger)" role="img" />
+				<CircleX aria-label={t("tools.eval.error")} className="size-(--sc-icon-sm) text-(--sc-danger)" role="img" />
 			)}
 			{cell.exitCode !== undefined && cell.exitCode !== 0 && (
 				<span className="text-(--sc-danger)">{t("tools.coordination.exit", { code: cell.exitCode })}</span>
@@ -122,8 +122,8 @@ export function EvalRenderer({ args, result, isError, isPartial, partialResult, 
 				<div key={index} className="flex flex-col gap-1" data-eval-cell>
 					{!livePreview && (cell.title || multi) && (
 						<div className="flex items-center gap-1.5 text-omp-sm">
-							<Code2 size={12} className="shrink-0 text-[var(--omp-dim)]" />
-							<span className="min-w-0 truncate font-medium text-[var(--omp-text)]">
+							<Code2 className="size-(--sc-icon-sm) shrink-0 text-[var(--sc-text-subtle)]" />
+							<span className="min-w-0 truncate font-medium text-[var(--sc-text)]">
 								{cell.title || t("tools.eval.cell", { index: index + 1 })}
 							</span>
 							{multi && <CellStatus cell={cell} />}
@@ -149,7 +149,7 @@ export function EvalRenderer({ args, result, isError, isPartial, partialResult, 
 						<div
 							className={
 								"mb-0.5 text-omp-xxs font-semibold uppercase tracking-wider " +
-								(isError ? "text-[var(--omp-error)]" : "text-[var(--omp-dim)]")
+								(isError ? "text-[var(--sc-danger)]" : "text-[var(--sc-text-subtle)]")
 							}
 						>
 							{isError ? t("tools.eval.error") : t("tools.eval.output")}

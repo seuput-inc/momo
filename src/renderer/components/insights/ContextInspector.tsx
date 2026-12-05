@@ -37,13 +37,13 @@ export const CONTEXT_CATEGORIES: readonly RpcContextCategory[] = [
 export const CATEGORY_COLOR: Record<RpcContextCategory | "free", string> = {
 	systemPrompt: "var(--sc-accent)",
 	builtinTools: "var(--sc-warning)",
-	mcpTools: "var(--omp-syntax-keyword)",
-	extensionTools: "var(--omp-syntax-type)",
-	systemContext: "var(--omp-syntax-number)",
-	memoryFiles: "var(--omp-syntax-string)",
+	mcpTools: "var(--sc-syntax-keyword)",
+	extensionTools: "var(--sc-syntax-type)",
+	systemContext: "var(--sc-syntax-number)",
+	memoryFiles: "var(--sc-syntax-string)",
 	skills: "var(--sc-success)",
 	messages: "var(--sc-info)",
-	free: "var(--sc-surface-3)",
+	free: "var(--sc-selected)",
 };
 
 const GRID_CELLS = 200;
@@ -134,7 +134,7 @@ function EntryRow({ entry, showCategory }: { entry: RpcContextEntry; showCategor
 	const [open, setOpen] = useState(false);
 	const role = entry.role ? (ROLE_KEY[entry.role] ? t(ROLE_KEY[entry.role]) : entry.role) : null;
 	return (
-		<li className="border-b border-(--sc-divider) last:border-b-0">
+		<li className="border-b border-(--sc-line) last:border-b-0">
 			<DisclosureButton
 				chevronClassName="size-3.5 text-(--sc-text-muted)"
 				className="px-2 py-1.5 text-sc-sm hover:bg-(--sc-hover)"

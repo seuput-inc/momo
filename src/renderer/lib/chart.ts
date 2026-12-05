@@ -81,7 +81,7 @@ export function chartTheme() {
 	return {
 		text: token("--sc-text"),
 		muted: token("--sc-text-muted"),
-		grid: token("--sc-divider"),
+		grid: token("--sc-line"),
 		accent: token("--sc-accent"),
 		success: token("--sc-success"),
 		warning: token("--sc-warning"),
@@ -150,7 +150,7 @@ export function baseChartOptions(): {
 		scales: {
 			x: {
 				grid: { color: theme.grid },
-				border: { color: token("--sc-border-subtle") },
+				border: { color: token("--sc-line") },
 				ticks: { color: theme.muted, maxRotation: 0, font },
 			},
 			y: {
@@ -163,10 +163,10 @@ export function baseChartOptions(): {
 		plugins: {
 			legend: { labels: { color: theme.muted, boxWidth: 8, boxHeight: 8, usePointStyle: true, font } },
 			tooltip: {
-				backgroundColor: token("--sc-elevated"),
+				backgroundColor: token("--sc-surface-popover"),
 				titleColor: theme.text,
 				bodyColor: token("--sc-text-secondary"),
-				borderColor: token("--sc-border-subtle"),
+				borderColor: token("--sc-line"),
 				borderWidth: 1,
 				padding: 8,
 				cornerRadius: 8,
