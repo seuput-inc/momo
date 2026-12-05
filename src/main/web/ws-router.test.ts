@@ -436,6 +436,23 @@ describe("channel policy and grants", () => {
 		expect(r.send).not.toHaveBeenCalled();
 	});
 
+	it("allows a workspace viewer to open Home and requires bot administration to rotate it", async () => {
+		const reader = await rig({ grants: ["workspace"] });
+		for (const rotate of [false, true]) {
+			await reader.frame({
+				t: "inv",
+				id: rotate ? 2 : 1,
+				ch: IPC_COMMANDS.SPAWN_TAB,
+				a: [{ botHome: { id: "ada", rotate } }],
+			});
+			await reader.settle();
+			expect(reader.socket.frames("res").at(-1)).toMatchObject(
+				rotate ? { ok: false, e: { code: "web_forbidden" } } : { ok: true },
+			);
+		}
+		expect(reader.invoke).toHaveBeenCalledTimes(1);
+	});
+
 	it("requires settings-write to change a host arrangement and workspace to receive it", async () => {
 		const reader = await rig({ grants: ["workspace"] });
 		const edit = { action: "layout", change: { op: "set-group-pinned", cwd: "/app", pinned: true } };

@@ -61,6 +61,7 @@ impl Pool {
         let Some(entry) = self.by_seq_mut(seq) else {
             return;
         };
+        entry.provisional_file = None;
         let Some(file) = entry.session_file.take() else {
             return;
         };
@@ -99,16 +100,32 @@ impl Ctx {
         let changed = self.with(|pool| {
             let entry = pool.by_seq(seq)?;
             let changed = entry.session_file.as_deref() != Some(file);
+            let pending = entry
+                .session_file
+                .as_ref()
+                .filter(|old| {
+                    crate::agent::journal::is_pending_native_id(old)
+                        && !file.contains(['/', '\\', ':'])
+                        && !crate::agent::journal::is_pending_native_id(file)
+                })
+                .cloned();
             if changed {
                 pool.drop_session_owner(seq);
             }
             let entry = pool.by_seq_mut(seq)?;
-            entry.session_file = Some(file.to_string());
-            Some((
-                changed,
-                entry.tracking.run.running || entry.awaiting_connection,
-                entry.tab_id.clone(),
-            ))
+            if changed {
+                entry.provisional_file = pending;
+            }
+            entry.session_file = Some(file.to_owned());
+            let owner = Owner {
+                tab_id: entry.tab_id.clone(),
+                win_id: entry.win_id,
+            };
+            let key = owner_key(entry.device.as_deref(), file);
+            let held = entry.tracking.run.running || entry.awaiting_connection;
+            let tab = entry.tab_id.clone();
+            pool.session_owners.insert(key, owner);
+            Some((changed, held, tab))
         });
         let Some((changed, held, tab)) = changed else {
             return Ok(());
@@ -119,16 +136,6 @@ impl Ctx {
         if changed && held {
             self.on_running_change().await?;
         }
-        self.with(|pool| {
-            if let Some(entry) = pool.by_seq(seq) {
-                let key = owner_key(entry.device.as_deref(), file);
-                let owner = Owner {
-                    tab_id: entry.tab_id.clone(),
-                    win_id: entry.win_id,
-                };
-                pool.session_owners.insert(key, owner);
-            }
-        });
         if changed {
             self.on_session_files_changed().await?;
         }

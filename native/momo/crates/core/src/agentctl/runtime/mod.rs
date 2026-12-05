@@ -44,8 +44,47 @@ use crate::server::{Call, Fault, Registry, Reply, at_once};
 
 pub use activity::Activity;
 pub(crate) use bot_chat::{
-    bot_chat_authority, bot_chat_matches, bot_chat_prior_paths, observe_bot_chat,
+    bot_chat_authority, bot_chat_matches, bot_chat_prior_paths, observe_bot_chat, saved_bot_chat,
+    saved_stock_identity,
 };
+
+/// A CLI replaced its provisional id. Only the host record that still holds that exact
+/// provisional conversation can move, so an older tab cannot undo a Home rotation.
+pub(crate) fn promote_bot_home(cwd: &str, old: &str, handle: &crate::agent::ResumeHandle) {
+    let runtimes: Vec<_> = lock(&RUNTIMES).values().cloned().collect();
+    for rt in runtimes {
+        let mut bots = rt.control.bots();
+        let Some(bot) = bots.of_folder(cwd).filter(|b| b.has_session(old)) else {
+            continue;
+        };
+        let id = bot.id.clone();
+        let answer = bots.change_peer(&id, |b| {
+            if b.home.as_deref() == Some(old) {
+                let mut next = b.home_handle.clone().unwrap_or_else(|| {
+                    crate::agent::ResumeHandle::new(handle.backend, &handle.native_id)
+                });
+                if next.backend != handle.backend {
+                    return;
+                }
+                next.native_id.clone_from(&handle.native_id);
+                next.cwd = Some(cwd.into());
+                if let Some(account) = handle.account_id() {
+                    next.set_account_id(account);
+                }
+                b.home = Some(next.native_id.clone());
+                b.home_handle = Some(next);
+            }
+            b.sessions.retain(|s| s != old && s != &handle.native_id);
+            b.sessions.push(handle.native_id.clone());
+        });
+        drop(bots);
+        if answer.is_ok() {
+            rt.control.bots_changed();
+        } else {
+            eprintln!("[bots] could not persist promoted home");
+        }
+    }
+}
 
 /// How the runtime waits; the defaults are the TypeScript's, a test shortens them.
 #[derive(Clone, Debug, Deserialize)]

@@ -88,6 +88,7 @@ import type { PairedArtifactAsk, PeerItemAsk, PeerItemCheck, PeerItemStep, PeerI
 import { RpcTimeoutError } from "../rpc-client";
 import type { Pace } from "../session-pace";
 import type { BotLaunch } from "../sidecar-types";
+import { stockHelperRequest } from "../stock-helper";
 import type { FileEdits } from "../web/file-edit-reports";
 import type { BranchEvidence, BranchFacts, LandingFacts, MergeOutcome, WorktreeRef, WorktreeRemoval } from "./branches";
 import type { MailDelivery } from "./mail";
@@ -1429,6 +1430,8 @@ export class AgentControl {
 				coded(async () => (await host.deleteSession(callerTabId, tabId)) ?? null),
 			deleteStored: ({ session }: { session: StoredSession }) =>
 				coded(async () => (await host.deleteStored(session)) ?? null),
+			"bots.createHome": ({ cwd }: { cwd: string }) => stockHelperRequest("sessions.botHome", { cwd }),
+			"bots.stockHomes": ({ cwd }: { cwd: string }) => stockHelperRequest("sessions.botHome", { cwd, list: true }),
 			"bots.hostedTabs": () => host.botDeletionTabs?.() ?? [],
 			"bots.closeHosted": ({ session }: { session: string }) =>
 				coded(async () => {

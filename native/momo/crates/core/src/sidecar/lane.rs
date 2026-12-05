@@ -1292,6 +1292,20 @@ impl Lane {
         }
     }
 
+    fn adopt_native_handle(
+        &mut self,
+        handle: crate::agent::ResumeHandle,
+    ) -> crate::agent::ResumeHandle {
+        if let Some(old) = &self.agent.resume_handle
+            && old.backend == handle.backend
+            && crate::agent::journal::is_pending_native_id(&old.native_id)
+            && old.native_id != handle.native_id
+        {
+            crate::agentctl::runtime::promote_bot_home(&self.cwd, &old.native_id, &handle);
+        }
+        self.agent.adopt_handle(handle)
+    }
+
     fn set_tab_session(&mut self, path: Option<String>, is_new: bool) {
         if self.session_path == path && self.is_new == is_new {
             return;
@@ -2581,7 +2595,7 @@ impl Lane {
                         handle.set_account_id(acct.clone());
                     }
                     let native_id = handle.native_id.clone();
-                    let handle = self.agent.adopt_handle(handle);
+                    let handle = self.adopt_native_handle(handle);
                     self.set_tab_session(Some(native_id), false);
                     // R16 B3: The session's journal exists from its start (a switch seeds it with the prior conversation):
                     // the pool saves its handle now, so a quit before the first turn reopens this journal, not a new one.
@@ -2911,7 +2925,7 @@ impl Lane {
                         .store(true, std::sync::atomic::Ordering::Relaxed);
                     if let Some(handle) = resume_handle.as_deref().cloned() {
                         let native_id = handle.native_id.clone();
-                        let handle = self.agent.adopt_handle(handle);
+                        let handle = self.adopt_native_handle(handle);
                         self.set_tab_session(Some(native_id), false);
                         self.emit("sidecar.resumeHandle", json!({ "resumeHandle": handle }));
                     }
@@ -2922,7 +2936,7 @@ impl Lane {
                         .store(false, std::sync::atomic::Ordering::Relaxed);
                     if let Some(handle) = resume_handle.as_deref().cloned() {
                         let native_id = handle.native_id.clone();
-                        let handle = self.agent.adopt_handle(handle);
+                        let handle = self.adopt_native_handle(handle);
                         self.set_tab_session(Some(native_id), false);
                         self.emit("sidecar.resumeHandle", json!({ "resumeHandle": handle }));
                     }
@@ -3101,7 +3115,7 @@ impl Lane {
                 self.agent.active = None;
                 if let Some(handle) = hibernated.handle {
                     let native_id = handle.native_id.clone();
-                    let handle = self.agent.adopt_handle(handle);
+                    let handle = self.adopt_native_handle(handle);
                     self.set_tab_session(Some(native_id), false);
                     self.emit("sidecar.resumeHandle", json!({ "resumeHandle": handle }));
                 }

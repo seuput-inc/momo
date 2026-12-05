@@ -2002,6 +2002,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"parseTitleSlotFromContent",
 			"tryAcquireSessionLease",
 			"SessionManager.moveTo",
+			"SessionManager.create/ensureOnDisk",
 			"SessionManager.getDefaultSessionDir",
 			"getBlobsDir",
 		],

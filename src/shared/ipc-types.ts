@@ -2310,6 +2310,7 @@ export interface IpcActiveTabEnvelope<T> {
 
 /** Spawn a tab bound to the calling window. Defaults: caller's cwd, fresh session. */
 export interface IpcSpawnTabPayload {
+	botHome?: { id: string; rotate: boolean };
 	cwd?: string;
 	sessionPath?: string;
 	/** Session kind for the new tab; omitted = "agent". Immutable once spawned.
@@ -2369,6 +2370,8 @@ export interface IpcSpawnTabResult {
 	 * spawning a second sidecar for the same file (F-OWN).
 	 */
 	tabId: string | null;
+	/** The host-resolved Home when its working folder is missing. */
+	sessionPath?: string;
 	/** Resolved cwd when main selected the default workspace (Work or chat tab). */
 	cwd?: string;
 	/** Present iff tabId is null: the tab/window owning the requested sessionPath. */
@@ -3490,7 +3493,7 @@ export interface OmpApi {
 		 * `{ tabId: null, ownerTabId, ownerWinId }` instead of spawning (F-OWN).
 		 */
 		spawn(payload: IpcSpawnTabPayload): Promise<IpcSpawnTabResult | null>;
-		openBotChat(botId: string, sessionPath: string | null): Promise<IpcSpawnTabResult | null>;
+		openBotChat(botId: string, sessionPath: string | null, home?: "home" | "new"): Promise<IpcSpawnTabResult | null>;
 		/** Release a tab's sidecar. False when the tab is unknown or foreign. */
 		close(tabId: string, expectedTurn?: AutoCloseTurn, options?: { rejectIfBusy?: boolean }): Promise<boolean>;
 		/** Move full event forwarding to this tab. False when unknown or foreign. */

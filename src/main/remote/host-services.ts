@@ -558,6 +558,7 @@ interface HostTab extends RunTracking {
 	resumeSessionPath: string | undefined;
 	/** Session file the sidecar last reported (live-owner checks for delete/rename). */
 	sessionFile: string | undefined;
+	provisionalFile?: string;
 	graceTimer: NodeJS.Timeout | undefined;
 	botTimer?: NodeJS.Timeout;
 	botChecking?: boolean;
@@ -3228,7 +3229,11 @@ export class LocalHostServices implements HostServices {
 		// A concurrent open for the same rtab, or for the same session under another rtab, may have
 		// finished while this one awaited: take that tab (or its refusal) instead of a second omp.
 		const raced = this.#tabs.get(key);
-		if (raced || (params.sessionPath && this.#holder(params.sessionPath))) {
+		if (
+			raced ||
+			(params.sessionPath &&
+				(this.#holder(params.sessionPath) || this.#deps.localTabs.sessionOwner(params.sessionPath)))
+		) {
 			if (attempt >= 3) {
 				const existing = raced ?? (params.sessionPath ? this.#holder(params.sessionPath) : undefined);
 				if (existing) throw heldBy(existing);
@@ -3397,7 +3402,9 @@ export class LocalHostServices implements HostServices {
 	/** The host tab on `sessionPath` (or about to be, once started), its own omp or a view of another's. */
 	#holder(sessionPath: string): HostTab | undefined {
 		const canonical = canonicalLocalPath(sessionPath);
-		for (const tab of this.#tabs.values()) if (sameLocalSession(tab.sessionFile, sessionPath, canonical)) return tab;
+		for (const tab of this.#tabs.values())
+			if (tab.provisionalFile === sessionPath || sameLocalSession(tab.sessionFile, sessionPath, canonical))
+				return tab;
 		return undefined;
 	}
 
@@ -3405,7 +3412,11 @@ export class LocalHostServices implements HostServices {
 	#runner(sessionPath: string): HostTab | undefined {
 		const canonical = canonicalLocalPath(sessionPath);
 		for (const tab of this.#tabs.values())
-			if (sameLocalSession(tab.sessionFile, sessionPath, canonical) && !tab.viewing) return tab;
+			if (
+				(tab.provisionalFile === sessionPath || sameLocalSession(tab.sessionFile, sessionPath, canonical)) &&
+				!tab.viewing
+			)
+				return tab;
 		return undefined;
 	}
 
@@ -3625,6 +3636,14 @@ export class LocalHostServices implements HostServices {
 				case "session":
 					sidecar.on(name, (identity: SidecarSessionIdentity) => {
 						const changed = tab.sessionFile !== identity.sessionFile;
+						if (changed)
+							tab.provisionalFile =
+								tab.sessionFile?.startsWith("momo-pending-") &&
+								identity.sessionFile &&
+								isNativeSessionId(identity.sessionFile) &&
+								!identity.sessionFile.startsWith("momo-pending-")
+									? tab.sessionFile
+									: undefined;
 						tab.sessionFile = identity.sessionFile;
 						// A run's file, and a held wait's: the wait's continuation must not go into another session.
 						if (changed && (tab.run.running || tab.awaitingConnection)) this.#resume?.sync();

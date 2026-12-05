@@ -127,6 +127,22 @@ fn saved_pair(file: File, id: &str, cwd: &str) -> bool {
     false
 }
 
+pub(crate) fn saved_stock_identity(path: &str, id: &str, cwd: &str) -> bool {
+    valid_path(path) && journal(path).is_some_and(|file| saved_pair(file, id, cwd))
+}
+
+/// Existing stock Home candidate, including its registered folder and id when it carries a bot grant.
+pub(crate) fn saved_bot_chat(bots: &Bots, state: &HostState, bot: &BotRecord, path: &str) -> bool {
+    let Some(file) = journal(path) else {
+        return false;
+    };
+    match target(bots, state, bot, Some(path)) {
+        Some(Target::Pinned(id)) => saved_pair(file, id, &bot.folder),
+        Some(Target::Legacy) => true,
+        _ => false,
+    }
+}
+
 fn reopen_target<'a>(
     bots: &'a Bots,
     state: &HostState,

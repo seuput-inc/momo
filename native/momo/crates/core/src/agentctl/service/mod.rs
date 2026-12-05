@@ -251,7 +251,7 @@ pub struct Inner {
     /// Take `bots` before the items store when both are held.
     bots: Mutex<Bots>,
     /// The owner's rename and a bot pass may try to move the same directory concurrently.
-    bot_moves: tokio::sync::Mutex<()>,
+    bot_moves: tokio::sync::RwLock<()>,
     /// One change of a bot's memory files at a time (Orca's per-bot queue): a tidy-up, a turn end's guard and the
     /// owner's write never interleave. Taken before `items`; never held across an await.
     pub(crate) memory_queue: Mutex<()>,

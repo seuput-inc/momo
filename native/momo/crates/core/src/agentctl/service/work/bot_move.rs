@@ -225,7 +225,7 @@ impl AgentControl {
     /// folder is. A folder that may never move drops the record (with the reason logged); one a chat there runs a turn
     /// in, or that something held open this launch, keeps it for a later pass.
     pub(crate) async fn follow_name(&self, id: &str) -> R<String> {
-        let _move = self.bot_moves.lock().await;
+        let _move = self.bot_moves.write().await;
         if self.bot_named(id)?.moving.is_some() {
             return self.finish_or_restore(id).await;
         }
@@ -297,7 +297,7 @@ impl AgentControl {
     /// bot or waits for a turn to end. A move that may never happen (or failed this launch) is logged once and the
     /// folder stays, whole, where it was.
     pub(crate) async fn relocate_legacy(&self, id: &str) -> R<Option<String>> {
-        let _move = self.bot_moves.lock().await;
+        let _move = self.bot_moves.write().await;
         let bot = self.bot_named(id)?;
         let Some(root) = self.bots_root.as_deref() else {
             return Ok(None);

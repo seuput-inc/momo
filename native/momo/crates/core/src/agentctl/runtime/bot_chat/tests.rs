@@ -568,3 +568,191 @@ async fn remote_device_by_id_tombstone_never_wipes_local_bot_chat_and_canonical_
     }
     control.host.port().close();
 }
+
+#[tokio::test]
+async fn one_home_survives_concurrent_opens_close_restart_promotion_and_rotation() {
+    use crate::agent::{BackendId, DirectApiProvider, ProviderCliKind};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    for (n, backend) in [
+        BackendId::Omp,
+        BackendId::ProviderCli(ProviderCliKind::Antigravity),
+        BackendId::ProviderCli(ProviderCliKind::ClaudeCode),
+        BackendId::ProviderCli(ProviderCliKind::Codex),
+        BackendId::DirectApi(DirectApiProvider::OpenAi),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("bots.json");
+        let files = || Files {
+            bots: Some(file.clone()),
+            ..Files::default()
+        };
+        let port = 98210 + n as u64;
+        let start = |port| {
+            let seq = AtomicUsize::new(0);
+            rig(port, json!({}), files(), move |method, args| {
+                if method == "bots.stockHomes" {
+                    return Ok(json!([]));
+                }
+                if method != "bots.createHome" {
+                    return Ok(Value::Null);
+                }
+                let id = format!("{port}-{}", seq.fetch_add(1, Ordering::Relaxed));
+                let cwd = args["cwd"].as_str().unwrap();
+                let path = Path::new(cwd).join(format!("{id}.jsonl"));
+                header(path.to_str().unwrap(), cwd, &id);
+                Ok(json!({"path":path,"id":id}))
+            })
+            .0
+        };
+        let host = start(port);
+        let cwd = root.path().to_str().unwrap();
+        host.bots().add(BotRecord {
+            id: ADA.into(),
+            name: "Ada".into(),
+            folder: cwd.into(),
+            backend: Some(backend),
+            ..Default::default()
+        });
+        let (a, b) = tokio::join!(
+            host.open_home_chat(ADA, false),
+            host.open_home_chat(ADA, false)
+        );
+        let mut home = a.unwrap();
+        assert_eq!(b.unwrap(), home);
+        if matches!(backend, BackendId::ProviderCli(_)) {
+            let next = crate::agent::ResumeHandle::new(backend, "thread-abcdef");
+            crate::agentctl::runtime::promote_bot_home(cwd, home["path"].as_str().unwrap(), &next);
+            home = host.open_home_chat(ADA, false).await.unwrap();
+            assert_eq!(home["path"], next.native_id);
+        }
+        let reopened = start(port + 100);
+        assert_eq!(reopened.open_home_chat(ADA, false).await.unwrap(), home);
+        let rotated = reopened.open_home_chat(ADA, true).await.unwrap();
+        assert_ne!(rotated["path"], home["path"]);
+        assert_eq!(reopened.open_home_chat(ADA, false).await.unwrap(), rotated);
+        assert_eq!(reopened.bots().find(ADA).unwrap().sessions.len(), 2);
+    }
+}
+
+#[tokio::test]
+async fn recovers_the_newest_registered_surviving_native_journal_and_keeps_it() {
+    use crate::agent::journal::{JournalHeader, JournalStore, cli_journal_id};
+    use crate::agent::{BackendId, ProviderCliKind};
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path();
+    let backend = BackendId::ProviderCli(ProviderCliKind::Antigravity);
+    let store = JournalStore::new(cwd.join("agent-journals"));
+    for path in ["first-agy", "latest-agy"] {
+        let mut h = JournalHeader::new(cli_journal_id(backend, path), backend);
+        h.cwd = Some(cwd.to_owned());
+        store.create_new(&h).unwrap();
+    }
+    let files = Files {
+        bots: Some(cwd.join("bots.json")),
+        ..Default::default()
+    };
+    let (control, _, _) = rig(98399, json!({}), files, |_, _| Ok(Value::Null));
+    control.bots().add(BotRecord {
+        id: ADA.into(),
+        name: "Ada".into(),
+        folder: cwd.to_str().unwrap().into(),
+        sessions: ["first-agy", "latest-agy", "missing-agy"]
+            .map(String::from)
+            .into(),
+        ..Default::default()
+    });
+    let resolved = control.open_home_chat(ADA, false).await.unwrap();
+    assert_eq!(resolved["path"], "latest-agy");
+    assert_eq!(resolved["resumeHandle"]["backend"], json!(backend));
+    assert_eq!(control.open_home_chat(ADA, false).await.unwrap(), resolved);
+    assert_eq!(
+        control.saved_native_bot_chat(ADA, "first-agy").unwrap()["path"],
+        "first-agy"
+    );
+    assert!(control.saved_native_bot_chat(ADA, "unknown-agy").is_err());
+    assert_eq!(control.open_home_chat(ADA, false).await.unwrap(), resolved);
+    control.host.port().close();
+}
+
+#[tokio::test]
+async fn a_registry_without_session_pointers_recovers_the_newest_real_stock_chat_without_granting_it()
+ {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().to_str().unwrap().to_string();
+    let mut rows = Vec::new();
+    for (id, modified) in [("old", "1"), ("new", "2"), ("missing", "3")] {
+        let path = dir.path().join(format!("{id}.jsonl"));
+        if id != "missing" {
+            header(path.to_str().unwrap(), &cwd, id);
+        }
+        rows.push(json!({"id":id,"path":path,"cwd":cwd,"modified":modified}));
+    }
+    let files = Files {
+        bots: Some(dir.path().join("bots.json")),
+        ..Default::default()
+    };
+    let (control, _, _) = rig(98400, json!({}), files, move |method, _| {
+        if method == "bots.stockHomes" {
+            Ok(json!(rows))
+        } else {
+            Err("unexpected allocation".into())
+        }
+    });
+    control.bots().add(BotRecord {
+        id: ADA.into(),
+        name: "Ada".into(),
+        folder: cwd,
+        backend: Some(crate::agent::BackendId::Omp),
+        ..Default::default()
+    });
+    let home = control.open_home_chat(ADA, false).await.unwrap();
+    assert_eq!(home["path"], json!(dir.path().join("new.jsonl")));
+    assert!(control.bots().find(ADA).unwrap().chat_pins.is_empty());
+    assert_eq!(control.open_home_chat(ADA, false).await.unwrap(), home);
+    control.host.port().close();
+}
+
+#[tokio::test]
+async fn recovers_a_hashed_cli_journal_from_a_saved_window_without_guessing_a_thread() {
+    use crate::agent::journal::{JournalHeader, JournalStore, cli_journal_id};
+    use crate::agent::{BackendId, ProviderCliKind, ResumeHandle};
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path();
+    let backend = BackendId::ProviderCli(ProviderCliKind::Codex);
+    let mut h = ResumeHandle::new(backend, "thread-retained");
+    h.set_account_id("test-account");
+    let mut head = JournalHeader::new(cli_journal_id(backend, &h.native_id), backend);
+    head.cwd = Some(cwd.to_owned());
+    JournalStore::new(cwd.join("agent-journals"))
+        .create_new(&head)
+        .unwrap();
+    let (control, _, _) = rig(
+        98401,
+        json!({}),
+        Files {
+            bots: Some(cwd.join("bots.json")),
+            ..Default::default()
+        },
+        |_, _| Err("unexpected new chat".into()),
+    );
+    control.bots().add(BotRecord {
+        id: ADA.into(),
+        name: "Ada".into(),
+        folder: cwd.to_str().unwrap().into(),
+        backend: Some(backend),
+        ..Default::default()
+    });
+    assert!(control.open_home_chat(ADA, false).await.is_err());
+    assert!(control.bots().find(ADA).unwrap().home.is_none());
+    crate::prefs::set(cwd.join("prefs.json").to_str().unwrap(),"webTabLayouts",json!({"phone":{"tabs":[{"backend":backend,"sessionPath":h.native_id,"resumeHandle":h,"cwd":cwd}]}})).unwrap();
+    let home = control.open_home_chat(ADA, false).await.unwrap();
+    assert_eq!(home["path"], "thread-retained");
+    assert_eq!(
+        home["resumeHandle"]["metadata"]["accountId"],
+        "test-account"
+    );
+    control.host.port().close();
+}

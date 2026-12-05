@@ -66,10 +66,11 @@ pub(super) const TIDY_PROMPT: &str = "Tidy your memory: read MEMORY.md in your f
 /// Notification kinds a bot's chats can be quiet about (`Bot.quiet`).
 const QUIET_KINDS: [&str; 3] = ["permission", "done", "failed"];
 /// What a paired device may ask of this computer's bots (`bots_from`).
-const FROM_DEVICE: [&str; 11] = [
+const FROM_DEVICE: [&str; 12] = [
     "get",
     "create",
     "createFolder",
+    "homeChat",
     "update",
     "deletePreview",
     "delete",
@@ -364,6 +365,7 @@ impl AgentControl {
                     fields.remove("peerCreate");
                     fields.insert("itemReceipts".into(), Value::Bool(true));
                     fields.remove("chatPins");
+                    fields.remove("homeHandle");
                     let pruned_keys: HashSet<String> = bot
                         .chat_pins
                         .iter()
@@ -373,11 +375,18 @@ impl AgentControl {
                         })
                         .map(|pin| super::super::host::canonical_local_path_key(&pin.path))
                         .collect();
-                    let live_pin = bot.chat_pins.iter().find(|pin| {
-                        !pruned_keys
-                            .contains(&super::super::host::canonical_local_path_key(&pin.path))
-                    });
-                    if let Some(home) = live_pin {
+                    let live_pin = bot
+                        .chat_pins
+                        .iter()
+                        .filter(|pin| bot.home.as_ref() == Some(&pin.path))
+                        .chain(&bot.chat_pins)
+                        .find(|pin| {
+                            !pruned_keys
+                                .contains(&super::super::host::canonical_local_path_key(&pin.path))
+                        });
+                    if bot.home_handle.is_some() {
+                        fields.insert("chatHome".into(), json!(bot.home));
+                    } else if let Some(home) = live_pin {
                         fields.insert("chatHome".into(), json!(home.path));
                     }
                     let live_sessions: Vec<&String> = bot
@@ -714,7 +723,7 @@ impl AgentControl {
     /// `{deleteChanged}`: the plan changed since `expected` and nothing more was deleted; `{deleted}`: done, naming every
     /// chat session (or tab-only chat's tab id) the delete removed (`DeletePlan::deleted`).
     pub(crate) async fn delete_bot(&self, id: &str, expected: &Value) -> R<Value> {
-        let _guard = self.bot_moves.lock().await;
+        let _guard = self.bot_moves.write().await;
         let bot = self.bot_named(id)?;
         let plan = self.bot_delete_plan(&bot).await?;
         if bot.id != id || !expected["digest"].is_string() {
@@ -1189,6 +1198,12 @@ impl AgentControl {
                 ))
             }
             "list" => Ok(self.bots_text()),
+            "home_chat" | "new_chat" => {
+                let home = self
+                    .open_home_chat(&wanted()?.id, args.action == "new_chat")
+                    .await?;
+                Ok(home["path"].as_str().unwrap_or_default().to_owned())
+            }
             "pause" | "resume" => {
                 let bot = wanted()?;
                 let paused = args.action == "pause";
@@ -1825,7 +1840,7 @@ impl AgentControl {
         target: &ControlTab,
         text: &str,
     ) -> R<String> {
-        let assignment = self.bot_moves.lock().await;
+        let assignment = self.bot_moves.write().await;
         let bot = self.bot_named(&bot.id)?;
         let Some(home) = bot.home.as_deref() else {
             return fail(format!(
@@ -2091,8 +2106,10 @@ impl AgentControl {
                 };
             }
         }
-        if matches!(request["action"].as_str(), Some("create" | "createFolder"))
-            && let Some(device) = request.as_object_mut().and_then(|map| map.remove("device"))
+        if matches!(
+            request["action"].as_str(),
+            Some("create" | "createFolder" | "homeChat")
+        ) && let Some(device) = request.as_object_mut().and_then(|map| map.remove("device"))
         {
             let Some(device) = device.as_str().filter(|id| !id.is_empty()) else {
                 return fail("Select a connected computer.");
@@ -2146,7 +2163,7 @@ impl AgentControl {
         }
         let direct = matches!(
             request["action"].as_str(),
-            Some("file" | "memoryHistory" | "deletePreview" | "createFolder")
+            Some("file" | "memoryHistory" | "deletePreview" | "createFolder" | "homeChat")
         );
         let answer = self.host.bots_on(device, &request).await?;
         if direct {
@@ -2247,7 +2264,7 @@ impl AgentControl {
         }
         if matches!(
             action.as_str(),
-            "file" | "memoryHistory" | "deletePreview" | "createFolder"
+            "file" | "memoryHistory" | "deletePreview" | "createFolder" | "homeChat"
         ) {
             return Ok(answer);
         }
@@ -2304,6 +2321,10 @@ impl AgentControl {
         let text = |key: &str| request.get(key).and_then(Value::as_str).map(str::to_owned);
         let id = text("id").unwrap_or_default();
         match request.get("action").and_then(Value::as_str).unwrap_or("") {
+            "homeChat" if request["session"].is_string() => {
+                return self.saved_native_bot_chat(&id, request["session"].as_str().unwrap());
+            }
+            "homeChat" => return self.open_home_chat(&id, request["newChat"] == true).await,
             "get" => {}
             "artifacts" | "artifactRecall" | "artifactPreview" | "artifactShare"
             | "artifactRevoke" => {

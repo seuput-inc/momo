@@ -167,7 +167,7 @@ export async function spawnTabForWindow(
 		isNativeSessionId(sessionPath)
 	)
 		throw codedError("invalid_agent_backend", "The resume handle does not name this conversation.");
-	if (sessionPath) {
+	const held = (sessionPath: string): IpcSpawnTabResult | null | undefined => {
 		// F-OWN first: a live owner wins over every other consideration.
 		const owner = deps.sidecarPool.sessionOwner(sessionPath, device);
 		if (owner) {
@@ -190,6 +190,11 @@ export async function spawnTabForWindow(
 			view.dispose();
 			return null;
 		}
+		return undefined;
+	};
+	if (sessionPath) {
+		const result = held(sessionPath);
+		if (result !== undefined) return result;
 	}
 	if (cliResume) {
 		// Its backend keeps the conversation: no stock file to read a kind or folder from. A paired host checks its own
@@ -265,6 +270,11 @@ export async function spawnTabForWindow(
 					? (chatHome ?? (await deps.defaultWorkspace()))
 					: (home ?? requested ?? callerCwd ?? (await deps.initialCwd())),
 			);
+	// Folder, backend and remote probes above can yield to an open by another viewer.
+	if (sessionPath) {
+		const result = held(sessionPath);
+		if (result !== undefined) return result;
+	}
 	const tabId = reservedTabId ?? nextSnowflake();
 	// A no-path tab is an explicit New Tab action. It must start empty even
 	// when the CLI's persistent autoResume setting is enabled for the project.

@@ -7,6 +7,7 @@
  */
 import { create } from "zustand";
 import type { Bot, BotImportSource } from "../../../shared/bots";
+import { isNativeSessionId } from "../../../shared/native-session";
 import type { ScheduleDraft } from "../../../shared/schedules";
 import { findSessionTab, sameSessionPath } from "../../../shared/session-path-match";
 import { loadChunk } from "../../lib/chunk-load";
@@ -19,7 +20,6 @@ import { toast, toastError } from "../../stores/toast";
 import { useUiStore } from "../../stores/ui";
 import { webRuntime } from "../../web/runtime";
 import type { BotTemplate } from "./bot-templates";
-import { botChatHome } from "./bot-view";
 
 /** Where a new bot comes from besides a blank start. */
 export type BotImportPick = BotImportSource | { app: "other"; folder: string; name: string };
@@ -193,13 +193,7 @@ export async function createBot(draft: NewBotDraft): Promise<Bot> {
 		(made && draft.device ? { ...made, device: draft.device } : made);
 	if (!bot) throw new Error(translate("bots.new.failed"));
 	noteLaunch(bot.id, { tabId: null, start: "running" });
-	let tabId: string | null;
-	if (bot.device || webRuntime()) {
-		useUiStore.getState().closeDestination();
-		tabId = await useTabsStore.getState().openTab({ cwd: bot.folder, kind: "agent", ...where });
-	} else {
-		tabId = await openBotChat(bot, null);
-	}
+	const tabId = await openBotHome(bot);
 	if (!tabId) {
 		noteLaunch(bot.id, { tabId: null, start: "failed", error: translate("bots.launch.notStarted") });
 		return bot;
@@ -223,8 +217,12 @@ export async function createBot(draft: NewBotDraft): Promise<Bot> {
 }
 
 /** Opens the bot's home chat (focusing the tab that holds it), or a first chat in its folder when it has none yet. */
-export function openBotHome(bot: Bot): void {
-	void openBotChat(bot, botChatHome(bot)).catch(() => {});
+export function openBotHome(
+	bot: Pick<Bot, "id" | "folder" | "device">,
+	draft?: string,
+	rotate = false,
+): Promise<string | null> {
+	return openBotChat(bot, null, draft, bot.folder, rotate);
 }
 
 /**
@@ -259,6 +257,7 @@ export async function openBotChat(
 	session: string | null,
 	draft?: string,
 	cwd = bot.folder,
+	rotate = false,
 ): Promise<string | null> {
 	if (bot.device) {
 		const host = useRemoteStore.getState().state?.hosts.find(known => known.deviceId === bot.device);
@@ -284,8 +283,14 @@ export async function openBotChat(
 		const where = bot.device ? { device: bot.device } : localBot ? { localBot: bot.id } : {};
 		tabId = await tabs.openTab(
 			registered
-				? { cwd, sessionPath: registered, kind: "agent", ...where }
-				: { cwd: bot.folder, kind: "agent", ...where },
+				? {
+						cwd,
+						sessionPath: registered,
+						kind: "agent",
+						...where,
+						...(!localBot && isNativeSessionId(registered) ? { botHome: { id: bot.id, rotate: false } } : {}),
+					}
+				: { cwd, botHome: { id: bot.id, rotate }, ...where },
 		);
 		if (tabId && localBot) useUiStore.getState().closeDestination();
 	}

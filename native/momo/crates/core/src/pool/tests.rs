@@ -1458,6 +1458,26 @@ async fn a_closed_antigravity_tab_lists_its_resume_handle_and_reopens_on_its_bac
     assert_eq!(spawn.1["fresh"], false);
 }
 
+#[tokio::test]
+async fn an_open_already_in_flight_still_finds_the_holder_after_cli_promotion() {
+    let mut main = Main::start(opts()).await;
+    let pending = "momo-pending-race";
+    main.acquire("bot", 1, Some(pending), false).await;
+    for current in ["thread-1", "another-conversation"] {
+        main.call(
+            "feed",
+            json!({"tab":"bot","event":"session","payload":{"sessionFile":current}}),
+        )
+        .await;
+        let owner = main.call("sessionOwner", json!({"path":pending})).await;
+        if current == "thread-1" {
+            assert_eq!(owner["tabId"], "bot");
+        } else {
+            assert!(owner.is_null());
+        }
+    }
+}
+
 /// ⌘N on an Antigravity tab before its first prompt: the new conversation has no handle (`resumeHandle: None` until agy
 /// answers), so the lane's `null` handle must make the pool forget the old handle and journal. A restart (the saved
 /// layout restored) then opens a clean session, never the old conversation.

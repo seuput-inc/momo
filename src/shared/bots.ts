@@ -10,6 +10,7 @@
  * Dependency-free (types aside).
  */
 import type { LOOK_EVERY } from "./bot-limits";
+import type { IpcAgentBackendId } from "./ipc-types";
 import type { ItemsV2Reply, ItemsV2Request } from "./items-v2";
 import type { ModelRolesResult } from "./rpc-types";
 import type { ScheduleEvent, ScheduleFrequency } from "./schedules";
@@ -612,6 +613,11 @@ export type ItemArtifactsAnswer<C extends ItemArtifactsCall> = C extends { actio
 		? { artifact: ItemArtifact; text: string | null; truncated: boolean }
 		: { artifact: ItemArtifact };
 
+export type BotHomeChat = {
+	path: string;
+	cwd: string;
+	resumeHandle?: { backend: IpcAgentBackendId; nativeId: string } | null;
+};
 export type BotCreateFolder = { action: "createFolder"; name: string; device?: string };
 export type BotCreateModels = { action: "createModels"; device?: string; callerTabId: string };
 type BotFolderPreview = { folder: string; peerCreate?: true };
@@ -621,24 +627,27 @@ export type BotsCall =
 	| BotFileRequest
 	| { action: "importSources" }
 	| BotExportRequest
+	| { action: "homeChat"; id: string; session?: string; newChat?: boolean; device?: string }
 	| BotCreateFolder
 	| BotCreateModels
 	| BotMemoryHistoryRequest;
-export type BotsAnswer<C extends BotsCall> = C extends BotFileRequest
-	? BotFile
-	: C extends BotMemoryHistoryRequest
-		? { history: BotMemoryRow[] }
-		: C extends { action: "importSources" }
-			? { sources: BotImportSource[] }
-			: C extends BotExportRequest
-				? { file: string }
-				: C extends BotCreateFolder
-					? BotFolderPreview
-					: C extends BotCreateModels
-						? ModelRolesResult
-						: C extends { action: "deletePreview" }
-							? BotDeletePreview
-							: BotsState;
+export type BotsAnswer<C extends BotsCall> = C extends { action: "homeChat" }
+	? BotHomeChat
+	: C extends BotFileRequest
+		? BotFile
+		: C extends BotMemoryHistoryRequest
+			? { history: BotMemoryRow[] }
+			: C extends { action: "importSources" }
+				? { sources: BotImportSource[] }
+				: C extends BotExportRequest
+					? { file: string }
+					: C extends BotCreateFolder
+						? BotFolderPreview
+						: C extends BotCreateModels
+							? ModelRolesResult
+							: C extends { action: "deletePreview" }
+								? BotDeletePreview
+								: BotsState;
 
 export interface BotsApi {
 	itemsV2<R extends ItemsV2Request>(device: string | null, request: R): Promise<ItemsV2Reply<R>>;

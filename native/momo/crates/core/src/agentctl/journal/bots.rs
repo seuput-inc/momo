@@ -31,6 +31,9 @@ pub struct BotRecord {
     pub folder: String,
     /// Its home chat's session file; None until its first chat.
     pub home: Option<String>,
+    /// Account-bound native home. Only the host resolves it for an open request.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub home_handle: Option<crate::agent::ResumeHandle>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub creation_receipt: Option<receipt::CreationReceipt>,
     /// Host-private creation record. Only `peerPending` is included in bot state.
@@ -349,7 +352,10 @@ impl BotFolders {
     }
 }
 
+type HomeGate = std::sync::Arc<tokio::sync::Mutex<()>>;
+
 pub struct Bots {
+    home_gates: std::collections::HashMap<String, HomeGate>,
     file: Option<PathBuf>,
     bots: Vec<BotRecord>,
 }
@@ -365,7 +371,18 @@ impl Bots {
             .filter_map(|item| serde_json::from_value::<BotRecord>(item).ok())
             .filter(|bot| !bot.id.is_empty() && !bot.name.is_empty() && !bot.folder.is_empty())
             .collect();
-        Bots { file, bots }
+        Bots {
+            file,
+            bots,
+            home_gates: Default::default(),
+        }
+    }
+
+    pub(crate) fn home_gate(&mut self, id: &str) -> Option<HomeGate> {
+        self.bots
+            .iter()
+            .find(|bot| bot.id == id && bot.moving.is_none())?;
+        Some(self.home_gates.entry(id.to_owned()).or_default().clone())
     }
 
     /// The profile owning this bot registry and its account selections.
@@ -479,6 +496,7 @@ impl Bots {
             self.save();
             return Err(err);
         }
+        self.home_gates.remove(id);
         Ok(Some(removed))
     }
 
@@ -552,6 +570,7 @@ impl Bots {
             if bot.home.as_deref().is_some_and(|home| {
                 pruned_keys.contains(&canonical_local_path_key(home)) || deleted(home, None)
             }) {
+                bot.home_handle = None;
                 bot.home = bot
                     .chat_pins
                     .first()
