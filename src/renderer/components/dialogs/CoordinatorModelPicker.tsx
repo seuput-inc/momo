@@ -2,8 +2,7 @@
  * Unified Account-First Coordinator model selector popover (`[data-model-chip]` -> `ModelPicker`).
  *
  * Shows ONLY models from enabled registered accounts, switches atomically via `tabs:set-selection` (refusing
- * cross-account switches while a turn is streaming), keeps Thinking Effort and Speed under the list, and links straight
- * to `+ 계정 관리` and `오케스트레이션`.
+ * cross-account switches while a turn is streaming), and keeps Thinking Effort and Speed under the list.
  *
  * With models from two or more providers (the account's runtime: Antigravity, Claude Code, Codex, a direct API, and
  * each sub-provider an OMP account runs) a provider tab strip sits under the search field and opens on the model in
@@ -13,7 +12,7 @@
  * owner's call, 4 Dec 2026: "부가적인 군더더기 없애").
  */
 
-import { Check, KeyRound, Plus, RefreshCw, Workflow } from "lucide-react";
+import { Check, KeyRound, Plus, RefreshCw } from "lucide-react";
 import {
 	type KeyboardEvent as ReactKeyboardEvent,
 	useCallback,
@@ -33,6 +32,7 @@ import {
 } from "../../../shared/accounts";
 import type { RpcSessionState } from "../../../shared/rpc-types";
 import { refreshModelState } from "../../hooks/session-hydration";
+import { pickerSearchUsesKeyboard } from "../../hooks/use-shell-mode";
 import { cx, formatTokens } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { isImeKeyEvent } from "../../lib/ime";
@@ -88,9 +88,6 @@ import {
 	startingSelection,
 } from "./coordinator-picker-model";
 
-const DESKTOP_FLEX_BODY =
-	"p-0 [html:not([data-shell=phone])_&]:flex [html:not([data-shell=phone])_&]:flex-col [html:not([data-shell=phone])_&]:overflow-hidden";
-
 /** Up to this many accounts the account choice is a segmented track; more read as a menu. */
 const SEGMENTED_ACCOUNTS = 3;
 
@@ -134,15 +131,14 @@ export function CoordinatorModelPicker() {
 	const open = useUiStore(state => state.modelPickerOpen);
 	const close = useUiStore(state => state.closeModelPicker);
 	const openAccounts = useUiStore(state => state.openAccounts);
-	const openOrchestration = useUiStore(state => state.openOrchestration);
 
-	const manageAccounts = async (sub?: string) => {
+	const addAccount = async () => {
 		close();
 		try {
 			await showSettingsOf(device);
-			openAccounts(sub);
+			openAccounts("add");
 		} catch (error) {
-			toastError({ title: t("modelPicker.manageAccounts"), error });
+			toastError({ title: t("modelPicker.addAccount"), error });
 		}
 	};
 
@@ -179,7 +175,6 @@ export function CoordinatorModelPicker() {
 		setPickedTab(null);
 		setActiveIndex(0);
 		seedHighlight.current = true;
-		globalThis.requestAnimationFrame?.(() => inputRef.current?.focus());
 		void loadAccounts(true, true);
 		if (!device) void loadOrchestration(false);
 	}, [open, loadAccounts, loadOrchestration, device]);
@@ -518,7 +513,7 @@ export function CoordinatorModelPicker() {
 			anchor={anchor}
 			ariaLabel={device ? `${headerTitle} · ${hostName}` : headerTitle}
 			backdrop={false}
-			bodyClassName={DESKTOP_FLEX_BODY}
+			bodyClassName="flex flex-col p-0"
 			chromeless
 			onClose={close}
 			open={open}
@@ -529,6 +524,7 @@ export function CoordinatorModelPicker() {
 				<div className="flex shrink-0 items-center gap-1 border-b border-(--sc-divider) p-1.5">
 					<div className="min-w-0 flex-1">
 						<SearchField
+							data-dialog-nofocus={pickerSearchUsesKeyboard() ? undefined : ""}
 							controlSize="sm"
 							label={t("modelPicker.searchLabel")}
 							listbox={{
@@ -576,7 +572,7 @@ export function CoordinatorModelPicker() {
 						data-model-provider-tabs
 						onChange={(id, via) => {
 							switchTab(id);
-							if (via === "click") inputRef.current?.focus();
+							if (via === "click" && pickerSearchUsesKeyboard()) inputRef.current?.focus();
 						}}
 						tabs={providerTabs}
 					/>
@@ -672,7 +668,7 @@ export function CoordinatorModelPicker() {
 								<Button
 									data-picker-add-account
 									icon={<Plus />}
-									onClick={() => void manageAccounts("add")}
+									onClick={() => void addAccount()}
 									size="sm"
 									variant="primary"
 								>
@@ -779,33 +775,6 @@ export function CoordinatorModelPicker() {
 						<SpeedModeField />
 					</div>
 				)}
-
-				<div
-					className="flex shrink-0 items-center justify-end gap-1 border-t border-(--sc-divider) px-1.5 py-1"
-					data-model-picker-footer
-				>
-					<Button
-						data-model-picker-manage-accounts
-						icon={<Plus />}
-						onClick={() => void manageAccounts()}
-						size="sm"
-						variant="ghost"
-					>
-						{t("modelPicker.manageAccounts")}
-					</Button>
-					<Button
-						data-model-picker-orchestration
-						icon={<Workflow />}
-						onClick={() => {
-							close();
-							openOrchestration();
-						}}
-						size="sm"
-						variant="ghost"
-					>
-						{t("modelPicker.orchestrationSettings")}
-					</Button>
-				</div>
 			</div>
 		</Modal>
 	);

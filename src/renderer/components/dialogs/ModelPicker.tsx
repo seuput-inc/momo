@@ -22,6 +22,7 @@ import {
 import type { ModelInfo, ModelReleaseDatesResult } from "../../../shared/rpc-types";
 import { refreshModelState } from "../../hooks/session-hydration";
 import { applyModelInfo, hydrateSession } from "../../hooks/use-rpc-events";
+import { pickerSearchUsesKeyboard } from "../../hooks/use-shell-mode";
 import { compactionPointValue, useCompactionPoints } from "../../lib/compaction-limits";
 import { type InlineFailure, inlineFailure } from "../../lib/error-detail";
 import { cx, formatTokens } from "../../lib/format";
@@ -208,7 +209,6 @@ function LegacyOmpModelPicker() {
 		setPickedGroup(null);
 		setOpenRouterExpanded(false);
 		setActiveIndex(0);
-		requestAnimationFrame(() => inputRef.current?.focus());
 		void load(false);
 		return () => {
 			requestVersion.current++;
@@ -557,7 +557,7 @@ function LegacyOmpModelPicker() {
 			anchor={anchor}
 			ariaLabel={t("modelPicker.searchLabel")}
 			backdrop={false}
-			bodyClassName="p-0 [html:not([data-shell=phone])_&]:flex [html:not([data-shell=phone])_&]:flex-col [html:not([data-shell=phone])_&]:overflow-hidden"
+			bodyClassName="flex flex-col p-0"
 			chromeless
 			onClose={close}
 			open={open}
@@ -575,13 +575,14 @@ function LegacyOmpModelPicker() {
 							setPickedGroup(id);
 							setQuery("");
 							setActiveIndex(0);
-							if (via === "click") inputRef.current?.focus();
+							if (via === "click" && pickerSearchUsesKeyboard()) inputRef.current?.focus();
 						}}
 					/>
 				)}
-				<div className="flex items-center gap-1 border-b border-(--sc-divider) p-1.5">
+				<div className="flex shrink-0 items-center gap-1 border-b border-(--sc-divider) p-1.5">
 					<div className="min-w-0 flex-1">
 						<SearchField
+							data-dialog-nofocus={pickerSearchUsesKeyboard() ? undefined : ""}
 							listbox={{
 								id: listboxId,
 								activeId: flatOptions.length > 0 ? `${listboxId}-option-${activeIndex}` : undefined,
@@ -857,13 +858,13 @@ function LegacyOmpModelPicker() {
 				{/* Model and effort in one place: the segmented thinking row for the model in use (two taps from the
 				    model chip). Picking a model closes the dialog, so the row is for the current one. */}
 				{supportsThinking && (
-					<div className="border-t border-(--sc-divider) px-3 py-2" data-model-picker-thinking>
+					<div className="shrink-0 border-t border-(--sc-divider) px-3 py-2" data-model-picker-thinking>
 						<ThinkingLevelField />
 					</div>
 				)}
 				{/* Speed beside effort: only where the model in use has a faster tier (no row otherwise). */}
 				{hasSpeedModes && (
-					<div className="border-t border-(--sc-divider) px-3 py-2" data-model-picker-speed>
+					<div className="shrink-0 border-t border-(--sc-divider) px-3 py-2" data-model-picker-speed>
 						<SpeedModeField />
 					</div>
 				)}

@@ -8386,7 +8386,6 @@ export const en: Record<string, string> = {
 	"modelPicker.account.label": "Account",
 	"modelPicker.account.auto": "Auto",
 	"modelPicker.account.autoHint": "Auto runs each model on the account with the most usage left.",
-	"modelPicker.manageAccounts": "Manage accounts",
 	"modelPicker.manageProviders": "Manage providers",
 	"providerCfg.protocol.openai-completions": "OpenAI-compatible (Chat Completions)",
 	"providerCfg.protocol.openai-responses": "OpenAI Responses API",

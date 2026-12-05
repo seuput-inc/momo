@@ -8353,7 +8353,6 @@ export const ko: Record<string, string> = {
 	"modelPicker.account.label": "계정",
 	"modelPicker.account.auto": "자동",
 	"modelPicker.account.autoHint": "자동은 사용량이 가장 많이 남은 계정에서 모델을 실행해요.",
-	"modelPicker.manageAccounts": "계정 관리",
 	"modelPicker.manageProviders": "프로바이더 관리",
 	"providerCfg.protocol.openai-completions": "OpenAI 호환 (Chat Completions)",
 	"providerCfg.protocol.openai-responses": "OpenAI Responses API",

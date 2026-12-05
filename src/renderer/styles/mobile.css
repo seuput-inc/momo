@@ -2655,13 +2655,8 @@ html[data-input="touch"] .omp-session-sidebar [data-sidebar-group-new][data-side
 	}
 }
 
-/* The model picker on a phone turned sideways (390 px high): search, the thinking block (label, five segments and a
-   sentence), the footer and the sheet's grip left the model list two rows, the third under the thinking block. The
-   thinking choice is one line (its label beside the segments; the sentence stays for a screen reader), so the list
-   gets the height. */
-@media (max-height: 499px) {
-	/* The 24 px segments and "Manage providers" are 15 px apart (10 under the segments, the rule and 4 above the button):
-	   each reaches half of the 14 px it is bound at, a 36 px target. */
+/* Landscape phones keep the thinking label beside its controls to leave room for model rows. */
+@media (orientation: landscape) and (max-height: 499px) {
 	html[data-shell="phone"] [data-model-picker-thinking] {
 		padding-block: 10px;
 	}
@@ -2683,15 +2678,6 @@ html[data-input="touch"] .omp-session-sidebar [data-sidebar-group-new][data-side
 	html[data-shell="phone"] [data-model-picker-thinking] [data-thinking-level] > :nth-child(2) {
 		flex: 1 1 0;
 		min-width: 0;
-	}
-
-	html[data-shell="phone"] [data-model-picker-thinking] [data-thinking-level] > :last-child {
-		position: absolute;
-		width: 1px;
-		height: 1px;
-		overflow: hidden;
-		clip-path: inset(50%);
-		white-space: nowrap;
 	}
 }
 

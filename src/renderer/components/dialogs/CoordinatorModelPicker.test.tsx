@@ -126,6 +126,29 @@ const ACCOUNTS: RegisteredAccount[] = [
 ];
 
 describe("CoordinatorModelPicker", () => {
+	it.each([false, true])("focuses search only with a fine pointer (coarse=%s)", async coarse => {
+		Reflect.set(window, "omp", { accounts: { list: async () => ({ accounts: ACCOUNTS, revision: 1 }) } });
+		const focus = vi.spyOn(HTMLElement.prototype, "focus");
+		vi.stubGlobal("matchMedia", (query: string) => ({
+			matches: coarse && query === "(pointer: coarse)",
+			addEventListener: () => {},
+			removeEventListener: () => {},
+		}));
+		try {
+			useUiStore.setState({ modelPickerOpen: true });
+			await mount();
+			const search = document.querySelector('[role="combobox"]');
+			expect(search).not.toBeNull();
+			expect(focus.mock.contexts.includes(search as HTMLElement)).toBe(!coarse);
+			expect(
+				document.querySelector("[data-model-picker-manage-accounts], [data-model-picker-orchestration]"),
+			).toBeNull();
+		} finally {
+			vi.unstubAllGlobals();
+			focus.mockRestore();
+		}
+	});
+
 	it.each([
 		{ kind: "provider_cli", provider: "antigravity" },
 		{ kind: "provider_cli", provider: "codex" },
@@ -290,7 +313,7 @@ describe("CoordinatorModelPicker", () => {
 		expect(useUiStore.getState().settingsTab).toBe("accounts:add");
 	});
 
-	it("hides disabled accounts, blocks cross-account switches while streaming, and navigates footer actions", async () => {
+	it("hides disabled accounts and blocks cross-account switches while streaming", async () => {
 		const setSelection = vi.fn(async () => ({ ok: true, error: null }));
 		Reflect.set(window, "omp", {
 			accounts: { list: vi.fn(async () => ({ accounts: ACCOUNTS, revision: 1 })) },
@@ -326,15 +349,6 @@ describe("CoordinatorModelPicker", () => {
 		expect(personalOption?.disabled).toBe(true);
 		expect(workOption?.disabled).toBe(true);
 		expect(setSelection).not.toHaveBeenCalled();
-
-		// Footer Orchestration button navigates to settings orchestration.
-		const orchBtn = document.body.querySelector("[data-model-picker-orchestration]") as HTMLButtonElement | null;
-		expect(orchBtn).not.toBeNull();
-		await act(async () => {
-			orchBtn?.click();
-		});
-		expect(useUiStore.getState().destination).toBe("settings");
-		expect(useUiStore.getState().settingsTab).toBe("orchestration");
 	});
 
 	it("lists each Antigravity family once, matches a saved effort row to it and offers every effort", async () => {
@@ -400,6 +414,11 @@ describe("CoordinatorModelPicker", () => {
 				translate("modelPicker.retired", { model: "gemini-4-neon-high" }),
 			);
 
+			const list = document.querySelector('[role="listbox"]');
+			const thinking = document.querySelector("[data-model-picker-thinking]");
+			expect(list?.className).toContain("min-h-0 flex-1 overflow-y-auto");
+			expect(thinking?.classList.contains("shrink-0")).toBe(true);
+			expect(thinking?.parentElement).toBe(list?.parentElement);
 			const efforts = [...document.body.querySelectorAll("[data-thinking-option]")] as HTMLElement[];
 			expect(efforts.map(option => option.getAttribute("data-thinking-option"))).toEqual([
 				"auto",
@@ -1128,8 +1147,8 @@ describe("CoordinatorModelPicker", () => {
 				"claude-sonnet-4-6",
 			])
 				expect(text).not.toContain(clutter);
-			expect(document.body.querySelector("[data-model-picker-footer] kbd")).toBeNull();
-			expect(document.body.querySelector("[data-model-picker-manage-accounts]")).not.toBeNull();
+			expect(document.body.querySelector("[data-model-picker-footer]")).toBeNull();
+			expect(document.body.querySelector("[data-model-picker-manage-accounts]")).toBeNull();
 		});
 
 		describe("accounts of one provider", () => {
