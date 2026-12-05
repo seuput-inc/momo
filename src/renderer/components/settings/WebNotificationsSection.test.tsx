@@ -8,13 +8,16 @@ import { parseHTML } from "linkedom";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { DEFAULT_WEB_GRANTS, type WebPermission } from "../../../shared/web-protocol";
 import type { WebPushRequest, WebPushStateResponse } from "../../../shared/web-push";
 import { I18nProvider, translate } from "../../lib/i18n";
 import { useToastStore } from "../../stores/toast";
+import { fakeMobileWeb, mobileWebState, webDevice } from "../../test-support/mobile-web";
 import { type InstallEnvironment, InstallPrompt, installGuidance } from "../../web/install";
 import { linkLog } from "../../web/link-log";
 import { PushClient, type PushEnv, type PushPermission, type PushSubscriptionLike } from "../../web/push-client";
 import { setWebPwa, type WebPwa } from "../../web/pwa";
+import { setWebRuntime, type WebRuntime } from "../../web/runtime";
 import { MobileWebSection } from "./MobileWebSection";
 import { WebNotificationsSection } from "./WebNotificationsSection";
 
@@ -299,11 +302,35 @@ describe("WebNotificationsSection", () => {
 });
 
 describe("MobileWebSection on the web page", () => {
-	it("shows only the device's own controls, not the computer's pairing and Tailscale panels", async () => {
+	afterEach(() => {
+		setWebRuntime(null as unknown as WebRuntime);
+		delete (window as unknown as { omp?: unknown }).omp;
+	});
+
+	function pageWith(grants: readonly WebPermission[]) {
 		const { pwa } = build();
 		setWebPwa(pwa);
+		setWebRuntime({ grants: () => grants } as unknown as WebRuntime);
+		const fake = fakeMobileWeb(mobileWebState({ enabled: true }), [webDevice()]);
+		Object.assign(window as unknown as Record<string, unknown>, {
+			omp: { mobileWeb: fake.api, system: { openExternal: vi.fn(async () => {}) } },
+		});
+		return fake;
+	}
+
+	it("adds the computer's pairing section under the device's own controls with the default grants (item 216)", async () => {
+		const fake = pageWith(DEFAULT_WEB_GRANTS);
+		await mount(<MobileWebSection />);
+		expect(q("[data-web-device-section]")).not.toBeNull();
+		expect(q("[data-mobile-web-section]")).not.toBeNull();
+		expect(fake.api.devices.list).toHaveBeenCalled();
+	});
+
+	it("shows only the device's own controls on a page a person narrowed to no pairing-admin", async () => {
+		const fake = pageWith(DEFAULT_WEB_GRANTS.filter(permission => permission !== "pairing-admin"));
 		await mount(<MobileWebSection />);
 		expect(q("[data-web-device-section]")).not.toBeNull();
 		expect(q("[data-mobile-web-section]")).toBeNull();
+		expect(fake.api.getState).not.toHaveBeenCalled();
 	});
 });

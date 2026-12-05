@@ -1,15 +1,15 @@
-import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { copyFileSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { DEFAULT_WEB_GRANTS } from "../../shared/web-protocol";
+import { DEFAULT_WEB_GRANTS, WEB_PERMISSIONS } from "../../shared/web-protocol";
 import { PeerQuota } from "../remote/peer-quota";
 import { pushSettingsOf, sanitizeGrants, type WebDevice, WebDevices } from "./devices-store";
 import { seededDevice, writeWebDevices } from "./test-web-devices";
 import { loadVapid } from "./vapid-store";
 
 // The devices are the core's (crates/core/src/web/store.rs): these cases run against the real process. A device is
-// paired by the web edge, which the Rust tests cover (cookie check, expiry, never `pairing-admin` on a new device),
+// paired by the web edge, which the Rust tests cover (cookie check, expiry, every permission on a new device),
 // so a case here that needed one starts from a file the edge's format fills (`seededDevice`).
 let dir: string;
 const opened: WebDevices[] = [];
@@ -54,17 +54,52 @@ describe("WebDevices", () => {
 		expect(fileOf().devices[0]).toMatchObject({ deviceId: record.deviceId, name: "Kitchen" });
 	});
 
-	it("never grants pairing-admin, however it is asked", async () => {
+	it("grants pairing-admin like any permission and gives every one by default (item 216)", async () => {
 		const { record } = seededDevice({ grants: ["workspace"] });
 		writeWebDevices(dir, [record]);
 		const devices = await store();
 		expect(devices.setGrants(record.deviceId, ["pairing-admin", "device-self"])).toBe(true);
-		expect(devices.get(record.deviceId)?.grants).toEqual(["device-self"]);
+		expect(devices.get(record.deviceId)?.grants).toEqual(["device-self", "pairing-admin"]);
 		await devices.flush();
-		expect(fileOf().devices[0]?.grants).toEqual(["device-self"]);
+		expect(fileOf().devices[0]?.grants).toEqual(["device-self", "pairing-admin"]);
 		expect(sanitizeGrants(DEFAULT_WEB_GRANTS)).toEqual([...DEFAULT_WEB_GRANTS]);
-		expect(DEFAULT_WEB_GRANTS).not.toContain("pairing-admin");
+		expect(DEFAULT_WEB_GRANTS).toEqual([...WEB_PERMISSIONS]);
 		expect(devices.setGrants("ghost", ["workspace"])).toBe(false);
+	});
+
+	it("reads a device paired with the old 7 defaults as holding every permission, and keeps a narrowed one (item 216)", async () => {
+		const legacy = seededDevice({ grants: WEB_PERMISSIONS.filter(permission => permission !== "pairing-admin") });
+		const narrow = seededDevice({ grants: ["workspace", "device-self"] });
+		writeWebDevices(dir, [legacy.record, narrow.record]);
+		const devices = await store();
+		expect(devices.get(legacy.record.deviceId)?.grants).toEqual([...WEB_PERMISSIONS]);
+		expect(devices.get(narrow.record.deviceId)?.grants).toEqual(["workspace", "device-self"]);
+	});
+
+	it("migrates the old 7 once: pairing-admin a person turns off stays off when the file is read again (item 216, B1)", async () => {
+		const seven = WEB_PERMISSIONS.filter(permission => permission !== "pairing-admin");
+		const legacy = seededDevice({ grants: seven });
+		writeWebDevices(dir, [legacy.record]);
+		const devices = await store();
+		expect(devices.get(legacy.record.deviceId)?.grants).toEqual([...WEB_PERMISSIONS]);
+		expect(devices.setGrants(legacy.record.deviceId, seven)).toBe(true);
+		await devices.flush();
+		expect(fileOf()).toMatchObject({ v: 2, devices: [{ grants: seven }] });
+		// A fresh load of that file (the core keeps one store per folder, so a copy plays the next launch).
+		const next = mkdtempSync(join(tmpdir(), "web-devices-next-"));
+		try {
+			copyFileSync(join(dir, "web-devices.json"), join(next, "web-devices.json"));
+			const reloaded = await store(next);
+			expect(reloaded.get(legacy.record.deviceId)?.grants).toEqual(seven);
+			await reloaded.flush();
+			expect(fileOf(next)).toMatchObject({ v: 2, devices: [{ grants: seven }] });
+		} finally {
+			for (const last of opened.splice(opened.length - 1)) {
+				await last.flush();
+				last.close();
+			}
+			rmSync(next, { recursive: true, force: true });
+		}
 	});
 
 	it("revoking deletes the record and tells the listeners once, however often the core answers", async () => {

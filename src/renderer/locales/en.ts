@@ -8621,6 +8621,7 @@ export const en: Record<string, string> = {
 	"mobileWeb.perm.host-admin": "Updates, installs, quit",
 	"mobileWeb.perm.desktop-control": "Control this computer (open files and links here)",
 	"mobileWeb.perm.device-self": "Its own name and notifications",
+	"mobileWeb.perm.pairing-admin": "Pair and block devices, Mobile web settings",
 	"mobileWeb.perm.label": "{permission} for {name}",
 	"mobileWeb.grantsFailed": "Couldn't change the permissions",
 	"mobileWeb.users.title": "Allowed Tailscale users",

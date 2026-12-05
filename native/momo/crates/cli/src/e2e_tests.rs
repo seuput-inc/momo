@@ -678,15 +678,6 @@ fn errors_say_which_refusal_and_what_to_run_next() {
     );
 
     let ran = invoke(
-        &["sessions", "--json"],
-        &none,
-        &none,
-        &[("MOMO_CONTROL_OFF", "1")],
-    );
-    assert_eq!(ran.code, 3);
-    assert_eq!(ran.json()["error"]["reason"], "control_off");
-
-    let ran = invoke(
         &["skills", "get", "momo", "--reference", "nope", "--json"],
         &none,
         &none,
@@ -1290,6 +1281,9 @@ fn isolated_home_uses_app_locator_and_embedded_skills() {
     let home = root.join("accounts/antigravity/acc-1");
     fs::create_dir_all(&home).unwrap();
     let env = [("HOME", home.to_str().unwrap())];
+    // A session Momo runs for a paired computer or the phone page gets the same locator as this computer's own
+    // (item 216): a leftover `MOMO_CONTROL_OFF=1` from an older Momo changes nothing.
+    let hosted = [env[0], ("MOMO_CONTROL_OFF", "1")];
     assert_eq!(
         crate::endpoint::control_dir(&HashMap::new(), "darwin", &home),
         root.join("control")
@@ -1316,7 +1310,7 @@ fn isolated_home_uses_app_locator_and_embedded_skills() {
                 }),
             )
         }));
-        let ran = invoke(&argv, &fake.dir, &home, &env);
+        let ran = invoke(&argv, &fake.dir, &home, &hosted);
         fake.finish();
         assert_eq!(ran.code, 0, "{}", ran.err);
         assert!(ran.out.contains(if action == "remote.devices" {
@@ -1345,15 +1339,8 @@ fn isolated_home_uses_app_locator_and_embedded_skills() {
         invoke(&["repo", "list", "--on", "away"], &control, &home, &env).code,
         0
     );
-    assert_ne!(
-        invoke(
-            &["repo", "list"],
-            &control,
-            &home,
-            &[("MOMO_CONTROL_OFF", "1")]
-        )
-        .code,
-        0
-    );
+    let saved = invoke(&["repo", "list", "--json"], &control, &home, &hosted);
+    assert_eq!(saved.code, 0, "{}", saved.err);
+    assert_eq!(saved.json()[0]["id"], "/sample");
     fs::remove_dir_all(root).unwrap();
 }

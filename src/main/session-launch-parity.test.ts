@@ -296,7 +296,6 @@ function launchOf(omp: FakeOmp): {
 	args: string[];
 	env: Record<string, string>;
 	origin?: string;
-	controlOff?: string;
 } {
 	const args = [...omp.args];
 	let open: Open = "default";
@@ -307,8 +306,8 @@ function launchOf(omp: FakeOmp): {
 		args.splice(config, 2);
 		open = "new";
 	}
-	const { MOMO_BRIDGE: _bridge, MOMO_PROMPT_ORIGIN: origin, MOMO_CONTROL_OFF: controlOff, ...env } = omp.env;
-	return { open, args, env, ...(origin ? { origin } : {}), ...(controlOff ? { controlOff } : {}) };
+	const { MOMO_BRIDGE: _bridge, MOMO_PROMPT_ORIGIN: origin, ...env } = omp.env;
+	return { open, args, env, ...(origin ? { origin } : {}) };
 }
 
 function peer(deviceId: string): PeerInfo {
@@ -486,12 +485,12 @@ describe("a session's omp launches the same way on every start path", () => {
 			expected,
 			before,
 		);
-		// The one difference beside the origin: a device's tab is told this computer's control socket is off to it.
-		expect(own?.controlOff).toBeUndefined();
+		// The one difference is the origin: a device's tab gets this computer's control socket as its own (item 216).
+		expect(own?.env.MOMO_CLI_COMMAND).toMatch(/momo(?:\.exe)?$/);
+		expect(own?.env).not.toHaveProperty("MOMO_CONTROL_OFF");
 		for (const launch of hosted) {
 			expect(launch.args).toEqual(own?.args);
 			expect(launch.env).toEqual(own?.env);
-			expect(launch.controlOff).toBe("1");
 			expect(JSON.parse(launch.origin ?? "null")).toEqual({
 				deviceId: "phone",
 				name: "Phone phone",

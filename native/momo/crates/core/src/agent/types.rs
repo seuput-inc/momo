@@ -9,14 +9,11 @@ use serde_json::Value;
 
 use super::speed::SpeedMode;
 
-/// Only the local CLI and its public locators cross into an agent shell.
+/// Only the local CLI and its public locators cross into an agent shell: the same three for this computer's own
+/// sessions and for the ones it runs for a paired computer or the phone page (item 216, the owner's rule).
 pub(crate) fn control_env(source: &BTreeMap<String, String>) -> BTreeMap<String, String> {
-    let keys: &[&str] = if source.get("MOMO_CONTROL_OFF").is_some_and(|s| s == "1") {
-        &["MOMO_CLI_COMMAND", "MOMO_CONTROL_OFF"]
-    } else {
-        &["MOMO_CLI_COMMAND", "MOMO_CONTROL_DIR", "MOMO_SOCKET"]
-    };
-    keys.iter()
+    ["MOMO_CLI_COMMAND", "MOMO_CONTROL_DIR", "MOMO_SOCKET"]
+        .iter()
         .filter_map(|&key| source.get(key).map(|value| (key.to_owned(), value.clone())))
         .collect()
 }
@@ -32,6 +29,23 @@ fn control_env_only_includes_public_locators() {
     let kept = control_env(&env);
     assert_eq!(kept.len(), 2);
     assert!(!kept.contains_key("MOMO_HUB_TOKEN"));
+}
+
+#[cfg(test)]
+#[test]
+fn control_env_never_turns_control_off_for_a_hosted_session() {
+    // What main hands every lane now, a paired computer's or the phone page's too, plus a marker an older Momo set.
+    let env = BTreeMap::from([
+        ("MOMO_CLI_COMMAND".into(), "/app/momo".into()),
+        ("MOMO_CONTROL_DIR".into(), "/app/control".into()),
+        ("MOMO_SOCKET".into(), "/app/control/control.sock".into()),
+        ("MOMO_CONTROL_OFF".into(), "1".into()),
+    ]);
+    let kept = control_env(&env);
+    assert_eq!(
+        kept.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["MOMO_CLI_COMMAND", "MOMO_CONTROL_DIR", "MOMO_SOCKET"]
+    );
 }
 
 /// Top-level execution backend family.

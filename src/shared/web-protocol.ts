@@ -29,8 +29,9 @@ export const ON_DEMAND_DIALOGS_META = "omp-on-demand-dialogs";
 
 /**
  * What a call may do, declared per channel (main/web/ipc-policy.ts). `workspace` already runs code as the
- * host user, so the others are guard rails rather than a sandbox; the real boundary is pairing, and a web
- * device never gets `pairing-admin` (a stolen cookie must not be able to pair another device).
+ * host user, so the others are guard rails rather than a sandbox; the real boundary is pairing (Tailscale identity,
+ * the device cookie, blocks). A paired device gets every one, `pairing-admin` too (item 216, the owner's rule), unless
+ * a person narrows it on the computer.
  */
 export const WEB_PERMISSIONS = [
 	/** Sessions, prompts, answers, files, git, terminal, preview, tabs, uploads, launch profiles. */
@@ -53,10 +54,8 @@ export const WEB_PERMISSIONS = [
 
 export type WebPermission = (typeof WEB_PERMISSIONS)[number];
 
-/** A paired device's default grants: everything except `pairing-admin`. */
-export const DEFAULT_WEB_GRANTS: readonly WebPermission[] = WEB_PERMISSIONS.filter(
-	permission => permission !== "pairing-admin",
-);
+/** A paired device's default grants: every permission (item 216). */
+export const DEFAULT_WEB_GRANTS: readonly WebPermission[] = WEB_PERMISSIONS;
 
 /** What this host offers a web page, sent in `hello`; a page hides what is missing. */
 export interface WebFeatures {
@@ -157,7 +156,7 @@ export type WebServerFrame =
 			/** The connection continued an earlier one without losing events. */
 			resumed: boolean;
 			features: WebFeatures;
-			/** What this device may call as of this connection (never `pairing-admin`); a page hides what it would be refused. */
+			/** What this device may call as of this connection; a page hides what it would be refused. */
 			grants: WebPermission[];
 			/**
 			 * The page build this host serves (`web.html`'s `WEB_BUILD_META`); a page that runs another is behind the

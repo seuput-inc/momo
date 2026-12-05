@@ -231,17 +231,27 @@ impl FileDevices {
                 "createdAt",
             );
         }
+        let book = Book::parse(&document);
+        let writer = Writer::new(file, "paired web devices");
+        // A version-1 file is migrated once (`Book::parse`) and written back as version 2 at once, so the next load
+        // reads the grants as stored: a device whose `pairing-admin` a person turns off later stays without it.
+        let saved = if Book::version(&document) == Some(1) {
+            writer.submit(document_text(&book.document()))
+        } else {
+            0
+        };
         FileDevices {
             hub,
             state: Mutex::new(DevicesState {
-                book: Book::parse(&document),
+                book,
                 // One more than the empty count: a snapshot taken at open is newer than none.
                 lane: Lane {
                     version: 1,
+                    saved,
                     ..Lane::default()
                 },
             }),
-            writer: Writer::new(file, "paired web devices"),
+            writer,
         }
     }
 

@@ -23,17 +23,10 @@ pub const TOUCH_INTERVAL_MS: i64 = 60_000;
 const NAME_MAX: usize = 80;
 const USER_AGENT_MAX: usize = 300;
 
-/// A paired device's default grants: everything except `pairing-admin`.
-pub const DEFAULT_GRANTS: [&str; 7] = [
-    "workspace",
-    "settings-write",
-    "accounts-admin",
-    "extensions-admin",
-    "host-admin",
-    "desktop-control",
-    "device-self",
-];
-/// Every permission a record may name (`WEB_PERMISSIONS`).
+/// A paired device's default grants: every permission (`WEB_PERMISSIONS`), `pairing-admin` too (item 216, the owner's
+/// rule of 5 Dec 2026: an authenticated device of the owner's has all of them). The real boundary is pairing itself.
+pub const DEFAULT_GRANTS: [&str; 8] = PERMISSIONS;
+/// Every permission a record may name (`WEB_PERMISSIONS`), in its order.
 const PERMISSIONS: [&str; 8] = [
     "workspace",
     "settings-write",
@@ -44,6 +37,37 @@ const PERMISSIONS: [&str; 8] = [
     "device-self",
     "pairing-admin",
 ];
+/// What every device was paired with before item 216: the defaults without `pairing-admin`. In a version-1 file (written
+/// before item 216) a record holding exactly these never chose them, so it reads as today's defaults; a narrower set a
+/// person picked stays as it is. A version-2 file is read as stored: there the same 7 are a person's choice (the
+/// `pairing-admin` switch turned off), never upgraded again.
+const LEGACY_DEFAULT_GRANTS: [&str; 7] = [
+    "workspace",
+    "settings-write",
+    "accounts-admin",
+    "extensions-admin",
+    "host-admin",
+    "desktop-control",
+    "device-self",
+];
+
+/// `web-devices.json`'s version this core writes. 1: before item 216 (no device held `pairing-admin`); 2: grants are
+/// read as stored.
+pub const DEVICES_VERSION: u64 = 2;
+
+/// A version-1 record's grants as they apply now: the legacy default set becomes every permission, anything else is
+/// kept as stored. Run once, by `Book::parse` on a version-1 document.
+fn upgraded_grants(grants: Vec<String>) -> Vec<String> {
+    let legacy = grants.len() == LEGACY_DEFAULT_GRANTS.len()
+        && LEGACY_DEFAULT_GRANTS
+            .iter()
+            .all(|grant| grants.iter().any(|g| g == grant));
+    if legacy {
+        DEFAULT_GRANTS.iter().map(|g| (*g).to_owned()).collect()
+    } else {
+        grants
+    }
+}
 pub const PUSH_CATEGORIES: [&str; 3] = ["completion", "error", "ask"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -201,10 +225,10 @@ fn take_units(text: &str, max: usize) -> String {
         .collect()
 }
 
-/// `sanitizeGrants`: a web device never holds `pairing-admin`, whatever a caller asks for; the rest in the order
+/// `sanitizeGrants`: the known permissions a caller asks for, `pairing-admin` included, in the order
 /// `WEB_PERMISSIONS` lists them.
 pub fn sanitize_grants<S: AsRef<str>>(wanted: &[S]) -> Vec<String> {
-    DEFAULT_GRANTS
+    PERMISSIONS
         .iter()
         .filter(|grant| wanted.iter().any(|w| w.as_ref() == **grant))
         .map(|grant| (*grant).to_owned())
@@ -397,30 +421,42 @@ pub struct Book {
 }
 
 impl Book {
-    /// From the document `web-devices.json` holds (`{ v: 1, devices: [...] }`); a document of another shape reads
-    /// as no devices, an entry that does not read is dropped alone.
+    /// From the document `web-devices.json` holds (`{ v: 1 | 2, devices: [...] }`); a document of another shape
+    /// reads as no devices, an entry that does not read is dropped alone. A version-1 document is migrated once: its
+    /// legacy default grants become every permission (`upgraded_grants`); `document()` then writes version 2.
     pub fn parse(document: &Value) -> Book {
         let mut book = Book::default();
-        if document.get("v").and_then(Value::as_f64) != Some(1.0) {
+        let Some(version) = Book::version(document) else {
             return book;
-        }
+        };
         for raw in document
             .get("devices")
             .and_then(Value::as_array)
             .into_iter()
             .flatten()
         {
-            if let Some(device) = Device::from_record(raw) {
+            if let Some(mut device) = Device::from_record(raw) {
+                if version == 1 {
+                    device.grants = upgraded_grants(device.grants);
+                }
                 book.put(device);
             }
         }
         book
     }
 
-    /// The file's content: `{ v: 1, devices: [...] }`.
+    /// The version of a document this core reads (1 or `DEVICES_VERSION`), `None` for any other.
+    pub fn version(document: &Value) -> Option<u64> {
+        let v = document.get("v").and_then(Value::as_f64)?;
+        [1, DEVICES_VERSION]
+            .into_iter()
+            .find(|version| *version as f64 == v)
+    }
+
+    /// The file's content: `{ v: 2, devices: [...] }`.
     pub fn document(&self) -> Value {
         let mut document = Map::new();
-        document.insert("v".into(), 1.into());
+        document.insert("v".into(), DEVICES_VERSION.into());
         document.insert("devices".into(), Value::Array(self.records()));
         document.into()
     }
@@ -884,6 +920,44 @@ mod tests {
     }
 
     #[test]
+    fn every_permission_is_a_default_and_the_legacy_default_set_upgrades_on_load() {
+        assert_eq!(DEFAULT_GRANTS, PERMISSIONS);
+        assert!(DEFAULT_GRANTS.contains(&"pairing-admin"));
+        let record = |id: &str, grants: Value| {
+            json!({"deviceId": id, "name": "n", "userAgent": "u", "tailscaleLogin": null, "nodeId": null,
+                   "secretSha256": sha256_hex(id), "publicKeyJwk": null, "grants": grants, "uiPrefs": {},
+                   "createdAt": 1})
+        };
+        let devices = MemoryDevices::from_json(&json!({"v": 1, "devices": [
+            // The owner's MacBook, desktop and phone, paired before item 216: the 7 defaults, in any order.
+            record("legacy", json!(LEGACY_DEFAULT_GRANTS)),
+            record("shuffled", json!(["device-self", "workspace", "settings-write", "accounts-admin",
+                                       "extensions-admin", "host-admin", "desktop-control"])),
+            // What a person narrowed on the computer stays narrowed.
+            record("narrow", json!(["workspace", "device-self"])),
+            record("no-desktop", json!(["workspace", "settings-write", "accounts-admin", "extensions-admin",
+                                         "host-admin", "device-self"])),
+            record("self", json!(["device-self"])),
+            record("full", json!(PERMISSIONS)),
+        ]}));
+        for id in ["legacy", "shuffled", "full"] {
+            assert_eq!(devices.get(id).unwrap().grants, PERMISSIONS, "{id}");
+        }
+        assert_eq!(
+            devices.get("narrow").unwrap().grants,
+            ["workspace", "device-self"]
+        );
+        assert_eq!(devices.get("no-desktop").unwrap().grants.len(), 6);
+        assert_eq!(devices.get("self").unwrap().grants, ["device-self"]);
+        // Version 2 is read as stored: the same 7 are a person's `pairing-admin` switch turned off, kept off.
+        let current = MemoryDevices::from_json(&json!({"v": 2, "devices": [
+            record("chosen", json!(LEGACY_DEFAULT_GRANTS)),
+        ]}));
+        assert_eq!(current.get("chosen").unwrap().grants, LEGACY_DEFAULT_GRANTS);
+        assert_eq!(Book::default().document()["v"], json!(DEVICES_VERSION));
+    }
+
+    #[test]
     fn cookie_is_checked_against_the_hash_and_the_clock() {
         let (devices, now) = seeded(1_800_000_000_000);
         assert_eq!(devices.get("bad"), None, "an unreadable entry drops alone");
@@ -948,7 +1022,7 @@ mod tests {
     }
 
     #[test]
-    fn a_new_device_gets_a_cookie_and_never_pairing_admin() {
+    fn a_new_device_gets_a_cookie_and_the_pairing_admin_it_asks_for() {
         let devices = MemoryDevices::default();
         let (device, cookie) = devices.create(
             NewDevice {
@@ -963,7 +1037,7 @@ mod tests {
         );
         assert_eq!(device.name, "Phone");
         assert_eq!(device.user_agent.len(), 300);
-        assert_eq!(device.grants, ["workspace"]);
+        assert_eq!(device.grants, ["workspace", "pairing-admin"]);
         assert_eq!(device.device_id.len(), 26);
         assert!(matches!(
             devices.authenticate(&cookie, 6),

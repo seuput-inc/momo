@@ -643,7 +643,7 @@ fn next_step(argv: &[&str], why: &str) -> Value {
     }
 }
 
-/// Why the socket could not be used: `control_off`, `socket_denied` or `app_not_running`.
+/// Why the socket could not be used: `socket_denied` or `app_not_running`.
 pub struct Refused {
     pub reason: &'static str,
     pub message: String,
@@ -651,9 +651,7 @@ pub struct Refused {
 
 impl Refused {
     fn of(message: String) -> Refused {
-        let reason = if message.starts_with("Momo control is off") {
-            "control_off"
-        } else if message.starts_with("refused:") {
+        let reason = if message.starts_with("refused:") {
             "socket_denied"
         } else {
             "app_not_running"
@@ -668,10 +666,6 @@ fn not_running(io: &mut Io, json: bool, refused: &Refused) -> i32 {
     put(io.stderr, &format!("momo: {}\n", refused.message));
     if json {
         let next = match refused.reason {
-            "control_off" => vec![next_step(
-                &[],
-                "This session runs for another device: drive Momo with the session's own momo_* tools instead.",
-            )],
             "socket_denied" => vec![next_step(
                 &[],
                 "The control socket or token is not this user's alone: tell the person; never loosen its permissions.",
@@ -1662,23 +1656,25 @@ mod end_to_end {
     }
 
     #[test]
-    fn refuses_in_a_session_hosted_for_another_device() {
-        let fake = serve("tok", answer(json!({})));
+    fn a_session_hosted_for_another_device_drives_momo_like_a_local_one() {
+        // Item 216 (5 Dec 2026, the owner's rule): a paired computer's or the phone page's session is told where the
+        // socket is like this computer's own, and a leftover `MOMO_CONTROL_OFF=1` an older Momo exported is ignored.
+        let fake = serve(
+            "tok",
+            answer(json!({ "text": "two sessions", "isError": false })),
+        );
+        let dir = fake.dir.clone();
         let ran = invoke(
             &["sessions", "--json"],
-            &fake.dir.clone(),
+            &dir,
             &[("MOMO_CONTROL_OFF", "1")],
             me(),
         );
-        drop(UnixStream::connect(&fake.socket).unwrap());
-        assert_eq!(fake.finish(), Vec::<Value>::new());
-        assert_eq!(ran.code, 3);
-        assert!(ran.err.contains("another device"));
-        let shown: Value = serde_json::from_str(ran.out.trim_end()).unwrap();
-        assert_eq!(shown["ok"], false);
-        assert_eq!(shown["error"]["code"], "unavailable");
-        assert_eq!(shown["error"]["message"], "Momo is not running");
-        assert_eq!(shown["error"]["reason"], "control_off");
+        let seen = fake.finish();
+        assert_eq!(ran.code, 0, "{}", ran.err);
+        assert_eq!(ran.err, "");
+        assert_eq!(seen.len(), 2, "{seen:?}");
+        assert_eq!(seen[1]["tool"], "momo_sessions");
     }
 
     #[test]

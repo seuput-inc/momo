@@ -16,6 +16,7 @@ import { useT } from "../../lib/i18n";
 import { loadMobileWeb, mobileWebCommand, useMobileWebStore, useMobileWebSync } from "../../stores/mobile-web";
 import { useRemoteStore } from "../../stores/remote";
 import { webPwa } from "../../web/pwa";
+import { pageMayUse } from "../../web/runtime";
 import { Banner, Button, ErrorDetail, Spinner } from "../common";
 import { MobileWebConnect } from "./MobileWebConnect";
 import { ConfirmNewDevicesRow, MobileWebAllowedUsers, MobileWebBlocked, MobileWebDevices } from "./MobileWebDevices";
@@ -24,12 +25,19 @@ import { SettingsSection, SettingsSwitchRow } from "./SettingsLayout";
 import { WebNotificationsSection } from "./WebNotificationsSection";
 
 /**
- * On the computer: the whole section. On the web page (a paired device): only this device's own notification
- * and install controls — pairing, Tailscale and the device list are the computer's (`pairing-admin`).
+ * On the computer: the whole section. On the web page (a paired device): this device's own notification and install
+ * controls, then the computer's section too while the page holds `pairing-admin` (every paired device does by default,
+ * item 216: the owner administers pairing from the phone as from the computer).
  */
 export function MobileWebSection() {
 	const pwa = webPwa();
-	return pwa ? <WebNotificationsSection pwa={pwa} /> : <MobileWebHostSection />;
+	if (!pwa) return <MobileWebHostSection />;
+	return (
+		<>
+			<WebNotificationsSection pwa={pwa} />
+			{pageMayUse("pairing-admin") && <MobileWebHostSection />}
+		</>
+	);
 }
 
 function MobileWebHostSection() {
