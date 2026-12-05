@@ -197,9 +197,7 @@ it("reads and refreshes the paired Antigravity account catalog and switches on i
 		);
 		expect(localList).not.toHaveBeenCalled();
 		await act(async () => useUiStore.getState().openModelPicker());
-		await act(async () => document.querySelector<HTMLElement>("[data-model-picker-manage-accounts]")?.click());
-		expect(useUiStore.getState().settingsTab).toBe("accounts");
-		expect(useTabsStore.getState().tabs.find(t => t.id === useTabsStore.getState().activeTabId)?.device).toBe(device);
+		expect(document.querySelector("[data-model-picker-manage-accounts]")).toBeNull();
 	} finally {
 		Reflect.deleteProperty(window.omp, "accountTarget");
 		Reflect.deleteProperty(window.omp, "accounts");

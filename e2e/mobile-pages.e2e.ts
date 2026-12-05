@@ -455,12 +455,13 @@ for (const { engine, device } of variants(
 		});
 
 		test("the model picker is a full-height sheet with its search pinned on a phone", async () => {
-			const page = await openHarness(browser, device, LIGHT_EN);
+			const page = await openHarness(browser, device, LIGHT_EN, "&accounts=antigravity");
 			// A phone's model chip is in the status row above the composer.
 			await page.locator(device.phone ? "[data-model-chip]" : "[data-model-chip]").click();
 			const dialog = page.getByRole("dialog");
 			const search = dialog.getByRole("combobox", { name: "Search models" });
 			await expect(search).toBeVisible();
+			await expect(search).not.toBeFocused();
 			const options = dialog.locator("[data-model-option]");
 			await expect(options.first()).toBeVisible({ timeout: 15_000 });
 			const viewport = page.viewportSize() ?? { width: 0, height: 0 };
@@ -498,6 +499,19 @@ for (const { engine, device } of variants(
 			await capture(page, "model-picker", tagOf(engine.name, device, LIGHT_EN));
 			// Back closes the sheet on a phone (the layer it took).
 			if (device.phone) {
+				await search.tap();
+				await expect(search).toBeFocused();
+				await page.setViewportSize({ width: viewport.width, height: 440 });
+				const efforts = dialog.locator("[data-thinking-option]");
+				await expect(efforts).toHaveCount(5);
+				for (const effort of await efforts.all()) {
+					// WebKit rounds fractional segment widths in its intersection ratio.
+					await expect(effort).toBeInViewport({ ratio: 0.999 });
+					await effort.tap();
+					await expect(effort).toHaveAttribute("aria-checked", "true");
+				}
+				await search.fill("Carbon");
+				await expect(options.first()).toContainText("Carbon");
 				await page.goBack();
 				await expect(dialog).toHaveCount(0);
 			}
