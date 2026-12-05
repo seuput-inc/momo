@@ -321,7 +321,7 @@ function missingOmp(): Extract<OmpResolution, { ok: false }> {
 		: { ok: false, error: `omp not found. ${INSTALL_HINT}`, reason: { kind: "not-found" } };
 }
 
-/** Accountless machine setup can report the installed path without running an unknown launcher for its version. */
+/** Find the installed launcher without invoking it for a version. */
 export async function installedOmpPresence() {
 	const [bin] = installedCandidates(await spawnPath());
 	return bin ? { ok: true as const, runtime: { bin } } : missingOmp();
@@ -441,10 +441,15 @@ export function setOmpAccountCheck(check: () => boolean): void {
 	profileUsesOmp = check;
 }
 
+/** Setup and package consumers need only the path when this profile runs no omp sessions. */
+export function installedOmpForProfile(fresh = false) {
+	if (!profileUsesOmp()) return installedOmpPresence();
+	return fresh ? refreshSystemOmp() : systemOmp();
+}
+
 /**
- * Process-wide resolution, shared by every sidecar and helper process. A
- * failure is not cached: the next spawn (e.g. a manual restart after the user
- * installs omp) resolves again.
+ * Process-wide runtime resolution for consumers that execute omp. The next spawn retries a failed
+ * resolution, for example after the user installs omp.
  */
 export function systemOmp(): Promise<OmpResolution> {
 	if (!profileUsesOmp()) {

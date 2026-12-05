@@ -7,8 +7,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDispatcher } from "../../resources/gui-bridge/stock-helper/dispatch";
 import type { TerminalOperation, TerminalShell, TerminalSnapshot } from "../shared/terminal-types";
 import { core } from "./core/process";
+import { ompPackageRoot, setOmpAccountCheck } from "./omp-runtime";
 import { StockHelper, type StockHelperOptions } from "./stock-helper";
 import { terminalTestHelper } from "./terminal/test-helper";
+import { INSTALLED_OMP } from "./test-bridge-probe";
+import { writeFakeOmp } from "./test-fake-omp";
 
 let dir: string;
 const helpers: StockHelper[] = [];
@@ -468,6 +471,49 @@ describe("createDispatcher", () => {
 		dispatch("not json");
 		await vi.waitFor(() => expect(out).toHaveLength(2));
 	});
+});
+
+const stockPackage = ompPackageRoot(INSTALLED_OMP);
+it.skipIf(!stockPackage)("opens a real terminal with no omp account, CLI probe or .omp home", async () => {
+	const calls = path.join(dir, "omp-calls");
+	const launcher = await writeFakeOmp(
+		dir,
+		`import { writeFileSync } from "node:fs"; writeFileSync(${JSON.stringify(calls)}, JSON.stringify(process.argv.slice(2)));`,
+	);
+	// The monitored launcher sits beside stock's installed modules, as an npm shim does.
+	await fs.symlink(
+		path.resolve(stockPackage!, "../.."),
+		path.join(path.dirname(launcher), "node_modules"),
+		"junction",
+	);
+	const terminal = new StockHelper(path.resolve("resources/gui-bridge"));
+	vi.stubEnv("MOMO_OMP", launcher);
+	vi.stubEnv("HOME", dir);
+	vi.stubEnv("USERPROFILE", dir);
+	setOmpAccountCheck(() => false);
+	try {
+		const script = path.join(dir, "tty.cjs");
+		await fs.writeFile(
+			script,
+			'require("node:fs").writeFileSync("terminal-result", JSON.stringify([process.stdout.isTTY, require("node:os").homedir()]))',
+		);
+		await terminal.request("terminal.request", {
+			owner: "tab",
+			cwd: dir,
+			operation: { action: "create", cols: 80, rows: 24, program: { path: process.execPath, args: [script] } },
+		});
+		await expect
+			.poll(async () => JSON.parse(await fs.readFile(path.join(dir, "terminal-result"), "utf8")), {
+				timeout: 10_000,
+			})
+			.toEqual([true, dir]);
+	} finally {
+		setOmpAccountCheck(() => true);
+		vi.unstubAllEnvs();
+		await terminal.stop();
+	}
+	await expect(fs.stat(calls)).rejects.toMatchObject({ code: "ENOENT" });
+	await expect(fs.stat(path.join(dir, ".omp"))).rejects.toMatchObject({ code: "ENOENT" });
 });
 
 describe("stock helper terminals", () => {

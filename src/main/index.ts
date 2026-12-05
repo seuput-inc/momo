@@ -192,7 +192,7 @@ import { awaitInitialBackendDetection, detectedDefaultAgentBackend, followSetupS
 import { creditSpendRun } from "./omp-launch";
 import { OMP_PIDS_FILE, OmpProcesses } from "./omp-processes";
 import {
-	installedOmpPresence,
+	installedOmpForProfile,
 	ompPackageRoot,
 	ompPathEnv,
 	refreshSystemOmp,
@@ -2087,7 +2087,7 @@ const appStartup = app.whenReady().then(async () => {
 					? { ...process.env, PATH: await spawnPath() }
 					: { ...process.env, ...(await shellSpawnEnv(process.platform, includeProxy)) },
 			refreshPath: () => refreshPath(platform, toolsDir),
-			ompResolution: fresh => (!hasOmpAccount() ? installedOmpPresence() : fresh ? refreshSystemOmp() : systemOmp()),
+			ompResolution: installedOmpForProfile,
 			ompReady: () => {
 				markStartup("omp-ready");
 				void launchStats();

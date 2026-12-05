@@ -10,7 +10,7 @@ import { withoutTestEnv } from "../../resources/gui-bridge/session-child-env";
 import { withoutControlEnv } from "./control-socket/env";
 import { CoreError, core } from "./core/process";
 import { OmpUnavailableError, ompAvailability, refuseWithoutOmp } from "./omp-availability";
-import { ompPackageRoot, ompPathEnv, systemOmp } from "./omp-runtime";
+import { installedOmpForProfile, ompPackageRoot, ompPathEnv } from "./omp-runtime";
 import { shellSpawnEnv } from "./shell-env";
 import { tookStep } from "./slow-steps";
 
@@ -76,7 +76,7 @@ function answerLaunches(): void {
 }
 
 async function ompWorkerLaunch(bridgeDir: string, worker: HelperWorker): Promise<WorkerLaunch> {
-	const [omp, shell] = await Promise.all([systemOmp(), shellSpawnEnv()]);
+	const [omp, shell] = await Promise.all([installedOmpForProfile(), shellSpawnEnv()]);
 	const host = { ...process.env, ...shell };
 	if (!omp.ok) throw refuseWithoutOmp(omp.error);
 	const root = ompPackageRoot(omp.runtime.bin);
