@@ -989,8 +989,7 @@ impl AgentControl {
                         exited == Ok(true)
                             && groups
                             && ended.unwrap_or(false)
-                            && crate::procs::stop_worker_groups(&tag).await
-                            && crate::procs::item_worker_gone(&tag).await
+                            && crate::procs::finish_closed_worker(&tag).await
                     })
                     .await
                     .unwrap_or(false)

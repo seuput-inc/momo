@@ -2235,6 +2235,7 @@ async fn managed_item_open_recovers_only_a_tab_accepted_by_the_assigner() {
     drop(control);
     let mut state = bot_world(&root.0.join("ada").to_string_lossy());
     state["tabs"][3]["formerIds"] = json!(["before-restart"]);
+    state["tabs"][3]["processTag"] = json!(crate::hex(&[19; 16]));
     state["tabs"][3]["openedBySession"] = json!("/s/wrong.jsonl");
     for proven in [false, true] {
         if proven {

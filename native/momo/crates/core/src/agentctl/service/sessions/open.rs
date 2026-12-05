@@ -713,11 +713,15 @@ impl AgentControl {
                             && tab.opened_by_session.as_ref() == Some(&work.requested_by)
                             && (tab.tab_id == *accepted || tab.former_ids.contains(accepted))
                     });
-                    if let Some(path) = matches.next().and_then(|tab| tab.session_path.as_ref())
+                    if let Some(tab) = matches.next()
+                        && let Some(path) = tab.session_path.as_ref()
                         && !path.is_empty()
                         && matches.next().is_none()
                     {
                         work.session = Some(path.clone());
+                        if work.device.is_none() {
+                            work.process_tag = tab.process_tag.clone();
+                        }
                         store.commit_work(id, work.clone()).map_err(Fail::Tool)?;
                     }
                 }

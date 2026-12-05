@@ -556,6 +556,25 @@ pub(crate) async fn item_worker_gone(tag: &str) -> bool {
     .is_ok_and(|rows| !rows.iter().any(|row| row.tag.as_deref() == Some(tag)))
 }
 
+/// A closed tab may leave a tool outside its provider's process group. Confirm its own tag, too.
+pub(crate) async fn finish_closed_worker(tag: &str) -> bool {
+    if !stop_worker_groups(tag).await {
+        return false;
+    }
+    if item_worker_gone(tag).await {
+        return true;
+    }
+    let params = EndParams {
+        env: SESSION_TAG_ENV.into(),
+        tags: vec![tag.into()],
+        only: None,
+        keep_arg: Some(STOCK_WORKER_ARG.into()),
+        grace_ms: 250,
+        timeout_ms: 3_000,
+    };
+    end(params, Scope::detached()).await.is_ok() && item_worker_gone(tag).await
+}
+
 async fn end(params: EndParams, scope: Scope) -> Result<Report, Fault> {
     check_env(&params.env)?;
     for tag in &params.tags {
@@ -1899,20 +1918,7 @@ mod tests {
         .await;
         assert!(rows.iter().any(|r| r.pid == child));
         assert!(!item_worker_gone(&mine).await);
-        let report = end(
-            EndParams {
-                env: env.into(),
-                tags: vec![mine.clone()],
-                keep_arg: Some(STOCK_WORKER_ARG.into()),
-                only: None,
-                grace_ms: 250,
-                timeout_ms: 3_000,
-            },
-            Scope::detached(),
-        )
-        .await
-        .unwrap();
-        assert!(report.left.is_empty());
+        assert!(finish_closed_worker(&mine).await);
         assert!(item_worker_gone(&mine).await);
         assert!(!item_worker_gone(&other).await);
     }

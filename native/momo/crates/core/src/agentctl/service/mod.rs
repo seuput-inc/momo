@@ -604,17 +604,48 @@ impl AgentControl {
         let Some(session) = session.filter(|s| s.device.is_none()) else {
             return told;
         };
+        let state = self.host.state();
+        if state.tabs.iter().any(|t| {
+            t.tab_id != tab_id
+                && t.device.is_none()
+                && !t.viewing
+                && t.session_path.as_deref() == Some(&session.path)
+        }) {
+            return told;
+        }
+        let closing_tag = state
+            .tabs
+            .iter()
+            .find(|t| {
+                t.tab_id == tab_id
+                    && t.device.is_none()
+                    && !t.viewing
+                    && t.session_path.as_deref() == Some(&session.path)
+            })
+            .and_then(|t| t.process_tag.clone());
         let bound = {
-            let store = self.items();
+            let mut store = self.items();
             store
                 .bound_worker(None, Some(&session.path))
+                .map(|(id, generation)| (id.to_owned(), generation))
                 .and_then(|(id, generation)| {
-                    let accepted = store.get(id)?.work.as_ref()?.accepted_tab.as_ref()?;
-                    (accepted == tab_id || session.former_ids.contains(accepted))
-                        .then(|| (id.to_owned(), generation))
+                    let mut work = store.get(&id)?.work.clone()?;
+                    let accepted = work.accepted_tab.as_ref()?;
+                    if accepted != tab_id && !session.former_ids.contains(accepted) {
+                        return None;
+                    }
+                    if !work.revoked || work.process_tag.is_none() && closing_tag.is_some() {
+                        work.revoked = true;
+                        work.process_tag = work.process_tag.or(closing_tag);
+                        if let Err(error) = store.commit_work(&id, work.clone()) {
+                            eprintln!("[items] closed worker revocation not saved: {error}");
+                            return None;
+                        }
+                    }
+                    Some((id, generation, work.process_tag))
                 })
         };
-        let Some((id, generation)) = bound else {
+        let Some((id, generation, Some(tag))) = bound else {
             return told;
         };
         let ctl = self.clone();
@@ -622,21 +653,23 @@ impl AgentControl {
         let path = session.path.clone();
         Some(tokio::spawn(async move {
             // A window releasing its view and a process actually exiting are separate facts.
-            if ctl.host.exited(&tab).await.is_ok()
-                && !ctl
-                    .host
-                    .state()
-                    .tabs
-                    .iter()
-                    .any(|t| t.device.is_none() && t.session_path.as_deref() == Some(&path))
+            if matches!(
+                tokio::time::timeout(std::time::Duration::from_secs(35), ctl.host.exited(&tab))
+                    .await,
+                Ok(Ok(()))
+            ) && !ctl
+                .host
+                .state()
+                .tabs
+                .iter()
+                .any(|t| t.device.is_none() && t.session_path.as_deref() == Some(&path))
+                && crate::procs::finish_closed_worker(&tag).await
             {
-                // The revocation path observes the actual child's wait and its tag. A delayed
-                // window-exit callback alone must never free a revoked generation.
                 let mut store = ctl.items();
                 if let Some(mut work) = store.get(&id).and_then(|item| item.work.clone())
                     && work.generation == generation
                     && !work.released
-                    && !work.revoked
+                    && work.revoked
                 {
                     work.released = true;
                     if let Err(error) = store.commit_work(&id, work) {
