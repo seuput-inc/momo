@@ -481,6 +481,17 @@ describe("AgentControlRuntime", () => {
 			details: { ...report.details, kind: "progress", id: "passive-progress" },
 			triggerTurn: false,
 		};
+		for (const fence of [
+			{ id: "item-mail:reserved" },
+			{ peerBotHome: {} },
+			{ turnScope: "read_only_look_around" },
+			{ itemSession: "other-session" },
+			{ quotaRecipient: { sessionId: "other-session", sessionPath: "other-session" } },
+		]) {
+			await expect(
+				parent.rpcClient!.command({ ...progress, details: { ...progress.details, ...fence } }),
+			).rejects.toThrow(/verified item|scoped turn|another item session|session changed/i);
+		}
 		expect((await parent.rpcClient!.command(progress)).data).toMatchObject({ duplicate: false, journaled: true });
 		expect(turns("Progress before next turn")).toBe(0);
 		await parent.rpcClient!.command({ type: "prompt", message: "Hold the parent turn" });

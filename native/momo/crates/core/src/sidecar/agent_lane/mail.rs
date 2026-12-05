@@ -147,9 +147,22 @@ impl AgentBackend {
             .as_str()
             .filter(|id| !id.is_empty())
             .ok_or_else(|| fault("Missing report id"))?;
+        if id.starts_with("item-mail:") || details.get("peerBotHome").is_some() {
+            return Err(fault(
+                "This mail requires a verified item or paired bot home",
+            ));
+        }
+        let session = self.resume_handle.as_ref().map(|h| h.native_id.as_str());
+        if let Some(recipient) = details.get("quotaRecipient")
+            && (session.is_none()
+                || recipient["sessionPath"].as_str() != session
+                || recipient["sessionId"].as_str() != session)
+        {
+            return Err(fault("The receiving session changed before mail delivery"));
+        }
         let item_session = details.get("itemSession");
         if let Some(target) = item_session
-            && target.as_str() != self.resume_handle.as_ref().map(|h| h.native_id.as_str())
+            && (session.is_none() || target.as_str() != session)
         {
             return Err(fault("The report belongs to another item session"));
         }
