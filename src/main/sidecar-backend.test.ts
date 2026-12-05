@@ -1717,6 +1717,70 @@ describe("SidecarManager multi-backend wiring", () => {
 		sidecar.dispose();
 	});
 
+	it.each([
+		CODEX_BACKEND,
+		DIRECT_ANTHROPIC,
+		{ kind: "provider_cli", provider: "antigravity" } as const,
+		{ kind: "provider_cli", provider: "claude_code" } as const,
+	])("opens $provider with its folder's current bot permission before starting", async backend => {
+		for (const mode of ["always-ask", "write", null] as const) {
+			const ready = Promise.withResolvers<void>();
+			const sidecar = new SidecarManager({
+				cwd: "/bot",
+				fresh: true,
+				backend,
+				bridgeDir: "/bridge",
+				omp: async () => ({ ok: false, error: "unused" }),
+				botChatId: "bot",
+				botChatPort: 8,
+				botLaunch: async cwd => {
+					expect(cwd).toBe("/bot");
+					await ready.promise;
+					return { args: [], env: {}, approvalMode: mode };
+				},
+			});
+			try {
+				const before = coreState.calls.length;
+				sidecar.start();
+				expect(coreState.calls.slice(before).some(call => call.method === "sidecar.start")).toBe(false);
+				ready.resolve();
+				await vi.waitFor(() =>
+					expect(coreState.calls.slice(before).some(call => call.method === "sidecar.start")).toBe(true),
+				);
+				const calls = coreState.calls.slice(before);
+				const open = calls.find(call => call.method === "sidecar.openBot");
+				expect(open?.params.backend).toEqual(backend);
+				expect(open?.params.approvalMode).toBe(mode ?? undefined);
+				expect(calls.findIndex(call => call.method === "sidecar.openBot")).toBeLessThan(
+					calls.findIndex(call => call.method === "sidecar.start"),
+				);
+			} finally {
+				sidecar.dispose();
+			}
+		}
+	});
+
+	it("refuses to start a non-OMP lane when its folder permissions cannot be read", async () => {
+		const sidecar = new SidecarManager({
+			cwd: "/bot",
+			fresh: true,
+			backend: CODEX_BACKEND,
+			omp: async () => ({ ok: false, error: "unused" }),
+			botLaunch: async () => {
+				throw new Error("Bot settings unavailable");
+			},
+		});
+		try {
+			sidecar.start();
+			await vi.waitFor(() =>
+				expect(sidecar.statusPayload).toMatchObject({ status: "error", message: "Bot settings unavailable" }),
+			);
+			expect(coreState.calls.some(call => ["sidecar.open", "sidecar.start"].includes(call.method))).toBe(false);
+		} finally {
+			sidecar.dispose();
+		}
+	});
+
 	it("holds the pinned bot opener until a registered account is selected", () => {
 		const path = "/bot/session.jsonl";
 		const sidecar = new SidecarManager({

@@ -36,7 +36,7 @@ import { AGENT_CONTROL_DEFINITIONS } from "./agent-control/tools";
 import { agentDir } from "./agent-paths";
 import { isNoModelBootFailure } from "./boot-model";
 import { withoutControlEnv } from "./control-socket/env";
-import { CoreError, core } from "./core/process";
+import { type CoreCallOptions, CoreError, core } from "./core/process";
 import { desktopExitReceipt } from "./desktop-slot-exit";
 import { EventBatcher } from "./event-batcher";
 import { withoutFrameBookkeeping } from "./frame-bookkeeping";
@@ -65,7 +65,7 @@ import { VISUALIZE_DEFINITION } from "./preview/visuals";
 import { createLinkEventDecoder } from "./remote/link-events";
 import { RpcClient, RpcTimeoutError } from "./rpc-client";
 import type { SessionProcesses, SessionProcessHandle } from "./session-processes";
-import type { DesktopSlotProcess } from "./sidecar-types";
+import type { BotLaunch, DesktopSlotProcess } from "./sidecar-types";
 import { tookStep } from "./slow-steps";
 import { needsShell, spawnArgs, spawnCommand } from "./spawn";
 import { stockHelperRequest } from "./stock-helper";
@@ -325,6 +325,7 @@ export interface SidecarOptions {
 	resolveInitialBackend?: () => Promise<IpcAgentBackendId | undefined>;
 	/** Optional app-only MCP root, resolved before a spawn; never touches stock config. */
 	builtinMcp?: () => Promise<BuiltinLaunch>;
+	botLaunch?: (cwd: string) => Promise<BotLaunch>;
 	/** Whether the Momo control tools are registered with the GUI's host tools (Settings switch); default off. */
 	hostTools?: () => boolean;
 	cwd: string;
@@ -950,6 +951,7 @@ export class SidecarManager extends EventEmitter {
 	#keptSessionFile: string | null = null;
 	/** The lane exists in the core (`sidecar.open` was sent and has not ended). */
 	#opened = false;
+	#openingPolicy?: Promise<unknown>;
 	#botLaunch: { id: string; port: number; path: string | null } | undefined;
 	#botLane = false;
 	#guestExitUnknown = false;
@@ -1482,9 +1484,9 @@ export class SidecarManager extends EventEmitter {
 		this.#batcher?.dispose();
 		this.#batcher = null;
 		lanes.delete(oldTab);
-		void core()
-			.call("sidecar.dispose", { tab: oldTab, seq: disposeSeq }, { timeoutMs: NO_DEADLINE_MS })
-			.catch(() => undefined);
+		void this.#callLane("sidecar.dispose", { tab: oldTab, seq: disposeSeq }, { timeoutMs: NO_DEADLINE_MS }).catch(
+			() => undefined,
+		);
 		this.#tab = randomUUID();
 		this.#seq = 0;
 		this.#lifeFence = 0;
@@ -1626,80 +1628,94 @@ export class SidecarManager extends EventEmitter {
 		this.#laneTold = null;
 		this.#laneTelling = false;
 		const tuning = { ...(options.startQueue ?? { startsAtOnce: 0 }), ...options.tuning };
-		core()
-			.call(
-				bot ? "sidecar.openBot" : "sidecar.open",
-				{
-					...(bot ? { botId: bot.id, botChatPort: bot.port } : {}),
-					tab: openedTab,
-					seq: ++this.#seq,
-					cwd: options.cwd,
-					kind: this.kind,
-					fresh: options.fresh === true,
-					isNew: this.#isNew,
-					sessionPath: this.#sessionPath,
-					eventFilter: Object.keys(AGENT_EVENT_TYPES),
-					controlEnv: options.controlEnv?.(),
-					itemWorkerTab: options.itemWorkerTab,
-					itemWorkerPeer: options.itemWorkerPeer,
-					itemsFile: options.itemsFile,
-					bridge: Boolean(options.bridgeDir),
-					...(options.backend ? { backend: options.backend } : {}),
-					...(options.backend && options.backend.kind !== "omp" ? { agentDir: agentDir() } : {}),
-					...(options.prefsFile && options.backend && options.backend.kind !== "omp"
-						? { prefsFile: options.prefsFile }
-						: {}),
-					...(options.backend && options.backend.kind !== "omp" ? this.#laneSuggestions() : {}),
-					...(this.#accountId ? { accountId: this.#accountId } : {}),
-					...(options.resumeHandle ? { resumeHandle: options.resumeHandle } : {}),
-					...(options.sessionTitle && options.backend && options.backend.kind !== "omp"
-						? { sessionTitle: options.sessionTitle.text, sessionTitleSource: options.sessionTitle.source }
-						: {}),
-					...(options.model ? { model: options.model } : {}),
-					...(options.speed && !options.resumeHandle ? { speed: options.speed } : {}),
-					...(options.effort && !options.resumeHandle ? { effort: options.effort } : {}),
-					...(initialHistory && initialHistory.length > 0 ? { initialHistory } : {}),
-					...(stockHistoryPath ? { stockHistoryPath } : {}),
-					...(this.#subProvider ? { subProvider: this.#subProvider } : {}),
-					...(this.#accountEnv && Object.keys(this.#accountEnv).length > 0
-						? { isolatedEnv: this.#accountEnv }
-						: {}),
-					...(options.directApi ? { directApi: options.directApi } : {}),
-					...(options.wslProject ? { wslProject: options.wslProject } : {}),
-					...(options.ledgerFile ? { ledgerFile: options.ledgerFile } : {}),
-					...(options.heldQueueFile ? { heldQueueFile: options.heldQueueFile } : {}),
-					...(options.suggestFile && options.backend && options.backend.kind !== "omp"
-						? { suggestFile: options.suggestFile }
-						: {}),
-					startSlowMs: options.startSlowMs ?? START_SLOW_MS,
-					...(options.entryIdTimeoutMs === undefined ? {} : { entryIdTimeoutMs: options.entryIdTimeoutMs }),
-					tuning,
-				},
-				// The lane answers when the tab is disposed and every omp it started has exited: this request is how main
-				// learns of a core that ended with omps running.
-				{ timeoutMs: NO_DEADLINE_MS },
-			)
-			.then(
-				() => {
-					if (this.#openGen !== openGen || this.#tab !== openedTab) {
-						if (openedTab !== this.#tab) lanes.delete(openedTab);
-						return;
-					}
-					this.#opened = false;
-					lanes.delete(openedTab);
-				},
-				(error: unknown) => {
-					if (this.#openGen !== openGen || this.#tab !== openedTab) {
-						if (openedTab !== this.#tab) lanes.delete(openedTab);
-						return;
-					}
-					this.#laneLost(error, stops, openGen, openedTab);
-				},
-			);
+		this.#postOpen(
+			bot ? "sidecar.openBot" : "sidecar.open",
+			{
+				...(bot ? { botId: bot.id, botChatPort: bot.port } : {}),
+				tab: openedTab,
+				seq: ++this.#seq,
+				cwd: options.cwd,
+				kind: this.kind,
+				fresh: options.fresh === true,
+				isNew: this.#isNew,
+				sessionPath: this.#sessionPath,
+				eventFilter: Object.keys(AGENT_EVENT_TYPES),
+				controlEnv: options.controlEnv?.(),
+				itemWorkerTab: options.itemWorkerTab,
+				itemWorkerPeer: options.itemWorkerPeer,
+				itemsFile: options.itemsFile,
+				bridge: Boolean(options.bridgeDir),
+				...(options.backend ? { backend: options.backend } : {}),
+				...(options.backend && options.backend.kind !== "omp" ? { agentDir: agentDir() } : {}),
+				...(options.prefsFile && options.backend && options.backend.kind !== "omp"
+					? { prefsFile: options.prefsFile }
+					: {}),
+				...(options.backend && options.backend.kind !== "omp" ? this.#laneSuggestions() : {}),
+				...(this.#accountId ? { accountId: this.#accountId } : {}),
+				...(options.resumeHandle ? { resumeHandle: options.resumeHandle } : {}),
+				...(options.sessionTitle && options.backend && options.backend.kind !== "omp"
+					? { sessionTitle: options.sessionTitle.text, sessionTitleSource: options.sessionTitle.source }
+					: {}),
+				...(options.model ? { model: options.model } : {}),
+				...(options.speed && !options.resumeHandle ? { speed: options.speed } : {}),
+				...(options.effort && !options.resumeHandle ? { effort: options.effort } : {}),
+				...(initialHistory && initialHistory.length > 0 ? { initialHistory } : {}),
+				...(stockHistoryPath ? { stockHistoryPath } : {}),
+				...(this.#subProvider ? { subProvider: this.#subProvider } : {}),
+				...(this.#accountEnv && Object.keys(this.#accountEnv).length > 0 ? { isolatedEnv: this.#accountEnv } : {}),
+				...(options.directApi ? { directApi: options.directApi } : {}),
+				...(options.wslProject ? { wslProject: options.wslProject } : {}),
+				...(options.ledgerFile ? { ledgerFile: options.ledgerFile } : {}),
+				...(options.heldQueueFile ? { heldQueueFile: options.heldQueueFile } : {}),
+				...(options.suggestFile && options.backend && options.backend.kind !== "omp"
+					? { suggestFile: options.suggestFile }
+					: {}),
+				startSlowMs: options.startSlowMs ?? START_SLOW_MS,
+				...(options.entryIdTimeoutMs === undefined ? {} : { entryIdTimeoutMs: options.entryIdTimeoutMs }),
+				tuning,
+			},
+			// The lane answers when the tab is disposed and every omp it started has exited: this request is how main
+			// learns of a core that ended with omps running.
+			openGen,
+		).then(
+			() => {
+				if (this.#openGen !== openGen || this.#tab !== openedTab) {
+					if (openedTab !== this.#tab) lanes.delete(openedTab);
+					return;
+				}
+				this.#opened = false;
+				lanes.delete(openedTab);
+			},
+			(error: unknown) => {
+				if (this.#openGen !== openGen || this.#tab !== openedTab) {
+					if (openedTab !== this.#tab) lanes.delete(openedTab);
+					return;
+				}
+				this.#laneLost(error, stops, openGen, openedTab);
+			},
+		);
 		if (this.#startGatePending && this.#startGate !== null) {
 			this.#startGatePending = false;
 			this.#tell("sidecar.gate");
 		}
+	}
+
+	#postOpen(method: string, params: { cwd: string } & Record<string, unknown>, gen: number) {
+		const open = (mode?: BotLaunch["approvalMode"]) =>
+			core().call(method, mode ? { ...params, approvalMode: mode } : params, { timeoutMs: NO_DEADLINE_MS });
+		const { backend, botLaunch } = this.#options;
+		if (!backend || backend.kind === "omp" || !botLaunch) {
+			this.#openingPolicy = undefined;
+			return open();
+		}
+		// Keep commands in main until open is posted: the core expires commands received before open.
+		const pending = botLaunch(params.cwd).then(launch => {
+			if (this.#disposed || gen !== this.#openGen) throw new Error("Tab closed during bot policy lookup");
+			this.#openingPolicy = undefined;
+			return { closed: open(launch.approvalMode) };
+		});
+		this.#openingPolicy = pending;
+		return pending.then(({ closed }) => closed);
 	}
 
 	/**
@@ -1800,15 +1816,22 @@ export class SidecarManager extends EventEmitter {
 		this.#stuckTimer.unref?.();
 	}
 
+	#callLane<T>(method: string, params: object, options: CoreCallOptions = {}) {
+		const send = () => core().call<T>(method, params, options);
+		return this.#openingPolicy ? this.#openingPolicy.then(send) : send();
+	}
+
 	/** One message to the tab's lane, numbered in the order main sends them; the lane applies them in that order. */
 	#send(method: string, params: object = {}, fences: Fences = {}, timeoutMs?: number): Promise<unknown> {
 		const seq = ++this.#seq;
 		if (fences.life) this.#lifeFence = seq;
 		if (fences.status) this.#statusFence = seq;
 		if (fences.cwd) this.#cwdFence = seq;
-		return core()
-			.call(method, { tab: this.#tab, seq, ...params }, timeoutMs === undefined ? {} : { timeoutMs })
-			.then(answer => answer.result);
+		return this.#callLane(
+			method,
+			{ tab: this.#tab, seq, ...params },
+			timeoutMs === undefined ? {} : { timeoutMs },
+		).then(answer => answer.result);
 	}
 
 	/** `#send` that nobody waits for: a failure is a note (a lane that is gone has nothing left to do). */
@@ -2200,7 +2223,7 @@ export class SidecarManager extends EventEmitter {
 			answered.resolve(response as unknown as RpcResponse);
 		});
 		const finite = Number.isFinite(timeoutMs);
-		const call = core().call(
+		const call = this.#callLane(
 			"sidecar.command",
 			{ tab: this.#tab, seq, command, ...(finite ? { timeoutMs } : {}) },
 			// A caller that stopped waiting (a paired device's ✨ whose link dropped) cancels it in the lane, as a timeout does.
@@ -2251,7 +2274,7 @@ export class SidecarManager extends EventEmitter {
 			this.#flushBeforeResponse();
 			released.resolve();
 		});
-		const call = core().call("sidecar.barrier", { tab: this.#tab, seq }, { timeoutMs: NO_DEADLINE_MS });
+		const call = this.#callLane("sidecar.barrier", { tab: this.#tab, seq }, { timeoutMs: NO_DEADLINE_MS });
 		try {
 			await Promise.race([released.promise, call]);
 		} catch {
@@ -3283,9 +3306,11 @@ export class SidecarManager extends EventEmitter {
 	async currentBotChatId(): Promise<string | null> {
 		if (!this.#botLane || !this.#opened || this.#disposed) return null;
 		const generation = core().generation;
-		const answer = await core()
-			.call<string | null>("sidecar.currentBotChat", { tab: this.#tab, seq: ++this.#seq }, { generation })
-			.catch(() => null);
+		const answer = await this.#callLane<string | null>(
+			"sidecar.currentBotChat",
+			{ tab: this.#tab, seq: ++this.#seq },
+			{ generation },
+		).catch(() => null);
 		return !this.#disposed && this.#botLane && core().generation === generation ? (answer?.result ?? null) : null;
 	}
 

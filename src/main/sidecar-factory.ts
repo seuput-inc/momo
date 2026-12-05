@@ -505,6 +505,7 @@ export function localSidecarFactory(deps: LocalSidecarDeps): LocalSidecarFactory
 					(!handleOwner || handleOwner === activeSelection.accountId)))
 				? { resumeHandle }
 				: {}),
+			botLaunch: deps.botLaunch,
 			itemWorkerTab,
 			itemWorkerPeer: origin?.deviceId,
 			itemsFile: deps.itemsFile,

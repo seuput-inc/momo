@@ -5,6 +5,7 @@
 import type { EventEmitter } from "node:events";
 import type { HostCloseTurn, IpcAgentBackendId } from "../shared/ipc-types";
 import type { SidecarStatus, SidecarStatusPayload } from "../shared/rpc-types";
+import type { ApprovalMode } from "../shared/tool-approval";
 import type { ExtensionApplyPlan } from "./extension-reload";
 import type { RpcClient } from "./rpc-client";
 import type { SidecarStartGate } from "./sidecar";
@@ -32,6 +33,7 @@ export interface DesktopSlotProcess {
  * (`MOMO_BOT_HOST_MCP`, gui-bridge `extensions/mcp-bot-scope.ts`). Both empty outside a bot's folder.
  */
 export interface BotLaunch {
+	approvalMode?: ApprovalMode | null;
 	args: string[];
 	env: Record<string, string>;
 }
