@@ -9,7 +9,7 @@
  */
 
 import { z } from "zod/mini";
-import { type AccountRuntimeKind, ipcBackendKey } from "./account-channels";
+import { ipcBackendDisplayName, ipcBackendKey } from "./account-channels";
 import { type BackendId, BackendIdSchema } from "./agent-backends";
 import { type AccountModelRef, accountModelRefKey, SpeedModeSchema } from "./orchestration";
 
@@ -244,27 +244,16 @@ export function roleModelKey(accounts: readonly RegisteredAccount[], ref: Accoun
 	return accountModelRefKey(model ? { ...ref, modelId: model.id } : ref);
 }
 
-/** True when multiple accounts share the same backend (1:N disambiguation needed). */
-export function hasMultipleAccountsForBackend(accounts: readonly RegisteredAccount[], backend: BackendId): boolean {
-	const key = ipcBackendKey(backend);
-	let count = 0;
+/** Preserve registry order within each provider, including disabled accounts. */
+export function groupAccountsByProvider(accounts: readonly RegisteredAccount[]) {
+	const groups = new Map<string, RegisteredAccount[]>();
 	for (const account of accounts) {
-		if (ipcBackendKey(account.backend) === key) {
-			count += 1;
-			if (count > 1) return true;
-		}
+		const key = ipcBackendKey(account.backend);
+		const group = groups.get(key);
+		if (group) group.push(account);
+		else groups.set(key, [account]);
 	}
-	return false;
-}
-
-/** Group registered accounts into the 3 display sections in stable order. */
-export function groupAccountsByRuntimeKind(
-	accounts: readonly RegisteredAccount[],
-): ReadonlyArray<{ kind: AccountRuntimeKind; accounts: RegisteredAccount[] }> {
-	return ACCOUNT_RUNTIME_KINDS.map(kind => ({
-		kind,
-		accounts: accounts.filter(account => account.kind === kind),
-	}));
+	return groups;
 }
 
 /** Accounts eligible to serve models in Coordinator/Orchestration pickers. */
@@ -272,20 +261,30 @@ export function enabledAccounts(accounts: readonly RegisteredAccount[]): Registe
 	return accounts.filter(account => account.enabled);
 }
 
-/** Format a compact disambiguated identity subtitle for an account row. */
-export function accountIdentitySubtitle(account: RegisteredAccount): string | null {
-	const parts: string[] = [];
-	if (account.identity?.email) parts.push(account.identity.email);
-	if (account.identity?.orgName) parts.push(account.identity.orgName);
-	if (account.customBaseUrl) {
-		try {
-			const url = new URL(account.customBaseUrl);
-			parts.push(url.host);
-		} catch {
-			parts.push(account.customBaseUrl);
+/** Registry IDs distinguish accounts on the same endpoint without reading a stored credential. */
+export function accountDisplayIdentity(account: RegisteredAccount): string {
+	const who = account.identity?.email?.trim() || account.identity?.orgName?.trim();
+	if (who) return who;
+	let name = ipcBackendDisplayName(account.backend);
+	if (account.backend.kind === "direct_api") {
+		// Hosts of the built-in endpoints in direct_api.rs. Never expose the path or query of a custom URL.
+		const hosts = {
+			anthropic: "api.anthropic.com",
+			open_ai: "api.openai.com",
+			google: "generativelanguage.googleapis.com",
+			open_router: "openrouter.ai",
+			open_ai_compatible: "127.0.0.1:11434",
+		};
+		if (!account.customBaseUrl) name = hosts[account.backend.provider];
+		else {
+			try {
+				name = new URL(account.customBaseUrl).host || name;
+			} catch {
+				// An invalid legacy URL has no displayable host.
+			}
 		}
 	}
-	return parts.length > 0 ? parts.join(" · ") : null;
+	return `${name} · #${account.id.slice(-6)}`;
 }
 
 /** Validate a wire `accounts:list` response against the exact Rust serde schema. */

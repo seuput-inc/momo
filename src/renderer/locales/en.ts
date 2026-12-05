@@ -8,7 +8,9 @@ import { usageViewEn } from "./usage-view";
 export const en: Record<string, string> = {
 	"tabs.scrollPrevious": "Show previous tabs",
 	"tabs.scrollNext": "Show next tabs",
-	"accounts.rotation.onLimit": "Switch to the account with the most available quota when a limit is reached",
+	"accounts.rotation.onLimit": "Auto limit rotation",
+	"accounts.rotation.onLimitHint":
+		"When an account reaches its limit, switch to an eligible account on the same provider and endpoint with the most quota left.",
 	"accounts.rotation.active": "Active in this tab",
 	"accounts.rotation.next": "Next account: {label}",
 	"accounts.rotation.cooldown": "Limited until {time}",

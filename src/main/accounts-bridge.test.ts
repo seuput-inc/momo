@@ -1757,7 +1757,23 @@ it("selects a fresh lane's registered account before launch and publishes the la
 			});
 		}
 		expect(await bridge.quotaDecision(core, current, "anthropic")).toEqual({ action: "stay" });
-		await core.call("orchestration.update", { config: { rotateOnUsageLimit: true } });
+		const desktop = { caller: { key: "w1", window: 1, connId: null, deviceId: null }, dir: "invoke" };
+		const readPolicy = () =>
+			core.call<{ value: { config: OrchestrationConfig; revision: number } }>("ipc.call", {
+				...desktop,
+				channel: "orchestration:get",
+				args: [],
+			});
+		const before = (await readPolicy()).result.value;
+		const saved = await core.call("ipc.call", {
+			...desktop,
+			channel: "orchestration:update",
+			args: [{ config: { ...before.config, rotateOnUsageLimit: true }, expectedRevision: before.revision }],
+		});
+		expect(saved.result).toMatchObject({ value: { ok: true } });
+		await core.stop();
+		await core.call("ipc.start", { policy: IPC_POLICY, userData: dir });
+		expect((await readPolicy()).result.value.config.rotateOnUsageLimit).toBe(true);
 		expect(await bridge.quotaDecision(core, current, "anthropic")).toMatchObject({
 			action: "switch",
 			accountId: next,

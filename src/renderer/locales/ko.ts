@@ -8,7 +8,9 @@ import { usageViewKo } from "./usage-view";
 export const ko: Record<string, string> = {
 	"tabs.scrollPrevious": "이전 탭 보기",
 	"tabs.scrollNext": "다음 탭 보기",
-	"accounts.rotation.onLimit": "사용 한도에 도달하면 잔여 한도가 가장 많은 계정으로 전환",
+	"accounts.rotation.onLimit": "자동 한도 순환",
+	"accounts.rotation.onLimitHint":
+		"계정 한도에 도달하면 같은 프로바이더와 엔드포인트에서 잔여 한도가 가장 많은 계정으로 전환해요.",
 	"accounts.rotation.active": "현재 탭에서 사용 중",
 	"accounts.rotation.next": "다음 계정: {label}",
 	"accounts.rotation.cooldown": "{time}까지 한도 제한",

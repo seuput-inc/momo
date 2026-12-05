@@ -1,4 +1,4 @@
-import type { RegisteredAccount } from "../../../../shared/accounts";
+import { accountDisplayIdentity, type RegisteredAccount } from "../../../../shared/accounts";
 import type { UsageEntry, UsageWindowInfo } from "../../../../shared/usage-overview";
 import { uiLocale } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
@@ -58,7 +58,9 @@ export function AccountUsageLimits({
 			return (
 				<span className="inline-flex flex-wrap items-center gap-2" key={entry.key}>
 					{isActive && <Badge>{t("accounts.rotation.active")}</Badge>}
-					{isActive && rotate && next && <span>{t("accounts.rotation.next", { label: next.label })}</span>}
+					{isActive && rotate && next && (
+						<span>{t("accounts.rotation.next", { label: accountDisplayIdentity(next) })}</span>
+					)}
 					{entry.cooldownUntilMs && entry.cooldownUntilMs > now && (
 						<Badge variant="warning">
 							{t("accounts.rotation.cooldown", {

@@ -4,18 +4,15 @@
  * Hard invariants:
  * - Fresh install with 0 accounts renders a clean empty state with `+ 계정 추가` CTA
  *   (NEVER fabricates a `"System default"` row).
- * - Accounts are grouped by runtime kind (`CLI 도구` / `직접 API` / `OMP`).
+ * - Accounts are grouped by provider backend.
  * - When an OMP account is registered (or in legacy OMP-only test harnesses without
  *   the accounts API), OMP's provider/quota/rotation/custom-endpoint tools stay accessible.
  */
 
 import { Plus, RefreshCw, UserPlus } from "lucide-react";
 import { useEffect, useState } from "react";
-import {
-	groupAccountsByRuntimeKind,
-	hasMultipleAccountsForBackend,
-	type RegisteredAccount,
-} from "../../../../shared/accounts";
+import { ipcBackendDisplayName } from "../../../../shared/account-channels";
+import { accountDisplayIdentity, groupAccountsByProvider, type RegisteredAccount } from "../../../../shared/accounts";
 import type { UsageEntry } from "../../../../shared/usage-overview";
 import { useUsageOverviewFeed } from "../../../hooks/use-usage-overview";
 import { useT } from "../../../lib/i18n";
@@ -27,23 +24,18 @@ import { refreshAccountModels } from "../../../stores/refresh-account-models";
 import { useTabsStore } from "../../../stores/tabs";
 import { toast, toastError } from "../../../stores/toast";
 import { useUsageOverviewStore } from "../../../stores/usage-overview";
-import { Banner, Button, EmptyState, IconButton, SkeletonRows, Switch } from "../../common";
+import { BackendMark } from "../../agent-backends/BackendMark";
+import { Banner, Button, EmptyState, IconButton, SkeletonRows } from "../../common";
 import { AccountTargetNotice, type AccountTargetProps, useAccountTarget } from "../accounts/account-target";
 import { OwnedSchemaSettings } from "../OwnedSchemaSettings";
 import { ProvidersSection } from "../providers/ProvidersSection";
-import { SettingsSection } from "../SettingsLayout";
+import { SettingsSection, SettingsSwitchRow } from "../SettingsLayout";
 import { AccountCard } from "./AccountCard";
 import { AddAccountModal } from "./AddAccountModal";
 import { CliToolsBlock } from "./CliToolsBlock";
 
 registerAccountOps(accountOps);
 registerOrchestrationOps(accountOps);
-
-const KIND_TITLE_KEY = {
-	provider_cli: "accounts.kind.providerCli",
-	direct_api: "accounts.kind.directApi",
-	omp: "accounts.kind.omp",
-} as const;
 
 export function AccountsSection({ sub, device, deviceName }: AccountTargetProps) {
 	const {
@@ -128,24 +120,12 @@ export function AccountsSection({ sub, device, deviceName }: AccountTargetProps)
 		}
 	};
 
-	const handleRename = async (account: RegisteredAccount, label: string) => {
-		setBusyId(account.id);
-		try {
-			const res = await updateAccount({ id: account.id, label });
-			if (!res.ok) toastError({ title: t("accounts.error.updateFailed"), error: res.error ?? "" });
-		} catch (error) {
-			toastError({ title: t("accounts.error.updateFailed"), error });
-		} finally {
-			setBusyId(null);
-		}
-	};
-
 	const handleVerify = async (account: RegisteredAccount) => {
 		setBusyId(account.id);
 		try {
 			const res = await verifyAccount(account.id);
 			if (res.ok) {
-				toast({ variant: "success", message: t("accounts.verified", { label: account.label }) });
+				toast({ variant: "success", message: t("accounts.verified", { label: accountDisplayIdentity(account) }) });
 			} else {
 				toastError({ title: t("accounts.error.verifyFailed"), error: res.error ?? "" });
 			}
@@ -165,11 +145,11 @@ export function AccountsSection({ sub, device, deviceName }: AccountTargetProps)
 				const clearedCount = res.clearedRoles?.length ?? 0;
 				toast({
 					variant: "info",
-					title: t("accounts.removed", { label: account.label }),
+					title: t("accounts.removed", { label: accountDisplayIdentity(account) }),
 					message:
 						clearedCount > 0
 							? t("accounts.removedClearedRoles", { count: clearedCount })
-							: t("accounts.removed", { label: account.label }),
+							: t("accounts.removed", { label: accountDisplayIdentity(account) }),
 				});
 			} else {
 				toastError({ title: t("accounts.error.removeFailed"), error: res.error ?? "" });
@@ -181,7 +161,7 @@ export function AccountsSection({ sub, device, deviceName }: AccountTargetProps)
 		}
 	};
 
-	const grouped = groupAccountsByRuntimeKind(accounts).filter(group => group.accounts.length > 0);
+	const grouped = groupAccountsByProvider(accounts);
 	const hasOmpAccount = accounts.some(account => account.kind === "omp");
 	// In legacy OMP-only test harnesses where `window.omp.accounts` is absent, show the OMP ProvidersSection directly.
 	const showOmpProviders = hasOmpAccount || (!device && !accountsApiAvailable);
@@ -236,6 +216,23 @@ export function AccountsSection({ sub, device, deviceName }: AccountTargetProps)
 						</Banner>
 					)}
 
+					<SettingsSwitchRow
+						id="settings-auto-limit-rotation"
+						label={t("accounts.rotation.onLimit")}
+						description={t("accounts.rotation.onLimitHint")}
+						tipOnly
+						checked={config.rotateOnUsageLimit === true}
+						disabled={!canSave}
+						onCheckedChange={async rotateOnUsageLimit => {
+							const result = await save({ ...config, rotateOnUsageLimit });
+							if (!result.ok)
+								toastError({
+									title: t("orchestration.error.saveFailed"),
+									error: result.error ?? "",
+								});
+						}}
+					/>
+
 					{loading && !loaded ? (
 						<SkeletonRows className="py-2" label={t("accounts.loading")} widths={[60, 48, 56]} />
 					) : accounts.length === 0 ? (
@@ -256,40 +253,27 @@ export function AccountsSection({ sub, device, deviceName }: AccountTargetProps)
 							/>
 						</div>
 					) : (
-						<div className="flex flex-col gap-3 py-2">
-							{accounts.some(account => hasMultipleAccountsForBackend(accounts, account.backend)) && (
-								<label className="flex items-center justify-between gap-2">
-									{t("accounts.rotation.onLimit")}
-									<Switch
-										checked={config.rotateOnUsageLimit === true}
-										disabled={!canSave}
-										aria-label={t("accounts.rotation.onLimit")}
-										onCheckedChange={async rotateOnUsageLimit => {
-											const result = await save({ ...config, rotateOnUsageLimit });
-											if (!result.ok)
-												toastError({
-													title: t("orchestration.error.saveFailed"),
-													error: result.error ?? "",
-												});
-										}}
-									/>
-								</label>
-							)}
-							{grouped.map(group => (
-								<div className="flex flex-col gap-1.5" data-account-group={group.kind} key={group.kind}>
-									<h3 className="px-1 text-sc-sm font-medium text-(--sc-text-subtle)">
-										{t(KIND_TITLE_KEY[group.kind])}
-									</h3>
+						<div className="settings-group-stack flex flex-col gap-3 py-2">
+							{Array.from(grouped, ([key, members]) => (
+								<SettingsSection
+									list
+									groupId={key}
+									title={
+										<span className="flex items-center gap-2">
+											<BackendMark backend={members[0].backend} className="size-4" />
+											{ipcBackendDisplayName(members[0].backend)}
+										</span>
+									}
+									key={key}
+								>
 									<div className="divide-y divide-(--sc-line)">
-										{group.accounts.map(account => (
+										{members.map(account => (
 											<AccountCard
 												account={account}
 												usage={{ entries, accounts, device, rotate: config.rotateOnUsageLimit === true }}
 												busy={busyId === account.id}
-												disambiguate={hasMultipleAccountsForBackend(accounts, account.backend)}
 												key={account.id}
 												onRemove={handleRemove}
-												onRename={handleRename}
 												onToggleEnabled={handleToggleEnabled}
 												onReauthenticate={account => {
 													setRenew(account);
@@ -299,7 +283,7 @@ export function AccountsSection({ sub, device, deviceName }: AccountTargetProps)
 											/>
 										))}
 									</div>
-								</div>
+								</SettingsSection>
 							))}
 						</div>
 					)}
