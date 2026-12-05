@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.7.9] - 2026-12-06
+
+페어링한 기기에서도 데스크톱과 같은 명령을 쓰고, 제공자별로 계정을 관리하고, 봇을 눌러 홈 채팅을 바로 이어갈 수 있습니다.
+
+- 페어링한 컴퓨터와 모바일 웹에서 연 세션도 `momo repo list`, `momo device list` 등 로컬과 같은 CLI 명령을 쓸 수 있습니다. 세션에 적용하던 `MOMO_CONTROL_OFF` 제한을 없앴습니다. 새 웹 기기는 권한 8개를 모두 받습니다. 기존 기본 권한 7개를 유지한 기기는 자동으로 관리 권한(`pairing-admin`)을 받아 모바일 웹 설정과 페어링한 기기를 관리할 수 있습니다. 직접 줄인 권한, 로그인 쿠키 확인, 기기 접근 철회는 그대로 적용됩니다.
+- 설정 › 계정에서 같은 제공자의 계정을 한 카드에 모았습니다. 계정 수와 관계없이 ‘자동 한도 순환’ 카드를 볼 수 있고, 설정은 재시작 후에도 유지됩니다. 계정 이름 입력과 변경을 없애고 계정 목록, 오케스트레이션의 역할·대체 계정 선택, 입력창, 순환 알림에 같은 이메일이나 계정 식별 정보를 표시합니다.
+- 사이드바의 봇이나 접힌 사이드바의 아바타, 봇 페이지, 대화 속 봇 카드를 누르면 곧바로 그 봇의 홈 채팅이 열립니다. 모바일 웹과 페어링한 컴퓨터에서도 새 세션 확인, 프로젝트 시작 카드, 초기 설정 화면을 건너뜁니다. 접수된 메시지는 탭을 닫거나 앱을 재시작해도 남고, 홈 제목은 `<봇> · 홈`으로 유지됩니다. 봇 관리는 상세 버튼에서 열 수 있습니다.
+- 내장 팩은 `resources/momo-builtin`, 저장소 규칙과 스킬은 `.momo/rules`와 `.momo/skills`로 옮겼습니다. 등록 계정이 없는 새 프로필에서는 시작할 때 `omp`를 실행하거나 `~/.omp`를 만들지 않습니다. 내부 환경 변수는 `OMP_GUI_*`에서 `MOMO_*`로 바뀌며, 0.7.8에서 업데이트하면 예전 ai-memory 설정(`.mcp.json`)을 갱신하고 이전 태그로 실행 중인 세션도 찾습니다. 하위 세션에는 `momo` CLI 제어 변수를 전달하고 테스트용 `MOMO_TEST_*`는 제거합니다.
+
+<!-- en -->
+
+You can use desktop commands from paired devices, manage accounts by provider and open a bot directly into its Home Chat.
+
+- Sessions opened from paired computers or the phone page now have the same CLI access as local sessions, including `momo repo list` and `momo device list`. The `MOMO_CONTROL_OFF` restriction is gone. Newly paired web devices get all eight permissions. Devices with the previous seven defaults automatically gain `pairing-admin`, which lets them manage mobile web settings and paired devices. Manually narrowed permissions, cookie authentication and device revocation still apply.
+- Settings › Accounts groups accounts by provider. The Auto Limit Rotation card and toggle are visible at any account count, and your choice survives a restart. Custom account names and rename controls are gone. Accounts, orchestration role and fallback pickers, the composer and rotation notifications all show the same email or account identity.
+- Select a bot from the sidebar, its collapsed avatar, the Bots page or a chat card to open its single Home Chat immediately. The same works on the phone page and paired computers, without a new-session prompt, project starter cards or onboarding. Accepted messages survive closing the tab and restarting the app, and the title stays `<bot> · Home`. The details button opens bot management.
+- Built-in packs moved to `resources/momo-builtin`, and repository rules and skills to `.momo/rules` and `.momo/skills`. Starting with a fresh profile and no accounts no longer runs `omp` or creates `~/.omp`. Internal variables moved from `OMP_GUI_*` to `MOMO_*`. Upgrading from 0.7.8 refreshes stale ai-memory `.mcp.json` settings and recognizes running sessions with the old tag. Child sessions keep their `momo` CLI control variables and drop `MOMO_TEST_*` test variables.
+
 ## [0.7.8] - 2026-12-05
 
 페어링한 기기의 대화를 한곳에서 찾아 이어가고, 어느 기기에서 봇을 열어도 같은 홈 채팅으로 돌아갈 수 있습니다.
