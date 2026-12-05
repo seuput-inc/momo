@@ -485,9 +485,10 @@ function SessionTranscript() {
 	/** Chat tabs get a conversation-oriented empty state (agent starters assume a project). */
 	const isChat = useActiveTabKind() === "chat";
 	const starters = isChat ? CHAT_STARTERS : STARTERS;
-	/** No provider yet: the inline first-run setup takes the empty state's place. */
-	const firstRunActive = useFirstRunActive();
-	const firstRunOpen = useFirstRunStore(state => state.phase) !== "idle";
+	// Provider setup is window-wide. It belongs to ordinary empty sessions, including when the
+	// person switches to a bot on a different host with its own accounts.
+	const firstRunActive = useFirstRunActive() && !homeName;
+	const firstRunOpen = useFirstRunStore(state => state.phase) !== "idle" && !homeName;
 
 	// A history page about to be prepended (see `capturePrependAnchor`): until the
 	// effect below has positioned it, the row the reader is on stays where it is.
