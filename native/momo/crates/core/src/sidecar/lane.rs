@@ -775,6 +775,8 @@ struct Pending {
 /// One omp that runs, and everything that dies with it.
 struct Running {
     spawn_id: u64,
+    /// Dropping the spawn expires its CLI session proof, including already authenticated sockets.
+    _cli_epoch: Arc<std::sync::atomic::AtomicU64>,
     bot: Option<BotChat>,
     proc: Arc<Proc>,
     confirmed_exit: watch::Receiver<bool>,
@@ -3623,7 +3625,7 @@ impl Lane {
                     }
                 }
                 self.host_tools = host_tools;
-                self.start_process(generation, &start, bridge_address, proof)
+                self.start_process(generation, &mut start, bridge_address, proof)
             }
             (_, error) => {
                 // spawn() throws synchronously (EBADF/ENOENT) — surface it as a sidecar failure + retry, never an
@@ -3702,7 +3704,7 @@ impl Lane {
     fn start_process(
         &mut self,
         generation: u64,
-        start: &Start,
+        start: &mut Start,
         bridge_address: Option<String>,
         item_bridge_proof: Option<String>,
     ) {
@@ -3722,6 +3724,28 @@ impl Lane {
         }
         self.spawn_counter += 1;
         let spawn_id = self.spawn_counter;
+        let cli_epoch = Arc::new(std::sync::atomic::AtomicU64::new(spawn_id));
+        let lease_env = crate::control::session::ENV;
+        start
+            .env
+            .retain(|key, _| !key.eq_ignore_ascii_case(lease_env));
+        if self.agent.control_env.contains_key("MOMO_CLI_COMMAND") {
+            match crate::control::session::issue_for_lane(
+                &self.tab,
+                BackendId::Omp,
+                spawn_id,
+                &cli_epoch,
+            ) {
+                Ok(proof) => {
+                    start.env.insert(lease_env.into(), proof);
+                }
+                Err(error) => {
+                    self.release_slot = None;
+                    self.set_status("error", Detail::message(error.to_string()));
+                    return;
+                }
+            }
+        }
         let inbox = self.inbox.clone();
         // An exit is told after the frames omp wrote before it were read (its stdout closed), at most `stderr_drain`
         // later: a shim's grandchild may hold the pipe open. The frames come first, as `readline` delivers them.
@@ -3808,6 +3832,7 @@ impl Lane {
         let bridge = Bridge::new(bridge_address.clone(), sink);
         self.running = Some(Running {
             spawn_id,
+            _cli_epoch: cli_epoch,
             bot,
             proc: Arc::clone(&proc),
             confirmed_exit: started.confirmed_exit,

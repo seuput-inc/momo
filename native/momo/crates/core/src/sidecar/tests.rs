@@ -84,6 +84,13 @@ fn fake_omp(mode: &str) {
     // The harness prints its own text on this line first.
     say("");
     if mode == "item-tree" {
+        note(
+            if std::env::var_os(crate::control::session::ENV).is_some() {
+                "leased"
+            } else {
+                "unleased"
+            },
+        );
         #[cfg(unix)]
         let mut child = std::process::Command::new("/bin/sleep");
         #[cfg(unix)]
@@ -966,11 +973,13 @@ async fn revoked_item_lane_ends_its_worker_and_child_only_for_the_matching_gener
     }
     let seq = rig.seq();
     let mut params = rig.open_params(seq, no_queue());
+    params["controlEnv"] = json!({"MOMO_CLI_COMMAND":"momo"});
     params["itemWorkerTab"] = json!(tag);
     params["itemsFile"] = json!(file);
     let _opened = rig.post("sidecar.open", params);
     rig.tab_call("sidecar.start", json!({})).await.unwrap();
     rig.status("ready").await;
+    assert!(log(&rig).lines().any(|s| s == "leased"));
     assert!(log(&rig).lines().any(|s| s.starts_with("child ")));
     assert!(
         super::revoke_item_worker(&tag, "item-1", 2, None)

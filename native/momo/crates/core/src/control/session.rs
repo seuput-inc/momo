@@ -71,11 +71,22 @@ pub(crate) fn issue(
     let Some(backend) = spec.backend else {
         return Ok(());
     };
+    let proof = issue_for_lane(&spec.session_id, backend, generation, epoch)?;
+    spec.env.insert(ENV.to_owned(), proof);
+    Ok(())
+}
+
+pub(crate) fn issue_for_lane(
+    lane: &str,
+    backend: BackendId,
+    generation: u64,
+    epoch: &Arc<AtomicU64>,
+) -> std::io::Result<String> {
     let mut bytes = [0; 32];
     crate::sys::random(&mut bytes)?;
     let proof = crate::hex(&bytes);
     let lease = Lease {
-        lane: spec.session_id.clone(),
+        lane: lane.to_owned(),
         backend,
         epoch: Arc::downgrade(epoch),
         generation,
@@ -83,8 +94,7 @@ pub(crate) fn issue(
     let mut leases = LEASES.lock().unwrap_or_else(|p| p.into_inner());
     leases.retain(|_, lease| lease.valid());
     leases.insert(crate::sha256_hex(proof.as_bytes()), Arc::new(lease));
-    spec.env.insert(ENV.to_owned(), proof);
-    Ok(())
+    Ok(proof)
 }
 
 #[cfg(test)]

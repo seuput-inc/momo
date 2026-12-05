@@ -1498,7 +1498,7 @@ pub(crate) fn native_lane(
                     && !tab.viewing
                     && tab.device.is_none()
                     && tab.status.is_up()
-                    && tab.backend == Some(backend)
+                    && tab.backend.unwrap_or(crate::agent::BackendId::Omp) == backend
                     && tab.lane_tab.as_deref() == Some(lane)
                     && tab
                         .session_path
