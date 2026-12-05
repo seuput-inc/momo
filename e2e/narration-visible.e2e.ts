@@ -1,7 +1,7 @@
 /**
  * What the agent writes to the person in a reply that also calls tools stays in the chat: the owner saw such text
  * stream in and vanish once the tools started (6 Nov 2026), folded into the collapsed work card. Live (the call still
- * running), finished, and after a reload. `OMP_GUI_ANSWER_VISIBLE_SHOTS=<dir>` saves a screenshot of each.
+ * running), finished, and after a reload. `MOMO_ANSWER_VISIBLE_SHOTS=<dir>` saves a screenshot of each.
  */
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
@@ -11,7 +11,7 @@ import { NARRATION_TEXT } from "./fixture/narration";
 import { exitApp, launchApp } from "./harness";
 
 async function capture(page: Page, name: string) {
-	const directory = process.env.OMP_GUI_ANSWER_VISIBLE_SHOTS;
+	const directory = process.env.MOMO_ANSWER_VISIBLE_SHOTS;
 	if (!directory) return;
 	await fs.mkdir(directory, { recursive: true });
 	await page.screenshot({ path: path.join(directory, `${name}.png`) });

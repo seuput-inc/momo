@@ -9,18 +9,18 @@ import { countIpc, measure, PROBE, type Probe, type Ready } from "./frame-probe"
 import { exitApp, fixtureOmp } from "./harness";
 
 // Opt-in audit of the user's real shape: a very long session open while a live
-// work card runs. OMP_GUI_LIVE_SESSION_SOURCE names a stock session file; the
+// work card runs. MOMO_LIVE_SESSION_SOURCE names a stock session file; the
 // app only ever sees a private copy-on-write clone of it and its artifact dir.
 // The fake omp serves that copy as its transcript and streams work frames, so
-// no model is called. OMP_GUI_BASELINE_DIR (a checkout root holding a built
+// no model is called. MOMO_BASELINE_DIR (a checkout root holding a built
 // `out/`) adds an interleaved "before" subject.
 
 test("long real session with a live work card: open, scroll, idle and streaming cost", async () => {
-	const source = process.env.OMP_GUI_LIVE_SESSION_SOURCE;
+	const source = process.env.MOMO_LIVE_SESSION_SOURCE;
 	test.skip(!source, "Explicit isolated live-session audit");
 	if (!source) return;
 	test.setTimeout(1_800_000);
-	const runs = Number(process.env.OMP_GUI_LIVE_SESSION_RUNS ?? 2);
+	const runs = Number(process.env.MOMO_LIVE_SESSION_RUNS ?? 2);
 	const journal = (await fs.readFile(source, "utf8")).split("\n").filter(Boolean);
 	const tail = journal
 		.map(
@@ -37,8 +37,8 @@ test("long real session with a live work card: open, scroll, idle and streaming 
 	if (tail?.message?.timestamp === undefined) throw new Error("Session has no terminal assistant row");
 	const tailKey = `message-assistant-${tail.message.timestamp}`;
 	const subjects = [
-		{ name: "after", root: process.env.OMP_GUI_CANDIDATE_DIR ?? process.cwd() },
-		...(process.env.OMP_GUI_BASELINE_DIR ? [{ name: "before", root: process.env.OMP_GUI_BASELINE_DIR }] : []),
+		{ name: "after", root: process.env.MOMO_CANDIDATE_DIR ?? process.cwd() },
+		...(process.env.MOMO_BASELINE_DIR ? [{ name: "before", root: process.env.MOMO_BASELINE_DIR }] : []),
 	];
 	const results: object[] = [];
 	for (let run = 0; run < runs; run++)
@@ -65,8 +65,8 @@ test("long real session with a live work card: open, scroll, idle and streaming 
 				PI_CONFIG_DIR: path.relative(os.homedir(), profile),
 				OMP_PROFILE: "",
 				PI_PROFILE: "",
-				OMP_GUI_OMP: await fixtureOmp(profile),
-				OMP_GUI_TEST_SEED_SESSION: copy,
+				MOMO_OMP: await fixtureOmp(profile),
+				MOMO_TEST_SEED_SESSION: copy,
 			};
 			Reflect.deleteProperty(env, "ELECTRON_RUN_AS_NODE");
 			const app = await electron.launch({
@@ -90,14 +90,14 @@ test("long real session with a live work card: open, scroll, idle and streaming 
 				await page.reload();
 				await expect(page.locator(`[data-row-key=${JSON.stringify(tailKey)}]`)).toBeVisible({ timeout: 120_000 });
 				const openMs = Math.round(performance.now() - opened);
-				// What-if knob: OMP_GUI_LIVE_SESSION_CSS adds a stylesheet (e.g. one animation
+				// What-if knob: MOMO_LIVE_SESSION_CSS adds a stylesheet (e.g. one animation
 				// switched off) so a window's cost can be attributed to it.
-				if (process.env.OMP_GUI_LIVE_SESSION_CSS)
-					await page.addStyleTag({ content: process.env.OMP_GUI_LIVE_SESSION_CSS });
-				// What-if knob: OMP_GUI_LIVE_SESSION_DROP_RULES (a regular expression) deletes every style
+				if (process.env.MOMO_LIVE_SESSION_CSS)
+					await page.addStyleTag({ content: process.env.MOMO_LIVE_SESSION_CSS });
+				// What-if knob: MOMO_LIVE_SESSION_DROP_RULES (a regular expression) deletes every style
 				// rule whose selector matches it, at any depth (@layer, @media, @supports), so a rule's
 				// style-invalidation cost can be attributed to it.
-				if (process.env.OMP_GUI_LIVE_SESSION_DROP_RULES)
+				if (process.env.MOMO_LIVE_SESSION_DROP_RULES)
 					console.log(
 						"dropped rules:",
 						await page.evaluate(source => {
@@ -114,16 +114,16 @@ test("long real session with a live work card: open, scroll, idle and streaming 
 							};
 							for (const sheet of document.styleSheets) prune(sheet.cssRules, at => sheet.deleteRule(at));
 							return dropped;
-						}, process.env.OMP_GUI_LIVE_SESSION_DROP_RULES),
+						}, process.env.MOMO_LIVE_SESSION_DROP_RULES),
 					);
 				const cdp = await page.context().newCDPSession(page);
 				await cdp.send("HeapProfiler.collectGarbage");
 				const openHeapMb = Math.round((await cdp.send("Runtime.getHeapUsage")).usedSize / 1048576);
 				await page.waitForTimeout(2000);
-				// OMP_GUI_LIVE_SESSION_PHASES: a comma list of idle, scroll, stream, panel, type
+				// MOMO_LIVE_SESSION_PHASES: a comma list of idle, scroll, stream, panel, type
 				// and tab (default all of them, in that order).
 				const phases = new Set(
-					(process.env.OMP_GUI_LIVE_SESSION_PHASES ?? "idle,scroll,stream,panel,type,tab").split(","),
+					(process.env.MOMO_LIVE_SESSION_PHASES ?? "idle,scroll,stream,panel,type,tab").split(","),
 				);
 				const idle = phases.has("idle") ? await measure(app, page, `${subject.name}-${run}-idle`, 10) : undefined;
 				// Scroll up through history: the virtualizer mounts and measures new rows.
@@ -135,9 +135,9 @@ test("long real session with a live work card: open, scroll, idle and streaming 
 				// wheel once it reaches its top, which stalled the scroll mid-history.
 				const pointer = { x: box.x + 12, y: box.y + box.height / 2 };
 				await page.mouse.move(pointer.x, pointer.y);
-				// OMP_GUI_LIVE_SESSION_WHEEL_STEPS shortens the scroll, e.g. to stop before
+				// MOMO_LIVE_SESSION_WHEEL_STEPS shortens the scroll, e.g. to stop before
 				// history a baseline cannot reach.
-				const wheelSteps = phases.has("scroll") ? Number(process.env.OMP_GUI_LIVE_SESSION_WHEEL_STEPS ?? 60) : 0;
+				const wheelSteps = phases.has("scroll") ? Number(process.env.MOMO_LIVE_SESSION_WHEEL_STEPS ?? 60) : 0;
 				const scroll = phases.has("scroll")
 					? await measure(app, page, `${subject.name}-${run}-scroll`, 8, async () => {
 							for (let step = 0; step < wheelSteps; step++) {
@@ -256,7 +256,7 @@ test("long real session with a live work card: open, scroll, idle and streaming 
 					: undefined;
 				// Tabs: ⌘T opens a second tab (the fake omp seeds every tab with this
 				// session, so it opens the same long transcript), then ⌃⇥ switches
-				// between the two (OMP_GUI_LIVE_SESSION_SWITCH_KEY picks another chord,
+				// between the two (MOMO_LIVE_SESSION_SWITCH_KEY picks another chord,
 				// e.g. Meta+Shift+BracketRight, v0.29's next-tab without the switcher).
 				const tabs = phases.has("tab")
 					? await (async () => {
@@ -282,7 +282,7 @@ test("long real session with a live work card: open, scroll, idle and streaming 
 							await page.waitForTimeout(1000);
 							const switching = await measure(app, page, `${subject.name}-${run}-tab-switch`, 8, async () => {
 								for (const target of [first, second, first, second]) {
-									await page.keyboard.press(process.env.OMP_GUI_LIVE_SESSION_SWITCH_KEY ?? "Control+Tab");
+									await page.keyboard.press(process.env.MOMO_LIVE_SESSION_SWITCH_KEY ?? "Control+Tab");
 									switchMs.push(await latency("pane", target));
 									await page.waitForTimeout(1000);
 								}
@@ -312,7 +312,7 @@ test("long real session with a live work card: open, scroll, idle and streaming 
 				console.log(JSON.stringify(result));
 				await fs.mkdir("test-results", { recursive: true });
 				await fs.writeFile(
-					process.env.OMP_GUI_LIVE_SESSION_OUT ?? "test-results/live-session-performance.json",
+					process.env.MOMO_LIVE_SESSION_OUT ?? "test-results/live-session-performance.json",
 					JSON.stringify(results, null, 2),
 				);
 				expect(errors).toEqual([]);

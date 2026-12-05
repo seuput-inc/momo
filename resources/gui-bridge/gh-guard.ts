@@ -1,6 +1,6 @@
 /**
  * The `gh` every Momo session finds first on its PATH (launchers in `gh-bin/`, the folder main puts first on a tab
- * omp's PATH, `OMP_GUI_GH_GUARD`; rules in gh-guard-core.ts, `.momo/rules/waste-guards.md` › Guard 6). It runs for every
+ * omp's PATH, `MOMO_GH_GUARD`; rules in gh-guard-core.ts, `.momo/rules/waste-guards.md` › Guard 6). It runs for every
  * `gh` an agent's command starts, piped or from a script: a finished run's or job's log comes from this session's scratch
  * folder after its first fetch, a wide read is refused below the quota floor, a watch refreshes at most once a minute.
  * A command the person runs (the composer's `!`, a terminal) carries no `PI_TOOL_CALL_ID` (stock sets it only for the
@@ -142,7 +142,7 @@ export function refusedFile(scratch: string, toolCallId: string): string {
 
 function refuse(message: string, env: NodeJS.ProcessEnv): never {
 	process.stderr.write(`${message}\n`);
-	const scratch = env.OMP_GUI_SCRATCH;
+	const scratch = env.MOMO_SCRATCH;
 	const id = env.PI_TOOL_CALL_ID;
 	if (scratch && id) {
 		try {
@@ -234,7 +234,7 @@ async function serveLog(
 	wide: boolean,
 	env: NodeJS.ProcessEnv,
 ): Promise<never> {
-	const scratch = env.OMP_GUI_SCRATCH;
+	const scratch = env.MOMO_SCRATCH;
 	const floorCheck = () => {
 		const refused = wide ? wideRefusal(args, "core", gh, env) : undefined;
 		if (refused) refuse(refused, env);

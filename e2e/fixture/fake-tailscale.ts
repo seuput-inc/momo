@@ -10,8 +10,8 @@
  * script on POSIX, `tailscale.cmd` on Windows, in a folder with a space) plus a second one that stands in for
  * "open the Tailscale app", and returns the environment to launch the app with. Variables, all set by that helper:
  *
- * - `OMP_GUI_TAILSCALE`: the CLI the app uses instead of searching the machine (this file's launcher).
- * - `OMP_GUI_TEST_TAILSCALE_OPEN`: what the app runs for "start the Tailscale app" (`open -a Tailscale` on a real
+ * - `MOMO_TAILSCALE`: the CLI the app uses instead of searching the machine (this file's launcher).
+ * - `MOMO_TEST_TAILSCALE_OPEN`: what the app runs for "start the Tailscale app" (`open -a Tailscale` on a real
  *   Mac), so a test never opens the user's own Tailscale. It starts the fake daemon: `daemon: "up"` and
  *   `backendState: <afterStart>` (default `Running`).
  * - `FAKE_TAILSCALE_STATE`: the scenario file (`FakeTailscaleScenario`). Edit it between steps (sign in:

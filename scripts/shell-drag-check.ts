@@ -164,7 +164,7 @@ async function main(): Promise<void> {
 			PI_CONFIG_DIR: path.relative(os.homedir(), profile),
 			OMP_PROFILE: "",
 			PI_PROFILE: "",
-			OMP_GUI_OMP: await fixtureOmp(profile),
+			MOMO_OMP: await fixtureOmp(profile),
 		},
 		stdio: ["ignore", "pipe", "pipe"],
 	});

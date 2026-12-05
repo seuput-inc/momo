@@ -21,7 +21,7 @@ test.beforeEach(async () => {
 	const agent = path.join(profile, "agent");
 	await Promise.all([fs.mkdir(project), fs.mkdir(desktop), fs.mkdir(agent)]);
 	await fs.writeFile(path.join(desktop, "prefs.json"), JSON.stringify({ language: "en", firstRunComplete: true }));
-	app = await launchApp({ project, desktop, agent, profile, env: { OMP_GUI_HEADLESS: "1" } });
+	app = await launchApp({ project, desktop, agent, profile, env: { MOMO_HEADLESS: "1" } });
 	page = await app.firstWindow();
 	errors = [];
 	page.on("pageerror", error => errors.push(error.message));

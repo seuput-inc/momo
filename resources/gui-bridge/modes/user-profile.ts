@@ -1,7 +1,7 @@
 /**
  * User profile: Settings › General › Profile (how the agent addresses the
  * user, their development experience; contracts in ./user-profile-contracts.ts).
- * Main passes the stored profile as JSON in `OMP_GUI_USER_PROFILE` at spawn,
+ * Main passes the stored profile as JSON in `MOMO_USER_PROFILE` at spawn,
  * then `user_profile_set` whenever it changes, so open sessions follow from
  * their next turn. Stock omp has no such setting, so the public
  * `before_agent_start` hook appends one section, exactly like
@@ -33,7 +33,7 @@ function fromEnv(raw: string | undefined): UserProfile {
 }
 
 /** The section every hooked prompt gets; undefined = none. */
-let instruction = userProfileInstruction(fromEnv(process.env.OMP_GUI_USER_PROFILE));
+let instruction = userProfileInstruction(fromEnv(process.env.MOMO_USER_PROFILE));
 
 /** Called once per extension instance (main and every subagent rebinding) by index.ts. */
 export function install(pi: UserProfileHost): void {

@@ -5,7 +5,7 @@
  * no rail and keeps the two-column grid, where an odd count leaves its last cell at a column's width and a phone's
  * cells are 44 px. Under a finger each rail button takes the rail's whole width, and the keyboard focus in a list keeps
  * its item (or goes to the toggle) across the touch tablet's 860 px switch between the docked list and the drawer.
- * `OMP_GUI_SIDEBAR_NAV_SHOTS=<dir>` writes all captures there. The Korean before/after case otherwise writes to test-results.
+ * `MOMO_SIDEBAR_NAV_SHOTS=<dir>` writes all captures there. The Korean before/after case otherwise writes to test-results.
  */
 import * as fs from "node:fs/promises";
 import { createServer as createNetServer } from "node:net";
@@ -16,7 +16,7 @@ import { RAIL_PX } from "../src/shared/boot-shell-geometry";
 import { expectTouchInput, reassertTouch } from "./fixture/touch-emulation";
 import { animationsDone, hitSizes } from "./harness";
 
-const SHOTS = process.env.OMP_GUI_SIDEBAR_NAV_SHOTS;
+const SHOTS = process.env.MOMO_SIDEBAR_NAV_SHOTS;
 
 // A cold Vite dev server can reload once while it optimizes dependencies; a second try is that, not a flake.
 test.describe.configure({ retries: 1 });

@@ -57,16 +57,16 @@ function listening(): Promise<number> {
 
 // GET reaches the real worker's method check only after authentication. Nothing in a failure prints the bearer.
 async function status(env: Record<string, string>): Promise<number> {
-	const response = await fetch(new URL("/memory", env.OMP_GUI_MCP_HUB), {
-		headers: { authorization: env.OMP_GUI_MCP_AUTH, connection: "close" },
+	const response = await fetch(new URL("/memory", env.MOMO_MCP_HUB), {
+		headers: { authorization: env.MOMO_MCP_AUTH, connection: "close" },
 	});
 	return response.status;
 }
 
 async function launch() {
-	const { OMP_GUI_MCP_HUB, OMP_GUI_MCP_AUTH } = await hub.ompEnv();
-	if (!OMP_GUI_MCP_HUB || !OMP_GUI_MCP_AUTH) throw new Error("The fixture MCP hub did not listen");
-	return { OMP_GUI_MCP_HUB, OMP_GUI_MCP_AUTH };
+	const { MOMO_MCP_HUB, MOMO_MCP_AUTH } = await hub.ompEnv();
+	if (!MOMO_MCP_HUB || !MOMO_MCP_AUTH) throw new Error("The fixture MCP hub did not listen");
+	return { MOMO_MCP_HUB, MOMO_MCP_AUTH };
 }
 
 it("shares one below-normal worker across concurrent launches and a crashed worker's replacement", async () => {
@@ -80,7 +80,7 @@ it("shares one below-normal worker across concurrent launches and a crashed work
 	expect(starts).toHaveLength(1);
 	expect(getPriority(pid)).toBe(constants.priority.PRIORITY_BELOW_NORMAL);
 	expect(getPriority(parent)).toBe(parentPriority);
-	expect(tab.OMP_GUI_MCP_HUB).toBe(scheduled.OMP_GUI_MCP_HUB);
+	expect(tab.MOMO_MCP_HUB).toBe(scheduled.MOMO_MCP_HUB);
 	expect(await status(scheduled)).toBe(405);
 	const again = listening();
 	process.kill(pid, "SIGKILL");
@@ -108,7 +108,7 @@ it("will not move a published port when it is busy; demand revives the spent lad
 	expect(() => process.kill(pid, 0)).toThrow();
 	const blocker = createServer(socket => socket.destroy());
 	const blocked = once(blocker, "listening");
-	blocker.listen(Number(new URL(tab.OMP_GUI_MCP_HUB).port), "127.0.0.1");
+	blocker.listen(Number(new URL(tab.MOMO_MCP_HUB).port), "127.0.0.1");
 	await blocked;
 	try {
 		const exhausted = once(events, "exhausted");
@@ -155,6 +155,6 @@ it("a new app does not accept the previous app's bearer", async () => {
 	client = new CoreProcess({ binary: () => nativeBinPath("momo-core") });
 	hub = new McpHub({ memoryStateFile: join(dir, "recall.json") }, client);
 	const fresh = await launch();
-	expect(await status({ ...fresh, OMP_GUI_MCP_AUTH: old.OMP_GUI_MCP_AUTH })).toBe(401);
+	expect(await status({ ...fresh, MOMO_MCP_AUTH: old.MOMO_MCP_AUTH })).toBe(401);
 	expect(await status(fresh)).toBe(405);
 });

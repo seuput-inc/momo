@@ -3,8 +3,8 @@
  * (sidebar, title bar, composer chips), the composer's + menu, the help menu,
  * the session menu, the command palette, the side panel and a session-view sheet (Background tasks),
  * and every Settings section (scrolled page by page), in light/dark × en/ko
- * plus a narrow window. Opt-in: `OMP_GUI_UX_CAPTURES=<dir>`; on the fake omp
- * unless `OMP_GUI_UX_REAL=1`, which runs the system omp on an empty agent dir
+ * plus a narrow window. Opt-in: `MOMO_UX_CAPTURES=<dir>`; on the fake omp
+ * unless `MOMO_UX_REAL=1`, which runs the system omp on an empty agent dir
  * (no credentials) the way a first-time user meets it.
  */
 import * as fs from "node:fs/promises";
@@ -14,8 +14,8 @@ import { type ElectronApplication, expect, type Page, test } from "@playwright/t
 import { _electron as electron } from "playwright";
 import { exitApp, fixtureOmp } from "./harness";
 
-const CAPTURES = process.env.OMP_GUI_UX_CAPTURES ?? "";
-const REAL = process.env.OMP_GUI_UX_REAL === "1";
+const CAPTURES = process.env.MOMO_UX_CAPTURES ?? "";
+const REAL = process.env.MOMO_UX_REAL === "1";
 
 const LABELS = {
 	en: {
@@ -55,16 +55,12 @@ async function launch(
 		PI_CONFIG_DIR: path.relative(os.homedir(), profile),
 		OMP_PROFILE: "",
 		PI_PROFILE: "",
-		...(REAL ? {} : { OMP_GUI_OMP: await fixtureOmp(profile) }),
+		...(REAL ? {} : { MOMO_OMP: await fixtureOmp(profile) }),
 	};
 	Reflect.deleteProperty(env, "ELECTRON_RUN_AS_NODE");
-	if (REAL) Reflect.deleteProperty(env, "OMP_GUI_OMP");
+	if (REAL) Reflect.deleteProperty(env, "MOMO_OMP");
 	const app = await electron.launch({
-		args: [
-			path.resolve(process.env.OMP_GUI_E2E_OUT ?? "out", "main/index.js"),
-			project,
-			`--user-data-dir=${desktop}`,
-		],
+		args: [path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js"), project, `--user-data-dir=${desktop}`],
 		env,
 	});
 	const page = await app.firstWindow();
@@ -86,7 +82,7 @@ async function resize(app: ElectronApplication, page: Page, width: number, heigh
 for (const language of ["en", "ko"] as const)
 	for (const theme of ["light", "dark"] as const)
 		test(`ux captures (${language} ${theme})`, async () => {
-			test.skip(!CAPTURES, "OMP_GUI_UX_CAPTURES=<dir> captures every entry point");
+			test.skip(!CAPTURES, "MOMO_UX_CAPTURES=<dir> captures every entry point");
 			test.setTimeout(240_000);
 			const label = LABELS[language];
 			const { app, page } = await launch(language, theme);

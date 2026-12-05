@@ -58,7 +58,7 @@ const APPROVAL_MODES: [&str; 4] = ["yolo", "write", "always-ask-cached", "always
 const SKILL_PROJECTS_MAX: usize = 20;
 /// The environment variable a bot chat's omp starts with its owner's host MCP scope in (the bridge's
 /// `extensions/mcp-bot-scope.ts` `BOT_HOST_MCP_ENV`).
-pub(crate) const BOT_HOST_MCP_ENV: &str = "OMP_GUI_BOT_HOST_MCP";
+pub(crate) const BOT_HOST_MCP_ENV: &str = "MOMO_BOT_HOST_MCP";
 /// What the memory upkeep routine asks of the bot (Orca's bot tidy-up, `BotTidyUpSection.tsx`): its changes, which the
 /// core checks and writes (`bot_memory.rs`: the topic files and the archive first, then MEMORY.md; the history row the
 /// bot page reviews and undoes), never the files edited by the model. It asks for no copy of anything.

@@ -23,9 +23,9 @@ test("@smoke deleting sessions removes them from the sidebar and the disk, and a
 		PI_CONFIG_DIR: path.relative(os.homedir(), root),
 		OMP_PROFILE: "",
 		PI_PROFILE: "",
-		OMP_GUI_TEST_MOMO_HOME: home,
-		OMP_GUI_OMP: await fixtureOmp(root),
-		OMP_GUI_TEST_SESSION_FILES: "1",
+		MOMO_TEST_MOMO_HOME: home,
+		MOMO_OMP: await fixtureOmp(root),
+		MOMO_TEST_SESSION_FILES: "1",
 	});
 	Reflect.deleteProperty(env, "ELECTRON_RUN_AS_NODE");
 	// The fake omp's journal format: title slot, header, one exchange.

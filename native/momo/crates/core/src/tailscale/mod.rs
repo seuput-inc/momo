@@ -402,7 +402,7 @@ pub(crate) async fn setup_install(
     let located = locate(
         LocateParams {
             platform,
-            forced: env.get("OMP_GUI_TAILSCALE").cloned(),
+            forced: env.get("MOMO_TAILSCALE").cloned(),
             pref: None,
             program_files: [
                 env.get("ProgramFiles").cloned(),

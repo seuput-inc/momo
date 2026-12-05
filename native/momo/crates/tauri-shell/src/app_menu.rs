@@ -371,11 +371,11 @@ fn hit(hit: Hit) {
     }
 }
 
-/// `menu.testClick {menu: "app" | "tray", label}`: the test inspector's click (`OMP_GUI_TEST_NODE_INSPECT=1`, Node's
+/// `menu.testClick {menu: "app" | "tray", label}`: the test inspector's click (`MOMO_TEST_NODE_INSPECT=1`, Node's
 /// `__momoMenus`) on the item named `label`, chosen as a person chooses it. scripts/mac-launch-check.sh quits from
 /// both menus with it and e2e/desktop.e2e.ts checks for updates. UI thread.
 pub fn test_click(call: Call) {
-    if std::env::var("OMP_GUI_TEST_NODE_INSPECT").as_deref() != Ok("1") {
+    if std::env::var("MOMO_TEST_NODE_INSPECT").as_deref() != Ok("1") {
         return call.unsupported();
     }
     let label = call.str("label").unwrap_or_default();

@@ -10,10 +10,10 @@ import { closeBrowser, launchBrowser } from "./harness";
  * 360 / 390 / 412 px): every row of the sheet is ONE line (label + control, the explanation behind an (i) glyph, no
  * paragraph), small switches sit two to a row as icon tiles, the segmented choices are one row, and nothing of the
  * controls row runs under Stop/Send. Every composer sheet scrolls in ONE container with no drawn scrollbar track
- * (Chromium Pixel 8 and WebKit iPhone 15). OMP_GUI_RUN_SHEET=<dir> writes `<state>-<width>-<theme>-<lang>.png` captures.
+ * (Chromium Pixel 8 and WebKit iPhone 15). MOMO_RUN_SHEET=<dir> writes `<state>-<width>-<theme>-<lang>.png` captures.
  */
 
-const captures = process.env.OMP_GUI_RUN_SHEET;
+const captures = process.env.MOMO_RUN_SHEET;
 
 type Lang = "en" | "ko";
 type Theme = "light" | "dark";
@@ -312,7 +312,7 @@ for (const width of WIDTHS) {
 for (const lang of ["ko", "en"] as const) {
 	for (const theme of ["dark", "light"] as const) {
 		test(`captures the composer and the Run sheet at 390 · ${theme} · ${lang}`, async () => {
-			test.skip(!captures, "OMP_GUI_RUN_SHEET not set");
+			test.skip(!captures, "MOMO_RUN_SHEET not set");
 			const opts = { lang, theme };
 			const page = await openPhone({ ...opts, height: 1000 });
 			try {

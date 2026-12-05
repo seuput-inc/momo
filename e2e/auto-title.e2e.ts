@@ -41,8 +41,8 @@ async function launch(
 		agent,
 		profile,
 		env: {
-			OMP_GUI_TEST_RECORD: record,
-			OMP_GUI_TEST_AUTO_TITLE: JSON.stringify(options.script ?? {}),
+			MOMO_TEST_RECORD: record,
+			MOMO_TEST_AUTO_TITLE: JSON.stringify(options.script ?? {}),
 			// An omp session running the suite exports it; the app under test reads the user's own environment.
 			PI_NO_TITLE: undefined,
 		},

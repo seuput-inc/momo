@@ -7,7 +7,7 @@
  * - `even`: new sessions take the accounts in turn; blocked accounts are
  *   skipped until their reset and a 429 still fails over.
  *
- * Main passes the mode to omp as `OMP_GUI_ACCOUNT_ROTATION` at spawn and
+ * Main passes the mode to omp as `MOMO_ACCOUNT_ROTATION` at spawn and
  * through the bridge's `account_rotation_set` on change and on connect; the
  * gui-bridge (resources/gui-bridge/account-rotation.ts) applies even mode. A
  * paired host's tabs follow the host's own pref.

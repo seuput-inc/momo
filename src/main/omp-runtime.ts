@@ -2,7 +2,7 @@
  * The user's installed omp CLI. The GUI drives the system omp (so `omp update`
  * reaches the GUI directly) instead of bundling an agent build.
  *
- * Resolution: `OMP_GUI_OMP` (dev/test override), then every PATH entry — the
+ * Resolution: `MOMO_OMP` (dev/test override), then every PATH entry — the
  * inherited PATH merged with the login-shell PATH, because a Finder-launched
  * app inherits launchd's bare PATH — then the well-known install locations.
  * The npm/bun build of omp is a `#!/usr/bin/env bun` script, so every spawn
@@ -304,7 +304,7 @@ function runOmp(
 /** Find omp among the lookup's candidates (`resolveOmpAmong`); the override, when set, is the only candidate. */
 export async function resolveOmp(): Promise<OmpResolution> {
 	const basePath = await spawnPath();
-	const override = process.env.OMP_GUI_OMP;
+	const override = process.env.MOMO_OMP;
 	const candidates = override
 		? existsSync(override)
 			? [override]
@@ -315,7 +315,7 @@ export async function resolveOmp(): Promise<OmpResolution> {
 	return override
 		? {
 				ok: false,
-				error: `OMP_GUI_OMP points at a missing file (${override}).`,
+				error: `MOMO_OMP points at a missing file (${override}).`,
 				reason: { kind: "override-missing", path: override },
 			}
 		: { ok: false, error: `omp not found. ${INSTALL_HINT}`, reason: { kind: "not-found" } };

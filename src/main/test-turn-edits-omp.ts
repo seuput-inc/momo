@@ -16,7 +16,7 @@ export interface TurnPageRequest {
 
 const { messages, onPage }: TurnFixture = JSON.parse(readFileSync("transcript.json", "utf8"));
 writeFileSync("pages.jsonl", "");
-const address = process.env.OMP_GUI_BRIDGE;
+const address = process.env.MOMO_BRIDGE;
 if (!address) throw new Error("stand-in needs a GUI bridge address");
 createServer(socket => {
 	createInterface({ input: socket }).on("line", line => {

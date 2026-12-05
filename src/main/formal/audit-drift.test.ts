@@ -1,7 +1,7 @@
 /**
  * The drift audit's findings (covers, drift, verify-all, report, graph), each pinned by a case named after it.
  * Git cases use throwaway repositories with the user's git configuration switched off; the cases that run a real
- * model need the TLC toolchain and run with `OMP_GUI_REAL_FORMAL=1` (cache: `MOMO_FORMAL_CACHE`).
+ * model need the TLC toolchain and run with `MOMO_REAL_FORMAL=1` (cache: `MOMO_FORMAL_CACHE`).
  */
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -34,7 +34,7 @@ import {
 } from "../../../resources/momo-builtin/formal/skills/momo-formal-verify/scripts/verify-all";
 
 const SKILL = path.join(__dirname, "../../../resources/momo-builtin/formal/skills/momo-formal-verify");
-const REAL = process.env.OMP_GUI_REAL_FORMAL === "1";
+const REAL = process.env.MOMO_REAL_FORMAL === "1";
 const CACHE = process.env.MOMO_FORMAL_CACHE ?? path.join(os.tmpdir(), "formal-cache");
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), "formal-audit-drift-"));
 

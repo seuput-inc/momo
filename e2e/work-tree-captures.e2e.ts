@@ -1,5 +1,5 @@
 /**
- * Opt-in captures of the family and its cost (the Work tree sheet) (`OMP_GUI_WORK_TREE_SHOTS=<dir>`), on the dev harness
+ * Opt-in captures of the family and its cost (the Work tree sheet) (`MOMO_WORK_TREE_SHOTS=<dir>`), on the dev harness
  * (`vite.harness.config.ts`): a session with running and finished subagents (each with a model, role and cost), two
  * sessions its agent opened (one on a paired device, on a metered provider), and the harness's unused
  * worktrees (`dev-harness/fixture-work-tree.ts`). Writes `<surface>-<view>-<theme>-<lang>.png` for desktop
@@ -14,7 +14,7 @@ import * as path from "node:path";
 import { type Browser, chromium, expect, type Page, test } from "@playwright/test";
 import { createServer, type ViteDevServer } from "vite";
 
-const SHOTS = process.env.OMP_GUI_WORK_TREE_SHOTS;
+const SHOTS = process.env.MOMO_WORK_TREE_SHOTS;
 
 let server: ViteDevServer | undefined;
 let origin = "";

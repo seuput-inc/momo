@@ -6,12 +6,12 @@ import { createServer, type ViteDevServer } from "vite";
 // Opt-in Retina 2x Before/After captures for Wave C (viewport jump rail + unread new-rows pill,
 // rich link preview cards, centered turn dividers, floating message action bar & error notice).
 // Usage:
-//   OMP_GUI_WAVEC_SHOTS=/Users/seuput/.orca/bots/bot-2/memory/chat-ui-wave-c \
-//   OMP_GUI_WAVEC_PHASE=before \
+//   MOMO_WAVEC_SHOTS=/Users/seuput/.orca/bots/bot-2/memory/chat-ui-wave-c \
+//   MOMO_WAVEC_PHASE=before \
 //   bunx playwright test e2e/chat-wave-c-captures.e2e.ts
 
-const captureDir = process.env.OMP_GUI_WAVEC_SHOTS;
-const phase = process.env.OMP_GUI_WAVEC_PHASE === "after" ? "after" : "before";
+const captureDir = process.env.MOMO_WAVEC_SHOTS;
+const phase = process.env.MOMO_WAVEC_PHASE === "after" ? "after" : "before";
 
 let server: ViteDevServer | undefined;
 let origin = "";

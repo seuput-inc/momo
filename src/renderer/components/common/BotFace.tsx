@@ -6,7 +6,7 @@
  * re-rendering: it acts out `presence`, glances at a pointer passing close and bounces when pressed.
  *
  * Still at rest under reduced motion, and in test runs (the `botFaces` pref is `"rest"`: main sets it under
- * OMP_GUI_HEADLESS unless OMP_GUI_TEST_BOT_FACES=1, the dev harness unless `?faces=1`), so captures stay the same. Off
+ * MOMO_HEADLESS unless MOMO_TEST_BOT_FACES=1, the dev harness unless `?faces=1`), so captures stay the same. Off
  * screen or in a hidden window it keeps no timer and asks for no frame. Decorative: whoever draws it names the bot.
  */
 import { useEffect, useId, useMemo, useRef } from "react";

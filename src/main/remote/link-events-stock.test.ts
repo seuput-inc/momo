@@ -122,7 +122,7 @@ async function run(url: string): Promise<Frame[]> {
 		OMP_PROFILE: "",
 		PI_PROFILE: "",
 	};
-	for (const key of ["ELECTRON_RUN_AS_NODE", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OMP_GUI_BRIDGE"])
+	for (const key of ["ELECTRON_RUN_AS_NODE", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "MOMO_BRIDGE"])
 		Reflect.deleteProperty(env, key);
 	const child: ChildProcessWithoutNullStreams = spawn(
 		OMP_COMMAND.file,

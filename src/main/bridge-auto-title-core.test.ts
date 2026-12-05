@@ -52,7 +52,7 @@ describe("auto title contracts", () => {
 	});
 
 	it("parses the spawn env", () => {
-		expect(AUTO_TITLE_ENV).toBe("OMP_GUI_AUTO_TITLE");
+		expect(AUTO_TITLE_ENV).toBe("MOMO_AUTO_TITLE");
 		expect(parseAutoTitleEnv(undefined)).toEqual(DEFAULT_AUTO_TITLE);
 		expect(parseAutoTitleEnv("not json")).toEqual(DEFAULT_AUTO_TITLE);
 		expect(parseAutoTitleEnv('{"enabled":false,"evolve":false,"suppressed":true}')).toEqual({

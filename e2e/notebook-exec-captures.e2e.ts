@@ -1,7 +1,7 @@
 /**
  * Opt-in captures of unit 5 on the dev harness (`vite.harness.config.ts`): the notebook in Edit after Run all (a value
- * and an HTML table in its sandboxed frame). `OMP_GUI_NOTEBOOK_SHOTS=<dir>` writes `notebook-<theme>-<lang>.png` at
- * 1280×800; `OMP_GUI_NOTEBOOK_BEFORE=1` takes the same view on a checkout without it. Behaviour is covered by the unit
+ * and an HTML table in its sandboxed frame). `MOMO_NOTEBOOK_SHOTS=<dir>` writes `notebook-<theme>-<lang>.png` at
+ * 1280×800; `MOMO_NOTEBOOK_BEFORE=1` takes the same view on a checkout without it. Behaviour is covered by the unit
  * tests `panels-sidebar.md` names.
  */
 import * as fs from "node:fs/promises";
@@ -10,8 +10,8 @@ import * as path from "node:path";
 import { type Browser, chromium, expect, type Page, test } from "@playwright/test";
 import { createServer, type ViteDevServer } from "vite";
 
-const SHOTS = process.env.OMP_GUI_NOTEBOOK_SHOTS;
-const BEFORE = process.env.OMP_GUI_NOTEBOOK_BEFORE === "1";
+const SHOTS = process.env.MOMO_NOTEBOOK_SHOTS;
+const BEFORE = process.env.MOMO_NOTEBOOK_BEFORE === "1";
 
 let server: ViteDevServer | undefined;
 let origin = "";

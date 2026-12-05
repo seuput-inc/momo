@@ -75,8 +75,8 @@ async function launch(
 		agent,
 		profile,
 		env: {
-			OMP_GUI_TEST_RECORD: record,
-			OMP_GUI_TEST_SLOW_MODE: "1",
+			MOMO_TEST_RECORD: record,
+			MOMO_TEST_SLOW_MODE: "1",
 		},
 	});
 	const page = await app.firstWindow();

@@ -45,7 +45,7 @@ for (const [language, theme] of variants([
 		const bin = await fixtureOmp(root);
 		// Fake agent, real installed stock PTY.
 		const natives =
-			process.env.OMP_GUI_TEST_NATIVES ||
+			process.env.MOMO_TEST_NATIVES ||
 			path.join(os.homedir(), ".bun/install/global/node_modules/@oh-my-pi/pi-natives");
 		await fs.symlink(natives, path.join(path.dirname(bin), "node_modules/@oh-my-pi/pi-natives"), "junction");
 		const env = {
@@ -59,12 +59,12 @@ for (const [language, theme] of variants([
 			PI_CONFIG_DIR: "omp-config",
 			OMP_PROFILE: "",
 			PI_PROFILE: "",
-			OMP_GUI_OMP: bin,
+			MOMO_OMP: bin,
 		};
 		Reflect.deleteProperty(env, "ELECTRON_RUN_AS_NODE");
 		const app = await electron.launch({
 			args: [
-				path.resolve(process.env.OMP_GUI_E2E_OUT ?? "out", "main/index.js"),
+				path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js"),
 				project,
 				`--user-data-dir=${desktop}`,
 			],

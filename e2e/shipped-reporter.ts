@@ -12,12 +12,12 @@ export default class ShippedReporter implements Reporter {
 		const stem = test.title.replace(/[^a-z0-9-]+/gi, "-");
 		for (const [i, attachment] of result.attachments.entries()) {
 			if (attachment.contentType === "image/png" && attachment.path) {
-				copyFileSync(attachment.path, join(process.env.OMP_GUI_SHIPPED_CAPTURES!, `failure-${stem}-${i}.png`));
+				copyFileSync(attachment.path, join(process.env.MOMO_SHIPPED_CAPTURES!, `failure-${stem}-${i}.png`));
 			}
 		}
 	}
 
 	onEnd(): void {
-		writeFileSync(join(process.env.OMP_GUI_SHIPPED_CAPTURES!, "cases.json"), JSON.stringify(this.#cases, null, 2));
+		writeFileSync(join(process.env.MOMO_SHIPPED_CAPTURES!, "cases.json"), JSON.stringify(this.#cases, null, 2));
 	}
 }

@@ -1,7 +1,7 @@
 /**
  * Prompt origins (A85): which device typed each prompt of a session a paired
  * device used on this computer. Main gives a host tab's omp its device as
- * JSON in `OMP_GUI_PROMPT_ORIGIN` at spawn (a host runs one omp per device
+ * JSON in `MOMO_PROMPT_ORIGIN` at spawn (a host runs one omp per device
  * tab, so every prompt that omp receives comes from that device); the bridge
  * (prompt-origin.ts) journals one `momo.prompt-origin` custom entry per
  * user message, keyed by the message's timestamp. A transcript then labels
@@ -26,7 +26,7 @@ export interface PromptOrigin {
 	name: string;
 }
 
-/** `OMP_GUI_PROMPT_ORIGIN`: the device a host tab serves, plus the host's own name for untagged prompts. */
+/** `MOMO_PROMPT_ORIGIN`: the device a host tab serves, plus the host's own name for untagged prompts. */
 export interface PromptOriginEnv extends PromptOrigin {
 	hostName: string;
 }

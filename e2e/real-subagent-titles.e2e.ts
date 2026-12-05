@@ -6,7 +6,7 @@ import { baseTemp } from "../scripts/run-temp";
 import { exitApp } from "./harness";
 import { realOmpProfile } from "./real-omp";
 
-// Explicit opt-in audit on the user's small model (OMP_GUI_REAL_WORK=1): with the reply language Korean, the
+// Explicit opt-in audit on the user's small model (MOMO_REAL_WORK=1): with the reply language Korean, the
 // texts a person reads in the main agent's tool calls follow it. Stock's task tool has no `description` field, so
 // a subagent's title (`progress.description`) is stock's tiny-model label of the assignment; the prompt below is
 // English on purpose, so the language can only come from the reply-language section.
@@ -49,15 +49,15 @@ for (const [run, language, script] of [
 	[2, "Japanese", /[\u3040-\u30ff\u4e00-\u9fff]/],
 ] as const) {
 	test(`real omp: subagent titles and todo items follow the ${language} reply language (run ${run})`, async () => {
-		test.skip(process.env.OMP_GUI_REAL_WORK !== "1", "Opt-in model audit");
+		test.skip(process.env.MOMO_REAL_WORK !== "1", "Opt-in model audit");
 		test.setTimeout(420_000);
-		const evidenceDir = process.env.OMP_GUI_REAL_WORK_ARTIFACTS ?? path.join(baseTemp(), "momo-real-titles");
+		const evidenceDir = process.env.MOMO_REAL_WORK_ARTIFACTS ?? path.join(baseTemp(), "momo-real-titles");
 		await fs.mkdir(evidenceDir, { recursive: true });
 		const { profile, project, desktop, env } = await realOmpProfile({ replyLanguage: language, autoTitle: false });
 		await fs.writeFile(path.join(project, "alpha.txt"), "alpha\nbeta\ngamma\n");
 		const app = await electron.launch({
 			args: [
-				path.resolve(process.env.OMP_GUI_E2E_OUT ?? "out", "main/index.js"),
+				path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js"),
 				project,
 				`--user-data-dir=${desktop}`,
 			],

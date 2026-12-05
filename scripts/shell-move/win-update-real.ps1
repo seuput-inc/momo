@@ -147,13 +147,13 @@ $noOmp = Join-Path $env:TEMP 'no-omp.cmd'
 $noInstall = Join-Path $env:SystemRoot 'System32\whoami.exe'
 function Start-Old([string[]] $Arguments) {
 	# Headless: no window, no momo:// registration. No omp and no machine setup installs on the runner.
-	$env:OMP_GUI_HEADLESS = '1'
-	$env:OMP_GUI_OMP = $noOmp
-	$env:OMP_GUI_TEST_INSTALLER = $noInstall
+	$appEnv = @{ MOMO_HEADLESS = '1'; MOMO_OMP = $noOmp; MOMO_TEST_INSTALLER = $noInstall }
+	Add-ReleasedGuiEnv $appEnv
+	foreach ($name in $appEnv.Keys) { Set-Item -LiteralPath "Env:$name" -Value $appEnv[$name] }
 	try {
 		if ($Arguments) { Start-Process -FilePath $exe -ArgumentList $Arguments -PassThru } else { Start-Process -FilePath $exe -PassThru }
 	} finally {
-		Remove-Item Env:OMP_GUI_HEADLESS, Env:OMP_GUI_OMP, Env:OMP_GUI_TEST_INSTALLER -ErrorAction SilentlyContinue
+		foreach ($name in $appEnv.Keys) { Remove-Item -LiteralPath "Env:$name" -ErrorAction SilentlyContinue }
 	}
 }
 

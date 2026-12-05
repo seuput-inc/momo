@@ -224,7 +224,7 @@ What exists in the repository on 20 Nov 2026, item by item. **Done** means built
 | Item | Status | Evidence, and what is left |
 | --- | --- | --- |
 | §3 `Pool` | Partial | `board.rs` `PoolRow` (`id`, `os`, `limit`, `running`, `queued`, `oldestWaitMs`, `lowDisk`) for this computer's heavy slots, from `heavy.rs` `Pool::status` and `Pool::oldest_wait_ms`. No GitHub pool, no other computer's pool, no `where` or `state` (one live pool needs neither) |
-| §3 `Origin` | Partial | `store.rs` `Run.session`: the tab's `OMP_GUI_SESSION_TAG` at `momo check` start, none from a plain terminal (the person). No device, goal, `outside` or `foreign` |
+| §3 `Origin` | Partial | `store.rs` `Run.session`: the tab's `MOMO_SESSION_TAG` at `momo check` start, none from a plain terminal (the person). No device, goal, `outside` or `foreign` |
 | §3 `Lane` | Partial | `board.rs` `RunRow.lane`: `release` for `momo check --release`, else `local`. `land` and `branch` are the hub's |
 | §3 `Run`, `Job` | Partial | `store.rs` `Run` is one local run (`plan.from` is `reusedFrom`, `inputs` is `digest`). No jobs per OS, `gate` or `supersededBy` |
 | §3 `Gate`, `Policy`, `Decision`, `QueueEntry` | Missing | They belong to the hub. A local run's decision is its `Plan` (`reason`, `evidence`), printed in its log |

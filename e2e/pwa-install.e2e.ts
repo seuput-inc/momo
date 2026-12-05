@@ -10,7 +10,7 @@
  * - a first launch in an empty storage jar (what an installed iOS/Android app starts with) re-pairs silently
  *   through `/api/pair` and lands in the app, and the install item is gone while running standalone;
  * - an iPhone (its Safari user agent): the Share › Add to Home Screen steps, in Settings and in the sheet.
- * Captures (light) go to /tmp/pwa-install/ (override: OMP_GUI_PWA_INSTALL_DIR).
+ * Captures (light) go to /tmp/pwa-install/ (override: MOMO_PWA_INSTALL_DIR).
  */
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
@@ -22,7 +22,7 @@ import { type FixtureTailscale, fixtureTailscale } from "./fixture/fake-tailscal
 import { ServeProxy, serveSites } from "./fixture/phone-serve";
 import { exitApp, fixtureOmp } from "./harness";
 
-const CAPTURES = process.env.OMP_GUI_PWA_INSTALL_DIR ?? "/tmp/pwa-install";
+const CAPTURES = process.env.MOMO_PWA_INSTALL_DIR ?? "/tmp/pwa-install";
 
 // A step that cannot find its element fails there, not at the end of the test's own timeout.
 test.use({ actionTimeout: 30_000 });
@@ -52,8 +52,8 @@ async function makeProfile(): Promise<Profile> {
 		PI_CONFIG_DIR: path.relative(os.homedir(), root),
 		OMP_PROFILE: "",
 		PI_PROFILE: "",
-		OMP_GUI_OMP: await fixtureOmp(root),
-		OMP_GUI_TEST_SESSION_FILES: "1",
+		MOMO_OMP: await fixtureOmp(root),
+		MOMO_TEST_SESSION_FILES: "1",
 		...tailscale.env,
 	});
 	Reflect.deleteProperty(env, "ELECTRON_RUN_AS_NODE");
@@ -99,7 +99,7 @@ async function openMobileWebSettings(phone: Page) {
 	await phone.locator('[data-settings-section="connections"]').click();
 }
 
-/** Where the manifest's store-listing screenshots live; `OMP_GUI_PWA_SCREENSHOTS=1` rewrites them from this run. */
+/** Where the manifest's store-listing screenshots live; `MOMO_PWA_SCREENSHOTS=1` rewrites them from this run. */
 const SCREENSHOT_DIR = path.resolve("src/renderer/public/screenshots");
 
 async function refreshScreenshots(browser: Browser, proxy: ServeProxy, narrow: Page) {
@@ -136,10 +136,7 @@ test("The page is installable: manifest, worker, no installability errors, the i
 	const browser = await chromium.launch();
 	try {
 		app = await electron.launch({
-			args: [
-				path.resolve(process.env.OMP_GUI_E2E_OUT ?? "out", "main/index.js"),
-				`--user-data-dir=${profile.desktop}`,
-			],
+			args: [path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js"), `--user-data-dir=${profile.desktop}`],
 			env: profile.env,
 		});
 		const desktop = await app.firstWindow();
@@ -164,7 +161,7 @@ test("The page is installable: manifest, worker, no installability errors, the i
 		phone.on("pageerror", error => console.log("[phone pageerror]", error.message));
 		await phone.goto(`${proxy.url}/`);
 		await phoneReady(phone, "android");
-		if (process.env.OMP_GUI_PWA_SCREENSHOTS === "1") await refreshScreenshots(browser, proxy, phone);
+		if (process.env.MOMO_PWA_SCREENSHOTS === "1") await refreshScreenshots(browser, proxy, phone);
 
 		// The manifest, as the page links it and as the install UIs read it.
 		const href = await phone.evaluate(

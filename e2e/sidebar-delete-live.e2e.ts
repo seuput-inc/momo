@@ -2,7 +2,7 @@
  * A deleted session or project leaves every sidebar at once, with no click (the owner's report, 6 Nov 2026: deleted
  * rows and projects stayed until clicked). Two windows on the fake omp: one deletes through its sidebar (a session's
  * row, a whole project), main deletes one the way an agent's `momo_session_stop {delete}` does, and the window
- * that did nothing loses each row by itself. `OMP_GUI_SIDEBAR_DELETE=<dir>` writes captures.
+ * that did nothing loses each row by itself. `MOMO_SIDEBAR_DELETE=<dir>` writes captures.
  */
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
@@ -13,7 +13,7 @@ import { phonePaired, ServeProxy, serveSites } from "./fixture/phone-serve";
 import { captureTo, controlToolCaller, cssString, exitApp, fixtureOmp, openedSessions, untilAnswered } from "./harness";
 import { connectHost, launchRemote, makeRemoteProfile, REMOTE_LOGIN, type RemoteInstance } from "./remote-harness";
 
-const CAPTURES = process.env.OMP_GUI_SIDEBAR_DELETE;
+const CAPTURES = process.env.MOMO_SIDEBAR_DELETE;
 
 const rowOf = (page: Page, file: string) =>
 	page.locator(`.omp-session-sidebar .omp-sidebar-session-row[data-session-path=${cssString(file)}]`);
@@ -78,14 +78,14 @@ test("a deleted session or project leaves every window's sidebar with no click",
 		PI_CONFIG_DIR: path.relative(os.homedir(), root),
 		OMP_PROFILE: "",
 		PI_PROFILE: "",
-		OMP_GUI_OMP: await fixtureOmp(root),
-		OMP_GUI_TEST_SESSION_FILES: "1",
+		MOMO_OMP: await fixtureOmp(root),
+		MOMO_TEST_SESSION_FILES: "1",
 	});
 	Reflect.deleteProperty(env, "ELECTRON_RUN_AS_NODE");
 	let app: ElectronApplication | null = null;
 	try {
 		app = await electron.launch({
-			args: [path.resolve(process.env.OMP_GUI_E2E_OUT ?? "out", "main/index.js"), `--user-data-dir=${desktop}`],
+			args: [path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js"), `--user-data-dir=${desktop}`],
 			env,
 		});
 		const first = await app.firstWindow();

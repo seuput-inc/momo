@@ -32,19 +32,19 @@ function isEngineSpec(value: unknown): value is LocalEngineSpec {
 }
 
 /**
- * Test seam, unpackaged launches only: `OMP_GUI_TEST_LOCAL_ENGINES` (a JSON array of `LocalEngineSpec`) replaces the
- * table so a spec can serve a fake engine on any loopback port, `OMP_GUI_TEST_LOCAL_ENGINE_INTERVAL_MS` the pause.
+ * Test seam, unpackaged launches only: `MOMO_TEST_LOCAL_ENGINES` (a JSON array of `LocalEngineSpec`) replaces the
+ * table so a spec can serve a fake engine on any loopback port, `MOMO_TEST_LOCAL_ENGINE_INTERVAL_MS` the pause.
  */
 export function localEngineSettings(env: NodeJS.ProcessEnv, packaged: boolean): LocalEngineSettings {
 	if (packaged) return { engines: LOCAL_ENGINES, intervalMs: LOCAL_ENGINE_INTERVAL_MS };
 	let engines: readonly LocalEngineSpec[] = LOCAL_ENGINES;
 	try {
-		const parsed: unknown = env.OMP_GUI_TEST_LOCAL_ENGINES ? JSON.parse(env.OMP_GUI_TEST_LOCAL_ENGINES) : null;
+		const parsed: unknown = env.MOMO_TEST_LOCAL_ENGINES ? JSON.parse(env.MOMO_TEST_LOCAL_ENGINES) : null;
 		if (Array.isArray(parsed) && parsed.every(isEngineSpec)) engines = parsed;
 	} catch {
 		// An unreadable table is no table: the real one stays.
 	}
-	const interval = Number(env.OMP_GUI_TEST_LOCAL_ENGINE_INTERVAL_MS);
+	const interval = Number(env.MOMO_TEST_LOCAL_ENGINE_INTERVAL_MS);
 	return { engines, intervalMs: Number.isFinite(interval) && interval > 0 ? interval : LOCAL_ENGINE_INTERVAL_MS };
 }
 

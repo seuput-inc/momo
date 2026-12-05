@@ -12,9 +12,9 @@ import { resize } from "./shell-capture";
 // every call: issues (comment, close, another repository), Actions (re-run
 // failed jobs, the failed log), a draft release, a notification marked read and
 // a new repository with an explicit visibility.
-// OMP_GUI_GITHUB_CAPTURES=<dir> keeps the captures.
+// MOMO_GITHUB_CAPTURES=<dir> keeps the captures.
 
-const captures = process.env.OMP_GUI_GITHUB_CAPTURES;
+const captures = process.env.MOMO_GITHUB_CAPTURES;
 const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
 
 interface Seeded {
@@ -127,16 +127,16 @@ async function launch(
 	);
 	const env: Record<string, string | undefined> = {
 		...process.env,
-		OMP_GUI_HEADLESS: "1",
+		MOMO_HEADLESS: "1",
 		PI_CODING_AGENT_DIR: agent,
-		OMP_GUI_OMP: await fixtureOmp(seeded.root),
-		OMP_GUI_REMOTE_PORT: "0",
+		MOMO_OMP: await fixtureOmp(seeded.root),
+		MOMO_REMOTE_PORT: "0",
 		PATH: `${seeded.bin}${path.delimiter}${process.env.PATH}`,
 	};
 	Reflect.deleteProperty(env, "ELECTRON_RUN_AS_NODE");
 	const app = await electron.launch({
 		args: [
-			path.resolve(process.env.OMP_GUI_E2E_OUT ?? "out", "main/index.js"),
+			path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js"),
 			seeded.project,
 			`--user-data-dir=${desktop}`,
 		],

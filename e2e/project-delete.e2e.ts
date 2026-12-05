@@ -2,7 +2,7 @@
  * A project's one Delete (the owner's report, 8 Nov 2026: "삭제 누르면 지워져야 하는데 사이드바에서 제거를 해야 지워짐"),
  * on the built app: this computer's project and a paired host's project from the paired computer. Without the confirm's
  * box the project leaves the list of the computer it belongs to and every saved session stays; with it the saved
- * sessions are deleted too. `OMP_GUI_PROJECT_DELETE=<dir>` writes captures.
+ * sessions are deleted too. `MOMO_PROJECT_DELETE=<dir>` writes captures.
  */
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
@@ -12,7 +12,7 @@ import { type ElectronApplication, _electron as electron } from "playwright";
 import { captureTo, cssString, exitApp, fixtureOmp } from "./harness";
 import { connectHost, launchRemote, makeRemoteProfile, type RemoteInstance } from "./remote-harness";
 
-const CAPTURES = process.env.OMP_GUI_PROJECT_DELETE;
+const CAPTURES = process.env.MOMO_PROJECT_DELETE;
 
 /** A stored session in the fake omp's journal format (title slot, header, one exchange); no tab holds it. */
 async function seedSession(agent: string, id: string, cwd: string, title: string): Promise<string> {
@@ -82,14 +82,14 @@ test("Delete takes this computer's project off the list, and its sessions with i
 		PI_CONFIG_DIR: path.relative(os.homedir(), root),
 		OMP_PROFILE: "",
 		PI_PROFILE: "",
-		OMP_GUI_OMP: await fixtureOmp(root),
-		OMP_GUI_TEST_SESSION_FILES: "1",
+		MOMO_OMP: await fixtureOmp(root),
+		MOMO_TEST_SESSION_FILES: "1",
 	});
 	Reflect.deleteProperty(env, "ELECTRON_RUN_AS_NODE");
 	let app: ElectronApplication | null = null;
 	try {
 		app = await electron.launch({
-			args: [path.resolve(process.env.OMP_GUI_E2E_OUT ?? "out", "main/index.js"), `--user-data-dir=${desktop}`],
+			args: [path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js"), `--user-data-dir=${desktop}`],
 			env,
 		});
 		const page = await app.firstWindow();

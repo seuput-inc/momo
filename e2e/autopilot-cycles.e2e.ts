@@ -1,7 +1,7 @@
 /**
  * Autopilot on the fake omp (`fixture/autopilot.ts`, rules imported from the bridge's own pure modules): the run's
  * cycles 1-2-3 in its new worktree tab with the chip and the work board (the strip in a narrow window, docked in a wide one; en light; every theme and
- * language with OMP_GUI_VARIANTS=1); Stop (the current cycle finishes, children's queues are emptied and their
+ * language with MOMO_VARIANTS=1); Stop (the current cycle finishes, children's queues are emptied and their
  * tabs closed, ended:user, one notification); the approval cards and the questions an unattended run never gets;
  * the usage limit (a quota wait with an automatic booking that retries after the reset); the project guide. ■ and
  * its release confirmation are unit-tested (autopilot.test.ts, AutopilotBoard.test.tsx). Runs start from the Mode
@@ -119,7 +119,7 @@ for (const language of variants(["en", "ko"] as const))
 				await expect(board.locator('[data-autopilot-cycle="1"] [data-autopilot-change]')).toBeVisible();
 				await expect(board.locator('[data-autopilot-cycle="2"]')).toContainText(TEXT[language].docOnly);
 				await capture(page, `${language}-${theme}-board-run`);
-				const captures = process.env.OMP_GUI_AUTOPILOT_CAPTURES;
+				const captures = process.env.MOMO_AUTOPILOT_CAPTURES;
 				await captureTo(captures, page, `autopilot-board-${language}-${theme}`);
 
 				// The Mode popover shows the run instead of the sheet.
@@ -287,7 +287,7 @@ test("a usage limit waits for the quota in main, wakes at the reset and retries 
 	test.setTimeout(180_000);
 	const profile = await makeApProfile({
 		script: { cycleMs: 500, cycles: { "2": { quota: true, quotaResetMs: 9_000 } } },
-		env: { OMP_GUI_TEST_USAGE_RESET_MS: "9000" },
+		env: { MOMO_TEST_USAGE_RESET_MS: "9000" },
 	});
 	const { app, page } = await launchAp(profile);
 	try {

@@ -99,16 +99,16 @@ fn termination() -> io::Result<impl Future<Output = ()>> {
 
 /// The launcher consumes the stdout banner; everything else on stdout would be protocol noise.
 pub async fn run() -> io::Result<()> {
-    let secret = env::var("OMP_GUI_MCP_HUB_SECRET")
+    let secret = env::var("MOMO_MCP_HUB_SECRET")
         .ok()
         .filter(|s| !s.is_empty())
         .ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "mcp-hub: OMP_GUI_MCP_HUB_SECRET is required",
+                "mcp-hub: MOMO_MCP_HUB_SECRET is required",
             )
         })?;
-    let port = env::var("OMP_GUI_MCP_HUB_PORT")
+    let port = env::var("MOMO_MCP_HUB_PORT")
         .ok()
         .and_then(|s| s.trim().parse::<u16>().ok())
         .unwrap_or(0);
@@ -116,7 +116,7 @@ pub async fn run() -> io::Result<()> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?;
     let hub = Arc::new(Hub {
         expected: format!("Bearer {secret}").into_bytes(),
-        memory_state: env::var_os("OMP_GUI_MEMORY")
+        memory_state: env::var_os("MOMO_MEMORY")
             .filter(|s| !s.is_empty())
             .map(PathBuf::from),
     });

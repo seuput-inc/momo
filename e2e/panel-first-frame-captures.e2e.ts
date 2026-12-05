@@ -1,6 +1,6 @@
 /**
- * Opt-in captures of the side panel's first frames (`OMP_GUI_PANEL_FIRST_SHOTS=<dir>`, optional
- * `OMP_GUI_PANEL_FIRST_LABEL=<prefix>`), on the dev harness (`vite.harness.config.ts`) painted as a macOS window,
+ * Opt-in captures of the side panel's first frames (`MOMO_PANEL_FIRST_SHOTS=<dir>`, optional
+ * `MOMO_PANEL_FIRST_LABEL=<prefix>`), on the dev harness (`vite.harness.config.ts`) painted as a macOS window,
  * headless: the panel is widened to 840 px in a 1600 px window, then the page is opened again at 800 px with the panel
  * views' chunk held back for 4 s. Writes `<label>-delayed.png` (the chunk still on its way) and `<label>-loaded.png`
  * (after it came), each with the measured columns as JSON. Behaviour is covered by the `PanelContainer` cases.
@@ -11,8 +11,8 @@ import * as path from "node:path";
 import { type Browser, chromium, expect, type Page, test } from "@playwright/test";
 import { createServer, type ViteDevServer } from "vite";
 
-const SHOTS = process.env.OMP_GUI_PANEL_FIRST_SHOTS;
-const LABEL = process.env.OMP_GUI_PANEL_FIRST_LABEL ?? "after";
+const SHOTS = process.env.MOMO_PANEL_FIRST_SHOTS;
+const LABEL = process.env.MOMO_PANEL_FIRST_LABEL ?? "after";
 
 let server: ViteDevServer | undefined;
 let origin = "";

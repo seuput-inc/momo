@@ -5,7 +5,7 @@
  * sidebar must still nest both under the opener as running rows, light the idle opener's row, and a tap on a child
  * views the desktop's tab (multi-viewer) instead of starting a second omp on its file. The rules for a window that
  * holds the children, and for a tablet, are component-tested in Sidebar.test.tsx ("Sidebar families").
- * `OMP_GUI_VIEWER_FAMILY=<dir>` writes the phone captures (the first before any assertion).
+ * `MOMO_VIEWER_FAMILY=<dir>` writes the phone captures (the first before any assertion).
  */
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
@@ -16,7 +16,7 @@ import { fixtureTailscale } from "./fixture/fake-tailscale-install";
 import { phonePaired, ServeProxy, serveSites } from "./fixture/phone-serve";
 import { captureTo, controlToolCaller, cssString, exitApp, fixtureOmp, openedSessions, untilAnswered } from "./harness";
 
-const CAPTURES = process.env.OMP_GUI_VIEWER_FAMILY;
+const CAPTURES = process.env.MOMO_VIEWER_FAMILY;
 
 test("a phone viewing a desktop's session lists the sessions its agent opened, running, and lights the opener", async () => {
 	test.setTimeout(240_000);
@@ -38,9 +38,9 @@ test("a phone viewing a desktop's session lists the sessions its agent opened, r
 		PI_CONFIG_DIR: path.relative(os.homedir(), root),
 		OMP_PROFILE: "",
 		PI_PROFILE: "",
-		OMP_GUI_OMP: await fixtureOmp(root),
-		OMP_GUI_TEST_SESSION_FILES: "1",
-		OMP_GUI_TEST_RECORD: record,
+		MOMO_OMP: await fixtureOmp(root),
+		MOMO_TEST_SESSION_FILES: "1",
+		MOMO_TEST_RECORD: record,
 		...tailscale.env,
 	});
 	Reflect.deleteProperty(env, "ELECTRON_RUN_AS_NODE");
@@ -49,7 +49,7 @@ test("a phone viewing a desktop's session lists the sessions its agent opened, r
 	const browser = await chromium.launch();
 	try {
 		app = await electron.launch({
-			args: [path.resolve(process.env.OMP_GUI_E2E_OUT ?? "out", "main/index.js"), `--user-data-dir=${desktop}`],
+			args: [path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js"), `--user-data-dir=${desktop}`],
 			env,
 		});
 		const desk = await app.firstWindow();

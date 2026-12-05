@@ -1,7 +1,7 @@
 /**
  * Captures of the session reports (`momo.mail`) in a transcript on the dev harness (`?mail=1`): a progress and a
  * done report closed to one line, a question open with its warning tint, then the done report opened from the
- * keyboard. Opt-in: registers only with `OMP_GUI_MAIL_COLLAPSE=<dir>` (en/ko × light/dark × desktop/390). The
+ * keyboard. Opt-in: registers only with `MOMO_MAIL_COLLAPSE=<dir>` (en/ko × light/dark × desktop/390). The
  * behaviour is pinned by `MailNote.test.tsx` and `CustomMessageCard.test.tsx`; `agent-mail.e2e.ts` runs it on the app.
  */
 import * as fs from "node:fs/promises";
@@ -10,7 +10,7 @@ import * as path from "node:path";
 import { type Browser, chromium, devices, expect, test } from "@playwright/test";
 import { createServer, type ViteDevServer } from "vite";
 
-const CAPTURES = process.env.OMP_GUI_MAIL_COLLAPSE;
+const CAPTURES = process.env.MOMO_MAIL_COLLAPSE;
 
 let server: ViteDevServer | undefined;
 let origin = "";

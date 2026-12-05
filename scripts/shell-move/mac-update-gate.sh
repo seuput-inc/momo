@@ -112,7 +112,7 @@ finish() {
   trap - EXIT
   collect
   echo "cleanup: stopping the app"; stop_app "$APP" >/dev/null 2>&1
-  launchctl unsetenv OMP_GUI_OMP
+  app_launch_env unsetenv MOMO_OMP
   echo "cleanup: stopping the feed"; stop_gate_feed
   if [ "$HOSTS_MAPPED" = 1 ]; then echo "cleanup: /etc/hosts"; limit 30 sudo -n sed -i '' "/$HOSTS_MARK\$/d" /etc/hosts; flush_dns; fi
   if [ "$CERT_TRUSTED" = 1 ]; then
@@ -157,7 +157,7 @@ rm -rf "$UD"; mkdir -p "$UD"
 CANARY="update-gate canary $(date +%s) $RANDOM"
 printf '%s\n' "$CANARY" >"$UD/update-gate-canary.txt"
 evidence "userData $UD, canary update-gate-canary.txt: $CANARY"
-# The runner has no omp. OMP_GUI_OMP names the e2e suite's fake (as move-mac.sh does); `open` and the swap helper's
+# The runner has no omp. MOMO_OMP names the e2e suite's fake (as move-mac.sh does); `open` and the swap helper's
 # `open -n` hand the app launchd's environment, not this shell's, so it is set there.
 FAKE_OMP_DIR=$W/fake-omp-home
 (cd "$REPO" && exec "$BUN" scripts/shell-move/fake-omp.ts "$FAKE_OMP_DIR") >"$W/fake-omp.out" 2>&1 &
@@ -167,7 +167,7 @@ wait_for fake_omp_written 90
 FAKE_OMP=$(cat "$FAKE_OMP_DIR/bin.txt" 2>/dev/null)
 if [ ! -x "$FAKE_OMP" ]; then evidence "fake omp output: $(tail -n 8 "$W/fake-omp.out" | cut -c1-200 | tr '\n' '|')"; fatal "the fake omp is installed (fake-omp.ts)"; fi
 check 0 "the fake omp is installed and answers --version ($("$FAKE_OMP" --version 2>&1 | head -1))"
-launchctl setenv OMP_GUI_OMP "$FAKE_OMP"
+app_launch_env setenv MOMO_OMP "$FAKE_OMP"
 
 step "the stand-in api.github.com: feed.ts on 127.0.0.1:443, /etc/hosts, a system-trusted certificate"
 if start_gate_feed env; then

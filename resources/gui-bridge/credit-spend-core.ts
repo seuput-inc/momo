@@ -20,10 +20,10 @@
  */
 
 /** Spawn env: `1` lets accounts run on credits and extra usage (stock); anything else is off. */
-export const CREDIT_SPEND_ENV = "OMP_GUI_CREDIT_SPEND";
+export const CREDIT_SPEND_ENV = "MOMO_CREDIT_SPEND";
 
 /** Spawn env of a scheduled run's omp: the file its run extension writes the run's usage to when it ends. */
-export const RUN_USAGE_ENV = "OMP_GUI_RUN_USAGE";
+export const RUN_USAGE_ENV = "MOMO_RUN_USAGE";
 /** The member of that file naming the session file the run's omp saved (Open session on a run row). */
 export const RUN_SESSION_FIELD = "sessionFile";
 

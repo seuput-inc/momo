@@ -4,7 +4,7 @@
  * `message-update-slim.test.ts`, `subagent-frames.test.ts`, `frame-bookkeeping.test.ts`, the installed omp's run of
  * `link-events-stock.test.ts` and the traffic rig's streams of `link-traffic-report.test.ts`, captured by
  * `link-events-capture.ts`) is made again on the core, which must answer the very JSON text the TypeScript gave and
- * send the very tab events. `OMP_GUI_LINK_EVENTS_COST=1` also prints what the TypeScript sender costs per event on the
+ * send the very tab events. `MOMO_LINK_EVENTS_COST=1` also prints what the TypeScript sender costs per event on the
  * rig's streamed replies (450, 900 and 1 800 tokens), beside the Rust test `remote::events::tests::cost`.
  */
 import { readFileSync } from "node:fs";
@@ -156,7 +156,7 @@ describe("the core's link event encoding", () => {
 	);
 });
 
-describe.skipIf(process.env.OMP_GUI_LINK_EVENTS_COST !== "1")("what the TypeScript sender costs", () => {
+describe.skipIf(process.env.MOMO_LINK_EVENTS_COST !== "1")("what the TypeScript sender costs", () => {
 	it("per event of the rig's streamed replies", () => {
 		const rows = rowsOf("link-traffic-report");
 		for (const tokens of ["150 thinking + 300", "300 thinking + 600", "600 thinking + 1200"]) {

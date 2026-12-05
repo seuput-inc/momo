@@ -17,15 +17,15 @@ import { fixtureTailscale } from "./fixture/fake-tailscale-install";
 import { phonePaired, ServeProxy, serveSites } from "./fixture/phone-serve";
 import { exitApp, fixtureOmp } from "./harness";
 
-/** Where the before/after captures go when set (`OMP_GUI_MOBILE_ROWS_CAPTURES=/tmp/mobile-dup`). */
-const CAPTURES = process.env.OMP_GUI_MOBILE_ROWS_CAPTURES;
+/** Where the before/after captures go when set (`MOMO_MOBILE_ROWS_CAPTURES=/tmp/mobile-dup`). */
+const CAPTURES = process.env.MOMO_MOBILE_ROWS_CAPTURES;
 
 async function launch(
 	userData: string,
 	env: Record<string, string>,
 ): Promise<{ app: ElectronApplication; page: Page }> {
 	const app = await electron.launch({
-		args: [path.resolve(process.env.OMP_GUI_E2E_OUT ?? "out", "main/index.js"), `--user-data-dir=${userData}`],
+		args: [path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js"), `--user-data-dir=${userData}`],
 		env,
 	});
 	const page = await app.firstWindow();
@@ -137,7 +137,7 @@ test("a phone's Autopilot run lists its children under the run with their task, 
 		PI_CONFIG_DIR: path.relative(os.homedir(), ap.root),
 		OMP_PROFILE: "",
 		PI_PROFILE: "",
-		OMP_GUI_OMP: await fixtureOmp(ap.root),
+		MOMO_OMP: await fixtureOmp(ap.root),
 		...tailscale.env,
 	});
 	Reflect.deleteProperty(env, "ELECTRON_RUN_AS_NODE");

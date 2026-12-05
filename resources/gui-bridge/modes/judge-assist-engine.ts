@@ -69,7 +69,7 @@ export function setJudgeAssistStockLoader(load: (() => Promise<JudgeAssistStock>
 	loadStock = load;
 }
 
-/** Main's switch (`judge_assist_set`, spawn env `OMP_GUI_JUDGE_ASSIST`). */
+/** Main's switch (`judge_assist_set`, spawn env `MOMO_JUDGE_ASSIST`). */
 export function setJudgeAssistEnabled(value: boolean): void {
 	enabled = value;
 }

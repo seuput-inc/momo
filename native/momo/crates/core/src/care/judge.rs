@@ -561,9 +561,9 @@ async fn run_host(launch: &OmpLaunch, host_file: &str, cwd: &str, input: &Path, 
     runner.environment(
         &mut command,
         &[
-            ("OMP_GUI_MEMORY_JUDGE_IN", &input_path),
-            ("OMP_GUI_MEMORY_JUDGE_OUT", &output_path),
-            ("OMP_GUI_JUDGE_ASSIST", "1"),
+            ("MOMO_MEMORY_JUDGE_IN", &input_path),
+            ("MOMO_MEMORY_JUDGE_OUT", &output_path),
+            ("MOMO_JUDGE_ASSIST", "1"),
             ("OTEL_SDK_DISABLED", "true"),
         ],
     );

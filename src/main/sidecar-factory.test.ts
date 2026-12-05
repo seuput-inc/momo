@@ -250,7 +250,7 @@ describe("localSidecarFactory", () => {
 		create("/w/alpha", kind, false);
 		const mcp = await created[0]?.builtinMcp?.();
 		expect(mcp?.args).toEqual([...(on ? ["-e", path.join("/builtin", "pstack")] : []), ...ALWAYS]);
-		expect(mcp?.env).toEqual({ OMP_GUI_PSTACK: flag, OMP_GUI_ECC: "0", PONYTAIL_DEFAULT_MODE: "full" });
+		expect(mcp?.env).toEqual({ MOMO_PSTACK: flag, MOMO_ECC: "0", PONYTAIL_DEFAULT_MODE: "full" });
 	});
 
 	it.each([
@@ -282,7 +282,7 @@ describe("localSidecarFactory", () => {
 			create("/w/alpha", kind, false);
 			const mcp = await created[0]?.builtinMcp?.();
 			expect(mcp?.args).toEqual([...(on ? ["-e", path.join("/builtin", "ecc")] : []), ...ALWAYS]);
-			expect(mcp?.env).toEqual({ OMP_GUI_PSTACK: "0", OMP_GUI_ECC: flag, PONYTAIL_DEFAULT_MODE: "full" });
+			expect(mcp?.env).toEqual({ MOMO_PSTACK: "0", MOMO_ECC: flag, PONYTAIL_DEFAULT_MODE: "full" });
 		},
 	);
 
@@ -326,7 +326,7 @@ describe("localSidecarFactory", () => {
 
 	it("hands the hub address and credentials only to spawns that mount memory", async () => {
 		let memory: string[] = [];
-		const hub = { OMP_GUI_MCP_HUB: "http://127.0.0.1:7", OMP_GUI_MCP_AUTH: "Bearer s" };
+		const hub = { MOMO_MCP_HUB: "http://127.0.0.1:7", MOMO_MCP_AUTH: "Bearer s" };
 		const mcpHubEnv = vi.fn(async () => hub);
 		created.length = 0;
 		const create = localSidecarFactory({
@@ -352,8 +352,8 @@ describe("localSidecarFactory", () => {
 
 		const off = await options?.builtinMcp?.();
 		expect(off?.args).toEqual(ALWAYS);
-		expect(off?.env).not.toHaveProperty("OMP_GUI_MCP_HUB");
-		expect(off?.env).not.toHaveProperty("OMP_GUI_MCP_AUTH");
+		expect(off?.env).not.toHaveProperty("MOMO_MCP_HUB");
+		expect(off?.env).not.toHaveProperty("MOMO_MCP_AUTH");
 		expect(mcpHubEnv).not.toHaveBeenCalled();
 		memory = ["-e", "/ud/ai-memory/omp-ext"];
 		expect((await options?.builtinMcp?.())?.env).toMatchObject(hub);
@@ -361,7 +361,7 @@ describe("localSidecarFactory", () => {
 	});
 
 	it("hands a spawn in a bot's folder its owner's flags and host MCP scope, read at each spawn", async () => {
-		let launch: BotLaunch = { args: ["--approval-mode", "always-ask"], env: { OMP_GUI_BOT_HOST_MCP: "[]" } };
+		let launch: BotLaunch = { args: ["--approval-mode", "always-ask"], env: { MOMO_BOT_HOST_MCP: "[]" } };
 		const asked: string[] = [];
 		created.length = 0;
 		const create = localSidecarFactory({
@@ -388,11 +388,11 @@ describe("localSidecarFactory", () => {
 		const [options] = created;
 		const first = await options?.builtinMcp?.();
 		expect(first?.args).toEqual([...ALWAYS, "--approval-mode", "always-ask"]);
-		expect(first?.env).toMatchObject({ OMP_GUI_BOT_HOST_MCP: "[]" });
-		launch = { args: [], env: { OMP_GUI_BOT_HOST_MCP: '["linear"]' } };
-		expect((await options?.builtinMcp?.())?.env).toMatchObject({ OMP_GUI_BOT_HOST_MCP: '["linear"]' });
+		expect(first?.env).toMatchObject({ MOMO_BOT_HOST_MCP: "[]" });
+		launch = { args: [], env: { MOMO_BOT_HOST_MCP: '["linear"]' } };
+		expect((await options?.builtinMcp?.())?.env).toMatchObject({ MOMO_BOT_HOST_MCP: '["linear"]' });
 		launch = { args: [], env: {} };
-		expect((await options?.builtinMcp?.())?.env).not.toHaveProperty("OMP_GUI_BOT_HOST_MCP");
+		expect((await options?.builtinMcp?.())?.env).not.toHaveProperty("MOMO_BOT_HOST_MCP");
 		expect(asked).toEqual(["/bots/scout", "/bots/scout", "/bots/scout"]);
 	});
 
@@ -427,8 +427,8 @@ describe("localSidecarFactory", () => {
 			for (const options of created) {
 				const missing = await options.builtinMcp?.();
 				expect(missing?.args).toEqual(ALWAYS);
-				expect(missing?.env).toMatchObject({ OMP_GUI_COMPUTER_USE: "missing" });
-				expect(missing?.env).not.toHaveProperty("OMP_GUI_AGENT_DESKTOP");
+				expect(missing?.env).toMatchObject({ MOMO_COMPUTER_USE: "missing" });
+				expect(missing?.env).not.toHaveProperty("MOMO_AGENT_DESKTOP");
 			}
 
 			fs.mkdirSync(bundle, { recursive: true });
@@ -438,8 +438,8 @@ describe("localSidecarFactory", () => {
 				const mounted = await options.builtinMcp?.();
 				expect(mounted?.args).toEqual(["-e", path.join("/builtin", "agent-desktop"), ...ALWAYS]);
 				expect(mounted?.env).toMatchObject({
-					OMP_GUI_COMPUTER_USE: "agent-desktop",
-					OMP_GUI_AGENT_DESKTOP: executable,
+					MOMO_COMPUTER_USE: "agent-desktop",
+					MOMO_AGENT_DESKTOP: executable,
 				});
 			}
 
@@ -447,7 +447,7 @@ describe("localSidecarFactory", () => {
 			for (const options of created) {
 				const builtin = await options.builtinMcp?.();
 				expect(builtin?.args).toEqual(ALWAYS);
-				expect(builtin?.env).toMatchObject({ OMP_GUI_COMPUTER_USE: "builtin" });
+				expect(builtin?.env).toMatchObject({ MOMO_COMPUTER_USE: "builtin" });
 			}
 		} finally {
 			fs.rmSync(tools, { recursive: true, force: true });

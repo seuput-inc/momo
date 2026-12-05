@@ -10,9 +10,9 @@ import { freePort, remoteTailscale } from "./remote-harness";
 // steers and queue changes, stop and resume, plan approval, a question, a mid-run compaction,
 // a tab switch, four live cards in a 2×2 split, a relaunch mid-run, a remote tab, and quiet
 // steps (a code cell, a silent command, a lone agent) in both themes and languages.
-// OMP_GUI_CARD_FLOWS=<dir> enables it and receives captures plus per-flow card probes.
-const OUT = process.env.OMP_GUI_CARD_FLOWS ?? "";
-test.skip(!OUT, "OMP_GUI_CARD_FLOWS=<dir> runs the work card flow audit");
+// MOMO_CARD_FLOWS=<dir> enables it and receives captures plus per-flow card probes.
+const OUT = process.env.MOMO_CARD_FLOWS ?? "";
+test.skip(!OUT, "MOMO_CARD_FLOWS=<dir> runs the work card flow audit");
 test.describe.configure({ mode: "parallel" });
 
 interface Launched {
@@ -569,7 +569,7 @@ test("four live cards in a 2×2 split", async () => {
 test("relaunching the app mid-run", async () => {
 	test.setTimeout(240_000);
 	const root = await profileDir("relaunch");
-	const env = { OMP_GUI_TEST_SESSION_FILES: "1" };
+	const env = { MOMO_TEST_SESSION_FILES: "1" };
 	let launched = await launch(root, env);
 	try {
 		await startFlow(launched.page);
@@ -682,8 +682,8 @@ test("a remote tab on a paired host", async () => {
 	const port = String(await freePort());
 	const remoteEnv = async (dir: string, name: string) => ({
 		...(await remoteTailscale(dir, name)).env,
-		OMP_GUI_TEST_REMOTE_LOOPBACK: "1",
-		OMP_GUI_REMOTE_PORT: port,
+		MOMO_TEST_REMOTE_LOOPBACK: "1",
+		MOMO_REMOTE_PORT: port,
 	});
 	const host = await launch(path.join(root, "b"), await remoteEnv(path.join(root, "b"), "host"));
 	const client = await launch(path.join(root, "a"), await remoteEnv(path.join(root, "a"), "client"));

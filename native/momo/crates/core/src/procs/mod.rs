@@ -121,7 +121,9 @@ pub(crate) struct Listener {
 }
 
 /// The variable a session's tag is in (`SESSION_TAG_ENV`, `src/main/omp-launch.ts`).
-pub(crate) const SESSION_TAG_ENV: &str = "OMP_GUI_SESSION_TAG";
+pub(crate) const SESSION_TAG_ENV: &str = "MOMO_SESSION_TAG";
+/// One-release read bridge for processes that survived v0.7.8. New sessions only write SESSION_TAG_ENV.
+const LEGACY_SESSION_TAG_ENV: &str = "OMP_GUI_SESSION_TAG";
 
 /// The core started a tab's omp `pid` with `tag`, leading a process group of its own: what it starts in that group
 /// stays the session's on macOS, which hides the environment of Apple's own programs (`hidden.rs`).
@@ -787,7 +789,6 @@ async fn consoles(params: ConsolesParams) -> Result<Vec<ConsoleRow>, Fault> {
         } else {
             Snapshot::take()?.rows
         };
-        let env: Vec<u16> = params.env.encode_utf16().collect();
         let command = |index: usize| {
             let line = rows[index].process.as_ref()?.command_line()?;
             Some(String::from_utf16_lossy(
@@ -818,7 +819,7 @@ async fn consoles(params: ConsolesParams) -> Result<Vec<ConsoleRow>, Fault> {
                 let tag = chain
                     .first()
                     .and_then(|&index| rows[index].process.as_ref()?.environment())
-                    .and_then(|block| block_tag(&block, &env));
+                    .and_then(|block| block_tag(&block, &params.env));
                 let attribution = attribution(&rows, &chain, &params.roots, tag.is_some());
                 let recent = (!attribution.ours).then(|| {
                     recent
@@ -1155,7 +1156,7 @@ async fn scan(
     args_of: HashSet<String>,
     detail: bool,
 ) -> Result<Vec<Row>, Fault> {
-    let name: Vec<u16> = env.encode_utf16().collect();
+    let env = env.to_owned();
     blocking(move || {
         let mut rows: Vec<Row> = crate::sys::processes(true)?
             .into_iter()
@@ -1164,7 +1165,7 @@ async fn scan(
                     .process
                     .as_ref()
                     .and_then(crate::sys::Process::environment)
-                    .and_then(|block| block_tag(&block, &name));
+                    .and_then(|block| block_tag(&block, &env));
                 let args = match (&entry.process, &tag) {
                     (Some(process), Some(tag)) if args_of.contains(tag) => process
                         .command_line()
@@ -1240,7 +1241,7 @@ impl Reader {
     }
 
     fn tag(&mut self, pid: u32, env: &str) -> Option<String> {
-        tag_in(self.procargs(pid)?.environment, env)
+        tag_in(self.procargs(pid)?.environment.iter().copied(), env)
     }
 
     /// `tag`, and whether the system hides the process's environment: its arguments read but no environment at all
@@ -1252,7 +1253,7 @@ impl Reader {
         if procargs.environment.is_empty() {
             return (None, true);
         }
-        (tag_in(procargs.environment, env), false)
+        (tag_in(procargs.environment.iter().copied(), env), false)
     }
 
     pub(crate) fn arguments(&mut self, pid: u32) -> Vec<String> {
@@ -1288,22 +1289,31 @@ impl Reader {
     }
 }
 
-/// `env`'s value among `NAME=value` entries, the name compared exactly as Unix compares it; none when absent or empty.
-/// The first entry of that name counts, as `getenv` reads it.
-#[cfg(any(unix, test))]
-fn tag_in<'a>(entries: impl IntoIterator<Item = &'a [u8]>, env: &str) -> Option<String> {
-    entries
-        .into_iter()
-        .find_map(|entry| entry.strip_prefix(env.as_bytes())?.strip_prefix(b"="))
-        .filter(|value| !value.is_empty())
-        .map(|value| String::from_utf8_lossy(value).into_owned())
+/// An explicitly empty current tag still wins over the old one. Custom scan keys stay independent.
+fn session_tag<T>(env: &str, mut find: impl FnMut(&str) -> Option<T>) -> Option<T> {
+    let current = find(env);
+    if current.is_none() && env == SESSION_TAG_ENV {
+        find(LEGACY_SESSION_TAG_ENV)
+    } else {
+        current
+    }
 }
 
-/// `env`'s value in a Windows environment block (UTF-16 `NAME=value` entries, each ended by a NUL, the block by an
-/// empty one), the name compared without regard to ASCII case as Windows compares it; none when absent or empty. An
-/// entry the read cut off before its NUL does not count.
+/// The first matching Unix entry counts, as for getenv. Both keys are read from the same snapshot.
+#[cfg(any(unix, test))]
+fn tag_in<'a>(entries: impl Iterator<Item = &'a [u8]> + Clone, env: &str) -> Option<String> {
+    session_tag(env, |name| {
+        entries
+            .clone()
+            .find_map(|entry| entry.strip_prefix(name.as_bytes())?.strip_prefix(b"="))
+    })
+    .filter(|value| !value.is_empty())
+    .map(|value| String::from_utf8_lossy(value).into_owned())
+}
+
+/// The first matching, NUL-terminated entry of the Windows UTF-16 environment block.
 #[cfg(any(windows, test))]
-fn block_tag(block: &[u16], env: &[u16]) -> Option<String> {
+fn block_tag(block: &[u16], env: &str) -> Option<String> {
     let lower = |unit: u16| {
         if (u16::from(b'A')..=u16::from(b'Z')).contains(&unit) {
             unit + 32
@@ -1311,18 +1321,30 @@ fn block_tag(block: &[u16], env: &[u16]) -> Option<String> {
             unit
         }
     };
+    let env = if env.eq_ignore_ascii_case(SESSION_TAG_ENV) {
+        SESSION_TAG_ENV
+    } else {
+        env
+    };
     let terminated = &block[..block.iter().rposition(|unit| *unit == 0).unwrap_or(0)];
-    terminated
-        .split(|unit| *unit == 0)
-        .take_while(|entry| !entry.is_empty())
-        .find_map(|entry| {
-            let name = entry.get(..env.len())?;
-            let same = entry.get(env.len()) == Some(&u16::from(b'='))
-                && name.iter().zip(env).all(|(a, b)| lower(*a) == lower(*b));
-            same.then(|| &entry[env.len() + 1..])
-        })
-        .filter(|value| !value.is_empty())
-        .map(String::from_utf16_lossy)
+    session_tag(env, |name| {
+        let len = name.encode_utf16().count();
+        terminated
+            .split(|unit| *unit == 0)
+            .take_while(|entry| !entry.is_empty())
+            .find_map(|entry| {
+                let key = entry.get(..len)?;
+                let same = entry.get(len) == Some(&u16::from(b'='))
+                    && key
+                        .iter()
+                        .copied()
+                        .map(lower)
+                        .eq(name.encode_utf16().map(lower));
+                same.then(|| &entry[len + 1..])
+            })
+    })
+    .filter(|value| !value.is_empty())
+    .map(String::from_utf16_lossy)
 }
 
 /// A Windows command line's arguments, split as the C runtime and `CommandLineToArgvW` split them (the rules of
@@ -1515,7 +1537,7 @@ mod tests {
         format!("MOMO_TEST_TAG_{}", hex(6).to_uppercase())
     }
 
-    fn new_tag() -> String {
+    pub(super) fn new_tag() -> String {
         hex(16)
     }
 
@@ -1606,7 +1628,6 @@ mod tests {
 
     #[cfg(windows)]
     fn end_if_tagged(pid: u32, env: &str, tag: &str) {
-        let name: Vec<u16> = env.encode_utf16().collect();
         let Ok(entries) = crate::sys::processes(true) else {
             return;
         };
@@ -1614,7 +1635,7 @@ mod tests {
             if let (true, Some(process)) = (entry.pid == pid, entry.process) {
                 let carried = process
                     .environment()
-                    .and_then(|block| block_tag(&block, &name));
+                    .and_then(|block| block_tag(&block, env));
                 if carried.as_deref() == Some(tag) {
                     process.terminate();
                 }
@@ -2463,7 +2484,10 @@ mod tests {
         assert_eq!(parse_procargs(&procargs(1, b"/bin/sh")), None);
         assert_eq!(parse_procargs(&procargs(-1, b"/bin/sh\0sh\0")), None);
         assert_eq!(
-            tag_in(parse_procargs(&full).unwrap().environment, "OMP_TAG"),
+            tag_in(
+                parse_procargs(&full).unwrap().environment.into_iter(),
+                "OMP_TAG"
+            ),
             Some("abc".into())
         );
     }
@@ -2471,9 +2495,9 @@ mod tests {
     #[test]
     fn finds_a_tag_among_unix_entries() {
         let entries: [&[u8]; 4] = [b"A=1", b"OMP_TAG=", b"OMP_TAG=abc", b"omp_tag=def"];
-        assert_eq!(tag_in(entries, "OMP_TAG"), None);
-        assert_eq!(tag_in(entries, "omp_tag"), Some("def".into()));
-        assert_eq!(tag_in(entries, "OMP"), None);
+        assert_eq!(tag_in(entries.into_iter(), "OMP_TAG"), None);
+        assert_eq!(tag_in(entries.into_iter(), "omp_tag"), Some("def".into()));
+        assert_eq!(tag_in(entries.into_iter(), "OMP"), None);
         assert_eq!(
             tag_in(b"A=1\0OMP_TAG=abc\0".split(|b| *b == 0), "OMP_TAG"),
             Some("abc".into())
@@ -2481,19 +2505,36 @@ mod tests {
     }
 
     #[test]
+    fn current_tags_take_precedence_even_when_empty() {
+        for current in ["", "current"] {
+            let entries = format!("{LEGACY_SESSION_TAG_ENV}=old\0{SESSION_TAG_ENV}={current}\0\0");
+            let expected = (!current.is_empty()).then(|| current.to_owned());
+            let block = entries.encode_utf16().collect::<Vec<_>>();
+            assert_eq!(
+                tag_in(entries.as_bytes().split(|b| *b == 0), SESSION_TAG_ENV),
+                expected
+            );
+            assert_eq!(block_tag(&block, SESSION_TAG_ENV), expected);
+        }
+        let block = format!("{LEGACY_SESSION_TAG_ENV}=old\0\0")
+            .to_lowercase()
+            .encode_utf16()
+            .collect::<Vec<_>>();
+        assert_eq!(block_tag(&block, "momo_session_tag"), Some("old".into()));
+        assert_eq!(block_tag(&block, "CUSTOM_TAG"), None);
+    }
+
+    #[test]
     fn finds_a_tag_in_a_windows_block() {
         let units = |text: &str| -> Vec<u16> { text.encode_utf16().collect() };
         let block = units("=C:=C:\\work\0Path=C:\\bin\0omp_tag=abc\0OMP_TAGX=no\0\0");
-        assert_eq!(block_tag(&block, &units("OMP_TAG")), Some("abc".into()));
-        assert_eq!(block_tag(&block, &units("PATH")), Some("C:\\bin".into()));
-        assert_eq!(block_tag(&block, &units("OMP")), None);
-        assert_eq!(block_tag(&units("OMP_TAG=\0\0"), &units("OMP_TAG")), None);
-        assert_eq!(
-            block_tag(&units("A=1\0OMP_TAG=ab"), &units("OMP_TAG")),
-            None
-        );
-        assert_eq!(block_tag(&units("\0\0"), &units("OMP_TAG")), None);
-        assert_eq!(block_tag(&[], &units("OMP_TAG")), None);
+        assert_eq!(block_tag(&block, "OMP_TAG"), Some("abc".into()));
+        assert_eq!(block_tag(&block, "PATH"), Some("C:\\bin".into()));
+        assert_eq!(block_tag(&block, "OMP"), None);
+        assert_eq!(block_tag(&units("OMP_TAG=\0\0"), "OMP_TAG"), None);
+        assert_eq!(block_tag(&units("A=1\0OMP_TAG=ab"), "OMP_TAG"), None);
+        assert_eq!(block_tag(&units("\0\0"), "OMP_TAG"), None);
+        assert_eq!(block_tag(&[], "OMP_TAG"), None);
     }
 
     #[test]

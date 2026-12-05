@@ -83,7 +83,7 @@ test("a tapped notification opens its tab on a cold start, and the link is spent
 		PI_CONFIG_DIR: path.relative(os.homedir(), root),
 		OMP_PROFILE: "",
 		PI_PROFILE: "",
-		OMP_GUI_OMP: await fixtureOmp(root),
+		MOMO_OMP: await fixtureOmp(root),
 		...tailscale.env,
 	});
 	Reflect.deleteProperty(env, "ELECTRON_RUN_AS_NODE");
@@ -92,7 +92,7 @@ test("a tapped notification opens its tab on a cold start, and the link is spent
 	const browser = await launchBrowser(webkit);
 	try {
 		app = await electron.launch({
-			args: [path.resolve(process.env.OMP_GUI_E2E_OUT ?? "out", "main/index.js"), `--user-data-dir=${desktop}`],
+			args: [path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js"), `--user-data-dir=${desktop}`],
 			env,
 		});
 		const desk = await app.firstWindow();

@@ -64,7 +64,7 @@ if (shots) {
 				let desk: RemoteInstance | undefined;
 				try {
 					const [owner, client] = await Promise.all([
-						profile(root, "studio", lang, port, { OMP_GUI_TEST_LOGIN: "1", OMP_GUI_TEST_MODELS: "1" }),
+						profile(root, "studio", lang, port, { MOMO_TEST_LOGIN: "1", MOMO_TEST_MODELS: "1" }),
 						profile(root, "desk", lang, Number(link.address.split(":")[1])),
 					]);
 					host = await launchRemote(owner);
@@ -250,8 +250,8 @@ if (shots) {
 	if (!before)
 		test("shipped captures #51 new bot ko desktop legacy host", async () => {
 			test.setTimeout(180_000);
-			const legacy = process.env.OMP_GUI_SHIPPED_LEGACY;
-			if (!legacy) throw new Error("Set OMP_GUI_SHIPPED_LEGACY to the built v0.152.0 checkout");
+			const legacy = process.env.MOMO_SHIPPED_LEGACY;
+			if (!legacy) throw new Error("Set MOMO_SHIPPED_LEGACY to the built v0.152.0 checkout");
 			const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "new-bot-legacy-")));
 			let host: RemoteInstance | undefined;
 			let desk: RemoteInstance | undefined;
@@ -259,8 +259,8 @@ if (shots) {
 				const port = await freePort();
 				const [old, current] = await Promise.all([
 					profile(root, "studio", "ko", port, {
-						OMP_GUI_E2E_OUT: path.resolve(legacy, "out"),
-						OMP_GUI_E2E_SHELL: stagedShell("win32", "x64", legacy),
+						MOMO_E2E_OUT: path.resolve(legacy, "out"),
+						MOMO_E2E_SHELL: stagedShell("win32", "x64", legacy),
 						MOMO_NODE: path.resolve(legacy, "resources/node/win32-x64/node.exe"),
 					}),
 					profile(root, "desk", "ko", port),

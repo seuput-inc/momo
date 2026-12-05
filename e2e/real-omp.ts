@@ -9,7 +9,7 @@ export interface RealOmpProfile {
 	project: string;
 	desktop: string;
 	agent: string;
-	/** The home Momo's own folders go under (`OMP_GUI_TEST_MOMO_HOME`): its `momo/chats`, `.momo/bots`. */
+	/** The home Momo's own folders go under (`MOMO_TEST_MOMO_HOME`): its `momo/chats`, `.momo/bots`. */
 	home: string;
 	env: Record<string, string>;
 	/** The user's `smol` role (`provider/id`), the model audits run on. */
@@ -96,9 +96,9 @@ export async function realOmpProfile(
 		OMP_PROFILE: "",
 		PI_PROFILE: "",
 		// Momo's own folders (`~/momo/chats`, `~/.momo/bots`) stay in the profile, never the person's home.
-		OMP_GUI_TEST_MOMO_HOME: home,
+		MOMO_TEST_MOMO_HOME: home,
 	});
 	Reflect.deleteProperty(env, "ELECTRON_RUN_AS_NODE");
-	Reflect.deleteProperty(env, "OMP_GUI_OMP");
+	Reflect.deleteProperty(env, "MOMO_OMP");
 	return { profile, project, desktop, agent, home, env, smol };
 }

@@ -8,7 +8,7 @@
  * not know the marker shows it as an ordinary one-field ask; its free text comes back as `{text}`.
  */
 
-/** On since the renderer draws its surfaces (A2uiRenderer); false takes the tool away, `OMP_GUI_TEST_A2UI=1` keeps it for tests. */
+/** On since the renderer draws its surfaces (A2uiRenderer); false takes the tool away, `MOMO_TEST_A2UI=1` keeps it for tests. */
 export const A2UI_ENABLED = true;
 
 export const A2UI_TOOL = "a2ui";

@@ -7,11 +7,11 @@ import { hitSizes } from "./harness";
 
 // Settings › Models & accounts › Providers & accounts on the dev harness with several Claude and ChatGPT accounts
 // (`?accounts=1`, src/renderer/dev-harness/fixture-accounts.ts): the grouped list, desktop and phone (390 px), en and
-// ko, each checked for overflow and for the add button's touch target. Runs only with OMP_GUI_PROVIDERS_SHOTS=<dir>,
+// ko, each checked for overflow and for the add button's touch target. Runs only with MOMO_PROVIDERS_SHOTS=<dir>,
 // which also receives the captures (`providers-<size>-<lang>.png`).
 
-const SHOTS = process.env.OMP_GUI_PROVIDERS_SHOTS;
-test.skip(!SHOTS, "set OMP_GUI_PROVIDERS_SHOTS=<dir> to capture");
+const SHOTS = process.env.MOMO_PROVIDERS_SHOTS;
+test.skip(!SHOTS, "set MOMO_PROVIDERS_SHOTS=<dir> to capture");
 
 let server: ViteDevServer | undefined;
 let origin = "";

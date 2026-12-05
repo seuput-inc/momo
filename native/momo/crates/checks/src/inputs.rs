@@ -656,12 +656,12 @@ pub(crate) fn snapshot(
 }
 
 /// Variables that differ between terminals, sessions and agents without changing what a test does. Only named
-/// plumbing: any other variable, `OMP_GUI_*` and `MOMO_*` included (`OMP_GUI_REAL_WORK` turns tests on), is an
+/// plumbing: any other variable, `MOMO_*` included (`MOMO_REAL_WORK` turns tests on), is an
 /// input, so a session other than the one that ran the check reruns it rather than trust a guess.
 pub fn volatile_env(name: &str) -> bool {
     const EXACT: &[&str] = &[
         // A tab's process tag and the check's own nesting markers: a new value per tab or per hold.
-        "OMP_GUI_SESSION_TAG",
+        "MOMO_SESSION_TAG",
         "MOMO_HEAVY_HELD",
         "MOMO_CHECK_RUN",
         "MOMO_BUILD_LOCK_HELD",
@@ -1297,14 +1297,14 @@ mod tests {
 
     #[test]
     fn plumbing_variables_are_not_inputs() {
-        assert!(volatile_env("OMP_GUI_SESSION_TAG"));
+        assert!(volatile_env("MOMO_SESSION_TAG"));
         assert!(volatile_env("TERM_SESSION_ID"));
         assert!(!volatile_env("PATH"));
         assert!(!volatile_env("CI"));
         assert!(!volatile_env("NODE_OPTIONS"));
         // Session variables that change what tests do are inputs.
-        assert!(!volatile_env("OMP_GUI_REAL_WORK"));
-        assert!(!volatile_env("OMP_GUI_TEST_FAKE_OMP"));
+        assert!(!volatile_env("MOMO_REAL_WORK"));
+        assert!(!volatile_env("MOMO_TEST_FAKE_OMP"));
         assert!(!volatile_env("MOMO_HEAVY_SLOTS"));
     }
 

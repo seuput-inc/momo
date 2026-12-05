@@ -18,7 +18,7 @@ import { exitApp, fixtureOmp, openPanelView } from "./harness";
 // hears nothing, while the page still shows its own image and stylesheet. DNS
 // prefetch (static, dynamic, in srcdoc and about:blank frames, with
 // x-dns-prefetch-control on) must not ask the resolver for any of its names: the
-// net-log of the Preview's own Chromium (OMP_GUI_TEST_PREVIEW_NET_LOG, a
+// net-log of the Preview's own Chromium (MOMO_TEST_PREVIEW_NET_LOG, a
 // test-automation host only) holds a resolution for a control name the Preview
 // tab itself opens, and for none of the visual's. A link the user
 // clicks is offered in full and opens only when they choose to.
@@ -211,19 +211,15 @@ test("a visual's page sends nothing off its own origin; a clicked link opens onl
 	await fs.writeFile(path.join(project, "secrets.json"), '{"token":"secret"}');
 	const env = {
 		...process.env,
-		OMP_GUI_HEADLESS: "1",
+		MOMO_HEADLESS: "1",
 		PI_CODING_AGENT_DIR: agent,
-		OMP_GUI_OMP: await fixtureOmp(profile),
-		OMP_GUI_TEST_RECORD: record,
-		OMP_GUI_TEST_PREVIEW_NET_LOG: netLog,
+		MOMO_OMP: await fixtureOmp(profile),
+		MOMO_TEST_RECORD: record,
+		MOMO_TEST_PREVIEW_NET_LOG: netLog,
 	};
 	Reflect.deleteProperty(env, "ELECTRON_RUN_AS_NODE");
 	const app = await electron.launch({
-		args: [
-			path.resolve(process.env.OMP_GUI_E2E_OUT ?? "out", "main/index.js"),
-			project,
-			`--user-data-dir=${desktop}`,
-		],
+		args: [path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js"), project, `--user-data-dir=${desktop}`],
 		env,
 	});
 	const shell = await app.firstWindow();

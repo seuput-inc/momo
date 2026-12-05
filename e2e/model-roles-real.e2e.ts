@@ -12,17 +12,17 @@ import { realOmpProfile } from "./real-omp";
  * config and credentials (`e2e/real-omp.ts`). No model is ever called: it only
  * reads stock's resolution through the bridge.
  *
- * - `OMP_GUI_ROLES_REAL=1`: stock's built-in roles, and only those, are listed,
+ * - `MOMO_ROLES_REAL=1`: stock's built-in roles, and only those, are listed,
  *   each with an effective answer; every template agent runs on its first
  *   built-in role's model (stock's agent model resolution,
  *   `get_agent_definitions` → `effectiveResolved`); a custom `modelRoles.<id>`
  *   set outside Momo is not listed, yet stock still resolves an agent's
  *   `@id` to it.
- * - `OMP_GUI_ROLES_CAPTURES=<dir>`: Settings › Models & accounts › Model roles
+ * - `MOMO_ROLES_CAPTURES=<dir>`: Settings › Models & accounts › Model roles
  *   in light/dark × en/ko, wide and narrow.
  */
-const REAL = process.env.OMP_GUI_ROLES_REAL === "1";
-const CAPTURES = process.env.OMP_GUI_ROLES_CAPTURES ?? "";
+const REAL = process.env.MOMO_ROLES_REAL === "1";
+const CAPTURES = process.env.MOMO_ROLES_CAPTURES ?? "";
 
 const BUILTIN = [
 	"default",
@@ -54,11 +54,7 @@ async function command<T>(page: Page, tabId: string, body: Record<string, unknow
 async function launchReal(prefs: Record<string, unknown> = {}) {
 	const { profile, project, desktop, agent, env } = await realOmpProfile(prefs);
 	const app = await electron.launch({
-		args: [
-			path.resolve(process.env.OMP_GUI_E2E_OUT ?? "out", "main/index.js"),
-			project,
-			`--user-data-dir=${desktop}`,
-		],
+		args: [path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js"), project, `--user-data-dir=${desktop}`],
 		env,
 	});
 	const page = await app.firstWindow();
@@ -155,7 +151,7 @@ async function subagentFiles(session: string): Promise<string[]> {
 // Spends tokens: a real `task` subagent runs once with the task role set and once with it empty,
 // and its transcript's model must be what Settings › Model roles shows as `task`'s effective model.
 test("real omp: a task subagent runs on the task role's effective model, set and empty", async () => {
-	test.skip(!REAL || process.env.OMP_GUI_REAL_WORK !== "1", "Opt-in: spends tokens on a real subagent");
+	test.skip(!REAL || process.env.MOMO_REAL_WORK !== "1", "Opt-in: spends tokens on a real subagent");
 	test.setTimeout(900_000);
 	const { app, page, tabId, profile } = await launchReal();
 	try {
@@ -234,7 +230,7 @@ test("real omp: a task subagent runs on the task role's effective model, set and
 for (const language of ["en", "ko"] as const)
 	for (const theme of ["light", "dark"] as const)
 		test(`model roles captures (${language} ${theme})`, async () => {
-			test.skip(!CAPTURES, "OMP_GUI_ROLES_CAPTURES=<dir> captures Settings › Model roles");
+			test.skip(!CAPTURES, "MOMO_ROLES_CAPTURES=<dir> captures Settings › Model roles");
 			test.setTimeout(180_000);
 			const { app, page, profile } = await launchReal({ language, themeName: theme });
 			try {

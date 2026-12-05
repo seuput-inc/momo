@@ -58,6 +58,6 @@ export function assertTestEnv(env: Record<string, string | undefined>): void {
 	if (env.LOCALAPPDATA && same(join(env.LOCALAPPDATA, "momo-updater"), REAL_UPDATER_CACHE))
 		problems.push("the updater cache is the person's");
 	if (!env.APPDATA || same(env.APPDATA, process.env.APPDATA)) problems.push("APPDATA is the person's");
-	if (!env.OMP_GUI_TEST_USER_DATA_DIR) problems.push("no test profile (OMP_GUI_TEST_USER_DATA_DIR)");
+	if (!env.MOMO_TEST_USER_DATA_DIR) problems.push("no test profile (MOMO_TEST_USER_DATA_DIR)");
 	if (problems.length) throw new Error(`refusing to start a test app: ${problems.join("; ")}`);
 }

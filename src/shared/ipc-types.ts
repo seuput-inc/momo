@@ -682,7 +682,7 @@ export type RuntimeErrorSource =
 	| "startup-timing"
 	/** A relaunch's resume decision (src/main/turn-resume.ts `log`): `message` is launch, marker or continue. */
 	| "turn-resume"
-	/** Main's blocked waits on the core's hub, one line a minute (`OMP_GUI_HUB_STATS=1`, `takeHubMinute`). */
+	/** Main's blocked waits on the core's hub, one line a minute (`MOMO_HUB_STATS=1`, `takeHubMinute`). */
 	| "hub"
 	/**
 	 * The core process's loss and each tab's way back (src/main/core/process.ts `report`, sidecar.ts `reportRecovery`):

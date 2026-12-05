@@ -758,7 +758,7 @@ async function downloadAsset({ installer, info }: OfferedRelease, token: string 
 	}
 	downloadedInstallerPath = destination;
 	// e2e/headless runs verify the download but never put Finder on screen.
-	if (mode === "manual" && process.env.OMP_GUI_HEADLESS !== "1") await openManualInstaller(destination);
+	if (mode === "manual" && process.env.MOMO_HEADLESS !== "1") await openManualInstaller(destination);
 	broadcast({ state: "downloaded", ...info });
 }
 
@@ -1381,7 +1381,7 @@ export function setupUpdater(probe: AutoInstallProbe): UpdaterIpcHandlers {
 	setUpdateNetwork({
 		proxy: probe.proxy,
 		// A test's stand-in for GitHub (`http://127.0.0.1:<port>`, every host's path under it: `setup::net::routed`).
-		...(process.env.OMP_GUI_TEST_UPDATE_MIRROR ? { mirror: process.env.OMP_GUI_TEST_UPDATE_MIRROR } : {}),
+		...(process.env.MOMO_TEST_UPDATE_MIRROR ? { mirror: process.env.MOMO_TEST_UPDATE_MIRROR } : {}),
 	});
 	autoInstall = new AutoInstallScheduler({
 		now: Date.now,

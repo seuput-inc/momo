@@ -1,7 +1,7 @@
 /**
  * Captures of a finished work card (the fake omp's "fixture work view" run), passing and with its
- * type check failing (`OMP_GUI_TEST_WORK_TYPES_FAIL`), in en/ko × light/dark at a wide and a narrow
- * window. Registered only with `OMP_GUI_WORK_CARD_SHOTS=<dir>`; `OMP_GUI_WORK_CARD_OUT=<built out/>`
+ * type check failing (`MOMO_TEST_WORK_TYPES_FAIL`), in en/ko × light/dark at a wide and a narrow
+ * window. Registered only with `MOMO_WORK_CARD_SHOTS=<dir>`; `MOMO_WORK_CARD_OUT=<built out/>`
  * captures another checkout's build (a before). The head's facts and findings are component-tested
  * (`ExecutionGroup.checks.test.tsx`, `work-checks.test.ts`) and asserted in `event-replay.e2e.ts`.
  */
@@ -11,8 +11,8 @@ import * as path from "node:path";
 import { expect, test } from "@playwright/test";
 import { exitApp, launchApp } from "./harness";
 
-const shots = process.env.OMP_GUI_WORK_CARD_SHOTS;
-const label = process.env.OMP_GUI_WORK_CARD_LABEL ?? "after";
+const shots = process.env.MOMO_WORK_CARD_SHOTS;
+const label = process.env.MOMO_WORK_CARD_LABEL ?? "after";
 const LOOKS = [
 	{ language: "en", theme: "light" },
 	{ language: "ko", theme: "light" },
@@ -26,7 +26,7 @@ const SIZES = [
 for (const fail of shots ? [false, true] : []) {
 	test(`work card captures (${fail ? "types failed" : "passed"})`, async () => {
 		test.setTimeout(240_000);
-		if (process.env.OMP_GUI_WORK_CARD_OUT) process.env.OMP_GUI_E2E_OUT = process.env.OMP_GUI_WORK_CARD_OUT;
+		if (process.env.MOMO_WORK_CARD_OUT) process.env.MOMO_E2E_OUT = process.env.MOMO_WORK_CARD_OUT;
 		for (const look of LOOKS) {
 			const profile = await fs.mkdtemp(path.join(os.tmpdir(), "momo-work-card-"));
 			const project = path.join(profile, "project");
@@ -42,7 +42,7 @@ for (const fail of shots ? [false, true] : []) {
 				desktop,
 				agent,
 				profile,
-				env: { OMP_GUI_TEST_WORK_RICH: "1", ...(fail ? { OMP_GUI_TEST_WORK_TYPES_FAIL: "1" } : {}) },
+				env: { MOMO_TEST_WORK_RICH: "1", ...(fail ? { MOMO_TEST_WORK_TYPES_FAIL: "1" } : {}) },
 			});
 			try {
 				const page = await app.firstWindow();
@@ -107,7 +107,7 @@ for (const fail of shots ? [false, true] : []) {
 					),
 				});
 				// The chip opens the steps at its own call (the build under test only: a before has no chips).
-				if (!process.env.OMP_GUI_WORK_CARD_OUT) {
+				if (!process.env.MOMO_WORK_CARD_OUT) {
 					await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setContentSize(1440, 900));
 					await card.locator(".omp-execution-group-header").first().click();
 					await expect(card.locator(".omp-execution-group-body")).toHaveCount(0);

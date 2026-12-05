@@ -41,7 +41,7 @@ test("a closed session's detached process ends with it, another session's stays,
 		desktop,
 		agent,
 		profile,
-		env: { OMP_GUI_TEST_SESSION_FILES: "1", OMP_GUI_TEST_MEMORY: memory, OMP_GUI_TEST_MEMORY_MS: "200" },
+		env: { MOMO_TEST_SESSION_FILES: "1", MOMO_TEST_MEMORY: memory, MOMO_TEST_MEMORY_MS: "200" },
 	});
 	const started: number[] = [];
 	try {

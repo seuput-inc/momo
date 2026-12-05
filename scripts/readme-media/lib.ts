@@ -26,7 +26,7 @@ export interface Profile {
 	project: string;
 	desktop: string;
 	agent: string;
-	/** `OMP_GUI_TEST_RECORD`: what the fake omp got. */
+	/** `MOMO_TEST_RECORD`: what the fake omp got. */
 	record: string;
 	env: Record<string, string | undefined>;
 }
@@ -88,9 +88,9 @@ export async function makeProfile(options: ProfileOptions): Promise<Profile> {
 		agent,
 		record,
 		env: {
-			OMP_GUI_TEST_SESSION_FILES: "1",
-			OMP_GUI_TEST_RECORD: record,
-			OMP_GUI_README_SCENE: "1",
+			MOMO_TEST_SESSION_FILES: "1",
+			MOMO_TEST_RECORD: record,
+			MOMO_README_SCENE: "1",
 			OMP_WORKTREE_DIR: path.join(root, "wt"),
 			GIT_AUTHOR_NAME: "Example Dev",
 			GIT_AUTHOR_EMAIL: "dev@example.com",
@@ -117,7 +117,7 @@ export async function launch(
 	height: number,
 	options: { restore?: boolean; ready?: boolean } = {},
 ): Promise<Launched> {
-	profile.env.OMP_GUI_OMP ??= await fixtureOmp(profile.root);
+	profile.env.MOMO_OMP ??= await fixtureOmp(profile.root);
 	const env: Record<string, string> = {};
 	for (const [key, value] of Object.entries({
 		...process.env,

@@ -42,7 +42,7 @@ MOMO_APP_DIR=<repo> resources/momo-shell/win32-x64/momo-shell.exe --user-data-di
 Environment: `MOMO_APP_DIR` (the folder holding `out/main/index.js`; else found by walking up from the exe),
 `MOMO_APP_ENTRY` (an absolute main script instead of `<appDir>/out/main/index.js`: the e2e harness runs pinned
 snapshots), `MOMO_NODE` (node binary; else `node` on PATH; packaged `<resources>/node/node(.exe)`),
-`OMP_GUI_TEST_USER_DATA_DIR` (user-data folder when no `--user-data-dir`), `OMP_GUI_TEST_NODE_INSPECT=1` (Node with
+`MOMO_TEST_USER_DATA_DIR` (user-data folder when no `--user-data-dir`), `MOMO_TEST_NODE_INSPECT=1` (Node with
 `--inspect=127.0.0.1:0`; its `Debugger listening` line comes out on the shell's stderr). Chromium switches among the
 shell's arguments (`--remote-debugging-port`, `--lang`, `--host-resolver-rules`, `--ignore-certificate-errors`, …)
 reach CEF; `--user-data-dir` is removed from CEF's own command line (the Chromium profile is
@@ -58,7 +58,7 @@ momo-shell(.exe)          the shell; also every CEF helper (same exe, `--type=�
 ```
 
 1. `--type=` in argv: `execute_process`, exit with its code (macOS first loads the CEF framework).
-2. User-data folder: `--user-data-dir`, else `OMP_GUI_TEST_USER_DATA_DIR`, else Electron's own rule
+2. User-data folder: `--user-data-dir`, else `MOMO_TEST_USER_DATA_DIR`, else Electron's own rule
    (`FOLDERID_RoamingAppData\momo`, `~/Library/Application Support/momo`).
 3. One instance per user-data folder: named pipe `\\.\pipe\momo-shell-<16 hex of SHA-256(lower-cased path)>` (unix
    socket `$TMPDIR/momo-<16 hex of SHA-256(userData)>-shell.sock` on macOS, `/tmp/…` when TMPDIR is long: `sun_path` holds 104 bytes; mode 0600). A second launch hands `{argv, cwd}` over and exits 0; the first emits
@@ -117,7 +117,7 @@ file name).
   (`prefers-color-scheme`).
 - **Preview partitions** (no `persist:` prefix) are in-memory request contexts that keep nothing, so `clearCache` and
   `clearStorageData` do nothing for them; creating the two Preview contexts logs a non-fatal Chromium `NOTREACHED` line.
-- **`OMP_GUI_TEST_SHELL_FAIL_START=1`** (test seam) makes the shell exit 1 right after CEF initialised. The "app started"
+- **`MOMO_TEST_SHELL_FAIL_START=1`** (test seam) makes the shell exit 1 right after CEF initialised. The "app started"
   mark is written by the app's main script (`<userData>/app-started.json`), not by the shell.
 - **macOS launcher**: the bundle's `Contents/MacOS/Momo` is `momo-launcher`, which execs `momo-shell` and, for the
   first launch of a version an update installed, restores the last Electron release if the new app never writes

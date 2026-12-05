@@ -318,10 +318,10 @@ function main(argv: string[]): void {
 				stdio: "inherit",
 				env: {
 					...process.env,
-					OMP_GUI_FOOTPRINT_OUT: out,
-					OMP_GUI_FOOTPRINT_FAKE: flag("fake", "20"),
-					OMP_GUI_FOOTPRINT_REAL: flag("real", "2"),
-					OMP_GUI_FOOTPRINT_COMMIT: execFileSync("git", ["rev-parse", "--short", "HEAD"], {
+					MOMO_FOOTPRINT_OUT: out,
+					MOMO_FOOTPRINT_FAKE: flag("fake", "20"),
+					MOMO_FOOTPRINT_REAL: flag("real", "2"),
+					MOMO_FOOTPRINT_COMMIT: execFileSync("git", ["rev-parse", "--short", "HEAD"], {
 						encoding: "utf8",
 					}).trim(),
 				},

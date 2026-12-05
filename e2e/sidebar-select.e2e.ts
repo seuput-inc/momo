@@ -218,7 +218,7 @@ test("selecting a session row selects it and moves no row, an archived one's inc
 		path.join(desktop, "prefs.json"),
 		JSON.stringify({ language: "en", firstRunComplete: true, sidebar: { archivedSessions: ["s-5"] } }),
 	);
-	app = await launchApp({ project, desktop, agent, profile: root, env: { OMP_GUI_TEST_SESSION_FILES: "1" } });
+	app = await launchApp({ project, desktop, agent, profile: root, env: { MOMO_TEST_SESSION_FILES: "1" } });
 	const page = await app.firstWindow();
 	await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setContentSize(1440, 900));
 	await page.waitForFunction(() => window.omp?.rpc != null);
@@ -272,7 +272,7 @@ test("a session another omp starts never moves into the row the pointer rests on
 	await Promise.all([project, desktop, agent].map(dir => fs.mkdir(dir)));
 	for (const [id, title, minutesAgo] of WORLD.slice(0, 4)) await seed(agent, id, project, title, minutesAgo);
 	await fs.writeFile(path.join(desktop, "prefs.json"), JSON.stringify({ language: "en", firstRunComplete: true }));
-	app = await launchApp({ project, desktop, agent, profile: root, env: { OMP_GUI_TEST_SESSION_FILES: "1" } });
+	app = await launchApp({ project, desktop, agent, profile: root, env: { MOMO_TEST_SESSION_FILES: "1" } });
 	const page = await app.firstWindow();
 	await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setContentSize(1440, 900));
 	await page.waitForFunction(() => window.omp?.rpc != null);
@@ -306,8 +306,8 @@ test("a session another omp starts never moves into the row the pointer rests on
 			);
 		})
 		.toBe(true);
-	// `OMP_GUI_SIDEBAR_SELECT_SHOTS=<dir>`: the window as the click lands, once it has picked, and once the aim ended.
-	const shots = process.env.OMP_GUI_SIDEBAR_SELECT_SHOTS;
+	// `MOMO_SIDEBAR_SELECT_SHOTS=<dir>`: the window as the click lands, once it has picked, and once the aim ended.
+	const shots = process.env.MOMO_SIDEBAR_SELECT_SHOTS;
 	const shoot = async (name: string) => {
 		if (shots) await page.screenshot({ path: path.join(shots, `${name}.png`) });
 	};
@@ -412,7 +412,7 @@ test("a paired computer's section: selecting a host's row selects it and moves n
 			theme: "light",
 			port: hostProfile.port,
 		});
-		await installErrorIndex(hostProfile.env.OMP_GUI_OMP ?? "");
+		await installErrorIndex(hostProfile.env.MOMO_OMP ?? "");
 		await seedWorld(path.join(hostProfile.root, "agent"), hostProfile.project);
 		host = await launchRemote(hostProfile);
 		client = await launchRemote(clientProfile);
@@ -526,7 +526,7 @@ test("a phone's drawer: selecting a row selects it and moves no row, archived an
 		desktop,
 		agent,
 		profile: root,
-		env: { OMP_GUI_OMP: bin, OMP_GUI_TEST_SESSION_FILES: "1", ...tailscale.env },
+		env: { MOMO_OMP: bin, MOMO_TEST_SESSION_FILES: "1", ...tailscale.env },
 	});
 	const desk = await app.firstWindow();
 	await desk.waitForFunction(() => window.omp?.rpc != null);
@@ -625,7 +625,7 @@ test("a split's rows read selected only where the window shows the split: a desk
 		desktop,
 		agent,
 		profile: root,
-		env: { OMP_GUI_TEST_SESSION_FILES: "1", ...tailscale.env },
+		env: { MOMO_TEST_SESSION_FILES: "1", ...tailscale.env },
 	});
 	const electronApp = app;
 	const desk = await electronApp.firstWindow();

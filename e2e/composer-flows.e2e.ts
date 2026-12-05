@@ -63,7 +63,7 @@ async function launch(dirs: Profile, env: Record<string, string> = {}, args: str
 		desktop: dirs.desktop,
 		agent: dirs.agent,
 		profile: dirs.root,
-		env: { OMP_GUI_TEST_RECORD: dirs.record, OMP_GUI_TEST_SESSION_FILES: "1", ...env },
+		env: { MOMO_TEST_RECORD: dirs.record, MOMO_TEST_SESSION_FILES: "1", ...env },
 		args,
 	});
 	const page = await app.firstWindow();

@@ -6,7 +6,7 @@ import { exitApp } from "./harness";
 import { realOmpProfile } from "./real-omp";
 
 /**
- * Explicit opt-in audits on the user's small model (`OMP_GUI_REAL_WORK=1`, they spend tokens):
+ * Explicit opt-in audits on the user's small model (`MOMO_REAL_WORK=1`, they spend tokens):
  * stock's idle compaction and Momo's goal time limit on the real omp.
  *
  * - Idle compaction: RPC mode leaves stock's idle scheduler off; the bridge opts the session in
@@ -41,11 +41,7 @@ async function command<T>(page: Page, tabId: string, body: Record<string, unknow
 async function launchReal(): Promise<{ app: ElectronApplication; page: Page; tabId: string; profile: string }> {
 	const { profile, project, desktop, env } = await realOmpProfile();
 	const app = await electron.launch({
-		args: [
-			path.resolve(process.env.OMP_GUI_E2E_OUT ?? "out", "main/index.js"),
-			project,
-			`--user-data-dir=${desktop}`,
-		],
+		args: [path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js"), project, `--user-data-dir=${desktop}`],
 		env,
 	});
 	const page = await app.firstWindow();
@@ -66,7 +62,7 @@ async function setSetting(page: Page, pathName: string, value: unknown): Promise
 }
 
 test("real omp: an idle session compacts through stock once the idle timeout passes", async () => {
-	test.skip(process.env.OMP_GUI_REAL_WORK !== "1", "Opt-in model audit");
+	test.skip(process.env.MOMO_REAL_WORK !== "1", "Opt-in model audit");
 	test.setTimeout(600_000);
 	const { app, page, tabId, profile } = await launchReal();
 	try {
@@ -105,7 +101,7 @@ test("real omp: an idle session compacts through stock once the idle timeout pas
 });
 
 test("real omp: a goal whose time limit runs out is paused like stock's own pause", async () => {
-	test.skip(process.env.OMP_GUI_REAL_WORK !== "1", "Opt-in model audit");
+	test.skip(process.env.MOMO_REAL_WORK !== "1", "Opt-in model audit");
 	test.setTimeout(600_000);
 	const { app, page, tabId, profile } = await launchReal();
 	try {

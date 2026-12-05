@@ -11,7 +11,7 @@ import { selectInspectorView } from "./select-inspector-view";
 import { capturer, type Finding, resize } from "./shell-capture";
 
 // Opt-in flow audit of the right panel, Settings, Stats and Agents
-// (OMP_GUI_PANELS_FLOWS=<dir>), on the fake omp: remote connection between two
+// (MOMO_PANELS_FLOWS=<dir>), on the fake omp: remote connection between two
 // apps over a fake tailnet through a host restart and a removal, the provider and account flows
 // (add an account, an API-key sign-in, remove, rotation mode, the custom
 // endpoint form) with a relaunch, a remapped shortcut that survives a relaunch
@@ -19,9 +19,9 @@ import { capturer, type Finding, resize } from "./shell-capture";
 // pages and every panel view in English/light and Korean/dark. Each capture
 // records overflow, clipping and motion findings next to it.
 
-const directory = process.env.OMP_GUI_PANELS_FLOWS;
+const directory = process.env.MOMO_PANELS_FLOWS;
 test.describe.configure({ mode: "parallel" });
-test.skip(!directory, "set OMP_GUI_PANELS_FLOWS=<dir> to capture the panel and settings flows");
+test.skip(!directory, "set MOMO_PANELS_FLOWS=<dir> to capture the panel and settings flows");
 
 type Language = "en" | "ko";
 
@@ -47,8 +47,7 @@ interface LaunchOptions {
 async function fixtureOmpWithNatives(root: string): Promise<string> {
 	const bin = await fixtureOmp(root);
 	const natives =
-		process.env.OMP_GUI_TEST_NATIVES ||
-		path.join(os.homedir(), ".bun/install/global/node_modules/@oh-my-pi/pi-natives");
+		process.env.MOMO_TEST_NATIVES || path.join(os.homedir(), ".bun/install/global/node_modules/@oh-my-pi/pi-natives");
 	const link = path.join(path.dirname(bin), "node_modules/@oh-my-pi/pi-natives");
 	if (!(await fs.lstat(link).catch(() => null))) await fs.symlink(natives, link, "junction");
 	return bin;
@@ -77,17 +76,13 @@ async function launch(root: string, options: LaunchOptions = {}): Promise<Instan
 		PI_CONFIG_DIR: path.relative(os.homedir(), root),
 		OMP_PROFILE: "",
 		PI_PROFILE: "",
-		OMP_GUI_OMP: options.withoutNatives ? await fixtureOmp(root) : await fixtureOmpWithNatives(root),
-		OMP_GUI_REMOTE_PORT: "0",
+		MOMO_OMP: options.withoutNatives ? await fixtureOmp(root) : await fixtureOmpWithNatives(root),
+		MOMO_REMOTE_PORT: "0",
 		...options.env,
 	};
 	Reflect.deleteProperty(env, "ELECTRON_RUN_AS_NODE");
 	const app = await electron.launch({
-		args: [
-			path.resolve(process.env.OMP_GUI_E2E_OUT ?? "out", "main/index.js"),
-			project,
-			`--user-data-dir=${desktop}`,
-		],
+		args: [path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js"), project, `--user-data-dir=${desktop}`],
 		env: Object.fromEntries(Object.entries(env).filter((entry): entry is [string, string] => entry[1] !== undefined)),
 	});
 	const page = await app.firstWindow();
@@ -153,8 +148,8 @@ test("remote connection flow", async () => {
 	const port = String(await freePort());
 	const remoteEnv = async (dir: string, name: string) => ({
 		...(await remoteTailscale(dir, name)).env,
-		OMP_GUI_TEST_REMOTE_LOOPBACK: "1",
-		OMP_GUI_REMOTE_PORT: port,
+		MOMO_TEST_REMOTE_LOOPBACK: "1",
+		MOMO_REMOTE_PORT: port,
 	});
 	const hostEnv = await remoteEnv(hostRoot, "host");
 	let host: Instance | null = await launch(hostRoot, { env: hostEnv });
@@ -293,7 +288,7 @@ test("remote connection flow", async () => {
 test("provider and account flows", async () => {
 	test.setTimeout(240_000);
 	const root = await tempRoot("providers");
-	const env = { OMP_GUI_TEST_LOGIN: "1", OMP_GUI_TEST_MODELS: "1" };
+	const env = { MOMO_TEST_LOGIN: "1", MOMO_TEST_MODELS: "1" };
 	let instance: Instance | null = await launch(root, { env });
 	const rec = recorder(instance.page, "providers");
 	try {
@@ -595,9 +590,9 @@ for (const [language, theme] of [
 			language,
 			theme,
 			env: {
-				OMP_GUI_TEST_LOGIN: "1",
-				OMP_GUI_TEST_MODELS: "1",
-				OMP_GUI_TEST_PANEL_JOBS: "1",
+				MOMO_TEST_LOGIN: "1",
+				MOMO_TEST_MODELS: "1",
+				MOMO_TEST_PANEL_JOBS: "1",
 				PATH: `${bin}${path.delimiter}${process.env.PATH}`,
 			},
 		});

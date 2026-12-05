@@ -1,6 +1,6 @@
 /**
  * Connecting GitHub installs the GitHub CLI right then, end to end, with the
- * fake installer (`OMP_GUI_TEST_INSTALLER`: every plan runs
+ * fake installer (`MOMO_TEST_INSTALLER`: every plan runs
  * `<installer> <item> <method>`). gh is nowhere on the app's PATH (the login
  * shell is a stand-in that reports a PATH without gh) and setup's ledger has
  * gh in its daily back-off after three misses, the state a user who "never got
@@ -103,7 +103,7 @@ for (const language of variants(["en", "ko"] as const)) {
 		await fs.writeFile(gitConfig, "");
 		const bin = await fixtureOmp(root);
 		const natives =
-			process.env.OMP_GUI_TEST_NATIVES ||
+			process.env.MOMO_TEST_NATIVES ||
 			path.join(os.homedir(), ".bun/install/global/node_modules/@oh-my-pi/pi-natives");
 		await fs.symlink(natives, path.join(path.dirname(bin), "node_modules/@oh-my-pi/pi-natives"), "junction");
 		const PATH = pathWithoutGh();
@@ -124,12 +124,12 @@ for (const language of variants(["en", "ko"] as const)) {
 			PI_CONFIG_DIR: "omp-config",
 			OMP_PROFILE: "",
 			PI_PROFILE: "",
-			OMP_GUI_OMP: bin,
-			OMP_GUI_TEST_INSTALLER: installer,
+			MOMO_OMP: bin,
+			MOMO_TEST_INSTALLER: installer,
 			// Not the developer's own Homebrew: its gh would answer for the PATH this test emptied of gh.
-			OMP_GUI_TEST_BREW_DIRS: "",
-			OMP_GUI_TEST_DOWNLOAD: download.url,
-			OMP_GUI_TEST_DOWNLOAD_SHA256: createHash("sha256").update(DOWNLOAD).digest("hex"),
+			MOMO_TEST_BREW_DIRS: "",
+			MOMO_TEST_DOWNLOAD: download.url,
+			MOMO_TEST_DOWNLOAD_SHA256: createHash("sha256").update(DOWNLOAD).digest("hex"),
 			MOMO_FAKE_INSTALLER_DIR: installerDir,
 			MOMO_FAKE_GH_SOURCE: fakeGh,
 			// setup's managed tools dir (`<userData>/tools`), whose bin dirs main puts on PATH after an install.
@@ -138,7 +138,7 @@ for (const language of variants(["en", "ko"] as const)) {
 		Reflect.deleteProperty(env, "ELECTRON_RUN_AS_NODE");
 		const app = await electron.launch({
 			args: [
-				path.resolve(process.env.OMP_GUI_E2E_OUT ?? "out", "main/index.js"),
+				path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js"),
 				project,
 				`--user-data-dir=${desktop}`,
 			],

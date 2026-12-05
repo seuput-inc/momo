@@ -1,7 +1,7 @@
 import { processAlive } from "./process-alive";
 
 /** Set by playwright.config.ts in every runner and worker: the pid of the process that launches test apps. */
-export const LAUNCHER_PID_ENV = "OMP_GUI_TEST_LAUNCHER_PID";
+export const LAUNCHER_PID_ENV = "MOMO_TEST_LAUNCHER_PID";
 const CHECK_MS = 1000;
 
 /**

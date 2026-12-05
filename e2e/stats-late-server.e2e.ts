@@ -24,7 +24,7 @@ const OVERVIEW = {
 };
 const SYNC = { sync: { phase: "idle", current: 0, total: 0, lastSyncedAt: 1 } };
 export async function startServer(port: number, hostname: string) {
-	const gate = process.env.OMP_GUI_TEST_STATS_GATE ?? "";
+	const gate = process.env.MOMO_TEST_STATS_GATE ?? "";
 	const { promise, resolve } = Promise.withResolvers<void>();
 	const poll = setInterval(async () => {
 		if (await Bun.file(gate).exists()) resolve();
@@ -89,8 +89,8 @@ test("a stats server that binds late fills the open stats page with no reload", 
 		agent,
 		profile,
 		env: {
-			OMP_GUI_OMP: bin,
-			OMP_GUI_TEST_STATS_GATE: gate,
+			MOMO_OMP: bin,
+			MOMO_TEST_STATS_GATE: gate,
 		},
 	});
 	try {

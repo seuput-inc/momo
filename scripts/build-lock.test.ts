@@ -44,8 +44,8 @@ const env = (extra: Record<string, string> = {}): NodeJS.ProcessEnv => ({
 	MOMO_LOCK_REPORT_MS: "1",
 	MOMO_BUILD_LOCK_HELD: "",
 	MOMO_LOCK_SLOTS: "build=1,vitest=1,other=1",
-	// The caller's own count (an agent's OMP_GUI_WORKERS=2) would win over the share these cases measure.
-	OMP_GUI_WORKERS: "",
+	// The caller's own count (an agent's MOMO_WORKERS=2) would win over the share these cases measure.
+	MOMO_WORKERS: "",
 	...extra,
 });
 
@@ -118,8 +118,8 @@ describe("bun scripts/build-lock.ts", () => {
 	});
 
 	it("preserves an explicit worker count", () => {
-		const print = ["--kind", "playwright", "--", ...nodeScript("console.log(process.env.OMP_GUI_WORKERS)")];
-		expect(locked(print, { OMP_GUI_WORKERS: "3" }).stdout.trim()).toBe("3");
+		const print = ["--kind", "playwright", "--", ...nodeScript("console.log(process.env.MOMO_WORKERS)")];
+		expect(locked(print, { MOMO_WORKERS: "3" }).stdout.trim()).toBe("3");
 	});
 
 	it("runs a nested command of another kind under a heavy holder at once, on a one-heavy-slot machine", () => {

@@ -18,7 +18,7 @@ import {
 //
 // 1. A session A opened on B (`momo_session_open {device}`) is A's tab: B's omp sends each host tool call to A
 //    (`LocalHostServices` keeps it in `HostTab.hostCalls` and hands it to A's connection). Once A has been away past
-//    the notice (`OMP_GUI_TEST_HOST_WAIT_MS`), B answers each call A was never handed: a window of B's viewing the
+//    the notice (`MOMO_TEST_HOST_WAIT_MS`), B answers each call A was never handed: a window of B's viewing the
 //    session carries it out as its own tab's (children open on B), a report to A's side is kept on disk and handed to
 //    A once it is back, where it reaches the opener once. Nothing runs on both computers.
 // 2. A session B's own window holds (here one a session of B's window opened) is B's: its host tool calls run in B's
@@ -82,7 +82,7 @@ const tabIds = async (page: Page) => (await page.evaluate(() => window.omp.tabs.
 
 test("a session A opened on B keeps working while A is away: B carries out its calls, keeps its report for A and hands it over once", async () => {
 	test.setTimeout(240_000);
-	const { hostProfile, link, linkState, a, b, call } = await pairApps({ OMP_GUI_TEST_HOST_WAIT_MS: "3000" });
+	const { hostProfile, link, linkState, a, b, call } = await pairApps({ MOMO_TEST_HOST_WAIT_MS: "3000" });
 	const hub = (await a.evaluate(() => window.omp.tabs.list())).find(tab => tab.active)?.tabId ?? "";
 	expect(hub).not.toBe("");
 

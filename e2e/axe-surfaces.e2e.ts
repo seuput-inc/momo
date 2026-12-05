@@ -9,14 +9,14 @@ import { surfacesFor } from "./responsive-surfaces";
 
 // axe-core over every surface of e2e/responsive-surfaces.ts on the dev harness, one test per look, then a Tab walk
 // over the surface that fails a stop drawing no focus ring. Registered only
-// with OMP_GUI_AXE=<dir> (writes <dir>/<look>.json, every violation with its nodes). Looks: OMP_GUI_AXE_LOOKS, a
+// with MOMO_AXE=<dir> (writes <dir>/<look>.json, every violation with its nodes). Looks: MOMO_AXE_LOOKS, a
 // comma list of `<width>-<theme>-<lang>` (390 and 412 are a phone, anything wider the Electron window), default
-// 1280-light-en,1280-dark-en,390-light-ko,390-dark-en; OMP_GUI_AXE_ONLY=<regex of surface ids> narrows the surfaces.
+// 1280-light-en,1280-dark-en,390-light-ko,390-dark-en; MOMO_AXE_ONLY=<regex of surface ids> narrows the surfaces.
 // A violation fails the look unless ALLOWED names it with the reason.
 // e2e/a11y-audit.e2e.ts is the real app's keyboard and axe pass over the main surfaces; this reaches the cards,
 // sheets, dialogs and board states only the harness can put on screen.
 
-const dir = process.env.OMP_GUI_AXE;
+const dir = process.env.MOMO_AXE;
 const AXE_SOURCE = createRequire(import.meta.url).resolve("axe-core/axe.min.js");
 
 /** Rule off for the whole page, with why it cannot hold here. */
@@ -156,8 +156,8 @@ if (dir) {
 		await server?.close();
 	});
 
-	const looks = (process.env.OMP_GUI_AXE_LOOKS ?? "1280-light-en,1280-dark-en,390-light-ko,390-dark-en").split(",");
-	const only = process.env.OMP_GUI_AXE_ONLY ? new RegExp(process.env.OMP_GUI_AXE_ONLY) : undefined;
+	const looks = (process.env.MOMO_AXE_LOOKS ?? "1280-light-en,1280-dark-en,390-light-ko,390-dark-en").split(",");
+	const only = process.env.MOMO_AXE_ONLY ? new RegExp(process.env.MOMO_AXE_ONLY) : undefined;
 	for (const spec of looks) {
 		test(`axe ${spec}`, async () => {
 			const look = parseLook(spec);

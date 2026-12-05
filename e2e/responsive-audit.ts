@@ -8,7 +8,7 @@ import { outsideRoundedOutline as roundedOutline } from "./rounded-outline";
 // The responsive audit: a named list of surfaces (e2e/responsive-surfaces.ts) opened on the dev harness
 // (harness.html) at every phone and tablet width, measured in the page, written to <dir>/looks/*.json and merged
 // into <dir>/report.json + <dir>/summary.md. Registered by e2e/responsive-audit.e2e.ts only with
-// OMP_GUI_RESPONSIVE=<dir>; the default run's one smoke (e2e/responsive-smoke.e2e.ts) reuses `openLook`/`measure`.
+// MOMO_RESPONSIVE=<dir>; the default run's one smoke (e2e/responsive-smoke.e2e.ts) reuses `openLook`/`measure`.
 //
 // A "look" is one viewport × theme × language × device. Widths 320, 360, 390, 412 (DPR 3.5) are portrait phones; 768,
 // 834 and 1024 are tablets in portrait (height = 1.4 × width) and landscape (height = 0.72 × width), 1133, 1180 and
@@ -108,7 +108,7 @@ const DESKTOP = [
 /** Widths that also run dark: a phone and a desktop window. */
 const DARK_WIDTHS = new Set([390, 1280]);
 
-/** Every look the full matrix visits; `filter` narrows it by env (`OMP_GUI_RESPONSIVE_WIDTHS`, `_LANGS`, `_THEMES`). */
+/** Every look the full matrix visits; `filter` narrows it by env (`MOMO_RESPONSIVE_WIDTHS`, `_LANGS`, `_THEMES`). */
 export function looksFor(
 	filter: {
 		widths?: number[];

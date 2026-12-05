@@ -54,12 +54,12 @@ for (const scheme of ["light", "dark"] as const) {
 			PI_CONFIG_DIR: path.relative(os.homedir(), profile),
 			OMP_PROFILE: "",
 			PI_PROFILE: "",
-			OMP_GUI_OMP: await fixtureOmp(profile),
+			MOMO_OMP: await fixtureOmp(profile),
 		});
 		Reflect.deleteProperty(env, "ELECTRON_RUN_AS_NODE");
 		const app = await electron.launch({
 			args: [
-				path.resolve(process.env.OMP_GUI_E2E_OUT ?? "out", "main/index.js"),
+				path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js"),
 				project,
 				`--user-data-dir=${desktop}`,
 			],

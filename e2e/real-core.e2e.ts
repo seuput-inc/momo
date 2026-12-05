@@ -74,12 +74,12 @@ test("system omp persists settings and sessions and serves every stats route", a
 		PI_PROFILE: "",
 	};
 	Reflect.deleteProperty(env, "ELECTRON_RUN_AS_NODE");
-	Reflect.deleteProperty(env, "OMP_GUI_OMP");
-	const executablePath = process.env.OMP_GUI_TEST_APP;
+	Reflect.deleteProperty(env, "MOMO_OMP");
+	const executablePath = process.env.MOMO_TEST_APP;
 	const app = await electron.launch({
 		...(executablePath ? { executablePath } : {}),
 		args: [
-			...(executablePath ? [] : [path.resolve(process.env.OMP_GUI_E2E_OUT ?? "out", "main/index.js")]),
+			...(executablePath ? [] : [path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js")]),
 			project,
 			`--user-data-dir=${desktop}`,
 		],
@@ -131,7 +131,7 @@ test("system omp persists settings and sessions and serves every stats route", a
 			executable: process.execPath,
 			resourcesPath: process.resourcesPath,
 			pid: process.pid,
-			sidecarOverride: process.env.OMP_GUI_OMP ?? null,
+			sidecarOverride: process.env.MOMO_OMP ?? null,
 		}));
 		if (executablePath) {
 			expect(runtime.isPackaged).toBe(true);
@@ -408,7 +408,7 @@ test("system omp persists settings and sessions and serves every stats route", a
 	}
 });
 
-// The browser sign-in on the installed omp (OMP_GUI_TEST_APP: the packaged app),
+// The browser sign-in on the installed omp (MOMO_TEST_APP: the packaged app),
 // with no credentials and no real login: stock's loopback callback binds where
 // the app spawns omp, the panel hands the default browser (shell.openExternal,
 // never the in-app preview) the launch page, which redirects to the provider
@@ -437,12 +437,12 @@ test("system omp's browser sign-in: loopback callback, default browser, cancel t
 		PI_PROFILE: "",
 	};
 	Reflect.deleteProperty(env, "ELECTRON_RUN_AS_NODE");
-	Reflect.deleteProperty(env, "OMP_GUI_OMP");
-	const executablePath = process.env.OMP_GUI_TEST_APP;
+	Reflect.deleteProperty(env, "MOMO_OMP");
+	const executablePath = process.env.MOMO_TEST_APP;
 	const app = await electron.launch({
 		...(executablePath ? { executablePath } : {}),
 		args: [
-			...(executablePath ? [] : [path.resolve(process.env.OMP_GUI_E2E_OUT ?? "out", "main/index.js")]),
+			...(executablePath ? [] : [path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js")]),
 			project,
 			`--user-data-dir=${desktop}`,
 		],

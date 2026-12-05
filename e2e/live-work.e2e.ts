@@ -21,7 +21,7 @@ async function withLiveWorkApp(
 		agent,
 		profile,
 		env: {
-			OMP_GUI_TEST_HISTORY: String(history),
+			MOMO_TEST_HISTORY: String(history),
 			...env,
 		},
 	});
@@ -116,7 +116,7 @@ test("an opened running card lists each call the stage shows running only once i
 				if (index > 0) expect(await listed(), "the step before is listed").toContain(`work-view-${index - 1}`);
 			}
 		},
-		{ OMP_GUI_TEST_WORK_RICH: "1" },
+		{ MOMO_TEST_WORK_RICH: "1" },
 	);
 });
 
@@ -159,9 +159,9 @@ test("the live work surface never stretches the transcript below its rows", asyn
 });
 
 test("live work follows tool kinds and streams output", async () => {
-	test.setTimeout(process.env.OMP_GUI_WORK_SCREENSHOTS ? 300_000 : 120_000);
+	test.setTimeout(process.env.MOMO_WORK_SCREENSHOTS ? 300_000 : 120_000);
 	await withLiveWorkApp(0, async page => {
-		const directory = process.env.OMP_GUI_WORK_SCREENSHOTS;
+		const directory = process.env.MOMO_WORK_SCREENSHOTS;
 		// Frame data for the live card: every painted frame records the head's and the open stage's
 		// heights and how much of the head's narrative shows (the opaque incoming layer over the
 		// outgoing one: in + out × (1 − in)).

@@ -113,7 +113,7 @@ test("a paired computer's session shows its typed name and its automatic title t
 		const hostProfile = await makeRemoteProfile(parent, "host", {
 			language: "en",
 			theme: "light",
-			env: { OMP_GUI_TEST_AUTO_TITLE: "{}", PI_NO_TITLE: "" },
+			env: { MOMO_TEST_AUTO_TITLE: "{}", PI_NO_TITLE: "" },
 		});
 		const clientProfile = await makeRemoteProfile(parent, "client", {
 			language: "en",

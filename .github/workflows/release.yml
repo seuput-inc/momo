@@ -533,7 +533,7 @@ jobs:
           export MOMO_TAURI_TEST_BINARY="$RELEASE_APP/Contents/MacOS/$(jq -er .binary "$REC")"
           export MOMO_TAURI_TEST_OUTPUT="$RUNNER_TEMP/tauri-smoke"
           export MOMO_TAURI_TEST_NODE="$RELEASE_APP/Contents/Resources/node/node"
-          export OMP_GUI_E2E_OUT="$RELEASE_APP/Contents/Resources/app/out"
+          export MOMO_E2E_OUT="$RELEASE_APP/Contents/Resources/app/out"
           bun scripts/tauri-release-automation-check.ts
       # The host of the test copy: the staged build again, with the test-automation feature (it replaces the release host
       # staged above, which packaging has already taken).
@@ -556,7 +556,7 @@ jobs:
           export MOMO_TAURI_TEST_BINARY="$APP/Contents/MacOS/$BINARY"
           export MOMO_TAURI_TEST_OUTPUT="$RUNNER_TEMP/tauri-smoke"
           export MOMO_TAURI_TEST_NODE="$APP/Contents/Resources/node/node"
-          export OMP_GUI_E2E_OUT="$APP/Contents/Resources/app/out"
+          export MOMO_E2E_OUT="$APP/Contents/Resources/app/out"
           bun scripts/tauri-release-automation-check.ts --expect-automation "$MOMO_TAURI_TEST_BINARY"
           bun scripts/tauri-native-smoke.ts
       - if: failure()
@@ -944,7 +944,7 @@ jobs:
           export MOMO_TAURI_TEST_BINARY="$APP/Momo.exe"
           export MOMO_TAURI_TEST_OUTPUT=$(cygpath -m "$RUNNER_TEMP/tauri-smoke")
           export MOMO_TAURI_TEST_NODE="$APP/resources/node/node.exe"
-          export OMP_GUI_E2E_OUT="$APP/resources/app/out"
+          export MOMO_E2E_OUT="$APP/resources/app/out"
           bun scripts/tauri-release-automation-check.ts
       # The host of the test copy: the staged build again, with the test-automation feature (it replaces the release host
       # staged above, which packaging has already taken).
@@ -962,7 +962,7 @@ jobs:
           export MOMO_TAURI_TEST_BINARY="$APP/Momo.exe"
           export MOMO_TAURI_TEST_OUTPUT=$(cygpath -m "$RUNNER_TEMP/tauri-smoke")
           export MOMO_TAURI_TEST_NODE="$APP/resources/node/node.exe"
-          export OMP_GUI_E2E_OUT="$APP/resources/app/out"
+          export MOMO_E2E_OUT="$APP/resources/app/out"
           bun scripts/tauri-release-automation-check.ts --expect-automation "$MOMO_TAURI_TEST_BINARY"
           bun scripts/tauri-native-smoke.ts
       - if: failure()

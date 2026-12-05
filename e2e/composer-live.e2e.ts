@@ -3,7 +3,7 @@
  * runs (Stop), a fainter one plus a still ring and tooltip on Send while the turn is idle but a subagent still runs,
  * and a still warning tint while a question waits on the user. Also pins what the cue costs: its only motion is one
  * transform of the sweep's band (no repaint per frame), the renderer and GPU stay quiet beside it, and a
- * reduced-motion user gets a still indicator. Captures in light/dark × en/ko go to `OMP_GUI_COMPOSER_LIVE_CAPTURES`
+ * reduced-motion user gets a still indicator. Captures in light/dark × en/ko go to `MOMO_COMPOSER_LIVE_CAPTURES`
  * (default: the test output). The sweep beside the sidebar's shimmering titles: `e2e/row-glow-harness.e2e.ts`.
  */
 import * as fs from "node:fs/promises";
@@ -122,7 +122,7 @@ for (const language of variants(["en", "ko"] as const))
 			test.setTimeout(180_000);
 			const text = TEXT[language];
 			const { app, page, root } = await launch(language, theme);
-			const captures = process.env.OMP_GUI_COMPOSER_LIVE_CAPTURES;
+			const captures = process.env.MOMO_COMPOSER_LIVE_CAPTURES;
 			if (captures) await fs.mkdir(captures, { recursive: true });
 			/** `whole`: the window itself, shot at the device scale (a CSS-scale shot resizes the page and the open tooltip closes). */
 			const capture = async (stage: string, above = 12, whole = false) => {
@@ -210,8 +210,8 @@ for (const language of variants(["en", "ko"] as const))
 				await capture("background");
 
 				// The cost, while the cue runs and with it off: 16 s of sampling, so it runs with the other
-				// performance measurements (OMP_GUI_PERFORMANCE=1), not in every run.
-				const measure = process.env.OMP_GUI_PERFORMANCE === "1";
+				// performance measurements (MOMO_PERFORMANCE=1), not in every run.
+				const measure = process.env.MOMO_PERFORMANCE === "1";
 				let on = { renderer: 0, gpu: 0 };
 				let strong = on;
 				let bare = on;
@@ -344,8 +344,8 @@ test("software compositing keeps every cue looping, held to ten frames a second 
 		const steps = later.map((loop, index) => loop.time - (first[index]?.time ?? loop.time));
 		expect(steps.every(step => step > 0 && step < 600)).toBe(true);
 		// The held cue costs little next to the running turn's own work: compare it with the cue absent
-		// (10 s of sampling; with the other performance measurements, OMP_GUI_PERFORMANCE=1).
-		if (process.env.OMP_GUI_PERFORMANCE === "1") {
+		// (10 s of sampling; with the other performance measurements, MOMO_PERFORMANCE=1).
+		if (process.env.MOMO_PERFORMANCE === "1") {
 			await page.waitForTimeout(1000);
 			const withCue = await cpu(app, 4000);
 			await page.evaluate(() => document.querySelector(".omp-composer-box > .omp-live-sweep")?.remove());

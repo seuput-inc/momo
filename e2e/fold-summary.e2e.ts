@@ -3,7 +3,7 @@
  * finished unseen (`components/layout/sidebar/fold-summary.ts`), in the rows' own marks; an open or quiet section says
  * nothing. Runs on the dev harness (the renderer in a browser over a fixture transport, `vite.harness.config.ts`) on a
  * desktop window and a 390 px phone, light and dark: this computer's projects and section, and a paired computer's
- * (the harness's `host-1`), whose folded section reads its tabs here and its live list. `OMP_GUI_FOLD_SUMMARY_SHOTS=<dir>`
+ * (the harness's `host-1`), whose folded section reads its tabs here and its live list. `MOMO_FOLD_SUMMARY_SHOTS=<dir>`
  * also writes the captures.
  */
 import * as fs from "node:fs/promises";
@@ -13,7 +13,7 @@ import { type Browser, chromium, expect, type Locator, type Page, test } from "@
 import { createServer, type ViteDevServer } from "vite";
 import { cssString } from "./harness";
 
-const CAPTURES = process.env.OMP_GUI_FOLD_SUMMARY_SHOTS;
+const CAPTURES = process.env.MOMO_FOLD_SUMMARY_SHOTS;
 /** The harness's projects and sessions (`src/renderer/dev-harness/fixture.ts`). */
 const PROJECT = "/Users/dev/projects/momo";
 const WEBSITE = "/Users/dev/projects/website";

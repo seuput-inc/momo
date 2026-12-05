@@ -8,7 +8,7 @@ import { exitApp, fixtureOmp, openPanelView, variants } from "./harness";
 
 // Preview page tools: a bare host in the address bar, console problems, zoom,
 // responsive frames, a refused download, Save as PDF, crash recovery and tabs.
-// OMP_GUI_PREVIEW_TOOLS_CAPTURES=<dir> keeps the captures.
+// MOMO_PREVIEW_TOOLS_CAPTURES=<dir> keeps the captures.
 
 const LABELS = {
 	en: {
@@ -50,7 +50,7 @@ for (const [language, theme] of variants([
 	test(`preview page tools: address, problems, zoom, frames, download, PDF, crash, tabs (${language}-${theme})`, async () => {
 		test.setTimeout(120_000);
 		const label = LABELS[language];
-		const captures = process.env.OMP_GUI_PREVIEW_TOOLS_CAPTURES;
+		const captures = process.env.MOMO_PREVIEW_TOOLS_CAPTURES;
 		const server = createServer((request, response) => {
 			if (request.url === "/file.zip") {
 				response.writeHead(200, {
@@ -89,9 +89,9 @@ for (const [language, theme] of variants([
 		);
 		const env = {
 			...process.env,
-			OMP_GUI_HEADLESS: "1",
+			MOMO_HEADLESS: "1",
 			PI_CODING_AGENT_DIR: agent,
-			OMP_GUI_OMP: await fixtureOmp(profile),
+			MOMO_OMP: await fixtureOmp(profile),
 			// Run from the dev `Electron` binary, Electron logs its own security warning (no
 			// CSP) into every page once it loads, the preview's too, where it would count as
 			// a third problem a moment after the fixture's two. The packaged app logs none.
@@ -100,7 +100,7 @@ for (const [language, theme] of variants([
 		Reflect.deleteProperty(env, "ELECTRON_RUN_AS_NODE");
 		const app = await electron.launch({
 			args: [
-				path.resolve(process.env.OMP_GUI_E2E_OUT ?? "out", "main/index.js"),
+				path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js"),
 				project,
 				`--user-data-dir=${desktop}`,
 			],

@@ -66,7 +66,7 @@ describe.skipIf(!fs.existsSync(stockRoot))("prCreate against stock executePrCrea
 			await writeFakeBin(bin, "gh", recordingGh(dir));
 			// The recording gh answers before any gh the machine has: stock's spawn and `resolveBin` read PATH first.
 			process.env.PATH = `${bin}${path.delimiter}${process.env.PATH ?? ""}`;
-			process.env.OMP_GUI_TEST_BREW_DIRS = "";
+			process.env.MOMO_TEST_BREW_DIRS = "";
 			const input = {
 				title: "Add feature",
 				body: "Line one\n\nLine two",
@@ -103,7 +103,7 @@ console.log("stock pr create done");
 			expect(created).toEqual({ url: "https://github.com/o/r/pull/7", number: stockNumber });
 		} finally {
 			process.env.PATH = savedPath;
-			delete process.env.OMP_GUI_TEST_BREW_DIRS;
+			delete process.env.MOMO_TEST_BREW_DIRS;
 			fs.rmSync(dir, { recursive: true, force: true });
 		}
 	}, 90_000);

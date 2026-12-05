@@ -3397,37 +3397,37 @@
 			"generated": "{\"mcpServers\":{\"ai-memory\":{\"command\":\"/bin/ai-memory\",\"args\":[\"mcp-bridge\"]}}}",
 			"ok": true,
 			"error": null,
-			"mcp": "{\n  \"mcpServers\": {\n    \"momo-memory\": {\n      \"type\": \"http\",\n      \"url\": \"${OMP_GUI_MCP_HUB}/memory\",\n      \"headers\": {\n        \"Authorization\": \"${OMP_GUI_MCP_AUTH}\"\n      }\n    }\n  }\n}\n"
+			"mcp": "{\n  \"mcpServers\": {\n    \"momo-memory\": {\n      \"type\": \"http\",\n      \"url\": \"${MOMO_MCP_HUB}/memory\",\n      \"headers\": {\n        \"Authorization\": \"${MOMO_MCP_AUTH}\"\n      }\n    }\n  }\n}\n"
 		},
 		{
 			"generated": "{\"mcpServers\":{\"ai-memory\":{\"type\":\"stdio\",\"command\":\"/bin/ai-memory\",\"args\":[\"mcp-bridge\",\"--no-session-id\"],\"enabled\":true}}}",
 			"ok": true,
 			"error": null,
-			"mcp": "{\n  \"mcpServers\": {\n    \"momo-memory\": {\n      \"type\": \"http\",\n      \"url\": \"${OMP_GUI_MCP_HUB}/memory\",\n      \"headers\": {\n        \"Authorization\": \"${OMP_GUI_MCP_AUTH}\"\n      }\n    }\n  }\n}\n"
+			"mcp": "{\n  \"mcpServers\": {\n    \"momo-memory\": {\n      \"type\": \"http\",\n      \"url\": \"${MOMO_MCP_HUB}/memory\",\n      \"headers\": {\n        \"Authorization\": \"${MOMO_MCP_AUTH}\"\n      }\n    }\n  }\n}\n"
 		},
 		{
 			"generated": "{\"mcpServers\":{\"ai-memory\":{\"url\":\"http://127.0.0.1:1/mcp\"}}}",
 			"ok": true,
 			"error": null,
-			"mcp": "{\n  \"mcpServers\": {\n    \"momo-memory\": {\n      \"type\": \"http\",\n      \"url\": \"${OMP_GUI_MCP_HUB}/memory\",\n      \"headers\": {\n        \"Authorization\": \"${OMP_GUI_MCP_AUTH}\"\n      }\n    }\n  }\n}\n"
+			"mcp": "{\n  \"mcpServers\": {\n    \"momo-memory\": {\n      \"type\": \"http\",\n      \"url\": \"${MOMO_MCP_HUB}/memory\",\n      \"headers\": {\n        \"Authorization\": \"${MOMO_MCP_AUTH}\"\n      }\n    }\n  }\n}\n"
 		},
 		{
 			"generated": "{\"mcpServers\":{\"a\":{\"command\":\"x\"},\"ai-memory\":{},\"z\":1},\"other\":true,\"2\":\"two\",\"1\":\"one\"}",
 			"ok": true,
 			"error": null,
-			"mcp": "{\n  \"1\": \"one\",\n  \"2\": \"two\",\n  \"mcpServers\": {\n    \"momo-memory\": {\n      \"type\": \"http\",\n      \"url\": \"${OMP_GUI_MCP_HUB}/memory\",\n      \"headers\": {\n        \"Authorization\": \"${OMP_GUI_MCP_AUTH}\"\n      }\n    },\n    \"a\": {\n      \"command\": \"x\"\n    },\n    \"z\": 1\n  },\n  \"other\": true\n}\n"
+			"mcp": "{\n  \"1\": \"one\",\n  \"2\": \"two\",\n  \"mcpServers\": {\n    \"momo-memory\": {\n      \"type\": \"http\",\n      \"url\": \"${MOMO_MCP_HUB}/memory\",\n      \"headers\": {\n        \"Authorization\": \"${MOMO_MCP_AUTH}\"\n      }\n    },\n    \"a\": {\n      \"command\": \"x\"\n    },\n    \"z\": 1\n  },\n  \"other\": true\n}\n"
 		},
 		{
 			"generated": "{\"mcpServers\":{\"momo-memory\":{\"command\":\"old\"},\"ai-memory\":{}}}",
 			"ok": true,
 			"error": null,
-			"mcp": "{\n  \"mcpServers\": {\n    \"momo-memory\": {\n      \"command\": \"old\"\n    }\n  }\n}\n"
+			"mcp": "{\n  \"mcpServers\": {\n    \"momo-memory\": {\n      \"type\": \"http\",\n      \"url\": \"${MOMO_MCP_HUB}/memory\",\n      \"headers\": {\n        \"Authorization\": \"${MOMO_MCP_AUTH}\"\n      }\n    }\n  }\n}\n"
 		},
 		{
 			"generated": "{\"mcpServers\":{\"ai-memory\":null}}",
 			"ok": true,
 			"error": null,
-			"mcp": "{\n  \"mcpServers\": {\n    \"momo-memory\": {\n      \"type\": \"http\",\n      \"url\": \"${OMP_GUI_MCP_HUB}/memory\",\n      \"headers\": {\n        \"Authorization\": \"${OMP_GUI_MCP_AUTH}\"\n      }\n    }\n  }\n}\n"
+			"mcp": "{\n  \"mcpServers\": {\n    \"momo-memory\": {\n      \"type\": \"http\",\n      \"url\": \"${MOMO_MCP_HUB}/memory\",\n      \"headers\": {\n        \"Authorization\": \"${MOMO_MCP_AUTH}\"\n      }\n    }\n  }\n}\n"
 		},
 		{
 			"generated": "{\"x\":1}",
@@ -3451,7 +3451,7 @@
 			"generated": "{\"mcpServers\":{\"ai-memory\":{}},\"n\":1.0,\"e\":1e21,\"s\":\"\\u2028\\u001f é\"}",
 			"ok": true,
 			"error": null,
-			"mcp": "{\n  \"mcpServers\": {\n    \"momo-memory\": {\n      \"type\": \"http\",\n      \"url\": \"${OMP_GUI_MCP_HUB}/memory\",\n      \"headers\": {\n        \"Authorization\": \"${OMP_GUI_MCP_AUTH}\"\n      }\n    }\n  },\n  \"n\": 1,\n  \"e\": 1e+21,\n  \"s\": \" \\u001f é\"\n}\n"
+			"mcp": "{\n  \"mcpServers\": {\n    \"momo-memory\": {\n      \"type\": \"http\",\n      \"url\": \"${MOMO_MCP_HUB}/memory\",\n      \"headers\": {\n        \"Authorization\": \"${MOMO_MCP_AUTH}\"\n      }\n    }\n  },\n  \"n\": 1,\n  \"e\": 1e+21,\n  \"s\": \" \\u001f é\"\n}\n"
 		}
 	],
 	"overlay": [

@@ -8,9 +8,9 @@ import { captureTo, exitApp, fixtureOmp, pressShortcutUntilVisible, windowsDraws
 
 // Surfaces the release workflow's @smoke run covers on every platform beside smoke.e2e.ts, on the
 // fake omp: the Model roles page, a file edited in the Files panel, and (Windows only) the Mica
-// backdrop and close-to-tray. OMP_GUI_DESKTOP_CAPTURES=<dir> keeps their captures.
+// backdrop and close-to-tray. MOMO_DESKTOP_CAPTURES=<dir> keeps their captures.
 
-const CAPTURES = process.env.OMP_GUI_DESKTOP_CAPTURES ?? "";
+const CAPTURES = process.env.MOMO_DESKTOP_CAPTURES ?? "";
 
 interface Launched {
 	app: ElectronApplication;
@@ -46,16 +46,12 @@ async function launch(
 		PI_CONFIG_DIR: path.relative(os.homedir(), profile),
 		OMP_PROFILE: "",
 		PI_PROFILE: "",
-		OMP_GUI_OMP: await fixtureOmp(profile),
+		MOMO_OMP: await fixtureOmp(profile),
 		...extraEnv,
 	});
 	Reflect.deleteProperty(env, "ELECTRON_RUN_AS_NODE");
 	const app = await electron.launch({
-		args: [
-			path.resolve(process.env.OMP_GUI_E2E_OUT ?? "out", "main/index.js"),
-			project,
-			`--user-data-dir=${desktop}`,
-		],
+		args: [path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js"), project, `--user-data-dir=${desktop}`],
 		env,
 	});
 	const page = await app.firstWindow();
@@ -103,7 +99,7 @@ function captureDesktop(name: string): void {
 test("@smoke Model roles lists every purpose with its use, and a role is set through the picker", async () => {
 	test.setTimeout(120_000);
 	// The fixture's Models page data (signed-in provider, roles, candidates) is behind these two switches.
-	const launched = await launch("roles", {}, undefined, { OMP_GUI_TEST_LOGIN: "1", OMP_GUI_TEST_MODELS: "1" });
+	const launched = await launch("roles", {}, undefined, { MOMO_TEST_LOGIN: "1", MOMO_TEST_MODELS: "1" });
 	try {
 		const { page } = launched;
 		const settings = page.locator("[data-settings-page]");
@@ -179,10 +175,10 @@ test("@smoke Files panel edits a file in place with Ctrl+S and keeps the edit wh
 test("@smoke Windows: the Mica backdrop is on where the build has it, and closing the window hides it to the tray", async () => {
 	test.skip(process.platform !== "win32", "Mica and the tray are Windows features");
 	test.setTimeout(120_000);
-	// Not headless: the tray exists only in a real run (OMP_GUI_HEADLESS=1 skips it), and the window is really shown.
+	// Not headless: the tray exists only in a real run (MOMO_HEADLESS=1 skips it), and the window is really shown.
 	// Sized to fit the runner's 1024×768 screen, so the desktop capture shows the whole window and its caption buttons.
 	// Close-to-tray is on by default: no pref is written.
-	const launched = await launch("tray", {}, undefined, { OMP_GUI_HEADLESS: "0" }, [1000, 680]);
+	const launched = await launch("tray", {}, undefined, { MOMO_HEADLESS: "0" }, [1000, 680]);
 	try {
 		const { app, page } = launched;
 		const windowState = () =>
@@ -227,7 +223,7 @@ test("@smoke Windows: the Mica backdrop is on where the build has it, and closin
 		const executable = await app.evaluate(({ app }) => app.getPath("exe"));
 		const second = spawn(
 			executable,
-			[path.resolve(process.env.OMP_GUI_E2E_OUT ?? "out", "main/index.js"), `--user-data-dir=${launched.desktop}`],
+			[path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js"), `--user-data-dir=${launched.desktop}`],
 			{
 				env: launched.env,
 				stdio: "ignore",

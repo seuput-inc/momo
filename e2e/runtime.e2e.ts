@@ -25,7 +25,7 @@ test("streaming with 50k history preserves the reading anchor, supports five tas
 		agent,
 		profile,
 		env: {
-			OMP_GUI_TEST_HISTORY: "50000",
+			MOMO_TEST_HISTORY: "50000",
 		},
 	});
 	const page = await app.firstWindow();
@@ -162,7 +162,7 @@ test("streaming with 50k history preserves the reading anchor, supports five tas
 			await expect(page.locator("[data-transcript-kind]").first()).toBeVisible();
 		}
 		const switchMs: number[] = [];
-		const profiler = process.env.OMP_GUI_PROFILE === "1" ? await page.context().newCDPSession(page) : null;
+		const profiler = process.env.MOMO_PROFILE === "1" ? await page.context().newCDPSession(page) : null;
 		if (profiler) {
 			await profiler.send("Profiler.enable");
 			await profiler.send("Profiler.start");

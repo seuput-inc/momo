@@ -121,7 +121,7 @@ function runPlan(providers: string[]): PlanProbe {
 			PI_CONFIG_DIR: configDirName(isolated),
 			OMP_PROFILE: "",
 			PI_PROFILE: "",
-			OMP_GUI_MOMO_ROLES: join(isolated, "momo-roles.json"),
+			MOMO_MOMO_ROLES: join(isolated, "momo-roles.json"),
 			ROLE_PLAN: resolve("src/shared/role-plan.ts"),
 			PLAN_SEED: JSON.stringify(providers.map(provider => [provider, [oauth(provider)]])),
 		});

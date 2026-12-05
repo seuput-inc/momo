@@ -13,9 +13,9 @@ import { connectRelay, fixtureSite, type PuppeteerBrowser, stockRelayInstalled, 
 // app's preview joins it as the relay extension,
 // and stock's puppeteer-core connects through it the way the browser tool's
 // relay mode does. The user watches the banner, then takes over.
-// OMP_GUI_PREVIEW_AGENT_CAPTURES=<dir> keeps the panel captures.
+// MOMO_PREVIEW_AGENT_CAPTURES=<dir> keeps the panel captures.
 
-const captures = process.env.OMP_GUI_PREVIEW_AGENT_CAPTURES;
+const captures = process.env.MOMO_PREVIEW_AGENT_CAPTURES;
 
 for (const [language, theme] of variants([
 	["en", "light"],
@@ -40,15 +40,15 @@ for (const [language, theme] of variants([
 		);
 		const env = {
 			...process.env,
-			OMP_GUI_HEADLESS: "1",
+			MOMO_HEADLESS: "1",
 			PI_CODING_AGENT_DIR: agent,
-			OMP_GUI_OMP: await fixtureOmp(profile),
+			MOMO_OMP: await fixtureOmp(profile),
 			...(await relayEnv(relayFile)),
 		};
 		Reflect.deleteProperty(env, "ELECTRON_RUN_AS_NODE");
 		const app = await electron.launch({
 			args: [
-				path.resolve(process.env.OMP_GUI_E2E_OUT ?? "out", "main/index.js"),
+				path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js"),
 				project,
 				`--user-data-dir=${desktop}`,
 			],

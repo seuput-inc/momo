@@ -111,7 +111,7 @@ export async function systemIdleSeconds(): Promise<number> {
  */
 export function desktopAway(): boolean | undefined {
 	// A test launch says it (e2e/fixture/shell-launch.ts: "0", present): a runner nobody touches reads away.
-	const forced = process.env.OMP_GUI_TEST_DESKTOP_AWAY;
+	const forced = process.env.MOMO_TEST_DESKTOP_AWAY;
 	if (forced === "0" || forced === "1") return forced === "1";
 	return shim().powerMonitor.desktopAway();
 }

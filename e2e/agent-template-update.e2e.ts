@@ -7,7 +7,7 @@
  * exactly that line (comments, key order, body stay), and an agent whose
  * model line the user wrote themselves is offered with a warning, never silently.
  *
- * Set OMP_GUI_AGENT_UPDATE_CAPTURES=<dir> for light/dark × en/ko screenshots.
+ * Set MOMO_AGENT_UPDATE_CAPTURES=<dir> for light/dark × en/ko screenshots.
  */
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
@@ -19,7 +19,7 @@ import { AGENT_TEMPLATES, templateDraft } from "../src/shared/agent-templates";
 import type { RpcAgentDefinitionInfo } from "../src/shared/rpc-types";
 import { exitApp, launchApp, openDestination, variants } from "./harness";
 
-const CAPTURES = process.env.OMP_GUI_AGENT_UPDATE_CAPTURES ?? "";
+const CAPTURES = process.env.MOMO_AGENT_UPDATE_CAPTURES ?? "";
 
 const TEXT = {
 	en: {
@@ -79,7 +79,7 @@ for (const language of variants(["en", "ko"] as const))
 					launchProfiles: { [project]: { noExtensions: true, noRules: true } },
 				}),
 			);
-			const app = await launchApp({ project, desktop, agent, profile, env: { OMP_GUI_OMP: undefined } });
+			const app = await launchApp({ project, desktop, agent, profile, env: { MOMO_OMP: undefined } });
 			const page = await app.firstWindow();
 			const errors: string[] = [];
 			page.on("pageerror", error => errors.push(error.message));

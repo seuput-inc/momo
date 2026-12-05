@@ -12,7 +12,7 @@ import { OMP_COMMAND, INSTALLED_OMP as omp, stockFixtureEnv, stopOmpDaemon } fro
 /** Exercises the installed stock dump methods and the bridge that redacts their ZIP before it answers. */
 
 const SEED = `
-const outputs = JSON.parse(process.env.OMP_GUI_TEST_DUMP_OUTPUTS);
+const outputs = JSON.parse(process.env.MOMO_TEST_DUMP_OUTPUTS);
 const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
 const user = content => ({ role: "user", content, timestamp: Date.now() });
 const reply = text => ({ role: "assistant", content: [{ type: "text", text }], api: "openai-responses", provider: "openai", model: "gpt-probe", usage, stopReason: "stop", timestamp: Date.now() });
@@ -157,13 +157,13 @@ async function isolatedRun(
 		TEMP: temp,
 		TMPDIR: temp,
 		OPENAI_API_KEY: "probe-not-a-real-key",
-		OMP_GUI_TEST_DUMP_OUTPUTS: "[]",
+		MOMO_TEST_DUMP_OUTPUTS: "[]",
 	};
 	const grants: Array<{ path: string; receipt: string }> = [];
 	try {
 		for (let i = 0; i < destinations; i++)
 			grants.push((await core().call<{ path: string; receipt: string }>("archive.prepare", {})).result);
-		env.OMP_GUI_TEST_DUMP_OUTPUTS = JSON.stringify(grants.map(grant => grant.path));
+		env.MOMO_TEST_DUMP_OUTPUTS = JSON.stringify(grants.map(grant => grant.path));
 		const result = spawnSync(
 			OMP_COMMAND.file,
 			[...OMP_COMMAND.args, "--mode", "rpc", "--no-extensions", "--no-skills", "--no-rules", "-e", extension],

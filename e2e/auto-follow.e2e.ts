@@ -32,7 +32,7 @@ async function withFollowApp(body: (app: ElectronApplication, page: Page) => Pro
 		profile,
 		// Enough history that an abort leaves something to scroll up through, which is
 		// the state a reader is actually in when they send the next message.
-		env: { OMP_GUI_TEST_HISTORY: "300" },
+		env: { MOMO_TEST_HISTORY: "300" },
 	});
 	try {
 		const page = await app.firstWindow();

@@ -155,7 +155,7 @@ async function startOmp(provider: Provider, isolated: string, extension: string)
 		PI_CONFIG_DIR: configDirName(isolated),
 		OMP_PROFILE: "",
 		PI_PROFILE: "",
-		OMP_GUI_BRIDGE: address,
+		MOMO_BRIDGE: address,
 		PI_STREAM_FIRST_EVENT_TIMEOUT_MS: String(FIRST_EVENT_TIMEOUT_MS),
 		[TURN_STAGES_LATE_ENV]: String(LATE_MS),
 		// The provider counts every request. After `agent_end` the bridge's next-prompt suggestion sends one of its own

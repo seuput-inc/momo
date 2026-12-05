@@ -130,8 +130,8 @@ export type ParitySession =
 
 /** The fake omp's voice script (`voiceScript`, e2e/fixture/rpc-ui.ts); e2e/parity.e2e.ts names the file. */
 async function scriptVoice(script: Record<string, unknown>): Promise<void> {
-	const file = process.env.OMP_GUI_TEST_VOICE_FILE;
-	if (!file) throw new Error("the dictation surfaces need OMP_GUI_TEST_VOICE_FILE (e2e/parity.e2e.ts sets it)");
+	const file = process.env.MOMO_TEST_VOICE_FILE;
+	if (!file) throw new Error("the dictation surfaces need MOMO_TEST_VOICE_FILE (e2e/parity.e2e.ts sets it)");
 	await fs.writeFile(file, JSON.stringify(script));
 }
 
@@ -171,8 +171,8 @@ async function fakeMicrophone(page: Page, tone: Tone): Promise<void> {
 
 /** The fake omp's start script (`startFile`, e2e/fixture/rpc-ui.ts); e2e/parity.e2e.ts names the file. */
 async function scriptStart(script: Record<string, unknown>): Promise<void> {
-	const file = process.env.OMP_GUI_TEST_START_FILE;
-	if (!file) throw new Error("the slow start surface needs OMP_GUI_TEST_START_FILE (e2e/parity.e2e.ts sets it)");
+	const file = process.env.MOMO_TEST_START_FILE;
+	if (!file) throw new Error("the slow start surface needs MOMO_TEST_START_FILE (e2e/parity.e2e.ts sets it)");
 	await fs.writeFile(file, JSON.stringify(script));
 }
 
@@ -207,7 +207,7 @@ async function restartShownTab(page: Page): Promise<void> {
 }
 
 /**
- * Restarts the omp while its fake holds `get_state` (the host's `OMP_GUI_START_SLOW_MS` is 1.5 s): the banner shows
+ * Restarts the omp while its fake holds `get_state` (the host's `MOMO_START_SLOW_MS` is 1.5 s): the banner shows
  * once the omp has not answered for that long.
  */
 async function restartSlowStart(page: Page): Promise<void> {
@@ -1008,7 +1008,7 @@ async function openSettingsDiskCare(page: Page, look: Look): Promise<void> {
 /**
  * The notice's and the row's account: saved through the page on whichever computer the view is of (the host's, the
  * paired computer's own, the phone's host), and read back as "needs its password again" because the parity launch
- * has `OMP_GUI_TEST_KEYCHAIN_WOULD_ASK=1` (src/main/index.ts). `unseedMailReentry` removes it, so no other surface
+ * has `MOMO_TEST_KEYCHAIN_WOULD_ASK=1` (src/main/index.ts). `unseedMailReentry` removes it, so no other surface
  * carries the notice.
  */
 async function seedMailReentry(page: Page): Promise<void> {
@@ -1893,11 +1893,11 @@ export const SURFACES: readonly Surface[] = [
 		title: "The usage panel (a desktop window's status bar popover, a phone's sidebar footer) listing four Claude and four ChatGPT sign-ins, the session's own marked",
 		open: openUsage,
 		ready: "[data-usage-panel] [data-usage-entry]",
-		// Parity only, and only over a host whose fake omp reports those accounts (`OMP_GUI_TEST_USAGE_ACCOUNTS=many`).
+		// Parity only, and only over a host whose fake omp reports those accounts (`MOMO_TEST_USAGE_ACCOUNTS=many`).
 		when: () => false,
 		parity: {
 			session: "work",
-			available: () => ["many", "blocked"].includes(process.env.OMP_GUI_TEST_USAGE_ACCOUNTS ?? ""),
+			available: () => ["many", "blocked"].includes(process.env.MOMO_TEST_USAGE_ACCOUNTS ?? ""),
 		},
 	},
 	{
@@ -1914,7 +1914,7 @@ export const SURFACES: readonly Surface[] = [
 		when: () => false,
 		parity: {
 			session: "work",
-			available: () => ["many", "blocked"].includes(process.env.OMP_GUI_TEST_USAGE_ACCOUNTS ?? ""),
+			available: () => ["many", "blocked"].includes(process.env.MOMO_TEST_USAGE_ACCOUNTS ?? ""),
 		},
 	},
 	{
@@ -2242,7 +2242,7 @@ export const SURFACES: readonly Surface[] = [
 		}),
 	),
 	{
-		// The Preview's start page with every source filled (`OMP_GUI_TEST_PREVIEW_START=1`): the work session's dev server
+		// The Preview's start page with every source filled (`MOMO_TEST_PREVIEW_START=1`): the work session's dev server
 		// (the fake omp's child, `procs.ports`; on a paired computer it opens through the host), an Android emulator
 		// (e2e/parity.e2e.ts `fakeAndroidDevice`) and two recent sites (`seedPreviewHistory`).
 		id: "preview-start",
@@ -2263,7 +2263,7 @@ export const SURFACES: readonly Surface[] = [
 		parity: {
 			session: "work",
 			after: closePanelView,
-			available: () => process.env.OMP_GUI_TEST_PREVIEW_START === "1",
+			available: () => process.env.MOMO_TEST_PREVIEW_START === "1",
 		},
 		settle: 900,
 	},
@@ -2299,7 +2299,7 @@ export const SURFACES: readonly Surface[] = [
 				if (await close.isVisible().catch(() => false)) await close.click();
 				await closePanelView(page);
 			},
-			available: () => process.env.OMP_GUI_TEST_PREVIEW_START === "1",
+			available: () => process.env.MOMO_TEST_PREVIEW_START === "1",
 		},
 		settle: 900,
 	},
@@ -2496,7 +2496,7 @@ export const SURFACES: readonly Surface[] = [
 			parity: {
 				session: "work",
 				after: closeOverlay,
-				available: () => process.env.OMP_GUI_TEST_LOGIN === "1" && process.env.OMP_GUI_TEST_MODELS === "1",
+				available: () => process.env.MOMO_TEST_LOGIN === "1" && process.env.MOMO_TEST_MODELS === "1",
 			},
 		}),
 	),
@@ -2519,9 +2519,9 @@ export const SURFACES: readonly Surface[] = [
 			session: "work",
 			after: closeOverlay,
 			available: () =>
-				process.env.OMP_GUI_TEST_LOGIN === "1" &&
-				process.env.OMP_GUI_TEST_MODELS === "1" &&
-				process.env.OMP_GUI_TEST_RESET_TICKETS === "1",
+				process.env.MOMO_TEST_LOGIN === "1" &&
+				process.env.MOMO_TEST_MODELS === "1" &&
+				process.env.MOMO_TEST_RESET_TICKETS === "1",
 		},
 	},
 	{
@@ -2540,7 +2540,7 @@ export const SURFACES: readonly Surface[] = [
 		when: () => false,
 		parity: {
 			session: "work",
-			available: () => process.env.OMP_GUI_TEST_LOGIN === "1" && process.env.OMP_GUI_TEST_MODELS === "1",
+			available: () => process.env.MOMO_TEST_LOGIN === "1" && process.env.MOMO_TEST_MODELS === "1",
 		},
 	},
 	{
@@ -2819,7 +2819,7 @@ export const SURFACES: readonly Surface[] = [
 		},
 		query: "&quiet=peer-request",
 		when: look => look.device === "electron",
-		parity: { session: "work", available: () => process.env.OMP_GUI_TEST_LEGACY_PEER_REQUEST === "1" },
+		parity: { session: "work", available: () => process.env.MOMO_TEST_LEGACY_PEER_REQUEST === "1" },
 	},
 	{
 		id: "bot-pane-offline",

@@ -311,13 +311,13 @@ export const TIMER_MAX_MS = 24 * 3_600_000;
 /** The wait before each scheduled retry, in order: 30 s, 2 min, 10 min; the last one repeats for as long as the failure stays transient. */
 export const SCHEDULED_RETRY_DELAYS_MS: readonly number[] = [30_000, 120_000, 600_000];
 
-/** `OMP_GUI_RETRY_DELAYS_MS` (comma-separated milliseconds, e2e runs) as the waits; anything unusable keeps the default. */
+/** `MOMO_RETRY_DELAYS_MS` (comma-separated milliseconds, e2e runs) as the waits; anything unusable keeps the default. */
 export function retryDelays(raw: string | undefined): readonly number[] {
 	const parsed = (raw ?? "").split(",").map(part => Number(part.trim()));
 	return parsed.length > 0 && parsed.every(ms => Number.isFinite(ms) && ms > 0) ? parsed : SCHEDULED_RETRY_DELAYS_MS;
 }
 
-/** `OMP_GUI_LIMIT_LOOK_MS` (milliseconds, e2e runs) as the pace of a limit wait's looks; anything unusable keeps the default. */
+/** `MOMO_LIMIT_LOOK_MS` (milliseconds, e2e runs) as the pace of a limit wait's looks; anything unusable keeps the default. */
 export function limitLook(raw: string | undefined): { limitLookMs?: number } {
 	const ms = Number(raw);
 	return raw !== undefined && Number.isFinite(ms) && ms > 0 ? { limitLookMs: ms } : {};

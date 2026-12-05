@@ -90,11 +90,11 @@ async function flowAProfile(): Promise<FlowAProfile> {
 		PI_CONFIG_DIR: path.relative(os.homedir(), root),
 		OMP_PROFILE: "",
 		PI_PROFILE: "",
-		OMP_GUI_OMP: await fixtureOmp(root),
-		OMP_GUI_TEST_SESSION_FILES: "1",
-		OMP_GUI_TEST_JOB_TREE: "1",
+		MOMO_OMP: await fixtureOmp(root),
+		MOMO_TEST_SESSION_FILES: "1",
+		MOMO_TEST_JOB_TREE: "1",
 		// The fake omp's holds (`holdFlowAResume`).
-		OMP_GUI_TEST_START_FILE: path.join(root, "start.json"),
+		MOMO_TEST_START_FILE: path.join(root, "start.json"),
 	});
 	Reflect.deleteProperty(env, "ELECTRON_RUN_AS_NODE");
 	return { root, desktop, agent, env };
@@ -107,7 +107,7 @@ async function holdFlowAResume(profile: FlowAProfile, hold: boolean): Promise<vo
 
 async function flowALaunch(profile: FlowAProfile, ready: boolean): Promise<{ app: ElectronApplication; page: Page }> {
 	const app = await electron.launch({
-		args: [path.resolve(process.env.OMP_GUI_E2E_OUT ?? "out", "main/index.js"), `--user-data-dir=${profile.desktop}`],
+		args: [path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js"), `--user-data-dir=${profile.desktop}`],
 		env: profile.env,
 	});
 	const page = await app.firstWindow();
@@ -327,10 +327,10 @@ async function flowBLaunch(root: string): Promise<FlowBLaunched> {
 		agent: path.join(root, "agent"),
 		profile: root,
 		env: {
-			OMP_GUI_HEADLESS: "1",
-			OMP_GUI_TEST_RECORD: path.join(root, "rpc.jsonl"),
-			OMP_GUI_TEST_AGENT_SWEEP_MS: "500",
-			OMP_GUI_TEST_SESSION_FILES: "1",
+			MOMO_HEADLESS: "1",
+			MOMO_TEST_RECORD: path.join(root, "rpc.jsonl"),
+			MOMO_TEST_AGENT_SWEEP_MS: "500",
+			MOMO_TEST_SESSION_FILES: "1",
 		},
 	});
 	const page = await app.firstWindow();
@@ -723,9 +723,9 @@ test("daily flow d: a notification click opens its tab on the phone, a steer arr
 		PI_CONFIG_DIR: path.relative(os.homedir(), root),
 		OMP_PROFILE: "",
 		PI_PROFILE: "",
-		OMP_GUI_OMP: await fixtureOmp(root),
-		OMP_GUI_TEST_SESSION_FILES: "1",
-		OMP_GUI_TEST_RECORD: record,
+		MOMO_OMP: await fixtureOmp(root),
+		MOMO_TEST_SESSION_FILES: "1",
+		MOMO_TEST_RECORD: record,
 		...tailscale.env,
 	});
 	Reflect.deleteProperty(env, "ELECTRON_RUN_AS_NODE");
@@ -734,7 +734,7 @@ test("daily flow d: a notification click opens its tab on the phone, a steer arr
 	let proxy: ServeProxy | null = null;
 	try {
 		app = await electron.launch({
-			args: [path.resolve(process.env.OMP_GUI_E2E_OUT ?? "out", "main/index.js"), `--user-data-dir=${desktop}`],
+			args: [path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js"), `--user-data-dir=${desktop}`],
 			env,
 		});
 		const desk = await app.firstWindow();
@@ -927,13 +927,13 @@ async function flowELaunch(root: string, restore: boolean): Promise<FlowELaunche
 		PI_CONFIG_DIR: path.relative(os.homedir(), root),
 		OMP_PROFILE: "",
 		PI_PROFILE: "",
-		OMP_GUI_OMP: await fixtureOmp(root),
-		OMP_GUI_TEST_SESSION_FILES: "1",
+		MOMO_OMP: await fixtureOmp(root),
+		MOMO_TEST_SESSION_FILES: "1",
 	};
 	Reflect.deleteProperty(env, "ELECTRON_RUN_AS_NODE");
 	const app = await electron.launch({
 		args: [
-			path.resolve(process.env.OMP_GUI_E2E_OUT ?? "out", "main/index.js"),
+			path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js"),
 			...(restore ? [] : [project]),
 			`--user-data-dir=${desktop}`,
 		],
@@ -1226,7 +1226,7 @@ test("daily flow f: settings, model, diagnostics bundle and autopilot chain with
 	test.setTimeout(300_000);
 	const profile = await makeApProfile({
 		script: { cycleMs: 600 },
-		env: { OMP_GUI_TEST_LOGIN: "1", OMP_GUI_TEST_MODELS: "1" },
+		env: { MOMO_TEST_LOGIN: "1", MOMO_TEST_MODELS: "1" },
 	});
 	let { app, page } = await launchAp(profile);
 	try {

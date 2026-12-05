@@ -27,7 +27,7 @@ test.beforeEach(async () => {
 		desktop,
 		agent,
 		profile,
-		env: { OMP_GUI_HEADLESS: "1" },
+		env: { MOMO_HEADLESS: "1" },
 	});
 	page = await app.firstWindow();
 	await page.waitForFunction(() => window.omp?.rpc != null);

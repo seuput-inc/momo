@@ -58,7 +58,7 @@ test("an order one window sets survives what another window, which read the side
 	await seed(agent, "s-1", project, "Alpha plan", 1);
 	await seed(agent, "s-2", project, "Bravo plan", 2);
 	await seed(agent, "s-3", project, "Charlie plan", 3);
-	const launch = () => launchApp({ project, desktop, agent, profile: root, env: { OMP_GUI_TEST_SESSION_FILES: "1" } });
+	const launch = () => launchApp({ project, desktop, agent, profile: root, env: { MOMO_TEST_SESSION_FILES: "1" } });
 	app = await launch();
 	const first = await app.firstWindow();
 	await first.waitForFunction(() => window.omp?.rpc != null);

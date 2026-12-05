@@ -5,7 +5,7 @@
  * stays plain and one that waits for an answer holds a still warning colour, a session whose turn ended while its
  * subagents still work shimmers fainter at the same pace, the family chip's count and a running child's dot hold
  * still, the composer's background carries the same sweep (one transform), and under reduced motion nothing moves.
- * No border light anywhere. `OMP_GUI_ROW_GLOW=<dir>` also writes the sidebar captures; `OMP_GUI_WORKING_SHOTS=<dir>`
+ * No border light anywhere. `MOMO_ROW_GLOW=<dir>` also writes the sidebar captures; `MOMO_WORKING_SHOTS=<dir>`
  * writes every surface × theme × language, with frame strips of the motion and the composer while typing in a turn.
  */
 import * as fs from "node:fs/promises";
@@ -15,7 +15,7 @@ import { type Browser, chromium, devices, expect, type Page, test } from "@playw
 import { createServer, type ViteDevServer } from "vite";
 import type { SummaryFacts } from "../src/main/session-summaries";
 
-const CAPTURES = process.env.OMP_GUI_ROW_GLOW;
+const CAPTURES = process.env.MOMO_ROW_GLOW;
 
 let server: ViteDevServer | undefined;
 let origin = "";
@@ -259,7 +259,7 @@ for (const surface of SURFACES)
 		await page.context().close();
 	});
 
-const SHOTS = process.env.OMP_GUI_WORKING_SHOTS;
+const SHOTS = process.env.MOMO_WORKING_SHOTS;
 if (SHOTS)
 	for (const surface of SURFACES)
 		for (const theme of ["light", "dark"] as const)

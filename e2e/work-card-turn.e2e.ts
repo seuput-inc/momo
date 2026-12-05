@@ -4,7 +4,7 @@
  * left the first card a ✕ and a red box). The fake omp's `fixture turn …` prompts run one turn split into cards by a
  * reply's narration: `unfixed` (card A's test fails and is the turn's last test run; card B's git pathspec error is
  * one the agent went past), `recovered` (card B's rerun passes) and `recovered live` (card B's rerun still runs).
- * `OMP_GUI_WORK_TURN_SHOTS=<dir>` saves each turn's cards, named `<OMP_GUI_WORK_TURN_LABEL or after>-<case>.png`.
+ * `MOMO_WORK_TURN_SHOTS=<dir>` saves each turn's cards, named `<MOMO_WORK_TURN_LABEL or after>-<case>.png`.
  */
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
@@ -12,8 +12,8 @@ import * as path from "node:path";
 import { expect, type Locator, type Page, test } from "@playwright/test";
 import { exitApp, launchApp } from "./harness";
 
-const shots = process.env.OMP_GUI_WORK_TURN_SHOTS;
-const label = process.env.OMP_GUI_WORK_TURN_LABEL ?? "after";
+const shots = process.env.MOMO_WORK_TURN_SHOTS;
+const label = process.env.MOMO_WORK_TURN_LABEL ?? "after";
 
 /** The turn's cards and the narration between them, from its prompt down. */
 async function capture(page: Page, prompt: Locator, name: string) {

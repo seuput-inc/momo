@@ -50,7 +50,7 @@ pub(super) fn register(registry: &mut Registry) {
 async fn sample(call: Call) -> Result<Reply, Fault> {
     let params: Sample = call.params()?;
     let rows = scan(
-        "OMP_GUI_SESSION_TAG",
+        "MOMO_SESSION_TAG",
         params.timeout_ms,
         call.scope.clone(),
         HashSet::new(),

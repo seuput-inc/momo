@@ -7,8 +7,8 @@
  *
  * What may differ, and why:
  * - how the spawn opens its session (`--session <file>`, `--config fresh-launch.yml` or neither): that is the path;
- * - `OMP_GUI_BRIDGE`: each omp process gets its own bridge socket;
- * - `OMP_GUI_PROMPT_ORIGIN`: a paired device's tab journals its prompts as that device's (prompt-origin.ts).
+ * - `MOMO_BRIDGE`: each omp process gets its own bridge socket;
+ * - `MOMO_PROMPT_ORIGIN`: a paired device's tab journals its prompts as that device's (prompt-origin.ts).
  *
  * The omp is a real process now: the core's lane spawns it (`native/momo/crates/core/src/sidecar`), so the case's stand-in
  * is a fake omp script that records how it was started (argv, environment, the session it is on) and answers `get_state`
@@ -188,7 +188,7 @@ function factory(): LocalSidecarFactory {
 		tuning: { restartDelaysMs: [100, 100, 100] },
 		bridgeDir: "/bridge",
 		builtinDir: "/builtin",
-		mcpHubEnv: async () => ({ OMP_GUI_MCP_HUB: "http://127.0.0.1:4100", OMP_GUI_MCP_AUTH: "Bearer launch-secret" }),
+		mcpHubEnv: async () => ({ MOMO_MCP_HUB: "http://127.0.0.1:4100", MOMO_MCP_AUTH: "Bearer launch-secret" }),
 		agentControlPref: () => true,
 		pstackPref: () => true,
 		eccPref: () => true,
@@ -307,7 +307,7 @@ function launchOf(omp: FakeOmp): {
 		args.splice(config, 2);
 		open = "new";
 	}
-	const { OMP_GUI_BRIDGE: _bridge, OMP_GUI_PROMPT_ORIGIN: origin, MOMO_CONTROL_OFF: controlOff, ...env } = omp.env;
+	const { MOMO_BRIDGE: _bridge, MOMO_PROMPT_ORIGIN: origin, MOMO_CONTROL_OFF: controlOff, ...env } = omp.env;
 	return { open, args, env, ...(origin ? { origin } : {}), ...(controlOff ? { controlOff } : {}) };
 }
 
@@ -427,20 +427,20 @@ describe("a session's omp launches the same way on every start path", () => {
 			"/ud/ai-memory/omp-ext",
 		]);
 		expect(first?.env).toMatchObject({
-			OMP_GUI_REPLY_LANGUAGE: "Korean",
-			OMP_GUI_USER_PROFILE: JSON.stringify({ name: "Seu", experience: "expert" }),
-			OMP_GUI_NEXT_PROMPT: JSON.stringify({ suggestions: true, inline: false }),
-			OMP_GUI_JUDGE_ASSIST: "1",
-			OMP_GUI_DELEGATION: "swarm",
-			OMP_GUI_ACCOUNT_ROTATION: "even",
-			OMP_GUI_ACCOUNT_ROTATION_STATE: "/ud/rotation.json",
-			OMP_GUI_CREDIT_SPEND: "1",
-			OMP_GUI_MOMO_ROLES: "/ud/roles.json",
-			OMP_GUI_MCP_HUB: "http://127.0.0.1:4100",
-			OMP_GUI_MCP_AUTH: "Bearer launch-secret",
-			OMP_GUI_PSTACK: "1",
-			OMP_GUI_ECC: "1",
-			OMP_GUI_MEMORY: "/ud/memory-recall.json",
+			MOMO_REPLY_LANGUAGE: "Korean",
+			MOMO_USER_PROFILE: JSON.stringify({ name: "Seu", experience: "expert" }),
+			MOMO_NEXT_PROMPT: JSON.stringify({ suggestions: true, inline: false }),
+			MOMO_JUDGE_ASSIST: "1",
+			MOMO_DELEGATION: "swarm",
+			MOMO_ACCOUNT_ROTATION: "even",
+			MOMO_ACCOUNT_ROTATION_STATE: "/ud/rotation.json",
+			MOMO_CREDIT_SPEND: "1",
+			MOMO_MOMO_ROLES: "/ud/roles.json",
+			MOMO_MCP_HUB: "http://127.0.0.1:4100",
+			MOMO_MCP_AUTH: "Bearer launch-secret",
+			MOMO_PSTACK: "1",
+			MOMO_ECC: "1",
+			MOMO_MEMORY: "/ud/memory-recall.json",
 			HTTPS_PROXY: "http://proxy.test:8080",
 			SHELL_ONLY: "from-login-shell",
 		});

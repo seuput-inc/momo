@@ -120,11 +120,11 @@ impl DiscoveryEnv {
 
     /// The live host environment alone (`PATH`, `PATHEXT`, and well-known user bin locations).
     ///
-    /// `OMP_GUI_TEST_CLI_DIRS` (a PATH-style list, empty for none), which a test launch sets, replaces both, so the
-    /// developer's own `claude`/`codex`/`agy` never answer it (as `OMP_GUI_TEST_BREW_DIRS` does for Homebrew).
+    /// `MOMO_TEST_CLI_DIRS` (a PATH-style list, empty for none), which a test launch sets, replaces both, so the
+    /// developer's own `claude`/`codex`/`agy` never answer it (as `MOMO_TEST_BREW_DIRS` does for Homebrew).
     pub fn from_host_system() -> Self {
         let is_windows = cfg!(windows);
-        if let Some(test) = std::env::var_os("OMP_GUI_TEST_CLI_DIRS") {
+        if let Some(test) = std::env::var_os("MOMO_TEST_CLI_DIRS") {
             return Self {
                 path_dirs: std::env::split_paths(&test)
                     .filter(|dir| !dir.as_os_str().is_empty())

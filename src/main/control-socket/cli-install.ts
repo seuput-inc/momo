@@ -15,7 +15,7 @@ export interface CliInstallOptions {
 	userData: string;
 	platform: SetupPlatform;
 	packaged: boolean;
-	/** Read for `BUN_INSTALL` and `OMP_GUI_HEADLESS`; its PATH gets the launcher folder appended. */
+	/** Read for `BUN_INSTALL` and `MOMO_HEADLESS`; its PATH gets the launcher folder appended. */
 	env: NodeJS.ProcessEnv;
 	home: string;
 }
@@ -25,7 +25,7 @@ function launcherDirs(options: CliInstallOptions): { appBin: string; bunBin: str
 	const { userData, packaged, env, home } = options;
 	return {
 		appBin: join(userData, "bin"),
-		bunBin: packaged && env.OMP_GUI_HEADLESS !== "1" ? join(bunInstallDir(env, home), "bin") : undefined,
+		bunBin: packaged && env.MOMO_HEADLESS !== "1" ? join(bunInstallDir(env, home), "bin") : undefined,
 	};
 }
 

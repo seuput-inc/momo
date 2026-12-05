@@ -1,6 +1,6 @@
 /**
  * Test client of the gui-bridge extension (resources/gui-bridge) for a test that starts a stock omp itself: the
- * extension listens on the unix socket / named pipe passed in `OMP_GUI_BRIDGE`, and the test connects. The app has no
+ * extension listens on the unix socket / named pipe passed in `MOMO_BRIDGE`, and the test connects. The app has no
  * use for it: a tab's omp, bridge socket and requests belong to its lane in the core
  * (`native/momo/crates/core/src/sidecar/bridge.rs`), which `SidecarManager` talks to. Kept as a test tool so a
  * stock-omp test can reach a bridge without a lane.

@@ -7,9 +7,9 @@ import { composerGeometry, seedPaused, seedQueue } from "./queue-harness";
 // The composer's queue on the dev harness at the three widths the design is judged at (desktop 1280×900, tablet 834,
 // phone 390) in both themes and languages: one pill whatever the count, a floating list, the field taking an edit
 // over, the paused row. Each state is asserted (the composer never moves while messages queue) and, with
-// OMP_GUI_QUEUE_CAPTURES=<dir>, captured as queue-<viewport>-<theme>-<lang>-<state>.png.
+// MOMO_QUEUE_CAPTURES=<dir>, captured as queue-<viewport>-<theme>-<lang>-<state>.png.
 
-const captureDir = process.env.OMP_GUI_QUEUE_CAPTURES;
+const captureDir = process.env.MOMO_QUEUE_CAPTURES;
 
 const VIEWPORTS = [
 	{ name: "desktop-1280", preset: devices["Desktop Chrome"], viewport: { width: 1280, height: 900 }, phone: false },

@@ -9,7 +9,7 @@ import { exitApp, fixtureOmp, openDestination, openSidebarFamily } from "./harne
 import { capturer, type Finding, resize } from "./shell-capture";
 
 // Opt-in audit of the sidebar and right-panel views through interaction flows that cross
-// features (OMP_GUI_PANELS_CYCLE=<dir>), on the fake omp, in light/dark × en/ko and at
+// features (MOMO_PANELS_CYCLE=<dir>), on the fake omp, in light/dark × en/ko and at
 // three window shapes (wide, narrow, a true 2×2 split): a file edited and saved while the
 // Changes panel and the file tabs change under it, a 600-commit history beside a split, a
 // preview page that logs hundreds of errors, archiving and moving sessions that sit in a
@@ -17,9 +17,9 @@ import { capturer, type Finding, resize } from "./shell-capture";
 // overflow, clipping and popup findings next to it; a step that fails is recorded as a
 // finding and the flow goes on, so one run shows everything that is broken.
 
-const directory = process.env.OMP_GUI_PANELS_CYCLE;
+const directory = process.env.MOMO_PANELS_CYCLE;
 test.describe.configure({ mode: "parallel" });
-test.skip(!directory, "set OMP_GUI_PANELS_CYCLE=<dir> to capture the panel cycle flows");
+test.skip(!directory, "set MOMO_PANELS_CYCLE=<dir> to capture the panel cycle flows");
 
 type Language = "en" | "ko";
 type Theme = "light" | "dark";
@@ -108,7 +108,7 @@ async function launch(options: LaunchOptions): Promise<Launched> {
 	const bin = await fixtureOmp(root);
 	if (options.natives) {
 		const natives =
-			process.env.OMP_GUI_TEST_NATIVES ||
+			process.env.MOMO_TEST_NATIVES ||
 			path.join(os.homedir(), ".bun/install/global/node_modules/@oh-my-pi/pi-natives");
 		const link = path.join(path.dirname(bin), "node_modules/@oh-my-pi/pi-natives");
 		if (!(await fs.lstat(link).catch(() => null))) await fs.symlink(natives, link, "junction");
@@ -119,18 +119,14 @@ async function launch(options: LaunchOptions): Promise<Launched> {
 		PI_CONFIG_DIR: path.relative(os.homedir(), root),
 		OMP_PROFILE: "",
 		PI_PROFILE: "",
-		OMP_GUI_OMP: bin,
-		OMP_GUI_REMOTE_PORT: "0",
-		OMP_GUI_TEST_SESSION_FILES: "1",
+		MOMO_OMP: bin,
+		MOMO_REMOTE_PORT: "0",
+		MOMO_TEST_SESSION_FILES: "1",
 		...options.env,
 	};
 	Reflect.deleteProperty(env, "ELECTRON_RUN_AS_NODE");
 	const app = await electron.launch({
-		args: [
-			path.resolve(process.env.OMP_GUI_E2E_OUT ?? "out", "main/index.js"),
-			project,
-			`--user-data-dir=${desktop}`,
-		],
+		args: [path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js"), project, `--user-data-dir=${desktop}`],
 		env: Object.fromEntries(Object.entries(env).filter((entry): entry is [string, string] => entry[1] !== undefined)),
 	});
 	const page = await app.firstWindow();
@@ -624,7 +620,7 @@ for (const [language, theme] of RUNS) {
 				language,
 				theme,
 				prefs: { sidebar: { railPins: ["terminal", "diff", "files", "usage"] } },
-				env: { OMP_GUI_TEST_LOGIN: "1", OMP_GUI_TEST_MODELS: "1", OMP_GUI_TEST_USAGE_DRIFT: "1" },
+				env: { MOMO_TEST_LOGIN: "1", MOMO_TEST_MODELS: "1", MOMO_TEST_USAGE_DRIFT: "1" },
 				seed: async (project, root) => {
 					const others = ["website", "api-server"].map(name => path.join(root, name));
 					await Promise.all(others.map(dir => fs.mkdir(dir, { recursive: true })));
@@ -734,7 +730,7 @@ for (const [language, theme] of RUNS) {
 				language,
 				theme,
 				natives: true,
-				env: { OMP_GUI_TEST_LOGIN: "1", OMP_GUI_TEST_MODELS: "1" },
+				env: { MOMO_TEST_LOGIN: "1", MOMO_TEST_MODELS: "1" },
 				seed: async (project, root) => {
 					git(project, "init", "-q", "-b", "main");
 					await fs.writeFile(path.join(project, "plan.md"), "# Delivery plan\n\n- [x] Inspect\n- [ ] Ship\n");
@@ -826,7 +822,7 @@ for (const [language, theme] of RUNS) {
 					language,
 					theme,
 					natives: true,
-					env: { OMP_GUI_TEST_LOGIN: "1", OMP_GUI_TEST_MODELS: "1" },
+					env: { MOMO_TEST_LOGIN: "1", MOMO_TEST_MODELS: "1" },
 					seed: async project => {
 						git(project, "init", "-q", "-b", "main");
 						await fs.writeFile(path.join(project, "plan.md"), "# Delivery plan\n\n- [x] Inspect\n- [ ] Ship\n");

@@ -1,5 +1,5 @@
 /**
- * Opt-in (`OMP_GUI_REAL_STARTUP=<dir>`): how long the built app takes, on the user's installed omp, from launch to a
+ * Opt-in (`MOMO_REAL_STARTUP=<dir>`): how long the built app takes, on the user's installed omp, from launch to a
  * usable window and from opening a long session to its transcript and a composer that sends. A private copy of the
  * user's agent dir (config, MCP, extensions, agents, commands; the databases through `VACUUM INTO`) and of their two
  * largest recent sessions; nothing of `~/.omp` is written. No model is called.
@@ -12,8 +12,8 @@
  *   (⌘PageDown, the strip's next tab), with no transcript snapshot (`openCold`) and with one (`openWarm`): from the
  *   switch, its first visible row in the active pane (`Row`), and from the spawn, its tab `ready` (`Ready`).
  *
- * `OMP_GUI_REAL_STARTUP_SUBJECTS=before=<root>,after=<root>` compares built checkouts (each with `out/` and
- * `resources/`; default `after=<cwd>`), their runs interleaved; `OMP_GUI_REAL_STARTUP_RUNS` (default 5). Writes
+ * `MOMO_REAL_STARTUP_SUBJECTS=before=<root>,after=<root>` compares built checkouts (each with `out/` and
+ * `resources/`; default `after=<cwd>`), their runs interleaved; `MOMO_REAL_STARTUP_RUNS` (default 5). Writes
  * `results.json` and `summary.md` (median and range) to the dir. The no-spinner rules themselves are
  * `no-loading.e2e.ts`'s.
  */
@@ -26,9 +26,9 @@ import { type ElectronApplication, _electron as electron } from "playwright";
 import { exitApp } from "./harness";
 import { LOADING_PROBE, readLoading } from "./loading-probe";
 
-const OUT = process.env.OMP_GUI_REAL_STARTUP;
-const RUNS = Number(process.env.OMP_GUI_REAL_STARTUP_RUNS ?? 5);
-const SUBJECTS = (process.env.OMP_GUI_REAL_STARTUP_SUBJECTS ?? `after=${process.cwd()}`).split(",").map(entry => {
+const OUT = process.env.MOMO_REAL_STARTUP;
+const RUNS = Number(process.env.MOMO_REAL_STARTUP_RUNS ?? 5);
+const SUBJECTS = (process.env.MOMO_REAL_STARTUP_SUBJECTS ?? `after=${process.cwd()}`).split(",").map(entry => {
 	const [name, root] = entry.split("=");
 	return { name: name as string, root: path.resolve(root as string) };
 });
@@ -123,9 +123,9 @@ async function makeProfile(name: string, sessions: Array<{ file: string; cwd: st
 		PI_CONFIG_DIR: path.relative(os.homedir(), root),
 		OMP_PROFILE: "",
 		PI_PROFILE: "",
-		OMP_GUI_HEADLESS: "1",
+		MOMO_HEADLESS: "1",
 	});
-	for (const key of ["ELECTRON_RUN_AS_NODE", "OMP_GUI_OMP"]) Reflect.deleteProperty(env, key);
+	for (const key of ["ELECTRON_RUN_AS_NODE", "MOMO_OMP"]) Reflect.deleteProperty(env, key);
 	return { root, desktop, env, sessions: copies };
 }
 

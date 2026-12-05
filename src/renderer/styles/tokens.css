@@ -4,7 +4,7 @@
  * theme-dark.css. This file holds everything that does not change per theme:
  * the type, spacing, radius, control, icon, motion and z-index scales; the
  * derived color washes and transcript defaults. Usage rules: components/common/README.md and the style guide
- * (OMP_GUI_STYLEGUIDE=1).
+ * (MOMO_STYLEGUIDE=1).
  *
  * Tailwind: write tokens as `bg-(--sc-surface-elevated)`, `text-(--sc-text-muted)`,
  * `border-(--sc-line-strong)`; type steps as `text-sc-md` (global.css @theme).

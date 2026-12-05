@@ -10,7 +10,7 @@ import { exitApp } from "./harness";
 import { realOmpProfile } from "./real-omp";
 import { capturer, type Finding, resize } from "./shell-capture";
 
-// Opt-in audit of the first-time journey on the real omp (OMP_GUI_ONBOARDING=<dir>):
+// Opt-in audit of the first-time journey on the real omp (MOMO_ONBOARDING=<dir>):
 // an empty agent dir (no provider), a signed-out gh, a local OpenAI-compatible
 // endpoint whose first answer is one bash tool call and whose second is text.
 // provider step (custom endpoint) → model → GitHub → first request → finished
@@ -18,9 +18,9 @@ import { capturer, type Finding, resize } from "./shell-capture";
 // under reduced motion. Findings (overflow, clipped text, motion) land next to
 // the captures.
 
-const directory = process.env.OMP_GUI_ONBOARDING;
+const directory = process.env.MOMO_ONBOARDING;
 test.describe.configure({ mode: "parallel" });
-test.skip(!directory, "set OMP_GUI_ONBOARDING=<dir> to capture the first-time journey");
+test.skip(!directory, "set MOMO_ONBOARDING=<dir> to capture the first-time journey");
 
 const VARIANTS = [
 	{ language: "en", theme: "light", reduced: false },
@@ -107,11 +107,11 @@ for (const variant of VARIANTS) {
 			GH_TOKEN: undefined,
 			GITHUB_TOKEN: undefined,
 		};
-		Reflect.deleteProperty(env, "OMP_GUI_OMP");
+		Reflect.deleteProperty(env, "MOMO_OMP");
 		Reflect.deleteProperty(env, "ELECTRON_RUN_AS_NODE");
 		const app = await electron.launch({
 			args: [
-				path.resolve(process.env.OMP_GUI_E2E_OUT ?? "out", "main/index.js"),
+				path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js"),
 				project,
 				`--user-data-dir=${desktop}`,
 			],
@@ -216,7 +216,7 @@ for (const variant of VARIANTS) {
 	});
 }
 
-// The same first prompt on the user's own small model (OMP_GUI_REAL_WORK=1 spends its tokens): an isolated profile
+// The same first prompt on the user's own small model (MOMO_REAL_WORK=1 spends its tokens): an isolated profile
 // copied from the real one (e2e/real-omp.ts), so a provider is already connected and the window opens on the empty
 // session; the first request must end in a finished work card with the file on disk, at the minimum window size.
 for (const [language, theme] of [
@@ -224,12 +224,12 @@ for (const [language, theme] of [
 	["ko", "dark"],
 ] as const) {
 	test(`first prompt on the small model ends in a finished work card (${language} ${theme})`, async () => {
-		test.skip(process.env.OMP_GUI_REAL_WORK !== "1", "set OMP_GUI_REAL_WORK=1 to spend the small model's tokens");
+		test.skip(process.env.MOMO_REAL_WORK !== "1", "set MOMO_REAL_WORK=1 to spend the small model's tokens");
 		test.setTimeout(300_000);
 		const real = await realOmpProfile({ language, themeName: theme });
 		const app = await electron.launch({
 			args: [
-				path.resolve(process.env.OMP_GUI_E2E_OUT ?? "out", "main/index.js"),
+				path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js"),
 				real.project,
 				`--user-data-dir=${real.desktop}`,
 			],

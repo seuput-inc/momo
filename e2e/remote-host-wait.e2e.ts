@@ -3,7 +3,7 @@
  * B says so (remote-devices.md › A host tab never waits silently). Two apps on the fake omp (remote-harness.ts), the
  * link cut through a relay (`linkProxy`). B's window views A's session; a prompt from B's view makes the omp call a
  * host tool, which B hands to A's link just as A goes to sleep (the relay holds it, then the link drops), so A may have
- * it and B never runs it (formal/away-calls). Past the grace (`OMP_GUI_TEST_HOST_WAIT_MS`) B's title bar reads
+ * it and B never runs it (formal/away-calls). Past the grace (`MOMO_TEST_HOST_WAIT_MS`) B's title bar reads
  * "Waiting for PC-A" and B posts one OS notification; once A is back B hands it the call again, A runs it once, and
  * the bar clears. The rules are unit-tested in src/main/remote/host-services.test.ts.
  */
@@ -34,7 +34,7 @@ test("a host's window says when a paired device's session waits on that device w
 			language: "en",
 			theme: "light",
 			port: hostPort,
-			env: { OMP_GUI_TEST_HOST_WAIT_MS: "3000" },
+			env: { MOMO_TEST_HOST_WAIT_MS: "3000" },
 		});
 		const clientProfile = await makeRemoteProfile(parent, "client", {
 			language: "en",

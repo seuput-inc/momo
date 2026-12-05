@@ -7,7 +7,7 @@
  * `onAssistantSettledSuccessfully`). Main forwards a tab's events only while a window shows it, and a view that
  * joins mid-run hears none of the saga's start: such a view knew no saga, so the failed attempt read as the turn's end.
  * The fake omp's `fixture socket drop recovered` plays that saga with a slow retried answer
- * (`OMP_GUI_TEST_SOCKET_ANSWER_MS`).
+ * (`MOMO_TEST_SOCKET_ANSWER_MS`).
  *
  * Paths: the tab shown in a window; the tab in the background, shown during the wait; a paired device's view of the
  * host window's tab, shown, in the background, and opened during the wait. Unit-level: TurnErrorNotice.test.tsx (the
@@ -23,7 +23,7 @@ import { connectHost, launchRemote, makeRemoteProfile, type RemoteInstance } fro
 const PROMPT = "fixture socket drop recovered";
 const ANSWER = "Answered after the dropped connection";
 /** Stock's backoff before the retried request, and how long that request waits for its first byte. */
-const SAGA_ENV = { OMP_GUI_TEST_SOCKET_RETRY_MS: "800", OMP_GUI_TEST_SOCKET_ANSWER_MS: "14000" };
+const SAGA_ENV = { MOMO_TEST_SOCKET_RETRY_MS: "800", MOMO_TEST_SOCKET_ANSWER_MS: "14000" };
 
 interface Sample {
 	/** The failure card (`.omp-message-error`). */
@@ -189,7 +189,7 @@ test.describe("a paired device viewing the host window's tab", () => {
 		const hostProfile = await makeRemoteProfile(parent, "host", {
 			language: "en",
 			theme: "light",
-			env: { ...SAGA_ENV, OMP_GUI_TEST_SOCKET_ANSWER_MS: "30000" },
+			env: { ...SAGA_ENV, MOMO_TEST_SOCKET_ANSWER_MS: "30000" },
 		});
 		host = await launchRemote(hostProfile);
 		const deviceProfile = await makeRemoteProfile(parent, "device", {

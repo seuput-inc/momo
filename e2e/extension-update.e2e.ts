@@ -1,6 +1,6 @@
 /**
  * The marketplaces, plugins and MCP servers of this computer's omp keep current, end to end, with the fake
- * installer (`OMP_GUI_TEST_INSTALLER`; `OMP_GUI_TEST_EXT_UPDATES=1` lets a test launch check on its own, like
+ * installer (`MOMO_TEST_INSTALLER`; `MOMO_TEST_EXT_UPDATES=1` lets a test launch check on its own, like
  * the packaged app). The fixture omp's stock package carries stand-in modules at the specifiers the stock
  * helper's `extensions` worker imports (resources/gui-bridge/stock-helper/extensions.ts); their state lives in
  * `<root>/ext/state.json`, so a plugin upgrade changes what inventory and check report afterwards.
@@ -258,21 +258,17 @@ export const expandTilde = filePath => filePath;
 		PI_CONFIG_DIR: "omp-config",
 		OMP_PROFILE: "",
 		PI_PROFILE: "",
-		OMP_GUI_OMP: omp,
-		OMP_GUI_TEST_RECORD: record,
-		OMP_GUI_TEST_INSTALLER: installer,
-		OMP_GUI_TEST_EXT_UPDATES: "1",
-		OMP_GUI_TEST_BREW_DIRS: "",
+		MOMO_OMP: omp,
+		MOMO_TEST_RECORD: record,
+		MOMO_TEST_INSTALLER: installer,
+		MOMO_TEST_EXT_UPDATES: "1",
+		MOMO_TEST_BREW_DIRS: "",
 		MOMO_FAKE_INSTALLER_DIR: installerDir,
 		MOMO_FAKE_MCP_PACKAGE: packageFile,
 	};
 	Reflect.deleteProperty(env, "ELECTRON_RUN_AS_NODE");
 	const app = await electron.launch({
-		args: [
-			path.resolve(process.env.OMP_GUI_E2E_OUT ?? "out", "main/index.js"),
-			project,
-			`--user-data-dir=${desktop}`,
-		],
+		args: [path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js"), project, `--user-data-dir=${desktop}`],
 		env,
 	});
 	const page = await app.firstWindow();

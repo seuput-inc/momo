@@ -75,7 +75,7 @@ test("disk care removes landed worktrees holding an .asar and leaves other folde
 		desktop,
 		agent,
 		profile,
-		env: { OMP_WORKTREE_DIR: worktreeRoot, OMP_GUI_TEST_DISK_CARE_WORKTREES: "1", BUN_INSTALL_CACHE_DIR: bunCache },
+		env: { OMP_WORKTREE_DIR: worktreeRoot, MOMO_TEST_DISK_CARE_WORKTREES: "1", BUN_INSTALL_CACHE_DIR: bunCache },
 	});
 	try {
 		const page = await app.firstWindow();

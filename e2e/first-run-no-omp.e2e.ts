@@ -117,21 +117,21 @@ async function launch(
 	const env: Record<string, string | undefined> =
 		mode === "real"
 			? Object.fromEntries([
-					["OMP_GUI_OMP", undefined],
+					["MOMO_OMP", undefined],
 					// A provider key in this shell would make a provider serve: a first-time user has none.
 					...Object.keys(process.env)
 						.filter(key => /_API_KEY$|_TOKEN$/.test(key))
 						.map(key => [key, undefined] as const),
 				])
-			: { OMP_GUI_OMP: omp, OMP_GUI_TEST_LOGIN: "1", OMP_GUI_TEST_FEATURED: "1", OMP_GUI_TEST_SIGNED_OUT: "1" };
+			: { MOMO_OMP: omp, MOMO_TEST_LOGIN: "1", MOMO_TEST_FEATURED: "1", MOMO_TEST_SIGNED_OUT: "1" };
 	let download: DownloadServer | null = null;
 	if (installing) {
 		await fs.rename(omp, `${omp}.staged`);
 		download = await downloadServer();
 		Object.assign(env, {
-			OMP_GUI_TEST_INSTALLER: await writeFakeOmp(installerDir, INSTALLER),
-			OMP_GUI_TEST_DOWNLOAD: download.url,
-			OMP_GUI_TEST_DOWNLOAD_SHA256: createHash("sha256").update(DOWNLOAD).digest("hex"),
+			MOMO_TEST_INSTALLER: await writeFakeOmp(installerDir, INSTALLER),
+			MOMO_TEST_DOWNLOAD: download.url,
+			MOMO_TEST_DOWNLOAD_SHA256: createHash("sha256").update(DOWNLOAD).digest("hex"),
 			MOMO_FAKE_INSTALLER_DIR: installerDir,
 			MOMO_FAKE_OMP: omp,
 		});
@@ -175,7 +175,7 @@ async function recordTrouble(page: Page): Promise<void> {
 			trouble.push(entry);
 		};
 		const WORDING =
-			/Couldn't load sessions|세션을 불러오지 못했어요|stock helper|omp unavailable|omp를 사용할 수 없어요|omp not found|OMP_GUI_OMP points|isn't connected|연결되지 않았어요/;
+			/Couldn't load sessions|세션을 불러오지 못했어요|stock helper|omp unavailable|omp를 사용할 수 없어요|omp not found|MOMO_OMP points|isn't connected|연결되지 않았어요/;
 		const STATUS = /^(Error|Exited|오류|종료됨)$/;
 		const scan = () => {
 			const takeover = document.querySelector('[data-testid="setup-takeover"]');
@@ -333,11 +333,11 @@ test("first-run: two launches downloading omp at once do not share a download", 
 });
 
 /**
- * Opt-in (`OMP_GUI_REAL_FIRST_START=1`): the real boot cost of the user's installed omp on a fresh agent
+ * Opt-in (`MOMO_REAL_FIRST_START=1`): the real boot cost of the user's installed omp on a fresh agent
  * dir, which the fake omp cannot show (its bundle load, cold provider discovery, a virus scan).
  */
 test("first-run: wizard timing on the real omp (fresh agent dir)", async () => {
-	test.skip(process.env.OMP_GUI_REAL_FIRST_START !== "1", "set OMP_GUI_REAL_FIRST_START=1 to measure the real omp");
+	test.skip(process.env.MOMO_REAL_FIRST_START !== "1", "set MOMO_REAL_FIRST_START=1 to measure the real omp");
 	test.setTimeout(120_000);
 	const launched = await launch("real", "en", "dark", "real");
 	try {

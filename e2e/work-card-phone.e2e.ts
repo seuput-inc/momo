@@ -1,10 +1,10 @@
 /**
  * Captures of a finished work card (the fake omp's "fixture work view" run) on a paired phone's real page (the
  * built app's `web.html` in Chromium on a phone profile, reached through `fixture/phone-serve.ts`), passing and
- * with its type check failing (`OMP_GUI_TEST_WORK_TYPES_FAIL`), collapsed and expanded, ko in light and dark.
+ * with its type check failing (`MOMO_TEST_WORK_TYPES_FAIL`), collapsed and expanded, ko in light and dark.
  * The language is the host's pref (a phone follows it), the theme is the phone's own (`prefs.set` on its page).
- * Registered only with `OMP_GUI_WORK_CARD_SHOTS=<dir>`; `OMP_GUI_WORK_CARD_OUT=<built out/>` captures another
- * checkout's build; `OMP_GUI_WORK_CARD_LABEL` names the files (`<label>-phone-<pass|fail>-<collapsed|expanded>-ko-<theme>.png`).
+ * Registered only with `MOMO_WORK_CARD_SHOTS=<dir>`; `MOMO_WORK_CARD_OUT=<built out/>` captures another
+ * checkout's build; `MOMO_WORK_CARD_LABEL` names the files (`<label>-phone-<pass|fail>-<collapsed|expanded>-ko-<theme>.png`).
  */
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
@@ -14,15 +14,15 @@ import { fixtureTailscale } from "./fixture/fake-tailscale-install";
 import { ServeProxy, serveSites } from "./fixture/phone-serve";
 import { exitApp, launchApp } from "./harness";
 
-const shots = process.env.OMP_GUI_WORK_CARD_SHOTS;
-const label = process.env.OMP_GUI_WORK_CARD_LABEL ?? "after";
+const shots = process.env.MOMO_WORK_CARD_SHOTS;
+const label = process.env.MOMO_WORK_CARD_LABEL ?? "after";
 const THEMES = ["light", "dark"] as const;
 
 for (const fail of shots ? [false, true] : []) {
 	test(`work card phone captures (${fail ? "types failed" : "passed"})`, async () => {
 		test.skip(process.platform === "win32", "the fake Tailscale is a bun shebang script");
 		test.setTimeout(300_000);
-		if (process.env.OMP_GUI_WORK_CARD_OUT) process.env.OMP_GUI_E2E_OUT = process.env.OMP_GUI_WORK_CARD_OUT;
+		if (process.env.MOMO_WORK_CARD_OUT) process.env.MOMO_E2E_OUT = process.env.MOMO_WORK_CARD_OUT;
 		await fs.mkdir(shots ?? "", { recursive: true });
 		const profile = await fs.mkdtemp(path.join(os.tmpdir(), "momo-work-phone-"));
 		const project = path.join(profile, "project");
@@ -39,7 +39,7 @@ for (const fail of shots ? [false, true] : []) {
 			desktop,
 			agent,
 			profile,
-			env: { ...tailscale.env, OMP_GUI_TEST_WORK_RICH: "1", ...(fail ? { OMP_GUI_TEST_WORK_TYPES_FAIL: "1" } : {}) },
+			env: { ...tailscale.env, MOMO_TEST_WORK_RICH: "1", ...(fail ? { MOMO_TEST_WORK_TYPES_FAIL: "1" } : {}) },
 		});
 		const browser = await chromium.launch();
 		let proxy: ServeProxy | null = null;

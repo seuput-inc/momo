@@ -21,11 +21,11 @@ import {
 import { RM_TEMP, writeFakeOmp } from "./test-fake-omp";
 import { itWithFileSymlinks } from "./test-symlinks";
 
-const originalOverride = process.env.OMP_GUI_OMP;
+const originalOverride = process.env.MOMO_OMP;
 
 afterEach(() => {
-	if (originalOverride === undefined) delete process.env.OMP_GUI_OMP;
-	else process.env.OMP_GUI_OMP = originalOverride;
+	if (originalOverride === undefined) delete process.env.MOMO_OMP;
+	else process.env.MOMO_OMP = originalOverride;
 });
 
 async function fakeOmp(versionLine: string): Promise<{ bin: string; dir: string }> {
@@ -303,7 +303,7 @@ describe("omp lookup", () => {
 describe("resolveOmp", () => {
 	it("accepts a supported omp and runs subcommands through it", async () => {
 		const { bin, dir } = await fakeOmp(`omp/${MIN_OMP_VERSION}`);
-		process.env.OMP_GUI_OMP = bin;
+		process.env.MOMO_OMP = bin;
 		try {
 			const resolution = await resolveOmp();
 			if (!resolution.ok) throw new Error(resolution.error);
@@ -329,7 +329,7 @@ describe("resolveOmp", () => {
 				`else { fs.closeSync(0); console.log("ran"); }`,
 			].join("\n"),
 		);
-		process.env.OMP_GUI_OMP = bin;
+		process.env.MOMO_OMP = bin;
 		const uncaught: unknown[] = [];
 		const onUncaught = (error: unknown) => uncaught.push(error);
 		process.on("uncaughtException", onUncaught);
@@ -353,7 +353,7 @@ describe("resolveOmp", () => {
 	it("refuses an omp older than the minimum with an update hint", async () => {
 		// 18.6.3: the last omp without `AgentSession.disarmPrewalk`.
 		const { bin, dir } = await fakeOmp("omp/18.6.3");
-		process.env.OMP_GUI_OMP = bin;
+		process.env.MOMO_OMP = bin;
 		try {
 			const resolution = await resolveOmp();
 			expect(resolution).toMatchObject({
@@ -380,7 +380,7 @@ describe("resolveOmp", () => {
 			await fs.writeFile(path.join(pkg, "dist", "cli.js"), "#!/bin/sh\necho omp/1.0.0; exit 1\n", { mode: 0o755 });
 			const bin = path.join(dir, "omp");
 			await fs.symlink(path.join(pkg, "dist", "cli.js"), bin);
-			process.env.OMP_GUI_OMP = bin;
+			process.env.MOMO_OMP = bin;
 			const resolution = await resolveOmp();
 			if (!resolution.ok) throw new Error(resolution.error);
 			expect(resolution.runtime).toMatchObject({ bin, version: MIN_OMP_VERSION });
@@ -433,7 +433,7 @@ describe("resolveOmp", () => {
 		try {
 			const bin = path.join(dir, process.platform === "win32" ? "omp.exe" : "omp");
 			await fs.writeFile(bin, compiledOmpBytes(), { mode: 0o755 });
-			process.env.OMP_GUI_OMP = bin;
+			process.env.MOMO_OMP = bin;
 			const resolution = await resolveOmp();
 			expect(resolution).toMatchObject({
 				ok: false,
@@ -458,7 +458,7 @@ describe("resolveOmp", () => {
 			await fs.writeFile(path.join(pkg, "dist", "cli.js"), "#!/usr/bin/env bun\n", { mode: 0o755 });
 			const bin = path.join(dir, "omp");
 			await fs.symlink(path.join(pkg, "dist", "cli.js"), bin);
-			process.env.OMP_GUI_OMP = bin;
+			process.env.MOMO_OMP = bin;
 
 			await manifest(">=99.0.0");
 			const refused = await resolveOmp();
@@ -481,11 +481,11 @@ describe("resolveOmp", () => {
 
 	it("names a missing override instead of searching elsewhere", async () => {
 		const missing = path.join(os.tmpdir(), "definitely-not-omp");
-		process.env.OMP_GUI_OMP = missing;
+		process.env.MOMO_OMP = missing;
 		const resolution = await resolveOmp();
 		expect(resolution).toEqual({
 			ok: false,
-			error: expect.stringContaining("OMP_GUI_OMP"),
+			error: expect.stringContaining("MOMO_OMP"),
 			reason: { kind: "override-missing", path: missing },
 		});
 	});

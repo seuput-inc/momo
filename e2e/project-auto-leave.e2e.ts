@@ -2,7 +2,7 @@
  * A project only sessions brought in leaves the sidebar with its last session (the owner's report, 13 Nov 2026: the
  * Mac mini kept seuoffice and yuyu-mos after the agent sessions that had brought them in were deleted), on the built
  * app, this computer's own list and a paired host's: deleting the sessions alone takes such a project off, while one
- * the person added and one they pinned stay. `OMP_GUI_PROJECT_AUTO_LEAVE=<dir>` writes captures.
+ * the person added and one they pinned stay. `MOMO_PROJECT_AUTO_LEAVE=<dir>` writes captures.
  */
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
@@ -12,7 +12,7 @@ import { type ElectronApplication, _electron as electron } from "playwright";
 import { captureTo, cssString, exitApp, fixtureOmp } from "./harness";
 import { connectHost, launchRemote, makeRemoteProfile, type RemoteInstance } from "./remote-harness";
 
-const CAPTURES = process.env.OMP_GUI_PROJECT_AUTO_LEAVE;
+const CAPTURES = process.env.MOMO_PROJECT_AUTO_LEAVE;
 
 /** A stored session in the fake omp's journal format (title slot, header, one exchange); no tab holds it. */
 async function seedSession(agent: string, id: string, cwd: string, title: string): Promise<string> {
@@ -72,14 +72,14 @@ test("this computer: deleting a project's last session takes it off only when se
 		PI_CONFIG_DIR: path.relative(os.homedir(), root),
 		OMP_PROFILE: "",
 		PI_PROFILE: "",
-		OMP_GUI_OMP: await fixtureOmp(root),
-		OMP_GUI_TEST_SESSION_FILES: "1",
+		MOMO_OMP: await fixtureOmp(root),
+		MOMO_TEST_SESSION_FILES: "1",
 	});
 	Reflect.deleteProperty(env, "ELECTRON_RUN_AS_NODE");
 	let app: ElectronApplication | null = null;
 	try {
 		app = await electron.launch({
-			args: [path.resolve(process.env.OMP_GUI_E2E_OUT ?? "out", "main/index.js"), `--user-data-dir=${desktop}`],
+			args: [path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js"), `--user-data-dir=${desktop}`],
 			env,
 		});
 		const page = await app.firstWindow();

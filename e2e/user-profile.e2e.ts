@@ -35,7 +35,7 @@ for (const [language, theme] of variants([
 			agent,
 			profile: root,
 			env: {
-				OMP_GUI_TEST_RECORD: record,
+				MOMO_TEST_RECORD: record,
 			},
 		});
 		const page = await app.firstWindow();

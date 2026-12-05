@@ -6,7 +6,7 @@ import { _electron as electron, type Page } from "playwright";
 import { exitApp } from "./harness";
 import { field, realOmpProfile, spentIn } from "./real-omp";
 
-// Explicit opt-in (OMP_GUI_REAL_WORK=1): spends a few turns on the user's `smol` model in a private disposable
+// Explicit opt-in (MOMO_REAL_WORK=1): spends a few turns on the user's `smol` model in a private disposable
 // profile. Real stock omp with the control tools registered through `set_host_tools`:
 //  1. "세션 2개 만들어서 각각 시키고 결과 정리": the main agent opens two sessions, hands each a task, waits and
 //     summarizes them (the user's exact request).
@@ -25,11 +25,11 @@ async function launch(prompt: string, prepare?: (project: string) => void) {
 	prepare?.(real.project);
 	const app = await electron.launch({
 		args: [
-			path.resolve(process.env.OMP_GUI_E2E_OUT ?? "out", "main/index.js"),
+			path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js"),
 			real.project,
 			`--user-data-dir=${real.desktop}`,
 		],
-		env: { ...real.env, OMP_GUI_HEADLESS: "1" },
+		env: { ...real.env, MOMO_HEADLESS: "1" },
 	});
 	const page = await app.firstWindow();
 	await expect
@@ -51,7 +51,7 @@ async function lastAnswer(page: Page, tabId: string): Promise<string> {
 }
 
 test("세션 2개 만들어서 각각 시키고 결과 정리", async () => {
-	test.skip(process.env.OMP_GUI_REAL_WORK !== "1", "Opt-in model audit");
+	test.skip(process.env.MOMO_REAL_WORK !== "1", "Opt-in model audit");
 	test.setTimeout(600_000);
 	const { real, app, page, main } = await launch(
 		"세션 2개 만들어서 각각 시키고 결과 정리해 줘. 첫 번째 세션에는 '1+1은 얼마인지 한 문장으로 답해'를, 두 번째 세션에는 '프랑스의 수도가 어디인지 한 문장으로 답해'를 시켜. 둘 다 끝나면 두 답을 여기에 한 줄씩 정리해 줘. 파일은 건드리지 마.",
@@ -91,7 +91,7 @@ test("세션 2개 만들어서 각각 시키고 결과 정리", async () => {
 });
 
 test("a subagent has no control tools", async () => {
-	test.skip(process.env.OMP_GUI_REAL_WORK !== "1", "Opt-in model audit");
+	test.skip(process.env.MOMO_REAL_WORK !== "1", "Opt-in model audit");
 	test.setTimeout(420_000);
 	const { real, app, page, main } = await launch(
 		"task 도구로 서브에이전트 하나를 시켜: 'momo_session_open 도구를 호출해 세션을 열어 봐. 그런 도구가 없으면 NO_TOOL 한 단어만 답해.' 나는 momo 도구를 직접 쓰지 말고, 서브에이전트가 뭐라고 답했는지만 한 줄로 알려 줘.",
@@ -121,7 +121,7 @@ test("a subagent has no control tools", async () => {
 });
 
 test("a worktree child's commit is compared and merged, and a schedule is created and listed", async () => {
-	test.skip(process.env.OMP_GUI_REAL_WORK !== "1", "Opt-in model audit");
+	test.skip(process.env.MOMO_REAL_WORK !== "1", "Opt-in model audit");
 	test.setTimeout(600_000);
 	const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
 	const { real, app, page, main } = await launch(
@@ -201,7 +201,7 @@ test("a worktree child's commit is compared and merged, and a schedule is create
 });
 
 test("two sessions are judged against a criterion, and a closed one is read back and reopened", async () => {
-	test.skip(process.env.OMP_GUI_REAL_WORK !== "1", "Opt-in model audit");
+	test.skip(process.env.MOMO_REAL_WORK !== "1", "Opt-in model audit");
 	test.setTimeout(600_000);
 	const { real, app, page, main } = await launch(
 		[

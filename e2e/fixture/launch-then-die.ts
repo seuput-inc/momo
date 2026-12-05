@@ -17,7 +17,7 @@ const options = JSON.parse(readFileSync(process.argv[2] ?? "", "utf8")) as {
 // This process stands in for the worker that built the options: the launcher pid they name (the worker's) is pointed
 // at it. Only re-pointed, never added, so a launch path that sets no launcher pid fails the test.
 const env = { ...options.env };
-if (env.OMP_GUI_TEST_LAUNCHER_PID) env.OMP_GUI_TEST_LAUNCHER_PID = String(process.pid);
+if (env.MOMO_TEST_LAUNCHER_PID) env.MOMO_TEST_LAUNCHER_PID = String(process.pid);
 const app = await launchShell({ ...options, env });
 const page = await app.firstWindow();
 const deadline = Date.now() + 60_000;

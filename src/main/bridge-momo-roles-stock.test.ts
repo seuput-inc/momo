@@ -49,7 +49,7 @@ export default function (pi) {
    const PARENT = sel(chat.find(model => ![A, B, SLOW].includes(sel(model))));
    const roles = async () => Object.fromEntries((await methods.model_roles({}, env)).roles.map(role => [role.id, role]));
    const set = (role, value) => methods.model_role_set({ role, modelId: value }, env);
-   const picks = () => (fs.existsSync(process.env.OMP_GUI_MOMO_ROLES) ? JSON.parse(fs.readFileSync(process.env.OMP_GUI_MOMO_ROLES, "utf8")) : null);
+   const picks = () => (fs.existsSync(process.env.MOMO_MOMO_ROLES) ? JSON.parse(fs.readFileSync(process.env.MOMO_MOMO_ROLES, "utf8")) : null);
    const security = () => {
     const overrides = lookup("task.agentModelOverrides").get(settings);
     const { patterns, role } = resolveAgentModelSelection({
@@ -169,7 +169,7 @@ function isolatedEnv(isolated: string): Record<string, string | undefined> {
 		OMP_PROFILE: "",
 		PI_PROFILE: "",
 		OPENAI_API_KEY: "probe-not-a-real-key",
-		OMP_GUI_MOMO_ROLES: join(isolated, "momo-roles.json"),
+		MOMO_MOMO_ROLES: join(isolated, "momo-roles.json"),
 		ROLES_PROBE_TMP: isolated,
 	};
 	for (const key of [

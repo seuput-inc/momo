@@ -31,7 +31,7 @@ export interface ToolsOpts {
 	scheduled: { omp: boolean; cli: boolean; ext: boolean };
 	testInstaller?: string | null;
 	testDownload?: { url: string; sha256: string } | null;
-	/** The verified list's file a test launch reads instead of the network (`OMP_GUI_TEST_OMP_COMPAT`, unpacked only). */
+	/** The verified list's file a test launch reads instead of the network (`MOMO_TEST_OMP_COMPAT`, unpacked only). */
 	testOmpCompat?: string | null;
 	/** The core's timers are main's (a test's fake timers drive them). */
 	manual?: boolean;

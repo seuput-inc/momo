@@ -4,16 +4,16 @@
  * every sample to the innermost frame of this repository's code above it (node's internals, zlib, crypto and JSON
  * count for the code that called them); `LINK_FILES` is the link's own code in main, so the rest (the sidecar, the
  * slim encoders, the host's services) is the same work in any build and is reported apart.
- * Opt-in: `OMP_GUI_LINK_CPU=1 bunx vitest run src/main/remote/link-cpu-report.test.ts` (rounds from
- * `OMP_GUI_LINK_CPU_ROUNDS`, default 5).
+ * Opt-in: `MOMO_LINK_CPU=1 bunx vitest run src/main/remote/link-cpu-report.test.ts` (rounds from
+ * `MOMO_LINK_CPU_ROUNDS`, default 5).
  */
 import { Session as InspectorSession } from "node:inspector/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, describe, it } from "vitest";
 import { closeSessions, openSession } from "./link-traffic-test-rig";
 
-const MEASURE = process.env.OMP_GUI_LINK_CPU === "1";
-const ROUNDS = Number(process.env.OMP_GUI_LINK_CPU_ROUNDS) || 5;
+const MEASURE = process.env.MOMO_LINK_CPU === "1";
+const ROUNDS = Number(process.env.MOMO_LINK_CPU_ROUNDS) || 5;
 /** Main's side of a link: framing, sealing, deflating and the traffic line, or the pipe to the core that does them. */
 const LINK_FILES = [/remote[\\/]wire\.ts$/, /remote[\\/]link-traffic\.ts$/, /core[\\/]process\.ts$/];
 const OWN_CODE = /[\\/]src[\\/](main|shared)[\\/]/;

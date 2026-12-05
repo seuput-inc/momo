@@ -18,7 +18,7 @@ test("a side question waits for Ask and Escape leaves the running turn alone", a
 		path.join(desktop, "prefs.json"),
 		JSON.stringify({ language: "en", themeName: "light", firstRunComplete: true }),
 	);
-	const app = await launchApp({ project, desktop, agent, profile: root, env: { OMP_GUI_TEST_RECORD: record } });
+	const app = await launchApp({ project, desktop, agent, profile: root, env: { MOMO_TEST_RECORD: record } });
 	try {
 		const page = await app.firstWindow();
 		await page.waitForFunction(() => window.omp?.rpc != null);
@@ -75,7 +75,7 @@ test("a phone can retry or cancel a side question when its dialogs fail to load"
 		desktop,
 		agent,
 		profile: root,
-		env: { ...tailscale.env, OMP_GUI_TEST_RECORD: record },
+		env: { ...tailscale.env, MOMO_TEST_RECORD: record },
 	});
 	const browser = await chromium.launch();
 	let proxy: ServeProxy | undefined;

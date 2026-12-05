@@ -1,12 +1,12 @@
 /**
- * Opt-in audit of the paired phone page's speed (OMP_GUI_WEB_PERF=<dir> writes `results.json` and `summary.md`
+ * Opt-in audit of the paired phone page's speed (MOMO_WEB_PERF=<dir> writes `results.json` and `summary.md`
  * there; the default run skips it). The built app's real web server sits behind the fake `tailscale serve`
  * (e2e/fixture/phone-serve.ts), whose proxy also plays the phone's network: 150 ms round trip, 9 Mbit/s down,
  * 1.5 Mbit/s up, one more round trip per new connection. Chromium runs as a Moto G-class phone (4× CPU
  * throttle through CDP) at 390×844; WebKit (iPhone 14, 390×844) cannot be CPU-throttled, so its numbers are
  * the desktop CPU's on the same network.
  *
- * Phases (OMP_GUI_WEB_PERF_PHASES, default all):
+ * Phases (MOMO_WEB_PERF_PHASES, default all):
  * - load: cold (no service worker, no HTTP cache, still paired) and warm (service worker) loads of `/` on a
  *   long session: TTFB, FCP, LCP, composer visible and responsive (a task posted once it shows runs), first
  *   transcript row, requests before the first paint, JS/CSS/font bytes on the wire before the composer
@@ -20,11 +20,11 @@
  *   drawer opening, switching sessions, a 3 s fling through the long transcript (frames over 1.5 vsync).
  * - firsttap: ☰ tapped the moment the composer shows and 1 s later, cold and warm: tap → the drawer's list on
  *   screen. A view loaded after the first screen makes an early tap wait for it; this says how long.
- * - memory: OMP_GUI_WEB_PERF_MINUTES (default 10) of replies streaming one after another, then the JS heap
+ * - memory: MOMO_WEB_PERF_MINUTES (default 10) of replies streaming one after another, then the JS heap
  *   (Chromium, after a GC) and the DOM node count.
  *
- * OMP_GUI_WEB_PERF_SUBJECTS names checkouts with a built `out/` (`after=/repo,before=/tmp/base`; default
- * `after=<cwd>`), OMP_GUI_WEB_PERF_ENGINES `chromium,webkit`, OMP_GUI_WEB_PERF_RUNS the loads per kind
+ * MOMO_WEB_PERF_SUBJECTS names checkouts with a built `out/` (`after=/repo,before=/tmp/base`; default
+ * `after=<cwd>`), MOMO_WEB_PERF_ENGINES `chromium,webkit`, MOMO_WEB_PERF_RUNS the loads per kind
  * (default 3). Subjects and engines run one at a time (`--workers=1` is implied by serial mode).
  */
 import * as fs from "node:fs/promises";
@@ -46,12 +46,12 @@ import { fixtureTailscale } from "./fixture/fake-tailscale-install";
 import { type LinkProfile, ServeProxy, serveSites } from "./fixture/phone-serve";
 import { closeBrowser, exitApp, fixtureOmp, launchBrowser } from "./harness";
 
-const OUT = process.env.OMP_GUI_WEB_PERF;
-const RUNS = Number(process.env.OMP_GUI_WEB_PERF_RUNS ?? 3);
-const MINUTES = Number(process.env.OMP_GUI_WEB_PERF_MINUTES ?? 10);
-const PHASES = new Set((process.env.OMP_GUI_WEB_PERF_PHASES ?? "load,ws,stream,input,firsttap,memory").split(","));
-const ENGINES = (process.env.OMP_GUI_WEB_PERF_ENGINES ?? "chromium,webkit").split(",");
-const SUBJECTS = (process.env.OMP_GUI_WEB_PERF_SUBJECTS ?? `after=${process.cwd()}`).split(",").map(entry => {
+const OUT = process.env.MOMO_WEB_PERF;
+const RUNS = Number(process.env.MOMO_WEB_PERF_RUNS ?? 3);
+const MINUTES = Number(process.env.MOMO_WEB_PERF_MINUTES ?? 10);
+const PHASES = new Set((process.env.MOMO_WEB_PERF_PHASES ?? "load,ws,stream,input,firsttap,memory").split(","));
+const ENGINES = (process.env.MOMO_WEB_PERF_ENGINES ?? "chromium,webkit").split(",");
+const SUBJECTS = (process.env.MOMO_WEB_PERF_SUBJECTS ?? `after=${process.cwd()}`).split(",").map(entry => {
 	const at = entry.indexOf("=");
 	return { name: entry.slice(0, at), root: path.resolve(entry.slice(at + 1)) };
 });
@@ -318,7 +318,7 @@ async function makeProfile() {
 		PI_CONFIG_DIR: path.relative(os.homedir(), root),
 		OMP_PROFILE: "",
 		PI_PROFILE: "",
-		OMP_GUI_OMP: await fixtureOmp(root),
+		MOMO_OMP: await fixtureOmp(root),
 		...tailscale.env,
 	});
 	Reflect.deleteProperty(env, "ELECTRON_RUN_AS_NODE");
@@ -655,12 +655,12 @@ function profileSummary(profile: CpuProfile): Metrics {
 	return Object.fromEntries([...top(files, "file:", 15), ...top(functions, "fn:", 25)]);
 }
 
-/** A load with the service worker; OMP_GUI_WEB_PERF_PROFILE=1 also records where its main-thread time goes. */
+/** A load with the service worker; MOMO_WEB_PERF_PROFILE=1 also records where its main-thread time goes. */
 async function warmLoad(rig: Rig, profiles?: Metrics[]): Promise<Metrics> {
 	const { page, cdp } = rig;
 	const bytes = { ...rig.proxy.bytes };
 	await page.goto("about:blank");
-	const profile = cdp && profiles && process.env.OMP_GUI_WEB_PERF_PROFILE === "1";
+	const profile = cdp && profiles && process.env.MOMO_WEB_PERF_PROFILE === "1";
 	if (profile) {
 		await cdp.send("Profiler.enable");
 		await cdp.send("Profiler.setSamplingInterval", { interval: 200 });
@@ -1060,7 +1060,7 @@ test.describe.configure({ mode: "serial" });
 for (const engine of ENGINES)
 	for (const subject of SUBJECTS)
 		test(`phone web performance: ${subject.name} on ${engine}`, async () => {
-			test.skip(!OUT, "opt-in: OMP_GUI_WEB_PERF=<dir>");
+			test.skip(!OUT, "opt-in: MOMO_WEB_PERF=<dir>");
 			test.setTimeout((30 + (PHASES.has("memory") ? MINUTES * 1.2 : 0)) * 60_000);
 			let rig: Rig | null = null;
 			const save = (metrics: Metrics, raw: Record<string, Metrics[]> = {}) => {

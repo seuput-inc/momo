@@ -67,15 +67,15 @@ describe("the tailscale CLI through the core", () => {
 	});
 
 	it("gives a run main's environment with the located CLI's own over it, and its arguments as written", async () => {
-		process.env.OMP_GUI_TEST_TAILSCALE_MARK = "from main";
+		process.env.MOMO_TEST_TAILSCALE_MARK = "from main";
 		try {
 			const echo = standIn(
-				`fs.writeSync(2, JSON.stringify([args, process.env.TAILSCALE_BE_CLI, process.env.OMP_GUI_TEST_TAILSCALE_MARK])); process.exit(1);`,
+				`fs.writeSync(2, JSON.stringify([args, process.env.TAILSCALE_BE_CLI, process.env.MOMO_TEST_TAILSCALE_MARK])); process.exit(1);`,
 			);
 			const read = await echo.status();
 			expect(JSON.parse(read.line ?? "")).toEqual([["status", "--json"], "1", "from main"]);
 		} finally {
-			delete process.env.OMP_GUI_TEST_TAILSCALE_MARK;
+			delete process.env.MOMO_TEST_TAILSCALE_MARK;
 		}
 	});
 

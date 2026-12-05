@@ -8,7 +8,7 @@
  * (`set_subagent_subscription`), as `subagent_progress` frames, plus its own stream as `subagent_event` at `events`.
  * `get_subagent_messages` reads `subagents/<id>.jsonl` under its working folder as stock's
  * `readRpcSubagentTranscript` reads a subagent's journal: what follows `fromByte` up to the last whole line, as both
- * `entries` and `messages`, with the offset to read from next. Launched with a bridge (`OMP_GUI_BRIDGE`, the rig's
+ * `entries` and `messages`, with the offset to read from next. Launched with a bridge (`MOMO_BRIDGE`, the rig's
  * `bridge` option) it serves `read_image_blob` there, from `blobs/<sha256>` under its working folder as stock's blob
  * store keeps them, and `sessions.transcript` (the gui-bridge's page of the session's messages) over
  * `transcript.jsonl` there, one message a line, its leaf named by the line count; every other bridge method fails.
@@ -522,7 +522,7 @@ function sessionPage(offset = 0, limit = 0): Record<string, unknown> {
 	};
 }
 
-if (process.env.OMP_GUI_BRIDGE) await serveBridge(process.env.OMP_GUI_BRIDGE);
+if (process.env.MOMO_BRIDGE) await serveBridge(process.env.MOMO_BRIDGE);
 
 out({
 	type: "ready",

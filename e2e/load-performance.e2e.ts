@@ -11,17 +11,17 @@ import { exitApp, fixtureOmp } from "./harness";
 // Opt-in audit of what Momo itself costs under the owner's overload shape (30 Oct 2026: five sessions and
 // their subagents ran heavy tools and the Mac froze at load average 70). Five tabs on the fake omp, all
 // streaming at once: one long reply (full-message updates every 16 ms), two bash calls' growing output and two
-// task calls whose OMP_GUI_LOAD_AGENTS subagents (default 3) stream replies and tool output at ~30 frames a
+// task calls whose MOMO_LOAD_AGENTS subagents (default 3) stream replies and tool output at ~30 frames a
 // second. Then four 10 s windows: watching one tab with the window focused, the same with the window on screen
 // but unfocused (lib/cue-clock.ts), switching tabs (⌃⇥, timed to the shown pane) and scrolling, and the same with
-// OMP_GUI_LOAD_BUSY busy loops (default: one per core) on the CPU. Per window: main's event-loop delay
+// MOMO_LOAD_BUSY busy loops (default: one per core) on the CPU. Per window: main's event-loop delay
 // (monitorEventLoopDelay), CPU per process, renderer frames and long tasks, IPC per channel, and the fake omps'
-// ticks (the load generator kept pace or not). OMP_GUI_LOAD_AUDIT=1 turns it on; OMP_GUI_BASELINE_DIR (a
-// checkout root with a built `out/`) adds an interleaved "before" subject; OMP_GUI_LOAD_RUNS runs per subject
-// (default 1); OMP_GUI_LOAD_OUT the JSON result file; OMP_GUI_LOAD_MAIN_PROFILE (a directory) writes main's
-// CPU profile of each window. The renderer profile and trace come from measure()'s OMP_GUI_LIVE_SESSION_PROFILE
-// and OMP_GUI_LIVE_SESSION_TRACE. What-if knobs: OMP_GUI_LOAD_CSS adds a stylesheet before the windows (e.g.
-// every animation paused), OMP_GUI_LOAD_AWAY_SCRIPT runs a script in the page as it loses the focus.
+// ticks (the load generator kept pace or not). MOMO_LOAD_AUDIT=1 turns it on; MOMO_BASELINE_DIR (a
+// checkout root with a built `out/`) adds an interleaved "before" subject; MOMO_LOAD_RUNS runs per subject
+// (default 1); MOMO_LOAD_OUT the JSON result file; MOMO_LOAD_MAIN_PROFILE (a directory) writes main's
+// CPU profile of each window. The renderer profile and trace come from measure()'s MOMO_LIVE_SESSION_PROFILE
+// and MOMO_LIVE_SESSION_TRACE. What-if knobs: MOMO_LOAD_CSS adds a stylesheet before the windows (e.g.
+// every animation paused), MOMO_LOAD_AWAY_SCRIPT runs a script in the page as it loses the focus.
 
 const TABS = 5;
 const WINDOW_S = 10;
@@ -111,15 +111,15 @@ async function ticks(page: Page, tabs: string[]): Promise<number> {
 }
 
 test("five streaming tabs with subagents, with and without CPU pressure: the app's own cost", async () => {
-	test.skip(process.env.OMP_GUI_LOAD_AUDIT !== "1", "Explicit load audit");
+	test.skip(process.env.MOMO_LOAD_AUDIT !== "1", "Explicit load audit");
 	test.setTimeout(1_800_000);
-	const runs = Number(process.env.OMP_GUI_LOAD_RUNS ?? 1);
-	const busy = Number(process.env.OMP_GUI_LOAD_BUSY ?? os.availableParallelism());
-	const agents = Number(process.env.OMP_GUI_LOAD_AGENTS ?? 3);
-	const mainProfileDir = process.env.OMP_GUI_LOAD_MAIN_PROFILE;
+	const runs = Number(process.env.MOMO_LOAD_RUNS ?? 1);
+	const busy = Number(process.env.MOMO_LOAD_BUSY ?? os.availableParallelism());
+	const agents = Number(process.env.MOMO_LOAD_AGENTS ?? 3);
+	const mainProfileDir = process.env.MOMO_LOAD_MAIN_PROFILE;
 	const subjects = [
-		{ name: "after", root: process.env.OMP_GUI_CANDIDATE_DIR ?? process.cwd() },
-		...(process.env.OMP_GUI_BASELINE_DIR ? [{ name: "before", root: process.env.OMP_GUI_BASELINE_DIR }] : []),
+		{ name: "after", root: process.env.MOMO_CANDIDATE_DIR ?? process.cwd() },
+		...(process.env.MOMO_BASELINE_DIR ? [{ name: "before", root: process.env.MOMO_BASELINE_DIR }] : []),
 	];
 	const results: object[] = [];
 	for (let run = 0; run < runs; run++)
@@ -140,10 +140,10 @@ test("five streaming tabs with subagents, with and without CPU pressure: the app
 				PI_CONFIG_DIR: path.relative(os.homedir(), profile),
 				OMP_PROFILE: "",
 				PI_PROFILE: "",
-				OMP_GUI_TEST_LAUNCHER_PID: String(process.pid),
-				OMP_GUI_OMP: await fixtureOmp(profile),
-				OMP_GUI_TEST_HISTORY: "300",
-				OMP_GUI_TEST_WORK_AGENTS: String(agents),
+				MOMO_TEST_LAUNCHER_PID: String(process.pid),
+				MOMO_OMP: await fixtureOmp(profile),
+				MOMO_TEST_HISTORY: "300",
+				MOMO_TEST_WORK_AGENTS: String(agents),
 			};
 			Reflect.deleteProperty(env, "ELECTRON_RUN_AS_NODE");
 			const app = await electron.launch({
@@ -222,9 +222,9 @@ test("five streaming tabs with subagents, with and without CPU pressure: the app
 				}
 				await installLag(app);
 				await delay(2000);
-				// What-if knob: OMP_GUI_LOAD_CSS adds a stylesheet (e.g. every animation paused) so a window's cost can
+				// What-if knob: MOMO_LOAD_CSS adds a stylesheet (e.g. every animation paused) so a window's cost can
 				// be attributed to it.
-				if (process.env.OMP_GUI_LOAD_CSS) await page.addStyleTag({ content: process.env.OMP_GUI_LOAD_CSS });
+				if (process.env.MOMO_LOAD_CSS) await page.addStyleTag({ content: process.env.MOMO_LOAD_CSS });
 				const scroller = page.locator(".omp-session-pane[data-active=true] .omp-transcript-scroll").first();
 				const box = await scroller.boundingBox();
 				if (!box) throw new Error("No transcript scroller");
@@ -307,7 +307,7 @@ test("five streaming tabs with subagents, with and without CPU pressure: the app
 					window.dispatchEvent(new Event("blur"));
 				});
 				await delay(500);
-				if (process.env.OMP_GUI_LOAD_AWAY_SCRIPT) await page.evaluate(process.env.OMP_GUI_LOAD_AWAY_SCRIPT);
+				if (process.env.MOMO_LOAD_AWAY_SCRIPT) await page.evaluate(process.env.MOMO_LOAD_AWAY_SCRIPT);
 				const away = await measureWindow("away", false);
 				// Looping animations and how many of them run on an effect-level steps() easing (lib/cue-clock.ts).
 				const awayLoops = await page.evaluate(() => {
@@ -353,7 +353,7 @@ test("five streaming tabs with subagents, with and without CPU pressure: the app
 				};
 				results.push(result);
 				console.log(JSON.stringify(result));
-				const out = process.env.OMP_GUI_LOAD_OUT ?? "test-results/load-performance.json";
+				const out = process.env.MOMO_LOAD_OUT ?? "test-results/load-performance.json";
 				await fs.mkdir(path.dirname(out), { recursive: true });
 				await fs.writeFile(out, JSON.stringify(results, null, 2));
 				expect(errors).toEqual([]);

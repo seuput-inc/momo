@@ -96,8 +96,8 @@ export class WindowManager {
 		const record: WindowRecord = { win, id: win.webContents.id, cwd };
 		this.#records.set(record.id, record);
 
-		// OMP_GUI_STYLEGUIDE=1 opens the internal design style guide instead of the app; `page` a destination page.
-		const hash = process.env.OMP_GUI_STYLEGUIDE === "1" ? "/styleguide" : opts.page ? `/${opts.page}` : undefined;
+		// MOMO_STYLEGUIDE=1 opens the internal design style guide instead of the app; `page` a destination page.
+		const hash = process.env.MOMO_STYLEGUIDE === "1" ? "/styleguide" : opts.page ? `/${opts.page}` : undefined;
 		if (process.env.ELECTRON_RENDERER_URL) {
 			const url = new URL(process.env.ELECTRON_RENDERER_URL);
 			if (hash) url.hash = hash;

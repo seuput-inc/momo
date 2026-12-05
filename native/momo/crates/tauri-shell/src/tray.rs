@@ -1,6 +1,6 @@
 //! The tray (docs/rust-node-removal.md W3; was `src/main/tray.ts` and `tray-labels.ts`): the notification-area icon
 //! (Windows) or menu-bar item (macOS), its hover text and its menu: Open/Hide, one item that follows the updater, and
-//! Quit (the owner's decision of 29 Oct 2026). None in a test run (`OMP_GUI_HEADLESS=1`).
+//! Quit (the owner's decision of 29 Oct 2026). None in a test run (`MOMO_HEADLESS=1`).
 //!
 //! The hover text is the one thing the tray shows without a click, so it follows what each window's page pushes
 //! (`tray:state-push`), loudest first. The menu is built each time it opens: it reads the windows then and asks Node
@@ -244,7 +244,7 @@ static HANDLER: Once = Once::new();
 /// Node's startup windows exist (`session.ready`, where Node created its tray). Not in a test run: the menu bar is
 /// shared with the person's own Momo, and a test's status item once stalled the app (release run 38048085831).
 pub fn create() {
-    if std::env::var("OMP_GUI_HEADLESS").as_deref() == Ok("1") {
+    if std::env::var("MOMO_HEADLESS").as_deref() == Ok("1") {
         return;
     }
     ui::run(|| {

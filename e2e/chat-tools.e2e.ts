@@ -31,7 +31,7 @@ test.beforeEach(async () => {
 			transcriptDetail: "full",
 		}),
 	);
-	app = await launchApp({ project, desktop, agent, profile, env: { OMP_GUI_TEST_RECORD: record } });
+	app = await launchApp({ project, desktop, agent, profile, env: { MOMO_TEST_RECORD: record } });
 	page = await app.firstWindow();
 	errors = [];
 	page.on("pageerror", error => errors.push(error.message));

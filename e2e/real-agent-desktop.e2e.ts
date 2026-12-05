@@ -11,7 +11,7 @@ import { exitApp, pressShortcutUntilVisible } from "./harness";
 import { realOmpProfile } from "./real-omp";
 
 /**
- * Opt-in (`OMP_GUI_REAL_AGENT_DESKTOP=1`, macOS or Windows, network, a small-model request): Momo on an isolated
+ * Opt-in (`MOMO_REAL_AGENT_DESKTOP=1`, macOS or Windows, network, a small-model request): Momo on an isolated
  * copy of the user's real omp profile, with an empty managed tools dir, as on a first launch. The session runs on the
  * agent-desktop the app ships (`bun run build:agent-desktop` unpacks it into resources/agent-desktop-bin, the dev
  * run's bundle): Settings names its version, nothing is downloaded into the managed tools dir, no fallback note
@@ -19,7 +19,7 @@ import { realOmpProfile } from "./real-omp";
  * background (the pointer and the frontmost app stay where they were). Windows: Notepad, whose text is then read back
  * through UI Automation, outside the session; Notepad's XAML text area takes keys only from the system input queue,
  * so the foreground is not asserted there. Windows keeps the managed tools dir under `%LOCALAPPDATA%`, which the run
- * points into the profile, so the user's own tools dir is never touched. `OMP_GUI_AGENT_DESKTOP_SHOTS=<dir>` keeps the
+ * points into the profile, so the user's own tools dir is never touched. `MOMO_AGENT_DESKTOP_SHOTS=<dir>` keeps the
  * captures.
  */
 
@@ -172,11 +172,7 @@ function textEditRunning(): boolean {
 
 async function launch(project: string, desktop: string, env: Record<string, string>) {
 	const app = await electron.launch({
-		args: [
-			path.resolve(process.env.OMP_GUI_E2E_OUT ?? "out", "main/index.js"),
-			project,
-			`--user-data-dir=${desktop}`,
-		],
+		args: [path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js"), project, `--user-data-dir=${desktop}`],
 		env,
 	});
 	const page = await app.firstWindow();
@@ -199,7 +195,7 @@ async function ask(page: Page, prompt: string, timeout: number): Promise<void> {
 }
 
 async function shot(page: Page, name: string): Promise<void> {
-	const dir = process.env.OMP_GUI_AGENT_DESKTOP_SHOTS;
+	const dir = process.env.MOMO_AGENT_DESKTOP_SHOTS;
 	const file = dir ? path.join(dir, name) : test.info().outputPath(name);
 	await page.screenshot({ path: file });
 	await test.info().attach(name, { path: file, contentType: "image/png" });
@@ -207,7 +203,7 @@ async function shot(page: Page, name: string): Promise<void> {
 
 test("a first launch drives the text editor with the agent-desktop the app ships, downloading nothing", async () => {
 	test.skip(
-		process.env.OMP_GUI_REAL_AGENT_DESKTOP !== "1" || (process.platform !== "darwin" && !WIN),
+		process.env.MOMO_REAL_AGENT_DESKTOP !== "1" || (process.platform !== "darwin" && !WIN),
 		"Opt-in, macOS or Windows",
 	);
 	const bundle = path.resolve("resources/agent-desktop-bin", `${process.platform}-${process.arch}`);
@@ -222,7 +218,7 @@ test("a first launch drives the text editor with the agent-desktop the app ships
 	const real = await realOmpProfile();
 	const env = WIN ? { ...real.env, LOCALAPPDATA: path.join(real.profile, "local") } : real.env;
 	const tools = managedToolsDir(WIN ? "win32" : "darwin", env, os.homedir(), real.desktop);
-	const dir = process.env.OMP_GUI_AGENT_DESKTOP_SHOTS;
+	const dir = process.env.MOMO_AGENT_DESKTOP_SHOTS;
 	if (dir) await fs.mkdir(dir, { recursive: true });
 	const notepadsBefore = WIN ? notepadPids() : new Set<number>();
 	// TextEdit's windows the person has open stay; only what the run opens is closed, and TextEdit quits if it started it.

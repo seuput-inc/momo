@@ -12,7 +12,7 @@ import { exitApp, fixtureOmp, variants } from "./harness";
 // user's Trash), drag into the composer as an @mention (C42), and an open file
 // that reloads when it changes on disk and says so when it disappears (C18),
 // and the viewer's Edit with ⌘S and an outside change while editing (C2).
-// OMP_GUI_FILES_TOOLS_CAPTURES=<dir> keeps the captures.
+// MOMO_FILES_TOOLS_CAPTURES=<dir> keeps the captures.
 
 const LABELS = {
 	en: {
@@ -74,7 +74,7 @@ for (const [language, theme] of variants([
 	test(`Files panel: git marks, create, rename, trash, drag to composer, disk watch (${language}-${theme})`, async () => {
 		test.setTimeout(120_000);
 		const label = LABELS[language];
-		const captures = process.env.OMP_GUI_FILES_TOOLS_CAPTURES;
+		const captures = process.env.MOMO_FILES_TOOLS_CAPTURES;
 		// git reports the long spelling of %TEMP% (C:\Users\runneradmin), the tab keeps the 8.3 one the folder was
 		// opened by (C:\Users\RUNNER~1): the tree's marks are matched on the checkout's root, so the long one it is.
 		const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-files-tools-")));
@@ -96,19 +96,19 @@ for (const [language, theme] of variants([
 		// Content search runs stock pi-natives grep in the stock helper; the fake omp borrows the installed one.
 		const bin = await fixtureOmp(profile);
 		const natives =
-			process.env.OMP_GUI_TEST_NATIVES ||
+			process.env.MOMO_TEST_NATIVES ||
 			path.join(os.homedir(), ".bun/install/global/node_modules/@oh-my-pi/pi-natives");
 		await fs.symlink(natives, path.join(path.dirname(bin), "node_modules/@oh-my-pi/pi-natives"), "junction");
 		const env = {
 			...process.env,
-			OMP_GUI_HEADLESS: "1",
+			MOMO_HEADLESS: "1",
 			PI_CODING_AGENT_DIR: agent,
-			OMP_GUI_OMP: bin,
+			MOMO_OMP: bin,
 		};
 		Reflect.deleteProperty(env, "ELECTRON_RUN_AS_NODE");
 		const app = await electron.launch({
 			args: [
-				path.resolve(process.env.OMP_GUI_E2E_OUT ?? "out", "main/index.js"),
+				path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js"),
 				project,
 				`--user-data-dir=${desktop}`,
 			],

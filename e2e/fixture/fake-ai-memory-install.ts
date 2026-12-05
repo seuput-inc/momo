@@ -1,13 +1,13 @@
 /**
  * Install the fake ai-memory binary (`fake-ai-memory.ts`) for one test: the call log and a launcher shaped like a
  * real install (an executable script on POSIX, an `ai-memory.cmd` shim on Windows, in a folder with a space).
- * `env` is what to launch the app with (`OMP_GUI_AI_MEMORY_BIN` lets a non-packaged app wire it).
+ * `env` is what to launch the app with (`MOMO_AI_MEMORY_BIN` lets a non-packaged app wire it).
  *
  *     const memory = await fixtureAiMemory(profile);
  *     const app = await launchApp({ ..., env: { ...memory.env, HOME: home } });
  *     expect(memory.invocations()).toContain("setup --yes --agent omp");
  *
- * The fake's "service" is a pid file under the test's HOME; point the app's `OMP_GUI_AI_MEMORY_UNIT_PIDFILE` at
+ * The fake's "service" is a pid file under the test's HOME; point the app's `MOMO_AI_MEMORY_UNIT_PIDFILE` at
  * `<HOME>/.fake-ai-memory/server.pid` (the specs do) so turning memory off can stop it the way the OS service would be.
  * The server is detached and outlives the app, so a spec that removes the HOME afterwards calls `stopFakeServer(home)`
  * first: Windows refuses (EBUSY) to remove a directory a running process holds.
@@ -26,7 +26,7 @@ export interface FakeRequest {
 }
 
 export interface FixtureAiMemory {
-	/** The fake binary (`OMP_GUI_AI_MEMORY_BIN`). */
+	/** The fake binary (`MOMO_AI_MEMORY_BIN`). */
 	bin: string;
 	logPath: string;
 	/** Environment for `launchApp({ env })`. */
@@ -93,7 +93,7 @@ export async function fixtureAiMemory(dir: string): Promise<FixtureAiMemory> {
 	return {
 		bin,
 		logPath,
-		env: { OMP_GUI_AI_MEMORY_BIN: bin, FAKE_AI_MEMORY_BIN: bin, FAKE_AI_MEMORY_LOG: logPath },
+		env: { MOMO_AI_MEMORY_BIN: bin, FAKE_AI_MEMORY_BIN: bin, FAKE_AI_MEMORY_LOG: logPath },
 		invocations: async () => (await readLines(logPath)).map(call => (call.argv as string[]).join(" ")),
 		requests: async () => (await readLines(`${logPath}.requests`)) as unknown as FakeRequest[],
 	};

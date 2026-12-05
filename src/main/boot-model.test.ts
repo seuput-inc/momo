@@ -83,19 +83,19 @@ test("shares the first probe and its warning, and probes again for a new omp ver
 			if (process.cwd() !== ${JSON.stringify(process.cwd())}
 				|| process.env.OMP_PACKAGE_ROOT !== ${JSON.stringify(packageRoot)}
 				|| !process.env.PATH.split(delimiter).includes(${JSON.stringify(dir)})) throw Error("wrong launch");
-			appendFileSync(${JSON.stringify(count)}, process.env.OMP_GUI_TEST_BOOT_PROBE + "\\n");
-			if (process.env.OMP_GUI_TEST_BOOT_PROBE === "first") console.log("provider/model");
+			appendFileSync(${JSON.stringify(count)}, process.env.MOMO_TEST_BOOT_PROBE + "\\n");
+			if (process.env.MOMO_TEST_BOOT_PROBE === "first") console.log("provider/model");
 			else { process.stderr.write("bad catalog\\r\\nmore"); process.exitCode = 9; }
 			`,
 		);
 		const pick = (version: string, bridge = dir) => bootModelSelector({ bin, version, run }, bridge);
 		const missing = path.join(dir, "missing");
-		vi.stubEnv("OMP_GUI_TEST_BOOT_PROBE", "first");
+		vi.stubEnv("MOMO_TEST_BOOT_PROBE", "first");
 		expect(await Promise.all([pick("1"), pick("1", missing)])).toEqual(["provider/model", "provider/model"]);
-		vi.stubEnv("OMP_GUI_TEST_BOOT_PROBE", "second");
+		vi.stubEnv("MOMO_TEST_BOOT_PROBE", "second");
 		expect(await pick("1", missing)).toBe("provider/model");
 		expect(await Promise.all([pick("2"), pick("2", missing)])).toEqual([FALLBACK_BOOT_MODEL, FALLBACK_BOOT_MODEL]);
-		vi.stubEnv("OMP_GUI_TEST_BOOT_PROBE", "first");
+		vi.stubEnv("MOMO_TEST_BOOT_PROBE", "first");
 		expect(await pick("2")).toBe(FALLBACK_BOOT_MODEL);
 		expect(await fs.readFile(count, "utf8")).toBe("first\nsecond\n");
 		expect(warn.mock.calls.filter(([line]) => String(line).startsWith("[boot-model]"))).toEqual([

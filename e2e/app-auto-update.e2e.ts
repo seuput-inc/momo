@@ -173,7 +173,7 @@ test("with the pref stored off the staged update waits for a click", async () =>
 test("with a turn's background subagent still working, the automatic install counts down and installs without waiting for it", async () => {
 	test.setTimeout(120_000);
 	// The switch starts off so the turn can start before the staged update is offered to the scheduler.
-	const launched = await launch("background", { appAutoUpdate: false }, { OMP_GUI_TEST_BACKGROUND_JOB: "1" });
+	const launched = await launch("background", { appAutoUpdate: false }, { MOMO_TEST_BACKGROUND_JOB: "1" });
 	try {
 		const { page, app } = launched;
 		await expect.poll(async () => (await status(page)).state, { timeout: 15_000 }).toBe("downloaded");

@@ -7,9 +7,9 @@ import { dragTabToPane, exitApp, launchApp } from "./harness";
 // Opt-in audit of features meeting on one work card: a long command output, a media outcome (the
 // clip a read showed and the file the reply names), a steer delivered mid-run, a connection wait
 // row under the finished card, and a window reload in the middle of each. Light/dark × en/ko, a
-// narrow window and a 2×2 split. OMP_GUI_WORK_INTERACTIONS=<dir> enables it and receives captures.
-const OUT = process.env.OMP_GUI_WORK_INTERACTIONS ?? "";
-test.skip(!OUT, "OMP_GUI_WORK_INTERACTIONS=<dir> runs the work interaction audit");
+// narrow window and a 2×2 split. MOMO_WORK_INTERACTIONS=<dir> enables it and receives captures.
+const OUT = process.env.MOMO_WORK_INTERACTIONS ?? "";
+test.skip(!OUT, "MOMO_WORK_INTERACTIONS=<dir> runs the work interaction audit");
 test.describe.configure({ mode: "parallel" });
 
 interface Variant {

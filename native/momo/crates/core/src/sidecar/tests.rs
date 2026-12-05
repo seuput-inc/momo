@@ -114,7 +114,7 @@ fn fake_omp(mode: &str) {
         }
         _ => {
             // The extension listens before omp prints `ready`.
-            if let Ok(address) = std::env::var("OMP_GUI_BRIDGE") {
+            if let Ok(address) = std::env::var("MOMO_BRIDGE") {
                 serve_bridge(address);
             }
             say(LIMITS);
@@ -835,9 +835,9 @@ fn answer(behaviour: &Behaviour, event: &Event) -> Option<(&'static str, Value)>
                 env.insert("FAKE_SESSION_FILE".into(), json!(file));
             }
             // The stand-in serves the bridge only when the lane named an address (this shell may be an omp's own).
-            env.remove("OMP_GUI_BRIDGE");
+            env.remove("MOMO_BRIDGE");
             if let Some(address) = event.data["bridgeAddress"].as_str() {
-                env.insert("OMP_GUI_BRIDGE".into(), json!(address));
+                env.insert("MOMO_BRIDGE".into(), json!(address));
             }
             let mut args = vec![
                 json!("sidecar::tests::fake_omp_stand_in"),

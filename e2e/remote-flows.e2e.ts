@@ -80,7 +80,7 @@ for (const language of variants(["en", "ko"] as const))
 					language: "en",
 					theme: "dark",
 					// Only B's omp reports a context over its window: the inspector shows whose omp it read.
-					env: { OMP_GUI_TEST_CONTEXT_OVER: "1" },
+					env: { MOMO_TEST_CONTEXT_OVER: "1" },
 				});
 				const clientProfile = await makeRemoteProfile(parent, "a", {
 					language,
@@ -346,10 +346,10 @@ for (const language of variants(["en", "ko"] as const))
 					theme: hostTheme,
 					// B's omp: signed in to Anthropic with Sonnet as the default role, at the floor with a newer release out.
 					env: {
-						OMP_GUI_TEST_LOGIN: "1",
-						OMP_GUI_TEST_MODELS: "1",
-						OMP_GUI_TEST_VERSION_FILE: versionFile,
-						OMP_GUI_TEST_LATEST_OMP: FIXTURE_NEWER_OMP_VERSION,
+						MOMO_TEST_LOGIN: "1",
+						MOMO_TEST_MODELS: "1",
+						MOMO_TEST_VERSION_FILE: versionFile,
+						MOMO_TEST_LATEST_OMP: FIXTURE_NEWER_OMP_VERSION,
 					},
 				});
 				const clientProfile = await makeRemoteProfile(parent, "a", {

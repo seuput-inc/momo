@@ -24,17 +24,17 @@ export interface ApProfile {
 	remote: string;
 	desktop: string;
 	agent: string;
-	/** `OMP_GUI_TEST_RECORD`: every command and bridge request the fake omps got, and what its agents did. */
+	/** `MOMO_TEST_RECORD`: every command and bridge request the fake omps got, and what its agents did. */
 	record: string;
 	env: Record<string, string | undefined>;
-	/** `OMP_GUI_TEST_AUTOPILOT` of this profile. */
+	/** `MOMO_TEST_AUTOPILOT` of this profile. */
 	script: object;
 }
 
 export interface ApProfileOptions {
 	language?: Language;
 	theme?: Theme;
-	/** `OMP_GUI_TEST_AUTOPILOT` (see `fixture/autopilot.ts`). */
+	/** `MOMO_TEST_AUTOPILOT` (see `fixture/autopilot.ts`). */
 	script?: object;
 	/** Extra environment of the app (and so of every fake omp). */
 	env?: Record<string, string | undefined>;
@@ -94,9 +94,9 @@ export async function makeApProfile(options: ApProfileOptions = {}): Promise<ApP
 		record,
 		script,
 		env: {
-			OMP_GUI_TEST_SESSION_FILES: "1",
-			OMP_GUI_TEST_RECORD: record,
-			OMP_GUI_TEST_AUTOPILOT: JSON.stringify(script),
+			MOMO_TEST_SESSION_FILES: "1",
+			MOMO_TEST_RECORD: record,
+			MOMO_TEST_AUTOPILOT: JSON.stringify(script),
 			OMP_WORKTREE_DIR: path.join(root, "wt"),
 			GIT_AUTHOR_NAME: "Seed",
 			GIT_AUTHOR_EMAIL: "seed@example.invalid",

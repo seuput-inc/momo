@@ -6,7 +6,7 @@ import { _electron as electron } from "playwright";
 import { exitApp, fixtureOmp } from "./harness";
 
 // The judge-model preview check (src/main/preview/preview-check.ts) on the built app and the fake omp
-// (`OMP_GUI_TEST_JUDGE_ASSIST` makes its judge decide). With a native judge that sees an error, the visual's page gets
+// (`MOMO_TEST_JUDGE_ASSIST` makes its judge decide). With a native judge that sees an error, the visual's page gets
 // the notice and the gui_visualize result the hint; without one, the result and the Preview are as before. The rules
 // themselves (thresholds, privacy, timeouts) are pinned by preview-check.test.ts and the "Preview check" cases of
 // preview/host.test.ts.
@@ -38,16 +38,16 @@ for (const judge of ["error", "none"] as const) {
 		await fs.writeFile(path.join(project, "page.html"), "<!doctype html><title>Page</title><h1>Hello</h1>");
 		const env = {
 			...process.env,
-			OMP_GUI_HEADLESS: "1",
+			MOMO_HEADLESS: "1",
 			PI_CODING_AGENT_DIR: agent,
-			OMP_GUI_OMP: await fixtureOmp(profile),
-			OMP_GUI_TEST_RECORD: record,
-			...(judge === "error" ? { OMP_GUI_TEST_JUDGE_ASSIST: JSON.stringify({ preview: "error" }) } : {}),
+			MOMO_OMP: await fixtureOmp(profile),
+			MOMO_TEST_RECORD: record,
+			...(judge === "error" ? { MOMO_TEST_JUDGE_ASSIST: JSON.stringify({ preview: "error" }) } : {}),
 		};
 		Reflect.deleteProperty(env, "ELECTRON_RUN_AS_NODE");
 		const app = await electron.launch({
 			args: [
-				path.resolve(process.env.OMP_GUI_E2E_OUT ?? "out", "main/index.js"),
+				path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js"),
 				project,
 				`--user-data-dir=${desktop}`,
 			],

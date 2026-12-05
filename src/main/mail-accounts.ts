@@ -30,7 +30,7 @@ export interface MailAccountsOptions {
 	plainLoopback?: boolean;
 	/**
 	 * Whether a password saved this run is kept in memory (default). The parity sheet's launch turns it off so an
-	 * account it saves reads as one whose password was not opened yet (`OMP_GUI_TEST_KEYCHAIN_WOULD_ASK`, index.ts).
+	 * account it saves reads as one whose password was not opened yet (`MOMO_TEST_KEYCHAIN_WOULD_ASK`, index.ts).
 	 */
 	rememberSaved?: boolean;
 	/** Told after every change (the window's list). */

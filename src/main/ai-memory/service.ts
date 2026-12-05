@@ -60,7 +60,7 @@ export interface ServiceControl {
 }
 
 /**
- * Test seam (`OMP_GUI_AI_MEMORY_UNIT_PIDFILE`): the fake ai-memory of the e2e specs keeps its "service" as a detached
+ * Test seam (`MOMO_AI_MEMORY_UNIT_PIDFILE`): the fake ai-memory of the e2e specs keeps its "service" as a detached
  * process whose pid is in a file. That file is the unit; the fake is Momo's own by construction.
  */
 export function pidFileControl(file: string): ServiceControl {
@@ -101,7 +101,7 @@ export interface AiMemoryServiceDeps {
 	/** Momo's own extension root (`<userData>/ai-memory/omp-ext`), loaded with `-e` into the sessions it spawns. */
 	rootDir: string;
 	/**
-	 * The file every omp Momo spawns reads memory's address from (`OMP_GUI_MEMORY`, contract in
+	 * The file every omp Momo spawns reads memory's address from (`MOMO_MEMORY`, contract in
 	 * resources/gui-bridge/modes/memory-recall-contracts.ts); the core writes it as the state moves. Absent: none.
 	 */
 	recallFile?: string;

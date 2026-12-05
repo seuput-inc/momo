@@ -68,8 +68,7 @@ async function launch(
 	const bin = await fixtureOmp(profile);
 	// Fake agent, real installed stock PTY, so Run in terminal reaches a shell.
 	const natives =
-		process.env.OMP_GUI_TEST_NATIVES ||
-		path.join(os.homedir(), ".bun/install/global/node_modules/@oh-my-pi/pi-natives");
+		process.env.MOMO_TEST_NATIVES || path.join(os.homedir(), ".bun/install/global/node_modules/@oh-my-pi/pi-natives");
 	await fs.symlink(natives, path.join(path.dirname(bin), "node_modules/@oh-my-pi/pi-natives"), "junction");
 	const app = await launchApp({
 		project,
@@ -77,7 +76,7 @@ async function launch(
 		agent,
 		profile,
 		env: {
-			OMP_GUI_OMP: bin,
+			MOMO_OMP: bin,
 		},
 	});
 	const page = await app.firstWindow();

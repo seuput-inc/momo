@@ -6,15 +6,15 @@ import { type ElectronApplication, _electron as electron } from "playwright";
 import { exitApp, fixtureOmp, openSidebarFamily, pressShortcutUntilVisible } from "./harness";
 import { capturer, type Finding, resize } from "./shell-capture";
 
-// Opt-in visual audit of the app shell (OMP_GUI_SHELL_AUDIT=<dir>): every
+// Opt-in visual audit of the app shell (MOMO_SHELL_AUDIT=<dir>): every
 // sidebar, titlebar, composer popover, palette, dialog, toast, split and
 // narrow-window state, captured per language and theme on the fake omp, plus
 // the first run on the real omp with an empty agent dir. Each capture also
 // records horizontal overflow and clipped text so a review starts from facts.
 
-const directory = process.env.OMP_GUI_SHELL_AUDIT;
+const directory = process.env.MOMO_SHELL_AUDIT;
 test.describe.configure({ mode: "parallel" });
-test.skip(!directory, "set OMP_GUI_SHELL_AUDIT=<dir> to capture the shell audit");
+test.skip(!directory, "set MOMO_SHELL_AUDIT=<dir> to capture the shell audit");
 
 type Language = "en" | "ko";
 type Theme = "light" | "dark";
@@ -89,17 +89,13 @@ async function launch(
 		PI_CONFIG_DIR: path.relative(os.homedir(), profile),
 		OMP_PROFILE: "",
 		PI_PROFILE: "",
-		OMP_GUI_TEST_SESSION_FILES: "1",
+		MOMO_TEST_SESSION_FILES: "1",
 	};
-	if (options.real) Reflect.deleteProperty(env, "OMP_GUI_OMP");
-	else env.OMP_GUI_OMP = await fixtureOmp(profile);
+	if (options.real) Reflect.deleteProperty(env, "MOMO_OMP");
+	else env.MOMO_OMP = await fixtureOmp(profile);
 	Reflect.deleteProperty(env, "ELECTRON_RUN_AS_NODE");
 	const app = await electron.launch({
-		args: [
-			path.resolve(process.env.OMP_GUI_E2E_OUT ?? "out", "main/index.js"),
-			project,
-			`--user-data-dir=${desktop}`,
-		],
+		args: [path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js"), project, `--user-data-dir=${desktop}`],
 		env: Object.fromEntries(Object.entries(env).filter((entry): entry is [string, string] => entry[1] !== undefined)),
 	});
 	const page = await app.firstWindow();

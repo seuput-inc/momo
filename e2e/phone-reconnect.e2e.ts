@@ -15,7 +15,7 @@
  * - A message sent while the link is down reaches the computer once the link is back, exactly once.
  *
  * Every scenario's numbers (time to reconnect, how long a notice showed, the calls the page made to catch up and the
- * bytes it received) go into `reconnect-numbers.json`. `OMP_GUI_PHONE_RECONNECT=<dir>` also writes the captures
+ * bytes it received) go into `reconnect-numbers.json`. `MOMO_PHONE_RECONNECT=<dir>` also writes the captures
  * (390 px, light and dark: connected, long drop, reconnected) there. The transport's rules are unit-tested in
  * ws-transport.test.ts, the status in link-status.test.ts.
  */
@@ -35,7 +35,7 @@ const ENGINES: { name: string; type: BrowserType; device: (typeof devices)[strin
 	{ name: "chromium", type: chromium, device: devices["Pixel 7"] },
 ];
 
-const CAPTURES = process.env.OMP_GUI_PHONE_RECONNECT;
+const CAPTURES = process.env.MOMO_PHONE_RECONNECT;
 
 /** What the page saw of its link: sockets, hellos, the calls it made and the notices it showed, by `performance.now()`. */
 interface LinkLog {
@@ -270,11 +270,11 @@ for (const engine of ENGINES)
 			PI_CONFIG_DIR: path.relative(os.homedir(), root),
 			OMP_PROFILE: "",
 			PI_PROFILE: "",
-			OMP_GUI_OMP: await fixtureOmp(root),
-			OMP_GUI_TEST_SESSION_FILES: "1",
+			MOMO_OMP: await fixtureOmp(root),
+			MOMO_TEST_SESSION_FILES: "1",
 			// A transcript to scroll up through.
-			OMP_GUI_TEST_HISTORY: "120",
-			OMP_GUI_TEST_RECORD: record,
+			MOMO_TEST_HISTORY: "120",
+			MOMO_TEST_RECORD: record,
 			...tailscale.env,
 		});
 		Reflect.deleteProperty(env, "ELECTRON_RUN_AS_NODE");
@@ -284,7 +284,7 @@ for (const engine of ENGINES)
 		const numbers: Numbers[] = [];
 		try {
 			app = await electron.launch({
-				args: [path.resolve(process.env.OMP_GUI_E2E_OUT ?? "out", "main/index.js"), `--user-data-dir=${desktop}`],
+				args: [path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js"), `--user-data-dir=${desktop}`],
 				env,
 			});
 			const desk = await app.firstWindow();

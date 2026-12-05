@@ -226,7 +226,7 @@ for (const lang of ["en", "ko"] as const) {
 				{ width: 390, height: 844, orientation: "portrait", theme: "light", dpr: 1, lang },
 			];
 			const surface = SURFACES.find(entry => entry.id === "question-inbox")!;
-			const shots = process.env.OMP_GUI_QUESTION_INBOX_SHOTS;
+			const shots = process.env.MOMO_QUESTION_INBOX_SHOTS;
 			const pages: Page[] = [];
 			let state: BotsState = { bots: [], items: [] };
 			const push = () =>

@@ -411,7 +411,7 @@ export interface SidecarOptions {
 	sessionOwnedText?: () => string;
 	/**
 	 * The reply language's English name (`Korean`; the Settings choice, else the
-	 * device language), passed to omp as `OMP_GUI_REPLY_LANGUAGE` for the
+	 * device language), passed to omp as `MOMO_REPLY_LANGUAGE` for the
 	 * gui-bridge's reply-language instruction. Same point-of-use pattern as
 	 * proxyEnv: read on every spawn, and by `syncReplyLanguage()` for the live
 	 * session. Undefined: no instruction.
@@ -419,7 +419,7 @@ export interface SidecarOptions {
 	replyLanguage?: () => string | undefined;
 	/**
 	 * The browser agents use (`ego` or `builtin`: the Default browser pref met with whether ego-browser is
-	 * installed), passed to omp as `OMP_GUI_BROWSER` for the gui-bridge's browser section. Resolved on every
+	 * installed), passed to omp as `MOMO_BROWSER` for the gui-bridge's browser section. Resolved on every
 	 * `start()` (a restart after an exit reuses it) and by `syncDefaultBrowser()` for the live session. Absent: no
 	 * variable, the section stays off.
 	 */
@@ -433,34 +433,34 @@ export interface SidecarOptions {
 	egoBrowserDir?: () => Promise<string | null>;
 	/**
 	 * Settings › General › Profile (how the agent addresses the user, their
-	 * development experience), passed to omp as JSON in `OMP_GUI_USER_PROFILE`
+	 * development experience), passed to omp as JSON in `MOMO_USER_PROFILE`
 	 * and pushed by `syncUserProfile()` (same point-of-use pattern as
 	 * replyLanguage). Absent or empty: no profile section.
 	 */
 	userProfile?: () => UserProfile;
 	/**
 	 * The prompt-suggestion switches (prefs `nextPromptSuggestions`,
-	 * `nextPromptInline`), passed to omp as JSON in `OMP_GUI_NEXT_PROMPT` on
+	 * `nextPromptInline`), passed to omp as JSON in `MOMO_NEXT_PROMPT` on
 	 * every spawn and pushed by `syncNextPrompt()` (same point-of-use pattern as
 	 * replyLanguage). Absent: the bridge's default (on).
 	 */
 	nextPrompt?: () => NextPromptSettings;
 	/**
 	 * The automatic-title switches (prefs `autoTitle`, `autoTitleEvolve`), passed to omp as JSON in
-	 * `OMP_GUI_AUTO_TITLE` on every spawn and pushed by `syncAutoTitle()` (same point-of-use pattern as
+	 * `MOMO_AUTO_TITLE` on every spawn and pushed by `syncAutoTitle()` (same point-of-use pattern as
 	 * nextPrompt). The spawn adds `suppressed`, read from the environment omp is started with.
 	 * Absent: the bridge's default (on).
 	 */
 	autoTitle?: () => AutoTitleSettings;
 	/**
-	 * Whether judge-model assists are on (pref `judgeAssist`, default on), passed as `OMP_GUI_JUDGE_ASSIST` ("0" or
+	 * Whether judge-model assists are on (pref `judgeAssist`, default on), passed as `MOMO_JUDGE_ASSIST` ("0" or
 	 * "1") on every spawn and pushed by `syncJudgeAssist()`. The bridge still asks the judge only while stock's
 	 * `hasNativeJudge` holds. Absent: the bridge's default (on).
 	 */
 	judgeAssist?: () => boolean;
 	/**
 	 * The paired device a host tab runs for (and this host's name), passed as
-	 * JSON in `OMP_GUI_PROMPT_ORIGIN`: the bridge journals it per user message
+	 * JSON in `MOMO_PROMPT_ORIGIN`: the bridge journals it per user message
 	 * (prompt-origin.ts). Absent for this machine's own tabs.
 	 */
 	promptOrigin?: PromptOriginEnv;
@@ -476,25 +476,25 @@ export interface SidecarOptions {
 	itemsFile?: string;
 	/**
 	 * The delegation strength this tab starts with (prefs `delegationMode`, the
-	 * composer chip's last choice), passed as `OMP_GUI_DELEGATION` on every
+	 * composer chip's last choice), passed as `MOMO_DELEGATION` on every
 	 * spawn; a live change goes straight to the tab's bridge. Absent or
 	 * `default`: the user's own task settings.
 	 */
 	delegation?: () => DelegationMode;
 	/**
 	 * The Settings › Models & providers account-rotation mode, passed to omp as
-	 * `OMP_GUI_ACCOUNT_ROTATION` and pushed by `syncAccountRotation()` (same
+	 * `MOMO_ACCOUNT_ROTATION` and pushed by `syncAccountRotation()` (same
 	 * point-of-use pattern as replyLanguage). Absent: stock selection.
 	 */
 	accountRotation?: () => AccountRotationMode;
-	/** The even-rotation ledger every local omp shares (`OMP_GUI_ACCOUNT_ROTATION_STATE`). */
+	/** The even-rotation ledger every local omp shares (`MOMO_ACCOUNT_ROTATION_STATE`). */
 	accountRotationLedger?: string;
 	/**
-	 * Settings › Models & accounts › Credit use (prefs `creditSpend`, default off), passed as `OMP_GUI_CREDIT_SPEND` on
+	 * Settings › Models & accounts › Credit use (prefs `creditSpend`, default off), passed as `MOMO_CREDIT_SPEND` on
 	 * every spawn and pushed by `syncCreditSpend()`. Absent: the bridge's default (off).
 	 */
 	creditSpend?: () => boolean;
-	/** The Momo model-role picks every local omp shares (`OMP_GUI_MOMO_ROLES`, momo-role-contracts.ts). */
+	/** The Momo model-role picks every local omp shares (`MOMO_MOMO_ROLES`, momo-role-contracts.ts). */
 	momoRolesFile?: string;
 	/**
 	 * The flags the tab cwd's launch profile adds (`launchFlags` of the core's prefs), read at every spawn. Absent: no

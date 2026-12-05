@@ -14,9 +14,9 @@ import { capturer, type Finding, resize } from "./shell-capture";
 // stage, commit, push, the commit history, the branch picker and a squash
 // merge. English/light runs the whole flow; every language × theme pair also
 // captures the panel wide and at the smallest window when
-// OMP_GUI_SCM_CAPTURES=<dir> is set.
+// MOMO_SCM_CAPTURES=<dir> is set.
 
-const directory = process.env.OMP_GUI_SCM_CAPTURES;
+const directory = process.env.MOMO_SCM_CAPTURES;
 test.describe.configure({ mode: "parallel" });
 
 const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
@@ -94,19 +94,19 @@ async function launch(
 	);
 	const env: Record<string, string | undefined> = {
 		...process.env,
-		OMP_GUI_HEADLESS: "1",
+		MOMO_HEADLESS: "1",
 		PI_CODING_AGENT_DIR: agent,
 		PI_CONFIG_DIR: path.relative(os.homedir(), seeded.root),
 		OMP_PROFILE: "",
 		PI_PROFILE: "",
-		OMP_GUI_OMP: await fixtureOmp(seeded.root),
-		OMP_GUI_REMOTE_PORT: "0",
+		MOMO_OMP: await fixtureOmp(seeded.root),
+		MOMO_REMOTE_PORT: "0",
 		...(standInGh ? { PATH: `${seeded.bin}${path.delimiter}${process.env.PATH}` } : {}),
 	};
 	Reflect.deleteProperty(env, "ELECTRON_RUN_AS_NODE");
 	const app = await electron.launch({
 		args: [
-			path.resolve(process.env.OMP_GUI_E2E_OUT ?? "out", "main/index.js"),
+			path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js"),
 			seeded.project,
 			`--user-data-dir=${desktop}`,
 		],
@@ -264,7 +264,7 @@ for (const [language, theme] of [
 	["ko", "dark"],
 ] as const) {
 	test(`source control captures ${language}-${theme}`, async () => {
-		test.skip(!directory, "set OMP_GUI_SCM_CAPTURES=<dir> to capture the source-control views");
+		test.skip(!directory, "set MOMO_SCM_CAPTURES=<dir> to capture the source-control views");
 		test.setTimeout(120_000);
 		const seeded = await seed(`${language}-${theme}`);
 		git(seeded.project, "add", "app.ts");

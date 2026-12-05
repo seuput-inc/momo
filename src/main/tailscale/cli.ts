@@ -227,7 +227,7 @@ export class TailscaleCli {
 
 /**
  * Start the Tailscale app: `open -a Tailscale` on macOS, `tailscale-ipn.exe` beside the CLI on Windows.
- * `standIn` (`OMP_GUI_TEST_TAILSCALE_OPEN`) is a test's stand-in, run instead, so a test never starts the user's
+ * `standIn` (`MOMO_TEST_TAILSCALE_OPEN`) is a test's stand-in, run instead, so a test never starts the user's
  * own Tailscale.
  */
 export async function startTailscaleApp(

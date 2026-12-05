@@ -14,7 +14,7 @@ const STATECHART = join(
 	"scripts",
 	"statechart",
 );
-const REAL = process.env.OMP_GUI_REAL_FORMAL === "1";
+const REAL = process.env.MOMO_REAL_FORMAL === "1";
 
 const CHART = `stateDiagram-v2
   state Screen {

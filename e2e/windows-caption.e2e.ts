@@ -11,7 +11,7 @@ import { SURFACES } from "./responsive-surfaces";
 // (`?platform=win32`, src/renderer/dev-harness/boot.ts) stands them in, so this measures what the app puts under
 // them: on every surface below no control may lie in the band. Before 4 Nov 2026 a right sheet's close ✕, a tall
 // dialog's header and the compact window's panel sheet sat there (the owner, on the Windows PC: "겹치는 UI가 많이
-// 보임"). `OMP_GUI_CAPTION_CAPTURES=<dir>` also writes one PNG per surface.
+// 보임"). `MOMO_CAPTION_CAPTURES=<dir>` also writes one PNG per surface.
 
 const DESKTOP: Look = { width: 1280, height: 800, dpr: 1, orientation: "landscape", theme: "light", lang: "en" };
 /** A window narrower than 1000 px: the compact chrome, the side panel still docked beside the sessions. */
@@ -44,7 +44,7 @@ const SURFACE_LOOKS: ReadonlyArray<{ look: Look; surfaces: readonly string[] }> 
 let server: ViteDevServer | undefined;
 let origin = "";
 let browser: Browser | undefined;
-const captures = process.env.OMP_GUI_CAPTION_CAPTURES;
+const captures = process.env.MOMO_CAPTION_CAPTURES;
 
 async function freePort(): Promise<number> {
 	const { promise, resolve, reject } = Promise.withResolvers<number>();

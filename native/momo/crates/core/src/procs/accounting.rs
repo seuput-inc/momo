@@ -1,7 +1,7 @@
 //! Rust-owned per-session process-tree memory & CPU accounting (`procs.sessionFootprints`).
 //!
 //! Replaces full-OS process transfers and quadratic JS grouping in `SessionProcesses.use()` with
-//! a single native Rust pass that attributes every tagged process (`OMP_GUI_SESSION_TAG`) to its
+//! a single native Rust pass that attributes every tagged process (`MOMO_SESSION_TAG`) to its
 //! owning session or orphan bucket, separates `omp` / console host / stock shared workers / user
 //! child processes, sums working-set/footprint bytes and CPU time, flags hibernation-blocking
 //! child trees and memory-budget spikes, and bounds per-session process rows without leaking argv.

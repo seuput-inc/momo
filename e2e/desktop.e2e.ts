@@ -59,7 +59,7 @@ test.beforeAll(async () => {
 		desktop: userData,
 		agent,
 		profile,
-		env: { OMP_GUI_TEST_RECORD: record, OMP_GUI_TEST_STATS_BINARY: "omp" },
+		env: { MOMO_TEST_RECORD: record, MOMO_TEST_STATS_BINARY: "omp" },
 	});
 	page = await app.firstWindow();
 	page.on("pageerror", error => errors.push(error.message));

@@ -20,33 +20,33 @@ import { tinyPdf } from "./tiny-pdf";
 // hidden, opens the side panel's Changes on 500 changed files (git calls and
 // their CPU while it idles shown and hidden), Terminal and Preview (`panels`),
 // and streams for half an hour (memory, with the process tree's RSS including
-// both stock helper workers). OMP_GUI_LIVE_SESSION_SOURCE names the stock
+// both stock helper workers). MOMO_LIVE_SESSION_SOURCE names the stock
 // session file the sessions are cloned from (never written); the fake omp
 // serves the clones.
 //
-// OMP_GUI_FLOWS picks flows (comma list; default every flow but memory and
+// MOMO_FLOWS picks flows (comma list; default every flow but memory and
 // daily, the 1600 px work board / usage gauges / suggestions day: idle shown
 // and hidden, streaming beside the live board, agents running after a turn,
 // typing with inline completion, tab switches, IPC calls per minute),
-// OMP_GUI_FLOW_RUNS runs per subject (default 3), OMP_GUI_FLOW_RUN_FROM the
+// MOMO_FLOW_RUNS runs per subject (default 3), MOMO_FLOW_RUN_FROM the
 // first run's index (so runs split over several lock holds keep alternating),
-// OMP_GUI_FLOW_PARALLEL=1 runs a run's subjects side by side instead (for the
+// MOMO_FLOW_PARALLEL=1 runs a run's subjects side by side instead (for the
 // memory flow, whose half hour per subject is not frame-sensitive),
-// OMP_GUI_CANDIDATE_DIR and OMP_GUI_BASELINE_DIR the checkouts (each holding a
+// MOMO_CANDIDATE_DIR and MOMO_BASELINE_DIR the checkouts (each holding a
 // built `out/`; a comma list of baselines names them before, before-2, …)
-// measured in alternating order, OMP_GUI_FLOW_OUT the JSON result file,
-// OMP_GUI_FLOW_MEMORY_MINUTES the memory flow's length (default 30),
-// OMP_GUI_FLOW_WIDTH the window's width (default 1440).
+// measured in alternating order, MOMO_FLOW_OUT the JSON result file,
+// MOMO_FLOW_MEMORY_MINUTES the memory flow's length (default 30),
+// MOMO_FLOW_WIDTH the window's width (default 1440).
 
-const source = process.env.OMP_GUI_LIVE_SESSION_SOURCE;
+const source = process.env.MOMO_LIVE_SESSION_SOURCE;
 const flows = new Set(
-	(process.env.OMP_GUI_FLOWS ?? "launch,open,grid,expand,diff,settings,sidebar,compose,background").split(","),
+	(process.env.MOMO_FLOWS ?? "launch,open,grid,expand,diff,settings,sidebar,compose,background").split(","),
 );
-const runs = Number(process.env.OMP_GUI_FLOW_RUNS ?? 3);
-const firstRun = Number(process.env.OMP_GUI_FLOW_RUN_FROM ?? 0);
+const runs = Number(process.env.MOMO_FLOW_RUNS ?? 3);
+const firstRun = Number(process.env.MOMO_FLOW_RUN_FROM ?? 0);
 const subjects = [
-	{ name: "after", root: process.env.OMP_GUI_CANDIDATE_DIR ?? process.cwd() },
-	...(process.env.OMP_GUI_BASELINE_DIR?.split(",") ?? []).map((root, index) => ({
+	{ name: "after", root: process.env.MOMO_CANDIDATE_DIR ?? process.cwd() },
+	...(process.env.MOMO_BASELINE_DIR?.split(",") ?? []).map((root, index) => ({
 		name: index === 0 ? "before" : `before-${index + 1}`,
 		root,
 	})),
@@ -57,7 +57,7 @@ async function record(result: object) {
 	results.push(result);
 	console.log(JSON.stringify(result));
 	await fs.writeFile(
-		process.env.OMP_GUI_FLOW_OUT ?? "test-results/flow-performance.json",
+		process.env.MOMO_FLOW_OUT ?? "test-results/flow-performance.json",
 		JSON.stringify(results, null, 2),
 	);
 }
@@ -157,7 +157,7 @@ async function makeProfile(): Promise<Profile> {
 
 /** A private APFS clone of the source session (and its artifact dir) in the profile's sessions dir. */
 function cloneSource(where: Profile): string {
-	if (!source) throw new Error("OMP_GUI_LIVE_SESSION_SOURCE is required");
+	if (!source) throw new Error("MOMO_LIVE_SESSION_SOURCE is required");
 	const copy = path.join(where.sessions, path.basename(source));
 	execFileSync("cp", ["-c", source, copy]);
 	const artifacts = source.slice(0, -".jsonl".length);
@@ -198,7 +198,7 @@ async function launch(
 	// The Terminal panel runs stock's PtySession: the fake omp borrows the installed pi-natives.
 	if (options.natives)
 		await fs.symlink(
-			process.env.OMP_GUI_TEST_NATIVES ||
+			process.env.MOMO_TEST_NATIVES ||
 				path.join(os.homedir(), ".bun/install/global/node_modules/@oh-my-pi/pi-natives"),
 			path.join(path.dirname(omp), "node_modules/@oh-my-pi/pi-natives"),
 			"junction",
@@ -209,8 +209,8 @@ async function launch(
 		PI_CONFIG_DIR: path.relative(os.homedir(), where.profile),
 		OMP_PROFILE: "",
 		PI_PROFILE: "",
-		OMP_GUI_OMP: omp,
-		...(options.seed ? { OMP_GUI_TEST_SEED_SESSION: options.seed } : {}),
+		MOMO_OMP: omp,
+		...(options.seed ? { MOMO_TEST_SEED_SESSION: options.seed } : {}),
 		...options.env,
 	};
 	Reflect.deleteProperty(env, "ELECTRON_RUN_AS_NODE");
@@ -222,8 +222,8 @@ async function launch(
 	const launchedMs = Math.round(performance.now() - started);
 	const page = await app.firstWindow();
 	const windowMs = Math.round(performance.now() - started);
-	// OMP_GUI_FLOW_WIDTH: a wider window (e.g. 1600, where the work board docks beside the transcript).
-	const width = Number(process.env.OMP_GUI_FLOW_WIDTH ?? 1440);
+	// MOMO_FLOW_WIDTH: a wider window (e.g. 1600, where the work board docks beside the transcript).
+	const width = Number(process.env.MOMO_FLOW_WIDTH ?? 1440);
 	await app.evaluate(
 		({ BrowserWindow }, width) => BrowserWindow.getAllWindows()[0]?.setContentSize(width, 900),
 		width,
@@ -293,12 +293,12 @@ async function heap(page: Page, snapshot?: string) {
 }
 
 /**
- * With OMP_GUI_FLOW_TRACE set, a Chromium trace (main-thread tasks, style, layout,
+ * With MOMO_FLOW_TRACE set, a Chromium trace (main-thread tasks, style, layout,
  * sampled JS stacks) from now until the returned `stop(name)` writes
  * `<name>.trace.json` there; without it, `stop` does nothing.
  */
 async function startTrace(page: Page): Promise<(name: string) => Promise<void>> {
-	const traceDir = process.env.OMP_GUI_FLOW_TRACE;
+	const traceDir = process.env.MOMO_FLOW_TRACE;
 	if (!traceDir) return async () => {};
 	const tracer = await page.context().newCDPSession(page);
 	const traceEvents: unknown[] = [];
@@ -332,7 +332,7 @@ async function startTrace(page: Page): Promise<(name: string) => Promise<void>> 
 
 /**
  * Each run launches every subject on a fresh profile, alternating which goes
- * first (or, with OMP_GUI_FLOW_PARALLEL=1, both at once).
+ * first (or, with MOMO_FLOW_PARALLEL=1, both at once).
  */
 async function eachRun(
 	flow: string,
@@ -348,7 +348,7 @@ async function eachRun(
 	};
 	for (let run = firstRun; run < firstRun + runs; run++) {
 		const order = run % 2 ? [...subjects].reverse() : subjects;
-		if (process.env.OMP_GUI_FLOW_PARALLEL === "1") await Promise.all(order.map(subject => one(subject, run)));
+		if (process.env.MOMO_FLOW_PARALLEL === "1") await Promise.all(order.map(subject => one(subject, run)));
 		else for (const subject of order) await one(subject, run);
 	}
 }
@@ -391,7 +391,7 @@ async function treeRss(root: number): Promise<Record<string, number>> {
 
 /**
  * Counts the git processes an app starts, which exit too fast for `ps`. With
- * OMP_GUI_FLOW_GIT_SHIM=0, git's own trace2 log (one file per process, child
+ * MOMO_FLOW_GIT_SHIM=0, git's own trace2 log (one file per process, child
  * gits left out) counts them and the app runs its own git untouched, so
  * latencies are real; otherwise a `git` first on PATH runs the real one and then
  * writes `times` (its own and its waited children's CPU) and its argv to a fresh
@@ -413,7 +413,7 @@ async function gitCounter(
 		}
 		return calls;
 	};
-	if (process.env.OMP_GUI_FLOW_GIT_SHIM === "0")
+	if (process.env.MOMO_FLOW_GIT_SHIM === "0")
 		return {
 			env: { GIT_TRACE2_EVENT: log },
 			read: () =>
@@ -429,11 +429,11 @@ async function gitCounter(
 					return { argv: argv.slice(1).join(" "), cpu: null };
 				}),
 		};
-	// OMP_GUI_FLOW_GIT_REAL names the git the shim runs instead (e.g. /usr/bin/git, the trampoline a build
+	// MOMO_FLOW_GIT_REAL names the git the shim runs instead (e.g. /usr/bin/git, the trampoline a build
 	// before the bypass ran).
 	let real =
-		process.env.OMP_GUI_FLOW_GIT_REAL || execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
-	if (!process.env.OMP_GUI_FLOW_GIT_REAL && process.platform === "darwin" && real === "/usr/bin/git") {
+		process.env.MOMO_FLOW_GIT_REAL || execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+	if (!process.env.MOMO_FLOW_GIT_REAL && process.platform === "darwin" && real === "/usr/bin/git") {
 		const developer = execFileSync("/usr/bin/xcode-select", ["-p"], { encoding: "utf8" }).trim();
 		const direct = path.join(developer, "usr", "bin", "git");
 		if (await fs.stat(direct).catch(() => null)) real = direct;
@@ -499,7 +499,7 @@ function terminalShows(text: string) {
 }
 
 test.describe("flow performance", () => {
-	test.skip(!source, "Explicit isolated flow audit (OMP_GUI_LIVE_SESSION_SOURCE)");
+	test.skip(!source, "Explicit isolated flow audit (MOMO_LIVE_SESSION_SOURCE)");
 	test.beforeAll(async () => {
 		await fs.mkdir("test-results", { recursive: true });
 	});
@@ -621,9 +621,9 @@ test.describe("flow performance", () => {
 					while (node && !/auto|scroll/.test(getComputedStyle(node).overflowY)) node = node.parentElement;
 					return node ? Math.round(node.scrollHeight - node.clientHeight - node.scrollTop) : -1;
 				}, key);
-				if (process.env.OMP_GUI_FLOW_SHOTS)
+				if (process.env.MOMO_FLOW_SHOTS)
 					await page.screenshot({
-						path: path.join(process.env.OMP_GUI_FLOW_SHOTS, `open-${subject.name}-${run}.png`),
+						path: path.join(process.env.MOMO_FLOW_SHOTS, `open-${subject.name}-${run}.png`),
 					});
 				return {
 					coldMs: cold.openMs,
@@ -918,9 +918,9 @@ test.describe("flow performance", () => {
 					if (covered < bottom) blankPx += bottom - covered;
 					return { blankPx: Math.round(blankPx), scrollTop: Math.round(preview.scrollTop) };
 				});
-				if (process.env.OMP_GUI_FLOW_SHOTS)
+				if (process.env.MOMO_FLOW_SHOTS)
 					await page.screenshot({
-						path: path.join(process.env.OMP_GUI_FLOW_SHOTS, `diff-${subject.name}-${run}.png`),
+						path: path.join(process.env.MOMO_FLOW_SHOTS, `diff-${subject.name}-${run}.png`),
 					});
 				const step = await measure(app, page, `diff-${subject.name}-${run}-next`, 1, async () => {
 					for (let file = 0; file < 4; file++) {
@@ -1099,7 +1099,7 @@ test.describe("flow performance", () => {
 				// Rows out of view skip rendering (content-visibility): a row must still
 				// paint its hover wash, keyboard focus ring and switch-pending mark, and
 				// arrow keys must bring an off-screen row into view.
-				const shots = process.env.OMP_GUI_FLOW_SHOTS;
+				const shots = process.env.MOMO_FLOW_SHOTS;
 				let rows: object | undefined;
 				if (shots) {
 					const list = page.locator('.omp-session-sidebar [role="group"][aria-label="Sessions"]');
@@ -1281,7 +1281,7 @@ test.describe("flow performance", () => {
 					seed,
 					// The usage pin on, with two signed-in accounts whose quota it shows.
 					prefs: { language: "en", firstRunComplete: true, sidebar: { railPins: ["usage"] } },
-					env: { OMP_GUI_TEST_LOGIN: "1", OMP_GUI_TEST_MODELS: "1", OMP_GUI_SSH: ssh },
+					env: { MOMO_TEST_LOGIN: "1", MOMO_TEST_MODELS: "1", MOMO_SSH: ssh },
 				});
 				try {
 					await sidecarReady(page);
@@ -1586,7 +1586,7 @@ test.describe("flow performance", () => {
 			const key = await tailKey(seed);
 			const { app, page } = await launch(subject.root, where, {
 				seed,
-				env: { OMP_GUI_TEST_LOGIN: "1", OMP_GUI_TEST_MODELS: "1" },
+				env: { MOMO_TEST_LOGIN: "1", MOMO_TEST_MODELS: "1" },
 			});
 			try {
 				await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setContentSize(1600, 1000));
@@ -1719,7 +1719,7 @@ test.describe("flow performance", () => {
 
 	test("memory: a long simulated stream", async () => {
 		test.skip(!flows.has("memory"));
-		const minutes = Number(process.env.OMP_GUI_FLOW_MEMORY_MINUTES ?? 30);
+		const minutes = Number(process.env.MOMO_FLOW_MEMORY_MINUTES ?? 30);
 		test.setTimeout((minutes + 10) * 60_000 * runs * subjects.length);
 		await eachRun("memory", async (subject, run, where) => {
 			const seed = cloneSource(where);
@@ -1754,9 +1754,9 @@ test.describe("flow performance", () => {
 					page.evaluate(command => window.omp.rpc.command({ type: "bash", command }), command);
 				const stop = page.getByRole("button", { name: "Stop", exact: true });
 				const samples: object[] = [{ minute: 0, cycles: 0, ...(await heap(page)), rss: await treeRss(pid) }];
-				// OMP_GUI_FLOW_HEAP_SNAPSHOTS: a directory for two heap snapshots, one
+				// MOMO_FLOW_HEAP_SNAPSHOTS: a directory for two heap snapshots, one
 				// after the first few cycles and one at the end, to diff what grows.
-				const snapshots = process.env.OMP_GUI_FLOW_HEAP_SNAPSHOTS;
+				const snapshots = process.env.MOMO_FLOW_HEAP_SNAPSHOTS;
 				const snapshotPath = (name: string) =>
 					snapshots ? path.join(snapshots, `memory-${subject.name}-${run}-${name}.heapsnapshot`) : undefined;
 				let earlySnapshot = false;

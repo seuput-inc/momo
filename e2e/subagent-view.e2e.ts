@@ -6,7 +6,7 @@
  * tool cards, the composer-styled steer box, no horizontal overflow at 380 and 520 px (and at 320 px), long
  * code and a wide table scrolling inside their own block, live updates that follow the tail without
  * remounting rows, and "Jump to latest" once the reader scrolls away. Captures: light/dark × en/ko ×
- * 380/520 px, into `OMP_GUI_SUBAGENT_SHOTS` (default: the test output).
+ * 380/520 px, into `MOMO_SUBAGENT_SHOTS` (default: the test output).
  */
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
@@ -17,7 +17,7 @@ import { capture, captureTo, exitApp, launchApp, openSidebarFamily, variants } f
 type Language = "en" | "ko";
 type Theme = "light" | "dark";
 
-const SHOTS = process.env.OMP_GUI_SUBAGENT_SHOTS;
+const SHOTS = process.env.MOMO_SUBAGENT_SHOTS;
 
 const TEXT = {
 	en: {

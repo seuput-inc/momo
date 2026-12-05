@@ -40,7 +40,7 @@ async function launch(
 		agent,
 		profile,
 		env: {
-			OMP_GUI_OMP: bin,
+			MOMO_OMP: bin,
 		},
 	});
 	const page = await app.firstWindow();

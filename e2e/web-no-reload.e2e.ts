@@ -35,7 +35,7 @@ const ENGINES: { name: string; type: BrowserType; device: (typeof devices)[strin
 ];
 
 /** The build the run pins (playwright.config.ts), the one the page first loads. */
-const BUILD_A = path.resolve(process.env.OMP_GUI_E2E_OUT ?? "out");
+const BUILD_A = path.resolve(process.env.MOMO_E2E_OUT ?? "out");
 
 async function launch(out: string, userData: string, env: Record<string, string>) {
 	const app = await electron.launch({ args: [path.join(out, "main/index.js"), `--user-data-dir=${userData}`], env });
@@ -136,9 +136,9 @@ for (const engine of ENGINES)
 			PI_CONFIG_DIR: path.relative(os.homedir(), root),
 			OMP_PROFILE: "",
 			PI_PROFILE: "",
-			OMP_GUI_OMP: await fixtureOmp(root),
+			MOMO_OMP: await fixtureOmp(root),
 			// A stock-shaped session file, so the relaunched host's tab is the same session (the draft is filed under it).
-			OMP_GUI_TEST_SESSION_FILES: "1",
+			MOMO_TEST_SESSION_FILES: "1",
 			...tailscale.env,
 		});
 		Reflect.deleteProperty(env, "ELECTRON_RUN_AS_NODE");
@@ -285,7 +285,7 @@ for (const engine of ENGINES)
 				await test.info().attach("settings.png", { body: await phone.screenshot(), contentType: "image/png" });
 				throw error;
 			}
-			if (process.env.OMP_GUI_WEB_ASSET_LOG) console.log(assets.join("\n"));
+			if (process.env.MOMO_WEB_ASSET_LOG) console.log(assets.join("\n"));
 			// The button waits for the tab's omp, which the relaunched host is still starting.
 			const setup = phone.locator("#settings-models-setup").getByRole("button", { name: "Set up automatically" });
 			await expect(setup).toBeEnabled({ timeout: 90_000 });

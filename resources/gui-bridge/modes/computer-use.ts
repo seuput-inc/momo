@@ -1,7 +1,7 @@
 /**
  * Computer use engine (rules: computer-use-core.ts; contracts: computer-use-contracts.ts; the setting and its rules:
  * src/shared/computer-use.ts, builtin-packs.md › Computer use engine). Main starts an omp on one of three launches
- * (`OMP_GUI_COMPUTER_USE`): `builtin` and `missing` change nothing here but the `missing` notice; `agent-desktop` has
+ * (`MOMO_COMPUTER_USE`): `builtin` and `missing` change nothing here but the `missing` notice; `agent-desktop` has
  * mounted the `agent-desktop` MCP server and holds stock's `computer.enabled` off (thinking-default-core.ts). For that
  * launch this module:
  *

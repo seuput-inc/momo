@@ -74,7 +74,7 @@ const SCENARIOS: ReadonlyArray<{ name: string; prompt: string; during?: (page: P
 
 // Its own subdirectory: the map audit writes to the same variable, and the run clears only what it owns.
 const evidence = path.join(
-	process.env.OMP_GUI_REAL_WORK_ARTIFACTS ?? path.join(baseTemp(), "momo-real-work"),
+	process.env.MOMO_REAL_WORK_ARTIFACTS ?? path.join(baseTemp(), "momo-real-work"),
 	"scenarios",
 );
 
@@ -156,11 +156,7 @@ async function launch(
 	env: Record<string, string>,
 ): Promise<[ElectronApplication, Page]> {
 	const app = await electron.launch({
-		args: [
-			path.resolve(process.env.OMP_GUI_E2E_OUT ?? "out", "main/index.js"),
-			project,
-			`--user-data-dir=${desktop}`,
-		],
+		args: [path.resolve(process.env.MOMO_E2E_OUT ?? "out", "main/index.js"), project, `--user-data-dir=${desktop}`],
 		env,
 	});
 	const page = await app.firstWindow();
@@ -183,7 +179,7 @@ async function transcriptRows(page: Page): Promise<Record<string, string>> {
 }
 
 test("real omp work scenarios on the small model", async () => {
-	test.skip(process.env.OMP_GUI_REAL_WORK !== "1", "Opt-in model audit");
+	test.skip(process.env.MOMO_REAL_WORK !== "1", "Opt-in model audit");
 	test.setTimeout(1_800_000);
 	await fs.rm(evidence, { recursive: true, force: true });
 	const { profile, project, desktop, env } = await realOmpProfile();

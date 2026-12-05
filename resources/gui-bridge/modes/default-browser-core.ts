@@ -1,7 +1,7 @@
 /**
  * Default browser (Settings › Agent behavior › Default browser; rules in src/shared/default-browser.ts): main
  * resolves the setting against what is installed and passes the result (`./default-browser-contracts.ts`) as
- * `OMP_GUI_BROWSER` at spawn and through `default_browser_set` on change.
+ * `MOMO_BROWSER` at spawn and through `default_browser_set` on change.
  *   ego          one static section pointing agents at ego-browser's CLI instead of omp's built-in `browser` tool.
  *   builtin      nothing: stock omp.
  *   unavailable  the picked browser's profile cannot be verified: `browser.enabled` held off as a runtime override

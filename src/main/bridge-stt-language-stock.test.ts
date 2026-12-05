@@ -63,7 +63,7 @@ function run<T>(source: string, marker: string, timeout: number): T {
 			PI_PROFILE: "",
 			OPENAI_API_KEY: "probe-not-a-real-key",
 			// The setting's English, whatever conversation language the shell running vitest carries.
-			OMP_GUI_REPLY_LANGUAGE: "",
+			MOMO_REPLY_LANGUAGE: "",
 		};
 		for (const key of ["ANTHROPIC_API_KEY", "ANTHROPIC_OAUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "OPENROUTER_API_KEY"])
 			Reflect.deleteProperty(env, key);

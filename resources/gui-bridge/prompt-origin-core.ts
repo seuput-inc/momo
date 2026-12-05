@@ -1,6 +1,6 @@
 /**
  * Prompt origins (A85; contracts and labelling in ./prompt-origin-contracts.ts).
- * In an omp a host runs for a paired device (`OMP_GUI_PROMPT_ORIGIN` set),
+ * In an omp a host runs for a paired device (`MOMO_PROMPT_ORIGIN` set),
  * every user message is that device's prompt: journal it once stock ends the
  * message, as a custom entry (not LLM context) keyed by the message's
  * timestamp. A local tab has no origin of its own, but main may name one per
@@ -34,7 +34,7 @@ export interface PromptOriginHost {
 }
 
 /** Read once: a host tab's device never changes for the life of its omp. */
-export const promptOrigin: PromptOriginEnv | null = parsePromptOriginEnv(process.env.OMP_GUI_PROMPT_ORIGIN);
+export const promptOrigin: PromptOriginEnv | null = parsePromptOriginEnv(process.env.MOMO_PROMPT_ORIGIN);
 
 /** Origins named by `prompt_origin_set` whose message has not ended yet: a steer waits for its turn. */
 const PENDING_MAX = 32;

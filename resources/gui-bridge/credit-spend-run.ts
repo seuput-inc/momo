@@ -1,10 +1,10 @@
 /**
  * The extension of the omp runs Momo starts without its bridge (`-e` this file): a scheduled run and a PR draft,
  * both `omp -p`.
- * - The Credit use switch: `OMP_GUI_CREDIT_SPEND`, as at a tab's spawn (src/main/omp-launch.ts `creditSpendRun`);
+ * - The Credit use switch: `MOMO_CREDIT_SPEND`, as at a tab's spawn (src/main/omp-launch.ts `creditSpendRun`);
  *   nothing changes it while the run lasts. credit-spend.ts installs the check before the run's first request
  *   (`before_agent_start`).
- * - A scheduled run's usage: with `OMP_GUI_RUN_USAGE` set (src/main/schedules.ts `ompRunLauncher`), the run's end
+ * - A scheduled run's usage: with `MOMO_RUN_USAGE` set (src/main/schedules.ts `ompRunLauncher`), the run's end
  *   writes stock's own tally (`SessionManager.getUsageStatistics`, subagents and judge calls included) to that file,
  *   with the session file it saved (`getSessionFile`, `RUN_SESSION_FIELD`) for the run row's Open session.
  */

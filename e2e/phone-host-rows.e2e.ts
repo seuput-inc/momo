@@ -11,12 +11,12 @@
  * things change, then the phone reloaded (it paints its snapshot first). Through the resume and the reload the page
  * must end up on M's new build, the one the host serves, with no tap.
  *
- * `OMP_GUI_PHONE_HOST_ROWS_FROM=<out/ of an older release>` starts M on that release instead, so the phone's page
+ * `MOMO_PHONE_HOST_ROWS_FROM=<out/ of an older release>` starts M on that release instead, so the phone's page
  * runs that release's code when M updates to this run's build (the owner's phone, if it kept v0.118's page against
  * v0.119's host). Without it, M updates from this run's build to a copy with another build id (`makeBuildB`).
  *
  * A failed check is recorded and the run goes on, so one run prints every failing cell (`phone-host-rows.txt`).
- * `OMP_GUI_PHONE_HOST_ROWS=<dir>` writes captures of the three surfaces at each step.
+ * `MOMO_PHONE_HOST_ROWS=<dir>` writes captures of the three surfaces at each step.
  */
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
@@ -35,12 +35,12 @@ import {
 	type RemoteProfile,
 } from "./remote-harness";
 
-const CAPTURES = process.env.OMP_GUI_PHONE_HOST_ROWS;
+const CAPTURES = process.env.MOMO_PHONE_HOST_ROWS;
 /** "Within a few seconds": what a person waits before calling a row stale. */
 const SETTLE = 8_000;
 /** The build the run pins (playwright.config.ts). */
-const BUILD_A = path.resolve(process.env.OMP_GUI_E2E_OUT ?? "out");
-const FROM = process.env.OMP_GUI_PHONE_HOST_ROWS_FROM;
+const BUILD_A = path.resolve(process.env.MOMO_E2E_OUT ?? "out");
+const FROM = process.env.MOMO_PHONE_HOST_ROWS_FROM;
 
 const ENTRY = /<script type="module" crossorigin src="\.\/assets\/(web-[^"]+\.js)"/;
 

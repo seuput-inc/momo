@@ -37,7 +37,7 @@ const FRESH_LAUNCH_CONFIG = "fresh-launch.yml";
  * The variable that says whose process it is (`session-processes.ts`): every omp gets its tab's tag, and whatever the
  * omp starts inherits it, however deep and after its parent is gone.
  */
-export const SESSION_TAG_ENV = "OMP_GUI_SESSION_TAG";
+export const SESSION_TAG_ENV = "MOMO_SESSION_TAG";
 
 /**
  * Every variable a spawn sets from its own launch (`sessionEnv`). One inherited from the environment Momo was
@@ -45,27 +45,27 @@ export const SESSION_TAG_ENV = "OMP_GUI_SESSION_TAG";
  * bridge socket, delegation, memory file. So none is ever passed through; each spawn sets only its own.
  */
 export const SESSION_OWNED_ENV = [
-	"OMP_GUI_BRIDGE",
-	"OMP_GUI_REPLY_LANGUAGE",
+	"MOMO_BRIDGE",
+	"MOMO_REPLY_LANGUAGE",
 	DEFAULT_BROWSER_ENV,
 	COMPUTER_USE_ENV,
 	AGENT_DESKTOP_ENV,
-	"OMP_GUI_USER_PROFILE",
-	"OMP_GUI_NEXT_PROMPT",
-	"OMP_GUI_AUTO_TITLE",
+	"MOMO_USER_PROFILE",
+	"MOMO_NEXT_PROMPT",
+	"MOMO_AUTO_TITLE",
 	JUDGE_ASSIST_ENV,
-	"OMP_GUI_PROMPT_ORIGIN",
-	"OMP_GUI_DELEGATION",
-	"OMP_GUI_ACCOUNT_ROTATION",
-	"OMP_GUI_ACCOUNT_ROTATION_STATE",
-	"OMP_GUI_ACCOUNT_ID",
+	"MOMO_PROMPT_ORIGIN",
+	"MOMO_DELEGATION",
+	"MOMO_ACCOUNT_ROTATION",
+	"MOMO_ACCOUNT_ROTATION_STATE",
+	"MOMO_ACCOUNT_ID",
 	CREDIT_SPEND_ENV,
 	MOMO_ROLES_ENV,
 	MCP_HUB_ENV,
 	MCP_AUTH_ENV,
-	"OMP_GUI_PSTACK",
-	"OMP_GUI_ECC",
-	"OMP_GUI_PONYTAIL_DIR",
+	"MOMO_PSTACK",
+	"MOMO_ECC",
+	"MOMO_PONYTAIL_DIR",
 	"PONYTAIL_DEFAULT_MODE",
 	MEMORY_ENV,
 	SESSION_TAG_ENV,
@@ -130,7 +130,7 @@ export interface OmpLaunch {
 	readonly scratchDir?: string;
 	/** The `momo` CLI a background bash job runs under (`KEEP_CLI_ENV`); absent: such jobs end with omp (tests). */
 	readonly keepCli?: string;
-	/** The bound OMP account id (`OMP_GUI_ACCOUNT_ID`); absent: unbound test launch. */
+	/** The bound OMP account id (`MOMO_ACCOUNT_ID`); absent: unbound test launch. */
 	readonly accountId?: string;
 }
 
@@ -154,25 +154,25 @@ export function ompArgs(launch: OmpLaunch): string[] {
 export function sessionEnv(launch: OmpLaunch): Record<string, string> {
 	const { settings, builtin } = launch;
 	const env: Record<string, string> = {};
-	if (launch.bridge) env.OMP_GUI_BRIDGE = launch.bridge.address;
-	if (settings.replyLanguage) env.OMP_GUI_REPLY_LANGUAGE = settings.replyLanguage;
+	if (launch.bridge) env.MOMO_BRIDGE = launch.bridge.address;
+	if (settings.replyLanguage) env.MOMO_REPLY_LANGUAGE = settings.replyLanguage;
 	if (settings.userProfile && (settings.userProfile.name || settings.userProfile.experience)) {
-		env.OMP_GUI_USER_PROFILE = JSON.stringify(settings.userProfile);
+		env.MOMO_USER_PROFILE = JSON.stringify(settings.userProfile);
 	}
-	if (settings.nextPrompt) env.OMP_GUI_NEXT_PROMPT = JSON.stringify(settings.nextPrompt);
-	if (settings.autoTitle) env.OMP_GUI_AUTO_TITLE = JSON.stringify(settings.autoTitle);
+	if (settings.nextPrompt) env.MOMO_NEXT_PROMPT = JSON.stringify(settings.nextPrompt);
+	if (settings.autoTitle) env.MOMO_AUTO_TITLE = JSON.stringify(settings.autoTitle);
 	if (settings.judgeAssist !== undefined) env[JUDGE_ASSIST_ENV] = settings.judgeAssist ? "1" : "0";
-	if (launch.origin) env.OMP_GUI_PROMPT_ORIGIN = JSON.stringify(launch.origin);
-	if (settings.delegation && settings.delegation !== "default") env.OMP_GUI_DELEGATION = settings.delegation;
-	if (settings.accountRotation) env.OMP_GUI_ACCOUNT_ROTATION = settings.accountRotation;
-	if (settings.accountRotationLedger) env.OMP_GUI_ACCOUNT_ROTATION_STATE = settings.accountRotationLedger;
+	if (launch.origin) env.MOMO_PROMPT_ORIGIN = JSON.stringify(launch.origin);
+	if (settings.delegation && settings.delegation !== "default") env.MOMO_DELEGATION = settings.delegation;
+	if (settings.accountRotation) env.MOMO_ACCOUNT_ROTATION = settings.accountRotation;
+	if (settings.accountRotationLedger) env.MOMO_ACCOUNT_ROTATION_STATE = settings.accountRotationLedger;
 	if (settings.creditSpend !== undefined) env[CREDIT_SPEND_ENV] = settings.creditSpend ? "1" : "0";
 	if (settings.momoRolesFile) env[MOMO_ROLES_ENV] = settings.momoRolesFile;
 	if (settings.browser) env[DEFAULT_BROWSER_ENV] = agentBrowserEnv(settings.browser);
 	if (launch.processTag) env[SESSION_TAG_ENV] = launch.processTag;
 	if (launch.scratchDir) env[SCRATCH_ENV] = launch.scratchDir;
 	if (launch.keepCli) env[KEEP_CLI_ENV] = launch.keepCli;
-	if (launch.accountId) env.OMP_GUI_ACCOUNT_ID = launch.accountId;
+	if (launch.accountId) env.MOMO_ACCOUNT_ID = launch.accountId;
 	// The gh guard's launchers (gh-guard.ts): `sessionPath` puts their folder first on the session's PATH.
 	if (launch.bridge) env[GH_GUARD_ENV] = join(launch.bridge.dir, GH_BIN_DIR);
 	return { ...env, ...builtin.env };

@@ -71,11 +71,14 @@ fn digest(dir: &Path, prefix: &str, out: &mut BTreeMap<String, String>) {
     }
 }
 
-/// The root holds all three generated parts: the extension, the memory MCP entry and at least one skill.
-pub fn root_complete(root: &Path) -> bool {
+/// The root holds all three generated parts: the extension, the current memory MCP entry and at least one skill.
+pub fn root_complete(root: &Path, hub_entry: &Value) -> bool {
     let entry = fs::metadata(root.join(ROOT_ENTRY)).is_ok_and(|meta| meta.is_file());
     let mcp = read_mcp(&root.join(ROOT_MCP)).is_some_and(|config| {
-        matches!(config.get("mcpServers"), Some(Value::Object(servers)) if servers.contains_key(ROOT_SERVER))
+        config
+            .get("mcpServers")
+            .and_then(|servers| servers.get(ROOT_SERVER))
+            == Some(hub_entry)
     });
     let skills = fs::read_dir(root.join(ROOT_SKILLS)).is_ok_and(|mut names| names.next().is_some());
     entry && mcp && skills
@@ -96,7 +99,7 @@ fn mount_hub(next: &Path, hub_entry: &Value) -> Result<(), Failure> {
     let mut mounted = Map::new();
     mounted.insert(ROOT_SERVER.to_owned(), hub_entry.clone());
     for (name, server) in servers {
-        if name != GENERATED_SERVER {
+        if name != GENERATED_SERVER && name != ROOT_SERVER {
             mounted.insert(name.clone(), server.clone());
         }
     }
@@ -206,7 +209,7 @@ pub async fn generate_root<'a>(
             }
         }
         mount_hub(&next, hub_entry)?;
-        if !root_complete(&next) {
+        if !root_complete(&next, hub_entry) {
             return Err(Failure::step(
                 "ai-memory's generators left the extension root incomplete",
             ));

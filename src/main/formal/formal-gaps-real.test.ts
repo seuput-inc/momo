@@ -1,5 +1,5 @@
 /**
- * Opt-in (OMP_GUI_REAL_FORMAL=1): the dogfood gaps that need a real TLC run: the `--sany-only` load check, the
+ * Opt-in (MOMO_REAL_FORMAL=1): the dogfood gaps that need a real TLC run: the `--sany-only` load check, the
  * `trace[]` rows of `--json`, `@code` through a wrapper action, the timeout message, the `deadlock` and `isolate`
  * mutation options, and the EventLoop pattern with every mutation DETECTED.
  */
@@ -11,7 +11,7 @@ import { afterAll, describe, expect, it } from "vitest";
 import { validate } from "../../../resources/momo-builtin/formal/skills/momo-formal-verify/scripts/lib/schema";
 
 const SKILL = path.join(__dirname, "../../../resources/momo-builtin/formal/skills/momo-formal-verify");
-const REAL = process.env.OMP_GUI_REAL_FORMAL === "1";
+const REAL = process.env.MOMO_REAL_FORMAL === "1";
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), "formal-gaps-real-"));
 afterAll(() => fs.rmSync(temp, { recursive: true, force: true }));
 const cache = path.join(temp, "cache");

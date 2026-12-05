@@ -1,10 +1,10 @@
 /**
  * Settings › Models & accounts › Fallback models on the built app and the fake omp holding the owner's setup of
- * 12 Nov 2026 (`OMP_GUI_TEST_FALLBACK`: Default on Fable 5.2, Task on Opus 5.5, `retry.fallbackOn: usage-limit`, one
+ * 12 Nov 2026 (`MOMO_TEST_FALLBACK`: Default on Fable 5.2, Task on Opus 5.5, `retry.fallbackOn: usage-limit`, one
  * wildcard row per provider). Picks Fable → Opus 5.5 → GPT-6.1 SOL through the block's pickers, reloads the window,
  * and finds the three-model chain again beside the untouched wildcard rows, read back from omp's settings.
  * Captures the block in a 1280 px window in the test's output directory. en light runs by default;
- * `OMP_GUI_VARIANTS=1` adds ko. The phone case pairs the paired phone page (Pixel 8, 390 × 844, touch, Korean) through
+ * `MOMO_VARIANTS=1` adds ko. The phone case pairs the paired phone page (Pixel 8, 390 × 844, touch, Korean) through
  * the fake `tailscale serve` (`e2e/fixture/phone-serve.ts`, as `phone-day.e2e.ts` does), enters the same chain with
  * taps, and pins the phone layout: the "when" cards stacked, nothing wider than the page, every button and picker of
  * the block on screen, and each ↑ ↓ ✕ reaching 44 px. What a row says and writes is pinned by
@@ -80,7 +80,7 @@ for (const language of variants(["en", "ko"] as const)) {
 			desktop,
 			agent,
 			profile,
-			env: { OMP_GUI_TEST_LOGIN: "1", OMP_GUI_TEST_MODELS: "1", OMP_GUI_TEST_FALLBACK: "1" },
+			env: { MOMO_TEST_LOGIN: "1", MOMO_TEST_MODELS: "1", MOMO_TEST_FALLBACK: "1" },
 		});
 		const page = await app.firstWindow();
 		await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setContentSize(1280, 1000));
@@ -149,7 +149,7 @@ test("fallback models on the paired phone page: stacked, inside the screen, 44 p
 		desktop,
 		agent,
 		profile,
-		env: { OMP_GUI_TEST_LOGIN: "1", OMP_GUI_TEST_MODELS: "1", OMP_GUI_TEST_FALLBACK: "1", ...tailscale.env },
+		env: { MOMO_TEST_LOGIN: "1", MOMO_TEST_MODELS: "1", MOMO_TEST_FALLBACK: "1", ...tailscale.env },
 	});
 	const desk = await app.firstWindow();
 	await desk.waitForFunction(() => window.omp?.rpc != null);

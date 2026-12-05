@@ -26,7 +26,7 @@ for (const theme of variants(["light", "dark"] as const)) {
 		);
 		const bin = await fixtureOmp(profile);
 		const natives =
-			process.env.OMP_GUI_TEST_NATIVES ||
+			process.env.MOMO_TEST_NATIVES ||
 			path.join(os.homedir(), ".bun/install/global/node_modules/@oh-my-pi/pi-natives");
 		await fs.symlink(natives, path.join(path.dirname(bin), "node_modules/@oh-my-pi/pi-natives"), "junction");
 		const app = await launchApp({
@@ -35,8 +35,8 @@ for (const theme of variants(["light", "dark"] as const)) {
 			agent,
 			profile,
 			env: {
-				OMP_GUI_OMP: bin,
-				OMP_GUI_TEST_PANEL_JOBS: "1",
+				MOMO_OMP: bin,
+				MOMO_TEST_PANEL_JOBS: "1",
 			},
 		});
 		try {
@@ -66,7 +66,7 @@ for (const theme of variants(["light", "dark"] as const)) {
 			await aside.screenshot({ animations: "disabled", path: test.info().outputPath(`header-${theme}.png`) });
 			await expect(aside.getByRole("button", { name: "View options", exact: true })).toHaveCount(0);
 			await expect(aside.getByRole("button", { name: "More", exact: true })).toHaveCount(0);
-			// The jobs fixture (OMP_GUI_TEST_PANEL_JOBS) shows a running and a finished job.
+			// The jobs fixture (MOMO_TEST_PANEL_JOBS) shows a running and a finished job.
 			await openSheet("jobs", "Background tasks");
 			const jobsSheet = page.getByRole("dialog", { name: "Background tasks" });
 			await expect(jobsSheet).toContainText("Completed local job");

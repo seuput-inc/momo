@@ -1,11 +1,11 @@
 /**
- * Opt-in CPU audit of one busy tab's fan-out (`OMP_GUI_FANOUT_CPU=<dir>`): what main spends turning one tab's event
+ * Opt-in CPU audit of one busy tab's fan-out (`MOMO_FANOUT_CPU=<dir>`): what main spends turning one tab's event
  * stream into what each receiver gets, with several desktop windows, two paired web pages and two paired computers on
  * the same tab. The stream is recorded once from the scripted omp (`test-traffic-omp.ts`) through a real
  * SidecarManager (`<dir>/stream.json`), then replayed on fake timers through the real SidecarPool (windows), WsRouter
  * with the core's router (web pages) and LocalHostServices with real Links (computers). Each receiver's bytes are hashed, so a run before and a
- * run after a change can show the same output (`<dir>/<label>.json`, label `OMP_GUI_FANOUT_LABEL`). With
- * `OMP_GUI_FANOUT_PROFILE=1` a CPU profile of one replay is written beside it, and its self time grouped by function.
+ * run after a change can show the same output (`<dir>/<label>.json`, label `MOMO_FANOUT_LABEL`). With
+ * `MOMO_FANOUT_PROFILE=1` a CPU profile of one replay is written beside it, and its self time grouped by function.
  */
 import type * as NodeCrypto from "node:crypto";
 import { createHash, type Hash } from "node:crypto";
@@ -36,14 +36,14 @@ import { linkSlimFixture } from "./link-slim-fixture";
 import type { PeerInfo } from "./peers-store";
 import { Link } from "./wire";
 
-const OUT = process.env.OMP_GUI_FANOUT_CPU;
-const LABEL = process.env.OMP_GUI_FANOUT_LABEL ?? "run";
-const ROUNDS = Number(process.env.OMP_GUI_FANOUT_ROUNDS) || 7;
-const DESKTOP_WINDOWS = Number(process.env.OMP_GUI_FANOUT_WINDOWS) || 3;
-const WEB_PAGES = Number(process.env.OMP_GUI_FANOUT_PAGES ?? 2);
-const COMPUTERS = Number(process.env.OMP_GUI_FANOUT_COMPUTERS ?? 2);
+const OUT = process.env.MOMO_FANOUT_CPU;
+const LABEL = process.env.MOMO_FANOUT_LABEL ?? "run";
+const ROUNDS = Number(process.env.MOMO_FANOUT_ROUNDS) || 7;
+const DESKTOP_WINDOWS = Number(process.env.MOMO_FANOUT_WINDOWS) || 3;
+const WEB_PAGES = Number(process.env.MOMO_FANOUT_PAGES ?? 2);
+const COMPUTERS = Number(process.env.MOMO_FANOUT_COMPUTERS ?? 2);
 /** Where in the stream (a fraction) the last page and the last computer join; unset, everyone is there from the start. */
-const JOIN = process.env.OMP_GUI_FANOUT_JOIN ? Number(process.env.OMP_GUI_FANOUT_JOIN) : undefined;
+const JOIN = process.env.MOMO_FANOUT_JOIN ? Number(process.env.MOMO_FANOUT_JOIN) : undefined;
 
 /** Ids the code under test makes (a connection's, an omp's, an encoder's epoch) count from zero each replay. */
 const ids = vi.hoisted(() => ({ next: 0 }));
@@ -305,7 +305,7 @@ interface Receivers {
 
 /**
  * Everyone on one busy tab: the owner window and its viewers, the web pages, the computers viewing it. With
- * `OMP_GUI_FANOUT_JOIN` (a fraction of the stream) the last page and the last computer join there instead, as a
+ * `MOMO_FANOUT_JOIN` (a fraction of the stream) the last page and the last computer join there instead, as a
  * device that opens the tab mid-run: its encoders start with no baseline while the others' have theirs.
  */
 async function rig(
@@ -554,7 +554,7 @@ describe.skipIf(!OUT)("one busy tab's fan-out", () => {
 		// Every run of the same stream gives every receiver the same output.
 		for (const run of runs) expect(counted(run.receivers)).toEqual(counted(checked.receivers));
 		let profile: ProfileReading | undefined;
-		if (process.env.OMP_GUI_FANOUT_PROFILE === "1") {
+		if (process.env.MOMO_FANOUT_PROFILE === "1") {
 			const session = new InspectorSession();
 			session.connect();
 			await session.post("Profiler.enable");

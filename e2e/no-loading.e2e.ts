@@ -5,12 +5,12 @@
  * Always on (the assertions): a warm desktop start, a session switch on the desktop and a warm load of the phone
  * page never show a spinner or an empty window, and move no layout (cumulative layout shift ≤ 0.05).
  *
- * Opt-in numbers (OMP_GUI_LOADING_PERF=<dir>; writes `results.json`, `summary.md` and the frame strips of every
+ * Opt-in numbers (MOMO_LOADING_PERF=<dir>; writes `results.json`, `summary.md` and the frame strips of every
  * scenario there): time to the first meaningful paint (the real layout, not the brand mark), to a composer that
  * answers, to the first transcript row, layout shift, and the time a spinner / a still skeleton was shown, for
  * the desktop (cold start, warm start, tab switch) and the phone page (cold load, warm load, reconnect).
- * OMP_GUI_LOADING_SUBJECTS names checkouts with a built `out/` (`before=/tmp/base,after=/repo`; default
- * `after=<cwd>`), OMP_GUI_LOADING_RUNS the repeats per scenario (default 3). The phone runs on Chromium as a
+ * MOMO_LOADING_SUBJECTS names checkouts with a built `out/` (`before=/tmp/base,after=/repo`; default
+ * `after=<cwd>`), MOMO_LOADING_RUNS the repeats per scenario (default 3). The phone runs on Chromium as a
  * Moto G-class phone (4× CPU throttle) over the web-perf link (150 ms round trip, 9 Mbit/s down).
  */
 import { execFileSync } from "node:child_process";
@@ -24,9 +24,9 @@ import { type LinkProfile, ServeProxy, serveSites } from "./fixture/phone-serve"
 import { exitApp, fixtureOmp, openDestination, openPanelView } from "./harness";
 import { LOADING_PROBE, type LoadingReading, readLoading } from "./loading-probe";
 
-const OUT = process.env.OMP_GUI_LOADING_PERF;
-const RUNS = Number(process.env.OMP_GUI_LOADING_RUNS ?? 3);
-const SUBJECTS = (process.env.OMP_GUI_LOADING_SUBJECTS ?? `after=${process.cwd()}`).split(",").map(entry => {
+const OUT = process.env.MOMO_LOADING_PERF;
+const RUNS = Number(process.env.MOMO_LOADING_RUNS ?? 3);
+const SUBJECTS = (process.env.MOMO_LOADING_SUBJECTS ?? `after=${process.cwd()}`).split(",").map(entry => {
 	const [name, root] = entry.split("=");
 	return { name: name as string, root: path.resolve(root as string) };
 });
@@ -73,12 +73,12 @@ async function makeProfile(): Promise<Profile> {
 		PI_CONFIG_DIR: path.relative(os.homedir(), root),
 		OMP_PROFILE: "",
 		PI_PROFILE: "",
-		OMP_GUI_OMP: await fixtureOmp(root),
-		OMP_GUI_HEADLESS: "1",
-		OMP_GUI_TEST_LONG_SESSION: "1",
-		OMP_GUI_TEST_SESSION_FILES: "1",
+		MOMO_OMP: await fixtureOmp(root),
+		MOMO_HEADLESS: "1",
+		MOMO_TEST_LONG_SESSION: "1",
+		MOMO_TEST_SESSION_FILES: "1",
 		// The real omp takes seconds to boot; what the window shows meanwhile is what the audits are about.
-		OMP_GUI_TEST_BOOT_DELAY_MS: process.env.OMP_GUI_TEST_BOOT_DELAY_MS ?? (OUT ? "1500" : "800"),
+		MOMO_TEST_BOOT_DELAY_MS: process.env.MOMO_TEST_BOOT_DELAY_MS ?? (OUT ? "1500" : "800"),
 		...tailscale.env,
 	});
 	Reflect.deleteProperty(env, "ELECTRON_RUN_AS_NODE");
@@ -598,7 +598,7 @@ async function save(results: Results): Promise<void> {
 	const lines = [
 		"# Loading perf",
 		"",
-		`median of ${RUNS} runs per scenario; ms unless named; the fake omp boots in ${process.env.OMP_GUI_TEST_BOOT_DELAY_MS ?? "1500"} ms`,
+		`median of ${RUNS} runs per scenario; ms unless named; the fake omp boots in ${process.env.MOMO_TEST_BOOT_DELAY_MS ?? "1500"} ms`,
 		"",
 	];
 	for (const scenario of scenarios) {
@@ -624,7 +624,7 @@ async function save(results: Results): Promise<void> {
 }
 
 test.describe("loading perf (opt-in)", () => {
-	test.skip(!OUT, "set OMP_GUI_LOADING_PERF=<dir> to measure");
+	test.skip(!OUT, "set MOMO_LOADING_PERF=<dir> to measure");
 	test.describe.configure({ mode: "serial", timeout: 30 * 60_000 });
 	const results: Results = {};
 

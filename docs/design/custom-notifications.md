@@ -19,7 +19,7 @@ Each `show` takes one route, decided by one pure function (`route` in `notificat
 | `muted` | the person muted Momo's notifications from the popup's gear and the time has not passed: nothing shows and nothing sounds, and Node hears `close` with reason `muted` |
 | `popup` | macOS; Windows when its OS gate says the person may be interrupted |
 | `banner` (today's toast) | Windows when the OS gate says no or cannot be read; either platform when the popup's page failed or was not ready within 3 s |
-| `hidden` | a test run (`OMP_GUI_HEADLESS=1`) with `OMP_GUI_TEST_NOTIFICATION_POPUP=1`: the popup's page gets the card, the window is never shown |
+| `hidden` | a test run (`MOMO_HEADLESS=1`) with `MOMO_TEST_NOTIFICATION_POPUP=1`: the popup's page gets the card, the window is never shown |
 | none | a test run without that variable, as today (the `off` fact: Node sends nothing) |
 
 ## Do Not Disturb and Focus
@@ -82,4 +82,4 @@ The phone's Web Push, main's admission and batching, `IpcNotifyResult`, and the 
 ## Tests
 
 - Rust unit tests (`notification_popup/mod.rs`): `route` over platform × OS gate × mute × test run, the stack (queue, "+N more", close of a shown or waiting card, countdown held only by a pointer that moved onto the stack, a card that times out while nobody touches the computer, a menu left open that holds nothing, the menu's height), `place` (monitor choice, corner, a taskbar on the left), the mute (`until` bounds, expiry, the file round trip), and the parsing of `momo-popup:` actions, which refuses anything else.
-- `e2e/notification-popup.e2e.ts` (Windows, `OMP_GUI_TEST_NOTIFICATION_POPUP=1`): a background tab's turn finishes, the popup page shows that session's title and preview, the window log line shows the no-activate, tool-window and topmost flags, the gear opens its menu, and clicking the card makes that tab the app window's active tab. A second test mutes for an hour and sees the next finished turn skipped as `dropped` (no card, no chime).
+- `e2e/notification-popup.e2e.ts` (Windows, `MOMO_TEST_NOTIFICATION_POPUP=1`): a background tab's turn finishes, the popup page shows that session's title and preview, the window log line shows the no-activate, tool-window and topmost flags, the gear opens its menu, and clicking the card makes that tab the app window's active tab. A second test mutes for an hour and sees the next finished turn skipped as `dropped` (no card, no chime).

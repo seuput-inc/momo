@@ -212,9 +212,9 @@ export async function launchNative(prefix = "native-smoke-", launch: NativeLaunc
 		...options.env,
 		MOMO_APP_DIR: appDirOfEntry(entry),
 		MOMO_APP_ENTRY: path.resolve(entry),
-		OMP_GUI_TEST_NODE_INSPECT: "1",
-		OMP_GUI_TEST_USER_DATA_DIR: desktop,
-		OMP_GUI_TEST_WEBDRIVER_PORT: String(port),
+		MOMO_TEST_NODE_INSPECT: "1",
+		MOMO_TEST_USER_DATA_DIR: desktop,
+		MOMO_TEST_WEBDRIVER_PORT: String(port),
 	};
 	// A packaged app brings its own pinned Node (MOMO_TAURI_TEST_NODE: <Resources>/node/node); otherwise the staged one.
 	const pinnedNode = process.env.MOMO_TAURI_TEST_NODE
@@ -380,7 +380,7 @@ async function main(): Promise<void> {
 			? await openTarget(staged, output)
 			: null;
 	const app = await launchNative("native-smoke-", {
-		...(edit ? { env: { OMP_GUI_HEADLESS: "0", MOMO_TEST_EDIT_MENU: "1" } } : {}),
+		...(edit ? { env: { MOMO_HEADLESS: "0", MOMO_TEST_EDIT_MENU: "1" } } : {}),
 		...(opens ? { binary: opens.binary } : {}),
 	});
 	const { binary, profile, port, exited, code } = app;

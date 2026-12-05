@@ -113,7 +113,7 @@ Display = { id, label, bounds: Rect, workArea: Rect, scaleFactor, rotation: 0|90
 | `app.openFile` (event) | shell→Node | `{path}` | CEF only: macOS `kAEOpenDocuments`. |
 | `session.spawnWindow` | shell→Node | `{cwd?, from?: win}` | Tauri: `{win}` once Node made a window and its tab (no `cwd`: window `from`'s cwd, New Window in the app menu; with neither, the saved layout, as a launch restores it), or `null` (a quit is approved, no tab could start). A Dock click with no window, the window shortcut, the tray or a menu item with none, an `momo://` link with none. |
 | `session.openPath` | shell→Node | `{path}` | Tauri: `{focus: win}` when a window's cwd is the resolved path (the shell restores, shows and focuses it), `{spawned: win}` when Node opened one there, `null` for a relative path or a refused spawn. |
-| `session.ready` (event) | Node→shell | `{}` | Tauri: Node's startup windows exist and it answers `session.*`. Links, folders and second launches that reached the shell before wait for it and then run one at a time, in order; a spawn asked before it is dropped. The tray appears now (never under `OMP_GUI_HEADLESS=1`). |
+| `session.ready` (event) | Node→shell | `{}` | Tauri: Node's startup windows exist and it answers `session.*`. Links, folders and second launches that reached the shell before wait for it and then run one at a time, in order; a spawn asked before it is dropped. The tray appears now (never under `MOMO_HEADLESS=1`). |
 | `tray.update` | shell→Node | `{}` | Tauri: `{status: UpdateStatus, notAvailableAt: number\|null}` — asked each time the tray's menu opens (2 s; unanswered, the update item offers a check). `notAvailableAt`: epoch ms of the last check that found nothing (the item says "up to date" for 30 s after it). |
 | `tray.runUpdate` (event) | shell→Node | `{action: "check"\|"download"\|"install"}` | Tauri: the tray's update item was clicked; Node runs `checkForUpdate`, `downloadUpdate` or `applyUpdate`. |
 | `app.quit` | Node | `{intent: "ask"\|"approved"\|"installerPending"}` / `{intent: "installerReceipt", receipt: {kind:"started", pid} \| {kind:"failed", message, code?}}` | `null` once admitted; `invalid` for any other shape. Tauri orders the quit (`tauri-shell/src/quit_chain.rs`). Ask: `before → confirm → finalize → teardown → close → will → settle → exit`; approved skips `confirm`. `installerPending` (before the ordinary teardown only) drops the uncommitted step's answer and holds every quit until the first-worker receipt, which runs `teardown(update) → before → close → will → settle → exit`. A receipt without a pending install, a second receipt and anything after `app.exit` or Node's end are ignored. The system's quit (⌘Q, Dock › Quit, logout, last window) is admitted as `ask`. |
@@ -159,7 +159,7 @@ opens the window at `<userData>/window-state.json`'s bounds (28 px further per o
 maximized when saved so (and then without Mica), frameless with the Mica backdrop on Windows 11 22H2+, at least
 800 × 600, hidden; it adds `slot` (the lowest free among open app windows) and `mica=1` to the page's `loadURL`, shows
 the window on its first `ready-to-show` as `options.presence` says (`hidden`: not at all, `minimized`, `behind`:
-`showInactive`; none: `show`, or `showInactive` under `OMP_GUI_HEADLESS=1`), and saves its bounds when it closes
+`showInactive`; none: `show`, or `showInactive` under `MOMO_HEADLESS=1`), and saves its bounds when it closes
 (the person's close, `win.op close`). **The last shown app window's close** (W4, `tauri-shell/src/last_close.rs`): a
 person's close and `win.op close` alike, while no other app window is shown and no quit is approved, hide the window
 on macOS, hide it on Windows when the tray exists and `app.closeToTray` says close-to-tray is on (then the one-time
@@ -308,7 +308,7 @@ role. AppKit sends the action to the first responder. A native edit does not pro
 Tauri: the application menu and the tray are the shell's own (`tauri-shell/src/app_menu.rs`, `tray.rs`; W3), built in
 main's UI language (`app.language`) and run by the shell. Node uses `menu.popup` only (the text-field context menu); the
 host answers `menu.setApplication` and `tray.*` `unsupported` and sends no `menu.click` or `tray.event`. Under the test
-inspector (`OMP_GUI_TEST_NODE_INSPECT=1`) Node may ask `menu.testClick {menu: "app"\|"tray", label}`: the shell chooses
+inspector (`MOMO_TEST_NODE_INSPECT=1`) Node may ask `menu.testClick {menu: "app"\|"tray", label}`: the shell chooses
 the item with that label as a person's click does (the tray's menu after its `tray.update`), `{}` once found, `gone`
 when no item has that label; any other run answers `unsupported`.
 
@@ -500,7 +500,7 @@ What the Rust shell does differently from this table or from Electron. README.md
   `<dirname(main script)>/../renderer`, where the main script is `MOMO_APP_ENTRY` or `<appDir>/out/main/index.js`).
   `app.init` is answered `{}` after CEF initialised; `app.ready` follows `on_context_initialized`. Node's argv after the
   executable is the shell's own argv after it. `MOMO_APP_ENTRY`, `MOMO_APP_DIR`, `MOMO_NODE`,
-  `OMP_GUI_TEST_USER_DATA_DIR`, `OMP_GUI_TEST_NODE_INSPECT` are the shell's environment seams.
+  `MOMO_TEST_USER_DATA_DIR`, `MOMO_TEST_NODE_INSPECT` are the shell's environment seams.
 - **Ids**: Node's `winId`/`wcId`/`viewId` are used as sent; the shell's own counters only serve a create that omits them.
 - **`app.exit`**: the shell records the exit before answering. Windows close without `win.closeRequested`; browsers that have not closed after 4 s do not hold the quit. Node's stdin stays open while its accepted exit finishes, so stdin EOF cannot overtake the receipt.
   Node dying unexpectedly still makes the shell exit 1 after logging it on stderr.
@@ -605,7 +605,7 @@ What the Rust shell does differently from this table or from Electron. README.md
   `Content-Length`, `Host`, `Connection`, `Transfer-Encoding` are not forwarded; a body is streamed without back-pressure.
 - **Application menu accelerators** are matched by a message hook for typed keys; a key sent through the DevTools protocol
   (the e2e harness) reaches the shell as an unhandled key event and is matched there.
-- **`OMP_GUI_TEST_SHELL_FAIL_START=1`** (test seam): the shell exits 1 right after CEF initialised, before `app.init` is
+- **`MOMO_TEST_SHELL_FAIL_START=1`** (test seam): the shell exits 1 right after CEF initialised, before `app.init` is
   answered, so the installer's swap-back path can be exercised. The "app started" mark (`<userData>/app-started.json`) is
   written by the app's main script, not by the shell.
 - **macOS helpers**: with the launcher layout the shell runs as `Contents/MacOS/momo-shell`, and CEF names its helpers
@@ -628,7 +628,7 @@ What the Rust shell does differently from this table or from Electron. README.md
   back on any failure) and opened with `open -n`. swap.log lines: `swap <date>: start check <bundle> -> <bundle>`, then
   `started` | `start failed; the swap restores` | `rollback: ending <pids>`, `fetching <tag>`, `download ok <bytes>`,
   `sha512 ok`, `staged <path>`, `verified`, `swapped`, `opened`, and `start failed; previous app restored` or
-  `start failed; restore failed: <why>`. Test seams (only beside `OMP_GUI_TEST_USER_DATA_DIR`):
+  `start failed; restore failed: <why>`. Test seams (only beside `MOMO_TEST_USER_DATA_DIR`):
   `MOMO_LAUNCHER_RELEASE_URL` (the API base) and `MOMO_LAUNCHER_START_WAIT_S`. Compiled on macOS by CI only.
 - **Diagnostics**: `MOMO_SHELL_TRACE=1` logs every host request (`host.request`); a Rust panic writes
   `%TEMP%/momo-shell-panic.log`.

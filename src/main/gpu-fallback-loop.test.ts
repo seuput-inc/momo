@@ -40,7 +40,7 @@ async function event(op: string, args: object = {}): Promise<void> {
 
 const gpuEvents = {
 	handleGpuProcessGone: (details: typeof crash) =>
-		event("crash", { ...details, now: Date.now(), testLaunch: process.env.OMP_GUI_HEADLESS === "1" }),
+		event("crash", { ...details, now: Date.now(), testLaunch: process.env.MOMO_HEADLESS === "1" }),
 	confirmHardwareTrial: () => event("healthy"),
 };
 
@@ -142,10 +142,10 @@ describe("GPU crash relaunch", () => {
 		expect(electron.relaunches).toBe(0);
 	});
 
-	it("never relaunches a test launch (OMP_GUI_HEADLESS): nothing follows the new process, which outlives the test", async () => {
+	it("never relaunches a test launch (MOMO_HEADLESS): nothing follows the new process, which outlives the test", async () => {
 		// Seen under parallel e2e load: the GPU helper crashed, the app relaunched and exited, Playwright's page went
 		// with it ("Target page, context or browser has been closed") and the relaunched app kept running unwatched.
-		vi.stubEnv("OMP_GUI_HEADLESS", "1");
+		vi.stubEnv("MOMO_HEADLESS", "1");
 		try {
 			const gpu = await launch();
 			await gpu.handleGpuProcessGone(crash);

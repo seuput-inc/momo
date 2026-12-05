@@ -155,9 +155,9 @@ beforeEach(async () => {
 	await writeFile(join(dir, "recall.json"), JSON.stringify({ url, dataDir }));
 	hub = new McpHub({ memoryStateFile: join(dir, "recall.json") }, client);
 	const env = await hub.ompEnv();
-	if (!env.OMP_GUI_MCP_HUB || !env.OMP_GUI_MCP_AUTH) throw new Error("The fixture MCP hub did not listen");
-	endpoint = `${env.OMP_GUI_MCP_HUB}/memory`;
-	authorization = env.OMP_GUI_MCP_AUTH;
+	if (!env.MOMO_MCP_HUB || !env.MOMO_MCP_AUTH) throw new Error("The fixture MCP hub did not listen");
+	endpoint = `${env.MOMO_MCP_HUB}/memory`;
+	authorization = env.MOMO_MCP_AUTH;
 });
 afterEach(async () => {
 	await hub.kill();

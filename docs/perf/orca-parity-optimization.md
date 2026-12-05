@@ -38,7 +38,7 @@ Opening 6–15+ concurrent sessions in Momo today causes severe RAM accumulation
 3. **Eliminate N+1 Hub Round-Trip in `pool/api.rs` (`memory_tabs`)**:
    - Factor `Pool::is_quiet(&self, tab: &str, sleepable: bool)` so `memory_tabs()` reuses its batch `self.facts(&tabs)` result in a single round-trip instead of calling `self.facts(&[tab])` per tab.
 4. **Rust Per-Session Process-Tree Memory & CPU Accounting RPC (`native/momo/crates/core/src/procs/accounting.rs`)**:
-   - Register `procs.sessionFootprints`: scans OS processes in Rust, groups tagged trees (`OMP_GUI_SESSION_TAG`), separates `omp` vs child processes vs `conhost.exe` vs stock shared workers (`__omp_worker_`), aggregates working set / `phys_footprint` bytes and CPU ms, flags `hasBlockingChildren` and `overBudget` spikes, reports orphaned tagged processes from closed/crashed sessions, and bounds output to top-K processes per session (never exposing argv).
+   - Register `procs.sessionFootprints`: scans OS processes in Rust, groups tagged trees (`MOMO_SESSION_TAG`), separates `omp` vs child processes vs `conhost.exe` vs stock shared workers (`__omp_worker_`), aggregates working set / `phys_footprint` bytes and CPU ms, flags `hasBlockingChildren` and `overBudget` spikes, reports orphaned tagged processes from closed/crashed sessions, and bounds output to top-K processes per session (never exposing argv).
 
 **Estimated Phase 1 Impact:**
 - **RAM:** **60–80% reduction** in idle background sidecar RAM on multi-session workloads (e.g., 12 open tabs with 2 active: ~4.2 GiB -> ~0.9–1.3 GiB once wired in Phase 2).
