@@ -384,13 +384,16 @@ describe("control socket", () => {
 			expect(own[CONTROL_DIR_ENV]).toBeTruthy();
 			expect(process.env[CONTROL_SOCKET_ENV]).toBeUndefined();
 			// A session or terminal run for a paired device or the phone page learns nothing of it.
-			expect(controlEnvFor(true)).toEqual({ MOMO_CONTROL_OFF: "1" });
+			expect(controlEnvFor(true)).toEqual({
+				MOMO_CLI_COMMAND: expect.stringMatching(/momo(?:\.exe)?$/),
+				MOMO_CONTROL_OFF: "1",
+			});
 			const handle = await starting;
 			if (handle === null) throw new Error("did not start");
 			expect(handle.socket).toBe(own[CONTROL_SOCKET_ENV]);
 			expect(handle.dir).toBe(own[CONTROL_DIR_ENV]);
 			await handle.close();
-			expect(controlEnvFor(false)).toEqual({});
+			expect(controlEnvFor(false)).toEqual({ MOMO_CLI_COMMAND: expect.stringMatching(/momo(?:\.exe)?$/) });
 		});
 
 		it("publishes endpoint.json and removes it, and the socket, on close", async () => {
@@ -428,7 +431,7 @@ describe("control socket", () => {
 			});
 			expect(handle).toBeNull();
 			expect(lines).toHaveLength(1);
-			expect(controlEnvFor(false)).toEqual({});
+			expect(controlEnvFor(false)).toEqual({ MOMO_CLI_COMMAND: expect.stringMatching(/momo(?:\.exe)?$/) });
 		});
 	});
 

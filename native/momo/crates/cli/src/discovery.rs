@@ -73,7 +73,12 @@ fn paths(name: &str, actions: &[&str]) -> Vec<Vec<String>> {
     } else {
         actions
             .iter()
-            .map(|action| vec![name.to_owned(), (*action).to_owned()])
+            .map(|action| {
+                std::iter::once(name)
+                    .chain(action.split_whitespace())
+                    .map(str::to_owned)
+                    .collect()
+            })
             .collect()
     }
 }

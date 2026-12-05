@@ -1348,6 +1348,7 @@ version = "0.1.0"
 dependencies = [
  "libc",
  "momo-checks",
+ "serde",
  "serde_json",
  "tokio",
 ]

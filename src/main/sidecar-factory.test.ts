@@ -203,9 +203,13 @@ describe("localSidecarFactory", () => {
 			create("/w/alpha", "agent", false, { deviceId: "peer-1", name: "Laptop", hostName: "Desk" });
 			create("/w/alpha", "agent", false, undefined, true);
 			const [own, device, phone] = created.map(options => options.controlEnv?.());
-			expect(own).toEqual({ MOMO_SOCKET: "/s/control.sock", MOMO_CONTROL_DIR: "/s" });
-			expect(device).toEqual({ MOMO_CONTROL_OFF: "1" });
-			expect(phone).toEqual({ MOMO_CONTROL_OFF: "1" });
+			expect(own).toEqual({
+				MOMO_CLI_COMMAND: expect.stringMatching(/momo(?:\.exe)?$/),
+				MOMO_SOCKET: "/s/control.sock",
+				MOMO_CONTROL_DIR: "/s",
+			});
+			expect(device).toEqual({ MOMO_CLI_COMMAND: expect.stringMatching(/momo(?:\.exe)?$/), MOMO_CONTROL_OFF: "1" });
+			expect(phone).toEqual({ MOMO_CLI_COMMAND: expect.stringMatching(/momo(?:\.exe)?$/), MOMO_CONTROL_OFF: "1" });
 			const tag = created[0]?.wslProject?.tabTag;
 			expect(tag).toHaveLength(32);
 			expect(created[1]?.wslProject).toBeUndefined();

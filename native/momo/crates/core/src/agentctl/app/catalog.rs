@@ -194,7 +194,7 @@ pub fn shipped<P: AppPorts>() -> Registry<P> {
             .manage(Manage::Lifts(r##"the session is not lost: it can be handed back"##)),
         action("sessions.dump_bundle", "sessions", r##"Save a diagnostic bundle as a zip file and return its path: stock's /dump archive of an open session plus Momo's own diagnostics text. Anonymized by default (message contents redacted); pass anonymized:false only when the person asked for the raw transcript. Writes to path, else the Downloads folder. Needs the session open in a tab; defaults to this session."##, json!({"type":"object","properties":{"session":{"type":"string","minLength":1,"maxLength":4096,"description":"Session file path (.jsonl) of an open session, from sessions.saved. Default: this session. A session the person hid from agents is refused."},"anonymized":{"type":"boolean","description":"Default true: stock's /dump anon. false: /dump all, the raw transcript."},"path":{"type":"string","minLength":1,"maxLength":4096,"description":"Absolute path of the zip to write (.zip is added when missing). Default: the Downloads folder."}},"additionalProperties":false}), Tier::Change, |ctx, args| Box::pin(h_sessions_dump_bundle(ctx, args))),
         action("ui.open_system_privacy", "ui", r##"Open a macOS Privacy & Security pane in System Settings (Accessibility, Screen Recording, ...). It only opens the pane: the person toggles the switch, you cannot. macOS only."##, json!({"type":"object","properties":{"pane":{"type":"string","enum":["accessibility","screen_recording","input_monitoring","automation","full_disk_access","files_and_folders","microphone","camera"]}},"required":["pane"],"additionalProperties":false}), Tier::Change, |ctx, args| Box::pin(h_ui_open_system_privacy(ctx, args))),
-        action("sidebar.projects", "sidebar", r##"The projects listed in the sidebar of the computer this session runs on (a paired host's own when it runs there): folder path, name, and whether the folder is gone; for this computer also its pin and its own name. Use the paths with the other sidebar.* actions."##, json!({"type":"object","properties":{},"additionalProperties":false}), Tier::Read, |ctx, args| Box::pin(h_sidebar_projects(ctx, args))),
+        action("sidebar.projects", "sidebar", r##"The projects listed in the sidebar of the computer this session runs on (a paired host's own when it runs there): folder path, name, and whether the folder is gone; for this computer also its pin and its own name. Use the paths with the other sidebar.* actions."##, json!({"type":"object","properties":{"device":{"type":"string","minLength":1,"maxLength":200},"rows":{"type":"boolean"}},"additionalProperties":false}), Tier::Read, |ctx, args| Box::pin(h_sidebar_projects(ctx, args))),
         action("sidebar.add_project", "sidebar", r##"List a folder as a project in the sidebar of the computer this session runs on (the 'Add new project' / open-folder path; a folder removed before comes back). path is absolute. A linked worktree lists its main checkout."##, json!({"type":"object","properties":{"path":{"type":"string","minLength":1,"maxLength":4096,"description":"Absolute folder path."}},"required":["path"],"additionalProperties":false}), Tier::Change, |ctx, args| Box::pin(h_sidebar_add_project(ctx, args))),
         action("sidebar.remove_project", "sidebar", r##"Remove projects from the sidebar of the computer this session runs on, as the project menu's Delete does without its 'also delete saved sessions' box ticked. No folder and no session is touched; opening the folder again in Momo lists it again. path or paths must be listed by sidebar.projects: any other path is reported and left alone."##, json!({"type":"object","properties":{"path":{"type":"string","minLength":1,"maxLength":4096,"description":"One project folder path."},"paths":{"type":"array","items":{"type":"string","maxLength":4096},"maxItems":50,"description":"Several project folder paths."}},"additionalProperties":false}), Tier::Change, |ctx, args| Box::pin(h_sidebar_remove_project(ctx, args))),
         action("sidebar.pin_project", "sidebar", r##"Pin or unpin a project in this computer's sidebar (the project menu's Pin / Unpin; pinned projects stay on top). path must be listed by sidebar.projects."##, json!({"type":"object","properties":{"path":{"type":"string","minLength":1,"maxLength":4096,"description":"Project folder path, as sidebar.projects lists it."},"pinned":{"type":"boolean"}},"required":["path","pinned"],"additionalProperties":false}), Tier::Change, |ctx, args| Box::pin(h_sidebar_pin_project(ctx, args))),
@@ -1259,16 +1259,20 @@ fn string_list(value: Option<&Value>) -> Vec<String> {
 }
 
 /// The sidebar project list of the caller's computer: this one, or the paired host's own (the channel routes by `device`).
-async fn send_sidebar_projects<P: AppPorts>(ctx: &Ctx<P>, request: Value) -> Result<Value, Fault> {
+async fn send_sidebar_projects<P: AppPorts>(
+    ctx: &Ctx<P>,
+    device: Option<&str>,
+    request: Value,
+) -> Result<Value, Fault> {
     let mut args = vec![request];
-    if let Some(device) = ctx.device() {
+    if let Some(device) = device {
         args.push(json!(device));
     }
     ctx.invoke(SIDEBAR_PROJECTS_COMMAND, args).await
 }
 
 async fn read_sidebar_projects<P: AppPorts>(ctx: &Ctx<P>) -> Result<Value, Fault> {
-    send_sidebar_projects(ctx, json!({"action": "get"})).await
+    send_sidebar_projects(ctx, ctx.device(), json!({"action": "get"})).await
 }
 
 fn project_rows(state: &Value) -> Vec<&Map<String, Value>> {
@@ -2046,14 +2050,43 @@ async fn h_omp_bridge_health<P: AppPorts>(ctx: Ctx<P>, _args: Args) -> Done {
     Ok(ActionResult::text(lines.join("\n")))
 }
 
-async fn h_sidebar_projects<P: AppPorts>(ctx: Ctx<P>, _args: Args) -> Done {
-    let state = read_sidebar_projects(&ctx).await?;
-    let view = if ctx.device().is_some() {
+async fn h_sidebar_projects<P: AppPorts>(ctx: Ctx<P>, args: Args) -> Done {
+    let device = str_arg(&args, "device").or(ctx.device());
+    let rows_only = args.get("rows") == Some(&Value::Bool(true));
+    let request = if rows_only {
+        json!({"action":"get", "registeredOnly":true})
+    } else {
+        json!({"action":"get"})
+    };
+    let state = send_sidebar_projects(&ctx, device, request).await?;
+    let view = if device.is_some() {
         None
     } else {
         Some(ctx.sidebar_view())
     };
-    let projects = project_rows(&state);
+    let mut projects = project_rows(&state);
+    let foreign = string_list(state.get("foreign"));
+    projects.retain(|p| {
+        !foreign
+            .iter()
+            .any(|path| p.get("path").and_then(Value::as_str) == Some(path.as_str()))
+    });
+    if rows_only {
+        let rows: Vec<_> = projects
+            .iter()
+            .filter_map(|project| {
+                let path = project.get("path")?.as_str()?;
+                let name = view
+                    .as_ref()
+                    .and_then(|v| v.aliases.get(path))
+                    .map(String::as_str)
+                    .or_else(|| state["layout"]["groupAliases"].get(path)?.as_str())
+                    .unwrap_or_else(|| path_base_name(path));
+                Some(json!({"id":path,"name":name,"path":path}))
+            })
+            .collect();
+        return Ok(ActionResult::text(json!(rows).to_string()));
+    }
     let rows = &projects[..projects.len().min(SIDEBAR_LIST_MAX)];
     let more = projects.len() - rows.len();
     let listed = if rows.is_empty() {
@@ -2116,7 +2149,7 @@ async fn h_sidebar_add_project<P: AppPorts>(ctx: Ctx<P>, args: Args) -> Done {
     let before: HashSet<String> = project_paths(&read_sidebar_projects(&ctx).await?)
         .into_iter()
         .collect();
-    send_sidebar_projects(&ctx, json!({"action": "add", "path": path})).await?;
+    send_sidebar_projects(&ctx, ctx.device(), json!({"action": "add", "path": path})).await?;
     // A read also notices a folder that is not on disk.
     let after = read_sidebar_projects(&ctx).await?;
     let added: Vec<&Map<String, Value>> = project_rows(&after)
@@ -2171,7 +2204,12 @@ async fn h_sidebar_remove_project<P: AppPorts>(ctx: Ctx<P>, args: Args) -> Done 
         return Err(refusal(not_listed_text(&unknown)));
     }
     for path in &known {
-        send_sidebar_projects(&ctx, json!({"action": "remove", "path": path})).await?;
+        send_sidebar_projects(
+            &ctx,
+            ctx.device(),
+            json!({"action": "remove", "path": path}),
+        )
+        .await?;
     }
     Ok(ActionResult::changed(
         format!(

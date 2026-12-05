@@ -107,7 +107,7 @@ export interface SidebarProjectsState {
 }
 
 export type SidebarProjectsRequest =
-	| { action: "get" }
+	| { action: "get"; registeredOnly?: boolean }
 	| { action: "add"; path: string }
 	| { action: "remove"; path: string }
 	| { action: "layout"; change: SidebarLayoutChange };

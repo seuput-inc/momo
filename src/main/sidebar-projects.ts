@@ -216,8 +216,8 @@ export class SidebarProjects {
 			layout.write(this.#scope(prefs).change(request.change, prefs));
 			this.layoutChanged();
 		}
-		// A read also notices a session folder or a project folder that went (or came back) since the last pass.
-		else await this.sync();
+		// The sidebar refreshes folder status. CLI discovery only needs the registered paths.
+		else if (!request.registeredOnly) await this.sync();
 		await this.#refreshProfiles();
 		return this.state();
 	}

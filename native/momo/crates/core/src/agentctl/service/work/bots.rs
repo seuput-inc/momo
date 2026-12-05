@@ -5,7 +5,7 @@
 //! V1 subscribers get `botsChanged {state}` or `botsShared {change}`. A paused bot's chats are in `Host::held`:
 //! a report to one is kept in the mail outbox and handed over by the pass its resume runs.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
@@ -1203,6 +1203,45 @@ impl AgentControl {
                     .open_home_chat(&wanted()?.id, args.action == "new_chat")
                     .await?;
                 Ok(home["path"].as_str().unwrap_or_default().to_owned())
+            }
+            "workers" => {
+                let Some(bot) = own() else {
+                    return fail("Worker lists belong to a bot's own chat.");
+                };
+                let mut visible_paths = HashMap::new();
+                let mut rows = Vec::new();
+                for worker in &bot.workers {
+                    let tab = worker_tab(worker, tabs);
+                    if tab.is_some_and(|tab| self.refuse_hidden(tab, caller).is_err()) {
+                        continue;
+                    }
+                    if worker.device.is_some() || tab.is_none() {
+                        let paths = match visible_paths.entry(worker.device.as_deref()) {
+                            std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+                            std::collections::hash_map::Entry::Vacant(entry) => {
+                                let stored =
+                                    self.host.stored(worker.device.as_deref(), None).await?;
+                                entry.insert(
+                                    stored
+                                        .into_iter()
+                                        .filter(|row| !row.hidden)
+                                        .map(|row| row.path)
+                                        .collect::<HashSet<_>>(),
+                                )
+                            }
+                        };
+                        let path = tab
+                            .and_then(|tab| tab.session_path.as_deref())
+                            .unwrap_or(&worker.session);
+                        if !paths.contains(path) {
+                            continue;
+                        }
+                    }
+                    let mut row = worker_json(worker, tabs);
+                    row.as_object_mut().unwrap().remove("openedBySession");
+                    rows.push(row);
+                }
+                Ok(json!(rows).to_string())
             }
             "pause" | "resume" => {
                 let bot = wanted()?;
@@ -2865,14 +2904,18 @@ pub(in crate::agentctl::service) fn worker_seen(
     }
 }
 
-/// One of a bot's workers as the state carries it (`BotWorker` of `src/shared/bots.ts`): the record, and what its tab on
-/// this computer does now (`working`, `idle`, or `closed` when no tab holds it).
-fn worker_json(worker: &BotWorker, tabs: &[ControlTab]) -> Value {
-    let tab = tabs.iter().find(|tab| {
+fn worker_tab<'a>(worker: &BotWorker, tabs: &'a [ControlTab]) -> Option<&'a ControlTab> {
+    tabs.iter().find(|tab| {
         tab.device == worker.device
             && (tab.session_path.as_deref() == Some(worker.session.as_str())
                 || tab.tab_id == worker.session)
-    });
+    })
+}
+
+/// One of a bot's workers as the state carries it (`BotWorker` of `src/shared/bots.ts`): the record, and what its tab on
+/// this computer does now (`working`, `idle`, or `closed` when no tab holds it).
+fn worker_json(worker: &BotWorker, tabs: &[ControlTab]) -> Value {
+    let tab = worker_tab(worker, tabs);
     let mut value = serde_json::to_value(worker).unwrap_or(Value::Null);
     value["state"] = json!(match tab {
         Some(tab) if tab.busy => "working",

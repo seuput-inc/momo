@@ -268,7 +268,13 @@ impl ToolExecutor for LocalToolExecutor {
                 "read_file" => Ok(exec_read_file(&root, &invocation.arguments, &policy)),
                 "write_file" => Ok(exec_write_file(&root, &invocation.arguments, &policy)),
                 "list_dir" => Ok(exec_list_dir(&root, &invocation.arguments, &policy)),
-                "run_command" => Ok(exec_run_command(&root, &invocation.arguments, &policy).await),
+                "run_command" => Ok(exec_run_command(
+                    &root,
+                    &invocation.arguments,
+                    &policy,
+                    &invocation.control_env,
+                )
+                .await),
                 other => Ok(tool_err(format!("unknown built-in tool `{other}`"))),
             }
         })
@@ -510,6 +516,7 @@ async fn exec_run_command(
     root: &Path,
     args: &Value,
     policy: &LocalToolPolicy,
+    control_env: &std::collections::BTreeMap<String, String>,
 ) -> ToolExecutionResult {
     if !policy.allow_run_command {
         return tool_err("run_command is disabled by LocalToolPolicy".to_owned());
@@ -546,6 +553,8 @@ async fn exec_run_command(
         c
     };
 
+    crate::agent::backends::detect::clear_control_locators(&mut cmd);
+    cmd.envs(control_env);
     cmd.current_dir(&effective_cwd)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -677,6 +686,7 @@ mod tests {
 
     fn invoke(cwd: &Path, name: &str, arguments: Value) -> ToolInvocation {
         ToolInvocation {
+            control_env: Default::default(),
             call_id: "call-1".to_owned(),
             name: name.to_owned(),
             arguments,
@@ -797,6 +807,25 @@ mod tests {
         // An ordinary turn's command runs as it always did.
         let free = crate::agent::permission_scope::scoped_arguments(None, "run_command", &input);
         assert_eq!(free, input);
+    }
+
+    #[tokio::test]
+    async fn project_discovery_env_reaches_the_direct_api_shell() {
+        let ws = tempfile::tempdir().unwrap();
+        let command = if cfg!(windows) {
+            "echo %MOMO_CLI_COMMAND%"
+        } else {
+            "echo \"$MOMO_CLI_COMMAND\""
+        };
+        let mut call = invoke(ws.path(), "run_command", json!({"command":command}));
+        call.control_env
+            .insert("MOMO_CLI_COMMAND".into(), "fixture momo".into());
+        let result = LocalToolExecutor::default().execute(call).await.unwrap();
+        assert!(
+            !result.is_error && result.output.contains("fixture momo"),
+            "{}",
+            result.output
+        );
     }
 
     #[tokio::test]

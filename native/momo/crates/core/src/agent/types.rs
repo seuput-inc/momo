@@ -9,6 +9,31 @@ use serde_json::Value;
 
 use super::speed::SpeedMode;
 
+/// Only the local CLI and its public locators cross into an agent shell.
+pub(crate) fn control_env(source: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+    let keys: &[&str] = if source.get("MOMO_CONTROL_OFF").is_some_and(|s| s == "1") {
+        &["MOMO_CLI_COMMAND", "MOMO_CONTROL_OFF"]
+    } else {
+        &["MOMO_CLI_COMMAND", "MOMO_CONTROL_DIR", "MOMO_SOCKET"]
+    };
+    keys.iter()
+        .filter_map(|&key| source.get(key).map(|value| (key.to_owned(), value.clone())))
+        .collect()
+}
+
+#[cfg(test)]
+#[test]
+fn control_env_only_includes_public_locators() {
+    let env = BTreeMap::from([
+        ("MOMO_CLI_COMMAND".into(), "momo.exe".into()),
+        ("MOMO_CONTROL_DIR".into(), "dir".into()),
+        ("MOMO_HUB_TOKEN".into(), "fixture".into()),
+    ]);
+    let kept = control_env(&env);
+    assert_eq!(kept.len(), 2);
+    assert!(!kept.contains_key("MOMO_HUB_TOKEN"));
+}
+
 /// Top-level execution backend family.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

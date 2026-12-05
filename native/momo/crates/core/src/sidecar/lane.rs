@@ -578,6 +578,8 @@ pub struct OpenParams {
     /// Optional sub-provider identifier (e.g. OpenRouter upstream provider).
     #[serde(default)]
     pub sub_provider: Option<String>,
+    #[serde(default)]
+    pub control_env: BTreeMap<String, String>,
     /// Optional isolated environment variables bound to `account_id`.
     #[serde(default)]
     pub isolated_env: BTreeMap<String, String>,
@@ -1100,6 +1102,7 @@ impl Lane {
                     params.resume_handle,
                 )
                 .with_saved_title(params.session_title, params.session_title_source.as_deref());
+                agent.control_env = crate::agent::types::control_env(&params.control_env);
                 agent.accounts_override = params
                     .accounts_dir
                     .as_deref()

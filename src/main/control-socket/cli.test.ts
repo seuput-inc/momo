@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { chmodSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -8,6 +8,7 @@ import type { ToolOutcome } from "../agent-control/service";
 import { nativeBinPath } from "../native-bin";
 import type { TabActivity } from "../sidecar-pool";
 import type { ControlBackend, OutsideCaller } from "./backend";
+import { controlEnvFor } from "./env";
 import { type ControlSocketHandle, startControlSocket } from "./index";
 
 // The `momo` CLI (Rust, native/momo/crates/cli) against main's own control socket: what a script sees (output,
@@ -72,10 +73,14 @@ describe("momo CLI", () => {
 	function momo(dir: string, args: string[], options: { env?: NodeJS.ProcessEnv; stdin?: string } = {}) {
 		const env: NodeJS.ProcessEnv = { ...process.env, MOMO_CONTROL_DIR: dir, ...options.env };
 		// A test run from inside an Momo session must never reach that app.
-		for (const name of ["MOMO_SOCKET", "MOMO_CALLER", "MOMO_CONTROL_OFF"])
+		for (const name of ["MOMO_CLI_COMMAND", "MOMO_SOCKET", "MOMO_CALLER", "MOMO_CONTROL_OFF"])
 			if (options.env?.[name] === undefined) delete env[name];
 		const { promise, resolve, reject } = Promise.withResolvers<Run>();
-		const child = spawn(binary, args, { env, cwd: userData, stdio: ["pipe", "pipe", "pipe"] });
+		const child = spawn(env.MOMO_CLI_COMMAND ?? binary, args, {
+			env,
+			cwd: userData,
+			stdio: ["pipe", "pipe", "pipe"],
+		});
 		let stdout = "";
 		let stderr = "";
 		child.stdout.setEncoding("utf8").on("data", (text: string) => {
@@ -91,6 +96,20 @@ describe("momo CLI", () => {
 		child.stdin.end(options.stdin ?? "");
 		return promise;
 	}
+
+	it("discovers the running app and embedded skills from an isolated provider home", async () => {
+		const { dir } = await start();
+		const isolated = join(userData, "accounts", "antigravity", "acc-1");
+		mkdirSync(isolated, { recursive: true });
+		const env = { ...controlEnvFor(false), HOME: isolated, USERPROFILE: isolated };
+		expect((await momo(dir, ["app", "sidebar.projects"], { env })).code).toBe(0);
+		expect(backend.calls[0]?.args).toEqual({ action: "sidebar.projects" });
+		const legacy = await momo(dir, ["app", "sidebar.projects"], {
+			env: { ...env, MOMO_CONTROL_DIR: undefined, MOMO_SOCKET: undefined },
+		});
+		expect(legacy.code).toBe(0);
+		expect((await momo(dir, ["skills", "get", "momo"], { env })).stdout).toContain("## Tools");
+	});
 
 	it("runs a tool as the named caller from its folder and prints the tool's text", async () => {
 		const { dir } = await start();

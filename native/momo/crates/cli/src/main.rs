@@ -36,7 +36,11 @@ fn main() {
     let env: HashMap<String, String> = std::env::vars_os()
         .map(|(k, v)| {
             (
-                k.to_string_lossy().into_owned(),
+                if cfg!(windows) {
+                    k.to_string_lossy().to_ascii_uppercase()
+                } else {
+                    k.to_string_lossy().into_owned()
+                },
                 v.to_string_lossy().into_owned(),
             )
         })

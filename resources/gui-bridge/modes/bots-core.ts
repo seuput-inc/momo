@@ -120,6 +120,7 @@ export function botSection(bot: BotContext["bot"], soul: string | null): string 
 	return [
 		"<momo-bot>",
 		fillSection(SECTION.intro, { name: bot.name, folder: bot.folder }),
+		SECTION.tools,
 		...SECTION.rules,
 		bot.firstRun ? `${who}\n${SECTION.firstRun.join("\n")}` : who,
 		"</momo-bot>",

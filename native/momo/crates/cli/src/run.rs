@@ -894,7 +894,22 @@ pub fn run(argv: &[String], io: &mut Io) -> i32 {
     };
     let mut conn = match connect(&command, io) {
         Ok(conn) => conn,
-        Err(Opened::Refused(refused)) => return not_running(io, command.json, &refused),
+        Err(Opened::Refused(refused)) => {
+            if command.name == "repo"
+                && command.socket.is_none()
+                && body["args"]["args"].get("device").is_none()
+                && refused.reason == "app_not_running"
+                && let Some(rows) = crate::endpoint::saved_projects(io)
+            {
+                put(
+                    io.stderr,
+                    "momo: showing saved local projects (Momo is offline).\n",
+                );
+                put(io.stdout, &line(rows.to_string()));
+                return EXIT_OK;
+            }
+            return not_running(io, command.json, &refused);
+        }
         Err(Opened::HelloFailed(response)) => {
             return failure(io, command.json, response.get("error"), &About::default());
         }
@@ -938,6 +953,23 @@ pub fn run(argv: &[String], io: &mut Io) -> i32 {
         }
         put(io.stderr, &line(format!("momo: {text}")));
         return EXIT_FAILED;
+    }
+    if command.json && matches!(command.name, "repo" | "device") {
+        let text = js_str(field(result, "text"));
+        let value = if command.name == "device" {
+            crate::discovery::devices(&text)
+        } else if let Ok(rows @ Value::Array(_)) = serde_json::from_str(&text) {
+            rows
+        } else {
+            return refuse(
+                io,
+                true,
+                json!({"code":"invalid_response","message":"Expected registered project rows"}),
+                EXIT_FAILED,
+            );
+        };
+        put(io.stdout, &line(value.to_string()));
+        return EXIT_OK;
     }
     if command.render == Render::Forward && method == "tool" {
         let text = js_str(field(result, "text"));

@@ -1639,6 +1639,7 @@ export class SidecarManager extends EventEmitter {
 					isNew: this.#isNew,
 					sessionPath: this.#sessionPath,
 					eventFilter: Object.keys(AGENT_EVENT_TYPES),
+					controlEnv: options.controlEnv?.(),
 					itemWorkerTab: options.itemWorkerTab,
 					itemWorkerPeer: options.itemWorkerPeer,
 					itemsFile: options.itemsFile,

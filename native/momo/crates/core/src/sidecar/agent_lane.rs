@@ -1486,6 +1486,7 @@ pub(super) struct AgentBackend {
     pub account_id: Option<String>,
     pub model: Option<String>,
     pub sub_provider: Option<String>,
+    pub control_env: BTreeMap<String, String>,
     pub isolated_env: BTreeMap<String, String>,
     pub direct_api: Option<DirectApiConfig>,
     pub resume_handle: Option<ResumeHandle>,
@@ -1594,6 +1595,7 @@ impl AgentBackend {
             account_id: None,
             model,
             sub_provider: None,
+            control_env: BTreeMap::new(),
             isolated_env: BTreeMap::new(),
             direct_api,
             judge: Default::default(),
@@ -2715,6 +2717,7 @@ impl AgentBackend {
             // A switched worker's pending Antigravity conversation (`hold_worker_mark`) still gets what was handed over.
             spec.initial_history.clone_from(&self.handoff_history);
         }
+        spec.env.clone_from(&self.control_env);
         spec.isolated_env = self.own_isolated_env();
         spec.api_config = self.own_api_config();
         spec
@@ -3112,6 +3115,7 @@ impl AgentBackend {
                         }
                     };
                     let mut spec = SessionSpec::new(tab, PathBuf::from(cwd));
+                    spec.env.clone_from(&self.control_env);
                     spec.backend = Some(target_backend);
                     spec.account_id = Some(target_account_id.clone());
                     spec.model = Some(model_id.clone());
@@ -4224,6 +4228,10 @@ impl AgentBackend {
     fn standing_instructions(&self) -> Option<String> {
         let backend = crate::agent::backend_display_name(self.backend);
         let parts: Vec<String> = [
+            (self.bot.is_none()
+                && self.control_env.contains_key("MOMO_CLI_COMMAND")
+                && super::bot_rules::takes_instructions(self.backend))
+            .then(|| super::bot_rules::discovery_tools().to_owned()),
             self.bot
                 .as_ref()
                 .map(|bot| super::bot_rules::instructions(bot, backend)),
@@ -5222,6 +5230,32 @@ mod tests {
             },
         })
         .to_string()
+    }
+
+    #[test]
+    fn isolated_project_discovery_reaches_each_provider_session() {
+        for provider in [
+            crate::agent::ProviderCliKind::ClaudeCode,
+            crate::agent::ProviderCliKind::Codex,
+            crate::agent::ProviderCliKind::Antigravity,
+        ] {
+            let mut lane = AgentBackend::new(BackendId::ProviderCli(provider), None, None, None);
+            lane.control_env = BTreeMap::from([
+                ("MOMO_CLI_COMMAND".into(), "/bin/momo".into()),
+                ("MOMO_CONTROL_DIR".into(), "/app/control".into()),
+            ]);
+            lane.isolated_env
+                .insert("HOME".into(), "/app/accounts/antigravity/acc-1".into());
+            let spec = lane.build_spec("t", "/repo");
+            assert_eq!(spec.env["MOMO_CONTROL_DIR"], "/app/control");
+            assert_eq!(spec.isolated_env["HOME"], "/app/accounts/antigravity/acc-1");
+            let text = lane.standing_instructions().unwrap();
+            assert!(
+                text.contains("skills get")
+                    && text.contains("repo list")
+                    && text.contains("items.sqlite3")
+            );
+        }
     }
 
     #[tokio::test]

@@ -955,6 +955,18 @@ pub fn detect_direct_api(provider: DirectApiProvider) -> InstalledBackendInfo {
     detect_direct_api_in(provider, |key| std::env::var(key).ok())
 }
 
+/// Host control is selected per lane, never by the shell that started Momo.
+pub(crate) fn clear_control_locators(cmd: &mut Command) {
+    for key in [
+        "MOMO_CONTROL_DIR",
+        "MOMO_SOCKET",
+        "MOMO_CONTROL_OFF",
+        "MOMO_CLI_COMMAND",
+    ] {
+        cmd.env_remove(key);
+    }
+}
+
 /// Builds a `tokio::process::Command` from a resolved [`CliCommandSpec`] with piped stdio and
 /// `kill_on_drop(true)`.
 pub(crate) fn build_tokio_command(
@@ -1013,6 +1025,7 @@ pub(crate) fn build_tokio_command(
             }
         }
     }
+    clear_control_locators(&mut cmd);
     if !env.is_empty() {
         cmd.envs(env);
     }
@@ -1390,6 +1403,9 @@ fn spawn_tracked_child(
     cli_name: &str,
     active: Option<crate::agent::cli_manager::ActiveUse>,
 ) -> Result<(Child, ChildProcessTree), AgentError> {
+    for key in ["MOMO_HUB_TOKEN", "MOMO_CLIENTS_TOKEN", "MOMO_SHELL_TOKEN"] {
+        cmd.env_remove(key);
+    }
     #[cfg(windows)]
     {
         const CREATE_SUSPENDED: u32 = 0x0000_0004;

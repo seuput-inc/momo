@@ -39,6 +39,7 @@ const MEMORY_BYTES_MAX: u64 = 200_000;
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Section {
+    tools: String,
     intro: String,
     rules: Vec<String>,
     soul: String,
@@ -66,6 +67,10 @@ pub(super) fn worker_contract() -> &'static str {
     &CONTRACT
         .get_or_init(|| serde_json::from_str(WORKER_JSON).expect("worker-contract.json"))
         .text
+}
+
+pub(super) fn discovery_tools() -> &'static str {
+    &section_text().tools
 }
 
 fn section_text() -> &'static Section {
@@ -177,6 +182,7 @@ pub(super) fn section(bot: &BotRules, soul: Option<&str>) -> String {
             &[("name", &bot.name), ("folder", &bot.folder)],
         ),
     ];
+    lines.push(words.tools.clone());
     lines.extend(words.rules.iter().cloned());
     lines.push(if bot.first_run {
         format!("{who}\n{}", words.first_run.join("\n"))
@@ -384,6 +390,15 @@ mod tests {
         );
         assert!(BotRules::parse(&json!({ "items": [] })).is_none());
         let text = instructions(&ada("/x/ada", false), "Claude Code");
+        for required in [
+            r#""${MOMO_CLI_COMMAND:-momo}" repo list"#,
+            "skills list",
+            "isolated $HOME",
+            "~/Documents",
+            "items.sqlite3",
+        ] {
+            assert!(text.contains(required), "{required}");
+        }
         assert!(text.starts_with("<momo-bot>"), "{text}");
         assert!(text.contains("This chat runs on Claude Code"), "{text}");
         assert!(takes_instructions(BackendId::ProviderCli(

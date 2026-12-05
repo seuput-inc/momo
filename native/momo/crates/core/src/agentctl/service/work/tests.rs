@@ -1047,6 +1047,50 @@ async fn create_models_reads_only_model_roles_on_the_selected_computer() {
 }
 
 #[tokio::test]
+async fn project_discovery_resolves_a_paired_host_before_reading_its_sidebar() {
+    let mut state = family();
+    state["devices"] = json!([{"id":"mini1","name":"맥미니","state":"online"},{"id":"away1","name":"맥북","state":"offline"}]);
+    let (control, asked) =
+        rig(
+            state,
+            Caps {
+                app_ports: true,
+                ..Default::default()
+            },
+            main_of(|method, args| {
+                (method == "appPorts.invoke").then(|| {
+                assert_eq!(args["args"], json!([{"action":"get","registeredOnly":true},"mini1"]));
+                json!({"projects":[{"path":"/sample"},{"path":"/foreign"}],"foreign":["/foreign"]})
+            })
+            }),
+        );
+    for (name, expected, fails) in [
+        ("맥미니", "sample", false),
+        ("맥북", "offline", true),
+        ("unknown", "No paired device", true),
+    ] {
+        let (text, error) = run(
+            &control,
+            "momo_app",
+            json!({"action":"sidebar.projects","args":{"device":name,"rows":true}}),
+        )
+        .await;
+        assert_eq!(error, fails, "{text}");
+        assert!(text.contains(expected), "{text}");
+        assert!(!text.contains("/foreign"));
+    }
+    assert_eq!(
+        asked
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(m, _)| m == "appPorts.invoke")
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
 async fn an_app_action_runs_a_command_on_another_computer_in_one_background_session() {
     let mut state = family();
     state["devices"] = json!([{ "id": "dev-studio", "name": "Studio", "state": "online" }]);
@@ -3320,6 +3364,22 @@ async fn a_session_a_bots_chat_opened_is_its_worker_with_its_branch() {
     assert_eq!(workers[0]["branch"], "omp/agent/fix");
     assert_eq!(workers[0]["state"], "working");
     assert_eq!(workers[0]["tabId"], "kid1");
+
+    let listing = control
+        .run("reopened", "momo_bot", json!({"action":"workers"}), None)
+        .await;
+    assert!(!listing.is_error, "{}", listing.text);
+    assert!(listing.text.contains("Fix the build"));
+    assert!(!listing.text.contains("openedBySession"));
+    let outside = control
+        .run(
+            "manual",
+            "momo_bot",
+            json!({"action":"workers","bot":"Ada"}),
+            None,
+        )
+        .await;
+    assert!(outside.is_error);
 
     let (restored, _) = rig_files(
         json!({ "tabs": [] }),

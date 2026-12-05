@@ -186,6 +186,10 @@ fn invoke_with(argv: &[&str], dir: &Path, cwd: &Path, env: &[(&str, &str)], inpu
         .map(|(k, v)| (k.to_string(), v.to_string()))
         .collect();
     vars.insert("MOMO_CONTROL_DIR".into(), dir.display().to_string());
+    let home = vars
+        .get("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| dir.to_owned());
     let argv: Vec<String> = argv.iter().map(|a| a.to_string()).collect();
     let code = run(
         &argv,
@@ -201,7 +205,7 @@ fn invoke_with(argv: &[&str], dir: &Path, cwd: &Path, env: &[(&str, &str)], inpu
             } else {
                 "linux"
             },
-            home: dir.to_path_buf(),
+            home,
             cwd: cwd.display().to_string(),
             uid: crate::sys::uid(),
             exit_on_interrupt: false,
@@ -355,7 +359,7 @@ fn agent_context_without_momo_is_the_parsers_own_schema() {
     );
     let text = invoke(&["agent-context"], &none, &none, &[]);
     assert!(
-        text.out.contains("[offline] momo skills list|get"),
+        text.out.contains("[offline] momo skills [list|get]"),
         "{}",
         text.out
     );
@@ -1278,4 +1282,78 @@ fn terminal_reads_and_waits_keep_to_one_run_and_tell_a_restart_and_a_failed_laun
         &[],
     );
     assert_eq!(ran.code, 2, "{}", ran.err);
+}
+
+#[test]
+fn isolated_home_uses_app_locator_and_embedded_skills() {
+    let root = fresh_dir("isolated");
+    let home = root.join("accounts/antigravity/acc-1");
+    fs::create_dir_all(&home).unwrap();
+    let env = [("HOME", home.to_str().unwrap())];
+    assert_eq!(
+        crate::endpoint::control_dir(&HashMap::new(), "darwin", &home),
+        root.join("control")
+    );
+    for (argv, action) in [
+        (vec!["app", "sidebar.projects"], "sidebar.projects"),
+        (
+            vec!["repo", "list", "--on", "맥미니", "--json"],
+            "sidebar.projects",
+        ),
+        (vec!["device", "list"], "remote.devices"),
+    ] {
+        let fake = serve(Box::new(move |req| {
+            assert_eq!(req["args"]["action"], action);
+            if req["args"]["args"]["rows"] == true {
+                assert_eq!(req["args"]["args"]["device"], "맥미니");
+            }
+            answered(
+                req,
+                tool_text(if action == "remote.devices" {
+                    "host dev: 맥미니 (online)"
+                } else {
+                    r#"[{"id":"/sample","name":"sample","path":"/sample"}]"#
+                }),
+            )
+        }));
+        let ran = invoke(&argv, &fake.dir, &home, &env);
+        fake.finish();
+        assert_eq!(ran.code, 0, "{}", ran.err);
+        assert!(ran.out.contains(if action == "remote.devices" {
+            "online"
+        } else {
+            "sample"
+        }));
+    }
+    assert_eq!(invoke(&["skills"], &root, &home, &env).code, 0);
+    assert_eq!(
+        invoke(&["skills", "get", "momo"], &root, &home, &env).code,
+        0
+    );
+    let control = root.join("control");
+    fs::create_dir(&control).unwrap();
+    fs::write(
+        root.join("prefs.json"),
+        r#"{"sidebarProjects":{"projects":[{"path":"/sample"}]}}"#,
+    )
+    .unwrap();
+    fs::create_dir(root.join("items.sqlite3")).unwrap(); // No database is usable.
+    let saved = invoke(&["repo", "list", "--json"], &control, &home, &env);
+    assert_eq!(saved.code, 0);
+    assert_eq!(saved.json()[0]["id"], "/sample");
+    assert_ne!(
+        invoke(&["repo", "list", "--on", "away"], &control, &home, &env).code,
+        0
+    );
+    assert_ne!(
+        invoke(
+            &["repo", "list"],
+            &control,
+            &home,
+            &[("MOMO_CONTROL_OFF", "1")]
+        )
+        .code,
+        0
+    );
+    fs::remove_dir_all(root).unwrap();
 }
