@@ -86,7 +86,7 @@ export interface ToolsAsks {
 	 * Setup's detection of omp: main's resolution (`systemOmp()`), resolved again (`refreshSystemOmp()`) when `fresh`
 	 * (every detection after the launch's first, which follows an install or an update).
 	 */
-	ompResolution(fresh: boolean): Promise<OmpResolution>;
+	ompResolution(fresh: boolean): Promise<OmpResolution | { ok: true; runtime: { bin: string } }>;
 	/** omp became usable: restart the tabs that waited, the stats server. */
 	ompReady(): void | Promise<void>;
 	/** Settles once the first tab is ready or its grace passed (setup's optional installs wait for it). */

@@ -354,3 +354,38 @@ test("first-run: wizard timing on the real omp (fresh agent dir)", async () => {
 		await launched.close();
 	}
 });
+
+test("an empty Accounts registry keeps an installed omp's profile untouched", async () => {
+	const omp = path.join(os.homedir(), ".bun", "bin", process.platform === "win32" ? "omp.exe" : "omp");
+	test.skip(!(await fs.stat(omp).catch(() => null)), "requires installed stock omp");
+	const root = await fs.mkdtemp(path.join(os.tmpdir(), "momo-accountless-"));
+	const desktop = path.join(root, "desktop");
+	const project = path.join(root, "project");
+	const profile = path.join(root, ".omp");
+	let app: ElectronApplication | undefined;
+	try {
+		await Promise.all([fs.mkdir(project), fs.mkdir(desktop)]);
+		await fs.writeFile(
+			path.join(desktop, "accounts.json"),
+			JSON.stringify({ version: 2, revision: 0, accounts: [] }),
+		);
+		app = await launchApp({
+			project,
+			desktop,
+			agent: path.join(profile, "agent"),
+			profile,
+			env: { HOME: root, USERPROFILE: root, PI_CONFIG_DIR: ".omp", MOMO_OMP: omp },
+		});
+		const page = await app.firstWindow();
+		await expect.poll(() => page.evaluate(() => window.omp.models.signedIn())).toBe(false);
+		await expect
+			.poll(() => page.evaluate(() => window.omp.stats.fetch("/")))
+			.toMatchObject({ stopped: true, unavailable: false });
+		await exitApp(app);
+		app = undefined;
+		await expect(fs.stat(profile)).rejects.toMatchObject({ code: "ENOENT" });
+	} finally {
+		if (app) await exitApp(app);
+		await fs.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+	}
+});

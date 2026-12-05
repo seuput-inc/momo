@@ -113,6 +113,7 @@ pub(crate) fn run(call: &Invocation<'_>, cancel: &AtomicBool) -> Outcome {
     for (name, value) in call.env {
         command.env(name, value);
     }
+    crate::run::strip_test_env(&mut command);
     let held = match crate::supervise::spawn_held(
         command,
         program,

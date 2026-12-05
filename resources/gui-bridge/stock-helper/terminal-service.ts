@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { TerminalCheckpoint, TerminalOperation, TerminalSnapshot } from "../../../src/shared/terminal-types";
+import { withoutTestEnv } from "../session-child-env";
 
 export interface PtyOptions {
 	application: string;
@@ -165,7 +166,7 @@ export class TerminalService {
 		};
 		try {
 			void pty
-				.startArgv(entry.options, (error, chunk) => {
+				.startArgv({ ...entry.options, env: withoutTestEnv(entry.options.env) }, (error, chunk) => {
 					if (entry.pty !== pty || this.#entries.get(entry.id) !== entry) return;
 					if (error) entry.error = error.message;
 					else append(chunk);

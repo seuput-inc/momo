@@ -30,6 +30,7 @@
  * The agent's tool calls and their outcome are recorded in `MOMO_TEST_RECORD` as `fixture_autopilot_tool`,
  * approval cards as `fixture_autopilot_card`, what arm and disarm did to the session as `fixture_autopilot_session`.
  */
+
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import { existsSync } from "node:fs";
@@ -95,6 +96,7 @@ import { ensureGuide, fileIo } from "../../resources/gui-bridge/modes/autopilot-
 import { mergeRepeatedEnd } from "../../resources/gui-bridge/modes/autopilot-verify";
 import { goalActiveAtExit, type JournalEntry as RestartJournalEntry } from "../../resources/gui-bridge/restart-core";
 import type { AgentMessage } from "../../src/shared/rpc-types";
+import { fixtureEnv } from "./fixture-env";
 
 /** The fake's own journal entry for the stock Goal's objective and status (stock journals them as `mode_change`). */
 const GOAL_ENTRY = "momo.fixture-goal";
@@ -191,7 +193,7 @@ interface Ctl {
 export function createAutopilotFake(host: AutopilotFakeHost) {
 	const script: Script = (() => {
 		try {
-			return process.env.MOMO_TEST_AUTOPILOT ? (JSON.parse(process.env.MOMO_TEST_AUTOPILOT) as Script) : {};
+			return fixtureEnv.MOMO_TEST_AUTOPILOT ? (JSON.parse(fixtureEnv.MOMO_TEST_AUTOPILOT) as Script) : {};
 		} catch {
 			return {};
 		}

@@ -220,6 +220,22 @@ impl Exec {
     }
 }
 
+/// Host-only QA switches must not reach an agent or an interactive shell, including explicit overrides.
+pub(crate) fn strip_test_env(cmd: &mut std::process::Command) {
+    let keys: Vec<_> = std::env::vars_os()
+        .map(|(key, _)| key)
+        .chain(cmd.get_envs().map(|(key, _)| key.to_owned()))
+        .filter(|key| {
+            key.as_encoded_bytes()
+                .get(..10)
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"MOMO_TEST_"))
+        })
+        .collect();
+    for key in keys {
+        cmd.env_remove(key);
+    }
+}
+
 /// A variable by a name in any case: Windows names are case-insensitive, and a spawn keeps the first spelling in
 /// sorted order ([`Runner::apply_environment`]), which is the upper-case one when it is there.
 pub(crate) fn env_any_case<'a>(env: &'a BTreeMap<String, String>, name: &str) -> Option<&'a str> {

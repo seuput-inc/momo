@@ -21,6 +21,7 @@ import { SCRATCH_ENV } from "../../resources/gui-bridge/modes/scratch-core";
 import type { UserProfile } from "../../resources/gui-bridge/modes/user-profile-contracts";
 import { MOMO_ROLES_ENV } from "../../resources/gui-bridge/momo-role-contracts";
 import type { PromptOriginEnv } from "../../resources/gui-bridge/prompt-origin-contracts";
+import { withoutTestEnv } from "../../resources/gui-bridge/session-child-env";
 import type { AccountRotationMode } from "../shared/account-rotation";
 import { CREDIT_SPEND_OFF_WORDING } from "../shared/credit-spend";
 import { type AgentBrowser, DEFAULT_BROWSER_ENV } from "../shared/default-browser";
@@ -76,7 +77,7 @@ export const SESSION_OWNED_ENV = [
 
 /** `env` without any variable a session owns (`SESSION_OWNED_ENV`). */
 export function withoutSessionEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-	const own = { ...env };
+	const own = withoutTestEnv(env);
 	for (const key of SESSION_OWNED_ENV) delete own[key];
 	return own;
 }

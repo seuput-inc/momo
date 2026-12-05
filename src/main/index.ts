@@ -191,7 +191,14 @@ import { createOmpAccountSwitchHandler } from "./omp-account-switch";
 import { awaitInitialBackendDetection, detectedDefaultAgentBackend, followSetupState } from "./omp-availability";
 import { creditSpendRun } from "./omp-launch";
 import { OMP_PIDS_FILE, OmpProcesses } from "./omp-processes";
-import { ompPackageRoot, ompPathEnv, refreshSystemOmp, systemOmp, TESTED_OMP_VERSION } from "./omp-runtime";
+import {
+	installedOmpPresence,
+	ompPackageRoot,
+	ompPathEnv,
+	refreshSystemOmp,
+	systemOmp,
+	TESTED_OMP_VERSION,
+} from "./omp-runtime";
 import { openLocalPath } from "./open-path";
 import type { LidAwake } from "./power/lid-awake";
 import { createLidAwake } from "./power/lid-awake-runtime";
@@ -1327,6 +1334,7 @@ const appStartup = app.whenReady().then(async () => {
 	]);
 	const initialCwd = startup.cwd;
 	const explicitStartupCwd = startup.explicit ? initialCwd : undefined;
+	const hasOmpAccount = () => accountsBridge.hasEnabledBackend({ kind: "omp" });
 	sessionIndex = new SessionIndex(
 		undefined,
 		initialCwd,
@@ -1335,6 +1343,7 @@ const appStartup = app.whenReady().then(async () => {
 		process.platform === "win32" ? app.getPath("userData") : undefined,
 		botStorage(app.getPath("userData")),
 		app.getPath("userData"),
+		hasOmpAccount,
 	);
 	const sidebarPrefsChanged = () => {
 		for (const win of [...BrowserWindow.getAllWindows(), ...(webHost?.windows.all() ?? [])])
@@ -1496,27 +1505,26 @@ const appStartup = app.whenReady().then(async () => {
 	// FreeToken and colibri on loopback are listed as providers by themselves (src/main/local-engines.ts). A test
 	// launch never probes the developer's real ports unless its spec names a table (MOMO_TEST_LOCAL_ENGINES).
 	const hostModelsChanged = { current: () => {} };
-	const detector = new LocalEngines({
-		...localEngineSettings(process.env, app.isPackaged),
-		start: app.isPackaged || process.env.MOMO_TEST_LOCAL_ENGINES !== undefined,
-		prefs: prefsStore().path,
-		changed: () => {
-			for (const win of BrowserWindow.getAllWindows())
-				if (!win.isDestroyed()) win.webContents.send(IPC_EVENTS.MODELS_CONFIG_CHANGED);
-			for (const win of webHost?.windows.all() ?? [])
-				if (!win.isDestroyed()) win.webContents.send(IPC_EVENTS.MODELS_CONFIG_CHANGED);
-			// Devices showing this computer's providers read them again (the detector is built before `devices`).
-			hostModelsChanged.current();
-		},
-		failed: (error, engine) =>
-			writeRuntimeLog({
-				source: "background-task",
-				message: "local-engine-failed",
-				details: { engine, error },
-			}),
-	});
-	localEngines = detector;
-	detector.open();
+	const createDetector = () =>
+		new LocalEngines({
+			...localEngineSettings(process.env, app.isPackaged),
+			start: app.isPackaged || process.env.MOMO_TEST_LOCAL_ENGINES !== undefined,
+			prefs: prefsStore().path,
+			changed: () => {
+				for (const win of BrowserWindow.getAllWindows())
+					if (!win.isDestroyed()) win.webContents.send(IPC_EVENTS.MODELS_CONFIG_CHANGED);
+				for (const win of webHost?.windows.all() ?? [])
+					if (!win.isDestroyed()) win.webContents.send(IPC_EVENTS.MODELS_CONFIG_CHANGED);
+				// Devices showing this computer's providers read them again (the detector is built before `devices`).
+				hostModelsChanged.current();
+			},
+			failed: (error, engine) =>
+				writeRuntimeLog({
+					source: "background-task",
+					message: "local-engine-failed",
+					details: { engine, error },
+				}),
+		});
 	const machine = new LocalMachine({
 		stats: (path, params) =>
 			statsServer?.fetch(path, params) ?? Promise.resolve({ ready: false, exhausted: statsLaunchSettled }),
@@ -1528,7 +1536,7 @@ const appStartup = app.whenReady().then(async () => {
 			// Stored first (committed by the core, read back at once here), then the core's detector follows it.
 			set: enabled => {
 				prefsStore().set(LOCAL_ENGINE_DETECT_PREF, enabled);
-				return detector.setEnabled(enabled);
+				return localEngines?.setEnabled(enabled) ?? Promise.resolve();
 			},
 		},
 		modelSetupPick: {
@@ -1773,9 +1781,7 @@ const appStartup = app.whenReady().then(async () => {
 					sidecarPool.bindWorktree(tab.tabId, { ...tab.worktree, branch });
 	});
 	let hostOmpVersion: string | null = null;
-	void systemOmp().then(resolution => {
-		if (resolution.ok) hostOmpVersion = resolution.runtime.version;
-	});
+
 	// Tailscale, read-only: computer sharing (src/main/remote/) works over the tailnet only and asks Tailscale who
 	// connects. `MOMO_TAILSCALE` (tests) names a fake CLI; Mobile web below locates the same way.
 	const tailscaleOs = platform === "other" ? null : platform;
@@ -1924,12 +1930,14 @@ const appStartup = app.whenReady().then(async () => {
 	// Stats dashboard: omp's own dashboard API from the user's omp install. A
 	// missing or too-old omp already surfaces on every tab; the dashboard just
 	// stays unavailable until setup installs omp (launchStats runs again then).
-	const launchStats = () =>
-		afterFirstTab()
+	const launchStats = async () => {
+		if (!hasOmpAccount()) return;
+		await afterFirstTab()
 			.then(() => Promise.all([systemOmp(), spawnPath()]))
 			.then(([resolution, basePath]) => {
 				// A quit tears the stats server down: a launch that resolves after it must not start a new one.
-				if (!resolution.ok || statsServer || quitApproved()) return;
+				if (!resolution.ok || statsServer || quitApproved() || !hasOmpAccount()) return;
+				hostOmpVersion = resolution.runtime.version;
 				const packageRoot = ompPackageRoot(resolution.runtime.bin);
 				if (!packageRoot) {
 					console.warn(`[stats-server] cannot locate the omp package behind ${resolution.runtime.bin}`);
@@ -1945,7 +1953,26 @@ const appStartup = app.whenReady().then(async () => {
 			.finally(() => {
 				statsLaunchSettled = true;
 			});
-	void launchStats().catch(error => console.warn("[stats-server] could not start", error));
+	};
+	// Both services open stock files. Start them only when this profile owns an enabled omp account.
+	const syncOmpServices = () => {
+		if (hasOmpAccount()) {
+			if (localEngines) return;
+			sessionIndex.relist();
+			localEngines = createDetector();
+			localEngines.open();
+			statsLaunchSettled = false;
+			void launchStats().catch(error => console.warn("[stats-server] could not start", error));
+		} else {
+			if (localEngines) sessionIndex.relist();
+			localEngines?.dispose();
+			localEngines = null;
+			void statsServer?.kill().catch(error => console.warn("[stats-server] could not stop", error));
+			statsServer = null;
+			statsLaunchSettled = true;
+			hostOmpVersion = null;
+		}
+	};
 	// Accessibility and Screen Recording cannot be granted by an app: macOS checks Momo's grant for both engines.
 	// After the first tab is up, a missing one Momo never asked for gets macOS's own prompt; Settings › Agent
 	// behavior › Computer use and a failed computer-use step keep the state and the button.
@@ -2056,7 +2083,7 @@ const appStartup = app.whenReady().then(async () => {
 			env: async detect =>
 				detect ? { ...process.env, PATH: await spawnPath() } : { ...process.env, ...(await shellSpawnEnv()) },
 			refreshPath: () => refreshPath(platform, toolsDir),
-			ompResolution: fresh => (fresh ? refreshSystemOmp() : systemOmp()),
+			ompResolution: fresh => (!hasOmpAccount() ? installedOmpPresence() : fresh ? refreshSystemOmp() : systemOmp()),
 			ompReady: () => {
 				markStartup("omp-ready");
 				void launchStats();
@@ -2110,7 +2137,14 @@ const appStartup = app.whenReady().then(async () => {
 					),
 				}).show();
 			},
-			stock: (method, params, timeoutMs) => stockHelperRequest(method, params, { timeoutMs }),
+			stock: async (method, params, timeoutMs) => {
+				if (!hasOmpAccount()) {
+					if (method === "accounts.providers") return { providers: [] };
+					// The updater already handles an unavailable stock inventory by checking only Momo's built-in packs.
+					if (method === "extensions.inventory") throw new Error("No enabled omp account");
+				}
+				return stockHelperRequest(method, params, { timeoutMs });
+			},
 			workspaceDirs: () => [...new Set([...sidecarPool.workspaceDirs(), ...hostServices.workspaceDirs()])],
 		},
 		onState: (part, state) => {
@@ -3079,6 +3113,7 @@ const appStartup = app.whenReady().then(async () => {
 	});
 	registerIpcHandlers({
 		accountsBridge,
+		onAccountsChanged: syncOmpServices,
 		workerBackend: () => freshWorkerBackend(backendSelection),
 		openPageExternal,
 		removeFromComputer,

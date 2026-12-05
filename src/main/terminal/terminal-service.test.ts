@@ -55,6 +55,20 @@ function fixture(
 	return { service, processes };
 }
 describe("stock terminal lifecycle", () => {
+	it("removes host test switches from the final environment handed to the PTY", () => {
+		const { service, processes } = fixture();
+		const control = { MOMO_CLI_COMMAND: "cli", MOMO_SOCKET: "sock", MOMO_CONTROL_DIR: "dir" };
+		service.request(
+			"one",
+			{ action: "create", cols: 80, rows: 24 },
+			{ ...options, env: { ...control, MOMO_TEST_UNKNOWN: "host" } },
+		);
+		expect(processes[0].pty.startArgv).toHaveBeenCalledWith(
+			expect.objectContaining({ env: control }),
+			expect.any(Function),
+		);
+		service.dispose();
+	});
 	it("announces handles and refuses to close a replacement shell from a stale inventory row", () => {
 		const publish = vi.fn<(frame: PtyBindingFrame) => void>();
 		const { service, processes } = fixture(undefined, undefined, publish);

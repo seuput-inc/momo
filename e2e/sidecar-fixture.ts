@@ -1,8 +1,9 @@
 #!/usr/bin/env bun
-/// <reference types="bun" />
 import * as fs from "node:fs";
 import { copyReleaseGuiEnv } from "../scripts/gui-env";
 import { runConfig } from "./fixture/config";
+/// <reference types="bun" />
+import { fixtureEnv } from "./fixture/fixture-env";
 import { runPrint } from "./fixture/print";
 import { runRpcUi } from "./fixture/rpc-ui";
 import { runStats } from "./fixture/stats";
@@ -17,8 +18,8 @@ import { runWorktree } from "./fixture/worktree";
 // This file only dispatches on the invocation; each mode lives in `e2e/fixture/`.
 // A mixed-version test can run this fake under a released app. Its session settings come from that app.
 if (!process.env.MOMO_BRIDGE) copyReleaseGuiEnv(process.env, "from-release");
-if (process.env.MOMO_TEST_BOOT_LOG && process.argv.includes("rpc-ui")) {
-	fs.appendFileSync(process.env.MOMO_TEST_BOOT_LOG, `${FIXTURE_OMP_VERSION}\n`);
+if (fixtureEnv.MOMO_TEST_BOOT_LOG && process.argv.includes("rpc-ui")) {
+	fs.appendFileSync(fixtureEnv.MOMO_TEST_BOOT_LOG, `${FIXTURE_OMP_VERSION}\n`);
 }
 if (process.argv.includes("--version")) {
 	console.log(`omp/${FIXTURE_OMP_VERSION}`);

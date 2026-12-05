@@ -699,7 +699,9 @@ export async function launchShell(options: ShellLaunchOptions = {}): Promise<She
 	if (!userData)
 		throw new Error("launchShell: pass --user-data-dir=<private dir>; the shell would use the real profile");
 	// Every test profile has an account its tabs start under (`seedOmpAccount`), whichever launcher made it.
-	await (await accountSeed()).seedOmpAccount(userData);
+	const seed = await accountSeed();
+	await seed.seedOmpAccount(userData);
+	await seed.writeFixtureSettings(userData, env);
 	env.MOMO_TEST_MOMO_HOME = testMomoHome(env, userData);
 	env.MOMO_TEST_NODE_INSPECT = "1";
 	// The person is at the computer (shell-calls.ts `desktopAway`) unless a spec says otherwise: a runner has no input

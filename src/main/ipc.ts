@@ -24,7 +24,7 @@ import {
 	type PromptOrigin,
 	type PromptOriginLabel,
 } from "../../resources/gui-bridge/prompt-origin-contracts";
-import { ipcBackendsEqual } from "../shared/account-channels";
+import { ACCOUNTS_CHANGED, ipcBackendsEqual } from "../shared/account-channels";
 import { ACCOUNT_ROTATION_PREF, isAccountRotationMode } from "../shared/account-rotation";
 import { parseIpcAgentBackendId } from "../shared/agent-backend-channels";
 import {
@@ -433,6 +433,7 @@ export interface IpcDeps {
 	onPrefChanged?: (key: string) => void;
 	/** Read-through Rust Core accounts & orchestration bridge (zero page IPC handlers in main). */
 	accountsBridge: AccountsCoreBridge;
+	onAccountsChanged?: () => void;
 	/** The Schedules service, created later than the handlers: read per use. */
 	schedules?: () => Pick<ScheduleService, "command" | "create" | "prune" | "mirror" | "mirrorAction"> | null;
 	/** The owner's mail accounts for email routines, created with the Schedules service: read per use. */
@@ -702,7 +703,9 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 	// All 12 `accounts:*`, `orchestration:*`, and `tabs:set-selection` channels are owned directly
 	// by Rust `momo-core` (`crates/core/src/ipc/channels.json`, Route::Core). Main only fans out
 	// Core's `accounts.changed` / `orchestration.changed` push events and serves `tabs.ipcPort.setSelection`.
+	deps.onAccountsChanged?.();
 	deps.accountsBridge.setBroadcast((channel, data) => {
+		if (channel === ACCOUNTS_CHANGED) deps.onAccountsChanged?.();
 		broadcast(windowManager, channel, data);
 		// Only push to paired web pages when the channel carries an explicit push permission in IPC_POLICY
 		// (`ws-router` enforces that grant per device before any frame leaves the host).
@@ -3730,6 +3733,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		// credential store and env-key map in the stock helper, under the environment omp itself gets. Anything
 		// that cannot answer (no omp yet, an old omp, a broker that is down) is "cannot tell".
 		signedIn: async () => {
+			if (!deps.accountsBridge.hasEnabledBackend({ kind: "omp" })) return false;
 			try {
 				const env = await shellSpawnEnv();
 				const result = await stockHelperRequest<{ signedIn: boolean }>(

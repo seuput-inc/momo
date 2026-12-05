@@ -1,8 +1,9 @@
+import { fixtureEnv } from "./fixture-env";
 /// <reference types="bun" />
 
 /** `omp stats`: `MOMO_TEST_STATS_BINARY` when set, else a canned dashboard server on a free port. */
 export async function runStats(): Promise<void> {
-	const binary = process.env.MOMO_TEST_STATS_BINARY;
+	const binary = fixtureEnv.MOMO_TEST_STATS_BINARY;
 	if (binary) {
 		const child = Bun.spawn([binary, ...process.argv.slice(2)], {
 			stdout: "inherit",

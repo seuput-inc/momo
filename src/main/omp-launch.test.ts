@@ -61,8 +61,16 @@ describe("omp launch", () => {
 	// socket, delegation, memory file) into a tab started from that session's shell; a stale entry hides a removed one.
 	it("strips exactly the variables a spawn sets for its session from what it inherits", () => {
 		expect(Object.keys(sessionEnv(FULL)).sort()).toEqual([...SESSION_OWNED_ENV].sort());
-		const inherited = { ...sessionEnv(FULL), PATH: "/bin", HOME: "/home/seu" };
-		expect(withoutSessionEnv(inherited)).toEqual({ PATH: "/bin", HOME: "/home/seu" });
+		const control = { MOMO_CLI_COMMAND: "momo", MOMO_SOCKET: "sock", MOMO_CONTROL_DIR: "dir" };
+		const inherited = {
+			...sessionEnv(FULL),
+			...control,
+			MOMO_TEST_FUTURE: "host",
+			momo_test_mixed: "host",
+			PATH: "/bin",
+			HOME: "/home/seu",
+		};
+		expect(withoutSessionEnv(inherited)).toEqual({ ...control, PATH: "/bin", HOME: "/home/seu" });
 	});
 
 	it("isolates GUI settings for VM recipes and translates just those settings for a released app", () => {

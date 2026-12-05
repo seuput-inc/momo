@@ -58,6 +58,8 @@ let root: Root | undefined;
 afterEach(async () => {
 	await act(async () => root?.unmount());
 	root = undefined;
+	vi.restoreAllMocks();
+	useFirstRunStore.getState().reset();
 	document.body.innerHTML = "";
 	useMessagesStore.getState().reset();
 	useSessionStore.getState().reset();
@@ -111,15 +113,10 @@ describe("a prompt and the reply it started", () => {
 });
 
 it("keeps the bot Home visible when the window has an open account setup step", async () => {
-	const name = vi.spyOn(botHome, "useBotHomeName").mockReturnValue("Maple");
+	vi.spyOn(botHome, "useBotHomeName").mockReturnValue("Maple");
 	useFirstRunStore.setState({ phase: "connect" });
 	useSessionStore.setState({ status: "ready" });
-	try {
-		await drawnTexts();
-		expect(document.querySelector(".omp-empty-head")?.textContent).toBe("Maple · Home");
-		expect(document.querySelector(".omp-starter-card")).toBeNull();
-	} finally {
-		name.mockRestore();
-		useFirstRunStore.getState().reset();
-	}
+	await drawnTexts();
+	expect(document.querySelector(".omp-empty-head")?.textContent).toBe("Maple · Home");
+	expect(document.querySelector(".omp-starter-card")).toBeNull();
 });

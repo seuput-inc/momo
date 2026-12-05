@@ -1,4 +1,5 @@
 /// <reference types="bun" />
+
 import { execFileSync, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import * as fs from "node:fs";
@@ -80,6 +81,7 @@ import { recordHistory } from "../history-store-fixture";
 import { tinyPdf } from "../tiny-pdf";
 import { createAutopilotFake } from "./autopilot";
 import { createCheckoutFake } from "./checkout-peers";
+import { fixtureEnv } from "./fixture-env";
 import { NARRATION_TEXT, STEER_ANSWER, STEER_REASONING, STEER_TEXT } from "./narration";
 import { FIXTURE_MIN_OMP_VERSION, FIXTURE_OMP_VERSION } from "./version";
 
@@ -214,7 +216,7 @@ export function runRpcUi(): void {
 	 */
 	const journalName = (id: string) => `${Date.now()}_${id}.jsonl`;
 	const sessionFile =
-		process.env.MOMO_TEST_SESSION_FILES === "1" && process.env.PI_CODING_AGENT_DIR
+		fixtureEnv.MOMO_TEST_SESSION_FILES === "1" && process.env.PI_CODING_AGENT_DIR
 			? nodePath.join(process.env.PI_CODING_AGENT_DIR, "sessions", "fixture", journalName(sessionId))
 			: undefined;
 	const sessionCreated = new Date().toISOString();
@@ -254,9 +256,9 @@ export function runRpcUi(): void {
 	};
 	/** Which process loaded or wrote which journal, with how many entries: a spec names a second writer with it. */
 	const journalTrace = (op: "load" | "exit", file: string) => {
-		if (process.env.MOMO_TEST_RECORD)
+		if (fixtureEnv.MOMO_TEST_RECORD)
 			fs.appendFileSync(
-				process.env.MOMO_TEST_RECORD,
+				fixtureEnv.MOMO_TEST_RECORD,
 				`${JSON.stringify({ type: "fixture.journal", op, file: nodePath.basename(file), entries: entries.length, at: Date.now(), recordedBy: sessionId })}\n`,
 			);
 	};
@@ -372,7 +374,7 @@ export function runRpcUi(): void {
 		}
 		persistSession();
 	};
-	if (process.env.MOMO_TEST_LONG_SESSION === "1") seedLongSession();
+	if (fixtureEnv.MOMO_TEST_LONG_SESSION === "1") seedLongSession();
 	/**
 	 * A stock session file becomes the journal (its last entry the leaf). Custom
 	 * messages join the branch as stock's session context lists them.
@@ -414,12 +416,12 @@ export function runRpcUi(): void {
 	};
 	// A seeded session is a stock file from the start, as a real session with a transcript is: the index lists it.
 	// A process booting on `--session` (a fork's tab) opens that file instead and writes no copy of the seed.
-	if (process.env.MOMO_TEST_SEED_SESSION) {
-		sessionTitle = loadJournal(process.env.MOMO_TEST_SEED_SESSION).title ?? "";
+	if (fixtureEnv.MOMO_TEST_SEED_SESSION) {
+		sessionTitle = loadJournal(fixtureEnv.MOMO_TEST_SEED_SESSION).title ?? "";
 		if (!(flags["--session"] && fs.existsSync(flags["--session"]))) persistSession();
 	}
 
-	const count = Math.min(50_000, Number(process.env.MOMO_TEST_HISTORY ?? 0));
+	const count = Math.min(50_000, Number(fixtureEnv.MOMO_TEST_HISTORY ?? 0));
 	for (let index = 0; index < count; index++) {
 		const timestamp = 1700000000000 + index * 1000;
 		if (index > 0 && index % 1000 === 0)
@@ -490,7 +492,7 @@ export function runRpcUi(): void {
 	// person's model stays the fixture's; the bridge's `model_choice` names it until a pick ends the stand-in, as
 	// stock's `setModel` does (e2e/fallback-chip.e2e.ts).
 	let standIn: { provider: string; id: string; name: string } | null =
-		process.env.MOMO_TEST_STAND_IN === "1" ? { provider: model.provider, id: model.id, name: model.name } : null;
+		fixtureEnv.MOMO_TEST_STAND_IN === "1" ? { provider: model.provider, id: model.id, name: model.name } : null;
 	if (standIn) Object.assign(model, { provider: "openai-codex", id: "gpt-6.1-sol", name: "GPT-6.1 SOL" });
 	const lanes: Record<"steering" | "followUp", string[]> = { steering: [], followUp: [] };
 	let isStreaming = false;
@@ -508,7 +510,7 @@ export function runRpcUi(): void {
 	let socketRetry: { timer: NodeJS.Timeout; attempt: number; failed: AgentMessage } | undefined;
 	const SOCKET_CLOSED = "The socket connection was closed unexpectedly before the response completed";
 	/** The wait the provider names for `fixture rate limit` (`MOMO_TEST_RETRY_AFTER_MS`; default a model's weekly limit). */
-	const RETRY_AFTER_MS = Number(process.env.MOMO_TEST_RETRY_AFTER_MS ?? 319_918_000);
+	const RETRY_AFTER_MS = Number(fixtureEnv.MOMO_TEST_RETRY_AFTER_MS ?? 319_918_000);
 	/** A reply refused at an account limit as stock journals it: the provider's body, then the wait its header named. */
 	const RATE_LIMIT_ERROR = `429 {"type":"error","error":{"type":"rate_limit_error","message":"This request would exceed your account's rate limit. Please try again later."},"request_id":"req_fixture"} retry-after-ms=${RETRY_AFTER_MS}`;
 	// Stock `--session <file>`: the process boots on that stored session (a tab
@@ -575,7 +577,7 @@ export function runRpcUi(): void {
 		};
 	};
 	/** Stock `/slow` applies to the model only with `MOMO_TEST_SLOW_MODE=1` (other suites keep their Run settings). */
-	const slowModeSupported = process.env.MOMO_TEST_SLOW_MODE === "1";
+	const slowModeSupported = fixtureEnv.MOMO_TEST_SLOW_MODE === "1";
 	let slowModeEnabled = false;
 	/** The subagent of `fixture background subagent` still works (until `fixture:finish-background`). */
 	let backgroundSubagent = false;
@@ -605,13 +607,13 @@ export function runRpcUi(): void {
 	 * replaces it.
 	 */
 	const ownerUsage = (): Array<Record<string, unknown>> | undefined => {
-		if (process.env.MOMO_TEST_USAGE_ACCOUNTS === "credits")
+		if (fixtureEnv.MOMO_TEST_USAGE_ACCOUNTS === "credits")
 			return creditAccountUsage()
 				.filter(report => report.provider === "anthropic")
 				.map(report => ({ ...report }));
-		if (process.env.MOMO_TEST_USAGE_ACCOUNTS === "blocked")
+		if (fixtureEnv.MOMO_TEST_USAGE_ACCOUNTS === "blocked")
 			return blockedAccountUsage().map(report => ({ ...report }));
-		if (process.env.MOMO_TEST_USAGE_ACCOUNTS !== "many") return undefined;
+		if (fixtureEnv.MOMO_TEST_USAGE_ACCOUNTS !== "many") return undefined;
 		const now = Date.now();
 		const HOUR = 3_600_000;
 		interface Row {
@@ -729,9 +731,9 @@ export function runRpcUi(): void {
 	 * Anthropic starts signed in with two accounts and their quota, and the
 	 * model roles and usage reads answer.
 	 */
-	const loginProvider = process.env.MOMO_TEST_LOGIN === "1";
-	const modelsData = loginProvider && process.env.MOMO_TEST_MODELS === "1";
-	const firstRunSignIn = process.env.MOMO_TEST_SIGNED_OUT === "1";
+	const loginProvider = fixtureEnv.MOMO_TEST_LOGIN === "1";
+	const modelsData = loginProvider && fixtureEnv.MOMO_TEST_MODELS === "1";
+	const firstRunSignIn = fixtureEnv.MOMO_TEST_SIGNED_OUT === "1";
 	const firstRunDir = firstRunSignIn ? process.env.PI_CODING_AGENT_DIR : undefined;
 	// Only the fact of a successful fixture login survives a relaunch, never its paste or callback.
 	const loginMarker = firstRunDir && nodePath.join(firstRunDir, "fixture-claude-signed-in");
@@ -746,14 +748,14 @@ export function runRpcUi(): void {
 	// connected and one the brand marks do not know, for the provider list's captures and tests.
 	// `MOMO_TEST_OPENROUTER=1` (with MOMO_TEST_MODELS) starts with OpenRouter connected by API key and
 	// offering models that read like the Anthropic subscription's (the model lists' provider groups).
-	const openRouterModels = modelsData && process.env.MOMO_TEST_OPENROUTER === "1";
+	const openRouterModels = modelsData && fixtureEnv.MOMO_TEST_OPENROUTER === "1";
 	// `MOMO_TEST_FALLBACK=1` (with MOMO_TEST_MODELS): the owner's fallback setup of 12 Nov 2026. Default on Claude
 	// Fable 5.2, Task on Opus 5.5, ChatGPT connected with GPT-6.1 SOL, and stock's retry settings as his config.yml has
 	// them (`retry.fallbackOn: usage-limit`, one wildcard row per provider), each from the global layer.
-	const fallbackData = modelsData && process.env.MOMO_TEST_FALLBACK === "1";
+	const fallbackData = modelsData && fixtureEnv.MOMO_TEST_FALLBACK === "1";
 	/** Long-tail providers connected through the API-key sign-in below (`login` with an `input` for the key). */
 	const apiKeyProviders = new Set<string>([
-		...(process.env.MOMO_TEST_MANY_PROVIDERS === "1" ? ["deepseek", "groq", "openrouter", "acme-gateway"] : []),
+		...(fixtureEnv.MOMO_TEST_MANY_PROVIDERS === "1" ? ["deepseek", "groq", "openrouter", "acme-gateway"] : []),
 		...(openRouterModels ? ["openrouter"] : []),
 		...(fallbackData ? ["openai-codex"] : []),
 	]);
@@ -787,9 +789,7 @@ export function runRpcUi(): void {
 	// MOMO_TEST_WORKTREE_LIFECYCLE=<onStart>:<onExit> sets stock's per-session
 	// worktree settings (worktree-lifecycle.e2e.ts); unset leaves them out, so no
 	// tab starts in a worktree.
-	const worktreeLifecycle = /^(off|ask|create):(keep|ask|remove)$/.exec(
-		process.env.MOMO_TEST_WORKTREE_LIFECYCLE ?? "",
-	);
+	const worktreeLifecycle = /^(off|ask|create):(keep|ask|remove)$/.exec(fixtureEnv.MOMO_TEST_WORKTREE_LIFECYCLE ?? "");
 	if (worktreeLifecycle) {
 		values["worktree.onStart"] = worktreeLifecycle[1];
 		values["worktree.onExit"] = worktreeLifecycle[2];
@@ -820,8 +820,8 @@ export function runRpcUi(): void {
 	 * first line of each process is its `launch`: argv and working directory.
 	 */
 	const record = (frame: object) => {
-		if (process.env.MOMO_TEST_RECORD)
-			fs.appendFileSync(process.env.MOMO_TEST_RECORD, `${JSON.stringify({ ...frame, recordedBy: sessionId })}\n`);
+		if (fixtureEnv.MOMO_TEST_RECORD)
+			fs.appendFileSync(fixtureEnv.MOMO_TEST_RECORD, `${JSON.stringify({ ...frame, recordedBy: sessionId })}\n`);
 	};
 	record({
 		type: "launch",
@@ -835,7 +835,7 @@ export function runRpcUi(): void {
 	 * passed, unless the composer holds a draft; `idle_maintenance_draft` reports the draft like the real bridge.
 	 * Unset: no recap.
 	 */
-	const recapScript = JSON.parse(process.env.MOMO_TEST_RECAP ?? "null") as {
+	const recapScript = JSON.parse(fixtureEnv.MOMO_TEST_RECAP ?? "null") as {
 		text: string;
 		delayMs?: number;
 	} | null;
@@ -875,7 +875,7 @@ export function runRpcUi(): void {
 	 * `MOMO_TEST_REPLAY_FRAMES` (e2e/event-replay.e2e.ts): every message and tool frame goes
 	 * out a second time behind the next frame, so the GUI sees each one late and twice.
 	 */
-	const replayFrames = process.env.MOMO_TEST_REPLAY_FRAMES === "1";
+	const replayFrames = fixtureEnv.MOMO_TEST_REPLAY_FRAMES === "1";
 	let pendingReplay = "";
 	const write = (frame: object) => {
 		if ("type" in frame && frame.type === "agent_start") {
@@ -937,7 +937,7 @@ export function runRpcUi(): void {
 	 */
 	const goalTurnScript: { holdMs?: number; complete?: boolean } | undefined = (() => {
 		try {
-			return process.env.MOMO_TEST_GOAL_TURN ? JSON.parse(process.env.MOMO_TEST_GOAL_TURN) : undefined;
+			return fixtureEnv.MOMO_TEST_GOAL_TURN ? JSON.parse(fixtureEnv.MOMO_TEST_GOAL_TURN) : undefined;
 		} catch {
 			return undefined;
 		}
@@ -1028,7 +1028,7 @@ export function runRpcUi(): void {
 		model?: string;
 	} = (() => {
 		try {
-			return JSON.parse(process.env.MOMO_TEST_NEXT_PROMPT ?? "{}");
+			return JSON.parse(fixtureEnv.MOMO_TEST_NEXT_PROMPT ?? "{}");
 		} catch {
 			return {};
 		}
@@ -1147,7 +1147,7 @@ export function runRpcUi(): void {
 	 */
 	const autoTitleScript: { latencyMs?: number; fail?: boolean } | undefined = (() => {
 		try {
-			return process.env.MOMO_TEST_AUTO_TITLE ? JSON.parse(process.env.MOMO_TEST_AUTO_TITLE) : undefined;
+			return fixtureEnv.MOMO_TEST_AUTO_TITLE ? JSON.parse(fixtureEnv.MOMO_TEST_AUTO_TITLE) : undefined;
 		} catch {
 			return undefined;
 		}
@@ -1211,7 +1211,7 @@ export function runRpcUi(): void {
 	 */
 	const judgeAssistScript: { needsUser?: boolean; preview?: "error" | "blank"; available?: boolean } = (() => {
 		try {
-			return process.env.MOMO_TEST_JUDGE_ASSIST ? JSON.parse(process.env.MOMO_TEST_JUDGE_ASSIST) : {};
+			return fixtureEnv.MOMO_TEST_JUDGE_ASSIST ? JSON.parse(fixtureEnv.MOMO_TEST_JUDGE_ASSIST) : {};
 		} catch {
 			return {};
 		}
@@ -1299,7 +1299,7 @@ export function runRpcUi(): void {
 		["fireworks", "Fireworks"],
 		["together", "Together AI"],
 		["perplexity", "Perplexity"],
-		...(process.env.MOMO_TEST_MANY_PROVIDERS === "1" ? [["acme-gateway", "Acme Gateway"]] : []),
+		...(fixtureEnv.MOMO_TEST_MANY_PROVIDERS === "1" ? [["acme-gateway", "Acme Gateway"]] : []),
 	].map(([id, name]) => ({ id, name, authenticated: false, loginAvailable: true, disabled: false, modelCount: 0 }));
 	const claudeModels = [
 		{ ...model, id: "claude-opus-4-1", name: "Claude Opus 4.1", provider: "anthropic", contextWindow: 200000 },
@@ -1421,7 +1421,7 @@ export function runRpcUi(): void {
 	};
 	// `MOMO_TEST_RESET_TICKETS=1` (with MOMO_TEST_MODELS): home@ holds two kinds of reset pass, as a real account
 	// did (11 Nov 2026): a full reset Claude names next and a Fable launch reset, and a Fable window.
-	if (modelsData && process.env.MOMO_TEST_RESET_TICKETS === "1") {
+	if (modelsData && fixtureEnv.MOMO_TEST_RESET_TICKETS === "1") {
 		const day = 86_400_000;
 		const full = {
 			clears: ["anthropic:5h", "anthropic:7d", "anthropic:7d:fable"],
@@ -1461,7 +1461,7 @@ export function runRpcUi(): void {
 	 * and every usage read after the first spends 5% more of work@'s 5h window,
 	 * so a surface that polls shows new numbers without being reopened.
 	 */
-	const usageDrift = modelsData && process.env.MOMO_TEST_USAGE_DRIFT === "1";
+	const usageDrift = modelsData && fixtureEnv.MOMO_TEST_USAGE_DRIFT === "1";
 	let usageReads = 0;
 	if (usageDrift) {
 		for (const quota of Object.values(accountQuota)) {
@@ -1494,7 +1494,7 @@ export function runRpcUi(): void {
 	 * stock's does; `settings_get` leaves the credential out, as stock's write-only secrets are.
 	 */
 	const configFile =
-		process.env.MOMO_TEST_CONFIG_YML === "1" && process.env.PI_CODING_AGENT_DIR
+		fixtureEnv.MOMO_TEST_CONFIG_YML === "1" && process.env.PI_CODING_AGENT_DIR
 			? nodePath.join(process.env.PI_CODING_AGENT_DIR, "config.yml")
 			: undefined;
 	const CREDENTIAL_SETTING = "search.apiKey";
@@ -1760,7 +1760,7 @@ export function runRpcUi(): void {
 	 * the turn `composer.restore_interrupted` continues from starting (the tab's "continuing" row stays up) until the
 	 * file no longer says so, so a spec sees the row however late its window mounts.
 	 */
-	const startFile = process.env.MOMO_TEST_START_FILE;
+	const startFile = fixtureEnv.MOMO_TEST_START_FILE;
 	const startHeld = (hold: "holdGetState" | "holdExit" | "holdResume" = "holdGetState"): boolean => {
 		try {
 			return startFile ? JSON.parse(fs.readFileSync(startFile, "utf8"))[hold] === true : false;
@@ -1812,7 +1812,7 @@ export function runRpcUi(): void {
 	 * transcribed). A held reply is answered with no text once the script no longer holds it (a spec that writes another
 	 * script ends the wait), so nothing leaks past a surface.
 	 */
-	const voiceFile = process.env.MOMO_TEST_VOICE_FILE;
+	const voiceFile = fixtureEnv.MOMO_TEST_VOICE_FILE;
 	interface VoiceScript {
 		prepare?: { language: string; percent: number };
 		language?: string;
@@ -2072,8 +2072,8 @@ export function runRpcUi(): void {
 		capabilities: () => ({
 			ompVersion: FIXTURE_OMP_VERSION,
 			unavailable:
-				FIXTURE_OMP_VERSION !== FIXTURE_MIN_OMP_VERSION && process.env.MOMO_TEST_UNAVAILABLE_AFTER_UPDATE
-					? [{ feature: process.env.MOMO_TEST_UNAVAILABLE_AFTER_UPDATE, missing: ["fixture"] }]
+				FIXTURE_OMP_VERSION !== FIXTURE_MIN_OMP_VERSION && fixtureEnv.MOMO_TEST_UNAVAILABLE_AFTER_UPDATE
+					? [{ feature: fixtureEnv.MOMO_TEST_UNAVAILABLE_AFTER_UPDATE, missing: ["fixture"] }]
 					: [],
 		}),
 		// gui-bridge desktop-slot.ts: main grants an acting run's `desktop_slot_acquire`, and takes the screen back
@@ -2145,7 +2145,7 @@ export function runRpcUi(): void {
 		// source, one entry per tool, context file, prompt block and message, an xd:// tool
 		// deferred. `MOMO_TEST_CONTEXT_OVER` makes the context outgrow the window.
 		"context.inspect": params => {
-			const over = Boolean(process.env.MOMO_TEST_CONTEXT_OVER);
+			const over = Boolean(fixtureEnv.MOMO_TEST_CONTEXT_OVER);
 			const entries = [
 				{ id: "prompt:0", category: "systemPrompt", label: "You are omp, a coding agent…", tokens: 4_100 },
 				{ id: "file:AGENTS.md", category: "memoryFiles", label: "AGENTS.md", tokens: 1_020 },
@@ -2179,7 +2179,7 @@ export function runRpcUi(): void {
 					tokens: 1_800,
 				},
 			];
-			const pstack = process.env.MOMO_TEST_PSTACK === "1" ? pstackSectionText() : undefined;
+			const pstack = fixtureEnv.MOMO_TEST_PSTACK === "1" ? pstackSectionText() : undefined;
 			if (pstack) {
 				entries.push({
 					id: "prompt:2",
@@ -2240,7 +2240,7 @@ export function runRpcUi(): void {
 			const row = (job: FixtureJob, depth = 0) => ({ kind: "job" as const, job, depth, cancellable: depth === 0 });
 			const now = Date.now();
 			return [
-				...(process.env.MOMO_TEST_PANEL_JOBS
+				...(fixtureEnv.MOMO_TEST_PANEL_JOBS
 					? [
 							row({
 								id: "watch",
@@ -2253,7 +2253,7 @@ export function runRpcUi(): void {
 						]
 					: []),
 				// `fixture background subagent` with `MOMO_TEST_BACKGROUND_JOB=1`: its subagent keeps working.
-				...(process.env.MOMO_TEST_BACKGROUND_JOB === "1" && backgroundSubagent
+				...(fixtureEnv.MOMO_TEST_BACKGROUND_JOB === "1" && backgroundSubagent
 					? [
 							row({
 								id: "Watcher",
@@ -2267,7 +2267,7 @@ export function runRpcUi(): void {
 					: []),
 				// `MOMO_TEST_JOB_TREE=1`: stock's jobs tree with subagents (`fixture:subagents` roster: sa-explore,
 				// its nested sa-nested, sa-review) owning jobs of their own, which the session may not cancel.
-				...(process.env.MOMO_TEST_JOB_TREE === "1"
+				...(fixtureEnv.MOMO_TEST_JOB_TREE === "1"
 					? [
 							row({ id: "dev", type: "bash", label: "bun run dev", status: "running", startTime: now - 94_000 }),
 							row({
@@ -2357,7 +2357,7 @@ export function runRpcUi(): void {
 					status: "completed",
 					startTime: 1000,
 					endTime: 3000,
-					resultPreview: process.env.MOMO_TEST_PANEL_JOBS ? "Build completed successfully." : undefined,
+					resultPreview: fixtureEnv.MOMO_TEST_PANEL_JOBS ? "Build completed successfully." : undefined,
 				}),
 			].map(entry =>
 				entry.kind === "job" && cancelledJobs.has(entry.job.id)
@@ -2618,7 +2618,7 @@ export function runRpcUi(): void {
 												? { ...row, authenticated: true, authKind: "apikey" }
 												: row,
 										)
-									: process.env.MOMO_TEST_FEATURED === "1"
+									: fixtureEnv.MOMO_TEST_FEATURED === "1"
 										? FEATURED_PAGE_PROVIDERS
 										: []),
 							]
@@ -2788,7 +2788,7 @@ export function runRpcUi(): void {
 			orchestrationCacheRead: 0,
 			premiumRequests: 0,
 			// `MOMO_TEST_SESSION_COST`: what the session's journal has cost (family cost, work tree).
-			cost: Number(process.env.MOMO_TEST_SESSION_COST ?? 0),
+			cost: Number(fixtureEnv.MOMO_TEST_SESSION_COST ?? 0),
 			sampledAt: Date.now(),
 		}),
 		"workspace.directories": () => ({ directories: [] }),
@@ -2940,7 +2940,7 @@ export function runRpcUi(): void {
 		get_prompt_templates: () => ({ templates: [] }),
 		get_hooks: () => ({ hooks: [] }),
 		get_mcp_servers: () => ({ servers: [] }),
-		get_skills: () => ({ skills: process.env.MOMO_TEST_PSTACK === "1" ? rootSkills() : [] }),
+		get_skills: () => ({ skills: fixtureEnv.MOMO_TEST_PSTACK === "1" ? rootSkills() : [] }),
 		get_agent_definitions: () => ({ agents: [] }),
 		model_roles: () => ({
 			roles: ROLE_META.map(meta => ({
@@ -2993,15 +2993,15 @@ export function runRpcUi(): void {
 		// above. `MOMO_TEST_SESSION_SPEND` (JSON of `providers`) sets what the journal spent; without it the journal's
 		// `MOMO_TEST_SESSION_COST` (sessions.usage_history) was spent on an Anthropic subscription.
 		session_spend: () => ({
-			providers: process.env.MOMO_TEST_SESSION_SPEND
-				? JSON.parse(process.env.MOMO_TEST_SESSION_SPEND)
-				: Number(process.env.MOMO_TEST_SESSION_COST ?? 0) > 0
+			providers: fixtureEnv.MOMO_TEST_SESSION_SPEND
+				? JSON.parse(fixtureEnv.MOMO_TEST_SESSION_SPEND)
+				: Number(fixtureEnv.MOMO_TEST_SESSION_COST ?? 0) > 0
 					? {
 							anthropic: {
 								billing: "subscription",
 								name: "Anthropic (Claude Pro/Max)",
-								cost: Number(process.env.MOMO_TEST_SESSION_COST),
-								today: Number(process.env.MOMO_TEST_SESSION_COST),
+								cost: Number(fixtureEnv.MOMO_TEST_SESSION_COST),
+								today: Number(fixtureEnv.MOMO_TEST_SESSION_COST),
 							},
 						}
 					: {},
@@ -3321,10 +3321,10 @@ T_{\\text{请求}} = T_{\\text{排队等待}} + T_{\\text{网络传输}} + T_{\\
 			result: { content: AgentMessage["content"]; details?: Record<string, unknown> };
 		};
 		// MOMO_TEST_WORK_TYPES_FAIL=1: the run's type check fails, as stock records a non-zero exit.
-		const typesFail = process.env.MOMO_TEST_WORK_TYPES_FAIL === "1";
+		const typesFail = fixtureEnv.MOMO_TEST_WORK_TYPES_FAIL === "1";
 		// MOMO_TEST_WORK_RICH=1: the card's captures show its chips and grouped steps — the search
 		// steps share one intent, the eval step becomes a test run (a Tests chip) and the last step starts a dev server (a Preview chip).
-		const workRich = process.env.MOMO_TEST_WORK_RICH === "1";
+		const workRich = fixtureEnv.MOMO_TEST_WORK_RICH === "1";
 		const typesFailure: WorkFixtureStep["result"] = {
 			content: [
 				{
@@ -3678,7 +3678,7 @@ T_{\\text{请求}} = T_{\\text{排队等待}} + T_{\\text{网络传输}} + T_{\\
 			});
 			if (step.name === "task") {
 				// MOMO_TEST_WORK_AGENTS=<n>: n agents instead of two (e2e/load-performance.e2e.ts).
-				const agentCount = Number(process.env.MOMO_TEST_WORK_AGENTS ?? 2);
+				const agentCount = Number(fixtureEnv.MOMO_TEST_WORK_AGENTS ?? 2);
 				const agentNames =
 					agentCount === 2
 						? ["WorkspaceScout", "WorkspaceReview"]
@@ -6041,8 +6041,8 @@ T_{\\text{请求}} = T_{\\text{排队等待}} + T_{\\text{网络传输}} + T_{\\
 			const recovers = message === "fixture socket drop recovered";
 			if (!recovers) networkFailed = true;
 			const maxAttempts = 3;
-			const delayMs = Number(process.env.MOMO_TEST_SOCKET_RETRY_MS ?? 1500);
-			const answerMs = Number(process.env.MOMO_TEST_SOCKET_ANSWER_MS ?? 8000);
+			const delayMs = Number(fixtureEnv.MOMO_TEST_SOCKET_RETRY_MS ?? 1500);
+			const answerMs = Number(fixtureEnv.MOMO_TEST_SOCKET_ANSWER_MS ?? 8000);
 			const answer = (attempt: number, failed: AgentMessage) => {
 				socketRetry = {
 					attempt,
@@ -6103,7 +6103,7 @@ T_{\\text{请求}} = T_{\\text{排队等待}} + T_{\\text{网络传输}} + T_{\\
 			// usage report holds for as long unless `MOMO_TEST_USAGE_RESET_MS` lifts it sooner.
 			rateLimited = message === "fixture rate limit";
 			usageLimitResetAt =
-				Date.now() + Number(process.env.MOMO_TEST_USAGE_RESET_MS ?? (rateLimited ? RETRY_AFTER_MS : 90_000));
+				Date.now() + Number(fixtureEnv.MOMO_TEST_USAGE_RESET_MS ?? (rateLimited ? RETRY_AFTER_MS : 90_000));
 			const answer: AgentMessage = {
 				role: "assistant",
 				content: [],
@@ -6214,7 +6214,7 @@ T_{\\text{请求}} = T_{\\text{排队等待}} + T_{\\text{网络传输}} + T_{\\
 					write({ type: "message_end", message: done });
 					endTurn([user, done]);
 				},
-				Number(process.env.MOMO_TEST_LATER_MS ?? 3000),
+				Number(fixtureEnv.MOMO_TEST_LATER_MS ?? 3000),
 			);
 		} else if (message !== "fixture running") {
 			if (message === "fixture todo behind") {
@@ -7872,7 +7872,7 @@ T_{\\text{请求}} = T_{\\text{排队等待}} + T_{\\text{网络传输}} + T_{\\
 	/** `MOMO_TEST_BOOT_DELAY_MS`: the real omp takes seconds to boot; the audits of what a window shows meanwhile set it. */
 	const begin = () => {
 		if (startHeld()) process.stderr.write("fixture: loading models (held by the test)\n");
-		const delayMs = Number(process.env.MOMO_TEST_BOOT_DELAY_MS) || 0;
+		const delayMs = Number(fixtureEnv.MOMO_TEST_BOOT_DELAY_MS) || 0;
 		if (delayMs > 0) setTimeout(startRpc, delayMs);
 		else startRpc();
 	};
@@ -7884,7 +7884,7 @@ T_{\\text{请求}} = T_{\\text{排队等待}} + T_{\\text{网络传输}} + T_{\\
 			maxFrameBytes: MAX_FRAME_BYTES,
 			maxReassembledFrameBytes: MAX_REASSEMBLED_BYTES,
 		});
-		if (process.env.MOMO_TEST_PREVIEW_START === "1") startDevServer();
+		if (fixtureEnv.MOMO_TEST_PREVIEW_START === "1") startDevServer();
 		createInterface({ input: process.stdin })
 			.on("line", line => handleCommand(JSON.parse(line)))
 			// Like stock rpc mode: the host closing stdin ends the process (a running stream timer would not), and a

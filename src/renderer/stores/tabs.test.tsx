@@ -2811,6 +2811,10 @@ describe("tabChipLabel (F-HYDRATE)", () => {
 			"안내 문구 점검",
 		]);
 		expect(tabChipParts(tabs[0] as SessionTab, tabs, rowOf)).toEqual({ title: "Fix the Windows updater cache" });
+		const homeRow = () => ({ title: null, firstMessage: "shell output", homeName: "Maple" });
+		const home = { ...(tabs[0] as SessionTab), task: "mail text" };
+		expect(tabChipParts(home, tabs, homeRow)).toEqual({ title: "Maple · Home" });
+		expect(tabChipParts({ ...home, title: "Named by owner" }, tabs, homeRow)).toEqual({ title: "Named by owner" });
 		// A stored title in the row names it too; the tab's own title and task still come first.
 		expect(tabChipLabel(tabs[1] as SessionTab, tabs, () => ({ title: "Release prep", firstMessage: "" }))).toBe(
 			"Release prep",

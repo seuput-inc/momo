@@ -2388,7 +2388,7 @@ describe("a provider CLI tab's host-level commands", () => {
 		expect(providers).toMatchObject({
 			success: true,
 			data: {
-				providers: [{ id: "anthropic", authenticated: true, account: "Work", modelCount: 2 }],
+				providers: [{ id: "anthropic", authenticated: true, account: "Claude Code", modelCount: 2 }],
 				models: [
 					{ provider: "anthropic", id: "claude-opus-5-5", name: "Claude Opus 5.5" },
 					{ provider: "anthropic", id: "claude-sonnet-5-5", name: "Claude Sonnet 5.5" },
@@ -2407,7 +2407,7 @@ describe("a provider CLI tab's host-level commands", () => {
 		expect(providers).toMatchObject({
 			success: true,
 			data: {
-				providers: [{ id: "anthropic", authenticated: true, account: "Work", modelCount: 2 }],
+				providers: [{ id: "anthropic", authenticated: true, account: "Claude Code · #claude", modelCount: 2 }],
 				models: [
 					{ provider: "anthropic", id: "claude-opus-5-5" },
 					{ provider: "anthropic", id: "claude-sonnet-5-5" },

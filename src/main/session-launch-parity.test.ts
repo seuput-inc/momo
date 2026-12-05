@@ -168,6 +168,7 @@ beforeEach(async () => {
 	mode.writesNewSession = true;
 	mode.answersState = true;
 	writeMode();
+	vi.stubEnv("MOMO_TEST_FUTURE_SESSION_SWITCH", "private");
 	process.env.LAUNCH_PARITY_DIR = dir;
 	spawned.bin = await writeFakeOmp(dir, FAKE_OMP);
 });
@@ -175,6 +176,7 @@ beforeEach(async () => {
 afterEach(async () => {
 	for (const sidecar of made) sidecar.dispose();
 	await Promise.all(made.map(sidecar => sidecar.whenExited()));
+	vi.unstubAllEnvs();
 	delete process.env.LAUNCH_PARITY_DIR;
 	rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 });
 });
@@ -488,6 +490,7 @@ describe("a session's omp launches the same way on every start path", () => {
 		// The one difference is the origin: a device's tab gets this computer's control socket as its own (item 216).
 		expect(own?.env.MOMO_CLI_COMMAND).toMatch(/momo(?:\.exe)?$/);
 		expect(own?.env).not.toHaveProperty("MOMO_CONTROL_OFF");
+		expect(own?.env).not.toHaveProperty("MOMO_TEST_FUTURE_SESSION_SWITCH");
 		for (const launch of hosted) {
 			expect(launch.args).toEqual(own?.args);
 			expect(launch.env).toEqual(own?.env);

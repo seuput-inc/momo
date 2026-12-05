@@ -301,17 +301,17 @@ function runOmp(
 	return promise;
 }
 
-/** Find omp among the lookup's candidates (`resolveOmpAmong`); the override, when set, is the only candidate. */
-export async function resolveOmp(): Promise<OmpResolution> {
-	const basePath = await spawnPath();
+function installedCandidates(basePath: string): string[] {
 	const override = process.env.MOMO_OMP;
-	const candidates = override
+	return override
 		? existsSync(override)
 			? [override]
 			: []
 		: ompCandidates(basePath, homedir(), process.platform).filter(file => isExecutableFile(file, process.platform));
-	const resolution = await resolveOmpAmong(candidates, basePath);
-	if (resolution) return resolution;
+}
+
+function missingOmp(): Extract<OmpResolution, { ok: false }> {
+	const override = process.env.MOMO_OMP;
 	return override
 		? {
 				ok: false,
@@ -319,6 +319,17 @@ export async function resolveOmp(): Promise<OmpResolution> {
 				reason: { kind: "override-missing", path: override },
 			}
 		: { ok: false, error: `omp not found. ${INSTALL_HINT}`, reason: { kind: "not-found" } };
+}
+
+/** Accountless machine setup can report the installed path without running an unknown launcher for its version. */
+export async function installedOmpPresence() {
+	const [bin] = installedCandidates(await spawnPath());
+	return bin ? { ok: true as const, runtime: { bin } } : missingOmp();
+}
+
+export async function resolveOmp(): Promise<OmpResolution> {
+	const basePath = await spawnPath();
+	return (await resolveOmpAmong(installedCandidates(basePath), basePath)) ?? missingOmp();
 }
 
 /** Skip consecutive standalone binaries in one request. Do not open candidates after the first package launcher. */

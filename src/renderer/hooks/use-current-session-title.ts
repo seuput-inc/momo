@@ -21,8 +21,7 @@ export function useCurrentSessionTitle(): TitleParts {
 	const current = sessions.find(session => session.id === sessionId);
 	const name = sessionName?.trim();
 	if (name) return sessionTitleParts(name, autoTitle ?? current?.autoTitle);
-	const fallback = homeName
-		? t("bots.banner.home", { name: homeName })
-		: t(current ? "sidebar.untitled" : "sidebar.newSession");
+	if (homeName) return { title: t("bots.banner.home", { name: homeName }) };
+	const fallback = t(current ? "sidebar.untitled" : "sidebar.newSession");
 	return current ? sessionDisplayParts(current, fallback) : { title: fallback };
 }

@@ -102,6 +102,7 @@ export class SessionIndex {
 		wslProfile?: string,
 		private readonly bots?: { root: string; file: string },
 		profileRoot: string | null = null,
+		private readonly canListStock = () => true,
 	) {
 		this.#sessionsDir = sessionsDir ?? join(agentDir(), "sessions");
 		this.#cwd = resolve(cwd);
@@ -379,7 +380,7 @@ export class SessionIndex {
 	 * file's legacy chat flag.
 	 */
 	async #readStock(): Promise<SessionInfo[]> {
-		const stored = await this.#store.list();
+		const stored = this.canListStock() ? await this.#store.list() : [];
 		const deleted = deletedSessions().which(stored.map(info => info.path));
 		const infos = stored.filter((_, at) => !deleted[at]);
 		if (infos.length === 0 && (this.#listedGeneration === null || core().generation === 0)) {

@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { core } from "./core/process";
 import {
 	firstPackageCandidate,
+	installedOmpPresence,
 	MIN_OMP_VERSION,
 	ompBunDefaults,
 	ompBunMinimum,
@@ -401,6 +402,9 @@ describe("resolveOmp", () => {
 					`console.log("omp/${MIN_OMP_VERSION}");`,
 				].join("\n"),
 			);
+			process.env.MOMO_OMP = bin;
+			expect(await installedOmpPresence()).toEqual({ ok: true, runtime: { bin } });
+			await expect(fs.stat(record)).rejects.toMatchObject({ code: "ENOENT" });
 			const base = [dir, LOOKUP_PATH].join(path.delimiter);
 			expect(await resolveOmpAmong([bin], base)).toMatchObject({ ok: true, runtime: { bin } });
 			expect(JSON.parse(await fs.readFile(record, "utf8"))).toEqual([["--version"], ompPathEnv(bin, base), "true"]);

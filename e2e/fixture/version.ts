@@ -1,4 +1,5 @@
 import * as fs from "node:fs";
+import { fixtureEnv } from "./fixture-env";
 
 /**
  * The version this fake omp reports: `MOMO_TEST_VERSION_FILE`'s text once that file exists (a fake
@@ -15,6 +16,6 @@ export const FIXTURE_NEWER_OMP_VERSION = (() => {
 	return `${major}.${minor + 1}.0`;
 })();
 export const FIXTURE_OMP_VERSION = (() => {
-	const file = process.env.MOMO_TEST_VERSION_FILE;
+	const file = fixtureEnv.MOMO_TEST_VERSION_FILE;
 	return (file && fs.existsSync(file) ? fs.readFileSync(file, "utf8").trim() : "") || FIXTURE_MIN_OMP_VERSION;
 })();

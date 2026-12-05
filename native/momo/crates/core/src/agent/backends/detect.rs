@@ -1405,6 +1405,7 @@ fn spawn_tracked_child(
     cli_name: &str,
     active: Option<crate::agent::cli_manager::ActiveUse>,
 ) -> Result<(Child, ChildProcessTree), AgentError> {
+    crate::run::strip_test_env(cmd.as_std_mut());
     for key in ["MOMO_HUB_TOKEN", "MOMO_CLIENTS_TOKEN", "MOMO_SHELL_TOKEN"] {
         cmd.env_remove(key);
     }
@@ -1808,6 +1809,45 @@ mod tests {
     use std::fs;
 
     use super::*;
+
+    #[tokio::test]
+    async fn child_env_keeps_control_locators_and_removes_test_switches() {
+        let mut cmd = if cfg!(windows) {
+            let mut cmd = Command::new("cmd");
+            cmd.args(["/d", "/c", "set MOMO_"]);
+            cmd
+        } else {
+            Command::new("env")
+        };
+        cmd.env("MOMO_TEST_UNKNOWN", "internal")
+            .env("MOMO_SOCKET", "socket")
+            .env("MOMO_CONTROL_DIR", "dir")
+            .env("MOMO_CLI_COMMAND", "cli");
+        cmd.stdout(Stdio::piped());
+        let program = PathBuf::from(cmd.as_std().get_program());
+        use crate::agent::types::ProviderCliKind;
+        for kind in [
+            ProviderCliKind::ClaudeCode,
+            ProviderCliKind::Codex,
+            ProviderCliKind::Antigravity,
+        ] {
+            let (child, _tree) = spawn_cli_child(&mut cmd, "env", kind, &program).unwrap();
+            let output = child.wait_with_output().await.unwrap();
+            assert!(output.status.success());
+            let env = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                !env.lines()
+                    .any(|s| s.to_ascii_uppercase().starts_with("MOMO_TEST_"))
+            );
+            for expected in [
+                "MOMO_SOCKET=socket",
+                "MOMO_CONTROL_DIR=dir",
+                "MOMO_CLI_COMMAND=cli",
+            ] {
+                assert!(env.lines().any(|s| s == expected));
+            }
+        }
+    }
 
     #[test]
     fn clear_control_locators_drops_inherited_locators_and_the_old_control_off_marker() {

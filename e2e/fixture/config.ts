@@ -1,4 +1,5 @@
 import * as fs from "node:fs";
+import { fixtureEnv } from "./fixture-env";
 
 /**
  * Stock `omp config get|set <key> [value] --json`, for the one setting Momo touches (`update.auto`). The global
@@ -7,7 +8,7 @@ import * as fs from "node:fs";
  */
 export function runConfig(): void {
 	const [action, key, value] = process.argv.slice(3);
-	const file = process.env.MOMO_TEST_STOCK_CONFIG;
+	const file = fixtureEnv.MOMO_TEST_STOCK_CONFIG;
 	if (key !== "update.auto" || !file || (action !== "get" && action !== "set")) {
 		console.error(`fixture: unsupported config call: ${process.argv.slice(2).join(" ")}`);
 		process.exit(1);

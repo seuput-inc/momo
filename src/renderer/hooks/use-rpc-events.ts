@@ -1052,7 +1052,13 @@ export function useRpcEvents(heartbeatMs = 15_000): void {
 		// has already resolved; prompt_result carries the deferred rehydrate signal.
 		const handlePromptResult = (frame: PromptResultFrame, tabId: string) => {
 			if (!openTabFrame(tabId)) return;
-			if (!frame.agentInvoked) void (tabId ? hydrateTabSession(tabId) : hydrateLegacySession());
+			if (frame.agentInvoked) return;
+			// Stock can acknowledge the request, then refuse it before an agent_end or journal entry exists.
+			if (frame.status === "error" && frame.error) {
+				const { title, message } = turnErrorToast(frame.error.message);
+				useToastStore.getState().push({ variant: "error", title, message });
+			}
+			void (tabId ? hydrateTabSession(tabId) : hydrateLegacySession());
 		};
 		const unsubPromptResult = window.omp.events.onTabPromptResult(handlePromptResult);
 		// Text-mode slash commands write outside the transcript. Surface their

@@ -16,7 +16,7 @@ import { assertAppBuilt } from "../scripts/e2e-app-entry";
 import { writeFakeOmp } from "../src/main/test-fake-omp";
 import { withoutGitSelectors } from "../src/shared/git-env";
 import type { SetupItemId } from "../src/shared/setup";
-import { seedOmpAccount } from "./fixture/account-seed";
+import { seedOmpAccount, writeFixtureSettings } from "./fixture/account-seed";
 import { exitShellApp, launchShell, testMomoHome } from "./fixture/shell-launch";
 
 /** Whether this computer draws the Mica backdrop (Windows 11 22H2, build 22621): only there does a window get it. */
@@ -171,6 +171,7 @@ export async function appLaunchOptions(
 	}
 	// Momo's own folders stay in the test's home, as `launchShell` keeps them; a launch that skips it gets the same.
 	launchEnv.MOMO_TEST_MOMO_HOME = testMomoHome(launchEnv, options.desktop);
+	await writeFixtureSettings(options.desktop, launchEnv);
 	const entry = assertAppBuilt();
 	return {
 		args: [entry, options.project, `--user-data-dir=${options.desktop}`, ...(options.args ?? [])],

@@ -148,6 +148,7 @@ pub fn start(
     on_exit: impl FnOnce(Exit) + Send + 'static,
 ) -> Result<Started, String> {
     let mut cmd = omp_command(&start.bin, &start.args, start.shell, &start.cwd, &start.env);
+    crate::run::strip_test_env(cmd.as_std_mut());
     #[cfg(unix)]
     crate::sys::own_group(cmd.as_std_mut());
     let (mut child, priority_error) =
