@@ -28,6 +28,7 @@ import { core } from "./core/process";
 import { deletedSessions } from "./deleted-sessions";
 import { deleteNativeSessionJournal } from "./native-session-delete";
 import { OmpUnavailableError } from "./omp-availability";
+import type { AgentSessionRow } from "./remote/agent-session-list";
 import { SessionListShare } from "./session-list-share";
 import { type Pace, readPace } from "./session-pace";
 import { StockSessionStore, wslListedAnswer } from "./session-store";
@@ -138,6 +139,50 @@ export class SessionIndex {
 		const sessions = this.visibleInScope(result.sessions, "global").sort(compareSessionRows);
 		this.onOwnerCatalog?.(sessions);
 		return { ...result, sessions };
+	}
+
+	async #agentNativeRows(
+		hidden: ReadonlySet<string>,
+		search?: { query: string; paths: string[] },
+		signal?: AbortSignal,
+	) {
+		if (!this.#profileRoot || !this.bots) return [];
+		return (
+			await core().call<(AgentSessionRow & SessionContentMatch)[]>(
+				"sessions.agentNativeRows",
+				{
+					profile: this.#profileRoot,
+					bots: this.bots,
+					hidden: [...hidden],
+					search,
+				},
+				{ signal },
+			)
+		).result;
+	}
+
+	async listStored(
+		hidden: ReadonlySet<string>,
+		scope: "local" | "global" = "global",
+		cwd?: string,
+	): Promise<AgentSessionRow[] | null> {
+		const [stock, native] = await Promise.all([this.listKnown(), this.#agentNativeRows(hidden)]);
+		if (!stock && !native.length) return null;
+		return this.visibleInScope([...(stock ?? []), ...native], scope, cwd).sort(compareSessionRows);
+	}
+
+	async searchStored(query: string, paths: string[], hidden: ReadonlySet<string>, signal?: AbortSignal) {
+		const visible = paths.filter(path => !hidden.has(path));
+		const native = new Set(visible.filter(path => path.startsWith("momo-journal:")));
+		const [stock, journals] = await Promise.all([
+			this.searchContent(
+				query,
+				visible.filter(path => !native.has(path)),
+				signal,
+			),
+			native.size ? this.#agentNativeRows(hidden, { query, paths: [...native] }, signal) : [],
+		]);
+		return [...stock, ...journals.map(({ path, snippet }) => ({ path, snippet }))];
 	}
 
 	async editNativeJournal(sessionRef: string, action: { op: "delete" } | { op: "rename"; title: string }) {
@@ -316,7 +361,7 @@ export class SessionIndex {
 		return version ? this.visibleInScope(sessions, "global") : null;
 	}
 
-	visibleInScope(sessions: readonly SessionInfo[], scope: "local" | "global", cwd?: string): SessionInfo[] {
+	visibleInScope<T extends SessionInfo>(sessions: readonly T[], scope: "local" | "global", cwd?: string): T[] {
 		const localCwd = cwd !== undefined ? resolve(cwd) : this.#cwd;
 		const inScope = sessions.filter(
 			info => scope === "global" || (info.cwd != null && resolve(info.cwd) === localCwd),

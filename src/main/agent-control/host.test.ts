@@ -2331,6 +2331,9 @@ describe("AgentControlRuntime", () => {
 			status: "complete" as const,
 			firstMessage: "hi",
 		};
+		const localJournal = "momo-journal:antigravity:cli-antigravity-local";
+		const peerJournal = "momo-journal:codex:cli-codex-peer";
+		const journal = (path: string) => ({ ...row, id: path, path, cwd: "/native", title: "Native journal" });
 		const PACE = {
 			wallS: 1320,
 			toolS: 120,
@@ -2344,15 +2347,21 @@ describe("AgentControlRuntime", () => {
 		};
 		const request = vi.fn(async (_device: string, method: string) =>
 			method === "sessions.list"
-				? forAgents([{ ...row, path: "C:/s/b.jsonl", id: "bbbb2222-y", title: "Saved on PC" }])
+				? forAgents([
+						{ ...row, path: "C:/s/b.jsonl", id: "bbbb2222-y", title: "Saved on PC" },
+						journal(peerJournal),
+					])
 				: method === "sessions.pace"
 					? PACE
-					: [{ role: "assistant", content: "from the PC" }],
+					: method === "sessions.search"
+						? [{ path: peerJournal, snippet: "body text" }]
+						: [{ role: "assistant", content: "from the PC" }],
 		);
 		const { runtime, win } = setup({
 			sessions: {
 				list: async () => [row],
-				search: async () => [],
+				listStored: async () => [row, journal(localJournal)],
+				search: async () => [{ path: localJournal, snippet: "body text" }],
 				read: async () => [{ role: "assistant", content: "from here" }] as never,
 				pace: async path => (path === "/s/p/a.jsonl" ? PACE : undefined),
 			},
@@ -2367,6 +2376,31 @@ describe("AgentControlRuntime", () => {
 		);
 		expect((await runtime.run(win, "main0001", T.read, { session: "bbbb2222-y" })).text).toContain("from the PC");
 		expect(request).toHaveBeenCalledWith("dev-1", "sessions.messages", { sessionPath: "C:/s/b.jsonl" });
+		for (const [id, where] of [
+			[localJournal, {}],
+			[peerJournal, { device: "PC" }],
+		] as const) {
+			const found = await runtime.run(win, "main0001", T.list, {
+				scope: "stored",
+				query: "body",
+				folder: "/native",
+				...where,
+			});
+			expect(found.text).toContain(id);
+			expect(found.text).toContain("body text");
+			expect(
+				(await runtime.run(win, "main0001", T.list, { scope: "stored", folder: "/repo", ...where })).text,
+			).not.toContain(id);
+			expect((await runtime.run(win, "main0001", T.read, { session: id })).text).toContain(
+				!("device" in where) ? "from here" : "from the PC",
+			);
+		}
+		expect(request).toHaveBeenCalledWith("dev-1", "sessions.search", {
+			scope: "global",
+			query: "body",
+			forAgents: true,
+		});
+
 		const paced = await runtime.run(win, "main0001", T.list, { scope: "stored", device: "PC" });
 		expect(paced.text).toContain("pace 22 min, 156 calls, median 4.0 s");
 		expect(request).toHaveBeenCalledWith("dev-1", "sessions.pace", { sessionPath: "C:/s/b.jsonl" });
