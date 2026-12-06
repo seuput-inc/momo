@@ -6,8 +6,7 @@
  * preview, its place (Finder/Explorer here, saving it from a paired host or to
  * the phone) and its menu. A picture a tool already showed in this tab (the
  * main agent's or a subagent's read, screenshot or capture of that path) is not
- * drawn a second time; a text file it links by an absolute path inside the
- * tab's folder is a citation and stays in the text; a file it names that is
+ * drawn a second time. Source and text citations stay inline. A file that is
  * not there (moved, deleted, never written) draws nothing.
  */
 import { useMemo } from "react";
@@ -18,7 +17,7 @@ import { useSessionStore } from "../../stores/session";
 import type { ToolEntry } from "../../stores/tools";
 import { workFilePathKey } from "../tools/edit-args";
 import { getToolHeader } from "../tools/index";
-import { type ChatFileReference, chatReferenceKind } from "../tools/media/chat-media";
+import type { ChatFileReference } from "../tools/media/chat-media";
 import { FileCard } from "../tools/media/FileCard";
 import { ChatMedia } from "../tools/media/ToolMedia";
 import { useRunStores } from "./work/use-work-run";
@@ -57,14 +56,6 @@ function ReplyFileList({ references }: { references: readonly ChatFileReference[
 	);
 }
 
-/** `path` sits in the tab's folder `cwd` (both as the tab's machine spells them). */
-function insideFolder(path: string, cwd: string): boolean {
-	if (!cwd) return false;
-	const windows = /^[A-Za-z]:[\\/]|^\\\\/.test(path);
-	const spell = (value: string) => (windows ? value.replace(/\\/g, "/").toLowerCase() : value);
-	return spell(path).startsWith(`${spell(cwd).replace(/[\\/]+$/, "")}/`);
-}
-
 /** Pictures drop out when a tool of this tab already showed the same file. */
 function ReplyFilesWithPictures({ references }: { references: readonly ChatFileReference[] }) {
 	const { tools, subagents } = useRunStores();
@@ -88,15 +79,10 @@ function ReplyFilesWithPictures({ references }: { references: readonly ChatFileR
 }
 
 export function ReplyFiles({ references }: { references: readonly ChatFileReference[] }) {
-	const cwd = useSessionStore(state => state.cwd);
-	// A text file linked by its absolute path inside the project is code the reply cites.
-	const handed = references.filter(
-		({ path, kind }) => kind !== "file" || chatReferenceKind(path) !== null || !insideFolder(path, cwd),
-	);
-	return handed.some(reference => reference.kind === "image") ? (
-		<ReplyFilesWithPictures references={handed} />
+	return references.some(reference => reference.kind === "image") ? (
+		<ReplyFilesWithPictures references={references} />
 	) : (
-		<ReplyFileList references={handed} />
+		<ReplyFileList references={references} />
 	);
 }
 

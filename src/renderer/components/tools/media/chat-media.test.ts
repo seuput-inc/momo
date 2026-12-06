@@ -150,15 +150,12 @@ describe("files a reply names", () => {
 		expect(referencedFiles(reply)).toEqual([]);
 	});
 
-	it("takes an archive it quotes and any file it links by an absolute path, never a citation of code", () => {
+	it("keeps external source, text and folder citations inline alongside a linked archive", () => {
 		const reply = [
-			"Packed `dist/app.zip`, wrote [the summary](/tmp/summary.md) and [notes](C:\\Users\\kim\\notes.txt).",
-			"The fix is in [a.ts](/w/src/a.ts:42), [b.ts](src/b.ts) and `src/c.ts`; logs are in [out](/tmp/out/).",
+			"[ipc.ts](file:///other/ipc.ts) [lib.rs](/other/lib.rs) [summary.md](file:///other/summary.md)",
+			"[notes](C:\\other\\notes.txt) [src](file:///other/src) [out](/other/out/)",
+			"[line](/other/ipc.ts#L42) [archive](/other/dist/app.zip)",
 		].join("\n");
-		expect(referencedFiles(reply)).toEqual([
-			{ path: "dist/app.zip", kind: "file" },
-			{ path: "/tmp/summary.md", kind: "file" },
-			{ path: "C:\\Users\\kim\\notes.txt", kind: "file" },
-		]);
+		expect(referencedFiles(reply)).toEqual([{ path: "/other/dist/app.zip", kind: "file" }]);
 	});
 });
