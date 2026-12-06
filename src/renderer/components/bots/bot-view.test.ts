@@ -365,6 +365,70 @@ describe("botWorkRuns: work no chat row shows still turns the bot's arc", () => 
 		expect(botWorkRuns(rex, [summary("/h/other.jsonl", "/h/code")], [])).toBe(false);
 	});
 
+	it("turns a paired host's idle bot working while a worker its chat opened runs there, by the host's openers (#55)", () => {
+		// The host's copy names no worker yet (or no longer): only the host's own list says who opened each session.
+		const momo = bot("m", { device: "mini", home: "/h/m-home.jsonl", folder: "/h/bots/m", workerLinks: [] });
+		const rows = [
+			{ path: "/h/m-home.jsonl", cwd: "/h/bots/m", openedBySession: null },
+			{ path: "/h/w1.jsonl", cwd: "/h/work/a", openedBySession: "/h/m-home.jsonl" },
+			{ path: "/h/w2.jsonl", cwd: "/h/work/b", openedBySession: "/h/m-home.jsonl" },
+			// A worker's own worker counts too; a session someone else opened does not.
+			{ path: "/h/w1-child.jsonl", cwd: "/h/work/a", openedBySession: "/h/w1.jsonl" },
+			{ path: "/h/other.jsonl", cwd: "/h/work/c", openedBySession: "/h/someone.jsonl" },
+		];
+		const homeIdle = summary("/h/m-home.jsonl", "/h/bots/m", { status: "ready" });
+		const working = (status: SessionSummary["status"]) => [
+			homeIdle,
+			summary("/h/w1.jsonl", "/h/work/a", { status }),
+			summary("/h/w2.jsonl", "/h/work/b", { status }),
+		];
+		const facts = (summaries: SessionSummary[]) =>
+			botFacts(momo, [], 0, botWorkRuns(momo, summaries, [], undefined, rows));
+		// Both workers run, the home chat is idle: the bot's row turns its arc.
+		expect(facts(working("running")).working).toBe(true);
+		// One still runs.
+		expect(
+			facts([
+				homeIdle,
+				summary("/h/w1.jsonl", "/h/work/a"),
+				summary("/h/w2.jsonl", "/h/work/b", { status: "ready" }),
+			]).working,
+		).toBe(true);
+		// Both end: the arc stops at once.
+		expect(facts(working("ready")).working).toBe(false);
+		expect(facts([homeIdle]).working).toBe(false);
+		// A grandchild works, and an unrelated session does not make the bot work.
+		expect(facts([homeIdle, summary("/h/w1-child.jsonl", "/h/work/a")]).working).toBe(true);
+		expect(facts([homeIdle, summary("/h/other.jsonl", "/h/work/c")]).working).toBe(false);
+		// Without the host's list it cannot know (as before).
+		expect(botWorkRuns(momo, working("running"), [])).toBe(false);
+	});
+
+	it("follows a Windows host's openers whatever their spelling (#55)", () => {
+		const win = bot("w", {
+			device: "pc",
+			folder: "C:\\Users\\a\\.momo\\bots\\w",
+			home: "C:\\Users\\a\\.omp\\sessions\\w\\home.jsonl",
+			workerLinks: [],
+		});
+		const rows = [
+			{
+				path: "c:/users/a/.omp/sessions/code/fix.jsonl",
+				cwd: "C:\\code",
+				openedBySession: "c:/Users/A/.omp/sessions/w/home.jsonl",
+			},
+		];
+		expect(
+			botWorkRuns(
+				win,
+				[summary("C:\\Users\\a\\.omp\\sessions\\code\\fix.jsonl", "C:\\code")],
+				[],
+				{ windows: true },
+				rows,
+			),
+		).toBe(true);
+	});
+
 	it("reads a Windows bot's work whatever the path's case, slashes or trailing separator (#42)", () => {
 		const win = bot("w", {
 			folder: "C:\\Users\\admin\\.momo\\bots\\w",

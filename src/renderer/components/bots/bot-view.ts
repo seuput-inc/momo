@@ -121,23 +121,47 @@ export function itemLive(item: ListedItem): boolean {
 	return item.links.some(link => link.kind === "session" && (link.state === "working" || link.state === "waiting"));
 }
 
+/** How far up a session's openers `botWorkRuns` follows to find the bot's chat (a worker's worker's worker…). */
+const OPENER_DEPTH = 8;
+
 /**
  * Whether the bot has work running that its host says runs, read from that host's summaries (`summaries`: the
  * computer the bot lives on, this one's or a paired host's; any backend, omp or not): a session in its folder or one of
  * its chat files (an unsaved new chat too), a worker it opened in a project (`workers` here, `workerLinks` on a paired
- * host; a local worker no summary names yet counts by its record's `working`), or one of its items In progress whose
- * session still works (`itemLive`, as its glyph turns).
+ * host; a local worker no summary names yet counts by its record's `working`), a session the host's list (`rows`)
+ * says one of its chats or workers opened (`openedBySession`, followed up a few openers: a paired host's worker its
+ * shared `workerLinks` does not name yet, or no longer), or one of its items In progress whose session still works
+ * (`itemLive`, as its glyph turns).
  */
 export function botWorkRuns(
 	bot: Bot,
 	summaries: readonly SessionSummary[],
 	items: readonly ListedItem[],
 	options?: SessionPathMatchOptions,
+	rows: readonly Pick<SessionInfo, "path" | "cwd" | "openedBySession">[] = [],
 ): boolean {
 	if (items.some(item => item.status === "working" && itemLive(item))) return true;
 	const owners = botRowOwners([bot], options);
 	const workers: readonly (Pick<BotWorker, "session"> & Partial<BotWorker>)[] =
 		(bot.device ? bot.workerLinks : bot.workers) ?? [];
+	const rowOf = (path: string) => rows.find(row => sameSessionPath(row.path, path, options));
+	const ownsSession = (path: string, cwd = "") =>
+		sameSessionPath(path, bot.home, options) ||
+		bot.sessions.some(chat => sameSessionPath(chat, path, options)) ||
+		workers.some(worker => sameSessionPath(worker.session, path, options)) ||
+		botFolderOf(owners, { path, cwd }) !== undefined;
+	// Whether the bot's chat (or a worker of it) opened this session, by the host's own openers.
+	const openedByBot = (path: string) => {
+		let row = rowOf(path);
+		for (let depth = 0; row && depth < OPENER_DEPTH; depth++) {
+			const opener = row.openedBySession;
+			if (!opener || sameSessionPath(opener, row.path, options)) return false;
+			const openerRow = rowOf(opener);
+			if (ownsSession(opener, openerRow?.cwd)) return true;
+			row = openerRow;
+		}
+		return false;
+	};
 	const named = new Set<object>();
 	for (const summary of summaries) {
 		const worker = workers.find(
@@ -147,7 +171,11 @@ export function botWorkRuns(
 				(known.tabId !== undefined && known.tabId === summary.tabId),
 		);
 		if (worker) named.add(worker);
-		else if (botFolderOf(owners, { path: summary.sessionPath, cwd: summary.cwd }) === undefined) continue;
+		else if (
+			botFolderOf(owners, { path: summary.sessionPath, cwd: summary.cwd }) === undefined &&
+			!openedByBot(summary.sessionPath)
+		)
+			continue;
 		if (sessionRun(summary).running) return true;
 	}
 	return workers.some(worker => worker.state === "working" && !named.has(worker));
