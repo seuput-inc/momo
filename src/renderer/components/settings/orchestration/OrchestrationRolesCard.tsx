@@ -9,17 +9,16 @@ import {
 import { useT } from "../../../lib/i18n";
 import { Banner, Button } from "../../common";
 import { SettingRow } from "../../common/SettingRow";
-import { AccountModelSelect } from "../accounts/AccountModelSelect";
+
 import { useSettingsNavigate } from "../settings-navigation";
-import { RoleEffortChoice } from "./RoleEffortChoice";
-import { RoleSpeedChoice } from "./RoleSpeedChoice";
+import { RoleModelPool } from "./RoleModelPool";
 
 export interface OrchestrationRolesCardProps {
 	accounts: readonly RegisteredAccount[];
 	device?: string;
 	config: OrchestrationConfig;
 	saving?: boolean;
-	onChangeRole: (role: OrchestrationRoleKey, ref: AccountModelRef | null) => Promise<void>;
+	onChangeRole: (role: OrchestrationRoleKey, ref: AccountModelRef[]) => Promise<void>;
 }
 
 export const ASSIGNABLE_ROLES = ORCHESTRATION_ROLES.filter(role => role !== "defaultCoordinator");
@@ -65,32 +64,15 @@ export function OrchestrationRolesCard({
 					className="py-1"
 					label={t(`orchestration.role.${role}.title`)}
 					control={
-						<div data-orchestration-role={role}>
-							<AccountModelSelect
-								device={device}
-								accounts={activeAccounts}
-								ariaLabel={t(`orchestration.role.${role}.title`)}
-								disabled={saving}
-								inheritLabel={t("orchestration.role.inheritCoordinator")}
-								onChange={ref => void onChangeRole(role, ref)}
-								placeholder={t("orchestration.role.chooseModel")}
-								value={config[role] ?? null}
-							/>
-							<RoleEffortChoice
-								accounts={activeAccounts}
-								disabled={saving}
-								label={t(`orchestration.role.${role}.title`)}
-								onChange={ref => void onChangeRole(role, ref)}
-								value={config[role] ?? null}
-							/>
-							<RoleSpeedChoice
-								accounts={activeAccounts}
-								disabled={saving}
-								label={t(`orchestration.role.${role}.title`)}
-								onChange={ref => void onChangeRole(role, ref)}
-								value={config[role] ?? null}
-							/>
-						</div>
+						<RoleModelPool
+							accounts={activeAccounts}
+							config={config}
+							role={role}
+							device={device}
+							disabled={saving}
+							showSpeed
+							onChange={models => void onChangeRole(role, models)}
+						/>
 					}
 				/>
 			))}

@@ -81,6 +81,7 @@ import { LOCAL_ENGINE_DETECT_PREF } from "../shared/local-engines";
 import { MOBILE_WEB_PORT, MOBILE_WEB_STATE } from "../shared/mobile-web";
 import { MODEL_SETUP_RESEARCH_PICK_PREF } from "../shared/model-setup";
 import type { OmpUpdateState } from "../shared/omp-update";
+import type { OrchestrationRoleKey, WorkerRoute } from "../shared/orchestration";
 import { VISUAL_SCHEME } from "../shared/preview";
 import {
 	PREVIEW_MEMORY_SAVER_HOURS_PREF,
@@ -1232,8 +1233,8 @@ const appStartup = app.whenReady().then(async () => {
 	const backendSelection = {
 		hasRegisteredAccounts: () => accountsBridge.hasEnabledAccounts(),
 		defaultCoordinatorSelection: () => accountsBridge.defaultCoordinatorSelection(),
-		resolveRoleSelection: (role: "defaultCoordinator" | "worker" | "review" | "fastHelper") =>
-			accountsBridge.resolveRoleSelection(role),
+		workerSelection: (route: WorkerRoute) => accountsBridge.workerSelection(route),
+		resolveRoleSelection: (role: OrchestrationRoleKey) => accountsBridge.resolveRoleSelection(role),
 		defaultBackend: () =>
 			accountsBridge.defaultCoordinatorBackend() ??
 			(accountsBridge.hasEnabledAccounts()
@@ -1454,8 +1455,8 @@ const appStartup = app.whenReady().then(async () => {
 			// back, for this machine's toast (no record and no repair here: the host keeps and repairs its own).
 			// A new worker carries the backend its spawn checked (`agent-control/host.ts` `#spawn`) to the host.
 			// The pool hands a worker's role in `restoredAccount` (`sidecar-pool.ts`).
-			const role = restoredAccount && "role" in restoredAccount ? restoredAccount.role : undefined;
-			const worker = fresh && (Boolean(parent) || role === "worker");
+			const role = restoredAccount?.role;
+			const worker = fresh && (Boolean(parent) || Boolean(role));
 			// A closed non-OMP tab's conversation reopens there by its backend and handle (the host checks both).
 			// A title typed before its first message rides `tab.open` too, so the host's new lane starts with it.
 			const sc = devices.createSidecar(
@@ -1467,6 +1468,7 @@ const appStartup = app.whenReady().then(async () => {
 				worker || resumeHandle !== undefined ? backend : undefined,
 				resumeHandle,
 				restoredAccount?.sessionTitle,
+				restoredAccount?.workerRoute,
 			);
 			sc.on("bridge", (result: BridgeConnectResult) => void bridgeHealth.observe(result));
 			return sc;
@@ -1703,7 +1705,7 @@ const appStartup = app.whenReady().then(async () => {
 	const hostServices = new LocalHostServices({
 		updateWorkChanged: updateHostFacts,
 		macPermissions,
-		createSidecar: (cwd, kind, fresh, origin, tab, restore, sessionTitle, pinned) =>
+		createSidecar: (cwd, kind, fresh, origin, tab, restore, sessionTitle, pinned, workerRoute) =>
 			createLocalSidecar(
 				cwd,
 				kind,
@@ -1716,17 +1718,19 @@ const appStartup = app.whenReady().then(async () => {
 				undefined,
 				restore?.backend ?? pinned,
 				restore?.resumeHandle,
-				restore || sessionTitle
+				restore || sessionTitle || workerRoute
 					? {
 							...(restore
 								? { accountId: restore.accountId, model: restore.model, subProvider: restore.subProvider }
 								: {}),
 							...(sessionTitle ? { sessionTitle } : {}),
+							...(workerRoute ? { role: workerRoute.role ?? "worker", workerRoute } : {}),
 						}
 					: undefined,
 			),
 		allowsItemPeer: peer => devices.allowsItemPeer(peer),
-		peerTabBackend: () => freshPeerTabBackend(backendSelection),
+		peerTabBackend: route =>
+			route ? freshWorkerBackend(backendSelection, route) : freshPeerTabBackend(backendSelection),
 		// A paired computer's attached files land in the phones' upload folder (24 h); `webHost` is made later.
 		get uploads() {
 			return hostUploads();
@@ -3121,7 +3125,7 @@ const appStartup = app.whenReady().then(async () => {
 	registerIpcHandlers({
 		accountsBridge,
 		onAccountsChanged: syncOmpServices,
-		workerBackend: () => freshWorkerBackend(backendSelection),
+		workerBackend: route => freshWorkerBackend(backendSelection, route),
 		openPageExternal,
 		removeFromComputer,
 		admitNotification,

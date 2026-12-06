@@ -4,6 +4,8 @@
  */
 
 import { z } from "zod/mini";
+import { emptyOrchestrationConfig as emptyConfig } from "./account-channels";
+import { BackendIdSchema } from "./agent-backends";
 
 /** One speed tier (Rust `agent::speed::SpeedMode`): Standard, the provider's Fast/priority tier, OpenAI's Ultrafast. */
 export const SPEED_MODES = ["standard", "fast", "ultrafast"] as const;
@@ -28,8 +30,28 @@ export const FALLBACK_TRIGGERS = ["rate_limit", "quota_exhausted", "auth_error",
 export const FallbackTriggerSchema = z.enum(FALLBACK_TRIGGERS);
 export type FallbackTrigger = z.infer<typeof FallbackTriggerSchema>;
 
-export const ORCHESTRATION_ROLES = ["defaultCoordinator", "worker", "review", "fastHelper"] as const;
+export const ORCHESTRATION_ROLES = ["defaultCoordinator", "worker", "review", "fastHelper", "design"] as const;
 export type OrchestrationRoleKey = (typeof ORCHESTRATION_ROLES)[number];
+
+export function isOrchestrationRole(value: unknown): value is OrchestrationRoleKey {
+	return ORCHESTRATION_ROLES.some(role => role === value);
+}
+
+/** A fresh delegation's slot is allocated once by core, also used for its capability preflight. */
+export const WorkerRouteSchema = z.object({
+	role: z.optional(z.enum(ORCHESTRATION_ROLES)),
+	slot: z.int().check(z.minimum(0)),
+	parent: z.optional(
+		z.object({
+			backend: BackendIdSchema,
+			accountId: z.optional(z.string()),
+			modelId: z.string(),
+			subProvider: z.optional(z.string()),
+			effort: z.optional(z.string()),
+		}),
+	),
+});
+export type WorkerRoute = z.infer<typeof WorkerRouteSchema>;
 
 export const FallbackConfigSchema = z.object({
 	enabled: z.boolean(),
@@ -44,10 +66,30 @@ export const OrchestrationConfigSchema = z.object({
 	defaultCoordinator: z.optional(z.nullable(AccountModelRefSchema)),
 	worker: z.optional(z.nullable(AccountModelRefSchema)),
 	review: z.optional(z.nullable(AccountModelRefSchema)),
+	design: z.optional(z.nullable(AccountModelRefSchema)),
+	roleAlternates: z.optional(z.record(z.string(), z.array(AccountModelRefSchema))),
 	fastHelper: z.optional(z.nullable(AccountModelRefSchema)),
 	fallback: FallbackConfigSchema,
 });
 export type OrchestrationConfig = z.infer<typeof OrchestrationConfigSchema>;
+
+/** The first entry retains the original single-model wire format. */
+export function roleModels(config: OrchestrationConfig, role: OrchestrationRoleKey): AccountModelRef[] {
+	const first = config[role];
+	return [...(first ? [first] : []), ...(config.roleAlternates?.[role] ?? [])];
+}
+
+export function withRoleModels(
+	config: OrchestrationConfig,
+	role: OrchestrationRoleKey,
+	models: AccountModelRef[],
+): OrchestrationConfig {
+	const { roleAlternates, ...rest } = config;
+	const alternates = { ...roleAlternates };
+	if (models.length > 1) alternates[role] = models.slice(1);
+	else delete alternates[role];
+	return { ...rest, [role]: models[0] ?? null, ...(Object.keys(alternates).length && { roleAlternates: alternates }) };
+}
 
 export const OrchestrationGetResponseSchema = z.object({
 	config: OrchestrationConfigSchema,
@@ -71,18 +113,7 @@ export const OrchestrationUpdateResponseSchema = z.object({
 export type OrchestrationUpdateResponse = z.infer<typeof OrchestrationUpdateResponseSchema>;
 
 export function emptyOrchestrationConfig(): OrchestrationConfig {
-	return {
-		defaultCoordinator: null,
-		worker: null,
-		review: null,
-		fastHelper: null,
-		fallback: {
-			enabled: false,
-			triggers: ["rate_limit", "quota_exhausted", "overloaded"],
-			defaultChain: [],
-			roleChains: {},
-		},
-	};
+	return emptyConfig();
 }
 
 export function accountModelRefsEqual(
@@ -103,11 +134,8 @@ export function pruneAccountFromOrchestration(
 	accountId: string,
 ): { config: OrchestrationConfig; clearedRoles: OrchestrationRoleKey[] } {
 	const clearedRoles: OrchestrationRoleKey[] = [];
-	const next: OrchestrationConfig = {
-		defaultCoordinator: config.defaultCoordinator ?? null,
-		worker: config.worker ?? null,
-		review: config.review ?? null,
-		fastHelper: config.fastHelper ?? null,
+	let next: OrchestrationConfig = {
+		...config,
 		fallback: {
 			enabled: config.fallback.enabled,
 			triggers: [...config.fallback.triggers],
@@ -116,8 +144,10 @@ export function pruneAccountFromOrchestration(
 		},
 	};
 	for (const role of ORCHESTRATION_ROLES) {
-		if (next[role]?.accountId === accountId) {
-			next[role] = null;
+		const models = roleModels(next, role);
+		const kept = models.filter(ref => ref.accountId !== accountId);
+		if (kept.length !== models.length) {
+			next = withRoleModels(next, role, kept);
 			clearedRoles.push(role);
 		}
 	}

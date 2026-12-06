@@ -5,10 +5,10 @@ import { useFocusedHost } from "../../../stores/remote";
 import { useUiStore } from "../../../stores/ui";
 import { Banner, Button, Popover, SkeletonRows } from "../../common";
 import { HostOfflineNotice } from "../../remote/HostScope";
-import { AccountModelSelect } from "../../settings/accounts/AccountModelSelect";
+
 import { AccountTargetNotice, useAccountTarget } from "../../settings/accounts/account-target";
 import { ASSIGNABLE_ROLES } from "../../settings/orchestration/OrchestrationRolesCard";
-import { RoleEffortChoice } from "../../settings/orchestration/RoleEffortChoice";
+import { RoleModelPool } from "../../settings/orchestration/RoleModelPool";
 
 export default function ComposerOrchestrationPopover({
 	anchorRef,
@@ -78,22 +78,13 @@ export default function ComposerOrchestrationPopover({
 					return (
 						<div key={role} className="flex flex-col gap-1 text-sc-xs text-(--sc-text-muted)">
 							{label}
-							<AccountModelSelect
+							<RoleModelPool
+								accounts={accounts.accounts}
+								config={roles.config}
+								role={role}
 								device={device}
-								accounts={accounts.accounts}
-								inheritLabel={t("orchestration.role.inheritCoordinator")}
-								ariaLabel={label}
-								placeholder={t("orchestration.role.chooseModel")}
 								disabled={roles.saving}
-								value={roles.config[role]}
-								onChange={ref => void roles.setRole(role, ref)}
-							/>
-							<RoleEffortChoice
-								accounts={accounts.accounts}
-								disabled={roles.saving}
-								label={label}
-								onChange={ref => void roles.setRole(role, ref)}
-								value={roles.config[role] ?? null}
+								onChange={models => void roles.setRole(role, models)}
 							/>
 						</div>
 					);

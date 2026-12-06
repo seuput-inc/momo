@@ -14,6 +14,7 @@ export interface AccountModelSelectProps {
 	placeholder: string;
 	/** Present for a role that can inherit the coordinator. A fallback step always names a model. */
 	inheritLabel?: string;
+	useAutoEffort?: boolean;
 	disabled?: boolean;
 	excludeKeys?: ReadonlySet<string>;
 	device?: string;
@@ -26,6 +27,7 @@ export function AccountModelSelect({
 	ariaLabel,
 	placeholder,
 	inheritLabel,
+	useAutoEffort = Boolean(inheritLabel),
 	disabled = false,
 	excludeKeys,
 	device,
@@ -93,7 +95,7 @@ export function AccountModelSelect({
 								accountId: account.id,
 								modelId: model.id,
 								subProvider: model.subProvider ?? null,
-								...(inheritLabel && levels.includes("auto") && { effort: "auto" }),
+								...(useAutoEffort && levels.includes("auto") && { effort: "auto" }),
 							};
 							if (value?.accountId !== account.id || currentModel !== model) onChange(next);
 							setOpen(false);

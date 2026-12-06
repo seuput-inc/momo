@@ -66,6 +66,12 @@ import {
 	type RemoteOpenedTab,
 } from "../shared/ipc-types";
 import {
+	isOrchestrationRole,
+	type OrchestrationRoleKey,
+	type WorkerRoute,
+	WorkerRouteSchema,
+} from "../shared/orchestration";
+import {
 	type AgentMessage,
 	type AgentSessionEvent,
 	BLOCKING_UI_METHODS,
@@ -131,6 +137,8 @@ export type SidecarFactory = (
 	backend?: IpcAgentBackendId,
 	resumeHandle?: unknown,
 	restoredAccount?: {
+		workerRoute?: WorkerRoute;
+		role?: OrchestrationRoleKey;
 		accountId?: string;
 		model?: string;
 		subProvider?: string | null;
@@ -840,13 +848,8 @@ export class SidecarPool {
 						: typeof item.model === "string"
 							? item.model
 							: undefined;
-				const restoredRole =
-					item.role === "defaultCoordinator" ||
-					item.role === "worker" ||
-					item.role === "review" ||
-					item.role === "fastHelper"
-						? item.role
-						: undefined;
+				const restoredRole = isOrchestrationRole(item.role) ? item.role : undefined;
+				const workerRoute = item.workerRoute ? WorkerRouteSchema.parse(item.workerRoute) : undefined;
 				// A tab of another backend's title its layout kept without a handle (a name typed before the first message).
 				const restoredTitle =
 					typeof item.sessionTitle === "string" && item.sessionTitle && typeof item.sessionTitleSource === "string"
@@ -863,6 +866,7 @@ export class SidecarPool {
 								...(restoredModel !== undefined ? { model: restoredModel } : {}),
 								...(typeof item.subProvider === "string" ? { subProvider: item.subProvider } : {}),
 								...(restoredRole !== undefined ? { role: restoredRole } : {}),
+								...(workerRoute ? { workerRoute } : {}),
 								...(restoredTitle ? { sessionTitle: restoredTitle } : {}),
 							}
 						: undefined;
@@ -1542,7 +1546,7 @@ export class SidecarPool {
 		deferStart = false,
 		title?: string,
 		device?: string,
-		agent?: { task?: string; opener?: string; role?: "defaultCoordinator" | "worker" | "review" | "fastHelper" },
+		agent?: { task?: string; opener?: string; role?: OrchestrationRoleKey; workerRoute?: WorkerRoute },
 		formerIds?: string[],
 		backend?: IpcAgentBackendId,
 		resumeHandle?: unknown,
@@ -1559,6 +1563,7 @@ export class SidecarPool {
 			device,
 			task: agent?.task,
 			opener: agent?.opener,
+			...(agent?.workerRoute ? { workerRoute: agent.workerRoute } : {}),
 			...(agent?.role ? { role: agent.role } : {}),
 			formerIds,
 			...(backend ? { backend } : {}),

@@ -36,6 +36,8 @@ import {
 	type OrchestrationConfig,
 	type OrchestrationGetResponse,
 	type OrchestrationRoleKey,
+	roleModels,
+	type WorkerRoute,
 } from "../shared/orchestration";
 import type { ResolvedAccountSelection } from "./tab-account-selection";
 
@@ -731,10 +733,35 @@ export class AccountsCoreBridge {
 	 * Roles without an explicit model inherit the composer's saved coordinator.
 	 */
 	resolveRoleSelection(role: OrchestrationRoleKey): ResolvedAccountSelection | undefined {
-		const explicit = this.#orchestration[role];
-		if (explicit) {
-			const resolved = this.resolveAccountSelection(explicit);
-			if (resolved) return withRoleOptions(resolved, explicit);
+		return this.workerSelection({ role, slot: 0 });
+	}
+
+	#resolveRefs(refs: AccountModelRef[]): ResolvedAccountSelection[] {
+		return refs.flatMap(ref => {
+			const selection = this.resolveAccountSelection(ref);
+			return selection ? [withRoleOptions(selection, ref)] : [];
+		});
+	}
+
+	#rolePool(role: OrchestrationRoleKey): ResolvedAccountSelection[] {
+		const candidates = this.#resolveRefs(roleModels(this.#orchestration, role));
+		const ready = candidates.filter(candidate => this.getAccount(candidate.accountId)?.status.state === "ready");
+		return ready.length ? ready : candidates;
+	}
+
+	workerSelection({ role, slot, parent }: WorkerRoute): ResolvedAccountSelection | undefined {
+		const pool = role ? this.#rolePool(role) : [];
+		if (pool.length) return pool[slot % pool.length];
+		if (parent) {
+			const matches = this.#accounts.filter(a => a.enabled && ipcBackendsEqual(a.backend, parent.backend));
+			const account =
+				matches.find(a => a.id === parent.accountId) ??
+				matches.find(a => a.cachedModels.some(m => modelAnswersTo(m, parent.modelId))) ??
+				matches[0];
+			if (!account) return undefined;
+			const ref = { ...parent, accountId: account.id };
+			const resolved = this.resolveAccountSelection(ref);
+			return resolved && withRoleOptions(resolved, ref);
 		}
 		return this.defaultCoordinatorSelection();
 	}
@@ -748,13 +775,9 @@ export class AccountsCoreBridge {
 		if (!fallback.enabled) return [];
 		if (trigger && !fallback.triggers.includes(trigger)) return [];
 		const roleChain = role ? fallback.roleChains[role] : undefined;
-		const refs = roleChain && roleChain.length > 0 ? roleChain : fallback.defaultChain;
-		const resolved: ResolvedAccountSelection[] = [];
-		for (const ref of refs) {
-			const item = this.resolveAccountSelection(ref);
-			if (item) resolved.push(item);
-		}
-		return resolved;
+		if (roleChain?.length) return this.#resolveRefs(roleChain);
+		const pool = role && this.#orchestration.roleAlternates?.[role]?.length ? this.#rolePool(role) : [];
+		return [...pool, ...this.#resolveRefs(fallback.defaultChain)];
 	}
 
 	/**

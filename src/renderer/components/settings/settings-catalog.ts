@@ -540,7 +540,7 @@ export const GUI_SEARCH_ITEMS: readonly GuiSearchItem[] = [
 		rowId: "settings-orchestration-roles",
 		labelKey: "orchestration.roles.title",
 		aliases:
-			"orchestration coordinator worker review fastHelper modelRoles advisor slow fast default plan task commit memory tiny vision image web speech dictation judge conversation agent work input output 오케스트레이션 조율 워커 리뷰 빠른 보조 모델 역할",
+			"orchestration coordinator worker review design 디자인 fastHelper modelRoles advisor slow fast default plan task commit memory tiny vision image web speech dictation judge conversation agent work input output 오케스트레이션 조율 워커 리뷰 빠른 보조 모델 역할",
 	},
 	{
 		id: "fallback",

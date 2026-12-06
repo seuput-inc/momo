@@ -128,6 +128,7 @@ export function emptyOrchestrationConfig() {
 		worker: null,
 		review: null,
 		fastHelper: null,
+		design: null,
 		fallback: {
 			enabled: false,
 			triggers: ["rate_limit", "quota_exhausted", "overloaded"] as Array<

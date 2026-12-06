@@ -1021,6 +1021,11 @@ describe("localSidecarFactory", () => {
 			accountRotationLedger: "/ledger.json",
 			launchFlags: () => [],
 			hasRegisteredAccounts: () => true,
+			workerSelection: route => ({
+				...worker,
+				modelSpec: route.slot === 1 ? "design-alternate" : "design-primary",
+				effort: "auto",
+			}),
 			resolveRoleSelection: role => (role === "worker" ? worker : undefined),
 			defaultCoordinatorSelection: () => worker,
 			defaultSelectionFor: backend => (backend.kind === "omp" ? ompAccount : undefined),
@@ -1029,6 +1034,16 @@ describe("localSidecarFactory", () => {
 			create("/w", "agent", true, undefined, false, undefined, "t", "parent", undefined, backend);
 			return created.at(-1);
 		};
+		create("/w", "agent", true, undefined, false, undefined, "t", "parent", undefined, claude, undefined, {
+			workerRoute: { role: "design", slot: 1 },
+		});
+		expect(created.at(-1)).toMatchObject({
+			orchestrationRole: "design",
+			model: "design-alternate",
+			effort: "auto",
+			backend: claude,
+			accountId: "acc_claude",
+		});
 		// Checked on claude, still claude: the worker account.
 		expect(spawn(claude)).toMatchObject({ accountId: "acc_claude", backend: claude });
 		// Checked on omp while the worker account is claude: an omp account, never claude.

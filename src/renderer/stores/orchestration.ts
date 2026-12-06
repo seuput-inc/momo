@@ -26,7 +26,10 @@ export interface OrchestrationStoreState {
 	/** Apply a fresh snapshot pushed from main (cross-window sync). */
 	applySnapshot(snapshot: OrchestrationGetResponse): void;
 	save(config: OrchestrationConfig): Promise<OrchestrationUpdateResponse>;
-	setRole(role: OrchestrationRoleKey, ref: AccountModelRef | null): Promise<OrchestrationUpdateResponse>;
+	setRole(
+		role: OrchestrationRoleKey,
+		ref: AccountModelRef | AccountModelRef[] | null,
+	): Promise<OrchestrationUpdateResponse>;
 	setFallbackEnabled(enabled: boolean): Promise<OrchestrationUpdateResponse>;
 	toggleFallbackTrigger(trigger: FallbackTrigger): Promise<OrchestrationUpdateResponse>;
 	setDefaultFallbackChain(chain: AccountModelRef[]): Promise<OrchestrationUpdateResponse>;
