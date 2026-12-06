@@ -222,7 +222,7 @@ async function launch(
 	const launchedMs = Math.round(performance.now() - started);
 	const page = await app.firstWindow();
 	const windowMs = Math.round(performance.now() - started);
-	// MOMO_FLOW_WIDTH: a wider window (e.g. 1600, where the work board docks beside the transcript).
+	// MOMO_FLOW_WIDTH: a wider window (e.g. 1600, where the side panel opens beside the transcript).
 	const width = Number(process.env.MOMO_FLOW_WIDTH ?? 1440);
 	await app.evaluate(
 		({ BrowserWindow }, width) => BrowserWindow.getAllWindows()[0]?.setContentSize(width, 900),

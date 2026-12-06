@@ -55,7 +55,6 @@ import {
 	useRetainedHosts,
 	ViewPane,
 } from "./split-panes";
-import { WorkBoardHost } from "./work-board/WorkBoard";
 
 /** `omp:subagent-drag` detail (SidebarSubagents rows); null when the drag ends. */
 type SubagentDrag = PanelSubagent & { label: string };
@@ -285,7 +284,6 @@ function SessionPane({ tabId, split, parts }: { tabId: string; split: boolean; p
 				<SidecarBanner />
 				<div className="relative flex min-h-0 flex-1 flex-col">
 					<ChatStream />
-					<WorkBoardHost />
 					<div data-composer-placeholder className="omp-composer-region relative shrink-0 bg-transparent pt-2">
 						<div className="omp-composer-shell relative w-full">
 							<WorkspaceDock />

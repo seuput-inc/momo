@@ -30,6 +30,7 @@ import {
 	waitForStatus,
 } from "./autopilot-harness";
 import { capture, captureTo, exitApp, variants } from "./harness";
+import { openWorkBoard } from "./work-rail";
 
 const TEXT = {
 	en: { running: /Cycle \d/, close: "Close side panel", autopilot: "Autopilot", docOnly: "docs only" },
@@ -74,10 +75,10 @@ for (const language of variants(["en", "ko"] as const))
 				// Real commits, one per cycle, on the autopilot branch only.
 				expect(git(cwd, "log", "--format=%s", "main..HEAD").split("\n").length).toBeGreaterThanOrEqual(3);
 
-				// No panel opens by itself when a run starts: the run's home is the work board. In a window too narrow
-				// for the board to dock, the composer's "show the run" expands the strip into it.
-				await expect(page.getByRole("button", { name: TEXT[language].close })).toHaveCount(0);
+				// The run's home is the work board, the composer work rail's (#48): in a window the side panel does not
+				// open in by itself, the composer's "show the run" expands it above the composer.
 				await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setContentSize(1000, 820));
+				await expect(page.getByRole("button", { name: TEXT[language].close })).toHaveCount(0);
 				await expect(page.locator("[data-work-chip]").first()).toContainText(TEXT[language].running);
 				await page.locator("[data-autopilot-chip-open]").click();
 				const strip = page.locator("[data-work-strip-panel]");
@@ -85,10 +86,10 @@ for (const language of variants(["en", "ko"] as const))
 				await expect(strip.locator("[data-autopilot-cycle-live], [data-autopilot-between]").first()).toBeVisible();
 				await capture(page, `${language}-${theme}-strip`);
 
-				// Docked beside the transcript (a wider window) the board is the run's: its head names the run and its
+				// On a wider window too (the side panel closed), the board is the run's: its head names the run and its
 				// state, then the cycles with their verify result and totals.
 				await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setContentSize(1700, 900));
-				const board = page.locator("[data-work-board-panel]");
+				const board = await openWorkBoard(page);
 				await expect(board.locator("[data-autopilot-state]")).toHaveAttribute("data-autopilot-state", "running");
 				await expect(board.locator("[data-board-autopilot-text]")).toContainText(TEXT[language].running);
 				await expect(board.locator("[data-autopilot-totals]")).toBeVisible();

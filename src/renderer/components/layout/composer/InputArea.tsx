@@ -25,6 +25,7 @@ import { useUiStore } from "../../../stores/ui";
 import { Banner, Button } from "../../common";
 import { AskDockSlot, BelowEditorDockSlot } from "../../dialogs/prompt/ask-dock";
 import { useFirstRunActive } from "../../onboarding/FirstRunSlot";
+import { WorkRail } from "../work-rail/WorkRail";
 import { CompletionList, CompletionStatus } from "./CompletionList";
 import { ComposerAttachments } from "./ComposerAttachments";
 import { ComposerExpandedHeader, useExternalEditor } from "./ComposerExpandedHeader";
@@ -453,6 +454,7 @@ export function InputArea() {
 						data-drag-active={dragActive || undefined}
 					>
 						<ComposerLiveSweep />
+						{!expanded && <WorkRail />}
 						{drop.mounted && (
 							<div
 								aria-hidden

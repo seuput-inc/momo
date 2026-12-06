@@ -2,8 +2,9 @@
  * Toasts — brief, non-blocking feedback about something that just happened
  * ("Copied", "Session exported", a failed background request). They stack
  * top-right below the title bar, clear of the composer's send/stop
- * controls (at the work board's foot when one is docked at the right edge),
- * and auto-dismiss via a single pruning interval.
+ * controls, and auto-dismiss via a single pruning interval. Nothing about the
+ * session's work sits at the window's edges any more (#48: the side panel, or
+ * the composer's own first line), so the stack keeps one place.
  *
  * Rules: title ≤ 4 words in the user's language, message one sentence,
  * never raw error text as the message — localize it and pass the raw cause
@@ -14,7 +15,7 @@
  */
 
 import { AlertTriangle, CheckCircle2, Info, X, XCircle } from "lucide-react";
-import { type CSSProperties, Fragment, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Fragment, type ReactNode, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useListMotion } from "../../hooks/use-list-motion";
 import { cx } from "../../lib/format";
@@ -188,89 +189,15 @@ export function ToastStack() {
 	const listRef = useRef<HTMLDivElement>(null);
 	useListMotion(listRef);
 
-	// A work board docked along the window's right edge holds what needs the person at its top ("Needs you"); toasts
-	// there covered it (and its rows under them). With one on screen they gather at its foot instead, which is clear of
-	// the composer's Send and Stop (those sit in the transcript's column, left of the board). A phone has no docked
-	// board but its status strip under the header: the stack starts below it (`stripBottom`), never over its line.
-	const [atFoot, setAtFoot] = useState(false);
-	const [stripBottom, setStripBottom] = useState<number | null>(null);
 	const shown = toasts.length > 0;
-	// Measured while any toast shows, when something that places the board or the strip changes: the board docks or
-	// leaves (its pane's `data-work-board`, its last child finished), the strip shows (`data-work-board-strip`), the shell
-	// changes, the window, a board, the chip or their panes resize (a pane leaving with a tab switch reports 0×0). A stack
-	// left at the foot would cover Send and Stop. It was a 250 ms timer: four forced layouts a second while a toast showed.
-	useLayoutEffect(() => {
-		if (!shown) return;
-		const sized = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => schedule());
-		const watched = new Set<Element>();
-		/** Follow exactly `elements`: a new one reports its size once (one more measure, which finds nothing new). */
-		const watch = (elements: Element[]) => {
-			if (!sized) return;
-			const next = new Set(elements);
-			for (const element of watched) if (!next.has(element)) sized.unobserve(element);
-			for (const element of next) if (!watched.has(element)) sized.observe(element);
-			watched.clear();
-			for (const element of next) watched.add(element);
-		};
-		const withPanes = (elements: Element[]) =>
-			elements.flatMap(element => {
-				const pane = element.closest(".omp-session-pane");
-				return pane ? [element, pane] : [element];
-			});
-		const measure = () => {
-			pending = undefined;
-			if (document.documentElement.dataset.shell === "phone") {
-				setAtFoot(false);
-				const chipElement = document.querySelector("[data-work-chip]");
-				const chip = chipElement?.getBoundingClientRect();
-				setStripBottom(chip && chip.height > 0 ? Math.ceil(chip.bottom) : null);
-				watch(chipElement ? withPanes([chipElement]) : []);
-				return;
-			}
-			setStripBottom(null);
-			const right = window.innerWidth;
-			const boards = Array.from(document.querySelectorAll("[data-work-board-panel]"));
-			setAtFoot(
-				boards.some(panel => {
-					const box = panel.getBoundingClientRect();
-					return box.width > 0 && box.right >= right - 32 && box.top < 160;
-				}),
-			);
-			watch(withPanes(boards));
-		};
-		// After the mutation's task, so the measure reads a settled layout once however many changes came together.
-		let pending: number | undefined;
-		const schedule = () => {
-			pending ??= window.setTimeout(measure, 0);
-		};
-		measure();
-		const marks = typeof MutationObserver === "undefined" ? null : new MutationObserver(() => schedule());
-		marks?.observe(document.documentElement, {
-			subtree: true,
-			attributes: true,
-			attributeFilter: ["data-shell", "data-work-board", "data-work-board-strip"],
-		});
-		window.addEventListener("resize", schedule);
-		return () => {
-			clearTimeout(pending);
-			sized?.disconnect();
-			marks?.disconnect();
-			window.removeEventListener("resize", schedule);
-		};
-	}, [shown]);
 
 	if (!shown) return null;
 
 	return createPortal(
 		<div
 			aria-live="polite"
-			className={cx(
-				"omp-toast-stack pointer-events-none fixed right-4 z-(--sc-z-toast) flex w-80 max-w-[calc(100vw-2rem)] flex-col [--sc-toast-top:7rem]",
-				atFoot ? "bottom-[calc(1rem+var(--safe-b,0px))]" : "top-(--sc-toast-top)",
-			)}
-			data-toast-at={atFoot ? "board-foot" : undefined}
+			className="omp-toast-stack pointer-events-none fixed top-(--sc-toast-top) right-4 z-(--sc-z-toast) flex w-80 max-w-[calc(100vw-2rem)] flex-col [--sc-toast-top:7rem]"
 			data-toast-stack
-			style={stripBottom === null ? undefined : ({ "--sc-toast-top": `${stripBottom + 8}px` } as CSSProperties)}
 			onBlur={event => {
 				if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setFocusWithin(false);
 			}}

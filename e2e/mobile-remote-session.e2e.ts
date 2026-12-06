@@ -30,6 +30,7 @@ import {
 	type RemoteInstance,
 	type RemoteProfile,
 } from "./remote-harness";
+import { openWorkBoardZone, workRail } from "./work-rail";
 
 /** The page goes to the background (`visibilitychange`), as a locked phone's does. */
 async function setHidden(page: Page, hidden: boolean): Promise<void> {
@@ -536,11 +537,10 @@ test("the phone's work strip shows a host session's running turn, its todos and 
 				tabId,
 				command,
 			] as const);
-		await expect(strip).toContainText("0/6", { timeout: 20_000 });
-		// A phone's strip says each running thing as a line of its own (the subagents' tasks too), not as counts.
-		await expect(phone.locator("[data-work-strip]").getByRole("list", { name: "Work board" })).toContainText(
-			"Map the settings code",
-		);
+		// The phone's work rail says the plan's share; the board above it (its Now zone) names the subagents' tasks.
+		await expect(workRail(phone)).toContainText("0/6", { timeout: 20_000 });
+		const now = (await openWorkBoardZone(phone, "now")).locator('[data-board-section="now"]');
+		await expect(now).toContainText("Map the settings code");
 		expect(setup.phoneErrors).toEqual([]);
 	} finally {
 		await teardown(setup);

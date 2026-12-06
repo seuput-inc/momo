@@ -25,6 +25,7 @@ import {
 	type RemoteInstance,
 	type RemoteProfile,
 } from "./remote-harness";
+import { openWorkBoard } from "./work-rail";
 
 // Momo control tools beyond the caller's window (src/main/agent-control): another window's sessions, saved
 // sessions read and reopened without a tab, a judged compare of two sessions, and sessions on a paired device: one
@@ -541,8 +542,9 @@ test.describe("on a paired device", () => {
 		await expect(mail).toBeVisible({ timeout: 30_000 });
 		await mail.locator("button[aria-expanded]").click();
 		await expect(mail).toContainText("Finished on PC-B");
-		// The board docks beside the transcript only with room for it (`workBoardFits`).
+		// The board opens from the composer's work rail (#48), the side panel (open by itself on a wide window) closed.
 		await app.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setContentSize(1600, 900));
+		await openWorkBoard(app.page);
 		// The opener's work board lists it like a local child: one opened-session row with its status, the device's
 		// name and its last report. Finished, it folds into the "1 done" row (4e95e79e2) once this window has heard its
 		// turn's end, which may come before or after this look: either way a tap on the fold shows the row.
@@ -627,6 +629,8 @@ test.describe("on a paired device", () => {
 			child as string,
 		);
 
+		// The opener's work board, from the composer's work rail (#48).
+		await openWorkBoard(app.page);
 		const row = app.page.locator(`[data-work-board-panel] [data-board-opened="${child}"]`);
 		await expect(row).toHaveAttribute("data-status", "running", { timeout: 30_000 });
 		await expect(row.locator("[data-board-device]")).toHaveText("PC-B");
@@ -669,6 +673,7 @@ test.describe("on a paired device", () => {
 			id => window.omp.rpc.commandForTab(id, { type: "prompt", message: "fixture running" }),
 			child as string,
 		);
+		await openWorkBoard(app.page);
 		const row = app.page.locator(`[data-work-board-panel] [data-board-opened="${child}"]`);
 		await expect(row).toHaveAttribute("data-status", "running", { timeout: 30_000 });
 		const seconds = async (): Promise<number | null> => {

@@ -12,8 +12,9 @@ import { SURFACES } from "./responsive-surfaces";
 // responsive pass of 20 Oct 2026 fixed, so they cannot come back: every tap reaches its own control (no stolen taps,
 // nothing under the home indicator, 36 px targets in a docked tablet sidebar, whole summary figures on a work card),
 // a tap on the drawer's edge strip reaches the control under it, and a 1100 px desktop window keeps Memory's tabs clear
-// of its project picker and cuts no Run popover choice. An Autopilot run's board (an iPad mini sideways, docked; a
-// phone's strip) never scrolls sideways, its controls are 36 px targets, and the goal bar's buttons keep their taps. An
+// of its project picker and cuts no Run popover choice. An Autopilot run's board (opened from the composer's work rail
+// on an iPad mini sideways and a phone) never scrolls sideways, its controls are 36 px targets, and the goal bar's
+// buttons keep their taps. An
 // 800 px and a 1280 px desktop window keep the transcript from scrolling sideways. The full matrix (every surface × width × orientation × theme ×
 // language × touch, web and Electron desktop) is e2e/responsive-audit.e2e.ts, behind MOMO_RESPONSIVE=<dir>.
 
@@ -178,19 +179,16 @@ for (const look of DESKTOP_LOOKS) {
 
 /**
  * The work board with everything at once and long Korean content (?board=busy: long titles, an `omp/agent/…`
- * branch, an OpenRouter charge): docked beside a wide pane and inside the phone's expanded strip, it never scrolls
- * sideways and nothing on it escapes the screen. A tablet held sideways docks it beside a narrowed transcript
- * (`workBoardDocks`): an iPad Pro 12.9" and an iPad mini with their sidebars open; a 1024 px tablet with its sidebar
- * open keeps the strip. The matrix covers the strip at every phone and tablet width.
+ * branch, an OpenRouter charge), opened from the work rail's chevron above the composer (#48; the side panel closed
+ * first where a wide window opened it): it never scrolls sideways and nothing on it escapes the screen, on a wide
+ * desktop, sideways tablets with their sidebars open, and a phone.
  */
-// 1133 px beside the 40 px rail and the 280 px list leaves the sessions 813 px, under the narrowed dock's 503 px of
-// transcript beside the board (work-board.ts `workBoardFitsNarrowed`): the strip there, docked from the 1366 px look.
-const BOARD_LOOKS: readonly (Look & { form: "docked" | "strip" })[] = [
-	{ width: 1600, height: 1000, dpr: 2, orientation: "landscape", theme: "light", lang: "ko", form: "docked" },
-	{ width: 1366, height: 1024, dpr: 2, orientation: "landscape", theme: "light", lang: "ko", form: "docked" },
-	{ width: 1133, height: 744, dpr: 2, orientation: "landscape", theme: "light", lang: "ko", form: "strip" },
-	{ width: 1024, height: 768, dpr: 2, orientation: "landscape", theme: "light", lang: "ko", form: "strip" },
-	{ width: 390, height: 844, dpr: 3, orientation: "portrait", theme: "light", lang: "ko", form: "strip" },
+const BOARD_LOOKS: readonly Look[] = [
+	{ width: 1600, height: 1000, dpr: 2, orientation: "landscape", theme: "light", lang: "ko" },
+	{ width: 1366, height: 1024, dpr: 2, orientation: "landscape", theme: "light", lang: "ko" },
+	{ width: 1133, height: 744, dpr: 2, orientation: "landscape", theme: "light", lang: "ko" },
+	{ width: 1024, height: 768, dpr: 2, orientation: "landscape", theme: "light", lang: "ko" },
+	{ width: 390, height: 844, dpr: 3, orientation: "portrait", theme: "light", lang: "ko" },
 ];
 
 for (const look of BOARD_LOOKS) {
@@ -201,12 +199,7 @@ for (const look of BOARD_LOOKS) {
 		const strip = SURFACES.find(surface => surface.id === "board-strip-open");
 		if (!strip) throw new Error("no board-strip-open surface");
 		await openSurface(page, strip, look);
-		expect(await page.locator(".omp-work-board-slot [data-work-board-panel]").count(), "docked").toBe(
-			look.form === "docked" ? 1 : 0,
-		);
-		expect(await page.locator("[data-work-strip-panel]").count(), "strip expanded").toBe(
-			look.form === "strip" ? 1 : 0,
-		);
+		expect(await page.locator("[data-work-strip-panel]").count(), "board expanded").toBe(1);
 		const board = page.locator("[data-work-board-panel]").first();
 		const widths = await board.evaluate(element => ({ scroll: element.scrollWidth, client: element.clientWidth }));
 		expect(widths.scroll, "the board's content width").toBeLessThanOrEqual(widths.client);
@@ -217,15 +210,14 @@ for (const look of BOARD_LOOKS) {
 }
 
 /**
- * An Autopilot run's board (its controls, the log's copy, follow-ups with their ✕) docked beside
- * an iPad mini held sideways and in the phone's expanded strip: it never scrolls sideways (a row button's reach once
- * did, by 2 px) and each of its controls is a 36 px target that takes only its own taps (24 to 28 px before 22 Oct
- * 2026). Beside it the goal dock bar, whose Pause handed its right edge's taps to Edit on that iPad.
+ * An Autopilot run's board (its controls, the log's copy, follow-ups with their ✕), opened from the work rail on an
+ * iPad mini held sideways and on a phone: it never scrolls sideways (a row button's reach once did, by 2 px) and each
+ * of its controls is a 36 px target that takes only its own taps (24 to 28 px before 22 Oct 2026). Beside it the goal
+ * dock bar, whose Pause handed its right edge's taps to Edit on that iPad.
  */
-// The docked board at the smallest landscape tablet that docks it beside the rail and the list (see BOARD_LOOKS).
-const AUTOPILOT_LOOKS: readonly (Look & { form: "docked" | "strip" })[] = [
-	{ width: 1366, height: 1024, dpr: 2, orientation: "landscape", theme: "light", lang: "en", form: "docked" },
-	{ width: 390, height: 844, dpr: 3, orientation: "portrait", theme: "light", lang: "ko", form: "strip" },
+const AUTOPILOT_LOOKS: readonly Look[] = [
+	{ width: 1366, height: 1024, dpr: 2, orientation: "landscape", theme: "light", lang: "en" },
+	{ width: 390, height: 844, dpr: 3, orientation: "portrait", theme: "light", lang: "ko" },
 ];
 const AUTOPILOT_PARTS = ["omp-work-board", "data-autopilot", "data-goal-dock"];
 
@@ -233,9 +225,8 @@ for (const look of AUTOPILOT_LOOKS) {
 	test(`responsive smoke ${lookTag(look)}: the Autopilot board and the goal bar keep their taps`, async () => {
 		if (!browser) throw new Error("the browser is not up");
 		const found: string[] = [];
-		// One page each: once the Autopilot board shows, the tab is a run's and its board has no waiting section. The
-		// busy board docked is `board-strip-open`'s; `board-strip` is the strip only.
-		for (const id of [look.form === "docked" ? "board-strip-open" : "board-strip", "autopilot-board"]) {
+		// One page each: once the Autopilot board shows, the tab is a run's and its board has no waiting section.
+		for (const id of ["board-strip", "autopilot-board"]) {
 			const query = SURFACES.find(surface => surface.id === id)?.query ?? "";
 			const page = await openLook(browser, look, { origin, query });
 			await show(page, look, id);
@@ -243,9 +234,6 @@ for (const look of AUTOPILOT_LOOKS) {
 				const board = page.locator("[data-work-board-panel]").first();
 				expect(await board.locator("[data-autopilot-followup-dismiss]").count(), "a follow-up's ✕").toBeGreaterThan(
 					0,
-				);
-				expect(await page.locator(".omp-work-board-slot [data-work-board-panel]").count(), "docked").toBe(
-					look.form === "docked" ? 1 : 0,
 				);
 				const widths = await board.evaluate(element => ({
 					scroll: element.scrollWidth,
@@ -280,7 +268,7 @@ async function show(page: Page, look: Look, id: string): Promise<void> {
 /**
  * What a finger aims at, it gets: on a phone and a portrait tablet no control loses part of its hit area to a
  * neighbour, an edge strip or a layer (tabs over the content below, sheet items over the next item, the sidebar's
- * project ⋯ over the title, the composer's last chip under Send, a notice's buttons over the work strip, wrapped
+ * project ⋯ over the title, the composer's last chip under Send, a notice's buttons over the work rail, wrapped
  * section pills, a Settings info glyph over the glyph or button on the next line), nothing sits under the home
  * indicator (a full-screen sheet's footer), a work card's summary never cuts a figure, a docked tablet sidebar's
  * controls are 36 px targets, the feedback and worktree dialogs' checkbox and radio rows keep their own taps, and a
@@ -344,8 +332,8 @@ for (const look of TOUCH_LOOKS) {
 				const spacedTarget =
 					issue.kind === "small-target" &&
 					/\[data-ask-step\]|\[data-figure-header\]|\[data-switch-tile\]/.test(issue.at);
-				// Even a one-line strip reaches 36 px over the transcript's top.
-				const workStrip = issue.kind === "small-target" && issue.at.includes("[data-work-chip]");
+				// The work rail's parts and its chevron are whole 36 px targets under a finger (composer.css).
+				const workStrip = issue.kind === "small-target" && /\[data-work-chip\]|\[data-rail-part=/.test(issue.at);
 				// A dock card's head is a 36 px target.
 				const dockTarget = issue.kind === "small-target" && issue.at.includes("[data-dock-card]");
 				if (
@@ -365,7 +353,7 @@ for (const look of TOUCH_LOOKS) {
 		const hosted = await openLook(browser, look, { origin, query: "&host=1" });
 		for (const id of HOST_SURFACES) await check(hosted, id);
 		await hosted.context().close();
-		// The busy work strip's finished card: its Steps toggle over its findings row (a tablet's toggle once lost its
+		// The busy session's work board and finished card: its Steps toggle over its findings row (a tablet's toggle once lost its
 		// bottom edge to the failing step's cause).
 		const busy = await openLook(browser, look, { origin, query: "&board=busy" });
 		await check(busy, "board-strip");
@@ -496,11 +484,10 @@ test("responsive smoke 1280 desktop: a device header's name keeps its room until
 });
 
 /**
- * A desktop window too narrow to dock the board (1280 wide beside the sidebar) keeps its work strip in the dock just
- * above the composer, where the phone's sits under the header. Its panel opened downward there, over the composer
- * and past the window's bottom edge, so the board's rows were cut off and the composer could not be clicked until
- * the strip was collapsed (22 Oct 2026). It opens upward now, clear of the composer, and no taller than the room its
- * pane has above the strip: a short window (or a pane of a split stacked in two) once cut its top off instead.
+ * The work board opens from the work rail's chevron, the composer's first line (#48). Its panel once opened downward,
+ * over the composer and past the window's bottom edge, so the board's rows were cut off and the composer could not be
+ * clicked until it was collapsed (22 Oct 2026). It opens upward, clear of the composer, and no taller than the room
+ * its pane has above the composer: a short window (or a pane of a split stacked in two) once cut its top off instead.
  */
 const STRIP_ROOMS: readonly { height: number; draft?: number }[] = [
 	{ height: 800 },
@@ -509,9 +496,9 @@ const STRIP_ROOMS: readonly { height: number; draft?: number }[] = [
 	{ height: 360, draft: 1 },
 ];
 for (const { height, draft } of STRIP_ROOMS) {
-	// 1000 px beside the sidebar: a pane too narrow to dock the board even beside a narrowed column.
+	// 1000 px: a window the side panel does not open by itself in (under 1200 px), so the rail shows.
 	const name = draft ? `1000×${height} desktop with a draft` : `1000×${height} desktop`;
-	test(`responsive smoke ${name}: the expanded work strip stays in its pane, clear of the composer`, async () => {
+	test(`responsive smoke ${name}: the work board above the rail stays in its pane, clear of the composer`, async () => {
 		if (!browser) throw new Error("the browser is not up");
 		const look: Look = {
 			width: 1000,
@@ -526,7 +513,7 @@ for (const { height, draft } of STRIP_ROOMS) {
 		// Collapsed above room to open into, its chevron already points up (the panel's way).
 		if (height === 800) {
 			await expect(page.locator("[data-work-chip]")).toHaveAttribute("data-opens", "up");
-			// The strip says the plan and the running work: the dock's todo card and island do not say them again.
+			// The rail says the plan and the running work: the dock's todo card and island do not say them again.
 			await expect(page.locator('[data-dock-card="todo"]')).toHaveCount(1);
 			await expect(page.locator('[data-dock-card="todo"]')).toBeHidden();
 			await expect(page.locator("[data-workspace-island]")).toBeHidden();
@@ -537,14 +524,14 @@ for (const { height, draft } of STRIP_ROOMS) {
 				.locator(".omp-composer-box textarea")
 				.first()
 				.fill(Array.from({ length: draft }, (_, line) => `line ${line + 1} of a long draft`).join("\n"));
-		// The dock settles after the strip opens (the question card lands), and the panel follows it: read it settled.
+		// The dock settles after the board opens (the question card lands), and the panel follows it: read it settled.
 		const fits = async () => {
 			const panel = await page.locator("[data-work-strip-panel]").boundingBox();
 			const pane = await page.locator(".omp-session-pane").first().boundingBox();
 			const composer = await page.locator(".omp-composer-box").first().boundingBox();
-			if (!panel || !pane || !composer) return "no strip panel, pane or composer";
+			if (!panel || !pane || !composer) return "no board panel, pane or composer";
 			if (panel.y < pane.y) return `panel's top ${panel.y} above its pane's ${pane.y}`;
-			if (panel.y + panel.height > composer.y)
+			if (panel.y + panel.height > composer.y + 1)
 				return `panel's bottom ${panel.y + panel.height} over the composer at ${composer.y}`;
 			if (!draft && panel.height <= 80) return `panel only ${panel.height}px tall`;
 			return "fits";
