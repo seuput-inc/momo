@@ -85,7 +85,8 @@ html[data-shell] .omp-topbar {
 }
 
 html[data-shell="phone"] .omp-titlebar {
-	gap: 0;
+	gap: var(--sc-space-1-5);
+	--hit-gap-x: var(--sc-space-1-5);
 	padding-inline: var(--sc-space-1);
 }
 html[data-shell="phone"] .omp-titlebar-project,
@@ -357,8 +358,9 @@ html[data-shell="phone"] [data-testid="workspace-dock"] {
 }
 
 html[data-shell="phone"] .omp-transcript-editorial {
-	--sc-turn-gap: var(--sc-space-2);
-	--sc-prompt-gap: var(--sc-space-1);
+	--sc-turn-gap: var(--sc-space-1);
+	--sc-paragraph-gap: 0.4em;
+	--sc-prompt-gap: var(--sc-space-0-5);
 	--sc-reply-pad-top: var(--sc-space-1);
 	--sc-reply-pad-bottom: var(--sc-space-2);
 	--sc-actions-button: 32px;
@@ -366,7 +368,21 @@ html[data-shell="phone"] .omp-transcript-editorial {
 }
 
 html[data-shell="phone"] .omp-user-bubble {
-	padding: 10px 12px;
+	padding: var(--sc-space-1) var(--sc-space-2);
+}
+
+html[data-shell="phone"] .omp-transcript-editorial :is(.omp-tool-body, .omp-read-group-body, .omp-step-group-body) {
+	margin-inline-start: var(--sc-space-4);
+	padding-block: var(--sc-space-0-5);
+}
+
+html[data-shell="phone"] .omp-file-card-view {
+	aspect-ratio: 2 / 1;
+}
+
+html[data-shell="phone"] .omp-file-card[data-shape="row"],
+html[data-shell="phone"] .omp-file-card:not([data-shape="row"]) .omp-file-card-foot {
+	padding-block: var(--sc-space-1);
 }
 
 /* Side-panel sheet on a phone: a 20 px grabber strip and a 36 px title row. */
@@ -397,7 +413,7 @@ html[data-shell="phone"] .omp-panel-topbar {
 	--hit-gap-x: 14px;
 	--hit-gap-y: 14px;
 }
-html[data-shell] .omp-titlebar {
+html[data-shell]:not([data-shell="phone"]) .omp-titlebar {
 	gap: 14px;
 	--hit-gap-x: 14px;
 	--hit-gap-y: 10px;
@@ -607,6 +623,11 @@ html[data-shell] :is([data-titlebar-actions], .omp-titlebar-status) {
 	gap: 14px;
 }
 
+html[data-shell="phone"] :is([data-titlebar-actions], .omp-titlebar-status) {
+	gap: var(--sc-space-3);
+	--hit-gap-x: var(--sc-space-3);
+}
+
 /* A section head of these sheets is a touch row too, its 16 px info glyph reaching 36 between 20 px neighbours. */
 html[data-input="touch"] [data-view-sheet] h3 {
 	padding-block: 0;
@@ -729,7 +750,7 @@ html[data-input="touch"] [data-context-actions="popover"] {
 
 
 html[data-shell="phone"] .omp-body-pad {
-	padding: var(--sc-space-3) var(--sc-space-4);
+	padding: var(--sc-space-2) var(--sc-space-3);
 }
 html[data-shell] [data-host-sheet] > [data-host-action] {
 	min-height: var(--sc-row-action);
@@ -755,10 +776,10 @@ html[data-shell="phone"] .omp-toast-scroll > * {
 	gap: var(--sc-space-2);
 }
 
-/* Banners: 8 px of padding, one 8 px gap, so a notice is a line or two, not a card. */
+/* One-line notices leave room for the conversation underneath. */
 html[data-shell="phone"] .omp-banner {
-	padding: var(--sc-space-2) var(--sc-space-3);
-	gap: var(--sc-space-2);
+	padding: var(--sc-space-1) var(--sc-space-2);
+	gap: var(--sc-space-1-5);
 }
 
 /* Schedules: a long name and a "frequency · folder" line wrap under the badge instead of cutting off at 8 px. */
@@ -967,22 +988,22 @@ html[data-shell="phone"] .vertical-tab {
 	width: auto;
 }
 
-html[data-input="touch"] .sheet-header {
+html[data-input="touch"]:not([data-shell="phone"]) .sheet-header {
 	padding-block: 0.75rem;
 	padding-left: 1.25rem;
 }
 
-html[data-input="touch"] .sheet-body {
+html[data-input="touch"]:not([data-shell="phone"]) .sheet-body {
 	padding-inline: 1.25rem;
 	padding-block: 1rem;
 }
 
-html[data-input="touch"] .sheet-footer {
+html[data-input="touch"]:not([data-shell="phone"]) .sheet-footer {
 	padding-inline: 1.25rem;
 	padding-block: 0.75rem;
 }
 
-html[data-input="touch"] .dialog-header {
+html[data-input="touch"]:not([data-shell="phone"]) .dialog-header {
 	min-height: 3.25rem;
 }
 
