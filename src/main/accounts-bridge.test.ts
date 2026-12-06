@@ -11,6 +11,7 @@ import {
 	AccountsCoreBridge,
 	type CoreAccountsClient,
 	classifyFallbackTrigger,
+	isAuthExpiredError,
 } from "./accounts-bridge";
 import { CoreProcess } from "./core/process";
 import { nativeBinPath } from "./native-bin";
@@ -570,6 +571,114 @@ describe("AccountsCoreBridge (Rust Core single source of truth)", () => {
 			{ revision: 3, config: { ...emptyOrchestrationConfig(), defaultCoordinator: coordinator } },
 		);
 		expect(bridge.defaultCoordinatorSelection()?.accountId).toBe(expired.id);
+	});
+
+	it("skips expired or unusable accounts in role pools, picks the next valid model, and falls back to caller model when none are valid", () => {
+		const expiredOauth = {
+			...sampleAccount("acc_expired_oauth", { kind: "provider_cli", provider: "claude_code" }, { modelId: "opus" }),
+			status: { state: "needs_auth" as const },
+		};
+		const errored = {
+			...sampleAccount("acc_error", { kind: "provider_cli", provider: "codex" }, { modelId: "gpt-5.4" }),
+			status: { state: "error" as const, message: "OAuth session expired" },
+		};
+		const missingBin = {
+			...sampleAccount("acc_missing", { kind: "provider_cli", provider: "codex" }, { modelId: "gpt-5.4-mini" }),
+			status: { state: "binary_missing" as const },
+		};
+		const validSecond = sampleAccount(
+			"acc_valid_2",
+			{ kind: "direct_api", provider: "open_ai" },
+			{ modelId: "gpt-5.4" },
+		);
+		const callerAcc = sampleAccount(
+			"acc_caller",
+			{ kind: "provider_cli", provider: "antigravity" },
+			{ modelId: "gemini-4-neon" },
+		);
+		const callerParent = {
+			backend: callerAcc.backend,
+			accountId: callerAcc.id,
+			modelId: "gemini-4-neon",
+			effort: "medium",
+		};
+
+		const bridge = new AccountsCoreBridge(makeTempDir());
+		bridge.applySnapshotForTest(
+			{ accounts: [expiredOauth, errored, missingBin, validSecond, callerAcc], revision: 1 },
+			{
+				revision: 1,
+				config: {
+					...emptyOrchestrationConfig(),
+					defaultCoordinator: { accountId: callerAcc.id, modelId: "gemini-4-neon" },
+					worker: { accountId: expiredOauth.id, modelId: "opus" },
+					review: { accountId: errored.id, modelId: "gpt-5.4" },
+					design: { accountId: missingBin.id, modelId: "gpt-5.4-mini" },
+					fastHelper: { accountId: expiredOauth.id, modelId: "opus" },
+					roleAlternates: {
+						worker: [
+							{ accountId: errored.id, modelId: "gpt-5.4" },
+							{ accountId: validSecond.id, modelId: "gpt-5.4" },
+						],
+						review: [{ accountId: expiredOauth.id, modelId: "opus" }],
+					},
+				},
+			},
+		);
+
+		// 1) Expired / errored accounts in the `worker` pool are skipped → next valid model (`acc_valid_2`) is selected.
+		expect(
+			[0, 1, 2].map(slot => bridge.workerSelection({ role: "worker", slot, parent: callerParent })?.accountId),
+		).toEqual([validSecond.id, validSecond.id, validSecond.id]);
+
+		// 2) When every model in a role pool (`review`, `design`, `fastHelper`) is expired / errored / binary_missing,
+		//    selection safely falls back to the caller session's current model instead of spawning on a broken account.
+		for (const role of ["review", "design", "fastHelper"] as const) {
+			expect(bridge.workerSelection({ role, slot: 0, parent: callerParent })).toMatchObject({
+				accountId: callerAcc.id,
+				modelId: "gemini-4-neon",
+				effort: "medium",
+			});
+		}
+
+		// 3) Live runtime `OAuth session expired` error immediately excludes the failing account from the role pool
+		//    and falls back to the caller model once no valid model remains in the pool.
+		expect(isAuthExpiredError("auth_error", "OAuth session expired")).toBe(true);
+		expect(classifyFallbackTrigger(undefined, "OAuth session expired")).toBe("auth_error");
+		expect(isAuthExpiredError("403", "Model not enabled for organization")).toBe(false);
+
+		bridge.markAuthExpired(validSecond.id);
+		expect(bridge.workerSelection({ role: "worker", slot: 0, parent: callerParent })).toMatchObject({
+			accountId: callerAcc.id,
+			modelId: "gemini-4-neon",
+			effort: "medium",
+		});
+
+		// 4) Re-authenticating the account (newer `updatedAtMs` + `ready`) restores it to the role pool.
+		bridge.applySnapshotForTest(
+			{
+				accounts: [
+					expiredOauth,
+					errored,
+					missingBin,
+					{ ...validSecond, updatedAtMs: validSecond.updatedAtMs + 1000 },
+					callerAcc,
+				],
+				revision: 2,
+			},
+			{
+				revision: 1,
+				config: {
+					...emptyOrchestrationConfig(),
+					defaultCoordinator: { accountId: callerAcc.id, modelId: "gemini-4-neon" },
+					worker: { accountId: expiredOauth.id, modelId: "opus" },
+					roleAlternates: {
+						worker: [{ accountId: validSecond.id, modelId: "gpt-5.4" }],
+					},
+				},
+			},
+		);
+		expect(bridge.workerSelection({ role: "worker", slot: 0, parent: callerParent })?.accountId).toBe(validSecond.id);
 	});
 
 	it("carries a role's saved speed tier to its selection, and none for a Standard role or a saved tab", () => {

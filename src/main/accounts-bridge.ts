@@ -91,10 +91,19 @@ export function classifyFallbackTrigger(code?: string, message?: string): Fallba
 	if (/rate[_ -]?limit|429|too many requests/.test(text)) return "rate_limit";
 	if (/quota|usage[_ -]?limit|(?:plan|session|weekly) limit|insufficient[_ -]?quota|billing|credit/.test(text))
 		return "quota_exhausted";
-	if (/auth|unauthori[sz]ed|401|403|invalid[_ -]?api[_ -]?key|token expired/.test(text)) return "auth_error";
+	if (/auth|unauthori[sz]ed|401|403|invalid[_ -]?api[_ -]?key|(?:token|session)\s*expired/.test(text))
+		return "auth_error";
 	if (/overload|529|capacity/.test(text)) return "overloaded";
 	if (/unavailable|503|502|504|service unavailable|bad gateway/.test(text)) return "unavailable";
 	return undefined;
+}
+
+/** Whether a live provider/sidecar error indicates that the account's OAuth/API credentials expired or were rejected. */
+export function isAuthExpiredError(code?: string, message?: string): boolean {
+	const text = `${code ?? ""} ${message ?? ""}`.toLowerCase();
+	return /(?:oauth|token|session)\s*expired|invalid[_ -]?api[_ -]?key|authentication[_ -]?error|unauthori[sz]ed|\b401\b|needs[_ -]?auth|not logged in|re-?authenticate/.test(
+		text,
+	);
 }
 
 /** A role's saved speed tier and reasoning effort ride its selection to `sidecar.open`; Rust clamps both to the model. */
@@ -119,6 +128,7 @@ export class AccountsCoreBridge {
 	#coreEpoch = 0;
 	#accountsCoreInstanceId?: string;
 	#orchestrationCoreInstanceId?: string;
+	#runtimeAuthExpired = new Map<string, number>();
 	#lastLiveAccountsEpoch = -1;
 	#lastLiveOrchestrationEpoch = -1;
 	#initChecked = false;
@@ -378,6 +388,7 @@ export class AccountsCoreBridge {
 				if (isStale) return;
 				if (nextInstance) this.#accountsCoreInstanceId = nextInstance;
 				this.#accounts = data.accounts;
+				this.#pruneRuntimeAuthExpired();
 				this.#accountsRevision = nextRev;
 				this.#lastLiveAccountsEpoch = this.#coreEpoch;
 				this.#accountsError = null;
@@ -454,6 +465,7 @@ export class AccountsCoreBridge {
 				const canReset = (allowRevisionReset || isNewAccountsInstance) && this.#lastLiveAccountsEpoch !== epoch;
 				if (canReset || !this.#synced || nextRev >= this.#accountsRevision) {
 					this.#accounts = result.accounts.accounts;
+					this.#pruneRuntimeAuthExpired();
 					this.#accountsRevision = nextRev;
 					if (nextInstance) this.#accountsCoreInstanceId = nextInstance;
 					accountsUpdated = true;
@@ -537,6 +549,7 @@ export class AccountsCoreBridge {
 	/** Apply an in-memory snapshot directly (used by unit tests without spawning a full core process). */
 	applySnapshotForTest(accounts: AccountsListResponse, orchestration?: OrchestrationGetResponse): void {
 		this.#accounts = accounts.accounts.map(a => ({ ...a }));
+		this.#pruneRuntimeAuthExpired();
 		this.#accountsRevision = accounts.revision;
 		if (orchestration) {
 			this.#orchestration = orchestration.config;
@@ -644,45 +657,83 @@ export class AccountsCoreBridge {
 		};
 	}
 
-	/** Whether the account's sign-in is known to be gone (`needs_auth`: expired or refused): never picked on its own. */
-	#signedOut(accountId: string): boolean {
-		return this.getAccount(accountId)?.status.state === "needs_auth";
+	/**
+	 * Marks an account as auth-expired in memory after a live `OAuth session expired` / `401` failure so
+	 * subsequent role-pool and worker selections skip it immediately until the account is re-authenticated
+	 * or re-verified (which advances `updatedAtMs`).
+	 */
+	markAuthExpired(accountId: string): void {
+		const account = this.getAccount(accountId);
+		if (!account) return;
+		this.#runtimeAuthExpired.set(accountId, account.updatedAtMs);
 	}
 
-	/** Enabled accounts, signed-in ones first (a stable order otherwise). */
+	/** Records an auth-expiry error from a live turn so subsequent role-pool selections skip the account. */
+	noteProviderError(accountId: string | undefined, code?: string, message?: string): void {
+		if (accountId && isAuthExpiredError(code, message)) {
+			this.markAuthExpired(accountId);
+		}
+	}
+
+	#pruneRuntimeAuthExpired(): void {
+		for (const [accountId, markedAt] of this.#runtimeAuthExpired) {
+			const account = this.getAccount(accountId);
+			if (!account || account.updatedAtMs > markedAt || account.status.state !== "ready") {
+				this.#runtimeAuthExpired.delete(accountId);
+			}
+		}
+	}
+
+	/** Whether the account's sign-in is known to be gone (`needs_auth` or runtime auth-expiry): never picked on its own. */
+	#signedOut(accountId: string): boolean {
+		const account = this.getAccount(accountId);
+		if (!account) return true;
+		if (account.status.state === "needs_auth") return true;
+		const markedAt = this.#runtimeAuthExpired.get(accountId);
+		return markedAt !== undefined && account.updatedAtMs <= markedAt;
+	}
+
+	/** Whether the account is enabled, ready, and signed in (excludes `needs_auth`, `binary_missing`, `error`, and runtime auth-expiry). */
+	#isUsable(accountId: string): boolean {
+		const account = this.getAccount(accountId);
+		return Boolean(account?.enabled && account.status.state === "ready" && !this.#signedOut(accountId));
+	}
+
+	/** Enabled accounts, usable ones first (a stable order otherwise). */
 	#enabledSignedInFirst(): RegisteredAccount[] {
 		const enabled = this.#accounts.filter(account => account.enabled);
 		return [
-			...enabled.filter(account => !this.#signedOut(account.id)),
+			...enabled.filter(account => this.#isUsable(account.id)),
+			...enabled.filter(account => !this.#isUsable(account.id) && !this.#signedOut(account.id)),
 			...enabled.filter(account => this.#signedOut(account.id)),
 		];
 	}
 
 	/**
 	 * Resolved Coordinator default selection for new local tabs (`orchestration.defaultCoordinator` or first enabled
-	 * account). A coordinator whose sign-in expired is skipped for the first signed-in default fallback candidate, then
-	 * another signed-in account of its backend, then any signed-in account; it stays only when nothing else is signed in.
+	 * account). A coordinator whose sign-in expired or account is unusable is skipped for the first usable default
+	 * fallback candidate, then another usable account of its backend, then any usable account; it stays only when
+	 * nothing else is usable.
 	 */
 	defaultCoordinatorSelection(): ResolvedAccountSelection | undefined {
 		const coordRef = this.#orchestration.defaultCoordinator;
 		const coordinator = coordRef && this.resolveAccountSelection(coordRef);
 		if (coordRef && coordinator) {
-			if (!this.#signedOut(coordinator.accountId)) return withRoleOptions(coordinator, coordRef);
-			const fallback = this.#resolveRefs(this.#orchestration.fallback.defaultChain).find(
-				candidate => !this.#signedOut(candidate.accountId),
+			if (this.#isUsable(coordinator.accountId)) return withRoleOptions(coordinator, coordRef);
+			const fallback = this.#resolveRefs(this.#orchestration.fallback.defaultChain).find(candidate =>
+				this.#isUsable(candidate.accountId),
 			);
 			if (fallback) return fallback;
 		}
-		const signedIn = this.#enabledSignedInFirst().filter(account => !this.#signedOut(account.id));
-		const sameBackend =
-			coordinator && signedIn.find(account => ipcBackendsEqual(account.backend, coordinator.backend));
+		const usable = this.#enabledSignedInFirst().filter(account => this.#isUsable(account.id));
+		const sameBackend = coordinator && usable.find(account => ipcBackendsEqual(account.backend, coordinator.backend));
 		if (sameBackend) {
 			const modelId = sameBackend.cachedModels.some(model => modelAnswersTo(model, coordinator.modelId))
 				? coordinator.modelId
 				: undefined;
 			return this.resolveAccountSelection({ accountId: sameBackend.id, modelId });
 		}
-		const first = signedIn[0];
+		const first = usable[0];
 		if (first) return this.resolveAccountSelection({ accountId: first.id });
 		if (coordRef && coordinator) return withRoleOptions(coordinator, coordRef);
 		const any = this.#accounts.find(account => account.enabled);
@@ -778,13 +829,11 @@ export class AccountsCoreBridge {
 		});
 	}
 
-	/** The role's accounts a worker may run on: ready ones when any; never one whose sign-in expired. */
+	/** The role's accounts a worker may run on: only enabled, ready, signed-in accounts (never expired, errored or missing-binary). */
 	#rolePool(role: OrchestrationRoleKey): ResolvedAccountSelection[] {
-		const candidates = this.#resolveRefs(roleModels(this.#orchestration, role)).filter(
-			candidate => !this.#signedOut(candidate.accountId),
+		return this.#resolveRefs(roleModels(this.#orchestration, role)).filter(candidate =>
+			this.#isUsable(candidate.accountId),
 		);
-		const ready = candidates.filter(candidate => this.getAccount(candidate.accountId)?.status.state === "ready");
-		return ready.length ? ready : candidates;
 	}
 
 	workerSelection({ role, slot, parent }: WorkerRoute): ResolvedAccountSelection | undefined {
@@ -792,9 +841,9 @@ export class AccountsCoreBridge {
 		if (pool.length) return pool[slot % pool.length];
 		if (parent) {
 			const backendAccounts = this.#accounts.filter(a => a.enabled && ipcBackendsEqual(a.backend, parent.backend));
-			// The parent's backend on an account still signed in; every one expired: the coordinator's (itself skipping
-			// expired ones).
-			const matches = backendAccounts.filter(a => !this.#signedOut(a.id));
+			// The parent's backend on an account still usable (ready & signed in); if every one of that backend is
+			// expired or unavailable, fall back to the coordinator's selection (itself skipping unusable ones).
+			const matches = backendAccounts.filter(a => this.#isUsable(a.id));
 			const account =
 				matches.find(a => a.id === parent.accountId) ??
 				matches.find(a => a.cachedModels.some(m => modelAnswersTo(m, parent.modelId))) ??
@@ -816,7 +865,7 @@ export class AccountsCoreBridge {
 		if (!fallback.enabled) return [];
 		if (trigger && !fallback.triggers.includes(trigger)) return [];
 		const usable = (candidates: ResolvedAccountSelection[]) =>
-			candidates.filter(candidate => !this.#signedOut(candidate.accountId));
+			candidates.filter(candidate => this.#isUsable(candidate.accountId));
 		const roleChain = role ? fallback.roleChains[role] : undefined;
 		if (roleChain?.length) return usable(this.#resolveRefs(roleChain));
 		const pool = role && this.#orchestration.roleAlternates?.[role]?.length ? this.#rolePool(role) : [];
