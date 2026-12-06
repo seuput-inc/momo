@@ -2,8 +2,8 @@
 //!
 //! Provides:
 //! - Default idle auto-shutdown timeout ([`DEFAULT_SHARED_SERVER_IDLE_TIMEOUT`], 60 s, injectable in tests).
-//! - Environment sanitization ([`sanitize_shared_env`]) stripping per-tab process tags and session leases
-//!   so closing one tab never reaps or cross-contaminates a shared server process.
+//! - Environment sanitization ([`sanitize_shared_env`]) stripping session leases; the per-session server keeps its
+//!   tab's process tag so its tree ends with that tab.
 //! - Per-lease bounded delivery queues ([`LeaseQueue`]) that apply natural pipe backpressure when a
 //!   single lease is active, while preventing a stalled consumer from head-of-line blocking sibling
 //!   leases when multiple sessions share one server.
@@ -30,19 +30,17 @@ pub(crate) const LEASE_QUEUE_SOFT_CAP: usize = 512;
 /// unbounded growth if one consumer wedges without blocking healthy sibling leases.
 pub(crate) const LEASE_QUEUE_HARD_CAP: usize = 4096;
 
-/// Strips per-session identity variables (`MOMO_SESSION_TAG`, `MOMO_SESSION_LEASE`) from an
-/// effective CLI environment before computing a shared server pool key or spawning a shared server.
+/// Strips the session's `MOMO_SESSION_LEASE` from an effective CLI environment before computing a shared server pool
+/// key or spawning a shared server: each thread carries its lease in its own `momo` MCP config, never in the server's
+/// OS environment.
 ///
-/// A shared server outlives any single tab and serves multiple lanes simultaneously: inheriting a
-/// single tab's `MOMO_SESSION_TAG` would cause tab-close process cleanup to kill sibling sessions,
-/// and inheriting one tab's `MOMO_SESSION_LEASE` would leak that tab's identity to sibling sessions
-/// and break when that tab closes.
+/// `MOMO_SESSION_TAG` is kept. Both pools key their processes by `session_id` (one process per session, #35), so the
+/// server and everything it starts (shells, MCP servers, dev servers) belong to that one tab: carrying its tag puts
+/// them under the tab's process accounting, its process group tracking and its end-by-tag on close, as an omp tab's
+/// processes are (control-tools › Session processes).
 pub(crate) fn sanitize_shared_env(env: &BTreeMap<String, String>) -> BTreeMap<String, String> {
     env.iter()
-        .filter(|(key, _)| {
-            !key.eq_ignore_ascii_case(crate::procs::SESSION_TAG_ENV)
-                && !key.eq_ignore_ascii_case(crate::control::session::ENV)
-        })
+        .filter(|(key, _)| !key.eq_ignore_ascii_case(crate::control::session::ENV))
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect()
 }
@@ -314,7 +312,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sanitize_shared_env_strips_per_session_tag_and_lease_case_insensitively() {
+    fn sanitize_shared_env_strips_the_lease_case_insensitively_and_keeps_the_tabs_tag() {
         let env = BTreeMap::from([
             ("MOMO_SESSION_TAG".into(), "tab-a-tag".into()),
             ("momo_session_lease".into(), "secret-lease-a".into()),
@@ -323,7 +321,10 @@ mod tests {
             ("MOMO_CONTROL_DIR".into(), "/tmp/control".into()),
         ]);
         let sanitized = sanitize_shared_env(&env);
-        assert!(!sanitized.contains_key("MOMO_SESSION_TAG"));
+        assert_eq!(
+            sanitized.get("MOMO_SESSION_TAG").map(String::as_str),
+            Some("tab-a-tag")
+        );
         assert!(!sanitized.contains_key("momo_session_lease"));
         assert_eq!(
             sanitized.get("CODEX_HOME").map(String::as_str),

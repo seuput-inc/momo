@@ -129,6 +129,25 @@ describe("canGiveBack (Give back now, every backend)", () => {
 		const consoles = { ...windows, quietTrees: [], rows: [root, { ...child, name: "ConHost.exe" }] };
 		expect(new IdleRelease(0).pick(0, reading(1), [tab], consoles)).toEqual({ tab, bytes: 27 });
 	});
+	it("gives back a quiet provider CLI between turns, which runs no process then", () => {
+		const tab = { tabId: "c", quiet: true, backend: { kind: "provider_cli", provider: "claude_code" } };
+		expect(canGiveBack(tab, null)).toBe(true);
+		expect(canGiveBack({ ...tab, quiet: false }, null)).toBe(false);
+		expect(canGiveBack({ ...tab, supportsHibernation: false }, null)).toBe(false);
+	});
+	it("does not count Momo's own momo mcp bridge child of a CLI server as work", () => {
+		const tab = { tabId: "agy", pid: 10, quiet: true, backend: { kind: "provider_cli", provider: "antigravity" } };
+		const rows = [
+			{ pid: 10, ppid: 1, bytes: 20 },
+			{ pid: 11, ppid: 10, bytes: 7 },
+		];
+		const posix: WatchProcesses = { busyParents: [10], quietTrees: [[11, 7]], rows };
+		expect(canGiveBack(tab, posix)).toBe(false);
+		expect(canGiveBack(tab, { ...posix, bridges: [11] })).toBe(true);
+		expect(new IdleRelease(0).pick(0, reading(1), [tab], { ...posix, bridges: [11] })).toEqual({ tab, bytes: 27 });
+		const build = { pid: 12, ppid: 10, bytes: 900 };
+		expect(canGiveBack(tab, { ...posix, rows: [...rows, build], bridges: [11] })).toBe(false);
+	});
 	it("never gives back a tab whose backend cannot hibernate", () => {
 		const tab = {
 			tabId: "t",
