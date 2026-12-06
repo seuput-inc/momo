@@ -492,7 +492,7 @@ describe("model chip", () => {
 		}
 	});
 
-	it("does not flash stale host/OMP models while accounts are loading and shows model name first when disambiguating 1:N accounts", async () => {
+	it("does not flash stale host/OMP models while accounts are loading and names only the model (no account) with several accounts of one provider", async () => {
 		const prevOmp = (window as unknown as { omp: Record<string, unknown> }).omp;
 		let resolveList: ((value: { accounts: unknown[]; revision: number }) => void) | null = null;
 		const listPromise = new Promise<{ accounts: unknown[]; revision: number }>(resolve => {
@@ -547,7 +547,7 @@ describe("model chip", () => {
 			const chip = () => container.querySelector("button[data-model-chip]") as unknown as HTMLElement;
 			expect(chip().querySelector(".omp-composer-model-label")?.textContent).toBe(translate("input.chooseModel"));
 
-			// Resolve accounts: pill renders model name FIRST before account label (`Sonnet 4.6 · home@example.test`).
+			// Resolve accounts: the pill names the model alone, never the account's label or email (#54).
 			await act(async () => {
 				resolveList?.({
 					accounts: [
@@ -563,7 +563,9 @@ describe("model chip", () => {
 				});
 				await listPromise;
 			});
-			expect(chip().querySelector(".omp-composer-model-label")?.textContent).toBe("Sonnet 4.6 · home@example.test");
+			expect(chip().querySelector(".omp-composer-model-label")?.textContent).toBe("Sonnet 4.6");
+			expect(chip().textContent).not.toContain("home@example.test");
+			expect(chip().querySelector(".omp-composer-model-account")).toBeNull();
 		} finally {
 			Reflect.set(window, "omp", prevOmp);
 			useAccountsStore.getState().reset();
