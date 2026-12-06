@@ -163,16 +163,18 @@ function FileLinkHarness({ content = "[report](docs/report.md)" }: { content?: s
 
 describe("PanelContainer", () => {
 	for (const kind of ["agent", "chat"] as const) {
-		it(`shows four views and no View options list in an ${kind} tab, labelled as one region`, async () => {
+		it(`shows five views, Work first, and no View options list in an ${kind} tab, labelled as one region`, async () => {
 			seedActiveTab(kind);
 			useUiStore.setState({ panelTab: "files", panelVisible: true });
 			await mount(<PanelContainer />);
-			// The four views and the close button; nothing more in the header.
-			expect(document.querySelector(".omp-panel-topbar")?.querySelectorAll("button")).toHaveLength(5);
+			// The five views and the close button; nothing more in the header.
+			const buttons = document.querySelector(".omp-panel-topbar")?.querySelectorAll("button");
+			expect(buttons).toHaveLength(6);
+			expect(buttons?.[0]?.getAttribute("data-inspector-tab")).toBe("work");
 			expect(document.querySelector('button[aria-label="View options"]')).toBeNull();
 			expect(document.querySelector(".omp-panel-topbar")?.querySelector('[aria-label="Refresh"]')).toBeNull();
 			expect(document.querySelector("[data-panel-actions]")).not.toBeNull();
-			for (const label of ["Explorer", "Agents", "Source Control", "Checks"]) {
+			for (const label of ["Work", "Explorer", "Agents", "Source Control", "Checks"]) {
 				const button = document.querySelector(`button[aria-label="${label}"]`);
 				expect(button).not.toBeNull();
 				expect(button?.getAttribute("aria-pressed")).toBe(String(label === "Explorer"));

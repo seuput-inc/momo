@@ -773,48 +773,6 @@
 	--sc-column-reading: 46rem;
 }
 
-/* Work board (WorkBoard.tsx): a wide pane docks it in the right margin and shifts the transcript and composer
-   columns left by its width. The pane carries `data-work-board` only while the board has a section to show,
-   so an empty board takes no room. Widths mirror WORK_BOARD_WIDTH / WORK_BOARD_GAP in work-board.ts. */
-.omp-session-pane {
-	--sc-board-width: 264px;
-	--sc-board-gap: 24px;
-	--sc-board-reserve: 0px;
-}
-
-.omp-session-pane[data-work-board] {
-	--sc-board-reserve: calc(var(--sc-board-width) + var(--sc-board-gap));
-}
-
-.omp-session-pane[data-work-board] .omp-transcript-scroll {
-	padding-inline-end: var(--sc-board-reserve);
-}
-
-.omp-session-pane[data-work-board] .omp-composer-region:not(.omp-composer-region--expanded) {
-	padding-inline-end: calc(var(--sc-scrollbar-size) + var(--sc-board-reserve));
-}
-
-/* The docked board shows the run beside the composer, so the composer's "show the run" chip (ComposerModeExtras)
-   gives way while the board's run section is open and in view (WorkBoard marks the pane); folded or scrolled out of
-   the board, the chip brings it back. */
-.omp-session-pane[data-work-board-run-shown] [data-autopilot-chip-open] {
-	display: none;
-}
-
-.omp-work-board-slot {
-	position: absolute;
-	z-index: var(--sc-z-raised);
-	inset-block: 0;
-	inset-inline-end: var(--sc-scrollbar-size);
-	width: var(--sc-board-width);
-	pointer-events: none;
-}
-
-.omp-work-board-slot:not(:empty) {
-	border-inline-start: var(--sc-hairline) solid var(--sc-line);
-	padding-inline-start: var(--sc-space-3);
-}
-
 /* What's new card (layout/WhatsNewCard.tsx): one in-flow row under the title bar (AppShell), so nothing is covered. */
 
 @keyframes omp-whats-new-in {
@@ -842,14 +800,11 @@
 	}
 }
 
-/* What the board shows, its dock twin does not repeat: docked beside the pane, or as the status strip a pane without
-   room for it shows (a phone, a narrow desktop window, the side panel open), whose line and panel hold the plan and
-   the running work. A todo card the person opened (Edit todos, or its own chevron) is the list to edit, which the
-   board does not offer, so only its collapsed one-line peek steps aside. The strip marks its pane
-   (`data-work-board-strip`, WorkBoardChip): a `:has(.omp-work-strip)` on the pane restyled its descendants on every
-   node streaming output inserted. */
-.omp-session-pane[data-work-board-running] [data-workspace-island],
-.omp-session-pane[data-work-board-todo] [data-dock-card="todo"]:not([data-dock-expanded]),
+/* What the board shows, its dock twin does not repeat: the status strip's line and panel hold the plan and the running
+   work. A todo card the person opened (Edit todos, or its own chevron) is the list to edit, which the board does not
+   offer, so only its collapsed one-line peek steps aside. The strip marks its pane (`data-work-board-strip`,
+   WorkBoardChip): a `:has(.omp-work-strip)` on the pane restyled its descendants on every node streaming output
+   inserted. */
 .omp-session-pane[data-work-board-strip] :is([data-dock-card="todo"]:not([data-dock-expanded]), [data-workspace-island]) {
 	display: none;
 }
@@ -901,8 +856,7 @@
    column's left gutter (its right edge sits a step left of the text edge), so
    it reads as part of the transcript rather than a detached window control.
    Ticks lengthen toward the text on hover/focus and for the current turn.
-   The nav box spans the transcript column (the pane less its scrollbar and the
-   docked board's reserve), so the container query below judges the gutter by
+   The nav box spans the transcript column (the pane less its scrollbar), so the container query below judges the gutter by
    the column's own width and hides the rail before it would draw over text. */
 .omp-conversation-nav {
 	container: omp-transcript-column / inline-size;
@@ -911,7 +865,7 @@
 	top: var(--sc-space-6);
 	bottom: var(--sc-space-6);
 	left: 0;
-	right: calc(var(--sc-scrollbar-size) + var(--sc-board-reserve, 0px));
+	right: var(--sc-scrollbar-size);
 	display: flex;
 	flex-direction: column;
 	justify-content: center;

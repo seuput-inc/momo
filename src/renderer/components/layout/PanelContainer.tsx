@@ -6,6 +6,7 @@ import {
 	Globe,
 	House,
 	ListChecks,
+	ListTodo,
 	MessagesSquare,
 	PanelRight,
 	PanelsTopLeft,
@@ -101,7 +102,9 @@ function DockSlot({ closing, children }: { closing: boolean; children: ReactNode
 	);
 }
 
+/** A project session's views; the Work summary first, the view it opens on (`PROJECT_DEFAULT_VIEW`). */
 const PROJECT_VIEWS = [
+	{ id: "work", labelKey: "panel.inspector.work", icon: ListTodo },
 	{ id: "files", labelKey: "panel.inspector.explorer", icon: Files },
 	{ id: "agents", labelKey: "agents.title", icon: PanelsTopLeft },
 	{ id: "diff", labelKey: "panel.inspector.sourceControl", icon: GitBranch },
@@ -118,6 +121,7 @@ const AUX_VIEWS = [
 	{ id: "preview", labelKey: "panel.tabs.preview", icon: Globe },
 ] as const;
 const COMPACT_PROJECT_VIEWS = [
+	PROJECT_VIEWS[0],
 	AUX_VIEWS[0],
 	{ id: "diff", labelKey: "panel.tabs.diff", icon: GitCompareArrows },
 	AUX_VIEWS[1],
@@ -167,8 +171,9 @@ function PanelHeader({ bare }: { bare?: boolean }) {
 					data-bot-views={bot ? true : undefined}
 					data-panel-views=""
 				>
+					{/* The pressed view says its name beside its icon (the 5.2 panel head); a compact window keeps icons only. */}
 					{views.map(view =>
-						bot ? (
+						bot || !compact ? (
 							<Button
 								key={view.id}
 								aria-label={t(view.labelKey)}

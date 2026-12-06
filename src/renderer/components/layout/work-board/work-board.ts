@@ -1,6 +1,6 @@
 /**
- * Rules of the work board (`WorkBoard.tsx`): when a session pane has room for it and how its
- * rows are chosen. Pure, so the breakpoint and the sections are tested without a DOM.
+ * Rules of the work board (`WorkBoard.tsx`): how its rows are chosen. Pure, so the sections are tested without a
+ * DOM.
  */
 
 import type { RpcGoalState, SubagentSnapshot, TodoTask } from "../../../../shared/rpc-types";
@@ -9,85 +9,6 @@ import { formatDuration } from "../../../lib/format";
 import type { UiTodoPhase } from "../../../stores/todo";
 import { buildDockModel } from "../../chat/dock/dock-summary";
 import { isLiveSubagentStatus } from "../../panels/subagent-graph";
-
-/** Width of the board and the gap between it and the transcript column (components.css `--sc-board-*`). */
-export const WORK_BOARD_WIDTH = 264;
-/** The board in a wide pane (a 1920 px window beside the sidebar): fewer titles cut, the transcript column unmoved. */
-export const WORK_BOARD_WIDE_WIDTH = 320;
-export const WORK_BOARD_GAP = 24;
-/** The margin the pane must leave beside the transcript column before the board takes it. */
-export const WORK_BOARD_MIN_SPARE = 300;
-/** The margin from which the board takes its wide width. */
-export const WORK_BOARD_WIDE_SPARE = 420;
-
-/** `--sc-column-reading` (46rem, Orca's chat column) and the clamp of `--sc-column-pad` (16px … 3cqw … 40px), components.css. */
-export const READING_COLUMN_PX = 736;
-const COLUMN_PAD_MIN_PX = 16;
-const COLUMN_PAD_MAX_PX = 40;
-const COLUMN_PAD_RATIO = 0.03;
-
-function columnPad(paneWidth: number): number {
-	return Math.min(COLUMN_PAD_MAX_PX, Math.max(COLUMN_PAD_MIN_PX, paneWidth * COLUMN_PAD_RATIO));
-}
-
-/** The transcript column (reading width plus its two paddings) in a pane `paneWidth` wide. */
-export function transcriptColumnWidth(paneWidth: number): number {
-	return READING_COLUMN_PX + 2 * columnPad(paneWidth);
-}
-
-/** Whether a pane this wide leaves at least `WORK_BOARD_MIN_SPARE` px beside the transcript column. */
-export function workBoardFits(paneWidth: number): boolean {
-	return paneWidth - transcriptColumnWidth(paneWidth) >= WORK_BOARD_MIN_SPARE;
-}
-
-/**
- * The narrowest transcript a sideways tablet keeps beside the docked board. Picked by what still reads (20 Oct 2026,
- * dev harness `?stress=1`, ko, 1 px steps): the composer's toolbar is the box less its 2 px border; the model chip
- * now keeps its name down to 320 px (`@container omp-toolbar (max-width: 320px)`, components.css), well inside this
- * floor, which the transcript's own content still sets at 503. At 504 px the five-column table still fits without scrolling sideways (notes wrap to 3 lines; 5 at 466,
- * 8 at 419), a diff's 61-column paths fit, the work card's head stays one line and the toolbar one row.
- */
-export const WORK_BOARD_MIN_TRANSCRIPT = 503;
-
-/**
- * Whether the board docks in a pane this wide when the transcript column may narrow (below its 46rem) to make room:
- * the text keeps at least `WORK_BOARD_MIN_TRANSCRIPT` px after the board, its gap and the column's paddings.
- * Measured (web build, sidebar at its default 280 px): with the sidebar open, iPad Pro 12.9" sideways (1366) keeps
- * 731 px of text, iPad Air (1180) 556 and iPad mini (1133) 512, so all dock; a 1024 px tablet (744 px pane) keeps the
- * strip until its sidebar folds.
- */
-export function workBoardFitsNarrowed(paneWidth: number): boolean {
-	return paneWidth - WORK_BOARD_WIDTH - WORK_BOARD_GAP - 2 * columnPad(paneWidth) >= WORK_BOARD_MIN_TRANSCRIPT;
-}
-
-/**
- * Whether the board docks in a pane this wide: beside the full 46rem column, or beside a column narrowed to
- * `WORK_BOARD_MIN_TRANSCRIPT` in a desktop window and on a tablet held sideways. Only a phone and a portrait tablet
- * keep the strip whatever their width. A desktop window narrowed its column for the board too since 22 Oct 2026 (the
- * user's report: on a Windows laptop at 150 % scaling, a 1280 px window beside the sidebar, the board never docked
- * and only the strip showed; before, a desktop window kept the full column, docking from a 1137 px pane).
- */
-export function workBoardDocks(paneWidth: number, shell: string | null): boolean {
-	if (workBoardFits(paneWidth)) return true;
-	return shell !== "phone" && shell !== "tablet-portrait" && workBoardFitsNarrowed(paneWidth);
-}
-
-/** The docked board's width in a pane this wide (`workBoardFits` first): wide where the margin has room for it. */
-export function workBoardWidth(paneWidth: number): number {
-	return paneWidth - transcriptColumnWidth(paneWidth) >= WORK_BOARD_WIDE_SPARE
-		? WORK_BOARD_WIDE_WIDTH
-		: WORK_BOARD_WIDTH;
-}
-
-/**
- * How a session pane shows its work: docked beside the transcript where the margin holds it and the side panel is
- * closed, else the status strip under the header (a phone, a tablet, a narrow window, a split pane, the side panel
- * open), which expands into the same board. Never nothing: the board has no close (the user's call, 22 Oct 2026: there
- * was a ✕ and no way to open it again).
- */
-export function workBoardForm(input: { panelOpen: boolean; fits: boolean }): "docked" | "strip" {
-	return input.fits && !input.panelOpen ? "docked" : "strip";
-}
 
 /**
  * The goal row's one figure: the larger share of its token budget or time limit used ("62%"), else the time it has

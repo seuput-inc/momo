@@ -165,41 +165,95 @@ export function lastCheck(
 	stops: ReadonlyMap<string, number>,
 	scope?: TurnScope,
 ): LastCheck | null {
-	const candidates: { key: string; entry: ToolEntry; command: string; kind: CheckKind }[] = [];
+	const running = scope?.running
+		? new Set(turnCommands.flatMap(command => (command.toolCallId ? [command.toolCallId] : [])))
+		: undefined;
+	let newest: LastCheck | null = null;
+	for (const candidate of checkCandidates(entries)) {
+		const read = readCheck(candidate, cwd, verdicts, stops);
+		if (read === null) continue;
+		if (read.state === "running") return read;
+		if (read.state === "failed" && running?.has(candidate.key)) continue;
+		newest = read;
+		break;
+	}
+	const standing = workVerdict(turnCommands, cwd, [], scope).failedCommands.findLast(call => checkKind(call.command));
+	return (standing && checkOf(standing)) ?? newest;
+}
+
+interface CheckCandidate {
+	key: string;
+	entry: ToolEntry;
+	command: string;
+	kind: CheckKind;
+}
+
+/** The session's bash calls that run a check, newest first. */
+function checkCandidates(entries: Iterable<readonly [string, ToolEntry]>): CheckCandidate[] {
+	const candidates: CheckCandidate[] = [];
 	for (const [key, entry] of entries) {
 		const command = entry.args.command;
 		if (entry.toolName !== "bash" || typeof command !== "string" || entry.status === "aborted") continue;
 		const [kind] = checkKinds(command, true);
 		if (kind) candidates.push({ key, entry, command, kind: checkKind(command) ?? kind });
 	}
-	candidates.sort((a, b) => b.entry.startTime - a.entry.startTime);
-	const running = scope?.running
-		? new Set(turnCommands.flatMap(command => (command.toolCallId ? [command.toolCallId] : [])))
-		: undefined;
-	let newest: LastCheck | null = null;
-	for (const { key, entry, command, kind } of candidates) {
-		const base: Omit<LastCheck, "state"> = {
-			kind,
-			command,
-			startedAt: entry.startTime,
-			key,
-			...(RELEASE_CHECK.test(command) ? { release: true } : {}),
-		};
-		if (entry.status === "pending" || entry.status === "running") return { ...base, state: "running" };
-		const [outcome] = workOutcomes(
-			[{ entry, toolCallId: key, stoppedAt: stops.get(key) }],
-			undefined,
-			cwd,
-			verdicts,
-		).commands;
-		if (!outcome || outcome.status === "interrupted" || outcome.status === "refused") continue;
-		if (outcome.status === "unknown") return { ...base, state: "running", wakes: true };
-		if (outcome.status === "failed" && running?.has(key)) continue;
-		newest = checkOf(outcome);
-		if (newest) break;
+	return candidates.sort((a, b) => b.entry.startTime - a.entry.startTime);
+}
+
+/**
+ * One check call as its work card reads it: running while it has not reported (a background job's verdict still to
+ * come wakes the session: `wakes`), else passed or failed; null for a call a stop cut off or the guard refused.
+ */
+function readCheck(
+	{ key, entry, command, kind }: CheckCandidate,
+	cwd: string,
+	verdicts: ReadonlyMap<string, BackgroundJobVerdict>,
+	stops: ReadonlyMap<string, number>,
+): LastCheck | null {
+	const base: Omit<LastCheck, "state"> = {
+		kind,
+		command,
+		startedAt: entry.startTime,
+		key,
+		...(RELEASE_CHECK.test(command) ? { release: true } : {}),
+	};
+	if (entry.status === "pending" || entry.status === "running") return { ...base, state: "running" };
+	const [outcome] = workOutcomes(
+		[{ entry, toolCallId: key, stoppedAt: stops.get(key) }],
+		undefined,
+		cwd,
+		verdicts,
+	).commands;
+	if (!outcome || outcome.status === "interrupted" || outcome.status === "refused") return null;
+	if (outcome.status === "unknown") return { ...base, state: "running", wakes: true };
+	return checkOf(outcome);
+}
+
+/** Check receipts the side panel's Work view lists at most. */
+export const RECENT_CHECKS = 5;
+
+/**
+ * The session's newest check runs, one per command (a rerun replaces its earlier run), newest first: what the side
+ * panel's Work view lists as receipts (passed, failed or running, with the time each took).
+ */
+export function recentChecks(
+	entries: Iterable<readonly [string, ToolEntry]>,
+	cwd: string,
+	verdicts: ReadonlyMap<string, BackgroundJobVerdict>,
+	stops: ReadonlyMap<string, number>,
+	limit = RECENT_CHECKS,
+): LastCheck[] {
+	const seen = new Set<string>();
+	const checks: LastCheck[] = [];
+	for (const candidate of checkCandidates(entries)) {
+		if (checks.length >= limit) break;
+		if (seen.has(candidate.command)) continue;
+		const read = readCheck(candidate, cwd, verdicts, stops);
+		if (!read) continue;
+		seen.add(candidate.command);
+		checks.push(read.key === undefined ? { ...read, key: candidate.key } : read);
 	}
-	const standing = workVerdict(turnCommands, cwd, [], scope).failedCommands.findLast(call => checkKind(call.command));
-	return (standing && checkOf(standing)) ?? newest;
+	return checks;
 }
 
 /** One other session and where it works: this worktree, or another worktree of the repository. */
@@ -261,6 +315,8 @@ export function turnSkills(messages: readonly AgentMessage[]): string[] {
 
 /** A running background job that serves a loopback address. */
 export interface DevServer {
+	/** The background job serving it (its Stop cancels the job). */
+	jobId: string;
 	url: string;
 	host: string;
 	command: string;
@@ -270,7 +326,8 @@ export function devServers(jobs: readonly RpcAsyncJobItem[]): DevServer[] {
 	const servers = new Map<string, DevServer>();
 	for (const job of jobs) {
 		const url = devServerUrl({ toolName: "bash", command: job.label, text: job.resultPreview ?? "" });
-		if (url && !servers.has(url)) servers.set(url, { url, host: new URL(url).host, command: job.label });
+		if (url && !servers.has(url))
+			servers.set(url, { jobId: job.id, url, host: new URL(url).host, command: job.label });
 	}
 	return [...servers.values()];
 }

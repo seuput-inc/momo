@@ -13,9 +13,9 @@ import { LiveAgents } from "../agents/LiveAgents";
 // The docked column travels with the views (PanelContainer loads both at once): a phone never docks the panel.
 export { PanelDockControls } from "./PanelDock";
 
-import { BotInspectorHome } from "../bots/BotActivity";
 import { BotChats } from "../bots/BotChats";
 import { BotConnectorsSection } from "../bots/BotConnectors";
+import { BotInspectorHome } from "../bots/BotInspectorHome";
 import { EmptyState, ErrorDetail, SkeletonRows } from "../common";
 import { DiffPanel } from "../panels/DiffPanel";
 import { FilesPanel } from "../panels/FilesPanel";
@@ -24,6 +24,7 @@ import { SubagentPanel } from "../panels/SubagentPanel";
 import { BranchPullRequest } from "../panels/scm/BranchPullRequest";
 import { useBranchList } from "../panels/scm/use-branch-list";
 import { TerminalPanel } from "../panels/TerminalPanel";
+import { WorkSummaryPanel } from "../panels/WorkSummaryPanel";
 import { PluginPanelSlot } from "../plugins/PluginPanelSlot";
 
 export interface PanelViewProps {
@@ -51,6 +52,7 @@ export function PanelView({ panelTab, subagent, plugin = null }: PanelViewProps)
 	const t = useT();
 	return (
 		<>
+			{panelTab === "work" && <WorkSummaryPanel />}
 			{panelTab === "terminal" && <TerminalPanel />}
 			{panelTab === "preview" && <PreviewPanel />}
 			{panelTab === "diff" && <DiffPanel />}

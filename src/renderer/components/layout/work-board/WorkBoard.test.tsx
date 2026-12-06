@@ -82,21 +82,9 @@ Reflect.set(window, "omp", {
 	prefs: { get: vi.fn(async () => undefined), set: prefsSet },
 });
 
-/** The pane's size, as a ResizeObserver reports it; the test drives it. */
-type Entries = { target: Element; contentRect: { width: number } }[];
-const observers: Array<{ element: Element; callback: (entries: Entries) => void }> = [];
-class FakeResizeObserver {
-	constructor(private readonly callback: (entries: Entries) => void) {}
-	observe(element: Element) {
-		observers.push({ element, callback: this.callback });
-	}
-	disconnect() {}
-}
-Reflect.set(globalThis, "ResizeObserver", FakeResizeObserver);
-
 // Loaded after the linkedom globals exist: react-dom reads `window`/`document` at import.
 const { createRoot } = await import("react-dom/client");
-const { WorkBoardHost } = await import("./WorkBoard");
+const { WorkBoard, WorkBoardHost } = await import("./WorkBoard");
 
 let container: HTMLElement;
 let root: Root;
@@ -106,7 +94,11 @@ function agent(id: string, status: string, index: number, patch: Partial<Subagen
 	return { id, index, agent: "task", status, lastUpdate: Date.now(), ...patch };
 }
 
-async function mount(width = 1600, alongside?: ReactNode): Promise<void> {
+/**
+ * Renders into a session pane: `mount` the board itself (what the content tests read), `mountHost` the pane's mount
+ * point — the status strip that expands into the same board — for the tests of the strip, its panel and a reveal.
+ */
+async function render(node: (pane: HTMLElement) => ReactNode, alongside?: ReactNode): Promise<void> {
 	useTabsStore.setState({
 		tabs: [{ id: "t1", cwd: "/w", status: "ready", kind: "agent", unreadDone: false }],
 		activeTabId: "t1",
@@ -121,24 +113,17 @@ async function mount(width = 1600, alongside?: ReactNode): Promise<void> {
 	await act(async () => {
 		root.render(
 			<I18nProvider>
-				<WorkBoardHost />
+				{node(pane)}
 				{alongside}
 			</I18nProvider>,
 		);
 	});
-	await resize(width);
 	// The first jobs and goal reads land.
 	await act(async () => {});
 }
 
-async function resize(width: number): Promise<void> {
-	await act(async () => {
-		for (const observer of observers) {
-			if (observer.element === (pane as unknown as Element))
-				observer.callback([{ target: pane as unknown as Element, contentRect: { width } }]);
-		}
-	});
-}
+const mount = (alongside?: ReactNode) => render(at => <WorkBoard pane={at} />, alongside);
+const mountHost = (alongside?: ReactNode) => render(() => <WorkBoardHost />, alongside);
 
 const board = () => pane.querySelector("[data-work-board-panel]");
 const section = (id: string) => pane.querySelector(`[data-board-section="${id}"]`);
@@ -160,7 +145,6 @@ function tool(patch: Partial<ToolEntry>): ToolEntry {
 }
 
 beforeEach(() => {
-	observers.length = 0;
 	useUiStore.setState({ panelVisible: false });
 });
 
@@ -189,43 +173,35 @@ afterEach(async () => {
 });
 
 describe("WorkBoard visibility", () => {
-	it("shows in a pane with 300px spare beside the transcript column, named and sectioned", async () => {
+	it("names itself and lists its sections, and marks nothing on the pane: it takes none of its margin", async () => {
 		useSubagentsStore.getState().setSnapshots([agent("a1", "running", 0)]);
-		await mount(1600);
+		useTodoStore.getState().setPhases([{ name: "Work", tasks: [{ content: "a", status: "pending" }] }]);
+		await mount();
 		const aside = board();
 		expect(aside?.tagName).toBe("ASIDE");
 		expect(aside?.getAttribute("aria-label")).toBe("Work board");
-		expect(pane.hasAttribute("data-work-board")).toBe(true);
-		expect(pane.hasAttribute("data-work-board-running")).toBe(true);
-		expect(pane.hasAttribute("data-work-board-todo")).toBe(false);
+		expect(section("now")).not.toBeNull();
+		expect(section("plan")).not.toBeNull();
+		// The board no longer docks (#47), so it shifts no column and hides no dock card of the pane.
+		expect(pane.getAttributeNames().filter(name => name.startsWith("data-work-board"))).toEqual([]);
 	});
 
-	it("hides in a pane too narrow for it and returns when the pane widens", async () => {
+	it("shows in the pane as the status strip whether or not the side panel is open, its board inside the panel", async () => {
 		useSubagentsStore.getState().setSnapshots([agent("a1", "running", 0)]);
-		await mount(760);
-		expect(board()).toBeNull();
-		expect(pane.hasAttribute("data-work-board")).toBe(false);
-		// Too narrow to dock: the status strip says the same essentials and expands into the board.
+		await mountHost();
+		// Folded, the strip is the line; the board mounts only inside its open panel.
 		expect(pane.querySelector("[data-work-strip]")).not.toBeNull();
-		await resize(1600);
-		expect(board()).not.toBeNull();
-		await resize(760);
 		expect(board()).toBeNull();
-		expect(pane.hasAttribute("data-work-board")).toBe(false);
-	});
-
-	it("hides while the side panel is open and when the pref is off", async () => {
-		useSubagentsStore.getState().setSnapshots([agent("a1", "running", 0)]);
-		await mount();
-		expect(board()).not.toBeNull();
 		await act(async () => useUiStore.setState({ panelVisible: true }));
-		expect(board()).toBeNull();
-		expect(pane.hasAttribute("data-work-board")).toBe(false);
-		// The side panel open, the pane shows the status strip instead of nothing.
 		expect(pane.querySelector("[data-work-strip]")).not.toBeNull();
 		await act(async () => useUiStore.setState({ panelVisible: false }));
-		expect(board()).not.toBeNull();
-		expect(pane.querySelector("[data-work-strip]")).toBeNull();
+		expect(pane.querySelector("[data-work-strip]")).not.toBeNull();
+		await click("[data-work-chip]");
+		expect(pane.querySelector("[data-work-strip-panel] [data-work-board-panel]")).not.toBeNull();
+		// The strip marks the pane as its own (for the dock rows that give way); nothing of the docked board's reserve.
+		expect(pane.getAttributeNames().filter(name => name.startsWith("data-work-board"))).toEqual([
+			"data-work-board-strip",
+		]);
 	});
 
 	it("takes no room while it has nothing to show", async () => {
@@ -246,7 +222,7 @@ describe("WorkBoard visibility", () => {
 });
 
 describe("WorkBoard header", () => {
-	it("says what runs and waits in one sentence and shows the plan as one bar", async () => {
+	it("pulses for what waits and shows the plan as one bar", async () => {
 		useSubagentsStore.getState().setSnapshots([agent("a1", "running", 0), agent("a2", "running", 1)]);
 		showBoardRequests({ id: "c1", kind: "input", label: "Go?" });
 		useTodoStore.getState().setPhases([
@@ -260,9 +236,7 @@ describe("WorkBoard header", () => {
 			},
 		]);
 		await mount();
-		// What needs the person first, one thing by its word; what runs is a figure beside it.
-		expect(pane.querySelector("[data-board-status]")?.textContent).toBe(translate("attention.question"));
-		expect(pane.querySelector(".omp-work-board-figure")?.textContent).toBe("2 running");
+		// What needs the person first: the head's pulse waits; the strip above names it in words.
 		expect(pane.querySelector(".omp-work-board-pulse")?.getAttribute("data-state")).toBe("waiting");
 		const bar = section("plan")?.querySelector('[role="progressbar"]');
 		expect(bar?.getAttribute("aria-label")).toBe("1 of 3 done");
@@ -273,21 +247,15 @@ describe("WorkBoard header", () => {
 		expect(section("plan")?.querySelector(".omp-work-board-count")).toBeNull();
 	});
 
-	it("says what the last turn left, not that it is idle, once the turn ended", async () => {
+	it("rests its pulse once the turn ended and stays for what the turn left", async () => {
 		await mount();
 		await act(async () => useTodoStore.getState().setTurnActive(true, Date.now() - 3000));
 		await act(async () => useTodoStore.getState().setTurnActive(false));
-		expect(pane.querySelector("[data-board-status]")?.textContent).toBe("Turn finished");
+		expect(board()).not.toBeNull();
 		expect(pane.querySelector(".omp-work-board-pulse")?.getAttribute("data-state")).toBe("idle");
 	});
 
-	it("says it is idle when a plan is all there is", async () => {
-		useTodoStore.getState().setPhases([{ name: "Work", tasks: [{ content: "a", status: "pending" }] }]);
-		await mount();
-		expect(pane.querySelector("[data-board-status]")?.textContent).toBe("Idle");
-	});
-
-	it("counts what needs the person once: the head, the section and its rows say the same figure", async () => {
+	it("counts what needs the person once: the section and its rows say the same figure", async () => {
 		useSubagentsStore.getState().setSnapshots([agent("a1", "running", 0), agent("a2", "parked", 1)]);
 		rows = [jobRow({ id: "j1", type: "bash", status: "running", label: "watch", startTime: Date.now() })];
 		showBoardRequests({ id: "c1", kind: "input", label: "Go?" }, { id: "c2", kind: "input", label: "Continue?" });
@@ -310,11 +278,9 @@ describe("WorkBoard header", () => {
 			expect(pane.querySelector('[data-board-section="current"] [data-board-session="check"]')).not.toBeNull(),
 		);
 		const needs = section("needs");
-		// The docked section does not repeat the head's count. A failed check is Current work, not an ask.
-		expect(needs?.querySelector(".omp-work-board-count")).toBeNull();
+		// The head draws no clause, so the section says how many. A failed check is Current work, not an ask.
+		expect(needs?.querySelector(".omp-work-board-count")?.textContent).toBe("2");
 		expect(needs?.querySelectorAll("li")).toHaveLength(2);
-		expect(pane.querySelector("[data-board-status]")?.textContent).toBe("2 need you");
-		expect(pane.querySelector(".omp-work-board-figure")?.textContent).toBe("3 running");
 		expect(needs?.querySelector('[aria-live="polite"]')?.textContent).toBe("2 need you");
 	});
 });
@@ -365,8 +331,6 @@ describe("WorkBoard sections", () => {
 		await click('[data-board-agent="a1"]');
 		expect(useUiStore.getState().panelTab).toBe("subagent");
 		expect(useUiStore.getState().panelSubagent).toEqual({ tabId: "t1", agentId: "a1" });
-		// The side panel is open now: the board steps aside.
-		expect(board()).toBeNull();
 	});
 
 	// 27 Oct 2026: after an update restart the revived subagents' first requests took minutes; nothing said why.
@@ -456,8 +420,6 @@ describe("WorkBoard sections", () => {
 			},
 		]);
 		await mount();
-		expect(pane.hasAttribute("data-work-board-todo")).toBe(true);
-		expect(pane.hasAttribute("data-work-board-running")).toBe(false);
 		const plan = section("plan");
 		// The plan's figure is its header's one bar; the section lists the work and carries no count.
 		expect(plan?.querySelector(".omp-work-board-progress")?.textContent).toBe("1/9");
@@ -715,14 +677,13 @@ describe("WorkBoard sections", () => {
 		});
 		useTodoStore.getState().setPhases([{ name: "Work", tasks: [{ content: "a", status: "pending" }] }]);
 		await mount();
-		// A failed check is a fact of the turn for Current work, never an attention: no Needs you, no danger pulse, no head clause.
+		// A failed check is a fact of the turn for Current work, never an attention: no Needs you, no danger pulse.
 		await vi.waitFor(() => expect(section("current")?.querySelector('[data-board-session="check"]')).not.toBeNull());
 		expect(section("current")?.querySelector('[data-board-session="check"]')?.getAttribute("data-state")).toBe(
 			"failed",
 		);
 		expect(section("needs")).toBeNull();
 		expect(pane.querySelector(".omp-work-board-pulse")?.getAttribute("data-state")).toBe("idle");
-		expect(pane.querySelector("[data-board-status]")?.textContent).not.toContain("Check failed");
 		// Todos alone: "Todos".
 		expect(section("plan")?.querySelector(".omp-work-board-title")?.textContent).toContain("Todos");
 		useSessionStore.setState({ goal: { objective: "Ship it" }, goalState: { status: "active" } });
@@ -825,8 +786,7 @@ describe("WorkBoard sections", () => {
 	});
 
 	it("shows the pane's unlisted question in the folded strip, inbox and badge without counting a login", async () => {
-		await mount(
-			600,
+		await mountHost(
 			<>
 				<span data-inbox-count>
 					<InboxCount />
@@ -862,7 +822,6 @@ describe("WorkBoard sections", () => {
 		await mount();
 		expect(section("needs")?.querySelectorAll("li")).toHaveLength(1);
 		expect(pane.querySelector('[data-board-waiting="c1"]')?.textContent).toContain("Overwrite the file?");
-		expect(pane.querySelector("[data-board-status]")?.textContent).toBe(translate("attention.question"));
 		const card = document.createElement("section") as unknown as HTMLElement;
 		card.setAttribute("data-prompt-card", "");
 		const input = document.createElement("button") as unknown as HTMLElement;
@@ -1069,12 +1028,12 @@ describe("the strip panel's summary", () => {
 			],
 		},
 	];
-	/** A question, two subagents at work and a plan, on a pane too narrow to dock: the strip with its panel open. */
+	/** A question, two subagents at work and a plan: the strip with its panel open. */
 	async function openStrip(): Promise<void> {
 		showBoardRequests({ id: "c1", kind: "input", label: "Go?" });
 		useSubagentsStore.getState().setSnapshots([agent("a1", "running", 0), agent("a2", "running", 1)]);
 		useTodoStore.getState().setPhases(phases);
-		await mount(390);
+		await mountHost();
 		await click("[data-work-chip]");
 	}
 	const panel = () => pane.querySelector("[data-work-strip-panel]:not([data-leaving])");
@@ -1097,7 +1056,7 @@ describe("the strip panel's summary", () => {
 		useToolsStore.setState({
 			liveTools: new Map([["c1", tool({ intent: "Run the unit tests", startTime: startedAt + 3000 })]]),
 		});
-		await mount(390);
+		await mountHost();
 		await click("[data-work-chip]");
 		expect(line("now")?.textContent).toContain("Run the unit tests");
 		expect(panel()?.querySelector("[data-board-step]")).toBeNull();
@@ -1124,7 +1083,7 @@ describe("the strip panel's summary", () => {
 		useTodoStore.getState().setTurnActive(false);
 		// The strip shows only while it has something to say: the plan gives it its label.
 		useTodoStore.getState().setPhases(phases);
-		await mount(390);
+		await mountHost();
 		await click("[data-work-chip]");
 		await expect.poll(() => line("current")).not.toBeNull();
 		expect(line("current")?.textContent).toContain("1 file changed +2 −0");
@@ -1146,7 +1105,7 @@ describe("the strip panel's summary", () => {
 		]);
 		// A list the agent just finished stays on screen until it is dismissed.
 		useTodoStore.setState({ keepClosedVisible: true });
-		await mount(390);
+		await mountHost();
 		await click("[data-work-chip]");
 		expect(line("plan")?.textContent).toContain("3 done");
 		expect(line("plan")?.textContent).not.toContain("3/3");
@@ -1161,7 +1120,7 @@ describe("the strip panel's summary", () => {
 		expect(line("now")).toBeNull();
 	});
 
-	it("opens a zone in place on a tap and keeps the panel open, never touching the docked board's folds", async () => {
+	it("opens a zone in place on a tap and keeps the panel open, never touching the saved folds", async () => {
 		useWorkBoardStore.setState({ collapsed: { plan: true }, hydrated: true });
 		await openStrip();
 		await act(async () => (line("now") as unknown as HTMLButtonElement).click());
@@ -1173,9 +1132,6 @@ describe("the strip panel's summary", () => {
 		expect(line("now")).not.toBeNull();
 		expect(prefsSet).not.toHaveBeenCalled();
 		expect(useWorkBoardStore.getState().collapsed).toEqual({ plan: true });
-		await resize(1600);
-		expect(section("plan")?.querySelector("button.omp-work-board-fold")?.getAttribute("aria-expanded")).toBe("false");
-		expect(section("now")?.querySelector("button.omp-work-board-fold")?.getAttribute("aria-expanded")).toBe("true");
 	});
 
 	it("starts every open on the summary, a reopen while the panel still leaves too", async () => {
@@ -1356,8 +1312,10 @@ describe("WorkBoard account limit", () => {
 			expect(translate("usage.limit.7dFable")).toBe(ko["usage.limit.7dFable"]);
 			expect(en["usage.limit.7dFable"]).toBe("Fable weekly limit");
 
-			// The phone's strip: the same three in its panel.
-			await resize(390);
+			// The strip's panel: the same three.
+			await act(async () => root.unmount());
+			container.remove();
+			await mountHost();
 			await click("[data-work-chip]");
 			expect(pane.querySelector("[data-work-strip-panel]")).not.toBeNull();
 			expect(shown()).toEqual(["5h", "7d", "7d:fable"]);
