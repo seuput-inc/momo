@@ -91,7 +91,7 @@ export function ContextUsagePopover({ variant = "ring" }: { variant?: "ring" | "
 		if (pinned && mounted) focusBreakdown();
 	}, [focusBreakdown, pinned, mounted]);
 
-	const usageKey = contextUsage ? `${sessionId}:${contextUsage.tokens}:${contextUsage.contextWindow}` : "";
+	const usageKey = JSON.stringify([sessionId, modelSelector, contextUsage?.tokens, contextUsage?.contextWindow]);
 
 	const updateAnchor = useCallback(() => {
 		const rect = buttonRef.current?.getBoundingClientRect();
@@ -209,7 +209,7 @@ export function ContextUsagePopover({ variant = "ring" }: { variant?: "ring" | "
 	   inside reads it. */
 	// biome-ignore lint/correctness/useExhaustiveDependencies: retry re-reads by bump
 	useEffect(() => {
-		if (!open || !sidecarReady || !usageKey || usageKey === loadedKey) return;
+		if (!open || !sidecarReady || usageKey === loadedKey) return;
 		let cancelled = false;
 		setLoading(true);
 		setError(false);
@@ -239,22 +239,24 @@ export function ContextUsagePopover({ variant = "ring" }: { variant?: "ring" | "
 	const view = contextUsageView(contextUsage, breakdown);
 	const { capacityKnown, contextWindow, percent, usedTokens } = view;
 
-	if (!contextUsage) return null;
+	const hasReading = Boolean(contextUsage || breakdown);
 
 	const tone = contextTone(view, compactAt);
 	const used = formatTokens(usedTokens);
 	const capacity = formatTokens(contextWindow);
 	const percentRounded = Math.round(percent);
-	const label = !capacityKnown
-		? t("contextUsage.ringUnknown", { used })
-		: compactAt
-			? t("contextUsage.ringCompacts", {
-					percent: percentRounded,
-					used,
-					window: capacity,
-					point: formatTokens(compactAt),
-				})
-			: t("contextUsage.ring", { percent: percentRounded, used, window: capacity });
+	const label = !hasReading
+		? t("contextUsage.noReading")
+		: !capacityKnown
+			? t("contextUsage.ringUnknown", { used })
+			: compactAt
+				? t("contextUsage.ringCompacts", {
+						percent: percentRounded,
+						used,
+						window: capacity,
+						point: formatTokens(compactAt),
+					})
+				: t("contextUsage.ring", { percent: percentRounded, used, window: capacity });
 
 	const popoverStyle: CSSProperties | undefined = anchor
 		? ({
@@ -359,6 +361,7 @@ export function ContextUsagePopover({ variant = "ring" }: { variant?: "ring" | "
 							<ContextUsageDetails
 								sheet={sheet}
 								view={view}
+								hasReading={hasReading}
 								tone={tone}
 								compactAt={compactAt}
 								report={loadedKey === usageKey ? (report ?? undefined) : undefined}

@@ -225,13 +225,17 @@ describe("phone toolbar", () => {
 	});
 
 	it("shows every run control in the box's one row: Run chip, model chip, context ring, no ⋯ toggle", async () => {
-		useSessionStore.setState({ contextUsage: { contextWindow: 200_000, percent: 30, tokens: 60_000 } });
 		await render();
 		expect(q("[data-run-settings-trigger]")).not.toBeNull();
 		expect(q("[data-model-chip]")).not.toBeNull();
 		const ring = q(".omp-context-usage-trigger");
 		expect(ring).not.toBeNull();
 		expect(ring?.closest(".omp-composer-send-cluster")).not.toBeNull();
+		expect(ring?.getAttribute("data-context-ring")).toBe("unknown");
+		await act(async () =>
+			useSessionStore.setState({ contextUsage: { contextWindow: 200_000, percent: 30, tokens: 60_000 } }),
+		);
+		expect(q(".omp-context-usage-trigger")).toBe(ring);
 		// A ring, no percentage text; the reading is its name.
 		expect(ring?.textContent).toBe("");
 		expect(ring?.getAttribute("aria-label")).toBe(
