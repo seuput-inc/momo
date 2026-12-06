@@ -2,7 +2,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { expect, it } from "vitest";
-import { checkCompilerInputs, REPO_ROOT, readBuildRecord, sourceSha256, stagedDir } from "./build-native";
+import { checkCompilerInputs, REPO_ROOT, readBuildRecord, sourceFiles, sourceSha256, stagedDir } from "./build-native";
 
 it("resolves the staging directory under the checkout cache", () => {
 	expect(stagedDir()).toBe(path.join(REPO_ROOT, ".cache", "momo-bin", `${process.platform}-${process.arch}`));
@@ -158,4 +158,298 @@ it("treats an interrupted legacy build record as a cache miss", () => {
 	} finally {
 		fs.rmSync(root, { recursive: true, force: true });
 	}
+});
+
+interface RustIncludeRef {
+	file: string;
+	line: number;
+	macro: "include_str!" | "include_bytes!";
+	raw: string;
+	resolved: string;
+}
+
+function isIdentStart(ch: string | undefined): boolean {
+	return ch !== undefined && ((ch >= "a" && ch <= "z") || (ch >= "A" && ch <= "Z") || ch === "_");
+}
+
+function isIdentContinue(ch: string | undefined): boolean {
+	return isIdentStart(ch) || (ch !== undefined && ch >= "0" && ch <= "9");
+}
+
+function skipWhitespaceAndComments(src: string, pos: number): number {
+	while (pos < src.length) {
+		const ch = src[pos];
+		if (ch === " " || ch === "\t" || ch === "\r" || ch === "\n") {
+			pos++;
+			continue;
+		}
+		if (ch === "/" && src[pos + 1] === "/") {
+			const nl = src.indexOf("\n", pos + 2);
+			pos = nl < 0 ? src.length : nl + 1;
+			continue;
+		}
+		if (ch === "/" && src[pos + 1] === "*") {
+			let depth = 1;
+			pos += 2;
+			while (pos < src.length && depth > 0) {
+				if (src[pos] === "/" && src[pos + 1] === "*") {
+					depth++;
+					pos += 2;
+				} else if (src[pos] === "*" && src[pos + 1] === "/") {
+					depth--;
+					pos += 2;
+				} else {
+					pos++;
+				}
+			}
+			continue;
+		}
+		break;
+	}
+	return pos;
+}
+
+function readRawStringLiteral(src: string, pos: number): { value: string; end: number } | null {
+	let p = pos;
+	if (src[p] === "b" || src[p] === "c") p++;
+	if (src[p] !== "r") return null;
+	p++;
+	let hashes = 0;
+	while (src[p] === "#") {
+		hashes++;
+		p++;
+	}
+	if (src[p] !== '"') return null;
+	const start = p + 1;
+	const closing = `"${"#".repeat(hashes)}`;
+	const endQuote = src.indexOf(closing, start);
+	if (endQuote < 0) return { value: src.slice(start), end: src.length };
+	return { value: src.slice(start, endQuote), end: endQuote + closing.length };
+}
+
+function readNormalStringLiteral(src: string, pos: number): { value: string; end: number } | null {
+	let p = pos;
+	if (src[p] === "b" || src[p] === "c") p++;
+	if (src[p] !== '"') return null;
+	p++;
+	let value = "";
+	while (p < src.length) {
+		const ch = src[p];
+		if (ch === "\\") {
+			const next = src[p + 1];
+			if (next === undefined) return { value, end: src.length };
+			if (next === "n") value += "\n";
+			else if (next === "r") value += "\r";
+			else if (next === "t") value += "\t";
+			else value += next;
+			p += 2;
+			continue;
+		}
+		if (ch === '"') return { value, end: p + 1 };
+		value += ch;
+		p++;
+	}
+	return { value, end: src.length };
+}
+
+function skipRustToken(src: string, pos: number): number {
+	const skipped = skipWhitespaceAndComments(src, pos);
+	if (skipped > pos) return skipped;
+	const raw = readRawStringLiteral(src, pos);
+	if (raw) return raw.end;
+	const str = readNormalStringLiteral(src, pos);
+	if (str) return str.end;
+	// Char literals (avoid treating lifetimes like `'a` or `'static` as char literals).
+	if (src[pos] === "'") {
+		if (src[pos + 1] === "\\") {
+			let p = pos + 2;
+			while (p < src.length && src[p] !== "'" && src[p] !== "\n") p++;
+			if (src[p] === "'") return p + 1;
+		} else if (pos + 2 < src.length && src[pos + 1] !== "\n" && src[pos + 2] === "'") {
+			return pos + 3;
+		}
+	}
+	if (isIdentStart(src[pos])) {
+		let p = pos + 1;
+		while (isIdentContinue(src[p])) p++;
+		return p;
+	}
+	return pos + 1;
+}
+
+function matchAttr(src: string, pos: number): { inner: boolean; body: string; end: number } | null {
+	if (src[pos] !== "#") return null;
+	let p = pos + 1;
+	const inner = src[p] === "!";
+	if (inner) p++;
+	p = skipWhitespaceAndComments(src, p);
+	if (src[p] !== "[") return null;
+	const bodyStart = p + 1;
+	let depth = 1;
+	p++;
+	while (p < src.length && depth > 0) {
+		const next = skipRustToken(src, p);
+		if (next === p + 1) {
+			if (src[p] === "[") depth++;
+			else if (src[p] === "]") depth--;
+		}
+		p = next;
+	}
+	return { inner, body: src.slice(bodyStart, p - 1), end: p };
+}
+
+function isCfgTestAttrBody(body: string): boolean {
+	return body.replaceAll(/\s+/g, "") === "cfg(test)";
+}
+
+function skipAnnotatedItem(src: string, pos: number): number {
+	let p = skipWhitespaceAndComments(src, pos);
+	while (p < src.length) {
+		const attr = matchAttr(src, p);
+		if (!attr || attr.inner) break;
+		p = skipWhitespaceAndComments(src, attr.end);
+	}
+	let braceDepth = 0;
+	let parenDepth = 0;
+	let bracketDepth = 0;
+	while (p < src.length) {
+		const next = skipRustToken(src, p);
+		if (next === p + 1) {
+			const ch = src[p];
+			if (ch === "(") parenDepth++;
+			else if (ch === ")" && parenDepth > 0) parenDepth--;
+			else if (ch === "[") bracketDepth++;
+			else if (ch === "]" && bracketDepth > 0) bracketDepth--;
+			else if (ch === "{") braceDepth++;
+			else if (ch === "}") {
+				if (braceDepth > 0) braceDepth--;
+				if (braceDepth === 0 && parenDepth === 0 && bracketDepth === 0) return next;
+			} else if (ch === ";" && braceDepth === 0 && parenDepth === 0 && bracketDepth === 0) {
+				return next;
+			}
+		}
+		p = next;
+	}
+	return p;
+}
+
+function extractRustIncludes(file: string, src: string, root: string): RustIncludeRef[] {
+	const refs: RustIncludeRef[] = [];
+	const closers: Record<string, string> = { "(": ")", "[": "]", "{": "}" };
+	let pos = 0;
+	while (pos < src.length) {
+		pos = skipWhitespaceAndComments(src, pos);
+		if (pos >= src.length) break;
+		const attr = matchAttr(src, pos);
+		if (attr) {
+			if (isCfgTestAttrBody(attr.body)) {
+				if (attr.inner) return [];
+				pos = skipAnnotatedItem(src, attr.end);
+			} else {
+				pos = attr.end;
+			}
+			continue;
+		}
+		if (isIdentStart(src[pos])) {
+			const start = pos;
+			let p = pos + 1;
+			while (isIdentContinue(src[p])) p++;
+			const ident = src.slice(start, p);
+			if (ident === "include_str" || ident === "include_bytes") {
+				let cur = skipWhitespaceAndComments(src, p);
+				if (src[cur] === "!") {
+					cur = skipWhitespaceAndComments(src, cur + 1);
+					const close = closers[src[cur]];
+					if (close) {
+						cur = skipWhitespaceAndComments(src, cur + 1);
+						const lit =
+							src[cur] === '"'
+								? readNormalStringLiteral(src, cur)
+								: src[cur] === "r"
+									? readRawStringLiteral(src, cur)
+									: null;
+						if (lit) {
+							let after = skipWhitespaceAndComments(src, lit.end);
+							if (src[after] === ",") after = skipWhitespaceAndComments(src, after + 1);
+							if (src[after] === close) {
+								const line = src.slice(0, start).split("\n").length;
+								const resolved = path
+									.relative(root, path.resolve(path.dirname(path.join(root, file)), lit.value))
+									.split(path.sep)
+									.join("/");
+								refs.push({
+									file,
+									line,
+									macro: `${ident}!`,
+									raw: lit.value,
+									resolved,
+								});
+								pos = after + 1;
+								continue;
+							}
+						}
+					}
+				}
+			}
+		}
+		pos = skipRustToken(src, pos);
+	}
+	return refs;
+}
+
+function isTestOnlyRustFile(file: string): boolean {
+	if (file.includes("/tests/")) return true;
+	const base = path.posix.basename(file);
+	return base === "tests.rs" || base === "test_support.rs" || /_tests?\.rs$/.test(base);
+}
+
+it("fingerprints every file outside native/momo referenced by include_str! or include_bytes! in workspace Rust sources", () => {
+	const fingerprinted = new Set(sourceFiles(REPO_ROOT));
+	const rustFiles = [...fingerprinted].filter(
+		file => file.startsWith("native/momo/") && file.endsWith(".rs") && !isTestOnlyRustFile(file),
+	);
+	const externalRefs: RustIncludeRef[] = [];
+	const missing: RustIncludeRef[] = [];
+	for (const file of rustFiles) {
+		const src = fs.readFileSync(path.join(REPO_ROOT, file), "utf8");
+		for (const ref of extractRustIncludes(file, src, REPO_ROOT)) {
+			if (!ref.resolved.startsWith("native/momo/")) externalRefs.push(ref);
+			if (!fingerprinted.has(ref.resolved)) missing.push(ref);
+		}
+	}
+	expect(externalRefs.length).toBeGreaterThan(0);
+	const detail = missing
+		.map(
+			ref =>
+				`${ref.file}:${ref.line} references ${ref.resolved} via ${ref.macro}("${ref.raw}"), which is missing from scripts/build-native.ts sourceFiles`,
+		)
+		.join("\n");
+	expect(missing, detail).toEqual([]);
+});
+
+it("extracts release include_str!/include_bytes! paths while ignoring comments, strings, and #[cfg(test)] blocks", () => {
+	const src = `
+// include_str!("../../../../../../resources/ignored-line-comment.json")
+/* include_bytes!("../../../../../../resources/ignored-block-comment.bin") */
+const DOC: &str = r#"include_str!("../../../../../../resources/ignored-string.json")"#;
+const A: &str = include_str!(
+	"../../../../../../resources/a.json",
+);
+const B: &[u8] = include_bytes!(r#"../../../../../../src/shared/b.bin"#);
+
+#[cfg(test)]
+#[allow(dead_code)]
+mod tests {
+	const C: &str = include_str!("../../../../../../resources/test-only.json");
+	fn brace_in_string() { let _ = "}"; let _ = '}'; }
+}
+
+#[cfg(test)]
+const D: &str = include_bytes!("../../../../../../resources/test-only-const.bin");
+`;
+	const refs = extractRustIncludes("native/momo/crates/core/src/mod/file.rs", src, REPO_ROOT);
+	expect(refs.map(r => [r.macro, r.resolved])).toEqual([
+		["include_str!", "resources/a.json"],
+		["include_bytes!", "src/shared/b.bin"],
+	]);
 });
