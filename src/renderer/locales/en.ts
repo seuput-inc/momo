@@ -1208,6 +1208,7 @@ export const en: Record<string, string> = {
 	"workspaces.noMatch": "No project matches.",
 	"workspaces.sessionCount": "{count} session{plural}",
 	"workspaces.switchFailed": "Couldn't switch project",
+	"contextUsage.noReading": "Context usage unavailable",
 	"contextUsage.ring": "Context {percent}% · {used} / {window}",
 	"contextUsage.ringCompacts": "Context {percent}% · {used} / {window} · compacts at {point}",
 	"contextUsage.ringUnknown": "Context {used} · window size unknown",
