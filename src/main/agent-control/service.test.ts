@@ -3199,6 +3199,20 @@ describe("autoClose: opened sessions whose work landed", () => {
 		expect(host.removed).toEqual([]);
 	});
 
+	it.each([false, true])("retires only the work turn its opener merged (another turn: %s)", async changed => {
+		const { host, service, child } = await finishedChild({ worktree: true });
+		const branch = child.worktree!.branch;
+		host.manage = true;
+		host.facts.set(branch, { ...clean, branch, untracked: 0 });
+		const merged = await service.run("main0001", T.merge, { session: child.tabId });
+		expect(merged.text).toContain("Merged");
+		host.landings.set(branch, { hasWork: true, landed: true, clean: true });
+		if (changed) child.lastRun = { id: 2, stopReason: "stop" };
+		await service.autoClose("main0001");
+		await service.autoClose("main0001");
+		expect(host.deletedStored).toHaveLength(changed ? 0 : 1);
+	});
+
 	describe("a throwaway child", () => {
 		it("closes and deletes its saved session once its done report reached the opener, and tells the opener", async () => {
 			const { host, service, child } = await finishedChild({ throwaway: true });
@@ -3231,17 +3245,66 @@ describe("autoClose: opened sessions whose work landed", () => {
 			expect(host.deletedStored).toEqual([{ path: "/s/kid.jsonl", device: desktop.id }]);
 		});
 
-		it("keeps a problem, one the person reopened, and one whose worktree git kept", async () => {
-			const problem = await finishedChild({
-				throwaway: true,
-				patch: { last: "Two tests fail.\nResult: problem — two tests fail" },
-			});
-			await problem.service.autoClose("main0001");
-			await problem.service.autoClose("main0001");
-			expect(closes(problem.host)).toHaveLength(1);
-			expect(problem.host.deletedStored).toEqual([]);
-			expect(problem.host.closedRecords).toHaveLength(1);
+		it.each([
+			{ status: "ready", stopReason: "stop", last: "Found three matches.", expected: "Found three matches." },
+			{ status: "ready", stopReason: "stop", last: "Result: problem — tests failed", expected: "tests failed" },
+			{ status: "ready", stopReason: "error", last: "", expected: "provider unavailable" },
+			{ status: "exited", stopReason: "error", last: "", expected: "provider unavailable" },
+		] as const)(
+			"reports a native worker's outcome and deletes its saved journal ($status, $expected)",
+			async test => {
+				const backend = { kind: "provider_cli", provider: "codex" } as const;
+				const nativeHandle = { backend, nativeId: "thread-001" };
+				const { host, service } = await finishedChild({
+					throwaway: true,
+					tuning: { failureSettleMs: 0 },
+					patch: {
+						status: test.status,
+						sessionPath: nativeHandle.nativeId,
+						backend,
+						nativeHandle,
+						last: undefined, // The native lane has no get_last_assistant_text command.
+						lastRun: {
+							id: 1,
+							stopReason: test.stopReason,
+							errorMessage: "provider unavailable",
+							reply: test.last,
+						},
+					},
+				});
+				const deleted = vi.spyOn(host, "deleteStored");
+				await service.autoClose("main0001");
+				expect(host.mails.some(mail => mail.to === "main0001" && mail.content.includes(test.expected))).toBe(true);
+				expect(deleted).not.toHaveBeenCalled();
+				await service.autoClose("main0001");
+				expect(deleted).toHaveBeenCalledWith(
+					expect.objectContaining({ path: nativeHandle.nativeId, nativeHandle }),
+					true,
+				);
+				expect(host.closedRecords).toHaveLength(0);
+			},
+		);
 
+		it("keeps a one-off with dirty or unmerged work after a failed turn", async () => {
+			for (const landing of [
+				{ hasWork: true, landed: false, clean: true },
+				{ hasWork: false, landed: true, clean: false },
+			]) {
+				const { host, service } = await finishedChild({
+					throwaway: true,
+					worktree: true,
+					tuning: { failureSettleMs: 0 },
+					patch: { last: "", lastRun: { id: 1, stopReason: "error" } },
+				});
+				host.landings.set("omp/agent/w", landing);
+				await service.autoClose("main0001");
+				await service.autoClose("main0001");
+				expect(closes(host)).toHaveLength(0);
+				expect(host.deletedStored).toEqual([]);
+			}
+		});
+
+		it("keeps a session the person reopened and one whose worktree git kept", async () => {
 			const reopened = await finishedChild({ throwaway: true });
 			await reopened.service.autoClose("main0001");
 			reopened.host.view = (_caller, event) => {
@@ -6438,6 +6501,23 @@ describe("an id keeps naming its session after its tab is gone, and says when th
 		// Reopened since, the old id names the tab that holds it now.
 		second.host.add({ tabId: "kid00009", sessionPath: "/s/kid.jsonl", last: "newer answer" });
 		expect((await second.service.run("boss0001", T.result, { session: "kid00002" })).text).toContain("newer answer");
+	});
+
+	it("remembers the verified native owner when its opener closes the tab and deletes it after relaunch", async () => {
+		const backend = { kind: "provider_cli", provider: "antigravity" } as const;
+		const nativeHandle = { backend, nativeId: "worker-42" };
+		const first = launch({ ...kid, backend, nativeHandle, sessionPath: nativeHandle.nativeId });
+		first.host.parents.set("kid00002", "boss0001");
+		expect((await first.service.run("boss0001", T.stop, { session: "kid00002", close: true })).isError).toBe(false);
+		const second = launch();
+		const remove = vi.spyOn(second.host, "deleteStored");
+		const result = await second.service.run("boss0001", T.stop, { session: "kid00002", delete: true });
+		expect(result.isError, result.text).toBe(false);
+		expect(remove).toHaveBeenCalledWith(
+			expect.objectContaining({ path: nativeHandle.nativeId, nativeHandle }),
+			false,
+		);
+		expect(second.host.cards).toEqual([]);
 	});
 
 	it("keeps a child it closed itself readable and its own to delete after a relaunch", async () => {

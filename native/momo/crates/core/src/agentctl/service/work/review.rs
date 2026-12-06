@@ -267,7 +267,7 @@ impl AgentControl {
                 .map(|tab| {
                     join::boxed(async move {
                         let session = self.session_state(tab).await;
-                        let reviewed = self.mem().reviewed.contains(&tab.tab_id);
+                        let reviewed = self.mem().reviewed.contains_key(&tab.tab_id);
                         let (item, usage) = tokio::join!(
                             async {
                                 if reviewed {

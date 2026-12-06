@@ -60,7 +60,7 @@ import type {
 	SessionInfo,
 } from "../../shared/ipc-types";
 import { IPC_COMMANDS } from "../../shared/ipc-types";
-import { isNativeSessionId, nativeCliResume } from "../../shared/native-session";
+import { isNativeSessionId, type NativeSessionDeleteTarget, nativeCliResume } from "../../shared/native-session";
 import { AGENT_BRANCH_PREFIX } from "../../shared/project-origin";
 import { MAX_RPC_COMMAND_TIMEOUT_MS } from "../../shared/rpc-client";
 import {
@@ -84,6 +84,7 @@ import { deletedSessions } from "../deleted-sessions";
 import { discardOpenedWorktree } from "../disk/saved-worktrees";
 import { createWorktree, WORKTREE_COMMAND_BUDGETS_MS } from "../local/git/worktree";
 import { describePreparation, MERGE_HOOKS_BUDGET_MS, SETUP_TIMEOUT_MS } from "../local/git/worktree-seed";
+import { parseNativeSessionOwner } from "../native-session-delete";
 import { type AgentSessionRow, agentSessionRows } from "../remote/agent-session-list";
 import {
 	GIT_METHODS,
@@ -348,7 +349,13 @@ export interface AgentControlHostDeps {
 	/** An OS notification; a click opens the tab. */
 	notify: (win: ClientWindow, tabId: string, title: string, body: string) => void;
 	/** Close a session's tab and delete its saved file (the sidebar's delete). */
-	deleteSession: (sessionPath: string, device: string | undefined, guardBotWorker?: boolean) => Promise<void>;
+	deleteSession: (
+		sessionPath: string,
+		device: string | undefined,
+		guardBotWorker?: boolean,
+		nativeTarget?: NativeSessionDeleteTarget,
+		onlyIfClosed?: boolean,
+	) => Promise<void>;
 	stopSessionTurns: (path: string, device?: string, guardBotWorker?: boolean) => Promise<void>;
 	/** Move a saved session of this computer to `cwd` (stock `SessionManager.moveTo`); its file after. Absent: none move. */
 	moveSession?: (sessionPath: string, cwd: string) => Promise<string>;
@@ -1122,6 +1129,7 @@ export class AgentControlRuntime {
 	#controlTab(row: ControlTabInfo, asks: ControlAsk[], hidden: Set<string>): ControlTab {
 		const { facts, formerIds, hasDraft, owner, ...info } = row;
 		const autoClosable = this.#autoClosable(info);
+		const nativeOwner = info.sessionPath && parseNativeSessionOwner(info.sessionPath, info);
 		// A paired web page's tab: what its page last said about unsaved Files edits in it (never assumed clean).
 		const webEdits =
 			owner && isWebWindow(owner.webContents.id)
@@ -1134,6 +1142,7 @@ export class AgentControlRuntime {
 			title: info.title || info.task || "",
 			cwd: info.cwd,
 			...(info.backend && { backend: info.backend }),
+			...(nativeOwner && { nativeHandle: nativeOwner.resumeHandle }),
 			...(info.botChatId && { botChatId: info.botChatId }),
 			...(info.device ? { device: info.device, deviceName: this.#deps.deviceName(info.device) } : {}),
 			status: info.status,
@@ -1806,9 +1815,21 @@ export class AgentControlRuntime {
 				const win = this.#win(tabId);
 				const info = win ? deps.pool.tabsForWindow(win).find(tab => tab.tabId === tabId) : undefined;
 				if (!info?.sessionPath) throw new Error("That session has no saved file yet; closing it is enough.");
-				await deps.deleteSession(info.sessionPath, info.device);
+				await deps.deleteSession(
+					info.sessionPath,
+					info.device,
+					false,
+					parseNativeSessionOwner(info.sessionPath, info) ?? undefined,
+				);
 			},
-			deleteStored: session => deps.deleteSession(session.path, session.device),
+			deleteStored: (session, onlyIfClosed) =>
+				deps.deleteSession(
+					session.path,
+					session.device,
+					false,
+					session.nativeHandle && { backend: session.nativeHandle.backend, resumeHandle: session.nativeHandle },
+					onlyIfClosed,
+				),
 			botDeletionTabs: deps.botDeletionTabs,
 			closeUnwrittenBotTab: deps.closeUnwrittenBotTab,
 			forgetBotProject: deps.forgetBotProject,

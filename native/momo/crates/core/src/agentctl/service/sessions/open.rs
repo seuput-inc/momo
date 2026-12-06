@@ -1211,7 +1211,7 @@ impl AgentControl {
             if args.throwaway == Some(true) {
                 self.mem().throwaway.insert(tab_id.to_owned());
                 notes.push(
-                    "throwaway: closed and deleted once its Result: ok answer reaches you"
+                    "throwaway: closed and deleted once its outcome reaches you and its work is safe to remove"
                         .to_owned(),
                 );
             }

@@ -32,6 +32,7 @@ import { core } from "../core/process";
 import { deletedSessions, initDeletedSessions } from "../deleted-sessions";
 import { gitSync, initRepo } from "../local/git/test-repos";
 import { WORKTREE_COMMAND_BUDGETS_MS } from "../local/git/worktree";
+import { cliJournalId, deleteNativeSessionJournal } from "../native-session-delete";
 import { SchedulesCommandParams, SchedulesCreateParams } from "../remote/app-protocol";
 import type { ScheduleService } from "../schedules";
 import { SidecarManager } from "../sidecar";
@@ -658,6 +659,57 @@ describe("AgentControlRuntime", () => {
 		expect(moveSession).not.toHaveBeenCalled();
 		await expect(relocateBot(host, from, to, [journal])).rejects.toThrow("omp unavailable");
 	});
+
+	it.each(["codex", "antigravity", "claude_code"] as const)(
+		"momo_session_stop deletes only the %s worker's verified journal",
+		async provider => {
+			const root = await fs.mkdtemp(path.join(os.tmpdir(), "momo-worker-delete-"));
+			const dir = path.join(root, "agent-journals");
+			const nativeId = "worker-conversation";
+			const backend = { kind: "provider_cli", provider } as const;
+			const sibling = { ...backend, provider: provider === "codex" ? "antigravity" : "codex" } as const;
+			const { runtime, win, deps } = setup({
+				tabs: [
+					{ tabId: "main0001" },
+					{
+						tabId: "worker01",
+						openedBy: "main0001",
+						backend,
+						sessionPath: nativeId,
+						resumeHandle: { backend, nativeId },
+					},
+				],
+			});
+			try {
+				await fs.mkdir(dir);
+				for (const owner of [backend, sibling]) {
+					const journalId = cliJournalId(owner.provider, nativeId);
+					await fs.writeFile(
+						path.join(dir, `${journalId}.jsonl`),
+						`${JSON.stringify({
+							type: "header",
+							version: 1,
+							createdAtMs: 1,
+							backend: owner,
+							journalId,
+						})}\n`,
+					);
+				}
+				vi.mocked(deps.deleteSession).mockImplementation((id, _device, _guard, target) =>
+					deleteNativeSessionJournal(id, target, root),
+				);
+				const result = await runtime.run(win, "main0001", T.stop, {
+					session: "worker01",
+					close: true,
+					delete: true,
+				});
+				expect(result.isError, result.text).toBe(false);
+				expect(await fs.readdir(dir)).toEqual([`${cliJournalId(sibling.provider, nativeId)}.jsonl`]);
+			} finally {
+				await fs.rm(root, { recursive: true, force: true });
+			}
+		},
+	);
 
 	it("does not delete a bot worker when stopping its turn fails", async () => {
 		const { runtime, deps } = setup();

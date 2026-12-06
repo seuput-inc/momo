@@ -407,6 +407,7 @@ impl Runtime {
             };
             self.control.fates().deleted(
                 FatedSession {
+                    native_handle: None,
                     ids: ids.clone(),
                     path: Some(row.path.clone()),
                     device: row.device.clone().filter(|device| !device.is_empty()),

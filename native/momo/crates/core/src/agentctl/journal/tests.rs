@@ -449,6 +449,7 @@ async fn mail_redelivery_replays_the_typescripts() {
 fn fated(value: &Value) -> FatedSession {
     let non_empty = |key: &str| value[key].as_str().map(str::to_owned);
     FatedSession {
+        native_handle: None,
         ids: value["ids"]
             .as_array()
             .unwrap()

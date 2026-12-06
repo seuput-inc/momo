@@ -512,8 +512,33 @@ fn auto_close_replays_the_typescripts() {
     let data = captured();
     let cases = data["autoClose"].as_array().unwrap();
     assert!(cases.len() > 2_000);
+    // The old TypeScript table predates cleanup on a failure or missing verdict for one-off workers.
     for case in cases {
-        let got = decision_json(auto_close_decision(&close_facts(&case["facts"])));
+        let facts = close_facts(&case["facts"]);
+        let decision = auto_close_decision(&facts);
+        if facts.throwaway {
+            let disposable = facts.opened_by_agent
+                && facts.idle
+                && facts.settled
+                && facts.collected
+                && !facts.looked
+                && !facts.user_touched
+                && facts
+                    .branch
+                    .is_none_or(|branch| branch.landed && branch.clean);
+            match decision {
+                AutoCloseDecision::Keep(_) => assert!(!disposable, "{facts:?}"),
+                AutoCloseDecision::Close {
+                    remove_worktree,
+                    delete_session,
+                } => {
+                    assert!(disposable && delete_session, "{facts:?}");
+                    assert_eq!(remove_worktree, facts.branch.is_some());
+                }
+            }
+            continue;
+        }
+        let got = decision_json(decision);
         assert_eq!(
             got.to_string(),
             case["out"].to_string(),
@@ -675,7 +700,7 @@ fn auto_close_ports_the_typescripts_own_cases() {
         }),
         closed(true, false)
     );
-    // A throwaway deletes its session only on `Result: ok`.
+    // Disposable sessions still require clean, landed work and a collected outcome.
     let throwaway = AutoCloseFacts {
         throwaway: true,
         ..finished()
@@ -694,7 +719,7 @@ fn auto_close_ports_the_typescripts_own_cases() {
             branch: Some(LANDED),
             ..throwaway
         }),
-        closed(true, false)
+        closed(true, true)
     );
     assert_eq!(
         got(AutoCloseFacts {
@@ -715,7 +740,7 @@ fn auto_close_ports_the_typescripts_own_cases() {
             result: Verdict::Missing,
             ..throwaway
         }),
-        keep("no-result")
+        closed(false, true)
     );
     // A problem waits for its opener and every guard of an ok one.
     assert_eq!(

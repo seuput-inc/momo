@@ -2,7 +2,7 @@
 //! gathers the facts (tab state, git, what the person is doing) and applies the decision. No seams.
 //!
 //! A tab closes only once its work has landed and nobody is using it; the session file stays, except for a throwaway
-//! session that ended `Result: ok`. A child that ended `Result: problem` closes its tab too, once its opener read the
+//! session once its result reached its opener. A child that ended `Result: problem` closes its tab too, once its opener read the
 //! answer. A finished child that needs a look stays a row.
 
 /// What git says about the child's branch (none for a session without a worktree).
@@ -94,7 +94,7 @@ impl KeepReason {
 pub enum AutoCloseDecision {
     Keep(KeepReason),
     /// Close the tab; `remove_worktree`: its branch landed and the worktree is clean, so it goes too;
-    /// `delete_session`: a throwaway session that ended `Result: ok`, whose saved session goes with the tab.
+    /// `delete_session`: a throwaway session once its result reached its opener, whose saved session goes with the tab.
     Close {
         remove_worktree: bool,
         delete_session: bool,
@@ -110,10 +110,10 @@ pub fn auto_close_decision(facts: &AutoCloseFacts) -> AutoCloseDecision {
     if !facts.idle || !facts.settled {
         return Keep(KeepReason::Working);
     }
-    if !facts.answered {
+    if !facts.answered && !facts.throwaway {
         return Keep(KeepReason::NoAnswer);
     }
-    if facts.ended == Ended::Failed {
+    if facts.ended == Ended::Failed && !facts.throwaway {
         return Keep(KeepReason::Failed);
     }
     if facts.user_touched {
@@ -122,7 +122,7 @@ pub fn auto_close_decision(facts: &AutoCloseFacts) -> AutoCloseDecision {
     if facts.looked {
         return Keep(KeepReason::LookedAt);
     }
-    if !facts.stored {
+    if !facts.stored && !facts.throwaway {
         return Keep(KeepReason::NotStored);
     }
     if !facts.collected {
@@ -131,14 +131,14 @@ pub fn auto_close_decision(facts: &AutoCloseFacts) -> AutoCloseDecision {
     let branch = facts.branch;
     // A problem verdict is delivered to the opener as its done report; the tab has nothing left to show. Its work is
     // not landed work, so the worktree goes only where a clean, landed branch makes that safe anyway.
-    if facts.result == Verdict::Problem {
+    if facts.result == Verdict::Problem && !facts.throwaway {
         return Close {
             remove_worktree: branch.is_some_and(|b| b.has_work && b.landed && b.clean),
             delete_session: false,
         };
     }
     // Without a verdict line the work is done, but left for the person.
-    if facts.result == Verdict::Missing {
+    if facts.result == Verdict::Missing && !facts.throwaway {
         return Keep(KeepReason::NoResult);
     }
     let Some(branch) = branch else {
@@ -147,7 +147,7 @@ pub fn auto_close_decision(facts: &AutoCloseFacts) -> AutoCloseDecision {
             delete_session: facts.throwaway,
         };
     };
-    if !branch.has_work {
+    if !branch.has_work && !facts.throwaway {
         return Keep(KeepReason::NothingLanded);
     }
     if !branch.landed {
