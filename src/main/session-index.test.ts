@@ -111,7 +111,10 @@ it("keeps native history and an owned live lane when both stock and its WSL fall
 			status: "running",
 			stamp: 1,
 		};
+		const observed = vi.fn();
+		index.onOwnerCatalog = observed;
 		const copy = await index.ownerCatalog("owner", [lane]);
+		expect(observed).toHaveBeenCalledWith(copy.sessions);
 		expect(rpc).toHaveBeenCalledWith("sessions.wslRows", { profile });
 		expect(copy.sources).toEqual({ stock: false, native: true, live: true });
 		expect(copy.sessions.map(row => [row.ownerDeviceId, row.sessionRef]).sort()).toEqual([

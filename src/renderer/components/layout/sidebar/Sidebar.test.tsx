@@ -15,7 +15,7 @@ import { parseHTML } from "linkedom";
 import { act, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, type Mock, onTestFinished, vi } from "vitest";
-import { SidebarProjects } from "../../../../main/sidebar-projects";
+import { SIDEBAR_PROJECTS_SYNC_DELAY_MS, SidebarProjects } from "../../../../main/sidebar-projects";
 import { type AgentReviewItem, wrapAgentMessage } from "../../../../shared/agent-control";
 import type { Bot } from "../../../../shared/bots";
 import { codedError } from "../../../../shared/ipc-error-codes";
@@ -59,6 +59,7 @@ import { useSessionStore } from "../../../stores/session";
 import { useSessionLinksStore } from "../../../stores/session-links";
 import { resetSessionListFeeds, sessionListFeed } from "../../../stores/session-list";
 import { deleteSessionRuntime, setFocusedSessionRuntime } from "../../../stores/session-runtime-context";
+import { resetSessionTargetsForTest } from "../../../stores/session-targets";
 import { useSidebarFolds } from "../../../stores/sidebar-folds";
 import { useSidebarPrefs } from "../../../stores/sidebar-prefs";
 import { useSidebarProjects } from "../../../stores/sidebar-projects";
@@ -6188,6 +6189,76 @@ describe("Sidebar device sections", () => {
 		await act(async () => props.onKeyDown({ key: "Enter", nativeEvent: { isComposing: false }, preventDefault }));
 		expect(preventDefault).toHaveBeenCalled();
 		expect(focus).toHaveBeenCalled();
+	});
+
+	it("groups native history and live agent worktrees under the paired host's project with an empty stock index", async () => {
+		const omp = installWithRemote();
+		const project = "/Users/kim/code/momo";
+		const worktree = (name: string) => `/Users/kim/momo/workspaces/momo/agent-${name}`;
+		const history = session("momo-journal:codex:saved", worktree("aaaa1111"), {
+			catalogHistory: true,
+			messageCount: 0,
+			firstMessage: "",
+			title: "Saved work",
+			status: "error",
+		});
+		const live = session("momo-live:unsaved", worktree("bbbb2222"), {
+			ownerStatus: "running",
+			heldOnHost: true,
+			messageCount: 0,
+			firstMessage: "",
+			title: "Live work",
+			restoredFamily: null,
+		});
+		const rows = [history, live];
+		const branch = "momo/agent/agent-bbbb2222";
+		Object.assign(omp.sessions, {
+			targets: async () => ({
+				[live.path]: {
+					path: live.cwd,
+					repository: { root: project, name: "momo" },
+					head: { kind: "branch", name: branch },
+				},
+			}),
+		});
+		onTestFinished(resetSessionTargetsForTest);
+		const host = new SidebarProjects({
+			read: () => ({ projects: [{ path: project, addedAt: 1 }] }),
+			write: () => {},
+			sessions: async () => [],
+			defaultWorkspace: () => "/Users/kim/momo/chats",
+			projectOf: async () => project,
+			worktreeKindOf: async () => "agent",
+			autopilotRunOf: async () => null,
+			exists: async () => true,
+			onState: state => omp.sidebarProjects.onState.mock.calls[0]?.[0]({ device: "dev-studio", state }),
+		});
+		onTestFinished(() => host.dispose());
+		omp.sessions.list.mockImplementation(async (_scope, device) => (device === "dev-studio" ? rows : LIST));
+		omp.sidebarProjects.lists["dev-studio"] = await host.command({ action: "get" });
+		seedStores();
+		pairHost("online");
+		await mount(<Sidebar />);
+
+		// The project list was read first. Publishing the catalog brings its folder facts to this open view.
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+		try {
+			await act(async () => {
+				host.observeOwnerSessions(rows);
+				await vi.advanceTimersByTimeAsync(SIDEBAR_PROJECTS_SYNC_DELAY_MS);
+			});
+		} finally {
+			vi.useRealTimers();
+		}
+		const groups = container.querySelectorAll('[data-sidebar-device="dev-studio"] [data-device-group]');
+		expect([...groups].map(group => group.getAttribute("data-device-group"))).toEqual([project]);
+		expect(groups[0]?.textContent).toContain("Live work");
+		expect(groups[0]?.querySelector('[data-session-head="branch"]')?.getAttribute("title")).toBe(
+			translate("sidebar.row.branchTip", { branch }),
+		);
+		const child = groups[0]?.querySelector("[data-sidebar-loose-children]");
+		expect(child?.textContent).toContain("Saved work");
+		expect(child?.textContent).toContain(translate("sidebar.family.kind.worktree"));
 	});
 
 	it("puts a host worktree's session under its project, as the host's git says, and removes them together", async () => {
