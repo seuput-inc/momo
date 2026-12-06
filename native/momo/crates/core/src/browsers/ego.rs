@@ -92,6 +92,22 @@ pub(super) async fn resolve(search: Option<Search>) -> Result<Option<&'static Pa
     Ok(FOUND.get())
 }
 
+/// ego-browser's path for a chat on another backend, whose lane asks per turn without main: the path main's own
+/// lookup found, else this process's PATH and `~/.local/bin` (where ego's installer puts it), read now. Like
+/// [`resolve`], only a positive answer is kept.
+pub(crate) fn installed_now(home: Option<PathBuf>) -> Option<PathBuf> {
+    if let Some(found) = FOUND.get() {
+        return Some(found.clone());
+    }
+    let search = Search {
+        path_env: std::env::var("PATH").unwrap_or_default(),
+        home: home?,
+        cwd: std::env::current_dir().unwrap_or_default(),
+    };
+    let path = find(search)?;
+    Some(FOUND.get_or_init(|| path).clone())
+}
+
 pub(super) fn register(registry: &mut Registry) {
     registry.add("browsers.cachedEgo", |_| {
         Box::pin(async { Reply::json(&FOUND.get()) })

@@ -4370,8 +4370,8 @@ impl AgentBackend {
         }
     }
 
-    /// What a turn gets through the backend's instruction channel: a bot chat's section, and the worker contract of a
-    /// chat another session's agent opened. A backend without the channel (generic PTY) gets neither here: a bot chat
+    /// What a turn gets through the backend's instruction channel: a bot chat's section, the worker contract of a
+    /// chat another session's agent opened, and Settings' default browser (`browser_rules.rs`). A backend without the channel (generic PTY) gets neither here: a bot chat
     /// there is refused at `prompt`, and a worker's contract goes ahead of its first prompt (`prompt_text`).
     fn standing_instructions(&self) -> Option<String> {
         let backend = crate::agent::backend_display_name(self.backend);
@@ -4385,6 +4385,12 @@ impl AgentBackend {
                 .map(|bot| super::bot_rules::instructions(bot, backend)),
             (self.worker && super::bot_rules::takes_instructions(self.backend))
                 .then(|| super::bot_rules::worker_contract().to_owned()),
+            // omp's bridge writes its own `<browser>` section; another backend gets Settings' default browser here,
+            // from the `prefs.json` main hands every such lane (none: no Momo settings to follow, tests).
+            self.approval_prefs
+                .as_deref()
+                .filter(|_| !self.is_omp() && super::bot_rules::takes_instructions(self.backend))
+                .map(super::browser_rules::current_section),
         ]
         .into_iter()
         .flatten()
@@ -5779,6 +5785,42 @@ mod tests {
             command[key] = value;
         }
         command.to_string()
+    }
+
+    /// Settings › Default browser reaches a tab on another backend through its instruction channel every turn, read
+    /// from `prefs.json` then (a change reaches the next turn), never through the owner's message.
+    #[tokio::test]
+    async fn a_tab_on_another_backend_gets_the_default_browser_through_the_instruction_channel() {
+        let adapter = Arc::new(MockDirectAdapter::new(DirectApiProvider::Anthropic));
+        let (mut backend, inbox, mut rx) = started_lane(&adapter, None).await;
+        let dir = crate::fs::disk::make_temp_dir("momo-lane-browser-").unwrap();
+        let prefs = dir.join("prefs.json");
+        std::fs::write(&prefs, r#"{"defaultBrowser":"chromium:edge"}"#).unwrap();
+        backend.approval_prefs = Some(prefs.clone());
+        let (said, system) =
+            owner_says(&mut backend, &adapter, &inbox, &mut rx, "open the site").await;
+        assert_eq!(said, "open the site");
+        let system = system.expect("the browser section rides the instruction channel");
+        assert!(
+            system.starts_with("<browser>") && system.contains("Microsoft Edge"),
+            "{system}"
+        );
+        backend
+            .active
+            .as_ref()
+            .unwrap()
+            .streaming
+            .store(false, Ordering::Relaxed);
+        crate::prefs::set(prefs.to_str().unwrap(), "defaultBrowser", json!("builtin")).unwrap();
+        let (_, system) = owner_says(&mut backend, &adapter, &inbox, &mut rx, "again").await;
+        assert_eq!(
+            system.as_deref(),
+            Some(super::super::browser_rules::section(
+                &super::super::browser_rules::AgentBrowser::Builtin
+            ))
+            .as_deref()
+        );
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// `momo open` on a tab of another backend: `agent_control_worker` marks it (never `unsupported_backend_command`)
