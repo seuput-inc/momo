@@ -32,6 +32,7 @@ import {
 	type SidebarProjectsState,
 	sameProjectPath,
 } from "../shared/sidebar-projects";
+import { isChatSession } from "../shared/sidebar-rows";
 import { canonicalCwd, directoryExists } from "./canonical-cwd";
 import { core } from "./core/process";
 import { readProjectOrigin } from "./local/git/origin";
@@ -133,6 +134,7 @@ export class SidebarProjects {
 	#foreign: string[] = [];
 	#sessions: readonly SidebarProjectsSession[] = [];
 	#layout: SidebarLayout | undefined;
+	#ownerFolders = new Set<string>();
 	/**
 	 * What each session folder resolved to while it was there: whether a folder is a linked worktree does not change,
 	 * and a worktree removed since still names the project it was cut from.
@@ -274,6 +276,28 @@ export class SidebarProjects {
 			throw codedError("profile_project_foreign", `${path} belongs to another profile`);
 	}
 
+	/** Native history and live lanes are visible in the owner catalog even when the stock index is empty. */
+	observeOwnerSessions(rows: readonly SessionInfo[]): void {
+		const workspace = this.#deps.defaultWorkspace();
+		const folders = new Set(
+			rows
+				.filter(row => (row.catalogHistory || row.ownerStatus) && this.#projectSession(row, workspace))
+				.map(row => row.cwd),
+		);
+		if (folders.size === this.#ownerFolders.size && [...folders].every(cwd => this.#ownerFolders.has(cwd))) return;
+		this.#ownerFolders = folders;
+		this.schedule();
+	}
+
+	#projectSession(session: SidebarProjectsSession, workspace: string): boolean {
+		return (
+			Boolean(session.cwd) &&
+			!session.botChatId &&
+			!inBotRoot(session.cwd, this.#deps.botsRoot) &&
+			!isChatSession(session, workspace)
+		);
+	}
+
 	/** The session index changed: look for new folders once it has been quiet a moment. */
 	schedule(): void {
 		if (this.#disposed || this.#timer) return;
@@ -311,22 +335,14 @@ export class SidebarProjects {
 	async #syncOnce(): Promise<void> {
 		this.#realPaths();
 		const workspace = this.#deps.defaultWorkspace();
-		const sessions = await this.#deps.sessions();
+		const sessions = await this.#deps.sessions().catch(() => null);
 		this.#sessions = sessions ?? [];
 		// Each folder once, with its newest session's start: that is where it sorts until a session there sorts it.
 		const newest = new Map<string, number>();
 		for (const session of sessions ?? []) {
 			// A file stock wrote before the first message is no conversation yet (the sidebar's `sessionHasContent`).
 			const content = session.messageCount > 0 || Boolean(session.title?.trim() || session.firstMessage?.trim());
-			if (
-				session.botChatId ||
-				inBotRoot(session.cwd, this.#deps.botsRoot) ||
-				session.kind === "chat" ||
-				isChatWorkspace(session.cwd, workspace) ||
-				!session.cwd ||
-				!content
-			)
-				continue;
+			if (!content || !this.#projectSession(session, workspace)) continue;
 			const created = Date.parse(session.created);
 			newest.set(session.cwd, Math.max(newest.get(session.cwd) ?? 0, Number.isNaN(created) ? 0 : created));
 		}
@@ -341,8 +357,14 @@ export class SidebarProjects {
 		const autopilotRuns: Record<string, AutopilotRun> = {};
 		// Session folders that are gone: a paired device places their sessions by `sidebarRows`, as this computer's does.
 		const gone: string[] = [];
+		// Project registration follows stored sessions. Folder facts also cover native history and tabs before
+		// their first journal write, which the host lists even with an empty stock index.
+		// A failed stock read cannot retire the last known stock folders while we resolve the catalog's.
+		const storedFolders =
+			sessions === null ? [...Object.keys(this.#state.worktrees), ...(this.#state.gone ?? [])] : [];
+		const folders = new Set([...newest.keys(), ...this.#ownerFolders, ...storedFolders]);
 		const exists = this.#deps.exists ?? directoryExists;
-		for (const [cwd, created] of newest) {
+		for (const cwd of folders) {
 			const known = this.#resolved.get(cwd);
 			// A folder seen before is asked again only once it is gone: a worktree removed while this app runs (disk care,
 			// a landed child) left a project here that the next pass must not keep listing as there.
@@ -369,7 +391,8 @@ export class SidebarProjects {
 				const run = (await this.#runOf(cwd)) ?? autopilotRunOf(bound?.branch ?? null);
 				if (run) autopilotRuns[cwd] = run;
 			}
-			found.set(project, Math.max(found.get(project) ?? 0, created));
+			const created = newest.get(cwd);
+			if (created !== undefined) found.set(project, Math.max(found.get(project) ?? 0, created));
 		}
 		if (this.#disposed) return;
 		// A listed folder that is a linked worktree (listed by a pass whose git could not tell) gives way to its project.
