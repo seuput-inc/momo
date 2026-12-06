@@ -651,9 +651,12 @@ type TabRow = Pick<SessionInfo, "title" | "autoTitle"> &
 /** A tab's row in the list its computer keeps (`useTabListRows`), when it has one. */
 export type TabRowOf = (tab: SessionTab) => TabRow | undefined;
 
-/** The name a listed row gives an untitled tab, as the sidebar and the focused tab show it: "" when it gives none. */
+/**
+ * The name a listed row gives an untitled tab, as the sidebar and the focused tab show it: "" when it gives none.
+ * A bot's home chat is its bot's name in the tab strip: two bots' home chats open side by side stay told apart.
+ */
 function listedName(row: TabRow | undefined): string {
-	if (row?.homeName) return translate("bots.chats.home");
+	if (row?.homeName) return row.homeName;
 	if (!row?.title?.trim() && !row?.firstMessage?.trim()) return "";
 	return sessionDisplayTitle({ title: row.title, firstMessage: row.firstMessage ?? "" }, "");
 }

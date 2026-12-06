@@ -160,7 +160,9 @@ it.each(["web", "desktop"])("keeps a registered Home title and removes rename fr
 	});
 	useSessionStore.setState({ status: "ready", sessionId: "home", sessionName: "첫 인사", autoTitle: "Generated" });
 	await mount(undefined, view === "web" ? <WebSessionBar /> : <DesktopSessionTabs />);
-	expect(container.textContent).toContain(translate("bots.chats.home"));
+	// The desktop tab strip names a home chat by its bot, so two bots' home chats stay told apart.
+	expect(container.textContent).toContain(view === "web" ? translate("bots.chats.home") : bots[0]!.name);
+	if (view === "desktop") expect(container.textContent).not.toContain(translate("bots.chats.home"));
 	expect(container.textContent).not.toMatch(/첫 인사|Generated/);
 	expect(document.querySelector("button[data-titlebar-session-name]")).toBeNull();
 	const menu = document.querySelector(`button[aria-label="${translate("titlebar.actions")}"]`);
