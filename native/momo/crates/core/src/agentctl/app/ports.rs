@@ -103,6 +103,16 @@ pub trait AppPorts: Send + Sync + 'static {
         channel: &str,
         args: &[Value],
     ) -> impl Future<Output = Result<Value, PortError>> + Send;
+    /// Settings › Accounts and Orchestration's own channels (`accounts:list`, `orchestration:get`,
+    /// `orchestration:update`) on this computer (`device` None or "local") or on the paired computer `device` names
+    /// (by name or id as `momo_sessions` lists it), as the Settings device strip sends them (`host.accounts`).
+    fn accounts(
+        &self,
+        caller: &str,
+        device: Option<&str>,
+        channel: &str,
+        args: &[Value],
+    ) -> impl Future<Output = Result<Value, PortError>> + Send;
     fn fire(&self, caller: &str, channel: &str, args: &[Value]);
     /// An event for the caller's window (`AgentAppEvent`).
     fn send(&self, caller: &str, event: &Value);
@@ -220,6 +230,21 @@ impl AppPorts for PortPorts {
             .ask(
                 "invoke",
                 &json!({ "caller": caller, "channel": channel, "args": args }),
+            )
+            .await
+    }
+
+    async fn accounts(
+        &self,
+        caller: &str,
+        device: Option<&str>,
+        channel: &str,
+        args: &[Value],
+    ) -> Result<Value, PortError> {
+        self.port
+            .ask(
+                "accounts",
+                &json!({ "caller": caller, "device": device, "channel": channel, "args": args }),
             )
             .await
     }

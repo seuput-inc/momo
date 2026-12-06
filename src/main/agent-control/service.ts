@@ -371,6 +371,12 @@ export interface AppPorts {
 	 */
 	rpcOn(callerTabId: string, device: string, command: RpcCommand): Promise<RpcResponse>;
 	invoke(callerTabId: string, channel: string, args: readonly unknown[]): Promise<unknown>;
+	/**
+	 * Settings › Accounts and Orchestration's own channels (`accounts:list`, `orchestration:get`, `orchestration:update`)
+	 * on this computer (`device` null or "local") or the paired computer `device` names, as the Settings device strip
+	 * sends them. The core answers it itself (`ServicePorts.accounts`); only the parity rig asks main.
+	 */
+	accounts(callerTabId: string, device: string | null, channel: string, args: readonly unknown[]): Promise<unknown>;
 	fire(callerTabId: string, channel: string, args: readonly unknown[]): void;
 	send(callerTabId: string, event: AgentAppEvent): void;
 	confirm(callerTabId: string, title: string, message: string): Promise<boolean>;
@@ -580,7 +586,7 @@ export interface AgentControlHost {
 	 * What `momo_app` needs from the app (settings, panels, IPC handlers); absent = the tools answer that they are not
 	 * available.
 	 */
-	appPorts?: Omit<AppPorts, "autopilot" | "rpcOn" | "confirm" | "text" | "callerTitle" | "device">;
+	appPorts?: Omit<AppPorts, "autopilot" | "rpcOn" | "accounts" | "confirm" | "text" | "callerTitle" | "device">;
 	/** The core's own runtime (sweeps, review pushes, redelivery); absent: the service alone, as a test of it runs. */
 	runtime?: HostRuntime;
 }

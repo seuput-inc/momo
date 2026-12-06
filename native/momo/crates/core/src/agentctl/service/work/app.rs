@@ -201,6 +201,33 @@ impl AppPorts for ServicePorts {
             .map_err(port_error)
     }
 
+    async fn accounts(
+        &self,
+        _caller: &str,
+        device: Option<&str>,
+        channel: &str,
+        args: &[Value],
+    ) -> Result<Value, PortError> {
+        let fault = |fault: Fault| PortError {
+            message: fault.message,
+            code: Some(fault.code.into_owned()),
+        };
+        let control = self.control()?;
+        let named = match device {
+            Some(wanted) => control.device(wanted).map_err(port_error)?,
+            None => None,
+        };
+        match named {
+            None => crate::accounts::ipc::agent_call(channel, args).map_err(fault),
+            Some(named) => {
+                let host = control.reach(named).await.map_err(port_error)?;
+                crate::remote::paired_accounts(&host.id, channel, args)
+                    .await
+                    .map_err(fault)
+            }
+        }
+    }
+
     fn fire(&self, caller: &str, channel: &str, args: &[Value]) {
         if let Ok(control) = self.control() {
             control.host.app_fire(caller, channel, args);

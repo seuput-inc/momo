@@ -6,6 +6,7 @@
 //! - `channels`: the same table over every IPC channel.
 //! - `settings`: the Settings rows an agent may write, and the rows it may not.
 //! - `catalog`: the actions.
+//! - `orchestration`: `orchestration.get` / `orchestration.set` (Settings › Orchestration's roles and fallback).
 //! - `control`: `AppControl` (list, run, undo, sign-ins) and the context an action runs through.
 //! - `ports`: `AppPorts`, what the app answers the control with, and its form over a port to main.
 //! - `wire`: the `app.*` requests.
@@ -17,6 +18,7 @@ pub mod catalog;
 pub mod channels;
 pub mod control;
 pub mod guard;
+pub mod orchestration;
 pub mod ports;
 pub mod schema;
 pub mod settings;

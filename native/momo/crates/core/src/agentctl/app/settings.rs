@@ -357,14 +357,10 @@ pub static ROW_NOT_WRITTEN: &[(&str, Decision)] = &[
         "modelOverrides",
         Decision::Never("model overrides change limits and wire behavior of providers"),
     ),
-    ("roles", Decision::Covered("models.set_role")),
-    (
-        "fallback",
-        Decision::Never(
-            "fallback chains route work across the person's accounts when one is limited",
-        ),
-    ),
-    ("modelRoles", Decision::Covered("models.set_role")),
+    ("roles", Decision::Covered("orchestration.set")),
+    ("fallback", Decision::Covered("orchestration.set")),
+    // Stock omp's own model roles: the roles Momo runs work on are Settings › Orchestration's (`orchestration.set`).
+    ("modelRoles", Decision::Covered("omp_settings.set")),
     (
         "pools",
         Decision::Never("account pools route work across the person's accounts"),
