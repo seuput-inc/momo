@@ -67,6 +67,17 @@ export class AppControl {
 					ports.rpcOn(caller, device, command),
 				invoke: ({ caller, channel, args }: { caller: string; channel: string; args: unknown[] }) =>
 					ports.invoke(caller, channel, args),
+				accounts: ({
+					caller,
+					device,
+					channel,
+					args,
+				}: {
+					caller: string;
+					device: string | null;
+					channel: string;
+					args: unknown[];
+				}) => ports.accounts(caller, device, channel, args),
 				fire: ({ caller, channel, args }: { caller: string; channel: string; args: unknown[] }) =>
 					ports.fire(caller, channel, args),
 				send: ({ caller, event }: { caller: string; event: AgentAppEvent }) => ports.send(caller, event),

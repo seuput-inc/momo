@@ -222,6 +222,32 @@ async fn ask_ipc(method: &'static str, ctx: IpcContext, args: Vec<Value>) -> Res
     Ok(val)
 }
 
+/// An account or orchestration channel on the paired computer `device` (its id), as the Settings device strip sends it
+/// (`remote:accounts` → `host.accounts`): `momo_app`'s `orchestration.*` actions with `device`.
+pub(crate) async fn paired_accounts(
+    device: &str,
+    channel: &str,
+    args: &[Value],
+) -> Result<Value, Fault> {
+    let port = IPC_PORT.lock().unwrap_or_else(|p| p.into_inner()).clone();
+    let Some(port) = port else {
+        return Err(Fault::new(
+            "remote_unavailable",
+            "Remote devices service is not connected",
+        ));
+    };
+    Ok(port
+        .ask(
+            "accounts",
+            &json!({
+                "arg": { "device": device, "channel": channel, "args": args },
+                "hasArg": true,
+                "window": Value::Null,
+            }),
+        )
+        .await?)
+}
+
 fn ipc_value(method: &'static str, ctx: IpcContext, args: Vec<Value>) -> Handled {
     Box::pin(async move { Ok(Some(ask_ipc(method, ctx, args).await?)) })
 }

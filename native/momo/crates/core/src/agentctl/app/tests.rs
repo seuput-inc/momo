@@ -379,6 +379,8 @@ struct World {
     notes: Vec<String>,
     device: Option<String>,
     answers: HashMap<String, Value>,
+    /// `AppPorts.accounts` calls: the computer named, the channel, its arguments.
+    accounts: Vec<(Option<String>, String, Vec<Value>)>,
 }
 
 #[derive(Clone)]
@@ -452,6 +454,19 @@ impl AppPorts for Fake {
         let mut world = self.world();
         world.invoked.push((channel.to_string(), args.to_vec()));
         Ok(world.answers.get(channel).cloned().unwrap_or(json!([])))
+    }
+    async fn accounts(
+        &self,
+        _caller: &str,
+        device: Option<&str>,
+        channel: &str,
+        args: &[Value],
+    ) -> Result<Value, PortError> {
+        let mut world = self.world();
+        world
+            .accounts
+            .push((device.map(str::to_owned), channel.to_owned(), args.to_vec()));
+        Ok(world.answers.get(channel).cloned().unwrap_or(Value::Null))
     }
     fn fire(&self, _caller: &str, channel: &str, args: &[Value]) {
         self.world()
@@ -809,4 +824,204 @@ fn the_snapshot_of_main_reads_as_main_writes_it() {
     assert_eq!(state.sidebar.aliases["/a"], "A");
     let empty: HashMap<String, String> = HashMap::new();
     assert_eq!(super::ports::AppState::default().sidebar.aliases, empty);
+}
+
+/// Settings › Orchestration as the core answers it: two accounts, a worker pool of one model.
+fn orchestration_world(fake: &Fake) {
+    let mut world = fake.world();
+    world.answers.insert(
+        "accounts:list".into(),
+        json!({"revision": 3, "accounts": [
+            {"id": "acct_codex", "label": "Codex work", "backend": {"kind": "provider_cli", "provider": "codex"}, "enabled": true,
+             "cachedModels": [
+                {"id": "gpt-5", "name": "GPT-5", "provider": "openai", "reasoningEfforts": ["low", "medium", "high"]},
+                {"id": "gpt-5-mini", "name": "GPT-5 mini", "provider": "openai"}
+             ]},
+            {"id": "acct_claude", "label": "Claude", "backend": {"kind": "provider_cli", "provider": "claude_code"}, "enabled": false,
+             "cachedModels": [{"id": "opus", "name": "Opus", "provider": "anthropic", "reasoningEfforts": ["low", "high"]}]}
+        ]}),
+    );
+    world.answers.insert(
+        "orchestration:get".into(),
+        json!({"revision": 7, "config": {
+            "rotateOnUsageLimit": false,
+            "worker": {"accountId": "acct_codex", "modelId": "gpt-5", "speed": "fast"},
+            "fallback": {"enabled": false, "triggers": ["rate_limit"], "defaultChain": [], "roleChains": {}}
+        }}),
+    );
+}
+
+#[tokio::test]
+async fn orchestration_get_reads_the_roles_fallback_and_accounts_of_the_computer_asked() {
+    let fake = Fake::new();
+    orchestration_world(&fake);
+    let control = control(&fake);
+    let text = control
+        .run(
+            "tab",
+            Some(&json!("orchestration.get")),
+            Some(&json!({"device": "Studio"})),
+        )
+        .await
+        .unwrap();
+    assert!(
+        text.starts_with("Orchestration on Studio (revision 7)."),
+        "{text}"
+    );
+    assert!(
+        text.contains("- worker (Worker): acct_codex:gpt-5 (\"Codex work\", effort auto, fast)"),
+        "{text}"
+    );
+    assert!(text.contains("- review (Review): (empty)"), "{text}");
+    assert!(text.contains("- design (Design): (empty)"), "{text}");
+    assert!(
+        text.contains("Automatic fallback: off; triggers: rate_limit"),
+        "{text}"
+    );
+    assert!(
+        text.contains("Switch to another account on a usage limit: off"),
+        "{text}"
+    );
+    assert!(
+        text.contains("- acct_codex \"Codex work\" (provider_cli/codex): gpt-5 [low|medium|high|auto], gpt-5-mini"),
+        "{text}"
+    );
+    assert!(
+        text.contains("- acct_claude \"Claude\" (provider_cli/claude_code, disabled)"),
+        "{text}"
+    );
+    let world = fake.world();
+    let calls: Vec<(Option<&str>, &str)> = world
+        .accounts
+        .iter()
+        .map(|(device, channel, _)| (device.as_deref(), channel.as_str()))
+        .collect();
+    assert_eq!(
+        calls,
+        [
+            (Some("Studio"), "accounts:list"),
+            (Some("Studio"), "orchestration:get")
+        ]
+    );
+    assert!(world.rpcs.is_empty() && world.notes.is_empty());
+}
+
+#[tokio::test]
+async fn orchestration_set_writes_a_role_pool_its_effort_and_the_fallback_through_the_core() {
+    let fake = Fake::new();
+    orchestration_world(&fake);
+    fake.world().answers.insert(
+        "orchestration:update".into(),
+        json!({"ok": true, "revision": 8, "config": {
+            "worker": {"accountId": "acct_codex", "modelId": "gpt-5", "speed": "fast", "effort": "auto"},
+            "roleAlternates": {"worker": [{"accountId": "acct_claude", "modelId": "opus", "effort": "auto"}]},
+            "fallback": {"enabled": true, "triggers": ["rate_limit"], "defaultChain": [{"accountId": "acct_codex", "modelId": "gpt-5-mini"}], "roleChains": {}}
+        }}),
+    );
+    let control = control(&fake);
+    let done = control
+        .run(
+            "tab",
+            Some(&json!("orchestration.set")),
+            Some(&json!({
+                "role": "worker",
+                "models": ["acct_codex:gpt-5", "acct_claude:opus"],
+                "effort": "auto",
+                "fallback": true,
+                "fallbackChain": ["acct_codex:gpt-5-mini"]
+            })),
+        )
+        .await
+        .unwrap();
+    assert!(
+        done.starts_with("Saved worker, fallback on, worker fallback chain on this computer."),
+        "{}",
+        done
+    );
+    assert!(
+        done.contains("acct_claude:opus (\"Claude\", account disabled, effort auto)"),
+        "{}",
+        done
+    );
+    let world = fake.world();
+    let (device, channel, args) = world.accounts.last().unwrap();
+    assert_eq!(
+        (device.as_deref(), channel.as_str()),
+        (None, "orchestration:update")
+    );
+    assert_eq!(
+        args[0],
+        json!({"expectedRevision": 7, "config": {
+            "rotateOnUsageLimit": false,
+            // The model the pool already held keeps its speed.
+            "worker": {"accountId": "acct_codex", "modelId": "gpt-5", "speed": "fast", "effort": "auto"},
+            "roleAlternates": {"worker": [{"accountId": "acct_claude", "modelId": "opus", "effort": "auto"}]},
+            "fallback": {"enabled": true, "triggers": ["rate_limit"], "defaultChain": [],
+                         "roleChains": {"worker": [{"accountId": "acct_codex", "modelId": "gpt-5-mini"}]}}
+        }})
+    );
+    assert_eq!(world.notes.len(), 1, "a change is journaled");
+}
+
+#[tokio::test]
+async fn orchestration_set_refuses_what_the_models_do_not_offer_before_writing() {
+    let fake = Fake::new();
+    orchestration_world(&fake);
+    let control = control(&fake);
+    let said = refused(
+        &control,
+        "orchestration.set",
+        json!({"role": "worker", "effort": "auto", "models": ["acct_codex:gpt-5-mini"]}),
+    )
+    .await;
+    assert!(
+        said.contains("acct_codex:gpt-5-mini offers no effort \"auto\" (its effort is fixed)"),
+        "{said}"
+    );
+    let said = refused(
+        &control,
+        "orchestration.set",
+        json!({"role": "review", "models": ["acct_codex:gpt-6"]}),
+    )
+    .await;
+    assert!(
+        said.contains("Account \"acct_codex\" has no model \"gpt-6\""),
+        "{said}"
+    );
+    let said = refused(
+        &control,
+        "orchestration.set",
+        json!({"role": "review", "models": ["nobody:gpt-5"]}),
+    )
+    .await;
+    assert!(said.contains("No account \"nobody\" here."), "{said}");
+    let said = refused(
+        &control,
+        "orchestration.set",
+        json!({"models": ["acct_codex:gpt-5"]}),
+    )
+    .await;
+    assert!(said.contains("name its role"), "{said}");
+    let said = refused(&control, "orchestration.set", json!({})).await;
+    assert!(said.starts_with("Nothing to change"), "{said}");
+    fake.world().answers.insert(
+        "orchestration:update".into(),
+        json!({"ok": false, "revision": 9, "error": "revision_conflict"}),
+    );
+    let said = refused(
+        &control,
+        "orchestration.set",
+        json!({"rotateOnUsageLimit": true}),
+    )
+    .await;
+    assert!(said.contains("changed meanwhile"), "{said}");
+    assert!(
+        fake.world()
+            .accounts
+            .iter()
+            .filter(|(_, channel, _)| channel == "orchestration:update")
+            .count()
+            == 1,
+        "only the last call reached the write"
+    );
 }

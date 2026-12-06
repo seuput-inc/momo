@@ -24,7 +24,7 @@ const OPERATOR: &str = "credentials, pairing, network exposure, installs or mach
 const CREDENTIALS: &str = "reveals a password or opens the person's private data";
 const DENY: &str = "no agent action for this channel; refused by default";
 const SPEND: &str = "whether an account runs on paid credits is the person's money: only they switch it in Settings";
-const ACCOUNTS: &str = "which accounts and models run the coordinator, workers and fallbacks, and the accounts' credentials: the person sets this in Settings › Accounts and Orchestration";
+const ACCOUNTS: &str = "the accounts' credentials, sign-ins and per-tab selection: the person sets these in Settings › Accounts (orchestration.get and orchestration.set read and change the roles and fallbacks)";
 const SIDEBAR_UPDATE: &str = "the sidebar.* actions arrange the sidebar through the window's own store; no action sends this";
 
 use Tier::{Change, Read, Sensitive};
@@ -460,7 +460,10 @@ pub static CHANNELS: &[(&str, Risk)] = &[
     ("agent:detect-backends", Risk::Never(DENY)),
     ("agent:resolve-backend", Risk::Never(DENY)),
     ("agent:health-check", Risk::Never(DENY)),
-    ("accounts:list", Risk::Never(ACCOUNTS)),
+    (
+        "accounts:list",
+        Risk::Tier(Read, &["orchestration.get", "orchestration.set"]),
+    ),
     ("accounts:probe-host", Risk::Never(ACCOUNTS)),
     ("accounts:add-cli-start", Risk::Never(ACCOUNTS)),
     ("accounts:add-cli-cancel", Risk::Never(ACCOUNTS)),
@@ -472,8 +475,14 @@ pub static CHANNELS: &[(&str, Risk)] = &[
     ("accounts:remove", Risk::Never(ACCOUNTS)),
     ("remote:accounts", Risk::Never(ACCOUNTS)),
     ("accounts:changed", Risk::Never(PUSH)),
-    ("orchestration:get", Risk::Never(ACCOUNTS)),
-    ("orchestration:update", Risk::Never(ACCOUNTS)),
+    (
+        "orchestration:get",
+        Risk::Tier(Read, &["orchestration.get", "orchestration.set"]),
+    ),
+    (
+        "orchestration:update",
+        Risk::Tier(Change, &["orchestration.set"]),
+    ),
     ("orchestration:changed", Risk::Never(PUSH)),
     ("tabs:set-selection", Risk::Never(ACCOUNTS)),
     ("usage:overview", Risk::Never(DENY)),
