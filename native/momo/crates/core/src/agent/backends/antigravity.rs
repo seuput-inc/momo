@@ -6762,7 +6762,7 @@ printf 'TAG=%s LEASE=%s\n' "${{MOMO_SESSION_TAG:-}}" "${{MOMO_SESSION_LEASE:-}}"
 sess_seq=0
 perm_seq=0
 while IFS= read -r line; do
-  printf '%s\n' "$line" >> "{rpc_log}"
+  printf '%s %s\n' "$$" "$line" >> "{rpc_log}"
   id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
   case "$line" in
     *'"method":"initialize"'*)
@@ -6846,7 +6846,7 @@ done"#,
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn acp_shared_server_multiplexes_concurrent_sessions_and_isolates_stop_and_modes() {
+    async fn acp_shared_server_isolates_distinct_sessions_and_never_mixes_mcp_leases() {
         use crate::procs::live_cli::of_lane;
 
         let dir = tempfile::tempdir().unwrap();
@@ -6856,85 +6856,108 @@ done"#,
         let bin = write_multiplex_fake_acp(dir.path(), &spawns_log, &rpc_log, &env_log);
         let adapter = AntigravityCliAdapter::with_binary(bin);
 
-        // Session A (Ask) and Session B (AutoApprove) share ONE non-FullAccess `agy acp` process.
-        let mut spec_a = SessionSpec::new("lane-acp-mux-a", dir.path());
-        spec_a.hosted = true;
-        spec_a.approval_mode = ApprovalMode::Ask;
-        spec_a
-            .env
-            .insert("MOMO_CLI_COMMAND".into(), "/bin/momo".into());
-        spec_a
-            .env
-            .insert(crate::control::session::ENV.into(), "acp-lease-a".into());
-        spec_a
-            .env
-            .insert(crate::procs::SESSION_TAG_ENV.into(), "acp-tag-a".into());
-
-        let mut spec_b = SessionSpec::new("lane-acp-mux-b", dir.path());
-        spec_b.hosted = true;
-        spec_b.approval_mode = ApprovalMode::AutoApprove;
-        spec_b
-            .env
-            .insert("MOMO_CLI_COMMAND".into(), "/bin/momo".into());
-        spec_b
-            .env
-            .insert(crate::control::session::ENV.into(), "acp-lease-b".into());
-        spec_b
-            .env
-            .insert(crate::procs::SESSION_TAG_ENV.into(), "acp-tag-b".into());
+        // #35: two bots on the SAME account and launch config. `agy acp` keeps `mcpServers` and
+        // `Active Workspaces` process-global, so they must never share one process.
+        let bot_a = dir.path().join("bot-a");
+        let bot_b = dir.path().join("bot-b");
+        std::fs::create_dir_all(&bot_a).unwrap();
+        std::fs::create_dir_all(&bot_b).unwrap();
+        let hosted_spec = |lane: &str, cwd: &Path, mode: ApprovalMode, lease: &str| {
+            let mut spec = SessionSpec::new(lane, cwd);
+            spec.hosted = true;
+            spec.approval_mode = mode;
+            spec.env
+                .insert("MOMO_CLI_COMMAND".into(), "/bin/momo".into());
+            spec.env
+                .insert(crate::control::session::ENV.into(), lease.into());
+            spec.env
+                .insert(crate::procs::SESSION_TAG_ENV.into(), format!("tag-{lane}"));
+            spec
+        };
+        let spec_a = hosted_spec("lane-acp-mux-a", &bot_a, ApprovalMode::Ask, "acp-lease-a");
+        let spec_b = hosted_spec(
+            "lane-acp-mux-b",
+            &bot_b,
+            ApprovalMode::AutoApprove,
+            "acp-lease-b",
+        );
 
         let mut sess_a = adapter.start(spec_a).await.unwrap();
-        let mut sess_b = adapter.start(spec_b).await.unwrap();
+        let mut sess_b = adapter.start(spec_b.clone()).await.unwrap();
         let mut events_a = sess_a.take_events().unwrap();
         let mut events_b = sess_b.take_events().unwrap();
 
-        // Dispatch concurrent first turns to exercise single-flight startup + sessionId routing.
         let (r_a, r_b) = tokio::join!(
             adapter.send_turn(&sess_a, TurnInput::text("hi-a")),
             adapter.send_turn(&sess_b, TurnInput::text("hi-b")),
         );
         r_a.unwrap();
         r_b.unwrap();
-
         let (reply_a, reason_a) = collect_acp_turn(&mut events_a).await;
         let (reply_b, reason_b) = collect_acp_turn(&mut events_b).await;
         assert_eq!(reason_a, TurnFinishReason::Completed);
         assert_eq!(reason_b, TurnFinishReason::Completed);
-        assert_ne!(
-            reply_a, reply_b,
-            "each ACP session must receive only its own chunks"
-        );
         assert!(reply_a.starts_with("reply:acp-s"), "{reply_a}");
         assert!(reply_b.starts_with("reply:acp-s"), "{reply_b}");
 
         let sid_a = adapter.session_server_id(&sess_a).await.unwrap();
         let sid_b = adapter.session_server_id(&sess_b).await.unwrap();
-        assert_eq!(
+        assert_ne!(
             sid_a, sid_b,
-            "Ask and AutoApprove sessions must share one ACP server"
+            "distinct sessions must never share one `agy acp` process"
         );
-        assert_eq!(adapter.shared_pool_stats(), (1, 0));
-        assert_eq!(
+        assert_eq!(adapter.shared_pool_stats(), (2, 0));
+        let spawned = || {
             std::fs::read_to_string(&spawns_log)
                 .unwrap()
                 .lines()
-                .count(),
-            1
+                .count()
+        };
+        assert_eq!(spawned(), 2);
+        // Each ACP process OS env still carries no per-tab tag or lease.
+        let env_lines = std::fs::read_to_string(&env_log).unwrap();
+        assert!(
+            env_lines.lines().all(|line| line == "TAG= LEASE="),
+            "{env_lines}"
         );
-        // Shared ACP process OS env has no per-tab tag or lease; each session's mcpServers has its own.
-        assert_eq!(
-            std::fs::read_to_string(&env_log).unwrap().trim(),
-            "TAG= LEASE="
-        );
-        let rpcs = std::fs::read_to_string(&rpc_log).unwrap();
+
+        // Every process only ever sees ONE session's lease and workspace folder.
+        let assert_no_cross_talk = || {
+            let rpcs = std::fs::read_to_string(&rpc_log).unwrap();
+            let mut by_pid: HashMap<String, Vec<String>> = HashMap::new();
+            for line in rpcs.lines() {
+                let (pid, frame) = line.split_once(' ').unwrap();
+                by_pid
+                    .entry(pid.to_owned())
+                    .or_default()
+                    .push(frame.to_owned());
+            }
+            for (pid, frames) in &by_pid {
+                let joined = frames.join("\n");
+                let leases: Vec<&str> = ["acp-lease-a\"", "acp-lease-b\"", "acp-lease-b-2\""]
+                    .into_iter()
+                    .filter(|lease| joined.contains(lease))
+                    .collect();
+                assert!(
+                    leases.len() <= 1,
+                    "pid {pid} mixed leases {leases:?}: {joined}"
+                );
+                let a_dir = joined.contains(bot_a.to_str().unwrap());
+                let b_dir = joined.contains(bot_b.to_str().unwrap());
+                assert!(!(a_dir && b_dir), "pid {pid} mixed workspaces: {joined}");
+            }
+            rpcs
+        };
+        let rpcs = assert_no_cross_talk();
         assert!(rpcs.contains("acp-lease-a"), "{rpcs}");
         assert!(rpcs.contains("acp-lease-b"), "{rpcs}");
 
-        // Both lanes track the shared PID independently via live_cli.
+        // Each lane tracks its own process via live_cli.
         let live_a = of_lane("lane-acp-mux-a");
         let live_b = of_lane("lane-acp-mux-b");
         assert_eq!(live_a.len(), 1);
-        assert_eq!(live_a, live_b);
+        assert_eq!(live_b.len(), 1);
+        assert_ne!(live_a, live_b);
 
         // Approval card routes strictly to Session A.
         adapter
@@ -6959,11 +6982,10 @@ done"#,
         assert_eq!(perm_reason, TurnFinishReason::Completed);
         assert!(perm_reply.starts_with("perm:acp-s"), "{perm_reply}");
 
-        // Stopping Session A clears ONLY lane A and leaves Session B running on the same server.
+        // Stopping Session A clears ONLY lane A; Session B keeps reusing its own warm process.
         adapter.stop(&mut sess_a).await.unwrap();
         assert!(of_lane("lane-acp-mux-a").is_empty());
         assert_eq!(of_lane("lane-acp-mux-b"), live_b);
-
         adapter
             .send_turn(&sess_b, TurnInput::text("after-a-stopped"))
             .await
@@ -6971,15 +6993,46 @@ done"#,
         let (reply_b2, reason_b2) = collect_acp_turn(&mut events_b).await;
         assert_eq!(reason_b2, TurnFinishReason::Completed);
         assert_eq!(reply_b2, reply_b);
-        assert_eq!(
-            std::fs::read_to_string(&spawns_log)
-                .unwrap()
-                .lines()
-                .count(),
-            1
-        );
+        assert_eq!(adapter.session_server_id(&sess_b).await, Some(sid_b));
+        assert_eq!(spawned(), 2);
 
-        // FullAccess uses `--dangerously-skip-permissions` so it gets its own separate pool slot.
+        // Hibernate & resume Session B with the same lease: reattaches to its still-warm process.
+        let handle_b = adapter.hibernate(&mut sess_b).await.unwrap();
+        assert!(of_lane("lane-acp-mux-b").is_empty());
+        let mut resumed_b = adapter.resume(handle_b, spec_b.clone()).await.unwrap();
+        let mut events_resumed = resumed_b.take_events().unwrap();
+        adapter
+            .send_turn(&resumed_b, TurnInput::text("resumed-hi"))
+            .await
+            .unwrap();
+        let (reply_b3, reason_b3) = collect_acp_turn(&mut events_resumed).await;
+        assert_eq!(reason_b3, TurnFinishReason::Completed);
+        assert_eq!(reply_b3, reply_b);
+        assert_eq!(adapter.session_server_id(&resumed_b).await, Some(sid_b));
+        assert_eq!(spawned(), 2);
+
+        // A restart rotates the lease; the warm process's process-global `momo` MCP still holds
+        // the revoked proof, so the session must move to a fresh process.
+        let handle_b = adapter.hibernate(&mut resumed_b).await.unwrap();
+        let rotated = hosted_spec(
+            "lane-acp-mux-b",
+            &bot_b,
+            ApprovalMode::AutoApprove,
+            "acp-lease-b-2",
+        );
+        let mut rotated_b = adapter.resume(handle_b, rotated).await.unwrap();
+        let mut events_rotated = rotated_b.take_events().unwrap();
+        adapter
+            .send_turn(&rotated_b, TurnInput::text("rotated-hi"))
+            .await
+            .unwrap();
+        let (_, reason_rotated) = collect_acp_turn(&mut events_rotated).await;
+        assert_eq!(reason_rotated, TurnFinishReason::Completed);
+        assert_ne!(adapter.session_server_id(&rotated_b).await, Some(sid_b));
+        assert_eq!(spawned(), 3);
+        assert_no_cross_talk();
+
+        // FullAccess uses `--dangerously-skip-permissions` and is isolated too.
         let mut spec_full = SessionSpec::new("lane-acp-full", dir.path());
         spec_full.approval_mode = ApprovalMode::FullAccess;
         let mut sess_full = adapter.start(spec_full).await.unwrap();
@@ -6991,32 +7044,9 @@ done"#,
         let (_, reason_full) = collect_acp_turn(&mut events_full).await;
         assert_eq!(reason_full, TurnFinishReason::Completed);
         assert_ne!(adapter.session_server_id(&sess_full).await.unwrap(), sid_b);
-        assert_eq!(adapter.shared_pool_stats(), (2, 0));
+        assert_eq!(spawned(), 4);
 
-        // Hibernate & resume Session B on the still-warm shared server (same launch config).
-        let handle_b = adapter.hibernate(&mut sess_b).await.unwrap();
-        assert!(of_lane("lane-acp-mux-b").is_empty());
-        let mut spec_b_resumed = SessionSpec::new("lane-acp-mux-b-resumed", dir.path());
-        spec_b_resumed.hosted = true;
-        spec_b_resumed.approval_mode = ApprovalMode::AutoApprove;
-        spec_b_resumed
-            .env
-            .insert("MOMO_CLI_COMMAND".into(), "/bin/momo".into());
-        spec_b_resumed
-            .env
-            .insert(crate::control::session::ENV.into(), "acp-lease-b-2".into());
-        let mut resumed_b = adapter.resume(handle_b, spec_b_resumed).await.unwrap();
-        let mut events_resumed = resumed_b.take_events().unwrap();
-        adapter
-            .send_turn(&resumed_b, TurnInput::text("resumed-hi"))
-            .await
-            .unwrap();
-        let (reply_b3, reason_b3) = collect_acp_turn(&mut events_resumed).await;
-        assert_eq!(reason_b3, TurnFinishReason::Completed);
-        assert_eq!(reply_b3, reply_b);
-        assert_eq!(adapter.session_server_id(&resumed_b).await, Some(sid_b));
-
-        adapter.stop(&mut resumed_b).await.unwrap();
+        adapter.stop(&mut rotated_b).await.unwrap();
         adapter.stop(&mut sess_full).await.unwrap();
     }
 
@@ -7045,15 +7075,38 @@ done"#,
         adapter.send_turn(&s1, TurnInput::text("t1")).await.unwrap();
         let (_, r1) = collect_acp_turn(&mut ev1).await;
         assert_eq!(r1, TurnFinishReason::Completed);
+        let server_1 = adapter.session_server_id(&s1).await;
+        // Consecutive turns of one session reuse its process.
+        adapter
+            .send_turn(&s1, TurnInput::text("t1b"))
+            .await
+            .unwrap();
+        let (_, r1b) = collect_acp_turn(&mut ev1).await;
+        assert_eq!(r1b, TurnFinishReason::Completed);
+        assert_eq!(adapter.session_server_id(&s1).await, server_1);
         adapter.send_turn(&s2, TurnInput::text("t2")).await.unwrap();
         let (_, r2) = collect_acp_turn(&mut ev2).await;
         assert_eq!(r2, TurnFinishReason::Completed);
-        assert_eq!(adapter.shared_pool_stats(), (1, 0));
+        assert_ne!(adapter.session_server_id(&s2).await, server_1);
+        assert_eq!(adapter.shared_pool_stats(), (2, 0));
 
-        // Stopping s1 while s2 still holds a lease must keep the shared server warm.
+        // Stopping s1 idles only its own process; s2's stays warm.
         adapter.stop(&mut s1).await.unwrap();
-        tokio::time::sleep(Duration::from_millis(160)).await;
-        assert_eq!(adapter.shared_pool_stats(), (1, 0));
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while adapter.shared_pool_stats() != (1, 0) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "idle ACP server of s1 did not auto-shutdown: {:?}",
+                adapter.shared_pool_stats()
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        adapter
+            .send_turn(&s2, TurnInput::text("t2b"))
+            .await
+            .unwrap();
+        let (_, r2b) = collect_acp_turn(&mut ev2).await;
+        assert_eq!(r2b, TurnFinishReason::Completed);
 
         // Stopping s2 releases the last lease -> idle auto-shutdown fires.
         adapter.stop(&mut s2).await.unwrap();
@@ -7067,7 +7120,7 @@ done"#,
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
 
-        // Next session spawns a fresh 2nd shared ACP server.
+        // Next session spawns a fresh 3rd ACP server.
         let mut s3 = adapter
             .start(SessionSpec::new("lane-acp-idle-3", dir.path()))
             .await
@@ -7081,7 +7134,7 @@ done"#,
                 .unwrap()
                 .lines()
                 .count(),
-            2
+            3
         );
         adapter.stop(&mut s3).await.unwrap();
     }
@@ -7240,7 +7293,7 @@ done"#,
             .unwrap();
         let mut ev2 = s2.take_events().unwrap();
 
-        // Warm both sessions on the same shared ACP server.
+        // Warm both sessions; each runs on its own ACP process.
         adapter
             .send_turn(&s1, TurnInput::text("warm-1"))
             .await
@@ -7253,13 +7306,12 @@ done"#,
             .unwrap();
         let (reply2, r2) = collect_acp_turn(&mut ev2).await;
         assert_eq!(r2, TurnFinishReason::Completed);
-        assert_eq!(
-            adapter.session_server_id(&s1).await,
-            adapter.session_server_id(&s2).await
-        );
+        let server_2 = adapter.session_server_id(&s2).await;
+        assert_ne!(adapter.session_server_id(&s1).await, server_2);
+        assert_eq!(adapter.shared_pool_stats(), (2, 0));
 
         // Session 1 enters an unresponsive turn and is interrupted -> after cancel grace, it
-        // detaches and marks the server draining WITHOUT killing sibling Session 2!
+        // detaches and drains its own process WITHOUT touching Session 2's.
         adapter
             .send_turn(&s1, TurnInput::text("hang-stubborn"))
             .await
@@ -7268,8 +7320,17 @@ done"#,
         adapter.interrupt(&s1).await.unwrap();
         let (_, interrupted) = collect_acp_turn(&mut ev1).await;
         assert_eq!(interrupted, TurnFinishReason::Interrupted);
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while adapter.shared_pool_stats() != (1, 0) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "stubborn ACP server did not drain: {:?}",
+                adapter.shared_pool_stats()
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
 
-        // Sibling Session 2 is STILL healthy and completes its turn on that draining server!
+        // Session 2 is STILL healthy on its untouched process.
         adapter
             .send_turn(&s2, TurnInput::text("sibling-ok"))
             .await
@@ -7277,19 +7338,9 @@ done"#,
         let (reply2_after, r2_after) = collect_acp_turn(&mut ev2).await;
         assert_eq!(r2_after, TurnFinishReason::Completed);
         assert_eq!(reply2_after, reply2);
-        assert_eq!(adapter.shared_pool_stats(), (0, 1));
+        assert_eq!(adapter.session_server_id(&s2).await, server_2);
 
-        // Once sibling Session 2 stops, the draining server exits immediately.
         adapter.stop(&mut s2).await.unwrap();
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        while adapter.shared_pool_stats() != (0, 0) {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "draining ACP server did not exit after sibling stopped: {:?}",
-                adapter.shared_pool_stats()
-            );
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
         adapter.stop(&mut s1).await.unwrap();
     }
 }
