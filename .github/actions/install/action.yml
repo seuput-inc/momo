@@ -30,6 +30,9 @@ inputs:
   native:
     description: "'false' for a job that takes Electron but neither tests nor packages Momo's own Rust. Empty: as `electron`."
     default: ""
+  native-profile:
+    description: "'test' for a job that only runs tests against Momo's native binaries (no packaging): the cargo release profile without LTO, 16 codegen units and opt-level 1. 'release' (default): the shipped profile."
+    default: "release"
 
 runs:
   using: composite
@@ -110,6 +113,22 @@ runs:
       with:
         path: ${{ runner.temp }}/electron-cache
         key: ${{ steps.electron-cache.outputs.cache-primary-key }}
+
+    # The shipped profile (native/momo/Cargo.toml: fat LTO, one codegen unit) compiles momo-core, one crate of about
+    # 400k lines, on a single LLVM thread: 29m33s on the 3-core macOS arm64 runner (release v0.8.0, run 47636509545)
+    # and 10-20 min on Linux and Windows, in every test job of a run. A test job never ships the bytes, so it builds
+    # the same sources without LTO, in 16 units and at opt-level 1. CARGO_PROFILE_* is part of the fingerprint below
+    # (scripts/build-native.ts) and of rust-cache's key, so the two profiles never share a cache entry and
+    # `--check` still holds the staged binaries to this job's own settings.
+    - name: The fast native profile for a test-only job
+      if: (inputs.native || inputs.electron) == 'true' && inputs.native-profile == 'test'
+      shell: bash
+      run: |
+        {
+          echo "CARGO_PROFILE_RELEASE_LTO=off"
+          echo "CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16"
+          echo "CARGO_PROFILE_RELEASE_OPT_LEVEL=1"
+        } >> "$GITHUB_ENV"
 
     - name: Fingerprint the native release build inputs
       id: native-inputs

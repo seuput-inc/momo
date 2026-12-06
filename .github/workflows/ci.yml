@@ -215,6 +215,7 @@ jobs:
       - uses: ./.github/actions/install
         with:
           native: ${{ startsWith(matrix.args, '--project=renderer') && 'false' || 'true' }}
+          native-profile: test
       - uses: ./.github/actions/install-omp
       - run: bunx vitest run ${{ matrix.args }}
       # The work card's verdict over 254 real cards and its generated invariants, by name, even when the run above
@@ -302,10 +303,12 @@ jobs:
       - name: Put bun's cache on the workspace volume
         shell: bash
         run: echo "BUN_INSTALL_CACHE_DIR=$RUNNER_TEMP/bun-cache" >> "$GITHUB_ENV"
+      # The fast test profile, as win-platform's install below: the shards restore exactly this build.
       - uses: ./.github/actions/install
         with:
           electron: "false"
           native: "true"
+          native-profile: test
       - run: bun scripts/check-build-paths.ts
       - if: failure()
         shell: bash
@@ -341,6 +344,8 @@ jobs:
         shell: bash
         run: echo "BUN_INSTALL_CACHE_DIR=$RUNNER_TEMP/bun-cache" >> "$GITHUB_ENV"
       - uses: ./.github/actions/install
+        with:
+          native-profile: test
       # Vitest starts the files that took longest last time first (its results cache): without it the
       # git-heavy files (disk care, autopilot) could start last and leave one worker alone at the end.
       - name: Restore vitest's file durations

@@ -91,6 +91,7 @@ jobs:
       - uses: ./.github/actions/install
         with:
           native: ${{ startsWith(matrix.args, '--project=renderer') && 'false' || 'true' }}
+          native-profile: test
       - id: omp
         uses: ./.github/actions/install-omp
         with:
@@ -144,6 +145,8 @@ jobs:
       - name: Put bun's cache on the workspace volume
         run: echo "BUN_INSTALL_CACHE_DIR=$RUNNER_TEMP/bun-cache" >> "$GITHUB_ENV"
       - uses: ./.github/actions/install
+        with:
+          native-profile: test
       - uses: ./.github/actions/install-omp
         with:
           version: ${{ inputs.omp }}
