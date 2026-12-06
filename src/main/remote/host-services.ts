@@ -412,6 +412,7 @@ export interface HostNativeRestore {
 const MAX_CLOSED_NATIVE = 200;
 
 export interface HostServicesDeps {
+	updateWorkChanged?: () => void;
 	/**
 	 * This machine's sidecar factory — the one the local pool uses. `origin`
 	 * names the device the tab runs for, so its prompts are journalled as that
@@ -1551,6 +1552,7 @@ export class LocalHostServices implements HostServices {
 	 * devices go to every device and window once a burst settles (`REMOTE_OPENED_DEBOUNCE_MS`), only when they differ.
 	 */
 	workChanged(): void {
+		this.#deps.updateWorkChanged?.();
 		this.#deps.summaries?.changed();
 		if (this.#remoteOpenedTimer) return;
 		this.#remoteOpenedTimer = setTimeout(() => {

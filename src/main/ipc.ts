@@ -178,6 +178,7 @@ import {
 import { AgentControlRuntime, CARD_TIMEOUT_MS } from "./agent-control/host";
 import type { AnswerStep } from "./agent-control/target-answer";
 import { quitApproved, requestQuit } from "./app-quit";
+import { appVersion } from "./app-update-host";
 import { Autopilot, type AutopilotCommand, type AutopilotNotice } from "./autopilot";
 import { routeHostAutopilotNotice } from "./autopilot-notice-route";
 import { localBotChatOpener } from "./bot-chat-tab";
@@ -299,7 +300,6 @@ import { parseTrackersAccountsRequest, parseTrackersRequest, type TrackerAccount
 import { transcriptionTargets } from "./transcription-target";
 import { personsPrompt, type RelaunchContinuation, trackMove } from "./turn-resume";
 import { dispatchedCommand, STOP_COMMANDS } from "./turn-stop-log";
-import { appVersion } from "./updater";
 import { type ClientWindow, isWebWindow } from "./web/client-window";
 import type { FileEditReports } from "./web/file-edit-reports";
 import { IPC_POLICY } from "./web/ipc-policy";
@@ -463,7 +463,7 @@ export interface IpcDeps {
 	/** Set once the control tools exist: tells a tab's opener what main saw happen to the tab (`AgentControlRuntime.reportFor`). */
 	tabReport: { current: ((tabId: string, report: { kind: "blocked"; text: string; id: string }) => void) | null };
 	/** Set once the control tools exist: an agent is opening a session that has not taken its first message (`AgentControlRuntime.opening`). */
-	agentOpening: { current: (() => boolean) | null };
+	agentOpening: { current: (() => number) | null; changed?: () => void };
 	/** The paired web pages' windows: `broadcast` reaches the desktop's own only. */
 	webPages?: () => readonly ClientWindow[];
 	/** The desktop slot's host, built in `registerIpcHandlers` (it needs the pool) and published here for the sidecar factory. */
@@ -2359,6 +2359,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 	const fileEditReports = deps.fileEditReports;
 	// Momo control tools (src/main/agent-control): the same pool, dispatcher, spawn path and notifications the GUI uses.
 	const agentControl: AgentControlRuntime = new AgentControlRuntime({
+		openingChanged: deps.agentOpening.changed,
 		fileEdits: fileEditReports,
 		workerBackend: deps.workerBackend,
 		workerWorktrees: (() => {
@@ -2569,7 +2570,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 	});
 	deps.sessionWake.current = (schedule, runId) => agentControl.wakeSession(schedule, runId);
 	deps.tabReport.current = (tabId, report) => agentControl.reportFor(tabId, report);
-	deps.agentOpening.current = () => agentControl.opening();
+	deps.agentOpening.current = () => agentControl.openingUntil();
 	deps.sessionNote.current = (session, text) => agentControl.noteSession(session, text);
 	deps.hostBots.current = {
 		controlPort: agentControl.control.controlPort,

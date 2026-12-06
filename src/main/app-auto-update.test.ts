@@ -1,13 +1,35 @@
-import { describe, expect, it } from "vitest";
-import {
-	AUTO_INSTALL_CARD_HOLD_MS,
-	AUTO_INSTALL_COUNTDOWN_MS,
-	AUTO_INSTALL_IDLE_MS,
-	AUTO_INSTALL_MAX_WAIT_MS,
-	type AutoInstallFacts,
-	AutoInstallScheduler,
-	quietMoment,
-} from "./app-auto-update";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, afterEach, describe, expect, it } from "vitest";
+import { hub } from "./core/hub";
+import { stopCore } from "./core/process";
+
+const AUTO_INSTALL_COUNTDOWN_MS = 60_000;
+const AUTO_INSTALL_MAX_WAIT_MS = 30 * 60_000;
+const AUTO_INSTALL_IDLE_MS = 2 * 60_000;
+
+interface AutoInstallFacts {
+	enabled: boolean;
+	installable: boolean;
+	resumes: boolean;
+	busy: boolean;
+	focused: boolean;
+	idleMs: number;
+	opening?: boolean;
+	asking?: boolean;
+	compacting?: boolean;
+	startFailedBefore?: boolean;
+}
+const profile = mkdtempSync(join(tmpdir(), "momo-scheduler-"));
+const instances: number[] = [];
+afterEach(() => {
+	for (const id of instances.splice(0)) hub().close(id);
+});
+afterAll(async () => {
+	await stopCore();
+	rmSync(profile, { recursive: true, force: true });
+});
 
 const MINUTE = 60 * 1000;
 const HOUR = 60 * MINUTE;
@@ -30,17 +52,84 @@ function setup(initial: Partial<AutoInstallFacts> = {}) {
 	const calls: string[] = [];
 	/** Each logged transition: `event` plus its details as `key=value`, in order. */
 	const logs: string[] = [];
-	const scheduler = new AutoInstallScheduler({
-		log: (event, details = {}) =>
-			logs.push([event, ...Object.entries(details).map(([key, value]) => `${key}=${value}`)].join(" ")),
-		now: () => time,
-		facts: () => facts,
-		effects: {
-			announce: restartAt => calls.push(`announce:${restartAt - time}`),
-			withdraw: () => calls.push("withdraw"),
-			install: () => calls.push("install"),
+	let at: number | undefined;
+	let installable: boolean | undefined;
+	let held = false;
+	const id = hub().nextId();
+	instances.push(id);
+	hub().open(
+		id,
+		"appUpdate",
+		{ manual: true, userData: profile, version: "1", mode: "automatic" },
+		{
+			item(item) {
+				if (item.k === "log") {
+					const d = item.details as Record<string, unknown>;
+					const fields = [
+						"reason",
+						"waitedMs",
+						"maxWaitMs",
+						"running",
+						"resume",
+						"heldMs",
+						"idleMs",
+						"focused",
+						"restartAt",
+						"trigger",
+						"by",
+					];
+					// Preserve the display order of the original assertions independently of JSON object key order.
+					if (d.event === "forced") {
+						fields.shift();
+						fields.push("reason");
+					}
+					logs.push([d.event, ...fields.filter(k => k in d).map(k => `${k}=${d[k]}`)].join(" "));
+					if (d.event === "countdown") {
+						at = Number(d.restartAt);
+						calls.push(`announce:${at - time}`);
+					}
+					if ((d.event === "withdrawn" || d.event === "postponed") && at !== undefined) {
+						at = undefined;
+						calls.push("withdraw");
+					}
+					if (d.event === "install") {
+						at = undefined;
+						if (d.trigger === "auto") calls.push("install");
+					}
+				}
+			},
+			ask(q) {
+				throw new Error(q);
+			},
+			lost() {},
 		},
-	});
+	);
+	const scheduler = {
+		get restartAt() {
+			return at;
+		},
+		postpone() {
+			hub().call(id, "postpone", { now: time });
+		},
+		installStarted(trigger: string) {
+			hub().call(id, "begin", { trigger });
+		},
+		tick() {
+			if (held !== Boolean(facts.startFailedBefore)) {
+				held = Boolean(facts.startFailedBefore);
+				hub().call(id, "held", { version: held ? "2" : null });
+			}
+			if (installable !== facts.installable) {
+				installable = facts.installable;
+				hub().call(
+					id,
+					"stage",
+					installable ? { state: "downloaded", version: "2", mode: "automatic" } : { state: "idle" },
+				);
+			}
+			hub().call(id, "tick", { now: time, facts });
+		},
+	};
 	return {
 		facts,
 		calls,
@@ -53,24 +142,6 @@ function setup(initial: Partial<AutoInstallFacts> = {}) {
 		},
 	};
 }
-
-describe("quietMoment", () => {
-	it("needs no running turn, then either an unfocused app or two idle minutes", () => {
-		const base: AutoInstallFacts = {
-			enabled: true,
-			installable: true,
-			resumes: true,
-			busy: false,
-			focused: true,
-			idleMs: 0,
-		};
-		expect(quietMoment(base)).toBe(false);
-		expect(quietMoment({ ...base, focused: false })).toBe(true);
-		expect(quietMoment({ ...base, idleMs: AUTO_INSTALL_IDLE_MS - 1 })).toBe(false);
-		expect(quietMoment({ ...base, idleMs: AUTO_INSTALL_IDLE_MS })).toBe(true);
-		expect(quietMoment({ ...base, busy: true, focused: false, idleMs: 10 * MINUTE })).toBe(false);
-	});
-});
 
 describe("AutoInstallScheduler", () => {
 	it("does nothing with the pref off, however idle", () => {
@@ -291,7 +362,6 @@ describe("AutoInstallScheduler and a version that failed to start", () => {
 
 describe("AutoInstallScheduler and a card nobody answers", () => {
 	it("gives way to an ask or approval card after ten minutes with no input: the countdown, then the install", () => {
-		expect(AUTO_INSTALL_CARD_HOLD_MS).toBe(CARD_HOLD);
 		const t = setup({ busy: true, asking: true, focused: false, idleMs: 3 * HOUR, resumes: true });
 		t.advance(0);
 		t.advance(CARD_HOLD - 1000);
@@ -453,46 +523,7 @@ describe("AutoInstallScheduler and a card nobody answers", () => {
 		]);
 	});
 
-	// The scheduler sees the cards once a second (its tick): one closed and another opened between two ticks is one card.
-	it("installs over a card only after it held ten minutes with no input for as long, never over a compaction: every sequence of six steps", () => {
-		const STEPS = ["1s", "1min", "10min", "ask", "compact", "input", "away"] as const;
-		const LENGTH = 6;
-		const violations: string[] = [];
-		let overCard = 0;
-		for (let n = 0; n < STEPS.length ** LENGTH; n++) {
-			const t = setup({ focused: false, idleMs: 0, resumes: true });
-			let ask = false;
-			let openAtLastTick = false;
-			let openedAt = 0;
-			const done: string[] = [];
-			t.advance(0);
-			for (let i = 0, code = n; i < LENGTH; i++, code = Math.floor(code / STEPS.length)) {
-				const step = STEPS[code % STEPS.length];
-				done.push(step ?? "");
-				if (step === "ask") ask = !ask;
-				else if (step === "compact") t.facts.compacting = !t.facts.compacting;
-				else if (step === "input") t.facts.idleMs = 0;
-				else if (step === "away") t.facts.idleMs = 24 * HOUR;
-				t.facts.asking = ask;
-				t.facts.busy = ask;
-				const before = t.calls.length;
-				if (step === "1s") t.advance(1000);
-				else if (step === "1min") t.advance(MINUTE);
-				else if (step === "10min") t.advance(CARD_HOLD);
-				else continue;
-				if (t.facts.asking && !openAtLastTick) openedAt = t.now();
-				openAtLastTick = t.facts.asking;
-				if (t.calls.length === before || t.calls.at(-1) !== "install") continue;
-				if (t.facts.compacting) violations.push(`over a compaction: ${done}`);
-				if (ask && (t.now() - openedAt < CARD_HOLD || t.facts.idleMs < CARD_HOLD))
-					violations.push(`over an attended card: ${done}`);
-				if (ask) overCard++;
-			}
-			if (t.calls.filter(call => call === "install").length > 1) violations.push(`installed twice: ${done}`);
-		}
-		expect(violations).toEqual([]);
-		expect(overCard).toBeGreaterThan(0);
-	});
+	// The exhaustive seven-step property runs directly on the same Rust scheduler (scheduler_tests.rs).
 });
 
 describe("AutoInstallScheduler decision log", () => {

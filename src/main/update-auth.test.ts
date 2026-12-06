@@ -7,7 +7,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { ipcErrorCode } from "../shared/ipc-error-codes";
+import type { UpdateTokenSource } from "../shared/ipc-types";
 import { KEYCHAIN_WOULD_ASK } from "../shared/keychain";
+import { updateOwner } from "./app-update-test-rig";
 import { createSafeStorage, type KeyFetcher } from "./shell-host/electron/safe-storage";
 import { prepareShellPolicyFixture, type ShellPolicyFixture, shellPolicyFixture } from "./shell-policy-test-rig";
 
@@ -45,15 +47,6 @@ vi.mock("./shell-env", () => ({
 	shellSpawnEnv: async () => ({}),
 	spawnPath: async () => "",
 }));
-vi.mock("./core/process", () => ({
-	core: () => ({
-		async call() {
-			if (!holder.gh) throw new Error("no gh");
-			return { result: holder.gh, bin: null };
-		},
-	}),
-}));
-
 const WORKING_KEY = { kind: "mac-v10", password: Buffer.from("test-password").toString("base64") } as const;
 
 let fetches: number;
@@ -73,7 +66,28 @@ function keychain(answer: ReturnType<KeyFetcher>): void {
 }
 
 async function authModule() {
-	return import("./update-auth");
+	const auth = await import("./update-auth");
+	const owner = await updateOwner(holder.userData, question => {
+		if (question === "storedToken") return auth.storedToken().then(token => token ?? null);
+		if (question === "ghRunner")
+			return {
+				bin: process.execPath,
+				args: ["-e", "process.stdout.write(process.env.TEST_GH_LOGIN || '')", "--"],
+				env: { ...process.env, TEST_GH_LOGIN: holder.gh },
+				timeoutMs: 5000,
+				maxBytes: 1024 * 1024,
+			};
+		throw new Error(question);
+	});
+	const resolveUpdateToken = async () => {
+		const c = await owner.call<{ token: string | null; source: UpdateTokenSource | null }>("credential");
+		return c.source ? c : undefined;
+	};
+	return {
+		...auth,
+		resolveUpdateToken,
+		updateAuthInfo: async () => auth.updateAuthInfo((await resolveUpdateToken())?.source ?? null),
+	};
 }
 
 beforeAll(prepareShellPolicyFixture, 120_000);
@@ -81,11 +95,12 @@ beforeEach(async () => {
 	fixture = await shellPolicyFixture();
 	holder.gh = "";
 	holder.userData = mkdtempSync(join(tmpdir(), "momo-update-auth-"));
-	vi.resetModules();
+
 	delete process.env.GH_TOKEN;
 	delete process.env.GITHUB_TOKEN;
 });
 afterEach(async () => {
+	await (await import("./core/process")).stopCore();
 	await fixture.close();
 	rmSync(holder.userData, { recursive: true, force: true });
 	delete process.env.GH_TOKEN;

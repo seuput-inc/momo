@@ -23,7 +23,7 @@ import type {
 	RpcPrReviewEvent,
 } from "../../../shared/rpc-types";
 import { CoreError } from "../../core/process";
-import { scrubUpdateText } from "../../update-log-core";
+import { scrubUpdateText } from "../../update-redaction";
 import type { BridgeClient, OmpRuntime } from "../types";
 import { LocalCommandError } from "../types";
 import { coreGh, DEFAULT_TIMEOUT_MS, GH_TEXT_TIMEOUT_MS } from "./exec";

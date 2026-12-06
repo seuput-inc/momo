@@ -83,8 +83,7 @@ struct Fetched {
     rate_limit_remaining: Option<String>,
 }
 
-async fn fetch(call: Call) -> Result<Reply, Fault> {
-    let params: FetchParams = call.params()?;
+async fn fetch(params: FetchParams) -> Result<Fetched, Fault> {
     let target = routed(&params.url, params.mirror.as_deref());
     let bearer = params.token.as_ref().map(|token| format!("Bearer {token}"));
     let headers = headers(&params.accept, bearer.as_deref());
@@ -118,15 +117,14 @@ async fn fetch(call: Call) -> Result<Reply, Fault> {
             rate_limit_remaining,
         })
     };
-    let answer = timeout(Duration::from_millis(params.timeout_ms), exchange)
+    timeout(Duration::from_millis(params.timeout_ms), exchange)
         .await
         .map_err(|_| {
             Fault::new(
                 "update_timeout",
                 format!("no answer within {} s", params.timeout_ms / 1000),
             )
-        })??;
-    Reply::json(&answer)
+        })?
 }
 
 #[derive(Deserialize)]
@@ -367,6 +365,24 @@ async fn download(call: Call) -> Result<Reply, Fault> {
 }
 
 pub(crate) fn register(registry: &mut crate::server::Registry) {
-    registry.add("updateFeed.fetch", |call| Box::pin(fetch(call)));
+    registry.add("updateFeed.fetch", |call| {
+        Box::pin(async move { Reply::json(&fetch(call.params()?).await?) })
+    });
+    registry.add("updateFeed.repoAccess", |call| {
+        Box::pin(async move {
+            let fetched = fetch(call.params()?).await;
+            let access = match fetched {
+                Ok(r) => match r.status {
+                    200..=299 => "ok",
+                    401 => "invalid",
+                    403 if r.rate_limit_remaining.as_deref() == Some("0") => "network",
+                    403 | 404 => "denied",
+                    _ => "network",
+                },
+                Err(_) => "network",
+            };
+            Reply::json(&access)
+        })
+    });
     registry.add("updateFeed.download", |call| Box::pin(download(call)));
 }

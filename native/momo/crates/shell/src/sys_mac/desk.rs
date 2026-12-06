@@ -83,7 +83,6 @@ const UTF8: u32 = 0x0800_0100;
 unsafe extern "C" {
     static kAXTrustedCheckOptionPrompt: CFTypeRef;
     fn AXIsProcessTrustedWithOptions(options: CFTypeRef) -> u8;
-    fn CGEventSourceSecondsSinceLastEventType(state: i32, event_type: u32) -> f64;
     fn CGPreflightScreenCaptureAccess() -> u8;
     fn CGDisplayIsBuiltin(id: u32) -> u32;
     fn CGDisplayRotation(id: u32) -> f64;
@@ -515,12 +514,9 @@ pub fn on_battery() -> bool {
     }
 }
 
-/// Seconds since the last keyboard or mouse input; none when the system cannot say.
-pub fn idle_seconds() -> Option<u64> {
-    // SAFETY: state 0 = combined session, event type !0 = any input event.
-    let seconds = unsafe { CGEventSourceSecondsSinceLastEventType(0, u32::MAX) };
-    (seconds.is_finite() && seconds >= 0.0).then_some(seconds as u64)
-}
+#[path = "../idle_time.rs"]
+mod idle_time;
+pub use idle_time::idle_seconds;
 
 /// Reachability of the default route (an unspecified IPv4 address): reachable and no connection needed.
 pub fn online() -> bool {

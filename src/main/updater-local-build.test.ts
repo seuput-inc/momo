@@ -11,10 +11,11 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { receiptFixture } from "./app-update-test-rig";
 import { NO_BACKGROUND_WORK } from "./background-work";
 import { MAIN_TEXT, type MainTextKey } from "./i18n-text";
-import type { UpdateSwap } from "./shell-host/shell-calls";
-import type { InspectBundleReply, StageBundleReply, StageBundleRequest } from "./updater-state";
+import type { UpdateReceipt, UpdateSwap } from "./shell-host/shell-calls";
+import type { InspectBundleReply, StageBundleReply, StageBundleRequest } from "./shell-host/update-bundle";
 
 const mocks = vi.hoisted(() => ({
 	userData: { dir: "" },
@@ -25,6 +26,16 @@ const mocks = vi.hoisted(() => ({
 	inspectCalls: [] as string[],
 }));
 
+const records = receiptFixture(
+	() => mocks.userData.dir,
+	() => "0.44.0",
+	() => [],
+);
+
+vi.mock("./local/git/exec", async importOriginal => ({
+	...(await importOriginal<typeof import("./local/git/exec")>()),
+	ghRunner: async () => null,
+}));
 vi.mock("electron", () => ({
 	app: {
 		isPackaged: false,
@@ -36,8 +47,16 @@ vi.mock("electron", () => ({
 	},
 	BrowserWindow: { getAllWindows: () => [] },
 	updateHost: {
+		updateReceipt: (r: UpdateReceipt) => records.receipt(r),
 		startUpdateSwap: async (request: UpdateSwap) => {
 			mocks.spawned.push(request);
+			return records.receipt({
+				action: "record",
+				mode: "relaunch",
+				trigger: request.trigger,
+				local: request.local,
+				version: request.version,
+			});
 		},
 		sweepUpdateFiles: async () => {},
 		inspectUpdateBundle: async ({ dmgPath }: { dmgPath: string }) => {
@@ -74,19 +93,17 @@ vi.mock("./shell-host/shell-calls", async () => {
 	};
 });
 vi.mock("./update-auth", () => ({
-	GITHUB_API_REPO: "https://api.github.com/repos/example/example",
-	checkRepoAccess: async () => "ok",
 	clearUpdateToken: async () => {},
-	resolveUpdateToken: async () => undefined,
+	storedToken: async () => undefined,
 	storeUpdateToken: async () => {},
 	updateAuthInfo: async () => ({}),
 }));
 
-const realPlatform = process.platform;
 const env = { ...process.env };
 
 /** A launch of the app in relaunch mode on a stand-in bundle; `enabled` is Install updates automatically. */
 async function launch(options: { enabled?: boolean; dataFormat?: number; pending?: object } = {}) {
+	await (await import("./core/process")).stopCore();
 	vi.resetModules();
 	mocks.appEvents.clear();
 	mocks.spawned.length = 0;
@@ -105,13 +122,15 @@ async function launch(options: { enabled?: boolean; dataFormat?: number; pending
 	}
 	if (options.pending)
 		fs.writeFileSync(path.join(mocks.userData.dir, "update-install.json"), JSON.stringify(options.pending));
-	Object.defineProperty(process, "platform", { value: "darwin" });
 	process.env.OMP_DEV_UPDATE_MODE = "relaunch";
 	process.env.OMP_DEV_UPDATE_BUNDLE = bundle;
 	delete process.env.OMP_DEV_UPDATE_STAGED;
 	delete process.env.OMP_DEV_UPDATE_CHECK;
-	const updater = await import("./updater");
+	const updater = await import("./app-update-host");
+	await (await import("./core/process")).core().waitReady();
 	updater.setupUpdater({
+		manualClock: true,
+		platform: "darwin",
 		enabled: () => options.enabled ?? true,
 		resumes: () => true,
 		busy: () => false,
@@ -162,8 +181,9 @@ beforeEach(() => {
 	return () => vi.useRealTimers();
 });
 
-afterEach(() => {
-	Object.defineProperty(process, "platform", { value: realPlatform });
+afterEach(async () => {
+	await records.close();
+	await (await import("./core/process")).stopCore();
 	process.env = { ...env };
 	if (mocks.userData.dir) fs.rmSync(mocks.userData.dir, { recursive: true, force: true });
 });
@@ -211,7 +231,7 @@ describe("checking a picked local build", () => {
 	});
 
 	// The faked mac host checks a POSIX path; a Windows runner's temp folder is not one (local-build-core.test.ts covers Windows paths).
-	it.runIf(realPlatform !== "win32")(
+	it.runIf(process.platform !== "win32")(
 		"refuses another CPU, the running version and an older data format, and removes its copy",
 		async () => {
 			const { updater } = await launch({ dataFormat: 5 });
@@ -244,7 +264,7 @@ describe("checking a picked local build", () => {
 });
 
 // The faked mac host checks a POSIX path; a Windows runner's temp folder is not one (local-build-core.test.ts covers Windows paths).
-describe.runIf(realPlatform !== "win32")("switching to a checked local build", () => {
+describe.runIf(process.platform !== "win32")("switching to a checked local build", () => {
 	it("stages it for a click here only: no automatic install, no install at a quit, none from a device", async () => {
 		const { updater, quit } = await launch({ enabled: true });
 		expect(await updater.localBuildRequest({ action: "inspect", path: picked() }, "here")).toMatchObject({
@@ -286,7 +306,7 @@ describe.runIf(realPlatform !== "win32")("switching to a checked local build", (
 	});
 });
 
-describe.runIf(realPlatform !== "win32")("the trial start and its rollback", () => {
+describe.runIf(process.platform !== "win32")("the trial start and its rollback", () => {
 	/** Runs the helper the click started, as it was spawned, with an `open` stand-in that starts the app or not. */
 	async function runHelper(bundle: string, request: UpdateSwap | undefined, starts: boolean): Promise<void> {
 		const bin = path.join(mocks.userData.dir, "bin");
@@ -331,6 +351,7 @@ describe.runIf(realPlatform !== "win32")("the trial start and its rollback", () 
 		await first.updater.applyUpdate("here");
 		expect(mocks.quits).toEqual([{ reason: "update", options: { relaunch: true, detail: "user click" } }]);
 		await first.quit();
+		await records.flush();
 		const [helper] = mocks.spawned;
 		// relaunch=1: the old bundle is kept as `.previous` until the new one marks its start.
 		expect(helper?.relaunch).toBe(true);
@@ -346,7 +367,7 @@ describe.runIf(realPlatform !== "win32")("the trial start and its rollback", () 
 		// The previous build comes back up: it reports the rollback and clears the boot marker.
 		vi.useFakeTimers({ toFake: ["setInterval", "setTimeout"] });
 		const after = await launch();
-		after.updater.noteAppStarted();
+		await after.updater.noteAppStarted();
 		expect(await after.updater.localBuildRequest({ action: "state" }, "here")).toEqual({
 			state: "none",
 			last: { version: "9.9.9", result: "rolled back" },
@@ -360,6 +381,7 @@ describe.runIf(realPlatform !== "win32")("the trial start and its rollback", () 
 		await first.updater.localBuildRequest({ action: "switch" }, "here");
 		await first.updater.applyUpdate("here");
 		await first.quit();
+		await records.flush();
 		await runHelper(first.bundle, mocks.spawned[0], true);
 		expect(fs.readFileSync(path.join(first.bundle, "Contents", "marker"), "utf8")).toBe("new");
 		expect(fs.existsSync(`${first.bundle}.previous`)).toBe(false);

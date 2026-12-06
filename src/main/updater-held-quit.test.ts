@@ -9,10 +9,10 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { receiptFixture } from "./app-update-test-rig";
 import { NO_BACKGROUND_WORK } from "./background-work";
 import { MAIN_TEXT, type MainTextKey } from "./i18n-text";
-
-import type { UpdateSwap } from "./shell-host/shell-calls";
+import type { UpdateReceipt, UpdateSwap } from "./shell-host/shell-calls";
 
 const mocks = vi.hoisted(() => ({
 	userData: { dir: "" },
@@ -22,6 +22,16 @@ const mocks = vi.hoisted(() => ({
 	runtimeLog: [] as Array<{ message: string; details: Record<string, unknown> }>,
 }));
 
+const records = receiptFixture(
+	() => mocks.userData.dir,
+	() => "0.44.0",
+	() => [],
+);
+
+vi.mock("./local/git/exec", async importOriginal => ({
+	...(await importOriginal<typeof import("./local/git/exec")>()),
+	ghRunner: async () => null,
+}));
 vi.mock("electron", () => ({
 	app: {
 		isPackaged: false,
@@ -33,9 +43,17 @@ vi.mock("electron", () => ({
 	},
 	BrowserWindow: { getAllWindows: () => [] },
 	updateHost: {
+		updateReceipt: (r: UpdateReceipt) => records.receipt(r),
 		sweepUpdateFiles: async () => {},
 		startUpdateSwap: async (request: UpdateSwap) => {
 			mocks.spawned.push(request);
+			return records.receipt({
+				action: "record",
+				mode: "relaunch",
+				trigger: request.trigger,
+				local: request.local,
+				version: request.version,
+			});
 		},
 	},
 	net: {},
@@ -54,19 +72,17 @@ vi.mock("./runtime-log", () => ({
 	writeRuntimeLog: (report: { message: string; details: Record<string, unknown> }) => mocks.runtimeLog.push(report),
 }));
 vi.mock("./update-auth", () => ({
-	GITHUB_API_REPO: "https://api.github.com/repos/example/example",
-	checkRepoAccess: async () => "ok",
 	clearUpdateToken: async () => {},
-	resolveUpdateToken: async () => undefined,
+	storedToken: async () => undefined,
 	storeUpdateToken: async () => {},
 	updateAuthInfo: async () => ({}),
 }));
 
-const realPlatform = process.platform;
 const env = { ...process.env };
 
 /** A launch on a stand-in bundle with `staged` staged; `failed` is the version recorded as failed to start (or none). */
 async function launch(staged: string, failed?: string) {
+	await (await import("./core/process")).stopCore();
 	vi.resetModules();
 	mocks.appEvents.clear();
 	mocks.forcedExit.length = 0;
@@ -83,14 +99,16 @@ async function launch(staged: string, failed?: string) {
 			JSON.stringify({ version: failed, count: 1, at: 1 }),
 		);
 	}
-	Object.defineProperty(process, "platform", { value: "darwin" });
 	process.env.OMP_DEV_UPDATE_MODE = "relaunch";
 	process.env.OMP_DEV_UPDATE_BUNDLE = bundle;
 	process.env.OMP_DEV_UPDATE_STAGED = stagedBundle;
 	process.env.OMP_DEV_UPDATE_STAGED_VERSION = staged;
 	// Each launch needs fresh updater state after resetModules.
-	const updater = await import("./updater");
+	const updater = await import("./app-update-host");
+	await (await import("./core/process")).core().waitReady();
 	updater.setupUpdater({
+		manualClock: true,
+		platform: "darwin",
 		enabled: () => false,
 		resumes: () => true,
 		busy: () => false,
@@ -106,8 +124,9 @@ async function launch(staged: string, failed?: string) {
 	return { bundle, stagedBundle, updater, applyUpdate: updater.applyUpdate, quit };
 }
 
-afterEach(() => {
-	Object.defineProperty(process, "platform", { value: realPlatform });
+afterEach(async () => {
+	await records.close();
+	await (await import("./core/process")).stopCore();
 	process.env = { ...env };
 	fs.rmSync(mocks.userData.dir, { recursive: true, force: true });
 });
@@ -174,7 +193,9 @@ describe("a quit with a staged version that failed to start before", () => {
 		const { stagedBundle, quit } = await launch("0.46.0");
 		for (const listener of mocks.forcedExit) listener();
 		quit();
-		expect(mocks.spawned).toEqual([{ app: stagedBundle, version: "0.46.0", relaunch: false }]);
+		expect(mocks.spawned).toEqual([
+			{ app: stagedBundle, version: "0.46.0", relaunch: false, trigger: "quit", local: false },
+		]);
 	});
 
 	it("still installs it, with the start check, when a person pressed Restart & install", async () => {
@@ -182,7 +203,13 @@ describe("a quit with a staged version that failed to start before", () => {
 		await applyUpdate();
 		quit();
 		expect(mocks.spawned).toHaveLength(1);
-		expect(mocks.spawned[0]).toEqual({ app: stagedBundle, relaunch: true, version: "0.45.0" });
+		expect(mocks.spawned[0]).toEqual({
+			app: stagedBundle,
+			relaunch: true,
+			version: "0.45.0",
+			trigger: "user click",
+			local: false,
+		});
 		for (const listener of mocks.forcedExit) listener();
 		expect(mocks.spawned).toHaveLength(1);
 	});

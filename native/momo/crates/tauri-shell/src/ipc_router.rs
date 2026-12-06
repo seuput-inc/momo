@@ -294,7 +294,7 @@ fn desktop_away() -> Value {
 }
 
 /// Main's `appVersion()`: `package.json`'s `version` when it is a string, else `0.0.0` (its `readPackage`).
-fn app_version(package: &Path) -> String {
+pub(crate) fn app_version(package: &Path) -> String {
     std::fs::read(package)
         .ok()
         .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())

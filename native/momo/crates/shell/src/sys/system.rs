@@ -13,10 +13,8 @@ use windows_sys::Win32::Graphics::Gdi::{
 };
 use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
-use windows_sys::Win32::System::SystemInformation::GetTickCount;
 use windows_sys::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     MONITORINFOF_PRIMARY, SPI_GETCLIENTAREAANIMATION, SPI_GETHIGHCONTRAST, SystemParametersInfoW,
 };
@@ -146,16 +144,9 @@ pub fn on_battery() -> bool {
     unsafe { GetSystemPowerStatus(&mut status) != 0 && status.ACLineStatus == 0 }
 }
 
-/// Seconds since the last keyboard or mouse input; none when the system cannot say.
-pub fn idle_seconds() -> Option<u64> {
-    let mut info = LASTINPUTINFO {
-        cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32,
-        dwTime: 0,
-    };
-    // SAFETY: `info` has its size set; GetTickCount takes no arguments.
-    let (ok, now) = unsafe { (GetLastInputInfo(&mut info), GetTickCount()) };
-    (ok != 0).then(|| u64::from(now.wrapping_sub(info.dwTime) / 1000))
-}
+#[path = "../idle_time.rs"]
+mod idle_time;
+pub use idle_time::idle_seconds;
 
 struct Monitor {
     handle: HMONITOR,

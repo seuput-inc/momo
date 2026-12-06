@@ -9,11 +9,11 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { UpdateStatus } from "../shared/ipc-types";
+import { checkForUpdate, onUpdateStatus, setupUpdater } from "./app-update-host";
 import { NO_BACKGROUND_WORK } from "./background-work";
 import { MAIN_TEXT, type MainTextKey } from "./i18n-text";
 import type * as UpdateRelease from "./update-release";
 import type { PlatformRelease } from "./update-release";
-import { setupUpdater, type UpdaterIpcHandlers } from "./updater";
 
 const mocks = vi.hoisted(() => {
 	let pending: PromiseWithResolvers<PlatformRelease> | null = null;
@@ -31,6 +31,10 @@ const mocks = vi.hoisted(() => {
 	};
 });
 
+vi.mock("./local/git/exec", async importOriginal => ({
+	...(await importOriginal<typeof import("./local/git/exec")>()),
+	ghRunner: async () => null,
+}));
 vi.mock("electron", () => ({
 	app: { isPackaged: true, getVersion: () => "0.44.0", getPath: () => mocks.userData.dir, on: () => {} },
 	BrowserWindow: {
@@ -46,6 +50,7 @@ vi.mock("electron", () => ({
 }));
 vi.mock("./update-release", async importOriginal => ({
 	...(await importOriginal<typeof UpdateRelease>()),
+	checkRepoAccess: async () => "ok",
 	lookupRelease: () => mocks.lookupRelease(),
 	setUpdateNetwork: () => {},
 }));
@@ -60,22 +65,20 @@ vi.mock("./hang-watchdog", () => ({ markMainStep: () => {} }));
 vi.mock("./i18n", () => ({ mainT: (key: MainTextKey) => MAIN_TEXT[key].en }));
 vi.mock("./runtime-log", () => ({ writeRuntimeLog: () => {} }));
 vi.mock("./update-auth", () => ({
-	GITHUB_API_REPO: "https://api.github.com/repos/example/example",
-	checkRepoAccess: async () => "ok",
 	clearUpdateToken: async () => {},
-	resolveUpdateToken: async () => undefined,
+	storedToken: async () => undefined,
 	storeUpdateToken: async () => {},
 	updateAuthInfo: async () => ({}),
 }));
 
-let updaterIpc: UpdaterIpcHandlers;
-const realPlatform = process.platform;
-
-beforeAll(() => {
+beforeAll(async () => {
 	vi.useFakeTimers({ toFake: ["Date", "setTimeout", "setInterval"] });
-	Object.defineProperty(process, "platform", { value: "win32" });
 	mocks.userData.dir = fs.mkdtempSync(path.join(os.tmpdir(), "omp-updater-check-"));
-	updaterIpc = setupUpdater({
+	onUpdateStatus(status => mocks.sent.push(status));
+	await (await import("./core/process")).core().waitReady();
+	setupUpdater({
+		manualClock: true,
+		platform: "win32",
 		enabled: () => false,
 		resumes: () => true,
 		busy: () => false,
@@ -87,19 +90,19 @@ beforeAll(() => {
 	});
 });
 
-afterAll(() => {
+afterAll(async () => {
+	await (await import("./core/process")).stopCore();
 	vi.useRealTimers();
-	Object.defineProperty(process, "platform", { value: realPlatform });
 	fs.rmSync(mocks.userData.dir, { recursive: true, force: true });
 });
 
 describe("Check for Updates while the background check runs", () => {
 	it("ends with the check's outcome, never left checking or quietly idle, and asks GitHub once", async () => {
 		// The first background check, three seconds after launch, is waiting on the release feed.
-		await vi.advanceTimersByTimeAsync(3000);
-		expect(mocks.checks).toBe(1);
-		const manual = updaterIpc.check();
-		await vi.advanceTimersByTimeAsync(0);
+		const background = checkForUpdate(false);
+		await vi.waitFor(() => expect(mocks.checks).toBe(1));
+		const manual = checkForUpdate();
+		await vi.waitFor(() => expect(mocks.sent.at(-1)?.state).toBe("checking"));
 		expect(mocks.sent.at(-1)?.state).toBe("checking");
 		mocks.answer({
 			version: "0.44.0",
@@ -112,6 +115,7 @@ describe("Check for Updates while the background check runs", () => {
 		const settled = (await manual) as UpdateStatus;
 		// GitHub's newest is the running version: the person who asked hears so.
 		expect(settled).toEqual({ state: "not-available", version: "0.44.0" });
+		expect(await background).toEqual(settled);
 		expect(mocks.sent.at(-1)).toEqual(settled);
 		expect(mocks.checks).toBe(1);
 	});
