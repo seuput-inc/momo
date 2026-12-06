@@ -1,5 +1,5 @@
 /**
- * A role's speed tier under its model select: Standard plus the faster tiers Rust offers for that model on its
+ * A role's speed tier beside its model select: Standard plus the faster tiers Rust offers for that model on its
  * account (`AccountModelDescriptor.speedModes`, from `agent::speed::speed_support`). Nothing renders for a model
  * without a faster tier, and picking another model in the select starts it at Standard again.
  */
@@ -38,9 +38,8 @@ export function RoleSpeedChoice({
 	return (
 		<SegmentedChoice
 			aria-label={`${label} · ${t("input.speed.label")}`}
-			className="mt-1.5 w-full"
 			disabled={disabled}
-			fit="equal"
+			fit="content"
 			onChange={speed => {
 				const { speed: _previous, ...rest } = value;
 				onChange(speed === "standard" ? rest : { ...rest, speed });

@@ -104,6 +104,12 @@ describe("ComposerOrchestrationPopover", () => {
 			document.querySelector(`[data-role-effort][aria-label="${label} · Thinking level"]`) as HTMLSelectElement;
 		expect(effort("Worker").value).toBe("xhigh");
 		expect(effort("Review").value).toBe("high");
+		// One line per model: the model, its effort, × and the compact + share the row.
+		const row = document.querySelector('[data-orchestration-role="worker"] [data-role-model-row="0"]')!;
+		expect(row.querySelector('[data-role-model="Worker"]')).not.toBeNull();
+		expect(row.querySelector("[data-role-effort]")).not.toBeNull();
+		expect(row.querySelector("[data-role-model-remove]")).not.toBeNull();
+		expect(row.querySelector('[data-role-model="Worker · Add model"]')).not.toBeNull();
 
 		const review = effort("Review");
 		// linkedom deselects the held option when another is selected.
