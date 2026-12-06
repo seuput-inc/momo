@@ -345,7 +345,7 @@ async fn merge_asks_first_merges_and_never_pushes() {
     );
     drop(asked);
     // Merged: its review item is settled and its conflict gone.
-    assert!(control.mem().reviewed.contains("alpha001"));
+    assert!(control.mem().reviewed.contains_key("alpha001"));
 }
 
 #[tokio::test]

@@ -101,7 +101,10 @@ export interface ControlAsk {
 }
 
 /** One open tab of this app (any window), as the pool knows it. */
+type NativeOwnerHandle = { backend: import("../../shared/ipc-types").IpcAgentBackendId; nativeId: string };
+
 export interface ControlTab {
+	nativeHandle?: NativeOwnerHandle;
 	botChatId?: string;
 	backend?: import("../../shared/ipc-types").IpcAgentBackendId;
 	tabId: string;
@@ -195,6 +198,7 @@ export interface ControlTab {
 
 /** A saved session (stock's session index on this computer or a paired device), open in a tab or not. */
 export interface StoredSession {
+	nativeHandle?: NativeOwnerHandle;
 	/** Stock's session id. */
 	id: string;
 	path: string;
@@ -491,7 +495,7 @@ export interface AgentControlHost {
 	deleteSession(callerTabId: string, tabId: string): Promise<void>;
 	cleanupBotSession(session: string, device: string | undefined, release: boolean): Promise<void>;
 	/** Delete a saved session no tab of this app holds, on the device it is saved on (the sidebar's delete). */
-	deleteStored(session: StoredSession): Promise<void>;
+	deleteStored(session: StoredSession, onlyIfClosed?: boolean): Promise<void>;
 	/**
 	 * Before a bot's folder moves: stop the omp of every tab of this computer in `folder` and settle once each exited
 	 * (Windows refuses to rename a folder a process runs in). `relocateBot` starts them again.
@@ -1441,8 +1445,8 @@ export class AgentControl {
 				coded(async () => (await host.markAnswered(tabId, byTitle)) ?? null),
 			deleteSession: ({ callerTabId, tabId }: { callerTabId: string; tabId: string }) =>
 				coded(async () => (await host.deleteSession(callerTabId, tabId)) ?? null),
-			deleteStored: ({ session }: { session: StoredSession }) =>
-				coded(async () => (await host.deleteStored(session)) ?? null),
+			deleteStored: ({ session, onlyIfClosed }: { session: StoredSession; onlyIfClosed?: boolean }) =>
+				coded(async () => (await host.deleteStored(session, onlyIfClosed)) ?? null),
 			"bots.createHome": ({ cwd }: { cwd: string }) => stockHelperRequest("sessions.botHome", { cwd }),
 			"bots.stockHomes": ({ cwd }: { cwd: string }) => stockHelperRequest("sessions.botHome", { cwd, list: true }),
 			"bots.hostedTabs": () => host.botDeletionTabs?.() ?? [],

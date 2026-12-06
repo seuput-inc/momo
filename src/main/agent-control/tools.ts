@@ -148,7 +148,7 @@ const OPEN_ONE = {
 	throwaway: {
 		type: "boolean",
 		description:
-			"true: a one-off session (a lookup, a check). Once its final answer ends with Result: ok and has reached you, Momo closes it and deletes its saved session, on a paired device too. Not with reopen.",
+			"true: a one-off session (a lookup, a check). Momo delivers its final answer or failure, then closes it and deletes the saved session when idle, untouched and safe to remove, on a paired device too. Not with reopen.",
 	},
 	item: {
 		type: "string",

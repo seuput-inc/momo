@@ -573,7 +573,7 @@ impl AgentControl {
                 ));
             }
         }
-        self.run_merge(target, &worktree).await
+        self.run_merge(caller, target, &worktree).await
     }
 
     /// `#mergeable`.
@@ -595,7 +595,12 @@ impl AgentControl {
     }
 
     /// `#runMerge`.
-    async fn run_merge(&self, target: &ControlTab, worktree: &WorktreeRef) -> R<String> {
+    async fn run_merge(
+        &self,
+        caller: &ControlTab,
+        target: &ControlTab,
+        worktree: &WorktreeRef,
+    ) -> R<String> {
         let outcome = self
             .host
             .merge_branch(worktree, &target.title, target.device.as_deref())
@@ -635,7 +640,11 @@ impl AgentControl {
         {
             let mut mem = self.mem();
             mem.conflicts.remove(&target.tab_id);
-            mem.reviewed.insert(target.tab_id.clone());
+            let turn = target
+                .close_turn
+                .clone()
+                .filter(|_| self.host.state().parent_of(&target.tab_id) == Some(&caller.tab_id));
+            mem.reviewed.insert(target.tab_id.clone(), turn);
             mem.collected.insert(target.tab_id.clone());
         }
         let post = match &outcome.post_merge {

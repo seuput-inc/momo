@@ -45,10 +45,28 @@ fn note_details(id: &str, from: &ControlTab, from_title: &str, text: &str) -> Va
     })
 }
 
+#[derive(Clone, Copy)]
+enum Cleanup {
+    Throwaway,
+    Merged,
+    ItemClosed,
+}
+
+impl Cleanup {
+    fn reason(self) -> &'static str {
+        match self {
+            Self::Throwaway => fate_by::THROWAWAY,
+            Self::Merged => "Momo (its opener merged the worker’s branch)",
+            Self::ItemClosed => "Momo (the bot closed its worker’s item)",
+        }
+    }
+}
+
 impl AgentControl {
     /// `#tabRow`: a tab's saved session as a stored row, read on the computer the tab runs on.
     pub(crate) fn tab_row(&self, tab: &ControlTab, path: &str) -> StoredSession {
         StoredSession {
+            native_handle: tab.native_handle.clone(),
             id: tab.tab_id.clone(),
             path: path.to_owned(),
             title: tab.title.clone(),
@@ -201,13 +219,49 @@ impl AgentControl {
             if !tab.auto_closable || tab.hidden {
                 continue;
             }
-            // A child restored after a relaunch is judged by its transcript: not started (asleep), or started and
-            // not run yet this launch (no lastRun). One this launch opened waits for its first turn to end.
-            if tab.status != TabStatus::Ready && !(tab.restored && tab.status == TabStatus::Asleep)
+            let item_finished = self.items().worker_item_finished(
+                tab.device.as_deref(),
+                &tab.tab_id,
+                tab.session_path.as_deref(),
+            );
+            let cleanup = {
+                let mem = self.mem();
+                if mem.throwaway.contains(&tab.tab_id) {
+                    Some(Cleanup::Throwaway)
+                } else if item_finished == Some(true) {
+                    Some(Cleanup::ItemClosed)
+                } else if tab.close_turn.is_some()
+                    && mem.reviewed.get(&tab.tab_id) == Some(&tab.close_turn)
+                {
+                    Some(Cleanup::Merged)
+                } else {
+                    None
+                }
+            };
+            // A restored worker whose process is gone cannot prove from its transcript that the
+            // person did not take it over in a previous launch.
+            let down = cleanup.is_some()
+                && !tab.restored
+                && !tab.session_held
+                && !tab.reconnecting
+                && matches!(tab.status, TabStatus::Error | TabStatus::Exited);
+            if cleanup.is_some()
+                && (tab.recovering()
+                    || tab.looked
+                    || tab.user_touched
+                    || !self.children_of(&tab.tab_id).is_empty())
             {
                 continue;
             }
-            if tab.last_run.is_none() && !tab.restored {
+            // A child restored after a relaunch is judged by its transcript: not started (asleep), or started and
+            // not run yet this launch (no lastRun). One this launch opened waits for its first turn to end.
+            if !down
+                && tab.status != TabStatus::Ready
+                && !(tab.restored && tab.status == TabStatus::Asleep)
+            {
+                continue;
+            }
+            if tab.last_run.is_none() && !tab.restored && !down {
                 continue;
             }
             // A message still owed to it (sent, not yet in its journal: a relaunch ended the omp that held it unread)
@@ -217,7 +271,33 @@ impl AgentControl {
             {
                 continue;
             }
-            let facts = self.auto_close_facts(tab, opener_idle).await;
+            let (facts, answer) = self
+                .auto_close_facts(tab, opener_idle, cleanup.is_some(), down)
+                .await;
+            if cleanup.is_some()
+                && self
+                    .mailbox
+                    .state(&tab.tab_id, &caller.tab_id)
+                    .is_some_and(|s| s.waiting)
+            {
+                continue;
+            }
+            // A failed turn can still acquire a scheduled retry just after it ends.
+            if cleanup.is_some()
+                && !down
+                && tab
+                    .last_run
+                    .as_ref()
+                    .is_some_and(|r| r.stop_reason == "error")
+                && self
+                    .mem()
+                    .watched
+                    .get(&tab.tab_id)
+                    .and_then(|w| w.failed_since)
+                    .is_none_or(|at| self.now() - at < self.tuning.failure_settle_ms as f64)
+            {
+                continue;
+            }
             // The facts come from its omp just now, the tab from main's state as the pass began. A turn that ran in
             // between (a message handed to a child a relaunch restored runs at once) leaves facts of a run the tab
             // does not show yet: judged together, a restored child that owes its opener this turn's report reads as
@@ -226,7 +306,7 @@ impl AgentControl {
             if self.moved(tab) {
                 continue;
             }
-            let reported = self.auto_done(caller, tabs, tab, &facts).await?;
+            let reported = self.auto_done(caller, tabs, tab, &facts, &answer).await?;
             // A problem child's tab holds the only live trace of its failure, and a throwaway child's session goes
             // with its tab: the report just sent is read in the opener's next turn, so the tab closes in a later
             // pass (the opener idle again, or a read of it).
@@ -242,13 +322,23 @@ impl AgentControl {
             {
                 continue;
             }
+            // The bot gets the result immediately. Its bound worker stays reachable for follow-up
+            // until the item closes, unless the opener explicitly requested disposal or merged it.
+            if item_finished == Some(false) && cleanup.is_none() {
+                continue;
+            }
             match auto_close_decision(&facts) {
                 AutoCloseDecision::Close {
                     remove_worktree,
                     delete_session,
                 } => {
-                    self.auto_close_tab(caller, tab, remove_worktree, delete_session)
-                        .await?;
+                    self.auto_close_tab(
+                        caller,
+                        tab,
+                        remove_worktree,
+                        cleanup.filter(|_| delete_session),
+                    )
+                    .await?;
                 }
                 AutoCloseDecision::Keep(_) => self.nudge_silent(caller, tab, &facts).await?,
             }
@@ -263,7 +353,9 @@ impl AgentControl {
             now.tab_id == tab.tab_id
                 && now.status == tab.status
                 && now.busy == tab.busy
-                && !now.resuming
+                && !now.user_touched
+                && !now.hidden
+                && !now.recovering()
                 && now.close_turn == tab.close_turn
                 && now.last_run == tab.last_run
                 && !waits(now)
@@ -273,8 +365,8 @@ impl AgentControl {
     /// `#autoDone`: a child whose turn ended well with a verdict line (`Result: ok` / `Result: problem — <reason>`)
     /// and sent its opener nothing on the current dispatch gets its `done` report sent for it: the final answer,
     /// through `report` (custody line, outbox, dedupe id, delivery). Measured: the child's own `momo_report` done
-    /// cost every worker dispatch two extra model requests. Never a failed or stopped turn, one the person typed
-    /// into, or a dispatch that already has a report. A child a relaunch restored counts once a turn of this launch
+    /// cost every worker dispatch two extra model requests. A disposable worker reports its terminal outcome
+    /// even without a verdict. A turn the person typed into, or a dispatch already reported, is left alone. A child a relaunch restored counts once a turn of this launch
     /// ended (it went on with its cut-off work, or took a message after the relaunch): its journal says whether it
     /// reported that work itself, and a report main sent before the relaunch has the same id, which the opener's
     /// journal drops. Resolves true when it sent the report.
@@ -284,13 +376,15 @@ impl AgentControl {
         tabs: &[ControlTab],
         tab: &ControlTab,
         facts: &AutoCloseFacts,
+        answer: &str,
     ) -> R<bool> {
         if !facts.opened_by_agent
             || !facts.idle
             || !facts.settled
-            || !facts.answered
-            || facts.ended != Ended::Ok
-            || !matches!(facts.result, Verdict::Ok | Verdict::Problem)
+            || (!facts.throwaway
+                && (!facts.answered
+                    || facts.ended != Ended::Ok
+                    || facts.result == Verdict::Missing))
             || facts.user_touched
             || (tab.restored && tab.last_run.is_none())
             || self.host.state().parent_of(&tab.tab_id) != Some(caller.tab_id.as_str())
@@ -325,27 +419,24 @@ impl AgentControl {
         if self.mem().auto_done_for.get(&tab.tab_id) == Some(&dispatch_key) {
             return Ok(false);
         }
-        let session = self.session_state(tab).await;
-        let answer = trim(session.last.as_deref().unwrap_or("")).to_owned();
-        if parse_worker_result(Some(&answer)).is_none() || self.moved(tab) {
+        if (!facts.throwaway && parse_worker_result(Some(answer)).is_none()) || self.moved(tab) {
             return Ok(false);
         }
+        self.report(
+            tab,
+            tabs,
+            ReportArgs {
+                kind: "done".to_owned(),
+                text: cut(answer, MESSAGE_MAX_CHARS),
+                dispatch,
+                ..ReportArgs::default()
+            },
+        )
+        .await?;
         self.mem()
             .auto_done_for
             .insert(tab.tab_id.clone(), dispatch_key);
-        let sent = self
-            .report(
-                tab,
-                tabs,
-                ReportArgs {
-                    kind: "done".to_owned(),
-                    text: cut(&answer, MESSAGE_MAX_CHARS),
-                    dispatch,
-                    ..ReportArgs::default()
-                },
-            )
-            .await;
-        Ok(sent.is_ok())
+        Ok(true)
     }
 
     /// `#nudgeSilent`: a child whose turn ended well but said nothing about its work (no verdict line, no report on
@@ -463,9 +554,15 @@ impl AgentControl {
     }
 
     /// `#autoCloseFacts`.
-    async fn auto_close_facts(&self, tab: &ControlTab, opener_idle: bool) -> AutoCloseFacts {
+    async fn auto_close_facts(
+        &self,
+        tab: &ControlTab,
+        opener_idle: bool,
+        disposable: bool,
+        down: bool,
+    ) -> (AutoCloseFacts, String) {
         let asleep = tab.status == TabStatus::Asleep;
-        let session = if asleep {
+        let session = if asleep || down {
             None
         } else {
             Some(self.session_state(tab).await)
@@ -474,12 +571,39 @@ impl AgentControl {
         // The transcript speaks where this launch saw nothing (restored, asleep) and for an answer without a
         // verdict line, whose final `done` report may stand for it.
         let ending: Option<TranscriptEnding> =
-            if asleep || tab.restored || parse_worker_result(session_last).is_none() {
+            if !down && (asleep || tab.restored || parse_worker_result(session_last).is_none()) {
                 Some(transcript_ending(&self.transcript(tab, asleep).await))
             } else {
                 None
             };
-        let last: Option<&str> = session_last.or(ending.as_ref().and_then(|e| e.last.as_deref()));
+        // The live transcript page only covers the most recent messages. Before disposing of
+        // a restored session, read the saved history for a prompt the person typed before relaunch.
+        let restored_touched = if disposable && tab.restored {
+            let path = tab
+                .native_handle
+                .as_ref()
+                .and_then(|handle| {
+                    handle
+                        .journal_id()
+                        .map(|id| crate::sessions::journal_ref(handle.backend, &id))
+                })
+                .or_else(|| tab.session_path.clone());
+            match path {
+                Some(path) => self
+                    .host
+                    .stored_messages(&self.tab_row(tab, &path))
+                    .await
+                    .map_or(true, |messages| {
+                        messages.is_empty() || transcript_ending(&messages).person_prompted
+                    }),
+                None => true,
+            }
+        } else {
+            false
+        };
+        let last = session_last
+            .or_else(|| tab.last_run.as_ref().and_then(|run| run.reply.as_deref()))
+            .or_else(|| ending.as_ref().and_then(|e| e.last.as_deref()));
         let branch = match &tab.worktree {
             Some(worktree) => Some(
                 match self
@@ -507,32 +631,57 @@ impl AgentControl {
             .map(|run| run.stop_reason.as_str())
             .or(ending.as_ref().and_then(|e| e.stop_reason.as_deref()));
         let state: Option<&SessionStateInfo> = session.as_ref().and_then(|s| s.state.as_ref());
-        let throwaway = self.mem().throwaway.contains(&tab.tab_id);
+        let failed = down || matches!(stop_reason, Some("error" | "aborted"));
+        let answer = if failed {
+            let reason = tab
+                .failure
+                .as_deref()
+                .or_else(|| {
+                    tab.last_run
+                        .as_ref()
+                        .and_then(|r| r.error_message.as_deref())
+                })
+                .or(stop_reason)
+                .unwrap_or("worker exited");
+            format!("{}\nResult: problem — {reason}", last.unwrap_or(""))
+                .trim()
+                .to_owned()
+        } else {
+            last.filter(|s| !s.trim().is_empty())
+                .unwrap_or("The worker ended its turn without an answer.")
+                .to_owned()
+        };
         let collected = opener_idle || self.mem().collected.contains(&tab.tab_id);
-        AutoCloseFacts {
-            opened_by_agent: tab.auto_closable,
-            stored: tab.session_path.is_some(),
-            idle: asleep || state.is_some_and(|state| !state.is_streaming),
-            settled: asleep || state.and_then(|state| state.is_settled) != Some(false),
-            answered: !trim(last.unwrap_or("")).is_empty(),
-            ended: if matches!(stop_reason, Some("error" | "aborted")) {
-                Ended::Failed
-            } else {
-                Ended::Ok
+        (
+            AutoCloseFacts {
+                opened_by_agent: tab.auto_closable,
+                stored: tab.session_path.is_some(),
+                idle: asleep
+                    || down
+                    || state.is_some_and(|s| {
+                        !s.is_streaming
+                            && !s.is_compacting
+                            && s.queued_message_count.unwrap_or_default() == 0.0
+                    }),
+                settled: asleep || state.and_then(|state| state.is_settled) != Some(false),
+                answered: !trim(last.unwrap_or("")).is_empty(),
+                ended: if failed { Ended::Failed } else { Ended::Ok },
+                result: match parse_worker_result(last) {
+                    Some(WorkerResult::Ok) => Verdict::Ok,
+                    Some(WorkerResult::Problem { .. }) => Verdict::Problem,
+                    None if ending.as_ref().is_some_and(|e| e.reported_done) => Verdict::Ok,
+                    None => Verdict::Missing,
+                },
+                branch,
+                looked: tab.looked,
+                user_touched: tab.user_touched
+                    || restored_touched
+                    || (tab.restored && ending.as_ref().is_some_and(|e| e.person_prompted)),
+                collected,
+                throwaway: disposable,
             },
-            result: match parse_worker_result(last) {
-                Some(WorkerResult::Ok) => Verdict::Ok,
-                Some(WorkerResult::Problem { .. }) => Verdict::Problem,
-                None if ending.as_ref().is_some_and(|e| e.reported_done) => Verdict::Ok,
-                None => Verdict::Missing,
-            },
-            branch,
-            looked: tab.looked,
-            user_touched: tab.user_touched
-                || (tab.restored && ending.as_ref().is_some_and(|e| e.person_prompted)),
-            collected,
-            throwaway,
-        }
+            answer,
+        )
     }
 
     async fn close_resting_child(&self, caller_tab_id: &str, tab: &ControlTab) -> R<TabClose> {
@@ -543,7 +692,8 @@ impl AgentControl {
             Some(run) => run.id == Some(turn.turn) && turn.turn != 0,
             None => turn.turn == 0,
         };
-        if !numbered {
+        // A confirmed exit has a separate pool fence even when the process died before agent_end.
+        if !numbered && !matches!(tab.status, TabStatus::Error | TabStatus::Exited) {
             return Ok(TabClose::Kept);
         }
         self.close_tab(
@@ -563,22 +713,23 @@ impl AgentControl {
     /// sidebar's delete), and its opener gets one quiet line saying so. Not when a tab holds the session again (the
     /// person reopened it meanwhile) or the delete failed: then it stays like any closed child. Resolves true when
     /// it was deleted.
-    pub(crate) async fn delete_throwaway(
+    async fn delete_throwaway(
         &self,
         caller: &ControlTab,
         tab: &ControlTab,
         path: &str,
+        cleanup: Cleanup,
     ) -> bool {
-        let held = self.host.state().tabs(&caller.tab_id).is_some_and(|open| {
-            open.iter()
-                .any(|open| open.session_path.as_deref() == Some(path) && open.device == tab.device)
-        });
+        let held =
+            self.host.state().tabs.iter().any(|open| {
+                open.session_path.as_deref() == Some(path) && open.device == tab.device
+            });
         if held {
             return false;
         }
         if self
             .host
-            .delete_stored(&self.tab_row(tab, path))
+            .delete_stored(&self.tab_row(tab, path), true)
             .await
             .is_err()
         {
@@ -586,13 +737,10 @@ impl AgentControl {
         }
         self.fates().deleted(
             self.fated(tab, caller.saved_identity()),
-            fate_by::THROWAWAY,
+            cleanup.reason(),
             None,
         );
-        let text = format!(
-            "Deleted {}: it was opened as throwaway and its answer reached you.",
-            label(tab)
-        );
+        let text = format!("Deleted {} after its work ended.", label(tab));
         let id = format!("throwaway:{}:{path}", tab.device.as_deref().unwrap_or(""));
         let _ = self
             .host
@@ -619,7 +767,7 @@ impl AgentControl {
         caller: &ControlTab,
         tab: &ControlTab,
         remove_worktree: bool,
-        delete_session: bool,
+        cleanup: Option<Cleanup>,
     ) -> R<()> {
         // A tab the close would keep (its paired page's unsaved Files edits): not worth reading the child.
         if matches!(
@@ -630,7 +778,7 @@ impl AgentControl {
         }
         self.mem().closing.insert(tab.tab_id.clone());
         let done = self
-            .auto_close_tab_closing(caller, tab, remove_worktree, delete_session)
+            .auto_close_tab_closing(caller, tab, remove_worktree, cleanup)
             .await;
         self.mem().closing.remove(&tab.tab_id);
         done
@@ -641,7 +789,7 @@ impl AgentControl {
         caller: &ControlTab,
         tab: &ControlTab,
         remove_worktree: bool,
-        delete_session: bool,
+        cleanup: Option<Cleanup>,
     ) -> R<()> {
         // Read before the close: the closed record keeps them for the opener's family cost.
         let (model, cost, split) = tokio::join!(
@@ -667,6 +815,15 @@ impl AgentControl {
         }
         // Not closed (the window kept it, the person came to it meanwhile, or its paired page holds unsaved Files
         // edits in it): nothing else changes, and a later pass tries again.
+        if let Some(Cleanup::ItemClosed) = cleanup
+            && self.items().worker_item_finished(
+                tab.device.as_deref(),
+                &tab.tab_id,
+                tab.session_path.as_deref(),
+            ) != Some(true)
+        {
+            return Ok(());
+        }
         let outcome = self.close_resting_child(&caller.tab_id, tab).await?;
         if outcome != TabClose::Closed {
             return Ok(());
@@ -682,10 +839,13 @@ impl AgentControl {
             _ => false,
         };
         let path = tab.session_path.clone().unwrap_or_default();
+        if path.is_empty() {
+            return Ok(());
+        }
         // A worktree git kept would lose the session that names it: then the session stays too.
-        if delete_session
+        if let Some(cleanup) = cleanup
             && (tab.worktree.is_none() || removed)
-            && self.delete_throwaway(caller, tab, &path).await
+            && self.delete_throwaway(caller, tab, &path, cleanup).await
         {
             return Ok(());
         }

@@ -1507,6 +1507,27 @@ describe("SidecarPool tabs", () => {
 		expect(pool.releaseTab("child", collected)).toBe(false);
 	});
 
+	it("releases a dead worker by its exit fence, including a crash before agent_end", () => {
+		const { pool, sidecars } = fakePool();
+		const { win } = fakeWindow(1);
+		pool.acquire("/a", win, "child");
+		const child = sidecars[0]!;
+		child.emitStatus("ready");
+		const initial = closeTurn(pool, win, "child");
+		child.emitAgentEvents(["agent_start"]);
+		child.emitStatus("exited");
+		const exit = closeTurn(pool, win, "child");
+		expect(pool.canReleaseTab("child", initial)).toBe(false);
+		pool.setScheduledRetry("child", { at: 1_000, attempt: 1 });
+		expect(pool.canReleaseTab("child", exit)).toBe(false);
+		pool.setScheduledRetry("child", undefined);
+		child.emitStatus("restarting");
+		expect(pool.canReleaseTab("child", exit)).toBe(false);
+		child.emitStatus("error");
+		expect(pool.canReleaseTab("child", exit)).toBe(false);
+		expect(pool.releaseTab("child", closeTurn(pool, win, "child"))).toBe(true);
+	});
+
 	it("keeps a child for a late question, compaction or continuation, but not a status notice", () => {
 		const { pool, sidecars } = fakePool();
 		const { win } = fakeWindow(1);

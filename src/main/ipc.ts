@@ -852,13 +852,20 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 	 * the paired devices' tabs on it here close too, as another window's tab would: refused only while one runs a turn
 	 * or compacts; the device drops its tab and remembers the delete. One line per delete in the runtime log.
 	 */
-	const deleteStoredSession = (
+	const deleteResolvedSession = (
 		sessionPath: string,
 		device: string | undefined,
 		guardBotWorker = false,
 		nativeTarget?: NativeSessionDeleteTarget,
+		onlyIfClosed = false,
 	): Promise<void> =>
 		recordSessionDelete({ sessionPath, ...(device ? { device } : {}) }, () => {
+			if (
+				onlyIfClosed &&
+				(sidecarPool.sessionOwner(sessionPath, device) ||
+					(!device && deps.hostedTabs.holdsOrOpensSession(sessionPath)))
+			)
+				throw codedError("session_open_in_tab", "The worker session was reopened.");
 			let verifiedOwner: NativeSessionDeleteTarget | undefined;
 			if (!device && isNativeSessionId(sessionPath)) {
 				const holders = deps.hostedTabs.nativeSessionHolders(sessionPath);
@@ -880,7 +887,12 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 							: sessionIndex.deleteSession(sessionPath));
 						return;
 					}
-					await remoteDevices.request(device, guardBotWorker ? "sessions.deleteBotWorker" : "sessions.delete", {
+					const method = onlyIfClosed
+						? "sessions.deleteIfClosed"
+						: guardBotWorker
+							? "sessions.deleteBotWorker"
+							: "sessions.delete";
+					await remoteDevices.request(device, method, {
 						sessionPath,
 						...(nativeTarget?.backend ? { backend: nativeTarget.backend } : {}),
 						...(nativeTarget?.resumeHandle !== undefined ? { resumeHandle: nativeTarget.resumeHandle } : {}),
@@ -892,6 +904,22 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 				(verifiedOwner ?? (device ? parseNativeSessionOwner(sessionPath, nativeTarget) : null))?.backend,
 			);
 		});
+
+	const deleteStoredSession = async (
+		sessionPath: string,
+		device: string | undefined,
+		guardBotWorker = false,
+		nativeTarget?: NativeSessionDeleteTarget,
+		onlyIfClosed = false,
+	): Promise<void> => {
+		if (!device && sessionPath.startsWith("momo-journal:")) {
+			await deps.hostedTabs.deleteCatalog(sessionPath, (id, target) =>
+				deleteResolvedSession(id, undefined, guardBotWorker, target, onlyIfClosed),
+			);
+			return;
+		}
+		await deleteResolvedSession(sessionPath, device, guardBotWorker, nativeTarget, onlyIfClosed);
+	};
 
 	/**
 	 * The machine a Settings/Usage/Stats call acts on: `device` is the paired
@@ -2740,12 +2768,6 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 					? { backend: payload.backend, resumeHandle: payload.resumeHandle }
 					: undefined;
 			const device = deviceOf(payload.device);
-			if (!device && payload.sessionPath.startsWith("momo-journal:")) {
-				await deps.hostedTabs.deleteCatalog(payload.sessionPath, (id, target) =>
-					deleteStoredSession(id, undefined, false, target),
-				);
-				return;
-			}
 			await deleteStoredSession(payload.sessionPath, device, false, nativeTarget);
 		},
 		// A stored file, or the conversation id of a tab on another backend (named in the tab that runs it).

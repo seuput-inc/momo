@@ -359,7 +359,14 @@ impl AgentControl {
     pub fn live_tab(&self, tabs: &[ControlTab], row: &StoredSession) -> Option<ControlTab> {
         tabs.iter()
             .find(|tab| {
-                tab.session_path.as_deref() == Some(row.path.as_str()) && tab.device == row.device
+                tab.device == row.device
+                    && (row.native_handle.is_none() || tab.native_handle == row.native_handle)
+                    && (tab.session_path.as_deref() == Some(row.path.as_str())
+                        || tab.native_handle.as_ref().is_some_and(|handle| {
+                            handle.journal_id().is_some_and(|id| {
+                                crate::sessions::journal_ref(handle.backend, &id) == row.path
+                            })
+                        }))
             })
             .cloned()
     }
@@ -381,6 +388,7 @@ impl AgentControl {
                 })
                 .map(|legacy| SessionFate {
                     session: FatedSession {
+                        native_handle: None,
                         ids: legacy
                             .tab_ids
                             .clone()
@@ -554,24 +562,27 @@ impl AgentControl {
                 .values()
                 .find(|row| row.path == path && row.device == fate.session.device)
                 .cloned();
-            let closed = held.unwrap_or_else(|| StoredSession {
-                id: name.clone(),
-                path: path.to_owned(),
-                title: fate.session.title.clone(),
-                first_message: String::new(),
-                cwd: fate.session.cwd.clone(),
-                modified: String::new(),
-                messages: 0,
-                status: String::new(),
-                hidden: fate.session.hidden,
-                device: fate.session.device.clone(),
-                device_name: fate
-                    .session
-                    .device
-                    .as_ref()
-                    .and_then(|id| state.device(id).map(|device| device.name.clone())),
-                ..StoredSession::default()
-            });
+            let mut closed = held
+                .filter(|_| fate.session.native_handle.is_none())
+                .unwrap_or_else(|| StoredSession {
+                    id: name.clone(),
+                    path: path.to_owned(),
+                    title: fate.session.title.clone(),
+                    first_message: String::new(),
+                    cwd: fate.session.cwd.clone(),
+                    modified: String::new(),
+                    messages: 0,
+                    status: String::new(),
+                    hidden: fate.session.hidden,
+                    device: fate.session.device.clone(),
+                    device_name: fate
+                        .session
+                        .device
+                        .as_ref()
+                        .and_then(|id| state.device(id).map(|device| device.name.clone())),
+                    ..StoredSession::default()
+                });
+            closed.native_handle.clone_from(&fate.session.native_handle);
             let target = match self.live_tab(tabs, &closed) {
                 Some(tab) => Target::Tab(Box::new(tab)),
                 None => Target::Stored(Box::new(closed)),
@@ -1073,13 +1084,23 @@ impl AgentControl {
 
     /// `#ownClosed`: a saved session the caller opened whose tab was closed: this launch, or recorded under the
     /// caller's session.
-    pub fn own_closed(
-        &self,
-        state: &HostState,
-        caller: &ControlTab,
-        path: &str,
-        device: Option<&str>,
-    ) -> bool {
+    pub fn own_closed(&self, state: &HostState, caller: &ControlTab, row: &StoredSession) -> bool {
+        let path = row.path.as_str();
+        let device = row.device.as_deref();
+        if let Some(handle) = &row.native_handle {
+            // Two providers can use the same raw id. Only the exact closed tab's
+            // journal entry proves who opened this native worker.
+            return self.fates().find(&row.id).is_some_and(|fate| {
+                let child = &fate.session;
+                child.native_handle.as_ref() == Some(handle)
+                    && child.path.as_deref() == Some(path)
+                    && child.device.as_deref() == device
+                    && caller.saved_identity().is_some_and(|(opener, home)| {
+                        child.opened_by_session.as_deref() == Some(opener)
+                            && child.opened_by_device.as_deref() == Some(home)
+                    })
+            });
+        }
         if self
             .mem()
             .closed_openers
@@ -1119,13 +1140,7 @@ impl AgentControl {
         let found = self.find(tabs, session, None).await?.target;
         let row = match found {
             Some(Target::Stored(row))
-                if !row.hidden
-                    && self.own_closed(
-                        &self.host.state(),
-                        caller,
-                        &row.path,
-                        row.device.as_deref(),
-                    ) =>
+                if !row.hidden && self.own_closed(&self.host.state(), caller, &row) =>
             {
                 row
             }
