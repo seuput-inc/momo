@@ -63,6 +63,7 @@ function sourceFiles(root: string): string[] {
 		"scripts/worker-budget.ts",
 		"resources/gui-bridge/wsl/probe-tools.sh",
 		"resources/gui-bridge/modes/bot-section.json",
+		"resources/gui-bridge/modes/default-browser-section.json",
 		"resources/gui-bridge/turn-scope-policy.json",
 		"resources/gui-bridge/worker-contract.json",
 		"src/shared/omp-minimum.json",
