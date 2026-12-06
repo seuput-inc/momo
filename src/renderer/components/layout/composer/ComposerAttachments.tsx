@@ -166,7 +166,7 @@ const ImageStrip = memo(function ImageStrip({
 	touch: boolean;
 }) {
 	const t = useT();
-	const setSlots = useComposerStore(s => s.setPictureSlots);
+	const remove = useComposerStore(s => s.removePictures);
 	const roving = useRovingStrip<HTMLUListElement>(focusField);
 	// One gallery for every thumbnail, built once per change of the pictures.
 	const gallery = useMemo(
@@ -175,10 +175,6 @@ const ImageStrip = memo(function ImageStrip({
 				isReadyPicture(item) ? [{ src: item.preview, alt: t("input.attachmentAlt", { index: index + 1 }) }] : [],
 			),
 		[slots, t],
-	);
-	const remove = useCallback(
-		(slot: DraftPictureSlot) => setSlots(previous => previous.filter(item => item !== slot)),
-		[setSlots],
 	);
 	const removeFromButton = useCallback(
 		(slot: DraftPictureSlot) => {
@@ -189,9 +185,9 @@ const ImageStrip = memo(function ImageStrip({
 		[remove, focusField],
 	);
 	const removeAll = useCallback(() => {
-		setSlots([]);
+		remove();
 		focusField();
-	}, [setSlots, focusField]);
+	}, [remove, focusField]);
 	const over = slots.length > MAX_COMPOSER_IMAGES;
 	return (
 		<ul
@@ -227,7 +223,7 @@ const ImageStrip = memo(function ImageStrip({
 						tone="warning"
 						tooltip={t("input.draft.attachAgain", { name: slot.ref.name })}
 					>
-						{t("input.draft.attachAgain", { name: slot.ref.name })}
+						#{index + 1} · {t("input.draft.attachAgain", { name: slot.ref.name })}
 					</Chip>
 				) : (
 					// Being read back: a still placeholder of the thumbnail's size, never a warning before the read ends.
@@ -242,6 +238,7 @@ const ImageStrip = memo(function ImageStrip({
 						>
 							<ImageIcon aria-hidden className="size-(--sc-icon-md)" />
 						</span>
+						<PictureNumber number={index + 1} />
 						<IconButton
 							className="omp-composer-attachment-remove absolute -top-2 -right-2"
 							data-strip-remove=""
@@ -287,6 +284,17 @@ const ImageStrip = memo(function ImageStrip({
 	);
 });
 
+function PictureNumber({ number }: { number: number }) {
+	return (
+		<span
+			aria-hidden
+			className="pointer-events-none absolute bottom-0 left-0 rounded-(--sc-radius-sm) border border-(--sc-line) bg-(--sc-surface-sidebar) px-1 font-mono text-sc-xs text-(--sc-text) tabular-nums"
+		>
+			#{number}
+		</span>
+	);
+}
+
 const AttachedImage = memo(function AttachedImage({
 	image,
 	index,
@@ -320,6 +328,7 @@ const AttachedImage = memo(function AttachedImage({
 				onRemove={() => onRemove(image)}
 				title={dimensions ? `${summary} · ${dimensions}` : summary}
 			/>
+			<PictureNumber number={index + 1} />
 			<IconButton
 				className="omp-composer-attachment-remove absolute -top-2 -right-2"
 				data-strip-remove=""

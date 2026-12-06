@@ -8,7 +8,7 @@
  * draft takes it in its composer store, which the composer reads when its session shows.
  */
 import type { ImageContent } from "../../shared/rpc-types";
-import { appendToDraft, type ComposerStore, prependToDraft } from "../stores/composer";
+import { appendToDraft, type ComposerStore, offsetPictureReferences, prependToDraft } from "../stores/composer";
 import { sessionRuntimeStore } from "../stores/session-runtime-context";
 import { ensureTabRuntime } from "../stores/tab-runtime";
 import { useTabsStore, visibleTabIds } from "../stores/tabs";
@@ -60,8 +60,9 @@ export function handToTab(tabId: string, message: ComposerHandOff): void {
 	ensureTabRuntime(tabId);
 	const composer = sessionRuntimeStore<ComposerStore>(tabId, "composer")?.getState();
 	if (!composer) return;
+	const text = offsetPictureReferences(message.text, message.images?.length ?? 0, composer.pictureSlots.length);
 	composer.setDraft(current =>
-		message.mode === "prepend" ? prependToDraft(message.text, current) : appendToDraft(message.text, current),
+		message.mode === "prepend" ? prependToDraft(text, current) : appendToDraft(text, current),
 	);
 	if (message.images?.length) {
 		const added = message.images.map(content => ({
