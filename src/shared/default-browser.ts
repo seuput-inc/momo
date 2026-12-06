@@ -4,9 +4,12 @@
  * cannot tell which of its profiles answers, so agents get no browser and the row says so. Main resolves the pref
  * against the machine and passes the result to omp as `MOMO_BROWSER` at spawn and through the bridge's
  * `default_browser_set` on change; the gui-bridge (resources/gui-bridge/modes/default-browser.ts) turns it into a
- * prompt section and, for an unverified browser, a per-session `browser.enabled` override.
+ * prompt section and, for an unverified browser, a per-session `browser.enabled` override. A tab on another backend
+ * (no bridge) gets the same choice from its lane in the core, which reads the pref itself each turn
+ * (native/momo/crates/core/src/sidecar/browser_rules.rs).
  */
 import { type AgentBrowser, DEFAULT_BROWSER_ENV } from "../../resources/gui-bridge/modes/default-browser-contracts";
+import BROWSER_SECTION from "../../resources/gui-bridge/modes/default-browser-section.json" with { type: "json" };
 
 export type { AgentBrowser };
 export { DEFAULT_BROWSER_ENV };
@@ -19,13 +22,8 @@ export const CHROMIUM_BROWSER_IDS = ["chrome", "edge", "brave", "arc", "chromium
 
 export type ChromiumBrowserId = (typeof CHROMIUM_BROWSER_IDS)[number];
 
-export const CHROMIUM_BROWSER_NAMES: Record<ChromiumBrowserId, string> = {
-	chrome: "Google Chrome",
-	edge: "Microsoft Edge",
-	brave: "Brave",
-	arc: "Arc",
-	chromium: "Chromium",
-};
+/** The names are shared with the core, which names an unavailable browser to an agent on another backend. */
+export const CHROMIUM_BROWSER_NAMES: Record<ChromiumBrowserId, string> = BROWSER_SECTION.chromiumNames;
 
 export type DefaultBrowserPref = "auto" | "ego" | "builtin" | `chromium:${ChromiumBrowserId}`;
 
