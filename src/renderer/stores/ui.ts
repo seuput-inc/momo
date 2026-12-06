@@ -67,7 +67,14 @@ export const CLOSED_FILE_VIEW: Pick<
  * What the side panel shows: a session view or one subagent's transcript (`panelSubagent`). The subagent view stays
  * out of `PANEL_TABS`, which feeds the default-view setting and the `panel.*` shortcuts.
  */
-export type InspectorTab = PanelTab | "agents" | "checks" | "bot-home" | "bot-connectors" | "bot-chats";
+export type InspectorTab = PanelTab | "work" | "agents" | "checks" | "bot-home" | "bot-connectors" | "bot-chats";
+
+/**
+ * The view an ordinary (project) session's panel opens on: the Work summary (WorkSummaryPanel: worktree, todos,
+ * changes, checks, running ports). It stays out of `PANEL_TABS`, whose `work` would read as the Work view sheet
+ * (`VIEW_SHEETS`) to an agent's `momo_app panel` call.
+ */
+export const PROJECT_DEFAULT_VIEW = "work" satisfies InspectorTab;
 export type PanelView = InspectorTab | "subagent" | "plugin";
 export type ChangesMode = "repository" | "commits" | "current" | "timeline" | "artifacts";
 /** The subagent the side panel shows: its owning tab (whose omp writes its session) and its id. */
@@ -538,7 +545,7 @@ export const useUiStore = create<UiStore>()((set, get) => ({
 	displayPreferences: {},
 	sidebarVisible: readSidebarVisible(),
 	panelVisible: false,
-	panelTab: "files",
+	panelTab: PROJECT_DEFAULT_VIEW,
 	panelSubagent: null,
 	panelPlugin: null,
 	changesMode: "repository",

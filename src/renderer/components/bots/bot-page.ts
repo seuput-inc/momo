@@ -8,11 +8,20 @@ import { useUiStore } from "../../stores/ui";
 export const BOT_PAGE_TABS = ["activity", "items", "chats", "settings"] as const;
 export type BotPageTab = (typeof BOT_PAGE_TABS)[number];
 
+/** One of a bot's own files its Settings opens on (the side panel's Identity rows); taken once by `BotSettings`. */
+export type BotFilePage = "soul" | "memory";
+
 /** The Bots page's detail: a bot (on one of its tabs) or a group's room (`roomId`, which wins while set). */
-export const useBotPage = create<{ botId: string | null; tab: BotPageTab; roomId: string | null }>()(() => ({
+export const useBotPage = create<{
+	botId: string | null;
+	tab: BotPageTab;
+	roomId: string | null;
+	filePage: BotFilePage | null;
+}>()(() => ({
 	botId: null,
 	tab: "activity",
 	roomId: null,
+	filePage: null,
 }));
 
 export function botPageKey(id: string, device?: string): string {
@@ -23,6 +32,12 @@ export function botPageKey(id: string, device?: string): string {
 export function openBotPage(botId: string, tab: BotPageTab = "activity", device?: string): void {
 	useBotPage.setState({ botId: botPageKey(botId, device), tab, roomId: null });
 	useUiStore.getState().openBots();
+}
+
+/** Shows the bot's SOUL.md or MEMORY.md, read and edited in its Settings. */
+export function openBotFile(botId: string, file: BotFilePage, device?: string): void {
+	useBotPage.setState({ filePage: file });
+	openBotPage(botId, "settings", device);
 }
 
 /** Shows a group's room on the Bots page. */

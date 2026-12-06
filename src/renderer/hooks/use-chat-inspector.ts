@@ -3,7 +3,7 @@ import { type Bot, itemsNeedingYou } from "../../shared/bots";
 import { useBotsAvailable } from "../lib/bots-source";
 import { botOfFolder, botOfSession, listedBotItems, useBotsStore } from "../stores/bots";
 import { useTabsStore } from "../stores/tabs";
-import { type PanelView, panelEditorDirty, useUiStore } from "../stores/ui";
+import { type PanelView, PROJECT_DEFAULT_VIEW, panelEditorDirty, useUiStore } from "../stores/ui";
 
 export function useInspectorBot() {
 	const enabled = useBotsAvailable();
@@ -64,11 +64,13 @@ export function useChatInspector(compact: boolean) {
 		if (key === previous.current) return;
 		const { panelTab, panelVisible } = useUiStore.getState();
 		choices.current.set(previous.current, {
-			panelTab: panelTab === "subagent" ? (previous.current ? "bot-home" : "files") : panelTab,
+			panelTab: panelTab === "subagent" ? (previous.current ? "bot-home" : PROJECT_DEFAULT_VIEW) : panelTab,
 			panelVisible,
 		});
 		previous.current = key;
-		useUiStore.setState(choices.current.get(key) ?? { panelTab: key ? "bot-home" : "files", panelVisible: !compact });
+		useUiStore.setState(
+			choices.current.get(key) ?? { panelTab: key ? "bot-home" : PROJECT_DEFAULT_VIEW, panelVisible: !compact },
+		);
 		// A request for this bot's panel made while another chat was shown; another bot's chat drops it (a chat that
 		// is no bot's, such as a tab on its way to the bot's chat, keeps it).
 		if (key && wantedKey === key) showBotHome();

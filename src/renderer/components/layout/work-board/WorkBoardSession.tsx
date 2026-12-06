@@ -478,7 +478,7 @@ function UnlandedRow(summary: UnlandedSummary) {
 	);
 }
 
-function DevServerRow({ url, host, command }: DevServer) {
+function DevServerRow({ url, host, command }: Omit<DevServer, "jobId">) {
 	return (
 		<BoardRow
 			data={{ "data-board-session": "dev-server" }}
@@ -705,39 +705,10 @@ export function CurrentSection({ rows, aside }: { rows: SessionRowModel[]; aside
 }
 
 /**
- * What a quiet board's head says the last turn left, in one phrase: the files it changed with their lines, else its
- * passing check, else what its branch has not landed; null when there is nothing to say (the head reads "Idle").
- */
-export function quietOutcome(
-	t: (key: string, params?: Record<string, string | number>) => string,
-	rows: readonly SessionRowModel[],
-): string | null {
-	const lead =
-		rows.find(row => row.kind === "changes") ??
-		rows.find(row => row.kind === "check" && row.check.state === "passed") ??
-		rows.find(row => row.kind === "unlanded");
-	return lead ? rowWords(t, lead) : null;
-}
-
-/**
  * The board mounts the session slot from a lazy chunk (the phone's first screen has no room for the rows' code): the
- * "Current work" section near its foot, which also tells the head what the last turn left.
+ * "Current work" section near its foot.
  */
-export function SessionSlot({
-	turn,
-	aside,
-	onOutcome,
-}: {
-	turn: TurnWindow | null;
-	aside?: string;
-	onOutcome: (outcome: string | null) => void;
-}) {
-	const t = useT();
+export function SessionSlot({ turn, aside }: { turn: TurnWindow | null; aside?: string }) {
 	const { rows } = useSessionBoard(turn);
-	const outcome = quietOutcome(t, rows);
-	useEffect(() => {
-		onOutcome(outcome);
-		return () => onOutcome(null);
-	}, [outcome, onOutcome]);
 	return <CurrentSection aside={aside} rows={rows} />;
 }

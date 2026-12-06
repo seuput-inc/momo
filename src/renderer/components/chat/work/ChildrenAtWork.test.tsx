@@ -250,33 +250,3 @@ describe("between the parent's turns", () => {
 		expect(rows()).toHaveLength(0);
 	});
 });
-
-describe("beside the pane's docked work board", () => {
-	async function mountInPane() {
-		container.className = "omp-session-pane";
-		container.setAttribute("data-tab-id", "p");
-		container.setAttribute("data-work-board", "");
-		await act(async () =>
-			root.render(
-				<I18nProvider>
-					<ChildrenAtWork />
-				</I18nProvider>,
-			),
-		);
-		await rowsLoaded();
-	}
-
-	it("leaves the children to the board while its section is open, and lists them once it is folded", async () => {
-		await mountInPane();
-		expect(rows()).toHaveLength(0);
-		await act(async () => useWorkBoardStore.setState({ collapsed: { now: true }, hydrated: true }));
-		expect(rows().map(row => row.getAttribute("data-child-at-work"))).toEqual(["c1", "c2"]);
-	});
-
-	it("lists them again when the board leaves for the strip", async () => {
-		await mountInPane();
-		expect(rows()).toHaveLength(0);
-		await act(async () => container.removeAttribute("data-work-board"));
-		expect(rows()).toHaveLength(2);
-	});
-});

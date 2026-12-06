@@ -14,8 +14,9 @@ import { type SessionTab, useTabsStore } from "../../stores/tabs";
 import { useUiStore } from "../../stores/ui";
 import { BotToolCard } from "../chat/bots/BotCards";
 import { PanelToggle } from "../layout/PanelToggle";
-import { BotInspectorHome } from "./BotActivity";
+import { BotInspectorHome } from "./BotInspectorHome";
 import { BotsPage } from "./BotsPage";
+import { useBotPage } from "./bot-page";
 import { itemPlace, panelItemsOwner, showBotItemInPanel } from "./items/item-place";
 import { useItemsUi } from "./items/item-store";
 
@@ -142,7 +143,7 @@ afterEach(async () => {
 });
 
 describe("the side panel's bot Home", () => {
-	it("groups planned and waiting items and keeps agent markers out of automation titles", async () => {
+	it("lists the open items with their done count, and keeps agent markers out of routine titles", async () => {
 		const title = "Review the next release checklist and publish the weekly report";
 		const items = [
 			asking,
@@ -184,10 +185,25 @@ describe("the side panel's bot Home", () => {
 				</I18nProvider>,
 			),
 		);
-		const counts = [...document.querySelectorAll("[data-inspector-bot] [role=group] > span")];
-		expect(counts.map(badge => badge.textContent)).toEqual(["Working 1", "Waiting 2", "Done 1"]);
+		// One section each, parted by hairlines: Needs you first, the other open items with the archive's done count.
+		const sections = [...document.querySelectorAll("[data-inspector-bot] > [data-panel-section]")];
+		expect(sections.map(section => section.getAttribute("data-panel-section"))).toEqual([
+			"needs",
+			"items",
+			"routines",
+			"identity",
+		]);
+		const listed = [...document.querySelectorAll("[data-inspector-open-item]")];
+		expect(listed.map(row => row.getAttribute("data-inspector-open-item"))).toEqual(["work-2", "p", "w"]);
+		expect(document.querySelector('[data-panel-section="items"] h3 + span')?.textContent).toBe("3");
+		expect(document.querySelector("[data-inspector-done]")?.textContent).toBe("Done 1");
 		expect(document.querySelector("[data-bot-automation] [data-list-row-title]")?.textContent).toBe(title);
 		expect(document.querySelector("[data-bot-automations]")?.textContent).not.toContain("Ask Maple in chat");
+		// The screen's one white button: the first quick reply of the first question.
+		const primary = [...document.querySelectorAll("[data-inspector-quick-replies] button")].filter(button =>
+			/accent/.test(button.getAttribute("class") ?? ""),
+		);
+		expect(primary.map(button => button.textContent)).toEqual(["Today"]);
 	});
 
 	it("lists the bot's questions under Needs you, opens one in place with its quick replies, and answers through the core", async () => {
@@ -225,6 +241,69 @@ function Shell() {
 	useChatInspector(false);
 	return <PanelToggle />;
 }
+
+describe("the bot Home's operations", () => {
+	it("answers a question from its quick reply without opening it, and lists workers with what each can do", async () => {
+		const withWorkers: Bot = {
+			...bot,
+			workers: [
+				{
+					session: "/s/done.jsonl",
+					title: "Save session cleanup",
+					cwd: "/w/done",
+					branch: "agent-done",
+					since: AT,
+					state: "idle",
+				},
+				{
+					session: "/s/run.jsonl",
+					title: "Bot drag order",
+					cwd: "/w/run",
+					branch: "agent-run",
+					since: AT,
+					state: "working",
+					tabId: "t-worker",
+				},
+			],
+		};
+		await act(async () =>
+			root.render(
+				<I18nProvider>
+					<BotInspectorHome bot={withWorkers} />
+				</I18nProvider>,
+			),
+		);
+		const doc = globalThis.document;
+		await click('[data-inspector-quick-replies] [data-choice="Tomorrow"]');
+		expect(command).toHaveBeenCalledWith(
+			expect.objectContaining({ action: "item", id: "ask-3", answer: { text: "Tomorrow", question: 31 } }),
+		);
+		// The list stays: a quick reply never opens the item.
+		expect(useItemsUi.getState().open[panelItemsOwner(bot)] ?? null).toBeNull();
+		// Running first, then finished; a running one stops, a finished one with a branch merges.
+		const workers = [...doc.querySelectorAll("[data-bot-worker]")];
+		expect(workers.map(row => row.getAttribute("data-bot-worker"))).toEqual(["working", "idle"]);
+		expect(workers[0]?.querySelector('button[aria-label="Stop"]')).not.toBeNull();
+		expect(workers[0]?.textContent).not.toContain("Merge");
+		expect(workers[1]?.textContent).toContain("Merge");
+		expect(workers[1]?.textContent).toContain("agent-done");
+		expect(doc.querySelector('[data-panel-section="workers"]')?.textContent).toContain("1 running · 1 done");
+	});
+
+	it("opens SOUL.md in the bot's Settings from Identity", async () => {
+		await act(async () =>
+			root.render(
+				<I18nProvider>
+					<BotInspectorHome bot={bot} />
+				</I18nProvider>,
+			),
+		);
+		await click('[data-bot-identity="soul"] button');
+		expect(useBotPage.getState()).toMatchObject({ tab: "settings", filePage: "soul" });
+		expect(useUiStore.getState().destination).toBe("bots");
+		useBotPage.setState({ filePage: null });
+	});
+});
 
 describe("the panel toggle and an item opened from the chat", () => {
 	it("counts the bot chat's questions on the closed panel's toggle, and an item chip opens the panel on that item", async () => {

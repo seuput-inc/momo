@@ -59,15 +59,13 @@ Reflect.set(window, "omp", {
 
 // Loaded after the linkedom globals exist: react-dom reads `window`/`document` at import.
 const { createRoot } = await import("react-dom/client");
-const { SessionSlot, quietOutcome } = await import("./WorkBoardSession");
+const { SessionSlot } = await import("./WorkBoardSession");
 const { peerOpen } = await import("./open-peer");
 const { REVEAL_STEP_EVENT } = await import("../../chat/work/reveal-step");
-/** What the quiet head would say (the slot tells the board). */
-const outcome = vi.fn();
 
 /** The board's own part: Current work, a failed check included. */
 function Host() {
-	return <SessionSlot onOutcome={outcome} turn={turn} />;
+	return <SessionSlot turn={turn} />;
 }
 
 let container: HTMLElement;
@@ -551,8 +549,6 @@ describe("Last check row", () => {
 		expect(failed?.textContent).toContain("2 tests failed");
 		// A failed check is a plain Current work row (a fact of the turn), never a row of Needs you.
 		expect(failed?.textContent).not.toMatch(/^Check/);
-		// The quiet head never leads with it.
-		expect(outcome).not.toHaveBeenCalledWith(expect.stringContaining("failed"));
 		// The tap asks the board's own tab's transcript to open the card holding the call (it may be collapsed or
 		// not mounted), not the document at large.
 		const asked: unknown[] = [];
@@ -850,58 +846,6 @@ describe("Current work section", () => {
 		await mount();
 		expect(rowKinds()).toEqual(["changes", "unlanded", "check", "dev-server", "peers", "recall"]);
 		expect(section("current")?.querySelector(".omp-work-board-title")?.textContent).toBe("Current work");
-	});
-});
-
-describe("What a quiet board's head says", () => {
-	const t = (key: string, params?: Record<string, string | number>) => translate(key, params);
-
-	it("names the files the last turn changed with their lines, before a passing check or an unlanded branch", async () => {
-		turn = { start: 500, end: null };
-		unlanded = { branch: "omp/agent/x", target: "main", truncated: false, files: [{ path: "a.ts", status: "M" }] };
-		finished(["e1", edit("src/a.ts", "+1 a", 600)], ["b1", bash("bun run build")]);
-		await mount();
-		expect(outcome).toHaveBeenLastCalledWith("1 file changed +1 −0");
-	});
-
-	it("falls back to the passing check, then to what the branch has not landed, then to nothing", () => {
-		const passed = {
-			kind: "check" as const,
-			check: {
-				kind: "test" as const,
-				state: "passed" as const,
-				count: 128,
-				command: "bun test",
-				key: "b1",
-				startedAt: 0,
-			},
-		};
-		const unlandedRow = {
-			kind: "unlanded" as const,
-			branch: "omp/agent/x",
-			target: "main",
-			files: 3,
-			added: 1,
-			removed: 0,
-			capped: false,
-		};
-		expect(quietOutcome(t, [passed, unlandedRow])).toBe("128 tests passed");
-		expect(quietOutcome(t, [unlandedRow])).toBe("Not in main yet · 3 files");
-		expect(quietOutcome(t, [{ kind: "recall", titles: ["x"] }])).toBeNull();
-		expect(quietOutcome(t, [])).toBeNull();
-	});
-
-	it("says nothing for a check that has not passed", () => {
-		const running = {
-			kind: "check" as const,
-			check: { kind: "test" as const, state: "running" as const, command: "bun test", key: "b1", startedAt: 0 },
-		};
-		expect(quietOutcome(t, [running])).toBeNull();
-		const failed = {
-			kind: "check" as const,
-			check: { kind: "test" as const, state: "failed" as const, command: "bun test", key: "b1", startedAt: 0 },
-		};
-		expect(quietOutcome(t, [failed])).toBeNull();
 	});
 });
 
