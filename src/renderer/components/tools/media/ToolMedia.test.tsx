@@ -431,20 +431,28 @@ describe("files a reply names", () => {
 		expect(text).toBe("Read this\nand @notes.md too, with plan.docx and @kim");
 	});
 
-	it("keeps a text file it links inside the tab's folder as a citation and hands over one outside", async () => {
+	it("keeps source and folder links in the reply and shows only the archive below it", async () => {
 		install();
 		useSessionStore.setState({ cwd: "/w" });
+		const links = [
+			"[local.ts](file:///w/local.ts)",
+			"[ipc.ts](file:///other/ipc.ts)",
+			"[src](file:///other/src)",
+			"[app.zip](file:///other/app.zip)",
+		];
 		await mount(
-			<ReplyFiles
-				references={[
-					{ path: "/w/src/a.ts", kind: "file" },
-					{ path: "/tmp/summary.md", kind: "file" },
-					{ path: "/w/dist/app.zip", kind: "file" },
-				]}
+			<MessageBubble
+				message={{
+					role: "assistant",
+					content: [{ type: "text", text: links.join(" ") }],
+					timestamp: "2026-10-14T00:00:00Z",
+				}}
 			/>,
 		);
+		expect(container.querySelector('a[href="file:///other/ipc.ts"]')?.textContent).toBe("ipc.ts");
+		expect(container.querySelector('a[href="file:///other/src"]')?.textContent).toBe("src");
 		expect(
-			[...container.querySelectorAll("[data-file-card] .omp-file-card-name")].map(name => name.textContent),
-		).toEqual(["summary.md", "app.zip"]);
+			[...container.querySelectorAll("[data-reply-files] .omp-file-card-name")].map(name => name.textContent),
+		).toEqual(["app.zip"]);
 	});
 });
