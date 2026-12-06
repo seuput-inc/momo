@@ -79,18 +79,12 @@ export function announcePreparation(
 	}
 	if (setup)
 		lines.push(
-			setup.held === "unreadable"
-				? t("worktree.setupUnreadable")
-				: setup.held
-					? t("worktree.setupHeld")
-					: setup.ok
-						? t("worktree.setupOk")
-						: t(setup.timedOut ? "worktree.setupTimedOut" : "worktree.setupFailed"),
+			setup.ok ? t("worktree.setupOk") : t(setup.timedOut ? "worktree.setupTimedOut" : "worktree.setupFailed"),
 		);
 	const detail = [
 		...(base?.error ? [base.error] : (base?.subjects ?? [])),
 		...(seed?.skipped.map(item => `${item.path}: ${item.reason}`) ?? []),
-		...(setup && !setup.ok && !setup.held ? [setup.logPath, setup.outputTail] : []),
+		...(setup && !setup.ok ? [setup.logPath, setup.outputTail] : []),
 	].join("\n");
 	toast({
 		variant: base?.error || (setup && !setup.ok) ? "warning" : "info",

@@ -338,10 +338,6 @@ export const en: Record<string, string> = {
 	"worktree.setupOk": "Worktree setup finished",
 	"worktree.setupFailed": "Worktree setup failed; the worktree is ready",
 	"worktree.setupTimedOut": "Worktree setup timed out; the worktree is ready",
-	"worktree.setupHeld":
-		"Worktree setup did not run: its script is not the one you approved. Momo asks on this computer.",
-	"worktree.setupUnreadable":
-		"Worktree setup did not run: its script is not the one you approved and can't be shown for review.",
 	"worktree.invalidName": "Use only letters, digits and dashes in the name.",
 	"newTask.device": "Computer",
 	"newTask.thisComputer": "This computer",

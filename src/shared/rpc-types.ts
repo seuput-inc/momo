@@ -1510,11 +1510,6 @@ export interface WorktreeSeedReport {
 export interface WorktreeSetupReport {
 	script: string;
 	ok: boolean;
-	/**
-	 * The setup hook did not run (W01): its content is not the approved one. `ask`: the person was asked on this
-	 * computer; `unreadable`: it cannot be shown whole for review (not text, or too long), so it cannot be approved.
-	 */
-	held?: "ask" | "unreadable";
 	exitCode: number | null;
 	timedOut: boolean;
 	durationMs: number;
