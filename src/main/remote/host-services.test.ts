@@ -641,6 +641,23 @@ it("shares a started native host lane with a second peer and keeps its journal w
 			status: "complete",
 		};
 		vi.mocked(index.listKnown).mockResolvedValue([stock]);
+		const stored = await viewer.devices.request(deviceId, "sessions.list", { scope: "global", forAgents: true });
+		expect(stored).toMatchObject({
+			ready: true,
+			sessions: expect.arrayContaining([
+				expect.objectContaining({ path: stock.path }),
+				expect.objectContaining({ path: visible.path, title: "Synthetic headline" }),
+			]),
+		});
+		expect(
+			await viewer.devices.request(deviceId, "sessions.search", {
+				scope: "local",
+				cwd: workDir,
+				query: "private detail",
+				forAgents: true,
+			}),
+		).toEqual([{ path: visible.path, snippet: "Private fixture detail" }]);
+
 		services.sessionsChanged();
 		await vi.waitFor(
 			async () => {
@@ -4773,7 +4790,7 @@ describe("LocalHostServices", () => {
 		const { services } = setup(60_000, {
 			sessionIndex: {
 				list: async () => known ?? [],
-				listKnown: async () => known,
+				listStored: async () => known,
 			} as unknown as HostServicesDeps["sessionIndex"],
 		});
 		const device = new FakeConnection(peer("device-agent"));
