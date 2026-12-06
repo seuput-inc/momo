@@ -1758,9 +1758,12 @@ impl Lane {
                     || self.agent.current_turn_gen() != turn_gen
                     || self.agent.judge.epoch != epoch
                 {
-                    if let Some(r) = reply {
-                        let _ = r.send(Err(Fault::new("busy", "Steer was superseded")));
-                    }
+                    self.on_agent_command_done(
+                        generation,
+                        seq,
+                        reply,
+                        Err(Fault::new("busy", "Steer was superseded")),
+                    );
                 } else if !self.agent.start_judge(
                     &request,
                     seq,
@@ -2852,9 +2855,12 @@ impl Lane {
             return;
         }
         if !self.is_live(done.generation) || !self.agent.finish_judge(&done) {
-            if let Some(reply) = done.reply.take() {
-                let _ = reply.send(Err(Fault::new("superseded", "Turn was superseded")));
-            }
+            self.on_agent_command_done(
+                done.generation,
+                done.seq,
+                done.reply.take(),
+                Err(Fault::new("superseded", "Turn was superseded")),
+            );
         } else {
             if self.agent.thinking_configured.as_deref() == Some("auto") {
                 let mut frame = json!({"type":"thinking_level_changed","configured":"auto"});
@@ -2897,6 +2903,12 @@ impl Lane {
 
     fn dispatch_held_turn(&mut self, request: Value, seq: u64, mut reply: Option<StockReply>) {
         if reply.as_ref().is_some_and(StockReply::is_closed) {
+            self.on_agent_command_done(
+                self.generation,
+                seq,
+                reply,
+                Err(Fault::new("cancelled", "Request was cancelled")),
+            );
             return;
         }
         let result = self.agent.dispatch_request(
@@ -2934,6 +2946,11 @@ impl Lane {
                 let _ = reply.send(Err(disconnected()));
             }
             return;
+        }
+        let mut result = result;
+        if self.agent.settle_promotion(seq, &mut result) {
+            let frames = self.agent.take_outbox();
+            self.emit_agent_frames(&frames);
         }
         match result {
             Ok(response) => {
@@ -3120,7 +3137,13 @@ impl Lane {
         if self.agent.judge.booting || self.agent.active_turn_in_flight() {
             return;
         }
-        while let Some((seq, next)) = self.agent.judge.queue.pop_front() {
+        while let Some(item) = self.agent.judge.queue.pop_front() {
+            if item.queued_at.is_some() {
+                self.agent.queue_changed();
+                let frames = self.agent.take_outbox();
+                self.emit_agent_frames(&frames);
+            }
+            let (seq, next) = (item.seq, item.request);
             match self.agent.dispatch_request(
                 &next,
                 &self.tab,
@@ -4129,6 +4152,25 @@ impl Lane {
         }
         if !self.agent.is_omp() {
             if let Ok(request) = serde_json::from_str::<Value>(command.get()) {
+                if let Some(step) = held_queue::command(
+                    &request,
+                    self.held_queue_file.as_deref(),
+                    self.agent
+                        .resume_handle
+                        .as_ref()
+                        .map(|handle| handle.native_id.as_str()),
+                    now_ms(),
+                ) {
+                    let result = match step {
+                        Step::Done(data) => Ok(
+                            json!({"type":"response","id":request["id"],"command":request["type"],"success":true,"data":data}),
+                        ),
+                        Step::Fail(fault) => Err(fault),
+                        _ => unreachable!("held queue commands settle locally"),
+                    };
+                    self.on_agent_command_done(self.generation, seq, Some(reply), result);
+                    return;
+                }
                 if request["type"] == "new_session" {
                     self.agent_new_session(seq, &request, reply);
                     return;

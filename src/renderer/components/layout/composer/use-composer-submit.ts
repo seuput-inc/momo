@@ -293,7 +293,7 @@ export function useComposerSubmit({
 							if (!originStillActive()) throw new Error("Tab changed during queue dispatch");
 							const item = dispatchItems[index] ?? "";
 							const itemImages = index === 0 ? payload : undefined;
-							if (itemImages && itemImages.length > 0 && !(startImmediately && index === 0)) {
+							if (itemImages?.length && (hostDecides || !startImmediately)) {
 								(sessionRuntimeStore<QueueStore>(originTabId, "queue") ?? useQueueStore)
 									.getState()
 									.expectImages(item || IMAGE_ONLY_CHIP, itemImages);

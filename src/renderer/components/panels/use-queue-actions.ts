@@ -1,5 +1,5 @@
 /**
- * Queue mutations of the composer's queue popover and the side panel's queue: Steer now (queue_move of a follow-up
+ * Queue mutations of the composer's queue list and the side panel's queue: Steer now (queue_move of a follow-up
  * into the steering lane, appended to its end),
  * per-item remove (queue_remove) and per-lane clear (queue_clear). omp cannot
  * reorder within a lane. Every mutation applies optimistically, rolls back on
@@ -15,6 +15,7 @@ import type { RpcQueuedMessage } from "../../../shared/rpc-types";
 import { useT } from "../../lib/i18n";
 import { optimisticWrite } from "../../lib/optimistic";
 import { type TabRpc, useTabRpc } from "../../lib/tab-rpc";
+import { type ComposerStore, useComposerStore } from "../../stores/composer";
 import { type QueueLane, type QueueStore, useQueueStore } from "../../stores/queue";
 import { type SessionStore, useSessionStore } from "../../stores/session";
 import { sessionRuntimeStore, useRuntimeTabId } from "../../stores/session-runtime-context";
@@ -72,6 +73,7 @@ async function applySteerNow(
 export interface QueueActions {
 	/** Mutations need a ready sidecar; every action is a no-op otherwise. */
 	ready: boolean;
+	canSteer: boolean;
 	remove: (lane: QueueLane, id: string) => void;
 	/** A follow-up (stock's lane) joins the running turn: it moves to the end of the steering lane, pictures kept. */
 	steerNow: (id: string) => void;
@@ -85,6 +87,10 @@ export function useQueueActions(): QueueActions {
 	const t = useT();
 	const sessionStore = sessionRuntimeStore<SessionStore>(tabId, "session");
 	const ready = useStore(sessionStore ?? useSessionStore, state => state.status) === "ready";
+
+	const composerStore = sessionRuntimeStore<ComposerStore>(tabId, "composer") ?? useComposerStore;
+	const stopping = useStore(composerStore, state => state.stopping);
+	const canSteer = ready && !stopping;
 
 	const remove = useCallback(
 		(lane: QueueLane, id: string) => {
@@ -103,10 +109,10 @@ export function useQueueActions(): QueueActions {
 
 	const steerNow = useCallback(
 		(id: string) => {
-			if (!ready) return;
+			if (!canSteer) return;
 			void applySteerNow(queueStore, tabRpc, id, t);
 		},
-		[ready, t, tabRpc, queueStore],
+		[canSteer, t, tabRpc, queueStore],
 	);
 
 	const clearLane = useCallback(
@@ -124,5 +130,5 @@ export function useQueueActions(): QueueActions {
 		[ready, t, tabRpc.queueClear, queueStore],
 	);
 
-	return { ready, remove, steerNow, clearLane };
+	return { ready, canSteer, remove, steerNow, clearLane };
 }

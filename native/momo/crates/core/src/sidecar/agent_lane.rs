@@ -7,6 +7,8 @@
 //! payloads and persisting [`ResumeHandle`] across `sidecar.sleep` / `sidecar.wake`.
 
 mod mail;
+mod queue;
+pub(super) use queue::QueuedPrompt;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
@@ -1546,6 +1548,7 @@ pub(super) struct AgentBackend {
     pub(super) thinking_configured: Option<String>,
     pub(super) thinking_level: Option<String>,
     pub(super) judge: super::thinking::Judge,
+    promoting: HashMap<u64, QueuedPrompt>,
     /// The resume handle changed under a speed change and the pool has not heard it yet ([`Self::take_changed_handle`]).
     handle_changed: bool,
     /// The session's title and who set it (`auto_title`), kept on the resume handle so the pool saves it with the tab.
@@ -1605,6 +1608,7 @@ impl AgentBackend {
             isolated_env: BTreeMap::new(),
             direct_api,
             judge: Default::default(),
+            promoting: HashMap::new(),
             thinking_level: resume_handle
                 .as_ref()
                 .and_then(|h| h.metadata.get("resolvedEffort"))
@@ -2931,6 +2935,37 @@ impl AgentBackend {
             ));
         }
         match command {
+            "get_queue" | "queue_remove" | "queue_clear" => self.queue_command(parsed, &req_id),
+            "queue_move" => {
+                if parsed["toLane"] != "steering" {
+                    return Err(Fault::new(
+                        "queue_error",
+                        "Only promotion to steering is supported",
+                    ));
+                }
+                let index = self.queued_position(parsed)?;
+                if self.active.is_none() || self.judge.waiting() || self.judge.booting {
+                    return Err(Fault::new(
+                        "busy",
+                        "The backend is still starting this turn",
+                    ));
+                }
+                let item = self.judge.queue.remove(index).expect("located queue item");
+                let mut steer = item.request.clone();
+                steer["type"] = json!("steer");
+                steer["id"] = json!(req_id);
+                let result = self.dispatch_request(
+                    &steer, tab, cwd, seq, generation, now_ms, inbox, reply, true,
+                );
+                match &result {
+                    Ok(DispatchOutcome::Deferred) => {
+                        self.promoting.insert(seq, item);
+                        self.queue_changed();
+                    }
+                    _ => self.judge.queue.insert(index, item),
+                }
+                result
+            }
             // Direct lane callers have the lane's checkout. The desktop command router resolves and validates
             // an optional nested repository before calling git.status with the host's configured Git runner.
             "get_git_status" => {
@@ -2966,7 +3001,7 @@ impl AgentBackend {
             // events, unsupported, or unknown (`null`). The legacy booleans stay booleans for the renderer:
             // `isCompacting` is the observed compaction; `autoCompactionEnabled`/`autoRetryEnabled` stay `false` because
             // Momo runs neither on this backend, while whether a CLI does on its own is `turnState.capabilities`
-            // (`unknown`); `queuedMessageCount` is 0 because the lane holds no queue.
+            // (`unknown`).
             "get_state" => {
                 let closed = self.sync_turn_observer();
                 self.outbox.extend(closed);
@@ -2984,7 +3019,7 @@ impl AgentBackend {
                         "autoCompactionEnabled": false,
                         "autoRetryEnabled": false,
                         "messageCount": self.transcript.history.len(),
-                        "queuedMessageCount": self.judge.queue.len(),
+                        "queuedMessageCount": self.judge.queue.iter().filter(|item| item.queued_at.is_some()).count(),
                         "todoPhases": [],
                         "agentsPaused": false,
                         "backend": self.backend,
@@ -3356,8 +3391,8 @@ impl AgentBackend {
                     "messages": self.transcript.all_messages(),
                 },
             }))),
-            "prompt" | "steer"
-                if command == "prompt"
+            "prompt" | "follow_up" | "steer"
+                if command != "steer"
                     || (judge && self.judge.admitted.is_some() && self.judge.waiting()) =>
             {
                 // A bot's chat needs a backend that takes standing instructions per turn; one without
@@ -3390,12 +3425,19 @@ impl AgentBackend {
                     && (self.judge.booting
                         || self.judge.admitted.is_some()
                         || (self.active_turn_in_flight()
-                            && (self.thinking_configured.as_deref() == Some("auto")
+                            && (command == "follow_up"
+                                || parsed["streamingBehavior"] == "followUp"
+                                || self.thinking_configured.as_deref() == Some("auto")
                                 || !self.judge.queue.is_empty())))
                 {
                     let mut queued = parsed.clone();
                     queued["type"] = json!("prompt");
-                    self.judge.queue.push_back((seq, queued));
+                    self.judge.queue.push_back(QueuedPrompt {
+                        seq,
+                        request: queued,
+                        queued_at: Some(now_ms),
+                    });
+                    self.queue_changed();
                     return Ok(accepted());
                 }
                 // R7 P1-8: Never spawn a second concurrent adapter while an account switch or
@@ -3957,7 +3999,8 @@ impl AgentBackend {
                         .judge
                         .queue
                         .drain(..)
-                        .map(|(_, req)| {
+                        .map(|item| {
+                            let req = item.request;
                             let mut entry = json!({"text":req["message"]});
                             if let Some(images) = req.get("images") {
                                 entry["images"] = images.clone();
@@ -3965,6 +4008,9 @@ impl AgentBackend {
                             entry
                         })
                         .collect();
+                    if !entries.is_empty() {
+                        self.queue_changed();
+                    }
                     json!({"steering":[], "followUp":entries})
                 });
                 if self.judge.cancel() {
@@ -4340,7 +4386,11 @@ impl AgentBackend {
     /// backend, account and model, as stock's `new_session` does for omp. The old conversation's journal stays (its
     /// sidebar row), the new one gets its own handle at its start. Refused while a turn runs.
     pub(super) fn begin_new_session(&mut self) -> Result<(), Fault> {
-        if self.is_streaming() || self.start_in_flight {
+        if self.is_streaming()
+            || self.start_in_flight
+            || !self.promoting.is_empty()
+            || !self.judge.queue.is_empty()
+        {
             return Err(Fault::new(
                 "busy",
                 "A new session cannot start while a turn or a backend start is running.",
@@ -4424,6 +4474,8 @@ impl AgentBackend {
     pub(super) fn stop(&mut self) -> Vec<Value> {
         self.judge.cancel();
         self.judge.admitted = None;
+        self.promoting.clear();
+        let had_queue = !self.judge.queue.is_empty();
         self.judge.queue.clear();
         self.judge.booting = false;
         self.revoke_start();
@@ -4437,6 +4489,9 @@ impl AgentBackend {
             state.superseded_turns = 0;
         }
         let (mut frames, denials) = self.take_approvals();
+        if had_queue {
+            frames.push(json!({"type":"queue_update","steering":[], "followUp":[]}));
+        }
         // The stop ends any running turn; nothing its backend says afterwards changes the state.
         if self.turn_observer.reset() {
             frames.extend(compaction_frames(Some(CompactionChange::Ended {

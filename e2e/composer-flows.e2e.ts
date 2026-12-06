@@ -4,7 +4,7 @@
  *   bash badge), and ↑ sends the paste's text again, never the bare `[Paste #N]` marker;
  * - "+ › Use a skill…" puts the keys in the picker's search (they went to the composer, and Enter
  *   sent the draft);
- * - a message sent while a turn runs is a steer (no lane chip exists), and Stop leaves typing in the field;
+ * - a message sent while a turn runs is a follow-up (no lane chip exists), and Stop leaves typing in the field;
  * - Stop and Esc withdraw a prompt the automatic mode choice still holds back: nothing reaches
  *   omp, the plan it picked ends, the draft returns (there was no Stop, and Esc Esc opened the
  *   rewind picker);
@@ -105,7 +105,7 @@ async function pasteText(page: Page, text: string): Promise<void> {
 	}, text);
 }
 
-test("+ › Use a skill… takes the keys; a running turn offers no lane chip and Send steers it; Stop keeps typing in the field", async () => {
+test("+ › Use a skill… takes the keys; a running turn offers no lane chip and Send queues a follow-up; Stop keeps typing in the field", async () => {
 	test.setTimeout(120_000);
 	const dirs = await profile("focus");
 	const { app, page, errors } = await launch(dirs);
@@ -134,8 +134,8 @@ test("+ › Use a skill… takes the keys; a running turn offers no lane chip an
 		await expect(running(page)).toBeVisible();
 		await input.fill("steer again");
 		await input.press("Enter");
-		await expect.poll(() => sentOfType(dirs.record, "steer")).toEqual(["steer again"]);
-		expect(await sentOfType(dirs.record, "follow_up")).toEqual([]);
+		await expect.poll(() => sentOfType(dirs.record, "follow_up")).toEqual(["steer again"]);
+		expect(await sentOfType(dirs.record, "steer")).toEqual([]);
 		expect(errors).toEqual([]);
 	} finally {
 		await exitApp(app);
@@ -310,9 +310,8 @@ test("removing an attachment, a card or a queued message, or cancelling a paste,
 		await expect(running(page)).toBeVisible();
 		await input.fill("queued one");
 		await input.press("Enter");
-		const pill = page.locator("[data-queue-pill]");
-		await expect(pill).toContainText("1 queued");
-		await pill.click();
+		const header = page.locator("[data-queue-toggle]");
+		await expect(header).toContainText("1 queued");
 		await page.getByRole("button", { name: "Edit: queued one" }).click();
 		// The field itself edits the queued message; Enter saves it.
 		await expect(input).toHaveValue("queued one");
@@ -321,10 +320,8 @@ test("removing an attachment, a card or a queued message, or cancelling a paste,
 		await expect(page.locator("[data-queue-edit-banner]")).toHaveCount(0);
 		expect(await composerFocused(page)).toBe(true);
 		await page.waitForTimeout(800);
-		await pill.click();
-		await page.getByRole("button", { name: "More actions: queued edited" }).click();
-		await page.getByRole("menuitem", { name: "Remove" }).click();
-		await expect(pill).toHaveCount(0);
+		await page.getByRole("button", { name: "Remove: queued edited" }).click();
+		await expect(header).toHaveCount(0);
 		expect(await composerFocused(page)).toBe(true);
 		await stop(page).click();
 		await expect(stop(page)).toHaveCount(0);
@@ -442,7 +439,7 @@ test("Stop with queued messages pauses the queue: separate chips in one row, the
 			await input.press("Enter");
 			await expect(input).toHaveValue("");
 		}
-		await expect(page.locator("[data-queue-pill]")).toContainText("2 queued");
+		await expect(page.locator("[data-queue-toggle]")).toContainText("2 queued");
 		await input.fill("my half-typed draft");
 		// With a draft the button is Send: its right click offers the Stop that keeps the draft.
 		await page.locator('[data-slot="send"] button').click({ button: "right" });
@@ -456,7 +453,7 @@ test("Stop with queued messages pauses the queue: separate chips in one row, the
 		await expect(paused).toContainText("Queue paused because you stopped");
 		await expect(paused.locator("[data-restored-item]")).toHaveText([/queued one$/, /queued two$/]);
 		expect(Math.round((await paused.boundingBox())?.height ?? 0)).toBe(36);
-		await expect(page.locator("[data-queue-pill]")).toHaveCount(0);
+		await expect(page.locator("[data-queue-toggle]")).toHaveCount(0);
 		await expect(page.locator("[data-composer-live]")).toContainText(
 			"Stopped. 2 queued messages are back, nothing will send until you resume",
 		);

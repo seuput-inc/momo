@@ -98,6 +98,19 @@ describe("pictures sent into a run", () => {
 		expect(useQueueStore.getState().steering[0].images).toBeUndefined();
 	});
 
+	it("uses the native host's attachments for identical messages from different views", () => {
+		const store = useQueueStore.getState();
+		store.expectImages("same", [image]);
+		store.setFromFrame({
+			steering: [],
+			followUp: [
+				{ ...queued("native-1", "same"), images: [] },
+				{ ...queued("native-2", "same"), images: [image, image] },
+			],
+		});
+		expect(useQueueStore.getState().followUp.map(item => item.images?.length)).toEqual([0, 2]);
+	});
+
 	it("gives each of two identical messages its own pictures, in order, and none to a chip it never sent", () => {
 		const store = useQueueStore.getState();
 		store.expectImages("same", [image]);

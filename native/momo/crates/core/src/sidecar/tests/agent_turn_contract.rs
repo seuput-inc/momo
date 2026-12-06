@@ -203,6 +203,81 @@ async fn prompt(backend: &mut AgentBackend, log: &Arc<StdMutex<Vec<String>>>, te
         .expect("a prompt begins a turn generation")
 }
 
+#[tokio::test]
+async fn native_queue_is_shared_by_the_three_cli_backends_and_moves_only_the_selected_entry() {
+    for provider in [
+        ProviderCliKind::ClaudeCode,
+        ProviderCliKind::Codex,
+        ProviderCliKind::Antigravity,
+    ] {
+        let (mut backend, log) = started_backend(BackendId::ProviderCli(provider));
+        prompt(&mut backend, &log, "first").await;
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let immediate = |backend: &mut AgentBackend, seq, request: Value| {
+            let result = backend
+                .dispatch_request(
+                    &request,
+                    "tab",
+                    "/repo",
+                    seq,
+                    1,
+                    1000,
+                    tx.clone(),
+                    &mut None,
+                    true,
+                )
+                .unwrap();
+            let DispatchOutcome::Immediate(response) = result else {
+                panic!("expected immediate response")
+            };
+            response["data"].clone()
+        };
+        immediate(
+            &mut backend,
+            2,
+            json!({"type":"follow_up","message":"same"}),
+        );
+        immediate(
+            &mut backend,
+            3,
+            json!({"type":"prompt","message":"same","streamingBehavior":"followUp"}),
+        );
+        let snapshot = immediate(&mut backend, 4, json!({"type":"get_queue"}));
+        let rows = snapshot["followUp"].as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_ne!(rows[0]["id"], rows[1]["id"]);
+        let frame = backend.take_outbox().pop().unwrap();
+        assert_eq!(frame["type"], "queue_update");
+        assert_eq!(frame["followUp"], snapshot["followUp"]);
+        assert_eq!(log.lock().unwrap().as_slice(), ["send:first"]);
+        immediate(
+            &mut backend,
+            5,
+            json!({"type":"queue_remove","queueId":rows[0]["id"]}),
+        );
+        let (result, mut rx) = dispatch(
+            &mut backend,
+            json!({"type":"queue_move","queueId":rows[1]["id"],"toLane":"steering","toIndex":10}),
+        );
+        assert!(matches!(result, Ok(DispatchOutcome::Deferred)));
+        while let Some(msg) = rx.recv().await {
+            if let Msg::AgentCommandDone {
+                seq, mut result, ..
+            } = msg
+            {
+                backend.settle_promotion(seq, &mut result);
+                assert_eq!(result.unwrap()["command"], "queue_move");
+                break;
+            }
+        }
+        assert_eq!(log.lock().unwrap().as_slice(), ["send:first", "send:same"]);
+        assert_eq!(
+            backend.queue_snapshot(),
+            json!({"steering":[],"followUp":[]})
+        );
+    }
+}
+
 fn turn_started(turn_gen: u64) -> AgentEvent {
     AgentEvent::TurnStarted {
         turn_id: Some(format!("turn-{turn_gen}")),

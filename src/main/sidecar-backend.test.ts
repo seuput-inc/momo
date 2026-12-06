@@ -550,6 +550,12 @@ describe("SidecarManager multi-backend wiring", () => {
 		};
 		sendFrame({ type: "agent_start", sessionId: "direct:tab-1" });
 		sendFrame({ type: "turn_start" });
+		const queued = {
+			type: "queue_update",
+			steering: [],
+			followUp: [{ id: "q1", text: "second", timestamp, editable: true }],
+		};
+		sendFrame(queued);
 		sendFrame({
 			type: "message_start",
 			messageId: "agent-anthropic-1",
@@ -582,12 +588,14 @@ describe("SidecarManager multi-backend wiring", () => {
 		expect(receivedEvents.map(e => e.type)).toEqual([
 			"agent_start",
 			"turn_start",
+			"queue_update",
 			"message_start",
 			"message_update",
 			"message_end",
 			"turn_end",
 			"agent_end",
 		]);
+		expect(receivedEvents).toContainEqual(queued);
 		const updateEv = receivedEvents.find(e => e.type === "message_update");
 		expect(updateEv && "assistantMessageEvent" in updateEv && updateEv.assistantMessageEvent.type).toBe("text_delta");
 		expect(rawAgentEvents.length).toBe(1);
