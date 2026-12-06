@@ -350,7 +350,7 @@ describe("Edit queued", () => {
 		expect(button("Save queued message")).not.toBeNull();
 		expect(button("Send")).toBeNull();
 		// The pill gives way to the editor.
-		expect(document.querySelector("[data-queue-pill]")).toBeNull();
+		expect(document.querySelector("[data-queue-toggle]")).toBeNull();
 	});
 
 	it("stays open while stock's queue no longer lists the message: it is held, nothing delivered it", async () => {
@@ -386,11 +386,11 @@ describe("Edit queued", () => {
 		await flush();
 		expect(fieldValue()).toBe("my draft");
 		expect(prompt).not.toHaveBeenCalled();
-		expect(document.querySelector("[data-queue-pill]")).toBeNull();
+		expect(document.querySelector("[data-queue-toggle]")).toBeNull();
 		await act(async () => resolve(true));
 		await flush();
 		expect(prompt).toHaveBeenCalledWith("queued text", undefined, "steer");
-		expect(document.querySelector("[data-queue-pill]")).not.toBeNull();
+		expect(document.querySelector("[data-queue-toggle]")).not.toBeNull();
 	});
 
 	it("holds a Save's new words in the restored tray when the edit never began (stock delivered the message meanwhile)", async () => {

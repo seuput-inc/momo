@@ -169,8 +169,6 @@ export interface ComposerToolbarProps {
 	/** Which control stopped: the button itself, or its right-click / long-press menu. */
 	onStop: (surface: "stop-button" | "send-menu") => void;
 	onSend: () => void;
-	/** The queue pill (QueueImpl): rendered before the action button; `null` when nothing is queued, so it reserves no width. */
-	queueSlot?: ReactNode;
 	/** A queued message is being edited: Send saves it (a check) (QueueImpl). */
 	editingQueued?: boolean;
 }
@@ -197,7 +195,6 @@ export const ComposerToolbar = memo(function ComposerToolbar({
 	sendDisabled,
 	onStop,
 	onSend,
-	queueSlot,
 	editingQueued = false,
 }: ComposerToolbarProps) {
 	const t = useT();
@@ -414,21 +411,19 @@ export const ComposerToolbar = memo(function ComposerToolbar({
 		) : (
 			glyph
 		);
-	// While a turn runs Send steers it, and the button's tooltip says so; on the desktop it also says how to stop
+	// While a turn runs Send queues a follow-up, and the button's tooltip says so; on the desktop it also says how to stop
 	// without losing the draft.
 	const sendTip = !isStreaming
 		? t("input.send")
 		: slot.stopHint && !touchInput
-			? `${t("input.send.tipSteer")} · ${t("input.send.stopHintDesktop")}`
-			: t("input.send.tipSteer");
+			? `${t("input.send.tipFollowUp")} · ${t("input.send.stopHintDesktop")}`
+			: t("input.send.tipFollowUp");
 	/** Dictation: the desktop button, or on a phone the empty button's mic (1 tap); while Stop holds the button, the row. */
 	const micAtOldSpot = sttEnabled && (!phone || recording || slot.state === "stop");
 	const stopState = slot.state === "stop";
 
-	/** The queue pill and the one action button. A phone keeps them outside the row's sideways scroller, so they never move or scroll away. */
 	const actions = (
 		<div className="omp-composer-actions ml-1 flex items-center gap-1.5">
-			{queueSlot}
 			<span className="inline-flex items-center" data-slot="send">
 				{slot.state === "mic" ? (
 					<IconButton
@@ -463,7 +458,7 @@ export const ComposerToolbar = memo(function ComposerToolbar({
 							{...stopHintProps}
 							className="omp-composer-action relative"
 							data-send-editing={slot.state === "save" || undefined}
-							data-send-lane={isStreaming && !stopState ? "steer" : undefined}
+							data-send-lane={isStreaming && !stopState ? "followUp" : undefined}
 							data-send-state={slot.state}
 							disabled={stopState ? !routeReady : sendDisabled}
 							icon={

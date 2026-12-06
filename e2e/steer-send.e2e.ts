@@ -1,5 +1,5 @@
 /**
- * A message sent while a turn runs is a steer (stock `steer`), whichever way it is sent:
+ * A message sent while a turn runs joins the follow-up queue, whichever way it is sent:
  * plain Enter, the Send button, the platform's send chord (⌘↵ on macOS, Ctrl+Enter on
  * Windows, the chord the expanded composer advertises) and the chord that used to queue a
  * follow-up (⌃↵ on macOS, Alt+Enter on Windows). The composer has no way to pick the
@@ -40,7 +40,7 @@ async function lanes(page: Page): Promise<{ steering: string[]; followUp: string
 	});
 }
 
-test("@smoke a message sent while a turn runs steers it from Enter, the Send button, the send chord and the retired follow-up chord", async () => {
+test("@smoke a message sent while a turn runs queues it from Enter, the Send button, the send chord and the retired follow-up chord", async () => {
 	test.setTimeout(90_000);
 	const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-steer-send-")));
 	const desktop = path.join(profile, "desktop");
@@ -95,26 +95,26 @@ test("@smoke a message sent while a turn runs steers it from Enter, the Send but
 				.toBe(type);
 		};
 
-		await draft("steer by enter");
+		await draft("follow-up by enter");
 		await input.press("Enter");
-		await sentAs("steer by enter", "steer");
+		await sentAs("follow-up by enter", "follow_up");
 
-		await draft("steer by button");
+		await draft("follow-up by button");
 		await send.click();
-		await sentAs("steer by button", "steer");
+		await sentAs("follow-up by button", "follow_up");
 
-		await draft("steer by chord");
+		await draft("follow-up by chord");
 		await input.press(SEND_CHORD);
-		await sentAs("steer by chord", "steer");
+		await sentAs("follow-up by chord", "follow_up");
 
-		await draft("steer by old chord");
+		await draft("follow-up by old chord");
 		await input.press(RETIRED_FOLLOW_UP_CHORD);
-		await sentAs("steer by old chord", "steer");
+		await sentAs("follow-up by old chord", "follow_up");
 
-		// Every steer waits in stock's steering lane for the loop's next step; none is a follow-up.
+		// The four sends retain their order in the follow-up lane.
 		expect(await lanes(page)).toEqual({
-			steering: ["steer by enter", "steer by button", "steer by chord", "steer by old chord"],
-			followUp: [],
+			followUp: ["follow-up by enter", "follow-up by button", "follow-up by chord", "follow-up by old chord"],
+			steering: [],
 		});
 		expect(errors).toEqual([]);
 	} finally {
@@ -126,7 +126,7 @@ test("@smoke a message sent while a turn runs steers it from Enter, the Send but
 const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
 
 for (const language of ["en", "ko"] as const) {
-	test(`a picture sent as a steer shows in the queue popover, and a picture-only steer reads in the interface language (${language})`, async () => {
+	test(`a queued picture shows in the inline list, and a picture-only message reads in the interface language (${language})`, async () => {
 		test.setTimeout(90_000);
 		const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-steer-image-")));
 		const desktop = path.join(profile, "desktop");
@@ -181,8 +181,7 @@ for (const language of ["en", "ko"] as const) {
 			await paste("", 2);
 			const counts = language === "en" ? "1 image" : "이미지 1개";
 			const wordOnly = language === "en" ? "Image only" : "이미지만";
-			// The stock queue lane carries text only; the popover still says a picture went with each steer.
-			await page.locator("[data-queue-pill]").click();
+			// The stock queue lane carries text only; the list shows the attachment count for each message.
 			await expect(rows.nth(0)).toContainText("look at this picture");
 			await expect(rows.nth(0).locator("[data-queue-images]")).toHaveText(counts);
 			await expect(rows.nth(1)).toContainText(wordOnly);
@@ -196,9 +195,9 @@ for (const language of ["en", "ko"] as const) {
 	});
 }
 
-test("queued messages sit in one toolbar pill: the transcript and the composer never move, the popover lists both lanes, Steer now and Edit work from it", async () => {
+test("queued messages appear above the input with both lanes, Steer now and Edit", async () => {
 	test.setTimeout(150_000);
-	const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-queue-pill-")));
+	const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-composer-queue-")));
 	const desktop = path.join(profile, "desktop");
 	const agent = path.join(profile, "agent");
 	const project = path.join(profile, "project");
@@ -237,7 +236,7 @@ test("queued messages sit in one toolbar pill: the transcript and the composer n
 				const data = (await window.omp.rpc.getQueue()).data as { steering: unknown[]; followUp: unknown[] };
 				return data.steering.length + data.followUp.length;
 			});
-		/** Send `text` while the turn runs: a steer, or with `later` a follow-up through the `->` shorthand. */
+		/** Send `text` while the turn runs: plain text or an explicit follow-up through the `->` shorthand. */
 		const queue = async (text: string, later = false) => {
 			const before = await queueCount();
 			await input.fill(later ? `-> ${text}` : text);
@@ -250,30 +249,31 @@ test("queued messages sit in one toolbar pill: the transcript and the composer n
 
 		const empty = await geometry();
 		await queue("steer one");
-		await expect(page.locator("[data-queue-pill]")).toContainText("1 queued");
-		// The first message adds nothing above, under or inside the box.
-		expect(await geometry()).toEqual(empty);
-		expect(await page.locator(".omp-composer-queue").count()).toBe(0);
+		await page.getByRole("button", { name: "Steer now: steer one" }).click();
+		await expect(page.locator("[data-queue-toggle]")).toContainText("1 queued");
+		// The inline list leaves the input box the same size.
+		expect((await geometry()).box).toBe(empty.box);
+		await expect(page.locator("[data-queue-row]")).toHaveCount(1);
 		await queue("later one", true);
 		await queue("later two", true);
 		await queue("steer two");
-		await expect(page.locator("[data-queue-pill]")).toContainText("4 queued");
-		expect(await geometry()).toEqual(empty);
+		await page.getByRole("button", { name: "Steer now: steer two" }).click();
+		await expect(page.locator("[data-queue-toggle]")).toContainText("4 queued");
+		expect((await geometry()).box).toBe(empty.box);
 		for (let index = 3; index <= 8; index++) await queue(`more ${index}`, true);
-		await expect(page.locator("[data-queue-pill]")).toContainText("10 queued");
-		expect(await geometry()).toEqual(empty);
+		await expect(page.locator("[data-queue-toggle]")).toContainText("10 queued");
+		expect((await geometry()).box).toBe(empty.box);
 
-		// The popover: both lanes under their headings, the policy line, rows named by their text. It floats: 0 px too.
-		await page.locator("[data-queue-pill]").click();
-		const popover = page.locator("[data-queue-popover]");
-		await expect(popover).toBeVisible();
-		await expect(popover.locator("[data-lane-head]")).toHaveText([/^After next step\s*2/, /^After this turn\s*8/]);
-		await expect(popover.locator("[data-queue-policy]")).toContainText("Steers arrive together");
-		expect(await geometry()).toEqual(empty);
+		// Both lanes are visible without opening another surface.
+		const list = page.locator("[data-queue-list]");
+		await expect(list).toBeVisible();
+		await expect(list.locator("[data-lane-head]")).toHaveText([/^After next step\s*2/, /^After this turn\s*8/]);
+		await expect(list.locator("[data-queue-policy]")).toContainText("Steers arrive together");
+		expect((await geometry()).box).toBe(empty.box);
 
 		// Steer now: stock promotes the follow-up into the steering lane.
-		await popover.getByRole("button", { name: "Steer now: later one" }).click();
-		await expect(popover.locator("[data-lane-head]").first()).toHaveText(/^After next step\s*3/);
+		await list.getByRole("button", { name: "Steer now: later one" }).click();
+		await expect(list.locator("[data-lane-head]").first()).toHaveText(/^After next step\s*3/);
 		await expect
 			.poll(() =>
 				page.evaluate(async () => {
@@ -282,33 +282,30 @@ test("queued messages sit in one toolbar pill: the transcript and the composer n
 				}),
 			)
 			.toEqual(["steer one", "steer two", "later one"]);
-		// It lands last in its lane and says so, on the row and on the pill.
+		// The row reports its new position.
 		await expect(page.locator("[data-queue-moved-note]")).toContainText("now last in “After next step”");
 
 		// Edit takes the field over, Esc puts the exact draft back.
-		await page.keyboard.press("Escape");
-		await expect(popover).toHaveCount(0);
+		await expect(list).toBeVisible();
 		await input.fill("my half-typed draft");
-		await page.locator("[data-queue-pill]").click();
 		await page.getByRole("button", { name: "Edit: steer one" }).click();
 		await expect(page.locator("[data-queue-edit-banner]")).toContainText("Edit queued");
 		await expect(input).toHaveValue("steer one");
-		await expect(page.locator("[data-queue-pill]")).toHaveCount(0);
+		await expect(page.locator("[data-queue-toggle]")).toHaveCount(0);
 		await input.press("Escape");
 		await expect(page.locator("[data-queue-edit-banner]")).toHaveCount(0);
 		await expect(input).toHaveValue("my half-typed draft");
 		// The turn went on: Esc in the edit never reached the app-wide Stop (with a draft the one action button is Send).
 		await expect(page.locator(RUNNING)).toBeVisible();
 		await expect(page.locator('[data-slot="send"] button')).toHaveAttribute("data-send-state", "send");
-		expect(await geometry()).toEqual(empty);
+		expect((await geometry()).box).toBe(empty.box);
 
 		// Saving re-queues the message at the end of its lane and brings the draft back.
-		await page.locator("[data-queue-pill]").click();
 		await page.getByRole("button", { name: "Edit: steer one" }).click();
 		await input.fill("steer one, edited");
 		await input.press("Enter");
 		await expect(input).toHaveValue("my half-typed draft");
-		await expect(page.locator("[data-queue-pill]")).toContainText("Edited · now last");
+		await expect(page.locator("[data-queue-moved-note]")).toContainText("Edited · now last");
 		await expect
 			.poll(() =>
 				page.evaluate(async () => {

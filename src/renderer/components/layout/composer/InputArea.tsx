@@ -32,7 +32,7 @@ import { ComposerField, ComposerFieldHint } from "./ComposerField";
 import { ComposerLiveSweep } from "./ComposerLive";
 import { ComposerOutbox } from "./ComposerOutbox";
 import { ComposerPickers } from "./ComposerPickers";
-import { ComposerQueueLive, ComposerQueuePill } from "./ComposerQueue";
+import { ComposerQueue, ComposerQueueLive } from "./ComposerQueue";
 import { ComposerEditBanner, useComposerQueueEdit } from "./ComposerQueueEdit";
 import { ComposerRestoredQueue } from "./ComposerRestoredQueue";
 import { ComposerToolbar } from "./ComposerToolbar";
@@ -243,7 +243,6 @@ export function InputArea() {
 		queueEdit.cancel();
 		textareaRef.current?.focus();
 	}, [queueEdit.cancel, textareaRef]);
-	const queueSlot = useMemo(() => <ComposerQueuePill onSettled={focusField} />, [focusField]);
 	const dispatchSend = useComposerSubmit({
 		text,
 		images,
@@ -363,7 +362,7 @@ export function InputArea() {
 	});
 	useComposerActionEvents(runtimeTabId, onPaletteAction);
 	// What the field's placeholder says, first match wins (RA-20): a question, approval or plan waits on the user, a queued
-	// message is being edited, the suggestion the user can take, then that a turn runs (Enter steers it), then idle.
+	// message is being edited, the suggestion the user can take, then that a turn runs (Enter queues a follow-up), then idle.
 	const placeholder =
 		status !== "ready" && status !== "starting"
 			? t("input.placeholder.connecting")
@@ -396,6 +395,7 @@ export function InputArea() {
 			<div className="omp-composer-shell relative w-full">
 				<AskDockSlot />
 				<ComposerQueueLive />
+				<ComposerQueue onSettled={focusField} />
 
 				{/* Anchoring context for completion/history overlays: they sit directly
 				    above the input box instead of the surrounding composer region. */}
@@ -537,7 +537,6 @@ export function InputArea() {
 							onStopAndSend={dictation.stopAndSend}
 							queueSplitCount={queueSplitCount}
 							queued={queueBody !== undefined}
-							queueSlot={queueSlot}
 							routeReady={routeReady}
 							sendDisabled={sendDisabled}
 							hasDraft={hasDraft}

@@ -5,7 +5,6 @@ import { expect, type Locator, type Page } from "@playwright/test";
 import { STRESS_PROMPT } from "../src/renderer/dev-harness/fixture";
 import { en } from "../src/renderer/locales/en";
 import { ko } from "../src/renderer/locales/ko";
-import type { RpcCommand } from "../src/shared/rpc-types";
 import {
 	availableSummary,
 	availableVersion,
@@ -3574,13 +3573,8 @@ export const SURFACES: readonly Surface[] = [
 	{
 		id: "composer-queue",
 		area: "A",
-		title: "Queue popover with a steer and a follow-up waiting behind a running turn: lane headings in the agent's real delivery modes and the policy line",
-		// The host's fake omp runs `fixture running` until stopped. The prompt and the steer are typed and sent with Send,
-		// as a person does; a follow-up has no chord on a phone, so it goes through the view's own rpc, as the
-		// composer's follow-up mode sends it.
+		title: "Inline queue with a promoted message and a follow-up waiting behind a running turn",
 		open: async page => {
-			const tab = await shownTab(page);
-			if (!tab) throw new Error("the view shows no session to queue in");
 			const input = page.locator("[data-composer-input]").first();
 			const send = page.getByRole("button", { name: "Send", exact: true }).first();
 			const type = async (text: string) => {
@@ -3598,14 +3592,10 @@ export const SURFACES: readonly Surface[] = [
 				.first()
 				.waitFor({ state: "visible", timeout: 30_000 });
 			await type("Check the failing test first");
-			const queued = await page.evaluate(([tabId, body]) => window.omp.rpc.commandForTab(tabId, body), [
-				tab.tabId,
-				{ type: "follow_up", message: "Then write the release note" } satisfies RpcCommand,
-			] as const);
-			if (!queued.success) throw new Error(`the follow-up was refused: ${queued.error}`);
-			const pill = page.locator("[data-queue-pill]").first();
-			await pill.filter({ hasText: "2" }).waitFor({ state: "visible", timeout: 15_000 });
-			await pill.click();
+			await page.locator("[data-queue-primary]").click();
+			await type("Then write the release note");
+			const header = page.locator("[data-queue-toggle]").first();
+			await header.filter({ hasText: "2" }).waitFor({ state: "visible", timeout: 15_000 });
 		},
 		ready: "[data-queue-policy]",
 		when: () => false,

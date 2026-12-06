@@ -1,6 +1,6 @@
 //! Standalone lanes resolve automatic effort before starting a user turn. Stock omp handles its own.
 use super::{
-    agent_lane::AgentBackend,
+    agent_lane::{AgentBackend, QueuedPrompt},
     lane::{Msg, StockReply},
     single_shot,
 };
@@ -34,7 +34,7 @@ pub(super) struct Judge {
     last_turn: Option<String>,
     /// An acknowledged user turn, through its terminal event. Subsequent prompts wait in admission order.
     pub(super) admitted: Option<(u64, String)>,
-    pub(super) queue: VecDeque<(u64, Value)>,
+    pub(super) queue: VecDeque<QueuedPrompt>,
     pub(super) booting: bool,
     pub(super) ready: Option<Box<Judged>>,
 }
