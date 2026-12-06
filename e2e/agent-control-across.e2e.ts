@@ -845,7 +845,7 @@ test.describe("on a paired device", () => {
 		expect(git(repo, "log", "-1", "--format=%s")).toContain(`Merge ${worktree?.branch} into main`);
 	});
 
-	test("reads and writes the paired device's omp settings and model roles there, and leaves no session behind", async () => {
+	test("reads and writes the paired device's omp settings and orchestration there, and leaves no session behind", async () => {
 		test.setTimeout(300_000);
 		// The fake omp keeps settings and roles in its agent dir's config.yml, as stock does (MOMO_TEST_CONFIG_YML).
 		// The two computers start with different values; only the host has signed-in accounts and their models.
@@ -914,11 +914,12 @@ test.describe("on a paired device", () => {
 		expect(written.isError).toBe(true);
 		expect((await onDisk(hostProfile)).search?.apiKey).toBe(secret);
 
-		// 5. Models and usage of the device; a role set there changes only the device's config.yml.
+		// 5. Models and usage of the device; an orchestration change made there stays the device's own.
 		const modelsThere = await action("models.list", { device: "PC-B" });
 		const modelsHere = await action("models.list");
 		expect(modelsThere.isError, modelsThere.text).toBe(false);
-		const pick = /^- default: (\S+)/m.exec(modelsThere.text)?.[1] ?? "";
+		expect(modelsThere.text).not.toContain("Model roles");
+		const pick = /^- (\S+\/\S+)/m.exec(modelsThere.text)?.[1] ?? "";
 		expect(pick, modelsThere.text).toContain("/");
 		expect(modelsHere.text).not.toContain(pick);
 		const usageThere = await action("usage.read", { device: "PC-B" });
@@ -926,12 +927,11 @@ test.describe("on a paired device", () => {
 		expect(usageThere.isError, usageThere.text).toBe(false);
 		expect(usageThere.text).toContain("anthropic");
 		expect(usageHere.text).not.toContain("anthropic");
-		const role = await action("models.set_role", { role: "smol", modelId: pick, device: "PC-B" });
-		expect(role.isError, role.text).toBe(false);
-		expect((await onDisk(hostProfile)).modelRoles).toEqual({ smol: pick });
-		expect(await fs.readFile(configOf(clientProfile), "utf8")).toBe(clientConfig);
-		expect((await action("models.list", { device: "PC-B" })).text).toMatch(new RegExp(`^- smol: ${pick}`, "m"));
-		expect((await action("models.list")).text).not.toContain(pick);
+		const rotate = await action("orchestration.set", { rotateOnUsageLimit: true, device: "PC-B" });
+		expect(rotate.isError, rotate.text).toBe(false);
+		const rotation = "Switch to another account on a usage limit: ";
+		expect((await action("orchestration.get", { device: "PC-B" })).text).toContain(`${rotation}on`);
+		expect((await action("orchestration.get")).text).toContain(`${rotation}off`);
 
 		// 6. No session open on the device: each action opens one there for the call and deletes it after.
 		expect((await call("momo_session_stop", { session: there, close: true })).isError).toBe(false);
