@@ -4,8 +4,9 @@
  * island row, 0 px. While the panel is closed or hidden (a narrow window, a split pane, a phone), the same facts fold
  * into the composer's own first line, inside its border: 32 px (30 px on a phone) over one hairline.
  *
- * - A bot's chat (B1): `● Needs you N  question | Reply | ◌ Running N | To merge N · Merge | Items N | Routines N`.
- *   Reply (the first question's quick replies, or Reply yourself) and Merge (the merge asked in the bot's own message
+ * - A bot's chat (B1): `● Needs you N  question | Reply | ◌ N | ⑂ N | Merge | ☰ N | ↻ N`: the workers at work, the
+ *   branches to merge, the open items and the routines are a mark and a figure each, their words the part's name and
+ *   tooltip. Reply (the first question's quick replies, or Reply yourself) and Merge (the merge asked in the bot's own message
  *   box, as the panel's Merge does) act from the rail in one click; every other part opens the panel on the bot's Home.
  * - A project session (B2): `branch ↑N | ◌ N/M current todo | +A −D | ✓ N/M | ● :port | Agents N`, each part opening
  *   the panel's view that holds it (Work, Changes, Checks, Preview) or the sidebar's agents.
@@ -17,7 +18,7 @@
  * rail marks its pane (`data-work-rail`) so the dock's twins of what it says (the todo card's peek, the island) step
  * aside without a `:has()` on the pane.
  */
-import { Bot as BotIcon, Check, FileDiff, GitBranch, X } from "lucide-react";
+import { Bot as BotIcon, Check, FileDiff, GitBranch, GitMerge, ListTodo, Repeat, X } from "lucide-react";
 import { lazy, type MouseEvent, type ReactNode, Suspense, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { type Bot, itemsNeedingYou } from "../../../../shared/bots";
 import { useBackgroundJobs } from "../../../hooks/use-background-jobs";
@@ -98,7 +99,14 @@ function Part({
 		);
 	return (
 		// controls-ok: a rail part is type alone between hairlines; the omp-work-rail-part class draws the control
-		<button aria-label={label} className={className} data-rail-part={name} onClick={onClick} type="button">
+		<button
+			aria-label={label}
+			className={className}
+			data-rail-part={name}
+			onClick={onClick}
+			title={label}
+			type="button"
+		>
 			{children}
 		</button>
 	);
@@ -230,16 +238,27 @@ function BotRail({ bot, phone, tabId }: { bot: Bot; phone: boolean; tabId: strin
 				</>
 			)}
 			{model.running > 0 && (
-				<Part flex={!first} label={t("workRail.openPanel")} name="running" onClick={home} phone={false}>
+				<Part
+					flex={!first}
+					label={t("workRail.running", { count: model.running })}
+					name="running"
+					onClick={home}
+					phone={false}
+				>
 					<WorkingArc state="turn" />
-					<span>{t("workRail.running", { count: model.running })}</span>
+					<span>{model.running}</span>
 				</Part>
 			)}
 			{model.mergeable.length > 0 && (
 				<>
-					<Part label={t("workRail.openPanel")} name="merge-ready" onClick={home} phone={false}>
-						<StatusDot decorative tone="success" />
-						<span>{t("workRail.mergeReady", { count: model.mergeable.length })}</span>
+					<Part
+						label={t("workRail.mergeReady", { count: model.mergeable.length })}
+						name="merge-ready"
+						onClick={home}
+						phone={false}
+					>
+						<GitMerge aria-hidden className="omp-work-rail-icon text-(--sc-success)" />
+						<span>{model.mergeable.length}</span>
 					</Part>
 					{tabId && (
 						<Part act name="merge" onClick={merge} phone={false}>
@@ -249,13 +268,20 @@ function BotRail({ bot, phone, tabId }: { bot: Bot; phone: boolean; tabId: strin
 				</>
 			)}
 			{model.items > 0 && (
-				<Part label={t("workRail.openPanel")} name="items" onClick={home} phone={false}>
-					<span>{t("workRail.items", { count: model.items })}</span>
+				<Part label={t("workRail.items", { count: model.items })} name="items" onClick={home} phone={false}>
+					<ListTodo aria-hidden className="omp-work-rail-icon text-(--sc-text-subtle)" />
+					<span>{model.items}</span>
 				</Part>
 			)}
 			{model.routines > 0 && (
-				<Part label={t("workRail.openPanel")} name="routines" onClick={home} phone={false}>
-					<span>{t("workRail.routines", { count: model.routines })}</span>
+				<Part
+					label={t("workRail.routines", { count: model.routines })}
+					name="routines"
+					onClick={home}
+					phone={false}
+				>
+					<Repeat aria-hidden className="omp-work-rail-icon text-(--sc-text-subtle)" />
+					<span>{model.routines}</span>
 				</Part>
 			)}
 			<span aria-hidden className="omp-work-rail-fill" />

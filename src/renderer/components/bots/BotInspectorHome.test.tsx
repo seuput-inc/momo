@@ -110,7 +110,13 @@ beforeEach(() => {
 	const state: BotsState = { bots: [bot], items: [asking, working] };
 	command = vi.fn(async (_request: BotsRequest) => state);
 	Reflect.set(window, "omp", {
-		bots: { command, onChanged: () => () => {}, onItemsV2Changed: () => () => {} },
+		bots: {
+			command,
+			// An opened item's lazy Files section asks once its chunk is in: under a loaded run that is inside the test.
+			artifacts: async () => ({ artifacts: [], holder: null }),
+			onChanged: () => () => {},
+			onItemsV2Changed: () => () => {},
+		},
 		schedules: {
 			command: vi.fn(async () => ({ schedules: [], paused: false, runs: [], nextRuns: {} })),
 			onState: () => () => {},
@@ -288,6 +294,59 @@ describe("the bot Home's operations", () => {
 		expect(workers[1]?.textContent).toContain("Merge");
 		expect(workers[1]?.textContent).toContain("agent-done");
 		expect(doc.querySelector('[data-panel-section="workers"]')?.textContent).toContain("1 running · 1 done");
+	});
+
+	it("says a worker's state in a word and its branch by its own name, and never a raw key for a state it has no word for", async () => {
+		const withWorkers: Bot = {
+			...bot,
+			workers: [
+				{
+					session: "/s/run.jsonl",
+					title: "Bot drag order",
+					cwd: "/w/run",
+					branch: "momo/agent/agent-72210c11",
+					since: AT,
+					state: "working",
+				},
+				// A record another version wrote: no state this one knows.
+				{ session: "/s/old.jsonl", title: "Old record", cwd: "/w/old", branch: null, since: AT } as never,
+			],
+		};
+		await act(async () =>
+			root.render(
+				<I18nProvider>
+					<BotInspectorHome bot={withWorkers} />
+				</I18nProvider>,
+			),
+		);
+		const subs = [...globalThis.document.querySelectorAll("[data-bot-worker-sub]")].map(sub => sub.textContent);
+		expect(subs).toEqual(["Working · agent-72210c11", ""]);
+		expect(globalThis.document.body.textContent).not.toContain("bots.workers.state");
+		expect(globalThis.document.querySelector("[data-bot-worker-sub] [title]")?.getAttribute("title")).toBe(
+			"momo/agent/agent-72210c11",
+		);
+	});
+
+	it("folds Items and Identity to one line each in the phone's sheet, a tap opening its rows", async () => {
+		await act(async () =>
+			root.render(
+				<I18nProvider>
+					<BotInspectorHome bot={bot} sheet />
+				</I18nProvider>,
+			),
+		);
+		const doc = globalThis.document;
+		const fold = (name: string) => doc.querySelector(`[data-panel-section="${name}"]`);
+		// Needs you stays whole; the lists wait behind their line.
+		expect(doc.querySelector("[data-inspector-needs]")).not.toBeNull();
+		expect(fold("items")?.getAttribute("data-sheet-fold")).toBe("closed");
+		expect(doc.querySelector("[data-inspector-items]")).toBeNull();
+		expect(doc.querySelector("[data-bot-identity]")).toBeNull();
+		await click('[data-panel-section="items"] button[aria-expanded]');
+		expect(fold("items")?.getAttribute("data-sheet-fold")).toBe("open");
+		expect(doc.querySelector("[data-inspector-items]")).not.toBeNull();
+		await click('[data-panel-section="identity"] button[aria-expanded]');
+		expect(doc.querySelector('[data-bot-identity="soul"]')).not.toBeNull();
 	});
 
 	it("opens SOUL.md in the bot's Settings from Identity", async () => {
