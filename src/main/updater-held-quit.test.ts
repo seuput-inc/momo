@@ -5,7 +5,6 @@
  * before (updater.ts `launchStagedSwap`).
  */
 
-import type * as ChildProcess from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -13,23 +12,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NO_BACKGROUND_WORK } from "./background-work";
 import { MAIN_TEXT, type MainTextKey } from "./i18n-text";
 
-type ChildProcessModule = typeof ChildProcess;
+import type { UpdateSwap } from "./shell-host/shell-calls";
 
 const mocks = vi.hoisted(() => ({
 	userData: { dir: "" },
 	appEvents: new Map<string, Array<() => void>>(),
 	forcedExit: [] as Array<() => void>,
-	spawned: [] as string[][],
+	spawned: [] as UpdateSwap[],
 	runtimeLog: [] as Array<{ message: string; details: Record<string, unknown> }>,
 }));
 
-vi.mock("node:child_process", async importOriginal => ({
-	...(await importOriginal<ChildProcessModule>()),
-	spawn: (_command: string, args: string[]) => {
-		mocks.spawned.push(args.slice(3));
-		return { unref: () => {} };
-	},
-}));
 vi.mock("electron", () => ({
 	app: {
 		isPackaged: false,
@@ -40,7 +32,12 @@ vi.mock("electron", () => ({
 		},
 	},
 	BrowserWindow: { getAllWindows: () => [] },
-	updateHost: { sweepUpdateFiles: async () => {} },
+	updateHost: {
+		sweepUpdateFiles: async () => {},
+		startUpdateSwap: async (request: UpdateSwap) => {
+			mocks.spawned.push(request);
+		},
+	},
 	net: {},
 	powerMonitor: { getSystemIdleTime: () => 0 },
 	shell: {},
@@ -166,20 +163,34 @@ describe("a quit with a staged version that failed to start before", () => {
 		expect(mocks.spawned).toEqual([]);
 	});
 
+	it("an automatic restart cannot bypass the held version at a forced exit", async () => {
+		const { updater } = await launch("0.45.0", "0.45.0");
+		updater.restartIntoUpdate("auto");
+		for (const listener of mocks.forcedExit) listener();
+		expect(mocks.spawned).toEqual([]);
+	});
+
+	it("a forced exit starts an eligible swap once, including when will follows", async () => {
+		const { stagedBundle, quit } = await launch("0.46.0");
+		for (const listener of mocks.forcedExit) listener();
+		quit();
+		expect(mocks.spawned).toEqual([{ app: stagedBundle, version: "0.46.0", relaunch: false }]);
+	});
+
 	it("still installs it, with the start check, when a person pressed Restart & install", async () => {
-		const { bundle, stagedBundle, applyUpdate, quit } = await launch("0.45.0", "0.45.0");
+		const { stagedBundle, applyUpdate, quit } = await launch("0.45.0", "0.45.0");
 		await applyUpdate();
 		quit();
 		expect(mocks.spawned).toHaveLength(1);
-		const [, src, dest, relaunch, , mark, version] = mocks.spawned[0] ?? [];
-		expect([src, dest, relaunch, version]).toEqual([stagedBundle, bundle, "1", "0.45.0"]);
-		expect(mark).toBe(path.join(mocks.userData.dir, "app-started.json"));
+		expect(mocks.spawned[0]).toEqual({ app: stagedBundle, relaunch: true, version: "0.45.0" });
+		for (const listener of mocks.forcedExit) listener();
+		expect(mocks.spawned).toHaveLength(1);
 	});
 
 	it("installs another staged version at a quit as before", async () => {
 		const { quit } = await launch("0.46.0", "0.45.0");
 		quit();
 		expect(mocks.spawned).toHaveLength(1);
-		expect(mocks.spawned[0]?.[3]).toBe("0");
+		expect(mocks.spawned[0]?.relaunch).toBe(false);
 	});
 });

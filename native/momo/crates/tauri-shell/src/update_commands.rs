@@ -4,10 +4,26 @@ use std::io;
 
 pub(super) fn dispatch(call: Call) -> Option<Call> {
     match call.method.as_str() {
+        #[cfg(windows)]
+        "app.restartWithSetup" => crate::update_setup::restart(call),
+        #[cfg(windows)]
+        "app.startUninstaller" => {
+            tauri::async_runtime::spawn_blocking(move || {
+                let result = std::env::current_exe().and_then(|exe| {
+                    crate::update_setup::start(&exe.with_file_name("Uninstall Momo.exe"), &[])
+                });
+                match result {
+                    Ok(_) => call.ok(Value::Null),
+                    Err(error) => call.err("failed", error.to_string()),
+                }
+            });
+        }
         "updateAuth.read" | "updateAuth.status" | "updateAuth.save" | "updateAuth.drop"
         | "updateAuth.clear" => {
             tauri::async_runtime::spawn_blocking(move || auth(call));
         }
+        #[cfg(target_os = "macos")]
+        "app.startUpdateSwap" => start_swap(call),
         #[cfg(target_os = "macos")]
         "app.stageUpdateBundle" => {
             tauri::async_runtime::spawn_blocking(move || stage(call));
@@ -70,18 +86,51 @@ fn auth(call: Call) {
 }
 
 #[cfg(target_os = "macos")]
-fn stage(call: Call) {
-    use std::path::{Path, PathBuf};
-    let host = runtime();
-    let bundle = if host.packaged {
+fn own_bundle() -> Option<std::path::PathBuf> {
+    if runtime().packaged {
         std::env::current_exe()
             .ok()
             .and_then(|exe| shell_core::startup::mac_bundle_paths(&exe).map(|(bundle, _)| bundle))
     } else {
-        std::env::var_os("OMP_DEV_UPDATE_BUNDLE").map(PathBuf::from)
+        std::env::var_os("OMP_DEV_UPDATE_BUNDLE").map(std::path::PathBuf::from)
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn start_swap(call: Call) {
+    let (Some(bundle), Some(app), Some(version), Some(relaunch)) = (
+        own_bundle(),
+        call.params["app"].as_str(),
+        call.params["version"].as_str(),
+        call.params["relaunch"].as_bool(),
+    ) else {
+        return call.err("invalid", "missing swap options");
     };
+    let staged = std::path::Path::new(app);
+    let stage_dir = staged.parent();
+    let dev_stage = !runtime().packaged
+        && std::env::var_os("OMP_DEV_UPDATE_STAGED").as_deref() == Some(staged.as_os_str());
+    if !dev_stage
+        && !(stage_dir.and_then(std::path::Path::file_name) == Some(std::ffi::OsStr::new(version))
+            && stage_dir.and_then(std::path::Path::parent)
+                == Some(runtime().user_data.join("updates").as_path())
+            && staged.extension() == Some("app".as_ref()))
+    {
+        return call.err("invalid", "not a staged update bundle");
+    }
+    // On the ordered socket reader: the helper must exist before the following app.exit can end the shell.
+    match crate::update_swap::launch(&runtime().user_data, staged, &bundle, version, relaunch) {
+        Ok(()) => call.ok(Value::Null),
+        Err(error) => call.err("failed", error.to_string()),
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn stage(call: Call) {
+    use std::path::Path;
+    let host = runtime();
     let (Some(bundle), Some(version), Some(dmg)) = (
-        bundle,
+        own_bundle(),
         call.params["version"].as_str(),
         call.params["dmgPath"].as_str(),
     ) else {

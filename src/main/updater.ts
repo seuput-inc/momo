@@ -30,11 +30,10 @@
  * "not found" does the state become `auth-required`.
  */
 
-import { spawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { app, BrowserWindow, shell } from "electron";
+import { app, BrowserWindow } from "electron";
 import appCompatibility from "../shared/app-compatibility.json";
 import type {
 	LocalBuildCandidate,
@@ -58,7 +57,6 @@ import { CoreError } from "./core/process";
 import { markMainStep } from "./hang-watchdog";
 import { mainT } from "./i18n";
 import type { MainTextKey } from "./i18n-text";
-import { installerSpawnEnv, spawnDetachedOffThread } from "./installer-spawn";
 import {
 	copyPickedBuild,
 	LOCAL_BUILD_COPY,
@@ -78,13 +76,7 @@ import {
 	windowsManifest,
 } from "./local-build-core";
 import { writeRuntimeLog } from "./runtime-log";
-import {
-	type InstallerStartReceipt,
-	installerQuitPending,
-	installerQuitReceipt,
-	systemIdleSeconds,
-	updateHost,
-} from "./shell-host/shell-calls";
+import { systemIdleSeconds, updateHost } from "./shell-host/shell-calls";
 import { systemVersion } from "./system-version";
 import {
 	checkRepoAccess,
@@ -136,7 +128,6 @@ import {
 	macBundlePath,
 	SingleTransfer,
 	StageBundleError,
-	SWAP_SCRIPT,
 	settleFailedUpdateCheck,
 	settleIncompleteUpdateCheck,
 	stageBundleFromDmg,
@@ -316,7 +307,7 @@ function quitInstallTrigger(): InstallTrigger {
 	return installTrigger ?? "quit";
 }
 
-/** The start mark a macOS swap helper waits for after it reopened the new app (`SWAP_SCRIPT`). */
+/** The start mark a macOS swap helper waits for after it reopened the new app (`update_swap.sh`). */
 function startMarkPath(): string {
 	return path.join(app.getPath("userData"), START_MARK_FILE);
 }
@@ -530,67 +521,6 @@ async function windowsInstallerDestination(version: string): Promise<Destination
 }
 
 /**
- * Starts the downloaded Windows setup with `args`, once. A failed start is retried as electron-updater's NSIS updater
- * did: through `elevate.exe` beside the app when Windows refused it (`EACCES`, `UNKNOWN`), opened by the shell when
- * the file is gone (`ENOENT`); those retries report nothing more. Answers the first attempt.
- */
-function startInstaller(args: string[], start: (command: string, args: string[]) => Promise<number>): Promise<number> {
-	const installer = downloadedInstallerPath ?? windowsInstallerFile();
-	const first = start(installer, args);
-	first.catch((error: unknown) => {
-		const code = error instanceof Error && "code" in error ? error.code : undefined;
-		logUpdate("swap", { event: "installer-start-failed", code: String(code), reason: failureReason(error) });
-		if (code === "EACCES" || code === "UNKNOWN") {
-			spawnDetached(path.join(process.resourcesPath, "elevate.exe"), [installer, ...args]).catch(() => {});
-		} else if (code === "ENOENT") {
-			void shell.openPath(installer).catch(() => {});
-		}
-	});
-	return first;
-}
-
-/** A detached start on this thread (the install at quit must exist before the process ends). */
-function spawnDetached(command: string, args: string[]): Promise<number> {
-	const { promise, resolve, reject } = Promise.withResolvers<number>();
-	try {
-		const env = installerSpawnEnv();
-		const child = spawn(
-			command,
-			args,
-			env ? { detached: true, stdio: "ignore", env } : { detached: true, stdio: "ignore" },
-		);
-		child.once("error", reject);
-		child.once("spawn", () => resolve(child.pid ?? 0));
-		child.unref();
-	} catch (error) {
-		reject(error);
-	}
-	return promise;
-}
-
-/**
- * "Restart & install" on Windows: the setup starts on a worker thread (Defender scans a fresh unsigned file inside
- * `CreateProcess`, which froze the main thread for seconds), and the shell's quit chain holds the quit until that
- * attempt reports, started or not (`installerQuitPending`, `installerQuitReceipt`; `quit_chain.rs`).
- */
-function startInstallerForRestart(retryFailed = false): void {
-	installerQuitPending();
-	const args = retryFailed ? ["--updated", "--force-run", "--retry-failed"] : ["--updated", "--force-run"];
-	void startInstaller(args, spawnDetachedOffThread)
-		.then<InstallerStartReceipt, InstallerStartReceipt>(
-			pid => ({ kind: "started", pid }),
-			(error: unknown) => ({
-				kind: "failed",
-				message: error instanceof Error ? error.message : String(error),
-				...(error instanceof Error && "code" in error && typeof error.code === "string"
-					? { code: error.code }
-					: {}),
-			}),
-		)
-		.then(installerQuitReceipt);
-}
-
-/**
  * Windows: an approved quit (exit code 0) installs a downloaded update silently and starts nothing after it. Only a
  * quit that is the install's own trigger does (`will-quit` made it so): never after a restart already started the
  * setup, and never for a version whose start failed before, which only "Restart & install" installs, with its start
@@ -599,7 +529,7 @@ function startInstallerForRestart(retryFailed = false): void {
 function installAtQuit(exitCode: number): void {
 	if (installMode !== "automatic" || devDryInstall || exitCode !== 0) return;
 	if (installTrigger !== "quit" || !downloadedInstallerPath) return;
-	void startInstaller(["--updated", "/S"], spawnDetached).catch(() => {});
+	updateHost().installSetupAtExit(downloadedInstallerPath);
 }
 
 function isWritable(target: string): boolean {
@@ -657,40 +587,22 @@ async function stageBundle(dmgPath: string, version: string): Promise<string> {
 	}
 }
 
-/** Hand the swap to a detached helper that outlives this process (never launchd). */
-function launchSwap(
-	update: { app: string; version: string },
-	destination: string,
-	relaunch: boolean,
-	trigger: InstallTrigger,
-): void {
-	const log = path.join(updatesDirectory(), "swap.log");
-	const child = spawn(
-		"/bin/bash",
-		[
-			"-c",
-			SWAP_SCRIPT,
-			"momo-swap",
-			String(process.pid),
-			update.app,
-			destination,
-			relaunch ? "1" : "0",
-			log,
-			startMarkPath(),
-			update.version,
-			// What the reopened app is launched with: the shell's own arguments (argv[0] is node, argv[1] the bundle).
-			...process.argv.slice(2),
-		],
-		{ detached: true, stdio: "ignore" },
-	);
-	child.unref();
-	noteInstallHelper("relaunch", trigger, { relaunch });
+/** The shell starts the helper before it reads the next quit-hook answer or forced exit request. */
+function launchSwap(update: { app: string; version: string }, relaunch: boolean, trigger: InstallTrigger): void {
+	void updateHost()
+		.startUpdateSwap({ ...update, relaunch })
+		.then(
+			() => noteInstallHelper("relaunch", trigger, { relaunch }),
+			error => logUpdate("swap", { event: "swap-start-failed", reason: failureReason(error) }),
+		);
 }
 
 async function openManualInstaller(filePath: string): Promise<void> {
-	shell.showItemInFolder(filePath);
-	const openError = await shell.openPath(filePath);
-	if (openError) throw new Error(mainT("updates.openInstallerFailed"));
+	try {
+		await updateHost().openUpdateImage(filePath);
+	} catch {
+		throw new Error(mainT("updates.openInstallerFailed"));
+	}
 }
 
 /** A failed download in the words a person reads; anything else keeps the core's text (shown as the detail). */
@@ -1310,6 +1222,7 @@ export function restartableUpdate(): boolean {
  */
 export function restartIntoUpdate(trigger: InstallTrigger): void {
 	if (current.state !== "downloaded" || current.installing) return;
+	if (trigger !== "user click" && (heldStartFailed() || current.local)) return;
 	if (current.mode === "relaunch") {
 		if (!staged || !ownBundle) {
 			broadcast({ state: "error", message: mainT("updates.installerMissing"), showInBanner: true });
@@ -1332,7 +1245,13 @@ export function restartIntoUpdate(trigger: InstallTrigger): void {
 		}
 		noteInstallHelper("nsis", trigger);
 		logQuitAsked("update", { relaunch: true, detail: `${trigger}, installer` });
-		startInstallerForRestart(trigger === "user click" && startFailure?.version === current.version);
+		void updateHost()
+			.restartWithSetup({
+				file: downloadedInstallerPath ?? windowsInstallerFile(),
+				silent: false,
+				retryFailed: trigger === "user click" && startFailure?.version === current.version,
+			})
+			.catch(error => logUpdate("swap", { event: "installer-start-failed", reason: failureReason(error) }));
 	}
 }
 
@@ -1446,7 +1365,7 @@ export function setupUpdater(probe: AutoInstallProbe): UpdaterIpcHandlers {
 				return;
 			}
 			swapLaunched = true;
-			launchSwap(staged, ownBundle, relaunchAfterSwap, quitInstallTrigger());
+			launchSwap(staged, relaunchAfterSwap, quitInstallTrigger());
 		};
 		app.on("will-quit", launchStagedSwap);
 		onQuitForcedExit(launchStagedSwap);

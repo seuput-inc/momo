@@ -320,21 +320,12 @@ describe("the quit hooks the shell calls", () => {
 	const hook = (step: string, extra: Record<string, unknown> = {}) =>
 		shell.call("app.quitHook", { step, update: false, ...extra });
 
-	it("sends each quit intent, the installer's pending before its receipt", async () => {
+	it("sends each quit intent", async () => {
 		const { app } = electron;
 		app.quit();
 		app.quit("approved");
-		app.installerQuitPending();
-		app.installerQuitReceipt({ kind: "started", pid: 42 });
-		app.installerQuitReceipt({ kind: "failed", message: "denied", code: "EACCES" });
 		await settle();
-		expect(fake.callsOf("app.quit").map(call => call.params)).toEqual([
-			{ intent: "ask" },
-			{ intent: "approved" },
-			{ intent: "installerPending" },
-			{ intent: "installerReceipt", receipt: { kind: "started", pid: 42 } },
-			{ intent: "installerReceipt", receipt: { kind: "failed", message: "denied", code: "EACCES" } },
-		]);
+		expect(fake.callsOf("app.quit").map(call => call.params)).toEqual([{ intent: "ask" }, { intent: "approved" }]);
 		expect(exited).toEqual([]);
 	});
 
@@ -449,6 +440,13 @@ describe("the quit hooks the shell calls", () => {
 		await settle();
 		expect(order).toEqual(["quit:5"]);
 		expect(exited).toEqual([5]);
+	});
+
+	it.each([0, 1])("sends an approved quit's setup with a successful exit only (code %i)", async code => {
+		electron.app.on("quit", () => electron.app.installSetupAtExit("setup.exe"));
+		electron.app.exit(code);
+		await settle();
+		expect(fake.callsOf("app.exit").at(-1)?.params).toEqual(code === 0 ? { code, setup: "setup.exe" } : { code });
 	});
 
 	it("keeps the first exit code when a quit listener calls exit again", async () => {

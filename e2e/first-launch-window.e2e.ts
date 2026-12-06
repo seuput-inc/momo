@@ -208,19 +208,28 @@ async function quitAndCheck(app: ElectronApplication, how: QuitPath, profile: st
 		...before.filter(isAiMemoryService).map(process => `ai-memory service ${describeProcess(process)}`),
 	];
 	await fs.writeFile(info.outputPath(`processes-before-${how}.txt`), roles.join("\n"));
-	await app.evaluate(({ app }, how) => {
-		// What OmpNsisUpdater.quitAndInstall() does once its installer's first launch has started.
-		setImmediate(() => {
-			if (how !== "update") return app.quit();
-			// The shim's App; Playwright types `app` as Electron's.
-			const shell = app as unknown as {
-				installerQuitPending(): void;
-				installerQuitReceipt(receipt: { kind: "started"; pid: number }): void;
-			};
-			shell.installerQuitPending();
-			shell.installerQuitReceipt({ kind: "started", pid: process.pid });
-		});
-	}, how);
+	// Use an inert Windows executable as the setup; the shell obtains a real process-start receipt.
+	const setup = path.join(profile, "desktop", "updates", "momo-local-setup.exe");
+	if (how === "update") {
+		await fs.mkdir(path.dirname(setup), { recursive: true });
+		await fs.copyFile(path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "where.exe"), setup);
+	}
+	await app.evaluate(
+		(electron, { how, setup }) => {
+			setImmediate(() => {
+				if (how !== "update") return electron.app.quit();
+				const host = (
+					electron as unknown as {
+						updateHost: {
+							restartWithSetup(options: { file: string; silent: boolean; retryFailed: boolean }): Promise<void>;
+						};
+					}
+				).updateHost;
+				void host.restartWithSetup({ file: setup, silent: true, retryFailed: false });
+			});
+		},
+		{ how, setup },
+	);
 	// A real bound on a real process: its pipes close within moments of the quit, or never.
 	const timer = Promise.withResolvers<"open">();
 	const timeout = setTimeout(() => timer.resolve("open"), 30_000);
