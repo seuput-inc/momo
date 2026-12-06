@@ -969,6 +969,49 @@ fn orchestration_role_effort_is_kept_only_where_the_model_offers_it() {
     );
 }
 
+#[test]
+fn fixed_omp_role_keeps_off_and_rejects_auto() {
+    let profile = tempfile::tempdir().unwrap();
+    let reg = isolated_registry(profile.path());
+    let account = reg
+        .add_omp(AddOmpRequest {
+            label: "OMP".into(),
+            mode: OmpAddMode::Isolated,
+        })
+        .account
+        .unwrap();
+    let model = serde_json::from_value(json!({
+        "id": "fixed", "name": "Fixed", "provider": "openai", "reasoningEfforts": ["low"]
+    }))
+    .unwrap();
+    reg.sync_omp_models(vec![model]).unwrap();
+    let config = |effort: &str| OrchestrationConfig {
+        worker: Some(AccountModelRef {
+            account_id: account.id.clone(),
+            model_id: "fixed".into(),
+            sub_provider: Some("openai".into()),
+            speed: Default::default(),
+            effort: Some(effort.into()),
+        }),
+        ..Default::default()
+    };
+    assert!(reg.orchestration_update(config("off")).ok);
+    assert_eq!(
+        reg.orchestration_get()
+            .unwrap()
+            .config
+            .worker
+            .unwrap()
+            .effort
+            .as_deref(),
+        Some("off")
+    );
+    assert_eq!(
+        reg.orchestration_update(config("auto")).error.as_deref(),
+        Some("unsupported_level")
+    );
+}
+
 /// Claude Code 2.1.336's copy of the account's server catalog (`cache/model-catalog/<org>-<hash>-cc.json`), in its
 /// real shape: the four newest models and four older ones, each with its versioned `name` and family `short_name`.
 fn claude_catalog_copy(fetched_at: u64) -> serde_json::Value {

@@ -222,39 +222,42 @@ describe("SidecarManager multi-backend wiring", () => {
 		}
 	});
 
-	it("sends a role's speed tier and effort to sidecar.open only while the lane has no resume handle of its own", () => {
-		const fresh = new SidecarManager({
-			omp: async () => ({ ok: false, error: "omp not needed" }),
-			cwd: "/repo",
-			fresh: true,
-			backend: DIRECT_ANTHROPIC,
-			speed: "fast",
-			effort: "xhigh",
-		});
-		fresh.start();
-		expect(coreState.calls.find(c => c.method === "sidecar.open")?.params).toMatchObject({
-			speed: "fast",
-			effort: "xhigh",
-		});
-		fresh.dispose();
-		coreState.mockCore.reset();
+	it.each(["xhigh", "auto"])(
+		"sends a role's speed tier and effort %s to sidecar.open only while the lane has no resume handle of its own",
+		effort => {
+			const fresh = new SidecarManager({
+				omp: async () => ({ ok: false, error: "omp not needed" }),
+				cwd: "/repo",
+				fresh: true,
+				backend: DIRECT_ANTHROPIC,
+				speed: "fast",
+				effort,
+			});
+			fresh.start();
+			expect(coreState.calls.find(c => c.method === "sidecar.open")?.params).toMatchObject({
+				speed: "fast",
+				effort,
+			});
+			fresh.dispose();
+			coreState.mockCore.reset();
 
-		// A saved tab's handle carries the tier the person left it on: the role's never overrides it.
-		const saved = new SidecarManager({
-			omp: async () => ({ ok: false, error: "omp not needed" }),
-			cwd: "/repo",
-			fresh: false,
-			backend: CODEX_BACKEND,
-			resumeHandle: { backend: CODEX_BACKEND, nativeId: "thread-7", cwd: "/repo" },
-			speed: "fast",
-			effort: "xhigh",
-		});
-		saved.start();
-		const params = coreState.calls.find(c => c.method === "sidecar.open")?.params;
-		expect(params).not.toHaveProperty("speed");
-		expect(params).not.toHaveProperty("effort");
-		saved.dispose();
-	});
+			// A saved tab's handle carries the tier the person left it on: the role's never overrides it.
+			const saved = new SidecarManager({
+				omp: async () => ({ ok: false, error: "omp not needed" }),
+				cwd: "/repo",
+				fresh: false,
+				backend: CODEX_BACKEND,
+				resumeHandle: { backend: CODEX_BACKEND, nativeId: "thread-7", cwd: "/repo" },
+				speed: "fast",
+				effort,
+			});
+			saved.start();
+			const params = coreState.calls.find(c => c.method === "sidecar.open")?.params;
+			expect(params).not.toHaveProperty("speed");
+			expect(params).not.toHaveProperty("effort");
+			saved.dispose();
+		},
+	);
 
 	it("keeps a CLI tab's prompt history in Momo's own store across a restart, with no omp installed", async () => {
 		// A CLI-only computer: machine setup found no omp, so nothing may reach the stock helper.

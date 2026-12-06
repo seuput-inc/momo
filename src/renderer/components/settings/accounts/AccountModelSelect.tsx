@@ -1,20 +1,10 @@
-/**
- * Shared Account + Model selector used by Orchestration role rows and fallback chains.
- *
- * Exclusively offers models from enabled registered accounts (`enabledAccounts`),
- * clearly disambiguating 1:N accounts of the same provider/CLI with `<optgroup>`.
- */
-
-import { useMemo } from "react";
-import {
-	accountDisplayIdentity,
-	enabledAccounts,
-	findAccountModel,
-	type RegisteredAccount,
-} from "../../../../shared/accounts";
+import { ChevronDown } from "lucide-react";
+import { useMemo, useState } from "react";
+import { enabledAccounts, type RegisteredAccount, roleModelEffort } from "../../../../shared/accounts";
 import { type AccountModelRef, accountModelRefKey } from "../../../../shared/orchestration";
-import { useT } from "../../../lib/i18n";
-import { Select } from "../../common";
+import { modelEffortOptions } from "../../../lib/thinking-label";
+import { Button, Modal } from "../../common";
+import { ProviderModelList } from "../../dialogs/ProviderModelList";
 
 export interface AccountModelSelectProps {
 	accounts: readonly RegisteredAccount[];
@@ -22,11 +12,11 @@ export interface AccountModelSelectProps {
 	onChange: (next: AccountModelRef | null) => void;
 	ariaLabel: string;
 	placeholder: string;
-	allowEmpty?: boolean;
-	emptyLabel?: string;
+	/** Present for a role that can inherit the coordinator. A fallback step always names a model. */
+	inheritLabel?: string;
 	disabled?: boolean;
 	excludeKeys?: ReadonlySet<string>;
-	className?: string;
+	device?: string;
 }
 
 export function AccountModelSelect({
@@ -35,92 +25,99 @@ export function AccountModelSelect({
 	onChange,
 	ariaLabel,
 	placeholder,
-	allowEmpty = false,
-	emptyLabel,
+	inheritLabel,
 	disabled = false,
 	excludeKeys,
-	className,
+	device,
 }: AccountModelSelectProps) {
-	const t = useT();
-	const activeAccounts = useMemo(() => enabledAccounts(accounts), [accounts]);
-
-	const { groups, lookup, totalOptions } = useMemo(() => {
-		const map = new Map<string, AccountModelRef>();
-		const grouped: Array<{ accountId: string; label: string; items: Array<{ key: string; label: string }> }> = [];
-		let count = 0;
-		for (const account of activeAccounts) {
-			const label = accountDisplayIdentity(account, accounts, t);
-			const items: Array<{ key: string; label: string }> = [];
-			for (const model of account.cachedModels) {
-				const ref: AccountModelRef = {
-					accountId: account.id,
-					modelId: model.id,
-					subProvider: model.subProvider ?? null,
-				};
-				const key = accountModelRefKey(ref);
-				if (excludeKeys?.has(key) && (!value || accountModelRefKey(value) !== key)) continue;
-				map.set(key, ref);
-				items.push({ key, label: `${label} · ${model.name || model.id}` });
-				count += 1;
-			}
-			if (items.length > 0) {
-				grouped.push({ accountId: account.id, label, items });
-			}
-		}
-		return { groups: grouped, lookup: map, totalOptions: count };
-	}, [accounts, activeAccounts, excludeKeys, value, t]);
-
-	// A role saved on an Antigravity effort row (`gemini-4-neon-high`) shows as its family's option.
-	const currentModel = value
-		? findAccountModel(
-				activeAccounts.find(account => account.id === value.accountId)?.cachedModels ?? [],
-				value.modelId,
-				value.subProvider,
-			)
-		: undefined;
-	const currentKey = value
-		? accountModelRefKey(
-				currentModel
-					? { accountId: value.accountId, modelId: currentModel.id, subProvider: currentModel.subProvider ?? null }
-					: value,
-			)
-		: "";
-
+	const [open, setOpen] = useState(false);
+	const [accountChoices] = useState(() => new Map<string, string>());
+	const activeAccounts = useMemo(() => {
+		const enabled = enabledAccounts(accounts);
+		if (!excludeKeys?.size) return enabled;
+		return enabled.map(account => ({
+			...account,
+			cachedModels: account.cachedModels.filter(
+				model =>
+					!excludeKeys.has(
+						accountModelRefKey({
+							accountId: account.id,
+							modelId: model.id,
+							subProvider: model.subProvider,
+						}),
+					),
+			),
+		}));
+	}, [accounts, excludeKeys]);
+	const currentModel = value && roleModelEffort(accounts, value).model;
+	const label = currentModel?.name || value?.modelId || inheritLabel || placeholder;
 	return (
-		<Select
-			aria-label={ariaLabel}
-			className={className}
-			controlSize="sm"
-			disabled={disabled || (!allowEmpty && totalOptions === 0)}
-			onChange={event => {
-				const nextKey = event.target.value;
-				if (!nextKey) {
-					onChange(null);
-					return;
-				}
-				const match = lookup.get(nextKey);
-				if (match) onChange(match);
-			}}
-			value={currentKey}
-		>
-			{allowEmpty ? (
-				<option value="">{emptyLabel ?? placeholder}</option>
-			) : (
-				!currentKey && (
-					<option disabled value="">
-						{placeholder}
-					</option>
-				)
+		<>
+			<Button
+				aria-haspopup="dialog"
+				aria-label={`${ariaLabel} · ${label}`}
+				className="max-w-full"
+				data-role-model={ariaLabel}
+				disabled={disabled}
+				size="sm"
+				variant="secondary"
+				onClick={() => {
+					accountChoices.clear();
+					setOpen(true);
+				}}
+			>
+				<span className="truncate">{label}</span>
+				<ChevronDown aria-hidden />
+			</Button>
+			{open && (
+				<Modal
+					open
+					ariaLabel={ariaLabel}
+					onClose={() => setOpen(false)}
+					placement="top"
+					bodyClassName="flex flex-col p-0"
+					chromeless
+					size="picker-compact"
+				>
+					<ProviderModelList
+						open
+						activeAccounts={activeAccounts}
+						accountChoices={accountChoices}
+						currentSelection={value}
+						device={device}
+						disabled={disabled}
+						selectOption={async ({ account, model }) => {
+							if (disabled) return false;
+							const levels = modelEffortOptions(model.reasoningEfforts ?? [], account.kind !== "omp");
+							const next = {
+								accountId: account.id,
+								modelId: model.id,
+								subProvider: model.subProvider ?? null,
+								...(inheritLabel && levels.includes("auto") && { effort: "auto" }),
+							};
+							if (value?.accountId !== account.id || currentModel !== model) onChange(next);
+							setOpen(false);
+							return true;
+						}}
+						footer={
+							inheritLabel && (
+								<Button
+									disabled={disabled}
+									size="sm"
+									variant="ghost"
+									data-model-inherit
+									onClick={() => {
+										onChange(null);
+										setOpen(false);
+									}}
+								>
+									{inheritLabel}
+								</Button>
+							)
+						}
+					/>
+				</Modal>
 			)}
-			{groups.map(group => (
-				<optgroup key={group.accountId} label={group.label}>
-					{group.items.map(item => (
-						<option key={item.key} value={item.key}>
-							{item.label}
-						</option>
-					))}
-				</optgroup>
-			))}
-		</Select>
+		</>
 	);
 }
