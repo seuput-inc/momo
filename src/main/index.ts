@@ -3184,7 +3184,8 @@ const appStartup = app.whenReady().then(async () => {
 			endProcess: (ompPid, pid, startedMs) => sessionProcesses.endProcess(ompPid, pid, startedMs),
 			giveBack: async tabId => {
 				const tab = sidecarPool.memoryTabs().find(candidate => candidate.tabId === tabId);
-				if (!canGiveBack(tab, await watchProcesses())) return "busy";
+				const servers = tab?.backend?.kind === "provider_cli" && tab.pid !== undefined ? [tab.pid] : [];
+				if (!canGiveBack(tab, await watchProcesses(servers))) return "busy";
 				return (await sidecarPool.releaseIdle(tabId)) ? "released" : "busy";
 			},
 			workspaces: () => resourceUsage.workspaces(),
