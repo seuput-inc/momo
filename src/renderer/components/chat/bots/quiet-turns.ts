@@ -1,4 +1,4 @@
-import { isQuietResult } from "../../../../shared/bots";
+import { isQuietResult, NO_REPLY } from "../../../../shared/bots";
 import type { AgentMessage } from "../../../../shared/rpc-types";
 import { resultDetails } from "../../../lib/format";
 import { messageText } from "../../../lib/messages";
@@ -87,4 +87,18 @@ export function compactBotHistory(messages: AgentMessage[]): AgentMessage[] {
 	if (!kept) return messages;
 	for (; from < messages.length; from++) kept.push(messages[from]);
 	return kept;
+}
+
+/**
+ * A finished answer that is the bare line `NO_REPLY` and nothing else (no tool call, error or picture): a routine's or
+ * a background check's silent end. Outside a bot chat (whose quiet line `QuietReply` keeps it) it draws no bubble.
+ * An answer that only mentions NO_REPLY in its words, or ends a longer answer with it, keeps its bubble.
+ */
+export function bareNoReply(message: AgentMessage): boolean {
+	return quietMarker(message) && messageText(message).trim() === NO_REPLY;
+}
+
+/** The transcript without its bare `NO_REPLY` answers ({@link bareNoReply}); the same array when it has none. */
+export function withoutBareNoReply(messages: AgentMessage[]): AgentMessage[] {
+	return messages.some(bareNoReply) ? messages.filter(message => !bareNoReply(message)) : messages;
 }

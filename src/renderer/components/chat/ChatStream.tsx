@@ -59,7 +59,7 @@ import { FirstRunSetupSlot, useFirstRunActive } from "../onboarding/FirstRunSlot
 import { ReadGroupCard } from "../tools/renderers/ReadGroupCard";
 import { ToolCard } from "../tools/ToolCard";
 import { BotCardsInRun, RunBotCards, useBotChat } from "./bots/bot-card-kind";
-import { compactBotHistory } from "./bots/quiet-turns";
+import { compactBotHistory, withoutBareNoReply } from "./bots/quiet-turns";
 import {
 	buildHistoryRowKeys,
 	buildHistoryRows,
@@ -266,7 +266,12 @@ function SessionTranscript() {
 	const historyRows = useMemo<HistoryRow[]>(() => {
 		const visible = hiddenCount > 0 ? displayMessages.slice(hiddenCount) : displayMessages;
 		const built = buildHistoryRows(
-			botChat && transcriptDetail === "compact" ? compactBotHistory(visible) : visible,
+			// A bot chat folds a quiet turn its own way; anywhere else a bare NO_REPLY answer draws nothing.
+			botChat
+				? transcriptDetail === "compact"
+					? compactBotHistory(visible)
+					: visible
+				: withoutBareNoReply(visible),
 			transcriptDetail,
 			expandedProcessKeys,
 		);
