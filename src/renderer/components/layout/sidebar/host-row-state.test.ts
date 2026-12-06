@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { SessionSummary } from "../../../../shared/session-summary";
-import { hostSectionSummary, summaryRowState } from "./host-row-state";
+import { hostRowDeletable, hostSectionSummary, summaryRowState } from "./host-row-state";
 
 function summary(path: string, change: Partial<SessionSummary> = {}): SessionSummary {
 	return { sessionPath: path, tabId: path, cwd: "C:\\work", kind: "agent", status: "ready", agents: [], ...change };
@@ -67,5 +67,15 @@ describe("hostSectionSummary", () => {
 			summary("c"),
 		]);
 		expect(folded).toMatchObject({ running: 1, waiting: 1 });
+	});
+});
+
+describe("hostRowDeletable", () => {
+	it("offers Delete for a host's file or native session, whether or not a tab here holds it, never for a tab's row", () => {
+		expect(hostRowDeletable("/h/s.jsonl")).toBe(true);
+		expect(hostRowDeletable("momo-pending-1a2b")).toBe(true);
+		expect(hostRowDeletable("direct:00000000-0000-0000-0000-000000000000")).toBe(true);
+		expect(hostRowDeletable("momo-journal:abc")).toBe(true);
+		expect(hostRowDeletable("tab:t1")).toBe(false);
 	});
 });

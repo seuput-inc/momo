@@ -90,7 +90,8 @@ for (const shape of VIEWPORTS) {
 				});
 				expect((await composerGeometry(page)).box).toBe(idle.box);
 				await expect(list).toBeVisible();
-				await expect(list.locator("[data-lane-head]")).toHaveCount(2);
+				await expect(list.locator("[data-lane-head]")).toHaveCount(0);
+				await expect(list.locator("[data-queue-row]")).toHaveCount(10);
 				await expect(list.locator("[data-queue-policy]")).toHaveCount(0);
 				expect((await composerGeometry(page)).box).toBe(idle.box);
 				await shot(page, shape.name, look, "queue10-open");

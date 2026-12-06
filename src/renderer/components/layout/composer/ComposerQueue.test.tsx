@@ -149,24 +149,19 @@ describe("ComposerQueue", () => {
 		expect(document.querySelectorAll("[data-queue-row]")).toHaveLength(2);
 	});
 
-	it("shows one heading per lane, its count and its clear action", async () => {
+	it("lists the numbered rows straight under the header, with no lane subheader", async () => {
 		await mount([queued("s1", "steer first")], [queued("f1", "follow later"), queued("f2", "follow too")]);
 		expect(toggle()?.getAttribute("aria-expanded")).toBe("true");
-		const heads = () =>
-			(Array.from(document.querySelectorAll("[data-lane-head]")) as unknown as TestElement[]).map(
-				head => head.textContent,
-			);
-		expect(heads()).toEqual(["After next step1Clear", "After this turn2Clear"]);
+		expect(document.querySelector("[data-lane-head]")).toBeNull();
+		expect(document.querySelector("[data-lane-clear]")).toBeNull();
 		expect(document.querySelector("[data-queue-policy]")).toBeNull();
+		const list = document.querySelector("[data-queue-list]") as unknown as TestElement;
+		expect(list.textContent).not.toContain("After this turn");
+		expect(list.textContent).not.toContain("After next step");
 		const rows = Array.from(document.querySelectorAll("[data-queue-row]")) as unknown as TestElement[];
 		expect(rows.map(row => row.textContent?.slice(0, 2))).toEqual(["1.", "2.", "3."]);
 		expect(rows.map(row => row.getAttribute("data-lane"))).toEqual(["steering", "followUp", "followUp"]);
-	});
-
-	it("skips the heading of an empty lane", async () => {
-		await mount([], [queued("f1", "only follow")]);
-		const heads = Array.from(document.querySelectorAll("[data-lane-head]")) as unknown as TestElement[];
-		expect(heads.map(head => head.getAttribute("data-lane-head"))).toEqual(["followUp"]);
+		expect(document.querySelectorAll("[data-queue-clear]")).toHaveLength(1);
 	});
 
 	it("names every row action by the start of its message", async () => {
@@ -298,14 +293,6 @@ describe("ComposerQueue", () => {
 		expect(queueClear).toHaveBeenCalledWith("steering");
 		expect(queueClear).toHaveBeenCalledWith("followUp");
 		expect(settled).toHaveBeenCalledTimes(1);
-	});
-
-	it("clears one lane from its heading and keeps the other", async () => {
-		await mount([queued("s1", "one")], [queued("f1", "two")]);
-		const clear = document.querySelector('[data-lane-clear="followUp"]') as unknown as TestElement;
-		await click(clear);
-		expect(queueClear).toHaveBeenCalledWith("followUp");
-		expect(queueClear).not.toHaveBeenCalledWith("steering");
 	});
 
 	it("tells where an edit landed: the pill reads Edited · now last and the row carries the note", async () => {

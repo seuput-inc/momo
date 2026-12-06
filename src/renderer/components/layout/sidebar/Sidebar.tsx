@@ -137,6 +137,7 @@ import {
 	botFacts,
 	botMatches,
 	botWorkerChildren,
+	botWorkRuns,
 	remoteBotTree,
 	withoutBotFolders,
 	withoutBotWorkers,
@@ -2967,11 +2968,22 @@ export function Sidebar({
 						unread: state.done,
 					};
 				});
-				const needing = itemsNeedingYou(listedBotItems(botsState, bot.device, bot.id), null, Date.now()).length;
+				const items = listedBotItems(botsState, bot.device, bot.id);
+				const needing = itemsNeedingYou(items, null, Date.now()).length;
+				// Its work no chat row here shows: a paired host's chats, a worker in a project, an item In progress, a
+				// chat no row lists yet; read from the summaries of the computer it lives on, as every row is.
+				const busyElsewhere = botWorkRuns(
+					bot,
+					summariesOf({ summaries: allSummaries }, bot.device),
+					items,
+					bot.device
+						? sessionPathOptionsForPlatform(hosts.find(host => host.deviceId === bot.device)?.platform)
+						: undefined,
+				);
 				return [
 					{
 						bot,
-						facts: botFacts(bot, chats, needing),
+						facts: botFacts(bot, chats, needing, busyElsewhere),
 						chats: bot.device ? (
 							<Suspense fallback={null}>
 								<RemoteBotChats bot={bot} selectionOf={selectionOf} homeOnly={!byName} />
