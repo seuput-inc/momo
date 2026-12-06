@@ -36,6 +36,7 @@ import {
 } from "../../stores/session-runtime-context";
 import { createToolsStore, type ToolsStore } from "../../stores/tools";
 import { useUiStore } from "../../stores/ui";
+import { withoutBareNoReply } from "../chat/bots/quiet-turns";
 import { ProcessGroup } from "../chat/ChatStream";
 import {
 	buildHistoryRowKeys,
@@ -196,7 +197,7 @@ export const SubagentTranscript = memo(function SubagentTranscript({
 	// Rebuilt rows that did not change keep their object, so the memoized row components skip them.
 	const built = useRef<ReadonlyMap<string, HistoryRow>>(new Map());
 	const { rows, keys } = useMemo(() => {
-		const rowsNow = buildHistoryRows(messages, detail, NO_KEYS);
+		const rowsNow = buildHistoryRows(withoutBareNoReply(messages), detail, NO_KEYS);
 		const grouped = detail === "compact" ? rowsNow : (groupReadRows(rowsNow) as HistoryRow[]);
 		const rowKeys = buildHistoryRowKeys(grouped);
 		const reused = reuseTranscriptRows(built.current, grouped, rowKeys);
