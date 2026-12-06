@@ -75,6 +75,8 @@ jobs:
           bun-version: 1.4.4
       # Stages .cache/momo-bin (built on a cache miss), which the tests' core process runs.
       - uses: ./.github/actions/install
+        with:
+          native-profile: test
       # session-index.test.ts reads stock omp's session storage.
       - uses: ./.github/actions/install-omp
       - uses: ./.github/actions/native-parity
