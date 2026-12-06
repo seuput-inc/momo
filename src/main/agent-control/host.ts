@@ -311,9 +311,9 @@ export interface AgentControlHostDeps {
 		list(): Promise<SessionInfo[]>;
 		wakeResume?(sessionPath: string): Promise<ResumeHandle | null>;
 		/** Every session, or null while the index has read nothing (no usable omp yet). */
-		listKnown?(): Promise<SessionInfo[] | null>;
-		search(query: string, paths: string[]): Promise<SessionContentMatch[]>;
-		read(sessionPath: string): Promise<AgentMessage[]>;
+		listStored?(hidden: ReadonlySet<string>): Promise<AgentSessionRow[] | null>;
+		search(query: string, paths: string[], hidden: ReadonlySet<string>): Promise<SessionContentMatch[]>;
+		read(sessionPath: string, hidden: ReadonlySet<string>): Promise<AgentMessage[]>;
 		pace?(sessionPath: string): Promise<Pace | undefined>;
 		relist?(): void;
 	};
@@ -1620,20 +1620,22 @@ export class AgentControlRuntime {
 					if (query)
 						matches = await remote.request<SessionContentMatch[]>(device, "sessions.search", {
 							query,
+							forAgents: true,
 							scope: "global",
 						});
 				} else {
 					const sessions = deps.sessions;
 					if (!sessions) throw new Error("Stored sessions are not available here.");
 					// An index that has read nothing cannot vouch for a session open here: an error, so the listing is partial.
-					const known = sessions.listKnown ? await sessions.listKnown() : await sessions.list();
+					const known = sessions.listStored ? await sessions.listStored(hidden) : await sessions.list();
 					if (known === null)
 						throw new Error("This computer has not read its saved sessions yet; try again in a moment.");
 					rows = known;
 					if (query)
 						matches = await sessions.search(
 							query,
-							rows.map(row => row.path),
+							rows.filter(row => !row.agentHidden && !hidden.has(row.path)).map(row => row.path),
+							hidden,
 						);
 				}
 				const snippets = new Map((matches ?? []).map(match => [match.path, match.snippet]));
@@ -1658,7 +1660,8 @@ export class AgentControlRuntime {
 					const named =
 						needle !== undefined && `${row.title ?? ""} ${row.firstMessage}`.toLowerCase().includes(needle);
 					// A row its host hid from agents never matches a search: a hit would tell what it holds.
-					if (matches && (row.agentHidden || (!snippets.has(row.path) && !named))) return [];
+					const isHidden = row.agentHidden === true || (!device && hidden.has(row.path));
+					if (matches && (isHidden || (!snippets.has(row.path) && !named))) return [];
 					const tab = deps.pool.sessionOwner(row.path, device)?.tabId;
 					const open = tab ? undefined : elsewhere(row);
 					const snippet = snippets.get(row.path);
@@ -1673,7 +1676,7 @@ export class AgentControlRuntime {
 							modified: row.modified,
 							messages: row.messageCount,
 							status: row.status,
-							hidden: device ? row.agentHidden === true : hidden.has(row.path),
+							hidden: isHidden,
 							...(device ? { device, deviceName: deps.deviceName(device) } : {}),
 							...(tab ? { tabId: tab } : open ? { elsewhere: open } : {}),
 							...(snippet ? { snippet } : {}),
@@ -1691,7 +1694,7 @@ export class AgentControlRuntime {
 				}
 				const sessions = deps.sessions;
 				if (!sessions) return Promise.reject(new Error("Stored sessions are not available here."));
-				return sessions.read(session.path);
+				return sessions.read(session.path, this.#hiddenPaths());
 			},
 			sessionPace: async session => {
 				try {
