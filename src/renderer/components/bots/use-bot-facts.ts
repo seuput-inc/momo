@@ -7,6 +7,7 @@ import { useMemo } from "react";
 import { botFolderOf, botRowOwners } from "../../../shared/bot-row-owners";
 import { type Bot, itemsNeedingYou } from "../../../shared/bots";
 import { findSessionTab, sameSessionPath, sessionPathOptionsForPlatform } from "../../../shared/session-path-match";
+import { useHostSessionLists } from "../../hooks/use-host-session-lists";
 import { useSessionList } from "../../hooks/use-session-list";
 import { ATTENTION_LABEL_KEY } from "../../lib/attention";
 import { useT } from "../../lib/i18n";
@@ -26,6 +27,12 @@ export function useBotFacts(bots: readonly Bot[]): ReadonlyMap<string, BotFacts>
 	const tabs = useTabsStore(s => s.tabs);
 	const summaries = useHostedSessionsStore(s => s.summaries);
 	const hosts = usePairedHosts();
+	// A paired host's bot opens workers there: the host's list names each one's opener (`botWorkRuns`).
+	const botHosts = useMemo(() => [...new Set(bots.flatMap(bot => (bot.device ? [bot.device] : [])))], [bots]);
+	const hostLists = useHostSessionLists(
+		botHosts,
+		botHosts.filter(device => hosts.some(host => host.deviceId === device && host.state === "online")),
+	);
 	return useMemo(() => {
 		const now = Date.now();
 		return new Map(
@@ -64,9 +71,10 @@ export function useBotFacts(bots: readonly Bot[]): ReadonlyMap<string, BotFacts>
 					bot.device
 						? sessionPathOptionsForPlatform(hosts.find(host => host.deviceId === bot.device)?.platform)
 						: undefined,
+					bot.device ? hostLists.get(bot.device) : undefined,
 				);
 				return [botPageKey(bot.id, bot.device), botFacts(bot, chats, needing, busyElsewhere)] as const;
 			}),
 		);
-	}, [bots, sessions, state, tabs, summaries, hosts, t]);
+	}, [bots, sessions, state, tabs, summaries, hosts, hostLists, t]);
 }
