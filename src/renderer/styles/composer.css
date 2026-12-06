@@ -1225,12 +1225,6 @@ html[data-shell="phone"] [data-restored-label] {
 	white-space: nowrap;
 }
 
-@container omp-toolbar (max-width: 480px) {
-	.omp-composer-model-account {
-		display: none;
-	}
-}
-
 html[data-shell="phone"] [data-run-settings-trigger][data-approval="yolo"]::before {
 	content: "";
 	position: absolute;
