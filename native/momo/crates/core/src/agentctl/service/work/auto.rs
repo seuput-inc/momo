@@ -50,6 +50,9 @@ enum Cleanup {
     Throwaway,
     Merged,
     ItemClosed,
+    /// Its branch landed and its clean worktree went with the tab: the saved session would only name a folder that
+    /// is gone (the sidebar's `📁 폴더 없음` row), so it goes too.
+    Landed,
 }
 
 impl Cleanup {
@@ -58,6 +61,7 @@ impl Cleanup {
             Self::Throwaway => fate_by::THROWAWAY,
             Self::Merged => "Momo (its opener merged the worker’s branch)",
             Self::ItemClosed => "Momo (the bot closed its worker’s item)",
+            Self::Landed => "Momo (the worker’s branch landed and its worktree was removed)",
         }
     }
 }
@@ -109,8 +113,9 @@ impl AgentControl {
 
     /// `autoClose`: close the sessions `caller_tab_id` opened whose work has landed and that nobody is using
     /// (`auto_close_decision`): the tab closes the way the person's close does (the window refuses it for a tab in
-    /// use), the session file stays (a throwaway child's is deleted) and the opener's family keeps a row for it; the
-    /// worktree goes only when its branch is merged and it is clean. Called on tab activity and on a timer by
+    /// use), the session file stays (a throwaway, merged or item-closed child's is deleted, and so is one whose
+    /// landed worktree went with it) and the opener's family keeps a row for it; the worktree goes only when its
+    /// branch is merged and it is clean. Called on tab activity and on a timer by
     /// `AgentControlRuntime`; one pass per caller at a time.
     pub async fn auto_close(&self, caller_tab_id: &str) -> R<()> {
         let (tabs, caller) = {
@@ -332,13 +337,16 @@ impl AgentControl {
                     remove_worktree,
                     delete_session,
                 } => {
-                    self.auto_close_tab(
-                        caller,
-                        tab,
-                        remove_worktree,
-                        cleanup.filter(|_| delete_session),
-                    )
-                    .await?;
+                    // A worker whose landed, clean worktree goes with its tab retires whole: its saved session
+                    // goes too once git removed the worktree (`auto_close_tab_closing`). Not a problem verdict: that
+                    // session holds the only trace of the failure. Not a tab a relaunch restored either: only a
+                    // disposable one has its whole saved history read for the person's typing before the relaunch.
+                    let cleanup = cleanup.filter(|_| delete_session).or_else(|| {
+                        (remove_worktree && facts.result == Verdict::Ok && !tab.restored)
+                            .then_some(Cleanup::Landed)
+                    });
+                    self.auto_close_tab(caller, tab, remove_worktree, cleanup)
+                        .await?;
                 }
                 AutoCloseDecision::Keep(_) => self.nudge_silent(caller, tab, &facts).await?,
             }
