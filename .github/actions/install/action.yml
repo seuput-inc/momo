@@ -114,10 +114,8 @@ runs:
         path: ${{ runner.temp }}/electron-cache
         key: ${{ steps.electron-cache.outputs.cache-primary-key }}
 
-    # The shipped profile (native/momo/Cargo.toml: fat LTO, one codegen unit) compiles momo-core, one crate of about
-    # 400k lines, on a single LLVM thread: 29m33s on the 3-core macOS arm64 runner (release v0.8.0, run 47636509545)
-    # and 10-20 min on Linux and Windows, in every test job of a run. A test job never ships the bytes, so it builds
-    # the same sources without LTO, in 16 units and at opt-level 1. CARGO_PROFILE_* is part of the fingerprint below
+    # A test job never ships the bytes, so it builds the same sources without LTO, in 16 units and at opt-level 1
+    # (faster than `opt-level = "s"` on `momo-core`). CARGO_PROFILE_* is part of the fingerprint below
     # (scripts/build-native.ts) and of rust-cache's key, so the two profiles never share a cache entry and
     # `--check` still holds the staged binaries to this job's own settings.
     - name: The fast native profile for a test-only job

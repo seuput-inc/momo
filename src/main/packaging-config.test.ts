@@ -1810,6 +1810,42 @@ describe("workflows", () => {
 		expect(rustCache?.with?.["cache-on-failure"]).toBe(true);
 		// biome-ignore lint/suspicious/noTemplateCurlyInString: GitHub Actions expression matched as written
 		expect(rustCache?.with?.["shared-key"]).toBe("${{ inputs.shared-key }}");
+		// Root Cargo.toml profile edits must invalidate Swatinem/rust-cache via prefix-key (which applies even with shared-key).
+		expect(String(rustCache?.with?.["prefix-key"] ?? "")).toContain("native/momo/Cargo.toml");
+		expect(String(rustCache?.with?.["prefix-key"] ?? "")).toContain("native/momo/crates/tauri-shell/Cargo.toml");
+
+		// tauri-shell derives its cache key from build-tauri.ts --source-sha256 (immune to tauri-build's generated gen/).
+		const tauriShellText = actions.find(entry => entry.name === "actions/tauri-shell")?.text ?? "";
+		expect(tauriShellText).toContain("bun scripts/build-tauri.ts --source-sha256");
+		expect(tauriShellText).not.toContain("hashFiles(");
+
+		// release.yml splits macOS arm64 native checks across clippy, unit, and integration legs (all required by publish).
+		const release = parse(workflows.find(entry => entry.name === "release.yml")?.text ?? "") as {
+			jobs: Record<
+				string,
+				{
+					strategy?: {
+						matrix?: {
+							include?: Array<{ os?: string; name?: string; checks?: string; test_automation?: string }>;
+						};
+					};
+				}
+			>;
+		};
+		const nativeMacChecks = (release.jobs.native?.strategy?.matrix?.include ?? [])
+			.filter(entry => entry.os === "macos-latest")
+			.map(entry => entry.checks)
+			.sort();
+		expect(nativeMacChecks).toEqual(["clippy", "integration", "unit"]);
+		const binsLegs = (release.jobs.bins?.strategy?.matrix?.include ?? []).map(
+			entry => `${entry.os}:${entry.test_automation}`,
+		);
+		expect(binsLegs.sort()).toEqual([
+			"macos-latest:false",
+			"macos-latest:true",
+			"windows-latest:false",
+			"windows-latest:true",
+		]);
 
 		// mac-checks.yml delegates cleanly to native-check without forcing CARGO_INCREMENTAL=1.
 		const macChecks = parse(workflows.find(entry => entry.name === "mac-checks.yml")?.text ?? "") as {
