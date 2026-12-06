@@ -1253,3 +1253,136 @@ html[data-input="touch"] [data-context-size] > [data-setting-info] {
 	--hit-gap-x: 20px;
 	--hit-gap-y: 20px;
 }
+
+/* The work rail (WorkRail.tsx, #48): the composer's own first line while the side panel is closed. 32 px (30 px on a
+   phone) over one hairline, inside the box's border; parts are type alone parted by vertical hairlines, no pill and
+   no fill, the state marks in the `--sc-*` tones. The work board hangs from the whole rail (`.omp-work-strip-panel`). */
+.omp-work-rail {
+	position: relative;
+	display: flex;
+	align-items: stretch;
+	min-width: 0;
+	height: 32px;
+	flex-shrink: 0;
+	border-bottom: var(--sc-hairline) solid var(--sc-line);
+	border-start-start-radius: inherit;
+	border-start-end-radius: inherit;
+	color: var(--sc-text-secondary);
+	font-size: var(--sc-font-xs);
+	white-space: nowrap;
+}
+
+.omp-work-rail[data-phone] {
+	height: 30px;
+}
+
+/* Under a finger every part is a whole 36 px target of its own (its neighbours sit flush, so no part reaches past
+   its box: `--hit-gap-*` 0, work-card.css). */
+html[data-input="touch"] .omp-work-rail {
+	height: 36px;
+}
+
+.omp-work-rail-part {
+	display: flex;
+	align-items: center;
+	gap: var(--sc-space-1-5);
+	flex: none;
+	min-width: 0;
+	padding: 0 var(--sc-space-3);
+	border-inline-end: var(--sc-hairline) solid var(--sc-line);
+	color: inherit;
+	text-align: start;
+	transition: background-color var(--sc-duration-instant) var(--sc-ease-standard);
+}
+
+.omp-work-rail > :first-child {
+	border-start-start-radius: inherit;
+}
+
+button.omp-work-rail-part:hover {
+	background: var(--sc-hover);
+	color: var(--sc-text);
+}
+
+button.omp-work-rail-part:focus-visible,
+.omp-work-rail-line:focus-visible {
+	outline: var(--sc-focus-width) solid var(--sc-focus-ring);
+	outline-offset: -2px;
+}
+
+.omp-work-rail-part--flex {
+	flex: 1 1 0;
+}
+
+.omp-work-rail-part b {
+	color: var(--sc-text);
+	font-weight: var(--sc-weight-medium);
+}
+
+.omp-work-rail-part--act {
+	color: var(--sc-text);
+	font-weight: var(--sc-weight-medium);
+}
+
+.omp-work-rail-quiet {
+	min-width: 0;
+	overflow: hidden;
+	color: var(--sc-text-muted);
+	text-overflow: ellipsis;
+}
+
+.omp-work-rail-faint {
+	color: var(--sc-text-subtle);
+}
+
+.omp-work-rail-branch {
+	max-width: 18ch;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.omp-work-rail-icon {
+	width: var(--sc-icon-sm);
+	height: var(--sc-icon-sm);
+	flex: none;
+}
+
+.omp-work-rail [data-diff="added"] {
+	color: var(--sc-success);
+}
+
+.omp-work-rail [data-diff="removed"] {
+	color: var(--sc-danger);
+}
+
+.omp-work-rail-fill {
+	flex: 1 1 0;
+}
+
+.omp-work-rail-end {
+	display: flex;
+	align-items: stretch;
+	margin-inline-start: auto;
+}
+
+/* A phone's rail is one tap target that opens the work sheet; its parts sit unparted, the chevron at its end. */
+.omp-work-rail-line {
+	display: flex;
+	flex: 1 1 0;
+	align-items: stretch;
+	min-width: 0;
+	color: inherit;
+	text-align: start;
+	border-start-start-radius: inherit;
+}
+
+.omp-work-rail[data-phone] .omp-work-rail-part {
+	padding: 0 0 0 var(--sc-space-3);
+	border-inline-end: 0;
+}
+
+/* The phone's work sheet (WorkRailSheet.tsx): every control at least 40 px, for a thumb. */
+[data-sheet-kind="work-rail"] button {
+	min-height: 40px;
+	min-width: 40px;
+}

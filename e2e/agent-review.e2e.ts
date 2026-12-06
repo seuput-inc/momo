@@ -4,6 +4,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { type ElectronApplication, expect, type Page, test } from "@playwright/test";
 import { exitApp, launchApp, readRecords, untilAnswered } from "./harness";
+import { openWorkBoard } from "./work-rail";
 
 // Fan-out into git worktrees, then compare and merge (src/main/agent-control): the work board shows the children as
 // plain rows and no review section; the opener's agent lands them with the tools. The fake
@@ -204,6 +205,8 @@ test("fan out into worktrees, compare, merge two through the tool, close a third
 
 	// The board has no review section and no Approve/Discard/Review buttons: the agent reviews and lands its own
 	// children with the tools. The children show only as "Opened sessions" status rows.
+	// The board opens from the composer's work rail (#48), the side panel closed first.
+	await openWorkBoard(page);
 	await expect(page.locator("[data-work-board-panel] [data-board-opened]")).toHaveCount(3, { timeout: 30_000 });
 	await expect(page.locator('[data-board-section="review"]')).toHaveCount(0);
 	await expect(page.locator("[data-review-child]")).toHaveCount(0);

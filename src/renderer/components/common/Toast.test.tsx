@@ -6,7 +6,7 @@ import { I18nProvider } from "../../lib/i18n";
 import { toast, useToastStore } from "../../stores/toast";
 
 const { document, window, Event, HTMLElement, Element, Node } = parseHTML("<html><body></body></html>");
-/** linkedom reports a subtree's attributes only with `childList`; the browser does without: the test delivers them. */
+/** Records what the stack observes: never the page's shell or work marks (no board or strip to measure). */
 const observers: Array<{ callback: () => void; options?: MutationObserverInit }> = [];
 class RecordingMutationObserver {
 	readonly entry: { callback: () => void; options?: MutationObserverInit };
@@ -106,55 +106,22 @@ describe("ToastStack", () => {
 		expect(cards()).toHaveLength(1);
 	});
 
-	it("on a phone starts under the work strip, never over its line", async () => {
+	it("keeps one place at the top on every shell, measuring nothing beside it (#48: no strip or docked board)", async () => {
+		vi.useFakeTimers();
 		document.documentElement.dataset.shell = "phone";
-		const chip = document.createElement("button");
-		chip.setAttribute("data-work-chip", "");
-		chip.getBoundingClientRect = () =>
-			({ top: 87, bottom: 115, height: 28, left: 0, right: 390, width: 390 }) as DOMRect;
-		document.body.appendChild(chip as never);
 		try {
 			await mount();
 			await act(async () => {
-				toast({ message: "Copied the link" });
+				toast({ message: "Copied the link", durationMs: Number.POSITIVE_INFINITY });
 			});
 			const stack = document.querySelector("[data-toast-stack]") as HTMLElement | null;
-			expect(stack?.style.getPropertyValue("--sc-toast-top")).toBe("123px");
+			expect(stack?.className).toContain("top-(--sc-toast-top)");
+			expect(stack?.style.getPropertyValue("--sc-toast-top")).toBe("");
+			expect(stack?.hasAttribute("data-toast-at")).toBe(false);
+			// Nothing watches the page for a board or a strip to step around.
+			expect(observers.some(observer => observer.options?.attributeFilter?.includes("data-shell"))).toBe(false);
 		} finally {
-			chip.remove();
 			delete document.documentElement.dataset.shell;
-		}
-	});
-
-	it("moves to the board's foot when a board docks at the right edge while a toast shows, with no timer left running", async () => {
-		vi.useFakeTimers();
-		Object.assign(window, { innerWidth: 1440 });
-		const pane = document.createElement("div");
-		pane.className = "omp-session-pane";
-		document.body.appendChild(pane as never);
-		try {
-			await mount();
-			await act(async () => {
-				toast({ message: "Copied", durationMs: Number.POSITIVE_INFINITY });
-			});
-			const stack = () => document.querySelector("[data-toast-stack]");
-			expect(stack()?.getAttribute("data-toast-at")).toBeNull();
-			// Nothing changes, nothing is measured: no interval runs beside the toast's own expiry.
-			const idle = vi.getTimerCount();
-			const board = document.createElement("aside");
-			board.setAttribute("data-work-board-panel", "");
-			board.getBoundingClientRect = () =>
-				({ top: 56, bottom: 800, height: 744, left: 1100, right: 1430, width: 330 }) as DOMRect;
-			pane.appendChild(board as never);
-			pane.setAttribute("data-work-board", "");
-			const marks = observers.find(observer => observer.options?.attributeFilter?.includes("data-work-board"));
-			expect(marks).toBeDefined();
-			await act(async () => marks?.callback());
-			await advance(0);
-			expect(stack()?.getAttribute("data-toast-at")).toBe("board-foot");
-			expect(vi.getTimerCount()).toBe(idle);
-		} finally {
-			pane.remove();
 		}
 	});
 });

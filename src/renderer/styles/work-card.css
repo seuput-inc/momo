@@ -1,4 +1,4 @@
-/* Work card: one hairline card under a running (or agent) group's summary.
+/* Work card: a running (or agent) group's head line and its steps on one hairline spine (no frame, #48).
    Head (status, what is happening now, the step toggle) → agent lanes → the current
    step's own surface in a fixed 160 px stage. Content
    stays colorless; only state marks (status, failures, diff counts) carry
@@ -11,23 +11,8 @@
 	min-width: 0;
 	/* Flush with the reply text and the composer: the card has no icon column to indent for. */
 	margin: var(--sc-space-1) 0 var(--sc-space-2);
-	border: var(--sc-hairline) solid var(--sc-line);
-	border-radius: var(--sc-radius-lg);
+	/* No frame (#48, lines not boxes): the card is its head line and its hairline spine. */
 	overflow: hidden;
-}
-
-/* Running: a thin light sweeps along the top edge (static under reduced motion). */
-
-.omp-live-step[data-state="running"]::before {
-	content: "";
-	position: absolute;
-	inset: 0 auto auto 0;
-	width: 40%;
-	height: 2px;
-	background: linear-gradient(90deg, transparent, var(--sc-accent), transparent);
-	transform: translateX(75%);
-	opacity: 0.55;
-	pointer-events: none;
 }
 
 .omp-live-step[data-nested="true"] {
@@ -1270,17 +1255,6 @@ button.omp-children-at-work-row:hover {
 	}
 }
 
-/* Transform, not background-position: the compositor moves it; no main-thread repaint per frame. */
-
-@keyframes omp-work-sweep {
-	from {
-		transform: translateX(-90%);
-	}
-	to {
-		transform: translateX(240%);
-	}
-}
-
 @keyframes omp-work-caret {
 	0%,
 	49% {
@@ -1299,10 +1273,6 @@ button.omp-children-at-work-row:hover {
 	to {
 		opacity: 0;
 	}
-}
-
-.omp-work-motion[data-state="running"]::before {
-	animation: omp-work-sweep calc(var(--sc-motion-loop) * 6) linear infinite;
 }
 
 .omp-work-motion .omp-work-card,
@@ -1373,7 +1343,6 @@ button.omp-children-at-work-row:hover {
 @media (prefers-reduced-motion: reduce) {
 	.omp-work-pulse,
 	.omp-work-status::after,
-	.omp-live-step::before,
 	.omp-work-motion .omp-work-narrative,
 	.omp-work-motion .omp-work-surface-content > *,
 	.omp-work-motion .omp-work-card,
@@ -1434,7 +1403,7 @@ html[data-shell="phone"] .omp-live-work-strip {
 	padding-inline: var(--sc-space-1-5);
 }
 
-html[data-shell] .omp-work-strip {
+html[data-shell] .omp-work-rail {
 	--hit-gap-x: 0px;
 	--hit-gap-y: 0px;
 }
