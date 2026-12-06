@@ -532,8 +532,11 @@ const LIT_MARKERS = ["litHtmlVersions", "litElementVersions", "reactiveElementVe
 // agent-to-agent message rows, context usage ring): measured 2,251,568 on CI run 47628222783 (+4,280 bytes);
 // v0.8.1 first-screen additions (dock routines & unlisted background work, bare NO_REPLY hide, bot working icon
 // across workers/items/remote hosts, sidebar bot drag reorder, normalized remote path matching, macOS titlebar):
-// measured 2,254,635 locally (+3,067 bytes); allow that measurement plus 80 bytes.
-const WEB_FIRST_SCREEN_JS_BYTES = 2_254_715;
+// measured 2,254,635 locally (+3,067 bytes);
+// 5.2 work surface redesign (#47 #48: default-open right panel width hook, composer 32px WorkRail for bot & project
+// sessions, mobile rail trigger, shared use-repository hook; WorkRailSheet, WorkSummaryPanel and BotInspectorHome stay
+// lazy): measured 2,311,346 locally (+56,711 bytes); allow that measurement plus 80 bytes.
+const WEB_FIRST_SCREEN_JS_BYTES = 2_311_426;
 
 // Bun's `builtinModules` also lists its own modules and stand-ins (`bun:*`, `ws`, `undici`), which the Node that
 // runs main (shipped beside the shell) does not have: a bundle importing `ws` at runtime must fail here, not pass
