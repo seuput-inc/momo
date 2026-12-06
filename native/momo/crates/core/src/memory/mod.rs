@@ -81,6 +81,10 @@ pub struct ProcessRow {
 #[serde(rename_all = "camelCase")]
 struct Params {
     timeout_ms: u64,
+    /// `memory.watchProcesses`: provider CLI processes whose Momo `momo mcp` bridge children to name as `bridges`
+    /// (`hibernate::momo_bridges`), which are no work of the session's.
+    #[serde(default)]
+    servers: Vec<u32>,
 }
 
 pub fn register(registry: &mut Registry) {
@@ -100,7 +104,16 @@ pub fn register(registry: &mut Registry) {
         Box::pin(async move {
             let params: Params = call.params()?;
             let rows = processes(params.timeout_ms, call.scope).await?;
-            Reply::json(&idle::WatchProcesses::new(&rows, cfg!(windows)))
+            let watch = idle::WatchProcesses::new(&rows, cfg!(windows));
+            if params.servers.is_empty() {
+                return Reply::json(&watch);
+            }
+            let mut reply =
+                serde_json::to_value(&watch).map_err(|e| Fault::new("internal", e.to_string()))?;
+            let servers = params.servers.iter().copied().collect();
+            let bridges = blocking(move || Ok(hibernate::momo_bridges(&rows, &servers))).await?;
+            reply["bridges"] = serde_json::json!(bridges);
+            Reply::json(&reply)
         })
     });
     hibernate::register(registry);

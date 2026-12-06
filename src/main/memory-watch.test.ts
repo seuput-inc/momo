@@ -9,6 +9,15 @@ import {
 } from "./memory-sampler";
 import { SAMPLE_MS, startMemoryWatch } from "./memory-watch";
 
+// The record is the core's (`procs.pressureRecord`); this test only needs it to read the tabs and answer.
+vi.mock("./memory-record", async importOriginal => ({
+	...(await importOriginal<typeof import("./memory-record")>()),
+	memoryRecord: vi.fn(async (snapshot: () => unknown) => {
+		snapshot();
+		return { top: [], sessions: [], sessionsMb: 0, momoMb: 0, otherMb: 0 };
+	}),
+}));
+
 vi.mock("./memory-sampler", () => ({
 	readMemory: vi.fn(),
 	watchProcesses: vi.fn(),

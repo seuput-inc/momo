@@ -1412,6 +1412,10 @@ struct CodexSessionRuntime {
     app_server_task: StdMutex<Option<tokio::task::JoinHandle<()>>>,
     exec_turn_task: StdMutex<Option<tokio::task::JoinHandle<()>>>,
     app_server_lease: StdMutex<Option<Arc<CodexServerLease>>>,
+    /// The leased `codex app-server`'s pid, registered under this lane for as long as the lease is held, so the
+    /// resources view counts the server under this tab even after a crash or a transport swap leased a new one
+    /// (the lane's reported pid is only the first lease's).
+    app_server_live: StdMutex<Option<crate::procs::live_cli::LiveCli>>,
     app_server_turns: StdMutex<AppServerTurnTracker>,
     /// The server's approval requests awaiting the person, by [`codex_request_key`].
     server_requests: StdMutex<HashMap<String, PendingServerRequest>>,
@@ -1474,6 +1478,7 @@ impl CodexSessionRuntime {
             app_server_task: StdMutex::new(None),
             exec_turn_task: StdMutex::new(None),
             app_server_lease: StdMutex::new(None),
+            app_server_live: StdMutex::new(None),
             app_server_turns: StdMutex::new(AppServerTurnTracker::default()),
             server_requests: StdMutex::new(HashMap::new()),
             active_turn: StdMutex::new(None),
@@ -1578,6 +1583,16 @@ impl CodexSessionRuntime {
             }
             None => {}
         }
+    }
+
+    /// Ends the resources view's count of the leased server under this lane.
+    fn forget_app_server_pid(&self) {
+        drop(
+            self.app_server_live
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .take(),
+        );
     }
 
     fn current_lease(&self) -> Option<Arc<CodexServerLease>> {
@@ -1770,6 +1785,7 @@ impl CodexSessionRuntime {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .take();
+        self.forget_app_server_pid();
         *self
             .thread_id
             .lock()
@@ -1805,6 +1821,7 @@ impl CodexSessionRuntime {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .take();
+        self.forget_app_server_pid();
         let my_gen = self.app_server_gen.load(Ordering::SeqCst);
         let aborted_turns = if abort_as_interrupted {
             self.on_app_server_exit(my_gen)
@@ -2375,6 +2392,13 @@ fn attach_app_server_lease(runtime: &Arc<CodexSessionRuntime>, lease: Arc<CodexS
     let my_server_gen = runtime.app_server_gen.fetch_add(1, Ordering::SeqCst) + 1;
     let queue = lease.queue();
     *runtime
+        .app_server_live
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(crate::procs::live_cli::register(
+        &runtime.spec.session_id,
+        lease.pid(),
+    ));
+    *runtime
         .app_server_lease
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(lease);
@@ -2905,6 +2929,9 @@ impl AgentAdapter for CodexCliAdapter {
                         return Err(err);
                     }
                 };
+                // Counted under this chat tab's row in the resources view until the child is reaped.
+                let live_cli =
+                    crate::procs::live_cli::register(&runtime.spec.session_id, child.id());
                 let stderr_task = spawn_bounded_stderr(child.stderr.take());
 
                 if let Some(mut stdin) = child.stdin.take() {
@@ -2925,6 +2952,7 @@ impl AgentAdapter for CodexCliAdapter {
                 let exec_handle = tokio::spawn(async move {
                     // Held until the turn's process has ended, then removed.
                     let _instructions = instructions;
+                    let _live_cli = live_cli;
                     let _images = images;
                     let mut parser = CodexStreamParser::new();
                     let reader = BufReader::new(stdout);
@@ -6234,6 +6262,71 @@ url = "http://127.0.0.1:9/mcp"
         );
     }
 
+    /// A `codex exec` turn's process is counted under its lane in the resources view while it runs (`procs::live_cli`,
+    /// as a `claude -p` turn's is), and no longer once it was reaped, so the tab's row never reads 0 B mid-turn.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_exec_turns_process_is_counted_under_its_lane_until_it_ends() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("turn.pid");
+        let gate = dir.path().join("gate");
+        let bin = dir.path().join("codex");
+        let script = format!(
+            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo \"codex-cli 0.172.0\"; exit 0; fi\ncat >/dev/null\necho $$ > \"{pid}\"\nwhile [ ! -e \"{gate}\" ]; do sleep 0.02; done\necho '{{\"type\":\"thread.started\",\"thread_id\":\"thr-live-1\"}}'\necho '{{\"type\":\"turn.completed\"}}'\n",
+            pid = pid_file.display(),
+            gate = gate.display()
+        );
+        std::fs::write(&bin, script).unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        const LANE: &str = "lane-codex-exec-live";
+        let adapter = CodexCliAdapter::with_binary(bin);
+        let mut spec = SessionSpec::new(LANE, dir.path());
+        spec.approval_mode = ApprovalMode::FullAccess;
+        let mut session = adapter.start(spec).await.unwrap();
+        let mut events = session.take_events().unwrap();
+        assert!(crate::procs::live_cli::of_lane(LANE).is_empty());
+
+        adapter
+            .send_turn(&session, TurnInput::text("count me"))
+            .await
+            .unwrap();
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+        let pid: u32 = loop {
+            if let Some(pid) = std::fs::read_to_string(&pid_file)
+                .ok()
+                .and_then(|text| text.trim().parse().ok())
+            {
+                break pid;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the turn never started"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        };
+        assert_eq!(crate::procs::live_cli::of_lane(LANE), [pid]);
+
+        std::fs::write(&gate, "").unwrap();
+        while let Some(ev) = tokio::time::timeout(std::time::Duration::from_secs(10), events.recv())
+            .await
+            .unwrap()
+        {
+            if matches!(ev, AgentEvent::TurnFinished { .. }) {
+                break;
+            }
+        }
+        while !crate::procs::live_cli::of_lane(LANE).is_empty() {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the reaped turn is still counted"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        adapter.stop(&mut session).await.unwrap();
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn codex_app_server_swap_ask_remember_to_ask_completes_next_turn_cleanly() {
@@ -6640,6 +6733,10 @@ done"#,
         );
         assert_ne!(sess_a.pid(), sess_b.pid());
         assert_eq!(adapter.shared_pool_stats(), (2, 0));
+        // Each lane counts its own server under its tab in the resources view (`procs::live_cli`).
+        let live = |lane: &str| crate::procs::live_cli::of_lane(lane);
+        assert_eq!(live("tab-codex-a"), Vec::from_iter(sess_a.pid()));
+        assert_eq!(live("tab-codex-b"), Vec::from_iter(sess_b.pid()));
         let spawned = || {
             std::fs::read_to_string(&spawns_log)
                 .unwrap()
@@ -6647,10 +6744,14 @@ done"#,
                 .count()
         };
         assert_eq!(spawned(), 2);
-        // Server OS env never inherits the per-tab tag or lease; each thread carries its own.
+        // Server OS env never inherits the lease (each thread carries its own); each per-session server carries its
+        // own tab's tag, so the tab's close ends its tree.
         let env_lines = std::fs::read_to_string(&env_log).unwrap();
-        assert!(
-            env_lines.lines().all(|line| line == "TAG= LEASE="),
+        let mut tags: Vec<&str> = env_lines.lines().collect();
+        tags.sort_unstable();
+        assert_eq!(
+            tags,
+            ["TAG=tag-a LEASE=", "TAG=tag-b LEASE="],
             "{env_lines}"
         );
         // Every process only ever sees ONE session's lease.
@@ -6708,6 +6809,8 @@ done"#,
         let (_, interrupted_reason) = collect_codex_turn(&mut events_a).await;
         assert_eq!(interrupted_reason, TurnFinishReason::Interrupted);
         adapter.stop(&mut sess_a).await.unwrap();
+        assert!(live("tab-codex-a").is_empty());
+        assert_eq!(live("tab-codex-b"), Vec::from_iter(sess_b.pid()));
 
         // Session B still runs cleanly on its own untouched server without respawning.
         adapter
