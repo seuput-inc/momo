@@ -15,7 +15,7 @@ import {
 } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { isConflictStatus, stagedState } from "../../../shared/git-status";
-import type { RpcGitChanges, RpcGitCompare, RpcGitDiff, RpcGitFingerprint } from "../../../shared/rpc-types";
+import type { RpcGitChanges, RpcGitCompare, RpcGitDiff } from "../../../shared/rpc-types";
 import { errorDetail } from "../../lib/error-detail";
 import { useFocusedScope } from "../../lib/focused-scope";
 import { useT } from "../../lib/i18n";
@@ -54,6 +54,7 @@ import { type ChangeScope, ScopeBar } from "./scm/ScopeBar";
 import { SourceControlBar } from "./scm/SourceControlBar";
 import { parseSubmoduleKey, SubmoduleBadges, selectionLabel } from "./scm/submodules";
 import { useScmAction } from "./scm/use-scm-action";
+import { REPOSITORY_WATCH_MS, readFingerprint } from "./use-repository";
 import { EDITABLE_KINDS, FileEditor } from "./viewers/FileEditor";
 import { FileIcon } from "./viewers/FileViewer";
 import { viewerKind } from "./viewers/file-kind";
@@ -66,23 +67,6 @@ export function statusName(file: { status: string; oldPath?: string }): ChangeSt
 	if (file.status.includes("D")) return "deleted";
 	if (file.status.includes("A")) return "added";
 	return "modified";
-}
-
-/** How often the open list asks git again while the window is visible. */
-export const REPOSITORY_WATCH_MS = 3000;
-
-/**
- * The checkout's fingerprint, or null when git could not answer (a failed poll never forces a reload). `root`
- * is the worktree root this tab's last full read reported, so main skips asking git for it on every poll.
- */
-export async function readFingerprint(rpc: TabRpc, root: string | null): Promise<string | null> {
-	try {
-		const response = await rpc.getGitFingerprint(root ?? undefined);
-		const data = response.success ? (response.data as RpcGitFingerprint | undefined) : undefined;
-		return typeof data?.fingerprint === "string" ? data.fingerprint : null;
-	} catch {
-		return null;
-	}
 }
 
 /**

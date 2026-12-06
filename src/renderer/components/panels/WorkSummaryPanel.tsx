@@ -17,13 +17,12 @@
  * checkout's fingerprint moves, polled while the window shows (as the Changes view does).
  */
 import { Check, Circle, Globe, Minus, Square, SquareTerminal, X } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
-import type { RpcGitChanges, RpcGitCompare } from "../../../shared/rpc-types";
+import { useMemo, useState } from "react";
 import { useBackgroundJobs, useJobsRead } from "../../hooks/use-background-jobs";
 import { formatDuration } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { useNowTick } from "../../lib/now-tick";
-import { type TabRpc, useTabRpc } from "../../lib/tab-rpc";
+import { useTabRpc } from "../../lib/tab-rpc";
 import { useSessionStore } from "../../stores/session";
 import { toastError } from "../../stores/toast";
 import { useTodoStore } from "../../stores/todo";
@@ -33,63 +32,13 @@ import { elapsedLabel } from "../layout/work-board/board-parts";
 import { type DevServer, devServers, type LastCheck } from "../layout/work-board/session-board";
 import { checkWords, useRecentChecks } from "../layout/work-board/use-turn-check";
 import { ChangeCounts, ChangeStatus } from "./PanelChrome";
-import { REPOSITORY_WATCH_MS, readFingerprint, statusName } from "./RepositoryChanges";
+import { statusName } from "./RepositoryChanges";
+import { type Repository, repositoryDiff, useRepository } from "./use-repository";
 
 /** Changed files the section lists before "N more files" (the rest are one tap away in Source Control). */
 export const WORK_CHANGES_ROWS = 8;
 /** Todos the section lists before "+N more". */
 export const WORK_TODO_ROWS = 10;
-
-interface Repository {
-	changes: RpcGitChanges | null;
-	compare: RpcGitCompare | null;
-}
-
-/** The checkout's uncommitted changes and its range against the base, read again whenever its fingerprint moves. */
-function useRepository(rpc: TabRpc): Repository {
-	const [repository, setRepository] = useState<Repository>({ changes: null, compare: null });
-	const fingerprint = useRef<string | null>(null);
-	const root = useRef<string | null>(null);
-	useEffect(() => {
-		let active = true;
-		let reading = false;
-		fingerprint.current = null;
-		root.current = null;
-		setRepository({ changes: null, compare: null });
-		const read = async () => {
-			if (reading || document.hidden) return;
-			reading = true;
-			try {
-				const next = await readFingerprint(rpc, root.current);
-				if (!active || (next !== null && next === fingerprint.current)) return;
-				const [changes, compare] = await Promise.all([
-					rpc.getGitChanges().catch(() => null),
-					rpc.command({ type: "get_git_compare" }).catch(() => null),
-				]);
-				if (!active) return;
-				fingerprint.current = next;
-				const changesData = changes?.success ? (changes.data as RpcGitChanges) : null;
-				root.current = changesData?.root ?? null;
-				setRepository({
-					changes: changesData,
-					compare: compare?.success ? ((compare.data as RpcGitCompare | null) ?? null) : null,
-				});
-			} finally {
-				reading = false;
-			}
-		};
-		void read();
-		const timer = window.setInterval(() => void read(), REPOSITORY_WATCH_MS);
-		const onVisible = () => void read();
-		document.addEventListener("visibilitychange", onVisible);
-		return () => {
-			active = false;
-			window.clearInterval(timer);
-			document.removeEventListener("visibilitychange", onVisible);
-		};
-	}, [rpc]);
-	return repository;
-}
 
 function WorktreeSection({ repository, cwd }: { repository: Repository; cwd: string }) {
 	const t = useT();
@@ -204,9 +153,7 @@ function ChangesSection({ repository }: { repository: Repository }) {
 	const { changes, compare } = repository;
 	const files = compare?.files ?? changes?.files ?? [];
 	if (files.length === 0) return null;
-	const added = files.reduce((sum, file) => sum + (file.added ?? 0), 0);
-	const removed = files.reduce((sum, file) => sum + (file.removed ?? 0), 0);
-	const capped = (compare ?? changes)?.truncated === true;
+	const { added, removed, capped } = repositoryDiff(repository);
 	const openDiff = () => useUiStore.getState().setPanelTab("diff");
 	const shown = files.slice(0, WORK_CHANGES_ROWS);
 	return (

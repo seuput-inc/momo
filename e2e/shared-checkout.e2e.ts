@@ -5,6 +5,7 @@ import * as path from "node:path";
 import { expect, type Page, test } from "@playwright/test";
 import type { ElectronApplication } from "playwright";
 import { exitApp, launchApp, recordsOfType } from "./harness";
+import { openWorkBoard, workBoardPanel } from "./work-rail";
 
 // Two sessions in one checkout (src/main/checkout-peers.ts, bridge modes/checkout-peers.ts): main tells each about
 // the other, one agent's `git add -A` is refused by the guard and it stages its own file by name, the other session's
@@ -175,14 +176,12 @@ test("an edit of a file the other session changed carries the overlap notice onc
 	expect(reverse).toMatch(/also changed: src\/a\.ts/);
 
 	await page.keyboard.press("ControlOrMeta+2");
-	// The board shows once the session has a todo list; it docks beside the transcript (`workBoardFits`) or sits in the status strip, opened.
+	// The board shows once the session has a todo list: it opens from the composer's work rail (#48), the side panel
+	// (open by itself on this wide window) closed first.
 	await page.evaluate(id => window.omp.rpc.commandForTab(id, { type: "bash", command: "fixture:todo" }), second);
 	await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setContentSize(1600, 900));
-	const docked = page.locator(".omp-work-board-slot [data-work-board-panel]");
-	const strip = page.locator("[data-work-chip]");
-	await expect(docked.or(strip).first()).toBeVisible({ timeout: 15_000 });
-	if ((await docked.count()) === 0) await strip.click();
-	const board = (await docked.count()) > 0 ? docked : page.locator("[data-work-strip-panel]");
+	await openWorkBoard(page);
+	const board = workBoardPanel(page);
 	const peers = board.locator("[data-board-session='peers']");
 	await expect(peers).toContainText("1 session in this checkout · 2 shared files", { timeout: 15_000 });
 	await peers.click();

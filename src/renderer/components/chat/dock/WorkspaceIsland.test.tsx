@@ -116,6 +116,19 @@ describe("WorkspaceIsland", () => {
 		expect(segment("agents")).not.toBeNull();
 	});
 
+	it("never floats beside the open side panel, which holds the session's work (#48: one fact, one place)", async () => {
+		useSubagentsStore.getState().setSnapshots([agent("a1", "running")]);
+		useUiStore.setState({ panelVisible: true });
+		try {
+			await mount();
+			expect(container.querySelector("[data-workspace-island]")).toBeNull();
+			await act(async () => useUiStore.setState({ panelVisible: false }));
+			expect(segment("agents")).not.toBeNull();
+		} finally {
+			useUiStore.setState({ panelVisible: false });
+		}
+	});
+
 	it("counts working and waiting agents and reveals them, leaving the session's own question to its card", async () => {
 		useSubagentsStore
 			.getState()

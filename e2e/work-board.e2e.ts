@@ -1,23 +1,24 @@
 /**
- * The work board on the fake omp: a wide session pane docks this session's live state in its right
- * margin — the running subagents and the todo list here — and shifts the transcript and composer
- * columns left together. It leaves when the pane gets narrow and when the side panel opens; the
- * sidebar's usage block lists every account, grouped by provider. The board's sections, ⌥B and its folds are
- * component-tested (WorkBoard, work-board-focus). Captures go to `MOMO_WORK_BOARD_CAPTURES`
- * (default: the test output directory).
+ * The session's work on the fake omp, in one place at a time (#47/#48, the 5.2 work surface): a wide window shows it
+ * in the side panel's Work view (open by itself) and draws nothing about it around the composer; a narrow one folds
+ * it into the composer's work rail, whose chevron opens the work board above the composer — the running subagents and
+ * the todo list here. The status bar's usage popover lists every account, grouped by provider. The board's sections,
+ * ⌥B and its folds are component-tested (WorkBoard, work-board-focus), the rail's parts too (WorkRail). Captures go to
+ * `MOMO_WORK_BOARD_CAPTURES` (default: the test output directory).
  */
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { type ElectronApplication, expect, type Locator, type Page, test } from "@playwright/test";
+import { type ElectronApplication, expect, type Page, test } from "@playwright/test";
 import { exitApp, launchApp, variants } from "./harness";
+import { closeSidePanel, dockedPanel, openWorkBoard, workRail } from "./work-rail";
 
 type Language = "en" | "ko";
 type Theme = "light" | "dark";
 
 const TEXT = {
-	en: { board: "Work board", closePanel: "Close side panel", now: "Now" },
-	ko: { board: "작업 현황", closePanel: "사이드 패널 닫기", now: "지금" },
+	en: { board: "Work board", now: "Now" },
+	ko: { board: "작업 현황", now: "지금" },
 } as const;
 
 interface Launched {
@@ -84,15 +85,9 @@ async function send(page: Page, text: string): Promise<void> {
 		.toBe("Local fixture reply");
 }
 
-async function left(locator: Locator): Promise<number> {
-	const box = await locator.boundingBox();
-	if (!box) throw new Error("expected a box");
-	return Math.round(box.x);
-}
-
 for (const language of variants(["en", "ko"] as const))
 	for (const theme of variants(["light", "dark"] as const))
-		test(`the work board docks in a wide pane and steps aside for a narrow one and the side panel (${language} ${theme})`, async () => {
+		test(`the work shows in the side panel on a wide window and in the composer's rail on a narrow one, never both (${language} ${theme})`, async () => {
 			test.setTimeout(180_000);
 			const text = TEXT[language];
 			const { app, page, root } = await launch(language, theme);
@@ -111,76 +106,63 @@ for (const language of variants(["en", "ko"] as const))
 				page.on("pageerror", error => errors.push(error.message));
 				const board = page.getByRole("complementary", { name: text.board });
 				const pane = page.locator(".omp-session-pane").first();
+				const work = page.locator("[data-work-summary-panel]");
 
-				// Nothing to show before the first turn: no board takes the margin.
+				// A wide window opens the side panel by itself; nothing of the work shows around the composer.
 				await expect(page.locator(".omp-composer-input").first()).toBeVisible({ timeout: 30_000 });
-				await expect(board).toHaveCount(0);
-				await expect(pane).not.toHaveAttribute("data-work-board", "");
+				await expect(dockedPanel(page)).toBeVisible();
+				await expect(workRail(page)).toHaveCount(0);
+				await expect(page.locator("[data-work-strip]")).toHaveCount(0);
 
-				// A finished turn that changed no file draws no "Changed" line.
+				// A running subagent and a todo list: the panel's Work view lists the todos; the composer stays bare (0 px).
 				await send(page, "hello");
-				await expect(page.locator("[data-transcript-kind]").first()).toBeVisible({ timeout: 30_000 });
-				await expect(board.locator('[data-board-session="changes"]')).toHaveCount(0);
-
-				// A running subagent and a todo list: the board appears with both.
 				await fixture(page, "fixture:subagents");
 				await fixture(page, "fixture:todo");
-				await expect(board).toBeVisible();
-				await expect(pane).toHaveAttribute("data-work-board", "");
-				await expect(board.getByRole("heading", { name: text.now, exact: true })).toBeVisible();
-				const explore = board.locator('[data-board-agent="sa-explore"]');
-				await expect(explore).toContainText("Map the settings code");
-				await expect(board.locator('[data-board-agent="sa-review"]')).toHaveCount(0);
-				// The plan's count is said once, by the bar in the plan's own header.
-				await expect(board.locator(".omp-work-board-progress")).toContainText("0/6");
-				await expect(board.locator('[data-board-section="plan"]')).toContainText("Fixture task 1");
-
-				// The board sits in the right margin, clear of the columns, which line up with each other.
-				const boardBox = await board.boundingBox();
-				const shell = page.locator(".omp-composer-shell").first();
-				const shellBox = await shell.boundingBox();
-				const paneBox = await pane.boundingBox();
-				if (!boardBox || !shellBox || !paneBox) throw new Error("expected the board, composer and pane");
-				expect(boardBox.x).toBeGreaterThanOrEqual(shellBox.x + shellBox.width);
-				expect(boardBox.x + boardBox.width).toBeLessThanOrEqual(paneBox.x + paneBox.width);
-				expect(boardBox.y).toBeGreaterThanOrEqual(paneBox.y);
-				// Columns line up; subpixel rounding of the shifted columns may differ by a pixel or two (the
-				// window's width on a hosted runner is odd, so each column's half pixel rounds its own way).
-				expect(
-					Math.abs((await left(page.locator(".omp-transcript-row").first())) - (await left(shell))),
-				).toBeLessThanOrEqual(2);
-				// The dock strips that say what the board says step aside while it shows.
+				await expect(work.locator('[data-panel-section="todos"]')).toContainText("0/6");
+				await expect(work.locator('[data-panel-section="todos"]')).toContainText("Fixture task 1");
+				await expect(workRail(page)).toHaveCount(0);
+				await expect(page.locator("[data-work-strip]")).toHaveCount(0);
 				await expect(page.locator("[data-workspace-island]")).toBeHidden();
 				await expect(page.locator('[data-dock-card="todo"]')).toBeHidden();
+				await expect(pane).not.toHaveAttribute("data-work-rail", "");
 				await capture("wide");
 
-				// A narrow window has no room, even beside a narrowed column (a 1000 px window's pane is about 750 px): the
-				// board goes, the columns centre again and the status strip says the plan and the running work in its
-				// place, so the dock's island and todo card still step aside.
+				// A narrow window hides the panel: the same work folds into the composer's first line, inside its border.
 				await resize(app, 1000, 900);
-				await expect(board).toHaveCount(0);
-				await expect(pane).not.toHaveAttribute("data-work-board", "");
-				await expect(page.locator("[data-work-strip]")).toBeVisible();
+				await expect(dockedPanel(page)).toBeHidden();
+				await expect(workRail(page)).toBeVisible();
+				await expect(pane).toHaveAttribute("data-work-rail", "");
+				await expect(workRail(page).locator('[data-rail-part="todos"]')).toContainText("0/6");
+				const railBox = await workRail(page).boundingBox();
+				const composerBox = await page.locator(".omp-composer-box").first().boundingBox();
+				if (!railBox || !composerBox) throw new Error("expected the rail and the composer");
+				expect(Math.round(railBox.height)).toBe(32);
+				expect(railBox.y).toBeGreaterThanOrEqual(composerBox.y);
+				expect(railBox.y + railBox.height).toBeLessThanOrEqual(composerBox.y + composerBox.height);
 				await expect(page.locator("[data-workspace-island]")).toBeHidden();
 				await expect(page.locator('[data-dock-card="todo"]')).toBeHidden();
 				await capture("narrow");
-				await resize(app, 1600, 900);
-				await expect(board).toBeVisible();
 
-				// Opening a subagent opens the side panel, and the board steps aside for it.
-				await explore.click();
-				await expect(page.locator("aside[data-docked]")).toBeVisible();
-				await expect(board).toHaveCount(0);
-				await expect(pane).not.toHaveAttribute("data-work-board", "");
-				await expect(page.locator("[data-work-strip]")).toBeVisible();
-				await expect(page.locator("[data-workspace-island]")).toBeHidden();
-				await expect(page.locator('[data-dock-card="todo"]')).toBeHidden();
-				await page.getByRole("button", { name: text.closePanel }).click();
-				await expect(page.locator("[data-workspace-island]")).toBeHidden();
-				await expect(page.locator('[data-dock-card="todo"]')).toBeHidden();
+				// The rail's chevron opens the board above the composer, with the running agents and the plan.
+				await openWorkBoard(page);
 				await expect(board).toBeVisible();
-				// No close: nothing would open it again.
+				await expect(board.getByRole("heading", { name: text.now, exact: true })).toBeVisible();
+				await expect(board.locator('[data-board-agent="sa-explore"]')).toContainText("Map the settings code");
+				await expect(board.locator('[data-board-section="plan"]')).toContainText("Fixture task 1");
+				const boardBox = await board.boundingBox();
+				if (!boardBox) throw new Error("expected the board");
+				expect(boardBox.y + boardBox.height).toBeLessThanOrEqual(composerBox.y + 1);
+				// No close: the chevron folds it again.
 				await expect(board.getByRole("button", { name: /hide|close|숨기기|닫기/i })).toHaveCount(0);
+				await capture("board");
+
+				// Wide again, the panel comes back by itself and the rail goes.
+				await resize(app, 1600, 900);
+				await expect(dockedPanel(page)).toBeVisible();
+				await expect(workRail(page)).toHaveCount(0);
+				// Closed by the person, the rail takes over beside the wide transcript.
+				await closeSidePanel(page);
+				await expect(workRail(page)).toBeVisible();
 				expect(errors).toEqual([]);
 			} finally {
 				await exitApp(app);
@@ -192,21 +174,21 @@ test("a 30-task plan's bar stays left of its count, and the count stays in the p
 	test.setTimeout(180_000);
 	const { app, page, root } = await launch("en", "light");
 	try {
-		// The docked board itself (a narrow pane shows a chip and sheet instead, which have no plan header line).
-		const board = page.locator("aside[data-work-board-panel]").first();
+		// The board above the composer, from the work rail's chevron (the side panel closed).
 		await send(page, "hello");
 		await fixture(page, "fixture:todo 30");
-		await expect(board.locator(".omp-work-board-progress")).toContainText("15/30");
-		// A window just wide enough for the board to dock, and a wide one; then each again with large text.
+		// A narrow window and a wide one; then each again with large text.
 		for (const fontSize of [15, 20])
-			for (const width of [1400, 1920]) {
+			for (const width of [1000, 1920]) {
 				await page.evaluate(size => {
 					const scaled = `${size}px`;
 					document.body.style.fontSize = scaled;
 					document.documentElement.style.setProperty("--gui-font-size", scaled);
 				}, fontSize);
 				await resize(app, width, 900);
-				await expect(board, `board docked at ${width} px, ${fontSize} px text`).toBeVisible();
+				const board = await openWorkBoard(page);
+				await expect(board, `board open at ${width} px, ${fontSize} px text`).toBeVisible();
+				await expect(board.locator(".omp-work-board-progress")).toContainText("15/30");
 				const geometry = await board.locator('[data-board-section="plan"] .omp-work-board-title').evaluate(head => {
 					const bar = head.querySelector("[data-progress-segments]");
 					const count = head
@@ -317,7 +299,7 @@ for (const language of variants(["en", "ko"] as const))
 			}
 		});
 
-async function expectPromptRoom(page: Page, hasStrip: boolean) {
+async function expectPromptRoom(page: Page, hasRail: boolean) {
 	await expect(async () => {
 		const bounds = await page.locator(".omp-session-pane").evaluate(pane => {
 			const transcript = pane.querySelector(".omp-transcript-editorial")?.getBoundingClientRect();
@@ -329,7 +311,7 @@ async function expectPromptRoom(page: Page, hasStrip: boolean) {
 			return {
 				transcript: transcript.height,
 				gap: region.top - transcript.bottom,
-				strip: pane.querySelector(".omp-work-strip")?.getBoundingClientRect().height ?? 0,
+				rail: pane.querySelector("[data-work-rail-line]")?.getBoundingClientRect().height ?? 0,
 				card: Number.parseFloat(getComputedStyle(card).height), // Before the entrance transform.
 				dockCards: dock?.querySelector('[data-testid="workspace-dock"]')?.getBoundingClientRect().height ?? 0,
 				room: Number.parseFloat(ask.style.getPropertyValue("--sc-prompt-room")),
@@ -337,15 +319,16 @@ async function expectPromptRoom(page: Page, hasStrip: boolean) {
 		});
 		const numbers = JSON.stringify(bounds);
 		expect(bounds.transcript, numbers).toBeGreaterThanOrEqual(240);
-		expect(bounds.strip > 0, numbers).toBe(hasStrip);
-		expect(Math.abs(bounds.gap - bounds.strip), numbers).toBeLessThanOrEqual(1);
+		// The rail is the composer's own first line: it takes no row between the transcript and the composer.
+		expect(bounds.rail > 0, numbers).toBe(hasRail);
+		expect(Math.abs(bounds.gap), numbers).toBeLessThanOrEqual(1);
 		// The card can reclaim the dock's scrolling cards and the transcript above its floor, in this same layout.
 		const ceiling = Math.floor(bounds.card + bounds.dockCards + bounds.transcript - 240);
 		expect(Math.abs(bounds.room - ceiling), numbers).toBeLessThanOrEqual(1);
 	}).toPass({ timeout: 5_000 });
 }
 
-test("after a session switch in the same tab, the room above the composer follows the work strip coming and going (en light)", async () => {
+test("after a session switch in the same tab, the room above the composer stays whole with the side panel open or the work rail shown (en light)", async () => {
 	test.setTimeout(180_000);
 	const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-work-board-switch-")));
 	const [project, desktop, agent] = ["project", "desktop", "agent"].map(name => path.join(root, name));
@@ -400,21 +383,21 @@ test("after a session switch in the same tab, the room above the composer follow
 		expect((await page.evaluate(() => window.omp.tabs.list()))[0]?.tabId).toBe(tab?.tabId);
 		await expect(page.getByText("Earlier answer")).toBeVisible({ timeout: 30_000 });
 
-		// A plan and an 8-option question: the board docks beside the pane, no strip; the transcript keeps its floor.
+		// A plan and an 8-option question beside the open side panel: no rail; the transcript keeps its floor.
 		await fixture(page, "fixture:todo");
 		await fixture(page, "fixture:select 8");
 		await expect(page.locator("[data-prompt-card]")).toContainText("Follow-up 8");
-		await expect(page.locator("aside[data-work-board-panel]")).toBeVisible();
+		await expect(dockedPanel(page)).toBeVisible();
 		await expectPromptRoom(page, false);
 
-		// The side panel takes the board's margin: the strip occupies its own row above the dock.
+		// The panel closed: the rail is the composer's first line, and the room above stays the same.
 		await page.keyboard.press("ControlOrMeta+j");
-		await expect(page.locator("[data-work-strip]")).toBeVisible();
+		await expect(workRail(page)).toBeVisible();
 		await expectPromptRoom(page, true);
 
-		// Closed again: the strip goes and the room comes back.
+		// Open again: the rail goes.
 		await page.keyboard.press("ControlOrMeta+j");
-		await expect(page.locator("[data-work-strip]")).toHaveCount(0);
+		await expect(workRail(page)).toHaveCount(0);
 		await expectPromptRoom(page, false);
 		expect(errors).toEqual([]);
 	} finally {

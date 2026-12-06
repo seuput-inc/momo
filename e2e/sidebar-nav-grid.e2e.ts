@@ -14,6 +14,7 @@ import { createServer, type ViteDevServer } from "vite";
 import { RAIL_PX } from "../src/shared/boot-shell-geometry";
 import { expectTouchInput, reassertTouch } from "./fixture/touch-emulation";
 import { animationsDone, hitSizes } from "./harness";
+import { openWorkBoard } from "./work-rail";
 
 const SHOTS = process.env.MOMO_SIDEBAR_NAV_SHOTS;
 
@@ -130,8 +131,9 @@ test("Korean sidebar defaults before and after on desktop and at 390 px", async 
 				expect(named.map(item => item.label)).toEqual(labels.map(label => expect.stringMatching(label)));
 			}
 			if (!phone) {
-				// The menu is ready before the board's session reads finish on a cold page.
-				const board = page.locator("[data-work-board-panel]:visible");
+				// The menu is ready before the board's session reads finish on a cold page. The board opens from the
+				// composer's work rail (#48), the side panel closed first.
+				const board = await openWorkBoard(page);
 				await expect(board.locator("[data-board-spend-cost]")).toBeVisible();
 				for (const row of ["unlanded", "check", "branch"])
 					await expect(board.locator(`[data-board-session="${row}"]`)).toBeVisible();

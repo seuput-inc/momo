@@ -31,15 +31,15 @@ test.describe.configure({ retries: 1 });
 type Shell = "phone" | "tablet-portrait" | "tablet-landscape";
 
 // `drawer`: the session list waits behind a menu button. A portrait tablet from 800 px (the iPad Pro 11's 834)
-// docks it as a second pane beside the transcript, as the landscape one does. `boardDocks`: the session pane is
-// wide enough for the docked work board (landscape only; the strip elsewhere).
-const DEVICES: ReadonlyArray<{ name: string; shell: Shell; drawer: boolean; boardDocks: boolean }> = [
-	{ name: "iPhone 15", shell: "phone", drawer: true, boardDocks: false },
-	{ name: "Pixel 8", shell: "phone", drawer: true, boardDocks: false },
+// docks it as a second pane beside the transcript, as the landscape one does. None of them opens the side panel by
+// itself (under 1200 px), so each shows the session's work on the composer's work rail (#48).
+const DEVICES: ReadonlyArray<{ name: string; shell: Shell; drawer: boolean }> = [
+	{ name: "iPhone 15", shell: "phone", drawer: true },
+	{ name: "Pixel 8", shell: "phone", drawer: true },
 	// Upright, 834 px under a finger: under the 860 px both docked sides and the session's 320 need, so the list is a
 	// drawer (hooks/shell-queries.ts `TABLET_DRAWER_QUERY`).
-	{ name: "iPad Pro 11", shell: "tablet-portrait", drawer: true, boardDocks: false },
-	{ name: "iPad Pro 11 landscape", shell: "tablet-landscape", drawer: false, boardDocks: true },
+	{ name: "iPad Pro 11", shell: "tablet-portrait", drawer: true },
+	{ name: "iPad Pro 11 landscape", shell: "tablet-landscape", drawer: false },
 ];
 
 const ENGINES: ReadonlyArray<{ name: string; type: BrowserType }> = [
@@ -364,42 +364,31 @@ for (const { engine, device } of variants(
 			await page.context().close();
 		});
 
-		test("the work board is a strip that expands in place where it cannot dock", async () => {
+		test("the work rail is the composer's first line; its chevron expands the board above the composer", async () => {
 			const page = await openHarness(browser, device.name, { theme: "light", lang: "en" });
+			const rail = page.locator("[data-work-rail-line]");
 			const chip = page.locator('[data-work-chip=""]');
-			if (device.boardDocks) {
-				// Sideways, the 946 px pane keeps 601 px of text beside a 264 px board (work-board.ts `workBoardDocks`):
-				// the board docks beside the transcript and no strip shows.
-				await expect(page.locator(".omp-work-board-slot [data-work-board-panel]")).toBeVisible();
-				await expect(page.locator(".omp-session-pane[data-work-board]")).toHaveCount(1);
-				await expect(chip).toHaveCount(0);
-				return;
-			}
-			// Every other shell's pane cannot dock the board, so it shows the strip: never nothing.
-			await expect(chip).toBeVisible();
-			// The strip sits right under the header, says the plan's progress, and the dock's todo card is hidden beside
-			// it; the composer rests right above the bottom safe area. A phone's strip says a line per running thing (up to
-			// what the height leaves, `data-lines`): one line is ≤ 36 px, two ≤ 44 px (42.4 measured), each line whole.
-			const stripBox = await chip.boundingBox();
-			const headerBox = await page.locator("header.omp-topbar").boundingBox();
-			const lines = Number((await chip.getAttribute("data-lines")) ?? "1");
-			expect(stripBox?.height).toBeLessThanOrEqual(lines > 1 ? 44 : 36);
-			expect(await chip.evaluate(element => element.scrollHeight - element.clientHeight)).toBeLessThanOrEqual(0);
-			expect((stripBox?.y ?? 99) - ((headerBox?.y ?? 0) + (headerBox?.height ?? 0))).toBeLessThanOrEqual(8);
-			await expect(chip).toContainText("1/3");
-			await expect(page.locator('[data-dock-card="todo"]:visible')).toHaveCount(0);
+			// The rail sits inside the composer's border, on its first line: a whole 36 px target under a finger, the
+			// plan's share on it, and the dock's todo card hidden beside it; the composer rests right above the bottom
+			// safe area.
+			await expect(rail).toBeVisible();
+			const railBox = await settledBox(rail);
 			const composerBox = await page.locator(".omp-composer-box").boundingBox();
+			if (!composerBox) throw new Error("no composer");
+			expect(railBox.height).toBeLessThanOrEqual(36.5);
+			expect(railBox.y).toBeGreaterThanOrEqual(composerBox.y);
+			expect(railBox.y + railBox.height).toBeLessThanOrEqual(composerBox.y + composerBox.height);
+			await expect(rail.locator('[data-rail-part="todos"]')).toContainText("1/3");
+			await expect(page.locator('[data-dock-card="todo"]:visible')).toHaveCount(0);
+			await expect(page.locator("[data-workspace-island]:visible")).toHaveCount(0);
 			const viewport = page.viewportSize();
-			expect((viewport?.height ?? 0) - ((composerBox?.y ?? 0) + (composerBox?.height ?? 0))).toBeLessThan(24);
-			// A tap expands the strip itself into the board, under the header: no sheet, no scrim, and the transcript
-			// stays visible and takes taps right below the panel.
+			expect((viewport?.height ?? 0) - (composerBox.y + composerBox.height)).toBeLessThan(24);
+			// The chevron expands the board above the composer: no sheet, no scrim, and nothing beside the columns moves.
 			const panel = page.locator("[data-work-strip-panel]");
 			await expect(panel).toHaveCount(0);
-			// The panel is not the docked board: it must not reserve room beside the columns (`data-work-board`).
 			const columns = async () => ({
 				row: (await page.locator("[data-transcript-kind]").first().boundingBox())?.width ?? 0,
 				composer: (await page.locator(".omp-composer-box").boundingBox())?.width ?? 0,
-				marked: await page.locator(".omp-session-pane[data-work-board]").count(),
 			});
 			const closedColumns = await columns();
 			await chip.click();
@@ -415,7 +404,6 @@ for (const { engine, device } of variants(
 			);
 			await expect(panel.locator("[data-todo-status]").first()).toBeVisible();
 			await expect(panel.locator('[data-board-summary="current"]')).toHaveCount(1);
-			await expect(panel).toBeVisible();
 			// The plan's bar opens across its header's width: it once fell into a grid's first `auto` column and shrank to
 			// its 24 px floor.
 			const plan = await panel.locator("[data-board-section='plan'] .omp-work-board-title").evaluate(head => ({
@@ -423,46 +411,51 @@ for (const { engine, device } of variants(
 				bar: head.querySelector("[data-progress-segments]")?.getBoundingClientRect().width ?? 0,
 			}));
 			expect(plan.bar).toBeGreaterThan(plan.head * 0.5);
-			// The harness session's Current work rows (a lazy chunk, the branch's not-in-main read) land after the panel opens and grow it: measure
-			// the panel once they are in, or a tap "below" it lands inside.
-			await expect(panel.locator("[data-board-section='current']")).toBeVisible();
 			await expect(page.locator("[data-sheet-placement]")).toHaveCount(0);
 			const panelBox = await settledBox(panel);
 			const openColumns = await columns();
-			expect(openColumns.marked).toBe(0);
 			expect(Math.abs(openColumns.row - closedColumns.row)).toBeLessThanOrEqual(2);
 			expect(Math.abs(openColumns.composer - closedColumns.composer)).toBeLessThanOrEqual(2);
-			const headerBottom = (headerBox?.y ?? 0) + (headerBox?.height ?? 0);
-			expect(panelBox.y).toBeGreaterThanOrEqual(headerBottom);
+			// Above the composer, never over it: the composer's field still takes its taps.
+			expect(panelBox.y + panelBox.height).toBeLessThanOrEqual(composerBox.y + 1);
 			expect(panelBox.height).toBeLessThanOrEqual((viewport?.height ?? 0) * 0.5 + 1);
-			const transcript = page.locator("[data-transcript-kind]");
-			await expect(transcript.first()).toBeVisible();
-			// Below the panel the hit test lands on the transcript's own content, not on a backdrop.
-			const below = await page.evaluate(
+			const field = await page.evaluate(
 				y => {
-					const x = window.innerWidth / 2;
-					const hit = document.elementFromPoint(x, y);
-					return { inPanel: !!hit?.closest("[data-work-strip]"), inPane: !!hit?.closest(".omp-session-pane") };
+					const hit = document.elementFromPoint(window.innerWidth / 2, y);
+					return !!hit?.closest(".omp-composer-box") && !hit?.closest("[data-work-strip-panel]");
 				},
-				panelBox.y + panelBox.height + 6,
+				composerBox.y + composerBox.height - 12,
 			);
-			expect(below).toEqual({ inPanel: false, inPane: true });
-			// Tapping the strip again collapses it.
+			expect(field).toBe(true);
+			// The chevron again collapses it; a tap outside (the composer's field) too; and the back gesture.
 			await chip.click();
 			await expect(panel).toHaveCount(0);
 			await expect(chip).toHaveAttribute("aria-expanded", "false");
-			// A tap on the transcript (outside) collapses it too, and still reaches the transcript. Below the panel's
-			// height cap (50dvh), not the box measured at the first open: this open's rows (Current work's reads, the
-			// jobs poll) may land later and grow it, and under load a tap at the old bottom landed inside (seen 1 in 6
-			// on iPad Pro 11, 359 px then 388–403 px tall).
 			await chip.click();
 			await expect(panel).toBeVisible();
-			await page.mouse.click((viewport?.width ?? 0) / 2, panelBox.y + (viewport?.height ?? 0) * 0.5 + 8);
+			await page.locator(".omp-composer-box textarea").first().click();
 			await expect(panel).toHaveCount(0);
 			await chip.click();
 			await expect(panel).toBeVisible();
 			await page.goBack();
 			await expect(panel).toHaveCount(0);
+			// A phone's rail is one tap target that pulls the panel's own view up as a bottom sheet, every control 40 px.
+			if (device.shell === "phone") {
+				await page.locator("[data-rail-open-sheet]").click();
+				const sheet = page.locator('[data-sheet-kind="work-rail"]');
+				await expect(sheet).toBeVisible();
+				await expect(sheet.locator("[data-work-summary-panel], [data-inspector-bot]").first()).toBeVisible();
+				const small = await sheet.evaluate(
+					element =>
+						[...element.querySelectorAll("button")]
+							.filter(button => button.getClientRects().length > 0)
+							.map(button => button.getBoundingClientRect())
+							.filter(box => box.height < 40).length,
+				);
+				expect(small).toBe(0);
+				await page.goBack();
+				await expect(sheet).toHaveCount(0);
+			}
 			await page.context().close();
 		});
 
@@ -715,13 +708,11 @@ for (const { engine, device } of variants(
 						await page.goBack();
 						await expect(drawer(page)).toHaveCount(0);
 					}
-					if (device.shell !== "tablet-landscape") {
-						await page.locator('[data-work-chip=""]').click();
-						await expect(page.locator("[data-work-strip-panel]")).toBeVisible();
-						await capture(page, "board", tag);
-						await page.goBack();
-						await expect(page.locator("[data-work-strip-panel]")).toHaveCount(0);
-					}
+					await page.locator('[data-work-chip=""]').click();
+					await expect(page.locator("[data-work-strip-panel]")).toBeVisible();
+					await capture(page, "board", tag);
+					await page.goBack();
+					await expect(page.locator("[data-work-strip-panel]")).toHaveCount(0);
 					await panelButton(page).click();
 					await capture(page, "panel", tag);
 					await page.context().close();

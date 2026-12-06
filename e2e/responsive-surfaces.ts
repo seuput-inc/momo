@@ -310,8 +310,8 @@ async function openPanelView(page: Page, look: Look, view: "diff" | "files" | "t
 }
 
 /**
- * Closes the side panel a surface opened, by the panel's own close button. The open panel takes the place the work
- * board docks in, so the board of the surface after it folds into its strip.
+ * Closes the side panel a surface opened (or a wide window opened by itself), by the panel's own close button: the
+ * session's work then folds into the composer's work rail, whose chevron opens the board.
  */
 async function closePanelView(page: Page): Promise<void> {
 	const close = page.locator("[data-panel-close]:visible").first();
@@ -440,23 +440,22 @@ async function updater(page: Page, status: Record<string, unknown>): Promise<voi
 
 const isPhone = (look: Look): boolean => look.width < 600;
 /**
- * Where the work board is its strip, not docked beside the transcript (`workBoardDocks`, work-board.ts): every phone,
- * tablet in portrait and the 1024 px tablet sideways keep the strip; an iPad from 1133 sideways and every desktop
- * window from 1100 dock it beside a column narrowed for it.
+ * The busy board's disclosure: the chevron at the end of the composer's work rail (#48), drawn while the side panel is
+ * closed. The harness's `?board=busy` lands its turn, question and goal together 1.5 s after boot (dev-harness/boot.ts),
+ * so there it waits for the question; the parity sheet's `board` session asks none (the Escape each view presses before
+ * it shows a session would answer it), so there it waits for its running work.
  */
-const boardIsStrip = (look: Look): boolean => look.width < 1100;
-/**
- * The busy board a board surface waits for, as a strip (`chip`) or docked. The harness's `?board=busy` lands its
- * turn, question and goal together 1.5 s after boot (dev-harness/boot.ts), so there both wait for the question; the
- * parity sheet's `board` session asks none (the Escape each view presses before it shows a session would answer it),
- * so there they wait for its running work.
- */
-function busyBoard(page: Page): { chip: Locator; docked: Locator } {
+function busyBoard(page: Page): Locator {
 	const harness = page.url().includes("board=busy");
-	return {
-		chip: page.locator(harness ? "[data-work-chip][data-state='waiting']" : "[data-work-chip]").first(),
-		docked: page.locator(`.omp-work-board-slot [data-board-section='${harness ? "needs" : "now"}']`).first(),
-	};
+	return page.locator(harness ? "[data-work-chip][data-state='waiting']" : "[data-work-chip]").first();
+}
+
+/** Opens the busy board from the work rail: the side panel (open by itself on a wide window) closed first. */
+async function openBusyBoard(page: Page): Promise<void> {
+	await closePanelView(page);
+	const chip = busyBoard(page);
+	await chip.waitFor({ state: "visible", timeout: 15_000 });
+	if ((await chip.getAttribute("aria-expanded")) !== "true") await chip.click();
 }
 /** The host's sheets are the paired web page's (`WebHostUi` renders nothing in the desktop app). */
 const webPage = (look: Look): boolean => look.device !== "electron";
@@ -1846,19 +1845,9 @@ export const SURFACES: readonly Surface[] = [
 	{
 		id: "board-strip",
 		area: "A",
-		title: "Work board strip (busy session, ?board=busy), expanded: under the header on a phone, above the composer elsewhere, where the pane cannot dock the board (docked: board-strip-open)",
+		title: "Work board (busy session, ?board=busy), expanded from the work rail's chevron above the composer, the side panel closed",
 		query: "&board=busy",
-		when: boardIsStrip,
-		open: async (page, look) => {
-			const { chip, docked } = busyBoard(page);
-			await chip.or(docked).first().waitFor({ state: "visible", timeout: 15_000 });
-			// A window wide enough docks the board (the parity sheet's): the side panel takes its place, so the strip shows.
-			if ((await chip.count()) === 0) {
-				await openPanelView(page, look, "diff");
-				await chip.waitFor({ state: "visible", timeout: 15_000 });
-			}
-			if ((await chip.getAttribute("aria-expanded")) !== "true") await chip.click();
-		},
+		open: openBusyBoard,
 		ready: "[data-work-strip-panel]",
 		settle: 600,
 		parity: { session: "board", after: closePanelView },
@@ -1866,19 +1855,36 @@ export const SURFACES: readonly Surface[] = [
 	{
 		id: "board-strip-open",
 		area: "A",
-		title: "Work board strip with every zone opened from its summary line: the rows a phone reaches with a tap more",
+		title: "Work board with every zone opened from its summary line: the rows a phone reaches with a tap more",
 		query: "&board=busy",
 		open: async page => {
-			const { chip, docked } = busyBoard(page);
-			await chip.or(docked).first().waitFor({ state: "visible", timeout: 15_000 });
-			if ((await chip.count()) === 0) return;
-			if ((await chip.getAttribute("aria-expanded")) !== "true") await chip.click();
+			await openBusyBoard(page);
 			// Current work's rows are a lazy chunk: its line arrives last, after the others.
 			const lines = page.locator("[data-work-strip-panel] [data-board-summary]");
 			await page.locator("[data-work-strip-panel] [data-board-section='current']").waitFor({ timeout: 15_000 });
 			for (let left = await lines.count(); left > 0; left = await lines.count()) await lines.first().click();
 		},
 		ready: "[data-work-board-panel]",
+		settle: 600,
+		parity: { session: "board" },
+	},
+	{
+		id: "work-rail",
+		area: "A",
+		title: "Work rail: the composer's own 32 px first line (30 px on a phone) while the side panel is closed",
+		query: "&board=busy",
+		open: closePanelView,
+		ready: "[data-work-rail-line]",
+		parity: { session: "board" },
+	},
+	{
+		id: "work-rail-sheet",
+		area: "A",
+		title: "Work sheet: a phone's work rail pulled up into the panel's own view, every control a 40 px target",
+		query: "&board=busy",
+		when: isPhone,
+		open: page => page.locator("[data-rail-open-sheet]").first().click(),
+		ready: "[data-sheet-kind='work-rail']",
 		settle: 600,
 		parity: { session: "board" },
 	},

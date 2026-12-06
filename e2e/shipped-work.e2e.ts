@@ -6,6 +6,7 @@ import { expect, type Page, test } from "@playwright/test";
 import { exitApp, pressShortcutUntilVisible } from "./harness";
 import { launchRemote, makeRemoteProfile } from "./remote-harness";
 import { before, shot, shots, withPhone } from "./shipped-capture";
+import { openWorkBoard, workRail } from "./work-rail";
 
 const active = "설정 변경 확인";
 const workers = ["Map the settings code", "Review the sidebar diff"];
@@ -92,7 +93,10 @@ if (shots)
 				);
 				expect(seeded.success).toBe(true);
 
-				const board = page.locator(".omp-work-board-slot [data-work-board-panel]");
+				// Before: the board docked in the transcript's margin; now it opens from the composer's work rail (#48).
+				const board = before
+					? page.locator(".omp-work-board-slot [data-work-board-panel]")
+					: await openWorkBoard(page);
 				const plan = board.locator('[data-board-section="plan"]');
 				await expect(plan).toContainText("4/10");
 				await expect(plan.locator("[data-todo-status]").first()).toContainText(firstBoardTask);
@@ -102,16 +106,15 @@ if (shots)
 
 				const strip = phone.locator("[data-work-chip]");
 				await expect(strip).toHaveAttribute("aria-expanded", "false");
-				await expect(strip).toContainText(active);
-				await expect(strip).toContainText("4/10");
 				if (before) {
+					await expect(strip).toContainText(active);
+					await expect(strip).toContainText("4/10");
 					await expect(strip.locator('[data-count="agents"]')).toHaveText("2");
 				} else {
-					const lines = strip.locator("[data-work-line]");
-					await expect(lines).toHaveCount(3);
-					await expect(lines.first()).toContainText(`${active} · 설정 파일 비교`);
-					for (const worker of workers) await expect(lines.filter({ hasText: worker })).toBeInViewport();
-					await expect(lines.last()).toContainText("+1");
+					// The phone's work rail: the task at work and the plan's share on the composer's first line.
+					const rail = workRail(phone);
+					await expect(rail.locator('[data-rail-part="todo"]')).toContainText(active);
+					await expect(rail.locator('[data-rail-part="todos"]')).toHaveText("4/10");
 				}
 				await shot(phone, "52-ko-phone390-strip-collapsed");
 				await strip.tap();

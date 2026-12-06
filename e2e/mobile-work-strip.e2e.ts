@@ -1,10 +1,10 @@
 /**
- * The phone's work strip (WorkBoardChip: the status line under the header that stands in for the work board where it
- * cannot dock) on the built app's real web page behind the fake `tailscale serve`: a running turn's todos and
+ * The phone's work rail (#48: the composer's first line, and its chevron's work board, WorkBoardChip) on the built
+ * app's real web page behind the fake `tailscale serve`: a running turn's todos and
  * subagents in a tab of the phone's own and in a session a desktop window of this computer holds, which the phone
  * views (multi-viewer); and an idle desktop session whose agent opened a session that still works, which the phone
  * views (the child is a tab of the desktop window, not the phone's). A host's session is covered in
- * mobile-remote-session.e2e.ts; the rows are component-tested in WorkBoardChip.test.tsx. WebKit as an iPhone 15,
+ * mobile-remote-session.e2e.ts; the rail and the board are component-tested in WorkRail.test.tsx and WorkBoard*.test.tsx. WebKit as an iPhone 15,
  * Chromium as a Pixel 8.
  */
 import * as fs from "node:fs/promises";
@@ -24,6 +24,7 @@ import {
 	untilAnswered,
 	variants,
 } from "./harness";
+import { openWorkBoardZone, workBoardPanel, workRail } from "./work-rail";
 
 const ENGINES = variants([
 	{ name: "webkit", type: webkit as BrowserType, device: devices["iPhone 15"] },
@@ -103,9 +104,15 @@ for (const engine of ENGINES)
 			}
 			await expect(phone.locator("[data-composer-input]").first()).toBeEditable({ timeout: 60_000 });
 			const strip = phone.locator("[data-work-strip] [data-work-chip]");
-			// A phone's strip says each running thing (a subagent's task, a session the agent opened) as a line of its own,
-			// not as counts; its screen-reader list holds every line, the chip shows the first ones.
-			const lines = phone.locator("[data-work-strip]").getByRole("list", { name: "Work board" });
+			// The rail says the plan's share; the board above it (its Now zone) names each running thing.
+			const rail = workRail(phone);
+			const lines = workBoardPanel(phone).locator('[data-board-section="now"]');
+			/** The board's Now zone opened from the rail's chevron, then folded away again for the next step. */
+			const nowSays = async (text: string) => {
+				await openWorkBoardZone(phone, "now");
+				await expect(lines).toContainText(text);
+				await strip.click();
+			};
 
 			// (a) The phone's own tab: a running turn sent from its composer, then its todos and subagents.
 			await phone.locator("[data-composer-input]").first().fill("fixture steer work");
@@ -125,8 +132,8 @@ for (const engine of ENGINES)
 				.not.toBe("");
 			await fixture(phone, own, "fixture:todo");
 			await fixture(phone, own, "fixture:subagents");
-			await expect(strip).toContainText("0/6");
-			await expect(lines).toContainText("Map the settings code");
+			await expect(rail).toContainText("0/6");
+			await nowSays("Map the settings code");
 			await phone.evaluate(
 				id => window.omp.rpc.commandForTab(id, { type: "bash", command: "fixture:steer-finish" }),
 				own,
@@ -170,10 +177,10 @@ for (const engine of ENGINES)
 			await expect(strip).toBeVisible({ timeout: 20_000 });
 			await fixture(desk, deskTab, "fixture:todo");
 			await fixture(desk, deskTab, "fixture:subagents");
-			await expect(strip).toContainText("0/6");
-			await expect(lines).toContainText("Map the settings code");
+			await expect(rail).toContainText("0/6");
+			await nowSays("Map the settings code");
 
-			// (c) An idle desktop session whose agent opened a session that still works: the strip says it.
+			// (c) An idle desktop session whose agent opened a session that still works: the board says it.
 			const opener = await desk.evaluate(
 				async cwd => (await window.omp.tabs.spawn({ cwd, kind: "agent" }))?.tabId,
 				project,
@@ -244,7 +251,7 @@ for (const engine of ENGINES)
 					]);
 					throw new Error(`${JSON.stringify({ active, opener, open: open.text, review, deskTabs })} ${error}`);
 				});
-			await expect(lines).toContainText("Fix the upload");
+			await nowSays("Fix the upload");
 		} finally {
 			await closeBrowser(browser).catch(() => undefined);
 			await proxy?.close().catch(() => undefined);

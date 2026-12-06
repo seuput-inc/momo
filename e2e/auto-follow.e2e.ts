@@ -20,10 +20,9 @@ async function withFollowApp(body: (app: ElectronApplication, page: Page) => Pro
 		agent = path.join(profile, "agent"),
 		project = path.join(profile, "project");
 	await Promise.all([fs.mkdir(desktop), fs.mkdir(agent), fs.mkdir(project)]);
-	// The work board would show the todos beside the transcript and their dock strip would step aside; these tests
-	// need the dock between transcript and composer. The board has no setting any more (b793deb8d retired the
-	// `workBoard` pref this spec still wrote), so the window is one the board does not dock in (a 1280 px window
-	// beside the sidebar leaves the pane under `workBoardFits`' 1137 px), as composer-toolbar's is.
+	// These tests need the dock's todo card between transcript and composer. Its collapsed peek steps aside for the
+	// side panel's Work view or the composer's work rail (#48), which say the plan instead; opened to edit it stays,
+	// whichever holds the plan.
 	await fs.writeFile(path.join(desktop, "prefs.json"), JSON.stringify({ language: "en" }));
 	const app = await launchApp({
 		project,
@@ -295,8 +294,8 @@ test("viewport resizes from the dock and composer never stop a pinned transcript
 		const { input, gap, viewport, jumpOffered, send, abort, fixture, scrollUp, ridesTheStream } = followProbe(page);
 		const dock = page.getByTestId("workspace-dock");
 		await expect(input).toBeVisible({ timeout: 60_000 });
-		// The dock's todo card is what resizes the viewport here. Beside the work board or its status strip only its
-		// collapsed peek steps aside (they say the plan instead); Edit todos opens it to edit, the board or not.
+		// The dock's todo card is what resizes the viewport here. Beside the side panel or the composer's work rail
+		// only its collapsed peek steps aside (they say the plan instead); Edit todos opens it to edit either way.
 		const search = page.getByRole("dialog").getByRole("combobox");
 		const editTodos = async () => {
 			await pressShortcutUntilVisible(page, "ControlOrMeta+k", search);
@@ -333,7 +332,7 @@ test("viewport resizes from the dock and composer never stop a pinned transcript
 		await expect.poll(viewport).toBeLessThan(before);
 		await settlesAtTail("dock appeared");
 
-		// Collapsing the card (it steps aside for the board) and opening it again resizes the viewport both ways.
+		// Collapsing the card (it steps aside for the panel or the rail) and opening it again resizes the viewport both ways.
 		const card = dock.locator("button[aria-expanded]").first();
 		const open = await viewport();
 		await card.click();

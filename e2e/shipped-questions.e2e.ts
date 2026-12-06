@@ -7,6 +7,7 @@ import { expect, type Page, test } from "@playwright/test";
 import { controlToolCaller, exitApp, untilAnswered } from "./harness";
 import { connectHost, launchRemote, makeRemoteProfile, type RemoteInstance } from "./remote-harness";
 import { before, shot, shots, withPhone } from "./shipped-capture";
+import { openWorkBoard } from "./work-rail";
 
 const botName = "단풍";
 const hostName = "작업실";
@@ -151,14 +152,13 @@ if (shots) {
 						await picture("board");
 						return;
 					}
-					await expect(dock.or(strip).first()).toBeVisible({ timeout });
-					const openStrip = !(await dock.isVisible());
-					if (openStrip) await strip.click();
+					// The board opens from the composer's work rail (#48), the side panel closed first.
+					await openWorkBoard(page);
 					const waiting = page.locator('[data-board-section="needs"] [data-board-waiting]:visible');
 					await expect(waiting).toHaveCount(3, { timeout });
 					await expect(waiting.filter({ hasText: initial })).toHaveCount(1);
 					await picture("board");
-					if (openStrip) await strip.click();
+					await strip.click();
 					await drawer();
 					await page.locator(badge).click();
 					const inbox = page.locator("[data-question-inbox]");

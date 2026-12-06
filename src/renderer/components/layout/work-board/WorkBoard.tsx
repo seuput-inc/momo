@@ -4,8 +4,8 @@
  * the plan (the goal, then the todos) and Current work (what the turn left). Everything is read from the stores and
  * bridge data the rest of the app already keeps; nothing here derives state of its own.
  *
- * It shows inside the status strip's panel (`WorkBoardHost`, `WorkBoardChip`); it no longer docks in the transcript's
- * right margin (#47: on a wide window the side panel's Work view holds the session's work, and opens by itself).
+ * It shows inside the work rail's disclosure (`WorkBoardHost`, `WorkBoardChip`: the composer's first line while the
+ * side panel is closed, #48); beside an open side panel nothing of it mounts (the panel's views hold the work).
  * Empty sections collapse, and a board with no section at all takes no room.
  */
 
@@ -226,8 +226,8 @@ function goalNote(
 }
 
 /**
- * The board inside the status strip's panel (WorkBoardChip): it takes no margin of the pane; the strip already hides
- * the dock cards that say the same (`data-work-board-strip`).
+ * The board inside the work rail's disclosure (WorkBoardChip): it takes no margin of the pane; the rail already hides
+ * the dock cards that say the same (`data-work-rail`).
  */
 export function WorkBoard({ pane }: { pane: HTMLElement }) {
 	const t = useT();
@@ -730,10 +730,11 @@ export function WorkBoard({ pane }: { pane: HTMLElement }) {
 }
 
 /**
- * Mount point inside a session pane's chat region: the status strip under its header, which expands into the board
- * (#47: the board no longer docks in the transcript's right margin; on a wide window the side panel's Work view holds
- * the session's work, and the strip stays the one place its live state folds into a line). A reveal for this pane's
- * tab (`revealWorkBoard`: the composer chip's or the dock's "show the run") opens the run's zone in the strip's panel.
+ * Mount point at the end of a session pane's work rail (the composer's first line while the side panel is closed,
+ * `WorkRail`, #48): the board's disclosure, which expands into the board. Beside an open side panel nothing mounts
+ * (the panel's views hold the session's work: one fact, one place). A reveal for this pane's tab (`revealWorkBoard`:
+ * the composer chip's or the dock's "show the run") opens the run's zone; the store closes the panel for it, so a
+ * reveal this mount has not shown yet (`shown`) is taken when it mounts.
  */
 export function WorkBoardHost() {
 	const reveal = useUiStore(state => state.workBoardReveal);
@@ -741,7 +742,7 @@ export function WorkBoardHost() {
 	const activeTabId = useTabsStore(state => state.activeTabId);
 	const tabId = runtimeTabId ?? activeTabId;
 	const [stripReveal, setStripReveal] = useState(0);
-	const seenReveal = useRef(reveal?.seq ?? 0);
+	const seenReveal = useRef(reveal && !reveal.shown ? 0 : (reveal?.seq ?? 0));
 	const slot = useRef<HTMLSpanElement>(null);
 	const [pane, setPane] = useState<HTMLElement | null>(null);
 	useLayoutEffect(() => {
@@ -752,6 +753,7 @@ export function WorkBoardHost() {
 		seenReveal.current = reveal.seq;
 		if (reveal.tabId !== null && reveal.tabId !== tabId) return;
 		setStripReveal(reveal.seq);
+		if (!reveal.shown) useUiStore.setState({ workBoardReveal: { ...reveal, shown: true } });
 	}, [reveal, tabId]);
 	return (
 		<>

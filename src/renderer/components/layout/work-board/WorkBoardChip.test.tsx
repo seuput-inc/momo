@@ -2,7 +2,6 @@ import { parseHTML } from "linkedom";
 import { act, type ReactNode } from "react";
 import type { Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { PHONE_QUERY } from "../../../hooks/shell-queries";
 import { I18nProvider } from "../../../lib/i18n";
 import { EMPTY_TURN_METER } from "../../../lib/turn-meter";
 import { useAutopilotStore } from "../../../stores/autopilot";
@@ -76,81 +75,24 @@ afterEach(async () => {
 	useToolsStore.getState().reset();
 });
 
-describe("WorkBoardChip, the phone's work strip", () => {
+describe("WorkBoardChip, the work rail's board disclosure", () => {
 	it("shows nothing when there is nothing to say", async () => {
 		await mount();
 		expect(container.querySelector("[data-work-chip]")).toBeNull();
 	});
 
-	it("pins a phone question while other lines advance; touch pauses them and reduced motion keeps the overflow count", async () => {
-		document.documentElement.dataset.platform = "web";
-		const reduced = document.createElement("span");
-		let reduce = false;
-		vi.stubGlobal("matchMedia", (query: string) =>
-			query === "(prefers-reduced-motion: reduce)"
-				? Object.assign(reduced, { matches: reduce })
-				: Object.assign(document.createElement("span"), { matches: query === PHONE_QUERY }),
-		);
-		vi.useFakeTimers();
-		try {
-			useTodoStore.getState().setPhases([
-				{
-					name: "Build",
-					tasks: [
-						{ content: "Build the dock", status: "in_progress" },
-						{ content: "Verify", status: "pending" },
-					],
-				},
-			]);
-			showBoardRequests({ id: "q", kind: "input", label: "Proceed?" });
-			useSubagentsStore.getState().setSnapshots(
-				["Alpha", "Beta"].map((id, index) => ({
-					id,
-					index,
-					agent: id,
-					status: "running",
-					lastUpdate: Date.now(),
-				})),
-			);
-			await mount();
-			const chip = container.querySelector<HTMLButtonElement>("[data-work-chip]")!;
-			const lines = () => [...chip.querySelectorAll("[data-work-line]")].map(line => line.textContent);
-			const initial = lines();
-			expect(initial).toHaveLength(3);
-			expect(initial[0]).toContain("Proceed?");
-			expect(initial[1]).toContain("Build the dock");
-			await act(async () =>
-				chip.dispatchEvent(Object.assign(new Event("pointerdown", { bubbles: true }), { pointerType: "touch" })),
-			);
-			await act(async () => vi.advanceTimersByTime(5_001));
-			expect(lines()).toEqual(initial);
-			await act(async () => chip.dispatchEvent(new Event("pointerup", { bubbles: true })));
-			await act(async () => vi.advanceTimersByTime(5_001));
-			expect(lines()[0]).toEqual(initial[0]);
-			expect(lines().slice(1)).not.toEqual(initial.slice(1));
-			await act(async () => {
-				reduce = true;
-				reduced.dispatchEvent(new globalThis.Event("change"));
-			});
-			expect(lines()[2]).toContain("+2");
-			expect(container.querySelectorAll("[data-work-strip] ul li")).toHaveLength(5);
-		} finally {
-			delete document.documentElement.dataset.platform;
-			vi.useRealTimers();
-			vi.unstubAllGlobals();
-		}
-	});
-
-	it("marks its pane while it shows, for the dock rows that give way (perf: no :has() on the pane)", async () => {
+	it("is a chevron alone, its line read by screen readers, and marks nothing on its pane (the work rail does)", async () => {
 		container.className = "omp-session-pane";
 		await mount();
-		expect(container.hasAttribute("data-work-board-strip")).toBe(false);
 		await act(async () => useTodoStore.setState({ turnActive: true }));
-		expect(container.querySelector("[data-work-chip]")).not.toBeNull();
-		expect(container.hasAttribute("data-work-board-strip")).toBe(true);
+		const chip = container.querySelector("[data-work-chip]");
+		expect(chip).not.toBeNull();
+		expect(chip?.querySelector("[role=status]")?.className).toBe("sr-only");
+		expect(chip?.querySelector(".omp-work-chip-chevron")).not.toBeNull();
+		expect(chip?.getAttribute("aria-label")).toContain("Work board");
+		expect(container.getAttributeNames().filter(name => name.startsWith("data-work"))).toEqual([]);
 		await act(async () => useTodoStore.setState({ turnActive: false }));
 		expect(container.querySelector("[data-work-chip]")).toBeNull();
-		expect(container.hasAttribute("data-work-board-strip")).toBe(false);
 	});
 
 	it("says a request the model has not answered for a while instead of Working…", async () => {
@@ -216,7 +158,7 @@ describe("WorkBoardChip, the phone's work strip", () => {
 		}
 	});
 
-	it("says the plan's progress with the current task, and counts running subagents", async () => {
+	it("says the plan's progress in its live region, leaving the counts to the rail", async () => {
 		useTodoStore.getState().setPhases([
 			{
 				name: "Fix",
@@ -233,15 +175,12 @@ describe("WorkBoardChip, the phone's work strip", () => {
 		]);
 		await mount();
 		const strip = container.querySelector("[data-work-chip]");
-		expect(strip?.textContent).toContain("1/3");
-		expect(strip?.textContent).toContain("Wait for the row");
-		expect(strip?.querySelector('[data-count="agents"]')?.textContent).toBe("2");
-		expect(strip?.querySelector('[data-count="jobs"]')).toBeNull();
-		// The live region still carries the spoken label.
-		expect(strip?.querySelector('[role="status"] .sr-only')?.textContent).toBe("1 of 3 done");
+		// The rail beside it draws the plan and the agents (WorkRail); the chevron's live region says the progress.
+		expect(strip?.querySelector('[role="status"]')?.textContent).toBe("1 of 3 done");
+		expect(strip?.querySelector("[data-count]")).toBeNull();
 	});
 
-	it("keeps the current task after work alone and still reports incoming instructions", async () => {
+	it("still reports incoming instructions after the progress", async () => {
 		useTodoStore.getState().setPhases([
 			{
 				name: "Fix",
@@ -259,8 +198,7 @@ describe("WorkBoardChip, the phone's work strip", () => {
 		});
 		await mount();
 		const strip = container.querySelector("[data-work-chip]");
-		expect(strip?.querySelector(".omp-work-chip-plan")?.textContent).toBe("1/2Wait for the row");
-		expect(strip?.querySelector('[role="status"] .sr-only')?.textContent).toBe("1 of 2 done");
+		expect(strip?.querySelector('[role="status"]')?.textContent).toBe("1 of 2 done");
 
 		// A list that follows the work keeps its current task and only says when it last changed.
 		await act(async () =>
@@ -268,8 +206,7 @@ describe("WorkBoardChip, the phone's work strip", () => {
 				.getState()
 				.setDrift({ changedAt: Date.now() - 3 * 60_000 - 5000, stale: null, received: [], receivedCount: 0 }),
 		);
-		expect(strip?.querySelector(".omp-work-chip-plan")?.textContent).toBe("1/2Wait for the row3m ago");
-		expect(strip?.querySelector('[role="status"] .sr-only')?.textContent).toBe("1 of 2 done");
+		expect(strip?.querySelector('[role="status"]')?.textContent).toBe("1 of 2 done");
 
 		// Instructions since the list changed lead with their count in place of the current task, as news.
 		const changedAt = Date.now() - 12 * 60_000 - 5000;
@@ -284,9 +221,7 @@ describe("WorkBoardChip, the phone's work strip", () => {
 				receivedCount: 2,
 			}),
 		);
-		expect(strip?.querySelector(".omp-work-chip-plan")?.textContent).toBe("1/2Since list change: 2·12m ago");
-		expect(strip?.querySelector('.omp-work-chip-plan [data-status-dot="neutral"]')).not.toBeNull();
-		expect(strip?.querySelector('[role="status"] .sr-only')?.textContent).toBe("1 of 2 done · Since list change: 2");
+		expect(strip?.querySelector('[role="status"]')?.textContent).toBe("1 of 2 done · Since list change: 2");
 	});
 
 	it("says the figure Needs you counts, ahead of the plan's progress", async () => {
@@ -297,7 +232,7 @@ describe("WorkBoardChip, the phone's work strip", () => {
 		expect(strip?.querySelector('[role="status"]')?.textContent).toBe("2 need you");
 		expect(strip?.getAttribute("data-state")).toBe("waiting");
 		await act(async () => showBoardRequests());
-		expect(strip?.querySelector('[role="status"] .sr-only')?.textContent).toBe("0 of 1 done");
+		expect(strip?.querySelector('[role="status"]')?.textContent).toBe("0 of 1 done");
 	});
 
 	it("works only while a subagent is at work: a parked one is live but leaves the strip's pulse idle", async () => {

@@ -531,58 +531,57 @@ button.omp-work-board-row[data-board-opened][data-status="waiting"]:hover {
 	color: var(--sc-text-subtle);
 }
 
+/* The board's disclosure: the work rail's last part, a chevron alone in the rail's 32 px line (WorkBoardChip). */
 .omp-work-chip {
-	display: flex;
-	width: min(100% - 2 * var(--sc-column-pad, var(--sc-space-3)), var(--sc-column-reading, 48rem));
-	min-height: 36px;
+	display: inline-flex;
+	align-self: stretch;
+	min-width: 32px;
 	align-items: center;
-	gap: var(--sc-space-2);
-	margin: 0 auto var(--sc-space-1);
-	padding: 0 var(--sc-space-3);
-	border: var(--sc-hairline) solid var(--sc-line);
-	border-radius: var(--sc-radius-full);
-	background: var(--sc-surface-popover);
-	font-size: var(--sc-font-sm);
+	justify-content: center;
+	padding: 0 var(--sc-space-2);
+	color: var(--sc-text-muted);
+	transition: background-color var(--sc-duration-instant) var(--sc-ease-standard);
+}
+
+.omp-work-chip:hover {
+	background: var(--sc-hover);
 	color: var(--sc-text);
-	text-align: left;
 }
 
-.omp-work-chip[data-state="waiting"] {
-	border-color: var(--sc-attention);
+.omp-work-chip:focus-visible {
+	outline: var(--sc-focus-width) solid var(--sc-focus-ring);
+	outline-offset: -2px;
 }
 
-.omp-work-chip > .omp-work-chip-label {
-	min-width: 0;
-	flex: 1 1 auto;
-	overflow: hidden;
-	text-overflow: ellipsis;
-	white-space: nowrap;
+.omp-work-chip[data-state="waiting"] .omp-work-chip-chevron {
+	color: var(--sc-attention);
 }
 
+/* The board hangs from the whole rail (`.omp-work-rail`, composer.css), not from its chevron. */
 .omp-work-strip {
-	position: relative;
-	z-index: var(--sc-z-sticky);
+	display: flex;
+	align-self: stretch;
 	flex-shrink: 0;
 }
 
-.omp-work-chip[data-open] .omp-work-chip-chevron {
-	transform: rotate(180deg);
-}
-
-.omp-work-chip[data-opens="up"]:not([data-open]) .omp-work-chip-chevron {
-	transform: rotate(180deg);
-}
-
+/* The chevron points the way the board opens: up (the usual), down where the pane leaves no room above. */
+.omp-work-chip:not([data-opens="up"]) .omp-work-chip-chevron,
 .omp-work-chip[data-opens="up"][data-open] .omp-work-chip-chevron {
+	transform: rotate(180deg);
+}
+
+.omp-work-chip[data-opens="up"]:not([data-open]) .omp-work-chip-chevron,
+.omp-work-chip:not([data-opens="up"])[data-open] .omp-work-chip-chevron {
 	transform: none;
 }
 
 .omp-work-strip-panel {
 	position: absolute;
+	z-index: var(--sc-z-sticky);
 	inset-inline: 0;
 	top: 100%;
 	display: flex;
-	width: min(100% - 2 * var(--sc-column-pad, var(--sc-space-3)), var(--sc-column-reading, 48rem));
+	width: 100%;
 	/* --strip-room: what its pane has on the side it opens to (WorkBoardChip's useStripRoom). */
 	max-height: min(50dvh, var(--strip-room, 50dvh));
 	flex-direction: column;
@@ -716,99 +715,3 @@ html[data-input="touch"] .omp-work-board-title > .omp-work-board-aside {
 	--hit-gap-y: 14px;
 }
 
-html[data-shell] .omp-work-strip {
-	order: -1;
-}
-
-html[data-shell] .omp-session-pane[data-work-board-strip] :is(
-		[data-autopilot-dock],
-		[data-run-settings-trigger][data-mode="autopilot"] .omp-composer-control-label
-	) {
-	display: none;
-}
-
-html[data-shell="phone"] .omp-work-strip-panel {
-	width: calc(100% - 2 * var(--sc-column-pad, var(--sc-space-3)) - var(--sc-scrollbar-size, 0px));
-	margin-left: var(--sc-column-pad, var(--sc-space-3));
-}
-
-html[data-shell="phone"] .omp-work-chip {
-	width: calc(100% - 2 * var(--sc-column-pad, var(--sc-space-3)) - var(--sc-scrollbar-size, 0px));
-	min-height: 28px;
-	margin: var(--sc-space-0-5) auto var(--sc-space-0-5) var(--sc-column-pad, var(--sc-space-3));
-	padding-inline: 10px;
-	font-size: var(--sc-font-xs);
-}
-
-html[data-shell="phone"][data-input="touch"] .omp-work-chip::after {
-	inset-block: 0 -10px;
-}
-
-html[data-shell="phone"] .omp-work-chip:is([data-lines="2"], [data-lines="3"]) {
-	min-height: var(--sc-row-touch);
-	padding-block: var(--sc-space-0-5);
-	border-radius: var(--sc-radius-md);
-}
-
-html[data-shell="phone"][data-input="touch"] .omp-work-chip:is([data-lines="2"], [data-lines="3"])::after {
-	inset-block: 0;
-}
-
-.omp-work-chip-lines {
-	display: grid;
-	min-width: 0;
-	flex: 1;
-	line-height: 1.35;
-}
-
-.omp-work-chip-lines > :not(:first-child) {
-	color: var(--sc-text-secondary);
-}
-
-.omp-work-chip-lines [data-work-line="failure"] {
-	color: var(--sc-danger);
-}
-
-.omp-work-chip-plan {
-	display: flex;
-	min-width: 0;
-	align-items: center;
-	gap: var(--sc-space-1-5);
-}
-
-.omp-work-chip-bar {
-	display: block;
-	width: 28px;
-	height: 4px;
-	flex-shrink: 0;
-	overflow: hidden;
-	border-radius: var(--sc-radius-full);
-	background: var(--sc-line-strong);
-}
-
-.omp-work-chip-bar > span {
-	display: block;
-	height: 100%;
-	background: var(--sc-accent);
-	/* The fill's width is its scale (`--fill`, 0 to 1), so a step done moves it by transform, never by layout. */
-	transform: scaleX(var(--fill, 0));
-	transform-origin: left;
-	transition: transform var(--sc-duration-med) var(--sc-ease-standard);
-}
-
-.omp-work-chip-active {
-	min-width: 0;
-	overflow: hidden;
-	color: var(--sc-text-muted);
-	text-overflow: ellipsis;
-	white-space: nowrap;
-}
-
-.omp-work-chip-count {
-	display: inline-flex;
-	flex-shrink: 0;
-	align-items: center;
-	gap: 2px;
-	color: var(--sc-text-muted);
-	font-variant-numeric: tabular-nums;
-}

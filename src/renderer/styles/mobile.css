@@ -880,12 +880,6 @@ html[data-shell="phone"] [data-metric-value] {
 		z-index: 1;
 	}
 
-	/* The strip sits 2 px under the header's buttons, whose reach ends there: it cannot reach past its own box, so it
-	   is the 36 px itself (8 px of the 390 px height, its bottom margin given back). */
-	html[data-shell="phone"] .omp-work-chip {
-		min-height: 36px;
-		margin-bottom: 0;
-	}
 }
 @media (orientation: landscape) and (max-height: 480px) {
 	html[data-shell="phone"] .omp-changes {
