@@ -212,13 +212,14 @@ export function sessionMenuItems({
 				icon: MailCheck,
 				onSelect: actions.markUnread,
 			});
-		if (closeTab && facts.canCloseTab)
+		// The window's last tab stays (the tabs store refuses it), so its Close is there, disabled, saying why.
+		if (closeTab)
 			view.push({
 				id: "session-close-tab",
 				label: t("sidebar.menu.closeSession"),
 				icon: X,
-				disabled: facts.busy,
-				disabledReason: t("sidebar.menu.taskRunning"),
+				disabled: facts.busy || !facts.canCloseTab,
+				disabledReason: facts.busy ? t("sidebar.menu.taskRunning") : t("tabs.cannotCloseLastTab"),
 				onSelect: closeTab,
 			});
 	}

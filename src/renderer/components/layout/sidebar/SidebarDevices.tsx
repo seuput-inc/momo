@@ -30,12 +30,7 @@ import { reviewUnmerged } from "../../../../shared/agent-control";
 import { botRowOwners } from "../../../../shared/bot-row-owners";
 import { ipcErrorCode } from "../../../../shared/ipc-error-codes";
 import type { HostView, SessionKind } from "../../../../shared/ipc-types";
-import {
-	canDeleteSessionRow,
-	isNativeSessionId,
-	isNonFileSessionKey,
-	nativeDeleteTargetOf,
-} from "../../../../shared/native-session";
+import { isNativeSessionId, isNonFileSessionKey, nativeDeleteTargetOf } from "../../../../shared/native-session";
 import { sessionPathOptionsForPlatform } from "../../../../shared/session-path-match";
 import { unsavedSessionKey } from "../../../../shared/session-summary";
 import {
@@ -119,6 +114,7 @@ import { workingAgentCount } from "../live-work";
 import { SessionLiveTitle, sessionLive } from "../SessionLiveTitle";
 import { childFoldSignal, type FoldSignal, type FoldSummary, foldSummary } from "./fold-summary";
 import {
+	hostRowDeletable,
 	hostSectionSummary,
 	looseChildHeld,
 	ownerSummary,
@@ -1115,9 +1111,9 @@ function DeviceSessions({
 		return sessionMenuItems({
 			facts: {
 				// A tab's row whose omp already names its file is the host's session as much as an indexed one: it can be
-				// renamed and deleted there; a Provider CLI native session can be deleted; one still on `tab:<id>` has no file.
+				// renamed and deleted there; one still on `tab:<id>` has no file (`hostRowDeletable`).
 				stored: !session.path.startsWith("tab:") && !isNativeSessionId(session.path),
-				deletable: !session.path.startsWith("tab:") && canDeleteSessionRow(session.path, tab),
+				deletable: hostRowDeletable(session.path, tab),
 				hasTab: tab !== undefined,
 				busy: signal?.active === true,
 				tabFocused: tab !== undefined && tab.id === activeTabId,

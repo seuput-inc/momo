@@ -5,17 +5,18 @@
  */
 import { useMemo } from "react";
 import { type Bot, itemsNeedingYou } from "../../../shared/bots";
-import { findSessionTab, sameSessionPath } from "../../../shared/session-path-match";
+import { findSessionTab, sameSessionPath, sessionPathOptionsForPlatform } from "../../../shared/session-path-match";
 import { useSessionList } from "../../hooks/use-session-list";
 import { ATTENTION_LABEL_KEY } from "../../lib/attention";
 import { useT } from "../../lib/i18n";
 import { sessionRun } from "../../lib/session-run";
 import { sessionDisplayTitle } from "../../lib/session-title";
 import { listedBotItems, useBotsStore } from "../../stores/bots";
-import { tabSummary, useHostedSessionsStore } from "../../stores/hosted-sessions";
+import { summariesOf, tabSummary, useHostedSessionsStore } from "../../stores/hosted-sessions";
+import { usePairedHosts } from "../../stores/remote";
 import { useTabsStore } from "../../stores/tabs";
 import { botPageKey } from "./bot-page";
-import { type BotChatFacts, type BotFacts, botChatHome, botFacts } from "./bot-view";
+import { type BotChatFacts, type BotFacts, botChatHome, botFacts, botWorkRuns } from "./bot-view";
 
 export function useBotFacts(bots: readonly Bot[]): ReadonlyMap<string, BotFacts> {
 	const t = useT();
@@ -23,6 +24,7 @@ export function useBotFacts(bots: readonly Bot[]): ReadonlyMap<string, BotFacts>
 	const state = useBotsStore(s => s.state);
 	const tabs = useTabsStore(s => s.tabs);
 	const summaries = useHostedSessionsStore(s => s.summaries);
+	const hosts = usePairedHosts();
 	return useMemo(() => {
 		const now = Date.now();
 		return new Map(
@@ -49,9 +51,18 @@ export function useBotFacts(bots: readonly Bot[]): ReadonlyMap<string, BotFacts>
 							unread: run.done,
 						};
 					});
-				const needing = itemsNeedingYou(listedBotItems(state, bot.device, bot.id), null, now).length;
-				return [botPageKey(bot.id, bot.device), botFacts(bot, chats, needing)] as const;
+				const items = listedBotItems(state, bot.device, bot.id);
+				const needing = itemsNeedingYou(items, null, now).length;
+				const busyElsewhere = botWorkRuns(
+					bot,
+					summariesOf({ summaries }, bot.device),
+					items,
+					bot.device
+						? sessionPathOptionsForPlatform(hosts.find(host => host.deviceId === bot.device)?.platform)
+						: undefined,
+				);
+				return [botPageKey(bot.id, bot.device), botFacts(bot, chats, needing, busyElsewhere)] as const;
 			}),
 		);
-	}, [bots, sessions, state, tabs, summaries, t]);
+	}, [bots, sessions, state, tabs, summaries, hosts, t]);
 }

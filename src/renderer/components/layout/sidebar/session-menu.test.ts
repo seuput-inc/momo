@@ -241,7 +241,21 @@ describe("sessionMenuItems", () => {
 		);
 		expect(ids({ hasTab: true, tabFocused: true })).not.toContain("session-split-right");
 		expect(ids({ hasTab: true, tabInSplit: true, splitShown: true })).not.toContain("session-split-right");
-		expect(ids({ hasTab: true, canCloseTab: false })).not.toContain("session-close-tab");
+		const last = build({ hasTab: true, canCloseTab: false }).find(item => item.id === "session-close-tab");
+		expect(last?.disabled).toBe(true);
+		expect(last?.disabledReason).toBe("tabs.cannotCloseLastTab");
+	});
+
+	it("gives a paired host's unsaved native chat Close and Delete beside its rename and copies (#37)", () => {
+		const facts = { stored: false, deletable: true, native: true, idOnly: true };
+		const actions = { ...every, copyPath: noop };
+		const withTab = build({ ...facts, hasTab: true }, actions).map(item => item.id);
+		expect(withTab).toEqual(expect.arrayContaining(["session-close-tab", "session-rename", "session-delete"]));
+		const noTab = build({ ...facts, hasTab: false }, actions).map(item => item.id);
+		expect(noTab).toEqual(
+			expect.arrayContaining(["session-rename", "session-copy-title", "session-copy-path", "session-delete"]),
+		);
+		expect(noTab).not.toContain("session-close-tab");
 	});
 
 	it("offers Mark as unread only for a tab out of view that carries no done mark", () => {
