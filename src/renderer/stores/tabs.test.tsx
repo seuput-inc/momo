@@ -2813,9 +2813,10 @@ describe("tabChipLabel (F-HYDRATE)", () => {
 		expect(tabChipParts(tabs[0] as SessionTab, tabs, rowOf)).toEqual({ title: "Fix the Windows updater cache" });
 		const homeRow = () => ({ title: null, firstMessage: "shell output", homeName: "Maple" });
 		const home = { ...(tabs[0] as SessionTab), task: "mail text" };
-		expect(tabChipParts(home, tabs, homeRow)).toEqual({ title: "Home chat" });
+		// A bot's home chat is its bot's name in the strip, so two bots' home chats stay told apart.
+		expect(tabChipParts(home, tabs, homeRow)).toEqual({ title: "Maple" });
 		expect(tabChipParts({ ...home, title: "Named by owner", autoTitle: "First greeting" }, tabs, homeRow)).toEqual({
-			title: "Home chat",
+			title: "Maple",
 		});
 		// A stored title in the row names it too; the tab's own title and task still come first.
 		expect(tabChipLabel(tabs[1] as SessionTab, tabs, () => ({ title: "Release prep", firstMessage: "" }))).toBe(
