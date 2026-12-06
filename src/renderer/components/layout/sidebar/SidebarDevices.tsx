@@ -545,7 +545,7 @@ function DeviceSessions({
 	const [linksFor, setLinksFor] = useState<string | null>(null);
 	// What every row shows of the host's sessions, as the host built it (its windows' tabs, the tabs it runs for any
 	// device): a row reads its run, prompt and subagents from it whether or not a tab here holds the session.
-	const hostSummaries = useSummaryMap(host.deviceId);
+	const hostSummaries = useSummaryMap(host.deviceId, sessionPathOptionsForPlatform(host.platform));
 	const {
 		sessions: hostSessions,
 		live: catalogReady,

@@ -56,6 +56,7 @@ export function DesktopTitleBar({
 			<div className="contents" inert={disabledContent}>
 				<div
 					className="flex h-full min-w-max shrink-0 items-center gap-1 pr-2"
+					data-titlebar-leading=""
 					style={{ paddingLeft: layout.leftInset || 6, width: sidebar ? "var(--boot-sidebar-w)" : undefined }}
 				>
 					{layout.identity === "app-menu" ? (
@@ -76,7 +77,14 @@ export function DesktopTitleBar({
 							/>
 						</>
 					) : (
-						<span className="shrink-0 px-1 text-sc-sm font-semibold">Momo</span>
+						// The macOS app name beside the traffic lights, as Orca's `.titlebar-app-name` (main.css:2163): a 24px
+						// pill of muted 12px semibold words, centred on the lights' row; it stays part of the drag area.
+						<span
+							className="ml-0.5 mr-1 flex h-6 shrink-0 items-center rounded-(--sc-radius-xs) px-1.5 text-sc-xs leading-none font-semibold text-(--sc-text-muted)"
+							data-titlebar-app-name=""
+						>
+							Momo
+						</span>
 					)}
 					<IconButton
 						className="no-drag"

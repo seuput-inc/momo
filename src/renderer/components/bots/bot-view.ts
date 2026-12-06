@@ -20,6 +20,7 @@ import { type SessionPathMatchOptions, sameSessionPath } from "../../../shared/s
 import type { SessionSummary } from "../../../shared/session-summary";
 import type { SidebarProjectsState } from "../../../shared/sidebar-projects";
 import type { RowGroup } from "../../../shared/sidebar-rows";
+import { reorderProjects } from "../../lib/project-order";
 import { sessionRun } from "../../lib/session-run";
 import { sessionHasContent } from "../../lib/session-title";
 import { botPageKey } from "./bot-page";
@@ -143,13 +144,28 @@ export function botWorkRuns(
 			known =>
 				sameSessionPath(known.session, summary.sessionPath, options) ||
 				known.session === summary.tabId ||
-				known.tabId === summary.tabId,
+				(known.tabId !== undefined && known.tabId === summary.tabId),
 		);
 		if (worker) named.add(worker);
 		else if (botFolderOf(owners, { path: summary.sessionPath, cwd: summary.cwd }) === undefined) continue;
 		if (sessionRun(summary).running) return true;
 	}
 	return workers.some(worker => worker.state === "working" && !named.has(worker));
+}
+
+/** How the person's own order names a bot: its id here, its host and id on a paired host (`botPageKey`). */
+export function botOrderKey(bot: Pick<Bot, "id" | "device">): string {
+	return botPageKey(bot.id, bot.device);
+}
+
+/**
+ * The person's order after dragging the bot keyed `active` onto `over`'s place among the bots as shown (`shown`, top
+ * first); null when either is not shown or nothing moves.
+ */
+export function reorderBots(shown: readonly Bot[], active: string, over: string): string[] | null {
+	const keys = shown.map(botOrderKey);
+	if (active === over || !keys.includes(active) || !keys.includes(over)) return null;
+	return reorderProjects(keys, active, over);
 }
 
 export const BOT_SORTS = ["manual", "smart", "recent", "name"] as const;
@@ -167,7 +183,10 @@ export function sortBots(
 	hidePaused: boolean,
 ): Bot[] {
 	const placed = (bot: Bot) => {
-		const at = order.indexOf(bot.id);
+		// The order names a bot by its key (`botOrderKey`), so a paired host's bot never takes the place of one here
+		// with the same id; an order saved before that names it by its bare id.
+		const key = botOrderKey(bot);
+		const at = order.includes(key) ? order.indexOf(key) : order.indexOf(bot.id);
 		// A bot the order does not name yet is newer than every one it does: on top, newest first.
 		return at === -1 ? -1 - Date.parse(bot.createdAt) / 1e13 : at;
 	};
