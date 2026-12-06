@@ -55,6 +55,9 @@ impl App {
                     json!({"state":"error","message":e.message,"showInBanner":app.asked.get()}),
                 );
             }
+            if app.status()["state"] == "checking" {
+                app.publish(json!({"state":"idle"}));
+            }
             app.checking.set(false);
             let status = app.status();
             for waiter in app.waiters.borrow_mut().drain(..) {
@@ -107,6 +110,44 @@ impl App {
 
     async fn access(&self, token: Option<&str>) -> Result<Value, Fault> {
         self.out.ask_later("access", &json!({"token":token})).await
+    }
+
+    pub(super) async fn auth(&self, method: &str, p: &Value) -> Result<Value, Fault> {
+        if method == "authClear" {
+            self.out.ask_later("clearToken", &Value::Null).await?;
+        }
+        if matches!(method, "authClear" | "authInfo") {
+            let (_, source) = self.credential().await?;
+            return self
+                .out
+                .ask_later("tokenInfo", &json!({"source":source}))
+                .await;
+        }
+        let pasted = p["token"].as_str().map(str::trim).filter(|s| !s.is_empty());
+        if method == "authSave" {
+            let Some(token) = pasted else {
+                return Ok(json!({"source":null,"access":"missing"}));
+            };
+            let access = self.access(Some(token)).await?;
+            let source = if access == "ok" {
+                self.out
+                    .ask_later("saveToken", &json!({"token":token}))
+                    .await?;
+                Some("stored")
+            } else {
+                None
+            };
+            return Ok(json!({"source":source,"access":access}));
+        }
+        if let Some(token) = pasted {
+            return Ok(json!({"source":null,"access":self.access(Some(token)).await?}));
+        }
+        let (token, source) = self.credential().await?;
+        let mut access = self.access(token.as_deref()).await?;
+        if source.is_none() && access == "denied" {
+            access = "missing".into();
+        }
+        Ok(json!({"source":source,"access":access}))
     }
 
     async fn check_once(self: &Rc<Self>) -> Result<(), Fault> {
@@ -271,7 +312,13 @@ impl App {
         );
         let app = self.clone();
         Outcome::Later(Box::pin(async move {
-            let answer = answer.await?;
+            let answer = match answer.await {
+                Ok(answer) => answer,
+                Err(e) => {
+                    app.publish(json!({"state":"error","message":e.message,"showInBanner":manual}));
+                    return Err(e);
+                }
+            };
             if let Some(failure) = answer.get("failure") {
                 log.as_object_mut().unwrap().remove("bytes");
                 log["event"] = "failed".into();

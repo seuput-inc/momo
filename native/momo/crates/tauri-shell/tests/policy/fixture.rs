@@ -22,6 +22,8 @@ mod shell_args;
 mod update_auth_files;
 #[path = "../../src/update_files.rs"]
 mod update_files;
+#[path = "../../src/update_receipt.rs"]
+mod update_receipt;
 #[cfg(any(target_os = "macos", all(test, unix)))]
 #[path = "../../src/update_stage/mod.rs"]
 mod update_stage;
@@ -32,6 +34,7 @@ use std::path::Path;
 
 fn main() -> io::Result<()> {
     let mut out = io::stdout().lock();
+    let mut captured = None;
     let mut launch = None;
     let mut clipboard = clipboard::Clipboard::default();
     let mut notify = notify_triage::NotifyTriage::default();
@@ -48,6 +51,37 @@ fn main() -> io::Result<()> {
                 match update_files::handle(method, &args, dir, dir) {
                     Ok(value) => value,
                     Err(error) => serde_json::json!({ "error": error }),
+                }
+            }
+            "app.updateReceipt" => {
+                let profile = Path::new(params["profile"].as_str().unwrap());
+                let now = params["now"].as_i64().unwrap();
+                let version = params["current"].as_str().unwrap();
+                let windows: Vec<(bool, bool, bool)> =
+                    serde_json::from_value(params["windows"].clone()).unwrap_or_default();
+                match params["action"].as_str().unwrap() {
+                    "capture" => {
+                        captured = update_receipt::presence(&windows);
+                        Value::Null
+                    }
+                    "presence" => update_receipt::relaunch_presence(profile, now),
+                    "record" => update_receipt::record(
+                        profile,
+                        version,
+                        now,
+                        params,
+                        captured
+                            .take()
+                            .or_else(|| update_receipt::presence(&windows)),
+                    )
+                    .unwrap(),
+                    "started" => update_receipt::started(
+                        profile,
+                        version,
+                        now,
+                        params["pid"].as_u64().unwrap() as u32,
+                    ),
+                    action => panic!("unknown receipt action {action}"),
                 }
             }
             method if method.starts_with("updateAuth.") => {

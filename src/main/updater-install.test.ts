@@ -10,12 +10,13 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { UpdateStatus } from "../shared/ipc-types";
+import type * as UpdaterModule from "./app-update-host";
+import { receiptFixture } from "./app-update-test-rig";
 import { type BackgroundWork, NO_BACKGROUND_WORK } from "./background-work";
 import { MAIN_TEXT, type MainTextKey } from "./i18n-text";
+import type { UpdateReceipt } from "./shell-host/shell-calls";
 import type * as UpdateRelease from "./update-release";
 import type { PlatformRelease } from "./update-release";
-import type * as UpdaterModule from "./updater";
-import type { IpcCaller } from "./web/ipc-registry";
 
 const mocks = vi.hoisted(() => {
 	const asked: unknown[] = [];
@@ -42,6 +43,12 @@ const mocks = vi.hoisted(() => {
 		installSetupAtExit: vi.fn(),
 	};
 });
+
+const records = receiptFixture(
+	() => mocks.userData.dir,
+	() => "0.44.0",
+	() => [[mocks.windowVisible, false, false]],
+);
 
 vi.mock("./local/git/exec", async importOriginal => ({
 	...(await importOriginal<typeof import("./local/git/exec")>()),
@@ -72,10 +79,15 @@ vi.mock("electron", () => ({
 }));
 vi.mock("./shell-host/shell-calls", () => ({
 	systemIdleSeconds: async () => mocks.idleSeconds,
-	updateHost: () => ({ restartWithSetup: mocks.restartWithSetup, installSetupAtExit: mocks.installSetupAtExit }),
+	updateHost: () => ({
+		updateReceipt: (r: UpdateReceipt) => records.receipt(r),
+		restartWithSetup: mocks.restartWithSetup,
+		installSetupAtExit: mocks.installSetupAtExit,
+	}),
 }));
 vi.mock("./update-release", async importOriginal => ({
 	...(await importOriginal<typeof UpdateRelease>()),
+	checkRepoAccess: async () => "ok",
 	lookupRelease: mocks.lookupRelease,
 	downloadInstaller: mocks.downloadInstaller,
 	setUpdateNetwork: () => {},
@@ -94,8 +106,6 @@ vi.mock("./runtime-log", () => ({
 	writeRuntimeLog: (report: { message: string; details: Record<string, unknown> }) => mocks.runtimeLog.push(report),
 }));
 vi.mock("./update-auth", () => ({
-	GITHUB_API_REPO: "https://api.github.com/repos/example/example",
-	checkRepoAccess: async () => "ok",
 	clearUpdateToken: async () => {},
 	storedToken: async () => undefined,
 	storeUpdateToken: async () => {},
@@ -104,14 +114,12 @@ vi.mock("./update-auth", () => ({
 
 type Updater = typeof UpdaterModule;
 
-const caller: IpcCaller = { win: null, browserWindow: null, sender: { id: 1, once: () => {} } };
 let autoInstallOn = false;
 /** What a click on "Restart & install" asks fresh: the running work the confirm names. */
 const background = { work: NO_BACKGROUND_WORK as BackgroundWork };
 /** The cards the probe reports open on this computer's tabs. */
 const holds = { asking: false };
 let updater: Updater;
-let updaterIpc: UpdaterModule.UpdaterIpcHandlers;
 
 const summary = { ko: "다운로드를 이어받습니다.", en: "Downloads can resume." };
 const bilingualNotes = `${summary.ko}\n\n${"추가 설명. ".repeat(90)}\n\n---\n\n${summary.en}`;
@@ -132,14 +140,14 @@ function releaseOf(version: string, notes = ""): PlatformRelease {
 async function check(found: string | Error | "nothing", notes = ""): Promise<unknown> {
 	if (found instanceof Error) mocks.lookupRelease.mockRejectedValueOnce(found);
 	else mocks.lookupRelease.mockResolvedValueOnce(releaseOf(found === "nothing" ? "0.44.0" : found, notes));
-	const status = await updaterIpc.check();
+	const status = await updater.checkForUpdate();
 	await vi.waitFor(() => expect(mocks.sent.at(-1)?.state).not.toBe("downloading"));
 	return status;
 }
 
 /** Restart & install from this window. */
 function restartAndInstall(): Promise<unknown> {
-	return updaterIpc.apply(caller);
+	return updater.applyUpdate();
 }
 
 /** How many times the setup was started for a restart. */
@@ -173,11 +181,11 @@ beforeEach(async () => {
 	mocks.asked.length = 0;
 	mocks.confirmUpdateRestart.mockClear();
 	// A fresh module each test (`resetModules`): its state is one updater's, which a test ends by installing.
-	updater = await import("./updater");
+	updater = await import("./app-update-host");
 	updater.onUpdateStatus(status => mocks.sent.push(status));
 
 	await (await import("./core/process")).core().waitReady();
-	updaterIpc = updater.setupUpdater({
+	updater.setupUpdater({
 		manualClock: true,
 		platform: "win32",
 		enabled: () => autoInstallOn,
@@ -199,6 +207,7 @@ beforeEach(async () => {
 let deliver = true;
 
 afterEach(async () => {
+	await records.close();
 	await (await import("./core/process")).stopCore();
 	autoInstallOn = false;
 	holds.asking = false;
@@ -319,7 +328,7 @@ describe("Restart & install with background work running", () => {
 		await updater.appAutoUpdatePrefChanged();
 		const countdown = { state: "downloaded", restartAt: expect.any(Number) };
 		expect(mocks.sent.at(-1)).toMatchObject(countdown);
-		await updaterIpc.check();
+		await updater.checkForUpdate();
 		await updater.appAutoUpdatePrefChanged();
 		expect(mocks.sent.at(-1)).toMatchObject(countdown);
 		expect(schedulerEvents()).toEqual(["safe", "countdown"]);
@@ -359,9 +368,10 @@ describe("Restart & install on Windows", () => {
 		} finally {
 			mocks.windowVisible = true;
 		}
+		await records.flush();
 		const helper = mocks.runtimeLog.find(report => report.details.event === "helper");
 		expect(helper?.details).toMatchObject({ mode: "nsis", presence: "hidden" });
-		expect(updater.readRelaunchPresence()).toBe("hidden");
+		expect(await updater.readRelaunchPresence()).toBe("hidden");
 	});
 
 	it("starts nothing when clicked again while the install is under way, nor at the quit that follows", async () => {
@@ -380,7 +390,7 @@ describe("Restart & install on Windows", () => {
 		await updater.appAutoUpdatePrefChanged();
 		expect(mocks.sent.at(-1)).toMatchObject({ state: "downloaded", restartAt: expect.any(Number), summary });
 		await restartAndInstall();
-		updaterIpc.postpone();
+		updater.postponeUpdate();
 		expect(mocks.sent.at(-1)).toMatchObject({ state: "downloaded", installing: true, summary });
 	});
 
@@ -403,11 +413,12 @@ describe("Restart & install on Windows", () => {
 });
 
 describe("an approved quit with an update downloaded", () => {
-	it("hands it to the shell at exit, starting nothing after it", () => {
+	it("hands it to the shell at exit, starting nothing after it", async () => {
 		for (const listener of mocks.appEvents.get("will-quit") ?? []) listener();
 		for (const listener of mocks.appEvents.get("quit") ?? []) listener({}, 0);
 		const file = path.join(mocks.userData.dir, "momo-updater", "pending", "momo-windows-setup.exe");
 		expect(mocks.installSetupAtExit).toHaveBeenCalledWith(file);
+		await records.flush();
 		const helper = mocks.runtimeLog.find(report => report.details.event === "helper");
 		expect(helper?.details).toMatchObject({ mode: "nsis", trigger: "quit" });
 	});
@@ -457,7 +468,7 @@ describe("the start mark and a start that failed", () => {
 	const failedFile = () => path.join(mocks.userData.dir, "update-start-failed.json");
 	const results = () => mocks.runtimeLog.filter(report => report.details.event === "result");
 
-	it("is written once, with the running version, before the previous install is reported; a start failure is remembered", () => {
+	it("is written once, with the running version, before the previous install is reported; a start failure is remembered", async () => {
 		fs.rmSync(markFile(), { force: true });
 		// The helper rolled 0.45.0 back to this 0.44.0: its log's last outcome says the new app did not start.
 		fs.writeFileSync(
@@ -476,7 +487,7 @@ describe("the start mark and a start that failed", () => {
 		expect(results()).toEqual([]);
 		expect(fs.existsSync(failedFile())).toBe(false);
 
-		updater.noteAppStarted();
+		await updater.noteAppStarted();
 		const mark = JSON.parse(fs.readFileSync(markFile(), "utf8"));
 		expect(mark).toEqual({ version: "0.44.0", pid: process.pid, at: expect.any(Number) });
 		expect(results()).toHaveLength(1);
@@ -496,7 +507,7 @@ describe("the start mark and a start that failed", () => {
 
 		// A second page (another window, a reload) writes nothing more.
 		fs.rmSync(markFile());
-		updater.noteAppStarted();
+		await updater.noteAppStarted();
 		expect(fs.existsSync(markFile())).toBe(false);
 		expect(results()).toHaveLength(1);
 	});
@@ -583,7 +594,7 @@ describe("the setup cache once this version started", () => {
 
 	it("removes the setup that installed it and the NSIS copy, about 600 MB the owner found left", async () => {
 		leave("0.44.0");
-		updater.noteAppStarted();
+		await updater.noteAppStarted();
 		// The pass logs once it ended: every file it removes is gone by then.
 		await vi.waitFor(() =>
 			expect(mocks.runtimeLog).toContainEqual(
@@ -614,7 +625,7 @@ describe("the setup cache once this version started", () => {
 		});
 		try {
 			const pruned = () => mocks.runtimeLog.filter(report => report.details.event === "cache-pruned");
-			updater.noteAppStarted();
+			await updater.noteAppStarted();
 			await vi.waitFor(() => expect(pruned()).toHaveLength(1));
 			// The setup stays with its marker, so a later pass still knows it is the installed one.
 			expect(pruned()[0]?.details).toMatchObject({ kept: 1, reason: expect.stringContaining("EBUSY") });
@@ -650,7 +661,7 @@ describe("the setup cache once this version started", () => {
 		});
 		try {
 			const pruned = () => mocks.runtimeLog.filter(report => report.details.event === "cache-pruned");
-			updater.noteAppStarted();
+			await updater.noteAppStarted();
 			await vi.waitFor(() => expect(pruned()).toHaveLength(1));
 			for (const [index, delay] of updater.PRUNE_RETRY_MS.entries()) {
 				await vi.advanceTimersByTimeAsync(delay);
@@ -667,7 +678,7 @@ describe("the setup cache once this version started", () => {
 				vi.resetModules();
 				mocks.appEvents.clear();
 				mocks.runtimeLog.length = 0;
-				const again = await import("./updater");
+				const again = await import("./app-update-host");
 
 				await (await import("./core/process")).core().waitReady();
 				again.setupUpdater({
@@ -688,7 +699,7 @@ describe("the setup cache once this version started", () => {
 				for (const listener of mocks.appEvents.get("will-quit") ?? []) listener();
 			};
 			const waiting = await fresh();
-			waiting.noteAppStarted();
+			await waiting.noteAppStarted();
 			await vi.waitFor(() => expect(pruned()).toHaveLength(1));
 			const withRetry = vi.getTimerCount();
 			quit();
@@ -698,8 +709,9 @@ describe("the setup cache once this version started", () => {
 
 			const running = await fresh();
 			const timers = vi.getTimerCount();
-			running.noteAppStarted();
+			const started = running.noteAppStarted();
 			quit();
+			await started;
 			await vi.waitFor(() => expect(pruned()).toHaveLength(1));
 			expect(vi.getTimerCount()).toBe(timers);
 			await vi.advanceTimersByTimeAsync(updater.PRUNE_RETRY_MS[0] * 2);
@@ -711,7 +723,7 @@ describe("the setup cache once this version started", () => {
 
 	it("keeps a newer setup still to install", async () => {
 		leave("0.45.0");
-		updater.noteAppStarted();
+		await updater.noteAppStarted();
 		await vi.waitFor(() => expect(fs.existsSync(path.join(root(), "installer.exe"))).toBe(false));
 		expect(fs.readFileSync(setup(), "utf8")).toBe("0.45.0 setup");
 		expect(fs.readFileSync(`${setup()}.version`, "utf8")).toBe("0.45.0");
@@ -719,7 +731,7 @@ describe("the setup cache once this version started", () => {
 
 	it("a download begun while the first page's pass runs keeps its marker: the passes go one after another", async () => {
 		leave("0.44.0");
-		updater.noteAppStarted();
+		await updater.noteAppStarted();
 		await check("0.46.0");
 		expect(fs.readFileSync(`${setup()}.version`, "utf8")).toBe("0.46.0");
 		expect(mocks.downloadInstaller).toHaveBeenLastCalledWith(expect.objectContaining({ file: setup() }));

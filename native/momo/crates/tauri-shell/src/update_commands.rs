@@ -4,6 +4,7 @@ use std::io;
 
 pub(super) fn dispatch(call: Call) -> Option<Call> {
     match call.method.as_str() {
+        "app.updateReceipt" => receipt(call),
         #[cfg(windows)]
         "app.restartWithSetup" => crate::update_setup::restart(call),
         #[cfg(windows)]
@@ -120,7 +121,22 @@ fn start_swap(call: Call) {
     }
     // On the ordered socket reader: the helper must exist before the following app.exit can end the shell.
     match crate::update_swap::launch(&runtime().user_data, staged, &bundle, version, relaunch) {
-        Ok(()) => call.ok(Value::Null),
+        Ok(()) => {
+            let mut params = call.params.clone();
+            params["mode"] = "relaunch".into();
+            let host = runtime();
+            let log = crate::update_receipt::record(
+                &host.user_data,
+                &crate::ipc_router::app_version(&host.app_package),
+                crate::wall_clock_ms(),
+                &params,
+                take_presence(),
+            );
+            match log {
+                Ok(log) => call.ok(log),
+                Err(error) => call.err("failed", error.to_string()),
+            }
+        }
         Err(error) => call.err("failed", error.to_string()),
     }
 }
@@ -162,4 +178,57 @@ fn inspect(call: Call) {
         std::path::Path::new(dmg),
     );
     call.ok(serde_json::json!(reply));
+}
+
+fn receipt(call: Call) {
+    use crate::update_receipt::*;
+    let host = runtime();
+    let now = crate::wall_clock_ms();
+    let profile = &host.user_data;
+    match call.params["action"].as_str() {
+        Some("capture") => {
+            *CAPTURED.lock().unwrap() = current_presence();
+            call.ok(Value::Null);
+        }
+        Some("presence") => call.ok(relaunch_presence(profile, now)),
+        Some("started") => call.ok(started(
+            profile,
+            &crate::ipc_router::app_version(&host.app_package),
+            now,
+            std::process::id(),
+        )),
+        Some("record") => {
+            let presence = take_presence();
+            match record(
+                profile,
+                &crate::ipc_router::app_version(&host.app_package),
+                now,
+                &call.params,
+                presence,
+            ) {
+                Ok(v) => call.ok(v),
+                Err(e) => call.err("failed", e.to_string()),
+            }
+        }
+        _ => call.err("invalid", "unknown update receipt action"),
+    }
+}
+
+static CAPTURED: std::sync::Mutex<Option<&str>> = std::sync::Mutex::new(None);
+fn current_presence() -> Option<&'static str> {
+    crate::update_receipt::presence(
+        &crate::entry::app_windows()
+            .into_iter()
+            .map(|(_, w)| {
+                (
+                    w.is_visible().unwrap_or(false),
+                    w.is_minimized().unwrap_or(false),
+                    crate::window_focused(&w).unwrap_or(false),
+                )
+            })
+            .collect::<Vec<_>>(),
+    )
+}
+fn take_presence() -> Option<&'static str> {
+    CAPTURED.lock().unwrap().take().or_else(current_presence)
 }

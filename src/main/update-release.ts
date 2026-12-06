@@ -6,7 +6,8 @@
 import { release as osRelease } from "node:os";
 import { NUMERIC_VERSION } from "../../resources/gui-bridge/runtime-identifiers";
 import appCompatibility from "../shared/app-compatibility.json";
-import type { UnsupportedSystemUpdate } from "../shared/ipc-types";
+import type { UnsupportedSystemUpdate, UpdateAccess } from "../shared/ipc-types";
+import { PRODUCT_REPO } from "../shared/product-repo";
 import { compareVersions } from "../shared/version";
 import { CoreError, core } from "./core/process";
 
@@ -288,4 +289,26 @@ export async function lookupRelease(feed: {
 	const release = await resolvePlatformRelease(answer.body, feed.platform, feed.allowPrerelease);
 	assertUpdateSupported(release, feed.systemVersion ?? osRelease());
 	return release;
+}
+
+export const GITHUB_API_REPO = `https://api.github.com/repos/${PRODUCT_REPO}`;
+
+export async function checkRepoAccess(token: string | undefined): Promise<UpdateAccess> {
+	try {
+		return (
+			await core().call<UpdateAccess>(
+				"updateFeed.repoAccess",
+				{
+					url: GITHUB_API_REPO,
+					accept: "application/vnd.github+json",
+					token,
+					...(await route()),
+					timeoutMs: 10_000,
+				},
+				{ timeoutMs: 15_000 },
+			)
+		).result;
+	} catch {
+		return "network";
+	}
 }

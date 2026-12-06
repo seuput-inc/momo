@@ -73,7 +73,6 @@ import {
 	IPC_EVENTS,
 	type IpcAgentBackendId,
 	type IpcRemoveFromComputerResult,
-	type LocalBuildRequest,
 	type SessionKind,
 } from "../shared/ipc-types";
 import { KEYCHAIN_WOULD_ASK } from "../shared/keychain";
@@ -124,6 +123,23 @@ import {
 	setQuitResumes,
 	startQuitLog,
 } from "./app-quit";
+import {
+	appAutoUpdatePrefChanged,
+	applyUpdate,
+	appVersion,
+	checkForUpdate,
+	downloadUpdate,
+	localStaged,
+	noteAppStarted,
+	onUpdateStatus,
+	postponeUpdate,
+	readRelaunchPresence,
+	restartableUpdate,
+	restartIntoUpdate,
+	setupUpdater,
+	updateHostFacts,
+	updateStatus,
+} from "./app-update-host";
 import { sweepStaleTemps } from "./atomic-file";
 import type { Autopilot } from "./autopilot";
 import { askBackgroundWork } from "./background-work";
@@ -259,6 +275,7 @@ import {
 	screenRecordingGranted,
 	updateHost,
 } from "./shell-host/shell-calls";
+import { macBundlePath } from "./shell-host/update-bundle";
 import { SidebarProjects } from "./sidebar-projects";
 import type { RecoveryStuck, SidecarManager } from "./sidecar";
 import {
@@ -297,28 +314,9 @@ import { setTranscriptionTargets, TranscriptionTargets } from "./transcription-t
 import { InterruptedTurnStore, limitLook, retryDelays, TurnResume } from "./turn-resume";
 import { recordTurnStop, setTurnStopLog } from "./turn-stop-log";
 import { journalWait, TurnWaitWatch, WAIT_SWEEP_MS } from "./turn-wait-watch";
-import {
-	appAutoUpdatePrefChanged,
-	applyUpdate,
-	appVersion,
-	checkForUpdate,
-	downloadUpdate,
-	localStaged,
-	noteAppStarted,
-	onUpdateStatus,
-	postponeUpdate,
-	readRelaunchPresence,
-	restartableUpdate,
-	restartIntoUpdate,
-	setupUpdater,
-	type UpdaterIpcHandlers,
-	updateHostFacts,
-	updateStatus,
-} from "./updater";
-import { macBundlePath } from "./updater-state";
 import { FileEditReports } from "./web/file-edit-reports";
 import { IPC_POLICY } from "./web/ipc-policy";
-import { type CoreIpcPortCall, callerFromCorePort, IpcRegistry } from "./web/ipc-registry";
+import { callerFromCorePort, IpcRegistry } from "./web/ipc-registry";
 import { UploadStore } from "./web/uploads";
 import { WebClientWindow } from "./web/web-client-window";
 import { WebHost } from "./web/web-host";
@@ -3344,33 +3342,6 @@ const appStartup = app.whenReady().then(async () => {
 	connectMobileWebPort();
 	core().on("ready", connectMobileWebPort);
 	app.once("will-quit", () => mobileWebPort.close());
-	// All 11 `updater:*` channels route directly from tauri-shell to momo-core (`crates/core/src/ipc/updater.rs`).
-	// Bind before `spawnWindow` so fast-boot `updater:getStatus` / `updater:installMode` calls wait on `setupUpdater`
-	// instead of racing ahead of `updater.ipcPort`.
-	const updaterReady = Promise.withResolvers<UpdaterIpcHandlers>();
-	const updaterPort = new CorePort({
-		check: async () => (await updaterReady.promise).check(),
-		download: async () => (await updaterReady.promise).download(),
-		apply: async (call: CoreIpcPortCall) => (await updaterReady.promise).apply({ connId: call.caller?.connId }),
-		postpone: async () => (await updaterReady.promise).postpone(),
-		installMode: async () => (await updaterReady.promise).installMode(),
-		getStatus: async () => (await updaterReady.promise).getStatus(),
-		authInfo: async () => (await updaterReady.promise).authInfo(),
-		authTest: async (call: CoreIpcPortCall) =>
-			(await updaterReady.promise).authTest(call.args?.[0] as string | undefined),
-		authSave: async (call: CoreIpcPortCall) => (await updaterReady.promise).authSave(call.args?.[0] as string),
-		authClear: async () => (await updaterReady.promise).authClear(),
-		localBuild: async (call: CoreIpcPortCall) =>
-			(await updaterReady.promise).localBuild(call.args?.[0] as LocalBuildRequest, { connId: call.caller?.connId }),
-	});
-	const connectUpdaterPort = () => {
-		void core()
-			.call("updater.ipcPort", { port: updaterPort.id })
-			.catch(() => {});
-	};
-	connectUpdaterPort();
-	core().on("ready", connectUpdaterPort);
-	app.once("will-quit", () => updaterPort.close());
 	// Switched on when the app last ran: published again (or found already in place) without a click.
 	void mobileWeb.start();
 	// Before the first window: a restored remote tab needs its host's link to exist.
@@ -3382,7 +3353,7 @@ const appStartup = app.whenReady().then(async () => {
 	const savedLayouts = readSavedTabLayouts({ log: true });
 	// An update's relaunch comes back as the app sat when it began: hidden in the tray, minimized or behind another
 	// app (the user's rule, 23 Oct 2026: it reopened maximized in front of them). Only the windows this launch restores.
-	const relaunchPresence = explicitStartupCwd ? null : readRelaunchPresence();
+	const relaunchPresence = explicitStartupCwd ? null : await readRelaunchPresence();
 	windowManager.launchPresence = relaunchPresence;
 	await spawnWindow(explicitStartupCwd);
 	markStartup("window-created");
@@ -3453,19 +3424,17 @@ const appStartup = app.whenReady().then(async () => {
 		},
 		openPath,
 	});
-	updaterReady.resolve(
-		setupUpdater({
-			// The local pool and preferences are read on the updater's hub thread.
-			busy: () => hostServices.resumeFacts().some(fact => fact.running || fact.awaitingUi),
-			asking: () => hostServices.resumeFacts().some(fact => fact.awaitingUi),
-			compacting: () => hostServices.compacting(),
-			openingUntil: () => agentOpening.current?.() ?? 0,
-			// Running subagents and background jobs: `composer.jobs` of every omp whose run is on (background-work.ts).
-			backgroundWork: () =>
-				askBackgroundWork(() => [...sidecarPool.runningBridges(), ...hostServices.runningBridges()]),
-			proxy: async () => (await spawnProxy()).url,
-		}),
-	);
+	setupUpdater({
+		// The local pool and preferences are read on the updater's hub thread.
+		busy: () => hostServices.resumeFacts().some(fact => fact.running || fact.awaitingUi),
+		asking: () => hostServices.resumeFacts().some(fact => fact.awaitingUi),
+		compacting: () => hostServices.compacting(),
+		openingUntil: () => agentOpening.current?.() ?? 0,
+		// Running subagents and background jobs: `composer.jobs` of every omp whose run is on (background-work.ts).
+		backgroundWork: () =>
+			askBackgroundWork(() => [...sidecarPool.runningBridges(), ...hostServices.runningBridges()]),
+		proxy: async () => (await spawnProxy()).url,
+	});
 	// The first page loaded: the start mark a macOS update's swap helper waits for, then the previous install's report.
 	void firstWindowReady.then(noteAppStarted);
 	// Paired pages are addressed from the core's own web window table.

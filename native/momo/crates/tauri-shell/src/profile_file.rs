@@ -1,4 +1,4 @@
-use std::io;
+use std::io::{self, Write};
 use std::path::Path;
 use std::time::Duration;
 use tempfile::NamedTempFile;
@@ -20,4 +20,12 @@ pub(crate) fn persist(mut temp: NamedTempFile, destination: &Path) -> io::Result
             }
         }
     }
+}
+
+pub(crate) fn replace(profile: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
+    // NamedTempFile creates the sibling with mode 0600 on Unix, including on replacement.
+    let mut file = tempfile::NamedTempFile::new_in(profile)?;
+    file.write_all(bytes)?;
+    file.as_file().sync_all()?;
+    persist(file, &profile.join(name))
 }

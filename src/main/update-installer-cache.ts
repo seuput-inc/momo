@@ -1,3 +1,6 @@
+import * as os from "node:os";
+import type { UpdateLogDetails } from "./shell-host/shell-calls";
+import { scrubUpdateText } from "./update-redaction";
 /**
  * The Windows setup cache, `%LOCALAPPDATA%\momo-updater` (electron-updater's `updaterCacheDirName`). It holds only an
  * update still to install (the owner's rule: no leftovers, no backups). Two copies of every setup used to stay, about
@@ -420,4 +423,119 @@ export async function prepareInstallerDownload(
 	} finally {
 		if (!held) await release();
 	}
+}
+
+/**
+ * When the start's pass is tried again after a setup could not go because something held it (`EBUSY`/`EPERM`/`EACCES`:
+ * the setup that just ran, or a scan reading the 300 MB file). Before, that pass never ran again, and the setup stayed
+ * on disk until the next start, which may be weeks away.
+ */
+export const PRUNE_RETRY_MS = [10_000, 60_000, 5 * 60_000, 15 * 60_000] as const;
+
+/** electron-updater's cache folder, so a setup the last Electron build fetched is reused. */
+export function windowsUpdaterCache(): string {
+	const local = process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local");
+	return path.join(local, "momo-updater");
+}
+
+export function installerCachePasses(installedVersion: () => string, log: (details: UpdateLogDetails) => void) {
+	/**
+	 * The cache's passes in this process, one after another. A download writes its marker only after the pass before it
+	 * settled, so the pass the first page started, if still running, never removes the marker or partial of a download
+	 * begun meanwhile. Other Momo processes sharing the cache are kept out by its lock (`update-installer-cache.ts`).
+	 */
+	let cachePass: Promise<void> = Promise.resolve();
+
+	function logPruned(pruned: PrunedInstallerCache, retry = 0): void {
+		if (pruned.skipped) {
+			log({ event: "cache-prune-skipped", reason: pruned.skipped });
+			return;
+		}
+		const failure = pruned.failed[0];
+		if (pruned.removed.length === 0 && !failure) return;
+		log({
+			event: "cache-pruned",
+			files: pruned.removed.length,
+			bytes: pruned.bytes,
+			...(failure ? { kept: pruned.failed.length, reason: scrubUpdateText(failure.reason) } : {}),
+			...(retry > 0 ? { retry } : {}),
+		});
+	}
+
+	/** The waiting retry of the start's pass; cleared at quit. */
+	let pruneRetry: ReturnType<typeof setTimeout> | undefined;
+	/** Set at `will-quit`: a pass still running then schedules no retry. */
+	let pruneStopped = false;
+
+	function cancelPruneRetry(): void {
+		if (pruneRetry !== undefined) clearTimeout(pruneRetry);
+		pruneRetry = undefined;
+	}
+
+	function stopPruneRetries(): void {
+		pruneStopped = true;
+		cancelPruneRetry();
+	}
+
+	/** Tries the start's pass again after `PRUNE_RETRY_MS[retry]`, while the app runs; after the last one the next start tries. */
+	function schedulePruneRetry(retry: number): void {
+		const delay = PRUNE_RETRY_MS[retry];
+		cancelPruneRetry();
+		if (delay === undefined || pruneStopped) return;
+		pruneRetry = setTimeout(() => {
+			pruneRetry = undefined;
+			void pruneWindowsInstallers(retry + 1);
+		}, delay);
+		pruneRetry.unref?.();
+	}
+
+	/**
+	 * Takes the setups this version has no more use for out of the cache (`update-installer-cache.ts`), and logs it. A
+	 * file something held for now is tried again a few times while the app runs (`PRUNE_RETRY_MS`). A retry goes through
+	 * the same queue and lock as every pass, so it never touches a download under way, and a newer setup still stays.
+	 */
+	function pruneWindowsInstallers(retry = 0): Promise<void> {
+		const pass = async () => {
+			const pruned = await pruneInstallerCache(windowsUpdaterCache(), installedVersion()).catch((error: unknown) => {
+				log({
+					event: "cache-prune-failed",
+					reason: scrubUpdateText(error instanceof Error ? error.message : String(error)),
+				});
+				return undefined;
+			});
+			if (!pruned) return;
+			logPruned(pruned, retry);
+			if (transientPruneFailure(pruned)) schedulePruneRetry(retry);
+		};
+		cachePass = cachePass.then(pass);
+		return cachePass;
+	}
+
+	/**
+	 * The Windows setup's file for the download of `version`, after the cache's pass (`prepareInstallerDownload`), with
+	 * the cache's lock that the download holds until it ends: another Momo process neither prunes its partial nor writes
+	 * another release's marker meanwhile.
+	 */
+	async function windowsInstallerDestination(
+		version: string,
+	): Promise<{ destination: string; release: () => Promise<void> }> {
+		const prepared = cachePass.then(() =>
+			prepareInstallerDownload(windowsUpdaterCache(), installedVersion(), version),
+		);
+		cachePass = prepared.then(
+			() => undefined,
+			() => undefined,
+		);
+		try {
+			const { file, pruned, release } = await prepared;
+			logPruned(pruned);
+			return { destination: file, release };
+		} catch (error) {
+			if (!(error instanceof InstallerCacheError)) throw error;
+			log({ event: "cache-unavailable", reason: error.reason });
+			throw error;
+		}
+	}
+
+	return { prune: pruneWindowsInstallers, stop: stopPruneRetries, prepare: windowsInstallerDestination };
 }

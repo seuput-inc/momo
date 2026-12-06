@@ -16,7 +16,7 @@ import { editableContextMenuTemplate } from "./editable-context-menu";
 import { editLabels, getMainLanguage, mainT } from "./i18n";
 import { runtimeLogPath, writeRuntimeLog } from "./runtime-log";
 import { serveWindows, type WindowNotice } from "./shell-host/electron/index";
-import type { WindowPresence } from "./update-log-core";
+import type { WindowPresence } from "./shell-host/shell-calls";
 import type { ClientWindow } from "./web/client-window";
 
 export interface WindowRecord {

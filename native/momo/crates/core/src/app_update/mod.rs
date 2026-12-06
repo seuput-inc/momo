@@ -1,6 +1,7 @@
 //! Application updates have one owner on the hub thread. Checks can suspend for I/O. The
 //! scheduler, install admission and all status changes run to completion on that thread.
 mod check;
+mod local;
 mod scheduler;
 #[cfg(test)]
 mod scheduler_tests;
@@ -8,11 +9,12 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::LazyLock;
 use std::time::Duration;
 
 use serde::Deserialize;
 use serde_json::{Value, json, value::RawValue};
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 
 use crate::clock;
 use crate::hub::{self, Kind, Out, Outcome};
@@ -25,6 +27,8 @@ pub const KIND: Kind = Kind {
     call,
     close,
 };
+// A page can ask while the shell is still restoring windows. Subscribe before sampling to avoid a lost wakeup.
+static OWNER: LazyLock<watch::Sender<Option<u64>>> = LazyLock::new(|| watch::channel(None).0);
 thread_local! {
     static LIVE: RefCell<HashMap<u64, Rc<App>>> = RefCell::default();
 }
@@ -32,11 +36,13 @@ thread_local! {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Options {
+    local: Option<Value>,
     version: String,
     #[serde(default)]
     check_enabled: bool,
     mode: String,
     user_data: PathBuf,
+    own_format: Option<u64>,
     countdown_ms: Option<u64>,
     max_wait_ms: Option<u64>,
     #[serde(default)]
@@ -58,6 +64,7 @@ struct App {
     checking: Cell<bool>,
     asked: Cell<bool>,
     local_busy: Cell<bool>,
+    local: RefCell<local::LocalBuild>,
     waiters: RefCell<Vec<oneshot::Sender<Value>>>,
 }
 
@@ -102,7 +109,13 @@ impl App {
         if status["installing"] == true {
             return;
         }
+        let installable = status["state"] == "downloaded"
+            && status["local"] != true
+            && status["mode"] != "manual";
         let mut f = injected.unwrap_or_else(|| {
+            if !installable && self.scheduler.borrow().restart_at.is_none() {
+                return Facts::default();
+            }
             let mut facts = self.facts.borrow().clone();
             let prefs = self.opts.user_data.join("prefs.json");
             let enabled = |key| {
@@ -121,9 +134,7 @@ impl App {
             facts.busy |= busy;
             facts
         });
-        f.installable = status["state"] == "downloaded"
-            && status["local"] != true
-            && status["mode"] != "manual";
+        f.installable = installable;
         f.start_failed_before = self.held(&status);
         if f.installable
             && status["installing"] != true
@@ -131,7 +142,15 @@ impl App {
             && self.held.borrow().is_some()
         {
             self.held.replace(None);
-            self.out.push(&json!({"k":"clearFailure"}));
+            if let Err(error) =
+                std::fs::remove_file(self.opts.user_data.join("update-start-failed.json"))
+                && error.kind() != std::io::ErrorKind::NotFound
+            {
+                self.log(
+                    "swap",
+                    &json!({"event":"start-failure-not-cleared","reason":error.kind().to_string()}),
+                );
+            }
         }
         let prior = self.scheduler.borrow().restart_at;
         let d = self.scheduler.borrow_mut().tick(
@@ -156,11 +175,18 @@ impl App {
 
     fn begin(&self, trigger: &str) -> bool {
         let mut s = self.status();
-        if s["state"] != "downloaded"
+        if self.local_busy.get()
+            || s["state"] != "downloaded"
             || s["installing"] == true
             || s["mode"] == "manual"
-            || (trigger != "user click" && (self.held(&s) || s["local"] == true))
         {
+            return false;
+        }
+        let held = self.held(&s);
+        if trigger != "user click" && (held || s["local"] == true) {
+            if trigger == "quit" && s["mode"] == "relaunch" {
+                self.log("swap",&json!({"event":"skipped","reason":if held {"start failed before"} else {"local build"},"version":s["version"]}));
+            }
             return false;
         }
         let mut logs = Vec::new();
@@ -172,13 +198,15 @@ impl App {
         }
         s["installing"] = true.into();
         self.publish(s);
-        self.out.push(&json!({"k":"install","trigger":trigger}));
+        self.out
+            .push(&json!({"k":"install","trigger":trigger,"retryFailed":held}));
         true
     }
 
     async fn apply(&self, device: bool) -> Result<Value, Fault> {
         let before = self.status();
-        if before["state"] != "downloaded"
+        if self.local_busy.get()
+            || before["state"] != "downloaded"
             || before["installing"] == true
             || (device && before["local"] == true)
         {
@@ -224,13 +252,18 @@ impl App {
     }
 }
 
-fn open(id: u64, opts: &RawValue, out: Out) -> Result<(), Fault> {
-    let opts: Options = hub::params(opts)?;
-    let held = std::fs::read(opts.user_data.join("update-start-failed.json"))
+fn held_version(profile: &std::path::Path) -> Option<String> {
+    std::fs::read(profile.join("update-start-failed.json"))
         .ok()
         .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
         .filter(|v| v["at"].is_number())
-        .and_then(|v| v["version"].as_str().map(str::to_owned));
+        .and_then(|v| v["version"].as_str().map(str::to_owned))
+}
+
+fn open(id: u64, opts: &RawValue, out: Out) -> Result<(), Fault> {
+    let opts: Options = hub::params(opts)?;
+    let held = held_version(&opts.user_data);
+    let local_snapshot = opts.local.clone().unwrap_or_default();
     let app = Rc::new(App {
         out,
         windows: opts.windows.clone().into(),
@@ -244,9 +277,11 @@ fn open(id: u64, opts: &RawValue, out: Out) -> Result<(), Fault> {
         checking: Cell::default(),
         asked: Cell::default(),
         local_busy: Cell::default(),
+        local: RefCell::new(local::LocalBuild::restore(local_snapshot)),
         waiters: RefCell::default(),
     });
     LIVE.with(|live| live.borrow_mut().insert(id, app.clone()));
+    OWNER.send_replace(Some(id));
     if !app.opts.manual {
         App::start_timers(&app);
     }
@@ -254,7 +289,11 @@ fn open(id: u64, opts: &RawValue, out: Out) -> Result<(), Fault> {
 }
 
 fn close(id: u64) {
-    LIVE.with(|live| live.borrow_mut().remove(&id));
+    LIVE.with(|live| {
+        let mut live = live.borrow_mut();
+        live.remove(&id);
+        OWNER.send_replace(live.keys().max().copied());
+    });
 }
 
 fn call(id: u64, method: &str, params: &RawValue) -> Outcome {
@@ -271,7 +310,11 @@ fn call(id: u64, method: &str, params: &RawValue) -> Outcome {
         clock::now_ms()
     };
     match method {
-        "credential" => Outcome::Later(Box::pin(async move {
+        "authInfo" | "authClear" | "authSave" | "authTest" => {
+            let method = method.to_owned();
+            Outcome::Later(Box::pin(async move { app.auth(&method, &p).await }))
+        }
+        "credential" if app.opts.manual => Outcome::Later(Box::pin(async move {
             let (token, source) = app.credential().await?;
             Ok(json!({"token":token,"source":source}))
         })),
@@ -308,11 +351,15 @@ fn call(id: u64, method: &str, params: &RawValue) -> Outcome {
             }
             Outcome::done()
         }
-        "localBusy" => {
-            app.local_busy.set(p["busy"] == true);
+        "localBuild" => Outcome::Later(Box::pin(async move { app.local_build(p).await })),
+        "started" => {
+            app.note_data_format();
+            app.local.borrow_mut().last = p["local"].clone();
+            app.held.replace(p["held"].as_str().map(str::to_owned));
+            app.save_local();
             Outcome::done()
         }
-        "held" => {
+        "held" if app.opts.manual => {
             app.held.replace(p["version"].as_str().map(str::to_owned));
             Outcome::done()
         }
@@ -336,23 +383,23 @@ fn call(id: u64, method: &str, params: &RawValue) -> Outcome {
     }
 }
 
-/// Page calls use the same hub queue as the tray, remote computers and timer. Before setup opens
-/// the instance, the startup port holds the call until the first window is ready.
-pub(crate) async fn page_call(method: &'static str, params: Value) -> Result<Option<Value>, Fault> {
+/// A window can ask during restore, before the host has supplied install mode and the confirmed-restart bridge.
+pub(crate) async fn page_call(method: &'static str, params: Value) -> Result<Value, Fault> {
+    let mut owner = OWNER.subscribe();
+    let id = owner
+        .wait_for(Option::is_some)
+        .await
+        .map_err(|_| Fault::new("closed", "The update hub stopped"))?
+        .expect("ready owner");
     let (tx, rx) = oneshot::channel();
     hub::post(move || {
-        let id = LIVE.with(|live| live.borrow().keys().max().copied());
-        let Some(id) = id else {
-            let _ = tx.send(Ok(None));
-            return;
-        };
         let raw = RawValue::from_string(params.to_string()).expect("JSON value");
         match call(id, method, &raw) {
             Outcome::Now(answer) => {
-                let _ = tx.send(answer.map(Some));
+                let _ = tx.send(answer);
             }
             Outcome::Later(future) => hub::spawn(async move {
-                let _ = tx.send(future.await.map(Some));
+                let _ = tx.send(future.await);
             }),
         }
     });
