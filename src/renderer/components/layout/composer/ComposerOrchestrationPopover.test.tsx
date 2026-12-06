@@ -17,6 +17,7 @@ import { registerOrchestrationOps, useOrchestrationStore } from "../../../stores
 import ComposerOrchestrationPopover from "./ComposerOrchestrationPopover";
 
 const { document, window, Event, HTMLElement, Node, Element } = parseHTML("<html><body></body></html>");
+Reflect.set(HTMLElement.prototype, "scrollIntoView", () => {});
 Object.assign(globalThis as Record<string, unknown>, {
 	document,
 	window,
@@ -87,12 +88,13 @@ describe("ComposerOrchestrationPopover", () => {
 		container = document.createElement("div");
 		document.body.appendChild(container);
 		root = createRoot(container);
+		const close = vi.fn();
 		const anchorRef = createRef<HTMLButtonElement>();
 		await act(async () => {
 			root?.render(
 				<I18nProvider>
 					<button ref={anchorRef} type="button" />
-					<ComposerOrchestrationPopover anchorRef={anchorRef} onClose={vi.fn()} />
+					<ComposerOrchestrationPopover anchorRef={anchorRef} onClose={close} />
 				</I18nProvider>,
 			);
 		});
@@ -118,5 +120,14 @@ describe("ComposerOrchestrationPopover", () => {
 			effort: "low",
 		});
 		expect(savedConfig.worker?.effort).toBe("xhigh");
+
+		await act(async () => document.querySelector<HTMLButtonElement>('[data-role-model="Worker"]')!.click());
+		const model = document.querySelector<HTMLButtonElement>("[data-model-option]")!;
+		await act(async () => {
+			model.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+			model.click();
+		});
+		expect(close).not.toHaveBeenCalled();
+		expect(update).toHaveBeenCalledTimes(1);
 	});
 });

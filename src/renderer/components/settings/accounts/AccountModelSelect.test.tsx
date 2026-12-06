@@ -11,6 +11,7 @@ import type { RegisteredAccount } from "../../../../shared/accounts";
 import { I18nProvider } from "../../../lib/i18n";
 
 const { document, window, Event, HTMLElement, Element, Node } = parseHTML("<html><body></body></html>");
+Reflect.set(HTMLElement.prototype, "scrollIntoView", () => {});
 Object.assign(globalThis as Record<string, unknown>, {
 	document,
 	window,
@@ -33,6 +34,7 @@ const agy = {
 	backend: { kind: "provider_cli", provider: "antigravity" },
 	label: "Antigravity CLI",
 	enabled: true,
+	status: { state: "ready" },
 	identity: null,
 	storage: { kind: "managed_cli_home", isolated: true },
 	customBaseUrl: null,
@@ -76,6 +78,7 @@ describe("AccountModelSelect", () => {
 							{ ...agy, id: "single", backend: { kind: "provider_cli", provider: "codex" } },
 						]}
 						ariaLabel="Worker"
+						inheritLabel="Inherit"
 						onChange={onChange}
 						placeholder="Choose"
 						value={{ accountId: "acct_agy", modelId: "gemini-4-neon-high", subProvider: null }}
@@ -83,12 +86,25 @@ describe("AccountModelSelect", () => {
 				</I18nProvider>,
 			),
 		);
-		const select = host.querySelector("select") as unknown as { value: string };
-		const options = Array.from(host.querySelectorAll("option")).map(option => option.textContent);
-		const labels = ["first@example.test", "second@example.test", "Codex CLI"];
-		expect([...host.querySelectorAll("optgroup")].map(group => group.getAttribute("label"))).toEqual(labels);
-		expect(options).toEqual(labels.flatMap(label => [`${label} · Gemini 4 Neon`, `${label} · Gemini 4 Carbon`]));
-		expect(select.value).toBe("acct_agy:gemini-4-neon");
+		const trigger = host.querySelector<HTMLButtonElement>("[data-role-model]")!;
+		expect(trigger.textContent).toContain("Gemini 4 Neon");
+		await act(async () => trigger.click());
+		expect([...document.querySelectorAll("[data-model-provider-tab]")].map(tab => tab.textContent)).toEqual([
+			"Antigravity",
+			"Codex",
+		]);
+		expect([...document.querySelectorAll("[data-model-option]")].map(option => option.textContent)).toEqual([
+			"Gemini 4 Neon",
+			"Gemini 4 Carbon",
+		]);
 		expect(onChange).not.toHaveBeenCalled();
+		await act(async () => document.querySelector<HTMLButtonElement>('[data-model-account-choice="second"]')!.click());
+		await act(async () => document.querySelector<HTMLButtonElement>('[data-model-id="gemini-4-carbon"]')!.click());
+		expect(onChange).toHaveBeenCalledWith({
+			accountId: "second",
+			modelId: "gemini-4-carbon",
+			subProvider: null,
+			effort: "auto",
+		});
 	});
 });
