@@ -16,12 +16,13 @@ import type {
 	AccountsUpdateRequest,
 	RegisteredAccount,
 } from "../../shared/accounts";
-import type {
-	AccountModelRef,
-	FallbackTrigger,
-	OrchestrationConfig,
-	OrchestrationRoleKey,
-	OrchestrationUpdateResponse,
+import {
+	type AccountModelRef,
+	type FallbackTrigger,
+	type OrchestrationConfig,
+	type OrchestrationRoleKey,
+	type OrchestrationUpdateResponse,
+	withRoleModels,
 } from "../../shared/orchestration";
 import type { AccountsStoreState } from "./accounts";
 import type { OrchestrationStoreState } from "./orchestration";
@@ -289,9 +290,12 @@ export async function saveOrchestrationAction(
 export function setRoleAction(
 	ctx: OrchestrationOpCtx,
 	role: OrchestrationRoleKey,
-	ref: AccountModelRef | null,
+	ref: AccountModelRef | AccountModelRef[] | null,
 ): Promise<OrchestrationUpdateResponse> {
-	return saveOrchestrationAction(ctx, { ...ctx.get().config, [role]: ref });
+	return saveOrchestrationAction(
+		ctx,
+		withRoleModels(ctx.get().config, role, Array.isArray(ref) ? ref : ref ? [ref] : []),
+	);
 }
 
 export function setFallbackEnabledAction(

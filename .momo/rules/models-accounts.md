@@ -48,6 +48,11 @@ globs:
 - Hosted tabs for a paired device join this slot; tabs on a remote host use that host's slot (main skips `sidecar.device` tabs). Autopilot never takes it (its `eval` is off). No "run marked done" release (stock has no marker).
 - Tests: `desktop-slot.test.ts`, `desktop-slot-host.test.ts`, `bridge-desktop-slot.test.ts` (rejecting/silent revoke, holder death, kill), `e2e/desktop-slot.e2e.ts`.
 
+### Delegated sessions
+
+- On a fresh `momo_session_open`, omitting `model` inherits the calling tab’s current model and configured reasoning effort. An explicit Worker, Review, Design or Fast helper role uses its pool on the computer running the child. Core assigns one round-robin slot per role and destination, shared by capability preflight and launch. Enabled, ready accounts take priority. An empty role inherits the caller; when the caller has no selection the host uses its coordinator. Reopening a saved session keeps its own selection.
+- The first model stays in the original single-model JSON field. Additional models, including their individual effort and speed, follow in `roleAlternates[role]`. Removing an account promotes the first surviving model.
+
 ### Account rotation
 
 - Settings › Accounts shows the global registered-account switch on usage exhaustion above the provider groups at every account count, stored as `orchestration.rotateOnUsageLimit` (off by default). Settings › Orchestration links here for quota decisions. The OMP sign-in control ranks credentials within one OMP profile. Rust's usage book ranks ready, enabled accounts of the same backend, provider and endpoint by measured whole-account headroom. An explicit account-limit failure cools that account until its reset or, without a reset, five minutes. A shared or unscoped 429 stops the turn. Switching a conversation uses the serialized account handoff and reports the new label after settlement.

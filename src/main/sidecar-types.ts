@@ -4,6 +4,7 @@
  */
 import type { EventEmitter } from "node:events";
 import type { HostCloseTurn, IpcAgentBackendId } from "../shared/ipc-types";
+import type { OrchestrationRoleKey } from "../shared/orchestration";
 import type { SidecarStatus, SidecarStatusPayload } from "../shared/rpc-types";
 import type { ApprovalMode } from "../shared/tool-approval";
 import type { ExtensionApplyPlan } from "./extension-reload";
@@ -70,8 +71,8 @@ export interface SidecarLike extends Pick<EventEmitter, "on" | "off" | "once" | 
 	readonly model?: string;
 	/** Optional sub-provider bound to this tab (e.g. OMP/OpenRouter upstream provider). */
 	readonly subProvider?: string | null;
-	/** Orchestration role this tab executes under (`defaultCoordinator`, `worker`, `review`, `fastHelper`). */
-	readonly orchestrationRole?: "defaultCoordinator" | "worker" | "review" | "fastHelper";
+	/** Orchestration role this tab executes under. */
+	readonly orchestrationRole?: OrchestrationRoleKey;
 	/** True while the tab is deferred waiting for the user to register a first account (0 accounts). */
 	readonly needsAccount?: boolean;
 	readonly wslTabTag?: string;

@@ -80,6 +80,7 @@ import {
 	nativeCliResume,
 } from "../../shared/native-session";
 import type { OmpUpdateState } from "../../shared/omp-update";
+import { type WorkerRoute, WorkerRouteSchema } from "../../shared/orchestration";
 import { MAX_RPC_COMMAND_TIMEOUT_MS } from "../../shared/rpc-client";
 import {
 	type AgentSessionEvent,
@@ -431,13 +432,14 @@ export interface HostServicesDeps {
 		sessionTitle?: SavedSessionTitle,
 		/** A new managed worker's backend its owner checked and pinned: the tab starts on it, never on another. */
 		backend?: IpcAgentBackendId,
+		workerRoute?: WorkerRoute,
 	) => SidecarLike;
 	allowsItemPeer?: (peer: PeerInfo) => boolean;
 	/**
 	 * The backend a tab a paired computer opens here starts on (`freshPeerTabBackend`): what its control tools check a
 	 * managed worker against before anything is made for it. Undefined while no account is enabled.
 	 */
-	peerTabBackend?: () => IpcAgentBackendId | undefined;
+	peerTabBackend?: (route?: WorkerRoute) => IpcAgentBackendId | undefined;
 	/** This computer's device name (Settings › Devices), for prompts typed on it. */
 	hostName: () => string;
 	ownerDevice?: () => string;
@@ -754,6 +756,7 @@ function nativeOpen(params: { sessionPath?: string; backend?: unknown; resumeHan
 	if (native?.cwd !== undefined && !isAbsolute(native.cwd)) return null;
 	return native && { ...native, resumeHandle: params.resumeHandle };
 }
+const WorkerRequest = z.object({ workerRoute: z.optional(WorkerRouteSchema) });
 const OpenParams = z
 	.object({
 		rtab: Rtab,
@@ -764,6 +767,7 @@ const OpenParams = z
 		ownerDeviceId: z.string().optional(),
 		sessionRef: OpenSessionRef.optional(),
 		backend: PinnedBackend,
+		...WorkerRequest.shape,
 		resumeHandle: z.unknown().optional(),
 		// A tab of another backend's name typed before its first message (the device's saved layout keeps it).
 		// A longer one (an older device sent it whole) is cut here; a runaway one is still refused.
@@ -933,7 +937,7 @@ const GitWorktreeCreateParams = z.object({
 	requestId: z.string().min(1).max(100).optional(),
 });
 const ItemWorktree = GitWorktreeCreateParams.extend({ itemTab: ItemTab });
-const ItemAccept = z.object({ effect: ItemEffect, backend: PinnedBackend });
+const ItemAccept = z.object({ ...WorkerRequest.shape, effect: ItemEffect, backend: PinnedBackend });
 const ItemVerdict = z.object({ request: z.string().uuid(), allowed: z.boolean(), mailKey: z.string().nullable() });
 /** `runChargesFile`: Autopilot runs devices started here, by worktree root (the run's session, when known). */
 const RunChargesSchema = z.record(
@@ -1758,13 +1762,13 @@ export class LocalHostServices implements HostServices {
 			// computer cannot say (no account enabled), which refuses the worker there.
 			case "host.item.backend":
 				await this.#itemReceipt(peer, conn, "capability", { op: "ready" });
-				return this.#deps.peerTabBackend?.() ?? null;
+				return this.#deps.peerTabBackend?.(parse(WorkerRequest, method, params).workerRoute) ?? null;
 			case "host.item.accept": {
-				const { effect, backend } = parse(ItemAccept, method, params);
+				const { effect, backend, workerRoute } = parse(ItemAccept, method, params);
 				// A worker checked on another backend than one opened here now starts on: nothing is accepted for it.
 				if (backend !== undefined) {
 					await this.#itemReceipt(peer, conn, "capability", { op: "ready" });
-					if (this.#backendMoved(backend)) return { backendChanged: true };
+					if (this.#backendMoved(backend, workerRoute)) return { backendChanged: true };
 				}
 				return this.#itemReceipt(peer, conn, `item-${effect.effectKey}`, { op: "accept", effect });
 			}
@@ -3211,9 +3215,9 @@ export class LocalHostServices implements HostServices {
 	}
 
 	/** Whether a tab opened here now would start on another backend than `pinned` (one that cannot be read included). */
-	#backendMoved(pinned: unknown): boolean {
+	#backendMoved(pinned: unknown, route?: WorkerRoute): boolean {
 		const wanted = parseIpcAgentBackendId(pinned);
-		return !wanted || !ipcBackendsEqual(this.#deps.peerTabBackend?.(), wanted);
+		return !wanted || !ipcBackendsEqual(this.#deps.peerTabBackend?.(route), wanted);
 	}
 
 	/**
@@ -3491,6 +3495,7 @@ export class LocalHostServices implements HostServices {
 				? { text: params.sessionTitle, source: params.sessionTitleSource }
 				: undefined,
 			restore ? undefined : pinned,
+			params.fresh && !params.sessionPath ? params.workerRoute : undefined,
 		);
 		// The device's sign-in state may come from a tab of this rtab that is gone (closed after its grace, or
 		// this computer restarted mid-login): a new omp runs none.
@@ -3754,10 +3759,12 @@ export class LocalHostServices implements HostServices {
 		/** The device's saved title for a tab of another backend that had no handle yet. */
 		sessionTitle?: SavedSessionTitle,
 		pinned?: IpcAgentBackendId,
+		workerRoute?: WorkerRoute,
 	): HostTab {
 		const origin: PromptOriginEnv = { deviceId: peer.deviceId, name: peer.name, hostName: this.#deps.hostName() };
 		const sidecar =
-			view?.sidecar ?? this.#deps.createSidecar(cwd, kind, fresh, origin, rtab, restore, sessionTitle, pinned);
+			view?.sidecar ??
+			this.#deps.createSidecar(cwd, kind, fresh, origin, rtab, restore, sessionTitle, pinned, workerRoute);
 		const tab: HostTab = {
 			peerId: peer.deviceId,
 			rtab,

@@ -25,6 +25,7 @@ it("reuses the native release build for integration-test and shell changes, not 
 			"resources/gui-bridge/turn-scope-policy.json",
 			"resources/gui-bridge/worker-contract.json",
 			"src/shared/omp-minimum.json",
+			"native/momo/crates/shell/src/idle_time.rs",
 			"resources/momo-builtin/skills/momo/references/cli.md",
 			".cargo/config.toml",
 			"native/momo/Cargo.toml",
@@ -72,6 +73,7 @@ it("refuses a link in the built-in skills, which would embed a file from elsewhe
 			"resources/gui-bridge/turn-scope-policy.json",
 			"resources/gui-bridge/worker-contract.json",
 			"src/shared/omp-minimum.json",
+			"native/momo/crates/shell/src/idle_time.rs",
 		]) {
 			fs.mkdirSync(path.dirname(path.join(root, name)), { recursive: true });
 			fs.writeFileSync(path.join(root, name), "");
@@ -82,7 +84,7 @@ it("refuses a link in the built-in skills, which would embed a file from elsewhe
 		// A folder link (a junction on Windows, which needs no privilege) inside the skills.
 		fs.symlinkSync(outside, path.join(skills, "elsewhere"), "junction");
 		expect(() => sourceSha256(root)).toThrow(/skills\/elsewhere is a symbolic link/);
-		fs.rmSync(path.join(skills, "elsewhere"));
+		fs.unlinkSync(path.join(skills, "elsewhere"));
 		// The skills folder itself, or a folder above it, linked out of the checkout.
 		const real = path.join(root, "resources/momo-builtin/real-skills");
 		fs.renameSync(skills, real);
@@ -90,13 +92,13 @@ it("refuses a link in the built-in skills, which would embed a file from elsewhe
 		fs.writeFileSync(path.join(outside, "momo/SKILL.md"), "secret");
 		fs.symlinkSync(outside, skills, "junction");
 		expect(() => sourceSha256(root)).toThrow(/momo-builtin\/skills is a symbolic link/);
-		fs.rmSync(skills);
+		fs.unlinkSync(skills);
 		const builtin = path.join(root, "resources/momo-builtin");
 		fs.renameSync(builtin, path.join(root, "resources/real-builtin"));
 		fs.mkdirSync(path.join(outside, "skills"), { recursive: true });
 		fs.symlinkSync(outside, builtin, "junction");
 		expect(() => sourceSha256(root)).toThrow(/resources\/momo-builtin is a symbolic link/);
-		fs.rmSync(builtin);
+		fs.unlinkSync(builtin);
 		fs.renameSync(path.join(root, "resources/real-builtin"), builtin);
 		fs.renameSync(real, skills);
 		expect(() => sourceSha256(root)).not.toThrow();

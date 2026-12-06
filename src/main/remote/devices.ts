@@ -52,6 +52,7 @@ import {
 } from "../../shared/items-v2";
 import { allowedLogin } from "../../shared/mobile-web";
 import type { OmpUpdateState } from "../../shared/omp-update";
+import type { WorkerRoute } from "../../shared/orchestration";
 import type { SchedulesState } from "../../shared/schedules";
 import type { VersionedSessionList } from "../../shared/session-list-delta";
 import { sessionPathOptionsForPlatform } from "../../shared/session-path-match";
@@ -819,6 +820,7 @@ export class RemoteDevices {
 		resumeHandle?: unknown,
 		/** A title the saved layout kept for a tab of another backend before it had a handle (`tab.open` carries it). */
 		sessionTitle?: { text: string; source: string },
+		workerRoute?: WorkerRoute,
 	): RemoteSidecar {
 		const link = this.#links.get(deviceId);
 		if (!link) throw codedError("remote_unknown_device", "The device is not paired");
@@ -834,6 +836,7 @@ export class RemoteDevices {
 			...(backend ? { backend } : {}),
 			...(backend && backend.kind !== "omp" && resumeHandle !== undefined ? { resumeHandle } : {}),
 			...(sessionTitle ? { sessionTitle } : {}),
+			...(workerRoute ? { workerRoute } : {}),
 			listsRef: ref => (this.#links.get(deviceId) ?? link).sessions.listsRef(ref),
 			offlineMessage: this.#deps.offlineMessage,
 			// Through the device's current link: Connect pressed again makes a new one and moves the tab onto it.

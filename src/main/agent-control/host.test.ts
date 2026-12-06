@@ -1144,6 +1144,38 @@ describe("AgentControlRuntime", () => {
 		await expect.poll(() => releases, { timeout: 5_000 }).toEqual(["new00003"]);
 	});
 
+	it("hands fresh workers the caller's live model and configured effort before the first prompt", async () => {
+		const { runtime, win, deps, spawned } = setup({
+			tabs: [{ tabId: "main0001" }, { tabId: "new00003", status: "ready" }],
+		});
+		const dispatch = deps.dispatch;
+		deps.dispatch = async (...args) =>
+			args[2] === "main0001" && args[3].type === "get_state"
+				? ok({
+						accountId: "chat-account",
+						backend: { kind: "omp" },
+						model: { provider: "openrouter", id: "family/model" },
+						thinkingConfigured: "auto",
+						thinkingLevel: "high",
+					})
+				: dispatch(...args);
+		for (const model of [undefined, "design"]) {
+			const opened = await runtime.run(win, "main0001", T.open, { model, message: "Draw the layout" });
+			expect(opened.isError, opened.text).toBe(false);
+			expect(spawned.at(-1)?.workerRoute).toEqual({
+				...(model && { role: model }),
+				slot: 0,
+				parent: {
+					accountId: "chat-account",
+					backend: { kind: "omp" },
+					modelId: "family/model",
+					subProvider: "openrouter",
+					effort: "auto",
+				},
+			});
+		}
+	});
+
 	it("records the caller as the opener of a session the tool opens, and hands the spawn its task", async () => {
 		const { runtime, win, spawnOpeners, spawned } = setup();
 		await runtime.run(win, "main0001", T.open, { message: "Title: Fix the upload test\nIt times out." });
@@ -1556,9 +1588,9 @@ describe("AgentControlRuntime", () => {
 			},
 		});
 		await runtime.run(win, "main0001", T.open, { device: "DESKTOP-91ID999", folder: "C:\\work" });
-		expect(spawned[0]).toEqual({ cwd: "C:\\work", device: "dev-1" });
+		expect(spawned[0]).toMatchObject({ cwd: "C:\\work", device: "dev-1" });
 		await runtime.run(win, "main0001", T.open, { device: "dev-1" });
-		expect(spawned[1]).toEqual({ device: "dev-1" });
+		expect(spawned[1]).toMatchObject({ device: "dev-1" });
 		const wsl = String.raw`\\wsl.localhost\Ubuntu\home\me\repo`;
 		for (const folder of [
 			wsl,
@@ -1566,7 +1598,7 @@ describe("AgentControlRuntime", () => {
 			String.raw`/\wsl.localhost/Ubuntu\home/me/repo`,
 		]) {
 			await runtime.run(win, "main0001", T.open, { device: "dev-1", folder });
-			expect(spawned.at(-1)).toEqual({ cwd: wsl, device: "dev-1" });
+			expect(spawned.at(-1)).toMatchObject({ cwd: wsl, device: "dev-1" });
 		}
 		for (const folder of [
 			"rel",
@@ -1596,7 +1628,7 @@ describe("AgentControlRuntime", () => {
 		sidecars.set("main0001", { cwd: "/repo", device: "dev-1" });
 		const folder = String.raw`\\wsl$\Debian\home\repo`;
 		await runtime.run(win, "main0001", T.open, { folder });
-		expect(spawned).toEqual([{ cwd: folder, device: "dev-1" }]);
+		expect(spawned).toMatchObject([{ cwd: folder, device: "dev-1" }]);
 	});
 
 	it("keeps a single POSIX root on a paired Mac and refuses two leading separators", async () => {
@@ -1606,7 +1638,7 @@ describe("AgentControlRuntime", () => {
 		await runtime.run(win, "main0001", T.open, { device: "mac-1", folder: "/work" });
 		const denied = await runtime.run(win, "main0001", T.open, { device: "mac-1", folder: "//x" });
 		expect(denied.isError).toBe(true);
-		expect(spawned).toEqual([{ cwd: "/work", device: "mac-1" }]);
+		expect(spawned).toMatchObject([{ cwd: "/work", device: "mac-1" }]);
 	});
 
 	it("lists a paired computer's saved session that a tab there holds as open there, which a tab here does not hold", async () => {
@@ -2081,6 +2113,8 @@ describe("AgentControlRuntime", () => {
 		);
 		expect(commands.some(entry => entry.command.type === "worktree_create")).toBe(false);
 		expect(spawned[0]).toEqual({
+			role: "worker",
+			workerRoute: { slot: 0 },
 			cwd: "C:\\wt\\gui-agent-x",
 			device: "dev-1",
 			worktree: { name: "part-a", branch: "omp/agent/part-a", baseCwd: "C:\\work", path: "C:\\wt\\gui-agent-x" },

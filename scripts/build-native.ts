@@ -53,7 +53,7 @@ export const stagedDir = (): string => path.join(BIN_ROOT, `${process.platform}-
 
 class BuildError extends Error {}
 
-// Cargo does not compile integration tests or these three independent shell workspaces into either binary.
+// The shell workspaces build separately. Individual sources shared with core are listed below.
 const SEPARATE_CRATES = ["shell", "shell-preview", "tauri-shell"];
 
 function sourceFiles(root: string): string[] {
@@ -66,6 +66,7 @@ function sourceFiles(root: string): string[] {
 		"resources/gui-bridge/turn-scope-policy.json",
 		"resources/gui-bridge/worker-contract.json",
 		"src/shared/omp-minimum.json",
+		"native/momo/crates/shell/src/idle_time.rs",
 	];
 	// `confined`: every entry must be a real file or folder inside that folder, as crates/cli/build.rs requires of the
 	// skills it embeds, so neither reads a file elsewhere through a link.

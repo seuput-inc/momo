@@ -208,7 +208,14 @@ describe("paired account settings", () => {
 			expect(
 				await api.orchestration.update({
 					expectedRevision: saved.revision,
-					config: { ...saved.config, worker: model, review: model, fastHelper: model },
+					config: {
+						...saved.config,
+						worker: model,
+						review: model,
+						fastHelper: model,
+						design: model,
+						roleAlternates: { design: [{ ...model, modelId: "second-model" }] },
+					},
 				}),
 			).toMatchObject({ ok: true });
 			expect((await api.orchestration.get()).config).toMatchObject({
@@ -216,6 +223,8 @@ describe("paired account settings", () => {
 				worker: model,
 				review: model,
 				fastHelper: model,
+				design: model,
+				roleAlternates: { design: [{ ...model, modelId: "second-model" }] },
 			});
 			const localRoles = await local.call<{ value: typeof orch }>("ipc.call", {
 				caller: { key: "w1" },

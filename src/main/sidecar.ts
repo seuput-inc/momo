@@ -21,7 +21,7 @@ import type { AgentBrowser } from "../shared/default-browser";
 import type { IpcAgentBackendId } from "../shared/ipc-types";
 import { parseModelRestoreFailure } from "../shared/model-restore";
 import { resumeOwnerOf } from "../shared/native-session";
-import type { SpeedMode } from "../shared/orchestration";
+import type { OrchestrationRoleKey, SpeedMode } from "../shared/orchestration";
 import type {
 	AgentSessionEvent,
 	RpcCommand,
@@ -525,7 +525,7 @@ export interface SidecarOptions {
 	/** Logs an input a start went on without, past `START_INPUT_MS` (source `omp-start-input`). */
 	reportStartInput?: (input: string, details: Record<string, string | number | boolean>) => void;
 	/** Optional orchestration role this tab executes under (drives role-specific failover chains). */
-	orchestrationRole?: "defaultCoordinator" | "worker" | "review" | "fastHelper";
+	orchestrationRole?: OrchestrationRoleKey;
 	/** How long after a lost core a tab without a new omp is told (`RECOVERY_NOTICE_MS`; tests shorten it). */
 	recoveryNoticeMs?: number;
 	/**
@@ -1048,7 +1048,7 @@ export class SidecarManager extends EventEmitter {
 		return this.#subProvider;
 	}
 
-	get orchestrationRole(): "defaultCoordinator" | "worker" | "review" | "fastHelper" {
+	get orchestrationRole(): OrchestrationRoleKey {
 		return this.#options.orchestrationRole ?? "defaultCoordinator";
 	}
 

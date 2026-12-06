@@ -49,6 +49,7 @@ pub(super) struct Acquire {
     pub sub_provider: Option<String>,
     pub resume_handle: Option<crate::agent::ResumeHandle>,
     pub role: Option<String>,
+    pub worker_route: Option<Value>,
 }
 
 enum AcquireSlot {
@@ -359,6 +360,7 @@ impl Ctx {
                             "subProvider": effective_sub_provider,
                             "resumeHandle": effective_resume_handle,
                             "role": effective_role,
+                            "workerRoute": args.worker_route,
                             "sessionTitle": saved_title.as_ref().map(|(text, _)| text),
                             "sessionTitleSource": saved_title.as_ref().map(|(_, source)| source),
                         }),
