@@ -161,9 +161,6 @@ impl ProcessSample {
             }
             BackendKind::ProviderCli => {
                 let pid = pid?;
-                if let Some(&(_, size)) = self.quiet_trees.iter().find(|&&(p, _)| p == pid) {
-                    return Some(size);
-                }
                 let has_work_child = self.rows.iter().any(|row| {
                     row.ppid == pid
                         && !row
@@ -178,7 +175,7 @@ impl ProcessSample {
                     .rows
                     .iter()
                     .find(|row| row.pid == pid)
-                    .map_or(0, |row| row.bytes);
+                    .map(|row| row.bytes)?;
                 let console_bytes: u64 = self
                     .rows
                     .iter()
@@ -1479,6 +1476,28 @@ mod tests {
         let final_pass = engine.evaluate(now, Some(&healthy), &live_tabs, &sample_for(&live_tabs));
         assert_eq!(final_pass.resident_count, 1);
         assert!(final_pass.evict.is_empty());
+    }
+
+    #[test]
+    fn a_provider_cli_with_a_live_build_child_is_kept_on_windows() {
+        let row = |pid, ppid| ProcessRow {
+            pid,
+            ppid,
+            bytes: 100,
+            name: None,
+            cpu_ms: None,
+        };
+        let sample = ProcessSample::from_rows(vec![row(201, 1), row(202, 201)], true);
+        assert!(
+            sample
+                .idle_footprint_for_backend(Some(201), BackendKind::ProviderCli)
+                .is_none()
+        );
+        assert!(
+            sample
+                .idle_footprint_for_backend(Some(203), BackendKind::ProviderCli)
+                .is_none()
+        );
     }
 
     #[test]

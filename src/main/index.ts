@@ -1663,17 +1663,20 @@ const appStartup = app.whenReady().then(async () => {
 			: {}),
 		// A quiet tab gives its omp back while memory is short (idle-release.ts); the pool checks again first.
 		release: tabId =>
-			void sidecarPool.releaseIdle(tabId).then(
+			sidecarPool.releaseIdle(tabId).then(
 				released => {
 					if (!released)
 						writeRuntimeLog({ source: "memory", message: "memory release kept", details: { tab: tabId } });
+					return released;
 				},
-				(error: unknown) =>
+				(error: unknown) => {
 					writeRuntimeLog({
 						source: "memory",
 						message: "memory release failed",
 						details: { tab: tabId, error: String(error) },
-					}),
+					});
+					return false;
+				},
 			),
 		...(process.env.MOMO_TEST_IDLE_RELEASE_MS && !app.isPackaged
 			? { releaseQuietMs: Number(process.env.MOMO_TEST_IDLE_RELEASE_MS) }

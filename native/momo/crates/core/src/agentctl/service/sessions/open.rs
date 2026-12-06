@@ -1288,6 +1288,9 @@ impl AgentControl {
             outbox.settle(&entry.session_path, entry.device.as_deref(), &entry.mark);
         }
         done?;
+        if !reopened && joined.is_none() && first.is_none() {
+            self.mailbox.opened_without_work(tab_id);
+        }
         Ok(OpenResult {
             tab_id: tab_id.to_owned(),
             error: None,

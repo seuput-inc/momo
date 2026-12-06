@@ -146,6 +146,38 @@ fn names(asked: &Asked, method: &str) -> Vec<Value> {
 }
 
 #[tokio::test]
+async fn a_native_worker_and_its_opener_can_sleep_only_after_their_dispatches_finish() {
+    use crate::agentctl::rules::mail::{Mail, MailKind};
+    let (control, _) = rig(
+        78921,
+        vec![tab("a", "/a"), tab("b", "/b"), tab("c", "/c")],
+        json!({"parents":{"b":{"callerTabId":"a"},"c":{"callerTabId":"b"}}}),
+        main_of,
+    );
+    for child in ["b", "c"] {
+        control.mailbox.dispatch(child);
+    }
+    assert!(!control.dispatches_settled("a", false));
+    assert!(!control.dispatches_settled("b", true));
+    control
+        .mailbox
+        .post(Mail::new("one", "b", "B", "a", MailKind::Done, "done", 0.0))
+        .await
+        .unwrap();
+    assert!(control.dispatches_settled("a", false));
+    assert!(!control.dispatches_settled("b", true));
+    control
+        .mailbox
+        .post(Mail::new("two", "c", "C", "b", MailKind::Done, "done", 0.0))
+        .await
+        .unwrap();
+    assert!(control.dispatches_settled("b", true));
+    control.mailbox.dispatch("b");
+    assert!(!control.dispatches_settled("b", true));
+    control.host.port().close();
+}
+
+#[tokio::test]
 async fn a_list_names_each_session_of_the_window_and_the_stored_ones_are_a_scope_away() {
     let (control, _) = rig(
         7_301,

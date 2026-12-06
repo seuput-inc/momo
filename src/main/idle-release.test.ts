@@ -119,6 +119,16 @@ describe("canGiveBack (Give back now, every backend)", () => {
 		expect(canGiveBack(tab, null)).toBe(true);
 		expect(canGiveBack({ ...tab, quiet: false }, null)).toBe(false);
 	});
+	it("only releases a sampled native CLI whose children are all console hosts", () => {
+		const tab = { tabId: "worker", pid: 10, quiet: true, backend: { kind: "provider_cli" } };
+		const root = { pid: 10, ppid: 1, bytes: 20 };
+		const child = { pid: 11, ppid: 10, bytes: 7, name: "cargo.exe" };
+		const windows: WatchProcesses = { busyParents: null, quietTrees: [[10, 27]], rows: [root, child] };
+		expect(canGiveBack(tab, windows)).toBe(false);
+		expect(canGiveBack(tab, { ...windows, rows: [] })).toBe(false);
+		const consoles = { ...windows, quietTrees: [], rows: [root, { ...child, name: "ConHost.exe" }] };
+		expect(new IdleRelease(0).pick(0, reading(1), [tab], consoles)).toEqual({ tab, bytes: 27 });
+	});
 	it("never gives back a tab whose backend cannot hibernate", () => {
 		const tab = {
 			tabId: "t",

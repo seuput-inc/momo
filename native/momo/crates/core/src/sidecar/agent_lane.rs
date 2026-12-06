@@ -1477,8 +1477,6 @@ impl TurnGenState {
     }
 }
 
-/// The resume handle's mark of a worker chat (`agent_control_worker`).
-const WORKER_KEY: &str = "worker";
 /// The resume handle's mark of a worker contract a backend without an instruction channel has not had yet.
 const WORKER_CONTRACT_KEY: &str = "workerContract";
 const PENDING: &str = "pending";
@@ -1616,9 +1614,7 @@ impl AgentBackend {
             thinking_configured: resume_handle
                 .as_ref()
                 .and_then(|h| h.metadata.get("effort").cloned()),
-            worker: resume_handle
-                .as_ref()
-                .is_some_and(|h| h.metadata.contains_key(WORKER_KEY)),
+            worker: resume_handle.as_ref().is_some_and(ResumeHandle::is_worker),
             worker_contract_pending: !super::bot_rules::takes_instructions(backend)
                 && resume_handle.as_ref().is_some_and(|h| {
                     h.metadata.get(WORKER_CONTRACT_KEY).map(String::as_str) == Some(PENDING)
@@ -1918,9 +1914,11 @@ impl AgentBackend {
     /// The worker mark on `handle`: a worker's, and whether its contract still waits for the next prompt.
     fn stamp_worker_on(&self, handle: &mut ResumeHandle) {
         if self.worker {
-            handle.metadata.insert(WORKER_KEY.into(), "1".into());
+            handle
+                .metadata
+                .insert(ResumeHandle::WORKER_KEY.into(), "1".into());
         } else {
-            handle.metadata.remove(WORKER_KEY);
+            handle.metadata.remove(ResumeHandle::WORKER_KEY);
         }
         if self.worker && self.worker_contract_pending {
             handle
@@ -2790,6 +2788,18 @@ impl AgentBackend {
 
     pub(super) fn pid(&self) -> Option<u32> {
         self.active.as_ref().and_then(|a| a.pid)
+    }
+
+    pub(super) fn may_sleep(&self) -> bool {
+        !self.is_streaming()
+            && !self.active_turn_in_flight()
+            && !self.turn_observer.is_compacting()
+            && !self.start_in_flight
+            && self.approvals.is_empty()
+            && self.promoting.is_empty()
+            && self.judge.queue.is_empty()
+            && !self.judge.waiting()
+            && !self.judge.booting
     }
 
     /// Launches or resumes the configured non-OMP adapter on a background tokio task.
