@@ -23,7 +23,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::gh::Gh;
-use crate::json::whole_surrogates;
 use crate::run::{Opts, Runner};
 use crate::server::{Fault, Registry, Reply};
 
@@ -64,17 +63,37 @@ struct GhApi<'a> {
 }
 
 impl github::Api for GhApi<'_> {
-    async fn get(&self, endpoint: &str) -> Result<Value, String> {
+    async fn get(
+        &self,
+        endpoint: &str,
+        if_none_match: Option<&str>,
+    ) -> Result<github::Response, String> {
         let opts = Opts {
             timeout_ms: Some(self.timeout_ms),
             ..Opts::default()
         };
-        let stdout = match self.gh.call(self.home, &["api", endpoint], opts).await {
+        let header;
+        let args: Vec<&str> = match if_none_match {
+            Some(etag) => {
+                header = format!("If-None-Match: {etag}");
+                vec!["api", endpoint, "-i", "-H", &header]
+            }
+            None => vec!["api", endpoint, "-i"],
+        };
+        let stdout = match self.gh.call(self.home, &args, opts).await {
             Ok(stdout) => stdout,
             Err(fault) if fault.code == "gh_missing" => return Err(GH_MISSING.into()),
+            Err(fault)
+                if fault.code == "gh_exit"
+                    && fault.message.to_ascii_lowercase().contains("http 304") =>
+            {
+                return Ok(github::Response::NotModified {
+                    rate_limit: github::RateLimitInfo::default(),
+                });
+            }
             Err(fault) => return Err(self.gh.scrub(fault.message)),
         };
-        serde_json::from_str(&whole_surrogates(&stdout)).map_err(|error| error.to_string())
+        github::parse_http_response(&stdout)
     }
 }
 
