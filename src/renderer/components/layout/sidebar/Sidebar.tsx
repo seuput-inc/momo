@@ -67,6 +67,7 @@ import {
 	tabOfRow,
 } from "../../../../shared/sidebar-rows";
 import { splitTabIds } from "../../../../shared/split-layout";
+import { useHostSessionLists } from "../../../hooks/use-host-session-lists";
 import { useSessionList } from "../../../hooks/use-session-list";
 import { requestSessionSwitch, useSwitchingTabs } from "../../../hooks/use-session-switch";
 import { useShellInput } from "../../../hooks/use-shell-mode";
@@ -593,6 +594,15 @@ export function Sidebar({
 	const hosts = usePairedHosts();
 	// Every computer's summaries this window holds: a session a host runs reads its row from that host's.
 	const allSummaries = useHostedSessionsStore(s => s.summaries);
+	// The lists of the hosts whose bots this sidebar shows: each names the opener of a worker a bot opened there.
+	const botHosts = useMemo(
+		() => (botsShown ? [...new Set(bots.flatMap(bot => (bot.device ? [bot.device] : [])))] : []),
+		[bots, botsShown],
+	);
+	const botHostLists = useHostSessionLists(
+		botHosts,
+		botHosts.filter(device => hosts.some(host => host.deviceId === device && host.state === "online")),
+	);
 	// This computer's own name: a session a host's agent opened here is named by it in that host's section.
 	const selfName = useRemoteStore(s => s.state?.host.name);
 	// A tab another window of this computer holds on a paired device that a session here opened (this page's computer's,
@@ -2979,6 +2989,7 @@ export function Sidebar({
 					bot.device
 						? sessionPathOptionsForPlatform(hosts.find(host => host.deviceId === bot.device)?.platform)
 						: undefined,
+					bot.device ? botHostLists.get(bot.device) : undefined,
 				);
 				return [
 					{
