@@ -1,10 +1,4 @@
-/**
- * The usage popover's detail panel for one account (its own chunk, loaded when a row opens it): the provider's mark,
- * name and plan, when it was read and from where, then every window as a full-width bar under "<pool> · <window> ·
- * <reset>" with its share ("Gemini · 주간 · 5일 2시간 후 초기화 … 20%"), and below them turning this account's usage
- * off or on, Insights › Usage on it and Settings › Accounts. It stands beside the list in a wide popover and in its
- * place on a narrow one or the phone's sidebar block (`.omp-usage-split`, sidebar.css).
- */
+/** Every account of the selected provider, beside the summary or in its place on narrow screens. */
 import { ChevronLeft, Power } from "lucide-react";
 import type { UsageEntry } from "../../../shared/usage-overview";
 import { cx, formatSpan } from "../../lib/format";
@@ -13,49 +7,36 @@ import { useNowTick } from "../../lib/now-tick";
 import { useUiStore } from "../../stores/ui";
 import { useUsageOverviewStore } from "../../stores/usage-overview";
 import { IconButton, ListRow, ProgressBar } from "../common";
+import { CreditsFigure } from "../settings/providers/AccountQuota";
 import { ProviderMark } from "../settings/providers/ProviderMark";
 import { entryStateText, UsageRefresh } from "./UsagePanel";
 import { type EntryIdentity, failureText, percentText, resetText, windowLabel } from "./usage-display";
 
 export default function UsageProviderDetail({
-	entry,
+	entries,
 	identity,
-	off,
 	onClose,
 	onNavigate,
 }: {
-	entry: UsageEntry;
+	entries: UsageEntry[];
 	identity: EntryIdentity;
-	off: boolean;
 	onClose: () => void;
 	onNavigate?: () => void;
 }) {
 	const t = useT();
 	const now = useNowTick(true);
+	const hidden = useUsageOverviewStore(s => s.hidden);
 	const ui = useUiStore.getState;
 	const go = (open: () => void) => {
 		onClose();
 		onNavigate?.();
 		open();
 	};
-	const measured = entry.windows.filter(window => window.used !== undefined);
-	const read = entry.fetchedAtMs;
-	const updated =
-		read === undefined
-			? t("usageView.detail.notRead")
-			: now - read < 60_000
-				? t("usageView.detail.justNow")
-				: t("usageView.accounts.updated", { time: formatSpan(now - read) });
-	const state = entryStateText(entry, t, off);
-	const failure =
-		entry.state.state === "refresh_failed" && entry.state.message
-			? failureText(entry.state.message, identity.name, t)
-			: null;
 	return (
 		<section
 			aria-label={t("usageView.detail.open", { name: identity.name })}
 			className="omp-usage-detail flex min-w-0 flex-col"
-			data-usage-detail-panel={entry.key}
+			data-usage-detail-panel
 		>
 			<div className="flex items-start gap-2 px-2 pt-1 pb-2">
 				<IconButton
@@ -72,21 +53,87 @@ export default function UsageProviderDetail({
 						<span className="truncate" title={identity.account}>
 							{identity.name}
 						</span>
-						{entry.plan && (
-							<span
-								className="shrink-0 font-normal text-sc-sm text-(--sc-text-muted)"
-								data-usage-plan={entry.plan.tier}
-							>
-								· {entry.plan.label}
-							</span>
-						)}
 					</h3>
-					<span className="truncate text-sc-xs text-(--sc-text-muted)" data-usage-detail-updated>
-						{updated}
-						{entry.source && ` · ${t(`usageView.source.${entry.source}`)}`}
-					</span>
 				</div>
 				<UsageRefresh />
+			</div>
+			{entries.map(entry => (
+				<AccountDetail
+					key={entry.key}
+					entry={entry}
+					providerName={identity.name}
+					off={hidden.includes(entry.accountId)}
+					now={now}
+					onHistory={() =>
+						go(() => {
+							useUsageOverviewStore.getState().focus(entry.key);
+							ui().openInsights("usage");
+						})
+					}
+				/>
+			))}
+			<ListRow
+				onClick={() => go(() => ui().openAccounts())}
+				rowProps={{ "data-usage-detail-manage": true }}
+				title={t("usageView.manage")}
+			/>
+		</section>
+	);
+}
+
+function AccountDetail({
+	entry,
+	providerName,
+	off,
+	now,
+	onHistory,
+}: {
+	entry: UsageEntry;
+	providerName: string;
+	off: boolean;
+	now: number;
+	onHistory: () => void;
+}) {
+	const t = useT();
+	const measured = entry.windows.filter(window => window.used !== undefined);
+	const read = entry.fetchedAtMs;
+	const updated =
+		read === undefined
+			? t("usageView.detail.notRead")
+			: now - read < 60_000
+				? t("usageView.detail.justNow")
+				: t("usageView.accounts.updated", { time: formatSpan(now - read) });
+	const state = entryStateText(entry, t, off);
+	const failure =
+		entry.state.state === "refresh_failed" && entry.state.message
+			? failureText(entry.state.message, providerName, t)
+			: null;
+	return (
+		<section className="border-t border-(--sc-line)" data-usage-account={entry.key}>
+			<div className="px-2 pt-2">
+				<h4 className="wrap-anywhere text-sc-sm font-medium">
+					{entry.accountLabel}
+					{entry.credential && ` · ${entry.credential}`}
+					{entry.active && (
+						<span className="text-(--sc-success)" data-usage-in-use>
+							{" "}
+							· {t("usage.inUse")}
+						</span>
+					)}
+					{entry.plan && (
+						<span
+							className="shrink-0 font-normal text-sc-sm text-(--sc-text-muted)"
+							data-usage-plan={entry.plan.tier}
+						>
+							· {entry.plan.label}
+						</span>
+					)}
+				</h4>
+				<span className="truncate text-sc-xs text-(--sc-text-muted)" data-usage-detail-updated>
+					{updated}
+					{entry.source && ` · ${t(`usageView.source.${entry.source}`)}`}
+				</span>
+				{entry.credits && <CreditsFigure compact="column" credits={entry.credits} />}
 			</div>
 			<div className="flex flex-col gap-3 border-t border-(--sc-line) px-2 py-3" data-usage-detail-windows>
 				{state && (
@@ -137,19 +184,9 @@ export default function UsageProviderDetail({
 					title={t(off ? "usageView.detail.turnOn" : "usageView.detail.turnOff")}
 				/>
 				<ListRow
-					onClick={() =>
-						go(() => {
-							useUsageOverviewStore.getState().focus(entry.key);
-							ui().openInsights("usage");
-						})
-					}
+					onClick={onHistory}
 					rowProps={{ "data-usage-detail-history": true }}
 					title={t("usageView.detail.history")}
-				/>
-				<ListRow
-					onClick={() => go(() => ui().openAccounts())}
-					rowProps={{ "data-usage-detail-manage": true }}
-					title={t("usageView.manage")}
 				/>
 			</div>
 		</section>

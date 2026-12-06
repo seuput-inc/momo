@@ -7,7 +7,7 @@
  * least used, by name; remembered). A Detailed / Compact switch (remembered; the status bar strip follows it too):
  * Detailed draws every window of a row under it, each with its bar; Compact keeps each row to its leading window's
  * share, bar and countdown (an account with pools, Antigravity: each pool's weekly window, a line each). A row (or
- * its ›) opens that account's detail panel beside the list (`UsageProviderDetail`, its own chunk; in place of the list
+ * its ›) opens all accounts of that provider in a detail panel beside the list (`UsageProviderDetail`, its own chunk; in place of the list
  * where there is no room): every window's full bar and reset, when it was read, turn its usage off, Insights and
  * Settings › Accounts. The footer opens Insights › Usage and Settings › Accounts. No registered account is a quiet
  * prompt to add one, never an error.
@@ -53,6 +53,8 @@ import {
 	windowLabel,
 } from "./usage-display";
 
+import { useUsageProviderGroups } from "./use-usage-provider-groups";
+
 const UsageProviderDetail = lazyChunk(() => import("./UsageProviderDetail"));
 
 type Translate = ReturnType<typeof useT>;
@@ -93,7 +95,7 @@ export function entryStateText(entry: UsageEntry, t: Translate, off = false): st
 function EntryRow({
 	entry,
 	identity,
-	distinction,
+	accountCount,
 	mode,
 	now,
 	t,
@@ -103,13 +105,13 @@ function EntryRow({
 }: {
 	entry: UsageEntry;
 	identity: ReturnType<typeof entryIdentity>;
-	distinction: string | null;
+	accountCount: number;
 	mode: UsageViewMode;
 	now: number;
 	t: Translate;
 	off: boolean;
 	selected: boolean;
-	onOpen: (entry: UsageEntry) => void;
+	onOpen: () => void;
 }) {
 	const measured = off ? [] : entry.windows.filter(window => window.used !== undefined);
 	const state = entryStateText(entry, t, off);
@@ -123,7 +125,7 @@ function EntryRow({
 					· {entry.plan.label}
 				</span>
 			)}
-			{distinction && <span className="min-w-0 truncate text-(--sc-text-muted)">· {distinction}</span>}
+			{accountCount > 1 && <span className="text-sc-xs text-(--sc-text-muted)">({accountCount})</span>}
 			{entry.active && (
 				<span className="shrink-0 text-sc-xs text-(--sc-success)" data-usage-in-use>
 					· {t("usage.inUse")}
@@ -185,6 +187,7 @@ function EntryRow({
 		) : null;
 	return (
 		<ListRow
+			buttonProps={{ "aria-expanded": selected }}
 			description={detail}
 			leading={
 				<span className="relative">
@@ -197,14 +200,13 @@ function EntryRow({
 					)}
 				</span>
 			}
-			onClick={() => onOpen(entry)}
+			onClick={onOpen}
 			rowProps={{
 				"data-usage-entry": entry.key,
 				"data-usage-entry-state": entry.state.state,
 				"data-usage-credential": entry.credential,
 				"data-usage-selected": selected || undefined,
 				"data-usage-off": off || undefined,
-				"aria-expanded": selected,
 			}}
 			title={title}
 			titleText={identity.account}
@@ -302,16 +304,14 @@ export function UsagePanel({
 	const detailKey = useUsageOverviewStore(s => s.detailKey);
 	const providers = useModelStore(s => s.providers);
 	const now = useNowTick(true);
-	const rows = useEntryIdentities(overview?.entries ?? [], providers);
+	const groups = useUsageProviderGroups();
 	const ui = useUiStore.getState;
 	const go = (open: () => void) => {
 		onNavigate?.();
 		open();
 	};
 	const store = useUsageOverviewStore.getState;
-	// A row opens its detail panel; the open row closes it.
-	const openEntry = (entry: UsageEntry) => store().openDetail(store().detailKey === entry.key ? null : entry.key);
-	const detail = rows.find(row => row.entry.key === detailKey) ?? null;
+	const detail = groups.find(group => group.key === detailKey);
 	const empty = overview !== null && overview.accountCount === 0;
 	const sortName = t(SORT_KEY[`${sort.key}:${sort.order}`] ?? "usageView.sort.mostUsed");
 	const SortIcon = SORT_ICON[`${sort.key}:${sort.order}`] ?? ArrowDownWideNarrow;
@@ -375,17 +375,17 @@ export function UsagePanel({
 					/>
 				) : (
 					<ul aria-label={t("usageView.title")} className="omp-usage-rows flex flex-col" data-usage-rows>
-						{rows.map(({ entry, identity, distinction }) => (
-							<li key={entry.key}>
+						{groups.map(({ key, representative: entry, entries }) => (
+							<li key={key}>
 								<EntryRow
-									distinction={distinction}
+									accountCount={entries.length}
 									entry={entry}
-									identity={identity}
+									identity={entryIdentity(entry, providers)}
 									mode={mode}
 									now={now}
 									off={hidden.includes(entry.accountId)}
-									onOpen={openEntry}
-									selected={entry.key === detailKey}
+									onOpen={() => store().openDetail(detailKey === key ? null : key)}
+									selected={key === detailKey}
 									t={t}
 								/>
 							</li>
@@ -415,9 +415,8 @@ export function UsagePanel({
 			{detail && (
 				<Suspense fallback={null}>
 					<UsageProviderDetail
-						entry={detail.entry}
-						identity={detail.identity}
-						off={hidden.includes(detail.entry.accountId)}
+						entries={detail.entries}
+						identity={entryIdentity(detail.representative, providers)}
 						onClose={() => store().openDetail(null)}
 						onNavigate={onNavigate}
 					/>

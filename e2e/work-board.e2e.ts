@@ -252,7 +252,7 @@ for (const language of variants(["en", "ko"] as const))
 						});
 				};
 				// A desktop window's usage opens from the status bar (the owner's decision, 25 Nov 2026): the core's overview of
-				// the registered accounts (the profile's one OMP account), a row per sign-in its omp reports.
+				// the registered accounts (the profile's one OMP account), a row per provider its omp reports.
 				const strip = page.locator("[data-status-usage]");
 				const panel = page.locator('[data-usage-panel="popover"]');
 				const rows = panel.locator("[data-usage-entry]");
@@ -261,14 +261,13 @@ for (const language of variants(["en", "ko"] as const))
 				await expect(strip).toContainText(language === "en" ? "Usage" : "사용");
 
 				// Providers the fixture adds with each count, and the sign-ins they hold in all.
-				const accountsOf: Record<number, number> = { 1: 1, 2: 3, 3: 5, 5: 7 };
 				for (const count of [1, 2, 3, 5]) {
 					await fixture(page, `fixture:usage-accounts:${count}`);
 					await page.reload();
 					await page.waitForFunction(() => window.omp?.rpc != null);
 					await expect(page.locator("[data-usage-chip]").first()).toBeVisible();
 					await strip.click();
-					await expect(rows).toHaveCount(accountsOf[count] ?? 0);
+					await expect(rows).toHaveCount(count);
 					// Most used first (the default order): the fixture gives each later provider more.
 					await expect(panel.locator("[data-usage-sort]")).toHaveAttribute("data-usage-sort", "usage:desc");
 					// Detailed: each row's windows with their share; the reset rides the row's title.
@@ -282,11 +281,18 @@ for (const language of variants(["en", "ko"] as const))
 						panel.locator('[data-usage-credential="me@example.com (me…)"] [data-usage-in-use]'),
 					).toContainText(language === "en" ? "In use" : "사용 중");
 					if (count >= 2) {
-						// Both Claude sign-ins, each told apart by its address.
-						for (const address of ["side@example.com", "work@example.com"])
-							await expect(panel.locator(`[data-usage-credential="${address}"]`)).toContainText(
-								address.split("@")[0] ?? "",
-							);
+						// Open the provider to see both Claude sign-ins.
+						const row = panel.locator(
+							'[data-usage-credential="side@example.com"], [data-usage-credential="work@example.com"]',
+						);
+						await row.locator("button").first().click();
+						const detail = page.locator("[data-usage-detail-panel]");
+						for (const address of ["side@example.com", "work@example.com"]) {
+							await expect(detail).toContainText(address);
+						}
+						const back = detail.locator("[data-usage-detail-back]");
+						if (await back.isVisible()) await back.click();
+						else await row.locator("button").first().click();
 					}
 					// The rows scroll, but the whole panel (header too) stays inside its cap over the status bar.
 					const scroller = await panel.evaluate(panel => {
