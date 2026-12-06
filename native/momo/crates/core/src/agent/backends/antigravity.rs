@@ -20,15 +20,16 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
+use std::time::Duration;
 
 use serde_json::{Map, Value, json};
-use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt};
 use tokio::sync::{mpsc, oneshot};
 
+use super::acp_shared::{AcpLeaseEvent, AcpServerKey, AcpServerLease, AcpSharedServerPool};
 use super::detect::{
-    CliCommandSpec, DiscoveryEnv, STDERR_TAIL_LIMIT_BYTES, TurnCancelSlot, build_tokio_command,
-    detect_cli, detect_cli_in, finish_cli_child, format_nonzero_exit, resolve_effective_cli_env,
-    spawn_cli_child, spawn_managed_child,
+    CliCommandSpec, DiscoveryEnv, TurnCancelSlot, build_tokio_command, detect_cli, detect_cli_in,
+    resolve_effective_cli_env, spawn_managed_child,
 };
 use crate::agent::adapter::{AgentAdapter, AgentSession, BoxFuture};
 use crate::agent::journal::{
@@ -190,7 +191,8 @@ const AGY_VERSION_PROBE_LIMIT: u64 = 64 * 1024;
 
 const AGY_VERSION_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 /// How long an ACP handshake (`initialize`, `session/new`, `session/resume`, `session/set_mode`) may take.
-const AGY_ACP_HANDSHAKE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+pub(super) const AGY_ACP_HANDSHAKE_TIMEOUT: std::time::Duration =
+    std::time::Duration::from_secs(60);
 /// How long `interrupt` waits for `agy acp` to reply `cancelled` after `session/cancel`.
 const AGY_ACP_CANCEL_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 
@@ -1696,79 +1698,8 @@ async fn send_tagged(
     tx.send((my_gen, event)).await.is_ok()
 }
 
-/// Drains agy's stderr into a bounded tail like `spawn_bounded_stderr`, and shows each `warning:` line as it
-/// arrives.
-fn spawn_agy_stderr(
-    stderr: Option<tokio::process::ChildStderr>,
-    tx: mpsc::Sender<(Option<u64>, AgentEvent)>,
-    turn_gen: Arc<StdMutex<Option<u64>>>,
-) -> tokio::task::JoinHandle<String> {
-    const LINE_LIMIT: usize = 4096;
-    tokio::spawn(async move {
-        let Some(mut stderr) = stderr else {
-            return String::new();
-        };
-        let mut tail: std::collections::VecDeque<u8> = std::collections::VecDeque::new();
-        let mut current: Vec<u8> = Vec::new();
-        let mut buf = [0u8; 4096];
-        loop {
-            let n = match tokio::io::AsyncReadExt::read(&mut stderr, &mut buf).await {
-                Ok(0) | Err(_) => 0,
-                Ok(n) => n,
-            };
-            let at_eof = n == 0;
-            for &byte in &buf[..n] {
-                if byte == b'\n' {
-                    let my_gen = *turn_gen
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner());
-                    forward_agy_warning(&tx, my_gen, &current).await;
-                    current.clear();
-                } else if current.len() < LINE_LIMIT {
-                    current.push(byte);
-                }
-            }
-            tail.extend(&buf[..n]);
-            let overflow = tail.len().saturating_sub(STDERR_TAIL_LIMIT_BYTES);
-            if overflow > 0 {
-                tail.drain(..overflow);
-            }
-            if at_eof {
-                let my_gen = *turn_gen
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
-                forward_agy_warning(&tx, my_gen, &current).await;
-                break;
-            }
-        }
-        let bytes: Vec<u8> = tail.into_iter().collect();
-        String::from_utf8_lossy(&bytes).trim().to_owned()
-    })
-}
-
-async fn forward_agy_warning(
-    tx: &mpsc::Sender<(Option<u64>, AgentEvent)>,
-    my_gen: Option<u64>,
-    line: &[u8],
-) {
-    let line = String::from_utf8_lossy(line);
-    let Some(warning) = line.trim().strip_prefix("warning:") else {
-        return;
-    };
-    let _ = tx
-        .send((
-            my_gen,
-            AgentEvent::Error {
-                code: "antigravity_warning".to_owned(),
-                message: format!("Antigravity: {}", warning.trim()),
-                retryable: false,
-            },
-        ))
-        .await;
-}
-
 #[derive(Debug, Clone)]
-enum AcpRpcFailure {
+pub(crate) enum AcpRpcFailure {
     JsonRpc { code: i64, message: String },
     Agent(AgentError),
 }
@@ -1786,7 +1717,7 @@ impl AcpRpcFailure {
         matches!(self, Self::JsonRpc { code: -32002, .. })
     }
 
-    fn into_agent_error(self) -> AgentError {
+    pub(super) fn into_agent_error(self) -> AgentError {
         match self {
             Self::JsonRpc { code, message } => AgentError::Protocol {
                 message: format!("{message} ({code})"),
@@ -1935,7 +1866,7 @@ impl Drop for ReplayingHistoryGuard {
     }
 }
 
-type AcpRpcWaiter = oneshot::Sender<Result<Value, AcpRpcFailure>>;
+pub(super) type AcpRpcWaiter = oneshot::Sender<Result<Value, AcpRpcFailure>>;
 
 struct AcpPendingPermission {
     child_gen: u64,
@@ -1952,7 +1883,8 @@ struct AcpLiveCache {
 
 struct AcpSessionHandle {
     child_gen: u64,
-    stdin_tx: mpsc::UnboundedSender<String>,
+    lease: Arc<AcpServerLease>,
+    live_cli: Option<crate::procs::live_cli::LiveCli>,
     full_access: bool,
     image_prompts: bool,
     system_prompt: Option<String>,
@@ -1963,8 +1895,7 @@ struct AcpSessionHandle {
     applied_mode: Option<String>,
     applied_model: Option<String>,
     applied_effort: Option<String>,
-    shutdown_tx: Option<oneshot::Sender<()>>,
-    supervisor: Option<tokio::task::JoinHandle<()>>,
+    delivery_task: Option<tokio::task::JoinHandle<()>>,
 }
 
 impl AcpSessionHandle {
@@ -2019,18 +1950,31 @@ impl AcpSessionHandle {
         }
     }
 
-    async fn shutdown(mut self) {
-        drop(self.stdin_tx);
-        if let Some(tx) = self.shutdown_tx.take() {
-            let _ = tx.send(());
+    /// Detaches this ACP session from its shared server lease without disturbing sibling sessions.
+    async fn detach(mut self, send_close: bool, drain_server: bool) {
+        if send_close && !self.session_id.is_empty() {
+            let _ = self.lease.send_frame(&acp_session_close_frame(
+                self.lease.next_id(),
+                &self.session_id,
+            ));
         }
-        if let Some(task) = self.supervisor.take() {
+        if !self.session_id.is_empty() {
+            self.lease.unbind_session(&self.session_id);
+        }
+        drop(self.live_cli.take());
+        if drain_server {
+            self.lease.drain_server();
+            self.lease.release_and_wait_if_shutting_down().await;
+        } else {
+            let _ = self.lease.release();
+        }
+        if let Some(task) = self.delivery_task.take() {
             let _ = task.await;
         }
     }
 }
 
-fn send_acp_frame(
+pub(super) fn send_acp_frame(
     stdin_tx: &mpsc::UnboundedSender<String>,
     frame: &Value,
 ) -> Result<(), AgentError> {
@@ -2041,7 +1985,7 @@ fn send_acp_frame(
     })
 }
 
-fn parse_acp_jsonrpc_error(err: &Value) -> (i64, String) {
+pub(super) fn parse_acp_jsonrpc_error(err: &Value) -> (i64, String) {
     let code = err.get("code").and_then(Value::as_i64).unwrap_or(-32000);
     let message = err
         .get("message")
@@ -2052,7 +1996,7 @@ fn parse_acp_jsonrpc_error(err: &Value) -> (i64, String) {
     (code, message)
 }
 
-type ActiveAcpStdin = Arc<StdMutex<Option<(u64, mpsc::UnboundedSender<String>)>>>;
+type ActiveAcpLease = Arc<StdMutex<Option<(u64, Arc<AcpServerLease>)>>>;
 
 struct AntigravitySessionRuntime {
     spec: SessionSpec,
@@ -2073,25 +2017,19 @@ struct AntigravitySessionRuntime {
     replaying_history: Arc<AtomicBool>,
     live_cache: Arc<StdMutex<AcpLiveCache>>,
     acp: tokio::sync::Mutex<Option<AcpSessionHandle>>,
-    next_rpc_id: AtomicU64,
     next_child_gen: AtomicU64,
-    rpc_waiters: Arc<StdMutex<HashMap<u64, (u64, AcpRpcWaiter)>>>,
     pending_permissions: Arc<StdMutex<HashMap<String, AcpPendingPermission>>>,
     active_turn_gen: Arc<StdMutex<Option<u64>>>,
     /// Child generation that currently owns `active_turn_gen`; late notifications from older
-    /// children are dropped instead of tagging onto a replacement turn (#8).
+    /// leases are dropped instead of tagging onto a replacement turn (#8).
     active_turn_child: Arc<StdMutex<Option<u64>>>,
-    active_acp_stdin: ActiveAcpStdin,
+    active_acp_lease: ActiveAcpLease,
     active_acp_session_id: Arc<StdMutex<Option<(u64, String)>>>,
     /// R8 P1-6: Prior conversation history handed off on fresh thread after account switch.
     pending_handoff_history: StdMutex<Vec<crate::agent::types::HistoryMessage>>,
 }
 
 impl AntigravitySessionRuntime {
-    fn next_id(&self) -> u64 {
-        self.next_rpc_id.fetch_add(1, Ordering::Relaxed)
-    }
-
     fn current_approval_mode(&self) -> ApprovalMode {
         *self
             .approval_mode
@@ -2114,12 +2052,12 @@ impl AntigravitySessionRuntime {
         );
     }
 
-    fn current_stdin_tx(&self) -> Option<mpsc::UnboundedSender<String>> {
-        self.active_acp_stdin
+    fn current_acp_lease(&self) -> Option<Arc<AcpServerLease>> {
+        self.active_acp_lease
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .as_ref()
-            .map(|(_, tx)| tx.clone())
+            .map(|(_, lease)| Arc::clone(lease))
     }
 
     fn current_acp_session_id(&self) -> Option<String> {
@@ -2132,10 +2070,10 @@ impl AntigravitySessionRuntime {
 
     fn cancel_active_turn(&self) -> bool {
         self.cancel_pending_permissions();
-        if let (Some(tx), Some(session_id)) =
-            (self.current_stdin_tx(), self.current_acp_session_id())
+        if let (Some(lease), Some(session_id)) =
+            (self.current_acp_lease(), self.current_acp_session_id())
         {
-            let _ = send_acp_frame(&tx, &acp_session_cancel_frame(&session_id));
+            let _ = lease.send_frame(&acp_session_cancel_frame(&session_id));
         }
         self.active_cancel.cancel()
     }
@@ -2153,8 +2091,8 @@ impl AntigravitySessionRuntime {
         let Some(pending) = pending else {
             return Ok(());
         };
-        let Some((active_gen, tx)) = self
-            .active_acp_stdin
+        let Some((active_gen, lease)) = self
+            .active_acp_lease
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone()
@@ -2164,6 +2102,7 @@ impl AntigravitySessionRuntime {
         if active_gen != pending.child_gen {
             return Ok(());
         }
+        lease.clear_perm_req(request_id);
         // Re-check current active policy at response time (B3) so a stale card can never apply
         // a disallowed session grant or a mutating approval after a downgrade.
         let current_mode = self.current_approval_mode();
@@ -2192,7 +2131,7 @@ impl AntigravitySessionRuntime {
         {
             self.had_session_approvals.store(true, Ordering::SeqCst);
         }
-        send_acp_frame(&tx, &frame)
+        lease.send_frame(&frame)
     }
 
     fn cancel_pending_permissions(&self) {
@@ -2208,74 +2147,49 @@ impl AntigravitySessionRuntime {
         }
     }
 
-    fn start_rpc_call(
-        &self,
-        child_gen: u64,
-        stdin_tx: &mpsc::UnboundedSender<String>,
-        frame: &Value,
-    ) -> Result<(u64, oneshot::Receiver<Result<Value, AcpRpcFailure>>), AcpRpcFailure> {
-        let id = frame["id"].as_u64().ok_or_else(|| {
-            AcpRpcFailure::Agent(AgentError::Protocol {
-                message: "ACP request without numeric id".to_owned(),
-            })
-        })?;
-        let (tx, rx) = oneshot::channel();
-        self.rpc_waiters
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .insert(id, (child_gen, tx));
-        if let Err(err) = send_acp_frame(stdin_tx, frame) {
-            self.rpc_waiters
+    fn clear_active_slots_for(&self, child_gen: u64) {
+        {
+            let mut slot = self
+                .active_acp_lease
                 .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .remove(&id);
-            return Err(AcpRpcFailure::Agent(err));
-        }
-        Ok((id, rx))
-    }
-
-    async fn rpc_call_timed(
-        &self,
-        child_gen: u64,
-        stdin_tx: &mpsc::UnboundedSender<String>,
-        frame: Value,
-        timeout: std::time::Duration,
-    ) -> Result<Value, AcpRpcFailure> {
-        let method = frame["method"].as_str().unwrap_or("request").to_owned();
-        let (id, rx) = self.start_rpc_call(child_gen, stdin_tx, &frame)?;
-        match tokio::time::timeout(timeout, rx).await {
-            Ok(Ok(answer)) => answer,
-            Ok(Err(_)) => Err(AcpRpcFailure::Agent(AgentError::Transport {
-                message: format!("agy acp ended before answering {method}"),
-            })),
-            Err(_) => {
-                self.rpc_waiters
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner())
-                    .remove(&id);
-                Err(AcpRpcFailure::Agent(AgentError::Timeout {
-                    operation: format!("agy acp {method}"),
-                }))
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if slot
+                .as_ref()
+                .is_some_and(|(gen_id, _)| *gen_id == child_gen)
+            {
+                *slot = None;
             }
         }
+        {
+            let mut slot = self
+                .active_acp_session_id
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if slot
+                .as_ref()
+                .is_some_and(|(gen_id, _)| *gen_id == child_gen)
+            {
+                *slot = None;
+            }
+        }
+        self.pending_permissions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .retain(|_, pending| pending.child_gen != child_gen);
     }
 
-    async fn shutdown_acp(&self) {
+    async fn detach_acp(&self, send_close: bool, drain_server: bool) {
         self.cancel_pending_permissions();
         let handle = self.acp.lock().await.take();
         if let Some(handle) = handle {
-            if let Some(tx) = self.current_stdin_tx() {
-                let _ = send_acp_frame(
-                    &tx,
-                    &acp_session_close_frame(self.next_id(), &handle.session_id),
-                );
-            }
-            handle.shutdown().await;
+            let gen_id = handle.child_gen;
+            self.clear_active_slots_for(gen_id);
+            handle.detach(send_close, drain_server).await;
             self.had_session_approvals.store(false, Ordering::SeqCst);
         }
     }
 
-    async fn shutdown_acp_force_if_gen(&self, expected_child_gen: u64) {
+    async fn detach_acp_force_if_gen(&self, expected_child_gen: u64, drain_server: bool) {
         let mut guard = self.acp.lock().await;
         if guard
             .as_ref()
@@ -2283,7 +2197,8 @@ impl AntigravitySessionRuntime {
             && let Some(handle) = guard.take()
         {
             self.cancel_pending_permissions();
-            handle.shutdown().await;
+            self.clear_active_slots_for(expected_child_gen);
+            handle.detach(true, drain_server).await;
             self.had_session_approvals.store(false, Ordering::SeqCst);
         }
     }
@@ -2389,7 +2304,6 @@ fn extract_reported_permission_policy(result: &Value) -> Option<(String, String)
 }
 
 async fn apply_acp_mode(
-    runtime: &AntigravitySessionRuntime,
     handle: &mut AcpSessionHandle,
     mode: ApprovalMode,
     mode_id: &str,
@@ -2403,11 +2317,10 @@ async fn apply_acp_mode(
             capability: format!("agy acp session mode `{mode_id}`"),
         });
     }
-    let response = match runtime
+    let response = match handle
+        .lease
         .rpc_call_timed(
-            handle.child_gen,
-            &handle.stdin_tx,
-            acp_session_set_mode_frame(runtime.next_id(), &handle.session_id, mode_id),
+            acp_session_set_mode_frame(handle.lease.next_id(), &handle.session_id, mode_id),
             AGY_ACP_HANDSHAKE_TIMEOUT,
         )
         .await
@@ -2417,12 +2330,11 @@ async fn apply_acp_mode(
             let config_id = find_mode_config_option(&handle.config_options)
                 .map(|opt| opt.id.as_str())
                 .unwrap_or("mode");
-            match runtime
+            match handle
+                .lease
                 .rpc_call_timed(
-                    handle.child_gen,
-                    &handle.stdin_tx,
                     acp_session_set_config_option_frame(
-                        runtime.next_id(),
+                        handle.lease.next_id(),
                         &handle.session_id,
                         config_id,
                         mode_id,
@@ -2476,7 +2388,6 @@ async fn apply_acp_mode(
 }
 
 async fn verify_strict_acp_permission_policy(
-    runtime: &AntigravitySessionRuntime,
     handle: &mut AcpSessionHandle,
     session_result: &Value,
     mode: ApprovalMode,
@@ -2510,12 +2421,11 @@ async fn verify_strict_acp_permission_policy(
             .cloned()
             && perm_opt.current_value.as_deref() != Some(target.as_str())
         {
-            let res = runtime
+            let res = handle
+                .lease
                 .rpc_call_timed(
-                    handle.child_gen,
-                    &handle.stdin_tx,
                     acp_session_set_config_option_frame(
-                        runtime.next_id(),
+                        handle.lease.next_id(),
                         &handle.session_id,
                         &perm_opt.id,
                         &target,
@@ -2545,11 +2455,7 @@ async fn verify_strict_acp_permission_policy(
     Ok(())
 }
 
-async fn apply_acp_model(
-    runtime: &AntigravitySessionRuntime,
-    handle: &mut AcpSessionHandle,
-    model: &str,
-) -> Result<(), AgentError> {
+async fn apply_acp_model(handle: &mut AcpSessionHandle, model: &str) -> Result<(), AgentError> {
     let model_opt = find_model_config_option(&handle.config_options).cloned();
     if let Some(opt) = model_opt.as_ref()
         && opt.current_value.as_deref() == Some(model)
@@ -2566,12 +2472,11 @@ async fn apply_acp_model(
         .unwrap_or("model");
 
     let rpc_result = if prefer_config_option {
-        match runtime
+        match handle
+            .lease
             .rpc_call_timed(
-                handle.child_gen,
-                &handle.stdin_tx,
                 acp_session_set_config_option_frame(
-                    runtime.next_id(),
+                    handle.lease.next_id(),
                     &handle.session_id,
                     config_id,
                     model,
@@ -2581,11 +2486,10 @@ async fn apply_acp_model(
             .await
         {
             Ok(res) => Ok(res),
-            Err(err) if err.is_method_not_found() || err.is_invalid_params() => runtime
+            Err(err) if err.is_method_not_found() || err.is_invalid_params() => handle
+                .lease
                 .rpc_call_timed(
-                    handle.child_gen,
-                    &handle.stdin_tx,
-                    acp_session_set_model_frame(runtime.next_id(), &handle.session_id, model),
+                    acp_session_set_model_frame(handle.lease.next_id(), &handle.session_id, model),
                     AGY_ACP_HANDSHAKE_TIMEOUT,
                 )
                 .await
@@ -2593,22 +2497,20 @@ async fn apply_acp_model(
             Err(err) => Err(err.into_agent_error()),
         }
     } else {
-        match runtime
+        match handle
+            .lease
             .rpc_call_timed(
-                handle.child_gen,
-                &handle.stdin_tx,
-                acp_session_set_model_frame(runtime.next_id(), &handle.session_id, model),
+                acp_session_set_model_frame(handle.lease.next_id(), &handle.session_id, model),
                 AGY_ACP_HANDSHAKE_TIMEOUT,
             )
             .await
         {
             Ok(res) => Ok(res),
-            Err(err) if err.is_method_not_found() || err.is_invalid_params() => runtime
+            Err(err) if err.is_method_not_found() || err.is_invalid_params() => handle
+                .lease
                 .rpc_call_timed(
-                    handle.child_gen,
-                    &handle.stdin_tx,
                     acp_session_set_config_option_frame(
-                        runtime.next_id(),
+                        handle.lease.next_id(),
                         &handle.session_id,
                         config_id,
                         model,
@@ -2657,11 +2559,7 @@ async fn apply_acp_model(
     Ok(())
 }
 
-async fn apply_acp_effort(
-    runtime: &AntigravitySessionRuntime,
-    handle: &mut AcpSessionHandle,
-    effort: &str,
-) -> Result<(), AgentError> {
+async fn apply_acp_effort(handle: &mut AcpSessionHandle, effort: &str) -> Result<(), AgentError> {
     if let Some(opt) = find_effort_config_option(&handle.config_options).cloned() {
         if handle.applied_effort.as_deref() == Some(effort)
             && opt.current_value.as_deref() == Some(effort)
@@ -2678,12 +2576,11 @@ async fn apply_acp_effort(
                 ),
             });
         }
-        let res = match runtime
+        let res = match handle
+            .lease
             .rpc_call_timed(
-                handle.child_gen,
-                &handle.stdin_tx,
                 acp_session_set_config_option_frame(
-                    runtime.next_id(),
+                    handle.lease.next_id(),
                     &handle.session_id,
                     &opt.id,
                     effort,
@@ -2721,12 +2618,11 @@ async fn apply_acp_effort(
 
     // Server did not advertise `configOptions`: try `thought_level` (real `agy acp` / Item 151)
     // first, falling back to `thinking_level` only on invalid params. Never cache on error.
-    let res = match runtime
+    let res = match handle
+        .lease
         .rpc_call_timed(
-            handle.child_gen,
-            &handle.stdin_tx,
             acp_session_set_config_option_frame(
-                runtime.next_id(),
+                handle.lease.next_id(),
                 &handle.session_id,
                 "thought_level",
                 effort,
@@ -2736,12 +2632,11 @@ async fn apply_acp_effort(
         .await
     {
         Ok(res) => res,
-        Err(err) if err.is_invalid_params() => match runtime
+        Err(err) if err.is_invalid_params() => match handle
+            .lease
             .rpc_call_timed(
-                handle.child_gen,
-                &handle.stdin_tx,
                 acp_session_set_config_option_frame(
-                    runtime.next_id(),
+                    handle.lease.next_id(),
                     &handle.session_id,
                     "thinking_level",
                     effort,
@@ -2766,12 +2661,13 @@ async fn apply_acp_effort(
     Ok(())
 }
 
-/// Ensures a live `agy acp` process and ACP session matching the runtime's current approval mode,
-/// applies any changed mode/model/effort, and returns `(stdin_tx, session_id, child_gen)`.
+/// Ensures a live leased `agy acp` session matching the runtime's current approval mode, applies
+/// any changed mode/model/effort, and returns `(lease, session_id, child_gen)`.
 async fn ensure_acp_session(
     runtime: &Arc<AntigravitySessionRuntime>,
+    shared_pool: &Arc<AcpSharedServerPool>,
     turn: &TurnInput,
-) -> Result<(mpsc::UnboundedSender<String>, String, u64), AgentError> {
+) -> Result<(Arc<AcpServerLease>, String, u64), AgentError> {
     let backend = BackendId::ProviderCli(ProviderCliKind::Antigravity);
     let effective_model = turn
         .model_override
@@ -2792,351 +2688,51 @@ async fn ensure_acp_session(
         .or(runtime.spec.system_prompt.as_deref());
 
     // Acquire ACP lock BEFORE reading `desired_mode` so a concurrent `set_approval_policy`
-    // cannot race between reading the mode and checking/spawning the child (#9).
+    // cannot race between reading the mode and checking/leasing the shared server (#9).
     let mut guard = runtime.acp.lock().await;
     let desired_mode = runtime.current_approval_mode();
     let want_full_access = desired_mode == ApprovalMode::FullAccess;
     let desired_mode_id = antigravity_acp_mode(desired_mode);
     if let Some(existing) = guard.as_ref()
-        && (existing.stdin_tx.is_closed()
+        && (!existing.lease.is_alive()
             || existing.full_access != want_full_access
             || existing.system_prompt.as_deref() != system_prompt)
         && let Some(old) = guard.take()
     {
         runtime.cancel_pending_permissions();
-        old.shutdown().await;
+        let old_gen = old.child_gen;
+        runtime.clear_active_slots_for(old_gen);
+        old.detach(true, false).await;
         runtime.had_session_approvals.store(false, Ordering::SeqCst);
     }
 
     if guard.is_none() {
         let effective_env = resolve_effective_cli_env(backend, &runtime.spec)?;
         check_strict_antigravity_settings(&effective_env, &runtime.spec.cwd, desired_mode)?;
-        let ephemeral_auth = match runtime.spec.account_id.as_deref() {
-            Some(account_id) => Some(materialize_antigravity_auth(
-                crate::accounts::shared_registry(),
-                account_id,
-                &effective_env,
-            )?),
-            None => None,
-        };
-        let mut cmd_spec = build_antigravity_acp_command(
+        let key = AcpServerKey::from_spec(
             runtime.binary.clone(),
-            &runtime.spec,
-            desired_mode,
             runtime.is_windows,
+            &runtime.spec,
+            &effective_env,
+            want_full_access,
+            shared_pool.pool_revision(),
         );
-        pin_acp_profile(&mut cmd_spec, &effective_env);
-        let mut cmd = build_tokio_command(&cmd_spec, Some(&runtime.spec.cwd), &effective_env, &[]);
-        let (mut child, mut process_tree) = spawn_cli_child(
-            &mut cmd,
-            "agy acp",
-            ProviderCliKind::Antigravity,
-            &runtime.binary,
-        )?;
-        // Counted under this chat tab's row in the resources view until the child is reaped.
-        let live_cli = crate::procs::live_cli::register(&runtime.spec.session_id, child.id());
-        let mut child_stdin = child.stdin.take().ok_or_else(|| AgentError::SpawnFailed {
-            message: "agy acp child stdin pipe unavailable".to_owned(),
-        })?;
-        let stdout = child.stdout.take().ok_or_else(|| AgentError::SpawnFailed {
-            message: "agy acp child stdout pipe unavailable".to_owned(),
-        })?;
-        let stderr_task = spawn_agy_stderr(
-            child.stderr.take(),
-            runtime.event_tx.clone(),
-            Arc::clone(&runtime.active_turn_gen),
-        );
-
-        let (stdin_tx, mut stdin_rx) = mpsc::unbounded_channel::<String>();
-        let writer_task = tokio::spawn(async move {
-            while let Some(line) = stdin_rx.recv().await {
-                if child_stdin.write_all(line.as_bytes()).await.is_err() {
-                    break;
-                }
-                if child_stdin.flush().await.is_err() {
-                    break;
-                }
-            }
-            let _ = child_stdin.shutdown().await;
-        });
+        let lease = shared_pool.acquire(key).await?;
+        let caps = lease.caps();
+        if system_prompt.is_some() && !caps.system_prompt_append {
+            let _ = lease.release();
+            return Err(AgentError::UnsupportedCapability {
+                backend,
+                capability: "ACP standing instructions (systemPrompt.append)".into(),
+            });
+        }
 
         let child_gen = runtime.next_child_gen.fetch_add(1, Ordering::Relaxed);
         *runtime
-            .active_acp_stdin
+            .active_acp_lease
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((child_gen, stdin_tx.clone()));
-
-        let (shutdown_tx, mut shutdown_rx) = oneshot::channel::<()>();
-        let runtime_sup = Arc::clone(runtime);
-        let stdin_tx_sup = stdin_tx.clone();
-        let supervisor = tokio::spawn(async move {
-            let _ephemeral_auth_guard = ephemeral_auth;
-            let mut reader = BufReader::new(stdout);
-            let mut parser = AntigravityStreamParser::new();
-            let mut line = String::new();
-            let mut shutdown_requested = false;
-            loop {
-                line.clear();
-                let read = tokio::select! {
-                    res = reader.read_line(&mut line) => res.unwrap_or_default(),
-                    _ = &mut shutdown_rx => {
-                        shutdown_requested = true;
-                        0
-                    }
-                };
-                if read == 0 {
-                    break;
-                }
-                let trimmed = line.trim();
-                if trimmed.is_empty() {
-                    continue;
-                }
-                let Ok(value) = serde_json::from_str::<Value>(trimmed) else {
-                    continue;
-                };
-                let Some(obj) = value.as_object() else {
-                    continue;
-                };
-                let has_method = non_empty_str(obj, "method").is_some();
-                let id_val = obj.get("id").filter(|id| !id.is_null());
-
-                // 1. JSON-RPC response to a Momo request (`id` without `method`), fenced by `child_gen`.
-                if !has_method && let Some(id) = id_val {
-                    if let Some(num_id) = id.as_u64() {
-                        let waiter = {
-                            let mut map = runtime_sup
-                                .rpc_waiters
-                                .lock()
-                                .unwrap_or_else(|poisoned| poisoned.into_inner());
-                            if map
-                                .get(&num_id)
-                                .is_some_and(|(owner_gen, _)| *owner_gen == child_gen)
-                            {
-                                map.remove(&num_id).map(|(_, w)| w)
-                            } else {
-                                None
-                            }
-                        };
-                        if let Some(waiter) = waiter {
-                            let answer = match obj.get("error") {
-                                Some(err) if !err.is_null() => {
-                                    let (code, message) = parse_acp_jsonrpc_error(err);
-                                    Err(AcpRpcFailure::JsonRpc { code, message })
-                                }
-                                _ => Ok(obj.get("result").cloned().unwrap_or(Value::Null)),
-                            };
-                            let _ = waiter.send(answer);
-                        }
-                    }
-                    continue;
-                }
-
-                // 2. Server-to-client JSON-RPC request (`method` + `id`).
-                if let (Some(method), Some(id)) = (non_empty_str(obj, "method"), id_val) {
-                    if method == "session/request_permission" {
-                        let params = obj.get("params").cloned().unwrap_or(Value::Null);
-                        if let Some(response) = automatic_permission_response(
-                            id,
-                            &params,
-                            runtime_sup.current_approval_mode(),
-                            runtime_sup.spec.disable_tools,
-                            runtime_sup.replaying_history.load(Ordering::SeqCst),
-                        ) {
-                            let _ = send_acp_frame(&stdin_tx_sup, &response);
-                            continue;
-                        }
-                        let Some(typed_id) = AcpRequestId::from_json(id) else {
-                            let _ = send_acp_frame(
-                                &stdin_tx_sup,
-                                &acp_permission_response_frame(
-                                    id.clone(),
-                                    &params,
-                                    &ApprovalDecision::Cancelled,
-                                ),
-                            );
-                            continue;
-                        };
-                        let key = typed_id.to_wire_key();
-                        runtime_sup
-                            .pending_permissions
-                            .lock()
-                            .unwrap_or_else(|poisoned| poisoned.into_inner())
-                            .insert(
-                                key,
-                                AcpPendingPermission {
-                                    child_gen,
-                                    id: typed_id,
-                                    params,
-                                },
-                            );
-                    } else {
-                        let _ = send_acp_frame(
-                            &stdin_tx_sup,
-                            &acp_method_not_found_frame(id.clone(), method),
-                        );
-                        continue;
-                    }
-                }
-
-                // 3. Notifications (`session/update`) and `session/request_permission` -> AgentEvents.
-                // Sync server-pushed mode & config option updates into the live cache (#3).
-                if non_empty_str(obj, "method") == Some("session/update")
-                    && let Some(params) = obj.get("params").and_then(Value::as_object)
-                {
-                    let update = params
-                        .get("update")
-                        .and_then(Value::as_object)
-                        .unwrap_or(params);
-                    match non_empty_str(update, "sessionUpdate") {
-                        Some("current_mode_update") => {
-                            if let Some(mode_id) = non_empty_str(update, "currentModeId")
-                                .or_else(|| non_empty_str(update, "modeId"))
-                            {
-                                let mut live = runtime_sup
-                                    .live_cache
-                                    .lock()
-                                    .unwrap_or_else(|poisoned| poisoned.into_inner());
-                                if live.child_gen == child_gen {
-                                    live.current_mode = Some(mode_id.to_owned());
-                                    if let Some(opts) = live.config_options.as_mut() {
-                                        for opt in opts {
-                                            if opt.category.as_deref() == Some("mode")
-                                                || opt.id == "mode"
-                                            {
-                                                opt.current_value = Some(mode_id.to_owned());
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            continue;
-                        }
-                        Some("config_option_update") => {
-                            if let Some(options) =
-                                parse_acp_config_options(&Value::Object(update.clone()))
-                            {
-                                let mut live = runtime_sup
-                                    .live_cache
-                                    .lock()
-                                    .unwrap_or_else(|poisoned| poisoned.into_inner());
-                                if live.child_gen == child_gen {
-                                    if let Some(mode_val) = find_mode_config_option(&options)
-                                        .and_then(|o| o.current_value.clone())
-                                    {
-                                        live.current_mode = Some(mode_val);
-                                    }
-                                    live.config_options = Some(options);
-                                }
-                            }
-                            continue;
-                        }
-                        _ => {}
-                    }
-                }
-                // Suppress `session/update` notifications emitted while `session/load` replays old
-                // conversation history so historical messages never leak into the active turn (B12).
-                if runtime_sup.replaying_history.load(Ordering::SeqCst)
-                    && non_empty_str(obj, "method") == Some("session/update")
-                {
-                    continue;
-                }
-                // Drop late notifications from a superseded child generation (#8).
-                let owns_active_turn = *runtime_sup
-                    .active_turn_child
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner())
-                    == Some(child_gen);
-                if !owns_active_turn && non_empty_str(obj, "method") == Some("session/update") {
-                    continue;
-                }
-                let my_gen = *runtime_sup
-                    .active_turn_gen
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
-                if let Ok(events) = parser.parse_line(trimmed) {
-                    for event in events {
-                        if !send_tagged(&runtime_sup.event_tx, my_gen, &runtime_sup, event).await {
-                            break;
-                        }
-                    }
-                }
-            }
-
-            writer_task.abort();
-            // Pass the real `shutdown_rx` so tab close/stop wakes child reaping even when stdout
-            // closed before the child process exited (B10).
-            let (_, exit_status, stderr_tail) = finish_cli_child(
-                &mut child,
-                &mut process_tree,
-                stderr_task,
-                &mut shutdown_rx,
-                shutdown_requested,
-            )
-            .await;
-            drop(live_cli);
-
-            {
-                let mut slot = runtime_sup
-                    .active_acp_stdin
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
-                if slot
-                    .as_ref()
-                    .is_some_and(|(gen_id, _)| *gen_id == child_gen)
-                {
-                    *slot = None;
-                }
-            }
-            {
-                let mut slot = runtime_sup
-                    .active_acp_session_id
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
-                if slot
-                    .as_ref()
-                    .is_some_and(|(gen_id, _)| *gen_id == child_gen)
-                {
-                    *slot = None;
-                }
-            }
-            runtime_sup
-                .pending_permissions
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .retain(|_, pending| pending.child_gen != child_gen);
-
-            let exit_msg = match exit_status {
-                Some(status) if !status.success() => {
-                    format_nonzero_exit("agy acp", status, &stderr_tail)
-                }
-                _ if !stderr_tail.is_empty() => format!("agy acp exited: {stderr_tail}"),
-                _ => "agy acp process exited".to_owned(),
-            };
-            // Fence waiter draining by `child_gen` so an abandoned initial-connect supervisor
-            // exiting after cancellation can NEVER wipe a replacement child's `initialize` waiter.
-            let mut waiters: Vec<AcpRpcWaiter> = Vec::new();
-            {
-                let mut map = runtime_sup
-                    .rpc_waiters
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
-                let owned_ids: Vec<u64> = map
-                    .iter()
-                    .filter_map(|(&id, (owner_gen, _))| (*owner_gen == child_gen).then_some(id))
-                    .collect();
-                for id in owned_ids {
-                    if let Some((_, w)) = map.remove(&id) {
-                        waiters.push(w);
-                    }
-                }
-            }
-            for waiter in waiters {
-                let _ = waiter.send(Err(AcpRpcFailure::Agent(AgentError::Transport {
-                    message: exit_msg.clone(),
-                })));
-            }
-        });
-
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+            Some((child_gen, Arc::clone(&lease)));
         *runtime
             .live_cache
             .lock()
@@ -3145,11 +2741,214 @@ async fn ensure_acp_session(
             current_mode: None,
             config_options: None,
         };
+
+        // Per-session delivery task reading routed lines from this lease's bounded queue.
+        let runtime_sup = Arc::clone(runtime);
+        let lease_sup = Arc::clone(&lease);
+        let queue = lease.queue();
+        let delivery_task = tokio::spawn(async move {
+            let mut parser = AntigravityStreamParser::new();
+            while let Some(item) = queue.recv().await {
+                match item {
+                    AcpLeaseEvent::Line(trimmed) => {
+                        if queue.take_overflowed() {
+                            let my_gen = *runtime_sup
+                                .active_turn_gen
+                                .lock()
+                                .unwrap_or_else(|poisoned| poisoned.into_inner());
+                            let _ = runtime_sup
+                                .event_tx
+                                .send((
+                                    my_gen,
+                                    AgentEvent::Error {
+                                        code: "antigravity_stream_backpressure".to_owned(),
+                                        message: "Antigravity stream consumer fell behind; some streaming deltas were skipped.".to_owned(),
+                                        retryable: false,
+                                    },
+                                ))
+                                .await;
+                        }
+                        let Ok(value) = serde_json::from_str::<Value>(&trimmed) else {
+                            continue;
+                        };
+                        let Some(obj) = value.as_object() else {
+                            continue;
+                        };
+                        let id_val = obj.get("id").filter(|id| !id.is_null());
+
+                        // 1. Server-to-client `session/request_permission`.
+                        if let (Some("session/request_permission"), Some(id)) =
+                            (non_empty_str(obj, "method"), id_val)
+                        {
+                            let params = obj.get("params").cloned().unwrap_or(Value::Null);
+                            let req_key = acp_request_key(id);
+                            if let Some(response) = automatic_permission_response(
+                                id,
+                                &params,
+                                runtime_sup.current_approval_mode(),
+                                runtime_sup.spec.disable_tools,
+                                runtime_sup.replaying_history.load(Ordering::SeqCst),
+                            ) {
+                                lease_sup.clear_perm_req(&req_key);
+                                let _ = lease_sup.send_frame(&response);
+                                continue;
+                            }
+                            let Some(typed_id) = AcpRequestId::from_json(id) else {
+                                lease_sup.clear_perm_req(&req_key);
+                                let _ = lease_sup.send_frame(&acp_permission_response_frame(
+                                    id.clone(),
+                                    &params,
+                                    &ApprovalDecision::Cancelled,
+                                ));
+                                continue;
+                            };
+                            let key = typed_id.to_wire_key();
+                            runtime_sup
+                                .pending_permissions
+                                .lock()
+                                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                                .insert(
+                                    key,
+                                    AcpPendingPermission {
+                                        child_gen,
+                                        id: typed_id,
+                                        params,
+                                    },
+                                );
+                        }
+
+                        // 2. Sync server-pushed mode & config option updates into live cache (#3).
+                        if non_empty_str(obj, "method") == Some("session/update")
+                            && let Some(params) = obj.get("params").and_then(Value::as_object)
+                        {
+                            let update = params
+                                .get("update")
+                                .and_then(Value::as_object)
+                                .unwrap_or(params);
+                            match non_empty_str(update, "sessionUpdate") {
+                                Some("current_mode_update") => {
+                                    if let Some(mode_id) = non_empty_str(update, "currentModeId")
+                                        .or_else(|| non_empty_str(update, "modeId"))
+                                    {
+                                        let mut live = runtime_sup
+                                            .live_cache
+                                            .lock()
+                                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                                        if live.child_gen == child_gen {
+                                            live.current_mode = Some(mode_id.to_owned());
+                                            if let Some(opts) = live.config_options.as_mut() {
+                                                for opt in opts {
+                                                    if opt.category.as_deref() == Some("mode")
+                                                        || opt.id == "mode"
+                                                    {
+                                                        opt.current_value =
+                                                            Some(mode_id.to_owned());
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    continue;
+                                }
+                                Some("config_option_update") => {
+                                    if let Some(options) =
+                                        parse_acp_config_options(&Value::Object(update.clone()))
+                                    {
+                                        let mut live = runtime_sup
+                                            .live_cache
+                                            .lock()
+                                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                                        if live.child_gen == child_gen {
+                                            if let Some(mode_val) =
+                                                find_mode_config_option(&options)
+                                                    .and_then(|o| o.current_value.clone())
+                                            {
+                                                live.current_mode = Some(mode_val);
+                                            }
+                                            live.config_options = Some(options);
+                                        }
+                                    }
+                                    continue;
+                                }
+                                _ => {}
+                            }
+                        }
+
+                        // Suppress `session/update` notifications emitted while `session/load`
+                        // replays old conversation history (B12).
+                        if runtime_sup.replaying_history.load(Ordering::SeqCst)
+                            && non_empty_str(obj, "method") == Some("session/update")
+                        {
+                            continue;
+                        }
+                        // Drop late notifications from a superseded lease generation (#8).
+                        let owns_active_turn = *runtime_sup
+                            .active_turn_child
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner())
+                            == Some(child_gen);
+                        if !owns_active_turn
+                            && non_empty_str(obj, "method") == Some("session/update")
+                        {
+                            continue;
+                        }
+                        let my_gen = *runtime_sup
+                            .active_turn_gen
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        if let Ok(events) = parser.parse_line(&trimmed) {
+                            for event in events {
+                                if !send_tagged(&runtime_sup.event_tx, my_gen, &runtime_sup, event)
+                                    .await
+                                {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    AcpLeaseEvent::StderrWarning(warning) => {
+                        let is_current_lease = runtime_sup
+                            .active_acp_lease
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner())
+                            .as_ref()
+                            .is_some_and(|(gen_id, _)| *gen_id == child_gen);
+                        if is_current_lease {
+                            let my_gen = *runtime_sup
+                                .active_turn_gen
+                                .lock()
+                                .unwrap_or_else(|poisoned| poisoned.into_inner());
+                            let _ = runtime_sup
+                                .event_tx
+                                .send((
+                                    my_gen,
+                                    AgentEvent::Error {
+                                        code: "antigravity_warning".to_owned(),
+                                        message: format!("Antigravity: {warning}"),
+                                        retryable: false,
+                                    },
+                                ))
+                                .await;
+                        }
+                    }
+                    AcpLeaseEvent::ServerExited => {
+                        runtime_sup.clear_active_slots_for(child_gen);
+                        break;
+                    }
+                }
+            }
+            runtime_sup.clear_active_slots_for(child_gen);
+        });
+
         let mut handle = AcpSessionHandle {
             child_gen,
-            stdin_tx: stdin_tx.clone(),
+            lease: Arc::clone(&lease),
+            live_cli: Some(crate::procs::live_cli::register(
+                &runtime.spec.session_id,
+                lease.pid(),
+            )),
             full_access: want_full_access,
-            image_prompts: false,
+            image_prompts: caps.image_prompts,
             system_prompt: system_prompt.map(str::to_owned),
             session_id: String::new(),
             available_modes: Vec::new(),
@@ -3158,43 +2957,28 @@ async fn ensure_acp_session(
             applied_mode: None,
             applied_model: None,
             applied_effort: None,
-            shutdown_tx: Some(shutdown_tx),
-            supervisor: Some(supervisor),
+            delivery_task: Some(delivery_task),
         };
 
-        // Handshake: initialize -> session/resume (or session/load if unsupported; never silently
-        // replace a missing conversation with a blank session/new) -> capture modes & configOptions.
+        // Session open: `session/resume` (or `session/load` if unsupported; never silently
+        // replace a missing conversation with a blank `session/new`) or `session/new`.
         let handshake: Result<(String, Value), AgentError> = async {
-            let init = runtime
-                .rpc_call_timed(
-                    child_gen,
-                    &stdin_tx,
-                    acp_initialize_frame(runtime.next_id()),
-                    AGY_ACP_HANDSHAKE_TIMEOUT,
-                )
-                .await
-                .map_err(AcpRpcFailure::into_agent_error)?;
-
-            handle.image_prompts = init.pointer("/agentCapabilities/promptCapabilities/image") == Some(&Value::Bool(true));
-
             let existing_resume = runtime
                 .current_resume_handle()
                 .map(|h| h.native_id)
                 .filter(|id| !id.is_empty() && !is_pending_conversation(id));
-            if system_prompt.is_some()
-                && init.pointer("/agentCapabilities/_meta/antigravity/systemPrompt/append") != Some(&Value::Bool(true))
-            {
-                return Err(AgentError::UnsupportedCapability {
-                    backend,
-                    capability: "ACP standing instructions (systemPrompt.append)".into(),
-                });
-            }
             let session_result = if let Some(resume_id) = existing_resume.as_deref() {
-                match runtime
+                // Pre-bind `resume_id` before sending so replayed notifications route ONLY here.
+                lease.bind_session(resume_id);
+                match lease
                     .rpc_call_timed(
-                        child_gen,
-                        &stdin_tx,
-                        acp_open_frame(runtime.next_id(), "session/resume", &runtime.spec, Some(resume_id), system_prompt),
+                        acp_open_frame(
+                            lease.next_id(),
+                            "session/resume",
+                            &runtime.spec,
+                            Some(resume_id),
+                            system_prompt,
+                        ),
                         AGY_ACP_HANDSHAKE_TIMEOUT,
                     )
                     .await
@@ -3203,12 +2987,10 @@ async fn ensure_acp_session(
                     Err(err) if err.is_method_not_found() => {
                         let _replay_guard =
                             ReplayingHistoryGuard::enter(&runtime.replaying_history);
-                        match runtime
+                        match lease
                             .rpc_call_timed(
-                                child_gen,
-                                &stdin_tx,
                                 acp_open_frame(
-                                    runtime.next_id(),
+                                    lease.next_id(),
                                     "session/load",
                                     &runtime.spec,
                                     Some(resume_id),
@@ -3243,11 +3025,15 @@ async fn ensure_acp_session(
                     Err(err) => return Err(err.into_agent_error()),
                 }
             } else {
-                runtime
+                lease
                     .rpc_call_timed(
-                        child_gen,
-                        &stdin_tx,
-                        acp_open_frame(runtime.next_id(), "session/new", &runtime.spec, None, system_prompt),
+                        acp_open_frame(
+                            lease.next_id(),
+                            "session/new",
+                            &runtime.spec,
+                            None,
+                            system_prompt,
+                        ),
                         AGY_ACP_HANDSHAKE_TIMEOUT,
                     )
                     .await
@@ -3265,6 +3051,7 @@ async fn ensure_acp_session(
                     message: "agy acp answered without a sessionId".to_owned(),
                 })?;
 
+            lease.bind_session(&session_id);
             runtime.set_resume_handle(ResumeHandle::new(backend, session_id.clone()))?;
             Ok((session_id, session_result))
         }
@@ -3291,15 +3078,13 @@ async fn ensure_acp_session(
                     });
                 handle.applied_effort = find_effort_config_option(&handle.config_options)
                     .and_then(|opt| opt.current_value.clone());
-                if let Err(err) = verify_strict_acp_permission_policy(
-                    runtime,
-                    &mut handle,
-                    &session_result,
-                    desired_mode,
-                )
-                .await
+                if let Err(err) =
+                    verify_strict_acp_permission_policy(&mut handle, &session_result, desired_mode)
+                        .await
                 {
-                    handle.shutdown().await;
+                    let gen_id = handle.child_gen;
+                    runtime.clear_active_slots_for(gen_id);
+                    handle.detach(true, false).await;
                     return Err(err);
                 }
                 *runtime
@@ -3310,7 +3095,9 @@ async fn ensure_acp_session(
                 *guard = Some(handle);
             }
             Err(err) => {
-                handle.shutdown().await;
+                let gen_id = handle.child_gen;
+                runtime.clear_active_slots_for(gen_id);
+                handle.detach(false, false).await;
                 return Err(err);
             }
         }
@@ -3325,7 +3112,7 @@ async fn ensure_acp_session(
     }
     handle.sync_from_live_cache(&runtime.live_cache);
     if !handle.full_access && handle.applied_mode.as_deref() != Some(desired_mode_id) {
-        apply_acp_mode(runtime, handle, desired_mode, desired_mode_id).await?;
+        apply_acp_mode(handle, desired_mode, desired_mode_id).await?;
     } else if !handle.full_access
         && matches!(desired_mode, ApprovalMode::Ask | ApprovalMode::ReadOnly)
         && !handle.available_modes.is_empty()
@@ -3339,15 +3126,15 @@ async fn ensure_acp_session(
     if let Some(model) = effective_model.as_deref()
         && handle.applied_model.as_deref() != Some(model)
     {
-        apply_acp_model(runtime, handle, model).await?;
+        apply_acp_model(handle, model).await?;
     }
     if let Some(effort) = effective_effort.as_deref()
         && handle.applied_effort.as_deref() != Some(effort)
     {
-        apply_acp_effort(runtime, handle, effort).await?;
+        apply_acp_effort(handle, effort).await?;
     }
     Ok((
-        handle.stdin_tx.clone(),
+        Arc::clone(&handle.lease),
         handle.session_id.clone(),
         handle.child_gen,
     ))
@@ -3358,11 +3145,13 @@ async fn ensure_acp_session(
 static ACTIVE_LOGINS: std::sync::LazyLock<StdMutex<HashMap<PathBuf, (usize, String)>>> =
     std::sync::LazyLock::new(|| StdMutex::new(HashMap::new()));
 
-/// An active session may still flush a refreshed token when it exits.
-pub(crate) fn with_inactive_profile(
+/// An active session may still flush a refreshed token when it exits. Warm idle pooled ACP
+/// servers with zero active leases are evicted first so re-signing in is never blocked by them.
+pub(crate) async fn with_inactive_profile(
     dir: &std::path::Path,
     replace: impl FnOnce() -> Result<(), String>,
 ) -> Result<(), String> {
+    super::shared_server::evict_idle_for_profile_dir(dir).await;
     let active = ACTIVE_LOGINS.lock().unwrap_or_else(|e| e.into_inner());
     if active.contains_key(&dir.join(".gemini").join(crate::accounts::store::AGY_TOKEN)) {
         return Err("Close active Antigravity sessions before signing in again.".into());
@@ -3432,11 +3221,14 @@ pub(crate) fn materialize_antigravity_auth(
     })
 }
 
-/// Concrete [`AgentAdapter`] driving Google Antigravity CLI (`agy`) over structured JSON streams.
+/// Concrete [`AgentAdapter`] driving Google Antigravity CLI (`agy acp`) over a shared
+/// multiplexed ACP server pool.
 pub struct AntigravityCliAdapter {
     binary_override: Option<PathBuf>,
     discovery_env: Option<DiscoveryEnv>,
     journal_store: Option<Arc<JournalStore>>,
+    idle_timeout: Duration,
+    shared_pool: Arc<AcpSharedServerPool>,
     sessions: Arc<StdMutex<HashMap<u64, Arc<AntigravitySessionRuntime>>>>,
 }
 
@@ -3448,31 +3240,60 @@ impl Default for AntigravityCliAdapter {
 
 impl AntigravityCliAdapter {
     pub fn new() -> Self {
+        let idle_timeout = super::shared_server::DEFAULT_SHARED_SERVER_IDLE_TIMEOUT;
         Self {
             binary_override: None,
             discovery_env: None,
             journal_store: None,
+            idle_timeout,
+            shared_pool: AcpSharedServerPool::new(idle_timeout),
             sessions: Arc::new(StdMutex::new(HashMap::new())),
         }
+    }
+
+    /// Configures the idle auto-shutdown timeout for shared `agy acp` processes after their last
+    /// lease is released (defaults to 60 s; injectable for deterministic tests).
+    pub fn with_idle_timeout(mut self, timeout: Duration) -> Self {
+        self.idle_timeout = timeout;
+        self.shared_pool = AcpSharedServerPool::new(timeout);
+        self
+    }
+
+    /// Marks any active shared `agy acp` server bound to `account_id` as draining.
+    pub fn drain_account(&self, account_id: &str) {
+        self.shared_pool.drain_account(account_id);
+    }
+
+    /// Bumps the adapter's pool revision and drains all active shared `agy acp` servers.
+    pub fn bump_revision(&self) -> u64 {
+        self.shared_pool.bump_revision_and_drain_all()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn shared_pool_stats(&self) -> (usize, usize) {
+        self.shared_pool.stats()
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn session_server_id(&self, session: &AgentSession) -> Option<u64> {
+        let rt = self.lookup_session(session.instance_id()).ok()?;
+        let guard = rt.acp.lock().await;
+        guard.as_ref().map(|handle| handle.lease.server_id())
     }
 
     /// Pins an explicit `agy` binary path (useful for tests and custom installs).
     pub fn with_binary(binary: impl Into<PathBuf>) -> Self {
         Self {
             binary_override: Some(binary.into()),
-            discovery_env: None,
-            journal_store: None,
-            sessions: Arc::new(StdMutex::new(HashMap::new())),
+            ..Self::new()
         }
     }
 
     /// Uses a custom [`DiscoveryEnv`] instead of reading the host environment.
     pub fn with_discovery_env(env: DiscoveryEnv) -> Self {
         Self {
-            binary_override: None,
             discovery_env: Some(env),
-            journal_store: None,
-            sessions: Arc::new(StdMutex::new(HashMap::new())),
+            ..Self::new()
         }
     }
 
@@ -3623,13 +3444,11 @@ impl AgentAdapter for AntigravityCliAdapter {
                 replaying_history: Arc::new(AtomicBool::new(false)),
                 live_cache: Arc::new(StdMutex::new(AcpLiveCache::default())),
                 acp: tokio::sync::Mutex::new(None),
-                next_rpc_id: AtomicU64::new(1),
                 next_child_gen: AtomicU64::new(1),
-                rpc_waiters: Arc::new(StdMutex::new(HashMap::new())),
                 pending_permissions: Arc::new(StdMutex::new(HashMap::new())),
                 active_turn_gen: Arc::new(StdMutex::new(None)),
                 active_turn_child: Arc::new(StdMutex::new(None)),
-                active_acp_stdin: Arc::new(StdMutex::new(None)),
+                active_acp_lease: Arc::new(StdMutex::new(None)),
                 active_acp_session_id: Arc::new(StdMutex::new(None)),
                 pending_handoff_history: StdMutex::new(handoff_history),
             });
@@ -3662,6 +3481,7 @@ impl AgentAdapter for AntigravityCliAdapter {
     ) -> BoxFuture<'a, Result<(), AgentError>> {
         let runtime = self.lookup_session(session.instance_id());
         let backend = self.id();
+        let shared_pool = Arc::clone(&self.shared_pool);
         Box::pin(async move {
             crate::agent::attachments::validate(backend, &input.attachments)?;
             let runtime = runtime?;
@@ -3736,10 +3556,10 @@ impl AgentAdapter for AntigravityCliAdapter {
                     .unwrap_or_else(|poisoned| poisoned.into_inner()) = my_gen;
 
                 let session_ready = tokio::select! {
-                    res = ensure_acp_session(&runtime_bg, &input) => Some(res),
+                    res = ensure_acp_session(&runtime_bg, &shared_pool, &input) => Some(res),
                     _ = &mut cancel_rx => None,
                 };
-                let (stdin_tx, acp_session_id, child_gen) = match session_ready {
+                let (lease, acp_session_id, child_gen) = match session_ready {
                     Some(Ok(triple)) => triple,
                     Some(Err(err)) => {
                         let msg = err.to_string();
@@ -3808,38 +3628,33 @@ impl AgentAdapter for AntigravityCliAdapter {
                     .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(child_gen);
 
                 let prompt_frame = acp_session_prompt_frame(
-                    runtime_bg.next_id(),
+                    lease.next_id(),
                     &acp_session_id,
                     &effective_prompt,
                     &input.attachments,
                 );
-                let (prompt_id, mut prompt_rx) =
-                    match runtime_bg.start_rpc_call(child_gen, &stdin_tx, &prompt_frame) {
-                        Ok(pair) => pair,
-                        Err(err) => {
-                            *runtime_bg
-                                .active_turn_child
-                                .lock()
-                                .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
-                            let msg = err.into_agent_error().to_string();
-                            let _ = send_tagged(
-                                &tx,
-                                my_gen,
-                                &runtime_bg,
-                                failure("antigravity_error", msg),
-                            )
-                            .await;
-                            let _ = send_tagged(
-                                &tx,
-                                my_gen,
-                                &runtime_bg,
-                                finish(TurnFinishReason::Error),
-                            )
-                            .await;
-                            runtime_bg.active_cancel.finish(turn_gen);
-                            return;
-                        }
-                    };
+                let (prompt_id, mut prompt_rx) = match lease.start_rpc_call(&prompt_frame) {
+                    Ok(pair) => pair,
+                    Err(err) => {
+                        *runtime_bg
+                            .active_turn_child
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+                        let msg = err.into_agent_error().to_string();
+                        let _ = send_tagged(
+                            &tx,
+                            my_gen,
+                            &runtime_bg,
+                            failure("antigravity_error", msg),
+                        )
+                        .await;
+                        let _ =
+                            send_tagged(&tx, my_gen, &runtime_bg, finish(TurnFinishReason::Error))
+                                .await;
+                        runtime_bg.active_cancel.finish(turn_gen);
+                        return;
+                    }
+                };
 
                 let mut closing: Vec<AgentEvent> = Vec::new();
                 tokio::select! {
@@ -3874,19 +3689,16 @@ impl AgentAdapter for AntigravityCliAdapter {
                     }
                     _ = &mut cancel_rx => {
                         runtime_bg.cancel_pending_permissions();
-                        let _ = send_acp_frame(&stdin_tx, &acp_session_cancel_frame(&acp_session_id));
+                        let _ = lease.send_frame(&acp_session_cancel_frame(&acp_session_id));
                         let confirmed =
                             tokio::time::timeout(AGY_ACP_CANCEL_GRACE, &mut prompt_rx).await;
-                        runtime_bg
-                            .rpc_waiters
-                            .lock()
-                            .unwrap_or_else(|poisoned| poisoned.into_inner())
-                            .remove(&prompt_id);
-                        // Fence force-kill by `child_gen` so an old turn timeout can NEVER kill a
-                        // newer child handle, and await process termination before releasing
-                        // `turn_gate` and emitting `Interrupted` (B9 + #8).
+                        lease.remove_rpc_waiter(prompt_id);
+                        // Fence detachment by `child_gen`: if the server did not confirm cancel
+                        // within grace, drain the server and detach this session's lease (shuts
+                        // down immediately if this was the sole lease; leaves sibling leases
+                        // running undisturbed) before releasing `turn_gate` (B9 + #8).
                         if !matches!(confirmed, Ok(Ok(_))) {
-                            runtime_bg.shutdown_acp_force_if_gen(child_gen).await;
+                            runtime_bg.detach_acp_force_if_gen(child_gen, true).await;
                         }
                         closing.push(finish(TurnFinishReason::Interrupted));
                     }
@@ -3993,26 +3805,30 @@ impl AgentAdapter for AntigravityCliAdapter {
             if let Some(handle) = guard.as_mut() {
                 handle.sync_from_live_cache(&runtime.live_cache);
                 let want_full_access = mode == ApprovalMode::FullAccess;
-                let must_restart = handle.full_access != want_full_access
-                    || (downgrade && runtime.had_session_approvals.load(Ordering::SeqCst));
+                let revoked_grants =
+                    downgrade && runtime.had_session_approvals.load(Ordering::SeqCst);
+                let must_restart = handle.full_access != want_full_access || revoked_grants;
                 if must_restart {
-                    // Toggling `--dangerously-skip-permissions` or revoking in-memory session
-                    // approvals on downgrade requires a fresh `agy acp` child (resumes on next turn).
+                    // Toggling `--dangerously-skip-permissions` switches pool keys; revoking
+                    // in-memory session approvals on downgrade drains the shared server so this
+                    // session's next turn opens on a fresh `agy acp` child without killing
+                    // sibling sessions on the old server.
                     if let Some(old) = guard.take() {
                         runtime.cancel_pending_permissions();
-                        old.shutdown().await;
+                        let old_gen = old.child_gen;
+                        runtime.clear_active_slots_for(old_gen);
+                        old.detach(true, revoked_grants).await;
                         runtime.had_session_approvals.store(false, Ordering::SeqCst);
                     }
                     runtime.set_approval_policy_values(mode, effective_allow);
                 } else if !handle.full_access {
                     // Re-verify strict permission policy when downgrading/entering Ask or ReadOnly
-                    // on a reused child (e.g. AutoApprove -> Ask) (#1).
-                    verify_strict_acp_permission_policy(&runtime, handle, &Value::Null, mode)
-                        .await?;
+                    // on a reused session (e.g. AutoApprove -> Ask) (#1).
+                    verify_strict_acp_permission_policy(handle, &Value::Null, mode).await?;
                     let mode_id = antigravity_acp_mode(mode);
                     if handle.applied_mode.as_deref() != Some(mode_id) {
                         // Apply and verify BEFORE mutating in-memory policy (B6 transactional).
-                        apply_acp_mode(&runtime, handle, mode, mode_id).await?;
+                        apply_acp_mode(handle, mode, mode_id).await?;
                     }
                     if downgrade {
                         runtime.cancel_pending_permissions();
@@ -4066,7 +3882,7 @@ impl AgentAdapter for AntigravityCliAdapter {
                 };
                 rt.flush_checkpoint(&handle)?;
                 let _ = rt.cancel_active_turn();
-                rt.shutdown_acp().await;
+                rt.detach_acp(true, false).await;
                 sessions
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -4132,7 +3948,7 @@ impl AgentAdapter for AntigravityCliAdapter {
         Box::pin(async move {
             if let Some(rt) = runtime {
                 let _ = rt.cancel_active_turn();
-                rt.shutdown_acp().await;
+                rt.detach_acp(true, false).await;
                 let _ = rt.event_tx.try_send((
                     None,
                     AgentEvent::SessionStateChanged {
@@ -4151,6 +3967,8 @@ impl AgentAdapter for AntigravityCliAdapter {
 #[cfg(test)]
 mod tests {
     use std::io::Cursor;
+
+    use tokio::io::BufReader;
 
     use super::*;
     use crate::agent::types::InstallStatus;
@@ -5338,7 +5156,8 @@ done"#,
             "sleep 30 </dev/null >/dev/null 2>&1 &\n{}",
             fake_acp_script(dir.path(), "edit")
         );
-        let adapter = AntigravityCliAdapter::with_binary(fake_agy(dir.path(), "1.5.23", &body));
+        let adapter = AntigravityCliAdapter::with_binary(fake_agy(dir.path(), "1.5.23", &body))
+            .with_idle_timeout(Duration::from_millis(50));
         let mut spec = SessionSpec::new(LANE, dir.path());
         spec.approval_mode = ApprovalMode::FullAccess;
         let mut session = adapter.start(spec).await.unwrap();
@@ -5391,8 +5210,16 @@ done"#,
             );
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
-        let after = read(TAB, LANE, AGY, &folder).await;
-        assert!(places(&after, acp).is_empty(), "{after:?}");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let mut after = read(TAB, LANE, AGY, &folder).await;
+        while !places(&after, acp).is_empty() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "idle pooled ACP child never exited after idle timeout: {after:?}"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            after = read(TAB, LANE, AGY, &folder).await;
+        }
         assert_eq!(
             chat(&after, TAB).map(|s| s.footprint.process_count),
             Some(0),
@@ -6911,5 +6738,549 @@ done"#,
             probe_agy_version(&path, false, &BTreeMap::new()).await,
             Some((1, 5, 21))
         );
+    }
+
+    #[cfg(unix)]
+    fn write_multiplex_fake_acp(
+        dir: &Path,
+        spawns_log: &Path,
+        rpc_log: &Path,
+        env_log: &Path,
+    ) -> PathBuf {
+        let body = format!(
+            r#"echo $$ >> "{spawns}"
+printf 'TAG=%s LEASE=%s\n' "${{MOMO_SESSION_TAG:-}}" "${{MOMO_SESSION_LEASE:-}}" >> "{env_log}"
+sess_seq=0
+perm_seq=0
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "{rpc_log}"
+  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      echo "{{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{{\"protocolVersion\":1,\"agentCapabilities\":{{\"promptCapabilities\":{{\"image\":true}}}}}}}}"
+      ;;
+    *'"method":"session/new"'*)
+      sess_seq=$((sess_seq + 1))
+      sid="acp-s$sess_seq"
+      echo "{{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{{\"sessionId\":\"$sid\",\"modes\":{{\"currentModeId\":\"default\",\"availableModes\":[{{\"id\":\"default\"}},{{\"id\":\"accept-edits\"}},{{\"id\":\"plan\"}}]}}}}}}"
+      ;;
+    *'"method":"session/resume"'*)
+      sid=$(printf '%s\n' "$line" | sed -n 's/.*"sessionId":"\([^"]*\)".*/\1/p')
+      echo "{{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{{\"sessionId\":\"$sid\",\"modes\":{{\"currentModeId\":\"default\",\"availableModes\":[{{\"id\":\"default\"}},{{\"id\":\"accept-edits\"}},{{\"id\":\"plan\"}}]}}}}}}"
+      ;;
+    *'"method":"session/set_mode"'*)
+      mid=$(printf '%s\n' "$line" | sed -n 's/.*"modeId":"\([^"]*\)".*/\1/p')
+      echo "{{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{{\"modes\":{{\"currentModeId\":\"$mid\"}}}}}}"
+      ;;
+    *'"method":"session/close"'*)
+      echo "{{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{{}}}}"
+      ;;
+    *'"method":"session/prompt"'*)
+      sid=$(printf '%s\n' "$line" | sed -n 's/.*"sessionId":"\([^"]*\)".*/\1/p')
+      case "$line" in
+        *'"crash-now"'*)
+          echo "simulated acp crash" >&2
+          exit 1
+          ;;
+        *'"hang-stubborn"'*)
+          # Leave this prompt RPC unanswered (ignoring session/cancel) while keeping the server
+          # responsive for sibling sessions.
+          ;;
+        *'"need-perm"'*)
+          perm_seq=$((perm_seq + 1))
+          pid_req=$((900 + perm_seq))
+          pending_prompt_id="$id"
+          pending_sid="$sid"
+          echo "{{\"jsonrpc\":\"2.0\",\"id\":$pid_req,\"method\":\"session/request_permission\",\"params\":{{\"sessionId\":\"$sid\",\"toolCall\":{{\"toolCallId\":\"tc-$perm_seq\",\"title\":\"run_cmd\",\"kind\":\"execute\",\"rawInput\":{{\"command\":\"echo ok\"}}}},\"options\":[{{\"optionId\":\"once\",\"kind\":\"allow_once\",\"name\":\"Allow once\"}},{{\"optionId\":\"deny\",\"kind\":\"reject_once\",\"name\":\"Deny\"}}]}}}}"
+          ;;
+        *)
+          echo "{{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{{\"sessionId\":\"$sid\",\"update\":{{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{{\"type\":\"text\",\"text\":\"reply:$sid\"}}}}}}}}"
+          echo "{{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{{\"stopReason\":\"end_turn\"}}}}"
+          ;;
+      esac
+      ;;
+    *'"result":'*'"outcome"'*)
+      if [ -n "$pending_prompt_id" ]; then
+        echo "{{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{{\"sessionId\":\"$pending_sid\",\"update\":{{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{{\"type\":\"text\",\"text\":\"perm:$pending_sid\"}}}}}}}}"
+        echo "{{\"jsonrpc\":\"2.0\",\"id\":$pending_prompt_id,\"result\":{{\"stopReason\":\"end_turn\"}}}}"
+        pending_prompt_id=""
+        pending_sid=""
+      fi
+      ;;
+  esac
+done"#,
+            spawns = spawns_log.display(),
+            rpc_log = rpc_log.display(),
+            env_log = env_log.display(),
+        );
+        fake_agy(dir, "1.5.23", &body)
+    }
+
+    #[cfg(unix)]
+    async fn collect_acp_turn(
+        events: &mut crate::agent::adapter::AgentEventStream,
+    ) -> (String, TurnFinishReason) {
+        let mut text = String::new();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while let Some(ev) = events.recv().await {
+                match ev {
+                    AgentEvent::TextDelta { text: delta, .. } => text.push_str(&delta),
+                    AgentEvent::TurnFinished { reason, .. } => return (text, reason),
+                    _ => {}
+                }
+            }
+            panic!("ACP event stream ended before TurnFinished")
+        })
+        .await
+        .expect("timed out waiting for ACP TurnFinished")
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn acp_shared_server_multiplexes_concurrent_sessions_and_isolates_stop_and_modes() {
+        use crate::procs::live_cli::of_lane;
+
+        let dir = tempfile::tempdir().unwrap();
+        let spawns_log = dir.path().join("spawns.log");
+        let rpc_log = dir.path().join("rpc.log");
+        let env_log = dir.path().join("env.log");
+        let bin = write_multiplex_fake_acp(dir.path(), &spawns_log, &rpc_log, &env_log);
+        let adapter = AntigravityCliAdapter::with_binary(bin);
+
+        // Session A (Ask) and Session B (AutoApprove) share ONE non-FullAccess `agy acp` process.
+        let mut spec_a = SessionSpec::new("lane-acp-mux-a", dir.path());
+        spec_a.hosted = true;
+        spec_a.approval_mode = ApprovalMode::Ask;
+        spec_a
+            .env
+            .insert("MOMO_CLI_COMMAND".into(), "/bin/momo".into());
+        spec_a
+            .env
+            .insert(crate::control::session::ENV.into(), "acp-lease-a".into());
+        spec_a
+            .env
+            .insert(crate::procs::SESSION_TAG_ENV.into(), "acp-tag-a".into());
+
+        let mut spec_b = SessionSpec::new("lane-acp-mux-b", dir.path());
+        spec_b.hosted = true;
+        spec_b.approval_mode = ApprovalMode::AutoApprove;
+        spec_b
+            .env
+            .insert("MOMO_CLI_COMMAND".into(), "/bin/momo".into());
+        spec_b
+            .env
+            .insert(crate::control::session::ENV.into(), "acp-lease-b".into());
+        spec_b
+            .env
+            .insert(crate::procs::SESSION_TAG_ENV.into(), "acp-tag-b".into());
+
+        let mut sess_a = adapter.start(spec_a).await.unwrap();
+        let mut sess_b = adapter.start(spec_b).await.unwrap();
+        let mut events_a = sess_a.take_events().unwrap();
+        let mut events_b = sess_b.take_events().unwrap();
+
+        // Dispatch concurrent first turns to exercise single-flight startup + sessionId routing.
+        let (r_a, r_b) = tokio::join!(
+            adapter.send_turn(&sess_a, TurnInput::text("hi-a")),
+            adapter.send_turn(&sess_b, TurnInput::text("hi-b")),
+        );
+        r_a.unwrap();
+        r_b.unwrap();
+
+        let (reply_a, reason_a) = collect_acp_turn(&mut events_a).await;
+        let (reply_b, reason_b) = collect_acp_turn(&mut events_b).await;
+        assert_eq!(reason_a, TurnFinishReason::Completed);
+        assert_eq!(reason_b, TurnFinishReason::Completed);
+        assert_ne!(
+            reply_a, reply_b,
+            "each ACP session must receive only its own chunks"
+        );
+        assert!(reply_a.starts_with("reply:acp-s"), "{reply_a}");
+        assert!(reply_b.starts_with("reply:acp-s"), "{reply_b}");
+
+        let sid_a = adapter.session_server_id(&sess_a).await.unwrap();
+        let sid_b = adapter.session_server_id(&sess_b).await.unwrap();
+        assert_eq!(
+            sid_a, sid_b,
+            "Ask and AutoApprove sessions must share one ACP server"
+        );
+        assert_eq!(adapter.shared_pool_stats(), (1, 0));
+        assert_eq!(
+            std::fs::read_to_string(&spawns_log)
+                .unwrap()
+                .lines()
+                .count(),
+            1
+        );
+        // Shared ACP process OS env has no per-tab tag or lease; each session's mcpServers has its own.
+        assert_eq!(
+            std::fs::read_to_string(&env_log).unwrap().trim(),
+            "TAG= LEASE="
+        );
+        let rpcs = std::fs::read_to_string(&rpc_log).unwrap();
+        assert!(rpcs.contains("acp-lease-a"), "{rpcs}");
+        assert!(rpcs.contains("acp-lease-b"), "{rpcs}");
+
+        // Both lanes track the shared PID independently via live_cli.
+        let live_a = of_lane("lane-acp-mux-a");
+        let live_b = of_lane("lane-acp-mux-b");
+        assert_eq!(live_a.len(), 1);
+        assert_eq!(live_a, live_b);
+
+        // Approval card routes strictly to Session A.
+        adapter
+            .send_turn(&sess_a, TurnInput::text("need-perm"))
+            .await
+            .unwrap();
+        let req_id = tokio::time::timeout(Duration::from_secs(10), async {
+            while let Some(ev) = events_a.recv().await {
+                if let AgentEvent::ApprovalRequested { request_id, .. } = ev {
+                    return request_id;
+                }
+            }
+            panic!("missing approval request for Session A")
+        })
+        .await
+        .unwrap();
+        adapter
+            .respond_approval(&sess_a, &req_id, ApprovalDecision::AllowOnce)
+            .await
+            .unwrap();
+        let (perm_reply, perm_reason) = collect_acp_turn(&mut events_a).await;
+        assert_eq!(perm_reason, TurnFinishReason::Completed);
+        assert!(perm_reply.starts_with("perm:acp-s"), "{perm_reply}");
+
+        // Stopping Session A clears ONLY lane A and leaves Session B running on the same server.
+        adapter.stop(&mut sess_a).await.unwrap();
+        assert!(of_lane("lane-acp-mux-a").is_empty());
+        assert_eq!(of_lane("lane-acp-mux-b"), live_b);
+
+        adapter
+            .send_turn(&sess_b, TurnInput::text("after-a-stopped"))
+            .await
+            .unwrap();
+        let (reply_b2, reason_b2) = collect_acp_turn(&mut events_b).await;
+        assert_eq!(reason_b2, TurnFinishReason::Completed);
+        assert_eq!(reply_b2, reply_b);
+        assert_eq!(
+            std::fs::read_to_string(&spawns_log)
+                .unwrap()
+                .lines()
+                .count(),
+            1
+        );
+
+        // FullAccess uses `--dangerously-skip-permissions` so it gets its own separate pool slot.
+        let mut spec_full = SessionSpec::new("lane-acp-full", dir.path());
+        spec_full.approval_mode = ApprovalMode::FullAccess;
+        let mut sess_full = adapter.start(spec_full).await.unwrap();
+        let mut events_full = sess_full.take_events().unwrap();
+        adapter
+            .send_turn(&sess_full, TurnInput::text("full-hi"))
+            .await
+            .unwrap();
+        let (_, reason_full) = collect_acp_turn(&mut events_full).await;
+        assert_eq!(reason_full, TurnFinishReason::Completed);
+        assert_ne!(adapter.session_server_id(&sess_full).await.unwrap(), sid_b);
+        assert_eq!(adapter.shared_pool_stats(), (2, 0));
+
+        // Hibernate & resume Session B on the still-warm shared server (same launch config).
+        let handle_b = adapter.hibernate(&mut sess_b).await.unwrap();
+        assert!(of_lane("lane-acp-mux-b").is_empty());
+        let mut spec_b_resumed = SessionSpec::new("lane-acp-mux-b-resumed", dir.path());
+        spec_b_resumed.hosted = true;
+        spec_b_resumed.approval_mode = ApprovalMode::AutoApprove;
+        spec_b_resumed
+            .env
+            .insert("MOMO_CLI_COMMAND".into(), "/bin/momo".into());
+        spec_b_resumed
+            .env
+            .insert(crate::control::session::ENV.into(), "acp-lease-b-2".into());
+        let mut resumed_b = adapter.resume(handle_b, spec_b_resumed).await.unwrap();
+        let mut events_resumed = resumed_b.take_events().unwrap();
+        adapter
+            .send_turn(&resumed_b, TurnInput::text("resumed-hi"))
+            .await
+            .unwrap();
+        let (reply_b3, reason_b3) = collect_acp_turn(&mut events_resumed).await;
+        assert_eq!(reason_b3, TurnFinishReason::Completed);
+        assert_eq!(reply_b3, reply_b);
+        assert_eq!(adapter.session_server_id(&resumed_b).await, Some(sid_b));
+
+        adapter.stop(&mut resumed_b).await.unwrap();
+        adapter.stop(&mut sess_full).await.unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn acp_shared_server_idle_auto_shutdown_after_last_lease_released() {
+        let dir = tempfile::tempdir().unwrap();
+        let spawns_log = dir.path().join("spawns.log");
+        let rpc_log = dir.path().join("rpc.log");
+        let env_log = dir.path().join("env.log");
+        let bin = write_multiplex_fake_acp(dir.path(), &spawns_log, &rpc_log, &env_log);
+        let adapter =
+            AntigravityCliAdapter::with_binary(bin).with_idle_timeout(Duration::from_millis(80));
+
+        let mut s1 = adapter
+            .start(SessionSpec::new("lane-acp-idle-1", dir.path()))
+            .await
+            .unwrap();
+        let mut ev1 = s1.take_events().unwrap();
+        let mut s2 = adapter
+            .start(SessionSpec::new("lane-acp-idle-2", dir.path()))
+            .await
+            .unwrap();
+        let mut ev2 = s2.take_events().unwrap();
+
+        adapter.send_turn(&s1, TurnInput::text("t1")).await.unwrap();
+        let (_, r1) = collect_acp_turn(&mut ev1).await;
+        assert_eq!(r1, TurnFinishReason::Completed);
+        adapter.send_turn(&s2, TurnInput::text("t2")).await.unwrap();
+        let (_, r2) = collect_acp_turn(&mut ev2).await;
+        assert_eq!(r2, TurnFinishReason::Completed);
+        assert_eq!(adapter.shared_pool_stats(), (1, 0));
+
+        // Stopping s1 while s2 still holds a lease must keep the shared server warm.
+        adapter.stop(&mut s1).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(160)).await;
+        assert_eq!(adapter.shared_pool_stats(), (1, 0));
+
+        // Stopping s2 releases the last lease -> idle auto-shutdown fires.
+        adapter.stop(&mut s2).await.unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while adapter.shared_pool_stats() != (0, 0) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "idle shared ACP server did not auto-shutdown: {:?}",
+                adapter.shared_pool_stats()
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+
+        // Next session spawns a fresh 2nd shared ACP server.
+        let mut s3 = adapter
+            .start(SessionSpec::new("lane-acp-idle-3", dir.path()))
+            .await
+            .unwrap();
+        let mut ev3 = s3.take_events().unwrap();
+        adapter.send_turn(&s3, TurnInput::text("t3")).await.unwrap();
+        let (_, r3) = collect_acp_turn(&mut ev3).await;
+        assert_eq!(r3, TurnFinishReason::Completed);
+        assert_eq!(
+            std::fs::read_to_string(&spawns_log)
+                .unwrap()
+                .lines()
+                .count(),
+            2
+        );
+        adapter.stop(&mut s3).await.unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn acp_shared_server_drains_on_revision_change_without_cutting_active_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let spawns_log = dir.path().join("spawns.log");
+        let rpc_log = dir.path().join("rpc.log");
+        let env_log = dir.path().join("env.log");
+        let bin = write_multiplex_fake_acp(dir.path(), &spawns_log, &rpc_log, &env_log);
+        let adapter = AntigravityCliAdapter::with_binary(bin);
+
+        let mut s1 = adapter
+            .start(SessionSpec::new("lane-acp-drain-1", dir.path()))
+            .await
+            .unwrap();
+        let mut ev1 = s1.take_events().unwrap();
+        adapter
+            .send_turn(&s1, TurnInput::text("init-1"))
+            .await
+            .unwrap();
+        let (_, r1) = collect_acp_turn(&mut ev1).await;
+        assert_eq!(r1, TurnFinishReason::Completed);
+        let id1 = adapter.session_server_id(&s1).await.unwrap();
+
+        // Bump revision -> Server 1 drains without breaking Session 1.
+        adapter.bump_revision();
+        assert_eq!(adapter.shared_pool_stats(), (0, 1));
+
+        // New Session 2 spawns Server 2 while Session 1 still completes turns on Server 1.
+        let mut s2 = adapter
+            .start(SessionSpec::new("lane-acp-drain-2", dir.path()))
+            .await
+            .unwrap();
+        let mut ev2 = s2.take_events().unwrap();
+        adapter
+            .send_turn(&s2, TurnInput::text("init-2"))
+            .await
+            .unwrap();
+        let (_, r2) = collect_acp_turn(&mut ev2).await;
+        assert_eq!(r2, TurnFinishReason::Completed);
+        let id2 = adapter.session_server_id(&s2).await.unwrap();
+        assert_ne!(id1, id2);
+        assert_eq!(adapter.shared_pool_stats(), (1, 1));
+
+        adapter
+            .send_turn(&s1, TurnInput::text("still-on-1"))
+            .await
+            .unwrap();
+        let (_, r1_again) = collect_acp_turn(&mut ev1).await;
+        assert_eq!(r1_again, TurnFinishReason::Completed);
+
+        // Releasing the last lease on draining Server 1 shuts it down immediately.
+        adapter.stop(&mut s1).await.unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while adapter.shared_pool_stats() != (1, 0) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "draining ACP server did not exit on last lease release: {:?}",
+                adapter.shared_pool_stats()
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        adapter.stop(&mut s2).await.unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn acp_shared_server_crash_recovery_resumes_on_fresh_server() {
+        let dir = tempfile::tempdir().unwrap();
+        let spawns_log = dir.path().join("spawns.log");
+        let rpc_log = dir.path().join("rpc.log");
+        let env_log = dir.path().join("env.log");
+        let bin = write_multiplex_fake_acp(dir.path(), &spawns_log, &rpc_log, &env_log);
+        let adapter = AntigravityCliAdapter::with_binary(bin);
+
+        let mut s1 = adapter
+            .start(SessionSpec::new("lane-acp-crash-1", dir.path()))
+            .await
+            .unwrap();
+        let mut ev1 = s1.take_events().unwrap();
+
+        adapter
+            .send_turn(&s1, TurnInput::text("warmup"))
+            .await
+            .unwrap();
+        let (reply1, r1) = collect_acp_turn(&mut ev1).await;
+        assert_eq!(r1, TurnFinishReason::Completed);
+        let sid = reply1.strip_prefix("reply:").unwrap().to_owned();
+        let server_id_1 = adapter.session_server_id(&s1).await.unwrap();
+
+        // Trigger a crash of the shared ACP process.
+        adapter
+            .send_turn(&s1, TurnInput::text("crash-now"))
+            .await
+            .unwrap();
+        let (_, crash_reason) = collect_acp_turn(&mut ev1).await;
+        assert_eq!(crash_reason, TurnFinishReason::Error);
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while adapter.shared_pool_stats() != (0, 0) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "crashed ACP server was not evicted: {:?}",
+                adapter.shared_pool_stats()
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+
+        // Next turn automatically spawns a fresh shared ACP server and sends `session/resume`.
+        adapter
+            .send_turn(&s1, TurnInput::text("recover"))
+            .await
+            .unwrap();
+        let (reply2, r2) = collect_acp_turn(&mut ev1).await;
+        assert_eq!(r2, TurnFinishReason::Completed);
+        assert_eq!(reply2, format!("reply:{sid}"));
+        let server_id_2 = adapter.session_server_id(&s1).await.unwrap();
+        assert_ne!(server_id_1, server_id_2);
+        assert_eq!(
+            std::fs::read_to_string(&spawns_log)
+                .unwrap()
+                .lines()
+                .count(),
+            2
+        );
+        let rpcs = std::fs::read_to_string(&rpc_log).unwrap();
+        assert!(
+            rpcs.contains(r#""method":"session/resume""#)
+                && rpcs.contains(&format!(r#""sessionId":"{sid}""#)),
+            "ACP crash recovery must resume the prior session: {rpcs}"
+        );
+        adapter.stop(&mut s1).await.unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn acp_shared_server_stubborn_cancel_drains_without_killing_sibling_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let spawns_log = dir.path().join("spawns.log");
+        let rpc_log = dir.path().join("rpc.log");
+        let env_log = dir.path().join("env.log");
+        let bin = write_multiplex_fake_acp(dir.path(), &spawns_log, &rpc_log, &env_log);
+        let adapter = AntigravityCliAdapter::with_binary(bin);
+
+        let mut s1 = adapter
+            .start(SessionSpec::new("lane-acp-stubborn-1", dir.path()))
+            .await
+            .unwrap();
+        let mut ev1 = s1.take_events().unwrap();
+        let mut s2 = adapter
+            .start(SessionSpec::new("lane-acp-stubborn-2", dir.path()))
+            .await
+            .unwrap();
+        let mut ev2 = s2.take_events().unwrap();
+
+        // Warm both sessions on the same shared ACP server.
+        adapter
+            .send_turn(&s1, TurnInput::text("warm-1"))
+            .await
+            .unwrap();
+        let (_, r1) = collect_acp_turn(&mut ev1).await;
+        assert_eq!(r1, TurnFinishReason::Completed);
+        adapter
+            .send_turn(&s2, TurnInput::text("warm-2"))
+            .await
+            .unwrap();
+        let (reply2, r2) = collect_acp_turn(&mut ev2).await;
+        assert_eq!(r2, TurnFinishReason::Completed);
+        assert_eq!(
+            adapter.session_server_id(&s1).await,
+            adapter.session_server_id(&s2).await
+        );
+
+        // Session 1 enters an unresponsive turn and is interrupted -> after cancel grace, it
+        // detaches and marks the server draining WITHOUT killing sibling Session 2!
+        adapter
+            .send_turn(&s1, TurnInput::text("hang-stubborn"))
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        adapter.interrupt(&s1).await.unwrap();
+        let (_, interrupted) = collect_acp_turn(&mut ev1).await;
+        assert_eq!(interrupted, TurnFinishReason::Interrupted);
+
+        // Sibling Session 2 is STILL healthy and completes its turn on that draining server!
+        adapter
+            .send_turn(&s2, TurnInput::text("sibling-ok"))
+            .await
+            .unwrap();
+        let (reply2_after, r2_after) = collect_acp_turn(&mut ev2).await;
+        assert_eq!(r2_after, TurnFinishReason::Completed);
+        assert_eq!(reply2_after, reply2);
+        assert_eq!(adapter.shared_pool_stats(), (0, 1));
+
+        // Once sibling Session 2 stops, the draining server exits immediately.
+        adapter.stop(&mut s2).await.unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while adapter.shared_pool_stats() != (0, 0) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "draining ACP server did not exit after sibling stopped: {:?}",
+                adapter.shared_pool_stats()
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        adapter.stop(&mut s1).await.unwrap();
     }
 }

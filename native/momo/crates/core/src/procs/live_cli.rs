@@ -8,40 +8,41 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
 
-/// Each running child's lane and the registration that put it there.
-static LIVE: LazyLock<Mutex<HashMap<u32, (String, u64)>>> = LazyLock::new(Default::default);
+/// Each live registration token's owning lane and child PID. Keyed by token so multiple lanes
+/// sharing one multiplexed provider CLI process (e.g. shared `agy acp`) each track the PID
+/// independently without overwriting one another when one lane stops.
+static LIVE: LazyLock<Mutex<HashMap<u64, (String, u32)>>> = LazyLock::new(Default::default);
 static NEXT: AtomicU64 = AtomicU64::new(1);
 
 /// Keeps one child registered under its lane until dropped: hold it for as long as the child is not yet reaped.
 #[must_use = "the child is registered only while this is held"]
 pub(crate) struct LiveCli {
-    entry: Option<(u32, u64)>,
+    token: Option<u64>,
 }
 
 /// Registers the lane `lane`'s running provider CLI `pid` (`Child::id`; none once it was reaped, which registers
 /// nothing).
 pub(crate) fn register(lane: &str, pid: Option<u32>) -> LiveCli {
-    let entry = pid.map(|pid| {
+    let token = pid.map(|pid| {
         let token = NEXT.fetch_add(1, Ordering::Relaxed);
         LIVE.lock()
             .unwrap_or_else(|p| p.into_inner())
-            .insert(pid, (lane.to_owned(), token));
-        (pid, token)
+            .insert(token, (lane.to_owned(), pid));
+        token
     });
-    LiveCli { entry }
+    LiveCli { token }
 }
 
 impl Drop for LiveCli {
-    /// Removes only its own registration: once the pid was reused and registered again, an older guard dropped late
-    /// leaves the newer one.
+    /// Removes only its own registration token so sibling lanes sharing the same PID (or a reused
+    /// PID registered later) stay tracked.
     fn drop(&mut self) {
-        let Some((pid, token)) = self.entry else {
+        let Some(token) = self.token else {
             return;
         };
-        let mut live = LIVE.lock().unwrap_or_else(|p| p.into_inner());
-        if live.get(&pid).is_some_and(|(_, held)| *held == token) {
-            live.remove(&pid);
-        }
+        LIVE.lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(&token);
     }
 }
 
@@ -50,11 +51,12 @@ pub(crate) fn of_lane(lane: &str) -> Vec<u32> {
     let mut pids: Vec<u32> = LIVE
         .lock()
         .unwrap_or_else(|p| p.into_inner())
-        .iter()
-        .filter(|(_, (owner, _))| owner.as_str() == lane)
-        .map(|(&pid, _)| pid)
+        .values()
+        .filter(|(owner, _)| owner.as_str() == lane)
+        .map(|(_, pid)| *pid)
         .collect();
     pids.sort_unstable();
+    pids.dedup();
     pids
 }
 
@@ -89,5 +91,18 @@ mod tests {
         assert_eq!(of_lane("live-cli-lane-new"), vec![4_000_010]);
         drop(later);
         assert!(of_lane("live-cli-lane-new").is_empty());
+    }
+
+    #[test]
+    fn shared_pid_tracks_multiple_lanes_independently() {
+        let lane_a = register("live-cli-shared-a", Some(4_000_099));
+        let lane_b = register("live-cli-shared-b", Some(4_000_099));
+        assert_eq!(of_lane("live-cli-shared-a"), vec![4_000_099]);
+        assert_eq!(of_lane("live-cli-shared-b"), vec![4_000_099]);
+        drop(lane_a);
+        assert!(of_lane("live-cli-shared-a").is_empty());
+        assert_eq!(of_lane("live-cli-shared-b"), vec![4_000_099]);
+        drop(lane_b);
+        assert!(of_lane("live-cli-shared-b").is_empty());
     }
 }

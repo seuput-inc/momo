@@ -21,8 +21,11 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::mpsc;
 
+use super::codex_shared::{
+    CodexAppServerIo, CodexLeaseEvent, CodexServerKey, CodexServerLease, CodexSharedServerPool,
+};
 use super::detect::{
     CliCommandSpec, DiscoveryEnv, TurnCancelSlot, build_tokio_command, detect_cli, detect_cli_in,
     finish_cli_child, format_nonzero_exit, resolve_effective_cli_env, run_version_probe,
@@ -47,7 +50,7 @@ pub const CODEX_VERIFIED_VERSIONS: &str = "0.171.0-alpha.13.2 and 0.172.0";
 
 /// How long `codex app-server` may take to answer `initialize` and `thread/start` /
 /// `thread/resume` before the tab reports a failed start.
-const APP_SERVER_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(60);
+pub(super) const APP_SERVER_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// How long `codex --version` may take when a session starts.
 const VERSION_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -636,6 +639,46 @@ impl AppServerThread<'_> {
     }
 }
 
+/// Injects per-thread `mcp_servers.momo` config (carrying this session's own `MOMO_SESSION_LEASE`,
+/// `MOMO_CONTROL_DIR`, and `MOMO_SOCKET`) into a `thread/start` or `thread/resume` frame so
+/// multiple hosted sessions sharing one `codex app-server` never share or leak session leases.
+fn inject_momo_mcp_thread_config(frame: &mut Value, spec: &SessionSpec) {
+    let Some(cli) = crate::control::session::mcp_cli(spec) else {
+        return;
+    };
+    let mut env_obj = serde_json::Map::new();
+    for key in [
+        crate::control::session::ENV,
+        "MOMO_CONTROL_DIR",
+        "MOMO_SOCKET",
+    ] {
+        if let Some(val) = spec.env.get(key) {
+            env_obj.insert(key.to_owned(), Value::String(val.clone()));
+        }
+    }
+    let momo_mcp = json!({
+        "command": cli,
+        "args": ["mcp"],
+        "tool_timeout_sec": 3600,
+        "startup_timeout_sec": 30,
+        "env": Value::Object(env_obj),
+    });
+    let Some(params) = frame.get_mut("params").and_then(Value::as_object_mut) else {
+        return;
+    };
+    let config = params
+        .entry("config".to_owned())
+        .or_insert_with(|| Value::Object(serde_json::Map::new()));
+    if let Some(config_obj) = config.as_object_mut() {
+        let mcp_servers = config_obj
+            .entry("mcp_servers".to_owned())
+            .or_insert_with(|| Value::Object(serde_json::Map::new()));
+        if let Some(mcp_obj) = mcp_servers.as_object_mut() {
+            mcp_obj.insert("momo".to_owned(), momo_mcp);
+        }
+    }
+}
+
 /// JSON-RPC 2.0 `thread/start` frame opening a new Codex `app-server` thread.
 pub fn app_server_thread_start_frame(request_id: u64, thread: &AppServerThread<'_>) -> Value {
     json!({
@@ -926,7 +969,7 @@ fn extract_turn_id_from_line(raw_line: &str) -> Option<String> {
     })
 }
 
-fn parse_jsonrpc_error(err: &Value) -> (String, String, bool) {
+pub(super) fn parse_jsonrpc_error(err: &Value) -> (String, String, bool) {
     if let Some(obj) = err.as_object() {
         let code = match obj.get("code") {
             Some(Value::String(s)) if !s.trim().is_empty() => s.trim().to_owned(),
@@ -1348,9 +1391,7 @@ struct PendingServerRequest {
     params: Value,
 }
 
-type RpcWaiter = oneshot::Sender<Result<Value, AgentError>>;
-
-const ACCOUNT_READ_ID: &str = "momo-account-read";
+pub(super) const ACCOUNT_READ_ID: &str = "momo-account-read";
 
 struct CodexSessionRuntime {
     spec: SessionSpec,
@@ -1370,10 +1411,8 @@ struct CodexSessionRuntime {
     app_server_gen: AtomicU64,
     app_server_task: StdMutex<Option<tokio::task::JoinHandle<()>>>,
     exec_turn_task: StdMutex<Option<tokio::task::JoinHandle<()>>>,
-    app_server_stdin: StdMutex<Option<mpsc::UnboundedSender<String>>>,
+    app_server_lease: StdMutex<Option<Arc<CodexServerLease>>>,
     app_server_turns: StdMutex<AppServerTurnTracker>,
-    /// Momo's own requests (`initialize`, `thread/start`, `thread/resume`) awaiting their answer.
-    rpc_waiters: StdMutex<HashMap<u64, RpcWaiter>>,
     /// The server's approval requests awaiting the person, by [`codex_request_key`].
     server_requests: StdMutex<HashMap<String, PendingServerRequest>>,
     /// The `app-server` thread turns go to. Kept apart from `resume_handle`: a thread that has no
@@ -1391,7 +1430,6 @@ struct CodexSessionRuntime {
     active_turn: StdMutex<Option<String>>,
     /// A Stop that came before the turn's id did: sent as soon as the id arrives.
     interrupt_pending: std::sync::atomic::AtomicBool,
-    next_rpc_id: AtomicU64,
     /// R8 P1-6: Prior conversation history handed off when starting a fresh Codex thread on a new
     /// account profile after discarding a profile-private `threadId`. Consumed on the first turn.
     pending_handoff_history: StdMutex<Vec<crate::agent::types::HistoryMessage>>,
@@ -1435,13 +1473,11 @@ impl CodexSessionRuntime {
             app_server_gen: AtomicU64::new(0),
             app_server_task: StdMutex::new(None),
             exec_turn_task: StdMutex::new(None),
-            app_server_stdin: StdMutex::new(None),
+            app_server_lease: StdMutex::new(None),
             app_server_turns: StdMutex::new(AppServerTurnTracker::default()),
-            rpc_waiters: StdMutex::new(HashMap::new()),
             server_requests: StdMutex::new(HashMap::new()),
             active_turn: StdMutex::new(None),
             interrupt_pending: std::sync::atomic::AtomicBool::new(false),
-            next_rpc_id: AtomicU64::new(1),
             pending_handoff_history: StdMutex::new(handoff_history),
         }
     }
@@ -1544,11 +1580,21 @@ impl CodexSessionRuntime {
         }
     }
 
+    fn current_lease(&self) -> Option<Arc<CodexServerLease>> {
+        self.app_server_lease
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
     fn next_id(&self) -> u64 {
-        self.next_rpc_id.fetch_add(1, Ordering::Relaxed)
+        self.current_lease().map_or(1, |lease| lease.next_id())
     }
 
     fn enqueue_app_server_turn(&self, rpc_id: u64, turn_gen: Option<u64>, turn_id: Option<String>) {
+        if let Some(lease) = self.current_lease() {
+            lease.register_turn_rpc(rpc_id);
+        }
         self.app_server_turns
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -1556,15 +1602,18 @@ impl CodexSessionRuntime {
     }
 
     fn cancel_app_server_turn(&self, rpc_id: u64) {
+        if let Some(lease) = self.current_lease() {
+            lease.cancel_turn_rpc(rpc_id);
+        }
         self.app_server_turns
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .cancel_rpc(rpc_id);
     }
 
-    /// Everything a raw `app-server` line means besides the parser's events: the answer to one of
-    /// Momo's own requests, a server request (an approval is held for the person, anything else is
-    /// refused at once), a request the server resolved itself, or a `turn/start` answer.
+    /// Everything a raw `app-server` line routed to this lease means besides the parser's events:
+    /// an approval request held for the person, a server-resolved request, `turn/started` /
+    /// `turn/completed`, or a `turn/start` answer.
     fn observe_app_server_line(&self, raw_line: &str) -> Vec<(Option<u64>, AgentEvent)> {
         let Ok(value) = serde_json::from_str::<Value>(raw_line.trim()) else {
             return Vec::new();
@@ -1572,20 +1621,6 @@ impl CodexSessionRuntime {
         let Some(obj) = value.as_object() else {
             return Vec::new();
         };
-        if obj.get("id").and_then(Value::as_str) == Some(ACCOUNT_READ_ID) {
-            if let (Some(id), Some(home), Some(result)) = (
-                &self.spec.account_id,
-                self.spec.env.get("CODEX_HOME"),
-                obj.get("result"),
-            ) {
-                crate::accounts::shared_registry().codex_account_read(
-                    id,
-                    std::path::Path::new(home),
-                    result,
-                );
-            }
-            return Vec::new();
-        }
         if let Some(method) = obj.get("method").and_then(Value::as_str) {
             match obj.get("id").filter(|id| id.is_string() || id.is_number()) {
                 Some(id) => self.on_server_request(id, method, obj.get("params")),
@@ -1597,14 +1632,6 @@ impl CodexSessionRuntime {
                     {
                         self.note_turn(&turn);
                     }
-                }
-                // The account's rate-limit windows (`usage` unit), sent after a turn spends from them.
-                None if method == "account/rateLimits/updated" => {
-                    crate::usage::observe_codex_rate_limits(
-                        self.spec.account_id.as_deref(),
-                        self.spec.env.get("CODEX_HOME").map(String::as_str),
-                        obj.get("params"),
-                    );
                 }
                 None if method == "turn/completed" => {
                     let mut active = self
@@ -1631,32 +1658,13 @@ impl CodexSessionRuntime {
             }
             return Vec::new();
         }
-        if let Some(rpc_id) = obj.get("id").and_then(Value::as_u64) {
-            let waiter = self
-                .rpc_waiters
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .remove(&rpc_id);
-            if let Some(waiter) = waiter {
-                let answer = match obj.get("error").filter(|error| !error.is_null()) {
-                    Some(error) => {
-                        let (code, message, _) = parse_jsonrpc_error(error);
-                        Err(AgentError::Protocol {
-                            message: format!("{message} ({code})"),
-                        })
-                    }
-                    None => Ok(obj.get("result").cloned().unwrap_or(Value::Null)),
-                };
-                let _ = waiter.send(answer);
-                return Vec::new();
-            }
-            if let Some(turn) = obj
+        if obj.get("id").and_then(Value::as_u64).is_some()
+            && let Some(turn) = obj
                 .get("result")
                 .and_then(Value::as_object)
                 .and_then(extract_turn_id_from_map)
-            {
-                self.note_turn(&turn);
-            }
+        {
+            self.note_turn(&turn);
         }
         self.app_server_turns
             .lock()
@@ -1708,6 +1716,9 @@ impl CodexSessionRuntime {
         let Some(pending) = pending else {
             return Ok(());
         };
+        if let Some(lease) = self.current_lease() {
+            lease.clear_server_req(key);
+        }
         let effective_decision = match decision {
             ApprovalDecision::AllowSession
                 if !self.allows_session_grants()
@@ -1747,32 +1758,26 @@ impl CodexSessionRuntime {
         }
     }
 
-    /// The process ended: nothing it asked can be answered and none of Momo's requests will be.
-    /// Generation-fenced so an exiting old `app-server` task can never wipe a newly attached
-    /// server's waiters, pending approval requests, or active turn state (#5). Returns any
-    /// unfinished turns `(turn_gen, turn_id)` that still need a terminal `TurnFinished` event.
-    fn on_app_server_exit(
-        &self,
-        server_gen: u64,
-        why: &AgentError,
-    ) -> Vec<(Option<u64>, Option<String>)> {
+    /// The shared server ended: clear this session's held approvals, lease slot, and active turn
+    /// state (generation-fenced so an exiting old delivery task can never wipe a newly attached
+    /// lease (#5)). Returns any unfinished turns `(turn_gen, turn_id)` needing `TurnFinished`.
+    fn on_app_server_exit(&self, server_gen: u64) -> Vec<(Option<u64>, Option<String>)> {
         if self.app_server_gen.load(Ordering::SeqCst) != server_gen {
             return Vec::new();
         }
+        let _ = self
+            .app_server_lease
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
+        *self
+            .thread_id
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
         self.server_requests
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clear();
-        let waiters: Vec<RpcWaiter> = self
-            .rpc_waiters
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .drain()
-            .map(|(_, waiter)| waiter)
-            .collect();
-        for waiter in waiters {
-            let _ = waiter.send(Err(why.clone()));
-        }
         let active_turn_id = self
             .active_turn
             .lock()
@@ -1785,16 +1790,51 @@ impl CodexSessionRuntime {
             .drain_unfinished(active_turn_id)
     }
 
-    async fn shutdown_app_server_and_wait(&self) {
+    /// Detaches this session from its shared `codex app-server` lease without terminating sibling
+    /// sessions on the same server. When `drain_server` is true (e.g. policy downgrade revoking
+    /// in-memory session approvals), marks the server draining and awaits its shutdown if this
+    /// session held its last lease. When `abort_as_interrupted` is true, emits `Interrupted` for
+    /// any in-flight turns of this session so the lane never stays stuck in "working".
+    async fn detach_app_server_and_wait(&self, drain_server: bool, abort_as_interrupted: bool) {
         self.decline_server_requests();
-        // Cancel before closing stdin so `attach_app_server` observes explicit cancellation even
-        // if closing stdin causes the child to exit immediately on EOF.
-        let _ = self.cancel_active_process();
-        self.close_app_server_stdin();
+        self.interrupt_app_server_turn();
+        // Take the lease BEFORE `on_app_server_exit` clears the slot so we can explicitly drain
+        // the server (when requested) and wait for its shutdown if this was the last lease.
+        let lease = self
+            .app_server_lease
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
+        let my_gen = self.app_server_gen.load(Ordering::SeqCst);
+        let aborted_turns = if abort_as_interrupted {
+            self.on_app_server_exit(my_gen)
+        } else {
+            self.server_requests
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .clear();
+            let _ = self
+                .active_turn
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .take();
+            self.interrupt_pending.store(false, Ordering::SeqCst);
+            Vec::new()
+        };
+        // Advance generation so the exiting delivery task never races with a subsequent attach.
+        self.app_server_gen.fetch_add(1, Ordering::SeqCst);
         *self
             .thread_id
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+        if let Some(lease) = lease {
+            if drain_server {
+                lease.drain_server();
+                lease.release_and_wait_if_shutting_down().await;
+            } else {
+                let _ = lease.release();
+            }
+        }
         let task = self
             .app_server_task
             .lock()
@@ -1802,6 +1842,27 @@ impl CodexSessionRuntime {
             .take();
         if let Some(handle) = task {
             let _ = handle.await;
+        }
+        for (aborted_gen, aborted_turn_id) in aborted_turns {
+            let ev = AgentEvent::TurnFinished {
+                turn_id: aborted_turn_id,
+                reason: TurnFinishReason::Interrupted,
+                resume_handle: self.current_resume_handle().map(Box::new),
+            };
+            if let Err(error) = self.observe_event(&ev, aborted_gen) {
+                let _ = self
+                    .event_tx
+                    .send((
+                        aborted_gen,
+                        AgentEvent::Error {
+                            code: error.code().to_owned(),
+                            message: error.to_string(),
+                            retryable: false,
+                        },
+                    ))
+                    .await;
+            }
+            let _ = self.event_tx.send((aborted_gen, ev)).await;
         }
     }
 
@@ -1817,66 +1878,22 @@ impl CodexSessionRuntime {
         }
     }
 
-    /// Sends one of Momo's requests and waits for its answer.
+    /// Sends one of Momo's requests over the leased shared server and waits for its answer.
     async fn app_server_request(&self, frame: Value) -> Result<Value, AgentError> {
-        let id = frame["id"].as_u64().ok_or_else(|| AgentError::Protocol {
-            message: "app-server request without a numeric id".to_owned(),
+        let lease = self.current_lease().ok_or(AgentError::SessionNotReady {
+            state: SessionLifecycleState::Stopped,
         })?;
-        let method = frame["method"].as_str().unwrap_or("request").to_owned();
-        let (tx, rx) = oneshot::channel();
-        self.rpc_waiters
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .insert(id, tx);
-        if let Err(error) = self.send_app_server_frame(&frame) {
-            self.rpc_waiters
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .remove(&id);
-            return Err(error);
-        }
-        match tokio::time::timeout(APP_SERVER_HANDSHAKE_TIMEOUT, rx).await {
-            Ok(Ok(answer)) => answer,
-            Ok(Err(_)) => Err(AgentError::Transport {
-                message: format!("codex app-server ended before answering {method}"),
-            }),
-            Err(_) => {
-                self.rpc_waiters
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner())
-                    .remove(&id);
-                Err(AgentError::Timeout {
-                    operation: format!("codex app-server {method}"),
-                })
-            }
-        }
+        lease.request(frame).await
     }
 
-    async fn initialize_app_server(&self) -> Result<(), AgentError> {
-        self.app_server_request(app_server_initialize_frame(self.next_id()))
-            .await?;
-        self.send_app_server_frame(&app_server_initialized_frame())?;
-        if self.spec.env.contains_key("CODEX_HOME")
-            && let Some(id) = &self.spec.account_id
-            && crate::accounts::shared_registry()
-                .get_account(id)
-                .is_some_and(|a| a.identity.email.is_none() || a.identity.plan_tier.is_none())
-        {
-            // Display-only. A delayed or unsupported account/read never holds up a turn.
-            let _ = self.send_app_server_frame(&serde_json::json!({
-                "id": ACCOUNT_READ_ID, "method": "account/read", "params": {"refreshToken": false}
-            }));
-        }
-        Ok(())
-    }
-
-    /// `initialize`, then `thread/start` or `thread/resume` under the session's policy, checked
-    /// against the thread the server reports. Returns the resume handle (only for a resumed
-    /// thread: a new one becomes resumable with its first turn) and the sandbox's fit.
+    /// Opens (`thread/start`) or resumes (`thread/resume`) this session's thread on the leased
+    /// shared `codex app-server` under the session's policy, checked against the server's reply.
     async fn open_app_server_thread(
         &self,
     ) -> Result<(Option<ResumeHandle>, SandboxFit), AgentError> {
-        self.initialize_app_server().await?;
+        let lease = self.current_lease().ok_or(AgentError::SessionNotReady {
+            state: SessionLifecycleState::Stopped,
+        })?;
         let policy = codex_thread_policy(self.current_approval_mode());
         let instructions = self
             .spec
@@ -1894,13 +1911,16 @@ impl CodexSessionRuntime {
             ephemeral: self.spec.ephemeral,
             service_tier: self.spec.speed.openai_service_tier(),
         };
-        let frame = match existing_resume.as_ref() {
+        let mut frame = match existing_resume.as_ref() {
             Some(handle) => {
-                app_server_thread_resume_frame(self.next_id(), &handle.native_id, &thread)
+                // Pre-bind before `thread/resume` so early notifications route to this lease.
+                lease.bind_thread(&handle.native_id);
+                app_server_thread_resume_frame(lease.next_id(), &handle.native_id, &thread)
             }
-            None => app_server_thread_start_frame(self.next_id(), &thread),
+            None => app_server_thread_start_frame(lease.next_id(), &thread),
         };
-        let result = self.app_server_request(frame).await?;
+        inject_momo_mcp_thread_config(&mut frame, &self.spec);
+        let result = lease.request(frame).await?;
         let (thread_id, fit) = verify_thread_policy(&result, policy)?;
         if let Some(handle) = existing_resume.as_ref()
             && handle.native_id != thread_id
@@ -1912,6 +1932,7 @@ impl CodexSessionRuntime {
                 ),
             });
         }
+        lease.bind_thread(&thread_id);
         *self
             .thread_id
             .lock()
@@ -1948,6 +1969,9 @@ impl CodexSessionRuntime {
         if self.current_resume_handle().is_some() {
             return Ok(Some(text.to_owned()));
         }
+        let lease = self.current_lease().ok_or(AgentError::SessionNotReady {
+            state: SessionLifecycleState::Stopped,
+        })?;
         let policy = codex_thread_policy(self.current_approval_mode());
         let thread = AppServerThread {
             cwd: &self.spec.cwd,
@@ -1957,10 +1981,17 @@ impl CodexSessionRuntime {
             ephemeral: self.spec.ephemeral,
             service_tier: self.spec.speed.openai_service_tier(),
         };
-        let result = self
-            .app_server_request(app_server_thread_start_frame(self.next_id(), &thread))
-            .await?;
+        let mut frame = app_server_thread_start_frame(lease.next_id(), &thread);
+        inject_momo_mcp_thread_config(&mut frame, &self.spec);
+        let result = lease.request(frame).await?;
         let (thread_id, _) = verify_thread_policy(&result, policy)?;
+        let prev_thread = self.thread_id();
+        if let Some(old) = prev_thread.as_deref()
+            && old != thread_id
+        {
+            lease.unbind_thread(old);
+        }
+        lease.bind_thread(&thread_id);
         *self
             .thread_id
             .lock()
@@ -1985,7 +2016,6 @@ impl CodexSessionRuntime {
     /// narrower. Run before an AutoApprove session, which runs on `codex exec` and would
     /// otherwise not learn it.
     async fn probe_workspace_sandbox(&self) -> Result<(SandboxFit, Option<String>), AgentError> {
-        self.initialize_app_server().await?;
         let policy = codex_thread_policy(ApprovalMode::AutoApprove);
         let thread = AppServerThread {
             cwd: &self.spec.cwd,
@@ -2032,28 +2062,11 @@ impl CodexSessionRuntime {
         self.active_cancel.cancel()
     }
 
-    fn close_app_server_stdin(&self) {
-        let _ = self
-            .app_server_stdin
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .take();
-    }
-
     fn send_app_server_frame(&self, frame: &Value) -> Result<(), AgentError> {
-        let tx = self
-            .app_server_stdin
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone()
-            .ok_or(AgentError::SessionNotReady {
-                state: SessionLifecycleState::Stopped,
-            })?;
-        let mut line = serde_json::to_string(frame)?;
-        line.push('\n');
-        tx.send(line).map_err(|_| AgentError::Transport {
-            message: "codex app-server stdin channel closed".to_owned(),
-        })
+        let lease = self.current_lease().ok_or(AgentError::SessionNotReady {
+            state: SessionLifecycleState::Stopped,
+        })?;
+        lease.send_frame(frame)
     }
 
     fn current_resume_handle(&self) -> Option<ResumeHandle> {
@@ -2179,39 +2192,17 @@ async fn probe_codex_version(
         .and_then(parse_codex_version)
 }
 
-/// Concrete [`AgentAdapter`] driving Codex CLI: `app-server` for Ask, `exec --json` (or the
-/// configured transport) for the other modes.
+/// Concrete [`AgentAdapter`] driving Codex CLI: shared multiplexed `codex app-server` for Ask
+/// (or when configured as `AppServer`), `exec --json` for the other modes.
 pub struct CodexCliAdapter {
     mode: CodexTransportMode,
     binary_override: Option<PathBuf>,
     discovery_env: Option<DiscoveryEnv>,
     journal_store: Option<Arc<JournalStore>>,
-    app_server: AppServerIo,
+    idle_timeout: Duration,
+    app_server_io: CodexAppServerIo,
+    shared_pool: Arc<CodexSharedServerPool>,
     sessions: Arc<StdMutex<HashMap<u64, Arc<CodexSessionRuntime>>>>,
-}
-
-/// Where an `app-server` session's stream comes from.
-#[derive(Clone)]
-enum AppServerIo {
-    /// The installed CLI's `codex app-server` process.
-    Spawn,
-    /// An in-process server on the other end of a duplex pipe (tests).
-    #[cfg(test)]
-    Loopback(Arc<dyn Fn() -> tokio::io::DuplexStream + Send + Sync>),
-}
-
-impl AppServerIo {
-    fn open(&self, runtime: &Arc<CodexSessionRuntime>) -> Result<Option<u32>, AgentError> {
-        match self {
-            Self::Spawn => spawn_app_server(runtime),
-            #[cfg(test)]
-            Self::Loopback(connect) => {
-                let (reader, writer) = tokio::io::split(connect());
-                attach_app_server(runtime, BufReader::new(reader), writer, None);
-                Ok(None)
-            }
-        }
-    }
 }
 
 impl Default for CodexCliAdapter {
@@ -2222,14 +2213,50 @@ impl Default for CodexCliAdapter {
 
 impl CodexCliAdapter {
     pub fn new() -> Self {
+        let idle_timeout = super::shared_server::DEFAULT_SHARED_SERVER_IDLE_TIMEOUT;
+        let app_server_io = CodexAppServerIo::Spawn;
+        let shared_pool = CodexSharedServerPool::new(app_server_io.clone(), idle_timeout);
         Self {
             mode: CodexTransportMode::ExecJson,
             binary_override: None,
             discovery_env: None,
             journal_store: None,
-            app_server: AppServerIo::Spawn,
+            idle_timeout,
+            app_server_io,
+            shared_pool,
             sessions: Arc::new(StdMutex::new(HashMap::new())),
         }
+    }
+
+    /// Configures the idle auto-shutdown timeout for shared `codex app-server` processes after
+    /// their last lease is released (defaults to 60 s; injectable for deterministic tests).
+    pub fn with_idle_timeout(mut self, timeout: Duration) -> Self {
+        self.idle_timeout = timeout;
+        self.shared_pool = CodexSharedServerPool::new(self.app_server_io.clone(), timeout);
+        self
+    }
+
+    /// Marks any active shared `codex app-server` bound to `account_id` as draining.
+    pub fn drain_account(&self, account_id: &str) {
+        self.shared_pool.drain_account(account_id);
+    }
+
+    /// Bumps the adapter's pool revision and drains all active shared `codex app-server`s.
+    pub fn bump_revision(&self) -> u64 {
+        self.shared_pool.bump_revision_and_drain_all()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn shared_pool_stats(&self) -> (usize, usize) {
+        self.shared_pool.stats()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn session_server_id(&self, session: &AgentSession) -> Option<u64> {
+        self.lookup_session(session.instance_id())
+            .ok()
+            .and_then(|rt| rt.current_lease())
+            .map(|lease| lease.server_id())
     }
 
     /// Runs `app-server` sessions against an in-process server reached through `connect`.
@@ -2238,7 +2265,9 @@ impl CodexCliAdapter {
         mut self,
         connect: impl Fn() -> tokio::io::DuplexStream + Send + Sync + 'static,
     ) -> Self {
-        self.app_server = AppServerIo::Loopback(Arc::new(connect));
+        self.app_server_io = CodexAppServerIo::Loopback(Arc::new(connect));
+        self.shared_pool =
+            CodexSharedServerPool::new(self.app_server_io.clone(), self.idle_timeout);
         self
     }
 
@@ -2322,182 +2351,177 @@ impl CodexCliAdapter {
     }
 }
 
-/// The child process behind an attached `app-server` stream.
-struct AppServerChild {
-    child: tokio::process::Child,
-    tree: super::detect::ChildProcessTree,
-    stderr: tokio::task::JoinHandle<String>,
-}
-
-/// Spawns `codex app-server` for `runtime` and attaches its pipes. Returns the child's pid.
-fn spawn_app_server(runtime: &Arc<CodexSessionRuntime>) -> Result<Option<u32>, AgentError> {
-    let cmd_spec =
-        build_codex_app_server_command(runtime.binary.clone(), &runtime.spec, runtime.is_windows);
-    let mut cmd = build_tokio_command(&cmd_spec, Some(&runtime.spec.cwd), &runtime.spec.env, &[]);
-    let (mut child, tree) = spawn_cli_child(
-        &mut cmd,
-        "codex app-server",
-        ProviderCliKind::Codex,
-        &runtime.binary,
-    )?;
-    let stderr = spawn_bounded_stderr(child.stderr.take());
-    let pid = child.id();
-    let stdin = child.stdin.take().ok_or_else(|| AgentError::SpawnFailed {
-        message: "codex app-server stdin pipe unavailable".to_owned(),
-    })?;
-    let stdout = child.stdout.take().ok_or_else(|| AgentError::SpawnFailed {
-        message: "codex app-server stdout pipe unavailable".to_owned(),
-    })?;
-    attach_app_server(
-        runtime,
-        BufReader::new(stdout),
-        stdin,
-        Some(AppServerChild {
-            child,
-            tree,
-            stderr,
-        }),
+/// Acquires a lease from `pool` for `runtime` and starts its isolated per-session delivery task.
+async fn acquire_and_attach_app_server(
+    runtime: &Arc<CodexSessionRuntime>,
+    pool: &Arc<CodexSharedServerPool>,
+) -> Result<Option<u32>, AgentError> {
+    let key = CodexServerKey::from_spec(
+        runtime.binary.clone(),
+        runtime.is_windows,
+        &runtime.spec,
+        pool.pool_revision(),
     );
+    let lease = pool.acquire(key, runtime.cli_version.clone()).await?;
+    let pid = lease.pid();
+    attach_app_server_lease(runtime, lease);
     Ok(pid)
 }
 
-/// Wires an `app-server` stream to `runtime`: frames Momo sends go to `writer`, lines from
-/// `reader` go through the pump until the stream ends or the session is cancelled.
-fn attach_app_server<R, W>(
-    runtime: &Arc<CodexSessionRuntime>,
-    reader: R,
-    mut writer: W,
-    process: Option<AppServerChild>,
-) where
-    R: AsyncBufRead + Unpin + Send + 'static,
-    W: tokio::io::AsyncWrite + Unpin + Send + 'static,
-{
-    let (stdin_tx, mut stdin_rx) = mpsc::unbounded_channel::<String>();
-    *runtime
-        .app_server_stdin
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(stdin_tx);
-
-    tokio::spawn(async move {
-        while let Some(line) = stdin_rx.recv().await {
-            if writer.write_all(line.as_bytes()).await.is_err() || writer.flush().await.is_err() {
-                break;
-            }
-        }
-        let _ = writer.shutdown().await;
-    });
-
+/// Attaches a leased shared `codex app-server` channel to `runtime`, running its own
+/// [`CodexStreamParser`] and journal updates on an isolated per-session delivery task so one slow
+/// session never blocks sibling leases on the shared stdout reader.
+fn attach_app_server_lease(runtime: &Arc<CodexSessionRuntime>, lease: Arc<CodexServerLease>) {
     let my_server_gen = runtime.app_server_gen.fetch_add(1, Ordering::SeqCst) + 1;
-    let (turn_gen, mut cancel_rx) = runtime.active_cancel.begin();
+    let queue = lease.queue();
+    *runtime
+        .app_server_lease
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(lease);
 
     let runtime_bg = Arc::clone(runtime);
     let task_handle = tokio::spawn(async move {
         let mut parser = CodexStreamParser::new();
         let tx_bg = runtime_bg.event_tx.clone();
-        let mut stream_cancelled = false;
-        tokio::select! {
-            result = pump_codex_stream_inner(
-                reader,
-                &mut parser,
-                &tx_bg,
-                |raw| runtime_bg.observe_app_server_line(raw),
-                |raw, event| runtime_bg.resolve_app_server_turn_gen(raw, event),
-                &runtime_bg,
-            ) => {
-                if let Ok((Some(handle), _)) = result
-                    && let Err(error) = runtime_bg.set_resume_handle(handle)
-                {
-                    let _ = tx_bg
-                        .send((
-                            runtime_bg.exit_app_server_turn_gen(),
-                            AgentEvent::Error {
+        let mut synced_resume_id: Option<String> = None;
+
+        while let Some(item) = queue.recv().await {
+            match item {
+                CodexLeaseEvent::Line(line) => {
+                    if queue.take_overflowed() {
+                        let _ = tx_bg
+                            .send((
+                                runtime_bg.exit_app_server_turn_gen(),
+                                AgentEvent::Error {
+                                    code: "codex_stream_backpressure".to_owned(),
+                                    message: "Codex stream consumer fell behind; some streaming deltas were skipped.".to_owned(),
+                                    retryable: false,
+                                },
+                            ))
+                            .await;
+                    }
+                    for (event_gen, mut event) in runtime_bg.observe_app_server_line(&line) {
+                        if let AgentEvent::TurnFinished {
+                            resume_handle: handle @ None,
+                            ..
+                        } = &mut event
+                        {
+                            *handle = parser
+                                .resume_handle()
+                                .or_else(|| runtime_bg.current_resume_handle())
+                                .map(Box::new);
+                        }
+                        if let Err(error) = runtime_bg.observe_event(&event, event_gen) {
+                            let _ = tx_bg
+                                .send((
+                                    event_gen,
+                                    AgentEvent::Error {
+                                        code: error.code().to_owned(),
+                                        message: error.to_string(),
+                                        retryable: false,
+                                    },
+                                ))
+                                .await;
+                        }
+                        if tx_bg.send((event_gen, event)).await.is_err() {
+                            return;
+                        }
+                    }
+                    match parser.parse_line(&line) {
+                        Ok(events) => {
+                            if let Some(handle) = parser.resume_handle()
+                                && synced_resume_id.as_deref() != Some(handle.native_id.as_str())
+                            {
+                                synced_resume_id = Some(handle.native_id.clone());
+                                if let Err(error) = runtime_bg.set_resume_handle(handle) {
+                                    let _ = tx_bg
+                                        .send((
+                                            None,
+                                            AgentEvent::Error {
+                                                code: error.code().to_owned(),
+                                                message: error.to_string(),
+                                                retryable: false,
+                                            },
+                                        ))
+                                        .await;
+                                }
+                            }
+                            for event in events {
+                                let event_gen =
+                                    runtime_bg.resolve_app_server_turn_gen(&line, &event);
+                                if let Err(error) = runtime_bg.observe_event(&event, event_gen) {
+                                    let _ = tx_bg
+                                        .send((
+                                            event_gen,
+                                            AgentEvent::Error {
+                                                code: error.code().to_owned(),
+                                                message: error.to_string(),
+                                                retryable: false,
+                                            },
+                                        ))
+                                        .await;
+                                }
+                                if tx_bg.send((event_gen, event)).await.is_err() {
+                                    return;
+                                }
+                            }
+                        }
+                        Err(error) => {
+                            let err_event = AgentEvent::Error {
                                 code: error.code().to_owned(),
                                 message: error.to_string(),
                                 retryable: false,
-                            },
-                        ))
-                        .await;
+                            };
+                            let event_gen =
+                                runtime_bg.resolve_app_server_turn_gen(&line, &err_event);
+                            let _ = tx_bg.send((event_gen, err_event)).await;
+                        }
+                    }
+                }
+                CodexLeaseEvent::ServerExited { exit_event } => {
+                    let exit_gen = runtime_bg.exit_app_server_turn_gen();
+                    let aborted_turns = runtime_bg.on_app_server_exit(my_server_gen);
+                    if let Some(handle) = parser.resume_handle()
+                        && let Err(error) = runtime_bg.set_resume_handle(handle)
+                    {
+                        let _ = tx_bg
+                            .send((
+                                exit_gen,
+                                AgentEvent::Error {
+                                    code: error.code().to_owned(),
+                                    message: error.to_string(),
+                                    retryable: false,
+                                },
+                            ))
+                            .await;
+                    }
+                    if let Some(event) = exit_event {
+                        let _ = tx_bg.send((exit_gen, event)).await;
+                    }
+                    for (aborted_gen, aborted_turn_id) in aborted_turns {
+                        let ev = AgentEvent::TurnFinished {
+                            turn_id: aborted_turn_id,
+                            reason: TurnFinishReason::Error,
+                            resume_handle: runtime_bg.current_resume_handle().map(Box::new),
+                        };
+                        if let Err(error) = runtime_bg.observe_event(&ev, aborted_gen) {
+                            let _ = tx_bg
+                                .send((
+                                    aborted_gen,
+                                    AgentEvent::Error {
+                                        code: error.code().to_owned(),
+                                        message: error.to_string(),
+                                        retryable: false,
+                                    },
+                                ))
+                                .await;
+                        }
+                        let _ = tx_bg.send((aborted_gen, ev)).await;
+                    }
+                    break;
                 }
             }
-            _ = &mut cancel_rx => {
-                stream_cancelled = true;
-            }
         }
-        stream_cancelled = stream_cancelled || cancel_rx.try_recv().is_ok();
-        let (was_cancelled, exit_event) = match process {
-            Some(mut process) => {
-                let (cancelled, exit_status, stderr_tail) = finish_cli_child(
-                    &mut process.child,
-                    &mut process.tree,
-                    process.stderr,
-                    &mut cancel_rx,
-                    stream_cancelled,
-                )
-                .await;
-                let was_cancelled = cancelled || cancel_rx.try_recv().is_ok();
-                let event = (!was_cancelled)
-                    .then_some(exit_status)
-                    .flatten()
-                    .filter(|status| !status.success())
-                    .map(|status| runtime_bg.exit_error("codex app-server", status, &stderr_tail));
-                (was_cancelled, event)
-            }
-            None => (stream_cancelled, None),
-        };
-        let why = match &exit_event {
-            Some(AgentEvent::Error { message, .. }) => AgentError::Provider {
-                status: None,
-                message: message.clone(),
-                retryable: false,
-            },
-            _ => AgentError::Transport {
-                message: "codex app-server ended".to_owned(),
-            },
-        };
-        let exit_gen = runtime_bg.exit_app_server_turn_gen();
-        let aborted_turns = runtime_bg.on_app_server_exit(my_server_gen, &why);
-        if let Some(handle) = parser.resume_handle()
-            && let Err(error) = runtime_bg.set_resume_handle(handle)
-        {
-            let _ = tx_bg
-                .send((
-                    exit_gen,
-                    AgentEvent::Error {
-                        code: error.code().to_owned(),
-                        message: error.to_string(),
-                        retryable: false,
-                    },
-                ))
-                .await;
-        }
-        if let Some(event) = exit_event {
-            let _ = tx_bg.send((exit_gen, event)).await;
-        }
-        for (aborted_gen, aborted_turn_id) in aborted_turns {
-            let ev = AgentEvent::TurnFinished {
-                turn_id: aborted_turn_id,
-                reason: if was_cancelled {
-                    TurnFinishReason::Interrupted
-                } else {
-                    TurnFinishReason::Error
-                },
-                resume_handle: runtime_bg.current_resume_handle().map(Box::new),
-            };
-            if let Err(error) = runtime_bg.observe_event(&ev, aborted_gen) {
-                let _ = tx_bg
-                    .send((
-                        aborted_gen,
-                        AgentEvent::Error {
-                            code: error.code().to_owned(),
-                            message: error.to_string(),
-                            retryable: false,
-                        },
-                    ))
-                    .await;
-            }
-            let _ = tx_bg.send((aborted_gen, ev)).await;
-        }
-        runtime_bg.active_cancel.finish(turn_gen);
     });
     *runtime
         .app_server_task
@@ -2511,7 +2535,7 @@ fn attach_app_server<R, W>(
 /// full access.
 async fn check_auto_approve_sandbox(
     runtime: &CodexSessionRuntime,
-    app_server: &AppServerIo,
+    shared_pool: &Arc<CodexSharedServerPool>,
 ) -> Result<(), AgentError> {
     let mut spec = runtime.spec.clone();
     spec.resume = None;
@@ -2531,10 +2555,9 @@ async fn check_auto_approve_sandbox(
             None,
         ),
     ));
-    app_server.open(&probe)?;
+    acquire_and_attach_app_server(&probe, shared_pool).await?;
     let checked = probe.probe_workspace_sandbox().await;
-    probe.close_app_server_stdin();
-    let _ = probe.cancel_active_process();
+    probe.detach_app_server_and_wait(false, false).await;
     let (fit, readiness) = checked?;
     let SandboxFit::Narrower(reported) = fit else {
         return Ok(());
@@ -2593,7 +2616,7 @@ impl AgentAdapter for CodexCliAdapter {
         let sessions = Arc::clone(&self.sessions);
         // An ephemeral session (`SessionSpec::ephemeral`) leaves no journal of Momo's behind.
         let journal_store = self.journal_store.clone().filter(|_| !spec.ephemeral);
-        let app_server = self.app_server.clone();
+        let shared_pool = Arc::clone(&self.shared_pool);
         Box::pin(async move {
             // A CLI that is missing is installed now (a new chat, a resumed one, a bot or a worker alike).
             let (binary, is_windows, cli_hold) =
@@ -2652,13 +2675,13 @@ impl AgentAdapter for CodexCliAdapter {
                 .unwrap_or_else(|poisoned| poisoned.into_inner()) = cli_hold;
 
             if runtime.spec.approval_mode == ApprovalMode::AutoApprove {
-                check_auto_approve_sandbox(&runtime, &app_server).await?;
+                check_auto_approve_sandbox(&runtime, &shared_pool).await?;
             }
 
             let mut pid = None;
             let mut handle = runtime.spec.resume.clone();
             if mode == CodexTransportMode::AppServer {
-                pid = app_server.open(&runtime)?;
+                pid = acquire_and_attach_app_server(&runtime, &shared_pool).await?;
                 let opened = match runtime.open_app_server_thread().await {
                     Ok((opened, SandboxFit::Narrower(_)))
                         if runtime.spec.approval_mode != ApprovalMode::Ask =>
@@ -2700,8 +2723,7 @@ impl AgentAdapter for CodexCliAdapter {
                         }
                     }
                     Err(error) => {
-                        runtime.close_app_server_stdin();
-                        let _ = runtime.cancel_active_process();
+                        runtime.detach_app_server_and_wait(false, false).await;
                         return Err(error);
                     }
                 }
@@ -2741,10 +2763,45 @@ impl AgentAdapter for CodexCliAdapter {
     ) -> BoxFuture<'a, Result<(), AgentError>> {
         let runtime = self.lookup_session(session.instance_id());
         let backend = self.id();
+        let shared_pool = Arc::clone(&self.shared_pool);
         Box::pin(async move {
             crate::agent::attachments::validate(backend, &input.attachments)?;
             let runtime = runtime?;
             let transport_mode = runtime.current_transport_mode();
+            // Crash recovery: if the shared `codex app-server` exited between turns, transparently
+            // lease a fresh server from the pool and re-open / resume this session's thread.
+            if transport_mode == CodexTransportMode::AppServer
+                && runtime
+                    .current_lease()
+                    .is_none_or(|lease| !lease.is_alive())
+            {
+                runtime.detach_app_server_and_wait(false, false).await;
+                acquire_and_attach_app_server(&runtime, &shared_pool).await?;
+                let opened = runtime.open_app_server_thread().await;
+                match opened {
+                    Ok((_, SandboxFit::Narrower(_)))
+                        if runtime.current_approval_mode() != ApprovalMode::Ask =>
+                    {
+                        runtime.detach_app_server_and_wait(false, false).await;
+                        return Err(AgentError::Provider {
+                            status: None,
+                            message: format!(
+                                "Codex CLI {} runs this tab's sandbox narrower than its mode on this computer; Momo will not run it with a different sandbox.",
+                                runtime
+                                    .cli_version
+                                    .as_deref()
+                                    .unwrap_or("(version unknown)")
+                            ),
+                            retryable: false,
+                        });
+                    }
+                    Err(err) => {
+                        runtime.detach_app_server_and_wait(false, false).await;
+                        return Err(err);
+                    }
+                    Ok(_) => {}
+                }
+            }
             // A thread of `app-server` takes its instructions when it is opened, none per turn: a new thread is opened
             // with this turn's first, and a resumed one gets them ahead of this turn's message
             // (`instruct_app_server_thread`). Never run without them.
@@ -3097,7 +3154,7 @@ impl AgentAdapter for CodexCliAdapter {
     ) -> BoxFuture<'a, Result<(), AgentError>> {
         let runtime = self.lookup_session(session.instance_id());
         let next_transport = self.transport_for(mode);
-        let app_server = self.app_server.clone();
+        let shared_pool = Arc::clone(&self.shared_pool);
         Box::pin(async move {
             let runtime = runtime?;
             let prev_mode = runtime.current_approval_mode();
@@ -3108,7 +3165,7 @@ impl AgentAdapter for CodexCliAdapter {
                 ApprovalMode::is_downgrade(prev_mode, prev_allow, mode, effective_allow);
 
             if mode == ApprovalMode::AutoApprove && prev_mode != ApprovalMode::AutoApprove {
-                check_auto_approve_sandbox(&runtime, &app_server).await?;
+                check_auto_approve_sandbox(&runtime, &shared_pool).await?;
             }
 
             if prev_transport == CodexTransportMode::AppServer
@@ -3118,15 +3175,21 @@ impl AgentAdapter for CodexCliAdapter {
                     prev_transport != next_transport || prev_mode != mode || downgrade;
                 if needs_rebind {
                     if prev_transport == CodexTransportMode::AppServer {
-                        // Await old app-server reader exit BEFORE attaching a new server so the
-                        // exiting task can never cancel/wipe the new server's requests (#5).
-                        runtime.shutdown_app_server_and_wait().await;
+                        // Await this session's detached delivery task BEFORE re-attaching so an
+                        // exiting task can never cancel/wipe the new lease's requests (#5).
+                        // On downgrade, drain the server so in-memory session approvals are
+                        // revoked cleanly without killing sibling sessions on the old server.
+                        runtime
+                            .detach_app_server_and_wait(downgrade, downgrade)
+                            .await;
                     } else if downgrade {
                         runtime.cancel_exec_turn_and_wait().await;
                     }
                     runtime.set_policy_state(mode, next_transport, effective_allow);
                     if next_transport == CodexTransportMode::AppServer {
-                        let open_err = match app_server.open(&runtime) {
+                        let open_err = match acquire_and_attach_app_server(&runtime, &shared_pool)
+                            .await
+                        {
                             Err(err) => Some(err),
                             Ok(_) => match runtime.open_app_server_thread().await {
                                 Ok((_, SandboxFit::Narrower(_))) if mode != ApprovalMode::Ask => {
@@ -3147,15 +3210,17 @@ impl AgentAdapter for CodexCliAdapter {
                             },
                         };
                         if let Some(err) = open_err {
-                            runtime.shutdown_app_server_and_wait().await;
+                            runtime.detach_app_server_and_wait(false, false).await;
                             runtime.set_policy_state(prev_mode, prev_transport, prev_allow);
-                            // Restore the previous app-server + thread when recovering from a
-                            // failed swap so the session does not stay dead (#5).
+                            // Restore the previous app-server lease + thread when recovering from
+                            // a failed swap so the session does not stay dead (#5).
                             if prev_transport == CodexTransportMode::AppServer
-                                && app_server.open(&runtime).is_ok()
+                                && acquire_and_attach_app_server(&runtime, &shared_pool)
+                                    .await
+                                    .is_ok()
                                 && runtime.open_app_server_thread().await.is_err()
                             {
-                                runtime.shutdown_app_server_and_wait().await;
+                                runtime.detach_app_server_and_wait(false, false).await;
                             }
                             return Err(err);
                         }
@@ -3199,8 +3264,7 @@ impl AgentAdapter for CodexCliAdapter {
                     });
                 };
                 rt.flush_checkpoint(&handle)?;
-                rt.decline_server_requests();
-                rt.close_app_server_stdin();
+                rt.detach_app_server_and_wait(false, false).await;
                 let _ = rt.cancel_active_process();
                 sessions
                     .lock()
@@ -3266,8 +3330,7 @@ impl AgentAdapter for CodexCliAdapter {
             .remove(&instance_id);
         Box::pin(async move {
             if let Some(rt) = runtime {
-                rt.decline_server_requests();
-                rt.close_app_server_stdin();
+                rt.detach_app_server_and_wait(false, false).await;
                 let _ = rt.cancel_active_process();
                 let _ = rt.event_tx.try_send((
                     None,
@@ -6424,5 +6487,562 @@ done"#,
             ),
             None
         );
+    }
+
+    #[cfg(unix)]
+    fn write_multiplex_fake_codex(
+        dir: &Path,
+        spawns_log: &Path,
+        rpc_log: &Path,
+        env_log: &Path,
+    ) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let bin = dir.join("codex");
+        let script = format!(
+            r#"#!/bin/sh
+if [ "$1" = "--version" ]; then echo "codex-cli 0.172.0"; exit 0; fi
+echo $$ >> "{spawns}"
+printf 'TAG=%s LEASE=%s\n' "${{MOMO_SESSION_TAG:-}}" "${{MOMO_SESSION_LEASE:-}}" >> "{env_log}"
+thr_seq=0
+turn_seq=0
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "{rpc_log}"
+  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      echo "{{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{{\"userAgent\":\"codex-mux-test\"}}}}"
+      ;;
+    *'"method":"thread/start"'*)
+      thr_seq=$((thr_seq + 1))
+      tid="thr-$thr_seq"
+      echo "{{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{{\"thread\":{{\"id\":\"$tid\"}},\"approvalPolicy\":\"untrusted\",\"approvalsReviewer\":\"user\",\"sandbox\":{{\"type\":\"workspaceWrite\",\"writableRoots\":[],\"networkAccess\":false,\"excludeTmpdirEnvVar\":true,\"excludeSlashTmp\":true}}}}}}"
+      ;;
+    *'"method":"thread/resume"'*)
+      tid=$(printf '%s\n' "$line" | sed -n 's/.*"threadId":"\([^"]*\)".*/\1/p')
+      echo "{{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{{\"thread\":{{\"id\":\"$tid\"}},\"approvalPolicy\":\"untrusted\",\"approvalsReviewer\":\"user\",\"sandbox\":{{\"type\":\"workspaceWrite\",\"writableRoots\":[],\"networkAccess\":false,\"excludeTmpdirEnvVar\":true,\"excludeSlashTmp\":true}}}}}}"
+      ;;
+    *'"method":"turn/start"'*)
+      tid=$(printf '%s\n' "$line" | sed -n 's/.*"threadId":"\([^"]*\)".*/\1/p')
+      turn_seq=$((turn_seq + 1))
+      turn_id="turn-$turn_seq"
+      case "$line" in
+        *'"crash-now"'*)
+          echo "{{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{{\"turn\":{{\"id\":\"$turn_id\"}}}}}}"
+          echo "{{\"jsonrpc\":\"2.0\",\"method\":\"turn/started\",\"params\":{{\"threadId\":\"$tid\",\"turn\":{{\"id\":\"$turn_id\"}}}}}}"
+          echo "simulated codex crash" >&2
+          exit 1
+          ;;
+        *'"need-approval"'*)
+          req_id=$((500 + turn_seq))
+          echo "{{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{{\"turn\":{{\"id\":\"$turn_id\"}}}}}}"
+          echo "{{\"jsonrpc\":\"2.0\",\"method\":\"turn/started\",\"params\":{{\"threadId\":\"$tid\",\"turn\":{{\"id\":\"$turn_id\"}}}}}}"
+          echo "{{\"jsonrpc\":\"2.0\",\"id\":$req_id,\"method\":\"item/commandExecution/requestApproval\",\"params\":{{\"threadId\":\"$tid\",\"turnId\":\"$turn_id\",\"itemId\":\"cmd-$turn_seq\",\"startedAtMs\":1,\"environmentId\":null,\"command\":\"echo hi\",\"cwd\":\"/repo\",\"reason\":\"test\",\"availableDecisions\":[\"accept\",\"decline\"]}}}}"
+          ;;
+        *)
+          echo "{{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{{\"turn\":{{\"id\":\"$turn_id\"}}}}}}"
+          echo "{{\"jsonrpc\":\"2.0\",\"method\":\"turn/started\",\"params\":{{\"threadId\":\"$tid\",\"turn\":{{\"id\":\"$turn_id\"}}}}}}"
+          echo "{{\"jsonrpc\":\"2.0\",\"method\":\"item/agentMessage/delta\",\"params\":{{\"threadId\":\"$tid\",\"turnId\":\"$turn_id\",\"delta\":\"reply:$tid\"}}}}"
+          echo "{{\"jsonrpc\":\"2.0\",\"method\":\"turn/completed\",\"params\":{{\"threadId\":\"$tid\",\"turn\":{{\"id\":\"$turn_id\",\"status\":\"completed\"}}}}}}"
+          ;;
+      esac
+      ;;
+    *'"method":"turn/interrupt"'*)
+      tid=$(printf '%s\n' "$line" | sed -n 's/.*"threadId":"\([^"]*\)".*/\1/p')
+      turn_id=$(printf '%s\n' "$line" | sed -n 's/.*"turnId":"\([^"]*\)".*/\1/p')
+      echo "{{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{{}}}}"
+      echo "{{\"jsonrpc\":\"2.0\",\"method\":\"turn/completed\",\"params\":{{\"threadId\":\"$tid\",\"turn\":{{\"id\":\"$turn_id\",\"status\":\"interrupted\"}}}}}}"
+      ;;
+    *'"result":'*'"decision"'*)
+      # Complete the approved/declined turn cleanly.
+      echo "{{\"jsonrpc\":\"2.0\",\"method\":\"serverRequest/resolved\",\"params\":{{\"requestId\":$id}}}}"
+      ;;
+  esac
+done"#,
+            spawns = spawns_log.display(),
+            rpc_log = rpc_log.display(),
+            env_log = env_log.display(),
+        );
+        std::fs::write(&bin, script).unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        bin
+    }
+
+    #[cfg(unix)]
+    async fn collect_codex_turn(
+        events: &mut crate::agent::adapter::AgentEventStream,
+    ) -> (String, TurnFinishReason) {
+        let mut text = String::new();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while let Some(ev) = events.recv().await {
+                match ev {
+                    AgentEvent::TextDelta { text: delta, .. } => text.push_str(&delta),
+                    AgentEvent::TurnFinished { reason, .. } => return (text, reason),
+                    _ => {}
+                }
+            }
+            panic!("event stream ended before TurnFinished")
+        })
+        .await
+        .expect("timed out waiting for Codex TurnFinished")
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn codex_shared_server_multiplexes_concurrent_sessions_and_isolates_stop_and_cancel() {
+        let dir = tempfile::tempdir().unwrap();
+        let spawns_log = dir.path().join("spawns.log");
+        let rpc_log = dir.path().join("rpc.log");
+        let env_log = dir.path().join("env.log");
+        let bin = write_multiplex_fake_codex(dir.path(), &spawns_log, &rpc_log, &env_log);
+        let adapter = CodexCliAdapter::with_binary(bin);
+
+        // Two hosted sessions with distinct per-session leases/tags open concurrently.
+        let mut spec_a = SessionSpec::new("tab-codex-a", dir.path());
+        spec_a.hosted = true;
+        spec_a.approval_mode = ApprovalMode::Ask;
+        spec_a
+            .env
+            .insert("MOMO_CLI_COMMAND".into(), "/bin/momo".into());
+        spec_a
+            .env
+            .insert(crate::control::session::ENV.into(), "lease-a".into());
+        spec_a
+            .env
+            .insert(crate::procs::SESSION_TAG_ENV.into(), "tag-a".into());
+
+        let mut spec_b = SessionSpec::new("tab-codex-b", dir.path());
+        spec_b.hosted = true;
+        spec_b.approval_mode = ApprovalMode::Ask;
+        spec_b
+            .env
+            .insert("MOMO_CLI_COMMAND".into(), "/bin/momo".into());
+        spec_b
+            .env
+            .insert(crate::control::session::ENV.into(), "lease-b".into());
+        spec_b
+            .env
+            .insert(crate::procs::SESSION_TAG_ENV.into(), "tag-b".into());
+
+        let (res_a, res_b) = tokio::join!(adapter.start(spec_a), adapter.start(spec_b));
+        let mut sess_a = res_a.unwrap();
+        let mut sess_b = res_b.unwrap();
+        let mut events_a = sess_a.take_events().unwrap();
+        let mut events_b = sess_b.take_events().unwrap();
+
+        // Single-flight startup: exactly 1 shared `codex app-server` process serves both sessions.
+        let server_id_a = adapter.session_server_id(&sess_a).unwrap();
+        let server_id_b = adapter.session_server_id(&sess_b).unwrap();
+        assert_eq!(
+            server_id_a, server_id_b,
+            "both sessions must lease the same shared server"
+        );
+        assert_eq!(
+            sess_a.pid(),
+            sess_b.pid(),
+            "both sessions must observe the same server pid"
+        );
+        assert_eq!(adapter.shared_pool_stats(), (1, 0));
+        assert_eq!(
+            std::fs::read_to_string(&spawns_log)
+                .unwrap()
+                .lines()
+                .count(),
+            1,
+            "concurrent starts must spawn exactly one shared codex app-server"
+        );
+        // Shared server OS env must never inherit per-tab tag or lease; each thread carries its own.
+        assert_eq!(
+            std::fs::read_to_string(&env_log).unwrap().trim(),
+            "TAG= LEASE="
+        );
+        let rpcs = std::fs::read_to_string(&rpc_log).unwrap();
+        assert!(rpcs.contains(r#""MOMO_SESSION_LEASE":"lease-a""#), "{rpcs}");
+        assert!(rpcs.contains(r#""MOMO_SESSION_LEASE":"lease-b""#), "{rpcs}");
+
+        // Concurrent turns route strictly by threadId with zero cross-talk.
+        adapter
+            .send_turn(&sess_a, TurnInput::text("hello-a"))
+            .await
+            .unwrap();
+        adapter
+            .send_turn(&sess_b, TurnInput::text("hello-b"))
+            .await
+            .unwrap();
+        let (reply_a, reason_a) = collect_codex_turn(&mut events_a).await;
+        let (reply_b, reason_b) = collect_codex_turn(&mut events_b).await;
+        assert_eq!(reason_a, TurnFinishReason::Completed);
+        assert_eq!(reason_b, TurnFinishReason::Completed);
+        assert_ne!(
+            reply_a, reply_b,
+            "each thread must receive only its own reply"
+        );
+        assert!(reply_a.starts_with("reply:thr-"), "{reply_a}");
+        assert!(reply_b.starts_with("reply:thr-"), "{reply_b}");
+
+        // Interrupting & stopping Session A (even with an open approval card) MUST NOT disrupt Session B.
+        adapter
+            .send_turn(&sess_a, TurnInput::text("need-approval"))
+            .await
+            .unwrap();
+        let _ = next_event(&mut events_a, |e| {
+            matches!(e, AgentEvent::ApprovalRequested { .. })
+        })
+        .await;
+        adapter.interrupt(&sess_a).await.unwrap();
+        let (_, interrupted_reason) = collect_codex_turn(&mut events_a).await;
+        assert_eq!(interrupted_reason, TurnFinishReason::Interrupted);
+        adapter.stop(&mut sess_a).await.unwrap();
+
+        // Session B still runs cleanly on the exact same shared server without respawning!
+        adapter
+            .send_turn(&sess_b, TurnInput::text("still-alive"))
+            .await
+            .unwrap();
+        let (reply_b2, reason_b2) = collect_codex_turn(&mut events_b).await;
+        assert_eq!(reason_b2, TurnFinishReason::Completed);
+        assert_eq!(reply_b2, reply_b);
+        assert_eq!(
+            std::fs::read_to_string(&spawns_log)
+                .unwrap()
+                .lines()
+                .count(),
+            1,
+            "stopping Session A must not terminate the shared server"
+        );
+
+        // Hibernate Session B and resume on the still-warm shared server (same launch config).
+        let handle_b = adapter.hibernate(&mut sess_b).await.unwrap();
+        let mut spec_b_resumed = SessionSpec::new("tab-codex-b-resumed", dir.path());
+        spec_b_resumed.hosted = true;
+        spec_b_resumed.approval_mode = ApprovalMode::Ask;
+        spec_b_resumed
+            .env
+            .insert("MOMO_CLI_COMMAND".into(), "/bin/momo".into());
+        spec_b_resumed
+            .env
+            .insert(crate::control::session::ENV.into(), "lease-b-2".into());
+        let mut resumed_b = adapter
+            .resume(handle_b.clone(), spec_b_resumed)
+            .await
+            .unwrap();
+        let mut events_b_resumed = resumed_b.take_events().unwrap();
+        assert_eq!(adapter.session_server_id(&resumed_b), Some(server_id_b));
+        adapter
+            .send_turn(&resumed_b, TurnInput::text("after-resume"))
+            .await
+            .unwrap();
+        let (reply_b3, reason_b3) = collect_codex_turn(&mut events_b_resumed).await;
+        assert_eq!(reason_b3, TurnFinishReason::Completed);
+        assert_eq!(reply_b3, reply_b);
+        assert_eq!(
+            std::fs::read_to_string(&spawns_log)
+                .unwrap()
+                .lines()
+                .count(),
+            1
+        );
+        adapter.stop(&mut resumed_b).await.unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn codex_shared_server_idle_auto_shutdown_after_last_lease_released() {
+        let dir = tempfile::tempdir().unwrap();
+        let spawns_log = dir.path().join("spawns.log");
+        let rpc_log = dir.path().join("rpc.log");
+        let env_log = dir.path().join("env.log");
+        let bin = write_multiplex_fake_codex(dir.path(), &spawns_log, &rpc_log, &env_log);
+        let adapter =
+            CodexCliAdapter::with_binary(bin).with_idle_timeout(Duration::from_millis(80));
+
+        let mut s1 = adapter
+            .start(SessionSpec::new("tab-idle-1", dir.path()))
+            .await
+            .unwrap();
+        let mut s2 = adapter
+            .start(SessionSpec::new("tab-idle-2", dir.path()))
+            .await
+            .unwrap();
+        assert_eq!(adapter.shared_pool_stats(), (1, 0));
+
+        // Releasing the first lease while another is held must NOT trigger idle shutdown.
+        adapter.stop(&mut s1).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(160)).await;
+        assert_eq!(
+            adapter.shared_pool_stats(),
+            (1, 0),
+            "server must stay alive while any lease remains"
+        );
+
+        // Releasing the last lease arms idle auto-shutdown.
+        adapter.stop(&mut s2).await.unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while adapter.shared_pool_stats() != (0, 0) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "idle shared codex server did not auto-shutdown: {:?}",
+                adapter.shared_pool_stats()
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+
+        // Next session spawns a fresh shared server.
+        let mut s3 = adapter
+            .start(SessionSpec::new("tab-idle-3", dir.path()))
+            .await
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&spawns_log)
+                .unwrap()
+                .lines()
+                .count(),
+            2
+        );
+        adapter.stop(&mut s3).await.unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn codex_shared_server_drains_on_revision_change_without_cutting_active_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let spawns_log = dir.path().join("spawns.log");
+        let rpc_log = dir.path().join("rpc.log");
+        let env_log = dir.path().join("env.log");
+        let bin = write_multiplex_fake_codex(dir.path(), &spawns_log, &rpc_log, &env_log);
+        // Long idle timeout (60 s default) proves a draining server exits immediately on last lease
+        // release instead of waiting for idle timeout.
+        let adapter = CodexCliAdapter::with_binary(bin);
+
+        let mut s1 = adapter
+            .start(SessionSpec::new("tab-drain-1", dir.path()))
+            .await
+            .unwrap();
+        let mut ev1 = s1.take_events().unwrap();
+        let id1 = adapter.session_server_id(&s1).unwrap();
+
+        // Revision change marks Server 1 draining without disrupting Session 1.
+        adapter.bump_revision();
+        assert_eq!(adapter.shared_pool_stats(), (0, 1));
+
+        // New Session 2 gets a brand-new Server 2 while Session 1 still finishes turns on Server 1.
+        let mut s2 = adapter
+            .start(SessionSpec::new("tab-drain-2", dir.path()))
+            .await
+            .unwrap();
+        let mut ev2 = s2.take_events().unwrap();
+        let id2 = adapter.session_server_id(&s2).unwrap();
+        assert_ne!(id1, id2);
+        assert_eq!(adapter.shared_pool_stats(), (1, 1));
+
+        adapter
+            .send_turn(&s1, TurnInput::text("on-draining"))
+            .await
+            .unwrap();
+        let (_, reason1) = collect_codex_turn(&mut ev1).await;
+        assert_eq!(reason1, TurnFinishReason::Completed);
+
+        adapter
+            .send_turn(&s2, TurnInput::text("on-fresh"))
+            .await
+            .unwrap();
+        let (_, reason2) = collect_codex_turn(&mut ev2).await;
+        assert_eq!(reason2, TurnFinishReason::Completed);
+
+        // Once Session 1 releases the last lease on draining Server 1, Server 1 exits immediately.
+        adapter.stop(&mut s1).await.unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while adapter.shared_pool_stats() != (1, 0) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "draining server did not shut down after last lease release: {:?}",
+                adapter.shared_pool_stats()
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(
+            std::fs::read_to_string(&spawns_log)
+                .unwrap()
+                .lines()
+                .count(),
+            2
+        );
+        adapter.stop(&mut s2).await.unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn codex_shared_server_crash_recovery_evicts_dead_server_and_resumes_cleanly() {
+        let dir = tempfile::tempdir().unwrap();
+        let spawns_log = dir.path().join("spawns.log");
+        let rpc_log = dir.path().join("rpc.log");
+        let env_log = dir.path().join("env.log");
+        let bin = write_multiplex_fake_codex(dir.path(), &spawns_log, &rpc_log, &env_log);
+        let adapter = CodexCliAdapter::with_binary(bin);
+
+        let mut s1 = adapter
+            .start(SessionSpec::new("tab-crash-1", dir.path()))
+            .await
+            .unwrap();
+        let mut ev1 = s1.take_events().unwrap();
+        let mut s2 = adapter
+            .start(SessionSpec::new("tab-crash-2", dir.path()))
+            .await
+            .unwrap();
+        let id1 = adapter.session_server_id(&s1).unwrap();
+        assert_eq!(adapter.session_server_id(&s2), Some(id1));
+
+        // First normal turn records a resumable thread_id (`thr-1`).
+        adapter
+            .send_turn(&s1, TurnInput::text("warmup"))
+            .await
+            .unwrap();
+        let (reply1, reason1) = collect_codex_turn(&mut ev1).await;
+        assert_eq!(reason1, TurnFinishReason::Completed);
+        let thread_id = reply1.strip_prefix("reply:").unwrap().to_owned();
+
+        // Trigger a crash of the shared server process mid-turn.
+        adapter
+            .send_turn(&s1, TurnInput::text("crash-now"))
+            .await
+            .unwrap();
+        let (_, crash_reason) = collect_codex_turn(&mut ev1).await;
+        assert_eq!(crash_reason, TurnFinishReason::Error);
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while adapter.shared_pool_stats() != (0, 0) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "crashed server was not evicted: {:?}",
+                adapter.shared_pool_stats()
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+
+        // Next turn on Session 1 transparently spawns a fresh shared server and sends thread/resume!
+        adapter
+            .send_turn(&s1, TurnInput::text("recover"))
+            .await
+            .unwrap();
+        let (reply_recovered, reason_recovered) = collect_codex_turn(&mut ev1).await;
+        assert_eq!(reason_recovered, TurnFinishReason::Completed);
+        assert_eq!(reply_recovered, format!("reply:{thread_id}"));
+        let id_recovered = adapter.session_server_id(&s1).unwrap();
+        assert_ne!(id_recovered, id1);
+        assert_eq!(
+            std::fs::read_to_string(&spawns_log)
+                .unwrap()
+                .lines()
+                .count(),
+            2
+        );
+        let rpcs = std::fs::read_to_string(&rpc_log).unwrap();
+        assert!(
+            rpcs.contains(r#""method":"thread/resume""#)
+                && rpcs.contains(&format!(r#""threadId":"{thread_id}""#)),
+            "crash recovery must resume the prior thread: {rpcs}"
+        );
+        adapter.stop(&mut s1).await.unwrap();
+        adapter.stop(&mut s2).await.unwrap();
+    }
+
+    /// Cross-platform (including Windows CI) verification of `CodexSharedServerPool` single-flight
+    /// multiplexing, isolated stop, draining on revision bump, and idle auto-shutdown.
+    #[tokio::test]
+    async fn codex_shared_server_loopback_multiplex_drain_and_idle_shutdown() {
+        let spawns = Arc::new(AtomicU64::new(0));
+        let spawns_cb = Arc::clone(&spawns);
+        let adapter = CodexCliAdapter::with_binary("/nonexistent/momo-test/codex")
+            .with_idle_timeout(Duration::from_millis(80))
+            .with_loopback_app_server(move || {
+                spawns_cb.fetch_add(1, Ordering::SeqCst);
+                let (client, server) = tokio::io::duplex(64 * 1024);
+                tokio::spawn(async move {
+                    let (reader, mut writer) = tokio::io::split(server);
+                    let mut lines = BufReader::new(reader).lines();
+                    let mut thr_seq = 0u64;
+                    let mut turn_seq = 0u64;
+                    let mut out = Vec::new();
+                    while let Ok(Some(line)) = lines.next_line().await {
+                        let Ok(msg) = serde_json::from_str::<Value>(&line) else {
+                            continue;
+                        };
+                        let id = msg["id"].clone();
+                        let params = &msg["params"];
+                        match msg["method"].as_str() {
+                            Some("initialize") => {
+                                out.push(json!({ "id": id, "result": { "userAgent": "loopback-mux" } }));
+                            }
+                            Some("thread/start") => {
+                                thr_seq += 1;
+                                let tid = format!("loop-thr-{thr_seq}");
+                                out.push(json!({ "id": id, "result": {
+                                    "thread": { "id": tid },
+                                    "approvalPolicy": params["approvalPolicy"],
+                                    "approvalsReviewer": params["approvalsReviewer"],
+                                    "sandbox": {
+                                        "type": "workspaceWrite",
+                                        "writableRoots": [],
+                                        "networkAccess": false,
+                                        "excludeTmpdirEnvVar": true,
+                                        "excludeSlashTmp": true,
+                                    }
+                                }}));
+                            }
+                            Some("turn/start") => {
+                                turn_seq += 1;
+                                let tid = params["threadId"].as_str().unwrap_or_default().to_owned();
+                                let turn = format!("lt-{turn_seq}");
+                                out.push(json!({ "id": id, "result": { "turn": { "id": turn } } }));
+                                out.push(json!({ "method": "turn/started", "params": { "threadId": tid, "turn": { "id": turn } } }));
+                                out.push(json!({ "method": "item/agentMessage/delta", "params": { "threadId": tid, "turnId": turn, "delta": format!("ok:{tid}") } }));
+                                out.push(json!({ "method": "turn/completed", "params": { "threadId": tid, "turn": { "id": turn, "status": "completed" } } }));
+                            }
+                            _ => {}
+                        }
+                        if !continue_write(&mut writer, &mut out).await {
+                            return;
+                        }
+                    }
+                });
+                client
+            });
+
+        let (r1, r2) = tokio::join!(
+            adapter.start(SessionSpec::new("loop-a", "/repo")),
+            adapter.start(SessionSpec::new("loop-b", "/repo")),
+        );
+        let mut s1 = r1.unwrap();
+        let mut s2 = r2.unwrap();
+        let mut ev1 = s1.take_events().unwrap();
+        let mut ev2 = s2.take_events().unwrap();
+        assert_eq!(spawns.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            adapter.session_server_id(&s1),
+            adapter.session_server_id(&s2)
+        );
+
+        adapter.send_turn(&s1, TurnInput::text("m1")).await.unwrap();
+        adapter.send_turn(&s2, TurnInput::text("m2")).await.unwrap();
+        let e1 = next_event(&mut ev1, |e| matches!(e, AgentEvent::TextDelta { .. })).await;
+        let e2 = next_event(&mut ev2, |e| matches!(e, AgentEvent::TextDelta { .. })).await;
+        assert_ne!(format!("{e1:?}"), format!("{e2:?}"));
+        let _ = next_event(&mut ev1, |e| matches!(e, AgentEvent::TurnFinished { .. })).await;
+        let _ = next_event(&mut ev2, |e| matches!(e, AgentEvent::TurnFinished { .. })).await;
+
+        // Stopping s1 leaves s2 untouched on the same server.
+        adapter.stop(&mut s1).await.unwrap();
+        adapter.send_turn(&s2, TurnInput::text("m3")).await.unwrap();
+        let _ = next_event(&mut ev2, |e| matches!(e, AgentEvent::TurnFinished { .. })).await;
+        assert_eq!(spawns.load(Ordering::SeqCst), 1);
+
+        // Drain via revision bump, then stop s2 -> draining server closes immediately.
+        adapter.bump_revision();
+        assert_eq!(adapter.shared_pool_stats(), (0, 1));
+        adapter.stop(&mut s2).await.unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while adapter.shared_pool_stats() != (0, 0) {
+            assert!(std::time::Instant::now() < deadline);
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
     }
 }

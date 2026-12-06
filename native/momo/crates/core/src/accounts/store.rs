@@ -2678,6 +2678,7 @@ impl AccountRegistry {
                                                 )
                                             },
                                         )
+                                        .await
                                         .is_ok();
                                 } else {
                                     let _ = fs::remove_file(token);
@@ -2702,6 +2703,9 @@ impl AccountRegistry {
                             let _ = fs::remove_dir_all(stage);
                         }
                         if auth_verified {
+                            crate::agent::backends::shared_server::notify_account_changed(
+                                &bg_account_id,
+                            );
                             registry.record_terminal_login(
                                 bg_owner_key.clone(),
                                 CliLoginStatusResponse {
@@ -3338,6 +3342,8 @@ impl AccountRegistry {
             };
         }
         guard.accounts_doc = next_doc;
+        drop(guard);
+        crate::agent::backends::shared_server::notify_account_changed(&updated.id);
 
         AccountMutationResponse {
             ok: true,
@@ -3505,6 +3511,10 @@ impl AccountRegistry {
             };
         }
         guard.accounts_doc = next_doc;
+        drop(guard);
+        if new_status != AccountStatus::Ready {
+            crate::agent::backends::shared_server::notify_account_changed(&acct.id);
+        }
 
         let ok = new_status == AccountStatus::Ready;
         let error = match new_status {
@@ -3636,6 +3646,7 @@ impl AccountRegistry {
             guard.orchestration_doc = next_orch;
         }
         drop(guard);
+        crate::agent::backends::shared_server::notify_account_changed(id);
 
         // R16 B2a: Main reads an open tab's saved session once it hears of the removal, by which time the profile below
         // may be gone: what those sessions hold is kept first.
