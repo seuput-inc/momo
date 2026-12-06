@@ -4,7 +4,7 @@
  * New chat in its folder (with the bot's model); each row opens the chat, and its menu renames or deletes it (never the
  * home chat, which always exists). What a chat's agents opened lists under it in the sidebar's family rows.
  */
-import { House, MessageSquarePlus, MoreHorizontal, Pencil, Trash2 } from "lucide-react";
+import { MessageSquarePlus, MoreHorizontal, Pencil, Trash2 } from "lucide-react";
 import { useState } from "react";
 import type { Bot } from "../../../shared/bots";
 import { findSessionTab, sameSessionPath } from "../../../shared/session-path-match";
@@ -19,6 +19,7 @@ import { sessionRuntimeStore } from "../../stores/session-runtime-context";
 import { useTabsStore } from "../../stores/tabs";
 import { toast, toastError } from "../../stores/toast";
 import { Badge, Button, ConfirmDialog, EmptyState, Input, ListRow, MenuButton, SearchField, TimeAgo } from "../common";
+import { BotHomeRow } from "./BotHomeRow";
 import { openBotChat, openBotHome } from "./bot-launch";
 import { botChatHome } from "./bot-view";
 
@@ -47,15 +48,26 @@ export function BotChats({ bot }: { bot: Bot }) {
 	const homePath = botChatHome(bot);
 	const pathOptions = sessionPathOptionsForDevice(bot.device);
 	const isHome = (path: string) => sameSessionPath(path, homePath, pathOptions);
+	const needle = query.trim().toLocaleLowerCase();
+	const showHome = t("bots.chats.home").toLocaleLowerCase().includes(needle);
+	const home = sessions.find(session => isHome(session.path));
+	const homeTab = findSessionTab(tabs, homePath, bot.device, pathOptions);
+	const status = (tab: typeof homeTab) =>
+		tab && (
+			<Badge size="xs" variant={tab.status === "running" ? "accent" : "default"}>
+				{t(tab.status === "running" ? "bots.chats.replying" : "bots.chats.open")}
+			</Badge>
+		);
 	const chats = sessions
-		.filter(session => sameSessionPath(session.cwd, bot.folder, pathOptions) && sessionHasContent(session))
-		.toSorted(
-			(a, b) => Number(isHome(b.path)) - Number(isHome(a.path)) || Date.parse(b.modified) - Date.parse(a.modified),
-		)
 		.filter(
 			session =>
-				!query.trim() ||
-				sessionDisplayTitle(session, "").toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()),
+				!isHome(session.path) &&
+				sameSessionPath(session.cwd, bot.folder, pathOptions) &&
+				sessionHasContent(session),
+		)
+		.toSorted((a, b) => Date.parse(b.modified) - Date.parse(a.modified))
+		.filter(session =>
+			(sessionDisplayTitle(session, "") || t("bots.chats.untitled")).toLocaleLowerCase().includes(needle),
 		);
 	return (
 		<div className="flex flex-col gap-2 p-4" data-bot-chats-panel={bot.id}>
@@ -77,21 +89,12 @@ export function BotChats({ bot }: { bot: Bot }) {
 					{t("bots.chats.new")}
 				</Button>
 			</div>
-			{!query.trim() && !chats.some(row => isHome(row.path)) && (
-				<ListRow
-					rowProps={{ "data-bot-chat": "home" }}
-					title={t("bots.chats.home")}
-					leading={<House aria-hidden />}
-					size="sm"
-					onClick={() => openBotHome(bot)}
-				/>
-			)}
-			{chats.length === 0 && query.trim() ? (
+			{showHome && <BotHomeRow bot={bot} modified={home?.modified} secondary={status(homeTab)} />}
+			{chats.length === 0 && !showHome ? (
 				<EmptyState size="sm" title={t("bots.chats.noMatch")} />
 			) : (
 				chats.map(session => {
-					const home = isHome(session.path);
-					const title = home ? t("bots.chats.home") : sessionDisplayTitle(session, "") || t("bots.chats.untitled");
+					const title = sessionDisplayTitle(session, "") || t("bots.chats.untitled");
 					const tab = findSessionTab(tabs, session.path, bot.device, pathOptions);
 					if (renaming?.path === session.path)
 						return (
@@ -135,15 +138,8 @@ export function BotChats({ bot }: { bot: Bot }) {
 											label: t("bots.chats.delete"),
 											icon: Trash2,
 											danger: true,
-											disabled:
-												home ||
-												session.path === bot.home ||
-												tab?.status === "running" ||
-												tab?.compacting === true,
-											disabledReason:
-												home || session.path === bot.home
-													? t("bots.chats.homeStays")
-													: t("bots.chats.running"),
+											disabled: tab?.status === "running" || tab?.compacting === true,
+											disabledReason: t("bots.chats.running"),
 											onSelect: () => setDeleting({ path: session.path, title }),
 										},
 									]}
@@ -152,22 +148,13 @@ export function BotChats({ bot }: { bot: Bot }) {
 								/>
 							}
 							actionsOnHover
-							rowProps={{ "data-bot-chat": home ? "home" : "side" }}
+							rowProps={{ "data-bot-chat": "side" }}
 							key={session.path}
-							leading={
-								home ? <House aria-hidden className="size-(--sc-icon-md) text-(--sc-accent)" /> : undefined
-							}
 							meta={<TimeAgo className="text-(--sc-text-subtle)" iso={session.modified} />}
-							onClick={() => (home ? openBotHome(bot) : openBotChat(bot, session.path))}
-							secondary={
-								tab ? (
-									<Badge size="xs" variant={tab.status === "running" ? "accent" : "default"}>
-										{tab.status === "running" ? t("bots.chats.replying") : t("bots.chats.open")}
-									</Badge>
-								) : undefined
-							}
+							onClick={() => openBotChat(bot, session.path)}
+							secondary={status(tab)}
 							size="sm"
-							title={<span className={home ? "font-semibold" : undefined}>{title}</span>}
+							title={title}
 						/>
 					);
 				})

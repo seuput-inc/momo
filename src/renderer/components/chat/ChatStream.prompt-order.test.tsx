@@ -117,6 +117,6 @@ it("keeps the bot Home visible when the window has an open account setup step", 
 	useFirstRunStore.setState({ phase: "connect" });
 	useSessionStore.setState({ status: "ready" });
 	await drawnTexts();
-	expect(document.querySelector(".omp-empty-head")?.textContent).toBe("Maple · Home");
+	expect(document.querySelector(".omp-empty-head")?.textContent).toBe("Home chat");
 	expect(document.querySelector(".omp-starter-card")).toBeNull();
 });

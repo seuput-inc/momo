@@ -1,5 +1,6 @@
 import { Menu, MoreHorizontal, PanelLeft } from "lucide-react";
 import { useRef, useState } from "react";
+import { useBotHomeName } from "../../hooks/use-bot-home-name";
 import { useCurrentSessionTitle } from "../../hooks/use-current-session-title";
 import { useOverlayPresence } from "../../hooks/use-overlay-presence";
 import { useDrawerMode } from "../../hooks/use-shell-mode";
@@ -54,6 +55,7 @@ export function WebSessionBar() {
 	const keymapOverrides = useUiStore(s => s.keymapOverrides);
 	const [editingName, setEditingName] = useState(false);
 	const displayParts = useCurrentSessionTitle();
+	const home = useBotHomeName();
 	const displayName = combinedTitle(displayParts);
 	const state = useSessionStatus();
 	const startRename = () => setEditingName(true);
@@ -74,7 +76,11 @@ export function WebSessionBar() {
 					<h1 className="sr-only" data-titlebar-heading="">
 						{displayName}
 					</h1>
-					{editingName ? (
+					{home ? (
+						<span data-titlebar-session-name="" className="truncate px-2 text-sc-md font-semibold">
+							{displayName}
+						</span>
+					) : editingName ? (
 						<SessionRename key={sessionId} onDone={() => setEditingName(false)} />
 					) : (
 						<Tooltip content={`${displayName} · ${t("titlebar.rename")}`} describe={false} side="bottom">
@@ -116,7 +122,7 @@ export function WebSessionBar() {
 				<MenuButton
 					align="end"
 					icon={<MoreHorizontal />}
-					items={sessionCommands(t, startRename)}
+					items={sessionCommands(t, home ? undefined : startRename)}
 					label={t("titlebar.actions")}
 				/>
 				<PanelToggle pressed={panelVisible} />

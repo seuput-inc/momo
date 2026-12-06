@@ -32,10 +32,10 @@ import { AutoTitleButton, Button, type ContextMenuItem, Input, Tooltip } from ".
 import { DeviceChip } from "../remote/DeviceChip";
 import { ForkParent } from "./ForkParent";
 
-export function sessionCommands(t: (key: string) => string, startRename: () => void): ContextMenuItem[] {
+export function sessionCommands(t: (key: string) => string, startRename?: () => void): ContextMenuItem[] {
 	const ui = useUiStore.getState;
 	return [
-		{ id: "rename", label: t("titlebar.rename"), icon: Pencil, onSelect: startRename },
+		...(startRename ? [{ id: "rename", label: t("titlebar.rename"), icon: Pencil, onSelect: startRename }] : []),
 		{
 			id: "branch",
 			label: t("cmd.branch"),

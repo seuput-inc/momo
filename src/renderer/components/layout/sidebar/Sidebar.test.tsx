@@ -4572,12 +4572,13 @@ describe("Sidebar device sections", () => {
 			};
 		}
 
-		async function mountWorld(platform: Platform, paired: boolean) {
+		async function mountWorld(platform: Platform, paired: boolean, omitHome = false) {
 			const device = paired ? "dev-studio" : undefined;
 			const w = world(platform, device);
-			const omp = installMockOmp(paired ? [] : w.rows);
+			const listed = omitHome ? w.rows.filter(row => row.path !== w.bots[0]?.home) : w.rows;
+			const omp = installMockOmp(paired ? [] : listed);
 			if (device) {
-				omp.sessions.list.mockImplementation(async (_scope, host) => (host === device ? w.rows : []));
+				omp.sessions.list.mockImplementation(async (_scope, host) => (host === device ? listed : []));
 				omp.sidebarProjects.lists[device] = { projects: [], removed: [], worktrees: {}, layout: emptyLayout };
 			}
 			seedStores();
@@ -4638,6 +4639,53 @@ describe("Sidebar device sections", () => {
 			expect(list.text).toContain("Regular tab");
 		}
 
+		it.each(["local", "paired", "phone"])(
+			"pins a host-resolved Home when the catalog omits its session on %s",
+			async view => {
+				if (view === "phone") {
+					const platform = document.documentElement.dataset.platform;
+					const media = window.matchMedia;
+					onTestFinished(() => {
+						if (platform === undefined) delete document.documentElement.dataset.platform;
+						else document.documentElement.dataset.platform = platform;
+						Object.assign(window, { matchMedia: media });
+						resetShellModeForTests();
+					});
+					document.documentElement.dataset.platform = "web";
+					Object.assign(window, {
+						matchMedia: (query: string) => ({
+							matches: query === PHONE_QUERY || query === TOUCH_QUERY,
+							addEventListener() {},
+							removeEventListener() {},
+						}),
+					});
+					resetShellModeForTests();
+				}
+				const paired = view === "paired";
+				const { w } = await mountWorld("win32", paired, true);
+				const bot = w.bots[0]!;
+				await act(async () => useBotsView.getState().setOpen(bot.id, true));
+				if (paired) await act(() => vi.dynamicImportSettled());
+				const rows = container.querySelector('[data-bot-chats="ada"]')!;
+				expect(rows.querySelectorAll('[data-bot-chat="home"]')).toHaveLength(1);
+				expect(rows.querySelector("[data-list-row-title]")?.textContent).toBe(translate("bots.chats.home"));
+				expect(rows.textContent).toContain("Ada drifted chat");
+				const open = vi.spyOn(useTabsStore.getState(), "openTab").mockResolvedValue("home");
+				try {
+					await fire(rows.querySelector('[data-bot-chat="home"] button'), "onClick");
+					expect(open).toHaveBeenCalledWith(
+						expect.objectContaining({
+							cwd: bot.folder,
+							botHome: { id: bot.id, rotate: false },
+							...(paired && { device: bot.device }),
+						}),
+					);
+				} finally {
+					open.mockRestore();
+				}
+			},
+		);
+
 		it("keeps a live Direct API bot chat and its working and approval badges in Bots with an owner catalog", async () => {
 			const omp = installMockOmp([]);
 			omp.sessions.listShared = async () => ({
@@ -4694,6 +4742,12 @@ describe("Sidebar device sections", () => {
 			async (platform, paired) => {
 				const { w } = await mountWorld(platform, paired);
 				expectNoBotRows(w, paired);
+				await act(async () => useBotsView.getState().setOpen("ada", true));
+				if (paired) await act(() => vi.dynamicImportSettled());
+				const rows = container.querySelector('[data-bot-chats="ada"]')!;
+				expect(rows.querySelectorAll('[data-bot-chat="home"]')).toHaveLength(1);
+				expect(rows.querySelector("[data-list-row-title]")?.textContent).toContain(translate("bots.chats.home"));
+				expect(rows.textContent).not.toContain("Ada home chat");
 			},
 		);
 

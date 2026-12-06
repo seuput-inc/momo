@@ -26,8 +26,10 @@ import { OUTPUT_STYLE_IDS } from "../../../resources/gui-bridge/modes/output-sty
 import { nativeDeleteTargetOf } from "../../shared/native-session";
 import type { AvailableCommand, CopyTarget, RpcResponse } from "../../shared/rpc-types";
 import type { TerminalCommand } from "../../shared/terminal-commands";
+import { botHomeName } from "../hooks/use-bot-home-name";
 import { hydrateSession, hydrateTabSession } from "../hooks/use-rpc-events";
 import { newSessionNow } from "../hooks/use-session-switch";
+import { useBotsStore } from "../stores/bots";
 import { openHandoffDialog } from "../stores/fork-handoff";
 import { useModelStore } from "../stores/model";
 import { useOutputStyleStore } from "../stores/output-style";
@@ -141,6 +143,7 @@ export interface CommandRegistryContext {
 	 * non-component callers pass the module-scope `translate()`.
 	 */
 	t: (key: string, params?: Record<string, string | number>) => string;
+	fixedTitle?: boolean;
 	isStreaming: boolean;
 	fastModeEnabled: boolean;
 	autoCompaction: boolean;
@@ -647,7 +650,9 @@ export function buildCommandMenu(ctx: CommandRegistryContext): CommandMenuItem[]
 		label: t("cmd.rename"),
 		description: t("cmd.rename.desc"),
 		category: "session",
-		affordance: { kind: "picker", open: ctx.openRenameDialog },
+		affordance: ctx.fixedTitle
+			? { kind: "unavailable", reason: t("bots.chats.fixedTitle") }
+			: { kind: "picker", open: ctx.openRenameDialog },
 	});
 	add({
 		name: "handoff",
@@ -2124,6 +2129,7 @@ export async function forkSessionFromGui(): Promise<void> {
 type CommandContextSnapshot = Pick<
 	CommandRegistryContext,
 	| "isStreaming"
+	| "fixedTitle"
 	| "fastModeEnabled"
 	| "autoCompaction"
 	| "autoRetry"
@@ -2189,10 +2195,13 @@ export function buildCurrentCommandMenu(availableCommands: AvailableCommand[]): 
 	const session = useSessionStore.getState();
 	const model = useModelStore.getState();
 	const settings = useSettingsStore.getState();
+	const { tabs, activeTabId } = useTabsStore.getState();
+	const tab = tabs.find(entry => entry.id === (runtime?.tabId ?? activeTabId));
 	return buildCommandMenu(
 		createCommandContext(
 			{
 				isStreaming: session.isStreaming,
+				fixedTitle: Boolean(botHomeName(tab, useBotsStore.getState().state.bots)),
 				fastModeEnabled: model.fastModeEnabled,
 				autoCompaction: settings.autoCompaction,
 				autoRetry: settings.autoRetry,

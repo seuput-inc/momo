@@ -77,8 +77,16 @@ export function parseBotContext(params: unknown): BotContext | null {
 	const folder = typeof field(bot, "folder") === "string" ? (field(bot, "folder") as string) : "";
 	if (!id || !name || !folder) return null;
 	const live = field(params, "live");
+	const home = field(bot, "home");
 	return {
-		bot: { id, name, folder, paused: field(bot, "paused") === true, firstRun: field(bot, "firstRun") === true },
+		bot: {
+			id,
+			name,
+			folder,
+			...(typeof home === "string" || home === null ? { home } : {}),
+			paused: field(bot, "paused") === true,
+			firstRun: field(bot, "firstRun") === true,
+		},
 		items: briefs(field(params, "items")),
 		needsYou: briefs(field(params, "needsYou")),
 		live: Array.isArray(live) ? live.map(line).filter(Boolean).slice(0, LIST_MAX) : [],

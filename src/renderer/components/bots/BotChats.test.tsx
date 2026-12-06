@@ -133,6 +133,9 @@ describe("BotChats delete guard", () => {
 				</I18nProvider>,
 			);
 		});
+		const home = document.querySelector('[data-bot-chat="home"]');
+		expect(home?.querySelector("[data-list-row-title]")?.textContent).toBe(translate("bots.chats.home"));
+		expect(home?.querySelector("[aria-haspopup=menu]")).toBeNull();
 		const sideRow = [...globalThis.document.querySelectorAll(".omp-list-row")].find(row =>
 			row.textContent?.includes("Side chat"),
 		);

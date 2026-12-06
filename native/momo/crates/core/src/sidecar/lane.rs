@@ -3144,7 +3144,12 @@ impl Lane {
     /// Starts the title request due for this tab's session (`AgentBackend::title_job`). `answer` is a ✨ request,
     /// answered when the request ends, or at once when none can start.
     fn start_agent_title(&mut self, mut answer: Option<TitleAnswer>) {
-        let Some(job) = self.agent.title_job(answer.is_some()) else {
+        let home =
+            crate::agentctl::runtime::native_bot_home(&self.cwd, self.agent.resume_handle.as_ref());
+        let Some(job) = (!home)
+            .then(|| self.agent.title_job(answer.is_some()))
+            .flatten()
+        else {
             if let Some(answer) = answer {
                 self.answer_title(answer, Err("none"));
             }
@@ -3183,6 +3188,9 @@ impl Lane {
         title: Option<String>,
         answer: Option<TitleAnswer>,
     ) {
+        if crate::agentctl::runtime::native_bot_home(&self.cwd, self.agent.resume_handle.as_ref()) {
+            self.agent.cancel_title();
+        }
         let outcome = self.agent.finish_title(epoch, force, title);
         if outcome.is_ok() {
             self.agent_title_named();
