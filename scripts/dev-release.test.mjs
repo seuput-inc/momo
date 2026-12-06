@@ -7,20 +7,7 @@ import { onTestFinished, test, vi } from "vitest";
 import { admission, git as releaseGit, requestOnce, windowsReceipt } from "./dev-release.mjs";
 import { selectWindowsBatch } from "./windows-batch.mjs";
 
-const jobs = [
-	"static",
-	"build",
-	"win-native-bin",
-	"native (windows)",
-	"native (linux)",
-	"check (renderer 1/2)",
-	"check (renderer 2/2)",
-	"check (node 1/2)",
-	"check (node 2/2)",
-	"win-platform (1/3)",
-	"win-platform (2/3)",
-	"win-platform (3/3)",
-].map(name => ({ name, conclusion: "success" }));
+const jobs = ["static", "build"].map(name => ({ name, conclusion: "success" }));
 const windows = {
 	name: "win-e2e",
 	conclusion: "success",
@@ -78,6 +65,16 @@ test("only a complete green push on the still-current dev batch can release", ()
 	])
 		assert.notEqual(admission({ ...batch, ...patch }, green), "eligible");
 	assert.equal(admission({ ...batch, changes: 1, exceptional: true }, green), "eligible");
+	// A dev push is light (#45): its heavy jobs skip, and release.yml runs them once after promotion.
+	const light = [
+		...jobs,
+		...["check (node 1/2)", "native (linux)", "win-platform (1/3)"].map(name => ({ name, conclusion: "skipped" })),
+	];
+	assert.equal(admission({ ...batch, jobs: light }, green), "eligible");
+	assert.notEqual(
+		admission({ ...batch, jobs: [{ name: "static", conclusion: "skipped" }, jobs[1]] }, green),
+		"eligible",
+	);
 });
 
 test("a finished Windows receipt needs the exact SHA, full set, successful job and successful proof step", () => {

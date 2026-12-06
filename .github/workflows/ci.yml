@@ -1,3 +1,6 @@
+# A push to dev is light: `static` and `build` alone (a few minutes), so ordinary integration gets a fast verdict and
+# the heavy checks run once per release, in release.yml, the single gate after a batch is promoted to main (#45).
+#
 # Pre-flight on every push to main (the blocking checks release.yml runs:
 # types, biome, surface policy, vitest, the build, Windows `test:platform`,
 # Momo's Rust on Linux and Windows, all in parallel; the macOS checks
@@ -49,7 +52,7 @@ on:
   workflow_dispatch:
     inputs:
       batch:
-        description: "Run every Linux and Windows job a push to main runs, on this ref (a branch's verdict while it is worked on)"
+        description: "Run every Linux and Windows job a push to main runs, on this ref (a branch's, or dev's, full verdict on demand)"
         type: boolean
         default: false
       mac:
@@ -128,7 +131,8 @@ jobs:
 
   # Pre-flight: the same blocking checks release.yml runs (types, biome, surface
   # policy, vitest, Windows `test:platform`, macOS @smoke, `native` and
-  # `mac-native`), in parallel on every push to main, so a release finds
+  # `mac-native`), in parallel on every push to main (a push to dev runs
+  # `static` and `build` alone; release.yml is the single full gate), so a release finds
   # nothing red that a push did not already
   # show. A `release: vX.Y.Z` push also starts release.yml, which runs them
   # again before packaging, so the push run would only repeat them. A failed
@@ -188,7 +192,7 @@ jobs:
   check:
     name: check (${{ matrix.name }})
     needs: gate
-    if: "!cancelled() && !inputs.windows_candidate && (github.event_name != 'push' || (github.ref != 'refs/heads/main' || !startsWith(github.event.head_commit.message, 'release: v')))"
+    if: "!cancelled() && !inputs.windows_candidate && (github.event_name != 'push' || (github.ref == 'refs/heads/main' && !startsWith(github.event.head_commit.message, 'release: v')))"
     runs-on: ubuntu-latest
     timeout-minutes: ${{ startsWith(matrix.args, '--project=node') && 25 || 15 }}
     permissions:
@@ -264,7 +268,7 @@ jobs:
   native:
     name: native (${{ matrix.name }})
     needs: gate
-    if: "!cancelled() && !inputs.windows_candidate && (github.event_name != 'push' || (github.ref != 'refs/heads/main' || !startsWith(github.event.head_commit.message, 'release: v')))"
+    if: "!cancelled() && !inputs.windows_candidate && (github.event_name != 'push' || (github.ref == 'refs/heads/main' && !startsWith(github.event.head_commit.message, 'release: v')))"
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     permissions:
@@ -289,7 +293,7 @@ jobs:
   # at once (.github/actions/install), so every shard's install restores it and only checks it.
   win-native-bin:
     needs: gate
-    if: "!cancelled() && !inputs.windows_candidate && ((github.event_name == 'push' && (github.ref != 'refs/heads/main' || !startsWith(github.event.head_commit.message, 'release: v'))) || (github.event_name == 'workflow_dispatch' && (inputs.win_platform || inputs.batch)))"
+    if: "!cancelled() && !inputs.windows_candidate && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && !startsWith(github.event.head_commit.message, 'release: v')) || (github.event_name == 'workflow_dispatch' && (inputs.win_platform || inputs.batch)))"
     runs-on: windows-latest
     timeout-minutes: 30
     permissions:
@@ -323,7 +327,7 @@ jobs:
   win-platform:
     name: win-platform (${{ matrix.shard }}/3)
     needs: [gate, win-native-bin]
-    if: "!cancelled() && needs.win-native-bin.result == 'success' && ((github.event_name == 'push' && (github.ref != 'refs/heads/main' || !startsWith(github.event.head_commit.message, 'release: v'))) || (github.event_name == 'workflow_dispatch' && (inputs.win_platform || inputs.batch)))"
+    if: "!cancelled() && needs.win-native-bin.result == 'success' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && !startsWith(github.event.head_commit.message, 'release: v')) || (github.event_name == 'workflow_dispatch' && (inputs.win_platform || inputs.batch)))"
     runs-on: windows-latest
     # During a runner image rollout a shard can miss the producer cache and spend 17 min building before Vitest.
     timeout-minutes: 40
