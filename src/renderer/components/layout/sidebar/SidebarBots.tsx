@@ -408,7 +408,14 @@ export function SidebarBots({ entries, filtering }: { entries: readonly SidebarB
 								},
 							}}
 							className="omp-sidebar-bot-row"
-							leading={<BotAvatar bot={bot} mark={botMark(bot, fact)} size={28} working={fact.working} />}
+							leading={
+								<BotAvatar
+									bot={bot}
+									mark={botMark(bot, fact)}
+									size="var(--sc-bot-face, 28px)"
+									working={fact.working}
+								/>
+							}
 							onClick={() => openBotHome(bot)}
 							rowProps={{ "data-active": entry.current, "data-current": entry.current || undefined }}
 							secondary={

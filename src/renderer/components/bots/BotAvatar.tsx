@@ -32,7 +32,7 @@ export function BotAvatar({
 	className,
 }: {
 	bot: Pick<Bot, "name"> & { id?: string };
-	size?: number;
+	size?: number | string;
 	mark?: BotMark;
 	/** One of its chats is running. */
 	working?: boolean;

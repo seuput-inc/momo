@@ -774,7 +774,8 @@ html[data-shell="phone"][data-input="touch"] .omp-work-chip::after {
 }
 
 html[data-shell="phone"] .omp-work-chip:is([data-lines="2"], [data-lines="3"]) {
-	padding-block: var(--sc-space-1);
+	min-height: var(--sc-row-touch);
+	padding-block: var(--sc-space-0-5);
 	border-radius: var(--sc-radius-md);
 }
 
