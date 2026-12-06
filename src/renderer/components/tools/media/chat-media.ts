@@ -15,9 +15,8 @@ export type ChatMediaKind = "video" | "audio";
 /**
  * Files the chat shows as a card (FileCard.tsx) without playing: a picture,
  * a PDF's first page, a page in a sandbox, a document (Word, Excel,
- * PowerPoint, CSV/TSV and other Office files), and any other file a reply
- * hands over (`file`: an archive, an installer, a database, or a file it
- * links outside the project).
+ * PowerPoint, CSV/TSV and other Office files), and known binary files such as
+ * archives, installers and databases (`file`).
  */
 export type ChatFileKind = "image" | "pdf" | "html" | "document" | "file";
 export type ChatReferenceKind = ChatMediaKind | ChatFileKind;
@@ -149,26 +148,20 @@ export function referencedFiles(markdown: string): ChatFileReference[] {
 		prose.push(line);
 	}
 	const text = prose.join("\n");
-	const candidates: { index: number; href: string; linked: boolean }[] = [];
+	const candidates: { index: number; href: string }[] = [];
 	for (const match of text.matchAll(LINK)) {
-		if (!match[1]) candidates.push({ index: match.index, href: match[2] ?? "", linked: true });
+		if (!match[1]) candidates.push({ index: match.index, href: match[2] ?? "" });
 	}
-	for (const match of text.matchAll(DEFINITION))
-		candidates.push({ index: match.index, href: match[1] ?? "", linked: true });
+	for (const match of text.matchAll(DEFINITION)) candidates.push({ index: match.index, href: match[1] ?? "" });
 	for (const match of text.matchAll(CODE_SPAN)) {
 		const quoted = (match[1] ?? "").trim();
-		if (quoted && !/[\s*?{}$|<>;&]/.test(quoted))
-			candidates.push({ index: match.index, href: quoted, linked: false });
+		if (quoted && !/[\s*?{}$|<>;&]/.test(quoted)) candidates.push({ index: match.index, href: quoted });
 	}
 	const seen = new Set<string>();
 	const references: ChatFileReference[] = [];
-	for (const { href, linked } of candidates.sort((a, b) => a.index - b.index)) {
+	for (const { href } of candidates.sort((a, b) => a.index - b.index)) {
 		const path = localFilePath(href.startsWith("<") ? href.slice(1, -1) : href);
-		// A text file the reply links by an absolute path is one it hands over (`/tmp/report.md`), not code it
-		// cites: a citation carries a line, and one inside the tab's folder is dropped by ReplyFiles.
-		const handedOver =
-			path !== null && linked && isAbsoluteChatPath(path) && !/(?::\d+|#L\d+)$/.test(href) && !/[\\/]$/.test(path);
-		const kind = path ? (chatReferenceKind(path) ?? (handedOver ? "file" : null)) : null;
+		const kind = path ? chatReferenceKind(path) : null;
 		// `out/a.mp4` and `./out/a.mp4` are one file.
 		const key = path?.replace(/^(?:\.[\\/])+/, "") ?? "";
 		if (!path || !kind || seen.has(key)) continue;
