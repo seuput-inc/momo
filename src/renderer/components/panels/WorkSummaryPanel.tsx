@@ -16,12 +16,12 @@
  * Everything is read from what the app already keeps or asks git for: the repository reads repeat only when the
  * checkout's fingerprint moves, polled while the window shows (as the Changes view does).
  */
-import { Check, Circle, Globe, Minus, Square, SquareTerminal, X } from "lucide-react";
+import { Check, Circle, GitBranch, Globe, Minus, Square, SquareTerminal, X } from "lucide-react";
 import { useMemo, useState } from "react";
 import { useBackgroundJobs, useJobsRead } from "../../hooks/use-background-jobs";
-import { formatDuration } from "../../lib/format";
+import { formatAgo, formatDuration } from "../../lib/format";
 import { useT } from "../../lib/i18n";
-import { useNowTick } from "../../lib/now-tick";
+import { useMinuteTick, useNowTick } from "../../lib/now-tick";
 import { useTabRpc } from "../../lib/tab-rpc";
 import { useSessionStore } from "../../stores/session";
 import { toastError } from "../../stores/toast";
@@ -64,17 +64,21 @@ function WorktreeSection({ repository, cwd }: { repository: Repository; cwd: str
 	].filter((fact): fact is string => fact !== null);
 	return (
 		<PanelSection label={t("work.summary.worktree")} name="worktree">
-			<div className="flex min-w-0 items-center gap-2 font-mono text-sc-sm text-(--sc-text)">
+			<div className="flex min-h-5.5 min-w-0 items-center gap-2 font-mono text-sc-sm text-(--sc-text)">
+				<GitBranch aria-hidden className="size-(--sc-icon-sm) shrink-0 text-(--sc-text-subtle)" />
 				<span className="truncate" data-work-branch>
 					{changes ? (branch ?? t("work.summary.worktree.detached")) : "—"}
 				</span>
 			</div>
-			{facts.length > 0 && (
-				<p className="mt-1 truncate text-sc-xs text-(--sc-text-muted) tabular-nums" data-work-range>
-					{facts.join(" · ")}
-				</p>
-			)}
-			{cwd && <PathText className="mt-0.5 text-sc-2xs text-(--sc-text-subtle)" path={cwd} />}
+			{/* Under the branch's name, not its mark: the facts and the folder read as the branch's own lines. */}
+			<div className="ms-[calc(var(--sc-icon-sm)+0.5rem)] min-w-0">
+				{facts.length > 0 && (
+					<p className="mt-0.5 text-sc-xs text-pretty text-(--sc-text-muted) tabular-nums" data-work-range>
+						{facts.join(" · ")}
+					</p>
+				)}
+				{cwd && <PathText className="mt-0.5 text-sc-2xs text-(--sc-text-subtle)" path={cwd} />}
+			</div>
 		</PanelSection>
 	);
 }
@@ -135,7 +139,13 @@ function TodoSection() {
 						key={`${index}:${row.content}`}
 					>
 						<TodoMark status={row.status} />
-						<span className={row.status === "done" ? "truncate line-through" : "truncate"}>{row.content}</span>
+						<span
+							className={
+								row.status === "done" ? "truncate line-through decoration-(--sc-line-control)" : "truncate"
+							}
+						>
+							{row.content}
+						</span>
 					</li>
 				))}
 			</ul>
@@ -170,18 +180,21 @@ function ChangesSection({ repository }: { repository: Repository }) {
 						<li key={file.path}>
 							<ListRow
 								className="min-h-6.5 py-0 font-mono"
-								leading={<ChangeStatus status={statusName(file)} />}
+								leading={<ChangeStatus quiet status={statusName(file)} />}
 								meta={<ChangeCounts added={file.added} removed={file.removed} />}
 								onClick={openDiff}
 								rowProps={{ "data-work-file": file.path }}
 								size="sm"
 								title={
-									<>
-										<span className="text-(--sc-text-subtle)">
-											{slash >= 0 ? file.path.slice(0, slash + 1) : ""}
-										</span>
-										{file.path.slice(slash + 1)}
-									</>
+									// The file's own name never gives way: a long folder clips first, its end kept.
+									<span className="flex min-w-0">
+										{slash >= 0 && (
+											<span className="min-w-[3ch] shrink truncate text-(--sc-text-subtle) [direction:rtl]">
+												<bdi>{file.path.slice(0, slash + 1)}</bdi>
+											</span>
+										)}
+										<span className="max-w-full shrink-0 truncate">{file.path.slice(slash + 1)}</span>
+									</span>
 								}
 								titleText={file.path}
 							/>
@@ -225,7 +238,11 @@ function CheckRow({ check }: { check: LastCheck }) {
 		: check.durationMs !== undefined
 			? formatDuration(check.durationMs)
 			: undefined;
-	const word = t(`work.summary.check.${check.state}`);
+	// The receipt: how long it took and when it ended; the mark already says how it went.
+	const minute = useMinuteTick(!running);
+	const endedAt = check.durationMs !== undefined ? check.startedAt + check.durationMs : undefined;
+	const ended = !running && endedAt !== undefined ? formatAgo(endedAt, Math.max(minute, endedAt)) : "";
+	const word = running ? t("work.summary.check.running") : ended;
 	return (
 		<ListRow
 			className="min-h-6.5 py-0"
@@ -287,21 +304,28 @@ function PortRow({ server }: { server: DevServer }) {
 			<span className="min-w-0 truncate text-sc-xs text-(--sc-text-muted)" title={server.command}>
 				{server.command}
 			</span>
-			<span className="ml-auto flex shrink-0 items-center">
+			<span className="ml-auto flex shrink-0 items-center text-(--sc-text-subtle)">
 				<IconButton
+					className="text-inherit"
 					icon={<Globe />}
 					label={t("work.summary.port.preview")}
 					onClick={() => useUiStore.getState().openPreview(server.url)}
 					size="sm"
 				/>
 				<IconButton
+					className="text-inherit"
 					icon={<SquareTerminal />}
 					label={t("work.summary.port.terminal")}
 					onClick={() => useUiStore.getState().setPanelTab("terminal")}
 					size="sm"
 				/>
 				<IconButton
-					icon={<Square />}
+					className="text-inherit"
+					icon={
+						<span className="flex">
+							<Square aria-hidden className="size-2.5 fill-current" />
+						</span>
+					}
 					label={t("work.summary.port.stop")}
 					loading={stopping}
 					onClick={() => void stop()}

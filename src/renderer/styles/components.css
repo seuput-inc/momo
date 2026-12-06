@@ -1487,9 +1487,19 @@ html[data-input="touch"] [data-update-notice] {
 	padding-inline: 0;
 }
 
+/* A settled turn is one line at every width (sheets A1, B1, C1): its mark, what it was, a short hairline, what it did
+   in the quiet small figures, and the step toggle's chevron at the line's end. The narrow transcript's second line
+   (work-card.css) is for a running head, never for this one. */
 .omp-execution-group:not([data-state="running"]) > .omp-live-step > .omp-work-head {
 	grid-template-columns: var(--sc-icon-sm) minmax(0, max-content) minmax(0, 1fr);
-	padding-block: var(--sc-space-1);
+	align-items: center;
+	column-gap: var(--sc-space-2);
+	min-height: var(--sc-control-sm);
+	padding-block: 0;
+}
+
+.omp-execution-group:not([data-state="running"]) > .omp-live-step > .omp-work-head > .omp-work-status {
+	margin-block-start: 0;
 }
 
 .omp-execution-group:not([data-state="running"]) .omp-work-narrative {
@@ -1499,7 +1509,10 @@ html[data-input="touch"] [data-update-notice] {
 }
 
 .omp-execution-group:not([data-state="running"]) > .omp-live-step > .omp-work-head > .omp-work-head-side {
-	justify-content: space-between;
+	grid-column: auto;
+	justify-content: flex-start;
+	gap: var(--sc-space-1);
+	margin: 0;
 }
 
 /* The short hairline between what the turn was and what it did. */
@@ -1508,11 +1521,141 @@ html[data-input="touch"] [data-update-notice] {
 	flex: none;
 	width: var(--sc-hairline);
 	height: 12px;
+	margin-inline-end: var(--sc-space-1);
 	background: var(--sc-line-strong);
+}
+
+/* The toggle is the rest of the line: its facts start at the hairline, its chevron ends the line. */
+.omp-execution-group:not([data-state="running"])
+	> .omp-live-step
+	> .omp-work-head
+	> .omp-work-head-side
+	> .omp-execution-group-header {
+	flex: 1 1 0;
+	width: auto;
+	justify-content: space-between;
+	font-size: var(--sc-font-xs);
+}
+
+.omp-execution-group:not([data-state="running"]) .omp-summary-line {
+	flex-wrap: nowrap;
+	justify-content: flex-start;
+	font-variant-numeric: tabular-nums;
 }
 
 .omp-execution-group:not([data-state="running"]) .omp-execution-group-summary {
 	color: var(--sc-text-subtle);
+}
+
+/* The copy button waits for the pointer or the keyboard over the facts' end, just before the chevron, so every
+   settled line ends in its chevron at the same place; under a finger it always shows, after the chevron. */
+html:not([data-input="touch"])
+	.omp-execution-group:not([data-state="running"])
+	> .omp-live-step
+	> .omp-work-head
+	> .omp-work-head-side {
+	position: relative;
+}
+
+html:not([data-input="touch"])
+	.omp-execution-group:not([data-state="running"])
+	> .omp-live-step
+	> .omp-work-head
+	> .omp-work-head-side
+	> .omp-work-copy {
+	position: absolute;
+	inset-block-start: 50%;
+	inset-inline-end: var(--sc-space-6);
+	z-index: var(--sc-z-raised);
+	margin: 0;
+	translate: 0 -50%;
+	background: var(--sc-surface-canvas);
+}
+
+html:not([data-input="touch"])
+	.omp-execution-group:not([data-state="running"])
+	> .omp-live-step
+	> .omp-work-head:not(:hover, :focus-within)
+	.omp-work-copy {
+	opacity: 0;
+	pointer-events: none;
+}
+
+html[data-input="touch"]
+	.omp-execution-group:not([data-state="running"])
+	> .omp-live-step
+	> .omp-work-head
+	> .omp-work-head-side
+	> .omp-work-copy {
+	order: 1;
+	margin-inline-start: 0;
+}
+
+/* A running turn's title line keeps its clock and its chevron at its end at every width (sheets B1, B2, C1): on a
+   narrow transcript the sentence of counts steps aside (still said to a screen reader) instead of taking a line of
+   its own under the title. */
+@container omp-workspace (max-width: 48rem) {
+	.omp-execution-group[data-state="running"] > .omp-live-step > .omp-work-head {
+		grid-template-columns: var(--sc-icon-sm) minmax(0, 1fr) minmax(0, max-content);
+	}
+	.omp-execution-group[data-state="running"] > .omp-live-step > .omp-work-head > .omp-work-head-side {
+		grid-column: auto;
+		justify-content: flex-end;
+		margin-block-start: calc((var(--sc-work-head-line) - var(--sc-control-sm)) / 2);
+	}
+	.omp-execution-group[data-state="running"]
+		> .omp-live-step
+		> .omp-work-head
+		> .omp-work-head-side
+		.omp-summary-line {
+		position: absolute;
+		width: 1px;
+		height: 1px;
+		overflow: hidden;
+		clip-path: inset(50%);
+	}
+}
+
+/* A running turn's agents and its live command are lines on the spine: no fill, no frame, no pill. */
+.omp-execution-group .omp-work-card-button {
+	padding-inline: var(--sc-space-1-5);
+	border-radius: var(--sc-radius-sm);
+	background: transparent;
+}
+
+.omp-execution-group .omp-work-card-button:hover {
+	border-color: transparent;
+	background: var(--sc-hover);
+}
+
+.omp-execution-group .omp-work-card[data-open="true"] > .omp-work-card-button {
+	border-color: transparent;
+	background: var(--sc-selected);
+}
+
+.omp-execution-group .omp-work-card-role {
+	padding: 0;
+	border: 0;
+	background: transparent;
+	color: var(--sc-text-subtle);
+}
+
+.omp-execution-group .omp-work-stage .omp-bash-terminal {
+	border: 0;
+	border-radius: 0;
+	background: transparent;
+}
+
+.omp-execution-group .omp-work-stage .omp-bash-live .omp-bash-prompt {
+	padding-inline: var(--sc-space-1-5);
+	background: var(--sc-surface-canvas);
+	box-shadow: none;
+}
+
+.omp-execution-group .omp-work-stage .omp-bash-output {
+	padding-inline: var(--sc-space-1-5);
+	border-top: 0;
+	color: var(--sc-text-muted);
 }
 
 .omp-execution-group .omp-work-status[data-state="running"]::before,
