@@ -312,7 +312,7 @@ test(renameOnReopen, { tag: "@smoke" }, async () => {
 	await expect
 		.poll(() => reopened.evaluate(async () => (await window.omp?.tabs.list())?.find(tab => tab.active)?.sessionPath))
 		.toBe(session);
-	await expect(userBubbles.filter({ hasText: note }).locator("[data-agent-sent]")).toHaveText(
-		"Sent by an agent · Bea",
-	);
+	await expect(
+		reopened.locator("[data-agent-mail]").filter({ hasText: note }).locator("[data-agent-sent]"),
+	).toHaveText("Bea");
 });

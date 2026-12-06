@@ -7,7 +7,6 @@ import { A2UI_TOOL } from "../../../../resources/gui-bridge/modes/a2ui-contracts
 import { CI_MESSAGE_TYPE } from "../../../../resources/gui-bridge/modes/ci-watch-contracts";
 import { COMPUTER_USE_NOTICE_TYPE } from "../../../../resources/gui-bridge/modes/computer-use-contracts";
 import { MEMORY_RECALL_MESSAGE_TYPE } from "../../../../resources/gui-bridge/modes/memory-recall-contracts";
-import { parseAgentMessage } from "../../../shared/agent-control";
 import { extractFileMentions, replaceFileMentions, splitAttachedMentions } from "../../../shared/file-mentions";
 import type { AgentMessage, ImageContent, MessageContent, ToolCallContent } from "../../../shared/rpc-types";
 import { useShellInput } from "../../hooks/use-shell-mode";
@@ -22,7 +21,7 @@ import { forkSessionFromMessageInNewTab, isRenderableMessageText } from "../../l
 import { extractModelMentions, type ModelMentionChip } from "../../lib/model-mentions";
 import { claudeApiKeyLabel, modelProviderGroup } from "../../lib/model-provider-group";
 import { PREVIEW_SCROLL_LG } from "../../lib/preview";
-import { promptDisplayText } from "../../lib/prompt-text";
+import { promptDisplayText, readAgentPrompt, readMailPrefix } from "../../lib/prompt-text";
 import { useTabRpc } from "../../lib/tab-rpc";
 import { useSessionStore } from "../../stores/session";
 import { useRuntimeTabId } from "../../stores/session-runtime-context";
@@ -44,6 +43,7 @@ import { A2uiChatCard } from "../tools";
 import { isAbsoluteChatPath, referencedFiles } from "../tools/media/chat-media";
 import { ToolImage } from "../tools/media/ToolImage";
 import { type RunningIndicator, ToolCard } from "../tools/ToolCard";
+import { AgentCommunication } from "./AgentCommunication";
 import { ItemNote, isBotMail, QuietReply, useBotChat } from "./bots/bot-card-kind";
 import { quietMarker } from "./bots/quiet-turns";
 import { ChatMarkdown } from "./ChatMarkdown";
@@ -683,6 +683,35 @@ export const MessageBubble = memo(function MessageBubble({
 			? [{ type: "text", text: message.content }]
 			: [];
 	const isUser = message.role === "user";
+	const first = content[0];
+	const mail = isUser && first?.type === "text" ? readMailPrefix(first.text) : null;
+	if (mail) {
+		const remaining = mail.rest ? [{ type: "text" as const, text: mail.rest }, ...content.slice(1)] : [];
+		const gallery = messageGallery(content, t("chat.attachedImage"));
+		return (
+			<>
+				<AgentCommunication
+					id={mail.id ?? `mail:${message.timestamp}:${mail.from}`}
+					from={mail.from}
+					kind={mail.kind}
+					text={mail.body}
+				>
+					<MarkdownRenderer content={mail.body} />
+					{!mail.rest &&
+						content
+							.slice(1)
+							.map((part, i) =>
+								part.type === "image" ? (
+									<InlineImage key={i} gallery={gallery} image={part} />
+								) : part.type === "text" ? (
+									<MarkdownRenderer key={i} content={part.text} />
+								) : null,
+							)}
+				</AgentCommunication>
+				{remaining.length > 0 && <MessageBubble message={{ ...message, content: remaining }} />}
+			</>
+		);
+	}
 	const isAssistant = message.role === "assistant";
 	const isSteering = Boolean(message.steering);
 	// Stock renders nothing for a silent abort (pi-coding-agent session/transcript/transcript-render-helpers.ts):
@@ -695,7 +724,7 @@ export const MessageBubble = memo(function MessageBubble({
 	// Computed inline (no hook) because this component early-returns above.
 	// A message another session's agent sent arrives wrapped (`parseAgentMessage`): show its body and who sent it.
 	const agentMessages = isUser
-		? content.map(block => (block.type === "text" ? parseAgentMessage(block.text.trim()) : null))
+		? content.map(block => (block.type === "text" ? readAgentPrompt(block.text) : null))
 		: [];
 	const agentSent = agentMessages.find(agent => agent !== null) ?? null;
 	const userMentions = (() => {
@@ -754,9 +783,15 @@ export const MessageBubble = memo(function MessageBubble({
 	if (botChat && !stopped && quietMarker(message)) return <QuietReply text={messageText()} />;
 
 	if (isUser) {
-		return (
-			<div className="omp-user-turn group flex justify-end px-6 py-2.5">
-				<div className="omp-user-bubble relative min-w-0 rounded-(--sc-radius-xl) px-3.5 py-2.5 text-sc-lg text-(--sc-text)">
+		const prompt = (
+			<div className={agentSent ? "group min-w-0" : "omp-user-turn group flex justify-end px-6 py-2.5"}>
+				<div
+					className={
+						agentSent
+							? "relative min-w-0"
+							: "omp-user-bubble relative min-w-0 rounded-(--sc-radius-xl) px-3.5 py-2.5 text-sc-lg text-(--sc-text)"
+					}
+				>
 					{reaction ? (
 						<span
 							aria-label={reaction}
@@ -766,21 +801,12 @@ export const MessageBubble = memo(function MessageBubble({
 							{reaction}
 						</span>
 					) : null}
-					{(isSteering ||
-						message.promptFrom ||
-						message.fromOtherViewer ||
-						agentSent ||
-						userMentions.chips.length > 0) && (
+					{(isSteering || message.promptFrom || message.fromOtherViewer || userMentions.chips.length > 0) && (
 						<div className="mb-1.5 flex flex-wrap items-center gap-1.5">
 							{isSteering && <Badge variant="info">{t("chat.steering")}</Badge>}
 							{(message.promptFrom || message.fromOtherViewer) && (
 								<span data-prompt-from className="text-sc-xs text-(--sc-text-muted)">
 									{t("chat.promptFrom", { device: message.promptFrom ?? t("chat.promptFromOtherDevice") })}
-								</span>
-							)}
-							{agentSent && (
-								<span data-agent-sent className="text-sc-xs text-(--sc-text-muted)">
-									{agentSent.from ? t("chat.agentSentFrom", { session: agentSent.from }) : t("chat.agentSent")}
 								</span>
 							)}
 							{userMentions.chips.map((chip, chipIndex) => {
@@ -793,7 +819,7 @@ export const MessageBubble = memo(function MessageBubble({
 							})}
 						</div>
 					)}
-					<PromptFold foldKey={String(message.timestamp)} text={messageText()}>
+					<PromptFold foldKey={String(message.timestamp)} text={agentSent ? "" : messageText()}>
 						{userMentions.blocks.map((block, i) => {
 							if (block.type === "text") {
 								if (block.text.trim() === "") return null;
@@ -821,6 +847,18 @@ export const MessageBubble = memo(function MessageBubble({
 					timestamp={timestamp}
 				/>
 			</div>
+		);
+		return agentSent ? (
+			<AgentCommunication
+				id={`agent:${agentSent.session || agentSent.from}:${message.timestamp}`}
+				from={agentSent.from}
+				kind="message"
+				text={agentSent.body}
+			>
+				{prompt}
+			</AgentCommunication>
+		) : (
+			prompt
 		);
 	}
 
