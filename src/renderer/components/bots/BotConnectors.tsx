@@ -39,7 +39,6 @@ import {
 	Button,
 	Card,
 	CopyButton,
-	EmptyState,
 	Input,
 	ListRow,
 	MenuButton,
@@ -166,60 +165,46 @@ export function BotConnectorsSection({ bot }: { bot: Bot }) {
 	);
 	return (
 		<section className="flex flex-col gap-1" data-bot-connectors>
-			<SectionLabel action={connectors.length > 0 ? add : undefined}>{t("bots.connectors.title")}</SectionLabel>
-			{connectors.length === 0 ? (
-				<EmptyState
+			<SectionLabel action={add}>{t("bots.connectors.title")}</SectionLabel>
+			{connectors.map(connector => (
+				<ListRow
 					actions={
-						<Button data-bot-connectors-add onClick={() => setDialog({})} size="sm" variant="secondary">
-							{t("bots.connectors.addFirst")}
-						</Button>
+						<MenuButton
+							icon={<Trash2 />}
+							items={[
+								{
+									id: "edit",
+									label: t("bots.connectors.edit"),
+									onSelect: () => setDialog({ service: setupOf(connector), connector }),
+								},
+								{
+									id: "remove",
+									label: t("bots.connectors.remove"),
+									danger: true,
+									onSelect: () =>
+										void command({
+											action: "disconnect",
+											id: bot.id,
+											schedule: connector.schedule.id,
+										}).catch((error: unknown) =>
+											toastError({ title: t("bots.connectors.saveFailed"), error }),
+										),
+								},
+							]}
+							label={t("bots.connectors.menu")}
+							size="sm"
+							variant="ghost"
+						/>
 					}
-					size="row"
-					title={t("bots.connectors.empty", { name: bot.name })}
+					rowProps={{ "data-bot-connector": connector.service }}
+					key={connector.schedule.id}
+					leading={ICONS[connector.service]}
+					meta={connector.schedule.enabled ? whoLabel(t, connector) : t("bots.connectors.off")}
+					onClick={() => setDialog({ service: setupOf(connector), connector })}
+					size="sm"
+					title={`${t(`bots.connectors.service.${connector.service}`)} · ${placeOf(connector, apps, trackers)}`}
 				/>
-			) : (
-				connectors.map(connector => (
-					<ListRow
-						actions={
-							<MenuButton
-								icon={<Trash2 />}
-								items={[
-									{
-										id: "edit",
-										label: t("bots.connectors.edit"),
-										onSelect: () => setDialog({ service: setupOf(connector), connector }),
-									},
-									{
-										id: "remove",
-										label: t("bots.connectors.remove"),
-										danger: true,
-										onSelect: () =>
-											void command({
-												action: "disconnect",
-												id: bot.id,
-												schedule: connector.schedule.id,
-											}).catch((error: unknown) =>
-												toastError({ title: t("bots.connectors.saveFailed"), error }),
-											),
-									},
-								]}
-								label={t("bots.connectors.menu")}
-								size="sm"
-								variant="ghost"
-							/>
-						}
-						rowProps={{ "data-bot-connector": connector.service }}
-						description={<HowToAsk bot={bot} connector={connector} />}
-						descriptionLines={2}
-						key={connector.schedule.id}
-						leading={ICONS[connector.service]}
-						meta={connector.schedule.enabled ? whoLabel(t, connector) : t("bots.connectors.off")}
-						onClick={() => setDialog({ service: setupOf(connector), connector })}
-						size="sm"
-						title={`${t(`bots.connectors.service.${connector.service}`)} · ${placeOf(connector, apps, trackers)}`}
-					/>
-				))
-			)}
+			))}
 			{dialog && (
 				<ConnectorDialog
 					apps={apps}

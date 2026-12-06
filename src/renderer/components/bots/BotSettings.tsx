@@ -3,13 +3,7 @@
  * page's Settings tab and Settings › Bots both show (FK-B49), with drill-in pages for its soul, its memory and who can
  * ask it. Escape on a page goes back.
  *
- * - Root: its name; Agent (model, routines run without asking, the approval mode its
- *   chats start in (`BotGeneralSettings.tsx:97-163`, Same as chats or one mode), where it runs and its folder, Active
- *   = not paused, with the paused banner's words: FK-B23, B24, B25); Schedule (Look around: on, how often, weekdays
- *   only, what to look for, Orca's `bot-look-around.ts:42-62`; Memory upkeep with its time); Items (stale after);
- *   Soul and memory; Access (who can ask, its skills, the projects whose skills its chats load, this computer's MCP
- *   servers and which of them its chats may use: Orca's `bot-host-mcp-access.ts` opt-in, narrowed per server); Package (export to a file); Notifications (needs permission, task complete, couldn't finish: FK-B26,
- *   FS77); Delete bot (after previewing what goes, FK-B50).
+ * - Root: name, activity, folder, schedules, items, access, package, notifications and deletion.
  * - Soul and Memory (`BotSoulEditor.tsx`, `BotFileChangedNotice.tsx`, FK-B21, FS72, FS73, FK-B22): read or edit the
  *   file; saved on Save or ⌘S; a file changed on disk under an edit asks Keep mine or Use theirs; Memory lists its
  *   topic files and the archive.
@@ -39,7 +33,6 @@ import {
 import { useEffect, useId, useState } from "react";
 import { BOT_HOST_MCP_MAX, BOT_SKILL_PROJECTS_MAX, LOOK_EVERY, LOOK_FOCUS_MAX } from "../../../shared/bot-limits";
 import { BOT_QUIET_KINDS, type Bot, type BotFile, type BotQuietKind, type BotsRequest } from "../../../shared/bots";
-import { APPROVAL_MODES } from "../../../shared/tool-approval";
 import { useT } from "../../lib/i18n";
 import { isImeKeyEvent } from "../../lib/ime";
 import { MarkdownRenderer } from "../../lib/markdown";
@@ -66,7 +59,6 @@ import {
 	TextArea,
 	TextEditor,
 } from "../common";
-import { ModelValueSelect } from "../settings/ModelValueSelect";
 import { exportBot } from "./BotActionsMenu";
 import { BotAvatar } from "./BotAvatar";
 import { BotConnectorsSection } from "./BotConnectors";
@@ -112,7 +104,6 @@ function BotHostMcp({ bot, update }: { bot: Bot; update: ReturnType<typeof useUp
 		<div className="flex flex-col gap-1" data-bot-host-mcp>
 			<SwitchField
 				checked={allowed === null}
-				description={t("bots.settings.hostMcpAllHint")}
 				label={t("bots.settings.hostMcpAll")}
 				onCheckedChange={all => update({ hostMcp: all ? null : [] })}
 			/>
@@ -187,7 +178,7 @@ function BotSettingsRoot({
 	const quietToggle = (kind: BotQuietKind, on: boolean) =>
 		update({ quiet: on ? bot.quiet.filter(known => known !== kind) : [...bot.quiet, kind] });
 	return (
-		<div className="flex flex-col gap-5 p-4" data-bot-settings={bot.id}>
+		<div className="@container flex min-w-0 flex-col gap-5 p-4" data-bot-settings={bot.id}>
 			{bot.paused && (
 				<Banner
 					actions={
@@ -198,7 +189,7 @@ function BotSettingsRoot({
 					data-bot-paused-banner
 					variant="warning"
 				>
-					{t("bots.paused.banner")}
+					{t("bots.row.paused")}
 				</Banner>
 			)}
 			<Card className="flex items-center gap-3" padding="md">
@@ -221,49 +212,27 @@ function BotSettingsRoot({
 
 			<section className="flex flex-col gap-2">
 				<SectionLabel>{t("bots.settings.agent")}</SectionLabel>
-				<div className="flex flex-col gap-1.5">
-					<FieldLabel as="label" htmlFor={`${id}-model`}>
-						{t("bots.new.model")}
-					</FieldLabel>
-					<ModelValueSelect
-						id={`${id}-model`}
-						kind="model"
-						onCommit={value => update({ model: value || null })}
-						placeholder={t("bots.new.modelDefault")}
-						value={bot.model ?? ""}
-					/>
-				</div>
-				<SwitchField
-					checked={bot.autoApprove}
-					description={t("bots.settings.autoApproveHint")}
-					label={t("bots.settings.autoApprove")}
-					onCheckedChange={autoApprove => update({ autoApprove })}
-				/>
-				<Select
-					data-bot-chat-approval
-					disabled={Boolean(bot.device)}
-					hint={t("bots.settings.chatApprovalHint")}
-					label={t("bots.settings.chatApproval")}
-					onChange={event =>
-						update({ chatApproval: APPROVAL_MODES.find(mode => mode === event.target.value) ?? null })
-					}
-					options={[
-						{ value: "", label: t("bots.settings.chatApprovalSame") },
-						...APPROVAL_MODES.map(mode => ({ value: mode, label: t(`input.approval.${mode}`) })),
-					]}
-					value={bot.chatApproval ?? ""}
-				/>
 				<SwitchField
 					checked={!bot.paused}
-					description={t("bots.settings.activeHint")}
 					label={t("bots.settings.active")}
 					onCheckedChange={active => update({ paused: !active })}
 				/>
-				<div className="flex items-center gap-2 text-sc-sm" data-bot-computer>
-					<Laptop aria-hidden className="size-(--sc-icon-md) shrink-0 text-(--sc-text-muted)" />
-					<span className="shrink-0">{t("bots.settings.thisComputer")}</span>
-					<PathText className="min-w-0 flex-1 text-sc-xs text-(--sc-text-muted)" path={bot.folder} />
+				<div
+					className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1 text-sc-sm @md:grid-cols-[auto_minmax(0,1fr)_auto]"
+					data-bot-computer
+				>
+					<span className="flex items-center gap-2">
+						<Laptop aria-hidden className="size-(--sc-icon-md) shrink-0 text-(--sc-text-muted)" />
+						{t("bots.settings.thisComputer")}
+					</span>
+					<span
+						className="col-span-full row-start-2 min-w-0 truncate font-mono text-sc-xs text-(--sc-text-muted) select-text @md:col-span-1 @md:col-start-2 @md:row-start-1"
+						title={bot.folder}
+					>
+						{bot.folder}
+					</span>
 					<Button
+						className="col-start-2 row-start-1 @md:col-start-3"
 						icon={<Copy />}
 						onClick={() =>
 							void navigator.clipboard
@@ -283,7 +252,6 @@ function BotSettingsRoot({
 				<SectionLabel>{t("bots.settings.schedule")}</SectionLabel>
 				<SwitchField
 					checked={lookOn}
-					description={bot.home ? t("bots.settings.lookAroundHint") : t("bots.settings.lookAroundWaits")}
 					label={t("bots.settings.lookAround")}
 					onCheckedChange={on => update({ lookAround: { on } })}
 				/>
@@ -314,25 +282,23 @@ function BotSettingsRoot({
 									if (focus.trim() !== (look?.focus ?? "")) update({ lookAround: { focus: focus.trim() } });
 								}}
 								onChange={event => setFocus(event.target.value)}
-								placeholder={t("bots.settings.lookFocusPlaceholder")}
 								rows={2}
 								value={focus}
 							/>
 						</div>
 					</div>
 				)}
-				<div className="flex items-center gap-2">
+				<div className="grid min-w-0 gap-2 @md:grid-cols-[minmax(0,1fr)_auto] @md:items-center">
 					<SwitchField
 						checked={bot.tidy !== null}
 						className="min-w-0 flex-1"
-						description={!bot.home ? t("bots.settings.needsHome") : t("bots.settings.tidyHint")}
 						disabled={!bot.home}
 						label={t("bots.settings.tidy")}
 						onCheckedChange={on => update({ tidy: { on, time: tidyTime } })}
 					/>
 					<Input
 						aria-label={t("bots.settings.time", { name: t("bots.settings.tidy") })}
-						className="w-28"
+						className="min-w-0 @md:w-36"
 						controlSize="sm"
 						disabled={!bot.home}
 						onBlur={() => {
@@ -400,7 +366,6 @@ function BotSettingsRoot({
 					}
 				/>
 				<ListRow
-					description={t("bots.settings.skillsHint")}
 					leading={<BookOpen aria-hidden className="size-(--sc-icon-md) text-(--sc-text-muted)" />}
 					onClick={() =>
 						void openBotHome(bot)
@@ -416,7 +381,6 @@ function BotSettingsRoot({
 					<>
 						<div className="flex flex-col gap-1" data-bot-skill-projects>
 							<FieldLabel>{t("bots.settings.skillProjects")}</FieldLabel>
-							<p className="text-sc-md text-(--sc-text-muted)">{t("bots.settings.skillProjectsHint")}</p>
 							{(bot.skillProjects ?? []).map(project => (
 								<ListRow
 									actions={
@@ -456,7 +420,6 @@ function BotSettingsRoot({
 							</Button>
 						</div>
 						<ListRow
-							description={t("bots.settings.mcpHint")}
 							leading={<Plug aria-hidden className="size-(--sc-icon-md) text-(--sc-text-muted)" />}
 							onClick={() => useUiStore.getState().openSettings("tools:mcp")}
 							size="sm"
@@ -472,7 +435,6 @@ function BotSettingsRoot({
 				<section className="flex flex-col gap-1">
 					<SectionLabel>{t("bots.settings.package")}</SectionLabel>
 					<ListRow
-						description={t("bots.settings.exportHint")}
 						leading={<FileDown aria-hidden className="size-(--sc-icon-md) text-(--sc-text-muted)" />}
 						onClick={() => void exportBot(bot)}
 						size="sm"
@@ -487,7 +449,6 @@ function BotSettingsRoot({
 				{BOT_QUIET_KINDS.map(kind => (
 					<SwitchField
 						checked={!bot.quiet.includes(kind)}
-						description={t(`bots.settings.notify.${kind}Hint`)}
 						key={kind}
 						label={t(`bots.settings.notify.${kind}`)}
 						onCheckedChange={on => quietToggle(kind, on)}
@@ -654,9 +615,7 @@ function BotFilePage({ bot, file, onBack }: { bot: Bot; file: "SOUL.md" | "MEMOR
 					value={draft}
 				/>
 			)}
-			<p className="text-sc-md text-(--sc-text-muted)">
-				{t("bots.file.count", { lines, words })} · {t("bots.file.doubleClick")}
-			</p>
+			<p className="text-sc-md text-(--sc-text-muted)">{t("bots.file.count", { lines, words })}</p>
 			{file === "MEMORY.md" && read && read.topics.length > 0 && (
 				<section className="flex flex-col gap-1">
 					<SectionLabel>{t("bots.file.topics")}</SectionLabel>
@@ -704,7 +663,6 @@ function BotAccessPage({ bot, onBack }: { bot: Bot; onBack: () => void }) {
 							? t("bots.access.summaryYou", { bot: bot.name })
 							: t("bots.access.summary", { bot: bot.name, devices: names.join(", ") })}
 				</p>
-				<p className="mt-1 text-sc-md text-(--sc-text-muted)">{t("bots.access.what")}</p>
 				{(bot.allPaired || names.length > 0) && (
 					<Button className="mt-2" onClick={() => update({ reach: [] })} size="sm" variant="ghost">
 						{t("bots.access.onlyMe")}
