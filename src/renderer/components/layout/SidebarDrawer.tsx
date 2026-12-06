@@ -114,7 +114,7 @@ export function SidebarDrawer() {
 				data-drawer-panel=""
 				ref={panelRef}
 			>
-				{Sidebar && <Sidebar />}
+				{Sidebar && <Sidebar drawer rail />}
 			</div>
 		</div>
 	);

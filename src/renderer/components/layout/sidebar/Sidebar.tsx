@@ -12,6 +12,7 @@ import {
 	FolderOpen,
 	FolderPlus,
 	GitFork,
+	Monitor,
 	MoreHorizontal,
 	PanelLeftClose,
 	Pin,
@@ -127,8 +128,10 @@ import { type SessionTab, tabAutoTitle, useTabsStore } from "../../../stores/tab
 import { toast, toastError } from "../../../stores/toast";
 import { type PanelTab, useUiStore } from "../../../stores/ui";
 import { webRuntime } from "../../../web/runtime";
+import { BotAvatar } from "../../bots/BotAvatar";
 import { BotHomeIcon, BotHomeRow } from "../../bots/BotHomeRow";
 import { isOwnedLocalBotTab, openBotChat, openBotDialog } from "../../bots/bot-launch";
+import { botPageKey } from "../../bots/bot-page";
 import {
 	type BotChatFacts,
 	botFacts,
@@ -201,7 +204,9 @@ import { SidebarFoldSummary } from "./SidebarFoldSummary";
 import { SidebarNav } from "./SidebarNav";
 
 // The rail beside the list is part of the list's chunk (sidebar-chunk.ts): never on a phone's first screen.
-export { SidebarRail } from "./SidebarRail";
+import { SidebarRail } from "./SidebarRail";
+
+export { SidebarRail };
 
 import { useListFocusHandoff } from "./list-focus-handoff";
 import { SidebarOptions } from "./SidebarOptions";
@@ -229,7 +234,7 @@ import { openSidebarCustomize } from "./sidebar-customize";
 import { CHILD_TOKEN, hasFamilyChip, isShownOpened, openedChildStatus, reviewKey } from "./sidebar-family";
 import { useCustomizeSidebarItem, useHelpItems } from "./sidebar-help";
 import { SidebarHoldContext, useHeld, usePointingAt } from "./sidebar-hold";
-import { SESSION_LIST_ID } from "./sidebar-rail";
+import { type DrawerScope, SESSION_LIST_ID } from "./sidebar-rail";
 import { useSidebarListMotion } from "./use-sidebar-list-motion";
 
 /**
@@ -324,7 +329,7 @@ const RAIL_PIN_ROWS: Record<Exclude<FooterPin, "usage">, { icon: typeof Bot; ope
 
 /**
  * Footer: the pinned shortcuts. Where the rail docks beside the list, Settings and Help are the rail's foot (Orca's
- * account button); in a phone's drawer, which has no rail, Settings with the Help menu closes the footer's row.
+ * account button).
  */
 function SidebarFooter({ rail }: { rail: boolean }) {
 	const t = useT();
@@ -409,9 +414,17 @@ function focusRovingItem(item: HTMLElement) {
  * Sessions-first sidebar and the app's only session navigator: the left side's second level, beside the rail
  * (SidebarRail.tsx) where it docks: one search, sessions grouped by project and then the Chats section (oldest first, a
  * new session at the bottom; status as icon + text; every open tab keeps a row), and a footer with the pinned shortcuts.
- * In a drawer (`rail` false) it also holds the nav cells and Settings with Help, the rail's.
+ * An open drawer includes the rail and lets a device or bot narrow the list.
  */
-export function Sidebar({ desktopChrome = false, rail = false }: { desktopChrome?: boolean; rail?: boolean } = {}) {
+export function Sidebar({
+	desktopChrome = false,
+	rail = false,
+	drawer = false,
+}: {
+	desktopChrome?: boolean;
+	rail?: boolean;
+	drawer?: boolean;
+} = {}) {
 	const tabRpc = useTabRpc();
 	const t = useT();
 	// The focus across a switch between this list and the drawer's (list-focus-handoff.ts).
@@ -445,6 +458,7 @@ export function Sidebar({ desktopChrome = false, rail = false }: { desktopChrome
 	const [defaultWorkspace, setDefaultWorkspace] = useState<string | null>(
 		() => snapshots().read<string>("panel", snapshotNs(), "workspace")?.value ?? null,
 	);
+	const [drawerScope, setDrawerScope] = useState<DrawerScope | null>(null);
 	const [filter, setFilter] = useState("");
 	const switchPendingTo = useSessionStore(s => s.switchPending?.toId ?? null);
 	// Resizable docked column; the width persists like every other chrome pref. What is drawn is that width fitted beside
@@ -3139,8 +3153,58 @@ export function Sidebar({ desktopChrome = false, rail = false }: { desktopChrome
 			size="sm"
 		/>
 	);
+	const deviceItem = (id: string, label: string) => ({
+		id: `device:${id}` as const,
+		label,
+		icon: (
+			<span className="flex min-w-0 flex-col items-center">
+				<Monitor className="size-4" />
+				<span className="text-sc-2xs">
+					{label
+						.trim()
+						.split(/\s+/u)
+						.slice(0, 2)
+						.map(word => Array.from(word)[0])
+						.join("")
+						.toLocaleUpperCase()}
+				</span>
+			</span>
+		),
+	});
+	const scopeItems: { id: DrawerScope; label: string; icon: ReactNode }[] = drawer
+		? [
+				deviceItem(LOCAL_DEVICE, selfName || t("remote.sidebar.thisDevice")),
+				...sectionHosts.map(host => deviceItem(host.deviceId, host.name)),
+				...(botsShown
+					? bots
+							.filter(bot => !hidePausedBots || !bot.paused)
+							.map(bot => ({
+								id: `bot:${botPageKey(bot.id, bot.device)}` as const,
+								label: bot.name,
+								icon: <BotAvatar bot={bot} size={22} />,
+							}))
+					: []),
+			]
+		: [];
+	const selected = scopeItems.find(item => item.id === drawerScope);
+	const botScope = selected?.id.startsWith("bot:");
 	return (
 		<>
+			{drawer && (
+				<SidebarRail
+					drawer={{
+						items: scopeItems,
+						selected: selected?.id ?? null,
+						select: scope => {
+							setDrawerScope(scope);
+							setFilter("");
+							if (scope?.startsWith("device:"))
+								useSidebarFolds.getState().setDeviceFolded(scope.slice(7), false);
+							listRef.current?.scrollTo(0, 0);
+						},
+					}}
+				/>
+			)}
 			<aside
 				aria-label={t("sidebar.label")}
 				id={SESSION_LIST_ID}
@@ -3152,7 +3216,7 @@ export function Sidebar({ desktopChrome = false, rail = false }: { desktopChrome
 					<div className="omp-sidebar-header flex h-(--sc-topbar-h) shrink-0 items-center gap-1 px-3">
 						<span className="omp-sidebar-brand flex min-w-0 flex-1 items-center gap-2 pl-1.5 text-sc-md font-semibold text-(--sc-text)">
 							<BrandMark size={18} />
-							<span className="truncate">Momo</span>
+							<span className="truncate">{selected?.label ?? "Momo"}</span>
 						</span>
 						{palette}
 						<IconButton
@@ -3211,7 +3275,7 @@ export function Sidebar({ desktopChrome = false, rail = false }: { desktopChrome
 							/>
 						)}
 					</div>
-					{/* The pages are the rail's where it docks beside the list; a phone's drawer keeps them here. */}
+					{/* Standalone lists include their own page navigation. */}
 					{!rail && <SidebarNav />}
 				</div>
 
@@ -3237,48 +3301,52 @@ export function Sidebar({ desktopChrome = false, rail = false }: { desktopChrome
 					data-sidebar-held-back={rowsHeldBack}
 				>
 					<SidebarHoldContext.Provider value={pointing}>
-						{botsShown && <SidebarBots entries={botEntries} filtering={query.length > 0} />}
+						{botScope &&
+							botEntries.find(({ bot }) => `bot:${botPageKey(bot.id, bot.device)}` === selected?.id)?.chats}
+						{!selected && botsShown && <SidebarBots entries={botEntries} filtering={query.length > 0} />}
 						{/* One tree whether or not a host is paired, so pairing (or the host list's first read at launch)
 					    never remounts this device's list. */}
-						<SidebarDeviceSections
-							sections={[
-								{
-									id: LOCAL_DEVICE,
-									label: t("remote.sidebar.thisDevice"),
-									node: (
-										<div
-											aria-label={sectionHosts.length > 0 ? t("remote.sidebar.thisDevice") : undefined}
-											data-sidebar-local-device
-											ref={localMotionRef}
-											role={sectionHosts.length > 0 ? "region" : undefined}
-										>
-											{sectionHosts.length > 0 && (
-												<SidebarLocalHeader
-													foldAll={localFoldAll}
-													onAddProject={() => void openProjectFolder()}
-													summary={localFoldSummary}
-												/>
-											)}
-											{localList}
-										</div>
-									),
-								},
-								...sectionHosts.map(host => ({
-									id: host.deviceId,
-									label: host.name,
-									node: (
-										<SidebarDeviceSection
-											host={host}
-											selectionOf={selectionOf}
-											childForTab={remoteFamilyChildFor}
-											onNewChat={startChat}
-											pending={host.pending === true}
-											query={query}
-										/>
-									),
-								})),
-							]}
-						/>
+						{!botScope && (
+							<SidebarDeviceSections
+								sections={[
+									{
+										id: LOCAL_DEVICE,
+										label: t("remote.sidebar.thisDevice"),
+										node: (
+											<div
+												aria-label={sectionHosts.length > 0 ? t("remote.sidebar.thisDevice") : undefined}
+												data-sidebar-local-device
+												ref={localMotionRef}
+												role={sectionHosts.length > 0 ? "region" : undefined}
+											>
+												{sectionHosts.length > 0 && (
+													<SidebarLocalHeader
+														foldAll={localFoldAll}
+														onAddProject={() => void openProjectFolder()}
+														summary={localFoldSummary}
+													/>
+												)}
+												{localList}
+											</div>
+										),
+									},
+									...sectionHosts.map(host => ({
+										id: host.deviceId,
+										label: host.name,
+										node: (
+											<SidebarDeviceSection
+												host={host}
+												selectionOf={selectionOf}
+												childForTab={remoteFamilyChildFor}
+												onNewChat={startChat}
+												pending={host.pending === true}
+												query={query}
+											/>
+										),
+									})),
+								].filter(section => !selected || selected.id === `device:${section.id}`)}
+							/>
+						)}
 					</SidebarHoldContext.Provider>
 				</div>
 
