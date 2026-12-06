@@ -477,8 +477,7 @@ jobs:
       # The Tauri host (system WebView) and the pinned Node for the package (the tauri-shell action: a cached build).
       - uses: ./.github/actions/tauri-shell
       # The pinned, signed Brave runtime Preview browses with (resources/preview-browser.json); packaging verifies it.
-      - name: Stage the Preview browser
-        run: bun scripts/stage-preview-browser.ts
+      - uses: ./.github/actions/stage-preview-browser
       - run: bun run build
       # The memory binary, built or restored from its cache and checked, as in release.yml's win job.
       - id: memory-cache
@@ -613,6 +612,7 @@ jobs:
       - uses: ./.github/actions/install
         with:
           native: "true"
+          native-profile: test
           builder: "true"
       # The Tauri host (system WebView) and the pinned Node: the packaged app and every e2e launch them (the tauri-shell
       # action: a cached build). Built with test-automation: Playwright attaches to WebView2's DevTools port, which only
@@ -623,11 +623,24 @@ jobs:
           test-automation: "true"
       - if: inputs.windows_candidate != ''
         uses: ./.github/actions/install-omp
-      # The pinned, signed Brave runtime Preview browses with; packaging verifies it, and the unpackaged host the e2e
-      # launches finds it under resources/preview-browser/<platform>-<arch>.
-      - name: Stage the Preview browser
-        run: bun scripts/stage-preview-browser.ts
-      - run: bun run build
+      # Build out/ concurrently with Preview browser staging, agent-desktop unpack and Playwright Chromium install
+      # (none depends on another; overlaps ~31 s of network/unpack I/O with the ~89 s Windows bundle build).
+      - name: Build app bundle and stage browsers and agent-desktop
+        shell: bash
+        run: |
+          set -euo pipefail
+          bun scripts/stage-preview-browser.ts &
+          pid_preview=$!
+          bun run build:agent-desktop &
+          pid_agent=$!
+          bunx playwright install chromium &
+          pid_pw=$!
+          status=0
+          bun run build || status=$?
+          wait "$pid_preview" || status=$?
+          wait "$pid_agent" || status=$?
+          wait "$pid_pw" || status=$?
+          exit "$status"
       # The memory binary, built or restored from its cache and checked, as in release.yml's win job.
       - id: memory-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -653,8 +666,6 @@ jobs:
       - if: steps.memory-cache.outputs.cache-hit == 'true'
         name: Check the cached memory binary
         run: bun run build:memory -- --check
-      - name: Unpack the pinned agent-desktop
-        run: bun run build:agent-desktop
       # e2e/first-launch-window.e2e.ts launches dist/win-unpacked/Momo.exe, the packaged app whose memory sets its
       # real ai-memory service up (an unpacked dev run only reports), as release.yml's win job does after packaging.
       - name: Package (unpacked)
@@ -682,8 +693,6 @@ jobs:
       - name: omp update while omp runs
         if: inputs.windows_candidate == ''
         run: bun scripts/omp-update-lock-check.ts
-      - name: Playwright browsers
-        run: bunx playwright install chromium
       - name: Playwright e2e
         if: inputs.windows_candidate == ''
         env:

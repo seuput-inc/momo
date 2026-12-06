@@ -319,8 +319,10 @@ async function main(): Promise<void> {
 		});
 	}
 	if (args.includes("--no-dmg")) return;
-	// The legacy update feed (release.yml's LEGACY_UPDATE_FEED) also wants the ZIP.
-	const targets = args.includes("--legacy-zip") ? ["dmg", "zip"] : ["dmg"];
+	// The legacy update feed (release.yml's LEGACY_UPDATE_FEED) also wants the ZIP (and blockmap);
+	// ordinary releases ship only the DMG with update metadata in release notes, so skip the ~27 s blockmap pass.
+	const legacyZip = args.includes("--legacy-zip");
+	const targets = legacyZip ? ["dmg", "zip"] : ["dmg"];
 	const builder = spawnSync(
 		"bunx",
 		[
@@ -330,6 +332,7 @@ async function main(): Promise<void> {
 			"--arm64",
 			"--publish",
 			"never",
+			...(legacyZip ? [] : ["-c.dmg.writeUpdateInfo=false"]),
 			...(version ? [`-c.extraMetadata.version=${version}`] : []),
 			"--prepackaged",
 			app,
