@@ -172,6 +172,9 @@ pub(super) enum HostBotCall {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ControlTab {
+    /// Verified by the host while the tab still held its native conversation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_handle: Option<crate::agent::types::ResumeHandle>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bot_chat_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -301,6 +304,15 @@ pub struct ScheduledRetry {
 }
 
 impl ControlTab {
+    pub(super) fn recovering(&self) -> bool {
+        self.resuming
+            || self.cut_off.is_some()
+            || self.settling
+            || self.awaiting_connection
+            || self.scheduled_retry.is_some()
+            || self.retry_saga.is_some()
+    }
+
     pub(super) fn answering_bot_id(&self) -> Option<&str> {
         match &self.host_bot_call {
             Some(HostBotCall::Answer(id)) => Some(id),
@@ -383,6 +395,9 @@ pub struct OpenElsewhere {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StoredSession {
+    /// Verified by the host while the tab still held its native conversation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_handle: Option<crate::agent::types::ResumeHandle>,
     pub id: String,
     pub path: String,
     #[serde(default)]
@@ -743,6 +758,8 @@ pub struct SessionStateInfo {
     pub model: Option<ModelInfo>,
     #[serde(default)]
     pub is_streaming: bool,
+    #[serde(default)]
+    pub is_compacting: bool,
     #[serde(default)]
     pub is_settled: Option<bool>,
     #[serde(default)]

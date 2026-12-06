@@ -449,7 +449,7 @@ impl AgentControl {
                     // delete of its own needing no card).
                     && (args.mine != Some(true)
                         || held.contains(row.path.as_str())
-                        || self.own_closed(&state, caller, &row.path, row.device.as_deref()))
+                        || self.own_closed(&state, caller, row))
             })
             .collect();
         // Newest first; the sort is stable, as `Array.prototype.sort` is.

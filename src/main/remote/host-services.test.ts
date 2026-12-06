@@ -2047,7 +2047,11 @@ describe("LocalHostServices", () => {
 		await open();
 		const latest = TabRunArg.parse(x.tabEvents().findLast(event => event.name === "run")?.arg).hostTurn;
 		expect(sidecar.disposed).toBe(false);
-		expect(await close(latest)).toBe(true);
+		sidecar.emit("events", [{ type: "agent_start" }]);
+		sidecar.setStatus("exited");
+		const exit = TabStatusArg.parse(x.tabEvents().findLast(event => event.name === "status")?.arg).hostTurn;
+		expect(await close(latest)).toBe(false);
+		expect(await close(exit)).toBe(true);
 		expect(sidecar.disposed).toBe(true);
 		expect(await close(null)).toBe(true);
 	});
@@ -3267,6 +3271,11 @@ describe("LocalHostServices", () => {
 		sidecar?.emit("events", [{ type: "agent_end" }]);
 		await stopping;
 		// The delete the user already confirmed now goes through.
+		await expect(services.call(x.peer, "sessions.deleteIfClosed", { sessionPath: "/s/y.jsonl" }, x)).rejects.toThrow(
+			"[session_open_in_tab]",
+		);
+		expect(sidecars[0]?.disposed).toBe(false);
+		expect(deleteSession).not.toHaveBeenCalled();
 		const deleting = services.call(x.peer, "sessions.delete", { sessionPath: "/s/y.jsonl" }, x);
 		await new Promise<void>(resolve => setImmediate(resolve));
 		sidecar?.exited.resolve();

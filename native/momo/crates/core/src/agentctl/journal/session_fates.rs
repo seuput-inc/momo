@@ -24,6 +24,7 @@ const FATE_IDS_MAX: usize = 24;
 /// A session an id named, as it was when it went.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct FatedSession {
+    pub native_handle: Option<crate::agent::types::ResumeHandle>,
     /// Every id that named it.
     pub ids: Vec<String>,
     /// Its session file on the computer it is saved on; absent when stock had written none.
@@ -73,6 +74,9 @@ impl SessionFate {
             "ids".into(),
             Value::Array(session.ids.iter().cloned().map(Value::String).collect()),
         );
+        if let Some(handle) = &session.native_handle {
+            map.insert("nativeHandle".into(), serde_json::json!(handle));
+        }
         if let Some(path) = &session.path {
             map.insert("path".into(), path.clone().into());
         }
@@ -122,6 +126,9 @@ pub(crate) fn parse_fate(value: &Value) -> Option<SessionFate> {
     Some(SessionFate {
         session: FatedSession {
             ids: ids.into_iter().take(FATE_IDS_MAX).collect(),
+            native_handle: fields
+                .get("nativeHandle")
+                .and_then(|v| serde_json::from_value(v.clone()).ok()),
             path: non_empty("path"),
             device: non_empty("device"),
             title: string(fields, "title").unwrap_or("").to_owned(),
@@ -251,7 +258,12 @@ impl SessionFates {
         );
         let same = |fate: &SessionFate| match &named_path {
             Some(path) => {
-                fate.session.path.as_ref() == Some(path) && fate.session.device == named_device
+                fate.session.path.as_ref() == Some(path)
+                    && fate.session.device == named_device
+                    && (fate.session.native_handle == session.native_handle
+                        || ((fate.session.native_handle.is_none()
+                            || session.native_handle.is_none())
+                            && named_ids.iter().any(|id| fate.session.ids.contains(id))))
             }
             None => {
                 fate.session.path.is_none()
@@ -303,6 +315,10 @@ impl SessionFates {
         };
         let fate = SessionFate {
             session: FatedSession {
+                native_handle: session
+                    .native_handle
+                    .clone()
+                    .or_else(|| earlier.and_then(|e| e.native_handle)),
                 ids,
                 title,
                 cwd,
@@ -383,7 +399,8 @@ pub mod fate_by {
     /// The control tools' own close of a finished child.
     pub const AUTO_CLOSE: &str = "Momo (its result had reached the session that opened it)";
     /// The control tools' own delete of a throwaway session.
-    pub const THROWAWAY: &str = "Momo (it was opened as throwaway, and its Result: ok answer had reached the session that opened it)";
+    pub const THROWAWAY: &str =
+        "Momo (it was opened as throwaway, and its outcome had reached the session that opened it)";
     /// The control tools' close of a resting child whose opener's tab closed.
     pub const ORPHAN: &str = "Momo (the session that opened it had closed, and it was resting)";
     /// A delete the control tools did not make: only its tombstone tells of it.

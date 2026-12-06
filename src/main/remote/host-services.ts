@@ -563,6 +563,7 @@ interface HostTab extends RunTracking {
 	catalogStarted?: true;
 	turnSerial: number;
 	finishedTurn: boolean;
+	terminalTurn?: number;
 	/** Prompts submitted while idle that have not reached `agent_start` yet; tracks preparing vs dispatched and optional RPC id. */
 	awaitingStarts?: Map<symbol, { dispatched: boolean; requestId?: string }>;
 	/**
@@ -1869,15 +1870,20 @@ export class LocalHostServices implements HostServices {
 					if (this.#opening.has(key)) return false;
 					if (!tab) return true;
 					const expected = close.expectedTurn;
+					const terminal =
+						tab.terminalTurn !== undefined &&
+						!tab.sidecar.processAlive &&
+						(tab.sidecar.status === "error" || tab.sidecar.status === "exited");
 					if (
 						!expected ||
 						expected.omp !== tab.omp ||
 						expected.turn !== tab.turnSerial ||
-						!tab.finishedTurn ||
+						(!terminal && !tab.finishedTurn) ||
 						tab.awaitingStarts?.size ||
 						tab.viewing ||
 						tab.views.size > 0 ||
-						(tab.sidecar.status !== "ready" && tab.sidecar.status !== "asleep") ||
+						(tab.sidecar.status !== "ready" && tab.sidecar.status !== "asleep" && !terminal) ||
+						tab.cutOff ||
 						runBusy(tab.run) ||
 						tab.run.saga ||
 						tab.retry ||
@@ -2106,17 +2112,21 @@ export class LocalHostServices implements HostServices {
 				await this.stopSessionTurns(sessionPath, peer.deviceId);
 				return null;
 			}
+			case "sessions.deleteIfClosed":
 			case "sessions.delete": {
+				const onlyIfClosed = method === "sessions.deleteIfClosed";
 				const { sessionPath, backend, resumeHandle } = parse(DeleteSessionParams, method, params);
 				const nativeTarget =
 					backend !== undefined || resumeHandle !== undefined
 						? ({ backend, resumeHandle } as NativeSessionDeleteTarget)
 						: undefined;
 				if (sessionPath.startsWith("momo-journal:")) {
-					await this.deleteCatalog(sessionPath, (id, target) => this.#deleteSession(peer, id, target));
+					await this.deleteCatalog(sessionPath, (id, target) =>
+						this.#deleteSession(peer, id, target, onlyIfClosed),
+					);
 					return null;
 				}
-				return this.#deleteSession(peer, sessionPath, nativeTarget);
+				return this.#deleteSession(peer, sessionPath, nativeTarget, onlyIfClosed);
 			}
 			case "sessions.stop":
 				await this.stopSessionTurns(parse(DeletableSessionPathParams, method, params).sessionPath, peer.deviceId);
@@ -3842,6 +3852,17 @@ export class LocalHostServices implements HostServices {
 							tab.finishedTurn = true;
 							clearDispatchedStarts(tab);
 						}
+						if (
+							(payload.status === "error" || payload.status === "exited") &&
+							!sidecar.processAlive &&
+							!payload.sessionHeld &&
+							!payload.sessionEnded &&
+							!tab.viewing
+						) {
+							tab.terminalTurn ??= ++tab.turnSerial;
+						} else {
+							tab.terminalTurn = undefined;
+						}
 						this.#emit(tab, name, this.#statusArg(tab, payload));
 						if (payload.status === "ready") {
 							void this.#handKept(tab);
@@ -4130,8 +4151,10 @@ export class LocalHostServices implements HostServices {
 			cwd: sidecar.cwd,
 			kind: sidecar.kind,
 			omp: tab.omp,
-			...(tab.turnSerial === 0 && tab.finishedTurn && !tab.awaitingStarts?.size && !tab.viewing
-				? { hostTurn: { omp: tab.omp, turn: 0 } }
+			...((tab.terminalTurn !== undefined || (tab.turnSerial === 0 && tab.finishedTurn)) &&
+			!tab.awaitingStarts?.size &&
+			!tab.viewing
+				? { hostTurn: { omp: tab.omp, turn: tab.turnSerial } }
 				: {}),
 		};
 	}
@@ -4679,7 +4702,14 @@ export class LocalHostServices implements HostServices {
 	 * one of them runs a turn or compacts. Before (21 Oct 2026), a window here or another device holding the session,
 	 * idle, refused the delete for good ("Session is open on the host") with nothing the device could close.
 	 */
-	async #deleteSession(peer: PeerInfo, sessionPath: string, nativeTarget?: NativeSessionDeleteTarget): Promise<null> {
+	async #deleteSession(
+		peer: PeerInfo,
+		sessionPath: string,
+		nativeTarget?: NativeSessionDeleteTarget,
+		onlyIfClosed = false,
+	): Promise<null> {
+		if (onlyIfClosed && (this.#deps.localTabs.sessionOwner(sessionPath) || this.holdsOrOpensSession(sessionPath)))
+			throw codedError("session_open_in_tab", "The worker session was reopened.");
 		let verifiedOwner: NativeSessionDeleteTarget | undefined;
 		if (isNativeSessionId(sessionPath)) {
 			const holders = this.nativeSessionHolders(sessionPath);

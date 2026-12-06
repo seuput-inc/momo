@@ -224,6 +224,29 @@ async fn a_bot_hands_one_item_to_one_worker_and_keeps_the_single_result_across_a
     assert_eq!(context["bot"]["id"], json!(bot));
     assert_eq!(context["items"][0]["number"], 1);
     assert_eq!(context["items"][0]["title"], "Build the tool");
+
+    let bound = || {
+        control
+            .items()
+            .worker_item_finished(None, "work1", Some("/s/work.jsonl"))
+    };
+    assert_eq!(bound(), Some(false));
+    let done = control
+        .run(
+            "bot1",
+            "momo_item",
+            json!({"action":"done", "item":item}),
+            None,
+        )
+        .await;
+    assert!(!done.is_error, "{}", done.text);
+    assert_eq!(bound(), Some(true));
+    assert_eq!(
+        control
+            .items()
+            .worker_item_finished(None, "bot1", Some("/s/bot.jsonl")),
+        None
+    );
 }
 
 #[tokio::test]

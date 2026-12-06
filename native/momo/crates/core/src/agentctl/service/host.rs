@@ -944,9 +944,12 @@ impl Host {
     }
 
     /// `deleteStored(session)`.
-    pub async fn delete_stored(&self, session: &StoredSession) -> R<()> {
-        self.ask("deleteStored", json!({ "session": session }))
-            .await
+    pub async fn delete_stored(&self, session: &StoredSession, only_if_closed: bool) -> R<()> {
+        self.ask(
+            "deleteStored",
+            json!({ "session": session, "onlyIfClosed": only_if_closed }),
+        )
+        .await
     }
 
     /// `bots.release(folder)`: before a bot's folder moves, main stops the omp of every tab of this computer in
