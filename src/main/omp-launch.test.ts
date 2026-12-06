@@ -55,6 +55,7 @@ const FULL: OmpLaunch = {
 
 describe("omp launch", () => {
 	it("hands a fresh role session its effort and lets restored sessions keep their own", () => {
+		expect(ompArgs({ ...FULL, effort: "auto" }).slice(-2)).toEqual(["--thinking", "auto"]);
 		expect(ompArgs({ ...FULL, effort: "low" }).slice(-2)).toEqual(["--thinking", "low"]);
 		expect(ompArgs({ ...FULL, open: { session: "existing" }, effort: "auto" })).not.toContain("--thinking");
 	});

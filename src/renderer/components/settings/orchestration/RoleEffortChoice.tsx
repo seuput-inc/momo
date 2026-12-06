@@ -3,15 +3,14 @@
 import { type RegisteredAccount, roleModelEffort } from "../../../../shared/accounts";
 import type { AccountModelRef } from "../../../../shared/orchestration";
 import { useT } from "../../../lib/i18n";
-import { effortLabel } from "../../../lib/thinking-label";
+import { effortLabel, modelEffortOptions } from "../../../lib/thinking-label";
 import { Select } from "../../common";
 
 /** The levels a role's model offers, when it offers a choice; empty otherwise. */
 export function roleEffortOptions(accounts: readonly RegisteredAccount[], ref: AccountModelRef | null): string[] {
 	if (!ref) return [];
 	const levels = roleModelEffort(accounts, ref).model?.reasoningEfforts ?? [];
-	const fixed = [...new Set(levels.filter(level => level !== "auto"))];
-	return fixed.length > 1 ? ["auto", ...fixed] : [];
+	return modelEffortOptions(levels, accounts.find(account => account.id === ref.accountId)?.kind !== "omp");
 }
 
 export function RoleEffortChoice({
@@ -31,7 +30,7 @@ export function RoleEffortChoice({
 	const options = roleEffortOptions(accounts, value);
 	const { model, effort } = value ? roleModelEffort(accounts, value) : { model: undefined, effort: undefined };
 	if (!value || !model || options.length === 0) return null;
-	const current = effort && options.includes(effort) ? effort : "auto";
+	const current = effort && options.includes(effort) ? effort : options.includes("auto") ? "auto" : "";
 	return (
 		<div className="mt-1.5">
 			<Select
@@ -42,6 +41,11 @@ export function RoleEffortChoice({
 				onChange={event => onChange({ ...value, modelId: model.id, effort: event.target.value })}
 				value={current}
 			>
+				{!current && (
+					<option disabled value="">
+						{t("input.thinking.name.default")}
+					</option>
+				)}
 				{options.map(level => (
 					<option key={level} value={level}>
 						{effortLabel(t, level)}

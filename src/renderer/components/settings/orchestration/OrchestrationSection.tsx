@@ -115,6 +115,7 @@ export function OrchestrationSection({ sub, device, deviceName }: AccountTargetP
 						<>
 							<SettingsSection id="settings-orchestration-roles" title={t("orchestration.roles.title")}>
 								<OrchestrationRolesCard
+									device={device}
 									accounts={accounts}
 									config={config}
 									onChangeRole={(role, ref) => runSave(setRole(role, ref))}
@@ -133,6 +134,7 @@ export function OrchestrationSection({ sub, device, deviceName }: AccountTargetP
 								}
 							>
 								<OrchestrationFallbackCard
+									device={device}
 									accounts={accounts}
 									fallback={config.fallback}
 									onChangeDefaultChain={chain => runSave(setDefaultFallbackChain(chain))}

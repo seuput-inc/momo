@@ -31,6 +31,7 @@ import { AccountModelSelect } from "../accounts/AccountModelSelect";
 
 export interface OrchestrationFallbackCardProps {
 	accounts: readonly RegisteredAccount[];
+	device?: string;
 	fallback: FallbackConfig;
 	saving?: boolean;
 	onToggleEnabled: (enabled: boolean) => Promise<void>;
@@ -55,6 +56,7 @@ const OVERRIDE_ROLES = [
 
 function ChainEditor({
 	accounts,
+	device,
 	chain,
 	disabled,
 	onChange,
@@ -62,6 +64,7 @@ function ChainEditor({
 	addAriaLabel,
 }: {
 	accounts: readonly RegisteredAccount[];
+	device?: string;
 	chain: readonly AccountModelRef[];
 	disabled: boolean;
 	onChange: (next: AccountModelRef[]) => void;
@@ -158,6 +161,7 @@ function ChainEditor({
 			<div className="flex flex-wrap items-center gap-2">
 				<div className="min-w-0 flex-1">
 					<AccountModelSelect
+						device={device}
 						accounts={accounts}
 						ariaLabel={addAriaLabel}
 						disabled={disabled}
@@ -184,6 +188,7 @@ function ChainEditor({
 
 export function OrchestrationFallbackCard({
 	accounts,
+	device,
 	fallback,
 	saving = false,
 	onToggleEnabled,
@@ -247,6 +252,7 @@ export function OrchestrationFallbackCard({
 						{t("orchestration.fallback.defaultChainTitle")}
 					</span>
 					<ChainEditor
+						device={device}
 						accounts={activeAccounts}
 						addAriaLabel={t("orchestration.fallback.defaultChainTitle")}
 						chain={fallback.defaultChain}
@@ -274,6 +280,7 @@ export function OrchestrationFallbackCard({
 								<div className="flex flex-col gap-1.5" data-role-fallback-chain={role.key} key={role.key}>
 									<span className="text-sc-xs font-medium text-(--sc-text-secondary)">{t(role.labelKey)}</span>
 									<ChainEditor
+										device={device}
 										accounts={activeAccounts}
 										addAriaLabel={t(role.labelKey)}
 										chain={fallback.roleChains[role.key] ?? []}

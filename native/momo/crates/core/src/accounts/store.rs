@@ -4626,8 +4626,14 @@ fn clamp_model_ref_effort(model_ref: &mut AccountModelRef, accounts: &[StoredAcc
     if effort == "auto" {
         return;
     } // validated before clamping
-    let offered = role_effort_model(model_ref, accounts)
-        .map(|model| model.reasoning_efforts.iter().any(|level| level == effort));
+    let offered = role_effort_model(model_ref, accounts).map(|model| {
+        model.reasoning_efforts.iter().any(|level| level == effort)
+            || (effort == "off"
+                && !model.reasoning_efforts.is_empty()
+                && accounts.iter().any(|account| {
+                    account.id == model_ref.account_id && account.backend == BackendId::Omp
+                }))
+    });
     if offered == Some(false) {
         model_ref.effort = None;
     }
