@@ -168,6 +168,24 @@ export function reorderBots(shown: readonly Bot[], active: string, over: string)
 	return reorderProjects(keys, active, over);
 }
 
+/**
+ * The person's whole order after `next` (the shown bots' keys, top first) replaced the shown ones' places in `saved`:
+ * a bot not shown now (paused and hidden, or on a paired host that is not listed at the moment) keeps its place
+ * instead of falling out of the order and coming back on top. A saved bare id of a shown bot (an order saved before
+ * the keys) counts as that bot's place.
+ */
+export function keepUnshownOrder(saved: readonly string[], shown: readonly Bot[], next: readonly string[]): string[] {
+	const taken = new Set([...next, ...shown.map(bot => bot.id)]);
+	const queue = [...next];
+	const out: string[] = [];
+	for (const key of saved) {
+		if (!taken.has(key)) {
+			if (!out.includes(key)) out.push(key);
+		} else if (queue.length > 0) out.push(queue.shift() as string);
+	}
+	return [...out, ...queue];
+}
+
 export const BOT_SORTS = ["manual", "smart", "recent", "name"] as const;
 export type BotSort = (typeof BOT_SORTS)[number];
 

@@ -52,6 +52,12 @@ html[data-input="touch"] :is(.omp-session-sidebar, .omp-sidebar-session-rename) 
 	padding: var(--sc-space-1) var(--sc-space-1-5);
 }
 
+/* A bot row being dragged (SortableProject's `data-dragging`) holds the grabbing hand over its button too. */
+[data-dragging] .omp-sidebar-bot,
+[data-dragging] .omp-sidebar-bot * {
+	cursor: grabbing;
+}
+
 .omp-sidebar-bot-row [data-bot-row] {
 	line-height: calc(20 / 13);
 }
