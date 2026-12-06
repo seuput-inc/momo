@@ -5,6 +5,7 @@
  * sender's title (`parseAgentMessage`), a report or note as `momo.mail` with `fromTitle`. Its opener and the
  * sessions it opened are its family, which the Work tree draws already (`exclude`). Newest first. Pure.
  */
+import { isSilentMailReceipt } from "../../../resources/gui-bridge/agent-control-contracts";
 import { parseAgentMessage } from "../../shared/agent-control";
 import type { AgentMessage } from "../../shared/rpc-types";
 import { messageText } from "./messages";
@@ -19,6 +20,7 @@ export function talkingWith(messages: readonly AgentMessage[], exclude: Readonly
 		let name: string | undefined;
 		if (message.role === "user") name = parseAgentMessage(messageText(message))?.from;
 		else if (message.role === "custom" && message.customType === "momo.mail") {
+			if (isSilentMailReceipt(message.details)) continue;
 			const from = (message.details as { fromTitle?: unknown } | undefined)?.fromTitle;
 			name = typeof from === "string" ? from : undefined;
 		}

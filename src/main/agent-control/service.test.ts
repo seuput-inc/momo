@@ -5324,6 +5324,12 @@ describe("a close is told only once the tab is gone", () => {
 		expect(result.text).toContain("Closed");
 		expect(host.releases).toEqual([]);
 		expect(host.order).toEqual(["view:close:kid00002", "mail:boss0001", "mail:kid00002"]);
+		// Caller's receipt names the closed target (never the caller's own title) and stays silent.
+		const callerMail = host.mails.find(m => m.to === "boss0001");
+		expect(callerMail?.details).toMatchObject({ from: "kid00002", fromTitle: "Kid", silent: true });
+		const targetMail = host.mails.find(m => m.to === "kid00002");
+		expect(targetMail?.details).toMatchObject({ from: "boss0001", fromTitle: "Boss" });
+		expect((targetMail?.details as Record<string, unknown> | undefined)?.silent).toBeUndefined();
 	});
 });
 
