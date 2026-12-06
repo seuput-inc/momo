@@ -123,9 +123,21 @@ describe("main and any other ref", () => {
 		expect(ci.concurrency?.["cancel-in-progress"]).toContain(
 			"github.event_name != 'push' || (github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'release: v'))",
 		);
-		for (const id of ["static", "check", "build", "native", "win-native-bin", "win-platform"]) {
+		for (const id of ["static", "build"]) {
 			expect(ci.jobs[id]?.if, id).toContain(
 				"(github.ref != 'refs/heads/main' || !startsWith(github.event.head_commit.message, 'release: v'))",
+			);
+		}
+		// A dev push is light (#45): the heavy checks run on main's pushes, dispatches and pull requests, and once per
+		// release in release.yml, never on every dev push.
+		for (const id of ["check", "native"]) {
+			expect(ci.jobs[id]?.if, id).toContain(
+				"(github.event_name != 'push' || (github.ref == 'refs/heads/main' && !startsWith(github.event.head_commit.message, 'release: v')))",
+			);
+		}
+		for (const id of ["win-native-bin", "win-platform"]) {
+			expect(ci.jobs[id]?.if, id).toContain(
+				"(github.event_name == 'push' && github.ref == 'refs/heads/main' && !startsWith(github.event.head_commit.message, 'release: v'))",
 			);
 		}
 	});

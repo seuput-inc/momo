@@ -7,20 +7,9 @@ import { withoutGitSelectors } from "../src/shared/git-env.ts";
 import { selectWindowsBatch } from "./windows-batch.mjs";
 
 const repo = "seuput-inc/momo";
-const required = [
-	"static",
-	"build",
-	"win-native-bin",
-	"native (linux)",
-	"native (windows)",
-	"check (node 1/2)",
-	"check (node 2/2)",
-	"check (renderer 1/2)",
-	"check (renderer 2/2)",
-	"win-platform (1/3)",
-	"win-platform (2/3)",
-	"win-platform (3/3)",
-];
+// A dev push is light (ci.yml): `static` and `build`. The full checks, packaging and installed-update gates run once,
+// in release.yml after promotion to main (#45), so the batch is admitted on its light push and its Windows app set.
+const required = ["static", "build"];
 const cmd = (name, ...args) =>
 	execFileSync(name, args, { env: withoutGitSelectors(process.env), encoding: "utf8" }).trim();
 export const git = (...args) => cmd("git", ...args);
