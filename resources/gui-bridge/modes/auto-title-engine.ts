@@ -60,6 +60,7 @@ import {
 	titleInput,
 	titleIsAuto,
 } from "./auto-title-core";
+import { hasFixedBotTitle } from "./bot-home-title";
 import { newTitleFits, recentTitleTurns } from "./judge-assist-engine";
 import { currentReplyLanguage, onReplyLanguageChange } from "./reply-language";
 
@@ -79,6 +80,7 @@ export type AutoTitleMethods = Record<string, (params: unknown, env: AutoTitleEn
 
 /** The slice of stock's `SessionManager` the engine uses. */
 export interface TitleManager {
+	getSessionFile(): string | undefined;
 	getSessionId(): string;
 	getSessionName(): string | undefined;
 	readonly titleSource: string | undefined;
@@ -406,7 +408,7 @@ async function writeTitle(session: TitleSession, title: string): Promise<boolean
  */
 async function writeAutomatic(session: TitleSession, sessionId: string, title: string): Promise<boolean> {
 	const manager = session.sessionManager;
-	if (manager.getSessionId() !== sessionId) return false;
+	if (manager.getSessionId() !== sessionId || hasFixedBotTitle(manager)) return false;
 	if (!typedName(session)) return writeTitle(session, title);
 	tracking(session).gate.reset(clock());
 	if (latestAutoTitle(manager.getEntries()) === title) return false;
@@ -499,6 +501,7 @@ function runBackground(session: TitleSession, work: () => Promise<void>): void {
 }
 
 async function onEvent(event: TitleEvent, session: TitleSession): Promise<void> {
+	if (hasFixedBotTitle(session.sessionManager)) return;
 	const state = tracking(session);
 	state.gate.note(event);
 	if (event.type === "tool_execution_end") {
@@ -571,13 +574,14 @@ function parseSettings(params: unknown): AutoTitleSettings {
 export async function regenerate(session: TitleSession, cancelled = () => false): Promise<TitleRegenerateResult> {
 	const manager = session.sessionManager;
 	const sessionId = manager.getSessionId();
+	if (hasFixedBotTitle(manager)) return { title: null, reason: "none" };
 	const name = session.sessionName;
 	const { title, revision } = await retitle(session);
 	if (cancelled() || title === undefined || manager.getSessionId() !== sessionId || manager.titleRevision !== revision)
 		return { title: null, reason: "superseded" };
 	if (!title) return { title: null, reason: "none" };
 	// The person may have typed a name while the model worked: that one wins, as a newer rename does in stock.
-	if (session.sessionName !== name) return { title: null, reason: "superseded" };
+	if (session.sessionName !== name || hasFixedBotTitle(manager)) return { title: null, reason: "superseded" };
 	if (!(await writeTitle(session, title))) return { title: null, reason: "none" };
 	return { title };
 }

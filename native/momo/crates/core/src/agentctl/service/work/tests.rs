@@ -3223,7 +3223,11 @@ async fn a_bot_chats_spawn_carries_its_owners_host_mcp_scope() {
     let (control, _, id) = ada(&root, Mails::default(), |_, _| None).await;
     let folder = control.bot_named(&id).unwrap().folder;
     let env = |control: &AgentControl| control.bot_launch_for(&folder)["env"].clone();
-    assert_eq!(env(&control), json!({ "MOMO_BOT_HOST_MCP": "null" }));
+    assert_eq!(env(&control)["MOMO_BOT_HOST_MCP"], "null");
+    assert_eq!(
+        env(&control)["MOMO_BOT_TITLE_HOME"],
+        json!(control.bot_named(&id).unwrap().home)
+    );
     for (scope, seen) in [
         (json!([]), "[]"),
         (json!(["linear"]), "[\"linear\"]"),
@@ -3233,7 +3237,7 @@ async fn a_bot_chats_spawn_carries_its_owners_host_mcp_scope() {
             .bots_command(json!({ "action": "update", "id": id, "hostMcp": scope }))
             .await
             .unwrap();
-        assert_eq!(env(&control), json!({ "MOMO_BOT_HOST_MCP": seen }));
+        assert_eq!(env(&control)["MOMO_BOT_HOST_MCP"], seen);
     }
     assert_eq!(control.bot_launch_for("/somewhere/else")["env"], json!({}));
 }

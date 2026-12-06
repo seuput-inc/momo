@@ -622,6 +622,15 @@ async fn one_home_survives_concurrent_opens_close_restart_promotion_and_rotation
         );
         let mut home = a.unwrap();
         assert_eq!(b.unwrap(), home);
+        if backend != BackendId::Omp {
+            let handle = crate::agent::ResumeHandle::new(backend, home["path"].as_str().unwrap());
+            assert!(crate::agentctl::runtime::native_bot_home(
+                cwd,
+                Some(&handle)
+            ));
+            let side = crate::agent::ResumeHandle::new(backend, "another-session");
+            assert!(!crate::agentctl::runtime::native_bot_home(cwd, Some(&side)));
+        }
         if matches!(backend, BackendId::ProviderCli(_)) {
             let next = crate::agent::ResumeHandle::new(backend, "thread-abcdef");
             crate::agentctl::runtime::promote_bot_home(cwd, home["path"].as_str().unwrap(), &next);

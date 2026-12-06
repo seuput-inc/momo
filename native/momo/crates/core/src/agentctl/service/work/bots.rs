@@ -510,7 +510,11 @@ impl AgentControl {
             return json!({ "args": [], "env": {} });
         };
         let scope = serde_json::to_string(&bot.host_mcp).unwrap_or_else(|_| "[]".to_owned());
-        json!({ "args": self.bot_launch(bot, true), "env": { BOT_HOST_MCP_ENV: scope }, "approvalMode": bot.chat_approval })
+        let mut env = json!({ BOT_HOST_MCP_ENV: scope });
+        if let Some(home) = &bot.home {
+            env["MOMO_BOT_TITLE_HOME"] = json!(home);
+        }
+        json!({ "args": self.bot_launch(bot, true), "env": env, "approvalMode": bot.chat_approval })
     }
 
     /// The bot `key` names (its name or id).
@@ -2819,6 +2823,7 @@ pub(super) fn bot_context(
             "paused": bot.paused,
             "folder": bot.folder,
             "firstRun": first_run,
+            "home": bot.home,
         },
         "items": open.iter().map(|item| brief(item)).collect::<Vec<Value>>(),
         "needsYou": open

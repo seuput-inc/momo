@@ -14,6 +14,7 @@ import {
 	type TitleModel,
 	type TitleSession,
 } from "../../resources/gui-bridge/modes/auto-title-engine";
+import { setBotTitleHome } from "../../resources/gui-bridge/modes/bot-home-title";
 import { setJudgeAssistEnabled, setJudgeAssistStockLoader } from "../../resources/gui-bridge/modes/judge-assist-engine";
 import { methods as replyLanguage } from "../../resources/gui-bridge/modes/reply-language";
 import { wrapAgentMessage } from "../shared/agent-control";
@@ -61,6 +62,7 @@ function build(
 	};
 	const manager = {
 		getSessionId: () => "s1",
+		getSessionFile: () => "/sessions/s1.jsonl",
 		getSessionName: () => name,
 		get titleSource() {
 			return source;
@@ -245,12 +247,35 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+	setBotTitleHome(undefined);
 	resetAutoTitleState();
 	setAutoTitleStock(undefined);
 	await replyLanguage.reply_language_set({ language: null });
 });
 
 describe("first title", () => {
+	it("skips Home, drops a generation when the session becomes Home, and names the side chat after rotation", async () => {
+		const world = build();
+		await attach(world.session);
+		const message = { type: "message_end", message: operator("fix the login bug") };
+		const home = world.manager.getSessionFile();
+		setBotTitleHome(home);
+		await send(world.session, message);
+		await flush();
+		expect(world.script.generate).not.toHaveBeenCalled();
+		expect(await handlers.regenerate_title({}, envFor(world.session))).toEqual({ title: null, reason: "none" });
+		setBotTitleHome("/sessions/other.jsonl");
+		world.script.during = () => setBotTitleHome(home);
+		await send(world.session, message);
+		await flush();
+		expect(world.manager.setSessionName).not.toHaveBeenCalled();
+		setBotTitleHome("/sessions/other.jsonl");
+		world.script.during = undefined;
+		await send(world.session, message);
+		await flush();
+		expect(world.manager.setSessionName).toHaveBeenCalledTimes(1);
+	});
+
 	it("names an unnamed session from the operator's first message with the title model, then a card, and tells the GUI", async () => {
 		const world = build();
 		await attach(world.session);

@@ -74,6 +74,7 @@ const botCommand = z.object({
 			paused: z.boolean(),
 			folder: z.string().min(1).max(4096),
 			firstRun: z.boolean().default(false),
+			home: z.string().nullable().optional(),
 		}),
 		items: z.array(botItem).max(1000),
 		needsYou: z.array(botItem).max(1000),
