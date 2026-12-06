@@ -56,7 +56,7 @@ class BuildError extends Error {}
 // The shell workspaces build separately. Individual sources shared with core are listed below.
 const SEPARATE_CRATES = ["shell", "shell-preview", "tauri-shell"];
 
-function sourceFiles(root: string): string[] {
+export function sourceFiles(root = REPO_ROOT): string[] {
 	const files = [
 		"scripts/build-native.ts",
 		"scripts/cargo.ts",
