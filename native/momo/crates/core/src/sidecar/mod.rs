@@ -30,6 +30,7 @@ mod auto_title;
 mod bot;
 mod bot_rules;
 pub mod bridge;
+mod browser_rules;
 mod chips;
 pub(crate) mod frames;
 mod guest_state;
