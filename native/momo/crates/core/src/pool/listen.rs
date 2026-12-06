@@ -124,9 +124,32 @@ impl Ctx {
         let status = payload["status"].as_str().unwrap_or("").to_string();
         let session_ended = payload["sessionEnded"].as_bool() == Some(true);
         let (seq, owned_requests, host_sign_in) = self.with(|pool| {
+            let terminal = matches!(status.as_str(), "error" | "exited")
+                && !from_link
+                && !session_ended
+                && payload["sessionHeld"] != true
+                && payload["reconnecting"] != true;
+            let next = pool.retry_serial + 1;
             let Some(entry) = pool.entry_mut(tab) else {
                 return (0, Vec::new(), None);
             };
+            let host = super::HostCloseTurn::from_payload(payload);
+            // Only the host can attest a paired process exit. An older host without a stamp keeps the tab.
+            if terminal && (entry.device.is_none() || host.is_some()) {
+                if entry
+                    .terminal_close
+                    .as_ref()
+                    .is_none_or(|(_, previous)| previous != &host)
+                {
+                    entry.terminal_close = Some((next, host));
+                }
+            } else {
+                entry.terminal_close = None;
+            }
+            let used_next = entry
+                .terminal_close
+                .as_ref()
+                .is_some_and(|(turn, _)| *turn == next);
             entry.status = status.clone();
             entry.session_held =
                 status == "error" && payload["sessionHeld"].as_bool() == Some(true);
@@ -193,6 +216,9 @@ impl Ctx {
                 // An older host re-sends no run state: its turn may have ended unseen, so it reads as over.
                 entry.run_across_link = false;
                 entry.tracking.run.reset_preserving_preparing();
+            }
+            if used_next {
+                pool.retry_serial = next;
             }
             (seq, owned, host_sign_in)
         });

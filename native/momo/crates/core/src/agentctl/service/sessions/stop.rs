@@ -139,6 +139,7 @@ impl AgentControl {
         opener: Option<(&str, &str)>,
     ) -> FatedSession {
         FatedSession {
+            native_handle: tab.native_handle.clone(),
             ids: ids_of(tab),
             path: tab.session_path.clone().filter(|path| !path.is_empty()),
             device: tab.device.clone().filter(|device| !device.is_empty()),
@@ -215,7 +216,12 @@ impl AgentControl {
             });
         };
         if how.expected_turn.is_some_and(|turn| {
-            tab.close_turn.as_ref() != Some(turn) || tab.busy || tab.resuming || waits(tab)
+            tab.close_turn.as_ref() != Some(turn)
+                || tab.busy
+                || tab.recovering()
+                || tab.user_touched
+                || tab.looked
+                || waits(tab)
         }) {
             return Ok(TabClose::Kept);
         }
@@ -548,7 +554,7 @@ impl AgentControl {
         row: &StoredSession,
         args: &StopArgs,
     ) -> R<String> {
-        let own = self.own_closed(&self.host.state(), caller, &row.path, row.device.as_deref());
+        let own = self.own_closed(&self.host.state(), caller, row);
         let answer = self.stop_as(caller, tabs, joined, args, own).await;
         if joined.viewing && args.close != Some(true) {
             let _ = self
@@ -789,7 +795,7 @@ impl AgentControl {
             ));
         }
         let state = self.host.state();
-        let own = self.own_closed(&state, caller, &row.path, row.device.as_deref());
+        let own = self.own_closed(&state, caller, row);
         if !own && !state.full_enabled {
             let title = stored_title(row);
             let target = if title.is_empty() { &row.id } else { &title };
@@ -813,7 +819,7 @@ impl AgentControl {
                 ));
             }
         }
-        self.host.delete_stored(row).await?;
+        self.host.delete_stored(row, false).await?;
         {
             let mut mem = self.mem();
             mem.stored.delete(&row.id);
@@ -822,6 +828,7 @@ impl AgentControl {
         }
         self.fates().deleted(
             FatedSession {
+                native_handle: row.native_handle.clone(),
                 ids: vec![row.id.clone()],
                 path: Some(row.path.clone()),
                 device: row.device.clone().filter(|device| !device.is_empty()),

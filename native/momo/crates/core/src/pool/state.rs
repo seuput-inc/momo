@@ -57,6 +57,8 @@ pub(super) struct Entry {
     pub worktree: Option<Value>,
     pub status: String,
     pub tracking: Tracking,
+    /// A confirmed process exit has its own close fence even when it interrupted an unfinished turn.
+    pub terminal_close: Option<(u64, Option<super::HostCloseTurn>)>,
     pub run_across_link: bool,
     pub session_id: Option<String>,
     /// `undefined` / `null` / a name.
@@ -150,6 +152,7 @@ impl Entry {
             worktree: None,
             status,
             tracking: Tracking::default(),
+            terminal_close: None,
             run_across_link: false,
             session_id: None,
             title: None,
@@ -206,6 +209,14 @@ impl Entry {
 
     pub(super) fn busy(&self) -> bool {
         self.tracking.run.busy()
+    }
+
+    fn close_observation(&self) -> Option<(u64, Option<&super::HostCloseTurn>)> {
+        if matches!(self.status.as_str(), "error" | "exited") {
+            let (turn, host) = self.terminal_close.as_ref()?;
+            return Some((*turn, host.as_ref()));
+        }
+        self.tracking.close_observation()
     }
 
     pub(super) fn reject_close_busy(&self) -> bool {
@@ -519,8 +530,11 @@ impl Pool {
     pub(super) fn can_release(&self, entry: &Entry, expected: &AutoCloseTurn) -> bool {
         self.epoch == expected.pool
             && entry.seq == expected.entry
-            && entry.tracking.close_observation() == Some((expected.turn, expected.host.as_ref()))
-            && matches!(entry.status.as_str(), "ready" | "asleep")
+            && entry.close_observation() == Some((expected.turn, expected.host.as_ref()))
+            && (matches!(entry.status.as_str(), "ready" | "asleep")
+                || entry.terminal_close.is_some())
+            && entry.cut_off.is_none()
+            && !entry.switching_backend
             && !entry.reject_close_busy()
             && !entry.resuming
             && !entry.awaiting_connection
@@ -670,7 +684,7 @@ impl Pool {
         if let Some(worktree) = &entry.worktree {
             payload.insert("worktree".into(), worktree.clone());
         }
-        if let Some((turn, host)) = entry.tracking.close_observation() {
+        if let Some((turn, host)) = entry.close_observation() {
             let mut fence = json!({"pool": self.epoch, "entry": entry.seq, "turn": turn});
             if let Some(host) = host {
                 fence["host"] = json!(host);

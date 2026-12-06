@@ -549,7 +549,20 @@ export class RemoteSidecar extends EventEmitter implements SidecarLike {
 					(status === "ready" || status === "asleep") && hostTurn?.turn === 0 && hostTurn.omp === this.#omp;
 				// The host's tab held for an account comes as `error` with `needsAccount` (app-protocol.ts).
 				const held = status === "error" && statusPayload.needsAccount === true;
-				this.#setStatus(held ? "waiting" : status, statusPayload, false, initial ? hostTurn : undefined);
+				const terminal =
+					(status === "exited" || status === "error") &&
+					!parsed.data.processAlive &&
+					hostTurn !== undefined &&
+					hostTurn.turn > 0 &&
+					hostTurn.omp === this.#omp &&
+					!held &&
+					!statusPayload.sessionHeld;
+				this.#setStatus(
+					held ? "waiting" : status,
+					statusPayload,
+					false,
+					initial || terminal ? hostTurn : undefined,
+				);
 				return;
 			}
 			case "resumeHandle": {

@@ -470,6 +470,23 @@ impl Items {
             .filter_map(|w| w.process_tag.as_deref())
     }
 
+    /// Whether this exact worker binding can retire. Its item can still need follow-up while open,
+    /// and cancel must first confirm that the worker and its child processes have exited.
+    pub(crate) fn worker_item_finished(
+        &self,
+        device: Option<&str>,
+        tab: &str,
+        session: Option<&str>,
+    ) -> Option<bool> {
+        self.items.iter().find_map(|item| {
+            let work = item.work.as_ref()?;
+            (work.device.as_deref() == device
+                && work.accepted_tab.as_deref() == Some(tab)
+                && work.session.as_deref() == session)
+                .then_some(item.status == "done" || (item.status == "canceled" && work.released))
+        })
+    }
+
     pub(crate) fn revoked_worker(
         &self,
         device: Option<&str>,

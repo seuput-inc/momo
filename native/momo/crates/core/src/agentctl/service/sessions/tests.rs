@@ -912,6 +912,7 @@ async fn a_session_closed_while_shown_and_hidden_since_is_refused_by_the_lookup(
     // It closed while agents could see it: its fate remembers it shown.
     control.fates().closed(
         crate::agentctl::journal::session_fates::FatedSession {
+            native_handle: None,
             ids: vec!["gonetab1".into()],
             path: Some("/s/g_g1.jsonl".into()),
             device: None,

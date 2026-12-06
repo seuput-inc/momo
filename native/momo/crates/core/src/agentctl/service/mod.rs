@@ -126,7 +126,7 @@ pub struct Mem {
     /// Tabs whose stop or close is in flight (`#closing`).
     pub closing: HashSet<String>,
     /// Children whose review item the person settled (`#reviewed`).
-    pub reviewed: HashSet<String>,
+    pub(crate) reviewed: HashMap<String, Option<crate::pool::AutoCloseTurn>>,
     /// Files a child's last merge conflicted in, until it merges (`#conflicts`).
     pub conflicts: HashMap<String, Vec<String>>,
     /// Opened sessions whose answer the opener read since they last ran (`#collected`).
@@ -555,6 +555,7 @@ impl AgentControl {
             ids.extend(saved_id_of_path(Some(&session.path)));
             self.fates().closed(
                 FatedSession {
+                    native_handle: None,
                     ids,
                     path: Some(session.path.clone()),
                     device: session.device.clone().filter(|device| !device.is_empty()),
@@ -590,6 +591,8 @@ impl AgentControl {
             mem.opened.remove(tab_id);
             mem.collected.remove(tab_id);
             mem.sweeping.remove(tab_id);
+            mem.throwaway.remove(tab_id);
+            mem.auto_done_for.remove(tab_id);
             mem.closing.remove(tab_id);
             mem.reviewed.remove(tab_id);
             mem.conflicts.remove(tab_id);
