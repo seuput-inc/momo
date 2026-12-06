@@ -29,6 +29,13 @@ let container: HTMLElement;
 let root: Root;
 
 /** The computer's permissions as main answers them; `null` is Windows. */
+const extraPermissions = {
+	microphone: false,
+	notifications: true,
+	automation: null,
+	full_disk_access: null,
+	files_and_folders: null,
+};
 function computer(initial: MacPermissionStatus | null) {
 	const state = { status: initial };
 	const prefs = {
@@ -76,16 +83,16 @@ const permDenied = {
 
 describe("the fix under a computer-use step that needed a macOS permission", () => {
 	it("asks for the missing one from agent-desktop's PERM_DENIED, then says to retry once the window sees it granted", async () => {
-		const mac = computer({ accessibility: true, screen: false });
+		const mac = computer({ ...extraPermissions, accessibility: true, screen: false });
 		await mount(<AgentDesktopRenderer args={{ app: "Notes" }} result={permDenied} />);
 		expect(fix()).toBe("missing");
 		expect(button("accessibility")).toBeNull();
 
 		await act(async () => button("screen")?.click());
-		expect(mac.prefs.requestMacPermission).toHaveBeenCalledWith("screen");
+		expect(mac.prefs.requestMacPermission).toHaveBeenCalledWith("screen", { device: undefined, paneOnly: false });
 
 		// The person turns the switch on in System Settings and comes back to the window.
-		mac.state.status = { accessibility: true, screen: true };
+		mac.state.status = { ...extraPermissions, accessibility: true, screen: true };
 		await act(async () => {
 			window.dispatchEvent(new Event("focus"));
 		});
@@ -94,7 +101,7 @@ describe("the fix under a computer-use step that needed a macOS permission", () 
 	});
 
 	it("shows for stock's built-in computer use saying a permission is not granted, and not for other failures", async () => {
-		computer({ accessibility: false, screen: true });
+		computer({ ...extraPermissions, accessibility: false, screen: true });
 		const stockError = (text: string) => ({ content: [{ type: "text", text }] });
 		await mount(
 			<ComputerRenderer
@@ -121,18 +128,31 @@ describe("the fix under a computer-use step that needed a macOS permission", () 
 	});
 });
 
-describe("Settings › Agent behavior › the macOS permissions", () => {
-	it("shows each permission's state with the button on the missing one, and no rows off macOS", async () => {
-		computer({ accessibility: true, screen: false });
-		await mount(<MacPermissionRows />);
-		expect(
-			container.querySelector('[data-mac-permission="accessibility"]')?.getAttribute("data-mac-permission-state"),
-		).toBe("granted");
+describe("Settings › Device permissions", () => {
+	it("shows all seven states, opens the target’s pane, refreshes, and hides the rows for Windows", async () => {
+		const mac = computer({ ...extraPermissions, accessibility: true, screen: false });
+		await mount(<MacPermissionRows device="paired-mac" />);
+		expect(mac.prefs.macPermissionsStatus).toHaveBeenCalledWith("paired-mac");
+		expect(container.querySelectorAll("[data-setting-row]")).toHaveLength(7);
+		const row = container.querySelector("#setting-gui-macPermission-full_disk_access");
+		expect(row?.textContent).toContain("Check in Settings");
+		await act(async () => row?.querySelector("button")?.click());
+		expect(mac.prefs.requestMacPermission).toHaveBeenCalledWith("full_disk_access", {
+			device: "paired-mac",
+			paneOnly: true,
+		});
+		expect(container.querySelector("#setting-gui-macPermission-screen")?.textContent).toContain("Not approved");
 		expect(button("screen")).not.toBeNull();
+		mac.state.status = { ...extraPermissions, accessibility: true, screen: true };
+		await act(async () =>
+			Array.from(container.querySelectorAll("button"))
+				.find(b => b.textContent === "Refresh")
+				?.click(),
+		);
+		expect(container.querySelector("#setting-gui-macPermission-screen")?.textContent).toContain("Allowed");
 		await act(async () => root.unmount());
-
 		computer(null);
 		await mount(<MacPermissionRows />);
-		expect(container.querySelector("[data-mac-permission]")).toBeNull();
+		expect(container.querySelector("[data-setting-row]")).toBeNull();
 	});
 });

@@ -253,6 +253,7 @@ import {
 	accessibilityTrusted,
 	defaultSessionCachePath,
 	desktopAway,
+	nativeMacPermission,
 	onDesktopAwayChange,
 	safeStorageUnavailableReason,
 	screenRecordingGranted,
@@ -1685,7 +1686,22 @@ const appStartup = app.whenReady().then(async () => {
 		...hostServices.summarySources(),
 	]);
 	sidecarPool.summaries = sessionSummaries;
+	// Accessibility and Screen Recording cannot be granted by an app: macOS checks Momo's grant for both engines.
+	// After the first tab is up, a missing one Momo never asked for gets macOS's own prompt; Settings › Device permissions and a failed computer-use step keep the state and the button.
+	const macPermissions = new MacPermissions({
+		platform: process.platform,
+		prefs: prefsStore(),
+		// The copy sessions run (the bundled one, or a newer managed one): it runs under Momo either way.
+		agentDesktop: async () =>
+			(await agentDesktopToRun({ toolsDir, bundleDir: agentDesktopBundle, platform }))?.path ?? null,
+		run: async (executable, args) => (await promisify(execFile)(executable, [...args], { timeout: 30_000 })).stdout,
+		accessibilityTrusted: prompt => accessibilityTrusted(prompt),
+		screenGranted: () => screenRecordingGranted(),
+		nativePermission: nativeMacPermission,
+		openPane: url => shell.openExternal(url),
+	});
 	const hostServices = new LocalHostServices({
+		macPermissions,
 		createSidecar: (cwd, kind, fresh, origin, tab, restore, sessionTitle, pinned) =>
 			createLocalSidecar(
 				cwd,
@@ -1975,20 +1991,6 @@ const appStartup = app.whenReady().then(async () => {
 			hostOmpVersion = null;
 		}
 	};
-	// Accessibility and Screen Recording cannot be granted by an app: macOS checks Momo's grant for both engines.
-	// After the first tab is up, a missing one Momo never asked for gets macOS's own prompt; Settings › Agent
-	// behavior › Computer use and a failed computer-use step keep the state and the button.
-	const macPermissions = new MacPermissions({
-		platform: process.platform,
-		prefs: prefsStore(),
-		// The copy sessions run (the bundled one, or a newer managed one): it runs under Momo either way.
-		agentDesktop: async () =>
-			(await agentDesktopToRun({ toolsDir, bundleDir: agentDesktopBundle, platform }))?.path ?? null,
-		run: async (executable, args) => (await promisify(execFile)(executable, [...args], { timeout: 30_000 })).stdout,
-		accessibilityTrusted: prompt => accessibilityTrusted(prompt),
-		screenGranted: () => screenRecordingGranted(),
-		openPane: url => shell.openExternal(url),
-	});
 	// Only a packaged, non-headless app asks on its own: a dev or test launch must never raise a system prompt. After
 	// the first tab, and again when a window gains focus: the person comes back from System Settings, and a permission
 	// that had to wait for the other one's prompt is asked then.

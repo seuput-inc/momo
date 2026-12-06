@@ -1,16 +1,13 @@
-import { MAC_PERMISSIONS, type MacPermission, type MacPermissionStatus } from "../shared/mac-permissions";
+import { privacyPaneUrl } from "../shared/agent-control";
+import { COMPUTER_USE_PERMISSIONS, type MacPermission, type MacPermissionStatus } from "../shared/mac-permissions";
 
 /**
  * The permissions Momo has asked macOS for on its own, once each: a person who declines is not asked again at the
- * next launch (Settings › Agent behavior › Computer use keeps the state and the button).
+ * next launch (Settings › Device permissions keeps the state and the button).
  */
 export const MAC_PERMISSIONS_REQUESTED_PREF = "macPermissionsRequested";
 
-/** The pane of System Settings › Privacy & Security that holds each switch. */
-const PANES: Record<MacPermission, string> = {
-	accessibility: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
-	screen: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
-};
+type ComputerUseStatus = Pick<MacPermissionStatus, (typeof COMPUTER_USE_PERMISSIONS)[number]>;
 
 export interface MacPermissionDeps {
 	platform: NodeJS.Platform;
@@ -23,7 +20,17 @@ export interface MacPermissionDeps {
 	accessibilityTrusted(prompt: boolean): boolean | Promise<boolean>;
 	/** `systemPreferences.getMediaAccessStatus("screen") === "granted"`. */
 	screenGranted(): boolean | Promise<boolean>;
+	nativePermission(permission: "microphone" | "notifications", request: boolean): Promise<boolean | null>;
 	openPane(url: string): Promise<void>;
+}
+
+/** Each permission can still be shown if a different OS query fails. */
+async function readGrant(query: () => boolean | null | Promise<boolean | null>): Promise<boolean | null> {
+	try {
+		return await query();
+	} catch {
+		return null;
+	}
 }
 
 /** A field of a parsed JSON object, when there is one. */
@@ -32,7 +39,7 @@ function field(value: unknown, key: string): unknown {
 }
 
 /** `agent-desktop permissions` as it prints it: `{data: {accessibility: {state}, screen_recording: {state}}}`. */
-function parseAgentDesktop(stdout: string): MacPermissionStatus | null {
+function parseAgentDesktop(stdout: string): ComputerUseStatus | null {
 	let parsed: unknown;
 	try {
 		parsed = JSON.parse(stdout);
@@ -40,10 +47,11 @@ function parseAgentDesktop(stdout: string): MacPermissionStatus | null {
 		return null;
 	}
 	const data = field(parsed, "data");
-	const accessibility = field(field(data, "accessibility"), "state");
-	const screen = field(field(data, "screen_recording"), "state");
-	if (typeof accessibility !== "string" || typeof screen !== "string") return null;
-	return { accessibility: accessibility === "granted", screen: screen === "granted" };
+	const grant = (name: string) => {
+		const state = field(field(data, name), "state");
+		return state === "granted" ? true : state === "denied" ? false : null;
+	};
+	return { accessibility: grant("accessibility"), screen: grant("screen_recording") };
 }
 
 /**
@@ -65,19 +73,35 @@ export class MacPermissions {
 		this.#deps = deps;
 	}
 
-	/** Whether each is granted now; null off macOS. */
 	async status(): Promise<MacPermissionStatus | null> {
-		const deps = this.#deps;
-		if (deps.platform !== "darwin") return null;
-		const executable = await deps.agentDesktop();
-		if (executable) {
-			const read = await deps.run(executable, ["permissions"]).then(parseAgentDesktop, () => null);
-			if (read) return read;
-		}
-		return { accessibility: await deps.accessibilityTrusted(false), screen: await deps.screenGranted() };
+		if (this.#deps.platform !== "darwin") return null;
+		const [computer, microphone, notifications] = await Promise.all([
+			this.#computerStatus(),
+			readGrant(() => this.#deps.nativePermission("microphone", false)),
+			readGrant(() => this.#deps.nativePermission("notifications", false)),
+		]);
+		// Automation is granted per receiving app, Files and Folders per folder. FDA has no public preflight.
+		return {
+			...computer,
+			microphone,
+			notifications,
+			automation: null,
+			full_disk_access: null,
+			files_and_folders: null,
+		};
 	}
 
-	async #ask(permission: MacPermission): Promise<boolean> {
+	async #computerStatus(): Promise<ComputerUseStatus> {
+		const deps = this.#deps;
+		const executable = await deps.agentDesktop().catch(() => null);
+		const read = executable ? await deps.run(executable, ["permissions"]).then(parseAgentDesktop, () => null) : null;
+		return {
+			accessibility: read?.accessibility ?? (await readGrant(() => deps.accessibilityTrusted(false))),
+			screen: read?.screen ?? (await readGrant(() => deps.screenGranted())),
+		};
+	}
+
+	async #ask(permission: (typeof COMPUTER_USE_PERMISSIONS)[number]): Promise<boolean> {
 		const deps = this.#deps;
 		if (permission === "accessibility") {
 			await deps.accessibilityTrusted(true);
@@ -90,11 +114,22 @@ export class MacPermissions {
 	}
 
 	/** The person's button: ask macOS (it lists Momo and prompts once), then open the pane with the switch. */
-	async request(permission: MacPermission): Promise<MacPermissionStatus | null> {
+	async request(permission: MacPermission, paneOnly = false): Promise<MacPermissionStatus | null> {
 		if (this.#deps.platform !== "darwin") return null;
-		await this.#ask(permission).catch(() => false);
-		this.#remember(permission);
-		await this.#deps.openPane(PANES[permission]);
+		if (!paneOnly) {
+			if (permission === "accessibility" || permission === "screen") {
+				await this.#ask(permission).catch(() => false);
+				this.#remember(permission);
+			} else if (permission === "notifications" || permission === "microphone") {
+				const granted = await this.#deps.nativePermission(permission, true);
+				if (granted) return this.status();
+			}
+		}
+		const pane =
+			permission === "notifications"
+				? "x-apple.systempreferences:com.apple.Notifications-Settings.extension"
+				: privacyPaneUrl(permission === "screen" ? "screen_recording" : permission);
+		await this.#deps.openPane(pane);
 		return this.status();
 	}
 
@@ -122,24 +157,23 @@ export class MacPermissions {
 	}
 
 	async #askNext(): Promise<MacPermission[]> {
-		if (this.#settled) return [];
+		if (this.#settled || this.#deps.platform !== "darwin") return [];
 		const requested = this.#requested();
-		if (MAC_PERMISSIONS.every(permission => requested.includes(permission))) return [];
-		const status = await this.status();
-		if (!status) return [];
+		if (COMPUTER_USE_PERMISSIONS.every(permission => requested.includes(permission))) return [];
+		const status = await this.#computerStatus();
 		// Nothing left to ask in this process: later focus events spawn nothing.
-		if (MAC_PERMISSIONS.every(permission => status[permission] || requested.includes(permission))) {
+		if (COMPUTER_USE_PERMISSIONS.every(permission => status[permission] || requested.includes(permission))) {
 			this.#settled = true;
 			return [];
 		}
-		if (!status.accessibility && !requested.includes("accessibility")) {
+		if (status.accessibility === false && !requested.includes("accessibility")) {
 			await this.#ask("accessibility");
 			this.#remember("accessibility");
 			this.#accessibilityAskedNow = true;
 			return ["accessibility"];
 		}
 		const accessibilityAnswered = status.accessibility || !this.#accessibilityAskedNow;
-		if (status.screen || requested.includes("screen") || !accessibilityAnswered) return [];
+		if (status.screen !== false || requested.includes("screen") || !accessibilityAnswered) return [];
 		if (!(await this.#ask("screen"))) return [];
 		this.#remember("screen");
 		return ["screen"];
@@ -147,7 +181,7 @@ export class MacPermissions {
 
 	#requested(): MacPermission[] {
 		const stored = this.#deps.prefs.get(MAC_PERMISSIONS_REQUESTED_PREF);
-		return MAC_PERMISSIONS.filter(permission => Array.isArray(stored) && stored.includes(permission));
+		return COMPUTER_USE_PERMISSIONS.filter(permission => Array.isArray(stored) && stored.includes(permission));
 	}
 
 	#remember(permission: MacPermission): void {
