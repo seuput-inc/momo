@@ -316,6 +316,7 @@ interface PendingAcquire {
 
 /** The facts the core asks of a sidecar (`facts`): what only the live object can say. */
 interface SidecarFacts {
+	controlPort?: number;
 	botChatId?: string;
 	wslTabTag?: string;
 	cwd: string;
@@ -504,6 +505,8 @@ export class SidecarPool {
 	hostReplyDelivered: ((id: string) => void) | null = null;
 	/** This computer's own device id: a host's review list names a child that runs here by it. */
 	selfDeviceId: (() => string) | null = null;
+	/** The service whose mailbox can confirm that a delegated session finished its dispatch. */
+	controlPort?: number;
 	/** Main-process persistence hook. The primary window installs this at startup. */
 	onWindowTabsChanged: ((win: ClientWindow, layout: PersistedTabLayout | null) => void) | null = null;
 	/** Some tab may have started or finished running a turn (keep-awake while working). */
@@ -1005,6 +1008,7 @@ export class SidecarPool {
 					const sidecar = this.#handles.get(id)?.sidecar;
 					if (!sidecar) continue;
 					facts[id] = {
+						controlPort: this.controlPort,
 						botChatId: this.#handles.get(id)?.botChat?.botChatId ?? sidecar.restoredBotId,
 						cwd: sidecar.cwd,
 						...(sidecar.wslTabTag ? { wslTabTag: sidecar.wslTabTag } : {}),
@@ -1037,9 +1041,11 @@ export class SidecarPool {
 				this.#handles.get(tab)?.sidecar.restart(undefined, (item.sessionFile as string | null) ?? undefined);
 				return null;
 			case "sleep": {
-				const maybePromise = this.#handles.get(tab)?.sidecar.sleep?.();
-				if (maybePromise && typeof maybePromise.catch === "function") void maybePromise.catch(() => undefined);
-				return null;
+				const sidecar = this.#handles.get(tab)?.sidecar;
+				if (!sidecar?.sleep) return false;
+				return Promise.resolve(sidecar.sleep()).then(
+					() => this.#handles.get(tab)?.sidecar === sidecar && sidecar.status === "asleep",
+				);
 			}
 			case "adoptCwd":
 				return this.#handles.get(tab)?.sidecar.adoptCwd(item.cwd as string) ?? false;

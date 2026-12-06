@@ -924,6 +924,10 @@ async fn footprints(
     Ok(report)
 }
 
+// Test processes belong to their fixture, including when the test runner itself is a tagged Momo worker.
+#[cfg(test)]
+const TEST_TAG_ENV: &str = "MOMO_TEST_WORKSPACE_FOOTPRINTS";
+
 /// Reads for the tests of a provider CLI tab's children: this computer's read with one live provider CLI tab, as
 /// `pool.memoryTabs` lists it (its own id, the lane its sidecar runs beside it), the test process as the app. Unix
 /// only, like the tests that use it (they start a fake CLI from a shell script).
@@ -939,6 +943,7 @@ pub(crate) mod live_cli_reads {
         folder: &str,
     ) -> WorkspaceReport {
         let mut params: Params = serde_json::from_value(serde_json::json!({
+            "env": TEST_TAG_ENV,
             "appPid": std::process::id(),
             "tabs": [{"tabId": tab, "laneTab": lane, "cwd": folder, "label": "Chat", "alive": true,
                       "backend": {"kind": "provider_cli", "provider": provider}}],
@@ -1278,13 +1283,15 @@ mod tests {
     async fn the_first_read_already_shows_what_a_busy_app_process_uses() {
         let mut busy = std::process::Command::new("sh")
             .args(["-c", "while :; do :; done"])
-            .env_remove(SESSION_TAG_ENV)
+            .env_remove(TEST_TAG_ENV)
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .spawn()
             .unwrap();
-        let params: Params =
-            serde_json::from_value(serde_json::json!({"appPid": std::process::id()})).unwrap();
+        let params: Params = serde_json::from_value(serde_json::json!({
+            "appPid": std::process::id(), "env": TEST_TAG_ENV
+        }))
+        .unwrap();
         let report = footprints(params, crate::server::Scope::detached(), Vec::new()).await;
         let pid = busy.id();
         let _ = busy.kill();
@@ -1309,7 +1316,6 @@ mod tests {
     /// workspace, and this test's own process counts as the app.
     #[tokio::test]
     async fn the_collector_of_this_machine_finds_a_tagged_process_and_the_app() {
-        const ENV: &str = "MOMO_TEST_WORKSPACE_FOOTPRINTS";
         const TAG: &str = "0123456789abcdef0123456789abcdef";
         let mut command = if cfg!(windows) {
             let mut command = std::process::Command::new("ping");
@@ -1321,7 +1327,7 @@ mod tests {
             command
         };
         command
-            .env(ENV, TAG)
+            .env(TEST_TAG_ENV, TAG)
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null());
         let mut child = command.spawn().unwrap();
@@ -1336,7 +1342,7 @@ mod tests {
                     host: None,
                     tabs: Vec::new(),
                     owned: None,
-                    env: Some(ENV.into()),
+                    env: Some(TEST_TAG_ENV.into()),
                     sessions: vec![SessionMeta {
                         backend: None,
                         root_only: false,

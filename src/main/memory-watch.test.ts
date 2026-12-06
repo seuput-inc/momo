@@ -41,7 +41,7 @@ it("uses the tabs after recordShort and keeps quiet time across a failed listing
 	});
 	const firstSample = Promise.withResolvers<void>();
 	const sampled = vi.fn(() => firstSample.resolve());
-	const release = vi.fn();
+	const release = vi.fn(() => true);
 	startMemoryWatch({
 		tabs,
 		log,
@@ -70,7 +70,7 @@ it("uses the tabs after recordShort and keeps quiet time across a failed listing
 	});
 });
 
-it("delegates hibernation policy to Rust hibernateEvaluate and marks each evicted tab", async () => {
+it("marks only the tabs that confirmed hibernation after the core picked them", async () => {
 	vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
 	vi.setSystemTime(10_000);
 	const GiB = 1024 ** 3;
@@ -117,6 +117,7 @@ it("delegates hibernation policy to Rust hibernateEvaluate and marks each evicte
 	const wrappedRelease = (tabId: string) => {
 		release(tabId);
 		if (release.mock.calls.length === 2) done.resolve();
+		return tabId === "tab-a";
 	};
 	startMemoryWatch({
 		tabs: () => [
@@ -171,13 +172,7 @@ it("delegates hibernation policy to Rust hibernateEvaluate and marks each evicte
 		freedBytes: 3 * GiB,
 		reason: "criticalPressure",
 	});
-	expect(hibernateMark).toHaveBeenCalledWith({
-		action: "hibernated",
-		tabId: "tab-b",
-		label: "idle tab",
-		freedBytes: 2 * GiB,
-		reason: "proactiveIdle",
-	});
+	expect(hibernateMark).toHaveBeenCalledTimes(1);
 });
 
 it("sends the person's idle stop window with the pressure window, null for Never, and again when it changes", async () => {

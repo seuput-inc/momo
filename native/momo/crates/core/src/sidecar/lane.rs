@@ -888,6 +888,9 @@ struct ReadyProgress {
 }
 
 pub struct Lane {
+    /// Ordered commands arriving while a native session checkpoints. A message must see
+    /// either the preserved live session on failure, or the resume handle on success.
+    after_checkpoint: Option<Vec<(u64, Command)>>,
     tab: String,
     inbox: mpsc::UnboundedSender<Msg>,
     events: Events,
@@ -1041,6 +1044,7 @@ impl Lane {
         let backend = params.backend.unwrap_or(BackendId::Omp);
         let is_omp = backend == BackendId::Omp;
         let mut lane = Lane {
+            after_checkpoint: None,
             tab: params.tab,
             inbox: inbox.clone(),
             events,
@@ -1446,6 +1450,10 @@ impl Lane {
     fn handle(&mut self, message: Msg) -> bool {
         match message {
             Msg::Seq(seq, command) => {
+                if let Some(pending) = &mut self.after_checkpoint {
+                    pending.push((seq, command));
+                    return false;
+                }
                 self.applied = seq;
                 self.command(command);
             }
@@ -1733,7 +1741,13 @@ impl Lane {
                 generation,
                 result,
                 reply,
-            } => self.on_agent_hibernated(generation, result, reply),
+            } => {
+                let pending = self.after_checkpoint.take().unwrap_or_default();
+                self.on_agent_hibernated(generation, result, reply);
+                for (seq, command) in pending {
+                    self.handle(Msg::Seq(seq, command));
+                }
+            }
             Msg::AgentCommandDone {
                 generation,
                 seq,
@@ -3627,6 +3641,7 @@ impl Lane {
         }
         match (start, error) {
             (Some(mut start), None) => {
+                crate::agentctl::resources::limit_build_jobs(&mut start.env);
                 start.env.remove("MOMO_ITEM_WORK");
                 let mut proof = None;
                 let assignment = self.items_file.as_deref().and_then(|file| {
@@ -5686,11 +5701,15 @@ impl Lane {
             return;
         }
         if !self.agent.is_omp() {
-            if self.agent.judge.admitted.is_some() {
-                let _ = reply.send(Err(Fault::new("busy", "A turn is running.")));
+            if !self.agent.may_sleep() {
+                let _ = reply.send(Err(Fault::new(
+                    "busy",
+                    "The session still has work pending.",
+                )));
                 return;
             }
             if self.agent.active.is_some() {
+                self.after_checkpoint = Some(Vec::new());
                 self.restart_count = 0;
                 let withdrawn =
                     self.agent
@@ -5906,6 +5925,7 @@ mod codex_r10_lane_tests {
         agent: AgentBackend,
     ) -> Lane {
         Lane {
+            after_checkpoint: None,
             tab: tab.into(),
             inbox,
             events,
@@ -6141,6 +6161,31 @@ mod codex_r10_lane_tests {
                 .insert(ENV.into(), "inherited".into());
             assert_eq!(start(&mut parent).env.contains_key(ENV), issued);
         }
+    }
+
+    #[tokio::test]
+    async fn a_wake_during_a_native_checkpoint_observes_the_saved_handle() {
+        let (mut lane, _, _keep, _) = omp_handoff_lane("sleep-race");
+        let backend = BackendId::ProviderCli(ProviderCliKind::Codex);
+        lane.agent = AgentBackend::new(backend, None, None, None);
+        lane.after_checkpoint = Some(Vec::new());
+        let (wake, mut woke) = oneshot::channel();
+        lane.handle(Msg::Seq(12, Command::Wake(wake)));
+        assert!(matches!(
+            woke.try_recv(),
+            Err(oneshot::error::TryRecvError::Empty)
+        ));
+        let handle = crate::agent::ResumeHandle::new(backend, "thread-sleep-race");
+        lane.handle(Msg::AgentHibernated {
+            generation: lane.generation,
+            result: Ok(HibernatedAgent {
+                handle: Some(handle),
+            }),
+            reply: None,
+        });
+        let result = woke.await.unwrap();
+        assert!(result.woke);
+        assert_eq!(result.session_path.as_deref(), Some("thread-sleep-race"));
     }
 
     fn omp_handoff_lane(

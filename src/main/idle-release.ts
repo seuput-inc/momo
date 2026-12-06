@@ -7,7 +7,7 @@
  * Short means what the OS says now: pressure warn or critical, or less than `RESERVE_FRACTION` of RAM available.
  *
  * Only a quiet tab goes: the pool says nothing in it is live (hidden in every window and device, idle, no ask,
- * draft, retry or continuation, not opened by an agent), and its omp has started no process. A child process is live
+ * draft, retry or open dispatch), and its agent has started no work process. A child process is live
  * state a restart would lose: the eval worker holds the session's eval state, a background job or a daemon runs, an
  * MCP server is connected. A console host (conhost.exe, which Windows starts beside a console program) is not work.
  * On Windows the tab's pid is a launcher, bun's `omp.exe` shim or cmd.exe for an `omp.cmd` (spawn.ts), whose one
@@ -52,6 +52,19 @@ export function idleFootprints(sample: WatchProcesses, tabs: readonly ReleaseTab
 		}
 	}
 	for (const [pid, size] of sample.quietTrees) bytes.set(pid, size);
+	// A provider CLI is the process itself. Its sole child could be a build, even when the tree looks like
+	// a quiet Windows omp launcher. Match ProcessSample::idle_footprint_for_backend for Give back now.
+	for (const { backend, pid } of tabs) {
+		if (backend?.kind !== "provider_cli" || pid === undefined) continue;
+		const root = sample.rows.find(row => row.pid === pid);
+		const children = sample.rows.filter(row => row.ppid === pid);
+		if (root && children.every(row => row.name?.toLowerCase() === "conhost.exe"))
+			bytes.set(
+				pid,
+				children.reduce((total, row) => total + row.bytes, root.bytes),
+			);
+		else bytes.delete(pid);
+	}
 	return bytes;
 }
 

@@ -1088,6 +1088,7 @@ pub(crate) async fn with_host_tool_env(env: &mut BTreeMap<String, String>) {
     .await
     .unwrap_or_else(|_| std::env::vars().collect());
     merge_host_tool_env(env, host);
+    crate::agentctl::resources::limit_build_jobs(env);
 }
 
 // SessionSpec.env also participates in account/endpoint resolution. Bring across runtime settings
@@ -1100,6 +1101,7 @@ fn merge_host_tool_env(env: &mut BTreeMap<String, String>, host: BTreeMap<String
             name
         };
         let runtime_setting = key.starts_with("LC_")
+            || crate::agentctl::resources::BUILD_LIMITS.contains(&key.as_str())
             || matches!(
                 key.as_str(),
                 "LANG"
@@ -2122,6 +2124,9 @@ mod tests {
     #[test]
     fn login_shell_runtime_exports_reach_managed_cli_and_tool_environments() {
         let names = [
+            "CARGO_BUILD_JOBS",
+            "CMAKE_BUILD_PARALLEL_LEVEL",
+            "RUST_TEST_THREADS",
             "LANG",
             "LC_MESSAGES",
             "HTTP_PROXY",

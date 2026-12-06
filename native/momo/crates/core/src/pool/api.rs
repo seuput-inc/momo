@@ -1917,10 +1917,9 @@ impl Ctx {
         let mut list = Vec::new();
         let facts = self.facts(&tabs).await?;
         for tab in &tabs {
-            let sleepable = facts[tab.as_str()]["sleep"].as_bool() == Some(true);
             let Some((quiet, label, backend, resume_handle, session_path)) = self.with(|pool| {
                 let entry = pool.entry(tab)?;
-                let quiet = pool.is_quiet(tab, sleepable);
+                let quiet = pool.is_quiet(tab, &facts[tab.as_str()]);
                 let label = entry
                     .title
                     .clone()
@@ -1958,11 +1957,16 @@ impl Ctx {
                 item.insert("pid".into(), pid.clone());
             }
             // The lane its sidecar runs now: a provider CLI's children are registered under it (`procs::live_cli`).
-            if let Some(lane) = facts[tab.as_str()]
-                .get("laneTab")
-                .filter(|lane| lane.is_string())
-            {
-                item.insert("laneTab".into(), lane.clone());
+            if let Some(lane) = facts[tab.as_str()]["laneTab"].as_str() {
+                item.insert("laneTab".into(), Value::from(lane));
+                // ACP starts its persistent child on the first turn, after the initial pid-less ready event.
+                // Multiple registered roots can still be draining work and do not qualify for a sweep.
+                if matches!(backend, Some(crate::agent::BackendId::ProviderCli(_)))
+                    && !item.contains_key("pid")
+                    && let [pid] = crate::procs::live_cli::of_lane(lane).as_slice()
+                {
+                    item.insert("pid".into(), (*pid).into());
+                }
             }
             item.insert("label".into(), Value::from(label));
             item.insert("quiet".into(), Value::from(quiet));
@@ -1999,8 +2003,7 @@ impl Ctx {
     /// draft, retry, continuation, sign-in or pending restart.
     pub(super) async fn quiet(&self, tab: &str) -> R<bool> {
         let facts = self.facts(&[tab.to_string()]).await?;
-        let sleepable = facts[tab]["sleep"].as_bool() == Some(true);
-        Ok(self.with(|pool| pool.is_quiet(tab, sleepable)))
+        Ok(self.with(|pool| pool.is_quiet(tab, &facts[tab])))
     }
 
     // ---- changes ----------------------------------------------------------------------------------------------

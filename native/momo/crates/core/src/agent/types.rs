@@ -563,6 +563,12 @@ pub struct ResumeHandle {
 }
 
 impl ResumeHandle {
+    pub(crate) const WORKER_KEY: &'static str = "worker";
+
+    pub(crate) fn is_worker(&self) -> bool {
+        self.metadata.contains_key(Self::WORKER_KEY)
+    }
+
     pub fn new(backend: BackendId, native_id: impl Into<String>) -> Self {
         Self {
             backend,

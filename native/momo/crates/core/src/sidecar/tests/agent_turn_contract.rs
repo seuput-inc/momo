@@ -320,6 +320,7 @@ async fn a_cancel_while_an_approval_waits_declines_it_first_and_settles_as_abort
     let before = state(&mut backend);
     assert_eq!(before["turnState"]["phase"], "awaiting_approval");
     assert_eq!(before["turnState"]["pendingApprovals"], 1);
+    assert!(!backend.may_sleep());
 
     let (result, mut rx) = dispatch(&mut backend, json!({"type": "abort", "id": "stop-1"}));
     assert!(matches!(result, Ok(DispatchOutcome::Deferred)));
