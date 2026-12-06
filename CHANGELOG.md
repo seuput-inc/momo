@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.8.0] - 2026-12-06
+
+앱 업데이터와 공유 서버 멀티플렉싱을 Rust 네이티브로 전환하고, 오케스트레이션과 데스크톱·모바일 채팅 UI를 대폭 개선했습니다.
+
+- **네이티브 업데이터·공유 서버·리소스 관리**: Windows NSIS 설치와 macOS 번들 스왑, 업데이트 상태·스케줄러를 `tauri-shell`과 `momo-core` Rust로 전면 이관했습니다. Codex `app-server`와 Antigravity `agy acp` 공유 서버 멀티플렉싱 풀을 도입해 여러 세션이 하나의 백엔드 프로세스를 공유하고, 에이전트 빌드 병렬도(`CARGO_BUILD_JOBS`) 조절 및 유휴 네이티브 워커 정리로 시스템 부하를 낮췄습니다.
+- **오케스트레이션·계정 안정성**: 역할별 다중 모델 풀, `design` 역할, 미지정 역할의 부모 세션 모델 상속, 제공자별 그룹화 모델 선택기와 `auto` 추론 강도를 통합했습니다. `momo_app`을 신규 오케스트레이션 액션으로 교체하고 레거시 OMP `models.set_role`을 제거했습니다. 인증이 만료된 Claude Code 계정은 `로그인 만료` 배지로 표시하고 코디네이터·워커·예약 라우팅에서 자동 제외하며, `momo_session_open`에 전달한 `provider/model`이 해당 제공자 백엔드로 정확히 열리도록 수정했습니다.
+- **채팅·컴포저·모바일 UI 개선**: 입력창 위 후속 메시지 대기열 트레이, 컨텍스트 사용량 링 아이콘, 첨부 이미지 번호 표시, 인라인 로컬 이미지 라이트박스(확대/이동/캐러셀)와 GitHub 콜아웃 5종을 추가했습니다. 에이전트 간 메시지(`momo-mail` / `momo-agent-message`)는 1줄 접힘 행으로 정리하고, 모바일 2단 사이드바 드로어, 1줄 사용량 요약 바, 단순화된 봇 설정·봇 홈 작업 요약, 과도한 파일 카드 자동 생성 제한을 적용했습니다.
+- **워크트리·세션·권한**: `.momo/worktree-setup` 승인 다이얼로그를 제거해 자동 실행되도록 하고, 완료·일회성 워커 세션 자동 정리 및 네이티브 세션 삭제(`delete: true`)·저널 세션 조회(`momo-journal:*`)·원격 워크트리 그룹화 버그를 수정했습니다. macOS 전용 기기 권한 확인 및 사전 승인 설정 페이지를 추가했습니다.
+
+<!-- en -->
+
+App updates and shared backend multiplexing now run natively in Rust, alongside major orchestration upgrades and desktop/mobile chat UI improvements.
+
+- **Native updater, shared servers & resource management**: Moved Windows NSIS install, macOS bundle swap, and update status/scheduling into Rust (`tauri-shell` and `momo-core`). Added shared multiplexing pools for Codex `app-server` and Antigravity `agy acp` so concurrent sessions share one backend process, plus agent build parallelism throttling (`CARGO_BUILD_JOBS`) and idle native worker cleanup.
+- **Orchestration & account reliability**: Unified provider-grouped model pickers and `auto` thinking level, added the `design` role, per-role multi-model pools, and parent model inheritance for unassigned roles, and replaced legacy `models.set_role` with new `momo_app` orchestration actions. Expired Claude Code accounts now display a `로그인 만료` (sign-in expired) badge and are skipped during coordinator/worker/schedule routing; `momo_session_open` now maps `provider/model` cleanly to the matching provider backend.
+- **Chat, composer & mobile UI**: Added a docked follow-up queue tray above the composer, an Orca-style context usage ring icon, numbered attached images, inline local image rendering with a pan/zoom/carousel lightbox, and five GitHub callouts. Collapsed agent-to-agent messages (`momo-mail` / `momo-agent-message`) into 1-line expandable rows, introduced a 2-column mobile sidebar drawer and compact 1-line usage bar, simplified Bot Settings and Bot Home status summaries, and reduced noisy auto-generated file cards.
+- **Worktrees, sessions & permissions**: Removed the `.momo/worktree-setup` approval dialog so setup hooks run automatically, auto-retired completed/throwaway agent worker sessions, and fixed native session deletion (`delete: true`), stored `momo-journal:*` discovery, and remote worktree grouping. Added a macOS-only device permissions status and pre-approval settings page.
+
 ## [0.7.10] - 2026-12-06
 
 다섯 런타임 모두에서 봇에 일을 맡기고, 등록한 계정으로 예약을 실행하고, 예약한 대화에서 작업을 이어갈 수 있습니다.
