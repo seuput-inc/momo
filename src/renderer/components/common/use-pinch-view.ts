@@ -1,10 +1,10 @@
 /**
  * Touch gestures of the picture viewer (`ZoomableImage`): two fingers zoom the picture, one finger moves a zoomed one,
  * a tap zooms in or back to the fit. A phone's page never zooms (`lib/no-page-zoom.ts`), so this is how a picture gets
- * bigger there. Mouse and pen keep the viewer's own click (actual size); only `touch` pointers are read here.
+ * bigger there. The viewport lightbox also accepts mouse drags and toolbar zoom.
  */
 import { type PointerEvent, useRef, useState } from "react";
-import { FIT_VIEW, type PinchView, type Point, panView, pinchView, tapView } from "../../lib/pinch-view";
+import { FIT_VIEW, type PinchView, type Point, panView, pinchView, tapView, zoomView } from "../../lib/pinch-view";
 
 /** A finger that travels this far is a gesture, and its lift is no tap. */
 const TAP_SLOP_PX = 8;
@@ -14,14 +14,14 @@ interface Gesture {
 	points: Map<number, Point>;
 }
 
-export function usePinchView() {
+export function usePinchView(mouseGestures: boolean) {
 	const [view, setView] = useState<PinchView>(FIT_VIEW);
 	const viewRef = useRef(view);
 	viewRef.current = view;
 	const points = useRef(new Map<number, Point>());
 	const gesture = useRef<Gesture | null>(null);
 	const moved = useRef(false);
-	const lastTouch = useRef<Point | null>(null);
+	const lastPointer = useRef<Point | null>(null);
 
 	const local = (event: PointerEvent<HTMLElement>): Point => {
 		const rect = event.currentTarget.getBoundingClientRect();
@@ -36,7 +36,7 @@ export function usePinchView() {
 	};
 
 	const onPointerDown = (event: PointerEvent<HTMLElement>) => {
-		if (event.pointerType !== "touch") return;
+		if (event.pointerType !== "touch" && (!mouseGestures || event.button !== 0)) return;
 		event.currentTarget.setPointerCapture?.(event.pointerId);
 		if (points.current.size === 0) moved.current = false;
 		points.current.set(event.pointerId, local(event));
@@ -66,7 +66,7 @@ export function usePinchView() {
 	const onPointerEnd = (event: PointerEvent<HTMLElement>) => {
 		if (!points.current.delete(event.pointerId)) return;
 		if (event.type === "pointercancel") moved.current = true;
-		lastTouch.current = local(event);
+		lastPointer.current = local(event);
 		restart();
 	};
 
@@ -81,24 +81,28 @@ export function usePinchView() {
 		},
 		/**
 		 * The viewer's click, when the last pointer was a finger: a gesture's lift does nothing, a tap zooms in around
-		 * the finger or back to the fit. Returns false for a mouse or pen click, which the viewer handles itself.
+		 * the finger or back to the fit. Other viewers keep their own mouse click for actual size.
 		 */
-		touchClick(element: HTMLElement): boolean {
-			const at = lastTouch.current;
-			if (!at) return false;
-			lastTouch.current = null;
+		gestureClick(element: HTMLElement): boolean {
+			const at = lastPointer.current;
+			if (!at && !mouseGestures) return false;
+			lastPointer.current = null;
 			if (!moved.current) {
 				const rect = element.getBoundingClientRect();
-				setView(tapView(viewRef.current, at, { width: rect.width, height: rect.height }));
+				setView(tapView(viewRef.current, at ?? { x: rect.width / 2, y: rect.height / 2 }, rect));
 			}
 			moved.current = false;
 			return true;
+		},
+		zoomBy(factor: number, element: HTMLElement) {
+			const box = element.getBoundingClientRect();
+			setView(current => zoomView(current, factor, { x: box.width / 2, y: box.height / 2 }, box));
 		},
 		reset() {
 			points.current.clear();
 			gesture.current = null;
 			moved.current = false;
-			lastTouch.current = null;
+			lastPointer.current = null;
 			setView(FIT_VIEW);
 		},
 	};

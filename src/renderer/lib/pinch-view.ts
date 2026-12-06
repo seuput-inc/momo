@@ -62,10 +62,17 @@ export function panView(start: PinchView, delta: Point, box: Box): PinchView {
 	return clampView({ ...start, x: start.x + delta.x, y: start.y + delta.y }, box);
 }
 
+/** Zoom around a fixed point, keeping the detail under it stationary. */
+export function zoomView(view: PinchView, factor: number, at: Point, box: Box): PinchView {
+	const scale = Math.min(MAX_PINCH_SCALE, Math.max(1, view.scale * factor));
+	const ratio = scale / view.scale;
+	return clampView({ scale, x: at.x - (at.x - view.x) * ratio, y: at.y - (at.y - view.y) * ratio }, box);
+}
+
 /** A tap: back to the fit when zoomed, else in to {@link TAP_ZOOM_SCALE} around the tapped point. */
 export function tapView(view: PinchView, at: Point, box: Box): PinchView {
 	if (view.scale > 1) return FIT_VIEW;
-	return clampView({ scale: TAP_ZOOM_SCALE, x: at.x - at.x * TAP_ZOOM_SCALE, y: at.y - at.y * TAP_ZOOM_SCALE }, box);
+	return zoomView(view, TAP_ZOOM_SCALE, at, box);
 }
 
 /**

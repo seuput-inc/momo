@@ -87,6 +87,9 @@ export function rehypeAlerts() {
 			const match = ALERT_MARKER.exec(head.value);
 			const kind = match?.[1]?.toLowerCase();
 			if (!match || !isMarkdownAlertKind(kind)) return;
+			// A formatted word can be the next node on the same line.
+			const next = first.children[1];
+			if (!match[0].endsWith("\n") && next && !(next.type === "element" && next.tagName === "br")) return;
 			head.value = head.value.slice(match[0].length);
 			if (!head.value) first.children.shift();
 			if (first.children[0]?.type === "element" && first.children[0].tagName === "br") first.children.shift();

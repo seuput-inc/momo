@@ -62,6 +62,7 @@ import { remarkDollarMath } from "./remark-dollar-math";
 import { remarkHtmlAsText } from "./remark-html-text";
 import { remarkLatexMath } from "./remark-latex-math";
 import { remarkListItemNumbers } from "./remark-list-item-numbers";
+import { remarkLocalImage } from "./remark-local-image";
 import { remarkSoftBreaks } from "./remark-soft-breaks";
 import { useTabRpc } from "./tab-rpc";
 
@@ -108,6 +109,7 @@ const REMARK_PLUGINS: Options["remarkPlugins"] = [
 	remarkLatexMath,
 	remarkCjkStrong,
 	remarkCjkAutolink,
+	remarkLocalImage,
 	remarkListItemNumbers,
 ];
 const REMARK_PLUGINS_USER_TEXT: Options["remarkPlugins"] = [
@@ -118,6 +120,7 @@ const REMARK_PLUGINS_USER_TEXT: Options["remarkPlugins"] = [
 	remarkCjkAutolink,
 	remarkHtmlAsText,
 	remarkSoftBreaks,
+	remarkLocalImage,
 	remarkListItemNumbers,
 ];
 
@@ -749,12 +752,16 @@ export function classifyImageSrc(src: string | undefined): MarkdownImageSrc {
 	if (src.startsWith("data:") || src.startsWith("blob:")) return { kind: "direct", src };
 	if (/^https?:\/\//i.test(src)) return { kind: "remote", src };
 	if (src.startsWith("//")) return { kind: "remote", src: `https:${src}` };
-	if (/^file:\/\//i.test(src)) return { kind: "local", path: fileUrlPath(src) };
+	// A file URI may carry a Windows drive after its leading slash. Only the
+	// empty authority and localhost name a file on the session's host.
+	if (/^file:/i.test(src) && !/^file:\/\/(?:localhost)?\//i.test(src)) return { kind: "none" };
 	// Bare paths — absolute (/…, ~\…, C:\…), relative (./…, ../…), or plain
 	// filenames — all resolve through the workspace/absolute read, decoded as a
 	// file URL's path is: Markdown percent-encodes a destination (`C:\a b.png`
 	// arrives as `C:%5Ca%20b.png`).
-	return { kind: "local", path: fileUrlPath(src) };
+	const path = fileUrlPath(src.replace(/^file:\/\/localhost\//i, "file:///"));
+	if (/^[\\/]{2}/.test(path)) return { kind: "none" };
+	return { kind: "local", path: /^file:/i.test(src) ? path.replace(/^\/(?=[a-z]:\/)/i, "") : path };
 }
 
 const MARKDOWN_IMAGE_CLASS = `my-1 ${PREVIEW_HEIGHT_LG} max-w-full rounded-(--sc-radius-md) border border-[var(--sc-line)] object-contain`;
@@ -766,11 +773,11 @@ type ImageReads = ReadonlyMap<string, string | false>;
 function useImageReads(paths: readonly string[]): ImageReads {
 	const tabId = useRuntimeTabId();
 	const [reads, setReads] = useState<ImageReads>(new Map());
-	const key = paths.join("\n");
+	const key = JSON.stringify(paths);
 	useEffect(() => {
 		let cancelled = false;
 		setReads(current => (current.size === 0 ? current : new Map()));
-		for (const path of new Set(key ? key.split("\n") : [])) {
+		for (const path of new Set<string>(JSON.parse(key))) {
 			window.omp.fs
 				.readImage(path, tabId ?? undefined)
 				.then(
@@ -788,14 +795,16 @@ function useImageReads(paths: readonly string[]): ImageReads {
 	return reads;
 }
 
-function MarkdownImageFallback({ alt, path }: { alt: string; path?: string }) {
+function MarkdownImageFallback({ alt, path, failed }: { alt: string; path?: string; failed?: boolean }) {
+	const t = useT();
 	return (
 		<span
 			title={path}
 			className="my-1 inline-flex max-w-full items-center gap-1.5 rounded-(--sc-radius-md) border border-[var(--sc-line)] px-2 py-1 text-omp-md text-[var(--sc-text-subtle)]"
 		>
-			<span className="truncate">{alt || path || "image"}</span>
+			<span className="truncate">{alt || path || t("tools.image.alt")}</span>
 			{alt && path && <span className="truncate font-mono text-omp-xs opacity-70">{path}</span>}
+			{failed && <span className="text-omp-xs">{t("markdown.imageFailed")}</span>}
 		</span>
 	);
 }
@@ -832,18 +841,22 @@ function RemoteMarkdownImage({ src, alt, media }: { src: string; alt: string; me
 	);
 }
 
+/** Even a file with an image signature can be truncated or unsupported by the webview. */
+function LoadedMarkdownImage(props: ComponentPropsWithoutRef<typeof ZoomableImage>) {
+	const [failed, setFailed] = useState<string>();
+	return failed === props.src ? (
+		<MarkdownImageFallback failed alt={props.alt} path={props.path} />
+	) : (
+		<ZoomableImage {...props} viewport onError={() => setFailed(props.src)} />
+	);
+}
+
 function LocalMarkdownImage({ path, alt, title }: { path: string; alt: string; title?: string }) {
-	const t = useT();
 	const read = useImageReads([path]).get(path);
-	if (read === undefined) return <MarkdownImageFallback alt={alt} path={path} />;
-	if (read === false) {
-		return (
-			<span title={t("markdown.imageFailed")}>
-				<MarkdownImageFallback alt={alt} path={path} />
-			</span>
-		);
-	}
-	return <ZoomableImage src={read} alt={alt} title={title ?? alt} className={MARKDOWN_IMAGE_CLASS} />;
+	if (!read) return <MarkdownImageFallback alt={alt} path={path} failed={read === false} />;
+	return (
+		<LoadedMarkdownImage src={read} path={path} alt={alt} title={title ?? alt} className={MARKDOWN_IMAGE_CLASS} />
+	);
 }
 
 /** A picture of a figure paragraph: inline data, or a local file read like any reply picture. */
@@ -890,36 +903,26 @@ function figureImages(node: HastElement | undefined): FigureImage[] | null {
 }
 
 function FigureRow({ images }: { images: readonly FigureImage[] }) {
-	const t = useT();
 	const reads = useImageReads(images.flatMap(image => (image.source.kind === "local" ? [image.source.path] : [])));
-	const shown = images.map(({ source }) => ({
-		path: source.kind === "local" ? source.path : undefined,
-		src: source.kind === "local" ? reads.get(source.path) : source.src,
-	}));
-	const gallery = images.flatMap((image, index) => {
-		const { src, path } = shown[index] ?? {};
-		return typeof src === "string" ? [{ src, alt: image.alt, path }] : [];
-	});
 	return (
 		<div className="omp-md-figures" data-figure-row={images.length}>
 			{images.map((image, index) => {
-				const { src, path } = shown[index] ?? {};
+				const { source } = image;
+				const path = source.kind === "local" ? source.path : undefined;
+				const src = source.kind === "local" ? reads.get(source.path) : source.src;
 				return (
 					<figure className="omp-md-figure" key={index}>
 						{typeof src === "string" ? (
-							<ZoomableImage
+							<LoadedMarkdownImage
 								alt={image.alt}
 								className="omp-md-figure-image"
-								gallery={gallery}
 								path={path}
 								src={src}
 								thumbClassName="block w-full"
 								title={image.title ?? image.alt}
 							/>
 						) : (
-							<span title={src === false ? t("markdown.imageFailed") : undefined}>
-								<MarkdownImageFallback alt={image.alt} path={path} />
-							</span>
+							<MarkdownImageFallback alt={image.alt} path={path} failed={src === false} />
 						)}
 						{image.alt && <figcaption>{image.alt}</figcaption>}
 					</figure>
@@ -939,7 +942,7 @@ function Paragraph({ node, ...props }: ComponentPropsWithoutRef<"p"> & ExtraProp
 export function MarkdownImage({ src, alt, title, ...props }: ComponentPropsWithoutRef<"img">) {
 	const classified = classifyImageSrc(typeof src === "string" ? src : undefined);
 	const altText = typeof alt === "string" ? alt : "";
-	if (classified.kind === "none") return <MarkdownImageFallback alt={altText} />;
+	if (classified.kind === "none") return <MarkdownImageFallback failed alt={altText} />;
 	if (classified.kind === "local") {
 		// `![demo](out/demo.mp4)` asks for the file in place: a player, or a
 		// document's chip — never an image read that can only fail.
@@ -957,7 +960,13 @@ export function MarkdownImage({ src, alt, title, ...props }: ComponentPropsWitho
 	}
 	if (classified.kind === "remote") return <RemoteMarkdownImage src={classified.src} alt={altText} />;
 	return (
-		<ZoomableImage {...props} src={classified.src} alt={altText} title={title} className={MARKDOWN_IMAGE_CLASS} />
+		<LoadedMarkdownImage
+			{...props}
+			src={classified.src}
+			alt={altText}
+			title={title}
+			className={MARKDOWN_IMAGE_CLASS}
+		/>
 	);
 }
 

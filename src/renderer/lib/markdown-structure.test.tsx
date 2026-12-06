@@ -107,6 +107,7 @@ describe("GitHub alerts", () => {
 
 	it("leaves a marker that shares its line, and raw HTML attributes, as a plain quote", () => {
 		expect(doc("> [!NOTE] inline\n> body").querySelector("blockquote")?.hasAttribute("data-alert")).toBe(false);
+		expect(doc("> [!NOTE] **inline**\n> body").querySelector("blockquote")?.hasAttribute("data-alert")).toBe(false);
 		const raw = doc('<blockquote data-alert="caution">raw</blockquote>');
 		expect(raw.querySelector("blockquote")?.hasAttribute("data-alert")).toBe(false);
 	});

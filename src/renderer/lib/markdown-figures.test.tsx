@@ -26,7 +26,12 @@ const readImage = vi.fn(
 			? { ok: false, dataUrl: null, mime: null, size: 0, error: "missing" }
 			: { ok: true, dataUrl: `data:image/png;base64,${btoa(path)}`, mime: "image/png", size: 8 },
 );
-Object.assign(window, { omp: { fs: { readImage }, system: { openPath: vi.fn(async () => ({ ok: true })) } } });
+Object.assign(window, {
+	omp: {
+		fs: { readImage, read: async () => ({ ok: false }) },
+		system: { openPath: vi.fn(async () => ({ ok: true })) },
+	},
+});
 
 // After the linkedom globals above: react-dom and the components read `document`/`window` when they load.
 const { createRoot } = await import("react-dom/client");
@@ -91,6 +96,64 @@ describe("figure rows in a reply", () => {
 				?.dispatchEvent(new Event("click", { bubbles: true }));
 		});
 		expect(shown()).toBe("After: one project open");
+	});
+
+	it("reads absolute image destinations with spaces in prose and figures and steps across paragraphs", async () => {
+		await render(
+			[
+				"A ![preview](/Users/sample/Library/Application Support/Momo/preview (1).png) in prose.",
+				"",
+				"![second](file:///C:/My Images/second.png)",
+				"![third](</shots/third chart.png>)",
+			].join("\n"),
+		);
+		expect(readImage.mock.calls.map(([path]) => path)).toEqual([
+			"/Users/sample/Library/Application Support/Momo/preview (1).png",
+			"C:/My Images/second.png",
+			"/shots/third chart.png",
+		]);
+		container.classList.add("omp-session-pane");
+		await act(async () =>
+			container.querySelector("p [data-zoomable-image]")?.dispatchEvent(new Event("click", { bubbles: true })),
+		);
+		const dialog = document.body.querySelector('[role="dialog"]');
+		expect(dialog?.parentElement?.parentElement).toBe(document.body);
+		expect(dialog?.textContent).toContain("1 of 3");
+		await act(async () =>
+			dialog?.querySelector('[aria-label="Next image"]')?.dispatchEvent(new Event("click", { bubbles: true })),
+		);
+		expect(dialog?.querySelector("[data-image-viewer] img")?.getAttribute("alt")).toBe("second");
+	});
+
+	it("leaves quoted examples, escaped syntax and non-local spaced paths unread", async () => {
+		await render(
+			[
+				"`![example](/My Photos/one.png)`",
+				"\\![escaped](/My Photos/two.png)",
+				"![remote](//cdn.example.com/My Photos/three.png)",
+				"![remote](https://example.com/My Photos/four.png)",
+				"![unfinished](/My Photos/five.png",
+				"",
+				"```md",
+				"![example](/My Photos/six.png)",
+				"```",
+			].join("\n"),
+		);
+		expect(readImage).not.toHaveBeenCalled();
+		expect(container.querySelector("img")).toBeNull();
+	});
+
+	it("removes an undecodable picture from the gallery and shows its path and failure", async () => {
+		await render("![truncated](/shots/truncated.png)\n![good](/shots/ok.png)");
+		const figure = container.querySelector("figure");
+		await act(async () => figure?.querySelector("img")?.dispatchEvent(new Event("error")));
+		expect(figure?.querySelector("[data-zoomable-image]")).toBeNull();
+		expect(figure?.textContent).toContain("/shots/truncated.png");
+		expect(figure?.textContent).toContain("Image couldn't load");
+		await act(async () =>
+			container.querySelector("[data-zoomable-image]")?.dispatchEvent(new Event("click", { bubbles: true })),
+		);
+		expect(document.body.querySelector('[aria-label="Previous image"]')).toBeNull();
 	});
 
 	it("makes each paragraph of pictures its own row, and a gallery one row of all its pictures", async () => {
