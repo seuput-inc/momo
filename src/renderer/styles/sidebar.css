@@ -758,12 +758,6 @@ html[data-shell]
 	padding-block: var(--sc-space-0-5);
 }
 
-/* Keep accounts scrollable while leaving most of a short drawer for sessions. */
-.omp-drawer .omp-sidebar-usage {
-	max-height: min(9rem, 18dvh);
-	margin-bottom: var(--sc-space-0-5);
-}
-
 html[data-shell="phone"] .omp-sidebar-nav-row {
 	height: var(--sc-row-action);
 }

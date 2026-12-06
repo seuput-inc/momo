@@ -110,6 +110,8 @@ pub(crate) enum AcpLeaseEvent {
     StderrWarning(String),
     /// The underlying shared ACP process exited or crashed.
     ServerExited,
+    /// Synchronization barrier ensuring all prior queued notifications have been processed.
+    Barrier(oneshot::Sender<()>),
 }
 
 #[derive(Clone)]
@@ -834,8 +836,17 @@ pub(crate) struct AcpServerLease {
 
 impl AcpServerLease {
     #[cfg(test)]
+    #[allow(dead_code)]
     pub(crate) fn server_id(&self) -> u64 {
         self.server.server_id()
+    }
+
+    /// Waits until this lease's delivery task has processed every event queued before this call.
+    pub(crate) async fn flush_delivery(&self) {
+        let (tx, rx) = oneshot::channel();
+        if self.queue.push_control_now(AcpLeaseEvent::Barrier(tx)) {
+            let _ = rx.await;
+        }
     }
 
     pub(crate) fn pid(&self) -> Option<u32> {
@@ -1287,6 +1298,7 @@ impl AcpSharedServerPool {
     }
 
     #[cfg(test)]
+    #[allow(dead_code)]
     pub(crate) fn stats(&self) -> (usize, usize) {
         let state = self
             .state

@@ -528,7 +528,10 @@ const LIT_MARKERS = ["litHtmlVersions", "litElementVersions", "reactiveElementVe
 // Orchestration, CoordinatorModelPicker, account/orchestration mutation ops (`stores/account-ops.ts`), and non-first-screen
 // dialogs stay lazy so the phone's first screen remains within the v0.1.1 / dev budget (2,260,334 bytes) without weakening it.
 // The workspace token migration removed the duplicate theme-key table. Keep this first-screen saving.
-const WEB_FIRST_SCREEN_JS_BYTES = 2_247_288;
+// v0.8.0 first-screen additions (docked follow-up queue tray, inline image lightbox/callouts, collapsible
+// agent-to-agent message rows, context usage ring): measured 2,251,568 on CI run 47628222783 (+4,280 bytes);
+// allow that measurement plus 80 bytes.
+const WEB_FIRST_SCREEN_JS_BYTES = 2_251_648;
 
 // Bun's `builtinModules` also lists its own modules and stand-ins (`bun:*`, `ws`, `undici`), which the Node that
 // runs main (shipped beside the shell) does not have: a bundle importing `ws` at runtime must fail here, not pass

@@ -3,7 +3,35 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { lastSwapEntry } from "../../../../../src/main/update-log-core";
+
+const SWAP_OUTCOMES: readonly string[] = [
+	"installed",
+	"started",
+	"start failed; previous app restored",
+	"start failed; previous app lost",
+	"start failed; the swap restores",
+	"install failed; previous app restored",
+	"copy failed",
+	"cannot move old app",
+	"staged app missing",
+	"app still running; swap skipped",
+];
+const RESTORE_FAILED_PREFIX = "start failed; restore failed:";
+const isSwapOutcome = (line: string): boolean => SWAP_OUTCOMES.includes(line) || line.startsWith(RESTORE_FAILED_PREFIX);
+
+function lastSwapEntry(log: string): { at: string; outcome: string } | undefined {
+	const lines = log.split(/\r?\n/);
+	for (let start = lines.length - 1; start >= 0; start--) {
+		const header = /^swap (.+?): .+ -> .+$/.exec(lines[start] ?? "");
+		if (!header) continue;
+		const outcome = lines
+			.slice(start + 1)
+			.map(line => line.trim())
+			.findLast(isSwapOutcome);
+		return { at: header[1] ?? "", outcome: outcome ?? "unknown" };
+	}
+	return undefined;
+}
 
 describe.runIf(process.platform !== "win32")("swap script", () => {
 	let dir: string;
