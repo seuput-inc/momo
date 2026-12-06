@@ -1,6 +1,6 @@
 /**
  * Captures of the session reports (`momo.mail`) in a transcript on the dev harness (`?mail=1`): a progress and a
- * done report closed to one line, a question open with its warning tint, then the done report opened from the
+ * done report closed to one line, a folded question with its warning tint, then the done report opened from the
  * keyboard. Opt-in: registers only with `MOMO_MAIL_COLLAPSE=<dir>` (en/ko × light/dark × desktop/390). The
  * behaviour is pinned by `MailNote.test.tsx` and `CustomMessageCard.test.tsx`; `agent-mail.e2e.ts` runs it on the app.
  */
@@ -62,7 +62,7 @@ if (CAPTURES) {
 					await page.goto(`${origin}/harness.html?mail=1&theme=${theme}&lang=${lang}`);
 					const question = page.locator("[data-agent-mail='question']");
 					await expect(question).toBeVisible({ timeout: 45_000 });
-					await expect(question.locator("[data-agent-mail-body]")).toBeVisible();
+					await expect(question.locator("[data-agent-mail-body]")).toHaveCount(0);
 					const done = page.locator("[data-agent-mail='done']");
 					await expect(done.locator("[data-agent-mail-body]")).toHaveCount(0);
 					await expect(page.locator("[data-agent-mail='progress'] [data-agent-mail-body]")).toHaveCount(0);

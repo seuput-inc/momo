@@ -245,20 +245,20 @@ describe("session report line", () => {
 			</I18nProvider>,
 		);
 		expect(markup).toContain('data-agent-mail="done"');
-		expect(markup).toContain("Session report · Part A");
+		expect(markup).toContain("Part A");
 		expect(markup).toContain('aria-expanded="false"');
-		expect(markup).not.toContain("A finished");
+		expect(markup).toContain("A finished");
 		expect(markup).not.toContain("src/a.ts");
 		expect(markup).not.toContain("momo-mail");
 	});
 
-	it("opens a question that waits on this session, tinted", () => {
+	it("keeps a question collapsed with its warning tint", () => {
 		const markup = renderToStaticMarkup(
 			<I18nProvider>
 				<MailNote message={mail({ id: "static-question", kind: "question", from: "abc", text: "Keep it?" })} />
 			</I18nProvider>,
 		);
-		expect(markup).toContain('aria-expanded="true"');
+		expect(markup).toContain('aria-expanded="false"');
 		expect(markup).toContain("Keep it?");
 		expect(markup).toContain("--sc-warning");
 	});

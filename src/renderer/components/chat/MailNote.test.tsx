@@ -144,10 +144,11 @@ describe("session report disclosure", () => {
 		}
 	});
 
-	it("lets the person close a question that started open", async () => {
+	it("shows the question preview before opening its body", async () => {
 		await mount({ ...done, details: { id: "mail-q", kind: "question", from: "abc", text: "Keep it?" } });
-		expect(container.querySelector("[data-agent-mail-body]")?.textContent).toContain("Keep it?");
-		await act(async () => toggle()?.click());
+		expect(toggle()?.textContent).toContain("Keep it?");
 		expect(container.querySelector("[data-agent-mail-body]")).toBeNull();
+		await act(async () => toggle()?.click());
+		expect(container.querySelector("[data-agent-mail-body]")?.textContent).toContain("Keep it?");
 	});
 });
