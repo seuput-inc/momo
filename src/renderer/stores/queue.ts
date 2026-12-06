@@ -90,11 +90,13 @@ export const createQueueStore = (command: TabCommand = activeTabCommand) => {
 				items.map(item => {
 					nextText.set(item.id, item.text);
 					if (textById.has(item.id) && textById.get(item.id) !== item.text) imagesById.delete(item.id);
-					let images = imagesById.get(item.id);
-					if (!images && !textById.has(item.id)) {
-						const index = pending.findIndex(entry => entry.text === item.text);
+					// Native snapshots carry their own attachments, including an empty array for text-only rows.
+					let images = item.images ?? imagesById.get(item.id);
+					if (!textById.has(item.id)) {
+						const index = pending.findIndex(entry => entry.text === (item.text || IMAGE_ONLY_CHIP));
 						if (index !== -1) {
-							images = pending.splice(index, 1)[0].images;
+							const expected = pending.splice(index, 1)[0];
+							images ??= expected.images;
 							imagesById.set(item.id, images);
 						}
 					}

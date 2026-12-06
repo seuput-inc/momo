@@ -560,56 +560,52 @@ for (const { engine, device } of variants(
 			await page.context().close();
 		});
 
-		test("queued messages are one pill: the composer never moves, the popover is a bottom sheet on a phone with 44 px rows, no tap is stolen, a pause is one 36 px row", async () => {
+		test("queued messages appear above the phone input with 44 px rows, independent tap targets and a compact paused row", async () => {
 			const page = await openHarness(browser, device.name, { theme: "light", lang: "en" });
-			// The baseline is a running turn with nothing queued: queuing must change nothing from there.
+			// Measure the input box before the inline queue appears.
 			await seedQueue(page, { steering: [], followUp: [] });
 			const idle = await composerGeometry(page);
 			await seedQueue(page, { steering: ["s1", "s2"], followUp: ["f1", "f2", "f3"] });
-			const pill = page.locator("[data-queue-pill]");
-			await expect(pill).toBeVisible();
-			// A phone's pill is the icon and the number; the tray that resized the transcript is gone.
-			await expect(pill).toContainText(device.shell === "phone" ? /^5$/ : /5 queued/);
-			await expect(page.locator(".omp-composer-queue")).toHaveCount(0);
-			expect(await composerGeometry(page)).toEqual(idle);
+			const header = page.locator("[data-queue-toggle]");
+			await expect(header).toBeVisible();
+			// The count and rows are visible on both form factors.
+			await expect(header).toContainText(/5 queued/);
+			await expect(page.locator("[data-queue-row]")).toHaveCount(5);
+			expect((await composerGeometry(page)).box).toBe(idle.box);
 			await seedQueue(page, {
 				steering: ["s1", "s2"],
 				followUp: ["f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8"],
 			});
-			await expect(pill).toContainText(device.shell === "phone" ? /^10$/ : /10 queued/);
-			expect(await composerGeometry(page)).toEqual(idle);
+			await expect(header).toContainText(/10 queued/);
+			expect((await composerGeometry(page)).box).toBe(idle.box);
 
-			await pill.click();
-			const popover = page.locator("[data-queue-popover]");
-			await expect(popover).toBeVisible();
-			await expect(page.locator("[data-action-sheet] [data-queue-popover]")).toHaveCount(
-				device.shell === "phone" ? 1 : 0,
-			);
-			const box = await settledBox(popover);
+			const list = page.locator("[data-queue-list]");
+			await expect(list).toBeVisible();
+			const box = await settledBox(list);
 			const viewport = page.viewportSize();
 			expect(box.x).toBeGreaterThanOrEqual(0);
 			expect(box.x + box.width).toBeLessThanOrEqual(viewport?.width ?? 0);
-			// The open list floats: the transcript and the composer still have their heights.
-			expect(await composerGeometry(page)).toEqual(idle);
-			await expect(popover.locator("[data-lane-head]")).toHaveCount(2);
-			await expect(popover.locator("[data-queue-policy]")).toBeVisible();
+			// The queue scrolls independently above the input.
+			expect((await composerGeometry(page)).box).toBe(idle.box);
+			await expect(list.locator("[data-lane-head]")).toHaveCount(2);
+			await expect(list.locator("[data-queue-policy]")).toBeVisible();
 
 			// Rows are named by their text and never narrower than a finger's row.
-			const row = popover.locator("[data-queue-row]").first();
+			const row = list.locator("[data-queue-row]").first();
 			await expect(row.getByRole("button", { name: /^Edit: Also cover the 429 case/ })).toBeVisible();
-			for (const { visual } of await hitSizes(popover.locator("[data-queue-row]"))) {
+			for (const { visual } of await hitSizes(list.locator("[data-queue-row]"))) {
 				expect(visual.height).toBeGreaterThanOrEqual(44 - 0.5);
 			}
 			// No row action steals a neighbour's tap, and each keeps a bounded reach.
-			const actions = popover.locator("[data-queue-row] button:not([data-queue-row-text])");
+			const actions = list.locator("[data-queue-row] button:not([data-queue-row-text])");
 			for (const probe of await tapProbe(actions)) expect(probe, probe.label).toMatchObject({ stolen: 0 });
 			for (const { hit, label } of await hitSizes(actions)) {
 				expect(hit.width, label).toBeGreaterThanOrEqual(28);
 				expect(hit.height, label).toBeGreaterThanOrEqual(28);
 			}
-			await capture(page, "queue-popover", `${engine.name}-${device.name.replace(/ /g, "-")}-light-en`);
-			await page.keyboard.press("Escape");
-			await expect(popover).toHaveCount(0);
+			await capture(page, "queue-list", `${engine.name}-${device.name.replace(/ /g, "-")}-light-en`);
+			await header.click();
+			await expect(list).toHaveCount(0);
 
 			// Stop with a queue: the held messages are chips in ONE row of 36 px on every shell, and nothing overflows.
 			await seedQueue(page, { steering: [], followUp: [], running: false });

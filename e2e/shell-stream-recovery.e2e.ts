@@ -45,7 +45,7 @@ test("a replaced CEF event reader catches up without losing a draft, queue, or a
 		await expect(page.getByRole("button", { name: "Stop", exact: true })).toBeVisible();
 		await run({ type: "follow_up", message: "Keep this queued message" });
 		await run({ type: "follow_up", message: "Remove this queued message" });
-		await expect(page.locator("[data-queue-pill]")).toContainText("2 queued");
+		await expect(page.locator("[data-queue-toggle]")).toContainText("2 queued");
 		const original = await queue();
 		const keep = original.followUp.find(item => item.text === "Keep this queued message");
 		const remove = original.followUp.find(item => item.text === "Remove this queued message");
@@ -245,19 +245,17 @@ test("a replaced CEF event reader catches up without losing a draft, queue, or a
 		expect(recoveredState.sessionId).toBe(sessionId);
 		await expect(input).toHaveValue(draft);
 		expect((await queue()).followUp).toEqual(authoritative.followUp);
-		await expect(page.locator("[data-queue-pill]")).toContainText("2 queued");
+		await expect(page.locator("[data-queue-toggle]")).toContainText("2 queued");
 		await test.info().attach("cef-recovered-state", {
 			body: await page.screenshot(),
 			contentType: "image/png",
 		});
-		await page.locator("[data-queue-pill]").click();
 		await expect(page.locator("[data-queue-row]").filter({ hasText: "Keep this queued message" })).toHaveCount(1);
 		await expect(
 			page.locator("[data-queue-row]").filter({ hasText: "Added while events were disconnected" }),
 		).toHaveCount(1);
 		await expect(page.locator("[data-queue-row]").filter({ hasText: "Remove this queued message" })).toHaveCount(0);
-		await page.getByRole("button", { name: "More actions: Keep this queued message" }).click();
-		await page.getByRole("menuitem", { name: "Remove" }).click();
+		await page.getByRole("button", { name: "Remove: Keep this queued message" }).click();
 		await expect
 			.poll(async () => (await queue()).followUp.map(item => item.id))
 			.toEqual([authoritative.followUp[1]?.id]);

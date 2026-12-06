@@ -631,23 +631,6 @@ html[data-gpu="software"] :is(.omp-context-ring, .omp-context-ring > circle) {
 	}
 }
 
-/* The queue pill ("3 queued", ComposerQueue.tsx) is the number alone below this workspace width: it must never cost
-   the toolbar its one row. The "Edited · now last" moment keeps the number visible there. */
-
-.omp-queue-pill-count {
-	display: none;
-}
-
-@container omp-workspace (max-width: 1100px) {
-	.omp-queue-pill-word {
-		display: none;
-	}
-
-	.omp-queue-pill-count {
-		display: inline;
-	}
-}
-
 /* Toolbar controls sit inside the composer's own focus treatment: a ring
    flush with the control reads as one focus, not a ring inside a ring. */
 

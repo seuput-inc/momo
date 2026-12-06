@@ -153,10 +153,9 @@ for (const theme of variants(["light", "dark"] as const)) {
 				}),
 			);
 			await closeSheet("Session tree");
-			await page.locator("[data-queue-pill]").click();
 			const lanes = page.locator("[data-lane-clear]");
 			await expect(page.getByText("Review this long queued message")).toBeVisible();
-			await page.screenshot({ animations: "disabled", path: test.info().outputPath(`queue-popover-${theme}.png`) });
+			await page.screenshot({ animations: "disabled", path: test.info().outputPath(`composer-queue-${theme}.png`) });
 			await page.locator('[data-lane-clear="steering"]').click();
 			await expect(lanes).toHaveCount(0);
 			await page.evaluate(() => window.omp.rpc.command({ type: "abort" }));

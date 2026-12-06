@@ -452,6 +452,26 @@ describe("InputArea queue shorthand submit", () => {
 		expect(prompt).not.toHaveBeenCalled();
 	});
 
+	it("keeps pictures on a shared tab's shorthand when the host queues the first item", async () => {
+		await mount();
+		const picture = { type: "image" as const, data: "AQ==", mimeType: "image/png" };
+		await act(async () => {
+			useTabsStore.setState(state => ({ tabs: state.tabs.map(tab => ({ ...tab, shared: true })) }));
+			useComposerStore.getState().setImages([{ content: picture, preview: "data:image/png;base64,AQ==" }]);
+		});
+		await typeInto(findTextarea(), "-> check picture");
+		await pressEnter(findTextarea());
+		await flush();
+		expect(prompt).toHaveBeenCalledWith("check picture", [picture], "followUp");
+		await act(async () =>
+			useQueueStore.getState().setFromFrame({
+				steering: [],
+				followUp: [{ id: "image-1", text: "check picture", editable: true, timestamp: 1 }],
+			}),
+		);
+		expect(useQueueStore.getState().followUp[0]?.images).toEqual([picture]);
+	});
+
 	it("queues an extension command whose name has an underscore through prompt, not followUp", async () => {
 		await mount();
 		const subscribe = window.omp.events.onTabCommandsUpdate as unknown as Mock;
@@ -518,15 +538,15 @@ describe("InputArea queue shorthand submit", () => {
 		expect(steer).not.toHaveBeenCalled();
 	});
 
-	it("still steers a plain (non-shorthand) message while streaming", async () => {
+	it("queues a plain message while streaming", async () => {
 		await mount();
 		await typeInto(findTextarea(), "plain guidance");
 		await pressEnter(findTextarea());
 		await flush();
 		await flush();
 
-		expect(steer).toHaveBeenCalledWith("plain guidance", []);
-		expect(followUp).not.toHaveBeenCalled();
+		expect(followUp).toHaveBeenCalledWith("plain guidance", []);
+		expect(steer).not.toHaveBeenCalled();
 	});
 
 	it("renders an idle prompt before its RPC settles and replaces the local echo on delivery", async () => {
@@ -573,14 +593,14 @@ describe("InputArea queue shorthand submit", () => {
 		await flush();
 	});
 
-	it("steers a running turn from Send, and the retired follow-up chords steer too", async () => {
+	it("queues a follow-up from Send and each send chord", async () => {
 		await mount();
 		expect(document.querySelector("[data-send-mode]")).toBeNull();
 		await typeInto(findTextarea(), "do this now");
-		expect(document.querySelector('[data-slot="send"] button')?.getAttribute("data-send-lane")).toBe("steer");
+		expect(document.querySelector('[data-slot="send"] button')?.getAttribute("data-send-lane")).toBe("followUp");
 		await pressEnter(findTextarea());
 		await flush();
-		expect(steer).toHaveBeenLastCalledWith("do this now", []);
+		expect(followUp).toHaveBeenLastCalledWith("do this now", []);
 
 		for (const [text, modifiers] of [
 			["by ctrl enter", { ctrlKey: true }],
@@ -589,9 +609,9 @@ describe("InputArea queue shorthand submit", () => {
 			await typeInto(findTextarea(), text);
 			await pressEnter(findTextarea(), modifiers);
 			await flush();
-			expect(steer).toHaveBeenLastCalledWith(text, []);
+			expect(followUp).toHaveBeenLastCalledWith(text, []);
 		}
-		expect(followUp).not.toHaveBeenCalled();
+		expect(steer).not.toHaveBeenCalled();
 	});
 
 	it("does not dispatch a deferred prompt through a tab selected after Enter", async () => {
@@ -2394,10 +2414,10 @@ describe("InputArea composer audit", () => {
 		// Shift+Enter: the field's own newline, never the completion.
 		expect((await pressKey({ key: "Enter", shiftKey: true })).defaultPrevented).toBe(false);
 		expect(draft()).toBe("check /rev");
-		// ⌘↵ sends what is typed (a steer while the turn runs).
+		// ⌘↵ sends what is typed (a follow-up while the turn runs).
 		await pressKey({ key: "Enter", metaKey: true });
 		await flush();
-		expect(steer).toHaveBeenCalledWith("check /rev", []);
+		expect(followUp).toHaveBeenCalledWith("check /rev", []);
 	});
 
 	it("L1: a menu closed with Esc or ← stays closed while the caret moves in its token, until an edit", async () => {
@@ -2617,7 +2637,7 @@ describe("InputArea composer audit", () => {
 			const stopAndSend = document.querySelector("button[data-dictation-send]") as unknown as TestElement | null;
 			if (!stopAndSend) throw new Error("Stop and send missing");
 			await click(stopAndSend);
-			await vi.waitFor(() => expect(steer).toHaveBeenCalledWith("hello there", [image("AQ==").content]));
+			await vi.waitFor(() => expect(followUp).toHaveBeenCalledWith("hello there", [image("AQ==").content]));
 		} finally {
 			uninstallFakeMic();
 		}

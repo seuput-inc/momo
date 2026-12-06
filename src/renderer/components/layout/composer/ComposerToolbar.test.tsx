@@ -1,7 +1,7 @@
 /**
  * The toolbar's own contracts: Send and Stop are ONE button in one slot (send-slot.ts), whose node stays while a turn
  * starts or ends or a draft appears, and nothing waits beside it; while a turn runs with a draft its right click (a
- * long press on touch) offers a Stop that keeps the draft; Send names the steer lane while a turn runs; the
+ * long press on touch) offers a Stop that keeps the draft; Send names the follow-up action while a turn runs; the
  * dictation "Stop and send" arrow takes the button's place; the model chip says `Model · Thinking`; and the tooltips
  * carry their chords. The pixel claims are measured in e2e/composer-toolbar.e2e.ts.
  */
@@ -31,6 +31,7 @@ Object.assign(globalThis as Record<string, unknown>, {
 	Node,
 	IS_REACT_ACT_ENVIRONMENT: true,
 });
+Reflect.set(HTMLElement.prototype, "scrollIntoView", () => {});
 const events = new Proxy({}, { get: () => vi.fn(() => () => {}) });
 const ok = (data: unknown) => ({ type: "response", command: "x", success: true, data });
 Reflect.set(window, "omp", {
@@ -183,11 +184,12 @@ describe("orchestration shortcut", () => {
 		const previous = Reflect.get(window, "omp");
 		const account = {
 			id: "work",
+			status: { state: "ready" },
 			enabled: true,
 			label: "Work",
 			storage: { kind: "omp_profile", isolated: true },
 			backend: { kind: "omp" },
-			cachedModels: [{ id: "model", name: "Work model" }],
+			cachedModels: [{ id: "model", name: "Work model", provider: "openai" }],
 		};
 		const config = useOrchestrationStore.getState().config;
 		const update = vi.fn(async ({ config: next }) => ({ ok: true, config: next, revision: 2 }));
@@ -211,17 +213,18 @@ describe("orchestration shortcut", () => {
 				await vi.dynamicImportSettled();
 			});
 			const panel = document.querySelector(`[role="dialog"][aria-label="${label}"]`);
-			expect(panel?.querySelectorAll("select")).toHaveLength(3);
+			expect(panel?.querySelectorAll("[data-role-model]")).toHaveLength(3);
 			if (device) {
 				expect(target).toHaveBeenCalledWith(device);
 				expect(panel?.textContent).toContain("데스크탑");
 			}
 			for (const [i, role] of ["worker", "review", "fastHelper"].entries()) {
-				const select = panel?.querySelectorAll("select")[i];
-				expect(select?.textContent).toContain("Work model");
-				Object.defineProperty(select, "value", { configurable: true, value: "work:model" });
+				const trigger = panel?.querySelectorAll<HTMLButtonElement>("[data-role-model]")[i];
+				await act(async () => trigger?.click());
+				const model = document.querySelector<HTMLButtonElement>('[data-model-id="model"]');
+				expect(model?.textContent).toContain("Work model");
 				await act(async () => {
-					select?.dispatchEvent(new Event("change", { bubbles: true }));
+					model?.click();
 					await vi.dynamicImportSettled();
 				});
 				expect(update).toHaveBeenLastCalledWith(
@@ -258,8 +261,8 @@ describe("one action button", () => {
 		expect(button().getAttribute("data-send-state")).toBe(row.state);
 		expect(button().querySelector("[data-send-stop-hint]") !== null).toBe(row.stopHint);
 		expect(button().hasAttribute("aria-describedby")).toBe(row.stopHint);
-		// While a turn runs Send steers it; no lane chip exists, and no slot is held for one (or for Stop).
-		expect(button().getAttribute("data-send-lane")).toBe(row.streaming && row.state !== "stop" ? "steer" : null);
+		// While a turn runs Send queues a follow-up; no lane chip exists, and no slot is held for one (or for Stop).
+		expect(button().getAttribute("data-send-lane")).toBe(row.streaming && row.state !== "stop" ? "followUp" : null);
 		expect(container.querySelector("[data-send-mode]")).toBeNull();
 		expect(slot("send").querySelectorAll("button").length).toBe(1);
 		expect(container.querySelector('[data-slot="stop"], [data-slot="steer"], .omp-composer-slot')).toBeNull();
@@ -568,10 +571,10 @@ describe("model chip", () => {
 });
 
 describe("tooltips with chords", () => {
-	it("names Steer on Send while a turn runs", async () => {
+	it("names the follow-up action on Send while a turn runs", async () => {
 		await act(async () => useSessionStore.setState({ isStreaming: true }));
 		await render({ stoppable: true });
-		expect(await tooltipOf(slot("send").querySelector("button"))).toContain(translate("input.send.tipSteer"));
+		expect(await tooltipOf(slot("send").querySelector("button"))).toContain(translate("input.send.tipFollowUp"));
 	});
 
 	it("says on the desktop how to stop without losing the draft", async () => {
