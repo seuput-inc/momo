@@ -54,6 +54,8 @@ mod update_auth_files;
 mod update_commands;
 #[cfg(target_os = "macos")]
 mod update_files;
+#[cfg(windows)]
+mod update_setup;
 #[cfg(target_os = "macos")]
 mod update_stage;
 #[cfg(target_os = "macos")]
@@ -1717,10 +1719,15 @@ fn dispatch_ui(call: host::Call) {
                 call.err("exiting", "application exit already requested");
                 return;
             }
-            runtime().quit.lock().expect("quit chain").terminate();
+            let mut quit = runtime().quit.lock().expect("quit chain");
+            let setup = (code == 0 && quit.ordinary_teardown())
+                .then(|| call.params["setup"].as_str().map(PathBuf::from))
+                .flatten();
+            quit.terminate();
+            drop(quit);
             call.ok(json!({}));
             // The writer remains alive during node::stop, so Node receives this receipt before teardown.
-            exit_after_preview(code);
+            exit_after_preview(code, setup);
             return;
         }
         "app.setAppUserModelId" => {
@@ -1778,7 +1785,7 @@ fn node_event(name: &str, data: Value, bin: Option<Vec<u8>>) {
         _ => log::log("event.unsupported", json!({"name":name})),
     }
 }
-fn exit_after_preview(code: i32) {
+fn exit_after_preview(code: i32, _setup: Option<PathBuf>) {
     tauri::async_runtime::spawn(async move {
         let settled =
             preview::cleanup::settle(runtime().preview.shutdown(), runtime().gateway.shutdown())
@@ -1792,6 +1799,18 @@ fn exit_after_preview(code: i32) {
         };
         // The cores' stdin closes with this process; ending them here waits until they and what they run are gone.
         let _ = tauri::async_runtime::spawn_blocking(|| core_owner().end_all()).await;
+        #[cfg(windows)]
+        if code == 0
+            && let Some(file) = _setup
+            && update_setup::setup_path_allowed(&file, false)
+        {
+            let _ = tauri::async_runtime::spawn_blocking(move || {
+                if let Err(error) = update_setup::start(&file, &["--updated", "/S"]) {
+                    log::log("quit.installerFailed", json!({"error":error.to_string()}));
+                }
+            })
+            .await;
+        }
         log::log("exit", json!({"code":code}));
         runtime().app.exit(code);
     });
@@ -1827,7 +1846,7 @@ fn node_gone(via: &str, code: Option<i32>) {
         json!({"via":via,"code":code,"quitting":quitting}),
     );
     if !quitting {
-        exit_after_preview(code.filter(|c| *c != 0).unwrap_or(1));
+        exit_after_preview(code.filter(|c| *c != 0).unwrap_or(1), None);
     }
 }
 async fn profile_ipc(

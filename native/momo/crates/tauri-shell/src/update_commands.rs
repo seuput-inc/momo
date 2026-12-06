@@ -4,6 +4,20 @@ use std::io;
 
 pub(super) fn dispatch(call: Call) -> Option<Call> {
     match call.method.as_str() {
+        #[cfg(windows)]
+        "app.restartWithSetup" => crate::update_setup::restart(call),
+        #[cfg(windows)]
+        "app.startUninstaller" => {
+            tauri::async_runtime::spawn_blocking(move || {
+                let result = std::env::current_exe().and_then(|exe| {
+                    crate::update_setup::start(&exe.with_file_name("Uninstall Momo.exe"), &[])
+                });
+                match result {
+                    Ok(_) => call.ok(Value::Null),
+                    Err(error) => call.err("failed", error.to_string()),
+                }
+            });
+        }
         "updateAuth.read" | "updateAuth.status" | "updateAuth.save" | "updateAuth.drop"
         | "updateAuth.clear" => {
             tauri::async_runtime::spawn_blocking(move || auth(call));

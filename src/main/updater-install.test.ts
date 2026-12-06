@@ -38,11 +38,8 @@ const mocks = vi.hoisted(() => {
 		/** The core's release lookup and installer download. */
 		lookupRelease: vi.fn(),
 		downloadInstaller: vi.fn(async (_options: Parameters<typeof UpdateRelease.downloadInstaller>[0]) => {}),
-		/** The setup's start on a worker thread (a restart) and on this thread (a quit). */
-		startOffThread: vi.fn(async (_command: string, _args: string[]) => 4242),
-		spawn: vi.fn(),
-		quitPending: vi.fn(),
-		quitReceipt: vi.fn(),
+		restartWithSetup: vi.fn(async (_request: { file: string; silent: boolean; retryFailed: boolean }) => {}),
+		installSetupAtExit: vi.fn(),
 	};
 });
 
@@ -69,16 +66,9 @@ vi.mock("electron", () => ({
 	powerMonitor: { getSystemIdleTimeAsync: async () => mocks.idleSeconds },
 	shell: { openPath: async () => "" },
 }));
-vi.mock("node:child_process", () => ({ spawn: mocks.spawn }));
-vi.mock("./installer-spawn", async importOriginal => {
-	const actual = await importOriginal<typeof import("./installer-spawn")>();
-	return { ...actual, spawnDetachedOffThread: mocks.startOffThread };
-});
 vi.mock("./shell-host/shell-calls", () => ({
-	installerQuitPending: mocks.quitPending,
-	installerQuitReceipt: mocks.quitReceipt,
 	systemIdleSeconds: async () => mocks.idleSeconds,
-	updateHost: () => ({}),
+	updateHost: () => ({ restartWithSetup: mocks.restartWithSetup, installSetupAtExit: mocks.installSetupAtExit }),
 }));
 vi.mock("./update-release", async importOriginal => ({
 	...(await importOriginal<typeof UpdateRelease>()),
@@ -150,7 +140,7 @@ function restartAndInstall(): Promise<unknown> {
 }
 
 /** How many times the setup was started for a restart. */
-const restarts = () => mocks.startOffThread.mock.calls.length;
+const restarts = () => mocks.restartWithSetup.mock.calls.length;
 
 beforeAll(() => {
 	// Windows' install path (NSIS, `automatic`) on any host that runs the suite.
@@ -172,12 +162,10 @@ beforeEach(async () => {
 	mocks.appEvents.clear();
 	mocks.sent.length = 0;
 	mocks.runtimeLog.length = 0;
-	for (const mock of [mocks.lookupRelease, mocks.downloadInstaller, mocks.startOffThread, mocks.spawn])
+	for (const mock of [mocks.lookupRelease, mocks.downloadInstaller, mocks.restartWithSetup, mocks.installSetupAtExit])
 		mock.mockReset();
 	mocks.downloadInstaller.mockImplementation(async () => {});
-	mocks.startOffThread.mockImplementation(async () => 4242);
-	mocks.quitPending.mockClear();
-	mocks.quitReceipt.mockClear();
+	mocks.restartWithSetup.mockImplementation(async () => {});
 	background.work = NO_BACKGROUND_WORK;
 	mocks.answer.go = true;
 	mocks.asked.length = 0;
@@ -333,24 +321,26 @@ describe("Restart & install with background work running", () => {
 describe("Restart & install on Windows", () => {
 	it("starts the setup off this thread with a relaunch, and holds the quit until that start reports", async () => {
 		let heardWhenInstallerStarted: UpdateStatus | undefined;
-		mocks.startOffThread.mockImplementationOnce(async () => {
+		mocks.restartWithSetup.mockImplementationOnce(async () => {
 			heardWhenInstallerStarted = mocks.sent.at(-1);
-			return 4242;
 		});
 		await restartAndInstall();
 		// The window hears it first.
 		expect(heardWhenInstallerStarted).toMatchObject({ state: "downloaded", version: "0.45.0", installing: true });
 		const file = path.join(mocks.userData.dir, "momo-updater", "pending", "momo-windows-setup.exe");
-		expect(mocks.startOffThread).toHaveBeenCalledWith(file, ["--updated", "--force-run"]);
-		expect(mocks.quitPending).toHaveBeenCalledTimes(1);
-		await vi.waitFor(() => expect(mocks.quitReceipt).toHaveBeenCalledWith({ kind: "started", pid: 4242 }));
+		expect(mocks.restartWithSetup).toHaveBeenCalledWith({ file, silent: false, retryFailed: false });
 	});
 
-	it("a start that fails still lets the quit go on, and says why", async () => {
-		mocks.startOffThread.mockRejectedValueOnce(Object.assign(new Error("spawn EPERM"), { code: "EPERM" }));
+	it("logs a setup start failure from the shell", async () => {
+		mocks.restartWithSetup.mockRejectedValueOnce(new Error("setup denied"));
 		await restartAndInstall();
-		await vi.waitFor(() =>
-			expect(mocks.quitReceipt).toHaveBeenCalledWith({ kind: "failed", message: "spawn EPERM", code: "EPERM" }),
+		expect(mocks.runtimeLog).toContainEqual(
+			expect.objectContaining({
+				details: expect.objectContaining({
+					event: "installer-start-failed",
+					reason: "setup denied",
+				}),
+			}),
 		);
 	});
 
@@ -374,7 +364,7 @@ describe("Restart & install on Windows", () => {
 		expect(installs.map(report => report.details.trigger)).toEqual(["user click"]);
 		for (const listener of mocks.appEvents.get("will-quit") ?? []) listener();
 		for (const listener of mocks.appEvents.get("quit") ?? []) listener({}, 0);
-		expect(mocks.spawn).not.toHaveBeenCalled();
+		expect(mocks.installSetupAtExit).not.toHaveBeenCalled();
 	});
 
 	it("keeps saying 'installing' when Later is pressed after Now", async () => {
@@ -405,40 +395,19 @@ describe("Restart & install on Windows", () => {
 });
 
 describe("an approved quit with an update downloaded", () => {
-	it("installs it silently on this thread, starting nothing after it", () => {
-		mocks.spawn.mockReturnValueOnce({ once: () => {}, unref: () => {}, pid: 1 });
+	it("hands it to the shell at exit, starting nothing after it", () => {
 		for (const listener of mocks.appEvents.get("will-quit") ?? []) listener();
 		for (const listener of mocks.appEvents.get("quit") ?? []) listener({}, 0);
 		const file = path.join(mocks.userData.dir, "momo-updater", "pending", "momo-windows-setup.exe");
-		expect(mocks.spawn).toHaveBeenCalledWith(
-			file,
-			["--updated", "/S"],
-			expect.objectContaining({ detached: true, stdio: "ignore" }),
-		);
+		expect(mocks.installSetupAtExit).toHaveBeenCalledWith(file);
 		const helper = mocks.runtimeLog.find(report => report.details.event === "helper");
 		expect(helper?.details).toMatchObject({ mode: "nsis", trigger: "quit" });
-	});
-
-	it("strips PSModulePath when installing at quit so Windows PowerShell 5.1 inside NSIS loads its own modules", () => {
-		const previous = process.env.PSModulePath;
-		process.env.PSModulePath = "C:\\Program Files\\PowerShell\\7\\Modules";
-		try {
-			mocks.spawn.mockReturnValueOnce({ once: () => {}, unref: () => {}, pid: 1 });
-			for (const listener of mocks.appEvents.get("will-quit") ?? []) listener();
-			for (const listener of mocks.appEvents.get("quit") ?? []) listener({}, 0);
-			const options = mocks.spawn.mock.calls.at(-1)?.[2] as { env?: Record<string, string> } | undefined;
-			expect(options?.env).toBeDefined();
-			expect(Object.keys(options?.env ?? {}).some(key => key.toLowerCase() === "psmodulepath")).toBe(false);
-		} finally {
-			if (previous === undefined) delete process.env.PSModulePath;
-			else process.env.PSModulePath = previous;
-		}
 	});
 
 	it("installs nothing when the app quits with a failure", () => {
 		for (const listener of mocks.appEvents.get("will-quit") ?? []) listener();
 		for (const listener of mocks.appEvents.get("quit") ?? []) listener({}, 1);
-		expect(mocks.spawn).not.toHaveBeenCalled();
+		expect(mocks.installSetupAtExit).not.toHaveBeenCalled();
 	});
 });
 
@@ -542,7 +511,7 @@ describe("the start mark and a start that failed", () => {
 		for (const listener of mocks.appEvents.get("quit") ?? []) listener({}, 0);
 		expect(mocks.runtimeLog.filter(report => report.details.event === "helper")).toEqual([]);
 		expect(fs.existsSync(installFile())).toBe(false);
-		expect(mocks.spawn).not.toHaveBeenCalled();
+		expect(mocks.installSetupAtExit).not.toHaveBeenCalled();
 		expect(restarts()).toBe(0);
 	});
 
@@ -565,7 +534,7 @@ describe("the start mark and a start that failed", () => {
 		await restartAndInstall();
 		expect(restarts()).toBe(1);
 		const file = path.join(mocks.userData.dir, "momo-updater", "pending", "momo-windows-setup.exe");
-		expect(mocks.startOffThread).toHaveBeenCalledWith(file, ["--updated", "--force-run", "--retry-failed"]);
+		expect(mocks.restartWithSetup).toHaveBeenCalledWith({ file, silent: false, retryFailed: true });
 	});
 
 	it("a newer release found while it is held is downloaded and replaces it: the scheduler counts down for the newer one", async () => {
@@ -581,10 +550,9 @@ describe("the start mark and a start that failed", () => {
 		expect(schedulerEvents()).toEqual(["safe", "countdown"]);
 		expect(fs.existsSync(failedFile())).toBe(false);
 		// Now an ordinary quit installs it.
-		mocks.spawn.mockReturnValueOnce({ once: () => {}, unref: () => {}, pid: 1 });
 		for (const listener of mocks.appEvents.get("will-quit") ?? []) listener();
 		for (const listener of mocks.appEvents.get("quit") ?? []) listener({}, 0);
-		expect(mocks.spawn).toHaveBeenCalledTimes(1);
+		expect(mocks.installSetupAtExit).toHaveBeenCalledTimes(1);
 	});
 });
 

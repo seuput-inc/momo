@@ -6,7 +6,7 @@
 import { execFile } from "node:child_process";
 import { existsSync, mkdirSync } from "node:fs";
 import { homedir, release } from "node:os";
-import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { basename, isAbsolute, join, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 import {
 	app,
@@ -159,7 +159,6 @@ import { installHangWatchdog, markMainStep } from "./hang-watchdog";
 import { getMainLanguage, mainT } from "./i18n";
 import { canGiveBack } from "./idle-release";
 import { startupCwd } from "./initial-cwd";
-import { spawnDetachedOffThread } from "./installer-spawn";
 import { type IpcDeps, registerIpcHandlers } from "./ipc";
 import { primaryRoot } from "./local/git/changes";
 import { coreGit, coreHeld, shellRunner } from "./local/git/exec";
@@ -257,6 +256,7 @@ import {
 	onDesktopAwayChange,
 	safeStorageUnavailableReason,
 	screenRecordingGranted,
+	updateHost,
 } from "./shell-host/shell-calls";
 import { SidebarProjects } from "./sidebar-projects";
 import type { RecoveryStuck, SidecarManager } from "./sidecar";
@@ -1002,7 +1002,7 @@ const appStartup = app.whenReady().then(async () => {
 	 * settings/advanced/uninstall/use-orca-uninstall.ts:76). The running-work guard asks first (refused: nothing is
 	 * removed, null). Then memory's wiring in the terminal omp goes when it is on (Memory's own switch path), the
 	 * launchers go, the app shows its bundle in Finder or starts its Windows uninstaller (off main's thread, as an
-	 * update's setup: installer-spawn.ts), and quits. Sessions, memory, omp and settings stay.
+	 * update's setup), and quits. Sessions, memory, omp and settings stay.
 	 */
 	const removeFromComputer = async (): Promise<IpcRemoveFromComputerResult | null> => {
 		if (!(await confirmQuit())) return null;
@@ -1022,9 +1022,9 @@ const appStartup = app.whenReady().then(async () => {
 			leaves = "finder";
 		} else if (exe && process.platform === "win32") {
 			// electron-builder's NSIS uninstaller beside the app (`Uninstall ${productName}.exe`); it keeps app data.
-			const uninstaller = join(dirname(exe), "Uninstall Momo.exe");
-			if (existsSync(uninstaller))
-				leaves = await spawnDetachedOffThread(uninstaller, []).then(
+			leaves = await updateHost()
+				.startUninstaller()
+				.then(
 					() => "uninstaller" as const,
 					() => "none" as const,
 				);

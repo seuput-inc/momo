@@ -9,7 +9,6 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { LaunchDecision, LaunchStart } from "../../gpu-fallback";
 import type { HostFacts, PathName, SchemeFact } from "../facts";
-import type { InstallerStartReceipt } from "../shell-calls";
 import { emitPreventable, type Host, makeEvent } from "./host";
 
 export interface InitState {
@@ -98,6 +97,7 @@ export class App extends EventEmitter {
 	#closingForQuit = false;
 	#quitEffects?: QuitEffects;
 	#quitEmitted = false;
+	#setupAtExit?: string;
 	#gpuFeatures: Record<string, string> = {};
 	#initSent = false;
 
@@ -307,25 +307,23 @@ export class App extends EventEmitter {
 			this.#host.warn(`app quit listener: ${String(error)}`);
 		}
 		const exit = this.#deps.exitProcess ?? ((status: number) => process.exit(status));
-		void this.#host.client.call("app.exit", { code }).then(
-			() => exit(code),
-			error => {
-				this.#host.warn(`app exit request: ${String(error)}`);
-				exit(code);
-			},
-		);
+		void this.#host.client
+			.call("app.exit", { code, ...(this.#setupAtExit && code === 0 ? { setup: this.#setupAtExit } : {}) })
+			.then(
+				() => exit(code),
+				error => {
+					this.#host.warn(`app exit request: ${String(error)}`);
+					exit(code);
+				},
+			);
 	}
 
 	quit(intent: "ask" | "approved" = "ask"): void {
 		this.#host.post("app.quit", { intent });
 	}
 
-	installerQuitPending(): void {
-		this.#host.post("app.quit", { intent: "installerPending" });
-	}
-
-	installerQuitReceipt(receipt: InstallerStartReceipt): void {
-		this.#host.post("app.quit", { intent: "installerReceipt", receipt });
+	installSetupAtExit(file: string): void {
+		this.#setupAtExit = file;
 	}
 
 	setQuitEffects(effects: QuitEffects): void {

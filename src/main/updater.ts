@@ -58,7 +58,6 @@ import { CoreError } from "./core/process";
 import { markMainStep } from "./hang-watchdog";
 import { mainT } from "./i18n";
 import type { MainTextKey } from "./i18n-text";
-import { installerSpawnEnv, spawnDetachedOffThread } from "./installer-spawn";
 import {
 	copyPickedBuild,
 	LOCAL_BUILD_COPY,
@@ -78,13 +77,7 @@ import {
 	windowsManifest,
 } from "./local-build-core";
 import { writeRuntimeLog } from "./runtime-log";
-import {
-	type InstallerStartReceipt,
-	installerQuitPending,
-	installerQuitReceipt,
-	systemIdleSeconds,
-	updateHost,
-} from "./shell-host/shell-calls";
+import { systemIdleSeconds, updateHost } from "./shell-host/shell-calls";
 import { systemVersion } from "./system-version";
 import {
 	checkRepoAccess,
@@ -530,67 +523,6 @@ async function windowsInstallerDestination(version: string): Promise<Destination
 }
 
 /**
- * Starts the downloaded Windows setup with `args`, once. A failed start is retried as electron-updater's NSIS updater
- * did: through `elevate.exe` beside the app when Windows refused it (`EACCES`, `UNKNOWN`), opened by the shell when
- * the file is gone (`ENOENT`); those retries report nothing more. Answers the first attempt.
- */
-function startInstaller(args: string[], start: (command: string, args: string[]) => Promise<number>): Promise<number> {
-	const installer = downloadedInstallerPath ?? windowsInstallerFile();
-	const first = start(installer, args);
-	first.catch((error: unknown) => {
-		const code = error instanceof Error && "code" in error ? error.code : undefined;
-		logUpdate("swap", { event: "installer-start-failed", code: String(code), reason: failureReason(error) });
-		if (code === "EACCES" || code === "UNKNOWN") {
-			spawnDetached(path.join(process.resourcesPath, "elevate.exe"), [installer, ...args]).catch(() => {});
-		} else if (code === "ENOENT") {
-			void shell.openPath(installer).catch(() => {});
-		}
-	});
-	return first;
-}
-
-/** A detached start on this thread (the install at quit must exist before the process ends). */
-function spawnDetached(command: string, args: string[]): Promise<number> {
-	const { promise, resolve, reject } = Promise.withResolvers<number>();
-	try {
-		const env = installerSpawnEnv();
-		const child = spawn(
-			command,
-			args,
-			env ? { detached: true, stdio: "ignore", env } : { detached: true, stdio: "ignore" },
-		);
-		child.once("error", reject);
-		child.once("spawn", () => resolve(child.pid ?? 0));
-		child.unref();
-	} catch (error) {
-		reject(error);
-	}
-	return promise;
-}
-
-/**
- * "Restart & install" on Windows: the setup starts on a worker thread (Defender scans a fresh unsigned file inside
- * `CreateProcess`, which froze the main thread for seconds), and the shell's quit chain holds the quit until that
- * attempt reports, started or not (`installerQuitPending`, `installerQuitReceipt`; `quit_chain.rs`).
- */
-function startInstallerForRestart(retryFailed = false): void {
-	installerQuitPending();
-	const args = retryFailed ? ["--updated", "--force-run", "--retry-failed"] : ["--updated", "--force-run"];
-	void startInstaller(args, spawnDetachedOffThread)
-		.then<InstallerStartReceipt, InstallerStartReceipt>(
-			pid => ({ kind: "started", pid }),
-			(error: unknown) => ({
-				kind: "failed",
-				message: error instanceof Error ? error.message : String(error),
-				...(error instanceof Error && "code" in error && typeof error.code === "string"
-					? { code: error.code }
-					: {}),
-			}),
-		)
-		.then(installerQuitReceipt);
-}
-
-/**
  * Windows: an approved quit (exit code 0) installs a downloaded update silently and starts nothing after it. Only a
  * quit that is the install's own trigger does (`will-quit` made it so): never after a restart already started the
  * setup, and never for a version whose start failed before, which only "Restart & install" installs, with its start
@@ -599,7 +531,7 @@ function startInstallerForRestart(retryFailed = false): void {
 function installAtQuit(exitCode: number): void {
 	if (installMode !== "automatic" || devDryInstall || exitCode !== 0) return;
 	if (installTrigger !== "quit" || !downloadedInstallerPath) return;
-	void startInstaller(["--updated", "/S"], spawnDetached).catch(() => {});
+	updateHost().installSetupAtExit(downloadedInstallerPath);
 }
 
 function isWritable(target: string): boolean {
@@ -1332,7 +1264,13 @@ export function restartIntoUpdate(trigger: InstallTrigger): void {
 		}
 		noteInstallHelper("nsis", trigger);
 		logQuitAsked("update", { relaunch: true, detail: `${trigger}, installer` });
-		startInstallerForRestart(trigger === "user click" && startFailure?.version === current.version);
+		void updateHost()
+			.restartWithSetup({
+				file: downloadedInstallerPath ?? windowsInstallerFile(),
+				silent: false,
+				retryFailed: trigger === "user click" && startFailure?.version === current.version,
+			})
+			.catch(error => logUpdate("swap", { event: "installer-start-failed", reason: failureReason(error) }));
 	}
 }
 
