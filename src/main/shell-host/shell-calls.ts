@@ -8,7 +8,15 @@ import type { PreviewExtension, PreviewExtensionReview, PreviewProfile } from ".
 import type { InspectBundleReply, StageBundleReply, StageBundleRequest } from "../updater-state";
 
 export type UpdateSweep = { area: "downloads"; asset?: string } | { area: "updates"; asset: string };
+export interface UpdateSwap {
+	app: string;
+	version: string;
+	relaunch: boolean;
+}
+
 export interface UpdateHost {
+	startUpdateSwap(request: UpdateSwap): Promise<void>;
+	openUpdateImage(file: string): Promise<void>;
 	restartWithSetup(request: { file: string; silent: boolean; retryFailed: boolean }): Promise<void>;
 	installSetupAtExit(file: string): void;
 	startUninstaller(): Promise<void>;
