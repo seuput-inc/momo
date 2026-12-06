@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.8.1] - 2026-12-06
+
+봇 간 공유 서버 격리와 사이드바·오케스트레이션·상단바 UI 다듬기를 반영하고, 완료된 워커 세션과 빈 응답 정리를 안정화했습니다.
+
+- **봇 격리·워커 정리**: Antigravity ACP와 Codex 공유 서버 키를 세션·작업 폴더·`MOMO_SESSION_LEASE` 단위로 격리해 여러 봇이 동시에 일할 때 워크스페이스와 MCP 리스가 섞이던 문제를 수정했습니다. 워크트리 자동 정리 시 저장된 워커 세션도 함께 삭제해 `폴더 없음` 좀비 행이 남지 않도록 했습니다.
+- **사이드바·원격 기기·봇 상태**: 사이드바 봇 목록을 드래그 앤 드롭으로 정렬할 수 있습니다. Windows와 원격 기기 경로 비교를 정규화해 봇의 작업 중 표시가 모든 기기에서 정확히 나타나도록 고쳤고, 원격 기기 세션 우클릭 메뉴의 닫기·삭제 동작을 복구했습니다.
+- **채팅·컴포저·오케스트레이션·상단바**: 봇 채팅을 포함한 모든 채팅에서 빈 `NO_REPLY` 응답을 숨기고, 하단 작업 영역에 활성 루틴과 백그라운드 작업 상태를 한 줄로 표시합니다. 컴포저 대기열의 중복 서브헤더를 제거하고, 오케스트레이션 역할 모델 행을 한 줄로 압축했으며, macOS 상단바 여백과 앱 이름 정렬을 다듬었습니다.
+- **빌드·안정성**: Rust 릴리즈 프로필을 병렬 thin LTO로 전환해 빌드 시간을 줄였고, Windows CI 테스트의 일시적 타이밍 플레이크를 수정했습니다.
+
+<!-- en -->
+
+Isolated shared backend servers per bot session, polished sidebar, orchestration, and titlebar layouts, and tightened worker cleanup and quiet-turn filtering.
+
+- **Bot isolation & worker cleanup**: Scoped shared Antigravity ACP and Codex server keys by session, working directory, and `MOMO_SESSION_LEASE` so concurrent bots never leak workspaces or MCP leases. Auto-retire now deletes the saved worker session alongside cleaned worktrees so `No folder` zombie rows are not left behind.
+- **Sidebar, remote devices & bot activity**: Added drag-and-drop reordering for bots in the sidebar. Normalized Windows and remote path matching so bot working indicators appear reliably across paired devices, and restored Close/Delete actions in remote device session context menus.
+- **Chat, composer, orchestration & titlebar**: Hid bare `NO_REPLY` messages in all chats including bot chats, and added a 1-line summary for active routines and unlisted background work. Removed the duplicate composer queue sub-header, compressed orchestration role model rows into a compact single line, and aligned macOS titlebar spacing and pill sizing.
+- **Build & reliability**: Switched Rust release profiles to parallel thin LTO for faster builds and fixed a Windows runner timing flake in quota contention tests.
+
 ## [0.8.0] - 2026-12-06
 
 앱 업데이터와 공유 서버 멀티플렉싱을 Rust 네이티브로 전환하고, 오케스트레이션과 데스크톱·모바일 채팅 UI를 대폭 개선했습니다.
