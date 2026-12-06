@@ -471,11 +471,30 @@ impl AgentControl {
             RequiredCapabilities::none()
         };
         let runs_on = device.clone().unwrap_or_else(|| caller.device.clone());
+        let specialist = args.model.as_deref().and_then(orchestration_role);
+        let worker_route = (session_path.is_none()
+            && (specialist.is_some() || args.model.as_deref().is_none_or(str::is_empty)))
+        .then(|| {
+            let slot = specialist.map_or(0, |role| {
+                let mut mem = self.mem();
+                let next = mem
+                    .role_slots
+                    .entry((runs_on.clone(), role.to_owned()))
+                    .or_default();
+                let slot = *next;
+                *next = next.wrapping_add(1);
+                slot
+            });
+            super::super::types::WorkerRoute {
+                role: specialist.map(str::to_owned),
+                slot,
+            }
+        });
         let mut pinned = None;
         if !required.is_empty() && session_path.is_none() {
             let backend = match self
                 .host
-                .spawn_backend(&caller.tab_id, runs_on.as_deref())
+                .spawn_backend(&caller.tab_id, runs_on.as_deref(), worker_route.as_ref())
                 .await
             {
                 Ok(Some(backend)) => backend,
@@ -783,6 +802,7 @@ impl AgentControl {
                     task,
                     join: joined.is_some(),
                     backend: pinned,
+                    worker_route,
                 },
             )
             .await;
@@ -1052,7 +1072,11 @@ impl AgentControl {
             }
             setup.push(("Marking the session as a worker", worker));
         }
-        if let Some(wanted) = args.model.as_deref().filter(|model| !model.is_empty()) {
+        if let Some(wanted) = args
+            .model
+            .as_deref()
+            .filter(|model| !model.is_empty() && (reopened || orchestration_role(model).is_none()))
+        {
             let model = self.resolve_model(&mut send, wanted).await?;
             setup.push((
                 "Setting the model",
@@ -1371,10 +1395,11 @@ impl AgentControl {
             return fail("Give each worker its own item in sessions[].");
         }
         let mut items = sessions.unwrap_or_else(|| vec![single]);
-        // From a bot's chat: an open names the item it works on, and takes the bot's model unless it names one.
+        // From a bot's chat: an open names the item it works on, and inherits the chat's live selection unless it names a model.
         let bot = self
             .bot_of_folder(&caller.cwd)
             .filter(|_| caller.device.is_none());
+        let outside = self.host.state().outside_caller(&caller.tab_id).is_some();
         let mut addressed = std::collections::HashSet::new();
         for item in &mut items {
             if let Some(key) = item.item.as_deref() {
@@ -1396,11 +1421,8 @@ impl AgentControl {
                 }
                 item.item = Some(found.id.clone());
             }
-            if item.reopen.is_none()
-                && item.model.as_deref().is_none_or(str::is_empty)
-                && let Some(model) = bot.as_ref().and_then(|bot| bot.model.clone())
-            {
-                item.model = Some(model);
+            if outside && item.reopen.is_none() && item.model.as_deref().is_none_or(str::is_empty) {
+                item.model = bot.as_ref().and_then(|bot| bot.model.clone());
             }
             if let Some(bot) = &bot
                 && bot_worktree(&bot.folder, item)
@@ -1586,6 +1608,18 @@ impl OpenCommand<'_> {
             }
         }
     }
+}
+
+fn orchestration_role(model: &str) -> Option<&'static str> {
+    [
+        "worker",
+        "review",
+        "fastHelper",
+        "design",
+        "defaultCoordinator",
+    ]
+    .into_iter()
+    .find(|role| role.eq_ignore_ascii_case(model))
 }
 
 /// Whether a bot's open of `one` (from a chat in `bot_folder`) gets a worktree of its own (Orca's `bot-preamble.ts:74`,

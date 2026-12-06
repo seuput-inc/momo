@@ -55,6 +55,7 @@ import type { SessionStatus } from "../../shared/control-protocol";
 import { ipcErrorCode } from "../../shared/ipc-error-codes";
 import type {
 	AutoCloseTurn,
+	IpcAgentBackendId,
 	IpcSavedFolder,
 	IpcScheduledRetry,
 	IpcTabRunOutcome,
@@ -62,6 +63,7 @@ import type {
 	TabStatus,
 } from "../../shared/ipc-types";
 import type { ItemsV2Reply, ItemsV2Request } from "../../shared/items-v2";
+import type { WorkerRoute } from "../../shared/orchestration";
 import type {
 	AgentMessage,
 	ExtensionUIRequest,
@@ -247,6 +249,7 @@ export interface ControlDevice {
 
 /** What `host.spawn` is asked for. */
 export interface SpawnRequest {
+	workerRoute?: WorkerRoute;
 	itemOpen?: { item: string; generation: number; effectKey: string };
 	folder?: string;
 	/** A git worktree for the new session (`momo/agent/<slug>` branch off `base`, default the caller's HEAD). */
@@ -453,9 +456,12 @@ export interface AgentControlHost {
 	endWorkerProcesses?(tab: string, lane: string, tag: string, session?: string): Promise<boolean>;
 	itemHostReady?(device: string): Promise<boolean>;
 	/** The backend a fresh child of the caller would start on; null when main cannot say. Asked before a child is made. */
-	spawnBackend?(callerTabId: string): import("../../shared/ipc-types").IpcAgentBackendId | null;
+	spawnBackend?(
+		callerTabId: string,
+		route?: WorkerRoute,
+	): Promise<IpcAgentBackendId | null> | IpcAgentBackendId | null;
 	/** The backend a managed worker opened on paired host `device` would start on, as that host answers; null: unknown. */
-	itemHostBackend?(device: string): Promise<import("../../shared/ipc-types").IpcAgentBackendId | null>;
+	itemHostBackend?(device: string, callerTabId?: string, route?: WorkerRoute): Promise<IpcAgentBackendId | null>;
 	checkPeerItem?(ask: PeerItemAsk): Promise<boolean>;
 	/** One part of a paired worker's file from its execution host (`host.item.artifact`), for the owner's core. */
 	recallPairedArtifact?(ask: PairedArtifactAsk): Promise<unknown>;
@@ -1411,8 +1417,17 @@ export class AgentControl {
 				session?: string;
 			}) => host.endWorkerProcesses?.(tab, lane, tag, session) ?? false,
 			itemHostReady: ({ device }: { device: string }) => host.itemHostReady?.(device) ?? false,
-			spawnBackend: ({ callerTabId }: { callerTabId: string }) => host.spawnBackend?.(callerTabId) ?? null,
-			itemHostBackend: ({ device }: { device: string }) => host.itemHostBackend?.(device) ?? null,
+			spawnBackend: ({ callerTabId, workerRoute }: { callerTabId: string; workerRoute?: WorkerRoute }) =>
+				host.spawnBackend?.(callerTabId, workerRoute) ?? null,
+			itemHostBackend: ({
+				device,
+				callerTabId,
+				workerRoute,
+			}: {
+				device: string;
+				callerTabId?: string;
+				workerRoute?: WorkerRoute;
+			}) => host.itemHostBackend?.(device, callerTabId, workerRoute) ?? null,
 			checkPeerItem: (ask: PeerItemAsk) => host.checkPeerItem?.(ask) ?? false,
 			recallPairedArtifact: (ask: PairedArtifactAsk) =>
 				coded(() => {

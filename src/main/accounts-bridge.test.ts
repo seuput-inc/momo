@@ -455,6 +455,59 @@ describe("AccountsCoreBridge (Rust Core single source of truth)", () => {
 		expect(bridge.resolveFallbackChain("worker", "auth_error")).toEqual([]);
 	});
 
+	it("routes design slots across ready pool members and inherits the live parent for an empty or omitted role", () => {
+		const bridge = new AccountsCoreBridge(makeTempDir());
+		const first = sampleAccount("first", { kind: "provider_cli", provider: "codex" });
+		const second = sampleAccount("second", { kind: "omp" });
+		const disabled = { ...first, id: "disabled", enabled: false };
+		const missing = { ...first, id: "missing", status: { state: "binary_missing" as const } };
+		const design = { accountId: first.id, modelId: "gpt", effort: "high" };
+		const alternate = { accountId: second.id, modelId: "family/id", subProvider: "openrouter", effort: "auto" };
+		bridge.applySnapshotForTest(
+			{ accounts: [first, second, disabled, missing], revision: 1 },
+			{
+				revision: 1,
+				config: {
+					...emptyOrchestrationConfig(),
+					design,
+					defaultCoordinator: design,
+					fallback: { enabled: true, triggers: ["rate_limit"], defaultChain: [], roleChains: {} },
+					roleAlternates: {
+						design: [{ ...design, accountId: disabled.id }, alternate, { ...design, accountId: missing.id }],
+					},
+				},
+			},
+		);
+		const parent = { ...alternate, modelId: "current", effort: "medium", backend: second.backend };
+		expect([0, 1, 2, 3].map(slot => bridge.workerSelection({ role: "design", slot, parent })?.modelSpec)).toEqual([
+			"gpt",
+			"openrouter/family/id",
+			"gpt",
+			"openrouter/family/id",
+		]);
+		expect(bridge.workerSelection({ role: "design", slot: 1, parent })?.effort).toBe("auto");
+		expect(bridge.resolveFallbackChain("design", "rate_limit").map(selection => selection.accountId)).toEqual([
+			first.id,
+			second.id,
+		]);
+		expect(
+			bridge.selectNextFallback({
+				role: "design",
+				trigger: "rate_limit",
+				currentAccountId: first.id,
+				currentModelId: design.modelId,
+				triedKeys: new Set(),
+			}),
+		).toMatchObject({ accountId: second.id, effort: "auto" });
+		for (const role of [undefined, "review"] as const)
+			expect(bridge.workerSelection({ role, slot: 0, parent })).toMatchObject({
+				accountId: second.id,
+				modelSpec: "openrouter/current",
+				effort: "medium",
+			});
+		expect(bridge.workerSelection({ slot: 0 })).toMatchObject(design);
+	});
+
 	it("carries a role's saved speed tier to its selection, and none for a Standard role or a saved tab", () => {
 		const dir = makeTempDir();
 		const coord = sampleAccount("acc_coord", { kind: "direct_api", provider: "anthropic" });

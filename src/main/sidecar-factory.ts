@@ -22,7 +22,7 @@ import { parseDefaultBrowser, resolveAgentBrowser } from "../shared/default-brow
 import { eccEnabled } from "../shared/ecc";
 import type { IpcAgentBackendId } from "../shared/ipc-types";
 import { resumeOwnerOf } from "../shared/native-session";
-import type { SpeedMode } from "../shared/orchestration";
+import type { OrchestrationRoleKey, WorkerRoute } from "../shared/orchestration";
 import { pstackEnabled } from "../shared/pstack";
 import { deviceLanguageTag, replyLanguageName, resolveReplyLanguage } from "../shared/reply-language";
 import type { SetupPlatform } from "../shared/setup";
@@ -42,7 +42,10 @@ import { shellSpawnEnv } from "./shell-env";
 import { type RecoveryStuck, SidecarManager, type SidecarOptions } from "./sidecar";
 import type { BotChatSpawn, BotLaunch } from "./sidecar-types";
 import { markStartup } from "./startup-timing";
+import type { ResolvedAccountSelection } from "./tab-account-selection";
 import { turnStagesReport } from "./turn-stages-log";
+
+type LaunchSelection = Omit<ResolvedAccountSelection, "modelId" | "provider">;
 
 export interface LocalSidecarDeps {
 	/** Waits until no other live omp owns a stored session a start opens (session-free.ts). */
@@ -147,62 +150,27 @@ export interface LocalSidecarDeps {
 	 * Resolved Coordinator default selection (`accountId`, `backend`, `modelSpec`, `subProvider`, isolated `env`)
 	 * from Rust Core's `OrchestrationConfig` for new local tabs.
 	 */
-	defaultCoordinatorSelection?: () =>
-		| {
-				accountId: string;
-				backend: IpcAgentBackendId;
-				modelSpec: string;
-				subProvider: string | null;
-				env: Record<string, string>;
-				speed?: SpeedMode;
-				effort?: string;
-		  }
-		| undefined;
+	defaultCoordinatorSelection?: () => LaunchSelection | undefined;
 	/**
 	 * The account of `backend` a local tab that is not new (a stored conversation, a folder Momo was opened on, a saved
 	 * tab with no account of its own) runs under: an OMP one names no model, so a conversation keeps its own.
 	 */
-	defaultSelectionFor?: (backend: IpcAgentBackendId) =>
-		| {
-				accountId: string;
-				backend: IpcAgentBackendId;
-				modelSpec: string;
-				subProvider: string | null;
-				env: Record<string, string>;
-				speed?: SpeedMode;
-				effort?: string;
-		  }
-		| undefined;
+	defaultSelectionFor?: (backend: IpcAgentBackendId) => LaunchSelection | undefined;
 	/**
-	 * Resolves specialist orchestration role selections (`worker`, `review`, `fastHelper`, `defaultCoordinator`)
+	 * Resolves orchestration role selections
 	 * from Rust Core's `OrchestrationConfig` for spawned worker/child sessions.
 	 */
-	resolveRoleSelection?: (role: "defaultCoordinator" | "worker" | "review" | "fastHelper") =>
-		| {
-				accountId: string;
-				backend: IpcAgentBackendId;
-				modelSpec: string;
-				subProvider: string | null;
-				env: Record<string, string>;
-				speed?: SpeedMode;
-				effort?: string;
-		  }
-		| undefined;
+	workerSelection?: (route: WorkerRoute) => LaunchSelection | undefined;
+	resolveRoleSelection?: (role: OrchestrationRoleKey) => LaunchSelection | undefined;
 	/**
 	 * Resolves a restored tab's persisted `accountId` (with optional `model`/`subProvider`) back into
 	 * its backend, model spec, subProvider, and isolated env overrides.
 	 */
-	resolveAccountSelection?: (ref: { accountId: string; modelId?: string; subProvider?: string | null }) =>
-		| {
-				accountId: string;
-				backend: IpcAgentBackendId;
-				modelSpec: string;
-				subProvider: string | null;
-				env: Record<string, string>;
-				speed?: SpeedMode;
-				effort?: string;
-		  }
-		| undefined;
+	resolveAccountSelection?: (ref: {
+		accountId: string;
+		modelId?: string;
+		subProvider?: string | null;
+	}) => LaunchSelection | undefined;
 	/**
 	 * When supplied and returning `false` (0 registered accounts on a fresh install),
 	 * never auto-adopt host-detected CLIs or ambient backends, and defer sidecar startup
@@ -235,10 +203,11 @@ export function deviceLanguage(): string | undefined {
  * owns. Both are told where this computer's control socket is, as its own tabs are (`controlEnv`).
  */
 export interface RestoredTabAccountSpec {
+	workerRoute?: WorkerRoute;
 	accountId?: string;
 	model?: string;
 	subProvider?: string | null;
-	role?: "defaultCoordinator" | "worker" | "review" | "fastHelper";
+	role?: OrchestrationRoleKey;
 	/**
 	 * A restored tab of another backend's title and who set it, as its saved layout kept them: a name typed before
 	 * the session had a resume handle to carry it (`sidecar/auto_title.rs`).
@@ -317,17 +286,21 @@ export function freshWorkerBackend(
 	deps: Pick<
 		LocalSidecarDeps,
 		| "hasRegisteredAccounts"
+		| "workerSelection"
 		| "resolveRoleSelection"
 		| "defaultCoordinatorSelection"
 		| "defaultBackend"
 		| "detectedDefaultBackend"
 	>,
+	route?: WorkerRoute,
 ): IpcAgentBackendId | undefined {
 	const hasRegisteredAccounts = deps.hasRegisteredAccounts?.();
 	const selection =
 		hasRegisteredAccounts === false
 			? undefined
-			: (deps.resolveRoleSelection?.("worker") ?? deps.defaultCoordinatorSelection?.());
+			: route && deps.workerSelection
+				? deps.workerSelection(route)
+				: (deps.resolveRoleSelection?.("worker") ?? deps.defaultCoordinatorSelection?.());
 	// A worker held for an account (none enabled) starts on nothing yet: which backend it gets is not known.
 	if (hasRegisteredAccounts !== undefined && !selection) return undefined;
 	return (
@@ -360,8 +333,10 @@ export function localSidecarFactory(deps: LocalSidecarDeps): LocalSidecarFactory
 		if (botChat && (origin || web || kind !== "agent")) throw new Error("Bot chats require a local agent tab");
 		const hasRegisteredAccounts = deps.hasRegisteredAccounts?.();
 		const savedBackend = backend ?? { kind: "omp" };
-		const isWorkerTab = restoredAccount?.role === "worker" || Boolean(parent);
-		const requestedRole = restoredAccount?.role ?? (isWorkerTab ? "worker" : "defaultCoordinator");
+		const workerRoute = fresh && !resumeHandle ? restoredAccount?.workerRoute : undefined;
+		const isWorkerTab = Boolean(workerRoute) || restoredAccount?.role === "worker" || Boolean(parent);
+		const requestedRole =
+			workerRoute?.role ?? restoredAccount?.role ?? (isWorkerTab ? "worker" : "defaultCoordinator");
 		const existingChat = Boolean(
 			backend || botChat?.botChatSessionPath || (!fresh && !web && !origin && !isWorkerTab),
 		);
@@ -376,6 +351,12 @@ export function localSidecarFactory(deps: LocalSidecarDeps): LocalSidecarFactory
 			fresh && !handleOwner && (isWorkerTab || peerWorker) && !restoredAccount?.accountId ? backend : undefined;
 		const selectAccount = () => {
 			if (hasRegisteredAccounts === false) return undefined;
+			if (workerRoute && deps.workerSelection) {
+				const selected = deps.workerSelection(workerRoute);
+				if (pinned && (!selected || !ipcBackendsEqual(selected.backend, pinned)))
+					return deps.defaultSelectionFor?.(pinned);
+				return selected;
+			}
 			if (pinned) {
 				const role = isWorkerTab
 					? (deps.resolveRoleSelection?.("worker") ?? deps.defaultCoordinatorSelection?.())

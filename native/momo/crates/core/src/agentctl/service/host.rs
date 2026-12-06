@@ -803,19 +803,20 @@ impl Host {
         &self,
         caller_tab_id: &str,
         device: Option<&str>,
+        worker_route: Option<&super::types::WorkerRoute>,
     ) -> R<Option<crate::agent::BackendId>> {
         match device {
             None => {
                 self.ask::<Option<crate::agent::BackendId>>(
                     "spawnBackend",
-                    json!({ "callerTabId": caller_tab_id }),
+                    json!({ "callerTabId": caller_tab_id, "workerRoute": worker_route }),
                 )
                 .await
             }
             Some(device) => {
                 self.ask::<Option<crate::agent::BackendId>>(
                     "itemHostBackend",
-                    json!({ "device": device }),
+                    json!({ "device": device, "callerTabId": caller_tab_id, "workerRoute": worker_route }),
                 )
                 .await
             }

@@ -191,7 +191,7 @@ describe("OrchestrationSection", () => {
 
 		const coordinator = savedConfig.defaultCoordinator;
 		expect(container?.querySelector("[data-orchestration-optional-roles-toggle]")).toBeNull();
-		for (const role of ["worker", "review", "fastHelper"] as const) {
+		for (const role of ["worker", "review", "fastHelper", "design"] as const) {
 			const trigger = document.querySelector<HTMLButtonElement>(
 				`[data-orchestration-role="${role}"] [data-role-model]`,
 			)!;
@@ -201,6 +201,27 @@ describe("OrchestrationSection", () => {
 			);
 			await act(async () => document.querySelector<HTMLButtonElement>('[data-model-id="gpt-5.4"]')!.click());
 			expect(savedConfig[role]?.modelId).toBe("gpt-5.4");
+			if (role === "design") {
+				const add = document.querySelectorAll<HTMLButtonElement>(
+					'[data-orchestration-role="design"] [data-role-model]',
+				)[1]!;
+				await act(async () => add.click());
+				await act(async () =>
+					document
+						.querySelector<HTMLButtonElement>('[data-model-provider-tab="provider_cli:claude_code"]')!
+						.click(),
+				);
+				await act(async () =>
+					document.querySelector<HTMLButtonElement>('[data-model-id="claude-sonnet-4-6"]')!.click(),
+				);
+				expect(savedConfig.roleAlternates?.design).toMatchObject([
+					{ accountId: "acct_claude", modelId: "claude-sonnet-4-6" },
+				]);
+				await act(async () => trigger.click());
+				await act(async () => document.querySelector<HTMLButtonElement>("[data-model-inherit]")!.click());
+				expect(savedConfig.design?.modelId).toBe("claude-sonnet-4-6");
+				expect(savedConfig.roleAlternates?.design).toBeUndefined();
+			}
 			await act(async () => trigger.click());
 			await act(async () => document.querySelector<HTMLButtonElement>("[data-model-inherit]")!.click());
 			expect(savedConfig[role]).toBeNull();

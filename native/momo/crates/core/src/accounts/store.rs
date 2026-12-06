@@ -4566,17 +4566,27 @@ fn validate_orchestration_refs(
     config: &OrchestrationConfig,
     accounts: &[StoredAccount],
 ) -> Result<(), String> {
-    if let Some(r) = &config.default_coordinator {
-        validate_model_ref("defaultCoordinator", r, accounts)?;
+    for (role, primary) in [
+        ("defaultCoordinator", &config.default_coordinator),
+        ("worker", &config.worker),
+        ("review", &config.review),
+        ("fastHelper", &config.fast_helper),
+        ("design", &config.design),
+    ] {
+        for model in primary
+            .iter()
+            .chain(config.role_alternates.get(role).into_iter().flatten())
+        {
+            validate_model_ref(role, model, accounts)?;
+        }
     }
-    if let Some(r) = &config.worker {
-        validate_model_ref("worker", r, accounts)?;
-    }
-    if let Some(r) = &config.review {
-        validate_model_ref("review", r, accounts)?;
-    }
-    if let Some(r) = &config.fast_helper {
-        validate_model_ref("fastHelper", r, accounts)?;
+    if config.role_alternates.keys().any(|role| {
+        !matches!(
+            role.as_str(),
+            "defaultCoordinator" | "worker" | "review" | "fastHelper" | "design"
+        )
+    }) {
+        return Err("unknown orchestration role".to_owned());
     }
     for r in &config.fallback.default_chain {
         validate_model_ref("fallback.defaultChain", r, accounts)?;
@@ -4664,8 +4674,13 @@ fn clamp_orchestration_options(config: &mut OrchestrationConfig, accounts: &[Sto
         &mut config.worker,
         &mut config.review,
         &mut config.fast_helper,
+        &mut config.design,
     ];
-    for model_ref in roles.into_iter().flatten() {
+    for model_ref in roles
+        .into_iter()
+        .flatten()
+        .chain(config.role_alternates.values_mut().flatten())
+    {
         clamp_model_ref_speed(model_ref, accounts);
         clamp_model_ref_effort(model_ref, accounts);
     }
@@ -4682,38 +4697,32 @@ fn clamp_orchestration_options(config: &mut OrchestrationConfig, accounts: &[Sto
 
 fn clear_dangling_account_refs(config: &mut OrchestrationConfig, account_id: &str) -> Vec<String> {
     let mut cleared = Vec::new();
-    if config
-        .default_coordinator
-        .as_ref()
-        .is_some_and(|r| r.account_id == account_id)
-    {
-        config.default_coordinator = None;
-        cleared.push("defaultCoordinator".to_owned());
+    for (role, primary) in [
+        ("defaultCoordinator", &mut config.default_coordinator),
+        ("worker", &mut config.worker),
+        ("review", &mut config.review),
+        ("fastHelper", &mut config.fast_helper),
+        ("design", &mut config.design),
+    ] {
+        let alternates = config.role_alternates.get_mut(role);
+        let primary_removed = primary.as_ref().is_some_and(|r| r.account_id == account_id);
+        if primary_removed {
+            *primary = None;
+        }
+        let mut changed = primary_removed;
+        if let Some(pool) = alternates {
+            let previous = pool.len();
+            pool.retain(|r| r.account_id != account_id);
+            changed |= previous != pool.len();
+            if primary.is_none() && !pool.is_empty() {
+                *primary = Some(pool.remove(0));
+            }
+        }
+        if changed {
+            cleared.push(role.to_owned());
+        }
     }
-    if config
-        .worker
-        .as_ref()
-        .is_some_and(|r| r.account_id == account_id)
-    {
-        config.worker = None;
-        cleared.push("worker".to_owned());
-    }
-    if config
-        .review
-        .as_ref()
-        .is_some_and(|r| r.account_id == account_id)
-    {
-        config.review = None;
-        cleared.push("review".to_owned());
-    }
-    if config
-        .fast_helper
-        .as_ref()
-        .is_some_and(|r| r.account_id == account_id)
-    {
-        config.fast_helper = None;
-        cleared.push("fastHelper".to_owned());
-    }
+    config.role_alternates.retain(|_, pool| !pool.is_empty());
     let before_default = config.fallback.default_chain.len();
     config
         .fallback

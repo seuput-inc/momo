@@ -461,10 +461,19 @@ pub struct ControlDevice {
     pub state: DeviceState,
 }
 
+#[derive(Clone, Debug, Serialize)]
+pub struct WorkerRoute {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+    pub slot: u32,
+}
+
 /// What `host.spawn` is asked for.
 #[derive(Clone, Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SpawnRequest {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worker_route: Option<WorkerRoute>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub item_open: Option<ItemOpen>,
     #[serde(skip_serializing_if = "Option::is_none")]

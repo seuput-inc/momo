@@ -148,6 +148,7 @@ import type { MailAccountDraft } from "../shared/mail-accounts";
 import { type ModelSetupRequest, parseResearchPick } from "../shared/model-setup";
 import { isDeletableSessionPath, isNativeSessionId, type NativeSessionDeleteTarget } from "../shared/native-session";
 import type { NotebookResult } from "../shared/notebook-types";
+import type { WorkerRoute } from "../shared/orchestration";
 import { PREVIEW_VISUAL, type PreviewVisualEvent } from "../shared/preview";
 import { isPreviewHomePage, isPreviewSearch, PREVIEW_HOME_PREF, PREVIEW_SEARCH_PREF } from "../shared/preview-search";
 import { PROFILES_CHANGED } from "../shared/profiles";
@@ -333,7 +334,7 @@ function agentCaller(win: ClientWindow): IpcCaller {
 
 export interface IpcDeps {
 	/** The backend a fresh worker tab would start on (`freshWorkerBackend`), for the control tools' pre-flight check. */
-	workerBackend?: () => IpcAgentBackendId | undefined;
+	workerBackend?: (route?: WorkerRoute) => IpcAgentBackendId | undefined;
 	openPageExternal(url: string): Promise<void>;
 	/** "Remove Momo from this computer": asks the running-work guard, removes the launchers, starts the app's removal. */
 	removeFromComputer(): Promise<IpcRemoveFromComputerResult | null>;

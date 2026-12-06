@@ -75,8 +75,10 @@ import type { NotebookApi } from "./notebook-types";
 import type { OmpUpdatedNotice, OmpUpdateState } from "./omp-update";
 import type {
 	OrchestrationGetResponse,
+	OrchestrationRoleKey,
 	OrchestrationUpdateRequest,
 	OrchestrationUpdateResponse,
+	WorkerRoute,
 } from "./orchestration";
 import type { PreviewApi } from "./preview";
 import type { ProfilesApi } from "./profiles";
@@ -2310,6 +2312,8 @@ export interface IpcActiveTabEnvelope<T> {
 
 /** Spawn a tab bound to the calling window. Defaults: caller's cwd, fresh session. */
 export interface IpcSpawnTabPayload {
+	workerRoute?: WorkerRoute;
+	role?: OrchestrationRoleKey;
 	botHome?: { id: string; rotate: boolean };
 	cwd?: string;
 	sessionPath?: string;

@@ -34,6 +34,7 @@ import { ipcBackendsEqual } from "../../shared/account-channels";
 import { parseIpcAgentBackendId } from "../../shared/agent-backend-channels";
 import { codedError, ipcErrorCode, isIpcErrorCode } from "../../shared/ipc-error-codes";
 import type { HostCloseTurn, IpcAgentBackendId, IpcScheduledRetry, RemoteLinkState } from "../../shared/ipc-types";
+import type { WorkerRoute } from "../../shared/orchestration";
 import { isMomoWorktreeFolder } from "../../shared/project-origin";
 import { MAX_RPC_COMMAND_TIMEOUT_MS } from "../../shared/rpc-client";
 import type { RpcCommand, RpcResponse, SidecarStatus, SidecarStatusPayload } from "../../shared/rpc-types";
@@ -88,6 +89,7 @@ function nativeIdOf(handle: unknown): string | undefined {
 }
 
 export interface RemoteSidecarOptions {
+	workerRoute?: WorkerRoute;
 	link: RemoteLink;
 	/** This tab's id; the host scopes it to this device. */
 	rtab: string;
@@ -206,6 +208,7 @@ export class RemoteSidecar extends EventEmitter implements SidecarLike {
 	readonly #kind: "agent" | "chat";
 	readonly #fresh: boolean;
 	/** The backend a fresh worker was checked against, including when reconnecting to its saved stock session. */
+	readonly #workerRoute?: WorkerRoute;
 	readonly #pinned: IpcAgentBackendId | undefined;
 	/** The non-OMP conversation this tab reopens by on the host: as created, then as the host reports it. */
 	#native: { backend: IpcAgentBackendId; resumeHandle: unknown } | undefined;
@@ -279,6 +282,7 @@ export class RemoteSidecar extends EventEmitter implements SidecarLike {
 		this.#cwd = options.cwd;
 		this.#kind = options.kind;
 		this.#fresh = options.fresh;
+		this.#workerRoute = options.workerRoute;
 		this.#pinned = options.fresh && options.resumeHandle === undefined ? options.backend : undefined;
 		this.#native =
 			options.backend && options.resumeHandle !== undefined
@@ -938,6 +942,7 @@ export class RemoteSidecar extends EventEmitter implements SidecarLike {
 				cwd: this.#cwd,
 				kind: this.#kind,
 				fresh: this.#fresh,
+				...(this.#workerRoute && !this.#resume ? { workerRoute: this.#workerRoute } : {}),
 				...(this.#resume ? { sessionPath: this.#resume } : {}),
 				...(this.#tabPrefix === "tab" &&
 				this.#resume &&
