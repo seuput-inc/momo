@@ -48,6 +48,18 @@ impl std::fmt::Debug for Credentials {
     }
 }
 
+impl Credentials {
+    /// Whether Claude Code renews this sign-in on its next run: a refresh token that has not expired.
+    pub(crate) fn renewable(&self, now: u64) -> bool {
+        self.refreshable && self.refresh_expires_ms.is_none_or(|at| at > now)
+    }
+
+    /// Whether Claude Code can still run on this sign-in: an access token in date, or one it renews.
+    pub(crate) fn usable(&self, now: u64) -> bool {
+        self.access_expires_ms.is_none_or(|at| at > now) || self.renewable(now)
+    }
+}
+
 /// Claude Code's stored credentials JSON (`{"claudeAiOauth": {...}}`); `None` without an access token.
 pub(crate) fn parse_credentials(raw: &str) -> Option<Credentials> {
     let value: Value = serde_json::from_str(raw.trim()).ok()?;
@@ -314,9 +326,8 @@ pub(crate) fn classify(status: u16, body: &[u8], credentials: &Credentials, now:
             Outcome::failed("signin_scope")
         }
         401 => {
-            let renewable = credentials.refreshable
-                && credentials.refresh_expires_ms.is_none_or(|at| at > now)
-                && !message.to_ascii_lowercase().contains("revoked");
+            let renewable =
+                credentials.renewable(now) && !message.to_ascii_lowercase().contains("revoked");
             if renewable {
                 Outcome::failed("renews_on_run")
             } else {
@@ -383,9 +394,19 @@ fn keychain_user() -> String {
     }
 }
 
-/// One Keychain item's secret via `/usr/bin/security` (the tool Claude Code files it with, so no prompt), or `None`.
+/// What one Keychain lookup found.
+#[derive(Debug, PartialEq)]
+enum Keychain {
+    Found(String),
+    /// No such item (`security` exits 44).
+    Missing,
+    /// The Keychain did not answer (locked, timed out, refused): says nothing about the sign-in.
+    Unreadable,
+}
+
+/// One Keychain item's secret via `/usr/bin/security` (the tool Claude Code files it with, so no prompt).
 #[cfg(target_os = "macos")]
-async fn keychain_secret(service: &str) -> Option<String> {
+async fn keychain_secret(service: &str) -> Keychain {
     let mut command = tokio::process::Command::new("/usr/bin/security");
     command
         .args(["find-generic-password", "-s", service, "-a"])
@@ -394,21 +415,27 @@ async fn keychain_secret(service: &str) -> Option<String> {
         .stdin(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .kill_on_drop(true);
-    let output = tokio::time::timeout(std::time::Duration::from_secs(3), command.output())
-        .await
-        .ok()?
-        .ok()?;
+    let Ok(Ok(output)) =
+        tokio::time::timeout(std::time::Duration::from_secs(3), command.output()).await
+    else {
+        return Keychain::Unreadable;
+    };
     if !output.status.success() {
-        return None;
+        return if output.status.code() == Some(44) {
+            Keychain::Missing
+        } else {
+            Keychain::Unreadable
+        };
     }
     String::from_utf8(output.stdout)
         .ok()
         .filter(|text| !text.trim().is_empty())
+        .map_or(Keychain::Missing, Keychain::Found)
 }
 
 #[cfg(not(target_os = "macos"))]
-async fn keychain_secret(_service: &str) -> Option<String> {
-    None
+async fn keychain_secret(_service: &str) -> Keychain {
+    Keychain::Missing
 }
 
 /// The account's config folder: its isolated `CLAUDE_CONFIG_DIR`, else `None` (this computer's own sign-in).
@@ -420,43 +447,69 @@ fn config_dir(target: &Target) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
+/// Where the account's stored sign-in was looked for.
+#[derive(Debug, PartialEq)]
+pub(super) enum Stored {
+    Found(Credentials),
+    /// Nowhere: the account has no sign-in.
+    None,
+    /// Not in the file, and the Keychain did not answer: unknown, never taken for a lost sign-in.
+    Unknown,
+}
+
 /// The account's stored sign-in: the Keychain first (macOS), then `.credentials.json`.
-async fn credentials(config_dir: Option<&Path>) -> Option<Credentials> {
+async fn credentials(config_dir: Option<&Path>) -> Stored {
+    let mut unreadable = false;
     for service in keychain_services(config_dir) {
-        if let Some(found) = keychain_secret(&service)
-            .await
-            .as_deref()
-            .and_then(parse_credentials)
-        {
-            return Some(found);
+        match keychain_secret(&service).await {
+            Keychain::Found(raw) => {
+                if let Some(found) = parse_credentials(&raw) {
+                    return Stored::Found(found);
+                }
+            }
+            Keychain::Missing => {}
+            Keychain::Unreadable => unreadable = true,
         }
     }
-    let folder = config_dir
+    let file = config_dir
         .map(Path::to_path_buf)
-        .or_else(|| super::home_dir().map(|home| home.join(".claude")))?;
-    let file = folder.join(".credentials.json");
-    let meta = std::fs::symlink_metadata(&file).ok()?;
+        .or_else(|| super::home_dir().map(|home| home.join(".claude")))
+        .map(|folder| folder.join(".credentials.json"));
+    match file.as_deref().and_then(credentials_file) {
+        Some(found) => Stored::Found(found),
+        None if unreadable => Stored::Unknown,
+        None => Stored::None,
+    }
+}
+
+/// The sign-in Claude Code keeps in `file` (`.credentials.json`), when it is a plain file of sane size holding one.
+pub(crate) fn credentials_file(file: &Path) -> Option<Credentials> {
+    let meta = std::fs::symlink_metadata(file).ok()?;
     if !meta.is_file() || meta.len() > 1024 * 1024 {
         return None;
     }
     parse_credentials(&std::fs::read_to_string(file).ok()?)
 }
 
+/// What a read finds when the stored sign-in is not there (`Stored::None`) or cannot be looked at (`Stored::Unknown`).
+pub(super) fn without_credentials(isolated: bool, stored: &Stored) -> Outcome {
+    match stored {
+        // This computer's own Claude may run on an API key: no plan to measure, not a lost sign-in.
+        _ if !isolated => Outcome::Skipped,
+        Stored::Unknown => Outcome::failed("credential"),
+        _ => Outcome::signed_out("signed_out"),
+    }
+}
+
 pub(crate) async fn read(target: &Target) -> Outcome {
     let dir = config_dir(target);
-    let Some(credentials) = credentials(dir.as_deref()).await else {
-        // This computer's own Claude may run on an API key: no plan to measure, not a lost sign-in.
-        return if dir.is_none() {
-            Outcome::Skipped
-        } else {
-            Outcome::signed_out("signed_out")
-        };
+    let credentials = match credentials(dir.as_deref()).await {
+        Stored::Found(credentials) => credentials,
+        other => return without_credentials(dir.is_some(), &other),
     };
     let now = crate::clock::now_ms();
     if credentials.access_expires_ms.is_some_and(|at| at <= now) {
-        let renewable =
-            credentials.refreshable && credentials.refresh_expires_ms.is_none_or(|at| at > now);
-        return if renewable {
+        return if credentials.renewable(now) {
             Outcome::failed("renews_on_run")
         } else {
             Outcome::signed_out("signed_out")

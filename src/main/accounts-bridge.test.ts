@@ -508,6 +508,70 @@ describe("AccountsCoreBridge (Rust Core single source of truth)", () => {
 		expect(bridge.workerSelection({ slot: 0 })).toMatchObject(design);
 	});
 
+	it("skips an account whose sign-in expired for the coordinator, workers, roles, fallback and schedules", () => {
+		const expired = {
+			...sampleAccount("claude_expired", { kind: "provider_cli", provider: "claude_code" }, { modelId: "opus" }),
+			status: { state: "needs_auth" as const },
+		};
+		const claude = sampleAccount("claude_ok", expired.backend, { modelId: "opus" });
+		const codex = sampleAccount("codex", { kind: "provider_cli", provider: "codex" }, { modelId: "gpt" });
+		const coordinator = { accountId: expired.id, modelId: "opus" };
+		const bridge = new AccountsCoreBridge(makeTempDir());
+		bridge.applySnapshotForTest(
+			{ accounts: [expired, codex, claude], revision: 1 },
+			{
+				revision: 1,
+				config: {
+					...emptyOrchestrationConfig(),
+					defaultCoordinator: coordinator,
+					worker: coordinator,
+					design: coordinator,
+					fallback: {
+						enabled: true,
+						triggers: ["rate_limit"],
+						defaultChain: [coordinator, { accountId: codex.id, modelId: "gpt" }],
+						roleChains: {},
+					},
+					roleAlternates: { design: [{ accountId: claude.id, modelId: "opus" }] },
+				},
+			},
+		);
+		// The coordinator expired: the first signed-in default fallback candidate opens new tabs and workers.
+		expect(bridge.defaultCoordinatorSelection()).toMatchObject({ accountId: codex.id, modelSpec: "gpt" });
+		expect(bridge.resolveRoleSelection("worker")?.accountId).toBe(codex.id);
+		// A role pool keeps only its signed-in members.
+		expect([0, 1].map(slot => bridge.workerSelection({ role: "design", slot })?.accountId)).toEqual([
+			claude.id,
+			claude.id,
+		]);
+		// A parent on the expired account hands its worker to a signed-in account of the same backend.
+		expect(
+			bridge.workerSelection({
+				slot: 0,
+				parent: { backend: expired.backend, modelId: "opus", accountId: expired.id },
+			})?.accountId,
+		).toBe(claude.id);
+		expect(bridge.resolveFallbackChain(undefined, "rate_limit").map(c => c.accountId)).toEqual([codex.id]);
+		expect(
+			bridge.selectNextFallback({ trigger: "rate_limit", currentAccountId: codex.id, triedKeys: new Set() }),
+		).toBeUndefined();
+		expect(bridge.scheduleSelection("opus").accountId).toBe(claude.id);
+		expect(bridge.defaultSelectionFor(expired.backend)?.accountId).toBe(claude.id);
+
+		// With no fallback chain, another signed-in account of the coordinator's backend keeps its model.
+		bridge.applySnapshotForTest(
+			{ accounts: [expired, codex, claude], revision: 2 },
+			{ revision: 2, config: { ...emptyOrchestrationConfig(), defaultCoordinator: coordinator } },
+		);
+		expect(bridge.defaultCoordinatorSelection()).toMatchObject({ accountId: claude.id, modelSpec: "opus" });
+		// Nothing else signed in: the coordinator stays, so the session says why instead of opening on nothing.
+		bridge.applySnapshotForTest(
+			{ accounts: [expired], revision: 3 },
+			{ revision: 3, config: { ...emptyOrchestrationConfig(), defaultCoordinator: coordinator } },
+		);
+		expect(bridge.defaultCoordinatorSelection()?.accountId).toBe(expired.id);
+	});
+
 	it("carries a role's saved speed tier to its selection, and none for a Standard role or a saved tab", () => {
 		const dir = makeTempDir();
 		const coord = sampleAccount("acc_coord", { kind: "direct_api", provider: "anthropic" });

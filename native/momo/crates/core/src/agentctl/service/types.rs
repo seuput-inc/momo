@@ -757,6 +757,9 @@ pub struct TodoPhase {
 pub struct ModelInfo {
     pub provider: String,
     pub id: String,
+    /// The registered account a catalog row runs on (`get_available_models`), when the list names one.
+    #[serde(default, rename = "accountId")]
+    pub account_id: Option<String>,
 }
 
 /// `get_state {brief: true}`'s answer (`RpcSessionState`), the fields the service reads.

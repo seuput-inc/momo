@@ -971,6 +971,49 @@ impl AccountRegistry {
         }
     }
 
+    /// What a usage read with the account's own sign-in found: refused (`signed_in` false), a ready account reads
+    /// `NeedsAuth` from now on, so Settings › Accounts asks for a sign-in instead of showing it ready and no new tab,
+    /// worker, role or fallback picks it; read (`signed_in` true), a `NeedsAuth` account is ready again (signed in
+    /// outside Momo, then refreshed). Answers whether the status changed.
+    pub(crate) fn record_sign_in(&self, id: &str, signed_in: bool) -> bool {
+        let (from, to) = if signed_in {
+            (AccountStatus::NeedsAuth, AccountStatus::Ready)
+        } else {
+            (AccountStatus::Ready, AccountStatus::NeedsAuth)
+        };
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if self.ensure_accounts_loaded(&mut guard).is_err() {
+            return false;
+        }
+        let Some(pos) = guard
+            .accounts_doc
+            .accounts
+            .iter()
+            .position(|a| a.id == id && a.status == from)
+        else {
+            return false;
+        };
+        let now = now_unix_ms();
+        let mut next = guard.accounts_doc.clone();
+        let account = &mut next.accounts[pos];
+        account.status = to;
+        account.updated_at_ms = now;
+        if signed_in {
+            account.last_verified_at_ms = Some(now);
+        }
+        next.revision = next.revision.saturating_add(1);
+        if self.persist_accounts(&next).is_err() {
+            return false;
+        }
+        guard.accounts_doc = next;
+        drop(guard);
+        if !signed_in {
+            crate::agent::backends::shared_server::notify_account_changed(id);
+        }
+        super::ipc::notify_accounts_changed(self, None, None);
+        true
+    }
+
     /// A detached owner finishes a shared probe even if a requesting window closes.
     pub(crate) fn start_catalog(self: &Arc<Self>, id: String, force: bool) -> CatalogJob {
         let mut jobs = self.catalog_jobs.lock().unwrap_or_else(|e| e.into_inner());
@@ -4123,21 +4166,11 @@ fn non_empty_str_field(val: &serde_json::Value, key: &str) -> bool {
         .is_some_and(|s| !s.trim().is_empty())
 }
 
+/// Whether Claude Code can run on the sign-in in `path`: an access token in date, or an expired one its refresh token
+/// (in date) renews on the next run. An isolated home whose access token lapsed overnight is not signed out.
 fn claude_file_current(path: &Path) -> bool {
-    if !fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && m.len() <= 65536) {
-        return false;
-    }
-    let Ok(bytes) = fs::read(path) else {
-        return false;
-    };
-    let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
-        return false;
-    };
-    let oauth = &value["claudeAiOauth"];
-    non_empty_str_field(oauth, "accessToken")
-        && oauth
-            .get("expiresAt")
-            .is_none_or(|v| v.as_u64().is_some_and(|t| t > now_unix_ms()))
+    crate::usage::active::claude::credentials_file(path)
+        .is_some_and(|credentials| credentials.usable(now_unix_ms()))
 }
 
 pub(crate) const AGY_TOKEN: &str = "antigravity-cli/antigravity-oauth-token";
