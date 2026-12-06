@@ -3,11 +3,12 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from "vitest";
 import type { Bot, BotsRequest, BotsState, Item } from "../../../shared/bots";
+import { projectLegacyItemsV2 } from "../../../shared/items-v2";
 import { useChatInspector } from "../../hooks/use-chat-inspector";
 import { useCurrentSessionTitle } from "../../hooks/use-current-session-title";
 import { I18nProvider } from "../../lib/i18n";
 import { TabRuntimeProvider } from "../../lib/tab-runtime-provider";
-import { useBotsStore } from "../../stores/bots";
+import { ensureBots, resetBotsForTest, useBotsStore } from "../../stores/bots";
 import { resetSessionListFeeds, sessionListFeed } from "../../stores/session-list";
 import { type SessionTab, useTabsStore } from "../../stores/tabs";
 import { useUiStore } from "../../stores/ui";
@@ -133,6 +134,7 @@ afterEach(async () => {
 	await act(async () => root.unmount());
 	useItemsUi.setState({ open: {}, pending: {} });
 	useUiStore.setState(initialUi);
+	resetBotsForTest();
 	useBotsStore.setState(initialBots);
 	useTabsStore.setState({ tabs: [], activeTabId: null });
 	resetSessionListFeeds();
@@ -140,6 +142,54 @@ afterEach(async () => {
 });
 
 describe("the side panel's bot Home", () => {
+	it("groups planned and waiting items and keeps agent markers out of automation titles", async () => {
+		const title = "Review the next release checklist and publish the weekly report";
+		const items = [
+			asking,
+			working,
+			item("p", 4, { status: "planned" }),
+			item("w", 5, { status: "waiting" }),
+			...Array.from({ length: 51 }, (_, i) =>
+				item(`closed-${i}`, i + 6, {
+					status: i === 0 ? "done" : "canceled",
+					closedAt: AT,
+				}),
+			),
+		];
+		window.omp.bots.itemsV2 = async (_device, request) =>
+			projectLegacyItemsV2(request, { version: "fixture.1", state: { bots: [bot], items } });
+		ensureBots();
+		vi.mocked(window.omp.schedules.command).mockResolvedValue({
+			paused: false,
+			runs: [],
+			nextRuns: {},
+			schedules: [
+				{
+					id: "weekly",
+					name: `[agent] ${bot.name}: ${title}`,
+					cwd: bot.folder,
+					enabled: true,
+					prompt: title,
+					frequency: { kind: "interval", minutes: 60 },
+					createdAt: AT,
+					autoApprove: false,
+					model: null,
+				},
+			],
+		});
+		await act(async () =>
+			root.render(
+				<I18nProvider>
+					<BotInspectorHome bot={bot} />
+				</I18nProvider>,
+			),
+		);
+		const counts = [...document.querySelectorAll("[data-inspector-bot] [role=group] > span")];
+		expect(counts.map(badge => badge.textContent)).toEqual(["Working 1", "Waiting 2", "Done 1"]);
+		expect(document.querySelector("[data-bot-automation] [data-list-row-title]")?.textContent).toBe(title);
+		expect(document.querySelector("[data-bot-automations]")?.textContent).not.toContain("Ask Maple in chat");
+	});
+
 	it("lists the bot's questions under Needs you, opens one in place with its quick replies, and answers through the core", async () => {
 		await act(async () =>
 			root.render(
@@ -289,7 +339,7 @@ it("names an unindexed Home in the title bar and opens it directly from the Bots
 				</I18nProvider>,
 			),
 		);
-		expect(document.querySelector("h1")?.textContent).toBe("Maple · Home");
+		expect(document.querySelector("h1")?.textContent).toBe("Home chat");
 		await click('[data-bots-page-row="maple"]');
 		for (const [group, text] of [
 			["botOffers", "Maple"],
