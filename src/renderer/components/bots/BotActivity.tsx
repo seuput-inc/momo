@@ -39,6 +39,7 @@ import {
 	X,
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
+import { AGENT_SCHEDULE_PREFIX } from "../../../shared/agent-control";
 import {
 	type Bot,
 	type BotFile,
@@ -47,6 +48,7 @@ import {
 	type BotWorker,
 	itemsNeedingYou,
 } from "../../../shared/bots";
+import type { ItemsV2Request } from "../../../shared/items-v2";
 import { useQuestionInbox } from "../../hooks/use-question-inbox";
 import { handToTab } from "../../lib/composer-handoff";
 import { formatClock } from "../../lib/format";
@@ -54,7 +56,8 @@ import { useT } from "../../lib/i18n";
 import { openExternal } from "../../lib/open-external";
 import type { QuestionRow } from "../../lib/question-inbox";
 import { openInboxRow } from "../../lib/question-inbox-view";
-import { itemEpoch, listedBotItems, useBotsStore } from "../../stores/bots";
+import { itemCounts, itemEpoch, listedBotItems, useBotsStore } from "../../stores/bots";
+import { cachedItemQuery, queryItems } from "../../stores/item-query";
 import { useRemoteStore } from "../../stores/remote";
 import { useRuntimeTabId } from "../../stores/session-runtime-context";
 import { useTabsStore } from "../../stores/tabs";
@@ -83,7 +86,7 @@ import { type LaunchStep, openBotHome, retryKickoff, useBotLaunch } from "./bot-
 import { botPageKey, openBotPage } from "./bot-page";
 import { ItemInspector } from "./items/ItemInspector";
 import { ItemStatusIcon, itemLive } from "./items/ItemStatusIcon";
-import { questionLine } from "./items/item-model";
+import { isClosed, questionLine } from "./items/item-model";
 import { itemPlace, panelItemsOwner, parseItemPlace, showBotItem } from "./items/item-place";
 import { openItem, useItemsUi } from "./items/item-store";
 import {
@@ -113,6 +116,42 @@ export function BotActivity({ bot }: { bot: Bot }) {
 	);
 }
 
+/** The open feed groups done and canceled in closedTotal. Count only done rows in its versioned archive. */
+function ArchivedDoneCount({ bot, online }: { bot: Bot; online: boolean }) {
+	const [count, setCount] = useState<number>();
+	const { id, device } = bot;
+	useEffect(() => {
+		let active = true;
+		async function read() {
+			let total = 0;
+			let request: Extract<ItemsV2Request, { action: "itemsPage" }> = { protocol: 2, action: "itemsPage", id };
+			while (active) {
+				const page =
+					cachedItemQuery(device ?? null, request) ?? (online && (await queryItems(device ?? null, request)));
+				if (!page) return;
+				const before = request.before;
+				if (
+					page.next &&
+					before &&
+					(page.next.at > before.at || (page.next.at === before.at && page.next.number >= before.number))
+				)
+					return;
+				total += page.closed.filter(item => item.status === "done").length;
+				if (!page.next) {
+					if (active) setCount(total);
+					return;
+				}
+				request = { ...request, before: page.next };
+			}
+		}
+		void read().catch(() => {});
+		return () => {
+			active = false;
+		};
+	}, [device, id, online]);
+	return count ?? "—";
+}
+
 /**
  * The side panel's Home for a bot chat (Orca's right sidebar `BotActivityPanel` with `BotItemsSection` and
  * `BotItemPane`): the bot's header, its items waiting on the owner's answer under Needs you, then its other open
@@ -126,7 +165,10 @@ export function BotInspectorHome({ bot }: { bot: Bot }) {
 	const owner = panelItemsOwner(bot);
 	const opened = useItemsUi(s => s.open[owner] ?? null);
 	const epoch = useBotsStore(() => itemEpoch(bot.device ?? null));
-	const open = listedBotItems(state, bot.device, bot.id).filter(item => !item.closedAt);
+	const items = listedBotItems(state, bot.device, bot.id);
+	const counts = useBotsStore(() => itemCounts(bot.device, bot.id));
+	const online = useBotsStore(s => s.hostLive(bot.device));
+	const open = items.filter(item => !item.closedAt && !isClosed(item.status));
 	const needs = itemsNeedingYou(open, null, Date.now());
 	const rest = open.filter(item => !needs.includes(item));
 	const order = [...needs, ...rest].map(item => itemPlace(bot.id, bot.device, item.id));
@@ -182,6 +224,27 @@ export function BotInspectorHome({ bot }: { bot: Bot }) {
 				/>
 				<BotActionsMenu bot={bot} />
 			</header>
+			<div role="group" aria-label={t("bots.pane.items")} className="flex flex-wrap gap-1 px-2 tabular-nums">
+				<Badge variant="accent">
+					{t("bots.items.status.working")} {open.filter(item => item.status === "working").length}
+				</Badge>
+				<Badge variant="muted">
+					{t("bots.items.status.waiting")}{" "}
+					{open.filter(item => item.status === "planned" || item.status === "waiting").length}
+				</Badge>
+				<Badge variant="muted">
+					{t("bots.items.status.done")}{" "}
+					{counts?.closedTotal ? (
+						<ArchivedDoneCount
+							key={JSON.stringify([bot.device, bot.id, epoch, counts.archiveRevision])}
+							bot={bot}
+							online={online}
+						/>
+					) : (
+						items.filter(item => item.status === "done").length
+					)}
+				</Badge>
+			</div>
 			{needs.length > 0 && (
 				<section aria-label={t("bots.needs.title")} className="flex flex-col gap-0.5" data-inspector-needs>
 					<SectionLabel count={needs.length}>{t("bots.needs.title")}</SectionLabel>
@@ -578,6 +641,13 @@ function Workers({ bot }: { bot: Bot }) {
 	);
 }
 
+function automationName(name: string, bot: string) {
+	for (const prefix of [AGENT_SCHEDULE_PREFIX, `${bot}: `]) {
+		if (name.startsWith(prefix)) name = name.slice(prefix.length);
+	}
+	return name;
+}
+
 function Automations({ bot, inspector = false }: { bot: Bot; inspector?: boolean }) {
 	const t = useT();
 	const schedules = useSchedulesOf(bot.device);
@@ -602,7 +672,7 @@ function Automations({ bot, inspector = false }: { bot: Bot; inspector?: boolean
 			? t("bots.automations.lookAround")
 			: row.own === "tidy"
 				? t("bots.automations.tidy")
-				: row.schedule.name.replace(`${bot.name}: `, "");
+				: automationName(row.schedule.name, bot.name);
 	const tabId = useRuntimeTabId();
 	const startDraft = () => {
 		const text = t("bots.automations.draft");
@@ -648,7 +718,7 @@ function Automations({ bot, inspector = false }: { bot: Bot; inspector?: boolean
 					const needsHost = !hostWindow && row.schedule.needsHostActivation;
 					return (
 						<ListRow
-							actionCount={3}
+							actionsAtRest
 							actions={
 								<>
 									{!needsHost && (
@@ -678,8 +748,7 @@ function Automations({ bot, inspector = false }: { bot: Bot; inspector?: boolean
 									/>
 								</>
 							}
-							actionsOnHover
-							data-bot-automation={row.state}
+							rowProps={{ "data-bot-automation": row.state }}
 							description={
 								needsHost ? (
 									<>
@@ -728,18 +797,6 @@ function Automations({ bot, inspector = false }: { bot: Bot; inspector?: boolean
 						/>
 					);
 				})}
-				{inspector && (
-					<Button
-						className="h-auto w-full justify-start py-1 pr-2 pl-8 text-left text-(--sc-text-muted)"
-						onClick={startDraft}
-						size="sm"
-						variant="ghost"
-					>
-						<span className="min-w-0 whitespace-normal text-sc-xs leading-4 font-normal">
-							{t("bots.automations.ask", { name: bot.name })}
-						</span>
-					</Button>
-				)}
 				{!all && others.length > ROWS && (
 					<Button className="self-start" onClick={() => setAll(true)} size="sm" variant="ghost">
 						{t("bots.automations.all", { count: rows.length })}
