@@ -4,6 +4,7 @@ import { loadWordFade } from "../../lib/markdown";
 import { motionAllowed } from "../../lib/motion";
 import { renderableTail, segmentStreamingMarkdown } from "../../lib/streaming-markdown";
 import { useMessagesStore } from "../../stores/messages";
+import { streamingNoReply } from "./bots/quiet-turns";
 import { ChatMarkdown } from "./ChatMarkdown";
 import { withoutPendingVisualDirectiveTail } from "./inline-visual-directive";
 import { useKeptSelection } from "./kept-selection";
@@ -81,7 +82,8 @@ export function StreamingText() {
 	useKeptSelection(rootRef, Boolean(streamingText));
 	const segments = useMemo(() => segmentStreamingMarkdown(text), [text]);
 	const tail = segments.mathOpen ? segments.tail : withoutPendingVisualDirectiveTail(renderableTail(segments.tail));
-	if (!streamingText) return null;
+	// A bare NO_REPLY (or its first letters) is the turn ending quietly: no words to draw.
+	if (!streamingText || streamingNoReply(streamingText)) return null;
 
 	return (
 		<div className="omp-streaming" ref={rootRef}>
