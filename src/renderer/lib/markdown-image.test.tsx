@@ -58,6 +58,16 @@ describe("classifyImageSrc", () => {
 		expect(classifyImageSrc("file:///tmp/my%20shot.png")).toEqual({ kind: "local", path: "/tmp/my shot.png" });
 	});
 
+	it("reads file URIs on the session host and declines network file authorities", () => {
+		expect(classifyImageSrc("file://localhost/C:/My%20Images/shot.png")).toEqual({
+			kind: "local",
+			path: "C:/My Images/shot.png",
+		});
+		expect(classifyImageSrc("file://other-host/private.png")).toEqual({ kind: "none" });
+		expect(classifyImageSrc("file:////other-host/private.png")).toEqual({ kind: "none" });
+		expect(classifyImageSrc("%5C%5Cother-host%5Cprivate.png")).toEqual({ kind: "none" });
+	});
+
 	it("rejects empty src", () => {
 		expect(classifyImageSrc(undefined)).toEqual({ kind: "none" });
 		expect(classifyImageSrc("")).toEqual({ kind: "none" });

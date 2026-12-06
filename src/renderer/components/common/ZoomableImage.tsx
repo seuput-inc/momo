@@ -16,7 +16,18 @@
  * file (`path`) also opens in the system's default app. Right-click offers
  * open, copy, save as (and default app / remove when they apply).
  */
-import { ChevronLeft, ChevronRight, Copy, Download, ExternalLink, Maximize2, Trash2, X } from "lucide-react";
+import {
+	ChevronLeft,
+	ChevronRight,
+	Copy,
+	Download,
+	ExternalLink,
+	Maximize2,
+	Trash2,
+	X,
+	ZoomIn,
+	ZoomOut,
+} from "lucide-react";
 import {
 	type ImgHTMLAttributes,
 	type KeyboardEvent,
@@ -32,6 +43,7 @@ import {
 import { cx } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { copyImage, saveImage } from "../../lib/image-actions";
+import { MAX_PINCH_SCALE } from "../../lib/pinch-view";
 import { useRuntimeTabId } from "../../stores/session-runtime-context";
 import { toast, toastError } from "../../stores/toast";
 import { ContextMenu, type ContextMenuItem } from "./ContextMenu";
@@ -54,7 +66,7 @@ const noVersion = () => 0;
 
 /** The transcript's pictures in order when one of them opens: what the transcript has loaded then, as Orca's gallery. */
 function transcriptGallery(thumb: HTMLButtonElement | null): { items: GalleryImage[]; index: number } | null {
-	const transcript = thumb?.closest(".omp-transcript-editorial");
+	const transcript = thumb?.closest(".omp-transcript-editorial") ?? thumb?.closest(".markdown-body");
 	if (!thumb || !transcript) return null;
 	const thumbs = [...transcript.querySelectorAll<HTMLButtonElement>("button[data-zoomable-image]")];
 	const index = thumbs.indexOf(thumb);
@@ -82,6 +94,8 @@ export interface ZoomableImageHandle {
 export interface ZoomableImageProps extends Omit<ImgHTMLAttributes<HTMLImageElement>, "src" | "onClick"> {
 	src: string;
 	alt: string;
+	/** Markdown opens over the entire viewport, with mouse pan and zoom controls. */
+	viewport?: boolean;
 	/** The file behind the picture: the viewer offers "Open in default app". */
 	path?: string;
 	/** Every picture this one belongs with, in order (it is one of them, matched by `src`). */
@@ -103,13 +117,15 @@ export function ZoomableImage({
 	className,
 	thumbClassName,
 	handleRef,
+	viewport = false,
 	...imgProps
 }: ZoomableImageProps) {
 	const t = useT();
 	const tabId = useRuntimeTabId();
 	const [open, setOpen] = useState(false);
 	const [actualSize, setActualSize] = useState(false);
-	const pinch = usePinchView();
+	const pinch = usePinchView(viewport);
+	const imageButton = useRef<HTMLButtonElement>(null);
 	const [index, setIndex] = useState(0);
 	const thumbRef = useRef<HTMLButtonElement>(null);
 	const viewerRef = useRef<HTMLDivElement>(null);
@@ -135,7 +151,7 @@ export function ZoomableImage({
 		pinch.reset();
 	};
 	const openViewer = () => {
-		setPane(thumbRef.current?.closest<HTMLElement>(".omp-session-pane") ?? null);
+		setPane(viewport ? null : (thumbRef.current?.closest<HTMLElement>(".omp-session-pane") ?? null));
 		const transcript = transcriptGallery(thumbRef.current);
 		setScope(transcript?.items ?? null);
 		setIndex(
@@ -148,6 +164,14 @@ export function ZoomableImage({
 		setOpen(true);
 	};
 	useImperativeHandle(handleRef, () => ({ open: openViewer }));
+	const save = async (image: GalleryImage) => {
+		try {
+			const result = await saveImage(image.src, image.path ?? image.alt);
+			if (result.error) toastError({ title: t("image.saveFailed"), error: result.error });
+		} catch (cause) {
+			toastError({ title: t("image.saveFailed"), error: cause });
+		}
+	};
 	const menuItems = (): ContextMenuItem[] => [
 		{ id: "open", label: t("image.menu.open"), icon: Maximize2, onSelect: openViewer },
 		...(path
@@ -175,13 +199,7 @@ export function ZoomableImage({
 			id: "save",
 			label: t("image.menu.save"),
 			icon: Download,
-			onSelect: () =>
-				void saveImage(src, path ?? alt).then(
-					result => {
-						if (result.error) toastError({ title: t("image.saveFailed"), error: result.error });
-					},
-					cause => toastError({ title: t("image.saveFailed"), error: cause }),
-				),
+			onSelect: () => void save({ src, path, alt }),
 		},
 		...(onRemove
 			? [
@@ -286,7 +304,7 @@ export function ZoomableImage({
 				/>
 			)}
 			<Modal
-				ariaLabel={shown.alt}
+				ariaLabel={shown.alt || viewerName || t("tools.image.alt")}
 				bodyClassName="flex flex-col overflow-hidden p-0"
 				chromeless
 				container={pane}
@@ -332,6 +350,30 @@ export function ZoomableImage({
 								{t("image.position", { index: index + 1, total: items.length })}
 							</span>
 						)}
+						{viewport && (
+							<>
+								<IconButton
+									icon={<ZoomOut />}
+									label={t("fileViewer.zoomOut")}
+									disabled={!pinch.zoomed}
+									onClick={() => imageButton.current && pinch.zoomBy(1 / 1.5, imageButton.current)}
+									size="sm"
+								/>
+								<IconButton
+									icon={<ZoomIn />}
+									label={t("fileViewer.zoomIn")}
+									disabled={pinch.view.scale >= MAX_PINCH_SCALE}
+									onClick={() => imageButton.current && pinch.zoomBy(1.5, imageButton.current)}
+									size="sm"
+								/>
+								<IconButton
+									icon={<Download />}
+									label={t("image.menu.save")}
+									onClick={() => void save(shown)}
+									size="sm"
+								/>
+							</>
+						)}
 						{shown.path && (
 							<IconButton
 								icon={<ExternalLink />}
@@ -347,18 +389,24 @@ export function ZoomableImage({
 						{/* A pinched picture overflows by its transform: clipped, never scrolled (its own pan moves it). */}
 						<div className={cx("absolute inset-0 flex", pinch.zoomed ? "overflow-hidden" : "overflow-auto")}>
 							<button
-								aria-label={t(actualSize ? "image.fit" : "image.actualSize")}
-								aria-pressed={actualSize}
+								aria-label={t(
+									actualSize || pinch.zoomed
+										? "image.fit"
+										: viewport
+											? "fileViewer.zoomIn"
+											: "image.actualSize",
+								)}
+								aria-pressed={actualSize || pinch.zoomed}
 								className={cx(
 									"m-auto p-0",
-									actualSize
-										? "cursor-zoom-out"
-										: "flex h-full w-full cursor-zoom-in items-center justify-center",
+									actualSize ? "cursor-zoom-out" : "flex h-full w-full items-center justify-center",
+									!actualSize && (pinch.zoomed ? "cursor-grab active:cursor-grabbing" : "cursor-zoom-in"),
 								)}
+								ref={imageButton}
 								data-image-viewer
 								data-pinch-zoomed={pinch.zoomed || undefined}
 								onClick={event => {
-									if (!pinch.touchClick(event.currentTarget)) setActualSize(value => !value);
+									if (!pinch.gestureClick(event.currentTarget)) setActualSize(value => !value);
 								}}
 								// The fitted picture takes every finger itself (zoom, move); actual size scrolls natively.
 								style={actualSize ? undefined : { touchAction: "none" }}
@@ -367,6 +415,7 @@ export function ZoomableImage({
 							>
 								<img
 									alt={shown.alt}
+									draggable={false}
 									// Fit fills the window (small pictures scale up: that is the point of
 									// enlarging); actual size shows natural pixels and scrolls.
 									className={actualSize ? "max-w-none" : "h-full w-full object-contain"}

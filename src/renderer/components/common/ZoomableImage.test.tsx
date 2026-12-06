@@ -75,6 +75,44 @@ describe("ZoomableImage", () => {
 		expect(viewer()?.querySelector("[data-image-viewer]")?.getAttribute("aria-pressed")).toBe("false");
 	});
 
+	it("zooms, pans by mouse and saves the current slide from the viewport lightbox", async () => {
+		const saved: unknown[][] = [];
+		Reflect.set(window, "omp", {
+			system: {
+				saveImage: async (...args: unknown[]) => {
+					saved.push(args);
+					return { saved: true };
+				},
+			},
+		});
+		const gallery = ["First", "Second"].map((alt, i) => ({
+			alt,
+			src: `data:image/png;base64,${i ? "Ag==" : "AQ=="}`,
+		}));
+		await mount(<ZoomableImage {...gallery[0]} gallery={gallery} viewport />);
+		await click(container.querySelector("[data-zoomable-image]"));
+		const target = viewer()?.querySelector<HTMLElement>("[data-image-viewer]");
+		if (!target) throw new Error("missing image");
+		Object.assign(target, { getBoundingClientRect: () => ({ left: 0, top: 0, width: 400, height: 300 }) });
+		await click(viewer()?.querySelector('[aria-label="Zoom in"]') ?? null);
+		expect(target.querySelector("img")?.style.transform).toBe("translate(-100px, -75px) scale(1.5)");
+		const pointer = (type: string, x: number) =>
+			act(async () => {
+				const e = new Event(type, { bubbles: true });
+				Object.assign(e, { pointerId: 1, pointerType: "mouse", button: 0, clientX: x, clientY: 150 });
+				target.dispatchEvent(e);
+			});
+		await pointer("pointerdown", 150);
+		await pointer("pointermove", 200);
+		await pointer("pointerup", 200);
+		await click(target);
+		expect(target.querySelector("img")?.style.transform).toBe("translate(-50px, -75px) scale(1.5)");
+		await click(viewer()?.querySelector('[aria-label="Next image"]') ?? null);
+		expect(target.hasAttribute("data-pinch-zoomed")).toBe(false);
+		await click(viewer()?.querySelector('[aria-label="Save image as…"]') ?? null);
+		expect(saved).toEqual([["Second", "image/png", "Ag=="]]);
+	});
+
 	it("covers only the chat pane it sits in, not the whole window", async () => {
 		container = document.createElement("div");
 		document.body.appendChild(container);
