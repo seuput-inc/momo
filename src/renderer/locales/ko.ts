@@ -9159,7 +9159,7 @@ export const ko: Record<string, string> = {
 	"bots.connectors.slack.hookPath": "요청 URL 경로",
 	"bots.connectors.slack.copyHook": "이 컴퓨터의 주소 복사",
 	"bots.connectors.github.repo": "저장소",
-	"bots.connectors.github.repoHint": "owner/name. 내 gh로 5분마다 읽어요.",
+	"bots.connectors.github.repoHint": "owner/name. 내 gh로 60초마다 읽어요.",
 	"bots.connectors.github.asYou": "내 계정(@{login})으로 답하고, bot:{handle}이 쓰였을 때만 응답해요.",
 	"bots.connectors.linear.account": "Linear 워크스페이스",
 	"bots.connectors.linear.keyHint":

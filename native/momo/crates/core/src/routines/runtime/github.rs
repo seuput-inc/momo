@@ -21,6 +21,20 @@ struct Tool {
     home: String,
 }
 
+/// Effective sleep duration after one GitHub polling cycle.
+///
+/// CI events (`workflow_finished`, `ci_passed`, `ci_failure`) poll faster (30s by default) than
+/// general events (60s by default). When rate-limited (low `X-RateLimit-Remaining` or 403/429),
+/// backs off to `timing.github_backoff_ms` (5 min by default).
+pub(crate) fn poll_interval_ms(timing: Timing, kinds: &[Kind], rate_limited: bool) -> u64 {
+    let base = timing.github_poll(kinds.iter().any(|kind| kind.is_ci()));
+    if rate_limited {
+        base.max(timing.github_backoff_ms)
+    } else {
+        base
+    }
+}
+
 pub(super) async fn run(
     event: &Value,
     mark: Option<Value>,
@@ -51,10 +65,12 @@ pub(super) async fn run(
     let filters = Filters::of(event);
     let mut state = State::restore(mark.as_ref());
     loop {
+        let mut rate_limited = false;
         for &kind in &kinds {
             if scope.cancelled() {
                 return;
             }
+            state.clear_rate_limit();
             let key = format!("github {repo}: {}", kind.name());
             let result = match context.ask::<Tool>("github", None).await {
                 Ok(tool) => {
@@ -78,6 +94,9 @@ pub(super) async fn run(
             if scope.cancelled() {
                 return;
             }
+            if state.rate_limit_low() {
+                rate_limited = true;
+            }
             match result {
                 Ok(lines) => {
                     context.failure(&key, None);
@@ -86,10 +105,16 @@ pub(super) async fn run(
                     }
                     context.access_asked(&filters.take_refused());
                 }
-                Err(error) => context.failure(&key, Some(&error)),
+                Err(error) => {
+                    if github::is_rate_limit_error(&error) {
+                        rate_limited = true;
+                    }
+                    context.failure(&key, Some(&error));
+                }
             }
         }
-        if !wait(scope, timing.github_poll_ms).await {
+        let sleep_ms = poll_interval_ms(timing, &kinds, rate_limited);
+        if !wait(scope, sleep_ms).await {
             return;
         }
     }
@@ -124,15 +149,22 @@ pub(super) async fn run_wait(
     }
     let key = format!("github {}: run {}", wait.repo, wait.run_id);
     let mut state = github::RunMark::restore(mark.as_ref());
+    let mut cache = github::RunCache::default();
     let mut check: Option<(u64, i64)> = None;
     loop {
         if scope.cancelled() {
             return;
         }
-        let result = read_run(context, scope, &wait, &mut state).await;
+        cache.clear_rate_limit();
+        let result = read_run(context, scope, &wait, &mut state, &mut cache).await;
         if scope.cancelled() {
             return;
         }
+        let rate_limited = cache.rate_limit_low()
+            || result
+                .as_ref()
+                .err()
+                .is_some_and(|error| github::is_rate_limit_error(error));
         if let Some((ask, by)) = check.take() {
             let (matched, note) = match &result {
                 Ok(seen) if seen.matched && concluded_by(seen, by) => {
@@ -170,6 +202,7 @@ pub(super) async fn run_wait(
                 Err(error) => context.failure(&key, Some(&error)),
             }
         }
+        let sleep_ms = poll_interval_ms(timing, &[Kind::WorkflowFinished], rate_limited);
         tokio::select! {
             biased;
             _ = scope.on_cancel() => return,
@@ -177,7 +210,7 @@ pub(super) async fn run_wait(
                 Some(asked) => check = Some(asked),
                 None => return,
             },
-            _ = tokio::time::sleep(Duration::from_millis(timing.github_poll_ms.max(1))) => {}
+            _ = tokio::time::sleep(Duration::from_millis(sleep_ms.max(1))) => {}
         }
     }
 }
@@ -196,13 +229,14 @@ async fn read_run(
     scope: &Scope,
     wait: &github::RunWait,
     state: &mut github::RunMark,
+    cache: &mut github::RunCache,
 ) -> Result<github::RunSeen, String> {
     let tool = context
         .ask::<Tool>("github", None)
         .await
         .map_err(|error| error.message)?;
     let gh = Gh::paced(tool.runner, scope.clone(), true);
-    github::read_run(
+    github::read_run_cached(
         &GhApi {
             gh: &gh,
             home: &tool.home,
@@ -210,6 +244,82 @@ async fn read_run(
         },
         wait,
         state,
+        cache,
     )
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::routines::runtime::{
+        GITHUB_CI_POLL_MS, GITHUB_POLL_MS, GITHUB_RATE_LIMIT_BACKOFF_MS,
+    };
+
+    #[test]
+    fn ci_events_poll_at_30s_and_general_events_at_60s() {
+        let timing = Timing::default();
+        assert_eq!(GITHUB_CI_POLL_MS, 30_000);
+        assert_eq!(GITHUB_POLL_MS, 60_000);
+        assert_eq!(GITHUB_RATE_LIMIT_BACKOFF_MS, 300_000);
+
+        for ci_kind in [Kind::WorkflowFinished, Kind::CiPassed, Kind::CiFailure] {
+            assert_eq!(poll_interval_ms(timing, &[ci_kind], false), 30_000);
+        }
+        // Mixed CI + general events use the faster CI interval.
+        assert_eq!(
+            poll_interval_ms(timing, &[Kind::PullRequest, Kind::WorkflowFinished], false),
+            30_000
+        );
+        for general_kind in [
+            Kind::PullRequest,
+            Kind::PrMerged,
+            Kind::PrClosed,
+            Kind::Issue,
+            Kind::IssueClosed,
+            Kind::Comment,
+            Kind::Labeled,
+            Kind::Release,
+            Kind::Push,
+        ] {
+            assert_eq!(poll_interval_ms(timing, &[general_kind], false), 60_000);
+        }
+    }
+
+    #[test]
+    fn rate_limit_backs_off_to_5_minutes() {
+        let timing = Timing::default();
+        assert_eq!(
+            poll_interval_ms(timing, &[Kind::WorkflowFinished], true),
+            300_000
+        );
+        assert_eq!(
+            poll_interval_ms(timing, &[Kind::PullRequest], true),
+            300_000
+        );
+    }
+
+    #[test]
+    fn test_timing_overrides_are_respected() {
+        let custom = Timing {
+            github_poll_ms: 15,
+            ..Timing::default()
+        };
+        assert_eq!(
+            poll_interval_ms(custom, &[Kind::WorkflowFinished], false),
+            15
+        );
+        assert_eq!(poll_interval_ms(custom, &[Kind::PullRequest], false), 15);
+
+        let explicit_ci = Timing {
+            github_poll_ms: 90_000,
+            github_ci_poll_ms: Some(10_000),
+            ..Timing::default()
+        };
+        assert_eq!(
+            poll_interval_ms(explicit_ci, &[Kind::CiPassed], false),
+            10_000
+        );
+        assert_eq!(poll_interval_ms(explicit_ci, &[Kind::Issue], false), 90_000);
+    }
 }
