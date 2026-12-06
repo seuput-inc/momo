@@ -845,8 +845,8 @@ html[data-shell="phone"] [data-metric-value] {
 @media (orientation: landscape) {
 	html[data-shell="phone"] .omp-composer-scroll,
 	html[data-shell="phone"] .omp-composer-scroll .omp-composer-send-cluster {
-		gap: 10px;
-		--hit-gap-x: 10px;
+		gap: 4px;
+		--hit-gap-x: 4px;
 	}
 
 	/* 2 px more padding on each side keeps the first and last chips' 5 px reach inside the scroller's clip. */

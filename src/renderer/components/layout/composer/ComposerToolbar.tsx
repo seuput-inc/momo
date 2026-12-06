@@ -423,7 +423,7 @@ export const ComposerToolbar = memo(function ComposerToolbar({
 	const stopState = slot.state === "stop";
 
 	const actions = (
-		<div className="omp-composer-actions ml-1 flex items-center gap-1.5">
+		<div className="omp-composer-actions ml-0.5 flex items-center gap-0.5">
 			<span className="inline-flex items-center" data-slot="send">
 				{slot.state === "mic" ? (
 					<IconButton
@@ -612,7 +612,7 @@ export const ComposerToolbar = memo(function ComposerToolbar({
 
 			<div className="omp-composer-spacer flex-1" />
 
-			<div className="omp-composer-send-cluster flex min-w-0 shrink items-center gap-1">
+			<div className="omp-composer-send-cluster flex min-w-0 shrink items-center gap-0.5">
 				<Tooltip
 					content={speedLine ? `${modelTooltipContent} · ${speedLine}` : modelTooltipContent}
 					shortcut={noRegisteredAccounts ? undefined : actionKbd("model.select", keymapOverrides)}
@@ -703,7 +703,7 @@ export const ComposerToolbar = memo(function ComposerToolbar({
 		<div
 			aria-busy={!routeReady}
 			aria-label={t("input.toolbar")}
-			className="omp-composer-toolbar flex min-h-10 flex-nowrap items-center gap-1 px-2 pb-2"
+			className="omp-composer-toolbar flex min-h-10 flex-nowrap items-center gap-0.5 px-1.5 pb-2"
 			data-turn-running={isStreaming || undefined}
 			inert={!routeReady}
 			role="toolbar"
