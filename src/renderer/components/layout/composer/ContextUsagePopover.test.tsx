@@ -106,6 +106,9 @@ Object.assign(window, {
 const { createRoot } = await import("react-dom/client");
 const { ContextUsagePopover } = await import("./ContextUsagePopover");
 
+// Load the lazy panel before timing interactions, including on a cold transform cache.
+await import("./ContextUsageDetails");
+
 let container: HTMLElement;
 let root: Root;
 
@@ -143,6 +146,39 @@ afterEach(async () => {
 });
 
 describe("ContextUsagePopover", () => {
+	it("keeps the ring available before get_state has a reading and fills it from the requested report", async () => {
+		useSessionStore.setState({ contextUsage: null, sessionId: "awaiting-usage", status: "ready" });
+		await mount();
+		const trigger = container.querySelector("button") as unknown as HTMLButtonElement;
+		expect(trigger.getAttribute("aria-label")).toBe(translate("contextUsage.noReading"));
+		expect(trigger.getAttribute("data-context-ring")).toBe("unknown");
+		expect(trigger.querySelector("[data-context-arc]")).toBeNull();
+		expect(getContextReport).not.toHaveBeenCalled();
+
+		await act(async () => trigger.click());
+		await act(() => vi.dynamicImportSettled());
+		expect(getContextReport).toHaveBeenCalledTimes(1);
+		expect(trigger.querySelector("[data-context-arc]")?.getAttribute("data-context-arc")).toBe("16");
+		expect(document.querySelector("[data-context-figure]")?.textContent).toBe("~161.9k / 1.0M");
+	});
+
+	it("shows a reported window without claiming zero tokens before a measurement", async () => {
+		getContextReport.mockResolvedValueOnce({
+			type: "response",
+			command: "get_context_report",
+			success: true,
+			data: { model: "test-model", contextWindow: 200_000 },
+		});
+		useSessionStore.setState({ contextUsage: null, sessionId: "unmeasured", status: "ready" });
+		await mount();
+		const trigger = container.querySelector("button") as unknown as HTMLButtonElement;
+		await act(async () => trigger.click());
+		await act(() => vi.dynamicImportSettled());
+		expect(trigger.querySelector("[data-context-arc]")).toBeNull();
+		expect(document.querySelector("[data-context-figure]")?.textContent).toBe("– / 200.0k");
+		expect(document.querySelector("#omp-context-usage-popover")?.textContent).not.toContain("0%");
+	});
+
 	it("keeps the measured reading visible when Core has no capacity for the model", async () => {
 		// A host whose model list omits window metadata leaves Core with a locally
 		// measured token count and no denominator. Collapsing the control to a bare
@@ -222,9 +258,13 @@ describe("ContextUsagePopover", () => {
 		expect(bar?.getAttribute("aria-valuenow")).not.toBeNull();
 	});
 
-	it("renders nothing until the session reports context usage", async () => {
+	it("keeps the ring readable without requesting a report while the session is offline", async () => {
 		await mount();
-		expect(container.childElementCount).toBe(0);
+		const trigger = container.querySelector("button") as unknown as HTMLButtonElement;
+		expect(trigger.getAttribute("aria-label")).toBe(translate("contextUsage.noReading"));
+		await act(async () => trigger.click());
+		await act(() => vi.dynamicImportSettled());
+		expect(document.querySelector("[data-context-figure]")?.textContent).toBe("–");
 		expect(getContextReport).not.toHaveBeenCalled();
 	});
 

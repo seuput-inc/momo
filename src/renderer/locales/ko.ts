@@ -1196,6 +1196,7 @@ export const ko: Record<string, string> = {
 	"workspaces.noMatch": "맞는 프로젝트가 없어요.",
 	"workspaces.sessionCount": "세션 {count}개",
 	"workspaces.switchFailed": "프로젝트를 전환하지 못했어요",
+	"contextUsage.noReading": "컨텍스트 사용량을 아직 알 수 없어요",
 	"contextUsage.ring": "컨텍스트 {percent}% · {used} / {window}",
 	"contextUsage.ringCompacts": "컨텍스트 {percent}% · {used} / {window} · {point}에서 압축",
 	"contextUsage.ringUnknown": "컨텍스트 {used} · 창 크기 알 수 없음",

@@ -26,6 +26,7 @@ function approximateTokens(tokens: number): string {
 export default function ContextUsageDetails({
 	sheet,
 	view,
+	hasReading,
 	tone,
 	compactAt,
 	report,
@@ -37,6 +38,7 @@ export default function ContextUsageDetails({
 }: {
 	sheet: boolean;
 	view: ContextUsageView;
+	hasReading: boolean;
 	tone: ContextTone;
 	compactAt?: number;
 	report?: RpcContextReportResult;
@@ -49,6 +51,8 @@ export default function ContextUsageDetails({
 	const t = useT();
 	const { capacityKnown, contextWindow, percent, remainingTokens, usedTokens } = view;
 	const { breakdown, promptCache } = report ?? {};
+	const capacity = hasReading ? contextWindow : report?.contextWindow;
+	const reading = hasReading ? approximateTokens(usedTokens) : formatTokens(null);
 	const compacting = useSessionStore(state => state.isCompacting);
 	const sidecarReady = useSessionStore(state => state.status === "ready");
 	const lastRequest = useMessagesStore(
@@ -106,9 +110,7 @@ export default function ContextUsageDetails({
 						)}
 					</span>
 					<span className="shrink-0 font-mono text-sc-sm font-semibold tabular-nums" data-context-figure>
-						{capacityKnown
-							? `${approximateTokens(usedTokens)} / ${formatTokens(contextWindow)}`
-							: approximateTokens(usedTokens)}
+						{capacity ? `${reading} / ${formatTokens(capacity)}` : reading}
 					</span>
 				</div>
 				{/* What is left, said once, where touch and the keyboard read it too; the compaction point beside it. */}
@@ -150,7 +152,7 @@ export default function ContextUsageDetails({
 
 				{!capacityKnown && (
 					<div className="rounded-(--sc-radius-md) bg-(--sc-surface-elevated) px-2.5 py-2 text-sc-sm text-(--sc-text-muted)">
-						{t("contextUsage.windowUnknown")}
+						{t(hasReading ? "contextUsage.windowUnknown" : "contextUsage.noReading")}
 					</div>
 				)}
 
