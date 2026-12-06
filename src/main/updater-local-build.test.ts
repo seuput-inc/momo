@@ -81,8 +81,6 @@ vi.mock("./shell-host/shell-calls", async () => {
 	return {
 		updateHost: () => electron.updateHost,
 		systemIdleSeconds: async () => 0,
-		installerQuitPending: () => {},
-		installerQuitReceipt: () => {},
 	};
 });
 vi.mock("./update-auth", () => ({

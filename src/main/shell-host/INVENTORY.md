@@ -26,7 +26,7 @@ frames; `electron/*.ts` has the shim. `electron-log` is a dependency nothing imp
 | `systemPreferences` | `getAnimationSettings` |
 | `autoUpdater` (native) | `on`, `emit` only; nothing in main listens since electron-updater left the app (U1, 25 Nov 2026) |
 | `electron-store` | `app.getPath("userData")`, `app.getVersion()`, `ipcMain.on("electron-store-get-data")`, `shell.openPath` |
-| `electron-updater` | none since U1 (25 Nov 2026): the core reads the release and downloads the installer (`updateFeed.fetch`, `updateFeed.download`); `updater.ts` starts the Windows setup itself. `net.request` (and its `login`) has no caller left in main |
+| `electron-updater` | none since U1 (25 Nov 2026): the core reads the release and downloads the installer (`updateFeed.fetch`, `updateFeed.download`); the shell starts the Windows setup (U2). `net.request` (and its `login`) has no caller left in main |
 | `process` | `resourcesPath` (defined by the shim from the facts), `versions.chrome` (CEF's), `versions.shell`, `versions.cef` |
 
 ## Made different, and what each call site does now
