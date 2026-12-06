@@ -1,9 +1,4 @@
-/**
- * The composer's queue pill and its popover: the one surface for messages waiting on the agent. The pill counts them
- * (and says "Edited · now last" for a moment after an edit), the popover lists both lanes under their headings with
- * the policy line, rows are named by their text, Steer now moves a follow-up to the steering lane, Edit hands the
- * message to the composer field, and the polite live region says what happened.
- */
+/** The inline queue, row actions and live announcements. */
 import { parseHTML } from "linkedom";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -14,7 +9,7 @@ import { useComposerStore } from "../../../stores/composer";
 import { useQueueStore } from "../../../stores/queue";
 import { useSessionStore } from "../../../stores/session";
 import { useSettingsStore } from "../../../stores/settings";
-import { ComposerQueueLive, ComposerQueuePill } from "./ComposerQueue";
+import { ComposerQueue, ComposerQueueLive } from "./ComposerQueue";
 
 const { document, window, Event, HTMLElement, Node } = parseHTML("<html><body></body></html>");
 const globals = globalThis as Record<string, unknown>;
@@ -25,17 +20,6 @@ globals.HTMLElement = HTMLElement;
 globals.Node = Node;
 globals.IS_REACT_ACT_ENVIRONMENT = true;
 globals.requestAnimationFrame = (callback: () => void) => setTimeout(callback, 0);
-// The popover places itself from its anchor and its own box.
-const proto = HTMLElement.prototype as unknown as Record<string, unknown>;
-Object.defineProperty(proto, "getBoundingClientRect", {
-	configurable: true,
-	value: () => ({ width: 100, height: 28, left: 300, top: 700, right: 400, bottom: 728 }),
-});
-Object.defineProperty(proto, "offsetWidth", { configurable: true, get: () => 448 });
-Object.defineProperty(proto, "offsetHeight", { configurable: true, get: () => 300 });
-Object.defineProperty(window, "innerWidth", { configurable: true, value: 1280 });
-Object.defineProperty(window, "innerHeight", { configurable: true, value: 900 });
-
 interface TestElement {
 	textContent: string | null;
 	getAttribute(name: string): string | null;
@@ -77,14 +61,8 @@ function byLabel(label: string): TestElement {
 	return element;
 }
 
-function pill(): TestElement | null {
-	return document.querySelector("[data-queue-pill]") as unknown as TestElement | null;
-}
-
-async function openPopover(): Promise<void> {
-	const trigger = pill();
-	if (!trigger) throw new Error("pill missing");
-	await click(trigger);
+function toggle(): TestElement | null {
+	return document.querySelector("[data-queue-toggle]") as unknown as TestElement | null;
 }
 
 function queued(id: string, text: string, extra: Partial<RpcQueuedMessage> = {}): RpcQueuedMessage {
@@ -120,7 +98,7 @@ async function mount(steering: RpcQueuedMessage[], followUp: RpcQueuedMessage[])
 	await act(async () => {
 		root.render(
 			<I18nProvider>
-				<ComposerQueuePill onSettled={settled} />
+				<ComposerQueue onSettled={settled} />
 				<ComposerQueueLive />
 			</I18nProvider>,
 		);
@@ -140,37 +118,45 @@ afterEach(async () => {
 	vi.restoreAllMocks();
 });
 
-describe("ComposerQueuePill", () => {
-	it("renders no pill while the queue is empty", async () => {
+describe("ComposerQueue", () => {
+	it("hides the list while the queue is empty", async () => {
 		await mount([], []);
-		expect(pill()).toBeNull();
+		expect(toggle()).toBeNull();
 	});
 
 	it("shows the tab's queue as its hydrate and frames left it, reading nothing itself on mount", async () => {
 		await mount([queued("s1", "steer")], []);
 		expect(getQueue).not.toHaveBeenCalled();
-		expect(pill()?.textContent).toContain("1 queued");
+		expect(toggle()?.textContent).toContain("1 queued");
 		await act(async () =>
 			useQueueStore.getState().setFromFrame({ steering: [], followUp: [queued("f1", "one"), queued("f2", "two")] }),
 		);
-		expect(pill()?.textContent).toContain("2 queued");
+		expect(toggle()?.textContent).toContain("2 queued");
 		expect(getQueue).not.toHaveBeenCalled();
 	});
 
-	it("counts the queued messages in one pill and adds nothing to the composer until it opens", async () => {
-		await mount([queued("s1", "steer first")], [queued("f1", "follow later"), queued("f2", "follow too")]);
-		expect(pill()?.textContent).toContain("3 queued");
-		expect(pill()?.getAttribute("aria-label")).toBe("Show 3 queued messages");
-		expect(pill()?.getAttribute("aria-expanded")).toBe("false");
-		expect(document.querySelector("[data-queue-popover]")).toBeNull();
-		expect(document.querySelector(".omp-composer-queue")).toBeNull();
+	it("shows new rows immediately and lets the header fold or expand the list", async () => {
+		await mount([], []);
+		await act(async () =>
+			useQueueStore
+				.getState()
+				.setFromFrame({ steering: [queued("s1", "steer first")], followUp: [queued("f1", "follow later")] }),
+		);
+		expect(toggle()?.textContent).toBe("2 queued");
+		expect(toggle()?.getAttribute("aria-expanded")).toBe("true");
+		expect(document.querySelectorAll("[data-queue-row]")).toHaveLength(2);
+		await click(toggle()!);
+		expect(document.querySelector("[data-queue-list]")).toBeNull();
+		await click(toggle()!);
+		expect(document.querySelectorAll("[data-queue-row]")).toHaveLength(2);
 	});
 
-	it("opens a popover with one heading per lane, its count and how the agent's real modes deliver it", async () => {
+	it("shows one heading per lane, its count and how the agent's real modes deliver it", async () => {
 		await mount([queued("s1", "steer first")], [queued("f1", "follow later"), queued("f2", "follow too")]);
-		useSettingsStore.getState().update({ steeringMode: "one-at-a-time", followUpMode: "one-at-a-time" });
-		await openPopover();
-		expect(pill()?.getAttribute("aria-expanded")).toBe("true");
+		await act(async () =>
+			useSettingsStore.getState().update({ steeringMode: "one-at-a-time", followUpMode: "one-at-a-time" }),
+		);
+		expect(toggle()?.getAttribute("aria-expanded")).toBe("true");
 		const heads = () =>
 			(Array.from(document.querySelectorAll("[data-lane-head]")) as unknown as TestElement[]).map(
 				head => head.textContent,
@@ -184,15 +170,13 @@ describe("ComposerQueuePill", () => {
 
 	it("skips the heading of an empty lane", async () => {
 		await mount([], [queued("f1", "only follow")]);
-		await openPopover();
 		const heads = Array.from(document.querySelectorAll("[data-lane-head]")) as unknown as TestElement[];
 		expect(heads.map(head => head.getAttribute("data-lane-head"))).toEqual(["followUp"]);
 	});
 
 	it("states the policy of the real steering and interrupt settings", async () => {
 		await mount([queued("s1", "steer")], []);
-		useSettingsStore.getState().update({ steeringMode: "all", interruptMode: "wait" });
-		await openPopover();
+		await act(async () => useSettingsStore.getState().update({ steeringMode: "all", interruptMode: "wait" }));
 		const policy = () => document.querySelector("[data-queue-policy]")?.textContent;
 		expect(policy()).toBe("Steers arrive together · running tools are not interrupted");
 		await act(async () =>
@@ -204,9 +188,8 @@ describe("ComposerQueuePill", () => {
 	it("names every row action by the start of its message", async () => {
 		const long = "Please also double check the retry budget in sync/worker.ts and keep the public API";
 		await mount([queued("s1", "steer first")], [queued("f1", long)]);
-		await openPopover();
 		expect(byLabel("Edit: steer first")).toBeDefined();
-		expect(byLabel("More actions: steer first")).toBeDefined();
+		expect(byLabel("Remove: steer first")).toBeDefined();
 		const name = `${long.slice(0, 39)}…`;
 		expect(name).toHaveLength(40);
 		expect(byLabel(`Steer now: ${name}`)).toBeDefined();
@@ -215,7 +198,6 @@ describe("ComposerQueuePill", () => {
 
 	it("offers Steer now on follow-ups only; a steer has no way into the follow-up lane", async () => {
 		await mount([queued("s1", "steer first")], [queued("f1", "follow later")]);
-		await openPopover();
 		const [steerRow, followRow] = Array.from(
 			document.querySelectorAll("[data-queue-row]"),
 		) as unknown as TestElement[];
@@ -226,9 +208,19 @@ describe("ComposerQueuePill", () => {
 		expect(useQueueStore.getState().steering.map(entry => entry.id)).toEqual(["s1", "f1"]);
 	});
 
+	it("keeps the selected follow-up queued while Stop is pending", async () => {
+		await mount([], [queued("f1", "follow later")]);
+		await act(async () => useComposerStore.getState().setStopping(true));
+		const action = byLabel("Steer now: follow later");
+		expect(action.getAttribute("disabled")).not.toBeNull();
+		await click(action);
+		expect(queueMove).not.toHaveBeenCalled();
+		await act(async () => useComposerStore.getState().setStopping(false));
+		expect(action.getAttribute("disabled")).toBeNull();
+	});
+
 	it("shows the whole message when its text is clicked", async () => {
 		await mount([], [queued("f1", "line one\nline two")]);
-		await openPopover();
 		const text = document.querySelector("[data-queue-row-text]") as unknown as TestElement;
 		expect(text.getAttribute("aria-expanded")).toBe("false");
 		await click(text);
@@ -242,7 +234,6 @@ describe("ComposerQueuePill", () => {
 		useComposerStore.getState().setDraft("my draft");
 		useComposerStore.getState().setImages([image]);
 		await mount([queued("s1", "queued text")], []);
-		await openPopover();
 		await click(byLabel("Edit: queued text"));
 		await flush();
 		// The unedited text cannot be delivered while it is edited: the core holds it, then stock's queue lets it go.
@@ -262,8 +253,8 @@ describe("ComposerQueuePill", () => {
 		expect(state.images).toEqual([]);
 		expect(settled).toHaveBeenCalledTimes(1);
 		// The field is the editor now: no pill, no popover.
-		expect(pill()).toBeNull();
-		expect(document.querySelector("[data-queue-popover]")).toBeNull();
+		expect(toggle()).toBeNull();
+		expect(document.querySelector("[data-queue-list]")).toBeNull();
 		await act(async () => useComposerStore.getState().endEditQueued());
 		expect(useComposerStore.getState().draft).toBe("my draft");
 		expect(useComposerStore.getState().images).toEqual([image]);
@@ -276,7 +267,6 @@ describe("ComposerQueuePill", () => {
 		command.mockImplementationOnce(() => answered);
 		queueRemove.mockImplementationOnce(async () => ok({ removed: false }));
 		getQueue.mockImplementationOnce(async () => ok({ steering: [], followUp: [] }));
-		await openPopover();
 		await click(byLabel("Edit: queued text"));
 		// What the person types next lands in the edit, never in a send beneath it (steer-send.e2e typed and pressed
 		// Enter while the hold was on its way: the send went out, then the edit overwrote the field).
@@ -303,17 +293,15 @@ describe("ComposerQueuePill", () => {
 				.getState()
 				.setFromFrame({ steering: [], followUp: [queued("f1", "[Image]", { editable: false })] }),
 		);
-		await openPopover();
 		expect(document.querySelector('button[aria-label^="Edit"]')).toBeNull();
 		const row = document.querySelector("[data-queue-row]") as unknown as TestElement;
 		expect(row.textContent).toContain("Image only · 2");
-		expect(row.querySelectorAll("[data-queue-images] img")).toHaveLength(2);
+		expect(row.querySelectorAll("[data-queue-images] img")).toHaveLength(1);
 		expect(row.querySelector("[data-queue-images]")?.textContent).toContain("2 images");
 	});
 
 	it("clears both lanes", async () => {
 		await mount([queued("s1", "one")], [queued("f1", "two")]);
-		await openPopover();
 		const clear = document.querySelector("[data-queue-clear]") as unknown as TestElement;
 		await click(clear);
 		expect(queueClear).toHaveBeenCalledWith("steering");
@@ -323,7 +311,6 @@ describe("ComposerQueuePill", () => {
 
 	it("clears one lane from its heading and keeps the other", async () => {
 		await mount([queued("s1", "one")], [queued("f1", "two")]);
-		await openPopover();
 		const clear = document.querySelector('[data-lane-clear="followUp"]') as unknown as TestElement;
 		await click(clear);
 		expect(queueClear).toHaveBeenCalledWith("followUp");
@@ -336,8 +323,7 @@ describe("ComposerQueuePill", () => {
 			useQueueStore.getState().noteMoved({ id: "f1", lane: "followUp", position: 2, count: 2, kind: "edit" }),
 		);
 		await flush();
-		expect(pill()?.textContent).toContain("Edited · now last");
-		await openPopover();
+		expect(toggle()?.textContent).toContain("2 queued");
 		expect(document.querySelector("[data-queue-moved-note]")?.textContent).toBe(
 			"Edited · now last in “After this turn”",
 		);
@@ -348,7 +334,7 @@ describe("ComposerQueuePill", () => {
 		expect(document.querySelector("[data-queue-moved-note]")?.textContent).toBe(
 			"Moved · now last in “After this turn”",
 		);
-		expect(pill()?.textContent).toContain("2 queued");
+		expect(toggle()?.textContent).toContain("2 queued");
 	});
 });
 

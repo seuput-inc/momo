@@ -616,8 +616,9 @@ async function runDay(browser: Browser, rig: Rig, device: DeviceSpec): Promise<S
 		const sendLabel = await sendButton(p).filter({ visible: true }).first().getAttribute("aria-label");
 		notes.sendLabelWhileRunning = sendLabel;
 		await send(live, "Also check the lane order");
-		await expect(p.locator("[data-queue-pill]")).toBeVisible({ timeout: 10_000 });
-		notes.queued = await p.locator("[data-queue-pill]").innerText();
+		await expect(p.locator("[data-queue-toggle]")).toBeVisible({ timeout: 10_000 });
+		notes.queued = await p.locator("[data-queue-toggle]").innerText();
+		await p.locator("[data-queue-primary]").click();
 		await fixture(p, "fixture:steer-next");
 		await fixture(p, "fixture:steer-finish");
 		await expect(p.locator('.omp-live-step[data-outcome="true"]').last()).toBeVisible({ timeout: 20_000 });

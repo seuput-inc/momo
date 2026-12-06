@@ -154,8 +154,8 @@ for (const variant of VARIANTS)
 			await run({ op: "call", id: "r1", name: "read", args: { path: "out/clip.webm" } });
 			await input.fill("Also keep the tone");
 			await input.press("Enter");
-			// A steer typed mid-run waits in the toolbar's queue pill, not as a bubble.
-			await expect(pane.locator("[data-queue-pill]")).toBeVisible();
+			// The typed follow-up waits above the input until it is promoted.
+			await expect(pane.locator("[data-queue-toggle]")).toBeVisible();
 			await capture(page, `${variant.name}-2-steer-queued`);
 			await page.reload();
 			await page.waitForFunction(() => window.omp?.rpc != null);
@@ -167,6 +167,7 @@ for (const variant of VARIANTS)
 				text: "Video file [video/webm], 1.5s, 160x90",
 				details: { mediaPath: path.join(project, "out", "clip.webm"), contentType: "video/webm" },
 			});
+			await pane.locator("[data-queue-primary]").click();
 			await run({ op: "steer" });
 			await run({
 				op: "reply",
@@ -251,7 +252,7 @@ for (const variant of VARIANTS.filter(entry => !entry.split))
 			});
 			await input.fill("Also keep the tone");
 			await input.press("Enter");
-			await expect(page.locator("[data-queue-pill]").first()).toBeVisible();
+			await expect(page.locator("[data-queue-toggle]").first()).toBeVisible();
 			await capture(page, `stop-${variant.name}-1-running-queued`);
 			await page.getByRole("button", { name: variant.language === "en" ? "Stop" : "중단", exact: true }).click();
 			await expect(page.locator('.omp-execution-group[data-state="running"]')).toHaveCount(0, { timeout: 30_000 });

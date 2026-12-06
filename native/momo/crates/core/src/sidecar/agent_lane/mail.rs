@@ -108,7 +108,8 @@ impl AgentBackend {
     // Take worker wakes out of the runnable queue before interrupting, even when disk is full.
     // A failed settlement is retried before the next delivery or prompt, never as a new wake.
     pub(super) fn stop_queued_mail(&mut self, now_ms: u64) {
-        self.judge.queue.retain(|(_, request)| {
+        self.judge.queue.retain(|item| {
+            let request = &item.request;
             if let Some(key) = request["turnId"]
                 .as_str()
                 .filter(|s| s.starts_with("momo-mail:"))
@@ -292,11 +293,19 @@ impl AgentBackend {
             let already_running =
                 running.active_turn_in_flight && running.active_turn_id.as_ref() == Some(&key);
             drop(running);
-            let queued = self.judge.queue.iter().any(|(_, p)| p["turnId"] == key);
+            let queued = self
+                .judge
+                .queue
+                .iter()
+                .any(|item| item.request["turnId"] == key);
             if !already_running && !queued {
                 let prompt = json!({"type":"prompt", "turnId":key, "message":format!("[{key}]\n{text}"), "images":images});
                 if self.active_turn_in_flight() || self.is_streaming() || self.judge.waiting() {
-                    self.judge.queue.push_back((seq, prompt));
+                    self.judge.queue.push_back(super::QueuedPrompt {
+                        seq,
+                        request: prompt,
+                        queued_at: None,
+                    });
                 } else {
                     self.dispatch_request(
                         &prompt, tab, cwd, seq, generation, now_ms, inbox, &mut None, true,

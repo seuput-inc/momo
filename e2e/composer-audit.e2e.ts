@@ -1,6 +1,6 @@
 /**
  * Composer flows that cross surfaces, on the fake omp:
- *  - a steer sent while a folded paste chip and an @file card sit in the draft goes out
+ *  - a follow-up sent while a folded paste chip and an @file card sit in the draft goes out
  *    expanded, clears the draft and both chips, and lands in the queue tray;
  *  - the completion menu is a listbox the field points at (aria-activedescendant);
  *  - a remapped shortcut shows its real chord in the command palette, runs from the palette,
@@ -91,13 +91,13 @@ for (const language of variants(["en", "ko"] as const))
 				await expect(input).toHaveValue("");
 				await expect(page.locator("[data-paste-chip]")).toHaveCount(0);
 				await expect(page.locator("[data-draft-file-cards]")).toHaveCount(0);
-				await expect(page.locator("[data-queue-pill]")).toContainText(/1/);
+				await expect(page.locator("[data-queue-toggle]")).toContainText(/1/);
 				await capture(page, `${language}-${theme}-steer-queued`);
-				await expect.poll(async () => (await recordsOfType(record, "steer")).length).toBe(1);
-				const [steer] = await recordsOfType(record, "steer");
-				expect(String(steer?.message)).toContain("pasted line 14");
-				expect(String(steer?.message)).toContain("@notes.txt please");
-				expect(String(steer?.message)).not.toContain("[Paste #");
+				await expect.poll(async () => (await recordsOfType(record, "follow_up")).length).toBe(1);
+				const [followUp] = await recordsOfType(record, "follow_up");
+				expect(String(followUp?.message)).toContain("pasted line 14");
+				expect(String(followUp?.message)).toContain("@notes.txt please");
+				expect(String(followUp?.message)).not.toContain("[Paste #");
 
 				// The completion menu is a listbox the field points at.
 				await input.fill("/");

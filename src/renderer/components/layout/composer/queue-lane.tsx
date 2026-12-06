@@ -1,6 +1,6 @@
 /**
  * What every view of the queue shares: the lane names ("After next step" / "After this turn"), the heading above a
- * lane's rows (with its Clear), and how a row is named for assistive tech, so the composer's queue popover and its
+ * lane's rows (with its Clear), and how a row is named for assistive tech, so the composer's queue list and its
  * edit-in-field never call the same lane differently (DR-7).
  */
 
@@ -8,6 +8,7 @@ import { Image as ImageIcon } from "lucide-react";
 import type { ImageContent } from "../../../../shared/rpc-types";
 import { useT } from "../../../lib/i18n";
 import { queueChipLabel } from "../../../lib/queue-chip";
+import { useModelStore } from "../../../stores/model";
 import type { QueueLane } from "../../../stores/queue";
 import { useSettingsStore } from "../../../stores/settings";
 import { LinkButton } from "../../common";
@@ -27,6 +28,7 @@ export function queueRowName(text: string, imageCount = 0): string {
  */
 export function QueueLaneHeading({ lane, count, onClear }: { lane: QueueLane; count: number; onClear?: () => void }) {
 	const t = useT();
+	const native = useModelStore(state => state.nativeBackend);
 	const mode = useSettingsStore(state => (lane === "steering" ? state.steeringMode : state.followUpMode));
 	return (
 		<div
@@ -37,7 +39,7 @@ export function QueueLaneHeading({ lane, count, onClear }: { lane: QueueLane; co
 			<span className="shrink-0">{t(`composerQueue.lane.${lane}`)}</span>
 			<span className="shrink-0 tabular-nums">{count}</span>
 			<span className="min-w-0 flex-1 truncate font-normal">
-				· {t(`composerQueue.laneSub.${lane}${mode === "all" ? "All" : "One"}`)}
+				· {t(`composerQueue.laneSub.${lane}${!native && mode === "all" ? "All" : "One"}`)}
 			</span>
 			{onClear ? (
 				<LinkButton
@@ -55,11 +57,19 @@ export function QueueLaneHeading({ lane, count, onClear }: { lane: QueueLane; co
 }
 
 /** Picture tiles of a queued message (at most three, then "+N"); a tile is the picture itself while the renderer still has it. */
-export function QueueImageTiles({ images, count }: { images?: ImageContent[]; count: number }) {
+export function QueueImageTiles({
+	images,
+	count,
+	showCount,
+}: {
+	images?: ImageContent[];
+	count: number;
+	showCount?: boolean;
+}) {
 	const t = useT();
 	return (
 		<span className="inline-flex shrink-0 items-center gap-0.5" data-queue-images>
-			{Array.from({ length: Math.min(count, 3) }, (_, index) => {
+			{Array.from({ length: Math.min(count, showCount ? 1 : 3) }, (_, index) => {
 				const image = images?.[index];
 				return (
 					<span
@@ -78,12 +88,14 @@ export function QueueImageTiles({ images, count }: { images?: ImageContent[]; co
 					</span>
 				);
 			})}
-			{count > 3 && (
+			{!showCount && count > 3 && (
 				<span aria-hidden className="text-sc-xs tabular-nums text-(--sc-text-muted)">
 					+{count - 3}
 				</span>
 			)}
-			<span className="sr-only">{t("composerQueue.images", { count })}</span>
+			<span className={showCount ? "text-sc-xs text-(--sc-text-muted)" : "sr-only"}>
+				{t("composerQueue.images", { count })}
+			</span>
 		</span>
 	);
 }

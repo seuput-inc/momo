@@ -413,7 +413,7 @@ for (const engine of ["pixel8", "webkit"] as const) {
 				await page.keyboard.press("Escape");
 				await expect(page.locator(SHEET)).toHaveCount(0);
 			}
-			// A long queue: its list (capped at 18 rem on the desktop) is part of the sheet's one scroll on a phone.
+			// A long queue scrolls above the input on a phone.
 			await page.evaluate(() => {
 				const items = Array.from({ length: 28 }, (_, index) => ({
 					id: `q${index}`,
@@ -426,15 +426,9 @@ for (const engine of ["pixel8", "webkit"] as const) {
 					refresh: async () => {},
 				});
 			});
-			await page.locator("[data-queue-pill]").tap();
-			await expect(page.locator(SHEET), "the queue pill opens a sheet").toHaveCount(1);
-			await settled(page.locator(SHEET));
-			const queue = await sheetScrollers(page);
-			expect(queue.scrolling, "the queue sheet has exactly one scroller").toHaveLength(1);
-			expect(
-				queue.trackWidths.every(width => width === 0),
-				"the queue sheet draws no track",
-			).toBe(true);
+			const queue = page.locator("[data-queue-list]");
+			expect(await queue.evaluate(node => node.scrollHeight > node.clientHeight)).toBe(true);
+			await expect(page.locator(SHEET)).toHaveCount(0);
 		} finally {
 			await page.context().close();
 		}

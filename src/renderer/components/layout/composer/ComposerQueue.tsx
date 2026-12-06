@@ -1,32 +1,16 @@
-/**
- * The composer's queue: one pill in the send cluster ("3 queued") that opens a popover (a bottom sheet on a phone)
- * with the messages waiting on the agent — steers (delivered at the next step of the running turn) under "After next
- * step", follow-ups (sent once the turn ends) under "After this turn". Nothing is added above, under or inside the
- * composer box while messages wait, so the transcript never moves when one queues (DR-8).
- *
- * Per row: lane icon, the text (a click shows all of it), **Steer now** as the primary action of a follow-up (stock's
- * own lane, filled by stock or an older client; a steer never moves there), Edit (the composer field takes the
- * message over, held out of stock's queue while it is edited: ComposerQueueEdit.tsx) and ⋯ with preview and remove.
- * Stock cannot reorder a lane and re-queues an edited message at the end of its
- * lane: the row says so for a moment (`queue.moved`) and the pill reads "Edited · now last". The side panel's Queue tab
- * shares `useQueueActions`, the lane names and the heading (queue-lane.tsx).
- *
- * `ComposerQueueLive` is the composer's one polite live region: "Queued (n)", where an edit landed, and that a Stop
- * brought the queue back.
- */
-
-import { CornerDownRight, Ellipsis, ListOrdered, ListPlus, Pencil, Trash2 } from "lucide-react";
-import { memo, useEffect, useRef, useState } from "react";
+/** The live queue above the composer. Rows use the same queue actions as the side panel. */
+import { ChevronDown, ChevronRight, CornerDownRight, ListPlus, Pencil, Trash2 } from "lucide-react";
+import { memo, useEffect, useId, useRef, useState } from "react";
 import type { RpcQueuedMessage } from "../../../../shared/rpc-types";
-import { useShellMode } from "../../../hooks/use-shell-mode";
 import { cx } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
 import { formatShortcut } from "../../../lib/keymap";
 import { queueChipLabel } from "../../../lib/queue-chip";
 import { useComposerStore } from "../../../stores/composer";
+import { useModelStore } from "../../../stores/model";
 import { type QueueLane, useQueuedMessages, useQueueStore } from "../../../stores/queue";
 import { useSettingsStore } from "../../../stores/settings";
-import { Button, IconButton, LinkButton, MenuButton, Popover, Tooltip } from "../../common";
+import { Button, IconButton, LinkButton, Tooltip } from "../../common";
 import { type QueueActions, useQueueActions } from "../../panels/use-queue-actions";
 import { useBeginQueueEdit } from "./ComposerQueueEdit";
 import { QueueImageTiles, QueueLaneHeading, queueRowName } from "./queue-lane";
@@ -40,17 +24,14 @@ const QueueRow = memo(function QueueRow({
 	item,
 	lane,
 	actions,
-	onEdit,
-	onEmptied,
+	onSettled,
 	last,
 }: {
 	item: RpcQueuedMessage;
 	lane: QueueLane;
 	actions: QueueActions;
 	/** The row's Edit took the message into the composer field. */
-	onEdit: () => void;
-	/** The row's action took the queue's last message away: the pill and the popover leave with it. */
-	onEmptied: () => void;
+	onSettled: () => void;
 	/** This is the queue's only message. */
 	last: boolean;
 }) {
@@ -72,7 +53,7 @@ const QueueRow = memo(function QueueRow({
 	const notConnected = actions.ready ? undefined : t("common.notConnected");
 	const remove = () => {
 		actions.remove(lane, item.id);
-		if (last) onEmptied();
+		if (last) onSettled();
 	};
 
 	return (
@@ -96,7 +77,7 @@ const QueueRow = memo(function QueueRow({
 					aria-expanded={open}
 					className={cx(
 						"max-w-full min-w-0 py-0.5 text-sc-sm",
-						open ? "whitespace-pre-wrap break-words" : "truncate",
+						open ? "whitespace-pre-wrap wrap-anywhere text-left" : "truncate",
 						item.text === "" && "italic",
 					)}
 					data-queue-row-text
@@ -106,6 +87,7 @@ const QueueRow = memo(function QueueRow({
 				>
 					{label || "…"}
 				</LinkButton>
+				{imageCount > 0 && <QueueImageTiles count={imageCount} images={item.images} showCount />}
 				{moved && (
 					<span
 						className="max-w-full truncate rounded-full bg-(--sc-accent-soft) px-2 text-sc-xs whitespace-nowrap text-(--sc-accent-on-soft)"
@@ -117,14 +99,14 @@ const QueueRow = memo(function QueueRow({
 					</span>
 				)}
 			</div>
-			{imageCount > 0 && <QueueImageTiles count={imageCount} images={item.images} />}
+
 			<span className="flex shrink-0 items-center gap-2 [--hit-gap-x:8px] [--hit-gap-y:20px]">
 				{steerNow && (
 					<Tooltip content={t("composerQueue.steerNowTip", { chord: formatShortcut("⌘↵") })} describe={false}>
 						<Button
 							aria-label={notConnected ?? t("composerQueue.steerNowAria", { text: name })}
 							data-queue-primary
-							disabled={!actions.ready}
+							disabled={!actions.canSteer}
 							icon={<CornerDownRight aria-hidden />}
 							onClick={steerNow}
 							size="sm"
@@ -141,34 +123,16 @@ const QueueRow = memo(function QueueRow({
 						label={notConnected ?? t("composerQueue.editAria", { text: name })}
 						onClick={() => {
 							beginEdit(item, lane);
-							onEdit();
+							onSettled();
 						}}
 						size="sm"
 					/>
 				)}
-				<MenuButton
-					align="end"
+				<IconButton
 					disabled={!actions.ready}
-					icon={<Ellipsis />}
-					items={[
-						...(steerNow
-							? [{ id: "switch", label: t("composerQueue.steerNow"), icon: CornerDownRight, onSelect: steerNow }]
-							: []),
-						{
-							id: "preview",
-							label: open ? t("composerQueue.previewLess") : t("composerQueue.preview"),
-							onSelect: () => setOpen(value => !value),
-						},
-						{
-							id: "remove",
-							label: t("queuePanel.remove"),
-							icon: Trash2,
-							danger: true,
-							separatorBefore: true,
-							onSelect: remove,
-						},
-					]}
-					label={notConnected ?? t("composerQueue.moreAria", { text: name })}
+					icon={<Trash2 />}
+					label={notConnected ?? t("composerQueue.removeAria", { text: name })}
+					onClick={remove}
 					size="sm"
 				/>
 			</span>
@@ -176,38 +140,13 @@ const QueueRow = memo(function QueueRow({
 	);
 });
 
-/** The count's place inside the localised "{count} queued", so only its words can fold away. */
-const COUNT_MARK = "\u0000";
-
-/**
- * The pill's text: "3 queued" with the words folding away in a narrow workspace (components.css, the toolbar's own
- * width ladder) so the pill never costs the toolbar its one row; a phone and a short-lived "Edited · now last" differ.
- */
-function PillLabel({ count, edited, phone }: { count: number; edited: boolean; phone: boolean }) {
-	const t = useT();
-	if (phone) return <span className="tabular-nums">{count}</span>;
-	if (edited)
-		return (
-			<span className="whitespace-nowrap">
-				<span className="omp-queue-pill-word">{t("composerQueue.pillEdited")}</span>
-				<span className="omp-queue-pill-count tabular-nums">{count}</span>
-			</span>
-		);
-	const [before, after] = t("composerQueue.pill", { count: COUNT_MARK }).split(COUNT_MARK);
-	return (
-		<span className="whitespace-nowrap">
-			{before && <span className="omp-queue-pill-word">{before}</span>}
-			<span className="tabular-nums">{count}</span>
-			{after && <span className="omp-queue-pill-word">{after}</span>}
-		</span>
-	);
-}
-
 /** "Steers arrive together · running tools are not interrupted": the policy of the agent's real settings (DR-18). */
 function PolicyLine() {
 	const t = useT();
+	const native = useModelStore(state => state.nativeBackend);
 	const steeringMode = useSettingsStore(state => state.steeringMode);
 	const interruptMode = useSettingsStore(state => state.interruptMode);
+	if (native) return null;
 	return (
 		<p className="mt-1 text-sc-xs text-(--sc-text-subtle)" data-queue-policy>
 			{t(steeringMode === "all" ? "composerQueue.policy.steerAll" : "composerQueue.policy.steerOne")}
@@ -219,135 +158,100 @@ function PolicyLine() {
 	);
 }
 
-/**
- * The queue pill for the composer's send cluster and its popover. Renders nothing while nothing is queued or while a
- * queued message is being edited in the field (the field and Send are its editor then).
- * `onSettled`: the pill left with the last row; the composer takes focus back.
- */
-export function ComposerQueuePill({ onSettled }: { onSettled: () => void }) {
-	const t = useT();
+export function ComposerQueue({ onSettled }: { onSettled: () => void }) {
 	const { steering, followUp } = useQueuedMessages();
-	const actions = useQueueActions();
-	// A message an ended edit is still queuing again would show here under the id it is about to lose.
 	const editing = useComposerStore(state => state.editingQueued !== null || state.editsRequeueing > 0);
-	const edited = useQueueStore(state => state.moved?.kind === "edit");
-	const phone = useShellMode() === "phone";
-	const [open, setOpen] = useState(false);
-	const anchor = useRef<HTMLButtonElement>(null);
+	if (editing || steering.length + followUp.length === 0) return null;
+	return <QueueList steering={steering} followUp={followUp} onSettled={onSettled} />;
+}
+
+function QueueList({
+	steering,
+	followUp,
+	onSettled,
+}: {
+	steering: RpcQueuedMessage[];
+	followUp: RpcQueuedMessage[];
+	onSettled: () => void;
+}) {
+	const t = useT();
+	const actions = useQueueActions();
+	const [open, setOpen] = useState(true);
+	const listId = useId();
 	const total = steering.length + followUp.length;
-	if (total === 0 || editing) return null;
-	const close = () => setOpen(false);
-	const emptied = () => {
-		close();
-		onSettled();
-	};
-	const clearAll = () => {
-		if (steering.length > 0) actions.clearLane("steering");
-		if (followUp.length > 0) actions.clearLane("followUp");
-		emptied();
-	};
-	const lanes: { lane: QueueLane; items: RpcQueuedMessage[] }[] = [
+	const lanes = [
 		{ lane: "steering", items: steering },
 		{ lane: "followUp", items: followUp },
-	];
-
+	] as const;
+	const clearAll = () => {
+		for (const { lane, items } of lanes) if (items.length) actions.clearLane(lane);
+		onSettled();
+	};
 	return (
-		<>
-			<Button
-				aria-expanded={open}
-				aria-haspopup="dialog"
-				aria-label={t("composerQueue.pillOpen", { count: total })}
-				className={cx(
-					"omp-composer-queue-pill rounded-full! border-(--sc-accent-border)! bg-(--sc-accent-soft)! px-2.5! text-(--sc-accent-on-soft)!",
-					steering.length > 0 && "font-medium",
+		<section
+			aria-label={t("composerQueue.listLabel")}
+			className="mb-1 min-w-0 overflow-hidden rounded-(--sc-radius-lg) border border-(--sc-line) bg-(--sc-surface-sidebar)"
+			data-composer-queue
+		>
+			<div className="flex items-center justify-between gap-2 px-2 [--hit-gap-y:0px]">
+				<Button
+					aria-expanded={open}
+					aria-controls={listId}
+					data-queue-toggle
+					icon={open ? <ChevronDown /> : <ChevronRight />}
+					onClick={() => setOpen(value => !value)}
+					size="sm"
+					variant="ghost"
+				>
+					{t("composerQueue.count", { count: total })}
+				</Button>
+				{open && (
+					<Button data-queue-clear disabled={!actions.ready} onClick={clearAll} size="sm" variant="ghost">
+						{t("composerQueue.clearAll")}
+					</Button>
 				)}
-				data-queue-pill
-				data-queue-steering={steering.length > 0 ? "true" : undefined}
-				icon={
-					<span className="relative inline-flex items-center">
-						<ListOrdered aria-hidden className="size-(--sc-icon-sm)" />
-						{steering.length > 0 && <span aria-hidden className="ml-1 size-1.5 rounded-full bg-(--sc-accent)" />}
-					</span>
-				}
-				onClick={() => setOpen(value => !value)}
-				// Mouse only: the field keeps its focus (a pointerdown handler would swallow the click in WebKit).
-				onMouseDown={event => event.preventDefault()}
-				ref={anchor}
-				size="sm"
-				variant={edited ? "secondary" : "ghost"}
-			>
-				<PillLabel count={total} edited={edited} phone={phone} />
-			</Button>
-			<Popover
-				anchorRef={anchor}
-				ariaLabel={t("composerQueue.listLabel")}
-				className="max-w-[min(30rem,calc(100vw-1rem))]! overflow-hidden p-0!"
-				onClose={close}
-				open={open}
-				placement="top-end"
-			>
-				<div className="w-[min(28rem,calc(100vw-2rem))]" data-queue-popover>
-					<div className="border-b border-(--sc-line) bg-(--sc-surface-sidebar) px-2.5 py-2">
-						<div className="flex items-center gap-1.5 text-sc-xs text-(--sc-text-muted) [--hit-gap-x:8px] [--hit-gap-y:0px]">
-							<span className="font-semibold text-(--sc-text)">{t("composerQueue.listLabel")}</span>
-							<span className="rounded-full bg-(--sc-accent-soft) px-1.5 py-px font-mono text-sc-xs font-medium text-(--sc-accent-on-soft) tabular-nums">
-								{total}
-							</span>
-							<span className="min-w-1 flex-1" />
-							<Button
-								className="h-6 px-2 text-sc-xs"
-								data-queue-clear
-								disabled={!actions.ready}
-								onClick={clearAll}
-								size="sm"
-								disabledReason={actions.ready ? undefined : t("common.notConnected")}
-								variant="ghost"
-							>
-								{t("composerQueue.clearAll")}
-							</Button>
-						</div>
-						<PolicyLine />
-					</div>
-					<div className="max-h-72 overflow-y-auto overscroll-contain p-1.5 [--hit-gap-y:0px]" data-queue-list>
-						{lanes.map(
-							({ lane, items }) =>
-								items.length > 0 && (
-									<section aria-label={t(`composerQueue.lane.${lane}`)} key={lane}>
-										<QueueLaneHeading
-											count={items.length}
-											lane={lane}
-											onClear={
-												actions.ready
-													? () => {
-															actions.clearLane(lane);
-															if (items.length === total) emptied();
-														}
-													: undefined
-											}
-										/>
-										<ul>
-											{items.map(item => (
-												<QueueRow
-													actions={actions}
-													item={item}
-													key={item.id}
-													last={total === 1}
-													lane={lane}
-													onEdit={() => {
-														close();
-														onSettled();
-													}}
-													onEmptied={emptied}
-												/>
-											))}
-										</ul>
-									</section>
-								),
-						)}
-					</div>
+			</div>
+			{open && (
+				<div
+					id={listId}
+					className="max-h-[min(14rem,25dvh)] overflow-y-auto overscroll-contain border-t border-(--sc-line) p-1 [--hit-gap-y:0px]"
+					data-queue-list
+				>
+					{lanes.map(
+						({ lane, items }) =>
+							items.length > 0 && (
+								<section aria-label={t(`composerQueue.lane.${lane}`)} key={lane}>
+									<QueueLaneHeading
+										count={items.length}
+										lane={lane}
+										onClear={
+											actions.ready
+												? () => {
+														actions.clearLane(lane);
+														if (items.length === total) onSettled();
+													}
+												: undefined
+										}
+									/>
+									<ul>
+										{items.map(item => (
+											<QueueRow
+												key={item.id}
+												item={item}
+												lane={lane}
+												actions={actions}
+												last={total === 1}
+												onSettled={onSettled}
+											/>
+										))}
+									</ul>
+								</section>
+							),
+					)}
+					<PolicyLine />
 				</div>
-			</Popover>
-		</>
+			)}
+		</section>
 	);
 }
 
