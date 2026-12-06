@@ -83,6 +83,7 @@ import {
 	OptionRow,
 	PageLayout,
 	PanelErrorBoundary,
+	PanelSection,
 	PathText,
 	PinchZoomArea,
 	Popover,
@@ -1399,6 +1400,14 @@ export default function StyleGuide() {
 							>
 								Todo list cleared
 							</DisclosureButton>
+						</Block>
+						<Block label="PanelSection (a side panel summary's section)">
+							<PanelSection figure="2/3" label="Todos" name="sample-todos">
+								<p className="text-sc-sm text-(--sc-text-secondary)">Rows go here</p>
+							</PanelSection>
+							<PanelSection end="done 41" figure={5} label="Items" name="sample-items">
+								<p className="text-sc-sm text-(--sc-text-secondary)">Rows go here</p>
+							</PanelSection>
 						</Block>
 						<Block className="space-y-3" label="SectionLabel (a group's label)">
 							<SectionLabel

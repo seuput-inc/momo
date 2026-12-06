@@ -1,11 +1,11 @@
 /**
  * An Autopilot tab's work board is the run's home (there is no side panel view for it): the head names the run and
  * its state, then the cycle in flight with the controls, the cycles, the follow-ups and shipping, above the board's other
- * sections. Wherever the board cannot dock (a narrow window, a split pane, the side panel open, the board dismissed
- * with ✕) the pane keeps the status strip, and the composer's "show the run" expands it into the board.
+ * sections. The pane shows it inside the status strip's panel (it no longer docks, #47), at any width and beside the
+ * side panel or not, and the composer's "show the run" expands the strip on the run's zone.
  */
 import { parseHTML } from "linkedom";
-import { act } from "react";
+import { act, type ReactNode } from "react";
 import type { Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
@@ -49,19 +49,8 @@ Reflect.set(window, "omp", {
 	system: { openExternal: vi.fn(async () => {}) },
 });
 
-type Entries = { target: Element; contentRect: { width: number } }[];
-const observers: Array<{ element: Element; callback: (entries: Entries) => void }> = [];
-class FakeResizeObserver {
-	constructor(private readonly callback: (entries: Entries) => void) {}
-	observe(element: Element) {
-		observers.push({ element, callback: this.callback });
-	}
-	disconnect() {}
-}
-Reflect.set(globalThis, "ResizeObserver", FakeResizeObserver);
-
 const { createRoot } = await import("react-dom/client");
-const { WorkBoardHost } = await import("./WorkBoard");
+const { WorkBoard, WorkBoardHost } = await import("./WorkBoard");
 
 let container: HTMLElement;
 let root: Root;
@@ -69,8 +58,11 @@ let pane: HTMLElement;
 // The board loads the run's sections lazily; loaded once here, the lazy() of every mount resolves within a tick.
 await import("../../autopilot/AutopilotBoard");
 
-/** Mounts the board host in a session pane `width` px wide (1600 docks the board beside the transcript). */
-async function mount(width = 1600): Promise<void> {
+/**
+ * Renders into a session pane: `mount` the board itself (what the run's sections are read from), `mountHost` the
+ * pane's mount point — the status strip that expands into the board — for the strip and a reveal.
+ */
+async function render(node: (pane: HTMLElement) => ReactNode): Promise<void> {
 	useTabsStore.setState({
 		tabs: [{ id: "t1", cwd: "/w", status: "ready", kind: "agent", unreadDone: false }],
 		activeTabId: "t1",
@@ -83,21 +75,14 @@ async function mount(width = 1600): Promise<void> {
 	document.body.appendChild(container as never);
 	root = createRoot(pane as unknown as Element);
 	await act(async () => {
-		root.render(
-			<I18nProvider>
-				<WorkBoardHost />
-			</I18nProvider>,
-		);
-	});
-	await act(async () => {
-		for (const observer of observers) {
-			if (observer.element === (pane as unknown as Element))
-				observer.callback([{ target: pane as unknown as Element, contentRect: { width } }]);
-		}
+		root.render(<I18nProvider>{node(pane)}</I18nProvider>);
 	});
 	await act(async () => {});
 	await settle();
 }
+
+const mount = () => render(at => <WorkBoard pane={at} />);
+const mountHost = () => render(() => <WorkBoardHost />);
 
 /** Lets the run's lazily loaded board pieces resolve and render. */
 async function settle(): Promise<void> {
@@ -161,7 +146,6 @@ const sections = () =>
 	[...pane.querySelectorAll("[data-board-section]")].map(item => item.getAttribute("data-board-section"));
 
 beforeEach(() => {
-	observers.length = 0;
 	useUiStore.setState({ panelVisible: false, panelTab: "diff" });
 });
 
@@ -263,16 +247,6 @@ describe("an Autopilot tab's work board", () => {
 		expect(prefsSet).toHaveBeenCalledWith("workBoardCollapsed", { autopilot: true });
 	});
 
-	it("shows the run's section again when the run is revealed", async () => {
-		useAutopilotStore.getState().apply(running);
-		await mount();
-		await click('[data-board-section="autopilot"] .omp-work-board-fold');
-		await act(async () => useUiStore.getState().revealWorkBoard("t1"));
-		await settle();
-		expect($("[data-autopilot-cycle-live]")).not.toBeNull();
-		expect(useUiStore.getState().panelVisible).toBe(false);
-	});
-
 	it("is the plain board for a session that is no run", async () => {
 		useSessionStore.setState({ goal: { objective: "Ship it" }, goalState: { status: "active" } });
 		await mount();
@@ -282,21 +256,19 @@ describe("an Autopilot tab's work board", () => {
 });
 
 describe("the run is reachable in every layout", () => {
-	const cases: { name: string; width: number; setup?: () => void }[] = [
-		{ name: "a narrow window", width: 780 },
-		{ name: "a split pane too narrow for the board", width: 700 },
+	const cases: { name: string; setup?: () => void }[] = [
+		{ name: "a pane with the side panel closed" },
 		{
-			name: "the side panel open on Terminal",
-			width: 1600,
+			name: "a pane beside the side panel open on Terminal",
 			setup: () => useUiStore.setState({ panelVisible: true, panelTab: "terminal" }),
 		},
 	];
-	for (const { name, width, setup } of cases)
+	for (const { name, setup } of cases)
 		it(`in ${name}: the strip names the run and "show the run" expands it into the board`, async () => {
 			setup?.();
 			const before = { panelVisible: useUiStore.getState().panelVisible, panelTab: useUiStore.getState().panelTab };
 			useAutopilotStore.getState().apply(running);
-			await mount(width);
+			await mountHost();
 			expect($("[data-work-board-panel]")).toBeNull();
 			// The rocket says it is a run; the word stays only for screen readers.
 			expect($("[data-work-chip] [data-work-chip-run]")).not.toBeNull();
@@ -313,16 +285,16 @@ describe("the run is reachable in every layout", () => {
 
 	it("a reveal for another tab leaves this pane's strip closed", async () => {
 		useAutopilotStore.getState().apply(running);
-		await mount(760);
+		await mountHost();
 		await act(async () => useUiStore.getState().revealWorkBoard("t2"));
 		await settle();
 		expect($("[data-work-strip-panel]")).toBeNull();
 	});
 
-	it("opens the strip on the run's zones as the docked board left them, and never writes those folds", async () => {
+	it("opens the strip on the run's zones as the saved folds leave them, and never writes those folds", async () => {
 		useWorkBoardStore.setState({ collapsed: { autopilot: true }, hydrated: true });
 		useAutopilotStore.getState().apply(running);
-		await mount(760);
+		await mountHost();
 		await click("[data-work-chip]");
 		await settle();
 		const fold = () => $('[data-work-strip-panel] [data-board-section="autopilot"] .omp-work-board-fold');
@@ -334,10 +306,10 @@ describe("the run is reachable in every layout", () => {
 		expect(useWorkBoardStore.getState().collapsed).toEqual({ autopilot: true });
 	});
 
-	it("shows the run in the strip on a reveal without unfolding the docked board's fold", async () => {
+	it("shows the run in the strip on a reveal without unfolding the saved fold", async () => {
 		useWorkBoardStore.setState({ collapsed: { autopilot: true }, hydrated: true });
 		useAutopilotStore.getState().apply(running);
-		await mount(760);
+		await mountHost();
 		await act(async () => useUiStore.getState().revealWorkBoard("t1"));
 		await settle();
 		expect($("[data-work-strip-panel] [data-autopilot-cycle-live]")).not.toBeNull();
@@ -348,7 +320,7 @@ describe("the run is reachable in every layout", () => {
 	it("keeps an open strip's run zone as it opened when another pane folds it", async () => {
 		useWorkBoardStore.setState({ collapsed: {}, hydrated: true });
 		useAutopilotStore.getState().apply(running);
-		await mount(760);
+		await mountHost();
 		await click("[data-work-chip]");
 		await settle();
 		expect($("[data-work-strip-panel] [data-autopilot-cycle-live]")).not.toBeNull();

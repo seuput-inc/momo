@@ -22,12 +22,10 @@ import { useTabRpc } from "../../lib/tab-rpc";
 import { isLiveAutopilot, tabAutopilotStore, useAutopilotStore } from "../../stores/autopilot";
 import { useRuntimeTabId } from "../../stores/session-runtime-context";
 import { useUiStore } from "../../stores/ui";
-import { useWorkBoardStore } from "../../stores/work-board";
 import { AutopilotControls } from "../autopilot/AutopilotControls";
 import { FocusChips } from "../autopilot/FocusChips";
 import { useAutopilotActions } from "../autopilot/use-autopilot-actions";
 import { useAutopilotStateText } from "../autopilot/use-autopilot-state-text";
-import { useBoardDocked } from "../chat/work/use-board-docked";
 import { Button, IconButton, InlineNotice, SettingInfo, Tabs, Tooltip } from "../common";
 import { SettingsAdvanced, SettingsRow } from "../settings/SettingsLayout";
 
@@ -69,9 +67,6 @@ function RunSummary({ onOpened }: { onOpened?: () => void }) {
 	const tabId = useRuntimeTabId();
 	const text = useAutopilotStateText();
 	const branch = useAutopilotStore(s => s.status.branch);
-	const docked = useBoardDocked();
-	const runFolded = useWorkBoardStore(state => state.collapsed.autopilot === true);
-	const boardShowsControls = docked && !runFolded;
 	return (
 		<div className="flex flex-wrap items-center gap-1.5" data-autopilot-run data-autopilot-run-actions>
 			<Tooltip content={[text, branch].filter(Boolean).join(" · ") || t("autopilot.chip.open")} describe={false}>
@@ -88,7 +83,7 @@ function RunSummary({ onOpened }: { onOpened?: () => void }) {
 					{t("autopilot.chip.open")}
 				</Button>
 			</Tooltip>
-			{boardShowsControls ? null : <AutopilotControls compact />}
+			<AutopilotControls compact />
 		</div>
 	);
 }

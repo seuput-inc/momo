@@ -4,109 +4,15 @@ import type { AskKind } from "../../../lib/attention";
 import { translate } from "../../../lib/i18n";
 import { requestLabel } from "../../../lib/question-inbox";
 import type { UiTodoTask } from "../../../stores/todo";
-import { readStyles } from "../../../styles/stylesheet-test-source";
 import {
 	boardCounts,
 	goalMeta,
 	isWaitingSubagent,
 	liveSubagents,
-	READING_COLUMN_PX,
 	TODO_BOARD_ROWS,
 	todoBoard,
-	transcriptColumnWidth,
-	WORK_BOARD_GAP,
-	WORK_BOARD_MIN_SPARE,
-	WORK_BOARD_MIN_TRANSCRIPT,
-	WORK_BOARD_WIDE_SPARE,
-	WORK_BOARD_WIDE_WIDTH,
-	WORK_BOARD_WIDTH,
-	workBoardDocks,
-	workBoardFits,
-	workBoardForm,
-	workBoardWidth,
 	workingSubagents,
 } from "./work-board";
-
-const stylesheet = readStyles("components");
-
-describe("work board breakpoint", () => {
-	it("mirrors the transcript column and the board's width in components.css", () => {
-		expect(stylesheet).toContain(`--sc-column-reading: ${READING_COLUMN_PX / 16}rem;`);
-		expect(stylesheet).toContain("--sc-column-pad: clamp(var(--sc-space-4), 3cqw, var(--sc-space-10));");
-		expect(stylesheet).toContain(`--sc-board-width: ${WORK_BOARD_WIDTH}px;`);
-		expect(stylesheet).toContain(`--sc-board-gap: ${WORK_BOARD_GAP}px;`);
-	});
-
-	it("needs the transcript's max width plus 300px of spare margin", () => {
-		// 3cqw clamps at 40px from 1334px up: the column is 736 + 80.
-		expect(transcriptColumnWidth(1600)).toBe(816);
-		expect(workBoardFits(1600)).toBe(true);
-		// The smallest pane that fits: its margin beside the column (which grows with the pane until 1334px) is 300px.
-		let narrowest = 0;
-		while (!workBoardFits(narrowest)) narrowest++;
-		expect(narrowest).toBe(1103);
-		expect(narrowest - transcriptColumnWidth(narrowest)).toBeGreaterThanOrEqual(WORK_BOARD_MIN_SPARE);
-		expect(narrowest - 1 - transcriptColumnWidth(narrowest - 1)).toBeLessThan(WORK_BOARD_MIN_SPARE);
-	});
-
-	it("is too narrow for a split pane or a narrow window", () => {
-		for (const width of [0, 480, 800, 1000, 1102]) expect(workBoardFits(width)).toBe(false);
-	});
-
-	it("widens only where the margin holds the wide board with room to spare", () => {
-		// A 1440 px window beside the sidebar (pane 1196): 356 px of margin, the standard width.
-		expect(workBoardWidth(1196)).toBe(WORK_BOARD_WIDTH);
-		// A 1920 px window beside the sidebar (pane 1676): 828 px of margin, the wide board.
-		expect(workBoardWidth(1676)).toBe(WORK_BOARD_WIDE_WIDTH);
-		let first = 0;
-		while (workBoardWidth(first) === WORK_BOARD_WIDTH) first++;
-		expect(first - transcriptColumnWidth(first)).toBeGreaterThanOrEqual(WORK_BOARD_WIDE_SPARE);
-		// The wide board and its gap still leave the transcript column all of its width.
-		expect(first - WORK_BOARD_WIDE_WIDTH - WORK_BOARD_GAP).toBeGreaterThanOrEqual(transcriptColumnWidth(first));
-	});
-
-	it("docks in a desktop window and on a tablet held sideways beside a column narrowed to what still reads", () => {
-		// Measured panes, web build, sidebar at its default 280 px: iPad Pro 12.9" (1366 → 1086), iPad Air (1180 → 900)
-		// and iPad mini (1133 → 853) sideways, all docked beside a narrowed column; a 1024 px tablet (744) keeps the
-		// strip until its sidebar folds (1024). A wide desktop pane keeps the full column.
-		expect(workBoardFits(1118)).toBe(true);
-		expect(workBoardDocks(1086, "tablet-landscape")).toBe(true);
-		expect(workBoardWidth(1086)).toBe(WORK_BOARD_WIDTH);
-		expect(workBoardDocks(900, "tablet-landscape")).toBe(true);
-		expect(workBoardDocks(853, "tablet-landscape")).toBe(true);
-		expect(workBoardDocks(744, "tablet-landscape")).toBe(false);
-		expect(workBoardDocks(1024, "tablet-landscape")).toBe(true);
-		// The floor keeps the composer toolbar's label: the toolbar (the box less its 2 px border) stays wider than
-		// components.css's `omp-toolbar` rule that folds the model chip's name (320 px since the chip keeps its name and
-		// effort while the row has room), so a docked column never shows a nameless chip.
-		const fold = Number(
-			/@container omp-toolbar \(max-width: (\d+)px\)\s*\{[^}]*\}\s*\.omp-composer-fold-4 :is\(\.omp-composer-model-label/.exec(
-				stylesheet,
-			)?.[1],
-		);
-		expect(fold).toBe(320);
-		expect(WORK_BOARD_MIN_TRANSCRIPT - 2).toBeGreaterThan(fold);
-		// The rule is a measurement: the narrowest pane that docks keeps at least the floor of text.
-		let narrowest = 0;
-		while (!workBoardDocks(narrowest, "tablet-landscape")) narrowest++;
-		const text = (pane: number) =>
-			pane - WORK_BOARD_WIDTH - WORK_BOARD_GAP - 2 * Math.min(40, Math.max(16, pane * 0.03));
-		expect(text(narrowest)).toBeGreaterThanOrEqual(WORK_BOARD_MIN_TRANSCRIPT);
-		expect(text(narrowest - 1)).toBeLessThan(WORK_BOARD_MIN_TRANSCRIPT);
-		// A desktop window (no shell) docks the same way: a 1280 px window beside the sidebar (a Windows laptop at 150 %
-		// scaling) has a 1032 px pane. A portrait tablet and a phone keep the strip.
-		expect(workBoardDocks(1032, null)).toBe(true);
-		expect(workBoardDocks(776, null)).toBe(false);
-		expect(workBoardDocks(1100, "tablet-portrait")).toBe(false);
-		expect(workBoardDocks(1100, "phone")).toBe(false);
-	});
-
-	it("shows the strip wherever it cannot dock, and nothing only with the pref off", () => {
-		expect(workBoardForm({ panelOpen: false, fits: true })).toBe("docked");
-		expect(workBoardForm({ panelOpen: false, fits: false })).toBe("strip");
-		expect(workBoardForm({ panelOpen: true, fits: true })).toBe("strip");
-	});
-});
 
 describe("goal row figure", () => {
 	it("names the larger share used of the budget and the time, else the time run", () => {
@@ -124,10 +30,6 @@ describe("goal row figure", () => {
 		expect(goalMeta({ enabled: true, tokenBudget: 100, tokensUsed: 250 } as never)).toBe("100%");
 		expect(goalMeta({ enabled: true, timeUsedSeconds: 90 } as never)).toBe("1m 30s");
 		expect(goalMeta({ enabled: true } as never)).toBeUndefined();
-	});
-
-	it("never squeezes the transcript column: reserve and scrollbar fit inside the spare margin", () => {
-		expect(WORK_BOARD_WIDTH + WORK_BOARD_GAP + 9).toBeLessThanOrEqual(WORK_BOARD_MIN_SPARE);
 	});
 });
 

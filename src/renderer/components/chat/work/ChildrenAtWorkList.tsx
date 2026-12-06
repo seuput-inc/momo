@@ -1,19 +1,16 @@
 /**
  * The rows of `ChildrenAtWork` (ChildrenAtWork.tsx loads this lazily: it only shows once a session has opened children,
- * so it stays out of the phone's first-screen JavaScript). While the pane's work board docks beside the transcript it
- * lists the same children (a waiting one under Needs you, the others under Now), so the transcript leaves out each row
- * whose board section is open; a folded section, the strip and a phone keep the line here.
+ * so it stays out of the phone's first-screen JavaScript). The work board no longer docks beside the transcript
+ * (#47), so every child at work keeps its line here.
  */
 import { useLiveReview } from "../../../hooks/use-live-review";
 import { cx, formatElapsed } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
 import { useNowTick } from "../../../lib/now-tick";
-import { useWorkBoardStore } from "../../../stores/work-board";
 import { Tooltip } from "../../common";
 import { openedChildOpener } from "../../layout/work-board/open-peer";
 import { childActivity, type OpenedChildRow } from "../../layout/work-board/opened-children";
 import { useChildrenAtWork } from "./ChildrenAtWork";
-import { useBoardDocked } from "./use-board-docked";
 
 function ChildLine({ row, now }: { row: OpenedChildRow; now: number }) {
 	const t = useT();
@@ -53,10 +50,7 @@ function ChildLine({ row, now }: { row: OpenedChildRow; now: number }) {
 
 export function ChildrenAtWorkList({ className }: { className?: string }) {
 	const t = useT();
-	const { tabId, rows: atWork } = useChildrenAtWork();
-	const docked = useBoardDocked();
-	const folded = useWorkBoardStore(state => state.collapsed);
-	const rows = docked ? atWork.filter(row => folded[row.status === "waiting" ? "needs" : "now"]) : atWork;
+	const { tabId, rows } = useChildrenAtWork();
 	const running = rows.some(row => row.status === "running");
 	useLiveReview(tabId, running);
 	const now = useNowTick(running);

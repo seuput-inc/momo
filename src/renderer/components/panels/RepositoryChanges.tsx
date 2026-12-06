@@ -69,13 +69,13 @@ export function statusName(file: { status: string; oldPath?: string }): ChangeSt
 }
 
 /** How often the open list asks git again while the window is visible. */
-const REPOSITORY_WATCH_MS = 3000;
+export const REPOSITORY_WATCH_MS = 3000;
 
 /**
  * The checkout's fingerprint, or null when git could not answer (a failed poll never forces a reload). `root`
  * is the worktree root this tab's last full read reported, so main skips asking git for it on every poll.
  */
-async function readFingerprint(rpc: TabRpc, root: string | null): Promise<string | null> {
+export async function readFingerprint(rpc: TabRpc, root: string | null): Promise<string | null> {
 	try {
 		const response = await rpc.getGitFingerprint(root ?? undefined);
 		const data = response.success ? (response.data as RpcGitFingerprint | undefined) : undefined;
