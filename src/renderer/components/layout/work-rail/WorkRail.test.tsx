@@ -205,9 +205,13 @@ describe("WorkRail: one fact, one place", () => {
 		];
 		await mount();
 		expect(part("needs")?.textContent).toBe("Needs you 1Share the cache across branches?");
-		expect(part("running")?.textContent).toBe("Running 1");
-		expect(part("merge-ready")?.textContent).toBe("To merge 1");
-		expect(part("items")?.textContent).toBe("Items 1");
+		// A mark and a figure each; the words are the part's name.
+		expect(part("running")?.textContent).toBe("1");
+		expect(part("running")?.getAttribute("aria-label")).toBe("Running 1");
+		expect(part("merge-ready")?.textContent).toBe("1");
+		expect(part("merge-ready")?.getAttribute("aria-label")).toBe("To merge 1");
+		expect(part("items")?.textContent).toBe("1");
+		expect(part("items")?.getAttribute("aria-label")).toBe("Items 1");
 		expect(part("routines")).toBeNull();
 		await act(async () => part("merge")?.click());
 		expect(actions.handToTab).toHaveBeenCalledWith("t1", expect.objectContaining({ mode: "append" }));

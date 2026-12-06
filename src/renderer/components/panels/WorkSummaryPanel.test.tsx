@@ -242,6 +242,9 @@ describe("the side panel's Work view", () => {
 		const rows = [...(checks?.querySelectorAll("[data-work-check]") ?? [])];
 		expect(rows.map(row => row.getAttribute("data-work-check"))).toEqual(["running", "failed", "passed"]);
 		expect(checks?.querySelector("h3 + span")?.textContent).toBe("1/3");
+		// A receipt: how long it took and when it ended; the mark, never a second word, says how it went.
+		expect(rows[2]?.querySelector("[data-list-row-end]")?.textContent).toMatch(/^8\.2s · /);
+		expect(rows[2]?.querySelector("[data-list-row-end]")?.textContent).not.toContain("Passed");
 		await press(rows[0], "button[data-row-hit]");
 		expect(useUiStore.getState().panelTab).toBe("checks");
 	});

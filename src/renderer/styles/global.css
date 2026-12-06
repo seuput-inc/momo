@@ -347,41 +347,28 @@ html[data-desktop-chrome="caption"] body > .omp-dialog-overlay {
 	border-bottom: var(--sc-hairline) solid var(--sc-line);
 }
 
-html:not([data-input="touch"]) .omp-inspector [data-panel-views]:not([data-bot-views]) > button {
-	width: var(--sc-topbar-h);
-	height: var(--sc-topbar-h);
-}
-
-.omp-inspector [data-panel-views]:not([data-bot-views]) > button[aria-pressed="true"] {
-	box-shadow: none;
-	background: linear-gradient(var(--sc-text), var(--sc-text)) center bottom / 50% 2px no-repeat;
-}
-
-.omp-inspector [data-panel-views]:not([data-bot-views]) > button > svg {
-	width: var(--sc-icon-md);
-	height: var(--sc-icon-md);
-}
-
-.omp-inspector [data-bot-views] {
+/* The docked panel's views (the 5.2 panel head, sheets A1/A2), a bot chat's and a project session's alike: the shown
+   view is its icon and its name on the selected wash, the others an icon each; no line under it. */
+.omp-inspector [data-panel-views] {
 	gap: var(--sc-space-0-5);
 }
 
-.omp-inspector [data-bot-views] > button {
+.omp-inspector [data-panel-views] > button {
 	padding-inline: var(--sc-space-2);
 	font-size: var(--sc-font-xs);
 	font-weight: var(--sc-weight-medium);
 	line-height: 1.333333;
 }
 
-html:not([data-input="touch"]) .omp-inspector [data-bot-views] > button:not([aria-pressed="true"]) {
+html:not([data-input="touch"]) .omp-inspector [data-panel-views] > button:not([aria-pressed="true"]) {
 	width: var(--sc-control-sm);
 	padding-inline: 0;
 }
 
-.omp-inspector [data-bot-views] > button[aria-pressed="true"] {
+.omp-inspector [data-panel-views] > button[aria-pressed="true"] {
 	border-radius: var(--sc-radius-md);
 	border-width: 0;
-	background: var(--sc-hover);
+	background: var(--sc-selected);
 	box-shadow: none;
 }
 
