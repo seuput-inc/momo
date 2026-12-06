@@ -409,8 +409,13 @@ describe("the phone composer", () => {
 		).toMatch(/min-width:\s*44px;\s*height:\s*44px/);
 		expect(rule('html[data-shell="phone"] .omp-composer-toolbar')).toMatch(/min-height:\s*44px/);
 		expect(read("../components/layout/composer/ComposerToolbar.tsx")).toContain('className="omp-composer-add"');
-		const gap = rule('html[data-shell="phone"] :is(.omp-composer-toolbar, .omp-composer-send-cluster)');
-		expect(gap).toMatch(/--hit-gap-x:\s*18px/);
+		const gap = rule(
+			"html[data-shell] :is(.omp-composer-toolbar, .omp-composer-send-cluster, .omp-composer-scroll, .omp-composer-actions)",
+		);
+		expect(rule('html[data-input="touch"] .omp-composer-toolbar [data-icon-button]')).toContain(
+			"min-inline-size: 40px",
+		);
+		expect(gap).toMatch(/--hit-gap-x:\s*4px/);
 		expect(gap).toMatch(/--hit-gap-y:\s*18px/);
 	});
 

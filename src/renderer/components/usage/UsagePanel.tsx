@@ -23,13 +23,7 @@ import {
 } from "lucide-react";
 import { Suspense, useMemo } from "react";
 import type { ProviderInfo } from "../../../shared/rpc-types";
-import {
-	modelWindow,
-	primaryWindow,
-	type UsageEntry,
-	type UsageWindowInfo,
-	usageNeedsAttention,
-} from "../../../shared/usage-overview";
+import { type UsageEntry, type UsageWindowInfo, usageNeedsAttention } from "../../../shared/usage-overview";
 import { useUsageRead } from "../../hooks/use-usage-reports";
 import { lazyChunk } from "../../lib/chunk-load";
 import { cx } from "../../lib/format";
@@ -412,9 +406,4 @@ export function UsagePanel({ onNavigate }: { onNavigate?: () => void }) {
 			)}
 		</div>
 	);
-}
-
-/** The strip's figures of an entry: its leading window and the tightest model cap beside it. */
-export function stripFigures(entry: UsageEntry) {
-	return { lead: primaryWindow(entry), model: modelWindow(entry) };
 }

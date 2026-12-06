@@ -6428,8 +6428,7 @@ export const ko: Record<string, string> = {
 	"composerQueue.laneTip.followUp": "턴이 끝난 뒤에 보내요.",
 
 	"composerQueue.steerNow": "지금 보내기",
-	"composerQueue.steerNowTip":
-		"작업 중인 에이전트에게 이 메시지를 보내요. 빈 입력창에서 {chord}를 누르면 첫 번째 대기 메시지를 보내요.",
+	"composerQueue.steerNowTip": "지금 보내기 · 빈 입력창에서 {chord}로 첫 메시지 보내기",
 	"composerQueue.steerNowAria": "지금 보내기: {text}",
 	"composerQueue.editAria": "편집: {text}",
 	"composerQueue.removeAria": "삭제: {text}",
