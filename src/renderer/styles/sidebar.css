@@ -723,16 +723,39 @@ html[data-shell]
 	min-height: 36px;
 }
 
-html[data-shell="phone"]
-	.omp-session-sidebar
-	:is(
-		.omp-device-header,
-		[data-sidebar-group-head],
-		[data-sidebar-device-header],
-		[data-sidebar-chats] .omp-sidebar-head,
-		[data-sidebar-bots] .omp-sidebar-head
-	) {
-	min-height: 44px;
+/* The drawer's 36 px header/search controls and 44 px navigation cells set the pitch. */
+.omp-drawer .omp-sidebar-header {
+	padding-inline: var(--sc-space-2);
+}
+
+.omp-drawer .omp-sidebar-brand {
+	gap: var(--sc-space-1);
+	padding-inline-start: 0;
+}
+
+.omp-drawer .omp-sidebar-controls {
+	gap: var(--sc-space-0-5);
+	padding-block: 0 var(--sc-space-1);
+}
+
+.omp-drawer .omp-sidebar-bot-row {
+	--sc-bot-face: 24px;
+	padding-block: var(--sc-space-0-5);
+}
+
+.omp-drawer .omp-session-sidebar [data-sidebar-bots] {
+	padding-bottom: var(--sc-space-0-5);
+	margin-bottom: var(--sc-space-0-5);
+}
+
+.omp-drawer .omp-session-sidebar [data-sidebar-destinations] {
+	padding-block: var(--sc-space-0-5);
+}
+
+/* Keep accounts scrollable while leaving most of a short drawer for sessions. */
+.omp-drawer .omp-sidebar-usage {
+	max-height: min(9rem, 18dvh);
+	margin-bottom: var(--sc-space-0-5);
 }
 
 html[data-shell="phone"] .omp-sidebar-nav-row {
@@ -740,7 +763,30 @@ html[data-shell="phone"] .omp-sidebar-nav-row {
 }
 
 html[data-shell="phone"][data-input] :is(.omp-session-sidebar, .omp-sidebar-session-rename) {
-	--sc-sidebar-head-h: 44px;
+	--sc-sidebar-head-h: var(--sc-row-touch);
+	--sc-session-pic: 1.5rem;
+}
+
+/* Give the menu its own column across both lines. A button in the metadata line alone
+   used to add its full touch height below the title of every indexed session. */
+.omp-drawer .omp-sidebar-session-row:has([data-sidebar-row-menu]) {
+	padding-inline-end: var(--sc-row-action, 36px);
+}
+
+.omp-drawer .omp-session-row-end:has(> [data-sidebar-row-menu]) {
+	position: static;
+}
+
+html[data-shell] .omp-drawer .omp-sidebar-session-row [data-sidebar-row-menu] {
+	position: absolute;
+	inset: 0 0 0 auto;
+	z-index: var(--sc-z-raised);
+	width: var(--sc-row-action, 36px);
+	height: var(--sc-row-action, 36px);
+	max-height: 100%;
+	margin-block: auto;
+	--hit-gap-x: 0px;
+	--hit-gap-y: 0px;
 }
 
 html[data-input="touch"] .omp-session-sidebar .omp-sidebar-session-row [data-sidebar-row-menu] {

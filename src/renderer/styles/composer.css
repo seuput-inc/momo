@@ -1084,8 +1084,19 @@ html[data-shell="phone"] :is(.omp-composer-add, .omp-composer-mic, .omp-composer
 	height: var(--sc-icon-lg);
 }
 
+html[data-shell="phone"] .omp-next-chip {
+	padding-inline: var(--sc-space-2);
+}
+
 html[data-shell="phone"] [data-composer-field-row] {
-	padding: 6px var(--sc-space-3) 0;
+	--field-inset: var(--sc-space-2);
+	--field-top: var(--sc-space-1-5);
+	padding: var(--field-top) var(--field-inset) 0;
+}
+
+html[data-shell="phone"] .omp-inline-ghost {
+	inset-inline: var(--field-inset);
+	top: var(--field-top);
 }
 
 html[data-shell="phone"] .omp-composer-scroll {
@@ -1139,7 +1150,7 @@ html[data-shell="phone"] .omp-composer-actions {
 html[data-shell="phone"] .omp-composer-region--expanded [data-composer-field-row] {
 	flex: 1 1 auto;
 	min-height: 0;
-	padding: 8px 12px;
+	padding-block-end: var(--field-top);
 }
 
 html[data-shell="phone"] .omp-composer-scroll > .omp-composer-send-cluster {
@@ -1192,13 +1203,13 @@ html[data-shell="phone"] :is(.omp-composer-toolbar, .omp-composer-send-cluster) 
 }
 
 html[data-shell="phone"] .omp-composer-scroll {
-	gap: 10px;
-	--hit-gap-x: 10px;
+	gap: var(--sc-space-1);
+	--hit-gap-x: var(--sc-space-1);
 }
 
 html[data-shell="phone"] .omp-composer-scroll .omp-composer-send-cluster {
-	gap: 8px;
-	--hit-gap-x: 8px;
+	gap: var(--sc-space-1);
+	--hit-gap-x: var(--sc-space-1);
 }
 
 html[data-shell="phone"] .omp-composer-scroll > [data-autopilot-chip-open] {
