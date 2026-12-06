@@ -51,7 +51,7 @@ function closeScopeItems(t: ReturnType<typeof useT>, tabId: string): ContextMenu
 	];
 }
 
-function ActiveSessionActions({ trigger }: { trigger: RefObject<HTMLButtonElement | null> }) {
+function ActiveSessionActions({ trigger, home }: { trigger: RefObject<HTMLButtonElement | null>; home: boolean }) {
 	const t = useT();
 	const streaming = useSessionStore(s => s.isStreaming);
 	const activeTabId = useTabsStore(s => s.activeTabId);
@@ -89,7 +89,7 @@ function ActiveSessionActions({ trigger }: { trigger: RefObject<HTMLButtonElemen
 					align="end"
 					ariaLabel={t("titlebar.actions")}
 					items={[
-						...sessionCommands(t, () => setPanel("rename")),
+						...sessionCommands(t, home ? undefined : () => setPanel("rename")),
 						{
 							id: "project",
 							icon: FolderOpen,
@@ -122,7 +122,7 @@ function ActiveSessionActions({ trigger }: { trigger: RefObject<HTMLButtonElemen
 				ariaLabel={t(panel === "rename" ? "titlebar.rename" : "titlebar.details")}
 				className="w-80 [&_[data-auto-title-error]]:static"
 				onClose={closePanel}
-				open={panel !== null}
+				open={panel !== null && !(home && panel === "rename")}
 				placement="bottom-end"
 			>
 				{panel === "rename" && <SessionRename onDone={closePanel} />}
@@ -222,7 +222,13 @@ export function DesktopSessionTabs() {
 				})}
 				variant="pills"
 			/>
-			{!active.ghost && <ActiveSessionActions key={`${active.id}:${sessionId ?? ""}`} trigger={trigger} />}
+			{!active.ghost && (
+				<ActiveSessionActions
+					key={`${active.id}:${sessionId ?? ""}`}
+					trigger={trigger}
+					home={Boolean(listedRowOf(active)?.homeName)}
+				/>
+			)}
 		</div>
 	);
 }

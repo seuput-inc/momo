@@ -68,7 +68,7 @@ export interface BotItemBrief {
 
 export interface BotContext {
 	/** `firstRun`: the home chat of a bot in its first run (the core's `bot_first_run.rs`), which carries its rules. */
-	bot: { id: string; name: string; paused: boolean; folder: string; firstRun: boolean };
+	bot: { id: string; name: string; paused: boolean; folder: string; home?: string | null; firstRun: boolean };
 	/** Open, unsnoozed items of this bot. */
 	items: BotItemBrief[];
 	/** Items waiting on the owner's answer. */

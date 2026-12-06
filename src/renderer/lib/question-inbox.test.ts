@@ -45,6 +45,7 @@ const item: Item = {
 const session: SessionSummary = {
 	tabId: "tab",
 	sessionPath: "/s/home",
+	title: "첫 인사",
 	cwd: bot.folder,
 	kind: "agent",
 	status: "ready",
@@ -78,6 +79,7 @@ describe("question inbox", () => {
 			t,
 		);
 		expect(new Set(rows.map(row => row.key)).size).toBe(6);
+		expect(rows.filter(row => row.source !== "item").map(row => row.title)).toEqual(Array(4).fill("bots.chats.home"));
 		const groups = groupQuestions(rows);
 		expect(groups).toHaveLength(2);
 		expect(groups[0]?.key).not.toBe(groups[1]?.key);

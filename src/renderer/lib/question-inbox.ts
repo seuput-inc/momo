@@ -117,10 +117,9 @@ export function questionRows(
 						b.sessions.some(candidate => sameSessionPath(candidate, session.sessionPath, pathOptions)) ||
 						sameSessionPath(b.folder, session.cwd, pathOptions)),
 			);
-		const title =
-			session.title ||
-			session.autoTitle ||
-			(sameSessionPath(bot?.home, session.sessionPath, pathOptions) ? t("bots.chats.home") : t("sidebar.untitled"));
+		const title = sameSessionPath(bot?.home, session.sessionPath, pathOptions)
+			? t("bots.chats.home")
+			: session.title || session.autoTitle || t("sidebar.untitled");
 		const project = worktreeFolderSlug(session.cwd);
 		function add(
 			requestId: string | undefined,

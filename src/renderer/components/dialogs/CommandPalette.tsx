@@ -1,3 +1,4 @@
+import { useBotHomeName } from "../../hooks/use-bot-home-name";
 import { useBotsAvailable } from "../../lib/bots-source";
 import { type TabRpc, useTabRpc } from "../../lib/tab-rpc";
 import { useBotsStore } from "../../stores/bots";
@@ -290,12 +291,14 @@ export function CommandPalette() {
 	// Rows backed by a shortcut show the user's remapped chord.
 	const keymapOverrides = useUiStore(state => state.keymapOverrides);
 	const botsAvailable = useBotsAvailable();
+	const fixedTitle = Boolean(useBotHomeName());
 	const bots = useBotsStore(state => state.state.bots);
 	const menuItems = useMemo(
 		() => [
 			...buildCommandMenu(
 				createCommandContext(
 					{
+						fixedTitle,
 						isStreaming,
 						fastModeEnabled,
 						autoCompaction,
@@ -315,6 +318,7 @@ export function CommandPalette() {
 			...(botsAvailable ? botPaletteItems(bots, t) : []),
 		],
 		[
+			fixedTitle,
 			botsAvailable,
 			bots,
 			t,

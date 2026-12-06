@@ -12,6 +12,8 @@ import { normalizeSessionPathKey, type SessionPathMatchOptions } from "./session
  * (`normalizeSessionPathKey`), so a Windows host's `C:\…` and `c:/…` are one folder on every viewer.
  */
 export interface BotRowOwners {
+	/** Whether the owning registry names this session as Home. */
+	isHome(path: string): boolean;
 	/** Each listed chat file's path key → its bot's folder. */
 	chats: ReadonlyMap<string, string>;
 	/** Each bot folder's path key → the folder as the bot names it. */
@@ -29,14 +31,17 @@ export function botRowOwners(
 	}[],
 	options?: SessionPathMatchOptions,
 ): BotRowOwners {
+	const homes = new Set<string>();
 	const chats = new Map<string, string>();
 	const folders = new Map<string, string>();
 	const key = (path: string) => normalizeSessionPathKey(path, options);
 	for (const bot of bots) {
+		if (bot.home) homes.add(key(bot.home));
 		folders.set(key(bot.folder), bot.folder);
 		for (const file of [bot.home, bot.chatHome, ...bot.sessions]) if (file) chats.set(key(file), bot.folder);
 	}
 	return {
+		isHome: path => homes.has(key(path)),
 		chats,
 		folders,
 		...(options ? { options } : {}),

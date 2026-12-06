@@ -91,8 +91,15 @@ export function SessionPickerDialog() {
 	const root = useSidebarProjects(store => store.lists[LOCAL_DEVICE]?.botsRoot);
 	const owners = useMemo(() => botRowOwners(bots.filter(bot => !bot.device)), [bots]);
 	const sessions = useMemo(
-		() => candidates.filter(row => !orphanBotRow(owners, row, root)),
-		[candidates, owners, root],
+		() =>
+			candidates
+				.filter(row => !orphanBotRow(owners, row, root))
+				.map(row =>
+					!row.device && owners.isHome(row.path)
+						? { ...row, title: t("bots.chats.home"), autoTitle: undefined }
+						: row,
+				),
+		[candidates, owners, root, t],
 	);
 	const [scope, setScope] = useState<SessionScope>("global");
 	const [sortMode, setSortMode] = useState<SessionSortMode>("recent");

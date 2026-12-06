@@ -59,6 +59,16 @@ describe("main's agent_control_bot handler", () => {
 		},
 	);
 
+	it("forwards the host's current Home to the live title engine", async () => {
+		const { ctx, request } = context();
+		const payload = command(null);
+		await handlers.agent_control_bot(
+			{ ...payload, context: { ...payload.context, bot: { ...payload.context.bot, home: "/s/home.jsonl" } } },
+			ctx,
+		);
+		expect(request.mock.calls[0]?.[1]).toMatchObject({ bot: { home: "/s/home.jsonl" } });
+	});
+
 	it("forwards an item's several questions, which the bot's turn note lists", async () => {
 		const { ctx, request } = context();
 		await handlers.agent_control_bot(command(null), ctx);

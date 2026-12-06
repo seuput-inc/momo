@@ -167,7 +167,8 @@ describe("SessionPickerDialog listing", () => {
 			]);
 			await mount();
 			expect(rows()).toHaveLength(2);
-			expect(rows().join(" ")).toContain("Live bot");
+			expect(rows().join(" ")).toContain(translate("bots.chats.home"));
+			expect(rows().join(" ")).not.toContain("Live bot");
 			expect(rows().join(" ")).toContain("Moved conversation");
 		} finally {
 			await act(async () => {
