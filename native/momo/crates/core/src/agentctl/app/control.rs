@@ -784,6 +784,22 @@ impl<P: AppPorts> Ctx<P> {
         Ok(self.app.ports.invoke(&self.caller, &channel, &args).await?)
     }
 
+    /// An account or orchestration channel (`AppPorts.accounts`) on this computer, or on the paired computer `device`
+    /// names; `channel` must list the running action in the channel table.
+    pub async fn accounts(
+        &self,
+        channel: &str,
+        args: Vec<Value>,
+        device: Option<&str>,
+    ) -> Result<Value, Fault> {
+        let channel = self.channel(channel)?;
+        Ok(self
+            .app
+            .ports
+            .accounts(&self.caller, device, &channel, &args)
+            .await?)
+    }
+
     /// Calls a fire-and-forget channel's handler.
     pub fn fire(&self, channel: &str, args: Vec<Value>) -> Result<(), Fault> {
         let channel = self.channel(channel)?;

@@ -88,6 +88,13 @@ class FakePorts implements AppPorts {
 			return { version: "9.9.9", update: { state: this.host.desktopState } };
 		return [];
 	};
+	/** `AppPorts.accounts` calls, and what each channel answers. */
+	accountCalls: { device: string | null; channel: string; args: readonly unknown[] }[] = [];
+	accountAnswers: Record<string, unknown> = {};
+	accounts = async (_tab: string, device: string | null, channel: string, args: readonly unknown[]) => {
+		this.accountCalls.push({ device, channel, args });
+		return this.accountAnswers[channel] ?? null;
+	};
 	fire = (_tab: string, channel: string, args: readonly unknown[]): void => {
 		this.invoked.push({ channel, args });
 	};
@@ -1327,25 +1334,15 @@ describe("models.list", () => {
 				model("agg", "x-three"),
 			],
 		};
-		ports.rpcData.get_model_roles = {
-			roles: [
-				{ id: "default", model: "prov-a/model-a", effective: { model: "prov-a/model-a", source: "configured" } },
-				{ id: "smol", effective: { model: "prov-b/model-c", source: "fallback", via: "default" } },
-				{ id: "plan", effective: { source: "none" } },
-			],
-			candidateModels: [],
-		};
 	};
 
-	it("prints the role assignments, then only signed-in providers' models and what it left out", async () => {
+	it("prints only signed-in providers' models and what it left out, never the old omp model roles", async () => {
 		const ports = new FakePorts();
 		catalogOn(ports);
 		const text = await new AppControl(ports).run(CALLER, "models.list", {});
-		expect(ports.rpcs).toContainEqual({ type: "get_model_roles", compact: true });
-		expect(text).toContain("- default: prov-a/model-a");
-		expect(text).toContain("- smol: prov-b/model-c");
-		expect(text).toContain("- plan: (none)");
-		expect(text.indexOf("default: prov-a/model-a")).toBeLessThan(text.indexOf("- prov-a/model-b"));
+		expect(ports.rpcs).toEqual([{ type: "get_providers" }]);
+		expect(text).not.toContain("Model roles");
+		expect(text).toContain("- prov-a/model-a");
 		expect(text).toContain("- prov-a/model-b");
 		expect(text).toContain("- prov-b/model-c");
 		expect(text).not.toContain("x-one");
@@ -1379,7 +1376,6 @@ describe("models.list", () => {
 			providers: [{ id: "agg", name: "Aggregator", authenticated: true }],
 			models: Array.from({ length: 650 }, (_, index) => ({ provider: "agg", id: `m-${index}` })),
 		};
-		ports.rpcData.get_model_roles = { roles: [], candidateModels: [] };
 		const control = new AppControl(ports);
 		const short = await control.run(CALLER, "models.list", {});
 		expect(short.split("\n").length).toBeLessThan(50);
@@ -1390,23 +1386,48 @@ describe("models.list", () => {
 });
 
 describe("a named device", () => {
-	it("sends usage.read, models.list and models.set_role to that computer's omp, never the caller's", async () => {
+	it("sends usage.read and models.list to that computer's omp, and orchestration.* to its core, never the caller's", async () => {
 		const ports = new FakePorts();
+		ports.accountAnswers = {
+			"accounts:list": { revision: 1, accounts: [] },
+			"orchestration:get": {
+				revision: 2,
+				config: { fallback: { enabled: false, triggers: [], defaultChain: [], roleChains: {} } },
+			},
+			"orchestration:update": { ok: true, revision: 3, config: { rotateOnUsageLimit: true } },
+		};
 		const control = new AppControl(ports);
 		await control.run(CALLER, "usage.read", { refresh: true, device: "Studio" });
 		await control.run(CALLER, "models.list", { device: "Studio", all: true });
-		await control.run(CALLER, "models.set_role", { role: "slow", modelId: "prov/model-a", device: "Studio" });
+		expect(await control.run(CALLER, "orchestration.get", { device: "Studio" })).toContain(
+			"Orchestration on Studio (revision 2).",
+		);
+		await control.run(CALLER, "orchestration.set", { rotateOnUsageLimit: true, device: "Studio" });
 		expect(ports.rpcOns).toEqual([
 			{ device: "Studio", command: { type: "get_usage", refresh: true } },
-			{ device: "Studio", command: { type: "get_model_roles", compact: true } },
 			{ device: "Studio", command: { type: "get_providers" } },
-			{ device: "Studio", command: { type: "set_model_role", role: "slow", modelId: "prov/model-a" } },
 		]);
 		expect(ports.rpcs).toEqual([]);
+		expect(ports.accountCalls.map(call => [call.device, call.channel])).toEqual([
+			["Studio", "accounts:list"],
+			["Studio", "orchestration:get"],
+			["Studio", "accounts:list"],
+			["Studio", "orchestration:get"],
+			["Studio", "orchestration:update"],
+		]);
+		expect(ports.accountCalls.at(-1)?.args).toEqual([
+			{
+				expectedRevision: 2,
+				config: {
+					rotateOnUsageLimit: true,
+					fallback: { enabled: false, triggers: [], defaultChain: [], roleChains: {} },
+				},
+			},
+		]);
 
-		await control.run(CALLER, "models.set_role", { role: "slow", modelId: "prov/model-a" });
-		expect(ports.rpcs).toEqual([{ type: "set_model_role", role: "slow", modelId: "prov/model-a" }]);
-		expect(ports.rpcOns).toHaveLength(4);
+		await control.run(CALLER, "orchestration.get", {});
+		expect(ports.accountCalls.at(-1)?.device).toBeNull();
+		await expect(control.run(CALLER, "models.set_role", { role: "slow", modelId: "prov/model-a" })).rejects.toThrow();
 	});
 
 	it("checks the tier before it sends anything to the device", async () => {

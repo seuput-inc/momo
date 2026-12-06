@@ -198,6 +198,46 @@ fn to_ipc_value<T: serde::Serialize>(value: &T) -> Result<Option<Value>, Fault> 
         .map_err(|err| Fault::new("internal", err.to_string()))
 }
 
+/// `momo_app`'s `orchestration.*` actions on this computer: the same `accounts:list`, `orchestration:get` and
+/// `orchestration:update` answers Settings › Orchestration reads, over the registry main's accounts bridge uses.
+pub(crate) fn agent_call(channel: &str, args: &[Value]) -> Result<Value, Fault> {
+    let reg = super::shared_registry();
+    let answer = match channel {
+        "accounts:list" => {
+            let list = reg
+                .list()
+                .map_err(|err| Fault::new("corrupt_accounts_store", err))?;
+            reg.backfill_claude(&list);
+            to_ipc_value(&list)?
+        }
+        "orchestration:get" => to_ipc_value(
+            &reg.orchestration_get()
+                .map_err(|err| Fault::new("corrupt_orchestration_store", err))?,
+        )?,
+        "orchestration:update" => {
+            let raw = args.first().filter(|v| !v.is_null()).ok_or_else(|| {
+                Fault::new(
+                    "invalid_params",
+                    "orchestration:update requires a JSON object argument",
+                )
+            })?;
+            let (config, expected_revision) = parse_orchestration_update_value(raw)?;
+            let response = reg.orchestration_update_checked(config, expected_revision);
+            if response.ok {
+                notify_orchestration_changed(&reg);
+            }
+            to_ipc_value(&response)?
+        }
+        other => {
+            return Err(Fault::new(
+                "invalid_params",
+                format!("{other} is no orchestration channel"),
+            ));
+        }
+    };
+    Ok(answer.unwrap_or(Value::Null))
+}
+
 /// Registers `accounts.*`, `orchestration.*`, and `tabs.setSelection` JSON-RPC methods on [`Registry`].
 pub fn register(registry: &mut Registry) {
     registry.add("accounts.list", rpc_accounts_list);

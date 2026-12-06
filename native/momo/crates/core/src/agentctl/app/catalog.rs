@@ -177,9 +177,10 @@ pub fn shipped<P: AppPorts>() -> Registry<P> {
     let mut actions: Vec<Action<P>> = vec![
         action("settings.get", "settings", r##"Read the current value of settings rows (ids as momo_app_list shows after "settings."); all rows when ids is omitted. Secrets are never shown."##, json!({"type":"object","properties":{"ids":{"type":"array","items":{"type":"string","maxLength":100},"maxItems":80}},"additionalProperties":false}), Tier::Read, |ctx, args| Box::pin(h_settings_get(ctx, args))),
         action("usage.read", "usage", r##"Provider usage and quota windows of the signed-in accounts (what the Usage view shows): each window under its own label with percent used and reset time, and the account's saved resets. refresh asks the providers now. device reads another computer's accounts."##, json!({"type":"object","properties":{"refresh":{"type":"boolean"},"device":{"type":"string","minLength":1,"maxLength":200,"description":"A paired computer by name or id as momo_sessions lists it, or \"local\"; omit for the omp of your own session."}},"additionalProperties":false}), Tier::Read, |ctx, args| Box::pin(h_usage_read(ctx, args))),
-        action("models.list", "models", r##"The model role assignments, then the models of the providers that have a signed-in account (each provider's first 40). provider (id), query (words of provider/id) or all: true list whole catalogs, also of the providers without an account (an aggregator's runs to hundreds). device lists another computer's."##, json!({"type":"object","properties":{"provider":{"type":"string","minLength":1,"maxLength":100},"query":{"type":"string","minLength":1,"maxLength":100},"all":{"type":"boolean"},"device":{"type":"string","minLength":1,"maxLength":200,"description":"A paired computer by name or id as momo_sessions lists it, or \"local\"; omit for the omp of your own session."}},"additionalProperties":false}), Tier::Read, |ctx, args| Box::pin(h_models_list(ctx, args))),
+        action("models.list", "models", r##"The models of the providers that have a signed-in account (each provider's first 40). provider (id), query (words of provider/id) or all: true list whole catalogs, also of the providers without an account (an aggregator's runs to hundreds). device lists another computer's. Which models the coordinator, workers, review, fast helper and design run on: orchestration.get."##, json!({"type":"object","properties":{"provider":{"type":"string","minLength":1,"maxLength":100},"query":{"type":"string","minLength":1,"maxLength":100},"all":{"type":"boolean"},"device":{"type":"string","minLength":1,"maxLength":200,"description":"A paired computer by name or id as momo_sessions lists it, or \"local\"; omit for the omp of your own session."}},"additionalProperties":false}), Tier::Read, |ctx, args| Box::pin(h_models_list(ctx, args))),
         action("models.set", "models", r##"Switch this session's model."##, json!({"type":"object","properties":{"provider":{"type":"string","minLength":1,"maxLength":100},"modelId":{"type":"string","minLength":1,"maxLength":200}},"required":["provider","modelId"],"additionalProperties":false}), Tier::Change, |ctx, args| Box::pin(h_models_set(ctx, args))),
-        action("models.set_role", "models", r##"Assign a model to a model role (default, slow, smol, plan, task, ...); omit modelId to clear the role. device sets it in another computer's omp."##, json!({"type":"object","properties":{"role":{"type":"string","minLength":1,"maxLength":60},"modelId":{"type":"string","minLength":1,"maxLength":200},"device":{"type":"string","minLength":1,"maxLength":200,"description":"A paired computer by name or id as momo_sessions lists it, or \"local\"; omit for the omp of your own session."}},"required":["role"],"additionalProperties":false}), Tier::Change, |ctx, args| Box::pin(h_models_set_role(ctx, args))),
+        action("orchestration.get", "orchestration", r##"Settings › Orchestration: each role's model pool (coordinator, worker, review, fastHelper, design) with every model's reasoning effort, the automatic fallback (on/off, triggers, chains) and the switch to another account on a usage limit, then the registered accounts with their models and efforts (the first 25 per account; account lists one account's all). device reads a paired computer's."##, json!({"type":"object","properties":{"account":{"type":"string","minLength":1,"maxLength":200,"description":"An account id: list all of its models."},"device":{"type":"string","minLength":1,"maxLength":200,"description":"A paired computer by name or id as momo_sessions lists it, or \"local\"; omit for the computer your session runs on."}},"additionalProperties":false}), Tier::Read, |ctx, args| Box::pin(super::orchestration::h_orchestration_get(ctx, args))),
+        action("orchestration.set", "orchestration", r##"Change Settings › Orchestration. role with models (accountId:modelId as orchestration.get lists them, tried in order; [] empties the role, which then runs on the calling session's model) and/or effort (auto, off, a level the models offer, or default) sets that role's pool. fallback turns automatic fallback on or off, fallbackTriggers sets when it fires, fallbackChain sets the default chain (with role: that role's own chain; [] removes it). rotateOnUsageLimit switches accounts on a usage limit. device changes a paired computer's."##, json!({"type":"object","properties":{"role":{"type":"string","enum":["defaultCoordinator","worker","review","fastHelper","design"]},"models":{"type":"array","items":{"type":"string","maxLength":300},"maxItems":8},"effort":{"type":"string","minLength":1,"maxLength":30},"fallback":{"type":"boolean"},"fallbackTriggers":{"type":"array","items":{"type":"string","enum":["rate_limit","quota_exhausted","auth_error","overloaded","unavailable"]},"maxItems":5},"fallbackChain":{"type":"array","items":{"type":"string","maxLength":300},"maxItems":8},"rotateOnUsageLimit":{"type":"boolean"},"device":{"type":"string","minLength":1,"maxLength":200,"description":"A paired computer by name or id as momo_sessions lists it, or \"local\"; omit for the computer your session runs on."}},"additionalProperties":false}), Tier::Change, |ctx, args| Box::pin(super::orchestration::h_orchestration_set(ctx, args))),
         action("omp_settings.get", "omp", r##"Read stock omp settings (the ones omp itself lists, e.g. retry.fallbackChains, retry.fallbackOn, compaction.thresholdTokens): paths = exact paths, query = words from a path, label or description. device reads another computer's omp. Credentials and the approval, security, memory and computer-use settings are never shown."##, json!({"type":"object","properties":{"paths":{"type":"array","items":{"type":"string","maxLength":200},"maxItems":40},"query":{"type":"string","minLength":1,"maxLength":100},"device":{"type":"string","minLength":1,"maxLength":200,"description":"A paired computer by name or id as momo_sessions lists it, or \"local\"; omit for the omp of your own session."}},"additionalProperties":false}), Tier::Read, |ctx, args| Box::pin(h_omp_settings_get(ctx, args))),
         action("omp_settings.set", "omp", r##"Write one stock omp setting by its exact path (find it with omp_settings.get query). value must fit the setting's type (true/false, number, one of its options, a list, or an object for a record such as retry.fallbackChains). device writes another computer's omp. One step back with app.undo. Credentials and the approval, security, memory and computer-use settings are refused."##, json!({"type":"object","properties":{"path":{"type":"string","minLength":1,"maxLength":200},"value":{"type":"json"},"device":{"type":"string","minLength":1,"maxLength":200,"description":"A paired computer by name or id as momo_sessions lists it, or \"local\"; omit for the omp of your own session."}},"required":["path","value"],"additionalProperties":false}), Tier::Change, |ctx, args| Box::pin(h_omp_settings_set(ctx, args))),
         action("omp.bridge_health", "omp", r##"What Momo's bridge self-check found for each omp version running on the computer this session runs on (a paired host's own when it runs there): whether every Momo action works with it, and each unavailable action with the omp internals it lacks."##, json!({"type":"object","properties":{},"additionalProperties":false}), Tier::Read, |ctx, args| Box::pin(h_omp_bridge_health(ctx, args))),
@@ -777,56 +778,6 @@ fn describe_usage(data: &Value, now: f64, device: Option<&str>) -> String {
             .map(|report| describe_report(report, now, credit_spend)),
     );
     lines.join("\n")
-}
-
-/// One line per model role: what it really runs on, and how (a fallback, the session's own model, a model that is gone).
-fn describe_roles(data: &Value) -> Vec<String> {
-    records(fields(Some(data)).get("roles"))
-        .iter()
-        .map(|role| {
-            let effective = fields(role.get("effective"));
-            let model = first_text(&[
-                text_of(effective.get("model")),
-                text_of(role.get("model")),
-                "(none)",
-            ]);
-            let source = text_of(effective.get("source"));
-            let via = text_of(effective.get("via"));
-            let how = match source {
-                "fallback" => format!(
-                    "fallback{}",
-                    if via.is_empty() {
-                        String::new()
-                    } else {
-                        format!(" via {via}")
-                    }
-                ),
-                "session" => "the session's model".to_string(),
-                _ => String::new(),
-            };
-            let notes: Vec<String> = [
-                how,
-                if effective.get("unavailable") == Some(&Value::Bool(true)) {
-                    "not available".into()
-                } else {
-                    String::new()
-                },
-                text_of(effective.get("thinkingLevel")).to_string(),
-            ]
-            .into_iter()
-            .filter(|note| !note.is_empty())
-            .collect();
-            format!(
-                "- {}: {model}{}",
-                text_of(role.get("id")),
-                if notes.is_empty() {
-                    String::new()
-                } else {
-                    format!(" ({})", notes.join(", "))
-                }
-            )
-        })
-        .collect()
 }
 
 struct ListedModel {
@@ -1451,23 +1402,10 @@ async fn h_models_list<P: AppPorts>(ctx: Ctx<P>, args: Args) -> Done {
         query: str_arg(&args, "query").unwrap_or("").to_string(),
         all: args.get("all") == Some(&Value::Bool(true)),
     };
-    let mut out: Vec<String> = Vec::new();
-    if filter.provider.is_empty() && filter.query.is_empty() {
-        // An omp older than the role contract answers an error; the models are still worth listing.
-        let roles = match ctx
-            .rpc(json!({"type": "get_model_roles", "compact": true}), device)
-            .await
-        {
-            Ok(data) => describe_roles(&data),
-            Err(error) => vec![format!("(roles unavailable: {})", error.message)],
-        };
-        out.push("Model roles:".into());
-        out.extend(roles);
-        out.push(String::new());
-    }
     let catalog = ctx.rpc(json!({"type": "get_providers"}), device).await?;
-    out.extend(describe_models(&catalog, &filter));
-    Ok(ActionResult::text(out.join("\n")))
+    Ok(ActionResult::text(
+        describe_models(&catalog, &filter).join("\n"),
+    ))
 }
 
 async fn h_models_set<P: AppPorts>(ctx: Ctx<P>, args: Args) -> Done {
@@ -1482,31 +1420,6 @@ async fn h_models_set<P: AppPorts>(ctx: Ctx<P>, args: Args) -> Done {
         "Model",
         "모델",
         value,
-    ))
-}
-
-async fn h_models_set_role<P: AppPorts>(ctx: Ctx<P>, args: Args) -> Done {
-    let model_id = str_arg(&args, "modelId");
-    let device = device_of(&args);
-    let role = arg(&args, "role");
-    ctx.rpc(
-        json!({"type": "set_model_role", "role": role, "modelId": model_id}),
-        device,
-    )
-    .await?;
-    let on = device.map_or(String::new(), |device| format!(" on {device}"));
-    let what = match model_id {
-        Some(model) => format!("Role {role} now uses {model}"),
-        None => format!("Role {role} cleared"),
-    };
-    Ok(ActionResult::changed(
-        format!("{what}{on}."),
-        format!("Model role {role}{on}"),
-        format!(
-            "모델 역할 {role}{}",
-            device.map_or(String::new(), |device| format!(" ({device})"))
-        ),
-        model_id.unwrap_or("(cleared)"),
     ))
 }
 
