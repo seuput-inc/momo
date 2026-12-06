@@ -13,7 +13,14 @@ import {
 } from "../../../lib/composer-actions";
 import { composerListening } from "../../../lib/composer-handoff";
 import { dropReferencedPastes } from "../../../lib/paste-blobs";
-import { appendToDraft, type ComposerImage, type ComposerStore, prependToDraft } from "../../../stores/composer";
+import {
+	appendToDraft,
+	type ComposerImage,
+	type ComposerStore,
+	offsetPictureReferences,
+	prependToDraft,
+	useComposerStore,
+} from "../../../stores/composer";
 import { sessionRuntimeStore } from "../../../stores/session-runtime-context";
 import { useTabsStore } from "../../../stores/tabs";
 import { fileMentionFor } from "./composer-files";
@@ -59,19 +66,16 @@ export function useComposerEvents({
 				}>
 			).detail;
 			if ((detail?.tabId ?? useTabsStore.getState().activeTabId) !== runtimeTabId) return;
-			const next = detail?.text;
 			const restoredImages = detail?.images ?? [];
-			if (!next && restoredImages.length === 0) return;
+			if (!detail?.text && restoredImages.length === 0) return;
+			const composer = (sessionRuntimeStore<ComposerStore>(runtimeTabId, "composer") ?? useComposerStore).getState();
+			const next = offsetPictureReferences(detail?.text ?? "", restoredImages.length, composer.pictureSlots.length);
 			// The editor dialog writes back fully-inline text — consume the blobs.
-			if (detail?.clearPastes)
-				dropReferencedPastes(sessionRuntimeStore<ComposerStore>(runtimeTabId, "composer")?.getState().draft ?? "");
+			if (detail?.clearPastes) dropReferencedPastes(composer.draft);
 			if (next) {
 				// prepend (dequeue restore, review notes): the text goes ahead of any draft, TUI-style; append (a quote):
 				// after it; otherwise replace (starter cards, history recall).
-				const current =
-					textareaRef.current?.value ??
-					sessionRuntimeStore<ComposerStore>(runtimeTabId, "composer")?.getState().draft ??
-					"";
+				const current = textareaRef.current?.value ?? composer.draft;
 				const placed = detail?.prepend
 					? prependToDraft(next, current)
 					: detail?.append
