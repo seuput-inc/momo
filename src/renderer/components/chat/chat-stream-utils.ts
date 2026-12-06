@@ -4,6 +4,7 @@
  * ChatStream.tsx so the renderer keeps only its UI and state wiring.
  */
 
+import { isSilentMailReceipt, MAIL_CUSTOM_TYPE } from "../../../../resources/gui-bridge/agent-control-contracts";
 import { A2UI_TOOL } from "../../../../resources/gui-bridge/modes/a2ui-contracts";
 import { asyncResultJobs } from "../../../shared/async-results";
 import type { AgentMessage, MessageContent } from "../../../shared/rpc-types";
@@ -312,6 +313,8 @@ export function isVisibleTranscriptMessage(message: AgentMessage): boolean {
 	// Stock's `notify` sends matching output to the agent. The job's outcome arrives separately as an async-result.
 	if (message.role === "custom" && message.customType === "async-notify") return false;
 	if ((message.role === "custom" || message.role === "hookMessage") && message.display === false) return false;
+	if (message.role === "custom" && message.customType === MAIL_CUSTOM_TYPE && isSilentMailReceipt(message.details))
+		return false;
 	if (
 		message.role === "user" ||
 		message.role === "bashExecution" ||

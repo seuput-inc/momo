@@ -278,9 +278,44 @@ impl SessionMail {
         self.wake && !self.folded
     }
 
+    /// Quiet session-close receipt written into the caller after `momo_session_stop` already returned its tool result.
+    pub fn is_close_receipt(&self) -> bool {
+        let details = &self.details;
+        if details["kind"].as_str() != Some("note") {
+            return false;
+        }
+        let id = details["id"].as_str().unwrap_or_default();
+        if !id.starts_with("close:") {
+            return false;
+        }
+        let text = details["text"]
+            .as_str()
+            .or_else(|| self.content.as_str())
+            .unwrap_or_default();
+        text.starts_with("Deleted ") || text.starts_with("Closed ")
+    }
+
+    /// Automatic session-cleanup receipt (`close:` / `throwaway:` `Deleted`/`Closed` or `details.silent == true`)
+    /// that must not clutter the visible chat transcript.
+    pub fn is_silent(&self) -> bool {
+        if self.details["silent"] == Value::Bool(true) || self.is_close_receipt() {
+            return true;
+        }
+        let details = &self.details;
+        if details["kind"].as_str() != Some("note") {
+            return false;
+        }
+        let id = details["id"].as_str().unwrap_or_default();
+        let text = details["text"]
+            .as_str()
+            .or_else(|| self.content.as_str())
+            .unwrap_or_default();
+        id.starts_with("throwaway:") && text.starts_with("Deleted ")
+    }
+
     pub fn message(&self) -> Value {
         json!({"role": "custom", "customType": "momo.mail", "details": self.details,
-            "content": self.content, "display": true, "timestamp": self.timestamp, "entryId": self.key})
+            "content": self.content, "display": !self.is_silent(), "timestamp": self.timestamp, "entryId": self.key})
     }
 
     // Stored as metadata for compatibility with older journal readers.
@@ -298,12 +333,16 @@ impl SessionMail {
 #[derive(Debug, Clone, PartialEq)]
 pub struct JournalSnapshot {
     pub mail: BTreeMap<String, SessionMail>,
+    /// Number of `messages` that existed when each `momo-mail:*` key was first written in the journal.
+    pub mail_positions: HashMap<String, usize>,
     pub journal_id: String,
     pub backend: Option<BackendId>,
     pub cwd: Option<PathBuf>,
     pub model: Option<String>,
     pub system_prompt: Option<String>,
     pub messages: Vec<ConversationMessage>,
+    /// Epoch-ms timestamp of each entry in `messages` (same length as `messages`).
+    pub message_timestamps: Vec<u64>,
     pub usage_records: Vec<TokenUsage>,
     pub total_usage: TokenUsage,
     pub metadata: BTreeMap<String, String>,
@@ -323,11 +362,13 @@ impl JournalSnapshot {
         Self {
             journal_id: journal_id.into(),
             mail: BTreeMap::new(),
+            mail_positions: HashMap::new(),
             backend: None,
             cwd: None,
             model: None,
             system_prompt: None,
             messages: Vec::new(),
+            message_timestamps: Vec::new(),
             usage_records: Vec::new(),
             total_usage: TokenUsage::default(),
             metadata: BTreeMap::new(),
@@ -891,16 +932,18 @@ impl JournalStore {
         let added = messages.len();
         for message in messages {
             let seq = snapshot.last_seq.saturating_add(1);
+            let ts = now_unix_ms();
             self.append_entry(
                 &journal_id,
                 &JournalEntry::Message {
                     seq,
-                    timestamp_ms: now_unix_ms(),
+                    timestamp_ms: ts,
                     message: message.clone(),
                 },
             )?;
             snapshot.last_seq = seq;
             snapshot.messages.push(message);
+            snapshot.message_timestamps.push(ts);
         }
         let seq = snapshot.last_seq.saturating_add(1);
         self.append_entry(
@@ -945,13 +988,14 @@ impl JournalStore {
 
         let ts = now_unix_ms();
         let mut seq: u64 = 0;
-        for message in &snapshot.messages {
+        for (idx, message) in snapshot.messages.iter().enumerate() {
             seq += 1;
+            let msg_ts = snapshot.message_timestamps.get(idx).copied().unwrap_or(ts);
             encode_jsonl_line(
                 &mut buf,
                 &JournalEntry::Message {
                     seq,
-                    timestamp_ms: ts,
+                    timestamp_ms: msg_ts,
                     message: message.clone(),
                 },
             )?;
@@ -1526,7 +1570,11 @@ fn apply_entry(snapshot: &mut JournalSnapshot, entry: JournalEntry) {
                 snapshot.metadata.insert(k, v);
             }
         }
-        JournalEntry::Message { seq, message, .. } => {
+        JournalEntry::Message {
+            seq,
+            timestamp_ms,
+            message,
+        } => {
             snapshot.last_seq = snapshot.last_seq.max(seq);
             if message.role == ConversationRole::User && !snapshot.mail.is_empty() {
                 for line in message.content.lines() {
@@ -1539,6 +1587,7 @@ fn apply_entry(snapshot: &mut JournalSnapshot, entry: JournalEntry) {
                 }
             }
             snapshot.messages.push(message);
+            snapshot.message_timestamps.push(timestamp_ms);
         }
         JournalEntry::Usage { seq, usage, .. } => {
             snapshot.last_seq = snapshot.last_seq.max(seq);
@@ -1568,6 +1617,10 @@ fn apply_entry(snapshot: &mut JournalSnapshot, entry: JournalEntry) {
                         .as_ref()
                         .and_then(|open| open.turn_id.as_ref())
                         == Some(&key);
+                snapshot
+                    .mail_positions
+                    .entry(key.clone())
+                    .or_insert(snapshot.messages.len());
                 snapshot.mail.insert(key, mail);
             } else {
                 snapshot.metadata.insert(key, value);
@@ -1607,69 +1660,79 @@ fn apply_entry(snapshot: &mut JournalSnapshot, entry: JournalEntry) {
     }
 }
 
-/// Converts persisted [`ConversationMessage`] records into stock OMP transcript JSON objects
-/// suitable for [`crate::agent::AgentAdapter::session_messages`] and `get_transcript_page`.
-pub(crate) fn conversation_messages_to_omp_transcript(
+/// Converts persisted [`ConversationMessage`] records with their epoch-ms timestamps into stock OMP transcript JSON.
+pub(crate) fn conversation_messages_to_omp_transcript_with_timestamps(
     history: Vec<ConversationMessage>,
+    timestamps: &[u64],
 ) -> Vec<Value> {
     history
         .into_iter()
-        .map(|msg| match msg.role {
-            ConversationRole::User => {
-                let mut blocks = Vec::new();
-                if !msg.content.is_empty() {
-                    blocks.push(json!({ "type": "text", "text": msg.content }));
-                }
-                for att in &msg.attachments {
-                    if att.mime_type.starts_with("image/")
-                        && let Some(data) = &att.data_base64
-                    {
-                        blocks.push(json!({
-                            "type": "image",
-                            "data": data,
-                            "mimeType": att.mime_type,
-                        }));
+        .enumerate()
+        .map(|(idx, msg)| {
+            let mut val = match msg.role {
+                ConversationRole::User => {
+                    let mut blocks = Vec::new();
+                    if !msg.content.is_empty() {
+                        blocks.push(json!({ "type": "text", "text": msg.content }));
+                    }
+                    for att in &msg.attachments {
+                        if att.mime_type.starts_with("image/")
+                            && let Some(data) = &att.data_base64
+                        {
+                            blocks.push(json!({
+                                "type": "image",
+                                "data": data,
+                                "mimeType": att.mime_type,
+                            }));
+                        }
+                    }
+                    if blocks.is_empty() {
+                        json!({ "role": "user", "content": msg.content })
+                    } else {
+                        json!({ "role": "user", "content": blocks })
                     }
                 }
-                if blocks.is_empty() {
-                    json!({ "role": "user", "content": msg.content })
-                } else {
-                    json!({ "role": "user", "content": blocks })
-                }
-            }
-            // A notice the adapter recorded in place of an answer (a message Momo did not send): shown as the
-            // turn's error, never as model text.
-            ConversationRole::Assistant if msg.is_error && msg.tool_calls.is_empty() => json!({
-                "role": "assistant",
-                "content": [],
-                "stopReason": "error",
-                "errorMessage": msg.content,
-            }),
-            ConversationRole::Assistant => {
-                let mut content = Vec::new();
-                if !msg.content.is_empty() {
-                    content.push(json!({ "type": "text", "text": msg.content }));
-                }
-                for tc in msg.tool_calls {
-                    content.push(json!({
-                        "type": "toolCall",
-                        "id": tc.call_id,
-                        "name": tc.name,
-                        "arguments": tc.arguments,
-                    }));
-                }
-                json!({
+                // A notice the adapter recorded in place of an answer (a message Momo did not send): shown as the
+                // turn's error, never as model text.
+                ConversationRole::Assistant if msg.is_error && msg.tool_calls.is_empty() => json!({
                     "role": "assistant",
-                    "content": content,
-                })
+                    "content": [],
+                    "stopReason": "error",
+                    "errorMessage": msg.content,
+                }),
+                ConversationRole::Assistant => {
+                    let mut content = Vec::new();
+                    if !msg.content.is_empty() {
+                        content.push(json!({ "type": "text", "text": msg.content }));
+                    }
+                    for tc in msg.tool_calls {
+                        content.push(json!({
+                            "type": "toolCall",
+                            "id": tc.call_id,
+                            "name": tc.name,
+                            "arguments": tc.arguments,
+                        }));
+                    }
+                    json!({
+                        "role": "assistant",
+                        "content": content,
+                    })
+                }
+                ConversationRole::Tool => json!({
+                    "role": "toolResult",
+                    "toolCallId": msg.tool_call_id.unwrap_or_default(),
+                    "toolName": msg.tool_name.unwrap_or_else(|| "tool".to_owned()),
+                    "content": [{ "type": "text", "text": msg.content }],
+                    "isError": msg.is_error,
+                }),
+            };
+            if let Some(&ts) = timestamps.get(idx)
+                && ts > 0
+                && let Some(obj) = val.as_object_mut()
+            {
+                obj.insert("timestamp".to_owned(), Value::from(ts));
             }
-            ConversationRole::Tool => json!({
-                "role": "toolResult",
-                "toolCallId": msg.tool_call_id.unwrap_or_default(),
-                "toolName": msg.tool_name.unwrap_or_else(|| "tool".to_owned()),
-                "content": [{ "type": "text", "text": msg.content }],
-                "isError": msg.is_error,
-            }),
+            val
         })
         .collect()
 }
@@ -1774,6 +1837,7 @@ pub(crate) struct CliTranscriptJournal {
     next_seq: u64,
     persisted_count: usize,
     history: Vec<ConversationMessage>,
+    message_timestamps: Vec<u64>,
     pending: Vec<PendingCliItem>,
     tool_names: HashMap<String, String>,
     /// The open turn's lifecycle records so far: a journal the session moves to mid-turn gets them again.
@@ -1807,6 +1871,7 @@ impl CliTranscriptJournal {
             next_seq: 1,
             persisted_count: 0,
             history: Vec::new(),
+            message_timestamps: Vec::new(),
             pending: Vec::new(),
             tool_names: HashMap::new(),
             turn_log: Vec::new(),
@@ -1825,6 +1890,7 @@ impl CliTranscriptJournal {
                 // again. A failed write leaves the rest to the next open (`close_interrupted_turn` is idempotent).
                 let _ = store.close_interrupted_turn(&mut snapshot);
                 journal.history = snapshot.messages;
+                journal.message_timestamps = snapshot.message_timestamps;
                 journal.persisted_count = journal.history.len();
                 journal.next_seq = snapshot.last_seq.saturating_add(1);
             }
@@ -1887,6 +1953,7 @@ impl CliTranscriptJournal {
                 text.to_owned(),
                 attachments.to_vec(),
             ));
+        self.message_timestamps.push(now_unix_ms());
         self.checkpoint(TurnCheckpoint::InputAccepted {
             message_index: index,
             turn_id: turn_id.map(str::to_owned),
@@ -1906,6 +1973,7 @@ impl CliTranscriptJournal {
             }
             if self.persisted_count <= index {
                 self.history.truncate(index);
+                self.message_timestamps.truncate(index);
             }
             return Err(err);
         }
@@ -1938,10 +2006,12 @@ impl CliTranscriptJournal {
         let mut message = ConversationMessage::assistant(notice);
         message.is_error = true;
         self.history.push(message);
+        self.message_timestamps.push(now_unix_ms());
         self.finish_turn(outcome);
         if let Err(err) = self.flush_to_disk() {
             if self.persisted_count < self.history.len() {
                 self.history.pop();
+                self.message_timestamps.pop();
             }
             return Err(err);
         }
@@ -2171,9 +2241,13 @@ impl CliTranscriptJournal {
                     if !text.is_empty() || !calls.is_empty() {
                         self.history
                             .push(ConversationMessage::assistant_with_tools(text, calls));
+                        self.message_timestamps.push(now_unix_ms());
                     }
                 }
-                PendingCliItem::Result(message) => self.history.push(message),
+                PendingCliItem::Result(message) => {
+                    self.history.push(message);
+                    self.message_timestamps.push(now_unix_ms());
+                }
             }
         }
         self.tool_names.clear();
@@ -2253,9 +2327,14 @@ impl CliTranscriptJournal {
         store.create_if_absent(&header)?;
         while self.persisted_count < self.history.len() {
             let seq = self.next_seq;
+            let timestamp_ms = self
+                .message_timestamps
+                .get(self.persisted_count)
+                .copied()
+                .unwrap_or_else(now_unix_ms);
             let entry = JournalEntry::Message {
                 seq,
-                timestamp_ms: now_unix_ms(),
+                timestamp_ms,
                 message: self.history[self.persisted_count].clone(),
             };
             store.append_entry(jid, &entry)?;
@@ -2303,7 +2382,10 @@ impl CliTranscriptJournal {
     }
 
     pub(crate) fn omp_messages(&self) -> Vec<Value> {
-        conversation_messages_to_omp_transcript(self.history.clone())
+        conversation_messages_to_omp_transcript_with_timestamps(
+            self.history.clone(),
+            &self.message_timestamps,
+        )
     }
 }
 

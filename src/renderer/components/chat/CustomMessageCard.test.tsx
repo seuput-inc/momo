@@ -6,7 +6,9 @@ import { describe, expect, it } from "vitest";
 import type { AgentMessage } from "../../../shared/rpc-types";
 import { I18nProvider } from "../../lib/i18n";
 import { preloadMarkdownPipeline } from "../../lib/markdown";
+import { talkingWith } from "../../lib/talking-with";
 import { CustomMessageCard, MailNote, RecapCard, workNoteSummary } from "./CustomMessageCard";
+import { isVisibleTranscriptMessage } from "./chat-stream-utils";
 import { WorkNotes } from "./work/WorkNotes";
 
 const { document, window, Event, HTMLElement, Element, Node } = parseHTML("<html><body></body></html>");
@@ -261,5 +263,75 @@ describe("session report line", () => {
 		expect(markup).toContain('aria-expanded="false"');
 		expect(markup).toContain("Keep it?");
 		expect(markup).toContain("--sc-warning");
+	});
+
+	it("hides silent close/delete cleanup receipts (including legacy ones) while keeping real notes and closed-tab notices", () => {
+		const legacyDeleted = mail({
+			id: "close:/s/worker.jsonl:1700000:boss",
+			kind: "note",
+			from: "boss",
+			fromTitle: "첫 인사",
+			text: 'Deleted "Worker A".',
+		});
+		const legacyClosed = mail({
+			id: "close:/s/worker.jsonl:1700001:boss",
+			kind: "note",
+			from: "boss",
+			fromTitle: "첫 인사",
+			text: 'Closed "Worker B" (its session stays saved).',
+		});
+		const legacyThrowaway = mail({
+			id: "throwaway::/s/tmp.jsonl",
+			kind: "note",
+			from: "kid",
+			fromTitle: "Temp worker",
+			text: 'Deleted "Temp worker" after its work ended.',
+		});
+		const explicitSilent = mail({
+			id: "custom-silent",
+			kind: "note",
+			from: "kid",
+			fromTitle: "Worker",
+			text: "Quiet bookkeeping",
+			silent: true,
+		});
+		for (const receipt of [legacyDeleted, legacyClosed, legacyThrowaway, explicitSilent]) {
+			expect(isVisibleTranscriptMessage(receipt)).toBe(false);
+			expect(
+				renderToStaticMarkup(
+					<I18nProvider>
+						<MailNote message={receipt} />
+					</I18nProvider>,
+				),
+			).toBe("");
+		}
+
+		// The closed session's own "closed this tab" notice and real agent notes stay visible.
+		const closedTabNotice = mail({
+			id: "close:/s/worker.jsonl:1700002:worker",
+			kind: "note",
+			from: "boss",
+			fromTitle: "첫 인사",
+			text: "closed this tab",
+		});
+		const realNote = mail({
+			id: "note-1",
+			kind: "note",
+			from: "peer",
+			fromTitle: "Reviewer",
+			text: "Committing src/a.ts now.",
+		});
+		expect(isVisibleTranscriptMessage(closedTabNotice)).toBe(true);
+		expect(isVisibleTranscriptMessage(realNote)).toBe(true);
+		expect(
+			renderToStaticMarkup(
+				<I18nProvider>
+					<MailNote message={realNote} />
+				</I18nProvider>,
+			),
+		).toContain("Committing src/a.ts now.");
+
+		// Silent cleanup receipts never pollute "Talking with".
+		expect(talkingWith([legacyDeleted, legacyClosed, legacyThrowaway, realNote], new Set())).toEqual(["Reviewer"]);
 	});
 });

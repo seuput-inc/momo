@@ -25,6 +25,7 @@ import {
 	Zap,
 } from "lucide-react";
 import { type CSSProperties, createContext, type ReactNode, useContext, useId, useState } from "react";
+import { isSilentMailReceipt } from "../../../../resources/gui-bridge/agent-control-contracts";
 import {
 	type MemoryRecallItem,
 	memoryRecallDetails,
@@ -922,6 +923,7 @@ export function MemoryRecallNote({ message }: { message: AgentMessage }) {
 export function MailNote({ message }: { message: AgentMessage }) {
 	const t = useT();
 	const details = resultDetails(message);
+	if (isSilentMailReceipt(details)) return null;
 	const savedText = str(details?.text);
 	const envelope = savedText ? null : readMailPrefix(resultText(message));
 	const text = savedText ?? envelope?.body ?? "";
