@@ -1,5 +1,5 @@
 /** The live queue above the composer. Rows use the same queue actions as the side panel. */
-import { ChevronDown, ChevronRight, CornerDownRight, ListPlus, Pencil, Trash2 } from "lucide-react";
+import { ChevronDown, ChevronRight, CornerDownRight, Pencil, Trash2 } from "lucide-react";
 import { memo, useEffect, useId, useRef, useState } from "react";
 import type { RpcQueuedMessage } from "../../../../shared/rpc-types";
 import { cx } from "../../../lib/format";
@@ -13,19 +13,16 @@ import { type QueueActions, useQueueActions } from "../../panels/use-queue-actio
 import { useBeginQueueEdit } from "./ComposerQueueEdit";
 import { QueueImageTiles, QueueLaneHeading, queueRowName } from "./queue-lane";
 
-const LANE_ICON: Record<QueueLane, typeof CornerDownRight> = {
-	steering: CornerDownRight,
-	followUp: ListPlus,
-};
-
 const QueueRow = memo(function QueueRow({
 	item,
+	position,
 	lane,
 	actions,
 	onSettled,
 	last,
 }: {
 	item: RpcQueuedMessage;
+	position: number;
 	lane: QueueLane;
 	actions: QueueActions;
 	/** The row's Edit took the message into the composer field. */
@@ -46,7 +43,6 @@ const QueueRow = memo(function QueueRow({
 	const imageCount = item.images?.length ?? 0;
 	const label = queueChipLabel(item.text, imageCount);
 	const name = queueRowName(item.text, imageCount);
-	const Icon = LANE_ICON[lane];
 	const steerNow = lane === "followUp" ? () => actions.steerNow(item.id) : null;
 	const notConnected = actions.ready ? undefined : t("common.notConnected");
 	const remove = () => {
@@ -57,19 +53,14 @@ const QueueRow = memo(function QueueRow({
 	return (
 		<li
 			className={cx(
-				"flex min-h-9 items-start gap-2 rounded-(--sc-radius-sm) py-1 pr-0.5 pl-2 transition-colors duration-(--sc-duration-instant) hover:bg-(--sc-hover) composer-queue-entry",
+				"flex min-h-9 items-start gap-1 rounded-(--sc-radius-sm) py-1 pr-0.5 pl-2 transition-colors duration-(--sc-duration-instant) hover:bg-(--sc-hover) composer-queue-entry",
 				moved && "bg-(--sc-accent-soft)",
 			)}
 			data-lane={lane}
 			data-queue-row
 			ref={rowRef}
 		>
-			<Tooltip content={t(`composerQueue.laneTip.${lane}`)} describe={false}>
-				<span className="mt-1 inline-flex shrink-0 text-(--sc-text-muted)">
-					<Icon aria-hidden className="size-(--sc-icon-sm)" />
-					<span className="sr-only">{t(`composerQueue.lane.${lane}`)}</span>
-				</span>
-			</Tooltip>
+			<span className="mt-0.5 shrink-0 text-sc-sm text-(--sc-text-muted) tabular-nums">{position}.</span>
 			<div className="flex min-w-0 flex-1 flex-col items-start gap-0.5">
 				<LinkButton
 					aria-expanded={open}
@@ -98,20 +89,18 @@ const QueueRow = memo(function QueueRow({
 				)}
 			</div>
 
-			<span className="flex shrink-0 items-center gap-2 [--hit-gap-x:8px] [--hit-gap-y:20px]">
+			<span className="flex shrink-0 items-center gap-0.5 [--hit-gap-x:2px] [--hit-gap-y:20px]">
 				{steerNow && (
 					<Tooltip content={t("composerQueue.steerNowTip", { chord: formatShortcut("⌘↵") })} describe={false}>
-						<Button
-							aria-label={notConnected ?? t("composerQueue.steerNowAria", { text: name })}
+						<IconButton
+							label={notConnected ?? t("composerQueue.steerNowAria", { text: name })}
 							data-queue-primary
 							disabled={!actions.canSteer}
 							icon={<CornerDownRight aria-hidden />}
 							onClick={steerNow}
 							size="sm"
-							variant="secondary"
-						>
-							<span className="whitespace-nowrap">{t("composerQueue.steerNow")}</span>
-						</Button>
+							tooltip={false}
+						/>
 					</Tooltip>
 				)}
 				{item.editable && (
@@ -214,10 +203,11 @@ function QueueList({
 										}
 									/>
 									<ul>
-										{items.map(item => (
+										{items.map((item, index) => (
 											<QueueRow
 												key={item.id}
 												item={item}
+												position={(lane === "followUp" ? steering.length : 0) + index + 1}
 												lane={lane}
 												actions={actions}
 												last={total === 1}

@@ -65,8 +65,7 @@ describe("the phone sidebar's usage block", () => {
 		]);
 		const block = await mount();
 		const toggle = block!.querySelector<HTMLButtonElement>("[data-sidebar-usage-toggle]")!;
-		expect(toggle.textContent).toContain("40%");
-		expect(toggle.textContent).toContain("70%");
+		expect(toggle.textContent).toBe("5H 40%·7D 70%");
 		expect(toggle.getAttribute("aria-expanded")).toBe("false");
 		expect(document.querySelector("[data-usage-panel]")).toBeNull();
 		expect(block!.querySelectorAll("button")).toHaveLength(1);

@@ -453,8 +453,8 @@
 
 :where(html:not([data-shell="phone"])) .omp-composer-chip {
 	height: var(--sc-control-sm);
-	gap: var(--sc-space-1-5);
-	padding-inline: var(--sc-space-2);
+	gap: var(--sc-space-1);
+	padding-inline: var(--sc-space-1);
 	font-size: var(--sc-font-sm);
 	font-weight: var(--sc-weight-medium);
 	color: var(--sc-text-secondary);
@@ -1174,14 +1174,9 @@ html[data-shell="phone"] :is(.omp-composer-glyphs, .omp-composer-speed) {
 	}
 }
 
-html[data-shell] .omp-composer-toolbar {
-	gap: 10px;
-	--hit-gap-x: 10px;
-	--hit-gap-y: 10px;
-}
-
-html[data-shell="phone"] :is(.omp-composer-toolbar, .omp-composer-send-cluster) {
-	--hit-gap-x: 18px;
+html[data-shell] :is(.omp-composer-toolbar, .omp-composer-send-cluster, .omp-composer-scroll, .omp-composer-actions) {
+	gap: 4px;
+	--hit-gap-x: 4px;
 	--hit-gap-y: 18px;
 }
 
@@ -1200,6 +1195,14 @@ html[data-shell="phone"] .omp-composer-scroll > [data-autopilot-chip-open] {
 	--hit-gap-x: 14px;
 }
 
+html[data-input="touch"] .omp-composer-toolbar [data-icon-button] {
+	min-inline-size: 40px;
+}
+
+html[data-input="touch"] .composer-queue-entry [data-icon-button] {
+	min-inline-size: 42px;
+}
+
 html[data-input="touch"] .omp-composer-anchor [role="option"] {
 	min-height: var(--sc-row-action);
 	align-items: center;
@@ -1211,10 +1214,6 @@ html[data-input="touch"] .omp-attach-row {
 	row-gap: 20px;
 	--hit-gap-x: 12px;
 	--hit-gap-y: 20px;
-}
-
-html[data-shell] .omp-composer-send-cluster {
-	gap: 10px;
 }
 
 html[data-shell="phone"] [data-restored-label] {

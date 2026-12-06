@@ -6444,8 +6444,7 @@ export const en: Record<string, string> = {
 	"composerQueue.laneTip.followUp": "Sent after the turn ends.",
 
 	"composerQueue.steerNow": "Send now",
-	"composerQueue.steerNowTip":
-		"Send this message to the running agent. Press {chord} in an empty field to send the first queued message.",
+	"composerQueue.steerNowTip": "Send now · {chord} sends the first follow-up from an empty field",
 	"composerQueue.steerNowAria": "Send now: {text}",
 	"composerQueue.editAria": "Edit: {text}",
 	"composerQueue.removeAria": "Remove: {text}",
