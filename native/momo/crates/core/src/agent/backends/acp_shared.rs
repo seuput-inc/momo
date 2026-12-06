@@ -41,7 +41,7 @@ use super::detect::{
 };
 use super::shared_server::{
     LeaseQueue, account_revision, register_drain_hook, register_profile_evict_hook,
-    sanitize_shared_env,
+    sanitize_shared_env, session_lease_fingerprint,
 };
 use crate::agent::parsers::non_empty_str;
 use crate::agent::types::{
@@ -61,6 +61,14 @@ pub(crate) struct AcpServerCaps {
 /// Pool identity for a shared `agy acp` process.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct AcpServerKey {
+    /// Owning momo session. `agy acp` keeps `mcpServers` (by name, e.g. `"momo"`) and
+    /// `Active Workspaces` process-global, so two sessions sharing one process would leak each
+    /// other's `MOMO_SESSION_LEASE` and workspace folders (#35). One process per session.
+    pub session_id: String,
+    /// Workspace folder `agy acp` folds into its process-global `Active Workspaces`.
+    pub cwd: PathBuf,
+    /// [`session_lease_fingerprint`] of the lease baked into the process-global `momo` MCP server.
+    pub lease_fingerprint: Option<String>,
     pub binary: PathBuf,
     pub is_windows: bool,
     pub account_id: Option<String>,
@@ -82,6 +90,9 @@ impl AcpServerKey {
         pool_revision: u64,
     ) -> Self {
         Self {
+            session_id: spec.session_id.clone(),
+            cwd: spec.cwd.clone(),
+            lease_fingerprint: session_lease_fingerprint(&spec.env),
             binary,
             is_windows,
             account_id: spec.account_id.clone(),

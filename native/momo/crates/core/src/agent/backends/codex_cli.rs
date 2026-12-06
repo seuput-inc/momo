@@ -6506,7 +6506,7 @@ printf 'TAG=%s LEASE=%s\n' "${{MOMO_SESSION_TAG:-}}" "${{MOMO_SESSION_LEASE:-}}"
 thr_seq=0
 turn_seq=0
 while IFS= read -r line; do
-  printf '%s\n' "$line" >> "{rpc_log}"
+  printf '%s %s\n' "$$" "$line" >> "{rpc_log}"
   id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
   case "$line" in
     *'"method":"initialize"'*)
@@ -6588,7 +6588,7 @@ done"#,
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn codex_shared_server_multiplexes_concurrent_sessions_and_isolates_stop_and_cancel() {
+    async fn codex_shared_server_isolates_distinct_sessions_and_never_mixes_mcp_leases() {
         let dir = tempfile::tempdir().unwrap();
         let spawns_log = dir.path().join("spawns.log");
         let rpc_log = dir.path().join("rpc.log");
@@ -6623,39 +6623,59 @@ done"#,
             .env
             .insert(crate::procs::SESSION_TAG_ENV.into(), "tag-b".into());
 
+        let spec_b_again = spec_b.clone();
         let (res_a, res_b) = tokio::join!(adapter.start(spec_a), adapter.start(spec_b));
         let mut sess_a = res_a.unwrap();
         let mut sess_b = res_b.unwrap();
         let mut events_a = sess_a.take_events().unwrap();
         let mut events_b = sess_b.take_events().unwrap();
 
-        // Single-flight startup: exactly 1 shared `codex app-server` process serves both sessions.
+        // #35: distinct sessions never share one `codex app-server`, so no MCP name space,
+        // loaded thread, or `MOMO_SESSION_LEASE` can leak between them.
         let server_id_a = adapter.session_server_id(&sess_a).unwrap();
         let server_id_b = adapter.session_server_id(&sess_b).unwrap();
-        assert_eq!(
+        assert_ne!(
             server_id_a, server_id_b,
-            "both sessions must lease the same shared server"
+            "distinct sessions must never share one codex app-server"
         );
-        assert_eq!(
-            sess_a.pid(),
-            sess_b.pid(),
-            "both sessions must observe the same server pid"
-        );
-        assert_eq!(adapter.shared_pool_stats(), (1, 0));
-        assert_eq!(
+        assert_ne!(sess_a.pid(), sess_b.pid());
+        assert_eq!(adapter.shared_pool_stats(), (2, 0));
+        let spawned = || {
             std::fs::read_to_string(&spawns_log)
                 .unwrap()
                 .lines()
-                .count(),
-            1,
-            "concurrent starts must spawn exactly one shared codex app-server"
+                .count()
+        };
+        assert_eq!(spawned(), 2);
+        // Server OS env never inherits the per-tab tag or lease; each thread carries its own.
+        let env_lines = std::fs::read_to_string(&env_log).unwrap();
+        assert!(
+            env_lines.lines().all(|line| line == "TAG= LEASE="),
+            "{env_lines}"
         );
-        // Shared server OS env must never inherit per-tab tag or lease; each thread carries its own.
-        assert_eq!(
-            std::fs::read_to_string(&env_log).unwrap().trim(),
-            "TAG= LEASE="
-        );
-        let rpcs = std::fs::read_to_string(&rpc_log).unwrap();
+        // Every process only ever sees ONE session's lease.
+        let assert_one_lease_per_process = || {
+            let rpcs = std::fs::read_to_string(&rpc_log).unwrap();
+            let mut by_pid: HashMap<String, String> = HashMap::new();
+            for line in rpcs.lines() {
+                let (pid, frame) = line.split_once(' ').unwrap();
+                let joined = by_pid.entry(pid.to_owned()).or_default();
+                joined.push_str(frame);
+                joined.push('\n');
+            }
+            for (pid, joined) in &by_pid {
+                let leases: Vec<&str> = ["lease-a\"", "lease-b\"", "lease-b-2\""]
+                    .into_iter()
+                    .filter(|lease| joined.contains(lease))
+                    .collect();
+                assert!(
+                    leases.len() <= 1,
+                    "pid {pid} mixed leases {leases:?}: {joined}"
+                );
+            }
+            rpcs
+        };
+        let rpcs = assert_one_lease_per_process();
         assert!(rpcs.contains(r#""MOMO_SESSION_LEASE":"lease-a""#), "{rpcs}");
         assert!(rpcs.contains(r#""MOMO_SESSION_LEASE":"lease-b""#), "{rpcs}");
 
@@ -6672,10 +6692,6 @@ done"#,
         let (reply_b, reason_b) = collect_codex_turn(&mut events_b).await;
         assert_eq!(reason_a, TurnFinishReason::Completed);
         assert_eq!(reason_b, TurnFinishReason::Completed);
-        assert_ne!(
-            reply_a, reply_b,
-            "each thread must receive only its own reply"
-        );
         assert!(reply_a.starts_with("reply:thr-"), "{reply_a}");
         assert!(reply_b.starts_with("reply:thr-"), "{reply_b}");
 
@@ -6693,7 +6709,7 @@ done"#,
         assert_eq!(interrupted_reason, TurnFinishReason::Interrupted);
         adapter.stop(&mut sess_a).await.unwrap();
 
-        // Session B still runs cleanly on the exact same shared server without respawning!
+        // Session B still runs cleanly on its own untouched server without respawning.
         adapter
             .send_turn(&sess_b, TurnInput::text("still-alive"))
             .await
@@ -6701,28 +6717,13 @@ done"#,
         let (reply_b2, reason_b2) = collect_codex_turn(&mut events_b).await;
         assert_eq!(reason_b2, TurnFinishReason::Completed);
         assert_eq!(reply_b2, reply_b);
-        assert_eq!(
-            std::fs::read_to_string(&spawns_log)
-                .unwrap()
-                .lines()
-                .count(),
-            1,
-            "stopping Session A must not terminate the shared server"
-        );
+        assert_eq!(adapter.session_server_id(&sess_b), Some(server_id_b));
+        assert_eq!(spawned(), 2);
 
-        // Hibernate Session B and resume on the still-warm shared server (same launch config).
+        // Hibernate Session B and resume with the same lease on its still-warm server.
         let handle_b = adapter.hibernate(&mut sess_b).await.unwrap();
-        let mut spec_b_resumed = SessionSpec::new("tab-codex-b-resumed", dir.path());
-        spec_b_resumed.hosted = true;
-        spec_b_resumed.approval_mode = ApprovalMode::Ask;
-        spec_b_resumed
-            .env
-            .insert("MOMO_CLI_COMMAND".into(), "/bin/momo".into());
-        spec_b_resumed
-            .env
-            .insert(crate::control::session::ENV.into(), "lease-b-2".into());
         let mut resumed_b = adapter
-            .resume(handle_b.clone(), spec_b_resumed)
+            .resume(handle_b.clone(), spec_b_again.clone())
             .await
             .unwrap();
         let mut events_b_resumed = resumed_b.take_events().unwrap();
@@ -6734,14 +6735,27 @@ done"#,
         let (reply_b3, reason_b3) = collect_codex_turn(&mut events_b_resumed).await;
         assert_eq!(reason_b3, TurnFinishReason::Completed);
         assert_eq!(reply_b3, reply_b);
-        assert_eq!(
-            std::fs::read_to_string(&spawns_log)
-                .unwrap()
-                .lines()
-                .count(),
-            1
-        );
-        adapter.stop(&mut resumed_b).await.unwrap();
+        assert_eq!(spawned(), 2);
+
+        // A restart rotates the lease; never reattach to a server that may still hold the thread
+        // loaded with the revoked proof.
+        let handle_b = adapter.hibernate(&mut resumed_b).await.unwrap();
+        let mut spec_b_rotated = spec_b_again;
+        spec_b_rotated
+            .env
+            .insert(crate::control::session::ENV.into(), "lease-b-2".into());
+        let mut rotated_b = adapter.resume(handle_b, spec_b_rotated).await.unwrap();
+        let mut events_b_rotated = rotated_b.take_events().unwrap();
+        assert_ne!(adapter.session_server_id(&rotated_b), Some(server_id_b));
+        adapter
+            .send_turn(&rotated_b, TurnInput::text("after-rotate"))
+            .await
+            .unwrap();
+        let (_, reason_b4) = collect_codex_turn(&mut events_b_rotated).await;
+        assert_eq!(reason_b4, TurnFinishReason::Completed);
+        assert_eq!(spawned(), 3);
+        assert_one_lease_per_process();
+        adapter.stop(&mut rotated_b).await.unwrap();
     }
 
     #[cfg(unix)]
@@ -6763,16 +6777,23 @@ done"#,
             .start(SessionSpec::new("tab-idle-2", dir.path()))
             .await
             .unwrap();
-        assert_eq!(adapter.shared_pool_stats(), (1, 0));
-
-        // Releasing the first lease while another is held must NOT trigger idle shutdown.
-        adapter.stop(&mut s1).await.unwrap();
-        tokio::time::sleep(Duration::from_millis(160)).await;
-        assert_eq!(
-            adapter.shared_pool_stats(),
-            (1, 0),
-            "server must stay alive while any lease remains"
+        assert_ne!(
+            adapter.session_server_id(&s1),
+            adapter.session_server_id(&s2)
         );
+        assert_eq!(adapter.shared_pool_stats(), (2, 0));
+
+        // Releasing s1's lease idles only its own server; s2's stays alive.
+        adapter.stop(&mut s1).await.unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while adapter.shared_pool_stats() != (1, 0) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "idle codex server of s1 did not auto-shutdown: {:?}",
+                adapter.shared_pool_stats()
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
 
         // Releasing the last lease arms idle auto-shutdown.
         adapter.stop(&mut s2).await.unwrap();
@@ -6786,7 +6807,7 @@ done"#,
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
 
-        // Next session spawns a fresh shared server.
+        // Next session spawns a fresh server.
         let mut s3 = adapter
             .start(SessionSpec::new("tab-idle-3", dir.path()))
             .await
@@ -6796,7 +6817,7 @@ done"#,
                 .unwrap()
                 .lines()
                 .count(),
-            2
+            3
         );
         adapter.stop(&mut s3).await.unwrap();
     }
@@ -6889,7 +6910,8 @@ done"#,
             .await
             .unwrap();
         let id1 = adapter.session_server_id(&s1).unwrap();
-        assert_eq!(adapter.session_server_id(&s2), Some(id1));
+        let id_s2 = adapter.session_server_id(&s2);
+        assert_ne!(id_s2, Some(id1));
 
         // First normal turn records a resumable thread_id (`thr-1`).
         adapter
@@ -6908,8 +6930,9 @@ done"#,
         let (_, crash_reason) = collect_codex_turn(&mut ev1).await;
         assert_eq!(crash_reason, TurnFinishReason::Error);
 
+        // Only s1's crashed server is evicted; s2's own server is untouched.
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        while adapter.shared_pool_stats() != (0, 0) {
+        while adapter.shared_pool_stats() != (1, 0) {
             assert!(
                 std::time::Instant::now() < deadline,
                 "crashed server was not evicted: {:?}",
@@ -6917,6 +6940,7 @@ done"#,
             );
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
+        assert_eq!(adapter.session_server_id(&s2), id_s2);
 
         // Next turn on Session 1 transparently spawns a fresh shared server and sends thread/resume!
         adapter
@@ -6933,7 +6957,7 @@ done"#,
                 .unwrap()
                 .lines()
                 .count(),
-            2
+            3
         );
         let rpcs = std::fs::read_to_string(&rpc_log).unwrap();
         assert!(
@@ -6945,8 +6969,8 @@ done"#,
         adapter.stop(&mut s2).await.unwrap();
     }
 
-    /// Cross-platform (including Windows CI) verification of `CodexSharedServerPool` single-flight
-    /// multiplexing, isolated stop, draining on revision bump, and idle auto-shutdown.
+    /// Cross-platform (including Windows CI) verification of `CodexSharedServerPool` per-session
+    /// isolation, isolated stop, draining on revision bump, and idle auto-shutdown.
     #[tokio::test]
     async fn codex_shared_server_loopback_multiplex_drain_and_idle_shutdown() {
         let spawns = Arc::new(AtomicU64::new(0));
@@ -7015,25 +7039,35 @@ done"#,
         let mut s2 = r2.unwrap();
         let mut ev1 = s1.take_events().unwrap();
         let mut ev2 = s2.take_events().unwrap();
-        assert_eq!(spawns.load(Ordering::SeqCst), 1);
-        assert_eq!(
+        assert_eq!(spawns.load(Ordering::SeqCst), 2);
+        assert_ne!(
             adapter.session_server_id(&s1),
             adapter.session_server_id(&s2)
         );
+        // Consecutive turns of one session reuse its server.
+        let s2_server = adapter.session_server_id(&s2);
 
         adapter.send_turn(&s1, TurnInput::text("m1")).await.unwrap();
         adapter.send_turn(&s2, TurnInput::text("m2")).await.unwrap();
         let e1 = next_event(&mut ev1, |e| matches!(e, AgentEvent::TextDelta { .. })).await;
         let e2 = next_event(&mut ev2, |e| matches!(e, AgentEvent::TextDelta { .. })).await;
-        assert_ne!(format!("{e1:?}"), format!("{e2:?}"));
+        // Each session runs on its own server, so each sees exactly its own server's first thread.
+        assert!(format!("{e1:?}").contains("ok:loop-thr-1"), "{e1:?}");
+        assert!(format!("{e2:?}").contains("ok:loop-thr-1"), "{e2:?}");
         let _ = next_event(&mut ev1, |e| matches!(e, AgentEvent::TurnFinished { .. })).await;
         let _ = next_event(&mut ev2, |e| matches!(e, AgentEvent::TurnFinished { .. })).await;
 
-        // Stopping s1 leaves s2 untouched on the same server.
+        // Stopping s1 idles out only its own server; s2 is untouched on its server.
         adapter.stop(&mut s1).await.unwrap();
         adapter.send_turn(&s2, TurnInput::text("m3")).await.unwrap();
         let _ = next_event(&mut ev2, |e| matches!(e, AgentEvent::TurnFinished { .. })).await;
-        assert_eq!(spawns.load(Ordering::SeqCst), 1);
+        assert_eq!(spawns.load(Ordering::SeqCst), 2);
+        assert_eq!(adapter.session_server_id(&s2), s2_server);
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while adapter.shared_pool_stats() != (1, 0) {
+            assert!(std::time::Instant::now() < deadline);
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
 
         // Drain via revision bump, then stop s2 -> draining server closes immediately.
         adapter.bump_revision();

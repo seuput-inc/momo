@@ -40,6 +40,7 @@ use super::detect::{
 };
 use super::shared_server::{
     LeaseQueue, account_revision, register_drain_hook, sanitize_shared_env,
+    session_lease_fingerprint,
 };
 use crate::agent::parsers::codex_stream::{CodexServerRequest, codex_request_key};
 use crate::agent::types::{AgentError, AgentEvent, ApprovalDecision, ProviderCliKind, SessionSpec};
@@ -50,6 +51,14 @@ static NEXT_LEASE_ID: AtomicU64 = AtomicU64::new(1);
 /// Pool identity for a shared `codex app-server` process.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct CodexServerKey {
+    /// Owning momo session. `codex app-server` starts a per-thread `momo` MCP process from
+    /// `thread/start` config, but a process shared across sessions is one global MCP name space
+    /// away from routing one session's tool calls through another's `MOMO_SESSION_LEASE` (#35),
+    /// so each session gets its own process.
+    pub session_id: String,
+    /// [`session_lease_fingerprint`] so a restarted session never reattaches to a process that may
+    /// still hold a loaded thread whose `momo` MCP server carries the revoked proof.
+    pub lease_fingerprint: Option<String>,
     pub binary: PathBuf,
     pub is_windows: bool,
     pub account_id: Option<String>,
@@ -68,6 +77,8 @@ impl CodexServerKey {
         pool_revision: u64,
     ) -> Self {
         Self {
+            session_id: spec.session_id.clone(),
+            lease_fingerprint: session_lease_fingerprint(&spec.env),
             binary,
             is_windows,
             account_id: spec.account_id.clone(),
