@@ -15,9 +15,10 @@ describe("no :has() anchors on what holds streaming output (perf: a restyle per 
 		expect(css).not.toMatch(/\.omp-shell[^{,]*:has\(/);
 	});
 
-	it("reads the pane's status strip from data-work-board-strip, which the strip sets", () => {
+	it("reads the pane's work rail from data-work-rail, which the rail sets", () => {
 		expect(css).not.toMatch(/\.omp-session-pane[^{,]*:has\(/);
-		expect(css.match(/\.omp-session-pane\[data-work-board-strip\] :is\(/g)).toHaveLength(2);
+		expect(css.match(/\.omp-session-pane\[data-work-rail\] :is\(/g)).toHaveLength(1);
+		expect(read("../components/layout/work-rail/WorkRail.tsx")).toContain('pane.setAttribute("data-work-rail", "")');
 	});
 
 	it("finds the side panel's sheet by data-sheet-kind, which the phone's panel sheet sets", () => {

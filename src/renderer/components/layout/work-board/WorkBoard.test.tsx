@@ -95,8 +95,8 @@ function agent(id: string, status: string, index: number, patch: Partial<Subagen
 }
 
 /**
- * Renders into a session pane: `mount` the board itself (what the content tests read), `mountHost` the pane's mount
- * point — the status strip that expands into the same board — for the tests of the strip, its panel and a reveal.
+ * Renders into a session pane: `mount` the board itself (what the content tests read), `mountHost` the work rail's
+ * mount point — the chevron that expands into the same board — for the tests of the chevron, its panel and a reveal.
  */
 async function render(node: (pane: HTMLElement) => ReactNode, alongside?: ReactNode): Promise<void> {
 	useTabsStore.setState({
@@ -186,22 +186,17 @@ describe("WorkBoard visibility", () => {
 		expect(pane.getAttributeNames().filter(name => name.startsWith("data-work-board"))).toEqual([]);
 	});
 
-	it("shows in the pane as the status strip whether or not the side panel is open, its board inside the panel", async () => {
+	it("is the work rail's chevron, which expands into the board; it marks nothing on the pane (the rail does)", async () => {
 		useSubagentsStore.getState().setSnapshots([agent("a1", "running", 0)]);
 		await mountHost();
-		// Folded, the strip is the line; the board mounts only inside its open panel.
-		expect(pane.querySelector("[data-work-strip]")).not.toBeNull();
+		// Folded, the chevron alone; the board mounts only inside its open panel.
+		expect(pane.querySelector("[data-work-strip] [data-work-chip]")).not.toBeNull();
+		expect(pane.querySelector("[data-work-chip] [role=status]")?.className).toBe("sr-only");
 		expect(board()).toBeNull();
-		await act(async () => useUiStore.setState({ panelVisible: true }));
-		expect(pane.querySelector("[data-work-strip]")).not.toBeNull();
-		await act(async () => useUiStore.setState({ panelVisible: false }));
-		expect(pane.querySelector("[data-work-strip]")).not.toBeNull();
 		await click("[data-work-chip]");
 		expect(pane.querySelector("[data-work-strip-panel] [data-work-board-panel]")).not.toBeNull();
-		// The strip marks the pane as its own (for the dock rows that give way); nothing of the docked board's reserve.
-		expect(pane.getAttributeNames().filter(name => name.startsWith("data-work-board"))).toEqual([
-			"data-work-board-strip",
-		]);
+		// The side panel decides whether the rail (and so this) mounts at all (WorkRail); nothing of a strip's mark.
+		expect(pane.getAttributeNames().filter(name => name.startsWith("data-work-board"))).toEqual([]);
 	});
 
 	it("takes no room while it has nothing to show", async () => {

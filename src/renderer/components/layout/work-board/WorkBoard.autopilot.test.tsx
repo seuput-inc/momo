@@ -256,17 +256,19 @@ describe("an Autopilot tab's work board", () => {
 });
 
 describe("the run is reachable in every layout", () => {
-	const cases: { name: string; setup?: () => void }[] = [
-		{ name: "a pane with the side panel closed" },
+	const cases: { name: string; setup?: () => void; panelAfter: boolean }[] = [
+		{ name: "a pane with the side panel closed", panelAfter: false },
 		{
+			// The board is the work rail's, drawn only while the panel is closed (#48): the reveal closes the panel.
 			name: "a pane beside the side panel open on Terminal",
 			setup: () => useUiStore.setState({ panelVisible: true, panelTab: "terminal" }),
+			panelAfter: false,
 		},
 	];
-	for (const { name, setup } of cases)
-		it(`in ${name}: the strip names the run and "show the run" expands it into the board`, async () => {
+	for (const { name, setup, panelAfter } of cases)
+		it(`in ${name}: the chevron names the run and "show the run" expands it into the board`, async () => {
 			setup?.();
-			const before = { panelVisible: useUiStore.getState().panelVisible, panelTab: useUiStore.getState().panelTab };
+			const tabBefore = useUiStore.getState().panelTab;
 			useAutopilotStore.getState().apply(running);
 			await mountHost();
 			expect($("[data-work-board-panel]")).toBeNull();
@@ -277,11 +279,21 @@ describe("the run is reachable in every layout", () => {
 			await settle();
 			expect($("[data-work-strip-panel] [data-autopilot-ship-stop]")).not.toBeNull();
 			expect($("[data-work-strip-panel] [data-autopilot-cycle-live]")).not.toBeNull();
-			// Never the side panel: what it showed stays.
-			expect({ panelVisible: useUiStore.getState().panelVisible, panelTab: useUiStore.getState().panelTab }).toEqual(
-				before,
-			);
+			// The panel's view stays what it was; the panel itself steps aside for the rail.
+			expect(useUiStore.getState().panelVisible).toBe(panelAfter);
+			expect(useUiStore.getState().panelTab).toBe(tabBefore);
 		});
+
+	it("a board mounting after the reveal closed the panel takes the reveal not yet shown", async () => {
+		useAutopilotStore.getState().apply(running);
+		useUiStore.setState({ panelVisible: true });
+		act(() => useUiStore.getState().revealWorkBoard("t1"));
+		expect(useUiStore.getState().panelVisible).toBe(false);
+		await mountHost();
+		await settle();
+		expect($("[data-work-strip-panel] [data-autopilot-cycle-live]")).not.toBeNull();
+		expect(useUiStore.getState().workBoardReveal?.shown).toBe(true);
+	});
 
 	it("a reveal for another tab leaves this pane's strip closed", async () => {
 		useAutopilotStore.getState().apply(running);

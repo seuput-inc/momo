@@ -1,4 +1,4 @@
-import { Bot, ChevronDown, GitBranch, Rocket, SquareTerminal } from "lucide-react";
+import { ChevronUp, Rocket } from "lucide-react";
 import {
 	type CSSProperties,
 	type ReactNode,
@@ -10,15 +10,12 @@ import {
 	useMemo,
 	useRef,
 	useState,
-	useSyncExternalStore,
 } from "react";
 import { useBackLayer } from "../../../hooks/use-back-layer";
 import { useBackgroundJobs } from "../../../hooks/use-background-jobs";
-import { useMediaQuery } from "../../../hooks/use-media-query";
 import { useOpenedChildren } from "../../../hooks/use-opened-children";
 import { useOverlayPresence } from "../../../hooks/use-overlay-presence";
 import { useSessionQuestions } from "../../../hooks/use-question-inbox";
-import { useShellMode } from "../../../hooks/use-shell-mode";
 import { attentionClause } from "../../../lib/attention";
 import { useT } from "../../../lib/i18n";
 import { useModelWait } from "../../../lib/model-wait";
@@ -31,9 +28,7 @@ import { useTabAwaitsAccount, useTabsStore } from "../../../stores/tabs";
 import { selectTodoCardVisible, useTodoStore } from "../../../stores/todo";
 import { useWorkBoardStore } from "../../../stores/work-board";
 import { useAutopilotStateText } from "../../autopilot/use-autopilot-state-text";
-import { buildDockModel } from "../../chat/dock/dock-summary";
-import { TodoFreshnessMark, useTodoFreshness } from "../../chat/dock/TodoFreshness";
-import { useDockFacts } from "../../chat/dock/use-dock-facts";
+import { useTodoFreshness } from "../../chat/dock/TodoFreshness";
 import { SummaryBoard, type ZoneOpen } from "./board-parts";
 import { boardCounts, liveSubagents, todoBoard, workingSubagents } from "./work-board";
 
@@ -44,14 +39,6 @@ const SWIPE_UP_PX = 32;
 const ROOM_MARGIN_PX = 8;
 /** Room above the strip that still shows a few of the board's rows: the panel opens upward from this much. */
 const MIN_UP_PX = 160;
-
-function onViewportHeightChange(changed: () => void) {
-	const viewport = window.visualViewport ?? window;
-	viewport.addEventListener("resize", changed);
-	return () => viewport.removeEventListener("resize", changed);
-}
-
-const stripSlots = () => ((window.visualViewport?.height ?? window.innerHeight) <= 560 ? 2 : 3);
 
 interface StripRoom {
 	/** The panel opens above the strip (clear of the composer) when its pane leaves room for a few rows there. */
@@ -117,15 +104,14 @@ function useStripRoom(root: RefObject<HTMLDivElement | null>, open: boolean, sho
 }
 
 /**
- * The work board where it has no room beside the pane (a phone, a portrait tablet; design §6.3): one status strip
- * under the header — what waits for you first, then the turn, the plan's progress with the current task, the
- * running subagents and jobs — and a tap expands the strip itself downward into the board, an inline panel over
- * the top of the transcript (no scrim, nothing dimmed, nothing pushed), opening on its summary (`SummaryBoard`:
- * Needs you listed, every other zone one line until a tap opens it). It collapses on a second tap, a swipe up
- * on the strip or the panel's grip, the back gesture, a tap outside, or a tap on a row (which also acts). Nothing
- * is remembered: every mount starts collapsed. The strip says what the dock's todo card would, so mobile.css hides
- * that card beside it. The line is a live region, so the board's announcements stay. A bump of `reveal` (the pane's
- * "show the run", WorkBoardHost) expands it.
+ * The work board's disclosure, the work rail's last part (#48: the composer's first line while the side panel is
+ * closed, `WorkRail`): a chevron alone, its status line read by screen readers (a live region, so the board's
+ * announcements stay). A tap opens the board above the composer (below it only when the pane leaves no room there),
+ * an inline panel over the transcript (no scrim, nothing dimmed, nothing pushed), on its summary (`SummaryBoard`:
+ * Needs you listed, every other zone one line until a tap opens it). It collapses on a second tap, a swipe up on the
+ * chevron or the panel's grip, the back gesture, a tap outside, or a tap on a row (which also acts). Nothing is
+ * remembered: every mount starts collapsed. A bump of `reveal` (the pane's "show the run", WorkBoardHost) expands it.
+ * With nothing to say (no question, run, plan or running work) it draws nothing.
  */
 export function WorkBoardChip({ children, reveal = 0 }: { children: ReactNode; reveal?: number }) {
 	const t = useT();
@@ -152,7 +138,8 @@ export function WorkBoardChip({ children, reveal = 0 }: { children: ReactNode; r
 		},
 		[open, setZone],
 	);
-	const seenReveal = useRef(reveal);
+	// A reveal handed in at mount (one taken by a host mounting after the panel closed) expands it too.
+	const seenReveal = useRef(0);
 	useEffect(() => {
 		if (reveal === seenReveal.current) return;
 		seenReveal.current = reveal;
@@ -168,8 +155,6 @@ export function WorkBoardChip({ children, reveal = 0 }: { children: ReactNode; r
 	const modelWait = useModelWait();
 	const phases = useTodoStore(state => state.phases);
 	const planVisible = useTodoStore(selectTodoCardVisible);
-	const phone = useShellMode() === "phone";
-	const facts = useDockFacts(phone);
 	const plan = useMemo(() => (planVisible ? todoBoard(phases) : null), [phases, planVisible]);
 	const freshness = useTodoFreshness();
 	const subagents = useSubagentsStore(state => state.subagents);
@@ -179,8 +164,8 @@ export function WorkBoardChip({ children, reveal = 0 }: { children: ReactNode; r
 	const activeTabId = useTabsStore(state => state.activeTabId);
 	const opened = useOpenedChildren(runtimeTabId ?? activeTabId);
 	const awaitsAccount = useTabAwaitsAccount(runtimeTabId ?? activeTabId);
-	// The board asks for the opened sessions when it mounts; the strip mounts it only when expanded, so it asks itself
-	// (a phone viewing a desktop's session knows the children only from this list).
+	// The board asks for the opened sessions when it mounts; the chevron mounts it only when expanded, so it asks
+	// itself (a phone viewing a desktop's session knows the children only from this list).
 	useEffect(() => {
 		const tabId = runtimeTabId ?? activeTabId;
 		ensureAgentReviewSubscription();
@@ -193,42 +178,12 @@ export function WorkBoardChip({ children, reveal = 0 }: { children: ReactNode; r
 		if (hasOpened) void import("./WorkBoardOpened").catch(() => {});
 	}, [hasOpened]);
 	const questions = useSessionQuestions(runtimeTabId ?? activeTabId);
-	const question = questions[0]?.detail;
-	// A run's own words (cycle and area, a pause reason, a quota wait, its end): in an Autopilot tab the strip is where
-	// the run is reached wherever the board cannot dock.
+	// A run's own words (cycle and area, a pause reason, a quota wait, its end): in an Autopilot tab the board is where
+	// the run is reached.
 	const runText = useAutopilotStateText();
 	const ended = useAutopilotStore(state => isAutopilotTab(state) && state.status.state === "ended");
 	const autopilotState = runText ?? (ended ? t("autopilot.state.ended") : null);
 	const autopilotRunning = useAutopilotStore(state => isLiveAutopilot(state) && state.status.state === "running");
-	const model = useMemo(
-		() =>
-			phone
-				? buildDockModel(phases, {
-						...facts,
-						attention: question ?? facts.attention,
-						runState: autopilotState ?? undefined,
-					})
-				: null,
-		[phone, phases, facts, question, autopilotState],
-	);
-	const lines = model?.lines;
-	const slots = useSyncExternalStore(onViewportHeightChange, stripSlots, () => 3);
-	const overflow = Math.max(0, (lines?.length ?? 0) - slots);
-	const reduced = useMediaQuery("(prefers-reduced-motion: reduce)");
-	const [offset, setOffset] = useState(0);
-	const [focused, setFocused] = useState(false);
-	const [touching, setTouching] = useState(false);
-	const firstId = lines?.[0]?.id;
-	// A new priority starts with the most important three, not the last view's offset.
-	// biome-ignore lint/correctness/useExhaustiveDependencies: reset on first candidate change.
-	useEffect(() => setOffset(0), [firstId]);
-	useEffect(() => {
-		if (!overflow || open || focused || touching || reduced) return;
-		const timer = window.setInterval(() => {
-			if (!document.hidden) setOffset(value => (value + slots - 1) % (overflow + slots - 1));
-		}, 5_000);
-		return () => window.clearInterval(timer);
-	}, [overflow, slots, open, focused, touching, reduced]);
 	const counts = boardCounts({
 		asks: questions.map(questionAttentionKind),
 		childrenWaiting: opened.counts.waiting,
@@ -251,9 +206,7 @@ export function WorkBoardChip({ children, reveal = 0 }: { children: ReactNode; r
 					: running > 0
 						? `${t("workBoard.running")} · ${running}`
 						: null;
-	const label = baseLabel ?? lines?.[0]?.text ?? null;
-	const phoneLines = !open && lines?.length ? lines : null;
-	const start = reduced ? 0 : offset;
+	const label = baseLabel;
 	// What the strip says is gone (the run ended and the board emptied): nothing to expand either.
 	useEffect(() => {
 		if (label === null && open) close();
@@ -269,16 +222,6 @@ export function WorkBoardChip({ children, reveal = 0 }: { children: ReactNode; r
 	}, [open, close]);
 	// Measured while collapsed too (the chevron points the way the panel will open), and again at each open.
 	const room = useStripRoom(root, open, label !== null);
-	// The pane says it shows the strip (`data-work-board-strip`), for the dock rows that give way (components.css,
-	// mobile.css): a `.omp-session-pane:has(.omp-work-strip)` there made every node streaming output inserted restyle
-	// the pane's matching descendants.
-	const shown = label !== null;
-	useLayoutEffect(() => {
-		const pane = shown ? root.current?.closest(".omp-session-pane") : null;
-		if (!pane) return;
-		pane.setAttribute("data-work-board-strip", "");
-		return () => pane.removeAttribute("data-work-board-strip");
-	}, [shown]);
 	if (label === null) return null;
 	const swipeStart = (event: TouchEvent<HTMLElement>) => {
 		swipe.current = event.touches[0]?.clientY ?? null;
@@ -290,120 +233,37 @@ export function WorkBoardChip({ children, reveal = 0 }: { children: ReactNode; r
 		if (open && from !== null && to !== undefined && from - to >= SWIPE_UP_PX) close();
 	};
 	const state = counts.pulse;
+	const spoken =
+		autopilotState && counts.needs === 0
+			? `${t("autopilot.name")} · ${autopilotState}`
+			: plan && freshness?.summary
+				? `${label} · ${freshness.summary}`
+				: label;
 	return (
 		<div className="omp-work-strip" data-work-strip="" ref={root}>
-			{phoneLines && (
-				<ul aria-label={t("workBoard.label")} className="sr-only">
-					{phoneLines.map(line => (
-						<li key={line.id}>
-							{line.id === "autopilot" && `${t("autopilot.name")} · `}
-							{line.text}
-							{line.kind === "active" && freshness?.receivedCount ? ` · ${freshness.summary}` : ""}
-						</li>
-					))}
-				</ul>
-			)}
 			{/* controls-ok: the omp-work-chip class draws the whole control */}
 			<button
 				aria-controls={panel.mounted ? PANEL_ID : undefined}
 				aria-expanded={open}
-				aria-label={phoneLines ? `${t("workBoard.label")} · ${phoneLines[0].text}` : undefined}
+				aria-label={`${t("workBoard.label")} · ${spoken}`}
 				className="omp-work-chip"
 				data-open={open || undefined}
-				data-lines={phoneLines ? Math.min(slots, phoneLines.length) : undefined}
 				data-opens={room?.up ? "up" : undefined}
 				data-state={state}
 				data-work-chip=""
-				onBlur={() => setFocused(false)}
-				onFocus={() => setFocused(true)}
-				onPointerDown={event => {
-					if (event.pointerType === "touch") setTouching(true);
-				}}
-				onPointerUp={() => setTouching(false)}
-				onPointerCancel={() => setTouching(false)}
-				onLostPointerCapture={() => setTouching(false)}
 				onClick={() => (open ? close() : expand())}
 				onTouchEnd={swipeEnd}
 				onTouchStart={swipeStart}
 				type="button"
 			>
-				<span aria-hidden className="omp-work-board-pulse" data-state={state} />
-				{phoneLines ? (
-					<span aria-hidden className="omp-work-chip-lines">
-						{phoneLines.slice(0, slots).map((_, slot) => {
-							const line = phoneLines[slot === 0 ? 0 : 1 + ((start + slot - 1) % (phoneLines.length - 1))];
-							return (
-								<span className="flex min-w-0 items-center gap-1.5" data-work-line={line.kind} key={line.id}>
-									{line.id === "autopilot" && (
-										<Rocket className="size-(--sc-icon-sm) shrink-0" data-work-chip-run />
-									)}
-									<span className="truncate">{line.text}</span>
-									{line.kind === "active" && !!freshness?.receivedCount && (
-										<span className="truncate text-(--sc-text-muted)">{freshness.summary}</span>
-									)}
-									{line.kind === "active" && model && (
-										<span className="ms-auto shrink-0 tabular-nums">
-											{model.done}/{model.total}
-										</span>
-									)}
-									{slot === slots - 1 && reduced && overflow > 0 && (
-										<span className="shrink-0">+{overflow}</span>
-									)}
-								</span>
-							);
-						})}
-					</span>
-				) : (
-					<span aria-live="polite" className="omp-work-chip-label" role="status">
-						{plan && counts.needs === 0 && !autopilotState ? (
-							<>
-								<span className="sr-only">
-									{freshness?.summary ? `${label} · ${freshness.summary}` : label}
-								</span>
-								<span aria-hidden className="omp-work-chip-plan">
-									<span className="omp-work-chip-bar">
-										<span style={{ "--fill": plan.done / plan.total } as CSSProperties} />
-									</span>
-									<span className="tabular-nums">
-										{plan.done}/{plan.total}
-									</span>
-									{plan.active && !freshness?.summary ? (
-										<span className="omp-work-chip-active">{plan.active}</span>
-									) : null}
-									<TodoFreshnessMark className="text-(--sc-text-muted)" form="strip" freshness={freshness} />
-								</span>
-							</>
-						) : counts.needs === 0 && autopilotState ? (
-							// A run is its rocket, then its state (the user's call, 23 Oct 2026); the word is for screen readers.
-							<span className="inline-flex min-w-0 items-center gap-1.5">
-								<Rocket aria-hidden className="size-(--sc-icon-sm) shrink-0" data-work-chip-run />
-								<span className="sr-only">{t("autopilot.name")} · </span>
-								<span className="truncate">{autopilotState}</span>
-							</span>
-						) : (
-							label
-						)}
-					</span>
+				<span aria-live="polite" className="sr-only" role="status">
+					{spoken}
+				</span>
+				{/* A run is its rocket (the user's call, 23 Oct 2026); its state is the status line's words. */}
+				{autopilotState && counts.needs === 0 && (
+					<Rocket aria-hidden className="size-(--sc-icon-sm) shrink-0" data-work-chip-run />
 				)}
-				{!phoneLines && opened.counts.total > 0 && (
-					<span aria-hidden className="omp-work-chip-count" data-count="sessions">
-						<GitBranch className="size-(--sc-icon-sm)" />
-						{opened.counts.total}
-					</span>
-				)}
-				{!phoneLines && agents.length > 0 && (
-					<span aria-hidden className="omp-work-chip-count" data-count="agents">
-						<Bot className="size-(--sc-icon-sm)" />
-						{agents.length}
-					</span>
-				)}
-				{!phoneLines && jobs.length > 0 && (
-					<span aria-hidden className="omp-work-chip-count" data-count="jobs">
-						<SquareTerminal className="size-(--sc-icon-sm)" />
-						{jobs.length}
-					</span>
-				)}
-				<ChevronDown
+				<ChevronUp
 					aria-hidden
 					className="omp-disclosure-chevron omp-work-chip-chevron size-(--sc-icon-md) shrink-0 text-(--sc-text-muted)"
 				/>

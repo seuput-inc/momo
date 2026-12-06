@@ -142,8 +142,8 @@ export function looksFor(
 		add(width, Math.round(width * 1.4), "portrait", 2);
 		add(width, Math.round(width * 0.72), "landscape", 2);
 	}
-	// iPads held sideways: wide enough that the work board docks beside the transcript (work-board.ts
-	// `workBoardDocks`), so the docked board is measured at a tablet's touch sizes too.
+	// iPads held sideways: wide enough that the side panel opens beside the transcript, so the panel and the
+	// composer's work rail (#48) are measured at a tablet's touch sizes too.
 	for (const [width, height] of IPAD_LANDSCAPE) add(width, height, "landscape", 2);
 	for (const [width, height] of DESKTOP) {
 		add(width, height, "landscape", 2, "web");
@@ -557,7 +557,7 @@ function measureInPage(
 	}
 
 	// ── Vertical lists that never scroll sideways ──────────────────────────────────────────────────
-	// The work board (docked, and inside the phone strip) and the transcript scroll down only: a row wider than it (a
+	// The work board (opened above the composer's work rail) and the transcript scroll down only: a row wider than it (a
 	// branch, a path, a title that does not truncate) gives it a horizontal scrollbar, which no viewport check sees. A
 	// wide table or code block scrolls inside its own box and never widens the transcript (a reply's picture chip
 	// spilled its 497 px path out of a figure cell, 6 Nov 2026).
@@ -803,8 +803,9 @@ function measureInPage(
 		}
 	}
 	// Overlap: two controls' visible boxes cross, neither holds the other, and both are on top where they meet. A menu,
-	// popover or dialog floating over the page covers what lies under it by design, as does the work strip's open panel
-	// (drawn over the top of the transcript, which it neither pushes nor dims): only controls of the same layer collide.
+	// popover or dialog floating over the page covers what lies under it by design, as does the work board's open panel
+	// (drawn over the transcript above the composer's work rail, which it neither pushes nor dims): only controls of the
+	// same layer collide.
 	const LAYER =
 		"[role='menu'], [role='dialog'], [role='listbox'], [role='tooltip'], [data-sheet-panel], [data-work-strip-panel], .omp-pop-in, .omp-toast-stack";
 	const layerOf = (element: Element): Element | null => element.closest(LAYER);

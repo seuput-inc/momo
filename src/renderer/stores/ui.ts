@@ -339,9 +339,10 @@ interface UiStore {
 	thinkingExpandedSeq: number;
 	/**
 	 * A request to show the work board of the pane holding `tabId` (an Autopilot run's home): `seq` bumps per request.
-	 * A docked board unfolds the run's section and scrolls to it; the status strip expands. Never the side panel.
+	 * The work rail's board expands on the run's zone; `shown` once a board took it (one mounting after the panel
+	 * closed takes a request not yet shown). Never the side panel.
 	 */
-	workBoardReveal: { tabId: string | null; seq: number } | null;
+	workBoardReveal: { tabId: string | null; seq: number; shown?: boolean } | null;
 	/** Transcript density: compact folds reasoning/tools; full shows every step. */
 	transcriptDetail: TranscriptDetail;
 	/** Expand/collapse-all signal for tool cards (⌃O); `seq` bumps per toggle so cards re-sync their local state. */
@@ -913,7 +914,13 @@ export const useUiStore = create<UiStore>()((set, get) => ({
 				? {}
 				: { thinkingExpanded: enabled, thinkingExpandedSeq: state.thinkingExpandedSeq + 1 },
 		),
-	revealWorkBoard: tabId => set({ workBoardReveal: { tabId, seq: (get().workBoardReveal?.seq ?? 0) + 1 } }),
+	// The board is the work rail's disclosure, drawn while the side panel is closed (#48): a reveal closes the panel
+	// (unless its Files editor holds edits), and the rail's board, mounting then, takes the reveal not yet shown.
+	revealWorkBoard: tabId =>
+		set({
+			workBoardReveal: { tabId, seq: (get().workBoardReveal?.seq ?? 0) + 1, shown: false },
+			...(get().panelVisible && !panelEditorDirty(get()) ? { panelVisible: false } : {}),
+		}),
 	setTranscriptDetail: detail => set({ transcriptDetail: detail }),
 	keymapOverrides: {} as KeymapOverrides,
 	keymapHydrated: false,

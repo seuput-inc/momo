@@ -800,12 +800,13 @@
 	}
 }
 
-/* What the board shows, its dock twin does not repeat: the status strip's line and panel hold the plan and the running
-   work. A todo card the person opened (Edit todos, or its own chevron) is the list to edit, which the board does not
-   offer, so only its collapsed one-line peek steps aside. The strip marks its pane (`data-work-board-strip`,
-   WorkBoardChip): a `:has(.omp-work-strip)` on the pane restyled its descendants on every node streaming output
-   inserted. */
-.omp-session-pane[data-work-board-strip] :is([data-dock-card="todo"]:not([data-dock-expanded]), [data-workspace-island]) {
+/* One fact, one place (#48): what the composer's work rail says, its dock twins do not repeat. A todo card the person
+   opened (Edit todos, or its own chevron) is the list to edit, which the rail does not offer, so only its collapsed
+   one-line peek steps aside; the island row (agents, sessions, shells, routines) goes with it. The rail marks its pane
+   (`data-work-rail`, WorkRail.tsx): a `:has(.omp-work-rail)` on the pane restyled its descendants on every node
+   streaming output inserted. */
+.omp-session-pane[data-work-rail] :is([data-dock-card="todo"]:not([data-dock-expanded]), [data-workspace-island]),
+[data-workspace-dock][data-panel-holds] [data-dock-card="todo"]:not([data-dock-expanded]) {
 	display: none;
 }
 
@@ -1474,16 +1475,78 @@ html[data-input="touch"] [data-update-notice] {
 /* Work card: one frame. The head, the row of facts, the agents and notes, the outcome, the replay strip and, opened,
    the steps all live inside it; spacing separates them, never a rule. A run that ended with a failed check or
    command (or failed outright) edges the frame in danger. */
+/* Lines, not boxes (#48, sheets A1/A2): a work card draws no box, fill or border of its own. A settled turn is one
+   line of type (its mark, "Worked for 4m 12s", a short hairline, what it did, the step toggle); a running turn is its
+   title line over one 1 px hairline spine that holds its steps, the live mark in `--sc-working`. A failure says itself
+   in its mark and its verdict block, not in a frame. */
 .omp-execution-group {
-	background: var(--sc-surface-elevated);
 	margin: var(--sc-space-1) 0 var(--sc-space-2);
-	border: var(--sc-hairline) solid var(--sc-line);
-	border-radius: var(--sc-radius-lg);
-	overflow: clip;
 }
 
-.omp-execution-group:is([data-verdict="failed"], [data-state="failed"]) {
-	border-color: color-mix(in srgb, var(--sc-danger) 38%, var(--sc-line));
+.omp-execution-group > .omp-live-step > .omp-work-head {
+	padding-inline: 0;
+}
+
+.omp-execution-group:not([data-state="running"]) > .omp-live-step > .omp-work-head {
+	grid-template-columns: var(--sc-icon-sm) minmax(0, max-content) minmax(0, 1fr);
+	padding-block: var(--sc-space-1);
+}
+
+.omp-execution-group:not([data-state="running"]) .omp-work-narrative {
+	color: var(--sc-text-secondary);
+	font-size: var(--sc-font-sm);
+	font-weight: var(--sc-weight-regular);
+}
+
+.omp-execution-group:not([data-state="running"]) > .omp-live-step > .omp-work-head > .omp-work-head-side {
+	justify-content: space-between;
+}
+
+/* The short hairline between what the turn was and what it did. */
+.omp-execution-group:not([data-state="running"]) > .omp-live-step > .omp-work-head > .omp-work-head-side::before {
+	content: "";
+	flex: none;
+	width: var(--sc-hairline);
+	height: 12px;
+	background: var(--sc-line-strong);
+}
+
+.omp-execution-group:not([data-state="running"]) .omp-execution-group-summary {
+	color: var(--sc-text-subtle);
+}
+
+.omp-execution-group .omp-work-status[data-state="running"]::before,
+.omp-execution-group .omp-work-status.omp-work-pulse::after {
+	background: var(--sc-working);
+}
+
+/* A running turn's steps hang on one hairline spine under its mark: no fill, no frame, no pill. */
+.omp-execution-group[data-state="running"]
+	> .omp-live-step
+	> :is(.omp-work-map, .omp-children-at-work, .omp-work-notes, .omp-work-stage-shell, .omp-live-work-strip) {
+	margin-inline-start: calc(var(--sc-icon-sm) / 2);
+	padding-inline-start: var(--sc-space-3);
+	border-inline-start: var(--sc-hairline) solid var(--sc-line-strong);
+}
+
+.omp-execution-group > .omp-live-step > .omp-live-work-strip,
+.omp-execution-group .omp-work-surface {
+	border-top: 0;
+}
+
+.omp-execution-group .omp-work-frame[data-incoming] {
+	background: var(--sc-surface-canvas);
+}
+
+/* What a settled turn did reads as words, not chips; only a failure's verdict block keeps its ground. */
+.omp-execution-group .omp-work-metric {
+	padding-inline: var(--sc-space-1);
+	border-color: transparent;
+	background: transparent;
+}
+
+.omp-execution-group .omp-work-metric[data-tone="ok"] {
+	border-color: transparent;
 }
 
 .omp-execution-group > .omp-live-step {
@@ -1641,14 +1704,14 @@ html[data-input="touch"] [data-update-notice] {
 }
 
 /* The opened steps sit inside the card on a quiet code well. */
+/* The opened steps hang on the same hairline spine as a running turn's, on the page itself. */
 .omp-execution-group-body {
-	margin: 0;
-	border-top: var(--sc-hairline) solid var(--sc-line);
-	padding: var(--sc-space-1-5) var(--sc-space-3) var(--sc-space-2);
-	background: var(--sc-surface-elevated);
+	margin: 0 0 0 calc(var(--sc-icon-sm) / 2);
+	border-inline-start: var(--sc-hairline) solid var(--sc-line-strong);
+	padding: var(--sc-space-1) 0 var(--sc-space-1) var(--sc-space-3);
 }
 
-/* Reduce nested border stacking inside an already-framed work card or live stage. */
+/* Reduce nested border stacking inside a work card's steps or live stage. */
 .omp-execution-group-body .omp-code-block,
 .omp-work-stage .omp-code-block {
 	border-color: var(--sc-line);

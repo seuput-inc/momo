@@ -1,5 +1,6 @@
 /**
- * Workspace dock: the region between the transcript and the composer. It holds the todo list (collapsed to one
+ * Workspace dock: the region between the transcript and the composer. Beside the open side panel, or under the
+ * composer's work rail, what they say does not show here again (#48: the island and the todo card's peek step aside). It holds the todo list (collapsed to one
  * line), the goal strip and the island (which hides itself while a turn runs: the work card then says its agents and
  * sessions). The work card draws no todo or goal: the dock (and the work board, where it docks) is the one place the
  * todo progress and the goal live.
@@ -16,10 +17,12 @@
 import type { KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent } from "react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useOverlayPresence } from "../../../hooks/use-overlay-presence";
+import { useShellMode } from "../../../hooks/use-shell-mode";
 import { useSubagentRosterPoll } from "../../../hooks/use-subagent-roster-poll";
 import { useT } from "../../../lib/i18n";
 import { useSessionStore } from "../../../stores/session";
 import { selectTodoCardVisible, useTodoStore } from "../../../stores/todo";
+import { useUiStore } from "../../../stores/ui";
 import { PanelErrorBoundary } from "../../common";
 import { GoalDockBar } from "./GoalDockBar";
 import { TodoDockCard } from "./TodoDockCard";
@@ -50,6 +53,10 @@ function WorkspaceDockContent() {
 	// A card that ends stays for its fade-out (`fast`, the exit class's own duration), then the stack closes up.
 	const todo = useOverlayPresence(todoVisible, "fast");
 	const cardsVisible = todo.mounted;
+	// One fact, one place (#48): beside the open side panel (whose Work view lists the todos) the todo card's one-line
+	// peek steps aside (`data-panel-holds`, components.css); a card the person opened to edit stays.
+	const panelShown = useUiStore(state => state.panelVisible);
+	const phone = useShellMode() === "phone";
 
 	// Focused-card height: user-resizable via the drag handle above the stack,
 	// persisted across launches. null = fall back to the viewport-derived cap.
@@ -125,6 +132,7 @@ function WorkspaceDockContent() {
 		<div
 			className="flex flex-col gap-2 pb-2 empty:hidden"
 			data-focused-card={focusedCard ?? undefined}
+			data-panel-holds={(panelShown && !phone) || undefined}
 			data-workspace-dock
 		>
 			<PanelErrorBoundary>

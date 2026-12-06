@@ -4,6 +4,7 @@ import { useBackgroundJobs } from "../../../hooks/use-background-jobs";
 import { useOpenedChildren } from "../../../hooks/use-opened-children";
 import { useOverlayPresence } from "../../../hooks/use-overlay-presence";
 import { useSchedulesOf } from "../../../hooks/use-schedules";
+import { useShellMode } from "../../../hooks/use-shell-mode";
 import { useTabPollKey } from "../../../hooks/use-tab-poll";
 import { ATTENTION_LABEL_KEY } from "../../../lib/attention";
 import { cx, formatClock, formatClockFull } from "../../../lib/format";
@@ -32,7 +33,8 @@ const SEGMENT_ICON = "text-(--sc-text-muted)";
  * session on another backend whose run goes on after its turn).
  * The session's own question is its prompt card's to say, not this row's. While
  * a turn runs the work card shows the same lanes and the sessions its agent
- * waits on, so the row hides itself until the turn ends.
+ * waits on, so the row hides itself until the turn ends. It never shows beside the side panel, nor beside the composer's
+ * work rail (WorkRail.tsx), which say the same.
  */
 export function WorkspaceIsland() {
 	const t = useT();
@@ -72,7 +74,12 @@ export function WorkspaceIsland() {
 	};
 	// While a turn runs the live work card says all of it (its lanes, the sessions its agent waits on): no second row.
 	const turnRuns = useSessionStore(state => state.isStreaming);
-	const shown = !turnRuns && (listed > 0 || now.unlisted || routinesNow.count > 0);
+	// One fact, one place (#48): while the side panel shows, the session's work is there and nothing floats above the
+	// composer; while it is closed the composer's work rail says it and its pane mark (`data-work-rail`) hides the row.
+	const panelShown = useUiStore(state => state.panelVisible);
+	const phone = useShellMode() === "phone";
+	const panelHolds = panelShown && !phone;
+	const shown = !panelHolds && !turnRuns && (listed > 0 || now.unlisted || routinesNow.count > 0);
 	const { mounted, closing } = useOverlayPresence(shown, "fast");
 	// The row fades out with the counts it last showed: its sources are already empty by then.
 	const remembered = useRef(now);
