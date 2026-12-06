@@ -91,7 +91,7 @@ for (const shape of VIEWPORTS) {
 				expect((await composerGeometry(page)).box).toBe(idle.box);
 				await expect(list).toBeVisible();
 				await expect(list.locator("[data-lane-head]")).toHaveCount(2);
-				await expect(list.locator("[data-queue-policy]")).toContainText(named("Steers arrive", "추가 지시는"));
+				await expect(list.locator("[data-queue-policy]")).toHaveCount(0);
 				expect((await composerGeometry(page)).box).toBe(idle.box);
 				await shot(page, shape.name, look, "queue10-open");
 
