@@ -94,7 +94,13 @@ import { isSessionHeld } from "../lib/tab-signal";
 import { limitTabs, readTabSnapshot, rememberTabs, tabSnapshotEntry } from "../lib/tab-snapshot";
 import { readUnreadMarks, restoredUnread, writeUnreadMarks } from "../lib/unread-marks";
 import { webRuntime } from "../web/runtime";
-import { type ComposerImage, type ComposerStore, prependToDraft, useComposerStore } from "./composer";
+import {
+	type ComposerImage,
+	type ComposerStore,
+	offsetPictureReferences,
+	prependToDraft,
+	useComposerStore,
+} from "./composer";
 import { type AwaitedInput, awaitedInput, type ExtensionUiStore } from "./extension-ui";
 import { useForkHandoffStore } from "./fork-handoff";
 import type { MessagesStore } from "./messages";
@@ -2350,21 +2356,18 @@ export function restoreTabComposer(
 	if (!tabId) return;
 	const session = sessionRuntimeStore<SessionStore>(tabId, "session");
 	const composer = sessionRuntimeStore<ComposerStore>(tabId, "composer");
+	const restore = (current: ComposerStore) => ({
+		draft: prependToDraft(draft, offsetPictureReferences(current.draft, current.pictureSlots.length, images.length)),
+		images: [...images, ...current.images],
+		pictureSlots: [...images, ...current.pictureSlots],
+	});
 	if (!session || !composer) {
 		if (useTabsStore.getState().activeTabId !== tabId || useSessionStore.getState().sessionId !== sessionId) return;
-		useComposerStore.setState(current => ({
-			draft: prependToDraft(draft, current.draft),
-			images: [...images, ...current.images],
-			pictureSlots: [...images, ...current.pictureSlots],
-		}));
+		useComposerStore.setState(restore);
 		return;
 	}
 	if (originComposer ? composer !== originComposer : session.getState().sessionId !== sessionId) return;
-	composer.setState(current => ({
-		draft: prependToDraft(draft, current.draft),
-		images: [...images, ...current.images],
-		pictureSlots: [...images, ...current.pictureSlots],
-	}));
+	composer.setState(restore);
 }
 
 /**

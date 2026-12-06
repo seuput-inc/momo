@@ -184,7 +184,11 @@ export function useComposerAttach({
 				if (notImages.size > 0 && mountedRef.current) await attachFiles([...notImages], { asFiles: notImages });
 				const added = read.filter(image => image !== null);
 				// The same picture twice (same bytes) is one attachment.
-				if (mountedRef.current && added.length > 0) duplicates += attachImages(added);
+				if (mountedRef.current && added.length > 0) {
+					const attached = attachImages(added);
+					duplicates += attached.duplicates;
+					if (attached.references.length) insertAtCaret(attached.references.join(" "));
+				}
 			}
 			if (duplicates > 0) toast({ variant: "info", message: t("input.files.duplicates", { count: duplicates }) });
 		} finally {
