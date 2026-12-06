@@ -1,9 +1,8 @@
 /**
  * Where the pages' entries live (settings-layout-look.md › Nav rows), on the dev harness (`vite.harness.config.ts`):
  * a window docks the list beside the rail (panels-sidebar.md › The left side: rail and list) and the pages are the
- * rail's icons, each named in its tooltip, the list holding no cells; a drawer (a phone, a narrow portrait tablet) has
- * no rail and keeps the two-column grid, where an odd count leaves its last cell at a column's width and a phone's
- * cells are 44 px. Under a finger each rail button takes the rail's whole width, and the keyboard focus in a list keeps
+ * rail's icons, each named in its tooltip. A phone and narrow portrait tablet show the rail inside the open drawer.
+ * Under a finger every item is a touch target, and the keyboard focus in a list keeps
  * its item (or goes to the toggle) across the touch tablet's 860 px switch between the docked list and the drawer.
  * `MOMO_SIDEBAR_NAV_SHOTS=<dir>` writes all captures there. The Korean before/after case otherwise writes to test-results.
  */
@@ -72,7 +71,7 @@ async function openHarness(
 			options.sidebarWidth,
 		);
 	const page = await context.newPage();
-	const view = options.phone || options.drawer ? "host=1" : "platform=darwin";
+	const view = options.phone || options.drawer ? "host=1&quiet=bot" : "platform=darwin";
 	await page.goto(`${origin}/harness.html?theme=light&lang=${lang}&${view}${options.fresh ? "" : "&nav=all"}`);
 	if (options.phone) await reassertTouch(page);
 	await expect(page.locator("[data-titlebar-session-name]")).toBeVisible({ timeout: 30_000 });
@@ -84,33 +83,6 @@ async function openHarness(
 	}
 	if (!options.fresh) await expect(page.locator('[data-sidebar-nav-row="agents"]:visible')).toBeVisible();
 	return page;
-}
-
-interface Cell {
-	row: string;
-	left: number;
-	top: number;
-	width: number;
-	height: number;
-	/** The label is cut (its text is wider than its box). */
-	cut: boolean;
-}
-
-function cells(page: Page): Promise<Cell[]> {
-	return page.locator("[data-sidebar-nav-row]:visible").evaluateAll(rows =>
-		rows.map(row => {
-			const box = row.getBoundingClientRect();
-			const label = row.querySelector("span");
-			return {
-				row: row.getAttribute("data-sidebar-nav-row") ?? "",
-				left: Math.round(box.left),
-				top: Math.round(box.top),
-				width: Math.round(box.width),
-				height: Math.round(box.height),
-				cut: label ? label.scrollWidth > label.clientWidth : true,
-			};
-		}),
-	);
 }
 
 async function shoot(page: Page, name: string): Promise<void> {
@@ -142,28 +114,6 @@ function railItems(page: Page) {
 	);
 }
 
-/** All sessions leads across the whole row; the other cells fill rows two at a time, in reading order, a column wide. */
-function expectTwoPerRow(all: Cell[]): void {
-	const board = all.find(cell => cell.row === "board");
-	const list = all.filter(cell => cell.row !== "board");
-	expect(list.length).toBeGreaterThanOrEqual(2);
-	const column = list[0]?.width ?? 0;
-	if (board) {
-		expect(board.width, "All sessions spans the row").toBeGreaterThan(2 * column);
-		expect(board.top, "All sessions leads").toBeLessThan(list[0]?.top ?? 0);
-	}
-	list.forEach((cell, index) => {
-		expect(cell.width, `${cell.row} is one column wide`).toBe(column);
-		const first = list[index - (index % 2)];
-		expect(cell.top, `${cell.row} shares its row`).toBe(first?.top);
-		if (index % 2 === 1)
-			expect(cell.left, `${cell.row} sits right of ${first?.row}`).toBeGreaterThan(first?.left ?? 0);
-		else expect(cell.left, `${cell.row} starts the row`).toBe(list[0]?.left);
-		if (index >= 2)
-			expect(cell.top, `${cell.row} sits under the row before`).toBeGreaterThan(list[index - 2]?.top ?? 0);
-	});
-}
-
 test("Korean sidebar defaults before and after on desktop and at 390 px", async () => {
 	const dir = SHOTS ?? test.info().outputDir;
 	await fs.mkdir(dir, { recursive: true });
@@ -172,13 +122,14 @@ test("Korean sidebar defaults before and after on desktop and at 390 px", async 
 			const page = await openHarness("ko", { phone, fresh });
 			const labels = [/모든 세션/, /질문함/, ...(fresh ? [] : ["에이전트", "예약 실행"]), "통계"];
 			if (!fresh && !phone) labels.push("휴대폰");
-			if (phone) await expect(page.locator("[data-sidebar-nav-row]:visible")).toHaveText(labels);
-			else {
+			{
 				// A window: the rail's icons, named as the cells were.
 				const named = (await railItems(page)).filter(
-					item => !["sessions", "more", "settings", "help"].includes(item.id),
+					item => !item.id.includes(":") && !["sessions", "more", "settings", "help"].includes(item.id),
 				);
 				expect(named.map(item => item.label)).toEqual(labels.map(label => expect.stringMatching(label)));
+			}
+			if (!phone) {
 				// The menu is ready before the board's session reads finish on a cold page.
 				const board = page.locator("[data-work-board-panel]:visible");
 				await expect(board.locator("[data-board-spend-cost]")).toBeVisible();
@@ -231,44 +182,32 @@ for (const lang of ["en", "ko"] as const)
 		await page.context().close();
 	});
 
-test("a drawer has no rail: an odd count leaves the last cell a column wide", async () => {
-	const page = await openHarness("en", { drawer: true });
-	await expect(page.locator("[data-app-rail]")).toHaveCount(0);
-	const besideBoard = (list: Cell[]) => list.filter(cell => cell.row !== "board").length;
-	// Hide a cell, and one more when that leaves an even count.
-	let list = await cells(page);
-	expectTwoPerRow(list);
-	do {
-		const hide = list[list.length - 2]?.row ?? "";
-		await page.locator(`[data-drawer] [data-sidebar-nav-row="${hide}"]`).click({ button: "right" });
-		await page.getByRole("menuitem", { name: "Hide from sidebar" }).click();
-		await expect(page.getByRole("menu")).toHaveCount(0);
-		list = await cells(page);
-	} while (besideBoard(list) % 2 === 0 && besideBoard(list) > 1);
-	expect(besideBoard(list) % 2).toBe(1);
-	await shoot(page, "drawer-en-odd");
-	expectTwoPerRow(list);
-	await page.context().close();
-});
-
-for (const lang of ["en", "ko"] as const)
-	test(`a phone's drawer: no rail, two per row, 44 px cells (${lang})`, async () => {
-		const page = await openHarness(lang, { phone: true });
-		await expect(page.locator("[data-app-rail]")).toHaveCount(0);
-		await shoot(page, `phone-${lang}`);
-		const list = await cells(page);
-		expectTwoPerRow(list);
-		for (const cell of list) {
-			expect(cell.height, `${cell.row} is a 44 px target`).toBeGreaterThanOrEqual(44);
-			expect(cell.cut, `${cell.row}'s label is cut`).toBe(false);
-		}
-		const actions = page.locator('.omp-session-sidebar [data-icon-button]:not([data-icon-size="inline"]):visible');
-		const sizes = await hitSizes(actions);
-		expect(sizes.length).toBeGreaterThan(0);
-		for (const { label, visual, hit } of sizes) {
-			expect(Math.min(visual.width, visual.height), label).toBeGreaterThanOrEqual(32);
-			expect(Math.min(hit.width, hit.height), label).toBeGreaterThanOrEqual(44);
-		}
+for (const phone of [false, true])
+	test(`the open ${phone ? "phone" : "tablet"} drawer scopes its list with a compact rail`, async () => {
+		const page = await openHarness("ko", { phone, drawer: true });
+		const panel = page.locator("[data-drawer-panel]");
+		const rail = panel.locator("[data-app-rail]");
+		const list = panel.locator(".omp-session-sidebar");
+		await expect(rail).toHaveCSS("width", "48px");
+		await expect(list.locator("[data-sidebar-nav]")).toHaveCount(0);
+		const buttons = rail.locator("[data-app-rail-item]");
+		for (const { visual } of await hitSizes(buttons))
+			expect(Math.min(visual.width, visual.height)).toBeGreaterThanOrEqual(44);
+		const device = rail.locator('[data-app-rail-item^="device:"]').first();
+		await device.click();
+		await expect(device).toHaveAttribute("aria-current", "page");
+		await expect(list.locator("[data-sidebar-local-device]")).toBeVisible();
+		await expect(list.locator("[data-sidebar-bots]")).toHaveCount(0);
+		expect(await panel.evaluate(el => el.scrollWidth - el.clientWidth)).toBe(0);
+		await shoot(page, phone ? "phone-ko" : "tablet-ko");
+		await rail.locator('[data-app-rail-item^="device:"]').nth(1).click();
+		await expect(list.locator("[data-sidebar-device]")).toHaveCount(1);
+		await expect(list.locator("[data-sidebar-local-device]")).toHaveCount(0);
+		await rail.getByRole("button", { name: "Synthetic bot" }).click();
+		await expect(list.locator('[data-bot-chat="home"]')).toBeVisible();
+		await expect(list.locator("[data-sidebar-device]")).toHaveCount(0);
+		await rail.locator('[data-app-rail-item="sessions"]').click();
+		await expect(list.locator("[data-sidebar-bots]")).toBeVisible();
 		await page.context().close();
 	});
 
