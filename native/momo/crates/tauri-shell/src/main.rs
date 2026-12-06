@@ -59,6 +59,8 @@ mod update_setup;
 #[cfg(target_os = "macos")]
 mod update_stage;
 #[cfg(target_os = "macos")]
+mod update_swap;
+#[cfg(target_os = "macos")]
 mod web_view_keys;
 #[cfg(windows)]
 mod window_activation;
@@ -1705,6 +1707,24 @@ fn dispatch_ui(call: host::Call) {
             }
             call.ok(json!({}));
             host::event("app.ready", json!({}));
+            return;
+        }
+        #[cfg(target_os = "macos")]
+        "app.openUpdateImage" => {
+            let Some(file) = call.params["file"].as_str() else {
+                return call.err("invalid", "missing image path");
+            };
+            let path = Path::new(file);
+            if path.parent() != Some(runtime().downloads.as_path())
+                || path.extension() != Some("dmg".as_ref())
+            {
+                return call.err("invalid", "not a downloaded update image");
+            }
+            let _ = shell_core::sys_mac::shellops::show_item_in_folder(file);
+            match shell_core::sys_mac::shellops::open_path(file) {
+                Ok(()) => call.ok(Value::Null),
+                Err(error) => call.err("failed", error),
+            }
             return;
         }
         "app.exit" => {

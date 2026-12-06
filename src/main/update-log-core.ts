@@ -93,7 +93,7 @@ export function parsePendingInstall(raw: string): PendingInstall | undefined {
 }
 
 /**
- * The lines the swap script closes an entry with (`SWAP_SCRIPT` in updater-state.ts). A relaunch swap prints two:
+ * The lines the swap script closes an entry with (`tauri-shell/src/update_swap.sh`). A relaunch swap prints two:
  * `installed` once the bundle is exchanged, then how the new app's start ended (`started`, or one of the
  * `start failed` lines, which also say what is in place now). The last one wins. The new shell's launcher appends its
  * own entry (`swap <date>: start check <bundle> -> <bundle>`) ending `started`, `start failed; the swap restores`,
@@ -183,7 +183,7 @@ export function parseStartFailure(raw: string): StartFailure | undefined {
 
 /**
  * The start mark (`<userData>/app-started.json`): main writes it once per launch, after the first window's page
- * loaded. A macOS swap helper that reopened the new app polls for it (`SWAP_SCRIPT`), and puts the previous app back
+ * loaded. A macOS swap helper that reopened the new app polls for it (`update_swap.sh`), and puts the previous app back
  * when the expected version never marks. The helper reads the version with a fixed-string match on
  * `"version":"<x>"`, so the JSON stays compact.
  */

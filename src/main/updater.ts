@@ -30,11 +30,10 @@
  * "not found" does the state become `auth-required`.
  */
 
-import { spawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { app, BrowserWindow, shell } from "electron";
+import { app, BrowserWindow } from "electron";
 import appCompatibility from "../shared/app-compatibility.json";
 import type {
 	LocalBuildCandidate,
@@ -129,7 +128,6 @@ import {
 	macBundlePath,
 	SingleTransfer,
 	StageBundleError,
-	SWAP_SCRIPT,
 	settleFailedUpdateCheck,
 	settleIncompleteUpdateCheck,
 	stageBundleFromDmg,
@@ -309,7 +307,7 @@ function quitInstallTrigger(): InstallTrigger {
 	return installTrigger ?? "quit";
 }
 
-/** The start mark a macOS swap helper waits for after it reopened the new app (`SWAP_SCRIPT`). */
+/** The start mark a macOS swap helper waits for after it reopened the new app (`update_swap.sh`). */
 function startMarkPath(): string {
 	return path.join(app.getPath("userData"), START_MARK_FILE);
 }
@@ -589,40 +587,22 @@ async function stageBundle(dmgPath: string, version: string): Promise<string> {
 	}
 }
 
-/** Hand the swap to a detached helper that outlives this process (never launchd). */
-function launchSwap(
-	update: { app: string; version: string },
-	destination: string,
-	relaunch: boolean,
-	trigger: InstallTrigger,
-): void {
-	const log = path.join(updatesDirectory(), "swap.log");
-	const child = spawn(
-		"/bin/bash",
-		[
-			"-c",
-			SWAP_SCRIPT,
-			"momo-swap",
-			String(process.pid),
-			update.app,
-			destination,
-			relaunch ? "1" : "0",
-			log,
-			startMarkPath(),
-			update.version,
-			// What the reopened app is launched with: the shell's own arguments (argv[0] is node, argv[1] the bundle).
-			...process.argv.slice(2),
-		],
-		{ detached: true, stdio: "ignore" },
-	);
-	child.unref();
-	noteInstallHelper("relaunch", trigger, { relaunch });
+/** The shell starts the helper before it reads the next quit-hook answer or forced exit request. */
+function launchSwap(update: { app: string; version: string }, relaunch: boolean, trigger: InstallTrigger): void {
+	void updateHost()
+		.startUpdateSwap({ ...update, relaunch })
+		.then(
+			() => noteInstallHelper("relaunch", trigger, { relaunch }),
+			error => logUpdate("swap", { event: "swap-start-failed", reason: failureReason(error) }),
+		);
 }
 
 async function openManualInstaller(filePath: string): Promise<void> {
-	shell.showItemInFolder(filePath);
-	const openError = await shell.openPath(filePath);
-	if (openError) throw new Error(mainT("updates.openInstallerFailed"));
+	try {
+		await updateHost().openUpdateImage(filePath);
+	} catch {
+		throw new Error(mainT("updates.openInstallerFailed"));
+	}
 }
 
 /** A failed download in the words a person reads; anything else keeps the core's text (shown as the detail). */
@@ -1242,6 +1222,7 @@ export function restartableUpdate(): boolean {
  */
 export function restartIntoUpdate(trigger: InstallTrigger): void {
 	if (current.state !== "downloaded" || current.installing) return;
+	if (trigger !== "user click" && (heldStartFailed() || current.local)) return;
 	if (current.mode === "relaunch") {
 		if (!staged || !ownBundle) {
 			broadcast({ state: "error", message: mainT("updates.installerMissing"), showInBanner: true });
@@ -1384,7 +1365,7 @@ export function setupUpdater(probe: AutoInstallProbe): UpdaterIpcHandlers {
 				return;
 			}
 			swapLaunched = true;
-			launchSwap(staged, ownBundle, relaunchAfterSwap, quitInstallTrigger());
+			launchSwap(staged, relaunchAfterSwap, quitInstallTrigger());
 		};
 		app.on("will-quit", launchStagedSwap);
 		onQuitForcedExit(launchStagedSwap);

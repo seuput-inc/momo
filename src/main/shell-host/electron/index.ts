@@ -164,6 +164,8 @@ export function watchFolderPrompts(onPrompt: (prompt: { service: string; respons
 }
 
 export const updateHost: UpdateHost = {
+	startUpdateSwap: request => client.call("app.startUpdateSwap", request),
+	openUpdateImage: file => client.call("app.openUpdateImage", { file }),
 	restartWithSetup: request => client.call("app.restartWithSetup", request),
 	installSetupAtExit: file => electron.app.installSetupAtExit(file),
 	startUninstaller: () => client.call("app.startUninstaller"),
