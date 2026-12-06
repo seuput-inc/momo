@@ -21,7 +21,7 @@ const ICONS = {
 
 const TONES: Record<ItemStatus, string> = {
 	planned: "text-(--sc-text-muted)",
-	working: "text-(--sc-info)",
+	working: "text-(--sc-working)",
 	waiting: "text-(--sc-text-muted)",
 	needs_you: "text-(--sc-attention)",
 	done: "text-(--sc-success)",

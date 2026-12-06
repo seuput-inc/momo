@@ -13,6 +13,9 @@
  * - Routines (N): its schedules and watches with their next run, and Schedules ↗ (Settings › Schedules).
  * - Identity: SOUL.md and MEMORY.md, opened in the bot's Settings.
  *
+ * In the phone's work sheet (`sheet`, sheet C2) Items, Routines and Identity are one 44 px line each (its name, its
+ * summary, a chevron) that opens its rows in place, so Needs you and Workers stay in the first screen.
+ *
  * An item opened from any of them (a row, the chat's item chip, the question inbox's Open in chat) takes the list's
  * place (`ItemInspector`, Back returns). The rows come from the core's items read, the one source every view reads.
  */
@@ -20,16 +23,19 @@ import {
 	ArrowUpRight,
 	Brain,
 	Check,
+	ChevronDown,
+	ChevronRight,
 	CircleAlert,
 	Clock,
 	FileText,
 	GitMerge,
 	ListChecks,
+	ListTodo,
 	Repeat,
 	Reply,
 	Square,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { type Bot, type BotWorker, itemsNeedingYou } from "../../../shared/bots";
 import type { ItemsV2Request, ListedItem } from "../../../shared/items-v2";
 import { handToTab } from "../../lib/composer-handoff";
@@ -113,16 +119,24 @@ function NeedRow({ bot, item, primary }: { bot: Bot; item: ListedItem; primary: 
 				<div className="mt-2.5 flex flex-wrap items-center gap-1.5" data-inspector-quick-replies>
 					{options.map((option, index) => (
 						<Button
+							className="max-w-full min-w-0"
 							data-choice={option}
 							key={option}
 							onClick={() => sendComment(item, option, question.id)}
 							size="sm"
 							variant={primary && index === 0 ? "primary" : "secondary"}
 						>
-							{option}
+							<span className="truncate">{option}</span>
 						</Button>
 					))}
-					<Button className="ml-auto" icon={<Reply />} onClick={openHere} size="sm" variant="ghost">
+					<Button
+						className="-mr-1.5 ml-auto text-(--sc-text-muted)"
+						data-inspector-reply=""
+						icon={<Reply />}
+						onClick={openHere}
+						size="sm"
+						variant="ghost"
+					>
 						{t("bots.inspector.reply")}
 					</Button>
 				</div>
@@ -141,6 +155,67 @@ function openWorker(worker: BotWorker): void {
 
 const workerOpens = (worker: BotWorker) =>
 	Boolean(worker.tabId) || worker.session.includes("/") || worker.session.includes("\\");
+
+/** The states a worker row has a word for; a record written by another version may carry none of them. */
+const WORKER_STATE_WORDS: Record<string, true> = { working: true, idle: true, closed: true };
+
+/** A worktree branch's own name ("momo/agent/agent-72210c11" → "agent-72210c11"); the whole branch is the tooltip. */
+const branchLeaf = (branch: string) => branch.slice(branch.lastIndexOf("/") + 1) || branch;
+
+/** Stop as the composer draws it: a small filled square, lighter than an outlined icon in a dense row. */
+function StopGlyph() {
+	return (
+		<span className="flex">
+			<Square aria-hidden className="size-2.5 fill-current" />
+		</span>
+	);
+}
+
+/**
+ * A section of the phone's sheet folded to one line (C2): its mark, its name, what it holds in a word or two, and a
+ * chevron; a tap opens its rows under it.
+ */
+function SheetFold({
+	name,
+	icon,
+	label,
+	summary,
+	children,
+}: {
+	name: string;
+	icon: ReactNode;
+	label: string;
+	summary: ReactNode;
+	children: ReactNode;
+}) {
+	const [open, setOpen] = useState(false);
+	return (
+		<section
+			aria-label={label}
+			className="border-t border-(--sc-line) px-2 first:border-t-0"
+			data-panel-section={name}
+			data-sheet-fold={open ? "open" : "closed"}
+		>
+			<ListRow
+				buttonProps={{ "aria-expanded": open }}
+				className="min-h-11"
+				leading={icon}
+				meta={<span className="text-sc-xs text-(--sc-text-subtle) tabular-nums">{summary}</span>}
+				onClick={() => setOpen(value => !value)}
+				size="sm"
+				title={label}
+				trailing={
+					open ? (
+						<ChevronDown aria-hidden className="pointer-events-none size-3.5 text-(--sc-text-subtle)" />
+					) : (
+						<ChevronRight aria-hidden className="pointer-events-none size-3.5 text-(--sc-text-subtle)" />
+					)
+				}
+			/>
+			{open && <div className="px-2 pb-2">{children}</div>}
+		</section>
+	);
+}
 
 function WorkerRow({ worker }: { worker: BotWorker }) {
 	const t = useT();
@@ -163,6 +238,7 @@ function WorkerRow({ worker }: { worker: BotWorker }) {
 		}
 	};
 	const title = worker.title || t("bots.chats.untitled");
+	const stateWord = WORKER_STATE_WORDS[worker.state] ? t(`bots.workers.state.${worker.state}`) : null;
 	const merge =
 		finished && worker.branch && chatTab
 			? () =>
@@ -172,8 +248,8 @@ function WorkerRow({ worker }: { worker: BotWorker }) {
 					})
 			: undefined;
 	return (
-		<li className="flex min-h-11 min-w-0 items-center gap-1.5" data-bot-worker={worker.state}>
-			<span className="mr-1 flex w-3.5 shrink-0 justify-center text-sc-sm">
+		<li className="flex min-h-11 min-w-0 items-center gap-1" data-bot-worker={worker.state}>
+			<span className="mr-1.5 flex w-3.5 shrink-0 justify-center text-sc-sm">
 				{working ? (
 					<WorkingArc state="turn" />
 				) : finished ? (
@@ -184,23 +260,24 @@ function WorkerRow({ worker }: { worker: BotWorker }) {
 			</span>
 			<span className="min-w-0 flex-1">
 				<span className="block truncate text-sc-sm font-medium text-(--sc-text)">{title}</span>
-				<span className="mt-px block truncate text-sc-xs text-(--sc-text-muted)">
-					{t(`bots.workers.state.${worker.state}`)}
+				<span className="mt-px block truncate text-sc-xs text-(--sc-text-muted)" data-bot-worker-sub>
+					{stateWord}
+					{stateWord && worker.branch ? " · " : null}
 					{worker.branch ? (
-						<>
-							{" · "}
-							<span className="font-mono">{worker.branch}</span>
-						</>
+						<span className="font-mono text-sc-2xs" title={worker.branch}>
+							{branchLeaf(worker.branch)}
+						</span>
 					) : null}
 				</span>
 			</span>
 			{merge && (
-				<Button icon={<GitMerge />} onClick={merge} size="sm" variant="secondary">
+				<Button className="mr-0.5" icon={<GitMerge />} onClick={merge} size="sm" variant="secondary">
 					{t("bots.inspector.workerMerge")}
 				</Button>
 			)}
 			{workerOpens(worker) && (
 				<IconButton
+					className="text-(--sc-text-subtle)"
 					icon={<ArrowUpRight />}
 					label={t("bots.inspector.workerOpen")}
 					onClick={() => openWorker(worker)}
@@ -209,7 +286,8 @@ function WorkerRow({ worker }: { worker: BotWorker }) {
 			)}
 			{working && worker.tabId && (
 				<IconButton
-					icon={<Square />}
+					className="text-(--sc-text-subtle)"
+					icon={<StopGlyph />}
 					label={t("bots.inspector.workerStop")}
 					loading={stopping}
 					onClick={() => void stop()}
@@ -253,7 +331,7 @@ function Workers({ bot }: { bot: Bot }) {
 	);
 }
 
-function Routines({ bot }: { bot: Bot }) {
+function Routines({ bot, sheet }: { bot: Bot; sheet: boolean }) {
 	const t = useT();
 	const schedules = useSchedulesOf(bot.device);
 	const rows = botAutomations(bot, schedules);
@@ -265,6 +343,53 @@ function Routines({ bot }: { bot: Bot }) {
 				: automationName(row.schedule.name, bot.name);
 	// Settings › Schedules is this computer's: a paired host's bot's routines are listed here only.
 	const openSchedules = bot.device ? undefined : () => useUiStore.getState().openSettings("schedules");
+	const list = rows.length > 0 && (
+		<ul className="-mx-2 flex flex-col" data-bot-automations>
+			{rows.map(row => (
+				<li key={row.schedule.id}>
+					<ListRow
+						leading={
+							row.state === "failed" ? (
+								<CircleAlert aria-hidden className="text-(--sc-danger)" />
+							) : row.state === "running" ? (
+								<WorkingArc state="background" />
+							) : row.own ? (
+								<Clock aria-hidden />
+							) : (
+								<Repeat aria-hidden />
+							)
+						}
+						meta={
+							<span className="text-sc-xs text-(--sc-text-subtle) tabular-nums">
+								{row.state === "scheduled" && row.next
+									? formatClock(row.next)
+									: t(`bots.automations.state.${row.state}`)}
+							</span>
+						}
+						onClick={openSchedules}
+						rowProps={{ "data-bot-automation": row.state }}
+						size="sm"
+						title={label(row)}
+					/>
+				</li>
+			))}
+		</ul>
+	);
+	if (sheet) {
+		// Nothing to open: a bot without routines says so in the Home's own section on a wide window only.
+		if (!list) return null;
+		const next = rows.find(row => row.state === "scheduled" && row.next)?.next;
+		return (
+			<SheetFold
+				icon={<Repeat aria-hidden />}
+				label={t("bots.inspector.routines")}
+				name="routines"
+				summary={next ? formatClock(next) : rows.length}
+			>
+				{list}
+			</SheetFold>
+		);
+	}
 	return (
 		<PanelSection
 			end={
@@ -279,67 +404,52 @@ function Routines({ bot }: { bot: Bot }) {
 			label={t("bots.inspector.routines")}
 			name="routines"
 		>
-			<ul className="-mx-2 flex flex-col" data-bot-automations>
-				{rows.map(row => (
-					<li key={row.schedule.id}>
-						<ListRow
-							leading={
-								row.state === "failed" ? (
-									<CircleAlert aria-hidden className="text-(--sc-danger)" />
-								) : row.state === "running" ? (
-									<WorkingArc state="background" />
-								) : row.own ? (
-									<Clock aria-hidden />
-								) : (
-									<Repeat aria-hidden />
-								)
-							}
-							meta={
-								<span className="text-sc-xs text-(--sc-text-subtle) tabular-nums">
-									{row.state === "scheduled" && row.next
-										? formatClock(row.next)
-										: t(`bots.automations.state.${row.state}`)}
-								</span>
-							}
-							onClick={openSchedules}
-							rowProps={{ "data-bot-automation": row.state }}
-							size="sm"
-							title={label(row)}
-						/>
-					</li>
-				))}
-			</ul>
+			{list}
 		</PanelSection>
 	);
 }
 
-function Identity({ bot }: { bot: Bot }) {
+function Identity({ bot, sheet }: { bot: Bot; sheet: boolean }) {
 	const t = useT();
 	const files = [
 		{ file: "soul" as const, name: "SOUL.md", detail: t("bots.inspector.soul"), icon: <FileText aria-hidden /> },
 		{ file: "memory" as const, name: "MEMORY", detail: t("bots.inspector.memory"), icon: <Brain aria-hidden /> },
 	];
+	const list = (
+		<ul className="-mx-2 flex flex-col">
+			{files.map(entry => (
+				<li key={entry.file}>
+					<ListRow
+						leading={entry.icon}
+						meta={<span className="text-sc-xs text-(--sc-text-subtle)">{entry.detail}</span>}
+						onClick={() => openBotFile(bot.id, entry.file, bot.device)}
+						rowProps={{ "data-bot-identity": entry.file }}
+						size="sm"
+						title={<span className="font-mono">{entry.name}</span>}
+					/>
+				</li>
+			))}
+		</ul>
+	);
+	if (sheet)
+		return (
+			<SheetFold
+				icon={<Brain aria-hidden />}
+				label={t("bots.inspector.identity")}
+				name="identity"
+				summary="SOUL · MEMORY"
+			>
+				{list}
+			</SheetFold>
+		);
 	return (
 		<PanelSection label={t("bots.inspector.identity")} name="identity">
-			<ul className="-mx-2 flex flex-col">
-				{files.map(entry => (
-					<li key={entry.file}>
-						<ListRow
-							leading={entry.icon}
-							meta={<span className="text-sc-xs text-(--sc-text-subtle)">{entry.detail}</span>}
-							onClick={() => openBotFile(bot.id, entry.file, bot.device)}
-							rowProps={{ "data-bot-identity": entry.file }}
-							size="sm"
-							title={<span className="font-mono">{entry.name}</span>}
-						/>
-					</li>
-				))}
-			</ul>
+			{list}
 		</PanelSection>
 	);
 }
 
-export function BotInspectorHome({ bot }: { bot: Bot }) {
+export function BotInspectorHome({ bot, sheet = false }: { bot: Bot; sheet?: boolean }) {
 	const t = useT();
 	const state = useBotsStore(s => s.state);
 	const owner = panelItemsOwner(bot);
@@ -379,10 +489,40 @@ export function BotInspectorHome({ bot }: { bot: Bot }) {
 	) : (
 		items.filter(item => item.status === "done").length
 	);
+	const itemRows =
+		rest.length > 0 ? (
+			<ul className="-mx-2 flex flex-col" data-inspector-items>
+				{rest.map(item => (
+					<li key={item.id}>
+						<ListRow
+							leading={<ItemStatusIcon live={itemLive(item)} status={item.status} />}
+							meta={
+								<span className="text-sc-xs text-(--sc-text-subtle)">
+									{t(`bots.items.status.${item.status}`)}
+								</span>
+							}
+							onClick={() => openItem(owner, itemPlace(bot.id, bot.device, item.id))}
+							rowProps={{ "data-inspector-open-item": item.id }}
+							size="sm"
+							title={
+								<>
+									<span className="text-(--sc-text-subtle) tabular-nums">#{item.number}</span> {item.title}
+								</>
+							}
+							titleText={`#${item.number} ${item.title}`}
+						/>
+					</li>
+				))}
+			</ul>
+		) : null;
 	// The screen's one white button: the first quick reply of the first question.
 	const firstAsking = needs.find(item => (item.question?.options.length ?? 0) > 0)?.id;
 	return (
-		<div className="flex min-w-0 flex-col overflow-auto pb-3" data-inspector-bot={bot.id}>
+		<div
+			className="flex min-w-0 flex-col overflow-auto pb-3"
+			data-inspector-bot={bot.id}
+			data-inspector-sheet={sheet || undefined}
+		>
 			{needs.length > 0 && (
 				<PanelSection figure={needs.length} label={t("bots.needs.title")} name="needs">
 					<ul className="flex flex-col gap-3.5" data-inspector-needs>
@@ -393,48 +533,43 @@ export function BotInspectorHome({ bot }: { bot: Bot }) {
 				</PanelSection>
 			)}
 			<Workers bot={bot} />
-			<PanelSection
-				end={
-					<span className="tabular-nums" data-inspector-done>
-						{t("bots.inspector.itemsDone")} {done}
-					</span>
-				}
-				figure={rest.length}
-				label={t("bots.pane.items")}
-				name="items"
-			>
-				{rest.length > 0 ? (
-					<ul className="-mx-2 flex flex-col" data-inspector-items>
-						{rest.map(item => (
-							<li key={item.id}>
-								<ListRow
-									leading={<ItemStatusIcon live={itemLive(item)} status={item.status} />}
-									meta={
-										<span className="text-sc-xs text-(--sc-text-subtle)">
-											{t(`bots.items.status.${item.status}`)}
-										</span>
-									}
-									onClick={() => openItem(owner, itemPlace(bot.id, bot.device, item.id))}
-									rowProps={{ "data-inspector-open-item": item.id }}
-									size="sm"
-									title={`#${item.number} ${item.title}`}
-								/>
-							</li>
+			{sheet && rest.length > 0 ? (
+				<SheetFold
+					icon={<ListTodo aria-hidden />}
+					label={t("bots.pane.items")}
+					name="items"
+					summary={
+						<span data-inspector-done>
+							{rest.length} · {t("bots.inspector.itemsDone")} {done}
+						</span>
+					}
+				>
+					{itemRows}
+				</SheetFold>
+			) : (
+				<PanelSection
+					end={
+						<span className="tabular-nums" data-inspector-done>
+							{t("bots.inspector.itemsDone")} {done}
+						</span>
+					}
+					figure={rest.length}
+					label={t("bots.pane.items")}
+					name="items"
+				>
+					{itemRows ??
+						(needs.length === 0 && (
+							<EmptyState
+								description={t("panel.inspector.emptyItems", { name: bot.name })}
+								icon={<ListChecks />}
+								size="row"
+								title={t("bots.items.empty.title")}
+							/>
 						))}
-					</ul>
-				) : (
-					needs.length === 0 && (
-						<EmptyState
-							description={t("panel.inspector.emptyItems", { name: bot.name })}
-							icon={<ListChecks />}
-							size="row"
-							title={t("bots.items.empty.title")}
-						/>
-					)
-				)}
-			</PanelSection>
-			<Routines bot={bot} />
-			<Identity bot={bot} />
+				</PanelSection>
+			)}
+			<Routines bot={bot} sheet={sheet} />
+			<Identity bot={bot} sheet={sheet} />
 		</div>
 	);
 }

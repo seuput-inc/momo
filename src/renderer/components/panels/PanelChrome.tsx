@@ -42,9 +42,17 @@ const CHANGE_STATUS: Record<ChangeStatusName, { letter: string; color: string }>
 };
 
 /** The state's letter at a file row's end, its word in the tooltip (hover, focus, a tap); the row's own name says it too. */
-export function ChangeStatus({ status }: { status: ChangeStatusName }) {
+export function ChangeStatus({
+	status,
+	quiet,
+}: {
+	status: ChangeStatusName;
+	/** A summary's row: an edit is the ordinary case and stays colorless; only a new or a removed file is marked. */
+	quiet?: boolean;
+}) {
 	const t = useT();
-	const mark = CHANGE_STATUS[status];
+	const mark =
+		quiet && status === "modified" ? { letter: "M", color: "text-(--sc-text-subtle)" } : CHANGE_STATUS[status];
 	const word = t(`diffPanel.status.${status}`);
 	return (
 		<Tooltip content={word} describe={false}>

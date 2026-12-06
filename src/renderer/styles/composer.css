@@ -1264,11 +1264,14 @@ html[data-input="touch"] [data-context-size] > [data-setting-info] {
 	min-width: 0;
 	height: 32px;
 	flex-shrink: 0;
+	/* The rail answers its own width: a part that no longer fits leaves whole (the queries below), never overlaps. */
+	container: omp-work-rail / inline-size;
 	border-bottom: var(--sc-hairline) solid var(--sc-line);
 	border-start-start-radius: inherit;
 	border-start-end-radius: inherit;
 	color: var(--sc-text-secondary);
 	font-size: var(--sc-font-xs);
+	line-height: 1;
 	white-space: nowrap;
 }
 
@@ -1288,11 +1291,16 @@ html[data-input="touch"] .omp-work-rail {
 	gap: var(--sc-space-1-5);
 	flex: none;
 	min-width: 0;
-	padding: 0 var(--sc-space-3);
+	padding: 0 11px;
 	border-inline-end: var(--sc-hairline) solid var(--sc-line);
 	color: inherit;
+	font-variant-numeric: tabular-nums;
 	text-align: start;
 	transition: background-color var(--sc-duration-instant) var(--sc-ease-standard);
+}
+
+.omp-work-rail-part > * {
+	flex: none;
 }
 
 .omp-work-rail > :first-child {
@@ -1310,8 +1318,10 @@ button.omp-work-rail-part:focus-visible,
 	outline-offset: -2px;
 }
 
+/* The one part that gives way: its sentence clips, its mark and figure stay. */
 .omp-work-rail-part--flex {
 	flex: 1 1 0;
+	overflow: hidden;
 }
 
 .omp-work-rail-part b {
@@ -1322,6 +1332,10 @@ button.omp-work-rail-part:focus-visible,
 .omp-work-rail-part--act {
 	color: var(--sc-text);
 	font-weight: var(--sc-weight-medium);
+}
+
+.omp-work-rail-part > .omp-work-rail-quiet {
+	flex: 0 1 auto;
 }
 
 .omp-work-rail-quiet {
@@ -1365,6 +1379,29 @@ button.omp-work-rail-part:focus-visible,
 	margin-inline-start: auto;
 }
 
+/* A narrow rail (a split pane, a small window beside the session list) drops whole parts, least urgent first: the
+   counts that only open the panel go before the two actions (Reply, Merge) and the sentence. */
+@container omp-work-rail (width < 520px) {
+	.omp-work-rail-part:is([data-rail-part="routines"], [data-rail-part="items"], [data-rail-part="agents"], [data-rail-part="port"]) {
+		display: none;
+	}
+	.omp-work-rail-branch {
+		max-width: 12ch;
+	}
+}
+
+@container omp-work-rail (width < 400px) {
+	.omp-work-rail-part:is([data-rail-part="merge-ready"], [data-rail-part="branch"]) {
+		display: none;
+	}
+}
+
+@container omp-work-rail (width < 300px) {
+	.omp-work-rail-part:is([data-rail-part="running"], [data-rail-part="checks"]) {
+		display: none;
+	}
+}
+
 /* A phone's rail is one tap target that opens the work sheet; its parts sit unparted, the chevron at its end. */
 .omp-work-rail-line {
 	display: flex;
@@ -1381,8 +1418,39 @@ button.omp-work-rail-part:focus-visible,
 	border-inline-end: 0;
 }
 
-/* The phone's work sheet (WorkRailSheet.tsx): every control at least 40 px, for a thumb. */
+/* The phone's work sheet (WorkRailSheet.tsx, sheet C2): the panel's own surface pulled up, every control at least
+   40 px for a thumb. A list row is one 44 px target (its button's hit area is the whole row, so the button itself
+   adds no height); a question's quick replies share the line. */
+[data-sheet-kind="work-rail"] > div {
+	background: var(--sc-surface-sidebar);
+}
+
 [data-sheet-kind="work-rail"] button {
 	min-height: 40px;
 	min-width: 40px;
+}
+
+[data-sheet-kind="work-rail"] .omp-list-row {
+	min-height: 44px;
+	padding-block: 0;
+}
+
+[data-sheet-kind="work-rail"] .omp-list-row button[data-row-hit] {
+	min-height: 0;
+	min-width: 0;
+}
+
+[data-sheet-kind="work-rail"] [data-inspector-quick-replies] > button {
+	border-radius: var(--sc-radius-md);
+	padding-inline: var(--sc-space-3-5, 14px);
+	font-size: var(--sc-font-md);
+}
+
+[data-sheet-kind="work-rail"] [data-inspector-quick-replies] > button[data-choice] {
+	flex: 1 1 0;
+}
+
+/* A section folded to one line parts from the next by a hairline that starts at its text, as a settings list does. */
+[data-sheet-kind="work-rail"] [data-sheet-fold] + [data-sheet-fold] {
+	border-top-color: var(--sc-line);
 }
