@@ -1078,10 +1078,7 @@ impl AgentControl {
             .filter(|model| !model.is_empty() && (reopened || orchestration_role(model).is_none()))
         {
             let model = self.resolve_model(&mut send, wanted).await?;
-            setup.push((
-                "Setting the model",
-                json!({ "type": "set_model", "provider": model.provider, "modelId": model.id }),
-            ));
+            setup.push(("Setting the model", set_model_command(&model)));
             notes.push(format!("model {}/{}", model.provider, model.id));
         }
         if let Some(worktree) = worktree {
@@ -1611,6 +1608,18 @@ impl OpenCommand<'_> {
             }
         }
     }
+}
+
+/// The `set_model` that puts a child on `model`. A row the catalog names an account for carries it, so main switches
+/// the child onto that account's backend (`switchAccountForModel`): `google/…` runs on Antigravity and
+/// `openai-codex/…` on Codex even when the child opened on the default Claude Code, never as `claude_code/<that id>`.
+fn set_model_command(model: &ModelInfo) -> Value {
+    let mut command =
+        json!({ "type": "set_model", "provider": model.provider, "modelId": model.id });
+    if let Some(account) = model.account_id.as_deref().filter(|id| !id.is_empty()) {
+        command["accountId"] = account.into();
+    }
+    command
 }
 
 fn orchestration_role(model: &str) -> Option<&'static str> {

@@ -644,15 +644,49 @@ export class AccountsCoreBridge {
 		};
 	}
 
-	/** Resolved Coordinator default selection for new local tabs (`orchestration.defaultCoordinator` or first enabled account). */
+	/** Whether the account's sign-in is known to be gone (`needs_auth`: expired or refused): never picked on its own. */
+	#signedOut(accountId: string): boolean {
+		return this.getAccount(accountId)?.status.state === "needs_auth";
+	}
+
+	/** Enabled accounts, signed-in ones first (a stable order otherwise). */
+	#enabledSignedInFirst(): RegisteredAccount[] {
+		const enabled = this.#accounts.filter(account => account.enabled);
+		return [
+			...enabled.filter(account => !this.#signedOut(account.id)),
+			...enabled.filter(account => this.#signedOut(account.id)),
+		];
+	}
+
+	/**
+	 * Resolved Coordinator default selection for new local tabs (`orchestration.defaultCoordinator` or first enabled
+	 * account). A coordinator whose sign-in expired is skipped for the first signed-in default fallback candidate, then
+	 * another signed-in account of its backend, then any signed-in account; it stays only when nothing else is signed in.
+	 */
 	defaultCoordinatorSelection(): ResolvedAccountSelection | undefined {
 		const coordRef = this.#orchestration.defaultCoordinator;
-		if (coordRef) {
-			const resolved = this.resolveAccountSelection(coordRef);
-			if (resolved) return withRoleOptions(resolved, coordRef);
+		const coordinator = coordRef && this.resolveAccountSelection(coordRef);
+		if (coordRef && coordinator) {
+			if (!this.#signedOut(coordinator.accountId)) return withRoleOptions(coordinator, coordRef);
+			const fallback = this.#resolveRefs(this.#orchestration.fallback.defaultChain).find(
+				candidate => !this.#signedOut(candidate.accountId),
+			);
+			if (fallback) return fallback;
 		}
-		const first = this.#accounts.find(account => account.enabled);
-		return first ? this.resolveAccountSelection({ accountId: first.id }) : undefined;
+		const signedIn = this.#enabledSignedInFirst().filter(account => !this.#signedOut(account.id));
+		const sameBackend =
+			coordinator && signedIn.find(account => ipcBackendsEqual(account.backend, coordinator.backend));
+		if (sameBackend) {
+			const modelId = sameBackend.cachedModels.some(model => modelAnswersTo(model, coordinator.modelId))
+				? coordinator.modelId
+				: undefined;
+			return this.resolveAccountSelection({ accountId: sameBackend.id, modelId });
+		}
+		const first = signedIn[0];
+		if (first) return this.resolveAccountSelection({ accountId: first.id });
+		if (coordRef && coordinator) return withRoleOptions(coordinator, coordRef);
+		const any = this.#accounts.find(account => account.enabled);
+		return any ? this.resolveAccountSelection({ accountId: any.id }) : undefined;
 	}
 
 	/** A fresh scheduled turn uses the same coordinator as a new tab. A saved account or backend is binding. */
@@ -663,8 +697,9 @@ export class AccountsCoreBridge {
 		const qualified = /^(account|backend):([^:]+):(.*)$/s.exec(selector);
 		if (!qualified && /^(account|backend):/.test(selector))
 			throw new Error("Use account:<id>:<model> or backend:<name>:<model> in Settings › Schedules.");
-		const accounts = this.#accounts.filter(account => account.enabled);
-		// Prefer the coordinator when the same model is available on several registered accounts.
+		const accounts = this.#enabledSignedInFirst();
+		// Prefer the coordinator when the same model is available on several registered accounts (signed-in ones first:
+		// the sort is stable).
 		accounts.sort((a, b) => Number(b.id === coordinator.accountId) - Number(a.id === coordinator.accountId));
 		const candidates = qualified
 			? accounts.filter(
@@ -708,8 +743,8 @@ export class AccountsCoreBridge {
 	defaultSelectionFor(backend: IpcAgentBackendId): ResolvedAccountSelection | undefined {
 		const coordinator = this.#orchestration.defaultCoordinator?.accountId;
 		const matches = (account: RegisteredAccount) => account.enabled && ipcBackendsEqual(account.backend, backend);
-		const account =
-			this.#accounts.find(item => item.id === coordinator && matches(item)) ?? this.#accounts.find(matches);
+		const candidates = this.#enabledSignedInFirst().filter(matches);
+		const account = candidates.find(item => item.id === coordinator && !this.#signedOut(item.id)) ?? candidates[0];
 		if (!account) return undefined;
 		const bare: ResolvedAccountSelection = {
 			accountId: account.id,
@@ -743,8 +778,11 @@ export class AccountsCoreBridge {
 		});
 	}
 
+	/** The role's accounts a worker may run on: ready ones when any; never one whose sign-in expired. */
 	#rolePool(role: OrchestrationRoleKey): ResolvedAccountSelection[] {
-		const candidates = this.#resolveRefs(roleModels(this.#orchestration, role));
+		const candidates = this.#resolveRefs(roleModels(this.#orchestration, role)).filter(
+			candidate => !this.#signedOut(candidate.accountId),
+		);
 		const ready = candidates.filter(candidate => this.getAccount(candidate.accountId)?.status.state === "ready");
 		return ready.length ? ready : candidates;
 	}
@@ -753,12 +791,15 @@ export class AccountsCoreBridge {
 		const pool = role ? this.#rolePool(role) : [];
 		if (pool.length) return pool[slot % pool.length];
 		if (parent) {
-			const matches = this.#accounts.filter(a => a.enabled && ipcBackendsEqual(a.backend, parent.backend));
+			const backendAccounts = this.#accounts.filter(a => a.enabled && ipcBackendsEqual(a.backend, parent.backend));
+			// The parent's backend on an account still signed in; every one expired: the coordinator's (itself skipping
+			// expired ones).
+			const matches = backendAccounts.filter(a => !this.#signedOut(a.id));
 			const account =
 				matches.find(a => a.id === parent.accountId) ??
 				matches.find(a => a.cachedModels.some(m => modelAnswersTo(m, parent.modelId))) ??
 				matches[0];
-			if (!account) return undefined;
+			if (!account) return backendAccounts.length ? this.defaultCoordinatorSelection() : undefined;
 			const ref = { ...parent, accountId: account.id };
 			const resolved = this.resolveAccountSelection(ref);
 			return resolved && withRoleOptions(resolved, ref);
@@ -774,10 +815,12 @@ export class AccountsCoreBridge {
 		const { fallback } = this.#orchestration;
 		if (!fallback.enabled) return [];
 		if (trigger && !fallback.triggers.includes(trigger)) return [];
+		const usable = (candidates: ResolvedAccountSelection[]) =>
+			candidates.filter(candidate => !this.#signedOut(candidate.accountId));
 		const roleChain = role ? fallback.roleChains[role] : undefined;
-		if (roleChain?.length) return this.#resolveRefs(roleChain);
+		if (roleChain?.length) return usable(this.#resolveRefs(roleChain));
 		const pool = role && this.#orchestration.roleAlternates?.[role]?.length ? this.#rolePool(role) : [];
-		return [...pool, ...this.#resolveRefs(fallback.defaultChain)];
+		return usable([...pool, ...this.#resolveRefs(fallback.defaultChain)]);
 	}
 
 	/**
