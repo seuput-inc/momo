@@ -1,5 +1,5 @@
 /** The status bar shows each provider once, with its representative's figures and a warning for any enabled account needing attention. */
-import { AlertTriangle } from "lucide-react";
+import { AlertTriangle, ChevronRight } from "lucide-react";
 import { useRef, useState } from "react";
 import { type UsageEntry, usageNeedsAttention } from "../../../shared/usage-overview";
 import { useUsageOverviewFeed } from "../../hooks/use-usage-overview";
@@ -54,7 +54,7 @@ function CompactPoolFigures({ entry, t }: { entry: UsageEntry; t: Translate }) {
 	));
 }
 
-export function UsageStrip() {
+export function UsageStrip({ sidebar = false }: { sidebar?: boolean }) {
 	const t = useT();
 	const anchor = useRef<HTMLButtonElement>(null);
 	const [open, setOpen] = useState(false);
@@ -63,7 +63,7 @@ export function UsageStrip() {
 	const hidden = useUsageOverviewStore(s => s.hidden);
 	const compact = useUsageOverviewStore(s => s.mode) === "compact";
 	const providers = useModelStore(s => s.providers);
-	const now = useNowTick(true);
+	const now = useNowTick(!sidebar);
 	const visible = groups.filter(group => !hidden.includes(group.representative.accountId));
 	const measured = visible.filter(
 		({ representative: entry }) => entry.peak !== undefined && !usageNeedsAttention(entry),
@@ -82,8 +82,13 @@ export function UsageStrip() {
 				aria-expanded={open}
 				aria-haspopup="dialog"
 				aria-label={t("usageView.stripLabel")}
-				className={cx(SEGMENT, "min-w-0")}
-				data-status-usage
+				className={cx(
+					SEGMENT,
+					"min-w-0",
+					sidebar && "h-8! w-full justify-start! overflow-hidden whitespace-nowrap",
+				)}
+				data-status-usage={sidebar ? undefined : true}
+				data-sidebar-usage-toggle={sidebar || undefined}
 				data-usage-strip-mode={compact ? "compact" : "detailed"}
 				onClick={() => (open ? close() : setOpen(true))}
 				ref={anchor}
@@ -104,12 +109,13 @@ export function UsageStrip() {
 						<span
 							className={cx(
 								"inline-flex min-w-0 items-center gap-1.5 tabular-nums",
-								index > 0 && "max-[720px]:hidden",
+								!sidebar && index > 0 && "max-[720px]:hidden",
 							)}
 							data-usage-chip={entry.key}
 							key={entry.key}
 							title={identity.account}
 						>
+							{sidebar && index > 0 && <span aria-hidden>·</span>}
 							<ProviderMark className="omp-usage-mark" provider={identity.mark} />
 							{warning && (
 								<span
@@ -127,39 +133,49 @@ export function UsageStrip() {
 									<AlertTriangle aria-hidden className="size-(--sc-icon-sm) text-(--sc-warning)" />
 								</span>
 							)}
-							<ProgressBar
-								ariaLabel={identity.name}
-								className="w-8 shrink-0 max-[560px]:hidden"
-								height={4}
-								value={Math.min(1, barUsed)}
-								valueText=""
-							/>
-							{pooled ? (
-								// A narrow window keeps Compact's pools ("Gemini 20% · Claude/GPT 50%"): a lone share would not say whose.
-								<span
-									className={cx("inline-flex items-center gap-1.5", !compact && "max-[960px]:hidden")}
-									data-usage-chip-pools
-								>
-									{compact ? <CompactPoolFigures entry={entry} t={t} /> : <PoolFigures entry={entry} t={t} />}
-								</span>
+							{sidebar ? (
+								<span>{percentText(shownLead?.used)}</span>
 							) : (
 								<>
-									<span className="text-(--sc-text)">{percentText(shownLead?.used)}</span>
-									{reset && <span className="max-[960px]:hidden">{reset}</span>}
+									<ProgressBar
+										ariaLabel={identity.name}
+										className="w-8 shrink-0 max-[560px]:hidden"
+										height={4}
+										value={Math.min(1, barUsed)}
+										valueText=""
+									/>
+									{pooled ? (
+										// A narrow window keeps Compact's pools ("Gemini 20% · Claude/GPT 50%"): a lone share would not say whose.
+										<span
+											className={cx("inline-flex items-center gap-1.5", !compact && "max-[960px]:hidden")}
+											data-usage-chip-pools
+										>
+											{compact ? (
+												<CompactPoolFigures entry={entry} t={t} />
+											) : (
+												<PoolFigures entry={entry} t={t} />
+											)}
+										</span>
+									) : (
+										<>
+											<span className="text-(--sc-text)">{percentText(shownLead?.used)}</span>
+											{reset && <span className="max-[960px]:hidden">{reset}</span>}
+										</>
+									)}
+									{pooled && !compact && (
+										<span className="text-(--sc-text) min-[961px]:hidden">{percentText(lead?.used)}</span>
+									)}
+									{!pooled && !compact && model && (
+										<span className="max-[960px]:hidden" data-usage-chip-model>
+											· {percentText(model.used)} {windowLabel(model, t)}
+										</span>
+									)}
 								</>
-							)}
-							{pooled && !compact && (
-								<span className="text-(--sc-text) min-[961px]:hidden">{percentText(lead?.used)}</span>
-							)}
-							{!pooled && !compact && model && (
-								<span className="max-[960px]:hidden" data-usage-chip-model>
-									· {percentText(model.used)} {windowLabel(model, t)}
-								</span>
 							)}
 						</span>
 					);
 				})}
-				{more > 0 && <span className="max-[720px]:hidden">+{more}</span>}
+				{more > 0 && <span className={sidebar ? undefined : "max-[720px]:hidden"}>+{more}</span>}
 				{attention.map(entry => {
 					const identity = entryIdentity(entry, providers);
 					return (
@@ -174,8 +190,9 @@ export function UsageStrip() {
 						</span>
 					);
 				})}
+				{sidebar && <ChevronRight aria-hidden className="ml-auto shrink-0 size-(--sc-icon-sm)" />}
 			</Button>
-			<UsageRefresh />
+			{!sidebar && <UsageRefresh />}
 			<Popover
 				anchorRef={anchor}
 				ariaLabel={t("usageView.title")}

@@ -53,8 +53,6 @@ export interface SidebarFolds {
 	deviceArchived: Record<string, boolean>;
 	/** The Get started checklist is open. */
 	starterOpen: boolean;
-	/** The footer usage block is folded to its header. */
-	usageCollapsed: boolean;
 	/** A nav row's id → hidden from the sidebar's nav (`SidebarNav`, "Hide from sidebar"). Absent = shown. */
 	navHidden: Record<string, boolean>;
 	/** A status bar item's id → hidden from the desktop status bar (its own context menu). Absent = shown. */
@@ -86,7 +84,6 @@ export const EMPTY_FOLDS: SidebarFolds = {
 	archivedOpen: false,
 	deviceArchived: {},
 	starterOpen: false,
-	usageCollapsed: false,
 	navHidden: { agents: true, schedules: true, phone: true },
 	statusHidden: {},
 	knownHosts: [],
@@ -127,7 +124,6 @@ export function parseSidebarFolds(value: unknown): SidebarFolds {
 		archivedOpen: record.archivedOpen === true,
 		deviceArchived: parseFlags(record.deviceArchived),
 		starterOpen: record.starterOpen === true,
-		usageCollapsed: record.usageCollapsed === true,
 		navHidden,
 		statusHidden: parseFlags(record.statusHidden),
 		knownHosts: parseKnownHosts(record.knownHosts),

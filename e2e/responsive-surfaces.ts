@@ -628,7 +628,11 @@ async function closeParityItems(page: Page): Promise<void> {
  * 2026); a phone or tablet page keeps it in the sidebar footer.
  */
 async function openUsage(page: Page, look: Look): Promise<void> {
-	if ((await page.locator("[data-status-bar]").count()) === 0) return openDrawer(page, look);
+	if ((await page.locator("[data-status-bar]").count()) === 0) {
+		await openDrawer(page, look);
+		await page.locator("[data-sidebar-usage-toggle]").click();
+		return;
+	}
 	await page.locator("[data-status-usage]").click({ timeout: 15_000 });
 }
 
@@ -3597,7 +3601,7 @@ export const SURFACES: readonly Surface[] = [
 			const header = page.locator("[data-queue-toggle]").first();
 			await header.filter({ hasText: "2" }).waitFor({ state: "visible", timeout: 15_000 });
 		},
-		ready: "[data-queue-policy]",
+		ready: "[data-queue-row]",
 		when: () => false,
 		parity: { session: "work", after: endQueuedTurn },
 	},

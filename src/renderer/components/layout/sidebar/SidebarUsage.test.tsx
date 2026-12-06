@@ -16,6 +16,10 @@ Object.assign(globalThis as Record<string, unknown>, {
 	IS_REACT_ACT_ENVIRONMENT: true,
 });
 
+Reflect.set(window, "location", { search: "?shell=phone&input=touch" });
+
+Reflect.set(window, "history", { pushState: vi.fn(), back: vi.fn() });
+
 let overview: UsageOverview = overviewOf([]);
 Reflect.set(window, "omp", {
 	rpc: {
@@ -28,7 +32,6 @@ Reflect.set(window, "omp", {
 // The renderer module graph loads only after the fake window.omp transport exists.
 const { createRoot } = await import("react-dom/client");
 const { SidebarUsage } = await import("./SidebarUsage");
-const { useSidebarFolds } = await import("../../../stores/sidebar-folds");
 const { useSessionStore } = await import("../../../stores/session");
 const { useUsageOverviewStore } = await import("../../../stores/usage-overview");
 const { resetUsageOverviewFeedForTest } = await import("../../../hooks/use-usage-overview");
@@ -51,42 +54,41 @@ afterEach(async () => {
 	container?.remove();
 	resetUsageOverviewFeedForTest();
 	useUsageOverviewStore.getState().reset();
-	useSidebarFolds.getState().reset();
 	useSessionStore.getState().reset();
 });
 
 describe("the phone sidebar's usage block", () => {
-	it("draws the same usage panel as the desktop popover, without its title", async () => {
+	it("shows provider shares in one button and opens account details on demand", async () => {
 		overview = overviewOf([
 			ompEntry("anthropic", "work@example.com", [usageWindow("5h", 0.4)]),
 			ompEntry("openai-codex", "sam@example.com", [usageWindow("7d", 0.7)]),
 		]);
 		const block = await mount();
-		const panel = block?.querySelector('[data-usage-panel="sidebar"]');
+		const toggle = block!.querySelector<HTMLButtonElement>("[data-sidebar-usage-toggle]")!;
+		expect(toggle.textContent).toContain("40%");
+		expect(toggle.textContent).toContain("70%");
+		expect(toggle.getAttribute("aria-expanded")).toBe("false");
+		expect(document.querySelector("[data-usage-panel]")).toBeNull();
+		expect(block!.querySelectorAll("button")).toHaveLength(1);
+		await act(async () => toggle.click());
+		const panel = document.querySelector('[data-action-sheet] [data-usage-panel="popover"]');
 		expect(panel?.querySelectorAll("[data-usage-entry]")).toHaveLength(2);
-		expect(panel?.querySelector("h2")).toBeNull();
+		expect(panel?.querySelector("[data-usage-refresh]")).not.toBeNull();
 		expect(panel?.querySelector("[data-usage-manage]")).not.toBeNull();
+		await act(async () => toggle.click());
+		expect(toggle.getAttribute("aria-expanded")).toBe("false");
 	});
 
 	it("follows Detailed / Compact: Antigravity's two weekly pools in Compact, all four windows in Detailed", async () => {
 		overview = overviewOf([antigravityEntry()]);
 		const block = await mount();
-		const row = () => block?.querySelector('[data-usage-entry="acct_agy"]');
+		await act(async () => block!.querySelector<HTMLButtonElement>("[data-sidebar-usage-toggle]")!.click());
+		const row = () => document.querySelector('[data-usage-entry="acct_agy"]');
 		expect(row()?.querySelectorAll("[data-usage-window]")).toHaveLength(4);
-		const compact = block?.querySelector('[data-usage-mode-option="compact"]') as unknown as { click: () => void };
+		const compact = document.querySelector('[data-usage-mode-option="compact"]') as unknown as { click: () => void };
 		await act(async () => compact.click());
 		const lines = [...(row()?.querySelectorAll("[data-usage-compact-window]") ?? [])];
 		expect(lines.map(line => line.getAttribute("data-usage-compact-window"))).toEqual(["7d:gemini", "7d:3p"]);
 		expect(row()?.querySelector("[data-usage-window]")).toBeNull();
-	});
-
-	it("folds the whole block to its header and remembers it", async () => {
-		overview = overviewOf([ompEntry("anthropic", "work@example.com", [usageWindow("5h", 0.4)])]);
-		const block = await mount();
-		const toggle = block?.querySelector("[data-sidebar-usage-toggle]") as unknown as { click: () => void };
-		await act(async () => toggle.click());
-		expect(useSidebarFolds.getState().usageCollapsed).toBe(true);
-		expect(block?.querySelector("[data-usage-panel]")).toBeNull();
-		expect(block?.getAttribute("data-collapsed")).toBe("true");
 	});
 });

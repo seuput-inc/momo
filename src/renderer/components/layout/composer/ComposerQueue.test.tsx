@@ -8,7 +8,6 @@ import { I18nProvider } from "../../../lib/i18n";
 import { useComposerStore } from "../../../stores/composer";
 import { useQueueStore } from "../../../stores/queue";
 import { useSessionStore } from "../../../stores/session";
-import { useSettingsStore } from "../../../stores/settings";
 import { ComposerQueue, ComposerQueueLive } from "./ComposerQueue";
 
 const { document, window, Event, HTMLElement, Node } = parseHTML("<html><body></body></html>");
@@ -113,7 +112,6 @@ afterEach(async () => {
 	useQueueStore.getState().setFromFrame({ steering: [], followUp: [] });
 	useQueueStore.setState({ moved: null });
 	useComposerStore.getState().reset();
-	useSettingsStore.getState().reset();
 	useSessionStore.getState().reset();
 	vi.restoreAllMocks();
 });
@@ -151,19 +149,15 @@ describe("ComposerQueue", () => {
 		expect(document.querySelectorAll("[data-queue-row]")).toHaveLength(2);
 	});
 
-	it("shows one heading per lane, its count and how the agent's real modes deliver it", async () => {
+	it("shows one heading per lane, its count and its clear action", async () => {
 		await mount([queued("s1", "steer first")], [queued("f1", "follow later"), queued("f2", "follow too")]);
-		await act(async () =>
-			useSettingsStore.getState().update({ steeringMode: "one-at-a-time", followUpMode: "one-at-a-time" }),
-		);
 		expect(toggle()?.getAttribute("aria-expanded")).toBe("true");
 		const heads = () =>
 			(Array.from(document.querySelectorAll("[data-lane-head]")) as unknown as TestElement[]).map(
 				head => head.textContent,
 			);
-		expect(heads()).toEqual(["After next step1· one per stepClear", "After this turn2· sent one by oneClear"]);
-		await act(async () => useSettingsStore.getState().update({ steeringMode: "all", followUpMode: "all" }));
-		expect(heads()).toEqual(["After next step1· arrive togetherClear", "After this turn2· sent togetherClear"]);
+		expect(heads()).toEqual(["After next step1Clear", "After this turn2Clear"]);
+		expect(document.querySelector("[data-queue-policy]")).toBeNull();
 		const rows = Array.from(document.querySelectorAll("[data-queue-row]")) as unknown as TestElement[];
 		expect(rows.map(row => row.getAttribute("data-lane"))).toEqual(["steering", "followUp", "followUp"]);
 	});
@@ -174,17 +168,6 @@ describe("ComposerQueue", () => {
 		expect(heads.map(head => head.getAttribute("data-lane-head"))).toEqual(["followUp"]);
 	});
 
-	it("states the policy of the real steering and interrupt settings", async () => {
-		await mount([queued("s1", "steer")], []);
-		await act(async () => useSettingsStore.getState().update({ steeringMode: "all", interruptMode: "wait" }));
-		const policy = () => document.querySelector("[data-queue-policy]")?.textContent;
-		expect(policy()).toBe("Steers arrive together · running tools are not interrupted");
-		await act(async () =>
-			useSettingsStore.getState().update({ steeringMode: "one-at-a-time", interruptMode: "immediate" }),
-		);
-		expect(policy()).toBe("Steers arrive one at a time · a steer moves a running shell to the background");
-	});
-
 	it("names every row action by the start of its message", async () => {
 		const long = "Please also double check the retry budget in sync/worker.ts and keep the public API";
 		await mount([queued("s1", "steer first")], [queued("f1", long)]);
@@ -192,18 +175,18 @@ describe("ComposerQueue", () => {
 		expect(byLabel("Remove: steer first")).toBeDefined();
 		const name = `${long.slice(0, 39)}…`;
 		expect(name).toHaveLength(40);
-		expect(byLabel(`Steer now: ${name}`)).toBeDefined();
+		expect(byLabel(`Send now: ${name}`)).toBeDefined();
 		expect(byLabel(`Edit: ${name}`)).toBeDefined();
 	});
 
-	it("offers Steer now on follow-ups only; a steer has no way into the follow-up lane", async () => {
+	it("offers Send now on follow-ups only; a steer has no way into the follow-up lane", async () => {
 		await mount([queued("s1", "steer first")], [queued("f1", "follow later")]);
 		const [steerRow, followRow] = Array.from(
 			document.querySelectorAll("[data-queue-row]"),
 		) as unknown as TestElement[];
 		expect(steerRow?.querySelector("[data-queue-primary]")).toBeNull();
-		expect(followRow?.querySelector('[aria-label^="Steer now"]')?.textContent).toBe("Steer now");
-		await click(byLabel("Steer now: follow later"));
+		expect(followRow?.querySelector('[aria-label^="Send now"]')?.textContent).toBe("Send now");
+		await click(byLabel("Send now: follow later"));
 		expect(queueMove).toHaveBeenCalledWith("f1", Number.MAX_SAFE_INTEGER, "steering");
 		expect(useQueueStore.getState().steering.map(entry => entry.id)).toEqual(["s1", "f1"]);
 	});
@@ -211,7 +194,7 @@ describe("ComposerQueue", () => {
 	it("keeps the selected follow-up queued while Stop is pending", async () => {
 		await mount([], [queued("f1", "follow later")]);
 		await act(async () => useComposerStore.getState().setStopping(true));
-		const action = byLabel("Steer now: follow later");
+		const action = byLabel("Send now: follow later");
 		expect(action.getAttribute("disabled")).not.toBeNull();
 		await click(action);
 		expect(queueMove).not.toHaveBeenCalled();

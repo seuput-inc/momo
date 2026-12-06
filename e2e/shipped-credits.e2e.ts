@@ -69,7 +69,7 @@ if (shots)
 						const fold = block.locator('[data-sidebar-usage-toggle][aria-expanded="false"]');
 						await expect(block).toBeVisible();
 						if (await fold.count()) await fold.click();
-						await capture(phone, block, "phone-sidebar", lang);
+						await capture(phone, before ? block : phone.locator("[data-usage-panel]"), "phone-sidebar", lang);
 					},
 					lang,
 				);
