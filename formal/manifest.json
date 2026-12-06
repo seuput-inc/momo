@@ -8,7 +8,9 @@
 			"kind": "tla",
 			"dir": "item-ownership/tla",
 			"spec": "ItemOwnership.tla",
-			"configs": ["MC.cfg"],
+			"configs": [
+				"MC.cfg"
+			],
 			"mutations": "mutations.json",
 			"covers": [],
 			"syncCommit": null
@@ -65,7 +67,7 @@
 				"native/momo/crates/shell/src/main.rs:343-362",
 				"native/momo/crates/shell/src/main.rs#finish_exit"
 			],
-			"syncCommit": "d794ee70cefd06343b72cd22e72c0c40a188b58f"
+			"syncCommit": "55764dfa71cdbd8e2318943d127eb03f5168eacc"
 		},
 		{
 			"id": "turn-resume",
