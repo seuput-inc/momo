@@ -129,3 +129,30 @@ it("keeps a drag target after the sidebar closes and retains split geometry thro
 	await act(async () => useTabsStore.setState({ split }));
 	expect(button("titlebar.expandPane")).toBeTruthy();
 });
+
+it("draws the macOS row as Orca's: the lights' room, the app name pill, then the controls; 8px in fullscreen", async () => {
+	await show("mac");
+	const leading = document.querySelector<HTMLElement>("[data-titlebar-leading]");
+	expect(leading?.style.paddingLeft).toBe("80px");
+	const name = document.querySelector("[data-titlebar-app-name]");
+	expect(name?.textContent).toBe("Momo");
+	// A muted 12px semibold pill, not body-size words: the same height as the row's 24px controls' hit area.
+	expect(name?.className).toContain("text-sc-xs");
+	expect(name?.className).toContain("text-(--sc-text-muted)");
+	expect(name?.className).toContain("h-6");
+	// The name leads the sidebar toggle, then back and forward, as on Windows after its menu.
+	const order = [...(leading?.querySelectorAll("[data-titlebar-app-name], button") ?? [])].map(
+		node => node.getAttribute("aria-label") ?? node.textContent,
+	);
+	expect(order).toEqual([
+		"Momo",
+		translate("titlebar.toggleSidebar"),
+		translate("hotkeys.row.navBack"),
+		translate("hotkeys.row.navForward"),
+	]);
+	await show("mac", false, true);
+	expect(document.querySelector<HTMLElement>("[data-titlebar-leading]")?.style.paddingLeft).toBe("8px");
+	await show("windows");
+	expect(document.querySelector("[data-titlebar-app-name]")).toBeNull();
+	expect(document.querySelector<HTMLElement>("[data-titlebar-leading]")?.style.paddingLeft).toBe("6px");
+});

@@ -14,9 +14,14 @@
  *   The fold is a separate control at the end of the activity line. A click on the bot opens its
  *   home chat; its menu renames it in place, opens its page or settings, pauses it, copies its folder, moves it in the
  *   person's order (Alt+↑/↓ too) and deletes it. Hovering it shows its details (`BotHoverCard`).
+ * - A bot row drags to a new place (pointer, armed after a short move so a click still opens it, as a project does);
+ *   the drop switches the sort to Manual and keeps the person's order, keyed by `botOrderKey` so a paired host's bot
+ *   and one here never trade places by a shared id. Other orders glide (`useSidebarListMotion`).
  * - The sidebar's search finds bots by name and purpose, and a bot whose chats match (FK-B09).
  * - With no bots, the header still opens the creation menu.
  */
+import { closestCenter, DndContext, type DragEndEvent, PointerSensor, useSensor, useSensors } from "@dnd-kit/core";
+import { SortableContext, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import {
 	ArrowDown,
 	ArrowUp,
@@ -38,7 +43,7 @@ import {
 	Trash2,
 	UsersRound,
 } from "lucide-react";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useRef, useState } from "react";
 import type { Bot, Room } from "../../../../shared/bots";
 import { cx } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
@@ -53,7 +58,7 @@ import { BotLineText } from "../../bots/BotLineText";
 import { BotOwner, useOfflineBotHosts } from "../../bots/BotOwner";
 import { openBotDialog, openBotHome } from "../../bots/bot-launch";
 import { botPageKey, openBotPage, openRoomPage } from "../../bots/bot-page";
-import { type BotFacts, foldedFaces, sortBots } from "../../bots/bot-view";
+import { type BotFacts, botOrderKey, foldedFaces, reorderBots, sortBots } from "../../bots/bot-view";
 import { GroupFaces, roomBots, roomPreview } from "../../bots/rooms/room-faces";
 import {
 	anchorFromEvent,
@@ -70,6 +75,8 @@ import {
 	WorkingArc,
 } from "../../common";
 import { SidebarFoldButton } from "./SidebarFoldButton";
+import { SortableProject } from "./SortableProject";
+import { useSidebarListMotion } from "./use-sidebar-list-motion";
 
 const NO_ROOMS: Room[] = [];
 
@@ -116,15 +123,25 @@ export function SidebarBots({ entries, filtering }: { entries: readonly SidebarB
 	const allOpen = sorted.length > 0 && sorted.every(bot => view.open.includes(bot.id));
 	const needsYou = entries.reduce((sum, entry) => sum + entry.facts.needsYou, 0);
 
-	const moveBot = (bot: Bot, delta: -1 | 1) => {
-		const ids = sorted.map(known => known.id);
-		const at = ids.indexOf(bot.id);
-		const to = at + delta;
-		if (at < 0 || to < 0 || to >= ids.length) return false;
-		[ids[at], ids[to]] = [ids[to] as string, ids[at] as string];
+	const laneRef = useRef<HTMLDivElement>(null);
+	const dropped = useSidebarListMotion(laneRef, sorted.map(botOrderKey), filtering);
+	const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }));
+	const keep = (next: string[] | null) => {
+		if (!next) return false;
 		view.setSort("manual");
-		view.setOrder(ids);
+		view.setOrder(next);
 		return true;
+	};
+	const moveBot = (bot: Bot, delta: -1 | 1) => {
+		const over = sorted[sorted.indexOf(bot) + delta];
+		return over !== undefined && keep(reorderBots(sorted, botOrderKey(bot), botOrderKey(over)));
+	};
+	const onDragEnd = ({ active, over }: DragEndEvent) => {
+		if (!over) return;
+		const next = reorderBots(sorted, String(active.id), String(over.id));
+		// dnd-kit's own transform already eased the dragged row into place: that commit plays no glide.
+		if (next) dropped();
+		keep(next);
 	};
 	const rename = (bot: Bot) => {
 		const name = draft.trim();
@@ -139,7 +156,7 @@ export function SidebarBots({ entries, filtering }: { entries: readonly SidebarB
 			toastError({ title: t("bots.pause.failed"), error }),
 		);
 	const menuItems = (bot: Bot): ContextMenuItem[] => {
-		const at = sorted.findIndex(known => known.id === bot.id);
+		const at = sorted.indexOf(bot);
 		return [
 			{
 				id: "rename",
@@ -374,96 +391,101 @@ export function SidebarBots({ entries, filtering }: { entries: readonly SidebarB
 			);
 		const offline = bot.device !== undefined && lost.has(bot.device);
 		return (
-			<div data-bot-entry={bot.id} data-flip-key={key} key={key}>
-				<HoverCard content={<BotHoverCard bot={bot} facts={fact} />}>
-					<div
-						className={cx("omp-sidebar-bot", (bot.paused || offline) && "opacity-60")}
-						data-bot-paused={bot.paused ? "" : undefined}
-						onContextMenu={event => {
-							event.preventDefault();
-							setMenu({ ...anchorFromEvent(event), bot });
-						}}
-					>
-						<ListRow
-							buttonProps={{
-								tabIndex: -1,
-								"data-roving-item": key,
-								"data-bot-row": bot.id,
-								onKeyDown: event => {
-									if ((event.shiftKey && event.key === "F10") || event.key === "ContextMenu") {
-										event.preventDefault();
-										const box = event.currentTarget.getBoundingClientRect();
-										setMenu({ x: box.left, y: box.bottom, bot });
-									} else if (event.altKey && (event.key === "ArrowUp" || event.key === "ArrowDown")) {
-										if (moveBot(bot, event.key === "ArrowUp" ? -1 : 1)) event.preventDefault();
-									} else if (event.key === "F2") {
-										event.preventDefault();
-										setDraft(bot.name);
-										setRenaming(bot.id);
-									} else if (event.key === "ArrowRight" || event.key === "ArrowLeft") {
-										if ((event.key === "ArrowRight") === open || entry.chatCount === 0) return;
-										event.preventDefault();
-										view.setOpen(bot.id, !open);
+			<SortableProject className="" disabled={filtering || renaming !== null} id={botOrderKey(bot)} key={key}>
+				{dragHandle => (
+					<div data-bot-entry={bot.id} data-bot-order-key={botOrderKey(bot)} data-flip-key={key}>
+						<HoverCard content={<BotHoverCard bot={bot} facts={fact} />}>
+							<div
+								className={cx("omp-sidebar-bot", (bot.paused || offline) && "opacity-60")}
+								data-bot-paused={bot.paused ? "" : undefined}
+								onContextMenu={event => {
+									event.preventDefault();
+									setMenu({ ...anchorFromEvent(event), bot });
+								}}
+								{...dragHandle}
+							>
+								<ListRow
+									buttonProps={{
+										tabIndex: -1,
+										"data-roving-item": key,
+										"data-bot-row": bot.id,
+										onKeyDown: event => {
+											if ((event.shiftKey && event.key === "F10") || event.key === "ContextMenu") {
+												event.preventDefault();
+												const box = event.currentTarget.getBoundingClientRect();
+												setMenu({ x: box.left, y: box.bottom, bot });
+											} else if (event.altKey && (event.key === "ArrowUp" || event.key === "ArrowDown")) {
+												if (moveBot(bot, event.key === "ArrowUp" ? -1 : 1)) event.preventDefault();
+											} else if (event.key === "F2") {
+												event.preventDefault();
+												setDraft(bot.name);
+												setRenaming(bot.id);
+											} else if (event.key === "ArrowRight" || event.key === "ArrowLeft") {
+												if ((event.key === "ArrowRight") === open || entry.chatCount === 0) return;
+												event.preventDefault();
+												view.setOpen(bot.id, !open);
+											}
+										},
+									}}
+									className="omp-sidebar-bot-row"
+									leading={
+										<BotAvatar
+											bot={bot}
+											mark={botMark(bot, fact)}
+											size="var(--sc-bot-face, 28px)"
+											working={fact.working}
+										/>
 									}
-								},
-							}}
-							className="omp-sidebar-bot-row"
-							leading={
-								<BotAvatar
-									bot={bot}
-									mark={botMark(bot, fact)}
-									size="var(--sc-bot-face, 28px)"
-									working={fact.working}
+									onClick={() => openBotHome(bot)}
+									rowProps={{ "data-active": entry.current, "data-current": entry.current || undefined }}
+									secondary={
+										<span className="flex min-w-0 items-center gap-1 leading-[1.333333]">
+											<TimeAgo className="shrink-0 text-(--sc-text-subtle) tabular-nums" iso={fact.latest} />
+											{fact.working && <WorkingArc state="turn" />}
+											<BotLineText bot={bot} line={fact.line} />
+										</span>
+									}
+									selected={entry.current}
+									size="sm"
+									title={
+										bot.device ? (
+											<span className="flex min-w-0 items-baseline gap-1">
+												<span className={cx("truncate", fact.unread && "font-semibold")}>{bot.name}</span>
+												<BotOwner className="shrink-[99]" device={bot.device} />
+											</span>
+										) : (
+											<span className={cx(fact.unread && "font-semibold")}>{bot.name}</span>
+										)
+									}
+									secondaryEnd={
+										entry.chatCount > 0 ? (
+											<IconButton
+												aria-expanded={open}
+												className="omp-sidebar-bot-fold relative z-(--sc-z-raised)"
+												data-bot-fold={bot.id}
+												icon={<ChevronDown className={cx("transition-transform", !open && "-rotate-90")} />}
+												label={
+													open
+														? t("bots.row.fold", { name: bot.name })
+														: t("bots.row.unfold", { name: bot.name })
+												}
+												onClick={() => view.setOpen(bot.id, !open)}
+												size="inline"
+												tabIndex={-1}
+											/>
+										) : undefined
+									}
 								/>
-							}
-							onClick={() => openBotHome(bot)}
-							rowProps={{ "data-active": entry.current, "data-current": entry.current || undefined }}
-							secondary={
-								<span className="flex min-w-0 items-center gap-1 leading-[1.333333]">
-									<TimeAgo className="shrink-0 text-(--sc-text-subtle) tabular-nums" iso={fact.latest} />
-									{fact.working && <WorkingArc state="turn" />}
-									<BotLineText bot={bot} line={fact.line} />
-								</span>
-							}
-							selected={entry.current}
-							size="sm"
-							title={
-								bot.device ? (
-									<span className="flex min-w-0 items-baseline gap-1">
-										<span className={cx("truncate", fact.unread && "font-semibold")}>{bot.name}</span>
-										<BotOwner className="shrink-[99]" device={bot.device} />
-									</span>
-								) : (
-									<span className={cx(fact.unread && "font-semibold")}>{bot.name}</span>
-								)
-							}
-							secondaryEnd={
-								entry.chatCount > 0 ? (
-									<IconButton
-										aria-expanded={open}
-										className="omp-sidebar-bot-fold relative z-(--sc-z-raised)"
-										data-bot-fold={bot.id}
-										icon={<ChevronDown className={cx("transition-transform", !open && "-rotate-90")} />}
-										label={
-											open
-												? t("bots.row.fold", { name: bot.name })
-												: t("bots.row.unfold", { name: bot.name })
-										}
-										onClick={() => view.setOpen(bot.id, !open)}
-										size="inline"
-										tabIndex={-1}
-									/>
-								) : undefined
-							}
-						/>
+							</div>
+						</HoverCard>
+						<Collapse open={open && entry.chatCount > 0}>
+							<div className="space-y-px pl-3" data-bot-chats={bot.id}>
+								{entry.chats}
+							</div>
+						</Collapse>
 					</div>
-				</HoverCard>
-				<Collapse open={open && entry.chatCount > 0}>
-					<div className="space-y-px pl-3" data-bot-chats={bot.id}>
-						{entry.chats}
-					</div>
-				</Collapse>
-			</div>
+				)}
+			</SortableProject>
 		);
 	};
 
@@ -471,7 +493,7 @@ export function SidebarBots({ entries, filtering }: { entries: readonly SidebarB
 		<section aria-label={t("bots.section.region")} data-sidebar-bots>
 			{header}
 			<Collapse open={!folded}>
-				<div className="space-y-px" data-bot-lane>
+				<div className="space-y-px" data-bot-lane ref={laneRef}>
 					{total === 0 ? null : sorted.length === 0 && !filtering ? (
 						<div className="omp-sidebar-empty-line">
 							<span>{t("bots.section.allHidden")}</span>
@@ -481,7 +503,11 @@ export function SidebarBots({ entries, filtering }: { entries: readonly SidebarB
 						</div>
 					) : (
 						<>
-							{sorted.map(row)}
+							<DndContext collisionDetection={closestCenter} onDragEnd={onDragEnd} sensors={sensors}>
+								<SortableContext items={sorted.map(botOrderKey)} strategy={verticalListSortingStrategy}>
+									{sorted.map(row)}
+								</SortableContext>
+							</DndContext>
 							{rooms.map(room => (
 								<ListRow
 									buttonProps={{ "data-bot-group-row": room.id }}

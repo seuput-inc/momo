@@ -5,7 +5,7 @@ import { cx } from "../../../lib/format";
 import { motionEase, motionMs } from "../../../lib/motion";
 
 /**
- * A project group the user can drag to a new place. Pointer-only, armed after a
+ * A project group or a bot row (SidebarBots) the user can drag to a new place. Pointer-only, armed after a
  * short move so a plain click still toggles the group; the group menu's
  * "위로/아래로 이동" is the keyboard path.
  */

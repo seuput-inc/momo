@@ -4,6 +4,7 @@
  * summaries, as the sidebar's rows read them), and its items set to Needs you.
  */
 import { useMemo } from "react";
+import { botFolderOf, botRowOwners } from "../../../shared/bot-row-owners";
 import { type Bot, itemsNeedingYou } from "../../../shared/bots";
 import { findSessionTab, sameSessionPath, sessionPathOptionsForPlatform } from "../../../shared/session-path-match";
 import { useSessionList } from "../../hooks/use-session-list";
@@ -31,8 +32,11 @@ export function useBotFacts(bots: readonly Bot[]): ReadonlyMap<string, BotFacts>
 			bots.map(bot => {
 				// A paired host's bot chats there: its sessions are that host's, never this computer's list.
 				const home = botChatHome(bot);
+				// Its chats by the bot rows' own rule (a chat file it lists, a session in its folder), paths compared by
+				// their key: a Windows folder is one folder in any case and with either slash.
+				const owners = bot.device ? undefined : botRowOwners([bot]);
 				const chats = sessions
-					.filter(session => !bot.device && session.cwd === bot.folder)
+					.filter(session => owners !== undefined && botFolderOf(owners, session) !== undefined)
 					.map((session): BotChatFacts => {
 						const tab = findSessionTab(tabs, session.path);
 						const run = sessionRun(
