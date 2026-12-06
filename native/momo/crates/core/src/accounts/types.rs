@@ -397,6 +397,11 @@ pub struct OrchestrationConfig {
     pub review: Option<AccountModelRef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fast_helper: Option<AccountModelRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub design: Option<AccountModelRef>,
+    /// Further members after the existing single-model assignment, in selection order.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub role_alternates: BTreeMap<String, Vec<AccountModelRef>>,
     #[serde(default)]
     pub fallback: FallbackConfig,
 }

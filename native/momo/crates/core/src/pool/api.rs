@@ -2885,6 +2885,7 @@ impl Ctx {
                                     serde_json::from_value::<crate::agent::ResumeHandle>(v.clone())
                                         .ok()
                                 }),
+                            worker_route: None,
                             role: tab
                                 .get("role")
                                 .and_then(Value::as_str)

@@ -1580,6 +1580,11 @@ fn orchestration_crud_validates_accounts_and_remove_clears_dangling_refs() {
         ],
     );
     let cfg = OrchestrationConfig {
+        design: Some(role_chains["review"][0].clone()),
+        role_alternates: BTreeMap::from([(
+            "design".into(),
+            vec![role_chains["review"][1].clone()],
+        )]),
         rotate_on_usage_limit: false,
         default_coordinator: Some(AccountModelRef {
             account_id: a1.id.clone(),
@@ -1670,6 +1675,8 @@ fn orchestration_crud_validates_accounts_and_remove_clears_dangling_refs() {
     let post = reg_reloaded.orchestration_get().unwrap();
     assert!(post.config.default_coordinator.is_none());
     assert!(post.config.review.is_none());
+    assert_eq!(post.config.design.as_ref().unwrap().account_id, a2.id);
+    assert!(post.config.role_alternates.is_empty());
     assert_eq!(post.config.worker.as_ref().unwrap().account_id, a2.id);
     assert_eq!(post.config.fallback.default_chain.len(), 1);
     assert_eq!(post.config.fallback.default_chain[0].account_id, a2.id);

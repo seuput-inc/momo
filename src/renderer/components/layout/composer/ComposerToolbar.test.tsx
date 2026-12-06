@@ -213,13 +213,15 @@ describe("orchestration shortcut", () => {
 				await vi.dynamicImportSettled();
 			});
 			const panel = document.querySelector(`[role="dialog"][aria-label="${label}"]`);
-			expect(panel?.querySelectorAll("[data-role-model]")).toHaveLength(3);
+			expect(panel?.querySelectorAll("[data-role-model]")).toHaveLength(4);
 			if (device) {
 				expect(target).toHaveBeenCalledWith(device);
 				expect(panel?.textContent).toContain("데스크탑");
 			}
-			for (const [i, role] of ["worker", "review", "fastHelper"].entries()) {
-				const trigger = panel?.querySelectorAll<HTMLButtonElement>("[data-role-model]")[i];
+			for (const role of ["worker", "review", "fastHelper", "design"]) {
+				const trigger = panel?.querySelector<HTMLButtonElement>(
+					`[data-orchestration-role="${role}"] [data-role-model]`,
+				);
 				await act(async () => trigger?.click());
 				const model = document.querySelector<HTMLButtonElement>('[data-model-id="model"]');
 				expect(model?.textContent).toContain("Work model");

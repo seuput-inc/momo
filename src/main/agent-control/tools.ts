@@ -118,7 +118,7 @@ const OPEN_ONE = {
 	model: {
 		type: "string",
 		description:
-			"provider/id, an id from the model list, or one of the person's model roles (task, smol, plan, …), resolved to what that role runs on when the session opens; default the session's default model. A narrow, mechanical implementation: task.",
+			"For a new session, choose an orchestration role (worker, review, design, fastHelper) to distribute work across its configured models. Omit model or use an empty role to inherit your current model and reasoning effort. Also accepts provider/id, a model id, or a stock role (task, smol, plan, …). A narrow, mechanical implementation: task.",
 	},
 	mode: {
 		type: "string",

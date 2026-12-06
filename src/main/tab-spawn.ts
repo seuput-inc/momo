@@ -48,6 +48,7 @@ import { codedError } from "../shared/ipc-error-codes";
 import type { IpcSavedFolder, IpcSpawnTabPayload, IpcSpawnTabResult, SessionKind } from "../shared/ipc-types";
 import { isChatWorkspace } from "../shared/momo-paths";
 import { isNativeSessionId, nativeCliResume } from "../shared/native-session";
+import { isOrchestrationRole } from "../shared/orchestration";
 import { isIssuedWslSessionRef, isWslSessionRef, requireFileSession } from "../shared/wsl-session-ref";
 import { canonicalCwd, directoryExists } from "./canonical-cwd";
 import type { SessionIndex } from "./session-index";
@@ -326,16 +327,8 @@ async function spawn(
 	// A no-path tab is an explicit New Tab action. It must start empty even
 	// when the CLI's persistent autoResume setting is enabled for the project.
 	const task = typeof payload?.task === "string" && payload.task ? payload.task : undefined;
-	const explicitRole = (payload as { role?: unknown } | undefined)?.role;
-	const role =
-		explicitRole === "defaultCoordinator" ||
-		explicitRole === "worker" ||
-		explicitRole === "review" ||
-		explicitRole === "fastHelper"
-			? explicitRole
-			: opener
-				? ("worker" as const)
-				: undefined;
+	const explicitRole = payload?.role;
+	const role = isOrchestrationRole(explicitRole) ? explicitRole : opener ? ("worker" as const) : undefined;
 	return deps.sidecarPool.acquire(
 		cwd,
 		win,
@@ -348,7 +341,9 @@ async function spawn(
 		false,
 		undefined,
 		device,
-		task || opener || role ? { task, opener, role } : undefined,
+		task || opener || role
+			? { task, opener, role, ...(!sessionPath && payload.workerRoute ? { workerRoute: payload.workerRoute } : {}) }
+			: undefined,
 		undefined,
 		backend,
 		cliResume ? payload.resumeHandle : undefined,

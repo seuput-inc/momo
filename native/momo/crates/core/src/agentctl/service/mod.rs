@@ -119,6 +119,7 @@ pub type Shared<T> = Flight<Result<T, Fail>>;
 /// read or change, drop it, never across an `await`.
 #[derive(Default)]
 pub struct Mem {
+    pub role_slots: HashMap<(Option<String>, String), u32>,
     /// Tabs each calling tab opened, for the "opened by you" marks (`#opened`).
     pub opened: HashMap<String, Vec<String>>,
     /// Views a calling tab's current call joined to reach a session held elsewhere, closed when it ends.

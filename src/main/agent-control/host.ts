@@ -61,6 +61,7 @@ import type {
 } from "../../shared/ipc-types";
 import { IPC_COMMANDS } from "../../shared/ipc-types";
 import { isNativeSessionId, type NativeSessionDeleteTarget, nativeCliResume } from "../../shared/native-session";
+import type { WorkerRoute } from "../../shared/orchestration";
 import { AGENT_BRANCH_PREFIX } from "../../shared/project-origin";
 import { MAX_RPC_COMMAND_TIMEOUT_MS } from "../../shared/rpc-client";
 import {
@@ -72,6 +73,7 @@ import {
 	type RpcCommand,
 	type RpcResponse,
 	type RpcSafeRemoval,
+	type RpcSessionState,
 	type RpcWorktreeCreateResult,
 	type TextContent,
 } from "../../shared/rpc-types";
@@ -399,7 +401,7 @@ export interface AgentControlHostDeps {
 		released(owner: string): Promise<void>;
 	};
 	/** The backend a fresh worker tab would start on (`freshWorkerBackend`); absent: the core cannot check before it opens one. */
-	workerBackend?: () => IpcAgentBackendId | undefined;
+	workerBackend?: (route?: WorkerRoute) => IpcAgentBackendId | undefined;
 	/** Where sent messages wait for their receiver's journal (`send-outbox`); absent: kept in memory only. */
 	sendOutboxFile?: string | null;
 	/** Where the control-tool calls that change something are recorded (`call-journal`); absent: in memory only. */
@@ -1242,6 +1244,7 @@ export class AgentControlRuntime {
 		// `device` absent: the caller's own machine; null: this computer; an id: that paired host.
 		const device = request.device === undefined ? caller.device : (request.device ?? undefined);
 		const elsewhere = device !== caller.device;
+		const workerRoute = await this.#workerRoute(callerTabId, device, request.workerRoute);
 		// Another machine's folder is never resolved against the caller's: an absolute path, or that machine's default workspace.
 		const cwd = request.sessionPath
 			? undefined
@@ -1258,7 +1261,7 @@ export class AgentControlRuntime {
 		// when this computer, or the paired host, would start the child on another one now.
 		// The tab itself is opened on it (`spawnTab`'s `backend`; a paired host refuses an accept or open for another).
 		if (request.backend) {
-			const now = device ? await this.#hostBackend(device) : this.#deps.workerBackend?.();
+			const now = device ? await this.#hostBackend(device, workerRoute) : this.#deps.workerBackend?.(workerRoute);
 			if (!ipcBackendsEqual(now, request.backend)) throw new BackendChanged();
 		}
 		let reservedTabId: string | undefined;
@@ -1268,6 +1271,7 @@ export class AgentControlRuntime {
 			if (device) {
 				const accepted = await this.#remote().request(device, "host.item.accept", {
 					effect: request.itemOpen,
+					...(workerRoute ? { workerRoute } : {}),
 					...(request.backend ? { backend: request.backend } : {}),
 				});
 				if (typeof accepted === "object" && accepted !== null && "backendChanged" in accepted)
@@ -1308,6 +1312,7 @@ export class AgentControlRuntime {
 				...(worktree ? { worktree } : {}),
 				...(device ? { device } : {}),
 				...(request.task ? { task: request.task } : {}),
+				...(workerRoute ? { workerRoute, role: workerRoute.role ?? "worker" } : {}),
 				...(request.backend ? { backend: request.backend } : {}),
 			},
 			request.join || request.tag || outside ? undefined : callerTabId,
@@ -1771,7 +1776,8 @@ export class AgentControlRuntime {
 				return (await source.endWorkerProcesses?.(tag)) === true;
 			},
 			itemHostReady: async device => (await this.#remote().request(device, "host.item.fence", {})) === 1,
-			itemHostBackend: device => this.#hostBackend(device),
+			itemHostBackend: async (device, caller, route) =>
+				this.#hostBackend(device, caller ? await this.#workerRoute(caller, device, route) : undefined),
 			checkPeerItem: async ask => (await deps.remote?.checkPeerItem?.(ask)) === true,
 			// The owner's core fetches a paired worker's result part by part; the host's core checks its receipt,
 			// worktree and path, this one the dispatch, size and SHA-256.
@@ -1785,7 +1791,8 @@ export class AgentControlRuntime {
 					),
 				),
 			spawn: (callerTabId, request) => this.#spawn(callerTabId, request),
-			spawnBackend: () => this.#deps.workerBackend?.() ?? null,
+			spawnBackend: async (caller, route) =>
+				this.#deps.workerBackend?.(await this.#workerRoute(caller, undefined, route)) ?? null,
 			autopilot: this.#autopilotSource(),
 			start: tabId => void deps.pool.startTab(tabId),
 			setTask: (tabId, task) => deps.pool.setTabTask(tabId, task),
@@ -2129,10 +2136,42 @@ export class AgentControlRuntime {
 		return typeof response.data === "object" && response.data !== null ? (response.data as MailAnswer) : undefined;
 	}
 
+	/** The running session can have changed model or effort since its tab was created. */
+	async #workerRoute(
+		caller: string,
+		device: string | undefined,
+		route?: WorkerRoute,
+	): Promise<WorkerRoute | undefined> {
+		if (!route) return undefined;
+		const tab = this.#deps.pool.sidecarOf(caller);
+		if (!tab || isOutside(caller)) return route;
+		const answer =
+			tab.rpcClient && !tab.device
+				? await tab.rpcClient.command({ type: "get_state", brief: true }).catch(() => null)
+				: await this.#hostCommand(caller, { type: "get_state", brief: true });
+		const state = (answer?.success ? answer.data : undefined) as Partial<RpcSessionState> | undefined;
+		const modelId = state?.model?.id || tab.model;
+		if (!modelId) return route;
+		const backend = state?.backend ?? tab.backend ?? { kind: "omp" };
+		const subProvider = backend.kind === "omp" ? (state?.model?.provider ?? tab.subProvider) : undefined;
+		const accountId = tab.device === device ? (state?.accountId ?? tab.accountId) : undefined;
+		const effort = state?.thinkingConfigured ?? state?.configuredThinkingLevel ?? state?.thinkingLevel;
+		return {
+			...route,
+			parent: {
+				backend,
+				modelId,
+				...(subProvider && { subProvider }),
+				...(accountId && { accountId }),
+				...(effort && { effort }),
+			},
+		};
+	}
+
 	/** The backend a managed worker opened on paired host `device` would start on (`host.item.backend`); null: unknown. */
-	async #hostBackend(device: string): Promise<IpcAgentBackendId | null> {
+	async #hostBackend(device: string, workerRoute?: WorkerRoute): Promise<IpcAgentBackendId | null> {
 		const answer = await this.#remote()
-			.request(device, "host.item.backend", {})
+			.request(device, "host.item.backend", workerRoute ? { workerRoute } : {})
 			.catch(() => null);
 		return parseIpcAgentBackendId(answer) ?? null;
 	}

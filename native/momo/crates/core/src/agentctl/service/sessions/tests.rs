@@ -335,6 +335,53 @@ async fn an_open_marks_the_child_a_worker_and_sends_its_message_wrapped() {
     control.host.port().close();
 }
 
+#[tokio::test]
+async fn orchestration_roles_are_allocated_once_per_child_before_spawn() {
+    let (control, asked) = rig(
+        79_312,
+        vec![tab("a", "/s/a.jsonl"), tab("c1", "/s/c1.jsonl")],
+        json!({}),
+        |method, args| {
+            if method == "spawn" {
+                Ok(json!({"tabId":"c1"}))
+            } else {
+                main_of(method, args)
+            }
+        },
+    );
+    let outcome = control
+        .run(
+            "a",
+            "momo_session_open",
+            json!({"sessions":[
+                {"model":"design"}, {"model":"review"}, {"model":"design"}, {}
+            ]}),
+            None,
+        )
+        .await;
+    assert!(!outcome.is_error, "{}", outcome.text);
+    let mut routes: Vec<_> = names(&asked, "spawn")
+        .into_iter()
+        .map(|args| args["request"]["workerRoute"].to_string())
+        .collect();
+    routes.sort();
+    let mut expected = [
+        json!({"role":"design","slot":0}),
+        json!({"role":"design","slot":1}),
+        json!({"role":"review","slot":0}),
+        json!({"slot":0}),
+    ]
+    .map(|r| r.to_string());
+    expected.sort();
+    assert_eq!(routes, expected);
+    assert!(
+        !names(&asked, "command")
+            .iter()
+            .any(|args| args["command"]["type"] == "get_model_roles")
+    );
+    control.host.port().close();
+}
+
 /// The commands main was asked to run on `tab_id`, in order.
 fn child_commands(asked: &Asked, tab_id: &str) -> Vec<Value> {
     names(asked, "command")
