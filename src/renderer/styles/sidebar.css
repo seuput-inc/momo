@@ -445,24 +445,6 @@ html[data-input="touch"] .omp-session-sidebar [data-sidebar-group-head] {
 	}
 }
 
-/* The entire footer block, not just its accounts, stays inside a third of the sidebar's height. */
-.omp-sidebar-usage {
-	display: flex;
-	flex-direction: column;
-	gap: 2px;
-	min-height: 0;
-	max-height: min(16rem, 32dvh);
-	margin-bottom: var(--sc-space-2);
-}
-
-/* The usage panel scrolls inside the block's third of the sidebar. */
-.omp-sidebar-usage-groups {
-	min-height: 0;
-	padding-bottom: 2px;
-	overflow-y: auto;
-	overscroll-behavior: contain;
-}
-
 /* The status bar's popover takes the room above the bar (the popover's `--sc-popover-room`) and scrolls its rows. */
 /* The usage popover is wider than the kit's 22.5rem popover: a row holds a name, a plan and a reset on one line. */
 .omp-status-usage-popover {
@@ -496,19 +478,8 @@ html[data-input="touch"] .omp-session-sidebar [data-sidebar-group-head] {
 	max-width: min(54rem, calc(100vw - 1rem));
 }
 
-.omp-usage-split:not([data-usage-split]) .omp-usage-detail-back,
-.omp-usage-split[data-usage-variant="popover"] .omp-usage-detail-back {
+.omp-usage-detail-back {
 	display: none;
-}
-
-.omp-usage-split[data-usage-split][data-usage-variant="sidebar"] > .omp-usage-panel {
-	display: none;
-}
-
-.omp-usage-split[data-usage-variant="sidebar"] > .omp-usage-detail {
-	border-left: 0;
-	margin-left: 0;
-	padding-left: 0;
 }
 
 @media (max-width: 56rem) {
@@ -522,7 +493,7 @@ html[data-input="touch"] .omp-session-sidebar [data-sidebar-group-head] {
 		padding-left: 0;
 	}
 
-	.omp-usage-split[data-usage-variant="popover"] .omp-usage-detail-back {
+	.omp-usage-split .omp-usage-detail-back {
 		display: inline-flex;
 	}
 

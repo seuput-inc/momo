@@ -6423,16 +6423,10 @@ export const ko: Record<string, string> = {
 	"composerQueue.listLabel": "대기 중인 메시지",
 	"composerQueue.lane.steering": "다음 단계 뒤",
 	"composerQueue.lane.followUp": "이번 턴이 끝난 뒤",
-	"composerQueue.laneSub.steeringAll": "함께 도착",
-	"composerQueue.laneSub.steeringOne": "단계마다 하나씩",
-	"composerQueue.laneSub.followUpAll": "함께 전송",
-	"composerQueue.laneSub.followUpOne": "차례로 전송",
+
 	"composerQueue.laneTip.steering": "실행 중인 턴의 다음 단계에서 전달해요.",
 	"composerQueue.laneTip.followUp": "턴이 끝난 뒤에 보내요.",
-	"composerQueue.policy.steerAll": "추가 지시는 한꺼번에 도착",
-	"composerQueue.policy.steerOne": "추가 지시는 하나씩 도착",
-	"composerQueue.policy.interruptWait": "실행 중인 도구는 끊지 않음",
-	"composerQueue.policy.interruptImmediate": "추가 지시가 실행 중인 셸을 백그라운드로 넘김",
+
 	"composerQueue.steerNow": "지금 보내기",
 	"composerQueue.steerNowTip":
 		"작업 중인 에이전트에게 이 메시지를 보내요. 빈 입력창에서 {chord}를 누르면 첫 번째 대기 메시지를 보내요.",

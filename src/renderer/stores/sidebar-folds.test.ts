@@ -44,7 +44,6 @@ describe("remembered folds", () => {
 		folds.setArchivedOpen(true);
 		folds.setDeviceArchivedOpen("dev-1", true);
 		folds.setStarterOpen(true);
-		folds.setUsageCollapsed(true);
 
 		// The next start reads the mirror synchronously: no pref read yet.
 		const second = await launch();
@@ -54,7 +53,7 @@ describe("remembered folds", () => {
 		expect(state.deviceGroups).toEqual({ "dev-1\n/srv/app": true });
 		expect(state.chats).toEqual({ [LOCAL_DEVICE]: true });
 		expect(state.deviceArchived).toEqual({ "dev-1": true });
-		expect([state.archivedOpen, state.starterOpen, state.usageCollapsed]).toEqual([true, true, true]);
+		expect([state.archivedOpen, state.starterOpen]).toEqual([true, true]);
 		expect(get).not.toHaveBeenCalled();
 	});
 

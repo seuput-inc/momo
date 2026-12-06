@@ -222,7 +222,8 @@ test("a tablet usage deep link scrolls settings without displacing the shell", a
 			{ landscape: true, usage: "blocked" },
 		);
 		// The usage block's "Manage accounts…" opens Settings › Accounts at its list of registered accounts.
-		await page.locator("[data-rail-pin='usage'] [data-usage-manage] button").click();
+		await page.locator("[data-sidebar-usage-toggle]").click();
+		await page.locator("[data-usage-panel] [data-usage-manage] button").click();
 		await expect(page.locator("#settings-accounts-list")).toBeVisible();
 		await page.evaluate(
 			() => new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done()))),
@@ -588,7 +589,7 @@ for (const { engine, device } of variants(
 			// The queue scrolls independently above the input.
 			expect((await composerGeometry(page)).box).toBe(idle.box);
 			await expect(list.locator("[data-lane-head]")).toHaveCount(2);
-			await expect(list.locator("[data-queue-policy]")).toBeVisible();
+			await expect(list.locator("[data-queue-policy]")).toHaveCount(0);
 
 			// Rows are named by their text and never narrower than a finger's row.
 			const row = list.locator("[data-queue-row]").first();
