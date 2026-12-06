@@ -152,8 +152,11 @@ export function DesktopSessionTabs() {
 	const active = tabs.find(tab => tab.id === activeId);
 	const closable = tabs.some(tab => !tab.ghost && tab.id !== activeId);
 	if (!active) return null;
+	// A bot's home chat is named by its bot in the strip, focused or not (the runtime title reads "Home chat").
 	const focusedTitle =
-		active.ghost || (!sessionId && active.title) ? tabChipParts(active, tabs, listedRowOf) : runtimeTitle;
+		active.ghost || (!sessionId && active.title) || listedRowOf(active)?.homeName
+			? tabChipParts(active, tabs, listedRowOf)
+			: runtimeTitle;
 	return (
 		<div
 			className="no-drag flex min-w-0 max-w-full items-center gap-1"
