@@ -281,6 +281,7 @@ function summaryWork(summary: SessionSummary): StoredWork | undefined {
 }
 
 export interface AgentControlHostDeps {
+	openingChanged?: () => void;
 	botDeletionTabs?(): [string, string, string | null][];
 	closeUnwrittenBotTab?(id: string): Promise<void>;
 	forgetBotProject?(folder: string): Promise<void>;
@@ -621,15 +622,18 @@ export class AgentControlRuntime {
 	 * message within `OPENING_MAX_MS`, holds nothing.
 	 */
 	opening(now = Date.now()): boolean {
+		return this.openingUntil(now) > now;
+	}
+
+	/** Latest deadline of an opening session; the updater clock releases the hold even on an idle host. */
+	openingUntil(now = Date.now()): number {
+		let until = 0;
 		for (const [tabId, entry] of this.#opening) {
-			const over =
-				!this.#deps.pool.sidecarOf(tabId) ||
-				(entry.prompted === undefined
-					? now - entry.since >= OPENING_MAX_MS
-					: now - entry.prompted >= OPENING_SETTLE_MS);
-			if (over) this.#opening.delete(tabId);
+			const end = entry.prompted === undefined ? entry.since + OPENING_MAX_MS : entry.prompted + OPENING_SETTLE_MS;
+			if (!this.#deps.pool.sidecarOf(tabId) || now >= end) this.#opening.delete(tabId);
+			else until = Math.max(until, end);
 		}
-		return this.#opening.size > 0;
+		return until;
 	}
 
 	/** One pool activity, to the core's runtime with the opener, the card rule and the released session main knows. */
@@ -1325,7 +1329,10 @@ export class AgentControlRuntime {
 		// A worktree made on this computer for this child is the child's: written down by the worktree itself.
 		if (worktree && !device && !request.join)
 			await this.#deps.workerWorktrees?.made(worktree.path, result.tabId).catch(() => undefined);
-		if (request.task) this.#opening.set(result.tabId, { since: Date.now() });
+		if (request.task) {
+			this.#opening.set(result.tabId, { since: Date.now() });
+			this.#deps.openingChanged?.();
+		}
 		// A view of a tab that holds the session elsewhere stays whoever's it was: no parent, no opener.
 		if (request.join) return { tabId: result.tabId };
 		this.#parents.set(result.tabId, { callerTabId, ...(request.tag ? { tag: request.tag } : {}) });
@@ -1742,8 +1749,12 @@ export class AgentControlRuntime {
 					void sent.then(
 						() => {
 							opening.prompted = Date.now();
+							this.#deps.openingChanged?.();
 						},
-						() => this.#opening.delete(tabId),
+						() => {
+							this.#opening.delete(tabId);
+							this.#deps.openingChanged?.();
+						},
 					);
 				return sent;
 			},

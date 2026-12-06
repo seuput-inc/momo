@@ -312,6 +312,7 @@ import {
 	restartIntoUpdate,
 	setupUpdater,
 	type UpdaterIpcHandlers,
+	updateHostFacts,
 	updateStatus,
 } from "./updater";
 import { macBundlePath } from "./updater-state";
@@ -1094,7 +1095,7 @@ const appStartup = app.whenReady().then(async () => {
 	const hostBots: IpcDeps["hostBots"] = { current: null };
 	const botLaunchFor = Promise.withResolvers<(cwd: string) => Promise<BotLaunch>>();
 	const tabReport: IpcDeps["tabReport"] = { current: null };
-	const agentOpening: IpcDeps["agentOpening"] = { current: null };
+	const agentOpening: IpcDeps["agentOpening"] = { current: null, changed: updateHostFacts };
 	/** Tabs a lost core took that are still not ready, gathered for one notification (`recovery.stuck*`). */
 	let stuckTabs: { count: number; minutes: number } | null = null;
 	/**
@@ -1702,6 +1703,7 @@ const appStartup = app.whenReady().then(async () => {
 		openPane: url => shell.openExternal(url),
 	});
 	const hostServices = new LocalHostServices({
+		updateWorkChanged: updateHostFacts,
 		macPermissions,
 		createSidecar: (cwd, kind, fresh, origin, tab, restore, sessionTitle, pinned) =>
 			createLocalSidecar(
@@ -3453,16 +3455,11 @@ const appStartup = app.whenReady().then(async () => {
 	});
 	updaterReady.resolve(
 		setupUpdater({
-			// Default on: only a stored `false` turns it off (an unattended Mac running Autopilot updates itself).
-			enabled: () => prefs.get(APP_AUTO_UPDATE_PREF) !== false,
-			resumes: () => prefs.get(RESUME_INTERRUPTED_PREF) !== false,
-			// Running turns, compactions and open asks, on this computer's tabs and the ones it hosts for paired devices.
-			busy: () =>
-				sidecarPool.tabInventory().some(tab => tab.inFlight) ||
-				[...sidecarPool.resumeFacts(), ...hostServices.resumeFacts()].some(fact => fact.running || fact.awaitingUi),
-			asking: () => [...sidecarPool.resumeFacts(), ...hostServices.resumeFacts()].some(fact => fact.awaitingUi),
-			compacting: () => sidecarPool.restartHolds().compacting || hostServices.compacting(),
-			opening: () => agentOpening.current?.() ?? false,
+			// The local pool and preferences are read on the updater's hub thread.
+			busy: () => hostServices.resumeFacts().some(fact => fact.running || fact.awaitingUi),
+			asking: () => hostServices.resumeFacts().some(fact => fact.awaitingUi),
+			compacting: () => hostServices.compacting(),
+			openingUntil: () => agentOpening.current?.() ?? 0,
 			// Running subagents and background jobs: `composer.jobs` of every omp whose run is on (background-work.ts).
 			backgroundWork: () =>
 				askBackgroundWork(() => [...sidecarPool.runningBridges(), ...hostServices.runningBridges()]),
@@ -3471,11 +3468,14 @@ const appStartup = app.whenReady().then(async () => {
 	);
 	// The first page loaded: the start mark a macOS update's swap helper waits for, then the previous install's report.
 	void firstWindowReady.then(noteAppStarted);
-	// A paired page shows this computer's update card and notice too: it hears every change, as the windows do.
-	onUpdateStatus(status => {
-		for (const win of webHost?.windows.all() ?? [])
-			if (!win.isDestroyed()) win.webContents.send(IPC_EVENTS.UPDATER_STATUS, status);
+	// Paired pages are addressed from the core's own web window table.
+	app.on("browser-window-focus", updateHostFacts);
+	app.on("browser-window-blur", updateHostFacts);
+	app.on("browser-window-created", (_event, win) => {
+		updateHostFacts();
+		win.once("closed", updateHostFacts);
 	});
+	for (const win of BrowserWindow.getAllWindows()) win.once("closed", updateHostFacts);
 });
 appStartup.catch((error: unknown) => {
 	if (isCoreShutdown(error)) return;

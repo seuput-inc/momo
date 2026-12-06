@@ -43,6 +43,10 @@ const mocks = vi.hoisted(() => {
 	};
 });
 
+vi.mock("./local/git/exec", async importOriginal => ({
+	...(await importOriginal<typeof import("./local/git/exec")>()),
+	ghRunner: async () => null,
+}));
 vi.mock("electron", () => ({
 	app: {
 		isPackaged: true,
@@ -93,7 +97,7 @@ vi.mock("./update-auth", () => ({
 	GITHUB_API_REPO: "https://api.github.com/repos/example/example",
 	checkRepoAccess: async () => "ok",
 	clearUpdateToken: async () => {},
-	resolveUpdateToken: async () => undefined,
+	storedToken: async () => undefined,
 	storeUpdateToken: async () => {},
 	updateAuthInfo: async () => ({}),
 }));
@@ -101,7 +105,6 @@ vi.mock("./update-auth", () => ({
 type Updater = typeof UpdaterModule;
 
 const caller: IpcCaller = { win: null, browserWindow: null, sender: { id: 1, once: () => {} } };
-const realPlatform = process.platform;
 let autoInstallOn = false;
 /** What a click on "Restart & install" asks fresh: the running work the confirm names. */
 const background = { work: NO_BACKGROUND_WORK as BackgroundWork };
@@ -144,13 +147,11 @@ const restarts = () => mocks.restartWithSetup.mock.calls.length;
 
 beforeAll(() => {
 	// Windows' install path (NSIS, `automatic`) on any host that runs the suite.
-	Object.defineProperty(process, "platform", { value: "win32" });
 	mocks.userData.dir = fs.mkdtempSync(path.join(os.tmpdir(), "omp-updater-install-"));
 	process.env.LOCALAPPDATA = mocks.userData.dir;
 });
 
 afterAll(() => {
-	Object.defineProperty(process, "platform", { value: realPlatform });
 	fs.rmSync(mocks.userData.dir, { recursive: true, force: true });
 });
 
@@ -158,6 +159,7 @@ beforeEach(async () => {
 	// The scheduler reads `Date.now` once, at setup; its ticks and the background checks run only when a test asks.
 	// Each fake has its clear on the same clock: a real `clearTimeout` given a fake timer clears nothing.
 	vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+	await (await import("./core/process")).stopCore();
 	vi.resetModules();
 	mocks.appEvents.clear();
 	mocks.sent.length = 0;
@@ -172,7 +174,12 @@ beforeEach(async () => {
 	mocks.confirmUpdateRestart.mockClear();
 	// A fresh module each test (`resetModules`): its state is one updater's, which a test ends by installing.
 	updater = await import("./updater");
+	updater.onUpdateStatus(status => mocks.sent.push(status));
+
+	await (await import("./core/process")).core().waitReady();
 	updaterIpc = updater.setupUpdater({
+		manualClock: true,
+		platform: "win32",
 		enabled: () => autoInstallOn,
 		resumes: () => true,
 		busy: () => false,
@@ -192,6 +199,7 @@ beforeEach(async () => {
 let deliver = true;
 
 afterEach(async () => {
+	await (await import("./core/process")).stopCore();
 	autoInstallOn = false;
 	holds.asking = false;
 	mocks.idleSeconds = 0;
@@ -655,11 +663,16 @@ describe("the setup cache once this version started", () => {
 			// A fresh updater each: the app quits while a retry waits, or while the start's pass still runs. Neither
 			// tries again; the timer count says no retry waits, so no pass can start after the test.
 			const fresh = async () => {
+				await (await import("./core/process")).stopCore();
 				vi.resetModules();
 				mocks.appEvents.clear();
 				mocks.runtimeLog.length = 0;
 				const again = await import("./updater");
+
+				await (await import("./core/process")).core().waitReady();
 				again.setupUpdater({
+					manualClock: true,
+					platform: "win32",
 					enabled: () => false,
 					resumes: () => true,
 					busy: () => false,

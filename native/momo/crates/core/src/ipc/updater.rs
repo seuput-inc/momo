@@ -21,7 +21,18 @@ pub(super) fn register(registry: &mut Registry) {
 }
 
 pub(super) fn ipc_apply(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    PORT.ask_void("apply", ctx, args)
+    Box::pin(async move {
+        if crate::app_update::page_call(
+            "apply",
+            serde_json::json!({"device":ctx.caller.conn_id.is_some()}),
+        )
+        .await?
+        .is_some()
+        {
+            return Ok(None);
+        }
+        PORT.ask_void("apply", ctx, args).await
+    })
 }
 
 pub(super) fn ipc_auth_clear(ctx: IpcContext, args: Vec<Value>) -> Handled {
@@ -41,23 +52,51 @@ pub(super) fn ipc_auth_test(ctx: IpcContext, args: Vec<Value>) -> Handled {
 }
 
 pub(super) fn ipc_check(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    PORT.ask_value("check", ctx, args)
+    Box::pin(async move {
+        if let Some(value) = crate::app_update::page_call("check", Value::Null).await? {
+            return Ok(Some(value));
+        }
+        PORT.ask_value("check", ctx, args).await
+    })
 }
 
 pub(super) fn ipc_download(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    PORT.ask_value("download", ctx, args)
+    Box::pin(async move {
+        if let Some(value) = crate::app_update::page_call("download", Value::Null).await? {
+            return Ok(Some(value));
+        }
+        PORT.ask_value("download", ctx, args).await
+    })
 }
 
 pub(super) fn ipc_get_status(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    PORT.ask_value("getStatus", ctx, args)
+    Box::pin(async move {
+        if let Some(value) = crate::app_update::page_call("status", Value::Null).await? {
+            return Ok(Some(value));
+        }
+        PORT.ask_value("getStatus", ctx, args).await
+    })
 }
 
 pub(super) fn ipc_install_mode(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    PORT.ask_value("installMode", ctx, args)
+    Box::pin(async move {
+        if let Some(value) = crate::app_update::page_call("installMode", Value::Null).await? {
+            return Ok(Some(value));
+        }
+        PORT.ask_value("installMode", ctx, args).await
+    })
 }
 
 pub(super) fn ipc_postpone(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    PORT.ask_void("postpone", ctx, args)
+    Box::pin(async move {
+        if crate::app_update::page_call("postpone", Value::Null)
+            .await?
+            .is_some()
+        {
+            return Ok(None);
+        }
+        PORT.ask_void("postpone", ctx, args).await
+    })
 }
 
 pub(super) fn ipc_local_build(ctx: IpcContext, args: Vec<Value>) -> Handled {

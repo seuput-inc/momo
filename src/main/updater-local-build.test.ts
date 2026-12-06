@@ -25,6 +25,10 @@ const mocks = vi.hoisted(() => ({
 	inspectCalls: [] as string[],
 }));
 
+vi.mock("./local/git/exec", async importOriginal => ({
+	...(await importOriginal<typeof import("./local/git/exec")>()),
+	ghRunner: async () => null,
+}));
 vi.mock("electron", () => ({
 	app: {
 		isPackaged: false,
@@ -77,16 +81,16 @@ vi.mock("./update-auth", () => ({
 	GITHUB_API_REPO: "https://api.github.com/repos/example/example",
 	checkRepoAccess: async () => "ok",
 	clearUpdateToken: async () => {},
-	resolveUpdateToken: async () => undefined,
+	storedToken: async () => undefined,
 	storeUpdateToken: async () => {},
 	updateAuthInfo: async () => ({}),
 }));
 
-const realPlatform = process.platform;
 const env = { ...process.env };
 
 /** A launch of the app in relaunch mode on a stand-in bundle; `enabled` is Install updates automatically. */
 async function launch(options: { enabled?: boolean; dataFormat?: number; pending?: object } = {}) {
+	await (await import("./core/process")).stopCore();
 	vi.resetModules();
 	mocks.appEvents.clear();
 	mocks.spawned.length = 0;
@@ -105,13 +109,15 @@ async function launch(options: { enabled?: boolean; dataFormat?: number; pending
 	}
 	if (options.pending)
 		fs.writeFileSync(path.join(mocks.userData.dir, "update-install.json"), JSON.stringify(options.pending));
-	Object.defineProperty(process, "platform", { value: "darwin" });
 	process.env.OMP_DEV_UPDATE_MODE = "relaunch";
 	process.env.OMP_DEV_UPDATE_BUNDLE = bundle;
 	delete process.env.OMP_DEV_UPDATE_STAGED;
 	delete process.env.OMP_DEV_UPDATE_CHECK;
 	const updater = await import("./updater");
+	await (await import("./core/process")).core().waitReady();
 	updater.setupUpdater({
+		manualClock: true,
+		platform: "darwin",
 		enabled: () => options.enabled ?? true,
 		resumes: () => true,
 		busy: () => false,
@@ -162,8 +168,8 @@ beforeEach(() => {
 	return () => vi.useRealTimers();
 });
 
-afterEach(() => {
-	Object.defineProperty(process, "platform", { value: realPlatform });
+afterEach(async () => {
+	await (await import("./core/process")).stopCore();
 	process.env = { ...env };
 	if (mocks.userData.dir) fs.rmSync(mocks.userData.dir, { recursive: true, force: true });
 });
@@ -211,7 +217,7 @@ describe("checking a picked local build", () => {
 	});
 
 	// The faked mac host checks a POSIX path; a Windows runner's temp folder is not one (local-build-core.test.ts covers Windows paths).
-	it.runIf(realPlatform !== "win32")(
+	it.runIf(process.platform !== "win32")(
 		"refuses another CPU, the running version and an older data format, and removes its copy",
 		async () => {
 			const { updater } = await launch({ dataFormat: 5 });
@@ -244,7 +250,7 @@ describe("checking a picked local build", () => {
 });
 
 // The faked mac host checks a POSIX path; a Windows runner's temp folder is not one (local-build-core.test.ts covers Windows paths).
-describe.runIf(realPlatform !== "win32")("switching to a checked local build", () => {
+describe.runIf(process.platform !== "win32")("switching to a checked local build", () => {
 	it("stages it for a click here only: no automatic install, no install at a quit, none from a device", async () => {
 		const { updater, quit } = await launch({ enabled: true });
 		expect(await updater.localBuildRequest({ action: "inspect", path: picked() }, "here")).toMatchObject({
@@ -286,7 +292,7 @@ describe.runIf(realPlatform !== "win32")("switching to a checked local build", (
 	});
 });
 
-describe.runIf(realPlatform !== "win32")("the trial start and its rollback", () => {
+describe.runIf(process.platform !== "win32")("the trial start and its rollback", () => {
 	/** Runs the helper the click started, as it was spawned, with an `open` stand-in that starts the app or not. */
 	async function runHelper(bundle: string, request: UpdateSwap | undefined, starts: boolean): Promise<void> {
 		const bin = path.join(mocks.userData.dir, "bin");

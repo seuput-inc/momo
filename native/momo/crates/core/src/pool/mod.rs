@@ -99,6 +99,28 @@ thread_local! {
     static POOLS: RefCell<HashMap<u64, Ctx>> = RefCell::default();
 }
 
+/// The local work facts used by the update scheduler. Hosted-device work comes from its owner.
+pub(crate) fn app_update_work() -> (bool, bool, bool) {
+    POOLS.with(|pools| {
+        let mut busy = false;
+        let mut asking = false;
+        let mut compacting = false;
+        for ctx in pools.borrow().values() {
+            ctx.with(|pool| {
+                for entry in pool.entries.iter().filter(|e| !e.hosted_view) {
+                    busy |= entry.busy() || entry.tracking.run.running;
+                    asking |= pool
+                        .request_owners
+                        .values()
+                        .any(|owner| *owner == entry.seq);
+                    compacting |= entry.tracking.run.compacting == Some(true);
+                }
+            });
+        }
+        (busy || asking, asking, compacting)
+    })
+}
+
 fn open(id: u64, opts: &RawValue, out: Out) -> Result<(), Fault> {
     let opts: Value = serde_json::from_str(opts.get()).unwrap_or(Value::Null);
     let pool = Pool {
