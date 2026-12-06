@@ -159,6 +159,7 @@ describe("ComposerQueue", () => {
 		expect(heads()).toEqual(["After next step1Clear", "After this turn2Clear"]);
 		expect(document.querySelector("[data-queue-policy]")).toBeNull();
 		const rows = Array.from(document.querySelectorAll("[data-queue-row]")) as unknown as TestElement[];
+		expect(rows.map(row => row.textContent?.slice(0, 2))).toEqual(["1.", "2.", "3."]);
 		expect(rows.map(row => row.getAttribute("data-lane"))).toEqual(["steering", "followUp", "followUp"]);
 	});
 
@@ -185,7 +186,7 @@ describe("ComposerQueue", () => {
 			document.querySelectorAll("[data-queue-row]"),
 		) as unknown as TestElement[];
 		expect(steerRow?.querySelector("[data-queue-primary]")).toBeNull();
-		expect(followRow?.querySelector('[aria-label^="Send now"]')?.textContent).toBe("Send now");
+		expect(followRow?.querySelector('[aria-label^="Send now"]')?.textContent).toBe("");
 		await click(byLabel("Send now: follow later"));
 		expect(queueMove).toHaveBeenCalledWith("f1", Number.MAX_SAFE_INTEGER, "steering");
 		expect(useQueueStore.getState().steering.map(entry => entry.id)).toEqual(["s1", "f1"]);
@@ -200,6 +201,13 @@ describe("ComposerQueue", () => {
 		expect(queueMove).not.toHaveBeenCalled();
 		await act(async () => useComposerStore.getState().setStopping(false));
 		expect(action.getAttribute("disabled")).toBeNull();
+	});
+
+	it("deletes the chosen message directly and returns focus after the last one", async () => {
+		await mount([], [queued("f1", "only follow")]);
+		await click(byLabel("Remove: only follow"));
+		expect(queueRemove).toHaveBeenCalledWith("f1");
+		expect(settled).toHaveBeenCalledTimes(1);
 	});
 
 	it("shows the whole message when its text is clicked", async () => {
