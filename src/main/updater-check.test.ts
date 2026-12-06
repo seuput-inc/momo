@@ -9,11 +9,11 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { UpdateStatus } from "../shared/ipc-types";
+import { checkForUpdate, onUpdateStatus, setupUpdater } from "./app-update-host";
 import { NO_BACKGROUND_WORK } from "./background-work";
 import { MAIN_TEXT, type MainTextKey } from "./i18n-text";
 import type * as UpdateRelease from "./update-release";
 import type { PlatformRelease } from "./update-release";
-import { checkForUpdate, onUpdateStatus, setupUpdater, type UpdaterIpcHandlers } from "./updater";
 
 const mocks = vi.hoisted(() => {
 	let pending: PromiseWithResolvers<PlatformRelease> | null = null;
@@ -50,6 +50,7 @@ vi.mock("electron", () => ({
 }));
 vi.mock("./update-release", async importOriginal => ({
 	...(await importOriginal<typeof UpdateRelease>()),
+	checkRepoAccess: async () => "ok",
 	lookupRelease: () => mocks.lookupRelease(),
 	setUpdateNetwork: () => {},
 }));
@@ -64,22 +65,18 @@ vi.mock("./hang-watchdog", () => ({ markMainStep: () => {} }));
 vi.mock("./i18n", () => ({ mainT: (key: MainTextKey) => MAIN_TEXT[key].en }));
 vi.mock("./runtime-log", () => ({ writeRuntimeLog: () => {} }));
 vi.mock("./update-auth", () => ({
-	GITHUB_API_REPO: "https://api.github.com/repos/example/example",
-	checkRepoAccess: async () => "ok",
 	clearUpdateToken: async () => {},
 	storedToken: async () => undefined,
 	storeUpdateToken: async () => {},
 	updateAuthInfo: async () => ({}),
 }));
 
-let updaterIpc: UpdaterIpcHandlers;
-
 beforeAll(async () => {
 	vi.useFakeTimers({ toFake: ["Date", "setTimeout", "setInterval"] });
 	mocks.userData.dir = fs.mkdtempSync(path.join(os.tmpdir(), "omp-updater-check-"));
 	onUpdateStatus(status => mocks.sent.push(status));
 	await (await import("./core/process")).core().waitReady();
-	updaterIpc = setupUpdater({
+	setupUpdater({
 		manualClock: true,
 		platform: "win32",
 		enabled: () => false,
@@ -104,7 +101,7 @@ describe("Check for Updates while the background check runs", () => {
 		// The first background check, three seconds after launch, is waiting on the release feed.
 		const background = checkForUpdate(false);
 		await vi.waitFor(() => expect(mocks.checks).toBe(1));
-		const manual = updaterIpc.check();
+		const manual = checkForUpdate();
 		await vi.waitFor(() => expect(mocks.sent.at(-1)?.state).toBe("checking"));
 		expect(mocks.sent.at(-1)?.state).toBe("checking");
 		mocks.answer({

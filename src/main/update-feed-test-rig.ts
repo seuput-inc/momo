@@ -21,7 +21,9 @@ export interface FeedServer {
  * Serves `answer` for every request (`stall`: the headers, then nothing; `silent`: nothing at all) and points the
  * updater's network at it.
  */
-export async function serveFeed(answer: { status?: number; body: string } | "stall" | "silent"): Promise<FeedServer> {
+export async function serveFeed(
+	answer: { status?: number; body: string; headers?: Record<string, string> } | "stall" | "silent",
+): Promise<FeedServer> {
 	const requests: SeenRequest[] = [];
 	const held = new Set<http.ServerResponse>();
 	const server = http.createServer((request, response) => {
@@ -36,7 +38,9 @@ export async function serveFeed(answer: { status?: number; body: string } | "sta
 			held.add(response);
 			return;
 		}
-		response.writeHead(answer.status ?? 200, { "content-type": "application/json" }).end(answer.body);
+		response
+			.writeHead(answer.status ?? 200, { "content-type": "application/json", ...answer.headers })
+			.end(answer.body);
 	});
 	await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
 	const { port } = server.address() as AddressInfo;

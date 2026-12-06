@@ -14,11 +14,12 @@ src/main/agent-worktrees.ts	native-client	1	Forwards the resolved executable, en
 src/main/agents-md-probe.ts	tooling	-	Bun test subprocess loads installed stock omp and prints session context, prompt size and rule-read evidence for agents-md.test.ts.
 src/main/agents-md.test.ts	tooling	-	Vitest suite: AGENTS.md and the area rules.
 src/main/app-auto-update.test.ts	tooling	-	Vitest suite: quietMoment.
-src/main/app-auto-update.ts	port	3	setupUpdater reads restartAt in broadcast, clears the countdown at install start and postpones synchronously on Later. Move the scheduler with the live quit, window and session owners (§1.3a,c).
 src/main/app-icon.test.ts	tooling	-	Vitest checks packaged/development icon paths and notification defaults against the shell's Rust launch fact.
 src/main/app-quit-failure.test.ts	tooling	-	Vitest suite: exits with failure when the last core stop cannot establish that its processes ended.
 src/main/app-quit.test.ts	tooling	-	Vitest suite: who asked to quit, in gui-runtime.jsonl.
 src/main/app-quit.ts	port	4	The quit's order, once-only teardown, stale-answer drop and installer fence are Tauri's (quit_chain.rs). Node keeps the steps' effects: the confirmation dialog, the approval freeze that tray/last-window/layout saves read in the same tick (quitApproved), the teardown of sidecars, schedules and the core, and settle. Those move with index.ts's teardown owners (§1.3a).
+src/main/app-update-host.ts	mixed	4	U4/U5: appUpdate owns the status, checks, install admission and local-build selection. Main binds shell effects and quit hooks, supplies hosted work and opening deadlines, adapts the U1 network client, localizes errors and confirms background jobs.
+src/main/app-update-test-rig.ts	tooling	-	Real appUpdate hub and shell receipt fixture for the updater suites.
 src/main/atomic-file-disk-full.test.ts	tooling	-	Vitest suite: a write on a full disk.
 src/main/atomic-file.test.ts	tooling	-	Vitest suite: atomic file writes.
 src/main/atomic-file.ts	port	1	writeFileAtomicSync/writeFileAtomic replace sibling temp files; AtomicSaver schedules/replaces deferred writes and disk-full retries.
@@ -289,9 +290,9 @@ src/main/launch-guard.test.ts	tooling	-	Vitest suite: crash-loop guard.
 src/main/launch-profile-stock.test.ts	tooling	-	Vitest suite: treats the token after each flag as stock's argv parser reads it.
 src/main/line-budget.ts	port	1	LineBudget.take enforces an hourly allowance and counts suppressed lines for the next admitted report.
 src/main/local-build-core.test.ts	tooling	-	Vitest suite: the local build switch's rules (the picked path, the data format record, checkLocalBuild, a Windows setup's headers).
-src/main/local-build-core.ts	port	4	U21: the local build switch's checks (the picked package, what it holds before staging, the data format record) run in main beside updater.ts, which owns staging, the start check and the rollback. Electron-free and fail-closed; move with the updater's staging (U4).
+src/main/local-build-core.ts	port	4	U21: validates package paths, architecture, OS, identity and data-format compatibility for local-build.ts. The core owns the high-water record and the checked/staged selection.
 src/main/local-build.test.ts	tooling	-	Vitest suite: copying a picked build, removing a staged folder and reading a Windows setup's headers.
-src/main/local-build.ts	port	4	U21: copies the picked package into the updater's private folder without following links and reads a Windows setup's headers from that copy for updater.ts's staging; move with the updater's staging (U4).
+src/main/local-build.ts	port	4	U21: filesystem adapter for a developer’s local package. Copies without following links, reads PE headers or asks the shell to inspect the image. The appUpdate hub admits switches and publishes the result.
 src/main/local-engines.test.ts	tooling	-	Vitest suite: localEngineSettings and the core's models.probeLocalEngine.
 src/main/local-engines.ts	native-client	2	models.localEngines.open/set/close (crates/core/src/models/detect.rs) own the probes, the ledger, the switch pref and the models.yml writes. The client passes this launch's engine table and test seams, opens again on each core and after an omp update replaced the stock helper, and routes changed/failed to windows, devices and the runtime log.
 src/main/log-watcher.test.ts	tooling	-	Vitest suite: opening logs later replays complete lines once, including split appends.
@@ -519,20 +520,18 @@ src/main/turn-stop-log.ts	port	1	dispatchedCommand/recordTurnStop log the origin
 src/main/turn-wait-watch.test.ts	tooling	-	Vitest suite: turn wait watch.
 src/main/turn-wait-watch.ts	mixed	3	sessions.journalWait reads the bounded journal tail and extracts pending calls. The watch timestamps synchronous pool activity, retries and resume transitions before its next sweep; main logs those facts with the native evidence.
 src/main/update-auth.test.ts	tooling	-	Vitest suite: a stored update token when the keychain would ask.
-src/main/update-auth.ts	mixed	2	The shell stores only sealed token bytes and the keychain-would-ask marker; the repository probe is the core's updateFeed.fetch (U1). Main selects the login environment, gh and safeStorage sources in order: safeStorage is main's until the stored token's owner moves (§1.3a).
+src/main/update-auth.ts	native-client	2	U4/U5: core selects the environment and gh credentials. Main bridges the shell’s sealed token bytes, safeStorage and the dropped/unreadable state for Settings.
 src/main/update-feed-test-rig.ts	tooling	-	serveFeed: a stand-in for api.github.com on 127.0.0.1 that the core's updateFeed.fetch reaches as the updater's mirror.
 src/main/update-log-core.test.ts	tooling	-	Vitest suite: scrubUpdateText.
-src/main/update-log-core.ts	port	1	No file I/O: the first-window and will-quit handlers synchronously project the previous install and redact reasons with the shared diagnostics redactor. Move with those marker writes, not as another log writer (§1.3a,b,d).
 src/main/update-lookup.test.ts	tooling	-	Vitest suite: the release lookup through the core.
+src/main/update-redaction.ts	mixed	1	Shared app-update and PR diagnostics adapter: removes explicit tokens and signed URLs before the common diagnostics redactor, truncating at 300 UTF-16 code units.
 src/main/update-release.test.ts	tooling	-	Vitest suite: update metadata comment.
-src/main/update-release.ts	mixed	4	U1: the release lookup and the installer download are the core's (updateFeed.fetch, updateFeed.download; update_feed/net.rs) and updateFeed.resolve validates the release. What stays is the typed client: the error codes the check classifies, the JSON-syntax wording a malformed answer keeps, and the OS admission against node:os release() with the shared compareVersions, read with UpdateStatus in main until U4 (§1.3a,d).
+src/main/update-release.ts	mixed	4	U1/U4: typed clients for core release validation, HTTP, resume and SHA-512. The host supplies the running OS, proxy and localized release failures to appUpdate.
 src/main/updater-check.test.ts	tooling	-	Vitest suite: Check for Updates while the background check runs.
 src/main/updater-held-quit.test.ts	tooling	-	Vitest suite: a quit with a staged version that failed to start before.
 src/main/updater-install.test.ts	tooling	-	Vitest suite: Restart & install with background work running.
 src/main/updater-local-build.test.ts	tooling	-	Vitest suite: checking, staging and rolling back a picked local build through the updater.
 src/main/updater-state.test.ts	tooling	-	Vitest suite: update repository access.
-src/main/updater-state.ts	mixed	2	The shell cleans installer debris and stages and verifies the DMG; the core downloads and hashes the installer (U1). The shell starts the swap (U3). SingleTransfer and the check's settling remain with the owner of UpdateStatus, main until U4 (§1.3a,c).
-src/main/updater.ts	mixed	4	U1: the core reads the release and downloads the installer (no electron-updater); all 10 updater:* page channels route directly tauri-shell -> momo-core via H(c) (crates/core/src/ipc/updater.rs over updater.ipcPort; updater:version is shell-native); the shell starts the Windows setup (U2) and the macOS swap, and opens a manual image (U3). UpdateStatus, quit approval and the scheduler stay in main until U4: beginInstall, the quit hooks and the scheduler's tick write and read the status in the same tick (§1.3a,c).
 src/main/usage-book.test.ts	tooling	-	Vitest suite: feedUsageBook / readUsageIntoBook hand a tab's stock usage read to the core's usage book and never fail the read.
 src/main/usage-book.ts	native-client	-	The Rust core owns the usage book (crates/core/src/usage: usage.ingestStock, usage.recordFailure, usage:overview, usage:history). Main only forwards each tab's stock get_usage answer, attributed to the tab's registered account; remove with the bridge read when the core reads stock usage itself.
 src/main/window-chrome.test.ts	tooling	-	Vitest suite: nativeThemeSource.
@@ -567,6 +566,6 @@ src/main/native-session-delete.test.ts	tooling	-	Vitest suite: native journal de
 src/main/native-session-delete.ts	port	3	Deletes one verified Provider CLI / Direct API journal under <profileRoot>/agent-journals for sessions:delete, checking the (backend, resumeHandle) owner the core journal names. Move beside the core journal store (agent/journal.rs) with the delete channel.
 src/main/stock-helper-folder.test.ts	tooling	-	Vitest suite: stock helper folder reads for a tab on another backend.
 src/main/update-installer-cache.test.ts	tooling	-	Vitest suite: setup cache cleanup, live holder lock and link refusals.
-src/main/update-installer-cache.ts	port	4	Windows only: clears the updater setup cache (%LOCALAPPDATA%/momo-updater) under a process lock after an install. Move with the shell that stages and launches the setup (U1).
+src/main/update-installer-cache.ts	port	4	Windows setup cache operations and bounded retries use a cross-process lock shared by installed profiles. The appUpdate download adapter holds the lock until verification finishes.
 src/main/builtin-packs.test.ts	tooling	-	Vitest suite: built-in skill pack folder selection (bundled vs newer managed copy).
 src/main/rpc-client.test.ts	tooling	-	Vitest suite: a cancellable GUI-side handler called off when its caller's signal aborts, a settled one left alone.

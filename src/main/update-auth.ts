@@ -22,38 +22,11 @@
 
 import { safeStorage } from "electron";
 import { codedError } from "../shared/ipc-error-codes";
-import type { UpdateAccess, UpdateAuthInfo, UpdateTokenSource } from "../shared/ipc-types";
+import type { UpdateAuthInfo } from "../shared/ipc-types";
 import { KEYCHAIN_WOULD_ASK } from "../shared/keychain";
-import { PRODUCT_REPO } from "../shared/product-repo";
-import { coreHeld, ghRunner } from "./local/git/exec";
 import { writeRuntimeLog } from "./runtime-log";
-import { resolveLoginShellEnv } from "./shell-env";
 import { safeStorageUnavailableReason, updateHost } from "./shell-host/shell-calls";
-import { executableName } from "./spawn";
-import { scrubUpdateText } from "./update-log-core";
-import { githubGet } from "./update-release";
-import { classifyRepoAccess, firstUpdateToken, type ResolvedUpdateToken } from "./updater-state";
-
-export const GITHUB_API_REPO = `https://api.github.com/repos/${PRODUCT_REPO}`;
-
-const GH_TIMEOUT_MS = 5_000;
-
-async function envToken(): Promise<string | undefined> {
-	const launch = process.env.GH_TOKEN || process.env.GITHUB_TOKEN;
-	if (launch) return launch;
-	const { env } = await resolveLoginShellEnv();
-	return env.GH_TOKEN || env.GITHUB_TOKEN;
-}
-
-async function ghToken(): Promise<string | undefined> {
-	const gh = await ghRunner(executableName("gh", process.platform));
-	gh.maxBytes = 1024 * 1024; // execFile's former limit; a truncated credential is unusable.
-	return coreHeld<string>(
-		"gh.run",
-		{ gh, cwd: process.cwd(), args: ["auth", "token", "--hostname", "github.com"], timeoutMs: GH_TIMEOUT_MS },
-		GH_TIMEOUT_MS,
-	).catch(() => undefined);
-}
+import { scrubUpdateText } from "./update-redaction";
 
 /** The last read of the saved token failed (shown in Settings › Updates; the ciphertext stays as it is). */
 let storedUnreadable = false;
@@ -110,38 +83,12 @@ export async function storedToken(): Promise<string | undefined> {
 	return undefined;
 }
 
-export function resolveUpdateToken(): Promise<ResolvedUpdateToken | undefined> {
-	const lookups: [UpdateTokenSource, () => Promise<string | undefined>][] = [
-		["env", envToken],
-		["gh", ghToken],
-		["stored", storedToken],
-	];
-	return firstUpdateToken(lookups);
-}
-
-/** The repository probe's deadline: a connection that never answers reads as a network failure. */
-const REPO_ACCESS_TIMEOUT_MS = 10_000;
-
-/** Whether the release repo is readable with `token`, or anonymously without one. */
-export async function checkRepoAccess(token: string | undefined): Promise<UpdateAccess> {
-	try {
-		const answer = await githubGet(GITHUB_API_REPO, {
-			...(token ? { token } : {}),
-			timeoutMs: REPO_ACCESS_TIMEOUT_MS,
-		});
-		return classifyRepoAccess(answer.status, answer.rateLimitRemaining === "0");
-	} catch {
-		return "network";
-	}
-}
-
-export async function updateAuthInfo(source?: UpdateAuthInfo["source"]): Promise<UpdateAuthInfo> {
-	const selected = source === undefined ? (await resolveUpdateToken())?.source : source;
+export async function updateAuthInfo(source: UpdateAuthInfo["source"]): Promise<UpdateAuthInfo> {
 	// After the resolve: a token it just dropped is no longer stored, and says why.
 	const file = await updateHost().updateTokenFileStatus();
 	return {
 		...file,
-		source: selected ?? null,
+		source,
 		// macOS/Windows always have an OS keystore; probing it would prompt (see top).
 		canStore: process.platform !== "linux" || safeStorage.isEncryptionAvailable(),
 		unreadable: file.hasStoredToken && storedUnreadable,

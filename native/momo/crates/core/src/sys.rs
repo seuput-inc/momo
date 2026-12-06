@@ -3849,49 +3849,12 @@ pub fn focus_assist_profile() -> Option<u32> {
 }
 
 /// The same whole-second input sample as the shell's power.idleTime. An unavailable sample is active.
-#[cfg(target_os = "macos")]
+#[path = "../../shell/src/idle_time.rs"]
+mod idle_time;
 pub(crate) fn system_idle_ms() -> u64 {
-    #[link(name = "ApplicationServices", kind = "framework")]
-    unsafe extern "C" {
-        fn CGEventSourceSecondsSinceLastEventType(state: i32, event: u32) -> f64;
-    }
-    // SAFETY: 0 is the combined session, all bits set denotes every input event.
-    let seconds = unsafe { CGEventSourceSecondsSinceLastEventType(0, u32::MAX) };
-    (seconds as u64).saturating_mul(1000)
-}
-
-#[cfg(windows)]
-pub(crate) fn system_idle_ms() -> u64 {
-    #[repr(C)]
-    struct LastInput {
-        size: u32,
-        tick: u32,
-    }
-    #[link(name = "user32")]
-    unsafe extern "system" {
-        fn GetLastInputInfo(info: *mut LastInput) -> i32;
-    }
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn GetTickCount() -> u32;
-    }
-    let mut info = LastInput {
-        size: std::mem::size_of::<LastInput>() as u32,
-        tick: 0,
-    };
-    // SAFETY: the initialized LASTINPUTINFO buffer lives through the call. GetTickCount takes no pointers.
-    unsafe {
-        if GetLastInputInfo(&mut info) == 0 {
-            0
-        } else {
-            u64::from(GetTickCount().wrapping_sub(info.tick) / 1000) * 1000
-        }
-    }
-}
-
-#[cfg(not(any(windows, target_os = "macos")))]
-pub(crate) fn system_idle_ms() -> u64 {
-    0
+    idle_time::idle_seconds()
+        .unwrap_or_default()
+        .saturating_mul(1000)
 }
 
 #[cfg(test)]

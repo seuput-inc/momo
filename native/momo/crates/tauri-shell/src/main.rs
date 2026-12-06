@@ -54,6 +54,7 @@ mod update_auth_files;
 mod update_commands;
 #[cfg(target_os = "macos")]
 mod update_files;
+mod update_receipt;
 #[cfg(windows)]
 mod update_setup;
 #[cfg(target_os = "macos")]

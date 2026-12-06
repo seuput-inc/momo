@@ -2,21 +2,17 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { stopCore } from "./core/process";
-import { prepareShellPolicyFixture, type ShellPolicyFixture, shellPolicyFixture } from "./shell-policy-test-rig";
-import { checkRepoAccess } from "./update-auth";
-import { serveFeed } from "./update-feed-test-rig";
+import { updateOwner } from "./app-update-test-rig";
+import { core, stopCore } from "./core/process";
 import {
-	classifyRepoAccess,
-	firstUpdateToken,
 	isSwappableBundleLocation,
 	macBundlePath,
-	SingleTransfer,
 	StageBundleError,
-	settleFailedUpdateCheck,
-	settleIncompleteUpdateCheck,
 	stageBundleFromDmg,
-} from "./updater-state";
+} from "./shell-host/update-bundle";
+import { prepareShellPolicyFixture, type ShellPolicyFixture, shellPolicyFixture } from "./shell-policy-test-rig";
+import { serveFeed } from "./update-feed-test-rig";
+import { checkRepoAccess } from "./update-release";
 
 vi.mock("electron", () => ({ app: {}, safeStorage: {} }));
 
@@ -67,49 +63,6 @@ describe("update repository access", () => {
 		} finally {
 			await refused.close();
 		}
-	});
-});
-
-describe("installer transfer concurrency", () => {
-	it("never runs a second transfer while one is in flight", async () => {
-		const transfers = new SingleTransfer();
-		const { promise: gate, resolve: finish } = Promise.withResolvers<void>();
-		const transfer = vi.fn(() => gate);
-
-		const first = transfers.start(transfer);
-		const second = transfers.start(transfer);
-		expect(transfers.running).toBe(true);
-		expect(transfer).toHaveBeenCalledTimes(1);
-		expect(second).toBe(first);
-
-		finish();
-		await first;
-		expect(transfers.running).toBe(false);
-	});
-
-	it("lets a retry start once the previous transfer failed", async () => {
-		const transfers = new SingleTransfer();
-		await expect(transfers.start(async () => Promise.reject(new Error("offline")))).rejects.toThrow();
-		expect(transfers.running).toBe(false);
-
-		const retry = vi.fn(async () => {});
-		await transfers.start(retry);
-		expect(retry).toHaveBeenCalledTimes(1);
-	});
-});
-
-describe("update check terminal state", () => {
-	it("does not leave a completed manual check spinning forever", () => {
-		expect(settleIncompleteUpdateCheck({ state: "checking" }, true)).toEqual({
-			state: "error",
-			message: "Couldn't check for updates.",
-		});
-	});
-
-	it("keeps real updater terminal states intact and makes background misses silent", () => {
-		const available = { state: "available", version: "0.7.2", mode: "automatic" } as const;
-		expect(settleIncompleteUpdateCheck(available, true)).toBe(available);
-		expect(settleIncompleteUpdateCheck({ state: "checking" }, false)).toEqual({ state: "idle" });
 	});
 });
 
@@ -254,73 +207,147 @@ describe.runIf(process.platform !== "win32")("installer debris sweep", () => {
 	});
 });
 
-describe("release access with an optional token", () => {
-	it("takes the first token in precedence order and never runs later lookups", async () => {
-		const calls: string[] = [];
-		const lookup = (name: string, value: string | undefined) => () => {
-			calls.push(name);
-			return value;
-		};
-		expect(
-			await firstUpdateToken([
-				["env", lookup("env", "  ")],
-				["gh", lookup("gh", "gho_abc\n")],
-				["stored", lookup("stored", "stored-token")],
-			]),
-		).toEqual({ token: "gho_abc", source: "gh" });
-		expect(calls).toEqual(["env", "gh"]);
-		expect(await firstUpdateToken([["env", () => undefined]])).toBeUndefined();
+describe("repository access against the release feed", () => {
+	it.each([
+		[200, false, "ok"],
+		[401, false, "invalid"],
+		[403, false, "denied"],
+		[404, false, "denied"],
+		[502, false, "network"],
+		[403, true, "network"],
+		[429, false, "network"],
+	] as const)("classifies HTTP %d with exhausted quota %s as %s", async (status, limited, expected) => {
+		const feed = await serveFeed({ status, body: "{}", headers: limited ? { "x-ratelimit-remaining": "0" } : {} });
+		try {
+			expect(await checkRepoAccess(undefined)).toBe(expected);
+		} finally {
+			await feed.close();
+		}
 	});
+});
 
-	it("treats GitHub's 404 for an invisible private repo as no access", () => {
-		expect(classifyRepoAccess(200)).toBe("ok");
-		expect(classifyRepoAccess(401)).toBe("invalid");
-		expect(classifyRepoAccess(403)).toBe("denied");
-		expect(classifyRepoAccess(404)).toBe("denied");
-		expect(classifyRepoAccess(502)).toBe("network");
+describe("the core's check and transfer", () => {
+	const profile = fs.mkdtempSync(path.join(os.tmpdir(), "update-state-"));
+	afterAll(() => fs.rmSync(profile, { recursive: true, force: true }));
+	it("waits for the owner during restore and serves all updater page commands without a Node port", async () => {
+		const { IPC_POLICY } = await import("./web/ipc-policy");
+		await core().call("ipc.start", { policy: IPC_POLICY, userData: profile });
+		const invoke = async (channel: string, args: unknown[] = []) =>
+			(
+				await core().call<{ value: unknown }>("ipc.call", {
+					caller: { key: "w1", window: 1 },
+					channel,
+					dir: "invoke",
+					args,
+				})
+			).result.value;
+		const first = invoke("updater:getStatus");
+		let saved: string | null = null;
+		const owner = await updateOwner(profile, (q, item) => {
+			switch (q) {
+				case "lookup":
+					return { info: { version: "0.1.0", mode: "automatic" } };
+				case "access":
+					return "ok";
+				case "tokenInfo":
+					return { source: item.source, hasStoredToken: saved !== null };
+				case "storedToken":
+					return saved;
+				case "saveToken":
+					saved = String(item.token);
+					return null;
+				case "clearToken":
+					saved = null;
+					return null;
+				default:
+					return null;
+			}
+		});
+		try {
+			expect(await first).toEqual({ state: "idle" });
+			expect(await invoke("updater:installMode")).toBe("automatic");
+			expect(await invoke("updater:check")).toEqual({ state: "not-available", version: "0.1.0" });
+			expect(await invoke("updater:download")).toEqual(await owner.call("status"));
+			await invoke("updater:apply");
+			await invoke("updater:postpone");
+			expect(await invoke("updater:localBuild", [{ action: "state" }])).toEqual({ state: "none" });
+			expect(await invoke("updater:authTest", ["pasted"])).toEqual({ source: null, access: "ok" });
+			expect(await invoke("updater:authSave", ["  saved  "])).toEqual({ source: "stored", access: "ok" });
+			expect(saved).toBe("saved");
+			expect(await invoke("updater:authInfo")).toMatchObject({ hasStoredToken: true });
+			expect(await invoke("updater:authClear")).toMatchObject({ hasStoredToken: false });
+		} finally {
+			owner.close();
+		}
 	});
-
-	it("reads GitHub's hourly rate limit as a failed request, not as missing access", () => {
-		expect(classifyRepoAccess(403, true)).toBe("network");
-		expect(classifyRepoAccess(403, false)).toBe("denied");
-		expect(classifyRepoAccess(429)).toBe("network");
-	});
-
-	it("asks for a token only when an anonymous request is refused", () => {
-		expect(settleFailedUpdateCheck("missing", "ERR_UPDATER_LATEST_VERSION_NOT_FOUND", "404", "0.1.0", false)).toEqual(
-			{
-				state: "auth-required",
-				reason: "missing",
-			},
+	it.each([
+		["denied", "ERR_UPDATER_LATEST_VERSION_NOT_FOUND", false, { state: "auth-required", reason: "missing" }],
+		["invalid", "other", true, { state: "auth-required", reason: "invalid" }],
+		["ok", "ERR_UPDATER_LATEST_VERSION_NOT_FOUND", true, { state: "not-available", version: "0.1.0" }],
+		["network", "other", false, { state: "error", message: "offline", showInBanner: false }],
+		["ok", "other", true, { state: "error", message: "offline", showInBanner: true }],
+	] as const)("settles %s / %s (manual %s)", async (access, code, manual, expected) => {
+		const owner = await updateOwner(profile, q =>
+			q === "lookup" ? { error: { code, message: "offline" } } : q === "access" ? access : null,
 		);
-		expect(settleFailedUpdateCheck("ok", "ERR_UPDATER_LATEST_VERSION_NOT_FOUND", "404", "0.1.0", false)).toEqual({
-			state: "not-available",
-			version: "0.1.0",
-		});
+		try {
+			expect(await owner.call("check", { manual })).toEqual(expected);
+		} finally {
+			owner.close();
+		}
 	});
-
-	it("turns a failed check into sign-in guidance, up to date, or a quiet background error", () => {
-		expect(settleFailedUpdateCheck("denied", "ERR_UPDATER_LATEST_VERSION_NOT_FOUND", "404", "0.1.0", false)).toEqual({
-			state: "auth-required",
-			reason: "denied",
+	it("tries a rejected login anonymously once and reports invalid when the repo is still private", async () => {
+		const authenticated: boolean[] = [];
+		const owner = await updateOwner(profile, (question, item) => {
+			if (question === "storedToken") return "test-login";
+			if (question === "lookup") {
+				authenticated.push(typeof item.token === "string");
+				return { error: { code: "lookup", message: "access", detail: "denied" } };
+			}
+			if (question === "access") return item.token ? "invalid" : "denied";
+			if (question === "scrub") return "denied";
+			return null;
 		});
-		expect(settleFailedUpdateCheck("invalid", undefined, "401", "0.1.0", true)).toEqual({
-			state: "auth-required",
-			reason: "invalid",
-		});
-		expect(settleFailedUpdateCheck("ok", "ERR_UPDATER_LATEST_VERSION_NOT_FOUND", "404", "0.1.0", true)).toEqual({
-			state: "not-available",
-			version: "0.1.0",
-		});
-		expect(settleFailedUpdateCheck("network", undefined, "offline", "0.1.0", false)).toEqual({
-			state: "error",
-			message: "offline",
-			showInBanner: false,
-		});
-		expect(settleFailedUpdateCheck("ok", "ERR_X", "boom", "0.1.0", true)).toEqual({
-			state: "error",
-			message: "boom",
-			showInBanner: true,
-		});
+		try {
+			expect(await owner.call("check")).toEqual({ state: "auth-required", reason: "invalid" });
+			expect(authenticated).toEqual([true, false]);
+		} finally {
+			owner.close();
+		}
+	});
+	it("settles checks that return no release information", async () => {
+		const owner = await updateOwner(profile, q => (q === "lookup" ? { skipped: true, message: "no result" } : null));
+		try {
+			expect(await owner.call("check", { manual: true })).toEqual({ state: "error", message: "no result" });
+			expect(await owner.call("check", { manual: false })).toEqual({ state: "idle" });
+		} finally {
+			owner.close();
+		}
+	});
+	it("a transfer already running keeps its status, and a failed transfer can be retried", async () => {
+		const gate = Promise.withResolvers<unknown>();
+		const transfer = vi
+			.fn()
+			.mockImplementationOnce(() => gate.promise)
+			.mockResolvedValue(null);
+		const info = { version: "1.0.0", mode: "manual" };
+		const owner = await updateOwner(
+			profile,
+			q => (q === "lookup" ? { info, installer: { file: { size: 128 } } } : q === "transfer" ? transfer() : null),
+			"manual",
+		);
+		try {
+			expect(await owner.call("check")).toMatchObject({ state: "available" });
+			const first = owner.call("download");
+			await vi.waitFor(() => expect(transfer).toHaveBeenCalledTimes(1));
+			expect(await owner.call("download")).toMatchObject({ state: "downloading" });
+			gate.resolve({ failure: { state: "error", message: "offline" }, reason: "offline" });
+			expect(await first).toMatchObject({ state: "error" });
+			await owner.call("check");
+			expect(await owner.call("download")).toMatchObject({ state: "downloaded" });
+			expect(transfer).toHaveBeenCalledTimes(2);
+		} finally {
+			owner.close();
+		}
 	});
 });

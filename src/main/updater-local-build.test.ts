@@ -11,10 +11,11 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { receiptFixture } from "./app-update-test-rig";
 import { NO_BACKGROUND_WORK } from "./background-work";
 import { MAIN_TEXT, type MainTextKey } from "./i18n-text";
-import type { UpdateSwap } from "./shell-host/shell-calls";
-import type { InspectBundleReply, StageBundleReply, StageBundleRequest } from "./updater-state";
+import type { UpdateReceipt, UpdateSwap } from "./shell-host/shell-calls";
+import type { InspectBundleReply, StageBundleReply, StageBundleRequest } from "./shell-host/update-bundle";
 
 const mocks = vi.hoisted(() => ({
 	userData: { dir: "" },
@@ -24,6 +25,12 @@ const mocks = vi.hoisted(() => ({
 	inspected: undefined as InspectBundleReply | undefined,
 	inspectCalls: [] as string[],
 }));
+
+const records = receiptFixture(
+	() => mocks.userData.dir,
+	() => "0.44.0",
+	() => [],
+);
 
 vi.mock("./local/git/exec", async importOriginal => ({
 	...(await importOriginal<typeof import("./local/git/exec")>()),
@@ -40,8 +47,16 @@ vi.mock("electron", () => ({
 	},
 	BrowserWindow: { getAllWindows: () => [] },
 	updateHost: {
+		updateReceipt: (r: UpdateReceipt) => records.receipt(r),
 		startUpdateSwap: async (request: UpdateSwap) => {
 			mocks.spawned.push(request);
+			return records.receipt({
+				action: "record",
+				mode: "relaunch",
+				trigger: request.trigger,
+				local: request.local,
+				version: request.version,
+			});
 		},
 		sweepUpdateFiles: async () => {},
 		inspectUpdateBundle: async ({ dmgPath }: { dmgPath: string }) => {
@@ -78,8 +93,6 @@ vi.mock("./shell-host/shell-calls", async () => {
 	};
 });
 vi.mock("./update-auth", () => ({
-	GITHUB_API_REPO: "https://api.github.com/repos/example/example",
-	checkRepoAccess: async () => "ok",
 	clearUpdateToken: async () => {},
 	storedToken: async () => undefined,
 	storeUpdateToken: async () => {},
@@ -113,7 +126,7 @@ async function launch(options: { enabled?: boolean; dataFormat?: number; pending
 	process.env.OMP_DEV_UPDATE_BUNDLE = bundle;
 	delete process.env.OMP_DEV_UPDATE_STAGED;
 	delete process.env.OMP_DEV_UPDATE_CHECK;
-	const updater = await import("./updater");
+	const updater = await import("./app-update-host");
 	await (await import("./core/process")).core().waitReady();
 	updater.setupUpdater({
 		manualClock: true,
@@ -169,6 +182,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+	await records.close();
 	await (await import("./core/process")).stopCore();
 	process.env = { ...env };
 	if (mocks.userData.dir) fs.rmSync(mocks.userData.dir, { recursive: true, force: true });
@@ -337,6 +351,7 @@ describe.runIf(process.platform !== "win32")("the trial start and its rollback",
 		await first.updater.applyUpdate("here");
 		expect(mocks.quits).toEqual([{ reason: "update", options: { relaunch: true, detail: "user click" } }]);
 		await first.quit();
+		await records.flush();
 		const [helper] = mocks.spawned;
 		// relaunch=1: the old bundle is kept as `.previous` until the new one marks its start.
 		expect(helper?.relaunch).toBe(true);
@@ -352,7 +367,7 @@ describe.runIf(process.platform !== "win32")("the trial start and its rollback",
 		// The previous build comes back up: it reports the rollback and clears the boot marker.
 		vi.useFakeTimers({ toFake: ["setInterval", "setTimeout"] });
 		const after = await launch();
-		after.updater.noteAppStarted();
+		await after.updater.noteAppStarted();
 		expect(await after.updater.localBuildRequest({ action: "state" }, "here")).toEqual({
 			state: "none",
 			last: { version: "9.9.9", result: "rolled back" },
@@ -366,6 +381,7 @@ describe.runIf(process.platform !== "win32")("the trial start and its rollback",
 		await first.updater.localBuildRequest({ action: "switch" }, "here");
 		await first.updater.applyUpdate("here");
 		await first.quit();
+		await records.flush();
 		await runHelper(first.bundle, mocks.spawned[0], true);
 		expect(fs.readFileSync(path.join(first.bundle, "Contents", "marker"), "utf8")).toBe("new");
 		expect(fs.existsSync(`${first.bundle}.previous`)).toBe(false);
