@@ -88,11 +88,13 @@ export class SessionIndex {
 	 */
 	onChange: ((path?: string) => void) | null = null;
 
+	/** Sidebar folder facts follow the same visible native journals and live lanes that paired devices list. */
+	onOwnerCatalog?: (sessions: readonly SessionInfo[]) => void;
+	onNativeChanged?: () => void;
 	/**
 	 * The global list changed: `delta` turns the last version into the new one; null when there was no list to compare
 	 * with, and whoever shows it asks (`SessionListShare.onChange`).
 	 */
-	onNativeChanged?: () => void;
 	onListChange: ((delta: SessionListDelta | null) => void) | null = null;
 
 	constructor(
@@ -133,7 +135,9 @@ export class SessionIndex {
 			stock: saved,
 			lanes,
 		});
-		return { ...result, sessions: this.visibleInScope(result.sessions, "global").sort(compareSessionRows) };
+		const sessions = this.visibleInScope(result.sessions, "global").sort(compareSessionRows);
+		this.onOwnerCatalog?.(sessions);
+		return { ...result, sessions };
 	}
 
 	async editNativeJournal(sessionRef: string, action: { op: "delete" } | { op: "rename"; title: string }) {

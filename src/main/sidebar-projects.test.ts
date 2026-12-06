@@ -516,14 +516,16 @@ describe("SidebarProjects", () => {
 	});
 
 	it("drops nothing while the sessions cannot be read", async () => {
+		const worktree = "/home/me/.omp/wt/gui-alpha-1234567";
 		const h = harness({
 			projects: [{ path: "/work/alpha", addedAt: 1, by: "sessions" }],
 			removed: [],
-			worktrees: {},
+			worktrees: { [worktree]: "/work/alpha" },
 		});
 		h.setSessions(null);
 		await h.projects.sync();
 		expect(paths(h.projects)).toEqual(["/work/alpha"]);
+		expect(h.projects.state().worktrees).toEqual({ [worktree]: "/work/alpha" });
 	});
 
 	it("drops a removed project for good until the person opens the folder again", async () => {
