@@ -108,6 +108,10 @@ pub struct ProcessSample {
     pub rows: Vec<ProcessRow>,
     pub busy_parents: Option<Vec<u32>>,
     pub quiet_trees: Vec<(u32, u64)>,
+    /// Momo's own `momo mcp` bridge processes a provider CLI server started ([`momo_bridges`]). Like omp's in-process
+    /// bridge, one is no work of the session's: it does not keep a quiet `agy acp` or `codex app-server` awake.
+    #[serde(default)]
+    pub bridges: Vec<u32>,
 }
 
 impl ProcessSample {
@@ -119,6 +123,7 @@ impl ProcessSample {
             rows,
             busy_parents,
             quiet_trees,
+            bridges: Vec::new(),
         }
     }
 
@@ -150,7 +155,9 @@ impl ProcessSample {
     /// - `BackendKind::Omp` uses the exact legacy launcher-aware `idle_footprints` rule.
     /// - `BackendKind::ProviderCli` (`claude`, `codex`, `agy`) treats any process with no live
     ///   non-console child processes as quiet on both Windows and POSIX (no `omp.exe -> bun.exe`
-    ///   wrapper required).
+    ///   wrapper required). Momo's own `momo mcp` bridge child ([`Self::bridges`]) is no work.
+    ///   A provider CLI with no process right now (`claude -p` and `codex exec` between turns) has
+    ///   nothing to give back but its lane, as a Direct API tab (`Some(0)`).
     /// - `BackendKind::DirectApi` runs in-core with no child process (`Some(0)`).
     pub fn idle_footprint_for_backend(&self, pid: Option<u32>, kind: BackendKind) -> Option<u64> {
         match kind {
@@ -160,9 +167,12 @@ impl ProcessSample {
                 self.idle_footprints([pid]).get(&pid).copied()
             }
             BackendKind::ProviderCli => {
-                let pid = pid?;
+                let Some(pid) = pid else {
+                    return Some(0);
+                };
                 let has_work_child = self.rows.iter().any(|row| {
                     row.ppid == pid
+                        && !self.bridges.contains(&row.pid)
                         && !row
                             .name
                             .as_deref()
@@ -602,8 +612,9 @@ impl HibernateEngine {
         if tab.supports_hibernation == Some(false) {
             return Some(BlockReason::UnsupportedBackend);
         }
+        // Only omp's tab always runs a process; a provider CLI may run one per turn and a Direct API tab none.
         let kind = tab.backend.map_or(BackendKind::Omp, BackendId::kind);
-        if kind != BackendKind::DirectApi && tab.pid.is_none() {
+        if kind == BackendKind::Omp && tab.pid.is_none() {
             return Some(BlockReason::NoProcess);
         }
         if tab.visible {
@@ -869,16 +880,68 @@ async fn evaluate_rpc(call: Call) -> Result<Reply, Fault> {
         Some(reading) => Some(reading),
         None => super::reading(timeout_ms, call.scope.clone()).await?,
     };
-    let sample = match params.watch_processes {
+    let mut sample = match params.watch_processes {
         Some(sample) => sample,
         None => {
             let rows = super::processes(timeout_ms, call.scope.clone()).await?;
             ProcessSample::from_rows(rows, cfg!(windows))
         }
     };
+    if sample.bridges.is_empty() {
+        let servers: HashSet<u32> = params
+            .tabs
+            .iter()
+            .filter(|tab| {
+                tab.backend
+                    .is_some_and(|b| b.kind() == BackendKind::ProviderCli)
+            })
+            .filter_map(|tab| tab.pid)
+            .collect();
+        if !servers.is_empty() {
+            let rows = sample.rows.clone();
+            sample.bridges = super::blocking(move || Ok(momo_bridges(&rows, &servers)))
+                .await
+                .unwrap_or_default();
+        }
+    }
     let now_ms = params.now_ms.unwrap_or_else(now_epoch_ms);
     let pass = engine().evaluate(now_ms, reading.as_ref(), &params.tabs, &sample);
     Reply::json(&pass)
+}
+
+/// The children of `servers` (provider CLI processes) that are Momo's own `momo mcp` bridge (`control::session::mcp_cli`,
+/// which `agy acp` and `codex app-server` keep running for as long as they run): read from each child's arguments on
+/// POSIX, by its image name on Windows (the server starts the CLI itself, so a direct `momo.exe` child is the bridge).
+pub(super) fn momo_bridges(rows: &[ProcessRow], servers: &HashSet<u32>) -> Vec<u32> {
+    #[cfg(unix)]
+    let mut reader = crate::procs::Reader::default();
+    rows.iter()
+        .filter(|row| servers.contains(&row.ppid))
+        .filter(|row| {
+            #[cfg(unix)]
+            {
+                let _ = &row.name;
+                is_momo_bridge(&reader.arguments(row.pid))
+            }
+            #[cfg(not(unix))]
+            {
+                row.name
+                    .as_deref()
+                    .is_some_and(|name| name.eq_ignore_ascii_case("momo.exe"))
+            }
+        })
+        .map(|row| row.pid)
+        .collect()
+}
+
+/// `<…/momo[.exe]> mcp …`: the program Momo hands the provider CLI as its `momo` MCP server.
+#[cfg_attr(not(unix), allow(dead_code))]
+fn is_momo_bridge(arguments: &[String]) -> bool {
+    let [program, command, ..] = arguments else {
+        return false;
+    };
+    let name = program.rsplit(['/', '\\']).next().unwrap_or(program);
+    command == "mcp" && (name.eq_ignore_ascii_case("momo") || name.eq_ignore_ascii_case("momo.exe"))
 }
 
 #[cfg(test)]
@@ -911,6 +974,7 @@ mod tests {
                 .collect(),
             busy_parents: Some(busy_parents.to_vec()),
             quiet_trees: Vec::new(),
+            bridges: Vec::new(),
         }
     }
 
@@ -1476,6 +1540,192 @@ mod tests {
         let final_pass = engine.evaluate(now, Some(&healthy), &live_tabs, &sample_for(&live_tabs));
         assert_eq!(final_pass.resident_count, 1);
         assert!(final_pass.evict.is_empty());
+    }
+
+    /// `claude -p` and `codex exec` run no process between turns: the tab sleeps on the idle-stop clock as a Direct
+    /// API tab does (nothing to give back but its lane), while an omp tab with no process is still never picked.
+    #[test]
+    fn a_provider_cli_between_turns_sleeps_on_the_idle_clock_and_an_omp_without_a_process_does_not()
+    {
+        use crate::agent::ProviderCliKind;
+
+        let mut engine = HibernateEngine::new(HibernatePolicy {
+            proactive_quiet_ms: Some(10_000),
+            max_resident_tabs: None,
+            max_evictions_normal: 4,
+            ..HibernatePolicy::default()
+        });
+        let tab = |id: &str, kind: ProviderCliKind| {
+            let backend = BackendId::ProviderCli(kind);
+            TabInput {
+                tab_id: id.into(),
+                pid: None,
+                label: id.into(),
+                status: Some("ready".into()),
+                backend: Some(backend),
+                resume_handle: Some(ResumeHandle::new(backend, format!("{id}-thread"))),
+                ..TabInput::default()
+            }
+        };
+        let mut omp = quiet_tab("tab-omp", 1);
+        omp.pid = None;
+        let mut busy = tab("tab-claude-busy", ProviderCliKind::ClaudeCode);
+        busy.busy = true;
+        let tabs = vec![
+            tab("tab-claude", ProviderCliKind::ClaudeCode),
+            tab("tab-codex", ProviderCliKind::Codex),
+            busy,
+            omp,
+        ];
+        let sample = posix_sample(&[], &[]);
+
+        assert!(
+            engine
+                .evaluate(1_000, None, &tabs, &sample)
+                .evict
+                .is_empty()
+        );
+        let pass = engine.evaluate(12_000, None, &tabs, &sample);
+        let mut evicted: Vec<&str> = pass.evict.iter().map(|c| c.tab_id.as_str()).collect();
+        evicted.sort_unstable();
+        assert_eq!(evicted, ["tab-claude", "tab-codex"]);
+        assert!(pass.evict.iter().all(|c| c.bytes == 0));
+        let reason = |id: &str| {
+            pass.evaluations
+                .iter()
+                .find(|e| e.tab_id == id)
+                .map(|e| e.eligibility.clone())
+        };
+        assert!(matches!(
+            reason("tab-claude-busy"),
+            Some(TabEligibility::Blocked {
+                reason: BlockReason::Busy
+            })
+        ));
+        assert!(matches!(
+            reason("tab-omp"),
+            Some(TabEligibility::Blocked {
+                reason: BlockReason::NoProcess
+            })
+        ));
+        // Nothing without a process counts toward the resident cap.
+        assert_eq!(pass.resident_count, 0);
+    }
+
+    /// `agy acp` and `codex app-server` keep Momo's `momo mcp` bridge running as their child: that alone is no work, as
+    /// omp's in-process bridge is none, but any other child still keeps the session awake.
+    #[test]
+    fn a_provider_cli_server_with_only_momos_bridge_child_is_quiet() {
+        let row = |pid, ppid, bytes| ProcessRow {
+            pid,
+            ppid,
+            bytes,
+            name: None,
+            cpu_ms: None,
+        };
+        let mut sample = ProcessSample::from_rows(
+            vec![
+                row(301, 1, 200 << 20),
+                row(302, 301, 30 << 20),
+                row(401, 1, 200 << 20),
+                row(402, 401, 30 << 20),
+                row(403, 401, 500 << 20),
+            ],
+            false,
+        );
+        let cli = BackendKind::ProviderCli;
+        assert_eq!(sample.idle_footprint_for_backend(Some(301), cli), None);
+        sample.bridges = vec![302, 402];
+        assert_eq!(
+            sample.idle_footprint_for_backend(Some(301), cli),
+            Some(230 << 20)
+        );
+        assert_eq!(sample.idle_footprint_for_backend(Some(401), cli), None);
+    }
+
+    #[test]
+    fn momos_bridge_is_named_by_its_program_and_mcp_command() {
+        let args = |list: &[&str]| list.iter().map(|a| (*a).to_owned()).collect::<Vec<_>>();
+        assert!(is_momo_bridge(&args(&[
+            "/Applications/Momo.app/Contents/Resources/bin/momo",
+            "mcp"
+        ])));
+        assert!(is_momo_bridge(&args(&[
+            r"C:\Program Files\Momo\bin\momo.exe",
+            "mcp"
+        ])));
+        assert!(is_momo_bridge(&args(&["momo", "mcp", "--extra"])));
+        assert!(!is_momo_bridge(&args(&[
+            "/usr/bin/momo",
+            "session",
+            "wait"
+        ])));
+        assert!(!is_momo_bridge(&args(&["/usr/local/bin/npx", "mcp"])));
+        assert!(!is_momo_bridge(&args(&["/bin/momo-dev", "mcp"])));
+        assert!(!is_momo_bridge(&args(&["momo"])));
+        assert!(!is_momo_bridge(&[]));
+    }
+
+    /// A real child whose arguments read `…/momo mcp` (a `cat` blocked on a FIFO named `mcp`, started as `momo`) is
+    /// found under its server; a sibling with other arguments and a process under another parent are not.
+    #[cfg(unix)]
+    #[test]
+    fn momo_bridges_reads_the_live_childrens_arguments() {
+        use std::os::unix::process::CommandExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let fifo = dir.path().join("mcp");
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(&fifo)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let mut bridge = std::process::Command::new("cat")
+            .arg0(dir.path().join("momo"))
+            .arg("mcp")
+            .current_dir(dir.path())
+            .spawn()
+            .unwrap();
+        let mut other = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        let me = std::process::id();
+        let rows = vec![
+            ProcessRow {
+                pid: bridge.id(),
+                ppid: me,
+                bytes: 1,
+                name: None,
+                cpu_ms: None,
+            },
+            ProcessRow {
+                pid: other.id(),
+                ppid: me,
+                bytes: 1,
+                name: None,
+                cpu_ms: None,
+            },
+        ];
+        // Let the exec land before the arguments are read.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let mut found = Vec::new();
+        while std::time::Instant::now() < deadline {
+            found = momo_bridges(&rows, &HashSet::from([me]));
+            if !found.is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let elsewhere = momo_bridges(&rows, &HashSet::from([me.wrapping_add(1)]));
+        let _ = bridge.kill();
+        let _ = other.kill();
+        let _ = bridge.wait();
+        let _ = other.wait();
+        assert_eq!(found, [bridge.id()]);
+        assert!(elsewhere.is_empty());
     }
 
     #[test]

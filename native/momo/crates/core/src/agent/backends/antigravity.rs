@@ -6914,10 +6914,16 @@ done"#,
                 .count()
         };
         assert_eq!(spawned(), 2);
-        // Each ACP process OS env still carries no per-tab tag or lease.
+        // Each ACP process OS env carries no lease, and its own session's tag only.
         let env_lines = std::fs::read_to_string(&env_log).unwrap();
-        assert!(
-            env_lines.lines().all(|line| line == "TAG= LEASE="),
+        let mut tags: Vec<&str> = env_lines.lines().collect();
+        tags.sort_unstable();
+        assert_eq!(
+            tags,
+            [
+                "TAG=tag-lane-acp-mux-a LEASE=",
+                "TAG=tag-lane-acp-mux-b LEASE="
+            ],
             "{env_lines}"
         );
 

@@ -54,11 +54,14 @@ export function idleFootprints(sample: WatchProcesses, tabs: readonly ReleaseTab
 	for (const [pid, size] of sample.quietTrees) bytes.set(pid, size);
 	// A provider CLI is the process itself. Its sole child could be a build, even when the tree looks like
 	// a quiet Windows omp launcher. Match ProcessSample::idle_footprint_for_backend for Give back now.
+	// Momo's own `momo mcp` bridge, which `agy acp` and `codex app-server` keep running, is no work (as omp's in-process
+	// bridge is none); its bytes still count.
+	const bridges = new Set(sample.bridges ?? []);
 	for (const { backend, pid } of tabs) {
 		if (backend?.kind !== "provider_cli" || pid === undefined) continue;
 		const root = sample.rows.find(row => row.pid === pid);
 		const children = sample.rows.filter(row => row.ppid === pid);
-		if (root && children.every(row => row.name?.toLowerCase() === "conhost.exe"))
+		if (root && children.every(row => bridges.has(row.pid) || row.name?.toLowerCase() === "conhost.exe"))
 			bytes.set(
 				pid,
 				children.reduce((total, row) => total + row.bytes, root.bytes),
@@ -75,8 +78,10 @@ export function idleFootprints(sample: WatchProcesses, tabs: readonly ReleaseTab
  */
 export function canGiveBack(tab: ReleaseTab | undefined, sample: WatchProcesses | null): boolean {
 	if (tab?.quiet !== true || tab.supportsHibernation === false) return false;
-	// A Direct API session runs in the core itself: no process of its own to read, so the pool's word decides.
-	if (tab.backend?.kind === "direct_api" && tab.pid === undefined) return true;
+	// A Direct API session runs in the core itself, and a provider CLI between turns (`claude -p`, `codex exec`) runs no
+	// process: nothing of its own to read, so the pool's word decides (`ProcessSample::idle_footprint_for_backend`).
+	if ((tab.backend?.kind === "direct_api" || tab.backend?.kind === "provider_cli") && tab.pid === undefined)
+		return true;
 	if (tab.pid === undefined || !sample) return false;
 	return idleFootprints(sample, [tab]).has(tab.pid);
 }

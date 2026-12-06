@@ -49,6 +49,8 @@ export interface WatchProcesses {
 	busyParents: number[] | null;
 	/** Quiet parents only, with the bytes of every descendant including console hosts. */
 	quietTrees: [pid: number, bytes: number][];
+	/** Momo's own `momo mcp` bridge children of the `servers` asked about, which are no work of the session's. */
+	bridges?: number[];
 }
 
 export type HibernateBlockReason =
@@ -189,8 +191,9 @@ export function listProcesses(): Promise<ProcessRow[] | null> {
 	return sample<ProcessRow[]>("memory.processes");
 }
 
-export function watchProcesses(): Promise<WatchProcesses | null> {
-	return sample<WatchProcesses>("memory.watchProcesses");
+/** The process listing with idle release's facts; `servers` (provider CLI pids) also names their Momo bridge children. */
+export function watchProcesses(servers: readonly number[] = []): Promise<WatchProcesses | null> {
+	return sample<WatchProcesses>("memory.watchProcesses", servers.length ? { servers } : {});
 }
 
 /** Update the Rust hibernation engine's policy; returns the sanitized policy or null if the core is unavailable. */
