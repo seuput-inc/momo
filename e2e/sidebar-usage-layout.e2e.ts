@@ -37,11 +37,11 @@ test("the status bar's usage popover shows all three sign-ins and their windows 
 		const block = page.locator('[data-usage-panel="popover"]');
 		const scroller = block.locator("[data-usage-rows]");
 		const rows = block.locator("[data-usage-entry]");
-		await expect(rows).toHaveCount(3);
+		await expect(rows).toHaveCount(1);
 		await expect(block.locator("[data-usage-in-use]")).toHaveCount(1);
-		// Detailed: every measured window of every sign-in has its bar; each row names its next reset once.
-		await expect(block.locator("[data-usage-window]")).toHaveCount(8);
-		await expect(block.locator("[data-usage-reset]")).toHaveCount(3);
+		// The active sign-in supplies the provider summary.
+		await expect(block.locator("[data-usage-window]")).toHaveCount(3);
+		await expect(block.locator("[data-usage-reset]")).toHaveCount(1);
 		for (const height of [860, 560]) {
 			await page.setViewportSize({ width: 1280, height });
 			const geometry = await block.evaluate(element => {
@@ -58,7 +58,7 @@ test("the status bar's usage popover shows all three sign-ins and their windows 
 							Number.parseFloat(getComputedStyle(cell).fontSize),
 						),
 					),
-					visibleAccounts: [...element.querySelectorAll("[data-usage-entry]")].filter(row => {
+					visibleProviders: [...element.querySelectorAll("[data-usage-entry]")].filter(row => {
 						const rect = row.getBoundingClientRect();
 						return scroller && rect.top >= scroller.top - 0.5 && rect.bottom <= scroller.bottom + 0.5;
 					}).length,
@@ -66,7 +66,7 @@ test("the status bar's usage popover shows all three sign-ins and their windows 
 			});
 			expect(geometry.top, "the popover stays on screen").toBeGreaterThanOrEqual(0);
 			expect(geometry.bottom, "the popover opens above the status bar").toBeLessThanOrEqual(geometry.barTop);
-			expect(geometry.visibleAccounts, "all three sign-ins are readable without scrolling").toBe(3);
+			expect(geometry.visibleProviders, "the provider row is visible").toBe(1);
 			expect(geometry.minimumFont, "values and resets retain readable type").toBeGreaterThanOrEqual(12);
 			// Every window's label and percentage remain readable at this width.
 			const cut = await block.locator("[data-usage-window] span, [data-usage-reset]").evaluateAll(
@@ -85,6 +85,14 @@ test("the status bar's usage popover shows all three sign-ins and their windows 
 			expect(await scroller.evaluate(element => element.scrollHeight <= element.clientHeight)).toBe(true);
 			await page.screenshot({ path: test.info().outputPath(`status-usage-${height}.png`) });
 		}
+		await rows.locator("button").first().click();
+		const detail = page.locator("[data-usage-detail-panel]");
+		await expect(detail.locator("[data-usage-account]")).toHaveCount(3);
+		await expect(detail.locator("[data-usage-detail-window]")).toHaveCount(8);
+		await page.setViewportSize({ width: 760, height: 560 });
+		await expect(block).toBeHidden();
+		await detail.locator("[data-usage-detail-back]").click();
+		await expect(block).toBeVisible();
 		await page.goto(`http://127.0.0.1:${port}/harness.html?theme=dark&lang=ko&usage=windows&platform=darwin`);
 		await page.locator("[data-status-usage]").click();
 		const wideLast = rows.last();
@@ -96,9 +104,9 @@ test("the status bar's usage popover shows all three sign-ins and their windows 
 				cells.map(cell => [cell.firstElementChild?.textContent, cell.lastElementChild?.textContent]),
 			);
 		expect(identities).toEqual([
-			["5h", "4%"],
-			["주간", "31%"],
-			["Fable", "22%"],
+			["5h", "19%"],
+			["주간", "100%"],
+			["Fable", "100%"],
 			["Opus", "25%"],
 			["Sonnet", "50%"],
 		]);
