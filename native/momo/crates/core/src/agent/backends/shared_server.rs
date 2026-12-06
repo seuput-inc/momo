@@ -47,6 +47,15 @@ pub(crate) fn sanitize_shared_env(env: &BTreeMap<String, String>) -> BTreeMap<St
         .collect()
 }
 
+/// SHA-256 of the session's `MOMO_SESSION_LEASE` proof (never the raw secret), used in shared
+/// server pool keys so a restarted session whose lease rotated never reuses a process whose
+/// process-global `momo` MCP server still carries the revoked proof.
+pub(crate) fn session_lease_fingerprint(env: &BTreeMap<String, String>) -> Option<String> {
+    env.iter()
+        .find(|(key, _)| key.eq_ignore_ascii_case(crate::control::session::ENV))
+        .map(|(_, proof)| crate::sha256_hex(proof.as_bytes()))
+}
+
 /// Result of pushing a frame into a [`LeaseQueue`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LeasePushOutcome {
