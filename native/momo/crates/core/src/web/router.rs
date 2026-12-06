@@ -683,6 +683,16 @@ pub(crate) fn unless_dirty<T>(
 /// Each paired device's window by its id (below zero, main's `WebWindows`): the host's router and the device.
 static WINDOWS: LazyLock<Mutex<HashMap<i64, (u64, String)>>> = LazyLock::new(Mutex::default);
 
+/// Live paired page ids for C4 pushes addressed to every updater view.
+pub(crate) fn paired_windows() -> Vec<i64> {
+    WINDOWS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .keys()
+        .copied()
+        .collect()
+}
+
 /// A push the core made to a paired device's window (`pages.rs`), under the rules of main's (`deliver_push`). A
 /// window main has not named, or whose router is gone, has no recipient.
 pub(crate) fn deliver_window(win: i64, ch: &str, text: Vec<u8>) {

@@ -22,6 +22,10 @@ const mocks = vi.hoisted(() => ({
 	runtimeLog: [] as Array<{ message: string; details: Record<string, unknown> }>,
 }));
 
+vi.mock("./local/git/exec", async importOriginal => ({
+	...(await importOriginal<typeof import("./local/git/exec")>()),
+	ghRunner: async () => null,
+}));
 vi.mock("electron", () => ({
 	app: {
 		isPackaged: false,
@@ -57,16 +61,16 @@ vi.mock("./update-auth", () => ({
 	GITHUB_API_REPO: "https://api.github.com/repos/example/example",
 	checkRepoAccess: async () => "ok",
 	clearUpdateToken: async () => {},
-	resolveUpdateToken: async () => undefined,
+	storedToken: async () => undefined,
 	storeUpdateToken: async () => {},
 	updateAuthInfo: async () => ({}),
 }));
 
-const realPlatform = process.platform;
 const env = { ...process.env };
 
 /** A launch on a stand-in bundle with `staged` staged; `failed` is the version recorded as failed to start (or none). */
 async function launch(staged: string, failed?: string) {
+	await (await import("./core/process")).stopCore();
 	vi.resetModules();
 	mocks.appEvents.clear();
 	mocks.forcedExit.length = 0;
@@ -83,14 +87,16 @@ async function launch(staged: string, failed?: string) {
 			JSON.stringify({ version: failed, count: 1, at: 1 }),
 		);
 	}
-	Object.defineProperty(process, "platform", { value: "darwin" });
 	process.env.OMP_DEV_UPDATE_MODE = "relaunch";
 	process.env.OMP_DEV_UPDATE_BUNDLE = bundle;
 	process.env.OMP_DEV_UPDATE_STAGED = stagedBundle;
 	process.env.OMP_DEV_UPDATE_STAGED_VERSION = staged;
 	// Each launch needs fresh updater state after resetModules.
 	const updater = await import("./updater");
+	await (await import("./core/process")).core().waitReady();
 	updater.setupUpdater({
+		manualClock: true,
+		platform: "darwin",
 		enabled: () => false,
 		resumes: () => true,
 		busy: () => false,
@@ -106,8 +112,8 @@ async function launch(staged: string, failed?: string) {
 	return { bundle, stagedBundle, updater, applyUpdate: updater.applyUpdate, quit };
 }
 
-afterEach(() => {
-	Object.defineProperty(process, "platform", { value: realPlatform });
+afterEach(async () => {
+	await (await import("./core/process")).stopCore();
 	process.env = { ...env };
 	fs.rmSync(mocks.userData.dir, { recursive: true, force: true });
 });

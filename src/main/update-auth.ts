@@ -67,7 +67,7 @@ function noteStoredTokenFailure(phase: "file" | "key" | "decrypt", reason: strin
 	});
 }
 
-async function storedToken(): Promise<string | undefined> {
+export async function storedToken(): Promise<string | undefined> {
 	let encrypted: Buffer | null;
 	try {
 		encrypted = await updateHost().readUpdateTokenCiphertext();
@@ -135,13 +135,13 @@ export async function checkRepoAccess(token: string | undefined): Promise<Update
 	}
 }
 
-export async function updateAuthInfo(): Promise<UpdateAuthInfo> {
-	const resolved = await resolveUpdateToken();
+export async function updateAuthInfo(source?: UpdateAuthInfo["source"]): Promise<UpdateAuthInfo> {
+	const selected = source === undefined ? (await resolveUpdateToken())?.source : source;
 	// After the resolve: a token it just dropped is no longer stored, and says why.
 	const file = await updateHost().updateTokenFileStatus();
 	return {
 		...file,
-		source: resolved?.source ?? null,
+		source: selected ?? null,
 		// macOS/Windows always have an OS keystore; probing it would prompt (see top).
 		canStore: process.platform !== "linux" || safeStorage.isEncryptionAvailable(),
 		unreadable: file.hasStoredToken && storedUnreadable,

@@ -46,17 +46,19 @@ import type {
 	UpdateReleaseInfo,
 	UpdateStatus,
 } from "../shared/ipc-types";
-import { IPC_EVENTS } from "../shared/ipc-types";
+
 import { publishedReleaseSummary } from "../shared/release-summary";
-import { compareVersions } from "../shared/version";
-import { AutoInstallScheduler, type InstallTrigger } from "./app-auto-update";
+
+import type { InstallTrigger } from "./app-auto-update";
 import { confirmUpdateRestart, logQuitAsked, onQuitForcedExit, requestQuit } from "./app-quit";
 import { writeFileAtomicSync } from "./atomic-file";
 import { type BackgroundWork, NO_BACKGROUND_WORK } from "./background-work";
-import { CoreError } from "./core/process";
+import { type HubItem, hub } from "./core/hub";
+import { CoreError, core } from "./core/process";
 import { markMainStep } from "./hang-watchdog";
 import { mainT } from "./i18n";
 import type { MainTextKey } from "./i18n-text";
+import { ghRunner } from "./local/git/exec";
 import {
 	copyPickedBuild,
 	LOCAL_BUILD_COPY,
@@ -77,12 +79,13 @@ import {
 } from "./local-build-core";
 import { writeRuntimeLog } from "./runtime-log";
 import { systemIdleSeconds, updateHost } from "./shell-host/shell-calls";
+import { executableName } from "./spawn";
 import { systemVersion } from "./system-version";
 import {
 	checkRepoAccess,
 	clearUpdateToken,
 	GITHUB_API_REPO,
-	resolveUpdateToken,
+	storedToken,
 	storeUpdateToken,
 	updateAuthInfo,
 } from "./update-auth";
@@ -126,16 +129,12 @@ import {
 	inspectBundleFromDmg,
 	isSwappableBundleLocation,
 	macBundlePath,
-	SingleTransfer,
 	StageBundleError,
-	settleFailedUpdateCheck,
-	settleIncompleteUpdateCheck,
 	stageBundleFromDmg,
 } from "./updater-state";
 
 // Five minutes: a release reaches users within one interval. One GitHub API
 // call per check is 12 an hour, under the 60/h anonymous limit.
-const CHECK_INTERVAL_MS = 5 * 60 * 1000;
 
 /** The host reads the checkout's or packaged app's package.json, including for a pinned snapshot. */
 export function appVersion(): string {
@@ -147,7 +146,7 @@ let current: UpdateStatus = { state: "idle" };
 let installMode: UpdateInstallMode = "automatic";
 type OfferedRelease = { readonly installer: PlatformRelease; readonly info: UpdateReleaseInfo };
 /** The update the last check found (its installer is what a download fetches). */
-let release: OfferedRelease | undefined;
+
 /** The verified installer: the Windows setup in electron-updater's old cache folder, or the manual DMG in Downloads. */
 let downloadedInstallerPath: string | undefined;
 /** Running bundle the relaunch mode replaces (`/Applications/Momo.app`). */
@@ -160,44 +159,34 @@ let relaunchAfterSwap = false;
 let swapLaunched = false;
 /** Dev/test seam (`OMP_DEV_UPDATE_STAGED` on Windows, unpackaged): a pretend NSIS update whose install only quits. */
 let devDryInstall = false;
-/** Token the last check authenticated with, if any; the macOS asset download reuses it. */
-let updateToken: string | undefined;
-/**
- * The check under way. A second request (Check for Updates during the background poll) joins it instead of running
- * beside it on the one shared status; a check's failure is classified by `checkOnce`, so the updater's own error event
- * stays quiet while it runs.
- */
-let checkRun: Promise<void> | null = null;
-/** Someone asked for the check under way: its outcome is shown, a failure or "no result" included. */
-let checkAsked = false;
-/** The installer download; a second one would append to the same `.partial`. */
-const transfer = new SingleTransfer();
-/** Installs a downloaded update by itself at a quiet moment (Settings › Updates & about); null before `setupUpdater`. */
-let autoInstall: AutoInstallScheduler | null = null;
-/**
- * Seconds without keyboard or mouse input, read from the shell just before each look (`tickAutoInstall`): the answer
- * comes from another process, so the scheduler's synchronous facts hold the last one. It can only be older than the
- * moment of the decision, never ahead of it, so a person who just touched the computer is never taken for idle.
- */
-let idleSeconds = 0;
+let owner: number | undefined;
+let probe: AutoInstallProbe | undefined;
+let platform = process.platform;
 
-/** Samples the idle time, then lets the scheduler decide; a failed sample counts as "not idle". */
-async function tickAutoInstall(): Promise<void> {
-	idleSeconds = await systemIdleSeconds().catch(() => 0);
-	autoInstall?.tick();
+function call<T>(method: string, params?: unknown): T {
+	if (owner === undefined) throw new Error("App updater is not connected");
+	return hub().call<T>(owner, method, params);
+}
+function later<T>(method: string, params?: unknown): Promise<T> {
+	if (owner === undefined) return Promise.reject(new Error("App updater is not connected"));
+	return hub().callLater<T>(owner, method, params);
 }
 
 /** The probe's background-work ask, for a click on "Restart & install"; null before `setupUpdater`. */
 let askBackgroundWork: (() => Promise<BackgroundWork>) | null = null;
 /** Each tick's look at the facts; a dev run shortens the countdown with OMP_DEV_UPDATE_AUTO_COUNTDOWN_MS. */
-const AUTO_INSTALL_TICK_MS = 1000;
 
 /** What the auto-install decision reads from the app (index.ts owns prefs and the tab pool). */
 export interface AutoInstallProbe {
+	/** A test can drive this core instance on its clock, simulating either installer on the real host. */
+	platform?: NodeJS.Platform;
+	manualClock?: boolean;
+	windows?: () => number[];
+
 	/** Pref `appAutoUpdate`. */
-	enabled: () => boolean;
+	enabled?: () => boolean;
 	/** Continue interrupted work after relaunch is on. */
-	resumes: () => boolean;
+	resumes?: () => boolean;
 	/** A tab runs a turn or compacts, or an ask is open (this computer's tabs and the ones it hosts). */
 	busy: () => boolean;
 	/** An ask or an approval waits on the person (a subset of `busy`; the log names it as the reason). */
@@ -205,7 +194,8 @@ export interface AutoInstallProbe {
 	/** A tab compacts its context: a resume-on restart waits for it (a cut compaction does not resume). */
 	compacting: () => boolean;
 	/** An agent is opening a session that has not taken its first message yet: a restart now would lose the message. */
-	opening: () => boolean;
+	opening?: () => boolean;
+	openingUntil?: () => number;
 	/** Running background subagents and jobs of every tab on this computer, asked fresh (`background-work.ts`). */
 	backgroundWork: () => Promise<BackgroundWork>;
 	/** The proxy `proxy.resolve` picks; the release lookup and the installer download go through it. */
@@ -224,8 +214,8 @@ function logUpdate(message: "check" | "download" | "scheduler" | "swap", details
 }
 
 /** A failure's raw text for the log: without the update token or any URL (a signed asset URL carries credentials). */
-function failureReason(error: unknown): string {
-	return scrubUpdateText(error instanceof Error ? error.message : String(error), [updateToken]);
+function failureReason(error: unknown, token?: string): string {
+	return scrubUpdateText(error instanceof Error ? error.message : String(error), [token]);
 }
 
 /** What the next launch reports an install from: the version before and after, written when the helper starts. */
@@ -291,19 +281,9 @@ function noteInstallHelper(mode: InstallHelperMode, trigger: InstallTrigger, ext
  * "installing" first. The scheduler logs it once, whoever started it, and decides nothing more (12 Nov 2026: a click
  * left it deciding, and it logged a safe point and a countdown one second after the click).
  */
-function beginInstall(trigger: InstallTrigger): void {
-	installTrigger = trigger;
-	presenceAtInstall = currentWindowPresence();
-	autoInstall?.installStarted(trigger);
-	if (current.state === "downloaded") {
-		const { restartAt: _restartAt, ...download } = current;
-		broadcast({ ...download, installing: true });
-	}
-}
-
 /** An approved quit with an update staged installs it, though nothing asked: the quit is the trigger. */
 function quitInstallTrigger(): InstallTrigger {
-	if (installTrigger === undefined) beginInstall("quit");
+	if (installTrigger === undefined) call("begin", { trigger: "quit" });
 	return installTrigger ?? "quit";
 }
 
@@ -333,7 +313,7 @@ export function noteAppStarted(): void {
 	noteDataFormat();
 	// The setup that installed this version, and every older one, has done its work. Only the installed app: a dev
 	// run shares the cache with it and is not the version that setup installed.
-	if (process.platform === "win32" && app.isPackaged) void pruneWindowsInstallers();
+	if (platform === "win32" && app.isPackaged) void pruneWindowsInstallers();
 }
 
 /** The first launch after an install says how it ended: the version before and after (macOS adds `swap.log`'s last entry). */
@@ -374,6 +354,7 @@ function startFailedPath(): string {
 
 function rememberStartFailure(failure: StartFailure): void {
 	startFailure = failure;
+	if (owner !== undefined) call("held", { version: failure.version });
 	try {
 		writeFileAtomicSync(startFailedPath(), JSON.stringify(failure));
 	} catch (error) {
@@ -391,18 +372,9 @@ function heldStartFailed(): boolean {
 	);
 }
 
-/** The downloaded version is the one that failed to start; a different one (a newer release) clears the record. */
-function startFailedBefore(): boolean {
-	if (!startFailure) return false;
-	// A local build staged meanwhile says nothing about the release that failed: its record stays.
-	if (current.state !== "downloaded" || current.local) return false;
-	if (current.version === startFailure.version) return true;
-	clearStartFailure();
-	return false;
-}
-
 function clearStartFailure(): void {
 	startFailure = undefined;
+	if (owner !== undefined) call("held", {});
 	// Called from the scheduler's tick: a file Windows holds open must not throw into the timer.
 	try {
 		fs.rmSync(startFailedPath(), { force: true });
@@ -550,7 +522,7 @@ function swappableBundle(bundle: string | undefined): string | undefined {
 }
 
 function detectInstallMode(): UpdateInstallMode {
-	if (process.platform !== "darwin") return "automatic";
+	if (platform !== "darwin") return "automatic";
 
 	// Test seams for unpackaged preview builds; never override a release bundle.
 	// Relaunch needs a writable stand-in bundle to replace (OMP_DEV_UPDATE_BUNDLE).
@@ -651,9 +623,8 @@ async function downloadAsset({ installer, info }: OfferedRelease, token: string 
 			size: asset.size,
 			sha512: asset.sha512,
 			onProgress: received =>
-				broadcast({
-					state: "downloading",
-					...info,
+				call("progress", {
+					version,
 					percent: asset.size > 0 ? Math.min(100, Math.round((received / asset.size) * 100)) : 0,
 				}),
 		});
@@ -665,40 +636,11 @@ async function downloadAsset({ installer, info }: OfferedRelease, token: string 
 	if (mode === "relaunch") {
 		staged = { app: await stageBundle(destination, version), version };
 		await fs.promises.rm(destination, { force: true });
-		broadcast({ state: "downloaded", ...info });
 		return;
 	}
 	downloadedInstallerPath = destination;
 	// e2e/headless runs verify the download but never put Finder on screen.
 	if (mode === "manual" && process.env.MOMO_HEADLESS !== "1") await openManualInstaller(destination);
-	broadcast({ state: "downloaded", ...info });
-}
-
-/** The one installer download; callers return early while `transfer.running`. */
-function startDownload(update: OfferedRelease, token: string | undefined): Promise<void> {
-	const { version, mode } = update.info;
-	const { file } = update.installer;
-	// The update log names the Windows path as electron-updater's NSIS flow, as before.
-	const logMode = mode === "automatic" ? "nsis" : mode;
-	return transfer.start(async () => {
-		broadcast({ state: "downloading", ...update.info, percent: 0 });
-		const startedAt = Date.now();
-		logUpdate("download", { event: "started", version, mode: logMode, bytes: file.size });
-		try {
-			await downloadAsset(update, token);
-		} catch (error) {
-			logUpdate("download", { event: "failed", version, mode: logMode, reason: failureReason(error) });
-			throw error;
-		}
-		// The SHA-512 matched and, for the relaunch mode, the bundle is staged and verified.
-		logUpdate("download", {
-			event: "verified",
-			version,
-			mode: logMode,
-			bytes: file.size,
-			ms: Date.now() - startedAt,
-		});
-	});
 }
 
 const statusListeners = new Set<(status: UpdateStatus) => void>();
@@ -709,58 +651,9 @@ export function onUpdateStatus(listener: (status: UpdateStatus) => void): () => 
 	return () => statusListeners.delete(listener);
 }
 
-function broadcast(status: UpdateStatus): void {
-	current = status.state === "downloaded" && !status.installing ? withNotice(status) : status;
-	for (const win of BrowserWindow.getAllWindows()) {
-		win.webContents.send(IPC_EVENTS.UPDATER_STATUS, current);
-	}
-	for (const listener of statusListeners) listener(current);
-}
-
-/**
- * A downloaded update with the countdown the scheduler shows now (`restartAt`). Any status that reaches the windows
- * goes through here, so a re-broadcast of the staged update (a manual re-check) keeps the countdown and one that went
- * never lingers.
- */
-function withNotice(status: Extract<UpdateStatus, { state: "downloaded" }>): UpdateStatus {
-	const { restartAt: _restartAt, ...plain } = status;
-	const restartAt = autoInstall?.restartAt;
-	return restartAt === undefined ? plain : { ...plain, restartAt };
-}
-
-/**
- * "Restart & install" (the app's button, `updates.apply`, the tray): the one install path. `from` is where the person
- * pressed it: a paired page already asked on its own screen (its confirm sheet names the running work), so nobody
- * would answer a dialog here.
- */
-export async function applyUpdate(from: "here" | "device" = "here"): Promise<void> {
-	if (current.state !== "downloaded" || current.installing) return;
-	// A local build is switched to only on this computer: a paired page or computer never installs it.
-	if (current.local && from === "device") return;
-	if (current.mode === "manual") {
-		if (!downloadedInstallerPath) {
-			broadcast({ state: "error", message: mainT("updates.installerMissing"), showInBanner: true });
-			return;
-		}
-		try {
-			await openManualInstaller(downloadedInstallerPath);
-		} catch (error) {
-			broadcast(failureStatus(error, "updates.openInstallerFailed", true));
-		}
-		return;
-	}
-	if (!restartableUpdate()) {
-		broadcast({ state: "error", message: mainT("updates.installerMissing"), showInBanner: true });
-		return;
-	}
-	// ⌘Q's rule: running turns continue after the restart (turn-resume.ts), so this asks only with that setting off, or
-	// when background subagents or jobs would start over (the scheduler's own install never asks).
-	if (
-		from === "here" &&
-		!(await confirmUpdateRestart(() => (askBackgroundWork ?? (async () => NO_BACKGROUND_WORK))()))
-	)
-		return;
-	restartIntoUpdate("user click");
+/** A click at the tray, in Settings or on a paired device follows the same core admission. */
+export function applyUpdate(from: "here" | "device" = "here"): Promise<void> {
+	return later("apply", { device: from === "device" });
 }
 
 /** Failure copy this module already localized when it threw (installer download/verify/open). */
@@ -782,167 +675,51 @@ function failureStatus(error: unknown, fallback: MainTextKey, showInBanner: bool
 	return { state: "error", message: mainT(fallback), detail: raw, showInBanner };
 }
 
-/**
- * One update check at a time, anonymous unless a token is configured. A check someone asked for surfaces its
- * failures in the banner; background polls only update Settings. Asked during a background poll, the poll is the
- * check and settles as asked.
- */
-function runCheck(manual: boolean): Promise<void> {
-	if (manual) checkAsked = true;
-	checkRun ??= checkOnce().finally(() => {
-		checkRun = null;
-		checkAsked = false;
-	});
-	return checkRun;
-}
-
-async function checkOnce(): Promise<void> {
-	let token = (await resolveUpdateToken())?.token;
-	const configuredToken = token;
-	let rejected = false;
-	updateToken = token;
-	let failure = await attemptCheck(token);
-	// GitHub answers 401 to a bad token even for public data (an expired
-	// GH_TOKEN, a stale `gh` login). The repo is public, so ask again
-	// without it instead of blocking updates on the stale credential.
-	if (failure && token && (await checkRepoAccess(token)) === "invalid") {
-		rejected = true;
-		token = undefined;
-		updateToken = undefined;
-		failure = await attemptCheck(undefined);
-	}
-	if (!failure) {
-		const settled = settleIncompleteUpdateCheck(current, checkAsked, mainT("updates.noResult"));
-		if (settled !== current) {
-			logUpdate("check", { event: "error", kind: "no-result", manual: checkAsked });
-			broadcast(settled);
-		}
-		return;
-	}
-	const error = failure.error;
-	const code = error instanceof Error && "code" in error && typeof error.code === "string" ? error.code : undefined;
-	const detail = error instanceof Error ? error.message : String(error);
-	// A newer release this Mac's macOS cannot run is no failure: this version keeps working, and the macOS notice
-	// says what the next one needs (Orca main/updater/releases/updater-system-requirement.ts:22).
-	const unsupported = error instanceof ReleaseFeedError ? error.unsupportedSystem : undefined;
-	let settled: UpdateStatus;
-	if (unsupported && (compareVersions(unsupported.version, appVersion()) ?? -1) > 0) {
-		settled = { state: "not-available", version: appVersion(), unsupportedSystem: unsupported };
-	} else {
-		let access = await checkRepoAccess(token);
-		// An anonymous request GitHub answers "not found" means the repo is
-		// private again: a token is needed (or the one tried was rejected).
-		if (access === "denied" && !token) access = rejected ? "invalid" : "missing";
-		// A release without usable metadata is no update, but never a silent one.
-		const message =
-			code === UPDATE_METADATA_ERROR
-				? mainT("updates.releaseInvalid")
-				: code === UPDATE_PLATFORM_ERROR
-					? mainT("updates.installerMissing")
-					: mainT("updates.checkFailed");
-		settled = settleFailedUpdateCheck(access, code, message, appVersion(), checkAsked, detail);
-	}
-	// A held download is still the answer when the look for a newer one fails (an error would drop it, and with it the hold).
-	if (heldStartFailed()) {
-		logUpdate("check", {
-			event: "error",
-			kind: "held",
-			manual: checkAsked,
-			reason: scrubUpdateText(detail, [configuredToken, updateToken]),
-		});
-		return;
-	}
-	// A repo with no release yet is the same answer as "no update"; the rest is an error with its kind.
-	if (settled.state === "not-available" && !settled.unsupportedSystem) {
-		logUpdate("check", {
-			event: "no-update",
-			current: appVersion(),
-			manual: checkAsked,
-			note: "no release published",
-		});
-	} else {
-		logUpdate("check", {
-			event: "error",
-			kind: settled.state === "auth-required" ? `auth-required:${settled.reason}` : (code ?? "check-failed"),
-			manual: checkAsked,
-			reason: scrubUpdateText(detail, [configuredToken, updateToken]),
-		});
-	}
-	broadcast(settled);
-}
-
-/**
- * Looks once with `token` (none = anonymous) and acts on what it found. An unpackaged app checks only when
- * `OMP_DEV_UPDATE_CHECK=1` asks it to (the test harness), as electron-updater did: otherwise nothing is looked up and
- * the check settles without a result.
- */
-async function attemptCheck(token: string | undefined): Promise<{ error: unknown } | undefined> {
-	if (!app.isPackaged && process.env.OMP_DEV_UPDATE_CHECK !== "1") return undefined;
-	if (localBusy || localStaged()) return undefined;
-	if (!heldStartFailed() && current.state !== "checking") broadcast({ state: "checking" });
-	let found: PlatformRelease;
+/** Main supplies the localized failure copy and the release summary shared with the renderer. */
+async function lookup(token: string | undefined) {
+	if (!app.isPackaged && process.env.OMP_DEV_UPDATE_CHECK !== "1")
+		return { skipped: true, message: mainT("updates.noResult") };
 	try {
-		found = await lookupRelease({
+		const installer = await lookupRelease({
 			apiRepo: GITHUB_API_REPO,
-			platform: process.platform === "win32" ? "windows" : "mac",
-			// A pre-release only exists for the updater test harness; never in a release bundle.
+			platform: platform === "win32" ? "windows" : "mac",
 			allowPrerelease: !app.isPackaged && process.env.OMP_DEV_UPDATE_PRERELEASE === "1",
 			...(token ? { token } : {}),
 		});
+		const summary = publishedReleaseSummary(installer.notes);
+		const info = { version: installer.version, mode: installMode, ...(summary.en || summary.ko ? { summary } : {}) };
+		return {
+			installer,
+			info,
+			...(installMode !== "automatic" && process.arch !== "arm64"
+				? { unsupportedArchitecture: mainT("updates.unsupportedArchitecture") }
+				: {}),
+		};
 	} catch (error) {
-		return { error };
-	}
-	if ((compareVersions(found.version, appVersion()) ?? -1) > 0) foundUpdate(found);
-	else {
-		logUpdate("check", { event: "no-update", current: appVersion() });
-		if (!heldStartFailed()) broadcast({ state: "not-available", version: appVersion() });
-	}
-	return undefined;
-}
-
-/** A check found a newer release: say so, and fetch its installer unless only a click may (the manual DMG). */
-function foundUpdate(found: PlatformRelease): void {
-	logUpdate("check", { event: "found", version: found.version, current: appVersion(), mode: installMode });
-	// A local build staged or being staged is what this computer switches to; a release waits until it is dropped.
-	if (localBusy || localStaged()) return;
-	// A transfer keeps its own offer. A held installer from this run already has its verified notes.
-	const sameHeld = heldStartFailed() && current.state === "downloaded" && current.version === found.version;
-	if (transfer.running || (sameHeld && release?.info.version === found.version)) return;
-	const summary = publishedReleaseSummary(found.notes);
-	const info: UpdateReleaseInfo = {
-		version: found.version,
-		mode: installMode,
-		...(summary.en || summary.ko ? { summary } : {}),
-	};
-	const offer = { installer: found, info };
-	if (sameHeld || (installMode === "relaunch" && staged?.version === found.version)) {
-		release = offer;
-		broadcast({ state: "downloaded", ...info });
-		return;
-	}
-	release = undefined;
-	downloadedInstallerPath = undefined;
-	staged = undefined;
-	// Only Apple Silicon builds ship; an Intel Mac has no installer to fetch.
-	if (installMode !== "automatic" && process.arch !== "arm64") {
-		broadcast({ state: "error", message: mainT("updates.unsupportedArchitecture") });
-		return;
-	}
-	release = offer;
-	broadcast({ state: "available", ...info });
-	if (installMode !== "manual") {
-		void startDownload(offer, updateToken).catch(error =>
-			broadcast(failureStatus(error, "updates.downloadFailed", false)),
+		const code = error instanceof Error && "code" in error ? error.code : undefined;
+		const message = mainT(
+			code === UPDATE_METADATA_ERROR
+				? "updates.releaseInvalid"
+				: code === UPDATE_PLATFORM_ERROR
+					? "updates.installerMissing"
+					: "updates.checkFailed",
 		);
+		return {
+			error: {
+				code,
+				message,
+				detail: error instanceof Error ? error.message : String(error),
+				unsupported: error instanceof ReleaseFeedError ? error.unsupportedSystem : undefined,
+			},
+		};
 	}
 }
-
 async function testAuth(token: string | undefined): Promise<UpdateAuthTestResult> {
 	if (token?.trim()) return { access: await checkRepoAccess(token.trim()), source: null };
-	const resolved = await resolveUpdateToken();
+	const resolved = await later<{ token?: string; source: UpdateAuthTestResult["source"] }>("credential");
 	const access = await checkRepoAccess(resolved?.token);
 	// Anonymous and refused: the repo is private, so a token is what is missing.
-	if (!resolved) return { access: access === "denied" ? "missing" : access, source: null };
+	if (!resolved.source) return { access: access === "denied" ? "missing" : access, source: null };
 	return { access, source: resolved.source };
 }
 
@@ -956,24 +733,12 @@ export function updateStatus(): UpdateStatus {
  * Settings › Updates checks as it opens, and a "checking" status in between made the automatic install give up its
  * round (the countdown or the waiting notice went, the max wait started over).
  */
-export async function checkForUpdate(): Promise<UpdateStatus> {
-	if (localBusy || transfer.running || (current.state === "downloaded" && !heldStartFailed())) return current;
-	// A downloaded version held as start-failed is looked past: a newer release replaces it, and the card keeps it meanwhile.
-	if (!heldStartFailed()) broadcast({ state: "checking" });
-	await runCheck(true);
-	return current;
+export function checkForUpdate(manual = true): Promise<UpdateStatus> {
+	return later("check", { manual });
 }
 
-/** Start the download of the update a check found. */
-export async function downloadUpdate(): Promise<UpdateStatus> {
-	if (current.state !== "available" || transfer.running) return current;
-	try {
-		if (!release) throw new Error(mainT("updates.installerMissing"));
-		await startDownload(release, updateToken);
-	} catch (error) {
-		broadcast(failureStatus(error, "updates.downloadFailed", true));
-	}
-	return current;
+export function downloadUpdate(): Promise<UpdateStatus> {
+	return later("download");
 }
 
 /* ------------------------------------------------------------ local build switch */
@@ -995,7 +760,7 @@ export function localStaged(): boolean {
 }
 
 function localPlatform(): LocalBuildPlatform | undefined {
-	return process.platform === "darwin" ? "mac" : process.platform === "win32" ? "windows" : undefined;
+	return platform === "darwin" ? "mac" : platform === "win32" ? "windows" : undefined;
 }
 
 function dataFormatPath(): string {
@@ -1035,7 +800,9 @@ function localState(): LocalBuildState {
 
 /** An install or a release transfer is under way: nothing local starts meanwhile. */
 function updaterBusy(): boolean {
-	return localBusy || transfer.running || (current.state === "downloaded" && current.installing === true);
+	return (
+		localBusy || current.state === "downloading" || (current.state === "downloaded" && current.installing === true)
+	);
 }
 
 async function dropLocalPick(): Promise<void> {
@@ -1119,8 +886,9 @@ async function switchLocalBuild(): Promise<LocalBuildState> {
 	const pick = localPick;
 	if (!pick) return refused("busy", "no checked local build");
 	// A check under way would offer its release over the switch: let it settle first.
-	if (checkRun) await checkRun.catch(() => {});
-	if (transfer.running || (current.state === "downloaded" && current.installing)) return refused("busy");
+	await later("joinCheck");
+	if (current.state === "downloading" || (current.state === "downloaded" && current.installing))
+		return refused("busy");
 	const { candidate, copy } = pick;
 	const previous = staged;
 	localPick = undefined;
@@ -1140,10 +908,9 @@ async function switchLocalBuild(): Promise<LocalBuildState> {
 		staged = previous;
 		return refused("malformed", failureReason(error));
 	}
-	release = undefined;
 	localCandidate = candidate;
 	logUpdate("download", { event: "local-staged", version: candidate.version, mode: installMode });
-	broadcast({ state: "downloaded", version: candidate.version, mode: installMode, local: true });
+	call("stage", { state: "downloaded", version: candidate.version, mode: installMode, local: true });
 	return localState();
 }
 
@@ -1160,8 +927,8 @@ async function cancelLocalBuild(): Promise<LocalBuildState> {
 		downloadedInstallerPath = undefined;
 		localCandidate = undefined;
 		logUpdate("download", { event: "local-dropped" });
-		broadcast({ state: "idle" });
-		void runCheck(false);
+		call("stage", { state: "idle" });
+		void later("check", { manual: false });
 	}
 	return localState();
 }
@@ -1178,12 +945,14 @@ export async function localBuildRequest(request: LocalBuildRequest, from: "here"
 	if (request.action === "cancel") return cancelLocalBuild();
 	if (updaterBusy()) return refused("busy");
 	localBusy = true;
+	call("localBusy", { busy: true });
 	try {
 		if (request.action === "inspect") return await inspectLocalBuild(request.path);
 		if (request.action === "switch") return await switchLocalBuild();
 		return refused("unsupported");
 	} finally {
 		localBusy = false;
+		call("localBusy", { busy: false });
 	}
 }
 
@@ -1221,15 +990,16 @@ export function restartableUpdate(): boolean {
  * the quit; it stops every tab this computer runs.
  */
 export function restartIntoUpdate(trigger: InstallTrigger): void {
-	if (current.state !== "downloaded" || current.installing) return;
-	if (trigger !== "user click" && (heldStartFailed() || current.local)) return;
+	if (owner !== undefined) call("begin", { trigger });
+}
+
+function startApprovedInstall(trigger: InstallTrigger): void {
+	if (current.state !== "downloaded") return;
+	installTrigger = trigger;
+	presenceAtInstall = currentWindowPresence();
+	if (trigger === "quit") return;
 	if (current.mode === "relaunch") {
-		if (!staged || !ownBundle) {
-			broadcast({ state: "error", message: mainT("updates.installerMissing"), showInBanner: true });
-			return;
-		}
 		markMainStep("update", "relaunch-swap: quit");
-		beginInstall(trigger);
 		relaunchAfterSwap = true;
 		requestQuit("update", { relaunch: true, detail: trigger });
 		return;
@@ -1238,7 +1008,6 @@ export function restartIntoUpdate(trigger: InstallTrigger): void {
 	// the update teardown and the quit (quit_chain.rs).
 	if (current.mode === "automatic") {
 		markMainStep("update", "quit-and-install");
-		beginInstall(trigger);
 		if (devDryInstall) {
 			requestQuit("update", { detail: `${trigger}, dry run` });
 			return;
@@ -1262,12 +1031,14 @@ export function updateInstallMode(): UpdateInstallMode {
 
 /** Pref `appAutoUpdate` changed: look at once instead of at the next tick; settles once the scheduler looked. */
 export function appAutoUpdatePrefChanged(): Promise<void> {
-	return tickAutoInstall();
+	if (!probe || owner === undefined) return Promise.resolve();
+	if (probe.manualClock) return tickTestClock(probe);
+	return later("tick");
 }
 
 /** The automatic install's "Later" (the notice here, a paired page's or a paired computer's). */
 export function postponeUpdate(): void {
-	autoInstall?.postpone();
+	if (owner !== undefined) call("postpone", { now: Date.now() });
 }
 
 /**
@@ -1287,7 +1058,9 @@ export interface UpdaterIpcHandlers {
 	localBuild(request: LocalBuildRequest, caller: { connId?: string | null }): Promise<LocalBuildState>;
 }
 
-export function setupUpdater(probe: AutoInstallProbe): UpdaterIpcHandlers {
+export function setupUpdater(options: AutoInstallProbe): UpdaterIpcHandlers {
+	probe = options;
+	platform = options.platform ?? process.platform;
 	installMode = detectInstallMode();
 	askBackgroundWork = probe.backgroundWork;
 	try {
@@ -1302,41 +1075,15 @@ export function setupUpdater(probe: AutoInstallProbe): UpdaterIpcHandlers {
 		// A test's stand-in for GitHub (`http://127.0.0.1:<port>`, every host's path under it: `setup::net::routed`).
 		...(process.env.MOMO_TEST_UPDATE_MIRROR ? { mirror: process.env.MOMO_TEST_UPDATE_MIRROR } : {}),
 	});
-	autoInstall = new AutoInstallScheduler({
-		now: Date.now,
-		facts: () => {
-			const enabled = probe.enabled();
-			// A local build installs only on a click here: never by the automatic install.
-			const installable = restartableUpdate() && !localStaged();
-			const resumes = probe.resumes();
-			return {
-				enabled,
-				installable,
-				startFailedBefore: startFailedBefore(),
-				resumes,
-				busy: probe.busy(),
-				asking: probe.asking(),
-				compacting: probe.compacting(),
-				opening: probe.opening(),
-				focused: BrowserWindow.getAllWindows().some(win => win.isFocused()),
-				idleMs: idleSeconds * 1000,
-			};
-		},
-		countdownMs: Number(process.env.OMP_DEV_UPDATE_AUTO_COUNTDOWN_MS) || undefined,
-		// Dev/test seam (unpackaged only): a short max wait, to reach the forced restart after "Later" in a test.
-		maxWaitMs: (!app.isPackaged && Number(process.env.OMP_DEV_UPDATE_AUTO_MAX_WAIT_MS)) || undefined,
-		log: (event, details) => logUpdate("scheduler", { event, ...details }),
-		effects: {
-			announce: () => broadcast(current),
-			withdraw: () => broadcast(current),
-			install: () => restartIntoUpdate("auto"),
-		},
+	openOwner(options);
+	const off = core().on("ready", () => {
+		if (owner === undefined && !core().shuttingDown) openOwner(options);
 	});
-	setInterval(() => void tickAutoInstall(), AUTO_INSTALL_TICK_MS).unref();
+	app.on("will-quit", off);
 	// Installs interrupted by older builds keyed the partial by process id, which
 	// nothing could ever continue — those orphans are the only debris a startup
 	// sweep can identify for sure.
-	if (process.platform === "darwin") {
+	if (platform === "darwin") {
 		void updateHost()
 			.sweepUpdateFiles({ area: "downloads" })
 			.catch(error => {
@@ -1388,22 +1135,11 @@ export function setupUpdater(probe: AutoInstallProbe): UpdaterIpcHandlers {
 	const devVersion = process.env.OMP_DEV_UPDATE_STAGED_VERSION ?? "0.0.0-dev";
 	if (devStaged && installMode === "relaunch" && ownBundle) {
 		staged = { app: devStaged, version: devVersion };
-		broadcast({ state: "downloaded", version: devVersion, mode: "relaunch" });
+		call("stage", { state: "downloaded", version: devVersion, mode: "relaunch" });
 	} else if (devStaged && installMode === "automatic") {
 		devDryInstall = true;
-		broadcast({ state: "downloaded", version: devVersion, mode: "automatic" });
+		call("stage", { state: "downloaded", version: devVersion, mode: "automatic" });
 	}
-
-	// First check once the app settles; then every five minutes. A downloaded or
-	// in-flight update is never replaced by a background re-check, except one held as start-failed: a newer
-	// release is what the rolled-back app is waiting for.
-	const backgroundCheck = () => {
-		if (localBusy || current.state === "downloading" || (current.state === "downloaded" && !heldStartFailed()))
-			return;
-		void runCheck(false);
-	};
-	setTimeout(backgroundCheck, 3000);
-	setInterval(backgroundCheck, CHECK_INTERVAL_MS);
 
 	return {
 		check: () => checkForUpdate(),
@@ -1412,8 +1148,8 @@ export function setupUpdater(probe: AutoInstallProbe): UpdaterIpcHandlers {
 		apply: caller => applyUpdate(caller.connId ? "device" : "here"),
 		postpone: () => postponeUpdate(),
 		installMode: () => installMode,
-		getStatus: () => current,
-		authInfo: () => updateAuthInfo(),
+		getStatus: () => call<UpdateStatus>("status"),
+		authInfo: async () => updateAuthInfo((await later<{ source: UpdateAuthInfo["source"] }>("credential")).source),
 		authTest: (token?: string) => testAuth(token),
 		authSave: async (token: string): Promise<UpdateAuthTestResult> => {
 			const trimmed = token.trim();
@@ -1424,8 +1160,125 @@ export function setupUpdater(probe: AutoInstallProbe): UpdaterIpcHandlers {
 		},
 		authClear: async () => {
 			await clearUpdateToken();
-			return updateAuthInfo();
+			return updateAuthInfo((await later<{ source: UpdateAuthInfo["source"] }>("credential")).source);
 		},
 		localBuild: (request, caller) => localBuildRequest(request, caller.connId ? "device" : "here"),
 	};
+}
+
+function hostFacts(options: AutoInstallProbe) {
+	return {
+		busy: options.busy(),
+		asking: options.asking(),
+		compacting: options.compacting(),
+		opening: options.opening?.() ?? false,
+		openingUntil: options.openingUntil?.() ?? 0,
+		focused: BrowserWindow.getAllWindows().some(win => win.isFocused()),
+		windows:
+			options.windows?.() ??
+			BrowserWindow.getAllWindows()
+				.map(win => win.id)
+				.filter(Number.isInteger),
+	};
+}
+
+let sentFacts = "";
+export function updateHostFacts(): void {
+	if (!probe || owner === undefined) return;
+	const facts = hostFacts(probe);
+	const text = JSON.stringify(facts);
+	if (text === sentFacts) return;
+	call("facts", facts);
+	sentFacts = text;
+}
+
+async function tickTestClock(options: AutoInstallProbe): Promise<void> {
+	const idleMs = (await systemIdleSeconds().catch(() => 0)) * 1000;
+	call("tick", {
+		now: Date.now(),
+		facts: {
+			...hostFacts(options),
+			enabled: options.enabled?.() !== false,
+			resumes: options.resumes?.() !== false,
+			idleMs,
+		},
+	});
+}
+
+function openOwner(options: AutoInstallProbe): void {
+	const id = hub().nextId();
+	hub().open(
+		id,
+		"appUpdate",
+		{
+			version: appVersion(),
+			mode: installMode,
+			checkEnabled: app.isPackaged || process.env.OMP_DEV_UPDATE_CHECK === "1",
+			userData: app.getPath("userData"),
+			manual: options.manualClock,
+			countdownMs: Number(process.env.OMP_DEV_UPDATE_AUTO_COUNTDOWN_MS) || undefined,
+			maxWaitMs: (!app.isPackaged && Number(process.env.OMP_DEV_UPDATE_AUTO_MAX_WAIT_MS)) || undefined,
+		},
+		{
+			item(item) {
+				if (item.k === "status") {
+					current = item.status as UpdateStatus;
+					for (const listener of statusListeners) listener(current);
+				} else if (item.k === "install") startApprovedInstall(item.trigger as InstallTrigger);
+				else if (item.k === "log")
+					logUpdate(item.area as Parameters<typeof logUpdate>[0], item.details as UpdateLogDetails);
+				else if (item.k === "clearFailure") clearStartFailure();
+			},
+			ask: answerUpdateHost,
+			lost() {
+				if (owner === id) owner = undefined;
+			},
+		},
+	);
+	owner = id;
+	sentFacts = "";
+	updateHostFacts();
+	// Shell staging survives a core restart. An unfinished transfer can be resumed by the next check.
+	if (current.state === "downloaded") call("stage", current);
+	else current = { state: "idle" };
+}
+
+async function answerUpdateHost(question: string, item: HubItem): Promise<unknown> {
+	const token = typeof item.token === "string" ? item.token : undefined;
+	switch (question) {
+		case "ghRunner":
+			return ghRunner(executableName("gh", process.platform));
+		case "storedToken":
+			return (await storedToken()) ?? null;
+		case "lookup":
+			return lookup(token);
+		case "access":
+			return checkRepoAccess(token);
+		case "scrub":
+			return scrubUpdateText(String(item.detail), item.secrets as string[]);
+		case "confirm":
+			return confirmUpdateRestart(askBackgroundWork ?? (async () => NO_BACKGROUND_WORK));
+		case "openImage":
+			try {
+				if (!downloadedInstallerPath) throw new Error(mainT("updates.installerMissing"));
+				await openManualInstaller(downloadedInstallerPath);
+				return null;
+			} catch (error) {
+				return failureStatus(error, "updates.openInstallerFailed", true);
+			}
+		case "transfer":
+			downloadedInstallerPath = undefined;
+			staged = undefined;
+			try {
+				await downloadAsset(item.offer as OfferedRelease, token);
+				return null;
+			} catch (error) {
+				return {
+					failure: failureStatus(error, "updates.downloadFailed", item.manual === true),
+					reason: failureReason(error, token),
+				};
+			}
+		default:
+			throw new Error(`Unknown update request ${question}`);
+	}
 }

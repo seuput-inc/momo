@@ -69,6 +69,7 @@ mod termhistory;
 mod trackers;
 mod transcription;
 // shortcut: the contract the units T2.2-T2.5 fill is unused until they land; drop this allow with the last of them.
+mod app_update;
 #[allow(dead_code)]
 mod tools;
 mod turn_edits;
