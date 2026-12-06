@@ -64,6 +64,23 @@ describe("a bot chat's prompt section", () => {
 		expect(text).toContain(`end your answer with a last line ${NO_REPLY}.`);
 		expect(text).not.toContain("Your memory is your folder");
 	});
+
+	it("declares the bot chat coordinator-only and prioritizes momo_session_open over built-in subagents", () => {
+		const text = botSection(context().bot, "I keep the owner's CI green.");
+		expect(text).toContain("coordinator-only");
+		expect(text).toContain("NEVER directly edit project code");
+		expect(text).toContain("git worktree add");
+		expect(text).toContain("MUST break project work into items with momo_item");
+		expect(text).toContain(
+			"ALWAYS prefer momo_session_open over built-in harness delegation tools (invoke_subagent, task, etc.)",
+		);
+		expect(text).toContain("momo skills get momo --reference orchestration");
+		expect(text).toContain("1:1 parallel worker");
+		expect(text).toContain("keep file ownership disjoint");
+		expect(text).toContain("inspect the worker's diff directly");
+		expect(text).toContain("cross-review with a `review` worker");
+		expect(text).toContain("momo_merge");
+	});
 });
 
 describe("the bot's payload", () => {

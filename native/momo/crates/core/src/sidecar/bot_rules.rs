@@ -383,6 +383,27 @@ mod tests {
     }
 
     #[test]
+    fn the_section_enforces_coordinator_only_and_momo_session_open_priority() {
+        let text = section(&ada("/x/ada", false), Some("I build."));
+        for required in [
+            "coordinator-only",
+            "NEVER directly edit project code",
+            "git worktree add",
+            "MUST break project work into items with momo_item",
+            "momo_session_open",
+            "ALWAYS prefer momo_session_open over built-in harness delegation tools (invoke_subagent, task, etc.)",
+            "momo skills get momo --reference orchestration",
+            "1:1 parallel worker",
+            "keep file ownership disjoint",
+            "inspect the worker's diff directly",
+            "cross-review with a `review` worker",
+            "momo_merge",
+        ] {
+            assert!(text.contains(required), "missing rule: {required}");
+        }
+    }
+
+    #[test]
     fn a_context_without_a_bot_names_none_and_the_instructions_name_what_the_backend_lacks() {
         assert!(
             BotRules::parse(&json!({ "bot": { "id": "b", "name": " ", "folder": "/x" } }))
