@@ -530,8 +530,10 @@ const LIT_MARKERS = ["litHtmlVersions", "litElementVersions", "reactiveElementVe
 // The workspace token migration removed the duplicate theme-key table. Keep this first-screen saving.
 // v0.8.0 first-screen additions (docked follow-up queue tray, inline image lightbox/callouts, collapsible
 // agent-to-agent message rows, context usage ring): measured 2,251,568 on CI run 47628222783 (+4,280 bytes);
-// allow that measurement plus 80 bytes.
-const WEB_FIRST_SCREEN_JS_BYTES = 2_251_648;
+// v0.8.1 first-screen additions (dock routines & unlisted background work, bare NO_REPLY hide, bot working icon
+// across workers/items/remote hosts, sidebar bot drag reorder, normalized remote path matching, macOS titlebar):
+// measured 2,254,635 locally (+3,067 bytes); allow that measurement plus 80 bytes.
+const WEB_FIRST_SCREEN_JS_BYTES = 2_254_715;
 
 // Bun's `builtinModules` also lists its own modules and stand-ins (`bun:*`, `ws`, `undici`), which the Node that
 // runs main (shipped beside the shell) does not have: a bundle importing `ws` at runtime must fail here, not pass
