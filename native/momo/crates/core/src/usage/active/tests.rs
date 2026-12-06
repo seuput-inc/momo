@@ -342,7 +342,7 @@ fn profile(dir: &Path) -> std::sync::Arc<AccountRegistry> {
 fn targets_carry_each_account_environment_without_touching_home() {
     let dir = tempfile::tempdir().unwrap();
     let registry = profile(dir.path());
-    let found = targets(&registry, &[]);
+    let found = targets(&registry, &[], false);
     let ids: Vec<&str> = found.iter().map(|t| t.account_id.as_str()).collect();
     assert_eq!(ids, ["acc_claude", "acc_agy", "acc_codex"]);
     let claude = &found[0];
@@ -360,7 +360,7 @@ fn targets_carry_each_account_environment_without_touching_home() {
         Some("true")
     );
     assert!(
-        targets(&registry, &["acc_agy".to_owned()])
+        targets(&registry, &["acc_agy".to_owned()], false)
             .iter()
             .all(|t| t.account_id != "acc_agy")
     );
@@ -410,6 +410,26 @@ async fn host_refresh_reads_every_cli_account_with_no_omp_tab() {
         state("acc_codex"),
         UsageState::RefreshFailed { .. }
     ));
+    // The refused sign-in is the account's own status: Settings › Accounts never shows it ready and no selection picks
+    // it; a read that only failed leaves its account ready.
+    let status = |id: &str| registry.get_account(id).unwrap().status;
+    assert_eq!(
+        status("acc_claude"),
+        crate::accounts::AccountStatus::NeedsAuth
+    );
+    assert_eq!(status("acc_codex"), crate::accounts::AccountStatus::Ready);
+    assert_eq!(status("acc_agy"), crate::accounts::AccountStatus::Ready);
+    // It persists, and the next refresh leaves it alone until it is signed in again.
+    let reopened = AccountRegistry::new(dir.path());
+    assert_eq!(
+        reopened.get_account("acc_claude").unwrap().status,
+        crate::accounts::AccountStatus::NeedsAuth
+    );
+    assert!(
+        targets(&registry, &[], false)
+            .iter()
+            .all(|t| t.account_id != "acc_claude")
+    );
     let agy = overview
         .entries
         .iter()
@@ -623,12 +643,15 @@ async fn forced_refresh_reads_antigravity_right_after_signing_in_again() {
             .state
     };
     assert_eq!(state(&book), UsageState::AuthExpired);
+    let status = || registry.get_account("acc_agy").unwrap().status;
+    assert_eq!(status(), crate::accounts::AccountStatus::NeedsAuth);
     // The loop leaves it alone.
     assert_eq!(refresh_with(&registry, &book, &auto, read).await, 0);
-    // Signed in again: the person's refresh reads it now, not after any hold.
+    // Signed in again: the person's refresh reads it now, not after any hold, and the account is ready again.
     signed_in.store(true, Ordering::SeqCst);
     assert_eq!(refresh_with(&registry, &book, &forced, read).await, 1);
     assert_eq!(state(&book), UsageState::Ok);
+    assert_eq!(status(), crate::accounts::AccountStatus::Ready);
 }
 
 #[tokio::test]
@@ -717,7 +740,7 @@ read -r line && echo '{{"id":2,"result":{{"sessions":[]}}}}'
         .await
         .account
         .expect("imported");
-    let target = targets(&registry, &[])
+    let target = targets(&registry, &[], false)
         .into_iter()
         .find(|t| t.account_id == account.id)
         .expect("an Antigravity target");
@@ -766,4 +789,53 @@ async fn an_account_turned_off_in_any_window_is_never_read() {
         exclude: Vec::new(),
     };
     assert_eq!(refresh_with(&registry, &book, &forced, read).await, 2);
+}
+
+#[test]
+fn an_expired_claude_access_token_with_a_live_refresh_token_is_still_usable() {
+    const NOW: u64 = 1_796_299_200_000;
+    let creds = |oauth: Value| {
+        claude::parse_credentials(&json!({ "claudeAiOauth": oauth }).to_string()).unwrap()
+    };
+    // In date.
+    assert!(creds(json!({"accessToken": "a", "expiresAt": NOW + HOUR})).usable(NOW));
+    // Lapsed overnight: Claude Code renews it on its next run, so the isolated home is not signed out.
+    let lapsed = creds(json!({"accessToken": "a", "expiresAt": NOW - HOUR, "refreshToken": "r"}));
+    assert!(lapsed.renewable(NOW) && lapsed.usable(NOW));
+    // Lapsed with no refresh token, or a refresh token past its own expiry: signed out.
+    assert!(!creds(json!({"accessToken": "a", "expiresAt": NOW - HOUR})).usable(NOW));
+    let dead = creds(json!({
+        "accessToken": "a", "expiresAt": NOW - HOUR, "refreshToken": "r", "refreshTokenExpiresAt": NOW - 1
+    }));
+    assert!(!dead.renewable(NOW) && !dead.usable(NOW));
+
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join(".credentials.json");
+    std::fs::write(
+        &file,
+        json!({"claudeAiOauth": {"accessToken": "a", "expiresAt": 1, "refreshToken": "r"}})
+            .to_string(),
+    )
+    .unwrap();
+    assert!(claude::credentials_file(&file).unwrap().usable(NOW));
+    assert!(claude::credentials_file(&dir.path().join("missing.json")).is_none());
+}
+
+#[test]
+fn a_keychain_that_does_not_answer_is_not_a_lost_claude_sign_in() {
+    // An isolated account whose Keychain is locked or timed out: unknown, never marked signed out.
+    assert_eq!(
+        claude::without_credentials(true, &claude::Stored::Unknown),
+        Outcome::failed("credential")
+    );
+    // Looked everywhere and found nothing: the sign-in is gone.
+    assert_eq!(
+        claude::without_credentials(true, &claude::Stored::None),
+        Outcome::signed_out("signed_out")
+    );
+    // This computer's own Claude may run on an API key.
+    assert_eq!(
+        claude::without_credentials(false, &claude::Stored::None),
+        Outcome::Skipped
+    );
 }

@@ -5,6 +5,7 @@
 import { LogIn, RefreshCw, ShieldCheck, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { accountDisplayIdentity, type RegisteredAccount } from "../../../../shared/accounts";
+import type { UsageEntry } from "../../../../shared/usage-overview";
 import { cx } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
 import { Badge, ConfirmDialog, IconButton, Switch } from "../../common";
@@ -20,15 +21,20 @@ export interface AccountCardProps {
 	onRemove: (account: RegisteredAccount) => Promise<void>;
 }
 
-function statusBadgeMeta(
+export function statusBadgeMeta(
 	account: RegisteredAccount,
 	t: (key: string) => string,
+	entries?: readonly UsageEntry[],
 ): { variant: "success" | "warning" | "error" | "default"; label: string } {
 	if (!account.enabled) {
 		return { variant: "default", label: t("accounts.status.disabled") };
 	}
 	switch (account.status.state) {
 		case "ready":
+			// The provider refused the sign-in on the last usage read: never "Ready" beside "Sign-in expired". The core
+			// marks the account itself on that read; this covers the moment before the registry snapshot catches up.
+			if (entries?.some(entry => entry.accountId === account.id && entry.state.state === "auth_expired"))
+				return { variant: "warning", label: t("accounts.status.signInExpired") };
 			return { variant: "success", label: t("accounts.status.ready") };
 		case "needs_auth":
 			return { variant: "warning", label: t("accounts.status.needsAuth") };
@@ -53,7 +59,7 @@ export function AccountCard({
 	const [verifying, setVerifying] = useState(false);
 
 	const plan = account.identity?.planTier?.trim();
-	const status = statusBadgeMeta(account, t);
+	const status = statusBadgeMeta(account, t, usage?.entries);
 	const identity = accountDisplayIdentity(account, usage?.accounts ?? [], t);
 	const storageText =
 		account.storage.kind === "managed_cli_home"
