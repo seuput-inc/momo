@@ -70,7 +70,8 @@ function ChainEditor({
 	chain: readonly AccountModelRef[];
 	disabled: boolean;
 	onChange: (next: AccountModelRef[]) => void;
-	emptyHint: string;
+	/** Said where the chain has no steps; without it an empty chain shows only its add row. */
+	emptyHint?: string;
 	addAriaLabel: string;
 }) {
 	const t = useT();
@@ -103,7 +104,7 @@ function ChainEditor({
 	return (
 		<div className="flex flex-col gap-2">
 			{chain.length === 0 ? (
-				<p className="px-1 py-1 text-sc-md text-(--sc-text-muted)">{emptyHint}</p>
+				emptyHint && <p className="px-1 text-sc-xs text-(--sc-text-muted)">{emptyHint}</p>
 			) : (
 				<div className="flex flex-col divide-y divide-(--sc-line) rounded-(--sc-radius-md) border border-(--sc-line-strong) bg-(--sc-surface-sidebar)">
 					{chain.map((ref, index) => {
@@ -207,14 +208,9 @@ export function OrchestrationFallbackCard({
 		<div className="flex flex-col gap-3" data-orchestration-fallback="true">
 			<div className="flex flex-col gap-3 py-2">
 				<div className="flex items-center justify-between gap-3">
-					<div className="min-w-0 flex-1">
-						<div className="text-sc-md font-medium text-(--sc-text)">
-							{t("orchestration.fallback.enableTitle")}
-						</div>
-						<p className="mt-0.5 text-sc-md break-keep text-(--sc-text-muted)">
-							{t("orchestration.fallback.enableDesc")}
-						</p>
-					</div>
+					<span className="min-w-0 flex-1 text-sc-md font-medium text-(--sc-text)">
+						{t("orchestration.fallback.enableTitle")}
+					</span>
 					<Switch
 						aria-label={t("orchestration.fallback.enableTitle")}
 						checked={fallback.enabled}
@@ -259,7 +255,6 @@ export function OrchestrationFallbackCard({
 						addAriaLabel={t("orchestration.fallback.defaultChainTitle")}
 						chain={fallback.defaultChain}
 						disabled={saving || activeAccounts.length === 0}
-						emptyHint={t("orchestration.fallback.emptyChain")}
 						onChange={next => void onChangeDefaultChain(next)}
 					/>
 				</div>

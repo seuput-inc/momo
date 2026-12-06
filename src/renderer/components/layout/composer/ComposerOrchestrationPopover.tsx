@@ -49,7 +49,7 @@ export default function ComposerOrchestrationPopover({
 			onClose={onClose}
 			placement="top-start"
 			ariaLabel={t("settings.section.orchestration")}
-			className="flex w-72 max-h-[min(26rem,var(--sc-popover-room,70dvh))] flex-col gap-3 overflow-y-auto"
+			className="flex w-[22rem] max-w-[calc(100vw-1rem)] max-h-[min(26rem,var(--sc-popover-room,70dvh))] flex-col gap-3 overflow-y-auto"
 		>
 			<div className="font-medium">
 				{t("settings.section.orchestration")}
@@ -73,11 +73,12 @@ export default function ComposerOrchestrationPopover({
 			) : !accounts.loaded || !roles.loaded ? (
 				<SkeletonRows label={t("orchestration.loading")} widths={[64, 52]} />
 			) : accounts.accounts.some(account => account.enabled) ? (
-				ASSIGNABLE_ROLES.map(role => {
-					const label = t(`orchestration.role.${role}.title`);
-					return (
-						<div key={role} className="flex flex-col gap-1 text-sc-xs text-(--sc-text-muted)">
-							{label}
+				<div className="flex flex-col gap-1.5">
+					{ASSIGNABLE_ROLES.map(role => (
+						<div key={role} className="flex items-start justify-between gap-2">
+							<span className="flex min-h-(--sc-button-sm) shrink-0 items-center text-sc-xs text-(--sc-text-muted)">
+								{t(`orchestration.role.${role}.title`)}
+							</span>
 							<RoleModelPool
 								accounts={accounts.accounts}
 								config={roles.config}
@@ -87,8 +88,8 @@ export default function ComposerOrchestrationPopover({
 								onChange={models => void roles.setRole(role, models)}
 							/>
 						</div>
-					);
-				})
+					))}
+				</div>
 			) : (
 				<Banner
 					title={t("orchestration.noAccounts.title")}
