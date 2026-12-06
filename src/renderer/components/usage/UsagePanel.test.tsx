@@ -98,7 +98,7 @@ const detailPanel = () => document.body.querySelector("[data-usage-detail-panel]
 /** Clicks a row and waits for its detail panel's chunk to load. */
 async function openDetail(row: Element | undefined): Promise<Element | null> {
 	await click(row?.querySelector("button"));
-	for (let i = 0; i < 50 && !detailPanel(); i++) await settle();
+	await act(async () => vi.dynamicImportSettled());
 	return detailPanel();
 }
 
@@ -402,48 +402,65 @@ describe("the usage popover", () => {
 		expect(openAccounts).toHaveBeenCalledTimes(1);
 	});
 
-	it("shows the account qualifier once beside its provider", async () => {
+	it("shows the focused Claude Code account once in both modes and one warning for its failed siblings", async () => {
 		overview = overviewOf([
-			cliEntry("first", "Claude Code (개인)", [usageWindow("5h", 0.4)]),
-			cliEntry("second", "Claude Code (회사)", [usageWindow("5h", 0.2)]),
+			cliEntry("work", "Claude Code (회사)", [], { state: { state: "refresh_failed", message: "http:503" } }),
+			cliEntry("other", "Other", [], { state: { state: "auth_expired" } }),
+			cliEntry("personal", "Claude Code (개인)", [usageWindow("5h", 0.4)]),
 		]);
-		await openPopover();
-		const [personal, work] = rows();
-		expect(personal?.textContent?.match(/Claude Code/g)).toHaveLength(1);
-		expect(personal?.textContent).toContain("개인");
-		expect(work?.textContent).toContain("회사");
+		await mount(<UsageStrip />, { ...LOCAL_TAB, accountId: "personal" });
+		await click(strip());
+		for (const mode of ["detailed", "compact"]) {
+			await click(panel()?.querySelector(`[data-usage-mode-option="${mode}"]`));
+			expect(rows()).toHaveLength(1);
+			expect(rows()[0]?.textContent).toContain("40%");
+			expect(strip()?.querySelectorAll("[data-usage-chip]")).toHaveLength(1);
+			expect(strip()?.querySelectorAll("[data-usage-attention]")).toHaveLength(1);
+		}
+		const detail = await openDetail(rows()[0]);
+		const accounts = [...(detail?.querySelectorAll("[data-usage-account]") ?? [])];
+		expect(accounts).toHaveLength(3);
+		expect(accounts[0]?.textContent).toMatch(/회사.*Refresh failed.*503/);
+		expect(accounts[1]?.textContent).toContain("Sign-in expired");
+		expect(accounts[2]?.textContent).toMatch(/개인.*40%/);
+		await click(detail?.querySelector("[data-usage-detail-back]"));
+		expect(detailPanel()).toBeNull();
 	});
 
-	it("tells two sign-ins of one provider apart, marks the one in use and shows a balance", async () => {
+	it("keeps a provider open when its representative changes and shows accounts with usage turned off", async () => {
 		overview = overviewOf([
-			ompEntry("anthropic", "work@example.com", [usageWindow("5h", 0.4)], { active: true }),
-			ompEntry("anthropic", "side@example.com", [usageWindow("5h", 0.2)], {
+			cliEntry("first", "First", [usageWindow("5h", 0.5)]),
+			cliEntry("second", "Second", [usageWindow("5h", 0.2)]),
+		]);
+		await openPopover();
+		expect(rows()[0]?.getAttribute("data-usage-entry")).toBe("first");
+		const detail = await openDetail(rows()[0]);
+		await click(detail?.querySelector('[data-usage-account="first"] [data-usage-toggle] button'));
+		expect(rows()).toHaveLength(1);
+		expect(rows()[0]?.getAttribute("data-usage-entry")).toBe("second");
+		expect(strip()?.querySelector('[data-usage-chip="second"]')).not.toBeNull();
+		expect(detailPanel()?.querySelectorAll("[data-usage-account]")).toHaveLength(2);
+		expect(detailPanel()?.querySelector('[data-usage-account="first"] [data-usage-detail-state]')?.textContent).toBe(
+			"Usage off",
+		);
+	});
+
+	it("prefers the active sign-in and opens both full addresses, including the other sign-in's credits", async () => {
+		overview = overviewOf([
+			ompEntry("anthropic", "dev@a.example", [usageWindow("5h", 0.4)], {
 				credits: { kind: "monthlyCap", limitId: "anthropic:extra", remaining: 18.75, limit: 50, unit: "usd" },
 			}),
-		]);
-		await openPopover();
-		const [work, side] = rows();
-		expect(work?.textContent).toContain("work");
-		expect(side?.textContent).toContain("side");
-		expect(panel()?.querySelectorAll("[data-usage-in-use]")).toHaveLength(1);
-		expect(work?.querySelector("[data-usage-in-use]")).not.toBeNull();
-		expect(side?.querySelector("[data-account-credits]")?.textContent).toContain("18.75");
-		expect(work?.getAttribute("data-usage-credential")).toBe("work@example.com");
-	});
-
-	it("shows the whole address when two sign-ins of one provider share its local part", async () => {
-		overview = overviewOf([
-			ompEntry("anthropic", "dev@a.example", [usageWindow("5h", 0.4)]),
-			ompEntry("anthropic", "dev@b.example", [usageWindow("5h", 0.2)]),
+			ompEntry("anthropic", "dev@b.example", [usageWindow("5h", 0.2)], { active: true }),
 			ompEntry("openai-codex", "sam@example.com", [usageWindow("5h", 0.1)]),
-			ompEntry("openai-codex", "kim@example.com", [usageWindow("5h", 0.05)]),
 		]);
 		await openPopover();
-		const text = rows().map(row => row.textContent ?? "");
-		expect(text[0]).toContain("dev@a.example");
-		expect(text[1]).toContain("dev@b.example");
-		expect(text[2]).toContain("sam");
-		expect(text[2]).not.toContain("sam@example.com");
+		expect(rows()).toHaveLength(2);
+		expect(rows()[0]?.getAttribute("data-usage-credential")).toBe("dev@b.example");
+		const detail = await openDetail(rows()[0]);
+		expect(detail?.textContent).toContain("dev@a.example");
+		expect(detail?.textContent).toContain("dev@b.example");
+		expect(detail?.textContent).not.toContain("sam@example.com");
+		expect(detail?.querySelector("[data-account-credits]")?.textContent).toContain("18.75");
 	});
 });
 

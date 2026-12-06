@@ -1,14 +1,4 @@
-/**
- * The status bar's usage item: "사용" / "Usage", then per measured account its mark, a short bar, the leading
- * window's share and reset ("51% 5d 22h"), and the tightest model cap beside it ("· 14% Fable"); an account with
- * quota pools (Antigravity) names each pool's windows instead ("Gemini 1% 5h · 20% 주간 | Claude/GPT 0% 5h · 50% 주간");
- * a warning with the mark for each account whose sign-in expired or whose last read failed, then the refresh. It follows
- * the popover's Detailed / Compact choice: Compact shows the weekly window even when a 5h one is fuller ("13% 4d 2h"),
- * drops the model cap, and names each pool's weekly share alone ("Gemini 20% · Claude/GPT 50%"; a pool with no weekly
- * read keeps its window's name), which a narrow window keeps. A click toggles the usage popover (`UsagePanel`). A narrow window drops the countdowns first, then every account but the
- * first. Accounts whose usage the person turned off are left out. No registered account shows the label alone; its
- * popover prompts to add one.
- */
+/** The status bar shows each provider once, with its representative's figures and a warning for any enabled account needing attention. */
 import { AlertTriangle } from "lucide-react";
 import { useRef, useState } from "react";
 import { type UsageEntry, usageNeedsAttention } from "../../../shared/usage-overview";
@@ -23,24 +13,12 @@ import { ProviderMark } from "../settings/providers/ProviderMark";
 import { stripFigures, UsagePanel, UsageRefresh } from "./UsagePanel";
 import { compactWindows, entryIdentity, percentText, resetCompact, windowLabel, windowPools } from "./usage-display";
 
-/** Measured accounts the strip names before "+N". */
-export const STRIP_ACCOUNTS = 3;
+import { useUsageProviderGroups } from "./use-usage-provider-groups";
+
+/** Measured providers the strip names before "+N". */
+export const STRIP_PROVIDERS = 3;
 
 const SEGMENT = "h-5 gap-1.5 rounded-(--sc-radius-sm) px-1.5 text-sc-xs font-normal text-(--sc-text-muted)";
-
-/**
- * What the strip draws of an overview: the measured accounts it names, the rest's count, and the ones in trouble;
- * accounts in `hidden` (usage turned off) are none of them.
- */
-export function stripParts(entries: readonly UsageEntry[], hidden: readonly string[] = []) {
-	const shownEntries = entries.filter(entry => !hidden.includes(entry.accountId));
-	const measured = shownEntries.filter(entry => entry.peak !== undefined && !usageNeedsAttention(entry));
-	return {
-		shown: measured.slice(0, STRIP_ACCOUNTS),
-		more: Math.max(0, measured.length - STRIP_ACCOUNTS),
-		attention: shownEntries.filter(usageNeedsAttention),
-	};
-}
 
 type Translate = ReturnType<typeof useT>;
 
@@ -81,12 +59,19 @@ export function UsageStrip() {
 	const anchor = useRef<HTMLButtonElement>(null);
 	const [open, setOpen] = useState(false);
 	useUsageOverviewFeed();
-	const overview = useUsageOverviewStore(s => s.overview);
+	const groups = useUsageProviderGroups();
 	const hidden = useUsageOverviewStore(s => s.hidden);
 	const compact = useUsageOverviewStore(s => s.mode) === "compact";
 	const providers = useModelStore(s => s.providers);
 	const now = useNowTick(true);
-	const { shown, more, attention } = stripParts(overview?.entries ?? [], hidden);
+	const visible = groups.filter(group => !hidden.includes(group.representative.accountId));
+	const measured = visible.filter(
+		({ representative: entry }) => entry.peak !== undefined && !usageNeedsAttention(entry),
+	);
+	const shown = measured.slice(0, STRIP_PROVIDERS);
+	const more = measured.slice(STRIP_PROVIDERS).filter(group => !group.warning).length;
+	const attention = visible.filter(group => !shown.includes(group)).flatMap(group => group.warning ?? []);
+
 	const close = () => {
 		setOpen(false);
 		useUsageOverviewStore.getState().openDetail(null);
@@ -106,7 +91,7 @@ export function UsageStrip() {
 				variant="ghost"
 			>
 				<span className="shrink-0">{t("usageView.label")}</span>
-				{shown.map((entry, index) => {
+				{shown.map(({ representative: entry, warning }, index) => {
 					const identity = entryIdentity(entry, providers);
 					const { lead, model } = stripFigures(entry);
 					const pooled = entry.windows.some(window => window.group);
@@ -126,6 +111,22 @@ export function UsageStrip() {
 							title={identity.account}
 						>
 							<ProviderMark className="omp-usage-mark" provider={identity.mark} />
+							{warning && (
+								<span
+									data-usage-attention={warning.state.state}
+									title={
+										entryIdentity(warning, providers).account +
+										" · " +
+										t(
+											warning.state.state === "auth_expired"
+												? "usageView.state.authExpired"
+												: "usageView.state.refreshFailed",
+										)
+									}
+								>
+									<AlertTriangle aria-hidden className="size-(--sc-icon-sm) text-(--sc-warning)" />
+								</span>
+							)}
 							<ProgressBar
 								ariaLabel={identity.name}
 								className="w-8 shrink-0 max-[560px]:hidden"
