@@ -131,10 +131,6 @@ html[data-shell="phone"] .omp-dialog-panel--sheet.omp-scale-out {
 	animation: omp-sheet-out-bottom var(--sc-duration-med) var(--sc-ease-exit) both;
 }
 
-html[data-shell="phone"] .omp-dialog-panel--sheet:not([data-chromeless]) .omp-dialog-foot {
-	padding-bottom: calc(var(--sc-space-3) + var(--safe-b));
-}
-
 .omp-action-sheet-overlay {
 	position: fixed;
 	inset: 0 0 var(--kb-inset) 0;
@@ -193,7 +189,7 @@ html[data-shell="phone"] .omp-sheet-handle {
 
 html[data-shell="phone"] :is(.omp-dialog-head, .omp-sheet-head) {
 	min-height: 0;
-	padding: var(--sc-space-2) var(--sc-space-2) var(--sc-space-2) var(--sc-space-4);
+	padding: var(--sc-space-1) var(--sc-space-2) var(--sc-space-1) var(--sc-space-3);
 }
 
 html[data-shell="phone"] :is(.omp-dialog-head, .omp-sheet-head) [id] {
@@ -201,7 +197,7 @@ html[data-shell="phone"] :is(.omp-dialog-head, .omp-sheet-head) [id] {
 }
 
 html[data-shell="phone"] :is(.omp-dialog-foot, .omp-sheet-foot) {
-	padding: var(--sc-space-2) var(--sc-space-4);
+	padding: var(--sc-space-1-5) var(--sc-space-3);
 }
 
 html[data-shell] [data-sheet-placement="full"] .omp-sheet-foot {

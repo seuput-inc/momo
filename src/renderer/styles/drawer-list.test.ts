@@ -34,6 +34,18 @@ describe("the drawer's session list", () => {
 		expect(rule(".omp-drawer .omp-session-sidebar")).toMatch(/overflow-y:\s*auto/);
 	});
 
+	it("gives the session menu its own touch column across both text lines", () => {
+		const slot = "var(--sc-row-action, 36px)";
+		expect(rule(".omp-drawer .omp-sidebar-session-row:has([data-sidebar-row-menu])")).toContain(
+			`padding-inline-end: ${slot}`,
+		);
+		expect(rule(".omp-drawer .omp-session-row-end:has(> [data-sidebar-row-menu])")).toContain("position: static");
+		const menu = rule("html[data-shell] .omp-drawer .omp-sidebar-session-row [data-sidebar-row-menu]");
+		expect(menu).toContain("position: absolute");
+		expect(menu).toContain(`width: ${slot}`);
+		expect(menu).toContain(`height: ${slot}`);
+	});
+
 	it("drops the floor where a sideways phone lets the list take its rows' height", () => {
 		const landscape = css.indexOf("@media (max-height: 499px)");
 		expect(landscape).toBeGreaterThan(0);
