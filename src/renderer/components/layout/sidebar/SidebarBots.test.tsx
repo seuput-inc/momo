@@ -2,8 +2,9 @@
  * The sidebar's Bots section: a bot's row says its second line and unfolds to its chats, the options re-sort it, and
  * its menu deletes it through the core after asking.
  */
+import type { DndContextProps } from "@dnd-kit/core";
 import { parseHTML } from "linkedom";
-import { act } from "react";
+import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Bot, BotDeletePreview, BotsState } from "../../../../shared/bots";
@@ -19,6 +20,39 @@ import { BotDialogs } from "../../bots/BotDialogs";
 import { openBotDialog, useBotDialogs } from "../../bots/bot-launch";
 import { type BotFacts, botFacts } from "../../bots/bot-view";
 import { type SidebarBotEntry, SidebarBots } from "./SidebarBots";
+
+// The drag context's handlers, and every pointer press dnd-kit's own row listener received, to drive a drop here.
+const dnd = vi.hoisted(() => ({ props: null as DndContextProps | null, pressed: [] as string[] }));
+vi.mock("@dnd-kit/core", async importOriginal => {
+	const actual = await importOriginal<typeof import("@dnd-kit/core")>();
+	return {
+		...actual,
+		DndContext: (props: DndContextProps) => {
+			dnd.props = props;
+			return createElement(actual.DndContext, props);
+		},
+	};
+});
+vi.mock("@dnd-kit/sortable", async importOriginal => {
+	const actual = await importOriginal<typeof import("@dnd-kit/sortable")>();
+	return {
+		...actual,
+		useSortable: (args: Parameters<typeof actual.useSortable>[0]) => {
+			const sortable = actual.useSortable(args);
+			const down = sortable.listeners?.onPointerDown as ((event: unknown) => void) | undefined;
+			return {
+				...sortable,
+				listeners: {
+					...sortable.listeners,
+					onPointerDown: (event: unknown) => {
+						dnd.pressed.push(String(args.id));
+						down?.(event);
+					},
+				},
+			};
+		},
+	};
+});
 
 const { document, window, Event, CustomEvent, HTMLElement, Node, MouseEvent } = parseHTML("<html><body></body></html>");
 const globals = globalThis as Record<string, unknown>;
@@ -202,6 +236,105 @@ describe("SidebarBots", () => {
 		expect(keys()).toEqual(["o", "same", "studio\0same"]);
 	});
 
+	it("draws no age on a bot row, only its working arc and activity", async () => {
+		const ada = bot("a", "Ada");
+		useBotsStore.setState({ state: { bots: [ada], items: [] } });
+		const facts = botFacts(ada, [], 0, true);
+		await render([entry(ada, { ...facts, latest: "2026-11-01T00:00:00.000Z" })]);
+		const row = container.querySelector('[data-bot-entry="a"] .omp-sidebar-bot');
+		expect(row?.querySelector("time")).toBeNull();
+		expect(row?.querySelector('[data-working-arc="turn"]')).not.toBeNull();
+		expect(row?.querySelector("[data-bot-line]")).not.toBeNull();
+	});
+
+	it("reorders two paired hosts' bots at once by drop, Alt+arrow and the menu, and keeps the order", async () => {
+		const mac = bot("m", "Mac bot", { device: "macbook" });
+		const mini = bot("n", "Mini bot", { device: "mini" });
+		useBotsStore.setState({ state: { bots: [mac, mini], items: [] } });
+		useRemoteStore.setState({
+			state: {
+				...useRemoteStore.getState().state,
+				hosts: [
+					{ deviceId: "macbook", state: "online" },
+					{ deviceId: "mini", state: "online" },
+				],
+			} as RemoteState,
+		});
+		await act(async () => {
+			useBotsView.getState().setSort("name");
+		});
+		await render([entry(mac, botFacts(mac, [], 0)), entry(mini, botFacts(mini, [], 0))]);
+		const keys = () =>
+			[...container.querySelectorAll("[data-bot-order-key]")].map(row => row.getAttribute("data-bot-order-key"));
+		const saved = () => JSON.parse(localStorage.getItem("omp.botsView") ?? "{}").order;
+		expect(keys()).toEqual(["macbook\0m", "mini\0n"]);
+		// The row's press reaches dnd-kit's listener through the hover card, and the row neither selects nor scrolls.
+		const press = container.querySelector('[data-bot-order-key="mini\0n"] .omp-sidebar-bot');
+		await click(press, "pointerdown");
+		expect(dnd.pressed.at(-1)).toBe("mini\0n");
+		expect(press?.className).toContain("select-none");
+		expect(press?.className).toContain("touch-none");
+		// A drop of the mini's bot on the MacBook's switches to Manual and shows the new order at once.
+		const open = vi.spyOn(useTabsStore.getState(), "openTab").mockResolvedValue("t");
+		try {
+			// The click the drop ends with (same task as the pointer's release) does not open the moved bot.
+			await act(async () => {
+				dnd.props?.onDragStart?.({ active: { id: "mini\0n" } } as never);
+				dnd.props?.onDragEnd?.({ active: { id: "mini\0n" }, over: { id: "macbook\0m" } } as never);
+				container
+					.querySelector('[data-bot-row="n"]')
+					?.dispatchEvent(new Event("click", { bubbles: true, cancelable: true }));
+			});
+			expect(open).not.toHaveBeenCalled();
+			expect(useBotsView.getState().sort).toBe("manual");
+			expect(keys()).toEqual(["mini\0n", "macbook\0m"]);
+			expect(saved()).toEqual(["mini\0n", "macbook\0m"]);
+			// The next click does.
+			await act(async () => new Promise(resolve => setTimeout(resolve, 0)));
+			await click(container.querySelector('[data-bot-row="n"]'));
+			expect(open).toHaveBeenCalledOnce();
+		} finally {
+			open.mockRestore();
+		}
+		// Alt+↓ on the mini's bot puts it back below.
+		await act(async () => {
+			container.querySelector('[data-bot-row="n"]')?.dispatchEvent(
+				Object.assign(new Event("keydown", { bubbles: true, cancelable: true }), {
+					key: "ArrowDown",
+					altKey: true,
+				}),
+			);
+		});
+		expect(keys()).toEqual(["macbook\0m", "mini\0n"]);
+		// Alt+↑ lifts it again.
+		await act(async () => {
+			container.querySelector('[data-bot-row="n"]')?.dispatchEvent(
+				Object.assign(new Event("keydown", { bubbles: true, cancelable: true }), {
+					key: "ArrowUp",
+					altKey: true,
+				}),
+			);
+		});
+		expect(keys()).toEqual(["mini\0n", "macbook\0m"]);
+		// The menu's "Move down" moves it below the MacBook's bot.
+		await click(container.querySelector('[data-bot-row="n"]'), "contextmenu");
+		await click([...document.querySelectorAll('[role="menuitem"]')].find(item => item.textContent === "Move down"));
+		expect(keys()).toEqual(["macbook\0m", "mini\0n"]);
+		expect(saved()).toEqual(["macbook\0m", "mini\0n"]);
+		// A fresh mount (a reload's view) keeps the person's order.
+		await act(async () => root.unmount());
+		root = createRoot(container as unknown as Element);
+		await render([entry(mini, botFacts(mini, [], 0)), entry(mac, botFacts(mac, [], 0))]);
+		expect(keys()).toEqual(["macbook\0m", "mini\0n"]);
+		// While the mini is not listed, a drop among the others keeps its place for when it returns.
+		const here = bot("h", "Here");
+		await render([entry(mac, botFacts(mac, [], 0)), entry(here, botFacts(here, [], 0))]);
+		await act(async () => {
+			dnd.props?.onDragEnd?.({ active: { id: "h" }, over: { id: "macbook\0m" } } as never);
+		});
+		expect(useBotsView.getState().order).toEqual(["macbook\0m", "mini\0n", "h"]);
+	});
+
 	it("says each bot's second line, unfolds its chats and sorts by name on request", async () => {
 		const zed = bot("z", "Zed", { specialty: "Reviews pull requests." });
 		const ada = bot("a", "Ada", { paused: true });
@@ -220,7 +353,7 @@ describe("SidebarBots", () => {
 		expect(container.querySelector('[data-bot-entry="a"] [data-bot-line]')?.textContent).toBe("Paused");
 		const row = container.querySelector('[data-bot-row="z"]');
 		const detail = document.getElementById(row?.getAttribute("aria-describedby") ?? "");
-		expect(detail?.querySelector("time")?.textContent).toBeTruthy();
+		expect(detail?.querySelector("time")).toBeNull();
 		expect(detail?.textContent).toContain("Reviews pull requests.");
 		expect(container.querySelector('[data-bot-entry="a"] [data-bot-paused]')).not.toBeNull();
 		expect(container.querySelector("[data-test-chat]")).toBeNull();
