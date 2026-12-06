@@ -9193,7 +9193,7 @@ export const en: Record<string, string> = {
 	"bots.connectors.slack.hookPath": "Request URL path",
 	"bots.connectors.slack.copyHook": "Copy this computer's address",
 	"bots.connectors.github.repo": "Repository",
-	"bots.connectors.github.repoHint": "owner/name, read with your gh every 5 minutes.",
+	"bots.connectors.github.repoHint": "owner/name, read with your gh every 60 seconds.",
 	"bots.connectors.github.asYou": "It answers as you (@{login}) and asks only when bot:{handle} is written.",
 	"bots.connectors.linear.account": "Linear workspace",
 	"bots.connectors.linear.keyHint":
