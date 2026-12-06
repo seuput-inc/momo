@@ -567,6 +567,14 @@ impl Bots {
             });
             changed |= bot.sessions.len() != sessions_before;
 
+            let workers_before = bot.workers.len();
+            bot.workers.retain(|worker| {
+                worker.device.is_some()
+                    || (!pruned_keys.contains(&canonical_local_path_key(&worker.session))
+                        && !deleted(&worker.session, None))
+            });
+            changed |= bot.workers.len() != workers_before;
+
             if bot.home.as_deref().is_some_and(|home| {
                 pruned_keys.contains(&canonical_local_path_key(home)) || deleted(home, None)
             }) {

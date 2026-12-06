@@ -476,13 +476,15 @@ impl Items {
         &self,
         device: Option<&str>,
         tab: &str,
+        former_ids: &[String],
         session: Option<&str>,
     ) -> Option<bool> {
         self.items.iter().find_map(|item| {
             let work = item.work.as_ref()?;
-            (work.device.as_deref() == device
-                && work.accepted_tab.as_deref() == Some(tab)
-                && work.session.as_deref() == session)
+            let tab_matches = work.accepted_tab.as_deref().is_some_and(|accepted| {
+                accepted == tab || former_ids.iter().any(|old| old == accepted)
+            });
+            (work.device.as_deref() == device && tab_matches && work.session.as_deref() == session)
                 .then_some(item.status == "done" || (item.status == "canceled" && work.released))
         })
     }
