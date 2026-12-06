@@ -15,16 +15,16 @@ import {
 	parseAgentBrowser,
 	parseAgentBrowserEnv,
 } from "./default-browser-contracts";
+import SECTION from "./default-browser-section.json" with { type: "json" };
 
-const EGO_SECTION = `<browser>
-ego-browser (ego lite) is this computer's browser for agents. For any task that needs a web browser (opening sites, signing in, forms, clicks, screenshots, page data, web app checks), run \`ego-browser skill\` once and follow its guide; drive pages with \`ego-browser nodejs\`. Do not use the built-in \`browser\` tool or Eval's \`browser\` object unless ego-browser fails or the user asks for it; say so when you fall back. A project's own test runners (Playwright and the like) stay as they are.
-</browser>`;
+/** Shared with the core, which renders the same words for a chat on another backend (`sidecar/browser_rules.rs`). */
+const EGO_SECTION = SECTION.ego.replaceAll("{ego}", "ego-browser");
 
 /** The prompt section for `browser`; undefined for the built-in browser (stock omp's own prompt). */
 export function browserSection(browser: AgentBrowser): string | undefined {
 	if (browser.kind === "ego") return EGO_SECTION;
 	if (browser.kind === "unavailable") {
-		return `<browser>omp cannot verify a relay for the selected ${browser.name} profile. Do not use another browser or discover a relay. Tell the user to choose another default browser in Settings, or start a chat in the omp side panel of a supported browser.</browser>`;
+		return SECTION.unavailable.replace("{name}", () => browser.name);
 	}
 	return undefined;
 }
