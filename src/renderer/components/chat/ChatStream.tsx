@@ -266,12 +266,8 @@ function SessionTranscript() {
 	const historyRows = useMemo<HistoryRow[]>(() => {
 		const visible = hiddenCount > 0 ? displayMessages.slice(hiddenCount) : displayMessages;
 		const built = buildHistoryRows(
-			// A bot chat folds a quiet turn its own way; anywhere else a bare NO_REPLY answer draws nothing.
-			botChat
-				? transcriptDetail === "compact"
-					? compactBotHistory(visible)
-					: visible
-				: withoutBareNoReply(visible),
+			// A bot chat folds routine quiet turns first; any remaining bare NO_REPLY answer draws nothing anywhere.
+			withoutBareNoReply(botChat && transcriptDetail === "compact" ? compactBotHistory(visible) : visible),
 			transcriptDetail,
 			expandedProcessKeys,
 		);
