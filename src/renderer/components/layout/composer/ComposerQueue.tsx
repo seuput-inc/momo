@@ -7,9 +7,7 @@ import { useT } from "../../../lib/i18n";
 import { formatShortcut } from "../../../lib/keymap";
 import { queueChipLabel } from "../../../lib/queue-chip";
 import { useComposerStore } from "../../../stores/composer";
-import { useModelStore } from "../../../stores/model";
 import { type QueueLane, useQueuedMessages, useQueueStore } from "../../../stores/queue";
-import { useSettingsStore } from "../../../stores/settings";
 import { Button, IconButton, LinkButton, Tooltip } from "../../common";
 import { type QueueActions, useQueueActions } from "../../panels/use-queue-actions";
 import { useBeginQueueEdit } from "./ComposerQueueEdit";
@@ -140,24 +138,6 @@ const QueueRow = memo(function QueueRow({
 	);
 });
 
-/** "Steers arrive together · running tools are not interrupted": the policy of the agent's real settings (DR-18). */
-function PolicyLine() {
-	const t = useT();
-	const native = useModelStore(state => state.nativeBackend);
-	const steeringMode = useSettingsStore(state => state.steeringMode);
-	const interruptMode = useSettingsStore(state => state.interruptMode);
-	if (native) return null;
-	return (
-		<p className="mt-1 text-sc-xs text-(--sc-text-subtle)" data-queue-policy>
-			{t(steeringMode === "all" ? "composerQueue.policy.steerAll" : "composerQueue.policy.steerOne")}
-			{" · "}
-			{t(
-				interruptMode === "wait" ? "composerQueue.policy.interruptWait" : "composerQueue.policy.interruptImmediate",
-			)}
-		</p>
-	);
-}
-
 export function ComposerQueue({ onSettled }: { onSettled: () => void }) {
 	const { steering, followUp } = useQueuedMessages();
 	const editing = useComposerStore(state => state.editingQueued !== null || state.editsRequeueing > 0);
@@ -248,7 +228,6 @@ function QueueList({
 								</section>
 							),
 					)}
-					<PolicyLine />
 				</div>
 			)}
 		</section>

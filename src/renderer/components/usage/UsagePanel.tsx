@@ -289,13 +289,7 @@ export function UsageRefresh() {
 	);
 }
 
-export function UsagePanel({
-	onNavigate,
-	variant = "popover",
-}: {
-	onNavigate?: () => void;
-	variant?: "popover" | "sidebar";
-}) {
+export function UsagePanel({ onNavigate }: { onNavigate?: () => void }) {
 	const t = useT();
 	const overview = useUsageOverviewStore(s => s.overview);
 	const mode = useUsageOverviewStore(s => s.mode);
@@ -316,23 +310,17 @@ export function UsagePanel({
 	const sortName = t(SORT_KEY[`${sort.key}:${sort.order}`] ?? "usageView.sort.mostUsed");
 	const SortIcon = SORT_ICON[`${sort.key}:${sort.order}`] ?? ArrowDownWideNarrow;
 	return (
-		<div
-			className={cx("omp-usage-split flex min-w-0", variant === "popover" && "w-full")}
-			data-usage-split={detail ? "open" : undefined}
-			data-usage-variant={variant}
-		>
+		<div className="omp-usage-split flex w-full min-w-0" data-usage-split={detail ? "open" : undefined}>
 			<div
-				className={cx("omp-usage-panel flex min-w-0 flex-col", variant === "popover" && "w-full")}
+				className="omp-usage-panel flex w-full min-w-0 flex-col"
 				data-usage-mode={mode}
-				data-usage-panel={variant}
+				data-usage-panel="popover"
 			>
 				<div className="flex items-center gap-1 px-2 pt-1 pb-2">
-					{variant === "popover" && (
-						<h2 className="min-w-0 truncate text-sc-md font-semibold text-(--sc-text)">
-							{t("usageView.title")}
-							<span className="font-normal text-sc-sm text-(--sc-text-muted)"> · {t("usageView.scope")}</span>
-						</h2>
-					)}
+					<h2 className="min-w-0 truncate text-sc-md font-semibold text-(--sc-text)">
+						{t("usageView.title")}
+						<span className="font-normal text-sc-sm text-(--sc-text-muted)"> · {t("usageView.scope")}</span>
+					</h2>
 					<UsageRefresh />
 					<span className="flex-1" />
 					<Button

@@ -195,7 +195,7 @@ for (const language of ["en", "ko"] as const) {
 	});
 }
 
-test("queued messages appear above the input with both lanes, Steer now and Edit", async () => {
+test("queued messages appear above the input with both lanes, Send now and Edit", async () => {
 	test.setTimeout(150_000);
 	const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-composer-queue-")));
 	const desktop = path.join(profile, "desktop");
@@ -249,7 +249,7 @@ test("queued messages appear above the input with both lanes, Steer now and Edit
 
 		const empty = await geometry();
 		await queue("steer one");
-		await page.getByRole("button", { name: "Steer now: steer one" }).click();
+		await page.getByRole("button", { name: "Send now: steer one" }).click();
 		await expect(page.locator("[data-queue-toggle]")).toContainText("1 queued");
 		// The inline list leaves the input box the same size.
 		expect((await geometry()).box).toBe(empty.box);
@@ -257,7 +257,7 @@ test("queued messages appear above the input with both lanes, Steer now and Edit
 		await queue("later one", true);
 		await queue("later two", true);
 		await queue("steer two");
-		await page.getByRole("button", { name: "Steer now: steer two" }).click();
+		await page.getByRole("button", { name: "Send now: steer two" }).click();
 		await expect(page.locator("[data-queue-toggle]")).toContainText("4 queued");
 		expect((await geometry()).box).toBe(empty.box);
 		for (let index = 3; index <= 8; index++) await queue(`more ${index}`, true);
@@ -268,11 +268,11 @@ test("queued messages appear above the input with both lanes, Steer now and Edit
 		const list = page.locator("[data-queue-list]");
 		await expect(list).toBeVisible();
 		await expect(list.locator("[data-lane-head]")).toHaveText([/^After next step\s*2/, /^After this turn\s*8/]);
-		await expect(list.locator("[data-queue-policy]")).toContainText("Steers arrive together");
+		await expect(list.locator("[data-queue-policy]")).toHaveCount(0);
 		expect((await geometry()).box).toBe(empty.box);
 
-		// Steer now: stock promotes the follow-up into the steering lane.
-		await list.getByRole("button", { name: "Steer now: later one" }).click();
+		// Send now: stock promotes the follow-up into the steering lane.
+		await list.getByRole("button", { name: "Send now: later one" }).click();
 		await expect(list.locator("[data-lane-head]").first()).toHaveText(/^After next step\s*3/);
 		await expect
 			.poll(() =>
