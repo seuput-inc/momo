@@ -45,7 +45,7 @@ import {
 	useRef,
 	useState,
 } from "react";
-import { ipcBackendDisplayName, ipcBackendKey, ipcBackendProviderMarkId } from "../../../../shared/account-channels";
+import { ipcBackendDisplayName, ipcBackendProviderMarkId } from "../../../../shared/account-channels";
 import { accountDisplayIdentity, findAccountModel } from "../../../../shared/accounts";
 import { useShellMode } from "../../../hooks/use-shell-mode";
 import { lazyChunk } from "../../../lib/chunk-load";
@@ -240,10 +240,7 @@ export const ComposerToolbar = memo(function ComposerToolbar({
 				? (findAccountModel(matchedAccount.cachedModels, candidateRef.modelId, candidateRef.subProvider) ??
 					findAccountModel(matchedAccount.cachedModels, candidateRef.modelId))
 				: undefined) ?? matchedAccount.cachedModels[0];
-		const backendKey = ipcBackendKey(matchedAccount.backend);
-		const disambiguate =
-			enabledRegistered.filter(account => ipcBackendKey(account.backend) === backendKey).length > 1;
-		return { account: matchedAccount, model: matchedModel ?? null, disambiguate };
+		return { account: matchedAccount, model: matchedModel ?? null };
 	}, [localAccountsActive, accountsLoaded, enabledRegistered, activeTabId, selectionByTab, defaultCoordinator]);
 
 	/** Agent `stt.enabled` setting: microphone dictation button in the composer. */
@@ -299,13 +296,9 @@ export const ComposerToolbar = memo(function ComposerToolbar({
 	const rawChipLabel = chipProvider
 		? chipModelName(apiKeyRoute ? { id: "anthropic", name: "Claude" } : chipProvider, modelLabel)
 		: modelLabel;
-	// Show the model name FIRST so long account labels never truncate the active model in the closed pill.
-	const chipAccount = activeCoordinator?.disambiguate ? coordinatorIdentity : null;
-	const routeLabel = activeCoordinator
-		? `${modelLabel} · ${coordinatorIdentity}`
-		: apiKeyRoute
-			? t("modelPicker.apiModel", { model: modelLabel })
-			: modelLabel;
+	// Accounts of one provider pool and rotate on their own, so the chip names the model and the thinking level only:
+	// no account label or email (#54).
+	const routeLabel = apiKeyRoute ? t("modelPicker.apiModel", { model: modelLabel }) : modelLabel;
 	const hasActiveModel = Boolean(!accountsPending && (activeCoordinator || (model && !settingUp && !accountsApi)));
 	const thinking = useThinkingSelector();
 	const chipThinking = thinking === "auto" && supportsThinking ? t("input.thinking.name.auto") : thinkingName;
@@ -638,7 +631,6 @@ export const ComposerToolbar = memo(function ComposerToolbar({
 								: apiKeyRoute
 									? t("modelPicker.apiModel", { model: rawChipLabel })
 									: rawChipLabel}
-							{chipAccount && <span className="omp-composer-model-account"> · {chipAccount}</span>}
 						</span>
 						{!noRegisteredAccounts && hasActiveModel && supportsThinking && (
 							<span aria-hidden className="omp-composer-effort shrink-0 font-normal text-(--sc-text-subtle)">
