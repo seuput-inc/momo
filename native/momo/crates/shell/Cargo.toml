@@ -140,7 +140,6 @@ all = { level = "deny", priority = -1 }
 
 # Same release profile as the core workspace. CEF needs no change: its code is in libcef.dll, not in this binary.
 [profile.release]
-lto = "fat"
-codegen-units = 1
+lto = "thin"
 strip = true
 opt-level = "s"
