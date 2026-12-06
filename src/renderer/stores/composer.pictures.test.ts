@@ -53,14 +53,45 @@ describe("composer picture slots", () => {
 		store.getState().restorePictureRefs([x, y]);
 		store.getState().resolvePictureRef(x, null);
 
-		expect(store.getState().attachImages([picture("AQ==", "shot.png"), picture("AA==", "other.png")])).toBe(1);
+		expect(store.getState().attachImages([picture("AQ==", "shot.png"), picture("AA==", "other.png")])).toEqual({
+			duplicates: 1,
+			references: ["[Image #2]"],
+		});
 		expect(store.getState().pictureSlots).toEqual([
 			picture("AA=="),
 			picture("AQ==", "shot.png"),
 			{ ref: y, status: "pending" },
 		]);
-		expect(store.getState().attachImages([picture("Ag==", "new.png")])).toBe(0);
+		expect(store.getState().attachImages([picture("Ag==", "new.png")])).toEqual({
+			duplicates: 0,
+			references: ["[Image #4]"],
+		});
 		expect(store.getState().pictureSlots.at(-1)).toEqual(picture("Ag==", "new.png"));
+	});
+
+	it("reuses a missing slot's reference and removes only recognized markers when the strip clears", () => {
+		const store = createComposerStore();
+		const a = ref("a");
+		store.getState().restorePictureRefs([a]);
+		store.getState().resolvePictureRef(a, null);
+		store.getState().setDraft("see [Image #1] and [Image #12]");
+		expect(store.getState().attachImages([picture("QQ==", a.name)]).references).toEqual([]);
+		store.getState().removePictures();
+		expect(store.getState().draft).toBe("see and [Image #12]");
+		expect(store.getState().pictureSlots).toEqual([]);
+	});
+
+	it("offsets each restored message's references by the pictures already in the draft", () => {
+		const store = createComposerStore();
+		const images = ["a", "b", "c"].map(data => picture(data));
+		store.getState().setImages([images[0]]);
+		store.getState().setDraft("draft [Image #1]");
+		store.getState().mergeQueuedDrafts([
+			{ text: "one [Image #1]", images: [images[1]] },
+			{ text: "two [Image #1]", images: [images[2]] },
+		]);
+		expect(store.getState().draft).toBe("one [Image #2]\n\ntwo [Image #3]\n\ndraft [Image #1]");
+		expect(store.getState().images).toEqual(images);
 	});
 
 	it("keeps unread places where they are when the ready pictures change, and a list replaces them all", () => {

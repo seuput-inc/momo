@@ -48,16 +48,44 @@ function withReady(slots: readonly DraftPictureSlot[], ready: readonly ComposerI
 	return [...kept, ...left];
 }
 
-/**
- * Pictures attached to the draft: the same bytes twice are one, and a picture whose name an unread saved one
- * has takes that one's place (the first such, only). Returns the slots and how many were dropped as duplicates.
- */
-function attachToSlots(
-	slots: readonly DraftPictureSlot[],
-	added: readonly ComposerImage[],
-): { slots: DraftPictureSlot[]; duplicates: number } {
+const imageReference = (number: number) => `[Image #${number}]`;
+
+/** Rewrite complete references to this draft's own pictures, leaving the surrounding prose intact. */
+function mapPictureReferences(text: string, count: number, map: (number: number) => number | null): string {
+	return text.replace(/\[Image #([1-9]\d*)\]( ?)/g, (token, digits, space) => {
+		const number = Number(digits);
+		if (number > count) return token;
+		const next = map(number);
+		return next === null ? "" : imageReference(next) + space;
+	});
+}
+
+export function offsetPictureReferences(text: string, count: number, offset: number): string {
+	return count > 0 && offset > 0 ? mapPictureReferences(text, count, number => number + offset) : text;
+}
+
+/** The restored pictures follow the ones already in the draft, in message order. */
+function mergeQueuedDrafts(state: ComposerStore, items: readonly Pick<RestoredQueueItem, "text" | "images">[]) {
+	const added: ComposerImage[] = [];
+	const parts: string[] = [];
+	for (const item of items) {
+		if (item.text.trim())
+			parts.push(offsetPictureReferences(item.text, item.images.length, state.pictureSlots.length + added.length));
+		added.push(...item.images);
+	}
+	return {
+		draft: parts.length ? prependToDraft(parts.join("\n\n"), state.draft) : state.draft,
+		images: [...state.images, ...added],
+		pictureSlots: [...state.pictureSlots, ...added],
+		stopArmedAt: null,
+	};
+}
+
+/** A duplicate stays put and a saved picture attached again by name takes its original place. */
+function attachToSlots(slots: readonly DraftPictureSlot[], added: readonly ComposerImage[], draft: string) {
 	const next = [...slots];
 	const seen = new Set(readyOf(slots).map(image => image.content.data));
+	const references: string[] = [];
 	let duplicates = 0;
 	for (const image of added) {
 		if (seen.has(image.content.data)) {
@@ -68,8 +96,10 @@ function attachToSlots(
 		const at = image.name ? next.findIndex(slot => !isReadyPicture(slot) && slot.ref.name === image.name) : -1;
 		if (at === -1) next.push(image);
 		else next[at] = image;
+		const reference = imageReference(at === -1 ? next.length : at + 1);
+		if (at === -1 || !draft.includes(reference)) references.push(reference);
 	}
-	return { slots: next, duplicates };
+	return { slots: next, duplicates, references };
 }
 
 /** How long the first Esc of a stop (or of a draft's clear) waits for its second. */
@@ -157,6 +187,7 @@ export interface ComposerStore {
 	clearRestored: () => void;
 	/** Move held entries (all, or one) into the field: text ahead of the draft, blank-line separated; pictures join the strip. */
 	restoreHeldToDraft: (id?: string) => void;
+	mergeQueuedDrafts: (items: readonly Pick<RestoredQueueItem, "text" | "images">[]) => void;
 	/** A tray registers while mounted; the count keeps two panes of one store from unregistering each other. */
 	setRestoredTrayMounted: (mounted: boolean) => void;
 	/** The field takes over a queued message (snapshotting the draft and pictures it held). */
@@ -183,8 +214,9 @@ export interface ComposerStore {
 	 */
 	setImages: (next: ComposerImage[] | ((current: ComposerImage[]) => ComposerImage[])) => void;
 	setPictureSlots: (next: DraftPictureSlot[] | ((current: DraftPictureSlot[]) => DraftPictureSlot[])) => void;
-	/** Attach pictures (see {@link attachToSlots}); returns how many were already attached. */
-	attachImages: (added: readonly ComposerImage[]) => number;
+	/** Attach pictures (see {@link attachToSlots}); returns duplicates and the references to insert at the caret. */
+	attachImages: (added: readonly ComposerImage[]) => { duplicates: number; references: string[] };
+	removePictures: (slot?: DraftPictureSlot) => void;
 	/** Put a saved draft's pictures in the strip as unread places, at once; a ref already there is not added twice. */
 	restorePictureRefs: (refs: readonly DraftPictureRef[]) => void;
 	/**
@@ -228,20 +260,14 @@ export const createComposerStore = () =>
 			})),
 		dropRestored: id => set(state => ({ restoredQueue: state.restoredQueue.filter(item => item.id !== id) })),
 		clearRestored: () => set({ restoredQueue: [] }),
+		mergeQueuedDrafts: items => set(state => mergeQueuedDrafts(state, items)),
 		restoreHeldToDraft: id =>
 			set(state => {
 				const taken = state.restoredQueue.filter(item => id === undefined || item.id === id);
 				if (taken.length === 0) return state;
-				const text = taken
-					.map(item => item.text)
-					.filter(part => part.trim())
-					.join("\n\n");
 				return {
 					restoredQueue: state.restoredQueue.filter(item => !taken.includes(item)),
-					draft: text ? prependToDraft(text, state.draft) : state.draft,
-					images: [...state.images, ...taken.flatMap(item => item.images)],
-					pictureSlots: [...state.pictureSlots, ...taken.flatMap(item => item.images)],
-					stopArmedAt: null,
+					...mergeQueuedDrafts(state, taken),
 				};
 			}),
 		setRestoredTrayMounted: mounted =>
@@ -294,10 +320,22 @@ export const createComposerStore = () =>
 				return { pictureSlots, images: readyOf(pictureSlots) };
 			}),
 		attachImages: added => {
-			const { slots, duplicates } = attachToSlots(get().pictureSlots, added);
+			const { pictureSlots, draft } = get();
+			const { slots, duplicates, references } = attachToSlots(pictureSlots, added, draft);
 			if (duplicates < added.length) set({ pictureSlots: slots, images: readyOf(slots) });
-			return duplicates;
+			return { duplicates, references };
 		},
+		removePictures: slot =>
+			set(state => {
+				const at = slot ? state.pictureSlots.indexOf(slot) : -1;
+				if (slot && at < 0) return state;
+				const pictureSlots = slot ? state.pictureSlots.filter(item => item !== slot) : [];
+				const draft = mapPictureReferences(state.draft, state.pictureSlots.length, number => {
+					if (!slot || number === at + 1) return null;
+					return number > at + 1 ? number - 1 : number;
+				});
+				return { draft, pictureSlots, images: readyOf(pictureSlots), stopArmedAt: null };
+			}),
 		restorePictureRefs: refs =>
 			set(state => {
 				const held = new Set(

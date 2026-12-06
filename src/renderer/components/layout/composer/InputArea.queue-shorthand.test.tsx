@@ -44,6 +44,7 @@ import { useToastStore } from "../../../stores/toast";
 import { useUiStore } from "../../../stores/ui";
 import { type FakeMic, FakeStream, installFakeMic, uninstallFakeMic } from "../../../test-support/dictation";
 import { InputArea } from "./InputArea";
+import * as imageUtils from "./input-area-utils";
 import { clearMentionFiles } from "./input-area-utils";
 
 const { document, window, Event, CustomEvent, HTMLElement, Node } = parseHTML("<html><body></body></html>");
@@ -1271,6 +1272,52 @@ describe("InputArea file intake", () => {
 		await flush();
 		expect(useComposerStore.getState().draft).toBe('@docs/spec.pdf @"/Users/me/My Deck.pptx" @src ');
 	});
+
+	it.each(["drop", "paste", "pick"])(
+		"numbers a %s at the caret and keeps references in send order after a middle removal",
+		async source => {
+			await mount(true);
+			vi.spyOn(imageUtils, "fileToImage").mockImplementation(async file => {
+				const data = btoa(await file.text());
+				return { content: { type: "image", mimeType: file.type, data }, preview: `data:image/png;base64,${data}` };
+			});
+			await typeInto(findTextarea(), "compare these");
+			Object.assign(findTextarea(), { selectionStart: 7, selectionEnd: 7 });
+			const pictures = ["a", "b", "b", "c"].map(name => new File([name], `${name}.png`, { type: "image/png" }));
+			await act(async () => {
+				if (source === "drop") return dropFiles(pictures);
+				if (source === "paste") {
+					const { onPaste } = reactProps<{ onPaste: (event: object) => void }>(findTextarea());
+					onPaste({ clipboardData: { files: pictures, getData: () => "" }, preventDefault() {} });
+				} else {
+					const input = document.querySelector('input[type="file"]');
+					const { onChange } = reactProps<{ onChange: (event: object) => void }>(input);
+					onChange({ target: { files: pictures, value: "" } });
+				}
+			});
+			await flush();
+			expect(useComposerStore.getState().draft).toBe("compare [Image #1] [Image #2] [Image #3] these");
+			const strip = document.querySelector(".omp-attach-strip");
+			const labels = () =>
+				Array.from(
+					strip?.querySelectorAll("[data-strip-item] span[aria-hidden]") ?? [],
+					el => el.textContent,
+				).filter(text => text?.startsWith("#"));
+			expect(labels()).toEqual(["#1", "#2", "#3"]);
+			await click(strip?.querySelectorAll("[data-strip-remove]")[1] as unknown as TestElement);
+			expect(labels()).toEqual(["#1", "#2"]);
+			await pressEnter(findTextarea());
+			await flush();
+			expect(prompt).toHaveBeenCalledWith(
+				"compare [Image #1] [Image #2] these",
+				["a", "c"].map(value => ({
+					type: "image",
+					mimeType: "image/png",
+					data: btoa(value),
+				})),
+			);
+		},
+	);
 
 	it("attaches a dropped picture stock cannot convert for the model as a file, with no warning", async () => {
 		await mountWithPaths({ "IMG_0001.HEIC": "/Users/me/Pictures/IMG_0001.HEIC" });

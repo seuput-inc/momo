@@ -300,17 +300,8 @@ export function restoreAbortedQueue(
 		images: toImages(entry.images),
 		...(kept ? { kept } : {}),
 	}));
-	if (composer.restoredTrayMounted > 0) {
-		composer.holdRestored(items);
-	} else {
-		const queuedText = items
-			.map(item => item.text)
-			.filter(text => text.trim())
-			.join("\n\n");
-		if (queuedText) composer.setDraft(current => [queuedText, current].filter(text => text.trim()).join("\n\n"));
-		const images = items.flatMap(item => item.images);
-		if (images.length > 0) composer.setImages(current => [...current, ...images]);
-	}
+	if (composer.restoredTrayMounted > 0) composer.holdRestored(items);
+	else composer.mergeQueuedDrafts(items);
 	if (restored.truncated) toast({ variant: "warning", message: translate("input.queueRestore.truncated") });
 	else if (restored.imagesDropped) {
 		toast({ variant: "warning", message: translate("input.queueRestore.imagesDropped") });
