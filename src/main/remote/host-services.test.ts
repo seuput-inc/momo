@@ -431,6 +431,18 @@ const PROVIDER_VIEW: CustomProviderView = {
 	builtin: false,
 };
 
+it("routes Mac permission actions to this host and rejects unknown permissions", async () => {
+	const macPermissions = { status: vi.fn(async () => null), request: vi.fn(async () => null) };
+	const { services } = setup(60_000, { macPermissions });
+	const conn = new FakeConnection(peer("device-x"));
+	await services.call(conn.peer, "macPermissions.status", {}, conn);
+	expect(macPermissions.status).toHaveBeenCalledOnce();
+	await services.call(conn.peer, "macPermissions.request", { permission: "microphone", paneOnly: true }, conn);
+	expect(macPermissions.request).toHaveBeenCalledWith("microphone", true);
+	await expect(services.call(conn.peer, "macPermissions.request", { permission: "unknown" }, conn)).rejects.toThrow();
+	expect(macPermissions.request).toHaveBeenCalledOnce();
+});
+
 it("closes a fresh hosted bot tab and tells only the device that holds it", async () => {
 	const { services, sidecars } = setup();
 	const conn = new FakeConnection(peer("peer"));
@@ -489,6 +501,7 @@ function setup(graceMs = 60_000, extra: Partial<HostServicesDeps> = {}) {
 		agentHidden: () => new Set(["/hidden/session.jsonl"]),
 		renameStoredSession,
 		defaultWorkspace: () => workDir,
+		macPermissions: { status: async () => null, request: async () => null },
 		launchProfiles: { launchProfile: () => ({}), updateLaunchProfile: () => ({}) },
 		machine,
 		localTabs: local.localTabs,

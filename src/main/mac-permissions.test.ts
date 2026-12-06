@@ -39,6 +39,7 @@ function mac(overrides: Partial<MacPermissionDeps> = {}, stored: Record<string, 
 		},
 		accessibilityTrusted,
 		screenGranted: () => granted.screen,
+		nativePermission: async () => null,
 		openPane: async url => {
 			panes.push(url);
 		},
@@ -50,9 +51,9 @@ function mac(overrides: Partial<MacPermissionDeps> = {}, stored: Record<string, 
 describe("MacPermissions.status", () => {
 	it("reads the engine's own view from a fresh agent-desktop, so a switch just turned on reads granted", async () => {
 		const m = mac();
-		expect(await m.permissions.status()).toEqual({ accessibility: true, screen: false });
+		expect(await m.permissions.status()).toMatchObject({ accessibility: true, screen: false });
 		m.granted.screen = true;
-		expect(await m.permissions.status()).toEqual({ accessibility: true, screen: true });
+		expect(await m.permissions.status()).toMatchObject({ accessibility: true, screen: true });
 		expect(m.runs).toEqual([
 			[AGENT_DESKTOP, "permissions"],
 			[AGENT_DESKTOP, "permissions"],
@@ -61,15 +62,32 @@ describe("MacPermissions.status", () => {
 
 	it("falls back to Electron's reading without agent-desktop, or when its answer is no envelope", async () => {
 		const missing = mac({ agentDesktop: async () => null, screenGranted: () => true });
-		expect(await missing.permissions.status()).toEqual({ accessibility: true, screen: true });
+		expect(await missing.permissions.status()).toMatchObject({ accessibility: true, screen: true });
 		const garbled = mac({ run: async () => "not json", screenGranted: () => true });
-		expect(await garbled.permissions.status()).toEqual({ accessibility: true, screen: true });
+		expect(await garbled.permissions.status()).toMatchObject({ accessibility: true, screen: true });
 		const failing = mac({
 			run: async () => {
 				throw new Error("timed out");
 			},
 		});
-		expect(await failing.permissions.status()).toEqual({ accessibility: true, screen: false });
+		expect(await failing.permissions.status()).toMatchObject({ accessibility: true, screen: false });
+	});
+
+	it("preserves each known grant when another probe cannot report its state", async () => {
+		const m = mac({
+			run: async () => envelope("unknown", "granted"),
+			accessibilityTrusted: () => {
+				throw new Error("shell unavailable");
+			},
+			nativePermission: async permission => permission === "microphone",
+		});
+		expect(await m.permissions.status()).toMatchObject({
+			accessibility: null,
+			screen: true,
+			microphone: true,
+			notifications: false,
+		});
+		expect(await m.permissions.askMissing()).toEqual([]);
 	});
 
 	it("is null on Windows, which has no such permissions", async () => {
@@ -78,6 +96,50 @@ describe("MacPermissions.status", () => {
 		expect(await m.permissions.askMissing()).toEqual([]);
 		expect(await m.permissions.request("screen")).toBeNull();
 		expect(m.runs).toEqual([]);
+	});
+});
+
+describe("device permissions", () => {
+	it("reads microphone and notification grants without prompting, leaving manual checks unknown", async () => {
+		const nativePermission = vi.fn(async (permission: string) => permission === "microphone");
+		const m = mac({ nativePermission });
+		expect(await m.permissions.status()).toEqual({
+			accessibility: true,
+			screen: false,
+			microphone: true,
+			notifications: false,
+			full_disk_access: null,
+			files_and_folders: null,
+			automation: null,
+		});
+		expect(nativePermission.mock.calls).toEqual([
+			["microphone", false],
+			["notifications", false],
+		]);
+		nativePermission.mockClear();
+		await m.permissions.askMissing();
+		expect(nativePermission).not.toHaveBeenCalled();
+	});
+
+	it("requests microphone and notifications individually, and opening a pane alone never prompts", async () => {
+		const nativePermission = vi.fn(async () => true);
+		const m = mac({ nativePermission });
+		for (const permission of ["microphone", "notifications"] as const) {
+			await m.permissions.request(permission);
+			expect(nativePermission).toHaveBeenCalledWith(permission, true);
+		}
+		nativePermission.mockClear();
+		await m.permissions.request("microphone", true);
+		await m.permissions.request("notifications", true);
+		await m.permissions.request("screen", true);
+		expect(nativePermission.mock.calls).not.toContainEqual(["microphone", true]);
+		expect(nativePermission.mock.calls).not.toContainEqual(["notifications", true]);
+		expect(m.runs).not.toContainEqual([AGENT_DESKTOP, "permissions", "--request"]);
+		expect(m.panes).toEqual([
+			"x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone",
+			"x-apple.systempreferences:com.apple.Notifications-Settings.extension",
+			"x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
+		]);
 	});
 });
 
@@ -138,7 +200,7 @@ describe("MacPermissions.askMissing (launch)", () => {
 describe("MacPermissions.request (the person's button)", () => {
 	it("asks again even after a decline, opens the pane with the switch and reads the state afresh", async () => {
 		const m = mac({}, { [MAC_PERMISSIONS_REQUESTED_PREF]: ["screen"] });
-		expect(await m.permissions.request("screen")).toEqual({ accessibility: true, screen: false });
+		expect(await m.permissions.request("screen")).toMatchObject({ accessibility: true, screen: false });
 		expect(m.runs).toEqual([
 			[AGENT_DESKTOP, "permissions", "--request"],
 			[AGENT_DESKTOP, "permissions"],

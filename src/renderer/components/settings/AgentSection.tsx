@@ -9,7 +9,6 @@ import { DictationRows } from "./DictationRows";
 import { EccRow } from "./EccRow";
 import { IdleStopRow } from "./IdleStopRow";
 import { JudgeAssistRow } from "./JudgeAssistRow";
-import { MacPermissionRows } from "./MacPermissionRows";
 import { NextPromptRow } from "./NextPromptRow";
 import { OwnedSchemaSettings, useOwnedSchemaGroups } from "./OwnedSchemaSettings";
 import { PreviewMemorySaverRows } from "./PreviewMemorySaverRows";
@@ -69,7 +68,6 @@ export function AgentSection() {
 				<EccRow />
 				<DefaultBrowserRow />
 				<ComputerUseRow />
-				<MacPermissionRows />
 				<IdleStopRow />
 			</SettingsSection>
 			<SettingsSection id="settings-agent-modes" title={t("settings.agent.modes")}>

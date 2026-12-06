@@ -7858,20 +7858,37 @@ export const en: Record<string, string> = {
 	"settings.gui.computerUseMissing": "Built-in computer use · agent-desktop missing",
 	"settings.gui.computerUseVersion": "agent-desktop {version}",
 	"settings.gui.computerUseInstalled": "agent-desktop installed",
+	"settings.section.devicePermissions": "Device permissions",
+	"macPermissions.instructions": "Review access before working remotely. Approve requests on the selected Mac.",
+	"macPermissions.missing": "Not approved",
+	"macPermissions.unknown": "Check in Settings",
+	"macPermissions.openSettings": "Open System Settings",
+	"macPermissions.openFailed": "Couldn’t open System Settings",
+	"macPermissions.readFailed": "Couldn’t read permissions from this Mac. Try refreshing.",
+	"macPermissions.full_disk_access": "Full Disk Access",
+	"macPermissions.full_disk_accessDesc":
+		"Lets file tools read protected data on this Mac. Check Momo’s switch in System Settings.",
+	"macPermissions.files_and_folders": "Files and Folders",
+	"macPermissions.files_and_foldersDesc":
+		"Allows work in folders such as Desktop and Documents. Review access for each folder.",
+	"macPermissions.automation": "Automation",
+	"macPermissions.automationDesc":
+		"Lets Momo send Apple events to other apps. macOS asks the first time each app is controlled.",
+	"macPermissions.microphone": "Microphone",
+	"macPermissions.microphoneDesc": "Enables dictation using the microphone on this Mac.",
+	"macPermissions.notifications": "Notifications",
+	"macPermissions.notificationsDesc": "Shows alerts on this Mac when a remote task finishes or needs your attention.",
 	"macPermissions.accessibility": "Accessibility",
-	"macPermissions.accessibilityDesc":
-		"macOS permission for computer use to click and type in apps on this Mac. Allow… asks macOS and opens the pane; turn on Momo there.",
+	"macPermissions.accessibilityDesc": "Lets the agent click and type in apps on this Mac during a remote session.",
 	"macPermissions.screen": "Screen & System Audio Recording",
-	"macPermissions.screenDesc":
-		"macOS permission for computer use to take screenshots of apps on this Mac. Allow… asks macOS and opens the pane; turn on Momo there.",
+	"macPermissions.screenDesc": "Lets the agent see apps on this Mac when taking screenshots for a remote session.",
 	"macPermissions.allowed": "Allowed",
 	"macPermissions.allow": "Allow…",
 	"macPermissions.requestFailed": "Couldn't ask macOS for the permission",
 	"macPermissions.fixTitle":
 		"This step needs a macOS permission. Allow it, turn on Momo in the pane that opens, then come back.",
 	"macPermissions.fixDone": "Allowed. Ask the agent to try again.",
-	"macPermissions.otherComputer":
-		"This session runs on another computer: allow the permission there, in Settings › Agent behavior.",
+	"macPermissions.otherComputer": "Select this session’s Mac in Settings and open Device permissions.",
 	"settings.gui.autoPreviewDevServer": "Open dev servers in Preview",
 	"settings.gui.autoOpenChanges": "Open Changes after edits",
 	"settings.gui.agentControl": "Momo control tools",

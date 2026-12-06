@@ -1055,8 +1055,9 @@ export function createOmpApi(transport: OmpTransport, native?: OmpApi["windowChr
 				transport.invoke(IPC_COMMANDS.DEFAULT_BROWSER_INSTALL_RELAY, {
 					browser,
 				} satisfies IpcInstallBrowserRelayPayload),
-			macPermissionsStatus: () => transport.invoke(IPC_COMMANDS.MAC_PERMISSIONS_STATUS),
-			requestMacPermission: permission => transport.invoke(IPC_COMMANDS.MAC_PERMISSIONS_REQUEST, { permission }),
+			macPermissionsStatus: device => transport.invoke(IPC_COMMANDS.MAC_PERMISSIONS_STATUS, { device }),
+			requestMacPermission: (permission, options) =>
+				transport.invoke(IPC_COMMANDS.MAC_PERMISSIONS_REQUEST, { permission, ...options }),
 			updateLaunchProfile: (cwd, patch, device) =>
 				transport.invoke(IPC_COMMANDS.PREFS_UPDATE_LAUNCH_PROFILE, { cwd, patch, device }),
 			updateSidebar: change => transport.invoke(IPC_COMMANDS.PREFS_UPDATE_SIDEBAR, change),

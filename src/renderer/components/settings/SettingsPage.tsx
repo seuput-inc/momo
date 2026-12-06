@@ -20,6 +20,7 @@ import {
 	BotMessageSquare,
 	Brain,
 	CalendarClock,
+	Fingerprint,
 	FolderOpen,
 	HardDriveDownload,
 	Keyboard,
@@ -41,6 +42,7 @@ import { useBotsAvailable } from "../../lib/bots-source";
 import { useLang, useT } from "../../lib/i18n";
 import { isImeKeyEvent } from "../../lib/ime";
 import { PLATFORM } from "../../lib/keymap";
+import { chromePlatform } from "../../lib/window-chrome";
 import { type FocusedHost, useFocusedHost } from "../../stores/remote";
 import { useSessionStore } from "../../stores/session";
 import { useUiStore } from "../../stores/ui";
@@ -64,6 +66,7 @@ import { GeneralSection } from "./GeneralSection";
 import { KeyboardSection } from "./KeyboardSection";
 import { LaunchProfileSection } from "./LaunchSettings";
 import { MachineSetupSection } from "./MachineSetupSection";
+import { MacPermissionRows } from "./MacPermissionRows";
 import { MobileWebSection } from "./MobileWebSection";
 import { MemorySection } from "./memory/MemorySection";
 import { OtherExtensionIds } from "./OtherExtensionIds";
@@ -85,6 +88,7 @@ import {
 	resolveSettingsTarget,
 	SECTION_SCOPE,
 	SETTINGS_NAV,
+	SETTINGS_SECTION_IDS,
 	type SettingsSectionId,
 } from "./settings-catalog";
 import { SettingsDataProvider, useSettingsDataLoader } from "./settings-data";
@@ -112,6 +116,7 @@ const SECTION_ICONS: Record<SettingsSectionId, LucideIcon> = {
 	accounts: KeyRound,
 	orchestration: Workflow,
 	permissions: ShieldCheck,
+	devicePermissions: Fingerprint,
 	agent: Sparkles,
 	tools: Blocks,
 	workspace: FolderOpen,
@@ -188,8 +193,27 @@ export function SettingsPage() {
 	const sidecarStatus = useSessionStore(state => state.status);
 	// A slow start's stderr tail is no failure: the connection row reads it as still starting.
 	const sidecarError = useSessionStore(state => (state.sidecarSlow ? null : state.sidecarError));
-	const { section, sub } = resolveSettingsTarget(settingsTab);
+	const target = resolveSettingsTarget(settingsTab);
 	const host = useFocusedHost();
+	const viewerPlatform = chromePlatform();
+	const [webHostPlatform, setWebHostPlatform] = useState<string>();
+	useEffect(() => {
+		if (viewerPlatform !== "web") return;
+		let live = true;
+		window.omp.system
+			.info()
+			.then(info => {
+				if (live) setWebHostPlatform(info.platform);
+			})
+			.catch(() => {});
+		return () => {
+			live = false;
+		};
+	}, [viewerPlatform]);
+	const localPlatform = viewerPlatform === "web" ? webHostPlatform : viewerPlatform;
+	const showDevicePermissions = (host ? host.platform : localPlatform) === "darwin";
+	const section = target.section === "devicePermissions" && !showDevicePermissions ? "general" : target.section;
+	const sub = section === target.section ? target.sub : undefined;
 	const botsAvailable = useBotsAvailable();
 	// An unreachable host's sections show its offline notice instead of the connection banners.
 	const hostOffline = host !== undefined && !host.online;
@@ -327,9 +351,21 @@ export function SettingsPage() {
 				return translated === key ? (tabs.find(tab => tab.id === tabId)?.label ?? tabId) : translated;
 			},
 			schemaLabel: (entry: SettingEntry) => schemaSettingText(lang, entry.path)?.label ?? entry.label ?? entry.path,
-			hiddenSections: advancedHidden ? ["advanced"] : undefined,
+			hiddenSections: SETTINGS_SECTION_IDS.filter(
+				id => (id === "advanced" && advancedHidden) || (id === "devicePermissions" && !showDevicePermissions),
+			),
 		});
-	}, [query, filterInPlace, data.schema, data.sidecarReady, data.values, lang, t, advancedHidden]);
+	}, [
+		query,
+		filterInPlace,
+		data.schema,
+		data.sidecarReady,
+		data.values,
+		lang,
+		t,
+		advancedHidden,
+		showDevicePermissions,
+	]);
 
 	const sectionTitle = t(`settings.section.${section}`);
 	const toolsTab: ExtensionsTab | PluginsTab =
@@ -365,6 +401,8 @@ export function SettingsPage() {
 						/>
 					</Suspense>
 				);
+			case "devicePermissions":
+				return <MacPermissionRows key={host?.deviceId ?? "local"} device={host?.deviceId} />;
 			case "permissions":
 				return (
 					<>
@@ -535,7 +573,10 @@ export function SettingsPage() {
 											</div>
 											{group.items
 												.filter(
-													id => (id !== "advanced" || !advancedHidden) && (id !== "bots" || botsAvailable),
+													id =>
+														(id !== "advanced" || !advancedHidden) &&
+														(id !== "bots" || botsAvailable) &&
+														(id !== "devicePermissions" || showDevicePermissions),
 												)
 												.map(id => {
 													const Icon = SECTION_ICONS[id];

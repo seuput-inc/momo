@@ -394,6 +394,63 @@ pub fn accessibility_trusted(prompt: bool) -> bool {
     }
 }
 
+#[link(name = "AVFoundation", kind = "framework")]
+unsafe extern "C" {
+    static AVMediaTypeAudio: *mut AnyObject;
+}
+
+fn microphone_authorized(status: isize) -> Option<bool> {
+    match status {
+        0..=2 => Some(false), // not determined, restricted, denied
+        3 => Some(true),
+        _ => None,
+    }
+}
+
+pub fn microphone_permission(request: bool, reply: impl Fn(Option<bool>) + Send + Sync + 'static) {
+    // SAFETY: AVMediaTypeAudio is AVFoundation's NSString constant.
+    let status: isize = unsafe {
+        msg_send![class!(AVCaptureDevice), authorizationStatusForMediaType: AVMediaTypeAudio]
+    };
+    if request && status == 0 {
+        // macOS terminates apps that ask without a usage description (e.g. an unpackaged development run).
+        let bundle: *mut AnyObject = unsafe { msg_send![class!(NSBundle), mainBundle] };
+        let usage: *mut AnyObject = unsafe {
+            msg_send![bundle, objectForInfoDictionaryKey: nsstring(c"NSMicrophoneUsageDescription")]
+        };
+        if usage.is_null() {
+            reply(None);
+            return;
+        }
+        let done =
+            RcBlock::new(move |granted: objc2::runtime::Bool| reply(Some(granted.as_bool())));
+        let _: () = unsafe {
+            msg_send![class!(AVCaptureDevice), requestAccessForMediaType: AVMediaTypeAudio, completionHandler: &*done]
+        };
+    } else {
+        reply(microphone_authorized(status));
+    }
+}
+
+#[cfg(test)]
+mod permission_tests {
+    use super::*;
+    #[test]
+    fn microphone_preflight_reads_a_state_without_requesting_access() {
+        let (send, received) = std::sync::mpsc::channel();
+        microphone_permission(false, move |state| send.send(state).unwrap());
+        assert!(received.try_recv().unwrap().is_some());
+    }
+
+    #[test]
+    fn microphone_authorization_states() {
+        assert_eq!(
+            (0..=4).map(microphone_authorized).collect::<Vec<_>>(),
+            [Some(false), Some(false), Some(false), Some(true), None]
+        );
+    }
+}
+
 pub fn media_access_status(media_type: &str) -> &'static str {
     if media_type == "screen" {
         // SAFETY: no arguments.

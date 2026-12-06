@@ -38,6 +38,7 @@ interface AsyncForms {
 	systemPreferences: {
 		isTrustedAccessibilityClientAsync(prompt: boolean): Promise<boolean>;
 		getMediaAccessStatusAsync(mediaType: string): Promise<string>;
+		nativeMacPermission(permission: string, request: boolean): Promise<boolean | null>;
 	};
 }
 
@@ -129,4 +130,11 @@ export function accessibilityTrusted(prompt: boolean): Promise<boolean> {
 /** `systemPreferences.getMediaAccessStatus("screen") === "granted"` (macOS). */
 export async function screenRecordingGranted(): Promise<boolean> {
 	return (await shim().systemPreferences.getMediaAccessStatusAsync("screen")) === "granted";
+}
+
+export function nativeMacPermission(
+	permission: "microphone" | "notifications",
+	request: boolean,
+): Promise<boolean | null> {
+	return shim().systemPreferences.nativeMacPermission(permission, request);
 }

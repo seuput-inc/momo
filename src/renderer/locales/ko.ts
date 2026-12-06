@@ -7833,20 +7833,37 @@ export const ko: Record<string, string> = {
 	"settings.gui.computerUseMissing": "내장 컴퓨터 조작 · agent-desktop 미설치",
 	"settings.gui.computerUseVersion": "agent-desktop {version}",
 	"settings.gui.computerUseInstalled": "agent-desktop 설치됨",
+	"settings.section.devicePermissions": "기기 권한",
+	"macPermissions.instructions": "원격 작업 전에 권한을 확인하세요. 승인 요청은 선택한 Mac에 표시돼요.",
+	"macPermissions.missing": "미승인",
+	"macPermissions.unknown": "확인 필요",
+	"macPermissions.openSettings": "시스템 설정 열기",
+	"macPermissions.openFailed": "시스템 설정을 열지 못했어요",
+	"macPermissions.readFailed": "이 Mac의 권한을 읽지 못했어요. 새로고침해 주세요.",
+	"macPermissions.full_disk_access": "전체 디스크 접근 권한",
+	"macPermissions.full_disk_accessDesc":
+		"파일 도구가 이 Mac의 보호된 데이터에 접근할 때 필요해요. 시스템 설정에서 Momo의 스위치를 확인하세요.",
+	"macPermissions.files_and_folders": "파일 및 폴더",
+	"macPermissions.files_and_foldersDesc":
+		"데스크탑이나 문서 폴더에서 원격으로 작업할 때 필요해요. 폴더별로 허용 상태를 확인하세요.",
+	"macPermissions.automation": "자동화",
+	"macPermissions.automationDesc":
+		"Momo가 Apple 이벤트로 다른 앱을 제어할 때 필요해요. macOS는 각 앱을 처음 제어할 때 승인을 요청해요.",
+	"macPermissions.microphone": "마이크",
+	"macPermissions.microphoneDesc": "이 Mac의 마이크로 메시지를 받아쓸 때 필요해요.",
+	"macPermissions.notifications": "알림",
+	"macPermissions.notificationsDesc": "원격 작업이 끝나거나 응답이 필요할 때 이 Mac에 알림을 표시해요.",
 	"macPermissions.accessibility": "손쉬운 사용",
-	"macPermissions.accessibilityDesc":
-		"컴퓨터 조작이 이 Mac의 앱을 클릭하고 입력하는 데 필요한 macOS 권한이에요. ‘허용하기…’를 누르면 macOS에 요청하고 설정 화면을 열어요. 거기서 Momo를 켜 주세요.",
+	"macPermissions.accessibilityDesc": "원격 세션에서 에이전트가 이 Mac의 앱을 클릭하거나 글자를 입력할 때 필요해요.",
 	"macPermissions.screen": "화면 및 시스템 오디오 녹음",
-	"macPermissions.screenDesc":
-		"컴퓨터 조작이 이 Mac의 앱 화면을 캡처하는 데 필요한 macOS 권한이에요. ‘허용하기…’를 누르면 macOS에 요청하고 설정 화면을 열어요. 거기서 Momo를 켜 주세요.",
+	"macPermissions.screenDesc": "원격 세션에서 에이전트가 스크린샷으로 이 Mac의 앱 화면을 확인할 때 필요해요.",
 	"macPermissions.allowed": "허용됨",
 	"macPermissions.allow": "허용하기…",
 	"macPermissions.requestFailed": "macOS에 권한을 요청하지 못했어요",
 	"macPermissions.fixTitle":
 		"이 단계에는 macOS 권한이 필요해요. ‘허용하기…’를 누르고, 열리는 화면에서 Momo를 켠 뒤 돌아오세요.",
 	"macPermissions.fixDone": "허용됐어요. 에이전트에게 다시 시도하라고 해 주세요.",
-	"macPermissions.otherComputer":
-		"이 세션은 다른 컴퓨터에서 실행돼요. 그 컴퓨터의 설정 › 에이전트 동작에서 권한을 허용해 주세요.",
+	"macPermissions.otherComputer": "설정에서 이 세션의 Mac을 선택한 뒤 기기 권한을 열어 주세요.",
 	"settings.gui.autoPreviewDevServer": "개발 서버를 미리보기로 열기",
 	"settings.gui.autoOpenChanges": "편집 뒤 변경 사항 열기",
 	"settings.gui.agentControl": "Momo 조작 도구",
