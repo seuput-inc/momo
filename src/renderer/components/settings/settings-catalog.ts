@@ -19,6 +19,7 @@ export const SETTINGS_SECTION_IDS = [
 	"workspace",
 	"schedules",
 	"bots",
+	"devicePermissions",
 	"connections",
 	"updates",
 	"advanced",
@@ -37,7 +38,7 @@ export const SETTINGS_NAV: readonly SettingsNavGroup[] = [
 		id: "agent",
 		items: ["accounts", "orchestration", "agent", "memory", "tools", "permissions", "workspace", "schedules", "bots"],
 	},
-	{ id: "system", items: ["connections", "updates", "advanced"] },
+	{ id: "system", items: ["devicePermissions", "connections", "updates", "advanced"] },
 ];
 
 /**
@@ -61,6 +62,7 @@ export const SECTION_SCOPE: Record<SettingsSectionId, "app" | "host" | "mixed"> 
 	bots: "app",
 	// Memory runs on this computer for every omp Momo starts here: a paired host's tab never moves it.
 	memory: "app",
+	devicePermissions: "host",
 	connections: "mixed",
 	updates: "mixed",
 	advanced: "host",

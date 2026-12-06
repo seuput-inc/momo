@@ -3618,10 +3618,13 @@ export interface OmpApi {
 		defaultBrowserStatus(): Promise<AgentBrowserStatus>;
 		/** Write the omp Browser Relay extension to disk, open the browser's extensions page and show the folder. */
 		installBrowserRelay(browser: ChromiumBrowserId): Promise<IpcInstallBrowserRelayResult>;
-		/** Whether macOS grants Momo each permission computer use needs; read afresh. Null off macOS. */
-		macPermissionsStatus(): Promise<MacPermissionStatus | null>;
-		/** Ask macOS for one (its prompt shows the first time), open the pane with its switch, then read the state again. */
-		requestMacPermission(permission: MacPermission): Promise<MacPermissionStatus | null>;
+		/** Grants on this computer or the selected paired host. Null off macOS. */
+		macPermissionsStatus(device?: string): Promise<MacPermissionStatus | null>;
+		/** Request access or just open its System Settings pane, then read the target’s state again. */
+		requestMacPermission(
+			permission: MacPermission,
+			options?: { device?: string; paneOnly?: boolean },
+		): Promise<MacPermissionStatus | null>;
 		/** Another window wrote a preference. */
 		onChanged(callback: (payload: IpcPrefsChangedPayload) => void): () => void;
 	};

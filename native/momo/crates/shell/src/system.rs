@@ -84,6 +84,26 @@ pub fn handle(call: Call) {
             let trusted = native::accessibility_trusted(prompt);
             call.ok(json!({ "trusted": trusted }));
         }
+        #[cfg(target_os = "macos")]
+        "system.macPermission" => {
+            let permission = call.str("permission");
+            let request = call
+                .params
+                .get("request")
+                .and_then(serde_json::Value::as_bool)
+                == Some(true);
+            let call = std::sync::Mutex::new(Some(call));
+            let reply = move |granted: Option<bool>| {
+                if let Some(call) = call.lock().unwrap().take() {
+                    call.ok(json!({ "granted": granted }));
+                }
+            };
+            match permission.as_deref() {
+                Some("microphone") => native::microphone_permission(request, reply),
+                Some("notifications") => shell_core::sys_mac::toast::permission(request, reply),
+                _ => reply(None),
+            }
+        }
         "system.mediaAccessStatus" => {
             let media_type = call.str("mediaType").unwrap_or_default();
             let status = native::media_access_status(&media_type);

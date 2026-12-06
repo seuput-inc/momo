@@ -51,6 +51,10 @@ const SECTION_ALIASES: Record<SettingsSectionId, string[]> = {
 		"orchestration worker review fast helper roles fallback failover models compare benchmark thinking retry 오케스트레이션 워커 리뷰 폴백 페일오버 역할",
 		"모델 비교",
 	],
+	devicePermissions: [
+		"macOS accessibility screen recording full disk access files folders automation notifications microphone",
+		"손쉬운 사용 화면 기록 전체 디스크 접근 파일 폴더 자동화 알림 마이크",
+	],
 	permissions: ["permissions security approval secrets scan", "권한 보안 승인 비밀 검사"],
 	agent: ["agent behavior plan goal loop ttsr advisor compaction retry speech", "에이전트 압축 재시도 음성"],
 	tools: [

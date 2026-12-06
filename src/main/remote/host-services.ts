@@ -70,6 +70,7 @@ import {
 	ItemsV2RequestSchema,
 	parseItemsV2Reply,
 } from "../../shared/items-v2";
+import { MAC_PERMISSIONS } from "../../shared/mac-permissions";
 import { ModelSetupRequestSchema, ModelSetupResearchPickSchema } from "../../shared/model-setup";
 import {
 	isDeletableSessionPath,
@@ -126,6 +127,7 @@ import { hostOnlyCommandRefusal } from "../local/host-only";
 import { removedModeRefusal } from "../local/modes";
 import { noteTypedPrompt } from "../local/prompt-origin";
 import { answerSessionLinks, SessionLinksParams } from "../local/session-links";
+import type { MacPermissions } from "../mac-permissions";
 import type { MachineServices } from "../machine-services";
 import type { ModelWaitTracker } from "../model-wait-count";
 import { parseNativeSessionOwner, resolveNativeDeleteOwner } from "../native-session-delete";
@@ -472,6 +474,7 @@ export interface HostServicesDeps {
 	defaultWorkspace: () => string | Promise<string>;
 	/** This machine's launch profiles: its spawns read them (the core's `launchProfile`/`updateLaunchProfile`). */
 	launchProfiles: Pick<PrefsStore, "launchProfile" | "updateLaunchProfile">;
+	macPermissions: Pick<MacPermissions, "status" | "request">;
 	/** This machine's models.yml, stats server and `omp bench`. */
 	machine: MachineServices;
 	/** This computer's bots for its devices (`host.bots.*`): null until the control tools exist. */
@@ -869,6 +872,7 @@ const FsReadImageParams = z.object({
 const FsMutateParams = z.object({ ...FsRoot, mutation: z.unknown() });
 const FsSearchParams = z.object({ ...FsRoot, request: z.unknown() });
 const ListDirsParams = z.object({ path: z.string().optional(), query: z.string().max(255).optional() });
+const MacPermissionRequestParams = z.object({ permission: z.enum(MAC_PERMISSIONS), paneOnly: z.boolean().optional() });
 const LaunchProfileGetParams = z.object({ cwd: AbsolutePath });
 const LaunchProfileUpdateParams = z.object({ cwd: AbsolutePath, patch: z.record(z.string(), z.unknown()) });
 const ModelsUpsertParams = z.object({ input: CustomProviderInputSchema });
@@ -2309,6 +2313,12 @@ export class LocalHostServices implements HostServices {
 			}
 			case "workspace.default":
 				return this.#deps.defaultWorkspace();
+			case "macPermissions.status":
+				return this.#deps.macPermissions.status();
+			case "macPermissions.request": {
+				const { permission, paneOnly } = parse(MacPermissionRequestParams, method, params);
+				return this.#deps.macPermissions.request(permission, paneOnly);
+			}
 			case "launchProfile.get":
 				return this.#deps.launchProfiles.launchProfile(parse(LaunchProfileGetParams, method, params).cwd);
 			case "launchProfile.update": {

@@ -176,6 +176,7 @@ export function focusedTabDevice(): string | undefined {
 
 /** The paired host the focused tab runs on, as Settings/Usage/Stats scope to it. */
 export interface FocusedHost {
+	platform?: string;
 	deviceId: string;
 	/** Undefined while the remote state is loading or after the host was removed. */
 	name: string | undefined;
@@ -188,7 +189,7 @@ export function useFocusedHost(): FocusedHost | undefined {
 	const deviceId = useFocusedTabDevice();
 	const host = useHostView(deviceId);
 	if (deviceId === undefined) return undefined;
-	return { deviceId, name: host?.name, online: host?.state === "online" };
+	return { deviceId, platform: host?.platform, name: host?.name, online: host?.state === "online" };
 }
 
 interface RemotePickerRequest {

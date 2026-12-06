@@ -175,13 +175,71 @@ pub fn show(spec: &ToastSpec, emit: Emit) -> Result<(), String> {
             msg_send![&*post_center, addNotificationRequest: &*request, withCompletionHandler: &*done]
         };
     });
-    // UNAuthorizationOptionSound 2 | Alert 4
-    let options: usize = 2 | 4;
-    // SAFETY: the center's authorization call with an options mask and a completion block.
-    let _: () = unsafe {
-        msg_send![&*center, requestAuthorizationWithOptions: options, completionHandler: &*after_permission]
-    };
+    request_authorization(&center, &after_permission);
     Ok(())
+}
+
+fn request_authorization(center: &AnyObject, completion: &Block<dyn Fn(Bool, *mut AnyObject)>) {
+    // UNAuthorizationOptionSound | UNAuthorizationOptionAlert, shared with the Settings request.
+    let _: () = unsafe {
+        msg_send![center, requestAuthorizationWithOptions: 6usize, completionHandler: completion]
+    };
+}
+
+fn authorized(status: isize) -> Option<bool> {
+    match status {
+        0 | 1 => Some(false), // not determined, denied
+        2..=4 => Some(true),  // authorized, provisional, ephemeral
+        _ => None,
+    }
+}
+
+pub fn permission(request: bool, reply: impl Fn(Option<bool>) + Send + Sync + 'static) {
+    if !bundled() {
+        reply(None);
+        return;
+    }
+    let center = center();
+    if request {
+        let done = RcBlock::new(move |granted: Bool, error: *mut AnyObject| {
+            reply(error.is_null().then(|| granted.as_bool()));
+        });
+        request_authorization(&center, &done);
+    } else {
+        let done = RcBlock::new(move |settings: *mut AnyObject| {
+            // SAFETY: UNUserNotificationCenter provides a live UNNotificationSettings for the callback.
+            let status: isize = unsafe { msg_send![settings, authorizationStatus] };
+            reply(authorized(status));
+        });
+        let _: () =
+            unsafe { msg_send![&*center, getNotificationSettingsWithCompletionHandler: &*done] };
+    }
+}
+
+#[cfg(test)]
+mod permission_tests {
+    use super::*;
+    #[test]
+    fn an_unbundled_process_can_check_notifications_safely() {
+        let (send, received) = std::sync::mpsc::channel();
+        permission(false, move |state| send.send(state).unwrap());
+        assert_eq!(received.try_recv().unwrap(), None);
+    }
+
+    #[test]
+    fn notification_authorization_states() {
+        assert_eq!(
+            (0..=5).map(authorized).collect::<Vec<_>>(),
+            [
+                Some(false),
+                Some(false),
+                Some(true),
+                Some(true),
+                Some(true),
+                None
+            ]
+        );
+    }
 }
 
 /// Removes the notification from the screen and the notification centre; an unknown id is not an error.

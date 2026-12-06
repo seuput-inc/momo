@@ -367,6 +367,8 @@ when no item has that label; any other run answers `unsupported`.
 | `shortcut.fired` (event) | shell→Node | `{accelerator}` | CEF only |
 | `net.online` (event) | shell→Node | `{online}` | mirrors `net.isOnline()` |
 
+On macOS, `system.macPermission {permission, request}` queries or requests `microphone` or `notifications` in the signed host. Its reply is `{granted: true | false | null}`. Queries leave authorization unchanged. A null value requires checking System Settings.
+
 The system-permission calls main makes on macOS (`systemPreferences.isTrustedAccessibilityClient(prompt)`,
 `getMediaAccessStatus("screen")`) are `system.accessibilityTrusted {prompt}` → `{trusted}` and
 `system.mediaAccessStatus {mediaType}` → `{status}`; both Node → shell, answered `{trusted: false}` /

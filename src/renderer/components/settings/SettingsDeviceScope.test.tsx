@@ -33,6 +33,7 @@ Object.assign(globalThis, {
 	cancelAnimationFrame: (id: number) => clearTimeout(id),
 });
 
+let localPlatform = "darwin";
 const notConnected = { type: "response", command: "test", success: false, error: "not connected" };
 Object.assign(window as unknown as Record<string, unknown>, {
 	omp: {
@@ -44,8 +45,12 @@ Object.assign(window as unknown as Record<string, unknown>, {
 			watchTailnet: vi.fn(async () => []),
 			onTailnet: vi.fn(() => () => {}),
 		},
-		prefs: { get: vi.fn(async () => undefined), set: vi.fn(async () => {}) },
-		system: { info: vi.fn(async () => ({ deviceLanguage: "en-US" })) },
+		prefs: {
+			macPermissionsStatus: vi.fn(async () => ({ accessibility: true, screen: true })),
+			get: vi.fn(async () => undefined),
+			set: vi.fn(async () => {}),
+		},
+		system: { info: vi.fn(async () => ({ deviceLanguage: "en-US", platform: localPlatform })) },
 		sidecar: { restart: vi.fn(async () => {}) },
 		events: { onConfigUpdate: vi.fn(() => () => {}) },
 		rpc: {
@@ -63,8 +68,8 @@ Object.assign(window as unknown as Record<string, unknown>, {
 
 const HOST_ID = "host-studio";
 
-function remoteState(state: RemoteLinkState): RemoteState {
-	const hosts: HostView[] = [{ deviceId: HOST_ID, name: "Studio", state }];
+function remoteState(state: RemoteLinkState, platform?: string): RemoteState {
+	const hosts: HostView[] = [{ deviceId: HOST_ID, name: "Studio", state, platform }];
 	return {
 		tailnet: "ready",
 		host: {
@@ -84,8 +89,8 @@ function remoteState(state: RemoteLinkState): RemoteState {
 }
 
 /** One focused tab, on the paired host or on this device. */
-function focusTab(device: string | undefined, link: RemoteLinkState = "online"): void {
-	useRemoteStore.getState().apply(remoteState(link));
+function focusTab(device: string | undefined, link: RemoteLinkState = "online", platform?: string): void {
+	useRemoteStore.getState().apply(remoteState(link, platform));
 	useTabsStore.setState({
 		tabs: [{ id: "t1", cwd: "/Users/kim/app", status: "starting", kind: "agent", unreadDone: false, device }],
 		activeTabId: "t1",
@@ -122,6 +127,8 @@ afterEach(async () => {
 		root?.unmount();
 	});
 	root = null;
+	localPlatform = "darwin";
+	delete document.documentElement.dataset.platform;
 	while (document.body.firstChild) document.body.removeChild(document.body.firstChild);
 	useTabsStore.getState().reset();
 	useRemoteStore.getState().reset();
@@ -130,6 +137,30 @@ afterEach(async () => {
 });
 
 describe("Settings for a tab on a paired host", () => {
+	it.each([
+		["darwin", undefined, true],
+		["win32", undefined, false],
+		["win32", "darwin", true],
+		["darwin", "win32", false],
+	] as const)("scopes Device permissions to the target (local %s, paired %s)", async (local, paired, visible) => {
+		document.documentElement.dataset.platform = local;
+		localPlatform = local;
+		focusTab(paired ? HOST_ID : undefined, "online", paired);
+		await openSettings("devicePermissions");
+		expect(Boolean(query('[data-settings-nav="devicePermissions"]'))).toBe(visible);
+		expect(Boolean(query("#setting-gui-macPermission-accessibility"))).toBe(visible);
+		if (visible) expect(window.omp.prefs.macPermissionsStatus).toHaveBeenLastCalledWith(paired ? HOST_ID : undefined);
+	});
+
+	it.each(["darwin", "win32"])("uses the %s host’s OS on a paired web page", async platform => {
+		document.documentElement.dataset.platform = "web";
+		localPlatform = platform;
+		focusTab(undefined);
+		await openSettings("devicePermissions");
+		expect(Boolean(query('[data-settings-nav="devicePermissions"]'))).toBe(platform === "darwin");
+		expect(Boolean(query("#setting-gui-macPermission-screen"))).toBe(platform === "darwin");
+	});
+
 	it("names the host and tags this device's app sections in the nav", async () => {
 		focusTab(HOST_ID);
 		await openSettings("appearance");

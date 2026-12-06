@@ -602,7 +602,10 @@ describe("mac bundle configs", () => {
 		}
 	});
 
-	it("names the app in every privacy prompt the bundle can trigger", () => {
+	it("names the app in every privacy prompt the bundle can trigger", async () => {
+		// The signed shell gets its main bundle information from the embedded plist.
+		const shell = await parsePlistFile("native/momo/crates/tauri-shell/Info.plist");
+		expect(shell).toMatchObject({ NSMicrophoneUsageDescription: bundleInfo.PRIVACY.NSMicrophoneUsageDescription });
 		const info = bundleInfo.appInfo("1.0.0");
 		for (const key of Object.keys(bundleInfo.PRIVACY)) {
 			const value = info[key];

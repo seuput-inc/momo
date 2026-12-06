@@ -3620,11 +3620,18 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			await openExtensionsPage(browser);
 			return { dir };
 		},
-		macPermissionsStatus: () => deps.macPermissions.status(),
+		macPermissionsStatus: (call: CoreIpcPortCall) => {
+			const device = deviceOf((call.args?.[0] as { device?: string } | undefined)?.device);
+			return device ? remoteDevices.request(device, "macPermissions.status", {}) : deps.macPermissions.status();
+		},
 		requestMacPermission: (call: CoreIpcPortCall) => {
-			const payload = call.args?.[0] as { permission?: unknown } | undefined;
+			const payload = call.args?.[0] as { permission?: unknown; paneOnly?: boolean; device?: string } | undefined;
 			if (!isMacPermission(payload?.permission)) throw new Error("Unknown macOS permission");
-			return deps.macPermissions.request(payload.permission);
+			const device = deviceOf(payload.device);
+			const paneOnly = payload.paneOnly === true;
+			return device
+				? remoteDevices.request(device, "macPermissions.request", { permission: payload.permission, paneOnly })
+				: deps.macPermissions.request(payload.permission, paneOnly);
 		},
 	});
 

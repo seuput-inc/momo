@@ -2160,6 +2160,7 @@ describe("a tab on another backend's native session from its lane's resume handl
 			},
 			renameStoredSession: async () => {},
 			defaultWorkspace: () => work,
+			macPermissions: { status: async () => null, request: async () => null },
 			launchProfiles: { launchProfile: () => ({}), updateLaunchProfile: () => ({}) },
 			machine: { abortBenchmark: async () => {}, abortModelSetup: async () => {} } as never,
 			localTabs: {

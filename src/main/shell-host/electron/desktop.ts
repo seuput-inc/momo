@@ -275,6 +275,10 @@ export function createDesktopModules(host: Host, deps: { focusedWindowId(): numb
 		async isTrustedAccessibilityClientAsync(prompt: boolean): Promise<boolean> {
 			return (await client.call<{ trusted: boolean }>("system.accessibilityTrusted", { prompt })).trusted;
 		},
+		async nativeMacPermission(permission: string, request: boolean): Promise<boolean | null> {
+			return (await client.call<{ granted: boolean | null }>("system.macPermission", { permission, request }))
+				.granted;
+		},
 		async getMediaAccessStatusAsync(mediaType: string): Promise<string> {
 			return (await client.call<{ status: string }>("system.mediaAccessStatus", { mediaType })).status;
 		},
