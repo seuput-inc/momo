@@ -2935,6 +2935,9 @@ async fn ensure_acp_session(
                         runtime_sup.clear_active_slots_for(child_gen);
                         break;
                     }
+                    AcpLeaseEvent::Barrier(ack) => {
+                        let _ = ack.send(());
+                    }
                 }
             }
             runtime_sup.clear_active_slots_for(child_gen);
@@ -3270,11 +3273,13 @@ impl AntigravityCliAdapter {
     }
 
     #[cfg(test)]
+    #[allow(dead_code)]
     pub(crate) fn shared_pool_stats(&self) -> (usize, usize) {
         self.shared_pool.stats()
     }
 
     #[cfg(test)]
+    #[allow(dead_code)]
     pub(crate) async fn session_server_id(&self, session: &AgentSession) -> Option<u64> {
         let rt = self.lookup_session(session.instance_id()).ok()?;
         let guard = rt.acp.lock().await;
@@ -3661,6 +3666,10 @@ impl AgentAdapter for AntigravityCliAdapter {
                     answer = &mut prompt_rx => {
                         match answer {
                             Ok(Ok(result)) => {
+                                // Drain any `session/update` notifications that arrived on stdout
+                                // before the `session/prompt` response so the delivery task emits
+                                // them before `TurnCompleted`.
+                                lease.flush_delivery().await;
                                 if let Some(usage_obj) = result.get("usage").and_then(Value::as_object) {
                                     let usage = parse_antigravity_usage(usage_obj);
                                     if !usage.is_empty() {

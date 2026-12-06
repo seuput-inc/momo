@@ -395,6 +395,7 @@ fn keychain_user() -> String {
 }
 
 /// What one Keychain lookup found.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 #[derive(Debug, PartialEq)]
 enum Keychain {
     Found(String),
