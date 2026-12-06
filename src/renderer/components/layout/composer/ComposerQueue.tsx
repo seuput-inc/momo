@@ -11,7 +11,7 @@ import { type QueueLane, useQueuedMessages, useQueueStore } from "../../../store
 import { Button, IconButton, LinkButton, Tooltip } from "../../common";
 import { type QueueActions, useQueueActions } from "../../panels/use-queue-actions";
 import { useBeginQueueEdit } from "./ComposerQueueEdit";
-import { QueueImageTiles, QueueLaneHeading, queueRowName } from "./queue-lane";
+import { QueueImageTiles, queueRowName } from "./queue-lane";
 
 const QueueRow = memo(function QueueRow({
 	item,
@@ -186,38 +186,21 @@ function QueueList({
 					className="max-h-[min(14rem,25dvh)] overflow-y-auto overscroll-contain border-t border-(--sc-line) p-1 [--hit-gap-y:0px]"
 					data-queue-list
 				>
-					{lanes.map(
-						({ lane, items }) =>
-							items.length > 0 && (
-								<section aria-label={t(`composerQueue.lane.${lane}`)} key={lane}>
-									<QueueLaneHeading
-										count={items.length}
-										lane={lane}
-										onClear={
-											actions.ready
-												? () => {
-														actions.clearLane(lane);
-														if (items.length === total) onSettled();
-													}
-												: undefined
-										}
-									/>
-									<ul>
-										{items.map((item, index) => (
-											<QueueRow
-												key={item.id}
-												item={item}
-												position={(lane === "followUp" ? steering.length : 0) + index + 1}
-												lane={lane}
-												actions={actions}
-												last={total === 1}
-												onSettled={onSettled}
-											/>
-										))}
-									</ul>
-								</section>
-							),
-					)}
+					<ul>
+						{lanes.flatMap(({ lane, items }) =>
+							items.map((item, index) => (
+								<QueueRow
+									key={item.id}
+									item={item}
+									position={(lane === "followUp" ? steering.length : 0) + index + 1}
+									lane={lane}
+									actions={actions}
+									last={total === 1}
+									onSettled={onSettled}
+								/>
+							)),
+						)}
+					</ul>
 				</div>
 			)}
 		</section>

@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from "vitest";
 import { botRowOwners } from "../../../shared/bot-row-owners";
 import type { Bot } from "../../../shared/bots";
 import type { SessionInfo } from "../../../shared/ipc-types";
+import type { ListedItem } from "../../../shared/items-v2";
+import type { SessionSummary } from "../../../shared/session-summary";
 import { botTemplateWords } from "../../locales/bot-templates";
 import { BOT_TEMPLATES } from "./bot-templates";
 import {
@@ -11,6 +13,7 @@ import {
 	botFacts,
 	botMatches,
 	botWorkerChildren,
+	botWorkRuns,
 	freeBotName,
 	remoteBotTree,
 	sortBots,
@@ -260,5 +263,76 @@ describe("a paired host's bot's chats", () => {
 		const owners = botRowOwners([ada], { windows: false });
 		expect(withoutBotFolders([{ cwd: "/Users/kim/.omp/bots/ada" }], owners)).toHaveLength(1);
 		expect(withoutBotFolders([{ cwd: "/Users/kim/.omp/bots/Ada/" }], owners)).toHaveLength(0);
+	});
+});
+
+describe("botWorkRuns: work no chat row shows still turns the bot's arc", () => {
+	const summary = (sessionPath: string, cwd: string, over: Partial<SessionSummary> = {}): SessionSummary => ({
+		sessionPath,
+		tabId: `t-${sessionPath}`,
+		cwd,
+		kind: "agent",
+		status: "running",
+		agents: [],
+		...over,
+	});
+	const item = (status: ListedItem["status"], live: boolean) =>
+		({ id: "i1", bot: "a", number: 1, status, ...(live ? { live: true } : {}) }) as unknown as ListedItem;
+
+	it("reads a running session in its folder, an unsaved chat and any backend's", () => {
+		const ada = bot("a");
+		expect(botWorkRuns(ada, [summary("/s/x.jsonl", "/b/a")], [])).toBe(true);
+		expect(botWorkRuns(ada, [summary("unsaved:t1", "/b/a")], [])).toBe(true);
+		expect(botWorkRuns(ada, [summary("momo-pending-1", "/b/a", { backend: "claude_code" } as never)], [])).toBe(true);
+		expect(botWorkRuns(ada, [summary("/s/x.jsonl", "/b/a", { status: "ready" })], [])).toBe(false);
+		expect(botWorkRuns(ada, [summary("/s/x.jsonl", "/b/other")], [])).toBe(false);
+	});
+
+	it("reads its workers in projects by session or tab, and a worker record no summary names yet", () => {
+		const worker = {
+			session: "/s/w.jsonl",
+			title: "Fix",
+			cwd: "/code/app",
+			branch: null,
+			since: "2026-11-20T00:00:00.000Z",
+			state: "idle" as const,
+		};
+		const ada = bot("a", { workers: [worker] });
+		expect(botWorkRuns(ada, [summary("/s/w.jsonl", "/code/app")], [])).toBe(true);
+		expect(
+			botWorkRuns(
+				bot("a", { workers: [{ ...worker, session: "tab-9" }] }),
+				[summary("unsaved:tab-9", "/code/app", { tabId: "tab-9" })],
+				[],
+			),
+		).toBe(true);
+		expect(botWorkRuns(ada, [summary("/s/w.jsonl", "/code/app", { status: "ready" })], [])).toBe(false);
+		// The record says working and no summary names it: it counts; a summary that names it idle outranks the record.
+		const busy = bot("a", { workers: [{ ...worker, state: "working" }] });
+		expect(botWorkRuns(busy, [], [])).toBe(true);
+		expect(botWorkRuns(busy, [summary("/s/w.jsonl", "/code/app", { status: "ready" })], [])).toBe(false);
+	});
+
+	it("reads a paired host's bot by its worker links on that host's summaries", () => {
+		const rex = bot("r", {
+			device: "studio",
+			workerLinks: [{ session: "/h/w.jsonl", openedBySession: "/h/home.jsonl" }],
+		});
+		expect(botWorkRuns(rex, [summary("/h/w.jsonl", "/h/code")], [])).toBe(true);
+		expect(botWorkRuns(rex, [summary("/h/other.jsonl", "/h/code")], [])).toBe(false);
+	});
+
+	it("reads an item In progress whose session still works, as its glyph turns", () => {
+		const ada = bot("a");
+		expect(botWorkRuns(ada, [], [item("working", true)])).toBe(true);
+		expect(botWorkRuns(ada, [], [item("working", false)])).toBe(false);
+		expect(botWorkRuns(ada, [], [item("waiting", true)])).toBe(false);
+	});
+
+	it("makes botFacts working without a running chat row", () => {
+		const ada = bot("a");
+		expect(botFacts(ada, [], 0).working).toBe(false);
+		expect(botFacts(ada, [], 0, true).working).toBe(true);
+		expect(botFacts(ada, [chat("/s/x")], 0, true).working).toBe(true);
 	});
 });
