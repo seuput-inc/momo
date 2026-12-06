@@ -169,6 +169,39 @@ describe("SidebarBots", () => {
 		}
 	});
 
+	it("makes every bot row draggable and moves a paired host's bot apart from a local one with the same id", async () => {
+		const here = bot("same", "Here");
+		const there = bot("same", "There", { device: "studio" });
+		const other = bot("o", "Other");
+		useBotsStore.setState({ state: { bots: [here, there, other], items: [] } });
+		await act(async () => {
+			useBotsView.getState().setSort("name");
+		});
+		await render([
+			entry(here, botFacts(here, [], 0)),
+			entry(there, botFacts(there, [], 0)),
+			entry(other, botFacts(other, [], 0)),
+		]);
+		const keys = () =>
+			[...container.querySelectorAll("[data-bot-order-key]")].map(row => row.getAttribute("data-bot-order-key"));
+		// Every row sits in a sortable wrapper (dnd-kit's), keyed by its host and id.
+		expect(keys()).toEqual(["same", "o", "studio\0same"]);
+		expect(container.querySelectorAll("[data-bot-lane] [data-bot-order-key]").length).toBe(3);
+		// Alt+↓ on the local "same" moves it alone, switches to Manual and keeps keys, never bare ids twice.
+		const row = container.querySelector('[data-bot-order-key="same"] [data-bot-row="same"]');
+		await act(async () => {
+			row?.dispatchEvent(
+				Object.assign(new Event("keydown", { bubbles: true, cancelable: true }), {
+					key: "ArrowDown",
+					altKey: true,
+				}),
+			);
+		});
+		expect(useBotsView.getState().sort).toBe("manual");
+		expect(useBotsView.getState().order).toEqual(["o", "same", "studio\0same"]);
+		expect(keys()).toEqual(["o", "same", "studio\0same"]);
+	});
+
 	it("says each bot's second line, unfolds its chats and sorts by name on request", async () => {
 		const zed = bot("z", "Zed", { specialty: "Reviews pull requests." });
 		const ada = bot("a", "Ada", { paused: true });

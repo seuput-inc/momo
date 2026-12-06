@@ -270,6 +270,8 @@ html[data-focus-modality="pointer"] :focus-visible::after {
 	--sc-caption-buttons: 0px;
 	/* The height of the band the caption buttons take at the window's top edge (0 where there are none). */
 	--sc-caption-band: 0px;
+	/* The macOS traffic lights' room at the window's top-left (DesktopChrome sets it; 0 elsewhere and in fullscreen). */
+	--sc-traffic-lights: 0px;
 }
 
 html[data-desktop-chrome="caption"] {

@@ -14,6 +14,7 @@
 import { useEffect, useMemo } from "react";
 import { create } from "zustand";
 import type { RemoteOpenedTab } from "../../shared/ipc-types";
+import { normalizeSessionPathKey, type SessionPathMatchOptions } from "../../shared/session-path-match";
 import {
 	applySummaryChange,
 	type SessionSummary,
@@ -56,10 +57,47 @@ export function summariesOf(
 	return state.summaries[device ?? LOCAL_SUMMARIES]?.sessions ?? NO_SUMMARIES;
 }
 
-/** One computer's summaries by session file, for a list of rows. */
-export function useSummaryMap(device: string | undefined): ReadonlyMap<string, SessionSummary> {
+/**
+ * Summaries by session file, found by the file as the summary spells it or by its path key (`normalizeSessionPathKey`
+ * under the host's rules, `options`): a Windows host's list may spell a file `C:\…` where its omp says `c:/…`, and a
+ * row that only the spelling parts from its summary would never show its run (the bot whose chat works in the
+ * background, with no tab here to find it by). Keys stay as the summaries spell them.
+ */
+class SummaryMap extends Map<string, SessionSummary> {
+	readonly #byKey = new Map<string, SessionSummary>();
+	readonly #options: SessionPathMatchOptions | undefined;
+	constructor(sessions: readonly SessionSummary[], options?: SessionPathMatchOptions) {
+		super(sessions.map(session => [session.sessionPath, session]));
+		this.#options = options;
+		for (const session of sessions) {
+			const key = normalizeSessionPathKey(session.sessionPath, options);
+			if (!this.#byKey.has(key)) this.#byKey.set(key, session);
+		}
+	}
+	override get(path: string): SessionSummary | undefined {
+		return super.get(path) ?? (path ? this.#byKey.get(normalizeSessionPathKey(path, this.#options)) : undefined);
+	}
+	override has(path: string): boolean {
+		return this.get(path) !== undefined;
+	}
+}
+
+/** One computer's summaries by session file, whatever its spelling (`SummaryMap`). */
+export function summaryMap(
+	sessions: readonly SessionSummary[],
+	options?: SessionPathMatchOptions,
+): ReadonlyMap<string, SessionSummary> {
+	return new SummaryMap(sessions, options);
+}
+
+/** One computer's summaries by session file, for a list of rows; `options`: the host's path rules. */
+export function useSummaryMap(
+	device: string | undefined,
+	options?: SessionPathMatchOptions,
+): ReadonlyMap<string, SessionSummary> {
 	const sessions = useHostedSessionsStore(state => summariesOf(state, device));
-	return useMemo(() => new Map(sessions.map(session => [session.sessionPath, session])), [sessions]);
+	const windows = options?.windows;
+	return useMemo(() => summaryMap(sessions, windows === undefined ? undefined : { windows }), [sessions, windows]);
 }
 
 /**
@@ -70,9 +108,15 @@ export function useSummaryMap(device: string | undefined): ReadonlyMap<string, S
 export function tabSummary(
 	state: Pick<HostedSessionsStore, "summaries">,
 	tab: { id: string; sessionPath?: string; device?: string },
+	options?: SessionPathMatchOptions,
 ): SessionSummary | undefined {
 	const key = tab.sessionPath ?? unsavedSessionKey(tab.id);
-	return summariesOf(state, tab.device).find(summary => summary.sessionPath === key);
+	const sessions = summariesOf(state, tab.device);
+	const exact = sessions.find(summary => summary.sessionPath === key);
+	if (exact || !tab.sessionPath) return exact;
+	// The same file spelled another way (a Windows host's `C:\…` and `c:/…`).
+	const wanted = normalizeSessionPathKey(key, options);
+	return sessions.find(summary => normalizeSessionPathKey(summary.sessionPath, options) === wanted);
 }
 
 /** A null answer cannot establish a current copy (an older host or a down link). */

@@ -9,6 +9,7 @@ describe("the viewing window's title bar", () => {
 			identity: "app-menu",
 			leftInset: 0,
 			captionWidth: 138,
+			trafficLights: 0,
 		});
 		expect(chromeLayout(viewer, true).captionWidth).toBe(0);
 	});
@@ -20,8 +21,10 @@ describe("the viewing window's title bar", () => {
 			identity: "app-name",
 			leftInset: 80,
 			captionWidth: 0,
+			trafficLights: 80,
 		});
-		expect(chromeLayout(viewer, true).leftInset).toBe(0);
+		// Fullscreen hides the lights: their room closes to Orca's 8px inset and nothing else keeps clear of them.
+		expect(chromeLayout(viewer, true)).toMatchObject({ leftInset: 8, trafficLights: 0 });
 	});
 
 	it("keeps native controls off a browser or phone even on a Windows or Mac host", () => {
@@ -32,6 +35,7 @@ describe("the viewing window's title bar", () => {
 					identity: "none",
 					leftInset: 0,
 					captionWidth: 0,
+					trafficLights: 0,
 				});
 			}
 		}
