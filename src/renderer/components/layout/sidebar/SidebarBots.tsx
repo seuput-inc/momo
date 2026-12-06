@@ -10,13 +10,16 @@
  * - "+" (Orca's :247-297): New bot, Browse templates, Import from another app, New group. Share by link is Orca
  *   Cloud's, so it is not here. The bot groups follow the bots, each a row of its members' faces opening its room.
  * - Options (`BotSidebarOptionsMenu.tsx:16-90`): Sort by Manual, Agent activity, Recent or Name; Hide paused bots.
- * - A row: face and exception mark on the left, name and paired host above age and activity; dimmed while paused.
+ * - A row: face and exception mark on the left, name and paired host above its activity (no age: the owner's call,
+ *   #50); dimmed while paused.
  *   The fold is a separate control at the end of the activity line. A click on the bot opens its
  *   home chat; its menu renames it in place, opens its page or settings, pauses it, copies its folder, moves it in the
  *   person's order (Alt+↑/↓ too) and deletes it. Hovering it shows its details (`BotHoverCard`).
  * - A bot row drags to a new place (pointer, armed after a short move so a click still opens it, as a project does);
  *   the drop switches the sort to Manual and keeps the person's order, keyed by `botOrderKey` so a paired host's bot
- *   and one here never trade places by a shared id. Other orders glide (`useSidebarListMotion`).
+ *   and one here never trade places by a shared id; a bot hidden at the time keeps its place. The drop's click does not
+ *   open the bot, and the row neither selects text nor scrolls under a mouse while dragged. Other orders glide
+ *   (`useSidebarListMotion`).
  * - The sidebar's search finds bots by name and purpose, and a bot whose chats match (FK-B09).
  * - With no bots, the header still opens the creation menu.
  */
@@ -45,6 +48,7 @@ import {
 } from "lucide-react";
 import { type ReactNode, useRef, useState } from "react";
 import type { Bot, Room } from "../../../../shared/bots";
+import { useShellInput } from "../../../hooks/use-shell-mode";
 import { cx } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
 import { isImeKeyEvent } from "../../../lib/ime";
@@ -58,7 +62,7 @@ import { BotLineText } from "../../bots/BotLineText";
 import { BotOwner, useOfflineBotHosts } from "../../bots/BotOwner";
 import { openBotDialog, openBotHome } from "../../bots/bot-launch";
 import { botPageKey, openBotPage, openRoomPage } from "../../bots/bot-page";
-import { type BotFacts, botOrderKey, foldedFaces, reorderBots, sortBots } from "../../bots/bot-view";
+import { type BotFacts, botOrderKey, foldedFaces, keepUnshownOrder, reorderBots, sortBots } from "../../bots/bot-view";
 import { GroupFaces, roomBots, roomPreview } from "../../bots/rooms/room-faces";
 import {
 	anchorFromEvent,
@@ -71,7 +75,6 @@ import {
 	Input,
 	ListRow,
 	MenuButton,
-	TimeAgo,
 	WorkingArc,
 } from "../../common";
 import { SidebarFoldButton } from "./SidebarFoldButton";
@@ -107,6 +110,7 @@ export function SidebarBots({ entries, filtering }: { entries: readonly SidebarB
 	const rooms = useBotsStore(s => s.state.rooms ?? NO_ROOMS);
 	// A paired host's bot whose host stays offline reads greyed (its owner label says "offline").
 	const lost = useOfflineBotHosts();
+	const touch = useShellInput() === "touch";
 	const [renaming, setRenaming] = useState<string | null>(null);
 	const [draft, setDraft] = useState("");
 	const [menu, setMenu] = useState<{ x: number; y: number; bot: Bot } | null>(null);
@@ -126,17 +130,22 @@ export function SidebarBots({ entries, filtering }: { entries: readonly SidebarB
 	const laneRef = useRef<HTMLDivElement>(null);
 	const dropped = useSidebarListMotion(laneRef, sorted.map(botOrderKey), filtering);
 	const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }));
+	// A bot hidden now (paused, or its host not listed) keeps its place in the person's order.
 	const keep = (next: string[] | null) => {
 		if (!next) return false;
 		view.setSort("manual");
-		view.setOrder(next);
+		view.setOrder(keepUnshownOrder(useBotsView.getState().order, sorted, next));
 		return true;
 	};
+	// The click a drop ends with lands on the row it moved: it must not open that bot's chat.
+	const dragging = useRef(false);
+	const settle = () => setTimeout(() => (dragging.current = false), 0);
 	const moveBot = (bot: Bot, delta: -1 | 1) => {
 		const over = sorted[sorted.indexOf(bot) + delta];
 		return over !== undefined && keep(reorderBots(sorted, botOrderKey(bot), botOrderKey(over)));
 	};
 	const onDragEnd = ({ active, over }: DragEndEvent) => {
+		settle();
 		if (!over) return;
 		const next = reorderBots(sorted, String(active.id), String(over.id));
 		// dnd-kit's own transform already eased the dragged row into place: that commit plays no glide.
@@ -396,7 +405,12 @@ export function SidebarBots({ entries, filtering }: { entries: readonly SidebarB
 					<div data-bot-entry={bot.id} data-bot-order-key={botOrderKey(bot)} data-flip-key={key}>
 						<HoverCard content={<BotHoverCard bot={bot} facts={fact} />}>
 							<div
-								className={cx("omp-sidebar-bot", (bot.paused || offline) && "opacity-60")}
+								className={cx(
+									"omp-sidebar-bot select-none",
+									// A finger keeps scrolling the list over a row; a mouse or pen drags it.
+									!touch && "touch-none",
+									(bot.paused || offline) && "opacity-60",
+								)}
 								data-bot-paused={bot.paused ? "" : undefined}
 								onContextMenu={event => {
 									event.preventDefault();
@@ -436,11 +450,12 @@ export function SidebarBots({ entries, filtering }: { entries: readonly SidebarB
 											working={fact.working}
 										/>
 									}
-									onClick={() => openBotHome(bot)}
+									onClick={() => {
+										if (!dragging.current) void openBotHome(bot);
+									}}
 									rowProps={{ "data-active": entry.current, "data-current": entry.current || undefined }}
 									secondary={
 										<span className="flex min-w-0 items-center gap-1 leading-[1.333333]">
-											<TimeAgo className="shrink-0 text-(--sc-text-subtle) tabular-nums" iso={fact.latest} />
 											{fact.working && <WorkingArc state="turn" />}
 											<BotLineText bot={bot} line={fact.line} />
 										</span>
@@ -503,7 +518,13 @@ export function SidebarBots({ entries, filtering }: { entries: readonly SidebarB
 						</div>
 					) : (
 						<>
-							<DndContext collisionDetection={closestCenter} onDragEnd={onDragEnd} sensors={sensors}>
+							<DndContext
+								collisionDetection={closestCenter}
+								onDragCancel={settle}
+								onDragEnd={onDragEnd}
+								onDragStart={() => (dragging.current = true)}
+								sensors={sensors}
+							>
 								<SortableContext items={sorted.map(botOrderKey)} strategy={verticalListSortingStrategy}>
 									{sorted.map(row)}
 								</SortableContext>

@@ -16,6 +16,7 @@ import {
 	botWorkerChildren,
 	botWorkRuns,
 	freeBotName,
+	keepUnshownOrder,
 	remoteBotTree,
 	reorderBots,
 	sortBots,
@@ -131,6 +132,25 @@ describe("the Bots section's order", () => {
 		expect(reorderBots(bots, "studio\0a", "a")).toEqual(["studio\0a", "a", "c"]);
 		expect(reorderBots(bots, "a", "a")).toBeNull();
 		expect(reorderBots(bots, "gone", "a")).toBeNull();
+	});
+
+	it("keeps a hidden bot's place when the shown ones are reordered", () => {
+		const a = bot("a");
+		const mac = bot("x", { device: "macbook" });
+		const mini = bot("y", { device: "mini" });
+		// The mini's bot is not listed now (its host is away): the drop reorders the other two around its place.
+		expect(keepUnshownOrder(["a", "mini\0y", "macbook\0x"], [a, mac], ["macbook\0x", "a"])).toEqual([
+			"macbook\0x",
+			"mini\0y",
+			"a",
+		]);
+		// A bot the order did not name yet joins at the end of the slots; a legacy bare id counts as its bot's slot.
+		expect(keepUnshownOrder(["x", "gone"], [mac, mini], ["mini\0y", "macbook\0x"])).toEqual([
+			"mini\0y",
+			"gone",
+			"macbook\0x",
+		]);
+		expect(keepUnshownOrder([], [a], ["a"])).toEqual(["a"]);
 	});
 
 	it("puts a bot that needs the person first, then the most recent", () => {
