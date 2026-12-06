@@ -3,6 +3,7 @@ import { act } from "react";
 import type { Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { RpcAsyncJobItem, RpcJobRow, SubagentSnapshot } from "../../../../shared/rpc-types";
+import type { Schedule, SchedulesState } from "../../../../shared/schedules";
 import { I18nProvider, translate } from "../../../lib/i18n";
 import { useExtensionUiStore } from "../../../stores/extension-ui";
 import { useSessionStore } from "../../../stores/session";
@@ -23,7 +24,11 @@ Object.assign(globalThis as Record<string, unknown>, {
 
 let rows: RpcJobRow[] = [];
 const getJobs = vi.fn(async () => ({ type: "response", command: "get_jobs", success: true, data: { rows } }));
-Reflect.set(window, "omp", { rpc: { getJobs } });
+let schedules: SchedulesState = { paused: false, schedules: [], runs: [], nextRuns: {} };
+Reflect.set(window, "omp", {
+	rpc: { getJobs },
+	schedules: { command: vi.fn(async () => schedules), onState: () => () => {}, onHostState: () => () => {} },
+});
 
 // Loaded after the linkedom globals exist: react-dom reads `window`/`document` at import.
 const { createRoot } = await import("react-dom/client");
@@ -40,9 +45,9 @@ function job(id: string, type: RpcAsyncJobItem["type"], status: RpcAsyncJobItem[
 	return { kind: "job", depth, cancellable: depth === 0, job: { id, type, status, label: id, startTime: 0 } };
 }
 
-async function mount(): Promise<void> {
+async function mount(tab: { settling?: true; status?: "ready" | "running" } = {}): Promise<void> {
 	useTabsStore.setState({
-		tabs: [{ id: "t1", cwd: "/w", status: "ready", kind: "agent", unreadDone: false }],
+		tabs: [{ id: "t1", cwd: "/w", status: "ready", kind: "agent", unreadDone: false, ...tab }],
 		activeTabId: "t1",
 		bundles: new Map(),
 	});
@@ -74,8 +79,24 @@ afterEach(async () => {
 	useTabsStore.getState().reset();
 	useSidebarSubagentsStore.setState({ reveal: null });
 	useUiStore.setState({ sidebarVisible: true });
-	useSessionStore.setState({ isStreaming: false });
+	useSessionStore.setState({ isStreaming: false, sessionFile: null });
+	schedules = { paused: false, schedules: [], runs: [], nextRuns: {} };
 });
+
+function routine(id: string, extra: Partial<Schedule>): Schedule {
+	return {
+		id,
+		createdAt: "2026-12-01T00:00:00Z",
+		name: id,
+		prompt: "watch CI",
+		cwd: "/w",
+		frequency: { kind: "interval", minutes: 10 },
+		model: null,
+		autoApprove: false,
+		enabled: true,
+		...extra,
+	};
+}
 
 describe("WorkspaceIsland", () => {
 	it("stays out of the way with no agents and no running shells", async () => {
@@ -131,5 +152,65 @@ describe("WorkspaceIsland", () => {
 		expect(segment("agents")).toBeNull();
 		await act(async () => shells?.click());
 		expect(useUiStore.getState().viewSheet?.view).toBe("jobs");
+	});
+	it("says background work no list names (a run going on after its turn) and opens Background tasks", async () => {
+		await mount({ status: "running", settling: true });
+		const background = segment("background");
+		expect(background?.textContent).toBe("Working in background");
+		expect(segment("shells")).toBeNull();
+		await act(async () => background?.click());
+		expect(useUiStore.getState().viewSheet?.view).toBe("jobs");
+	});
+
+	it("shows the routines that wake this session with their next start, and opens the schedules", async () => {
+		useSessionStore.setState({ sessionFile: "/s/a.jsonl" });
+		const next = new Date(Date.now() + 10 * 60_000).toISOString();
+		schedules = {
+			paused: false,
+			schedules: [
+				routine("watch", { wakeSession: "/s/a.jsonl" }),
+				routine("elsewhere", { wakeSession: "/s/b.jsonl" }),
+			],
+			runs: [],
+			nextRuns: { watch: next, elsewhere: next },
+		};
+		const openSettings = vi.fn();
+		useUiStore.setState({ openSettings });
+		await mount();
+		await act(async () => {});
+		const routines = segment("routines");
+		expect(routines?.textContent).toContain("Routines 1");
+		expect(routines?.querySelector("[data-island-next]")?.textContent).toMatch(/^next /);
+		await act(async () => routines?.click());
+		expect(openSettings).toHaveBeenCalledWith("schedules");
+	});
+
+	it("marks a routine's run going now, and leaves an idle session without routines alone", async () => {
+		useSessionStore.setState({ sessionFile: "/s/a.jsonl" });
+		schedules = {
+			paused: false,
+			schedules: [routine("watch", { resultsTo: { kind: "session", session: "/s/a.jsonl" } })],
+			runs: [
+				{
+					id: "r1",
+					scheduleId: "watch",
+					trigger: "schedule",
+					startedAt: new Date().toISOString(),
+					endedAt: null,
+					status: "running",
+					exitCode: null,
+					error: null,
+				},
+			],
+			nextRuns: { watch: null },
+		};
+		await mount();
+		await act(async () => {});
+		expect(segment("routines")?.textContent).toContain("running");
+		await act(async () => root.unmount());
+		schedules = { paused: false, schedules: [], runs: [], nextRuns: {} };
+		await mount();
+		await act(async () => {});
+		expect(container.querySelector("[data-workspace-island]")).toBeNull();
 	});
 });
