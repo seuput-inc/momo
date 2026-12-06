@@ -19,10 +19,10 @@
 
 import { Gauge, Zap } from "lucide-react";
 import { useId, useState } from "react";
-import { type RpcThinkingLevelState, THINKING_LEVEL_VALUES, type ThinkingLevel } from "../../../../shared/rpc-types";
+import type { RpcThinkingLevelState, ThinkingLevel } from "../../../../shared/rpc-types";
 import { useT } from "../../../lib/i18n";
 import { useTabRpc } from "../../../lib/tab-rpc";
-import { effortLabel } from "../../../lib/thinking-label";
+import { effortLabel, modelEffortOptions } from "../../../lib/thinking-label";
 import { type ModelStore, type SpeedMode, speedModeOf, speedModeOptions, useModelStore } from "../../../stores/model";
 import { useSessionStore } from "../../../stores/session";
 import { sessionRuntimeStore, useRuntimeTabId } from "../../../stores/session-runtime-context";
@@ -31,13 +31,6 @@ import { toastError } from "../../../stores/toast";
 import { SegmentedChoice } from "../../common";
 
 export type ThinkingSelector = ThinkingLevel | "auto";
-
-/** Option order: off, auto, then the model's ladder (already ascending). */
-export function thinkingOptions(available: readonly ThinkingLevel[]): ThinkingSelector[] {
-	// Defensive: keep only known levels, never offer a value the model rejected.
-	const ladder = THINKING_LEVEL_VALUES.filter(level => level !== "off" && available.includes(level));
-	return ladder.length >= 2 ? ["off", "auto", ...ladder] : ["off", ...ladder];
-}
 
 /** The selector the composer shows: what the user configured, else the effective level. */
 export function useThinkingSelector(): ThinkingSelector {
@@ -106,11 +99,7 @@ export function ThinkingLevelField() {
 			});
 	};
 
-	const options: readonly ThinkingSelector[] = nativeBackend
-		? available.length >= 2
-			? ["auto", ...available]
-			: available
-		: thinkingOptions(available);
+	const options = modelEffortOptions(available, nativeBackend);
 	const selected = nativeBackend && available.length < 2 ? picked : current;
 	const held = selected && options.includes(selected) ? selected : null;
 	return (

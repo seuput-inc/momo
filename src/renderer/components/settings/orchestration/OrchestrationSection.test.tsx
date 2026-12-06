@@ -16,6 +16,7 @@ import { SettingsNavigationProvider } from "../settings-navigation";
 import { OrchestrationSection } from "./OrchestrationSection";
 
 const { document, window, Event, HTMLElement, Node, Element } = parseHTML("<html><body></body></html>");
+Reflect.set(HTMLElement.prototype, "scrollIntoView", () => {});
 Object.assign(globalThis as Record<string, unknown>, {
 	document,
 	window,
@@ -191,16 +192,19 @@ describe("OrchestrationSection", () => {
 		const coordinator = savedConfig.defaultCoordinator;
 		expect(container?.querySelector("[data-orchestration-optional-roles-toggle]")).toBeNull();
 		for (const role of ["worker", "review", "fastHelper"] as const) {
-			const select = container?.querySelector(`[data-orchestration-role="${role}"] select`);
-			expect(select).toBeTruthy();
-			for (const key of ["acct_codex:gpt-5.4", ""]) {
-				Object.defineProperty(select, "value", { configurable: true, value: key });
-				await act(async () => {
-					select?.dispatchEvent(new Event("change", { bubbles: true }));
-				});
-				expect(savedConfig[role]?.modelId ?? "").toBe(key ? "gpt-5.4" : "");
-				expect(savedConfig.defaultCoordinator).toEqual(coordinator);
-			}
+			const trigger = document.querySelector<HTMLButtonElement>(
+				`[data-orchestration-role="${role}"] [data-role-model]`,
+			)!;
+			await act(async () => trigger.click());
+			await act(async () =>
+				document.querySelector<HTMLButtonElement>('[data-model-provider-tab="provider_cli:codex"]')!.click(),
+			);
+			await act(async () => document.querySelector<HTMLButtonElement>('[data-model-id="gpt-5.4"]')!.click());
+			expect(savedConfig[role]?.modelId).toBe("gpt-5.4");
+			await act(async () => trigger.click());
+			await act(async () => document.querySelector<HTMLButtonElement>("[data-model-inherit]")!.click());
+			expect(savedConfig[role]).toBeNull();
+			expect(savedConfig.defaultCoordinator).toEqual(coordinator);
 		}
 
 		const overloadedBtn = container?.querySelector(
@@ -279,11 +283,13 @@ describe("OrchestrationSection", () => {
 
 		// The legacy step shows its level and keeps the family out of the add-step select.
 		expect(container?.querySelector("[data-fallback-step] [data-fallback-effort]")?.textContent).toBe("High");
-		const addStep = container?.querySelector(
-			'[data-orchestration-fallback] select[aria-label="Default fallback order"]',
+		await act(async () =>
+			container?.querySelector<HTMLButtonElement>('[data-role-model="Default fallback order"]')?.click(),
 		);
-		const offered = [...(addStep?.querySelectorAll("option") ?? [])].map(option => option.getAttribute("value"));
-		expect(offered).not.toContain("acct_agy:gemini-4-neon");
-		expect(offered).toContain("acct_agy:gemini-4-carbon");
+		const offered = [...document.querySelectorAll("[data-model-id]")].map(option =>
+			option.getAttribute("data-model-id"),
+		);
+		expect(offered).not.toContain("gemini-4-neon");
+		expect(offered).toContain("gemini-4-carbon");
 	});
 });

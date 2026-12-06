@@ -16,6 +16,7 @@ import { RoleSpeedChoice } from "./RoleSpeedChoice";
 
 export interface OrchestrationRolesCardProps {
 	accounts: readonly RegisteredAccount[];
+	device?: string;
 	config: OrchestrationConfig;
 	saving?: boolean;
 	onChangeRole: (role: OrchestrationRoleKey, ref: AccountModelRef | null) => Promise<void>;
@@ -25,6 +26,7 @@ export const ASSIGNABLE_ROLES = ORCHESTRATION_ROLES.filter(role => role !== "def
 
 export function OrchestrationRolesCard({
 	accounts,
+	device,
 	config,
 	saving = false,
 	onChangeRole,
@@ -65,11 +67,11 @@ export function OrchestrationRolesCard({
 					control={
 						<div data-orchestration-role={role}>
 							<AccountModelSelect
+								device={device}
 								accounts={activeAccounts}
-								allowEmpty
 								ariaLabel={t(`orchestration.role.${role}.title`)}
 								disabled={saving}
-								emptyLabel={t("orchestration.role.inheritCoordinator")}
+								inheritLabel={t("orchestration.role.inheritCoordinator")}
 								onChange={ref => void onChangeRole(role, ref)}
 								placeholder={t("orchestration.role.chooseModel")}
 								value={config[role] ?? null}

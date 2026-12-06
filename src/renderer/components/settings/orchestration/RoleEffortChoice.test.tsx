@@ -81,7 +81,7 @@ async function pick(select: HTMLSelectElement, value: string): Promise<void> {
 }
 
 describe("RoleEffortChoice", () => {
-	it("offers a choice only for a model with several levels across account types", () => {
+	it("offers the composer ladder for native and OMP models, including a fixed level", () => {
 		expect(roleEffortOptions([agy], { accountId: "acct_agy", modelId: "gemini-4-neon" })).toEqual([
 			"auto",
 			"low",
@@ -89,10 +89,16 @@ describe("RoleEffortChoice", () => {
 			"high",
 			"xhigh",
 		]);
-		expect(roleEffortOptions([agy], { accountId: "acct_agy", modelId: "gemini-4-flash" })).toEqual([]);
+		expect(roleEffortOptions([agy], { accountId: "acct_agy", modelId: "gemini-4-flash" })).toEqual(["low"]);
 		expect(roleEffortOptions([omp], { accountId: "acct_omp", modelId: "claude-opus-5" })).toEqual([
+			"off",
 			"auto",
 			"low",
+			"high",
+		]);
+		const fixedOmp = { ...omp, cachedModels: [{ ...omp.cachedModels[0], reasoningEfforts: ["high"] }] };
+		expect(roleEffortOptions([fixedOmp], { accountId: omp.id, modelId: fixedOmp.cachedModels[0].id })).toEqual([
+			"off",
 			"high",
 		]);
 		expect(roleEffortOptions([agy], null)).toEqual([]);

@@ -76,13 +76,14 @@ export default function ComposerOrchestrationPopover({
 				ASSIGNABLE_ROLES.map(role => {
 					const label = t(`orchestration.role.${role}.title`);
 					return (
-						<label key={role} className="flex flex-col gap-1 text-sc-xs text-(--sc-text-muted)">
+						<div key={role} className="flex flex-col gap-1 text-sc-xs text-(--sc-text-muted)">
 							{label}
 							<AccountModelSelect
+								device={device}
 								accounts={accounts.accounts}
-								allowEmpty
+								inheritLabel={t("orchestration.role.inheritCoordinator")}
 								ariaLabel={label}
-								placeholder={t("orchestration.role.inheritCoordinator")}
+								placeholder={t("orchestration.role.chooseModel")}
 								disabled={roles.saving}
 								value={roles.config[role]}
 								onChange={ref => void roles.setRole(role, ref)}
@@ -94,7 +95,7 @@ export default function ComposerOrchestrationPopover({
 								onChange={ref => void roles.setRole(role, ref)}
 								value={roles.config[role] ?? null}
 							/>
-						</label>
+						</div>
 					);
 				})
 			) : (
