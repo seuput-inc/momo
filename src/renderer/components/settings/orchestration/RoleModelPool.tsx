@@ -1,3 +1,4 @@
+import { X } from "lucide-react";
 import { type RegisteredAccount, roleModelKey } from "../../../../shared/accounts";
 import {
 	type AccountModelRef,
@@ -6,6 +7,7 @@ import {
 	roleModels,
 } from "../../../../shared/orchestration";
 import { useT } from "../../../lib/i18n";
+import { IconButton } from "../../common";
 import { AccountModelSelect } from "../accounts/AccountModelSelect";
 import { RoleEffortChoice } from "./RoleEffortChoice";
 import { RoleSpeedChoice } from "./RoleSpeedChoice";
@@ -31,33 +33,51 @@ export function RoleModelPool({
 	const label = t(`orchestration.role.${role}.title`);
 	const models = roleModels(config, role);
 	const keys = models.map(model => roleModelKey(accounts, model));
+	const excluding = (index: number) => new Set(keys.filter((_, other) => index !== other));
+	const update = (index: number, next: AccountModelRef | null) => {
+		const updated = [...models];
+		updated.splice(index, 1, ...(next ? [next] : []));
+		onChange(updated);
+	};
+	const addSlot = (
+		<AccountModelSelect
+			addIcon
+			device={device}
+			useAutoEffort
+			accounts={accounts}
+			ariaLabel={`${label} · ${t("orchestration.role.addModel")}`}
+			disabled={disabled}
+			excludeKeys={excluding(models.length)}
+			placeholder={t("orchestration.role.addModel")}
+			onChange={next => next && update(models.length, next)}
+			value={null}
+		/>
+	);
+	// One line per model: [model ▾] [effort ▾] [speed] [×], the last one ending in [+]; it wraps only when narrow.
 	return (
-		<div className="flex flex-col items-start gap-1.5" data-orchestration-role={role}>
-			{[...models, null].map((value, index) => {
-				const add = !value && models.length > 0;
+		<div className="flex min-w-0 flex-col items-end gap-1" data-orchestration-role={role}>
+			{(models.length > 0 ? models : [null]).map((value, index) => {
 				const optionLabel = value && models.length > 1 ? `${label} · ${value.modelId}` : label;
-				const replace = (next: AccountModelRef | null) => {
-					const updated = [...models];
-					updated.splice(index, 1, ...(next ? [next] : []));
-					onChange(updated);
-				};
+				const replace = (next: AccountModelRef | null) => update(index, next);
 				return (
-					<div key={index === 0 ? "primary" : (keys[index] ?? "add")}>
+					<div
+						className="flex max-w-full flex-wrap items-center justify-end gap-1"
+						data-role-model-row={index}
+						key={index === 0 ? "primary" : (keys[index] ?? index)}
+					>
 						<AccountModelSelect
 							device={device}
 							useAutoEffort
 							accounts={accounts}
-							ariaLabel={add ? `${label} · ${t("orchestration.role.addModel")}` : label}
+							ariaLabel={label}
 							disabled={disabled}
-							excludeKeys={new Set(keys.filter((_, other) => index !== other))}
+							excludeKeys={excluding(index)}
 							inheritLabel={
-								add
-									? undefined
-									: models.length > 1
-										? t("providerCfg.form.modelRemove")
-										: t("orchestration.role.inheritCoordinator")
+								models.length > 1
+									? t("providerCfg.form.modelRemove")
+									: t("orchestration.role.inheritCoordinator")
 							}
-							placeholder={t(add ? "orchestration.role.addModel" : "orchestration.role.chooseModel")}
+							placeholder={t("orchestration.role.chooseModel")}
 							onChange={replace}
 							value={value}
 						/>
@@ -79,8 +99,17 @@ export function RoleModelPool({
 										value={value}
 									/>
 								)}
+								<IconButton
+									data-role-model-remove
+									disabled={disabled}
+									icon={<X />}
+									label={`${optionLabel} · ${t("providerCfg.form.modelRemove")}`}
+									size="sm"
+									onClick={() => replace(null)}
+								/>
 							</>
 						)}
+						{value && index === models.length - 1 && addSlot}
 					</div>
 				);
 			})}

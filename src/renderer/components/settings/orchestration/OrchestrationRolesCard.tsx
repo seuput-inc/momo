@@ -62,6 +62,7 @@ export function OrchestrationRolesCard({
 				<SettingRow
 					key={role}
 					className="py-1"
+					compactControl
 					label={t(`orchestration.role.${role}.title`)}
 					control={
 						<RoleModelPool

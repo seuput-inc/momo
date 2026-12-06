@@ -32,26 +32,24 @@ export function RoleEffortChoice({
 	if (!value || !model || options.length === 0) return null;
 	const current = effort && options.includes(effort) ? effort : options.includes("auto") ? "auto" : "";
 	return (
-		<div className="mt-1.5">
-			<Select
-				aria-label={`${label} · ${t("input.runSettings.thinking")}`}
-				controlSize="sm"
-				data-role-effort={current}
-				disabled={disabled}
-				onChange={event => onChange({ ...value, modelId: model.id, effort: event.target.value })}
-				value={current}
-			>
-				{!current && (
-					<option disabled value="">
-						{t("input.thinking.name.default")}
-					</option>
-				)}
-				{options.map(level => (
-					<option key={level} value={level}>
-						{effortLabel(t, level)}
-					</option>
-				))}
-			</Select>
-		</div>
+		<Select
+			aria-label={`${label} · ${t("input.runSettings.thinking")}`}
+			controlSize="sm"
+			data-role-effort={current}
+			disabled={disabled}
+			onChange={event => onChange({ ...value, modelId: model.id, effort: event.target.value })}
+			value={current}
+		>
+			{!current && (
+				<option disabled value="">
+					{t("input.thinking.name.default")}
+				</option>
+			)}
+			{options.map(level => (
+				<option key={level} value={level}>
+					{effortLabel(t, level)}
+				</option>
+			))}
+		</Select>
 	);
 }
