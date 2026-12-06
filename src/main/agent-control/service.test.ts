@@ -3207,7 +3207,11 @@ describe("autoClose: opened sessions whose work landed", () => {
 		const merged = await service.run("main0001", T.merge, { session: child.tabId });
 		expect(merged.text).toContain("Merged");
 		host.landings.set(branch, { hasWork: true, landed: true, clean: true });
-		if (changed) child.lastRun = { id: 2, stopReason: "stop" };
+		if (changed) {
+			child.lastRun = { id: 2, stopReason: "stop" };
+			// The later turn committed work of its own that nobody merged.
+			host.landings.set(branch, { hasWork: true, landed: false, clean: true });
+		}
 		await service.autoClose("main0001");
 		await service.autoClose("main0001");
 		expect(host.deletedStored).toHaveLength(changed ? 0 : 1);
@@ -3840,13 +3844,49 @@ describe("autoClose: opened sessions whose work landed", () => {
 		merged.host.landings.set("omp/agent/w", { hasWork: true, landed: true, clean: true });
 		await merged.service.autoClose("main0001");
 		expect(merged.host.removed).toEqual(["omp/agent/w"]);
-		expect(merged.host.closedRecords[0]?.cwd).toBe("/repo");
+		// Its saved session named the worktree that went: it goes too, or the sidebar keeps a folder-missing row.
+		expect(merged.host.deletedStored).toEqual([{ path: "/s/kid.jsonl", device: undefined }]);
+		expect(merged.host.closedRecords).toEqual([]);
 
 		const dirty = await finishedChild({ worktree: true });
 		dirty.host.landings.set("omp/agent/w", { hasWork: true, landed: true, clean: false });
 		await dirty.service.autoClose("main0001");
 		expect(closes(dirty.host)).toHaveLength(0);
 		expect(dirty.host.removed).toEqual([]);
+	});
+
+	it("keeps the saved session of a landed worker whose worktree git kept, or that ended with a problem", async () => {
+		const kept = await finishedChild({ worktree: true });
+		kept.host.landings.set("omp/agent/w", { hasWork: true, landed: true, clean: true });
+		kept.host.removal = null;
+		await kept.service.autoClose("main0001");
+		expect(closes(kept.host)).toHaveLength(1);
+		expect(kept.host.deletedStored).toEqual([]);
+		expect(kept.host.closedRecords).toHaveLength(1);
+
+		const problem = await finishedChild({
+			worktree: true,
+			patch: { last: "Two tests still fail.\nResult: problem — two tests fail" },
+		});
+		problem.host.landings.set("omp/agent/w", { hasWork: true, landed: true, clean: true });
+		await problem.service.autoClose("main0001");
+		await problem.service.autoClose("main0001");
+		expect(closes(problem.host)).toHaveLength(1);
+		expect(problem.host.removed).toEqual(["omp/agent/w"]);
+		expect(problem.host.deletedStored).toEqual([]);
+		expect(problem.host.closedRecords[0]?.cwd).toBe("/repo");
+	});
+
+	it("never deletes a landed worker the person typed into or is looking at", async () => {
+		for (const patch of [{ userTouched: true }, { looked: true }] satisfies Partial<FakeTab>[]) {
+			const { host, service } = await finishedChild({ worktree: true, patch });
+			host.landings.set("omp/agent/w", { hasWork: true, landed: true, clean: true });
+			await service.autoClose("main0001");
+			await service.autoClose("main0001");
+			expect(closes(host), JSON.stringify(patch)).toHaveLength(0);
+			expect(host.removed).toEqual([]);
+			expect(host.deletedStored).toEqual([]);
+		}
 	});
 
 	it("removes the worktree of a closed child only once its omp has exited", async () => {
@@ -6621,7 +6661,8 @@ describe("a message to a closed child whose folder is gone", () => {
 			...(worktree ? { cwd: "/wt/w" } : {}),
 			autoClosable: true,
 			lastRun: { id: 1, stopReason: "stop" },
-			last: "Done.\nResult: ok",
+			// A landed worker that ended well is deleted with its worktree; one that ended with a problem stays a row.
+			last: worktree ? "Two tests still fail.\nResult: problem — two tests fail" : "Done.\nResult: ok",
 		});
 		if (worktree) host.landings.set("omp/agent/w", { hasWork: true, landed: true, clean: true });
 		await service.autoClose("main0001");
