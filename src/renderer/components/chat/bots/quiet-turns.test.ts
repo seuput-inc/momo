@@ -1,6 +1,14 @@
 import { describe, expect, it } from "vitest";
 import type { AgentMessage } from "../../../../shared/rpc-types";
-import { bareNoReply, compactBotHistory, withoutBareNoReply } from "./quiet-turns";
+import {
+	bareNoReply,
+	compactBotHistory,
+	isLiveReplyText,
+	quietMarker,
+	streamingNoReply,
+	withoutBareNoReply,
+	withoutNoReply,
+} from "./quiet-turns";
 
 const marker: AgentMessage = { role: "assistant", stopReason: "stop", content: "**NO_REPLY**" };
 const quote: AgentMessage = { role: "user", content: "NO_REPLY" };
@@ -88,16 +96,99 @@ describe("bare NO_REPLY answers outside a bot chat", () => {
 			{ role: "assistant", stopReason: "stop", content: "Reply with NO_REPLY when idle." },
 			{ ...bare, errorMessage: "boom" },
 			{ ...bare, stopReason: "error" },
-			{
-				role: "assistant",
-				stopReason: "stop",
-				content: [
-					{ type: "text", text: "NO_REPLY" },
-					{ type: "toolCall", name: "bash", id: "c1", arguments: {} },
-				],
-			},
+			{ ...bare, stopReason: "aborted" },
+			{ ...bare, stopReason: "length" },
+			{ ...bare, cancelled: true },
+			{ ...bare, steering: true },
+			{ role: "assistant", stopReason: "end_turn", content: "NO_REPLY가 아직 안고쳐졌고 계속 보입니다." },
+			{ role: "assistant", content: [{ type: "text", text: "`NO_REPLY` is hidden now." }] },
 		];
 		for (const message of kept) expect(bareNoReply(message)).toBe(false);
 		expect(withoutBareNoReply(kept)).toBe(kept);
+	});
+	it.each([
+		["end_turn", "end_turn"],
+		["unset", undefined],
+	])("drops a bare answer whose backend ends it with %s (ACP, Antigravity)", (_, stopReason) => {
+		const acp: AgentMessage = { role: "assistant", stopReason, content: [{ type: "text", text: " NO_REPLY " }] };
+		expect(bareNoReply(acp)).toBe(true);
+		expect(quietMarker(acp)).toBe(true);
+		expect(bareNoReply({ ...blocks, stopReason })).toBe(true);
+	});
+	it("keeps the calls of a reply that wrote a bare NO_REPLY beside them, without the text", () => {
+		const calls = [
+			{ type: "thinking", thinking: "checking" },
+			{ type: "toolCall", name: "bash", id: "c1", arguments: {} },
+		] as const;
+		for (const stopReason of ["toolUse", "stop", "end_turn", undefined]) {
+			const working: AgentMessage = {
+				role: "assistant",
+				stopReason,
+				content: [calls[0], { type: "text", text: "\nNO_REPLY\n" }, calls[1]],
+			};
+			expect(bareNoReply(working)).toBe(false);
+			expect(withoutNoReply(working)).toEqual({ ...working, content: [...calls] });
+		}
+	});
+	it("drops the four NO_REPLY answers after a work card and keeps the card (the owner's screenshot)", () => {
+		const prompt: AgentMessage = { role: "user", content: "watch the build" };
+		const work: AgentMessage = {
+			role: "assistant",
+			stopReason: "toolUse",
+			content: [
+				{ type: "toolCall", name: "bash", id: "c1", arguments: {} },
+				{ type: "text", text: "NO_REPLY" },
+			],
+		};
+		const result: AgentMessage = {
+			role: "toolResult",
+			toolName: "bash",
+			toolCallId: "c1",
+			isError: false,
+			content: "ok",
+		};
+		const quiet: AgentMessage[] = [
+			{ role: "assistant", stopReason: "end_turn", content: "NO_REPLY" },
+			{ role: "assistant", content: [{ type: "text", text: "NO_REPLY" }] },
+			{ role: "assistant", stopReason: "stop", content: [{ type: "text", text: "NO_REPLY\n" }] },
+			{
+				role: "assistant",
+				stopReason: "end_turn",
+				content: [
+					{ type: "thinking", thinking: "idle" },
+					{ type: "text", text: "NO_REPLY" },
+				],
+			},
+		];
+		const shown = withoutBareNoReply([prompt, work, result, ...quiet]);
+		expect(shown).toEqual([prompt, { ...work, content: [work.content?.[0]] }, result]);
+		expect(shown[0]).toBe(prompt);
+		expect(shown[2]).toBe(result);
+	});
+	it("keeps the other words of a reply when only one of its text blocks is a bare NO_REPLY", () => {
+		const said: AgentMessage = {
+			role: "assistant",
+			stopReason: "end_turn",
+			content: [
+				{ type: "text", text: "Build is green." },
+				{ type: "text", text: "NO_REPLY" },
+			],
+		};
+		expect(withoutNoReply(said)).toEqual({ ...said, content: [{ type: "text", text: "Build is green." }] });
+	});
+});
+
+describe("live NO_REPLY text", () => {
+	it("draws no streaming row for a bare NO_REPLY or its first letters", () => {
+		for (const text of ["NO_", "NO_REP", "NO_REPLY", " NO_REPLY\n"]) {
+			expect(streamingNoReply(text)).toBe(true);
+			expect(isLiveReplyText(text)).toBe(false);
+		}
+	});
+	it("streams any other reply, including one that mentions NO_REPLY", () => {
+		for (const text of ["No", "NO_REPLY가 아직 안고쳐졌고", "Done. NO_REPLY", "NOTE"]) {
+			expect(streamingNoReply(text)).toBe(false);
+			expect(isLiveReplyText(text)).toBe(true);
+		}
 	});
 });
