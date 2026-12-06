@@ -1907,6 +1907,19 @@ describe("SidecarPool releaseIdle for every backend (AgentAdapter::hibernate, E3
 		expect(b.rpcCommands.some(command => command.type === "get_state")).toBe(false);
 	});
 
+	it("reports a native checkpoint failure and keeps the live session", async () => {
+		const { pool, b } = tabs({ kind: "provider_cli", provider: "codex" });
+		vi.spyOn(b, "sleep").mockImplementation(() => Promise.reject(new Error("checkpoint failed")));
+		await expect(pool.releaseIdle("tab-b")).rejects.toThrow("checkpoint failed");
+		expect(pool.sidecarOf("tab-b")?.status).toBe("ready");
+	});
+
+	it("counts a checkpoint superseded by a wake as a kept session", async () => {
+		const { pool, b } = tabs({ kind: "provider_cli", provider: "codex" });
+		vi.spyOn(b, "sleep").mockImplementation(() => {});
+		expect(await pool.releaseIdle("tab-b")).toBe(false);
+	});
+
 	it("lists each tab by its own id with the lane its sidecar runs now, which a reopen replaces", () => {
 		const { pool } = tabs({ kind: "provider_cli", provider: "claude_code" });
 		const b = pool.sidecarOf("tab-b") as unknown as FakeSidecar;

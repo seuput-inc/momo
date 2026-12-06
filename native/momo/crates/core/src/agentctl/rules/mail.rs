@@ -331,6 +331,8 @@ struct Waiting {
 
 #[derive(Default)]
 struct Tables {
+    /// Workers successfully opened without a first message in this launch.
+    unassigned: HashSet<String>,
     /// Per sender: the number of the dispatch it currently works on (`dN`).
     dispatch: HashMap<String, u64>,
     /// Keyed `from>to`: a question to a sibling waits on the sibling, never on the opener's board.
@@ -419,6 +421,7 @@ impl Mailbox {
     /// The opener gave `child` new work: a new dispatch id, and its waiting question counts as answered.
     pub fn dispatch(&self, child: &str) -> String {
         let mut tables = self.inner.tables();
+        tables.unassigned.remove(child);
         let n = tables.dispatch.get(child).copied().unwrap_or(0) + 1;
         tables.dispatch.insert(child.to_owned(), n);
         let prefix = format!("{child}>");
@@ -443,11 +446,30 @@ impl Mailbox {
         self.inner.tables().dispatch.contains_key(child)
     }
 
+    pub(crate) fn opened_without_work(&self, child: &str) {
+        let mut tables = self.inner.tables();
+        if !tables.dispatch.contains_key(child) {
+            tables.unassigned.insert(child.to_owned());
+        }
+    }
+
+    /// A known empty worker, or one whose opener received its current terminal report (including an unnumbered goal).
+    pub(crate) fn dispatch_finished(&self, child: &str, opener: &str) -> bool {
+        let tables = self.inner.tables();
+        let Some(state) = tables.state.get(&format!("{child}>{opener}")) else {
+            return tables.unassigned.contains(child);
+        };
+        matches!(state.last.kind, Done | Review)
+            && state.last.dispatch == tables.dispatch.get(child).map(|n| format!("d{n}"))
+            && tables.seen.contains(&state.last.id)
+    }
+
     /// The dispatch number the child's own journal names, so a relaunch keeps fencing stale reports and numbers the
     /// next dispatch after it. Never lowers a known one.
     pub fn seed(&self, child: &str, n: u64) {
         let mut tables = self.inner.tables();
         if n > tables.dispatch.get(child).copied().unwrap_or(0) {
+            tables.unassigned.remove(child);
             tables.dispatch.insert(child.to_owned(), n);
         }
     }
@@ -531,6 +553,7 @@ impl Mailbox {
     pub fn forget(&self, tab: &str) {
         let mut tables = self.inner.tables();
         tables.dispatch.remove(tab);
+        tables.unassigned.remove(tab);
         let from = format!("{tab}>");
         let to = format!(">{tab}");
         let names = |key: &String| key.starts_with(&from) || key.ends_with(&to);

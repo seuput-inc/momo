@@ -550,14 +550,14 @@ impl Pool {
     }
 
     /// Pure quiet predicate shared by `memory_tabs` (batch facts) and `quiet` (single-tab check).
-    pub(super) fn is_quiet(&self, tab: &str, sleepable: bool) -> bool {
+    pub(super) fn is_quiet(&self, tab: &str, facts: &Value) -> bool {
         let Some(entry) = self.entry(tab) else {
             return false;
         };
         if entry.hosted_view || entry.device.is_some() || entry.placeholder || entry.unstarted {
             return false;
         }
-        if entry.status != "ready" || !sleepable || entry.session_file.is_none() {
+        if entry.status != "ready" || facts["sleep"] != true || entry.session_file.is_none() {
             return false;
         }
         if entry.full.is_some() || !entry.device_views.is_empty() {
@@ -566,7 +566,29 @@ impl Pool {
         if entry.reject_close_busy() {
             return false;
         }
-        if entry.opened_by.is_some() || entry.opened_by_session.is_some() {
+        let worker = entry.opened_by.is_some()
+            || entry.opened_by_session.is_some()
+            || entry
+                .resume_handle
+                .as_ref()
+                .is_some_and(ResumeHandle::is_worker);
+        if matches!(entry.backend, Some(BackendId::ProviderCli(_))) {
+            if worker
+                && entry
+                    .resume_handle
+                    .as_ref()
+                    .is_none_or(|h| h.native_id.is_empty())
+            {
+                return false;
+            }
+            let settled = facts["controlPort"]
+                .as_u64()
+                .and_then(|port| crate::agentctl::service::instance(port).ok())
+                .map_or(!worker, |control| control.dispatches_settled(tab, worker));
+            if !settled {
+                return false;
+            }
+        } else if worker {
             return false;
         }
         if entry.awaiting_connection || entry.resuming {

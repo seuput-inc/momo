@@ -289,6 +289,7 @@ export interface AgentControlHostDeps {
 	forgetBotProject?(folder: string): Promise<void>;
 	pool: Pick<
 		SidecarPool,
+		| "controlPort"
 		| "tabsForWindow"
 		| "controlTabs"
 		| "observeTabs"
@@ -563,6 +564,7 @@ export class AgentControlRuntime {
 		});
 		// Every tab activity goes to the core's runtime, which decides what it means (the sweep of the opened sessions,
 		// the review board, a child's question for its opener); main adds what only it knows at that moment.
+		deps.pool.controlPort = this.control.controlPort;
 		deps.pool.observeTabs(activity => this.#activity(activity));
 		// A paired page's changed word about its Files editor (its unsaved edits saved or dropped) lets a child it held
 		// back close now, not at the next timer tick.
