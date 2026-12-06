@@ -1024,7 +1024,7 @@ export function Sidebar({
 		for (const bot of localBots) {
 			if (!botFolders.has(bot.folder)) continue;
 			const groups = botMatches(bot, query) ? rows.allGroups : rows.groups;
-			const chats = groups.find(group => group.cwd === bot.folder)?.sessions ?? [];
+			const chats = groups.find(group => sameSessionPath(group.cwd, bot.folder))?.sessions ?? [];
 			for (const [parent, workers] of botWorkerChildren(bot, chats, available, sessionParents)) {
 				children.set(parent, workers);
 				for (const worker of workers) nested.add(worker.path);
@@ -1615,7 +1615,7 @@ export function Sidebar({
 		const chats =
 			"chats" in tree
 				? tree.chats
-				: (byName ? rows.allGroups : rows.groups).find(group => group.cwd === owner.folder)?.sessions;
+				: (byName ? rows.allGroups : rows.groups).find(group => sameSessionPath(group.cwd, owner.folder))?.sessions;
 		if (!byName && !chats?.length) return;
 		const nested = chats?.some(
 			chat => chat.path === file || tree.children.get(chat.path)?.some(row => row.path === file),
@@ -2947,7 +2947,7 @@ export function Sidebar({
 	const botEntries: SidebarBotEntry[] = botsShown
 		? bots.flatMap(bot => {
 				const chatsOf = (groups: typeof rows.groups) =>
-					bot.device ? [] : (groups.find(group => group.cwd === bot.folder)?.sessions ?? []);
+					bot.device ? [] : (groups.find(group => sameSessionPath(group.cwd, bot.folder))?.sessions ?? []);
 				const all = chatsOf(rows.allGroups);
 				const byName = !query || botMatches(bot, query);
 				const showHome = byName || homeTitle.toLocaleLowerCase().includes(query.toLocaleLowerCase());

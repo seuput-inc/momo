@@ -41,11 +41,15 @@ export function DesktopChrome({ viewer }: { viewer: ChromeViewer }) {
 		const root = document.documentElement;
 		root.dataset.desktopChrome = layout.captionWidth ? "caption" : "no-caption";
 		document.body.style.setProperty("--sc-caption-buttons", `${layout.captionWidth}px`);
+		// The macOS traffic lights' room (0 elsewhere and in fullscreen): a bar drawn over the window's top edge, the
+		// picture viewer's or the setup's drag strip, keeps clear of them as the title bar does.
+		root.style.setProperty("--sc-traffic-lights", `${layout.trafficLights}px`);
 		return () => {
 			delete root.dataset.desktopChrome;
 			document.body.style.removeProperty("--sc-caption-buttons");
+			root.style.removeProperty("--sc-traffic-lights");
 		};
-	}, [layout.captionWidth]);
+	}, [layout.captionWidth, layout.trafficLights]);
 	return (
 		<DesktopTitleBar layout={layout} maximized={state.maximized} disabledContent={setup}>
 			{onPage && (

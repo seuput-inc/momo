@@ -12,10 +12,12 @@ import {
 	botChatHome,
 	botFacts,
 	botMatches,
+	botOrderKey,
 	botWorkerChildren,
 	botWorkRuns,
 	freeBotName,
 	remoteBotTree,
+	reorderBots,
 	sortBots,
 	withoutBotFolders,
 } from "./bot-view";
@@ -108,6 +110,27 @@ describe("the Bots section's order", () => {
 		const order = sortBots(bots, "manual", ["c", "a", "b"], facts([]), false).map(b => b.id);
 		expect(order).toEqual(["new", "c", "a", "b"]);
 		expect(sortBots(bots, "manual", ["c", "a", "b"], facts([]), true).map(b => b.id)).toEqual(["new", "a", "b"]);
+	});
+
+	it("keys a paired host's bot by its host, so one with a local bot's id keeps its own place", () => {
+		const here = bot("a");
+		const there = bot("a", { device: "studio" });
+		const b = bot("b");
+		expect(botOrderKey(here)).toBe("a");
+		expect(botOrderKey(there)).toBe("studio\0a");
+		const order = ["studio\0a", "b", "a"];
+		expect(sortBots([here, there, b], "manual", order, facts([]), false)).toEqual([there, b, here]);
+		// An order saved before the keys named a host's bot by its bare id: it still finds its place.
+		expect(sortBots([b, there], "manual", ["a", "b"], facts([]), false)).toEqual([there, b]);
+	});
+
+	it("reorders by a drop: the dragged bot takes the place of the one it is over", () => {
+		const bots = [bot("a"), bot("a", { device: "studio" }), bot("c")];
+		expect(reorderBots(bots, "a", "c")).toEqual(["studio\0a", "c", "a"]);
+		expect(reorderBots(bots, "c", "a")).toEqual(["c", "a", "studio\0a"]);
+		expect(reorderBots(bots, "studio\0a", "a")).toEqual(["studio\0a", "a", "c"]);
+		expect(reorderBots(bots, "a", "a")).toBeNull();
+		expect(reorderBots(bots, "gone", "a")).toBeNull();
 	});
 
 	it("puts a bot that needs the person first, then the most recent", () => {
@@ -320,6 +343,85 @@ describe("botWorkRuns: work no chat row shows still turns the bot's arc", () => 
 		});
 		expect(botWorkRuns(rex, [summary("/h/w.jsonl", "/h/code")], [])).toBe(true);
 		expect(botWorkRuns(rex, [summary("/h/other.jsonl", "/h/code")], [])).toBe(false);
+	});
+
+	it("reads a Windows bot's work whatever the path's case, slashes or trailing separator (#42)", () => {
+		const win = bot("w", {
+			folder: "C:\\Users\\admin\\.momo\\bots\\w",
+			home: "C:\\Users\\admin\\.omp\\agent\\sessions\\w\\home.jsonl",
+			workers: [
+				{
+					session: "C:\\Users\\admin\\.omp\\agent\\sessions\\code\\fix.jsonl",
+					title: "Fix",
+					cwd: "C:\\code\\app",
+					branch: null,
+					since: "2026-11-20T00:00:00.000Z",
+					state: "idle",
+				},
+			],
+		});
+		// This Windows computer's own bot (no host rules given, and the Windows rules).
+		for (const options of [undefined, { windows: true }]) {
+			expect(
+				botWorkRuns(
+					win,
+					[summary("c:/Users/admin/.omp/agent/sessions/w/x.jsonl", "c:/Users/admin/.momo/bots/w/")],
+					[],
+					options,
+				),
+			).toBe(true);
+			expect(
+				botWorkRuns(
+					win,
+					[summary("\\\\?\\C:\\s\\x.jsonl", "\\\\?\\c:\\users\\ADMIN\\.momo\\bots\\w")],
+					[],
+					options,
+				),
+			).toBe(true);
+			// A worker in a project, its file spelled with the other slash and drive case.
+			expect(
+				botWorkRuns(
+					win,
+					[summary("c:/users/admin/.omp/agent/sessions/code/fix.jsonl", "c:/code/app")],
+					[],
+					options,
+				),
+			).toBe(true);
+			expect(
+				botWorkRuns(
+					win,
+					[summary("c:/Users/admin/.omp/agent/sessions/w/x.jsonl", "c:/Users/admin/.momo/bots/w2")],
+					[],
+					options,
+				),
+			).toBe(false);
+		}
+	});
+
+	it("reads a paired Windows host's bot from a Mac, by the host's path rules (#42)", () => {
+		const rex = bot("r", {
+			device: "win-pc",
+			folder: "C:\\Users\\admin\\.momo\\bots\\r",
+			workerLinks: [
+				{ session: "C:\\Users\\admin\\.omp\\agent\\sessions\\p\\w.jsonl", openedBySession: "C:\\h\\home.jsonl" },
+			],
+		});
+		const windows = { windows: true };
+		expect(botWorkRuns(rex, [summary("c:/users/admin/.omp/agent/sessions/p/w.jsonl", "D:/code")], [], windows)).toBe(
+			true,
+		);
+		expect(botWorkRuns(rex, [summary("c:/x.jsonl", "c:/users/admin/.momo/bots/r/")], [], windows)).toBe(true);
+		// A host that has not said its platform: a drive path still compares as Windows.
+		expect(botWorkRuns(rex, [summary("c:/x.jsonl", "c:/users/admin/.momo/bots/r/")], [], undefined)).toBe(true);
+		// A summary of an older host without a tab id never names a worker link without one.
+		expect(
+			botWorkRuns(
+				rex,
+				[summary("c:/other.jsonl", "D:/code", { tabId: undefined as unknown as string })],
+				[],
+				windows,
+			),
+		).toBe(false);
 	});
 
 	it("reads an item In progress whose session still works, as its glyph turns", () => {
