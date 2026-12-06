@@ -159,7 +159,9 @@ function RailFrame({ children, phone, bot }: { children: ReactNode; phone: boole
 
 function BotRail({ bot, phone, tabId }: { bot: Bot; phone: boolean; tabId: string | null }) {
 	const t = useT();
-	const items = useBotsStore(state => listedBotItems(state.state, bot.device, bot.id));
+	// The state itself, not the filtered list: a fresh array per read would re-render without end.
+	const botsState = useBotsStore(state => state.state);
+	const items = useMemo(() => listedBotItems(botsState, bot.device, bot.id), [botsState, bot.device, bot.id]);
 	const schedules = useSchedulesOf(bot.device);
 	const routines = botAutomations(bot, schedules).length;
 	const model = useMemo(() => {
