@@ -1402,6 +1402,7 @@ const appStartup = app.whenReady().then(async () => {
 			closeFinishedTabs(undefined, state);
 		},
 	});
+	sessionIndex.onOwnerCatalog = rows => sidebarProjects.observeOwnerSessions(rows);
 	// Whether the person is at this computer or at a paired one that says so (presence.ts): phones stay quiet then.
 	const presence = new DesktopPresence(desktopAway);
 	/**
