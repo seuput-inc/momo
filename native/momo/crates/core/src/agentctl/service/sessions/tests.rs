@@ -414,6 +414,68 @@ async fn orchestration_roles_are_allocated_once_per_child_before_spawn() {
     control.host.port().close();
 }
 
+#[tokio::test]
+async fn an_open_naming_a_provider_model_switches_the_child_onto_that_providers_account() {
+    // The child opened on the default Claude Code backend; its catalog lists every registered account's models, each
+    // naming the account that serves it. `google/…` must go to the Antigravity account and `openai-codex/…` to the
+    // Codex one, never be set on Claude Code as `claude_code/gemini-4-neon`.
+    let (control, asked) = rig(
+        79_313,
+        vec![
+            tab("a", "/s/a.jsonl"),
+            tab("c1", "/s/c1.jsonl"),
+            tab("c2", "/s/c2.jsonl"),
+        ],
+        json!({}),
+        {
+            let spawned = Mutex::new(0);
+            move |method, args| match method {
+                "spawn" => {
+                    let mut n = spawned.lock().unwrap();
+                    *n += 1;
+                    Ok(json!({ "tabId": format!("c{n}") }))
+                }
+                "command" if args["command"]["type"] == "get_available_models" => Ok(json!({
+                    "success": true,
+                    "data": { "models": [
+                        { "provider": "anthropic", "id": "claude-opus-5-5", "accountId": "acc_claude" },
+                        { "provider": "google", "id": "gemini-4-neon", "accountId": "acc_agy" },
+                        { "provider": "openai-codex", "id": "gpt-6.2-astra", "accountId": "acc_codex" },
+                    ] }
+                })),
+                other => main_of(other, args),
+            }
+        },
+    );
+    for model in ["google/gemini-4-neon", "openai-codex/gpt-6.2-astra"] {
+        let outcome = control
+            .run("a", "momo_session_open", json!({ "model": model }), None)
+            .await;
+        assert!(!outcome.is_error, "{}", outcome.text);
+    }
+    let set_model = |tab: &str| {
+        child_commands(&asked, tab)
+            .into_iter()
+            .find(|command| command["type"] == "set_model")
+            .unwrap()
+    };
+    assert_eq!(
+        set_model("c1"),
+        json!({ "type": "set_model", "provider": "google", "modelId": "gemini-4-neon", "accountId": "acc_agy" })
+    );
+    assert_eq!(
+        set_model("c2"),
+        json!({ "type": "set_model", "provider": "openai-codex", "modelId": "gpt-6.2-astra", "accountId": "acc_codex" })
+    );
+    // A named model is no orchestration role: the spawn carries no worker route of its own.
+    assert!(
+        names(&asked, "spawn")
+            .iter()
+            .all(|args| args["request"].get("workerRoute").is_none())
+    );
+    control.host.port().close();
+}
+
 /// The commands main was asked to run on `tab_id`, in order.
 fn child_commands(asked: &Asked, tab_id: &str) -> Vec<Value> {
     names(asked, "command")

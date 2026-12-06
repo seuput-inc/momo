@@ -112,10 +112,14 @@ const CLI: Record<string, (omp: OmpRuntime | null, cwd: string) => Promise<unkno
 	get_omp_update: async (omp, cwd) => (omp ? ompFact("omp.checkUpdate", { omp, cwd }) : ompNotInstalled()),
 };
 
-/** The providers of the accounts registered in Momo, with each one's cached models: what a session would list. */
+/**
+ * The providers of the accounts registered in Momo, with each one's cached models: what a session would list. Each row
+ * names the account that serves it (`accountId`), so a `set_model` of it (the picker, `momo_session_open`'s model) runs
+ * on that account's backend: `google/…` on Antigravity, `openai-codex/…` on Codex, never `claude_code/<that id>`.
+ */
 export function registeredProviders(raw: unknown): ProvidersResult {
 	const providers = new Map<string, ProviderInfo>();
-	const models = new Map<string, ModelInfo>();
+	const models = new Map<string, ModelInfo & { accountId: string }>();
 	// A ready account's models and status win over a signed-out sibling of the same provider.
 	const accounts = parseAccountsListResponse(raw)
 		.accounts.filter(account => account.enabled)
@@ -129,6 +133,7 @@ export function registeredProviders(raw: unknown): ProvidersResult {
 				provider: model.provider,
 				id: model.id,
 				name: model.name,
+				accountId: account.id,
 				...(model.subProvider ? { subProvider: model.subProvider } : {}),
 				...(model.reasoning !== undefined ? { reasoning: model.reasoning } : {}),
 				...(model.contextWindow != null ? { contextWindow: model.contextWindow } : {}),

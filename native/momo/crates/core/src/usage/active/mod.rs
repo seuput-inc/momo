@@ -172,15 +172,20 @@ pub(crate) fn turned_off(user_data: &Path) -> Vec<String> {
 }
 
 /// The accounts a refresh reads: enabled, registered CLI accounts of a provider with a usage reader, whose sign-in is
-/// not already known to be gone.
-pub(crate) fn targets(registry: &AccountRegistry, exclude: &[String]) -> Vec<Target> {
+/// not already known to be gone, unless `signed_out` (the person's refresh, after signing in again: a reading brings
+/// the account back).
+pub(crate) fn targets(
+    registry: &AccountRegistry,
+    exclude: &[String],
+    signed_out: bool,
+) -> Vec<Target> {
     let Ok(list) = registry.list() else {
         return Vec::new();
     };
     list.accounts
         .into_iter()
         .filter(|account| account.enabled && account.kind == AccountRuntimeKind::ProviderCli)
-        .filter(|account| account.status != AccountStatus::NeedsAuth)
+        .filter(|account| signed_out || account.status != AccountStatus::NeedsAuth)
         .filter(|account| !exclude.contains(&account.id))
         .filter_map(|account| {
             let BackendId::ProviderCli(cli) = account.backend else {
@@ -243,7 +248,9 @@ fn mark(user_data: &Path, account_id: &str, now: u64, hold: Hold) {
     }
 }
 
-/// Records one outcome in the book. A reading with a plan also names the plan on the account (Settings › Accounts).
+/// Records one outcome in the book. A reading with a plan also names the plan on the account (Settings › Accounts). The
+/// account's status follows what the provider said of its sign-in: refused, it is `NeedsAuth` (its badge and every
+/// selection skip it); read again, it is ready.
 pub(crate) fn apply(
     registry: &AccountRegistry,
     book: &UsageBook,
@@ -253,6 +260,7 @@ pub(crate) fn apply(
 ) {
     match outcome {
         Outcome::Reading(reading) => {
+            registry.record_sign_in(&target.account_id, true);
             if let Some(plan_tier) = reading
                 .plan
                 .as_ref()
@@ -272,6 +280,9 @@ pub(crate) fn apply(
         }
         Outcome::Failed { message, auth, .. } => {
             book.record_failure(&target.account_id, &message, auth, now);
+            if auth {
+                registry.record_sign_in(&target.account_id, false);
+            }
         }
         Outcome::Skipped => {}
     }
@@ -294,7 +305,7 @@ where
     let now = crate::clock::now_ms();
     let mut exclude = options.exclude.clone();
     exclude.extend(turned_off(&user_data));
-    let due_targets: Vec<Target> = targets(registry, &exclude)
+    let due_targets: Vec<Target> = targets(registry, &exclude, options.force)
         .into_iter()
         .filter(|target| due(&user_data, target, options.force, now))
         .collect();
