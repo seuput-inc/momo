@@ -1,9 +1,9 @@
-import { ChevronDown } from "lucide-react";
+import { ChevronDown, Plus } from "lucide-react";
 import { useMemo, useState } from "react";
 import { enabledAccounts, type RegisteredAccount, roleModelEffort } from "../../../../shared/accounts";
 import { type AccountModelRef, accountModelRefKey } from "../../../../shared/orchestration";
 import { modelEffortOptions } from "../../../lib/thinking-label";
-import { Button, Modal } from "../../common";
+import { Button, IconButton, Modal } from "../../common";
 import { ProviderModelList } from "../../dialogs/ProviderModelList";
 
 export interface AccountModelSelectProps {
@@ -18,6 +18,8 @@ export interface AccountModelSelectProps {
 	disabled?: boolean;
 	excludeKeys?: ReadonlySet<string>;
 	device?: string;
+	/** The trigger is a compact + (an "add another" slot at the end of a row); `ariaLabel` is its name. */
+	addIcon?: boolean;
 }
 
 export function AccountModelSelect({
@@ -31,6 +33,7 @@ export function AccountModelSelect({
 	disabled = false,
 	excludeKeys,
 	device,
+	addIcon = false,
 }: AccountModelSelectProps) {
 	const [open, setOpen] = useState(false);
 	const [accountChoices] = useState(() => new Map<string, string>());
@@ -53,24 +56,37 @@ export function AccountModelSelect({
 	}, [accounts, excludeKeys]);
 	const currentModel = value && roleModelEffort(accounts, value).model;
 	const label = currentModel?.name || value?.modelId || inheritLabel || placeholder;
+	const openPicker = () => {
+		accountChoices.clear();
+		setOpen(true);
+	};
 	return (
 		<>
-			<Button
-				aria-haspopup="dialog"
-				aria-label={`${ariaLabel} · ${label}`}
-				className="max-w-full"
-				data-role-model={ariaLabel}
-				disabled={disabled}
-				size="sm"
-				variant="secondary"
-				onClick={() => {
-					accountChoices.clear();
-					setOpen(true);
-				}}
-			>
-				<span className="truncate">{label}</span>
-				<ChevronDown aria-hidden />
-			</Button>
+			{addIcon ? (
+				<IconButton
+					aria-haspopup="dialog"
+					data-role-model={ariaLabel}
+					disabled={disabled}
+					icon={<Plus />}
+					label={ariaLabel}
+					size="sm"
+					onClick={openPicker}
+				/>
+			) : (
+				<Button
+					aria-haspopup="dialog"
+					aria-label={`${ariaLabel} · ${label}`}
+					className="max-w-full"
+					data-role-model={ariaLabel}
+					disabled={disabled}
+					size="sm"
+					variant="secondary"
+					onClick={openPicker}
+				>
+					<span className="truncate">{label}</span>
+					<ChevronDown aria-hidden />
+				</Button>
+			)}
 			{open && (
 				<Modal
 					open
