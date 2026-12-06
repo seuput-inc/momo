@@ -18,6 +18,7 @@ import { ArrowLeft, Menu, PanelLeft, X } from "lucide-react";
 import { type ComponentType, type ReactNode, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useChatInspector } from "../../hooks/use-chat-inspector";
 import { useOverlayPresence } from "../../hooks/use-overlay-presence";
+import { usePanelFollowsWidth, usePanelRoom } from "../../hooks/use-panel-follows-width";
 import { useCompactShell, useDrawerMode, useShellMode } from "../../hooks/use-shell-mode";
 import { lazyChunk } from "../../lib/chunk-load";
 import { activeComposerInput } from "../../lib/composer-focus";
@@ -423,6 +424,8 @@ export function AppShell({ desktopChrome }: { desktopChrome: boolean }) {
 	useEffect(syncWindowControls, []);
 
 	usePanelClosedEnteringSheet(panelSheet);
+	// Wide: the panel shows by itself; narrowed, it steps aside and comes back when there is room again.
+	usePanelFollowsWidth(usePanelRoom(shellMode));
 
 	useEffect(leavePageOnSessionSelect, []);
 	const pageRef = useRef<HTMLElement>(null);

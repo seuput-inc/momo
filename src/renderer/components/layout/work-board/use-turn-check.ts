@@ -7,7 +7,7 @@ import { callStops } from "../../chat/chat-stream-utils";
 import { backgroundJobVerdicts } from "../../chat/completion-events";
 import { useRunOutcome, useRunStores } from "../../chat/work/use-work-run";
 import { turnScope } from "../../chat/work/work-findings";
-import { type LastCheck, lastCheck } from "./session-board";
+import { type LastCheck, lastCheck, recentChecks } from "./session-board";
 
 /** A call and the turn containing it can be stamped by different events in one batch. */
 export const TURN_CLOCK_SLACK_MS = 500;
@@ -52,6 +52,26 @@ export function useTurnCheck(mode: "hydrate" | "cached" | "off") {
 		);
 	}, [tools, live, version, cwd, messages, stops, outcome.commands, keys, running]);
 	return { outcome, check };
+}
+
+/** The session's newest check receipts (`recentChecks`), live while one runs. */
+export function useRecentChecks(): LastCheck[] {
+	const { tools } = useRunStores();
+	const cwd = useSessionStore(state => state.cwd);
+	const messages = useMessagesStore(state => state.messages);
+	const live = useToolsStore(state => state.liveTools);
+	const version = useToolsStore(state => state.finishedVersion);
+	// biome-ignore lint/correctness/useExhaustiveDependencies: version marks the finished map changing in place.
+	return useMemo(
+		() =>
+			recentChecks(
+				[...tools.getState().finishedTools, ...live],
+				cwd,
+				backgroundJobVerdicts(messages),
+				callStops(messages),
+			),
+		[tools, live, version, cwd, messages],
+	);
 }
 
 export function checkWords(

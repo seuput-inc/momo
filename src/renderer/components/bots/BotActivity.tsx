@@ -22,24 +22,18 @@
  */
 import {
 	Check,
-	ChevronRight,
 	CircleAlert,
 	CircleDashed,
 	Clock,
 	ExternalLink,
-	Eye,
 	GitBranch,
-	ListChecks,
-	Moon,
 	Play,
 	Plus,
 	RotateCcw,
-	Settings,
 	Trash2,
 	X,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
-import { AGENT_SCHEDULE_PREFIX } from "../../../shared/agent-control";
+import { useEffect, useState } from "react";
 import {
 	type Bot,
 	type BotFile,
@@ -48,18 +42,14 @@ import {
 	type BotWorker,
 	itemsNeedingYou,
 } from "../../../shared/bots";
-import type { ItemsV2Request } from "../../../shared/items-v2";
 import { useQuestionInbox } from "../../hooks/use-question-inbox";
-import { handToTab } from "../../lib/composer-handoff";
 import { formatClock } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { openExternal } from "../../lib/open-external";
 import type { QuestionRow } from "../../lib/question-inbox";
 import { openInboxRow } from "../../lib/question-inbox-view";
-import { itemCounts, itemEpoch, listedBotItems, useBotsStore } from "../../stores/bots";
-import { cachedItemQuery, queryItems } from "../../stores/item-query";
+import { listedBotItems, useBotsStore } from "../../stores/bots";
 import { useRemoteStore } from "../../stores/remote";
-import { useRuntimeTabId } from "../../stores/session-runtime-context";
 import { useTabsStore } from "../../stores/tabs";
 import { toast, toastError } from "../../stores/toast";
 import { useUiStore } from "../../stores/ui";
@@ -77,18 +67,17 @@ import {
 	Spinner,
 	StatusDot,
 } from "../common";
-import { BotActionsMenu } from "./BotActionsMenu";
-import { BotAvatar } from "./BotAvatar";
-import { BotLineText } from "./BotLineText";
 import { useBotHostName } from "./BotOwner";
-import { type BotAutomation, botAutomations, turnedOffAfterFailures, useSchedulesOf } from "./bot-automations";
+import {
+	automationName,
+	type BotAutomation,
+	botAutomations,
+	turnedOffAfterFailures,
+	useSchedulesOf,
+} from "./bot-automations";
 import { type LaunchStep, openBotHome, retryKickoff, useBotLaunch } from "./bot-launch";
-import { botPageKey, openBotPage } from "./bot-page";
-import { ItemInspector } from "./items/ItemInspector";
-import { ItemStatusIcon, itemLive } from "./items/ItemStatusIcon";
-import { isClosed, questionLine } from "./items/item-model";
-import { itemPlace, panelItemsOwner, parseItemPlace, showBotItem } from "./items/item-place";
-import { openItem, useItemsUi } from "./items/item-store";
+import { openBotPage } from "./bot-page";
+import { showBotItem } from "./items/item-place";
 import {
 	lastTidy,
 	legacyRun,
@@ -99,7 +88,6 @@ import {
 	undoMemoryRow,
 	withUndone,
 } from "./memory-lines";
-import { useBotFacts } from "./use-bot-facts";
 
 const ROWS = 5;
 
@@ -112,169 +100,6 @@ export function BotActivity({ bot }: { bot: Bot }) {
 			{!bot.device && <Workers bot={bot} />}
 			<Automations bot={bot} />
 			<TidyUp bot={bot} />
-		</div>
-	);
-}
-
-/** The open feed groups done and canceled in closedTotal. Count only done rows in its versioned archive. */
-function ArchivedDoneCount({ bot, online }: { bot: Bot; online: boolean }) {
-	const [count, setCount] = useState<number>();
-	const { id, device } = bot;
-	useEffect(() => {
-		let active = true;
-		async function read() {
-			let total = 0;
-			let request: Extract<ItemsV2Request, { action: "itemsPage" }> = { protocol: 2, action: "itemsPage", id };
-			while (active) {
-				const page =
-					cachedItemQuery(device ?? null, request) ?? (online && (await queryItems(device ?? null, request)));
-				if (!page) return;
-				const before = request.before;
-				if (
-					page.next &&
-					before &&
-					(page.next.at > before.at || (page.next.at === before.at && page.next.number >= before.number))
-				)
-					return;
-				total += page.closed.filter(item => item.status === "done").length;
-				if (!page.next) {
-					if (active) setCount(total);
-					return;
-				}
-				request = { ...request, before: page.next };
-			}
-		}
-		void read().catch(() => {});
-		return () => {
-			active = false;
-		};
-	}, [device, id, online]);
-	return count ?? "—";
-}
-
-/**
- * The side panel's Home for a bot chat (Orca's right sidebar `BotActivityPanel` with `BotItemsSection` and
- * `BotItemPane`): the bot's header, its items waiting on the owner's answer under Needs you, then its other open
- * items and its automations. A row, an item chip in the chat, the question inbox's Open in chat and a board row open
- * the item here in the list's place (`showBotItemInPanel`), with its question, quick replies and reply box; Back
- * returns to the list. The rows and the item come from the core's items read, the one source every view reads.
- */
-export function BotInspectorHome({ bot }: { bot: Bot }) {
-	const t = useT();
-	const state = useBotsStore(s => s.state);
-	const owner = panelItemsOwner(bot);
-	const opened = useItemsUi(s => s.open[owner] ?? null);
-	const epoch = useBotsStore(() => itemEpoch(bot.device ?? null));
-	const items = listedBotItems(state, bot.device, bot.id);
-	const counts = useBotsStore(() => itemCounts(bot.device, bot.id));
-	const online = useBotsStore(s => s.hostLive(bot.device));
-	const open = items.filter(item => !item.closedAt && !isClosed(item.status));
-	const needs = itemsNeedingYou(open, null, Date.now());
-	const rest = open.filter(item => !needs.includes(item));
-	const order = [...needs, ...rest].map(item => itemPlace(bot.id, bot.device, item.id));
-	const selected = useMemo(() => [bot], [bot]);
-	const facts = useBotFacts(selected).get(botPageKey(bot.id, bot.device));
-	const mark = bot.paused ? "paused" : facts?.needsYou ? "needsYou" : facts?.failed ? "failed" : null;
-	const [openedBot, openedId] = opened ? parseItemPlace(botPageKey(bot.id, bot.device), opened) : ["", null];
-	if (openedId != null && openedBot === botPageKey(bot.id, bot.device))
-		return (
-			<div
-				className="flex min-h-0 min-w-0 flex-1 flex-col"
-				data-inspector-bot={bot.id}
-				data-inspector-item={openedId}
-			>
-				<ItemInspector
-					key={`${epoch}:${opened}`}
-					bot={bot}
-					id={openedId}
-					order={order}
-					onBack={() => openItem(owner, null)}
-					onStep={place => openItem(owner, place)}
-				/>
-			</div>
-		);
-	const row = (item: (typeof open)[number], asking: boolean) => (
-		<ListRow
-			description={asking && item.question ? questionLine(item.question.text) : undefined}
-			key={item.id}
-			leading={<ItemStatusIcon live={itemLive(item)} status={item.status} />}
-			onClick={() => openItem(owner, itemPlace(bot.id, bot.device, item.id))}
-			rowProps={{ [asking ? "data-inspector-needs-you" : "data-inspector-open-item"]: item.id }}
-			size="sm"
-			title={`#${item.number} ${item.title}`}
-		/>
-	);
-	return (
-		<div className="flex min-w-0 flex-col gap-3.5 overflow-auto py-3 pr-2 pl-3.5" data-inspector-bot={bot.id}>
-			<header className="flex items-center gap-1.5 px-2 py-1">
-				<BotAvatar bot={bot} mark={mark} size={36} working={facts?.working} />
-				<div className="min-w-0 flex-1">
-					<div className="truncate text-sc-md leading-5 font-semibold">{bot.name}</div>
-					<BotLineText
-						bot={bot}
-						className="text-sc-xs leading-4 text-(--sc-text-muted)"
-						line={facts?.line ?? { kind: "idle" }}
-					/>
-				</div>
-				<IconButton
-					icon={<Settings />}
-					label={t("bots.menu.settings")}
-					onClick={() => openBotPage(bot.id, "settings", bot.device)}
-					size="md"
-				/>
-				<BotActionsMenu bot={bot} />
-			</header>
-			<div role="group" aria-label={t("bots.pane.items")} className="flex flex-wrap gap-1 px-2 tabular-nums">
-				<Badge variant="accent">
-					{t("bots.items.status.working")} {open.filter(item => item.status === "working").length}
-				</Badge>
-				<Badge variant="muted">
-					{t("bots.items.status.waiting")}{" "}
-					{open.filter(item => item.status === "planned" || item.status === "waiting").length}
-				</Badge>
-				<Badge variant="muted">
-					{t("bots.items.status.done")}{" "}
-					{counts?.closedTotal ? (
-						<ArchivedDoneCount
-							key={JSON.stringify([bot.device, bot.id, epoch, counts.archiveRevision])}
-							bot={bot}
-							online={online}
-						/>
-					) : (
-						items.filter(item => item.status === "done").length
-					)}
-				</Badge>
-			</div>
-			{needs.length > 0 && (
-				<section aria-label={t("bots.needs.title")} className="flex flex-col gap-0.5" data-inspector-needs>
-					<SectionLabel count={needs.length}>{t("bots.needs.title")}</SectionLabel>
-					<ul className="flex flex-col">
-						{needs.map(item => (
-							<li key={item.id}>{row(item, true)}</li>
-						))}
-					</ul>
-				</section>
-			)}
-			{rest.length > 0 && (
-				<section aria-label={t("bots.pane.items")} className="flex flex-col gap-0.5" data-inspector-items>
-					{needs.length > 0 && <SectionLabel count={rest.length}>{t("bots.pane.items")}</SectionLabel>}
-					<ul className="flex flex-col">
-						{rest.map(item => (
-							<li key={item.id}>{row(item, false)}</li>
-						))}
-					</ul>
-				</section>
-			)}
-			{open.length === 0 && (
-				<EmptyState
-					className="mt-2 gap-2 px-6 py-8 [&>span]:size-5 [&>span]:bg-transparent [&>span>svg]:size-5"
-					size="sm"
-					description={t("panel.inspector.emptyItems", { name: bot.name })}
-					icon={<ListChecks />}
-					title={t("bots.items.empty.title")}
-				/>
-			)}
-			<Automations bot={bot} inspector />
 		</div>
 	);
 }
@@ -641,14 +466,7 @@ function Workers({ bot }: { bot: Bot }) {
 	);
 }
 
-function automationName(name: string, bot: string) {
-	for (const prefix of [AGENT_SCHEDULE_PREFIX, `${bot}: `]) {
-		if (name.startsWith(prefix)) name = name.slice(prefix.length);
-	}
-	return name;
-}
-
-function Automations({ bot, inspector = false }: { bot: Bot; inspector?: boolean }) {
+function Automations({ bot }: { bot: Bot }) {
 	const t = useT();
 	const schedules = useSchedulesOf(bot.device);
 	const remoteName = useBotHostName(bot.device);
@@ -673,153 +491,116 @@ function Automations({ bot, inspector = false }: { bot: Bot; inspector?: boolean
 			: row.own === "tidy"
 				? t("bots.automations.tidy")
 				: automationName(row.schedule.name, bot.name);
-	const tabId = useRuntimeTabId();
-	const startDraft = () => {
-		const text = t("bots.automations.draft");
-		if (inspector && tabId) handToTab(tabId, { text, mode: "append" });
-		else void openBotHome(bot, text).catch(error => toastError({ title: t("bots.automations.failed"), error }));
-	};
+	const startDraft = () =>
+		void openBotHome(bot, t("bots.automations.draft")).catch(error =>
+			toastError({ title: t("bots.automations.failed"), error }),
+		);
 	const add = <IconButton icon={<Plus />} label={t("bots.automations.new")} onClick={startDraft} size="sm" />;
-	const Section = inspector ? "details" : "section";
 	return (
-		<div className={inspector ? "group/automation-header relative" : undefined}>
-			<Section
-				aria-label={t("bots.automations.title")}
-				className={inspector ? "group/automation" : "flex flex-col gap-1"}
-				data-bot-automations
-				open={inspector || undefined}
-			>
-				{inspector ? (
-					<summary className="flex min-h-7 cursor-pointer list-none items-center gap-2 rounded-(--sc-radius-md) pr-8 pl-2 text-sc-xs leading-4 font-semibold text-(--sc-text-muted)">
-						<ChevronRight aria-hidden className="size-(--sc-icon-sm) group-open/automation:rotate-90" />
-						{t("bots.automations.title")}
-					</summary>
-				) : (
-					<SectionLabel action={add} count={rows.length}>
-						{t("bots.automations.title")}
-					</SectionLabel>
-				)}
-				{inspector &&
-					(["tidy", "lookAround"] as const)
-						.filter(kind => !own.some(row => row.own === kind))
-						.map(kind => (
-							<Button
-								key={kind}
-								className="w-full justify-start gap-2 border-0 px-2 text-sc-sm leading-5 font-normal"
-								icon={kind === "tidy" ? <Moon /> : <Eye />}
-								onClick={() => openBotPage(bot.id, "settings", bot.device)}
-								size="sm"
-								variant="ghost"
-							>
-								{t(kind === "tidy" ? "bots.automations.tidy" : "bots.automations.lookAround")}
-							</Button>
-						))}
-				{shown.map(row => {
-					const needsHost = !hostWindow && row.schedule.needsHostActivation;
-					return (
-						<ListRow
-							actionsAtRest
-							actions={
-								<>
-									{!needsHost && (
-										<IconButton
-											icon={<Play />}
-											label={t("bots.automations.runNow")}
-											onClick={() =>
-												run({ action: "runNow", id: row.schedule.id }, t("bots.automations.queued"))
-											}
-											size="sm"
-										/>
-									)}
-									{/* Settings › Schedules is this computer's: a paired host's bot's schedules are listed here only. */}
-									{!bot.device && (
-										<IconButton
-											icon={<ExternalLink />}
-											label={t("bots.automations.open")}
-											onClick={() => useUiStore.getState().openSettings("schedules")}
-											size="sm"
-										/>
-									)}
+		<section aria-label={t("bots.automations.title")} className="flex flex-col gap-1" data-bot-automations>
+			<SectionLabel action={add} count={rows.length}>
+				{t("bots.automations.title")}
+			</SectionLabel>
+			{shown.map(row => {
+				const needsHost = !hostWindow && row.schedule.needsHostActivation;
+				return (
+					<ListRow
+						actionsAtRest
+						actions={
+							<>
+								{!needsHost && (
 									<IconButton
-										icon={<Trash2 />}
-										label={t("bots.automations.delete")}
-										onClick={() => setDeleting(row)}
+										icon={<Play />}
+										label={t("bots.automations.runNow")}
+										onClick={() =>
+											run({ action: "runNow", id: row.schedule.id }, t("bots.automations.queued"))
+										}
 										size="sm"
 									/>
+								)}
+								{/* Settings › Schedules is this computer's: a paired host's bot's schedules are listed here only. */}
+								{!bot.device && (
+									<IconButton
+										icon={<ExternalLink />}
+										label={t("bots.automations.open")}
+										onClick={() => useUiStore.getState().openSettings("schedules")}
+										size="sm"
+									/>
+								)}
+								<IconButton
+									icon={<Trash2 />}
+									label={t("bots.automations.delete")}
+									onClick={() => setDeleting(row)}
+									size="sm"
+								/>
+							</>
+						}
+						rowProps={{ "data-bot-automation": row.state }}
+						description={
+							needsHost ? (
+								<>
+									<span aria-hidden>{t("bots.automations.turnOnAt", { host: hostName })}</span>
+									<span className="sr-only">{activateAtHost}</span>
 								</>
-							}
-							rowProps={{ "data-bot-automation": row.state }}
-							description={
-								needsHost ? (
-									<>
-										<span aria-hidden>{t("bots.automations.turnOnAt", { host: hostName })}</span>
-										<span className="sr-only">{activateAtHost}</span>
-									</>
-								) : row.state === "failed" ? (
-									(row.last?.error ?? t("bots.automations.lastFailed"))
-								) : row.next ? (
-									t("bots.automations.next", { when: formatClock(row.next) })
-								) : undefined
-							}
-							descriptionLines={needsHost ? 2 : 1}
-							key={row.schedule.id}
-							leading={
-								row.state === "failed" ? (
-									<CircleAlert aria-hidden className="size-(--sc-icon-md) text-(--sc-danger)" />
-								) : row.state === "running" ? (
-									<Spinner size="sm" />
-								) : (
-									<Clock aria-hidden className="size-(--sc-icon-md) text-(--sc-text-muted)" />
-								)
-							}
-							meta={
-								<Badge
-									size="xs"
-									variant={row.state === "paused" ? "muted" : row.state === "failed" ? "error" : "default"}
-								>
-									{t(`bots.automations.state.${row.state}`)}
-								</Badge>
-							}
-							onClick={
-								needsHost
-									? undefined
-									: () => run({ action: "setEnabled", id: row.schedule.id, enabled: !row.schedule.enabled })
-							}
-							size="sm"
-							title={label(row)}
-							tooltip={
-								needsHost
-									? activateAtHost
-									: row.schedule.enabled
-										? t("bots.automations.pause")
-										: t("bots.automations.resume")
-							}
-						/>
-					);
-				})}
-				{!all && others.length > ROWS && (
-					<Button className="self-start" onClick={() => setAll(true)} size="sm" variant="ghost">
-						{t("bots.automations.all", { count: rows.length })}
-					</Button>
-				)}
-				<ConfirmDialog
-					confirmLabel={t("bots.automations.delete")}
-					consequence={t("bots.automations.deleteMessage", { name: deleting ? label(deleting) : "" })}
-					onCancel={() => setDeleting(null)}
-					onConfirm={() => {
-						if (deleting) run({ action: "delete", id: deleting.schedule.id });
-						setDeleting(null);
-					}}
-					open={deleting !== null}
-					title={t("bots.automations.deleteTitle")}
-				/>
-			</Section>
-			{inspector && (
-				<div className="absolute top-0 right-1 opacity-0 group-hover/automation-header:opacity-100 focus-within:opacity-100 [@media(hover:none)]:opacity-100">
-					{add}
-				</div>
+							) : row.state === "failed" ? (
+								(row.last?.error ?? t("bots.automations.lastFailed"))
+							) : row.next ? (
+								t("bots.automations.next", { when: formatClock(row.next) })
+							) : undefined
+						}
+						descriptionLines={needsHost ? 2 : 1}
+						key={row.schedule.id}
+						leading={
+							row.state === "failed" ? (
+								<CircleAlert aria-hidden className="size-(--sc-icon-md) text-(--sc-danger)" />
+							) : row.state === "running" ? (
+								<Spinner size="sm" />
+							) : (
+								<Clock aria-hidden className="size-(--sc-icon-md) text-(--sc-text-muted)" />
+							)
+						}
+						meta={
+							<Badge
+								size="xs"
+								variant={row.state === "paused" ? "muted" : row.state === "failed" ? "error" : "default"}
+							>
+								{t(`bots.automations.state.${row.state}`)}
+							</Badge>
+						}
+						onClick={
+							needsHost
+								? undefined
+								: () => run({ action: "setEnabled", id: row.schedule.id, enabled: !row.schedule.enabled })
+						}
+						size="sm"
+						title={label(row)}
+						tooltip={
+							needsHost
+								? activateAtHost
+								: row.schedule.enabled
+									? t("bots.automations.pause")
+									: t("bots.automations.resume")
+						}
+					/>
+				);
+			})}
+			{!all && others.length > ROWS && (
+				<Button className="self-start" onClick={() => setAll(true)} size="sm" variant="ghost">
+					{t("bots.automations.all", { count: rows.length })}
+				</Button>
 			)}
-		</div>
+			<ConfirmDialog
+				confirmLabel={t("bots.automations.delete")}
+				consequence={t("bots.automations.deleteMessage", { name: deleting ? label(deleting) : "" })}
+				onCancel={() => setDeleting(null)}
+				onConfirm={() => {
+					if (deleting) run({ action: "delete", id: deleting.schedule.id });
+					setDeleting(null);
+				}}
+				open={deleting !== null}
+				title={t("bots.automations.deleteTitle")}
+			/>
+		</section>
 	);
 }
 

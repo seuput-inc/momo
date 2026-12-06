@@ -78,6 +78,7 @@ export { OptionGroup, type OptionGroupProps } from "./OptionGroup";
 export { OptionRow, type OptionRowProps } from "./OptionRow";
 export { PageLayout, type PageLayoutProps } from "./PageLayout";
 export { PanelErrorBoundary } from "./PanelErrorBoundary";
+export { PanelSection, type PanelSectionProps } from "./PanelSection";
 export { PathText, type PathTextProps } from "./PathText";
 export { PinchZoomArea } from "./PinchZoomArea";
 export { Popover, type PopoverPlacement, type PopoverProps, PopoverSurface } from "./Popover";

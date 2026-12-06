@@ -63,6 +63,7 @@ import { exportBot } from "./BotActionsMenu";
 import { BotAvatar } from "./BotAvatar";
 import { BotConnectorsSection } from "./BotConnectors";
 import { openBotDialog, openBotHome } from "./bot-launch";
+import { useBotPage } from "./bot-page";
 
 type Page = "root" | "soul" | "memory" | "access";
 
@@ -70,6 +71,13 @@ const STALE_CHOICES = [0, 3, 7, 14, 30] as const;
 
 export function BotSettings({ bot, onDeleted }: { bot: Bot; onDeleted?: () => void }) {
 	const [page, setPage] = useState<Page>("root");
+	// A file asked for from the side panel's Identity rows opens here, once.
+	const wanted = useBotPage(state => state.filePage);
+	useEffect(() => {
+		if (!wanted) return;
+		setPage(wanted);
+		useBotPage.setState({ filePage: null });
+	}, [wanted]);
 	const back = () => setPage("root");
 	if (page === "soul") return <BotFilePage bot={bot} file="SOUL.md" onBack={back} />;
 	if (page === "memory") return <BotFilePage bot={bot} file="MEMORY.md" onBack={back} />;

@@ -56,19 +56,8 @@ Reflect.set(window, "omp", {
 	prefs: { get: vi.fn(async () => undefined), set: vi.fn(async () => {}) },
 });
 
-type Entries = { target: Element; contentRect: { width: number } }[];
-const observers: Array<{ element: Element; callback: (entries: Entries) => void }> = [];
-class FakeResizeObserver {
-	constructor(private readonly callback: (entries: Entries) => void) {}
-	observe(element: Element) {
-		observers.push({ element, callback: this.callback });
-	}
-	disconnect() {}
-}
-Reflect.set(globalThis, "ResizeObserver", FakeResizeObserver);
-
 const { createRoot } = await import("react-dom/client");
-const { WorkBoardHost } = await import("./WorkBoard");
+const { WorkBoard } = await import("./WorkBoard");
 // The board's lazy chunks, loaded (and transformed) here once, so React.lazy finds them in the module cache and a
 // mount never races a first transform: on a slow runner that took longer than any fixed wait.
 await Promise.all([import("./WorkBoardOpened"), import("./WorkBoardSession"), import("./SessionSpendLine")]);
@@ -95,14 +84,9 @@ async function mount(more: Array<Record<string, unknown>> = []): Promise<void> {
 	await act(async () => {
 		root.render(
 			<I18nProvider>
-				<WorkBoardHost />
+				<WorkBoard pane={pane} />
 			</I18nProvider>,
 		);
-	});
-	await act(async () => {
-		for (const observer of observers)
-			if (observer.element === (pane as unknown as Element))
-				observer.callback([{ target: pane as unknown as Element, contentRect: { width: 1600 } }]);
 	});
 	// The lazy chunks are already loaded above: one macrotask lets React.lazy resolve from the module cache.
 	await act(async () => {
@@ -114,7 +98,6 @@ const section = () => pane.querySelector('[data-board-section="review"]');
 const buttons = () => [...pane.querySelectorAll(".omp-work-board-actions button")] as unknown as HTMLButtonElement[];
 
 beforeEach(() => {
-	observers.length = 0;
 	listed = [];
 	commandForTab.mockClear();
 	useUiStore.setState({ panelVisible: false });
@@ -263,7 +246,7 @@ describe("work board opened sessions", () => {
 		expect(opened()?.querySelector(".omp-work-board-count")).toBeNull();
 	});
 
-	it("says the children waiting for an answer in the head's sentence, as many as their rows, never as Idle", async () => {
+	it("counts the children waiting for an answer in Needs you, as many as their rows, never as idle", async () => {
 		await mount([
 			child("c-ask1", { title: "First question", awaitingInput: "input" }),
 			child("c-ask2", { title: "Second question", awaitingInput: "input" }),
@@ -271,18 +254,14 @@ describe("work board opened sessions", () => {
 		]);
 		const waitingRows = needs()?.querySelectorAll('[data-board-opened][data-status="waiting"]') ?? [];
 		expect(waitingRows).toHaveLength(2);
-		// The head says the figure, as many as Needs you's rows; the section right under it does not say it again.
-		expect(pane.querySelector("[data-board-status]")?.textContent).toBe("2 need you");
-		expect(needs()?.querySelector(".omp-work-board-count")).toBeNull();
-		// A child at work is not "running": it is Now's row, not part of the head's figure.
-		expect(pane.querySelector(".omp-work-board-figure")).toBeNull();
+		// The section says the figure, as many as its rows (the head draws no clause); a child at work is Now's row.
+		expect(needs()?.querySelector(".omp-work-board-count")?.textContent).toBe("2");
 		expect(pane.querySelector(".omp-work-board-pulse")?.getAttribute("data-state")).toBe("waiting");
 	});
 
-	it("says Working, never Idle, while a child it opened runs and nothing else does", async () => {
+	it("pulses working, never idle, while a child it opened runs and nothing else does", async () => {
 		await mount([child("c-run", { status: "running", task: "Run the suite" })]);
 		expect(pane.querySelector(".omp-work-board-pulse")?.getAttribute("data-state")).toBe("working");
-		expect(pane.querySelector("[data-board-status]")?.textContent).toBe("Working…");
 	});
 
 	it("reads Stopping in place of a child's step while a stop of it is in flight", async () => {

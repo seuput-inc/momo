@@ -4,6 +4,7 @@
  * one with no next start keeps its place, a paused one goes last. Its own Look around and memory upkeep are named
  * apart (they always show, outside the cap).
  */
+import { AGENT_SCHEDULE_PREFIX } from "../../../shared/agent-control";
 import { isBotSchedule } from "../../../shared/bot-connectors";
 import type { Bot } from "../../../shared/bots";
 import type { Schedule, ScheduleRun, SchedulesState } from "../../../shared/schedules";
@@ -64,4 +65,12 @@ export function turnedOffAfterFailures(state: SchedulesState, id: string): strin
 	const runs = state.runs.filter(run => run.scheduleId === id);
 	if (runs[0]?.status !== "skipped" || !runs[0].error?.startsWith("Turned off after")) return null;
 	return runs.find(run => run.status === "failed")?.error ?? "";
+}
+
+/** A schedule's name as a bot's row says it: without the agent marker and the bot's own name in front. */
+export function automationName(name: string, bot: string): string {
+	for (const prefix of [AGENT_SCHEDULE_PREFIX, `${bot}: `]) {
+		if (name.startsWith(prefix)) name = name.slice(prefix.length);
+	}
+	return name;
 }

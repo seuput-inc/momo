@@ -127,10 +127,8 @@ export function ModesSection({
 }
 
 /**
- * Autopilot's "show the run" button beside the Run chip. The run is shown on this pane's work board (docked, or its
- * strip expanded), never in the side panel. While the docked board shows the run's section open and in view it
- * already shows the run beside the composer, so the button gives way there (components.css, the pane's
- * `data-work-board-run-shown`, set by the board); the Mode tab's own button stays.
+ * Autopilot's "show the run" button beside the Run chip. The run is shown on this pane's work board (its status strip
+ * expanded), never in the side panel; the Mode tab's own button stays.
  */
 export function ComposerModeExtras() {
 	const t = useT();

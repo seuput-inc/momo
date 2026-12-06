@@ -1,16 +1,11 @@
 /**
- * Work board: this session's live state docked in the right margin of a wide session pane, in four
- * zones — Needs you (a question or approval, a plan up for review, a session the agent
- * opened that waits for an answer), Now (the turn's current step, subagents, jobs, sessions at work),
- * the plan (the goal, then the todos) and Current work (what the turn left). Everything is
- * read from the stores and bridge data the rest of the app already keeps; nothing here derives
- * state of its own.
+ * Work board: this session's live state in four zones — Needs you (a question or approval, a plan up for review, a
+ * session the agent opened that waits for an answer), Now (the turn's current step, subagents, jobs, sessions at work),
+ * the plan (the goal, then the todos) and Current work (what the turn left). Everything is read from the stores and
+ * bridge data the rest of the app already keeps; nothing here derives state of its own.
  *
- * `WorkBoardHost` decides whether the pane has room (a ResizeObserver on the pane, not the window:
- * `workBoardFits`) and whether the user wants it (pref, default on; never beside the side panel).
- * `WorkBoard` renders the sections and, while it has any, marks the pane `data-work-board` so the
- * transcript and composer columns shift left by the board's width (components.css). The dock strips
- * that say the same thing (agents, todos) step aside through `data-work-board-running` / `-todo`.
+ * It shows inside the status strip's panel (`WorkBoardHost`, `WorkBoardChip`); it no longer docks in the transcript's
+ * right margin (#47: on a wide window the side panel's Work view holds the session's work, and opens by itself).
  * Empty sections collapse, and a board with no section at all takes no room.
  */
 
@@ -23,7 +18,6 @@ import { useOpenedChildren } from "../../../hooks/use-opened-children";
 import { usePresence } from "../../../hooks/use-presence";
 import { useSessionQuestions } from "../../../hooks/use-question-inbox";
 import { useSessionSpend } from "../../../hooks/use-session-spend";
-import { useShellMode } from "../../../hooks/use-shell-mode";
 import { attentionClause } from "../../../lib/attention";
 import { lazyChunk } from "../../../lib/chunk-load";
 import { cx, formatDuration, formatTokens } from "../../../lib/format";
@@ -60,17 +54,7 @@ import { AccountLimit } from "../AccountLimit";
 import { childUsageText } from "../sidebar/sidebar-family";
 import { BoardRow, BoardSection, CappedRows, elapsedLabel, KindMark, SECTION_CAP, WorkTreeButton } from "./board-parts";
 import { WorkBoardChip } from "./WorkBoardChip";
-import {
-	boardCounts,
-	goalMeta,
-	isWaitingSubagent,
-	liveSubagents,
-	todoBoard,
-	workBoardDocks,
-	workBoardForm,
-	workBoardWidth,
-	workingSubagents,
-} from "./work-board";
+import { boardCounts, goalMeta, isWaitingSubagent, liveSubagents, todoBoard, workingSubagents } from "./work-board";
 
 /** An Autopilot run's head line and sections: a lazy chunk, since only a run's tab draws them. */
 const AutopilotBoardHead = lazyChunk(() =>
@@ -99,14 +83,6 @@ function hasCharge(spend: SessionSpend | null): spend is SessionSpend {
 const TURN_STEPS = 1;
 /** A call's clock and the turn's come from different events of one batch: a call within this of the start is the turn's. */
 const TURN_CLOCK_SLACK_MS = 500;
-/** How much of the run's section must be in the docked board's view for the composer's "show the run" to give way. */
-const RUN_SHOWN_PX = 48;
-
-/** The run counts as shown once 48 px of its section are in the board's view, or the whole of a shorter section. */
-export function runSectionShown(visiblePx: number, sectionHeight: number): boolean {
-	return visiblePx > 0 && visiblePx >= Math.min(sectionHeight, RUN_SHOWN_PX);
-}
-
 function stepHeader(entry: ToolEntry, t: (key: string, params?: Record<string, string | number>) => string) {
 	const header = getToolHeader(entry.toolName, entry.args);
 	return {
@@ -250,11 +226,10 @@ function goalNote(
 }
 
 /**
- * `inline` is the board shown inside the phone's expanded status strip (WorkBoardChip): it takes no margin of the
- * pane, so it never marks the pane (`data-work-board*`), which would shift the transcript and composer by the
- * docked board's reserve; the strip already hides the dock cards that say the same.
+ * The board inside the status strip's panel (WorkBoardChip): it takes no margin of the pane; the strip already hides
+ * the dock cards that say the same (`data-work-board-strip`).
  */
-export function WorkBoard({ pane, inline = false }: { pane: HTMLElement; inline?: boolean }) {
+export function WorkBoard({ pane }: { pane: HTMLElement }) {
 	const t = useT();
 	const runtimeTabId = useRuntimeTabId();
 	const activeTabId = useTabsStore(state => state.activeTabId);
@@ -317,8 +292,6 @@ export function WorkBoard({ pane, inline = false }: { pane: HTMLElement; inline?
 	useEffect(() => {
 		void hydrate();
 	}, [hydrate]);
-	// What the last turn left (the session rows' lazy chunk tells it), for a quiet board's head.
-	const [outcome, setOutcome] = useState<string | null>(null);
 
 	const asks = questions.map(questionAttentionKind);
 	const showsLast = !turnActive && lastTurn !== null;
@@ -332,60 +305,6 @@ export function WorkBoard({ pane, inline = false }: { pane: HTMLElement; inline?
 		goal !== null ||
 		showsLast ||
 		opened.rows.length > 0;
-	const showsRunning = running > 0;
-	const showsTodos = plan !== null;
-	useLayoutEffect(() => {
-		if (!present || inline) return;
-		// The dock strips that say the same thing step aside while the board shows it (components.css).
-		pane.setAttribute("data-work-board", "");
-		if (showsRunning) pane.setAttribute("data-work-board-running", "");
-		if (showsTodos) pane.setAttribute("data-work-board-todo", "");
-		return () => {
-			pane.removeAttribute("data-work-board");
-			pane.removeAttribute("data-work-board-running");
-			pane.removeAttribute("data-work-board-todo");
-		};
-	}, [pane, present, inline, showsRunning, showsTodos]);
-	const boardRef = useRef<HTMLElement>(null);
-	const runFolded = useWorkBoardStore(state => state.collapsed.autopilot === true);
-	// The composer's "show the run" chip gives way while the run's section is open and in the board's view
-	// (components.css): folded, or scrolled out of a long board, the run is not on screen and the chip brings it back.
-	// Measured before paint, so a docked board that mounts with the run in view never lets the chip draw for a frame;
-	// then again on the board's scroll, a resize, and any change of its sections' sizes (they move the run).
-	useLayoutEffect(() => {
-		const board = boardRef.current;
-		if (!present || !board || inline || !autopilotTab || runFolded) return;
-		const mark = (shown: boolean) => pane.toggleAttribute("data-work-board-run-shown", shown);
-		let section: Element | null = null;
-		const measure = () => {
-			if (!section) return mark(false);
-			const view = board.getBoundingClientRect();
-			const box = section.getBoundingClientRect();
-			const visible = Math.max(0, Math.min(box.bottom, view.bottom) - Math.max(box.top, view.top));
-			mark(runSectionShown(visible, box.height));
-		};
-		const sizes = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
-		// The run's sections come from a lazy chunk and remount as the run changes: follow whichever is there.
-		const watch = () => {
-			section = board.querySelector(':scope > [data-board-section="autopilot"]');
-			sizes?.disconnect();
-			sizes?.observe(board);
-			for (const child of Array.from(board.children)) sizes?.observe(child);
-			measure();
-		};
-		watch();
-		const children = typeof MutationObserver === "undefined" ? null : new MutationObserver(watch);
-		children?.observe(board, { childList: true });
-		board.addEventListener("scroll", measure, { passive: true });
-		window.addEventListener("resize", measure);
-		return () => {
-			children?.disconnect();
-			sizes?.disconnect();
-			board.removeEventListener("scroll", measure);
-			window.removeEventListener("resize", measure);
-			mark(false);
-		};
-	}, [pane, present, inline, autopilotTab, runFolded]);
 	if (!present) return null;
 
 	// The head, the Needs you section and its live region read these (the strip's label reads the same), so a figure is
@@ -400,21 +319,6 @@ export function WorkBoard({ pane, inline = false }: { pane: HTMLElement; inline?
 		turnWorking: turnActive || autopilotRunning,
 	});
 	const needsText = counts.attention ? attentionClause(counts.attention, t) : "";
-	// One clause, the most important: what needs the person, else what runs, else that the board works (a child at
-	// work alone is "Working…", never "Idle"), else what the last turn left.
-	const clause = counts.attention
-		? { tone: "attention", text: needsText }
-		: counts.running > 0
-			? { tone: undefined, text: t("workBoard.head.running", { count: counts.running }) }
-			: counts.working > 0
-				? { tone: undefined, text: t("workBoard.step.working") }
-				: {
-						tone: undefined,
-						text:
-							[showsLast ? t("workBoard.head.done") : null, outcome].filter(Boolean).join(" · ") ||
-							t("workBoard.head.idle"),
-					};
-
 	const turnState = retryInfo
 		? t("chat.retry.inflight", { attempt: retryInfo.attempt, maxAttempts: retryInfo.maxAttempts })
 		: compacting
@@ -508,8 +412,8 @@ export function WorkBoard({ pane, inline = false }: { pane: HTMLElement; inline?
 	const planFigure = plan && (plan.rows.length > 0 || showsGoal) ? `${plan.done}/${plan.total}` : undefined;
 
 	return (
-		<aside aria-label={t("workBoard.label")} className="omp-work-board" data-work-board-panel ref={boardRef}>
-			{/* One line of status (the pulse, the one clause that matters, a figure for what runs), the project of a
+		<aside aria-label={t("workBoard.label")} className="omp-work-board" data-work-board-panel>
+			{/* One line naming the board (the pulse beside it), the project of a
 			   linked worktree, then one line of meters: the subscription accounts' windows and a metered provider's
 			   charge side by side where they fit (each item's details are its tooltip). The strip names itself above. */}
 			<header className="omp-work-board-head" data-board-head>
@@ -525,22 +429,6 @@ export function WorkBoard({ pane, inline = false }: { pane: HTMLElement; inline?
 						t("workBoard.label")
 					)}
 				</h2>
-				{inline ? null : (
-					<>
-						<p className="omp-work-board-status" data-board-status>
-							<span data-tone={clause.tone}>{clause.text}</span>
-						</p>
-						{counts.needs > 0 && counts.running > 0 ? (
-							<span
-								className="omp-work-board-figure"
-								data-tone="info"
-								title={t("workBoard.head.running", { count: counts.running })}
-							>
-								{t("workBoard.head.runningShort", { count: counts.running })}
-							</span>
-						) : null}
-					</>
-				)}
 				{autopilotTab ? (
 					<Suspense fallback={null}>
 						<AutopilotBoardHead />
@@ -574,9 +462,8 @@ export function WorkBoard({ pane, inline = false }: { pane: HTMLElement; inline?
 				<BoardSection
 					action={workTree === "needs" ? <WorkTreeButton /> : null}
 					aside={jumpKey ? <Kbd shortcut={jumpKey} /> : null}
-					// The docked head right above already says how many ("3 need you"); the strip panel's head draws no
-					// clause, and one ask's head says its word, so there the section keeps the figure.
-					count={!inline && counts.needs > 1 ? undefined : counts.needs}
+					// The strip panel's head draws no clause, so the section says how many.
+					count={counts.needs}
 					live={needsText}
 					id="needs"
 					title={t("workBoard.needs")}
@@ -835,7 +722,6 @@ export function WorkBoard({ pane, inline = false }: { pane: HTMLElement; inline?
 			<Suspense fallback={null}>
 				<SessionSlot
 					aside={showsLast && lastTurn ? formatDuration(lastTurn.end - lastTurn.start) : undefined}
-					onOutcome={setOutcome}
 					turn={turnActive && startedAt !== null ? { start: startedAt, end: null } : lastTurn}
 				/>
 			</Suspense>
@@ -844,80 +730,35 @@ export function WorkBoard({ pane, inline = false }: { pane: HTMLElement; inline?
 }
 
 /**
- * Mount point inside a session pane's chat region. It owns the gates — the user's pref and the side panel (the board
- * never sits beside it) — and the pane's width, which it watches itself (`workBoardFits`, `workBoardWidth`). Where the
- * board cannot dock (a phone, a tablet, a narrow window, a split pane, the side panel open) the pane shows the status
- * strip under its header instead, which expands into the same board: never nothing. A reveal for this pane's tab (`revealWorkBoard`: the composer chip's or the dock's "show the run")
- * unfolds the run's section and brings it into view, docked, or expands the strip.
+ * Mount point inside a session pane's chat region: the status strip under its header, which expands into the board
+ * (#47: the board no longer docks in the transcript's right margin; on a wide window the side panel's Work view holds
+ * the session's work, and the strip stays the one place its live state folds into a line). A reveal for this pane's
+ * tab (`revealWorkBoard`: the composer chip's or the dock's "show the run") opens the run's zone in the strip's panel.
  */
 export function WorkBoardHost() {
-	const panelOpen = useUiStore(state => state.panelVisible);
 	const reveal = useUiStore(state => state.workBoardReveal);
 	const runtimeTabId = useRuntimeTabId();
 	const activeTabId = useTabsStore(state => state.activeTabId);
 	const tabId = runtimeTabId ?? activeTabId;
 	const [stripReveal, setStripReveal] = useState(0);
 	const seenReveal = useRef(reveal?.seq ?? 0);
-	const slot = useRef<HTMLDivElement>(null);
+	const slot = useRef<HTMLSpanElement>(null);
 	const [pane, setPane] = useState<HTMLElement | null>(null);
-	const [paneWidth, setPaneWidth] = useState(0);
 	useLayoutEffect(() => {
-		const element = slot.current?.closest<HTMLElement>(".omp-session-pane") ?? null;
-		setPane(element);
-		if (!element) return;
-		setPaneWidth(element.clientWidth);
-		if (typeof ResizeObserver === "undefined") return;
-		// The board sits beside the composer too, so its slot runs on past the chat region to the pane's foot.
-		const region = slot.current?.parentElement;
-		const reachFoot = () => {
-			const gap = (element.getBoundingClientRect?.().bottom ?? 0) - (region?.getBoundingClientRect?.().bottom ?? 0);
-			slot.current?.style.setProperty("inset-block-end", `${-Math.max(0, Math.round(gap))}px`);
-		};
-		const observer = new ResizeObserver(entries => {
-			const size = entries.find(entry => entry.target === element)?.contentRect.width;
-			if (size !== undefined) setPaneWidth(size);
-			reachFoot();
-		});
-		observer.observe(element);
-		if (region) observer.observe(region);
-		return () => observer.disconnect();
+		setPane(slot.current?.closest<HTMLElement>(".omp-session-pane") ?? null);
 	}, []);
-	const shell = useShellMode();
-	const form = workBoardForm({ panelOpen, fits: workBoardDocks(paneWidth, shell) });
 	useEffect(() => {
 		if (!reveal || reveal.seq === seenReveal.current) return;
 		seenReveal.current = reveal.seq;
 		if (reveal.tabId !== null && reveal.tabId !== tabId) return;
-		if (form === "strip") setStripReveal(reveal.seq);
-		else if (form === "docked") {
-			// The strip opens the run's zone in its panel instead, never through the docked board's folds.
-			const folds = useWorkBoardStore.getState();
-			if (folds.collapsed.autopilot) folds.toggle("autopilot");
-			// After the unfold above has rendered the section's rows.
-			setTimeout(() => {
-				const section = pane?.querySelector<HTMLElement>('[data-board-section="autopilot"]');
-				section?.scrollIntoView?.({ block: "nearest" });
-				section?.querySelector<HTMLElement>(".omp-work-board-fold")?.focus();
-			}, 0);
-		}
-	}, [reveal, tabId, form, pane]);
-	const width = form === "docked" ? workBoardWidth(paneWidth) : null;
-	// The slot and the columns' reserve read the width from the pane (components.css `--sc-board-width`).
-	useLayoutEffect(() => {
-		if (!pane || width === null) return;
-		pane.style.setProperty("--sc-board-width", `${width}px`);
-		return () => {
-			pane.style.removeProperty("--sc-board-width");
-		};
-	}, [pane, width]);
+		setStripReveal(reveal.seq);
+	}, [reveal, tabId]);
 	return (
 		<>
-			<div className="omp-work-board-slot" ref={slot}>
-				{form === "docked" && pane ? <WorkBoard pane={pane} /> : null}
-			</div>
-			{form === "strip" && pane && (
+			<span hidden ref={slot} />
+			{pane && (
 				<WorkBoardChip reveal={stripReveal}>
-					<WorkBoard inline pane={pane} />
+					<WorkBoard pane={pane} />
 				</WorkBoardChip>
 			)}
 		</>

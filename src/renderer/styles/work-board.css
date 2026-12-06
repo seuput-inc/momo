@@ -52,7 +52,7 @@
 	background: var(--sc-attention);
 }
 
-/* The board's name is for screen readers: the sentence under the pulse says what the board is saying. */
+/* The board's name is for screen readers: the strip above it already names it. */
 .omp-work-board-name {
 	position: absolute;
 	width: 1px;
@@ -60,26 +60,6 @@
 	overflow: hidden;
 	clip-path: inset(50%);
 	white-space: nowrap;
-}
-
-.omp-work-board-status {
-	min-width: 0;
-	margin: 0;
-	overflow: hidden;
-	text-overflow: ellipsis;
-	white-space: nowrap;
-	font-size: var(--sc-font-sm);
-	font-weight: 600;
-	line-height: 18px;
-	color: var(--sc-text);
-}
-
-.omp-work-board-status [data-tone="attention"] {
-	color: var(--sc-attention);
-}
-
-.omp-work-board-status [data-tone="danger"] {
-	color: var(--sc-danger);
 }
 
 /* A linked worktree's project and what it is for (`acme-web · Autopilot`); the full path is its tooltip. */
@@ -537,15 +517,6 @@ button.omp-work-board-row[data-board-opened][data-status="waiting"]:hover {
 
 .omp-work-board-tag[data-tone="danger"] {
 	color: var(--sc-danger-on-soft);
-}
-
-/* How many things run, beside the clause when something else comes first (what needs the person). */
-.omp-work-board-figure {
-	font-size: var(--sc-font-xs);
-	font-weight: 600;
-	font-variant-numeric: tabular-nums;
-	white-space: nowrap;
-	color: var(--sc-info);
 }
 
 /* A section's title never clips (the plan's bar takes what it leaves). */
