@@ -5,12 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { CoreError, CoreProcess } from "../core/process";
 import { coreGit } from "../local/git/exec";
 import { gitSync } from "../local/git/test-repos";
-import {
-	prepareWorktree,
-	setSetupApproval,
-	setupQuestionsSettled,
-	WORKTREE_HOOK_SCRIPTS,
-} from "../local/git/worktree-seed";
+import { WORKTREE_HOOK_SCRIPTS } from "../local/git/worktree-seed";
 import { DISK_CARE_FIRST_DELAY_MS, DISK_CARE_INTERVAL_MS } from "./care";
 import { DAY_MS, diskCareWorld, exists, SLOW, write } from "./disk-care-fixture";
 import { listSavedWorktrees, restoreSavedWorktree } from "./saved-worktrees";
@@ -196,11 +191,11 @@ describe("disk care", () => {
 	);
 
 	it(
-		"restores the archive over what a setup script allowed after the restore wrote, and keeps it until then",
+		"runs the setup script during a restore with no question, then puts the archive back over what it made",
 		async () => {
-			// The W01 review's blocker 1: the restore put the archive back and dropped it at once while the setup script
-			// waited for the person's Allow, and the script that ran after the Allow wrote its default over the `.env`.
-			const dir = await w.worktree("restore-then-allow");
+			// No approval step (the owner's decision of 6 Dec 2026): the script runs as the restore prepares the
+			// worktree, and the archived `.env` goes back over the default it wrote.
+			const dir = await w.worktree("restore-runs-setup");
 			await write(dir, ".env", "TOKEN=only-here\n");
 			const record = await w.savedByEarlierMomo(dir, [".env"]);
 			expect(await exists(dir)).toBe(false);
@@ -210,88 +205,10 @@ describe("disk care", () => {
 				WORKTREE_HOOK_SCRIPTS.setup,
 				process.platform === "win32" ? "@echo TOKEN=default> .env\r\n" : "printf 'TOKEN=default\\n' > .env\n",
 			);
-			const asked = Promise.withResolvers<(allowed: boolean) => void>();
-			setSetupApproval({
-				file: path.join(w.root, "approvals.json"),
-				askOnHost: () => {
-					const answer = Promise.withResolvers<boolean>();
-					asked.resolve(answer.resolve);
-					return answer.promise;
-				},
-			});
-			try {
-				const restoring = restoreSavedWorktree(record.id, w.saved);
-				const allow = await asked.promise;
-				// The dialog is open: the archive is still saved, whatever the restore does meanwhile.
-				expect((await listSavedWorktrees(w.repo, w.saved)).map(saved => saved.id)).toEqual([record?.id]);
-				allow(true);
-				await restoring;
-				await setupQuestionsSettled();
-			} finally {
-				setSetupApproval({ file: null, askOnHost: null });
-			}
+			await restoreSavedWorktree(record.id, w.saved);
 			expect(await fs.readFile(path.join(dir, ".env"), "utf8")).toBe("TOKEN=only-here\n");
 			// What the script made is set aside beside it, never deleted.
 			expect((await fs.readFile(path.join(dir, ".env.momo-before-restore"), "utf8")).trim()).toBe("TOKEN=default");
-			expect(await listSavedWorktrees(w.repo, w.saved)).toEqual([]);
-		},
-		SLOW,
-	);
-
-	it(
-		"keeps the archive saved through a second question the first Allow opened, and restores it after that one",
-		async () => {
-			// The delta review's B1: the script changed while its first question was open, the Allow asked again about the
-			// new content, and the restore put the archive back and dropped it before that second answer; the new
-			// content's Allow then wrote its default over the person's `.env`.
-			const dir = await w.worktree("restore-ask-twice");
-			await write(dir, ".env", "TOKEN=only-here\n");
-			const record = await w.savedByEarlierMomo(dir, [".env"]);
-			expect(record).toMatchObject({ path: dir, archivedFiles: 1 });
-			const archived = path.join(w.saved.dir, "saved", record.id, "files", ".env");
-			expect(await fs.readFile(archived, "utf8")).toBe("TOKEN=only-here\n");
-			const hook = (value: string) =>
-				process.platform === "win32" ? `@echo TOKEN=${value}> .env\r\n` : `printf 'TOKEN=${value}\\n' > .env\n`;
-			await write(w.repo, WORKTREE_HOOK_SCRIPTS.setup, hook("first-default"));
-			const second = Promise.withResolvers<(allowed: boolean) => void>();
-			let questions = 0;
-			setSetupApproval({
-				file: path.join(w.root, "approvals.json"),
-				askOnHost: async () => {
-					questions += 1;
-					if (questions === 1) {
-						// Edited while the first dialog is open: its Allow finds content nobody approved and asks again.
-						await write(w.repo, WORKTREE_HOOK_SCRIPTS.setup, hook("second-default"));
-						return true;
-					}
-					const answer = Promise.withResolvers<boolean>();
-					second.resolve(answer.resolve);
-					return answer.promise;
-				},
-			});
-			try {
-				let restored = false;
-				const restoring = restoreSavedWorktree(record.id, w.saved).then(result => {
-					restored = true;
-					return result;
-				});
-				const allow = await second.promise;
-				// Give a restore that does not wait for the second answer the time to finish.
-				for (let turn = 0; turn < 20 && !restored; turn += 1) await new Promise(resolve => setTimeout(resolve, 50));
-				expect(restored).toBe(false);
-				expect((await listSavedWorktrees(w.repo, w.saved)).map(saved => saved.id)).toEqual([record?.id]);
-				expect(await fs.readFile(archived, "utf8")).toBe("TOKEN=only-here\n");
-				allow(true);
-				await restoring;
-				await setupQuestionsSettled();
-			} finally {
-				setSetupApproval({ file: null, askOnHost: null });
-			}
-			expect(questions).toBe(2);
-			expect(await fs.readFile(path.join(dir, ".env"), "utf8")).toBe("TOKEN=only-here\n");
-			expect((await fs.readFile(path.join(dir, ".env.momo-before-restore"), "utf8")).trim()).toBe(
-				"TOKEN=second-default",
-			);
 			expect(await listSavedWorktrees(w.repo, w.saved)).toEqual([]);
 		},
 		SLOW,
@@ -425,74 +342,6 @@ describe("disk care", () => {
 			expect(await fs.readFile(path.join(dir, ".env"), "utf8")).toBe("TOKEN=saved-env\n");
 			expect(await listSavedWorktrees(w.repo, w.saved)).toEqual([]);
 			expect(await exists(archive)).toBe(false);
-		},
-		SLOW,
-	);
-
-	it.each([
-		["Allow", true],
-		["Don't allow", false],
-	])(
-		"finishes a restore whose question chains A → B → C while A's Allow still runs another worktree (%s on C)",
-		async (_answer, allowLast) => {
-			// The cross-review of 2820b8d, blocker 2: A's Allow handed the restored worktree to question B and moved on to a
-			// second worktree that waited on A; B's Allow then found the restored worktree still listed under A and tied
-			// the two waits to each other, so the restore never ended.
-			const dir = await w.worktree("restore-chain");
-			await write(dir, ".env", "TOKEN=only-here\n");
-			const record = await w.savedByEarlierMomo(dir, [".env"]);
-			expect(record).toMatchObject({ path: dir, archivedFiles: 1 });
-			const win = process.platform === "win32";
-			const hook = (value: string, slow = false) =>
-				win
-					? `${slow ? "@ping -n 3 127.0.0.1 > nul\r\n" : ""}@echo TOKEN=${value}> .env\r\n`
-					: `${slow ? "sleep 2\n" : ""}printf 'TOKEN=${value}\\n' > .env\n`;
-			// A takes a while to run, so B is answered (and C asked) while A's Allow still runs it in the other worktree.
-			const scriptA = hook("first-default", true);
-			await write(w.repo, WORKTREE_HOOK_SCRIPTS.setup, scriptA);
-			const other = await w.worktree("restore-chain-other");
-			await write(other, WORKTREE_HOOK_SCRIPTS.setup, scriptA);
-			const asked: string[] = [];
-			setSetupApproval({
-				file: path.join(w.root, "approvals.json"),
-				askOnHost: async question => {
-					asked.push(question.text);
-					if (asked.length === 1) {
-						// The other worktree's setup waits on the same question A.
-						expect((await prepareWorktree(w.repo, other)).setup?.held).toBe("ask");
-						await write(w.repo, WORKTREE_HOOK_SCRIPTS.setup, hook("second-default"));
-						return true;
-					}
-					if (asked.length === 2) {
-						await new Promise(resolve => setTimeout(resolve, 300));
-						await write(w.repo, WORKTREE_HOOK_SCRIPTS.setup, hook("third-default"));
-						return true;
-					}
-					return allowLast;
-				},
-			});
-			let outcome: string;
-			try {
-				const restoring = restoreSavedWorktree(record.id, w.saved).then(() => "restored");
-				await vi.waitFor(() => expect(asked.length).toBe(3), { timeout: 20_000, interval: 50 });
-				await setupQuestionsSettled();
-				outcome = await Promise.race([
-					restoring,
-					new Promise<string>(resolve => setTimeout(() => resolve("still waiting"), 15_000)),
-				]);
-			} finally {
-				setSetupApproval({ file: null, askOnHost: null });
-			}
-			expect(outcome).toBe("restored");
-			expect(asked).toEqual([scriptA, hook("second-default"), hook("third-default")]);
-			expect(await fs.readFile(path.join(other, ".env"), "utf8")).toMatch(/^TOKEN=first-default\r?\n$/);
-			expect(await fs.readFile(path.join(dir, ".env"), "utf8")).toBe("TOKEN=only-here\n");
-			if (allowLast)
-				expect((await fs.readFile(path.join(dir, ".env.momo-before-restore"), "utf8")).trim()).toBe(
-					"TOKEN=third-default",
-				);
-			else expect(await exists(path.join(dir, ".env.momo-before-restore"))).toBe(false);
-			expect(await listSavedWorktrees(w.repo, w.saved)).toEqual([]);
 		},
 		SLOW,
 	);
