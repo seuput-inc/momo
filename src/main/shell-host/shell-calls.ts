@@ -5,17 +5,26 @@
  */
 import * as electron from "electron";
 import type { PreviewExtension, PreviewExtensionReview, PreviewProfile } from "../../shared/preview-profiles";
-import type { InspectBundleReply, StageBundleReply, StageBundleRequest } from "../updater-state";
+import type { InspectBundleReply, StageBundleReply, StageBundleRequest } from "./update-bundle";
 
 export type UpdateSweep = { area: "downloads"; asset?: string } | { area: "updates"; asset: string };
+export type WindowPresence = "hidden" | "minimized" | "behind";
+export type InstallTrigger = "auto" | "user click" | "quit";
+export type UpdateLogDetails = Record<string, string | number | boolean>;
+export type UpdateReceipt =
+	| { action: "capture" | "started" | "presence" }
+	| { action: "record"; mode: "nsis" | "relaunch"; trigger: InstallTrigger; version: string; local: boolean };
 export interface UpdateSwap {
 	app: string;
 	version: string;
 	relaunch: boolean;
+	trigger: InstallTrigger;
+	local: boolean;
 }
 
 export interface UpdateHost {
-	startUpdateSwap(request: UpdateSwap): Promise<void>;
+	updateReceipt<T>(request: UpdateReceipt): Promise<T>;
+	startUpdateSwap(request: UpdateSwap): Promise<UpdateLogDetails>;
 	openUpdateImage(file: string): Promise<void>;
 	restartWithSetup(request: { file: string; silent: boolean; retryFailed: boolean }): Promise<void>;
 	installSetupAtExit(file: string): void;

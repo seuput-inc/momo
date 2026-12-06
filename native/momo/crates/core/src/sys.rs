@@ -3848,6 +3848,15 @@ pub fn focus_assist_profile() -> Option<u32> {
     (status >= 0 && size as usize == std::mem::size_of::<u32>()).then_some(profile)
 }
 
+/// The same whole-second input sample as the shell's power.idleTime. An unavailable sample is active.
+#[path = "../../shell/src/idle_time.rs"]
+mod idle_time;
+pub(crate) fn system_idle_ms() -> u64 {
+    idle_time::idle_seconds()
+        .unwrap_or_default()
+        .saturating_mul(1000)
+}
+
 #[cfg(test)]
 mod priority_tests {
     use std::process::Stdio;

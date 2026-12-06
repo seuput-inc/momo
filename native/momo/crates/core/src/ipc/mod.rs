@@ -39,7 +39,6 @@ pub fn register(registry: &mut Registry) {
     runtime::register(registry);
     sidecar::register(registry);
     tabs::register(registry);
-    updater::register(registry);
     // Taken in the read loop, as `ipc.call` is: a call whose line follows the start's finds the table.
     registry.add("ipc.start", |call| {
         let started = start(&call);

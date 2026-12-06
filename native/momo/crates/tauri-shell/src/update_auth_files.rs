@@ -1,6 +1,6 @@
 use serde_json::{Value, json};
 use std::fs;
-use std::io::{self, ErrorKind, Write};
+use std::io::{self, ErrorKind};
 use std::path::Path;
 
 const TOKEN: &str = "update-token.bin";
@@ -31,23 +31,15 @@ fn remove(path: &Path) -> io::Result<()> {
     }
 }
 
-fn replace(profile: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
-    // NamedTempFile creates the sibling with mode 0600 on Unix, including on replacement.
-    let mut file = tempfile::NamedTempFile::new_in(profile)?;
-    file.write_all(bytes)?;
-    file.as_file().sync_all()?;
-    crate::profile_file::persist(file, &profile.join(name))
-}
-
 pub(crate) fn save(profile: &Path, ciphertext: &[u8]) -> io::Result<()> {
     fs::create_dir_all(profile)?;
-    replace(profile, TOKEN, ciphertext)?;
+    crate::profile_file::replace(profile, TOKEN, ciphertext)?;
     remove(&profile.join(MARKER))
 }
 
 pub(crate) fn drop_token(profile: &Path) -> io::Result<()> {
     remove(&profile.join(TOKEN))?;
-    replace(profile, MARKER, WOULD_ASK.as_bytes())
+    crate::profile_file::replace(profile, MARKER, WOULD_ASK.as_bytes())
 }
 
 pub(crate) fn clear(profile: &Path) -> io::Result<()> {
