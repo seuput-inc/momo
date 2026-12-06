@@ -20,7 +20,8 @@
 # tests outside src/renderer on Windows in three shards; `native` checks
 # Momo's own Rust (fmt, clippy, `cargo test`) on Linux, Windows and macOS
 # arm64 and `mac-native` runs the vitest files that drive its real binary on
-# macOS; `win` and `mac` install meanwhile,
+# macOS; `win` and `mac` install meanwhile (`bins` builds their Tauri hosts
+# and memory binary beside them, into the caches they restore),
 # wait for build's out/ in this run's artifacts, package it and launch the
 # result (the packaged Tauri app, driven through its native WebDriver by scripts/tauri-native-smoke.ts).
 # Installed copies then update into this run's artifacts: the previous stable Mac release and the last Windows Electron release.
@@ -282,6 +283,7 @@ jobs:
       - uses: ./.github/actions/install
         with:
           native: ${{ startsWith(matrix.args, '--project=renderer') && 'false' || 'true' }}
+          native-profile: test
       - uses: ./.github/actions/install-omp
       - run: bunx vitest run ${{ matrix.args }}
       - if: failure()
@@ -308,6 +310,8 @@ jobs:
         with:
           bun-version: 1.4.4
       - uses: ./.github/actions/install
+        with:
+          native-profile: test
       - uses: ./.github/actions/install-omp
       - name: Tests that read package.json or CHANGELOG.md
         run: |
@@ -323,13 +327,87 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
 
+  # The native inputs of `mac` and `win` besides Momo's own binaries, built on each OS beside them so they are cached
+  # by the time those jobs reach their steps: the test-automation Tauri host (the smoke's copy), the release Tauri
+  # host and the memory binary. Each action saves its cache right after a build; `mac` and `win` keep their own steps,
+  # which restore that cache (a hit only checks the bytes against their record) or, if this job is late or failed,
+  # build exactly as before. Both hosts carry the app version in their cache key, so every release misses them, and in
+  # `mac` they and the memory build ran after the 30-minute momo-core build, one after another: 4m44s + 15m09s +
+  # 4m56s of v0.8.0's mac job (run 47636509545), which ran into its 60 minutes. Here they overlap that build. The test
+  # host comes first because `mac` and `win` reach it last (after packaging), so it is ready even when their momo-core
+  # cache is warm; the memory binary last, since its sources rarely change and it is usually a cache hit already.
+  bins:
+    name: bins (${{ matrix.name }})
+    needs: prepare
+    if: needs.prepare.outputs.release == 'true'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      actions: read # the failure report reads this run's jobs
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            name: macos arm64
+          - os: windows-latest
+            name: windows
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.4
+      - name: Put bun's cache on the workspace volume
+        if: runner.os == 'Windows'
+        shell: bash
+        run: echo "BUN_INSTALL_CACHE_DIR=$RUNNER_TEMP/bun-cache" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/install
+        with:
+          electron: "false"
+          native: "false"
+      - uses: ./.github/actions/tauri-shell
+        with:
+          test-automation: "true"
+      - uses: ./.github/actions/tauri-shell
+      # The same key and build as the memory steps of `mac` and `win`.
+      - id: memory-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: resources/ai-memory-bin
+          key: ai-memory-bin-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/memory/**', 'scripts/build-memory.ts', 'resources/gui-bridge/memory-prompt.ts', 'resources/gui-bridge/redactor.ts') }}
+          lookup-only: true
+      - if: steps.memory-cache.outputs.cache-hit != 'true'
+        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master (2026-11-15)
+        with:
+          toolchain: "1.95"
+      - if: steps.memory-cache.outputs.cache-hit != 'true'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: native/memory
+      - if: steps.memory-cache.outputs.cache-hit != 'true'
+        name: Build the memory binary
+        shell: bash
+        run: bun run build:memory
+      - if: steps.memory-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: resources/ai-memory-bin
+          key: ${{ steps.memory-cache.outputs.cache-primary-key }}
+      - if: failure()
+        shell: bash
+        run: bash scripts/ci-failure.sh
+        env:
+          GH_TOKEN: ${{ github.token }}
+
   # Package, verify the bundle, then launch the build packaging just made: the packaged Tauri app on the fake omp
   # (scripts/tauri-native-smoke.ts; Playwright cannot drive WKWebView).
   mac:
     needs: prepare
     if: needs.prepare.outputs.release == 'true'
     runs-on: macos-latest
-    # Cold native inputs took 31 min on the candidate runner before packaging, signing and smoke checks.
+    # Cold native inputs took 31 min on the candidate runner before packaging, signing and smoke checks; the Tauri hosts
+    # and the memory binary now come from `bins` (built beside this job's momo-core build), so a cold run is about 40.
     timeout-minutes: 60
     permissions:
       contents: read
@@ -359,7 +437,8 @@ jobs:
       # scripts/build-memory.ts, and resources/gui-bridge/memory-prompt.ts and redactor.ts, which the CLI embeds with include_str! into the omp
       # extension it generates) per OS and arch: a hit skips the 7-9 min build, `--check` then recomputes the binary's
       # SHA-256 against the record and runs its --version, and after-pack checks the packaged bytes again. Saved right
-      # after the build, so a later failing step still keeps it.
+      # after the build, so a later failing step still keeps it. `bins` builds the same key beside this job's momo-core
+      # build, so on a release this is normally a hit.
       - id: memory-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -626,6 +705,8 @@ jobs:
         shell: bash
         run: echo "BUN_INSTALL_CACHE_DIR=$RUNNER_TEMP/bun-cache" >> "$GITHUB_ENV"
       - uses: ./.github/actions/install
+        with:
+          native-profile: test
       # Vitest starts the files that took longest last time first (its results cache): without it the
       # git-heavy files (disk care, autopilot) could start last and leave one worker alone at the end.
       - name: Restore vitest's file durations
@@ -804,8 +885,10 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.4.4
-      # Stages .cache/momo-bin (built on a cache miss), which the tests' core process runs.
+      # Stages .cache/momo-bin (built on a cache miss, in the fast test profile), which the tests' core process runs.
       - uses: ./.github/actions/install
+        with:
+          native-profile: test
       # session-index.test.ts reads stock omp's session storage.
       - uses: ./.github/actions/install-omp
       - uses: ./.github/actions/native-parity
