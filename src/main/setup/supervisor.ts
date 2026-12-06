@@ -235,7 +235,7 @@ function startSupervisor(spec: Launch["spec"] | { worktreeHook: HookSpec }, env:
 export async function superviseWorktreeHook(
 	kind: HookSpec["kind"],
 	where: { primary: string; worktree: string; cwd: string; timeoutMs: number },
-	/** `sha256`: the content the gate approved; the supervisor starts the script only while it still has it. */
+	/** `sha256`: an optional content pin; the supervisor starts the script only while it still has it. */
 	found: { script: string; logPath: string; sha256?: string },
 	signal?: AbortSignal,
 ): Promise<WorktreeSetupReport> {

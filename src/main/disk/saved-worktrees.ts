@@ -16,7 +16,7 @@ import type { SavedWorktree, SavedWorktreeRestore } from "../../shared/disk-care
 import { discardNewWorktree, type WorktreeRef, type WorktreeRemoval } from "../agent-control/branches";
 import { CoreError } from "../core/process";
 import { coreGit, coreHeld } from "../local/git/exec";
-import { archiveHookRefusal, prepareWorktree, setupDecided } from "../local/git/worktree-seed";
+import { archiveHookRefusal, prepareWorktree } from "../local/git/worktree-seed";
 import { LocalCommandError } from "../local/types";
 import { ompsExitedIn } from "../omp-exits";
 import type { BeforeRemove } from "../worktree-orphans";
@@ -157,10 +157,9 @@ export function listSavedWorktrees(primary: string, saved: SavedWorktreeStore): 
  * worktree has it checked out, else detached at the saved HEAD; the saved changes as uncommitted work; then the
  * repository's seeding and setup hook; then the archive over whatever those made (the archived bytes win; a file
  * something else made there is set aside as `<name>.momo-before-restore`, never deleted). The record and archive
- * go only when every archived file came back; otherwise both stay. A setup hook that waits for the person's answer
- * (W01) is waited for, with the run an Allow starts and any question that run asks again: the archive goes back over
- * what it made, and stays saved until then (the W01 review's blocker 1, the delta review's B1). A restore the app quit
- * during finishes on the next try in the checkout it made; any other folder at the path is `path_exists` (B2).
+ * go only when every archived file came back; otherwise both stay. The setup hook has run before the archive goes
+ * back, so the archive lands over what it made. A restore the app quit during finishes on the next try in the
+ * checkout it made; any other folder at the path is `path_exists` (B2).
  */
 export async function restoreSavedWorktree(id: string, saved: SavedWorktreeStore): Promise<SavedWorktreeRestore> {
 	const record = await saved.find({ id });
@@ -185,8 +184,7 @@ export async function restoreSavedWorktree(id: string, saved: SavedWorktreeStore
 			throw new LocalCommandError(error.message, "path_exists");
 		throw error;
 	}
-	const prepared = await prepareWorktree(record.repo, record.path);
-	if (prepared.setup?.held === "ask") await setupDecided(record.path);
+	await prepareWorktree(record.repo, record.path);
 	const archive = await coreHeld<{ restored: number; skipped: number }>(
 		"disk.finishRestore",
 		{ dir: saved.dir, record, root: checkout.root },

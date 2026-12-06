@@ -34,8 +34,8 @@ pub(super) struct Hook {
     from_primary: bool,
     log_dir: PathBuf,
     deadline_ms: u64,
-    /// The content the person approved (W01, `git/seed.rs` `trust_verdict`): the script is hashed again right before
-    /// it starts and does not run when it differs, so a change between the check and the start never runs unseen.
+    /// An optional content pin (main sends none since the setup approval was removed on 6 Dec 2026): the script is
+    /// hashed again right before it starts and does not run when it differs.
     #[serde(default)]
     sha256: Option<String>,
 }
@@ -110,8 +110,8 @@ impl Hook {
         };
         let ext = if cfg!(windows) { ".cmd" } else { "" };
         let script = root.join(".momo").join(format!("worktree-{name}{ext}"));
-        // An approved setup hook runs only while its file still holds exactly the bytes that were hashed (W01, the
-        // review of 1 Dec 2026): read once and checked here. On POSIX the shell gets those very bytes as its command
+        // A pinned hook runs only while its file still holds exactly the bytes that were hashed: read once and checked
+        // here. On POSIX the shell gets those very bytes as its command
         // (`sh -c <bytes> <script>`, so `$0` still names the script and `dirname "$0"` still finds the checkout), so a
         // file replaced after the check is never what runs. On Windows cmd.exe runs the file itself under its own name,
         // because a batch file finds its neighbours through its own name (`%~dp0`, `%~dpn0.txt`) and a copy under

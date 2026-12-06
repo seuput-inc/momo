@@ -11,14 +11,9 @@
  *    supervisor (its whole process tree dies with a timeout, a quit or a crash), `SETUP_TIMEOUT_MS`, output logged to
  *    the worktree's own git dir. A failure is reported, never fatal: the worktree stays. The script is the
  *    repository's own, run with the user's rights, as the agent's first `bun install` there would be.
- *    It runs only as the person approved it (W01, Orca's created-worktree setup trust): the core compares the
- *    script's content with the approved ones of its repository (`git/seed.rs` `trust_verdict`; a repository first
- *    seen has none, so its main checkout's own script is asked about once too), and the supervisor
- *    hashes the bytes it runs right before it starts them. Content nobody approved does not run: the report says
- *    `held`, and the person is asked on this computer only (a native dialog in the app's language showing the whole
- *    script; never a session card an agent, a paired device or the phone could answer); a yes records the content
- *    and runs it in that worktree then, a no leaves it unrun and asks again next time. Every create, a retry, a
- *    prepare step and a paired device's create on this computer pass this one gate (`runWorktreeHook`).
+ *    It runs whenever the repository has one, with no approval step or dialog (the owner's decision of 6 Dec 2026
+ *    removed W01's setup trust). Every create, a retry, a prepare step and a paired device's create on this computer
+ *    run it the same way (`runWorktreeHook`).
  *
  * `runWorktreeHook` also runs `.momo/worktree-pre-merge` (in the worktree, before `momo_merge` starts git),
  * `.momo/worktree-post-merge` (in the parent checkout, after the merge landed) and `.momo/worktree-archive` (in
@@ -67,70 +62,6 @@ export const SEED_BUDGET_MS = DEFAULT_TIMEOUT_MS;
 export const WORKTREE_PREPARE_BUDGET_MS = 3 * DEFAULT_TIMEOUT_MS + SETUP_TIMEOUT_MS;
 
 /**
- * One approval question (W01): the script whose exact text the person reads, for which main checkout and worktree.
- * `text` is the whole script as the core read it, the same bytes its SHA-256 (`sha256`) names.
- */
-export interface SetupQuestion {
-	script: string;
-	repo: string;
-	worktree: string;
-	text: string;
-}
-/** Where approvals are kept (`<userData>/worktree-hook-approvals.json`); null: the core's memory only (tests). */
-let approvalsFile: string | null = null;
-/**
- * Asks the person on this computer, the host (ipc.ts: a native dialog over the front window, in the app's language):
- * never a session's card, which an agent, a paired device or the phone could answer. True only for their Allow.
- */
-let askOnHost: ((question: SetupQuestion) => Promise<boolean>) | null = null;
-/** Tells the person on the host how a run they allowed went (ipc.ts: an OS notification). */
-let tellOnHost: ((worktree: string, report: WorktreeSetupReport | null, error?: string) => void) | null = null;
-/** A worktree whose setup waits for a question; `decided` resolves once the answer and the run it allowed ended. */
-interface Waiting {
-	primary: string;
-	worktree: string;
-	cwd: string;
-	decided: PromiseWithResolvers<void>;
-}
-/** Open questions by repository and content: a second worktree with the same content waits for the same answer. */
-const asking = new Map<string, { worktrees: Map<string, Waiting>; settled: Promise<void> }>();
-
-/** Resolves once every question asked so far is answered and what it allowed has run (tests wait on it). */
-export async function setupQuestionsSettled(): Promise<void> {
-	await Promise.all([...asking.values()].map(open => open.settled));
-}
-
-/**
- * Resolves once the question `worktree`'s setup script waits on is answered and, after an Allow, its run there ended
- * (ran, failed or refused), including any question that run opened about content changed meanwhile; at once when it
- * waits on none. A restore waits on it before it puts its archive back (`restoreSavedWorktree`), so the archived files
- * go over what the script made and are never lost to it.
- */
-export function setupDecided(worktree: string): Promise<void> {
-	for (const open of asking.values()) {
-		const waiting = open.worktrees.get(worktree);
-		if (waiting) return waiting.decided.promise;
-	}
-	return Promise.resolve();
-}
-
-/** ipc.ts: the approvals file, the host's question and its report. */
-export function setSetupApproval(options: {
-	file: string | null;
-	askOnHost: ((question: SetupQuestion) => Promise<boolean>) | null;
-	tellOnHost?: ((worktree: string, report: WorktreeSetupReport | null, error?: string) => void) | null;
-}): void {
-	approvalsFile = options.file;
-	askOnHost = options.askOnHost;
-	tellOnHost = options.tellOnHost ?? null;
-}
-
-/** Records the person's yes to `sha256`, the content of `primary`'s setup hook. */
-export function approveSetupHook(primary: string, sha256: string): Promise<void> {
-	return coreGit("git.worktreeHookApprove", { file: approvalsFile, primary, sha256 }, 0);
-}
-
-/**
  * Copies the main checkout's `.worktreeinclude` matches into `target`; null when the repo has no such file.
  * `pretendClones` is a test's stand-in for the volume: that many files count as cloned, every later one is refused as
  * a volume without reflinks refuses it.
@@ -145,122 +76,20 @@ export function seedWorktree(
 
 /**
  * Runs the repository's script for `hook` in `where.cwd`; null when there is none (the worktree's own file wins over
- * the main checkout's). The log lands in the worktree's git dir. `approved`: the SHA-256 the host's dialog showed and
- * the person allowed; the setup script then runs only with exactly that content (down to the supervisor's last check),
- * never another one approved earlier (the W01 review's blocker 2).
+ * the main checkout's). The log lands in the worktree's git dir.
  */
 export async function runWorktreeHook(
 	hook: WorktreeHook,
-	where: { primary: string; worktree: string; cwd: string; timeoutMs?: number; approved?: string },
+	where: { primary: string; worktree: string; cwd: string; timeoutMs?: number },
 ): Promise<WorktreeSetupReport | null> {
-	const { primary, worktree, cwd, timeoutMs = SETUP_TIMEOUT_MS, approved } = where;
-	const found = await coreGit<{
-		script: string;
-		logPath: string;
-		sha256?: string;
-		trust?: "run" | "ask";
-		text?: string;
-	} | null>(
+	const { primary, worktree, cwd, timeoutMs = SETUP_TIMEOUT_MS } = where;
+	const found = await coreGit<{ script: string; logPath: string } | null>(
 		"git.worktreeHook",
-		{
-			primary,
-			worktree,
-			script: WORKTREE_HOOK_SCRIPTS[hook],
-			log: `momo-worktree-${hook}.log`,
-			...(hook === "setup" ? { trust: { file: approvalsFile } } : {}),
-		},
+		{ primary, worktree, script: WORKTREE_HOOK_SCRIPTS[hook], log: `momo-worktree-${hook}.log` },
 		1,
 	);
 	if (!found) return null;
-	// Put back meanwhile to an older approved content: not what the person allowed, so it does not run. Content nobody
-	// approved is asked about again below.
-	if (approved !== undefined && found.sha256 !== approved && found.trust !== "ask")
-		throw new LocalCommandError(
-			`${WORKTREE_HOOK_SCRIPTS[hook]} changed after it was shown for approval; it was not run.`,
-			"setup_changed",
-		);
-	if (found.trust === "ask") {
-		// A script that cannot be shown whole (not text, over the core's review cap) is never offered for a yes.
-		if (found.sha256 && found.text !== undefined)
-			askSetupApproval({ primary, worktree, cwd }, found.script, found.sha256, found.text);
-		return {
-			script: WORKTREE_HOOK_SCRIPTS[hook],
-			ok: false,
-			exitCode: null,
-			timedOut: false,
-			durationMs: 0,
-			logPath: found.logPath,
-			outputTail: "",
-			held: found.text === undefined ? "unreadable" : "ask",
-		};
-	}
 	return runFoundHook(hook, { primary, worktree, cwd, timeoutMs }, found, currentStepSignal());
-}
-
-/**
- * Asks once per repository and content, on the host only, whether the setup script that did not run may; the
- * worktree stays ready meanwhile. The question shows `text`, the very bytes `sha256` names, so a yes covers exactly
- * what was read; a later run checks the bytes again right before it starts (supervisor). A yes records the content
- * and runs it in every worktree that waited, each run's outcome told on the host; a no, a dismissed dialog or no
- * window records nothing and runs nothing, and the next create with that content asks again.
- */
-function askSetupApproval(
-	where: { primary: string; worktree: string; cwd: string },
-	script: string,
-	sha256: string,
-	text: string,
-): void {
-	const key = `${where.primary}\0${sha256}`;
-	const waiting = (): Waiting => ({ ...where, decided: Promise.withResolvers<void>() });
-	const open = asking.get(key);
-	if (open) {
-		if (!open.worktrees.has(where.worktree)) open.worktrees.set(where.worktree, waiting());
-		return;
-	}
-	const worktrees = new Map([[where.worktree, waiting()]]);
-	const entry = { worktrees, settled: Promise.resolve() };
-	// Listed before the body starts and taken off in its own `finally`, before its promise settles: a worktree arriving
-	// later never joins a question whose runs are over (the cross-review of 2820b8d, follow-up 3).
-	asking.set(key, entry);
-	entry.settled = (async () => {
-		try {
-			const ask = askOnHost;
-			if (!ask) return;
-			const allowed = await ask({ script, repo: where.primary, worktree: where.worktree, text }).catch(() => false);
-			if (!allowed) return;
-			try {
-				await approveSetupHook(where.primary, sha256);
-			} catch (error) {
-				// The yes could not be recorded (a full or read-only disk): nothing runs, and each worktree that waited is
-				// told so on the host instead of hearing nothing (the re-review of 1 Dec 2026, defect 19).
-				const why = error instanceof Error ? error.message : String(error);
-				for (const worktree of worktrees.values()) tellOnHost?.(worktree.worktree, null, why);
-				return;
-			}
-			for (const worktree of worktrees.values()) {
-				try {
-					// Exactly the content the dialog showed (blocker 2), never what the file holds by now.
-					const report = await runWorktreeHook("setup", { ...worktree, approved: sha256 });
-					// Held again (the script changed since it was read): its new question is the news, not a failure, and
-					// this worktree is decided only with that question's answer and run (the delta review's B1). It leaves
-					// this question first, so a later look for its wait never finds this one again: resolving with the new
-					// question's promise locks this one to it, and that one to this one would be a cycle that never
-					// settles (the cross-review of 2820b8d, blocker 2).
-					if (report?.held === "ask") {
-						worktrees.delete(worktree.worktree);
-						worktree.decided.resolve(setupDecided(worktree.worktree));
-					} else if (!report?.held) tellOnHost?.(worktree.worktree, report);
-				} catch (error) {
-					tellOnHost?.(worktree.worktree, null, error instanceof Error ? error.message : String(error));
-				} finally {
-					worktree.decided.resolve();
-				}
-			}
-		} finally {
-			if (asking.get(key) === entry) asking.delete(key);
-			for (const worktree of worktrees.values()) worktree.decided.resolve();
-		}
-	})().catch(() => undefined);
 }
 
 /** Whether the repository has a script for `hook` (the worktree's own or the main checkout's); runs nothing. */
@@ -385,13 +214,9 @@ export function describePreparation(result: {
 	if (result.setup) {
 		const setup = result.setup;
 		parts.push(
-			setup.held === "unreadable"
-				? `${setup.script} not run: its content is not the approved one and cannot be shown for review (not text, or over 256 KB)`
-				: setup.held
-					? `${setup.script} not run: its content is not the approved one; the person was asked on this computer`
-					: setup.ok
-						? `${setup.script} ran (${Math.round(setup.durationMs / 1000)}s)`
-						: `${setup.script} ${setup.timedOut ? "timed out" : `failed (exit ${setup.exitCode})`}, log ${setup.logPath}`,
+			setup.ok
+				? `${setup.script} ran (${Math.round(setup.durationMs / 1000)}s)`
+				: `${setup.script} ${setup.timedOut ? "timed out" : `failed (exit ${setup.exitCode})`}, log ${setup.logPath}`,
 		);
 	}
 	return parts.length ? parts.join("; ") : null;
