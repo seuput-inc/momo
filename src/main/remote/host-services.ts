@@ -458,7 +458,8 @@ export interface HostServicesDeps {
 				| "pace"
 				| "heldSessionsChanged"
 				| "orphanedBotFolders"
-				| "listKnown"
+				| "listStored"
+				| "searchStored"
 				| "ownerCatalog"
 				| "nativeResume"
 				| "visibleInScope"
@@ -823,7 +824,12 @@ const SessionsListParams = z.object({
 	/** An agent's listing (`agent-session-list.ts`): the rows the user hid from agents here come emptied and marked. */
 	forAgents: z.literal(true).optional(),
 });
-const SessionsSearchParams = z.object({ query: z.string(), scope: Scope, cwd: AbsolutePath.optional() });
+const SessionsSearchParams = z.object({
+	forAgents: z.literal(true).optional(),
+	query: z.string(),
+	scope: Scope,
+	cwd: AbsolutePath.optional(),
+});
 const DeletableSessionPathParams = z.object({ sessionPath: DeletableSessionPath });
 const DeleteSessionParams = DeletableSessionPathParams.extend({
 	backend: z.unknown().optional(),
@@ -1998,15 +2004,9 @@ export class LocalHostServices implements HostServices {
 					// Never the shared list's snapshot: an agent's read must not stand for what the devices last heard. While the
 					// index has read nothing it says so (`ready: false`) instead of an empty list that would vouch for nothing.
 					// An index that cannot say whether it has read anything vouches for nothing either.
-					const known = (await this.#deps.sessionIndex.listKnown?.()) ?? null;
-					const rows =
-						known === null
-							? null
-							: this.#decorated(
-									scope === "global" ? known : await this.#deps.sessionIndex.list(scope, cwd),
-									false,
-								);
-					return agentSessionList(rows, this.#deps.agentHidden?.() ?? new Set());
+					const hidden = this.#deps.agentHidden?.() ?? new Set<string>();
+					const rows = await this.#deps.sessionIndex.listStored?.(hidden, scope, cwd);
+					return agentSessionList(rows ? this.#decorated(rows, false) : null, hidden);
 				}
 				// One folder's rows: decorated, but the shared list's snapshot stays what that list last said, or a change
 				// read here first would never reach the devices holding the shared list.
@@ -2036,7 +2036,19 @@ export class LocalHostServices implements HostServices {
 				return versioned ? list : list.sessions;
 			}
 			case "sessions.search": {
-				const { query, scope, cwd } = parse(SessionsSearchParams, method, params);
+				const { query, scope, cwd, forAgents } = parse(SessionsSearchParams, method, params);
+				if (forAgents) {
+					const hidden = this.#deps.agentHidden?.() ?? new Set<string>();
+					const index = this.#deps.sessionIndex;
+					const rows = await index.listStored?.(hidden, scope, cwd);
+					if (!rows || !index.searchStored) return [];
+					return index.searchStored(
+						query,
+						rows.map(row => row.path),
+						hidden,
+						signal,
+					);
+				}
 				const candidates = await this.#deps.sessionIndex.list(scope, cwd);
 				// A read the device may give up on: its search in the core stops with it (`signal`).
 				return this.#deps.sessionIndex.searchContent(

@@ -179,6 +179,171 @@ fn row(path: &str, cwd: &str, title: Option<&String>, stamp: i64) -> Value {
         "size":0,"messageCount":0,"firstMessage":"","status":"unknown","sessionRef":path})
 }
 
+#[derive(Deserialize)]
+struct AgentFilter {
+    hidden: Vec<String>,
+    search: Option<JournalSearch>,
+}
+
+#[derive(Deserialize)]
+struct JournalSearch {
+    query: super::snippet::Query,
+    paths: HashSet<String>,
+}
+
+fn journal_match(
+    store: &JournalStore,
+    header: &JournalHeader,
+    tokens: &[super::snippet::Token],
+) -> Option<String> {
+    let first = tokens.first()?;
+    let history = store.catalog_history(&header.journal_id).ok()?;
+    if history.backend != Some(header.backend) || history.cwd != header.cwd {
+        return None;
+    }
+    let lines: Vec<_> = history
+        .messages
+        .iter()
+        .flat_map(|message| message.content.lines())
+        .map(|line| (line, super::snippet::lowercase(line)))
+        .collect();
+    if !tokens
+        .iter()
+        .all(|token| lines.iter().any(|(_, lower)| token.contains(lower)))
+    {
+        return None;
+    }
+    let (line, _) = lines.iter().find(|(_, lower)| first.contains(lower))?;
+    Some(line.chars().take(200).collect())
+}
+
+fn pending_alias(header: &JournalHeader) -> Option<(&str, String)> {
+    let pending = header.metadata.get("previousPendingId")?;
+    if !matches!(header.backend, BackendId::ProviderCli(_))
+        || !crate::agent::journal::is_pending_native_id(pending)
+    {
+        return None;
+    }
+    let old = crate::agent::journal::cli_journal_id(header.backend, pending);
+    (old != header.journal_id).then(|| (pending.as_str(), journal_ref(header.backend, &old)))
+}
+
+fn journal_hidden(hidden: &[String], path: &str, header: &JournalHeader) -> bool {
+    let previous = pending_alias(header);
+    hidden.iter().any(|key| {
+        key == path
+            || previous
+                .as_ref()
+                .is_some_and(|(id, path)| key.as_str() == *id || key == path)
+            || AdapterRegistry::journal_id(header.backend, key).as_deref()
+                == Some(&header.journal_id)
+    })
+}
+
+struct NativeRows {
+    rows: BTreeMap<String, Value>,
+    ready: bool,
+    promoted: BTreeMap<String, String>,
+    titled: HashSet<String>,
+}
+
+fn native_rows(
+    profile: &Path,
+    audience: &Audience,
+    store: &JournalStore,
+    agent: Option<&AgentFilter>,
+) -> NativeRows {
+    let tokens = agent
+        .and_then(|filter| filter.search.as_ref())
+        .map(|search| search.query.tokens())
+        .unwrap_or_default();
+    let mut rows = BTreeMap::new();
+    let mut native_ready = true;
+    let mut promoted = BTreeMap::new();
+    let mut titled = HashSet::new();
+    match store.list_ids() {
+        Ok(ids) => {
+            for id in ids {
+                let (header, modified) = match store.catalog_header(&id) {
+                    Ok(Some(meta)) => meta,
+                    Ok(None) => continue,
+                    Err(_) => {
+                        native_ready = false;
+                        continue;
+                    }
+                };
+                if !audience.native_visible(&header, false) {
+                    continue;
+                }
+                let path = journal_ref(header.backend, &id);
+                if let Some((_, old)) = pending_alias(&header) {
+                    promoted.insert(old, path.clone());
+                }
+                if header.assigned_title().is_some() {
+                    titled.insert(path.clone());
+                }
+                let cwd = header
+                    .cwd
+                    .as_deref()
+                    .and_then(Path::to_str)
+                    .unwrap_or_default();
+                let mut item = row(
+                    &path,
+                    cwd,
+                    header.display_title(),
+                    header.created_at_ms as i64,
+                );
+                item["modified"] = json!(crate::schedules::rules::iso(modified as i64));
+                // The launcher marks every quick chat in the existing profile kind store.
+                let native_id = header
+                    .metadata
+                    .get("catalogNativeId")
+                    .cloned()
+                    .unwrap_or_else(|| format_direct_resume_id(&id));
+                if super::kinds::which(
+                    Some(&profile.join("session-kinds.json")),
+                    &[&id, &native_id],
+                )
+                .contains(&true)
+                {
+                    item["kind"] = json!("chat");
+                }
+                item["catalogHistory"] = json!(true);
+                item["historyOnly"] = json!(resume(&header, &audience.accounts).is_none());
+                if let Some(agent) = agent {
+                    if journal_hidden(&agent.hidden, &path, &header) {
+                        if agent.search.is_some() {
+                            continue;
+                        }
+                        item["agentHidden"] = json!(true);
+                        item["title"] = Value::Null;
+                    } else if let Some(search) = &agent.search {
+                        if !search.paths.contains(&path) {
+                            continue;
+                        }
+                        let Some(snippet) = journal_match(store, &header, &tokens) else {
+                            continue;
+                        };
+                        item["snippet"] = json!(snippet);
+                    }
+                }
+                rows.insert(path, item);
+            }
+        }
+        Err(_) => native_ready = false,
+    }
+    // The CLI writes its confirmed journal before retiring the pending journal. Both hold the same turns.
+    for old in promoted.keys() {
+        rows.remove(old);
+    }
+    NativeRows {
+        rows,
+        ready: native_ready,
+        promoted,
+        titled,
+    }
+}
+
 fn list(input: List) -> Result<Reply, Fault> {
     let catalog_key = (input.scope.profile.clone(), input.device.clone());
     let (audience, store) = Audience::load(input.scope)?;
@@ -225,73 +390,14 @@ fn list(input: List) -> Result<Reply, Fault> {
         item["sessionRef"] = json!(path);
         rows.insert(path, item);
     }
-    let mut native_ready = true;
-    let mut promoted = BTreeMap::new();
-    let mut titled = HashSet::new();
-    match store.list_ids() {
-        Ok(ids) => {
-            for id in ids {
-                let (header, modified) = match store.catalog_header(&id) {
-                    Ok(Some(meta)) => meta,
-                    Ok(None) => continue,
-                    Err(_) => {
-                        native_ready = false;
-                        continue;
-                    }
-                };
-                if !audience.native_visible(&header, false) {
-                    continue;
-                }
-                let path = journal_ref(header.backend, &id);
-                if let Some(previous) = header.metadata.get("previousPendingId")
-                    && matches!(header.backend, BackendId::ProviderCli(_))
-                    && crate::agent::journal::is_pending_native_id(previous)
-                {
-                    let old = crate::agent::journal::cli_journal_id(header.backend, previous);
-                    if old != id {
-                        promoted.insert(format!("{JOURNAL}{}:{old}", header.backend), path.clone());
-                    }
-                }
-                if header.assigned_title().is_some() {
-                    titled.insert(path.clone());
-                }
-                let cwd = header
-                    .cwd
-                    .as_deref()
-                    .and_then(Path::to_str)
-                    .unwrap_or_default();
-                let mut item = row(
-                    &path,
-                    cwd,
-                    header.display_title(),
-                    header.created_at_ms as i64,
-                );
-                item["modified"] = json!(crate::schedules::rules::iso(modified as i64));
-                // The launcher marks every quick chat in the existing profile kind store.
-                let native_id = header
-                    .metadata
-                    .get("catalogNativeId")
-                    .cloned()
-                    .unwrap_or_else(|| format_direct_resume_id(&id));
-                if super::kinds::which(
-                    Some(&catalog_key.0.join("session-kinds.json")),
-                    &[&id, &native_id],
-                )
-                .contains(&true)
-                {
-                    item["kind"] = json!("chat");
-                }
-                item["catalogHistory"] = json!(true);
-                item["historyOnly"] = json!(resume(&header, &audience.accounts).is_none());
-                rows.insert(path, item);
-            }
-        }
-        Err(_) => native_ready = false,
-    }
-    // The CLI writes its confirmed journal before retiring the pending journal. Both hold the same turns.
-    for old in promoted.keys() {
-        rows.remove(old);
-    }
+    let native = native_rows(&catalog_key.0, &audience, &store, None);
+    rows.extend(native.rows);
+    let NativeRows {
+        ready: native_ready,
+        promoted,
+        titled,
+        ..
+    } = native;
     for lane in input.lanes {
         if lane.session_path.as_ref().is_some_and(|id| {
             audience.managed.contains(id) || super::deleted::has_of(id, None, lane.backend)
@@ -449,10 +555,7 @@ fn verified(input: Lookup) -> Result<(Audience, JournalStore, JournalHeader), Fa
                 && audience.native_visible(h, false)
         })
         .ok_or_else(missing)?;
-    if input.hidden.iter().any(|hidden| {
-        hidden == &input.session_ref
-            || AdapterRegistry::journal_id(header.backend, hidden).as_deref() == Some(id)
-    }) {
+    if journal_hidden(&input.hidden, &input.session_ref, &header) {
         return Err(missing());
     }
     Ok((audience, store, header))
@@ -544,6 +647,22 @@ pub(super) fn register(registry: &mut Registry) {
                 }
             }
             Reply::json(&Value::Null)
+        }))
+    });
+    #[derive(Deserialize)]
+    struct AgentRows {
+        #[serde(flatten)]
+        scope: Scope,
+        #[serde(flatten)]
+        filter: AgentFilter,
+    }
+    registry.add("sessions.agentNativeRows", |call| {
+        Box::pin(super::blocking(move || {
+            let AgentRows { scope, filter } = call.params()?;
+            let profile = scope.profile.clone();
+            let (audience, store) = Audience::load(scope)?;
+            let native = native_rows(&profile, &audience, &store, Some(&filter));
+            Reply::json(&native.rows.into_values().collect::<Vec<_>>())
         }))
     });
     registry.add("sessions.ownerCatalog", |call| {
@@ -694,6 +813,22 @@ mod tests {
         let confirmed = only(json!([lane]));
         assert_ne!(confirmed["path"], saved_path);
         assert_eq!(confirmed["title"], "Generated title");
+        // Hiding a pending conversation protects both references after the provider confirms its id.
+        let (audience, _) = Audience::load(serde_json::from_value(scope(root)).unwrap()).unwrap();
+        for hidden in [saved_path, handle.native_id] {
+            let filter = AgentFilter {
+                hidden: vec![hidden.clone()],
+                search: None,
+            };
+            let found = native_rows(root, &audience, &store, Some(&filter));
+            let row = &found.rows[confirmed["path"].as_str().unwrap()];
+            assert_eq!(row["agentHidden"], true);
+            assert_eq!(row["title"], Value::Null);
+            let mut query = scope(root);
+            query["sessionRef"] = confirmed["path"].clone();
+            query["hidden"] = json!([hidden]);
+            assert!(lookup(serde_json::from_value(query).unwrap(), true).is_err());
+        }
         recorder
             .record_not_sent("Synthetic cancel", TurnCheckpointOutcome::Aborted, Some(2))
             .unwrap();

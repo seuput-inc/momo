@@ -183,6 +183,16 @@ it("merges a pending Antigravity lane with its first journal and preserves its d
 		expect(sessions).toMatchObject([{ ...saved, heldOnHost: true }]);
 		expect(JSON.stringify(sessions)).not.toContain("Private fixture detail");
 	}
+	const hidden = new Set([pending]);
+	expect(await index.listStored(new Set())).toMatchObject([{ path: saved.path, title: saved.title }]);
+	expect(await index.searchStored("private DETAIL", [saved.path], new Set())).toEqual([
+		{ path: saved.path, snippet: "Private fixture detail" },
+	]);
+	expect(await index.listStored(hidden)).toMatchObject([{ path: saved.path, title: null, agentHidden: true }]);
+	expect(await index.searchStored("detail", [saved.path], hidden)).toEqual([]);
+	const stock = { ...(await read([])).sessions[0]!, path: path.join(profile, "stock.jsonl"), id: "stock" };
+	vi.spyOn(index, "listKnown").mockResolvedValueOnce([stock]);
+	expect((await index.listStored(new Set()))?.map(row => row.path).sort()).toEqual([stock.path, saved.path].sort());
 	await stopCore();
 	const restored = make();
 	expect((await restored.ownerCatalog("owner", [])).sessions).toMatchObject([{ ...saved, historyOnly: true }]);

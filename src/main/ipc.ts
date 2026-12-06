@@ -2458,10 +2458,10 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		sessions: {
 			wakeResume: path => sessionIndex.wakeResume(path),
 			list: () => sessionIndex.list("global"),
-			listKnown: () => sessionIndex.listKnown(),
+			listStored: hidden => sessionIndex.listStored(hidden),
 			relist: () => sessionIndex.relist(),
-			search: (query, paths) => sessionIndex.searchContent(query, paths),
-			read: sessionPath => sessionIndex.readMessages(sessionPath),
+			search: (query, paths, hidden) => sessionIndex.searchStored(query, paths, hidden),
+			read: (sessionPath, hidden) => sessionIndex.readMessages(sessionPath, undefined, [...hidden]),
 			pace: sessionPath => sessionIndex.pace(sessionPath),
 		},
 		remote: {
