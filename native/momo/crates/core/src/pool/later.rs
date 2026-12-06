@@ -525,8 +525,8 @@ impl Ctx {
         if !same || !self.quiet(tab).await? {
             return Ok(Err("in-use"));
         }
-        self.ask("sleep", json!({"tab": tab})).await?;
-        Ok(Ok(()))
+        let slept = self.out.ask_later("sleep", &json!({"tab": tab})).await?;
+        Ok(if slept == true { Ok(()) } else { Err("gone") })
     }
 
     /// `settleFacts`: what the settle diagnostic logs: stock's own settle predicate inputs and main's run flags.

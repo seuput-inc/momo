@@ -525,6 +525,27 @@ impl AgentControl {
             .collect()
     }
 
+    pub(crate) fn dispatches_settled(&self, tab: &str, worker: bool) -> bool {
+        let state = self.host.state();
+        if !state.parent_of(tab).map_or(!worker, |parent| {
+            self.mailbox.dispatch_finished(tab, parent)
+        }) {
+            return false;
+        }
+        let pending_open = self
+            .mem()
+            .opened
+            .get(tab)
+            .is_some_and(|ids| ids.iter().any(|id| id.starts_with("pending:")));
+        !pending_open
+            && !self.is_blocked(tab)
+            && state
+                .parents
+                .iter()
+                .filter(|(_, parent)| parent.caller_tab_id == tab)
+                .all(|(child, _)| self.mailbox.dispatch_finished(child, tab))
+    }
+
     /// `clearQueue`: drop a tab's queued steers and follow-ups; the turn that runs is left alone.
     pub async fn clear_queue(&self, tab_id: &str) -> R<()> {
         let response = self

@@ -45,7 +45,7 @@ export interface MemoryWatchDeps {
 	testReading?: () => MemoryReading | null;
 	sampleMs?: number;
 	/** Give a quiet tab's omp back (`SidecarPool.releaseIdle`, which checks again first). */
-	release?(tabId: string): void;
+	release?(tabId: string): Promise<boolean> | boolean;
 	/** How long a tab stays quiet before it may be released (`IDLE_RELEASE_QUIET_MS`). */
 	releaseQuietMs?: number;
 	/**
@@ -149,6 +149,7 @@ export function startMemoryWatch(deps: MemoryWatchDeps): MemoryWatch {
 					if (pass) {
 						handledByCore = true;
 						for (const candidate of pass.evict) {
+							if (!(await release(candidate.tabId))) continue;
 							deps.log("memory release", {
 								tab: candidate.tabId,
 								label: candidate.label,
@@ -156,7 +157,6 @@ export function startMemoryWatch(deps: MemoryWatchDeps): MemoryWatch {
 								reason: candidate.reason,
 								...(reading ? { availableGb: gb(reading.availableBytes), pressure: reading.pressure } : {}),
 							});
-							release(candidate.tabId);
 							if (typeof hibernateMark === "function") {
 								void hibernateMark({
 									action: "hibernated",
@@ -175,13 +175,13 @@ export function startMemoryWatch(deps: MemoryWatchDeps): MemoryWatch {
 					const picked = idle.pick(nowMs, reading, tabs, processes);
 					if (picked) {
 						const { tab, bytes } = picked;
+						if (!(await release(tab.tabId))) return;
 						deps.log("memory release", {
 							tab: tab.tabId,
 							label: tab.label,
 							gb: gb(bytes),
 							...(reading ? { availableGb: gb(reading.availableBytes), pressure: reading.pressure } : {}),
 						});
-						release(tab.tabId);
 					}
 				}
 			}

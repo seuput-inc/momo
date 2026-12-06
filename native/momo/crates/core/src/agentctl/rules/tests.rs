@@ -263,6 +263,43 @@ fn mailbox_with(log: Arc<Mutex<Vec<String>>>) -> Mailbox {
     }))
 }
 
+#[tokio::test]
+async fn only_a_delivered_terminal_report_closes_its_own_dispatch_for_sleep() {
+    let mailbox = mailbox_with(Arc::default());
+    assert!(!mailbox.dispatch_finished("kid", "boss"));
+    mailbox.opened_without_work("kid");
+    assert!(mailbox.dispatch_finished("kid", "boss"));
+    mailbox.dispatch("kid");
+    assert!(!mailbox.dispatch_finished("kid", "boss"));
+    for (id, to, kind, settled) in [
+        ("progress", "boss", MailKind::Progress, false),
+        ("question", "boss", MailKind::Question, false),
+        ("sibling", "peer", MailKind::Done, false),
+        ("done", "boss", MailKind::Done, true),
+    ] {
+        mailbox
+            .post(Mail::new(id, "kid", "K", to, kind, id, 0.0))
+            .await
+            .unwrap();
+        assert_eq!(mailbox.dispatch_finished("kid", "boss"), settled);
+    }
+    mailbox.dispatch("kid");
+    assert!(!mailbox.dispatch_finished("kid", "boss"));
+    mailbox
+        .post(Mail::new(
+            "goal",
+            "goal_worker",
+            "G",
+            "boss",
+            MailKind::Done,
+            "done",
+            0.0,
+        ))
+        .await
+        .unwrap();
+    assert!(mailbox.dispatch_finished("goal_worker", "boss"));
+}
+
 #[tokio::test(start_paused = true)]
 async fn progress_is_coalesced_and_a_done_supersedes_it() {
     let log: Arc<Mutex<Vec<String>>> = Arc::default();

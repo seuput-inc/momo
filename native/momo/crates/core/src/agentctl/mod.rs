@@ -6,6 +6,7 @@
 
 pub mod app;
 pub mod journal;
+pub(crate) mod resources;
 pub mod rules;
 pub mod runtime;
 pub mod service;

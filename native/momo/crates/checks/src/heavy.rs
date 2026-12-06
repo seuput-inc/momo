@@ -164,6 +164,16 @@ impl WaitReason {
 }
 
 impl Pressure {
+    fn worker_budget(self) -> usize {
+        // As in scripts/worker-budget.ts, split headroom between simultaneous sessions
+        // and the compiler processes inside each. A pressure warning leaves a single job.
+        if self.warning || self.critical {
+            1
+        } else {
+            self.jobs.isqrt().clamp(1, 4)
+        }
+    }
+
     fn build_jobs(self) -> usize {
         if self.critical { 1 } else { self.jobs }
     }
@@ -183,6 +193,11 @@ impl Pressure {
             None
         }
     }
+}
+
+/// Parallel build jobs for a newly started agent on this computer.
+pub fn worker_budget() -> usize {
+    crate::sys::pressure(false).map_or(1, Pressure::worker_budget)
 }
 
 #[derive(Serialize)]
@@ -1278,6 +1293,42 @@ mod tests {
         assert_eq!(jobs_for_memory(25, 100, 16), 4);
         assert_eq!(jobs_for_memory(0, 100, 16), 1);
         assert_eq!(jobs_for_memory(100, 0, 16), 1);
+    }
+
+    #[test]
+    fn agent_builds_share_the_remaining_cpu_and_memory() {
+        let pressure = Pressure {
+            jobs: 16,
+            cpu: Cpu::default(),
+            critical: false,
+            warning: false,
+            swap: 0,
+        };
+        assert_eq!(pressure.worker_budget(), 4);
+        assert_eq!(
+            Pressure {
+                jobs: 6,
+                ..pressure
+            }
+            .worker_budget(),
+            2
+        );
+        assert_eq!(
+            Pressure {
+                warning: true,
+                ..pressure
+            }
+            .worker_budget(),
+            1
+        );
+        assert_eq!(
+            Pressure {
+                critical: true,
+                ..pressure
+            }
+            .worker_budget(),
+            1
+        );
     }
 
     #[test]
