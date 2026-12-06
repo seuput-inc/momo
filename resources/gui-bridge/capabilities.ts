@@ -1990,6 +1990,7 @@ export const REQUIREMENTS: Readonly<Record<FeatureId, FeatureRequirement>> = {
 	 */
 	autoTitle: {
 		session: [
+			"sessionManager.getSessionFile()",
 			"settings",
 			"sessionId",
 			"modelRegistry.getApiKey()",

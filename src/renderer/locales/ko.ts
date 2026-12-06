@@ -8998,6 +8998,7 @@ export const ko: Record<string, string> = {
 	"bots.chats.menu": "채팅 작업",
 	"bots.chats.rename": "이름 바꾸기",
 	"bots.chats.delete": "채팅 삭제",
+	"bots.chats.fixedTitle": "홈 채팅의 제목은 고정되어 있어요.",
 	"bots.chats.homeStays": "홈 채팅은 늘 남아 있어요.",
 	"bots.chats.running": "작업 중이에요. 먼저 멈춰 주세요.",
 	"bots.chats.deleteTitle": "이 채팅을 삭제할까요?",

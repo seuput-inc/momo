@@ -21,6 +21,7 @@ import { guard } from "../health";
 import { type JournalEntry, type PromptSectionHost, registerPromptSection } from "../prompt-sections";
 import { turnClock } from "../turn-clock";
 import { readBotFile } from "./bot-files";
+import { setBotTitleHome } from "./bot-home-title";
 import {
 	BOT_ENTRY,
 	BOT_HOME_PERSIST,
@@ -176,6 +177,7 @@ export const methods = guard("bots", {
 		const expected =
 			params && typeof params === "object" && "expectedHome" in params ? params.expectedHome : undefined;
 		if (expected !== undefined) requireBotHome(expected, botHomeOf(manager));
+		if (context.bot.home !== undefined) setBotTitleHome(context.bot.home);
 		const branch = manager.getBranch();
 		const kickoff = (params as { kickoff?: unknown } | null)?.kickoff;
 		const facts = chatFacts(branch, typeof kickoff === "string" ? kickoff : undefined, session.isStreaming === true);

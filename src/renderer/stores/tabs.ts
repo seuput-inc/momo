@@ -653,7 +653,7 @@ export type TabRowOf = (tab: SessionTab) => TabRow | undefined;
 
 /** The name a listed row gives an untitled tab, as the sidebar and the focused tab show it: "" when it gives none. */
 function listedName(row: TabRow | undefined): string {
-	if (row?.homeName) return translate("bots.banner.home", { name: row.homeName });
+	if (row?.homeName) return translate("bots.chats.home");
 	if (!row?.title?.trim() && !row?.firstMessage?.trim()) return "";
 	return sessionDisplayTitle({ title: row.title, firstMessage: row.firstMessage ?? "" }, "");
 }
@@ -684,9 +684,10 @@ export function tabChipLabel(tab: SessionTab, tabs: readonly SessionTab[], rowOf
 		return worktree?.name || basename(entry.cwd) || translate("sidebar.newSession");
 	};
 	const named = (entry: SessionTab) => Boolean(entry.title || entry.task) || listedName(rowOf?.(entry)) !== "";
-	if (tab.title) return shownSessionName(tab.title);
 	const row = rowOf?.(tab);
-	if (tab.task && !row?.homeName) return shownSessionName(tab.task);
+	if (row?.homeName) return listedName(row);
+	if (tab.title) return shownSessionName(tab.title);
+	if (tab.task) return shownSessionName(tab.task);
 	const listed = listedName(row);
 	if (listed) return listed;
 	const base = untitledBase(tab);
@@ -726,7 +727,7 @@ export function tabAutoTitle(tab: SessionTab, listed?: Pick<SessionInfo, "title"
  */
 export function tabChipParts(tab: SessionTab, tabs: readonly SessionTab[], rowOf?: TabRowOf): TitleParts {
 	const label = tabChipLabel(tab, tabs, rowOf);
-	return shownSessionName(tab.title ?? "")
+	return !rowOf?.(tab)?.homeName && shownSessionName(tab.title ?? "")
 		? sessionTitleParts(label, tabAutoTitle(tab, rowOf?.(tab)))
 		: { title: label };
 }

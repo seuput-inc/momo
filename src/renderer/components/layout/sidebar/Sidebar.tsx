@@ -127,6 +127,7 @@ import { type SessionTab, tabAutoTitle, useTabsStore } from "../../../stores/tab
 import { toast, toastError } from "../../../stores/toast";
 import { type PanelTab, useUiStore } from "../../../stores/ui";
 import { webRuntime } from "../../../web/runtime";
+import { BotHomeIcon, BotHomeRow } from "../../bots/BotHomeRow";
 import { isOwnedLocalBotTab, openBotChat, openBotDialog } from "../../bots/bot-launch";
 import {
 	type BotChatFacts,
@@ -814,6 +815,7 @@ export function Sidebar({ desktopChrome = false, rail = false }: { desktopChrome
 	// Every bot of this computer keeps its chats out of the projects and Chats while the Bots section shows, paused or
 	// filtered out of it as well (Orca lists a bot's chats under the bot only).
 	const botRows = useMemo(() => botRowOwners(localBots), [localBots]);
+	const homeTitle = t("bots.chats.home");
 	const workerOpeners = useMemo(() => {
 		const openers = new Map<string, string | undefined>();
 		for (const bot of localBots)
@@ -827,6 +829,7 @@ export function Sidebar({ desktopChrome = false, rail = false }: { desktopChrome
 				const review = reviewOfPath.get(reviewKey(undefined, session.path));
 				return {
 					...session,
+					...(!session.device && botRows.isHome(session.path) && { title: homeTitle, autoTitle: undefined }),
 					childProblem: review?.failed ? "failed" : reviewUnmerged(review) ? "unmerged" : session.childProblem,
 					openedBySession:
 						session.openedBySession ??
@@ -917,6 +920,7 @@ export function Sidebar({ desktopChrome = false, rail = false }: { desktopChrome
 			reviewOfPath,
 			workerOpeners,
 			botRows,
+			homeTitle,
 			ownerCatalog,
 			rowTabs,
 			hostedByKey,
@@ -1388,6 +1392,7 @@ export function Sidebar({ desktopChrome = false, rail = false }: { desktopChrome
 	};
 
 	const startRename = (session: SessionInfo) => {
+		if (!session.device && botRows.isHome(session.path)) return;
 		setRenameDraft(sessionDisplayTitle(session, ""));
 		setRenamingSessionPath(session.path);
 	};
@@ -1571,7 +1576,13 @@ export function Sidebar({ desktopChrome = false, rail = false }: { desktopChrome
 			: undefined);
 	const home =
 		owner !== undefined &&
-		((file !== undefined && owner.home === file) || (!owner.home && !focused?.sessionPath && chatBot === owner));
+		((file !== undefined &&
+			sameSessionPath(
+				owner.home,
+				file,
+				sessionPathOptionsForPlatform(hosts.find(host => host.deviceId === owner.device)?.platform),
+			)) ||
+			(!owner.home && !focused?.sessionPath && chatBot === owner));
 	const remoteDevice = !home && owner?.device && botMatches(owner, query) ? owner.device : undefined;
 	const readRemote =
 		remoteDevice !== undefined && hosts.some(host => host.deviceId === remoteDevice && host.state === "online");
@@ -1581,6 +1592,7 @@ export function Sidebar({ desktopChrome = false, rail = false }: { desktopChrome
 	const currentBot = useMemo(() => {
 		if (!owner || (!query && hidePausedBots && owner.paused)) return;
 		const byName = botMatches(owner, query);
+		if (home && (byName || homeTitle.toLocaleLowerCase().includes(query.toLocaleLowerCase()))) return owner;
 		if (owner.device && !byName) return;
 		const tree = remoteDevice
 			? remoteBotTree(owner, remoteSessions, remoteProjects, sessionPathOptionsForPlatform(remotePlatform))
@@ -1590,7 +1602,6 @@ export function Sidebar({ desktopChrome = false, rail = false }: { desktopChrome
 				? tree.chats
 				: (byName ? rows.allGroups : rows.groups).find(group => group.cwd === owner.folder)?.sessions;
 		if (!byName && !chats?.length) return;
-		if (home) return owner;
 		const nested = chats?.some(
 			chat => chat.path === file || tree.children.get(chat.path)?.some(row => row.path === file),
 		);
@@ -1607,6 +1618,7 @@ export function Sidebar({ desktopChrome = false, rail = false }: { desktopChrome
 		remotePlatform,
 		botTree,
 		rows,
+		homeTitle,
 		home,
 		file,
 		openBots,
@@ -2243,7 +2255,7 @@ export function Sidebar({ desktopChrome = false, rail = false }: { desktopChrome
 							closeTab: then(() => performTabClose(targetTab)),
 						}
 					: {}),
-				rename: then(() => startRename(session)),
+				rename: !session.device && botRows.isHome(session.path) ? undefined : then(() => startRename(session)),
 				togglePin: then(() => {
 					const pinned = !pinnedSessions.includes(session.path);
 					useSidebarPrefs.getState().toggleSessionPin(session.path);
@@ -2424,18 +2436,21 @@ export function Sidebar({ desktopChrome = false, rail = false }: { desktopChrome
 						...(remoteChildrenOf.get(session.path) ?? []).map(child => remoteFamilyChildFor(child)),
 					];
 		// The name the running omp reports (its summary) outranks the index's, which follows the journal later.
-		const shownParts = sessionDisplayParts(
-			{
-				...session,
-				...(summary?.title ? { title: summary.title } : {}),
-				autoTitle: summary
-					? summary.autoTitle
-					: tab?.autoTitle === undefined
-						? session.autoTitle
-						: (tab.autoTitle ?? undefined),
-			},
-			"",
-		);
+		const homeChat = !session.device && botRows.isHome(session.path);
+		const shownParts = homeChat
+			? { title: homeTitle }
+			: sessionDisplayParts(
+					{
+						...session,
+						...(summary?.title ? { title: summary.title } : {}),
+						autoTitle: summary
+							? summary.autoTitle
+							: tab?.autoTitle === undefined
+								? session.autoTitle
+								: (tab.autoTitle ?? undefined),
+					},
+					"",
+				);
 		// A row with no name reads as its task, else a placeholder.
 		const titleParts: TitleParts = shownParts.title
 			? shownParts
@@ -2446,7 +2461,7 @@ export function Sidebar({ desktopChrome = false, rail = false }: { desktopChrome
 		// Renaming is safe mid-run (stock applies it live); deleting is not.
 		const deletable = (indexed || canDeleteSessionRow(session.path, tab)) && !busy;
 		const tabIndex = -1;
-		if (renamingSessionPath === session.path)
+		if (!homeChat && renamingSessionPath === session.path)
 			return renderRenameField(session, key, tab?.id, nested ? "omp-sidebar-session-rename-nested" : "pl-1");
 		// What a session in a linked worktree is for (an Autopilot run, parallel work, a branch): its tooltip and
 		// screen-reader text say it. git's answer, else (a worktree being made) the tab's binding. An Autopilot child
@@ -2562,7 +2577,7 @@ export function Sidebar({ desktopChrome = false, rail = false }: { desktopChrome
 									prTone={pr ? branchPrTone(pr) : undefined}
 									state={lane}
 								/>
-								<SessionRowArtwork target={target} />
+								{homeChat ? <BotHomeIcon /> : <SessionRowArtwork target={target} />}
 							</span>
 						}
 						buttonProps={{
@@ -2676,6 +2691,7 @@ export function Sidebar({ desktopChrome = false, rail = false }: { desktopChrome
 							// An unseen finish also bolds the title (Orca's unread card).
 							"data-unseen": lane === "done" || undefined,
 							"data-session-path": session.path,
+							"data-bot-chat": homeChat ? "home" : undefined,
 							// The tooltip names the account the open session runs on, read as the pointer arrives.
 							onMouseEnter: tab ? () => askTabAccount(tab.id) : undefined,
 							"data-folder-missing": folderMissing || undefined,
@@ -2919,13 +2935,17 @@ export function Sidebar({ desktopChrome = false, rail = false }: { desktopChrome
 					bot.device ? [] : (groups.find(group => group.cwd === bot.folder)?.sessions ?? []);
 				const all = chatsOf(rows.allGroups);
 				const byName = !query || botMatches(bot, query);
-				const shown = byName ? all : chatsOf(rows.groups);
-				if (!byName && (bot.device || shown.length === 0)) return [];
+				const showHome = byName || homeTitle.toLocaleLowerCase().includes(query.toLocaleLowerCase());
+				const shown = (byName ? all : chatsOf(rows.groups)).toSorted(
+					(a, b) => Number(botRows.isHome(b.path)) - Number(botRows.isHome(a.path)),
+				);
+				const homeMissing = showHome && !shown.some(session => botRows.isHome(session.path));
+				if (!showHome && (bot.device || shown.length === 0)) return [];
 				const chats: BotChatFacts[] = all.map(session => {
 					const state = sessionRowState(session);
 					return {
 						path: session.path,
-						title: sessionDisplayTitle(session, ""),
+						title: botRows.isHome(session.path) ? homeTitle : sessionDisplayTitle(session, ""),
 						modified: session.modified,
 						waiting: state.waitingLabel,
 						running: state.running,
@@ -2940,21 +2960,24 @@ export function Sidebar({ desktopChrome = false, rail = false }: { desktopChrome
 						facts: botFacts(bot, chats, needing),
 						chats: bot.device ? (
 							<Suspense fallback={null}>
-								<RemoteBotChats bot={bot} selectionOf={selectionOf} />
+								<RemoteBotChats bot={bot} selectionOf={selectionOf} homeOnly={!byName} />
 							</Suspense>
 						) : (
-							shown.map(session => (
-								<Fragment key={session.sessionRef ?? session.path}>
-									{renderSessionRow(session, true)}
-									{botTree.children.has(session.path) && (
-										<div className="pl-3" data-bot-worker-rows={session.path}>
-											{botTree.children.get(session.path)?.map(worker => renderSessionRow(worker, true))}
-										</div>
-									)}
-								</Fragment>
-							))
+							<>
+								{homeMissing && <BotHomeRow bot={bot} sidebar />}
+								{shown.map(session => (
+									<Fragment key={session.sessionRef ?? session.path}>
+										{renderSessionRow(session, true)}
+										{botTree.children.has(session.path) && (
+											<div className="pl-3" data-bot-worker-rows={session.path}>
+												{botTree.children.get(session.path)?.map(worker => renderSessionRow(worker, true))}
+											</div>
+										)}
+									</Fragment>
+								))}
+							</>
 						),
-						chatCount: bot.device ? bot.sessions.length || Number(!!bot.home) : shown.length,
+						chatCount: bot.device ? Math.max(1, bot.sessions.length) : shown.length + Number(homeMissing),
 						current: currentBot === bot,
 					},
 				];

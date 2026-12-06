@@ -93,11 +93,11 @@ afterEach(async () => {
 
 describe("useCurrentSessionTitle", () => {
 	it.each([
-		[null, "Maple · Home"],
-		["Custom", "Custom"],
+		[null, "Home chat"],
+		["첫 인사", "Home chat"],
 	])("names a bot home with session name %s", async (name, expected) => {
 		vi.spyOn(botHome, "useBotHomeName").mockReturnValue("Maple");
-		expect(await titleFor(name, { firstMessage: "shell output" })).toBe(expected);
+		expect(await titleFor(name, { firstMessage: "shell output" }, "Generated")).toBe(expected);
 	});
 
 	it("falls back to the first prompt, as the sidebar row does", async () => {

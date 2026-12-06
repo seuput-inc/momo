@@ -9030,6 +9030,7 @@ export const en: Record<string, string> = {
 	"bots.chats.menu": "Chat actions",
 	"bots.chats.rename": "Rename",
 	"bots.chats.delete": "Delete chat",
+	"bots.chats.fixedTitle": "The home chat has a fixed title.",
 	"bots.chats.homeStays": "The home chat always stays.",
 	"bots.chats.running": "It is working: stop it first.",
 	"bots.chats.deleteTitle": "Delete this chat?",

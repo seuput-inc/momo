@@ -21,6 +21,7 @@ const FULL: OmpLaunch = {
 		// sidecar-factory.ts `builtinMcp` with every pack and memory on, agent-desktop mounted, and the MCP hub's address.
 		env: {
 			MOMO_PSTACK: "1",
+			MOMO_BOT_TITLE_HOME: "/s/home.jsonl",
 			MOMO_ECC: "1",
 			MOMO_PONYTAIL_DIR: "/ud/builtin-skill-packs/ponytail/skills",
 			PONYTAIL_DEFAULT_MODE: "full",

@@ -1,12 +1,14 @@
 import { parseHTML } from "linkedom";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { RemoteState } from "../../../shared/ipc-types";
 import type { RpcResponse } from "../../../shared/rpc-types";
 import { type SessionSummary, unsavedSessionKey } from "../../../shared/session-summary";
+import { quietBots } from "../../dev-harness/fixture-quiet-bot";
 import { formatTimeAgo } from "../../lib/format";
 import { I18nProvider, translate } from "../../lib/i18n";
+import { useBotsStore } from "../../stores/bots";
 import { LOCAL_SUMMARIES, useHostedSessionsStore } from "../../stores/hosted-sessions";
 import { useMessagesStore } from "../../stores/messages";
 import { useRemoteStore } from "../../stores/remote";
@@ -134,6 +136,38 @@ afterEach(async () => {
 	getSessionStats.mockRestore();
 	vi.clearAllMocks();
 	sessions.list.mockResolvedValue([]);
+});
+
+it.each(["web", "desktop"])("keeps a registered Home title and removes rename from the %s header", async view => {
+	const state = useBotsStore.getState().state;
+	onTestFinished(() => useBotsStore.setState({ state }));
+	const home = "/sessions/home.jsonl";
+	const bots = quietBots(home, true);
+	useBotsStore.setState({ state: { ...state, bots } });
+	useTabsStore.setState({
+		tabs: [
+			{
+				id: "home",
+				sessionPath: home,
+				cwd: bots[0]!.folder,
+				title: "첫 인사",
+				status: "ready",
+				kind: "agent",
+				unreadDone: false,
+			},
+		],
+		activeTabId: "home",
+	});
+	useSessionStore.setState({ status: "ready", sessionId: "home", sessionName: "첫 인사", autoTitle: "Generated" });
+	await mount(undefined, view === "web" ? <WebSessionBar /> : <DesktopSessionTabs />);
+	expect(container.textContent).toContain(translate("bots.chats.home"));
+	expect(container.textContent).not.toMatch(/첫 인사|Generated/);
+	expect(document.querySelector("button[data-titlebar-session-name]")).toBeNull();
+	const menu = document.querySelector(`button[aria-label="${translate("titlebar.actions")}"]`);
+	expect(menu).toBeInstanceOf(HTMLElement);
+	await act(async () => (menu as unknown as TestButton).click());
+	expect(document.querySelector('[role="menu"]')).not.toBeNull();
+	expect(document.querySelector('[role="menu"]')?.textContent).not.toContain(translate("titlebar.rename"));
 });
 
 describe("WebSessionBar", () => {

@@ -3027,6 +3027,12 @@ impl AgentBackend {
             // A name the person typed (the title bar, a paired computer): the session keeps it, and no automatic title
             // replaces it. The lane tells every window (`Lane::agent_title_named`).
             "set_session_name" => {
+                if crate::agentctl::runtime::native_bot_home(cwd, self.resume_handle.as_ref()) {
+                    return Err(Fault::new(
+                        "fixed_session_title",
+                        "The home chat has a fixed title.",
+                    ));
+                }
                 let name = parsed["name"]
                     .as_str()
                     .map(crate::fs::order::js_trim)

@@ -48,6 +48,22 @@ pub(crate) use bot_chat::{
     saved_bot_chat, saved_stock_identity,
 };
 
+/// The owning registry decides even before the chat's first turn or after its Home rotated.
+pub(crate) fn native_bot_home(cwd: &str, handle: Option<&crate::agent::ResumeHandle>) -> bool {
+    let Some(handle) = handle else { return false };
+    let runtimes: Vec<_> = lock(&RUNTIMES).values().cloned().collect();
+    runtimes.iter().any(|rt| {
+        rt.control.bots().all().iter().any(|bot| {
+            bot.home.as_ref() == Some(&handle.native_id)
+                && bot
+                    .home_handle
+                    .as_ref()
+                    .is_some_and(|home| home.backend == handle.backend)
+                && same_bot_cwd(&bot.folder, cwd)
+        })
+    })
+}
+
 /// A CLI replaced its provisional id. Only the host record that still holds that exact
 /// provisional conversation can move, so an older tab cannot undo a Home rotation.
 pub(crate) fn promote_bot_home(cwd: &str, old: &str, handle: &crate::agent::ResumeHandle) {

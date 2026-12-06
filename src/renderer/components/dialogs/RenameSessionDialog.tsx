@@ -7,6 +7,7 @@ import { useTabRpc } from "../../lib/tab-rpc";
 
 import { useEffect, useId, useRef, useState } from "react";
 import { useAutoTitle } from "../../hooks/use-auto-title";
+import { useBotHomeName } from "../../hooks/use-bot-home-name";
 import { useT } from "../../lib/i18n";
 import { useSessionStore } from "../../stores/session";
 import { toastError } from "../../stores/toast";
@@ -25,17 +26,22 @@ export function RenameSessionDialog() {
 	const [name, setName] = useState("");
 	const [saving, setSaving] = useState(false);
 	const inputRef = useRef<HTMLInputElement>(null);
+	const home = useBotHomeName();
 	const autoTitle = useAutoTitle(tabRpc.regenerateSessionTitle);
 
 	useEffect(() => {
 		if (!open) return;
+		if (home) {
+			close();
+			return;
+		}
 		setName(sessionName ?? "");
 		setSaving(false);
 		requestAnimationFrame(() => {
 			inputRef.current?.focus();
 			inputRef.current?.select();
 		});
-	}, [open, sessionName]);
+	}, [open, sessionName, home, close]);
 
 	const submit = async () => {
 		const trimmed = name.trim();
@@ -67,7 +73,7 @@ export function RenameSessionDialog() {
 
 	return (
 		<Modal
-			open={open}
+			open={open && !home}
 			onClose={close}
 			title={t("rename.title")}
 			size="sm"
