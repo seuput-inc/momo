@@ -136,7 +136,7 @@ test("children report, one asks and is answered, and the parent reacts to each w
 	// The parent never polled: no result wait and no session list was called.
 	const called = (await toolResults()).map(result => result.text);
 	expect(called.some(text => text.startsWith("Still running") || /session[s]? in this window/.test(text))).toBe(false);
-	// The reports show in the parent's transcript as quiet lines: a question open, a done closed until pressed.
+	// The reports show in the parent's transcript as quiet lines: a question preview, a done report closed until pressed.
 	await page.evaluate(id => window.omp.tabs.setActive(id), parent);
 	await expect(page.locator("[data-agent-mail='question']").first()).toContainText("Keep the old API?", {
 		timeout: 30_000,
@@ -144,7 +144,7 @@ test("children report, one asks and is answered, and the parent reacts to each w
 	const doneA = page.locator("[data-agent-mail='done']").first();
 	await expect(doneA).toBeVisible();
 	// The work board lists the same words as its child's activity, so the card's text is read inside the transcript.
-	const transcriptText = page.getByLabel("Session transcript").getByText("A finished, old API kept");
+	const transcriptText = doneA.locator("[data-agent-mail-body]").getByText("A finished, old API kept");
 	await expect(transcriptText).toHaveCount(0);
 	await doneA.locator("button[aria-expanded]").press("Enter");
 	await expect(transcriptText).toBeVisible();

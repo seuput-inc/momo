@@ -46,6 +46,7 @@ import {
 import { useT } from "../../lib/i18n";
 import { rememberedMailOpen, rememberMailOpen } from "../../lib/mail-open";
 import { MarkdownRenderer } from "../../lib/markdown";
+import { readMailPrefix } from "../../lib/prompt-text";
 import { rateRecall, recallRatedKey, useRecallRate } from "../../lib/recall-rated";
 import { revealAndFocus } from "../../lib/reveal-focus";
 import { asArray } from "../../lib/wire-value";
@@ -69,6 +70,7 @@ import {
 	diagnosticsCount,
 	type FileDiagnostics,
 } from "../tools/renderers/Diagnostics";
+import { AgentCommunication } from "./AgentCommunication";
 import { DividerRow } from "./cards/DividerRow";
 import { exitCodeOf, launchCompletionDaemons } from "./completion-events";
 import { useDeliveryCuts } from "./work/use-restart-cuts";
@@ -770,7 +772,6 @@ export function RecapCard({ message }: { message: AgentMessage }) {
 }
 
 /** Report kinds that wait on this session's decision: shown open until the person closes them. */
-const MAIL_KINDS_OPEN: Record<string, true> = { question: true, blocked: true };
 
 function RecallRow({
 	item,
@@ -918,23 +919,15 @@ export function MemoryRecallNote({ message }: { message: AgentMessage }) {
 	);
 }
 
-/**
- * A report another session sent this one (`momo_report`, custom type `momo.mail`): one quiet muted line (sender
- * and kind) whose chevron opens the body (text, changed files, checks). A question or blocker starts open with its
- * warning tint, since it waits on a decision; every other kind starts closed. The person's toggle is remembered per
- * report id (`lib/mail-open.ts`). Never a card: the work board carries the state. Display only; the model reads the
- * message content.
- */
 export function MailNote({ message }: { message: AgentMessage }) {
 	const t = useT();
-	const bodyId = useId();
 	const details = resultDetails(message);
-	const text = str(details?.text) ?? "";
-	const kind = str(details?.kind) ?? "note";
-	const from = str(details?.fromTitle) || str(details?.from) || "?";
+	const savedText = str(details?.text);
+	const envelope = savedText ? null : readMailPrefix(resultText(message));
+	const text = savedText ?? envelope?.body ?? "";
+	const kind = str(details?.kind) ?? envelope?.kind ?? "note";
+	const from = str(details?.fromTitle) || str(details?.from) || envelope?.from || "";
 	const id = str(details?.id) ?? `${str(details?.from) ?? "?"}:${message.timestamp ?? ""}`;
-	const waits = MAIL_KINDS_OPEN[kind] === true;
-	const [open, setOpen] = useState(() => rememberedMailOpen(id) ?? waits);
 	if (!text) return null;
 	const files = Array.isArray(details?.files) ? details.files.filter(item => typeof item === "string") : [];
 	const checks = Array.isArray(details?.checks)
@@ -944,79 +937,45 @@ export function MailNote({ message }: { message: AgentMessage }) {
 					: [],
 			)
 		: [];
-	const toggle = () => {
-		rememberMailOpen(id, !open);
-		setOpen(!open);
-	};
 	return (
-		<div
-			className="omp-custom-turn omp-fade-up flex-col ps-(--sc-editorial-inset) pe-(--sc-editorial-edge) py-1"
-			data-agent-mail={kind}
-			data-open={open || undefined}
-		>
-			<DisclosureButton
-				aria-controls={bodyId}
-				chevronClassName="size-(--sc-icon-sm) text-(--sc-text-subtle)"
-				className="min-h-7 min-w-0 rounded-(--sc-radius-sm) px-1 text-sc-sm text-(--sc-text-muted) transition-colors duration-(--sc-duration-instant) hover:bg-(--sc-hover) hover:text-(--sc-text-secondary)"
-				inline
-				onToggle={toggle}
-				open={open}
-			>
-				<span className="min-w-0 truncate font-medium">{t("chat.custom.mail", { from })}</span>
-				<span aria-hidden>·</span>
-				<span className={cx("shrink-0", waits && "text-(--sc-warning)")}>{t(`chat.custom.mail.kind.${kind}`)}</span>
-			</DisclosureButton>
-			<Collapse className="flow-root" open={open}>
-				<div
-					id={bodyId}
-					className={cx(
-						"ms-[calc(var(--sc-icon-sm)+0.75rem)] mt-1 flex min-w-0 flex-col gap-1.5 border-s-2 ps-3 text-sc-sm text-(--sc-text-secondary)",
-						waits ? "border-(--sc-warning)" : "border-(--sc-line)",
-					)}
-					data-agent-mail-body
-				>
-					<MarkdownRenderer content={text} />
-					{files.length > 0 && (
-						<div className="min-w-0">
-							<div className="text-sc-xs text-(--sc-text-muted)">{t("chat.custom.mail.files")}</div>
-							<ul className="min-w-0 font-mono text-sc-xs">
-								{files.map(file => (
-									<li key={file} className="flex min-w-0">
-										<PathText className="text-inherit" path={file} />
-									</li>
-								))}
-							</ul>
-						</div>
-					)}
-					{checks.length > 0 && (
-						<div className="min-w-0">
-							<div className="text-sc-xs text-(--sc-text-muted)">{t("chat.custom.mail.checks")}</div>
-							<ul className="min-w-0 font-mono text-sc-xs">
-								{checks.map(check => (
-									<li
-										key={check.command}
-										className="flex min-w-0 items-center gap-1.5"
-										data-check-passed={check.passed}
-									>
-										{check.passed ? (
-											<CheckCircle2
-												aria-hidden
-												className="size-(--sc-icon-sm) shrink-0 text-(--sc-success)"
-											/>
-										) : (
-											<XCircle aria-hidden className="size-(--sc-icon-sm) shrink-0 text-(--sc-danger)" />
-										)}
-										<span className="min-w-0 break-all">{check.command}</span>
-										<span className="sr-only">
-											{t(check.passed ? "chat.custom.mail.passed" : "chat.custom.mail.failed")}
-										</span>
-									</li>
-								))}
-							</ul>
-						</div>
-					)}
+		<AgentCommunication id={id} kind={kind} from={from} text={text}>
+			<MarkdownRenderer content={text} />
+			{files.length > 0 && (
+				<div className="min-w-0">
+					<div className="text-sc-xs text-(--sc-text-muted)">{t("chat.custom.mail.files")}</div>
+					<ul className="min-w-0 font-mono text-sc-xs">
+						{files.map(file => (
+							<li key={file} className="flex min-w-0">
+								<PathText className="text-inherit" path={file} />
+							</li>
+						))}
+					</ul>
 				</div>
-			</Collapse>
-		</div>
+			)}
+			{checks.length > 0 && (
+				<div className="min-w-0">
+					<div className="text-sc-xs text-(--sc-text-muted)">{t("chat.custom.mail.checks")}</div>
+					<ul className="min-w-0 font-mono text-sc-xs">
+						{checks.map(check => (
+							<li
+								key={check.command}
+								className="flex min-w-0 items-center gap-1.5"
+								data-check-passed={check.passed}
+							>
+								{check.passed ? (
+									<CheckCircle2 aria-hidden className="size-(--sc-icon-sm) shrink-0 text-(--sc-success)" />
+								) : (
+									<XCircle aria-hidden className="size-(--sc-icon-sm) shrink-0 text-(--sc-danger)" />
+								)}
+								<span className="min-w-0 break-all">{check.command}</span>
+								<span className="sr-only">
+									{t(check.passed ? "chat.custom.mail.passed" : "chat.custom.mail.failed")}
+								</span>
+							</li>
+						))}
+					</ul>
+				</div>
+			)}
+		</AgentCommunication>
 	);
 }

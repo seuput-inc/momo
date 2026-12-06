@@ -139,7 +139,7 @@ test("create a session, send it a message, wait for it and read its result", asy
 	const shown = await call("momo_tab_focus", { session: child });
 	expect(shown.isError).toBe(false);
 	await expect.poll(async () => (await tabs()).find(tab => tab.active)?.tabId).toBe(child);
-	await expect(page.getByText("Sent by an agent", { exact: false }).first()).toBeVisible();
+	await expect(page.locator("[data-agent-sent]").first()).toBeVisible();
 	await expect(page.getByText("Now list the risks").first()).toBeVisible();
 	await expect(page.getByText("momo-agent-message")).toHaveCount(0);
 });
