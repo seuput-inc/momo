@@ -16,7 +16,7 @@ import { appendRuntimeLogAtPath, type RuntimeLogReport, runtimeLogFile } from ".
 import type { IpcShell } from "../../web/ipc-registry";
 import { ShellClient } from "../client";
 import type { HostFacts } from "../facts";
-import type { InstallerStartReceipt, PreviewProfileHost, UpdateHost } from "../shell-calls";
+import type { PreviewProfileHost, UpdateHost } from "../shell-calls";
 import { decodeBin, encodeBin } from "./binary-json";
 import { createElectron } from "./create";
 
@@ -164,6 +164,11 @@ export function watchFolderPrompts(onPrompt: (prompt: { service: string; respons
 }
 
 export const updateHost: UpdateHost = {
+	startUpdateSwap: request => client.call("app.startUpdateSwap", request),
+	openUpdateImage: file => client.call("app.openUpdateImage", { file }),
+	restartWithSetup: request => client.call("app.restartWithSetup", request),
+	installSetupAtExit: file => electron.app.installSetupAtExit(file),
+	startUninstaller: () => client.call("app.startUninstaller"),
 	stageUpdateBundle: request => client.call("app.stageUpdateBundle", request),
 	inspectUpdateBundle: request => client.call("app.inspectUpdateBundle", request),
 	updateDestination: asset => client.call("app.updateDestination", { asset }),
@@ -246,14 +251,6 @@ electron.app.once("quit", () => {
 	ended = true;
 });
 
-export function installerQuitPending(): void {
-	electron.app.installerQuitPending();
-}
-
-export function installerQuitReceipt(receipt: InstallerStartReceipt): void {
-	electron.app.installerQuitReceipt(receipt);
-}
-
 export function readPreviousRunEnd(): Promise<RuntimeLogReport | null> {
 	return client
 		.call<RuntimeLogReport | null>("app.previousRunEnd", { ownPid: process.pid })
@@ -268,7 +265,7 @@ export function readPreviousRunEnd(): Promise<RuntimeLogReport | null> {
 // an item of the shell's app menu or tray menu by its label, as a person does (`menu.testClick`, app_menu.rs):
 // scripts/mac-menu-quit.ts quits from both, e2e/desktop.e2e.ts checks for updates.
 if (process.env.MOMO_TEST_NODE_INSPECT === "1") {
-	Object.defineProperty(globalThis, "__momoElectron", { value: electron, configurable: true });
+	Object.defineProperty(globalThis, "__momoElectron", { value: { ...electron, updateHost }, configurable: true });
 	Object.defineProperty(globalThis, "__momoMenus", {
 		configurable: true,
 		value: { click: (menu: "app" | "tray", label: string) => client.call("menu.testClick", { menu, label }) },

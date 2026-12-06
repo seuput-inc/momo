@@ -30,6 +30,7 @@ runs:
         src/main/external-url.test.ts
         src/main/notify-triage.test.ts
         src/main/update-auth.test.ts
+        native/momo/crates/tauri-shell/tests/update-swap.test.ts
         src/main/updater-state.test.ts
         src/main/agent-browsers.test.ts
         src/main/preview/visuals.test.ts

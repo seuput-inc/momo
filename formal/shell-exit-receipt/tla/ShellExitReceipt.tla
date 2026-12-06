@@ -37,6 +37,7 @@ ReadRelaunch ==
   /\ s.queue # <<>> /\ Head(s.queue) = "relaunch" /\ s.result = "none"
   /\ s' = [s EXCEPT !.queue = Tail(@), !.relaunchSet = TRUE]
 
+\* @code native/momo/crates/tauri-shell/src/main.rs:1738-1750 Tauri records exit and closes quit admission before answering Node.
 \* @code native/momo/crates/shell/src/dispatch.rs:19-25 The exit is accepted before its answer is queued.
 \* @code native/momo/crates/shell/src/lifecycle.rs:69-91 Records the code and EXITING before posting shutdown.
 AcceptExit ==
@@ -50,7 +51,7 @@ DeliverAnswer ==
   /\ s.answer = "queued" /\ s.node = "alive" /\ s.result = "none"
   /\ s' = [s EXCEPT !.answer = "received"]
 
-\* @code src/main/shell-host/electron/app.ts:309-316 NodeExit is the receipt path; the rejection path also exits.
+\* @code src/main/shell-host/electron/app.ts:309-319 NodeExit is the receipt path; the rejection path also exits.
 NodeExit ==
   /\ s.node = "alive" /\ s.answer = "received"
   /\ s' = [s EXCEPT !.node = "ended"]
@@ -63,7 +64,7 @@ BeginStop ==
   /\ s' = [s EXCEPT !.phase = "stopping",
                     !.stdin = IF KeepStdin THEN "open" ELSE "closed"]
 
-\* @code src/main/shell-host/electron/index.ts:179-198 EOF calls endMain, which exits with failure even if an answer is pending.
+\* @code src/main/shell-host/electron/index.ts:216-235 EOF calls endMain, which exits with failure even if an answer is pending.
 ObserveEOF ==
   /\ s.stdin = "closed" /\ s.node = "alive"
   /\ s' = [s EXCEPT !.node = "ended", !.prematureEOF = s.accepted /\ s.answer # "received"]

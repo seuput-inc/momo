@@ -11,12 +11,10 @@ use std::sync::Mutex;
 pub enum Admission {
     Ask,
     Approved,
-    /// Stock selected the installer's first launch; its receipt follows.
-    InstallerPending,
-    InstallerReceipt(Receipt),
 }
 
-/// The first launch attempt only.
+/// Result of starting the setup, including a requested elevation.
+#[cfg(any(windows, test))]
 #[derive(Debug, PartialEq)]
 pub enum Receipt {
     Started {
@@ -32,29 +30,6 @@ pub fn parse(params: &Value) -> Result<Admission, &'static str> {
     Ok(match (params["intent"].as_str(), params.get("receipt")) {
         (Some("ask"), None) => Admission::Ask,
         (Some("approved"), None) => Admission::Approved,
-        (Some("installerPending"), None) => Admission::InstallerPending,
-        (Some("installerReceipt"), Some(receipt)) => {
-            Admission::InstallerReceipt(match (receipt["kind"].as_str(), receipt.get("code")) {
-                (Some("started"), None) => Receipt::Started {
-                    pid: receipt["pid"]
-                        .as_u64()
-                        .and_then(|pid| u32::try_from(pid).ok())
-                        .filter(|pid| *pid > 0)
-                        .ok_or("invalid installer pid")?,
-                },
-                (Some("failed"), code) => Receipt::Failed {
-                    message: receipt["message"]
-                        .as_str()
-                        .ok_or("invalid installer failure")?
-                        .to_owned(),
-                    code: code
-                        .map(|code| code.as_str().ok_or("invalid installer failure code"))
-                        .transpose()?
-                        .map(str::to_owned),
-                },
-                _ => return Err("invalid installer receipt"),
-            })
-        }
         _ => return Err("invalid quit intent"),
     })
 }
@@ -169,37 +144,40 @@ impl Chain {
                     _ => self.start(),
                 }
             }
-            Admission::InstallerPending => {
-                if self.installer_pending || matches!(self.stage, Stage::TornDown { .. }) {
-                    log::log(
-                        "quit.installerIgnored",
-                        json!({"stage":format!("{:?}", self.stage)}),
-                    );
-                    return None;
-                }
-                self.installer_pending = true;
-                // Uncommitted work stops here: its completion must not lead to an ordinary teardown.
-                self.running = None;
-                None
-            }
-            Admission::InstallerReceipt(receipt) => {
-                let receipt = match receipt {
-                    Receipt::Started { pid } => json!({"kind":"started","pid":pid}),
-                    Receipt::Failed { message, code } => {
-                        json!({"kind":"failed","message":message,"code":code})
-                    }
-                };
-                log::log(
-                    "quit.installerReceipt",
-                    json!({"receipt":receipt,"admitted":self.installer_pending}),
-                );
-                if !self.installer_pending {
-                    return None;
-                }
-                self.installer_pending = false;
-                Some(self.commit(Stage::TornDown { update: true }, Step::Teardown))
-            }
         }
+    }
+
+    #[cfg(any(windows, test))]
+    pub fn begin_installer(&mut self) -> bool {
+        if self.installer_pending || matches!(self.stage, Stage::Ended | Stage::TornDown { .. }) {
+            return false;
+        }
+        self.installer_pending = true;
+        // A late answer to a step already sent must not start ordinary teardown.
+        self.running = None;
+        true
+    }
+
+    #[cfg(any(windows, test))]
+    fn installer_receipt(&mut self, receipt: Receipt) -> Option<Hook> {
+        let receipt = match receipt {
+            Receipt::Started { pid } => json!({"kind":"started","pid":pid}),
+            Receipt::Failed { message, code } => {
+                json!({"kind":"failed","message":message,"code":code})
+            }
+        };
+        log::log(
+            "quit.installerReceipt",
+            json!({"receipt":receipt,"admitted":self.installer_pending}),
+        );
+        if !std::mem::take(&mut self.installer_pending) {
+            return None;
+        }
+        Some(self.commit(Stage::TornDown { update: true }, Step::Teardown))
+    }
+
+    pub fn ordinary_teardown(&self) -> bool {
+        self.stage == Stage::TornDown { update: false }
     }
 
     pub fn answer(&mut self, ticket: u64, result: Result<Value, WireError>) -> Option<Hook> {
@@ -283,6 +261,13 @@ impl Chain {
 
 pub fn admit(chain: &'static Mutex<Chain>, admission: Admission) {
     let hook = chain.lock().expect("quit chain").admit(admission);
+    send(chain, hook);
+}
+
+#[cfg(windows)]
+pub fn installer_finished(receipt: Receipt) {
+    let chain = &crate::runtime().quit;
+    let hook = chain.lock().expect("quit chain").installer_receipt(receipt);
     send(chain, hook);
 }
 
@@ -453,14 +438,14 @@ mod tests {
     fn a_pending_install_fences_a_running_finalize_and_its_receipt_runs_the_update_order() {
         let mut chain = Chain::default();
         let finalize = until(&mut chain, Admission::Ask, Finalize);
-        assert!(chain.admit(Admission::InstallerPending).is_none());
+        assert!(chain.begin_installer());
         assert!(
             chain.answer(finalize.ticket, Ok(Value::Null)).is_none(),
             "no ordinary teardown"
         );
         assert!(chain.admit(Admission::Ask).is_none());
         assert!(chain.admit(Admission::Approved).is_none());
-        let teardown = chain.admit(Admission::InstallerReceipt(Receipt::Started { pid: 42 }));
+        let teardown = chain.installer_receipt(Receipt::Started { pid: 42 });
         assert_eq!(
             drive(&mut chain, teardown),
             steps(true, &[Teardown, Before, Close, Will, Settle, Exit])
@@ -471,13 +456,13 @@ mod tests {
     fn a_failed_first_launch_still_quits_without_confirmation() {
         let mut chain = Chain::default();
         let before = chain.admit(Admission::Ask).expect("a quit starts");
-        assert!(chain.admit(Admission::InstallerPending).is_none());
+        assert!(chain.begin_installer());
         assert!(chain.answer(before.ticket, Ok(json!(true))).is_none());
         let failed = Receipt::Failed {
             message: "denied".into(),
             code: Some("EACCES".into()),
         };
-        let teardown = chain.admit(Admission::InstallerReceipt(failed));
+        let teardown = chain.installer_receipt(failed);
         assert_eq!(
             drive(&mut chain, teardown),
             steps(true, &[Teardown, Before, Close, Will, Settle, Exit])
@@ -490,32 +475,32 @@ mod tests {
         let before = chain.admit(Admission::Ask).expect("a quit starts");
         assert!(
             chain
-                .admit(Admission::InstallerReceipt(Receipt::Started { pid: 7 }))
+                .installer_receipt(Receipt::Started { pid: 7 })
                 .is_none()
         );
         let next = chain.answer(before.ticket, Ok(json!(true)));
         assert_eq!(next.map(|h| h.step), Some(Confirm));
 
         let mut chain = Chain::default();
-        assert!(chain.admit(Admission::InstallerPending).is_none());
-        let teardown = chain.admit(Admission::InstallerReceipt(Receipt::Started { pid: 7 }));
+        assert!(chain.begin_installer());
+        let teardown = chain.installer_receipt(Receipt::Started { pid: 7 });
         assert_eq!(teardown.as_ref().map(|h| h.step), Some(Teardown));
         assert!(
             chain
-                .admit(Admission::InstallerReceipt(Receipt::Started { pid: 7 }))
+                .installer_receipt(Receipt::Started { pid: 7 })
                 .is_none()
         );
-        assert!(chain.admit(Admission::InstallerPending).is_none());
+        assert!(!chain.begin_installer());
     }
 
     #[test]
     fn an_install_after_an_ordinary_teardown_cannot_unwind_it() {
         let mut chain = Chain::default();
         let teardown = until(&mut chain, Admission::Approved, Teardown);
-        assert!(chain.admit(Admission::InstallerPending).is_none());
+        assert!(!chain.begin_installer());
         assert!(
             chain
-                .admit(Admission::InstallerReceipt(Receipt::Started { pid: 9 }))
+                .installer_receipt(Receipt::Started { pid: 9 })
                 .is_none()
         );
         let next = chain.answer(teardown.ticket, Ok(Value::Null));
@@ -528,9 +513,9 @@ mod tests {
     #[test]
     fn an_update_quit_vetoed_after_teardown_retries_without_a_second_teardown() {
         let mut chain = Chain::default();
-        chain.admit(Admission::InstallerPending);
+        assert!(chain.begin_installer());
         let teardown = chain
-            .admit(Admission::InstallerReceipt(Receipt::Started { pid: 3 }))
+            .installer_receipt(Receipt::Started { pid: 3 })
             .expect("teardown");
         let before = chain
             .answer(teardown.ticket, Ok(Value::Null))
@@ -577,10 +562,10 @@ mod tests {
         assert!(chain.answer(before.ticket, Ok(json!(true))).is_none());
         assert!(chain.admit(Admission::Ask).is_none());
         assert!(chain.admit(Admission::Approved).is_none());
-        assert!(chain.admit(Admission::InstallerPending).is_none());
+        assert!(!chain.begin_installer());
         assert!(
             chain
-                .admit(Admission::InstallerReceipt(Receipt::Started { pid: 1 }))
+                .installer_receipt(Receipt::Started { pid: 1 })
                 .is_none()
         );
     }
@@ -592,37 +577,14 @@ mod tests {
             parse(&json!({"intent":"approved"})),
             Ok(Admission::Approved)
         );
-        assert_eq!(
-            parse(&json!({"intent":"installerPending"})),
-            Ok(Admission::InstallerPending)
-        );
-        assert_eq!(
-            parse(&json!({"intent":"installerReceipt","receipt":{"kind":"started","pid":12}})),
-            Ok(Admission::InstallerReceipt(Receipt::Started { pid: 12 }))
-        );
-        assert_eq!(
-            parse(
-                &json!({"intent":"installerReceipt","receipt":{"kind":"failed","message":"no","code":"ENOENT"}})
-            ),
-            Ok(Admission::InstallerReceipt(Receipt::Failed {
-                message: "no".into(),
-                code: Some("ENOENT".into())
-            }))
-        );
-        assert_eq!(
-            parse(&json!({"intent":"installerReceipt","receipt":{"kind":"failed","message":"no"}})),
-            Ok(Admission::InstallerReceipt(Receipt::Failed {
-                message: "no".into(),
-                code: None
-            }))
-        );
         for bad in [
             json!(null),
             json!("ask"),
             json!({}),
             json!({"intent":"quit"}),
             json!({"intent":"ask","receipt":{"kind":"started","pid":1}}),
-            json!({"intent":"installerPending","receipt":null}),
+            json!({"intent":"installerPending"}),
+            json!({"intent":"installerReceipt","receipt":{"kind":"started","pid":42}}),
             json!({"intent":"installerReceipt"}),
             json!({"intent":"installerReceipt","receipt":{"kind":"started"}}),
             json!({"intent":"installerReceipt","receipt":{"kind":"started","pid":0}}),

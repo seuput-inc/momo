@@ -6,38 +6,25 @@
  * the rollback slot; the launch after reports how the switch ended and clears the boot marker.
  */
 
-import type * as ChildProcess from "node:child_process";
+import { spawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NO_BACKGROUND_WORK } from "./background-work";
 import { MAIN_TEXT, type MainTextKey } from "./i18n-text";
+import type { UpdateSwap } from "./shell-host/shell-calls";
 import type { InspectBundleReply, StageBundleReply, StageBundleRequest } from "./updater-state";
-
-type ChildProcessModule = typeof ChildProcess;
 
 const mocks = vi.hoisted(() => ({
 	userData: { dir: "" },
 	appEvents: new Map<string, Array<() => void>>(),
-	spawned: [] as string[][],
+	spawned: [] as UpdateSwap[],
 	quits: [] as Array<{ reason: string; options: unknown }>,
 	inspected: undefined as InspectBundleReply | undefined,
 	inspectCalls: [] as string[],
-	realSpawn: undefined as ChildProcessModule["spawn"] | undefined,
 }));
 
-vi.mock("node:child_process", async importOriginal => {
-	const actual = await importOriginal<ChildProcessModule>();
-	mocks.realSpawn = actual.spawn;
-	return {
-		...actual,
-		spawn: (_command: string, args: string[]) => {
-			mocks.spawned.push(args);
-			return { unref: () => {} };
-		},
-	};
-});
 vi.mock("electron", () => ({
 	app: {
 		isPackaged: false,
@@ -49,6 +36,9 @@ vi.mock("electron", () => ({
 	},
 	BrowserWindow: { getAllWindows: () => [] },
 	updateHost: {
+		startUpdateSwap: async (request: UpdateSwap) => {
+			mocks.spawned.push(request);
+		},
 		sweepUpdateFiles: async () => {},
 		inspectUpdateBundle: async ({ dmgPath }: { dmgPath: string }) => {
 			mocks.inspectCalls.push(dmgPath);
@@ -81,8 +71,6 @@ vi.mock("./shell-host/shell-calls", async () => {
 	return {
 		updateHost: () => electron.updateHost,
 		systemIdleSeconds: async () => 0,
-		installerQuitPending: () => {},
-		installerQuitReceipt: () => {},
 	};
 });
 vi.mock("./update-auth", () => ({
@@ -133,8 +121,9 @@ async function launch(options: { enabled?: boolean; dataFormat?: number; pending
 		backgroundWork: async () => NO_BACKGROUND_WORK,
 		proxy: async () => undefined,
 	});
-	const quit = () => {
+	const quit = async () => {
 		for (const listener of mocks.appEvents.get("will-quit") ?? []) listener();
+		await Promise.resolve();
 	};
 	return { bundle, updater, quit };
 }
@@ -275,7 +264,7 @@ describe.runIf(realPlatform !== "win32")("switching to a checked local build", (
 		await updater.applyUpdate("device");
 		expect(mocks.quits).toEqual([]);
 		// An ordinary quit leaves it staged: no swap without the start check.
-		quit();
+		await quit();
 		expect(mocks.spawned).toEqual([]);
 		// The next launch removes what was never switched to.
 		await launch();
@@ -299,14 +288,14 @@ describe.runIf(realPlatform !== "win32")("switching to a checked local build", (
 
 describe.runIf(realPlatform !== "win32")("the trial start and its rollback", () => {
 	/** Runs the helper the click started, as it was spawned, with an `open` stand-in that starts the app or not. */
-	async function runHelper(args: string[], starts: boolean): Promise<void> {
+	async function runHelper(bundle: string, request: UpdateSwap | undefined, starts: boolean): Promise<void> {
 		const bin = path.join(mocks.userData.dir, "bin");
 		const last = path.join(mocks.userData.dir, "bin-last");
 		fs.mkdirSync(bin, { recursive: true });
 		fs.mkdirSync(last, { recursive: true });
-		// bash -c SWAP_SCRIPT momo-swap <pid> <staged> <dest> <relaunch> <log> <mark> <version> …
-		const mark = args[8] ?? "";
-		const version = args[9] ?? "";
+		if (!request) throw new Error("missing swap request");
+		const mark = path.join(mocks.userData.dir, "app-started.json");
+		const version = request.version;
 		fs.writeFileSync(
 			path.join(bin, "open"),
 			starts
@@ -317,12 +306,18 @@ describe.runIf(realPlatform !== "win32")("the trial start and its rollback", () 
 		fs.writeFileSync(path.join(last, "ditto"), '#!/bin/bash\ncp -R "$1" "$2"\n', { mode: 0o755 });
 		fs.writeFileSync(path.join(last, "xattr"), "#!/bin/bash\nexit 0\n", { mode: 0o755 });
 		// The app this test stands for has exited: a pid nothing runs under.
-		const helperArgs = [...args];
-		helperArgs[3] = "999999";
-		const spawnReal = mocks.realSpawn;
-		if (!spawnReal) throw new Error("no real spawn");
+		const helperArgs = [
+			path.resolve("native/momo/crates/tauri-shell/src/update_swap.sh"),
+			"999999",
+			request.app,
+			bundle,
+			request.relaunch ? "1" : "0",
+			path.join(mocks.userData.dir, "updates/swap.log"),
+			mark,
+			version,
+		];
 		const { promise, resolve } = Promise.withResolvers<number | null>();
-		spawnReal("/bin/bash", helperArgs, {
+		spawn("/bin/bash", helperArgs, {
 			env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ""}:${last}`, MOMO_SWAP_START_WAIT_S: "1" },
 		}).on("exit", resolve);
 		vi.useRealTimers();
@@ -335,15 +330,14 @@ describe.runIf(realPlatform !== "win32")("the trial start and its rollback", () 
 		await first.updater.localBuildRequest({ action: "switch" }, "here");
 		await first.updater.applyUpdate("here");
 		expect(mocks.quits).toEqual([{ reason: "update", options: { relaunch: true, detail: "user click" } }]);
-		first.quit();
+		await first.quit();
 		const [helper] = mocks.spawned;
-		expect(helper?.slice(0, 1)).toEqual(["-c"]);
 		// relaunch=1: the old bundle is kept as `.previous` until the new one marks its start.
-		expect(helper?.[6]).toBe("1");
+		expect(helper?.relaunch).toBe(true);
 		const marker = JSON.parse(fs.readFileSync(path.join(mocks.userData.dir, "update-install.json"), "utf8"));
 		expect(marker).toMatchObject({ to: "9.9.9", mode: "relaunch", trigger: "user click", local: true });
 
-		await runHelper(helper ?? [], false);
+		await runHelper(first.bundle, helper, false);
 		const swapLog = fs.readFileSync(path.join(mocks.userData.dir, "updates", "swap.log"), "utf8");
 		expect(swapLog).toContain("start failed; previous app restored");
 		expect(fs.readFileSync(path.join(first.bundle, "Contents", "marker"), "utf8")).toBe("old");
@@ -365,8 +359,8 @@ describe.runIf(realPlatform !== "win32")("the trial start and its rollback", () 
 		await first.updater.localBuildRequest({ action: "inspect", path: picked() }, "here");
 		await first.updater.localBuildRequest({ action: "switch" }, "here");
 		await first.updater.applyUpdate("here");
-		first.quit();
-		await runHelper(mocks.spawned[0] ?? [], true);
+		await first.quit();
+		await runHelper(first.bundle, mocks.spawned[0], true);
 		expect(fs.readFileSync(path.join(first.bundle, "Contents", "marker"), "utf8")).toBe("new");
 		expect(fs.existsSync(`${first.bundle}.previous`)).toBe(false);
 		expect(fs.readdirSync(path.dirname(first.bundle))).toEqual(["Momo.app"]);

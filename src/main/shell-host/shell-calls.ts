@@ -8,11 +8,18 @@ import type { PreviewExtension, PreviewExtensionReview, PreviewProfile } from ".
 import type { InspectBundleReply, StageBundleReply, StageBundleRequest } from "../updater-state";
 
 export type UpdateSweep = { area: "downloads"; asset?: string } | { area: "updates"; asset: string };
-export type InstallerStartReceipt =
-	| { kind: "started"; pid: number }
-	| { kind: "failed"; message: string; code?: string };
+export interface UpdateSwap {
+	app: string;
+	version: string;
+	relaunch: boolean;
+}
 
 export interface UpdateHost {
+	startUpdateSwap(request: UpdateSwap): Promise<void>;
+	openUpdateImage(file: string): Promise<void>;
+	restartWithSetup(request: { file: string; silent: boolean; retryFailed: boolean }): Promise<void>;
+	installSetupAtExit(file: string): void;
+	startUninstaller(): Promise<void>;
 	stageUpdateBundle(request: StageBundleRequest): Promise<StageBundleReply>;
 	/** macOS: a local build's image in `<userData>/updates`, mounted read-only and read (the local build switch). */
 	inspectUpdateBundle(request: { dmgPath: string }): Promise<InspectBundleReply>;
@@ -27,8 +34,6 @@ export interface UpdateHost {
 
 interface AsyncForms {
 	updateHost: UpdateHost;
-	installerQuitPending(): void;
-	installerQuitReceipt(receipt: InstallerStartReceipt): void;
 	clipboard: { readTextAsync(): Promise<string> };
 	powerMonitor: {
 		getSystemIdleTimeAsync(): Promise<number>;
@@ -67,14 +72,6 @@ export interface PreviewProfileHost {
 /** The shell's profiles; null under a host without them (a test's fake `electron`). */
 export function previewProfileHost(): PreviewProfileHost | null {
 	return (electron as unknown as { previewProfileHost?: PreviewProfileHost }).previewProfileHost ?? null;
-}
-
-export function installerQuitPending(): void {
-	shim().installerQuitPending();
-}
-
-export function installerQuitReceipt(receipt: InstallerStartReceipt): void {
-	shim().installerQuitReceipt(receipt);
 }
 
 /**
