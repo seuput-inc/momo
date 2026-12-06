@@ -1,13 +1,16 @@
 //! Concrete backend adapters for Momo's agent-neutral Rust runtime (Stage 2A + 2C).
 
+pub(crate) mod acp_shared;
 pub mod antigravity;
 pub mod claude_cli;
 #[cfg(test)]
 mod cli_probe;
 pub mod codex_cli;
 mod codex_config;
+pub(crate) mod codex_shared;
 pub mod detect;
 pub mod direct_api;
+pub(crate) mod shared_server;
 
 pub use antigravity::{
     AntigravityCliAdapter, AntigravityStreamParser, acp_permission_response_frame,
