@@ -327,6 +327,83 @@ describe("the bot Home's operations", () => {
 		);
 	});
 
+	it("excludes closed past workers from the Workers section and hides the section when none remain active", async () => {
+		const withClosedWorkers: Bot = {
+			...bot,
+			workers: [
+				{
+					session: "/s/closed-1.jsonl",
+					title: "Old merged task 1",
+					cwd: "/w/c1",
+					branch: "momo/agent/c1",
+					since: AT,
+					state: "closed",
+				},
+				{
+					session: "/s/closed-2.jsonl",
+					title: "Old merged task 2",
+					cwd: "/w/c2",
+					branch: "momo/agent/c2",
+					since: AT,
+					state: "closed",
+				},
+				{
+					session: "/s/idle-1.jsonl",
+					title: "Ready to merge",
+					cwd: "/w/i1",
+					branch: "momo/agent/i1",
+					since: AT,
+					state: "idle",
+					tabId: "t-i1",
+				},
+				{
+					session: "/s/run-1.jsonl",
+					title: "Active worker",
+					cwd: "/w/r1",
+					branch: "momo/agent/r1",
+					since: AT,
+					state: "working",
+					tabId: "t-r1",
+				},
+			],
+		};
+		await act(async () =>
+			root.render(
+				<I18nProvider>
+					<BotInspectorHome bot={withClosedWorkers} />
+				</I18nProvider>,
+			),
+		);
+		const doc = globalThis.document;
+		const rows = [...doc.querySelectorAll("[data-bot-worker]")];
+		expect(rows.map(row => row.getAttribute("data-bot-worker"))).toEqual(["working", "idle"]);
+		expect(doc.querySelector('[data-panel-section="workers"] h3 + span')?.textContent).toBe("2");
+		expect(doc.querySelector('[data-panel-section="workers"]')?.textContent).toContain("1 running · 1 done");
+		expect(doc.querySelector('[data-panel-section="workers"]')?.textContent).not.toContain("Old merged task");
+
+		const onlyClosed: Bot = {
+			...bot,
+			workers: [
+				{
+					session: "/s/closed-1.jsonl",
+					title: "Old merged task 1",
+					cwd: "/w/c1",
+					branch: "momo/agent/c1",
+					since: AT,
+					state: "closed",
+				},
+			],
+		};
+		await act(async () =>
+			root.render(
+				<I18nProvider>
+					<BotInspectorHome bot={onlyClosed} />
+				</I18nProvider>,
+			),
+		);
+		expect(doc.querySelector('[data-panel-section="workers"]')).toBeNull();
+	});
+
 	it("folds Items and Identity to one line each in the phone's sheet, a tap opening its rows", async () => {
 		await act(async () =>
 			root.render(

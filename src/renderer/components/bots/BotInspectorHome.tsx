@@ -301,9 +301,9 @@ function WorkerRow({ worker }: { worker: BotWorker }) {
 function Workers({ bot }: { bot: Bot }) {
 	const t = useT();
 	const workers = useMemo(() => {
-		const all = [...(bot.workers ?? [])].reverse();
+		const active = [...(bot.workers ?? [])].reverse().filter(worker => worker.state !== "closed");
 		const rank = (worker: BotWorker) => (worker.state === "working" ? 0 : worker.state === "idle" ? 1 : 2);
-		return all.sort((a, b) => rank(a) - rank(b));
+		return active.sort((a, b) => rank(a) - rank(b));
 	}, [bot.workers]);
 	const [all, setAll] = useState(false);
 	if (workers.length === 0) return null;
