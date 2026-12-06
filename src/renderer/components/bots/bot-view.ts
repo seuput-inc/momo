@@ -12,12 +12,15 @@ import {
 	botRowOwners,
 	inBotRoot,
 } from "../../../shared/bot-row-owners";
-import type { Bot } from "../../../shared/bots";
+import type { Bot, BotWorker } from "../../../shared/bots";
 import type { SessionInfo } from "../../../shared/ipc-types";
+import type { ListedItem } from "../../../shared/items-v2";
 import { isMomoWorktreeFolder } from "../../../shared/project-origin";
 import { type SessionPathMatchOptions, sameSessionPath } from "../../../shared/session-path-match";
+import type { SessionSummary } from "../../../shared/session-summary";
 import type { SidebarProjectsState } from "../../../shared/sidebar-projects";
 import type { RowGroup } from "../../../shared/sidebar-rows";
+import { sessionRun } from "../../lib/session-run";
 import { sessionHasContent } from "../../lib/session-title";
 import { botPageKey } from "./bot-page";
 
@@ -64,8 +67,17 @@ export interface BotFacts {
 
 const newestFirst = (a: BotChatFacts, b: BotChatFacts) => Date.parse(b.modified) - Date.parse(a.modified);
 
-/** The bot's facts: `chats` are its chats' rows (any order), `itemsNeedingYou` its items waiting on the owner. */
-export function botFacts(bot: Bot, chats: readonly BotChatFacts[], itemsNeedingYou: number): BotFacts {
+/**
+ * The bot's facts: `chats` are its chats' rows (any order), `itemsNeedingYou` its items waiting on the owner,
+ * `busyElsewhere` work of its own no listed chat row shows (`botWorkRuns`: a chat no row lists yet, a worker in a
+ * project, an item In progress), so its row still turns the working arc.
+ */
+export function botFacts(
+	bot: Bot,
+	chats: readonly BotChatFacts[],
+	itemsNeedingYou: number,
+	busyElsewhere = false,
+): BotFacts {
 	const sorted = chats.toSorted(newestFirst);
 	// The home chat wins a tie (Orca's bot-row-line.ts:111).
 	const home = botChatHome(bot);
@@ -94,12 +106,50 @@ export function botFacts(bot: Bot, chats: readonly BotChatFacts[], itemsNeedingY
 									: { kind: "idle" };
 	return {
 		needsYou: waitingCount + itemsNeedingYou,
-		working: working !== undefined,
+		working: working !== undefined || busyElsewhere,
 		failed: newest?.failed === true,
 		unread: chats.some(chat => chat.unread),
 		latest: newest && Date.parse(newest.modified) > Date.parse(bot.createdAt) ? newest.modified : bot.createdAt,
 		line,
 	};
+}
+
+/** Whether a session an item links may still be at work: its In progress glyph turns. */
+export function itemLive(item: ListedItem): boolean {
+	if (!("events" in item)) return item.live === true;
+	return item.links.some(link => link.kind === "session" && (link.state === "working" || link.state === "waiting"));
+}
+
+/**
+ * Whether the bot has work running that its host says runs, read from that host's summaries (`summaries`: the
+ * computer the bot lives on, this one's or a paired host's; any backend, omp or not): a session in its folder or one of
+ * its chat files (an unsaved new chat too), a worker it opened in a project (`workers` here, `workerLinks` on a paired
+ * host; a local worker no summary names yet counts by its record's `working`), or one of its items In progress whose
+ * session still works (`itemLive`, as its glyph turns).
+ */
+export function botWorkRuns(
+	bot: Bot,
+	summaries: readonly SessionSummary[],
+	items: readonly ListedItem[],
+	options?: SessionPathMatchOptions,
+): boolean {
+	if (items.some(item => item.status === "working" && itemLive(item))) return true;
+	const owners = botRowOwners([bot], options);
+	const workers: readonly (Pick<BotWorker, "session"> & Partial<BotWorker>)[] =
+		(bot.device ? bot.workerLinks : bot.workers) ?? [];
+	const named = new Set<object>();
+	for (const summary of summaries) {
+		const worker = workers.find(
+			known =>
+				sameSessionPath(known.session, summary.sessionPath, options) ||
+				known.session === summary.tabId ||
+				known.tabId === summary.tabId,
+		);
+		if (worker) named.add(worker);
+		else if (botFolderOf(owners, { path: summary.sessionPath, cwd: summary.cwd }) === undefined) continue;
+		if (sessionRun(summary).running) return true;
+	}
+	return workers.some(worker => worker.state === "working" && !named.has(worker));
 }
 
 export const BOT_SORTS = ["manual", "smart", "recent", "name"] as const;

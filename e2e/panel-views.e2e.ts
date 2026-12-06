@@ -153,11 +153,11 @@ for (const theme of variants(["light", "dark"] as const)) {
 				}),
 			);
 			await closeSheet("Session tree");
-			const lanes = page.locator("[data-lane-clear]");
+			const rows = page.locator("[data-queue-row]");
 			await expect(page.getByText("Review this long queued message")).toBeVisible();
 			await page.screenshot({ animations: "disabled", path: test.info().outputPath(`composer-queue-${theme}.png`) });
-			await page.locator('[data-lane-clear="steering"]').click();
-			await expect(lanes).toHaveCount(0);
+			await page.locator("[data-queue-clear]").click();
+			await expect(rows).toHaveCount(0);
 			await page.evaluate(() => window.omp.rpc.command({ type: "abort" }));
 			// The window's supported floor (800 px, the Tauri host's min_inner_size): rail 40, list 220, panel 220, sessions 320.
 			// The page's width is what the layout answers to; `setSize` would be the window with the OS frame around it.

@@ -267,13 +267,15 @@ test("queued messages appear above the input with both lanes, Send now and Edit"
 		// Both lanes are visible without opening another surface.
 		const list = page.locator("[data-queue-list]");
 		await expect(list).toBeVisible();
-		await expect(list.locator("[data-lane-head]")).toHaveText([/^After next step\s*2/, /^After this turn\s*8/]);
+		await expect(list.locator("[data-lane-head]")).toHaveCount(0);
+		await expect(list.locator('[data-queue-row][data-lane="steering"]')).toHaveCount(2);
+		await expect(list.locator('[data-queue-row][data-lane="followUp"]')).toHaveCount(8);
 		await expect(list.locator("[data-queue-policy]")).toHaveCount(0);
 		expect((await geometry()).box).toBe(empty.box);
 
 		// Send now: stock promotes the follow-up into the steering lane.
 		await list.getByRole("button", { name: "Send now: later one" }).click();
-		await expect(list.locator("[data-lane-head]").first()).toHaveText(/^After next step\s*3/);
+		await expect(list.locator('[data-queue-row][data-lane="steering"]')).toHaveCount(3);
 		await expect
 			.poll(() =>
 				page.evaluate(async () => {

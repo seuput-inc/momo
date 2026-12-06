@@ -198,6 +198,42 @@ describe("SidebarBots", () => {
 		expect(names()).toEqual(["a", "z"]);
 	});
 
+	it("turns the working arc on a bot whose home chat, worker or item works, here or on a paired host", async () => {
+		const idle = bot("i", "Idle");
+		const chatting = bot("c", "Chatting", { home: "/s/c-home.jsonl" });
+		const delegating = bot("d", "Delegating");
+		const remote = bot("r", "Remote", { device: "studio" });
+		useBotsStore.setState({ state: { bots: [idle, chatting, delegating, remote], items: [] } });
+		await render([
+			entry(idle, botFacts(idle, [], 0)),
+			entry(
+				chatting,
+				botFacts(
+					chatting,
+					[
+						{
+							path: "/s/c-home.jsonl",
+							title: "Home",
+							modified: "2026-11-20T00:00:00.000Z",
+							waiting: null,
+							running: true,
+							failed: false,
+							unread: false,
+						},
+					],
+					0,
+				),
+			),
+			// No chat row of it runs, but a worker it opened in a project (or an item In progress) does.
+			entry(delegating, botFacts(delegating, [], 0, true)),
+			// A paired host's bot lists no chat rows here: its host's summaries say it works.
+			entry(remote, botFacts(remote, [], 0, true)),
+		]);
+		const arc = (id: string) => container.querySelector(`[data-bot-entry="${id}"] [data-working-arc="turn"]`);
+		expect(arc("i")).toBeNull();
+		for (const id of ["c", "d", "r"]) expect(arc(id), id).not.toBeNull();
+	});
+
 	it("keeps creation in the header when the list is empty", async () => {
 		await render([]);
 		expect(container.querySelector("[data-bot-lane]")?.textContent).toBe("");

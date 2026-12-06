@@ -6405,7 +6405,6 @@ export const ko: Record<string, string> = {
 	"workBoard.kind.approval": "승인",
 	"workBoard.kind.child": "하위",
 	"composerQueue.clearAll": "모두 지우기",
-	"composerQueue.clearLane": "{lane} 비우기",
 	"composerQueue.images": "이미지 {count}개",
 	"composerQueue.imageOnly": "이미지만",
 	"composerQueue.imageOnlyMany": "이미지만 · {count}",
@@ -6424,9 +6423,6 @@ export const ko: Record<string, string> = {
 	"composerQueue.listLabel": "대기 중인 메시지",
 	"composerQueue.lane.steering": "다음 단계 뒤",
 	"composerQueue.lane.followUp": "이번 턴이 끝난 뒤",
-
-	"composerQueue.laneTip.steering": "실행 중인 턴의 다음 단계에서 전달해요.",
-	"composerQueue.laneTip.followUp": "턴이 끝난 뒤에 보내요.",
 
 	"composerQueue.steerNow": "지금 보내기",
 	"composerQueue.steerNowTip": "지금 보내기 · 빈 입력창에서 {chord}로 첫 메시지 보내기",
@@ -6449,7 +6445,6 @@ export const ko: Record<string, string> = {
 	"composerQueue.editGone": "“{text}” 메시지는 이미 전달돼서 편집할 게 없어요.",
 
 	// Queue panel
-	"queuePanel.clearLane": "비우기",
 	"queuePanel.remove": "제거",
 	"queuePanel.cancelEdit": "취소",
 	"queuePanel.removeFailed": "대기 중인 메시지를 제거하지 못했어요",

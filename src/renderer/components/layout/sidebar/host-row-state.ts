@@ -4,7 +4,8 @@
  * counts of it. This computer's rows, a paired host's rows, a family row and every folded header read
  * it, on a desktop window, a paired computer's view and a phone page alike. Pure.
  */
-import type { RemoteOpenedTab, SessionInfo } from "../../../../shared/ipc-types";
+import type { IpcAgentBackendId, RemoteOpenedTab, SessionInfo } from "../../../../shared/ipc-types";
+import { canDeleteSessionRow, isNativeSessionId } from "../../../../shared/native-session";
 import { type SessionSummary, unsavedSessionKey } from "../../../../shared/session-summary";
 import { type RowActivity, tabOfRow } from "../../../../shared/sidebar-rows";
 import { type RunFacts, type SessionRun, sessionRun } from "../../../lib/session-run";
@@ -32,6 +33,16 @@ export function summaryRowState(
 ): SessionRun & { fold: FoldSignal | null } {
 	const run = sessionRun(facts, unreadDone);
 	return { ...run, fold: sessionFoldSignal({ waiting: run.ask, running: run.running, done: run.done }) };
+}
+
+/**
+ * Whether a paired host's row offers Delete: a session the host keeps (its file, or a Provider CLI / Direct API
+ * session it lists), never a tab's row before its first write (`tab:<id>`). The host verifies a native session's owner
+ * itself from the tabs that hold it (`host-services.ts` `#deleteSession`), so no tab of this window has to hold it
+ * (#37: a host's empty native chat had neither Close nor Delete).
+ */
+export function hostRowDeletable(path: string, tab?: { backend?: IpcAgentBackendId; resumeHandle?: unknown }): boolean {
+	return !path.startsWith("tab:") && (canDeleteSessionRow(path, tab) || isNativeSessionId(path));
 }
 
 /** A close can leave the journal pending. Only a live summary can show work in that case. */

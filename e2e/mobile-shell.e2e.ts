@@ -588,7 +588,7 @@ for (const { engine, device } of variants(
 			expect(box.x + box.width).toBeLessThanOrEqual(viewport?.width ?? 0);
 			// The queue scrolls independently above the input.
 			expect((await composerGeometry(page)).box).toBe(idle.box);
-			await expect(list.locator("[data-lane-head]")).toHaveCount(2);
+			await expect(list.locator("[data-lane-head]")).toHaveCount(0);
 			await expect(list.locator("[data-queue-policy]")).toHaveCount(0);
 
 			// Rows are named by their text and never narrower than a finger's row.

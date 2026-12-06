@@ -5,9 +5,10 @@
  */
 import { Circle, CircleAlert, CircleCheck, CircleDot, CircleSlash, Hourglass } from "lucide-react";
 import type { ItemStatus } from "../../../../shared/bots";
-import type { ListedItem } from "../../../../shared/items-v2";
 import { cx } from "../../../lib/format";
 import { WorkingArc } from "../../common";
+
+export { itemLive } from "../bot-view";
 
 const ICONS = {
 	planned: Circle,
@@ -26,12 +27,6 @@ const TONES: Record<ItemStatus, string> = {
 	done: "text-(--sc-success)",
 	canceled: "text-(--sc-text-subtle)",
 };
-
-/** Whether a session the item links may still be at work: its In progress glyph turns. */
-export function itemLive(item: ListedItem): boolean {
-	if (!("events" in item)) return item.live === true;
-	return item.links.some(link => link.kind === "session" && (link.state === "working" || link.state === "waiting"));
-}
 
 export function ItemStatusIcon({ status, live, muted }: { status: ItemStatus; live?: boolean; muted?: boolean }) {
 	if (status === "working" && live) return <WorkingArc state="turn" />;

@@ -6421,7 +6421,6 @@ export const en: Record<string, string> = {
 	"workBoard.kind.approval": "Approval",
 	"workBoard.kind.child": "Child",
 	"composerQueue.clearAll": "Clear all",
-	"composerQueue.clearLane": "Clear {lane}",
 	"composerQueue.images": "{count} image{plural}",
 	"composerQueue.imageOnly": "Image only",
 	"composerQueue.imageOnlyMany": "Image only · {count}",
@@ -6440,9 +6439,6 @@ export const en: Record<string, string> = {
 	"composerQueue.listLabel": "Queued messages",
 	"composerQueue.lane.steering": "After next step",
 	"composerQueue.lane.followUp": "After this turn",
-
-	"composerQueue.laneTip.steering": "Delivered at the next step of the running turn.",
-	"composerQueue.laneTip.followUp": "Sent after the turn ends.",
 
 	"composerQueue.steerNow": "Send now",
 	"composerQueue.steerNowTip": "Send now · {chord} sends the first follow-up from an empty field",
@@ -6465,7 +6461,6 @@ export const en: Record<string, string> = {
 	"composerQueue.editGone": "“{text}” was already delivered, so there is nothing to edit.",
 
 	// Queue panel
-	"queuePanel.clearLane": "Clear",
 	"queuePanel.remove": "Remove",
 	"queuePanel.cancelEdit": "Cancel",
 	"queuePanel.removeFailed": "Couldn't remove queued message",
