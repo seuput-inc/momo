@@ -320,9 +320,34 @@ describe("MessageBubble user content", () => {
 			</I18nProvider>,
 		);
 		expect(html).toContain("data-agent-sent");
-		expect(html).toContain("Sent by an agent · Fix login");
-		expect(html).toContain("<strong>tests</strong>");
+		expect(html).toContain("Fix login");
+		expect(html).toContain("Please run the tests");
+		expect(html).toContain('aria-expanded="false"');
 		expect(html).not.toContain("momo-agent-message");
+	});
+
+	it("opens the full agent message without the dispatch footer", async () => {
+		const host = document.createElement("div");
+		const root = createRoot(host as unknown as Element);
+		try {
+			const content = wrapAgentMessage(
+				"Review this change.\n\nRead **both** files.\n\n[momo dispatch d1: report with momo_report]",
+				"Planner",
+			);
+			await act(async () =>
+				root.render(
+					<I18nProvider>
+						<MessageBubble message={{ role: "user", content, timestamp: 99 }} />
+					</I18nProvider>,
+				),
+			);
+			expect(host.textContent).not.toContain("both");
+			await act(async () => host.querySelector("button")?.click());
+			expect(host.querySelector("[data-agent-mail-body] strong")?.textContent).toBe("both");
+			expect(host.textContent).not.toMatch(/momo dispatch|momo_report|momo-agent-message/);
+		} finally {
+			await act(async () => root.unmount());
+		}
 	});
 
 	it("labels an agent message from an untitled session without a name", () => {
@@ -339,6 +364,21 @@ describe("MessageBubble user content", () => {
 		);
 		expect(html).toContain("data-agent-sent");
 		expect(html).not.toContain("·");
+	});
+
+	it("shows native mail with its summary and preserves a prompt following passive mail", () => {
+		const raw =
+			'[momo-mail:abc]\n<momo-mail from="w1" title="Worker" kind="question">\nKeep it?\n</momo-mail>\nSession w1 waits on you. Answer it with momo_session_send.\n\nMy next prompt';
+		const html = renderToStaticMarkup(
+			<I18nProvider>
+				<MessageBubble message={{ role: "user", content: raw, timestamp: 1 }} />
+			</I18nProvider>,
+		);
+		expect(html).toContain('data-agent-mail="question"');
+		expect(html).toContain("Worker");
+		expect(html).toContain("Keep it?");
+		expect(html).toContain("My next prompt");
+		expect(html).not.toMatch(/momo-mail|waits on you/);
 	});
 
 	it("leaves a person's own prompt unlabelled", () => {
