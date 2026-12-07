@@ -98,14 +98,14 @@ export function useWorkerItemTitles(
 	workers: readonly BotWorker[] | undefined,
 ): (worker: BotWorker) => string | undefined {
 	const sessionKey = useMemo(() => {
-		// The core first records a worker's tab id, then replaces it with its session path. A tab id never crosses hosts.
 		const aliases = new Map<string, string>();
 		for (const worker of workers ?? []) {
+			if (worker.itemNumber !== undefined) continue;
 			aliases.set(worker.session, worker.session);
-			if (worker.tabId && !bot?.device) aliases.set(worker.tabId, worker.session);
+			if (worker.tabId) aliases.set(worker.tabId, worker.session);
 		}
 		return linkSessionKey(aliases);
-	}, [workers, bot?.device]);
+	}, [workers]);
 	const links = useItemLinks(bot?.id, bot?.device, sessionKey);
 	return useMemo(() => (worker: BotWorker) => linkedItemTitle(links, worker.session), [links]);
 }

@@ -2,9 +2,10 @@ import { Search } from "lucide-react";
 import { cx, escapeHtml, escapeRegExp, resultDetails, resultText } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
 import { GREP_PREVIEW_MATCHES, PREVIEW_SCROLL_MD, PREVIEW_SCROLL_SM } from "../../../lib/preview";
-import { asArray, asRecord } from "../../../lib/wire-value";
 import { PathLink } from "../media/PathLink";
 import type { ToolRendererProps } from "../ToolCard";
+import { ToolPreBox, ToolSurface } from "./ToolTextPreview";
+import { asNumber, asRecord, asString, asStringArray, effectiveResult, ToolHeader, ToolMutedNote } from "./tool-frame";
 
 const MAX_MATCHES = GREP_PREVIEW_MATCHES;
 
@@ -191,39 +192,34 @@ export function GroupedMatchList({
 	const hidden = Math.max(matchCount - shown, 0);
 	if (renderedGroups.length === 0) return null;
 	return (
-		<div
-			className={cx(
-				"rounded bg-[var(--sc-surface-elevated)] py-1 font-mono text-omp-sm leading-[1.5]",
-				PREVIEW_SCROLL_MD,
-			)}
-		>
+		<ToolSurface className={cx("px-0 leading-[1.5]", PREVIEW_SCROLL_MD)}>
 			{renderedGroups.map((group, gi) => (
 				<div key={gi}>
 					{group.file && (
-						<PathLink path={group.file} className="w-full truncate px-2 pt-1 text-[var(--sc-status-path)]">
+						<PathLink path={group.file} className="w-full truncate px-2 pt-1 text-(--sc-status-path)">
 							{group.file}
 						</PathLink>
 					)}
 					{group.lines.map((line, li) =>
 						line.kind === "gap" ? (
-							<div key={li} className="px-2 text-[var(--sc-text-subtle)]">
+							<div key={li} className="px-2 text-(--sc-text-subtle)">
 								…
 							</div>
 						) : line.kind === "meta" ? (
-							<div key={li} className="flex gap-2 px-2 text-[var(--sc-text-subtle)]">
+							<div key={li} className="flex gap-2 px-2 text-(--sc-text-subtle)">
 								<span className="w-8 shrink-0" />
 								<span className="min-w-0 flex-1 whitespace-pre">{line.content}</span>
 							</div>
 						) : (
-							<div key={li} className="flex gap-2 px-2 transition-colors hover:bg-[var(--sc-selected)]/50">
-								<span className="w-8 shrink-0 text-right tabular-nums text-[var(--sc-text-subtle)]">
+							<div key={li} className="flex gap-2 px-2 transition-colors hover:bg-(--sc-selected)/50">
+								<span className="w-8 shrink-0 text-right tabular-nums text-(--sc-text-subtle)">
 									{line.line}
 								</span>
 								<span
 									className={
 										line.kind === "match"
-											? "min-w-0 flex-1 whitespace-pre text-[var(--sc-text-muted)]"
-											: "min-w-0 flex-1 whitespace-pre text-[var(--sc-text-subtle)]"
+											? "min-w-0 flex-1 whitespace-pre text-(--sc-text-muted)"
+											: "min-w-0 flex-1 whitespace-pre text-(--sc-text-subtle)"
 									}
 								>
 									<HighlightedContent content={line.content ?? ""} pattern={pattern} />
@@ -234,31 +230,30 @@ export function GroupedMatchList({
 				</div>
 			))}
 			{hidden > 0 && (
-				<div className="px-2 pt-0.5 text-[var(--sc-text-subtle)]">{t("tools.read.more", { count: hidden })}</div>
+				<div className="px-2 pt-0.5 text-(--sc-text-subtle)">{t("tools.read.more", { count: hidden })}</div>
 			)}
-		</div>
+		</ToolSurface>
 	);
 }
 
 /** Grep: match/file counts + truncation meta, grouped per-file match list. */
-export function GrepRenderer({ args, result, isPartial, partialResult, livePreview }: ToolRendererProps) {
+export function GrepRenderer(props: ToolRendererProps) {
+	const { args, isPartial, livePreview } = props;
 	const t = useT();
-	const pattern = typeof args.pattern === "string" ? args.pattern : "";
-	const effective = isPartial ? partialResult : result;
+	const pattern = asString(args.pattern) ?? "";
+	const effective = effectiveResult(props);
 	const details = resultDetails(effective);
-	const displayContent = typeof details?.displayContent === "string" ? details.displayContent : "";
-	const text = displayContent || resultText(effective);
+	const text = asString(details?.displayContent) || resultText(effective);
 
-	const files = Array.isArray(details?.files) ? details.files.filter((f): f is string => typeof f === "string") : [];
+	const files = asStringArray(details?.files);
 	let groups = parseDisplayGroups(text, files[0]);
 	if (groups.length === 0 && text) {
 		// History from before the grouped format: fall back to file:line:content.
 		groups = legacyToGroups(parseLegacyMatches(text));
 	}
 
-	const parsedCount = countMatches(groups);
-	const matchCount = typeof details?.matchCount === "number" ? details.matchCount : parsedCount;
-	const fileCount = typeof details?.fileCount === "number" ? details.fileCount : groups.length;
+	const matchCount = asNumber(details?.matchCount) ?? countMatches(groups);
+	const fileCount = asNumber(details?.fileCount) ?? groups.length;
 	const meta = asRecord(details?.meta);
 	// Stock grep.ts: the result limit, the spill wrapper, or over-long lines cut at the column cap.
 	const truncated =
@@ -266,24 +261,22 @@ export function GrepRenderer({ args, result, isPartial, partialResult, livePrevi
 		details?.truncation != null ||
 		meta?.truncation != null ||
 		asRecord(meta?.limits)?.columnTruncated != null;
-	const scope = typeof details?.scopePath === "string" ? details.scopePath : undefined;
-	const missingPaths = asArray(details?.missingPaths).filter((entry): entry is string => typeof entry === "string");
+	const scope = asString(details?.scopePath);
+	const missingPaths = asStringArray(details?.missingPaths);
 	const hasGroups = groups.some(group => group.lines.length > 0);
 	return (
 		<div className={livePreview ? "omp-tool-results flex flex-col gap-1" : "flex flex-col gap-1"}>
 			{!livePreview && (
-				<div className="flex items-center gap-1.5 font-mono text-omp-sm">
-					<Search className="size-(--sc-icon-sm) shrink-0 text-[var(--sc-text-subtle)]" />
-					<span className="truncate text-[var(--sc-accent)]">/{pattern}/</span>
-					<span className="ml-auto flex shrink-0 items-center gap-1.5 text-omp-xs text-[var(--sc-text-subtle)]">
+				<ToolHeader>
+					<Search className="size-(--sc-icon-sm) shrink-0 text-(--sc-text-subtle)" />
+					<span className="truncate text-(--sc-accent)">/{pattern}/</span>
+					<span className="ml-auto flex shrink-0 items-center gap-1.5 text-omp-xs text-(--sc-text-subtle)">
 						{scope && (
 							<span className="max-w-40 truncate" title={scope}>
 								{t("tools.grep.scope", { scope })}
 							</span>
 						)}
-						{truncated && !isPartial && (
-							<span className="text-[var(--sc-warning)]">{t("tools.grep.truncated")}</span>
-						)}
+						{truncated && !isPartial && <span className="text-(--sc-warning)">{t("tools.grep.truncated")}</span>}
 						<span>
 							{isPartial
 								? t("tools.grep.searching")
@@ -291,7 +284,7 @@ export function GrepRenderer({ args, result, isPartial, partialResult, livePrevi
 						</span>
 						{!isPartial && fileCount > 0 && <span>{t("tools.grep.files", { count: fileCount })}</span>}
 					</span>
-				</div>
+				</ToolHeader>
 			)}
 			<GroupedMatchList groups={groups} matchCount={matchCount} pattern={pattern} />
 			{missingPaths.length > 0 && !isPartial && (
@@ -302,18 +295,9 @@ export function GrepRenderer({ args, result, isPartial, partialResult, livePrevi
 			{!hasGroups &&
 				(!isPartial || livePreview) &&
 				(text ? (
-					<pre
-						className={cx(
-							"whitespace-pre-wrap rounded bg-[var(--sc-surface-elevated)] px-2 py-1.5 font-mono text-omp-sm text-[var(--sc-tool-output)]",
-							PREVIEW_SCROLL_SM,
-						)}
-					>
-						{text}
-					</pre>
+					<ToolPreBox className={PREVIEW_SCROLL_SM} text={text} />
 				) : (
-					<div className="text-omp-sm italic text-[var(--sc-text-subtle)]">
-						{isPartial ? t("tools.grep.searching") : t("tools.grep.noMatches")}
-					</div>
+					<ToolMutedNote>{isPartial ? t("tools.grep.searching") : t("tools.grep.noMatches")}</ToolMutedNote>
 				))}
 		</div>
 	);

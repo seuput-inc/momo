@@ -2,29 +2,22 @@
  * Audio and video in the transcript (every other file a reply or prompt names is
  * a FileCard). A player reads its file the way the Files viewer does, for the
  * tab it belongs to (a paired host's tab reads on that host), and only once it
- * nears the viewport, through the shared media source (a seekable
- * `momo-media://` stream, or a host's bytes in a blob). A file that is missing,
- * refused, too big or undecodable shows as its chip.
+ * nears the viewport, through the shared media source.
  */
-import { File, FileAudio, FileBadge, FileCode, FileImage, FileText, FileVideo, type LucideIcon } from "lucide-react";
-import { type ReactNode, type RefObject, useEffect, useMemo, useRef, useState } from "react";
+import { FileAudio, FileVideo, type LucideIcon } from "lucide-react";
+import { type RefObject, useEffect, useMemo, useRef, useState } from "react";
 import { basename, formatBytes } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
 import { useRuntimeTabId } from "../../../stores/session-runtime-context";
 import { useMediaSource } from "../../panels/viewers/media-source";
-import { type ChatMediaKind, type ChatReferenceKind, toolResultMedia } from "./chat-media";
+import { type ChatMediaKind, toolResultMedia } from "./chat-media";
 import { FileChip } from "./FileChip";
 import { FileActions } from "./file-actions";
 import { PathLink } from "./PathLink";
 
-const KIND_ICONS: Record<ChatReferenceKind, LucideIcon> = {
+const MEDIA_ICONS: Record<ChatMediaKind, LucideIcon> = {
 	video: FileVideo,
 	audio: FileAudio,
-	pdf: FileBadge,
-	html: FileCode,
-	image: FileImage,
-	document: FileText,
-	file: File,
 };
 
 /** Previews start loading this far before they scroll into view. */
@@ -50,19 +43,6 @@ export function useNearViewport(ref: RefObject<HTMLElement | null>): boolean {
 	return near;
 }
 
-/** Name (opening the file natively) and the file's own buttons (file-actions.tsx), under a player. */
-function PreviewCaption({ path, name, children }: { path: string; name: string; children?: ReactNode }) {
-	return (
-		<span className="omp-chat-media-caption">
-			<PathLink path={path} className="omp-chat-media-name font-mono">
-				{name}
-			</PathLink>
-			{children}
-			<FileActions name={name} path={path} />
-		</span>
-	);
-}
-
 /**
  * An inline player for a local audio or video file: native controls, the
  * first frame as its poster (`preload="metadata"`), never autoplaying or
@@ -77,7 +57,7 @@ export function ChatMedia({ path, kind, label }: { path: string; kind: ChatMedia
 	const [failedUrl, setFailedUrl] = useState<string | null>(null);
 
 	const name = label || basename(path) || path;
-	const Icon = KIND_ICONS[kind];
+	const Icon = MEDIA_ICONS[kind];
 	const chipIcon = <Icon aria-hidden className="omp-file-chip-icon" />;
 	const url = state.status === "ready" ? state.url : undefined;
 	if (state.status === "unavailable" || (url && failedUrl === url)) {
@@ -135,33 +115,13 @@ export function ChatMedia({ path, kind, label }: { path: string; kind: ChatMedia
 					{t("chat.media.loading")}
 				</span>
 			) : null}
-			<PreviewCaption name={name} path={path} />
+			<span className="omp-chat-media-caption">
+				<PathLink path={path} className="omp-chat-media-name font-mono">
+					{name}
+				</PathLink>
+				<FileActions name={name} path={path} />
+			</span>
 		</span>
-	);
-}
-
-/** A document the transcript names: its chip, opening in the Files viewer. */
-export function ViewerFileChip({
-	path,
-	kind,
-	label,
-	note,
-}: {
-	path: string;
-	kind: ChatReferenceKind;
-	label?: string;
-	note?: string;
-}) {
-	const Icon = KIND_ICONS[kind];
-	return (
-		<FileChip
-			data-chat-file={kind}
-			icon={<Icon aria-hidden className="omp-file-chip-icon" />}
-			label={label}
-			note={note}
-			opensIn="viewer"
-			path={path}
-		/>
 	);
 }
 

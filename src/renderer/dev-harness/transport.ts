@@ -146,7 +146,7 @@ import { createCliToolsFixture } from "./fixture-cli-tools";
 import { JOB_TREE_SUBAGENTS, jobTreeRows } from "./fixture-jobs";
 import { MCP_SERVERS } from "./fixture-mcp";
 import { memoryAnswer } from "./fixture-memory";
-import { quietBots, quietItems, quietLive, quietReview } from "./fixture-quiet-bot";
+import { quietBotHome, quietBots, quietItems, quietLive, quietReview, quietScenario } from "./fixture-quiet-bot";
 import {
 	autoCleanupFixture,
 	cleanupFixture,
@@ -1601,7 +1601,22 @@ export function createHarnessTransport(prefs: Record<string, unknown>): { transp
 							},
 						]
 					: quietItems(bots[0]?.id ?? "", session);
-				const fixture: BotsState = { bots, items };
+				const fixture: BotsState =
+					quietScenario === "bot-items-remote"
+						? {
+								bots: [],
+								items: [],
+								remote: [
+									{
+										device: "host-1",
+										name: "Build server in the office closet",
+										online: true,
+										bots,
+										items,
+									},
+								],
+							}
+						: { bots, items };
 				if (channel === BOTS_COMMAND) return fixture;
 				const device = ItemsV2DeviceSchema.parse(payload);
 				if (channel === ITEMS_V2_CHANGE) {
@@ -1614,6 +1629,10 @@ export function createHarnessTransport(prefs: Record<string, unknown>): { transp
 				if (!source) throw new Error("Unknown fixture device");
 				const request = ItemsV2RequestSchema.parse(args[1]);
 				if (request.action === "itemsLive" && !harness.bots) return quietLive();
+				if (request.action === "botHome" && !harness.bots) {
+					const found = source.bots.find(b => b.id === request.bot);
+					if (found) return quietBotHome(found);
+				}
 				const { legacy: _legacy, ...reply } = projectLegacyItemsV2(request, {
 					version: `fixture.${itemVersion}`,
 					state: source,

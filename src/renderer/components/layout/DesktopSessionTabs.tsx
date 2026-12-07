@@ -5,7 +5,7 @@ import { useCurrentSessionTitle } from "../../hooks/use-current-session-title";
 import { useTabListRows } from "../../hooks/use-tab-list-rows";
 import { useT } from "../../lib/i18n";
 import { combinedTitle } from "../../lib/session-title";
-import { closeSessionTab, closeTabsInScope } from "../../lib/tab-close";
+import { closeTabsInScope, dismissStripTab } from "../../lib/tab-close";
 import { useSessionStore } from "../../stores/session";
 import { focusSessionTab, stripTabsOf, tabChipParts, useTabsStore } from "../../stores/tabs";
 import { toast } from "../../stores/toast";
@@ -221,7 +221,7 @@ export function DesktopSessionTabs() {
 						? {
 								...item,
 								closeLabel: t("tabOverview.close", { title: name }),
-								onClose: () => closeSessionTab(tab.id),
+								onClose: () => void dismissStripTab(tab.id),
 							}
 						: item;
 				})}

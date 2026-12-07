@@ -210,6 +210,62 @@ describe("A2UI views", () => {
 	});
 });
 
+describe("Momo's display components", () => {
+	it("draws Badge, Progress, Stat, Table, Code and Callout on the kit, a bound table following its rows", async () => {
+		const session = sessionOf(
+			[
+				{ id: "root", component: "Column", children: ["badge", "bar", "stat", "table", "code", "note", "plain"] },
+				{ id: "badge", component: "Badge", label: "Shipped", tone: "success" },
+				{ id: "bar", component: "Progress", value: { "@path": "/done" }, max: 8, label: "Tests", tone: "warning" },
+				{ id: "stat", component: "Stat", label: "Builds", value: "1,204", delta: "+12%", tone: "success" },
+				{
+					id: "table",
+					component: "Table",
+					columns: [
+						{ key: "name", label: "Step" },
+						{ key: "ms", label: "ms", align: "end" },
+					],
+					rows: { "@path": "/rows" },
+					compact: true,
+				},
+				{ id: "code", component: "Code", code: "bun run build", language: "bash", copyable: false },
+				{ id: "note", component: "Callout", tone: "warning", title: "Heads up", body: "Rebuild **first**." },
+				{ id: "plain", component: "Callout", body: "No title here." },
+			],
+			{ done: 2, rows: [{ name: "boot", ms: 412 }, { name: "paint" }] },
+		);
+		await mounted(session, false, async document => {
+			expect(document.body.textContent).toContain("Shipped");
+			const bar = document.querySelector('[role="progressbar"]');
+			expect(bar?.getAttribute("aria-valuenow")).toBe("0.25");
+			expect(bar?.getAttribute("aria-label")).toBe("Tests");
+			expect(document.querySelector("[data-a2ui-stat]")?.textContent).toBe("Builds1,204+12%");
+			const cells = () =>
+				[...document.querySelectorAll("[data-a2ui-table] tr")].map(row =>
+					[...row.querySelectorAll("th, td")].map(cell => cell.textContent),
+				);
+			expect(cells()).toEqual([
+				["Step", "ms"],
+				["boot", "412"],
+				["paint", ""],
+			]);
+			expect(document.querySelector("[data-a2ui-table] th")?.getAttribute("scope")).toBe("col");
+			await act(async () => session.surface("s")?.dataModel.set("/rows", [{ name: "ship", ms: 9 }]));
+			expect(cells()).toEqual([
+				["Step", "ms"],
+				["ship", "9"],
+			]);
+			expect(document.querySelector("code.language-bash")?.textContent).toBe("bun run build");
+			const notes = [...document.querySelectorAll('[role="note"]')];
+			expect(notes.map(note => [note.getAttribute("data-a2ui-callout"), note.getAttribute("aria-label")])).toEqual([
+				["warning", "Heads up"],
+				["info", "Note"],
+			]);
+			expect(notes[0]?.querySelector("strong")?.textContent).toBe("first");
+		});
+	});
+});
+
 describe("Chart series", () => {
 	it("reads a bound series from the data model and follows it", () => {
 		const session = sessionOf(

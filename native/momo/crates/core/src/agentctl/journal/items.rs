@@ -407,12 +407,17 @@ impl Items {
 
     /// A provider's first turn can replace its provisional address. Only rows bound to that exact
     /// host-assigned identity move. Unrelated workers and devices keep their own routing.
-    pub(crate) fn promote_local_session(&mut self, old: &str, new: &str) -> Result<(), String> {
+    /// Returns whether any item changed.
+    pub(crate) fn promote_local_session(&mut self, old: &str, new: &str) -> Result<bool, String> {
         let ids: Vec<_> = self
             .items
             .iter()
             .filter(|row| {
                 row.session == old
+                    || row
+                        .links
+                        .iter()
+                        .any(|link| link.kind == "session" && link.target == old)
                     || row.work.as_ref().is_some_and(|w| {
                         w.requested_by == old
                             || (w.device.is_none() && w.session.as_deref() == Some(old))
@@ -420,10 +425,30 @@ impl Items {
             })
             .map(|row| row.id.clone())
             .collect();
-        for id in ids {
-            self.persist_row(&id, |row| {
+        if ids.is_empty() {
+            return Ok(false);
+        }
+        if self.file.is_none() {
+            return Err("No durable item journal.".into());
+        }
+        for id in &ids {
+            self.change(id, |row| {
                 if row.session == old {
                     row.session = new.into();
+                }
+                let has_new_link = row
+                    .links
+                    .iter()
+                    .any(|link| link.kind == "session" && link.target == new);
+                if has_new_link {
+                    row.links
+                        .retain(|link| !(link.kind == "session" && link.target == old));
+                } else {
+                    for link in &mut row.links {
+                        if link.kind == "session" && link.target == old {
+                            link.target = new.into();
+                        }
+                    }
                 }
                 if let Some(w) = &mut row.work {
                     if w.requested_by == old {
@@ -441,9 +466,10 @@ impl Items {
                         mail.session = new.into();
                     }
                 }
-            })?;
+            })
+            .map_err(|error| error.to_string())?;
         }
-        Ok(())
+        Ok(true)
     }
 
     pub(crate) fn bound_worker(
