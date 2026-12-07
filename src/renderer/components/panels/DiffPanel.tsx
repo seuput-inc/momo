@@ -1,18 +1,9 @@
 /**
- * Diff panel: latest edit-tool diffs from the tools store, with a file
- * selector when several edits exist, and unified/split view toggle.
- * Unified rendering delegates to lib/diff DiffView; split mode is built
- * on parseDiff directly.
- *
- * The Timeline view is a chronological feed of every edit/write/apply_patch
- * operation this session (same tools-store source), grouped by file with
- * per-file cumulative and session-total +/- summaries plus an activity
- * strip; the feed is virtualized to handle many edits.
+ * Diff panel: latest edit-tool diffs from the tools store (unified/split), chronological
+ * virtualized timeline grouped by file with activity sparkline, plus repository & commit history views.
  */
-
-import { useVirtualizer } from "@tanstack/react-virtual";
 import { Columns2, FileCode2, Rows3 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { useShellMode } from "../../hooks/use-shell-mode";
 import { type DiffLine, DiffView, parseDiff } from "../../lib/diff";
 import { formatClock, formatTimeAgo, resultDetails, resultText } from "../../lib/format";
@@ -23,11 +14,15 @@ import { type ToolEntry, useToolsStore } from "../../stores/tools";
 import { type ChangesMode, useUiStore } from "../../stores/ui";
 import { Card, DisclosureButton, EmptyState, IconButton, Select } from "../common";
 import { workspaceRelativePath } from "./FilesPanel";
-import { PANEL_ROW_SURFACE, PanelToolbar } from "./PanelChrome";
+import { ChangeCounts, PANEL_ROW_SURFACE, PanelToolbar } from "./PanelChrome";
+import { toggleSetItem } from "./panel-hooks";
 import { RepositoryChanges } from "./RepositoryChanges";
 import { CommitHistory } from "./scm/CommitHistory";
+import { VirtualRows } from "./scm/DiffLines";
+import { countDiffLines } from "./scm/scm-ui";
 
 const DIFF_TOOLS = new Set(["edit", "apply_patch", "ast_edit", "write"]);
+const MODES: readonly ChangesMode[] = ["repository", "commits", "current", "timeline", "artifacts"];
 
 export interface DiffCandidate {
 	id: string;
@@ -42,9 +37,7 @@ export interface DiffCandidate {
 	isVirtual: boolean;
 }
 
-function asString(value: unknown): string | null {
-	return typeof value === "string" && value.length > 0 ? value : null;
-}
+const asString = (value: unknown): string | null => (typeof value === "string" && value.length > 0 ? value : null);
 
 /** Best-effort file name from tool args, result details, or hashline input header. */
 function deriveFile(args: Record<string, unknown>, diff: string, details: Record<string, unknown> | undefined): string {
@@ -54,16 +47,10 @@ function deriveFile(args: Record<string, unknown>, diff: string, details: Record
 		asString(args.file) ??
 		asString(details?.path) ??
 		asString(details?.resolvedPath);
-	if (path) return path;
-	const header = diff.match(/^\[([^\]#]+)#/);
-	return header?.[1] ?? "edit";
+	return path ?? diff.match(/^\[([^\]#]+)#/)?.[1] ?? "edit";
 }
 
-/**
- * Parsed candidates per finished tool entry. The tools store replaces an
- * entry whenever it changes, so an identity hit (same map key) is always
- * current and a finished edit is parsed once, not on every tool event.
- */
+/** Parsed candidates per finished tool entry (cached by entry identity). */
 const candidatesByEntry = new WeakMap<ToolEntry, { id: string; candidates: DiffCandidate[] }>();
 
 function entryCandidates(id: string, entry: ToolEntry): DiffCandidate[] {
@@ -83,22 +70,15 @@ function entryCandidates(id: string, entry: ToolEntry): DiffCandidate[] {
 			: (actualDiff ?? (entry.toolName === "write" ? asString(entry.args.content) : null));
 		if (diff === null) continue;
 		const file = asString(fileResult.path) ?? deriveFile(entry.args, diff, details);
-		let adds = 0;
-		let removes = 0;
-		if (!isContent) {
-			for (const row of parseDiff(diff)) {
-				if (row.type === "add") adds++;
-				else if (row.type === "remove") removes++;
-			}
-		}
+		const counts = isContent ? { added: 0, removed: 0 } : countDiffLines(parseDiff(diff));
 		candidates.push({
 			id: `${id}:${index}`,
 			toolName: entry.toolName,
 			file,
 			diff,
 			timestamp: entry.endTime ?? entry.startTime,
-			adds,
-			removes,
+			adds: counts.added,
+			removes: counts.removed,
 			isError,
 			isContent,
 			isVirtual: /^[a-z][a-z0-9+.-]*:\/\//i.test(file) && !file.startsWith("file://"),
@@ -108,10 +88,8 @@ function entryCandidates(id: string, entry: ToolEntry): DiffCandidate[] {
 	return candidates;
 }
 
-/** Edit/write entries with a result: the only ones the panel shows. */
-function isFinishedDiff(entry: ToolEntry): boolean {
-	return DIFF_TOOLS.has(entry.toolName) && (entry.status === "done" || entry.status === "error");
-}
+const isFinishedDiff = (entry: ToolEntry): boolean =>
+	DIFF_TOOLS.has(entry.toolName) && (entry.status === "done" || entry.status === "error");
 
 /** Keep multi-file results distinct; failed or pending writes are never counted as applied changes. */
 export function buildEditCandidates(tools: ReadonlyMap<string, ToolEntry>): DiffCandidate[] {
@@ -128,47 +106,36 @@ interface CandidatesSnapshot {
 	candidates: DiffCandidate[];
 }
 
-/**
- * Edit candidates that change only when a finished edit/write entry does.
- * Diffs only come from finished entries, and the store bumps
- * `finishedVersion` whenever that map changes, so live traffic (streamed
- * args, partial results) costs one comparison. When it did change, finished
- * diff entries are re-checked by identity — no parsing — and the previous
- * array is returned when none changed, so other tools finishing never
- * re-render the panel.
- */
+/** Edit candidates that only recompute when a finished edit/write entry changes. */
 function useEditCandidates(): DiffCandidate[] {
 	const snapshot = useRef<CandidatesSnapshot | null>(null);
 	return useToolsStore(state => {
 		const previous = snapshot.current;
-		const tools = state.finishedTools;
-		const version = state.finishedVersion;
+		const { finishedTools: tools, finishedVersion: version } = state;
 		if (previous?.tools === tools && previous.version === version) return previous.candidates;
+		const ids: string[] = [];
+		const entries: ToolEntry[] = [];
 		let same = previous !== null;
-		let count = 0;
 		for (const [id, entry] of tools) {
 			if (!isFinishedDiff(entry)) continue;
-			if (same && (previous?.entries[count] !== entry || previous.ids[count] !== id)) same = false;
-			count++;
+			if (same && (previous?.entries[entries.length] !== entry || previous.ids[ids.length] !== id)) same = false;
+			ids.push(id);
+			entries.push(entry);
 		}
-		if (same && previous && count === previous.entries.length) {
+		if (same && previous && entries.length === previous.entries.length) {
 			snapshot.current = { ...previous, tools, version };
 			return previous.candidates;
 		}
-		const next: CandidatesSnapshot = { tools, version, ids: [], entries: [], candidates: buildEditCandidates(tools) };
-		for (const [id, entry] of tools) {
-			if (!isFinishedDiff(entry)) continue;
-			next.ids.push(id);
-			next.entries.push(entry);
-		}
-		snapshot.current = next;
-		return next.candidates;
+		const candidates = buildEditCandidates(tools);
+		snapshot.current = { tools, version, ids, entries, candidates };
+		return candidates;
 	});
 }
 
 function EditPreview({ entry }: { entry: DiffCandidate }) {
 	const t = useT();
-	return entry.isContent ? (
+	if (!entry.isContent) return <DiffView diff={entry.diff} filePath={entry.file} />;
+	return (
 		<div>
 			<p className={`text-sc-xs ${entry.isError ? "text-(--sc-danger)" : "text-(--sc-text-muted)"}`}>
 				{t(entry.isError ? "diffPanel.failedEdit" : "diffPanel.writtenContent")}
@@ -178,8 +145,6 @@ function EditPreview({ entry }: { entry: DiffCandidate }) {
 			</pre>
 			{entry.diff.length > PREVIEW_TEXT_CHARS && <p>{t("diffPanel.previewLimited")}</p>}
 		</div>
-	) : (
-		<DiffView diff={entry.diff} filePath={entry.file} />
 	);
 }
 
@@ -187,32 +152,25 @@ function EditPreview({ entry }: { entry: DiffCandidate }) {
 function toSplitRows(lines: DiffLine[]): { left: DiffLine | null; right: DiffLine | null }[] {
 	const rows: { left: DiffLine | null; right: DiffLine | null }[] = [];
 	let removes: DiffLine[] = [];
-	const flush = (adds: DiffLine[]) => {
-		const width = Math.max(removes.length, adds.length);
-		for (let i = 0; i < width; i++) {
-			rows.push({ left: removes[i] ?? null, right: adds[i] ?? null });
-		}
-		removes = [];
-	};
 	let adds: DiffLine[] = [];
+	const flush = () => {
+		const width = Math.max(removes.length, adds.length);
+		for (let i = 0; i < width; i++) rows.push({ left: removes[i] ?? null, right: adds[i] ?? null });
+		removes = [];
+		adds = [];
+	};
 	for (const line of lines) {
 		if (line.type === "remove") {
-			if (adds.length > 0) {
-				flush(adds);
-				adds = [];
-			}
+			if (adds.length > 0) flush();
 			removes.push(line);
 		} else if (line.type === "add") {
 			adds.push(line);
 		} else {
-			if (removes.length > 0 || adds.length > 0) {
-				flush(adds);
-				adds = [];
-			}
+			if (removes.length > 0 || adds.length > 0) flush();
 			rows.push({ left: line, right: line });
 		}
 	}
-	if (removes.length > 0 || adds.length > 0) flush(adds);
+	if (removes.length > 0 || adds.length > 0) flush();
 	return rows;
 }
 
@@ -250,8 +208,6 @@ function SplitDiff({ diff }: { diff: string }) {
 	);
 }
 
-// ─── Timeline view ──────────────────────────────────────────────────────────
-
 interface FileGroup {
 	file: string;
 	edits: DiffCandidate[];
@@ -260,7 +216,6 @@ interface FileGroup {
 	latest: number;
 }
 
-/** Group edits (already newest-first) by file; groups sorted by latest activity. */
 function buildFileGroups(candidates: DiffCandidate[]): FileGroup[] {
 	const byFile = new Map<string, FileGroup>();
 	for (const candidate of candidates) {
@@ -286,14 +241,12 @@ function EditActivityStrip({ edits }: { edits: DiffCandidate[] }) {
 	const t = useT();
 	const activity = useMemo(() => {
 		const bins = Array.from({ length: ACTIVITY_BINS }, () => ({ adds: 0, removes: 0, edits: 0 }));
-		// `edits` arrives newest-first.
 		const start = edits[edits.length - 1]?.timestamp ?? 0;
 		const end = edits[0]?.timestamp ?? start;
 		const span = Math.max(1, end - start);
 		let peak = 1;
 		for (const edit of edits) {
-			const index = Math.min(ACTIVITY_BINS - 1, Math.floor(((edit.timestamp - start) / span) * ACTIVITY_BINS));
-			const bin = bins[index];
+			const bin = bins[Math.min(ACTIVITY_BINS - 1, Math.floor(((edit.timestamp - start) / span) * ACTIVITY_BINS))];
 			if (!bin) continue;
 			bin.adds += edit.adds;
 			bin.removes += edit.removes;
@@ -375,8 +328,7 @@ function FileGroupHeader({
 				<FilePath cwd={cwd} file={group.file} />
 			</span>
 			<span className="ml-auto flex shrink-0 items-center gap-1.5 font-mono text-sc-xs">
-				<span className="text-(--sc-success)">+{group.adds}</span>
-				<span className="text-(--sc-danger)">-{group.removes}</span>
+				<ChangeCounts added={group.adds} removed={group.removes} />
 				<span className="px-1 py-px text-sc-2xs text-(--sc-text-muted)">×{group.edits.length}</span>
 			</span>
 		</DisclosureButton>
@@ -396,10 +348,7 @@ function EditTimelineRow({
 	return (
 		<div className="pb-0.5 pl-4">
 			<DisclosureButton className={PANEL_ROW_SURFACE} onToggle={onToggle} open={expanded}>
-				<span className="flex shrink-0 items-center gap-1 font-mono text-sc-xs">
-					<span className="text-(--sc-success)">+{entry.adds}</span>
-					<span className="text-(--sc-danger)">-{entry.removes}</span>
-				</span>
+				<ChangeCounts added={entry.adds} className="gap-1 font-mono" removed={entry.removes} />
 				<span className="shrink-0 px-1.5 py-px text-sc-2xs text-(--sc-text-muted)">{entry.toolName}</span>
 				{entry.isError && (
 					<span className="shrink-0 px-1 py-px text-sc-2xs text-(--sc-danger)">{t("diffPanel.error")}</span>
@@ -420,18 +369,17 @@ function EditTimelineRow({
 function DiffTimeline({ candidates }: { candidates: DiffCandidate[] }) {
 	const t = useT();
 	const groups = useMemo(() => buildFileGroups(candidates), [candidates]);
-	const totals = useMemo(() => {
-		let adds = 0;
-		let removes = 0;
-		for (const candidate of candidates) {
-			adds += candidate.adds;
-			removes += candidate.removes;
-		}
-		return { adds, removes };
-	}, [candidates]);
-
-	const [collapsedFiles, setCollapsedFiles] = useState<ReadonlySet<string>>(new Set());
+	const totals = useMemo(
+		() =>
+			candidates.reduce(
+				(sum, candidate) => ({ added: sum.added + candidate.adds, removed: sum.removed + candidate.removes }),
+				{ added: 0, removed: 0 },
+			),
+		[candidates],
+	);
+	const [collapsedFiles, setCollapsedFiles] = useState<Set<string>>(() => new Set());
 	const [expandedId, setExpandedId] = useState<string | null>(null);
+	const [scroller, setScroller] = useState<HTMLDivElement | null>(null);
 
 	const rows = useMemo<TimelineRow[]>(() => {
 		const out: TimelineRow[] = [];
@@ -442,27 +390,6 @@ function DiffTimeline({ candidates }: { candidates: DiffCandidate[] }) {
 		}
 		return out;
 	}, [groups, collapsedFiles]);
-
-	const parentRef = useRef<HTMLDivElement>(null);
-	const virtualizer = useVirtualizer({
-		count: rows.length,
-		getScrollElement: () => parentRef.current,
-		estimateSize: index => {
-			const row = rows[index];
-			if (!row) return 28;
-			if (row.kind === "file") return 30;
-			return row.entry.id === expandedId ? 280 : 26;
-		},
-		overscan: 10,
-		measureElement: element => element.getBoundingClientRect().height,
-	});
-
-	// Expanding/collapsing a diff changes row heights without changing the count.
-	useEffect(() => {
-		// The virtualizer reads expandedId indirectly through estimateSize.
-		void expandedId;
-		virtualizer.measure();
-	}, [virtualizer, expandedId]);
 
 	return (
 		<div className="flex min-h-0 flex-1 flex-col">
@@ -476,58 +403,40 @@ function DiffTimeline({ candidates }: { candidates: DiffCandidate[] }) {
 							filePlural: groups.length === 1 ? "" : "s",
 						})}
 					</span>
-					<span className="ml-auto flex shrink-0 items-center gap-1.5 font-mono">
-						<span className="text-(--sc-success)">+{totals.adds}</span>
-						<span className="text-(--sc-danger)">-{totals.removes}</span>
-					</span>
+					<ChangeCounts added={totals.added} className="ml-auto font-mono" removed={totals.removed} />
 				</div>
 				<EditActivityStrip edits={candidates} />
 			</div>
-
-			<div ref={parentRef} className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 py-1.5">
-				<div style={{ height: virtualizer.getTotalSize(), position: "relative", width: "100%" }}>
-					{virtualizer.getVirtualItems().map(item => {
-						const row = rows[item.index];
-						if (!row) return null;
-						return (
-							<div
-								data-index={item.index}
-								key={row.kind === "file" ? `file:${row.group.file}` : row.entry.id}
-								ref={virtualizer.measureElement}
-								style={{
-									position: "absolute",
-									top: 0,
-									left: 0,
-									width: "100%",
-									transform: `translateY(${item.start}px)`,
-								}}
-							>
-								{row.kind === "file" ? (
-									<FileGroupHeader
-										collapsed={collapsedFiles.has(row.group.file)}
-										group={row.group}
-										onToggle={() =>
-											setCollapsedFiles(previous => {
-												const next = new Set(previous);
-												if (next.has(row.group.file)) next.delete(row.group.file);
-												else next.add(row.group.file);
-												return next;
-											})
-										}
-									/>
-								) : (
-									<EditTimelineRow
-										entry={row.entry}
-										expanded={expandedId === row.entry.id}
-										onToggle={() =>
-											setExpandedId(previous => (previous === row.entry.id ? null : row.entry.id))
-										}
-									/>
-								)}
-							</div>
-						);
-					})}
-				</div>
+			<div ref={setScroller} className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 py-1.5">
+				<VirtualRows
+					estimate={index => {
+						const row = rows[index];
+						if (!row) return 28;
+						return row.kind === "file" ? 30 : row.entry.id === expandedId ? 280 : 26;
+					}}
+					itemKey={row => (row.kind === "file" ? `file:${row.group.file}` : row.entry.id)}
+					items={rows}
+					measureRect
+					overscan={10}
+					remeasureKey={expandedId}
+					scroller={scroller}
+				>
+					{row =>
+						row.kind === "file" ? (
+							<FileGroupHeader
+								collapsed={collapsedFiles.has(row.group.file)}
+								group={row.group}
+								onToggle={() => setCollapsedFiles(previous => toggleSetItem(previous, row.group.file))}
+							/>
+						) : (
+							<EditTimelineRow
+								entry={row.entry}
+								expanded={expandedId === row.entry.id}
+								onToggle={() => setExpandedId(previous => (previous === row.entry.id ? null : row.entry.id))}
+							/>
+						)
+					}
+				</VirtualRows>
 			</div>
 		</div>
 	);
@@ -537,7 +446,6 @@ export function DiffPanel() {
 	const t = useT();
 	const allCandidates = useEditCandidates();
 	const [selectedId, setSelectedId] = useState<string | null>(null);
-	// A phone is too narrow for two columns: it reads the unified diff only.
 	const phone = useShellMode() === "phone";
 	const [splitChosen, setSplit] = useState(false);
 	const split = splitChosen && !phone;
@@ -557,10 +465,7 @@ export function DiffPanel() {
 			controlSize="sm"
 			value={mode}
 			onChange={event => setMode(event.target.value as ChangesMode)}
-			options={(["repository", "commits", "current", "timeline", "artifacts"] as const).map(value => ({
-				value,
-				label: t(`diffPanel.mode.${value}`),
-			}))}
+			options={MODES.map(value => ({ value, label: t(`diffPanel.mode.${value}`) }))}
 		/>
 	);
 
@@ -589,7 +494,6 @@ export function DiffPanel() {
 					)}
 				</PanelToolbar>
 			)}
-
 			{mode === "repository" ? (
 				<RepositoryChanges key={sessionId} sourceSelector={sourceSelector} />
 			) : mode === "commits" ? (
@@ -617,7 +521,6 @@ export function DiffPanel() {
 							/>
 						</div>
 					)}
-
 					<div className="min-h-0 flex-1 overflow-y-auto px-2.5 py-2">
 						{selected && (
 							<div className="space-y-1.5">

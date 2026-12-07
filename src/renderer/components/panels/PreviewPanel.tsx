@@ -9,6 +9,7 @@ import {
 	Globe,
 	House,
 	Laptop,
+	type LucideIcon,
 	Maximize,
 	Monitor,
 	Moon,
@@ -30,7 +31,7 @@ import {
 	ZoomIn,
 	ZoomOut,
 } from "lucide-react";
-import { lazy, Suspense, useCallback, useEffect, useReducer, useRef, useState } from "react";
+import { lazy, type ReactNode, Suspense, useCallback, useEffect, useReducer, useRef, useState } from "react";
 import {
 	clampPreviewZoom,
 	EMPTY_PREVIEW,
@@ -41,7 +42,10 @@ import {
 	PREVIEW_ZOOM_MIN,
 	type PreviewColorScheme,
 	type PreviewDevice,
+	type PreviewFindResult,
+	type PreviewNotice as PreviewNoticeState,
 	type PreviewRequest,
+	type PreviewState,
 	type PreviewViewport,
 	previewAddress,
 	previewProblemCount,
@@ -74,6 +78,7 @@ import {
 	CopyButton,
 	EmptyState,
 	ErrorDetail,
+	FindBar,
 	IconButton,
 	MenuButton,
 	Popover,
@@ -86,125 +91,255 @@ import { PreviewAuthDialog } from "./PreviewAuth";
 import { PreviewCheckNotice } from "./PreviewCheckNotice";
 import { PreviewDeviceScreen } from "./PreviewDevice";
 import { AllVisualsDialog, PreviewFeedbackBar, usePreviewFeedback } from "./PreviewFeedback";
-import { PreviewFind } from "./PreviewFind";
 import { PreviewStart } from "./PreviewStart";
 import { PreviewStreamView } from "./PreviewStreamView";
 import { PreviewSuggestions, useAddressSuggestions } from "./PreviewSuggestions";
+import { unwrapRpc, useLatest } from "./panel-hooks";
 import { usePreviewLayout } from "./use-preview-layout";
 import { usePreviewShown } from "./view-pane-shown";
 
 const SCHEME_ICONS = { system: Monitor, light: Sun, dark: Moon } as const;
-
-/** Persistent profiles' management: loaded only when the person opens it. */
+const VIEWPORT_ICONS = { fill: Maximize, phone: Smartphone, tablet: Tablet, laptop: Laptop } as const;
+const AGENT_KEY = { reconnecting: "agent.reconnecting", attached: "agent.driving", waiting: "agent.waiting" } as const;
+const RECONNECT_MS = { first: 1000, max: 30_000, giveUp: 10 * 60_000 } as const;
 const PreviewProfilesDialog = lazy(() => import("./PreviewProfilesDialog"));
 
-/** `host:port` of an address, for the line that says nothing runs there yet; "" when it has none. */
-function addressHost(url: string): string {
+const addressHost = (url: string): string => {
 	try {
 		return new URL(url).host;
 	} catch {
 		return "";
 	}
-}
+};
 
-const VIEWPORT_ICONS = { fill: Maximize, phone: Smartphone, tablet: Tablet, laptop: Laptop } as const;
-
-/** Stop `tabId`'s relay so its browser tool falls back to its configured browser (best effort: the tab may be gone). */
-function releaseAgentRelay(tabId: string): void {
+const releaseAgentRelay = (tabId: string) =>
 	void sessionRuntime(tabId)
 		?.command({ type: "browser_relay_stop" })
 		.catch(() => {});
-}
 
-/** A host tab's agent whose link dropped is let in again 1 s after the drop, doubling to 30 s, for up to 10 min. */
-const AGENT_RECONNECT_FIRST_MS = 1000;
-const AGENT_RECONNECT_MAX_MS = 30_000;
-const AGENT_RECONNECT_GIVE_UP_MS = 10 * 60_000;
-
-/** Start `tabId`'s relay in its omp (`browser_relay_start`) and let its agent drive this panel's page. */
 async function startAgentRelay(runtime: SessionRuntime, tabId: string): Promise<void> {
-	const response = await runtime.command({ type: "browser_relay_start" });
-	if (!response.success) throw new Error(response.error ?? "browser_relay_start failed");
-	const relay: unknown = response.data;
-	if (
-		!relay ||
-		typeof relay !== "object" ||
-		!("url" in relay) ||
-		typeof relay.url !== "string" ||
-		!("token" in relay) ||
-		typeof relay.token !== "string"
-	) {
+	const relay = await unwrapRpc<Record<string, unknown>>(
+		runtime.command({ type: "browser_relay_start" }),
+		"browser_relay_start failed",
+	);
+	if (!relay || typeof relay.url !== "string" || typeof relay.token !== "string")
 		throw new Error("omp returned no browser relay endpoint");
-	}
 	const url = "extensionUrl" in relay ? relay.extensionUrl : relay.url;
 	if (typeof url !== "string") throw new Error("omp returned no preview extension endpoint");
 	await window.omp.preview.command({ action: "agentStart", tabId, url, token: relay.token });
 }
+
+function PreviewFind({ onClose }: { onClose: () => void }) {
+	const t = useT();
+	const tp = (k: string, p?: Record<string, string | number>) => t(`panel.preview.${k}`, p);
+	const [query, setQuery] = useState("");
+	const [result, setResult] = useState<PreviewFindResult | null>(null);
+	const asked = useRef(0);
+	const find = (step: -1 | 0 | 1, text: string) => {
+		const ask = ++asked.current;
+		if (!text) {
+			setResult(null);
+			return void window.omp.preview.page({ action: "findStop" }).catch(() => undefined);
+		}
+		window.omp.preview.page({ action: "find", query: text, step }).then(
+			found => ask === asked.current && setResult(found),
+			() => ask === asked.current && setResult(null),
+		);
+	};
+	useEffect(() => () => void window.omp.preview.page({ action: "findStop" }).catch(() => undefined), []);
+	return (
+		<FindBar
+			autoFocus
+			canStep={Boolean(result?.total)}
+			className="flex min-w-0 shrink-0 items-center gap-1 border-b border-(--sc-line) px-3 py-1.5"
+			closeLabel={tp("findClose")}
+			data-preview-find
+			label={tp("findField")}
+			nextLabel={tp("findNext")}
+			onClose={onClose}
+			onQuery={text => {
+				setQuery(text);
+				find(0, text);
+			}}
+			onStep={dir => find(dir, query)}
+			previousLabel={tp("findPrevious")}
+			query={query}
+			status={
+				!query
+					? ""
+					: result?.total
+						? tp("findCount", { active: result.active, total: result.total })
+						: tp("findNone")
+			}
+		/>
+	);
+}
+
+function PreviewNoticeBanner({
+	notice,
+	tabCount,
+	command,
+}: {
+	notice: PreviewNoticeState;
+	tabCount: number;
+	command: (request: PreviewRequest) => void;
+}) {
+	const t = useT();
+	const tp = (k: string, p?: Record<string, string | number>) => t(`panel.preview.${k}`, p);
+	const dismiss = () => command({ action: "dismissNotice" });
+	if (notice.kind === "check") return <PreviewCheckNotice onDismiss={dismiss} problem={notice.problem} />;
+
+	const banner = (
+		body: ReactNode,
+		actions?: ReactNode,
+		variant?: "info" | "warning",
+		attrs?: Record<string, true>,
+	) => (
+		<Banner actions={actions} live onDismiss={dismiss} variant={variant} {...attrs}>
+			{body}
+		</Banner>
+	);
+	const btn = (label: string, onClick: () => void, icon?: ReactNode, disabled?: boolean) => (
+		<Button disabled={disabled} icon={icon} onClick={onClick} size="sm" variant="secondary">
+			{label}
+		</Button>
+	);
+
+	switch (notice.kind) {
+		case "download":
+			return banner(
+				tp("download", { name: notice.filename }),
+				btn(
+					tp("external"),
+					() => {
+						openExternal(notice.url);
+						dismiss();
+					},
+					<ExternalLink />,
+				),
+			);
+		case "link":
+			return banner(
+				<span className="break-all" data-preview-link={notice.url}>
+					{tp("link", { url: notice.url })}
+				</span>,
+				btn(
+					tp("linkOpen"),
+					() => {
+						dismiss();
+						command({ action: "newTab", url: notice.url });
+					},
+					<Plus />,
+					tabCount >= PREVIEW_TAB_LIMIT,
+				),
+			);
+		case "freed":
+			return banner(tp("freed"), undefined, "info", { "data-preview-freed": true });
+		default:
+			return banner(
+				tp(notice.kind === "slow" ? "slow" : "unresponsive"),
+				btn(tp("reload"), () => command({ action: "reload" })),
+				"warning",
+			);
+	}
+}
+
+function PreviewSurfaceMessage({
+	remoteBlocked,
+	state,
+	onReload,
+}: {
+	remoteBlocked: boolean;
+	state: PreviewState;
+	onReload: () => void;
+}) {
+	const t = useT();
+	if (remoteBlocked) return <EmptyState icon={<Globe />} size="sm" title={t("panel.preview.remote")} />;
+	const refused = Boolean(state.error && /CONNECTION_REFUSED/.test(state.error));
+	const host = state.error ? addressHost(state.url) : "";
+	const title = state.crashed
+		? t("panel.preview.crashed")
+		: state.retrying && refused && host
+			? t("panel.preview.notRunning", { host })
+			: t("panel.preview.failed");
+	const description =
+		!state.crashed && state.retrying
+			? t(refused ? "panel.preview.waitingForServer" : "panel.preview.waiting")
+			: undefined;
+	return (
+		<div className="p-4" role="alert">
+			<EmptyState
+				actions={
+					<Button onClick={onReload} size="sm" variant="secondary">
+						{t(state.crashed ? "panel.preview.restore" : "common.retry")}
+					</Button>
+				}
+				description={description}
+				icon={<Globe />}
+				size="sm"
+				title={title}
+			/>
+			{!state.crashed && state.error && <ErrorDetail className="break-words" error={state.error} />}
+		</div>
+	);
+}
+
+type MenuExtra = Partial<Omit<ContextMenuItem, "id" | "label" | "icon" | "onSelect">>;
+
 export function PreviewPanel() {
 	const t = useT();
+	const tp = (k: string, p?: Record<string, string | number>) => t(`panel.preview.${k}`, p);
 	useFirstVisitTour("preview");
 	const tabId = useRuntimeTabId();
 	const runtime = useSessionRuntime();
-	const remote = useTabsStore(s => Boolean(s.tabs.find(tab => tab.id === (tabId ?? s.activeTabId))?.device));
-	const worktree = useTabsStore(s => s.tabs.find(tab => tab.id === (tabId ?? s.activeTabId))?.worktree?.path ?? null);
+	const tab = useTabsStore(s => s.tabs.find(item => item.id === (tabId ?? s.activeTabId)));
+	const remote = Boolean(tab?.device);
+	const worktree = tab?.worktree?.path ?? null;
 	const requested = useUiStore(s => s.previewUrl);
 	const latest = useToolsStore(latestBashPreviewUrl);
-	// A pane of the split shows it while it is drawn, whatever the side panel shows (view-pane-shown.ts).
 	const visible = usePreviewShown();
 	const [state, dispatch] = useReducer(reducePreviewState, EMPTY_PREVIEW);
 	const [input, setInput] = useState(requested ?? latest ?? "");
 	const [invalid, setInvalid] = useState(false);
 	const surface = useRef<HTMLDivElement>(null);
-	// A web page (phone, tablet) shows the host's offscreen page as streamed frames instead of a native view.
 	const web = chromePlatform() === "web";
 	const urlInput = useRef<HTMLInputElement>(null);
 	useEffect(ensurePreviewNavigation, []);
-	const home = usePreviewNavigationStore(s => s.home);
-	const search = usePreviewNavigationStore(s => s.search);
-	/** What the address field opens: an address, the chosen engine's search for plain words, null for a refused scheme. */
-	const addressOf = (text: string) => previewAddress(text, query => previewSearchUrl(query, search));
+	const { home, search } = usePreviewNavigationStore();
+	const addressOf = (text: string) => previewAddress(text, q => previewSearchUrl(q, search));
 	const address = addressOf(input);
-	// A paired host's tab opens this computer's loopback only through its servers' stand-ins (`lib/host-ports.ts`).
-	const remoteBlocked = remote && hostTabCannotOpen(address ?? "");
+	const blocked = (url: string) => remote && hostTabCannotOpen(url);
+	const remoteBlocked = blocked(address ?? "");
 	const [problemsOpen, setProblemsOpen] = useState(false);
 	const problemsAnchor = useRef<HTMLButtonElement>(null);
 	const [agentStarting, setAgentStarting] = useState(false);
 	const [findOpen, setFindOpen] = useState(false);
-	/** A running device whose screen shows in place of the page (Orca's emulator pane). */
 	const [device, setDevice] = useState<PreviewDevice | null>(null);
-	/** The person types into the address field: its suggestions show until they open something or leave it. */
 	const [typing, setTyping] = useState(false);
+	const [profilesOpen, setProfilesOpen] = useState(false);
+	const [allVisualsOpen, setAllVisualsOpen] = useState(false);
+
 	const command = useCallback((request: PreviewRequest) => {
 		void window.omp.preview.command(request).catch(error => dispatch({ loading: false, error: String(error) }));
 	}, []);
-	/** Open `url` from a suggestion or the start page, as the address field's Enter would. */
 	const openUrl = (url: string) => {
 		setDevice(null);
 		setInput(url);
 		setTyping(false);
 		setInvalid(false);
-		if (!(remote && hostTabCannotOpen(url))) command({ action: "load", url });
+		if (!blocked(url)) command({ action: "load", url });
 	};
-	/**
-	 * A new tab opens the home page when one is set (a paired host's tab only where it can reach it); with `profile`, in
-	 * that persistent profile instead of the temporary default.
-	 */
 	const newTab = (profile?: string) =>
-		command({
-			action: "newTab",
-			...(home && !(remote && hostTabCannotOpen(home)) ? { url: home } : {}),
-			...(profile ? { profile } : {}),
-		});
-	const [profilesOpen, setProfilesOpen] = useState(false);
+		command({ action: "newTab", ...(home && !blocked(home) ? { url: home } : {}), ...(profile ? { profile } : {}) });
+
 	const suggestions = useAddressSuggestions(input, typing, openUrl);
-	const agentTab = useRef<string | null>(null);
-	agentTab.current = state.agent?.tabId ?? null;
-	/** Take the page back from the agent: close its connection here, then stop its tab's relay. */
+	const agentTab = useLatest(state.agent?.tabId ?? null);
 	const takeOver = useCallback(() => {
 		const owner = agentTab.current;
 		void window.omp.preview.command({ action: "agentStop" }).catch(() => {});
 		if (owner) releaseAgentRelay(owner);
-	}, []);
+	}, [agentTab]);
+
 	const letAgentIn = async () => {
 		if (!tabId || !runtime) return;
 		setAgentStarting(true);
@@ -212,35 +347,32 @@ export function PreviewPanel() {
 			await startAgentRelay(runtime, tabId);
 		} catch (error) {
 			releaseAgentRelay(tabId);
-			toastError({ title: t("panel.preview.agent.failed"), error });
+			toastError({ title: tp("agent.failed"), error });
 		} finally {
 			setAgentStarting(false);
 		}
 	};
-	// The paired link under this tab's agent dropped and the host stopped its relay (main's `holdForLink`): let the
-	// agent in again on the same page, 1 s after the drop and doubling to 30 s, until the link answers; after
-	// `AGENT_RECONNECT_GIVE_UP_MS` the page is taken back. Take over, another page or tab ends it (the state changes).
+
 	const reconnecting = Boolean(tabId && state.agent?.reconnecting && state.agent.tabId === tabId);
 	useEffect(() => {
 		if (!reconnecting || !tabId || !runtime) return;
 		let stopped = false;
 		let timer: ReturnType<typeof setTimeout> | undefined;
-		const giveUpAt = Date.now() + AGENT_RECONNECT_GIVE_UP_MS;
+		const giveUpAt = Date.now() + RECONNECT_MS.giveUp;
 		const attempt = (wait: number) => {
 			timer = setTimeout(() => {
 				startAgentRelay(runtime, tabId).catch(() => {
-					if (stopped) return;
-					if (Date.now() >= giveUpAt) takeOver();
-					else attempt(Math.min(wait * 2, AGENT_RECONNECT_MAX_MS));
+					if (!stopped) Date.now() >= giveUpAt ? takeOver() : attempt(Math.min(wait * 2, RECONNECT_MS.max));
 				});
 			}, wait);
 		};
-		attempt(AGENT_RECONNECT_FIRST_MS);
+		attempt(RECONNECT_MS.first);
 		return () => {
 			stopped = true;
 			clearTimeout(timer);
 		};
 	}, [reconnecting, tabId, runtime, takeOver]);
+
 	useEffect(() => window.omp.preview.onState(dispatch), []);
 	const previousTab = useRef(tabId);
 	const initialUrlChosen = useRef(false);
@@ -248,7 +380,6 @@ export function PreviewPanel() {
 	useEffect(() => {
 		if (previousTab.current !== tabId) {
 			previousTab.current = tabId;
-			// Disposing the page ends any agent's hold on it; its tab's relay goes too.
 			if (agentTab.current) releaseAgentRelay(agentTab.current);
 			command({ action: "dispose" });
 			dispatch(EMPTY_PREVIEW);
@@ -263,23 +394,21 @@ export function PreviewPanel() {
 		setInput(url);
 		setInvalid(false);
 		if (!(remote && hostTabCannotOpen(url))) command({ action: "load", url });
-	}, [requested, latest, remote, tabId, command]);
-	// C135: the tab's visuals come back as preview tabs (the first one shown when no address was asked for),
-	// and the ones the agent shows while this panel is up open at once.
-	const startUrl = useRef(false);
-	startUrl.current = Boolean(requested ?? latest);
+	}, [requested, latest, remote, tabId, command, agentTab]);
+
+	const startUrl = useLatest(Boolean(requested ?? latest));
 	useEffect(() => {
 		if (tabId && !remote) command({ action: "restoreVisuals", tabId, show: !startUrl.current });
-	}, [tabId, remote, command]);
+	}, [tabId, remote, command, startUrl]);
+
 	const pendingVisuals = usePreviewVisualsStore(s => (tabId ? s.pending[tabId] : undefined));
 	useEffect(() => {
 		if (!tabId || remote || !pendingVisuals?.length) return;
 		for (const visualId of usePreviewVisualsStore.getState().take(tabId))
 			command({ action: "showVisual", tabId, visualId });
 	}, [pendingVisuals, tabId, remote, command]);
+
 	const feedback = usePreviewFeedback(state, tabId);
-	const [allVisualsOpen, setAllVisualsOpen] = useState(false);
-	// Show the shown tab's address: on a tab switch even an empty one, otherwise as the page navigates.
 	const shownTab = useRef("");
 	useEffect(() => {
 		const switched = shownTab.current !== "" && shownTab.current !== state.activeTab;
@@ -289,17 +418,18 @@ export function PreviewPanel() {
 			setInvalid(false);
 		}
 	}, [state.url, state.activeTab]);
-	// A dev server that stopped answering marks the bash card's link that opened it (`dev-server-answers.ts`).
+
 	useEffect(() => {
 		if (state.url && !state.loading) noteDevServerLoad(state.url, state.error);
 	}, [state.url, state.loading, state.error]);
-	// Main lets go of the agent when another preview tab is shown or its page closes; stop that tab's relay too.
+
 	const agentOwner = useRef<string | null>(null);
 	useEffect(() => {
 		const owner = state.agent?.tabId ?? null;
 		if (agentOwner.current && !owner) releaseAgentRelay(agentOwner.current);
 		agentOwner.current = owner;
 	}, [state.agent?.tabId]);
+
 	usePreviewLayout(
 		surface,
 		web,
@@ -311,13 +441,19 @@ export function PreviewPanel() {
 			if (agentTab.current) releaseAgentRelay(agentTab.current);
 			void window.omp.preview.command({ action: "dispose" }).catch(() => undefined);
 		},
-		[],
+		[agentTab],
 	);
+
 	const agentHere = state.agent !== null && state.agent.tabId === tabId;
 	const agentWebOnly = state.session === "visual" && !agentHere;
-	const agentDisabled = !runtime || agentStarting || agentWebOnly;
-	// A phone's or a narrow window's row keeps back, forward and reload beside the address; the agent and the
-	// browser go into ⋯, as Orca's browser row keeps one tool and ⋯ (browser-chrome-toolbar.tsx:35).
+	const agentProps = {
+		label: tp(agentHere ? "agent.takeOver" : "agent.allow"),
+		disabled: !runtime || agentStarting || agentWebOnly,
+		disabledReason: agentWebOnly ? tp("agent.webOnly") : undefined,
+	};
+	const runAgent = () => (agentHere ? takeOver() : void letAgentIn());
+	const externalProps = { label: tp("external"), disabled: !address || remoteBlocked };
+	const runExternal = () => address && openExternal(address);
 	const compact = useCompactShell();
 	const pageReady = Boolean(state.url) && !state.crashed && !remoteBlocked;
 	const zoomTo = (zoom: number) => command({ action: "zoom", zoom: clampPreviewZoom(zoom) });
@@ -325,179 +461,108 @@ export function PreviewPanel() {
 	const savePdf = async () => {
 		try {
 			const saved = await window.omp.preview.savePdf();
-			if (saved) toast({ variant: "success", title: t("panel.preview.savedPdf"), message: saved });
+			if (saved) toast({ variant: "success", title: tp("savedPdf"), message: saved });
 		} catch (error) {
-			toastError({ title: t("panel.preview.savePdfFailed"), error });
+			toastError({ title: tp("savePdfFailed"), error });
 		}
 	};
-	const rowItems: ContextMenuItem[] = compact
-		? [
-				{
-					id: "agent",
-					label: t(agentHere ? "panel.preview.agent.takeOver" : "panel.preview.agent.allow"),
-					icon: Bot,
-					disabled: agentDisabled,
-					disabledReason: agentWebOnly ? t("panel.preview.agent.webOnly") : undefined,
-					onSelect: () => (agentHere ? takeOver() : void letAgentIn()),
-				},
-				{
-					id: "external",
-					label: t("panel.preview.external"),
-					icon: ExternalLink,
-					disabled: !address || remoteBlocked,
-					onSelect: () => {
-						if (address) openExternal(address);
-					},
-				},
-			]
-		: [];
+
+	const mi = (
+		id: string,
+		key: string,
+		icon: LucideIcon | undefined,
+		onSelect: () => void,
+		extra?: MenuExtra,
+	): ContextMenuItem => ({ id, label: tp(key), icon, onSelect, ...extra });
+	const cmd = (action: "hardReload" | "zoomIn" | "zoomOut") => () => command({ action });
+	const dis = { disabled: !pageReady };
 	const pageItems: ContextMenuItem[] = [
-		...rowItems,
-		{
-			id: "new-tab",
-			label: t("panel.preview.newTab"),
-			icon: Plus,
+		...(compact
+			? [
+					{ id: "agent", icon: Bot, onSelect: runAgent, ...agentProps },
+					{ id: "external", icon: ExternalLink, onSelect: () => void runExternal(), ...externalProps },
+				]
+			: []),
+		mi("new-tab", "newTab", Plus, () => newTab(), {
 			disabled: state.tabs.length >= PREVIEW_TAB_LIMIT,
 			separatorBefore: true,
-			onSelect: () => newTab(),
-		},
-		{
-			id: "home",
-			label: t("panel.preview.home"),
-			icon: House,
-			disabled: !home || (remote && hostTabCannotOpen(home)),
-			disabledReason: home ? undefined : t("panel.preview.homeUnset"),
-			onSelect: () => {
-				if (home) openUrl(home);
-			},
-		},
-		{
-			id: "hard-reload",
-			label: t("panel.preview.hardReload"),
-			icon: RefreshCcw,
-			disabled: !pageReady,
-			onSelect: () => command({ action: "hardReload" }),
-		},
-		{
-			id: "find",
-			label: t("panel.preview.find"),
-			icon: Search,
-			disabled: !pageReady,
-			onSelect: () => setFindOpen(true),
-		},
-		// Chromium's DevTools dock under the shown page (a native view, so never on a paired web page).
+		}),
+		mi("home", "home", House, () => home && openUrl(home), {
+			disabled: !home || blocked(home),
+			disabledReason: home ? undefined : tp("homeUnset"),
+		}),
+		mi("hard-reload", "hardReload", RefreshCcw, cmd("hardReload"), dis),
+		mi("find", "find", Search, () => setFindOpen(true), dis),
 		...(web
 			? []
 			: [
-					{
-						id: "devtools",
-						label: t("panel.preview.devtools"),
-						icon: SquareCode,
+					mi("devtools", "devtools", SquareCode, () => command({ action: "devtools", open: !state.devtools }), {
 						checked: state.devtools,
 						disabled: !pageReady && !state.devtools,
-						onSelect: () => command({ action: "devtools", open: !state.devtools }),
-					} satisfies ContextMenuItem,
-					// Persistent profiles are this computer's own window's (a paired page is refused by main too).
-					{
-						id: "profiles",
-						label: t("panel.preview.profiles.menu"),
-						icon: UserRound,
-						onSelect: () => setProfilesOpen(true),
-					} satisfies ContextMenuItem,
+					}),
+					mi("profiles", "profiles.menu", UserRound, () => setProfilesOpen(true)),
 				]),
-		{
-			id: "all-visuals",
-			label: t("panel.preview.visual.all"),
-			icon: GalleryVerticalEnd,
+		mi("all-visuals", "visual.all", GalleryVerticalEnd, () => setAllVisualsOpen(true), {
 			disabled: remote || !tabId,
-			onSelect: () => setAllVisualsOpen(true),
-		},
-		{
-			id: "comment-element",
-			label: t("panel.preview.feedback.element"),
-			icon: MousePointerClick,
-			disabled: !pageReady,
+		}),
+		mi("comment-element", "feedback.element", MousePointerClick, () => feedback.pick("element"), {
+			...dis,
 			separatorBefore: true,
-			onSelect: () => feedback.pick("element"),
-		},
-		{
-			id: "comment-region",
-			label: t("panel.preview.feedback.region"),
-			icon: SquareDashed,
-			disabled: !pageReady,
-			onSelect: () => feedback.pick("region"),
-		},
-		{
-			id: "css-variables",
-			label: t("panel.preview.feedback.variables"),
-			icon: SlidersHorizontal,
-			disabled: !pageReady,
-			onSelect: feedback.openVariables,
-		},
-		{
-			id: "zoom-in",
-			label: t("panel.preview.zoomIn"),
-			icon: ZoomIn,
+		}),
+		mi("comment-region", "feedback.region", SquareDashed, () => feedback.pick("region"), dis),
+		mi("css-variables", "feedback.variables", SlidersHorizontal, feedback.openVariables, dis),
+		mi("zoom-in", "zoomIn", ZoomIn, cmd("zoomIn"), {
 			disabled: !pageReady || state.zoom >= PREVIEW_ZOOM_MAX,
 			separatorBefore: true,
-			onSelect: () => command({ action: "zoomIn" }),
-		},
-		{
-			id: "zoom-out",
-			label: t("panel.preview.zoomOut"),
-			icon: ZoomOut,
-			disabled: !pageReady || state.zoom <= PREVIEW_ZOOM_MIN,
-			onSelect: () => command({ action: "zoomOut" }),
-		},
-		{
-			id: "zoom-reset",
-			label: t("panel.preview.zoomReset", { percent }),
-			disabled: state.zoom === 1,
-			onSelect: () => zoomTo(1),
-		},
-		...(Object.keys(PREVIEW_VIEWPORTS) as PreviewViewport[]).map(
-			(viewport, index): ContextMenuItem => ({
-				id: `viewport-${viewport}`,
-				label: t(`panel.preview.viewport.${viewport}`),
-				icon: VIEWPORT_ICONS[viewport],
-				checked: state.viewport === viewport,
-				separatorBefore: index === 0,
-				onSelect: () => command({ action: "viewport", viewport }),
-			}),
+		}),
+		mi("zoom-out", "zoomOut", ZoomOut, cmd("zoomOut"), { disabled: !pageReady || state.zoom <= PREVIEW_ZOOM_MIN }),
+		{ id: "zoom-reset", label: tp("zoomReset", { percent }), disabled: state.zoom === 1, onSelect: () => zoomTo(1) },
+		...(Object.keys(PREVIEW_VIEWPORTS) as PreviewViewport[]).map((vp, i) =>
+			mi(
+				`viewport-${vp}`,
+				`viewport.${vp}`,
+				VIEWPORT_ICONS[vp],
+				() => command({ action: "viewport", viewport: vp }),
+				{ checked: state.viewport === vp, separatorBefore: i === 0 },
+			),
 		),
-		...(["system", "light", "dark"] as const).map(
-			(scheme: PreviewColorScheme, index): ContextMenuItem => ({
-				id: `scheme-${scheme}`,
-				label: t(`panel.preview.scheme.${scheme}`),
-				icon: SCHEME_ICONS[scheme],
-				checked: state.colorScheme === scheme,
-				disabled: !pageReady,
-				separatorBefore: index === 0,
-				onSelect: () => command({ action: "colorScheme", scheme }),
-			}),
+		...(["system", "light", "dark"] as const).map((scheme: PreviewColorScheme, i) =>
+			mi(
+				`scheme-${scheme}`,
+				`scheme.${scheme}`,
+				SCHEME_ICONS[scheme],
+				() => command({ action: "colorScheme", scheme }),
+				{ checked: state.colorScheme === scheme, ...dis, separatorBefore: i === 0 },
+			),
 		),
-		{
-			id: "save-pdf",
-			label: t("panel.preview.savePdf"),
-			icon: FileDown,
+		mi("save-pdf", "savePdf", FileDown, () => void savePdf(), {
 			disabled: !pageReady || state.loading,
 			separatorBefore: true,
-			onSelect: () => void savePdf(),
-		},
+		}),
 	];
+
+	const navButtons = [
+		["back", tp("back"), <ArrowLeft key="l" />, !state.canGoBack || remoteBlocked, "back"],
+		["forward", tp("forward"), <ArrowRight key="r" />, !state.canGoForward || remoteBlocked, "forward"],
+		[
+			"reload",
+			tp(state.loading ? "stop" : "reload"),
+			state.loading ? <Square key="s" /> : <RotateCw key="c" />,
+			!state.url || remoteBlocked,
+			state.loading ? "stop" : "reload",
+		],
+	] as const;
+
 	const problemsText = () =>
-		state.problems
-			.map(
-				problem =>
-					`[${problem.level}] ${problem.message}${problem.source ? ` (${problem.source}:${problem.line})` : ""}`,
-			)
-			.join("\n");
+		state.problems.map(p => `[${p.level}] ${p.message}${p.source ? ` (${p.source}:${p.line})` : ""}`).join("\n");
+	const agentPhase = state.agent?.reconnecting ? "reconnecting" : state.agent?.attached ? "attached" : "waiting";
+
 	return (
 		<div className="flex h-full min-h-0 min-w-0 flex-col" data-preview-panel>
 			<form
 				className="flex min-h-(--sc-space-10) min-w-0 shrink-0 items-center gap-1 border-b border-(--sc-line) px-3 py-2"
-				onSubmit={event => {
-					event.preventDefault();
+				onSubmit={e => {
+					e.preventDefault();
 					setTyping(false);
 					const url = addressOf(input);
 					setInvalid(!url);
@@ -507,121 +572,87 @@ export function PreviewPanel() {
 					}
 				}}
 			>
-				<IconButton
-					label={t("panel.preview.back")}
-					icon={<ArrowLeft />}
-					size="sm"
-					disabled={!state.canGoBack || remoteBlocked}
-					onClick={() => command({ action: "back" })}
-				/>
-				<IconButton
-					label={t("panel.preview.forward")}
-					icon={<ArrowRight />}
-					size="sm"
-					disabled={!state.canGoForward || remoteBlocked}
-					onClick={() => command({ action: "forward" })}
-				/>
-				<IconButton
-					label={t(state.loading ? "panel.preview.stop" : "panel.preview.reload")}
-					icon={state.loading ? <Square /> : <RotateCw />}
-					size="sm"
-					disabled={!state.url || remoteBlocked}
-					onClick={() => command({ action: state.loading ? "stop" : "reload" })}
-				/>
-				{/* The shown page keeps its sign-ins in a persistent profile; a temporary page shows nothing here. */}
+				{navButtons.map(([key, label, icon, disabled, action]) => (
+					<IconButton
+						disabled={disabled}
+						icon={icon}
+						key={key}
+						label={label}
+						onClick={() => command({ action })}
+						size="sm"
+					/>
+				))}
 				{state.profile && (
 					<span
 						className="flex max-w-28 min-w-0 shrink-0 items-center gap-1 rounded-(--sc-radius-sm) bg-(--sc-accent-soft) px-1.5 text-sc-xs text-(--sc-text)"
 						data-preview-profile-badge={state.profile.id}
-						title={t("panel.preview.profiles.badge", { name: state.profile.name })}
+						title={tp("profiles.badge", { name: state.profile.name })}
 					>
 						<UserRound aria-hidden className="size-(--sc-icon-sm) shrink-0 text-(--sc-accent)" />
 						<span className="truncate">{state.profile.name}</span>
 					</span>
 				)}
 				<input
-					aria-label={t("panel.preview.url")}
 					aria-invalid={invalid}
+					aria-label={tp("url")}
 					{...suggestions.fieldProps}
-					ref={urlInput}
-					inputMode="url"
 					autoCapitalize="none"
-					spellCheck={false}
 					className="h-(--sc-control-sm) min-w-0 flex-1 rounded-(--sc-radius-sm) border border-(--sc-line-strong) bg-(--sc-surface-input) px-2 text-sc-sm text-(--sc-text) focus-visible:outline-(length:--sc-focus-width) focus-visible:outline-(--sc-focus-ring)"
-					value={input}
-					placeholder={t("panel.preview.placeholder")}
+					inputMode="url"
 					onBlur={() => setTyping(false)}
-					onChange={event => {
-						setInput(event.target.value);
+					onChange={e => {
+						setInput(e.target.value);
 						setInvalid(false);
 						setTyping(true);
 					}}
-					onKeyDown={event => void suggestions.onKeyDown(event)}
+					onKeyDown={e => void suggestions.onKeyDown(e)}
+					placeholder={tp("placeholder")}
+					ref={urlInput}
+					spellCheck={false}
+					value={input}
 				/>
 				<div className="flex shrink-0 items-center">
 					{state.zoom !== 1 && (
 						<Button
-							aria-label={t("panel.preview.zoomReset", { percent })}
-							size="sm"
-							variant="ghost"
+							aria-label={tp("zoomReset", { percent })}
 							className="tabular-nums"
 							data-preview-zoom
 							onClick={() => zoomTo(1)}
+							size="sm"
+							variant="ghost"
 						>
 							{percent}
 						</Button>
 					)}
 					{state.problems.length > 0 && (
 						<Button
-							ref={problemsAnchor}
-							aria-label={t("panel.preview.problems", { count: previewProblemCount(state.problems.length) })}
 							aria-expanded={problemsOpen}
 							aria-haspopup="dialog"
-							icon={<AlertTriangle />}
-							size="sm"
-							variant="ghost"
+							aria-label={tp("problems", { count: previewProblemCount(state.problems.length) })}
 							className="tabular-nums"
 							data-preview-problems
-							onClick={() => setProblemsOpen(open => !open)}
+							icon={<AlertTriangle />}
+							onClick={() => setProblemsOpen(o => !o)}
+							ref={problemsAnchor}
+							size="sm"
+							variant="ghost"
 						>
 							{previewProblemCount(state.problems.length)}
 						</Button>
 					)}
 					{!compact && (
-						<IconButton
-							label={t(agentHere ? "panel.preview.agent.takeOver" : "panel.preview.agent.allow")}
-							disabledReason={agentWebOnly ? t("panel.preview.agent.webOnly") : undefined}
-							icon={<Bot />}
-							size="sm"
-							pressed={agentHere}
-							disabled={agentDisabled}
-							onClick={() => (agentHere ? takeOver() : void letAgentIn())}
-						/>
+						<IconButton {...agentProps} icon={<Bot />} onClick={runAgent} pressed={agentHere} size="sm" />
 					)}
-					<MenuButton
-						align="end"
-						icon={<MoreHorizontal />}
-						items={pageItems}
-						label={t("panel.preview.more")}
-						size="sm"
-					/>
+					<MenuButton align="end" icon={<MoreHorizontal />} items={pageItems} label={tp("more")} size="sm" />
 					{!compact && (
-						<IconButton
-							label={t("panel.preview.external")}
-							icon={<ExternalLink />}
-							size="sm"
-							disabled={!address || remoteBlocked}
-							onClick={() => {
-								if (address) openExternal(address);
-							}}
-						/>
+						<IconButton {...externalProps} icon={<ExternalLink />} onClick={() => void runExternal()} size="sm" />
 					)}
 				</div>
 			</form>
-			<PreviewSuggestions suggestions={suggestions} onOpen={openUrl} />
+			<PreviewSuggestions onOpen={openUrl} suggestions={suggestions} />
 			<Popover
 				anchorRef={problemsAnchor}
-				ariaLabel={t("panel.preview.problemsTitle")}
+				ariaLabel={tp("problemsTitle")}
 				className="w-96 max-w-[calc(100vw-2rem)] p-3"
 				onClose={() => setProblemsOpen(false)}
 				open={problemsOpen && state.problems.length > 0}
@@ -629,47 +660,42 @@ export function PreviewPanel() {
 			>
 				<div className="flex items-start gap-2 pb-2">
 					<div className="min-w-0 flex-1">
-						<div className="text-sc-md font-semibold text-(--sc-text)">{t("panel.preview.problemsTitle")}</div>
+						<div className="text-sc-md font-semibold text-(--sc-text)">{tp("problemsTitle")}</div>
 						{state.problems.length >= PREVIEW_PROBLEM_LIMIT && (
 							<p className="text-sc-xs text-(--sc-text-muted)">
-								{t("panel.preview.problemsCapped", { count: PREVIEW_PROBLEM_LIMIT })}
+								{tp("problemsCapped", { count: PREVIEW_PROBLEM_LIMIT })}
 							</p>
 						)}
 					</div>
-					<CopyButton label={t("panel.preview.problemsCopy")} size="sm" text={problemsText} />
+					<CopyButton label={tp("problemsCopy")} size="sm" text={problemsText} />
 					<Button
-						size="sm"
-						variant="secondary"
 						onClick={() => {
 							command({ action: "clearProblems" });
 							setProblemsOpen(false);
 						}}
+						size="sm"
+						variant="secondary"
 					>
 						{t("common.clear")}
 					</Button>
 				</div>
 				<ol className="max-h-[50vh] overflow-y-auto border-t border-(--sc-line)" data-preview-problem-list>
-					{state.problems.map((problem, index) => (
+					{state.problems.map((p, i) => (
 						<li
-							// Rows only append, or all drop at once, so a position names one problem while it shows.
-							key={`${index}:${problem.message.slice(0, 40)}`}
 							className="flex gap-2 border-b border-(--sc-line) py-1.5 text-sc-xs"
+							key={`${i}:${p.message.slice(0, 40)}`}
 						>
-							{problem.level === "error" ? (
+							{p.level === "error" ? (
 								<XCircle aria-hidden className="mt-px size-(--sc-icon-sm) shrink-0 text-(--sc-danger)" />
 							) : (
 								<AlertTriangle aria-hidden className="mt-px size-(--sc-icon-sm) shrink-0 text-(--sc-warning)" />
 							)}
-							<span className="sr-only">
-								{t(problem.level === "error" ? "panel.preview.problemError" : "panel.preview.problemWarning")}
-							</span>
+							<span className="sr-only">{tp(p.level === "error" ? "problemError" : "problemWarning")}</span>
 							<div className="min-w-0 flex-1">
-								<div className="whitespace-pre-wrap break-words font-mono text-(--sc-text)">
-									{problem.message}
-								</div>
-								{problem.source && (
-									<div className="truncate text-(--sc-text-muted)" title={problem.source}>
-										{problem.source}:{problem.line}
+								<div className="whitespace-pre-wrap break-words font-mono text-(--sc-text)">{p.message}</div>
+								{p.source && (
+									<div className="truncate text-(--sc-text-muted)" title={p.source}>
+										{p.source}:{p.line}
 									</div>
 								)}
 							</div>
@@ -681,95 +707,86 @@ export function PreviewPanel() {
 				<div className="flex min-w-0 shrink-0 items-center gap-1 border-b border-(--sc-line) px-2 py-1">
 					<Tabs
 						activeId={state.activeTab ?? ""}
-						ariaLabel={t("panel.preview.tabs")}
+						ariaLabel={tp("tabs")}
 						className="min-w-0 flex-1"
 						compact
 						data-preview-tabs
 						onChange={id => command({ action: "selectTab", id })}
-						tabs={state.tabs.map(tab => {
-							const title = tab.title || tab.url || t("panel.preview.newTab");
+						tabs={state.tabs.map(pt => {
+							const title = pt.title || pt.url || tp("newTab");
 							return {
-								id: tab.id,
+								id: pt.id,
 								label: title,
-								leading: tab.loading ? (
+								leading: pt.loading ? (
 									<Spinner size="sm" />
-								) : tab.profile ? (
+								) : pt.profile ? (
 									<UserRound aria-hidden className="size-(--sc-icon-sm) shrink-0 text-(--sc-accent)" />
 								) : (
 									<Globe aria-hidden className="size-(--sc-icon-sm) shrink-0" />
 								),
-								tooltip: tab.profile
-									? `${t("panel.preview.profiles.badge", { name: tab.profile })} · ${tab.url || title}`
-									: tab.url || title,
+								tooltip: pt.profile
+									? `${tp("profiles.badge", { name: pt.profile })} · ${pt.url || title}`
+									: pt.url || title,
 								attrs: {
-									"data-preview-tab": tab.id,
-									...(tab.profile ? { "data-preview-tab-profile": tab.profile } : {}),
+									"data-preview-tab": pt.id,
+									...(pt.profile ? { "data-preview-tab-profile": pt.profile } : {}),
 								},
 								className: "max-w-48 min-w-24",
-								onClose: () => command({ action: "closeTab", id: tab.id }),
-								closeLabel: t("panel.preview.closeTab", { title }),
+								onClose: () => command({ action: "closeTab", id: pt.id }),
+								closeLabel: tp("closeTab", { title }),
 							};
 						})}
 						variant="pills"
 					/>
 					<IconButton
-						label={t("panel.preview.newTab")}
-						icon={<Plus />}
-						size="sm"
 						disabled={state.tabs.length >= PREVIEW_TAB_LIMIT}
+						icon={<Plus />}
+						label={tp("newTab")}
 						onClick={() => newTab()}
+						size="sm"
 					/>
 				</div>
 			)}
 			{state.agent && (
 				<div
 					className="flex min-w-0 shrink-0 items-center gap-2 border-b border-(--sc-line) bg-(--sc-accent-soft) px-3 py-1.5 text-sc-xs text-(--sc-text)"
-					data-preview-agent={
-						state.agent.reconnecting ? "reconnecting" : state.agent.attached ? "attached" : "waiting"
-					}
+					data-preview-agent={agentPhase}
 					role="status"
 				>
 					<StatusDot
 						decorative
+						pulse={state.agent.attached}
 						ring={!state.agent.attached}
 						size="md"
 						tone="working"
-						pulse={state.agent.attached}
 					/>
 					<span className="min-w-0 flex-1 break-words">
-						{t(
-							state.agent.reconnecting
-								? "panel.preview.agent.reconnecting"
-								: state.agent.attached
-									? "panel.preview.agent.driving"
-									: "panel.preview.agent.waiting",
-						)}
+						{tp(AGENT_KEY[agentPhase])}
 						{state.agent.lastAction && (
 							<span className="block truncate font-mono text-(--sc-text-muted)" data-preview-agent-action>
 								{state.agent.lastAction}
 							</span>
 						)}
 					</span>
-					<Button size="sm" variant="secondary" onClick={takeOver}>
-						{t("panel.preview.agent.takeOver")}
+					<Button onClick={takeOver} size="sm" variant="secondary">
+						{tp("agent.takeOver")}
 					</Button>
 				</div>
 			)}
-			<PreviewFeedbackBar state={state} feedback={feedback} command={command} tabId={tabId} pageReady={pageReady} />
+			<PreviewFeedbackBar command={command} feedback={feedback} pageReady={pageReady} state={state} tabId={tabId} />
 			{findOpen && pageReady && <PreviewFind onClose={() => setFindOpen(false)} />}
 			<div
 				className="min-h-(--sc-space-6) truncate px-3 py-1 text-sc-xs text-(--sc-text-muted)"
-				role="status"
 				data-preview-status
+				role="status"
 				title={state.hoverUrl || state.title}
 			>
 				{state.loading ? (
 					<span className="flex items-center gap-1.5">
 						<Spinner size="sm" />
-						{t("panel.preview.loading")}
+						{tp("loading")}
 					</span>
 				) : state.hoverUrl ? (
-					// Orca's link status bubble: the address under the pointer, where the title otherwise shows.
 					<span className="font-mono" data-preview-hover-url>
 						{state.hoverUrl}
 					</span>
@@ -778,133 +795,30 @@ export function PreviewPanel() {
 				)}
 			</div>
 			{invalid && (
-				<p role="alert" className="px-3 text-sc-sm text-(--sc-danger)">
-					{t("panel.preview.invalid")}
+				<p className="px-3 text-sc-sm text-(--sc-danger)" role="alert">
+					{tp("invalid")}
 				</p>
 			)}
 			{state.notice && (
 				<div className="shrink-0 px-3 pb-2">
-					{state.notice.kind === "download" ? (
-						<Banner
-							live
-							onDismiss={() => command({ action: "dismissNotice" })}
-							actions={
-								<Button
-									size="sm"
-									variant="secondary"
-									icon={<ExternalLink />}
-									onClick={() => {
-										if (state.notice?.kind === "download") openExternal(state.notice.url);
-										command({ action: "dismissNotice" });
-									}}
-								>
-									{t("panel.preview.external")}
-								</Button>
-							}
-						>
-							{t("panel.preview.download", { name: state.notice.filename })}
-						</Banner>
-					) : state.notice.kind === "link" ? (
-						<Banner
-							live
-							onDismiss={() => command({ action: "dismissNotice" })}
-							actions={
-								<Button
-									size="sm"
-									variant="secondary"
-									icon={<Plus />}
-									disabled={state.tabs.length >= PREVIEW_TAB_LIMIT}
-									onClick={() => {
-										if (state.notice?.kind !== "link") return;
-										const { url } = state.notice;
-										command({ action: "dismissNotice" });
-										command({ action: "newTab", url });
-									}}
-								>
-									{t("panel.preview.linkOpen")}
-								</Button>
-							}
-						>
-							<span className="break-all" data-preview-link={state.notice.url}>
-								{t("panel.preview.link", { url: state.notice.url })}
-							</span>
-						</Banner>
-					) : state.notice.kind === "check" ? (
-						<PreviewCheckNotice
-							problem={state.notice.problem}
-							onDismiss={() => command({ action: "dismissNotice" })}
-						/>
-					) : state.notice.kind === "freed" ? (
-						<Banner live variant="info" data-preview-freed onDismiss={() => command({ action: "dismissNotice" })}>
-							{t("panel.preview.freed")}
-						</Banner>
-					) : (
-						<Banner
-							live
-							variant="warning"
-							onDismiss={() => command({ action: "dismissNotice" })}
-							actions={
-								<Button size="sm" variant="secondary" onClick={() => command({ action: "reload" })}>
-									{t("panel.preview.reload")}
-								</Button>
-							}
-						>
-							{t(state.notice.kind === "slow" ? "panel.preview.slow" : "panel.preview.unresponsive")}
-						</Banner>
-					)}
+					<PreviewNoticeBanner command={command} notice={state.notice} tabCount={state.tabs.length} />
 				</div>
 			)}
-			<div ref={surface} className="relative min-h-0 flex-1" data-preview-surface>
+			<div className="relative min-h-0 flex-1" data-preview-surface ref={surface}>
 				{device ? (
 					<PreviewDeviceScreen active={visible} device={device} onClose={() => setDevice(null)} />
-				) : remoteBlocked ? (
-					<EmptyState icon={<Globe />} size="sm" title={t("panel.preview.remote")} />
-				) : state.crashed ? (
-					<div role="alert" className="p-4">
-						<EmptyState
-							icon={<Globe />}
-							size="sm"
-							title={t("panel.preview.crashed")}
-							actions={
-								<Button size="sm" variant="secondary" onClick={() => command({ action: "reload" })}>
-									{t("panel.preview.restore")}
-								</Button>
-							}
-						/>
-					</div>
-				) : state.error ? (
-					<div role="alert" className="p-4">
-						<EmptyState
-							icon={<Globe />}
-							size="sm"
-							title={
-								state.retrying && /CONNECTION_REFUSED/.test(state.error) && addressHost(state.url)
-									? t("panel.preview.notRunning", { host: addressHost(state.url) })
-									: t("panel.preview.failed")
-							}
-							description={
-								state.retrying
-									? t(
-											/CONNECTION_REFUSED/.test(state.error)
-												? "panel.preview.waitingForServer"
-												: "panel.preview.waiting",
-										)
-									: undefined
-							}
-							actions={
-								<Button size="sm" variant="secondary" onClick={() => command({ action: "reload" })}>
-									{t("common.retry")}
-								</Button>
-							}
-						/>
-						<ErrorDetail className="break-words" error={state.error} />
-					</div>
+				) : remoteBlocked || state.crashed || state.error ? (
+					<PreviewSurfaceMessage
+						onReload={() => command({ action: "reload" })}
+						remoteBlocked={remoteBlocked}
+						state={state}
+					/>
 				) : !state.url ? (
 					<PreviewStart
 						home={home}
+						onDevice={setDevice}
 						onEnterUrl={() => urlInput.current?.focus()}
 						onOpen={openUrl}
-						onDevice={setDevice}
 						remote={remote}
 						tabId={tabId}
 						worktree={worktree}
@@ -915,9 +829,9 @@ export function PreviewPanel() {
 			</div>
 			{tabId && (
 				<AllVisualsDialog
-					open={allVisualsOpen}
 					onClose={() => setAllVisualsOpen(false)}
 					onOpen={visualId => command({ action: "openVisual", tabId, visualId })}
+					open={allVisualsOpen}
 				/>
 			)}
 			<PreviewAuthDialog
@@ -928,9 +842,9 @@ export function PreviewPanel() {
 				<Suspense fallback={null}>
 					<PreviewProfilesDialog
 						onClose={() => setProfilesOpen(false)}
-						onOpenTab={profile => {
+						onOpenTab={p => {
 							setProfilesOpen(false);
-							newTab(profile ?? undefined);
+							newTab(p ?? undefined);
 						}}
 						open
 					/>

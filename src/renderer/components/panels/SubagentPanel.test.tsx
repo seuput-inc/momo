@@ -17,7 +17,6 @@ import { deleteSessionRuntime, sessionRuntimeStore } from "../../stores/session-
 import type { SubagentsStore } from "../../stores/subagents";
 import { ensureTabRuntime } from "../../stores/tab-runtime";
 import { useUiStore } from "../../stores/ui";
-import { transcriptToText } from "./subagent-transcript-text";
 
 const { document, window, Event, HTMLElement, Element, Node } = parseHTML("<html><body></body></html>");
 const globals = globalThis as Record<string, unknown>;
@@ -36,7 +35,7 @@ globals.requestAnimationFrame = (callback: () => void) => setTimeout(callback, 0
 
 // Deferred until after the globals above: react-dom computes DOM support flags at evaluation time.
 const { createRoot } = await import("react-dom/client");
-const { SubagentPanel } = await import("./SubagentPanel");
+const { SubagentPanel, transcriptToText } = await import("./SubagentPanel");
 
 const TAB = "sv1";
 

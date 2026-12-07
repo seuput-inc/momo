@@ -20,28 +20,27 @@ export function shortenSource(source: string): string {
 	return trimmed;
 }
 
+function filterByName<T extends { name: string }>(
+	items: readonly T[],
+	query: string,
+	haystack: (item: T) => string,
+): T[] {
+	const rows = [...items].sort((a, b) => a.name.localeCompare(b.name));
+	const q = query.trim().toLowerCase();
+	return q ? rows.filter(item => haystack(item).toLowerCase().includes(q)) : rows;
+}
+
 /** Alphabetical by name; query matches name, id, marketplace, version, or scope. */
 export function filterPlugins(plugins: readonly RpcPluginInfo[], query: string): RpcPluginInfo[] {
-	const rows = [...plugins].sort((a, b) => a.name.localeCompare(b.name));
-	const q = query.trim().toLowerCase();
-	if (!q) return rows;
-	return rows.filter(p =>
-		[p.name, p.id ?? "", p.marketplace, p.version, p.scope ?? ""].join(" ").toLowerCase().includes(q),
-	);
+	return filterByName(plugins, query, p => `${p.name} ${p.id ?? ""} ${p.marketplace} ${p.version} ${p.scope ?? ""}`);
 }
 
 /** Alphabetical by name; query matches name or source URI. */
 export function filterMarketplaces(marketplaces: readonly RpcMarketplaceInfo[], query: string): RpcMarketplaceInfo[] {
-	const rows = [...marketplaces].sort((a, b) => a.name.localeCompare(b.name));
-	const q = query.trim().toLowerCase();
-	if (!q) return rows;
-	return rows.filter(m => `${m.name} ${m.source}`.toLowerCase().includes(q));
+	return filterByName(marketplaces, query, m => `${m.name} ${m.source}`);
 }
 
 /** Alphabetical by name; query matches name, description, or source. */
 export function filterTemplates(templates: readonly RpcPromptTemplateInfo[], query: string): RpcPromptTemplateInfo[] {
-	const rows = [...templates].sort((a, b) => a.name.localeCompare(b.name));
-	const q = query.trim().toLowerCase();
-	if (!q) return rows;
-	return rows.filter(t => `${t.name} ${t.description} ${t.source}`.toLowerCase().includes(q));
+	return filterByName(templates, query, t => `${t.name} ${t.description} ${t.source}`);
 }

@@ -1,13 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { readTranscriptSnapshot } from "../../lib/transcript-snapshot";
+import { causeMessage } from "./panel-hooks";
 import type { SubagentTranscriptState } from "./use-subagent-transcript";
 
 /**
- * A stored session's transcript read from its journal (`sessions.messages`: this computer's, or the paired host's),
- * not through a tab. It paints the last transcript this computer kept of the session at once when it has one (the
- * snapshot of a tab that showed it; a first visit, or a host's session never opened here, shows the transcript's
- * static skeleton) and replaces it in place with the read. A change of `version` reads it again (a session that ran
- * on meanwhile).
+ * Reads a stored session's transcript from its journal (`sessions.messages`), painting any
+ * cached snapshot immediately and replacing it once loaded. Bumping `version` re-reads it.
  */
 export function useStoredTranscript(
 	sessionPath: string,
@@ -29,15 +27,11 @@ export function useStoredTranscript(
 			},
 			cause => {
 				if (mine === generation.current)
-					setState(prev => ({
-						...prev,
-						loading: false,
-						error: cause instanceof Error ? cause.message : String(cause),
-					}));
+					setState(prev => ({ ...prev, loading: false, error: causeMessage(cause) }));
 			},
 		);
 	}, [sessionPath, device]);
-	// biome-ignore lint/correctness/useExhaustiveDependencies: `version` only asks for the read again.
+	// biome-ignore lint/correctness/useExhaustiveDependencies: `version` only triggers a re-read.
 	useEffect(() => {
 		load();
 		return () => {
