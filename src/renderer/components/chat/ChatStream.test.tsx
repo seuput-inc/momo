@@ -398,6 +398,12 @@ describe("streaming transcript visibility", () => {
 		expect(hasStreamingTranscriptContent(shell, ".", "…", new Map())).toBe(false);
 	});
 
+	it("does not allocate a row for repeated quiet markers in deltas or a full message", () => {
+		const text = "NO_REPLY\n\nNO_REPLY";
+		expect(hasStreamingTranscriptContent(shell, text, "", new Map())).toBe(false);
+		expect(hasStreamingTranscriptContent(assistant([{ type: "text", text }]), "", "", new Map())).toBe(false);
+	});
+
 	it("shows a tool-only turn as soon as its live tool starts", () => {
 		expect(
 			hasStreamingTranscriptContent(
