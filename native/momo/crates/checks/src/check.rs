@@ -1558,6 +1558,7 @@ fn stop_tree(pid: u32) {
     #[cfg(unix)]
     {
         crate::sys::signal_group(pid, libc::SIGTERM);
+        crate::sys::signal_group(pid, libc::SIGCONT);
         std::thread::sleep(crate::watch::GRACE);
         crate::sys::signal_group(pid, libc::SIGKILL);
     }
@@ -1597,7 +1598,14 @@ fn run_command(
     let said = std::sync::Mutex::new(said);
     let mut volumes = heavy::Volumes::of_work(cwd, argv, &|k| env.get(k).cloned());
     volumes.paths.push(rt.store.dir.clone());
-    let watch = crate::watch::Watch::start(
+    #[cfg(unix)]
+    let pause_control = Some(crate::watch::PauseControl {
+        pause: Box::new(move || crate::sys::signal_group(pid, libc::SIGSTOP)),
+        resume: Box::new(move || crate::sys::signal_group(pid, libc::SIGCONT)),
+    });
+    #[cfg(not(unix))]
+    let pause_control = None;
+    let watch = crate::watch::Watch::start_with_pause(
         volumes,
         None,
         move |line| {
@@ -1606,6 +1614,7 @@ fn run_command(
             }
         },
         Some(Box::new(move || stop_tree(pid))),
+        pause_control,
     );
     let capped = std::sync::Arc::new(crate::watch::Capped::new(log));
     let mut pumps = Vec::new();
@@ -1638,6 +1647,7 @@ fn run_command(
     }
     let cut = capped.finish();
     let stopped_for_disk = watch.stopped_for_disk();
+    let stopped_for_memory = watch.stopped_for_memory();
     drop(watch);
     if cut > 0 {
         rt.say(&format!(
@@ -1647,6 +1657,10 @@ fn run_command(
     }
     if stopped_for_disk {
         let why = "the command was stopped because the disk was nearly full; what it recorded before stays";
+        rt.say(why);
+        rt.resource_stop = Some(why.into());
+    } else if stopped_for_memory {
+        let why = "the command was stopped because memory pressure stayed critical; what it recorded before stays";
         rt.say(why);
         rt.resource_stop = Some(why.into());
     }

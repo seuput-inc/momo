@@ -232,6 +232,9 @@ pub struct TabInput {
     /// Opened by another agent/bot rather than directly by the user.
     #[serde(default)]
     pub agent_owned: bool,
+    /// Whether an agent-owned worker has completed its `done`/`review` report and settled all dispatches.
+    #[serde(default)]
+    pub worker_done: bool,
     /// Execution backend for this tab (`None` defaults to `BackendId::Omp`).
     #[serde(default)]
     pub backend: Option<BackendId>,
@@ -442,7 +445,7 @@ impl HibernateEngine {
         let footprints = sample.idle_footprints(
             tabs.iter()
                 .filter(|tab| {
-                    Self::static_block(tab).is_none()
+                    Self::static_block(tab, short).is_none()
                         && tab.backend.map_or(BackendKind::Omp, BackendId::kind) == BackendKind::Omp
                 })
                 .filter_map(|tab| tab.pid),
@@ -465,7 +468,7 @@ impl HibernateEngine {
                 self.hibernated.remove(&tab.tab_id);
             }
 
-            if let Some(reason) = Self::static_block(tab) {
+            if let Some(reason) = Self::static_block(tab, short) {
                 self.quiet_since.remove(&tab.tab_id);
                 evaluations.push(TabEvaluation {
                     tab_id: tab.tab_id.clone(),
@@ -526,7 +529,7 @@ impl HibernateEngine {
 
             let since = *self.quiet_since.entry(tab.tab_id.clone()).or_insert(now_ms);
             let quiet_ms = now_ms.saturating_sub(since);
-            let trigger = self.evict_reason(quiet_ms, short, critical, over_cap > 0);
+            let trigger = self.evict_reason(tab, quiet_ms, short, critical, over_cap > 0);
             match trigger {
                 Some(reason) => {
                     evaluations.push(TabEvaluation {
@@ -608,7 +611,7 @@ impl HibernateEngine {
         }
     }
 
-    fn static_block(tab: &TabInput) -> Option<BlockReason> {
+    fn static_block(tab: &TabInput, under_pressure: bool) -> Option<BlockReason> {
         if tab.supports_hibernation == Some(false) {
             return Some(BlockReason::UnsupportedBackend);
         }
@@ -636,7 +639,9 @@ impl HibernateEngine {
         if tab.pending_work {
             return Some(BlockReason::PendingWork);
         }
-        if tab.agent_owned {
+        // Under memory pressure (`warn`/`critical` or low headroom), a worker that has completed its `done` report
+        // yields its RAM immediately instead of staying pinned by `AgentOwned`.
+        if tab.agent_owned && !(tab.worker_done && under_pressure) {
             return Some(BlockReason::AgentOwned);
         }
         if tab.quiet == Some(false) {
@@ -660,11 +665,21 @@ impl HibernateEngine {
 
     fn evict_reason(
         &self,
+        tab: &TabInput,
         quiet_ms: u64,
         short: bool,
         critical: bool,
         over_cap: bool,
     ) -> Option<EvictReason> {
+        if tab.agent_owned && tab.worker_done {
+            if critical {
+                return Some(EvictReason::CriticalPressure);
+            }
+            if short {
+                return Some(EvictReason::MemoryPressure);
+            }
+            return None;
+        }
         if critical && quiet_ms >= self.policy.critical_quiet_ms {
             return Some(EvictReason::CriticalPressure);
         }
@@ -1867,6 +1882,88 @@ mod tests {
                 .as_ref()
                 .map(|h| h.native_id.as_str()),
             Some("direct:j-1")
+        );
+    }
+
+    #[test]
+    fn done_idle_worker_stays_protected_when_healthy_and_hibernates_immediately_under_pressure() {
+        let mut engine = HibernateEngine::new(HibernatePolicy {
+            proactive_quiet_ms: Some(10_000),
+            pressure_quiet_ms: 5 * 60_000,
+            critical_quiet_ms: 60_000,
+            max_resident_tabs: None,
+            ..HibernatePolicy::default()
+        });
+        let done_worker = TabInput {
+            agent_owned: true,
+            worker_done: true,
+            ..quiet_tab("worker-done", 101)
+        };
+        let active_worker = TabInput {
+            agent_owned: true,
+            worker_done: false,
+            ..quiet_tab("worker-active", 102)
+        };
+        let tabs = vec![done_worker, active_worker];
+        let sample = posix_sample(&[(101, 450 << 20), (102, 500 << 20)], &[1]);
+
+        // Under healthy normal memory, both agent-owned workers remain protected.
+        let healthy = reading(12, Pressure::Normal);
+        let p0 = engine.evaluate(0, Some(&healthy), &tabs, &sample);
+        assert!(p0.evict.is_empty());
+        assert_eq!(
+            p0.evaluations[0].eligibility,
+            TabEligibility::Blocked {
+                reason: BlockReason::AgentOwned
+            }
+        );
+
+        // Under Warn memory pressure, the done child-free worker hibernates immediately (0 ms wait),
+        // while the unsettled active worker remains protected by AgentOwned.
+        let warn = reading(4, Pressure::Warn);
+        let p_warn = engine.evaluate(5_000, Some(&warn), &tabs, &sample);
+        assert_eq!(p_warn.evict.len(), 1);
+        assert_eq!(p_warn.evict[0].tab_id, "worker-done");
+        assert_eq!(p_warn.evict[0].reason, EvictReason::MemoryPressure);
+        assert_eq!(
+            p_warn
+                .evaluations
+                .iter()
+                .find(|e| e.tab_id == "worker-active")
+                .unwrap()
+                .eligibility,
+            TabEligibility::Blocked {
+                reason: BlockReason::AgentOwned
+            }
+        );
+
+        // Under Critical pressure, a done worker hibernates immediately with CriticalPressure.
+        let mut crit_engine = HibernateEngine::new(HibernatePolicy::default());
+        let crit = reading(1, Pressure::Critical);
+        let p_crit = crit_engine.evaluate(1_000, Some(&crit), &tabs, &sample);
+        assert_eq!(p_crit.evict.len(), 1);
+        assert_eq!(p_crit.evict[0].tab_id, "worker-done");
+        assert_eq!(p_crit.evict[0].reason, EvictReason::CriticalPressure);
+    }
+
+    #[test]
+    fn done_worker_with_child_processes_stays_protected_even_under_critical_pressure() {
+        let mut engine = HibernateEngine::new(HibernatePolicy::default());
+        let done_worker = TabInput {
+            agent_owned: true,
+            worker_done: true,
+            ..quiet_tab("worker-with-child", 201)
+        };
+        let sample = posix_sample(&[(201, 600 << 20)], &[1, 201]);
+        let crit = reading(1, Pressure::Critical);
+
+        let pass = engine.evaluate(1_000, Some(&crit), &[done_worker], &sample);
+        assert!(pass.evict.is_empty());
+        assert_eq!(
+            pass.evaluations[0].eligibility,
+            TabEligibility::Blocked {
+                reason: BlockReason::HasChildProcesses
+            }
         );
     }
 }
