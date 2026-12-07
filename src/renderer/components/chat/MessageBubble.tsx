@@ -14,6 +14,7 @@ import { AnsiText, hasAnsi } from "../../lib/ansi";
 import { idleChunk } from "../../lib/chunk-load";
 import { compactionDoneKey, compactionTook } from "../../lib/compaction-action";
 import { handToComposer } from "../../lib/composer-handoff";
+import { useDisplayPreference } from "../../lib/display-preferences";
 import { basename, cx, extractResultImage, formatDuration, uiLocale } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { MarkdownRenderer } from "../../lib/markdown";
@@ -54,10 +55,12 @@ import { type PromptFile, PromptFiles, ReplyFiles } from "./ReplyFiles";
 import { isRestartNote, RestartNote } from "./RestartNote";
 import { ReasoningRow, reasoningDisclosureKey } from "./reasoning/ReasoningRow";
 import { MessageTimestamp } from "./rows/MessageTimestamp";
+import { TurnMeta } from "./rows/TurnMeta";
 import { TodoReminderNote } from "./TodoReminderNote";
 import { TurnErrorNotice } from "./TurnErrorNotice";
 import { parseTodoReminder } from "./todo-reminder";
-import { UsageRow } from "./UsageRow";
+import type { TurnUsage } from "./turn-usage";
+import { readUsage, UsageRow } from "./UsageRow";
 import { useFindMatches } from "./viewport/find-query";
 import { isSilentAbort } from "./work/work-turn";
 
@@ -73,6 +76,8 @@ export interface MessageBubbleProps {
 	clockRepeats?: boolean;
 	/** The transcript's newest reply: its actions stay in view, as Orca's latest response keeps its controls. */
 	latestResponse?: boolean;
+	/** This reply ends a finished turn: the model and tokens of the whole turn, drawn under it (`turnUsageRows`). */
+	turnUsage?: TurnUsage;
 }
 
 /** Stock's own name of a compaction method: an engineer's fact, read behind the card's Details. */
@@ -633,9 +638,11 @@ export const MessageBubble = memo(function MessageBubble({
 	reaction,
 	clockRepeats = false,
 	latestResponse = false,
+	turnUsage,
 	runningIndicator = "spinner",
 }: MessageBubbleProps) {
 	const t = useT();
+	const showTokenUsage = useDisplayPreference("showTokenUsage");
 	const rpc = useTabRpc();
 	const tabId = useRuntimeTabId();
 	const [branching, setBranching] = useState(false);
@@ -974,6 +981,8 @@ export const MessageBubble = memo(function MessageBubble({
 						</div>
 					)}
 				<UsageRow message={message} />
+				{/* Nothing is said twice: where the detailed row above is on and has this reply's figures, it is the line. */}
+				{turnUsage && !compactChrome && !(showTokenUsage && readUsage(message)) && <TurnMeta usage={turnUsage} />}
 			</div>
 			{!compactChrome && (
 				<MessageActions
