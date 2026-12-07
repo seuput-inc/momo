@@ -7,6 +7,7 @@
 import { create } from "zustand";
 import type { OmpUpdateState } from "../../shared/omp-update";
 import { translate } from "../lib/i18n";
+import { ensureSnapshot, mirrorState } from "./state-mirror";
 import { toastError } from "./toast";
 
 interface OmpUpdateStore {
@@ -19,36 +20,22 @@ interface OmpUpdateStore {
 	reset: () => void;
 }
 
-let unsubscribe: (() => void) | null = null;
-
 export const useOmpUpdateStore = create<OmpUpdateStore>()((set, get) => ({
 	state: null,
 	loading: false,
-	load: async () => {
-		set({ loading: true });
-		try {
-			unsubscribe ??= window.omp.ompUpdate.onState(state => set({ state }));
-			set({ state: await window.omp.ompUpdate.getState() });
-		} catch {
-			// The row stays on its checking text; the next open reads again.
-		} finally {
-			set({ loading: false });
-		}
-	},
-	ensureLoaded: () => {
-		const { state, loading, load } = get();
-		if (state === null && !loading) void load();
-	},
+	// The row stays on its checking text after a failed first read.
+	...mirrorState(
+		() => window.omp.ompUpdate,
+		state => set({ state }),
+		() => set({ state: null, loading: false }),
+		loading => set({ loading }),
+	),
+	ensureLoaded: () => ensureSnapshot(get()),
 	updateNow: async () => {
 		try {
 			await window.omp.ompUpdate.now();
 		} catch (error) {
 			toastError({ title: translate("ompUpdate.nowFailed"), error });
 		}
-	},
-	reset: () => {
-		unsubscribe?.();
-		unsubscribe = null;
-		set({ state: null, loading: false });
 	},
 }));

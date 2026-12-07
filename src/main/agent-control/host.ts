@@ -10,6 +10,7 @@ import { randomUUID } from "node:crypto";
 
 import { access } from "node:fs/promises";
 import { basename, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
+import { A2UI_MCP_TOOL } from "../../../resources/gui-bridge/modes/a2ui-contracts";
 import type { AutopilotAction, AutopilotStatus } from "../../../resources/gui-bridge/modes/autopilot-contracts";
 import { isWithinSessionsRoot } from "../../../resources/gui-bridge/stock-helper/session-path";
 import { ipcBackendsEqual } from "../../shared/account-channels";
@@ -940,7 +941,7 @@ export class AgentControlRuntime {
 	async run(
 		win: ClientWindow | undefined,
 		callerTabId: string,
-		tool: AgentControlToolName,
+		tool: AgentControlToolName | typeof A2UI_MCP_TOOL,
 		args: unknown,
 		call?: { id: string; resent?: boolean; sidecar?: SidecarLike },
 	): Promise<ToolOutcome> {
@@ -982,7 +983,8 @@ export class AgentControlRuntime {
 	 * `run`, with the caller standing in for a tab (`outsideCaller`). It acts through the app's front window.
 	 */
 	async runSocketCaller(caller: OutsideCaller, tool: string, args: unknown): Promise<ToolOutcome> {
-		if (!isAgentControlTool(tool)) return { text: `There is no Momo control tool "${tool}".`, isError: true };
+		if (!isAgentControlTool(tool) && tool !== A2UI_MCP_TOOL)
+			return { text: `There is no Momo control tool "${tool}".`, isError: true };
 		if (caller.localSession) {
 			const sidecar = this.#deps.pool.sidecarOf(caller.id);
 			const win = this.#win(caller.id);

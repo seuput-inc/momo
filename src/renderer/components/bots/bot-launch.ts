@@ -66,6 +66,16 @@ export const useBotDialogs = create<BotDialogsStore>()(set => ({
 
 export const openBotDialog = (dialog: BotDialog): void => useBotDialogs.getState().open(dialog);
 
+/**
+ * A `.catch` that toasts the failure under `title`. Here, beside the sidebar's bot actions on the first screen, so the
+ * bot surfaces' kit (`bot-kit.tsx`, which re-exports it) adds nothing there.
+ */
+export const toastFailure =
+	(title: string) =>
+	(error: unknown): void => {
+		toastError({ title, error });
+	};
+
 export type LaunchStep = "pending" | "running" | "done" | "failed" | "skipped";
 
 /** The new bot's first screen: its home chat's tab opening (its first message is the core's, read from the bot). */
@@ -94,10 +104,6 @@ export function importKickoff(source: BotImportPick): string {
 	].join("\n");
 }
 
-/** What the owner pastes into the old bot when its app is not found on this computer. */
-export const IMPORT_EXPORT_PROMPT =
-	"Save who you are, what you remember and your skills as plain files in a new folder named <your name>-export in my Downloads folder: SOUL.md (who you are and how you work), MEMORY.md (one fact per line), and skills/<name>/SKILL.md for each skill. Leave out keys, tokens and passwords. Reply with the folder's path.";
-
 /** Resolves with the bot once `ready` says so of the state (60 s at most), else null. */
 function whenBot(target: Bot, ready: (bot: Bot) => boolean): Promise<Bot | null> {
 	const { promise, resolve } = Promise.withResolvers<Bot | null>();
@@ -125,12 +131,7 @@ export function retryKickoff(botId: string): Promise<void> {
 	return useBotsStore
 		.getState()
 		.command({ action: "kickoff", id: botId, asked: true })
-		.then(
-			() => undefined,
-			(error: unknown) => {
-				toastError({ title: translate("bots.first.retryFailed"), error });
-			},
-		);
+		.then(() => undefined, toastFailure(translate("bots.first.retryFailed")));
 }
 
 /** Saves a template's routines, off, waking the bot's home chat (so they run as the bot, in its chat). */
@@ -201,9 +202,7 @@ export async function createBot(draft: NewBotDraft): Promise<Bot> {
 	}
 	noteLaunch(bot.id, { tabId, start: "done" });
 	if (template && !draft.device)
-		void saveRoutines(bot, template.template).catch((error: unknown) =>
-			toastError({ title: translate("bots.settings.saveFailed"), error }),
-		);
+		void saveRoutines(bot, template.template).catch(toastFailure(translate("bots.settings.saveFailed")));
 	const handOver = draft.handOver;
 	if (handOver)
 		void whenBot(bot, known => known.home !== null).then(homed =>
@@ -211,7 +210,7 @@ export async function createBot(draft: NewBotDraft): Promise<Bot> {
 				? useBotsStore
 						.getState()
 						.command({ action: "handTo", id: homed.id, session: handOver.tabId, text: handOver.text })
-						.catch((error: unknown) => toastError({ title: translate("bots.hand.failed"), error }))
+						.catch(toastFailure(translate("bots.hand.failed")))
 				: undefined,
 		);
 	return bot;
