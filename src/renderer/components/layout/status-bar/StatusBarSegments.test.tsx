@@ -183,7 +183,7 @@ describe("the desktop status bar", () => {
 		expect(panel?.querySelector("[data-resources-memory]")).not.toBeNull();
 		// This computer's row: memory in use of the machine's and what Momo holds, all from the read.
 		const machine = panel?.querySelector("[data-resources-machine='local']");
-		expect(machine?.querySelector("[data-resources-ram]")?.textContent).toBe("10.6 GB / 16.0 GB");
+		expect(machine?.querySelector("[data-resources-ram]")?.textContent).toBe("10.6/16 GB");
 		expect(machine?.querySelector("[data-resources-momo]")?.textContent).toBe("2.9 GB");
 		// The provider CLI chat (a `claude` lane, no omp) is listed under its workspace and goes to its tab.
 		const workspace = panel?.querySelector<HTMLElement>(

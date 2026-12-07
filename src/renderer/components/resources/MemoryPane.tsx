@@ -100,6 +100,12 @@ export function memoryParts(
 }
 
 const FIGURE = "shrink-0 text-right font-mono text-sc-xs tabular-nums";
+const GIB = 1024 ** 3;
+/** Memory in use of the machine's, in one unit: `10.6/16 GB`. */
+export function inUseOf(used: number, total: number): string {
+	if (total < GIB) return `${formatBytes(used)} / ${formatBytes(total)}`;
+	return `${(used / GIB).toFixed(1)}/${Math.round(total / GIB)} GB`;
+}
 const percent = (value: number | null | undefined) =>
 	value === null || value === undefined ? "—" : value > 0 && value < 1 ? "<1%" : `${Math.round(value)}%`;
 
@@ -137,10 +143,7 @@ function MachineRow({
 		<li data-resources-machine={id} data-state={offline ? "offline" : resources ? "read" : "unread"}>
 			<Button
 				aria-pressed={onSelect ? selected : undefined}
-				className={cx(
-					"h-auto w-full flex-col items-stretch! gap-1 rounded-none border-l px-2 py-1.5 font-normal",
-					selected ? "border-(--sc-accent)" : "border-transparent",
-				)}
+				className={cx("relative h-auto w-full flex-col items-stretch! gap-1 rounded-none px-2 py-1.5 font-normal")}
 				disabled={offline || !onSelect}
 				onClick={onSelect}
 				size="sm"
@@ -151,9 +154,13 @@ function MachineRow({
 				}
 				variant="ghost"
 			>
+				{selected && onSelect && (
+					<span aria-hidden className="absolute inset-y-1 left-0 w-0.5 bg-(--sc-accent)" data-resources-picked />
+				)}
 				<span className="flex items-center gap-2">
 					<StatusDot decorative ring={offline} tone={offline ? "neutral" : "success"} />
 					<span
+						title={name}
 						className={cx(
 							"min-w-0 flex-1 truncate text-left text-sc-sm",
 							offline
@@ -170,13 +177,13 @@ function MachineRow({
 						<span className="shrink-0 text-sc-xs text-(--sc-text-muted)">{t("resources.offline")}</span>
 					) : (
 						<>
-							<span className={cx(FIGURE, "w-10 text-(--sc-text-secondary)")} data-resources-cpu>
+							<span className={cx(FIGURE, "w-9 text-(--sc-text-secondary)")} data-resources-cpu>
 								{percent(resources?.cpuPercent)}
 							</span>
-							<span className={cx(FIGURE, "w-[8.25rem] text-(--sc-text-secondary)")} data-resources-ram>
-								{parts ? `${formatBytes(system - parts.free)} / ${formatBytes(system)}` : "—"}
+							<span className={cx(FIGURE, "w-[5.75rem] text-(--sc-text-secondary)")} data-resources-ram>
+								{parts ? inUseOf(system - parts.free, system) : "—"}
 							</span>
-							<span className={cx(FIGURE, "w-16 text-(--sc-text)")} data-resources-momo>
+							<span className={cx(FIGURE, "w-14 text-(--sc-text)")} data-resources-momo>
 								{resources ? formatBytes(resources.momoBytes) : "—"}
 							</span>
 						</>
@@ -408,9 +415,9 @@ export function MemoryPane({
 				className="flex items-center gap-2 border-b border-(--sc-line) px-2 pb-1 text-sc-xs text-(--sc-text-muted)"
 			>
 				<span className="flex-1">{t("resources.computer")}</span>
-				<span className="w-10 text-right">CPU</span>
-				<span className="w-[8.25rem] text-right">{t("resources.tab.memory")}</span>
-				<span className="w-16 text-right">Momo</span>
+				<span className="w-9 text-right">CPU</span>
+				<span className="w-[5.75rem] text-right">{t("resources.tab.memory")}</span>
+				<span className="w-14 text-right">Momo</span>
 			</li>
 			<MachineRow
 				id="local"

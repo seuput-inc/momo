@@ -47,7 +47,10 @@ const sessions = {
 		view === "workspaces"
 			? workspaceUse()
 			: typeof view === "object" && view !== null && "machine" in view
-				? hostUse((view as { device: string }).device, (view as { detail?: boolean }).detail === true)
+				? hostUse(
+						(view as unknown as { device: string }).device,
+						(view as unknown as { detail?: boolean }).detail === true,
+					)
 				: space((view as { scan?: boolean } | undefined)?.scan === true),
 	),
 };
@@ -107,7 +110,7 @@ describe("Resources popover › Memory", () => {
 		expect(workspaces).toEqual(["/work/momo", "/Users/me/.omp/wt/momo-settings-dark-mode", "/work/website"]);
 		expect(all("[data-resource-app]")).toHaveLength(1);
 		expect(all("[data-resource-closed]")).toHaveLength(1);
-		expect(document.body.textContent).toContain("/ 16.0 GB");
+		expect(document.body.textContent).toContain("/16 GB");
 		expect(all("[data-resource-group]")).toHaveLength(2);
 		await click(all("[data-resource-group] button")[0]);
 		expect(all("[data-resource-workspace]")).toHaveLength(1);
@@ -164,7 +167,7 @@ describe("Resources popover › Memory", () => {
 		const row = all("[data-resources-machine='local']")[0];
 		expect(row.getAttribute("data-state")).toBe("read");
 		expect(row.querySelector("[data-resources-cpu]")?.textContent).toMatch(/^\d+%$/);
-		expect(row.querySelector("[data-resources-ram]")?.textContent).toBe("10.6 GB / 16.0 GB");
+		expect(row.querySelector("[data-resources-ram]")?.textContent).toBe("10.6/16 GB");
 		expect(row.querySelector("[data-resources-momo]")?.textContent).toBe("2.9 GB");
 		expect(row.querySelector("button")?.getAttribute("title")).toBe("Momo 2.9 GB · Other 7.7 GB · Free 5.4 GB");
 		// Alone, it is nothing to pick.
@@ -347,7 +350,7 @@ describe("Resources popover › Memory", () => {
 			"unread",
 		]);
 		const host = all("[data-resources-machine='pc-b']")[0];
-		expect(host.querySelector("[data-resources-ram]")?.textContent).toBe("23.5 GB / 64.0 GB");
+		expect(host.querySelector("[data-resources-ram]")?.textContent).toBe("23.5/64 GB");
 		expect(all("[data-resources-machine='pc-c']")[0].textContent).toBe("Old laptopOffline");
 		expect(all("[data-resources-machine='pc-c'] button")[0].hasAttribute("disabled")).toBe(true);
 		expect(all("[data-resources-machine='pc-d'] [data-resources-momo]")[0].textContent).toBe("—");
