@@ -1,11 +1,6 @@
-import { useTabRpc } from "../../lib/tab-rpc";
-import { useRuntimeTabId } from "../../stores/session-runtime-context";
 /**
- * Handoff dialog: explains the handoff flow, collects optional custom
- * instructions, and calls rpc.handoff(instructions?) — the agent summarizes
- * this session into a handoff document and opens a new session carrying that
- * context (the current session is preserved). Mirrors the TUI /handoff guard:
- * unavailable while the agent is streaming, with the reason shown inline.
+ * Handoff dialog: collects optional custom instructions, summarizes the session
+ * via rpc.handoff, and forks into a new session carrying the handoff context.
  */
 
 import { useEffect, useRef, useState } from "react";
@@ -13,25 +8,24 @@ import { hydrateSession, hydrateTabSession } from "../../hooks/use-rpc-events";
 import { type InlineFailure, inlineFailure } from "../../lib/error-detail";
 import { useT } from "../../lib/i18n";
 import { abortActiveTurn, runManualMaintenance } from "../../lib/messages";
+import { useTabRpc } from "../../lib/tab-rpc";
 import { useForkHandoffStore } from "../../stores/fork-handoff";
 import { useSessionStore } from "../../stores/session";
+import { useRuntimeTabId } from "../../stores/session-runtime-context";
 import { toast } from "../../stores/toast";
-import { Banner, Button, ErrorDetail, Modal, Spinner, TextArea } from "../common";
-
-interface HandoffResult {
-	savedPath?: string;
-}
+import { Banner, ErrorDetail, Modal, Spinner, TextArea } from "../common";
+import { DialogFooterActions } from "./picker-shell";
 
 export function HandoffDialog() {
 	const tabRpc = useTabRpc();
 	const originTabId = useRuntimeTabId();
-	const sessionId = useSessionStore(state => state.sessionId);
+	const sessionId = useSessionStore(s => s.sessionId);
 	const t = useT();
-	const open = useForkHandoffStore(state => state.handoffDialogOpen);
-	const close = useForkHandoffStore(state => state.closeHandoffDialog);
-	const isStreaming = useSessionStore(state => state.isStreaming);
-	const messageCount = useSessionStore(state => state.messageCount);
-	const sidecarReady = useSessionStore(state => state.status) === "ready";
+	const open = useForkHandoffStore(s => s.handoffDialogOpen);
+	const close = useForkHandoffStore(s => s.closeHandoffDialog);
+	const isStreaming = useSessionStore(s => s.isStreaming);
+	const messageCount = useSessionStore(s => s.messageCount);
+	const sidecarReady = useSessionStore(s => s.status) === "ready";
 
 	const [prepared, setPrepared] = useState<{ sessionId: string; savedPath?: string; forkAttempted?: boolean } | null>(
 		null,
@@ -39,6 +33,7 @@ export function HandoffDialog() {
 	const [stage, setStage] = useState<"summary" | "fork">("summary");
 	const [instructions, setInstructions] = useState("");
 	const [running, setRunning] = useState(false);
+	const [cancelling, setCancelling] = useState(false);
 	const [error, setError] = useState<InlineFailure | null>(null);
 	const textRef = useRef<HTMLTextAreaElement>(null);
 
@@ -50,14 +45,8 @@ export function HandoffDialog() {
 		requestAnimationFrame(() => textRef.current?.focus());
 	}, [open]);
 
-	// Generating the handoff document can be cancelled (stock abortCompaction, as Esc does in the
-	// TUI); once the new session is being created, dismissal waits for it.
-	const [cancelling, setCancelling] = useState(false);
 	const requestClose = () => {
-		if (!running) {
-			close();
-			return;
-		}
+		if (!running) return close();
 		if (stage !== "summary" || cancelling) return;
 		setCancelling(true);
 		void abortActiveTurn(tabRpc, originTabId, "handoff");
@@ -68,6 +57,7 @@ export function HandoffDialog() {
 		: messageCount === 0
 			? t("handoff.blockedEmpty")
 			: null;
+	const hydrate = () => (originTabId ? hydrateTabSession(originTabId) : hydrateSession());
 
 	const submit = async () => {
 		if (!sidecarReady || running || blockedReason !== null) return;
@@ -75,57 +65,39 @@ export function HandoffDialog() {
 		setCancelling(false);
 		setError(null);
 		try {
-			const trimmed = instructions.trim();
 			let result = prepared?.sessionId === sessionId ? prepared : null;
 			if (!result) {
 				setStage("summary");
 				const { response, cancelled } = await runManualMaintenance(
 					"handoff",
-					() => tabRpc.handoff(trimmed.length > 0 ? trimmed : undefined),
+					() => tabRpc.handoff(instructions.trim() || undefined),
 					originTabId,
 				);
-				// null data = the agent-side handoff was cancelled.
 				if (cancelled || (response.success && response.data == null)) {
 					close();
-					toast({ variant: "info", message: t("handoff.cancelled") });
-					return;
+					return void toast({ variant: "info", message: t("handoff.cancelled") });
 				}
-				if (!response.success) {
-					setError(inlineFailure(response, t("handoff.failed")));
-					return;
-				}
-				const handoffResult = response.data as HandoffResult;
-				result = { ...handoffResult, sessionId };
+				if (!response.success) return setError(inlineFailure(response, t("handoff.failed")));
+				result = { ...(response.data as { savedPath?: string }), sessionId };
 				setPrepared(result);
 			}
 			if (result.forkAttempted) {
 				const current = await tabRpc.getState();
-				if (!current.success) {
-					setError(inlineFailure(current, t("handoff.forkFailed")));
-					return;
-				}
+				if (!current.success) return setError(inlineFailure(current, t("handoff.forkFailed")));
 				if ((current.data as { sessionId?: string }).sessionId !== result.sessionId) {
-					if (originTabId) await hydrateTabSession(originTabId);
-					else await hydrateSession();
+					await hydrate();
 					setPrepared(null);
 					close();
-					toast({ variant: "info", message: t("handoff.sessionChanged") });
-					return;
+					return void toast({ variant: "info", message: t("handoff.sessionChanged") });
 				}
 			}
 			setPrepared({ ...result, forkAttempted: true });
 			setStage("fork");
 			const fork = await tabRpc.fork();
-			if (!fork.success) {
-				setError(inlineFailure(fork, t("handoff.forkFailed")));
-				return;
-			}
-			if ((fork.data as { cancelled?: boolean } | undefined)?.cancelled) {
-				setError({ message: t("handoff.cancelled") });
-				return;
-			}
-			if (originTabId) await hydrateTabSession(originTabId);
-			else await hydrateSession();
+			if (!fork.success) return setError(inlineFailure(fork, t("handoff.forkFailed")));
+			if ((fork.data as { cancelled?: boolean } | undefined)?.cancelled)
+				return setError({ message: t("handoff.cancelled") });
+			await hydrate();
 			setPrepared(null);
 			close();
 			toast({
@@ -142,32 +114,23 @@ export function HandoffDialog() {
 
 	return (
 		<Modal
-			open={open}
-			onClose={requestClose}
-			title={t("handoff.title")}
-			size="md"
 			footer={
-				<>
-					<Button
-						disabled={running && (stage !== "summary" || cancelling)}
-						onClick={requestClose}
-						type="button"
-						variant="ghost"
-					>
-						{t("common.cancel")}
-					</Button>
-					<Button
-						disabled={blockedReason !== null || !sidecarReady}
-						loading={running}
-						onClick={() => void submit()}
-						disabledReason={blockedReason ?? (!sidecarReady ? t("sidecar.notResponding") : undefined)}
-						type="button"
-						variant="primary"
-					>
-						{t(prepared?.sessionId === sessionId ? "handoff.retryFork" : "handoff.start")}
-					</Button>
-				</>
+				<DialogFooterActions
+					cancelProps={{ disabled: running && (stage !== "summary" || cancelling) }}
+					onCancel={requestClose}
+					submitLabel={t(prepared?.sessionId === sessionId ? "handoff.retryFork" : "handoff.start")}
+					submitProps={{
+						disabled: blockedReason !== null || !sidecarReady,
+						disabledReason: blockedReason ?? (!sidecarReady ? t("sidecar.notResponding") : undefined),
+						loading: running,
+						onClick: () => void submit(),
+					}}
+				/>
 			}
+			onClose={requestClose}
+			open={open}
+			size="md"
+			title={t("handoff.title")}
 		>
 			<div className="flex flex-col gap-3">
 				<TextArea
@@ -176,7 +139,7 @@ export function HandoffDialog() {
 					hint={t("handoff.instructionsHint")}
 					label={t("handoff.instructionsLabel")}
 					maxLength={2000}
-					onChange={event => setInstructions(event.target.value)}
+					onChange={e => setInstructions(e.target.value)}
 					placeholder={t("handoff.instructionsPlaceholder")}
 					ref={textRef}
 					rows={3}
@@ -191,11 +154,13 @@ export function HandoffDialog() {
 				)}
 				{running && (
 					<Spinner
-						label={
+						label={t(
 							cancelling
-								? t("chat.compaction.cancelling")
-								: t(stage === "summary" ? "handoff.generating" : "handoff.creating")
-						}
+								? "chat.compaction.cancelling"
+								: stage === "summary"
+									? "handoff.generating"
+									: "handoff.creating",
+						)}
 						size="sm"
 					/>
 				)}

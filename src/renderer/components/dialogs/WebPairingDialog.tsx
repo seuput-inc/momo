@@ -1,9 +1,4 @@
-/**
- * Desktop-only approval of a new device (`mobileWeb.pairing.onRequest`), asked only while "Approve new devices on
- * this computer" is on: a device signed in to an allowed Tailscale account opened Mobile web and waits. The dialog
- * shows who asks (name, browser, Tailscale user, address), lets the user pick the access preset and answers
- * Approve or Decline (`pairing.respond`). Closing it declines. Requests queue; one that expires unanswered drops out.
- */
+/** Desktop-only approval dialog for new Mobile web / computer pairing requests. */
 import { useEffect, useState } from "react";
 import {
 	WEB_GRANT_PRESETS,
@@ -12,21 +7,11 @@ import {
 	webDeviceTier,
 } from "../../../shared/mobile-web";
 import { useT } from "../../lib/i18n";
-import { toastError } from "../../stores/toast";
-import { Button, Modal, Select } from "../common";
+import { Modal, Select } from "../common";
+import { DialogFooterActions, useBusyAction } from "./picker-shell";
 
 const PRESET_NAMES = Object.keys(WEB_GRANT_PRESETS) as WebGrantPreset[];
 
-function Detail({ label, value }: { label: string; value: string }) {
-	return (
-		<>
-			<dt className="text-(--sc-text-muted)">{label}</dt>
-			<dd className="min-w-0 break-words text-(--sc-text) select-text">{value}</dd>
-		</>
-	);
-}
-
-/** One request; mounted per request id, so its preset choice starts from what the request proposes. */
 function PairingRequestDialog({
 	request,
 	onAnswered,
@@ -37,43 +22,46 @@ function PairingRequestDialog({
 	const t = useT();
 	const proposed = webDeviceTier(request.grants);
 	const [tier, setTier] = useState<string>(proposed);
-	const [busy, setBusy] = useState(false);
+	const { busy, run } = useBusyAction();
 
-	const respond = async (approve: boolean) => {
-		setBusy(true);
-		const preset = PRESET_NAMES.find(name => name === tier);
-		try {
-			await window.omp.mobileWeb.pairing.respond({
-				id: request.id,
-				approve,
-				...(approve && preset ? { grants: [...WEB_GRANT_PRESETS[preset]] } : {}),
-			});
-		} catch (error) {
-			toastError({ title: t("mobileWeb.request.failed"), error });
-		} finally {
-			setBusy(false);
-			onAnswered(request.id);
-		}
-	};
+	const respond = (approve: boolean) =>
+		run(t("mobileWeb.request.failed"), async () => {
+			const preset = PRESET_NAMES.find(name => name === tier);
+			try {
+				await window.omp.mobileWeb.pairing.respond({
+					id: request.id,
+					approve,
+					...(approve && preset ? { grants: [...WEB_GRANT_PRESETS[preset]] } : {}),
+				});
+			} finally {
+				onAnswered(request.id);
+			}
+		});
 
 	const computer = request.kind === "computer";
+	const details: Array<[string, string | null | undefined]> = [
+		[t("mobileWeb.request.device"), request.name],
+		[!computer ? t("mobileWeb.request.browser") : "", !computer ? request.userAgent : undefined],
+		[t("mobileWeb.request.user"), request.tailscaleLogin],
+		[t("mobileWeb.request.address"), request.ip],
+	];
+
 	return (
 		<Modal
 			footer={
-				<>
-					<Button disabled={busy} onClick={() => void respond(false)} variant="secondary">
-						{t("mobileWeb.request.decline")}
-					</Button>
-					<Button
-						autoFocus
-						data-web-pairing-approve
-						loading={busy}
-						onClick={() => void respond(true)}
-						variant="primary"
-					>
-						{t("mobileWeb.request.approve")}
-					</Button>
-				</>
+				<DialogFooterActions
+					cancelLabel={t("mobileWeb.request.decline")}
+					cancelProps={{ disabled: busy }}
+					cancelVariant="secondary"
+					onCancel={() => void respond(false)}
+					submitLabel={t("mobileWeb.request.approve")}
+					submitProps={{
+						autoFocus: true,
+						"data-web-pairing-approve": "",
+						loading: busy,
+						onClick: () => void respond(true),
+					}}
+				/>
 			}
 			onClose={() => void respond(false)}
 			open
@@ -85,17 +73,20 @@ function PairingRequestDialog({
 			</div>
 			<div className="flex flex-col gap-3" data-web-pairing-request={request.id}>
 				<dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-sc-sm">
-					<Detail label={t("mobileWeb.request.device")} value={request.name} />
-					{!computer && <Detail label={t("mobileWeb.request.browser")} value={request.userAgent} />}
-					{request.tailscaleLogin && <Detail label={t("mobileWeb.request.user")} value={request.tailscaleLogin} />}
-					{request.ip && <Detail label={t("mobileWeb.request.address")} value={request.ip} />}
+					{details.map(([label, value]) =>
+						value ? (
+							<div className="contents" key={label}>
+								<dt className="text-(--sc-text-muted)">{label}</dt>
+								<dd className="min-w-0 break-words text-(--sc-text) select-text">{value}</dd>
+							</div>
+						) : null,
+					)}
 				</dl>
-				{/* A computer uses this one the way remote devices do (per-device limits, no access tiers). */}
 				{!computer && (
 					<Select
 						controlSize="sm"
 						label={t("mobileWeb.request.access")}
-						onChange={event => setTier(event.target.value)}
+						onChange={e => setTier(e.target.value)}
 						options={[
 							...PRESET_NAMES.map(name => ({ value: name, label: t(`mobileWeb.tier.${name}`) })),
 							...(proposed === "custom" ? [{ value: "custom", label: t("mobileWeb.tier.custom") }] : []),
@@ -109,10 +100,6 @@ function PairingRequestDialog({
 }
 
 export interface WebPairingDialogProps {
-	/**
-	 * Controlled pairing queue subscribed eagerly by the desktop host so one-shot requests arriving before this lazy
-	 * chunk finishes loading are never dropped. When omitted, the dialog subscribes on its own.
-	 */
 	requests?: readonly WebPairingRequest[];
 	onAnswered?: (id: string) => void;
 }
@@ -121,17 +108,15 @@ export function WebPairingDialog({ requests: controlled, onAnswered }: WebPairin
 	const [ownRequests, setOwnRequests] = useState<WebPairingRequest[]>([]);
 	useEffect(() => {
 		if (controlled !== undefined) return;
-		return window.omp.mobileWeb.pairing.onRequest(request =>
-			setOwnRequests(queue => [...queue.filter(entry => entry.id !== request.id), request]),
+		return window.omp.mobileWeb.pairing.onRequest(req =>
+			setOwnRequests(q => [...q.filter(e => e.id !== req.id), req]),
 		);
 	}, [controlled]);
-	const requests = controlled ?? ownRequests;
-	const current = requests[0];
-	// A request nobody answered in time is gone on main's side too (managed by the host in controlled mode).
+	const current = (controlled ?? ownRequests)[0];
 	useEffect(() => {
 		if (controlled !== undefined || !current) return;
 		const timer = window.setTimeout(
-			() => setOwnRequests(queue => queue.filter(entry => entry.id !== current.id)),
+			() => setOwnRequests(q => q.filter(e => e.id !== current.id)),
 			Math.max(0, current.expiresAt - Date.now()),
 		);
 		return () => window.clearTimeout(timer);
@@ -140,9 +125,7 @@ export function WebPairingDialog({ requests: controlled, onAnswered }: WebPairin
 	return (
 		<PairingRequestDialog
 			key={current.id}
-			onAnswered={id =>
-				onAnswered ? onAnswered(id) : setOwnRequests(queue => queue.filter(entry => entry.id !== id))
-			}
+			onAnswered={id => (onAnswered ? onAnswered(id) : setOwnRequests(q => q.filter(e => e.id !== id)))}
 			request={current}
 		/>
 	);
