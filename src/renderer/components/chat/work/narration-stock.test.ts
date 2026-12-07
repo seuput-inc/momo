@@ -8,6 +8,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
+import { bunBin } from "../../../../main/test-bun";
 import type { AgentMessage } from "../../../../shared/rpc-types";
 import { presentNarrationAsAnswer } from "./work-turn";
 
@@ -50,7 +51,7 @@ console.log(JSON.stringify(cases.map(message => presentNarrationAsAnswer(message
 `,
 			);
 			const stock = JSON.parse(
-				execFileSync("bun", [path.join(dir, "check.ts")], {
+				execFileSync(bunBin(), [path.join(dir, "check.ts")], {
 					encoding: "utf8",
 					env: { ...process.env, PI_CODING_AGENT_DIR: dir },
 					timeout: 30_000,

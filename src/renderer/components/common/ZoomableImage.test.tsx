@@ -169,7 +169,7 @@ describe("ZoomableImage", () => {
 		await click(container.querySelectorAll("[data-zoomable-image]")[1] ?? null);
 		const shown = () => viewer()?.querySelector("[data-image-viewer] img")?.getAttribute("alt");
 		expect(shown()).toBe("Picture b");
-		expect(viewer()?.textContent).toContain("2 of 3");
+		expect(viewer()?.textContent).toContain("2 / 3");
 		const next = () => viewer()?.querySelector('[aria-label="Next image"]') ?? null;
 		const press = async (name: string) =>
 			act(async () => {
@@ -204,9 +204,133 @@ describe("ZoomableImage", () => {
 		await click(container.querySelectorAll("[data-zoomable-image]")[1] ?? null);
 		const shown = () => viewer()?.querySelector("[data-image-viewer] img")?.getAttribute("alt");
 		expect(shown()).toBe("Second reply's screenshot");
-		expect(viewer()?.textContent).toContain("2 of 2");
+		expect(viewer()?.textContent).toContain("2 / 2");
 		await click(viewer()?.querySelector('[aria-label="Previous image"]') ?? null);
 		expect(shown()).toBe("First reply's chart");
+	});
+
+	it("shows a strip of thumbnails under a gallery: the one shown is marked and followed, a click jumps to another fitted", async () => {
+		const gallery = ["a", "b", "c", "d"].map(name => ({
+			src: `data:image/png;base64,${name}`,
+			alt: `Picture ${name}`,
+		}));
+		const followed: unknown[] = [];
+		Object.assign(HTMLElement.prototype, {
+			scrollIntoView(this: Element, options: unknown) {
+				followed.push([this.getAttribute("aria-label"), options]);
+			},
+		});
+		try {
+			await mount(<ZoomableImage {...gallery[0]} gallery={gallery} />);
+			await click(container.querySelector("[data-zoomable-image]"));
+			const thumbs = () => [...(viewer()?.querySelectorAll("[data-image-strip] [data-image-thumb]") ?? [])];
+			const current = () => thumbs().map(thumb => thumb.getAttribute("aria-current") === "true");
+			const shown = () => viewer()?.querySelector("[data-image-viewer] img")?.getAttribute("alt");
+			expect(thumbs().map(thumb => thumb.querySelector("img")?.getAttribute("src"))).toEqual(
+				gallery.map(image => image.src),
+			);
+			expect(current()).toEqual([true, false, false, false]);
+			// Actual size does not follow the picture to another one.
+			await click(viewer()?.querySelector("[data-image-viewer]") ?? null);
+			expect(viewer()?.querySelector("[data-image-viewer]")?.getAttribute("aria-pressed")).toBe("true");
+			await click(thumbs()[2] ?? null);
+			expect(shown()).toBe("Picture c");
+			expect(current()).toEqual([false, false, true, false]);
+			expect(viewer()?.textContent).toContain("3 / 4");
+			expect(viewer()?.querySelector("[data-image-viewer]")?.getAttribute("aria-pressed")).toBe("false");
+			expect(followed.at(-1)).toEqual([
+				"Image 3 of 4: Picture c",
+				{ inline: "center", block: "nearest", behavior: "smooth" },
+			]);
+			// The arrow keys work from the strip too, and the strip follows them.
+			await act(async () => {
+				const key = new Event("keydown", { bubbles: true, cancelable: true });
+				Object.assign(key, { key: "ArrowRight" });
+				thumbs()[2]?.dispatchEvent(key);
+			});
+			expect(shown()).toBe("Picture d");
+			expect(current()).toEqual([false, false, false, true]);
+		} finally {
+			Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
+		}
+	});
+
+	it("shows no strip, counter or arrows for a single picture", async () => {
+		await mount(<ZoomableImage alt="Alone" src="data:image/png;base64,a" />);
+		await click(container.querySelector("[data-zoomable-image]"));
+		expect(viewer()?.querySelector("[data-image-viewer] img")?.getAttribute("alt")).toBe("Alone");
+		expect(viewer()?.querySelector("[data-image-strip]")).toBeNull();
+		expect(viewer()?.querySelector("[data-image-thumb]")).toBeNull();
+		expect(viewer()?.querySelector("[data-image-step]")).toBeNull();
+		expect(viewer()?.textContent).not.toContain("1 / 1");
+	});
+
+	it("gathers the pictures scattered through one reply's text into one gallery, in reading order", async () => {
+		await mount(
+			<div className="omp-transcript-editorial">
+				<div className="markdown-body">
+					<p>Here is the first screen.</p>
+					<ZoomableImage alt="Login" path="/tmp/shots/login.png" src="data:image/png;base64,a" />
+					<ul>
+						<li>
+							The list: <ZoomableImage alt="List" src="data:image/png;base64,b" />
+						</li>
+						<li>
+							The detail: <ZoomableImage alt="Detail" src="data:image/png;base64,c" />
+						</li>
+					</ul>
+					<p>And the same login screen again.</p>
+					<ZoomableImage alt="Login again" path="/tmp/shots/login.png" src="data:image/png;base64,a" />
+				</div>
+			</div>,
+		);
+		await click(container.querySelectorAll("[data-zoomable-image]")[2] ?? null);
+		const thumbs = [...(viewer()?.querySelectorAll("[data-image-thumb]") ?? [])];
+		expect(thumbs.map(thumb => thumb.getAttribute("aria-label"))).toEqual([
+			"Image 1 of 4: Login",
+			"Image 2 of 4: List",
+			"Image 3 of 4: Detail",
+			"Image 4 of 4: Login again",
+		]);
+		expect(thumbs.map(thumb => thumb.getAttribute("aria-current"))).toEqual([null, null, "true", null]);
+		expect(viewer()?.textContent).toContain("3 / 4");
+		// The bar names the picture shown: its file when it has one.
+		await click(thumbs[0] ?? null);
+		expect(viewer()?.querySelector("[data-image-viewer-head]")?.textContent).toContain("login.png");
+		expect(viewer()?.textContent).toContain("1 / 4");
+	});
+
+	it("steps with one finger swiped sideways, not with a short or a mostly vertical move", async () => {
+		const gallery = ["a", "b", "c"].map(name => ({ src: `data:image/png;base64,${name}`, alt: `Picture ${name}` }));
+		await mount(<ZoomableImage {...gallery[0]} gallery={gallery} />);
+		await click(container.querySelector("[data-zoomable-image]"));
+		const target = viewer()?.querySelector<HTMLElement>("[data-image-viewer]");
+		if (!target) throw new Error("missing image");
+		Object.assign(target, { getBoundingClientRect: () => ({ left: 0, top: 0, width: 400, height: 300 }) });
+		const shown = () => viewer()?.querySelector("[data-image-viewer] img")?.getAttribute("alt");
+		const drag = async (from: [number, number], to: [number, number]) => {
+			for (const [type, [x, y]] of [
+				["pointerdown", from],
+				["pointermove", to],
+				["pointerup", to],
+			] as const)
+				await act(async () => {
+					const event = new Event(type, { bubbles: true });
+					Object.assign(event, { pointerId: 7, pointerType: "touch", button: 0, clientX: x, clientY: y });
+					target.dispatchEvent(event);
+				});
+		};
+		await drag([300, 150], [200, 160]);
+		expect(shown()).toBe("Picture b");
+		// The lift's click does not zoom the picture it arrived at.
+		await click(target);
+		expect(target.getAttribute("aria-pressed")).toBe("false");
+		expect(target.hasAttribute("data-pinch-zoomed")).toBe(false);
+		await drag([300, 150], [270, 150]);
+		await drag([300, 50], [220, 250]);
+		expect(shown()).toBe("Picture b");
+		await drag([100, 150], [220, 150]);
+		expect(shown()).toBe("Picture a");
 	});
 
 	it("drops a picture whose message left the transcript from the open gallery, and closes on the one shown", async () => {
@@ -229,7 +353,7 @@ describe("ZoomableImage", () => {
 		expect(shown()).toBe("Picture b");
 		// A picture not shown leaves the count and the steps.
 		await act(async () => rows.set(["a", "b"]));
-		expect(viewer()?.textContent).toContain("2 of 2");
+		expect(viewer()?.textContent).toContain("2 / 2");
 		expect(viewer()?.querySelector('[aria-label="Next image"]')?.hasAttribute("disabled")).toBe(true);
 		// The one shown leaves: the viewer closes.
 		await act(async () => rows.set(["a"]));
