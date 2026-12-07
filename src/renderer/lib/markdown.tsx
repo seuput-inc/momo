@@ -479,19 +479,38 @@ function StyledTable({ children, ...props }: ComponentPropsWithoutRef<"table">) 
 
 type CellNode = { type: string; value?: string; children?: CellNode[] };
 
-function cellTextLength(node: CellNode | undefined): number {
-	if (!node) return 0;
-	if (node.type === "text") return node.value?.length ?? 0;
-	return (node.children ?? []).reduce((sum, child) => sum + cellTextLength(child), 0);
+function cellText(node: CellNode | undefined): string {
+	if (!node) return "";
+	if (node.type === "text") return node.value ?? "";
+	return (node.children ?? []).map(cellText).join("");
 }
+
+/** Roughly how many Latin letters wide the text draws: a Hangul, kana, CJK or emoji character takes two. */
+function textColumns(text: string): number {
+	let columns = 0;
+	for (const char of text) columns += (char.codePointAt(0) ?? 0) >= 0x1100 ? 2 : 1;
+	return columns;
+}
+
+/** At most this many columns is `short`: about the 7 em a phone's cell is otherwise kept to, so it is no wider. */
+const SHORT_CELL_COLUMNS = 12;
 
 /**
  * A cell says how much text it holds, so a phone's narrow column keeps a cell of prose wide enough to read in a few
- * lines (components.css) and the table scrolls sideways instead of growing each row tall.
+ * lines (components.css) and the table scrolls sideways instead of growing each row tall, while a cell of a word or
+ * two takes only its own width.
  */
 function TableCell({ node, ...props }: ComponentPropsWithoutRef<"td"> & { node?: CellNode }) {
-	const length = cellTextLength(node);
-	return <td {...props} data-cell-text={length >= 60 ? "prose" : length >= 24 ? "long" : undefined} />;
+	const text = cellText(node);
+	const size =
+		text.length >= 60
+			? "prose"
+			: text.length >= 24
+				? "long"
+				: textColumns(text) <= SHORT_CELL_COLUMNS
+					? "short"
+					: undefined;
+	return <td {...props} data-cell-text={size} />;
 }
 
 // ── codeLineNumbers pref (GUI prefs file, NOT zustand) ─────────────────────

@@ -143,6 +143,11 @@
 /* Each changed line is one band from edge to edge of its box, as a diff reads: a wash that ended with each line's
    last character drew a ragged block per line. The code grows to its longest line so the bands also span a block that
    scrolls sideways, and each band reaches through the <pre>'s side margin (CodeBlock.tsx `--sc-code-pad-x`). */
+/* The block's own default; the <pre> sets the margin it draws with (CodeBlock.tsx). Declared in a stylesheet so the
+   token is a known one (tokens.test.ts). */
+.omp-code-block {
+	--sc-code-pad-x: 0.75rem;
+}
 .omp-code-block pre > code:has(> :is(.hljs-addition, .hljs-deletion)) {
 	display: inline-block;
 	min-width: 100%;
@@ -441,10 +446,17 @@
 /* On a phone's column a wide table scrolls sideways instead of squeezing each cell to a word per line (a seven-column
    table's notes ran 12 lines tall at 390 px). A cell of a sentence or more (markdown.tsx `TableCell`) keeps room for
    a few lines: at the 7 em every cell gets, a 50-character note scrolled out of view stood five lines tall and made
-   every visible row as tall. */
+   every visible row as tall.
+   A cell of a word or two (`short`: a number, a mark, a status) keeps to its own width on one line instead: four
+   such columns at 7 em each overflowed a 390 px column by 26 px, so a table whose text all fit drew the edge shade
+   of one that scrolls. */
 @container omp-workspace (max-width: 600px) {
-	.markdown-body td {
+	.markdown-body td:not([data-cell-text="short"]) {
 		min-width: 7em;
+	}
+
+	.markdown-body td[data-cell-text="short"] {
+		white-space: nowrap;
 	}
 
 	.markdown-body td[data-cell-text="long"] {
@@ -2663,13 +2675,24 @@ html[data-input="touch"]
 	border-bottom: 0;
 }
 
+/* The last column ends at the table's edge: its gap to a next column made the
+   table wider than its text by that much, which is sideways scroll with
+   nothing to reach. */
+.omp-transcript-editorial .markdown-body :is(th, td):last-child {
+	padding-inline-end: 0;
+}
+
 /* Wide math and tables scroll sideways inside the column. Instead of a raw
    scrollbar track, an edge shade appears only on the side with more content
    (the canvas-colored covers scroll with the content and hide the shade at
    either end); the bar itself stays thin. The shade starts one pixel in from
    the edge: on a box at a fractional x the covers only partly cover the edge
    pixel, and a shade there drew a 1 px seam down both sides of a block that
-   does not scroll. */
+   does not scroll. It is also one pixel short at the top and bottom: the
+   covers are sized from the scrolled content and the shade from the box, so on
+   a block of fractional height or y the shade ran one device pixel past the
+   cover, a faint dash under the block's corner that came and went with the
+   page's scroll position. */
 .omp-transcript-editorial :is(.omp-assistant-turn, .omp-thinking-body) .markdown-body :is(.katex-display, table) {
 	--sc-scroll-cover: var(--sc-surface-canvas);
 	--sc-scroll-shade: color-mix(in srgb, var(--sc-text) 14%, transparent);
@@ -2678,8 +2701,8 @@ html[data-input="touch"]
 	background:
 		linear-gradient(to right, var(--sc-scroll-cover) 30%, transparent) left center / 2.5rem 100% no-repeat local,
 		linear-gradient(to left, var(--sc-scroll-cover) 30%, transparent) right center / 2.5rem 100% no-repeat local,
-		linear-gradient(to right, transparent 1px, var(--sc-scroll-shade) 1px, transparent) left center / 0.75rem 100% no-repeat scroll,
-		linear-gradient(to left, transparent 1px, var(--sc-scroll-shade) 1px, transparent) right center / 0.75rem 100% no-repeat scroll;
+		linear-gradient(to right, transparent 1px, var(--sc-scroll-shade) 1px, transparent) left center / 0.75rem calc(100% - 2px) no-repeat scroll,
+		linear-gradient(to left, transparent 1px, var(--sc-scroll-shade) 1px, transparent) right center / 0.75rem calc(100% - 2px) no-repeat scroll;
 }
 
 /* Mouse and trackpad only (see global.css Scrollbars): touch keeps the overlay bar. */
