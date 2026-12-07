@@ -14,6 +14,7 @@ import type { ReadGroupEntry, ReadGroupUsage } from "../../lib/read-group";
 import type { TodoSnapshot } from "../../stores/todo";
 import { type ToolEntry, toolEntryKey } from "../../stores/tools";
 import type { TranscriptDetail } from "../../stores/ui";
+import { withoutNoReply, withoutNoReplyTail } from "./bots/quiet-turns";
 import { isCustomMessageCardType } from "./CustomMessageCard";
 import { completionFailureCount, deliveredJobCalls, isCompletionMessage, isRestartNotice } from "./completion-events";
 import { repeatsAnswer } from "./repeated-answer";
@@ -344,6 +345,12 @@ export function isVisibleTranscriptMessage(message: AgentMessage): boolean {
 	});
 }
 
+/** A live message owns a row when it has visible content besides its quiet markers. */
+export function isVisibleLiveMessage(message: AgentMessage): boolean {
+	const shown = withoutNoReply(message);
+	return shown !== null && isVisibleTranscriptMessage(shown);
+}
+
 /** Whether the in-flight turn owns a real visible row right now. */
 export function hasStreamingTranscriptContent(
 	message: AgentMessage | null,
@@ -352,8 +359,9 @@ export function hasStreamingTranscriptContent(
 	liveTools: ReadonlyMap<string, ToolEntry>,
 ): boolean {
 	if (!message) return false;
-	if (isRenderableMessageText(streamingText) || isRenderableMessageText(streamingThinking)) return true;
-	if (isVisibleTranscriptMessage(message)) return true;
+	if (isRenderableMessageText(withoutNoReplyTail(streamingText, true)) || isRenderableMessageText(streamingThinking))
+		return true;
+	if (isVisibleLiveMessage(message)) return true;
 	const streamStart = messageTimestampMs(message);
 	for (const entry of liveTools.values()) {
 		if ((entry.status === "pending" || entry.status === "running") && entry.startTime >= streamStart) return true;

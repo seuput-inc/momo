@@ -59,7 +59,7 @@ import { FirstRunSetupSlot, useFirstRunActive } from "../onboarding/FirstRunSlot
 import { ReadGroupCard } from "../tools/renderers/ReadGroupCard";
 import { ToolCard } from "../tools/ToolCard";
 import { BotCardsInRun, RunBotCards, useBotChat } from "./bots/bot-card-kind";
-import { compactBotHistory, isLiveReplyText, withoutBareNoReply, withoutNoReply } from "./bots/quiet-turns";
+import { compactBotHistory, hasStreamingReply, withoutBareNoReply } from "./bots/quiet-turns";
 import {
 	buildHistoryRowKeys,
 	buildHistoryRows,
@@ -68,7 +68,7 @@ import {
 	createRowEntranceState,
 	endsOnSteer,
 	type HistoryRow,
-	isVisibleTranscriptMessage,
+	isVisibleLiveMessage,
 	liveWorkTail,
 	type MountedTranscriptRow,
 	mergeTodoSnapshots,
@@ -192,7 +192,7 @@ function SessionTranscript() {
 	const pageError = useMessagesStore(s => s.pageError);
 	const displayMessages = useMemo(() => transcriptRows(messages, liveMessages), [messages, liveMessages]);
 	const streamingMessage = useMessagesStore(s => s.streamingMessage);
-	const hasStreamingText = useMessagesStore(s => isLiveReplyText(s.streamingText));
+	const hasStreamingText = useMessagesStore(hasStreamingReply);
 	const hasStreamingThinking = useMessagesStore(s => isRenderableMessageText(s.streamingThinking));
 	// Primitive-valued selector over the small live set: only the boolean this
 	// row set cares about may re-render the whole transcript window.
@@ -1476,12 +1476,6 @@ type LiveCard = { id: string; name: string; args: Record<string, unknown> };
  * before this stream started (hydrated history that never finished) are
  * excluded by start time.
  */
-/** The in-flight message is visible for what it holds besides a bare `NO_REPLY` ({@link withoutNoReply}). */
-function isVisibleLiveMessage(message: AgentMessage): boolean {
-	const shown = withoutNoReply(message);
-	return shown !== null && isVisibleTranscriptMessage(shown);
-}
-
 function liveProcessParts(streamingMessage: AgentMessage, liveTools: ReadonlyMap<string, ToolEntry>) {
 	const content = Array.isArray(streamingMessage.content) ? streamingMessage.content : [];
 	const toolCalls = content.filter(block => block.type === "toolCall");
@@ -1585,7 +1579,7 @@ export const ProcessGroup = memo(function ProcessGroup({
 	// Non-live rows select constants, so tool and token events never re-render them.
 	const streamingMessage = useMessagesStore(s => (live ? s.streamingMessage : null));
 	const hasThinking = useMessagesStore(s => live && isRenderableMessageText(s.streamingThinking));
-	const hasText = useMessagesStore(s => live && isLiveReplyText(s.streamingText));
+	const hasText = useMessagesStore(s => live && hasStreamingReply(s));
 	const liveTools = useToolsStore(s => (live && streamingMessage ? s.liveTools : NO_LIVE_TOOLS));
 	const liveCards = streamingMessage ? liveProcessParts(streamingMessage, liveTools).allCards : [];
 	const known = new Set(row.toolCallIds);
@@ -1664,7 +1658,7 @@ function StreamingCards({ cards, listed }: { cards: readonly LiveCard[]; listed:
 export function StreamingRows() {
 	const streamingMessage = useMessagesStore(s => s.streamingMessage);
 	const streamingThinking = useMessagesStore(s => s.streamingThinking);
-	const hasText = useMessagesStore(s => isLiveReplyText(s.streamingText));
+	const hasText = useMessagesStore(hasStreamingReply);
 	const transcriptDetail = useUiStore(s => s.transcriptDetail);
 	// Live-set subscription is intentional here: this ONE live row renders
 	// every pending/running card. Per-row isolation lives in ToolCard.

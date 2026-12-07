@@ -82,6 +82,14 @@ describe("StreamingText presentation", () => {
 		expect(turn?.querySelector(".omp-streaming-tail")?.textContent).toContain("Live answer");
 	});
 
+	it("keeps the real reply while repeated quiet lines stream, and restores a line that becomes prose", async () => {
+		await mount("완료했습니다\n\nNO_REPLY\n**NO_REP");
+		expect(container.textContent).toBe("완료했습니다");
+		await act(async () => useMessagesStore.setState({ streamingText: "완료했습니다\nNO_REPLY 처리를 수정했습니다" }));
+		await flushFrame();
+		expect(container.textContent).toContain("NO_REPLY 처리를 수정했습니다");
+	});
+
 	it("coalesces multiple incoming prefixes into one visible animation frame", async () => {
 		await mount("A");
 
