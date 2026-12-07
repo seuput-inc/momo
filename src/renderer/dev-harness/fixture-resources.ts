@@ -416,3 +416,8 @@ export function autoCleanupFixture(previewSeen = false): AutoCleanupReport {
 		],
 	};
 }
+
+/** A paired host's reading (`host.resources.get`): a larger machine holding the same work. */
+export function hostResourceUsageFixture(): ResourceUsage {
+	return { ...resourceUsageFixture(), systemBytes: 64 * GB, availableBytes: 40.5 * GB };
+}

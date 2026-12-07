@@ -62,6 +62,7 @@ import {
 	type IpcCutOff,
 	type IpcScheduledRetry,
 	type RemoteOpenedTab,
+	type ResourceUsage,
 	type SessionInfo,
 } from "../../shared/ipc-types";
 import {
@@ -71,6 +72,7 @@ import {
 	parseItemsV2Reply,
 } from "../../shared/items-v2";
 import { MAC_PERMISSIONS } from "../../shared/mac-permissions";
+import { machineResources } from "../../shared/machine-resources";
 import { ModelSetupRequestSchema, ModelSetupResearchPickSchema } from "../../shared/model-setup";
 import {
 	isDeletableSessionPath,
@@ -481,6 +483,8 @@ export interface HostServicesDeps {
 	macPermissions: Pick<MacPermissions, "status" | "request">;
 	/** This machine's models.yml, stats server and `omp bench`. */
 	machine: MachineServices;
+	/** What this computer's work holds now (`ResourceUsageService.workspaces`); null when the core cannot answer. */
+	resources?: () => Promise<ResourceUsage | null>;
 	/** This computer's bots for its devices (`host.bots.*`): null until the control tools exist. */
 	bots?: () => HostBots | null;
 	/**
@@ -903,6 +907,7 @@ const ModelSetupRunParams = z.object({ request: ModelSetupRequestSchema });
 const AccountRotationSetParams = z.object({ mode: z.enum(ACCOUNT_ROTATION_MODES) });
 const LocalEnginesSetParams = z.object({ enabled: z.boolean() });
 const CreditSpendSetParams = z.object({ enabled: z.boolean() });
+const ResourcesGetParams = z.object({ detail: z.boolean().optional() });
 const TerminalParams = z.object({ rtab: Rtab, operation: z.object({ action: z.string() }).passthrough() });
 const TerminalReadParams = z.object({
 	rtab: Rtab,
@@ -2523,6 +2528,11 @@ export class LocalHostServices implements HostServices {
 				return this.#deps.machine.sidebarProjects(parse(ProjectsCommandParams, method, params).request);
 			case "host.bridgeHealth.get":
 				return this.#deps.machine.bridgeHealth();
+			// The Resources popover of a device: this computer's row, and with `detail` its whole reading. Read only.
+			case "host.resources.get": {
+				const usage = await this.#deps.resources?.();
+				return usage ? machineResources(usage, parse(ResourcesGetParams, method, params).detail === true) : null;
+			}
 			// Agent control of a session this computer runs for the device: the git it would run on its own checkout.
 			case GIT_METHODS.facts:
 				return branchFacts(parse(GitWorktreeParams, method, params).worktree);

@@ -67,6 +67,7 @@ import {
 	projectLegacyItemsV2,
 } from "../../shared/items-v2";
 import type { LaunchProfile } from "../../shared/launch-profile";
+import { machineResources } from "../../shared/machine-resources";
 import { MAIL_ACCOUNTS_COMMAND } from "../../shared/mail-accounts";
 import { MOBILE_WEB_COMMAND, MOBILE_WEB_GET_STATE, WEB_BLOCKS_LIST, WEB_DEVICES_LIST } from "../../shared/mobile-web";
 import type { NotebookFrame, NotebookOperation, NotebookResult } from "../../shared/notebook-types";
@@ -146,7 +147,13 @@ import { JOB_TREE_SUBAGENTS, jobTreeRows } from "./fixture-jobs";
 import { MCP_SERVERS } from "./fixture-mcp";
 import { memoryAnswer } from "./fixture-memory";
 import { quietBots, quietItems } from "./fixture-quiet-bot";
-import { autoCleanupFixture, cleanupFixture, resourceUsageFixture, spaceStateFixture } from "./fixture-resources";
+import {
+	autoCleanupFixture,
+	cleanupFixture,
+	hostResourceUsageFixture,
+	resourceUsageFixture,
+	spaceStateFixture,
+} from "./fixture-resources";
 
 import {
 	ACTIVE_TOOLS,
@@ -1473,6 +1480,13 @@ export function createHarnessTransport(prefs: Record<string, unknown>): { transp
 			case IPC_COMMANDS.RESOURCES_READ:
 				if (payload === "workspaces") return resourceUsageFixture();
 				if (typeof payload === "object" && payload !== null) {
+					if ("machine" in payload) {
+						const { device, detail } = payload as { device?: string; detail?: boolean };
+						return machineResources(
+							device ? hostResourceUsageFixture() : resourceUsageFixture(),
+							detail === true,
+						);
+					}
 					if ("autoCleanup" in payload) return autoCleanupFixture(autoCleanupRan);
 					return "cleanup" in payload ? cleanupFixture() : spaceStateFixture();
 				}
