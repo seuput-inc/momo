@@ -1,13 +1,15 @@
-//! Closing what an opener started once its work landed: `autoClose`, `#autoDone`, `#nudgeSilent`,
-//! `#autoCloseFacts`, `#autoCloseTab`, with `#tabRow`, `#transcript` and `#deleteThrowaway`.
+//! Closing what an opener started once its work landed: `autoClose`, `#autoDone` (and fallback
+//! wakeup for turns ended without `momo_report`), `#autoCloseFacts`, `#autoCloseTab`, with
+//! `#tabRow`, `#transcript` and `#deleteThrowaway`.
 
-use serde_json::{Value, json};
+use serde_json::json;
+use sha2::{Digest, Sha256};
 
 use super::super::AgentControl;
-use super::super::Nudge;
 use super::super::fail::R;
 use super::super::host::Deadline;
 use super::super::js::{cut, trim};
+use super::super::pace::pace_line;
 use super::super::sessions::{CloseHow, TabClose};
 use super::super::text::{TranscriptEnding, label, transcript_ending, transcript_page, waits};
 use super::super::types::{
@@ -18,7 +20,8 @@ use crate::agentctl::journal::session_fates::fate_by;
 use crate::agentctl::rules::auto_close::{
     AutoCloseDecision, AutoCloseFacts, BranchLanding, Ended, Verdict, auto_close_decision,
 };
-use crate::agentctl::rules::mail::{MailDelivery, MailKind, delivery_for};
+use crate::agentctl::rules::custody::custody_of;
+use crate::agentctl::rules::mail::{Mail, MailKind, delivery_for, mail_details, mail_text};
 use crate::agentctl::rules::pickup::{WorkerResult, parse_worker_result};
 use crate::agentctl::rules::tab_close::{TabCloseFacts, TabCloseStep, tab_close_step};
 
@@ -31,18 +34,6 @@ fn close_facts(tab: &ControlTab) -> TabCloseFacts {
         looked: tab.looked,
         user_touched: tab.user_touched,
     }
-}
-
-/// A quiet one-line note from `from` to a session (`id` makes a repeat a no-op): what `autoClose` leaves behind.
-fn note_details(id: &str, from: &ControlTab, from_title: &str, text: &str) -> Value {
-    json!({
-        "id": id,
-        "from": from.tab_id,
-        "fromTitle": from_title,
-        "kind": "note",
-        "label": "note",
-        "text": text,
-    })
 }
 
 #[derive(Clone, Copy)]
@@ -212,13 +203,7 @@ impl AgentControl {
                 continue;
             }
             if tab.busy || waits(tab) {
-                let mut mem = self.mem();
-                mem.collected.remove(&tab.tab_id);
-                if tab.busy
-                    && let Some(asked) = mem.nudged.get_mut(&tab.tab_id)
-                {
-                    asked.ran = true;
-                }
+                self.mem().collected.remove(&tab.tab_id);
                 continue;
             }
             if !tab.auto_closable || tab.hidden {
@@ -352,7 +337,7 @@ impl AgentControl {
                     self.auto_close_tab(caller, tab, remove_worktree, cleanup)
                         .await?;
                 }
-                AutoCloseDecision::Keep(_) => self.nudge_silent(caller, tab, &facts).await?,
+                AutoCloseDecision::Keep(_) => {}
             }
         }
         Ok(())
@@ -374,14 +359,18 @@ impl AgentControl {
         })
     }
 
-    /// `#autoDone`: a child whose turn ended well with a verdict line (`Result: ok` / `Result: problem — <reason>`)
-    /// and sent its opener nothing on the current dispatch gets its `done` report sent for it: the final answer,
-    /// through `report` (custody line, outbox, dedupe id, delivery). Measured: the child's own `momo_report` done
-    /// cost every worker dispatch two extra model requests. A disposable worker reports its terminal outcome
-    /// even without a verdict. A turn the person typed into, or a dispatch already reported, is left alone. A child a relaunch restored counts once a turn of this launch
-    /// ended (it went on with its cut-off work, or took a message after the relaunch): its journal says whether it
-    /// reported that work itself, and a report main sent before the relaunch has the same id, which the opener's
-    /// journal drops. Resolves true when it sent the report.
+    /// `#autoDone`: a child whose turn ended well and sent its opener no finishing/decision report on
+    /// the current dispatch wakes its opener once:
+    /// - When it ended with a verdict line (`Result: ok` / `Result: problem — <reason>`) or is
+    ///   disposable (`throwaway`), main sends its `done` report through `report` (custody line,
+    ///   outbox, dedupe id, delivery).
+    /// - When it ended without a verdict line and without calling `momo_report` (`done`, `review`,
+    ///   `blocked`, `question`), main sends a fallback `momo-mail` wakeup to the opener with the last
+    ///   assistant response, git custody summary, and guidance to inspect with `momo_session_read` or
+    ///   re-instruct with `momo_session_send` (without recording a child-sent `done` in the mailbox).
+    ///
+    /// A turn the person typed into, a failed/stopped turn, a child waiting on its own sub-sessions,
+    /// or a dispatch already reported is left alone. Resolves true when it sent the wakeup mail.
     async fn auto_done(
         &self,
         caller: &ControlTab,
@@ -393,10 +382,7 @@ impl AgentControl {
         if !facts.opened_by_agent
             || !facts.idle
             || !facts.settled
-            || (!facts.throwaway
-                && (!facts.answered
-                    || facts.ended != Ended::Ok
-                    || facts.result == Verdict::Missing))
+            || (!facts.throwaway && facts.ended != Ended::Ok)
             || facts.user_touched
             || (tab.restored && tab.last_run.is_none())
             || self.host.state().parent_of(&tab.tab_id) != Some(caller.tab_id.as_str())
@@ -419,11 +405,14 @@ impl AgentControl {
         if state.as_ref().is_some_and(|state| state.waiting) {
             return Ok(false);
         }
-        // Only a finishing report of this dispatch stands for the answer: a milestone's progress or a note leaves
-        // the finish to tell.
+        // Only a finishing or decision report of this dispatch stands for the turn: a milestone's
+        // progress or a note still leaves the finish to tell.
         if let Some(state) = &state
             && state.last.dispatch == dispatch
-            && matches!(state.last.kind, MailKind::Done | MailKind::Review)
+            && matches!(
+                state.last.kind,
+                MailKind::Done | MailKind::Review | MailKind::Blocked | MailKind::Question
+            )
         {
             return Ok(false);
         }
@@ -431,53 +420,25 @@ impl AgentControl {
         if self.mem().auto_done_for.get(&tab.tab_id) == Some(&dispatch_key) {
             return Ok(false);
         }
-        if (!facts.throwaway && parse_worker_result(Some(answer)).is_none()) || self.moved(tab) {
-            return Ok(false);
-        }
-        self.report(
-            tab,
-            tabs,
-            ReportArgs {
-                kind: "done".to_owned(),
-                text: cut(answer, MESSAGE_MAX_CHARS),
-                dispatch,
-                ..ReportArgs::default()
-            },
-        )
-        .await?;
-        self.mem()
-            .auto_done_for
-            .insert(tab.tab_id.clone(), dispatch_key);
-        Ok(true)
-    }
-
-    /// `#nudgeSilent`: a child whose turn ended well but said nothing about its work (no verdict line, no report on
-    /// its current dispatch) is asked once to report; if its next turn still says nothing, its opener is told once.
-    /// Never a child the person typed into, one restored by a relaunch, a failed or stopped turn, or one still
-    /// working. Idea after OpenRig's stuck sweep and its custody rule that a closed item names how it ended
-    /// (mvschwarz/openrig, docs/as-built/architecture/coordination-primitive.md, Apache-2.0).
-    async fn nudge_silent(
-        &self,
-        caller: &ControlTab,
-        tab: &ControlTab,
-        facts: &AutoCloseFacts,
-    ) -> R<()> {
-        if !facts.opened_by_agent
-            || !facts.idle
-            || !facts.settled
-            || !facts.answered
-            || facts.ended != Ended::Ok
-            || facts.result != Verdict::Missing
-            || facts.user_touched
-            || tab.restored
-        {
-            return Ok(());
-        }
-        let dispatch = self.mailbox.current(&tab.tab_id);
-        if let Some(report) = self.mailbox.state(&tab.tab_id, &caller.tab_id)
-            && report.last.dispatch == dispatch
-        {
-            return Ok(());
+        if facts.throwaway || parse_worker_result(Some(answer)).is_some() {
+            if self.moved(tab) {
+                return Ok(false);
+            }
+            self.report(
+                tab,
+                tabs,
+                ReportArgs {
+                    kind: "done".to_owned(),
+                    text: cut(answer, MESSAGE_MAX_CHARS),
+                    dispatch,
+                    ..ReportArgs::default()
+                },
+            )
+            .await?;
+            self.mem()
+                .auto_done_for
+                .insert(tab.tab_id.clone(), dispatch_key);
+            return Ok(true);
         }
         // It ended its turn to wait for sessions it opened itself: that rest is deliberate, and their reports wake it.
         let own_at_work = {
@@ -488,81 +449,90 @@ impl AgentControl {
                 .iter()
                 .any(|open| children.contains(&open.tab_id) && (open.busy || waits(open)))
         };
-        if own_at_work {
-            return Ok(());
+        if own_at_work || self.moved(tab) {
+            return Ok(false);
         }
-        let answer = self.session_state(tab).await.last.unwrap_or_default();
-        let asked = self.mem().nudged.get(&tab.tab_id).cloned();
-        let quiet = |text: &str| {
-            note_details(
-                &format!(
-                    "nudge:{}:{}:{}",
-                    tab.session_path.as_deref().unwrap_or(&tab.tab_id),
-                    dispatch.as_deref().unwrap_or(""),
-                    super::super::js::len16(text)
-                ),
-                caller,
-                &caller.title,
-                text,
-            )
+        let custody_future = async {
+            match &tab.worktree {
+                Some(worktree) => self
+                    .host
+                    .branch_facts(&worktree.reference(), tab.device.as_deref())
+                    .await
+                    .ok()
+                    .map(|facts| custody_of(&facts, &[])),
+                None => None,
+            }
         };
-        match asked {
-            Some(asked) if asked.dispatch == dispatch => {
-                // Still nothing after the turn it was asked in (seen running since, or a new answer is in): its
-                // opener hears of it, once.
-                if asked.told_opener || (!asked.ran && answer == asked.answer) {
-                    return Ok(());
-                }
-                if let Some(nudge) = self.mem().nudged.get_mut(&tab.tab_id) {
-                    nudge.told_opener = true;
-                }
-                let text = format!(
-                    "{} ended its turn again without a verdict line or a report, after Momo asked it to report. Read its answer (momo_session_result) or ask it where the work stands.",
-                    label(tab)
-                );
-                let _ = self
-                    .host
-                    .mail(
-                        &caller.tab_id,
-                        &text,
-                        &quiet(&text),
-                        delivery_for(MailKind::Note),
-                    )
-                    .await;
+        let pace_future = async {
+            match &tab.session_path {
+                Some(path) => self.pace_of(path, tab.device.as_deref()).await,
+                None => None,
             }
-            _ => {
-                self.mem().nudged.insert(
-                    tab.tab_id.clone(),
-                    Nudge {
-                        dispatch: dispatch.clone(),
-                        answer,
-                        ran: false,
-                        told_opener: false,
-                    },
-                );
-                let text = format!(
-                    "Momo: your turn ended with no `Result: ok` / `Result: problem — <reason>` line and no momo_report about this work. Report where it stands now with momo_report (kind done, blocked or question{}), and end your final answer with the Result line.",
-                    match &dispatch {
-                        Some(dispatch) if !dispatch.is_empty() =>
-                            format!(", dispatch \"{dispatch}\""),
-                        _ => String::new(),
-                    }
-                );
-                let _ = self
-                    .host
-                    .mail(
-                        &tab.tab_id,
-                        &text,
-                        &quiet(&text),
-                        MailDelivery {
-                            trigger_turn: true,
-                            aside: true,
-                        },
-                    )
-                    .await;
-            }
+        };
+        let (custody, pace) = tokio::join!(custody_future, pace_future);
+        if self.moved(tab) {
+            return Ok(false);
         }
-        Ok(())
+        let text = [
+            Some(cut(answer, MESSAGE_MAX_CHARS)),
+            custody.as_ref().map(|c| c.line.clone()),
+            pace.as_ref().map(pace_line),
+        ]
+        .into_iter()
+        .flatten()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n");
+        let id = {
+            let sender_id = tab.session_path.as_deref().unwrap_or(&tab.tab_id);
+            let receiver_id = caller.session_path.as_deref().unwrap_or(&caller.tab_id);
+            let joined = [
+                sender_id,
+                receiver_id,
+                "idle_without_report",
+                dispatch.as_deref().unwrap_or(""),
+            ]
+            .join("\u{0}");
+            let digest = Sha256::digest(joined.as_bytes());
+            digest
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>()[..24]
+                .to_owned()
+        };
+        let mut mail = {
+            let bots = self.bots();
+            let (title, bot) = super::super::messages::sender(&bots, tab);
+            let mut mail = Mail::new(
+                &id,
+                &tab.tab_id,
+                title,
+                &caller.tab_id,
+                MailKind::Done,
+                &text,
+                self.now(),
+            );
+            mail.from_bot = bot.map(str::to_owned);
+            mail
+        };
+        mail.dispatch = dispatch;
+        mail.instruction = Some(
+            "This child session ended its turn without calling momo_report. Inspect its work with momo_session_read or send follow-up instructions with momo_session_send.".to_owned(),
+        );
+        self.host
+            .mail(
+                &caller.tab_id,
+                &mail_text(&mail),
+                &mail_details(&mail),
+                delivery_for(MailKind::Done),
+            )
+            .await?;
+        self.host.review_changed(&caller.tab_id);
+        self.arrive(&caller.tab_id);
+        self.mem()
+            .auto_done_for
+            .insert(tab.tab_id.clone(), dispatch_key);
+        Ok(true)
     }
 
     /// `#autoCloseFacts`.

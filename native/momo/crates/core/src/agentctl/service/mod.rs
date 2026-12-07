@@ -93,18 +93,6 @@ pub fn call_key() -> Option<String> {
     CALL_KEY.try_with(Clone::clone).ok()
 }
 
-/// A child asked once to report after a turn that ended with neither a verdict line nor a done report.
-#[derive(Clone, Debug)]
-pub struct Nudge {
-    /// The dispatch it was asked on.
-    pub dispatch: Option<String>,
-    /// The answer it had then.
-    pub answer: String,
-    pub ran: bool,
-    /// Whether its opener has been told it still did not.
-    pub told_opener: bool,
-}
-
 /// A session's last read cost and split, which stand while its omp cannot answer.
 #[derive(Clone, Debug)]
 pub struct Spend {
@@ -132,8 +120,6 @@ pub struct Mem {
     pub conflicts: HashMap<String, Vec<String>>,
     /// Opened sessions whose answer the opener read since they last ran (`#collected`).
     pub collected: HashSet<String>,
-    /// Children asked once to report, per tab (`#nudged`).
-    pub nudged: HashMap<String, Nudge>,
     /// Callers whose `autoClose` pass is in flight (`#sweeping`).
     pub sweeping: HashSet<String>,
     /// Per child tab, the dispatch whose `done` report main sent for it (`#autoDoneFor`).
