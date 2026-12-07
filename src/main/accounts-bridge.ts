@@ -98,10 +98,14 @@ export function classifyFallbackTrigger(code?: string, message?: string): Fallba
 	return undefined;
 }
 
+const TRANSIENT_ERROR_PATTERN =
+	/rate[_ -]?limit|\b429\b|too many requests|\b50[0234]\b|service unavailable|temporarily unavailable|bad gateway|gateway timeout|timed?\s*out|econnreset|econnrefused|etimedout|enotfound|connection reset|connection refused|network is unreachable|keychain/;
+
 /** Whether a live provider/sidecar error indicates that the account's OAuth/API credentials expired or were rejected. */
 export function isAuthExpiredError(code?: string, message?: string): boolean {
 	const text = `${code ?? ""} ${message ?? ""}`.toLowerCase();
-	return /(?:oauth|token|session)\s*expired|invalid[_ -]?api[_ -]?key|authentication[_ -]?error|unauthori[sz]ed|\b401\b|needs[_ -]?auth|not logged in|re-?authenticate/.test(
+	if (TRANSIENT_ERROR_PATTERN.test(text)) return false;
+	return /(?:oauth|token|session)\s*expired|invalid[_ -]?grant|invalid[_ -]?api[_ -]?key|authentication[_ -]?error|unauthori[sz]ed|\b401\b|needs[_ -]?auth|not logged in|re-?authenticate/.test(
 		text,
 	);
 }
@@ -666,6 +670,11 @@ export class AccountsCoreBridge {
 		const account = this.getAccount(accountId);
 		if (!account) return;
 		this.#runtimeAuthExpired.set(accountId, account.updatedAtMs);
+	}
+
+	/** Clears any in-memory runtime auth-expiry marker once the account succeeds again. */
+	clearAuthExpired(accountId: string): void {
+		this.#runtimeAuthExpired.delete(accountId);
 	}
 
 	/** Records an auth-expiry error from a live turn so subsequent role-pool selections skip the account. */

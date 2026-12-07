@@ -1007,7 +1007,10 @@ impl AccountRegistry {
         }
         guard.accounts_doc = next;
         drop(guard);
-        if !signed_in {
+        if signed_in {
+            crate::usage::book_for_dir(&self.user_data).clear_auth_failure(id);
+            crate::usage::active::clear_account_pace(&self.user_data, id);
+        } else {
             crate::agent::backends::shared_server::notify_account_changed(id);
         }
         super::ipc::notify_accounts_changed(self, None, None);
@@ -3448,6 +3451,7 @@ impl AccountRegistry {
         };
         let mut acct = snapshot.clone();
         let now = now_unix_ms();
+        let mut transient_verify_error: Option<String> = None;
         let new_status = match acct.backend {
             BackendId::DirectApi(provider) => {
                 let has_key = acct
@@ -3478,35 +3482,53 @@ impl AccountRegistry {
                     self.identity_dir(&acct, cli_kind),
                     info.binary_path.as_deref(),
                 ) {
-                    let identity = if cli_kind == ProviderCliKind::Antigravity {
+                    let probe = if cli_kind == ProviderCliKind::Antigravity {
                         let isolated = agy_env(&dir);
-                        if require_file_storage(
-                            probe_agy_version(bin, env.is_windows, &isolated).await,
-                        )
-                        .is_ok()
-                            && let Ok(_lease) =
-                                materialize_antigravity_auth(Arc::clone(self), id, &isolated)
-                        {
-                            cli_profile_identity(cli_kind, bin, &dir, env.is_windows).await
+                        let version = probe_agy_version(bin, env.is_windows, &isolated).await;
+                        if version.is_none() {
+                            CliIdentityProbe::Transient(
+                                "Antigravity CLI version check timed out.".to_owned(),
+                            )
+                        } else if require_file_storage(version).is_err() {
+                            CliIdentityProbe::SignedOut
                         } else {
-                            None
+                            match materialize_antigravity_auth(Arc::clone(self), id, &isolated) {
+                                Ok(_lease) => {
+                                    cli_profile_identity_probe(cli_kind, bin, &dir, env.is_windows)
+                                        .await
+                                }
+                                Err(crate::agent::types::AgentError::InvalidSpec { message })
+                                    if message.starts_with("Sign in") =>
+                                {
+                                    CliIdentityProbe::SignedOut
+                                }
+                                Err(err) => CliIdentityProbe::Transient(err.to_string()),
+                            }
                         }
                     } else {
-                        cli_profile_identity(cli_kind, bin, &dir, env.is_windows).await
+                        cli_profile_identity_probe(cli_kind, bin, &dir, env.is_windows).await
                     };
-                    if let Some(mut identity) = identity {
-                        // A Codex ID token can omit a tier already reported by this account's app-server.
-                        if cli_kind == ProviderCliKind::Codex
-                            && identity.plan_tier.is_none()
-                            && (identity.email.is_none() || identity.email == acct.identity.email)
-                        {
-                            identity.plan_tier = acct.identity.plan_tier.take();
+                    match probe {
+                        CliIdentityProbe::SignedIn(mut identity) => {
+                            // A Codex ID token can omit a tier already reported by this account's app-server.
+                            if cli_kind == ProviderCliKind::Codex
+                                && identity.plan_tier.is_none()
+                                && (identity.email.is_none()
+                                    || identity.email == acct.identity.email)
+                            {
+                                identity.plan_tier = acct.identity.plan_tier.take();
+                            }
+                            acct.identity.email = identity.email;
+                            acct.identity.plan_tier = identity.plan_tier;
+                            AccountStatus::Ready
                         }
-                        acct.identity.email = identity.email;
-                        acct.identity.plan_tier = identity.plan_tier;
-                        AccountStatus::Ready
-                    } else {
-                        AccountStatus::NeedsAuth
+                        CliIdentityProbe::SignedOut => AccountStatus::NeedsAuth,
+                        CliIdentityProbe::Transient(message) => {
+                            // Transient timeout/network/Keychain hiccup: NEVER downgrade an
+                            // already-Ready account to NeedsAuth!
+                            transient_verify_error = Some(message);
+                            acct.status.clone()
+                        }
                     }
                 } else {
                     AccountStatus::NeedsAuth
@@ -3520,6 +3542,14 @@ impl AccountRegistry {
                 }
             }
         };
+
+        if let Some(err_message) = transient_verify_error {
+            return AccountMutationResponse {
+                ok: false,
+                account: Some(acct.to_wire()),
+                error: Some(redact_secrets(&err_message)),
+            };
+        }
 
         if acct.catalog.models_source == super::types::ModelsSource::Fallback
             && let Some(models) = self.codex_models(&acct)
@@ -3555,7 +3585,10 @@ impl AccountRegistry {
         }
         guard.accounts_doc = next_doc;
         drop(guard);
-        if new_status != AccountStatus::Ready {
+        if new_status == AccountStatus::Ready {
+            crate::usage::book_for_dir(&self.user_data).clear_auth_failure(&acct.id);
+            crate::usage::active::clear_account_pace(&self.user_data, &acct.id);
+        } else {
             crate::agent::backends::shared_server::notify_account_changed(&acct.id);
         }
 
@@ -3904,6 +3937,10 @@ impl AccountRegistry {
         if self.persist_accounts(&next_doc).is_ok() {
             guard.accounts_doc = next_doc;
             drop(guard);
+            if status == AccountStatus::Ready {
+                crate::usage::book_for_dir(&self.user_data).clear_auth_failure(account_id);
+                crate::usage::active::clear_account_pace(&self.user_data, account_id);
+            }
             super::ipc::notify_accounts_changed(self, None, None);
             if status == AccountStatus::Ready {
                 self.start_catalog(account_id.to_owned(), true);
@@ -4273,14 +4310,38 @@ pub(crate) fn read_agy_token(path: &Path) -> Option<String> {
     non_empty_str_field(token, "access_token").then_some(text)
 }
 
+/// Result of probing a CLI account's authentication status, distinguishing confirmed sign-out
+/// from transient CLI/network/timeout/Keychain errors so verification never causes false
+/// `NeedsAuth` downgrades.
+enum CliIdentityProbe {
+    SignedIn(AccountIdentity),
+    SignedOut,
+    Transient(String),
+}
+
 async fn cli_profile_identity(
     kind: ProviderCliKind,
     binary: &Path,
     dir: &Path,
     windows: bool,
 ) -> Option<AccountIdentity> {
+    match cli_profile_identity_probe(kind, binary, dir, windows).await {
+        CliIdentityProbe::SignedIn(identity) => Some(identity),
+        CliIdentityProbe::SignedOut | CliIdentityProbe::Transient(_) => None,
+    }
+}
+
+async fn cli_profile_identity_probe(
+    kind: ProviderCliKind,
+    binary: &Path,
+    dir: &Path,
+    windows: bool,
+) -> CliIdentityProbe {
     if kind == ProviderCliKind::Codex {
-        return codex_auth(&dir.join("auth.json")).map(|auth| super::identity::codex(&auth));
+        return match codex_auth(&dir.join("auth.json")) {
+            Some(auth) => CliIdentityProbe::SignedIn(super::identity::codex(&auth)),
+            None => CliIdentityProbe::SignedOut,
+        };
     }
     let (args, mut env) = match kind {
         ProviderCliKind::ClaudeCode => (
@@ -4291,7 +4352,7 @@ async fn cli_profile_identity(
             )]),
         ),
         ProviderCliKind::Antigravity => (vec!["acp"], agy_env(dir)),
-        _ => return None,
+        _ => return CliIdentityProbe::SignedOut,
     };
     crate::agent::backends::detect::with_host_tool_env(&mut env).await;
     let mut spec = CliCommandSpec::new(
@@ -4308,33 +4369,87 @@ async fn cli_profile_identity(
     if kind == ProviderCliKind::ClaudeCode {
         for name in [".credentials.json", ".claude.json", "config.json"] {
             if fs::symlink_metadata(dir.join(name)).is_ok_and(|m| !m.is_file()) {
-                return None;
+                return CliIdentityProbe::SignedOut;
             }
         }
         // CLAUDE_CONFIG_DIR selects the account. macOS Keychain discovery needs the login's HOME.
         let file = dir.join(".credentials.json");
-        if file.exists()
-            && !claude_file_current(&file)
-            && crate::usage::active::claude_oauth::has_usable_credentials(dir).await == Some(false)
-        {
-            return None;
+        if file.exists() && !claude_file_current(&file) {
+            match crate::usage::active::claude_oauth::has_usable_credentials(dir).await {
+                Some(false) => return CliIdentityProbe::SignedOut,
+                None => {
+                    return CliIdentityProbe::Transient(
+                        "Could not read Claude credentials from Keychain.".to_owned(),
+                    );
+                }
+                Some(true) => {}
+            }
         }
         let user_data = crate::accounts::shared_registry().user_data().to_path_buf();
-        let _ = crate::usage::active::claude_oauth::preflight_for_cli(Some(dir), &user_data).await;
-        let Ok(Ok(out)) = tokio::time::timeout(Duration::from_secs(12), cmd.output()).await else {
-            return None;
+        if crate::usage::active::claude_oauth::preflight_for_cli(Some(dir), &user_data)
+            .await
+            .is_err()
+        {
+            return CliIdentityProbe::SignedOut;
+        }
+        let out = match tokio::time::timeout(Duration::from_secs(12), cmd.output()).await {
+            Ok(Ok(out)) => out,
+            Ok(Err(_)) => {
+                return CliIdentityProbe::Transient(
+                    "Could not run Claude authentication check.".to_owned(),
+                );
+            }
+            Err(_) => {
+                return CliIdentityProbe::Transient(
+                    "Claude authentication check timed out.".to_owned(),
+                );
+            }
         };
-        let status: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
-        return (out.status.success() && status["loggedIn"] == true)
-            .then(|| super::identity::claude(&status));
+        let Ok(status) = serde_json::from_slice::<serde_json::Value>(&out.stdout) else {
+            // Unparseable output on a non-zero exit: check stored credentials before assuming signed out.
+            return if crate::usage::active::claude_oauth::has_usable_credentials(dir).await
+                == Some(false)
+            {
+                CliIdentityProbe::SignedOut
+            } else {
+                CliIdentityProbe::Transient(
+                    "Claude authentication check returned an unreadable response.".to_owned(),
+                )
+            };
+        };
+        if out.status.success() && status["loggedIn"] == true {
+            return CliIdentityProbe::SignedIn(super::identity::claude(&status));
+        }
+        if status.get("loggedIn") == Some(&serde_json::Value::Bool(false)) {
+            return CliIdentityProbe::SignedOut;
+        }
+        return if crate::usage::active::claude_oauth::has_usable_credentials(dir).await
+            == Some(false)
+        {
+            CliIdentityProbe::SignedOut
+        } else {
+            CliIdentityProbe::Transient(
+                "Claude authentication check failed transiently.".to_owned(),
+            )
+        };
     }
     // ACP initialization alone succeeds while signed out. session/list requires a login and never starts a turn.
     let Ok((mut child, mut tree)) = spawn_managed_child(&mut cmd, "agy auth check") else {
-        return None;
+        return CliIdentityProbe::Transient("Could not start agy authentication check.".to_owned());
     };
-    let ready = tokio::time::timeout(Duration::from_secs(15), async {
-        let mut input = child.stdin.take()?;
-        let mut lines = BufReader::new(child.stdout.take()?).lines();
+    enum AgyProbe {
+        Ready,
+        SignedOut,
+        Transient(String),
+    }
+    let outcome = match tokio::time::timeout(Duration::from_secs(15), async {
+        let Some(mut input) = child.stdin.take() else {
+            return AgyProbe::Transient("agy auth check stdin unavailable.".to_owned());
+        };
+        let Some(stdout) = child.stdout.take() else {
+            return AgyProbe::Transient("agy auth check stdout unavailable.".to_owned());
+        };
+        let mut lines = BufReader::new(stdout).lines();
         for (id, method, params) in [
             (
                 1,
@@ -4345,42 +4460,80 @@ async fn cli_profile_identity(
         ] {
             let request =
                 serde_json::json!({"jsonrpc":"2.0","id":id,"method":method,"params":params});
-            input
+            if input
                 .write_all(format!("{request}\n").as_bytes())
                 .await
-                .ok()?;
+                .is_err()
+            {
+                return AgyProbe::Transient("agy auth check pipe closed.".to_owned());
+            }
             loop {
-                let reply: serde_json::Value =
-                    serde_json::from_str(&lines.next_line().await.ok()??).ok()?;
+                let Ok(Some(line)) = lines.next_line().await else {
+                    return AgyProbe::SignedOut;
+                };
+                let Ok(reply) = serde_json::from_str::<serde_json::Value>(&line) else {
+                    return AgyProbe::Transient("agy auth check returned invalid JSON.".to_owned());
+                };
                 if reply["id"] != id {
                     continue;
                 }
                 if !reply["result"].is_object()
                     || (id == 2 && !reply["result"]["sessions"].is_array())
                 {
-                    return None;
+                    let err_text = reply["error"].to_string().to_ascii_lowercase();
+                    let transient = [
+                        "unavailable",
+                        "deadline_exceeded",
+                        "timeout",
+                        "timed out",
+                        "resource_exhausted",
+                        "429",
+                        "502",
+                        "503",
+                        "504",
+                        "connection reset",
+                        "connection refused",
+                    ]
+                    .iter()
+                    .any(|needle| err_text.contains(needle));
+                    return if transient {
+                        AgyProbe::Transient(
+                            "agy authentication check failed transiently.".to_owned(),
+                        )
+                    } else {
+                        AgyProbe::SignedOut
+                    };
                 }
                 break;
             }
         }
-        Some(())
+        AgyProbe::Ready
     })
     .await
-    .is_ok_and(|value| value.is_some());
+    {
+        Ok(probe) => probe,
+        Err(_) => AgyProbe::Transient("agy authentication check timed out.".to_owned()),
+    };
     tree.terminate_and_wait(&mut child).await;
-    ready.then(|| {
-        if [".gemini", ".gemini/antigravity-cli"]
-            .iter()
-            .any(|name| !fs::symlink_metadata(dir.join(name)).is_ok_and(|m| m.is_dir()))
-        {
-            return AccountIdentity::default();
+    match outcome {
+        AgyProbe::Ready => {
+            let identity = if [".gemini", ".gemini/antigravity-cli"]
+                .iter()
+                .any(|name| !fs::symlink_metadata(dir.join(name)).is_ok_and(|m| m.is_dir()))
+            {
+                AccountIdentity::default()
+            } else {
+                read_agy_token(&dir.join(".gemini").join(AGY_TOKEN))
+                    .and_then(|s| serde_json::from_str(&s).ok())
+                    .as_ref()
+                    .map(super::identity::antigravity)
+                    .unwrap_or_default()
+            };
+            CliIdentityProbe::SignedIn(identity)
         }
-        read_agy_token(&dir.join(".gemini").join(AGY_TOKEN))
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .as_ref()
-            .map(super::identity::antigravity)
-            .unwrap_or_default()
-    })
+        AgyProbe::SignedOut => CliIdentityProbe::SignedOut,
+        AgyProbe::Transient(msg) => CliIdentityProbe::Transient(msg),
+    }
 }
 
 /// Checks whether a Codex `auth.json` file contains an actual non-empty API key or OAuth token

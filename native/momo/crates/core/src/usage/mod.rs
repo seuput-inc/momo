@@ -46,6 +46,7 @@ pub fn note_account_turn_succeeded(account_id: Option<&str>) {
     let registry = crate::accounts::shared_registry();
     registry.record_sign_in(account_id, true);
     book_for_dir(registry.user_data()).clear_auth_failure(account_id);
+    active::clear_account_pace(registry.user_data(), account_id);
 }
 
 /// A Claude Code stdout line of a session of `account_id`: a `rate_limit_event` updates that account's window. Any
@@ -59,7 +60,10 @@ pub fn observe_claude_line(account_id: Option<&str>, line: &str) {
         return;
     };
     if let Some(window) = normalize::claude_rate_limit_window(&value) {
-        shared_book().record_window(
+        let reg = crate::accounts::shared_registry();
+        reg.record_sign_in(account, true);
+        active::clear_account_pace(reg.user_data(), account);
+        book_for_dir(reg.user_data()).record_window(
             account,
             "claude_code",
             UsageSource::ClaudeStream,
@@ -81,6 +85,8 @@ pub fn observe_codex_rate_limits(
     let now = crate::clock::now_ms();
     if let Some(reading) = normalize::codex_reading(params, now) {
         let reg = crate::accounts::shared_registry();
+        reg.record_sign_in(account, true);
+        active::clear_account_pace(reg.user_data(), account);
         if let Some(plan_tier) = reading.plan.as_ref().and_then(normalize::account_tier) {
             reg.merge_identity(
                 account,

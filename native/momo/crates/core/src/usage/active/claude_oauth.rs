@@ -46,8 +46,8 @@ const DEFAULT_SCOPES: &[&str] = &[
     "user:file_upload",
     "user:plugins",
 ];
-/// Refresh proactively when an access token is within this window of expiring (5 minutes).
-pub(crate) const REFRESH_SKEW_MS: u64 = 5 * 60 * 1000;
+/// Refresh proactively when an access token is within this window of expiring (10 minutes).
+pub(crate) const REFRESH_SKEW_MS: u64 = 10 * 60 * 1000;
 /// Keychain service prefix Claude Code uses on macOS.
 pub(crate) const KEYCHAIN_SERVICE: &str = "Claude Code-credentials";
 /// Momo's cross-process exclusive file lock inside the account's config folder.
@@ -144,8 +144,9 @@ pub(crate) enum EnsureOutcome {
     Unknown,
     /// Temporary network / timeout / 5xx error during refresh; NEVER treated as signed out.
     Transient(String),
-    /// Rate limited (HTTP 429) during refresh; NEVER treated as signed out.
-    RateLimited,
+    /// Rate limited (HTTP 429) during refresh, carrying any parsed `Retry-After` duration;
+    /// NEVER treated as signed out.
+    RateLimited(Option<u64>),
     /// Confirmed permanent OAuth expiry (`invalid_grant`, revoked, or expired with no refresh token).
     AuthExpired(String),
 }
@@ -155,8 +156,8 @@ pub(crate) enum EnsureOutcome {
 pub(crate) enum RefreshHttpOutcome {
     /// Successful HTTP 200 JSON body.
     Ok(Value),
-    /// HTTP 429 rate limit.
-    RateLimited,
+    /// HTTP 429 rate limit with optional parsed `Retry-After` duration (ms).
+    RateLimited(Option<u64>),
     /// Permanent OAuth rejection (`invalid_grant`, `token_revoked`, etc.).
     PermanentAuth(String),
     /// Transient HTTP error (5xx or non-permanent 4xx) or transport/timeout failure.
@@ -437,6 +438,9 @@ pub(crate) async fn load_stored(config_dir: Option<&Path>) -> StoredRaw {
                     from_keychain = Some(parsed);
                     break;
                 }
+                // Keychain returned bytes that failed to parse (e.g., partial/in-flight update):
+                // treat as unreadable rather than missing so we never falsely mark signed out.
+                unreadable = true;
             }
             KeychainRead::Missing => {}
             KeychainRead::Unreadable => unreadable = true,
@@ -650,7 +654,16 @@ async fn wait_for_claude_cli_lock(config_dir: Option<&Path>) {
 ///
 /// Strictly separates permanent OAuth revocation/expiry (`invalid_grant`, `token_revoked`, etc.)
 /// from transient rate limits (`429`), server errors (`5xx`), and other temporary failures.
+#[cfg(test)]
 pub(crate) fn classify_refresh_response(status: u16, body: &[u8]) -> RefreshHttpOutcome {
+    classify_refresh_response_with_retry_after(status, body, None)
+}
+
+pub(crate) fn classify_refresh_response_with_retry_after(
+    status: u16,
+    body: &[u8],
+    retry_after_ms: Option<u64>,
+) -> RefreshHttpOutcome {
     if status == 200 {
         return match serde_json::from_slice::<Value>(body) {
             Ok(value)
@@ -665,7 +678,7 @@ pub(crate) fn classify_refresh_response(status: u16, body: &[u8]) -> RefreshHttp
         };
     }
     if status == 429 {
-        return RefreshHttpOutcome::RateLimited;
+        return RefreshHttpOutcome::RateLimited(retry_after_ms);
     }
     if (500..600).contains(&status) {
         return RefreshHttpOutcome::Transient(format!("http:{status}"));
@@ -747,7 +760,11 @@ async fn post_refresh_http(user_data: &Path, url: &str, body: &[u8]) -> RefreshH
         proxy: proxy.as_deref(),
     };
     match tokio::time::timeout(REFRESH_HTTP_TIMEOUT, crate::http::send(request)).await {
-        Ok(Ok(answer)) => classify_refresh_response(answer.status, &answer.body),
+        Ok(Ok(answer)) => {
+            let retry_after_ms =
+                super::parse_retry_after_ms(answer.retry_after.as_deref(), crate::clock::now_ms());
+            classify_refresh_response_with_retry_after(answer.status, &answer.body, retry_after_ms)
+        }
         Ok(Err(_)) => RefreshHttpOutcome::Transient("unreachable".to_owned()),
         Err(_) => RefreshHttpOutcome::Transient("timeout".to_owned()),
     }
@@ -787,16 +804,13 @@ where
     Post: Fn(Vec<u8>) -> PostFut,
     PostFut: Future<Output = RefreshHttpOutcome>,
 {
-    // Fast path: avoid locking when a valid, non-expiring token is already stored.
-    if force_if_token.is_none() {
-        match load().await {
-            StoredRaw::Found(raw) if is_fresh(&raw, now_ms(), None) => {
-                return EnsureOutcome::Ready(raw.credentials);
-            }
-            StoredRaw::None => return EnsureOutcome::Missing,
-            StoredRaw::Unknown => return EnsureOutcome::Unknown,
-            StoredRaw::Found(_) => {}
-        }
+    // Fast path: avoid locking ONLY when a valid, non-expiring token is already stored.
+    // Never declare Missing/Unknown outside the per-account lock (an external CLI may be mid-write).
+    if force_if_token.is_none()
+        && let StoredRaw::Found(raw) = load().await
+        && is_fresh(&raw, now_ms(), None)
+    {
+        return EnsureOutcome::Ready(raw.credentials);
     }
 
     // Serialize per account: in-process async mutex + cross-process OS file lock.
@@ -856,13 +870,24 @@ where
                 }
                 return EnsureOutcome::Ready(updated.credentials);
             }
-            RefreshHttpOutcome::RateLimited => {
-                return EnsureOutcome::RateLimited;
+            RefreshHttpOutcome::RateLimited(retry_after_ms) => {
+                // If access token is still valid (we only tried proactive skew refresh), keep going!
+                let now_after = now_ms();
+                if force_if_token.is_none()
+                    && latest
+                        .credentials
+                        .access_expires_ms
+                        .is_none_or(|at| at > now_after)
+                {
+                    return EnsureOutcome::Ready(latest.credentials);
+                }
+                return EnsureOutcome::RateLimited(retry_after_ms);
             }
             RefreshHttpOutcome::PermanentAuth(code) => {
                 // Mid-refresh race recovery: an external `claude` CLI process may have rotated
-                // the single-use refresh token while our POST was in flight. Re-read once before
-                // declaring the account signed out!
+                // the single-use refresh token while our POST was in flight. Wait briefly if
+                // Claude Code's own lock is live, then re-read before declaring signed out!
+                wait_for_claude_cli_lock(config_dir).await;
                 if let StoredRaw::Found(reread) = load().await {
                     let rotated = reread.refresh_token != attempted_refresh
                         || (reread.credentials.token != attempted_access
@@ -941,7 +966,7 @@ pub(crate) async fn preflight_for_cli(
         | EnsureOutcome::Missing
         | EnsureOutcome::Unknown
         | EnsureOutcome::Transient(_)
-        | EnsureOutcome::RateLimited => Ok(()),
+        | EnsureOutcome::RateLimited(_) => Ok(()),
         EnsureOutcome::AuthExpired(code) => Err(code),
     }
 }
