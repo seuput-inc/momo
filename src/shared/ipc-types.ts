@@ -2654,6 +2654,33 @@ export interface ResourceUsage {
 	ms: number;
 }
 
+/**
+ * `RESOURCES_READ`'s view for one computer at a glance: this computer's, or with `device` a paired host's
+ * (`host.resources.get`). `detail` adds the whole reading (the computer whose list the popover shows).
+ */
+export interface ResourcesMachineView {
+	machine: true;
+	device?: string;
+	detail?: boolean;
+}
+
+/** One computer's resources now (`shared/machine-resources.ts`): the Resources popover's row per computer. */
+export interface MachineResources {
+	sampledAtMs: number;
+	/** Momo's processor use; null before two readings exist. */
+	cpuPercent: number | null;
+	/** What Momo's processes hold (the app, its agents and its terminals). */
+	momoBytes: number;
+	/** The computer's physical RAM; null when its OS reading failed. */
+	systemBytes: number | null;
+	/** What its OS can still hand out without paging; null when unknown. */
+	availableBytes: number | null;
+	/** Its live sessions. */
+	sessions: number;
+	/** The whole reading, when asked with `detail`. */
+	usage?: ResourceUsage;
+}
+
 export type SpaceStatus = "ok" | "missing" | "permission-denied" | "unavailable" | "error";
 
 /** One top-level entry of a worktree (`Other` folds the rest past 48). */
@@ -3474,6 +3501,8 @@ export interface OmpApi {
 		use(): Promise<SessionUse[] | null>;
 		/** The status bar's Resources (read only): memory per workspace and chat; null when the core cannot answer. */
 		use(view: "workspaces"): Promise<ResourceUsage | null>;
+		/** One computer at a glance, a paired host's with `device`; null when it cannot answer (an older host). */
+		use(view: ResourcesMachineView): Promise<MachineResources | null>;
 		/** Disk space per workspace and the agents' history; `scan` starts a new measurement. */
 		use(view: ResourcesSpaceView): Promise<SpaceState>;
 		/** Which workspaces could go and what keeps each (reads only). */

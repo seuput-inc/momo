@@ -1,13 +1,16 @@
 /**
  * The Resources popover's Memory tab (after Orca's resource usage popover, stablyai/orca
- * `components/status-bar/resources/popover/*` at d75eb51c, MIT; re-implemented): what this computer's work holds now,
- * grouped by repository, workspace, bot and session. Both tabs refresh while visible and use the host's supervised
- * actions for sleep, session cleanup and closing a PTY.
+ * `components/status-bar/resources/popover/*` at d75eb51c, MIT; re-implemented): one row per connected computer
+ * (this one and each paired host: Momo's CPU, the machine's memory, what Momo holds), then what the picked computer's
+ * work holds now, grouped by repository, workspace, bot and session. Both tabs refresh while visible. This computer's
+ * rows use the host's supervised actions for sleep, session cleanup and closing a PTY; a paired host's are read only.
  */
 
 import { ArrowUpRight, Moon, Square } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useState } from "react";
 import type {
+	HostView,
+	MachineResources,
 	ResourceProcess,
 	ResourceSession,
 	ResourcesAction,
@@ -15,21 +18,26 @@ import type {
 	ResourceUsage,
 	ResourceWorkspace,
 } from "../../../shared/ipc-types";
+import { machineResources, momoCpu } from "../../../shared/machine-resources";
 import { parseTerminalOwner, SCRATCH_TERMINAL_TAB } from "../../../shared/terminal-types";
-import { basename, formatBytes } from "../../lib/format";
+import { basename, cx, formatBytes } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { pollWhileVisible } from "../../lib/visible-poll";
-import { useFocusedHost } from "../../stores/remote";
+import { useFocusedHost, usePairedHosts, useRemoteStore } from "../../stores/remote";
 import { useTabsStore } from "../../stores/tabs";
 import { toast } from "../../stores/toast";
 import { useUiStore } from "../../stores/ui";
 import { BackendMark } from "../agent-backends/BackendMark";
-import { Button, ConfirmDialog, EmptyState, IconButton, InlineNotice } from "../common";
+import { Button, ConfirmDialog, IconButton, InlineNotice, StatusDot } from "../common";
 import { useConfirming } from "./confirming";
 import { ResourceRow } from "./ResourceRow";
 
 /** How often the popover reads again while it shows (Orca's `POLL_MS`). */
 export const MEMORY_READ_EVERY_MS = 2_000;
+/** How often a paired host is asked while the popover shows: its reading crosses the link. */
+export const HOST_READ_EVERY_MS = 5_000;
+
+export { momoCpu };
 
 type Translate = ReturnType<typeof useT>;
 
@@ -91,12 +99,102 @@ export function memoryParts(
 	return { momo, other: Math.max(0, total - free - momo), free };
 }
 
-/** Momo's processor use now, summed over the app, every workspace (its chats and terminals) and closed sessions. */
-export function momoCpu(usage: ResourceUsage): number | null {
-	const rates = [usage.app.cpuPercent, usage.closed.cpuPercent, ...usage.workspaces.map(w => w.cpuPercent)].filter(
-		(rate): rate is number => typeof rate === "number",
+const FIGURE = "shrink-0 text-right font-mono text-sc-xs tabular-nums";
+const percent = (value: number | null | undefined) =>
+	value === null || value === undefined ? "—" : value > 0 && value < 1 ? "<1%" : `${Math.round(value)}%`;
+
+/**
+ * One computer's row: its link, name, Momo's CPU, the machine's memory in use of its total and what Momo holds, over
+ * a hairline bar of the three parts. `resources` null: no reading (yet, or an older host); `offline`: only its name.
+ */
+function MachineRow({
+	id,
+	name,
+	note,
+	resources,
+	offline,
+	selected,
+	onSelect,
+}: {
+	id: string;
+	name: string;
+	note?: string;
+	resources: MachineResources | null;
+	offline?: boolean;
+	selected: boolean;
+	onSelect?: () => void;
+}) {
+	const t = useT();
+	const parts = resources
+		? memoryParts({
+				totalBytes: resources.momoBytes,
+				systemBytes: resources.systemBytes,
+				availableBytes: resources.availableBytes,
+			})
+		: null;
+	const system = resources?.systemBytes ?? 0;
+	return (
+		<li data-resources-machine={id} data-state={offline ? "offline" : resources ? "read" : "unread"}>
+			<Button
+				aria-pressed={onSelect ? selected : undefined}
+				className={cx(
+					"h-auto w-full flex-col items-stretch! gap-1 rounded-none border-l px-2 py-1.5 font-normal",
+					selected ? "border-(--sc-accent)" : "border-transparent",
+				)}
+				disabled={offline || !onSelect}
+				onClick={onSelect}
+				size="sm"
+				title={
+					parts
+						? `Momo ${formatBytes(parts.momo)} · ${t("resources.ram.other")} ${formatBytes(parts.other)} · ${t("resources.ram.free")} ${formatBytes(parts.free)}`
+						: undefined
+				}
+				variant="ghost"
+			>
+				<span className="flex items-center gap-2">
+					<StatusDot decorative ring={offline} tone={offline ? "neutral" : "success"} />
+					<span
+						className={cx(
+							"min-w-0 flex-1 truncate text-left text-sc-sm",
+							offline
+								? "text-(--sc-text-muted)"
+								: selected
+									? "font-medium text-(--sc-text)"
+									: "text-(--sc-text)",
+						)}
+					>
+						{name}
+						{note && <span className="ml-1.5 text-sc-xs font-normal text-(--sc-text-muted)">{note}</span>}
+					</span>
+					{offline ? (
+						<span className="shrink-0 text-sc-xs text-(--sc-text-muted)">{t("resources.offline")}</span>
+					) : (
+						<>
+							<span className={cx(FIGURE, "w-10 text-(--sc-text-secondary)")} data-resources-cpu>
+								{percent(resources?.cpuPercent)}
+							</span>
+							<span className={cx(FIGURE, "w-[8.25rem] text-(--sc-text-secondary)")} data-resources-ram>
+								{parts ? `${formatBytes(system - parts.free)} / ${formatBytes(system)}` : "—"}
+							</span>
+							<span className={cx(FIGURE, "w-16 text-(--sc-text)")} data-resources-momo>
+								{resources ? formatBytes(resources.momoBytes) : "—"}
+							</span>
+						</>
+					)}
+				</span>
+				{parts && (
+					<span aria-hidden className="flex h-0.5 overflow-hidden bg-(--sc-line)">
+						<span className="bg-(--sc-accent)" style={{ flexGrow: parts.momo }} />
+						<span
+							className="bg-[color-mix(in_srgb,var(--sc-text-muted)_55%,transparent)]"
+							style={{ flexGrow: parts.other }}
+						/>
+						<span style={{ flexGrow: parts.free }} />
+					</span>
+				)}
+			</Button>
+		</li>
 	);
-	return rates.length > 0 ? rates.reduce((sum, rate) => sum + rate, 0) : null;
 }
 
 /**
@@ -204,7 +302,41 @@ export function MemoryPane({
 }) {
 	const [sort, setSort] = useState<Sort>("memory");
 	const t = useT();
-	const remote = useFocusedHost();
+	const hosts = usePairedHosts();
+	const ownName = useRemoteStore(store => store.state?.host?.name);
+	const focused = useFocusedHost();
+	// The computer whose list shows: null = this one. It opens on the focused tab's computer.
+	const [picked, setPicked] = useState<string | null>(() => (focused?.online ? focused.deviceId : null));
+	const [remote, setRemote] = useState<Readonly<Record<string, MachineResources | null>>>({});
+	const online = hosts
+		.filter(host => host.state === "online")
+		.map(host => host.deviceId)
+		.join("\n");
+	const device = picked !== null && online.split("\n").includes(picked) ? picked : null;
+	useEffect(() => {
+		if (online === "") return;
+		let alive = true;
+		const reading = new Set<string>();
+		const update = () => {
+			for (const id of online.split("\n")) {
+				if (reading.has(id)) continue;
+				reading.add(id);
+				const settle = (next: MachineResources | null) => {
+					reading.delete(id);
+					if (alive) setRemote(current => ({ ...current, [id]: next }));
+				};
+				window.omp.sessions
+					.use({ machine: true, device: id, detail: id === device })
+					.then(settle, () => settle(null));
+			}
+		};
+		update();
+		const stop = pollWhileVisible(update, HOST_READ_EVERY_MS);
+		return () => {
+			alive = false;
+			stop();
+		};
+	}, [online, device]);
 	const went = (jump: Promise<Jump>) => {
 		jump.then(
 			result => {
@@ -214,7 +346,7 @@ export function MemoryPane({
 			() => toast({ variant: "warning", message: t("resources.tabElsewhere") }),
 		);
 	};
-	const [usage, setUsage] = useState<ResourceUsage | null>(initial ?? null);
+	const [own, setUsage] = useState<ResourceUsage | null>(initial ?? null);
 	const [failed, setFailed] = useState(false);
 	const [open, setOpen] = useState<ReadonlySet<string>>(new Set());
 	const [revision, setRevision] = useState(0);
@@ -266,18 +398,58 @@ export function MemoryPane({
 			return next;
 		});
 
+	// A paired host's rows are read only: its sleep, end and jump are its own window's.
+	const here = device === null;
+	const usage = here ? own : (remote[device]?.usage ?? null);
+	const machines = (
+		<ul className="flex flex-col border-b border-(--sc-line)" data-resources-machines>
+			<li
+				aria-hidden
+				className="flex items-center gap-2 border-b border-(--sc-line) px-2 pb-1 text-sc-xs text-(--sc-text-muted)"
+			>
+				<span className="flex-1">{t("resources.computer")}</span>
+				<span className="w-10 text-right">CPU</span>
+				<span className="w-[8.25rem] text-right">{t("resources.tab.memory")}</span>
+				<span className="w-16 text-right">Momo</span>
+			</li>
+			<MachineRow
+				id="local"
+				name={ownName || t("resources.thisDevice")}
+				note={ownName && hosts.length > 0 ? t("resources.thisDevice") : undefined}
+				onSelect={hosts.length > 0 ? () => setPicked(null) : undefined}
+				resources={own ? machineResources(own, false) : null}
+				selected={here}
+			/>
+			{hosts.map((host: HostView) => (
+				<MachineRow
+					id={host.deviceId}
+					key={host.deviceId}
+					name={host.name || host.deviceId}
+					offline={host.state !== "online"}
+					onSelect={() => setPicked(host.deviceId)}
+					resources={host.state === "online" ? (remote[host.deviceId] ?? null) : null}
+					selected={device === host.deviceId}
+				/>
+			))}
+		</ul>
+	);
 	if (!usage)
-		return failed ? (
-			<InlineNotice title={t("resources.memory.unreadable")} tone="warning" />
-		) : (
-			<EmptyState size="sm" title={t("resources.memory.reading")} />
+		return (
+			<div
+				className="flex flex-col gap-2"
+				data-resources-memory={!pty || undefined}
+				data-resources-pty={pty || undefined}
+			>
+				{machines}
+				{here && failed && <InlineNotice title={t("resources.memory.unreadable")} tone="warning" />}
+			</div>
 		);
 	const workspaceRow = (workspace: ResourceWorkspace, parent: string) => {
 		const key = `w:${parent}:${workspace.botId ?? workspace.path}`;
 		return (
 			<ResourceRow
 				actions={
-					workspace.known && workspace.sessions.length > 0 ? (
+					here && workspace.known && workspace.sessions.length > 0 ? (
 						<IconButton
 							data-resource-sleep={workspace.path}
 							icon={<Moon />}
@@ -320,12 +492,14 @@ export function MemoryPane({
 						return (
 							<ResourceRow
 								actions={
-									<IconButton
-										icon={<ArrowUpRight />}
-										label={t("resources.goToTerminal")}
-										onClick={() => went(goToTerminal(row.owner, row.id))}
-										size="sm"
-									/>
+									here && (
+										<IconButton
+											icon={<ArrowUpRight />}
+											label={t("resources.goToTerminal")}
+											onClick={() => went(goToTerminal(row.owner, row.id))}
+											size="sm"
+										/>
+									)
 								}
 								attrs={{ "data-resource-terminal": row.id }}
 								key={row.id}
@@ -338,7 +512,7 @@ export function MemoryPane({
 						);
 					const session = row;
 					const sessionKey = `s:${session.tag}`;
-					const jump = session.tabId ? (
+					const jump = !here ? null : session.tabId ? (
 						<IconButton
 							data-resource-go={session.tabId}
 							icon={<ArrowUpRight />}
@@ -352,7 +526,7 @@ export function MemoryPane({
 							actions={
 								<>
 									{jump}
-									{!session.rootOnly && session.childCount > 0 ? (
+									{!here ? null : !session.rootOnly && session.childCount > 0 ? (
 										<IconButton
 											data-resource-end-session={session.tag}
 											icon={<Square />}
@@ -423,27 +597,6 @@ export function MemoryPane({
 			</ResourceRow>
 		);
 	};
-	const parts = memoryParts(usage);
-	const buckets = [
-		{
-			id: "momo",
-			label: t("resources.memory.app"),
-			bytes: parts?.momo ?? usage.totalBytes,
-			color: "var(--sc-accent)",
-		},
-		...(parts
-			? [
-					{
-						id: "other",
-						label: t("resources.ram.other"),
-						bytes: parts.other,
-						color: "color-mix(in srgb, var(--sc-text-muted) 55%, transparent)",
-					},
-					{ id: "free", label: t("resources.ram.free"), bytes: parts.free, color: "var(--sc-surface-elevated)" },
-				]
-			: []),
-	];
-	const cpu = momoCpu(usage);
 	const columns = (
 		<div className="flex items-center gap-2 border-b border-(--sc-line) pr-1 text-sc-xs text-(--sc-text-muted)">
 			{(["name", "cpu", "memory"] as const).map(s => (
@@ -468,12 +621,8 @@ export function MemoryPane({
 			data-resources-memory={!pty || undefined}
 			data-resources-pty={pty || undefined}
 		>
-			{failed && <InlineNotice title={t("resources.memory.unreadable")} tone="warning" />}
-			{remote && (
-				<p className="px-1 text-sc-md text-(--sc-text-muted)" data-resources-remote={remote.deviceId}>
-					{t("resources.thisComputer", { host: remote.name ?? remote.deviceId })}
-				</p>
-			)}
+			{machines}
+			{here && failed && <InlineNotice title={t("resources.memory.unreadable")} tone="warning" />}
 			{pty ? (
 				<>
 					{columns}
@@ -501,62 +650,41 @@ export function MemoryPane({
 								bytes={row.bytes}
 								cpuPercent={row.cpuPercent}
 								actions={
-									<>
-										<IconButton
-											size="sm"
-											data-resource-go={row.owner}
-											icon={<ArrowUpRight />}
-											label={t("resources.goToTerminal")}
-											onClick={() => went(goToTerminal(row.owner, row.id))}
-										/>
-										<IconButton
-											size="sm"
-											data-resource-close-pty={row.id}
-											icon={<Square />}
-											disabled={failed}
-											label={t("resources.closePty")}
-											onClick={() =>
-												setPending({
-													title: t("resources.closePty"),
-													message: `${row.title} · ${row.pid}`,
-													kept: t("resources.closePtyMessage"),
-													confirm: t("resources.end.confirm"),
-													action: { kind: "closePty", id: row.id, incarnation: row.incarnation },
-												})
-											}
-										/>
-									</>
+									here && (
+										<>
+											<IconButton
+												size="sm"
+												data-resource-go={row.owner}
+												icon={<ArrowUpRight />}
+												label={t("resources.goToTerminal")}
+												onClick={() => went(goToTerminal(row.owner, row.id))}
+											/>
+											<IconButton
+												size="sm"
+												data-resource-close-pty={row.id}
+												icon={<Square />}
+												disabled={failed}
+												label={t("resources.closePty")}
+												onClick={() =>
+													setPending({
+														title: t("resources.closePty"),
+														message: `${row.title} · ${row.pid}`,
+														kept: t("resources.closePtyMessage"),
+														confirm: t("resources.end.confirm"),
+														action: { kind: "closePty", id: row.id, incarnation: row.incarnation },
+													})
+												}
+											/>
+										</>
+									)
 								}
 							/>
 						))}
-						{!usage.ptys.length && <li className="p-2 text-sc-xs">{t("resources.noPtys")}</li>}
 					</ul>
 				</>
 			) : (
 				<>
-					<div className="flex items-baseline justify-between gap-2 text-sc-sm font-medium" data-resources-summary>
-						<span>{t("resources.tab.memory")}</span>
-						<span className="ml-auto tabular-nums" data-resources-cpu>
-							{t("resources.cpuNow", { value: cpu === null ? "—" : `${Math.round(cpu)}%` })}
-						</span>
-						<span className="tabular-nums">
-							{formatBytes(usage.totalBytes)} / {usage.systemBytes ? formatBytes(usage.systemBytes) : "—"}
-						</span>
-					</div>
-					<div className="flex flex-wrap justify-between gap-1 text-sc-xs">
-						{buckets.map(b => (
-							<span key={b.id} className="inline-flex items-center gap-1" data-resources-part={b.id}>
-								<i className="size-2 rounded-full border border-(--sc-line)" style={{ background: b.color }} />
-								{b.label} {formatBytes(b.bytes)}
-							</span>
-						))}
-					</div>
-					<div aria-hidden className="flex h-2 overflow-hidden rounded-full bg-(--sc-surface-elevated)">
-						{buckets.map(b => (
-							<div key={b.id} style={{ flexGrow: b.bytes, background: b.color }} />
-						))}
-					</div>
-					<p className="text-sc-md text-(--sc-text-muted)" data-resources-breakdown>
+					<p className="px-2 font-mono text-sc-xs tabular-nums text-(--sc-text-muted)" data-resources-breakdown>
 						{t("resources.ram.breakdown", {
 							app: formatBytes(usage.app.bytes),
 							agents: formatBytes(usage.agentBytes),
@@ -609,23 +737,25 @@ export function MemoryPane({
 								usage.closed.processCount > 0 && (
 									<ResourceRow
 										actions={
-											<IconButton
-												data-resource-end-closed
-												icon={<Square />}
-												label={t("resources.end.closed")}
-												onClick={() =>
-													setPending({
-														title: t("resources.end.closedTitle"),
-														message: t("resources.end.closedMessage", {
-															list: names(usage.closed.groups.flatMap(group => group.topProcesses)),
-														}),
-														kept: t("resources.end.closedKept"),
-														confirm: t("resources.end.confirm"),
-														action: { kind: "endAll" },
-													})
-												}
-												size="sm"
-											/>
+											here && (
+												<IconButton
+													data-resource-end-closed
+													icon={<Square />}
+													label={t("resources.end.closed")}
+													onClick={() =>
+														setPending({
+															title: t("resources.end.closedTitle"),
+															message: t("resources.end.closedMessage", {
+																list: names(usage.closed.groups.flatMap(group => group.topProcesses)),
+															}),
+															kept: t("resources.end.closedKept"),
+															confirm: t("resources.end.confirm"),
+															action: { kind: "endAll" },
+														})
+													}
+													size="sm"
+												/>
+											)
 										}
 										key="closed"
 										cpuPercent={usage.closed.cpuPercent ?? null}
@@ -666,9 +796,6 @@ export function MemoryPane({
 				open={pending !== null}
 				title={pending?.title ?? ""}
 			/>
-			{!pty && usage.workspaces.length === 0 && (
-				<p className="px-1 text-sc-md text-(--sc-text-muted)">{t("board.resources.none")}</p>
-			)}
 		</div>
 	);
 }

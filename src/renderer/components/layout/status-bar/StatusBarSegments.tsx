@@ -64,7 +64,7 @@ function ResourcesItem() {
 				ariaLabel={t("statusBar.resources")}
 				// A dense list reads on the opaque raised surface, not the floating glass (the page would show through).
 				className={cx(
-					"w-[min(22.5rem,calc(100vw-1rem))] bg-(--sc-surface-popover) p-2 backdrop-blur-none",
+					"w-[min(26rem,calc(100vw-1rem))] bg-(--sc-surface-popover) p-2 backdrop-blur-none",
 					confirming && "invisible",
 				)}
 				onClose={() => {
@@ -88,20 +88,26 @@ function LinkItem() {
 	if (hosts.length === 0) return null;
 	const online = hosts.filter(host => host.state === "online").length;
 	const tone = online === hosts.length ? "success" : online === 0 ? "danger" : "warning";
+	// The bar shows the icon, the dot and the count alone; the words stay in the tooltip and for assistive tech.
+	const described = [
+		t("statusBar.link.count", { online, total: hosts.length }),
+		...hosts.map(host => `${host.name}: ${t(`statusBar.link.${host.state === "online" ? "on" : "off"}`)}`),
+	];
 	return (
 		<Button
+			aria-label={described.join(", ")}
 			className={SEGMENT}
 			data-status-link={tone}
 			icon={<MonitorSmartphone />}
 			onClick={() => useUiStore.getState().openSettings("connections:remote")}
 			size="sm"
-			title={hosts
-				.map(host => `${host.name}: ${t(`statusBar.link.${host.state === "online" ? "on" : "off"}`)}`)
-				.join("\n")}
+			title={described.join("\n")}
 			variant="ghost"
 		>
 			<StatusDot decorative tone={tone} />
-			<span className="tabular-nums">{t("statusBar.link.count", { online, total: hosts.length })}</span>
+			<span className="font-mono tabular-nums">
+				{online}/{hosts.length}
+			</span>
 		</Button>
 	);
 }

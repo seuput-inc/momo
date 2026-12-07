@@ -124,11 +124,11 @@ export default function ResourcesPopover({
 				</div>
 			</ConfirmingContext.Provider>
 			{main && (
-				<div className="flex flex-col border-t border-(--sc-line) text-sc-xs">
+				<div className="flex items-center gap-1 border-t border-(--sc-line) pt-1 text-sc-xs">
 					<Button
 						size="sm"
 						variant="ghost"
-						className="flex items-center justify-between! py-2 text-left font-medium"
+						className="shrink-0 gap-0.5 font-medium"
 						type="button"
 						data-resource-cleanup-link
 						onClick={() => setView("cleanup")}
@@ -137,13 +137,10 @@ export default function ResourcesPopover({
 						<ChevronRight className="size-(--sc-icon-sm)" />
 					</Button>
 					{view === "memory" && (
-						<div className="flex items-center gap-2 border-t border-(--sc-line) pt-1">
-							<div className="flex-1">
-								<strong>{t("resources.tab.storage")}</strong>{" "}
-								<span className="rounded bg-(--sc-surface-elevated) px-1 text-(--sc-text-muted)">
-									{t("resources.beta")}
-								</span>
-								<div className="text-(--sc-text-muted)">
+						<>
+							<span className="ml-auto min-w-0 truncate text-(--sc-text-muted)" data-resources-storage-line>
+								{t("resources.tab.storage")}{" "}
+								<span className="font-mono tabular-nums text-(--sc-text-secondary)">
 									{space?.scanning
 										? t("resources.storage.scanning")
 										: analysis
@@ -151,15 +148,21 @@ export default function ResourcesPopover({
 											: space
 												? t("resources.notScanned")
 												: "—"}
-								</div>
-							</div>
-							<Button size="sm" variant="ghost" onClick={() => storage(true)}>
+								</span>
+							</span>
+							<Button className="shrink-0" size="sm" variant="ghost" onClick={() => storage(true)}>
 								{t("resources.scan")}
 							</Button>
-							<Button size="sm" variant="ghost" data-resources-tab="storage" onClick={() => storage(false)}>
+							<Button
+								className="shrink-0"
+								size="sm"
+								variant="ghost"
+								data-resources-tab="storage"
+								onClick={() => storage(false)}
+							>
 								{t("resources.review")}
 							</Button>
-						</div>
+						</>
 					)}
 				</div>
 			)}

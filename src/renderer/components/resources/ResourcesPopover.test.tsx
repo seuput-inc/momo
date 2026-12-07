@@ -7,8 +7,9 @@ import { parseHTML } from "linkedom";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { SpaceState } from "../../../shared/ipc-types";
-import { resourceUsageFixture, spaceStateFixture } from "../../dev-harness/fixture-resources";
+import type { MachineResources, SpaceState } from "../../../shared/ipc-types";
+import { machineResources } from "../../../shared/machine-resources";
+import { hostResourceUsageFixture, resourceUsageFixture, spaceStateFixture } from "../../dev-harness/fixture-resources";
 import { I18nProvider } from "../../lib/i18n";
 import { useRemoteStore } from "../../stores/remote";
 import { setFocusedSessionRuntime } from "../../stores/session-runtime-context";
@@ -30,13 +31,24 @@ Object.assign(globalThis as Record<string, unknown>, {
 	IS_REACT_ACT_ENVIRONMENT: true,
 });
 
-/** The one resources channel: `"workspaces"` answers memory, `{ space, scan }` disk space. */
+/**
+ * The one resources channel: `"workspaces"` answers memory, `{ machine, device, detail }` a paired host at a glance,
+ * `{ space, scan }` disk space.
+ */
 const workspaceUse = vi.fn(async () => resourceUsageFixture());
+const hostUse = vi.fn(
+	async (_device: string, detail: boolean): Promise<MachineResources | null> =>
+		machineResources(hostResourceUsageFixture(), detail),
+);
 const space = vi.fn(async (_scan?: boolean): Promise<SpaceState> => spaceStateFixture());
 const sessions = {
 	act: vi.fn(async () => ({ kind: "ptyClosed" })),
 	use: vi.fn(async (view?: unknown) =>
-		view === "workspaces" ? workspaceUse() : space((view as { scan?: boolean } | undefined)?.scan === true),
+		view === "workspaces"
+			? workspaceUse()
+			: typeof view === "object" && view !== null && "machine" in view
+				? hostUse((view as { device: string }).device, (view as { detail?: boolean }).detail === true)
+				: space((view as { scan?: boolean } | undefined)?.scan === true),
 	),
 };
 /** This window's quick terminal lists these terminals (`terminal.request("~scratch", list)`). */
@@ -78,6 +90,7 @@ afterEach(async () => {
 	sessions.act.mockClear();
 	workspaceUse.mockClear();
 	workspaceUse.mockImplementation(async () => resourceUsageFixture());
+	hostUse.mockClear();
 	terminal.request.mockClear();
 	quickTerminals = [];
 	useToastStore.setState({ toasts: [] });
@@ -147,12 +160,15 @@ describe("Resources popover › Memory", () => {
 		expect(momoCpu(usage)).toBeCloseTo(4 + usage.workspaces.reduce((n, w) => n + (w.cpuPercent ?? 0), 0));
 		workspaceUse.mockResolvedValueOnce(usage);
 		await mount(<MemoryPane />);
-		expect(all("[data-resources-part]").map(part => part.textContent)).toEqual([
-			"Momo 2.9 GB",
-			"Other 7.7 GB",
-			"Free 5.4 GB",
-		]);
-		expect(all("[data-resources-cpu]")[0].textContent).toMatch(/^CPU \d+%$/);
+		// One row for this computer: Momo's CPU, memory in use of the machine's, what Momo holds; the parts in its tooltip.
+		const row = all("[data-resources-machine='local']")[0];
+		expect(row.getAttribute("data-state")).toBe("read");
+		expect(row.querySelector("[data-resources-cpu]")?.textContent).toMatch(/^\d+%$/);
+		expect(row.querySelector("[data-resources-ram]")?.textContent).toBe("10.6 GB / 16.0 GB");
+		expect(row.querySelector("[data-resources-momo]")?.textContent).toBe("2.9 GB");
+		expect(row.querySelector("button")?.getAttribute("title")).toBe("Momo 2.9 GB · Other 7.7 GB · Free 5.4 GB");
+		// Alone, it is nothing to pick.
+		expect(row.querySelector("button")?.hasAttribute("aria-pressed")).toBe(false);
 		expect(all("[data-resources-breakdown]")[0].textContent).toBe(
 			"App 690.0 MB · Agents 2.0 GB · Terminals 236.0 MB",
 		);
@@ -295,22 +311,70 @@ describe("Resources popover › Memory", () => {
 		useTabsStore.setState({ tabs: [], activeTabId: null });
 	});
 
-	it("says whose resources it shows when the focused tab runs on a paired computer", async () => {
+	it("lists every connected computer, opens on the focused tab's, and shows a paired host's work read only", async () => {
 		useRemoteStore.setState({
-			state: { hosts: [{ deviceId: "pc-b", name: "Office Mac", state: "online" }] } as never,
+			state: {
+				host: { name: "Desk Mac" },
+				hosts: [
+					{ deviceId: "pc-b", name: "Office Mac", state: "online" },
+					{ deviceId: "pc-c", name: "Old laptop", state: "offline" },
+					{ deviceId: "pc-d", name: "Older host", state: "online" },
+				],
+			} as never,
 		});
 		useTabsStore.setState({
 			tabs: [{ id: "r1", cwd: "/w", status: "ready", kind: "agent", unreadDone: false, device: "pc-b" }],
 			activeTabId: "r1",
 		});
 		setFocusedSessionRuntime("r1");
+		// A host of an older release answers nothing: its row shows no figures.
+		hostUse.mockImplementation(async (device, detail) =>
+			device === "pc-d" ? null : machineResources(hostResourceUsageFixture(), detail),
+		);
 		await mount(<MemoryPane />);
-		const notice = all("[data-resources-remote='pc-b']")[0];
-		expect(notice.textContent).toContain("Office Mac");
-		expect(all("[data-resources-part]")).toHaveLength(3);
+		const state = (id: string) => all(`[data-resources-machine='${id}']`)[0].getAttribute("data-state");
+		expect(all("[data-resources-machine]").map(row => row.getAttribute("data-resources-machine"))).toEqual([
+			"local",
+			"pc-b",
+			"pc-c",
+			"pc-d",
+		]);
+		expect(all("[data-resources-machine='local']")[0].textContent).toContain("Desk Mac");
+		expect([state("local"), state("pc-b"), state("pc-c"), state("pc-d")]).toEqual([
+			"read",
+			"read",
+			"offline",
+			"unread",
+		]);
+		const host = all("[data-resources-machine='pc-b']")[0];
+		expect(host.querySelector("[data-resources-ram]")?.textContent).toBe("23.5 GB / 64.0 GB");
+		expect(all("[data-resources-machine='pc-c']")[0].textContent).toBe("Old laptopOffline");
+		expect(all("[data-resources-machine='pc-c'] button")[0].hasAttribute("disabled")).toBe(true);
+		expect(all("[data-resources-machine='pc-d'] [data-resources-momo]")[0].textContent).toBe("—");
+		// The focused tab's computer is picked: only it is asked for its whole reading, and no row acts on it.
+		expect(host.querySelector("button")?.getAttribute("aria-pressed")).toBe("true");
+		expect(hostUse.mock.calls).toEqual([
+			["pc-b", true],
+			["pc-d", false],
+		]);
+		expect(all("[data-resource-group]")).toHaveLength(2);
+		await click(all("[data-resource-workspace='/work/momo'] button")[0]);
+		expect(all("[data-resource-session]")).toHaveLength(1);
+		expect(all("[data-resource-sleep], [data-resource-go], [data-resource-end-closed]")).toHaveLength(0);
+		// This computer's row brings its own list back, with its actions.
+		await click(all("[data-resources-machine='local'] button")[0]);
+		expect(all("[data-resources-machine='local'] button")[0].getAttribute("aria-pressed")).toBe("true");
+		expect(all("[data-resource-sleep]").length).toBeGreaterThan(0);
+		expect(hostUse.mock.calls.at(-2)).toEqual(["pc-b", false]);
+		// A paired host is asked every 5 seconds while the popover shows.
+		const asked = hostUse.mock.calls.length;
+		await act(async () => vi.advanceTimersByTime(5_000));
+		await flush();
+		expect(hostUse.mock.calls.length).toBe(asked + 2);
 		setFocusedSessionRuntime(null);
 		useTabsStore.setState({ tabs: [], activeTabId: null });
 		useRemoteStore.getState().reset();
+		hostUse.mockImplementation(async (_device, detail) => machineResources(hostResourceUsageFixture(), detail));
 	});
 
 	it("reads again every 2 seconds while it shows", async () => {
