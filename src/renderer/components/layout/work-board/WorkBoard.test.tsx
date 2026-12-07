@@ -1143,6 +1143,49 @@ describe("the strip panel's summary", () => {
 	});
 });
 
+describe("the board in a phone's work sheet (#121)", () => {
+	const phases = [
+		{
+			name: "Work",
+			tasks: [
+				{ content: "Reproduce", status: "completed" as const },
+				{ content: "Fix the strip", status: "in_progress" as const },
+			],
+		},
+	];
+	const zones = () =>
+		[...pane.querySelectorAll("[data-board-section]")].map(el => el.getAttribute("data-board-section"));
+	const busy = () => {
+		showBoardRequests({ id: "c1", kind: "input", label: "Go?" });
+		useSubagentsStore.getState().setSnapshots([agent("a1", "running", 0)]);
+		useTodoStore.getState().setPhases(phases);
+		useSessionStore.setState({ goal: { objective: "Ship it" } as never });
+	};
+
+	it("beside a session's Work view draws its questions and what runs, never the todos, the goal or a head", async () => {
+		busy();
+		await render(at => <WorkBoard pane={at} sheet="session" />);
+		expect(zones()).toEqual(["needs", "now"]);
+		expect(pane.querySelector("[data-board-head]")).toBeNull();
+		expect(pane.querySelector(".omp-work-board-meters")).toBeNull();
+		expect(pane.querySelector("[data-work-board-panel]")?.getAttribute("data-board-sheet")).toBe("session");
+	});
+
+	it("beside a session's Work view draws nothing when only todos and the last turn are left", async () => {
+		useTodoStore.getState().setPhases(phases);
+		await render(at => <WorkBoard pane={at} sheet="session" />);
+		expect(pane.querySelector("[data-work-board-panel]")).toBeNull();
+	});
+
+	it("beside a bot's Home keeps the chat's todos and goal, still without a head", async () => {
+		busy();
+		await render(at => <WorkBoard pane={at} sheet="bot" />);
+		expect(zones()).toEqual(["needs", "now", "plan"]);
+		expect(section("plan")?.querySelector("[data-board-goal]")).not.toBeNull();
+		expect(pane.querySelector("[data-board-head]")).toBeNull();
+	});
+});
+
 describe("WorkBoard account limit", () => {
 	const report = (patch: Record<string, unknown> = {}) => ({
 		provider: "anthropic",

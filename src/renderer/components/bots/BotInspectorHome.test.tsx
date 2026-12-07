@@ -587,6 +587,29 @@ describe("the bot Home's operations", () => {
 		expect(doc.querySelector('[data-bot-identity="soul"]')).not.toBeNull();
 	});
 
+	it("draws the sheet's own parts in place: the head over the sections, the chat's work over the folded lines (#121)", async () => {
+		await act(async () =>
+			root.render(
+				<I18nProvider>
+					<BotInspectorHome
+						bot={bot}
+						sheet
+						sheetHead={<div data-test-part="head" />}
+						sheetWork={<div data-test-part="work" />}
+					/>
+				</I18nProvider>,
+			),
+		);
+		const home = globalThis.document.querySelector("[data-inspector-sheet]");
+		const order = [...(home?.children ?? [])].map(
+			part => part.getAttribute("data-test-part") ?? part.getAttribute("data-panel-section"),
+		);
+		expect(order[0]).toBe("head");
+		expect(order.indexOf("needs")).toBeLessThan(order.indexOf("work"));
+		expect(order.indexOf("work")).toBeLessThan(order.indexOf("items"));
+		expect(order.indexOf("items")).toBeLessThan(order.indexOf("identity"));
+	});
+
 	it("opens SOUL.md in the bot's Settings from Identity", async () => {
 		await act(async () =>
 			root.render(

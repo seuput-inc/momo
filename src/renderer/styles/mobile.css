@@ -229,7 +229,16 @@ html[data-shell] [data-sheet-placement="full"] > [data-sheet-panel] {
 }
 
 html[data-shell] [data-sheet-placement="bottom"] > [data-sheet-panel] {
+	/* A column of its own, so the surface shrinks to this cap and its body scrolls: the surface's inherited
+	   `max-height` is this percentage against the panel's own auto height, which is no cap at all, and a sheet taller
+	   than the screen then ran off its bottom edge with nothing to scroll (the work sheet at 393 x 659, #121). */
+	display: flex;
+	flex-direction: column;
 	max-height: calc(100% - var(--safe-t) - 1rem);
+}
+
+html[data-shell] [data-sheet-placement="bottom"] > [data-sheet-panel] > .omp-sheet-surface {
+	min-height: 0;
 }
 
 /* Toasts sit at the top right: clear the notch / rounded corner / landscape cutout. */
