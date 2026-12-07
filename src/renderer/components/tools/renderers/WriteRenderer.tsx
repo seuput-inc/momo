@@ -189,6 +189,7 @@ export function WriteRenderer({
 					<>
 						<CodeBlock
 							bare={bare}
+							surface={bare ? "sidebar" : undefined}
 							code={liveContent}
 							language={languageFromPath(path)}
 							showLanguage={false}

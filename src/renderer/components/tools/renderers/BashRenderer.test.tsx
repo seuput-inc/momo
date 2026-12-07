@@ -310,15 +310,22 @@ describe("BashRenderer", () => {
 		expect(fallback).toContain(
 			"to right, var(--scroll-edge-cover) 40%, transparent) left / 1.5rem 100% local no-repeat",
 		);
-		// A code block's <pre> had no fallback, so its long lines were cut at the box's edge where the bash output's
-		// faded (#118). Each cover is the surface its scroller lies on; a bare block lies on its figure's and draws none.
+		// A code block's <pre> fades on engines without scroll timelines over its own surface; a bare block fades only
+		// when handed the surface token it sits on (e.g. a Figure card's `sidebar`) (#118, #119).
 		const whole = stylesheet
 			.slice(stylesheet.indexOf("@supports not (animation-timeline: scroll()) {"))
 			.replace(/\s+/g, " ");
-		expect(whole).toContain(":is(.omp-bash-output, .omp-code-block:not([data-bare]) pre) { background:");
-		expect(whole).toContain(".omp-bash-output { --scroll-edge-cover: var(--sc-surface-canvas); }");
 		expect(whole).toContain(
-			".omp-code-block:not([data-bare]) pre { --scroll-edge-cover: var(--sc-surface-elevated); }",
+			":is(.omp-bash-output, .omp-code-block:not([data-bare]) pre, .omp-code-block[data-bare][data-surface] pre) { background:",
+		);
+		expect(whole).toContain(
+			'.omp-bash-output, .omp-code-block[data-surface="canvas"] pre { --scroll-edge-cover: var(--sc-surface-canvas); }',
+		);
+		expect(whole).toContain(
+			'.omp-code-block:not([data-bare]) pre, .omp-code-block[data-surface="elevated"] pre { --scroll-edge-cover: var(--sc-surface-elevated); }',
+		);
+		expect(whole).toContain(
+			'.omp-code-block[data-surface="sidebar"] pre { --scroll-edge-cover: var(--sc-surface-sidebar); }',
 		);
 		expect(stylesheet).not.toMatch(/linear-gradient\(to (left|right), var\(--sc-line-strong\)/);
 	});
