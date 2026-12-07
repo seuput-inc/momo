@@ -228,6 +228,29 @@ describe("compact transcript rows", () => {
 		expect(second?.kind === "message" && second.message.content).toEqual([view]);
 	});
 
+	it("draws non-OMP MCP and Direct API momo_a2ui calls in their own chat row just like a2ui", () => {
+		for (const toolName of ["momo_a2ui", "mcp_momo_momo_a2ui", "mcp__momo__momo_a2ui", "momo/momo_a2ui"]) {
+			const view = {
+				type: "toolCall" as const,
+				id: `call-${toolName}`,
+				name: toolName,
+				arguments: { messages: [] },
+			};
+			const rows = buildHistoryRows(
+				[assistant([{ type: "toolCall", id: "call-read", name: "read", arguments: { path: "a.ts" } }, view])],
+				"compact",
+			);
+			expect(
+				rows.map(row => row.kind),
+				toolName,
+			).toEqual(["process", "message"]);
+			const [card, row] = rows;
+			if (card?.kind !== "process" || row?.kind !== "message") throw new Error(`rows missing for ${toolName}`);
+			expect(card.toolCallIds).toEqual(["call-read"]);
+			expect(row.message.content).toEqual([view]);
+		}
+	});
+
 	// What omp 18.18.6 recorded when the owner's steers went unanswered on screen (10 Nov 2026): the reply to the person
 	// as a narration thinking block (pi-ai `ThinkingContent.narration`) beside plain reasoning and the calls, no text.
 	const narrated = (id: string, timestamp: string): AgentMessage => ({
