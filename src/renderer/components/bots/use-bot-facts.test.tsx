@@ -83,8 +83,8 @@ let root: Root;
 let facts: ReadonlyMap<string, BotFacts> = new Map();
 let listShared: ReturnType<typeof vi.fn>;
 
-function Probe() {
-	facts = useBotFacts([momo]);
+function Probe({ bots = [momo] }: { bots?: readonly Bot[] } = {}) {
+	facts = useBotFacts(bots);
 	return null;
 }
 
@@ -159,4 +159,80 @@ it("reads a host list that arrives after the summaries", async () => {
 	// The host's list changes (its push): the opener is known now.
 	await act(async () => sessionListFeed("global", "mini").store.setState({ sessions: hostRows }));
 	expect(facts.get(botPageKey("momo", "mini"))?.working).toBe(true);
+});
+
+it("turns a paired host's idle bot working when two delegated non-OMP workers run in project worktrees (#90)", async () => {
+	const agyBot: Bot = {
+		...momo,
+		home: "agy-momo-home",
+		sessions: ["agy-momo-home"],
+		workerLinks: [],
+	};
+	const nonOmpRows: SessionInfo[] = [
+		{
+			...row(
+				"momo-journal:antigravity:hash-w1",
+				"/Users/owner/momo/workspaces/momo/agent-40db850a",
+				"agy-momo-home",
+			),
+			viewPath: "agy-w1",
+			ownerTabId: "tab-w1",
+		},
+		{
+			...row("momo-live:w2", "/Users/owner/momo/workspaces/momo/agent-99aa22bb", "agy-momo-home"),
+			ownerTabId: "tab-w2",
+		},
+	];
+	listShared.mockImplementation(async (device?: string) => ({
+		version: "1",
+		sessions: device === "mini" ? nonOmpRows : [],
+	}));
+	useBotsStore.setState({ state: { bots: [agyBot], items: [] } } as never);
+	const setRuns = (first: SessionSummary["status"], second: SessionSummary["status"]) =>
+		useHostedSessionsStore.setState({
+			summaries: {
+				mini: {
+					version: "1",
+					sessions: [
+						{
+							sessionPath: "agy-momo-home",
+							tabId: "tab-home",
+							cwd: agyBot.folder,
+							kind: "agent",
+							status: "ready",
+							agents: [],
+						},
+						{
+							sessionPath: "agy-w1",
+							tabId: "tab-w1",
+							cwd: "/Users/owner/momo/workspaces/momo/agent-40db850a",
+							kind: "agent",
+							status: first,
+							agents: [],
+						},
+						{
+							sessionPath: "unsaved:tab-w2",
+							tabId: "tab-w2",
+							cwd: "/Users/owner/momo/workspaces/momo/agent-99aa22bb",
+							kind: "agent",
+							status: second,
+							agents: [],
+						},
+					],
+				},
+			},
+		});
+	setRuns("running", "running");
+	await act(async () => {
+		root.render(
+			<I18nProvider>
+				<Probe bots={[agyBot]} />
+			</I18nProvider>,
+		);
+	});
+	expect(facts.get(botPageKey("momo", "mini"))?.working).toBe(true);
+	await act(async () => setRuns("ready", "running"));
+	expect(facts.get(botPageKey("momo", "mini"))?.working).toBe(true);
+	await act(async () => setRuns("ready", "ready"));
+	expect(facts.get(botPageKey("momo", "mini"))?.working).toBe(false);
 });

@@ -156,6 +156,7 @@ export class ItemFeed {
 				old.title !== row.title ||
 				old.status !== row.status ||
 				old.stale !== row.stale ||
+				old.live !== row.live ||
 				old.workerDone !== row.workerDone ||
 				old.snoozedUntil !== row.snoozedUntil ||
 				old.closedAt !== row.closedAt ||
