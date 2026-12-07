@@ -1735,6 +1735,19 @@ html[data-input="touch"]
 	box-shadow: none;
 }
 
+/* With no hairline under it, the pinned command line cut the output line scrolling beneath it mid-glyph, leaving a
+   row of specks under the command. The canvas fades out instead, within the output's top padding and the first
+   line's leading, so a first line at rest is never dimmed. */
+.omp-execution-group .omp-work-stage .omp-bash-live .omp-bash-prompt::after {
+	content: "";
+	position: absolute;
+	inset-inline: 0;
+	top: 100%;
+	height: var(--sc-space-2);
+	background: linear-gradient(to bottom, var(--sc-surface-canvas) 40%, transparent);
+	pointer-events: none;
+}
+
 .omp-execution-group .omp-work-stage .omp-bash-output {
 	padding-inline: var(--sc-space-1-5);
 	border-top: 0;
