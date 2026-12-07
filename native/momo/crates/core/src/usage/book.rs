@@ -265,6 +265,25 @@ impl UsageBook {
         });
     }
 
+    /// Clears a stale `auth_expired` or `renews_on_run` failure once a live turn on `account_id`
+    /// succeeds, so a working CLI account never stays stuck showing `Sign-in expired`.
+    pub fn clear_auth_failure(&self, account_id: &str) -> bool {
+        let mut guard = self.lock();
+        let Some(doc) = guard.as_mut() else {
+            return false;
+        };
+        let stale = doc
+            .failures
+            .get(account_id)
+            .is_some_and(|f| f.auth || f.message == "renews_on_run");
+        if !stale {
+            return false;
+        }
+        doc.failures.remove(account_id);
+        self.save(doc);
+        true
+    }
+
     pub fn cool_down(&self, account: &str, provider: &str, until: u64) {
         self.mutate(|doc| {
             let end = doc
