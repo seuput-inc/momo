@@ -1248,9 +1248,20 @@
 	background: var(--sc-unread);
 }
 
+/* Floating jump-to-latest control (ChatJumpPill.tsx, JumpToLatest.tsx): opaque popover surface so code blocks and
+   prose behind the circular button never bleed through, lifted by a crisp hairline border and subtle elevation. */
+[data-jump-to-latest] {
+	background: var(--sc-surface-popover);
+	box-shadow: var(--sc-shadow-sm), var(--sc-shadow-md);
+}
+
+[data-jump-to-latest]:hover {
+	background: linear-gradient(var(--sc-hover), var(--sc-hover)), var(--sc-surface-popover);
+}
+
 /* Floating unread new-rows jump pill (ChatJumpPill.tsx). */
 .omp-jump-pill[data-has-unread="true"] {
-	border-color: color-mix(in srgb, var(--sc-unread) 38%, var(--sc-line));
+	border-color: color-mix(in srgb, var(--sc-unread) 38%, var(--sc-line-strong));
 }
 
 .omp-jump-pill-dot {
