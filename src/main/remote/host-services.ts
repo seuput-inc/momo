@@ -2274,7 +2274,7 @@ export class LocalHostServices implements HostServices {
 				this.#ports.close(this.#key(peer.deviceId, rtab), socket);
 				return null;
 			}
-			// The device's browser came back to the device's own loopback with this tab's sign-in callback (sign-in-relay.ts).
+			// The device's browser came back to the device's own loopback with this tab's sign-in callback (the core's `remotebytes/signin.rs`).
 			case SIGN_IN_CALLBACK_METHOD: {
 				const { rtab, path, query } = parse(SignInCallbackParams, method, params);
 				return await this.#signInCallback(this.#tab(peer, rtab), path, query);
@@ -4177,7 +4177,7 @@ export class LocalHostServices implements HostServices {
 		const { status, cwd: _cwd, ...detail } = payload;
 		return {
 			// An older device knows no `waiting`: a tab held for an account here goes as `error` with `needsAccount`, which
-			// a newer device reads back as waiting for an account (remote-sidecar.ts).
+			// a newer device reads back as waiting for an account (the core's `remote/devices/tab.rs`).
 			status: status === "waiting" ? "error" : status,
 			statusPayload: detail,
 			processAlive: sidecar.processAlive,
