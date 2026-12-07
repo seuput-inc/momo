@@ -4,25 +4,30 @@
 //!
 //! The sign-in is the one Claude Code keeps for the account: on macOS the Keychain item `Claude Code-credentials`
 //! (`-<first 8 hex of sha256(CLAUDE_CONFIG_DIR)>` for an account with its own config folder), read with
-//! `/usr/bin/security` under this process's own `HOME` and user, else `<config dir>/.credentials.json`. An access token
-//! past its stored expiry is not sent (Claude Code renews it the next time it runs); nothing here renews it.
+//! `/usr/bin/security` under this process's own `HOME` and user, and `<config dir>/.credentials.json`. When an access
+//! token is expired or rejected with 401, [`super::claude_oauth`] refreshes it at most once under a per-account lock
+//! (in-process mutex + cross-process file lock + double-checked read) and persists the rotated token atomically so
+//! Momo and `claude` CLI stay consistent.
 //!
 //! A seat without a 5-hour or weekly window (an Enterprise seat) is bound by its monthly spend cap alone (`spend`, or
 //! the older `extra_usage`): that cap is its monthly window, as Orca draws it. Beside plan windows spend is overage and
 //! is not drawn.
 
+use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 
+use super::claude_oauth::{self, EnsureOutcome};
 use super::{Outcome, Target, reset_ms};
 use crate::usage::model::{
     PlanTier, Reading, UsagePlan, UsageSource, UsageWindow, WindowKind, WindowStatus,
 };
 
 const USAGE_URL: &str = "https://api.anthropic.com/api/oauth/usage";
-const KEYCHAIN_SERVICE: &str = "Claude Code-credentials";
+/// Short backoff before retrying a transient network/5xx error on the usage endpoint.
+const USAGE_TRANSIENT_RETRY_MS: &[u64] = &[500];
 const HOUR_MS: u64 = 60 * 60 * 1000;
 const WEEK_MS: u64 = 7 * 24 * HOUR_MS;
 const MONTH_MS: u64 = 30 * 24 * HOUR_MS;
@@ -61,6 +66,7 @@ impl Credentials {
 }
 
 /// Claude Code's stored credentials JSON (`{"claudeAiOauth": {...}}`); `None` without an access token.
+#[cfg(test)]
 pub(crate) fn parse_credentials(raw: &str) -> Option<Credentials> {
     let value: Value = serde_json::from_str(raw.trim()).ok()?;
     let oauth = value.get("claudeAiOauth")?;
@@ -309,6 +315,36 @@ fn monthly_window(body: &Value) -> Option<UsageWindow> {
     })
 }
 
+fn is_permanent_auth_body(body: &[u8]) -> bool {
+    let Ok(value) = serde_json::from_slice::<Value>(body) else {
+        return false;
+    };
+    let text = [
+        value.pointer("/error/type").and_then(Value::as_str),
+        value.pointer("/error/code").and_then(Value::as_str),
+        value.pointer("/error/message").and_then(Value::as_str),
+        value.get("error").and_then(Value::as_str),
+        value.get("error_description").and_then(Value::as_str),
+        value.get("message").and_then(Value::as_str),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>()
+    .join(" ")
+    .to_ascii_lowercase();
+    [
+        "revoked",
+        "invalid_grant",
+        "refresh_token_reused",
+        "refresh_token_expired",
+        "refresh_token_invalidated",
+        "account_deactivated",
+        "account_deleted",
+    ]
+    .iter()
+    .any(|needle| text.contains(needle))
+}
+
 /// What a non-success answer means for this sign-in.
 pub(crate) fn classify(status: u16, body: &[u8], credentials: &Credentials, now: u64) -> Outcome {
     let message = serde_json::from_slice::<Value>(body)
@@ -326,8 +362,7 @@ pub(crate) fn classify(status: u16, body: &[u8], credentials: &Credentials, now:
             Outcome::failed("signin_scope")
         }
         401 => {
-            let renewable =
-                credentials.renewable(now) && !message.to_ascii_lowercase().contains("revoked");
+            let renewable = credentials.renewable(now) && !is_permanent_auth_body(body);
             if renewable {
                 Outcome::failed("renews_on_run")
             } else {
@@ -355,88 +390,9 @@ pub(crate) fn reading(body: &Value, plan: Option<UsagePlan>, now: u64) -> Readin
 
 /// The Keychain service names Claude Code may have filed the account's sign-in under: its config folder as given and
 /// as the file system resolves it, each scoped (`-<8 hex>`); the unscoped item only for this computer's own sign-in.
+#[cfg(test)]
 pub(crate) fn keychain_services(config_dir: Option<&Path>) -> Vec<String> {
-    let Some(dir) = config_dir else {
-        return vec![KEYCHAIN_SERVICE.to_owned()];
-    };
-    let mut spellings = vec![dir.to_path_buf()];
-    if let Ok(canonical) = std::fs::canonicalize(dir)
-        && canonical != dir
-    {
-        spellings.push(canonical);
-    }
-    spellings
-        .iter()
-        .map(|dir| {
-            let text = dir.to_string_lossy();
-            let nfc = icu_normalizer::ComposingNormalizerBorrowed::new_nfc().normalize(&text);
-            let digest = Sha256::digest(nfc.as_bytes());
-            let hex: String = digest[..4].iter().map(|b| format!("{b:02x}")).collect();
-            format!("{KEYCHAIN_SERVICE}-{hex}")
-        })
-        .collect()
-}
-
-/// The Keychain account Claude Code files its item under: the login name, or its fallback for a name it cannot use.
-#[cfg(target_os = "macos")]
-fn keychain_user() -> String {
-    let user = std::env::var("USER")
-        .or_else(|_| std::env::var("USERNAME"))
-        .unwrap_or_default();
-    if !user.is_empty()
-        && user
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
-    {
-        user
-    } else {
-        "claude-code-user".to_owned()
-    }
-}
-
-/// What one Keychain lookup found.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-#[derive(Debug, PartialEq)]
-enum Keychain {
-    Found(String),
-    /// No such item (`security` exits 44).
-    Missing,
-    /// The Keychain did not answer (locked, timed out, refused): says nothing about the sign-in.
-    Unreadable,
-}
-
-/// One Keychain item's secret via `/usr/bin/security` (the tool Claude Code files it with, so no prompt).
-#[cfg(target_os = "macos")]
-async fn keychain_secret(service: &str) -> Keychain {
-    let mut command = tokio::process::Command::new("/usr/bin/security");
-    command
-        .args(["find-generic-password", "-s", service, "-a"])
-        .arg(keychain_user())
-        .arg("-w")
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .kill_on_drop(true);
-    let Ok(Ok(output)) =
-        tokio::time::timeout(std::time::Duration::from_secs(3), command.output()).await
-    else {
-        return Keychain::Unreadable;
-    };
-    if !output.status.success() {
-        return if output.status.code() == Some(44) {
-            Keychain::Missing
-        } else {
-            Keychain::Unreadable
-        };
-    }
-    String::from_utf8(output.stdout)
-        .ok()
-        .filter(|text| !text.trim().is_empty())
-        .map_or(Keychain::Missing, Keychain::Found)
-}
-
-#[cfg(not(target_os = "macos"))]
-async fn keychain_secret(_service: &str) -> Keychain {
-    Keychain::Missing
+    claude_oauth::keychain_services(config_dir)
 }
 
 /// The account's config folder: its isolated `CLAUDE_CONFIG_DIR`, else `None` (this computer's own sign-in).
@@ -451,6 +407,7 @@ fn config_dir(target: &Target) -> Option<PathBuf> {
 /// Where the account's stored sign-in was looked for.
 #[derive(Debug, PartialEq)]
 pub(super) enum Stored {
+    #[allow(dead_code)]
     Found(Credentials),
     /// Nowhere: the account has no sign-in.
     None,
@@ -458,38 +415,9 @@ pub(super) enum Stored {
     Unknown,
 }
 
-/// The account's stored sign-in: the Keychain first (macOS), then `.credentials.json`.
-async fn credentials(config_dir: Option<&Path>) -> Stored {
-    let mut unreadable = false;
-    for service in keychain_services(config_dir) {
-        match keychain_secret(&service).await {
-            Keychain::Found(raw) => {
-                if let Some(found) = parse_credentials(&raw) {
-                    return Stored::Found(found);
-                }
-            }
-            Keychain::Missing => {}
-            Keychain::Unreadable => unreadable = true,
-        }
-    }
-    let file = config_dir
-        .map(Path::to_path_buf)
-        .or_else(|| super::home_dir().map(|home| home.join(".claude")))
-        .map(|folder| folder.join(".credentials.json"));
-    match file.as_deref().and_then(credentials_file) {
-        Some(found) => Stored::Found(found),
-        None if unreadable => Stored::Unknown,
-        None => Stored::None,
-    }
-}
-
 /// The sign-in Claude Code keeps in `file` (`.credentials.json`), when it is a plain file of sane size holding one.
 pub(crate) fn credentials_file(file: &Path) -> Option<Credentials> {
-    let meta = std::fs::symlink_metadata(file).ok()?;
-    if !meta.is_file() || meta.len() > 1024 * 1024 {
-        return None;
-    }
-    parse_credentials(&std::fs::read_to_string(file).ok()?)
+    claude_oauth::read_raw_file(file).map(|raw| raw.credentials)
 }
 
 /// What a read finds when the stored sign-in is not there (`Stored::None`) or cannot be looked at (`Stored::Unknown`).
@@ -502,39 +430,143 @@ pub(super) fn without_credentials(isolated: bool, stored: &Stored) -> Outcome {
     }
 }
 
-pub(crate) async fn read(target: &Target) -> Outcome {
-    let dir = config_dir(target);
-    let credentials = match credentials(dir.as_deref()).await {
-        Stored::Found(credentials) => credentials,
-        other => return without_credentials(dir.is_some(), &other),
-    };
-    let now = crate::clock::now_ms();
-    if credentials.access_expires_ms.is_some_and(|at| at <= now) {
-        return if credentials.renewable(now) {
-            Outcome::failed("renews_on_run")
-        } else {
-            Outcome::signed_out("signed_out")
-        };
+fn outcome_from_ensure(
+    isolated: bool,
+    outcome: EnsureOutcome,
+) -> Result<Credentials, Box<Outcome>> {
+    match outcome {
+        EnsureOutcome::Ready(credentials) => Ok(credentials),
+        EnsureOutcome::Missing => Err(Box::new(without_credentials(isolated, &Stored::None))),
+        EnsureOutcome::Unknown => Err(Box::new(without_credentials(isolated, &Stored::Unknown))),
+        EnsureOutcome::RateLimited => Err(Box::new(Outcome::rate_limited())),
+        EnsureOutcome::Transient(code) => Err(Box::new(Outcome::failed(code))),
+        EnsureOutcome::AuthExpired(code) => Err(Box::new(Outcome::signed_out(code))),
     }
-    let bearer = format!("Bearer {}", credentials.token);
-    let answer = super::get_json(
-        &target.user_data,
-        USAGE_URL,
-        &[
-            ("authorization", bearer.as_str()),
-            ("anthropic-beta", "oauth-2025-04-20"),
-            ("user-agent", "claude-code/2.1.0"),
-            ("accept", "application/json"),
-        ],
-    )
-    .await;
-    drop(bearer);
+}
+
+async fn get_usage_with_retry<Get, GetFut>(
+    token: &str,
+    retry_ms: &[u64],
+    get: &Get,
+) -> Result<(u16, Vec<u8>), String>
+where
+    Get: Fn(String) -> GetFut,
+    GetFut: Future<Output = Result<(u16, Vec<u8>), String>>,
+{
+    let mut attempt = 0usize;
+    loop {
+        let answer = get(token.to_owned()).await;
+        let transient = match &answer {
+            Ok((status, _)) => (500..600).contains(status),
+            Err(_) => true,
+        };
+        if transient && let Some(&delay_ms) = retry_ms.get(attempt) {
+            attempt += 1;
+            tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+            continue;
+        }
+        return answer;
+    }
+}
+
+/// Core Claude usage read with injectable credential refresh and HTTP GET (used by production and unit tests).
+pub(crate) async fn read_with<Ensure, EnsureFut, Get, GetFut>(
+    isolated: bool,
+    now_ms: impl Fn() -> u64,
+    retry_ms: &[u64],
+    ensure: Ensure,
+    get: Get,
+) -> Outcome
+where
+    Ensure: Fn(Option<String>) -> EnsureFut,
+    EnsureFut: Future<Output = EnsureOutcome>,
+    Get: Fn(String) -> GetFut,
+    GetFut: Future<Output = Result<(u16, Vec<u8>), String>>,
+{
+    let credentials = match outcome_from_ensure(isolated, ensure(None).await) {
+        Ok(credentials) => credentials,
+        Err(outcome) => return *outcome,
+    };
+    let answer = get_usage_with_retry(&credentials.token, retry_ms, &get).await;
+    let now = now_ms();
     match answer {
         Ok((200, body)) => match serde_json::from_slice::<Value>(&body) {
             Ok(value) => Outcome::Reading(reading(&value, credentials.plan.clone(), now)),
             Err(_) => Outcome::failed("unreadable"),
         },
+        Ok((401, body))
+            if !is_permanent_auth_body(&body)
+                && !serde_json::from_slice::<Value>(&body)
+                    .ok()
+                    .and_then(|v| {
+                        v.pointer("/error/message")
+                            .or_else(|| v.get("message"))
+                            .and_then(Value::as_str)
+                            .map(|s| s.to_ascii_lowercase().contains("scope"))
+                    })
+                    .unwrap_or(false) =>
+        {
+            // Access token was rejected (e.g., rotated externally or expired early): refresh once under lock.
+            match outcome_from_ensure(isolated, ensure(Some(credentials.token.clone())).await) {
+                Ok(refreshed) if refreshed.token != credentials.token => {
+                    let retry = get_usage_with_retry(&refreshed.token, retry_ms, &get).await;
+                    let now_retry = now_ms();
+                    match retry {
+                        Ok((200, body)) => match serde_json::from_slice::<Value>(&body) {
+                            Ok(value) => {
+                                Outcome::Reading(reading(&value, refreshed.plan.clone(), now_retry))
+                            }
+                            Err(_) => Outcome::failed("unreadable"),
+                        },
+                        Ok((status, body)) => classify(status, &body, &refreshed, now_retry),
+                        Err(code) if code == "timeout" => Outcome::failed("timeout"),
+                        Err(_) => Outcome::failed("unreachable"),
+                    }
+                }
+                Ok(same) => classify(401, &body, &same, now_ms()),
+                Err(outcome) => *outcome,
+            }
+        }
         Ok((status, body)) => classify(status, &body, &credentials, now),
+        Err(code) if code == "timeout" => Outcome::failed("timeout"),
         Err(_) => Outcome::failed("unreachable"),
     }
+}
+
+pub(crate) async fn read(target: &Target) -> Outcome {
+    let dir = config_dir(target);
+    let user_data = target.user_data.clone();
+    let dir_for_ensure = dir.clone();
+    read_with(
+        dir.is_some(),
+        crate::clock::now_ms,
+        USAGE_TRANSIENT_RETRY_MS,
+        move |rejected| {
+            let dir = dir_for_ensure.clone();
+            let user_data = user_data.clone();
+            async move {
+                claude_oauth::ensure_fresh(dir.as_deref(), &user_data, rejected.as_deref()).await
+            }
+        },
+        move |token| {
+            let user_data = target.user_data.clone();
+            async move {
+                let bearer = format!("Bearer {token}");
+                let answer = super::get_json(
+                    &user_data,
+                    USAGE_URL,
+                    &[
+                        ("authorization", bearer.as_str()),
+                        ("anthropic-beta", "oauth-2025-04-20"),
+                        ("user-agent", "claude-code/2.1.0"),
+                        ("accept", "application/json"),
+                    ],
+                )
+                .await;
+                drop(bearer);
+                answer
+            }
+        },
+    )
+    .await
 }
