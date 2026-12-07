@@ -12,10 +12,10 @@
 import { X } from "lucide-react";
 import { useState } from "react";
 import { useT } from "../../../lib/i18n";
-import { isImeKeyEvent } from "../../../lib/ime";
 import { toast } from "../../../stores/toast";
 import { IconButton, Input } from "../../common";
 import { ModelValueSelect } from "../ModelValueSelect";
+import { onDraftKeyDown } from "../shared";
 
 export interface ProviderLimitsEditorProps {
 	value: Record<string, unknown>;
@@ -64,14 +64,15 @@ function LimitInput({
 				inputMode="numeric"
 				onBlur={commit}
 				onChange={event => setDraft(event.target.value)}
-				onKeyDown={event => {
-					if (isImeKeyEvent(event)) return;
-					if (event.key === "Enter") event.currentTarget.blur();
-					if (event.key === "Escape") {
-						setDraft(null);
-						event.currentTarget.blur();
-					}
-				}}
+				onKeyDown={event =>
+					onDraftKeyDown(event, {
+						onEnter: target => target.blur(),
+						onEscape: target => {
+							setDraft(null);
+							target.blur();
+						},
+					})
+				}
 				placeholder={t("settings.editors.limitUnlimited")}
 				spellCheck={false}
 				value={draft ?? String(limit)}

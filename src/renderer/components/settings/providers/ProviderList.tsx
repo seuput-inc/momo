@@ -6,15 +6,14 @@ import { useTabRpc } from "../../../lib/tab-rpc";
 import { useModelStore } from "../../../stores/model";
 import { useFocusedTabDevice } from "../../../stores/remote";
 import { useSessionStore } from "../../../stores/session";
-
-type TFn = (key: string, params?: Record<string, string | number>) => string;
+import type { Translate } from "../shared";
 
 /**
  * Why a models.yml entry has no row in the catalog. Stock lists a provider's
  * models only once it can authenticate them (`auth: apiKey` is its default),
  * so an entry with models and no key is waiting for one, not empty.
  */
-export function unlistedCustomReason(config: CustomProviderView, t: TFn): string {
+export function unlistedCustomReason(config: CustomProviderView, t: Translate): string {
 	if (config.models.length === 0) return t("providerList.noModels");
 	if (!config.hasApiKey && (config.auth ?? "apiKey") === "apiKey") return t("providerList.needsKey");
 	return t("providerList.notLoaded");
@@ -147,13 +146,8 @@ export function useProviderCatalog({
 	};
 }
 
-export function authLabel(provider: ProviderInfo, t: TFn): string {
+export function authLabel(provider: ProviderInfo, t: Translate): string {
 	if (provider.authKind === "oauth") return t("providers.badge.oauth");
 	if (provider.authKind === "env") return t("providers.badge.env");
 	return t("providers.badge.apikey");
-}
-
-export interface RowHandlers {
-	onConnect: (provider: ProviderInfo) => void;
-	onLogout?: (provider: ProviderInfo) => void;
 }

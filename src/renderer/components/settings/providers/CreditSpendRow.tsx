@@ -9,11 +9,11 @@
  * Momo configures no top-up). The line stays visible because it is about money.
  */
 import { ExternalLink } from "lucide-react";
-import { useEffect, useId, useRef, useState } from "react";
+import { useId } from "react";
 import { useT } from "../../../lib/i18n";
 import { openExternal } from "../../../lib/open-external";
-import { toastError } from "../../../stores/toast";
 import { Button, SettingInfo, Switch } from "../../common";
+import { useDeviceSetting } from "./provider-helpers";
 
 /** Where each provider keeps its credits or extra usage and their automatic purchase. */
 const TOP_UP_PAGES = [
@@ -24,42 +24,15 @@ const TOP_UP_PAGES = [
 export function CreditSpendRow({ device }: { device?: string }) {
 	const t = useT();
 	const labelId = useId();
-	const [enabled, setEnabled] = useState<boolean | null>(null);
-	const [unavailable, setUnavailable] = useState(false);
-	/** Bumped per device and per save, so a late answer for another machine or an older choice is dropped. */
-	const request = useRef(0);
-	useEffect(() => {
-		const version = ++request.current;
-		setEnabled(null);
-		setUnavailable(false);
-		window.omp.creditSpend
-			.get(device)
-			.then(state => {
-				if (version === request.current) setEnabled(state.enabled);
-			})
-			.catch(() => {
-				if (version === request.current) setUnavailable(true);
-			});
-		return () => {
-			request.current++;
-		};
-	}, [device]);
+	const { state, unavailable, save } = useDeviceSetting({
+		device,
+		read: dev => window.omp.creditSpend.get(dev),
+		write: (next: boolean, dev) => window.omp.creditSpend.set(next, dev),
+		saveErrorTitle: t("settings.saveFailed"),
+		optimistic: (_, next) => ({ enabled: next }),
+	});
 	if (unavailable) return null;
-	const choose = (next: boolean) => {
-		const version = ++request.current;
-		const previous = enabled;
-		setEnabled(next);
-		window.omp.creditSpend
-			.set(next, device)
-			.then(state => {
-				if (version === request.current) setEnabled(state.enabled);
-			})
-			.catch((error: unknown) => {
-				if (version !== request.current) return;
-				setEnabled(previous);
-				toastError({ title: t("settings.saveFailed"), error });
-			});
-	};
+	const enabled = state?.enabled ?? null;
 	return (
 		<div className="mt-1.5 min-w-0" data-credit-spend={enabled === null ? "loading" : enabled ? "on" : "off"}>
 			<div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5">
@@ -72,7 +45,7 @@ export function CreditSpendRow({ device }: { device?: string }) {
 					checked={enabled ?? false}
 					disabled={enabled === null}
 					id="setting-models-creditSpend"
-					onCheckedChange={choose}
+					onCheckedChange={save}
 				/>
 			</div>
 			<div
