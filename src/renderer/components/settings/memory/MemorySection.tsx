@@ -8,7 +8,7 @@
 
 import { RefreshCw } from "lucide-react";
 import { type CSSProperties, useEffect, useMemo } from "react";
-import { AI_MEMORY_TIMEOUT_MESSAGE, type AiMemoryProject, type AiMemoryProjectRef } from "../../../../shared/ai-memory";
+import type { AiMemoryProject, AiMemoryProjectRef } from "../../../../shared/ai-memory";
 import { useT } from "../../../lib/i18n";
 import { useAiMemoryStore } from "../../../stores/ai-memory";
 import { MEMORY_PAGE_TABS, type MemoryPageTab, useMemoryPageStore } from "../../../stores/memory-page";
@@ -18,21 +18,18 @@ import { SettingsSection } from "../SettingsLayout";
 import { useSettingsNavigate } from "../settings-navigation";
 import { MemoryHandoffs } from "./MemoryHandoffs";
 import { MemoryMaintenance } from "./MemoryMaintenance";
-import { isNothingRemembered, MemoryOverview } from "./MemoryOverview";
+import { MemoryOverview } from "./MemoryOverview";
 import { MemoryPages } from "./MemoryPages";
 import { MemoryProfile } from "./MemoryProfile";
 import { MemorySearch, useSearchScope } from "./MemorySearch";
 import { MemorySessions } from "./MemorySessions";
+import { isNothingRemembered, projectLabel, projectsErrorKey } from "./memory-ui";
 import { projectKey, useMemoryRead } from "./use-memory-read";
+
+export { projectLabel };
 
 /** The picker's "All projects" entry on Search; a project key always holds a slash, so this never names one. */
 const ALL_PROJECTS = "*";
-
-export function projectLabel(project: AiMemoryProjectRef): string {
-	return project.workspace === "default" || project.workspace === project.project
-		? project.project
-		: `${project.workspace} / ${project.project}`;
-}
 
 /**
  * The project the page shows: the user's pick, else the one named after the active session's folder
@@ -167,11 +164,7 @@ export function MemorySection({ sub }: { sub?: string }) {
 				) : !project && projectsError ? (
 					<div className="flex items-center gap-2 py-3" data-memory-projects-failed>
 						<p className="text-sc-sm text-(--sc-text-muted)" title={projectsError}>
-							{t(
-								projectsError.includes(AI_MEMORY_TIMEOUT_MESSAGE)
-									? "memory.overview.scope.timeout"
-									: "memory.overview.scope.failed",
-							)}
+							{t(projectsErrorKey(projectsError))}
 						</p>
 						<Button
 							icon={<RefreshCw />}

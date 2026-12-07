@@ -1,10 +1,17 @@
 /** Small pieces the Memory tabs share: the write wrapper (toast + bump), the list frame, a read-error line. */
 import type { ReactNode } from "react";
 import { useCallback, useState } from "react";
+import {
+	AI_MEMORY_TIMEOUT_MESSAGE,
+	type AiMemoryProject,
+	type AiMemoryProjectRef,
+	type AiMemoryState,
+} from "../../../../shared/ai-memory";
 import { useT } from "../../../lib/i18n";
 import { useMemoryPageStore } from "../../../stores/memory-page";
 import { toast, toastError } from "../../../stores/toast";
-import { Button, InlineNotice } from "../../common";
+import { MasterDetail, SkeletonRows } from "../../common";
+import { RetryNotice, type Translate } from "../shared";
 
 /**
  * Runs one write through `window.omp.aiMemory`: `busy` names the running action (buttons show it), a success toasts
@@ -46,17 +53,13 @@ export function ReadError({ error, onRetry }: { error: string | null; onRetry?: 
 	const t = useT();
 	if (!error) return null;
 	return (
-		<InlineNotice
-			action={
-				onRetry ? (
-					<Button onClick={onRetry} size="sm" variant="secondary">
-						{t("common.retry")}
-					</Button>
-				) : undefined
-			}
+		<RetryNotice
 			detail={error}
+			onRetry={onRetry}
+			retryIcon={false}
 			title={t("memory.readFailed")}
 			tone="danger"
+			variant="secondary"
 		/>
 	);
 }
@@ -71,6 +74,89 @@ export function MutedLine({
 			{children}
 		</p>
 	);
+}
+
+/** Shared read error + skeleton + empty line for `useMemoryRead` consumers. */
+export function MemoryReadState({
+	read,
+	empty,
+	emptyText,
+	widths = [70, 55],
+}: {
+	read: { data: unknown; error: string | null; refresh: () => void };
+	empty?: boolean;
+	emptyText?: string;
+	widths?: readonly number[];
+}) {
+	const t = useT();
+	return (
+		<>
+			<ReadError error={read.error} onRetry={read.refresh} />
+			{read.data === undefined && !read.error && <SkeletonRows label={t("common.loading")} widths={[...widths]} />}
+			{empty && emptyText && <MutedLine data-memory-empty>{emptyText}</MutedLine>}
+		</>
+	);
+}
+
+/** Shared bounded master-detail shell used by Pages, Sessions and Handoffs. */
+export function MemoryMasterDetail({
+	backLabel,
+	detail,
+	label,
+	list,
+	onBack,
+	open,
+	pickText,
+}: {
+	backLabel: string;
+	detail: ReactNode | null;
+	label: string;
+	list: ReactNode;
+	onBack: () => void;
+	open: boolean;
+	pickText: string;
+}) {
+	return (
+		<MemoryFrame>
+			<MasterDetail
+				backLabel={backLabel}
+				detail={detail ?? <MutedLine data-memory-pick>{pickText}</MutedLine>}
+				label={label}
+				list={list}
+				onBack={onBack}
+				open={open}
+			/>
+		</MemoryFrame>
+	);
+}
+
+export function projectLabel(project: AiMemoryProjectRef): string {
+	return project.workspace === "default" || project.workspace === project.project
+		? project.project
+		: `${project.workspace} / ${project.project}`;
+}
+
+export function isNothingRemembered(
+	listed: boolean,
+	projects: readonly AiMemoryProject[],
+	stats: AiMemoryState["stats"],
+): boolean {
+	return (
+		listed &&
+		projects.length === 0 &&
+		stats !== null &&
+		stats.pages === 0 &&
+		stats.sessions === 0 &&
+		stats.observations === 0
+	);
+}
+
+export function projectsErrorKey(error: string): string {
+	return error.includes(AI_MEMORY_TIMEOUT_MESSAGE) ? "memory.overview.scope.timeout" : "memory.overview.scope.failed";
+}
+
+export function knownLabel(t: Translate, prefix: string, known: ReadonlySet<string>, value: string): string {
+	return known.has(value) ? t(`${prefix}.${value}`) : value;
 }
 
 /** Momo wires only omp, so naming it on every row or header says nothing; another agent is still named. */

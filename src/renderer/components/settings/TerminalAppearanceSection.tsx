@@ -8,7 +8,7 @@
  * app's own (FT20), so the file's are among the latter.
  */
 import { FileUp, RotateCcw } from "lucide-react";
-import { type CSSProperties, useEffect, useId, useState, useSyncExternalStore } from "react";
+import { type CSSProperties, useEffect, useState, useSyncExternalStore } from "react";
 import { useT } from "../../lib/i18n";
 import { THIS_COMPUTER_TAB } from "../../lib/local-files";
 import {
@@ -31,8 +31,9 @@ import {
 } from "../../lib/terminal-import";
 import { FONT_SCALE_MAX, FONT_SCALE_MIN, FONT_SCALE_STEP, fontSizeFor } from "../../lib/terminal-keys";
 import { toast, toastError } from "../../stores/toast";
-import { Button, type ContextMenuItem, MenuButton, Modal, Select } from "../common";
-import { SettingsRow, SettingsSection, SettingsSwitchRow } from "./SettingsLayout";
+import { Button, type ContextMenuItem, MenuButton, Modal } from "../common";
+import { SettingsRow, SettingsSection, SettingsSelectRow, SettingsSwitchRow } from "./SettingsLayout";
+import { readLocalTextFile } from "./shared";
 
 /** A config is a few kilobytes; a theme file at most tens. */
 const IMPORT_MAX_BYTES = 1024 * 1024;
@@ -111,7 +112,6 @@ interface Pending {
 
 export function TerminalAppearanceSection() {
 	const t = useT();
-	const sizeId = useId();
 	const scale = useSyncExternalStore(subscribeTerminalAppearance, terminalFontScale, terminalFontScale);
 	const palette = useSyncExternalStore(subscribeTerminalAppearance, terminalPalette, terminalPalette);
 	const gpu = useSyncExternalStore(subscribeTerminalAppearance, terminalGpuEnabled, terminalGpuEnabled);
@@ -150,9 +150,8 @@ export function TerminalAppearanceSection() {
 	const importFrom = async (file: string) => {
 		try {
 			// This computer's file (its config, or one picked here), even while the window shows a paired computer's tab.
-			const read = await window.omp.fs.read(file, IMPORT_MAX_BYTES, THIS_COMPUTER_TAB);
-			if (!read.ok || read.binary || read.truncated) throw new Error(read.error ?? t("settings.terminal.notConfig"));
-			const result = readTerminalFile(read.content, file);
+			const content = await readLocalTextFile(file, IMPORT_MAX_BYTES, t("settings.terminal.notConfig"));
+			const result = readTerminalFile(content, file);
 			if (!result.ok) throw new Error(t(`settings.terminal.failure.${result.reason}`));
 			setPending({ file, value: result.value });
 		} catch (error) {
@@ -200,18 +199,12 @@ export function TerminalAppearanceSection() {
 
 	return (
 		<SettingsSection title={t("settings.terminal.title")}>
-			<SettingsRow
-				control={
-					<Select
-						id={sizeId}
-						onChange={event => setTerminalFontScale(Number(event.target.value))}
-						options={SCALES.map(value => ({ value: String(value), label: `${value}%` }))}
-						value={String(scale)}
-					/>
-				}
-				htmlFor={sizeId}
+			<SettingsSelectRow
 				id="setting-gui-terminalFontScale"
 				label={t("settings.terminal.fontScale")}
+				onValueChange={next => setTerminalFontScale(Number(next))}
+				options={SCALES.map(value => ({ value: String(value), label: `${value}%` }))}
+				value={String(scale)}
 			/>
 			<SettingsRow
 				control={

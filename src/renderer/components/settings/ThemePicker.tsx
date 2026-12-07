@@ -1,8 +1,3 @@
-/**
- * Settings › Appearance › Theme: the five sets as cards, each previewing its light and its dark half, and under
- * them whether the chosen set follows the OS or stays on its light or dark half. Every choice applies at once.
- */
-
 import { useEffect, useState } from "react";
 import { THEME_SETS, type ThemeSet } from "../../../shared/theme-names";
 import { useT } from "../../lib/i18n";
@@ -20,10 +15,14 @@ import { useUiStore } from "../../stores/ui";
 import { ChoiceCards, SegmentedChoice } from "../common";
 import { SettingsRow } from "./SettingsLayout";
 
-/**
- * A theme drawn in its own colors: sidebar strip, a text line and the accent, and a line of
- * code as bars in its syntax colors. Decorative; the card carries the name.
- */
+const CODE_BARS = [
+	["--sc-syntax-keyword", 2],
+	["--sc-syntax-function", 3],
+	["--sc-syntax-string", 4],
+	["--sc-syntax-number", 2],
+] as const;
+const MODES: readonly ThemeMode[] = ["system", "light", "dark"];
+
 export function ThemePreview({ theme }: { theme: ThemeDefinition }) {
 	const color = (key: Parameters<typeof resolveTokenColor>[1]) => resolveTokenColor(theme, key);
 	return (
@@ -43,19 +42,11 @@ export function ThemePreview({ theme }: { theme: ThemeDefinition }) {
 					<span className="h-1.5 w-1/4 rounded-(--sc-radius-full)" style={{ background: color("--sc-accent") }} />
 				</span>
 				<span className="h-1 w-2/3 rounded-(--sc-radius-full)" style={{ background: color("--sc-text-muted") }} />
-				{/* A line of code as syntax-colored runs: they scale with the swatch, so a half-width preview never cuts text. */}
 				<span
 					className="flex h-3 items-center gap-0.5 overflow-hidden rounded-(--sc-radius-sm) px-1"
 					style={{ background: color("--sc-surface-sidebar") }}
 				>
-					{(
-						[
-							["--sc-syntax-keyword", 2],
-							["--sc-syntax-function", 3],
-							["--sc-syntax-string", 4],
-							["--sc-syntax-number", 2],
-						] as const
-					).map(([token, weight]) => (
+					{CODE_BARS.map(([token, weight]) => (
 						<span
 							className="h-1 min-w-0 rounded-(--sc-radius-full)"
 							key={token}
@@ -68,7 +59,6 @@ export function ThemePreview({ theme }: { theme: ThemeDefinition }) {
 	);
 }
 
-/** A set drawn as its two halves side by side, the light one first. */
 export function ThemeSetPreview({ set }: { set: ThemeSet }) {
 	return (
 		<>
@@ -82,17 +72,12 @@ export function ThemeSetPreview({ set }: { set: ThemeSet }) {
 	);
 }
 
-const MODES: readonly ThemeMode[] = ["system", "light", "dark"];
-
-/** Theme choice: one radio per set, and one of follow the OS, light or dark for the set chosen. A choice applies at once. */
 export function ThemePicker() {
 	const t = useT();
 	const [choice, setChoice] = useState<ThemeSetChoice | null>(null);
-
 	useEffect(() => {
 		let cancelled = false;
 		void getPersistedThemeSelection().then(selection => {
-			// A read sent before a click answers with the prefs from before it: the choice wins.
 			if (!cancelled) setChoice(chosen => chosen ?? themeSetChoice(selection));
 		});
 		return () => {
@@ -100,7 +85,6 @@ export function ThemePicker() {
 		};
 	}, []);
 
-	// Until the stored choice is read, the store's scheme is the mode (no segment flashes) and the System pair names the set.
 	const uiTheme = useUiStore(state => state.theme);
 	const mode = choice?.mode ?? uiTheme;
 	const choose = (next: Partial<ThemeSetChoice>) => {

@@ -13,8 +13,6 @@
 
 import { Plus, X } from "lucide-react";
 import { useEffect, useId, useState } from "react";
-import { z } from "zod";
-import type { SettingProvenance } from "../../../shared/rpc-types";
 import {
 	type CompactionLimit,
 	compactionLimitCommitSchema,
@@ -23,40 +21,27 @@ import {
 	useCompactionPoints,
 } from "../../lib/compaction-limits";
 import { useT } from "../../lib/i18n";
-import { isImeKeyEvent } from "../../lib/ime";
 import { useTabRpc } from "../../lib/tab-rpc";
-import { toast, toastError } from "../../stores/toast";
+import { toastError } from "../../stores/toast";
 import { Button, IconButton, Input } from "../common";
 import { CompactsAt } from "./CompactsAt";
 import { ModelValueSelect } from "./ModelValueSelect";
 import { SettingsRow, SettingsSection } from "./SettingsLayout";
 import { useSettingsData } from "./settings-data";
+import { onDraftKeyDown, useSchemaSettingWriter } from "./shared";
 
-type Rec = Record<string, unknown>;
-
-const asRecord = (value: unknown): Rec =>
-	typeof value === "object" && value !== null && !Array.isArray(value) ? { ...value } : {};
-
-/** set_setting's answer: the effective value after the write and where it now comes from. */
-const setResultSchema = z.object({
-	value: z.unknown(),
-	provenance: z
-		.object({
-			layers: z.array(z.enum(["global", "project", "overlay", "runtime"])),
-			globalValue: z.unknown(),
-			globalPath: z.string().optional(),
-		})
-		.optional(),
-});
+const asObjectRecord = (value: unknown): Record<string, unknown> =>
+	typeof value === "object" && value !== null && !Array.isArray(value)
+		? { ...(value as Record<string, unknown>) }
+		: {};
 
 export function CompactionLimitsSection() {
 	const t = useT();
 	const tabRpc = useTabRpc();
-	const { schema, values, sidecarReady, onCommitted } = useSettingsData();
+	const { schema, values, sidecarReady } = useSettingsData();
 	const entry = schema?.entries.find(candidate => candidate.path === MODEL_THRESHOLDS_PATH);
 	const points = useCompactionPoints(entry !== undefined);
-	const [savedProvenance, setSavedProvenance] = useState<SettingProvenance>();
-	const [saving, setSaving] = useState(false);
+	const writer = useSchemaSettingWriter([entry?.provenance]);
 	const [model, setModel] = useState("");
 	const [limit, setLimit] = useState("");
 	const [modelError, setModelError] = useState<string | null>(null);
@@ -90,54 +75,32 @@ export function CompactionLimitsSection() {
 		};
 	}, [rawLimits, sidecarReady, entry, tabRpc, t]);
 
-	// biome-ignore lint/correctness/useExhaustiveDependencies: fresh schema provenance (config_update) replaces the one the last save returned.
-	useEffect(() => {
-		setSavedProvenance(undefined);
-	}, [entry?.provenance]);
-
 	if (!entry) return null;
 
-	const provenance = savedProvenance ?? entry.provenance;
+	const provenance = writer.saved[MODEL_THRESHOLDS_PATH] ?? entry.provenance;
 	// The global layer alone is what a write replaces; project entries must not be copied into it.
-	const globalLayer = provenance?.layers.includes("global") ? asRecord(provenance.globalValue) : {};
-	const disabled = saving || !sidecarReady;
+	const globalLayer = provenance?.layers.includes("global") ? asObjectRecord(provenance.globalValue) : {};
+	const disabled = writer.saving || !sidecarReady;
 
-	const write = async (key: string, next: CompactionLimit | undefined): Promise<boolean> => {
+	const write = (key: string, next: CompactionLimit | undefined): Promise<boolean> => {
 		const layer = { ...globalLayer };
 		if (next === undefined) delete layer[key];
 		else layer[key] = next;
-		setSaving(true);
-		try {
-			// An empty map unsets the key instead of leaving `modelThresholds: {}` in config.yml.
-			const res = await tabRpc.setSetting(MODEL_THRESHOLDS_PATH, Object.keys(layer).length > 0 ? layer : undefined);
-			if (!res.success) {
-				toastError({ title: t("settings.saveFailed"), error: res });
-				return false;
-			}
-			const data = setResultSchema.safeParse(res.data);
-			if (!data.success) throw new Error(t("settings.savedUnverified"));
-			const effective = asRecord(data.data.value);
-			onCommitted(MODEL_THRESHOLDS_PATH, data.data.value);
-			if (data.data.provenance) setSavedProvenance(data.data.provenance);
-			// Stock's own rule: a higher layer setting the same key leaves the global write without effect.
-			const landed =
-				next === undefined ? effective[key] === undefined || effective[key] === null : effective[key] === next;
-			if (!landed) {
-				toast({ variant: "warning", message: t("compactionLimits.overridden", { model: key }) });
-				return false;
-			}
-			return true;
-		} catch (error) {
-			toastError({ title: t("settings.saveFailed"), error });
-			return false;
-		} finally {
-			setSaving(false);
-		}
+		// An empty map unsets the key instead of leaving `modelThresholds: {}` in config.yml.
+		return writer.write(MODEL_THRESHOLDS_PATH, Object.keys(layer).length > 0 ? layer : undefined, {
+			landed: value => {
+				const effective = asObjectRecord(value);
+				return next === undefined
+					? effective[key] === undefined || effective[key] === null
+					: effective[key] === next;
+			},
+			overriddenMessage: t("compactionLimits.overridden", { model: key }),
+		});
 	};
 
 	const add = async () => {
 		const key = model.trim();
-		setSaving(true);
+		writer.setSaving(true);
 		try {
 			const response = await tabRpc.compactionLimits({ key, input: limit });
 			if (!response.success) throw new Error(response.error);
@@ -152,7 +115,7 @@ export function CompactionLimitsSection() {
 		} catch (error) {
 			toastError({ title: t("settings.saveFailed"), error });
 		} finally {
-			setSaving(false);
+			writer.setSaving(false);
 		}
 	};
 
@@ -233,10 +196,7 @@ export function CompactionLimitsSection() {
 									setLimit(event.target.value);
 									setLimitError(null);
 								}}
-								onKeyDown={event => {
-									if (isImeKeyEvent(event)) return;
-									if (event.key === "Enter") void add();
-								}}
+								onKeyDown={event => onDraftKeyDown(event, { onEnter: () => void add() })}
 								placeholder={t("compactionLimits.limitPlaceholder")}
 								spellCheck={false}
 								value={limit}

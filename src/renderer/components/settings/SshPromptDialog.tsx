@@ -6,18 +6,8 @@
 import { useEffect, useState } from "react";
 import type { SshPrompt } from "../../../shared/ssh-tools";
 import { useT } from "../../lib/i18n";
+import { useNowTick } from "../../lib/now-tick";
 import { Button, Card, Input, Modal } from "../common";
-
-/** Ticks once a second while `active`, for countdowns. */
-export function useNow(active: boolean): number {
-	const [now, setNow] = useState(Date.now());
-	useEffect(() => {
-		if (!active) return;
-		const timer = setInterval(() => setNow(Date.now()), 1000);
-		return () => clearInterval(timer);
-	}, [active]);
-	return now;
-}
 
 /** One question at a time from Momo's ssh; nothing typed is kept. */
 export function SshPromptDialog({ initialPrompts }: { initialPrompts?: SshPrompt[] } = {}) {
@@ -34,7 +24,7 @@ export function SshPromptDialog({ initialPrompts }: { initialPrompts?: SshPrompt
 		return unsubscribe;
 	}, [initialPrompts]);
 	const prompt = prompts[0];
-	const now = useNow(Boolean(prompt));
+	const now = useNowTick(Boolean(prompt));
 	const promptId = prompt?.id;
 	useEffect(() => {
 		if (promptId) setValue("");

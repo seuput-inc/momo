@@ -1,20 +1,3 @@
-import { cx } from "../../lib/format";
-/**
- * Settings — a destination page in the main area. A
- * flat left sub-nav (always fully visible), one search field, and the
- * selected section. Curated sections come first in plain language; the full
- * agent schema stays reachable under Advanced. The shell owns Esc/back.
- *
- * Routing: `useUiStore.settingsTab` holds `section[:sub]`
- * (`resolveSettingsTarget`); `openSettings(target)` deep-links from
- * anywhere, `setSettingsSection` navigates within the page.
- *
- * A strip of device pills tops the page once a computer is paired (`SettingsDeviceSwitch`): a click focuses a tab on
- * that device, which is what scopes the page. A focused tab on a paired host shows that host's agent settings: a
- * banner names the host, app-scoped sections carry a "This device" tag, and host sections show an offline notice while
- * the host is unreachable (`SECTION_SCOPE`, components/remote/HostScope.tsx).
- */
-
 import {
 	Blocks,
 	BotMessageSquare,
@@ -39,6 +22,7 @@ import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRe
 import type { SettingEntry, SidecarStatus } from "../../../shared/rpc-types";
 import { useShellMode } from "../../hooks/use-shell-mode";
 import { useBotsAvailable } from "../../lib/bots-source";
+import { cx } from "../../lib/format";
 import { useLang, useT } from "../../lib/i18n";
 import { isImeKeyEvent } from "../../lib/ime";
 import { PLATFORM } from "../../lib/keymap";
@@ -71,9 +55,10 @@ import { MobileWebSection } from "./MobileWebSection";
 import { MemorySection } from "./memory/MemorySection";
 import { OtherExtensionIds } from "./OtherExtensionIds";
 import { AdvancedSchemaSettings, OwnedSchemaSettings, ownedSchemaGroups } from "./OwnedSchemaSettings";
-import { PermissionsSection } from "./PermissionsSection";
 import { RemoteSection } from "./RemoteSection";
 import { SchedulesSection } from "./SchedulesSection";
+import { SchemaSection } from "./SchemaField";
+import { SecuritySection } from "./SecuritySection";
 import { SettingsDeviceSwitch } from "./SettingsDeviceSwitch";
 import { SettingsScopeProvider, SettingsSection } from "./SettingsLayout";
 import { SshSection } from "./SshSection";
@@ -94,19 +79,19 @@ import {
 import { SettingsDataProvider, useSettingsDataLoader } from "./settings-data";
 import { SettingsNavigationProvider } from "./settings-navigation";
 import { searchSettings } from "./settings-search";
+import { SettingsErrorBanner, useAsyncRead } from "./shared";
 import { UpdatesAdvancedFooter, UpdatesSection } from "./UpdatesSection";
 import { WorkspaceSection } from "./WorkspaceSection";
 import { WorktreeBranchPrefixRow } from "./WorktreeBranchPrefixRow";
 
 const LazyAccountsSection = lazy(() =>
-	import("./accounts/AccountsSection").then(module => ({ default: module.AccountsSection })),
+	import("./accounts/AccountsSection").then(m => ({ default: m.AccountsSection })),
 );
-// Local VM recipes: their own chunk, read only when Projects & launch opens.
 const LazyEphemeralVmsSection = lazy(() =>
-	import("./EphemeralVmsSection").then(module => ({ default: module.EphemeralVmsSection })),
+	import("./EphemeralVmsSection").then(m => ({ default: m.EphemeralVmsSection })),
 );
 const LazyOrchestrationSection = lazy(() =>
-	import("./orchestration/OrchestrationSection").then(module => ({ default: module.OrchestrationSection })),
+	import("./orchestration/OrchestrationSection").then(m => ({ default: m.OrchestrationSection })),
 );
 
 const SECTION_ICONS: Record<SettingsSectionId, LucideIcon> = {
@@ -128,35 +113,22 @@ const SECTION_ICONS: Record<SettingsSectionId, LucideIcon> = {
 	advanced: Wrench,
 };
 
-/** Sections whose content comes from the agent: they explain a missing omp connection. */
-const AGENT_SECTIONS: Partial<Record<SettingsSectionId, true>> = {
-	agent: true,
-	permissions: true,
-	tools: true,
-	advanced: true,
-};
-
-/** List sections filter their own rows with the page search instead of showing global results; value = its placeholder key. */
+const AGENT_SECTIONS = new Set<SettingsSectionId>(["agent", "permissions", "tools", "advanced"]);
 const LIST_SECTIONS: Partial<Record<SettingsSectionId, string>> = { keyboard: "settings.search.shortcuts" };
 
-export function SettingsConnectionBanner({
-	status,
-	error,
-	busy,
-	onRetry,
-}: {
+export function SettingsConnectionBanner(p: {
 	status: SidecarStatus;
 	error: string | null;
 	busy: boolean;
 	onRetry: () => void;
 }) {
 	const t = useT();
-	const waiting = status === "starting" || status === "restarting";
+	const waiting = p.status === "starting" || p.status === "restarting";
 	return (
 		<Banner
 			actions={
 				waiting ? undefined : (
-					<Button disabled={busy} icon={<RefreshCw />} onClick={onRetry} size="sm" variant="secondary">
+					<Button disabled={p.busy} icon={<RefreshCw />} onClick={p.onRetry} size="sm" variant="secondary">
 						{t("common.retry")}
 					</Button>
 				)
@@ -166,20 +138,18 @@ export function SettingsConnectionBanner({
 			variant={waiting ? "info" : "warning"}
 		>
 			<span data-settings-connection-notice="true">
-				{error ?? t(waiting ? "settings.connection.waiting" : "settings.connection.retryHint")}
+				{p.error ?? t(waiting ? "settings.connection.waiting" : "settings.connection.retryHint")}
 			</span>
 		</Banner>
 	);
 }
 
-/** The focused tab runs on a paired host: name it, and say app settings stay this device's. */
 export function SettingsDeviceBanner({ host }: { host: FocusedHost }) {
 	const t = useT();
-	const name = host.name ?? t("remote.tab.unknownDevice");
 	return (
 		<div data-settings-device-banner={host.deviceId}>
 			<Banner className="mb-3" compact>
-				{t("settings.device.banner", { name })}
+				{t("settings.device.banner", { name: host.name ?? t("remote.tab.unknownDevice") })}
 			</Banner>
 		</div>
 	);
@@ -196,20 +166,11 @@ export function SettingsPage() {
 	const target = resolveSettingsTarget(settingsTab);
 	const host = useFocusedHost();
 	const viewerPlatform = chromePlatform();
-	const [webHostPlatform, setWebHostPlatform] = useState<string>();
-	useEffect(() => {
-		if (viewerPlatform !== "web") return;
-		let live = true;
-		window.omp.system
-			.info()
-			.then(info => {
-				if (live) setWebHostPlatform(info.platform);
-			})
-			.catch(() => {});
-		return () => {
-			live = false;
-		};
-	}, [viewerPlatform]);
+	const webHostPlatform = useAsyncRead(
+		() =>
+			viewerPlatform === "web" ? window.omp.system.info().then(info => info.platform) : Promise.resolve(undefined),
+		[viewerPlatform],
+	);
 	const localPlatform = viewerPlatform === "web" ? webHostPlatform : viewerPlatform;
 	const showDevicePermissions = (host ? host.platform : localPlatform) === "darwin";
 	const section = target.section === "devicePermissions" && !showDevicePermissions ? "general" : target.section;
@@ -217,7 +178,7 @@ export function SettingsPage() {
 	const botsAvailable = useBotsAvailable();
 	// An unreachable host's sections show its offline notice instead of the connection banners.
 	const hostOffline = host !== undefined && !host.online;
-	const agentSection = AGENT_SECTIONS[section] === true && !hostOffline;
+	const agentSection = AGENT_SECTIONS.has(section) && !hostOffline;
 	const [query, setQuery] = useState("");
 	const [focusRowId, setFocusRowId] = useState<string | null>(null);
 	const stacked = useShellMode() === "phone";
@@ -372,6 +333,7 @@ export function SettingsPage() {
 		[...EXTENSIONS_TABS, ...PLUGINS_TABS].find(id => id === sub) ?? "skills";
 
 	const renderSection = () => {
+		const hostProps = { key: host?.deviceId ?? "local", device: host?.deviceId, deviceName: host?.name, sub };
 		switch (section) {
 			case "general":
 				return <GeneralSection />;
@@ -382,23 +344,13 @@ export function SettingsPage() {
 			case "accounts":
 				return (
 					<Suspense fallback={null}>
-						<LazyAccountsSection
-							key={host?.deviceId ?? "local"}
-							device={host?.deviceId}
-							deviceName={host?.name}
-							sub={sub}
-						/>
+						<LazyAccountsSection {...hostProps} />
 					</Suspense>
 				);
 			case "orchestration":
 				return (
 					<Suspense fallback={null}>
-						<LazyOrchestrationSection
-							key={host?.deviceId ?? "local"}
-							device={host?.deviceId}
-							deviceName={host?.name}
-							sub={sub}
-						/>
+						<LazyOrchestrationSection {...hostProps} />
 					</Suspense>
 				);
 			case "devicePermissions":
@@ -406,7 +358,11 @@ export function SettingsPage() {
 			case "permissions":
 				return (
 					<>
-						<PermissionsSection />
+						<SchemaSection
+							paths={["tools.approvalMode", "tools.approval", "secrets.enabled"]}
+							title={t("settings.permissions.approval")}
+						/>
+						<SecuritySection />
 						<AdvancedSchemaSettings section="permissions" />
 					</>
 				);
@@ -673,18 +629,14 @@ export function SettingsPage() {
 										/>
 									)}
 									{agentSection && data.sidecarReady && data.loadState === "error" && (
-										<Banner
-											actions={
-												<Button icon={<RefreshCw />} onClick={data.retry} size="sm" variant="secondary">
-													{t("common.retry")}
-												</Button>
-											}
+										<SettingsErrorBanner
+											error={data.loadError ?? t("settings.schemaUnavailable")}
 											live
+											onRetry={data.retry}
+											retryIcon={<RefreshCw />}
+											retryVariant="secondary"
 											title={t("settings.schemaLoadFailed")}
-											variant="danger"
-										>
-											{data.loadError ?? t("settings.schemaUnavailable")}
-										</Banner>
+										/>
 									)}
 									{resultsList ? (
 										resultsList

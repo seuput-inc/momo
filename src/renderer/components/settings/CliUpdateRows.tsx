@@ -5,33 +5,15 @@
  * why Momo leaves it alone, and "Update now". Momo only updates what is already installed; the renderer
  * names tools by id and never a command.
  */
-import { RefreshCw, Terminal } from "lucide-react";
+import { RefreshCw } from "lucide-react";
 import { useEffect } from "react";
-import { CLI_TOOL_NAMES, type CliToolId, type CliToolState, type CliUpdateState } from "../../../shared/cli-update";
+import { CLI_TOOL_NAMES, type CliToolState, type CliUpdateState } from "../../../shared/cli-update";
 import { isSetupItemId } from "../../../shared/setup";
 import { useT } from "../../lib/i18n";
 import { useCliUpdateStore } from "../../stores/cli-update";
 import { Badge, IconButton, InlineNotice } from "../common";
-import { ProviderMark } from "./providers/ProviderMark";
 import { SettingsRow } from "./SettingsLayout";
-
-/** The provider whose brand mark identifies a tool (Copilot and gh are GitHub's); Node.js gets a neutral glyph. */
-const CLI_PROVIDER: Partial<Record<CliToolId, string>> = {
-	claude: "anthropic",
-	codex: "openai",
-	gemini: "google",
-	"cursor-agent": "cursor",
-	copilot: "github-copilot",
-	gh: "github-copilot",
-	"gh-copilot": "github-copilot",
-};
-
-export function CliToolMark({ id }: { id: CliToolId }) {
-	const provider = CLI_PROVIDER[id];
-	return provider ? <ProviderMark provider={{ id: provider, name: CLI_TOOL_NAMES[id] }} /> : <Terminal />;
-}
-
-type Translate = (key: string, params?: Record<string, string | number>) => string;
+import type { Translate } from "./shared";
 
 /** What the tool is doing, or what the last check found; the failure's own reason goes in a notice below. */
 export function cliStatusText(t: Translate, tool: CliToolState, state: Pick<CliUpdateState, "scheduled">): string {
