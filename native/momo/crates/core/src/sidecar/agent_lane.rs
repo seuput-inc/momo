@@ -1820,6 +1820,12 @@ pub(super) struct AgentBackend {
     /// The bot this chat belongs to (`agent_control_bot`), whose section rides each turn's instruction channel
     /// (`bot_rules`).
     pub bot: Option<super::bot_rules::BotRules>,
+    /// The bot's turn digest from its newest context (`bot_rules::digest`), and the one the conversation last took:
+    /// a turn starts with a `<momo-bot-note>` when they differ, as omp's bridge sends `botNote`.
+    bot_digest: Option<String>,
+    bot_digest_sent: Option<String>,
+    /// The digest the turn in flight carries; it is the conversation's once that turn was delivered.
+    bot_digest_carried: Option<String>,
     /// Another session's agent opened this chat (`agent_control_worker`, `momo open`): the worker contract rides each
     /// turn's instruction channel, as omp's bridge registers it as a prompt section. A new session drops it. Kept on
     /// the resume handle (`metadata.worker`), as omp journals it, so a restart or reopen keeps the contract.
@@ -1939,6 +1945,9 @@ impl AgentBackend {
             start_in_flight: false,
             handoff_history: Vec::new(),
             bot: None,
+            bot_digest: None,
+            bot_digest_sent: None,
+            bot_digest_carried: None,
             speed: saved_speed,
             handle_changed: false,
             title,
@@ -2286,6 +2295,11 @@ impl AgentBackend {
         if !reason.delivered() {
             let _ = self.restore_mail();
         }
+        if let Some(digest) = self.bot_digest_carried.take()
+            && reason.delivered()
+        {
+            self.bot_digest_sent = Some(digest);
+        }
         if std::mem::take(&mut self.contract_sent) && reason.delivered() {
             self.worker_contract_pending = false;
             self.restamp_worker();
@@ -2305,6 +2319,23 @@ impl AgentBackend {
 {text}",
             super::bot_rules::worker_contract()
         )
+    }
+
+    /// A bot chat's turn takes its digest as a `<momo-bot-note>` after its message when the conversation does not hold
+    /// that digest yet (omp's bridge `botNote`): open items, what waits on the owner, its other chats at work and the
+    /// host's worker budget. The owner's words stay first.
+    fn include_bot_note(&mut self, input: &mut TurnInput) {
+        let Some(digest) = self.bot.as_ref().and(self.bot_digest.as_ref()) else {
+            return;
+        };
+        // A slash command keeps its words to itself; the note goes with the next turn.
+        if self.bot_digest_sent.as_ref() == Some(digest)
+            || input.prompt.trim_start().starts_with('/')
+        {
+            return;
+        }
+        input.prompt = format!("{}\n\n{}", input.prompt, super::bot_rules::note(digest));
+        self.bot_digest_carried = Some(digest.clone());
     }
 
     /// The resume handle once after a speed change rewrote it, for the pool to save.
@@ -2655,6 +2686,8 @@ impl AgentBackend {
         self.worker_contract_pending =
             self.worker && !super::bot_rules::takes_instructions(backend);
         self.contract_sent = false;
+        self.bot_digest_sent = None;
+        self.bot_digest_carried = None;
         self.hold_worker_mark();
         self.clamp_model_options();
         Ok(true)
@@ -4102,6 +4135,7 @@ impl AgentBackend {
                 input.turn_gen = Some(turn_gen);
                 input.attachments = attachments;
                 self.include_mail_notes(&mut input);
+                self.include_bot_note(&mut input);
                 input.model_override = parsed
                     .get("model")
                     .and_then(Value::as_str)
@@ -4661,6 +4695,7 @@ impl AgentBackend {
                 };
                 let changed = self.bot.as_ref() != Some(&bot);
                 self.bot = Some(bot);
+                self.bot_digest = parsed.get("context").map(super::bot_rules::digest);
                 if !super::bot_rules::takes_instructions(self.backend) {
                     return Err(Fault::new(
                         "unsupported_backend_command",
@@ -5723,6 +5758,9 @@ impl AgentBackend {
         self.worker = false;
         self.worker_contract_pending = false;
         self.contract_sent = false;
+        // The new conversation holds no digest yet: its first turn carries one.
+        self.bot_digest_sent = None;
+        self.bot_digest_carried = None;
         // The new conversation is untitled; a request still on its way names the old one and is called off.
         self.title = None;
         self.cancel_title();
@@ -6805,9 +6843,20 @@ mod tests {
             "I keep the owner's CI green and fast.\n",
         )
         .unwrap();
+        // The turn digest (`<momo-bot-note>`, omp's `botNote`) follows the owner's words once per change.
         let (said, system) = owner_says(&mut backend, &adapter, &inbox, &mut rx, "again").await;
-        assert_eq!(said, "again");
+        assert_eq!(
+            said,
+            "again\n\n<momo-bot-note>\nNo open items.\n</momo-bot-note>"
+        );
         assert!(system.unwrap().contains("green and fast"));
+        // Once a turn with it was delivered the conversation holds it; an undelivered one carries it again.
+        turn_finished(&mut backend, TurnFinishReason::Error);
+        let (said, _) = owner_says(&mut backend, &adapter, &inbox, &mut rx, "retry").await;
+        assert!(said.ends_with("</momo-bot-note>"), "{said}");
+        turn_finished(&mut backend, TurnFinishReason::Completed);
+        let (said, _) = owner_says(&mut backend, &adapter, &inbox, &mut rx, "once more").await;
+        assert_eq!(said, "once more");
         let DispatchOutcome::Immediate(told) = backend
             .dispatch_command(
                 &bot_context(&folder),
@@ -6823,7 +6872,7 @@ mod tests {
         else {
             panic!("expected Immediate");
         };
-        assert_eq!(told["data"]["ownerTurns"], 2);
+        assert_eq!(told["data"]["ownerTurns"], 4);
         // (What started the last answered turn is read from the transcript's answers: `bot_rules.rs`'s tests.)
 
         // A resumed conversation gets them the same way: the handle carries nothing of them.
@@ -6845,7 +6894,11 @@ mod tests {
             .unwrap();
         let (said, system) =
             owner_says(&mut resumed, &adapter, &inbox, &mut rx, "after restart").await;
-        assert_eq!(said, "after restart");
+        // A new lane does not know which digest the resumed conversation holds: its first turn carries it once.
+        assert_eq!(
+            said,
+            "after restart\n\n<momo-bot-note>\nNo open items.\n</momo-bot-note>"
+        );
         let rules = system.unwrap();
         assert!(
             rules.contains("green and fast") && rules.contains("This chat runs on Antigravity CLI")
