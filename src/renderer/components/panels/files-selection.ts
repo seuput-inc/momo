@@ -1,16 +1,12 @@
 /**
- * The Files panel's selection of several entries, the move of that selection into a folder and the undo of moves
- * (F02). Pure: the panel owns the state and sends the moves through `fs.mutate` `move`, which answers each entry on
- * its own; the history keeps only the entries that actually moved, so an undo moves back exactly those.
+ * Files panel multi-selection, folder moves, and bounded move undo history (F02).
  *
- * The selection modes (replace, toggle, range, additive range) and the bounded undo stack follow Orca's file
- * explorer (stablyai/orca, src/renderer/src/components/right-sidebar/file-explorer/selection/
- * file-explorer-selection.ts and mutations/fileExplorerUndoRedo.ts, useFileExplorerMoveDrop.ts; MIT,
- * THIRD_PARTY_NOTICES.txt).
+ * Selection modes and bounded undo stack follow Orca's file explorer (stablyai/orca,
+ * file-explorer-selection.ts / fileExplorerUndoRedo.ts / useFileExplorerMoveDrop.ts; MIT, THIRD_PARTY_NOTICES.txt).
  */
 import type { IpcFsMoved, IpcFsMoveItem, IpcFsMutateResult, IpcFsMutation } from "../../../shared/ipc-types";
 
-/** A tree row's id: `file:<path>` or `dir:<path>`, the path workspace-relative and `/`-separated. */
+/** A tree row's id: `file:<path>` or `dir:<path>`, workspace-relative and `/`-separated. */
 export type EntryId = string;
 
 export interface FilesSelection {
@@ -61,39 +57,40 @@ export function entryPath(id: EntryId): string {
 	return id.slice(id.indexOf(":") + 1);
 }
 
-function parentOf(path: string): string {
+export function parentOf(path: string): string {
 	const slash = path.lastIndexOf("/");
 	return slash < 0 ? "" : path.slice(0, slash);
 }
 
-function under(path: string, folder: string): boolean {
-	return folder === "" || path === folder || path.startsWith(`${folder}/`);
+/** `path` is `folder` or lies inside it (workspace-relative, `/`-separated). */
+export function isWithin(path: string, folder: string): boolean {
+	return path === folder || path.startsWith(`${folder}/`);
 }
 
 /**
- * The items that move `ids` into `folder` ("" is the project folder): an entry already there, the folder itself or
- * one of its parents, and an entry inside another moved folder (it moves with that folder) are left out.
+ * The items that move `ids` into `folder` ("" is the project folder): skips entries already there,
+ * `folder` itself or its ancestors, and entries inside another moved folder.
  */
 export function moveItems(ids: Iterable<EntryId>, folder: string): IpcFsMoveItem[] {
-	const paths = [...new Set([...ids].map(entryPath))].filter(path => path !== "");
-	const folders = new Set([...ids].filter(id => id.startsWith("dir:")).map(entryPath));
+	const all = [...ids];
+	const paths = [...new Set(all.map(entryPath))].filter(Boolean);
+	const folders = [...new Set(all.filter(id => id.startsWith("dir:")).map(entryPath))];
 	return paths
-		.filter(path => parentOf(path) !== folder)
-		.filter(path => !under(folder, path))
-		.filter(path => ![...folders].some(other => other !== path && path.startsWith(`${other}/`)))
+		.filter(
+			path =>
+				parentOf(path) !== folder &&
+				!(path === "" || isWithin(folder, path)) &&
+				!folders.some(other => other !== path && path.startsWith(`${other}/`)),
+		)
 		.map(path => ({ path, parent: folder }));
 }
 
-/** One move as the panel keeps it for undo: only the entries that moved, from where to where. */
 export interface MoveStep {
-	/**
-	 * `id`: the entry's identity as it moved, which its undo names so another entry at that path is never taken;
-	 * `parentId`: the folder it left, so its undo never lands in another folder that took that folder's name.
-	 */
+	/** `id` and `parentId` pin the entry and source folder so undo never touches a replacement. */
 	moved: Array<{ from: string; to: string; id?: string; parentId?: string }>;
 }
 
-/** What `fs.mutate` `move` answered, split into what moved (and where) and what stayed (with why). */
+/** Splits a `move` result into moved entries and failures. */
 export function moveOutcome(result: IpcFsMutateResult): { moved: MoveStep["moved"]; failed: IpcFsMoved[] } {
 	const moved: MoveStep["moved"] = [];
 	const failed: IpcFsMoved[] = [];
@@ -110,16 +107,9 @@ export function moveOutcome(result: IpcFsMutateResult): { moved: MoveStep["moved
 	return { moved, failed };
 }
 
-/** The most steps the panel can undo (Orca's explorer keeps the same). */
 export const MAX_UNDO_STEPS = 50;
 
-/**
- * The panel's undo history of moves, one per tab and project folder (a new one starts with another, so an answer
- * that lands after a switch never reaches the new one). `undo` moves each entry of the newest step from where it
- * went back into its old folder, naming the entry it moved and the folder it left: the core refuses one whose old
- * place is taken (`exists`), whose place now holds another entry (`entry_changed`) or whose old folder is another
- * folder now (`folder_changed`). Such an entry stays on the history as a smaller step, and the person is told.
- */
+/** Bounded per-project move undo stack; entries that fail to restore remain on the stack. */
 export class MoveHistory {
 	#steps: MoveStep[] = [];
 
@@ -127,7 +117,6 @@ export class MoveHistory {
 		return this.#steps.length;
 	}
 
-	/** Records what one move moved; the step, which a toast's Undo names, or null when nothing moved. */
 	record(moved: MoveStep["moved"]): MoveStep | null {
 		if (moved.length === 0) return null;
 		const step = { moved };
@@ -140,11 +129,6 @@ export class MoveHistory {
 		this.#steps = [];
 	}
 
-	/**
-	 * Undo `only` (the step a move's toast was shown for, wherever it is on the history; nothing when it is no longer
-	 * there) or else the newest step, through `mutate`; what went back and what could not. A step that could not go
-	 * back keeps its place. Throws what `mutate` throws.
-	 */
 	async undo(
 		mutate: (mutation: IpcFsMutation) => Promise<IpcFsMutateResult>,
 		only?: MoveStep,
@@ -166,7 +150,6 @@ export class MoveHistory {
 				})),
 			});
 		} catch (cause) {
-			// The link may have dropped before or after the host moved anything: keep the step, nothing is known.
 			keep(step);
 			throw cause;
 		}
