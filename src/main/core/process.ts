@@ -107,6 +107,11 @@ export const CORE_EXITED = "core.exited";
  */
 export type CoreLossStep = "abandoned" | "ended" | "rest" | "gave-up" | "late-answer";
 
+export interface PagePushFence {
+	readonly generation: number;
+	readonly pushed: number;
+}
+
 interface Frame {
 	id?: number;
 	ok?: boolean;
@@ -372,6 +377,7 @@ export class CoreProcess {
 	readonly #listeners = new Map<string, Set<(data: unknown, bin: Uint8Array | null, generation: number) => void>>();
 	#stops = 0;
 	#starts = 0;
+	#pageFence?: PagePushFence;
 	#owner: CoreOwner | null = null;
 	readonly #binary: () => string;
 	readonly #log: (line: string) => void;
@@ -436,6 +442,23 @@ export class CoreProcess {
 	/** How many times `stop()` ended a core: a request that fails `core_exited` after the count moved was ended on purpose. */
 	get stops(): number {
 		return this.#stops;
+	}
+
+	/** The highest desktop push named by an answer read on either connection. Reading it never starts a core. */
+	get pageFence(): PagePushFence | undefined {
+		return this.#pageFence;
+	}
+
+	observePagePush(generation: number, pushed: unknown): void {
+		if (
+			generation !== this.#child?.generation ||
+			typeof pushed !== "number" ||
+			!Number.isSafeInteger(pushed) ||
+			pushed <= 0
+		)
+			return;
+		if (this.#pageFence?.generation !== generation || pushed > this.#pageFence.pushed)
+			this.#pageFence = { generation, pushed };
 	}
 
 	/** The running core's generation: it changes with every start (0 while none runs); never starts one. */
@@ -714,6 +737,8 @@ export class CoreProcess {
 
 	#receive(core: Running, frame: Frame, bin: Uint8Array | null): void {
 		if (typeof frame.event === "string") {
+			if (frame.event === "sidecar.answer")
+				this.observePagePush(core.generation, (frame.data as { pushed?: unknown } | null)?.pushed);
 			for (const listener of this.#listeners.get(frame.event) ?? []) listener(frame.data, bin, core.generation);
 			return;
 		}
