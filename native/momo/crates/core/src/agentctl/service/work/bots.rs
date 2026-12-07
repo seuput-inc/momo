@@ -2449,8 +2449,7 @@ impl AgentControl {
                 let state = self.host.state();
                 let Some(worker) = bot.workers.iter().rev().find(|worker| {
                     worker.session == session
-                        || worker_tab(worker, &state.tabs)
-                            .is_some_and(|tab| tab.tab_id == session)
+                        || worker_tab(worker, &state.tabs).is_some_and(|tab| tab.tab_id == session)
                 }) else {
                     return fail("That worker does not belong to this bot.");
                 };

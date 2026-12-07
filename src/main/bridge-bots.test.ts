@@ -84,6 +84,8 @@ describe("a bot chat's prompt section", () => {
 		expect(text).toContain('status: "planned", linking dependencies with `after`');
 		expect(text).toContain("Immediate board sync on worker done");
 		expect(text).toContain("call `momo_item done` in that same turn");
+		expect(text).toContain("Stalled worker notice");
+		expect(text).toContain("read it with momo_session_read");
 		expect(text).toContain(
 			"Unmerged worktrees/branches with unmerged commits are protected and NOT deleted while unmerged",
 		);

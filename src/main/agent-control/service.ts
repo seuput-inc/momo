@@ -697,7 +697,8 @@ export type Tuning = Partial<
 		| "whenGoneMs"
 		| "mailCoalesceMs"
 		| "failureSettleMs"
-		| "backgroundNoteMs",
+		| "backgroundNoteMs"
+		| "stallNoteMs",
 		number
 	>
 >;

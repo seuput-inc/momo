@@ -243,7 +243,14 @@ async fn successors_freed_together_wake_their_bot_in_one_mail_held_while_the_hos
         .map(|(_, args)| args.to_string())
         .collect();
     assert_eq!(handed.len(), 1, "{handed:?}");
-    for want in ["#2", "#3", "Write the docs", "Ship it", "1/3 worker slots", "2 free"] {
+    for want in [
+        "#2",
+        "#3",
+        "Write the docs",
+        "Ship it",
+        "1/3 worker slots",
+        "2 free",
+    ] {
         assert!(handed[0].contains(want), "{want}: {}", handed[0]);
     }
     assert!(
@@ -252,7 +259,9 @@ async fn successors_freed_together_wake_their_bot_in_one_mail_held_while_the_hos
             .unwrap()
             .iter()
             .all(|(method, args)| method != "mail"
-                || !args["details"]["id"].as_str().is_some_and(|known| known.starts_with("item-ready-") && known != id)),
+                || !args["details"]["id"]
+                    .as_str()
+                    .is_some_and(|known| known.starts_with("item-ready-") && known != id)),
         "one mail for the bot, not one per item"
     );
 }

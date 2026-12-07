@@ -351,9 +351,7 @@ impl Items {
         };
         let wanted: HashSet<_> = sessions.iter().copied().collect();
         let mut record = |key: &str, item: &ItemRecord| {
-            let replace = map
-                .get(key)
-                .is_none_or(|existing| item.number > existing.1);
+            let replace = map.get(key).is_none_or(|existing| item.number > existing.1);
             if replace {
                 map.insert(
                     key.to_owned(),

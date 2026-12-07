@@ -84,6 +84,17 @@ impl AgentControl {
                     )
                 })
         });
+        let now = self.now();
+        // Its last sign of life: the last step the pool told, else (a relaunch, a missed start) its turn's start.
+        let quiet_ms = tab.busy.then(|| {
+            let stepped = self.mem().stepped_at.get(&tab.tab_id).copied();
+            let since = tab.busy_since.filter(|since| *since > 0.0);
+            stepped
+                .into_iter()
+                .chain(since)
+                .reduce(f64::max)
+                .map(|last| now - last)
+        });
         let facts = WatchFacts {
             phase: match (tab.busy, tab.settling) {
                 (true, true) => Phase::Settling,
@@ -107,9 +118,11 @@ impl AgentControl {
             question: question.clone(),
             opener_busy: caller.busy,
             opener_idle,
-            now: self.now(),
+            quiet_ms: quiet_ms.flatten(),
+            now,
             failure_settle_ms: self.tuning.failure_settle_ms as f64,
             background_note_ms: self.tuning.background_note_ms as f64,
+            stall_note_ms: self.tuning.stall_note_ms as f64,
         };
         let tells = self
             .mem()
@@ -137,7 +150,31 @@ impl AgentControl {
             tab.session_path.as_deref().unwrap_or(&tab.tab_id),
             self.now() as i64
         );
+        let mut instruction = None;
         let (kind, text) = match tell {
+            Tell::Stalled { minutes } => {
+                let running = tab
+                    .busy_since
+                    .filter(|since| *since > 0.0)
+                    .map(|since| {
+                        format!(
+                            ", in a turn running {} min",
+                            ((self.now() - since) / 60_000.0).floor() as i64
+                        )
+                    })
+                    .unwrap_or_default();
+                instruction = Some(format!(
+                    "Check it now, before the user asks: read it with momo_session_read {{\"session\":\"{id}\"}}. If a tool still runs (a long build or test), leave it. If it is stuck or its work is already done or committed, stop that turn with momo_session_stop {{\"session\":\"{id}\"}} and resume it with momo_session_send, or collect its result and close it (momo_session_stop with close). Tell the user only what you could not settle.",
+                    id = tab.tab_id
+                ));
+                (
+                    MailKind::Blocked,
+                    format!(
+                        "Momo: session {} has shown no activity for {minutes} min (no tool call started or ended, no reply){running}.",
+                        tab.tab_id
+                    ),
+                )
+            }
             Tell::Failed(error) => {
                 let answer = tab
                     .last_run
@@ -217,6 +254,7 @@ impl AgentControl {
         if !dispatch.is_empty() {
             mail.dispatch = Some(dispatch.to_owned());
         }
+        mail.instruction = instruction;
         // Kept by the mail outbox: an opener whose omp cannot take it now gets it on the next pass.
         let _ = self
             .host
