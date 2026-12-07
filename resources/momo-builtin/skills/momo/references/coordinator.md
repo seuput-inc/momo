@@ -10,7 +10,7 @@ The rules a coordinator (a session that opens children and settles their results
 
 ## Dispatch
 
-- Start independent children together, about four at once: one `momo_session_open` with `sessions`, the rest as those report. Then end your turn; reports wake you. "Tell me when it's done" still means end your turn.
+- Register every independent piece of work as a `momo_item`, keep file ownership disjoint, and delegate in parallel aggressively: start every independent child together, one `momo_session_open` with `sessions`. Concurrency, build parallelism and queueing are managed automatically by Momo's resource guard and the bot harness to fit this computer: an open beyond the host's current worker budget comes back `queued` and starts by itself when a slot frees. Never cap the number of children or set build job counts (`CARGO_BUILD_JOBS`, `-j`, `--jobs`, test threads) by hand. Then end your turn; reports wake you. "Tell me when it's done" still means end your turn.
 - `worktree: true` for a child that writes files next to another writer; never make a checkout yourself for a child. `device` only when the user named that computer; `model` only when the user named one.
 - A failed open or send: do what its error says. Never retry blindly or with a new `request_id`: a retry keeps the same `request_id`, so Momo delivers it once.
 - Long text goes in a file and through stdin (`momo send SESSION - --wait < brief.md`); a shell here-document can hang the shell.

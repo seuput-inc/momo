@@ -1233,45 +1233,32 @@ impl AgentControl {
         }
     }
 
-    /// Items `done` just finished: each open item that waits for one of them hears in its chat that it can start now
-    /// (a turn, as a routine's wake-up starts one; the mail id is the pair, so a repeat is one mail).
+    /// Items whose `after` predecessor just finished can start: their bot's chat is told in one mail per chat however
+    /// many came free, with the host's free worker slots, and only while the host has one free and its memory is not
+    /// pressed; otherwise the wake waits in the host queue and goes, bot by bot, when a slot frees
+    /// (`sessions::queue`).
     pub(crate) async fn successors_ready(&self, done: &[String]) {
         if done.is_empty() {
             return;
         }
-        let ready: Vec<(String, Mail)> = {
+        let mut ready: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+        {
             let store = self.items();
             let now = self.now();
-            store
-                .visible(now)
-                .filter(|item| item.is_open())
-                .filter_map(|item| {
-                    let first = store.get(item.after.as_deref()?)?;
-                    if !done.contains(&first.id) || waits_for(&store, item).is_some() {
-                        return None;
-                    }
-                    let text = format!(
-                        "Item #{} “{}” can start now: #{} “{}” is done.",
-                        item.number, item.title, first.number, first.title
-                    );
-                    let mut mail = Mail::new(
-                        &format!("item-ready-{}-{}", item.id, first.id),
-                        "momo",
-                        "Momo",
-                        "",
-                        MailKind::Note,
-                        &text,
-                        now,
-                    );
-                    mail.instruction = Some(
-                        "Start its work now if nothing else holds it (momo_session_open with its item).".to_owned(),
-                    );
-                    Some((item.session.clone(), mail))
-                })
-                .collect()
-        };
-        for (session, mail) in ready {
-            self.mail_session(&session, mail, true).await;
+            for item in store.visible(now).filter(|item| item.is_open()) {
+                let Some(first) = item.after.as_deref().and_then(|first| store.get(first)) else {
+                    continue;
+                };
+                if done.contains(&first.id) && waits_for(&store, item).is_none() {
+                    ready
+                        .entry(item.session.clone())
+                        .or_default()
+                        .push(item.id.clone());
+                }
+            }
+        }
+        for (session, items) in ready {
+            self.wake_ready(&session, items).await;
         }
     }
 

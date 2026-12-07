@@ -4,7 +4,7 @@
 	"files": {
 		"README.md": "f4addfbbf599115221c0786fecae7d4105fcc204bfc84eeda701d6bc98a54466",
 		"UPSTREAM-LICENSE": "bc957ca6bee02792566a1a028d105e02e247c6e77cf057061674273da77b200e",
-		"adapter.md": "c82c578bdcd2e52e3590a2140684b2541f3aa3d592827b8efed83a06d371626d",
+		"adapter.md": "94e6c4bf35c67bcb2cc1abfa5feb73a4d5b86e680ee38c075afe5be2b2f28256",
 		"agents/comment-sicko.md": "960d94fd8099a83d22c267c19d04871850d45cf75154da67cf9d9855005c0ee9",
 		"agents/pstack-agent.md": "69659328d6a05732a350f4b9187afad508fe39f4d5ba1bcc699675d1d83d7b93",
 		"pstack-config.json": "b8c40c9e8e8de65ef662f4d189df2bc007767338615580e2807d84d043f2d60e",
@@ -76,7 +76,7 @@
 		"skills/principle-subtract-before-you-add/SKILL.md": "317261eee8252b4c73cc3c6adf664785e5a42e2fcca68a9ee88f71108bdbbe1d",
 		"skills/principle-test-behavior-not-implementation/SKILL.md": "3b1e7eb368079d4e51054d9419f90de658fb5f1e00e25309cf5bb62f3bbcbdc8",
 		"skills/principle-type-system-discipline/SKILL.md": "1ad5eab4e3a7bbe544d54c8ad05ff729b03632c2830e92185e7d311a1766034d",
-		"skills/pstack-adapter/SKILL.md": "9d7aaf87cfec604cbe1083fedd5125b393ba6aa966881ca3e56abb6479a5e8f8",
+		"skills/pstack-adapter/SKILL.md": "f0f9f7a40a120868991ebcb65c84299495359d896a3eff463198a0bd3fadf624",
 		"skills/pstack-tdd/SKILL.md": "ba7f203f2767d498b4dd2528e4150669074b8a245122a4ae00589466c84fe521",
 		"skills/pstack-teach/SKILL.md": "b62f8bab866caf8032ce1af3c3a436bf003b61e986120f4660adbdd1c03db7a6",
 		"skills/recall/SKILL.md": "e0733ce6c63419b19f01e7cceb0f29a10a09ab5523ec9230d4e1f3687c1b0390",
