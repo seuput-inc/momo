@@ -348,6 +348,22 @@ function useWorkerMerge(worker: BotWorker | undefined, title: string): (() => vo
 	return () => handToTab(chatTab, { text: t("bots.inspector.workerMergeAsk", { title, branch }), mode: "append" });
 }
 
+/** Known active turn phases from `botHome` that map to dedicated status strings. */
+const LIVE_PHASES: Record<string, true> = {
+	starting: true,
+	thinking: true,
+	responding: true,
+	tool_running: true,
+	compacting: true,
+	awaiting_approval: true,
+	rate_limited: true,
+	cancelling: true,
+};
+
+function phaseLabel(phase: string | undefined, t: ReturnType<typeof useT>): string | null {
+	return phase && LIVE_PHASES[phase] ? t(`bots.inspector.phase.${phase}`) : null;
+}
+
 function WorkerRow({
 	bot,
 	worker,
@@ -364,7 +380,11 @@ function WorkerRow({
 	const finished = worker.state === "idle";
 	// Host-resolved item title first, then legacy item link, then session title (#71, #140).
 	const title = workerDisplayTitle(worker, itemTitle, t("bots.chats.untitled"));
-	const stateWord = WORKER_STATE_WORDS[worker.state] ? t(`bots.workers.state.${worker.state}`) : null;
+	const liveStep = working ? (callLine(worker.live) ?? phaseLabel(worker.live?.phase, t)) : null;
+	const stateWord = liveStep ?? (WORKER_STATE_WORDS[worker.state] ? t(`bots.workers.state.${worker.state}`) : null);
+	const model = modelRefOf(working ? (worker.live?.model ?? "") : "");
+	const label = useModelLabel(model.provider, model.id);
+	const compactModel = model.id ? compactModelText(label) : null;
 	const merge = useWorkerMerge(worker, title);
 	return (
 		<li className="flex min-h-11 min-w-0 items-center gap-1" data-bot-worker={worker.state}>
@@ -381,7 +401,9 @@ function WorkerRow({
 				<span className="block truncate text-sc-sm font-medium text-(--sc-text)">{title}</span>
 				<span className="mt-px block truncate text-sc-xs text-(--sc-text-muted)" data-bot-worker-sub>
 					{stateWord}
-					{stateWord && worker.branch ? " · " : null}
+					{stateWord && compactModel ? " · " : null}
+					{compactModel ? <span className="text-(--sc-text-subtle)">{compactModel}</span> : null}
+					{(stateWord || compactModel) && worker.branch ? " · " : null}
 					{worker.branch ? (
 						<span className="font-mono text-sc-2xs" title={worker.branch}>
 							{branchLeaf(worker.branch)}
@@ -447,7 +469,14 @@ function WorkingItemRow({
 }) {
 	const t = useT();
 	const workerLive = worker?.live;
-	const model = modelRefOf(line?.model ?? workerLive?.model ?? "");
+	const mergedLive = {
+		tool: line?.tool ?? workerLive?.tool,
+		detail: line?.tool ? line.detail : (workerLive?.detail ?? line?.detail),
+		phase: line?.phase ?? workerLive?.phase,
+		model: line?.model ?? workerLive?.model,
+		progress: line?.progress ?? workerLive?.progress,
+	};
+	const model = modelRefOf(mergedLive.model ?? "");
 	const label = useModelLabel(model.provider, model.id);
 	const compactModel = model.id ? compactModelText(label) : null;
 	const name = `#${item.number} ${item.title}`;
@@ -459,13 +488,14 @@ function WorkingItemRow({
 		: (line?.since ?? (atWork ? epochOf(worker.since) : undefined) ?? epochOf(item.updatedAt));
 	const activity = review
 		? t("bots.inspector.itemReview")
-		: (callLine(line ?? workerLive) ??
+		: (callLine(mergedLive) ??
+			phaseLabel(mergedLive.phase, t) ??
 			(atWork || line
 				? t("bots.inspector.itemWorking")
 				: worker
 					? t("bots.workers.state.idle")
 					: t("bots.inspector.itemWorking")));
-	const progress = line?.progress ?? workerLive?.progress ?? null;
+	const progress = mergedLive.progress ?? null;
 	const side = review ? null : (progress ?? compactModel);
 	const canStop =
 		worker?.state === "working" && (online || !bot.device) && (Boolean(worker.tabId) || Boolean(worker.session));

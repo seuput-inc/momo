@@ -14,7 +14,7 @@ use super::super::types::{ControlTab, DeviceState, Schedule, SchedulesState};
 use super::super::util::join;
 use super::super::{AgentControl, lock};
 use super::bots::{BotView, collect_worker_items, new_id, validate_item_batch, worker_json, worker_tab};
-use super::items::{item_store_error, link_tab, read_facts, session_state};
+use super::items::{item_live_tab, item_store_error, read_facts, session_state};
 use crate::agentctl::journal::bots::{BotRecord, WORKERS_KEPT, specialty};
 use crate::agentctl::journal::items::{ItemRecord, Items, STATUSES, parse_iso};
 use crate::agentctl::journal::looks::OPEN_FOR_MS;
@@ -559,17 +559,8 @@ impl AgentControl {
                 .bot_open(&bot.id)
                 .filter(|item| item.status == "working")
                 .filter_map(|item| {
-                    let (session, tab) = item
-                        .links
-                        .iter()
-                        .rev()
-                        .filter(|link| link.kind == "session")
-                        .filter_map(|link| {
-                            let tab = link_tab(&state, &link.target)?;
-                            tab.busy.then(|| (link.target.clone(), tab.clone()))
-                        })
-                        .next()?;
-                    Some((item.id.clone(), session, tab))
+                    let (session, tab) = item_live_tab(&state, item)?;
+                    Some((item.id.clone(), session, tab.clone()))
                 })
                 .collect();
             (bot, item_links, working_items)
@@ -683,14 +674,8 @@ impl AgentControl {
                 .bot_open(&bot.id)
                 .filter(|item| item.status == "working")
                 .filter_map(|item| {
-                    // The newest session the item names that runs now.
-                    let tab = item
-                        .links
-                        .iter()
-                        .rev()
-                        .filter(|link| link.kind == "session")
-                        .filter_map(|link| link_tab(&state, &link.target))
-                        .find(|tab| tab.busy)?;
+                    // The newest session the item names (or its active managed worker) that runs now.
+                    let (_, tab) = item_live_tab(&state, item)?;
                     Some((item.id.clone(), tab.clone()))
                 })
                 .collect()

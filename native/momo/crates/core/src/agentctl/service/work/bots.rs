@@ -2959,7 +2959,8 @@ pub(super) fn worker_tab<'a>(worker: &BotWorker, tabs: &'a [ControlTab]) -> Opti
     tabs.iter().find(|tab| {
         tab.device == worker.device
             && (tab.session_path.as_deref() == Some(worker.session.as_str())
-                || tab.tab_id == worker.session)
+                || tab.tab_id == worker.session
+                || tab.former_ids.iter().any(|id| id == &worker.session))
     })
 }
 

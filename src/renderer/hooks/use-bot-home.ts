@@ -43,6 +43,7 @@ function buildLiveMap(
 		item: string;
 		tool?: string;
 		detail?: string;
+		phase?: string;
 		model?: string;
 		progress?: string;
 		elapsed?: number;
@@ -51,9 +52,9 @@ function buildLiveMap(
 	now: number,
 ): ReadonlyMap<string, ItemLiveLine> {
 	const lines = new Map<string, ItemLiveLine>();
-	for (const { item, tool, detail, model, progress, elapsed } of rows) {
+	for (const { item, tool, detail, phase, model, progress, elapsed } of rows) {
 		const since = stabilizeSince(before.get(item)?.since, elapsed, now);
-		lines.set(item, { tool, detail, model, progress, since });
+		lines.set(item, { tool, detail, phase, model, progress, since });
 	}
 	return lines;
 }

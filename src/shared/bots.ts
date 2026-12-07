@@ -148,6 +148,8 @@ export interface BotWorkerLive {
 	tool?: string;
 	/** What that call works on, in a few words. */
 	detail?: string;
+	/** Current turn phase (`thinking`, `responding`, `tool_running`, `compacting`, `awaiting_approval`, `rate_limited`, `starting`, `cancelling`). */
+	phase?: string;
 	/** What the worker runs on: `provider/id`. */
 	model?: string;
 	/** Plan progress (`"done/total"`) from the worker's `todoPhases`. */
