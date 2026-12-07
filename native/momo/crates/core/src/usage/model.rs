@@ -45,6 +45,16 @@ pub enum WindowStatus {
     Exhausted,
 }
 
+impl WindowStatus {
+    pub(crate) fn from_used(used: f64) -> Self {
+        if used >= 1.0 {
+            Self::Exhausted
+        } else {
+            Self::Ok
+        }
+    }
+}
+
 /// One rate-limit window of an account.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
