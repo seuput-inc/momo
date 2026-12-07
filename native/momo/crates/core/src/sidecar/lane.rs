@@ -3113,6 +3113,8 @@ impl Lane {
                 if drop_active_on_error {
                     let withdrawn = self.agent.withdraw_approvals();
                     self.emit_agent_frames(&withdrawn);
+                    let a2ui_withdrawn = self.agent.withdraw_a2ui_forms();
+                    self.emit_agent_frames(&a2ui_withdrawn);
                     self.agent.active = None;
                 }
                 if let Some(reply) = reply {

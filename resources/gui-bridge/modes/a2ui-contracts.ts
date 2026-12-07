@@ -12,11 +12,28 @@
 export const A2UI_ENABLED = true;
 
 export const A2UI_TOOL = "a2ui";
+/** Tool name exposed on the Momo MCP server and Direct API for non-OMP sessions. */
+export const A2UI_MCP_TOOL = "momo_a2ui";
+/** Fallback marker prefix when a non-OMP MCP call arrives before the backend's toolCallId reaches the lane. */
+export const A2UI_SURFACE_MARKER_PREFIX = "surface:";
 export const A2UI_CATALOG_ID = "https://github.com/seuput-inc/momo/a2ui/v1";
 export const A2UI_MARKER_ATTRIBUTE = "data-momo-a2ui";
 export const A2UI_ANSWER_FIELD = "a2ui_answer";
 /** The answer's length cap: stock refuses a longer textarea value (`maxlength`), well under its RPC frame limit. */
 export const A2UI_ANSWER_MAX_CHARS = 65_536;
+
+/**
+ * Whether a tool call name belongs to Momo's A2UI tool across all backends:
+ * OMP (`a2ui`), Direct API (`momo_a2ui`), or MCP-prefixed forms (`mcp__momo__momo_a2ui`,
+ * `mcp_momo_momo_a2ui`, `mcp__momo__a2ui`, `mcp_momo_a2ui`, `momo/momo_a2ui`, `momo:momo_a2ui`).
+ */
+export function isA2uiToolName(name: string): boolean {
+	if (name === A2UI_TOOL || name === A2UI_MCP_TOOL) return true;
+	if (name.endsWith(`_${A2UI_MCP_TOOL}`) || name.endsWith(`/${A2UI_MCP_TOOL}`) || name.endsWith(`:${A2UI_MCP_TOOL}`)) {
+		return true;
+	}
+	return /^(?:(?:[^:]+:)?mcp__?momo__?|momo[/:])a2ui$/i.test(name);
+}
 
 /** The spec's error object (A2UI v1.0 "Standard validation error format", plus the integrity codes). */
 export interface A2uiError {
@@ -73,4 +90,109 @@ export function a2uiMarkerToolCallId(html: string): string | undefined {
 				.replace(/&lt;/g, "<")
 				.replace(/&gt;/g, ">")
 				.replace(/&amp;/g, "&");
+}
+
+/** Marker value encoding a surface id when a non-OMP MCP call has no toolCallId yet. */
+export function a2uiSurfaceMarker(surfaceId: string): string {
+	return `${A2UI_SURFACE_MARKER_PREFIX}${surfaceId}`;
+}
+
+/** Extracts the surface id from a `surface:` marker, or undefined for a plain toolCallId marker. */
+export function a2uiMarkerSurfaceId(marker: string | undefined): string | undefined {
+	return marker?.startsWith(A2UI_SURFACE_MARKER_PREFIX) ? marker.slice(A2UI_SURFACE_MARKER_PREFIX.length) : undefined;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function extractText(result: unknown): string {
+	if (typeof result === "string") return result;
+	if (!isRecord(result)) return "";
+	if (typeof result.text === "string") return result.text;
+	if (Array.isArray(result.content)) {
+		return result.content
+			.flatMap(block =>
+				isRecord(block) && block.type === "text" && typeof block.text === "string" ? [block.text] : [],
+			)
+			.join("\n");
+	}
+	return "";
+}
+
+function parseA2uiActionObject(value: unknown): A2uiAction | undefined {
+	if (
+		!isRecord(value) ||
+		typeof value.name !== "string" ||
+		typeof value.surfaceId !== "string" ||
+		typeof value.sourceComponentId !== "string" ||
+		!isRecord(value.context)
+	) {
+		return undefined;
+	}
+	return {
+		name: value.name,
+		surfaceId: value.surfaceId,
+		sourceComponentId: value.sourceComponentId,
+		...(typeof value.timestamp === "string" ? { timestamp: value.timestamp } : {}),
+		...(typeof value.userMessage === "string" ? { userMessage: value.userMessage } : {}),
+		context: value.context,
+		...(isRecord(value.dataModel) ? { dataModel: value.dataModel } : {}),
+	};
+}
+
+/**
+ * Extracts structured `A2uiToolDetails` from either an OMP tool result (`details`) or a non-OMP MCP/Direct API
+ * text-only result (`content: [{ type: "text", text }]`).
+ */
+export function parseA2uiToolResult(result: unknown, isError?: boolean): A2uiToolDetails | undefined {
+	if (isRecord(result) && isRecord(result.details)) {
+		const details = result.details;
+		if (Array.isArray(details.errors)) return { errors: details.errors as A2uiError[] };
+		if (isRecord(details.action)) {
+			const action = parseA2uiActionObject(details.action);
+			if (action) return { action };
+		}
+		if (details.dismissed === true) return { dismissed: true };
+		if (Array.isArray(details.shown)) return { shown: details.shown.map(String) };
+		if (typeof details.text === "string") return { text: details.text };
+	}
+	const text = extractText(result).trim();
+	if (!text) return undefined;
+	const failed = isError === true || (isRecord(result) && result.isError === true);
+	if (failed) {
+		if (text.startsWith("Not shown:")) {
+			const errors: A2uiError[] = [];
+			for (const line of text.split("\n").slice(1)) {
+				try {
+					const parsed = JSON.parse(line);
+					if (isRecord(parsed) && typeof parsed.code === "string" && typeof parsed.message === "string") {
+						errors.push(parsed as unknown as A2uiError);
+					}
+				} catch {
+					// ignore non-JSON lines
+				}
+			}
+			return { errors };
+		}
+		return undefined;
+	}
+	if (text === "The person dismissed the surface without acting.") return { dismissed: true };
+	if (text.startsWith("The person pressed ")) {
+		const lines = text.split("\n");
+		const lastLine = lines[lines.length - 1];
+		if (lastLine) {
+			try {
+				const action = parseA2uiActionObject(JSON.parse(lastLine));
+				if (action) return { action };
+			} catch {
+				// ignore malformed JSON
+			}
+		}
+	}
+	if (text.startsWith("The person answered in text")) {
+		const newline = text.indexOf("\n");
+		if (newline >= 0) return { text: text.slice(newline + 1) };
+	}
+	return undefined;
 }

@@ -102,6 +102,15 @@ struct OpenApproval {
     kind: crate::agent::ApprovalKind,
 }
 
+/// One A2UI interactive marker form open in the tab, waiting for the person to press a button or skip.
+struct OpenA2uiForm {
+    seq: u64,
+    req_id: String,
+    generation: u64,
+    inbox: mpsc::UnboundedSender<super::lane::Msg>,
+    reply: Option<tokio::sync::oneshot::Sender<Result<(), Fault>>>,
+}
+
 /// A Direct API account's endpoint when it has a custom base URL (the adapter finds the key by the account).
 fn account_api_config(backend: BackendId, base_url: Option<String>) -> Option<DirectApiConfig> {
     let BackendId::DirectApi(provider) = backend else {
@@ -1316,6 +1325,57 @@ impl AgentTranscriptBridge {
         }
         frames
     }
+
+    /// Whether `call_id` is an active (pending, declared, or running) tool call of the current turn.
+    pub(super) fn has_live_tool_call(&self, call_id: &str) -> bool {
+        self.running_tools.contains_key(call_id)
+            || self.declared_tools.contains_key(call_id)
+            || self.tool_calls.iter().any(|c| c.call_id == call_id)
+    }
+
+    /// Newest active A2UI tool call id in this turn (used to bind an MCP `momo_a2ui` call's marker
+    /// form to the backend's transcript `toolCallId`).
+    pub(super) fn active_a2ui_call_id(&self) -> Option<String> {
+        use crate::agentctl::service::a2ui::is_a2ui_tool_name;
+        for msg in self.turn_messages.iter().rev() {
+            let Some(blocks) = msg.get("content").and_then(Value::as_array) else {
+                continue;
+            };
+            for block in blocks.iter().rev() {
+                if block.get("type").and_then(Value::as_str) != Some("toolCall") {
+                    continue;
+                }
+                let Some(id) = block.get("id").and_then(Value::as_str) else {
+                    continue;
+                };
+                let Some(name) = block.get("name").and_then(Value::as_str) else {
+                    continue;
+                };
+                if is_a2ui_tool_name(name)
+                    && (self.running_tools.contains_key(id) || self.declared_tools.contains_key(id))
+                {
+                    return Some(id.to_owned());
+                }
+            }
+        }
+        if let Some(call) = self
+            .tool_calls
+            .iter()
+            .rev()
+            .find(|c| is_a2ui_tool_name(&c.name))
+        {
+            return Some(call.call_id.clone());
+        }
+        self.running_tools
+            .keys()
+            .chain(self.declared_tools.keys())
+            .find(|id| {
+                self.tool_names
+                    .get(id.as_str())
+                    .is_some_and(|name| is_a2ui_tool_name(name))
+            })
+            .cloned()
+    }
 }
 
 /// The frames an open chat hears when a non-omp backend's compaction starts or ends: the pair omp sends for its own
@@ -1642,6 +1702,9 @@ pub(super) struct AgentBackend {
     /// until the person's answer reaches it (`answer_approval`) or the card is withdrawn and the
     /// action declined (`withdraw_approvals`).
     approvals: HashMap<String, OpenApproval>,
+    /// Interactive A2UI marker forms open for the active session, by card id: `momo_a2ui` waits on
+    /// the deferred `agent_control_a2ui_form` RPC until the person clicks a button, skips, or stops.
+    a2ui_forms: HashMap<String, OpenA2uiForm>,
     /// Shared monotonic per-turn lifecycle state so delayed completions from an earlier turn never
     /// terminate a newly started turn (including `steer` -> `send_turn` fallbacks).
     turn_state: Arc<StdMutex<TurnGenState>>,
@@ -1767,6 +1830,7 @@ impl AgentBackend {
             agent_dir: None,
             approval_prefs: None,
             approvals: HashMap::new(),
+            a2ui_forms: HashMap::new(),
             turn_state: Arc::new(StdMutex::new(TurnGenState::default())),
             start_epoch: Arc::new(crate::control::session::Epoch::new(0)),
             start_gate: Arc::new(AsyncMutex::new(())),
@@ -2465,6 +2529,7 @@ impl AgentBackend {
     fn follow_turn(&mut self, turn_gen: u64, turn_id: Option<String>) -> Vec<Value> {
         let was_compacting = self.turn_observer.begin_turn(Some(turn_gen), turn_id);
         let mut frames = self.withdraw_approvals();
+        frames.extend(self.withdraw_a2ui_forms());
         if was_compacting {
             frames.extend(compaction_frames(Some(CompactionChange::Ended {
                 confirmed: false,
@@ -2638,6 +2703,7 @@ impl AgentBackend {
             AgentEvent::TurnFinished { .. } => {
                 // The turn is over: whatever it still asked can no longer run.
                 let mut frames = self.withdraw_approvals();
+                frames.extend(self.withdraw_a2ui_forms());
                 frames.extend(self.transcript.translate(
                     self.backend,
                     event,
@@ -2821,6 +2887,125 @@ impl AgentBackend {
     pub(super) fn withdraw_approvals(&mut self) -> Vec<Value> {
         let (frames, denials) = self.take_approvals();
         self.deliver(denials);
+        frames
+    }
+
+    /// Opens an interactive A2UI marker form (`extension_ui_request { method: "form" }`) and parks
+    /// the calling `agent_control_a2ui_form` RPC until the person answers, skips, or the turn ends.
+    #[allow(clippy::too_many_arguments)]
+    fn open_a2ui_form(
+        &mut self,
+        tab: &str,
+        parsed: &Value,
+        seq: u64,
+        req_id: String,
+        generation: u64,
+        inbox: mpsc::UnboundedSender<super::lane::Msg>,
+        reply: Option<tokio::sync::oneshot::Sender<Result<(), Fault>>>,
+    ) -> DispatchOutcome {
+        if self.autopilot.as_ref().is_some_and(|ap| ap.is_live()) {
+            return DispatchOutcome::Immediate(json!({
+                "id": req_id,
+                "type": "response",
+                "command": "agent_control_a2ui_form",
+                "success": true,
+                "data": { "unanswerable": "autopilot" },
+            }));
+        }
+        let card_id = next_card_id(tab);
+        let requested_id = parsed
+            .get("toolCallId")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty());
+        let first_surface = parsed
+            .get("surfaceIds")
+            .and_then(Value::as_array)
+            .and_then(|arr| arr.first())
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty());
+        let marker_id = match requested_id {
+            Some(cid) if self.transcript.has_live_tool_call(cid) => cid.to_owned(),
+            _ => self
+                .transcript
+                .active_a2ui_call_id()
+                .or_else(|| first_surface.map(crate::agentctl::service::a2ui::a2ui_surface_marker))
+                .or_else(|| requested_id.map(str::to_owned))
+                .unwrap_or_else(|| card_id.clone()),
+        };
+        let frame = json!({
+            "type": "extension_ui_request",
+            "id": card_id,
+            "method": "form",
+            "html": crate::agentctl::service::a2ui::a2ui_marker_form(&marker_id),
+        });
+        self.a2ui_forms.insert(
+            card_id,
+            OpenA2uiForm {
+                seq,
+                req_id,
+                generation,
+                inbox,
+                reply,
+            },
+        );
+        self.outbox.push(frame);
+        DispatchOutcome::Deferred
+    }
+
+    /// Delivers an `extension_ui_response` to a pending A2UI marker form, resolving its deferred RPC.
+    pub(super) fn answer_a2ui_form(&mut self, frame: &Value) -> bool {
+        let Some(form) = frame["id"]
+            .as_str()
+            .and_then(|id| self.a2ui_forms.remove(id))
+        else {
+            return false;
+        };
+        let data = if frame.get("cancelled").and_then(Value::as_bool) == Some(true) {
+            json!({ "cancelled": true })
+        } else if let Some(d) = frame.get("data") {
+            json!({ "data": d })
+        } else {
+            json!({ "cancelled": true })
+        };
+        let _ = form.inbox.send(super::lane::Msg::AgentCommandDone {
+            generation: form.generation,
+            seq: form.seq,
+            reply: form.reply,
+            result: Ok(json!({
+                "id": form.req_id,
+                "type": "response",
+                "command": "agent_control_a2ui_form",
+                "success": true,
+                "data": data,
+            })),
+        });
+        true
+    }
+
+    /// Closes every open A2UI marker form (Stop, turn end, sleep, close) and wakes any waiting
+    /// `momo_a2ui` call with `{ aborted: true }`.
+    pub(super) fn withdraw_a2ui_forms(&mut self) -> Vec<Value> {
+        let mut frames = Vec::new();
+        for (card_id, form) in self.a2ui_forms.drain() {
+            frames.push(json!({
+                "type": "extension_ui_request",
+                "id": format!("withdrawn:{card_id}"),
+                "method": "cancel",
+                "targetId": card_id,
+            }));
+            let _ = form.inbox.send(super::lane::Msg::AgentCommandDone {
+                generation: form.generation,
+                seq: form.seq,
+                reply: form.reply,
+                result: Ok(json!({
+                    "id": form.req_id,
+                    "type": "response",
+                    "command": "agent_control_a2ui_form",
+                    "success": true,
+                    "data": { "aborted": true },
+                })),
+            });
+        }
         frames
     }
 
@@ -4171,10 +4356,15 @@ impl AgentBackend {
                 });
                 Ok(DispatchOutcome::Deferred)
             }
+            "agent_control_a2ui_form" => {
+                Ok(self.open_a2ui_form(tab, parsed, seq, req_id, generation, inbox, reply.take()))
+            }
             "extension_ui_response" => {
                 // An answer for a card this lane no longer holds (answered elsewhere, withdrawn)
                 // has nothing left to reach.
-                self.answer_approval(parsed);
+                if !self.answer_a2ui_form(parsed) {
+                    self.answer_approval(parsed);
+                }
                 Ok(DispatchOutcome::Immediate(json!({
                     "id": req_id,
                     "type": "response",
@@ -4252,6 +4442,8 @@ impl AgentBackend {
                 // declined before the interrupt (a backend waiting on it would never end the turn) and its card closes.
                 let (cards, denials) = self.take_approvals();
                 self.outbox.extend(cards);
+                let a2ui_cancels = self.withdraw_a2ui_forms();
+                self.outbox.extend(a2ui_cancels);
                 self.turn_observer.request_cancel();
                 tokio::spawn(async move {
                     let guard = session.lock().await;
@@ -5445,6 +5637,7 @@ impl AgentBackend {
             state.superseded_turns = 0;
         }
         let (mut frames, denials) = self.take_approvals();
+        frames.extend(self.withdraw_a2ui_forms());
         if had_queue {
             frames.push(json!({"type":"queue_update","steering":[], "followUp":[]}));
         }
@@ -11647,5 +11840,190 @@ the task"
                 .any(|m| m.key == "momo-mail:deleted-1" || m.key == "momo-mail:closed-1"),
             "close receipts must not re-enter pending mail_notes"
         );
+    }
+
+    #[test]
+    fn a2ui_form_opens_marker_request_and_resolves_on_extension_ui_response_or_withdraw() {
+        let mut lane = AgentBackend::new(
+            BackendId::ProviderCli(crate::agent::ProviderCliKind::ClaudeCode),
+            Some("sonnet".into()),
+            None,
+            None,
+        );
+        // Simulate an in-flight MCP momo_a2ui tool call in the transcript so marker binds to its call id.
+        let _ = lane.transcript.translate(
+            BackendId::ProviderCli(crate::agent::ProviderCliKind::ClaudeCode),
+            &AgentEvent::ToolCallStarted {
+                call_id: "toolu_a2ui_1".to_owned(),
+                name: "mcp__momo__momo_a2ui".to_owned(),
+                arguments: Some(Box::new(json!({ "messages": [] }))),
+            },
+            1,
+            "s-a2ui",
+            1_000,
+        );
+        let (inbox_tx, mut inbox_rx) = mpsc::unbounded_channel();
+        let mut reply_slot = None;
+        let outcome = lane
+            .dispatch_request(
+                &json!({
+                    "id": "req-a2ui-1",
+                    "type": "agent_control_a2ui_form",
+                    "toolCallId": "random-mcp-uuid",
+                    "surfaceIds": ["deploy_confirm"],
+                }),
+                "tab-a2ui",
+                "/tmp",
+                10,
+                1,
+                1_001,
+                inbox_tx.clone(),
+                &mut reply_slot,
+                false,
+            )
+            .unwrap();
+        assert!(matches!(outcome, DispatchOutcome::Deferred));
+        let outbox = lane.take_outbox();
+        assert_eq!(outbox.len(), 1);
+        assert_eq!(outbox[0]["type"], "extension_ui_request");
+        assert_eq!(outbox[0]["method"], "form");
+        let card_id = outbox[0]["id"].as_str().unwrap().to_owned();
+        let html = outbox[0]["html"].as_str().unwrap();
+        assert!(
+            html.contains(r#"data-momo-a2ui="toolu_a2ui_1""#),
+            "marker should bind to active transcript tool call id, got: {html}"
+        );
+
+        // Answering with action JSON resolves the deferred RPC command.
+        let answer_json = r#"{"name":"deploy","surfaceId":"deploy_confirm","sourceComponentId":"ok","context":{"region":"eu"}}"#;
+        let answered = lane
+            .dispatch_request(
+                &json!({
+                    "type": "extension_ui_response",
+                    "id": card_id,
+                    "data": { "a2ui_answer": answer_json },
+                }),
+                "tab-a2ui",
+                "/tmp",
+                11,
+                1,
+                1_002,
+                inbox_tx.clone(),
+                &mut None,
+                false,
+            )
+            .unwrap();
+        assert!(matches!(answered, DispatchOutcome::Immediate(_)));
+        match inbox_rx.try_recv().unwrap() {
+            crate::sidecar::lane::Msg::AgentCommandDone { seq, result, .. } => {
+                assert_eq!(seq, 10);
+                let val = result.unwrap();
+                assert_eq!(val["command"], "agent_control_a2ui_form");
+                assert_eq!(val["data"]["data"]["a2ui_answer"], answer_json);
+            }
+            _ => panic!("unexpected inbox msg"),
+        }
+
+        // Opening a second form when no live tool call exists falls back to `surface:<id>` marker,
+        // and withdrawing it emits a `cancel` frame and wakes the RPC with `{ aborted: true }`.
+        let _ = lane.transcript.translate(
+            BackendId::ProviderCli(crate::agent::ProviderCliKind::ClaudeCode),
+            &AgentEvent::ToolCallFinished {
+                call_id: "toolu_a2ui_1".to_owned(),
+                name: Some("mcp__momo__momo_a2ui".to_owned()),
+                output: Some("ok".to_owned()),
+                is_error: false,
+            },
+            1,
+            "s-a2ui",
+            1_003,
+        );
+        let outcome2 = lane
+            .dispatch_request(
+                &json!({
+                    "id": "req-a2ui-2",
+                    "type": "agent_control_a2ui_form",
+                    "surfaceIds": ["fallback_surface"],
+                }),
+                "tab-a2ui",
+                "/tmp",
+                12,
+                1,
+                1_004,
+                inbox_tx.clone(),
+                &mut None,
+                false,
+            )
+            .unwrap();
+        assert!(matches!(outcome2, DispatchOutcome::Deferred));
+        let outbox2 = lane.take_outbox();
+        let card_id2 = outbox2[0]["id"].as_str().unwrap().to_owned();
+        assert!(
+            outbox2[0]["html"]
+                .as_str()
+                .unwrap()
+                .contains(r#"data-momo-a2ui="surface:fallback_surface""#)
+        );
+
+        let cancels = lane.withdraw_a2ui_forms();
+        assert_eq!(cancels.len(), 1);
+        assert_eq!(cancels[0]["method"], "cancel");
+        assert_eq!(cancels[0]["targetId"], card_id2);
+        match inbox_rx.try_recv().unwrap() {
+            crate::sidecar::lane::Msg::AgentCommandDone { seq, result, .. } => {
+                assert_eq!(seq, 12);
+                assert_eq!(result.unwrap()["data"]["aborted"], true);
+            }
+            _ => panic!("unexpected inbox msg"),
+        }
+    }
+
+    #[test]
+    fn a2ui_form_refuses_immediately_when_autopilot_is_live() {
+        let mut lane = AgentBackend::new(
+            BackendId::ProviderCli(crate::agent::ProviderCliKind::Codex),
+            Some("gpt-5".into()),
+            None,
+            None,
+        );
+        let armed = autopilot::NativeAutopilot::arm(
+            None,
+            &json!({
+                "role": "parent",
+                "root": "/tmp",
+                "run": "run-1",
+                "branch": "autopilot/test",
+                "baseBranch": "dev",
+            }),
+            1_000,
+            false,
+        )
+        .unwrap();
+        lane.autopilot = Some(armed);
+        let (inbox_tx, _inbox_rx) = mpsc::unbounded_channel();
+        let outcome = lane
+            .dispatch_request(
+                &json!({
+                    "id": "req-auto",
+                    "type": "agent_control_a2ui_form",
+                    "surfaceIds": ["confirm"],
+                }),
+                "tab-auto",
+                "/tmp",
+                20,
+                1,
+                1_001,
+                inbox_tx,
+                &mut None,
+                false,
+            )
+            .unwrap();
+        match outcome {
+            DispatchOutcome::Immediate(resp) => {
+                assert_eq!(resp["data"]["unanswerable"], "autopilot");
+            }
+            DispatchOutcome::Deferred => panic!("expected immediate unanswerable under autopilot"),
+        }
+        assert!(lane.take_outbox().is_empty());
     }
 }
