@@ -10,7 +10,7 @@ import { I18nProvider } from "../../../lib/i18n";
 import { useTabsStore } from "../../../stores/tabs";
 import { useTodoStore } from "../../../stores/todo";
 import { useUiStore } from "../../../stores/ui";
-import { botRailModel, todoRail } from "./work-rail-model";
+import { botRailModel, sessionRailActive, todoRail } from "./work-rail-model";
 
 const { document, window, Element, Event, HTMLElement, Node } = parseHTML("<html><body></body></html>");
 Object.assign(globalThis as Record<string, unknown>, {
@@ -233,7 +233,7 @@ describe("WorkRail: one fact, one place", () => {
 				status: "needs_you",
 				question: { id: 7, text: "Share the cache across branches?", options: ["Share", "Split"] },
 			},
-			{ id: "i2", number: 2, title: "Release notes", status: "in_progress" },
+			{ id: "i2", number: 2, title: "Release notes", status: "working" },
 		];
 		await mount();
 		expect(part("needs")?.textContent).toBe("Needs you 1Share the cache across branches?");
@@ -265,6 +265,88 @@ describe("WorkRail: one fact, one place", () => {
 	});
 });
 
+describe("WorkRail hides while idle (#73)", () => {
+	const CLEAN_MAIN = {
+		changes: { isRepo: true, head: { branch: "main" }, files: [] },
+		compare: { baseRef: "origin/main", ahead: 0, behind: 0, files: [] },
+	};
+	const PLANNED = { id: "i3", number: 3, title: "Someday", status: "planned" };
+	const IDLE_WORKER: BotWorker = { session: "s9", title: "Done", cwd: "/w", branch: null, since: "", state: "idle" };
+
+	for (const phone of [false, true])
+		describe(phone ? "on a phone" : "on a narrow desktop window", () => {
+			beforeEach(() => {
+				if (phone) asPhone();
+			});
+
+			it("draws nothing (0 px) for a bot with planned items alone, and shows once an item is in progress", async () => {
+				bots.bot = { id: "momo", name: "Momo", workers: [IDLE_WORKER] };
+				bots.items = [PLANNED];
+				await mount();
+				expect(rail()).toBeNull();
+				expect(pane.hasAttribute("data-work-rail")).toBe(false);
+				expect(pane.querySelector("[data-board-host]")).toBeNull();
+				await act(async () => root.unmount());
+				bots.items = [PLANNED, { id: "i4", number: 4, title: "Release notes", status: "working" }];
+				await mount();
+				expect(rail()).not.toBeNull();
+				expect(part("items")).not.toBeNull();
+			});
+
+			it("shows a bot's rail for a question, a worker at work or a branch to merge", async () => {
+				bots.bot = { id: "momo", name: "Momo", workers: [] };
+				bots.items = [{ id: "i1", number: 1, title: "CI cache", status: "needs_you" }];
+				await mount();
+				expect(part("needs")).not.toBeNull();
+				await act(async () => root.unmount());
+				bots.items = [PLANNED];
+				bots.bot = { id: "momo", name: "Momo", workers: [{ ...IDLE_WORKER, state: "working" }] };
+				await mount();
+				expect(part(phone ? "workers" : "running")).not.toBeNull();
+				await act(async () => root.unmount());
+				bots.bot = { id: "momo", name: "Momo", workers: [{ ...IDLE_WORKER, branch: "agent-5a04" }] };
+				await mount();
+				expect(part("merge-ready")).not.toBeNull();
+			});
+
+			it("draws nothing (0 px) for a clean, idle main branch, and shows once it has changes", async () => {
+				repo.value = CLEAN_MAIN;
+				await mount();
+				expect(rail()).toBeNull();
+				expect(pane.hasAttribute("data-work-rail")).toBe(false);
+				await act(async () => root.unmount());
+				repo.value = {
+					...CLEAN_MAIN,
+					changes: { ...CLEAN_MAIN.changes, files: [{ path: "x", status: "M", added: 4, removed: 1 }] },
+					compare: null,
+				};
+				await mount();
+				expect(part("branch")?.textContent).toBe("main");
+				expect(part("diff")?.textContent).toBe("+4 −1");
+			});
+
+			it("shows a clean branch that is ahead of its base, and one with a todo still open", async () => {
+				repo.value = { ...CLEAN_MAIN, compare: { ...CLEAN_MAIN.compare, ahead: 2 } };
+				await mount();
+				expect(part("branch")?.textContent).toBe("main↑2");
+				await act(async () => root.unmount());
+				repo.value = CLEAN_MAIN;
+				useTodoStore.getState().setPhases(PLAN);
+				await mount();
+				expect(part("todos")).not.toBeNull();
+			});
+
+			it("draws nothing for a todo list that is all done", async () => {
+				repo.value = CLEAN_MAIN;
+				useTodoStore
+					.getState()
+					.setPhases([{ name: "Rail", tasks: [{ content: "Drop the strip", status: "completed" }] }]);
+				await mount();
+				expect(rail()).toBeNull();
+			});
+		});
+});
+
 describe("WorkRail on a phone: one dense line that opens the sheet (#72)", () => {
 	const line = () => pane.querySelector("[data-rail-open-sheet]")?.textContent;
 	const WORKERS: BotWorker[] = [
@@ -279,7 +361,7 @@ describe("WorkRail on a phone: one dense line that opens the sheet (#72)", () =>
 		status: "needs_you",
 		question: { id: 7, text: "Share the cache across branches?", options: ["Share", "Split"] },
 	};
-	const OPEN = { id: "i2", number: 2, title: "Release notes", status: "in_progress" };
+	const OPEN = { id: "i2", number: 2, title: "Release notes", status: "working" };
 
 	it("names a bot's workers, the newest one at work by its item, and the open items", async () => {
 		asPhone();
@@ -382,5 +464,33 @@ describe("work-rail-model", () => {
 		expect(model.lead?.state).toBe("working");
 		expect(model.mergeable.map(entry => entry.branch)).toEqual(["one"]);
 		expect(botRailModel({ open: [], needs: [], workers: [], routines: 0 }).empty).toBe(true);
+	});
+
+	it("holds a bot's rail empty without a question, a worker at work, a merge or an item in progress (#73)", () => {
+		const idle: BotWorker = { session: "s", title: "", cwd: "/", branch: null, since: "", state: "idle" };
+		const base = { open: ["a", "b"], needs: [] as string[], workers: [idle], routines: 3 };
+		expect(botRailModel(base).empty).toBe(true);
+		expect(botRailModel({ ...base, working: 1 }).empty).toBe(false);
+		expect(botRailModel({ ...base, needs: ["a"] }).empty).toBe(false);
+		expect(botRailModel({ ...base, workers: [{ ...idle, state: "working" }] }).empty).toBe(false);
+		expect(botRailModel({ ...base, workers: [{ ...idle, branch: "one" }] }).empty).toBe(false);
+	});
+
+	it("holds a session's rail for work alone: open todos, changes, live checks, a port, agents (#73)", () => {
+		const idle = { todo: null, files: 0, ahead: 0, behind: 0, checks: [], port: false, agents: 0, phone: false };
+		expect(sessionRailActive(idle)).toBe(false);
+		expect(sessionRailActive({ ...idle, checks: [{ state: "passed" }] })).toBe(false);
+		expect(sessionRailActive({ ...idle, todo: { done: 2, total: 2 } })).toBe(false);
+		expect(sessionRailActive({ ...idle, todo: { done: 1, total: 2, next: "b" } })).toBe(true);
+		expect(sessionRailActive({ ...idle, files: 1 })).toBe(true);
+		expect(sessionRailActive({ ...idle, ahead: 1 })).toBe(true);
+		expect(sessionRailActive({ ...idle, behind: 1 })).toBe(true);
+		expect(sessionRailActive({ ...idle, checks: [{ state: "passed" }, { state: "failed" }] })).toBe(true);
+		expect(sessionRailActive({ ...idle, checks: [{ state: "running" }] })).toBe(true);
+		expect(sessionRailActive({ ...idle, port: true })).toBe(true);
+		expect(sessionRailActive({ ...idle, agents: 1 })).toBe(true);
+		// A phone's line names neither checks nor ports: they raise no line with nothing on it.
+		expect(sessionRailActive({ ...idle, port: true, checks: [{ state: "failed" }], phone: true })).toBe(false);
+		expect(sessionRailActive({ ...idle, agents: 1, phone: true })).toBe(true);
 	});
 });
