@@ -201,8 +201,9 @@ describe("the side panel's bot Home", () => {
 		]);
 		const listed = [...document.querySelectorAll("[data-inspector-open-item]")];
 		expect(listed.map(row => row.getAttribute("data-inspector-open-item"))).toEqual(["work-2", "p", "w"]);
-		expect(document.querySelector('[data-panel-section="items"] h3 + span')?.textContent).toBe("3");
-		expect(document.querySelector("[data-inspector-done]")?.textContent).toBe("Done 1");
+		// The section's head is its name alone: no item count, no done count.
+		expect(document.querySelector('[data-panel-section="items"] h3')?.parentElement?.textContent).toBe("Items");
+		expect(document.querySelector("[data-inspector-done]")).toBeNull();
 		expect(document.querySelector("[data-bot-automation] [data-list-row-title]")?.textContent).toBe(title);
 		expect(document.querySelector("[data-bot-automations]")?.textContent).not.toContain("Ask Maple in chat");
 		// The screen's one white button: the first quick reply of the first question.
@@ -264,7 +265,7 @@ describe("the side panel's bot Home", () => {
 			true,
 			true,
 		]);
-		expect(doc.querySelector("[data-inspector-done]")?.textContent).toBe("Done 59");
+		expect(doc.querySelector("[data-inspector-done]")).toBeNull();
 		// A done row says so by its mark alone: no status word, no line through its title.
 		const row = doc.querySelector("[data-inspector-done-item]");
 		expect(row?.textContent).toBe(`#${done[0].number} ${done[0].title}`);
@@ -272,7 +273,7 @@ describe("the side panel's bot Home", () => {
 
 		// The earlier ones wait behind one line.
 		const more = doc.querySelector("[data-inspector-done-more]");
-		expect(more?.textContent).toBe("56 earlier done");
+		expect(more?.textContent).toBe("+56 more");
 		expect(more?.getAttribute("aria-expanded")).toBe("false");
 		expect(doc.querySelector("[data-inspector-done-earlier]")).toBeNull();
 
@@ -286,7 +287,7 @@ describe("the side panel's bot Home", () => {
 		);
 		expect(doc.querySelectorAll("[data-inspector-done-items] [data-inspector-done-item]")).toHaveLength(3);
 		expect(doc.querySelector("[data-inspector-done-more]")?.getAttribute("aria-expanded")).toBe("true");
-		expect(doc.querySelector("[data-inspector-done-more]")?.textContent).toBe("Hide earlier done");
+		expect(doc.querySelector("[data-inspector-done-more]")?.textContent).toBe("Less");
 
 		// Folded again by the same line.
 		await click("[data-inspector-done-more]");
