@@ -842,6 +842,46 @@ describe("a call the shared-checkout guard refused", () => {
 	});
 });
 
+describe("a failed call that is no command", () => {
+	const send = (text: string): [string, ToolEntry] => [
+		"s1",
+		{
+			toolName: "momo_session_send",
+			args: { session: "bot:Ada@MacBook", message: "hi" },
+			status: "error",
+			streamingArgs: "",
+			result: { content: [{ type: "text", text }] },
+			isError: true,
+			startTime: 1,
+			endTime: 11,
+		},
+	];
+
+	it("makes what the call answered the verdict's cause, so the card never shows a bare Error", () => {
+		const steps = stepOperations([send("The bot Ada on MacBook names no saved chat.")]);
+		expect(workVerdict([], "", steps).error).toEqual({
+			cause: "The bot Ada on MacBook names no saved chat.",
+			toolCallId: "s1",
+		});
+	});
+
+	it("leaves the cause to a failed command when there is one", () => {
+		const steps = stepOperations([send("No bot Ada.")]);
+		const failed = {
+			command: "node x.js",
+			status: "failed",
+			exitCode: 1,
+			text: "Error: boom",
+			toolCallId: "c1",
+		} as const;
+		expect(workVerdict([failed], "", steps).error).toEqual({ cause: "Error: boom", toolCallId: "c1" });
+	});
+
+	it("has no cause for a call that answered nothing", () => {
+		expect(workVerdict([], "", stepOperations([send("")])).error).toEqual({ toolCallId: "s1" });
+	});
+});
+
 describe("commandProgram", () => {
 	it.each([
 		["git push origin main", "git push"],
