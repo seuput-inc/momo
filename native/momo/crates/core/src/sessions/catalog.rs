@@ -1,8 +1,9 @@
 //! A person's owner-scoped sidebar. The stock helper still owns stock parsing. Journal headers and
 //! live owner lanes add rows even when stock is unavailable. Only the host resolves a journal ref.
 use crate::agent::journal::{
-    JOURNAL_FORMAT_VERSION, JournalHeader, JournalStore, conversation_messages_to_omp_transcript,
-    format_direct_resume_id, validate_journal_id,
+    JOURNAL_FORMAT_VERSION, JournalHeader, JournalStore,
+    conversation_messages_to_omp_transcript_with_timestamps, format_direct_resume_id,
+    validate_journal_id,
 };
 use crate::agent::registry::AdapterRegistry;
 use crate::agent::types::{BackendId, ResumeHandle};
@@ -570,7 +571,10 @@ fn lookup(input: Lookup, history: bool) -> Result<Reply, Fault> {
         if snapshot.backend != Some(header.backend) || snapshot.cwd != header.cwd {
             return Err(missing());
         }
-        return Reply::json(&conversation_messages_to_omp_transcript(snapshot.messages));
+        return Reply::json(&conversation_messages_to_omp_transcript_with_timestamps(
+            snapshot.messages,
+            &snapshot.message_timestamps,
+        ));
     }
     Reply::json(
         &resume(&header, &audience.accounts).map(

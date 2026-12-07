@@ -45,7 +45,7 @@ import { ToolImage } from "../tools/media/ToolImage";
 import { type RunningIndicator, ToolCard } from "../tools/ToolCard";
 import { AgentCommunication } from "./AgentCommunication";
 import { ItemNote, isBotMail, QuietReply, useBotChat } from "./bots/bot-card-kind";
-import { quietMarker } from "./bots/quiet-turns";
+import { quietMarker, withoutNoReply } from "./bots/quiet-turns";
 import { ChatMarkdown } from "./ChatMarkdown";
 import { CustomMessageCard, isCustomMessageCardType, MailNote, MemoryRecallNote, RecapCard } from "./CustomMessageCard";
 import { DividerRow } from "./cards/DividerRow";
@@ -599,15 +599,17 @@ export function drawsMessageActions(message: AgentMessage): boolean {
 	}
 	if (parseTodoReminder(message)) return false;
 	if (message.role === "user") return true;
-	const isAssistant = message.role === "assistant";
-	const silentAbort = isAssistant && isSilentAbort(message);
+	const shown = withoutNoReply(message);
+	if (!shown) return false;
+	const isAssistant = shown.role === "assistant";
+	const silentAbort = isAssistant && isSilentAbort(shown);
 	const failure =
-		(Boolean(message.errorMessage) && !silentAbort) ||
-		(isAssistant && !silentAbort && (message.stopReason === "aborted" || message.stopReason === "error"));
-	const content: MessageContent[] = Array.isArray(message.content)
-		? message.content
-		: typeof message.content === "string"
-			? [{ type: "text", text: message.content }]
+		(Boolean(shown.errorMessage) && !silentAbort) ||
+		(isAssistant && !silentAbort && (shown.stopReason === "aborted" || shown.stopReason === "error"));
+	const content: MessageContent[] = Array.isArray(shown.content)
+		? shown.content
+		: typeof shown.content === "string"
+			? [{ type: "text", text: shown.content }]
 			: [];
 	const drawsMore = content.some(block =>
 		block.type === "text"
@@ -676,11 +678,15 @@ export const MessageBubble = memo(function MessageBubble({
 		);
 	// Stock's other developer messages (plan-mode, checkpoint, auto-continue prompts) are for the model only.
 	if (message.role === "developer") return null;
+	// Defense-in-depth: any bare NO_REPLY that bypassed ChatStream (ProcessGroup/StepGroups, SubagentTranscript, remote
+	// views) draws nothing, while keeping any tool calls or other words beside it.
+	const shown = withoutNoReply(message);
+	if (!shown) return null;
 
-	const content: MessageContent[] = Array.isArray(message.content)
-		? message.content
-		: typeof message.content === "string"
-			? [{ type: "text", text: message.content }]
+	const content: MessageContent[] = Array.isArray(shown.content)
+		? shown.content
+		: typeof shown.content === "string"
+			? [{ type: "text", text: shown.content }]
 			: [];
 	const isUser = message.role === "user";
 	const first = content[0];

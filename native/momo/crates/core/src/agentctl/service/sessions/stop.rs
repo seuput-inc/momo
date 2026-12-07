@@ -417,24 +417,11 @@ impl AgentControl {
     }
 
     /// `#journalClose`: a close is journaled as one quiet line in both sessions (best effort: a line never blocks the
-    /// close).
+    /// close). The caller's own receipt names the closed/deleted target (never the caller itself) and stays silent so
+    /// routine session cleanup does not flood the caller's chat stream.
     async fn journal_close(&self, caller: &ControlTab, target: &ControlTab, deleted: bool) {
         let at = self.now();
-        let line = |from: &ControlTab, text: &str| {
-            json!({
-                "id": format!(
-                    "close:{}:{}:{}",
-                    target.session_path.as_deref().unwrap_or(&target.tab_id),
-                    number(at),
-                    from.tab_id
-                ),
-                "from": from.tab_id,
-                "fromTitle": from.title,
-                "kind": "note",
-                "label": "note",
-                "text": text,
-            })
-        };
+        let target_key = target.session_path.as_deref().unwrap_or(&target.tab_id);
         let quiet = delivery_for(MailKind::Note);
         let closed = format!(
             "{} {}{}.",
@@ -454,7 +441,23 @@ impl AgentControl {
                 &caller.title
             }
         );
-        let (mine, theirs) = (line(caller, &closed), line(caller, "closed this tab"));
+        let mine = json!({
+            "id": format!("close:{target_key}:{}:{}", number(at), caller.tab_id),
+            "from": target.tab_id,
+            "fromTitle": target.name(),
+            "kind": "note",
+            "label": "note",
+            "text": closed,
+            "silent": true,
+        });
+        let theirs = json!({
+            "id": format!("close:{target_key}:{}:{}", number(at), target.tab_id),
+            "from": caller.tab_id,
+            "fromTitle": caller.title,
+            "kind": "note",
+            "label": "note",
+            "text": "closed this tab",
+        });
         let _ = join::all(vec![
             join::boxed(self.host.mail(&caller.tab_id, &closed, &mine, quiet)),
             join::boxed(self.host.mail(&target.tab_id, &told, &theirs, quiet)),

@@ -16,6 +16,9 @@ unsafe_code = "deny"
 all = { level = "deny", priority = -1 }
 
 [profile.release]
-lto = "thin"
+# Cross-crate LTO (`fat` or `thin` with 16 CGUs) blows past the 7 GiB RAM of hosted macOS arm64 runners on the
+# ~400k-line `momo-core` crate, thrashing swap for 21.5 min in v0.9.0 (run 47689522532) vs ~3 min without LTO.
+# `opt-level = "s"` + `strip = true` still optimizes every crate (including all of `momo-core`) and strips symbols.
+lto = false
 strip = true
 opt-level = "s"

@@ -535,8 +535,9 @@ const LIT_MARKERS = ["litHtmlVersions", "litElementVersions", "reactiveElementVe
 // measured 2,254,635 locally (+3,067 bytes);
 // 5.2 work surface redesign (#47 #48: default-open right panel width hook, composer 32px WorkRail for bot & project
 // sessions, mobile rail trigger, shared use-repository hook; WorkRailSheet, WorkSummaryPanel and BotInspectorHome stay
-// lazy): measured 2,311,346 locally (+56,711 bytes); allow that measurement plus 80 bytes.
-const WEB_FIRST_SCREEN_JS_BYTES = 2_311_426;
+// lazy) + v0.9.0 polish (#49 #50 #51 #52 #55: bot tab names, reorder persistence, NO_REPLY across backends, Fable 5.2
+// polish, remote host session list sync): measured 2,313,375 on CI run 47680790500 (+1,949 bytes); allow +80 bytes.
+const WEB_FIRST_SCREEN_JS_BYTES = 2_313_455;
 
 // Bun's `builtinModules` also lists its own modules and stand-ins (`bun:*`, `ws`, `undici`), which the Node that
 // runs main (shipped beside the shell) does not have: a bundle importing `ws` at runtime must fail here, not pass

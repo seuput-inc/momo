@@ -1,9 +1,17 @@
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { checkTauri, RECORD_NAME, sourceSha256, type TauriBuildRecord, TEST_AUTOMATION } from "./build-tauri";
+import {
+	checkTauri,
+	RECORD_NAME,
+	REPO_ROOT,
+	sourceSha256,
+	type TauriBuildRecord,
+	TEST_AUTOMATION,
+} from "./build-tauri";
 
 const dirs: string[] = [];
 
@@ -56,5 +64,14 @@ describe("the staged Tauri host's features", () => {
 		delete record.features;
 		fs.writeFileSync(path.join(dir, RECORD_NAME), JSON.stringify(record));
 		expect(() => checkTauri(dir)).toThrow(/unrecorded/);
+	});
+
+	it("prints the checkout's source fingerprint via --source-sha256 for CI cache keys", () => {
+		const out = spawnSync("bun", [path.join(REPO_ROOT, "scripts/build-tauri.ts"), "--source-sha256"], {
+			cwd: REPO_ROOT,
+			encoding: "utf8",
+		});
+		expect(out.status).toBe(0);
+		expect(out.stdout.trim()).toBe(sourceSha256());
 	});
 });

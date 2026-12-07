@@ -52,6 +52,10 @@ pub struct Fact {
     /// The tab runs another backend than omp (a Provider CLI or a direct API; the pool's `backend`). Nothing confirms
     /// whether such a backend received a prompt the relaunch cut off, so it is never sent again by itself.
     pub non_omp_backend: bool,
+    #[serde(default)]
+    pub backend: Option<Value>,
+    #[serde(default)]
+    pub resume_handle: Option<Value>,
     pub exits: Option<i64>,
     pub opened_by: Option<String>,
     pub opened_by_session: Option<String>,
@@ -117,6 +121,10 @@ pub struct MarkerData {
     /// then and never retries the turn early (re-review W2-2). None in a marker an older version wrote.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub until: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backend: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume_handle: Option<Value>,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
@@ -194,6 +202,11 @@ pub fn derive_markers(
                 || (!fact.running && (fact.goal_active || fact.autopilot_active)))
                 && reason != Reason::Network,
             until: None,
+            backend: fact.non_omp_backend.then(|| fact.backend.clone()).flatten(),
+            resume_handle: fact
+                .non_omp_backend
+                .then(|| fact.resume_handle.clone())
+                .flatten(),
         });
     }
     markers
@@ -500,6 +513,8 @@ mod tests {
             prompt: None,
             background,
             until: None,
+            backend: None,
+            resume_handle: None,
         };
         assert_eq!(
             launch_action(&marker(Reason::Running, false)),
@@ -546,5 +561,36 @@ mod tests {
         ];
         assert_eq!(opened_running(&facts, "a"), 2);
         assert_eq!(opened_running(&facts, "zzz"), 0);
+    }
+
+    #[test]
+    fn non_omp_marker_preserves_backend_and_resume_handle_for_relaunch_open() {
+        let backend = json!({"kind": "provider_cli", "provider": "antigravity"});
+        let handle = json!({"backend": backend, "nativeId": "conv-abc"});
+        let markers = derive_markers(
+            &[
+                fact(json!({
+                    "tabId": "ag-tab",
+                    "sessionFile": "conv-abc",
+                    "running": true,
+                    "nonOmpBackend": true,
+                    "backend": backend,
+                    "resumeHandle": handle,
+                })),
+                fact(json!({
+                    "tabId": "omp-tab",
+                    "sessionFile": "/s/omp.jsonl",
+                    "running": true,
+                })),
+            ],
+            &[],
+            100.0,
+            &HashSet::new(),
+        );
+        assert_eq!(markers.len(), 2);
+        assert_eq!(markers[0].backend, Some(backend));
+        assert_eq!(markers[0].resume_handle, Some(handle));
+        assert_eq!(markers[1].backend, None);
+        assert_eq!(markers[1].resume_handle, None);
     }
 }

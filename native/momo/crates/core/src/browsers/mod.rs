@@ -12,6 +12,8 @@ mod ego;
 mod relay;
 mod status;
 
+pub(crate) use ego::installed_now as ego_installed_now;
+
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};

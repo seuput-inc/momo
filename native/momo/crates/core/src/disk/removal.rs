@@ -403,23 +403,17 @@ pub async fn work(git: &Git, identity: &Identity, keep_branch: bool) -> Result<W
 }
 
 /// The seal of a removal: every file git would delete with the folder that no commit holds (tracked changes, untracked
-/// files, ignored files when they count, files git is told not to check), each with its size, time and what the index
-/// holds for it, sorted. One `git status` and two `ls-files`, so it is quick next to the judging. Anything that cannot
-/// be read whole keeps it.
+/// files, non-cache ignored files when they count, files git is told not to check), each with its size, time and what
+/// the index holds for it, sorted. Regenerable build and dependency caches are skipped so large `node_modules/` or
+/// `target/` trees never stall or overflow `seal`. Anything that cannot be read whole keeps it.
 async fn seal(git: &Git, path: &str, with_ignored: bool) -> Result<Vec<Mark>, Fault> {
-    // Traditional with every untracked file: each ignored file on its own line, never a folder for many.
-    let ignored = if with_ignored {
-        "--ignored=traditional"
-    } else {
-        "--ignored=no"
-    };
     let args = [
         "status",
         "--porcelain=v1",
         "-z",
         "--untracked-files=all",
         "--ignore-submodules=none",
-        ignored,
+        "--ignored=no",
     ];
     let status = git.capped(path, &args, 64 * 1024 * 1024).await?;
     if status.code != 0 || status.truncated {
@@ -434,6 +428,14 @@ async fn seal(git: &Git, path: &str, with_ignored: bool) -> Result<Vec<Mark>, Fa
         return Err(keep(format!("the index of {path} could not be read whole")));
     }
     let mut files: BTreeSet<String> = status_paths(&status.text()).into_iter().collect();
+    if with_ignored {
+        let Some(ignored) = super::local_files::list_non_cache_ignored(git, path).await? else {
+            return Err(keep(format!(
+                "ignored files of {path} could not be read whole"
+            )));
+        };
+        files.extend(ignored);
+    }
     files.extend(
         tags.text()
             .split_terminator('\0')
@@ -1007,27 +1009,79 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn keeps_ignored_files_a_patched_dependency_and_hidden_edits_without_an_approval() {
+    async fn keeps_unique_ignored_files_and_hidden_edits_while_allowing_build_caches() {
         let root = temp("ignored");
-        let (_, env) = repo_with(&root, "env", "env");
+        let (repo, env) = repo_with(&root, "env", "env");
         std::fs::write(env.join(".env"), "TOKEN=only-here\n").unwrap();
         let id = identity(&git(), &s(&env)).await.unwrap();
         kept(remove_workspace(&git(), &request(id, false)).await);
         assert!(env.join(".env").exists());
 
-        // A lockfile project's node_modules, patched by hand: not proven remade, so it is at risk too.
-        let (_, deps) = repo_with(&root, "deps", "deps");
-        commit(&deps, "package.json", "{\"name\":\"x\"}\n");
-        commit(&deps, "package-lock.json", "{}\n");
-        std::fs::create_dir_all(deps.join("node_modules/left-pad")).unwrap();
+        // A unique user ignored file alongside build caches still protects the worktree.
+        let (_, mixed) = repo_with(&root, "mixed", "mixed");
+        std::fs::write(mixed.join(".env"), "SECRET=keep-me\n").unwrap();
+        std::fs::create_dir_all(mixed.join("node_modules/left-pad")).unwrap();
         std::fs::write(
-            deps.join("node_modules/left-pad/index.js"),
-            "// patched by hand\n",
+            mixed.join("node_modules/left-pad/index.js"),
+            "module.exports = 1;\n",
         )
         .unwrap();
-        let id = identity(&git(), &s(&deps)).await.unwrap();
+        let id = identity(&git(), &s(&mixed)).await.unwrap();
         kept(remove_workspace(&git(), &request(id, false)).await);
-        assert!(deps.join("node_modules/left-pad/index.js").exists());
+        assert!(mixed.join(".env").exists());
+
+        // Regenerable build/dependency caches alone do not block removal of a clean merged worktree
+        // (both via `remove_workspace` and `git::branches::remove_safe`, used by stop/auto-retire).
+        run(&repo, &["checkout", "-q", "main"]);
+        std::fs::write(
+            repo.join(".gitignore"),
+            ".env\nnode_modules/\ntarget/\n.cache/\nout/\ndist/\n.vite/\n__pycache__/\n.pytest_cache/\n*.tsbuildinfo\n",
+        )
+        .unwrap();
+        run(&repo, &["add", ".gitignore"]);
+        run(&repo, &["commit", "-q", "-m", "ignore caches"]);
+        let (_, caches) = repo_with(&root, "caches", "caches");
+        commit(&caches, "feature.txt", "done\n");
+        run(
+            &repo,
+            &["merge", "-q", "--no-ff", "-m", "merge caches", "caches"],
+        );
+        for rel in [
+            "node_modules/left-pad/index.js",
+            "target/debug/bin",
+            "native/momo/target/debug/momo-core",
+            ".cache/data.bin",
+            "out/main/index.js",
+            "dist/bundle.js",
+            ".vite/deps/chunk.js",
+            "__pycache__/mod.cpython-312.pyc",
+            ".pytest_cache/README.md",
+            "tsconfig.tsbuildinfo",
+        ] {
+            let full = caches.join(rel);
+            std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+            std::fs::write(full, "generated\n").unwrap();
+        }
+        let safe = crate::git::branches::remove_safe(
+            &git(),
+            &crate::git::branches::WorktreeRef {
+                path: s(&caches),
+                branch: "caches".into(),
+                base_cwd: s(&repo),
+            },
+            false,
+            None,
+        )
+        .await
+        .unwrap()
+        .expect("clean merged worktree with only build caches should be removed");
+        assert_eq!(safe.removal, crate::git::branches::Removal::Removed);
+        assert!(!caches.exists());
+        assert!(
+            run(&repo, &["branch", "--list", "caches"])
+                .trim()
+                .is_empty()
+        );
 
         // A tracked file git is told not to check (`assume-unchanged`), edited: git status says nothing.
         let (_, hidden) = repo_with(&root, "hidden", "hidden");

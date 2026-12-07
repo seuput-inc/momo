@@ -5,6 +5,11 @@
 name: Check Momo's Rust
 description: cargo fmt (Linux), clippy with warnings denied and the workspace's tests, in native/momo.
 
+inputs:
+  checks:
+    description: "Which checks to run: 'all' (default), 'clippy' (fmt+clippy), 'unit' (cargo test --lib), or 'integration' (cargo test --bins --tests and --doc)."
+    default: "all"
+
 runs:
   using: composite
   steps:
@@ -31,7 +36,7 @@ runs:
         shared-key: native-check-debug0
 
     - name: cargo fmt
-      if: runner.os == 'Linux'
+      if: runner.os == 'Linux' && (inputs.checks == 'all' || inputs.checks == 'clippy')
       shell: bash
       working-directory: native/momo
       run: cargo fmt --all --check
@@ -44,25 +49,43 @@ runs:
     # on, so the same units as the full commands); the full steps below find them fresh and build the rest. Same
     # commands and targets, nothing skipped.
     - name: cargo clippy, unit tests first (macOS)
-      if: ${{ !cancelled() && steps.toolchain.outcome == 'success' && runner.os == 'macOS' }}
+      if: ${{ !cancelled() && steps.toolchain.outcome == 'success' && (inputs.checks == 'all' || inputs.checks == 'clippy') && runner.os == 'macOS' }}
       shell: bash
       working-directory: native/momo
       run: cargo clippy --locked --workspace --lib --profile test -- -D warnings
 
     - name: cargo clippy
-      if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
+      if: ${{ !cancelled() && steps.toolchain.outcome == 'success' && (inputs.checks == 'all' || inputs.checks == 'clippy') }}
       shell: bash
       working-directory: native/momo
       run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
     - name: cargo test, unit tests built first (macOS)
-      if: ${{ !cancelled() && steps.toolchain.outcome == 'success' && runner.os == 'macOS' }}
+      if: ${{ !cancelled() && steps.toolchain.outcome == 'success' && inputs.checks == 'all' && runner.os == 'macOS' }}
       shell: bash
       working-directory: native/momo
       run: cargo test --locked --workspace --lib --no-run
 
     - name: cargo test
-      if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
+      if: ${{ !cancelled() && steps.toolchain.outcome == 'success' && inputs.checks == 'all' }}
       shell: bash
       working-directory: native/momo
       run: cargo test --locked --workspace
+
+    - name: cargo test (unit)
+      if: ${{ !cancelled() && steps.toolchain.outcome == 'success' && inputs.checks == 'unit' }}
+      shell: bash
+      working-directory: native/momo
+      run: cargo test --locked --workspace --lib
+
+    - name: cargo test (bins and integration)
+      if: ${{ !cancelled() && steps.toolchain.outcome == 'success' && inputs.checks == 'integration' }}
+      shell: bash
+      working-directory: native/momo
+      run: cargo test --locked --workspace --bins --tests
+
+    - name: cargo test (doc)
+      if: ${{ !cancelled() && steps.toolchain.outcome == 'success' && inputs.checks == 'integration' }}
+      shell: bash
+      working-directory: native/momo
+      run: cargo test --locked --workspace --doc

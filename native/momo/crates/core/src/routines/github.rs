@@ -14,17 +14,22 @@
 //! GitHub's JSON: a field is whatever came, `??`, `||` and `${…}` as JavaScript spells them, `null` read through as a
 //! `TypeError` in V8's words.
 
+use std::collections::HashMap;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use super::connectors;
 use super::text::{clip, describe_commits};
 use crate::control::js::string_of_value;
+use crate::json::whole_surrogates;
 
 const EVENTS_PER_POLL: usize = 10;
 /// Ids remembered per kind: the endpoints list at most 20, a rerun or an edit may bring an old id back.
 const SEEN_MAX: usize = 200;
 const TITLE_CHARS: usize = 120;
+/// Back off polling when `X-RateLimit-Remaining` falls at or below this threshold.
+pub const LOW_RATE_LIMIT_REMAINING: u64 = 100;
 /// What a field that JavaScript would have called a string method on answers when it is another type: V8's
 /// `TypeError` named the bundle's minified variable, so its words were never stable.
 const ANOTHER_TYPE: &str = "GitHub's answer has a field of another type";
@@ -100,6 +105,14 @@ impl Kind {
             Kind::Release => "release",
             Kind::Push => "push",
         }
+    }
+
+    /// Whether this event kind tracks CI / Actions workflow runs (polled faster than general events).
+    pub(crate) fn is_ci(self) -> bool {
+        matches!(
+            self,
+            Kind::CiFailure | Kind::CiPassed | Kind::WorkflowFinished
+        )
     }
 
     fn endpoint(self, repo: &str) -> String {
@@ -305,9 +318,116 @@ fn words_of(value: Js<'_>) -> String {
     }
 }
 
-/// `gh api <endpoint>` as parsed JSON, or the words it failed with.
+/// Rate-limit headers parsed from a `gh api -i` response.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RateLimitInfo {
+    pub remaining: Option<u64>,
+    pub reset_secs: Option<u64>,
+}
+
+impl RateLimitInfo {
+    pub fn is_low(self) -> bool {
+        self.remaining
+            .is_some_and(|remaining| remaining <= LOW_RATE_LIMIT_REMAINING)
+    }
+
+    fn merge(&mut self, other: RateLimitInfo) {
+        if let Some(remaining) = other.remaining {
+            self.remaining = Some(self.remaining.map_or(remaining, |cur| cur.min(remaining)));
+        }
+        if let Some(reset) = other.reset_secs {
+            self.reset_secs = Some(self.reset_secs.map_or(reset, |cur| cur.max(reset)));
+        }
+    }
+}
+
+/// What a conditional `gh api` read answers.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Response {
+    /// HTTP 304 Not Modified: nothing changed since the cached ETag (0 rate-limit cost).
+    NotModified { rate_limit: RateLimitInfo },
+    /// HTTP 200 OK (or plain JSON without headers): parsed body, optional ETag, and rate-limit headers.
+    Ok {
+        body: Value,
+        etag: Option<String>,
+        rate_limit: RateLimitInfo,
+    },
+}
+
+/// Parses `gh api -i` stdout (HTTP status + headers + body), or plain JSON when no HTTP status line is present.
+pub fn parse_http_response(raw: &str) -> Result<Response, String> {
+    if !raw.starts_with("HTTP/") {
+        let body =
+            serde_json::from_str(&whole_surrogates(raw)).map_err(|error| error.to_string())?;
+        return Ok(Response::Ok {
+            body,
+            etag: None,
+            rate_limit: RateLimitInfo::default(),
+        });
+    }
+    let (headers_block, body_str) = if let Some(at) = raw.find("\r\n\r\n") {
+        (&raw[..at], &raw[at + 4..])
+    } else if let Some(at) = raw.find("\n\n") {
+        (&raw[..at], &raw[at + 2..])
+    } else {
+        (raw, "")
+    };
+    let mut lines = headers_block.lines();
+    let status_line = lines.next().unwrap_or_default();
+    let status_code = status_line
+        .split_ascii_whitespace()
+        .nth(1)
+        .and_then(|code| code.parse::<u16>().ok());
+    let mut etag = None;
+    let mut rate_limit = RateLimitInfo::default();
+    for line in lines {
+        let Some((name, value)) = line.split_once(':') else {
+            continue;
+        };
+        let value = value.trim();
+        if name.eq_ignore_ascii_case("etag") {
+            if !value.is_empty() {
+                etag = Some(value.to_owned());
+            }
+        } else if name.eq_ignore_ascii_case("x-ratelimit-remaining") {
+            rate_limit.remaining = value.parse::<u64>().ok();
+        } else if name.eq_ignore_ascii_case("x-ratelimit-reset") {
+            rate_limit.reset_secs = value.parse::<u64>().ok();
+        }
+    }
+    if status_code == Some(304) {
+        return Ok(Response::NotModified { rate_limit });
+    }
+    let body =
+        serde_json::from_str(&whole_surrogates(body_str)).map_err(|error| error.to_string())?;
+    Ok(Response::Ok {
+        body,
+        etag,
+        rate_limit,
+    })
+}
+
+/// Whether a GitHub API failure indicates a rate-limit / abuse-limit / 403 / 429 condition that should back off.
+pub fn is_rate_limit_error(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    [
+        "http 429",
+        "http 403",
+        "rate limit",
+        "abuse detection",
+        "paused until",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+}
+
+/// `gh api <endpoint>` as a conditional response (`If-None-Match`), or the words it failed with.
 pub trait Api {
-    fn get(&self, endpoint: &str) -> impl Future<Output = Result<Value, String>> + Send;
+    fn get(
+        &self,
+        endpoint: &str,
+        if_none_match: Option<&str>,
+    ) -> impl Future<Output = Result<Response, String>> + Send;
 }
 
 /// A row's id as the TypeScript's `Set` held it: a field that was absent is `undefined`, never equal to `null`.
@@ -351,11 +471,15 @@ struct Head {
 }
 
 /// Where a GitHub trigger stands between two reads: the ids seen per row kind (in the order the kinds were first
-/// read), the default branch's head.
+/// read), the default branch's head, and in-memory ETag / rate-limit state for conditional polling.
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct State {
     seen: Vec<(String, Vec<Id>)>,
     head: Option<Head>,
+    #[serde(skip)]
+    etags: HashMap<String, String>,
+    #[serde(skip)]
+    rate_limit: RateLimitInfo,
 }
 
 impl State {
@@ -418,6 +542,40 @@ impl State {
             None => self.seen.push((kind.to_owned(), ids)),
         }
     }
+
+    fn has_seen(&self, kind: Kind) -> bool {
+        self.seen.iter().any(|(name, _)| name == kind.name())
+    }
+
+    fn etag_key(kind: Kind, endpoint: &str) -> String {
+        format!("{}:{endpoint}", kind.name())
+    }
+
+    fn etag(&self, kind: Kind, endpoint: &str) -> Option<&str> {
+        self.etags
+            .get(&Self::etag_key(kind, endpoint))
+            .map(String::as_str)
+    }
+
+    fn update_etag(&mut self, kind: Kind, endpoint: &str, etag: Option<String>) {
+        let key = Self::etag_key(kind, endpoint);
+        match etag {
+            Some(tag) => {
+                self.etags.insert(key, tag);
+            }
+            None => {
+                self.etags.remove(&key);
+            }
+        }
+    }
+
+    pub fn clear_rate_limit(&mut self) {
+        self.rate_limit = RateLimitInfo::default();
+    }
+
+    pub fn rate_limit_low(&self) -> bool {
+        self.rate_limit.is_low()
+    }
 }
 
 /// One read of `kind`: the lines of what is new since `state`, which it moves on. A failure leaves `state` where the
@@ -446,7 +604,25 @@ pub async fn read_with(
             .filter(|line| filters.pass(kind, Js::Undefined, line))
             .collect());
     }
-    let json = api.get(&kind.endpoint(repo)).await?;
+    let endpoint = kind.endpoint(repo);
+    let if_none_match = state
+        .has_seen(kind)
+        .then(|| state.etag(kind, &endpoint).map(str::to_owned))
+        .flatten();
+    let (json, new_etag) = match api.get(&endpoint, if_none_match.as_deref()).await? {
+        Response::NotModified { rate_limit } => {
+            state.rate_limit.merge(rate_limit);
+            return Ok(Vec::new());
+        }
+        Response::Ok {
+            body,
+            etag,
+            rate_limit,
+        } => {
+            state.rate_limit.merge(rate_limit);
+            (body, etag)
+        }
+    };
     let mut rows = Vec::new();
     for row in rows_of(kind, &json)? {
         rows.push((Id::of(id_of(kind, row)?), describe(kind, row)?, row));
@@ -459,6 +635,7 @@ pub async fn read_with(
             }
         }
         state.seen.push((kind.name().to_owned(), ids));
+        state.update_etag(kind, &endpoint, new_etag);
         return Ok(Vec::new());
     };
     // A bot's connector is told each passed row as an ask; a row that cannot be one (no number) starts nothing.
@@ -480,41 +657,98 @@ pub async fn read_with(
     if seen.len() > SEEN_MAX {
         seen.drain(..seen.len() - SEEN_MAX);
     }
+    state.update_etag(kind, &endpoint, new_etag);
     Ok(fresh.into_iter().take(EVENTS_PER_POLL).rev().collect())
 }
 
 /// One line for the new commits of the default branch, or none (first answer, a new default branch, no news).
 async fn read_push(api: &impl Api, repo: &str, state: &mut State) -> Result<Vec<String>, String> {
-    let info = api.get(&Kind::Push.endpoint(repo)).await?;
-    let branch = optional(Js::Val(&info), "default_branch");
-    if !truthy(branch) {
-        return Err("GitHub named no default branch".into());
-    }
-    let branch_text = template(branch);
-    let commits = api
-        .get(&format!(
-            "repos/{repo}/commits?sha={}&per_page=20",
-            encode_uri_component(&branch_text)
-        ))
-        .await?;
-    let commits = list(Js::Val(&commits))?;
+    let repo_endpoint = Kind::Push.endpoint(repo);
+    let repo_if_none_match = state
+        .head
+        .as_ref()
+        .and_then(|_| state.etag(Kind::Push, &repo_endpoint))
+        .map(str::to_owned);
+    let (branch_value, repo_etag_update) = match api
+        .get(&repo_endpoint, repo_if_none_match.as_deref())
+        .await?
+    {
+        Response::NotModified { rate_limit } => {
+            state.rate_limit.merge(rate_limit);
+            let Some(head) = &state.head else {
+                return Err("GitHub named no default branch".into());
+            };
+            (head.branch.clone(), None)
+        }
+        Response::Ok {
+            body: info,
+            etag,
+            rate_limit,
+        } => {
+            state.rate_limit.merge(rate_limit);
+            let branch = optional(Js::Val(&info), "default_branch");
+            if !truthy(branch) {
+                return Err("GitHub named no default branch".into());
+            }
+            let Js::Val(branch) = branch else {
+                unreachable!("a truthy value is defined")
+            };
+            (branch.clone(), Some(etag))
+        }
+    };
+    let branch_text = template(Js::Val(&branch_value));
+    let commits_endpoint = format!(
+        "repos/{repo}/commits?sha={}&per_page=20",
+        encode_uri_component(&branch_text)
+    );
+    let commits_if_none_match = state
+        .head
+        .as_ref()
+        .and_then(|_| state.etag(Kind::Push, &commits_endpoint))
+        .map(str::to_owned);
+    let (commits_json, commits_etag) = match api
+        .get(&commits_endpoint, commits_if_none_match.as_deref())
+        .await?
+    {
+        Response::NotModified { rate_limit } => {
+            state.rate_limit.merge(rate_limit);
+            if let Some(repo_etag) = repo_etag_update {
+                state.update_etag(Kind::Push, &repo_endpoint, repo_etag);
+            }
+            return Ok(Vec::new());
+        }
+        Response::Ok {
+            body,
+            etag,
+            rate_limit,
+        } => {
+            state.rate_limit.merge(rate_limit);
+            (body, etag)
+        }
+    };
+    let commits = list(Js::Val(&commits_json))?;
     let newest = optional(commits.first().copied().unwrap_or(Js::Undefined), "sha");
     if !truthy(newest) {
+        if let Some(repo_etag) = repo_etag_update {
+            state.update_etag(Kind::Push, &repo_endpoint, repo_etag);
+        }
+        state.update_etag(Kind::Push, &commits_endpoint, commits_etag);
         return Ok(Vec::new());
     }
-    let Js::Val(branch) = branch else {
-        unreachable!("a truthy value is defined")
-    };
     let Js::Val(sha) = newest else {
         unreachable!("a truthy value is defined")
     };
     let before = state.head.replace(Head {
-        branch: branch.clone(),
+        branch: branch_value.clone(),
         sha: sha.clone(),
     });
     let Some(before) =
-        before.filter(|before| strict_equal(Js::Val(&before.branch), Js::Val(branch)))
+        before.filter(|before| strict_equal(Js::Val(&before.branch), Js::Val(&branch_value)))
     else {
+        if let Some(repo_etag) = repo_etag_update {
+            state.update_etag(Kind::Push, &repo_endpoint, repo_etag);
+        }
+        state.update_etag(Kind::Push, &commits_endpoint, commits_etag);
         return Ok(Vec::new());
     };
     let mut at = None;
@@ -526,6 +760,10 @@ async fn read_push(api: &impl Api, repo: &str, state: &mut State) -> Result<Vec<
     }
     let fresh = &commits[..at.unwrap_or(commits.len())];
     if fresh.is_empty() {
+        if let Some(repo_etag) = repo_etag_update {
+            state.update_etag(Kind::Push, &repo_endpoint, repo_etag);
+        }
+        state.update_etag(Kind::Push, &commits_endpoint, commits_etag);
         return Ok(Vec::new());
     }
     let mut lines = Vec::with_capacity(fresh.len());
@@ -545,6 +783,10 @@ async fn read_push(api: &impl Api, repo: &str, state: &mut State) -> Result<Vec<
         };
         lines.push(format!("{sha} {subject}"));
     }
+    if let Some(repo_etag) = repo_etag_update {
+        state.update_etag(Kind::Push, &repo_endpoint, repo_etag);
+    }
+    state.update_etag(Kind::Push, &commits_endpoint, commits_etag);
     Ok(vec![describe_commits(
         &format!("{branch_text} ({repo})"),
         fresh.len() as f64,
@@ -986,15 +1228,69 @@ impl RunSeen {
     }
 }
 
+/// In-memory ETag, last-seen run, and rate-limit cache for a live `RunWait` poller.
+#[derive(Clone, Debug, Default)]
+pub struct RunCache {
+    etags: HashMap<String, String>,
+    last_seen: Option<RunSeen>,
+    rate_limit: RateLimitInfo,
+}
+
+impl RunCache {
+    pub fn clear_rate_limit(&mut self) {
+        self.rate_limit = RateLimitInfo::default();
+    }
+
+    pub fn rate_limit_low(&self) -> bool {
+        self.rate_limit.is_low()
+    }
+}
+
 /// Reads the waited run by its repository's id (or, the first time without one, by `repo`) and checks that GitHub
 /// answered for exactly that run of exactly that repository; `mark` keeps the repository id from then on.
+#[cfg_attr(not(test), allow(dead_code))]
 pub async fn read_run(
     api: &impl Api,
     wait: &RunWait,
     mark: &mut RunMark,
 ) -> Result<RunSeen, String> {
+    read_run_cached(api, wait, mark, &mut RunCache::default()).await
+}
+
+/// `read_run` with in-memory ETag caching: a `304 Not Modified` returns the cached `RunSeen` without spending quota.
+pub async fn read_run_cached(
+    api: &impl Api,
+    wait: &RunWait,
+    mark: &mut RunMark,
+    cache: &mut RunCache,
+) -> Result<RunSeen, String> {
     let bound = wait.repo_id.or(mark.repo_id);
-    let json = api.get(&wait.endpoint(bound)).await?;
+    let endpoint = wait.endpoint(bound);
+    let if_none_match = cache
+        .last_seen
+        .as_ref()
+        .and_then(|_| cache.etags.get(&endpoint))
+        .cloned();
+    let (json, new_etag) = match api.get(&endpoint, if_none_match.as_deref()).await? {
+        Response::NotModified { rate_limit } => {
+            cache.rate_limit.merge(rate_limit);
+            if let Some(seen) = &cache.last_seen {
+                return Ok(seen.clone());
+            }
+            return Err(format!(
+                "GitHub answered 304 Not Modified for run {} without cached state",
+                wait.run_id
+            ));
+        }
+        Response::Ok {
+            body,
+            etag,
+            rate_limit,
+        } => {
+            cache.rate_limit.merge(rate_limit);
+            (body, etag)
+        }
+    };
     let field = |key: &str| json.get(key);
     if field("id").and_then(Value::as_u64) != Some(wait.run_id) {
         return Err(format!(
@@ -1055,14 +1351,24 @@ pub async fn read_run(
     mark.attempt = Some(attempt);
     mark.status = Some(status.clone());
     mark.conclusion = conclusion.clone();
-    Ok(RunSeen {
+    let seen = RunSeen {
         status,
         conclusion,
         attempt,
         updated_at: text("updated_at"),
         matched,
         line,
-    })
+    };
+    cache.last_seen = Some(seen.clone());
+    match new_etag {
+        Some(tag) => {
+            cache.etags.insert(endpoint, tag);
+        }
+        None => {
+            cache.etags.remove(&endpoint);
+        }
+    }
+    Ok(seen)
 }
 
 #[cfg(test)]
@@ -1082,7 +1388,11 @@ mod tests {
     }
 
     impl Api for Fake {
-        fn get(&self, endpoint: &str) -> impl Future<Output = Result<Value, String>> + Send {
+        fn get(
+            &self,
+            endpoint: &str,
+            _if_none_match: Option<&str>,
+        ) -> impl Future<Output = Result<Response, String>> + Send {
             self.calls.lock().unwrap().push(endpoint.to_owned());
             let mut keys: Vec<&String> = self.answers.keys().collect();
             keys.sort_by_key(|key| std::cmp::Reverse(key.len()));
@@ -1095,7 +1405,11 @@ mod tests {
                     Value::Object(error) if error.contains_key("__error") => {
                         Err(error["__error"].as_str().unwrap().to_owned())
                     }
-                    answer => Ok(answer.clone()),
+                    answer => Ok(Response::Ok {
+                        body: answer.clone(),
+                        etag: None,
+                        rate_limit: RateLimitInfo::default(),
+                    }),
                 },
             };
             std::future::ready(answer)
@@ -1166,6 +1480,7 @@ mod tests {
         let state = State {
             seen: vec![("issue".into(), vec![Id::Undefined])],
             head: None,
+            ..State::default()
         };
         let text = serde_json::to_string(&state).unwrap();
         let back: State = serde_json::from_str(&text).unwrap();
@@ -1428,5 +1743,312 @@ mod tests {
         assert_eq!(RunMark::restore(Some(&mark.mark())), mark);
         assert_eq!(RunMark::restore(None), RunMark::default());
         assert_eq!(RunWait::of(&json!({"repo": "o/r", "run": {"id": 0}})), None);
+    }
+
+    /// Conditional API mock that tracks `(endpoint, if_none_match)` and replies `304 Not Modified` when the
+    /// client's `If-None-Match` matches the current ETag for that endpoint.
+    struct EtagFake {
+        entries: Mutex<HashMap<String, (String, Value, RateLimitInfo)>>,
+        calls: Mutex<Vec<(String, Option<String>)>>,
+    }
+
+    impl EtagFake {
+        fn new() -> Self {
+            Self {
+                entries: Mutex::new(HashMap::new()),
+                calls: Mutex::new(Vec::new()),
+            }
+        }
+
+        fn set(&self, endpoint: &str, etag: &str, body: Value) {
+            self.set_with_limit(endpoint, etag, body, RateLimitInfo::default());
+        }
+
+        fn set_with_limit(
+            &self,
+            endpoint: &str,
+            etag: &str,
+            body: Value,
+            rate_limit: RateLimitInfo,
+        ) {
+            self.entries
+                .lock()
+                .unwrap()
+                .insert(endpoint.to_owned(), (etag.to_owned(), body, rate_limit));
+        }
+
+        fn calls(&self) -> Vec<(String, Option<String>)> {
+            self.calls.lock().unwrap().clone()
+        }
+    }
+
+    impl Api for EtagFake {
+        fn get(
+            &self,
+            endpoint: &str,
+            if_none_match: Option<&str>,
+        ) -> impl Future<Output = Result<Response, String>> + Send {
+            self.calls
+                .lock()
+                .unwrap()
+                .push((endpoint.to_owned(), if_none_match.map(str::to_owned)));
+            let guard = self.entries.lock().unwrap();
+            let answer = match guard.get(endpoint) {
+                None => Err(format!("gh: HTTP 404: Not Found ({endpoint})")),
+                Some((etag, body, rate_limit)) => {
+                    if if_none_match == Some(etag.as_str()) {
+                        Ok(Response::NotModified {
+                            rate_limit: *rate_limit,
+                        })
+                    } else {
+                        Ok(Response::Ok {
+                            body: body.clone(),
+                            etag: Some(etag.clone()),
+                            rate_limit: *rate_limit,
+                        })
+                    }
+                }
+            };
+            std::future::ready(answer)
+        }
+    }
+
+    #[tokio::test]
+    async fn etag_304_skips_early_without_duplicates_and_200_updates_etag() {
+        let endpoint = "repos/o/r/actions/runs?status=completed&per_page=20";
+        let api = EtagFake::new();
+        api.set(
+            endpoint,
+            "\"etag-1\"",
+            json!({"workflow_runs": [
+                {"id": 10, "name": "CI", "display_title": "Init", "head_branch": "main", "conclusion": "success", "html_url": "u10"}
+            ]}),
+        );
+        let mut state = State::default();
+
+        // Poll 1: baseline (no If-None-Match), caches ETag "etag-1".
+        let lines = read(&api, "o/r", Kind::WorkflowFinished, &mut state)
+            .await
+            .unwrap();
+        assert!(lines.is_empty());
+
+        // Poll 2: sends If-None-Match: "etag-1", receives 304 Not Modified -> no duplicate events.
+        let lines = read(&api, "o/r", Kind::WorkflowFinished, &mut state)
+            .await
+            .unwrap();
+        assert!(lines.is_empty());
+
+        // Poll 3: new workflow run arrives with 200 OK + new ETag "etag-2" -> emits new event and updates ETag.
+        api.set(
+            endpoint,
+            "\"etag-2\"",
+            json!({"workflow_runs": [
+                {"id": 11, "name": "CI", "display_title": "Fix bug", "head_branch": "main", "conclusion": "failure", "html_url": "u11"},
+                {"id": 10, "name": "CI", "display_title": "Init", "head_branch": "main", "conclusion": "success", "html_url": "u10"}
+            ]}),
+        );
+        let lines = read(&api, "o/r", Kind::WorkflowFinished, &mut state)
+            .await
+            .unwrap();
+        assert_eq!(
+            lines,
+            ["Workflow \"CI\" finished (failure) on main (\"Fix bug\"): u11"]
+        );
+
+        // Poll 4: sends updated If-None-Match: "etag-2", receives 304 Not Modified -> no duplicates.
+        let lines = read(&api, "o/r", Kind::WorkflowFinished, &mut state)
+            .await
+            .unwrap();
+        assert!(lines.is_empty());
+
+        assert_eq!(
+            api.calls(),
+            [
+                (endpoint.into(), None),
+                (endpoint.into(), Some("\"etag-1\"".into())),
+                (endpoint.into(), Some("\"etag-1\"".into())),
+                (endpoint.into(), Some("\"etag-2\"".into())),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn pr_merged_and_pr_closed_keep_independent_etags() {
+        let endpoint = "repos/o/r/pulls?state=closed&sort=updated&direction=desc&per_page=20";
+        let api = EtagFake::new();
+        api.set(
+            endpoint,
+            "\"p1\"",
+            json!([
+                {"number": 1, "title": "Old", "user": {"login": "a"}, "merged_at": "2026-11-01T00:00:00Z", "html_url": "u1"}
+            ]),
+        );
+        let mut state = State::default();
+        assert!(
+            read(&api, "o/r", Kind::PrMerged, &mut state)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            read(&api, "o/r", Kind::PrClosed, &mut state)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+
+        // New closed (unmerged) PR arrives with new ETag "p2": PrMerged reads it first, PrClosed must still see 200 OK.
+        api.set(
+            endpoint,
+            "\"p2\"",
+            json!([
+                {"number": 2, "title": "Drop", "user": {"login": "b"}, "merged_at": null, "html_url": "u2"},
+                {"number": 1, "title": "Old", "user": {"login": "a"}, "merged_at": "2026-11-01T00:00:00Z", "html_url": "u1"}
+            ]),
+        );
+        assert!(
+            read(&api, "o/r", Kind::PrMerged, &mut state)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        let closed = read(&api, "o/r", Kind::PrClosed, &mut state).await.unwrap();
+        assert_eq!(closed, ["PR #2 \"Drop\" by b closed without merging: u2"]);
+    }
+
+    #[tokio::test]
+    async fn push_and_run_wait_use_etag_304_and_update_on_200() {
+        let api = EtagFake::new();
+        api.set("repos/o/r", "\"repo-1\"", json!({"default_branch": "main"}));
+        api.set(
+            "repos/o/r/commits?sha=main&per_page=20",
+            "\"c-1\"",
+            json!([{"sha": "aaaaaaa1111", "commit": {"message": "Init"}}]),
+        );
+        let mut state = State::default();
+        assert!(
+            read(&api, "o/r", Kind::Push, &mut state)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        // Both endpoints return 304 -> no new commits.
+        assert!(
+            read(&api, "o/r", Kind::Push, &mut state)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        // New commit on main: repo stays 304, commits returns 200 with new ETag.
+        api.set(
+            "repos/o/r/commits?sha=main&per_page=20",
+            "\"c-2\"",
+            json!([
+                {"sha": "bbbbbbb2222", "commit": {"message": "Feat"}},
+                {"sha": "aaaaaaa1111", "commit": {"message": "Init"}}
+            ]),
+        );
+        let lines = read(&api, "o/r", Kind::Push, &mut state).await.unwrap();
+        assert_eq!(lines, ["1 new commit on main (o/r): bbbbbbb Feat"]);
+
+        // RunWait with cached ETag and low rate-limit detection.
+        let run_ep = "repositories/42/actions/runs/7";
+        api.set_with_limit(
+            run_ep,
+            "\"r-1\"",
+            workflow_run(7, 42, "in_progress", json!(null), 1),
+            RateLimitInfo {
+                remaining: Some(50),
+                reset_secs: Some(1_700_000_000),
+            },
+        );
+        let wait = RunWait::of(&json!({"repo": "o/r", "run": {"id": 7, "repoId": 42}})).unwrap();
+        let mut mark = RunMark::default();
+        let mut cache = RunCache::default();
+        let seen1 = read_run_cached(&api, &wait, &mut mark, &mut cache)
+            .await
+            .unwrap();
+        assert!(!seen1.matched);
+        assert!(cache.rate_limit_low());
+
+        // 304 returns the cached RunSeen.
+        cache.clear_rate_limit();
+        let seen2 = read_run_cached(&api, &wait, &mut mark, &mut cache)
+            .await
+            .unwrap();
+        assert_eq!(seen2, seen1);
+
+        // 200 with new ETag updates RunSeen to completed.
+        api.set(
+            run_ep,
+            "\"r-2\"",
+            workflow_run(7, 42, "completed", json!("success"), 1),
+        );
+        let seen3 = read_run_cached(&api, &wait, &mut mark, &mut cache)
+            .await
+            .unwrap();
+        assert!(seen3.matched);
+    }
+
+    #[test]
+    fn parses_http_responses_headers_and_rate_limit_errors() {
+        let not_modified = "HTTP/2.0 304 Not Modified\r\nEtag: W/\"abc\"\r\nX-Ratelimit-Remaining: 4999\r\nX-Ratelimit-Reset: 1733500000\r\n\r\n";
+        assert_eq!(
+            parse_http_response(not_modified).unwrap(),
+            Response::NotModified {
+                rate_limit: RateLimitInfo {
+                    remaining: Some(4999),
+                    reset_secs: Some(1_733_500_000),
+                }
+            }
+        );
+
+        let ok = "HTTP/1.1 200 OK\nETag: \"xyz\"\nX-RateLimit-Remaining: 25\n\n[{\"id\":1}]";
+        let parsed = parse_http_response(ok).unwrap();
+        assert_eq!(
+            parsed,
+            Response::Ok {
+                body: json!([{"id": 1}]),
+                etag: Some("\"xyz\"".into()),
+                rate_limit: RateLimitInfo {
+                    remaining: Some(25),
+                    reset_secs: None,
+                }
+            }
+        );
+
+        let plain = parse_http_response("{\"ok\":true}").unwrap();
+        assert_eq!(
+            plain,
+            Response::Ok {
+                body: json!({"ok": true}),
+                etag: None,
+                rate_limit: RateLimitInfo::default(),
+            }
+        );
+
+        assert!(
+            RateLimitInfo {
+                remaining: Some(100),
+                reset_secs: None,
+            }
+            .is_low()
+        );
+        assert!(
+            !RateLimitInfo {
+                remaining: Some(101),
+                reset_secs: None,
+            }
+            .is_low()
+        );
+
+        assert!(is_rate_limit_error(
+            "gh: API rate limit exceeded (HTTP 403)"
+        ));
+        assert!(is_rate_limit_error("gh: HTTP 429: Too Many Requests"));
+        assert!(is_rate_limit_error(
+            "Automatic GitHub reads: paused until 2026-12-07T00:00:00Z"
+        ));
+        assert!(!is_rate_limit_error("gh: HTTP 404: Not Found"));
     }
 }

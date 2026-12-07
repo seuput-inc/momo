@@ -228,7 +228,7 @@ async fn a_bot_hands_one_item_to_one_worker_and_keeps_the_single_result_across_a
     let bound = || {
         control
             .items()
-            .worker_item_finished(None, "work1", Some("/s/work.jsonl"))
+            .worker_item_finished(None, "work1", &[], Some("/s/work.jsonl"))
     };
     assert_eq!(bound(), Some(false));
     let done = control
@@ -244,7 +244,7 @@ async fn a_bot_hands_one_item_to_one_worker_and_keeps_the_single_result_across_a
     assert_eq!(
         control
             .items()
-            .worker_item_finished(None, "bot1", Some("/s/bot.jsonl")),
+            .worker_item_finished(None, "bot1", &[], Some("/s/bot.jsonl")),
         None
     );
 }
@@ -367,4 +367,262 @@ async fn one_report_id_is_one_item_result_whatever_the_receiver_remembers() {
         assert!(!sent.is_error, "{}", sent.text);
     }
     assert_eq!(results(&control), 1);
+}
+
+#[tokio::test]
+async fn non_omp_workers_retire_on_item_done_and_merge_across_all_backends() {
+    use crate::agentctl::service::text::is_done_report;
+
+    // MCP-prefixed momo_report tool names emitted by non-OMP backends count as done reports.
+    let done_args = json!({ "kind": "done", "text": "Finished." });
+    for tool_name in [
+        "momo_report",
+        "mcp_momo_momo_report",
+        "mcp__momo__momo_report",
+        "momo/momo_report",
+        "momo:momo_report",
+    ] {
+        assert!(is_done_report(tool_name, &done_args), "{tool_name}");
+    }
+    assert!(!is_done_report(
+        "mcp_momo_momo_report",
+        &json!({ "kind": "done", "to": "sibling", "text": "hi" })
+    ));
+
+    let backends = [
+        (
+            "antigravity",
+            json!({ "kind": "provider_cli", "provider": "antigravity" }),
+            "agy-conv-1",
+            "ready",
+        ),
+        (
+            "claude",
+            json!({ "kind": "provider_cli", "provider": "claude_code" }),
+            "claude-sess-1",
+            "asleep",
+        ),
+        (
+            "codex",
+            json!({ "kind": "provider_cli", "provider": "codex" }),
+            "thread-codex-1",
+            "asleep",
+        ),
+        (
+            "direct",
+            json!({ "kind": "direct_api", "provider": "open_ai" }),
+            "direct:session-1",
+            "ready",
+        ),
+    ];
+
+    for (idx, (tag, backend, native_id, status)) in backends.into_iter().enumerate() {
+        let root = Scratch::new();
+        let files = flow_files(&root);
+        let mails = Mails::default();
+        let receiver = Receiver::default();
+        let closed = Arc::new(Mutex::new(Vec::<String>::new()));
+        let deleted = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let removed_wt = Arc::new(Mutex::new(Vec::<String>::new()));
+        let closed_ref = closed.clone();
+        let deleted_ref = deleted.clone();
+        let removed_ref = removed_wt.clone();
+        let world_ref: Arc<Mutex<Option<Value>>> = Arc::new(Mutex::new(None));
+        let receiver_cb = receiver.clone();
+        let state_ver = Arc::new(std::sync::atomic::AtomicU64::new(10));
+        let opener = worker_main(receiver.clone());
+        let (control, asked, bot) = ada_in(&root, &files, mails.clone(), move |method, args| {
+            match method {
+                "command" if args["command"]["type"] == "get_state" => Some(
+                    json!({ "success": true, "data": { "isStreaming": false, "isCompacting": false, "queuedMessageCount": 0 } }),
+                ),
+                "command" if args["command"]["type"] == "get_last_assistant_text" => {
+                    Some(json!({ "success": false, "error": "unsupported" }))
+                }
+                "command" if args["command"]["type"] == "get_transcript_page" => {
+                    Some(json!({ "success": true, "data": { "messages": [] } }))
+                }
+                "storedMessages" => Some(json!([])),
+                "exited" => Some(json!(null)),
+                "landing" => Some(json!({ "hasWork": true, "landed": true, "clean": true })),
+                "branchFacts" => Some(json!({
+                    "branch": "momo/agent/w",
+                    "baseBranch": "dev",
+                    "commitsAhead": 1,
+                    "uncommitted": 0,
+                    "untracked": 0,
+                    "merged": false
+                })),
+                "mergeBranch" => Some(json!({
+                    "merged": true,
+                    "sha": "abc1234",
+                    "summary": "1 file changed"
+                })),
+                "removeSafeWorktree" => {
+                    removed_ref
+                        .lock()
+                        .unwrap()
+                        .push(args["worktree"]["branch"].as_str().unwrap().to_owned());
+                    Some(json!({ "removal": "removed" }))
+                }
+                "deleteStored" => {
+                    deleted_ref.lock().unwrap().push(args["session"].clone());
+                    Some(json!(null))
+                }
+                _ => opener(method, args),
+            }
+        })
+        .await;
+        let _ = receiver_cb;
+        let _ = closed_ref;
+        *receiver.lock().unwrap() = Some(control.clone());
+        let folder = control.bot_named("Ada").unwrap().folder;
+
+        // Add item and bind non-OMP worker.
+        let added = control
+            .run(
+                "bot1",
+                "momo_item",
+                json!({ "action": "add", "title": format!("Task {tag}") }),
+                None,
+            )
+            .await;
+        assert!(!added.is_error, "{tag}: {}", added.text);
+        let item = control
+            .items()
+            .find(&bot, "#1")
+            .unwrap()
+            .unwrap()
+            .id
+            .clone();
+
+        let mut world = opened_world(&folder);
+        world["manageEnabled"] = json!(true);
+        // Simulate bot still busy when calling momo_item done / momo_merge (`tabs[1]` is `bot1`, `tabs[3]` is `work1`).
+        world["tabs"][1]["busy"] = json!(true);
+        world["tabs"][3] = json!({
+            "tabId": "work1",
+            "title": format!("Worker {tag}"),
+            "cwd": "/wt/w",
+            "status": status,
+            "busy": false,
+            "asks": [],
+            "hidden": false,
+            "sessionPath": native_id,
+            "backend": backend,
+            "nativeHandle": { "backend": backend, "nativeId": native_id },
+            "autoClosable": true,
+            "lastRun": { "id": 1, "stopReason": "stop", "reply": "All done." },
+            "closeTurn": { "pool": 1, "entry": 2, "turn": 1 },
+            "worktree": { "path": "/wt/w", "branch": "momo/agent/w", "baseCwd": "/repo" }
+        });
+        *world_ref.lock().unwrap() = Some(world.clone());
+        let v = state_ver.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        crate::ports::apply_state(control.host.port(), v, &world.to_string()).unwrap();
+
+        // Bind item work directly to the native worker tab & session.
+        {
+            let mut store = control.items();
+            store
+                .commit_work(
+                    &item,
+                    crate::agentctl::journal::items::ItemWork {
+                        generation: 1,
+                        requested_by: "/s/bot.jsonl".into(),
+                        device: None,
+                        released: false,
+                        revoked: false,
+                        process_tag: None,
+                        retired: Vec::new(),
+                        revoked_workers: Vec::new(),
+                        request: None,
+                        effect_key: format!("eff-{tag}"),
+                        accepted_tab: Some("work1".into()),
+                        session: Some(native_id.into()),
+                    },
+                )
+                .unwrap();
+        }
+        control.observe_bots();
+
+        // Alternate between testing momo_item done (even indices) and momo_merge (odd indices).
+        if idx % 2 == 0 {
+            let done = control
+                .run(
+                    "bot1",
+                    "momo_item",
+                    json!({ "action": "done", "item": item }),
+                    None,
+                )
+                .await;
+            assert!(!done.is_error, "{tag}: {}", done.text);
+        } else {
+            let merged = control
+                .run("bot1", "momo_merge", json!({ "session": "work1" }), None)
+                .await;
+            assert!(!merged.is_error, "{tag}: {}", merged.text);
+        }
+
+        // A single auto_close pass retires the idle, untouched non-OMP worker, removes its worktree, and deletes its native journal.
+        let close_watch = async {
+            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+            while tokio::time::Instant::now() < deadline {
+                let target = {
+                    let log = asked.lock().unwrap();
+                    log.iter().find_map(|(method, args)| {
+                        (method == "view" && args["event"]["how"] == "close")
+                            .then(|| args["event"]["tabId"].as_str().map(str::to_owned))
+                            .flatten()
+                    })
+                };
+                if let Some(id) = target {
+                    closed.lock().unwrap().push(id.clone());
+                    if let Some(world) = world_ref.lock().unwrap().as_mut()
+                        && let Some(tabs) = world["tabs"].as_array_mut()
+                    {
+                        tabs.retain(|t| t["tabId"] != id);
+                    }
+                    if let Some(world) = world_ref.lock().unwrap().clone() {
+                        let v = state_ver.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        crate::ports::apply_state(control.host.port(), v, &world.to_string())
+                            .unwrap();
+                    }
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        };
+        let (auto_res, ()) = tokio::join!(control.auto_close("bot1"), close_watch);
+        auto_res.unwrap();
+        assert_eq!(
+            *closed.lock().unwrap(),
+            vec!["work1".to_owned()],
+            "{tag} ({status}) tab should close on first pass"
+        );
+        assert_eq!(
+            *removed_wt.lock().unwrap(),
+            vec!["momo/agent/w".to_owned()],
+            "{tag} ({status}) worktree should be removed"
+        );
+        let deleted_rows = deleted.lock().unwrap().clone();
+        assert_eq!(
+            deleted_rows.len(),
+            1,
+            "{tag} ({status}) native journal should be deleted"
+        );
+        assert_eq!(deleted_rows[0]["path"], native_id);
+        assert_eq!(deleted_rows[0]["nativeHandle"]["nativeId"], native_id);
+
+        // Pruning deleted sessions removes the retired worker from bots.json too.
+        assert!(control.bots().forget_sessions(|path, _| path == native_id));
+        assert!(
+            control
+                .bot_named("Ada")
+                .unwrap()
+                .workers
+                .iter()
+                .all(|w| w.session != native_id)
+        );
+        receiver.lock().unwrap().take();
+    }
 }
