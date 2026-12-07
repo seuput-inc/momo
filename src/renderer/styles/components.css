@@ -1444,6 +1444,7 @@ html[data-input="touch"] .omp-message-actions-tray {
 	display: flex;
 	min-width: 0;
 	max-width: 100%;
+	gap: var(--sc-space-1);
 }
 
 .omp-turn-meta-tokens,
