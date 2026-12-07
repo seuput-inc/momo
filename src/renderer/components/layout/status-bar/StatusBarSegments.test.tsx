@@ -108,7 +108,14 @@ describe("the desktop status bar", () => {
 		const chips = [...(usage?.querySelectorAll("[data-usage-chip]") ?? [])];
 		expect(chips.map(chip => chip.textContent?.match(/\d+%/)?.[0])).toEqual(["10%", "90%"]);
 		expect(container.querySelector("[data-status-link]")?.getAttribute("data-status-link")).toBe("warning");
-		expect(container.querySelector("[data-status-link]")?.textContent).toContain("1/2");
+		// The bar shows the count alone; the words stay in the tooltip and for assistive tech.
+		expect(container.querySelector("[data-status-link]")?.textContent).toBe("1/2");
+		expect(container.querySelector("[data-status-link]")?.getAttribute("aria-label")).toBe(
+			"1/2 computers, pc-b: connected, pc-c: not connected",
+		);
+		expect(container.querySelector("[data-status-link]")?.getAttribute("title")).toBe(
+			"1/2 computers\npc-b: connected\npc-c: not connected",
+		);
 		expect(container.querySelector("[data-status-update]")?.textContent).toContain("0.144.0");
 		const stats = container.querySelector<HTMLButtonElement>("[data-status-session]");
 		expect(stats?.getAttribute("aria-label")).toContain("Session status");
@@ -174,10 +181,10 @@ describe("the desktop status bar", () => {
 		expect(use.mock.calls.filter(call => call[0] === "workspaces").length).toBeGreaterThanOrEqual(2);
 		const panel = document.body.querySelector('[role="dialog"][aria-label="Resources"]');
 		expect(panel?.querySelector("[data-resources-memory]")).not.toBeNull();
-		// Momo, everything else in use and what is free: three parts of this computer's RAM, all from the read.
-		expect(
-			[...(panel?.querySelectorAll("[data-resources-part]") ?? [])].map(p => p.getAttribute("data-resources-part")),
-		).toEqual(["momo", "other", "free"]);
+		// This computer's row: memory in use of the machine's and what Momo holds, all from the read.
+		const machine = panel?.querySelector("[data-resources-machine='local']");
+		expect(machine?.querySelector("[data-resources-ram]")?.textContent).toBe("10.6 GB / 16.0 GB");
+		expect(machine?.querySelector("[data-resources-momo]")?.textContent).toBe("2.9 GB");
 		// The provider CLI chat (a `claude` lane, no omp) is listed under its workspace and goes to its tab.
 		const workspace = panel?.querySelector<HTMLElement>(
 			"[data-resource-workspace='/Users/me/.omp/wt/momo-settings-dark-mode'] button",

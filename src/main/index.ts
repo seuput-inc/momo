@@ -73,6 +73,7 @@ import {
 	IPC_EVENTS,
 	type IpcAgentBackendId,
 	type IpcRemoveFromComputerResult,
+	type ResourceUsage,
 	type SessionKind,
 } from "../shared/ipc-types";
 import { KEYCHAIN_WOULD_ASK } from "../shared/keychain";
@@ -581,6 +582,8 @@ let workAwakePolicy: KeepAwakePolicy | null = null;
 let lidAwake: LidAwake | null = null;
 /** Disk care at launch and daily (src/main/disk/care.ts). */
 let diskCare: DiskCare | null = null;
+/** What this computer's work holds now, once startup has built the Resources service (`host.resources.get`). */
+let machineUsage: (() => Promise<ResourceUsage | null>) | null = null;
 let cleanupRunner: CleanupRunner | null = null;
 /** The newest runs of routines (`SchedulesState.runs`), for the cleanup rule of finished automation runs. */
 let lastScheduleRuns: ScheduleRun[] = [];
@@ -1761,6 +1764,7 @@ const appStartup = app.whenReady().then(async () => {
 		defaultWorkspace,
 		launchProfiles: prefs,
 		machine,
+		resources: async () => (await machineUsage?.()) ?? null,
 		localTabs: sidecarPool,
 		presence,
 		summaries: sessionSummaries,
@@ -3068,6 +3072,7 @@ const appStartup = app.whenReady().then(async () => {
 			previewSeen: run => runner.previewSeen(run),
 		},
 	});
+	machineUsage = () => resourceUsage.workspaces();
 	// Automatic workspace cleanup (Orca's rules; a real deletion, nothing saved): same switch as disk care's own runs.
 	const runner = new CleanupRunner({
 		file: join(app.getPath("userData"), "disk-care", "cleanup.json"),

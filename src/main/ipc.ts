@@ -233,6 +233,8 @@ import { runVisualizeTool, VISUALIZE_TOOL, VisualStore } from "./preview/visuals
 import {
 	decodeBinaryRead,
 	HOST_FS_READ_BINARY_TIMEOUT_MS,
+	HOST_RESOURCES_TIMEOUT_MS,
+	MachineResourcesSchema,
 	ModelOverrideInputSchema,
 	ProjectsCommandParams,
 } from "./remote/app-protocol";
@@ -2904,7 +2906,22 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 	// `resources:read` with a view answers the status bar's Resources popover: `"workspaces"` (memory per workspace
 	// and chat) or `{ space: true, scan }` (disk space per workspace). Read only.
 	bindCorePort("procs.resourcesIpcPort", {
-		read: (call: CoreIpcPortCall) => readResources(call.args?.[0], deps.resources),
+		read: (call: CoreIpcPortCall) =>
+			readResources(call.args?.[0], deps.resources, async (device, detail) => {
+				try {
+					return MachineResourcesSchema.parse(
+						await remoteDevices.request<unknown>(
+							device,
+							"host.resources.get",
+							{ detail },
+							HOST_RESOURCES_TIMEOUT_MS,
+						),
+					);
+				} catch {
+					// Not connected, an older host, or a reading this release cannot draw: the row shows no figures.
+					return null;
+				}
+			}),
 		// The person's Remove, Sleep workspace, End and Ignore: each behind its confirm in the page.
 		act: async (call: CoreIpcPortCall) => {
 			const action = call.args?.[0];

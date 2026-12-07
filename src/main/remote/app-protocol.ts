@@ -88,6 +88,10 @@
  *   answers `unsupported`, and its bots are not listed.
  * - The host's bridge self-check (bridge-health.ts): `host.bridgeHealth.get {}` → BridgeHealthReport, the latest
  *   result per omp version the host ran in its launch, for `momo_app` `omp.bridge_health` on a session there
+ * - The host's resources (resource-usage.ts, `shared/machine-resources.ts`): `host.resources.get {detail?}` →
+ *   MachineResources | null, Momo's processor use, the machine's memory and what Momo holds there, with `detail` the
+ *   whole ResourceUsage (the Resources popover's row per computer, read only; an older host answers `unsupported`
+ *   and its row shows no figures)
  * - Presence (presence.ts): `presence.report {away}` → null, every `PRESENCE_REPORT_MS` while connected; a device
  *   whose person is at it keeps the host's phone pushes back (an older host answers `unsupported`, ignored)
  * - Agent control on a session the host runs (agent-control/branches.ts and local/git/worktree.ts on the host's
@@ -161,7 +165,9 @@ import type {
 	HostDesktopState,
 	IpcBenchmarkRunOptions,
 	IpcFsReadBinaryResult,
+	MachineResources,
 	ModelOverrideInput,
+	ResourceUsage,
 	UpdateStatus,
 } from "../../shared/ipc-types";
 import {
@@ -1179,6 +1185,154 @@ export const BridgeHealthReportSchema: z.ZodType<BridgeHealthReport> = z.object(
 		})
 		.optional(),
 });
+
+const ResourceProcessSchema = z.object({
+	cpuPercent: z.number().nullable().optional(),
+	pid: z.number(),
+	ppid: z.number(),
+	name: z.string(),
+	bytes: z.number(),
+	cpuMs: z.number().optional(),
+	startedMs: z.number().optional(),
+	omp: z.boolean(),
+	stock: z.boolean().optional(),
+});
+const ResourceHistory = z.array(z.number()).catch([]);
+const ResourceSessionSchema = z.object({
+	rootOnly: z.boolean().optional(),
+	cpuPercent: z.number().nullable().optional(),
+	// A backend this release does not know draws no mark.
+	backend: z
+		.union([
+			z.object({ kind: z.literal("omp") }),
+			z.object({
+				kind: z.literal("provider_cli"),
+				provider: z.enum(["claude_code", "codex", "antigravity", "generic_pty"]),
+			}),
+			z.object({
+				kind: z.literal("direct_api"),
+				provider: z.enum(["anthropic", "open_ai", "google", "open_router", "open_ai_compatible"]),
+			}),
+		])
+		.nullable()
+		.optional()
+		.catch(null),
+	botId: z.string().nullable().optional(),
+	tag: z.string(),
+	tabId: z.string().optional(),
+	sessionPath: z.string().optional(),
+	cwd: z.string().optional(),
+	label: z.string().optional(),
+	ompPid: z.number().optional(),
+	totalBytes: z.number(),
+	ompBytes: z.number(),
+	childrenBytes: z.number(),
+	stockWorkerBytes: z.number(),
+	totalCpuMs: z.number(),
+	processCount: z.number(),
+	childCount: z.number(),
+	stockWorkerCount: z.number(),
+	hasBlockingChildren: z.boolean(),
+	overBudget: z.boolean(),
+	topProcesses: z.array(ResourceProcessSchema),
+	history: ResourceHistory,
+});
+const ResourceUsageSchema: z.ZodType<ResourceUsage> = z.object({
+	systemBytes: z.number().nullable(),
+	availableBytes: z.number().nullable().optional(),
+	agentBytes: z.number(),
+	terminalBytes: z.number(),
+	ptys: z.array(
+		z.object({
+			id: z.string(),
+			incarnation: z.string(),
+			ownerLabel: z.string().nullable().optional(),
+			workspace: z.string().nullable().optional(),
+			owner: z.string(),
+			session: z.string().nullable(),
+			pid: z.number(),
+			title: z.string(),
+			shell: z.string(),
+			cwd: z.string(),
+			attached: z.boolean(),
+			cpuPercent: z.number().nullable(),
+			bytes: z.number(),
+		}),
+	),
+	groups: z.array(
+		z.object({
+			key: z.string(),
+			name: z.string(),
+			bots: z.boolean(),
+			cpuPercent: z.number().nullable(),
+			bytes: z.number(),
+			workspaces: z.array(z.number().int().nonnegative()),
+		}),
+	),
+	sampledAtMs: z.number(),
+	totalBytes: z.number(),
+	workspaces: z.array(
+		z.object({
+			terminals: z.array(z.number().int().nonnegative()).optional(),
+			cpuPercent: z.number().nullable().optional(),
+			botId: z.string().nullable().optional(),
+			path: z.string(),
+			name: z.string(),
+			repo: z.string().optional(),
+			repoName: z.string().optional(),
+			known: z.boolean(),
+			bytes: z.number(),
+			cpuMs: z.number(),
+			processCount: z.number(),
+			sessions: z.array(ResourceSessionSchema),
+			history: ResourceHistory,
+		}),
+	),
+	app: z.object({
+		cpuPercent: z.number().nullable().optional(),
+		pid: z.number().optional(),
+		bytes: z.number(),
+		processCount: z.number(),
+		topProcesses: z.array(ResourceProcessSchema),
+		history: ResourceHistory,
+	}),
+	closed: z.object({
+		cpuPercent: z.number().nullable().optional(),
+		bytes: z.number(),
+		processCount: z.number(),
+		groups: z.array(
+			z.object({
+				tag: z.string(),
+				totalBytes: z.number(),
+				totalCpuMs: z.number(),
+				processCount: z.number(),
+				topProcesses: z.array(ResourceProcessSchema),
+			}),
+		),
+		history: ResourceHistory,
+	}),
+	history: ResourceHistory,
+	ms: z.number(),
+});
+
+/** How long a device waits for `host.resources.get`: the host's own read (15 s) plus the link. */
+export const HOST_RESOURCES_TIMEOUT_MS = 20_000;
+
+/**
+ * `host.resources.get` reply: the host's resources at a glance and, asked with `detail`, its whole reading. Null
+ * when the host's core could not read its processes.
+ */
+export const MachineResourcesSchema: z.ZodType<MachineResources | null> = z
+	.object({
+		sampledAtMs: z.number(),
+		cpuPercent: z.number().nullable(),
+		momoBytes: z.number(),
+		systemBytes: z.number().nullable(),
+		availableBytes: z.number().nullable(),
+		sessions: z.number().int().nonnegative(),
+		usage: ResourceUsageSchema.optional(),
+	})
+	.nullable();
 
 /** A host-level stats read waits for the host's own stats request (15 s) plus the link. */
 export const HOST_STATS_TIMEOUT_MS = 20_000;
