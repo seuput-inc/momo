@@ -1,11 +1,6 @@
 /**
- * Foreign-session import wizard (Claude/Codex → OMP copy): list sessions from
- * a source, narrow them by project, time and text, select some or all, and
- * import each as a fresh OMP session (the source data is never modified) with
- * a progress bar. Closing the dialog mid-import lets the rest finish in the
- * background and report with a toast. A single import opens the new session
- * via the normal switch flow; multiple imports land in the sidebar list with a
- * count toast. Backs the `list_foreign_sessions` / `import_foreign_session` RPCs.
+ * Foreign-session import wizard (Claude/Codex → OMP copy) with source tabs,
+ * project/time/text filters, batch progress, and background completion on close.
  */
 
 import { Download, Inbox, RotateCw } from "lucide-react";
@@ -34,22 +29,16 @@ import {
 	SkeletonRows,
 	Tabs,
 } from "../common";
+import { DEFAULT_SKELETON_WIDTHS } from "./picker-shell";
 
 type Source = "claude" | "codex";
+type Range = "all" | "7" | "30" | "90";
 
 const SOURCES: Source[] = ["claude", "codex"];
-
-/** Time range filter: days back from now, or every session. */
-type Range = "all" | "7" | "30" | "90";
 const RANGES: readonly Range[] = ["all", "7", "30", "90"];
 const DAY_MS = 86_400_000;
-
-/** The selection / completion key of one source's session. */
 const sessionKey = (source: Source, id: string) => `${source}:${id}`;
-
-/** A title of its own, not the first message again (a source that names a session after its first prompt). */
-const titled = (session: RpcForeignSessionInfo): boolean =>
-	session.title !== undefined && session.title.trim() !== (session.firstMessage ?? "").trim();
+const titled = (s: RpcForeignSessionInfo) => s.title !== undefined && s.title.trim() !== (s.firstMessage ?? "").trim();
 
 interface SourceState {
 	loading: boolean;
@@ -60,13 +49,12 @@ interface SourceState {
 export function ImportForeignDialog() {
 	const tabRpc = useTabRpc();
 	const t = useT();
-	const sidecarReady = useSessionStore(state => state.status) === "ready";
+	const sidecarReady = useSessionStore(s => s.status) === "ready";
 	const touch = useShellInput() === "touch";
 	const close = useUiStore(s => s.closeImportDialog);
 	const [source, setSource] = useState<Source>("claude");
 	const [states, setStates] = useState<Partial<Record<Source, SourceState>>>({});
 	const [query, setQuery] = useState("");
-	/** Project folder filter; "" = every project. */
 	const [project, setProject] = useState("");
 	const [range, setRange] = useState<Range>("all");
 	const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -74,73 +62,64 @@ export function ImportForeignDialog() {
 	const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
 	const [importError, setImportError] = useState<InlineFailure | null>(null);
 	const [completed, setCompleted] = useState<Set<string>>(new Set());
-	/** False once the dialog closed: a running import finishes in the background and reports by toast. */
 	const open = useRef(true);
+	const generation = useRef(0);
+
 	useEffect(
 		() => () => {
 			open.current = false;
 		},
 		[],
 	);
-	const generation = useRef(0);
 	// biome-ignore lint/correctness/useExhaustiveDependencies: a different session client invalidates pending imports.
 	useEffect(() => {
 		generation.current++;
-		return () => {
-			generation.current++;
-		};
+		return () => void generation.current++;
 	}, [tabRpc]);
+
+	const setSourceState = useCallback(
+		(target: Source, next: SourceState) => setStates(current => ({ ...current, [target]: next })),
+		[],
+	);
 
 	const load = useCallback(
 		async (target: Source, force = false) => {
 			if (!sidecarReady) return;
 			const existing = states[target];
-			if (!force && existing && (existing.sessions.length > 0 || existing.error !== null || existing.loading)) {
+			if (!force && existing && (existing.sessions.length > 0 || existing.error !== null || existing.loading))
 				return;
-			}
-			setStates(current => ({ ...current, [target]: { loading: true, error: null, sessions: [] } }));
+			setSourceState(target, { loading: true, error: null, sessions: [] });
 			const version = generation.current;
+			const fallback = t("import.sourceUnavailable", { source: target });
 			try {
-				const response = await tabRpc.listForeignSessions(target);
+				const res = await tabRpc.listForeignSessions(target);
 				if (version !== generation.current) return;
-				if (!response.success) {
-					setStates(current => ({
-						...current,
-						[target]: {
-							loading: false,
-							error: inlineFailure(response, t("import.sourceUnavailable", { source: target })),
-							sessions: [],
-						},
-					}));
-					return;
-				}
-				const data = response.data as { sessions?: RpcForeignSessionInfo[] } | undefined;
-				setStates(current => ({
-					...current,
-					[target]: { loading: false, error: null, sessions: data?.sessions ?? [] },
-				}));
+				setSourceState(
+					target,
+					res.success
+						? {
+								loading: false,
+								error: null,
+								sessions: (res.data as { sessions?: RpcForeignSessionInfo[] } | undefined)?.sessions ?? [],
+							}
+						: { loading: false, error: inlineFailure(res, fallback), sessions: [] },
+				);
 			} catch (cause) {
-				if (generation.current === version) {
-					const error = inlineFailure(cause, t("import.sourceUnavailable", { source: target }));
-					setStates(current => ({ ...current, [target]: { loading: false, error, sessions: [] } }));
-				}
+				if (generation.current === version)
+					setSourceState(target, { loading: false, error: inlineFailure(cause, fallback), sessions: [] });
 			}
 		},
-		[sidecarReady, states, t, tabRpc.listForeignSessions],
+		[sidecarReady, states, t, tabRpc.listForeignSessions, setSourceState],
 	);
 
-	// Reload only when the source tab changes (load() closes over cached states).
-	// biome-ignore lint/correctness/useExhaustiveDependencies: keyed reload by design
+	// biome-ignore lint/correctness/useExhaustiveDependencies: keyed reload by design.
 	useEffect(() => {
 		if (!sidecarReady) {
-			setStates(current => ({
-				...current,
-				[source]: {
-					loading: false,
-					error: { message: t("import.sourceUnavailable", { source }), cause: t("import.notConnected") },
-					sessions: [],
-				},
-			}));
+			setSourceState(source, {
+				loading: false,
+				error: { message: t("import.sourceUnavailable", { source }), cause: t("import.notConnected") },
+				sessions: [],
+			});
 			return;
 		}
 		void load(source, true);
@@ -149,52 +128,36 @@ export function ImportForeignDialog() {
 	const state = states[source];
 	const projects = useMemo(() => {
 		const counts = new Map<string, number>();
-		for (const session of state?.sessions ?? []) counts.set(session.cwd, (counts.get(session.cwd) ?? 0) + 1);
+		for (const s of state?.sessions ?? []) counts.set(s.cwd, (counts.get(s.cwd) ?? 0) + 1);
 		return [...counts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
 	}, [state]);
+
 	const filtered = useMemo(() => {
-		const sessions = state?.sessions ?? [];
 		const q = query.trim().toLowerCase();
 		const since = range === "all" ? null : Date.now() - Number(range) * DAY_MS;
-		return sessions.filter(
-			session =>
-				(!project || session.cwd === project) &&
-				(since === null || Date.parse(session.modified) >= since) &&
-				(!q ||
-					(session.title ?? "").toLowerCase().includes(q) ||
-					(session.firstMessage ?? "").toLowerCase().includes(q) ||
-					session.cwd.toLowerCase().includes(q)),
+		return (state?.sessions ?? []).filter(
+			s =>
+				(!project || s.cwd === project) &&
+				(since === null || Date.parse(s.modified) >= since) &&
+				(!q || [s.title, s.firstMessage, s.cwd].some(v => (v ?? "").toLowerCase().includes(q))),
 		);
 	}, [state, query, project, range]);
-	/** The shown sessions a select-all would pick: not imported yet. */
-	const selectable = filtered.filter(session => !completed.has(sessionKey(source, session.id)));
-	const allSelected =
-		selectable.length > 0 && selectable.every(session => selected.has(sessionKey(source, session.id)));
 
-	const toggle = (id: string) => {
-		const key = sessionKey(source, id);
+	const selectable = filtered.filter(s => !completed.has(sessionKey(source, s.id)));
+	const allSelected = selectable.length > 0 && selectable.every(s => selected.has(sessionKey(source, s.id)));
+
+	const mutateSelected = (keys: string[], remove: boolean) =>
 		setSelected(current => {
 			const next = new Set(current);
-			if (next.has(key)) next.delete(key);
-			else next.add(key);
+			for (const k of keys)
+				if (remove) next.delete(k);
+				else next.add(k);
 			return next;
 		});
-	};
-
-	const toggleAll = () => {
-		setSelected(current => {
-			const next = new Set(current);
-			for (const session of selectable) {
-				if (allSelected) next.delete(sessionKey(source, session.id));
-				else next.add(sessionKey(source, session.id));
-			}
-			return next;
-		});
-	};
 
 	const doImport = async () => {
 		if (!sidecarReady) return;
-		const sessions = (state?.sessions ?? []).filter(session => selected.has(sessionKey(source, session.id)));
+		const sessions = (state?.sessions ?? []).filter(s => selected.has(sessionKey(source, s.id)));
 		if (sessions.length === 0 || importing) return;
 		setImporting(true);
 		setImportError(null);
@@ -204,26 +167,27 @@ export function ImportForeignDialog() {
 		try {
 			let firstImported: { sessionPath: string; sessionId: string; cwd: string } | null = null;
 			let importedCount = 0;
-			for (const [index, session] of sessions.entries()) {
-				let response: RpcResponse | null = null;
+			for (const [i, session] of sessions.entries()) {
+				let res: RpcResponse | null = null;
 				let thrown: unknown;
 				try {
-					response = await tabRpc.importForeignSession(source, session.id);
+					res = await tabRpc.importForeignSession(source, session.id);
 				} catch (cause) {
 					thrown = cause;
 				}
-				setProgress({ done: index + 1, total: sessions.length });
-				const data = response?.success
-					? (response.data as { sessionPath?: string; sessionId?: string; cwd?: string } | undefined)
+				setProgress({ done: i + 1, total: sessions.length });
+				const data = res?.success
+					? (res.data as { sessionPath?: string; sessionId?: string; cwd?: string } | undefined)
 					: undefined;
+				const key = sessionKey(source, session.id);
 				if (!data?.sessionPath || !data.sessionId) {
-					failed.add(sessionKey(source, session.id));
-					lastFailure = inlineFailure(thrown ?? response, t("import.failed"));
+					failed.add(key);
+					lastFailure = inlineFailure(thrown ?? res, t("import.failed"));
 					setImportError(lastFailure);
 					continue;
 				}
 				importedCount += 1;
-				setCompleted(current => new Set([...current, sessionKey(source, session.id)]));
+				setCompleted(current => new Set([...current, key]));
 				firstImported ??= {
 					sessionPath: data.sessionPath,
 					sessionId: data.sessionId,
@@ -231,29 +195,24 @@ export function ImportForeignDialog() {
 				};
 			}
 			if (!open.current) {
-				// Closed mid-import: the toast is the only report left.
 				if (importedCount > 0)
 					toast({ variant: "success", message: t("import.imported", { count: importedCount }) });
-				if (failed.size > 0) {
+				if (failed.size > 0)
 					toast({
 						variant: "error",
 						title: t("import.failedN", { count: failed.size }),
 						message: lastFailure?.message ?? t("import.failed"),
 					});
-				}
 				return;
 			}
 			if (importedCount === 0) return;
 			if (sessions.length === 1 && firstImported) {
-				const tabId = await useTabsStore.getState().openTab({ sessionPath: firstImported.sessionPath });
-				if (tabId) close();
+				if (await useTabsStore.getState().openTab({ sessionPath: firstImported.sessionPath })) close();
 				else setImportError({ message: t("import.openFailed", { path: firstImported.sessionPath }) });
 				return;
 			}
 			toast({ variant: "success", message: t("import.imported", { count: importedCount }) });
 			setSelected(failed);
-			// Refresh the list after a batch so newly available source sessions and
-			// completion markers are reconciled instead of leaving a stale snapshot.
 			await load(source, true);
 		} catch (cause) {
 			setImportError(inlineFailure(cause, t("import.failed")));
@@ -265,14 +224,6 @@ export function ImportForeignDialog() {
 
 	return (
 		<Modal
-			open
-			onClose={() => {
-				// Mid-import, closing hides the dialog; the rest imports in the background.
-				if (importing) toast({ variant: "info", message: t("import.background") });
-				close();
-			}}
-			title={t("import.title")}
-			size="lg"
 			footer={
 				<>
 					{progress ? (
@@ -292,17 +243,24 @@ export function ImportForeignDialog() {
 					)}
 					<Button
 						disabled={!sidecarReady || selected.size === 0 || importing}
+						disabledReason={!sidecarReady ? t("import.notConnected") : undefined}
 						icon={<Download />}
 						loading={importing}
 						onClick={() => void doImport()}
 						size="sm"
 						variant="primary"
-						disabledReason={!sidecarReady ? t("import.notConnected") : undefined}
 					>
 						{selected.size > 0 ? t("import.importN", { count: selected.size }) : t("import.import")}
 					</Button>
 				</>
 			}
+			onClose={() => {
+				if (importing) toast({ variant: "info", message: t("import.background") });
+				close();
+			}}
+			open
+			size="lg"
+			title={t("import.title")}
 		>
 			<div className={cx("flex flex-wrap items-center gap-2", touch ? "mb-4" : "mb-3")}>
 				<Tabs
@@ -313,11 +271,7 @@ export function ImportForeignDialog() {
 						setSelected(new Set());
 						setProject("");
 					}}
-					tabs={SOURCES.map(candidate => ({
-						id: candidate,
-						label: candidate === "claude" ? "Claude" : "Codex",
-						disabled: importing,
-					}))}
+					tabs={SOURCES.map(c => ({ id: c, label: c === "claude" ? "Claude" : "Codex", disabled: importing }))}
 					variant="segmented"
 				/>
 				<div
@@ -343,18 +297,21 @@ export function ImportForeignDialog() {
 					/>
 				</div>
 			</div>
-			{/* On touch the select-all line sits 16 px under the search field and reaches halfway: it took the field's
-			    bottom edge at 320 px (22 Oct 2026 responsive audit). */}
 			<div className={cx("mb-2 flex flex-wrap items-center gap-2", touch && "[--hit-gap-y:16px]")}>
 				<label
-					data-check-label
 					className="mr-auto inline-flex items-center gap-2 text-sc-sm text-(--sc-text-secondary)"
+					data-check-label
 				>
 					<Checkbox
 						checked={allSelected}
 						data-import-select-all
 						disabled={!sidecarReady || importing || selectable.length === 0}
-						onChange={toggleAll}
+						onChange={() =>
+							mutateSelected(
+								selectable.map(s => sessionKey(source, s.id)),
+								allSelected,
+							)
+						}
 					/>
 					{t("import.selectAll", { count: selectable.length })}
 				</label>
@@ -364,7 +321,7 @@ export function ImportForeignDialog() {
 						controlSize="sm"
 						data-import-project
 						disabled={importing}
-						onChange={event => setProject(event.target.value)}
+						onChange={e => setProject(e.target.value)}
 						options={[
 							{ value: "", label: t("import.allProjects") },
 							...projects.map(([cwd, count]) => ({ value: cwd, label: `${cwd} (${count})` })),
@@ -378,7 +335,7 @@ export function ImportForeignDialog() {
 						controlSize="sm"
 						data-import-range
 						disabled={importing}
-						onChange={event => setRange(RANGES.find(value => value === event.target.value) ?? "all")}
+						onChange={e => setRange(RANGES.find(v => v === e.target.value) ?? "all")}
 						options={RANGES.map(value => ({
 							value,
 							label: value === "all" ? t("import.range.all") : t("import.range.days", { count: value }),
@@ -387,7 +344,6 @@ export function ImportForeignDialog() {
 					/>
 				</div>
 			</div>
-
 			{importError && (
 				<InlineNotice className="mb-2" detail={importError.cause} live title={importError.message} tone="danger" />
 			)}
@@ -398,7 +354,9 @@ export function ImportForeignDialog() {
 				)}
 				padding="none"
 			>
-				{state?.loading && <SkeletonRows className="py-2" label={t("common.loading")} widths={[60, 44, 70, 52]} />}
+				{state?.loading && (
+					<SkeletonRows className="py-2" label={t("common.loading")} widths={DEFAULT_SKELETON_WIDTHS} />
+				)}
 				{state?.error && (
 					<InlineNotice
 						className="px-4 py-6"
@@ -419,50 +377,52 @@ export function ImportForeignDialog() {
 				)}
 				{!state?.loading &&
 					!state?.error &&
-					filtered.map(session => (
-						<label
-							data-check-label
-							key={session.id}
-							className="flex cursor-pointer flex-wrap items-start gap-3 border-b border-(--sc-line) px-3 py-2.5 last:border-0 hover:bg-(--sc-hover)"
-						>
-							<Checkbox
-								disabled={!sidecarReady || importing || completed.has(`${source}:${session.id}`)}
-								title={!sidecarReady ? t("import.notConnected") : undefined}
-								checked={selected.has(`${source}:${session.id}`)}
-								onChange={() => toggle(session.id)}
-								className="mt-1"
-							/>
-							<span className="min-w-0 flex-1">
-								{/* A session whose title is missing or is its first message reads as that message: shown once,
-								    whole, never twice. */}
-								<span
-									className={cx(
-										"block text-sc-md font-medium text-(--sc-text)",
-										titled(session) ? "truncate" : "whitespace-pre-wrap break-words",
-									)}
-								>
-									{(titled(session) ? session.title : session.firstMessage) ?? t("import.untitled")}
-									{completed.has(`${source}:${session.id}`) && (
-										<span className="ml-2 text-(--sc-success)">{t("import.done")}</span>
-									)}
-								</span>
-								{titled(session) && session.firstMessage ? (
-									<span className="mt-0.5 block whitespace-pre-wrap text-sc-sm break-words text-(--sc-text-secondary)">
-										{session.firstMessage}
+					filtered.map(session => {
+						const key = sessionKey(source, session.id);
+						const isTitled = titled(session);
+						return (
+							<label
+								className="flex cursor-pointer flex-wrap items-start gap-3 border-b border-(--sc-line) px-3 py-2.5 last:border-0 hover:bg-(--sc-hover)"
+								data-check-label
+								key={session.id}
+							>
+								<Checkbox
+									checked={selected.has(key)}
+									className="mt-1"
+									disabled={!sidecarReady || importing || completed.has(key)}
+									onChange={() => mutateSelected([key], selected.has(key))}
+									title={!sidecarReady ? t("import.notConnected") : undefined}
+								/>
+								<span className="min-w-0 flex-1">
+									<span
+										className={cx(
+											"block text-sc-md font-medium text-(--sc-text)",
+											isTitled ? "truncate" : "whitespace-pre-wrap break-words",
+										)}
+									>
+										{(isTitled ? session.title : session.firstMessage) ?? t("import.untitled")}
+										{completed.has(key) && (
+											<span className="ml-2 text-(--sc-success)">{t("import.done")}</span>
+										)}
 									</span>
-								) : null}
-								<span className="mt-0.5 block truncate font-mono text-sc-xs text-(--sc-text-muted)">
-									{session.cwd}
+									{isTitled && session.firstMessage && (
+										<span className="mt-0.5 block whitespace-pre-wrap text-sc-sm break-words text-(--sc-text-secondary)">
+											{session.firstMessage}
+										</span>
+									)}
+									<span className="mt-0.5 block truncate font-mono text-sc-xs text-(--sc-text-muted)">
+										{session.cwd}
+									</span>
 								</span>
-							</span>
-							<span className="ml-auto shrink-0 text-right text-sc-xs text-(--sc-text-muted)">
-								{formatTimeAgo(session.modified)}
-								{session.messageCount !== undefined && (
-									<span className="block">{t("import.messages", { count: session.messageCount })}</span>
-								)}
-							</span>
-						</label>
-					))}
+								<span className="ml-auto shrink-0 text-right text-sc-xs text-(--sc-text-muted)">
+									{formatTimeAgo(session.modified)}
+									{session.messageCount !== undefined && (
+										<span className="block">{t("import.messages", { count: session.messageCount })}</span>
+									)}
+								</span>
+							</label>
+						);
+					})}
 			</Card>
 		</Modal>
 	);

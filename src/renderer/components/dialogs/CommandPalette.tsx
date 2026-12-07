@@ -1,16 +1,6 @@
-import { useBotHomeName } from "../../hooks/use-bot-home-name";
-import { useBotsAvailable } from "../../lib/bots-source";
-import { type TabRpc, useTabRpc } from "../../lib/tab-rpc";
-import { useBotsStore } from "../../stores/bots";
-import { useRuntimeTabId } from "../../stores/session-runtime-context";
-import { botPaletteItems, botTemplatePaletteItems } from "../bots/bot-palette";
 /**
- * Cmd+K command palette: ranks the declarative command registry (exact >
- * prefix > word-prefix > substring > fuzzy, Hangul-aware, recents boosted)
- * and executes typed UI affordances (RPC actions, toggles, pickers, windows,
- * submenus, prompts) instead of injecting "/command" text into the composer.
- * Turn-starting and destructive commands never run from Enter on a partial
- * match: they need an exact query, an arrow-key selection, or a second Enter.
+ * Cmd+K command palette: ranks the declarative command registry and executes
+ * typed UI affordances with two-Enter confirmation for guarded commands.
  */
 
 import {
@@ -36,18 +26,12 @@ import {
 	Wrench,
 	X,
 } from "lucide-react";
-import {
-	type KeyboardEvent as ReactKeyboardEvent,
-	useCallback,
-	useEffect,
-	useId,
-	useMemo,
-	useRef,
-	useState,
-} from "react";
+import { type KeyboardEvent as ReactKeyboardEvent, useEffect, useId, useMemo, useRef, useState } from "react";
 import type { AvailableCommand } from "../../../shared/rpc-types";
 import { commandsFor } from "../../../shared/terminal-commands";
+import { useBotHomeName } from "../../hooks/use-bot-home-name";
 import { hydrateSession, hydrateTabSession } from "../../hooks/use-rpc-events";
+import { useBotsAvailable } from "../../lib/bots-source";
 import {
 	buildCommandMenu,
 	type CommandAffordance,
@@ -60,45 +44,35 @@ import {
 	prefillComposer,
 } from "../../lib/command-registry";
 import { enterNeedsConfirm, matchCommand, normalizeQuery, rankCommands } from "../../lib/command-search";
-import { type InlineFailure, inlineFailure } from "../../lib/error-detail";
 import { cx } from "../../lib/format";
 import { useCurrentLang, useT } from "../../lib/i18n";
 import { isImeKeyEvent } from "../../lib/ime";
+import { type TabRpc, useTabRpc } from "../../lib/tab-rpc";
+import { useBotsStore } from "../../stores/bots";
 import { useModelStore } from "../../stores/model";
 import { useSessionStore } from "../../stores/session";
+import { useRuntimeTabId } from "../../stores/session-runtime-context";
 import { useSettingsStore } from "../../stores/settings";
 import { useTabsStore } from "../../stores/tabs";
 import { ensureTerminalCommands, useTerminalCommandsStore } from "../../stores/terminal-commands";
 import { toast, toastError } from "../../stores/toast";
 import { useUiStore } from "../../stores/ui";
-import {
-	Button,
-	EmptyState,
-	InlineNotice,
-	Kbd,
-	KeyHints,
-	Modal,
-	OptionGroup,
-	OptionRow,
-	SearchField,
-	Spinner,
-} from "../common";
+import { botPaletteItems, botTemplatePaletteItems } from "../bots/bot-palette";
+import { Button, EmptyState, Kbd, KeyHints, OptionGroup, OptionRow, SearchField, Spinner } from "../common";
+import { PickerModal, RetryNotice, requireRpc, useSidecarLoader } from "./picker-shell";
 
 const RECENT_KEY = "omp.palette.recent";
 const RECENT_LIMIT = 5;
+const UNBLOCKED_NAMES = new Set(["new-tab", "new-chat-tab", "close", "quit"]);
 
-function sidecarBlocked(item: CommandMenuItem, ready: boolean): boolean {
-	if (ready) return false;
-	if (item.name === "new-tab" || item.name === "new-chat-tab" || item.name === "close" || item.name === "quit") {
-		return false;
-	}
-	return item.affordance.kind === "action" || item.affordance.kind === "toggle" || item.affordance.kind === "prompt";
-}
+const sidecarBlocked = (item: CommandMenuItem, ready: boolean) =>
+	!ready &&
+	!UNBLOCKED_NAMES.has(item.name) &&
+	(item.affordance.kind === "action" || item.affordance.kind === "toggle" || item.affordance.kind === "prompt");
 
 function loadRecent(): string[] {
 	try {
-		const raw = localStorage.getItem(RECENT_KEY);
-		return raw ? (JSON.parse(raw) as string[]) : [];
+		return JSON.parse(localStorage.getItem(RECENT_KEY) || "[]") as string[];
 	} catch {
 		return [];
 	}
@@ -108,11 +82,10 @@ function saveRecent(names: string[]) {
 	try {
 		localStorage.setItem(RECENT_KEY, JSON.stringify(names.slice(0, RECENT_LIMIT)));
 	} catch {
-		// Storage unavailable — recents are best-effort.
+		// Best-effort.
 	}
 }
 
-/** One icon per palette section, so a row's kind reads before its label. */
 const CATEGORY_ICON: Record<CommandCategory, LucideIcon> = {
 	session: MessageSquare,
 	agents: Bot,
@@ -131,7 +104,6 @@ const CATEGORY_ICON: Record<CommandCategory, LucideIcon> = {
 	other: Terminal,
 };
 
-/** The label with the typed query's first literal occurrence in the accent tone (fuzzy/초성 hits stay plain). */
 function HighlightedLabel({ label, query }: { label: string; query: string }) {
 	const needle = normalizeQuery(query).toLowerCase();
 	const start = needle ? label.toLowerCase().indexOf(needle) : -1;
@@ -146,51 +118,24 @@ function HighlightedLabel({ label, query }: { label: string; query: string }) {
 	);
 }
 
-/** Execute an affordance, closing the palette and surfacing errors. */
 async function runAffordance(
 	affordance: CommandAffordance,
 	close: () => void,
 	t: (key: string) => string,
 	rpc: TabRpc,
-): Promise<void> {
-	switch (affordance.kind) {
-		case "action":
-			close();
-			try {
-				await affordance.run();
-			} catch (error) {
-				toastError({ title: t("palette.failed"), error });
-			}
-			return;
-		case "toggle":
-			close();
-			try {
-				await affordance.set(!affordance.get());
-			} catch (error) {
-				toastError({ title: t("palette.failed"), error });
-			}
-			return;
-		case "picker":
-			close();
-			affordance.open();
-			return;
-		case "window":
-			close();
-			affordance.open();
-			return;
-		case "prompt":
-			close();
-			try {
-				const response = await rpc.prompt(affordance.text.trim());
-				if (!response.success) throw new Error(response.error);
-			} catch (error) {
-				toastError({ title: t("palette.failed"), error });
-			}
-			return;
-		case "submenu":
-		case "unavailable":
-			// Handled by the caller (submenu expands; unavailable is disabled).
-			return;
+) {
+	if (affordance.kind === "submenu" || affordance.kind === "unavailable") return;
+	close();
+	if (affordance.kind === "picker" || affordance.kind === "window") return affordance.open();
+	try {
+		if (affordance.kind === "action") await affordance.run();
+		else if (affordance.kind === "toggle") await affordance.set(!affordance.get());
+		else {
+			const res = await rpc.prompt(affordance.text.trim());
+			if (!res.success) throw new Error(res.error);
+		}
+	} catch (error) {
+		toastError({ title: t("palette.failed"), error });
 	}
 }
 
@@ -199,8 +144,8 @@ export function CommandPalette() {
 	const tabId = useRuntimeTabId();
 	const t = useT();
 	const lang = useCurrentLang();
-	const open = useUiStore(state => state.commandPaletteOpen);
-	const close = useUiStore(state => state.closeCommandPalette);
+	const open = useUiStore(s => s.commandPaletteOpen);
+	const close = useUiStore(s => s.closeCommandPalette);
 	const isStreaming = useSessionStore(s => s.isStreaming);
 	const fastModeEnabled = useModelStore(s => s.fastModeEnabled);
 	const autoCompaction = useSettingsStore(s => s.autoCompaction);
@@ -209,56 +154,33 @@ export function CommandPalette() {
 	const sidecarReady = useSessionStore(s => s.status) === "ready";
 
 	const [query, setQuery] = useState("");
-	const [availableCommands, setAvailableCommands] = useState<AvailableCommand[]>([]);
-	/** Set when the sidecar command fetch failed; the list stays usable (native
-	 *  rows only) but says so and offers a retry instead of going silent. */
-	const [commandsError, setCommandsError] = useState<InlineFailure | null>(null);
-	const [loading, setLoading] = useState(false);
 	const [activeIndex, setActiveIndex] = useState(0);
-	/** The user moved the selection with the arrow keys (vs. the auto-selected top hit). */
 	const [explicitSelection, setExplicitSelection] = useState(false);
-	/** Guarded command awaiting its confirming second Enter. */
 	const [armed, setArmed] = useState<string | null>(null);
 	const [recent, setRecent] = useState<string[]>(loadRecent);
-	/** When set, the palette is drilled into a submenu's items. */
 	const [submenu, setSubmenu] = useState<CommandMenuItem | null>(null);
 	const inputRef = useRef<HTMLInputElement>(null);
 	const listRef = useRef<HTMLDivElement>(null);
 	const listboxId = useId();
-	const fetchSeq = useRef(0);
+	const {
+		data: loadedCommands,
+		setData: setAvailableCommands,
+		loading,
+		error: commandsError,
+		retry: refreshCommands,
+	} = useSidecarLoader<AvailableCommand[]>({
+		open,
+		ready: sidecarReady,
+		notConnectedMessage: t("common.notConnected"),
+		failMessage: t("palette.commandsFailed"),
+		onOpen: () => {
+			if (!sidecarReady) setAvailableCommands([]);
+		},
+		load: async () =>
+			requireRpc<{ commands?: AvailableCommand[] } | undefined>(await tabRpc.getAvailableCommands())?.commands ?? [],
+	});
+	const availableCommands = loadedCommands ?? [];
 
-	const refreshCommands = useCallback(() => {
-		const seq = ++fetchSeq.current;
-		if (!sidecarReady) {
-			setAvailableCommands([]);
-			setCommandsError({ message: t("common.notConnected") });
-			setLoading(false);
-			return;
-		}
-		setLoading(true);
-		setCommandsError(null);
-		tabRpc
-			.getAvailableCommands()
-			.then(response => {
-				if (seq !== fetchSeq.current) return;
-				if (!response.success) {
-					setCommandsError(inlineFailure(response, t("palette.commandsFailed")));
-					return;
-				}
-				const data = response.data as { commands?: AvailableCommand[] } | undefined;
-				setAvailableCommands(data?.commands ?? []);
-			})
-			.catch((error: unknown) => {
-				if (seq !== fetchSeq.current) return;
-				setCommandsError(inlineFailure(error, t("palette.commandsFailed")));
-			})
-			.finally(() => {
-				if (seq === fetchSeq.current) setLoading(false);
-			});
-	}, [sidecarReady, t, tabRpc.getAvailableCommands]);
-
-	// Each open starts clean. Only `open` drives this: `refreshCommands` changes when omp connects, and
-	// re-running the reset then wiped what the user had typed, leaving Enter on the top row ("New session").
 	useEffect(() => {
 		if (!open) return;
 		setQuery("");
@@ -266,33 +188,21 @@ export function CommandPalette() {
 		setExplicitSelection(false);
 		setArmed(null);
 		setSubmenu(null);
-		// The modal layer focuses the first control, which on the opening render
-		// may still be the previous session's submenu chip: the search owns focus.
+		ensureTerminalCommands();
 		requestAnimationFrame(() => inputRef.current?.focus());
 	}, [open]);
 
-	// The command list follows the connection: fetched on open and again once omp is ready.
-	useEffect(() => {
-		if (open) refreshCommands();
-	}, [open, refreshCommands]);
-
-	// Saved terminal commands of the tab's folder and every project (FT37), read on the first open.
-	const savedCommands = useTerminalCommandsStore(state => state.commands);
-	const commandTabId = useTabsStore(state => tabId ?? state.activeTabId);
-	const commandTabCwd = useTabsStore(state => state.tabs.find(tab => tab.id === commandTabId)?.cwd);
-	useEffect(() => {
-		if (open) ensureTerminalCommands();
-	}, [open]);
+	const savedCommands = useTerminalCommandsStore(s => s.commands);
+	const commandTabId = useTabsStore(s => tabId ?? s.activeTabId);
+	const commandTabCwd = useTabsStore(s => s.tabs.find(tab => tab.id === commandTabId)?.cwd);
 	const terminalCommands = useMemo(
 		() => (commandTabId ? { tabId: commandTabId, commands: commandsFor(savedCommands, commandTabCwd) } : undefined),
 		[commandTabId, commandTabCwd, savedCommands],
 	);
-
-	// Rows backed by a shortcut show the user's remapped chord.
-	const keymapOverrides = useUiStore(state => state.keymapOverrides);
+	const keymapOverrides = useUiStore(s => s.keymapOverrides);
 	const botsAvailable = useBotsAvailable();
 	const fixedTitle = Boolean(useBotHomeName());
-	const bots = useBotsStore(state => state.state.bots);
+	const bots = useBotsStore(s => s.state.bots);
 	const menuItems = useMemo(
 		() => [
 			...buildCommandMenu(
@@ -308,11 +218,7 @@ export function CommandPalette() {
 						keymapOverrides,
 						terminalCommands,
 					},
-					{
-						t,
-						rpc: tabRpc,
-						hydrateSession: () => (tabId ? hydrateTabSession(tabId) : hydrateSession()),
-					},
+					{ t, rpc: tabRpc, hydrateSession: () => (tabId ? hydrateTabSession(tabId) : hydrateSession()) },
 				),
 			),
 			...(botsAvailable ? botPaletteItems(bots, t) : []),
@@ -335,7 +241,6 @@ export function CommandPalette() {
 		],
 	);
 
-	// The working set: submenu items when drilled in, else the full menu; a typed query also finds the bot templates.
 	const workingItems = useMemo(
 		() =>
 			submenu?.affordance.kind === "submenu"
@@ -347,92 +252,61 @@ export function CommandPalette() {
 	);
 
 	const results = useMemo(() => rankCommands(workingItems, query, recent), [workingItems, query, recent]);
-
-	// When not searching the top level, group by category for readability.
-	const grouped = useMemo(() => {
-		if (submenu || query.trim().length > 0) return null;
-		return groupByCategory(results.map(r => r.item));
-	}, [results, submenu, query]);
-
-	// Pinned recents: top level with an empty query only, resolved against the
-	// live menu so stale names from a previous session are dropped.
+	const topUnfiltered = !submenu && query.trim().length === 0;
+	const grouped = useMemo(
+		() => (topUnfiltered ? groupByCategory(results.map(r => r.item)) : null),
+		[results, topUnfiltered],
+	);
 	const recentItems = useMemo(() => {
-		if (submenu || query.trim().length > 0) return [];
+		if (!topUnfiltered) return [];
 		const byName = new Map(menuItems.map(item => [item.name, item]));
-		return recent.map(name => byName.get(name)).filter((item): item is CommandMenuItem => item != null);
-	}, [menuItems, recent, submenu, query]);
-
-	const flatList = useMemo(() => {
-		if (grouped) {
-			const flat: CommandMenuItem[] = [...recentItems];
-			for (const items of grouped.values()) flat.push(...items);
-			return flat;
-		}
-		return results.map(r => r.item);
-	}, [grouped, recentItems, results]);
-
-	const recordRecent = useCallback(
-		(name: string) => {
-			const next = [name, ...recent.filter(n => n !== name)].slice(0, RECENT_LIMIT);
-			setRecent(next);
-			saveRecent(next);
-		},
-		[recent],
+		return recent.flatMap(name => byName.get(name) ?? []);
+	}, [menuItems, recent, topUnfiltered]);
+	const flatList = useMemo(
+		() => (grouped ? [...recentItems, ...Array.from(grouped.values()).flat()] : results.map(r => r.item)),
+		[grouped, recentItems, results],
 	);
 
-	/** Back to the top hit, auto-selected (not explicit), nothing armed. */
-	const resetSelection = useCallback(() => {
+	const resetSelection = () => {
 		setActiveIndex(0);
 		setExplicitSelection(false);
 		setArmed(null);
-	}, []);
+	};
 
-	const execute = useCallback(
-		(item: CommandMenuItem) => {
-			if (item.affordance.kind === "unavailable") {
-				toast({ variant: "warning", message: `${item.label}: ${item.affordance.reason}` });
-				return;
-			}
-			if (sidecarBlocked(item, sidecarReady)) {
-				toast({ variant: "warning", message: `${item.label}: ${t("common.notConnected")}` });
-				return;
-			}
-			if (item.affordance.kind === "submenu") {
-				setSubmenu(item);
-				setQuery("");
-				resetSelection();
-				requestAnimationFrame(() => inputRef.current?.focus());
-				return;
-			}
-			// Argument-taking commands never run blind: fill the composer with the
-			// invocation prefix so the user supplies the argument.
-			const prefill = commandArgPrefill(item);
-			if (prefill !== null) {
-				recordRecent(item.name);
-				close();
-				prefillComposer(prefill);
-				return;
-			}
-			recordRecent(item.name);
-			void runAffordance(item.affordance, close, t, tabRpc);
-		},
-		[recordRecent, close, sidecarReady, t, tabRpc, resetSelection],
-	);
+	const execute = (item: CommandMenuItem) => {
+		if (item.affordance.kind === "unavailable")
+			return void toast({ variant: "warning", message: `${item.label}: ${item.affordance.reason}` });
+		if (sidecarBlocked(item, sidecarReady))
+			return void toast({ variant: "warning", message: `${item.label}: ${t("common.notConnected")}` });
+		if (item.affordance.kind === "submenu") {
+			setSubmenu(item);
+			setQuery("");
+			resetSelection();
+			requestAnimationFrame(() => inputRef.current?.focus());
+			return;
+		}
+		const nextRecent = [item.name, ...recent.filter(n => n !== item.name)].slice(0, RECENT_LIMIT);
+		setRecent(nextRecent);
+		saveRecent(nextRecent);
+		const prefill = commandArgPrefill(item);
+		if (prefill !== null) {
+			close();
+			prefillComposer(prefill);
+			return;
+		}
+		void runAffordance(item.affordance, close, t, tabRpc);
+	};
 
-	/** Move the selection by `delta`, skipping disabled rows. An arrow-key pick is explicit. */
-	const step = useCallback(
-		(delta: number) => {
-			setExplicitSelection(true);
-			setArmed(null);
-			setActiveIndex(current => {
-				for (let i = current + delta; i >= 0 && i < flatList.length; i += delta) {
-					if (!sidecarBlocked(flatList[i], sidecarReady)) return i;
-				}
-				return current;
-			});
-		},
-		[flatList, sidecarReady],
-	);
+	const step = (delta: number) => {
+		setExplicitSelection(true);
+		setArmed(null);
+		setActiveIndex(current => {
+			for (let i = current + delta; i >= 0 && i < flatList.length; i += delta) {
+				if (!sidecarBlocked(flatList[i], sidecarReady)) return i;
+			}
+			return current;
+		});
+	};
 
 	const leaveSubmenu = () => {
 		setSubmenu(null);
@@ -440,59 +314,31 @@ export function CommandPalette() {
 		resetSelection();
 	};
 
-	// Bound to the palette body, not the input: after clicking a row, focus sits
-	// on that button, and arrow keys held only by the input stop working.
-	// Escape belongs to the modal layer (`onClose` below).
 	const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
 		if (isImeKeyEvent(event)) return;
-		switch (event.key) {
-			case "ArrowDown":
-				event.preventDefault();
-				step(1);
-				break;
-			case "ArrowUp":
-				event.preventDefault();
-				step(-1);
-				break;
-			case "ArrowLeft":
-				if (submenu && query.length === 0) {
-					event.preventDefault();
-					leaveSubmenu();
-				}
-				break;
-			case "Enter": {
-				// The input owns Enter. A focused row button already activates itself
-				// on Enter, so running the selection here too would execute twice.
-				if (event.target !== inputRef.current) break;
-				event.preventDefault();
-				const item = flatList[activeIndex];
-				if (!item) break;
-				// A turn-starting/destructive command never runs off the auto-selected
-				// top hit of a partial query: the first Enter arms it, the second runs.
-				if (
-					armed !== item.name &&
-					enterNeedsConfirm(commandGuard(item), matchCommand(query, item), explicitSelection)
-				) {
-					setArmed(item.name);
-					break;
-				}
-				execute(item);
-				break;
-			}
+		if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+			event.preventDefault();
+			step(event.key === "ArrowDown" ? 1 : -1);
+		} else if (event.key === "ArrowLeft" && submenu && query.length === 0) {
+			event.preventDefault();
+			leaveSubmenu();
+		} else if (event.key === "Enter" && event.target === inputRef.current) {
+			event.preventDefault();
+			const item = flatList[activeIndex];
+			if (!item) return;
+			if (armed !== item.name && enterNeedsConfirm(commandGuard(item), matchCommand(query, item), explicitSelection))
+				return setArmed(item.name);
+			execute(item);
 		}
 	};
 
-	// Clamp the selection whenever the result set changes (a stale index left
-	// Enter reading flatList[undefined]) and whenever the palette re-opens, since
-	// the open effect resets it to 0 — which may be a disabled row.
 	const resultCount = flatList.length;
-	// biome-ignore lint/correctness/useExhaustiveDependencies: `open` re-runs the clamp after the open-effect reset
+	// biome-ignore lint/correctness/useExhaustiveDependencies: `open` re-runs the clamp after the open-effect reset.
 	useEffect(() => {
 		setActiveIndex(current => {
 			if (resultCount === 0) return 0;
 			const clamped = Math.min(Math.max(current, 0), resultCount - 1);
 			if (!sidecarBlocked(flatList[clamped], sidecarReady)) return clamped;
-			// Never rest on a disabled row: Enter would otherwise be a no-op.
 			const first = flatList.findIndex(item => !sidecarBlocked(item, sidecarReady));
 			return first === -1 ? clamped : first;
 		});
@@ -510,16 +356,13 @@ export function CommandPalette() {
 		armed && activeItem?.name === armed
 			? t(commandGuard(activeItem) === "destructive" ? "palette.confirmDestructive" : "palette.confirmTurn")
 			: "";
-	const renderItem = (item: CommandMenuItem, options?: { categoryLabel?: string }) => {
-		flatIndex++;
-		const index = flatIndex;
+	const renderItem = (item: CommandMenuItem, categoryLabel?: string) => {
+		const index = ++flatIndex;
 		const isActive = index === activeIndex;
 		const blocked = sidecarBlocked(item, sidecarReady);
 		const disabled = item.affordance.kind === "unavailable" || blocked;
-		const isSubmenu = item.affordance.kind === "submenu";
 		const toggleOn = item.affordance.kind === "toggle" ? item.affordance.get() : null;
 		const isArmed = isActive && armed === item.name;
-
 		const detail = isArmed
 			? armedMessage
 			: disabled
@@ -532,26 +375,23 @@ export function CommandPalette() {
 			<OptionRow
 				active={isActive}
 				aria-disabled={disabled}
-				pointerMoves
 				data-active={isActive ? "true" : undefined}
-				data-palette-index={index}
-				data-command-name={item.name}
 				data-command-aliases={JSON.stringify(item.aliases ?? [])}
 				data-command-kind={item.affordance.kind}
+				data-command-name={item.name}
+				data-palette-index={index}
 				disabled={disabled}
 				id={`${listboxId}-option-${index}`}
 				key={item.name}
 				onClick={() => execute(item)}
-				// A real pointer move, never a row that renders under a resting pointer: that would take Enter away
-				// from the top hit of what was just typed. Hover moves the highlight but is not an explicit pick.
 				onMouseMove={() => {
 					if (index === activeIndex) return;
 					setActiveIndex(index);
 					setExplicitSelection(false);
 					setArmed(null);
 				}}
+				pointerMoves
 			>
-				{/* Labels stay readable at narrow widths; supporting copy wraps onto a quiet second line. */}
 				<span className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2">
 					<span className="max-w-full shrink-0 truncate text-sc-md font-medium text-(--sc-text)">
 						<HighlightedLabel label={item.label} query={query} />
@@ -578,133 +418,117 @@ export function CommandPalette() {
 					)}
 				</span>
 				{isArmed && <TriangleAlert aria-hidden className="size-(--sc-icon-sm) shrink-0 text-(--sc-warning)" />}
-				{options?.categoryLabel && (
-					<span className="shrink-0 text-sc-xs text-(--sc-text-subtle)">{options.categoryLabel}</span>
-				)}
+				{categoryLabel && <span className="shrink-0 text-sc-xs text-(--sc-text-subtle)">{categoryLabel}</span>}
 				{item.shortcut && <Kbd shortcut={item.shortcut} />}
-				{isSubmenu && <ChevronRight aria-hidden className="size-(--sc-icon-sm) shrink-0 text-(--sc-text-muted)" />}
+				{item.affordance.kind === "submenu" && (
+					<ChevronRight aria-hidden className="size-(--sc-icon-sm) shrink-0 text-(--sc-text-muted)" />
+				)}
 			</OptionRow>
 		);
 	};
 
 	return (
-		<Modal
+		<PickerModal
 			ariaLabel={t("palette.searchLabel")}
-			bodyClassName="flex flex-col p-0"
-			chromeless
-			// Escape inside a submenu steps back to the root list before it closes.
-			onClose={submenu ? leaveSubmenu : close}
-			open
-			placement="top"
-			size="picker"
-		>
-			<div className="flex min-h-0 flex-1 flex-col" onKeyDown={onKeyDown}>
-				<div className="flex items-center gap-2.5 border-b border-(--sc-line) p-4">
-					{submenu && (
-						<Button
-							aria-label={`${t("palette.hintBack")}: ${submenu.label}`}
-							className="gap-1 px-1.5 text-(--sc-accent) hover:text-(--sc-accent)"
-							icon={<X aria-hidden />}
-							onClick={leaveSubmenu}
-							size="sm"
-							variant="ghost"
-						>
-							{submenu.label}
-						</Button>
-					)}
-					<div className="min-w-0 flex-1">
-						<SearchField
-							listbox={{
-								id: listboxId,
-								activeId: flatList.length > 0 ? `${listboxId}-option-${activeIndex}` : undefined,
-							}}
-							controlSize="lg"
-							label={t("palette.searchLabel")}
-							onValueChange={value => {
-								setQuery(value);
-								resetSelection();
-							}}
-							placeholder={submenu ? t("palette.searchSubmenu", { name: submenu.label }) : t("palette.search")}
-							ref={inputRef}
-							value={query}
-						/>
-					</div>
-					{loading && <Spinner size="sm" />}
-				</div>
-				{commandsError !== null && (
-					<InlineNotice
-						action={
-							<Button onClick={refreshCommands} size="sm" variant="secondary">
-								{t("common.retry")}
-							</Button>
-						}
-						className="border-b border-(--sc-line) px-3.5 py-1.5"
-						detail={commandsError.cause}
-						live
-						title={commandsError.message}
-						tone="danger"
+			footer={
+				<>
+					<KeyHints
+						hints={[
+							{ keys: ["↑", "↓"], label: t("palette.hintMove") },
+							{ keys: ["↵"], label: t("palette.hintRun") },
+							...(submenu ? [{ keys: ["←"], label: t("palette.hintBack") }] : []),
+							{ keys: ["⎋"], label: t("palette.hintClose") },
+						]}
 					/>
-				)}
-				<div
-					aria-label={flatList.length > 0 ? t("palette.results") : undefined}
-					// Grouped, the sticky header owns the top edge (its own top padding); `scroll-pt` keeps the row the
-					// arrows pick clear of it.
-					className={cx("omp-command-list min-h-0 flex-1 overflow-y-auto p-1.5", grouped && "scroll-pt-9 pt-0")}
-					id={listboxId}
-					ref={listRef}
-					// A listbox only while option rows render; the empty states are plain blocks.
-					role={flatList.length > 0 ? "listbox" : undefined}
-				>
-					{flatList.length === 0 &&
-						!loading &&
-						(workingItems.length === 0 ? (
-							<EmptyState icon={<Search />} size="sm" title={t("palette.noCommands")} />
-						) : (
-							<EmptyState icon={<Search />} size="sm" title={t("palette.noMatch")} />
-						))}
-
-					{grouped ? (
-						<>
-							{recentItems.length > 0 && (
-								<OptionGroup className="mb-1" icon={<History />} label={t("palette.recent")} sticky>
-									{recentItems.map(item => renderItem(item))}
-								</OptionGroup>
-							)}
-							{Array.from(grouped.entries()).map(([category, items]) => {
-								const Icon = CATEGORY_ICON[category];
-								return (
-									// Each group's header names its category and carries its icon once; one category icon on
-									// every row of a group read as the same icon for every command.
-									<OptionGroup
-										className="mb-1"
-										icon={<Icon />}
-										key={category}
-										label={t(`category.${category}`)}
-										sticky
-									>
-										{items.map(item => renderItem(item))}
-									</OptionGroup>
-								);
-							})}
-						</>
-					) : (
-						flatList.map(item =>
-							renderItem(item, submenu ? undefined : { categoryLabel: t(`category.${item.category}`) }),
-						)
-					)}
-				</div>
-				<KeyHints
-					hints={[
-						{ keys: ["↑", "↓"], label: t("palette.hintMove") },
-						{ keys: ["↵"], label: t("palette.hintRun") },
-						...(submenu ? [{ keys: ["←"], label: t("palette.hintBack") }] : []),
-						{ keys: ["⎋"], label: t("palette.hintClose") },
-					]}
+					<div aria-live="polite" className="sr-only" role="status">
+						{armedMessage}
+					</div>
+				</>
+			}
+			header={
+				<SearchField
+					controlSize="lg"
+					label={t("palette.searchLabel")}
+					listbox={{
+						id: listboxId,
+						activeId: flatList.length > 0 ? `${listboxId}-option-${activeIndex}` : undefined,
+					}}
+					onValueChange={value => {
+						setQuery(value);
+						resetSelection();
+					}}
+					placeholder={submenu ? t("palette.searchSubmenu", { name: submenu.label }) : t("palette.search")}
+					ref={inputRef}
+					value={query}
 				/>
-				<div aria-live="polite" className="sr-only" role="status">
-					{armedMessage}
-				</div>
-			</div>
-		</Modal>
+			}
+			headerLeading={
+				submenu && (
+					<Button
+						aria-label={`${t("palette.hintBack")}: ${submenu.label}`}
+						className="gap-1 px-1.5 text-(--sc-accent) hover:text-(--sc-accent)"
+						icon={<X aria-hidden />}
+						onClick={leaveSubmenu}
+						size="sm"
+						variant="ghost"
+					>
+						{submenu.label}
+					</Button>
+				)
+			}
+			headerTrailing={loading && <Spinner size="sm" />}
+			listboxId={listboxId}
+			listClassName={cx("omp-command-list min-h-0 flex-1 overflow-y-auto p-1.5", grouped && "scroll-pt-9 pt-0")}
+			listLabel={flatList.length > 0 ? t("palette.results") : undefined}
+			listRef={listRef}
+			onClose={submenu ? leaveSubmenu : close}
+			onKeyDown={onKeyDown}
+			open
+			showEsc={false}
+			showOptions={flatList.length > 0}
+			subHeader={
+				commandsError !== null && (
+					<RetryNotice
+						className="border-b border-(--sc-line) px-3.5 py-1.5"
+						failure={commandsError}
+						onRetry={refreshCommands}
+						retryIcon={undefined}
+					/>
+				)
+			}
+		>
+			{flatList.length === 0 && !loading && (
+				<EmptyState
+					icon={<Search />}
+					size="sm"
+					title={t(workingItems.length === 0 ? "palette.noCommands" : "palette.noMatch")}
+				/>
+			)}
+			{grouped ? (
+				<>
+					{recentItems.length > 0 && (
+						<OptionGroup className="mb-1" icon={<History />} label={t("palette.recent")} sticky>
+							{recentItems.map(item => renderItem(item))}
+						</OptionGroup>
+					)}
+					{Array.from(grouped.entries()).map(([category, items]) => {
+						const Icon = CATEGORY_ICON[category];
+						return (
+							<OptionGroup
+								className="mb-1"
+								icon={<Icon />}
+								key={category}
+								label={t(`category.${category}`)}
+								sticky
+							>
+								{items.map(item => renderItem(item))}
+							</OptionGroup>
+						);
+					})}
+				</>
+			) : (
+				flatList.map(item => renderItem(item, submenu ? undefined : t(`category.${item.category}`)))
+			)}
+		</PickerModal>
 	);
 }

@@ -1,55 +1,40 @@
 import { SearchX } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import type { RpcActiveTool, RpcActiveToolsResult } from "../../../shared/rpc-types";
 import { useT } from "../../lib/i18n";
 import { useTabRpc } from "../../lib/tab-rpc";
 import { useSessionStore } from "../../stores/session";
 import { useUiStore } from "../../stores/ui";
 import { AsyncSection, EmptyState, Modal, SearchField, SectionLabel } from "../common";
-import { groupToolsBySource } from "./tool-groups";
+import { groupToolsBySource, requireRpc, useSidecarLoader } from "./picker-shell";
 
-/**
- * Native /tools: every tool currently visible to the agent, grouped by
- * provenance (built-in factories, `mcp__` servers, the extension/custom-tool
- * path, plugins) with a search filter over names and descriptions.
- */
+/** Native /tools: active agent tools grouped by provenance with search filter. */
 export function ActiveToolsDialog() {
 	const tabRpc = useTabRpc();
 	const t = useT();
 	const sidecarReady = useSessionStore(state => state.status) === "ready";
 	const open = useUiStore(state => state.activeToolsOpen);
 	const close = useUiStore(state => state.closeActiveTools);
-	const [tools, setTools] = useState<RpcActiveTool[]>([]);
 	const [query, setQuery] = useState("");
-	const [loading, setLoading] = useState(false);
-	const [error, setError] = useState<string | null>(null);
 
-	const reload = useCallback(async (): Promise<void> => {
-		if (!sidecarReady) {
-			setError(t("common.notConnected"));
+	const {
+		data: loadedTools,
+		setData: setTools,
+		loading,
+		error,
+		retry,
+	} = useSidecarLoader<RpcActiveTool[]>({
+		open,
+		ready: sidecarReady,
+		notConnectedMessage: t("common.notConnected"),
+		failMessage: t("activeTools.error"),
+		onOpen: () => {
 			setTools([]);
-			return;
-		}
-		setLoading(true);
-		setError(null);
-		try {
-			const response = await tabRpc.getActiveTools();
-			if (response.success) setTools((response.data as RpcActiveToolsResult).tools);
-			else setError(response.error);
-		} catch (cause) {
-			setError(cause instanceof Error ? cause.message : String(cause));
-		} finally {
-			setLoading(false);
-		}
-	}, [sidecarReady, t, tabRpc.getActiveTools]);
-
-	useEffect(() => {
-		if (!open) return;
-		setTools([]);
-		setQuery("");
-		void reload();
-	}, [open, reload]);
-
+			setQuery("");
+		},
+		load: async () => requireRpc<RpcActiveToolsResult>(await tabRpc.getActiveTools()).tools,
+	});
+	const tools = loadedTools ?? [];
 	const groups = useMemo(() => groupToolsBySource(tools, query), [tools, query]);
 
 	return (
@@ -66,12 +51,20 @@ export function ActiveToolsDialog() {
 					className="py-8"
 					empty={tools.length === 0}
 					emptyLabel={t("activeTools.empty")}
-					error={error}
+					error={
+						error
+							? error.cause instanceof Error
+								? error.cause.message
+								: typeof error.cause === "object" && error.cause && "error" in error.cause
+									? String(error.cause.error)
+									: error.message
+							: null
+					}
 					errorTitle={t("activeTools.error")}
 					hasData={tools.length > 0}
 					loading={loading}
 					loadingLabel={t("activeTools.loading")}
-					onRetry={() => void reload()}
+					onRetry={retry}
 				>
 					{groups.length === 0 ? (
 						<EmptyState icon={<SearchX />} size="sm" title={t("activeTools.noMatch")} />
@@ -86,11 +79,11 @@ export function ActiveToolsDialog() {
 										{group.tools.map(tool => (
 											<div className="px-3 py-1.5" key={`${group.source}:${tool.name}`}>
 												<div className="font-mono text-sc-sm font-medium text-(--sc-text)">{tool.name}</div>
-												{tool.description ? (
+												{tool.description && (
 													<div className="mt-0.5 text-sc-sm break-words text-(--sc-text-muted)">
 														{tool.description}
 													</div>
-												) : null}
+												)}
 											</div>
 										))}
 									</div>
