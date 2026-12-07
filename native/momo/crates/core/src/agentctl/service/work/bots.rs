@@ -1061,6 +1061,7 @@ impl AgentControl {
     /// The context each bot chat's omp is handed (`BotContext`), sent only when it differs from the last one that
     /// omp took; a tab whose omp is not up forgets what it was sent, so its next omp is told again.
     async fn feed_bots(&self) {
+        crate::agentctl::service::sessions::queue::refresh_host_line();
         let state = self.host.state();
         let now = self.now();
         let bots: Vec<BotRecord> = self.bots().all().to_vec();
@@ -2936,6 +2937,8 @@ pub(super) fn bot_context(
             .map(|item| brief(item))
             .collect::<Vec<Value>>(),
         "live": live,
+        // The host's worker budget, memory and heavy slots, shared by every bot (`sessions::queue::host_line`).
+        "host": crate::agentctl::service::sessions::queue::host_line(),
         // Null = every host MCP server; a list = only those (`modes/bots.ts` drops and refuses the rest).
         "hostMcp": bot.host_mcp,
     })

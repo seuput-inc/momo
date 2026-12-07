@@ -52,6 +52,8 @@ pub struct OpenResult {
     pub tab_id: String,
     pub error: Option<String>,
     pub held: Option<String>,
+    /// Past the host's worker budget: what its queue line says (`sessions::queue`); it starts by itself later.
+    pub queued: Option<String>,
     pub notes: Vec<String>,
     pub worktree: Option<String>,
     pub started: bool,
@@ -1298,6 +1300,7 @@ impl AgentControl {
             started: args.message.is_some(),
             where_: None,
             held: receipt,
+            queued: None,
         })
     }
 
@@ -1331,11 +1334,11 @@ impl AgentControl {
     }
 
     /// `#openText`.
-    fn open_text(results: &[OpenResult]) -> String {
+    pub(in crate::agentctl::service) fn open_text(results: &[OpenResult]) -> String {
         let mut lines: Vec<String> = results
             .iter()
             .map(|result| {
-                if let Some(receipt) = &result.held {
+                if let Some(receipt) = result.held.as_ref().or(result.queued.as_ref()) {
                     return receipt.clone();
                 }
                 if result.tab_id.is_empty() {
@@ -1446,9 +1449,31 @@ impl AgentControl {
                 item.worktree = Some(WorktreeArg::Flag(true));
             }
         }
-        let results = self
-            .open_many(caller, tabs, &items, show.as_deref(), None)
-            .await?;
+        // The host's worker budget: what fits starts now, the rest waits in the host queue and starts by itself.
+        let admissions = self.admit_opens(caller, &items);
+        let starting: Vec<OpenOne> = items
+            .iter()
+            .zip(&admissions)
+            .filter(|(_, admission)| matches!(admission, super::queue::Admission::Now { .. }))
+            .map(|(item, _)| item.clone())
+            .collect();
+        let mut opened = if starting.is_empty() {
+            Vec::new()
+        } else {
+            self.open_many(caller, tabs, &starting, show.as_deref(), None)
+                .await?
+        }
+        .into_iter();
+        let results: Vec<OpenResult> = admissions
+            .into_iter()
+            .map(|admission| match admission {
+                super::queue::Admission::Now { .. } => opened.next().unwrap_or_default(),
+                super::queue::Admission::Queued(line) => OpenResult {
+                    queued: Some(line),
+                    ..OpenResult::default()
+                },
+            })
+            .collect();
         for (item, result) in items.iter().zip(&results) {
             if let Some(key) = item.item.as_deref()
                 && !result.tab_id.is_empty()
@@ -1457,10 +1482,9 @@ impl AgentControl {
             }
         }
         let text = Self::open_text(&results);
-        if results
-            .iter()
-            .all(|result| result.tab_id.is_empty() && result.held.is_none())
-        {
+        if results.iter().all(|result| {
+            result.tab_id.is_empty() && result.held.is_none() && result.queued.is_none()
+        }) {
             return fail(text);
         }
         Ok(text)
