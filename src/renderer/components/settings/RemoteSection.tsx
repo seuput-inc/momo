@@ -1,5 +1,5 @@
 import { Ban, Gauge, Monitor, MoreHorizontal, Pencil, Trash2 } from "lucide-react";
-import { useEffect, useId, useState } from "react";
+import { useEffect, useState } from "react";
 import type { RemoteState, TailnetComputer } from "../../../shared/ipc-types";
 import { compareVersions } from "../../../shared/version";
 import { useHostAppearanceStore } from "../../hooks/use-host-appearance";
@@ -8,7 +8,7 @@ import { useTimeAgos } from "../../lib/now-tick";
 import { loadMobileWeb, useMobileWebStore } from "../../stores/mobile-web";
 import { loadRemoteState, useRemoteStore } from "../../stores/remote";
 import { toastError } from "../../stores/toast";
-import { Badge, Banner, Button, ConfirmDialog, CopyButton, IconButton, Input, ListRow, MenuButton } from "../common";
+import { Badge, Banner, Button, ConfirmDialog, CopyButton, IconButton, ListRow, MenuButton } from "../common";
 import { LINK_BADGE } from "../remote/DeviceChip";
 import {
 	ConfirmNewDevicesRow,
@@ -18,7 +18,7 @@ import {
 	PeerLimitsDialog,
 	peerUsageLine,
 } from "./MobileWebDevices";
-import { SettingsRow, SettingsSection, SettingsSwitchRow } from "./SettingsLayout";
+import { SettingsInputRow, SettingsRow, SettingsSection, SettingsSwitchRow } from "./SettingsLayout";
 import { SettingsLoadGate, type Translate, useAsyncAction, useBusyAction, useConfirm, useDraftText } from "./shared";
 
 async function mutate(action: () => Promise<RemoteState>, failureTitle: string): Promise<void> {
@@ -148,27 +148,14 @@ function TailnetComputers({ ready }: { ready: boolean }) {
 
 function DeviceNameRow({ name }: { name: string }) {
 	const t = useT();
-	const inputId = useId();
 	const field = useDraftText(name, value => {
 		const next = value.trim();
 		if (!next || next === name) return field.setDraft(name);
 		void mutate(() => window.omp.remote.setDeviceName(next), t("remote.host.renameFailed"));
 	});
 	return (
-		<SettingsRow
-			control={
-				<Input
-					controlSize="sm"
-					id={inputId}
-					maxLength={64}
-					onBlur={field.onBlur}
-					onChange={e => field.setDraft(e.target.value)}
-					onFocus={field.onFocus}
-					onKeyDown={field.onKeyDown}
-					value={field.draft}
-				/>
-			}
-			htmlFor={inputId}
+		<SettingsInputRow
+			input={{ ...field.inputProps, controlSize: "sm", maxLength: 64 }}
 			label={t("remote.host.name")}
 		/>
 	);

@@ -1,24 +1,19 @@
-import { cx, extractImageDataUrl, resultDetails, resultText } from "../../../lib/format";
+import { extractImageDataUrl, resultDetails, resultText } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
 import { MarkdownRenderer } from "../../../lib/markdown";
 import { ZoomableImage } from "../../common";
 import type { ToolRendererProps } from "../ToolCard";
 import { JsonTree, parseJsonOutput } from "./JsonTree";
-import { metaTruncation, stripGeneratedOutputNotice, TruncationNote } from "./output-meta";
+import { stripMetaTruncation, TruncationNote } from "./output-meta";
 import { ToolTextPreview } from "./ToolTextPreview";
-
-/**
- * Argument keys stock never shows (pi-coding-agent `ui/tools/args.ts` HIDDEN_KEYS): the intent and the streaming
- * buffer.
- */
-const HIDDEN_ARG_KEYS: Record<string, true> = { i: true, __partialJson: true };
+import { effectiveResultFallback, HIDDEN_TOOL_ARG_KEYS, ToolDetails, ToolSectionHeading } from "./tool-frame";
 
 /** String past this length (or multiline) folds behind a disclosure row. */
 const INLINE_VALUE_MAX_CHARS = 120;
 
 /** Arguments as the card shows them: without stock's hidden keys. */
 export function visibleToolArgs(args: Record<string, unknown>): Record<string, unknown> {
-	return Object.fromEntries(Object.entries(args).filter(([key]) => !HIDDEN_ARG_KEYS[key]));
+	return Object.fromEntries(Object.entries(args).filter(([key]) => !HIDDEN_TOOL_ARG_KEYS[key]));
 }
 
 /**
@@ -99,54 +94,34 @@ export function ToolResultBody({ text, isError, markdown }: { text: string; isEr
 	return <ToolTextPreview text={output} />;
 }
 
-function SectionLabel({ children, error }: { children: string; error?: boolean }) {
-	return (
-		<div
-			className={cx(
-				"mb-0.5 text-omp-xxs font-semibold uppercase tracking-wider",
-				error ? "text-[var(--sc-danger)]" : "text-[var(--sc-text-subtle)]",
-			)}
-		>
-			{children}
-		</div>
-	);
-}
-
-/**
- * Fallback renderer for tools without their own card (checkpoint, rewind,
- * context notes, skills, extensions), after stock pi-coding-agent
- * `ui/tools/default.tsx`: arguments without the intent, the result body
- * (JSON tree / text / `(no output)`), the truncation notice from
- * `details.meta`. Stock hides `details`; here they fold one click down.
- */
-export function GenericRenderer({ args, result, isError, isPartial, partialResult }: ToolRendererProps) {
+export function GenericRenderer(props: ToolRendererProps) {
+	const { args, isError, isPartial } = props;
 	const t = useT();
-	const effective = isPartial && partialResult != null ? partialResult : result;
+	const effective = effectiveResultFallback(props);
 	// Image-only results render as images instead of dumping base64 as text.
 	const image = extractImageDataUrl(effective);
 	const details = resultDetails(effective);
-	const truncation = metaTruncation(details);
-	const body = truncation ? stripGeneratedOutputNotice(resultText(effective)) : resultText(effective);
+	const { body, truncation } = stripMetaTruncation(resultText(effective), details);
 	const shownArgs = visibleToolArgs(args);
 	const shownDetails = details ? Object.fromEntries(Object.entries(details).filter(([key]) => key !== "meta")) : {};
 	return (
 		<div className="flex flex-col gap-1.5">
 			{Object.keys(shownArgs).length > 0 && (
 				<div>
-					<SectionLabel>{t("tools.generic.args")}</SectionLabel>
+					<ToolSectionHeading>{t("tools.generic.args")}</ToolSectionHeading>
 					<KeyValueView value={shownArgs} />
 				</div>
 			)}
 			{effective != null && (
 				<div>
-					<SectionLabel error={isError}>
+					<ToolSectionHeading className={isError ? "text-(--sc-danger)" : undefined}>
 						{isPartial ? t("tools.generic.partialResult") : t("tools.generic.result")}
-					</SectionLabel>
+					</ToolSectionHeading>
 					{image ? (
 						<ZoomableImage
 							src={image}
 							alt={t("tools.image.alt")}
-							className="max-h-72 rounded-(--sc-radius-md) border border-[var(--sc-line)] object-contain"
+							className="max-h-72 rounded-(--sc-radius-md) border border-(--sc-line) object-contain"
 						/>
 					) : (
 						<ToolResultBody isError={isError} text={body} />
@@ -155,14 +130,9 @@ export function GenericRenderer({ args, result, isError, isPartial, partialResul
 				</div>
 			)}
 			{Object.keys(shownDetails).length > 0 && (
-				<details className="group/details">
-					<summary className="cursor-pointer list-none text-omp-xxs font-semibold uppercase tracking-wider text-[var(--sc-text-subtle)] transition-colors hover:text-[var(--sc-text)]">
-						{t("tools.generic.details")}
-					</summary>
-					<div className="mt-1">
-						<KeyValueView value={shownDetails} />
-					</div>
-				</details>
+				<ToolDetails summary={t("tools.generic.details")}>
+					<KeyValueView value={shownDetails} />
+				</ToolDetails>
 			)}
 		</div>
 	);
