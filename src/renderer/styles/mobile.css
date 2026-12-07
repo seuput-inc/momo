@@ -342,11 +342,22 @@ html[data-input="touch"] [data-choice-list] {
 	--hit-gap-y: 4px;
 }
 
-/* A file card's place and menu buttons sit 10 px apart on touch, each reaching half of it (36 px targets). */
+/* A file card's place and menu buttons sit 10 px apart on touch, each reaching half of it (36 px targets).
+   Compact file chips use inline 16 px icons spaced 8 px apart with vertical room between wrapped rows. */
 html[data-input="touch"] .omp-file-card-actions {
 	gap: 10px;
 	--hit-gap-x: 10px;
 	--hit-gap-y: 6px;
+}
+
+html[data-input="touch"] .omp-file-card[data-shape="row"] .omp-file-card-actions {
+	gap: 8px;
+	--hit-gap-x: 8px;
+	--hit-gap-y: 6px;
+}
+
+html[data-input="touch"] :is(.omp-chat-media-list, .omp-prompt-files) {
+	gap: var(--sc-space-2);
 }
 
 /* ── Phone density: smaller and denser than the desktop, like a phone chat app ────────────────────────────── */
@@ -405,18 +416,21 @@ html[data-shell="phone"] .omp-file-card-view {
 	aspect-ratio: 2 / 1;
 }
 
-/* A phone stacks the files a prompt attached or a reply names one per line: each takes the column's width, so a long
-   name keeps more than its first syllables beside the 44 px reach of its two buttons (a 240 px card left it 148 px and
-   a blank strip beside it), at a lower preview that keeps the stack about as tall as before. */
-html[data-shell="phone"] :is(.omp-chat-media-list, .omp-prompt-files) > .omp-file-card {
+/* On a phone, preview cards fill the column with a lower 5/2 frame; files without a preview stay compact
+   inline chips (`data-shape="row"`) that flow naturally across rows. */
+html[data-shell="phone"] :is(.omp-chat-media-list, .omp-prompt-files) > .omp-file-card[data-shape="card"] {
 	width: 100%;
 }
 
-html[data-shell="phone"] :is(.omp-chat-media-list, .omp-prompt-files) > .omp-file-card .omp-file-card-view {
+html[data-shell="phone"] :is(.omp-chat-media-list, .omp-prompt-files) > .omp-file-card[data-shape="card"] .omp-file-card-view {
 	aspect-ratio: 5 / 2;
 }
 
-html[data-shell="phone"] .omp-file-card[data-shape="row"],
+html[data-shell="phone"] .omp-file-card[data-shape="row"] {
+	max-width: 100%;
+	padding-block: var(--sc-space-1);
+}
+
 html[data-shell="phone"] .omp-file-card:not([data-shape="row"]) .omp-file-card-foot {
 	padding-block: var(--sc-space-1);
 }
