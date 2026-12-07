@@ -1,6 +1,6 @@
 /** Every account of the selected provider, beside the summary or in its place on narrow screens. */
 import { ChevronLeft, Power } from "lucide-react";
-import type { UsageEntry } from "../../../shared/usage-overview";
+import { isSuppressedTransientFailure, type UsageEntry } from "../../../shared/usage-overview";
 import { cx, formatSpan } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { useNowTick } from "../../lib/now-tick";
@@ -105,7 +105,7 @@ function AccountDetail({
 				: t("usageView.accounts.updated", { time: formatSpan(now - read) });
 	const state = entryStateText(entry, t, off);
 	const failure =
-		entry.state.state === "refresh_failed" && entry.state.message
+		entry.state.state === "refresh_failed" && !isSuppressedTransientFailure(entry) && entry.state.message
 			? failureText(entry.state.message, providerName, t)
 			: null;
 	return (
