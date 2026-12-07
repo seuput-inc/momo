@@ -419,7 +419,9 @@ async fn an_open_without_a_model_spreads_over_the_worker_pool_round_robin() {
     // Settings › Orchestration's worker pool is [A, B, C]: three opens that name no model take slots 0, 1 and 2 of the
     // worker role (main picks pool[slot % len], `workerSelection`), never the caller's model three times. An explicit
     // `worker` shares the same rotation; a `design` open has its own.
-    let (control, asked) = rig(79_314, vec![tab("a", "/s/a.jsonl")], json!({}), {
+    let mut tabs = vec![tab("a", "/s/a.jsonl")];
+    tabs.extend((1..=6).map(|n| tab(&format!("c{n}"), &format!("/s/c{n}.jsonl"))));
+    let (control, asked) = rig(79_314, tabs, json!({}), {
         let spawned = Mutex::new(0);
         move |method, args| match method {
             "spawn" => {

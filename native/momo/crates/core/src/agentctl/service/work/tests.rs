@@ -2622,37 +2622,43 @@ fn routes_and_models(asked: &Asked) -> (Vec<Value>, Vec<Value>, Vec<Value>) {
 async fn a_bot_chats_item_open_goes_to_the_role_pool_even_with_a_bot_model() {
     // The bot has a model of its own and its chat runs on another: an item opened with no model still asks for the
     // worker pool, one with `design` the design pool, and neither gets a `set_model` to the bot's or the chat's model.
-    let root = Scratch::new();
-    let (control, asked, bot) = ada(&root, Mails::default(), opens_work1).await;
-    control
-        .bots()
-        .change(&bot, |board| board.model = Some("host/pinned".into()));
-    for title in ["Build", "Draw"] {
+    for (open, role) in [
+        (json!({ "item": "1", "message": "build it" }), "worker"),
+        (
+            json!({ "item": "1", "message": "draw it", "model": "design" }),
+            "design",
+        ),
+    ] {
+        let root = Scratch::new();
+        let receiver = Arc::new(Mutex::new(None));
+        let (control, asked, bot) = ada(
+            &root,
+            Mails::default(),
+            bot_flow::worker_main(receiver.clone()),
+        )
+        .await;
+        *receiver.lock().unwrap() = Some(control.clone());
+        control
+            .bots()
+            .change(&bot, |board| board.model = Some("host/pinned".into()));
         let added = control
             .run(
                 "bot1",
                 "momo_item",
-                json!({"action":"add","title":title}),
+                json!({"action":"add","title":"Task"}),
                 None,
             )
             .await;
         assert!(!added.is_error, "{}", added.text);
-    }
-    for open in [
-        json!({ "item": "1", "message": "build it" }),
-        json!({ "item": "2", "message": "draw it", "model": "design" }),
-    ] {
         let opened = control.run("bot1", "momo_session_open", open, None).await;
         assert!(!opened.is_error, "{}", opened.text);
+        let (checked, spawned, models) = routes_and_models(&asked);
+        let expected = vec![json!({"role":role,"slot":0})];
+        assert_eq!(checked, expected);
+        assert_eq!(spawned, expected);
+        assert!(models.is_empty(), "{models:?}");
+        receiver.lock().unwrap().take();
     }
-    let (checked, spawned, models) = routes_and_models(&asked);
-    let expected = vec![
-        json!({"role":"worker","slot":0}),
-        json!({"role":"design","slot":0}),
-    ];
-    assert_eq!(checked, expected);
-    assert_eq!(spawned, expected);
-    assert!(models.is_empty(), "{models:?}");
 }
 
 #[tokio::test]
