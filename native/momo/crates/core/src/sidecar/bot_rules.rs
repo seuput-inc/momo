@@ -402,6 +402,8 @@ mod tests {
             "status: \"planned\", linking dependencies with `after`",
             "Immediate board sync on worker done",
             "call `momo_item done` in that same turn",
+            "Stalled worker notice",
+            "read it with momo_session_read",
             "Unmerged worktrees/branches with unmerged commits are protected and NOT deleted while unmerged",
         ] {
             assert!(text.contains(required), "missing rule: {required}");

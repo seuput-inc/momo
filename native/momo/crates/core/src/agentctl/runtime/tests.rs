@@ -1735,3 +1735,90 @@ async fn an_unmarked_schedule_into_a_bot_s_home_chat_fails_safe_and_a_marked_ord
     control.host.port().close();
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// A worker whose turn shows no step for half an hour is told to its opener once, as a mail that starts the opener's
+/// turn with what to check; a step makes it count as moving again, and its turn's end ends the watch.
+#[tokio::test]
+async fn a_worker_without_a_step_for_half_an_hour_is_told_to_its_opener_once() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    const MIN: u64 = 60_000;
+    let t0: u64 = 1_800_000_000_000;
+    let clock_ms = Arc::new(AtomicU64::new(t0));
+    let read = clock_ms.clone();
+    let clock: crate::agentctl::journal::Clock =
+        Arc::new(move || read.load(Ordering::Relaxed) as f64);
+    let mut kid = tab("kid", "/s/kid.jsonl");
+    kid["title"] = json!("#152 zombie fix");
+    kid["busy"] = json!(true);
+    kid["autoClosable"] = json!(true);
+    kid["busySince"] = json!(t0 as f64);
+    let mut st = state(vec![tab("boss", "/s/boss.jsonl"), kid]);
+    st["parents"] = json!({ "kid": { "callerTabId": "boss" } });
+    let (port, lines) = port_for(7_450, st);
+    let told = play_main(port.clone(), lines, |method, _| match method {
+        "mail" => Ok(json!({ "duplicate": false })),
+        other => Err(format!("no {other}")),
+    });
+    let control = AgentControl::new(
+        port,
+        Caps::default(),
+        &Files::default(),
+        Tuning::default(),
+        clock,
+    )
+    .unwrap();
+    let runtime = start(
+        control.clone(),
+        7_450,
+        RuntimeConfig {
+            sweep_ms: 0,
+            ..RuntimeConfig::default()
+        },
+    );
+    let mut busy = activity(ActivityKind::Busy, "kid", None);
+    busy.parent = Some("boss".to_owned());
+    runtime.activity(busy);
+
+    let at = |minutes: u64| clock_ms.store(t0 + minutes * MIN, Ordering::Relaxed);
+    at(29);
+    let _ = control.auto_close("boss").await;
+    settle().await;
+    assert!(told_of(&told, "mail").is_empty(), "29 min is no stall");
+
+    at(31);
+    let _ = control.auto_close("boss").await;
+    settle().await;
+    let mails = told_of(&told, "mail");
+    assert_eq!(mails.len(), 1);
+    assert_eq!(mails[0]["tabId"], "boss");
+    assert_eq!(mails[0]["delivery"]["triggerTurn"], true);
+    let text = mails[0]["content"].as_str().unwrap();
+    assert!(text.contains("from=\"kid\""), "{text}");
+    assert!(text.contains("kind=\"blocked\""), "{text}");
+    assert!(text.contains("#152 zombie fix"), "{text}");
+    assert!(text.contains("no activity for 31 min"), "{text}");
+    assert!(text.contains("momo_session_read"), "{text}");
+    // Told once per stall.
+    at(45);
+    let _ = control.auto_close("boss").await;
+    settle().await;
+    assert_eq!(told_of(&told, "mail").len(), 1);
+
+    // It moved (a tool call): a new silence of half an hour is told again.
+    let mut step = activity(ActivityKind::Step, "kid", None);
+    step.parent = Some("boss".to_owned());
+    runtime.activity(step);
+    at(45 + 29);
+    let _ = control.auto_close("boss").await;
+    settle().await;
+    assert_eq!(told_of(&told, "mail").len(), 1);
+    at(45 + 30);
+    let _ = control.auto_close("boss").await;
+    settle().await;
+    assert_eq!(told_of(&told, "mail").len(), 2);
+
+    // Its turn ended: nothing is watched.
+    runtime.activity(activity(ActivityKind::Idle, "kid", Some(("stop", None))));
+    assert!(control.mem().stepped_at.is_empty());
+    control.host.port().close();
+}

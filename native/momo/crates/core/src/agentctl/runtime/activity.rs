@@ -74,6 +74,12 @@ impl Runtime {
                 .flatten()
         });
         self.wake_activity(&activity);
+        // A running turn's sign of life, for the stall notice to its opener (`rules::child_watch`, `Tell::Stalled`).
+        match activity.kind {
+            ActivityKind::Busy | ActivityKind::Step => self.control.note_step(tab, true),
+            ActivityKind::Idle | ActivityKind::Released => self.control.note_step(tab, false),
+            ActivityKind::Ask | ActivityKind::AskClosed => {}
+        }
         // A running child moved on: the next live read takes its step and cost; nothing else changed.
         if activity.kind == ActivityKind::Step {
             if parent.is_some() {

@@ -957,6 +957,39 @@ mod child_watch {
     }
 
     #[test]
+    fn a_running_turn_without_a_step_is_told_once_per_silence_and_never_while_it_waits_on_its_opener()
+     {
+        const MIN: f64 = 60_000.0;
+        let running = |now: f64, quiet: f64| WatchFacts {
+            phase: Phase::Running,
+            quiet_ms: Some(quiet),
+            stall_note_ms: 30.0 * MIN,
+            ..facts(now)
+        };
+        let mut watch = ChildWatch::default();
+        assert!(watch.step(&running(29.0 * MIN, 29.0 * MIN)).is_empty());
+        assert_eq!(
+            watch.step(&running(31.0 * MIN, 31.0 * MIN)),
+            vec![Tell::Stalled { minutes: 31 }]
+        );
+        assert!(watch.step(&running(40.0 * MIN, 40.0 * MIN)).is_empty());
+        // A step at 41 min: the silence after it is a new one.
+        assert_eq!(
+            watch.step(&running(71.0 * MIN, 30.0 * MIN)),
+            vec![Tell::Stalled { minutes: 30 }]
+        );
+        // Waiting on its opener's answer is no stall.
+        let mut watch = ChildWatch::default();
+        let mut waiting = running(60.0 * MIN, 60.0 * MIN);
+        waiting.question = Some("card:r1".into());
+        assert!(
+            !watch
+                .step(&waiting)
+                .contains(&Tell::Stalled { minutes: 60 })
+        );
+    }
+
+    #[test]
     fn a_failed_turn_nothing_retries_is_told_once_after_it_held() {
         let mut watch = ChildWatch::default();
         let failed = |now| WatchFacts {
