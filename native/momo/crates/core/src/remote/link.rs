@@ -266,6 +266,7 @@ impl Conn {
             },
             sender: Sender { sealer, outgoing },
             listening: options.listen,
+            router: None,
             traffic: options.traffic,
             tap: false,
             closing: None,
@@ -302,6 +303,9 @@ pub enum Command {
         context: bool,
     },
     Listen,
+    /// Frames the core reads itself go to `router` first (a device's link: the core's request map and its tabs'
+    /// `tab.event`); what it declines goes to main. Delivers from now on, as `Listen` does.
+    Route(Router),
     Check {
         window: Duration,
         /// Told whether a frame came in time (core-side callers: a reconnecting client's wake); a link that ends first
@@ -311,6 +315,9 @@ pub enum Command {
     Close,
     Destroy(Reason),
 }
+
+/// Reads a delivered frame (its `t`, its JSON) before main; true when the core took it.
+pub type Router = std::sync::Arc<dyn Fn(&str, &[u8]) -> bool + Send + Sync>;
 
 /// A link's handle and the queue its task will read.
 pub fn channel() -> (Link, mpsc::UnboundedReceiver<Command>) {
@@ -327,6 +334,13 @@ pub struct Link {
 impl Link {
     pub fn command(&self, command: Command) {
         let _ = self.commands.send(command);
+    }
+
+    /// A link whose commands the test reads instead of a socket.
+    #[cfg(test)]
+    pub(crate) fn detached() -> (Link, mpsc::UnboundedReceiver<Command>) {
+        let (commands, read) = mpsc::unbounded_channel();
+        (Link { commands }, read)
     }
 }
 
@@ -387,6 +401,7 @@ struct Task {
     reader: Reader,
     sender: Sender,
     listening: bool,
+    router: Option<Router>,
     traffic: Option<TrafficOptions>,
     tap: bool,
     /// When a graceful close gives up on the peer.
@@ -442,6 +457,14 @@ impl Task {
                     }
                     Some(Command::Tap) => self.tap = true,
                     Some(Command::Deflate { context }) => self.sender.outgoing.deflate(context),
+                    Some(Command::Route(router)) => {
+                        self.router = Some(router);
+                        if !self.listening {
+                            self.listening = true;
+                            self.last_received = Instant::now();
+                            ping.reset();
+                        }
+                    }
                     Some(Command::Listen) => {
                         if !self.listening {
                             self.listening = true;
@@ -547,6 +570,10 @@ impl Task {
                     }
                 }
                 "pong" => self.wire(false, wire_bytes, Some("pong")),
+                kind if self
+                    .router
+                    .as_ref()
+                    .is_some_and(|router| router(kind, &json)) => {}
                 _ => self.events.send_bin(
                     "remote.message",
                     &LinkRef {

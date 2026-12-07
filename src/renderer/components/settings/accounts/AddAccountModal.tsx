@@ -295,12 +295,34 @@ export function AddAccountModal({
 	const activeCliProbe = probe?.clis.find(item => ipcBackendsEqual(item.backend, selectedBackend));
 	const needsBaseUrl = selectedBackend.kind === "direct_api" && selectedBackend.provider === "open_ai_compatible";
 
-	const submitCli = async (mode: "fresh_login" | "import_host") => {
+	const finishAdded = (account: RegisteredAccount) => {
+		toast({
+			variant: "success",
+			message: t("accounts.wizard.added", { label: accountDisplayIdentity(account, accounts, t) }),
+		});
+		onAdded?.(account.id);
+		onClose();
+	};
+	const runSubmit = async (body: () => Promise<void>) => {
 		setSubmitting(true);
-		setAnswered(false);
 		setError(null);
-		const resolvedLabel = ipcBackendDisplayName(selectedBackend);
 		try {
+			await body();
+		} catch (cause) {
+			setError(cause instanceof Error ? cause.message : String(cause));
+		} finally {
+			setSubmitting(false);
+		}
+	};
+	const finishResult = (res: { ok: boolean; account?: RegisteredAccount | null; error?: string | null }) => {
+		if (res.ok && res.account) finishAdded(res.account);
+		else setError(res.error ?? t("accounts.wizard.addFailed"));
+	};
+
+	const submitCli = (mode: "fresh_login" | "import_host") => {
+		setAnswered(false);
+		const resolvedLabel = ipcBackendDisplayName(selectedBackend);
+		return runSubmit(async () => {
 			const flow = activeFlow.current;
 			const res = await addCliStart(
 				renew
@@ -349,17 +371,8 @@ export function AddAccountModal({
 				);
 				return;
 			}
-			toast({
-				variant: "success",
-				message: t("accounts.wizard.added", { label: accountDisplayIdentity(res.account, accounts, t) }),
-			});
-			onAdded?.(res.account.id);
-			onClose();
-		} catch (cause) {
-			setError(cause instanceof Error ? cause.message : String(cause));
-		} finally {
-			setSubmitting(false);
-		}
+			finishAdded(res.account);
+		});
 	};
 
 	const submitApi = async () => {
@@ -371,58 +384,21 @@ export function AddAccountModal({
 			setError(t("accounts.wizard.baseUrlRequired"));
 			return;
 		}
-		setSubmitting(true);
-		setError(null);
-		try {
-			const res = renew
-				? await updateAccount({ id: renew.id, apiKey: apiKey.trim() })
-				: await addApi({
-						backend: selectedBackend,
-						label: ipcBackendDisplayName(selectedBackend),
-						apiKey: apiKey.trim(),
-						customBaseUrl: customBaseUrl.trim() || null,
-					});
-			if (!res.ok || !res.account) {
-				setError(res.error ?? t("accounts.wizard.addFailed"));
-				return;
-			}
-			toast({
-				variant: "success",
-				message: t("accounts.wizard.added", { label: accountDisplayIdentity(res.account, accounts, t) }),
-			});
-			onAdded?.(res.account.id);
-			onClose();
-		} catch (cause) {
-			setError(cause instanceof Error ? cause.message : String(cause));
-		} finally {
-			setSubmitting(false);
-		}
+		await runSubmit(async () =>
+			finishResult(
+				renew
+					? await updateAccount({ id: renew.id, apiKey: apiKey.trim() })
+					: await addApi({
+							backend: selectedBackend,
+							label: ipcBackendDisplayName(selectedBackend),
+							apiKey: apiKey.trim(),
+							customBaseUrl: customBaseUrl.trim() || null,
+						}),
+			),
+		);
 	};
 
-	const submitOmp = async () => {
-		setSubmitting(true);
-		setError(null);
-		try {
-			const res = await addOmp({
-				label: "OMP",
-				mode: ompMode,
-			});
-			if (!res.ok || !res.account) {
-				setError(res.error ?? t("accounts.wizard.addFailed"));
-				return;
-			}
-			toast({
-				variant: "success",
-				message: t("accounts.wizard.added", { label: accountDisplayIdentity(res.account, accounts, t) }),
-			});
-			onAdded?.(res.account.id);
-			onClose();
-		} catch (cause) {
-			setError(cause instanceof Error ? cause.message : String(cause));
-		} finally {
-			setSubmitting(false);
-		}
-	};
+	const submitOmp = () => runSubmit(async () => finishResult(await addOmp({ label: "OMP", mode: ompMode })));
 
 	return (
 		<Modal

@@ -45,6 +45,34 @@ describe.skipIf(!stockSource("pi-ai", "utils/schema/json-schema-validator.ts"))(
 			expect(verdicts.disagree).toEqual([]);
 			expect(verdicts.example).toEqual([]);
 		});
+
+		it("take Momo's display components and refuse what their schema does not allow", () => {
+			const validator = stockSource("pi-ai", "utils/schema/json-schema-validator.ts");
+			const paths = runStock<{ ok: unknown[]; refused: string[] }>(`
+			import { checkA2uiMessages } from ${JSON.stringify(resolve("resources/gui-bridge/modes/a2ui-core.ts"))};
+			import { validateJsonSchemaValue } from ${JSON.stringify(validator)};
+			const surface = components => [{ version: "1.0", createSurface: { surfaceId: "s", catalogId: "https://github.com/seuput-inc/momo/a2ui/v1", components } }];
+			const ok = checkA2uiMessages(surface([
+				{ id: "root", component: "Column", children: ["b", "p", "s", "t", "c", "n"] },
+				{ id: "b", component: "Badge", label: "Shipped", tone: "success" },
+				{ id: "p", component: "Progress", value: { "@path": "/done" }, max: 8, label: "Tests" },
+				{ id: "s", component: "Stat", label: "Builds", value: "1,204", delta: "+12%", tone: "success" },
+				{ id: "t", component: "Table", columns: [{ key: "a", label: "A", align: "end" }], rows: [{ a: 1 }], compact: true },
+				{ id: "c", component: "Code", code: "bun run build", language: "bash", copyable: false },
+				{ id: "n", component: "Callout", tone: "tip", title: "Tip", body: "Run it twice." },
+			]), validateJsonSchemaValue);
+			const refused = [
+				{ id: "root", component: "Badge", label: "x", tone: "pink" },
+				{ id: "root", component: "Progress", value: 1, max: 0 },
+				{ id: "root", component: "Table", columns: [{ key: "a", label: "A", align: "left" }], rows: [] },
+				{ id: "root", component: "Table", columns: [], rows: [] },
+				{ id: "root", component: "Callout", tone: "note", body: "x" },
+			].map(component => checkA2uiMessages(surface([component]), validateJsonSchemaValue).length > 0 ? "refused" : component.component);
+			console.log(JSON.stringify({ ok, refused }));
+		`);
+			expect(paths.ok).toEqual([]);
+			expect(paths.refused).toEqual(["refused", "refused", "refused", "refused", "refused"]);
+		});
 	},
 );
 

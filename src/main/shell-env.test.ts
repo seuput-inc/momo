@@ -692,7 +692,7 @@ describe("SidecarManager spawn env", () => {
 			tempDir,
 			`${loggingBridgeOmp(logPath)}\nfs.writeFileSync(${JSON.stringify(envPath)}, JSON.stringify({ mode: process.env.MOMO_ACCOUNT_ROTATION ?? null, ledger: process.env.MOMO_ACCOUNT_ROTATION_STATE ?? null }));`,
 		);
-		let mode: AccountRotationMode = "even";
+		let mode: AccountRotationMode = "drain";
 		const ledger = path.join(tempDir, "account-rotation.json");
 		const sidecar = new SidecarManager({
 			accountId: testOmpAccountId,
@@ -708,13 +708,13 @@ describe("SidecarManager spawn env", () => {
 		const rotationRequests = () => bridgeRequests(logPath, "account_rotation_set");
 		try {
 			sidecar.start();
-			await expect.poll(rotationRequests, { timeout: 5_000, interval: 25 }).toEqual([{ mode: "even" }]);
-			expect(JSON.parse(await fs.readFile(envPath, "utf8"))).toEqual({ mode: "even", ledger });
+			await expect.poll(rotationRequests, { timeout: 5_000, interval: 25 }).toEqual([{ mode: "drain" }]);
+			expect(JSON.parse(await fs.readFile(envPath, "utf8"))).toEqual({ mode: "drain", ledger });
 			mode = "quota";
 			sidecar.syncAccountRotation();
 			await expect
 				.poll(rotationRequests, { timeout: 5_000, interval: 25 })
-				.toEqual([{ mode: "even" }, { mode: "quota" }]);
+				.toEqual([{ mode: "drain" }, { mode: "quota" }]);
 		} finally {
 			sidecar.dispose();
 			await fs.rm(tempDir, RM_TEMP);

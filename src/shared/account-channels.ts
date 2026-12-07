@@ -124,6 +124,8 @@ export function ipcBackendsEqual(
 /** Zero-dependency default orchestration config for first-screen stores (no `zod/mini` import). */
 export function emptyOrchestrationConfig() {
 	return {
+		rotateOnUsageLimit: true,
+		rotationStrategy: "quota" as "quota" | "drain",
 		defaultCoordinator: null,
 		worker: null,
 		review: null,

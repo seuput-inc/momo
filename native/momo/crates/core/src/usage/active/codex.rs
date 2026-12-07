@@ -4,19 +4,17 @@
 //! weekly window) gets that cap as its monthly window, as Orca and Codex's app-server draw it.
 
 use std::future::Future;
-use std::path::PathBuf;
-use std::time::Duration;
+use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
 use super::codex_oauth::{self, CodexEnsureOutcome};
+use super::oauth;
 use super::{HttpAnswer, Outcome, Target};
 use crate::usage::model::{Reading, UsagePlan, UsageSource, UsageWindow, WindowKind, WindowStatus};
 use crate::usage::normalize::{account_tier, codex_reading, parse_plan};
 
 const USAGE_URL: &str = "https://chatgpt.com/backend-api/wham/usage";
-/// Short backoff before retrying a transient network/5xx error on the usage endpoint.
-const USAGE_TRANSIENT_RETRY_MS: &[u64] = &[500];
 
 /// The ChatGPT sign-in in a Codex `auth.json`; `None` for an API-key login.
 #[derive(Clone, PartialEq)]
@@ -63,11 +61,7 @@ fn monthly_window(body: &Value) -> Option<UsageWindow> {
         used: Some(used),
         resets_at_ms: super::reset_ms(limit.get("reset_at")),
         duration_ms: Some(MONTH_MS),
-        status: if used >= 1.0 {
-            WindowStatus::Exhausted
-        } else {
-            WindowStatus::Ok
-        },
+        status: WindowStatus::from_used(used),
         group: None,
     })
 }
@@ -194,54 +188,26 @@ pub(crate) fn classify_with_retry_after(
 
 /// The account's `CODEX_HOME`: its isolated home, else this computer's (`$CODEX_HOME`, `~/.codex`).
 fn codex_home(target: &Target) -> Option<PathBuf> {
-    target
+    let explicit = target
         .env
         .get("CODEX_HOME")
         .filter(|dir| !dir.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("CODEX_HOME")
-                .filter(|dir| !dir.is_empty())
-                .map(PathBuf::from)
-        })
-        .or_else(|| super::home_dir().map(|home| home.join(".codex")))
+        .map(Path::new);
+    codex_oauth::codex_home_dir(explicit)
 }
 
 fn outcome_from_ensure(outcome: CodexEnsureOutcome) -> Result<Tokens, Box<Outcome>> {
     match outcome {
         CodexEnsureOutcome::Ready(tokens) => Ok(tokens),
         // An API-key login, or none: Codex has no plan windows to read for it.
-        CodexEnsureOutcome::Missing => Err(Box::new(Outcome::Skipped)),
+        CodexEnsureOutcome::Missing | CodexEnsureOutcome::Unknown => {
+            Err(Box::new(Outcome::Skipped))
+        }
         CodexEnsureOutcome::RateLimited(retry_after_ms) => {
             Err(Box::new(Outcome::rate_limited_for(retry_after_ms)))
         }
         CodexEnsureOutcome::Transient(code) => Err(Box::new(Outcome::failed(code))),
         CodexEnsureOutcome::AuthExpired(code) => Err(Box::new(Outcome::signed_out(code))),
-    }
-}
-
-async fn get_usage_with_retry<Get, GetFut>(
-    tokens: &Tokens,
-    retry_ms: &[u64],
-    get: &Get,
-) -> Result<HttpAnswer, String>
-where
-    Get: Fn(Tokens) -> GetFut,
-    GetFut: Future<Output = Result<HttpAnswer, String>>,
-{
-    let mut attempt = 0usize;
-    loop {
-        let answer = get(tokens.clone()).await;
-        let transient = match &answer {
-            Ok(ans) => (500..600).contains(&ans.status),
-            Err(_) => true,
-        };
-        if transient && let Some(&delay_ms) = retry_ms.get(attempt) {
-            attempt += 1;
-            tokio::time::sleep(Duration::from_millis(delay_ms)).await;
-            continue;
-        }
-        return answer;
     }
 }
 
@@ -258,55 +224,22 @@ where
     Get: Fn(Tokens) -> GetFut,
     GetFut: Future<Output = Result<HttpAnswer, String>>,
 {
-    let tokens = match outcome_from_ensure(ensure(None).await) {
-        Ok(tokens) => tokens,
-        Err(outcome) => return *outcome,
-    };
-    let answer = get_usage_with_retry(&tokens, retry_ms, &get).await;
-    let now = now_ms();
-    match answer {
-        Ok(HttpAnswer {
-            status: 200, body, ..
-        }) => serde_json::from_slice::<Value>(&body)
-            .ok()
-            .and_then(|value| parse_usage(&value, now))
-            .map_or_else(|| Outcome::failed("unreadable"), Outcome::Reading),
-        Ok(HttpAnswer {
-            status: 401,
-            body,
-            retry_after_ms,
-        }) => {
-            // Access token was rejected (expired or rotated externally by `codex` CLI): ALWAYS
-            // re-read `auth.json` and refresh once under lock before declaring signed out!
-            match outcome_from_ensure(ensure(Some(tokens.access_token.clone())).await) {
-                Ok(refreshed) if refreshed.access_token != tokens.access_token => {
-                    let retry = get_usage_with_retry(&refreshed, retry_ms, &get).await;
-                    let now_retry = now_ms();
-                    match retry {
-                        Ok(HttpAnswer {
-                            status: 200, body, ..
-                        }) => serde_json::from_slice::<Value>(&body)
-                            .ok()
-                            .and_then(|value| parse_usage(&value, now_retry))
-                            .map_or_else(|| Outcome::failed("unreadable"), Outcome::Reading),
-                        Ok(ans) => classify_with_retry_after(
-                            ans.status,
-                            &ans.body,
-                            ans.retry_after_ms,
-                            &refreshed,
-                        ),
-                        Err(code) if code == "timeout" => Outcome::failed("timeout"),
-                        Err(_) => Outcome::failed("unreachable"),
-                    }
-                }
-                Ok(same) => classify_with_retry_after(401, &body, retry_after_ms, &same),
-                Err(outcome) => *outcome,
-            }
-        }
-        Ok(ans) => classify_with_retry_after(ans.status, &ans.body, ans.retry_after_ms, &tokens),
-        Err(code) if code == "timeout" => Outcome::failed("timeout"),
-        Err(_) => Outcome::failed("unreachable"),
-    }
+    oauth::read_oauth_usage(
+        now_ms,
+        retry_ms,
+        |tokens: &Tokens| tokens.access_token.as_str(),
+        |_| true,
+        |value, _, now| parse_usage(value, now),
+        |status, body, retry_after_ms, tokens, _| {
+            classify_with_retry_after(status, body, retry_after_ms, tokens)
+        },
+        |rejected| {
+            let fut = ensure(rejected);
+            async move { outcome_from_ensure(fut.await) }
+        },
+        get,
+    )
+    .await
 }
 
 pub(crate) async fn read(target: &Target) -> Outcome {
@@ -317,7 +250,7 @@ pub(crate) async fn read(target: &Target) -> Outcome {
     let home_for_ensure = home.clone();
     read_with(
         crate::clock::now_ms,
-        USAGE_TRANSIENT_RETRY_MS,
+        oauth::USAGE_TRANSIENT_RETRY_MS,
         move |rejected| {
             let home = home_for_ensure.clone();
             let user_data = user_data.clone();

@@ -24,7 +24,6 @@ import { useToastStore } from "../../stores/toast";
 import { useUiStore } from "../../stores/ui";
 import { useUsageOverviewStore } from "../../stores/usage-overview";
 import { CoordinatorModelPicker } from "./CoordinatorModelPicker";
-import { accountChoices } from "./coordinator-picker-model";
 import { ModelPicker } from "./ModelPicker";
 
 const { document, window, Event, HTMLElement, Node, Element } = parseHTML("<html><body></body></html>");
@@ -57,7 +56,6 @@ afterEach(async () => {
 	useUiStore.setState({ modelPickerOpen: false, destination: "session", settingsTab: "general" });
 	useSessionStore.setState({ isStreaming: false });
 	useUsageOverviewStore.setState({ overview: null, device: undefined });
-	accountChoices.clear();
 });
 
 function mount(tabId: string | null = null, Picker = CoordinatorModelPicker) {
@@ -1198,17 +1196,6 @@ describe("CoordinatorModelPicker", () => {
 				await mount();
 				await act(async () => {});
 			}
-			const choices = () =>
-				[...document.body.querySelectorAll("[data-model-account-choice]")].map(choice => choice.textContent);
-			const heldChoice = () =>
-				document.body
-					.querySelector("[data-model-account-choice][aria-checked=true]")
-					?.getAttribute("data-model-account-choice");
-			const choose = (value: string) =>
-				act(async () => {
-					document.body.querySelector<HTMLElement>(`[data-model-account-choice="${value}"]`)?.click();
-					await vi.dynamicImportSettled();
-				});
 			const clickRow = (name: string) =>
 				act(async () => {
 					const row = [...document.body.querySelectorAll<HTMLElement>("[data-model-option]")].find(
@@ -1242,30 +1229,14 @@ describe("CoordinatorModelPicker", () => {
 			const usage = (entries: object[], device?: string) =>
 				useUsageOverviewStore.setState({ device, overview: { entries } as never });
 
-			it("lists each model once, with no account headers, and an Auto | 개인 | 회사 choice", async () => {
+			it("lists each model once, with no account headers and no manual account selector bar", async () => {
 				await openWith([personal, work]);
 				expect(rowNames()).toEqual(["Opus 5.5", "Fable 5.2", "Sonnet 5.5", "Haiku 5.5"]);
 				expect(groupHeaders()).toEqual([]);
 				expect(document.body.querySelectorAll("[data-account-model-group]").length).toBe(0);
-				expect(choices()).toEqual(["Auto", "personal@example.com", "work@example.com"]);
-				expect(heldChoice()).toBe("auto");
+				expect(document.body.querySelector("[data-model-picker-account]")).toBeNull();
+				expect(document.body.querySelector("[data-model-account-choice]")).toBeNull();
 				expect(document.body.querySelector("[data-model-account-select]")).toBeNull();
-			});
-
-			it("shows no account choice for one account, one ready account, or a search", async () => {
-				await openWith([personal]);
-				expect(document.body.querySelector("[data-model-picker-account]")).toBeNull();
-				await act(async () => root?.unmount());
-				root = null;
-				await openWith([personal, { ...work, status: { state: "needs_auth" } } as RegisteredAccount]);
-				expect(document.body.querySelector("[data-model-picker-account]")).toBeNull();
-				expect(rowNames()).toEqual(["Opus 5.5", "Fable 5.2", "Sonnet 5.5", "Haiku 5.5"]);
-				await act(async () => root?.unmount());
-				root = null;
-				await openWith([personal, work]);
-				expect(document.body.querySelector("[data-model-picker-account]")).not.toBeNull();
-				await typeQuery("sonnet");
-				expect(document.body.querySelector("[data-model-picker-account]")).toBeNull();
 			});
 
 			it("Auto keeps the account in use while it has room, else takes the one with the most left", async () => {
@@ -1413,43 +1384,6 @@ describe("CoordinatorModelPicker", () => {
 				expect(tabs.map(tab => tab.textContent)).toEqual(names);
 			});
 
-			it("a refused move (busy) puts the account choice and list back on the account in use", async () => {
-				await openWith([personal, work], undefined, { ok: false, error: "busy" });
-				await choose("work");
-				expect(picked()).toEqual([["work", OPUS.id]]);
-				expect(heldChoice()).toBe("auto");
-				expect(rowNames()).toEqual(["Opus 5.5", "Fable 5.2", "Sonnet 5.5", "Haiku 5.5"]);
-				expect(accountChoices.size).toBe(0);
-				expect(useAccountsStore.getState().selectionByTab["tab-accounts"]?.accountId).toBe("personal");
-			});
-
-			it("a named account narrows the list, moves the model in use there at once, and runs the next pick", async () => {
-				await openWith([personal, work]);
-				await choose("work");
-				// Opus is in use on 개인 and 회사 offers it: it moves now and the picker stays open on it.
-				expect(picked()).toEqual([["work", OPUS.id]]);
-				expect(useUiStore.getState().modelPickerOpen).toBe(true);
-				expect(heldChoice()).toBe("work");
-				expect(rowNames()).toEqual(["Opus 5.5", "Sonnet 5.5", "Fable 5.2"]);
-				await clickRow("Fable 5.2");
-				expect(picked()).toEqual([
-					["work", OPUS.id],
-					["work", FABLE.id],
-				]);
-			});
-
-			it("back to Auto on the account now in use moves nothing; Auto then picks on it", async () => {
-				await openWith([personal, work], { accountId: "work", modelId: OPUS.id });
-				await choose("personal");
-				expect(picked()).toEqual([["personal", OPUS.id]]);
-				await choose("auto");
-				expect(picked()).toEqual([["personal", OPUS.id]]);
-				expect(rowNames()).toEqual(["Opus 5.5", "Fable 5.2", "Sonnet 5.5", "Haiku 5.5"]);
-				// A model only 개인 offers runs there whatever account auto would keep.
-				await clickRow("Haiku 5.5");
-				expect(picked().at(-1)).toEqual(["personal", HAIKU.id]);
-			});
-
 			it("a search lists each matching model once per provider", async () => {
 				await openWith([personal, work, codex]);
 				await typeQuery("5.5");
@@ -1461,37 +1395,11 @@ describe("CoordinatorModelPicker", () => {
 				expect(groupHeaders()).toEqual(["Claude", "Codex"]);
 			});
 
-			it("distinguishes default API keys sharing a provider and leaves a single CLI account unqualified", async () => {
-				const api: RegisteredAccount = {
-					...personal,
-					id: "a_123456",
-					backend: { kind: "direct_api", provider: "google" },
-					kind: "direct_api",
-					label: "Google Gemini API",
-					identity: null,
-					storage: { kind: "encrypted_secret" },
-				};
-				const other = { ...api, id: "b_123456" };
-				const { providerTabsOf, shortAccountLabels } = await import("./coordinator-picker-model");
-				const [apiTab, cliTab] = providerTabsOf([api, other, codex]);
-				expect([...shortAccountLabels(apiTab).values()]).toEqual([
-					"Google Gemini API · #a_123456",
-					"Google Gemini API · #b_123456",
-				]);
-				expect([...shortAccountLabels(cliTab).values()]).toEqual([codex.identity?.email ?? "Codex CLI"]);
-			});
-			it("four or more accounts choose from a menu", async () => {
+			it("shows no manual account selector even with four or more accounts", async () => {
 				await openWith([personal, work, claude("lab", "Claude Code (연구)"), claude("team", "Claude Code (팀)")]);
-				expect(document.body.querySelector("[data-model-account-select]")).not.toBeNull();
-				expect(choices()).toEqual([]);
-				const options = [...document.body.querySelectorAll("[data-model-account-select] option")];
-				expect(options.map(option => option.textContent)).toEqual([
-					"Auto",
-					"personal@example.com",
-					"work@example.com",
-					"lab@example.com",
-					"team@example.com",
-				]);
+				expect(document.body.querySelector("[data-model-picker-account]")).toBeNull();
+				expect(document.body.querySelector("[data-model-account-select]")).toBeNull();
+				expect(document.body.querySelector("[data-model-account-choice]")).toBeNull();
 			});
 
 			it("a chat saved on Claude Code's `default` finds the model it was folded into, not listed first", async () => {

@@ -3,7 +3,6 @@
  * the paired phone's first screen (scripts/check-main-bundle.ts).
  */
 import { useMemo, useState } from "react";
-import { asRecord } from "../../../lib/wire-value";
 import { type TreeNode, TreeView } from "../../common";
 import {
 	JSON_TREE_MAX_DEPTH,
@@ -12,16 +11,14 @@ import {
 	JSON_TREE_SCALAR_CHARS,
 	type JsonTreeProps,
 } from "./JsonTree";
-
-const HIDDEN_ROOT_KEYS: Record<string, true> = { i: true, __partialJson: true };
+import { ToolSurface } from "./ToolTextPreview";
+import { asRecord, clipText, HIDDEN_TOOL_ARG_KEYS } from "./tool-frame";
 
 function valueText(value: unknown): string {
 	if (Array.isArray(value)) return `[${value.length}]`;
 	const record = asRecord(value);
 	if (record) return `{${Object.keys(record).length}}`;
-	if (typeof value === "string") {
-		return `"${value.length > JSON_TREE_SCALAR_CHARS ? `${value.slice(0, JSON_TREE_SCALAR_CHARS)}…` : value}"`;
-	}
+	if (typeof value === "string") return `"${clipText(value, JSON_TREE_SCALAR_CHARS)}"`;
 	return String(value);
 }
 
@@ -80,7 +77,7 @@ function buildTree(root: unknown, hideRootKeys: boolean, openDepth: number): Bui
 			return { id, label: <Label name={name} value={value} /> };
 		}
 		const entries: [string, unknown][] = record
-			? Object.entries(record).filter(([key]) => !(depth === 0 && hideRootKeys && HIDDEN_ROOT_KEYS[key]))
+			? Object.entries(record).filter(([key]) => !(depth === 0 && hideRootKeys && HIDDEN_TOOL_ARG_KEYS[key]))
 			: (value as unknown[]).map((item, index) => [String(index), item]);
 		const children: TreeNode[] = [];
 		for (const [key, item] of entries) {
@@ -101,14 +98,14 @@ export function JsonTreeView({ value, hideRootKeys = true, label, openDepth = JS
 	const built = useMemo(() => buildTree(value, hideRootKeys, openDepth), [value, hideRootKeys, openDepth]);
 	const [expanded, setExpanded] = useState(built.open);
 	return (
-		<div aria-label={label} className="rounded bg-[var(--sc-surface-elevated)] text-omp-sm" role="group">
+		<ToolSurface aria-label={label} className="p-0 font-sans" role="group">
 			<TreeView
 				className="max-h-72 overflow-auto"
 				expanded={expanded}
 				nodes={built.nodes}
 				onExpandedChange={setExpanded}
 			/>
-			{built.truncated && <div className="px-2 pb-1 font-mono text-[var(--sc-text-subtle)]">…</div>}
-		</div>
+			{built.truncated && <div className="px-2 pb-1 font-mono text-(--sc-text-subtle)">…</div>}
+		</ToolSurface>
 	);
 }

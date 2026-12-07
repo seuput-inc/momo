@@ -1,7 +1,7 @@
 /**
  * A subagent journal read names the journal's tail where it ends (`tails`), and a read from a kept offset checks the
  * journal still has the bytes before it (`knownTail`): a paired device keeps what it read across its relaunch
- * (remote/transcript-cache.ts) and asks only for what follows, unless the journal is no longer the one it read.
+ * (the core's remotebytes/transcripts.rs) and asks only for what follows, unless the journal is no longer the one it read.
  */
 import { appendFile, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";

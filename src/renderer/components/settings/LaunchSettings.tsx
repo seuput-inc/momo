@@ -12,10 +12,10 @@ import { toast, toastError } from "../../stores/toast";
 import { CodeBlock } from "../chat/CodeBlock";
 import { Banner, Button, Input, TextArea } from "../common";
 import { ArrayChipEditor } from "./editors/ArrayChipEditor";
-import { SettingsRow, SettingsSection, SettingsSwitchRow } from "./SettingsLayout";
+import { SettingsInputRow, SettingsRow, SettingsSection, SettingsSwitchRow } from "./SettingsLayout";
 import { LAUNCH_TEXT_FIELDS, LAUNCH_VERBATIM_FIELDS, type LaunchTextField } from "./settings-catalog";
 import { useSettingsData } from "./settings-data";
-import { onDraftKeyDown, useAsyncAction, useAsyncRead } from "./shared";
+import { blurOnEnter, useAsyncAction, useAsyncRead } from "./shared";
 
 /**
  * HTTP proxy for omp's network traffic — this device's own sessions (a paired
@@ -30,7 +30,6 @@ export function ProxyRow() {
 	const saved = savedOverride ?? (typeof storedProxy === "string" ? storedProxy : "");
 	const saveAction = useAsyncAction();
 	const pending = useRef(false);
-	const inputId = useId();
 
 	const commit = async () => {
 		if (draft === null || pending.current) return;
@@ -72,22 +71,18 @@ export function ProxyRow() {
 	};
 
 	return (
-		<SettingsRow
-			control={
-				<Input
-					disabled={saveAction.busy}
-					id={inputId}
-					mono
-					onBlur={() => void commit()}
-					onChange={event => setDraft(event.target.value)}
-					onKeyDown={event => onDraftKeyDown(event, { onEnter: target => target.blur() })}
-					placeholder="http://127.0.0.1:7890"
-					spellCheck={false}
-					value={draft ?? saved}
-				/>
-			}
-			htmlFor={inputId}
+		<SettingsInputRow
 			id="setting-gui-proxy"
+			input={{
+				disabled: saveAction.busy,
+				mono: true,
+				onBlur: () => void commit(),
+				onChange: event => setDraft(event.target.value),
+				onKeyDown: blurOnEnter,
+				placeholder: "http://127.0.0.1:7890",
+				spellCheck: false,
+				value: draft ?? saved,
+			}}
 			label={t("settings.gui.proxy")}
 		/>
 	);
@@ -241,7 +236,7 @@ export function LaunchProfileSection() {
 				{...common}
 				mono
 				onChange={event => setDrafts(previous => ({ ...previous, [field]: event.target.value }))}
-				onKeyDown={event => onDraftKeyDown(event, { onEnter: target => target.blur() })}
+				onKeyDown={blurOnEnter}
 			/>
 		);
 	};

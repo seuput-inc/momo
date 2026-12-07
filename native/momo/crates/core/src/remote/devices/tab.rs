@@ -19,12 +19,14 @@
 //! link could not carry is handed to [`Out::DeferClose`] ([`PendingTabCloses`]); a conditional close
 //! (`expectedTurn`) is never queued.
 //!
-//! What this unit leaves to its cutover, as `RemoteSidecar` takes them as options today: the transcript cache and the
-//! picture reads (`TranscriptCache`, `ImageBlobCache`: absent here, so every read asks and the host sends the bytes,
-//! which is the TypeScript's behaviour without them) and the sign-in callback stand-in (the host's running sign-ins
-//! are tracked and [`Out::Event`] `signInRelay` is told when they end, but no loopback stand-in starts).
+//! What this device keeps of the tab's reads ([`TabBytes`]: the folders of `remotebytes`): a subagent journal and a
+//! tail page cross the link once per change (`remotebytes/transcripts.rs`), and each picture of a page or journal
+//! once (`remotebytes/blobs.rs`, asked as references with `imageRefs`). While the host runs a browser sign-in, this
+//! computer stands in for its loopback callback ([`SignInStandIn`], `remotebytes/signin.rs`) and hands the browser's
+//! callback to the host over the link (`host.signIn.callback`).
 
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use futures_util::future::BoxFuture;
@@ -79,6 +81,41 @@ impl LinkError {
     }
 }
 
+/// The holder a refusal names (`tabHolderOf`): `{device, rtab, name}` within their bounds, unknown keys dropped.
+pub fn holder_of(error: &Value) -> Option<Value> {
+    let holder = error.get("holder")?.as_object()?;
+    let field = |key: &str, min: usize| {
+        let text = holder.get(key)?.as_str()?;
+        let units = text.encode_utf16().count();
+        (units >= min && units <= 128).then(|| text.to_owned())
+    };
+    Some(
+        json!({"device": field("device", 1)?, "rtab": field("rtab", 1)?, "name": field("name", 0)?}),
+    )
+}
+
+/// Where this device keeps what it read of a host's tabs (`remote-transcripts`, `remote-image-blobs`) and their bounds.
+#[derive(Clone)]
+pub struct TabBytes {
+    pub transcripts: PathBuf,
+    pub transcripts_limit: u64,
+    pub blobs: PathBuf,
+    pub blobs_limit: u64,
+}
+
+/// This computer's stand-in for a host's sign-in callback: the port a test listens on instead, and the page's words
+/// when the host could not take the callback (`{title, message}`).
+#[derive(Clone)]
+pub struct SignInStandIn {
+    pub port: Option<u16>,
+    pub failure: Arc<dyn Fn() -> Value + Send + Sync>,
+}
+
+/// Stock's callback flows give up after five minutes (`SIGN_IN_RELAY_TIMEOUT_MS`).
+pub const SIGN_IN_RELAY_TIMEOUT_MS: u64 = 5 * 60_000;
+/// The host's method that replays a device's browser callback to its own tab (`SIGN_IN_CALLBACK_METHOD`).
+pub const SIGN_IN_CALLBACK_METHOD: &str = "host.signIn.callback";
+
 /// The slice of a host's link a tab needs (was `RemoteLink`).
 pub trait TabLink: Send + Sync {
     fn device(&self) -> String;
@@ -106,8 +143,13 @@ pub type ListsRef = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 /// What the tab tells its pool entry, in order (was `RemoteSidecar`'s events and callbacks).
 #[derive(Clone, Debug, PartialEq)]
 pub enum Out {
-    /// `status` with the payload (`statusPayload`) and the turn the pool reads with it.
-    Status { payload: Value, turn: Turn },
+    /// `status` with the payload (`statusPayload`) and the turn the pool reads with it; `from_link`: this side derived
+    /// it (start, link down, reconnecting), not the host's omp (`statusFromLink`).
+    Status {
+        payload: Value,
+        turn: Turn,
+        from_link: bool,
+    },
     /// `events`: the stock events (host turns stripped) and the host's, which differ only when one carried a turn.
     Events {
         public: Vec<Value>,
@@ -152,6 +194,10 @@ pub struct TabOptions {
     pub max_command_timeout_ms: u64,
     /// The codes `isIpcErrorCode` knows (`IPC_ERROR_CODES`, ipc-error-codes.ts), handed in by main.
     pub known_codes: Arc<HashSet<String>>,
+    /// Absent: every read asks and the host sends the bytes.
+    pub bytes: Option<TabBytes>,
+    /// Absent: no stand-in for a host's sign-in callback.
+    pub sign_in: Option<SignInStandIn>,
 }
 
 /// Tabs closed here while their host was unreachable: the host keeps running them until it is told.
@@ -656,6 +702,8 @@ struct State {
     accepted_close: Option<AcceptedClose>,
     queued_replies: Vec<Value>,
     host_sign_ins: Vec<String>,
+    /// This computer's stand-in for the running sign-in's callback (its relay number), if one is up.
+    sign_in_relay: Option<u64>,
     pending: Option<(Step, u64)>,
 }
 
@@ -672,8 +720,11 @@ pub struct RemoteTab {
     keep_on_host: Arc<dyn Fn() -> bool + Send + Sync>,
     max_command_timeout_ms: u64,
     known_codes: Arc<HashSet<String>>,
+    bytes: Option<TabBytes>,
+    sign_in: Option<SignInStandIn>,
     sink: Arc<dyn Sink>,
     state: Mutex<State>,
+    me: std::sync::Weak<RemoteTab>,
 }
 
 /// What `send_side_channel` did with a frame.
@@ -712,7 +763,10 @@ impl RemoteTab {
                 Some(&Value::String(source.clone())),
             )
         });
-        Arc::new(RemoteTab {
+        Arc::new_cyclic(|me| RemoteTab {
+            me: me.clone(),
+            bytes: options.bytes,
+            sign_in: options.sign_in,
             tab_prefix: if is_item_tab(&options.rtab) {
                 "host.item"
             } else {
@@ -759,6 +813,7 @@ impl RemoteTab {
                 accepted_close: None,
                 queued_replies: Vec::new(),
                 host_sign_ins: Vec::new(),
+                sign_in_relay: None,
                 pending: None,
             }),
         })
@@ -1324,6 +1379,7 @@ impl RemoteTab {
                 self.emit(name, arg.clone());
             }
             "extensionUi" => {
+                self.relay_sign_in(&mut st, arg);
                 self.emit(name, arg.clone());
             }
             _ => self.emit(name, arg.clone()),
@@ -1812,13 +1868,40 @@ impl RemoteTab {
                     Some(timeout_ms.unwrap_or(HOST_COMMAND_TIMEOUT_MS) + LINK_SLACK_MS),
                 )
             };
+            if kind == "get_subagent_messages" || kind == "get_subagent_transcript" {
+                return self.journal_read(&command, &ask).await;
+            }
+            let page = self.tail_key(&command);
+            // The page's pictures come as references this device reads once, as a journal's do. An older host ignores
+            // `imageRefs` and sends the bytes.
+            let pictured = self.bytes.is_some() && kind == "get_transcript_page";
+            let kept = match (&page, &self.bytes) {
+                (Some(key), Some(bytes)) if command.get("ifVersion").is_none() => {
+                    crate::remotebytes::transcripts::kept_page(&bytes.transcripts, key).await
+                }
+                _ => None,
+            };
+            // A fresh reader asks for the page this device kept, if the transcript is unchanged.
+            let mut sent = command.clone();
+            if kind == "get_transcript_page" {
+                if let Some((version, _)) = &kept {
+                    sent["ifVersion"] = version.clone();
+                }
+                if pictured {
+                    sent["imageRefs"] = Value::Bool(true);
+                }
+            }
             submitted = turn;
-            let response = ask(&command, false).await?;
+            let response = ask(&sent, false).await?;
             if response.get("success") != Some(&Value::Bool(true)) {
                 return Ok(response);
             }
             let Some((key, _)) = encoded_read_key(&command) else {
-                return Ok(response);
+                return Ok(if pictured {
+                    self.with_pictures(response).await
+                } else {
+                    response
+                });
             };
             // The answer may be a delta of an earlier one; one this side lacks is asked again whole.
             let null = Value::Null;
@@ -1832,7 +1915,7 @@ impl RemoteTab {
             let data = match decoded {
                 Some(data) => data,
                 None => {
-                    let whole = ask(&command, true).await?;
+                    let whole = ask(&sent, true).await?;
                     if whole.get("success") != Some(&Value::Bool(true)) {
                         return Ok(whole);
                     }
@@ -1844,9 +1927,44 @@ impl RemoteTab {
                         .unwrap_or(Value::Null)
                 }
             };
+            if let (Some(page), Some(bytes)) = (&page, &self.bytes) {
+                if let Some((_, kept_page)) = kept
+                    .as_ref()
+                    .filter(|_| data.get("unchanged") == Some(&Value::Bool(true)))
+                {
+                    let mut answer = response;
+                    answer["data"] = kept_page.clone();
+                    return Ok(if pictured {
+                        self.with_pictures(answer).await
+                    } else {
+                        answer
+                    });
+                }
+                if let Some(version) = data.get("version").filter(|v| v.is_string())
+                    && data.get("unchanged") != Some(&Value::Bool(true))
+                    && data.is_object()
+                {
+                    let (bytes, page, version, data) =
+                        (bytes.clone(), page.clone(), version.clone(), data.clone());
+                    tokio::spawn(async move {
+                        crate::remotebytes::transcripts::keep(
+                            &bytes.transcripts,
+                            bytes.transcripts_limit,
+                            &page,
+                            &version,
+                            &data,
+                        )
+                        .await;
+                    });
+                }
+            }
             let mut answer = response;
             answer["data"] = data;
-            Ok(answer)
+            Ok(if pictured {
+                self.with_pictures(answer).await
+            } else {
+                answer
+            })
         }
         .await;
         match result {
@@ -1878,6 +1996,220 @@ impl RemoteTab {
         }
     }
 
+    /// Where this device keeps the tab's tail page read at `limit`: by host, the tab's session file and the limit.
+    fn tail_key(&self, command: &Value) -> Option<String> {
+        self.bytes.as_ref()?;
+        let st = self.lock();
+        let resume = st.resume.as_ref()?;
+        if command.get("type").and_then(Value::as_str) != Some("get_transcript_page")
+            || command.get("fromEnd") != Some(&Value::Bool(true))
+            || command.get("cursor").is_some()
+        {
+            return None;
+        }
+        let limit = match command.get("limit") {
+            None => "undefined".to_owned(),
+            Some(limit) => crate::remote::events::js::string_of(Some(limit)),
+        };
+        Some(format!("{}\0{resume}\0tail\0{limit}", st.link.device()))
+    }
+
+    /// A subagent's journal: the host leaves its pictures as references this device reads once, and the journal crosses
+    /// once per change. An older host ignores `imageRefs` and `tails`: it sends the bytes, and nothing it sends is kept.
+    async fn journal_read<F>(&self, command: &Value, ask: &F) -> Result<Value, LinkError>
+    where
+        F: Fn(&Value, bool) -> BoxFuture<'static, Result<Value, LinkError>>,
+    {
+        let mut sent = command.clone();
+        if self.bytes.is_some() {
+            sent["imageRefs"] = Value::Bool(true);
+        }
+        let key = {
+            let st = self.lock();
+            match (
+                &self.bytes,
+                &st.resume,
+                command.get("subagentId").and_then(Value::as_str),
+            ) {
+                (Some(_), Some(resume), Some(id))
+                    if !id.is_empty() && command.get("firstPrompt") != Some(&Value::Bool(true)) =>
+                {
+                    Some(format!("{}\0{resume}\0subagent\0{id}", st.link.device()))
+                }
+                _ => None,
+            }
+        };
+        let mut response = match (key, &self.bytes) {
+            (Some(key), Some(bytes)) => {
+                let from_byte = command.get("fromByte").cloned().unwrap_or(json!(0));
+                let fetched: Arc<Mutex<Option<Result<Value, LinkError>>>> = Arc::default();
+                let kept = fetched.clone();
+                let held = crate::remotebytes::transcripts::journal(
+                    &bytes.transcripts,
+                    bytes.transcripts_limit,
+                    &key,
+                    &from_byte,
+                    |from, tail| {
+                        let mut asked = sent.clone();
+                        asked["fromByte"] = from;
+                        asked["tails"] = Value::Bool(true);
+                        if let Some(tail) =
+                            tail.filter(|t| t.as_str().is_some_and(|t| !t.is_empty()))
+                        {
+                            asked["knownTail"] = tail;
+                        }
+                        let request = ask(&asked, false);
+                        async move {
+                            let answer = request.await;
+                            let data = match &answer {
+                                Ok(response)
+                                    if response.get("success") == Some(&Value::Bool(true)) =>
+                                {
+                                    Some(response.get("data").cloned().unwrap_or(Value::Null))
+                                }
+                                _ => None,
+                            };
+                            let failed = answer.as_ref().err().cloned();
+                            *kept.lock().unwrap_or_else(|e| e.into_inner()) = Some(answer);
+                            match failed {
+                                Some(error) => {
+                                    Err(crate::server::Fault::new(error.code, error.message))
+                                }
+                                None => Ok(data),
+                            }
+                        }
+                    },
+                )
+                .await;
+                let fetched = fetched.lock().unwrap_or_else(|e| e.into_inner()).take();
+                let fetched = match fetched {
+                    Some(fetched) => fetched?,
+                    None => {
+                        return Err(match held {
+                            Err(fault) => LinkError::new(&fault.code, &fault.message),
+                            Ok(_) => LinkError::new(
+                                "protocol",
+                                "The transcript cache asked the host nothing",
+                            ),
+                        });
+                    }
+                };
+                match held {
+                    Ok(Some(held)) if fetched.get("success") == Some(&Value::Bool(true)) => {
+                        let mut response = fetched;
+                        let read = response.get_mut("data").and_then(Value::as_object_mut);
+                        if let Some(read) = read {
+                            let mut messages = held;
+                            messages.extend(
+                                read.get("messages")
+                                    .and_then(Value::as_array)
+                                    .cloned()
+                                    .unwrap_or_default(),
+                            );
+                            read.insert("fromByte".into(), json!(0));
+                            read.insert("reset".into(), Value::Bool(false));
+                            read.insert("messages".into(), Value::Array(messages));
+                        }
+                        response
+                    }
+                    _ => fetched,
+                }
+            }
+            _ => ask(&sent, false).await?,
+        };
+        if self.bytes.is_some()
+            && let Some(data) = response
+                .get_mut("data")
+                .filter(|d| d.get("messages").is_some())
+        {
+            let messages = data["messages"].take();
+            data["messages"] = self.resolve_pictures(messages).await;
+        }
+        Ok(response)
+    }
+
+    /// A page's pictures in place of their references, on the answer handed out: the page this device keeps and the
+    /// read decoder's base keep the references, as the host's next answer expects.
+    async fn with_pictures(&self, mut response: Value) -> Value {
+        if let Some(data) = response
+            .get_mut("data")
+            .filter(|d| d.get("messages").is_some())
+        {
+            let messages = data["messages"].take();
+            data["messages"] = self.resolve_pictures(messages).await;
+        }
+        response
+    }
+
+    /// Every blob reference in `messages` replaced by its bytes: from this device's folder, else from the host once.
+    async fn resolve_pictures(&self, mut messages: Value) -> Value {
+        let Some(bytes) = self.bytes.clone() else {
+            return messages;
+        };
+        let mut refs = Vec::new();
+        blob_refs(&messages, None, &mut refs);
+        if refs.is_empty() {
+            return messages;
+        }
+        let mut unique: Vec<String> = Vec::new();
+        for reference in refs {
+            if !unique.contains(&reference) {
+                unique.push(reference);
+            }
+        }
+        let me = self.me.clone();
+        let found = crate::remotebytes::blobs::resolve_refs(
+            &bytes.blobs,
+            bytes.blobs_limit,
+            unique.clone(),
+            move |reference: String| {
+                let me = me.clone();
+                async move {
+                    let tab = me.upgrade()?;
+                    let response = tab.read_blob(reference).await?;
+                    if response.get("success") != Some(&Value::Bool(true)) {
+                        return None;
+                    }
+                    response
+                        .get("data")?
+                        .get("data")?
+                        .as_str()
+                        .map(str::to_owned)
+                }
+            },
+        )
+        .await;
+        let map: HashMap<String, String> = unique
+            .into_iter()
+            .zip(found)
+            .filter_map(|(reference, data)| Some((reference, data?)))
+            .collect();
+        put_blobs(&mut messages, None, &map);
+        messages
+    }
+
+    /// One picture's bytes from the host (`read_image_blob`), as a command of the tab's own.
+    fn read_blob(self: Arc<Self>, reference: String) -> BoxFuture<'static, Option<Value>> {
+        Box::pin(async move {
+            if self.offline() {
+                return None;
+            }
+            self.open().await.ok()?;
+            let link = self.lock().link.clone();
+            let params = json!({
+                "rtab": self.rtab,
+                "command": {"type": "read_image_blob", "ref": reference},
+            });
+            link.request(
+                &self.tab_method("command"),
+                params,
+                Some(HOST_COMMAND_TIMEOUT_MS + LINK_SLACK_MS),
+            )
+            .await
+            .ok()
+        })
+    }
+
     /// The host is out of reach: a link status, never an error. The tab reads `starting` with `reconnecting`.
     fn mark_offline(&self, st: &mut State) {
         if st.offline_shown {
@@ -1890,8 +2222,102 @@ impl RemoteTab {
         self.set_status(st, "starting", detail, true, Turn::Absent);
     }
 
-    fn end_sign_in_relay(&self, _st: &mut State) {
-        // The loopback stand-in is the cutover's (module docs); nothing runs here to end.
+    /// The browser page of a sign-in the host runs: the provider sends this computer's browser to the host's loopback
+    /// callback, which is this computer's loopback here, so stand in on it. A newer page replaces the stand-in.
+    fn relay_sign_in(&self, st: &mut State, request: &Value) {
+        let Some(options) = self.sign_in.clone() else {
+            return;
+        };
+        if st.host_sign_ins.is_empty()
+            || request.get("method").and_then(Value::as_str) != Some("open_url")
+            || !request.get("launchUrl").is_some_and(Value::is_string)
+        {
+            return;
+        }
+        let Some(url) = request.get("url").and_then(Value::as_str) else {
+            return;
+        };
+        self.end_sign_in_relay(st);
+        let Some(callback) = crate::remotebytes::signin::loopback_callback(url) else {
+            return;
+        };
+        let port = options.port.unwrap_or(callback.port);
+        let me = self.me.clone();
+        let failure = options.failure.clone();
+        let forward: crate::remotebytes::signin::Forward = Arc::new(move |path, query| {
+            let me = me.clone();
+            let failure = failure.clone();
+            Box::pin(async move {
+                let Some(tab) = me.upgrade() else {
+                    return json!({"failure": failure()});
+                };
+                match tab.forward_sign_in_callback(path, query).await {
+                    Some(page) => json!({"page": page}),
+                    None => json!({"failure": failure()}),
+                }
+            })
+        });
+        let (relay, started) = crate::remotebytes::signin::start_in_core(
+            callback,
+            options.port,
+            SIGN_IN_RELAY_TIMEOUT_MS,
+            forward,
+            Arc::new(|| {}),
+        );
+        st.sign_in_relay = Some(relay);
+        let me = self.me.clone();
+        tokio::spawn(async move {
+            let answer = started.await;
+            let Some(tab) = me.upgrade() else {
+                crate::remotebytes::signin::close_relay(relay);
+                return;
+            };
+            let st = tab.lock();
+            if st.sign_in_relay != Some(relay) || st.disposed {
+                drop(st);
+                crate::remotebytes::signin::close_relay(relay);
+                return;
+            }
+            match answer.get("listening") {
+                Some(Value::Bool(true)) => tab.emit("signInRelay", json!({"listening": true})),
+                Some(Value::Bool(false)) => {
+                    tab.emit("signInRelay", json!({"listening": false, "port": port}));
+                }
+                _ => {}
+            }
+        });
+    }
+
+    fn end_sign_in_relay(&self, st: &mut State) {
+        let Some(relay) = st.sign_in_relay.take() else {
+            return;
+        };
+        crate::remotebytes::signin::close_relay(relay);
+        self.emit("signInRelay", Value::Null);
+    }
+
+    /// The browser's callback to the host (`host.signIn.callback`); None when the host could not take it.
+    async fn forward_sign_in_callback(&self, path: String, query: String) -> Option<Value> {
+        if self.offline() {
+            return None;
+        }
+        let tab = self.me.upgrade()?;
+        tab.open().await.ok()?;
+        let link = self.lock().link.clone();
+        let reply = link
+            .request(
+                SIGN_IN_CALLBACK_METHOD,
+                json!({"rtab": self.rtab, "path": path, "query": query}),
+                None,
+            )
+            .await
+            .ok()?;
+        let page = reply.as_object()?;
+        let status = page.get("status")?.as_f64()?;
+        let ok = (100.0..=599.0).contains(&status)
+            && page.get("contentType").is_some_and(Value::is_string)
+            && page.get("body").is_some_and(Value::is_string);
+        ok.then(|| reply.clone())
     }
 
     /// `from_link`: this side derived the status instead of the host's omp.
@@ -1916,7 +2342,88 @@ impl RemoteTab {
         st.detail = detail;
         st.status_from_link = from_link;
         let payload = payload_of(st);
-        self.sink.emit(Out::Status { payload, turn });
+        self.sink.emit(Out::Status {
+            payload,
+            turn,
+            from_link,
+        });
+    }
+}
+
+/// A stock blob reference for an image's bytes (`blob:sha256:<64 hex>`).
+fn is_blob_ref(text: &str) -> bool {
+    text.strip_prefix("blob:sha256:").is_some_and(|hash| {
+        hash.len() == 64
+            && hash
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    })
+}
+
+/// Only these journal positions carry pictures (`isImagePosition`, image-payloads.ts).
+fn is_image_position(record: &Map<String, Value>, key: Option<&str>) -> bool {
+    let image = record.get("type").and_then(Value::as_str) == Some("image");
+    match key {
+        Some("content") => image,
+        Some("images") => {
+            image
+                || record
+                    .get("mimeType")
+                    .and_then(Value::as_str)
+                    .is_some_and(|m| m.starts_with("image/"))
+        }
+        _ => false,
+    }
+}
+
+/// Every image whose bytes stock left as a blob reference, in order (`imageBlobSites`, image-blobs.ts).
+fn blob_refs(value: &Value, key: Option<&str>, out: &mut Vec<String>) {
+    match value {
+        Value::Array(items) => items.iter().for_each(|item| blob_refs(item, key, out)),
+        Value::Object(record) => {
+            if let Some(data) = record.get("data").and_then(Value::as_str)
+                && is_blob_ref(data)
+                && is_image_position(record, key)
+            {
+                out.push(data.to_owned());
+                return;
+            }
+            for (child_key, child) in record {
+                blob_refs(child, Some(child_key), out);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Each image blob reference with bytes in `found` replaced by them; the rest stay (shown as unavailable).
+fn put_blobs(value: &mut Value, key: Option<&str>, found: &HashMap<String, String>) {
+    match value {
+        Value::Array(items) => items
+            .iter_mut()
+            .for_each(|item| put_blobs(item, key, found)),
+        Value::Object(record) => {
+            let site = record
+                .get("data")
+                .and_then(Value::as_str)
+                .filter(|data| is_blob_ref(data))
+                .is_some()
+                && is_image_position(record, key);
+            if site {
+                if let Some(data) = record
+                    .get("data")
+                    .and_then(Value::as_str)
+                    .and_then(|d| found.get(d))
+                {
+                    record.insert("data".into(), Value::String(data.clone()));
+                }
+                return;
+            }
+            for (child_key, child) in record.iter_mut() {
+                put_blobs(child, Some(child_key.as_str()), found);
+            }
+        }
+        _ => {}
     }
 }
 

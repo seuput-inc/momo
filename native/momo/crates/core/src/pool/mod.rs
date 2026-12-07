@@ -154,7 +154,35 @@ fn ctx_of(id: u64) -> Option<Ctx> {
     POOLS.with(|pools| pools.borrow().get(&id).cloned())
 }
 
-pub(crate) use page::{lane_ended, lane_event, route, routed};
+pub(crate) use page::{lane_ended, lane_event, main_copy, route, routed};
+
+/// A device's tab whose omp runs on a paired host feeds its pool from the core itself (R-D,
+/// `remote/devices/tabs.rs`), on the hub thread, each event after the last one's rules ran.
+pub(crate) async fn feed_remote(
+    pool: u64,
+    tab: &str,
+    event: &str,
+    payload: &Value,
+    from_link: bool,
+) {
+    let Some(ctx) = ctx_of(pool) else {
+        return;
+    };
+    if let Err(fault) = ctx.feed(tab, event, payload, from_link).await {
+        eprintln!(
+            "momo-core: pool {pool} did not take {event} of remote tab {tab}: {} {}",
+            fault.code, fault.message
+        );
+    }
+}
+
+/// Whether main reads the tab's whole stream (a paired device views it, or main asked for it); a tab the pool does not
+/// hold has main for its only reader.
+pub(crate) fn main_reads_whole(pool: u64, tab: &str) -> bool {
+    ctx_of(pool)
+        .and_then(|ctx| ctx.with(|pool| pool.entry(tab).map(page::main_reads_whole)))
+        .unwrap_or(true)
+}
 
 fn close(id: u64) {
     POOLS.with(|pools| pools.borrow_mut().remove(&id));

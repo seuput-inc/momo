@@ -19,14 +19,10 @@ import type {
 	RegisteredAccount,
 } from "../../shared/accounts";
 import type { AccountModelRef } from "../../shared/orchestration";
+import { accountOpsLoader, createRegistrySync, initialRegistry, type RegistryState } from "./account-sync";
 
-export interface AccountsStoreState {
+export interface AccountsStoreState extends RegistryState {
 	accounts: RegisteredAccount[];
-	revision: number;
-	coreInstanceId: string | null;
-	loaded: boolean;
-	loading: boolean;
-	error: string | null;
 	/** Per-tab active Coordinator selection (accountId + modelId). */
 	selectionByTab: Record<string, AccountModelRef>;
 	/** Load registered accounts once (or force refresh). */
@@ -72,166 +68,63 @@ function pruneSelectionByTab(
 	return changed ? next : selectionByTab;
 }
 
-type AccountOpsModule = typeof import("./account-ops");
-let loadedOps: AccountOpsModule | null = null;
-export function registerAccountOps(ops: AccountOpsModule): void {
-	loadedOps = ops;
-}
-const runOps = <T>(fn: (m: AccountOpsModule) => Promise<T>): Promise<T> =>
-	loadedOps
-		? fn(loadedOps)
-		: import("./account-ops").then(m => {
-				loadedOps = m;
-				return fn(m);
-			});
+const { register: registerAccountOps, run: runOps } = accountOpsLoader();
+
+export { registerAccountOps };
 
 export function createAccountsStore(getApi = accountsApi) {
-	let boundOnChanged: NonNullable<ReturnType<typeof accountsApi>>["onChanged"] | undefined;
-	let unsubscribeAccountsSync: (() => void) | null = null;
-	const retiredCoreInstances = new Set<string>();
-	let coreInstanceEpoch = 0;
-
-	function ensureAccountsSync(): void {
-		const onChanged = getApi()?.onChanged;
-		if (!onChanged) return;
-		if (boundOnChanged === onChanged && unsubscribeAccountsSync) return;
-		unsubscribeAccountsSync?.();
-		boundOnChanged = onChanged;
-		unsubscribeAccountsSync = onChanged(snapshot => {
-			store.getState().applySnapshot(snapshot);
-		});
-	}
-
-	const store = create<AccountsStoreState>((set, get) => {
-		const ctx = () => ({
+	return create<AccountsStoreState>((set, get) => {
+		const sync = createRegistrySync(
+			getApi,
+			get,
+			set,
+			(api, revalidate) => (revalidate ? api.list(true) : api.list()),
+			state => state.accounts,
+		);
+		const ctx = {
 			set,
 			get,
-			ensureSync: ensureAccountsSync,
-			pruneSelectionByTab,
-			getCoreInstanceEpoch: () => coreInstanceEpoch,
 			getApi,
-			isRetiredCoreInstance: (id: string | null | undefined) => Boolean(id && retiredCoreInstances.has(id)),
-		});
+			pruneSelectionByTab,
+			ensureSync: sync.ensureSync,
+			getCoreInstanceEpoch: sync.getCoreInstanceEpoch,
+			isRetiredCoreInstance: sync.isRetiredCoreInstance,
+		};
+		const initial = () => ({ ...initialRegistry, accounts: [], selectionByTab: {} });
 		return {
-			accounts: [],
-			revision: 0,
-			coreInstanceId: null,
-			loaded: false,
-			loading: false,
-			error: null,
-			selectionByTab: {},
+			...initial(),
 
-			applySnapshot: snapshot => {
+			applySnapshot: snapshot =>
 				set(state => {
-					const nextInstance = snapshot.coreInstanceId ?? null;
-					// R9 P2-12: Reject any delayed snapshot/response carrying a `coreInstanceId` that
-					// was already superseded by a newer Core restart (prevents old `rev 9` from
-					// clobbering new-instance `rev 0`).
-					if (nextInstance && retiredCoreInstances.has(nextInstance)) {
-						return state.loading ? { loading: false } : state;
-					}
-					// R8 P2-13: A changed `coreInstanceId` signals a genuine Core restart whose revision
-					// reset to 0 — bypass the monotonic floor and accept the fresh snapshot immediately!
-					const restarted = Boolean(nextInstance && state.coreInstanceId && nextInstance !== state.coreInstanceId);
-					if (restarted && state.coreInstanceId) {
-						retiredCoreInstances.add(state.coreInstanceId);
-						coreInstanceEpoch += 1;
-					}
-					if (state.loaded && !restarted && snapshot.revision < state.revision) {
-						return state.loading ? { loading: false } : state;
-					}
+					const meta = sync.accept(state, snapshot);
+					if (!meta) return state.loading ? { loading: false } : state;
 					return {
+						...meta,
 						accounts: snapshot.accounts,
-						revision: snapshot.revision,
-						coreInstanceId: nextInstance ?? state.coreInstanceId,
-						loaded: true,
-						loading: false,
-						error: null,
 						selectionByTab: pruneSelectionByTab(state.selectionByTab, snapshot.accounts),
 					};
-				});
-			},
-
-			load: async (force = false, revalidateModels = false) => {
-				const api = getApi();
-				if (!api) {
-					set({ loaded: true, loading: false });
-					return get().accounts;
-				}
-				ensureAccountsSync();
-				if (get().loaded && !force && !get().error) return get().accounts;
-				const revAtStart = get().revision;
-				const instanceAtStart = get().coreInstanceId;
-				const instanceEpochAtStart = coreInstanceEpoch;
-				set({ loading: true, error: null });
-				try {
-					const result = revalidateModels ? await api.list(true) : await api.list();
-					const current = get();
-					const resInstance = result.coreInstanceId ?? null;
-					if (resInstance && retiredCoreInstances.has(resInstance)) {
-						set({ loading: false });
-						return current.accounts;
-					}
-					if (
-						coreInstanceEpoch !== instanceEpochAtStart &&
-						(!resInstance || resInstance !== current.coreInstanceId)
-					) {
-						set({ loading: false });
-						return current.accounts;
-					}
-					const restarted = Boolean(
-						resInstance && current.coreInstanceId && resInstance !== current.coreInstanceId,
-					);
-					const sameInstance = !resInstance || !instanceAtStart || resInstance === instanceAtStart;
-					if (
-						!restarted &&
-						((current.loaded && result.revision < current.revision) ||
-							(sameInstance && current.revision > revAtStart && result.revision <= revAtStart))
-					) {
-						set({ loading: false });
-						return current.accounts;
-					}
-					get().applySnapshot(result);
-					return get().accounts;
-				} catch (cause) {
-					set({ loading: false, loaded: true, error: cause instanceof Error ? cause.message : String(cause) });
-					return get().accounts;
-				}
-			},
+				}),
+			load: sync.load,
 
 			probeHost: () => runOps(m => m.probeHostAction(getApi())),
-			addCliStart: req => runOps(m => m.addCliStartAction(ctx(), req)),
+			addCliStart: req => runOps(m => m.addCliStartAction(ctx, req)),
 			addCliCancel: id => runOps(m => m.addCliCancelAction(id, getApi())),
 			cliLoginStatus: id => runOps(m => m.cliLoginStatusAction(id, getApi())),
-			addApi: req => runOps(m => m.addApiAction(ctx(), req)),
-			addOmp: req => runOps(m => m.addOmpAction(ctx(), req)),
-			updateAccount: req => runOps(m => m.updateAccountAction(ctx(), req)),
-			verifyAccount: id => runOps(m => m.verifyAccountAction(ctx(), id)),
-			removeAccount: id => runOps(m => m.removeAccountAction(ctx(), id)),
+			addApi: req => runOps(m => m.addApiAction(ctx, req)),
+			addOmp: req => runOps(m => m.addOmpAction(ctx, req)),
+			updateAccount: req => runOps(m => m.updateAccountAction(ctx, req)),
+			verifyAccount: id => runOps(m => m.verifyAccountAction(ctx, id)),
+			removeAccount: id => runOps(m => m.removeAccountAction(ctx, id)),
 
 			recordTabSelection: (tabId, selection) => {
 				set(state => ({ selectionByTab: { ...state.selectionByTab, [tabId]: selection } }));
 			},
 
 			reset: () => {
-				unsubscribeAccountsSync?.();
-				unsubscribeAccountsSync = null;
-				boundOnChanged = undefined;
-				retiredCoreInstances.clear();
-				coreInstanceEpoch = 0;
-				set({
-					accounts: [],
-					revision: 0,
-					coreInstanceId: null,
-					loaded: false,
-					loading: false,
-					error: null,
-					selectionByTab: {},
-				});
+				sync.reset();
+				set(initial());
 			},
 		};
 	});
-
-	return store;
 }
 export const useAccountsStore = createAccountsStore();

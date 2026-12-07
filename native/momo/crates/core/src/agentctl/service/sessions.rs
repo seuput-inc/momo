@@ -12,6 +12,7 @@
 
 mod follow;
 mod open;
+pub(crate) mod queue;
 mod stop;
 #[cfg(test)]
 mod tests;

@@ -507,7 +507,7 @@ const GUI_SEARCH_ROWS: readonly GuiSearchTuple[] = [
 		"rotation",
 		"accounts",
 		"providers.rotation.label",
-		"accountRotation quota even rotation 계정 순환",
+		"accountRotation quota drain even rotation 계정 순환 한도 소진",
 		"rotation",
 		"settings-models-rotation",
 	],

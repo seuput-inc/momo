@@ -20,7 +20,7 @@ import { toast, toastError } from "../../stores/toast";
 import { useUiStore } from "../../stores/ui";
 import { Button, EmptyState, InlineNotice, SkeletonRows } from "../common";
 import { AccountTargetNotice, useAccountTarget } from "../settings/accounts/account-target";
-import { accountChoices, startingSelection } from "./coordinator-picker-model";
+import { startingSelection } from "./coordinator-picker-model";
 import { type CoordinatorOption, ProviderModelList } from "./ProviderModelList";
 import {
 	DEFAULT_SKELETON_WIDTHS,
@@ -104,7 +104,7 @@ export function CoordinatorModelPicker() {
 		}
 	};
 
-	const selectOption = async (option: CoordinatorOption, stay = false): Promise<boolean> => {
+	const selectOption = async (option: CoordinatorOption): Promise<boolean> => {
 		if (isStreaming) {
 			toast({ variant: "warning", message: t("modelPicker.switchBusy") });
 			return false;
@@ -161,7 +161,7 @@ export function CoordinatorModelPicker() {
 				}
 			}
 			await refreshModelState(effectiveTabId);
-			if (!stay) close();
+			close();
 			return true;
 		} catch (cause) {
 			toastError({ title: t("modelPicker.failed"), error: cause });
@@ -178,7 +178,6 @@ export function CoordinatorModelPicker() {
 		<ModelPickerModal ariaLabel={device ? `${headerTitle} · ${hostName}` : headerTitle} onClose={close} open={open}>
 			<div className="h-full min-h-0" data-coordinator-model-picker="true">
 				<ProviderModelList
-					accountChoices={accountChoices}
 					actions={
 						<>
 							{device && (
@@ -236,7 +235,6 @@ export function CoordinatorModelPicker() {
 						) : null
 					}
 					footer={<ModelEffortRows show={activeAccounts.length > 0} supportsThinking={supportsThinking} />}
-					moveCurrentOnAccountChoice
 					notice={
 						isStreaming &&
 						activeAccounts.length > 0 && (

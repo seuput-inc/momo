@@ -63,10 +63,14 @@ fn shared_saved_worker_ref(value: &str) -> bool {
 
 pub(super) fn peer_bot(mut row: Value) -> Value {
     if let Some(fields) = row.as_object_mut() {
-        let workers = fields
-            .remove("workers")
-            .or_else(|| fields.remove("workerLinks"));
-        if let Some(Value::Array(workers)) = workers {
+        // Keep the host-authoritative `workers` list so paired peers receive the exact same
+        // BotWorker schema as local views (#140). Also keep `workerLinks` derived from it so
+        // older paired peers still reading `workerLinks` remain wire-compatible.
+        let links_source = fields
+            .get("workers")
+            .or_else(|| fields.get("workerLinks"))
+            .cloned();
+        if let Some(Value::Array(workers)) = links_source {
             let links: Vec<Value> = workers
                 .iter()
                 .filter_map(|worker| {
@@ -637,6 +641,22 @@ impl Copies {
             .map(|(device, bot)| (device.clone(), bot.clone()))
     }
 
+    /// Every paired host whose copy holds a bot named `name` (any case), with the name that host goes by.
+    pub(crate) fn hosts_of_bot(&self, name: &str) -> Vec<(String, String)> {
+        let wanted = name.to_lowercase();
+        self.hosts
+            .iter()
+            .filter(|(_, copy)| {
+                copy.rows.bots.iter().any(|(_, bot)| {
+                    bot.get("name")
+                        .and_then(Value::as_str)
+                        .is_some_and(|name| name.to_lowercase() == wanted)
+                })
+            })
+            .map(|(device, copy)| (device.clone(), copy.name.clone()))
+            .collect()
+    }
+
     /// The bot of paired host `device` whose chats run in `folder` (a tab of that host in it is one of its chats).
     pub(crate) fn bot_in_folder(&self, device: &str, folder: &str) -> Option<Value> {
         self.hosts
@@ -713,30 +733,31 @@ mod tests {
     }
 
     #[test]
-    fn paired_copies_keep_saved_worker_links_but_not_worker_activity() {
+    fn paired_copies_keep_unified_workers_and_backwards_compatible_worker_links() {
         let mut share = Share::new("epoch".into());
         let mut host = state(&[("bot", "Courier")], &[]);
         host["bots"][0]["workers"] = json!([
-            {"session": "/child.jsonl", "openedBySession": "/parent.jsonl", "title": "local", "cwd": "/repo"},
-            {"session": "closed-before-save", "openedBySession": "/parent.jsonl"},
-            {"session": "/legacy.jsonl"}
+            {"session": "/child.jsonl", "openedBySession": "/parent.jsonl", "title": "local", "cwd": "/repo", "branch": "momo/agent/a", "since": "2026-12-01T00:00:00Z", "state": "working", "tabId": "t-1"},
+            {"session": "closed-before-save", "openedBySession": "/parent.jsonl", "title": "old", "cwd": "/repo", "branch": null, "since": "2026-12-01T00:00:00Z", "state": "closed"},
+            {"session": "/legacy.jsonl", "title": "legacy", "cwd": "/repo", "branch": null, "since": "2026-12-01T00:00:00Z", "state": "idle"}
         ]);
         share.take(&host);
         let mut copies = Copies::default();
         assert!(copies.apply("host", "Studio", true, Some(&share.whole())));
         let row = &copies.json()[0]["bots"][0];
+        assert_eq!(row["workers"], host["bots"][0]["workers"]);
         assert_eq!(
             row["workerLinks"],
-            json!([{"session": "/child.jsonl", "openedBySession": "/parent.jsonl"}])
+            json!([{"session": "/child.jsonl", "openedBySession": "/parent.jsonl", "tabId": "t-1"}])
         );
-        assert!(row.get("workers").is_none());
         host["bots"][0]["workers"] = json!([]);
         assert!(copies.apply("host", "Studio", true, share.take(&host).as_ref()));
+        assert_eq!(copies.json()[0]["bots"][0]["workers"], json!([]));
         assert_eq!(copies.json()[0]["bots"][0]["workerLinks"], json!([]));
     }
 
     #[test]
-    fn paired_copies_keep_live_and_saved_non_omp_worker_links_with_tab_ids() {
+    fn paired_copies_keep_live_and_saved_non_omp_workers_and_worker_links_with_tab_ids() {
         let mut share = Share::new("epoch".into());
         let mut host = state(&[("momo", "모모")], &[]);
         host["bots"][0]["workers"] = json!([
@@ -771,6 +792,7 @@ mod tests {
         let mut copies = Copies::default();
         assert!(copies.apply("mini", "맥미니", true, Some(&share.whole())));
         let row = &copies.json()[0]["bots"][0];
+        assert_eq!(row["workers"], host["bots"][0]["workers"]);
         assert_eq!(
             row["workerLinks"],
             json!([
@@ -779,7 +801,6 @@ mod tests {
                 {"session": "direct:550e8400-e29b-41d4-a716-446655440000", "openedBySession": "agy-home-1"}
             ])
         );
-        assert!(row.get("workers").is_none());
     }
 
     #[test]

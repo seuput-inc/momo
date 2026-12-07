@@ -2,20 +2,15 @@ import { parseHTML } from "linkedom";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from "vitest";
-import type { StoreApi } from "zustand/vanilla";
 import type { Bot, BotsRequest, BotsState, Item } from "../../../shared/bots";
 import { parseItemsV2Reply, projectLegacyItemsV2 } from "../../../shared/items-v2";
 import { useChatInspector } from "../../hooks/use-chat-inspector";
 import { useCurrentSessionTitle } from "../../hooks/use-current-session-title";
 import { I18nProvider } from "../../lib/i18n";
 import { TabRuntimeProvider } from "../../lib/tab-runtime-provider";
-import { useAgentReviewStore } from "../../stores/agent-review";
 import { ensureBots, resetBotsForTest, useBotsStore } from "../../stores/bots";
 import { resetSessionListFeeds, sessionListFeed } from "../../stores/session-list";
-import { deleteSessionRuntime } from "../../stores/session-runtime-context";
-import { ensureTabRuntime } from "../../stores/tab-runtime";
 import { type SessionTab, useTabsStore } from "../../stores/tabs";
-import type { TodoStore } from "../../stores/todo";
 import { useUiStore } from "../../stores/ui";
 import { BotToolCard } from "../chat/bots/BotCards";
 import { PanelToggle } from "../layout/PanelToggle";
@@ -655,97 +650,102 @@ describe("the bot Home's items in progress (#79)", () => {
 
 	afterEach(() => {
 		vi.useRealTimers();
-		useAgentReviewStore.getState().reset();
-		deleteSessionRuntime("t-worker");
-	});
-
-	it("draws one in two lines: a running clock in the status word's place, over what its worker does now and its model, while waiting and done rows keep one line", async () => {
-		vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
-		const now = Date.parse("2026-12-01T09:00:00Z");
-		vi.setSystemTime(now);
-		const worker: SessionTab = {
-			id: "t-worker",
-			cwd: "/w/run",
-			kind: "agent",
-			sessionPath: "/s/run.jsonl",
-			status: "running",
-			unreadDone: false,
-			runningSince: now - 194_000,
-		};
-		useTabsStore.setState({ tabs: [botTab, plainTab, worker] });
-		useAgentReviewStore.getState().apply({
-			tabId: botTab.id,
-			items: [
-				{
-					tabId: "t-worker",
-					sessionPath: "/s/run.jsonl",
-					title: "Before starting, reset to dev",
-					state: "running",
-					commitsAhead: 0,
-					files: 0,
-					added: 0,
-					removed: 0,
-					uncommitted: 0,
-					answer: "",
-					step: "Running  bun test\nsrc/renderer",
-				},
-			],
-			usage: { "/s/run.jsonl": { model: "anthropic/claude-opus-5-5", cost: 0 } },
-		});
-		const row = await show({ ...bot, workers: [{ ...runner, state: "working" }] }, [linked, waiting, done]);
-		const line = row("work-2");
-		expect(line?.getAttribute("data-inspector-item-state")).toBe("working");
-		// The clock reads from the worker's turn and moves with the shared tick.
-		expect(line?.querySelector("[data-inspector-item-elapsed]")?.textContent).toBe("3m 14s");
-		await act(async () => vi.advanceTimersByTime(2000));
-		expect(line?.querySelector("[data-inspector-item-elapsed]")?.textContent).toBe("3m 16s");
-		// Under the title: the worker's open tool call in one line, and what it runs on.
-		expect(line?.querySelector("[data-inspector-item-activity]")?.textContent).toBe("Running bun test src/renderer");
-		expect(line?.querySelector("[data-inspector-item-side]")?.textContent).toBe(
-			compactModelText(compactModelLabel({ provider: "anthropic", id: "claude-opus-5-5" })),
-		);
-		// The mark and the clock say it runs: the status word is gone, and the worker is named by the item alone.
-		expect(line?.textContent).not.toContain("Working");
-		expect(line?.textContent).not.toContain("Before starting");
-		// The worker's Open and Stop take the clock's place under the pointer.
-		const actions = line?.querySelector("[data-inspector-item-actions]");
-		expect(actions?.querySelector('button[aria-label="Open"]')).not.toBeNull();
-		expect(actions?.querySelector('button[aria-label="Stop"]')).not.toBeNull();
-		// The title is the row's click target: it opens the item in place.
-		expect(line?.querySelector("[data-row-hit]")?.textContent).toBe("#2 Tidy the changelog");
-
-		// Its plan, once it has one, takes the model's place.
-		await act(async () => {
-			(ensureTabRuntime("t-worker").stores.get("todo") as StoreApi<TodoStore>).setState({
-				phases: [
-					{
-						id: "p1",
-						name: "Plan",
-						tasks: [
-							{ id: "a", content: "One", status: "completed" },
-							{ id: "b", content: "Two", status: "in_progress" },
-							{ id: "c", content: "Dropped", status: "abandoned" },
-						],
-					},
-				],
-			});
-		});
-		expect(line?.querySelector("[data-inspector-item-side]")?.textContent).toBe("1/2");
-
-		// Waiting and done stay one dense line each: the status word, no second line, no clock.
-		const waits = row("wait-4");
-		expect(waits?.classList.contains("omp-list-row")).toBe(true);
-		expect(waits?.textContent).toContain("Waiting");
-		const finished = globalThis.document.querySelector('[data-inspector-done-item="done-1"]');
-		expect(finished?.classList.contains("omp-list-row")).toBe(true);
-		for (const one of [waits, finished]) {
-			expect(one?.querySelector("[data-inspector-item-activity]")).toBeNull();
-			expect(one?.querySelector("[data-inspector-item-elapsed]")).toBeNull();
-		}
 	});
 
 	it.each([undefined, "paired-host"])(
-		"updates the activity and model from the item's host (%s) without an opener review",
+		"draws one in two lines from the host-authoritative botHome snapshot (%s): running clock, live activity, model then plan progress, while waiting and done rows keep one line",
+		async device => {
+			vi.useFakeTimers();
+			const now = Date.parse("2026-12-01T09:00:00Z");
+			vi.setSystemTime(now);
+			useBotsStore.setState({ hostLive: () => true });
+			const snapshots = [
+				{
+					tool: "Bash",
+					detail: "bun test src/renderer",
+					model: "anthropic/claude-opus-5-5",
+					elapsed: 194_000,
+				},
+				{
+					tool: "Bash",
+					detail: "bun test src/renderer",
+					model: "anthropic/claude-opus-5-5",
+					progress: "1/2",
+					elapsed: 196_000,
+				},
+			];
+			const hostWorker = {
+				...runner,
+				state: "working" as const,
+				itemId: linked.id,
+				itemNumber: linked.number,
+				itemTitle: linked.title,
+			};
+			window.omp.bots.itemsV2 = async (host, request) => {
+				expect(host).toBe(device ?? null);
+				if (request.action !== "botHome") throw new Error(`unexpected read ${request.action}`);
+				const live = snapshots.shift() ?? {
+					tool: "Bash",
+					detail: "bun test src/renderer",
+					model: "anthropic/claude-opus-5-5",
+					progress: "1/2",
+					elapsed: 196_000,
+				};
+				return parseItemsV2Reply(request, {
+					protocol: 2,
+					bot: bot.id,
+					workers: [{ ...hostWorker, live }],
+					live: [{ item: linked.id, session: runner.session, ...live }],
+					routines: [],
+					identity: { specialty: "Ships releases", soulExists: true, memoryExists: true },
+				});
+			};
+			const row = await show({ ...bot, device, workers: [hostWorker] }, [
+				{ ...linked, device },
+				{ ...waiting, device },
+				{ ...done, device },
+			]);
+			const line = row("work-2");
+			expect(line?.getAttribute("data-inspector-item-state")).toBe("working");
+			// The clock reads from the host's elapsed time and moves with the shared tick.
+			expect(line?.querySelector("[data-inspector-item-elapsed]")?.textContent).toBe("3m 14s");
+			// Under the title: the worker's open tool call in one line, and what it runs on.
+			expect(line?.querySelector("[data-inspector-item-activity]")?.textContent).toBe(
+				"Bash · bun test src/renderer",
+			);
+			expect(line?.querySelector("[data-inspector-item-side]")?.textContent).toBe(
+				compactModelText(compactModelLabel({ provider: "anthropic", id: "claude-opus-5-5" })),
+			);
+			// The mark and the clock say it runs: the status word is gone, and the worker is named by the item alone.
+			expect(line?.textContent).not.toContain("Working");
+			expect(line?.textContent).not.toContain("Before starting");
+			// The worker's Open and Stop take the clock's place under the pointer (local and remote alike).
+			const actions = line?.querySelector("[data-inspector-item-actions]");
+			expect(actions?.querySelector('button[aria-label="Open"]')).not.toBeNull();
+			expect(actions?.querySelector('button[aria-label="Stop"]')).not.toBeNull();
+			// The title is the row's click target: it opens the item in place.
+			expect(line?.querySelector("[data-row-hit]")?.textContent).toBe("#2 Tidy the changelog");
+
+			// Its plan progress, once the host reports it, takes the model's place and the clock ticks forward.
+			await act(async () => vi.advanceTimersByTimeAsync(2000));
+			expect(line?.querySelector("[data-inspector-item-elapsed]")?.textContent).toBe("3m 16s");
+			expect(line?.querySelector("[data-inspector-item-side]")?.textContent).toBe("1/2");
+
+			// Waiting and done stay one dense line each: the status word, no second line, no clock.
+			const waits = row("wait-4");
+			expect(waits?.classList.contains("omp-list-row")).toBe(true);
+			expect(waits?.textContent).toContain("Waiting");
+			const finished = globalThis.document.querySelector('[data-inspector-done-item="done-1"]');
+			expect(finished?.classList.contains("omp-list-row")).toBe(true);
+			for (const one of [waits, finished]) {
+				expect(one?.querySelector("[data-inspector-item-activity]")).toBeNull();
+				expect(one?.querySelector("[data-inspector-item-elapsed]")).toBeNull();
+			}
+		},
+	);
+
+	it.each([undefined, "paired-host"])(
+		"falls back to itemsLive on an older host (%s) without botHome",
 		async device => {
 			vi.useFakeTimers();
 			useBotsStore.setState({ hostLive: () => true });
@@ -755,6 +755,7 @@ describe("the bot Home's items in progress (#79)", () => {
 			];
 			const asks: (string | null)[] = [];
 			window.omp.bots.itemsV2 = async (host, request) => {
+				if (request.action === "botHome") throw new Error("Invalid protocol 2 item query.");
 				if (request.action !== "itemsLive") throw new Error("unrelated read");
 				expect(request.bot).toBe(bot.id);
 				asks.push(host);
@@ -769,6 +770,184 @@ describe("the bot Home's items in progress (#79)", () => {
 			expect(activity()).toBe("Edit · main.rs");
 			expect(side()).toBe(compactModelText(compactModelLabel({ provider: "openai", id: "gpt-5.4" })));
 			expect(asks).toEqual([device ?? null, device ?? null]);
+		},
+	);
+
+	it("renders the exact same Workers, Items, Routines and Identity on local and remote hosts and routes remote Open and Stop cleanly (#140)", async () => {
+		useBotsStore.setState({ hostLive: () => true });
+		const hostWorkers = [
+			{
+				session: "/s/done.jsonl",
+				title: "Raw prompt",
+				cwd: "/w/done",
+				branch: "momo/agent/agent-done",
+				worktree: "/w/done",
+				since: AT,
+				state: "idle" as const,
+				itemId: "done-work",
+				itemNumber: 7,
+				itemTitle: "Finish release notes",
+			},
+			{
+				session: "/s/run.jsonl",
+				title: "Raw running prompt",
+				cwd: "/w/run",
+				branch: "momo/agent/agent-run",
+				worktree: "/w/run",
+				since: AT,
+				state: "working" as const,
+				tabId: "host-tab-99",
+				itemId: linked.id,
+				itemNumber: linked.number,
+				itemTitle: linked.title,
+				live: {
+					tool: "Bash",
+					detail: "cargo test",
+					model: "anthropic/claude-opus-5-5",
+					progress: "2/3",
+					elapsed: 90_000,
+				},
+			},
+		];
+		const homeReply = {
+			protocol: 2 as const,
+			bot: bot.id,
+			workers: hostWorkers,
+			live: [
+				{
+					item: linked.id,
+					session: "/s/run.jsonl",
+					tool: "Bash",
+					detail: "cargo test",
+					model: "anthropic/claude-opus-5-5",
+					progress: "2/3",
+					elapsed: 90_000,
+				},
+			],
+			routines: [
+				{
+					id: "look-1",
+					name: "Look around",
+					state: "scheduled" as const,
+					next: "2026-12-08T09:00:00Z",
+					own: "lookAround" as const,
+				},
+			],
+			identity: { specialty: "Keeps builds green", soulExists: true, memoryExists: true },
+		};
+		window.omp.bots.itemsV2 = async (_host, request) => {
+			if (request.action === "botHome") return parseItemsV2Reply(request, homeReply);
+			throw new Error(`unexpected ${request.action}`);
+		};
+
+		const capture = async (device?: string) => {
+			await show({ ...bot, device, workers: hostWorkers }, [{ ...linked, device }]);
+			const doc = globalThis.document;
+			return {
+				sections: [...doc.querySelectorAll("[data-inspector-bot] > [data-panel-section]")].map(s =>
+					s.getAttribute("data-panel-section"),
+				),
+				workersHeader: doc.querySelector('[data-panel-section="workers"]')?.textContent,
+				workerStates: [...doc.querySelectorAll("[data-bot-worker]")].map(r => r.getAttribute("data-bot-worker")),
+				workerTitles: [...doc.querySelectorAll("[data-bot-worker]")].map(
+					r => r.querySelector("span.font-medium")?.textContent,
+				),
+				workerSubs: [...doc.querySelectorAll("[data-bot-worker-sub]")].map(s => s.textContent),
+				itemActivity: doc.querySelector(`[data-inspector-open-item="${linked.id}"] [data-inspector-item-activity]`)
+					?.textContent,
+				itemSide: doc.querySelector(`[data-inspector-open-item="${linked.id}"] [data-inspector-item-side]`)
+					?.textContent,
+				routines: [...doc.querySelectorAll("[data-bot-automation] [data-list-row-title]")].map(
+					el => el.textContent,
+				),
+			};
+		};
+
+		const localView = await capture(undefined);
+		await act(async () => root.unmount());
+		root = createRoot(globalThis.document.body);
+		const remoteView = await capture("paired-host");
+
+		// Local and remote render the exact same sections, workers, items, live activity and routines.
+		expect(remoteView.sections).toEqual(["workers", "items", "routines", "identity"]);
+		expect(remoteView).toEqual(localView);
+		expect(remoteView.workerStates).toEqual(["working", "idle"]);
+		expect(remoteView.workerTitles).toEqual(["#2 Tidy the changelog", "#7 Finish release notes"]);
+		const expectedModel = compactModelText(compactModelLabel({ provider: "anthropic", id: "claude-opus-5-5" }));
+		expect(remoteView.workerSubs).toEqual([`Bash · cargo test · ${expectedModel} · agent-run`, "Idle · agent-done"]);
+		expect(remoteView.itemActivity).toBe("Bash · cargo test");
+		expect(remoteView.itemSide).toBe("2/3");
+		expect(remoteView.routines).toEqual(["Look around"]);
+
+		// Remote Open (↗) opens the worker session on the paired host instead of switching to a local tab id.
+		const openSpy = vi.spyOn(useTabsStore.getState(), "openTab").mockResolvedValue("remote-view-1");
+		const switchSpy = vi.spyOn(useTabsStore.getState(), "switchTab").mockResolvedValue();
+		try {
+			await click('[data-bot-worker="working"] button[aria-label="Open"]');
+			expect(switchSpy).not.toHaveBeenCalled();
+			expect(openSpy).toHaveBeenCalledWith({
+				cwd: "/w/run",
+				sessionPath: "/s/run.jsonl",
+				kind: "agent",
+				device: "paired-host",
+			});
+		} finally {
+			openSpy.mockRestore();
+			switchSpy.mockRestore();
+		}
+
+		// Remote Stop (■) routes through the single host-authoritative `stopWorker` command.
+		await click('[data-bot-worker="working"] button[aria-label="Stop"]');
+		expect(command).toHaveBeenCalledWith({
+			action: "stopWorker",
+			id: bot.id,
+			session: "/s/run.jsonl",
+			device: "paired-host",
+		});
+	});
+
+	it.each([undefined, "paired-host"])(
+		"shows live thinking phase and model instead of Working… fallback when a running worker has no active tool yet (%s)",
+		async device => {
+			useBotsStore.setState({ hostLive: () => true });
+			const thinkingWorker = {
+				...runner,
+				state: "working" as const,
+				itemId: linked.id,
+				itemNumber: linked.number,
+				itemTitle: linked.title,
+				live: {
+					phase: "thinking",
+					model: "anthropic/claude-opus-5-5",
+					elapsed: 12_000,
+				},
+			};
+			window.omp.bots.itemsV2 = async (_host, request) => {
+				if (request.action !== "botHome") throw new Error(`unexpected ${request.action}`);
+				return parseItemsV2Reply(request, {
+					protocol: 2,
+					bot: bot.id,
+					workers: [thinkingWorker],
+					live: [
+						{
+							item: linked.id,
+							session: runner.session,
+							phase: "thinking",
+							model: "anthropic/claude-opus-5-5",
+							elapsed: 12_000,
+						},
+					],
+					routines: [],
+					identity: { specialty: null, soulExists: true, memoryExists: false },
+				});
+			};
+			const row = await show({ ...bot, device, workers: [thinkingWorker] }, [{ ...linked, device }]);
+			const expectedModel = compactModelText(compactModelLabel({ provider: "anthropic", id: "claude-opus-5-5" }));
+			expect(row(linked.id)?.querySelector("[data-inspector-item-activity]")?.textContent).toBe("Thinking…");
+			expect(row(linked.id)?.querySelector("[data-inspector-item-side]")?.textContent).toBe(expectedModel);
+			expect(
+				globalThis.document.querySelector('[data-bot-worker="working"] [data-bot-worker-sub]')?.textContent,
+			).toBe(`Thinking… · ${expectedModel} · agent-run`);
 		},
 	);
 

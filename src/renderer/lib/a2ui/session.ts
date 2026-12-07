@@ -14,7 +14,11 @@ import {
 	type RendererErrorMessage,
 	type SurfaceModel,
 } from "@a2ui/web_core";
-import { A2UI_TOOL as TOOL_NAME } from "../../../../resources/gui-bridge/modes/a2ui-contracts";
+import {
+	type A2uiAction,
+	isA2uiToolName,
+	parseA2uiToolResult,
+} from "../../../../resources/gui-bridge/modes/a2ui-contracts";
 import type { AgentMessage } from "../../../shared/rpc-types";
 import { toolEntryKey } from "../../stores/tools";
 import { createA2uiCatalog } from "./catalog";
@@ -77,20 +81,26 @@ export function a2uiCalls(
 	for (const message of transcript) {
 		if (message.role === "assistant" && Array.isArray(message.content)) {
 			for (const block of message.content) {
-				if (block.type !== "toolCall" || block.name !== TOOL_NAME) continue;
+				if (block.type !== "toolCall" || !isA2uiToolName(block.name)) continue;
 				unanswered.set(block.id, calls.length);
 				const key = toolEntryKey(block);
 				calls.push({ id: block.id, key, messages: messagesOf(block.arguments), streaming: false, refused: false });
 			}
-		} else if (message.role === "toolResult" && message.toolName === TOOL_NAME && message.toolCallId) {
+		} else if (
+			message.role === "toolResult" &&
+			message.toolName &&
+			isA2uiToolName(message.toolName) &&
+			message.toolCallId
+		) {
 			const at = unanswered.get(message.toolCallId);
 			const call = at === undefined ? undefined : calls[at];
 			if (at === undefined || !call) continue;
 			unanswered.delete(message.toolCallId);
-			const details = isObject(message.details) ? message.details : undefined;
+			const details = parseA2uiToolResult(message, message.isError);
 			// A refused payload returns `{errors}`; a Stop throws, with no details, and its card stays drawn.
-			if (message.isError && Array.isArray(details?.errors)) calls[at] = { ...call, refused: true };
-			else if (!message.isError && isObject(details?.action)) calls[at] = { ...call, answer: details.action };
+			if (message.isError && details && "errors" in details) calls[at] = { ...call, refused: true };
+			else if (!message.isError && details && "action" in details)
+				calls[at] = { ...call, answer: details.action as unknown as A2uiAnswer };
 		}
 	}
 	const known = new Set(calls.map(call => call.key));
@@ -264,4 +274,19 @@ export class A2uiSession {
 		this.#version++;
 		for (const listener of this.#listeners) listener();
 	}
+}
+
+/** Builds a Momo `A2uiAction` from a web_core `ActionPayload`, attaching `dataModel` only when the surface asked. */
+export function a2uiActionOf(session: A2uiSession, action: ActionPayload): A2uiAction {
+	const surface = session.surface(action.surfaceId);
+	const answer: A2uiAction = {
+		name: action.name,
+		surfaceId: action.surfaceId,
+		sourceComponentId: action.sourceComponentId,
+		timestamp: action.timestamp,
+		context: action.context ?? {},
+	};
+	if (action.userMessage) answer.userMessage = action.userMessage;
+	if (surface?.sendDataModel) answer.dataModel = surface.dataModel.get("/") as Record<string, unknown>;
+	return answer;
 }

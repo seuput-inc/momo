@@ -89,13 +89,13 @@ async function firstOnly<T extends { messages?: unknown }>(read: Promise<T>, fir
  * of JSON a read for a 6 MB journal on 28 Oct 2026, 1.2 MB without (2.0 → 0.33 MB deflated), and a paired device
  * read one on every replay.
  *
- * `imageRefs`: the references stay (a paired device's `RemoteSidecar` asks so). The device keeps each blob by its
+ * `imageRefs`: the references stay (a paired device's tab in the core asks so). The device keeps each blob by its
  * content address and reads only those it lacks, once (`read_image_blob`); a transcript's pictures were 70 % of its
  * deflated bytes over the subagent journals this Mac's sessions wrote on 30 Oct 2026 (143 MB with, 42 MB without).
  *
  * `tails`: the answer names the journal's `tail` at its `nextByte`, and a read from `knownTail` checks the journal
  * still has those bytes before `fromByte` (a device that kept what it read across its relaunch,
- * `remote/transcript-cache.ts`): a journal that does not is read again from its start, as `reset`.
+ * the core's `remotebytes/transcripts.rs`): a journal that does not is read again from its start, as `reset`.
  */
 async function transcriptRead<T extends TranscriptAnswer>(
 	read: (fromByte?: number) => Promise<T>,

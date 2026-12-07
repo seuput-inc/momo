@@ -26,6 +26,7 @@ function cacheKey(device: string | null, request: Query) {
 		case "itemReceipt":
 			throw new Error("A receipt must be read from its host");
 		case "itemsLive":
+		case "botHome":
 			throw new Error("Live lines must be read from their host");
 	}
 	return JSON.stringify(parts);
@@ -33,7 +34,8 @@ function cacheKey(device: string | null, request: Query) {
 
 /** Last real page for first paint/offline. Absence means not read, not an empty result. */
 export function cachedItemQuery<R extends Query>(device: string | null, request: R): ItemsV2Reply<R> | undefined {
-	if (request.action === "itemReceipt" || request.action === "itemsLive") return undefined;
+	if (request.action === "itemReceipt" || request.action === "itemsLive" || request.action === "botHome")
+		return undefined;
 	const saved = snapshots().read<unknown>("panel", snapshotNs(device), cacheKey(device, request))?.value;
 	if (saved === undefined) return;
 	try {
@@ -63,7 +65,7 @@ function revision(device: string | null, request: Query) {
 
 /** Fresh pages always come from the host, including a negotiated previous host. Never persist a superseded read. */
 export async function queryItems<R extends Query>(device: string | null, request: R): Promise<ItemsV2Reply<R>> {
-	if (request.action === "itemReceipt" || request.action === "itemsLive")
+	if (request.action === "itemReceipt" || request.action === "itemsLive" || request.action === "botHome")
 		return window.omp.bots.itemsV2(device, request);
 	const key = cacheKey(device, request);
 	const base = revision(device, request);

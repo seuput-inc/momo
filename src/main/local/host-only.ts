@@ -1,10 +1,12 @@
 /**
- * Commands only main's own agent-control host sends a tab (the core's Look around wake, `agent_turn_scope`): a window,
- * a phone page and a paired device are refused wherever their commands enter (ipc.ts `dispatchRpcCommand`,
- * web/ws-router.ts, remote/host-services.ts), so none of them can start or release a chat's read-only scope.
+ * Commands only main itself sends a tab: the core's Look around wake (`agent_turn_scope`, through main's agent-control
+ * host) and the sidecar's push of the person's conversation language and profile to a tab on another backend
+ * (`standing_sections_set`). A window, a phone page and a paired device are refused wherever their commands enter
+ * (ipc.ts `dispatchRpcCommand`, web/ws-router.ts, remote/host-services.ts), so none of them can start or release a
+ * chat's read-only scope or write its standing instructions.
  */
 
-export const HOST_ONLY_COMMANDS: ReadonlySet<string> = new Set(["agent_turn_scope"]);
+export const HOST_ONLY_COMMANDS: ReadonlySet<string> = new Set(["agent_turn_scope", "standing_sections_set"]);
 
 /**
  * Marks a dispatch main's agent-control host makes (`AgentControlHostDeps.dispatch`). A symbol never crosses IPC, a

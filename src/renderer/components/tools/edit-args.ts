@@ -1,4 +1,14 @@
-import { asNonEmptyString } from "../../lib/wire-value";
+import { asNonEmptyString, asNumber, asRecord, asString } from "../../lib/wire-value";
+
+/** Whether `path` starts with a URI scheme (`xd://`, `cfg://`, `https://`, …). */
+export function hasUriScheme(path: string): boolean {
+	return /^[a-z][a-z0-9+.-]*:\/\//i.test(path);
+}
+
+/** Raw freeform edit payload (`input` or streaming `_input`), when present. */
+export function editRawInput(args: Record<string, unknown>): string | undefined {
+	return asString(args.input) ?? asString(args._input);
+}
 
 /** A complete `[path#TAG]` header followed by an inline op on the same line (older payloads). */
 const HASHLINE_INLINE_HEADER = /^\[([^\r\n#]+)#[0-9A-Fa-f]{4}\]\s/;
@@ -87,7 +97,7 @@ function hashlineHeaderPath(line: string): string | null {
  * exposes details.resolvedPath and edit exposes resolved details.path, while
  * activity arguments may stay relative. No filesystem access or basename guesses. */
 export function workFilePathKey(path: string, cwd = ""): string {
-	if (/^[a-z][a-z0-9+.-]*:\/\//i.test(path)) return path;
+	if (hasUriScheme(path)) return path;
 	const windows =
 		/^[a-z]:[\\/]/i.test(path) || /^[a-z]:[\\/]/i.test(cwd) || path.startsWith("\\\\") || cwd.startsWith("\\\\");
 	const target = windows ? path.replace(/\\/g, "/") : path;
@@ -121,24 +131,23 @@ export function editArgumentPaths(args: Record<string, unknown>): string[] {
 		paths.push(value);
 	};
 
-	add(args.path);
-	add(args.file);
-	add(args.file_path);
-	add(args.filePath);
+	const addFromRecord = (record: Record<string, unknown>): void => {
+		add(record.path);
+		add(record.file);
+		add(record.file_path);
+		add(record.filePath);
+	};
+
+	addFromRecord(args);
 
 	if (Array.isArray(args.edits)) {
 		for (const edit of args.edits) {
-			if (edit == null || typeof edit !== "object") continue;
-			const record = edit as Record<string, unknown>;
-			add(record.path);
-			add(record.file);
-			add(record.file_path);
-			add(record.filePath);
+			const record = asRecord(edit);
+			if (record) addFromRecord(record);
 		}
 	}
 
-	const input =
-		typeof args.input === "string" ? args.input : typeof args._input === "string" ? args._input : undefined;
+	const input = editRawInput(args);
 	if (input) {
 		// Stock `getEditInputPaths`: every section's file, then its move destination.
 		for (const section of editInputSections(input)) {
@@ -202,13 +211,13 @@ export function asPerFileResults(value: unknown): EditPerFileResult[] {
 	if (!Array.isArray(value)) return [];
 	const out: EditPerFileResult[] = [];
 	for (const entry of value) {
-		if (entry == null || typeof entry !== "object") continue;
-		const record = entry as Record<string, unknown>;
-		if (typeof record.path !== "string") continue;
+		const record = asRecord(entry);
+		const path = asString(record?.path);
+		if (!record || path === undefined) continue;
 		out.push({
-			path: record.path,
-			diff: typeof record.diff === "string" ? record.diff : "",
-			firstChangedLine: typeof record.firstChangedLine === "number" ? record.firstChangedLine : undefined,
+			path,
+			diff: asString(record.diff) ?? "",
+			firstChangedLine: asNumber(record.firstChangedLine),
 			op: asOp(record.op),
 			move: asNonEmptyString(record.move),
 			sourcePath: asNonEmptyString(record.sourcePath),

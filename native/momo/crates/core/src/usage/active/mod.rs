@@ -26,6 +26,7 @@ pub(crate) mod claude;
 pub(crate) mod claude_oauth;
 pub(crate) mod codex;
 pub(crate) mod codex_oauth;
+pub(crate) mod oauth;
 #[cfg(test)]
 mod tests;
 
@@ -649,18 +650,20 @@ pub(crate) struct HttpAnswer {
     pub retry_after_ms: Option<u64>,
 }
 
-/// A GET of `url` with `headers`, bounded, through the proxy [`proxy_for`] picks. Answers status,
-/// body, and any `Retry-After` duration; the request's headers never leave this function.
-pub(crate) async fn get_json(
+/// Sends a bounded JSON HTTP request (GET when `body` is `None`, POST when `Some`) through the
+/// proxy [`proxy_for`] picks. Answers status, body, and any `Retry-After` duration; the request's
+/// headers never leave this function.
+pub(crate) async fn send_json(
     user_data: &Path,
     url: &str,
     headers: &[(&'static str, &str)],
+    body: Option<&[u8]>,
 ) -> Result<HttpAnswer, String> {
     let proxy = proxy_for(user_data, url).await;
     let request = crate::http::Request {
         url,
         headers,
-        body: None,
+        body,
         proxy: proxy.as_deref(),
     };
     match tokio::time::timeout(
@@ -681,6 +684,15 @@ pub(crate) async fn get_json(
         Ok(Err(failure)) => Err(format!("{failure:?}")),
         Err(_) => Err("timeout".to_owned()),
     }
+}
+
+/// A GET of `url` with `headers`, bounded, through the proxy [`proxy_for`] picks.
+pub(crate) async fn get_json(
+    user_data: &Path,
+    url: &str,
+    headers: &[(&'static str, &str)],
+) -> Result<HttpAnswer, String> {
+    send_json(user_data, url, headers, None).await
 }
 
 /// The user's home folder as this process knows it (never changed here).

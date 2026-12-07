@@ -84,6 +84,7 @@ export const CONDITIONAL_MODEL_COMMAND_TYPES = [
  * owner's switch. A device says whether it shows a tab with `tab.shown`.
  */
 export const HOST_ONLY_COMMANDS: ReadonlySet<string> = new Set<RpcCommand["type"]>([
+	"agent_control_a2ui_form",
 	"next_prompt_set",
 	"next_prompt_shown",
 ]);
@@ -99,6 +100,7 @@ export const QUOTA_FREE_COMMAND_TYPES = [
 	"judge_available",
 	// An Momo control tool's confirmation card: a stock extension-UI confirm, no model.
 	"agent_control_confirm",
+	"agent_control_a2ui_form",
 	"agent_control_note",
 	"agent_control_worker",
 	// A bot chat's context journaled in its omp (bridge `agent_control.bot`): no model.
@@ -365,6 +367,8 @@ export const QUOTA_FREE_COMMAND_TYPES = [
 	"share_session",
 	"ssh_manage",
 	"ssh_test",
+	// Main's own push of the conversation language and profile to a tab on another backend (host-only).
+	"standing_sections_set",
 	// `stt_prepare` only checks or downloads the speech model's weights, polled while they download; `stt_warm` loads
 	// weights already here. A live take's audio, stop and cancel belong to the take `stt_stream_start` counted.
 	"stt_prepare",

@@ -10,6 +10,9 @@
  * - by any omp tab, else Momo's core, for what is the user's alone: usage (the core's ledger) and providers (the
  *   accounts registered in Momo, with their models);
  * - by this computer's omp CLI for the worktree list, its cleanup and the update check.
+ * - by any omp tab, else main or the stock helper, for what is this computer's and needs no session: stock's speech
+ *   models (else the person's speech service), omp's session pins, a take's cancel and a link's hover card;
+ * - by the tab's own lane for the approval mode it enforces (`tools.approvalMode`), read and written.
  * With omp not installed, a folder read is refused with `omp_unavailable` (not answered as "nothing here"), and the
  * update check says omp is not installed. A change needs a live omp to make it and is refused with `omp_required`.
  * Runs on the computer the tab runs on, so a paired device's view of a host's tab is answered by the host.
@@ -28,7 +31,7 @@ import type {
 import { clearAgentWorktrees, listAgentWorktrees } from "../agent-worktrees";
 import type { RpcClient } from "../rpc-client";
 import { autopilotBranchStatus } from "./autopilot";
-import { ompFact, ompLaunch } from "./misc";
+import { cancelTake, ompFact, ompLaunch, SPEECH_COMMANDS, speechWithoutOmp, webPeek } from "./misc";
 import type { OmpRuntime } from "./types";
 
 export interface AgentHostContext {
@@ -101,6 +104,26 @@ const ROUTES: Record<string, Route> = {
 			return { models, discoveryStates, refreshPending, generation };
 		},
 	},
+	// omp's pins file is the user's: any omp tab writes it, else the stock helper with omp's own lock.
+	set_session_pinned: {
+		user: true,
+		answer: (command, ctx) =>
+			ctx.stock("sessions.setPinned", {
+				sessionId: (command as Record<string, unknown>).sessionId,
+				pinned: (command as Record<string, unknown>).pinned === true,
+			}),
+	},
+	// Main's own: the person's speech service and a link's hover card need no omp.
+	transcribe_cancel: { own: true, answer: command => cancelTake(command) },
+	web_peek: { own: true, answer: command => webPeek(command) },
+	// Stock's speech models are this computer's, not a session's: any omp tab runs them, else the person's speech
+	// service where one is chosen (`speechWithoutOmp`).
+	...Object.fromEntries(
+		[...SPEECH_COMMANDS].map(type => [
+			type,
+			{ user: true, answer: command => speechWithoutOmp(command) } satisfies Route,
+		]),
+	),
 };
 
 /** The omp CLI's own answers, which need no session: this computer's omp runs them in the tab's folder. */
@@ -211,6 +234,7 @@ export function agentHostCommand(
 	if (!route) return undefined;
 	const approval = "tools.approvalMode";
 	// The lane enforces and owns this setting even when an OMP tab shares its folder.
+	if (command.type === "set_setting" && command.path === approval) return undefined;
 	if (command.type === "get_settings" && (!command.paths?.length || command.paths.includes(approval))) {
 		if (command.paths?.every(path => path === approval) && command.paths.length) return undefined;
 		const folder = { ...command, paths: command.paths?.filter(path => path !== approval) };
