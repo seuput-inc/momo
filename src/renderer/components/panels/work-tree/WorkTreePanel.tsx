@@ -1,12 +1,6 @@
 /**
- * Side panel › Work tree (View options only; nothing opens it by itself): every session of this window that has a
- * family, as a tree (`work-tree.ts`): the session, its subagents, the sessions its agent opened on any computer, their
- * own subagents and opened sessions, each worktree's branch; live rows and the ones that need a look, then one closed
- * "finished" fold per family. One line per row; model, role and cost are the tooltip, the family's cost its header.
- * Under the trees, the orphaned worktrees of the focused tab's repository (`OrphanWorktrees.tsx`).
- *
- * Reads the stores the sidebar and the work board already fill (no poll): tabs, every tab's subagent roster (followed
- * through the runtime registry), main's review push and child usage, the closed children, the hosted sessions.
+ * Side panel › Work tree: every session of this window that has a family, as a tree (`work-tree.ts`),
+ * followed by orphaned and saved worktrees (`WorktreeLists.tsx`).
  */
 
 import { Bot, GitBranch, MessageSquare, Network } from "lucide-react";
@@ -35,21 +29,15 @@ import { CostAmount, DisclosureButton, EmptyState, hasCost, SettingInfo, Tooltip
 import { FamilyStatus } from "../../layout/sidebar/SidebarFamilyRow";
 import { childUsageText } from "../../layout/sidebar/sidebar-family";
 import { PANEL_ROW_SURFACE } from "../PanelChrome";
-import { OrphanWorktrees } from "./OrphanWorktrees";
-import { SavedWorktrees } from "./SavedWorktrees";
+import { OrphanWorktrees, SavedWorktrees, TooltipLines } from "./WorktreeLists";
 import { buildWorkTree, type WorkTreeFamily, type WorkTreeNode } from "./work-tree";
 
 const KIND_ICON = { subagent: Bot, worktree: GitBranch, session: MessageSquare, branch: GitBranch } as const;
-/** Where a row's glyph starts: the panel's inset, then one step per level. */
 const INSET_PX = 12;
 const STEP_PX = 16;
-
 const NO_ROSTERS: ReadonlyMap<string, ReadonlyMap<string, SubagentSnapshot>> = new Map();
+const NO_MESSAGES: StoreApi<Pick<MessagesStore, "messages">> = createStore(() => ({ messages: [] }));
 
-/**
- * Every listed tab's subagent roster, re-read when any of them changes or a runtime comes or goes. One snapshot map,
- * rebuilt only on a change, so the tree's memo holds between frames.
- */
 function useRosters(tabIds: readonly string[]): ReadonlyMap<string, ReadonlyMap<string, SubagentSnapshot>> {
 	const key = tabIds.join("\u0000");
 	const [rosters, setRosters] = useState(NO_ROSTERS);
@@ -62,14 +50,12 @@ function useRosters(tabIds: readonly string[]): ReadonlyMap<string, ReadonlyMap<
 				const roster = sessionRuntimeStore<SubagentsStore>(id, "subagents")?.getState().subagents;
 				if (roster && roster.size > 0) next.set(id, roster);
 			}
-			setRosters(previous =>
-				previous.size === next.size && [...next].every(([id, roster]) => previous.get(id) === roster)
-					? previous
-					: next,
+			setRosters(prev =>
+				prev.size === next.size && [...next].every(([id, roster]) => prev.get(id) === roster) ? prev : next,
 			);
 		};
 		const attach = () => {
-			for (const unsubscribe of unsubscribers) unsubscribe();
+			for (const unsub of unsubscribers) unsub();
 			unsubscribers = ids.flatMap(id => {
 				const store = sessionRuntimeStore<SubagentsStore>(id, "subagents");
 				return store ? [store.subscribe(read)] : [];
@@ -80,7 +66,7 @@ function useRosters(tabIds: readonly string[]): ReadonlyMap<string, ReadonlyMap<
 		const offRegistry = onSessionRuntimesChange(attach);
 		return () => {
 			offRegistry();
-			for (const unsubscribe of unsubscribers) unsubscribe();
+			for (const unsub of unsubscribers) unsub();
 		};
 	}, [key]);
 	return rosters;
@@ -118,7 +104,7 @@ function useWorkTree(billing: Readonly<Record<string, Billing>> | undefined): Wo
 }
 
 function open(node: WorkTreeNode): void {
-	const target = node.target;
+	const { target } = node;
 	if (!target) return;
 	if (target.kind === "subagent")
 		useUiStore.getState().openSubagentPanel({ tabId: target.tabId, agentId: target.agentId });
@@ -132,14 +118,9 @@ function open(node: WorkTreeNode): void {
 		});
 }
 
-/** A tab with no runtime here holds no transcript. */
-const NO_MESSAGES: StoreApi<Pick<MessagesStore, "messages">> = createStore(() => ({ messages: [] }));
-
-/** Who else writes to the tab's session (`lib/talking-with.ts`), read from its transcript while the tooltip shows. */
 function TalkingWith({ tabId, family }: { tabId: string; family: ReadonlySet<string> }) {
 	const t = useT();
-	const store: StoreApi<Pick<MessagesStore, "messages">> =
-		sessionRuntimeStore<MessagesStore>(tabId, "messages") ?? NO_MESSAGES;
+	const store = sessionRuntimeStore<MessagesStore>(tabId, "messages") ?? NO_MESSAGES;
 	const messages = useStore(store, state => state.messages);
 	const names = useMemo(() => talkingWith(messages, family), [messages, family]);
 	if (names.length === 0) return null;
@@ -157,23 +138,19 @@ const TreeRow = memo(function TreeRow({
 }: {
 	node: WorkTreeNode;
 	billing?: Readonly<Record<string, Billing>>;
-	/** The titles of the node's family, which "talking with" leaves out. */
 	family: ReadonlySet<string>;
 }) {
 	const t = useT();
-	const stateLabel = node.state ? t(`workTree.state.${node.state}`) : "";
 	const Icon = KIND_ICON[node.kind];
 	const title = node.title || t("workTree.untitled");
-	// A stored session whose folder is gone says so before the click (the open then offers Restore when it was saved).
 	const storedCwd = node.target?.kind === "stored" ? node.target.cwd : undefined;
 	const projectName = useProjectNames(storedCwd ? [storedCwd] : []);
 	const gone = storedCwd !== undefined && projectName(storedCwd).gone;
-	const usage = childUsageText(node.usage.model, node.usage.role);
 	const branchNote =
 		node.kind === "branch"
 			? [
-					node.base ? t("workTree.branchBase", { base: node.base }) : "",
-					node.merge ? t(`workBoard.opened.merge.${node.merge}`) : "",
+					node.base && t("workTree.branchBase", { base: node.base }),
+					node.merge && t(`workBoard.opened.merge.${node.merge}`),
 				]
 					.filter(Boolean)
 					.join(" · ")
@@ -181,26 +158,24 @@ const TreeRow = memo(function TreeRow({
 	const kinds = costKinds(node.usage, billing);
 	const details = [
 		title,
-		stateLabel,
+		node.state ? t(`workTree.state.${node.state}`) : "",
 		gone ? t("sessionFolder.goneTip") : "",
 		node.device,
-		usage,
+		childUsageText(node.usage.model, node.usage.role),
 		costWords(t, kinds),
 		branchNote,
-	].filter(Boolean);
+	].filter((line): line is string => Boolean(line));
 	return (
 		<li>
 			<Tooltip
-				content={[
-					...details.map(line => (
-						<span className="block" key={line}>
-							{line}
-						</span>
-					)),
-					node.target?.kind === "tab" && node.kind !== "subagent" ? (
-						<TalkingWith family={family} key="talking" tabId={node.target.tabId} />
-					) : null,
-				]}
+				content={
+					<>
+						<TooltipLines lines={details} />
+						{node.target?.kind === "tab" && node.kind !== "subagent" && (
+							<TalkingWith family={family} tabId={node.target.tabId} />
+						)}
+					</>
+				}
 				describe={false}
 			>
 				{/* controls-ok: the omp-work-tree-row class draws the indented tree row (touch heights in mobile.css) */}
@@ -211,10 +186,10 @@ const TreeRow = memo(function TreeRow({
 						"omp-work-tree-row flex h-(--sc-control-sm) w-full items-center gap-1.5 rounded-none py-0",
 						node.target === null && "cursor-default hover:bg-transparent",
 					)}
-					data-work-tree-row={node.key}
-					data-work-tree-kind={node.kind}
-					data-work-tree-depth={node.depth}
 					data-state={node.state ?? undefined}
+					data-work-tree-depth={node.depth}
+					data-work-tree-kind={node.kind}
+					data-work-tree-row={node.key}
 					disabled={node.target === null}
 					onClick={() => open(node)}
 					style={{ paddingLeft: INSET_PX + node.depth * STEP_PX }}
@@ -224,24 +199,24 @@ const TreeRow = memo(function TreeRow({
 					<span className={cx("min-w-0 flex-1 truncate", node.kind === "branch" && "font-mono text-sc-xs")}>
 						{title}
 					</span>
-					{gone ? (
+					{gone && (
 						<span className="shrink-0 text-sc-xs text-(--sc-warning)" data-session-folder-gone>
 							{t("sessionFolder.gone")}
 						</span>
-					) : null}
-					{node.device ? (
+					)}
+					{node.device && (
 						<span className="max-w-24 shrink-0 truncate text-sc-xs text-(--sc-text-subtle)" data-work-tree-device>
 							{node.device}
 						</span>
-					) : null}
-					{hasCost(kinds) ? (
+					)}
+					{hasCost(kinds) && (
 						<CostAmount
 							className="shrink-0 text-sc-xs text-(--sc-text-muted) tabular-nums"
 							data={{ "data-work-tree-cost": true }}
 							kinds={kinds}
 						/>
-					) : null}
-					{node.state ? <FamilyStatus state={node.state} /> : null}
+					)}
+					{node.state && <FamilyStatus state={node.state} />}
 				</button>
 			</Tooltip>
 		</li>
@@ -262,6 +237,7 @@ function FamilyTree({ family, billing }: { family: WorkTreeFamily; billing?: Rea
 	]
 		.filter(Boolean)
 		.join(" · ");
+	const summaryClass = "shrink-0 pr-3 text-sc-xs text-(--sc-text-muted) tabular-nums";
 	return (
 		<section aria-label={family.root.title || t("workTree.untitled")} data-work-tree-family={family.root.key}>
 			<ul>
@@ -272,17 +248,9 @@ function FamilyTree({ family, billing }: { family: WorkTreeFamily; billing?: Rea
 						</ul>
 					</div>
 					{hasCost(family.cost) ? (
-						<CostAmount
-							className="shrink-0 pr-3 text-sc-xs text-(--sc-text-muted) tabular-nums"
-							data={{ "data-work-tree-summary": true }}
-							kinds={family.cost}
-						/>
+						<CostAmount className={summaryClass} data={{ "data-work-tree-summary": true }} kinds={family.cost} />
 					) : summary ? (
-						<span
-							className="shrink-0 pr-3 text-sc-xs text-(--sc-text-muted) tabular-nums"
-							data-work-tree-summary
-							title={summary}
-						>
+						<span className={summaryClass} data-work-tree-summary title={summary}>
 							{summary}
 						</span>
 					) : null}
@@ -291,7 +259,7 @@ function FamilyTree({ family, billing }: { family: WorkTreeFamily; billing?: Rea
 					<TreeRow billing={billing} family={titles} key={node.key} node={node} />
 				))}
 			</ul>
-			{family.finished.length > 0 ? (
+			{family.finished.length > 0 && (
 				<>
 					<DisclosureButton
 						chevronClassName="size-(--sc-icon-sm)"
@@ -308,7 +276,7 @@ function FamilyTree({ family, billing }: { family: WorkTreeFamily; billing?: Rea
 							{t("workTree.finished", { count: family.finished.length })}
 						</span>
 					</DisclosureButton>
-					{finishedOpen ? (
+					{finishedOpen && (
 						<ul data-work-tree-finished-rows>
 							{family.finished.map(node => (
 								<TreeRow
@@ -319,9 +287,9 @@ function FamilyTree({ family, billing }: { family: WorkTreeFamily; billing?: Rea
 								/>
 							))}
 						</ul>
-					) : null}
+					)}
 				</>
-			) : null}
+			)}
 		</section>
 	);
 }

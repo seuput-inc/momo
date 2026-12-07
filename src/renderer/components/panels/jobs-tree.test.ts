@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { RpcAsyncJobItem, RpcJobRow } from "../../../shared/rpc-types";
-import { splitJobRows } from "./jobs-tree";
+import { splitJobRows } from "./JobsPanel";
 
 const job = (
 	id: string,

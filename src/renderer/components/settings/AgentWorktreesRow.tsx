@@ -1,12 +1,11 @@
-/**
- * Settings › Projects & launch › Worktrees (B58): the worktrees omp itself made under `~/.omp/wt/` (PR
- * checkouts, task isolation) on the tab's machine, from stock `omp worktree list --json`, and stock
- * `omp worktree clear --json` on a click, which removes only the orphaned ones. Finished agent worktrees
- * need no switch: main sweeps the landed ones by itself (worktree-orphans.ts `WorktreeSweeper`).
- */
 import { RefreshCw, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
-import type { RpcAgentWorktree, RpcAgentWorktreeClear, RpcAgentWorktreeList } from "../../../shared/rpc-types";
+import type {
+	RpcAgentWorktree,
+	RpcAgentWorktreeClear,
+	RpcAgentWorktreeList,
+	RpcResponse,
+} from "../../../shared/rpc-types";
 import { type InlineFailure, inlineFailure } from "../../lib/error-detail";
 import { useT } from "../../lib/i18n";
 import { useTabRpc } from "../../lib/tab-rpc";
@@ -14,6 +13,8 @@ import { useSessionStore } from "../../stores/session";
 import { Button, ErrorDetail } from "../common";
 import { HostScoped } from "../remote/HostScope";
 import { SettingsRow } from "./SettingsLayout";
+import { useBusyAction } from "./shared";
+
 export function AgentWorktreesRows() {
 	const t = useT();
 	const tabRpc = useTabRpc();
@@ -21,41 +22,46 @@ export function AgentWorktreesRows() {
 	const [entries, setEntries] = useState<RpcAgentWorktree[]>();
 	const [cleared, setCleared] = useState<RpcAgentWorktreeClear>();
 	const [error, setError] = useState<InlineFailure>();
-	const [busy, setBusy] = useState<"list" | "clear" | null>(null);
+	const { busy, run } = useBusyAction<"list" | "clear">();
 
-	const load = useCallback(async () => {
-		setBusy("list");
-		setError(undefined);
-		try {
-			const response = await tabRpc.getAgentWorktrees();
-			if (response.success) {
-				// The local handler's own result shape (main/local/misc.ts get_agent_worktrees).
-				const list = response.data as RpcAgentWorktreeList;
-				setEntries(list.entries);
-			} else setError(inlineFailure(response, t("settings.agentWorktrees.listFailed")));
-		} catch (cause) {
-			setError(inlineFailure(cause, t("settings.agentWorktrees.listFailed")));
-		} finally {
-			setBusy(null);
-		}
-	}, [tabRpc, t]);
+	const runRpc = useCallback(
+		<T,>(kind: "list" | "clear", call: () => Promise<RpcResponse>, failKey: string, onOk: (data: T) => void) =>
+			run(kind, async () => {
+				setError(undefined);
+				try {
+					const response = await call();
+					if (response.success) onOk(response.data as T);
+					else setError(inlineFailure(response, t(failKey)));
+				} catch (cause) {
+					setError(inlineFailure(cause, t(failKey)));
+				}
+			}),
+		[run, t],
+	);
+
+	const load = useCallback(
+		() =>
+			runRpc<RpcAgentWorktreeList>(
+				"list",
+				() => tabRpc.getAgentWorktrees(),
+				"settings.agentWorktrees.listFailed",
+				list => setEntries(list.entries),
+			),
+		[runRpc, tabRpc],
+	);
 
 	useEffect(() => {
 		if (sidecarReady) void load();
 	}, [sidecarReady, load]);
 
 	const clear = async () => {
-		setBusy("clear");
-		setError(undefined);
 		setCleared(undefined);
-		try {
-			const response = await tabRpc.clearAgentWorktrees();
-			if (response.success) setCleared(response.data as RpcAgentWorktreeClear);
-			else setError(inlineFailure(response, t("settings.agentWorktrees.clearFailed")));
-		} catch (cause) {
-			setError(inlineFailure(cause, t("settings.agentWorktrees.clearFailed")));
-		}
-		setBusy(null);
+		await runRpc<RpcAgentWorktreeClear>(
+			"clear",
+			() => tabRpc.clearAgentWorktrees(),
+			"settings.agentWorktrees.clearFailed",
+			setCleared,
+		);
 		await load();
 	};
 
@@ -88,6 +94,7 @@ export function AgentWorktreesRows() {
 						)}
 					</div>
 				}
+				description={t("settings.agentWorktrees.desc")}
 				footer={
 					<div className="mt-2 flex flex-col gap-1" data-agent-worktrees>
 						{error && (
@@ -134,7 +141,6 @@ export function AgentWorktreesRows() {
 						)}
 					</div>
 				}
-				description={t("settings.agentWorktrees.desc")}
 				id="setting-agent-worktrees"
 				label={t("settings.agentWorktrees")}
 			/>

@@ -1,8 +1,3 @@
-/**
- * Settings › Security: what is missing for a scan, one scan row (scope, Scan, the repository under its label), then
- * once a scan exists findings by severity with a detail/disposition editor and recent scans. Turning the security
- * feature on is its own decision, so a scan that would flip it asks first.
- */
 import { CheckCircle2, CircleDashed, FileCode2, Play, ScanSearch, ShieldCheck, X, XCircle } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
@@ -34,51 +29,43 @@ import {
 	ProgressBar,
 	SectionLabel,
 	Select,
-	SkeletonRows,
 	Spinner,
 	StatusDot,
 	type StatusTone,
 } from "../common";
 import { SettingsRow, SettingsSection } from "./SettingsLayout";
+import { RpcSkeleton, SettingsErrorBanner, useBusyAction } from "./shared";
 import { useModelText } from "./use-model-text";
 
-const ACTIVE_PHASES: Record<string, true> = { queued: true, preparing: true, reviewing: true, publishing: true };
+const ACTIVE_PHASES = new Set(["queued", "preparing", "reviewing", "publishing"]);
 const SEVERITIES = ["critical", "high", "medium", "low", "informational"] as const;
 type Severity = (typeof SEVERITIES)[number];
-const SEVERITY_BADGE: Record<Severity, BadgeVariant> = {
-	critical: "error",
-	high: "error",
-	medium: "warning",
-	low: "success",
-	informational: "info",
+const SEVERITY_STYLE: Record<Severity, { badge: BadgeVariant; tone: StatusTone }> = {
+	critical: { badge: "error", tone: "danger" },
+	high: { badge: "error", tone: "danger" },
+	medium: { badge: "warning", tone: "warning" },
+	low: { badge: "success", tone: "success" },
+	informational: { badge: "info", tone: "info" },
 };
-const SEVERITY_TONE: Record<Severity, StatusTone> = {
-	critical: "danger",
-	high: "danger",
-	medium: "warning",
-	low: "success",
-	informational: "info",
-};
+const TARGET_OPTIONS = [
+	["working_tree", "security.target.workingTree"],
+	["repository", "security.target.repository"],
+	["ref_diff", "security.target.diff"],
+] as const;
+const DISPOSITION_OPTIONS = [
+	["open", "security.disposition.open"],
+	["fixed", "security.disposition.fixed"],
+	["false_positive", "security.disposition.falsePositive"],
+	["accepted_risk", "security.disposition.acceptedRisk"],
+	["wont_fix", "security.disposition.wontFix"],
+] as const;
 
-/** How many of the newest scans the page lists. */
 const RECENT_SCANS = 5;
-
-/** When a scan ran, as a past moment in the UI language ("5분 전", "5m ago"); "—" before the first. */
-function formatWhen(value: string | number | null | undefined): string {
-	return formatAgo(value) || "—";
-}
-
-/** i18n suffix of a scan target (`security.scan.*`, `security.target.*`); other stored kinds read as repository. */
-function targetLabel(target: { kind: string }): "repository" | "diff" | "workingTree" {
-	if (target.kind === "working_tree") return "workingTree";
-	if (target.kind === "ref_diff") return "diff";
-	return "repository";
-}
-
-function findingPath(finding: RpcSecurityFindingInfo): string {
-	if (!finding.path) return "—";
-	return finding.line ? `${finding.path}:${finding.line}` : finding.path;
-}
+const formatWhen = (value: string | number | null | undefined) => formatAgo(value) || "—";
+const targetLabel = (target: { kind: string }) =>
+	target.kind === "working_tree" ? "workingTree" : target.kind === "ref_diff" ? "diff" : "repository";
+const findingPath = (finding: RpcSecurityFindingInfo) =>
+	!finding.path ? "—" : finding.line ? `${finding.path}:${finding.line}` : finding.path;
 
 function severityCounts(findings: RpcSecurityFindingInfo[]): Record<Severity, number> {
 	const counts = { critical: 0, high: 0, medium: 0, low: 0, informational: 0 };
@@ -92,7 +79,6 @@ export function SecuritySection() {
 	const sidecarReady = useSessionStore(state => state.status) === "ready";
 	const modelText = useModelText();
 	const [dashboard, setDashboard] = useState<RpcSecurityDashboardResult>();
-	// When each scan ran, newest first, moving on while the page stays open.
 	const scanTimes = useAgeLabels(
 		dashboard?.scans.slice(0, RECENT_SCANS).map(scan => scan.completedAt ?? scan.createdAt) ?? [],
 		formatWhen,
@@ -103,13 +89,11 @@ export function SecuritySection() {
 	const [baseRevision, setBaseRevision] = useState("main");
 	const [headRevision, setHeadRevision] = useState("HEAD");
 	const [loading, setLoading] = useState(true);
-	const [running, setRunning] = useState(false);
 	const [error, setError] = useState<string>();
 	const [disposition, setDisposition] = useState<RpcSecurityDispositionStatus>("open");
 	const [rationale, setRationale] = useState("");
-	const [savingDisposition, setSavingDisposition] = useState(false);
-	const [validating, setValidating] = useState(false);
 	const [pendingScan, setPendingScan] = useState(false);
+	const action = useBusyAction<"scan" | "disposition" | "validate" | "cancel">();
 	const generation = useRef(0);
 	const loadInFlightRef = useRef<Promise<void> | undefined>(undefined);
 	// biome-ignore lint/correctness/useExhaustiveDependencies: Changing the task client invalidates the previous task's responses.
@@ -133,17 +117,13 @@ export function SecuritySection() {
 				return Promise.resolve();
 			}
 			const version = generation.current;
-			const inFlight = loadInFlightRef.current;
-			if (inFlight) return inFlight;
+			if (loadInFlightRef.current) return loadInFlightRef.current;
 			if (!silent) setLoading(true);
 			const request = (async () => {
 				try {
 					const response = await tabRpc.getSecurityDashboard();
 					if (version !== generation.current) return;
-					if (!response.success) {
-						setError(response.error);
-						return;
-					}
+					if (!response.success) return setError(response.error);
 					const next = response.data as RpcSecurityDashboardResult;
 					setDashboard(next);
 					setSelectedScan(current =>
@@ -164,9 +144,8 @@ export function SecuritySection() {
 		},
 		[sidecarReady, t, tabRpc.getSecurityDashboard],
 	);
-	const refresh = useCallback(async (): Promise<void> => {
-		const inFlight = loadInFlightRef.current;
-		if (inFlight) await inFlight;
+	const refresh = useCallback(async () => {
+		if (loadInFlightRef.current) await loadInFlightRef.current;
 		await load(true);
 	}, [load]);
 
@@ -174,7 +153,7 @@ export function SecuritySection() {
 		void load();
 	}, [load]);
 
-	const activeOperation = dashboard?.operations.find(operation => ACTIVE_PHASES[operation.phase] === true);
+	const activeOperation = dashboard?.operations.find(operation => ACTIVE_PHASES.has(operation.phase));
 	const activeOperationId = activeOperation?.operationId;
 	useEffect(() => {
 		if (!activeOperationId) return;
@@ -205,6 +184,7 @@ export function SecuritySection() {
 						: "incomplete";
 	const counts = useMemo(() => severityCounts(findings), [findings]);
 	const selectedFinding = findings.find(finding => finding.id === selectedFindingId);
+	const running = action.busy === "scan";
 	const scanDisabledReason = !sidecarReady
 		? t("common.notConnected")
 		: running || activeOperation
@@ -221,67 +201,62 @@ export function SecuritySection() {
 		setRationale("");
 	}, [selectedFinding]);
 
+	const runAction = (
+		key: "scan" | "disposition" | "validate" | "cancel",
+		fn: () => Promise<void>,
+		clearError = true,
+	) =>
+		action.run(key, async () => {
+			if (clearError) setError(undefined);
+			try {
+				await fn();
+			} catch (cause) {
+				setError(errorDetail(cause));
+			}
+		});
+
 	const runScan = async () => {
 		if (!sidecarReady) return;
 		setPendingScan(false);
-		setRunning(true);
-		setError(undefined);
-		try {
+		await runAction("scan", async () => {
 			if (!dashboard?.enabled) {
 				const enabled = await tabRpc.setSetting("security.enabled", true);
-				if (!enabled.success) {
-					setError(enabled.error);
-					return;
-				}
+				if (!enabled.success) return setError(enabled.error);
 			}
 			const scanTarget: RpcSecurityTargetInput =
 				target.kind === "ref_diff" ? { kind: "ref_diff", baseRevision, headRevision } : target;
 			const response = await tabRpc.securityStart(scanTarget);
 			if (!response.success) setError(response.error);
 			await refresh();
-		} catch (cause) {
-			setError(errorDetail(cause));
-		} finally {
-			setRunning(false);
-		}
+		});
 	};
 
-	/**
-	 * The feature master switch used to flip as a side effect of a button labelled
-	 * "Scan". Turning security on is its own decision — it enables scan planning
-	 * and execution beyond this one run — so it is confirmed first.
-	 */
 	const requestScan = () => {
 		if (!sidecarReady) return;
-		if (dashboard?.enabled) {
-			void runScan();
-			return;
-		}
-		setPendingScan(true);
+		if (dashboard?.enabled) void runScan();
+		else setPendingScan(true);
 	};
 
 	const pickScan = async (scanId: string) => {
 		if (!sidecarReady) return;
 		const response = await tabRpc.getSecurityScan(scanId);
-		if (!response.success) {
-			setError(response.error);
-			return;
-		}
+		if (!response.success) return setError(response.error);
 		setSelectedScan(response.data as RpcSecurityScanResult);
 		setSelectedFindingId(undefined);
 	};
 
-	const saveDisposition = async () => {
+	const saveDisposition = () => {
 		if (!sidecarReady || !selectedFinding) return;
-		setSavingDisposition(true);
-		try {
-			const response = await tabRpc.securitySetDisposition(
-				selectedFinding.scanId,
-				selectedFinding.id,
-				disposition,
-				rationale,
-			);
-			if (response.success) {
+		void runAction(
+			"disposition",
+			async () => {
+				const response = await tabRpc.securitySetDisposition(
+					selectedFinding.scanId,
+					selectedFinding.id,
+					disposition,
+					rationale,
+				);
+				if (!response.success) return setError(response.error);
 				const updated = response.data as RpcSecurityFindingInfo;
 				setSelectedScan(current =>
 					current
@@ -289,91 +264,67 @@ export function SecuritySection() {
 						: current,
 				);
 				setRationale("");
-			} else setError(response.error);
-		} catch (cause) {
-			setError(errorDetail(cause));
-		} finally {
-			setSavingDisposition(false);
-		}
+			},
+			false,
+		);
 	};
 
-	const validateFinding = async () => {
+	const validateFinding = () => {
 		if (!sidecarReady || !selectedFinding) return;
-		setValidating(true);
-		setError(undefined);
-		try {
+		void runAction("validate", async () => {
 			const response = await tabRpc.securityValidate(selectedFinding.scanId, selectedFinding.id);
-			if (!response.success) {
-				setError(response.error);
-				return;
-			}
-			// The user asked to re-check one finding, not to leave Settings: the
-			// dashboard read back is what reports the new verdict.
+			if (!response.success) return setError(response.error);
 			await refresh();
-		} catch (cause) {
-			setError(errorDetail(cause));
-		} finally {
-			setValidating(false);
-		}
+		});
 	};
 
-	const cancelOperation = async () => {
+	const cancelOperation = () => {
 		if (!sidecarReady || !activeOperationId) return;
-		try {
-			const response = await tabRpc.securityCancel(activeOperationId);
-			if (!response.success) setError(response.error);
-			await refresh();
-		} catch (cause) {
-			setError(errorDetail(cause));
-		}
+		void runAction(
+			"cancel",
+			async () => {
+				const response = await tabRpc.securityCancel(activeOperationId);
+				if (!response.success) setError(response.error);
+				await refresh();
+			},
+			false,
+		);
 	};
+
+	const missingBadges = dashboard
+		? [
+				!dashboard.enabled && "security.ready.disabled",
+				!dashboard.modelReady && "security.ready.noModel",
+				!dashboard.repositoryRoot && "security.ready.noRepository",
+			].filter((key): key is string => Boolean(key))
+		: [];
 
 	let body: ReactNode;
 	if (loading && !dashboard) {
-		body = <SkeletonRows className="py-2" label={t("common.loading")} widths={[60, 44, 70, 52]} />;
+		body = <RpcSkeleton />;
 	} else if (!dashboard) {
 		body = (
 			<div className="py-3">
-				<Banner
-					actions={
-						<Button
-							disabled={!sidecarReady}
-							onClick={() => void load()}
-							size="sm"
-							disabledReason={notConnectedTitle}
-						>
-							{t("common.retry")}
-						</Button>
-					}
+				<SettingsErrorBanner
+					error={error}
 					live
+					onRetry={() => void load()}
+					retryDisabled={!sidecarReady}
+					retryDisabledReason={notConnectedTitle}
 					title={t("security.empty.unavailable")}
-					variant="danger"
-				>
-					<ErrorDetail error={error} />
-				</Banner>
+				/>
 			</div>
 		);
 	} else {
 		body = (
 			<div className="flex flex-col gap-3 py-3">
-				{/* Only what is missing gets a chip; a ready part needs no word. */}
-				{(!dashboard.enabled || !dashboard.modelReady || !dashboard.repositoryRoot) && (
+				{missingBadges.length > 0 && (
 					<div className="flex flex-wrap items-center gap-2">
-						{!dashboard.enabled && (
-							<Badge dot variant="warning">
-								{t("security.ready.disabled")}
+						{missingBadges.map(key => (
+							<Badge dot key={key} variant="warning">
+								{t(key)}
 							</Badge>
-						)}
-						{!dashboard.modelReady && (
-							<Badge dot variant="warning">
-								{t("security.ready.noModel")}
-							</Badge>
-						)}
-						{!dashboard.repositoryRoot && (
-							<Badge dot variant="warning">
-								{t("security.ready.noRepository")}
-							</Badge>
-						)}
+						))}
 					</div>
 				)}
 
@@ -385,26 +336,24 @@ export function SecuritySection() {
 								controlSize="sm"
 								onChange={event => {
 									const kind = event.target.value;
-									if (kind === "ref_diff") setTarget({ kind: "ref_diff", baseRevision, headRevision });
-									else if (kind === "repository") setTarget({ kind: "repository" });
-									else setTarget({ kind: "working_tree" });
+									setTarget(
+										kind === "ref_diff"
+											? { kind: "ref_diff", baseRevision, headRevision }
+											: { kind: kind === "repository" ? "repository" : "working_tree" },
+									);
 								}}
-								options={[
-									{ value: "working_tree", label: t("security.target.workingTree") },
-									{ value: "repository", label: t("security.target.repository") },
-									{ value: "ref_diff", label: t("security.target.diff") },
-								]}
+								options={TARGET_OPTIONS.map(([value, key]) => ({ value, label: t(key) }))}
 								value={target.kind}
 							/>
 							<Button
 								disabled={
 									!sidecarReady || !dashboard.repositoryRoot || !dashboard.modelReady || !!activeOperation
 								}
+								disabledReason={scanDisabledReason}
 								icon={<Play />}
 								loading={running}
 								onClick={requestScan}
 								size="sm"
-								disabledReason={scanDisabledReason}
 								variant="primary"
 							>
 								{t("security.scan.run")}
@@ -435,13 +384,13 @@ export function SecuritySection() {
 							<Input
 								label={t("security.target.base")}
 								mono
-								onChange={event => setBaseRevision(event.target.value)}
+								onChange={e => setBaseRevision(e.target.value)}
 								value={baseRevision}
 							/>
 							<Input
 								label={t("security.target.head")}
 								mono
-								onChange={event => setHeadRevision(event.target.value)}
+								onChange={e => setHeadRevision(e.target.value)}
 								value={headRevision}
 							/>
 						</div>
@@ -455,7 +404,6 @@ export function SecuritySection() {
 				)}
 
 				{findings.length === 0 && emptyState === "unscanned" && dashboard.scans.length === 0 && !activeOperation ? (
-					// Before the first scan there is nothing to frame: one quiet line, the card comes with a scan.
 					<p className="text-sc-sm text-(--sc-text-muted)" data-security-idle role="status">
 						{t("security.empty.unscanned")}
 					</p>
@@ -471,19 +419,18 @@ export function SecuritySection() {
 								</div>
 								{findings.length > 0 && (
 									<>
-										{/* The badges below say the same counts in words, so the bar stays out of the reading order. */}
 										<div aria-hidden className="mt-2" data-risk-gauge>
 											<ProgressBar
 												segments={SEVERITIES.map(severity => ({
 													label: t(`security.severity.${severity}`),
-													tone: SEVERITY_TONE[severity],
+													tone: SEVERITY_STYLE[severity].tone,
 													value: counts[severity],
 												}))}
 											/>
 										</div>
 										<div className="mt-2 flex flex-wrap gap-1.5">
 											{SEVERITIES.filter(severity => counts[severity] > 0).map(severity => (
-												<Badge key={severity} variant={SEVERITY_BADGE[severity]}>
+												<Badge key={severity} variant={SEVERITY_STYLE[severity].badge}>
 													{t(`security.severity.${severity}`)} {counts[severity]}
 												</Badge>
 											))}
@@ -492,7 +439,6 @@ export function SecuritySection() {
 								)}
 							</div>
 							{findings.length === 0 && emptyState === "unscanned" ? (
-								// An idle project needs one quiet line, not a 140 px empty state.
 								<p className="px-3 py-2.5 text-sc-sm text-(--sc-text-muted)" role="status">
 									{t("security.empty.unscanned")}
 								</p>
@@ -528,7 +474,7 @@ export function SecuritySection() {
 													<ListRow
 														description={<span className="font-mono">{findingPath(finding)}</span>}
 														key={finding.id}
-														leading={<StatusDot decorative tone={SEVERITY_TONE[severity]} />}
+														leading={<StatusDot decorative tone={SEVERITY_STYLE[severity].tone} />}
 														meta={[finding.confidence, finding.validation, finding.disposition].join(
 															" · ",
 														)}
@@ -546,7 +492,6 @@ export function SecuritySection() {
 						</section>
 
 						<aside className="security-insights-pane min-w-0 p-3">
-							{/* Why/fix explain a finding; with none there is nothing to explain. */}
 							{findings.length > 0 && (
 								<>
 									<h3 className="text-sc-sm font-semibold text-(--sc-text)">{t("security.why")}</h3>
@@ -590,9 +535,9 @@ export function SecuritySection() {
 									actions={
 										<Button
 											disabled={!sidecarReady}
-											onClick={() => void cancelOperation()}
-											size="sm"
 											disabledReason={notConnectedTitle}
+											onClick={cancelOperation}
+											size="sm"
 											variant="ghost"
 										>
 											{t("security.cancel")}
@@ -627,7 +572,7 @@ export function SecuritySection() {
 							<div className="mb-2 flex items-center gap-2 pr-8">
 								<FileCode2 aria-hidden className="size-(--sc-icon-sm) shrink-0 text-(--sc-text-muted)" />
 								<h3 className="truncate text-sc-sm font-semibold text-(--sc-text)">{selectedFinding.title}</h3>
-								<Badge variant={SEVERITY_BADGE[selectedFinding.severity]}>
+								<Badge variant={SEVERITY_STYLE[selectedFinding.severity].badge}>
 									{t(`security.severity.${selectedFinding.severity}`)}
 								</Badge>
 							</div>
@@ -644,39 +589,33 @@ export function SecuritySection() {
 							<Select
 								label={t("security.disposition")}
 								onChange={event => setDisposition(event.target.value as RpcSecurityDispositionStatus)}
-								options={[
-									{ value: "open", label: t("security.disposition.open") },
-									{ value: "fixed", label: t("security.disposition.fixed") },
-									{ value: "false_positive", label: t("security.disposition.falsePositive") },
-									{ value: "accepted_risk", label: t("security.disposition.acceptedRisk") },
-									{ value: "wont_fix", label: t("security.disposition.wontFix") },
-								]}
+								options={DISPOSITION_OPTIONS.map(([value, key]) => ({ value, label: t(key) }))}
 								value={disposition}
 							/>
 							{disposition !== "open" && (
 								<Input
 									label={t("security.rationale")}
-									onChange={event => setRationale(event.target.value)}
+									onChange={e => setRationale(e.target.value)}
 									value={rationale}
 								/>
 							)}
 							<div className="flex justify-end gap-2">
 								<Button
 									disabled={!sidecarReady}
-									loading={validating}
-									onClick={() => void validateFinding()}
-									size="sm"
 									disabledReason={notConnectedTitle}
+									loading={action.busy === "validate"}
+									onClick={validateFinding}
+									size="sm"
 									variant="ghost"
 								>
 									{t("security.validate")}
 								</Button>
 								<Button
 									disabled={!sidecarReady || (disposition !== "open" && rationale.trim() === "")}
-									loading={savingDisposition}
-									onClick={() => void saveDisposition()}
-									size="sm"
 									disabledReason={notConnectedTitle}
+									loading={action.busy === "disposition"}
+									onClick={saveDisposition}
+									size="sm"
 								>
 									{t("security.saveDisposition")}
 								</Button>

@@ -857,7 +857,11 @@ impl AgentControl {
                 self.state_line(&self.host.state(), target, &SessionState::default())
             )
         } else if response.as_ref().is_some_and(|answer| {
-            answer.success && answer.data.as_ref().is_some_and(|data| data.get("queued").is_some())
+            answer.success
+                && answer
+                    .data
+                    .as_ref()
+                    .is_some_and(|data| data.get("queued").is_some())
         }) {
             // A backend other than omp has no step to hand it over at: its lane keeps it and starts it as the next turn.
             "it is working, so this waits without cutting its run and starts its next turn as soon as this one ends, together with every other message waiting for it".to_owned()

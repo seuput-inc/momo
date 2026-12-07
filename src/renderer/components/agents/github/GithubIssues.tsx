@@ -1,53 +1,34 @@
-import { CircleDot, CircleOff, Copy, ExternalLink, MessageSquare, Pencil, Play, Plus, RefreshCw } from "lucide-react";
-import { type FormEvent, useEffect, useRef, useState } from "react";
+import { CircleDot, CircleOff, Copy, MessageSquare, Pencil, Play, Plus } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 import type { GithubIssueDetail, GithubIssueState } from "../../../../shared/github";
 import { issueTaskPrompt } from "../../../lib/fix-prompts";
 import { copyText, formatTimeAgo } from "../../../lib/format";
 import { github, useGithubLoad } from "../../../lib/github";
 import { uploadGithubImage } from "../../../lib/github-image";
 import { useT } from "../../../lib/i18n";
-import { MarkdownRenderer } from "../../../lib/markdown";
-import { openExternal } from "../../../lib/open-external";
 import { sameRepo, useGithubNav } from "../../../stores/github-nav";
 import { toast, toastError } from "../../../stores/toast";
 import { useUiStore } from "../../../stores/ui";
-import {
-	AsyncSection,
-	Badge,
-	Button,
-	Card,
-	IconButton,
-	Input,
-	ListRow,
-	MarkdownComposer,
-	MasterDetail,
-	MenuButton,
-	Modal,
-	SearchField,
-	Tabs,
-} from "../../common";
+import { Badge, Input, MarkdownComposer, MenuButton } from "../../common";
 import { PeopleFields, useAssignable } from "../pr/PrPeople";
-import { type GithubSectionProps, GithubToolbar, NeedsRepo, pausedNotice, useGithubMutation } from "./shared";
+import {
+	ActionButton,
+	AsyncMasterDetail,
+	CommentsSection,
+	DetailArticle,
+	ExternalOpenButton,
+	FormModal,
+	RefreshButton,
+	SearchSubmit,
+	StateTabs,
+	useSearch,
+} from "../shared";
+import { type GithubSectionProps, GithubToolbar, NeedsRepo, useGithubMutation } from "./shared";
 
 const STATES: GithubIssueState[] = ["open", "closed", "all"];
-
-/** New issues not filed yet, by repository: closing the dialog keeps what was typed (Orca `task-page-new-issue-draft.ts`). */
 const drafts = new Map<string, { title: string; body: string }>();
 
-/**
- * Title + body editor for a new or edited issue: Write and Preview, @mentions and pasted images; ⌘/Ctrl+Enter files
- * it. With `draftKey` what was typed outlives a close until the issue is filed.
- */
-function IssueEditor({
-	open,
-	initial,
-	heading,
-	submitLabel,
-	target,
-	draftKey,
-	onClose,
-	onSubmit,
-}: {
+function IssueEditor(p: {
 	open: boolean;
 	initial: { title: string; body: string };
 	heading: string;
@@ -58,83 +39,52 @@ function IssueEditor({
 	onSubmit: (value: { title: string; body: string }) => Promise<boolean>;
 }) {
 	const t = useT();
-	const mentions = useAssignable(target);
+	const mentions = useAssignable(p.target);
 	const form = useRef<HTMLFormElement>(null);
-	const kept = draftKey ? drafts.get(draftKey) : undefined;
-	const [title, setTitle] = useState(kept?.title ?? initial.title);
-	const [body, setBody] = useState(kept?.body ?? initial.body);
-	const [busy, setBusy] = useState(false);
-	const keep = (next: { title: string; body: string }) => {
-		if (!draftKey) return;
-		if (next.title || next.body) drafts.set(draftKey, next);
-		else drafts.delete(draftKey);
-	};
-	const submit = async (event: FormEvent) => {
-		event.preventDefault();
-		if (!title.trim()) return;
-		setBusy(true);
-		const done = await onSubmit({ title: title.trim(), body });
-		setBusy(false);
-		if (!done) return;
-		if (draftKey) drafts.delete(draftKey);
-		onClose();
+	const kept = p.draftKey ? drafts.get(p.draftKey) : undefined;
+	const [draft, setDraft] = useState(kept ?? p.initial);
+	const update = (patch: Partial<typeof draft>) => {
+		const next = { ...draft, ...patch };
+		setDraft(next);
+		if (!p.draftKey) return;
+		if (next.title || next.body) drafts.set(p.draftKey, next);
+		else drafts.delete(p.draftKey);
 	};
 	return (
-		<Modal
-			footer={
-				<>
-					<Button onClick={onClose} variant="secondary">
-						{t("common.cancel")}
-					</Button>
-					<Button
-						disabled={!title.trim()}
-						form="github-issue-editor"
-						loading={busy}
-						type="submit"
-						variant="primary"
-					>
-						{submitLabel}
-					</Button>
-				</>
-			}
-			onClose={onClose}
-			open={open}
+		<FormModal
+			formId="github-issue-editor"
+			formRef={form}
+			onClose={p.onClose}
+			onSubmit={async () => {
+				if (!draft.title.trim() || !(await p.onSubmit({ title: draft.title.trim(), body: draft.body }))) return;
+				if (p.draftKey) drafts.delete(p.draftKey);
+				p.onClose();
+			}}
+			open={p.open}
 			size="lg"
-			title={heading}
+			submitDisabled={!draft.title.trim()}
+			submitLabel={p.submitLabel}
+			title={p.heading}
 		>
-			<form
-				className="flex flex-col gap-3"
-				id="github-issue-editor"
-				onSubmit={event => void submit(event)}
-				ref={form}
-			>
-				<Input
-					autoFocus
-					label={t("github.issues.title")}
-					onChange={event => {
-						setTitle(event.target.value);
-						keep({ title: event.target.value, body });
-					}}
-					value={title}
-				/>
-				<MarkdownComposer
-					label={t("github.issues.body")}
-					mentions={mentions}
-					onChange={next => {
-						setBody(next);
-						keep({ title, body: next });
-					}}
-					onImage={file => uploadGithubImage(file, target)}
-					onSubmit={() => form.current?.requestSubmit()}
-					rows={8}
-					value={body}
-				/>
-			</form>
-		</Modal>
+			<Input
+				autoFocus
+				label={t("github.issues.title")}
+				onChange={e => update({ title: e.target.value })}
+				value={draft.title}
+			/>
+			<MarkdownComposer
+				label={t("github.issues.body")}
+				mentions={mentions}
+				onChange={body => update({ body })}
+				onImage={file => uploadGithubImage(file, p.target)}
+				onSubmit={() => form.current?.requestSubmit()}
+				rows={8}
+				value={draft.body}
+			/>
+		</FormModal>
 	);
 }
 
-/** A branch name for work on an issue: its number and title in lowercase words. */
 function issueBranch(issue: GithubIssueDetail): string {
 	const words = issue.title
 		.toLowerCase()
@@ -146,21 +96,16 @@ function issueBranch(issue: GithubIssueDetail): string {
 	return words ? `${issue.number}-${words}` : `issue-${issue.number}`;
 }
 
-/** An issue's page: its text, state, people, comments and edits (also a project item's, `GithubProjects.tsx`). */
-export function IssueDetail({
-	issue,
-	target,
-	onChanged,
-}: {
+export function IssueDetail(p: {
 	issue: GithubIssueDetail;
 	target: GithubSectionProps["target"];
 	onChanged: () => void;
 }) {
+	const { issue, target, onChanged } = p;
 	const t = useT();
 	const { busy, run } = useGithubMutation();
 	const mentions = useAssignable(target);
 	const [editing, setEditing] = useState(false);
-	const [comment, setComment] = useState("");
 	const closed = issue.state === "CLOSED";
 	const copy = async (what: "url" | "branch" | "prompt") => {
 		const text =
@@ -173,37 +118,25 @@ export function IssueDetail({
 		else toastError({ title: t(`github.issues.copyFailed.${what}`), error: "" });
 	};
 	return (
-		<article className="flex flex-col gap-4 px-6 py-5 min-[1280px]:px-10" data-github-issue={issue.number}>
-			<header className="flex flex-col gap-2">
-				<h3 className="text-sc-lg font-semibold text-(--sc-text)">
-					{issue.title} <span className="font-normal text-(--sc-text-muted)">#{issue.number}</span>
-				</h3>
-				<div className="flex flex-wrap items-center gap-2 text-sc-xs text-(--sc-text-muted)">
-					<Badge variant={closed ? "muted" : "success"}>
-						{t(closed ? "github.issues.closed" : "github.issues.open")}
-					</Badge>
-					<span>{issue.author}</span>
-					<span>{formatTimeAgo(issue.updatedAt)}</span>
-				</div>
-				<div className="flex flex-wrap gap-2">
-					<Button
+		<DetailArticle
+			actions={
+				<>
+					<ActionButton
 						data-github-issue-start
 						icon={<Play />}
 						onClick={() =>
-							useUiStore.getState().openWorktreeDialog({
-								name: issueBranch(issue),
-								prompt: issueTaskPrompt(issue),
-							})
+							useUiStore
+								.getState()
+								.openWorktreeDialog({ name: issueBranch(issue), prompt: issueTaskPrompt(issue) })
 						}
-						size="sm"
 						variant="primary"
 					>
 						{t("github.issues.startTask")}
-					</Button>
-					<Button icon={<Pencil />} onClick={() => setEditing(true)} size="sm" variant="secondary">
+					</ActionButton>
+					<ActionButton icon={<Pencil />} onClick={() => setEditing(true)}>
 						{t("common.edit")}
-					</Button>
-					<Button
+					</ActionButton>
+					<ActionButton
 						icon={closed ? <CircleDot /> : <CircleOff />}
 						loading={busy === "state"}
 						onClick={() =>
@@ -216,29 +149,29 @@ export function IssueDetail({
 										number: issue.number,
 										state: closed ? "open" : "closed",
 									}),
-								t("github.actionFailed"),
-							).then(done => done && onChanged())
+								{ onSuccess: onChanged },
+							)
 						}
-						size="sm"
-						variant="secondary"
 					>
 						{t(closed ? "github.issues.reopen" : "github.issues.close")}
-					</Button>
-					<Button icon={<ExternalLink />} onClick={() => openExternal(issue.url)} size="sm" variant="ghost">
-						{t("github.openOnGithub")}
-					</Button>
+					</ActionButton>
+					<ExternalOpenButton url={issue.url} />
 					<MenuButton
 						icon={<Copy />}
-						items={[
-							{ id: "url", label: t("github.issues.copy.url"), onSelect: () => void copy("url") },
-							{ id: "branch", label: t("github.issues.copy.branch"), onSelect: () => void copy("branch") },
-							{ id: "prompt", label: t("github.issues.copy.prompt"), onSelect: () => void copy("prompt") },
-						]}
+						items={(["url", "branch", "prompt"] as const).map(what => ({
+							id: what,
+							label: t(`github.issues.copy.${what}`),
+							onSelect: () => void copy(what),
+						}))}
 						label={t("github.issues.copy.label")}
 						size="sm"
 						variant="ghost"
 					/>
-				</div>
+				</>
+			}
+			attrs={{ "data-github-issue": issue.number }}
+			body={[issue.body, t("github.issues.noBody")]}
+			headerExtra={
 				<PeopleFields
 					assignees={issue.assignees}
 					editable
@@ -248,81 +181,48 @@ export function IssueDetail({
 					onChanged={onChanged}
 					target={target}
 				/>
-			</header>
-			<div className="text-sc-md">
-				{issue.body.trim() ? (
-					<MarkdownRenderer content={issue.body} />
-				) : (
-					<p className="text-(--sc-text-muted)">{t("github.issues.noBody")}</p>
-				)}
-			</div>
-			<section
-				aria-label={t("github.issues.comments")}
-				className="flex flex-col gap-3 border-t border-(--sc-line) pt-4"
-			>
-				{issue.comments.map((entry, index) => (
-					<Card
-						// Comments only append; a position names one comment while this issue shows.
-						key={`${index}:${entry.createdAt}`}
-						padding="sm"
-					>
-						<div className="mb-1 text-sc-xs text-(--sc-text-muted)">
-							{entry.author} · {formatTimeAgo(entry.createdAt)}
-						</div>
-						<MarkdownRenderer content={entry.body} />
-					</Card>
-				))}
-				<form
-					className="flex flex-col gap-2"
-					onSubmit={event => {
-						event.preventDefault();
-						const body = comment.trim();
-						if (!body) return;
-						void run(
-							"comment",
-							() => github({ ...target, op: "issue_comment", number: issue.number, body }),
-							t("github.actionFailed"),
-						).then(done => {
-							if (!done) return;
-							setComment("");
-							onChanged();
-						});
-					}}
-				>
+			}
+			meta={
+				<>
+					<Badge variant={closed ? "muted" : "success"}>
+						{t(closed ? "github.issues.closed" : "github.issues.open")}
+					</Badge>
+					<span>{issue.author}</span>
+					<span>{formatTimeAgo(issue.updatedAt)}</span>
+				</>
+			}
+			title={issue.title}
+			titleSuffix={`#${issue.number}`}
+		>
+			<CommentsSection
+				ariaLabel={t("github.issues.comments")}
+				busy={busy === "comment"}
+				comments={issue.comments.map((entry, index) => ({ ...entry, key: `${index}:${entry.createdAt}` }))}
+				composer={(value, onChange) => (
 					<MarkdownComposer
 						label={t("github.issues.addComment")}
 						mentions={mentions}
-						onChange={setComment}
+						onChange={onChange}
 						onImage={file => uploadGithubImage(file, target)}
 						rows={3}
-						value={comment}
+						value={value}
 					/>
-					<div>
-						<Button
-							disabled={!comment.trim()}
-							loading={busy === "comment"}
-							size="sm"
-							type="submit"
-							variant="secondary"
-						>
-							{t("github.issues.comment")}
-						</Button>
-					</div>
-				</form>
-			</section>
+				)}
+				onSubmit={body =>
+					run("comment", () => github({ ...target, op: "issue_comment", number: issue.number, body }), {
+						onSuccess: onChanged,
+					})
+				}
+				submitLabel={t("github.issues.comment")}
+			/>
 			{editing && (
 				<IssueEditor
 					heading={t("github.issues.editTitle", { number: issue.number })}
 					initial={{ title: issue.title, body: issue.body }}
 					onClose={() => setEditing(false)}
 					onSubmit={value =>
-						run(
-							"edit",
-							() => github({ ...target, op: "issue_edit", number: issue.number, ...value }),
-							t("github.actionFailed"),
-						).then(done => {
-							if (done) onChanged();
-							return done;
+						run("edit", () => github({ ...target, op: "issue_edit", number: issue.number, ...value }), {
+							onSuccess: onChanged,
 						})
 					}
 					open
@@ -330,19 +230,17 @@ export function IssueDetail({
 					target={target}
 				/>
 			)}
-		</article>
+		</DetailArticle>
 	);
 }
 
 export function GithubIssues({ target, repoName, targetKey }: GithubSectionProps) {
 	const t = useT();
 	const [state, setState] = useState<GithubIssueState>("open");
-	const [query, setQuery] = useState("");
-	const [search, setSearch] = useState("");
+	const q = useSearch();
 	const [selected, setSelected] = useState<number | null>(null);
 	const [creating, setCreating] = useState(false);
 	const { run } = useGithubMutation();
-	// The issue another surface asked for, once this list is its repository's.
 	const asked = useGithubNav(nav => nav.issue);
 	useEffect(() => {
 		if (!asked || !sameRepo(asked.repo, repoName)) return;
@@ -351,106 +249,65 @@ export function GithubIssues({ target, repoName, targetKey }: GithubSectionProps
 		useGithubNav.setState({ issue: null });
 	}, [asked, repoName]);
 	const list = useGithubLoad(
-		repoName ? { ...target, op: "issue_list", state, search: search || undefined } : null,
-		`${targetKey}|${state}|${search}`,
+		repoName ? { ...target, op: "issue_list", state, search: q.search || undefined } : null,
+		`${targetKey}|${state}|${q.search}`,
 	);
 	const detail = useGithubLoad(
 		repoName && selected !== null ? { ...target, op: "issue_get", number: selected } : null,
 		`${targetKey}|${selected}`,
 	);
 	if (!repoName) return <NeedsRepo />;
-	const changed = () => {
-		list.reload();
-		detail.reload();
-	};
-	const rows = list.data ?? [];
 	return (
 		<>
 			<GithubToolbar>
-				<Tabs
-					activeId={state}
+				<StateTabs
+					active={state}
 					ariaLabel={t("github.issues.stateFilter")}
-					onChange={id => setState(id as GithubIssueState)}
-					tabs={STATES.map(id => ({ id, label: t(`github.issues.state.${id}`) }))}
-					variant="segmented"
+					labelFor={id => t(`github.issues.state.${id}`)}
+					onChange={setState}
+					values={STATES}
 				/>
-				<form
-					className="min-w-48 flex-1"
-					onSubmit={event => {
-						event.preventDefault();
-						setSearch(query.trim());
-					}}
-				>
-					<SearchField label={t("github.issues.search")} onValueChange={setQuery} value={query} />
-				</form>
-				<IconButton icon={<RefreshCw />} label={t("common.refresh")} loading={list.loading} onClick={list.reload} />
-				<Button icon={<Plus />} onClick={() => setCreating(true)} size="sm" variant="secondary">
+				<SearchSubmit label={t("github.issues.search")} {...q.props} />
+				<RefreshButton loading={list.loading} onClick={list.reload} />
+				<ActionButton icon={<Plus />} onClick={() => setCreating(true)}>
 					{t("github.issues.new")}
-				</Button>
+				</ActionButton>
 			</GithubToolbar>
-			<MasterDetail
-				detail={
-					selected === null ? null : (
-						<AsyncSection
-							error={detail.error}
-							hasData={detail.data !== null}
-							loading={detail.loading && !detail.data}
-							notice={pausedNotice(detail.pausedUntil)}
-							onRetry={detail.reload}
-						>
-							{detail.data && <IssueDetail issue={detail.data} onChanged={changed} target={target} />}
-						</AsyncSection>
-					)
-				}
+			<AsyncMasterDetail
+				detail={detail}
+				emptyLabel={t("github.issues.empty")}
+				keyOf={item => item.number}
 				label={t("github.issues.list")}
-				list={
-					<AsyncSection
-						emptyLabel={t("github.issues.empty")}
-						empty={rows.length === 0}
-						error={list.error}
-						hasData={rows.length > 0}
-						loading={list.loading && !list.data}
-						notice={pausedNotice(list.pausedUntil)}
-						onRetry={list.reload}
-					>
-						<ul className="flex flex-col gap-0.5">
-							{rows.map(item => (
-								<li key={item.number}>
-									<ListRow
-										leading={
-											<CircleDot
-												aria-hidden
-												className={`size-(--sc-icon-sm) shrink-0 ${item.state === "OPEN" ? "text-(--sc-success)" : "text-(--sc-text-subtle)"}`}
-											/>
-										}
-										onClick={() => setSelected(item.number)}
-										secondary={
-											<>
-												<span className="shrink-0 tabular-nums">#{item.number}</span>
-												<span className="min-w-0 flex-1 truncate">{item.author}</span>
-												{item.commentCount > 0 && (
-													<span className="flex shrink-0 items-center gap-0.5 tabular-nums">
-														<MessageSquare aria-hidden className="size-3" />
-														<span aria-hidden>{item.commentCount}</span>
-														<span className="sr-only">
-															{t("github.issues.commentCount", { count: item.commentCount })}
-														</span>
-													</span>
-												)}
-												<span className="shrink-0">{formatTimeAgo(item.updatedAt)}</span>
-											</>
-										}
-										selected={item.number === selected}
-										size="sm"
-										title={item.title}
-									/>
-								</li>
-							))}
-						</ul>
-					</AsyncSection>
-				}
-				onBack={() => setSelected(null)}
-				open={selected !== null}
+				list={list}
+				onSelect={setSelected}
+				renderDetail={(data, reloadBoth) => <IssueDetail issue={data} onChanged={reloadBoth} target={target} />}
+				rowOf={item => ({
+					leading: (
+						<CircleDot
+							aria-hidden
+							className={`size-(--sc-icon-sm) shrink-0 ${item.state === "OPEN" ? "text-(--sc-success)" : "text-(--sc-text-subtle)"}`}
+						/>
+					),
+					title: item.title,
+					secondary: (
+						<>
+							<span className="shrink-0 tabular-nums">#{item.number}</span>
+							<span className="min-w-0 flex-1 truncate">{item.author}</span>
+							{item.commentCount > 0 && (
+								<span className="flex shrink-0 items-center gap-0.5 tabular-nums">
+									<MessageSquare aria-hidden className="size-3" />
+									<span aria-hidden>{item.commentCount}</span>
+									<span className="sr-only">
+										{t("github.issues.commentCount", { count: item.commentCount })}
+									</span>
+								</span>
+							)}
+							<span className="shrink-0">{formatTimeAgo(item.updatedAt)}</span>
+						</>
+					),
+				})}
+				rows={list.data ?? []}
+				selected={selected}
 			/>
 			{creating && (
 				<IssueEditor
@@ -458,7 +315,6 @@ export function GithubIssues({ target, repoName, targetKey }: GithubSectionProps
 					heading={t("github.issues.newTitle", { repo: repoName })}
 					initial={{ title: "", body: "" }}
 					onClose={() => setCreating(false)}
-					target={target}
 					onSubmit={value =>
 						run(
 							"create",
@@ -466,15 +322,12 @@ export function GithubIssues({ target, repoName, targetKey }: GithubSectionProps
 								const created = await github({ ...target, op: "issue_create", ...value });
 								if (created.number) setSelected(created.number);
 							},
-							t("github.actionFailed"),
-							t("github.issues.created"),
-						).then(done => {
-							if (done) list.reload();
-							return done;
-						})
+							{ success: t("github.issues.created"), onSuccess: list.reload },
+						)
 					}
 					open
 					submitLabel={t("github.issues.create")}
+					target={target}
 				/>
 			)}
 		</>

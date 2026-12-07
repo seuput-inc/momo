@@ -126,6 +126,11 @@ pub(super) struct Entry {
     /// marks drops the mark of a tab seen since (`seenSinceRun`).
     pub seen_at: Option<i64>,
     pub settled_at: i64,
+    /// The bot chat the tab belongs to (main's `botChat.botChatId`, or the one its layout restored): the pages read it
+    /// on the tab's status and list rows.
+    pub bot_chat_id: Option<String>,
+    /// What the tab's pushes need between frames (`page.rs`).
+    pub page: super::page::PageStream,
 }
 
 impl Entry {
@@ -199,6 +204,8 @@ impl Entry {
             subagent_levels: None,
             seen_at: None,
             settled_at: 0,
+            bot_chat_id: None,
+            page: super::page::PageStream::default(),
         }
     }
 
@@ -773,6 +780,9 @@ impl Pool {
         if let Some(device) = &entry.device {
             payload.insert("device".into(), Value::from(device.clone()));
         }
+        if let Some(bot_chat_id) = &entry.bot_chat_id {
+            payload.insert("botChatId".into(), Value::from(bot_chat_id.clone()));
+        }
         payload
     }
 }
@@ -823,6 +833,8 @@ pub(super) struct Ctx {
     pub pool: Rc<RefCell<Pool>>,
     /// `IPC_EVENTS`: each channel's name by its key (`TAB_STATUS` → `rpc:tab-status`), for the pages' sender.
     pub channels: Rc<HashMap<String, String>>,
+    /// The frame tables main hands at open (`page.rs`).
+    pub frames: Rc<super::page::FrameTables>,
 }
 
 impl Ctx {
@@ -834,19 +846,29 @@ impl Ctx {
         self.out.push(item);
     }
 
-    /// A send to the windows `wins` (one object for all of them), as `forwardToWindow` did; main skips a destroyed one.
-    /// `channel` is the key of `IPC_EVENTS` (`TAB_STATUS`), which main resolves: the names stay spelled once (main hands
-    /// the table at open for the pages' sender, `pages.rs`, which a parity test core runs beside main's sends).
+    /// A push to the windows `wins` (one object for all of them), from the pages' one sender (`pages.rs`): a desktop
+    /// window's goes to the core's owner, a paired device's to its router. `channel` is the key of `IPC_EVENTS`
+    /// (`TAB_STATUS`), whose names main hands at open. A test core started with `MOMO_TEST_PAGES_ECHO` also tells main
+    /// (`send` item), whose test windows then hear it in the same call.
     pub(super) fn send(&self, wins: Vec<i64>, channel: &str, data: Value) {
         if wins.is_empty() {
             return;
         }
-        if crate::pages::shadow()
-            && let Some(name) = self.channels.get(channel)
-        {
+        if let Some(name) = self.channels.get(channel) {
             crate::pages::send(&wins, name, &data);
         }
-        self.push(&json!({"k": "send", "wins": wins, "channel": channel, "data": data}));
+        if cfg!(test) || crate::pages::echo() {
+            // What no page of this core heard: every desktop window (no shell in a test), and a paired one the
+            // router has no device for.
+            let unheard: Vec<i64> = wins
+                .iter()
+                .copied()
+                .filter(|&win| win >= 0 || !crate::web::router::names(win))
+                .collect();
+            if !unheard.is_empty() {
+                self.push(&json!({"k": "send", "wins": unheard, "channel": channel, "data": data}));
+            }
+        }
     }
 
     pub(super) async fn ask(&self, q: &str, payload: Value) -> R<Value> {

@@ -1,9 +1,6 @@
 /**
- * The Changes panel's pull request of the checkout's branch (Orca's review header and checks panel,
- * `panel/header-review-actions.tsx`, `checks-panel/presentation/checks-list.tsx`, `presentation/triage-strip.tsx`,
- * MIT): its number and title open it in the PR Center, its state, the failing and running checks in one line, and the
- * checks themselves (with their run, log and rerun, `PrChecks`) when unfolded. A branch with no PR shows nothing.
- * While it is open it is read again each minute in the background (Orca's selected tier, `stores/branch-prs.ts`).
+ * The Changes panel's pull request for the checkout's branch: number, title, state, checks summary,
+ * and expandable checks list (`PrChecks`), polling while open. Falls back to session-linked PRs.
  */
 import { GitPullRequest } from "lucide-react";
 import { useEffect, useState } from "react";
@@ -31,6 +28,7 @@ import {
 	SkeletonRows,
 } from "../../common";
 import { SessionLinksDialog } from "../../layout/sidebar/SidebarSessionLinks";
+import { unwrapRpc, useCachedRpc } from "../panel-hooks";
 
 const STATE_TONE: Record<string, BadgeVariant> = {
 	open: "success",
@@ -41,36 +39,17 @@ const STATE_TONE: Record<string, BadgeVariant> = {
 
 const stateOf = (pr: GithubBranchPr) => (pr.isDraft && pr.state === "OPEN" ? "draft" : pr.state.toLowerCase());
 
-/** The PR's checks, read once when unfolded (`pr_get` carries each check with its run). */
 function Checks({ number }: { number: number }) {
 	const t = useT();
-	const [detail, setDetail] = useState<RpcPrDetail | null>(null);
-	const [error, setError] = useState<unknown>(null);
-	useEffect(() => {
-		let live = true;
-		window.omp.rpc.prGet(number).then(
-			response => {
-				if (!live) return;
-				if (response.success) setDetail(response.data as RpcPrDetail);
-				else setError(response);
-			},
-			cause => live && setError(cause),
-		);
-		return () => {
-			live = false;
-		};
-	}, [number]);
+	const { data: detail, error } = useCachedRpc<RpcPrDetail>({
+		fetcher: () => unwrapRpc<RpcPrDetail>(window.omp.rpc.prGet(number), t("rpc.failed")),
+		deps: [number],
+	});
 	if (error) return <ErrorDetail error={error} />;
 	if (!detail) return <SkeletonRows label={t("common.loading")} widths={[70, 56, 64]} />;
-	// The branch's pull request is the one gh found: GitHub's.
 	return <PrChecks detail={detail} github />;
 }
 
-/**
- * No PR names this branch as its head (a fork's, a renamed branch's): the session's own linked PR when it has one
- * (Orca's "Link another PR", `presentation/review-header.tsx:115`, `empty-content.tsx:139`), else the way to link one.
- * The links are kept on the computer that runs the session (a paired host's for its tab).
- */
 function LinkedPullRequest({ sessionPath }: { sessionPath: string }) {
 	const t = useT();
 	const scope = useFocusedScope();
@@ -114,7 +93,6 @@ export function BranchPullRequest({ branch, standalone = false }: { branch: stri
 	const live = pr?.state === "OPEN";
 	const { refresh } = load;
 	useEffect(() => (live ? pollWhileVisible(refresh, ACTIVE_REFRESH_MS) : undefined), [live, refresh]);
-	// A read that answered "no PR"; a failed read (no GitHub remote, no gh) says nothing.
 	if (!pr) {
 		if (standalone && load.error) return <ErrorDetail error={load.error} />;
 		if (standalone && load.loading) return <SkeletonRows label={t("common.loading")} widths={[70, 56, 64]} />;

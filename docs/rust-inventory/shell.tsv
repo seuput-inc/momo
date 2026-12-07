@@ -26,6 +26,5 @@ src/main/shell-host/image.ts	native-client	Adapts capture scaling and frame enco
 src/main/shell-host/shell-calls.ts	native-client	Clipboard, accessibility, idle and cache reads already use the host adapter. Move callers before retiring it.
 src/main/shell-host/update-bundle.ts	native-client	Typed shell staging and inspection replies, filesystem error translation and macOS bundle location.
 src/main/shell-host/wire.ts	native-client	Node end of the shell frame protocol. Remove with ShellClient, not before the last request consumer moves.
-src/preload/shell.ts	exception	Legacy CEF page preload, built and tested but explicitly excluded from both Tauri installers. Not part of the shipped Node host.
 src/preload/tauri.test.ts	exception	Vitest suite for the Tauri page preload script (caption-region resize coalescing, failure-retry cache invalidation, and binary/prototype decoding).
 src/preload/tauri.ts	exception	The Tauri WebView injects this page script to expose window.omp before application JavaScript. Keep the browser side; move its Node IPC handlers.

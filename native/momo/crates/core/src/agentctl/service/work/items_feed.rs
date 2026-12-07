@@ -9,15 +9,18 @@ use serde_json::{Value, json};
 use super::super::fail::{Fail, R, fail};
 use super::super::host::HostState;
 use super::super::js::trim;
-use super::super::types::DeviceState;
+use super::super::types::{ControlTab, DeviceState};
+use super::super::util::join;
 use super::super::{AgentControl, lock};
 use super::bots::{BotView, new_id, validate_item_batch};
-use super::items::{item_store_error, read_facts, session_state};
+use super::items::{item_store_error, link_tab, read_facts, session_state};
 use crate::agentctl::journal::bots::BotRecord;
 use crate::agentctl::journal::items::{ItemRecord, Items, STATUSES, parse_iso};
 use crate::agentctl::journal::looks::OPEN_FOR_MS;
 
 const MAX_SAFE: u64 = (1 << 53) - 1;
+/// Bound simultaneous session reads while returning a line for every running worker.
+const LIVE_BATCH: usize = 8;
 
 fn invalid() -> Fail {
     Fail::Tool("Invalid protocol 2 item query.".into())
@@ -55,6 +58,10 @@ enum Query<'a> {
     Linked {
         bot: &'a str,
         sessions: Vec<&'a str>,
+    },
+    /// What the workers of a bot's items in progress do now (#109).
+    Live {
+        bot: &'a str,
     },
     Page {
         bot: &'a str,
@@ -97,6 +104,12 @@ impl<'a> Query<'a> {
                 Ok(Self::Linked {
                     bot: text(&v["bot"], 256)?,
                     sessions: sessions.iter().map(|s| text(s, 32_768)).collect::<R<_>>()?,
+                })
+            }
+            Some("itemsLive") => {
+                keys(v, &["protocol", "action", "bot"])?;
+                Ok(Self::Live {
+                    bot: text(&v["bot"], 256)?,
                 })
             }
             Some("itemsPage") => {
@@ -398,7 +411,7 @@ impl AgentControl {
             .ok_or_else(invalid)?;
         let query = Query::parse(&request)?;
         if device.is_null() {
-            return self.read_items_v2(query, false);
+            return self.answer_items_v2(query, false).await;
         }
         let device = text(&device, 256)?;
         if self.host.state().device(device).is_none() && self.across().copies.host(device).is_none()
@@ -418,8 +431,66 @@ impl AgentControl {
         Ok(answer)
     }
 
+    #[cfg(test)]
     pub(crate) fn items_query_from(&self, request: &Value) -> R<Value> {
         self.read_items_v2(Query::parse(request)?, true)
+    }
+
+    /// A paired device's read, the live one included (`itemsQueryFrom`).
+    pub(crate) async fn items_answer_from(&self, request: &Value) -> R<Value> {
+        self.answer_items_v2(Query::parse(request)?, true).await
+    }
+
+    async fn answer_items_v2(&self, query: Query<'_>, peer: bool) -> R<Value> {
+        match query {
+            Query::Live { bot } => self.items_live(bot).await,
+            query => self.read_items_v2(query, peer),
+        }
+    }
+
+    /// `itemsLive`: for each of `bot`'s items in progress whose linked session runs now, what that session does
+    /// (`live_line`): the bot Home's second line of the row (#109). It reads the worker's own session, not the review
+    /// list of whichever chat opened it, so a worker another chat or the bot's work opened, one on a non-OMP backend
+    /// and one a paired computer's Home shows all say what they do. Nothing for an item no running session works on.
+    async fn items_live(&self, bot: &str) -> R<Value> {
+        let state = self.host.state();
+        let running: Vec<(String, ControlTab)> = {
+            let bots = self.bots();
+            let bot = bots
+                .all()
+                .iter()
+                .find(|b| b.id == bot)
+                .ok_or_else(|| Fail::Tool("No such bot on this computer.".into()))?;
+            let items = self.items();
+            items
+                .bot_open(&bot.id)
+                .filter(|item| item.status == "working")
+                .filter_map(|item| {
+                    // The newest session the item names that runs now.
+                    let tab = item
+                        .links
+                        .iter()
+                        .rev()
+                        .filter(|link| link.kind == "session")
+                        .filter_map(|link| link_tab(&state, &link.target))
+                        .find(|tab| tab.busy)?;
+                    Some((item.id.clone(), tab.clone()))
+                })
+                .collect()
+        };
+        let mut live = Vec::new();
+        for batch in running.chunks(LIVE_BATCH) {
+            live.extend(
+                join::all(
+                    batch
+                        .iter()
+                        .map(|(item, tab)| join::boxed(self.live_line(item, tab)))
+                        .collect(),
+                )
+                .await,
+            );
+        }
+        Ok(json!({ "protocol": 2, "live": live }))
     }
 
     /// An explicit source is required even when only one host currently has an item with this id.
@@ -546,6 +617,8 @@ impl AgentControl {
                     .map_err(item_store_error)?
             }
             Query::Feed(_) => unreachable!(),
+            // Asynchronous: `answer_items_v2` reads it.
+            Query::Live { .. } => return Err(invalid()),
         };
         answer["protocol"] = json!(2);
         Ok(answer)

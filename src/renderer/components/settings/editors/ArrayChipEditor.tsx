@@ -14,6 +14,7 @@ import { useRef, useState } from "react";
 import { useT } from "../../../lib/i18n";
 import { isImeKeyEvent } from "../../../lib/ime";
 import { IconButton, Input, Select } from "../../common";
+import { moveListItem } from "../shared";
 
 export interface ArrayChipEditorProps {
 	values: string[];
@@ -49,10 +50,7 @@ export function ArrayChipEditor({ values, onCommit, disabled, placeholder, order
 	const move = (index: number, delta: -1 | 1) => {
 		const to = index + delta;
 		if (to < 0 || to >= values.length) return;
-		const next = [...values];
-		next[index] = next[to];
-		next[to] = values[index];
-		onCommit(next);
+		onCommit(moveListItem(values, index, delta));
 	};
 
 	const onKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {

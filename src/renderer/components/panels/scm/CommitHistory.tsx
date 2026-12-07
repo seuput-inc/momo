@@ -1,15 +1,9 @@
 /**
- * Commit history of the session checkout (the Changes panel's "Commits"
- * source): a searchable, paged log with branch and tag marks, filtered to the
- * current branch, every branch or one branch, with graph lanes beside the rows
- * (graph-lanes.ts) while no search narrows it; a commit opens its message,
- * files and per-file diff, and its menu checks it out, branches or tags from
- * it, cherry-picks, reverts, resets, copies the id or opens it on the hosted
- * remote.
+ * Commit history of the session checkout (the Changes panel's "Commits" source): searchable, paged log
+ * with branch/tag marks and graph lanes; each commit opens its message, files, per-file diff, and history actions.
  */
 import {
 	ArrowDown,
-	ArrowLeft,
 	ArrowUp,
 	Check,
 	Cherry,
@@ -18,6 +12,7 @@ import {
 	GitBranchPlus,
 	GitCommitHorizontal,
 	History,
+	type LucideIcon,
 	MoreHorizontal,
 	RefreshCw,
 	RotateCcw,
@@ -26,72 +21,55 @@ import {
 	Undo2,
 } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
-import type { RpcGitCommit, RpcGitCommitDetail, RpcGitDiff, RpcGitLog } from "../../../../shared/rpc-types";
+import type { RpcCommand, RpcGitCommit, RpcGitCommitDetail, RpcGitDiff, RpcGitLog } from "../../../../shared/rpc-types";
 import { errorDetail } from "../../../lib/error-detail";
 import { useFocusedScope } from "../../../lib/focused-scope";
-import { formatAgo } from "../../../lib/format";
+import { cx, formatAgo } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
-import { lastRead, rememberRead } from "../../../lib/last-read";
 import { openExternal } from "../../../lib/open-external";
 import { useTabRpc } from "../../../lib/tab-rpc";
 import { useUiStore } from "../../../stores/ui";
 import {
 	Button,
-	ConfirmDialog,
 	type ContextMenuItem,
 	CopyButton,
 	EmptyState,
 	IconButton,
-	InlineNotice,
 	ListRow,
 	MenuButton,
 	SearchField,
 	Select,
-	Skeleton,
+	SkeletonRows,
 } from "../../common";
-import { ChangeCounts, ChangeStatus, type ChangeStatusName, PanelToolbar } from "../PanelChrome";
-import { FileIcon } from "../viewers/FileViewer";
-import { DiffLines, DiffSkeleton, VirtualRows } from "./DiffLines";
+import { PanelToolbar } from "../PanelChrome";
+import { unwrapRpc, useCachedRpc } from "../panel-hooks";
+import { PanelRetryNotice, useConfirmDialog } from "../panel-primitives";
+import { DiffBody, VirtualRows } from "./DiffLines";
 import { type GraphRow, graphLanes } from "./graph-lanes";
 import { NameDialog, type NameRequest } from "./NameDialog";
-import { parseRepositoryDiff } from "./repository-diff";
+import { ChangedFileRow, STICKY_PANEL_BAR, SubViewHeader } from "./scm-ui";
 import { useBranchList } from "./use-branch-list";
 import { useScmAction } from "./use-scm-action";
 
 const PAGE = 100;
-/** The history's first visit: two-line commit rows (`estimate`), bars of varied width. */
-const COMMIT_SKELETON_WIDTHS = [74, 58, 68, 46, 62, 54] as const;
-/** One graph lane's width; lanes past `MAX_LANES` are cut off at the column's edge. */
 const LANE_PX = 10;
 const MAX_LANES = 8;
 const laneX = (column: number) => column * LANE_PX + LANE_PX / 2;
-
-const COMMIT_STATUS: Record<string, ChangeStatusName> = {
-	A: "added",
-	D: "deleted",
-	R: "renamed",
-	C: "added",
-	M: "modified",
-	T: "modified",
-};
+const REF_CHIP =
+	"truncate rounded-(--sc-radius-sm) border border-(--sc-line) px-1 text-sc-xs text-(--sc-text-secondary)";
+type HistoryCmd = Extract<RpcCommand, { type: "git_history_action" }>;
 
 function RefMarks({ commit }: { commit: RpcGitCommit }) {
 	if (commit.refs.length === 0 && commit.tags.length === 0) return null;
 	return (
 		<span className="flex min-w-0 shrink flex-wrap gap-1">
 			{commit.refs.map(ref => (
-				<span
-					className="truncate rounded-(--sc-radius-sm) border border-(--sc-line) px-1 text-sc-xs text-(--sc-text-secondary)"
-					key={ref}
-				>
+				<span className={REF_CHIP} key={ref}>
 					{ref}
 				</span>
 			))}
 			{commit.tags.map(tag => (
-				<span
-					className="flex items-center gap-0.5 truncate rounded-(--sc-radius-sm) border border-(--sc-line) px-1 text-sc-xs text-(--sc-text-secondary)"
-					key={tag}
-				>
+				<span className={cx("flex items-center gap-0.5", REF_CHIP)} key={tag}>
 					<Tag aria-hidden className="size-(--sc-icon-sm)" />
 					{tag}
 				</span>
@@ -100,10 +78,6 @@ function RefMarks({ commit }: { commit: RpcGitCommit }) {
 	);
 }
 
-/**
- * A row's slice of the graph, as tall as the row: lines into the dot from the top, lanes passing by, lines from the
- * dot to its parents at the bottom (Orca `git-history-graph-svg.tsx:56-244`, straight segments, no ref colours).
- */
 function GraphCell({ row, columns }: { row: GraphRow | undefined; columns: number }) {
 	if (!row) return null;
 	const dot = laneX(row.lane);
@@ -147,143 +121,138 @@ export function CommitHistory({ sourceSelector }: { sourceSelector?: ReactNode }
 	const rpc = useTabRpc();
 	const [query, setQuery] = useState("");
 	const [applied, setApplied] = useState("");
-	/** "" is the current branch's history (HEAD), "--all" every branch's, else one branch's. */
 	const [branch, setBranch] = useState("");
 	const { list: branches } = useBranchList(rpc, true);
 	const [refresh, setRefresh] = useState(0);
 	const { device, cwd } = useFocusedScope();
-	// What this checkout's history showed last time paints at the first frame and is read again in place.
-	const [log, setLog] = useState<RpcGitLog | null>(() => lastRead<RpcGitLog>(device, `scm:log:${cwd}`) ?? null);
-	const [loading, setLoading] = useState(true);
-	const [error, setError] = useState<string | null>(null);
 	const [selected, setSelected] = useState<string | null>(null);
-	const [detail, setDetail] = useState<RpcGitCommitDetail | null>(null);
 	const [file, setFile] = useState<string | null>(null);
-	const [diff, setDiff] = useState<RpcGitDiff | null>(null);
 	const [listScroller, setListScroller] = useState<HTMLDivElement | null>(null);
 	const [diffScroller, setDiffScroller] = useState<HTMLDivElement | null>(null);
 	const [nameRequest, setNameRequest] = useState<NameRequest | null>(null);
-	const [hardReset, setHardReset] = useState<RpcGitCommit | null>(null);
-	const reload = useCallback(() => setRefresh(value => value + 1), []);
+	const { confirm, dialog: confirmDialog } = useConfirmDialog();
+	const reload = useCallback(() => setRefresh(v => v + 1), []);
 	const runner = useScmAction(rpc, reload);
 
-	// The Autopilot timeline's sha link: open that commit once the log is here (a short sha resolves against it).
+	const logCmd = (skip?: number): RpcCommand => ({
+		type: "git_log",
+		limit: PAGE,
+		...(skip ? { skip } : {}),
+		query: applied || undefined,
+		branch: branch || undefined,
+	});
+	const {
+		data: log,
+		setData: setLog,
+		loading,
+		error: logError,
+		setError: setLogError,
+	} = useCachedRpc<RpcGitLog>({
+		device,
+		cacheKey: !applied && !branch ? `scm:log:${cwd}` : undefined,
+		keepOnSameKey: true,
+		fetcher: () => unwrapRpc<RpcGitLog>(rpc.command(logCmd()), t("rpc.failed")),
+		deps: [rpc, applied, branch, refresh],
+	});
+
 	const focusCommit = useUiStore(state => state.changesFocusCommit);
 	useEffect(() => {
 		if (!focusCommit || !log) return;
-		const match = log.commits.find(entry => entry.sha.startsWith(focusCommit));
-		setSelected(match?.sha ?? focusCommit);
+		setSelected(log.commits.find(entry => entry.sha.startsWith(focusCommit))?.sha ?? focusCommit);
 		useUiStore.getState().setChangesFocusCommit(null);
 	}, [focusCommit, log]);
 
-	// Search applies after a short pause, not per keystroke.
 	useEffect(() => {
 		const timer = setTimeout(() => setApplied(query.trim()), 250);
 		return () => clearTimeout(timer);
 	}, [query]);
 
-	// biome-ignore lint/correctness/useExhaustiveDependencies: refresh explicitly reloads the log.
-	useEffect(() => {
-		let active = true;
-		setLoading(true);
-		setError(null);
-		void rpc
-			.command({ type: "git_log", limit: PAGE, query: applied || undefined, branch: branch || undefined })
-			.then(response => {
-				if (!active) return;
-				if (!response.success) throw new Error(response.error ?? t("rpc.failed"));
-				const data = response.data as RpcGitLog;
-				setLog(data);
-				if (applied === "" && branch === "") rememberRead(device, `scm:log:${cwd}`, data);
-			})
-			.catch(cause => {
-				if (active) setError(errorDetail(cause));
-			})
-			.finally(() => {
-				if (active) setLoading(false);
-			});
-		return () => {
-			active = false;
-		};
-	}, [rpc, applied, branch, refresh, t, device, cwd]);
+	// biome-ignore lint/correctness/useExhaustiveDependencies: clear selected file when switching or refreshing commits.
+	useEffect(() => setFile(null), [selected, refresh]);
 
-	// biome-ignore lint/correctness/useExhaustiveDependencies: refresh reloads the open commit too.
-	useEffect(() => {
-		let active = true;
-		const key = `scm:commit:${cwd}:${selected}`;
-		setDetail(selected ? (lastRead<RpcGitCommitDetail>(device, key) ?? null) : null);
-		setFile(null);
-		if (!selected) return;
-		void rpc
-			.command({ type: "git_commit_detail", sha: selected })
-			.then(response => {
-				if (!active) return;
-				if (!response.success) throw new Error(response.error ?? t("rpc.failed"));
-				const data = response.data as RpcGitCommitDetail;
-				setDetail(data);
-				rememberRead(device, key, data, false);
-			})
-			.catch(cause => {
-				if (active) setError(errorDetail(cause));
-			});
-		return () => {
-			active = false;
-		};
-	}, [rpc, selected, refresh, t, device, cwd]);
+	const { data: detail, error: detailError } = useCachedRpc<RpcGitCommitDetail>({
+		enabled: selected !== null,
+		device,
+		cacheKey: selected ? `scm:commit:${cwd}:${selected}` : undefined,
+		persist: false,
+		fetcher: () =>
+			unwrapRpc<RpcGitCommitDetail>(rpc.command({ type: "git_commit_detail", sha: selected! }), t("rpc.failed")),
+		deps: [rpc, selected, refresh],
+	});
 
-	useEffect(() => {
-		let active = true;
-		const key = `scm:cdiff:${cwd}:${selected}:${file}`;
-		setDiff(selected && file ? (lastRead<RpcGitDiff>(device, key) ?? null) : null);
-		if (!selected || !file) return;
-		void rpc
-			.command({ type: "git_commit_diff", sha: selected, path: file })
-			.then(response => {
-				if (!active) return;
-				if (!response.success) throw new Error(response.error ?? t("rpc.failed"));
-				const data = response.data as RpcGitDiff;
-				setDiff(data);
-				rememberRead(device, key, data, false);
-			})
-			.catch(cause => {
-				if (active) setError(errorDetail(cause));
-			});
-		return () => {
-			active = false;
-		};
-	}, [rpc, selected, file, t, device, cwd]);
+	const { data: diff, error: diffError } = useCachedRpc<RpcGitDiff>({
+		enabled: selected !== null && file !== null,
+		device,
+		cacheKey: selected && file ? `scm:cdiff:${cwd}:${selected}:${file}` : undefined,
+		persist: false,
+		fetcher: () =>
+			unwrapRpc<RpcGitDiff>(rpc.command({ type: "git_commit_diff", sha: selected!, path: file! }), t("rpc.failed")),
+		deps: [rpc, selected, file],
+	});
+
+	const error = logError ?? (selected ? detailError : null) ?? (selected && file ? diffError : null);
 
 	const loadMore = async () => {
 		if (!log) return;
-		const response = await rpc
-			.command({
-				type: "git_log",
-				limit: PAGE,
-				skip: log.commits.length,
-				query: applied || undefined,
-				branch: branch || undefined,
-			})
-			.catch(cause => ({ success: false as const, error: errorDetail(cause) }));
-		if (!response.success) {
-			setError(response.error ?? t("rpc.failed"));
-			return;
+		try {
+			const page = await unwrapRpc<RpcGitLog>(rpc.command(logCmd(log.commits.length)), t("rpc.failed"));
+			setLog(prev => (prev ? { ...page, commits: [...prev.commits, ...page.commits] } : page));
+		} catch (cause) {
+			setLogError(errorDetail(cause));
 		}
-		const page = response.data as RpcGitLog;
-		setLog(previous => (previous ? { ...page, commits: [...previous.commits, ...page.commits] } : page));
 	};
 
-	const lines = useMemo(() => parseRepositoryDiff(diff?.diff ?? ""), [diff]);
-	// A search leaves gaps in the history, so only an unsearched log draws its lanes.
 	const lanes = useMemo(() => (log && !applied ? graphLanes(log.commits) : null), [log, applied]);
 	const columns = Math.min(MAX_LANES, lanes?.reduce((most, row) => Math.max(most, row.width), 1) ?? 1);
 
 	const commitMenu = (commit: RpcGitCommit): ContextMenuItem[] => {
-		const action = (key: string, command: Parameters<typeof runner.run>[1], failure: string, success?: string) =>
-			void runner.run(key, command, { failure, success });
-		// The commit right after this one on the shown line (only the current branch's unsearched log shows it).
+		const runAct = (
+			key: string,
+			action: HistoryCmd["action"],
+			extra?: Partial<Pick<HistoryCmd, "name" | "mode">>,
+			success?: string,
+		) =>
+			void runner.run(
+				key,
+				{ type: "git_history_action", action, sha: commit.sha, ...extra },
+				{ failure: t("scm.history.actionFailed"), success },
+			);
+		const act = (
+			id: string,
+			label: string,
+			icon: LucideIcon,
+			key: string,
+			action: HistoryCmd["action"],
+			opts: {
+				extra?: Partial<Pick<HistoryCmd, "name" | "mode">>;
+				success?: string;
+				sep?: boolean;
+				disabled?: boolean;
+			} = {},
+		): ContextMenuItem => ({
+			id,
+			label: t(label),
+			icon,
+			separatorBefore: opts.sep,
+			disabled: opts.disabled,
+			onSelect: () => runAct(key, action, opts.extra, opts.success),
+		});
+		const named = (action: "branch" | "tag", icon: LucideIcon, fieldKey: string): ContextMenuItem => ({
+			id: action,
+			label: t(`scm.history.${action}`),
+			icon,
+			onSelect: () =>
+				setNameRequest({
+					title: t(`scm.history.${action}Title`, { sha: commit.shortSha }),
+					label: t(fieldKey),
+					submitLabel: t(`scm.history.${action}Submit`),
+					onSubmit: name => runAct(action, action, { name }),
+				}),
+		});
 		const index = log?.commits.findIndex(entry => entry.sha === commit.sha) ?? -1;
 		const after = !applied && !branch && index > 0 ? log?.commits[index - 1] : undefined;
 		const hasChild = after?.parents.length === 1 && after.parents[0] === commit.sha;
+		const moved = t("scm.history.moved", { sha: commit.shortSha });
 		const items: ContextMenuItem[] = [
 			{
 				id: "copy",
@@ -302,145 +271,48 @@ export function CommitHistory({ sourceSelector }: { sourceSelector?: ReactNode }
 			});
 		}
 		items.push(
-			{
-				id: "checkout",
-				label: t("scm.history.checkout"),
-				icon: Check,
-				separatorBefore: true,
-				onSelect: () =>
-					action(
-						"checkout",
-						{ type: "git_history_action", action: "checkout", sha: commit.sha },
-						t("scm.history.actionFailed"),
-						t("scm.history.checkedOut", { sha: commit.shortSha }),
-					),
-			},
-			{
-				id: "branch",
-				label: t("scm.history.branch"),
-				icon: GitBranchPlus,
-				onSelect: () =>
-					setNameRequest({
-						title: t("scm.history.branchTitle", { sha: commit.shortSha }),
-						label: t("scm.branch.nameLabel"),
-						submitLabel: t("scm.history.branchSubmit"),
-						onSubmit: name =>
-							action(
-								"branch",
-								{ type: "git_history_action", action: "branch", sha: commit.sha, name },
-								t("scm.history.actionFailed"),
-							),
-					}),
-			},
-			{
-				id: "tag",
-				label: t("scm.history.tag"),
-				icon: Tag,
-				onSelect: () =>
-					setNameRequest({
-						title: t("scm.history.tagTitle", { sha: commit.shortSha }),
-						label: t("scm.history.tagLabel"),
-						submitLabel: t("scm.history.tagSubmit"),
-						onSubmit: name =>
-							action(
-								"tag",
-								{ type: "git_history_action", action: "tag", sha: commit.sha, name },
-								t("scm.history.actionFailed"),
-							),
-					}),
-			},
-			{
-				id: "cherry",
-				label: t("scm.history.cherryPick"),
-				icon: Cherry,
-				separatorBefore: true,
-				onSelect: () =>
-					action(
-						"cherry",
-						{ type: "git_history_action", action: "cherry_pick", sha: commit.sha },
-						t("scm.history.actionFailed"),
-					),
-			},
-			{
-				id: "revert",
-				label: t("scm.history.revert"),
-				icon: Undo2,
-				onSelect: () =>
-					action(
-						"revert",
-						{ type: "git_history_action", action: "revert", sha: commit.sha },
-						t("scm.history.actionFailed"),
-					),
-			},
-			{
-				// C77: the log is newest first, so "later" moves a commit up the list and "earlier" down.
-				id: "move-later",
-				label: t("scm.history.moveLater"),
-				icon: ArrowUp,
-				separatorBefore: true,
+			act("checkout", "scm.history.checkout", Check, "checkout", "checkout", {
+				sep: true,
+				success: t("scm.history.checkedOut", { sha: commit.shortSha }),
+			}),
+			named("branch", GitBranchPlus, "scm.branch.nameLabel"),
+			named("tag", Tag, "scm.history.tagLabel"),
+			act("cherry", "scm.history.cherryPick", Cherry, "cherry", "cherry_pick", { sep: true }),
+			act("revert", "scm.history.revert", Undo2, "revert", "revert"),
+			act("move-later", "scm.history.moveLater", ArrowUp, "move", "move_later", {
+				sep: true,
 				disabled: !hasChild,
-				onSelect: () =>
-					action(
-						"move",
-						{ type: "git_history_action", action: "move_later", sha: commit.sha },
-						t("scm.history.actionFailed"),
-						t("scm.history.moved", { sha: commit.shortSha }),
-					),
-			},
-			{
-				id: "move-earlier",
-				label: t("scm.history.moveEarlier"),
-				icon: ArrowDown,
+				success: moved,
+			}),
+			act("move-earlier", "scm.history.moveEarlier", ArrowDown, "move", "move_earlier", {
 				disabled: commit.parents.length !== 1,
-				onSelect: () =>
-					action(
-						"move",
-						{ type: "git_history_action", action: "move_earlier", sha: commit.sha },
-						t("scm.history.actionFailed"),
-						t("scm.history.moved", { sha: commit.shortSha }),
-					),
-			},
-			{
-				id: "reset-soft",
-				label: t("scm.history.resetSoft"),
-				icon: RotateCcw,
-				separatorBefore: true,
-				onSelect: () =>
-					action(
-						"reset",
-						{ type: "git_history_action", action: "reset", sha: commit.sha, mode: "soft" },
-						t("scm.history.actionFailed"),
-					),
-			},
-			{
-				id: "reset-mixed",
-				label: t("scm.history.resetMixed"),
-				icon: RotateCcw,
-				onSelect: () =>
-					action(
-						"reset",
-						{ type: "git_history_action", action: "reset", sha: commit.sha, mode: "mixed" },
-						t("scm.history.actionFailed"),
-					),
-			},
+				success: moved,
+			}),
+			act("reset-soft", "scm.history.resetSoft", RotateCcw, "reset", "reset", {
+				sep: true,
+				extra: { mode: "soft" },
+			}),
+			act("reset-mixed", "scm.history.resetMixed", RotateCcw, "reset", "reset", { extra: { mode: "mixed" } }),
 			{
 				id: "reset-hard",
 				label: t("scm.history.resetHard"),
 				icon: RotateCcw,
 				danger: true,
-				onSelect: () => setHardReset(commit),
+				onSelect: () =>
+					confirm({
+						title: t("scm.history.resetHardTitle"),
+						body: t("scm.history.resetHardBody", { sha: commit.shortSha }),
+						consequence: t("scm.discardWarning"),
+						confirmLabel: t("scm.history.resetHard"),
+						onConfirm: () => runAct("reset", "reset", { mode: "hard" }),
+					}),
 			},
 			...commit.tags.map(tag => ({
 				id: `untag:${tag}`,
 				label: t("scm.history.deleteTag", { tag }),
 				icon: Trash2,
 				danger: true,
-				onSelect: () =>
-					action(
-						"untag",
-						{ type: "git_history_action", action: "delete_tag", sha: commit.sha, name: tag },
-						t("scm.history.actionFailed"),
-					),
+				onSelect: () => runAct("untag", "delete_tag", { name: tag }),
 			})),
 		);
 		return items;
@@ -462,22 +334,11 @@ export function CommitHistory({ sourceSelector }: { sourceSelector?: ReactNode }
 				/>
 			</PanelToolbar>
 			{error && (
-				<InlineNotice
-					action={
-						<Button onClick={reload} size="sm" variant="ghost">
-							{t("common.retry")}
-						</Button>
-					}
-					className="px-3"
-					detail={error}
-					live
-					title={t("scm.history.loadFailed")}
-					tone="danger"
-				/>
+				<PanelRetryNotice className="px-3" detail={error} onRetry={reload} title={t("scm.history.loadFailed")} />
 			)}
 			{!selected ? (
 				<div className="min-h-0 flex-1 overflow-y-auto px-3 pb-3" ref={setListScroller}>
-					<div className="sticky top-0 z-(--sc-z-sticky) flex items-center gap-1.5 bg-(--sc-surface-sidebar) pt-2 pb-1 [[data-sheet-panel]_&]:bg-(--sc-surface-popover)">
+					<div className={cx(STICKY_PANEL_BAR, "flex items-center gap-1.5 pt-2 pb-1")}>
 						<div className="min-w-0 flex-1">
 							<SearchField
 								controlSize="sm"
@@ -502,15 +363,8 @@ export function CommitHistory({ sourceSelector }: { sourceSelector?: ReactNode }
 							/>
 						</div>
 					</div>
-					{loading && !log ? (
-						<div aria-label={t("common.loading")} className="flex flex-col" role="status">
-							{COMMIT_SKELETON_WIDTHS.map(width => (
-								<div aria-hidden className="flex h-11 flex-col justify-center gap-1.5 px-2.5" key={width}>
-									<Skeleton className="h-2.5 rounded-(--sc-radius-full)" style={{ width: `${width}%` }} />
-									<Skeleton className="h-2 w-1/3 rounded-(--sc-radius-full)" />
-								</div>
-							))}
-						</div>
+					{!log && !error ? (
+						<SkeletonRows className="py-1" label={t("common.loading")} widths={[74, 58, 68, 46, 62, 54]} />
 					) : log && log.commits.length === 0 ? (
 						<EmptyState
 							icon={<History />}
@@ -568,16 +422,14 @@ export function CommitHistory({ sourceSelector }: { sourceSelector?: ReactNode }
 				</div>
 			) : (
 				<div className="min-h-0 flex-1 overflow-y-auto" ref={setDiffScroller}>
-					<div className="sticky top-0 z-(--sc-z-sticky) flex items-center gap-1 bg-(--sc-surface-sidebar) px-2 py-2 [[data-sheet-panel]_&]:bg-(--sc-surface-popover)">
-						<IconButton
-							icon={<ArrowLeft />}
-							label={file ? t("scm.history.backToCommit") : t("scm.history.back")}
-							onClick={() => (file ? setFile(null) : setSelected(null))}
-							size="sm"
-						/>
-						<span className="min-w-0 flex-1 truncate text-sc-sm" title={file ?? open?.subject}>
-							{file ?? open?.subject}
-						</span>
+					<SubViewHeader
+						backLabel={file ? t("scm.history.backToCommit") : t("scm.history.back")}
+						className="py-2"
+						onBack={() => (file ? setFile(null) : setSelected(null))}
+						sticky
+						title={file ?? open?.subject}
+						titleText={file ?? open?.subject}
+					>
 						{open && !file && (
 							<MenuButton
 								align="end"
@@ -589,30 +441,13 @@ export function CommitHistory({ sourceSelector }: { sourceSelector?: ReactNode }
 							/>
 						)}
 						{file && <CopyButton disabled={!diff?.diff} label={t("diff.copy")} text={diff?.diff ?? ""} />}
-					</div>
+					</SubViewHeader>
 					{!detail ? (
 						!error && (
-							<div aria-label={t("common.loading")} className="flex flex-col gap-3 p-3" role="status">
-								<Skeleton className="h-3 w-2/3" />
-								<Skeleton className="h-2.5 w-1/3" />
-								{[0, 1, 2, 3].map(index => (
-									<Skeleton className="h-6 w-full" key={index} />
-								))}
-							</div>
+							<SkeletonRows className="p-3" label={t("common.loading")} widths={[66, 33, 100, 100, 100, 100]} />
 						)
 					) : file ? (
-						!diff ? (
-							!error && <DiffSkeleton label={t("common.loading")} />
-						) : diff.kind === "text" ? (
-							<>
-								<DiffLines lines={lines} path={file} scroller={diffScroller} />
-								{diff.truncated && (
-									<p className="p-3 text-sc-xs text-(--sc-warning)">{t("diffPanel.previewLimited")}</p>
-								)}
-							</>
-						) : (
-							<p className="p-3 text-sc-sm text-(--sc-text-muted)">{t(`diffPanel.kind.${diff.kind}`)}</p>
-						)
+						<DiffBody diff={diff} error={error} path={file} scroller={diffScroller} />
 					) : (
 						<div className="flex flex-col gap-2 px-3 pb-3">
 							<div className="flex flex-wrap items-center gap-2 text-sc-xs text-(--sc-text-muted)">
@@ -632,61 +467,20 @@ export function CommitHistory({ sourceSelector }: { sourceSelector?: ReactNode }
 								{t("scm.history.files", { count: detail.files.length })}
 							</p>
 							<div>
-								{detail.files.map(entry => {
-									const status = COMMIT_STATUS[entry.status] ?? "modified";
-									const slash = entry.path.lastIndexOf("/");
-									return (
-										<ListRow
-											key={entry.path}
-											leading={
-												<FileIcon
-													className="size-(--sc-icon-sm) shrink-0 text-(--sc-text-muted)"
-													path={entry.path}
-												/>
-											}
-											meta={<ChangeCounts added={entry.added} removed={entry.removed} />}
-											onClick={() => setFile(entry.path)}
-											size="sm"
-											title={
-												<>
-													{entry.path.slice(slash + 1)}
-													{slash >= 0 && (
-														<span className="ml-2 text-sc-xs text-(--sc-text-subtle)">
-															{entry.path.slice(0, slash)}
-														</span>
-													)}
-													<span className="sr-only">, {t(`diffPanel.status.${status}`)}</span>
-												</>
-											}
-											titleText={entry.oldPath ? `${entry.oldPath} → ${entry.path}` : entry.path}
-											trailing={<ChangeStatus status={status} />}
-										/>
-									);
-								})}
+								{detail.files.map(entry => (
+									<ChangedFileRow
+										file={entry}
+										inlineDir
+										key={entry.path}
+										onSelect={() => setFile(entry.path)}
+									/>
+								))}
 							</div>
 						</div>
 					)}
 				</div>
 			)}
-			<ConfirmDialog
-				confirmLabel={t("scm.history.resetHard")}
-				consequence={t("scm.discardWarning")}
-				onCancel={() => setHardReset(null)}
-				onConfirm={() => {
-					const target = hardReset;
-					setHardReset(null);
-					if (target)
-						void runner.run(
-							"reset",
-							{ type: "git_history_action", action: "reset", sha: target.sha, mode: "hard" },
-							{ failure: t("scm.history.actionFailed") },
-						);
-				}}
-				open={hardReset !== null}
-				title={t("scm.history.resetHardTitle")}
-			>
-				{t("scm.history.resetHardBody", { sha: hardReset?.shortSha ?? "" })}
-			</ConfirmDialog>
+			{confirmDialog}
 			<NameDialog onClose={() => setNameRequest(null)} request={nameRequest} />
 		</div>
 	);

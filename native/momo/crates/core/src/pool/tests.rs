@@ -208,13 +208,13 @@ async fn the_first_tab_of_a_window_is_active_wired_and_started_and_owns_its_sess
     assert!(
         main.items
             .iter()
-            .any(|item| item["k"] == "wireFull" && item["tab"] == "a")
+            .any(|item| item["k"] == "shown" && item["tab"] == "a")
     );
     assert!(
         !main
             .items
             .iter()
-            .any(|item| item["k"] == "wireFull" && item["tab"] == "b")
+            .any(|item| item["k"] == "shown" && item["tab"] == "b")
     );
 }
 
@@ -2776,4 +2776,97 @@ async fn a_held_cli_tab_keeps_its_thread_only_on_the_account_that_owns_it() {
     );
     let other = main.call("tabLayoutForWindow", json!({"win": 2})).await;
     assert!(other["tabs"][0]["resumeHandle"].is_null(), "{other}");
+}
+
+/// C5: a routed lane's frames reach the pool on the hub thread in the lane's order. The pool batches the agent events
+/// and sends them to the windows wired to the tab before the answer that follows them; main gets every frame but the
+/// streaming updates, and the answer's `pushed` counts the batch.
+#[tokio::test]
+async fn a_lane_frames_go_to_its_windows_before_the_answer_and_main_reads_the_projection() {
+    let mut main = Main::start(json!({
+        "layoutVersion": 1, "maxFormerTabIds": 8, "stopSessionWaitMs": 60_000,
+        "channels": {"EVENTS_BATCH": "rpc:events-batch", "SIDECAR_STATUS": "rpc:sidecar-status",
+                     "PROMPT_RESULT": "rpc:prompt-result", "TAB_STATUS": "rpc:tab-status"},
+        "frames": {"subagent": ["subagent_event"],
+                   "forward": {"prompt_result": "PROMPT_RESULT"}},
+    }))
+    .await;
+    main.answer = Box::new(|q, item| match q {
+        "spawn" => json!({"status": "starting", "lane": "lane-c5", "botChatId": "bot-1"}),
+        _ => default_answer(q, item),
+    });
+    main.acquire("a", 1, None, false).await;
+    let (events, _keep, mut frames) = crate::server::Events::capture();
+    let frame = |value: Value| Some(value.to_string().into_bytes());
+    let update = json!({"type": "message_update", "message": {"role": "assistant", "timestamp": 1, "content": [{"type": "text", "text": "hi"}]},
+                        "assistantMessageEvent": {"type": "text_delta", "contentIndex": 0, "delta": "hi"}});
+    crate::pool::route("lane-c5");
+    let steps: Vec<(&str, Value, Option<Vec<u8>>)> = vec![
+        (
+            "sidecar.frame",
+            json!({"tab": "lane-c5"}),
+            frame(json!({"type": "agent_start"})),
+        ),
+        (
+            "sidecar.frame",
+            json!({"tab": "lane-c5"}),
+            frame(update.clone()),
+        ),
+        (
+            "sidecar.answer",
+            json!({"tab": "lane-c5", "seq": 3, "pushed": 0}),
+            None,
+        ),
+        (
+            "sidecar.frame",
+            json!({"tab": "lane-c5"}),
+            frame(json!({"type": "prompt_result", "id": "p"})),
+        ),
+    ];
+    for (name, data, bin) in steps {
+        let events = events.clone();
+        let agent = name == "sidecar.frame"
+            && !bin
+                .as_deref()
+                .unwrap()
+                .starts_with(br#"{"type":"prompt_result""#);
+        crate::hub::post(move || {
+            crate::pool::lane_event("lane-c5", name, data, bin, agent, &events)
+        });
+    }
+    main.request("hub.sync", json!({})).await;
+    let batches = main.sends("EVENTS_BATCH");
+    assert_eq!(batches.len(), 1);
+    assert_eq!(batches[0].0, vec![1]);
+    assert_eq!(batches[0].1["payload"][0]["type"], "agent_start");
+    // The first update of a message stays whole for a window that just started showing the tab.
+    assert_eq!(batches[0].1["payload"][1], update);
+    assert_eq!(main.sends("PROMPT_RESULT")[0].1["payload"]["id"], "p");
+    let at = |k: &str| {
+        main.items
+            .iter()
+            .position(|item| item["k"] == "send" && item["channel"] == k)
+    };
+    assert!(at("EVENTS_BATCH") < at("PROMPT_RESULT"));
+    // The bot chat main named rides on the tab's status.
+    let status = main.call("tabsForWindow", json!({"win": 1})).await;
+    assert_eq!(status[0]["botChatId"], "bot-1");
+    let mut told = Vec::new();
+    let mut bins = Vec::new();
+    while let Ok(frame) = frames.try_recv() {
+        let (head, bin) = frame.parts();
+        let head: Value = serde_json::from_slice(head).unwrap();
+        told.push(head);
+        bins.push(bin.map(|bin| serde_json::from_slice::<Value>(bin).unwrap()));
+    }
+    let names: Vec<&str> = told
+        .iter()
+        .map(|head| head["event"].as_str().unwrap())
+        .collect();
+    // The batch went to main as one event, without the streaming update, before the answer that closed it.
+    assert_eq!(names, ["sidecar.events", "sidecar.answer", "sidecar.frame"]);
+    assert_eq!(told[0]["data"]["pooled"], true);
+    assert_eq!(bins[0], Some(json!([{"type": "agent_start"}])));
+    assert!(told[1]["data"]["pushed"].as_u64().is_some());
+    assert_eq!(told[2]["data"]["pooled"], true);
 }

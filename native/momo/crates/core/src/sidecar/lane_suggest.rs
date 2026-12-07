@@ -1567,8 +1567,16 @@ mod tests {
         BackendId::DirectApi(DirectApiProvider::Anthropic),
     ];
 
+    /// A lane on `backend` signed in to a registered account, whose fake backend holds every turn until the test ends it.
     fn aside_rig(backend: BackendId) -> Rig {
-        let mut rig = rig(backend, Answer::Never);
+        let mut rig = rig_with(backend, Answer::Never, |dir| {
+            let reg = crate::accounts::AccountRegistry::new(dir);
+            std::fs::create_dir_all(dir.join("accounts/fixture")).unwrap();
+            std::fs::write(reg.accounts_file(), json!({"version":2,"revision":0,"accounts":[{
+                "id":"acct","kind":"provider_cli","backend":{"kind":"provider_cli","provider":"codex"},"label":"Fixture","enabled":true,
+                "storageSpec":{"kind":"managed_cli_home","isolated":true,"relative_dir":"fixture","env_var":"CODEX_HOME","secret_ref":"fixture"},
+                "status":{"state":"ready"},"createdAtMs":1,"updatedAtMs":1}]}).to_string()).unwrap();
+        });
         rig.lane.agent.account_id = Some("acct".into());
         rig.lane.suggest.enabled = false;
         rig
@@ -1608,31 +1616,49 @@ mod tests {
             }
         })
         .await
-        .expect("the lane gets there");
+        .unwrap_or_else(|_| {
+            panic!(
+                "the lane gets there: sent {} in flight {} streaming {} asides {} queue {} active {}",
+                sent(rig),
+                rig.lane.agent.active_turn_in_flight(),
+                rig.lane.agent.is_streaming(),
+                rig.lane.agent.asides.len(),
+                rig.lane.agent.judge.queue.len(),
+                rig.lane.agent.active.is_some(),
+            )
+        });
+    }
+
+    /// The conversation's turns the backend was sent (not the one-off title request, which carries no turn).
+    fn turns(rig: &Rig) -> Vec<TurnInput> {
+        rig.fake
+            .inputs
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|input| input.turn_id.is_some())
+            .cloned()
+            .collect()
     }
 
     fn sent(rig: &Rig) -> usize {
-        rig.fake.prompts.lock().unwrap().len()
+        turns(rig).len()
     }
 
-    /// The backend ends its running turn.
+    /// The backend ends its running turn (its event, as the lane's event pump hands it over).
     async fn end_turn(rig: &mut Rig) {
-        let tx = rig
-            .fake
-            .senders
-            .lock()
-            .unwrap()
-            .values()
-            .next()
-            .cloned()
-            .expect("a started session");
-        tx.send(AgentEvent::TurnFinished {
-            turn_id: None,
-            reason: TurnFinishReason::Completed,
-            resume_handle: None,
-        })
-        .await
-        .unwrap();
+        rig.lane
+            .inbox
+            .send(Msg::AgentEvent {
+                generation: rig.lane.generation,
+                turn_gen: Some(rig.lane.agent.current_turn_gen()),
+                event: Box::new(AgentEvent::TurnFinished {
+                    turn_id: None,
+                    reason: TurnFinishReason::Completed,
+                    resume_handle: None,
+                }),
+            })
+            .unwrap();
     }
 
     #[tokio::test]
@@ -1649,7 +1675,7 @@ mod tests {
                 "{backend}: an idle session runs it as its turn"
             );
             pump_until(&mut rig, |rig| sent(rig) == 1).await;
-            assert_eq!(rig.fake.prompts.lock().unwrap()[0], message, "{backend}");
+            assert_eq!(turns(&rig)[0].prompt, message, "{backend}");
             assert!(rig.lane.agent.active_turn_in_flight(), "{backend}");
             assert!(rig.lane.agent.asides.is_empty(), "{backend}");
             // The same message again (a resend whose first answer was lost) runs nothing.
@@ -1674,7 +1700,9 @@ mod tests {
                 json!({ "type": "prompt", "message": "long task" }),
             );
             pump_until(&mut rig, |rig| {
-                sent(rig) == 1 && rig.lane.agent.active_turn_in_flight()
+                sent(rig) == 1
+                    && rig.lane.agent.active_turn_in_flight()
+                    && rig.lane.agent.active.is_some()
             })
             .await;
 
@@ -1720,7 +1748,7 @@ mod tests {
             // The turn ends: both go in as one next turn, in order, with the picture.
             end_turn(&mut rig).await;
             pump_until(&mut rig, |rig| sent(rig) == 2).await;
-            let inputs = rig.fake.inputs.lock().unwrap();
+            let inputs = turns(&rig);
             assert_eq!(
                 inputs[1].prompt,
                 "<momo-agent-message>first</momo-agent-message>\n\n<momo-agent-message>second [momo request r-2]</momo-agent-message>",
@@ -1731,7 +1759,6 @@ mod tests {
                 inputs[1].attachments[0].data_base64.as_deref(),
                 Some("AQ==")
             );
-            drop(inputs);
             assert!(rig.lane.agent.asides.is_empty(), "{backend}");
             assert!(rig.lane.agent.active_turn_in_flight(), "{backend}");
         }
@@ -1746,7 +1773,9 @@ mod tests {
             json!({ "type": "prompt", "message": "long task" }),
         );
         pump_until(&mut rig, |rig| {
-            sent(rig) == 1 && rig.lane.agent.active_turn_in_flight()
+            sent(rig) == 1
+                && rig.lane.agent.active_turn_in_flight()
+                && rig.lane.agent.active.is_some()
         })
         .await;
         send(
@@ -1757,7 +1786,7 @@ mod tests {
         send(&mut rig, 3, aside("from the hub"));
         end_turn(&mut rig).await;
         pump_until(&mut rig, |rig| sent(rig) == 2).await;
-        assert_eq!(rig.fake.prompts.lock().unwrap()[1], "from the hub");
+        assert_eq!(turns(&rig)[1].prompt, "from the hub");
         assert_eq!(
             rig.lane.agent.judge.queue.len(),
             1,

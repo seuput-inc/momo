@@ -58,6 +58,8 @@ export interface CodeBlockProps {
 	endActions?: ReactNode;
 	/** No border, radius or fill: the block sits inside a box that already has them. */
 	bare?: boolean;
+	/** Surface token behind a `bare` block so engines without scroll timelines match the edge-fade cover to it. */
+	surface?: "canvas" | "sidebar" | "elevated";
 	/**
 	 * `reply`: a fence in a reply, which takes Orca's code-block head (no band or rule, the code right under it).
 	 * `tool` (the default): a tool body's code, which keeps its framed head.
@@ -137,6 +139,7 @@ export function CodeBlock({
 	headerActions,
 	endActions,
 	bare = false,
+	surface,
 	chrome = "tool",
 	className,
 }: CodeBlockProps) {
@@ -216,8 +219,10 @@ export function CodeBlock({
 	// the line numbers start as close, so each stays on its line.
 	const replyHead = chrome === "reply" && hasHeader && !headerActions;
 	const vertical = replyHead ? "pt-0.5 pb-3" : "py-3";
+	// The side margin is a variable so a diff fence's line bands can reach through it to the box's edges (components.css).
 	const preClass = cx(
-		replyHead ? "px-3.5" : "px-3",
+		replyHead ? "[--sc-code-pad-x:0.875rem]" : "[--sc-code-pad-x:0.75rem]",
+		"px-(--sc-code-pad-x)",
 		vertical,
 		"font-mono",
 		codeType,
@@ -231,6 +236,8 @@ export function CodeBlock({
 				!bare && "rounded-(--sc-radius-lg) border border-(--sc-line) bg-(--sc-surface-elevated)",
 				className,
 			)}
+			data-bare={bare ? "" : undefined}
+			data-surface={bare ? surface : undefined}
 		>
 			{hasHeader && (
 				<FigureHeader
