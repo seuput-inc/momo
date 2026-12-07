@@ -5,7 +5,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::book::{UsageBook, book_for_dir};
@@ -60,6 +60,12 @@ struct HistoryArgs {
     since_ms: Option<u64>,
 }
 
+fn to_ipc_value(value: impl Serialize) -> Result<Option<Value>, Fault> {
+    serde_json::to_value(value)
+        .map(Some)
+        .map_err(|err| Fault::new("internal", err.to_string()))
+}
+
 /// The overview of every enabled registered account in the asked order.
 pub(crate) fn ipc_usage_overview(ctx: IpcContext, args: Vec<Value>) -> Handled {
     Box::pin(async move {
@@ -67,9 +73,7 @@ pub(crate) fn ipc_usage_overview(ctx: IpcContext, args: Vec<Value>) -> Handled {
         let user_data = ctx.user_data.as_deref();
         let accounts = accounts(&registry(user_data))?;
         let overview = book(user_data).overview(&accounts, opts.sort, crate::clock::now_ms());
-        serde_json::to_value(overview)
-            .map(Some)
-            .map_err(|err| Fault::new("internal", err.to_string()))
+        to_ipc_value(overview)
     })
 }
 
@@ -93,9 +97,7 @@ pub(crate) fn ipc_usage_refresh(ctx: IpcContext, args: Vec<Value>) -> Handled {
         super::active::refresh(&registry, &book, &opts.options).await;
         let accounts = accounts(&registry)?;
         let overview = book.overview(&accounts, opts.sort, crate::clock::now_ms());
-        serde_json::to_value(overview)
-            .map(Some)
-            .map_err(|err| Fault::new("internal", err.to_string()))
+        to_ipc_value(overview)
     })
 }
 
@@ -109,9 +111,7 @@ pub(crate) fn ipc_usage_history(ctx: IpcContext, args: Vec<Value>) -> Handled {
         let user_data = ctx.user_data.as_deref();
         let accounts = accounts(&registry(user_data))?;
         let history = book(user_data).history(&accounts, opts.key.as_deref(), since);
-        serde_json::to_value(history)
-            .map(Some)
-            .map_err(|err| Fault::new("internal", err.to_string()))
+        to_ipc_value(history)
     })
 }
 

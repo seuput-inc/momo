@@ -147,7 +147,7 @@ fn epoch_ms(value: f64) -> Option<u64> {
     Some(ms.round() as u64)
 }
 
-fn capitalize(word: &str) -> String {
+pub(crate) fn capitalize(word: &str) -> String {
     let mut chars = word.chars();
     chars.next().map_or_else(String::new, |first| {
         first.to_uppercase().collect::<String>() + chars.as_str()
@@ -364,11 +364,7 @@ fn codex_window(value: &Value) -> Option<UsageWindow> {
         used: Some(used),
         resets_at_ms: resets,
         duration_ms: length,
-        status: if used >= 1.0 {
-            WindowStatus::Exhausted
-        } else {
-            WindowStatus::Ok
-        },
+        status: WindowStatus::from_used(used),
         group: None,
     })
 }
