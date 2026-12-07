@@ -5,6 +5,7 @@
  * mermaid source view, code wrap, streaming-safe fences, and the link
  * schemes the transcript opens (local://, mailto:).
  */
+import { readFileSync } from "node:fs";
 import { parseHTML } from "linkedom";
 import { act, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -125,14 +126,14 @@ describe("tables", () => {
 		);
 		const kinds = Array.from(page.querySelectorAll("td")).map(cell => cell.getAttribute("data-cell-text"));
 		// 4, 52 and 61 letters; 13 Hangul and 4 spaces read as 30 letters wide, 3 and 1 as 7.
-		expect(kinds).toEqual([null, "long", "prose", "long", null]);
+		expect(kinds).toEqual(["short", "long", "prose", "long", "short"]);
 	});
 
-	// Measured at 390 px on the harness's seven-column table: at 14em its 52-letter note, scrolled out of view,
-	// stood three lines beside one-line cells (row 79 px); with room for two lines the row is 57 px.
+	// Measured at 390 px in the harness's seven-column table: a 57-letter cell in a middle column stood three lines
+	// at 14em (row 79 px) and two at 17em (57 px); a 90-letter note in the last column three at 20em, two at 22em.
 	it("gives a long cell room to end in two lines on a phone, a cell out of view setting its row's height too", () => {
 		const css = readStyles("components").replace(/\/\*[\s\S]*?\*\//g, "");
-		const phone = css.slice(css.indexOf("@container omp-workspace (max-width: 600px) {\n\t.markdown-body td {"));
+		const phone = css.slice(css.indexOf("@container omp-workspace (max-width: 600px) {\n\t.markdown-body td:not("));
 		const minWidth = (kind: string): number =>
 			Number(new RegExp(`td\\[data-cell-text="${kind}"\\] \\{\\s*min-width: ([\\d.]+)em;`).exec(phone)?.[1]);
 		// A Latin letter averages half an em and a cell's padding takes 0.9em: 59 letters in two lines need 15.7em.
@@ -140,6 +141,33 @@ describe("tables", () => {
 		// The widest cell still leaves the next column's edge on a 390 px screen (a 366 px column of 14 px text).
 		expect(minWidth("prose")).toBeGreaterThan(minWidth("long"));
 		expect(minWidth("prose") * 14).toBeLessThan(366 - 24);
+	});
+
+	// components.css keeps a phone's cell 7 em wide unless it is `short`: four short columns at 7 em each overflowed
+	// a 390 px column, and a table whose text all fit drew the edge shade of one that scrolls.
+	it("marks a cell by how much text it holds", () => {
+		const prose = "This note runs well past sixty characters so the phone keeps it readable.";
+		const page = doc(
+			`| A | B | C | D | E | F |\n|---|---|---|---|---|---|\n| 2,156,302 | ✅ | 합격 완료 | 다크 라이트 테마 | Phone first screen JS sizes | ${prose} |\n|  | \`all\` | Prompt section | x | x | x |`,
+		);
+		const marks = Array.from(page.querySelectorAll("td")).map(cell => cell.getAttribute("data-cell-text"));
+		// A wide (Hangul) letter counts as two: four of them are short, seven are not.
+		expect(marks.slice(0, 6)).toEqual(["short", "short", "short", null, "long", "prose"]);
+		// An empty cell and a code span are short; a two-word label of 14 letters is not.
+		expect(marks.slice(6, 9)).toEqual(["short", "short", null]);
+	});
+
+	it("draws the scroll shade inside its cover and ends the last column at the table's edge", () => {
+		const css = readFileSync(new URL("../styles/components.css", import.meta.url), "utf8");
+		// The shade is one pixel short on every side: at full height it ran a device pixel past the cover on a block
+		// of fractional height, a dash under the block's corner that came and went while the page scrolled.
+		const shades = css.match(/var\(--sc-scroll-shade\) 1px, transparent\) (?:left|right) center \/ [^,;]+/g) ?? [];
+		expect(shades).toHaveLength(2);
+		for (const shade of shades) expect(shade).toMatch(/\/ 0\.75rem calc\(100% - 2px\) no-repeat scroll$/);
+		expect(css).toMatch(
+			/\.omp-transcript-editorial \.markdown-body :is\(th, td\):last-child \{\s*padding-inline-end: 0;/,
+		);
+		expect(css).toMatch(/\.markdown-body td:not\(\[data-cell-text="short"\]\) \{\s*min-width: 7em;/);
 	});
 });
 
