@@ -5563,3 +5563,295 @@ async fn a_bot_rule_change_records_whether_the_live_conversation_took_it() {
         Some(&"pending_next_session")
     );
 }
+
+fn silent_family(child_fields: Value) -> Value {
+    let mut child = tab(
+        "kid00001",
+        json!({
+            "title": "Worker",
+            "sessionPath": "/s/kid.jsonl",
+            "autoClosable": true,
+            "worktree": worktree("omp/agent/kid"),
+            "lastRun": { "id": 1, "stopReason": "stop" },
+            "closeTurn": { "pool": 1, "entry": 1, "turn": 1 },
+        }),
+    );
+    for (k, v) in child_fields.as_object().cloned().unwrap_or_default() {
+        child[k] = v;
+    }
+    json!({
+        "enabled": true,
+        "tabs": [
+            tab("main0001", json!({ "title": "Boss", "sessionPath": "/s/boss.jsonl", "here": true })),
+            child,
+        ],
+        "windowOf": { "main0001": "w", "kid00001": "w" },
+        "parents": { "kid00001": { "callerTabId": "main0001" } },
+        "texts": {
+            "deleteTitle": "Delete?",
+            "deleteMessage": "{caller} deletes {target}",
+            "stopTitle": "Stop?",
+            "stopMessage": "{caller} stops {target}",
+            "closeTitle": "Close?",
+            "closeMessage": "{caller} closes {target}",
+            "scheduleTitle": "Schedule?",
+            "scheduleMessage": "{caller} schedules {name} {when} in {folder}",
+        },
+    })
+}
+
+fn mails_to(asked: &Asked, tab_id: &str) -> Vec<Value> {
+    asked
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(method, args)| method == "mail" && args["tabId"] == tab_id)
+        .map(|(_, args)| args.clone())
+        .collect()
+}
+
+/// (a) A child that finishes a turn with a plain assistant message and no `momo_report` wakes its
+/// opener once with its last answer, git custody summary, and guidance.
+#[tokio::test]
+async fn silent_child_wakes_opener_once_with_answer_and_git_summary() {
+    let (control, asked) = rig(
+        silent_family(json!({})),
+        Caps::default(),
+        main_of(|method, args| match method {
+            "command" if args["tabId"] == "kid00001" => match args["command"]["type"].as_str() {
+                Some("get_state") => Some(json!({
+                    "success": true,
+                    "data": { "isStreaming": false, "isSettled": true, "queuedMessageCount": 0 }
+                })),
+                Some("get_last_assistant_text") => Some(json!({
+                    "success": true,
+                    "data": { "text": "Implemented fix and committed to branch." }
+                })),
+                _ => None,
+            },
+            "landing" => Some(json!({ "hasWork": true, "landed": false, "clean": true })),
+            "branchFacts" => Some(facts("omp/agent/kid", 0)),
+            "mail" => Some(json!(true)),
+            _ => None,
+        }),
+    );
+    control.mailbox.seed("kid00001", 1);
+
+    control.auto_close("main0001").await.unwrap();
+    control.auto_close("main0001").await.unwrap();
+
+    let to_opener = mails_to(&asked, "main0001");
+    assert_eq!(
+        to_opener.len(),
+        1,
+        "expected exactly 1 fallback mail: {to_opener:?}"
+    );
+    let mail = &to_opener[0];
+    let content = mail["content"].as_str().unwrap_or("");
+    assert!(
+        content.contains("<momo-mail from=\"kid00001\""),
+        "{content}"
+    );
+    assert!(content.contains("dispatch=\"d1\""), "{content}");
+    assert!(
+        content.contains("Implemented fix and committed to branch."),
+        "{content}"
+    );
+    assert!(
+        content.contains("omp/agent/kid"),
+        "expected git summary in fallback mail: {content}"
+    );
+    assert!(
+        content.contains("ended its turn without calling momo_report"),
+        "{content}"
+    );
+    assert!(content.contains("momo_session_read"), "{content}");
+    assert_eq!(
+        mail["delivery"],
+        json!({ "triggerTurn": true, "deliverAs": "aside" })
+    );
+    assert_eq!(mails_to(&asked, "kid00001").len(), 0);
+}
+
+/// (b) `momo_sessions` and `momo_session_result` return the last assistant message from the live
+/// transcript when `get_last_assistant_text` is unavailable, instead of `has not answered yet` /
+/// `(no answer yet)`.
+#[tokio::test]
+async fn sessions_and_result_sync_last_answer_from_transcript_when_get_last_assistant_text_is_missing()
+ {
+    let state = silent_family(json!({ "here": true }));
+    let (control, _asked) = rig(
+        state,
+        Caps::default(),
+        main_of(|method, args| match method {
+            "command" if args["tabId"] == "kid00001" => match args["command"]["type"].as_str() {
+                Some("get_state") => Some(json!({
+                    "success": true,
+                    "data": { "isStreaming": false, "isSettled": true }
+                })),
+                Some("get_last_assistant_text") => Some(json!({
+                    "success": false,
+                    "error": "unsupported_backend_command"
+                })),
+                Some("get_transcript_page") => Some(json!({
+                    "success": true,
+                    "data": {
+                        "totalMessages": 2,
+                        "messages": [
+                            { "role": "user", "content": "Fix bug #59" },
+                            {
+                                "role": "assistant",
+                                "content": [{ "type": "text", "text": "Committed fix in src/a.rs" }],
+                                "stopReason": "stop"
+                            }
+                        ]
+                    }
+                })),
+                _ => None,
+            },
+            _ => None,
+        }),
+    );
+
+    let (listed, list_err) = run(&control, "momo_sessions", json!({})).await;
+    assert!(!list_err, "{listed}");
+    assert!(
+        !listed.contains("has not answered yet"),
+        "should not say has not answered yet: {listed}"
+    );
+    assert!(
+        listed.contains("ended its turn with no verdict line and no done report"),
+        "{listed}"
+    );
+    assert!(
+        listed.contains("last answer: Committed fix in src/a.rs"),
+        "{listed}"
+    );
+
+    let (result, res_err) = run(
+        &control,
+        "momo_session_result",
+        json!({ "session": "kid00001" }),
+    )
+    .await;
+    assert!(!res_err, "{result}");
+    assert!(
+        !result.contains("has not answered yet") && !result.contains("(no answer yet)"),
+        "should not say no answer yet: {result}"
+    );
+    assert!(
+        result.contains("ended its turn with no verdict line and no done report"),
+        "{result}"
+    );
+    assert!(
+        result.contains("Last answer:\nCommitted fix in src/a.rs"),
+        "{result}"
+    );
+}
+
+/// (c) When the child already called `momo_report` (`done`, `review`, `blocked`, `question`) for
+/// the current dispatch, no duplicate fallback mail is sent. A `progress` report alone still gets
+/// the fallback wakeup when the turn ends silently.
+#[tokio::test]
+async fn child_that_reported_terminal_or_decision_kind_gets_no_duplicate_fallback_mail() {
+    for kind in ["done", "review", "blocked", "question"] {
+        let (control, asked) = rig(
+            silent_family(json!({})),
+            Caps::default(),
+            main_of(|method, args| match method {
+                "command" if args["tabId"] == "kid00001" => {
+                    match args["command"]["type"].as_str() {
+                        Some("get_state") => Some(json!({
+                            "success": true,
+                            "data": { "isStreaming": false, "isSettled": true, "queuedMessageCount": 0 }
+                        })),
+                        Some("get_last_assistant_text") => Some(json!({
+                            "success": true,
+                            "data": { "text": "Finished work without Result line." }
+                        })),
+                        _ => None,
+                    }
+                }
+                "landing" => Some(json!({ "hasWork": true, "landed": false, "clean": true })),
+                "branchFacts" => Some(facts("omp/agent/kid", 0)),
+                "mail" => Some(json!(true)),
+                _ => None,
+            }),
+        );
+        control.mailbox.seed("kid00001", 1);
+
+        let report = control
+            .run(
+                "kid00001",
+                "momo_report",
+                json!({ "kind": kind, "text": format!("reported {kind}"), "dispatch": "d1" }),
+                None,
+            )
+            .await;
+        assert!(!report.is_error, "{kind}: {}", report.text);
+
+        control.auto_close("main0001").await.unwrap();
+        control.auto_close("main0001").await.unwrap();
+
+        let to_opener = mails_to(&asked, "main0001");
+        assert_eq!(
+            to_opener.len(),
+            1,
+            "kind={kind}: expected only the explicit momo_report mail, got {to_opener:?}"
+        );
+        assert!(
+            !to_opener[0]["content"]
+                .as_str()
+                .unwrap_or("")
+                .contains("ended its turn without calling momo_report"),
+            "kind={kind}: unexpected fallback mail"
+        );
+    }
+
+    // A `progress` report does not stand for turn completion: fallback wakeup still fires once.
+    let (control, asked) = rig(
+        silent_family(json!({})),
+        Caps::default(),
+        main_of(|method, args| match method {
+            "command" if args["tabId"] == "kid00001" => match args["command"]["type"].as_str() {
+                Some("get_state") => Some(json!({
+                    "success": true,
+                    "data": { "isStreaming": false, "isSettled": true, "queuedMessageCount": 0 }
+                })),
+                Some("get_last_assistant_text") => Some(json!({
+                    "success": true,
+                    "data": { "text": "All tests passed." }
+                })),
+                _ => None,
+            },
+            "landing" => Some(json!({ "hasWork": true, "landed": false, "clean": true })),
+            "branchFacts" => Some(facts("omp/agent/kid", 0)),
+            "mail" => Some(json!(true)),
+            _ => None,
+        }),
+    );
+    control.mailbox.seed("kid00001", 1);
+    let report = control
+        .run(
+            "kid00001",
+            "momo_report",
+            json!({ "kind": "progress", "text": "halfway", "dispatch": "d1" }),
+            None,
+        )
+        .await;
+    assert!(!report.is_error, "{}", report.text);
+
+    control.auto_close("main0001").await.unwrap();
+    control.auto_close("main0001").await.unwrap();
+
+    let fallback: Vec<Value> = mails_to(&asked, "main0001")
+        .into_iter()
+        .filter(|m| {
+            m["content"]
+                .as_str()
+                .unwrap_or("")
+                .contains("ended its turn without calling momo_report")
+        })
+        .collect();
+    assert_eq!(fallback.len(), 1, "{fallback:?}");
+}

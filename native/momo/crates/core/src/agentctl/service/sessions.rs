@@ -584,7 +584,7 @@ impl AgentControl {
         per_answer: usize,
     ) -> R<Summary> {
         self.refuse_hidden(tab, caller)?;
-        let session = self.session_state(tab).await;
+        let mut session = self.session_state(tab).await;
         let state = self.host.state();
         let line = self.state_line(&state, tab, &session);
         // An asleep tab here on a session its paired host runs: settled as that host's tab is.
@@ -605,10 +605,10 @@ impl AgentControl {
             ""
         };
         let mut last = session.last.clone().filter(|last| !last.is_empty());
-        // No omp here to ask: once the host's tab settled, its saved file there says what it answered.
+        // No omp here to ask: once settled, its saved file says what it answered.
         if last.is_none()
             && settled
-            && host_work.is_some()
+            && (host_work.is_some() || !tab.status.is_up())
             && let Some(path) = tab.session_path.as_deref().filter(|path| !path.is_empty())
         {
             let messages = self
@@ -619,6 +619,9 @@ impl AgentControl {
             last = transcript_ending(&messages)
                 .last
                 .filter(|last| !last.is_empty());
+            if last.is_some() {
+                session.last.clone_from(&last);
+            }
         }
         let body = match last.as_deref() {
             Some(last) => cut(last, per_answer),
