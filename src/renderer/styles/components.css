@@ -1399,6 +1399,13 @@ html[data-input="touch"] .omp-message-actions-tray {
 	gap: var(--sc-space-2);
 }
 
+/* The card opens outside the transcript, so it takes the Hangul reading rule itself: a description wrapped at a
+   syllable ("텍스트에 / 서") read broken; an overlong URL in it still breaks. */
+:root:lang(ko) .omp-link-peek-card {
+	word-break: keep-all;
+	overflow-wrap: anywhere;
+}
+
 .omp-link-peek-header {
 	display: flex;
 	min-width: 0;

@@ -405,6 +405,17 @@ html[data-shell="phone"] .omp-file-card-view {
 	aspect-ratio: 2 / 1;
 }
 
+/* A phone stacks the files a prompt attached or a reply names one per line: each takes the column's width, so a long
+   name keeps more than its first syllables beside the 44 px reach of its two buttons (a 240 px card left it 148 px and
+   a blank strip beside it), at a lower preview that keeps the stack about as tall as before. */
+html[data-shell="phone"] :is(.omp-chat-media-list, .omp-prompt-files) > .omp-file-card {
+	width: 100%;
+}
+
+html[data-shell="phone"] :is(.omp-chat-media-list, .omp-prompt-files) > .omp-file-card .omp-file-card-view {
+	aspect-ratio: 5 / 2;
+}
+
 html[data-shell="phone"] .omp-file-card[data-shape="row"],
 html[data-shell="phone"] .omp-file-card:not([data-shape="row"]) .omp-file-card-foot {
 	padding-block: var(--sc-space-1);
