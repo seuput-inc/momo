@@ -145,4 +145,22 @@ describe("CodeBlock keyboard scrolling", () => {
 				.sort();
 		expect(vertical(gutter)).toEqual(vertical(pre));
 	});
+
+	it("marks a bare block, whose surface is its figure's, so the scrolled-edge covers skip it (#118)", async () => {
+		const host = document.createElement("div");
+		document.body.append(host);
+		root = createRoot(host);
+		const draw = (bare: boolean) =>
+			act(async () =>
+				root?.render(
+					<I18nProvider>
+						<CodeBlock bare={bare} code="one" language="ts" />
+					</I18nProvider>,
+				),
+			);
+		await draw(false);
+		expect(host.querySelector(".omp-code-block")?.hasAttribute("data-bare")).toBe(false);
+		await draw(true);
+		expect(host.querySelector(".omp-code-block")?.hasAttribute("data-bare")).toBe(true);
+	});
 });

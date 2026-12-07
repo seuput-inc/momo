@@ -233,6 +233,7 @@ export function CodeBlock({
 				!bare && "rounded-(--sc-radius-lg) border border-(--sc-line) bg-(--sc-surface-elevated)",
 				className,
 			)}
+			data-bare={bare ? "" : undefined}
 		>
 			{hasHeader && (
 				<FigureHeader
