@@ -43,6 +43,7 @@ Object.assign(window, browser);
 // Loaded after the DOM above is installed: react-dom and the transcript's modules read it as they load.
 const { createRoot } = await import("react-dom/client");
 const { ChatStream } = await import("./ChatStream");
+const { MessageBubble } = await import("./MessageBubble");
 const { useRpcEvents } = await import("../../hooks/use-rpc-events");
 const { hydrateSession } = await import("../../hooks/session-hydration");
 
@@ -221,13 +222,15 @@ describe("a bare NO_REPLY in the transcript", () => {
 	it.each([
 		["end_turn", "end_turn"],
 		["no stop reason", undefined],
+		["JSON null", null as unknown as string | undefined],
+		["empty string", ""],
 		["stop", "stop"],
 	])("never shows while it streams or after it ends with %s, beside the work card", async (_, stopReason) => {
 		const final: AgentMessage = {
 			role: "assistant",
 			content: [{ type: "text", text: "NO_REPLY" }],
 			timestamp: now + 3,
-			...(stopReason ? { stopReason } : {}),
+			...(stopReason !== undefined ? { stopReason } : {}),
 		};
 		await open();
 		await play(liveFrames(final));
@@ -243,6 +246,100 @@ describe("a bare NO_REPLY in the transcript", () => {
 		expect(cards()).toBe(1);
 		expect(text()).toContain("빌드 지켜봐줘");
 		expect(text()).not.toContain("NO_REPLY");
+	});
+
+	it("never shows for Antigravity ACP message_end payloads, split text chunks, thinking+NO_REPLY, toolCall+NO_REPLY, or journal restore", async () => {
+		// Exact shape emitted by AgentTranscriptBridge (agent_lane.rs) for an Antigravity ACP turn.
+		const acpMessageEnd: AgentMessage = {
+			role: "assistant",
+			entryId: "agy-conv-1:e-2",
+			model: "gemini-3.5-pro",
+			timestamp: now + 10,
+			stopReason: "stop",
+			content: [
+				{ type: "thinking", thinking: "Nothing actionable for the owner." },
+				{ type: "text", text: "NO_REPLY" },
+			],
+		};
+		const splitChunks: AgentMessage = {
+			role: "assistant",
+			entryId: "agy-conv-1:e-3",
+			timestamp: now + 11,
+			stopReason: null as unknown as string,
+			content: [
+				{ type: "text", text: "NO_" },
+				{ type: "text", text: "REPLY" },
+			],
+		};
+		const narratedBare: AgentMessage = {
+			role: "assistant",
+			entryId: "agy-conv-1:e-4",
+			timestamp: now + 12,
+			stopReason: "",
+			content: [{ type: "thinking", narration: true, thinking: "NO_REPLY" }],
+		};
+		const toolAndDressed: AgentMessage = {
+			role: "assistant",
+			entryId: "agy-conv-1:e-5",
+			timestamp: now + 13,
+			stopReason: "toolUse",
+			content: [call, { type: "text", text: "`NO_REPLY`" }],
+		};
+		// Restored from momo-journal (journal.rs conversation_messages_to_omp_transcript: no stopReason, no timestamp).
+		const journalRestored: AgentMessage = {
+			role: "assistant",
+			entryId: "agy-conv-1:e-6",
+			content: [{ type: "text", text: "**NO_REPLY**" }],
+		};
+		served = [user, toolAndDressed, result, acpMessageEnd, splitChunks, narratedBare, journalRestored];
+		await open();
+		await act(async () => hydrateSession());
+		expect(cards()).toBe(1);
+		expect(text()).toContain("빌드 지켜봐줘");
+		expect(text()).not.toContain("NO_REPLY");
+		expect(text()).not.toContain("NO_");
+	});
+
+	it("never renders bare NO_REPLY even when MessageBubble is mounted directly", async () => {
+		installOmp();
+		host = document.createElement("div") as unknown as HTMLElement;
+		document.body.append(host as never);
+		root = createRoot(host as unknown as Element);
+		const direct: AgentMessage[] = [
+			{
+				role: "assistant",
+				stopReason: null as unknown as string,
+				content: [
+					{ type: "text", text: "NO_" },
+					{ type: "text", text: "REPLY" },
+				],
+				timestamp: now + 20,
+			},
+			{
+				role: "assistant",
+				stopReason: "stop",
+				content: [{ type: "text", text: "NO_REPLY 또 있네" }],
+				timestamp: now + 21,
+			},
+			{
+				role: "assistant",
+				stopReason: "stop",
+				content: [{ type: "text", text: "NO_REPLY를 숨겼습니다" }],
+				timestamp: now + 22,
+			},
+		];
+		await act(async () =>
+			root?.render(
+				<I18nProvider>
+					{direct.map((message, index) => (
+						<MessageBubble key={index} message={message} />
+					))}
+				</I18nProvider>,
+			),
+		);
+		expect(text()).toContain("NO_REPLY 또 있네");
+		expect(text()).toContain("NO_REPLY를 숨겼습니다");
+		expect(host.querySelectorAll(".omp-assistant-turn")).toHaveLength(2);
 	});
 
 	it("never shows in a reloaded history of a worked turn and its four quiet ends", async () => {
