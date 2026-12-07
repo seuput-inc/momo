@@ -103,6 +103,22 @@ function errorCode(error: unknown): string | undefined {
  */
 const TRANSIENT_CODES = new Set(["EBUSY", "EPERM", "EACCES"]);
 
+const TRANSIENT_RETRY_DELAY_MS = 15;
+const TRANSIENT_RETRIES = 4;
+
+/** Retries a brief Windows sharing or `DELETE_PENDING` error (`EBUSY`/`EPERM`/`EACCES`) on lock file operations. */
+async function retryTransient<T>(op: () => Promise<T>, retries = TRANSIENT_RETRIES): Promise<T> {
+	for (let attempt = 0; ; attempt++) {
+		try {
+			return await op();
+		} catch (error) {
+			const code = errorCode(error);
+			if (!code || !TRANSIENT_CODES.has(code) || attempt >= retries) throw error;
+			await new Promise(resolve => setTimeout(resolve, TRANSIENT_RETRY_DELAY_MS));
+		}
+	}
+}
+
 /** A file of the pass could not go only because something held it for now: a later pass while the app runs may remove it. */
 export function transientPruneFailure(pruned: PrunedInstallerCache): boolean {
 	return pruned.failed.some(failure => failure.code !== undefined && TRANSIENT_CODES.has(failure.code));
@@ -158,9 +174,19 @@ function lockPid(text: string | undefined): number | undefined {
 
 /** A lock as it was looked at: null when it is not there, undefined when it is not a plain file or cannot be looked at. */
 async function lookAt(file: string): Promise<{ readonly stat: Stats; readonly text?: string } | null | undefined> {
-	const stat = await fs.lstat(file).catch((error: unknown) => (errorCode(error) === "ENOENT" ? null : undefined));
-	if (!stat?.isFile()) return stat === null ? null : undefined;
-	return { stat, text: await fs.readFile(file, "utf8").catch(() => undefined) };
+	let stat: Stats;
+	try {
+		stat = await retryTransient(() => fs.lstat(file));
+	} catch (error) {
+		return errorCode(error) === "ENOENT" ? null : undefined;
+	}
+	if (!stat.isFile()) return undefined;
+	try {
+		return { stat, text: await retryTransient(() => fs.readFile(file, "utf8")) };
+	} catch (error) {
+		if (errorCode(error) === "ENOENT") return null;
+		return { stat, text: undefined };
+	}
 }
 
 /** Its process is gone, or it names none and nobody touched it for `LOCK_STALE_MS`. A live holder's lock is never stale. */
@@ -172,15 +198,16 @@ function stale(lock: { readonly stat: Stats; readonly text?: string }, now: numb
 /**
  * Removes the reclaim guard at `guard` that a process ended holding. It is renamed to a name of this call's own first,
  * and put back when what was renamed is not the guard judged (another process took a new one meanwhile).
+ * Returns true when a dead guard was removed so the caller can retry immediately.
  */
-async function dropDeadGuard(guard: string, now: number): Promise<void> {
+async function dropDeadGuard(guard: string, now: number): Promise<boolean> {
 	const seen = await lookAt(guard);
-	if (!seen || !stale(seen, now)) return;
+	if (!seen || !stale(seen, now)) return false;
 	const tomb = path.join(path.dirname(guard), `${CACHE_LOCK}.${randomUUID()}.stale`);
 	try {
-		await fs.rename(guard, tomb);
+		await retryTransient(() => fs.rename(guard, tomb));
 	} catch {
-		return;
+		return false;
 	}
 	const moved = await lookAt(tomb);
 	const judged =
@@ -188,7 +215,8 @@ async function dropDeadGuard(guard: string, now: number): Promise<void> {
 		moved.stat.mtimeMs === seen.stat.mtimeMs &&
 		(seen.text === undefined || moved.text === seen.text);
 	if (!judged) await fs.link(tomb, guard).catch(() => undefined);
-	await fs.rm(tomb, { force: true }).catch(() => undefined);
+	await retryTransient(() => fs.rm(tomb, { force: true })).catch(() => undefined);
+	return judged;
 }
 
 /**
@@ -204,22 +232,22 @@ async function clearStaleLock(file: string, now: number): Promise<boolean> {
 	const guard = `${file}.reclaim`;
 	const token = randomUUID();
 	try {
-		await fs.writeFile(guard, JSON.stringify({ pid: process.pid, token }), { flag: "wx" });
+		await retryTransient(() => fs.writeFile(guard, JSON.stringify({ pid: process.pid, token }), { flag: "wx" }));
 	} catch (error) {
-		if (errorCode(error) === "EEXIST") await dropDeadGuard(guard, now);
+		if (errorCode(error) === "EEXIST") return await dropDeadGuard(guard, now);
 		return false;
 	}
 	try {
 		const again = await lookAt(file);
 		if (again === null) return true;
 		if (!again || !stale(again, Date.now())) return false;
-		return await fs.unlink(file).then(
+		return await retryTransient(() => fs.unlink(file)).then(
 			() => true,
 			(error: unknown) => errorCode(error) === "ENOENT",
 		);
 	} finally {
-		const text = await fs.readFile(guard, "utf8").catch(() => "");
-		if (text.includes(token)) await fs.rm(guard, { force: true }).catch(() => undefined);
+		const text = await retryTransient(() => fs.readFile(guard, "utf8")).catch(() => "");
+		if (text.includes(token)) await retryTransient(() => fs.rm(guard, { force: true })).catch(() => undefined);
 	}
 }
 
@@ -230,7 +258,7 @@ export async function takeCacheLock(root: string, wait = 0): Promise<(() => Prom
 	const deadline = Date.now() + wait;
 	for (;;) {
 		try {
-			await fs.writeFile(file, JSON.stringify({ pid: process.pid, token }), { flag: "wx" });
+			await retryTransient(() => fs.writeFile(file, JSON.stringify({ pid: process.pid, token }), { flag: "wx" }));
 			const beat = setInterval(() => {
 				const at = new Date();
 				fs.utimes(file, at, at).catch(() => undefined);
@@ -238,15 +266,16 @@ export async function takeCacheLock(root: string, wait = 0): Promise<(() => Prom
 			beat.unref?.();
 			return async () => {
 				clearInterval(beat);
-				const text = await fs.readFile(file, "utf8").catch(() => "");
-				if (text.includes(token)) await fs.rm(file, { force: true }).catch(() => undefined);
+				const text = await retryTransient(() => fs.readFile(file, "utf8")).catch(() => "");
+				if (text.includes(token)) await retryTransient(() => fs.rm(file, { force: true })).catch(() => undefined);
 			};
 		} catch (error) {
 			if (errorCode(error) !== "EEXIST") throw error;
 		}
 		if (await clearStaleLock(file, Date.now())) continue;
-		if (Date.now() >= deadline) return undefined;
-		await new Promise(resolve => setTimeout(resolve, 50));
+		const remaining = deadline - Date.now();
+		if (remaining <= 0) return undefined;
+		await new Promise(resolve => setTimeout(resolve, Math.min(25, remaining)));
 	}
 }
 

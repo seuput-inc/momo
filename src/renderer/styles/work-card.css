@@ -226,9 +226,11 @@ button.omp-children-at-work-row:hover {
 	white-space: nowrap;
 }
 
-/* The time keeps the live clock's distance from the counts. */
+/* The time keeps the live clock's distance from the counts, and its whole figure: on a one-line head too narrow for
+   the sentence only the sentence gives way (a phone drew "51s" as "5"). */
 
 .omp-summary-line .omp-execution-group-duration {
+	flex: none;
 	margin-inline-end: var(--sc-space-1-5);
 }
 
@@ -952,11 +954,12 @@ button.omp-children-at-work-row:hover {
 	border-top: 0;
 }
 
-/* An open lane's steps take the card's one strip row, named for their agent. */
+/* An open lane's steps take the card's one strip row, named for their agent. The name keeps at least 12ch and up to a
+   third of the row, so a wide card says it whole ("WorkspaceSc…" beside blank room) and the steps keep the rest. */
 
 .omp-live-work-strip-label {
 	flex-shrink: 0;
-	max-width: 12ch;
+	max-width: max(12ch, 33%);
 	overflow: hidden;
 	padding-inline: var(--sc-space-1) var(--sc-space-0-5);
 	color: var(--sc-text-secondary);
@@ -1394,10 +1397,6 @@ html[data-shell="phone"] .omp-work-metric {
 	padding-inline: var(--sc-space-1-5);
 }
 
-html[data-shell="phone"] .omp-work-metric[data-work-finding="preview"] .omp-work-metric-label {
-	display: none;
-}
-
 html[data-shell="phone"] .omp-live-work-strip {
 	min-height: var(--sc-control-md);
 	padding-inline: var(--sc-space-1-5);
@@ -1428,10 +1427,13 @@ html[data-input="touch"] :is(.omp-work-verdict, .omp-work-verdict-more) {
 	min-height: var(--sc-row-touch);
 }
 
+/* Six chips wrap to two lines at 390 px. The lines sit 36 px apart, a reach each with none left over: a chip's ::after
+   grows from its padding box (26 px) by the 10 px it declares, 4 px past its border, and the 8 px row gap holds both
+   neighbours' 4 px. At 14 px the two lines stood 42 px apart and read as two separate rows. */
 html[data-shell="phone"][data-input="touch"] .omp-work-metrics {
-	gap: 14px;
-	--hit-gap-x: 14px;
-	--hit-gap-y: 14px;
+	gap: 8px 10px;
+	--hit-gap-x: 10px;
+	--hit-gap-y: 10px;
 }
 
 html[data-shell="phone"][data-input="touch"] .omp-work-facts {
@@ -1487,12 +1489,68 @@ html[data-shell="phone"][data-input="touch"] .omp-message-actions {
 	scrollbar-width: thin;
 }
 
-/* The local cover scrolls away from the fixed edge shadow. At the last column it covers the shadow again. */
+/* Lines that run on past an edge fade into the surface there, and only then: each fade is as wide as the scroll
+   timeline says is left to scroll that way (none on the left at rest, none on the right at the end), and an output
+   that fits has no timeline, so both stay at their 0 px rest. */
+@property --bash-edge-fade {
+	syntax: "<length>";
+	inherits: false;
+	initial-value: 0px;
+}
+
+@property --bash-edge-fade-start {
+	syntax: "<length>";
+	inherits: false;
+	initial-value: 0px;
+}
+
+@keyframes omp-bash-fade { /* motion-ok: on a scroll timeline, it repaints only on a sideways scroll */
+	from {
+		--bash-edge-fade-start: 0px;
+		--bash-edge-fade: 1.5rem;
+	}
+	10% {
+		--bash-edge-fade-start: 1.5rem;
+	}
+	90% {
+		--bash-edge-fade: 1.5rem;
+	}
+	to {
+		--bash-edge-fade-start: 1.5rem;
+		--bash-edge-fade: 0px;
+	}
+}
+
 .omp-bash-output {
 	max-inline-size: 100%;
 	overflow-x: auto;
 	overscroll-behavior-inline: contain;
-	background:
-		linear-gradient(to left, var(--sc-surface-canvas) 40%, transparent) right / 1.5rem 100% local no-repeat,
-		linear-gradient(to left, var(--sc-line-strong), transparent) right / 0.75rem 100% scroll no-repeat;
+}
+
+@supports (animation-timeline: scroll()) {
+	.omp-bash-output {
+		mask-image: linear-gradient(
+			to right,
+			transparent,
+			#000 var(--bash-edge-fade-start),
+			#000 calc(100% - var(--bash-edge-fade)),
+			transparent
+		);
+		animation: omp-bash-fade linear both; /* motion-ok: scroll position, not time, drives the edge fade */
+		animation-timeline: scroll(self inline);
+	}
+}
+
+/* Without scroll timelines each edge keeps a shadow under the text, which a cover that scrolls with the lines hides at
+   the first and the last column. It tapers to nothing at the top and bottom: a band of the full height read as a
+   scrollbar track. */
+@supports not (animation-timeline: scroll()) {
+	.omp-bash-output {
+		background:
+			linear-gradient(to right, var(--sc-surface-canvas) 40%, transparent) left / 1.5rem 100% local no-repeat,
+			linear-gradient(to left, var(--sc-surface-canvas) 40%, transparent) right / 1.5rem 100% local no-repeat,
+			radial-gradient(farthest-side at 0 50%, var(--sc-line-strong), transparent) left / 0.5rem 100% scroll no-repeat,
+			radial-gradient(farthest-side at 100% 50%, var(--sc-line-strong), transparent) right / 0.5rem 100% scroll
+			no-repeat;
+	}
 }

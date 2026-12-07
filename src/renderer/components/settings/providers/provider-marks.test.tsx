@@ -8,6 +8,7 @@ import {
 	missingStrings,
 	readStockFacts,
 } from "../../../../../scripts/omp-bump/dictionaries";
+import { ModelLabel } from "../ModelLabel";
 import { ProviderMark } from "./ProviderMark";
 import {
 	FALLBACK_PROVIDER_IDS,
@@ -209,6 +210,41 @@ describe("provider marks", () => {
 		// A custom endpoint that borrows a stock id still gets the neutral glyph.
 		const custom = renderToStaticMarkup(<ProviderMark neutral provider={{ id: "openai", name: "openai" }} />);
 		expect(custom).toContain('data-provider-mark="fallback"');
+	});
+
+	it("omits the default size-5 slot when a caller supplies a sizing utility, for both symbols and fallback squares (#108)", () => {
+		const defaultMark = renderToStaticMarkup(<ProviderMark provider={{ id: "anthropic", name: "Anthropic" }} />);
+		expect(defaultMark).toContain("size-5");
+
+		const spacedMark = renderToStaticMarkup(
+			<ProviderMark className="mt-0.5" provider={{ id: "anthropic", name: "Anthropic" }} />,
+		);
+		expect(spacedMark).toContain("size-5");
+		expect(spacedMark).toContain("mt-0.5");
+
+		for (const sizeClass of ["size-4", "size-(--sc-icon-md)"]) {
+			const symbol = renderToStaticMarkup(
+				<ProviderMark className={sizeClass} provider={{ id: "anthropic", name: "Anthropic" }} />,
+			);
+			expect(symbol).toContain(sizeClass);
+			expect(symbol).not.toContain("size-5");
+
+			const fallback = renderToStaticMarkup(
+				<ProviderMark className={sizeClass} provider={{ id: "acme-gateway", name: "Acme Gateway" }} />,
+			);
+			expect(fallback).toContain('data-provider-mark="fallback"');
+			expect(fallback).toContain(sizeClass);
+			expect(fallback).not.toContain("size-5");
+		}
+
+		const modelKnown = renderToStaticMarkup(<ModelLabel label={{ name: "Opus 5.5" }} provider="anthropic" />);
+		expect(modelKnown).toContain("size-4");
+		expect(modelKnown).not.toContain("size-5");
+
+		const modelFallback = renderToStaticMarkup(<ModelLabel label={{ name: "Custom 1" }} provider="acme-gateway" />);
+		expect(modelFallback).toContain('data-provider-mark="fallback"');
+		expect(modelFallback).toContain("size-4");
+		expect(modelFallback).not.toContain("size-5");
 	});
 });
 
