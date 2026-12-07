@@ -13,6 +13,7 @@
 pub mod client;
 pub(crate) mod gate;
 mod order;
+pub mod tab;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;

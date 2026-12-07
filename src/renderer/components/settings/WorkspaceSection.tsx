@@ -20,8 +20,9 @@ import {
 	removeWorkspaceDirectory,
 } from "../../lib/workspace-dirs";
 import { useSessionStore } from "../../stores/session";
-import { Badge, Banner, Button, ConfirmDialog, ErrorDetail, IconButton, ListRow, SkeletonRows } from "../common";
+import { Badge, Button, ConfirmDialog, IconButton, ListRow } from "../common";
 import { SettingsRow, SettingsSection } from "./SettingsLayout";
+import { RpcSkeleton, SettingsErrorBanner, useAsyncAction, useConfirm } from "./shared";
 
 export function WorkspaceSection() {
 	const tabRpc = useTabRpc();
@@ -32,8 +33,8 @@ export function WorkspaceSection() {
 	const [directories, setDirectories] = useState<RpcWorkspaceDirectory[]>([]);
 	const [loading, setLoading] = useState(false);
 	const [error, setError] = useState<string | null>(null);
-	const [mutating, setMutating] = useState(false);
-	const [confirmRemove, setConfirmRemove] = useState<string | null>(null);
+	const mutation = useAsyncAction();
+	const removeConfirm = useConfirm<string>();
 
 	const reload = useCallback(async () => {
 		setLoading(true);
@@ -59,51 +60,40 @@ export function WorkspaceSection() {
 
 	// biome-ignore lint/correctness/useExhaustiveDependencies: a session switch re-scopes the folder list.
 	useEffect(() => {
-		setConfirmRemove(null);
+		removeConfirm.cancel();
 		void reload();
-	}, [reload, sessionId]);
+	}, [reload, removeConfirm.cancel, sessionId]);
 
 	const onAdd = async (): Promise<void> => {
 		if (!sidecarReady) return;
 		const path = await pickFocusedTabDirectory();
 		if (!path) return;
-		setMutating(true);
-		try {
+		await mutation.run(async () => {
 			const result = await addWorkspaceDirectory(path);
 			if (result) setDirectories(result);
-		} finally {
-			setMutating(false);
-		}
+		});
 	};
 
 	const onRemove = async (path: string): Promise<void> => {
-		setConfirmRemove(null);
 		if (!sidecarReady) return;
-		setMutating(true);
-		try {
+		await mutation.run(async () => {
 			const result = await removeWorkspaceDirectory(path);
 			if (result) setDirectories(result);
-		} finally {
-			setMutating(false);
-		}
+		});
 	};
 
 	const onMove = async (): Promise<void> => {
 		if (!sidecarReady) return;
 		const path = await pickFocusedTabDirectory();
 		if (!path) return;
-		setMutating(true);
-		try {
-			const moved = await moveSessionTo(path);
+		await mutation.run(async () => {
 			// move_session returns only the new cwd — refetch for the post-move list.
-			if (moved) await reload();
-		} finally {
-			setMutating(false);
-		}
+			if (await moveSessionTo(path)) await reload();
+		});
 	};
 
 	const blockedReason = !sidecarReady ? t("sidecar.notResponding") : busy ? t("workspaceDirs.busy") : undefined;
-	const mutationDisabled = mutating || busy || loading || !sidecarReady;
+	const mutationDisabled = mutation.busy || busy || loading || !sidecarReady;
 	const addButton = (
 		<Button
 			disabled={mutationDisabled}
@@ -121,22 +111,17 @@ export function WorkspaceSection() {
 	return (
 		<SettingsSection actions={showEmpty ? undefined : addButton} title={t("workspaceDirs.title")}>
 			{error && (
-				<Banner
-					actions={
-						<Button disabled={loading} onClick={() => void reload()} size="sm">
-							{t("common.retry")}
-						</Button>
-					}
+				<SettingsErrorBanner
 					className="my-3"
+					error={error}
 					live
+					onRetry={() => void reload()}
+					retryDisabled={loading}
 					title={t("workspaceDirs.loadFailed")}
-					variant="danger"
-				>
-					<ErrorDetail error={error} />
-				</Banner>
+				/>
 			)}
 			{loading && directories.length === 0 ? (
-				<SkeletonRows className="py-2" label={t("common.loading")} widths={[60, 44, 70, 52]} />
+				<RpcSkeleton />
 			) : directories.length > 0 ? (
 				<div className="py-2">
 					{directories.map(directory => (
@@ -144,10 +129,10 @@ export function WorkspaceSection() {
 							actions={
 								directory.primary ? undefined : (
 									<IconButton
-										disabled={mutating || busy || !sidecarReady}
+										disabled={mutation.busy || busy || !sidecarReady}
 										icon={<Trash2 />}
 										label={t("workspaceDirs.removeFor", { folder: directory.path })}
-										onClick={() => setConfirmRemove(directory.path)}
+										onClick={() => removeConfirm.ask(directory.path)}
 										size="sm"
 									/>
 								)
@@ -192,17 +177,15 @@ export function WorkspaceSection() {
 			/>
 
 			<ConfirmDialog
-				busy={mutating}
+				busy={mutation.busy}
 				confirmLabel={t("workspaceDirs.remove")}
 				consequence={t("workspaceDirs.removeWarning")}
-				onCancel={() => setConfirmRemove(null)}
-				onConfirm={() => {
-					if (confirmRemove) void onRemove(confirmRemove);
-				}}
-				open={confirmRemove !== null}
+				onCancel={removeConfirm.cancel}
+				onConfirm={() => removeConfirm.confirm(onRemove)}
+				open={removeConfirm.target !== null}
 				title={t("workspaceDirs.removeTitle")}
 			>
-				<span className="font-mono">{confirmRemove ?? ""}</span>
+				<span className="font-mono">{removeConfirm.target ?? ""}</span>
 			</ConfirmDialog>
 		</SettingsSection>
 	);

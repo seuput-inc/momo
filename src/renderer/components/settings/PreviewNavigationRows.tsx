@@ -13,11 +13,11 @@ import {
 } from "../../../shared/preview-search";
 import { saveGuiPreference } from "../../lib/display-preferences";
 import { useT } from "../../lib/i18n";
-import { isImeKeyEvent } from "../../lib/ime";
 import { chromePlatform } from "../../lib/window-chrome";
 import { ensurePreviewNavigation, usePreviewNavigationStore } from "../../stores/preview-navigation";
-import { Button, Input, Select } from "../common";
-import { SettingsRow } from "./SettingsLayout";
+import { Button, Input } from "../common";
+import { SettingsRow, SettingsSelectRow } from "./SettingsLayout";
+import { onDraftKeyDown } from "./shared";
 
 /** A text field that keeps its draft until Enter or leaving it saves, and Escape puts the saved value back. */
 function useDraft(saved: string) {
@@ -52,11 +52,7 @@ export function PreviewHomePageRow() {
 					inputMode="url"
 					onBlur={commit}
 					onChange={event => setDraft(event.target.value)}
-					onKeyDown={event => {
-						if (isImeKeyEvent(event)) return;
-						if (event.key === "Enter") commit();
-						if (event.key === "Escape") setDraft(saved);
-					}}
+					onKeyDown={event => onDraftKeyDown(event, { onEnter: commit, onEscape: () => setDraft(saved) })}
 					placeholder="https://example.com"
 					spellCheck={false}
 					value={draft}
@@ -71,7 +67,6 @@ export function PreviewHomePageRow() {
 
 export function PreviewSearchRow() {
 	const t = useT();
-	const id = useId();
 	const templateId = useId();
 	useEffect(ensurePreviewNavigation, []);
 	const search = usePreviewNavigationStore(s => s.search);
@@ -90,24 +85,7 @@ export function PreviewSearchRow() {
 		save({ engine: "custom", template });
 	};
 	return (
-		<SettingsRow
-			control={
-				<Select
-					id={id}
-					onChange={event => {
-						const picked = PREVIEW_SEARCH_ENGINES.find(value => value === event.target.value);
-						if (!picked) return;
-						if (picked !== "custom") save({ engine: picked });
-						else if (template !== null) save({ engine: "custom", template });
-						else setPickingCustom(true);
-					}}
-					options={PREVIEW_SEARCH_ENGINES.map(value => ({
-						value,
-						label: previewSearchLabel(value) ?? t("settings.gui.previewSearch.custom"),
-					}))}
-					value={engine}
-				/>
-			}
+		<SettingsSelectRow
 			footer={
 				engine === "custom" && (
 					<div className="pt-1">
@@ -123,11 +101,12 @@ export function PreviewSearchRow() {
 							mono
 							onBlur={commitTemplate}
 							onChange={event => setDraft(event.target.value)}
-							onKeyDown={event => {
-								if (isImeKeyEvent(event)) return;
-								if (event.key === "Enter") commitTemplate();
-								if (event.key === "Escape") setDraft(search.template ?? "");
-							}}
+							onKeyDown={event =>
+								onDraftKeyDown(event, {
+									onEnter: commitTemplate,
+									onEscape: () => setDraft(search.template ?? ""),
+								})
+							}
 							placeholder={`https://search.example/?q=${PREVIEW_SEARCH_PLACEHOLDER}`}
 							spellCheck={false}
 							value={draft}
@@ -135,9 +114,20 @@ export function PreviewSearchRow() {
 					</div>
 				)
 			}
-			htmlFor={id}
 			id="setting-gui-previewSearch"
 			label={t("settings.gui.previewSearch")}
+			onValueChange={value => {
+				const picked = PREVIEW_SEARCH_ENGINES.find(entry => entry === value);
+				if (!picked) return;
+				if (picked !== "custom") save({ engine: picked });
+				else if (template !== null) save({ engine: "custom", template });
+				else setPickingCustom(true);
+			}}
+			options={PREVIEW_SEARCH_ENGINES.map(value => ({
+				value,
+				label: previewSearchLabel(value) ?? t("settings.gui.previewSearch.custom"),
+			}))}
+			value={engine}
 		/>
 	);
 }

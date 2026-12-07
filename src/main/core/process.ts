@@ -21,7 +21,7 @@ import { randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { connect, type Socket } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, isAbsolute, join, relative } from "node:path";
 import { Worker } from "node:worker_threads";
 import { redactDiagnosticsText } from "../../../resources/gui-bridge/redactor";
 import { withoutControlEnv } from "../control-socket/env";
@@ -106,6 +106,11 @@ export const CORE_EXITED = "core.exited";
  * hub call, the core kept), `late-answer` (that call's answer came after, and was dropped).
  */
 export type CoreLossStep = "abandoned" | "ended" | "rest" | "gave-up" | "late-answer";
+
+export interface PagePushFence {
+	readonly generation: number;
+	readonly pushed: number;
+}
 
 interface Frame {
 	id?: number;
@@ -372,6 +377,7 @@ export class CoreProcess {
 	readonly #listeners = new Map<string, Set<(data: unknown, bin: Uint8Array | null, generation: number) => void>>();
 	#stops = 0;
 	#starts = 0;
+	#pageFence?: PagePushFence;
 	#owner: CoreOwner | null = null;
 	readonly #binary: () => string;
 	readonly #log: (line: string) => void;
@@ -436,6 +442,23 @@ export class CoreProcess {
 	/** How many times `stop()` ended a core: a request that fails `core_exited` after the count moved was ended on purpose. */
 	get stops(): number {
 		return this.#stops;
+	}
+
+	/** The highest desktop push named by an answer read on either connection. Reading it never starts a core. */
+	get pageFence(): PagePushFence | undefined {
+		return this.#pageFence;
+	}
+
+	observePagePush(generation: number, pushed: unknown): void {
+		if (
+			generation !== this.#child?.generation ||
+			typeof pushed !== "number" ||
+			!Number.isSafeInteger(pushed) ||
+			pushed <= 0
+		)
+			return;
+		if (this.#pageFence?.generation !== generation || pushed > this.#pageFence.pushed)
+			this.#pageFence = { generation, pushed };
 	}
 
 	/** The running core's generation: it changes with every start (0 while none runs); never starts one. */
@@ -657,7 +680,7 @@ export class CoreProcess {
 		const hub = place("hub");
 		const clients = place("clients");
 		const env = {
-			...withoutControlEnv(process.env),
+			...coreEnvironment(),
 			MOMO_HUB: hub.address,
 			MOMO_HUB_TOKEN: hub.token,
 			MOMO_CLIENTS: clients.address,
@@ -714,6 +737,8 @@ export class CoreProcess {
 
 	#receive(core: Running, frame: Frame, bin: Uint8Array | null): void {
 		if (typeof frame.event === "string") {
+			if (frame.event === "sidecar.answer")
+				this.observePagePush(core.generation, (frame.data as { pushed?: unknown } | null)?.pushed);
 			for (const listener of this.#listeners.get(frame.event) ?? []) listener(frame.data, bin, core.generation);
 			return;
 		}
@@ -798,6 +823,23 @@ export class CoreProcess {
 			if (empty) this.#stopping.delete(core);
 		});
 	}
+}
+
+/** The core's OS profile fallbacks must be private even before main has a userDataDir to name. */
+function coreEnvironment(): NodeJS.ProcessEnv {
+	const env = withoutControlEnv(process.env);
+	const home = env.VITEST && env.MOMO_TEST_CORE_HOME;
+	if (home) {
+		for (const name of ["HOME", "USERPROFILE", "XDG_DATA_HOME", "APPDATA", "LOCALAPPDATA"]) {
+			const key =
+				process.platform === "win32" ? (Object.keys(env).find(k => k.toUpperCase() === name) ?? name) : name;
+			// Keep a fixture home the test put inside the run's temp folder (e.g. schedule-runtime.test.ts).
+			const dir = env[key];
+			const fromRun = dir && isAbsolute(dir) ? relative(dirname(home), dir) : undefined;
+			if (fromRun === undefined || fromRun.startsWith("..") || isAbsolute(fromRun)) env[key] = home;
+		}
+	}
+	return env;
 }
 
 /**

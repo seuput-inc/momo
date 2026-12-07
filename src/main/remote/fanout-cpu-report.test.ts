@@ -487,13 +487,18 @@ function readProfile(profile: { nodes: ProfileNode[]; samples: number[]; timeDel
 		["link seal", node => node.callFrame.functionName === "seal" && fromFile(node, "wire.ts")],
 		["link send (JSON, frame)", node => node.callFrame.functionName === "send" && fromFile(node, "wire.ts")],
 		["link to the core (JSON, pipe)", node => fromFile(node, "process.ts")],
+		[
+			"message slim (links)",
+			node =>
+				fromFile(node, "link-events.ts") &&
+				/^(slimMessageUpdate|slimSubagentFrame)$|Slimmer/.test(node.callFrame.functionName),
+		],
 		["link encode", node => fromFile(node, "link-events.ts")],
 		[
 			"web push (JSON once, to the core)",
 			node => node.callFrame.functionName === "deliver" && fromFile(node, "ws-router.ts"),
 		],
 		["window clone (Electron stand-in)", node => node.callFrame.functionName === "serialize"],
-		["message slim (windows, links)", node => fromFile(node, "message-update-slim.ts")],
 		// What the harness does around a push (counting a sink, the profiler's own call); never above production code.
 		[
 			"harness (sinks, profiler)",

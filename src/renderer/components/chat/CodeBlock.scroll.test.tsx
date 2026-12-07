@@ -145,4 +145,26 @@ describe("CodeBlock keyboard scrolling", () => {
 				.sort();
 		expect(vertical(gutter)).toEqual(vertical(pre));
 	});
+
+	it("marks a bare block, and carries its surface token only when bare so fallback covers match it (#118, #119)", async () => {
+		const host = document.createElement("div");
+		document.body.append(host);
+		root = createRoot(host);
+		const draw = (bare: boolean, surface?: "canvas" | "sidebar" | "elevated") =>
+			act(async () =>
+				root?.render(
+					<I18nProvider>
+						<CodeBlock bare={bare} code="one" language="ts" surface={surface} />
+					</I18nProvider>,
+				),
+			);
+		await draw(false, "sidebar");
+		expect(host.querySelector(".omp-code-block")?.hasAttribute("data-bare")).toBe(false);
+		expect(host.querySelector(".omp-code-block")?.hasAttribute("data-surface")).toBe(false);
+		await draw(true);
+		expect(host.querySelector(".omp-code-block")?.hasAttribute("data-bare")).toBe(true);
+		expect(host.querySelector(".omp-code-block")?.hasAttribute("data-surface")).toBe(false);
+		await draw(true, "sidebar");
+		expect(host.querySelector(".omp-code-block")?.getAttribute("data-surface")).toBe("sidebar");
+	});
 });

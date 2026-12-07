@@ -46,6 +46,75 @@ fn peer_feed(host: &AgentControl, since: Option<&Value>) -> Value {
 }
 
 #[tokio::test]
+async fn live_rows_read_the_linked_cli_worker_on_the_serving_host() {
+    let root = Scratch::new();
+    let mut world = bot_world("demo");
+    let worker = &mut world["tabs"][3];
+    worker["status"] = json!("running");
+    worker["busy"] = json!(true);
+    worker["backend"] = json!({"kind":"provider_cli", "provider":"claude_code"});
+    let (host, _) = rig(
+        world.clone(),
+        Caps::default(),
+        main_of(|method, args| {
+            if method != "command" {
+                return None;
+            }
+            assert_eq!(args["tabId"], "work1");
+            let data = match args["command"]["type"].as_str()? {
+                "get_state" => json!({"model":null}),
+                "get_transcript_page" => json!({"messages":[
+                    {"role":"user","content":"Test the changes"},
+                    {"role":"assistant","model":"claude-opus-5-5","content":[
+                        {"type":"toolCall","id":"run","name":"Bash","arguments":{"command":"cargo test\nwait"}},
+                        {"type":"toolCall","id":"file","name":"Read","arguments":{"file_path":"src/main.rs"}}
+                    ]},
+                    {"role":"toolResult","toolCallId":"file"}
+                ]}),
+                _ => return None,
+            };
+            Some(json!({"success":true,"data":data}))
+        }),
+    );
+    own_rows(&host, &root, "worker from another chat");
+    let query = json!({"protocol":2,"action":"itemsLive","bot":"b"});
+    let mut local = query.clone();
+    local["device"] = Value::Null;
+    let expected = json!({"protocol":2,"live":[{
+        "item":"collision","tool":"Bash","detail":"cargo test","model":"claude_code/claude-opus-5-5"
+    }]});
+    assert_eq!(host.items_query(local).await.unwrap(), expected);
+    assert_eq!(host.items_answer_from(&query).await.unwrap(), expected);
+
+    world["tabs"][3]["busy"] = json!(false);
+    crate::ports::apply_state(host.host.port(), 1, &world.to_string()).unwrap();
+    assert_eq!(
+        host.items_answer_from(&query).await.unwrap()["live"],
+        json!([])
+    );
+}
+
+#[test]
+fn live_activity_stays_in_the_current_turn_and_keeps_its_last_call() {
+    let page = |messages| {
+        super::super::super::text::transcript_page(&json!({"messages": messages})).unwrap()
+    };
+    let call = json!({"role":"assistant","content":[{
+        "type":"toolCall","id":"file","name":"Edit","arguments":{"file_path":r"C:\src\main.rs"}
+    }]});
+    let result = json!({"role":"toolResult","toolCallId":"file"});
+    let activity = |messages| super::super::super::text::live_activity(&page(messages).messages);
+    assert_eq!(
+        activity(json!([call, result])),
+        Some(("Edit".into(), Some("main.rs".into())))
+    );
+    assert_eq!(
+        activity(json!([call, result, {"role":"user","content":"Next turn"}])),
+        None
+    );
+}
+
+#[tokio::test]
 async fn seed_delta_replay_archive_and_metadata_have_separate_payloads() {
     let root = Scratch::new();
     let (host, _) = rig(bot_world("demo"), Caps::default(), main_of(|_, _| None));

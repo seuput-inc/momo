@@ -3287,6 +3287,14 @@ const appStartup = app.whenReady().then(async () => {
 		.ready()
 		.catch(error => console.warn(`[web] the paired devices could not be read: ${String(error)}`));
 	webHost = createdWebHost;
+	// The core sends a tab's batches to a paired device's page (`pool/page.rs`); the device that drives the tab is
+	// charged their reply tokens here, as when main delivered them (`ws-router.ts`).
+	sidecarPool.onPagedEvents = (wins, tabId, events) => {
+		for (const win of wins) {
+			const deviceId = createdWebHost.windows.deviceOf(win);
+			if (deviceId) createdWebHost.router.recordReplyTokens(deviceId, tabId, events);
+		}
+	};
 	app.once("will-quit", () => createdWebHost.disposeIpc());
 	// Uploads expire on their own whether or not Mobile web serves: a paired computer's attached files land there too.
 	void webHost.keepUploadsSwept();

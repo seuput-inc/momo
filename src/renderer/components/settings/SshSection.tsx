@@ -1,11 +1,12 @@
-/**
- * Settings › SSH hosts: saved remote targets (user + project scope) in a
- * master-detail — host list on the left, edit form + connection test on the
- * right. Deleting a hand-typed host is confirmed first.
- */
 import { ChevronDown, ChevronRight, FileKey2, FolderOpen, Plus, RefreshCw, Server, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { RpcSshHostInfo, RpcSshHostInput, RpcSshHostsResult, RpcSshTestResult } from "../../../shared/rpc-types";
+import type {
+	RpcResponse,
+	RpcSshHostInfo,
+	RpcSshHostInput,
+	RpcSshHostsResult,
+	RpcSshTestResult,
+} from "../../../shared/rpc-types";
 import { errorDetail } from "../../lib/error-detail";
 import { useT } from "../../lib/i18n";
 import { sshDiagnostics } from "../../lib/ssh-diagnostics";
@@ -25,58 +26,51 @@ import {
 	Input,
 	ListRow,
 	Select,
-	SkeletonRows,
 	SwitchField,
 	TextArea,
 } from "../common";
 import { SettingsRow, SettingsSection } from "./SettingsLayout";
 import { SshAgentRow, SshForwardsPanel } from "./SshTools";
+import { RpcSkeleton, SettingsErrorBanner, useBusyAction } from "./shared";
 
 interface HostDraft extends RpcSshHostInput {
 	name: string;
 	scope: "user" | "project";
 }
 
-const EMPTY_DRAFT: HostDraft = { name: "", host: "", port: 22, scope: "project", compat: false };
-
-type Health = "healthy" | "failed" | "unknown";
-
-const HEALTH_BADGE: Record<Health, BadgeVariant> = { healthy: "success", failed: "error", unknown: "muted" };
-
-/**
- * One health rule for the list row, the detail header and the reachable count.
- * A host nobody has probed is "unknown", never "healthy" — a freshly added host
- * must not look reachable before it has ever been tested.
- */
-function hostHealth(host: RpcSshHostInfo | undefined, result: RpcSshTestResult | undefined): Health {
-	if (result?.ok === false) return "failed";
-	if (result?.ok === true || host?.os !== undefined) return "healthy";
-	return "unknown";
-}
-
-function toDraft(host: RpcSshHostInfo): HostDraft {
+function buildHostInput(draft: HostDraft, includeDescription = false): RpcSshHostInput {
 	return {
-		name: host.name,
-		host: host.host,
-		username: host.username ?? "",
-		port: host.port ?? 22,
-		keyPath: host.keyPath ?? "",
-		description: host.description ?? "",
-		compat: host.compat ?? false,
-		scope: host.scope === "user" ? "user" : "project",
+		host: draft.host.trim(),
+		...(draft.username?.trim() ? { username: draft.username.trim() } : {}),
+		...(draft.port ? { port: draft.port } : {}),
+		...(draft.keyPath?.trim() ? { keyPath: draft.keyPath.trim() } : {}),
+		...(includeDescription && draft.description?.trim() ? { description: draft.description.trim() } : {}),
+		...(draft.compat ? { compat: true } : {}),
 	};
 }
 
-function targetText(host: RpcSshHostInfo): string {
-	const user = host.username ? `${host.username}@` : "";
-	return `${user}${host.host}:${host.port ?? 22}`;
-}
+const EMPTY_DRAFT: HostDraft = { name: "", host: "", port: 22, scope: "project", compat: false };
+type Health = "healthy" | "failed" | "unknown";
+const HEALTH_BADGE: Record<Health, BadgeVariant> = { healthy: "success", failed: "error", unknown: "muted" };
+const hostHealth = (host: RpcSshHostInfo | undefined, result: RpcSshTestResult | undefined): Health =>
+	result?.ok === false ? "failed" : result?.ok === true || host?.os !== undefined ? "healthy" : "unknown";
+const toDraft = (host: RpcSshHostInfo): HostDraft => ({
+	name: host.name,
+	host: host.host,
+	username: host.username ?? "",
+	port: host.port ?? 22,
+	keyPath: host.keyPath ?? "",
+	description: host.description ?? "",
+	compat: host.compat ?? false,
+	scope: host.scope === "user" ? "user" : "project",
+});
+const targetText = (host: RpcSshHostInfo) =>
+	`${host.username ? `${host.username}@` : ""}${host.host}:${host.port ?? 22}`;
 
 export function SshSection() {
 	const tabRpc = useTabRpc();
 	const t = useT();
 	const sidecarReady = useSessionStore(state => state.status) === "ready";
-	// The native file panel sees this device only; a paired host's key path is typed.
 	const remote = useFocusedTabDevice() !== undefined;
 	const [data, setData] = useState<RpcSshHostsResult>();
 	const [selected, setSelected] = useState<RpcSshHostInfo>();
@@ -84,16 +78,14 @@ export function SshSection() {
 	const [draft, setDraft] = useState<HostDraft>(EMPTY_DRAFT);
 	const [creating, setCreating] = useState(false);
 	const [loading, setLoading] = useState(true);
-	const [saving, setSaving] = useState(false);
-	const [testing, setTesting] = useState(false);
-	const [deleting, setDeleting] = useState(false);
+	const sshAction = useBusyAction<"save" | "test" | "delete">();
 	const [confirmDelete, setConfirmDelete] = useState(false);
 	const [error, setError] = useState<string>();
-	// A failed read is not the same claim as a form-validation refusal: only the
-	// first hides the empty state and offers a retry.
 	const [loadError, setLoadError] = useState<string>();
 	const [tests, setTests] = useState<Record<string, RpcSshTestResult>>({});
 	const [logOpen, setLogOpen] = useState(false);
+
+	const patchDraft = (patch: Partial<HostDraft>) => setDraft(current => ({ ...current, ...patch }));
 
 	const load = useCallback(
 		async (preferred?: { name: string; scope: RpcSshHostInfo["scope"] }) => {
@@ -107,17 +99,12 @@ export function SshSection() {
 			setLoading(true);
 			try {
 				const response = await tabRpc.getSshHosts();
-				if (!response.success) {
-					setLoadError(response.error);
-					return;
-				}
+				if (!response.success) return setLoadError(response.error);
 				const next = response.data as RpcSshHostsResult;
 				setData(next);
 				const wanted = preferred ?? selectionRef.current;
-				const match = wanted
-					? next.hosts.find(host => host.name === wanted.name && host.scope === wanted.scope)
-					: undefined;
-				const fallback = match ?? next.hosts[0];
+				const fallback =
+					(wanted && next.hosts.find(h => h.name === wanted.name && h.scope === wanted.scope)) ?? next.hosts[0];
 				selectionRef.current = fallback ? { name: fallback.name, scope: fallback.scope } : undefined;
 				setSelected(fallback);
 				if (fallback) setDraft(toDraft(fallback));
@@ -159,115 +146,99 @@ export function SshSection() {
 
 	const chooseKey = async () => {
 		const paths = await window.omp.system.showOpenDialog([], { directory: false }).catch(() => null);
-		if (paths?.[0]) setDraft(current => ({ ...current, keyPath: paths[0] }));
+		if (paths?.[0]) patchDraft({ keyPath: paths[0] });
 	};
 
-	const save = async () => {
-		if (!sidecarReady) return;
+	const runSshAction = (
+		kind: "save" | "test" | "delete",
+		call: () => Promise<RpcResponse>,
+		onSuccess: (data: unknown) => Promise<void> | void,
+	) =>
+		sshAction.run(kind, async () => {
+			if (kind !== "delete") setError(undefined);
+			try {
+				const response = await call();
+				if (!response.success) setError(response.error);
+				else await onSuccess(response.data);
+			} catch (cause) {
+				setError(errorDetail(cause));
+			}
+		});
+
+	const validateDraft = () => {
 		if (!draft.name.trim() || !draft.host.trim()) {
 			setError(t("ssh.validation.required"));
-			return;
+			return false;
 		}
-		setSaving(true);
-		setError(undefined);
-		const host: RpcSshHostInput = {
-			host: draft.host.trim(),
-			...(draft.username?.trim() ? { username: draft.username.trim() } : {}),
-			...(draft.port ? { port: draft.port } : {}),
-			...(draft.keyPath?.trim() ? { keyPath: draft.keyPath.trim() } : {}),
-			...(draft.description?.trim() ? { description: draft.description.trim() } : {}),
-			...(draft.compat ? { compat: true } : {}),
-		};
-		try {
-			const response = await tabRpc.sshManage({
-				action: creating ? "create" : "update",
-				scope: draft.scope,
-				name: draft.name.trim(),
-				...(selected ? { previousName: selected.name } : {}),
-				...(selected && selected.scope !== "native" ? { previousScope: selected.scope } : {}),
-				host,
-			});
-			if (!response.success) setError(response.error);
-			else {
+		return true;
+	};
+
+	const save = () => {
+		if (!sidecarReady || !validateDraft()) return;
+		void runSshAction(
+			"save",
+			() =>
+				tabRpc.sshManage({
+					action: creating ? "create" : "update",
+					scope: draft.scope,
+					name: draft.name.trim(),
+					...(selected ? { previousName: selected.name } : {}),
+					...(selected && selected.scope !== "native" ? { previousScope: selected.scope } : {}),
+					host: buildHostInput(draft, true),
+				}),
+			async () => {
 				setCreating(false);
 				await load({ name: draft.name.trim(), scope: draft.scope });
-			}
-		} catch (cause) {
-			setError(errorDetail(cause));
-		} finally {
-			setSaving(false);
-		}
+			},
+		);
 	};
 
-	const test = async () => {
-		if (!sidecarReady) return;
-		if (!draft.name.trim() || !draft.host.trim()) {
-			setError(t("ssh.validation.required"));
-			return;
-		}
-		setTesting(true);
-		setError(undefined);
-		try {
-			const response = await tabRpc.sshTest({
-				name: draft.name.trim(),
-				host: draft.host.trim(),
-				...(draft.username?.trim() ? { username: draft.username.trim() } : {}),
-				...(draft.port ? { port: draft.port } : {}),
-				...(draft.keyPath?.trim() ? { keyPath: draft.keyPath.trim() } : {}),
-				...(draft.compat ? { compat: true } : {}),
-			});
-			if (!response.success) setError(response.error);
-			else {
-				const result = response.data as RpcSshTestResult;
+	const test = () => {
+		if (!sidecarReady || !validateDraft()) return;
+		void runSshAction(
+			"test",
+			() => tabRpc.sshTest({ name: draft.name.trim(), ...buildHostInput(draft) }),
+			resultData => {
+				const result = resultData as RpcSshTestResult;
 				setTests(current => ({ ...current, [result.name]: result }));
 				setLogOpen(false);
-			}
-		} catch (cause) {
-			setError(errorDetail(cause));
-		} finally {
-			setTesting(false);
-		}
+			},
+		);
 	};
 
-	const remove = async () => {
+	const remove = () => {
 		setConfirmDelete(false);
 		if (!sidecarReady || !selected?.editable) return;
-		setDeleting(true);
-		try {
-			const response = await tabRpc.sshManage({
-				action: "delete",
-				scope: selected.scope === "user" ? "user" : "project",
-				name: selected.name,
-			});
-			if (!response.success) setError(response.error);
-			else {
+		void runSshAction(
+			"delete",
+			() =>
+				tabRpc.sshManage({
+					action: "delete",
+					scope: selected.scope === "user" ? "user" : "project",
+					name: selected.name,
+				}),
+			async () => {
 				selectionRef.current = undefined;
 				setSelected(undefined);
 				setCreating(false);
 				setDraft({ ...EMPTY_DRAFT });
 				await load();
-			}
-		} catch (cause) {
-			setError(errorDetail(cause));
-		} finally {
-			setDeleting(false);
-		}
+			},
+		);
 	};
 
+	const busyKind = sshAction.busy;
 	const notConnectedTitle = !sidecarReady ? t("common.notConnected") : undefined;
 	const detailHealth = hostHealth(selected, tests[draft.name]);
 	const testResult = tests[draft.name];
 	const hostCount = data?.hosts.length ?? 0;
-	// The editor is for a host being added or the selected one; with no hosts the empty state is the
-	// whole section and carries the only Add action.
 	const editing = creating || selected !== undefined;
 	const empty = !loading && !loadError && hostCount === 0;
 	const addButton = (
-		<Button disabled={!sidecarReady} icon={<Plus />} onClick={addHost} size="sm" disabledReason={notConnectedTitle}>
+		<Button disabled={!sidecarReady} disabledReason={notConnectedTitle} icon={<Plus />} onClick={addHost} size="sm">
 			{t("ssh.add")}
 		</Button>
 	);
-	// One row like the rest of Settings, not a centered empty card: the purpose sits behind its info glyph.
 	const emptyState = empty && (
 		<SettingsRow
 			compactControl
@@ -277,11 +248,10 @@ export function SshSection() {
 			tipOnly
 		/>
 	);
-	// One status line: OpenSSH, the agent's keys and Refresh, which re-reads them.
 	const statusLead = data && (
 		<>
 			<Badge dot variant={data.openSshAvailable ? "success" : "error"}>
-				{data.openSshAvailable ? t("ssh.ready.available") : t("ssh.ready.missing")}
+				{t(data.openSshAvailable ? "ssh.ready.available" : "ssh.ready.missing")}
 			</Badge>
 			{hostCount > 0 && <Badge>{t("ssh.ready.hosts", { count: hostCount })}</Badge>}
 			{hostCount > 0 && <Badge>{t("ssh.ready.reachable", { count: reachable })}</Badge>}
@@ -301,7 +271,7 @@ export function SshSection() {
 	return (
 		<SettingsSection actions={empty && !creating ? undefined : addButton}>
 			{loading && !data && !loadError ? (
-				<SkeletonRows className="py-2" label={t("common.loading")} widths={[60, 44, 70, 52]} />
+				<RpcSkeleton />
 			) : (
 				<div className="flex flex-col gap-3 py-3" data-ssh-body>
 					{remote ? (
@@ -316,23 +286,14 @@ export function SshSection() {
 					)}
 
 					{loadError && (
-						<Banner
-							actions={
-								<Button
-									disabled={!sidecarReady}
-									onClick={() => void load()}
-									size="sm"
-									disabledReason={notConnectedTitle}
-								>
-									{t("common.retry")}
-								</Button>
-							}
+						<SettingsErrorBanner
+							error={loadError}
 							live
+							onRetry={() => void load()}
+							retryDisabled={!sidecarReady}
+							retryDisabledReason={notConnectedTitle}
 							title={t("ssh.loadFailed")}
-							variant="danger"
-						>
-							<ErrorDetail error={loadError} />
-						</Banner>
+						/>
 					)}
 					{error && (
 						<Banner live title={t("ssh.actionFailed")} variant="danger">
@@ -389,38 +350,34 @@ export function SshSection() {
 								<div className="flex flex-col gap-3">
 									<Input
 										label={t("ssh.form.alias")}
-										onChange={event => setDraft(current => ({ ...current, name: event.target.value }))}
+										onChange={e => patchDraft({ name: e.target.value })}
 										value={draft.name}
 									/>
 									<Input
 										label={t("ssh.form.host")}
 										mono
-										onChange={event => setDraft(current => ({ ...current, host: event.target.value }))}
+										onChange={e => patchDraft({ host: e.target.value })}
 										placeholder="build.example.com"
 										value={draft.host}
 									/>
 									<div className="grid grid-cols-[1fr_6rem] gap-2">
 										<Input
 											label={t("ssh.form.user")}
-											onChange={event => setDraft(current => ({ ...current, username: event.target.value }))}
+											onChange={e => patchDraft({ username: e.target.value })}
 											value={draft.username ?? ""}
 										/>
 										<Input
 											label={t("ssh.form.port")}
 											max={65535}
 											min={1}
-											onChange={event =>
-												setDraft(current => ({ ...current, port: Number(event.target.value) || undefined }))
-											}
+											onChange={e => patchDraft({ port: Number(e.target.value) || undefined })}
 											type="number"
 											value={draft.port ?? ""}
 										/>
 									</div>
 									<Select
 										label={t("ssh.form.scope")}
-										onChange={event =>
-											setDraft(current => ({ ...current, scope: event.target.value as "user" | "project" }))
-										}
+										onChange={e => patchDraft({ scope: e.target.value as "user" | "project" })}
 										options={[
 											{ value: "project", label: t("ssh.scope.project") },
 											{ value: "user", label: t("ssh.scope.user") },
@@ -430,7 +387,7 @@ export function SshSection() {
 									<Input
 										label={t("ssh.form.key")}
 										mono
-										onChange={event => setDraft(current => ({ ...current, keyPath: event.target.value }))}
+										onChange={e => patchDraft({ keyPath: e.target.value })}
 										placeholder="~/.ssh/id_ed25519"
 										trailing={
 											remote ? undefined : (
@@ -447,7 +404,7 @@ export function SshSection() {
 									/>
 									<TextArea
 										label={t("ssh.form.description")}
-										onChange={event => setDraft(current => ({ ...current, description: event.target.value }))}
+										onChange={e => patchDraft({ description: e.target.value })}
 										rows={2}
 										value={draft.description ?? ""}
 									/>
@@ -455,14 +412,14 @@ export function SshSection() {
 										checked={draft.compat === true}
 										description={t("ssh.form.compatDesc")}
 										label={t("ssh.form.compat")}
-										onCheckedChange={compat => setDraft(current => ({ ...current, compat }))}
+										onCheckedChange={compat => patchDraft({ compat })}
 									/>
 								</div>
 
 								<div className="mt-4 flex items-center justify-end gap-2 border-t border-(--sc-line) pt-3">
 									{selected?.editable && !creating && (
 										<IconButton
-											disabled={!sidecarReady || saving || testing || loading || deleting}
+											disabled={!sidecarReady || busyKind !== null || loading}
 											icon={<Trash2 />}
 											label={t("ssh.delete")}
 											onClick={() => setConfirmDelete(true)}
@@ -470,18 +427,18 @@ export function SshSection() {
 										/>
 									)}
 									<Button
-										disabled={!sidecarReady || saving || deleting || loading}
+										disabled={!sidecarReady || (busyKind !== null && busyKind !== "test") || loading}
 										icon={<FileKey2 />}
-										loading={testing}
-										onClick={() => void test()}
+										loading={busyKind === "test"}
+										onClick={test}
 										size="sm"
 									>
 										{t("ssh.test")}
 									</Button>
 									<Button
-										disabled={!sidecarReady || testing || deleting || loading}
-										loading={saving}
-										onClick={() => void save()}
+										disabled={!sidecarReady || (busyKind !== null && busyKind !== "save") || loading}
+										loading={busyKind === "save"}
+										onClick={save}
 										size="sm"
 										variant="primary"
 									>
@@ -520,7 +477,7 @@ export function SshSection() {
 										}
 										className="mt-3"
 										live
-										title={testResult.ok ? t("ssh.test.success") : t("ssh.test.failed")}
+										title={t(testResult.ok ? "ssh.test.success" : "ssh.test.failed")}
 										variant={testResult.ok ? "success" : "danger"}
 									>
 										{testResult.ok
@@ -534,10 +491,10 @@ export function SshSection() {
 									<Card
 										aria-label={t("ssh.test.log")}
 										as="pre"
-										padding="none"
-										surface="code"
 										className="mt-2 max-h-64 min-w-0 overflow-auto px-2 py-1.5 font-mono text-sc-xs break-all whitespace-pre-wrap text-(--sc-text-secondary) select-text"
 										id="ssh-test-log"
+										padding="none"
+										surface="code"
 										tabIndex={0}
 									>
 										{testResult.log}
@@ -561,17 +518,14 @@ export function SshSection() {
 			)}
 
 			<ConfirmDialog
-				busy={deleting}
+				busy={busyKind === "delete"}
 				consequence={t("ssh.deleteWarning")}
 				onCancel={() => setConfirmDelete(false)}
-				onConfirm={() => void remove()}
+				onConfirm={remove}
 				open={confirmDelete}
 				title={t("ssh.deleteTitle", { name: selected?.name ?? "" })}
 			>
-				{t("ssh.deleteBody", {
-					name: selected?.name ?? "",
-					target: selected ? targetText(selected) : "",
-				})}
+				{t("ssh.deleteBody", { name: selected?.name ?? "", target: selected ? targetText(selected) : "" })}
 			</ConfirmDialog>
 		</SettingsSection>
 	);

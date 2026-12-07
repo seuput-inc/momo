@@ -116,6 +116,8 @@ struct ResultHead<'a> {
     ok: bool,
     result: &'a RawValue,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pushed: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     bin: Option<usize>,
 }
 
@@ -124,6 +126,8 @@ struct ErrorHead<'a> {
     id: u64,
     ok: bool,
     error: ErrorBody<'a>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pushed: Option<u64>,
 }
 
 #[derive(Serialize)]
@@ -169,24 +173,26 @@ impl Frame {
         }
     }
 
-    pub fn result(id: u64, result: &RawValue, bin: Option<Vec<u8>>) -> Frame {
+    pub fn result(id: u64, result: &RawValue, bin: Option<Vec<u8>>, pushed: Option<u64>) -> Frame {
         Frame {
             head: line(&ResultHead {
                 id,
                 ok: true,
                 result,
+                pushed,
                 bin: bin.as_ref().map(Vec::len),
             }),
             bin,
         }
     }
 
-    pub fn error(id: u64, code: &str, message: &str) -> Frame {
+    pub fn error(id: u64, code: &str, message: &str, pushed: Option<u64>) -> Frame {
         Frame {
             head: line(&ErrorHead {
                 id,
                 ok: false,
                 error: ErrorBody { code, message },
+                pushed,
             }),
             bin: None,
         }
@@ -297,12 +303,12 @@ mod tests {
     #[test]
     fn writes_heads_with_their_bin_length() {
         let result = RawValue::from_string("{\"size\":2}".into()).unwrap();
-        let frame = Frame::result(7, &result, Some(vec![1, 2]));
+        let frame = Frame::result(7, &result, Some(vec![1, 2]), None);
         assert_eq!(
             frame.head,
             b"{\"id\":7,\"ok\":true,\"result\":{\"size\":2},\"bin\":2}\n"
         );
-        let frame = Frame::error(8, "unknown_method", "Unknown method \"x\"");
+        let frame = Frame::error(8, "unknown_method", "Unknown method \"x\"", None);
         assert_eq!(
             frame.head,
             b"{\"id\":8,\"ok\":false,\"error\":{\"code\":\"unknown_method\",\"message\":\"Unknown method \\\"x\\\"\"}}\n"

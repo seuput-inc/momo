@@ -1,8 +1,9 @@
 /**
  * Sidecar lifecycle manager: main's client of a tab's lane in the core (`native/momo/crates/core/src/sidecar`, which
  * spawns the system `omp --mode rpc-ui` with the gui-bridge extension, owns its stdio and bridge socket and handles
- * ready, restart and stop) and the mirror of what the lane says. Main keeps how a spawn is made, the routing of
- * frames to the EventBatcher and the pool's events, and the GUI-side commands (src/main/local) it answers in-process.
+ * ready, restart and stop) and the mirror of what the lane says. The core batches the agent events and sends every push
+ * about the tab to pages itself (`pool/page.rs`); main keeps how a spawn is made, its own listeners of the tab's frames
+ * (a projection of the stream for a pool tab) and the GUI-side commands (src/main/local) it answers in-process.
  */
 
 import { randomUUID } from "node:crypto";
@@ -37,7 +38,6 @@ import { isNoModelBootFailure } from "./boot-model";
 import { withoutControlEnv } from "./control-socket/env";
 import { type CoreCallOptions, CoreError, core } from "./core/process";
 import { desktopExitReceipt } from "./desktop-slot-exit";
-import { EventBatcher } from "./event-batcher";
 import { withoutFrameBookkeeping } from "./frame-bookkeeping";
 import { mainT } from "./i18n";
 import { localHandlerFor, localResponse, runLocalCommand } from "./local";
@@ -163,8 +163,8 @@ function stockSender(client: RpcClient, timeoutMs: number): LocalCommandContext[
 	};
 }
 
-/** Event types routed to the EventBatcher. Hoisted: one lookup table for the
- * process, not one allocation per frame. */
+/** The agent events: the lane's event filter, which the core batches (`pool/page.rs`). Hoisted: one lookup table for
+ * the process, not one allocation per frame. */
 const AGENT_EVENT_TYPES: Record<string, true> = {
 	agent_start: true,
 	agent_end: true,
@@ -234,13 +234,20 @@ const FRAME_EVENTS: Record<string, string> = {
 	...Object.fromEntries(Object.keys(BTW_FRAME_TYPES).map(type => [type, "btwFrame"])),
 };
 
-/**
- * Frames that settle a run: the pool turns them into the tab's status, which a window reads as the run's end. Agent
- * events batched before one leave first, so a window has the run's agent_end (and its committed messages) by then.
- */
-const RUN_SETTLE_FRAMES: Record<string, true> = { prompt_result: true, session_settled: true };
-
 type Frame = Record<string, unknown>;
+
+/** The stock frame types a sidecar event re-emits (`FRAME_EVENTS`; `commandsUpdate` is `available_commands_update`). */
+export function frameTypesOf(event: string): string[] {
+	if (event === "commandsUpdate") return ["available_commands_update"];
+	return Object.keys(FRAME_EVENTS).filter(type => FRAME_EVENTS[type] === event);
+}
+
+/**
+ * What a lane's tab already sent its pages from the core (C5, `pool/page.rs`): its event batches and frame payloads
+ * as the sidecar emits them. The pool forwards to pages only what is not in here (a paired host's tab, a notice main
+ * made itself).
+ */
+export const pooledByCore = new WeakSet<object>();
 
 /** The live session's identity as last reported by `get_state`. */
 export interface SidecarSessionIdentity {
@@ -601,6 +608,8 @@ interface LaneEvent {
 interface FrameEvent extends LaneEvent {
 	botCallSpawn?: number;
 	desktopSpawnId?: number;
+	/** The core's pool already sent the tab's pages what this carries (`pool/page.rs`). */
+	pooled?: boolean;
 }
 interface LaneAsk extends LaneEvent {
 	ask: number;
@@ -685,6 +694,7 @@ const LANE_EVENTS = [
 	"spawned",
 	"exited",
 	"frame",
+	"events",
 	"answer",
 	"session",
 	"tabSession",
@@ -923,7 +933,6 @@ export class SidecarManager extends EventEmitter {
 	#laneTold: { suggestions: boolean; shown: boolean } | null = null;
 	/** A {@link #tellLane} send is in flight. */
 	#laneTelling = false;
-	#batcher: EventBatcher | null = null;
 	/** Who shows the tab now (`setShown`): the pool's windows, paired devices, views. */
 	readonly #shownBy = new Set<string>();
 	/**
@@ -1022,6 +1031,11 @@ export class SidecarManager extends EventEmitter {
 
 	get cwd(): string {
 		return this.#options.cwd;
+	}
+
+	/** The tab's lane in the core: the core's pool sends the pages what it carries (`pool/page.rs`). */
+	get laneId(): string {
+		return this.#tab;
 	}
 
 	get kind(): "agent" | "chat" {
@@ -1437,8 +1451,6 @@ export class SidecarManager extends EventEmitter {
 		this.#lifecycleGen += 1;
 		this.#opened = false;
 		this.#markGone();
-		this.#batcher?.dispose();
-		this.#batcher = null;
 		lanes.delete(oldTab);
 		void this.#callLane("sidecar.dispose", { tab: oldTab, seq: disposeSeq }, { timeoutMs: NO_DEADLINE_MS }).catch(
 			() => undefined,
@@ -1449,6 +1461,8 @@ export class SidecarManager extends EventEmitter {
 		this.#statusFence = 0;
 		this.#cwdFence = 0;
 		lanes.set(this.#tab, (name, data, bin, generation) => this.#onLane(name, data, bin, generation));
+		// The pool names the new lane to the core, which sends the tab's pages what it carries.
+		this.emit("lane", this.#tab);
 		this.start();
 	}
 
@@ -1597,6 +1611,8 @@ export class SidecarManager extends EventEmitter {
 				isNew: this.#isNew,
 				sessionPath: this.#sessionPath,
 				eventFilter: Object.keys(AGENT_EVENT_TYPES),
+				// Every event of the lane goes through the core's hub: the pool batches and sends its pages first.
+				route: true,
 				controlEnv: options.controlEnv?.(),
 				processTag: this.#processes?.tag,
 				itemWorkerTab: options.itemWorkerTab,
@@ -1687,8 +1703,6 @@ export class SidecarManager extends EventEmitter {
 		this.#botLane = false;
 		if (this.#options.wslProject) this.#guestExitUnknown = true;
 		this.#markGone();
-		this.#batcher?.dispose();
-		this.#batcher = null;
 		const message = error instanceof Error ? error.message : String(error);
 		if (this.#disposed) {
 			void this.#closeProcesses();
@@ -1833,8 +1847,6 @@ export class SidecarManager extends EventEmitter {
 		this.#rpcClient = null;
 		this.#bridge?.close();
 		this.#bridge = null;
-		// Frames the lane releases after the stop (an `agent_end` held for its entry ids) still go through the batcher.
-		this.#batcher?.flushNow();
 	}
 
 	// ---- What the lane says -------------------------------------------------------------------------------------
@@ -1870,6 +1882,8 @@ export class SidecarManager extends EventEmitter {
 				return this.#onExited(data);
 			case "frame":
 				return this.#onFrame(data as FrameEvent, bin, generation);
+			case "events":
+				return this.#onEvents(data as FrameEvent, bin);
 			case "answer":
 				return this.#onAnswer(data as AnswerEvent, bin);
 			case "session":
@@ -2061,7 +2075,6 @@ export class SidecarManager extends EventEmitter {
 		this.#lifecycleGen += 1;
 		const { pid } = event;
 		this.#markGone();
-		this.#batcher?.dispose();
 		const runtime = this.#runtime;
 		if (event.priorityError) this.#options.reportPriorityFailure?.(event.priorityError);
 		this.#alive = true;
@@ -2074,9 +2087,6 @@ export class SidecarManager extends EventEmitter {
 				? null
 				: new BridgeRelay(this.#tab, () => ++this.#seq, generation, event.spawnId, event.wrapped);
 		this.#bridge = relay;
-		this.#batcher = new EventBatcher(events => {
-			this.emit("events", events);
-		});
 		const client: RpcClient = new RpcClient({
 			send: (command, timeoutMs, signal) => this.#command(command, timeoutMs, signal),
 			local: (command, timeoutMs) => {
@@ -2253,7 +2263,9 @@ export class SidecarManager extends EventEmitter {
 		});
 		const call = this.#callLane("sidecar.barrier", { tab: this.#tab, seq }, { timeoutMs: NO_DEADLINE_MS });
 		try {
-			await Promise.race([released.promise, call]);
+			// The answer event comes in its place among the frames, through the core's hub; the request's own reply may
+			// overtake them.
+			await Promise.race([released.promise, call.then(() => released.promise)]);
 		} catch {
 			this.#flushBeforeResponse();
 		} finally {
@@ -2269,8 +2281,6 @@ export class SidecarManager extends EventEmitter {
 	#onExited(event: LaneEvent): void {
 		if (this.#staleOmp(event.cmd)) return;
 		this.#markGone();
-		this.#batcher?.dispose();
-		this.#batcher = null;
 	}
 
 	#onStderr(event: TextEvent): void {
@@ -2331,6 +2341,32 @@ export class SidecarManager extends EventEmitter {
 	}
 
 	/** A frame omp wrote, or the bridge pushed, as the lane delivers it: after its hold, in order. */
+	/** A batch of the tab's agent events, as the core's batcher closed it (`pool/page.rs`), in its place among the frames. */
+	#onEvents(event: FrameEvent, bin: Uint8Array | null): void {
+		if (this.#staleOmp(event.cmd) || !bin) return;
+		let list: unknown;
+		try {
+			list = JSON.parse(Buffer.from(bin.buffer, bin.byteOffset, bin.byteLength).toString("utf8"));
+		} catch {
+			return;
+		}
+		if (!Array.isArray(list)) return;
+		const events: AgentSessionEvent[] = [];
+		for (const item of list) {
+			if (typeof item !== "object" || item === null) continue;
+			let obj = item as Frame;
+			if (obj.type === "message_end") this.#heldConversation = true;
+			// Before anything in main reads it.
+			if (obj.type === "message_update")
+				[obj] = this.#rebuild.events([obj as unknown as AgentSessionEvent]) as unknown as Frame[];
+			events.push(this.#transform(obj) as unknown as AgentSessionEvent);
+		}
+		if (events.length === 0) return;
+		if (event.pooled === true) pooledByCore.add(events);
+		this.emit("events", events);
+		for (const obj of events) this.emit("frame", obj);
+	}
+
 	#onFrame(event: FrameEvent, bin: Uint8Array | null, generation: number): void {
 		if (this.#staleOmp(event.cmd) || !bin) return;
 		let frame: unknown;
@@ -2362,7 +2398,7 @@ export class SidecarManager extends EventEmitter {
 			relay.generation === generation
 				? { recheck: () => this.#checkBotCall(relay) }
 				: undefined;
-		this.#dispatchFrame(obj, source);
+		this.#dispatchFrame(obj, source, event.pooled === true);
 	}
 
 	#transform(frame: Frame): Frame {
@@ -2370,33 +2406,29 @@ export class SidecarManager extends EventEmitter {
 	}
 
 	/**
-	 * Frames omp sent before a response go out first: it can be a snapshot
-	 * (`get_state`, a transcript page, a subagent's messages) that already holds
-	 * them, and a batch would deliver them after it, replayed on top of that
-	 * snapshot in the renderer. Agent events leave the batcher here;
-	 * `beforeResponse` lets the pool send the subagent frames it batches.
+	 * Frames omp sent before a response went out first: it can be a snapshot (`get_state`, a transcript page, a
+	 * subagent's messages) that already holds them. The core's batch closed before the answer; `beforeResponse` tells
+	 * the listeners of a tab without a lane (`RemoteSidecar` emits it too).
 	 */
 	#flushBeforeResponse(): void {
-		this.#batcher?.flushNow();
 		this.emit("beforeResponse");
 	}
 
-	#dispatchFrame(frame: Frame, source?: BotCallSource): void {
+	#dispatchFrame(frame: Frame, source?: BotCallSource, pooled = false): void {
 		const obj = this.#transform(frame);
 		const type = obj.type as string;
 		// A response nobody waits for (its caller timed out) is a frame, as it always was.
 		if (type === "response") this.#flushBeforeResponse();
 		if (AGENT_EVENT_TYPES[type] === true) {
-			this.#batcher?.push(obj as AgentSessionEvent);
+			// The core batches a lane's agent events (`sidecar.events`); one that comes alone is a batch of its own.
+			const events = [obj as AgentSessionEvent];
+			if (pooled) pooledByCore.add(events);
+			this.emit("events", events);
 		} else if (type === "available_commands_update") {
+			if (pooled && typeof obj.commands === "object" && obj.commands !== null) pooledByCore.add(obj.commands);
 			this.emit("commandsUpdate", obj.commands);
 		} else if (Object.hasOwn(FRAME_EVENTS, type)) {
-			// A fast ask must see the user message that started its turn before the pool decides who answers it.
-			if (
-				RUN_SETTLE_FRAMES[type] === true ||
-				(type === "extension_ui_request" && (obj.method === "ask" || obj.method === "form"))
-			)
-				this.#batcher?.flushNow();
+			if (pooled) pooledByCore.add(obj);
 			// A tab of another backend's title as the core last named it: a lane opened again (a restart of the core,
 			// ⌘N's untitled session) starts from it, not from the title the tab was restored with.
 			if (type === "session_info_update" && "titleSource" in obj && this.#options.backend?.kind !== "omp") {
@@ -3232,8 +3264,6 @@ export class SidecarManager extends EventEmitter {
 				lanes.delete(this.#tab);
 			}
 			this.#markGone();
-			this.#batcher?.dispose();
-			this.#batcher = null;
 		}
 		this.removeAllListeners();
 	}

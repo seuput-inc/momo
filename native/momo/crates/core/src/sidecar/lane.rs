@@ -560,6 +560,9 @@ pub struct OpenParams {
     pub fresh: bool,
     #[serde(default)]
     pub event_filter: Vec<String>,
+    /// Main's lanes send every event through the hub (`pool/page.rs`); a test's may not.
+    #[serde(default)]
+    pub route: bool,
     #[serde(default)]
     pub bridge: bool,
     pub ledger_file: Option<String>,
@@ -1246,18 +1249,35 @@ impl Lane {
         data.insert("cmd".into(), json!(self.applied));
         let data = Value::Object(data);
         super::tap(&self.tab, name, &data, None);
-        self.events.send(name, &data);
+        self.out(name, data, None, false);
+    }
+
+    /// Every event this lane sends main: through the hub once a pool named the lane (`pool/page.rs`), so the pool
+    /// takes the tab's frames, in the lane's order, before main does.
+    /// `agent`: the frame is one of the agent events main batches (its event filter).
+    fn out(&self, name: &str, data: Value, bin: Option<Vec<u8>>, agent: bool) {
+        if crate::pool::routed(&self.tab) {
+            let lane = self.tab.clone();
+            let name = name.to_owned();
+            let events = self.events.clone();
+            crate::hub::post(move || {
+                crate::pool::lane_event(&lane, &name, data, bin, agent, &events);
+            });
+            return;
+        }
+        match bin {
+            Some(bin) => self.events.send_bin(name, &data, bin),
+            None => self.events.send(name, &data),
+        }
     }
 
     /// The answer to the command main numbered `seq`: omp's response line (none for a barrier), sent in order with the
     /// frames, also by a tab that is over (`quiet`): the call waits for it.
     fn answer_event(&self, seq: u64, response: Option<Vec<u8>>) {
-        let data = json!({ "tab": self.tab, "cmd": self.applied, "seq": seq });
+        // A routed lane's answer is stamped on the hub, after the batch it closes left.
+        let data = json!({ "tab": self.tab, "cmd": self.applied, "seq": seq, "pushed": crate::pages::pushed() });
         super::tap(&self.tab, "sidecar.answer", &data, response.as_deref());
-        match response {
-            Some(raw) => self.events.send_bin("sidecar.answer", &data, raw),
-            None => self.events.send("sidecar.answer", &data),
-        }
+        self.out("sidecar.answer", data, response, false);
     }
 
     fn emit_frame(&mut self, frame: Frame, bot_spawn: Option<u64>) {
@@ -1274,7 +1294,15 @@ impl Lane {
         if self.quiet {
             return;
         }
-        let raw = self.stream.frame(frame.raw, frame.ty.as_deref());
+        if bot_spawn.is_none() && frame.ty.as_deref() == Some("host_uri_request") {
+            self.refuse_host_uri(&frame.raw);
+        }
+        // A routed lane's frames go whole: the pool reads them, and slims main's copy itself (`pool/page.rs`).
+        let raw = if crate::pool::routed(&self.tab) {
+            frame.raw
+        } else {
+            self.stream.frame(frame.raw, frame.ty.as_deref())
+        };
         let data = json!({ "tab": self.tab, "cmd": self.applied });
         super::tap(&self.tab, "sidecar.frame", &data, Some(&raw));
         let mut data = data;
@@ -1288,7 +1316,37 @@ impl Lane {
             // This metadata is for main's host-tool receiver only, never a subscriber or the child frame.
             data["botCallSpawn"] = json!(spawn);
         }
-        self.events.send_bin("sidecar.frame", &data, raw);
+        let agent = frame
+            .ty
+            .as_deref()
+            .is_some_and(|ty| self.event_filter.iter().any(|kind| kind == ty));
+        self.out("sidecar.frame", data, Some(raw), agent);
+    }
+
+    /// Momo registers no host URI schemes: the read or write fails at once instead of leaving omp waiting, whether a
+    /// window shows the tab or not (was the pool's `hostUriRequest` listener in main).
+    fn refuse_host_uri(&self, raw: &[u8]) {
+        let Ok(request) = serde_json::from_slice::<Value>(raw) else {
+            return;
+        };
+        let url = match &request["url"] {
+            Value::String(url) => url.clone(),
+            Value::Null if request.get("url").is_none() => "undefined".to_owned(),
+            other => other.to_string(),
+        };
+        let mut refusal = Map::new();
+        refusal.insert("type".into(), json!("host_uri_result"));
+        if let Some(id) = request.get("id") {
+            refusal.insert("id".into(), id.clone());
+        }
+        refusal.insert("isError".into(), json!(true));
+        refusal.insert(
+            "error".into(),
+            json!(format!("Momo serves no host URI for {url}")),
+        );
+        let mut line = Value::Object(refusal).to_string().into_bytes();
+        line.push(b'\n');
+        self.write_line(line);
     }
 
     fn set_status(&mut self, status: &'static str, detail: Detail) {
@@ -1608,7 +1666,7 @@ impl Lane {
                         if bridge && !self.quiet {
                             let data = json!({"tab": self.tab, "cmd": self.applied, "desktopSpawnId": spawn_id});
                             super::tap(&self.tab, "sidecar.frame", &data, Some(&frame.raw));
-                            self.events.send_bin("sidecar.frame", &data, frame.raw);
+                            self.out("sidecar.frame", data, Some(frame.raw), false);
                         }
                     } else if frame.ty.as_deref() == Some("bot_session_changed") {
                         self.revoke_bot();
@@ -1915,6 +1973,7 @@ impl Lane {
             let _ = barrier.send(());
         }
         super::finish(&self.tab, exit_confirmed);
+        crate::pool::lane_ended(&self.tab);
         // Drain any commands already pushed to `inbox` before `finish` removed the tab (e.g. a `sidecar.whenExited`
         // racing with `Msg::AllExited`) so their callers receive the lane's actual exit confirmation instead of a
         // dropped channel.
