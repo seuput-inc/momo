@@ -9,6 +9,7 @@
 pub(super) mod autopilot;
 mod mail;
 mod queue;
+pub(super) mod stall;
 pub(super) use queue::QueuedPrompt;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -1349,6 +1350,11 @@ fn compaction_frames(change: Option<CompactionChange>) -> Vec<Value> {
 /// are information and those ending in `_warning` (a mode agy did not apply, a denied action, a cut-off
 /// answer) are warnings; every other code is an error.
 fn notice_level(code: &str) -> &'static str {
+    if code == stall::STALL_WARNING
+        || code == crate::agent::backends::claude_cli::BACKGROUND_WAIT_WARNING
+    {
+        return "warning";
+    }
     match code.strip_prefix("antigravity_") {
         Some(rest) if rest.ends_with("_notice") => "info",
         Some(rest) if rest == "warning" || rest.ends_with("_warning") => "warning",
@@ -1542,7 +1548,10 @@ impl TurnGenState {
                     self.active_turn_in_flight = false;
                     true
                 }
-                _ => true,
+                // A reply, a call or a question of a turn that already ended would open a run in the tab whose end
+                // this gate then refuses (it ended once): the tab would show it running forever. A notice or usage
+                // still counts.
+                _ => self.active_turn_in_flight || !opens_turn(event),
             };
         }
         match event {
@@ -1603,6 +1612,19 @@ impl TurnGenState {
     }
 }
 
+/// Whether `event` is part of a turn's run (the transcript opens one for it), not a notice about the session.
+fn opens_turn(event: &AgentEvent) -> bool {
+    matches!(
+        event,
+        AgentEvent::TextDelta { .. }
+            | AgentEvent::ThinkingDelta { .. }
+            | AgentEvent::ToolCallStarted { .. }
+            | AgentEvent::ToolCallDelta { .. }
+            | AgentEvent::ToolCallFinished { .. }
+            | AgentEvent::ApprovalRequested { .. }
+    )
+}
+
 /// The resume handle's mark of a worker contract a backend without an instruction channel has not had yet.
 const WORKER_CONTRACT_KEY: &str = "workerContract";
 const PENDING: &str = "pending";
@@ -1645,6 +1667,8 @@ pub(super) struct AgentBackend {
     /// Shared monotonic per-turn lifecycle state so delayed completions from an earlier turn never
     /// terminate a newly started turn (including `steer` -> `send_turn` fallbacks).
     turn_state: Arc<StdMutex<TurnGenState>>,
+    /// The running turn's stall watchdog (`stall.rs`), asked by the lane's timer.
+    pub(super) stall: stall::TurnStallWatchdog,
     /// R7 P1-8: Per-tab monotonic adapter start epoch + async gate serializing concurrent starts
     /// and stops so racing `set_model` / `prompt` / `spawn_start` / `stop` calls can NEVER start
     /// two adapters concurrently or let a late completion overwrite the winning account.
@@ -1765,6 +1789,7 @@ impl AgentBackend {
             approval_prefs: None,
             approvals: HashMap::new(),
             turn_state: Arc::new(StdMutex::new(TurnGenState::default())),
+            stall: stall::TurnStallWatchdog::default(),
             start_epoch: Arc::new(crate::control::session::Epoch::new(0)),
             start_gate: Arc::new(AsyncMutex::new(())),
             start_in_flight: false,
@@ -2475,6 +2500,24 @@ impl AgentBackend {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .turn_gen
+    }
+
+    /// The current turn generation, whether the lane waits for its end, and its id.
+    pub(super) fn turn_flight(&self) -> (u64, bool, Option<String>) {
+        let state = self
+            .turn_state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        (
+            state.turn_gen,
+            state.active_turn_in_flight,
+            state.active_turn_id.clone(),
+        )
+    }
+
+    /// An approval card of this tab waits for the person.
+    pub(super) fn waits_on_person(&self) -> bool {
+        !self.approvals.is_empty()
     }
 
     pub(super) fn active_turn_in_flight(&self) -> bool {
@@ -7551,6 +7594,71 @@ the task"
                 resume_handle: None,
             },
         ));
+    }
+
+    /// Claude Code's reply to a background task after the turn's `result` (or any reply of a turn that already
+    /// ended) never opens a run again: that run's end would be refused as the turn's second, and the tab would show
+    /// it running forever. A notice after the end still shows.
+    #[test]
+    fn a_reply_after_its_turn_ended_never_reopens_a_run_the_gate_cannot_close() {
+        let mut backend = AgentBackend::new(
+            BackendId::ProviderCli(crate::agent::ProviderCliKind::ClaudeCode),
+            None,
+            None,
+            None,
+        );
+        let (g1, _) = backend.begin_turn(None);
+        let started = || AgentEvent::TurnStarted {
+            turn_id: None,
+            model: None,
+            resume_handle: None,
+        };
+        let text = |t: &str| AgentEvent::TextDelta {
+            text: t.into(),
+            block_index: None,
+        };
+        let finished = || AgentEvent::TurnFinished {
+            turn_id: None,
+            reason: TurnFinishReason::Completed,
+            resume_handle: None,
+        };
+        let mut frames = Vec::new();
+        let mut accepted = Vec::new();
+        for event in [
+            started(),
+            text("started"),
+            finished(),
+            started(),
+            text("the task finished"),
+            AgentEvent::ToolCallStarted {
+                call_id: "late".into(),
+                name: "Bash".into(),
+                arguments: None,
+            },
+            AgentEvent::Error {
+                code: "api_retry".into(),
+                message: "late notice".into(),
+                retryable: true,
+            },
+            finished(),
+        ] {
+            let gen_id = backend.accept_event(Some(g1), &event);
+            accepted.push(gen_id.is_some());
+            if let Some(gen_id) = gen_id {
+                frames.extend(backend.translate_event(&event, gen_id, "s", 1).unwrap());
+            }
+        }
+        assert_eq!(
+            accepted,
+            [true, true, true, false, false, false, true, false]
+        );
+        let kinds: Vec<&str> = frames
+            .iter()
+            .filter_map(|frame| frame["type"].as_str())
+            .filter(|kind| matches!(*kind, "agent_start" | "agent_end"))
+            .collect();
+        assert_eq!(kinds, ["agent_start", "agent_end"]);
+        assert!(!backend.active_turn_in_flight());
     }
 
     /// A reply names the effort its turn's prompt was sent with (an `auto` chat's judged level included), and a turn

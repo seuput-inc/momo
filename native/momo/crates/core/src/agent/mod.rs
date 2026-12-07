@@ -26,7 +26,9 @@ pub mod tools;
 pub mod turn_state;
 pub mod types;
 
-pub use adapter::{AgentAdapter, AgentEventStream, AgentSession, BoxFuture};
+pub use adapter::{
+    AgentAdapter, AgentEventStream, AgentSession, BoxFuture, LivenessClock, TurnLiveness,
+};
 pub use backends::{
     AntigravityCliAdapter, AntigravityStreamParser, ClaudeCliAdapter, CliCommandSpec,
     CliDescriptor, CodexCliAdapter, CodexTransportMode, ConversationMessage, ConversationRole,
