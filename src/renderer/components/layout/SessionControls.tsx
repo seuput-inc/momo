@@ -310,7 +310,7 @@ export function SessionIdentity({
 					</span>
 				</Tooltip>
 			)}
-			{!editing && <BotHomeBanner cwd={cwd} device={device} sessionPath={tab?.sessionPath} />}
+			{!editing && <BotHomeBanner cwd={cwd} device={device} sessionPath={tab?.sessionPath} title={!details} />}
 		</>
 	);
 }
