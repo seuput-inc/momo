@@ -2198,10 +2198,9 @@ async fn omp_ipc(
             let started = std::time::Instant::now();
             let answer = tauri::async_runtime::spawn_blocking(move || {
                 let mut answer =
-                    host::request_blocking("ipc.invoke", params, Duration::from_secs(180))?;
-                // The answer reaches the page after every push the core made before main read it (C4's fence).
+                    host::request_blocking("ipc.invoke", params, Duration::from_secs(180));
                 core_pages::fence(&mut answer);
-                Ok::<_, WireError>(answer)
+                answer
             })
             .await
             .map_err(|e| json!({"code":"failed","message":e.to_string()}))?;
