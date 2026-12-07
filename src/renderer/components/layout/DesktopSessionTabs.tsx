@@ -7,7 +7,7 @@ import { useT } from "../../lib/i18n";
 import { combinedTitle } from "../../lib/session-title";
 import { closeSessionTab, closeTabsInScope } from "../../lib/tab-close";
 import { useSessionStore } from "../../stores/session";
-import { focusSessionTab, tabChipParts, useTabsStore } from "../../stores/tabs";
+import { focusSessionTab, stripTabsOf, tabChipParts, useTabsStore } from "../../stores/tabs";
 import { toast } from "../../stores/toast";
 import { useUiStore } from "../../stores/ui";
 import {
@@ -30,9 +30,9 @@ import { OPENABLE_VIEWS, openViewBeside, PANE_VIEW_LABEL } from "./split-panes";
  * edits) stays, and a toast says how many did (`closeTabsInScope`).
  */
 function closeScopeItems(t: ReturnType<typeof useT>, tabId: string): ContextMenuItem[] {
-	const order = useTabsStore
-		.getState()
-		.tabs.filter(tab => !tab.ghost)
+	const state = useTabsStore.getState();
+	const order = stripTabsOf(state)
+		.filter(tab => !tab.ghost)
 		.map(tab => tab.id);
 	const item = (id: string, scope: CloseScope, labelKey: string, separatorBefore = false): ContextMenuItem => ({
 		id,
@@ -144,18 +144,20 @@ export function DesktopSessionTabs() {
 	const t = useT();
 	const tabs = useTabsStore(s => s.tabs);
 	const activeId = useTabsStore(s => s.activeTabId);
+	const split = useTabsStore(s => s.split);
 	const sessionId = useSessionStore(s => s.sessionId);
 	const listedRowOf = useTabListRows();
 	const runtimeTitle = useCurrentSessionTitle();
 	const state = useSessionStatus();
 	const trigger = useRef<HTMLButtonElement>(null);
-	const active = tabs.find(tab => tab.id === activeId);
-	const closable = tabs.some(tab => !tab.ghost && tab.id !== activeId);
+	const stripTabs = stripTabsOf({ tabs, activeTabId: activeId, split });
+	const active = stripTabs.find(tab => tab.id === activeId);
+	const closable = stripTabs.some(tab => !tab.ghost && tab.id !== activeId);
 	if (!active) return null;
 	// A bot's home chat is named by its bot in the strip, focused or not (the runtime title reads "Home chat").
 	const focusedTitle =
 		active.ghost || (!sessionId && active.title) || listedRowOf(active)?.homeName
-			? tabChipParts(active, tabs, listedRowOf)
+			? tabChipParts(active, stripTabs, listedRowOf)
 			: runtimeTitle;
 	return (
 		<div
@@ -178,9 +180,9 @@ export function DesktopSessionTabs() {
 				compact
 				itemIdAttr="data-session-tab"
 				onChange={id => void focusSessionTab(id)}
-				tabs={tabs.map((tab): TabItem => {
+				tabs={stripTabs.map((tab): TabItem => {
 					const selected = tab.id === active.id;
-					const parts = selected ? focusedTitle : tabChipParts(tab, tabs, listedRowOf);
+					const parts = selected ? focusedTitle : tabChipParts(tab, stripTabs, listedRowOf);
 					const name = combinedTitle(parts);
 					const item: TabItem = {
 						id: tab.id,
