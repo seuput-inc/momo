@@ -177,6 +177,103 @@ fn instance(port: u64) -> Option<Arc<Coordinator>> {
     locked(&INSTANCES).get(&port).cloned()
 }
 
+/// `STATUS_CYCLES` (`autopilot-contracts.ts`): the cycles a status carries to the page.
+const STATUS_CYCLES: usize = 30;
+
+/// `withRecentCycles`: the newest cycles only, with how many there were.
+fn with_recent_cycles(mut status: Value) -> Value {
+    let Some(cycles) = status.get("cycles").and_then(Value::as_array) else {
+        return status;
+    };
+    if cycles.len() <= STATUS_CYCLES {
+        return status;
+    }
+    let count = cycles.len();
+    let recent = cycles[count - STATUS_CYCLES..].to_vec();
+    status["cycles"] = Value::Array(recent);
+    status["cycleCount"] = json!(count);
+    status
+}
+
+fn truthy(value: Option<&Value>) -> bool {
+    match value {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(on)) => *on,
+        Some(Value::String(text)) => !text.is_empty(),
+        Some(Value::Number(number)) => number.as_f64().is_some_and(|n| n != 0.0),
+        Some(_) => true,
+    }
+}
+
+/// The status of a tab's `autopilot_update` as its pages get it (was main's `Autopilot.overlay`, C5): an active run's
+/// ship queue, release state, children and stalls as the coordinator holds them, over what the bridge said. `None`:
+/// the frame goes as it is. `busy`: whether a child tab runs a turn (the pool's).
+pub(crate) fn page_status(tab: &str, status: &Value, busy: &dyn Fn(&str) -> bool) -> Option<Value> {
+    if !truthy(status.get("active")) {
+        return None;
+    }
+    let run = locked(&INSTANCES)
+        .values()
+        .find_map(|coordinator| coordinator.runs_get(tab));
+    let Some(run) = run else {
+        let cycles = status.get("cycles").and_then(Value::as_array);
+        return cycles
+            .is_some_and(|cycles| cycles.len() > STATUS_CYCLES)
+            .then(|| with_recent_cycles(status.clone()));
+    };
+    let mirror = run.mirror();
+    let mut ship = match status.get("ship") {
+        Some(Value::Object(ship)) => ship.clone(),
+        _ => {
+            let mut ship = serde_json::Map::new();
+            ship.insert("policy".into(), mirror["policy"].clone());
+            ship.insert("queue".into(), json!([]));
+            ship
+        }
+    };
+    ship.insert("queue".into(), mirror["queue"].clone());
+    let procedure = mirror.get("releaseProcedure");
+    if truthy(procedure) {
+        ship.insert(
+            "releaseProcedure".into(),
+            procedure.cloned().unwrap_or_default(),
+        );
+    }
+    if truthy(mirror.get("releaseBlocked")) && !truthy(procedure) {
+        ship.insert("releaseBlocked".into(), mirror["releaseBlocked"].clone());
+    }
+    if truthy(mirror.get("landing")) {
+        ship.insert("landing".into(), mirror["landing"].clone());
+    }
+    if truthy(mirror.get("endAfterShip")) {
+        ship.insert("endAfterShip".into(), json!(true));
+    }
+    let children: Vec<Value> = mirror["children"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|child| {
+            let mut live = child.as_object().cloned().unwrap_or_default();
+            let running = child["tabId"].as_str().is_some_and(busy);
+            live.insert(
+                "status".into(),
+                json!(if running { "running" } else { "done" }),
+            );
+            Value::Object(live)
+        })
+        .collect();
+    let mut out = status.as_object().cloned().unwrap_or_default();
+    out.insert("ship".into(), Value::Object(ship));
+    out.insert("children".into(), Value::Array(children));
+    if mirror["stalls"]
+        .as_array()
+        .is_some_and(|stalls| !stalls.is_empty())
+    {
+        out.insert("stalls".into(), mirror["stalls"].clone());
+    }
+    Some(with_recent_cycles(Value::Object(out)))
+}
+
 // ---- the wire ---------------------------------------------------------------------------------------------------
 
 #[derive(Deserialize)]

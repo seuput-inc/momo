@@ -1,16 +1,16 @@
 import { readFileSync } from "node:fs";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentProgress, AgentSessionEvent, MessageContent, SubagentFrame } from "../../shared/rpc-types";
-import { BATCH_INTERVAL_MS } from "../event-batcher";
-import { createMessageUpdateSlimmer } from "../message-update-slim";
-import { slimSubagentFrame } from "../subagent-frames";
 import {
+	BATCH_INTERVAL_MS,
 	createLinkEventDecoder,
 	createLinkEventEncoder,
 	createLinkEventSender,
+	createMessageUpdateSlimmer,
 	createReadDecoder,
 	createReadEncoder,
 	type LinkEventDecoder,
+	slimSubagentFrame,
 	type WireSubagentFrame,
 } from "./link-events";
 import { writeCaptured } from "./link-events-capture";
@@ -75,7 +75,7 @@ const overTheWire = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
 const toolIdentity = (block: MessageContent | undefined): unknown =>
 	block?.type === "toolCall" ? { id: block.id, name: block.name } : block;
 
-/** What the renderer reads of a window's first update and of every later one (message-update-slim.ts). */
+/** What the renderer reads of a window's first update and of every later one (createMessageUpdateSlimmer). */
 function rendererView(events: AgentSessionEvent[]): unknown {
 	return events.map(event => {
 		if (event.type !== "message_update") return event.type;

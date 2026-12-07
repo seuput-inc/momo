@@ -3451,8 +3451,8 @@ export type AgentSessionEvent =
 
 /**
  * Streaming increment of a `message_update`. omp sends `partial` (the whole
- * message so far) on every delta; main's message-update slimmer
- * (src/main/message-update-slim.ts) drops it after the first update of each
+ * message so far) on every delta; the core's slimmer (remote/events/slim.rs,
+ * for windows) and the link's (src/main/remote/link-events.ts) drop it after the first update of each
  * message, keeping only the toolCall block a `toolcall_delta` streams into and
  * the narration block a `thinking_end` closes.
  */
