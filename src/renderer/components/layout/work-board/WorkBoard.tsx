@@ -14,6 +14,7 @@ import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState }
 import type { SessionSpend } from "../../../../../resources/gui-bridge/model-setup-contracts";
 import type { RpcGoalState, SubagentSnapshot, TodoTask } from "../../../../shared/rpc-types";
 import { useBackgroundJobs } from "../../../hooks/use-background-jobs";
+import { useItemTitledChildren } from "../../../hooks/use-item-links";
 import { useOpenedChildren } from "../../../hooks/use-opened-children";
 import { usePresence } from "../../../hooks/use-presence";
 import { useSessionQuestions } from "../../../hooks/use-question-inbox";
@@ -259,6 +260,8 @@ export function WorkBoard({ pane }: { pane: HTMLElement }) {
 	const agents = useMemo(() => liveSubagents(subagents), [subagents]);
 	const jobs = useBackgroundJobs();
 	const opened = useOpenedChildren(tabId);
+	// A child a bot item names reads by that item (#71).
+	const openedRows = useItemTitledChildren(tabId, opened.rows);
 	const delegation = useAgentReviewStore(state => (tabId ? state.delegation[tabId] : undefined));
 
 	const phases = useTodoStore(state => state.phases);
@@ -385,8 +388,8 @@ export function WorkBoard({ pane }: { pane: HTMLElement }) {
 			},
 		};
 	});
-	const waitingChildren = opened.rows.filter(row => row.status === "waiting");
-	const nowChildren = opened.rows.filter(row => row.status !== "waiting");
+	const waitingChildren = openedRows.filter(row => row.status === "waiting");
+	const nowChildren = openedRows.filter(row => row.status !== "waiting");
 	// The presented lists, not the live ones: the last row of a finished agent or job fades out inside its section.
 	const runsNow = turnActive || presentedAgents.length + presentedJobs.length > 0 || opened.counts.running > 0;
 	const showsNow = runsNow || nowChildren.length > 0;

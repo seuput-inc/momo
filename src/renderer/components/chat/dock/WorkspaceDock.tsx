@@ -17,12 +17,11 @@
 import type { KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent } from "react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useOverlayPresence } from "../../../hooks/use-overlay-presence";
-import { useShellMode } from "../../../hooks/use-shell-mode";
+import { usePanelHoldsWork } from "../../../hooks/use-panel-holds-work";
 import { useSubagentRosterPoll } from "../../../hooks/use-subagent-roster-poll";
 import { useT } from "../../../lib/i18n";
 import { useSessionStore } from "../../../stores/session";
 import { selectTodoCardVisible, useTodoStore } from "../../../stores/todo";
-import { useUiStore } from "../../../stores/ui";
 import { PanelErrorBoundary } from "../../common";
 import { GoalDockBar } from "./GoalDockBar";
 import { TodoDockCard } from "./TodoDockCard";
@@ -55,8 +54,7 @@ function WorkspaceDockContent() {
 	const cardsVisible = todo.mounted;
 	// One fact, one place (#48): beside the open side panel (whose Work view lists the todos) the todo card's one-line
 	// peek steps aside (`data-panel-holds`, components.css); a card the person opened to edit stays.
-	const panelShown = useUiStore(state => state.panelVisible);
-	const phone = useShellMode() === "phone";
+	const panelHolds = usePanelHoldsWork();
 
 	// Focused-card height: user-resizable via the drag handle above the stack,
 	// persisted across launches. null = fall back to the viewport-derived cap.
@@ -132,7 +130,7 @@ function WorkspaceDockContent() {
 		<div
 			className="flex flex-col gap-2 pb-2 empty:hidden"
 			data-focused-card={focusedCard ?? undefined}
-			data-panel-holds={(panelShown && !phone) || undefined}
+			data-panel-holds={panelHolds || undefined}
 			data-workspace-dock
 		>
 			<PanelErrorBoundary>

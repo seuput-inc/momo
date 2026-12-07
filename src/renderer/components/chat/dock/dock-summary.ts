@@ -1,3 +1,4 @@
+import { type ItemLink, linkedItemTitle } from "../../../lib/item-links";
 import type { UiTodoPhase, UiTodoTask } from "../../../stores/todo";
 
 export interface DockRunner {
@@ -10,7 +11,7 @@ export interface DockRunner {
 
 export interface DockFacts {
 	runners?: DockRunner[];
-	links?: { session: string; number: number; title: string }[];
+	links?: ItemLink[];
 	attention?: string;
 	failure?: string;
 	step?: string;
@@ -82,18 +83,20 @@ export function buildDockModel(source: readonly UiTodoPhase[], facts: DockFacts 
 				token: new RegExp(`(?:^|[^\\p{L}\\p{N}_#])#${link.number}(?![\\p{L}\\p{N}_])`, "u"),
 			}));
 		if (!evidence?.length) return runner;
+		// A worker a bot item names is shown by that item, never by its prompt's first line (#71).
+		const titled = { ...runner, title: linkedItemTitle(facts.links, runner.session) ?? runner.title };
 		let match: UiTodoTask | undefined;
 		for (const phase of source) {
 			for (const task of phase.tasks) {
 				if (!evidence.some(link => (link.title && task.content === link.title) || link.token.test(task.content)))
 					continue;
-				if (match) return runner;
+				if (match) return titled;
 				match = task;
 			}
 		}
 		return match && match.status !== "completed" && match.status !== "abandoned"
-			? { ...runner, taskId: match.id, taskTitle: match.content }
-			: runner;
+			? { ...titled, taskId: match.id, taskTitle: match.content }
+			: titled;
 	});
 
 	const lines: DockLine[] = [];
