@@ -2,18 +2,24 @@ import { parseHTML } from "linkedom";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from "vitest";
+import type { StoreApi } from "zustand/vanilla";
 import type { Bot, BotsRequest, BotsState, Item } from "../../../shared/bots";
 import { projectLegacyItemsV2 } from "../../../shared/items-v2";
 import { useChatInspector } from "../../hooks/use-chat-inspector";
 import { useCurrentSessionTitle } from "../../hooks/use-current-session-title";
 import { I18nProvider } from "../../lib/i18n";
 import { TabRuntimeProvider } from "../../lib/tab-runtime-provider";
+import { useAgentReviewStore } from "../../stores/agent-review";
 import { ensureBots, resetBotsForTest, useBotsStore } from "../../stores/bots";
 import { resetSessionListFeeds, sessionListFeed } from "../../stores/session-list";
+import { deleteSessionRuntime } from "../../stores/session-runtime-context";
+import { ensureTabRuntime } from "../../stores/tab-runtime";
 import { type SessionTab, useTabsStore } from "../../stores/tabs";
+import type { TodoStore } from "../../stores/todo";
 import { useUiStore } from "../../stores/ui";
 import { BotToolCard } from "../chat/bots/BotCards";
 import { PanelToggle } from "../layout/PanelToggle";
+import { compactModelLabel, compactModelText } from "../settings/providers/provider-marks";
 import { BotInspectorHome } from "./BotInspectorHome";
 import { BotsPage } from "./BotsPage";
 import { useBotPage } from "./bot-page";
@@ -593,6 +599,160 @@ describe("the bot Home's operations", () => {
 		expect(useBotPage.getState()).toMatchObject({ tab: "settings", filePage: "soul" });
 		expect(useUiStore.getState().destination).toBe("bots");
 		useBotPage.setState({ filePage: null });
+	});
+});
+
+describe("the bot Home's items in progress (#79)", () => {
+	const runner = {
+		session: "/s/run.jsonl",
+		title: "Before starting, reset to dev",
+		cwd: "/w/run",
+		branch: "momo/agent/agent-run",
+		since: AT,
+		tabId: "t-worker",
+	};
+	const linked = item("work-2", 2, {
+		title: "Tidy the changelog",
+		links: [{ kind: "session", ref: "/s/run.jsonl" }],
+	});
+	const waiting = item("wait-4", 4, { title: "Hear from design", status: "waiting" });
+	const done = item("done-1", 1, { title: "Draft the notes", status: "done", closedAt: AT });
+
+	async function show(owner: Bot, items: Item[], sheet = false) {
+		useBotsStore.setState({ state: { bots: [owner], items } });
+		await act(async () =>
+			root.render(
+				<I18nProvider>
+					<BotInspectorHome bot={owner} sheet={sheet} />
+				</I18nProvider>,
+			),
+		);
+		return (id: string) => globalThis.document.querySelector(`[data-inspector-open-item="${id}"]`);
+	}
+
+	afterEach(() => {
+		vi.useRealTimers();
+		useAgentReviewStore.getState().reset();
+		deleteSessionRuntime("t-worker");
+	});
+
+	it("draws one in two lines: a running clock in the status word's place, over what its worker does now and its model, while waiting and done rows keep one line", async () => {
+		vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+		const now = Date.parse("2026-12-01T09:00:00Z");
+		vi.setSystemTime(now);
+		const worker: SessionTab = {
+			id: "t-worker",
+			cwd: "/w/run",
+			kind: "agent",
+			sessionPath: "/s/run.jsonl",
+			status: "running",
+			unreadDone: false,
+			runningSince: now - 194_000,
+		};
+		useTabsStore.setState({ tabs: [botTab, plainTab, worker] });
+		useAgentReviewStore.getState().apply({
+			tabId: botTab.id,
+			items: [
+				{
+					tabId: "t-worker",
+					sessionPath: "/s/run.jsonl",
+					title: "Before starting, reset to dev",
+					state: "running",
+					commitsAhead: 0,
+					files: 0,
+					added: 0,
+					removed: 0,
+					uncommitted: 0,
+					answer: "",
+					step: "Running  bun test\nsrc/renderer",
+				},
+			],
+			usage: { "/s/run.jsonl": { model: "anthropic/claude-opus-5-5", cost: 0 } },
+		});
+		const row = await show({ ...bot, workers: [{ ...runner, state: "working" }] }, [linked, waiting, done]);
+		const line = row("work-2");
+		expect(line?.getAttribute("data-inspector-item-state")).toBe("working");
+		// The clock reads from the worker's turn and moves with the shared tick.
+		expect(line?.querySelector("[data-inspector-item-elapsed]")?.textContent).toBe("3m 14s");
+		await act(async () => vi.advanceTimersByTime(2000));
+		expect(line?.querySelector("[data-inspector-item-elapsed]")?.textContent).toBe("3m 16s");
+		// Under the title: the worker's open tool call in one line, and what it runs on.
+		expect(line?.querySelector("[data-inspector-item-activity]")?.textContent).toBe("Running bun test src/renderer");
+		expect(line?.querySelector("[data-inspector-item-side]")?.textContent).toBe(
+			compactModelText(compactModelLabel({ provider: "anthropic", id: "claude-opus-5-5" })),
+		);
+		// The mark and the clock say it runs: the status word is gone, and the worker is named by the item alone.
+		expect(line?.textContent).not.toContain("Working");
+		expect(line?.textContent).not.toContain("Before starting");
+		// The worker's Open and Stop take the clock's place under the pointer.
+		const actions = line?.querySelector("[data-inspector-item-actions]");
+		expect(actions?.querySelector('button[aria-label="Open"]')).not.toBeNull();
+		expect(actions?.querySelector('button[aria-label="Stop"]')).not.toBeNull();
+		// The title is the row's click target: it opens the item in place.
+		expect(line?.querySelector("[data-row-hit]")?.textContent).toBe("#2 Tidy the changelog");
+
+		// Its plan, once it has one, takes the model's place.
+		await act(async () => {
+			(ensureTabRuntime("t-worker").stores.get("todo") as StoreApi<TodoStore>).setState({
+				phases: [
+					{
+						id: "p1",
+						name: "Plan",
+						tasks: [
+							{ id: "a", content: "One", status: "completed" },
+							{ id: "b", content: "Two", status: "in_progress" },
+							{ id: "c", content: "Dropped", status: "abandoned" },
+						],
+					},
+				],
+			});
+		});
+		expect(line?.querySelector("[data-inspector-item-side]")?.textContent).toBe("1/2");
+
+		// Waiting and done stay one dense line each: the status word, no second line, no clock.
+		const waits = row("wait-4");
+		expect(waits?.classList.contains("omp-list-row")).toBe(true);
+		expect(waits?.textContent).toContain("Waiting");
+		const finished = globalThis.document.querySelector('[data-inspector-done-item="done-1"]');
+		expect(finished?.classList.contains("omp-list-row")).toBe(true);
+		for (const one of [waits, finished]) {
+			expect(one?.querySelector("[data-inspector-item-activity]")).toBeNull();
+			expect(one?.querySelector("[data-inspector-item-elapsed]")).toBeNull();
+		}
+	});
+
+	it("counts from the item's last move and says Working… while no worker is linked, and offers no worker action", async () => {
+		const row = await show(bot, [working]);
+		const line = row("work-2");
+		expect(line?.querySelector("[data-inspector-item-elapsed]")?.textContent).not.toBe("");
+		expect(line?.querySelector("[data-inspector-item-activity]")?.textContent).toBe("Working…");
+		expect(line?.querySelector("[data-inspector-item-side]")).toBeNull();
+		expect(line?.querySelector("[data-inspector-item-actions]")).toBeNull();
+		expect(line?.textContent).toBe(
+			`#2 Tidy the changelog${line?.querySelector("[data-inspector-item-elapsed]")?.textContent}Working…`,
+		);
+	});
+
+	it("turns to the done mark, Ready to review and merge and Merge once its worker finished with a branch, and has no actions in the phone's sheet", async () => {
+		const owner: Bot = { ...bot, workers: [{ ...runner, state: "idle" }] };
+		const row = await show(owner, [linked]);
+		const line = row("work-2");
+		expect(line?.getAttribute("data-inspector-item-state")).toBe("review");
+		expect(line?.querySelector("[data-inspector-item-activity]")?.textContent).toBe("Ready to review and merge");
+		// Nothing runs: no clock. Merge sits on the second line; Open stays under the pointer.
+		expect(line?.querySelector("[data-inspector-item-elapsed]")).toBeNull();
+		const buttons = [...(line?.querySelectorAll("button") ?? [])].map(
+			button => button.getAttribute("aria-label") ?? button.textContent,
+		);
+		expect(buttons).toEqual(["#2 Tidy the changelog", "Open", "Merge"]);
+
+		await act(async () => root.unmount());
+		root = createRoot(globalThis.document.body);
+		await show({ ...bot, workers: [{ ...runner, state: "working" }] }, [linked], true);
+		await click('[data-panel-section="items"] [data-row-hit]');
+		const folded = globalThis.document.querySelector('[data-inspector-open-item="work-2"]');
+		expect(folded?.querySelector("[data-inspector-item-activity]")).not.toBeNull();
+		expect(folded?.querySelector("[data-inspector-item-actions]")).toBeNull();
 	});
 });
 
