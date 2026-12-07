@@ -1,14 +1,3 @@
-/**
- * Model setup assistant. Two modes over one live proposal, planned in the renderer by `planRoles` (no model call):
- * full auto (subscription and free models only) opens straight onto its proposal; picked mode lets the person tick
- * the models first (metered ones included). One line per role from `get_model_roles`, the groups side by side on a
- * wide dialog; its reason sits behind ⓘ.
- * Apply writes only the ticked rows and stores what it wrote (for Undo) with the signature "new models or
- * accounts since" is judged against. "Find more evidence" is the one action that spends tokens: it shows its cost
- * first, then runs the research on the focused tab's machine with the model picked beside it (the default role's
- * model unless the person picked another, remembered per machine) and lays its picks over the rules' rows.
- */
-
 import { ExternalLink, Search } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ROLE_GROUPS, roleGroup } from "../../../../../resources/gui-bridge/model-role-contracts";
@@ -45,7 +34,9 @@ import { ModelLabel } from "../ModelLabel";
 import { ModelValueSelect, modelValueGroups } from "../ModelValueSelect";
 import { compactModelLabels, groupModelsByProvider } from "../providers/provider-marks";
 import { modelRoleName } from "../schema-i18n";
+import type { Translate } from "../shared";
 import {
+	applyRoleWrites,
 	currentDefaultModel,
 	distinctModels,
 	loadSetupRecord,
@@ -70,23 +61,13 @@ import {
 	writable,
 } from "./model-setup-logic";
 
-interface SetupData {
-	roles: ModelRoleEntry[];
-	facts: ModelSetupFacts;
-	/** The research model picked on this machine (`modelSetup.researchPick`); null: follow the default role. */
-	researchPick: string | null;
-}
+type SetupData = { roles: ModelRoleEntry[]; facts: ModelSetupFacts; researchPick: string | null };
+type Evidence = { plan: ModelSetupPlan; dropped: string[] };
 
-/** What a finished research run leaves: its plan (laid over the rules' rows) and what it dropped. */
-interface Evidence {
-	plan: ModelSetupPlan;
-	dropped: string[];
-}
-
-function formatElapsed(ms: number): string {
+const formatElapsed = (ms: number) => {
 	const seconds = Math.max(0, Math.floor(ms / 1000));
 	return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
-}
+};
 
 export function ModelSetupDialog() {
 	const t = useT();
@@ -220,32 +201,26 @@ export function ModelSetupDialog() {
 	const researchModel = research.model;
 	// Every model of the offered list is labelled over the whole list, so look-alikes carry their suffix wherever a
 	// model appears here (role targets, the checklist, the research picker, the sentences) as in the other pickers.
-	const labels = useMemo(
+	const optionRefs = useMemo(
 		() =>
-			compactModelLabels(
-				options.map(option => ({
-					provider: option.provider,
-					id: option.selector.slice(option.provider.length + 1),
-					name: option.label,
-				})),
-			),
+			options.map(option => ({
+				provider: option.provider,
+				id: option.selector.slice(option.provider.length + 1),
+				name: option.label,
+				kind: option.kind,
+			})),
 		[options],
 	);
+	const labels = useMemo(() => compactModelLabels(optionRefs), [optionRefs]);
 	// The research can run on any chat model offered, metered ones too; rows read as every model list beside a mark.
 	const researchGroups = useMemo(
 		() =>
 			modelValueGroups(
-				options
-					.filter(option => option.kind === "chat")
-					.map(option => ({
-						provider: option.provider,
-						id: option.selector.slice(option.provider.length + 1),
-						name: option.label,
-					})),
+				optionRefs.filter(option => option.kind === "chat"),
 				providers,
 				labels,
 			),
-		[options, providers, labels],
+		[optionRefs, providers, labels],
 	);
 
 	const providerName = (id: string) => providers.find(provider => provider.id === id)?.name ?? id;
@@ -348,15 +323,7 @@ export function ModelSetupDialog() {
 			applied: mergeApplied(previous?.applied, data.roles, writes, at),
 			signature,
 		}).catch(() => {});
-		const failures: Array<{ role: string; error: unknown }> = [];
-		for (const write of writes) {
-			try {
-				const res = await tabRpc.setModelRole(write.role, write.model);
-				if (!res.success) failures.push({ role: write.role, error: res });
-			} catch (error) {
-				failures.push({ role: write.role, error });
-			}
-		}
+		const failures = await applyRoleWrites(tabRpc.setModelRole, writes);
 		if (failures.length > 0) {
 			const written = writes.filter(write => !failures.some(failure => failure.role === write.role));
 			await saveSetupRecord(
@@ -671,10 +638,7 @@ export function ModelSetupDialog() {
 	);
 }
 
-function activityLine(
-	t: (key: string, params?: Record<string, string>) => string,
-	activity: ModelSetupActivity,
-): string {
+function activityLine(t: Translate, activity: ModelSetupActivity): string {
 	const key =
 		activity.tool === "web_search"
 			? "modelSetup.research.searching"
@@ -684,19 +648,7 @@ function activityLine(
 	return t(key, { tool: activity.tool, detail: activity.detail ?? "" }).trim();
 }
 
-/**
- * One role, one line: tick · role · → · model · state · ⓘ (the reason). A role left to stock shows what it runs on now;
- * a role already on the planned model reads "unchanged"; one the person set by hand is unticked and says so.
- */
-function RoleRow({
-	row,
-	role,
-	mode,
-	ticked,
-	keepsDefault,
-	viewOf,
-	onTick,
-}: {
+function RoleRow(p: {
 	row: ProposalRow;
 	role: ModelRoleEntry | undefined;
 	mode: PlanMode;
@@ -707,21 +659,21 @@ function RoleRow({
 }) {
 	const t = useT();
 	const { lang } = useLang();
+	const { row, role } = p;
 	const name = role ? modelRoleName(lang, role.name) : row.role;
 	const stock = row.model === null;
 	const unchanged = !stock && !writable(row);
-	const effective = viewOf(role?.effective?.model, role?.effective?.name);
 	const reason = [
 		reasonText(t, row, {
-			mode,
-			keepsDefault,
+			mode: p.mode,
+			keepsDefault: p.keepsDefault,
 			...(row.research !== undefined ? { research: row.research } : {}),
 		}),
 		row.manual ? t("modelSetup.reason.manual") : "",
 	]
 		.filter(Boolean)
 		.join(" ");
-	const view = stock ? effective : viewOf(row.model ?? undefined);
+	const view = stock ? p.viewOf(role?.effective?.model, role?.effective?.name) : p.viewOf(row.model ?? undefined);
 	return (
 		<li
 			className={cx(
@@ -731,17 +683,16 @@ function RoleRow({
 			data-model-setup-role={row.role}
 			data-model-setup-state={stock ? "stock" : unchanged ? "unchanged" : row.manual ? "manual" : "plan"}
 		>
-			{/* The label carries the checkbox's touch reach, and a tap on the role's name ticks it too. */}
 			<label className="flex w-27 shrink-0 items-center gap-2 self-stretch">
 				{stock ? (
 					<span aria-hidden className="size-4 shrink-0" />
 				) : (
 					<Checkbox
 						aria-label={t("modelSetup.row.select", { role: name })}
-						checked={ticked}
+						checked={p.ticked}
 						data-model-setup-tick={row.role}
 						disabled={unchanged}
-						onChange={event => onTick(event.target.checked)}
+						onChange={e => p.onTick(e.target.checked)}
 					/>
 				)}
 				<span className="min-w-0 leading-tight font-medium break-keep text-(--sc-text)">{name}</span>
@@ -756,32 +707,17 @@ function RoleRow({
 			>
 				{view ? <ModelLabel label={view.label} provider={view.provider} /> : t("modelSetup.row.noModel")}
 			</span>
-			{stock ? (
+			{(stock || unchanged || row.manual) && (
 				<Badge className="shrink-0" variant="muted">
-					{t("modelSetup.row.stock")}
+					{t(stock ? "modelSetup.row.stock" : unchanged ? "modelSetup.row.unchanged" : "modelSetup.row.manual")}
 				</Badge>
-			) : unchanged ? (
-				<Badge className="shrink-0" variant="muted">
-					{t("modelSetup.row.unchanged")}
-				</Badge>
-			) : row.manual ? (
-				<Badge className="shrink-0" variant="muted">
-					{t("modelSetup.row.manual")}
-				</Badge>
-			) : null}
+			)}
 			<SettingInfo text={reason} />
 		</li>
 	);
 }
 
-function ModelCheckbox({
-	option,
-	view,
-	checked,
-	disabled,
-	isDefault,
-	onChange,
-}: {
+function ModelCheckbox(p: {
 	option: SetupModelOption;
 	view: SetupModelView;
 	checked: boolean;
@@ -792,22 +728,22 @@ function ModelCheckbox({
 	const t = useT();
 	return (
 		<label
-			data-check-label
 			className={cx(
 				"flex min-h-7 items-center gap-2 rounded-(--sc-radius-sm) px-1 hover:bg-(--sc-hover) model-setup-option",
-				disabled && "opacity-60",
+				p.disabled && "opacity-60",
 			)}
-			title={view.title}
+			data-check-label
+			title={p.view.title}
 		>
 			<Checkbox
-				checked={checked}
-				data-model-setup-model={option.selector}
-				disabled={disabled}
-				onChange={event => onChange(event.target.checked)}
+				checked={p.checked}
+				data-model-setup-model={p.option.selector}
+				disabled={p.disabled}
+				onChange={e => p.onChange(e.target.checked)}
 			/>
-			<ModelLabel label={view.label} provider={view.provider} />
-			{isDefault && <Badge variant="success">{t("modelSetup.pick.default")}</Badge>}
-			{option.billing === "metered" && (
+			<ModelLabel label={p.view.label} provider={p.view.provider} />
+			{p.isDefault && <Badge variant="success">{t("modelSetup.pick.default")}</Badge>}
+			{p.option.billing === "metered" && (
 				<Badge className="shrink-0" variant="muted">
 					{t("modelSetup.pick.metered")}
 				</Badge>

@@ -1,11 +1,3 @@
-/**
- * Settings › Agent behavior › Suggestions: the built-in prompt suggestions
- * (prefs `nextPromptSuggestions`) and their sub-switch for inline completion
- * (`nextPromptInline`, only effective under the first). Main pushes a change
- * to every live local session; a paired host's tab follows the host's pref.
- * The cost note names the model the active tab's bridge last used, once known.
- */
-
 import { useSyncExternalStore } from "react";
 import {
 	NEXT_PROMPT_INLINE_PREF,
@@ -13,14 +5,13 @@ import {
 } from "../../../../resources/gui-bridge/modes/next-prompt-contracts";
 import { useT } from "../../lib/i18n";
 import { useSessionStore } from "../../stores/session";
-import { useMainPreference } from "./GeneralSection";
 import { SettingsSwitchRow } from "./SettingsLayout";
+import { useMainPreference } from "./shared";
 
 export function NextPromptRow() {
 	const t = useT();
 	const [suggestions, setSuggestions] = useMainPreference(NEXT_PROMPT_PREF, true);
 	const [inline, setInline] = useMainPreference(NEXT_PROMPT_INLINE_PREF, true);
-	// Settings sits outside any tab runtime: follow the focused tab's bridge report.
 	const state = useSyncExternalStore(
 		useSessionStore.subscribe,
 		() => useSessionStore.getState().nextPrompt,

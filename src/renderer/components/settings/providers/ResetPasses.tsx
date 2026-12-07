@@ -28,8 +28,8 @@ import { useTabRpc } from "../../../lib/tab-rpc";
 import { usageLimitLabel } from "../../../lib/usage-labels";
 import { toast, toastError } from "../../../stores/toast";
 import { Button, ChoiceCards, ConfirmDialog, Tooltip } from "../../common";
-
-type TFn = (key: string, params?: Record<string, string | number>) => string;
+import { type Translate, useAsyncAction } from "../shared";
+import { runTabRpc } from "./provider-helpers";
 
 const DAY_MS = 24 * 60 * 60_000;
 
@@ -66,7 +66,7 @@ const OUTCOME_KEYS: Record<string, string> = {
 };
 
 /** "2 reset passes · expires 10/12" (month/day, the soonest pass); `usable` between them when it differs. */
-function countAndExpiry(count: number, expiresAt: number | undefined, t: TFn, usable = count): string {
+function countAndExpiry(count: number, expiresAt: number | undefined, t: Translate, usable = count): string {
 	const parts = [count === 1 ? t("resetPasses.countOne") : t("resetPasses.count", { count })];
 	if (usable !== count) parts.push(t("resetPasses.usableNow", { count: usable }));
 	if (expiresAt !== undefined) {
@@ -76,12 +76,12 @@ function countAndExpiry(count: number, expiresAt: number | undefined, t: TFn, us
 	return parts.join(" · ");
 }
 
-export function resetPassSummary(passes: ResetPasses, t: TFn): string {
+export function resetPassSummary(passes: ResetPasses, t: Translate): string {
 	return countAndExpiry(passes.count, passes.expiresAt, t, passes.usableCount);
 }
 
 /** What one pass resets, by name: the account's own limit titles where the provider's names are unknown. */
-function windowsText(clears: readonly string[], limits: readonly UsageLimit[], t: TFn): string {
+function windowsText(clears: readonly string[], limits: readonly UsageLimit[], t: Translate): string {
 	if (clears.length === 0) return t("resetPasses.windowsAll");
 	return clears
 		.map(id => {
@@ -131,10 +131,8 @@ export function ResetPassControl({
 }) {
 	const t = useT();
 	const tabRpc = useTabRpc();
-	/** The passes the open dialog was opened on; none while it is closed. */
 	const [shown, setShown] = useState<ResetPasses>();
-	const [busy, setBusy] = useState(false);
-	/** The kind picked in the dialog; none picked means the first one that can be spent. */
+	const { busy, run } = useAsyncAction();
 	const [pick, setPick] = useState<string>();
 	const hint = passes.redeemable
 		? undefined
@@ -161,47 +159,44 @@ export function ResetPassControl({
 		});
 	}, [changed, t]);
 
-	const redeem = async () => {
-		setBusy(true);
-		try {
-			const response = await tabRpc.redeemResetPass(providerId, credentialId, spent.creditId);
-			if (!response.success) {
-				toastError({ title: t("resetPasses.failed"), error: response });
-				return;
-			}
-			const result = response.data as ResetPassRedeemResult;
-			if (!result.ok) {
-				const key = OUTCOME_KEYS[result.code];
-				const sentence = key ? t(key) : result.message;
-				toastError({
-					title: t("resetPasses.failed"),
-					error: result.reason ? `${sentence} (${result.reason})` : sentence,
-					variant: "warning",
+	const redeem = () =>
+		void run(async () => {
+			try {
+				const res = await runTabRpc<ResetPassRedeemResult>(
+					() => tabRpc.redeemResetPass(providerId, credentialId, spent.creditId),
+					t("resetPasses.failed"),
+				);
+				if (!res.ok) return;
+				const result = res.data;
+				if (!result.ok) {
+					const key = OUTCOME_KEYS[result.code];
+					const sentence = key ? t(key) : result.message;
+					toastError({
+						title: t("resetPasses.failed"),
+						error: result.reason ? `${sentence} (${result.reason})` : sentence,
+						variant: "warning",
+					});
+					return;
+				}
+				const refreshed = await onRedeemed().catch(() => undefined);
+				const quota = (refreshed ?? [])
+					.filter(limit => limit.usedFraction !== undefined)
+					.map(limit =>
+						t("providers.accounts.windowLeft", {
+							window: usageLimitLabel(limit, t),
+							percent: Math.round(Math.max(0, Math.min(1, limit.usedFraction ?? 0)) * 100),
+						}),
+					)
+					.join(" · ");
+				toast({
+					variant: "success",
+					title: t("resetPasses.done", { account }),
+					message: quota ? t("resetPasses.doneQuota", { quota }) : t("resetPasses.doneNoQuota"),
 				});
-				return;
+			} finally {
+				setShown(undefined);
 			}
-			const refreshed = await onRedeemed().catch(() => undefined);
-			const quota = (refreshed ?? [])
-				.filter(limit => limit.usedFraction !== undefined)
-				.map(limit =>
-					t("providers.accounts.windowLeft", {
-						window: usageLimitLabel(limit, t),
-						percent: Math.round(Math.max(0, Math.min(1, limit.usedFraction ?? 0)) * 100),
-					}),
-				)
-				.join(" · ");
-			toast({
-				variant: "success",
-				title: t("resetPasses.done", { account }),
-				message: quota ? t("resetPasses.doneQuota", { quota }) : t("resetPasses.doneNoQuota"),
-			});
-		} catch (cause) {
-			toastError({ title: t("resetPasses.failed"), error: cause });
-		} finally {
-			setBusy(false);
-			setShown(undefined);
-		}
-	};
+		});
 
 	const expiresAt = expiry ? passes.expiresAt : undefined;
 	const expiresDate = expiresAt === undefined ? undefined : new Date(expiresAt);
@@ -255,46 +250,41 @@ export function ResetPassControl({
 				open={shown !== undefined}
 				title={t("resetPasses.confirmTitle")}
 			>
-				<>
-					{t("resetPasses.confirmSpend", { account, provider: providerName, count: view.count })}
-					{tickets.length > 0 ? (
-						<div className="my-3 whitespace-normal" data-reset-tickets>
-							<ChoiceCards
-								aria-label={t("resetPasses.choose")}
-								className="grid-cols-1"
-								disabled={busy}
-								onChange={setPick}
-								optionAttr="data-reset-ticket"
-								options={tickets.map(ticket => ({
-									value: ticketKind(ticket),
-									icon: <Ticket aria-hidden className="size-(--sc-icon-sm) shrink-0" />,
-									title: windowsText(ticket.clears, limits, t),
-									hint: [ticket.title, countAndExpiry(ticket.count, ticket.expiresAt, t)]
-										.filter(Boolean)
-										.join(" · "),
-									disabled: ticket.creditId === undefined,
-								}))}
-								value={chosen ? ticketKind(chosen) : null}
-							/>
-							{offered.length < tickets.length && (
-								<p className="mt-1.5 text-sc-md text-(--sc-text-muted)" data-reset-tickets-paused>
-									{t("resetPasses.choosePaused")}
-								</p>
-							)}
-						</div>
-					) : (
-						"\n\n"
-					)}
-					{[
-						t("resetPasses.confirmResets", { windows: windowsText(spent.clears, limits, t) }),
-						// A card already carries its pass's name.
-						...(spent.title && tickets.length === 0
-							? [t("resetPasses.confirmPass", { title: spent.title })]
-							: []),
-						...(spent.early ? [t("resetPasses.confirmEarly")] : []),
-						t("resetPasses.autoRedeem"),
-					].join("\n\n")}
-				</>
+				{t("resetPasses.confirmSpend", { account, provider: providerName, count: view.count })}
+				{tickets.length > 0 ? (
+					<div className="my-3 whitespace-normal" data-reset-tickets>
+						<ChoiceCards
+							aria-label={t("resetPasses.choose")}
+							className="grid-cols-1"
+							disabled={busy}
+							onChange={setPick}
+							optionAttr="data-reset-ticket"
+							options={tickets.map(ticket => ({
+								value: ticketKind(ticket),
+								icon: <Ticket aria-hidden className="size-(--sc-icon-sm) shrink-0" />,
+								title: windowsText(ticket.clears, limits, t),
+								hint: [ticket.title, countAndExpiry(ticket.count, ticket.expiresAt, t)]
+									.filter(Boolean)
+									.join(" · "),
+								disabled: ticket.creditId === undefined,
+							}))}
+							value={chosen ? ticketKind(chosen) : null}
+						/>
+						{offered.length < tickets.length && (
+							<p className="mt-1.5 text-sc-md text-(--sc-text-muted)" data-reset-tickets-paused>
+								{t("resetPasses.choosePaused")}
+							</p>
+						)}
+					</div>
+				) : (
+					"\n\n"
+				)}
+				{[
+					t("resetPasses.confirmResets", { windows: windowsText(spent.clears, limits, t) }),
+					...(spent.title && tickets.length === 0 ? [t("resetPasses.confirmPass", { title: spent.title })] : []),
+					...(spent.early ? [t("resetPasses.confirmEarly")] : []),
+					t("resetPasses.autoRedeem"),
+				].join("\n\n")}
 			</ConfirmDialog>
 		</span>
 	);

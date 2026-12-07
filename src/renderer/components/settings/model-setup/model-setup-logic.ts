@@ -1,9 +1,3 @@
-/**
- * The model setup assistant's pure parts: which models the picker offers, what the planner is fed (roles, facts,
- * quota headroom), the reason sentences behind each row's ⓘ, the research request and its cost estimate, how a
- * research plan overlays the rules' rows, and the apply record kept in prefs per device (what was written, what
- * each role held before, and the signature "new models or accounts since" is judged against).
- */
 import { z } from "zod";
 import type { Billing, BillingBasis, ModelSetupFacts } from "../../../../../resources/gui-bridge/model-setup-contracts";
 import {
@@ -25,22 +19,15 @@ import {
 import type { ModelInfo, ModelRoleEntry, UsageReport } from "../../../../shared/rpc-types";
 import { formatPricePerMillion } from "../../../lib/format";
 import { type CompactModelLabel, compactModelLabel, compactModelText, modelRefOf } from "../providers/provider-marks";
+import type { Translate } from "../shared";
 
-/** A model as the dialog draws it: the shared compact label beside its provider's mark, the full name in the tooltip. */
 export interface SetupModelView {
 	provider: string;
 	label: CompactModelLabel;
-	/** The label as one string (name, then suffix) for sentences that cannot hold a mark. */
 	text: string;
-	/** Full name and `provider/id`. */
 	title: string;
 }
 
-/**
- * `selector` (`provider/id`) as the pickers show it: `labels` is the compact label map over the whole offered list,
- * so a look-alike keeps its suffix here too; a model outside it (an image model, a role's fallback) is labelled alone.
- * `name` is stock's display name for it, when known.
- */
 export function setupModelView(
 	selector: string,
 	labels: ReadonlyMap<string, CompactModelLabel>,
@@ -57,18 +44,14 @@ export function setupModelView(
 }
 
 export interface SetupModelOption {
-	/** `provider/id`, the value a role is set to. */
 	selector: string;
 	provider: string;
-	/** Display name; the id when stock has none. */
 	label: string;
-	/** `chat`, or `judge` for a judge-kind model of the judge role's pool. */
 	kind: string;
 	billing: Billing;
 	contextWindow?: number;
 }
 
-/** The chat models of the default role's pool plus the judge-kind models of the judge role's, each with its billing class. */
 export function setupModelOptions(roles: readonly ModelRoleEntry[], facts: ModelSetupFacts): SetupModelOption[] {
 	const chatPool = roles.find(role => role.id === "default")?.candidates ?? roles.flatMap(role => role.candidates);
 	const judgePool = roles
@@ -79,7 +62,6 @@ export function setupModelOptions(roles: readonly ModelRoleEntry[], facts: Model
 	for (const candidate of [...chatPool.filter(entry => entry.kind === "chat"), ...(judgePool ?? [])]) {
 		const selector = `${candidate.provider}/${candidate.id}`;
 		const model = facts.models[selector];
-		// A model the facts do not describe cannot be planned.
 		if (!model || seen.has(selector)) continue;
 		seen.add(selector);
 		options.push({
@@ -94,7 +76,6 @@ export function setupModelOptions(roles: readonly ModelRoleEntry[], facts: Model
 	return options;
 }
 
-/** The current default model among the options: the `default` role, else the session's model. */
 export function currentDefaultModel(
 	roles: readonly ModelRoleEntry[],
 	options: readonly Pick<SetupModelOption, "selector">[],
@@ -105,7 +86,6 @@ export function currentDefaultModel(
 	return [configured, active].find(selector => options.some(option => option.selector === selector));
 }
 
-/** `get_model_roles` as the planner reads it, whatever roles it lists (stock's or Momo's). */
 export function planRoleInputs(roles: readonly ModelRoleEntry[]): PlanRoleInput[] {
 	return roles.map(role => ({
 		id: role.id,
@@ -118,11 +98,6 @@ export function planRoleInputs(roles: readonly ModelRoleEntry[]): PlanRoleInput[
 	}));
 }
 
-/**
- * Provider → how much of its roomiest account's tightest window is left (0–1): per report the minimum over its
- * limits of the remaining fraction, then the maximum over the provider's reports. A limited report (its reset is
- * still ahead) and a limit with no fraction count for nothing; a provider none of whose reports say is absent.
- */
 export function usageHeadroom(reports: readonly UsageReport[] | null, now: number): Record<string, number> {
 	const headroom: Record<string, number> = {};
 	for (const report of reports ?? []) {
@@ -132,27 +107,20 @@ export function usageHeadroom(reports: readonly UsageReport[] | null, now: numbe
 				limit.remainingFraction ?? (limit.usedFraction !== undefined ? 1 - limit.usedFraction : undefined);
 			return remaining === undefined ? [] : [Math.min(1, Math.max(0, remaining))];
 		});
-		if (fractions.length === 0) continue;
-		headroom[report.provider] = Math.max(headroom[report.provider] ?? 0, Math.min(...fractions));
+		if (fractions.length > 0)
+			headroom[report.provider] = Math.max(headroom[report.provider] ?? 0, Math.min(...fractions));
 	}
 	return headroom;
 }
 
-/** The distinct models a plan chose, in row order: the picker's prefill of the second mode. */
-export function distinctModels(rows: readonly PlanRow[]): string[] {
-	return [...new Set(rows.flatMap(row => (row.model ? [row.model] : [])))];
-}
+export const distinctModels = (rows: readonly PlanRow[]): string[] => [
+	...new Set(rows.flatMap(row => (row.model ? [row.model] : []))),
+];
 
-/** A row the apply can write: it names a model, the role is not on it already and its chain does not already give it. */
-export function writable(row: PlanRow): boolean {
-	return row.model !== null && !row.follows && baseSelector(row.current) !== row.model;
-}
+export const writable = (row: PlanRow): boolean =>
+	row.model !== null && !row.follows && baseSelector(row.current) !== row.model;
 
-// ── Reason sentences (behind each row's ⓘ) ─────────────────────────────────────────────────────────────────────
-
-type Translate = (key: string, params?: Record<string, string | number>) => string;
-
-const KNOWN_BASES: readonly BillingBasis[] = [
+const KNOWN_BASES = new Set<BillingBasis>([
 	"oauth",
 	"oauth-and-key",
 	"api-key",
@@ -163,9 +131,8 @@ const KNOWN_BASES: readonly BillingBasis[] = [
 	"base-url-changed",
 	"local-keyless",
 	"unknown",
-];
+]);
 
-/** "int 70 of 85, $1.2/M output vs $5/M": the numbers of a rule's sentence that the facts have. */
 function factsLine(t: Translate, reason: PlanReason): string {
 	const parts: string[] = [];
 	if (reason.int !== undefined) {
@@ -188,11 +155,14 @@ function factsLine(t: Translate, reason: PlanReason): string {
 	return parts.join(", ");
 }
 
-/**
- * The sentence a row's ⓘ shows, from the planner's facts: the rule and its numbers, the provider's billing (and
- * in the picked mode why it has that class), the quota left when reported, and for the advisor whether its vendor
- * differs from the default's. `keepsDefault`: the default row's model is the one the role already runs on.
- */
+function billingSentence(t: Translate, reason: PlanReason, mode: PlanMode): string {
+	if (!reason.billing) return "";
+	const label = t(`modelSetup.reason.billing.${reason.billing}`);
+	if (mode === "full") return `${label}.`;
+	const basis = reason.basis && KNOWN_BASES.has(reason.basis) ? reason.basis : "unknown";
+	return `${label}: ${t(`modelSetup.reason.basis.${basis}`)}.`;
+}
+
 export function reasonText(
 	t: Translate,
 	row: PlanRow,
@@ -209,38 +179,20 @@ export function reasonText(
 			.join(" ");
 	}
 	const { reason } = row;
+	if (reason.rule === "stock") return t("modelSetup.reason.stock");
+	if (reason.rule === "no-candidate") {
+		return t(options.mode === "full" ? "modelSetup.reason.none.full" : "modelSetup.reason.none.picked");
+	}
 	const facts = factsLine(t, reason);
 	const withFacts = (key: string) => (facts ? `${t(key)}: ${facts}.` : `${t(key)}.`);
-	let main: string;
-	switch (reason.rule) {
-		case "default":
-			main = options.keepsDefault
+	const main =
+		reason.rule === "default"
+			? options.keepsDefault
 				? `${t("modelSetup.reason.default.keep")}.`
-				: withFacts("modelSetup.reason.default.strongest");
-			break;
-		case "strong":
-			main = withFacts("modelSetup.reason.strong");
-			break;
-		case "advisor":
-			main = withFacts(reason.crossVendor ? "modelSetup.reason.advisor.cross" : "modelSetup.reason.advisor.same");
-			break;
-		case "cheap":
-			main = withFacts("modelSetup.reason.cheap");
-			break;
-		case "task":
-			main = withFacts("modelSetup.reason.task");
-			break;
-		case "vision":
-			main = withFacts("modelSetup.reason.vision");
-			break;
-		case "chat":
-			main = withFacts("modelSetup.reason.chat");
-			break;
-		case "stock":
-			return t("modelSetup.reason.stock");
-		case "no-candidate":
-			return t(options.mode === "full" ? "modelSetup.reason.none.full" : "modelSetup.reason.none.picked");
-	}
+				: withFacts("modelSetup.reason.default.strongest")
+			: reason.rule === "advisor"
+				? withFacts(reason.crossVendor ? "modelSetup.reason.advisor.cross" : "modelSetup.reason.advisor.same")
+				: withFacts(`modelSetup.reason.${reason.rule}`);
 	const headroom =
 		reason.headroom !== undefined
 			? t("modelSetup.reason.headroom", { percent: Math.round(reason.headroom * 100) })
@@ -248,23 +200,10 @@ export function reasonText(
 	return [main, billingSentence(t, reason, options.mode), headroom, follows].filter(Boolean).join(" ");
 }
 
-/** "Subscription." / "Metered: billed through an API key." (the basis only in the picked mode, where metered is allowed). */
-function billingSentence(t: Translate, reason: PlanReason, mode: PlanMode): string {
-	if (!reason.billing) return "";
-	const label = t(`modelSetup.reason.billing.${reason.billing}`);
-	if (mode === "full") return `${label}.`;
-	const basis = reason.basis && KNOWN_BASES.includes(reason.basis) ? reason.basis : "unknown";
-	return `${label}: ${t(`modelSetup.reason.basis.${basis}`)}.`;
-}
-
-// ── Research ("Find more evidence") ────────────────────────────────────────────────────────────────────────────
-
-/** What one research run reads and writes, for the cost shown before it starts. */
 export const RESEARCH_INPUT_TOKENS = 100_000;
 export const RESEARCH_OUTPUT_TOKENS = 5_000;
 export const RESEARCH_MINUTES = 1;
 
-/** The research's billing class and, when the model's list prices are known, its cost in USD. */
 export function researchEstimate(facts: ModelSetupFacts, selector: string): { billing: Billing; usd?: number } {
 	const model = facts.models[selector];
 	const billing = billingOf(facts, selector);
@@ -275,7 +214,6 @@ export function researchEstimate(facts: ModelSetupFacts, selector: string): { bi
 	};
 }
 
-/** The models the research may assign: full = non-metered chat models, picked = the picked ones. */
 export function researchPool(
 	options: readonly SetupModelOption[],
 	facts: ModelSetupFacts,
@@ -288,19 +226,12 @@ export function researchPool(
 		.map(option => option.selector);
 }
 
-/** The model "Find more evidence" runs on, and the remembered pick it stands in for when that one is gone. */
 export interface ResearchModelChoice {
 	model: string | undefined;
-	/** True when `model` is the person's remembered pick, not the default role's model. */
 	remembered: boolean;
-	/** The remembered pick no longer offered (signed out, removed); `model` is then the default role's. */
 	unavailable?: string;
 }
 
-/**
- * The research model: the person's remembered pick while it is still one of the offered chat models, else
- * `defaultModel` (what the default role runs on now), naming the pick that went missing.
- */
 export function resolveResearchModel(input: {
 	remembered: string | undefined;
 	defaultModel: string | undefined;
@@ -314,7 +245,6 @@ export function resolveResearchModel(input: {
 	return { model: defaultModel, remembered: false, unavailable: remembered };
 }
 
-/** The research run's request: the pool's models, the chat roles of `get_model_roles`, the model that researches. */
 export function researchRequest(input: {
 	researchModel: string;
 	defaultModel?: string;
@@ -342,9 +272,9 @@ export function researchRequest(input: {
 			},
 		];
 	});
-	const rows = new Set(input.rows.map(row => row.role));
+	const rowIds = new Set(input.rows.map(row => row.role));
 	const roles: ModelSetupRole[] = input.roles
-		.filter(role => role.section === "chat" && rows.has(role.id))
+		.filter(role => role.section === "chat" && rowIds.has(role.id))
 		.map(role => ({ id: role.id, name: role.name, section: role.section }));
 	return {
 		researchModel: input.researchModel,
@@ -355,16 +285,10 @@ export function researchRequest(input: {
 	};
 }
 
-/** A planned row, with the research's reason when its plan named the row's model. */
 export interface ProposalRow extends PlanRow {
 	research?: string;
 }
 
-/**
- * The rules' rows with the research plan laid over them: an assignment replaces its row's model only when the
- * model is in the research pool and a candidate of that role (a role takes no other), and carries the research's
- * reason. Manual and stock rows keep their state; ticking follows the usual default for the new model.
- */
 export function withResearch(
 	rows: readonly PlanRow[],
 	plan: ModelSetupPlan | undefined,
@@ -373,16 +297,15 @@ export function withResearch(
 ): ProposalRow[] {
 	return rows.map(row => {
 		const assignment = plan?.assignments.find(entry => entry.role === row.role);
-		const candidates = roles.find(role => role.id === row.role)?.candidates ?? [];
+		const role = roles.find(entry => entry.id === row.role);
 		if (
 			!assignment ||
 			row.reason.rule === "stock" ||
 			!pool.has(assignment.model) ||
-			!candidates.includes(assignment.model)
+			!(role?.candidates.includes(assignment.model) ?? false)
 		) {
 			return row;
 		}
-		const role = roles.find(entry => entry.id === row.role);
 		const follows = role?.current === undefined && baseSelector(role?.effective) === assignment.model;
 		return {
 			...row,
@@ -394,12 +317,6 @@ export function withResearch(
 	});
 }
 
-// ── The model the advisor runs on (Settings › Agent behavior's advisor row) ────────────────────────────────────
-
-/**
- * The model the advisor runs on: its own role, else — like stock's
- * `ROLE_CONFIGURED_FALLBACK` — the Thinking role when that one is set.
- */
 export function effectiveAdvisorModel(
 	roles: readonly ModelRoleEntry[],
 ): { model: string; via: typeof ADVISOR_ROLE | "slow" } | undefined {
@@ -409,15 +326,12 @@ export function effectiveAdvisorModel(
 	return slow ? { model: slow, via: "slow" } : undefined;
 }
 
-// ── Facts and the apply record ─────────────────────────────────────────────────────────────────────────────────
-
 const OptionalNumber = z.number().optional();
 const FactsSchema = z.object({
 	providers: z.record(
 		z.string(),
 		z.object({
 			billing: z.enum(["subscription", "free", "metered"]),
-			// A basis a newer bridge adds still reads: the reason text falls back to "unknown".
 			basis: z.string().transform(value => value as BillingBasis),
 		}),
 	),
@@ -441,28 +355,23 @@ const FactsSchema = z.object({
 	judgePins: z.array(z.string()),
 });
 
-/** `get_model_setup_facts`' data, or undefined when it is not the contract's shape. */
 export function parseSetupFacts(data: unknown): ModelSetupFacts | undefined {
 	const parsed = FactsSchema.safeParse(data);
 	return parsed.success ? (parsed.data as ModelSetupFacts) : undefined;
 }
 
 export const MODEL_SETUP_PREFS_KEY = "modelSetup";
-/** Prefs key of this computer's own machine; a paired host's record is kept under its device id. */
 const LOCAL_DEVICE = "local";
 
 const AppliedSchema = z.object({
 	at: z.number(),
-	/** Role → the model Momo wrote. */
 	values: z.record(z.string(), z.string()),
-	/** Role → what it held before (null: nothing set). */
 	before: z.record(z.string(), z.string().nullable()),
 });
 export type AppliedSetup = z.infer<typeof AppliedSchema>;
 
 const SetupRecordSchema = z.object({
 	applied: AppliedSchema.optional(),
-	/** `setupSignature` at the last apply: what "new models or accounts" is judged against. */
 	signature: z.string().optional(),
 });
 export type SetupRecord = z.infer<typeof SetupRecordSchema>;
@@ -473,24 +382,17 @@ async function readRecords(): Promise<Record<string, unknown>> {
 	return parsed.success ? parsed.data : {};
 }
 
-/** The apply record of the machine `device` names (absent = this computer). An old or unreadable one reads as nothing. */
 export async function loadSetupRecord(device: string | undefined): Promise<SetupRecord | undefined> {
 	const parsed = SetupRecordSchema.safeParse((await readRecords())[device ?? LOCAL_DEVICE]);
 	if (!parsed.success || (parsed.data.applied === undefined && parsed.data.signature === undefined)) return undefined;
 	return parsed.data;
 }
 
-/** Stores `record` for the machine; undefined removes it. Other machines' records stay. */
 export async function saveSetupRecord(device: string | undefined, record: SetupRecord | undefined): Promise<void> {
 	const { [device ?? LOCAL_DEVICE]: _replaced, ...others } = await readRecords();
 	await window.omp.prefs.set(MODEL_SETUP_PREFS_KEY, record ? { ...others, [device ?? LOCAL_DEVICE]: record } : others);
 }
 
-/**
- * The record after writing `writes`. A role an earlier apply wrote and nobody changed since stays in it (its
- * original `before` too, so Undo returns it to where it was before any setup); a role changed by hand since drops
- * out; the written roles' `before` is what they hold now.
- */
 export function mergeApplied(
 	previous: AppliedSetup | undefined,
 	roles: readonly Pick<ModelRoleEntry, "id" | "model">[],
@@ -517,10 +419,6 @@ export function mergeApplied(
 	return { at, values, before };
 }
 
-/**
- * What Undo does against the roles as they are now: each role Momo wrote and that still holds that model
- * (thinking suffix aside) goes back to what it held; a role changed by hand since, or gone, is left and named.
- */
 export function undoSteps(
 	applied: AppliedSetup,
 	roles: readonly Pick<ModelRoleEntry, "id" | "model">[],
@@ -538,7 +436,21 @@ export function undoSteps(
 	return { restore, skipped };
 }
 
-/** Whether the setup would see something new since the last apply: a record with a signature that differs from now. */
-export function offersNewSetup(record: SetupRecord | undefined, signature: string): boolean {
-	return record?.signature !== undefined && record.signature !== signature;
+export const offersNewSetup = (record: SetupRecord | undefined, signature: string): boolean =>
+	record?.signature !== undefined && record.signature !== signature;
+
+export async function applyRoleWrites(
+	setModelRole: (role: string, model: string | null) => Promise<{ success: boolean }>,
+	writes: readonly { role: string; model: string | null }[],
+): Promise<Array<{ role: string; error: unknown }>> {
+	const failures: Array<{ role: string; error: unknown }> = [];
+	for (const write of writes) {
+		try {
+			const res = await setModelRole(write.role, write.model);
+			if (!res.success) failures.push({ role: write.role, error: res });
+		} catch (error) {
+			failures.push({ role: write.role, error });
+		}
+	}
+	return failures;
 }

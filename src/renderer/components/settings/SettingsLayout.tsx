@@ -1,8 +1,9 @@
 import { ChevronRight } from "lucide-react";
 import { type ReactNode, useId, useState } from "react";
 import { useT } from "../../lib/i18n";
-import { Banner, Button, Switch } from "../common";
-import { SettingRow as SettingsRow } from "../common/SettingRow";
+import { Banner, Button, Input, Select, type SelectOption, Switch } from "../common";
+import { type SettingRowProps, SettingRow as SettingsRow } from "../common/SettingRow";
+import { useDraftText, useMainPreference } from "./shared";
 
 export { SettingsGroup as SettingsSection, SettingsScopeProvider } from "../common/SettingsGroup";
 export { SettingsRow };
@@ -113,6 +114,144 @@ export function SettingsSwitchRow({
 			htmlFor={switchId}
 			id={id}
 			label={label}
+		/>
+	);
+}
+
+export interface SettingsSelectRowProps extends Omit<SettingRowProps, "control" | "htmlFor"> {
+	value: string;
+	onValueChange: (value: string) => void;
+	options: readonly SelectOption[];
+	disabled?: boolean;
+	controlSize?: "sm" | "md" | "lg";
+	selectClassName?: string;
+	extra?: ReactNode;
+}
+
+/** A settings row whose right-column control is a labeled `<Select>`. */
+export function SettingsSelectRow({
+	value,
+	onValueChange,
+	options,
+	disabled,
+	controlSize,
+	selectClassName,
+	extra,
+	...rowProps
+}: SettingsSelectRowProps) {
+	const selectId = useId();
+	const select = (
+		<Select
+			className={selectClassName}
+			controlSize={controlSize}
+			disabled={disabled}
+			id={selectId}
+			onChange={event => onValueChange(event.target.value)}
+			options={options}
+			value={value}
+		/>
+	);
+	return (
+		<SettingsRow
+			{...rowProps}
+			control={
+				extra ? (
+					<span className="flex items-center justify-end gap-2">
+						{extra}
+						{select}
+					</span>
+				) : (
+					select
+				)
+			}
+			htmlFor={selectId}
+		/>
+	);
+}
+
+/** A switch row wired directly to a boolean main-process preference. */
+export function PrefSwitchRow({
+	prefKey,
+	fallback = false,
+	...rowProps
+}: {
+	prefKey: string;
+	fallback?: boolean;
+} & Omit<SettingsSwitchRowProps, "checked" | "onCheckedChange">) {
+	const [checked, setChecked] = useMainPreference(prefKey, fallback);
+	return <SettingsSwitchRow {...rowProps} checked={checked} onCheckedChange={setChecked} />;
+}
+
+/** A settings row whose right-column control is a clamped integer draft input committing on blur/Enter. */
+export function SettingsNumberRow({
+	value,
+	onCommit,
+	min,
+	max,
+	fallback,
+	disabled,
+	controlSize = "sm",
+	inputClassName = "w-24",
+	suffix,
+	inputProps,
+	...rowProps
+}: Omit<SettingRowProps, "control" | "htmlFor"> & {
+	value: number;
+	onCommit: (next: number) => void;
+	min: number;
+	max: number;
+	fallback?: number;
+	disabled?: boolean;
+	controlSize?: "sm" | "md" | "lg";
+	inputClassName?: string;
+	suffix?: ReactNode;
+	inputProps?: Record<string, string | number | boolean | undefined>;
+}) {
+	const inputId = useId();
+	const committed = String(value);
+	const draft = useDraftText(committed, raw => {
+		const trimmed = raw.trim();
+		const parsed = trimmed === "" ? (fallback ?? value) : Number(trimmed);
+		if (!Number.isFinite(parsed)) {
+			draft.setDraft(committed);
+			return;
+		}
+		const clamped = Math.min(max, Math.max(min, Math.round(parsed)));
+		draft.setDraft(String(clamped));
+		if (clamped !== value) onCommit(clamped);
+	});
+	const input = (
+		<Input
+			{...inputProps}
+			className={inputClassName}
+			controlSize={controlSize}
+			disabled={disabled}
+			id={inputId}
+			inputMode="numeric"
+			max={max}
+			min={min}
+			onBlur={draft.onBlur}
+			onChange={event => draft.setDraft(event.target.value)}
+			onFocus={draft.onFocus}
+			onKeyDown={draft.onKeyDown}
+			type="number"
+			value={draft.draft}
+		/>
+	);
+	return (
+		<SettingsRow
+			{...rowProps}
+			control={
+				suffix ? (
+					<span className="flex items-center justify-end gap-2">
+						{input}
+						{suffix}
+					</span>
+				) : (
+					input
+				)
+			}
+			htmlFor={inputId}
 		/>
 	);
 }

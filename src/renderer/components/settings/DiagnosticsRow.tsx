@@ -10,15 +10,11 @@
 import { Check, Copy, Download, ScrollText } from "lucide-react";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { saveFocusedDiagnosticBundle } from "../../lib/diagnostic-bundle";
-import { copyText } from "../../lib/format";
 import { useT } from "../../lib/i18n";
-import { toast } from "../../stores/toast";
 import { useUiStore } from "../../stores/ui";
 import { Button, Card, InlineNotice, MenuButton } from "../common";
 import { SettingsRow } from "./SettingsLayout";
-
-/** How long the Copy button says "Copied". */
-const COPIED_MS = 1500;
+import { useCopyFeedback } from "./shared";
 
 type Report = { state: "loading" } | { state: "ready"; text: string } | { state: "failed"; cause: unknown };
 
@@ -27,7 +23,7 @@ export function DiagnosticsRow() {
 	const previewId = useId();
 	const [open, setOpen] = useState(false);
 	const [report, setReport] = useState<Report>({ state: "loading" });
-	const [copied, setCopied] = useState(false);
+	const clipboard = useCopyFeedback();
 	// A newer read (a reopen, a Retry) wins over one still in flight.
 	const latest = useRef(0);
 
@@ -51,19 +47,6 @@ export function DiagnosticsRow() {
 		};
 	}, [open, load]);
 
-	useEffect(() => {
-		if (!copied) return;
-		const timer = window.setTimeout(() => setCopied(false), COPIED_MS);
-		return () => window.clearTimeout(timer);
-	}, [copied]);
-
-	const copy = (text: string) => {
-		void copyText(text).then(ok => {
-			if (ok) setCopied(true);
-			else toast({ variant: "error", message: t("common.copyFailed") });
-		});
-	};
-
 	return (
 		<SettingsRow
 			compactControl
@@ -74,7 +57,6 @@ export function DiagnosticsRow() {
 						aria-expanded={open}
 						data-diagnostics-toggle
 						onClick={() => {
-							setCopied(false);
 							setOpen(value => !value);
 						}}
 						size="sm"
@@ -150,18 +132,16 @@ export function DiagnosticsRow() {
 							</Card>
 							<div className="flex items-center justify-end gap-2">
 								<Button
-									data-copied={copied || undefined}
+									data-copied={clipboard.copied || undefined}
 									data-diagnostics-copy
-									icon={copied ? <Check /> : <Copy />}
-									onClick={() => copy(report.text)}
+									icon={clipboard.copied ? <Check /> : <Copy />}
+									onClick={() => clipboard.copy(report.text)}
 									size="sm"
 									variant="primary"
 								>
-									{copied ? t("about.diagnosticsCopied") : t("about.diagnosticsCopy")}
+									{clipboard.copied ? t("about.diagnosticsCopied") : t("about.diagnosticsCopy")}
 								</Button>
-								<span aria-live="polite" className="sr-only" role="status">
-									{copied ? t("common.copied") : ""}
-								</span>
+								{clipboard.liveRegion}
 							</div>
 						</>
 					)}
