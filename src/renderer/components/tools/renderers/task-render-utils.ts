@@ -27,6 +27,13 @@ export function formatTaskId(id: string): string {
 	return segments.length < 2 ? id : segments.join(">");
 }
 
+function compareByDurationThenIndex(a: Record<string, unknown>, b: Record<string, unknown>): number {
+	return (
+		(asNumber(a.durationMs) ?? 0) - (asNumber(b.durationMs) ?? 0) ||
+		(asNumber(a.index) ?? 0) - (asNumber(b.index) ?? 0)
+	);
+}
+
 /** Live rows: finished agents first (runtime ascending), unfinished pinned at the bottom in dispatch order. */
 export function orderProgressForDisplay(list: Record<string, unknown>[]): Record<string, unknown>[] {
 	const finished: Record<string, unknown>[] = [];
@@ -35,21 +42,13 @@ export function orderProgressForDisplay(list: Record<string, unknown>[]): Record
 		const status = asString(row.status);
 		(status === "pending" || status === "running" ? unfinished : finished).push(row);
 	}
-	finished.sort(
-		(a, b) =>
-			(asNumber(a.durationMs) ?? 0) - (asNumber(b.durationMs) ?? 0) ||
-			(asNumber(a.index) ?? 0) - (asNumber(b.index) ?? 0),
-	);
+	finished.sort(compareByDurationThenIndex);
 	return finished.concat(unfinished);
 }
 
 /** Finalized rows: runtime ascending, tie-break dispatch index. */
 export function orderResultsForDisplay(list: Record<string, unknown>[]): Record<string, unknown>[] {
-	return [...list].sort(
-		(a, b) =>
-			(asNumber(a.durationMs) ?? 0) - (asNumber(b.durationMs) ?? 0) ||
-			(asNumber(a.index) ?? 0) - (asNumber(b.index) ?? 0),
-	);
+	return [...list].sort(compareByDurationThenIndex);
 }
 
 export function extractMissingYieldWarning(output: string): { warning?: string; rest: string } {
@@ -208,9 +207,3 @@ export function extractReviewResult(items: RenderYieldItem[]): ReviewResult | un
 			.filter((f): f is ReviewFinding => f != null),
 	};
 }
-
-// ---------------------------------------------------------------------------
-// Shared row fragments
-// ---------------------------------------------------------------------------
-
-/** Dim `⟨agent⟩`-style badge for a non-default agent type. */

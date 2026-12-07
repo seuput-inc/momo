@@ -20,6 +20,7 @@
 import * as fs from "node:fs";
 import path from "node:path";
 import { ACCOUNTS_CHANGED, ipcBackendsEqual, ORCHESTRATION_CHANGED } from "../shared/account-channels";
+import { type AccountRotationMode, parseAccountRotationPref } from "../shared/account-rotation";
 import {
 	type AccountModelDescriptor,
 	type AccountsListResponse,
@@ -39,6 +40,7 @@ import {
 	roleModels,
 	type WorkerRoute,
 } from "../shared/orchestration";
+import type { UsageEntry, UsageOverview, UsageWindowInfo } from "../shared/usage-overview";
 import type { ResolvedAccountSelection } from "./tab-account-selection";
 
 export type UsageRotationDecision =
@@ -59,6 +61,7 @@ interface SubscribeSnapshot {
 	coreInstanceId?: string;
 	accounts: AccountsListResponse;
 	orchestration: OrchestrationGetResponse;
+	usage?: UsageOverview;
 	accountsError?: string | null;
 	orchestrationError?: string | null;
 }
@@ -89,7 +92,11 @@ export interface AccountsStoreInitOptions {
 export function classifyFallbackTrigger(code?: string, message?: string): FallbackTrigger | undefined {
 	const text = `${code ?? ""} ${message ?? ""}`.toLowerCase();
 	if (/rate[_ -]?limit|429|too many requests/.test(text)) return "rate_limit";
-	if (/quota|usage[_ -]?limit|(?:plan|session|weekly) limit|insufficient[_ -]?quota|billing|credit/.test(text))
+	if (
+		/quota|usage[_ -]?limit|(?:plan|session|weekly) limit|insufficient[_ -]?quota|resource[_ -]?exhausted|billing|credit/.test(
+			text,
+		)
+	)
 		return "quota_exhausted";
 	if (/auth|unauthori[sz]ed|401|403|invalid[_ -]?api[_ -]?key|(?:token|session)\s*expired/.test(text))
 		return "auth_error";
@@ -143,6 +150,11 @@ export class AccountsCoreBridge {
 	#pendingClearFastHelper = false;
 	#broadcast?: (channel: string, data: unknown) => void;
 	#onAccountInvalidated?: (accountId: string, reason: "disabled" | "removed") => void;
+	#onRotationStrategyChanged?: (mode: AccountRotationMode) => void;
+	#usageOverview: UsageOverview | null = null;
+	#rotationMode: AccountRotationMode = "quota";
+	#evenLastUsed = new Map<string, number>();
+	#evenCounter = 0;
 	#offs: Array<() => void> = [];
 
 	constructor(userDataDir: string, options?: { momoRolesFile?: string }) {
@@ -211,6 +223,22 @@ export class AccountsCoreBridge {
 
 	setOnAccountInvalidated(fn: (accountId: string, reason: "disabled" | "removed") => void): void {
 		this.#onAccountInvalidated = fn;
+	}
+
+	setOnRotationStrategyChanged(fn: (mode: AccountRotationMode) => void): void {
+		this.#onRotationStrategyChanged = fn;
+	}
+
+	setRotationMode(mode: AccountRotationMode): void {
+		this.#rotationMode = parseAccountRotationPref(mode);
+	}
+
+	getRotationMode(): AccountRotationMode {
+		return this.#rotationMode;
+	}
+
+	applyUsageSnapshotForTest(overview: UsageOverview | null): void {
+		this.#usageOverview = overview;
 	}
 
 	/**
@@ -413,6 +441,14 @@ export class AccountsCoreBridge {
 				if (this.#synced && !isNewOrchInstance && nextRev < this.#orchestrationRevision) return;
 				if (nextInstance) this.#orchestrationCoreInstanceId = nextInstance;
 				this.#orchestration = data.config;
+				const rawStrategy = data.config.rotationStrategy as string | undefined;
+				if (rawStrategy === "quota" || rawStrategy === "drain" || rawStrategy === "even") {
+					const nextMode = parseAccountRotationPref(rawStrategy);
+					if (nextMode !== this.#rotationMode) {
+						this.#rotationMode = nextMode;
+						this.#onRotationStrategyChanged?.(nextMode);
+					}
+				}
 				this.#orchestrationRevision = nextRev;
 				this.#lastLiveOrchestrationEpoch = this.#coreEpoch;
 				this.#orchestrationError = null;
@@ -420,6 +456,12 @@ export class AccountsCoreBridge {
 				this.#synced = true;
 				this.#syncRoleFile(true);
 				this.#broadcast?.(ORCHESTRATION_CHANGED, this.getOrchestration());
+			}),
+			coreClient.on("usage.changed", raw => {
+				const data = raw as unknown as UsageOverview;
+				if (data && Array.isArray(data.entries)) {
+					this.#usageOverview = data;
+				}
 			}),
 			coreClient.on("ready", () => {
 				// R5/R6/R7 P1-10 & P2-12/P2-14: Re-subscribe with a fresh epoch; if Rust Core respawned with
@@ -481,6 +523,13 @@ export class AccountsCoreBridge {
 				const canReset = (allowRevisionReset || isNewOrchInstance) && this.#lastLiveOrchestrationEpoch !== epoch;
 				if (canReset || !this.#synced || nextRev >= this.#orchestrationRevision) {
 					this.#orchestration = result.orchestration.config;
+					const rawStrategy = result.orchestration.config.rotationStrategy as string | undefined;
+					if (rawStrategy === "quota" || rawStrategy === "drain" || rawStrategy === "even") {
+						const parsed = parseAccountRotationPref(rawStrategy);
+						if (nextRev > 0 || parsed === "drain") {
+							this.#rotationMode = parsed;
+						}
+					}
 					this.#orchestrationRevision = nextRev;
 					if (nextInstance) this.#orchestrationCoreInstanceId = nextInstance;
 					orchUpdated = true;
@@ -496,6 +545,9 @@ export class AccountsCoreBridge {
 			// R8 P2-13: On a genuine Core restart (new `coreInstanceId`), broadcast fresh snapshots
 			// carrying the new `coreInstanceId` so open Renderer windows immediately reset their
 			// monotonic revision ceilings and accept `rev 0`!
+			if (result?.usage && Array.isArray(result.usage.entries)) {
+				this.#usageOverview = result.usage;
+			}
 			if (isNewAccountsInstance && accountsUpdated) {
 				this.#broadcast?.(ACCOUNTS_CHANGED, this.list());
 			}
@@ -558,6 +610,10 @@ export class AccountsCoreBridge {
 		if (orchestration) {
 			this.#orchestration = orchestration.config;
 			this.#orchestrationRevision = orchestration.revision;
+			const rawStrategy = orchestration.config.rotationStrategy as string | undefined;
+			if (rawStrategy === "quota" || rawStrategy === "drain" || rawStrategy === "even") {
+				this.#rotationMode = parseAccountRotationPref(rawStrategy);
+			}
 		}
 		this.#synced = true;
 	}
@@ -600,9 +656,19 @@ export class AccountsCoreBridge {
 		accountId: string,
 		provider?: string | null,
 		error?: Record<string, unknown>,
+		options?: {
+			model?: string | null;
+			phase?: "spawn" | "turn_start" | "error";
+			strategy?: AccountRotationMode;
+			excludeAccountIds?: string[];
+		},
 	) {
-		const decision = (await core.call<UsageRotationDecision>("usage.rotation", { accountId, provider, error }))
-			.result;
+		const params: Record<string, unknown> = { accountId, provider, error };
+		if (options?.model) params.model = options.model;
+		if (options?.phase) params.phase = options.phase;
+		if (options?.strategy) params.strategy = options.strategy;
+		if (options?.excludeAccountIds?.length) params.excludeAccountIds = options.excludeAccountIds;
+		const decision = (await core.call<UsageRotationDecision>("usage.rotation", params)).result;
 		if (decision.action !== "switch") return decision;
 		const account = this.getAccount(decision.accountId);
 		// A previous core's wire label can still be its stored name. Resolve it from the current
@@ -718,21 +784,224 @@ export class AccountsCoreBridge {
 		];
 	}
 
+	/** Identifies Antigravity's Gemini vs Claude/GPT quota pool for a model id. */
+	#antigravityPool(modelId?: string | null): "gemini" | "claude_gpt" | null {
+		const lower = modelId?.trim().toLowerCase() ?? "";
+		if (!lower) return null;
+		if (lower.includes("gemini")) return "gemini";
+		if (
+			lower.includes("claude") ||
+			lower.includes("gpt") ||
+			lower.includes("sonnet") ||
+			lower.includes("opus") ||
+			lower.includes("haiku") ||
+			lower.includes("fable") ||
+			lower.includes("codex") ||
+			/^o[134]/.test(lower)
+		) {
+			return "claude_gpt";
+		}
+		return null;
+	}
+
+	#entryFor(accountId: string, subProvider?: string | null): UsageEntry | undefined {
+		const entries = this.#usageOverview?.entries;
+		if (!entries?.length) return undefined;
+		const own = entries.filter(e => e.accountId === accountId);
+		if (!own.length) return undefined;
+		if (subProvider) {
+			const scoped = own.filter(e => e.provider === subProvider);
+			if (scoped.length) return scoped.find(e => e.active) ?? scoped[0];
+		}
+		return own.find(e => e.active) ?? own[0];
+	}
+
+	#relevantWindows(entry: UsageEntry, modelId?: string | null): UsageWindowInfo[] {
+		const whole = entry.windows.filter(w => w.kind !== "model");
+		if (
+			entry.backend.kind === "provider_cli" &&
+			entry.backend.provider === "antigravity" &&
+			whole.some(w => Boolean(w.group))
+		) {
+			const pool = this.#antigravityPool(modelId);
+			if (pool) {
+				const scoped = whole.filter(w => {
+					if (!w.group) return true;
+					const g = w.group.toLowerCase();
+					return pool === "gemini"
+						? g.includes("gemini")
+						: g.includes("claude") || g.includes("gpt") || g.includes("3p") || !g.includes("gemini");
+				});
+				if (scoped.length) return scoped;
+			}
+		}
+		return whole;
+	}
+
+	#windowDurationMs(w: UsageWindowInfo): number {
+		const HOUR = 60 * 60 * 1000;
+		if (w.durationMs && w.durationMs > 0) return w.durationMs;
+		switch (w.kind) {
+			case "five_hour":
+				return 5 * HOUR;
+			case "daily":
+				return 24 * HOUR;
+			case "weekly":
+			case "model":
+				return 7 * 24 * HOUR;
+			case "monthly":
+				return 30 * 24 * HOUR;
+			default:
+				return 5 * HOUR;
+		}
+	}
+
+	#isExhausted(accountId: string, modelId?: string | null, subProvider?: string | null, now = Date.now()): boolean {
+		const entry = this.#entryFor(accountId, subProvider);
+		if (!entry) return false;
+		if (entry.state.state === "auth_expired" || entry.state.state === "refresh_failed") return true;
+		if (entry.cooldownUntilMs && entry.cooldownUntilMs > now) return true;
+		const STALE_EXHAUSTED_MS = 30 * 60 * 1000;
+		return this.#relevantWindows(entry, modelId).some(w => {
+			if (w.resetsAtMs && w.resetsAtMs <= now) return false;
+			const atCap = w.status === "exhausted" || (w.used !== undefined && w.used >= 1.0);
+			if (!atCap) return false;
+			if (!w.resetsAtMs && entry.fetchedAtMs && now - entry.fetchedAtMs >= STALE_EXHAUSTED_MS) return false;
+			return true;
+		});
+	}
+
+	#quotaRank(
+		accountId: string,
+		modelId?: string | null,
+		subProvider?: string | null,
+		now = Date.now(),
+	): { band: number; score: number; headroom: number } {
+		const entry = this.#entryFor(accountId, subProvider);
+		if (entry?.state.state !== "ok") return { band: 2, score: 0, headroom: 0 };
+		const STALE_EXHAUSTED_MS = 30 * 60 * 1000;
+		const windows = this.#relevantWindows(entry, modelId).filter(w => {
+			if (w.used === undefined) return false;
+			const atCap = w.status === "exhausted" || w.used >= 1.0;
+			if (atCap && !w.resetsAtMs && entry.fetchedAtMs && now - entry.fetchedAtMs >= STALE_EXHAUSTED_MS) {
+				return false;
+			}
+			return true;
+		});
+		if (!windows.length) return { band: 2, score: 0, headroom: 0 };
+		let isHot = false;
+		let shortDrain: number | undefined;
+		let longDrain: number | undefined;
+		let otherDrain: number | undefined;
+		let maxUsed = 0;
+		for (const w of windows) {
+			const expired = Boolean(w.resetsAtMs && w.resetsAtMs <= now);
+			const used = expired ? 0 : Math.min(1, Math.max(0, w.used ?? 0));
+			if (w.kind === "five_hour" && used >= 0.85) isHot = true;
+			maxUsed = Math.max(maxUsed, used);
+			const remaining = Math.max(0, 1 - used);
+			const durMs = Math.max(60_000, this.#windowDurationMs(w));
+			const leftMs = w.resetsAtMs && w.resetsAtMs > now ? Math.max(60_000, w.resetsAtMs - now) : durMs;
+			const drain = remaining * (durMs / leftMs);
+			if (w.kind === "five_hour") shortDrain = shortDrain === undefined ? drain : Math.max(shortDrain, drain);
+			else if (w.kind === "daily" || w.kind === "weekly" || w.kind === "monthly")
+				longDrain = longDrain === undefined ? drain : Math.max(longDrain, drain);
+			else otherDrain = otherDrain === undefined ? drain : Math.max(otherDrain, drain);
+		}
+		const score =
+			longDrain !== undefined && shortDrain !== undefined
+				? 0.7 * longDrain + 0.3 * shortDrain
+				: (longDrain ?? shortDrain ?? otherDrain ?? 0);
+		return { band: isHot ? 1 : 0, score, headroom: Math.max(0, 1 - maxUsed) };
+	}
+
+	/**
+	 * Spreads new session and worker assignments across healthy sibling accounts of the same
+	 * backend and endpoint according to the active rotation mode (`quota` or `drain`), automatically
+	 * skipping exhausted and cooled-down accounts before hitting 100%.
+	 */
+	#rotateSiblingSelection(base: ResolvedAccountSelection, recordAssignment: boolean): ResolvedAccountSelection {
+		const origAccount = this.getAccount(base.accountId);
+		if (!origAccount) return base;
+		const siblings = this.#accounts.filter(
+			account =>
+				this.#isUsable(account.id) &&
+				ipcBackendsEqual(account.backend, base.backend) &&
+				(account.customBaseUrl ?? null) === (origAccount.customBaseUrl ?? null),
+		);
+		if (siblings.length <= 1) return base;
+		const now = Date.now();
+		const available = siblings.filter(account => !this.#isExhausted(account.id, base.modelId, base.subProvider, now));
+		if (!available.length) return base;
+
+		// Drain mode: keep using the current account while it is not exhausted or cooled down.
+		if (this.#rotationMode === "drain" && available.some(account => account.id === base.accountId)) {
+			return base;
+		}
+
+		// Quota mode (or Drain mode when the current account is exhausted/cooled down):
+		// rank available siblings by imminent reset and remaining headroom.
+		const anySignal = siblings.some(account => {
+			const entry = this.#entryFor(account.id, base.subProvider);
+			return Boolean(
+				entry &&
+					(entry.state.state === "ok" ||
+						(entry.cooldownUntilMs && entry.cooldownUntilMs > now) ||
+						entry.state.state === "auth_expired" ||
+						entry.state.state === "refresh_failed"),
+			);
+		});
+		if (this.#rotationMode === "quota" && !anySignal) return base;
+		const ranked = [...available].sort((a, b) => {
+			const ra = this.#quotaRank(a.id, base.modelId, base.subProvider, now);
+			const rb = this.#quotaRank(b.id, base.modelId, base.subProvider, now);
+			if (ra.band !== rb.band) return ra.band - rb.band;
+			if (rb.score !== ra.score) return rb.score - ra.score;
+			if (rb.headroom !== ra.headroom) return rb.headroom - ra.headroom;
+			const la = this.#evenLastUsed.get(a.id) ?? 0;
+			const lb = this.#evenLastUsed.get(b.id) ?? 0;
+			if (la !== lb) return la - lb;
+			if (a.id === base.accountId) return -1;
+			if (b.id === base.accountId) return 1;
+			return a.id.localeCompare(b.id);
+		});
+		const winner = ranked[0] ?? origAccount;
+		if (recordAssignment) this.#evenLastUsed.set(winner.id, ++this.#evenCounter);
+		if (winner.id === base.accountId) return base;
+		const modelSupported =
+			!base.modelId ||
+			winner.cachedModels.length === 0 ||
+			winner.cachedModels.some(m => modelAnswersTo(m, base.modelId));
+		const resolved = this.resolveAccountSelection({
+			accountId: winner.id,
+			modelId: modelSupported ? base.modelId : undefined,
+			subProvider: base.subProvider,
+		});
+		if (!resolved) return base;
+		return {
+			...resolved,
+			...(base.speed ? { speed: base.speed } : {}),
+			...(base.effort ? { effort: base.effort } : {}),
+		};
+	}
+
 	/**
 	 * Resolved Coordinator default selection for new local tabs (`orchestration.defaultCoordinator` or first enabled
 	 * account). A coordinator whose sign-in expired or account is unusable is skipped for the first usable default
 	 * fallback candidate, then another usable account of its backend, then any usable account; it stays only when
-	 * nothing else is usable.
+	 * nothing else is usable. Healthy sibling accounts rotate according to the active rotation mode (`quota`/`even`).
 	 */
 	defaultCoordinatorSelection(): ResolvedAccountSelection | undefined {
 		const coordRef = this.#orchestration.defaultCoordinator;
 		const coordinator = coordRef && this.resolveAccountSelection(coordRef);
 		if (coordRef && coordinator) {
-			if (this.#isUsable(coordinator.accountId)) return withRoleOptions(coordinator, coordRef);
+			if (this.#isUsable(coordinator.accountId)) {
+				return this.#rotateSiblingSelection(withRoleOptions(coordinator, coordRef), true);
+			}
 			const fallback = this.#resolveRefs(this.#orchestration.fallback.defaultChain).find(candidate =>
 				this.#isUsable(candidate.accountId),
 			);
-			if (fallback) return fallback;
+			if (fallback) return this.#rotateSiblingSelection(fallback, true);
 		}
 		const usable = this.#enabledSignedInFirst().filter(account => this.#isUsable(account.id));
 		const sameBackend = coordinator && usable.find(account => ipcBackendsEqual(account.backend, coordinator.backend));
@@ -740,10 +1009,14 @@ export class AccountsCoreBridge {
 			const modelId = sameBackend.cachedModels.some(model => modelAnswersTo(model, coordinator.modelId))
 				? coordinator.modelId
 				: undefined;
-			return this.resolveAccountSelection({ accountId: sameBackend.id, modelId });
+			const resolved = this.resolveAccountSelection({ accountId: sameBackend.id, modelId });
+			return resolved ? this.#rotateSiblingSelection(resolved, true) : undefined;
 		}
 		const first = usable[0];
-		if (first) return this.resolveAccountSelection({ accountId: first.id });
+		if (first) {
+			const resolved = this.resolveAccountSelection({ accountId: first.id });
+			return resolved ? this.#rotateSiblingSelection(resolved, true) : undefined;
+		}
 		if (coordRef && coordinator) return withRoleOptions(coordinator, coordRef);
 		const any = this.#accounts.find(account => account.enabled);
 		return any ? this.resolveAccountSelection({ accountId: any.id }) : undefined;
@@ -847,7 +1120,33 @@ export class AccountsCoreBridge {
 
 	workerSelection({ role, slot, parent }: WorkerRoute): ResolvedAccountSelection | undefined {
 		const pool = role ? this.#rolePool(role) : [];
-		if (pool.length) return pool[slot % pool.length];
+		if (pool.length) {
+			const now = Date.now();
+			const healthy = pool.filter(c => !this.#isExhausted(c.accountId, c.modelId, c.subProvider, now));
+			if (healthy.length === 1) {
+				return this.#rotateSiblingSelection(healthy[0], true);
+			}
+			if (healthy.length > 1) {
+				if (this.#rotationMode === "quota") {
+					const anyMeasured = healthy.some(
+						c => this.#quotaRank(c.accountId, c.modelId, c.subProvider, now).band < 2,
+					);
+					if (anyMeasured) {
+						const ranked = [...healthy].sort((a, b) => {
+							const ra = this.#quotaRank(a.accountId, a.modelId, a.subProvider, now);
+							const rb = this.#quotaRank(b.accountId, b.modelId, b.subProvider, now);
+							if (ra.band !== rb.band) return ra.band - rb.band;
+							if (rb.score !== ra.score) return rb.score - ra.score;
+							return rb.headroom - ra.headroom;
+						});
+						return ranked[0];
+					}
+				}
+				return healthy[slot % healthy.length];
+			}
+			// All explicit pool entries are exhausted: try a healthy sibling of the slotted entry's backend.
+			return this.#rotateSiblingSelection(pool[slot % pool.length], true);
+		}
 		if (parent) {
 			const backendAccounts = this.#accounts.filter(a => a.enabled && ipcBackendsEqual(a.backend, parent.backend));
 			// The parent's backend on an account still usable (ready & signed in); if every one of that backend is
@@ -860,7 +1159,7 @@ export class AccountsCoreBridge {
 			if (!account) return backendAccounts.length ? this.defaultCoordinatorSelection() : undefined;
 			const ref = { ...parent, accountId: account.id };
 			const resolved = this.resolveAccountSelection(ref);
-			return resolved && withRoleOptions(resolved, ref);
+			return resolved && this.#rotateSiblingSelection(withRoleOptions(resolved, ref), true);
 		}
 		return this.defaultCoordinatorSelection();
 	}

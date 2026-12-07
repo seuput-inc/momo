@@ -762,6 +762,24 @@ pub struct ModelInfo {
     pub account_id: Option<String>,
 }
 
+/// Active turn phase reported by non-OMP `get_state` (`turnState.phase`).
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TurnStateBrief {
+    #[serde(default)]
+    pub phase: Option<String>,
+}
+
+/// Currently executing or streaming tool call reported by `get_state` (`activeTool`).
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActiveToolBrief {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub arguments: Value,
+}
+
 /// `get_state {brief: true}`'s answer (`RpcSessionState`), the fields the service reads.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -778,6 +796,10 @@ pub struct SessionStateInfo {
     pub todo_phases: Vec<TodoPhase>,
     #[serde(default)]
     pub queued_message_count: Option<f64>,
+    #[serde(default)]
+    pub turn_state: Option<TurnStateBrief>,
+    #[serde(default)]
+    pub active_tool: Option<ActiveToolBrief>,
 }
 
 // ---- summaries --------------------------------------------------------------------------------------------------
@@ -1942,10 +1964,11 @@ pub enum Tool {
     Bot,
     Item,
     Room,
+    A2ui,
 }
 
 impl Tool {
-    pub const ALL: [Tool; 19] = [
+    pub const ALL: [Tool; 20] = [
         Tool::List,
         Tool::Open,
         Tool::Send,
@@ -1965,6 +1988,7 @@ impl Tool {
         Tool::Bot,
         Tool::Item,
         Tool::Room,
+        Tool::A2ui,
     ];
 
     pub fn name(self) -> &'static str {
@@ -1988,6 +2012,7 @@ impl Tool {
             Tool::Bot => "momo_bot",
             Tool::Item => "momo_item",
             Tool::Room => "momo_room",
+            Tool::A2ui => "momo_a2ui",
         }
     }
 

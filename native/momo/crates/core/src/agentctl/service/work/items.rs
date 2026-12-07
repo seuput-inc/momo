@@ -250,11 +250,71 @@ fn stale_at(item: &ItemRecord, days: f64, working: bool) -> Option<f64> {
     Some(start + days * factor * DAY_MS)
 }
 
-/// The tab holding an item's session link: by its tab id, or by its session file on this computer.
+/// The tab holding an item's session link: by its tab id (including pre-relaunch `former_ids`), or by its session file
+/// on this computer.
 pub(super) fn link_tab<'a>(state: &'a HostState, target: &str) -> Option<&'a ControlTab> {
     state.tabs.iter().find(|tab| {
         tab.tab_id == target
+            || tab.former_ids.iter().any(|id| id == target)
             || (tab.device.is_none() && tab.session_path.as_deref() == Some(target))
+    })
+}
+
+/// The tab currently executing `item`'s managed `work` assignment (matching `device`, `accepted_tab`/`former_ids`, or
+/// promoted `work.session`), if any.
+pub(super) fn work_tab<'a>(state: &'a HostState, work: &ItemWork) -> Option<&'a ControlTab> {
+    if work.released {
+        return None;
+    }
+    state.tabs.iter().find(|tab| {
+        tab.device == work.device
+            && !tab.viewing
+            && (work
+                .accepted_tab
+                .as_ref()
+                .is_some_and(|id| id == &tab.tab_id || tab.former_ids.contains(id))
+                || work
+                    .session
+                    .as_ref()
+                    .is_some_and(|path| tab.session_path.as_ref() == Some(path)))
+    })
+}
+
+/// The live busy tab currently working on `item`: prefers the newest running `session` link, and falls back to the
+/// item's active `work` assignment so a worker whose native session id promoted from `momo-pending-*` never drops out
+/// of `botHome` or `itemsLive`.
+pub(super) fn item_live_tab<'a>(
+    state: &'a HostState,
+    item: &ItemRecord,
+) -> Option<(String, &'a ControlTab)> {
+    if let Some(found) = item
+        .links
+        .iter()
+        .rev()
+        .filter(|link| link.kind == "session")
+        .filter_map(|link| {
+            let tab = link_tab(state, &link.target)?;
+            tab.busy.then(|| {
+                let session = tab
+                    .session_path
+                    .clone()
+                    .filter(|path| !path.is_empty())
+                    .unwrap_or_else(|| link.target.clone());
+                (session, tab)
+            })
+        })
+        .next()
+    {
+        return Some(found);
+    }
+    let tab = item.work.as_ref().and_then(|work| work_tab(state, work))?;
+    tab.busy.then(|| {
+        let session = tab
+            .session_path
+            .clone()
+            .filter(|path| !path.is_empty())
+            .unwrap_or_else(|| tab.tab_id.clone());
+        (session, tab)
     })
 }
 
@@ -288,6 +348,16 @@ pub(super) fn read_facts(
         };
         working |= matches!(status, "working" | "waiting");
         session(index, status);
+    }
+    if !working
+        && let Some(tab) = item.work.as_ref().and_then(|work| work_tab(state, work))
+    {
+        if let Some(retry) = tab.scheduled_retry.as_ref().filter(|retry| retry.limit) {
+            earliest = earliest.min(retry.at);
+        } else {
+            all_limited = false;
+        }
+        working |= matches!(session_state(tab), "working" | "waiting");
     }
     let stale = bot.and_then(|bot| stale_at(item, bot.stale_days?, working));
     let limit = (all_limited && earliest.is_finite()).then(|| iso(earliest.max(0.0) as u64));
@@ -431,7 +501,8 @@ impl AgentControl {
     }
 
     /// Session links that name a tab name its session file once the tab has one (a child an item's session open made
-    /// before its first message was written). Whether anything changed.
+    /// before its first message was written), and any stale `momo-pending-*` link whose managed worker already promoted
+    /// to its real native session id heals to that id. Whether anything changed.
     pub(crate) fn settle_item_links(&self, state: &HostState) -> bool {
         let mut items = self.items();
         let resolved = state.tabs.iter().filter_map(|tab| {
@@ -439,9 +510,6 @@ impl AgentControl {
             (!path.is_empty() && path != tab.tab_id).then_some((tab.tab_id.as_str(), path))
         });
         let ids = items.linking(resolved.clone().map(|(id, _)| id), self.now());
-        if ids.is_empty() {
-            return false;
-        }
         let paths: HashMap<_, _> = resolved.collect();
         let mut changed = false;
         for id in ids {
@@ -456,6 +524,58 @@ impl AgentControl {
             }) {
                 Ok(item) => changed |= item.is_some(),
                 Err(error) => eprintln!("[items] could not settle link for {id}: {error}"),
+            }
+        }
+        // Heal open items whose session link is still a provisional `momo-pending-*` placeholder (or pre-relaunch tab
+        // id) while their active managed `work` already holds the promoted native session id.
+        let heals: Vec<(String, String)> = items
+            .all_open()
+            .filter_map(|item| {
+                let work = item
+                    .work
+                    .as_ref()
+                    .filter(|w| !w.released && w.device.is_none())?;
+                let live_path = Self::local_worker_tab(state, work)
+                    .and_then(|tab| tab.session_path.as_deref())
+                    .or(work.session.as_deref())
+                    .filter(|path| {
+                        !path.is_empty() && !crate::agent::journal::is_pending_native_id(path)
+                    })?;
+                let stale = item.links.iter().any(|link| {
+                    link.kind == "session"
+                        && link.target != live_path
+                        && (crate::agent::journal::is_pending_native_id(&link.target)
+                            || work.accepted_tab.as_deref() == Some(link.target.as_str()))
+                });
+                stale.then(|| (item.id.clone(), live_path.to_owned()))
+            })
+            .collect();
+        for (id, live_path) in heals {
+            match items.change(&id, |item| {
+                let accepted = item.work.as_ref().and_then(|w| w.accepted_tab.clone());
+                let already = item
+                    .links
+                    .iter()
+                    .any(|link| link.kind == "session" && link.target == live_path);
+                if already {
+                    item.links.retain(|link| {
+                        !(link.kind == "session"
+                            && (crate::agent::journal::is_pending_native_id(&link.target)
+                                || accepted.as_deref() == Some(link.target.as_str())))
+                    });
+                } else {
+                    for link in &mut item.links {
+                        if link.kind == "session"
+                            && (crate::agent::journal::is_pending_native_id(&link.target)
+                                || accepted.as_deref() == Some(link.target.as_str()))
+                        {
+                            live_path.clone_into(&mut link.target);
+                        }
+                    }
+                }
+            }) {
+                Ok(item) => changed |= item.is_some(),
+                Err(error) => eprintln!("[items] could not heal pending link for {id}: {error}"),
             }
         }
         changed
@@ -1113,49 +1233,36 @@ impl AgentControl {
         }
     }
 
-    /// Items `done` just finished: each open item that waits for one of them hears in its chat that it can start now
-    /// (a turn, as a routine's wake-up starts one; the mail id is the pair, so a repeat is one mail).
+    /// Items whose `after` predecessor just finished can start: their bot's chat is told in one mail per chat however
+    /// many came free, with the host's free worker slots, and only while the host has one free and its memory is not
+    /// pressed; otherwise the wake waits in the host queue and goes, bot by bot, when a slot frees
+    /// (`sessions::queue`).
     pub(crate) async fn successors_ready(&self, done: &[String]) {
         if done.is_empty() {
             return;
         }
-        let ready: Vec<(String, Mail)> = {
+        let mut ready: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+        {
             let store = self.items();
             let now = self.now();
-            store
-                .visible(now)
-                .filter(|item| item.is_open())
-                .filter_map(|item| {
-                    let first = store.get(item.after.as_deref()?)?;
-                    if !done.contains(&first.id) || waits_for(&store, item).is_some() {
-                        return None;
-                    }
-                    let text = format!(
-                        "Item #{} “{}” can start now: #{} “{}” is done.",
-                        item.number, item.title, first.number, first.title
-                    );
-                    let mut mail = Mail::new(
-                        &format!("item-ready-{}-{}", item.id, first.id),
-                        "momo",
-                        "Momo",
-                        "",
-                        MailKind::Note,
-                        &text,
-                        now,
-                    );
-                    mail.instruction = Some(
-                        "Start its work now if nothing else holds it (momo_session_open with its item).".to_owned(),
-                    );
-                    Some((item.session.clone(), mail))
-                })
-                .collect()
-        };
-        for (session, mail) in ready {
-            self.mail_session(&session, mail, true).await;
+            for item in store.visible(now).filter(|item| item.is_open()) {
+                let Some(first) = item.after.as_deref().and_then(|first| store.get(first)) else {
+                    continue;
+                };
+                if done.contains(&first.id) && waits_for(&store, item).is_none() {
+                    ready
+                        .entry(item.session.clone())
+                        .or_default()
+                        .push(item.id.clone());
+                }
+            }
+        }
+        for (session, items) in ready {
+            self.wake_ready(&session, items).await;
         }
     }
 
-    fn items_changed(&self, context: bool) {
+    pub(crate) fn items_changed(&self, context: bool) {
         self.items_v2_changed(false, context);
         self.legacy_bots_changed();
         if context {

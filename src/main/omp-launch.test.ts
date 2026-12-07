@@ -40,7 +40,7 @@ const FULL: OmpLaunch = {
 		autoTitle: { enabled: true, evolve: true, suppressed: false },
 		judgeAssist: false,
 		delegation: "swarm",
-		accountRotation: "even",
+		accountRotation: "drain",
 		accountRotationLedger: "/ud/rotation.json",
 		creditSpend: false,
 		momoRolesFile: "/ud/roles.json",

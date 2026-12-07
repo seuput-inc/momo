@@ -2092,7 +2092,10 @@ it("selects a fresh lane's registered account before launch and publishes the la
 				],
 			});
 		}
-		expect(await bridge.quotaDecision(core, current, "anthropic")).toEqual({ action: "stay" });
+		expect(await bridge.quotaDecision(core, current, "anthropic")).toMatchObject({
+			action: "switch",
+			accountId: next,
+		});
 		const desktop = { caller: { key: "w1", window: 1, connId: null, deviceId: null }, dir: "invoke" };
 		const readPolicy = () =>
 			core.call<{ value: { config: OrchestrationConfig; revision: number } }>("ipc.call", {
@@ -2101,15 +2104,22 @@ it("selects a fresh lane's registered account before launch and publishes the la
 				args: [],
 			});
 		const before = (await readPolicy()).result.value;
+		expect(before.config.rotateOnUsageLimit).toBe(true);
 		const saved = await core.call("ipc.call", {
 			...desktop,
 			channel: "orchestration:update",
-			args: [{ config: { ...before.config, rotateOnUsageLimit: true }, expectedRevision: before.revision }],
+			args: [
+				{
+					config: { ...before.config, rotateOnUsageLimit: false, rotationStrategy: "drain" },
+					expectedRevision: before.revision,
+				},
+			],
 		});
 		expect(saved.result).toMatchObject({ value: { ok: true } });
 		await core.stop();
 		await core.call("ipc.start", { policy: IPC_POLICY, userData: dir });
 		expect((await readPolicy()).result.value.config.rotateOnUsageLimit).toBe(true);
+		expect((await readPolicy()).result.value.config.rotationStrategy).toBe("drain");
 		expect(await bridge.quotaDecision(core, current, "anthropic")).toMatchObject({
 			action: "switch",
 			accountId: next,
@@ -2137,4 +2147,284 @@ it("selects a fresh lane's registered account before launch and publishes the la
 		await core.stop();
 		vi.unstubAllEnvs();
 	}
+});
+
+describe("AccountsCoreBridge new-session & worker rotation (quota / drain / Antigravity pools)", () => {
+	const HOUR = 60 * 60 * 1000;
+	const DAY = 24 * HOUR;
+	const claudeBackend = { kind: "provider_cli" as const, provider: "claude_code" as const };
+	const agyBackend = { kind: "provider_cli" as const, provider: "antigravity" as const };
+
+	it("picks highest remaining headroom, imminent-reset drain, and demotes >= 85% 5h hot accounts in quota mode", () => {
+		const bridge = new AccountsCoreBridge(makeTempDir());
+		const a = sampleAccount("acc_a", claudeBackend);
+		const b = sampleAccount("acc_b", claudeBackend);
+		const c = sampleAccount("acc_c", claudeBackend);
+		bridge.applySnapshotForTest(
+			{ accounts: [a, b, c], revision: 1 },
+			{
+				revision: 1,
+				config: {
+					...emptyOrchestrationConfig(),
+					rotationStrategy: "quota",
+					defaultCoordinator: { accountId: a.id, modelId: a.cachedModels[0].id },
+					worker: { accountId: a.id, modelId: a.cachedModels[0].id },
+				},
+			},
+		);
+		const now = Date.now();
+		const mkEntry = (id: string, u5: number, r5: number, u7: number, r7: number) => ({
+			key: id,
+			accountId: id,
+			accountLabel: id,
+			backend: claudeBackend,
+			provider: "claude_code",
+			state: { state: "ok" as const },
+			fetchedAtMs: now,
+			windows: [
+				{
+					id: "5h",
+					kind: "five_hour" as const,
+					label: "",
+					used: u5,
+					resetsAtMs: r5,
+					durationMs: 5 * HOUR,
+					status: "ok" as const,
+				},
+				{
+					id: "7d",
+					kind: "weekly" as const,
+					label: "",
+					used: u7,
+					resetsAtMs: r7,
+					durationMs: 7 * DAY,
+					status: "ok" as const,
+				},
+			],
+		});
+
+		// 1. Same reset windows -> largest remaining headroom (`acc_b`: 80% left).
+		bridge.applyUsageSnapshotForTest({
+			accountCount: 3,
+			generatedAtMs: now,
+			sort: { key: "usage", order: "desc" },
+			entries: [
+				mkEntry("acc_a", 0.7, now + 4 * HOUR, 0.7, now + 5 * DAY),
+				mkEntry("acc_b", 0.2, now + 4 * HOUR, 0.2, now + 5 * DAY),
+				mkEntry("acc_c", 0.5, now + 4 * HOUR, 0.5, now + 5 * DAY),
+			],
+		});
+		expect(bridge.defaultCoordinatorSelection()?.accountId).toBe("acc_b");
+		expect(bridge.workerSelection({ role: "worker", slot: 0 })?.accountId).toBe("acc_b");
+
+		// 2. Imminent reset with remaining quota (`acc_c`: 50% left resetting in 3h) wins over `acc_b` (90% left resetting in 6d).
+		bridge.applyUsageSnapshotForTest({
+			accountCount: 3,
+			generatedAtMs: now,
+			sort: { key: "usage", order: "desc" },
+			entries: [
+				mkEntry("acc_a", 0.3, now + 4 * HOUR, 0.3, now + 6 * DAY),
+				mkEntry("acc_b", 0.1, now + 4 * HOUR, 0.1, now + 6 * DAY),
+				mkEntry("acc_c", 0.3, now + 4 * HOUR, 0.5, now + 3 * HOUR),
+			],
+		});
+		expect(bridge.defaultCoordinatorSelection()?.accountId).toBe("acc_c");
+		expect(bridge.workerSelection({ role: "worker", slot: 0 })?.accountId).toBe("acc_c");
+
+		// 3. Hot demotion: `acc_c` 5h >= 85% -> demoted behind cooler `acc_b`.
+		bridge.applyUsageSnapshotForTest({
+			accountCount: 3,
+			generatedAtMs: now,
+			sort: { key: "usage", order: "desc" },
+			entries: [
+				mkEntry("acc_a", 0.3, now + 4 * HOUR, 0.3, now + 6 * DAY),
+				mkEntry("acc_b", 0.1, now + 4 * HOUR, 0.1, now + 6 * DAY),
+				mkEntry("acc_c", 0.88, now + 4 * HOUR, 0.5, now + 3 * HOUR),
+			],
+		});
+		expect(bridge.defaultCoordinatorSelection()?.accountId).toBe("acc_b");
+	});
+
+	it("stays on current account in drain mode until exhausted/cooldown, then switches by quota rank, and isolates Antigravity pools", () => {
+		const bridge = new AccountsCoreBridge(makeTempDir());
+		const a = sampleAccount("acc_a", claudeBackend);
+		const b = sampleAccount("acc_b", claudeBackend);
+		const c = sampleAccount("acc_c", claudeBackend);
+		bridge.applySnapshotForTest(
+			{ accounts: [a, b, c], revision: 1 },
+			{
+				revision: 1,
+				config: {
+					...emptyOrchestrationConfig(),
+					rotationStrategy: "drain",
+					defaultCoordinator: { accountId: a.id, modelId: a.cachedModels[0].id },
+				},
+			},
+		);
+		const now = Date.now();
+		bridge.applyUsageSnapshotForTest({
+			accountCount: 3,
+			generatedAtMs: now,
+			sort: { key: "usage", order: "desc" },
+			entries: [
+				{
+					key: "acc_a",
+					accountId: "acc_a",
+					accountLabel: "A",
+					backend: claudeBackend,
+					provider: "claude_code",
+					state: { state: "ok" },
+					windows: [{ id: "5h", kind: "five_hour", label: "", used: 0.2, resetsAtMs: now + HOUR, status: "ok" }],
+				},
+				{
+					key: "acc_b",
+					accountId: "acc_b",
+					accountLabel: "B",
+					backend: claudeBackend,
+					provider: "claude_code",
+					state: { state: "ok" },
+					cooldownUntilMs: now + HOUR,
+					windows: [{ id: "5h", kind: "five_hour", label: "", used: 0.2, resetsAtMs: now + HOUR, status: "ok" }],
+				},
+				{
+					key: "acc_c",
+					accountId: "acc_c",
+					accountLabel: "C",
+					backend: claudeBackend,
+					provider: "claude_code",
+					state: { state: "no_data" },
+					windows: [],
+				},
+			],
+		});
+		// Drain mode stays on `acc_a` while it still has headroom.
+		expect([
+			bridge.defaultCoordinatorSelection()?.accountId,
+			bridge.defaultCoordinatorSelection()?.accountId,
+		]).toEqual(["acc_a", "acc_a"]);
+
+		// Once `acc_a` is in cooldown and `acc_b` is cooled down, Drain switches to `acc_c`.
+		bridge.applyUsageSnapshotForTest({
+			accountCount: 3,
+			generatedAtMs: now,
+			sort: { key: "usage", order: "desc" },
+			entries: [
+				{
+					key: "acc_a",
+					accountId: "acc_a",
+					accountLabel: "A",
+					backend: claudeBackend,
+					provider: "claude_code",
+					state: { state: "ok" },
+					cooldownUntilMs: now + HOUR,
+					windows: [
+						{ id: "5h", kind: "five_hour", label: "", used: 1, resetsAtMs: now + HOUR, status: "exhausted" },
+					],
+				},
+				{
+					key: "acc_b",
+					accountId: "acc_b",
+					accountLabel: "B",
+					backend: claudeBackend,
+					provider: "claude_code",
+					state: { state: "ok" },
+					cooldownUntilMs: now + HOUR,
+					windows: [{ id: "5h", kind: "five_hour", label: "", used: 0.2, resetsAtMs: now + HOUR, status: "ok" }],
+				},
+				{
+					key: "acc_c",
+					accountId: "acc_c",
+					accountLabel: "C",
+					backend: claudeBackend,
+					provider: "claude_code",
+					state: { state: "no_data" },
+					windows: [],
+				},
+			],
+		});
+		expect(bridge.defaultCoordinatorSelection()?.accountId).toBe("acc_c");
+
+		// Antigravity pool separation: Gemini exhausted on ag1 does NOT block Claude/GPT on ag1.
+		const ag1 = {
+			...sampleAccount("ag_1", agyBackend),
+			cachedModels: [
+				{
+					id: "gemini-4-neon",
+					name: "Gemini 4 Neon",
+					provider: "google",
+					reasoning: true,
+					reasoningEfforts: ["high"],
+				},
+				{
+					id: "claude-sonnet-4-6",
+					name: "Claude Sonnet 4.6",
+					provider: "anthropic",
+					reasoning: true,
+					reasoningEfforts: ["high"],
+				},
+			],
+		};
+		const ag2 = { ...ag1, id: "ag_2", label: "AG 2" };
+		const agBridge = new AccountsCoreBridge(makeTempDir());
+		agBridge.applySnapshotForTest(
+			{ accounts: [ag1, ag2], revision: 1 },
+			{
+				revision: 1,
+				config: {
+					...emptyOrchestrationConfig(),
+					rotationStrategy: "quota",
+					defaultCoordinator: { accountId: "ag_1", modelId: "gemini-4-neon" },
+					worker: { accountId: "ag_1", modelId: "claude-sonnet-4-6" },
+				},
+			},
+		);
+		agBridge.applyUsageSnapshotForTest({
+			accountCount: 2,
+			generatedAtMs: now,
+			sort: { key: "usage", order: "desc" },
+			entries: [
+				{
+					key: "ag_1",
+					accountId: "ag_1",
+					accountLabel: "AG 1",
+					backend: agyBackend,
+					provider: "antigravity",
+					state: { state: "ok" },
+					windows: [
+						{
+							id: "5h:gemini",
+							kind: "five_hour",
+							label: "",
+							used: 1.0,
+							resetsAtMs: now + HOUR,
+							status: "exhausted",
+							group: "Gemini",
+						},
+						{
+							id: "5h:3p",
+							kind: "five_hour",
+							label: "",
+							used: 0.1,
+							resetsAtMs: now + 4 * HOUR,
+							status: "ok",
+							group: "Claude/GPT",
+						},
+					],
+				},
+				{
+					key: "ag_2",
+					accountId: "ag_2",
+					accountLabel: "AG 2",
+					backend: agyBackend,
+					provider: "antigravity",
+					state: { state: "no_data" },
+					windows: [],
+				},
+			],
+		});
+		// Gemini coordinator skips exhausted ag_1 -> picks ag_2.
+		expect(agBridge.defaultCoordinatorSelection()?.accountId).toBe("ag_2");
+		// Claude worker uses Claude/GPT pool (10% used on ag_1) -> stays on ag_1!
+		expect(agBridge.workerSelection({ role: "worker", slot: 0 })?.accountId).toBe("ag_1");
+	});
 });

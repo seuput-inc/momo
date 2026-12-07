@@ -12,7 +12,9 @@
 import { Plus, RefreshCw, UserPlus } from "lucide-react";
 import { useEffect, useState } from "react";
 import { ipcBackendDisplayName } from "../../../../shared/account-channels";
+import { parseAccountRotationPref } from "../../../../shared/account-rotation";
 import { accountDisplayIdentity, groupAccountsByProvider, type RegisteredAccount } from "../../../../shared/accounts";
+import { ROTATION_STRATEGIES } from "../../../../shared/orchestration";
 import type { UsageEntry } from "../../../../shared/usage-overview";
 import { useUsageOverviewFeed } from "../../../hooks/use-usage-overview";
 import { useT } from "../../../lib/i18n";
@@ -25,11 +27,11 @@ import { useTabsStore } from "../../../stores/tabs";
 import { toast, toastError } from "../../../stores/toast";
 import { useUsageOverviewStore } from "../../../stores/usage-overview";
 import { BackendMark } from "../../agent-backends/BackendMark";
-import { Banner, Button, EmptyState, IconButton, SkeletonRows } from "../../common";
+import { Banner, Button, EmptyState, IconButton, SegmentedChoice, SkeletonRows } from "../../common";
 import { AccountTargetNotice, type AccountTargetProps, useAccountTarget } from "../accounts/account-target";
 import { OwnedSchemaSettings } from "../OwnedSchemaSettings";
 import { ProvidersSection } from "../providers/ProvidersSection";
-import { SettingsSection, SettingsSwitchRow } from "../SettingsLayout";
+import { SettingsRow, SettingsSection } from "../SettingsLayout";
 import { AccountCard } from "./AccountCard";
 import { AddAccountModal } from "./AddAccountModal";
 import { CliToolsBlock } from "./CliToolsBlock";
@@ -220,21 +222,34 @@ export function AccountsSection({ sub, device, deviceName }: AccountTargetProps)
 					)}
 
 					<SettingsSection>
-						<SettingsSwitchRow
-							id="settings-auto-limit-rotation"
-							label={t("accounts.rotation.onLimit")}
-							description={t("accounts.rotation.onLimitHint")}
-							tipOnly
-							checked={config.rotateOnUsageLimit === true}
-							disabled={!canSave}
-							onCheckedChange={async rotateOnUsageLimit => {
-								const result = await save({ ...config, rotateOnUsageLimit });
-								if (!result.ok)
-									toastError({
-										title: t("orchestration.error.saveFailed"),
-										error: result.error ?? "",
-									});
-							}}
+						<SettingsRow
+							id="settings-account-rotation"
+							label={t("accounts.rotation.label")}
+							control={
+								<SegmentedChoice
+									aria-label={t("accounts.rotation.label")}
+									disabled={!canSave}
+									fit="content"
+									onChange={async rotationStrategy => {
+										const result = await save({
+											...config,
+											rotateOnUsageLimit: true,
+											rotationStrategy,
+										});
+										if (!result.ok)
+											toastError({
+												title: t("orchestration.error.saveFailed"),
+												error: result.error ?? "",
+											});
+									}}
+									optionAttr="data-account-rotation-strategy"
+									options={ROTATION_STRATEGIES.map(strategy => ({
+										value: strategy,
+										label: t(`providers.rotation.${strategy}`),
+									}))}
+									value={parseAccountRotationPref(config.rotationStrategy)}
+								/>
+							}
 						/>
 					</SettingsSection>
 
@@ -275,7 +290,7 @@ export function AccountsSection({ sub, device, deviceName }: AccountTargetProps)
 										{members.map(account => (
 											<AccountCard
 												account={account}
-												usage={{ entries, accounts, device, rotate: config.rotateOnUsageLimit === true }}
+												usage={{ entries, accounts, device, rotate: true }}
 												busy={busyId === account.id}
 												key={account.id}
 												onRemove={handleRemove}

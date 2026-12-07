@@ -155,7 +155,7 @@ describe("work card chips", () => {
 		expect(scrolled).toHaveBeenCalledTimes(1);
 	});
 
-	it("names a failed step that is no command by the word Error", async () => {
+	it("names a failed step that is no command by the word Error and what it answered", async () => {
 		await mount([
 			[
 				"eval-1",
@@ -171,8 +171,28 @@ describe("work card chips", () => {
 				},
 			],
 		]);
-		expect(chip("error")?.textContent).toBe("Error");
-		expect(container.querySelector(".omp-work-verdict-cause")).toBeNull();
+		expect(chip("error")?.textContent).toBe("ErrorZeroDivisionError");
+	});
+
+	it("names a failed step that answered nothing by its call, never a bare Error", async () => {
+		await mount([
+			[
+				"send-1",
+				{
+					toolName: "momo_session_send",
+					args: { session: "bot:Ada@MacBook", message: "hi" },
+					status: "error",
+					streamingArgs: "",
+					result: { content: [] },
+					isError: true,
+					startTime: 0,
+					endTime: 1,
+				},
+			],
+		]);
+		const text = chip("error")?.textContent ?? "";
+		expect(text.startsWith("Error")).toBe(true);
+		expect(text.length).toBeGreaterThan("Error".length);
 	});
 
 	it("offers Preview for a dev server's address and opens it in the Preview panel", async () => {

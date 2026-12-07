@@ -8,6 +8,7 @@ import { findAccountModel, type RegisteredAccount } from "../../../../shared/acc
 import type { AccountModelRef, SpeedMode } from "../../../../shared/orchestration";
 import { useT } from "../../../lib/i18n";
 import { SegmentedChoice } from "../../common";
+import type { RoleChoiceProps } from "./RoleEffortChoice";
 
 /** Standard plus the tiers the role's model offers; empty when it offers none. */
 export function roleSpeedOptions(accounts: readonly RegisteredAccount[], ref: AccountModelRef | null): SpeedMode[] {
@@ -18,19 +19,7 @@ export function roleSpeedOptions(accounts: readonly RegisteredAccount[], ref: Ac
 	return faster.length > 0 ? ["standard", ...faster] : [];
 }
 
-export function RoleSpeedChoice({
-	accounts,
-	value,
-	label,
-	disabled,
-	onChange,
-}: {
-	accounts: readonly RegisteredAccount[];
-	value: AccountModelRef | null;
-	label: string;
-	disabled?: boolean;
-	onChange: (next: AccountModelRef) => void;
-}) {
+export function RoleSpeedChoice({ accounts, value, label, disabled, onChange }: RoleChoiceProps) {
 	const t = useT();
 	const options = roleSpeedOptions(accounts, value);
 	if (!value || options.length === 0) return null;

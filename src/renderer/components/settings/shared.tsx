@@ -239,6 +239,10 @@ export function onDraftKeyDown<E extends HTMLInputElement | HTMLTextAreaElement>
 	}
 }
 
+/** Enter commits a draft field by blurring it (the field saves on blur). */
+export const blurOnEnter = (event: KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>) =>
+	onDraftKeyDown(event, { onEnter: target => target.blur() });
+
 export function useDraftText(committed: string, onCommit: (draft: string) => void) {
 	const [draft, setDraft] = useState(committed);
 	const [editing, setEditing] = useState(false);
@@ -272,7 +276,14 @@ export function useDraftText(committed: string, onCommit: (draft: string) => voi
 			},
 		});
 
-	return { draft, setDraft, editing, onFocus, onBlur, onKeyDown };
+	const inputProps = {
+		value: draft,
+		onChange: (event: { target: { value: string } }) => setDraft(event.target.value),
+		onFocus,
+		onBlur,
+		onKeyDown,
+	};
+	return { draft, setDraft, editing, onFocus, onBlur, onKeyDown, inputProps };
 }
 
 export function useTabRoute() {

@@ -10,6 +10,7 @@ import type { SetupItemId, SetupState } from "../../shared/setup";
 import { translate } from "../lib/i18n";
 import { useSessionStore } from "./session";
 import { useRuntimeTabId } from "./session-runtime-context";
+import { ensureSnapshot, mirrorState } from "./state-mirror";
 import { useTabsStore } from "./tabs";
 import { toastError } from "./toast";
 
@@ -46,8 +47,6 @@ interface MachineSetupStore {
 	reset: () => void;
 }
 
-let unsubscribe: (() => void) | null = null;
-
 export const useMachineSetupStore = create<MachineSetupStore>()((set, get) => {
 	/** omp's presence was `missing` in a state this launch saw. */
 	let ompSeenMissing = false;
@@ -61,28 +60,27 @@ export const useMachineSetupStore = create<MachineSetupStore>()((set, get) => {
 			ompInstalled: ompSeenMissing && presence === "present",
 		});
 	};
-	return {
+	const initial = {
 		state: null,
 		loadError: null,
 		loading: false,
 		installSeen: false,
 		ompInstalled: false,
 		takeover: false,
-		load: async () => {
-			set({ loading: true });
-			try {
-				unsubscribe ??= window.omp.setup.onState(apply);
-				apply(await window.omp.setup.getState());
-			} catch (error) {
-				set({ loadError: error });
-			} finally {
-				set({ loading: false });
-			}
-		},
-		ensureLoaded: () => {
-			const { state, loading, load } = get();
-			if (state === null && !loading) void load();
-		},
+	};
+	return {
+		...initial,
+		...mirrorState(
+			() => window.omp.setup,
+			apply,
+			() => {
+				ompSeenMissing = false;
+				set(initial);
+			},
+			loading => set({ loading }),
+			loadError => set({ loadError }),
+		),
+		ensureLoaded: () => ensureSnapshot(get()),
 		retry: async item => {
 			try {
 				await window.omp.setup.retry(item);
@@ -99,19 +97,6 @@ export const useMachineSetupStore = create<MachineSetupStore>()((set, get) => {
 		},
 		clearInstallSeen: () => set({ installSeen: false }),
 		setTakeover: takeover => set({ takeover }),
-		reset: () => {
-			unsubscribe?.();
-			unsubscribe = null;
-			ompSeenMissing = false;
-			set({
-				state: null,
-				loadError: null,
-				loading: false,
-				installSeen: false,
-				ompInstalled: false,
-				takeover: false,
-			});
-		},
 	};
 });
 

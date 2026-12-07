@@ -78,6 +78,7 @@ export function parseBotContext(params: unknown): BotContext | null {
 	if (!id || !name || !folder) return null;
 	const live = field(params, "live");
 	const home = field(bot, "home");
+	const host = line(field(params, "host"));
 	return {
 		bot: {
 			id,
@@ -90,6 +91,7 @@ export function parseBotContext(params: unknown): BotContext | null {
 		items: briefs(field(params, "items")),
 		needsYou: briefs(field(params, "needsYou")),
 		live: Array.isArray(live) ? live.map(line).filter(Boolean).slice(0, LIST_MAX) : [],
+		...(host ? { host } : {}),
 		hostMcp: parseHostMcp(field(params, "hostMcp")),
 	};
 }
@@ -142,13 +144,17 @@ function item(entry: BotItemBrief): string {
 	return `- #${entry.number} ${entry.title} [${entry.status}]${ask}`;
 }
 
-/** What the bot should know at this turn's start: its open items, what waits on the owner, its other chats at work. */
+/**
+ * What the bot should know at this turn's start: its open items, what waits on the owner, its other chats at work and
+ * the host's worker budget. The core renders the same digest for a bot chat on another backend (`bot_rules.rs`).
+ */
 export function botDigest(context: BotContext): string {
 	const parts = [
 		context.bot.paused ? "You are paused: nothing wakes you until the owner resumes you." : "",
 		context.items.length ? `Open items:\n${context.items.map(item).join("\n")}` : "No open items.",
 		context.needsYou.length ? `Waiting on the owner:\n${context.needsYou.map(item).join("\n")}` : "",
 		context.live.length ? `Your other chats at work now: ${context.live.join("; ")}.` : "",
+		context.host ? `Host: ${context.host}.` : "",
 		scopeLine(context.hostMcp),
 	];
 	return parts.filter(Boolean).join("\n\n");

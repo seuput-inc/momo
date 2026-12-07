@@ -556,6 +556,38 @@ impl Pool {
             })
     }
 
+    /// Whether `entry` is an agent-owned worker tab.
+    pub(super) fn is_worker(entry: &Entry) -> bool {
+        entry.opened_by.is_some()
+            || entry.opened_by_session.is_some()
+            || entry
+                .resume_handle
+                .as_ref()
+                .is_some_and(ResumeHandle::is_worker)
+    }
+
+    /// Whether `tab` is an agent-owned worker that has reported `done`/`review` and settled all dispatches.
+    pub(super) fn is_worker_done(&self, tab: &str, facts: &Value) -> bool {
+        let Some(entry) = self.entry(tab) else {
+            return false;
+        };
+        if !Self::is_worker(entry) {
+            return false;
+        }
+        if matches!(entry.backend, Some(BackendId::ProviderCli(_)))
+            && entry
+                .resume_handle
+                .as_ref()
+                .is_none_or(|h| h.native_id.is_empty())
+        {
+            return false;
+        }
+        facts["controlPort"]
+            .as_u64()
+            .and_then(|port| crate::agentctl::service::instance(port).ok())
+            .is_some_and(|control| control.dispatches_settled(tab, true))
+    }
+
     /// Pure quiet predicate shared by `memory_tabs` (batch facts) and `quiet` (single-tab check).
     pub(super) fn is_quiet(&self, tab: &str, facts: &Value) -> bool {
         let Some(entry) = self.entry(tab) else {
@@ -573,30 +605,19 @@ impl Pool {
         if entry.reject_close_busy() {
             return false;
         }
-        let worker = entry.opened_by.is_some()
-            || entry.opened_by_session.is_some()
-            || entry
-                .resume_handle
-                .as_ref()
-                .is_some_and(ResumeHandle::is_worker);
-        if matches!(entry.backend, Some(BackendId::ProviderCli(_))) {
-            if worker
-                && entry
-                    .resume_handle
-                    .as_ref()
-                    .is_none_or(|h| h.native_id.is_empty())
-            {
+        let worker = Self::is_worker(entry);
+        if worker {
+            if !self.is_worker_done(tab, facts) {
                 return false;
             }
+        } else if matches!(entry.backend, Some(BackendId::ProviderCli(_))) {
             let settled = facts["controlPort"]
                 .as_u64()
                 .and_then(|port| crate::agentctl::service::instance(port).ok())
-                .map_or(!worker, |control| control.dispatches_settled(tab, worker));
+                .is_none_or(|control| control.dispatches_settled(tab, false));
             if !settled {
                 return false;
             }
-        } else if worker {
-            return false;
         }
         if entry.awaiting_connection || entry.resuming {
             return false;
@@ -968,5 +989,106 @@ impl P {
                     .collect()
             })
             .unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn omp_worker_becomes_quiet_and_worker_done_only_after_settled_done_report() {
+        use crate::agentctl::journal::system_clock;
+        use crate::agentctl::rules::mail::{Mail, MailKind};
+        use crate::agentctl::service::{
+            AgentControl, Files,
+            host::{Caps, HostState},
+            tuning::Tuning,
+        };
+        use crate::ports::Port;
+        use tokio::io::{AsyncBufReadExt, BufReader};
+
+        let port_id = 98_421;
+        let (writer, reader) = tokio::io::duplex(1 << 16);
+        let (tx, _writer_task) = crate::wire::spawn_writer(writer);
+        let events = crate::server::test_events(&tx);
+        let state = serde_json::value::RawValue::from_string(
+            json!({
+                "enabled": true,
+                "tabs": [
+                    { "tabId": "parent", "title": "parent", "cwd": "/w", "status": "ready", "busy": false, "asks": [], "hidden": false, "sessionPath": "/s/p.jsonl" },
+                    { "tabId": "worker", "title": "worker", "cwd": "/w", "status": "ready", "busy": false, "asks": [], "hidden": true, "sessionPath": "/s/w.jsonl", "openedBySession": "/s/p.jsonl" }
+                ],
+                "windowOf": { "parent": "w", "worker": "w" },
+                "parents": { "worker": { "callerTabId": "parent" } }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let port = Port::<HostState>::open_raw(&events, port_id, &state).unwrap();
+        let control = AgentControl::new(
+            port.clone(),
+            Caps::default(),
+            &Files::default(),
+            Tuning::default(),
+            system_clock(),
+        )
+        .unwrap();
+        // Auto-answer mailbox delivery asks so `post` marks the report as seen.
+        let answer_port = port.clone();
+        let mut lines = BufReader::new(reader).lines();
+        let pump = tokio::spawn(async move {
+            while let Ok(Some(line)) = lines.next_line().await {
+                let Ok(frame) = serde_json::from_str::<Value>(&line) else {
+                    continue;
+                };
+                if let Some(ask) = frame["data"]["ask"].as_u64() {
+                    crate::ports::apply_answer(&answer_port, ask, Ok("null"));
+                }
+            }
+        });
+        crate::agentctl::service::test_register(port_id, control.clone());
+
+        let mut pool = Pool::default();
+        let mut worker = Entry::new(1, "worker".into(), 1, "chat".into(), "ready".into());
+        worker.opened_by = Some("parent".into());
+        worker.session_file = Some("/s/w.jsonl".into());
+        pool.entries.push(worker);
+
+        let facts_no_control = json!({"sleep": true});
+        assert!(!pool.is_worker_done("worker", &facts_no_control));
+        assert!(!pool.is_quiet("worker", &facts_no_control));
+
+        control.mailbox.dispatch("worker");
+        let facts = json!({"sleep": true, "controlPort": port_id});
+        assert!(!pool.is_worker_done("worker", &facts));
+        assert!(!pool.is_quiet("worker", &facts));
+
+        // After worker posts `done` and parent receives it, `is_worker_done` and `is_quiet` flip true.
+        control
+            .mailbox
+            .post(Mail::new(
+                "done-1",
+                "worker",
+                "Worker",
+                "parent",
+                MailKind::Done,
+                "finished",
+                0.0,
+            ))
+            .await
+            .unwrap();
+        assert!(pool.is_worker_done("worker", &facts));
+        assert!(pool.is_quiet("worker", &facts));
+
+        // A new dispatch revokes settled status immediately.
+        control.mailbox.dispatch("worker");
+        assert!(!pool.is_worker_done("worker", &facts));
+        assert!(!pool.is_quiet("worker", &facts));
+
+        crate::agentctl::service::test_unregister(port_id);
+        port.close();
+        pump.abort();
+        drop(tx);
     }
 }
