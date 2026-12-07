@@ -305,10 +305,20 @@ describe("BashRenderer", () => {
 		);
 		expect(fallback).toContain("radial-gradient(farthest-side at 0 50%, var(--sc-line-strong), transparent) left");
 		expect(fallback).toContain(
-			"to left, var(--sc-surface-canvas) 40%, transparent) right / 1.5rem 100% local no-repeat",
+			"to left, var(--scroll-edge-cover) 40%, transparent) right / 1.5rem 100% local no-repeat",
 		);
 		expect(fallback).toContain(
-			"to right, var(--sc-surface-canvas) 40%, transparent) left / 1.5rem 100% local no-repeat",
+			"to right, var(--scroll-edge-cover) 40%, transparent) left / 1.5rem 100% local no-repeat",
+		);
+		// A code block's <pre> had no fallback, so its long lines were cut at the box's edge where the bash output's
+		// faded (#118). Each cover is the surface its scroller lies on; a bare block lies on its figure's and draws none.
+		const whole = stylesheet
+			.slice(stylesheet.indexOf("@supports not (animation-timeline: scroll()) {"))
+			.replace(/\s+/g, " ");
+		expect(whole).toContain(":is(.omp-bash-output, .omp-code-block:not([data-bare]) pre) { background:");
+		expect(whole).toContain(".omp-bash-output { --scroll-edge-cover: var(--sc-surface-canvas); }");
+		expect(whole).toContain(
+			".omp-code-block:not([data-bare]) pre { --scroll-edge-cover: var(--sc-surface-elevated); }",
 		);
 		expect(stylesheet).not.toMatch(/linear-gradient\(to (left|right), var\(--sc-line-strong\)/);
 	});

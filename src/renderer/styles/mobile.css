@@ -946,7 +946,10 @@ html[data-input="touch"] [data-debug-examples] {
 	--hit-gap-y: 14px;
 }
 
-html[data-input="touch"] [data-icon-button]:not([data-icon-size="inline"]) {
+/* A floor, not a size: `:where()` keeps it one attribute lighter than a touch rule that names the button's place
+   (`html[data-input="touch"] .omp-composer-toolbar [data-icon-button]`, 40 px), so that rule wins although this
+   sheet loads last. At the same weight this one won by load order alone and those sizes never applied (#118). */
+html[data-input="touch"] [data-icon-button]:where(:not([data-icon-size="inline"])) {
 	min-inline-size: 32px;
 	min-block-size: 32px;
 	/* Standalone controls own the full target. Inline actions share their chip or row. */
