@@ -1047,6 +1047,25 @@ html[data-shell="phone"] [data-composer-region] {
 	padding-bottom: calc(var(--sc-space-1) + var(--safe-b));
 }
 
+/* Any touch screen sizes the toolbar's icon buttons and the context ring as 40 px squares (matching the 44 px hit
+   area under 4 px gap, keeping Send circular and the ring on the buttons' centre line on a tablet, where the ring's
+   28 px left it a 32 px reach) and a queue row's actions as 36 px squares 8 px apart: the 44 px row holds them, and
+   each reaches 44 without touching its neighbour's. They stand before the phone's rules, which weigh the same and
+   take the toolbar's to 44 px by coming later (#118, #119, #120). */
+html[data-input="touch"] .omp-composer-toolbar :is([data-icon-button], .omp-context-usage-trigger) {
+	min-inline-size: 40px;
+	min-block-size: 40px;
+}
+
+html[data-input="touch"] .composer-queue-entry [data-queue-row-actions] {
+	gap: 8px;
+}
+
+html[data-input="touch"] .composer-queue-entry [data-icon-button] {
+	min-inline-size: 36px;
+	min-block-size: 36px;
+}
+
 html[data-shell="phone"] .omp-composer-toolbar {
 	min-height: 44px;
 	padding: 0 var(--sc-space-1-5) var(--sc-space-0-5) var(--sc-space-1);
@@ -1057,9 +1076,17 @@ html[data-shell="phone"] :is(.omp-composer-add, .omp-composer-mic, .omp-composer
 	height: 44px;
 }
 
-html[data-shell="phone"] .omp-composer-toolbar :is(.omp-context-usage-trigger, [data-run-settings-trigger]) {
+/* The Workflow button sits between them: at its desktop 32 px it was the one short square in the row (#114). */
+html[data-shell="phone"] .omp-composer-toolbar :is(.omp-context-usage-trigger, [data-run-settings-trigger], [data-orchestration-trigger]) {
 	min-width: 44px;
 	height: 44px;
+}
+
+/* The Run chip's glyph draws at the 16 px of the Workflow glyph, the model mark and the context ring beside it: at
+   the chip's desktop 14 px it read as the one small icon in the row (#114). + and Send keep their 18 px. */
+html[data-shell="phone"] .omp-composer-toolbar [data-run-settings-trigger] > svg {
+	width: var(--sc-icon-md);
+	height: var(--sc-icon-md);
 }
 
 html[data-shell="phone"] :is(.omp-composer-add, .omp-composer-mic, .omp-composer-action) > svg:not(.omp-composer-stop-glyph) {
@@ -1193,14 +1220,6 @@ html[data-shell="phone"] .omp-composer-scroll .omp-composer-send-cluster {
 html[data-shell="phone"] .omp-composer-scroll > [data-autopilot-chip-open] {
 	margin-inline: 2px;
 	--hit-gap-x: 14px;
-}
-
-html[data-input="touch"] .omp-composer-toolbar [data-icon-button] {
-	min-inline-size: 40px;
-}
-
-html[data-input="touch"] .composer-queue-entry [data-icon-button] {
-	min-inline-size: 42px;
 }
 
 html[data-input="touch"] .omp-composer-anchor [role="option"] {

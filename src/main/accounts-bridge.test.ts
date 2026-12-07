@@ -644,8 +644,15 @@ describe("AccountsCoreBridge (Rust Core single source of truth)", () => {
 		// 3) Live runtime `OAuth session expired` error immediately excludes the failing account from the role pool
 		//    and falls back to the caller model once no valid model remains in the pool.
 		expect(isAuthExpiredError("auth_error", "OAuth session expired")).toBe(true);
+		expect(isAuthExpiredError("400", "invalid_grant: token revoked")).toBe(true);
 		expect(classifyFallbackTrigger(undefined, "OAuth session expired")).toBe("auth_error");
 		expect(isAuthExpiredError("403", "Model not enabled for organization")).toBe(false);
+		// Transient network, rate-limit, 5xx, timeout, and Keychain errors never trigger false auth-expiry.
+		expect(isAuthExpiredError("429", "Too many requests (401 retry later)")).toBe(false);
+		expect(isAuthExpiredError("503", "Service unavailable during token refresh: unauthorized")).toBe(false);
+		expect(isAuthExpiredError("timeout", "Request timed out while checking 401 auth")).toBe(false);
+		expect(isAuthExpiredError("network", "ECONNRESET connection reset (unauthenticated)")).toBe(false);
+		expect(isAuthExpiredError("keychain", "macOS keychain locked: authentication_error")).toBe(false);
 
 		bridge.markAuthExpired(validSecond.id);
 		expect(bridge.workerSelection({ role: "worker", slot: 0, parent: callerParent })).toMatchObject({
@@ -653,6 +660,10 @@ describe("AccountsCoreBridge (Rust Core single source of truth)", () => {
 			modelId: "gemini-4-neon",
 			effort: "medium",
 		});
+		// Clearing runtime auth expiry restores selection immediately once the account recovers.
+		bridge.clearAuthExpired(validSecond.id);
+		expect(bridge.workerSelection({ role: "worker", slot: 0, parent: callerParent })?.accountId).toBe(validSecond.id);
+		bridge.markAuthExpired(validSecond.id);
 
 		// 4) Re-authenticating the account (newer `updatedAtMs` + `ready`) restores it to the role pool.
 		bridge.applySnapshotForTest(

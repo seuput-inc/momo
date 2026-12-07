@@ -697,6 +697,18 @@ describe("the tabs a host keeps for this device", () => {
 		expect(await a.devices.deletedOnHost(hostId, ["/s/a.jsonl"])).toBeNull();
 	});
 
+	it("reads a working item's live tool and model over the paired host link", async () => {
+		const { a, b, hostId } = await rig.connected();
+		const query = { protocol: 2, action: "itemsLive", bot: "remote-bot" } as const;
+		const line = { item: "working", tool: "Edit", detail: "main.rs", model: "openai/gpt-5.4" };
+		b.services.call.mockImplementation(async (_peer, method, params) => {
+			if (method !== "host.bots.itemsV2") return null;
+			expect(params).toEqual(query);
+			return { protocol: 2, live: [line] };
+		});
+		expect(await a.devices.itemsV2(hostId, query)).toEqual({ protocol: 2, live: [line] });
+	});
+
 	it("projects an old host only after its unknown-method response, not a broken v2 read", async () => {
 		const { a, b, hostId } = await rig.connected();
 		const feed = { protocol: 2, action: "itemsFeed" } as const;
