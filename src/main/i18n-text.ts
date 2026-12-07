@@ -409,7 +409,7 @@ export const MAIN_TEXT = {
 		ko: "이 세션을 실행하는 기기가 오프라인이에요. 다시 연결하는 중이에요…",
 	},
 	// Status of a host tab whose host leaves its start unanswered for now; the tab waits and asks again
-	// (src/main/remote/remote-sidecar.ts).
+	// (the core's remote/devices/tab.rs).
 	"remote.tabUnanswered": {
 		en: "{device} has not answered yet. Waiting for it; nothing was stopped.",
 		ko: "{device}에서 아직 응답이 없어요. 기다리는 중이고, 멈춘 건 없어요.",

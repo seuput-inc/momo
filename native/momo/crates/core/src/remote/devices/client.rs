@@ -1,20 +1,32 @@
 //! A known host's link, kept up (was `RemoteClient`'s reconnect loop in `src/main/remote/client.ts`): rounds of the
 //! host's addresses with a 1 s → 30 s backoff between them, a host that refuses every dial (its app restarting) tried
 //! every second for a minute, `wake` (check a live link, retry a dead one now) and the `peer` wake that ends a dial
-//! stuck on a restarting host. Main holds each link it brings up by its number (`remote.client.state` carries it) and
-//! carries every request and event on it; the transitions it logs go to main as `remote.client.log`.
+//! stuck on a restarting host. The transitions it logs go to main as `remote.client.log`.
+//!
+//! **Requests are the core's** (docs/rust-node-removal.md "Design: the remote link moves into the core", R-D): the
+//! client numbers every request on its link (`request`), keeps each deadline on the core's clock, matches each `res`
+//! on the link's own task ([`Client::route`]) and rejects what is pending `remote_offline` the moment the link ends.
+//! Main's callers send by `remote.client.send` and hear `remote.client.answer` on the writer the link's events take:
+//! a reply's answer is told in the drain, before the frames behind it (as main's `#onMessage` resolved it within one
+//! chunk, `formal/session-listing` A1/F7), and a link's end after its `offline`. Each `tab.event` goes to the
+//! device's tab in the core (`tabs.rs`); every other event goes to main as `remote.message`.
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::Duration;
+
+use futures_util::future::BoxFuture;
 
 use serde_json::{Map, Value, json};
 use tokio::sync::oneshot;
 
+use super::super::codec::MAX_FRAME_BYTES;
 use super::super::dial;
 use super::super::handshake::{self, Expected, Failure};
 use super::super::identity::Identity;
-use super::super::link::{Command, Conn, LinkOptions, Liveness, Reason};
+use super::super::link::{self as wire, Command, Conn, LinkOptions, Liveness, Reason};
 use super::super::store::Store;
+use super::tab::LinkError;
 use crate::clock;
 use crate::server::{Events, Scope};
 
@@ -32,6 +44,8 @@ const LOGGED_BACKOFF_ATTEMPTS: u32 = 6;
 /// after, doubling to [`GATE_PROBE_MAX_MS`]: a host that keeps refusing costs one probe per 15 min.
 pub const GATE_PROBE_MIN_MS: u64 = 60_000;
 pub const GATE_PROBE_MAX_MS: u64 = 15 * 60_000;
+/// A request's own deadline when its caller names none (`DEFAULT_REQUEST_TIMEOUT_MS`, client.ts).
+pub const DEFAULT_REQUEST_TIMEOUT_MS: u64 = 30_000;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum LinkState {
@@ -122,9 +136,35 @@ struct Inner {
     outage: Option<Outage>,
 }
 
+type Answer = Result<Value, LinkError>;
+
+/// Who waits for a request's answer: a caller in the core, or main's call `call` (`remote.client.send`), told by a
+/// `remote.client.answer` event; `done` ends its deadline.
+enum Waiter {
+    Core(oneshot::Sender<Answer>),
+    Main {
+        call: u64,
+        done: oneshot::Sender<()>,
+    },
+}
+
+/// The requests under way on the client's link (was `RemoteClient`'s `#pending`).
+#[derive(Default)]
+struct Requests {
+    /// The link they ride: its number and handle.
+    link: Option<(u64, wire::Link)>,
+    next: u64,
+    pending: HashMap<u64, Waiter>,
+}
+
 pub struct Client {
     pub id: u64,
     pub device_id: String,
+    /// Each request's `epoch`: the host tells this client's requests from an earlier run's.
+    epoch: String,
+    requests: Mutex<Requests>,
+    /// The link's transitions for this client's tabs, in the order they were made (`tabs::client_state`).
+    states: Mutex<Option<tokio::sync::mpsc::UnboundedSender<LinkState>>>,
     events: Events,
     identity: Arc<Identity>,
     app_version: String,
@@ -156,6 +196,9 @@ impl Client {
         Arc::new_cyclic(|me| Client {
             id,
             device_id,
+            epoch: epoch(),
+            requests: Mutex::new(Requests::default()),
+            states: Mutex::new(None),
             events: options.events,
             identity: options.identity,
             app_version: options.app_version,
@@ -223,6 +266,31 @@ impl Client {
         }
         inner.state = state;
         self.tell(inner);
+        self.tell_tabs(state);
+    }
+
+    /// The client's tabs hear each transition after this one's lock is let go, in the order they were made.
+    fn tell_tabs(&self, state: LinkState) {
+        let mut states = self.states.lock().unwrap_or_else(|p| p.into_inner());
+        if states
+            .as_ref()
+            .is_none_or(tokio::sync::mpsc::UnboundedSender::is_closed)
+        {
+            let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+                return;
+            };
+            let (sender, mut told) = tokio::sync::mpsc::unbounded_channel();
+            let id = self.id;
+            runtime.spawn(async move {
+                while let Some(state) = told.recv().await {
+                    super::tabs::client_state(id, state);
+                }
+            });
+            *states = Some(sender);
+        }
+        if let Some(states) = states.as_ref() {
+            let _ = states.send(state);
+        }
     }
 
     pub fn state(&self) -> LinkState {
@@ -331,7 +399,12 @@ impl Client {
         {
             handle.command(Command::Close);
         }
+        let name = text(&inner.host, "name");
+        let offline = LinkError::new("remote_offline", &format!("{name} went offline"));
+        let main = self.drop_requests(None, &offline);
         self.set_state(&mut inner, LinkState::Offline);
+        drop(inner);
+        self.answer_main(main, &offline);
     }
 
     /// Begins an attempt now (counted, logged, `connecting` told) and runs its dials in a task.
@@ -506,7 +579,8 @@ impl Client {
             self.liveness,
             LinkOptions::default(),
         );
-        super::super::state().links.insert(id, link);
+        super::super::state().links.insert(id, link.clone());
+        let routed = link.clone();
         let now = clock::now_ms();
         let mut inner = self.inner();
         inner.attempting = false;
@@ -539,7 +613,19 @@ impl Client {
         }
         inner.hello = Some(hello);
         self.remember(Some(address), name.as_deref());
+        {
+            let mut requests = self.requests();
+            requests.link = Some((id, routed.clone()));
+        }
         self.set_state(&mut inner, LinkState::Online);
+        drop(inner);
+        // After main heard `online` with this link (the events keep their order), so main holds it before it hears a
+        // frame of it.
+        let weak = self.me.clone();
+        routed.command(Command::Route(Arc::new(move |kind, json| {
+            weak.upgrade()
+                .is_some_and(|client| client.route(id, kind, json))
+        })));
     }
 
     fn dropped(&self, link: u64, reason: Reason) {
@@ -548,6 +634,9 @@ impl Client {
             return;
         }
         inner.link = None;
+        let name = text(&inner.host, "name");
+        let offline = LinkError::new("remote_offline", &format!("{name} went offline"));
+        let main = self.drop_requests(Some(link), &offline);
         let now = clock::now_ms();
         self.log(
             "down",
@@ -566,6 +655,9 @@ impl Client {
         });
         self.schedule_retry(&mut inner, false);
         self.set_state(&mut inner, LinkState::Offline);
+        drop(inner);
+        // After `offline`, as main's `#dropLink` rejected them once it heard the state.
+        self.answer_main(main, &offline);
     }
 
     /// `refused`: the host's computer answered with a refusal, so the backoff stays at its first step.
@@ -683,6 +775,268 @@ impl Client {
         inner.backoff = RECONNECT_MIN_MS;
         self.spawn_attempt(inner, trigger, 0);
     }
+}
+
+impl Client {
+    fn requests(&self) -> MutexGuard<'_, Requests> {
+        self.requests.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// The link `link` ended (None: whichever it is): every request on it fails `remote_offline`, the core's now and
+    /// main's calls when the caller tells them ([`Client::answer_main`], after the state).
+    fn drop_requests(&self, link: Option<u64>, offline: &LinkError) -> Vec<u64> {
+        let pending = {
+            let mut requests = self.requests();
+            if link.is_some_and(|link| requests.link.as_ref().map(|(id, _)| *id) != Some(link)) {
+                return Vec::new();
+            }
+            requests.link = None;
+            std::mem::take(&mut requests.pending)
+        };
+        let mut ids: Vec<u64> = pending.keys().copied().collect();
+        ids.sort_unstable();
+        let mut pending = pending;
+        let mut main = Vec::new();
+        for id in ids {
+            match pending.remove(&id) {
+                Some(Waiter::Core(waiting)) => {
+                    let _ = waiting.send(Err(offline.clone()));
+                }
+                Some(Waiter::Main { call, .. }) => main.push(call),
+                None => {}
+            }
+        }
+        main
+    }
+
+    /// Tells main its calls failed with `failure`.
+    fn answer_main(&self, calls: Vec<u64>, failure: &LinkError) {
+        for call in calls {
+            self.tell_answer(call, Err(failure.clone()));
+        }
+    }
+
+    /// Main's call `call` is answered (`remote.client.answer`), on the writer the link's events take.
+    fn tell_answer(&self, call: u64, answer: Answer) {
+        self.events.send(
+            "remote.client.answer",
+            &json!({"client": self.id, "call": call, "answer": answer_json(&answer)}),
+        );
+    }
+
+    /// Sends one request, its answer going to `waiter`: its id, link and handle, or why it never left (the waiter
+    /// dropped).
+    fn send(
+        &self,
+        method: &str,
+        params: Value,
+        waiter: Waiter,
+    ) -> Result<(u64, u64, wire::Link), LinkError> {
+        let (online, name) = {
+            let inner = self.inner();
+            (inner.state == LinkState::Online, text(&inner.host, "name"))
+        };
+        let mut requests = self.requests();
+        let Some((link_id, link)) = requests.link.clone().filter(|_| online) else {
+            return Err(LinkError::new(
+                "remote_offline",
+                &format!("{name} is offline"),
+            ));
+        };
+        requests.next += 1;
+        let id = requests.next;
+        let frame =
+            json!({"t": "req", "id": id, "epoch": self.epoch, "method": method, "params": params});
+        let bytes = serde_json::to_vec(&frame).unwrap_or_default();
+        if bytes.len() > MAX_FRAME_BYTES {
+            return Err(LinkError::new(
+                "too_large",
+                &format!("frame of {} bytes exceeds the 16 MiB cap", bytes.len()),
+            ));
+        }
+        requests.pending.insert(id, waiter);
+        link.command(Command::Send(bytes));
+        Ok((id, link_id, link))
+    }
+
+    /// Request `id` is past its deadline: the host is told to stop a read it can still stop (a write it started runs
+    /// on). The waiter, if it still waits.
+    fn expire(&self, id: u64, link_id: u64, link: &wire::Link) -> Option<Waiter> {
+        let mut requests = self.requests();
+        let waiter = requests.pending.remove(&id)?;
+        if requests
+            .link
+            .as_ref()
+            .is_some_and(|(current, _)| *current == link_id)
+        {
+            link.command(Command::Send(
+                format!("{{\"t\":\"cancel\",\"id\":{id}}}").into_bytes(),
+            ));
+        }
+        Some(waiter)
+    }
+
+    /// Main's request (`remote.client.send`), answered by a `remote.client.answer` event: from the link's drain in
+    /// order with the frames around the host's reply, after `offline` for a link that ended, or at its deadline.
+    pub fn request_for_main(
+        self: &Arc<Self>,
+        call: u64,
+        method: &str,
+        params: Value,
+        timeout_ms: Option<u64>,
+    ) {
+        let (done, ended) = oneshot::channel();
+        match self.send(method, params, Waiter::Main { call, done }) {
+            Err(failure) => self.tell_answer(call, Err(failure)),
+            Ok((id, link_id, link)) => {
+                let client = self.clone();
+                let method = method.to_owned();
+                let timeout = timeout_ms.unwrap_or(DEFAULT_REQUEST_TIMEOUT_MS);
+                tokio::spawn(async move {
+                    tokio::select! {
+                        _ = ended => {}
+                        () = clock::sleep(Duration::from_millis(timeout)) => {
+                            if client.expire(id, link_id, &link).is_some() {
+                                client.tell_answer(call, Err(LinkError::new(
+                                    "timeout",
+                                    &format!("{method} timed out after {timeout} ms"),
+                                )));
+                            }
+                        }
+                    }
+                });
+            }
+        }
+    }
+
+    /// One request on the link: rejects `remote_offline` unless online, `timeout` after `timeout_ms` (then the host is
+    /// told to stop a read it can still stop), `too_large` for a frame past the cap. None: the default deadline.
+    pub fn request(
+        self: &Arc<Self>,
+        method: &str,
+        params: Value,
+        timeout_ms: Option<u64>,
+    ) -> BoxFuture<'static, Answer> {
+        let (answer, answered) = oneshot::channel();
+        let sent = self.send(method, params, Waiter::Core(answer));
+        let client = self.clone();
+        let method = method.to_owned();
+        let timeout = timeout_ms.unwrap_or(DEFAULT_REQUEST_TIMEOUT_MS);
+        Box::pin(async move {
+            let (id, link_id, link) = sent?;
+            tokio::select! {
+                answer = answered => answer.unwrap_or_else(|_| Err(LinkError::new("remote_offline", "The link closed"))),
+                () = clock::sleep(Duration::from_millis(timeout)) => {
+                    client.expire(id, link_id, &link);
+                    Err(LinkError::new("timeout", &format!("{method} timed out after {timeout} ms")))
+                }
+            }
+        })
+    }
+
+    /// A frame of link `link` before main: a `res` answers its request, a `tab.event` goes to its tab. False: main's.
+    fn route(&self, link: u64, kind: &str, json: &[u8]) -> bool {
+        match kind {
+            "res" => {
+                let Ok(frame) = serde_json::from_slice::<Value>(json) else {
+                    return true;
+                };
+                let Some(id) = frame.get("id").and_then(Value::as_u64) else {
+                    return true;
+                };
+                let waiting = {
+                    let mut requests = self.requests();
+                    if requests.link.as_ref().map(|(current, _)| *current) != Some(link) {
+                        return true;
+                    }
+                    requests.pending.remove(&id)
+                };
+                match waiting {
+                    Some(Waiter::Core(waiting)) => {
+                        let _ = waiting.send(answer_of(&frame));
+                    }
+                    // Told now, in the drain: main hears it before the frames behind it on the link.
+                    Some(Waiter::Main { call, done }) => {
+                        let _ = done.send(());
+                        self.tell_answer(call, answer_of(&frame));
+                    }
+                    None => {}
+                }
+                true
+            }
+            "evt" => {
+                // Most events are a tab's: read the name before the whole frame.
+                #[derive(serde::Deserialize)]
+                struct Head<'a> {
+                    #[serde(borrow)]
+                    event: std::borrow::Cow<'a, str>,
+                }
+                let tab =
+                    serde_json::from_slice::<Head>(json).is_ok_and(|head| head.event == TAB_EVENT);
+                if !tab {
+                    return false;
+                }
+                if let Ok(frame) = serde_json::from_slice::<Value>(json) {
+                    super::tabs::link_event(self.id, &frame["data"]);
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
+/// The event a host sends a device's tab (`TAB_EVENT`, app-protocol.ts).
+pub const TAB_EVENT: &str = "tab.event";
+
+/// A `res` frame as its caller reads it (`WireResponse`): the result, or the host's coded refusal with its holder.
+fn answer_of(frame: &Value) -> Answer {
+    if frame.get("ok") == Some(&Value::Bool(true)) {
+        return Ok(frame.get("result").cloned().unwrap_or(Value::Null));
+    }
+    let error = frame.get("error").cloned().unwrap_or(Value::Null);
+    let code = error
+        .get("code")
+        .and_then(Value::as_str)
+        .unwrap_or("protocol");
+    let message = error.get("message").and_then(Value::as_str).unwrap_or(code);
+    let mut failure = LinkError::new(code, message);
+    failure.holder = super::tab::holder_of(&error);
+    Err(failure)
+}
+
+/// An answer as main reads it: `{result}`, or `{error: {code, message, holder?}}`.
+pub(crate) fn answer_json(answer: &Answer) -> Value {
+    match answer {
+        Ok(result) => json!({"result": result}),
+        Err(failure) => {
+            let mut error = json!({"code": failure.code, "message": failure.message});
+            if let Some(holder) = &failure.holder {
+                error["holder"] = holder.clone();
+            }
+            json!({"error": error})
+        }
+    }
+}
+
+/// A request's `epoch`: a random UUID v4, as `randomUUID` made it.
+fn epoch() -> String {
+    let mut bytes = [0u8; 16];
+    if crate::sys::random(&mut bytes).is_err() {
+        let now = clock::now_ms().to_le_bytes();
+        bytes[..8].copy_from_slice(&now);
+    }
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    format!(
+        "{}-{}-{}-{}-{}",
+        &hex[0..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..32]
+    )
 }
 
 fn clear(timer: &mut Option<clock::Timer>) {
@@ -830,6 +1184,320 @@ mod tests {
             at_deadline,
             "a stale original lookup was not cancelled for its peer retry"
         );
+    }
+
+    /// A client online on a link whose commands the test reads (link 1), named `studio`.
+    fn online_client(
+        tag: &str,
+    ) -> (
+        Arc<Client>,
+        mpsc::UnboundedReceiver<Command>,
+        std::path::PathBuf,
+    ) {
+        let (client, commands, dir, _told) = online_client_told(tag);
+        (client, commands, dir)
+    }
+
+    /// [`online_client`] with what the client tells main.
+    fn online_client_told(
+        tag: &str,
+    ) -> (
+        Arc<Client>,
+        mpsc::UnboundedReceiver<Command>,
+        std::path::PathBuf,
+        Told,
+    ) {
+        let dir = std::env::temp_dir().join(format!("momo-client-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (frames, told) = mpsc::unbounded_channel();
+        let mut host = Map::new();
+        host.insert("deviceId".into(), "studio".into());
+        host.insert("name".into(), "studio".into());
+        let client = Client::new(ClientOptions {
+            events: crate::server::test_events(&frames),
+            identity: Arc::new(crate::remote::identity::load_or_create(&dir).unwrap()),
+            host,
+            name: "laptop".into(),
+            app_version: "0.0.0".into(),
+            capabilities: Map::new(),
+            liveness: Liveness::default(),
+            store: None,
+            addresses: Box::new(Held(Arc::new(Notify::new()))),
+        });
+        let (link, commands) = wire::Link::detached();
+        client.inner().state = LinkState::Online;
+        client.inner().link = Some(1);
+        client.requests().link = Some((1, link));
+        (client, commands, dir, Told(frames, told))
+    }
+
+    /// What the client tells main, and the sender that keeps that output alive.
+    struct Told(
+        mpsc::UnboundedSender<crate::wire::Frame>,
+        mpsc::UnboundedReceiver<crate::wire::Frame>,
+    );
+
+    /// Every event the client told main so far.
+    fn told_now(told: &mut Told) -> Vec<(String, Value)> {
+        let mut all = Vec::new();
+        while let Ok(frame) = told.1.try_recv() {
+            let value: Value = serde_json::from_slice(frame.parts().0).unwrap();
+            all.push((
+                value["event"].as_str().unwrap().to_owned(),
+                value["data"].clone(),
+            ));
+        }
+        all
+    }
+
+    #[tokio::test]
+    async fn tells_main_its_answer_in_the_drain_and_a_dropped_links_after_offline() {
+        let (client, mut commands, dir, mut heard) = online_client_told("main");
+        client.request_for_main(7, "sessions.list", json!({}), None);
+        client.request_for_main(8, "host.read", json!({}), None);
+        let (list, _read) = (sent(&mut commands), sent(&mut commands));
+        let _ = told_now(&mut heard);
+        // Answered within the route call itself: before the link task hands main the frames behind the reply.
+        assert!(
+            client.route(
+                1,
+                "res",
+                json!({"t": "res", "id": list["id"], "ok": true, "result": {"rows": []}})
+                    .to_string()
+                    .as_bytes()
+            )
+        );
+        assert_eq!(
+            told_now(&mut heard),
+            vec![(
+                "remote.client.answer".to_string(),
+                json!({"client": client.id, "call": 7, "answer": {"result": {"rows": []}}})
+            )]
+        );
+        client.dropped(1, Reason::Closed);
+        let after: Vec<(String, Value)> = told_now(&mut heard)
+            .into_iter()
+            .filter(|(event, _)| event != "remote.client.log")
+            .collect();
+        assert_eq!(after.len(), 2, "{after:?}");
+        assert!(told(&after[0], "offline"), "{after:?}");
+        assert_eq!(
+            after[1],
+            (
+                "remote.client.answer".to_string(),
+                json!({"client": client.id, "call": 8,
+                "answer": {"error": {"code": "remote_offline", "message": "studio went offline"}}})
+            )
+        );
+        // Offline: refused at once.
+        client.request_for_main(9, "host.read", json!({}), None);
+        assert_eq!(
+            told_now(&mut heard)[0].1["answer"]["error"]["message"],
+            "studio is offline"
+        );
+        client.close();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn times_out_mains_request_and_tells_the_host_to_stop_it() {
+        let _serial = clock::TEST_CLOCK.lock().await;
+        clock::set_manual(10_000);
+        let (client, mut commands, dir, mut heard) = online_client_told("main-timeout");
+        client.request_for_main(3, "host.read", json!({}), Some(1_000));
+        let request = sent(&mut commands);
+        tokio::task::yield_now().await;
+        clock::advance(1_000).await;
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+        clock::set_real();
+        let answers: Vec<Value> = told_now(&mut heard)
+            .into_iter()
+            .filter(|(event, _)| event == "remote.client.answer")
+            .map(|(_, data)| data)
+            .collect();
+        assert_eq!(
+            answers,
+            vec![
+                json!({"client": client.id, "call": 3, "answer": {"error": {"code": "timeout", "message": "host.read timed out after 1000 ms"}}})
+            ]
+        );
+        assert_eq!(
+            sent(&mut commands),
+            json!({"t": "cancel", "id": request["id"]})
+        );
+        // A late reply answers nothing.
+        assert!(
+            client.route(
+                1,
+                "res",
+                json!({"t": "res", "id": request["id"], "ok": true})
+                    .to_string()
+                    .as_bytes()
+            )
+        );
+        assert!(
+            told_now(&mut heard)
+                .iter()
+                .all(|(event, _)| event != "remote.client.answer")
+        );
+        client.close();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The next frame the client sent on its link.
+    fn sent(commands: &mut mpsc::UnboundedReceiver<Command>) -> Value {
+        match commands.try_recv() {
+            Ok(Command::Send(bytes)) => serde_json::from_slice(&bytes).unwrap(),
+            Ok(_) => panic!("a command other than a send"),
+            Err(_) => panic!("nothing sent"),
+        }
+    }
+
+    #[tokio::test]
+    async fn numbers_its_requests_and_answers_each_from_its_own_links_reply() {
+        let (client, mut commands, dir) = online_client("answers");
+        let first = client.request("tab.open", json!({"rtab": "r1"}), None);
+        let second = client.request("tab.read", json!({}), None);
+        let (one, two) = (sent(&mut commands), sent(&mut commands));
+        assert_eq!(
+            (
+                one["t"].as_str(),
+                one["method"].as_str(),
+                one["params"]["rtab"].as_str()
+            ),
+            (Some("req"), Some("tab.open"), Some("r1"))
+        );
+        assert_eq!(
+            one["epoch"], two["epoch"],
+            "one epoch for the client's life"
+        );
+        assert_eq!(one["epoch"].as_str().map(str::len), Some(36));
+        assert_ne!(one["id"], two["id"]);
+        // Another link's reply with the same id answers nothing, and main never reads it.
+        assert!(
+            client.route(
+                2,
+                "res",
+                json!({"t": "res", "id": one["id"], "ok": true, "result": 9})
+                    .to_string()
+                    .as_bytes()
+            )
+        );
+        assert!(client.route(1, "res", json!({"t": "res", "id": two["id"], "ok": false,
+            "error": {"code": "busy", "message": "held", "holder": {"device": "d", "rtab": "r9", "name": "Desk"}}}).to_string().as_bytes()));
+        assert!(
+            client.route(
+                1,
+                "res",
+                json!({"t": "res", "id": one["id"], "ok": true, "result": {"cwd": "/a"}})
+                    .to_string()
+                    .as_bytes()
+            )
+        );
+        assert_eq!(first.await.unwrap(), json!({"cwd": "/a"}));
+        let refused = second.await.unwrap_err();
+        assert_eq!(
+            (refused.code.as_str(), refused.message.as_str()),
+            ("busy", "held")
+        );
+        assert!(
+            refused.holder.is_some(),
+            "the holder travels with the refusal"
+        );
+        client.close();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn hands_main_every_event_but_a_tabs_and_ignores_other_frames() {
+        let (client, _commands, dir) = online_client("route");
+        let event = |name: &str| json!({"t": "evt", "event": name, "data": {}}).to_string();
+        assert!(!client.route(1, "evt", event("host.sessions").as_bytes()));
+        assert!(client.route(1, "evt", event(TAB_EVENT).as_bytes()));
+        assert!(!client.route(1, "req", b"{}"));
+        client.close();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn rejects_its_requests_offline_when_the_link_ends_and_refuses_new_ones() {
+        let (client, mut commands, dir) = online_client("offline");
+        let waiting = client.request("tab.read", json!({}), None);
+        let _ = sent(&mut commands);
+        // A stale link's end leaves the current link's requests waiting.
+        client.drop_requests(
+            Some(2),
+            &LinkError::new("remote_offline", "studio went offline"),
+        );
+        assert!(client.requests().pending.len() == 1);
+        client.drop_requests(
+            Some(1),
+            &LinkError::new("remote_offline", "studio went offline"),
+        );
+        let dropped = waiting.await.unwrap_err();
+        assert_eq!(
+            (dropped.code.as_str(), dropped.message.as_str()),
+            ("remote_offline", "studio went offline")
+        );
+        client.inner().state = LinkState::Offline;
+        let refused = client
+            .request("tab.read", json!({}), None)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            (refused.code.as_str(), refused.message.as_str()),
+            ("remote_offline", "studio is offline")
+        );
+        assert!(
+            commands.try_recv().is_err(),
+            "nothing goes out on a link that is down"
+        );
+        client.close();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn refuses_an_oversized_request_before_it_leaves() {
+        let (client, mut commands, dir) = online_client("large");
+        let huge = "x".repeat(MAX_FRAME_BYTES);
+        let refused = client
+            .request("tab.prompt", json!({"text": huge}), None)
+            .await
+            .unwrap_err();
+        assert_eq!(refused.code, "too_large");
+        assert!(commands.try_recv().is_err());
+        assert!(client.requests().pending.is_empty());
+        client.close();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn times_a_request_out_and_tells_the_host_to_stop_it() {
+        let _serial = clock::TEST_CLOCK.lock().await;
+        clock::set_manual(10_000);
+        let (client, mut commands, dir) = online_client("timeout");
+        let waiting = tokio::spawn(client.request("tab.read", json!({}), Some(5_000)));
+        let request = sent(&mut commands);
+        tokio::task::yield_now().await;
+        clock::advance(4_999).await;
+        assert!(!waiting.is_finished());
+        clock::advance(1).await;
+        let failed = waiting.await.unwrap().unwrap_err();
+        clock::set_real();
+        assert_eq!(
+            (failed.code.as_str(), failed.message.as_str()),
+            ("timeout", "tab.read timed out after 5000 ms")
+        );
+        assert_eq!(
+            sent(&mut commands),
+            json!({"t": "cancel", "id": request["id"]})
+        );
+        assert!(client.requests().pending.is_empty());
+        client.close();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The event and data of each frame the client sends, in order.

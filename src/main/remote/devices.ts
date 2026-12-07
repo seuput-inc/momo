@@ -9,10 +9,11 @@
  * "approve new devices" is on); `RemoteHost` here serves each device link's requests through `LocalHostServices`.
  *
  * Client (A): the computers of the tailnet are probed while a view watches them; Connect pins one and keeps a
- * RemoteClient to it, which the core reconnects at its node's current tailnet address. Tabs on a host are
- * RemoteSidecars created through `createSidecar` (the pool's factory calls it for a tab with a `device`); each
- * client's `tab.event`s are routed to its tabs by rtab, and its link state becomes their status. A host's
- * `sessions.changed`, and every link coming online, make the renderer refetch the session lists.
+ * RemoteClient to it, which the core reconnects at its node's current tailnet address. Tabs on a host are the core's
+ * (`crates/core/src/remote/devices/tabs.rs`), opened through `createSidecar` (the pool's factory calls it for a tab
+ * with a `device`) with main's client `CoreRemoteTab`: the core routes each client's `tab.event`s to its tabs, makes
+ * its link state their status, defers the closes it could not carry and feeds the pool. A host's `sessions.changed`,
+ * and every link coming online, make the renderer refetch the session lists.
  *
  * The whole picture goes to every window as `remote:state` on each change.
  */
@@ -68,6 +69,7 @@ import {
 	type SidebarProjectsState,
 } from "../../shared/sidebar-projects";
 import type { HostBots, HostBotsUpdate } from "../bots";
+import { core } from "../core/process";
 import type { ModelWaitTracker } from "../model-wait-count";
 import type { RelaySocket } from "../preview/relay-socket";
 import type { ResumeMarker } from "../turn-resume";
@@ -122,16 +124,14 @@ import {
 	SUMMARIES_EVENT,
 	SUMMARIES_METHOD,
 	SummaryDeltaSchema,
-	TAB_EVENT,
-	TabEventMessage,
 	VersionedSummariesSchema,
 } from "./app-protocol";
 import { HELLO_CAPABILITIES, RemoteClient, RemoteError, type WakeTrigger } from "./client";
+import { CoreRemoteTab, type RemoteTabLogStep } from "./core-remote-tab";
 import { type HostMachineInfo, RemoteHost } from "./host-server";
 import type { LocalHostServices } from "./host-services";
 import { HostSessionList } from "./host-session-list";
 import type { Identity } from "./identity";
-import { ImageBlobCache } from "./image-blob-cache";
 import { ItemChallenge, type PeerItemAsk, SharedArtifactAnswer, SharedArtifactRead } from "./item-work";
 import { type KeepAwakeBlocker, KeepAwakePolicy } from "./keep-awake";
 import { LinkRelaySocket } from "./link-relay-socket";
@@ -139,9 +139,12 @@ import { PeerQuota, type QuotaReservation } from "./peer-quota";
 import type { PeerInfo } from "./peers-store";
 import { DevicePortTunnels } from "./port-tunnels";
 import { REFUSAL_CODES } from "./protocol";
-import { PendingTabCloses, RemoteSidecar, type RemoteSidecarOptions } from "./remote-sidecar";
 import { SharingCore, type SharingSnapshot, type TailnetAccess } from "./sharing";
-import { TranscriptCache } from "./transcript-cache";
+
+/** What a device keeps of its hosts' subagent pictures: a few hundred captures, a day of heavy browser work. */
+export const IMAGE_BLOB_CACHE_BYTES = 256 * 1024 * 1024;
+/** What it keeps of their transcripts: a few weeks of a heavy user's subagents without their pictures. */
+export const TRANSCRIPT_CACHE_BYTES = 128 * 1024 * 1024;
 
 const ModelWaitCountsSchema = z.object({ counts: z.record(z.string(), z.number().int().nonnegative()) });
 const RenamePayload = z.object({ deviceId: z.string().min(1), name: z.string() });
@@ -189,7 +192,7 @@ export interface RemoteDevicesDeps {
 	/** Status message of a host tab whose host leaves its start unanswered for now, naming the host, in the UI language. */
 	unansweredMessage: (device: string) => string;
 	/** A host tab's bring-up step, for the runtime log (`remote-tab`). */
-	logTab?: RemoteSidecarOptions["log"];
+	logTab?: (step: RemoteTabLogStep, details: Record<string, string | number | boolean>) => void;
 	/**
 	 * A host tab's browser sign-in comes back through this computer's loopback (sign-in-relay.ts): the browser page's
 	 * words, naming the host, when the host could not take the callback. Absent: no stand-in.
@@ -238,10 +241,8 @@ interface HostLink {
 	mirrorDirty?: boolean;
 	legacyReady?: boolean;
 	legacyPull?: Promise<z.infer<typeof SharedBotsSchema>>;
-	/** rtab → tab on this host. */
-	tabs: Map<string, RemoteSidecar>;
-	/** Tabs closed here while the host was unreachable; it is told when the link is back. */
-	closes: PendingTabCloses;
+	/** rtab → tab on this host (the core's tab; the core defers what the link could not carry). */
+	tabs: Map<string, CoreRemoteTab>;
 	/** The host's session list, one copy for every window here that shows it. */
 	sessions: HostSessionList;
 	/** What the host built of its sessions' live state (`host.summaries`); unset while offline or from an older host. */
@@ -269,10 +270,6 @@ export class RemoteDevices {
 	/** The core's devices instance once open; its snapshot is what the synchronous readers here read. */
 	#core: SharingCore | null = null;
 	readonly #quota: PeerQuota;
-	/** Every host's subagent pictures this device read, by content address: one folder for all tabs and hosts. */
-	readonly #imageBlobs: ImageBlobCache;
-	/** Every host's transcripts this device read (subagent journals, tail pages): one folder for all tabs and hosts. */
-	readonly #transcripts: TranscriptCache;
 	readonly #links = new Map<string, HostLink>();
 	readonly #mirrorWrites = new Map<string, Promise<{ applied: boolean }>>();
 	readonly #itemsListeners = new Set<(device: string, reseed: boolean) => void>();
@@ -297,8 +294,6 @@ export class RemoteDevices {
 		this.#deps = deps;
 		this.#identity = deps.identity;
 		const folds = deps.prefs.get("sidebarFolds");
-		this.#imageBlobs = new ImageBlobCache(path.join(deps.userData, "remote-image-blobs"));
-		this.#transcripts = new TranscriptCache(path.join(deps.userData, "remote-transcripts"));
 		this.#keepAwake = new KeepAwakePolicy({
 			blocker: deps.powerSaveBlocker,
 			onChange: () => this.#broadcastState(),
@@ -809,7 +804,10 @@ export class RemoteDevices {
 		for (const listener of this.#hostSessionsDeleted) listener(hostId, paths, backend);
 	}
 
-	/** A tab on a known host; throws `remote_unknown_device` when the host is not known. */
+	/**
+	 * A tab on a known host, the core's (`tabs.rs`); throws `remote_unknown_device` when the host is not known. `pool`:
+	 * the pool instance and tab the core's tab feeds, and the events a shown tab forwards (`FORWARDED_TAB_EVENTS`).
+	 */
 	createSidecar(
 		deviceId: string,
 		rtab: string,
@@ -821,14 +819,14 @@ export class RemoteDevices {
 		/** A title the saved layout kept for a tab of another backend before it had a handle (`tab.open` carries it). */
 		sessionTitle?: { text: string; source: string },
 		workerRoute?: WorkerRoute,
-	): RemoteSidecar {
+		pool?: { instance: () => number; tab: string; forward: Record<string, string> },
+	): CoreRemoteTab {
 		const link = this.#links.get(deviceId);
 		if (!link) throw codedError("remote_unknown_device", "The device is not paired");
-		// Opened again under an id the host was still to be told to close: that tab is live.
-		link.closes.cancel(rtab);
 		const relay = this.#deps.signInRelay;
-		const sidecar = new RemoteSidecar({
-			link: link.client,
+		const hostName = () => (this.#links.get(deviceId) ?? link).client.host.name;
+		const sidecar = new CoreRemoteTab({
+			client: link.client,
 			rtab,
 			cwd,
 			kind,
@@ -837,28 +835,28 @@ export class RemoteDevices {
 			...(backend && backend.kind !== "omp" && resumeHandle !== undefined ? { resumeHandle } : {}),
 			...(sessionTitle ? { sessionTitle } : {}),
 			...(workerRoute ? { workerRoute } : {}),
-			listsRef: ref => (this.#links.get(deviceId) ?? link).sessions.listsRef(ref),
-			offlineMessage: this.#deps.offlineMessage,
+			pool: () => ({ instance: pool?.instance() ?? 0, tab: pool?.tab ?? rtab }),
+			forward: pool?.forward ?? {},
+			words: () => ({
+				offline: this.#deps.offlineMessage(),
+				unanswered: this.#deps.unansweredMessage(hostName()),
+				...(relay ? { signInFailure: relay.failure(hostName()) } : {}),
+			}),
+			bytes: {
+				transcripts: path.join(this.#deps.userData, "remote-transcripts"),
+				transcriptsLimit: TRANSCRIPT_CACHE_BYTES,
+				blobs: path.join(this.#deps.userData, "remote-image-blobs"),
+				blobsLimit: IMAGE_BLOB_CACHE_BYTES,
+			},
+			...(relay ? { signIn: relay.port === undefined ? {} : { port: relay.port } } : {}),
+			...(this.#deps.keepHostTabsOnQuit ? { keepOnHost: this.#deps.keepHostTabsOnQuit } : {}),
+			...(this.#deps.logTab ? { log: this.#deps.logTab } : {}),
 			// Through the device's current link: Connect pressed again makes a new one and moves the tab onto it.
 			onDispose: () => {
 				const current = this.#links.get(deviceId) ?? link;
 				if (current.tabs.get(rtab) === sidecar) current.tabs.delete(rtab);
 				this.#ports.closeTab(deviceId, rtab);
 			},
-			deferClose: closing => (this.#links.get(deviceId) ?? link).closes.defer(closing),
-			...(this.#deps.keepHostTabsOnQuit ? { keepOnHost: this.#deps.keepHostTabsOnQuit } : {}),
-			unansweredMessage: () => this.#deps.unansweredMessage((this.#links.get(deviceId) ?? link).client.host.name),
-			...(this.#deps.logTab ? { log: this.#deps.logTab } : {}),
-			imageBlobs: this.#imageBlobs,
-			transcripts: this.#transcripts,
-			...(relay
-				? {
-						signInRelay: {
-							failure: () => relay.failure((this.#links.get(deviceId) ?? link).client.host.name),
-							...(relay.port === undefined ? {} : { port: relay.port }),
-						},
-					}
-				: {}),
 		});
 		link.tabs.set(rtab, sidecar);
 		return sidecar;
@@ -1181,16 +1179,16 @@ export class RemoteDevices {
 			client,
 			itemsEpoch: 0,
 			tabs: new Map(),
-			closes: new PendingTabCloses(),
 			sessions: new HostSessionList(deviceId, {
 				read: params => this.request(deviceId, "sessions.list", params),
 				broadcast: change => this.#deps.broadcast(IPC_EVENTS.SESSIONS_CHANGED, change),
+				// The core's tabs read whether the host lists a session they reopen (`tab.open`'s `sessionRef`).
+				listed: refs => core().push("remote.tab.listed", { device: deviceId, refs }),
 			}),
 			relays: new Map(),
 		};
 		client.on("state", state => {
 			if (this.#links.get(deviceId) !== link) return;
-			for (const tab of link.tabs.values()) tab.linkStateChanged(state);
 			// The agent's tunnel to a host tab's relay ends with the link (the host closes its end as the connection ends).
 			if (state !== "online") for (const relay of [...link.relays.values()]) relay.linkLost();
 			// So does a host tab's dev server here: the host ends its side with the connection.
@@ -1223,7 +1221,6 @@ export class RemoteDevices {
 			void this.#readBots(deviceId, link);
 			if (this.#legacyBotsDemand) void this.#readLegacy(deviceId, link).catch(() => {});
 			void this.#exchangeDeviceOrder(deviceId, link);
-			link.closes.flush(rtab => client.request("tab.close", { rtab }));
 			void this.#readSummaries(deviceId, link);
 			void this.#readRemoteOpened(link);
 			void this.#readWebLink(link);
@@ -1387,9 +1384,6 @@ export class RemoteDevices {
 				if (port.success) this.#ports.receive(port.data);
 				return;
 			}
-			if (event !== TAB_EVENT) return;
-			const message = TabEventMessage.safeParse(data);
-			if (message.success) link.tabs.get(message.data.rtab)?.handleEvent(message.data);
 		});
 		this.#links.set(deviceId, link);
 		client.connect();
@@ -1471,7 +1465,7 @@ export class RemoteDevices {
 								tab.cwd === cwd &&
 								orphanBotRow(owners, { cwd, path: tab.resumePath ?? "" }, root)
 							)
-								tab.handleEvent({ rtab: id, name: "sessionDeleted", arg: tab.resumePath });
+								tab.sessionGone();
 						}
 					}
 				} else if (applied === false && feed.kind === "delta") {

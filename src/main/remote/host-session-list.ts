@@ -45,6 +45,8 @@ export interface HostSessionListDeps {
 	}) => Promise<unknown>;
 	/** Tells this computer's windows (`SESSIONS_CHANGED` with this host's `device`). */
 	broadcast: (change: IpcSessionsChanged) => void;
+	/** The sessions the copy names as this host's own (`listsRef`), each time the copy changes. */
+	listed?: (refs: string[]) => void;
 }
 
 export class HostSessionList {
@@ -63,11 +65,21 @@ export class HostSessionList {
 		this.#device = device;
 		this.#deps = deps;
 		this.#share = new SessionListShare(() => this.#read());
-		this.#share.onChange = delta => deps.broadcast(delta ? { device, list: delta } : { device });
+		this.#share.onChange = delta => {
+			deps.broadcast(delta ? { device, list: delta } : { device });
+			deps.listed?.(this.#ownRefs());
+		};
 	}
 
 	/** Only a row explicitly advertised by this owner takes the catalog-open path. A layout may
 	 * also restore an ordinary stock file before the host has published any rows. */
+	#ownRefs(): string[] {
+		const refs: string[] = [];
+		for (const row of this.#share.held()?.sessions ?? [])
+			if (row.ownerDeviceId === this.#device && typeof row.sessionRef === "string") refs.push(row.sessionRef);
+		return refs;
+	}
+
 	listsRef(ref: string): boolean {
 		return (
 			this.#share.held()?.sessions.some(row => row.ownerDeviceId === this.#device && row.sessionRef === ref) === true

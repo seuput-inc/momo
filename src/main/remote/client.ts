@@ -3,17 +3,18 @@
  * answers there and lets this device in; `connectFirst` runs the handshake once with a host this device never
  * connected to and pins its key. A `RemoteClient` per known host mirrors the core's reconnecting client
  * (`crates/core/src/remote/devices/client.rs`: the dial, the handshake, the 1 s → 30 s backoff, wake and the
- * refused-retry window) and carries requests and pushed events on the link the core brings up: every request and
- * event on a link is main's.
+ * refused-retry window). The core numbers every request on the link, keeps its deadline and matches its answer
+ * (`remote.client.send`), telling it as `remote.client.answer` on the stream the link's events take: a reply's answer
+ * before the frames behind it, a link's end after its `offline`. It hands each `tab.event` to the device's tab in the
+ * core (`tabs.rs`). Main hears the link's other events here.
  */
-import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { CORE_EXITED, core } from "../core/process";
 import { openAgain } from "../core/reopen";
 import type { HostHello } from "./host-server";
 import type { PairedHost } from "./hosts-store";
 import type { Identity } from "./identity";
-import { type TabHolder, tabHolderOf, WireEvent, WireResponse } from "./protocol";
+import { type TabHolder, tabHolderOf, WireEvent } from "./protocol";
 import type { SharingCore } from "./sharing";
 import { Link, type Liveness, type WireMessage } from "./wire";
 
@@ -181,10 +182,11 @@ export interface RemoteClientOptions {
 	liveness?: Liveness;
 }
 
-interface Pending {
-	resolve: (value: unknown) => void;
-	reject: (error: RemoteError) => void;
-	timer: NodeJS.Timeout;
+/** The core's answer to one of main's requests (`remote.client.answer`). */
+interface ClientAnswer {
+	client: number;
+	call: number;
+	answer: { result: unknown } | { error: { code: string; message: string; holder?: unknown } };
 }
 
 /** What the core tells of a client (`remote.client.state`). */
@@ -199,12 +201,17 @@ interface ClientTold {
 
 const clients = new Map<number, RemoteClient>();
 let routed = false;
+/** Main's requests, numbered across clients and cores, so an answer from a core that ended finds none. */
+let nextCall = 0;
 
 function route(): void {
 	if (routed) return;
 	routed = true;
 	const process = core();
 	process.on("remote.client.state", data => clients.get((data as ClientTold).client)?.told(data as ClientTold));
+	process.on("remote.client.answer", data =>
+		clients.get((data as ClientAnswer).client)?.answered(data as ClientAnswer),
+	);
 	process.on("remote.client.log", data => {
 		const { client, event, details } = data as {
 			client: number;
@@ -226,7 +233,6 @@ export class RemoteClient {
 	readonly deviceId: string;
 	readonly #opts: RemoteClientOptions;
 	readonly #emitter = new EventEmitter();
-	readonly #pending = new Map<number, Pending>();
 	#id: Promise<number>;
 	/** Bumped each time the loop is opened again, so an attempt a later one superseded gives up. */
 	#opens = 0;
@@ -238,8 +244,10 @@ export class RemoteClient {
 	#closed = false;
 	/** `connect` was called: the core is reconnecting this link. */
 	#running = false;
-	readonly #epoch = randomUUID();
-	#nextId = 1;
+	/** The core generation `#id` numbers this client in. */
+	#generation: number | undefined;
+	/** Requests the core has not answered, by call. */
+	readonly #pending = new Map<number, { resolve: (value: unknown) => void; reject: (error: Error) => void }>();
 
 	constructor(opts: RemoteClientOptions) {
 		this.#opts = opts;
@@ -265,6 +273,11 @@ export class RemoteClient {
 
 	get host(): PairedHost {
 		return { ...this.#host, addresses: [...this.#host.addresses] };
+	}
+
+	/** The client's number in the core that runs now (the device's tabs there ride its link). */
+	coreId(): Promise<number> {
+		return this.#id;
 	}
 
 	#push(method: string, params: object = {}): void {
@@ -312,6 +325,8 @@ export class RemoteClient {
 		this.#closed = true;
 		this.#setState("offline");
 		this.#dropLink(`${this.#host.name} went offline`);
+		// The core's answers would find this client gone.
+		this.#rejectPending(`${this.#host.name} went offline`);
 		void this.#id.then(
 			client => {
 				if (clients.get(client) === this) clients.delete(client);
@@ -328,6 +343,8 @@ export class RemoteClient {
 		if (this.#closed) return;
 		this.#dropLink(`${this.#host.name} went offline`);
 		this.#setState("offline");
+		// The core that would have answered them ended.
+		this.#rejectPending(`${this.#host.name} went offline`);
 		this.#id = this.#begin();
 	}
 
@@ -350,6 +367,7 @@ export class RemoteClient {
 			throw new RemoteError("remote_offline", `${this.#host.name} went offline`);
 		}
 		clients.set(opened.client, this);
+		this.#generation = opened.generation;
 		if (this.#running) {
 			core().push("remote.client.connect", { client: opened.client });
 			this.#attemptingNow();
@@ -373,35 +391,38 @@ export class RemoteClient {
 		return { client: result.client, generation };
 	}
 
-	/** Rejects RemoteError `remote_offline` unless online, `timeout` after `timeoutMs`. */
-	request<T>(method: string, params: unknown, timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS): Promise<T> {
-		const link = this.#link;
-		if (!link || this.#state !== "online") {
-			return Promise.reject(new RemoteError("remote_offline", `${this.#host.name} is offline`));
-		}
-		const id = this.#nextId++;
-		const { promise, resolve, reject } = Promise.withResolvers<unknown>();
-		const timer = setTimeout(() => {
-			this.#pending.delete(id);
-			reject(new RemoteError("timeout", `${method} timed out after ${timeoutMs} ms`));
-			// The host stops a read it can still stop; a write it started runs on, and an older host ignores the frame.
-			if (this.#link === link) {
-				try {
-					link.send({ t: "cancel", id });
-				} catch {
-					// The link is going: its end aborts the host's requests too.
-				}
-			}
-		}, timeoutMs);
-		this.#pending.set(id, { resolve, reject, timer });
-		try {
-			link.send({ t: "req", id, epoch: this.#epoch, method, params });
-		} catch (error) {
-			clearTimeout(timer);
-			this.#pending.delete(id);
-			reject(new RemoteError("too_large", error instanceof Error ? error.message : String(error)));
-		}
-		return promise as Promise<T>;
+	/** Rejects RemoteError `remote_offline` unless online, `timeout` after `timeoutMs` (the core's deadline). */
+	async request<T>(method: string, params: unknown, timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS): Promise<T> {
+		const offline = () => new RemoteError("remote_offline", `${this.#host.name} is offline`);
+		if (!this.#link || this.#state !== "online") throw offline();
+		const opens = this.#opens;
+		const client = await this.#id.catch(() => null);
+		// A core that ended meanwhile took the link with it (`lost`).
+		const generation = this.#generation;
+		if (client === null || this.#closed || opens !== this.#opens || core().generation !== generation) throw offline();
+		const call = ++nextCall;
+		return new Promise<T>((resolve, reject) => {
+			this.#pending.set(call, { resolve: resolve as (value: unknown) => void, reject });
+			// Only to the core that numbers this client so: another one's client of that number is another host's.
+			core().push("remote.client.send", { client, call, method, params, timeoutMs }, undefined, generation);
+		});
+	}
+
+	/** The core answered request `call`. */
+	answered({ call, answer }: ClientAnswer): void {
+		const pending = this.#pending.get(call);
+		if (!pending) return;
+		this.#pending.delete(call);
+		if ("error" in answer) {
+			const { code, message } = answer.error;
+			pending.reject(new RemoteError(code, message, false, tabHolderOf(answer.error) ?? undefined));
+		} else pending.resolve(answer.result);
+	}
+
+	#rejectPending(message: string): void {
+		const pending = [...this.#pending.values()];
+		this.#pending.clear();
+		for (const { reject } of pending) reject(new RemoteError("remote_offline", message));
 	}
 
 	on(event: "state", fn: (state: LinkState) => void): void;
@@ -439,13 +460,9 @@ export class RemoteClient {
 		this.#opts.log?.(event, details);
 	}
 
-	#dropLink(message: string): void {
+	/** The link is over: what is pending on it the core rejects itself. */
+	#dropLink(_message: string): void {
 		this.#link = null;
-		for (const [id, pending] of this.#pending) {
-			clearTimeout(pending.timer);
-			this.#pending.delete(id);
-			pending.reject(new RemoteError("remote_offline", message));
-		}
 	}
 
 	#setState(state: LinkState): void {
@@ -455,20 +472,6 @@ export class RemoteClient {
 	}
 
 	#onMessage(message: WireMessage): void {
-		if (message.t === "res") {
-			const response = WireResponse.safeParse(message);
-			if (!response.success) return;
-			const pending = this.#pending.get(response.data.id);
-			if (!pending) return;
-			this.#pending.delete(response.data.id);
-			clearTimeout(pending.timer);
-			if (response.data.ok) pending.resolve(response.data.result);
-			else {
-				const { error } = response.data;
-				pending.reject(new RemoteError(error.code, error.message, false, tabHolderOf(error) ?? undefined));
-			}
-			return;
-		}
 		const event = WireEvent.safeParse(message);
 		if (event.success) this.#emitter.emit("event", event.data.event, event.data.data);
 	}

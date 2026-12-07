@@ -287,7 +287,7 @@ import {
 	type LocalSidecarDeps,
 	localSidecarFactory,
 } from "./sidecar-factory";
-import { SidecarPool } from "./sidecar-pool";
+import { FORWARDED_TAB_EVENT_KEYS, SidecarPool } from "./sidecar-pool";
 import type { BotLaunch } from "./sidecar-types";
 import { installSlowSteps, loopMaxMs } from "./slow-steps";
 import { nextSnowflake } from "./snowflake";
@@ -1472,6 +1472,8 @@ const appStartup = app.whenReady().then(async () => {
 				resumeHandle,
 				restoredAccount?.sessionTitle,
 				restoredAccount?.workerRoute,
+				// The core's tab feeds this pool's rules and page sends itself.
+				{ instance: () => sidecarPool.coreInstance(), tab: tabId, forward: FORWARDED_TAB_EVENT_KEYS },
 			);
 			sc.on("bridge", (result: BridgeConnectResult) => void bridgeHealth.observe(result));
 			return sc;

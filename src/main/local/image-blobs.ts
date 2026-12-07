@@ -9,7 +9,7 @@
  * cannot draw. The tab's bridge reads each blob where the store lives (a remote
  * tab's host); a reference whose blob is gone stays as it is, and the renderer
  * shows that image as unavailable. A paired device asks for the references
- * instead (`imageRefs`) and reads each blob once (remote/image-blob-cache.ts).
+ * instead (`imageRefs`) and reads each blob once (the core's `remotebytes/blobs.rs`, through the device's tab in the core).
  */
 import { isImagePosition } from "../../../resources/gui-bridge/stock-helper/image-payloads";
 import type { BridgeClient } from "./types";
