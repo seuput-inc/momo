@@ -2926,6 +2926,33 @@ impl AgentAdapter for DirectApiAdapter {
     }
 }
 
+pub(crate) fn direct_turn_error_code(error: &AgentError) -> &'static str {
+    if let AgentError::Provider {
+        status, message, ..
+    } = error
+    {
+        let lower = message.to_ascii_lowercase();
+        if lower.contains("insufficient_quota")
+            || lower.contains("quota_exceeded")
+            || lower.contains("quota exceeded")
+            || lower.contains("usage_limit")
+            || lower.contains("usage limit")
+            || lower.contains("account_quota_exhausted")
+            || lower.contains("resource_exhausted")
+        {
+            return "account_quota_exhausted";
+        }
+        if *status == Some(429)
+            || lower.contains("rate_limit_error")
+            || lower.contains("rate_limit_exceeded")
+            || lower.contains("too many requests")
+        {
+            return "rate_limit_error";
+        }
+    }
+    error.code()
+}
+
 async fn emit_turn_error(
     tx: &mpsc::Sender<(Option<u64>, AgentEvent)>,
     turn_gen: Option<u64>,
@@ -2937,7 +2964,7 @@ async fn emit_turn_error(
         .send((
             turn_gen,
             AgentEvent::Error {
-                code: error.code().to_owned(),
+                code: direct_turn_error_code(error).to_owned(),
                 message: error.to_string(),
                 retryable: error.is_retryable(),
             },
@@ -5139,5 +5166,21 @@ pub(crate) mod tests {
         assert!(crate::resume::is_limit_error(Some(&message)));
         let plain = provider_http_error(429, "", None).to_string();
         assert_eq!(crate::resume::retry_after_ms(Some(&plain)), None);
+        assert_eq!(
+            direct_turn_error_code(&provider_http_error(429, "Too many requests", Some(5_000))),
+            "rate_limit_error"
+        );
+        assert_eq!(
+            direct_turn_error_code(&provider_http_error(
+                429,
+                r#"{"error":{"code":"insufficient_quota","message":"quota exceeded"}}"#,
+                None,
+            )),
+            "account_quota_exhausted"
+        );
+        assert_eq!(
+            direct_turn_error_code(&provider_http_error(500, "internal error", None)),
+            "provider"
+        );
     }
 }

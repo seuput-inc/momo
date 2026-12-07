@@ -4,7 +4,7 @@
  * this computer runs — its own tabs and the ones it hosts for paired devices.
  * Tabs on a paired host are left alone; they follow the host's own pref.
  */
-import { ACCOUNT_ROTATION_PREF } from "../shared/account-rotation";
+import { ACCOUNT_ROTATION_PREF, type AccountRotationMode } from "../shared/account-rotation";
 import type { AccountRotationDeps } from "./machine-services";
 import type { SidecarLike } from "./sidecar-types";
 
@@ -16,6 +16,8 @@ export interface AccountRotationWiring {
 	hostedTabsChanged: () => void;
 	/** The gui-bridge probe verdict for this computer's omp; null before one answered. */
 	evenSupported: () => Promise<boolean | null>;
+	/** Optional callback to keep Rust orchestration.rotationStrategy and AccountsCoreBridge in sync. */
+	onModeChange?: (mode: AccountRotationMode) => void;
 }
 
 export function accountRotationDeps(wiring: AccountRotationWiring): AccountRotationDeps {
@@ -23,6 +25,7 @@ export function accountRotationDeps(wiring: AccountRotationWiring): AccountRotat
 		read: () => wiring.prefs.get(ACCOUNT_ROTATION_PREF),
 		write: mode => {
 			wiring.prefs.set(ACCOUNT_ROTATION_PREF, mode);
+			wiring.onModeChange?.(mode);
 			for (const tab of wiring.tabs()) if (!tab.device) tab.syncAccountRotation();
 			wiring.hostedTabsChanged();
 		},

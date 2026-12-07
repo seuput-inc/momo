@@ -256,9 +256,19 @@ fn rpc_reports(_call: Call) -> Answer {
     })
 }
 
+fn rpc_overview(_call: Call) -> Answer {
+    Box::pin(async move {
+        let accounts = accounts(&crate::accounts::shared_registry())?;
+        let overview =
+            super::shared_book().overview(&accounts, UsageSort::default(), crate::clock::now_ms());
+        Reply::json(&overview)
+    })
+}
+
 /// Registers main's feeders (`usage.ingestStock`, `usage.recordFailure`) and the ledger read (`usage.reports`).
 pub fn register(registry: &mut Registry) {
     registry.add("usage.reports", rpc_reports);
+    registry.add("usage.overview", rpc_overview);
     registry.add("usage.rotation", super::rotation::rpc);
     registry.add("usage.ingestStock", rpc_ingest_stock);
     registry.add("usage.recordFailure", rpc_record_failure);
