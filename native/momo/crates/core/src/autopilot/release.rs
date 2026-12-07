@@ -170,6 +170,31 @@ fn guide_release(text: &str) -> Option<String> {
     Some(section.title.to_owned())
 }
 
+/// Checks whether a guide's Markdown already has a Release section (`Some(true)` = releases yes,
+/// `Some(false)` = releases no, `None` = no Release section).
+pub(crate) fn has_guide_release_section(text: &str) -> Option<bool> {
+    let lines = lines(text);
+    let section = sections(&lines).into_iter().find(|section| {
+        let lower = section.title.to_lowercase();
+        let trimmed = lower.trim();
+        matches!(
+            trimmed,
+            "release"
+                | "releases"
+                | "releasing"
+                | "release procedure"
+                | "release process"
+                | "릴리스"
+                | "릴리즈"
+                | "배포"
+        )
+    })?;
+    let first = lines[section.start + 1..section.end]
+        .iter()
+        .find(|line| !line.trim_matches(crate::fs::order::is_js_space).is_empty());
+    Some(!first.is_some_and(|line| marker_no(line)))
+}
+
 fn marker_no(line: &str) -> bool {
     let line = line.trim_start_matches(crate::fs::order::is_js_space);
     marked_no(line)

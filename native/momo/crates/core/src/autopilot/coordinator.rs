@@ -973,4 +973,4 @@ impl Hooks for RunHooks {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
