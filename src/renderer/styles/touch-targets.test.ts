@@ -92,14 +92,17 @@ describe("the touch icon-button floor", () => {
 		const sheets = readStyles("components", "work-board", "sidebar");
 		const placed = [...sheets.matchAll(/^(html\[data-(?:input|shell)=[^{}]*) \{([^{}]*)\}/gm)].filter(
 			([, selector, body]) =>
-				/\[data-icon-button\]|\.omp-work-copy|\.omp-work-board-action|\.omp-sidebar-project-menu|\[data-sidebar-group-new\]|\[data-orchestration-trigger\]/.test(
+				/\[data-icon-button\]|\.omp-work-copy|\.omp-work-board-action|\.omp-work-board-row > button|\.omp-sidebar-project-menu|\.omp-sidebar-bot-fold|\[data-sidebar-group-new\]|\[data-orchestration-trigger\]/.test(
 					selector,
 				) && /(?:min-(?:width|height|inline-size|block-size)|--hit-gap-[xy]):/.test(body),
 		);
-		expect(placed.length).toBeGreaterThan(5);
+		expect(placed.length).toBeGreaterThan(6);
 		for (const [, selectors] of placed)
 			for (const selector of splitSelectors(selectors.replace(/\s+/g, " ")))
 				expect(outweighs(selector, ICON_FLOOR), selector).toBe(true);
+		expect(rule('html[data-input="touch"] .omp-sidebar-bot-row .omp-sidebar-bot-fold')).toMatch(
+			/--hit-gap-x:\s*0px;\s*--hit-gap-y:\s*0px/,
+		);
 	});
 
 	it("leaves the phone's 44 px toolbar squares after the 40 px every touch screen gets", () => {
@@ -525,9 +528,9 @@ describe("the phone composer", () => {
 		const gap = rule(
 			"html[data-shell] :is(.omp-composer-toolbar, .omp-composer-send-cluster, .omp-composer-scroll, .omp-composer-actions)",
 		);
-		expect(rule('html[data-input="touch"] .omp-composer-toolbar [data-icon-button]')).toContain(
-			"min-inline-size: 40px",
-		);
+		const toolbarIcon = rule('html[data-input="touch"] .omp-composer-toolbar [data-icon-button]');
+		expect(toolbarIcon).toContain("min-inline-size: 40px");
+		expect(toolbarIcon).toContain("min-block-size: 40px");
 		expect(gap).toMatch(/--hit-gap-x:\s*4px/);
 		expect(gap).toMatch(/--hit-gap-y:\s*18px/);
 	});
