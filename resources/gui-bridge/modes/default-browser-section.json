@@ -1,0 +1,13 @@
+{
+	"ego": "<browser>\nego-browser (ego lite) is this computer's browser for agents. For any task that needs a web browser (opening sites, signing in, forms, clicks, screenshots, page data, web app checks), run `{ego} skill` once and follow its guide; drive pages with `{ego} nodejs`. Do not use the built-in `browser` tool or Eval's `browser` object unless ego-browser fails or the user asks for it; say so when you fall back. A project's own test runners (Playwright and the like) stay as they are.\n</browser>",
+	"egoOtherBackend": "<browser>\nego-browser (ego lite) is this computer's browser for agents, picked in Momo's Settings › Agent behavior › Default browser. For any task that needs a web browser (opening sites, signing in, forms, clicks, screenshots, page text, web app checks), run `{ego} skill` once with your shell tool and follow its guide; drive pages with `{ego} nodejs`. Use it instead of fetching pages with curl, and instead of any browser tool of your own unless ego-browser fails or the user asks for it; say so when you fall back. A project's own test runners (Playwright and the like) stay as they are.\n</browser>",
+	"unavailable": "<browser>omp cannot verify a relay for the selected {name} profile. Do not use another browser or discover a relay. Tell the user to choose another default browser in Settings, or start a chat in the omp side panel of a supported browser.</browser>",
+	"builtinOtherBackend": "<browser>\nMomo's default browser for agents (Settings › Agent behavior › Default browser) is omp's built-in browser, which only omp chats have. When a task needs a real web browser (signing in, clicks, screenshots, a page's script-rendered content), say that this chat cannot drive it and that the user can install ego-browser (ego lite; Automatic then picks it for every chat) or run the task in an omp chat. A page's raw HTML fetched with curl is not the page a browser shows; say so when that is all you read.\n</browser>",
+	"chromiumNames": {
+		"chrome": "Google Chrome",
+		"edge": "Microsoft Edge",
+		"brave": "Brave",
+		"arc": "Arc",
+		"chromium": "Chromium"
+	}
+}

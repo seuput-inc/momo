@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.9.0] - 2026-12-07
+
+작업 화면을 우측 패널·컴포저 레일·모바일 시트로 전면 리디자인하고, 자동 리소스 관리·기준 브라우저·GitHub 고속 감지를 모든 백엔드로 확장했습니다.
+
+- **작업 화면 5.2 전면 리디자인**: 중복되던 `WorkBoard` 우측 컬럼과 하단 작업 바를 없애고, 넓은 창(1200px 이상)에서는 우측 패널이 기본으로 열립니다. 프로젝트 세션 첫 탭으로 **작업(`work`) 요약 탭**(워크트리 · 할 일 · 변경 파일 · 검사 영수증 · 실행 중 포트)을 추가했고, **봇 홈 패널**은 확인 필요 질문 바로 응답 · 워커 병합/열기/중지 · 항목 · 루틴 · 정체성으로 재정비했습니다. 좁은 창(720px)에서는 컴포저 첫 줄의 32px `WorkRail`로, 모바일(390px)에서는 한 줄 요약 바와 바텀 시트로 이어지며, 채팅 작업 카드는 상자 대신 간결한 줄 형태로 다듬었습니다.
+- **자동 리소스 관리·기준 브라우저 전 백엔드 확장**: Claude Code와 Codex 탭도 유휴 절전(`idle_release`) 대상에 포함하고, Antigravity(`agy acp`)·Codex의 `momo mcp` 자식이 절전을 막지 않도록 수정했습니다. Codex exec/app-server의 에이전트 메모리 집계와 탭 종료 시 손자 프로세스 정리(`MOMO_SESSION_TAG`)를 복구했습니다. 설정의 브라우저 자동인식·기준 브라우저를 비OMP(Antigravity · Claude Code · Codex · Direct API) 탭에서도 바로 사용할 수 있게 연결했습니다.
+- **봇·탭·사이드바·컴포저 다듬기**: 상단 탭 바에 봇 홈 채팅이 `홈 채팅` 대신 실제 봇 이름(`모모`, `유유` 등 원격 기기 봇 포함)으로 표시됩니다. 사이드바 봇 행에서 불필요한 상대 시간 표시를 제거하고, 드래그 앤 드롭 순서 변경 시 드롭 직후 오클릭 방지와 오프라인/숨김 봇 순서 보존을 보강했습니다. 원격 기기 봇의 위임 워커가 실행 중일 때 봇 행의 작업 중 아크가 실시간 동기화되도록 수정하고, 컴포저 모델 칩의 중복 계정명 표시를 제거했습니다.
+- **`NO_REPLY` 완전 숨김·고속 GitHub 이벤트 감지·CI 간소화**: 도구 호출 턴과 Antigravity ACP 등 모든 백엔드에서 단독 `NO_REPLY`가 채팅에 남지 않도록 고치고, 봇 홈 채팅이 오너와 소통하는 오케스트레이터로 동작하도록 규칙을 강화했습니다. GitHub 이벤트 스케줄에 `ETag`(`If-None-Match`) 조건부 요청과 30초(CI)/60초(일반) 고속 폴링을 적용했고, `dev` 푸시 CI를 경량 검증(`static` · `build`)으로 단순화했으며 네이티브 빌드 `include_str!`/`include_bytes!` fingerprint 누락 정적 검사를 추가했습니다.
+
+<!-- en -->
+
+Redesigned the work surface across the side panel, composer rail, and mobile sheet, and extended automatic resource management, default browser wiring, and fast GitHub event polling to every backend.
+
+- **5.2 work surface redesign**: Removed the duplicate docked `WorkBoard` column and bottom work bars; wide windows (1200px+) now open the right side panel by default. Added a **Work** summary tab for project sessions (worktree, todos, changed files, check receipts, running ports) and rebuilt **Bot Home** with inline quick replies, worker Merge/Open/Stop actions, items, routines, and identity. Narrow windows (720px) fold the same summary into a 32px composer `WorkRail`, phones (390px) open it as a bottom sheet, and in-chat work cards render as clean lines instead of boxes.
+- **Automatic resource management & default browser on all backends**: Enabled idle hibernation (`idle_release`) for Claude Code and Codex tabs, ignored Momo's own `momo mcp` child when checking Antigravity/Codex idleness, restored Codex agent memory accounting, and preserved `MOMO_SESSION_TAG` so closing tabs cleans up grandchild processes. Wired Settings' auto-detected/default browser into non-OMP tabs (Antigravity, Claude Code, Codex, Direct API).
+- **Bot tabs, sidebar, remote sync & composer polish**: Bot home tabs now display the bot's name (including paired-device bots) instead of a generic "Home chat". Removed relative timestamps from sidebar bot rows, prevented accidental clicks right after drag-reordering, and preserved the order of hidden/offline bots. Synced remote bot working arcs with delegated workers via host session lists, and removed redundant account emails from the composer model chip.
+- **Quiet `NO_REPLY`, fast GitHub event polling & CI**: Hid bare `NO_REPLY` across tool turns and all backends, reinforced the bot home chat orchestrator role, upgraded GitHub event schedules to `ETag` (`If-None-Match`) conditional requests with 30s CI / 60s general polling, simplified `dev` push CI to lightweight `static` + `build`, and added a static test catching missing `include_str!`/`include_bytes!` native build fingerprint entries.
+
 ## [0.8.1] - 2026-12-06
 
 봇 간 공유 서버 격리와 사이드바·오케스트레이션·상단바 UI 다듬기를 반영하고, 완료된 워커 세션과 빈 응답 정리를 안정화했습니다.

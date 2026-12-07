@@ -134,6 +134,92 @@ const APPROVAL_TITLE_PREFIX: &str = "Allow tool: ";
 const APPROVE_ONCE: &str = "Approve";
 const APPROVE_DENY: &str = "Deny";
 
+pub(super) const RESTART_TURN_MARKER: &str = "[momo-restart-turn]\n";
+pub(super) const RETRY_TURN_MARKER: &str = "[momo-retry-turn]\n";
+const RESTART_TURN_PROMPT: &str = "Momo restarted while you were working and cut your turn off before it finished; any call it stopped shows as interrupted or aborted above.\n\
+Check what already ran before repeating side-effecting commands, then carry on with the task from where it left off.\n\
+Say nothing about the restart or this notice: no recap, no apology, no question. Carry on with the task as if nothing happened.";
+const RETRY_TURN_PROMPT: &str = "The previous turn failed before it finished.\n\
+Check what already ran before repeating side-effecting commands, then carry on with the task from where it left off.\n\
+Say nothing about the retry or this notice: no recap, no apology, no question. Carry on with the task as if nothing happened.";
+
+pub(super) fn normalize_continuation_entry(msg: Value) -> Value {
+    if msg["role"] != "user" {
+        return msg;
+    }
+    let text = msg
+        .pointer("/content/0/text")
+        .or_else(|| msg.get("content"))
+        .and_then(Value::as_str);
+    let Some(text) = text else {
+        return msg;
+    };
+    let (custom_type, display, details, body) =
+        if let Some(body) = text.strip_prefix(RESTART_TURN_MARKER) {
+            (
+                "momo-restart-turn",
+                true,
+                json!({ "jobs": [], "turn": true }),
+                body,
+            )
+        } else if let Some(body) = text.strip_prefix(RETRY_TURN_MARKER) {
+            ("momo-retry-turn", false, json!({ "retry": true }), body)
+        } else {
+            return msg;
+        };
+    let mut out = json!({
+        "role": "custom",
+        "customType": custom_type,
+        "content": body,
+        "display": display,
+        "details": details,
+    });
+    if let Some(ts) = msg.get("timestamp") {
+        out["timestamp"] = ts.clone();
+    }
+    if let Some(entry_id) = msg.get("entryId") {
+        out["entryId"] = entry_id.clone();
+    }
+    out
+}
+
+fn last_journal_message_interrupted(
+    messages: &[crate::agent::backends::direct_api::ConversationMessage],
+) -> bool {
+    use crate::agent::backends::direct_api::ConversationRole;
+    match messages.last() {
+        Some(msg) => match msg.role {
+            ConversationRole::User | ConversationRole::Tool => true,
+            ConversationRole::Assistant => msg.is_error || !msg.tool_calls.is_empty(),
+        },
+        None => false,
+    }
+}
+
+fn last_transcript_message_interrupted(history: &[Value]) -> bool {
+    let Some(last) = history.iter().rev().find(|msg| {
+        matches!(
+            msg["role"].as_str(),
+            Some("user" | "assistant" | "toolResult")
+        )
+    }) else {
+        return false;
+    };
+    match last["role"].as_str() {
+        Some("user" | "toolResult") => true,
+        Some("assistant") => {
+            matches!(last["stopReason"].as_str(), Some("aborted" | "error"))
+                || last["errorMessage"].as_str().is_some_and(|s| !s.is_empty())
+                || last["content"].as_array().is_some_and(|blocks| {
+                    blocks
+                        .iter()
+                        .any(|block| block["type"].as_str() == Some("toolCall"))
+                })
+        }
+        _ => false,
+    }
+}
+
 /// The decision for a request whose answer can no longer reach the backend (withdrawn/cancelled).
 fn undeliverable() -> ApprovalDecision {
     ApprovalDecision::Cancelled
@@ -340,7 +426,7 @@ impl AgentTranscriptBridge {
                     obj.insert("entryId".to_owned(), Value::String(entry_id));
                 }
             }
-            self.history.push(msg);
+            self.history.push(normalize_continuation_entry(msg));
         }
         self.version += 1;
     }
@@ -3483,8 +3569,10 @@ impl AgentBackend {
                         .as_ref()
                         .map_or(tab, |h| h.native_id.as_str());
                     if !self.transcript.history.iter().any(|m| {
-                        m["customType"] == "momo.mail"
-                            && m["entryId"].as_str() == parsed["turnId"].as_str()
+                        matches!(
+                            m["customType"].as_str(),
+                            Some("momo.mail" | "momo-restart-turn" | "momo-retry-turn")
+                        ) && m["entryId"].as_str() == parsed["turnId"].as_str()
                     }) {
                         self.transcript.record_user_message(
                             scope,
@@ -3556,8 +3644,10 @@ impl AgentBackend {
                             .map_or(tab, |h| h.native_id.as_str())
                             .to_owned();
                         if !self.transcript.history.iter().any(|m| {
-                            m["customType"] == "momo.mail"
-                                && m["entryId"].as_str() == parsed["turnId"].as_str()
+                            matches!(
+                                m["customType"].as_str(),
+                                Some("momo.mail" | "momo-restart-turn" | "momo-retry-turn")
+                            ) && m["entryId"].as_str() == parsed["turnId"].as_str()
                         }) {
                             self.transcript.record_user_message(
                                 &session_scope,
@@ -4360,6 +4450,16 @@ impl AgentBackend {
                 let _ = self.commit_approval_setting(next_mode, &canonical);
                 Ok(DispatchOutcome::Immediate(response))
             }
+            "restore_interrupted" | "retry" => self.continue_interrupted(
+                command == "retry",
+                &req_id,
+                tab,
+                cwd,
+                seq,
+                generation,
+                now_ms,
+                inbox,
+            ),
             other => Err(Fault::new(
                 "unsupported_backend_command",
                 format!(
@@ -4370,8 +4470,212 @@ impl AgentBackend {
         }
     }
 
-    /// What a turn gets through the backend's instruction channel: a bot chat's section, and the worker contract of a
-    /// chat another session's agent opened. A backend without the channel (generic PTY) gets neither here: a bot chat
+    fn continuation_prompt(&self, is_retry: bool) -> Option<(String, Vec<Value>, String)> {
+        use crate::agent::backends::direct_api::ConversationRole;
+        use crate::agent::journal::TurnCheckpointOutcome;
+
+        if self.active_turn_in_flight()
+            || self.is_streaming()
+            || self.start_in_flight
+            || self.judge.waiting()
+            || self.judge.booting
+            || !self.judge.queue.is_empty()
+        {
+            return None;
+        }
+        if self.bot.is_some() && !super::bot_rules::takes_instructions(self.backend) {
+            return None;
+        }
+        let (marker, default_body) = if is_retry {
+            (RETRY_TURN_MARKER, RETRY_TURN_PROMPT)
+        } else {
+            (RESTART_TURN_MARKER, RESTART_TURN_PROMPT)
+        };
+        if let Ok((store, journal_id)) = self.mail_store()
+            && let Ok(snapshot) = store.catalog_history(&journal_id)
+        {
+            let interrupted = snapshot.open_turn.is_some()
+                || match snapshot.last_turn_outcome {
+                    Some(TurnCheckpointOutcome::Completed) => false,
+                    Some(
+                        TurnCheckpointOutcome::Interrupted
+                        | TurnCheckpointOutcome::Aborted
+                        | TurnCheckpointOutcome::Error,
+                    ) => true,
+                    None => last_journal_message_interrupted(&snapshot.messages),
+                };
+            if !interrupted {
+                return None;
+            }
+            let pending_session = self
+                .resume_handle
+                .as_ref()
+                .is_some_and(|h| crate::agent::journal::is_pending_native_id(&h.native_id));
+            let had_tools = snapshot
+                .messages
+                .iter()
+                .any(|m| m.role == ConversationRole::Tool || !m.tool_calls.is_empty());
+            if pending_session
+                && !had_tools
+                && let Some(last_user) = snapshot
+                    .messages
+                    .iter()
+                    .rev()
+                    .find(|m| m.role == ConversationRole::User)
+            {
+                let orig = last_user
+                    .content
+                    .strip_prefix(RESTART_TURN_MARKER)
+                    .or_else(|| last_user.content.strip_prefix(RETRY_TURN_MARKER))
+                    .unwrap_or(&last_user.content);
+                let images: Vec<Value> = last_user
+                    .attachments
+                    .iter()
+                    .filter_map(|att| {
+                        let data = att.data_base64.as_ref()?;
+                        att.mime_type.starts_with("image/").then(|| {
+                            json!({
+                                "type": "image",
+                                "data": data,
+                                "mimeType": att.mime_type,
+                            })
+                        })
+                    })
+                    .collect();
+                return Some((format!("{marker}{orig}"), images, default_body.to_owned()));
+            }
+            return Some((
+                format!("{marker}{default_body}"),
+                Vec::new(),
+                default_body.to_owned(),
+            ));
+        }
+        if !last_transcript_message_interrupted(&self.transcript.history) {
+            return None;
+        }
+        Some((
+            format!("{marker}{default_body}"),
+            Vec::new(),
+            default_body.to_owned(),
+        ))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn continue_interrupted(
+        &mut self,
+        is_retry: bool,
+        req_id: &str,
+        tab: &str,
+        cwd: &str,
+        seq: u64,
+        generation: u64,
+        now_ms: u64,
+        inbox: mpsc::UnboundedSender<super::lane::Msg>,
+    ) -> Result<DispatchOutcome, Fault> {
+        let command = if is_retry {
+            "retry"
+        } else {
+            "restore_interrupted"
+        };
+        let Some((prompt_text, images, display_body)) = self.continuation_prompt(is_retry) else {
+            let data = if is_retry {
+                json!({ "retried": false })
+            } else {
+                json!({
+                    "turn": false,
+                    "followUp": false,
+                    "subagents": [],
+                    "jobs": [],
+                    "stopped": [],
+                })
+            };
+            return Ok(DispatchOutcome::Immediate(json!({
+                "id": req_id,
+                "type": "response",
+                "command": command,
+                "success": true,
+                "data": data,
+            })));
+        };
+        if self.active.is_none() {
+            if self.account_id.is_none() {
+                return Err(Fault::new(
+                    "session_not_ready",
+                    "Agent backend is not started",
+                ));
+            }
+            if self.effective_registry().get(self.backend).is_none() {
+                return Err(Fault::new(
+                    "no_matching_backend",
+                    format!("Agent backend `{}` is not registered", self.backend),
+                ));
+            }
+        }
+        let custom_type = if is_retry {
+            "momo-retry-turn"
+        } else {
+            "momo-restart-turn"
+        };
+        let turn_id = format!("{custom_type}:{seq}");
+        let entry = if is_retry {
+            json!({
+                "role": "custom",
+                "customType": custom_type,
+                "content": display_body,
+                "display": false,
+                "details": { "retry": true },
+                "timestamp": now_ms,
+                "entryId": turn_id,
+            })
+        } else {
+            json!({
+                "role": "custom",
+                "customType": custom_type,
+                "content": display_body,
+                "display": true,
+                "details": { "jobs": [], "turn": true },
+                "timestamp": now_ms,
+                "entryId": turn_id,
+            })
+        };
+        self.transcript.commit_entry(entry.clone());
+        if !is_retry {
+            self.outbox
+                .push(json!({ "type": "message_start", "message": entry }));
+            self.outbox
+                .push(json!({ "type": "message_end", "message": entry }));
+        }
+        let prompt = json!({
+            "type": "prompt",
+            "turnId": turn_id,
+            "message": prompt_text,
+            "images": images,
+        });
+        self.dispatch_request(
+            &prompt, tab, cwd, seq, generation, now_ms, inbox, &mut None, false,
+        )?;
+        let data = if is_retry {
+            json!({ "retried": true })
+        } else {
+            json!({
+                "turn": true,
+                "followUp": true,
+                "subagents": [],
+                "jobs": [],
+                "stopped": [],
+            })
+        };
+        Ok(DispatchOutcome::Immediate(json!({
+            "id": req_id,
+            "type": "response",
+            "command": command,
+            "success": true,
+            "data": data,
+        })))
+    }
+
+    /// What a turn gets through the backend's instruction channel: a bot chat's section, the worker contract of a
+    /// chat another session's agent opened, and Settings' default browser (`browser_rules.rs`). A backend without the channel (generic PTY) gets neither here: a bot chat
     /// there is refused at `prompt`, and a worker's contract goes ahead of its first prompt (`prompt_text`).
     fn standing_instructions(&self) -> Option<String> {
         let backend = crate::agent::backend_display_name(self.backend);
@@ -4385,6 +4689,12 @@ impl AgentBackend {
                 .map(|bot| super::bot_rules::instructions(bot, backend)),
             (self.worker && super::bot_rules::takes_instructions(self.backend))
                 .then(|| super::bot_rules::worker_contract().to_owned()),
+            // omp's bridge writes its own `<browser>` section; another backend gets Settings' default browser here,
+            // from the `prefs.json` main hands every such lane (none: no Momo settings to follow, tests).
+            self.approval_prefs
+                .as_deref()
+                .filter(|_| !self.is_omp() && super::bot_rules::takes_instructions(self.backend))
+                .map(super::browser_rules::current_section),
         ]
         .into_iter()
         .flatten()
@@ -5779,6 +6089,42 @@ mod tests {
             command[key] = value;
         }
         command.to_string()
+    }
+
+    /// Settings › Default browser reaches a tab on another backend through its instruction channel every turn, read
+    /// from `prefs.json` then (a change reaches the next turn), never through the owner's message.
+    #[tokio::test]
+    async fn a_tab_on_another_backend_gets_the_default_browser_through_the_instruction_channel() {
+        let adapter = Arc::new(MockDirectAdapter::new(DirectApiProvider::Anthropic));
+        let (mut backend, inbox, mut rx) = started_lane(&adapter, None).await;
+        let dir = crate::fs::disk::make_temp_dir("momo-lane-browser-").unwrap();
+        let prefs = dir.join("prefs.json");
+        std::fs::write(&prefs, r#"{"defaultBrowser":"chromium:edge"}"#).unwrap();
+        backend.approval_prefs = Some(prefs.clone());
+        let (said, system) =
+            owner_says(&mut backend, &adapter, &inbox, &mut rx, "open the site").await;
+        assert_eq!(said, "open the site");
+        let system = system.expect("the browser section rides the instruction channel");
+        assert!(
+            system.starts_with("<browser>") && system.contains("Microsoft Edge"),
+            "{system}"
+        );
+        backend
+            .active
+            .as_ref()
+            .unwrap()
+            .streaming
+            .store(false, Ordering::Relaxed);
+        crate::prefs::set(prefs.to_str().unwrap(), "defaultBrowser", json!("builtin")).unwrap();
+        let (_, system) = owner_says(&mut backend, &adapter, &inbox, &mut rx, "again").await;
+        assert_eq!(
+            system.as_deref(),
+            Some(super::super::browser_rules::section(
+                &super::super::browser_rules::AgentBrowser::Builtin
+            ))
+            .as_deref()
+        );
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// `momo open` on a tab of another backend: `agent_control_worker` marks it (never `unsupported_backend_command`)
@@ -9959,6 +10305,645 @@ the task"
         assert_eq!(
             frames[0]["backend"],
             json!({ "kind": "provider_cli", "provider": "antigravity" })
+        );
+    }
+
+    struct CaptureBackendAdapter {
+        backend: BackendId,
+        turns: Arc<StdMutex<Vec<String>>>,
+    }
+
+    impl AgentAdapter for CaptureBackendAdapter {
+        fn id(&self) -> BackendId {
+            self.backend
+        }
+
+        fn capabilities(&self) -> AgentCapabilities {
+            AgentCapabilities::direct_api()
+        }
+
+        fn detect_installed(&self) -> BoxFuture<'_, InstalledBackend> {
+            Box::pin(async {
+                InstalledBackend::available(self.backend, DiscoverySource::EnvironmentCredentials)
+            })
+        }
+
+        fn start(&self, spec: SessionSpec) -> BoxFuture<'_, Result<AgentSession, AgentError>> {
+            let id = self.backend;
+            let caps = self.capabilities();
+            Box::pin(async move {
+                let (_tx, rx) = mpsc::channel(8);
+                Ok(AgentSession::new(spec.session_id, id, caps, rx))
+            })
+        }
+
+        fn send_turn<'a>(
+            &'a self,
+            _session: &'a AgentSession,
+            input: TurnInput,
+        ) -> BoxFuture<'a, Result<(), AgentError>> {
+            let turns = Arc::clone(&self.turns);
+            Box::pin(async move {
+                turns.lock().unwrap().push(input.prompt);
+                Ok(())
+            })
+        }
+
+        fn interrupt<'a>(
+            &'a self,
+            _session: &'a AgentSession,
+        ) -> BoxFuture<'a, Result<(), AgentError>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn stop<'a>(
+            &'a self,
+            _session: &'a mut AgentSession,
+        ) -> BoxFuture<'a, Result<(), AgentError>> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    #[tokio::test]
+    async fn non_omp_restore_interrupted_and_retry_continue_cut_turns_across_backends() {
+        use crate::agent::backends::direct_api::{ConversationMessage, RecordedToolCall};
+        use crate::agent::journal::{
+            JournalEntry, JournalHeader, JournalStore, TurnCheckpoint, TurnCheckpointOutcome,
+            conversation_messages_to_omp_transcript_with_timestamps,
+        };
+
+        let cases = [
+            (
+                BackendId::ProviderCli(crate::agent::ProviderCliKind::Antigravity),
+                "ag-conv-1",
+            ),
+            (
+                BackendId::ProviderCli(crate::agent::ProviderCliKind::ClaudeCode),
+                "claude-conv-1",
+            ),
+            (
+                BackendId::ProviderCli(crate::agent::ProviderCliKind::Codex),
+                "codex-thread-1",
+            ),
+            (
+                BackendId::DirectApi(DirectApiProvider::OpenAi),
+                "direct:openai-conv-1",
+            ),
+        ];
+
+        for (backend_id, native_id) in cases {
+            let dir = tempfile::tempdir().unwrap();
+            let journal_dir = dir.path().join("journals");
+            let store = Arc::new(JournalStore::new(&journal_dir));
+            let handle = ResumeHandle::new(backend_id, native_id);
+            let jid = handle.journal_id().unwrap();
+            let header = JournalHeader::new(&jid, backend_id);
+            store.create_new(&header).unwrap();
+            store
+                .append_entry(
+                    &jid,
+                    &JournalEntry::Message {
+                        seq: 1,
+                        timestamp_ms: 1_000,
+                        message: ConversationMessage::user("Ship feature #67"),
+                    },
+                )
+                .unwrap();
+            store
+                .append_entry(
+                    &jid,
+                    &JournalEntry::Message {
+                        seq: 2,
+                        timestamp_ms: 1_005,
+                        message: ConversationMessage::assistant_with_tools(
+                            "Checking files",
+                            vec![RecordedToolCall {
+                                call_id: "c1".into(),
+                                name: "read".into(),
+                                arguments: json!({}),
+                            }],
+                        ),
+                    },
+                )
+                .unwrap();
+            store
+                .append_entry(
+                    &jid,
+                    &JournalEntry::Checkpoint {
+                        seq: 3,
+                        timestamp_ms: 1_010,
+                        message_count: 2,
+                        total_usage: Default::default(),
+                        turn: Some(TurnCheckpoint::Finished {
+                            outcome: TurnCheckpointOutcome::Interrupted,
+                            recovered: true,
+                        }),
+                    },
+                )
+                .unwrap();
+
+            let turns = Arc::new(StdMutex::new(Vec::<String>::new()));
+            let adapter: Arc<dyn AgentAdapter> = Arc::new(CaptureBackendAdapter {
+                backend: backend_id,
+                turns: Arc::clone(&turns),
+            });
+            let mut reg = crate::agent::AdapterRegistry::with_local_tools_in(&journal_dir);
+            reg.register(Arc::clone(&adapter));
+
+            let mut lane = AgentBackend::new(backend_id, Some("m1".into()), None, Some(handle));
+            lane.registry = Some(Arc::new(reg));
+            let (_tx, rx) = mpsc::channel(8);
+            lane.active = Some(ActiveAgent {
+                adapter: Arc::clone(&adapter),
+                session_id: "s1".into(),
+                session: Arc::new(tokio::sync::Mutex::new(AgentSession::new(
+                    "s1",
+                    backend_id,
+                    AgentCapabilities::direct_api(),
+                    rx,
+                ))),
+                pid: None,
+                capabilities: AgentCapabilities::direct_api(),
+                streaming: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            });
+            let snap = store.load(&jid).unwrap();
+            lane.transcript.hydrate_history(
+                native_id,
+                conversation_messages_to_omp_transcript_with_timestamps(
+                    snap.messages,
+                    &snap.message_timestamps,
+                ),
+            );
+
+            let (inbox, _irx) = mpsc::unbounded_channel();
+            let mut no_reply = None;
+            let outcome = lane
+                .dispatch_command(
+                    &json!({ "id": "r1", "type": "restore_interrupted" }).to_string(),
+                    "tab-1",
+                    "/repo",
+                    1,
+                    1,
+                    2_000,
+                    inbox,
+                    &mut no_reply,
+                )
+                .unwrap();
+            let DispatchOutcome::Immediate(resp) = outcome else {
+                panic!("expected immediate restore_interrupted response for {backend_id}");
+            };
+            assert_eq!(resp["success"], true);
+            assert_eq!(resp["data"]["turn"], true);
+            assert_eq!(resp["data"]["followUp"], true);
+
+            // Wait briefly for the spawned send_turn task to deliver.
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            let sent = turns.lock().unwrap().clone();
+            assert_eq!(
+                sent.len(),
+                1,
+                "expected 1 continuation turn for {backend_id}"
+            );
+            assert!(sent[0].starts_with(RESTART_TURN_MARKER));
+
+            // Outbox emitted a clean muted RestartNote custom message (not a raw user bubble).
+            let outbox = lane.take_outbox();
+            assert!(
+                outbox.iter().any(|f| {
+                    f["type"] == "message_end"
+                        && f["message"]["role"] == "custom"
+                        && f["message"]["customType"] == "momo-restart-turn"
+                        && f["message"]["details"]["turn"] == true
+                }),
+                "expected momo-restart-turn custom note in outbox for {backend_id}"
+            );
+            assert!(
+                !lane.transcript.history.iter().any(|m| {
+                    m["role"] == "user"
+                        && m.pointer("/content/0/text")
+                            .and_then(Value::as_str)
+                            .is_some_and(|t| t.starts_with(RESTART_TURN_MARKER))
+                }),
+                "continuation prompt must not appear as a user bubble"
+            );
+
+            // Rehydrating a persisted [momo-restart-turn] user message converts it to the muted RestartNote.
+            let mut rehydrated = AgentTranscriptBridge::default();
+            rehydrated.hydrate_history(
+                native_id,
+                vec![json!({
+                    "role": "user",
+                    "content": [{ "type": "text", "text": format!("{RESTART_TURN_MARKER}Carry on.") }],
+                    "timestamp": 2_000,
+                })],
+            );
+            assert_eq!(rehydrated.history[0]["role"], "custom");
+            assert_eq!(rehydrated.history[0]["customType"], "momo-restart-turn");
+            assert_eq!(rehydrated.history[0]["details"]["turn"], true);
+        }
+
+        // Completed turn must NOT be continued by restore_interrupted or retry.
+        let dir = tempfile::tempdir().unwrap();
+        let journal_dir = dir.path().join("journals");
+        let store = Arc::new(JournalStore::new(&journal_dir));
+        let backend_id = BackendId::ProviderCli(crate::agent::ProviderCliKind::Antigravity);
+        let handle = ResumeHandle::new(backend_id, "ag-done-1");
+        let jid = handle.journal_id().unwrap();
+        store
+            .create_new(&JournalHeader::new(&jid, backend_id))
+            .unwrap();
+        store
+            .append_entry(
+                &jid,
+                &JournalEntry::Message {
+                    seq: 1,
+                    timestamp_ms: 1_000,
+                    message: ConversationMessage::user("Done task"),
+                },
+            )
+            .unwrap();
+        store
+            .append_entry(
+                &jid,
+                &JournalEntry::Message {
+                    seq: 2,
+                    timestamp_ms: 1_005,
+                    message: ConversationMessage::assistant("All done!"),
+                },
+            )
+            .unwrap();
+        store
+            .append_entry(
+                &jid,
+                &JournalEntry::Checkpoint {
+                    seq: 3,
+                    timestamp_ms: 1_010,
+                    message_count: 2,
+                    total_usage: Default::default(),
+                    turn: Some(TurnCheckpoint::Finished {
+                        outcome: TurnCheckpointOutcome::Completed,
+                        recovered: false,
+                    }),
+                },
+            )
+            .unwrap();
+
+        let turns = Arc::new(StdMutex::new(Vec::<String>::new()));
+        let adapter: Arc<dyn AgentAdapter> = Arc::new(CaptureBackendAdapter {
+            backend: backend_id,
+            turns: Arc::clone(&turns),
+        });
+        let mut reg = crate::agent::AdapterRegistry::with_local_tools_in(&journal_dir);
+        reg.register(Arc::clone(&adapter));
+        let mut lane = AgentBackend::new(backend_id, Some("m1".into()), None, Some(handle));
+        lane.registry = Some(Arc::new(reg));
+        let (inbox, _irx) = mpsc::unbounded_channel();
+        let mut no_reply = None;
+        let DispatchOutcome::Immediate(r1) = lane
+            .dispatch_command(
+                &json!({ "id": "c1", "type": "restore_interrupted" }).to_string(),
+                "tab-done",
+                "/repo",
+                1,
+                1,
+                2_000,
+                inbox.clone(),
+                &mut no_reply,
+            )
+            .unwrap()
+        else {
+            panic!("expected immediate response");
+        };
+        assert_eq!(r1["data"]["turn"], false);
+        let DispatchOutcome::Immediate(r2) = lane
+            .dispatch_command(
+                &json!({ "id": "c2", "type": "retry" }).to_string(),
+                "tab-done",
+                "/repo",
+                2,
+                1,
+                2_001,
+                inbox,
+                &mut no_reply,
+            )
+            .unwrap()
+        else {
+            panic!("expected immediate response");
+        };
+        assert_eq!(r2["data"]["retried"], false);
+        assert!(turns.lock().unwrap().is_empty());
+
+        // Pending session (first turn cut before CLI assigned a native id) resends the original prompt.
+        let pdir = tempfile::tempdir().unwrap();
+        let pjournal_dir = pdir.path().join("journals");
+        let pstore = Arc::new(JournalStore::new(&pjournal_dir));
+        let phandle = ResumeHandle::new(backend_id, "momo-pending-abc123");
+        let pjid = phandle.journal_id().unwrap();
+        pstore
+            .create_new(&JournalHeader::new(&pjid, backend_id))
+            .unwrap();
+        pstore
+            .append_entry(
+                &pjid,
+                &JournalEntry::Message {
+                    seq: 1,
+                    timestamp_ms: 1_000,
+                    message: ConversationMessage::user("Original task before CLI started"),
+                },
+            )
+            .unwrap();
+        pstore
+            .append_entry(
+                &pjid,
+                &JournalEntry::Checkpoint {
+                    seq: 2,
+                    timestamp_ms: 1_005,
+                    message_count: 1,
+                    total_usage: Default::default(),
+                    turn: Some(TurnCheckpoint::Finished {
+                        outcome: TurnCheckpointOutcome::Aborted,
+                        recovered: false,
+                    }),
+                },
+            )
+            .unwrap();
+        let pturns = Arc::new(StdMutex::new(Vec::<String>::new()));
+        let padapter: Arc<dyn AgentAdapter> = Arc::new(CaptureBackendAdapter {
+            backend: backend_id,
+            turns: Arc::clone(&pturns),
+        });
+        let mut preg = crate::agent::AdapterRegistry::with_local_tools_in(&pjournal_dir);
+        preg.register(Arc::clone(&padapter));
+        let mut plane = AgentBackend::new(backend_id, Some("m1".into()), None, Some(phandle));
+        plane.registry = Some(Arc::new(preg));
+        let (_ptx, prx) = mpsc::channel(8);
+        plane.active = Some(ActiveAgent {
+            adapter: Arc::clone(&padapter),
+            session_id: "sp".into(),
+            session: Arc::new(tokio::sync::Mutex::new(AgentSession::new(
+                "sp",
+                backend_id,
+                AgentCapabilities::direct_api(),
+                prx,
+            ))),
+            pid: None,
+            capabilities: AgentCapabilities::direct_api(),
+            streaming: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        });
+        let (pinbox, _pirx) = mpsc::unbounded_channel();
+        let DispatchOutcome::Immediate(pr) = plane
+            .dispatch_command(
+                &json!({ "id": "p1", "type": "restore_interrupted" }).to_string(),
+                "tab-pending",
+                "/repo",
+                1,
+                1,
+                2_000,
+                pinbox,
+                &mut no_reply,
+            )
+            .unwrap()
+        else {
+            panic!("expected immediate response");
+        };
+        assert_eq!(pr["data"]["turn"], true);
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        let psent = pturns.lock().unwrap().clone();
+        assert_eq!(psent.len(), 1);
+        assert!(
+            psent[0].contains("Original task before CLI started"),
+            "pending session must re-deliver original prompt, got: {}",
+            psent[0]
+        );
+    }
+
+    #[test]
+    fn restore_mail_keeps_chronological_order_and_hides_close_delete_receipts() {
+        use crate::agent::backends::direct_api::ConversationMessage;
+        use crate::agent::journal::{
+            JournalEntry, JournalHeader, JournalStore, SessionMail,
+            conversation_messages_to_omp_transcript_with_timestamps,
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let journal_dir = dir.path().join("journals");
+        let store = Arc::new(JournalStore::new(&journal_dir));
+        let backend_id = BackendId::ProviderCli(crate::agent::ProviderCliKind::Antigravity);
+        let handle = ResumeHandle::new(backend_id, "ag-mail-order");
+        let jid = handle.journal_id().unwrap();
+        store
+            .create_new(&JournalHeader::new(&jid, backend_id))
+            .unwrap();
+
+        // Turn 1 (ts 1000..1005)
+        store
+            .append_entry(
+                &jid,
+                &JournalEntry::Message {
+                    seq: 1,
+                    timestamp_ms: 1_000,
+                    message: ConversationMessage::user("Turn 1"),
+                },
+            )
+            .unwrap();
+        store
+            .append_entry(
+                &jid,
+                &JournalEntry::Message {
+                    seq: 2,
+                    timestamp_ms: 1_005,
+                    message: ConversationMessage::assistant("Reply 1"),
+                },
+            )
+            .unwrap();
+
+        // Between Turn 1 and Turn 2: a passive progress note, a legacy Deleted receipt ("첫 인사"),
+        // a legacy Closed receipt, and a throwaway Deleted receipt.
+        let progress_mail = SessionMail {
+            key: "momo-mail:progress-1".into(),
+            details: json!({
+                "id": "p1",
+                "from": "worker-1",
+                "fromTitle": "Worker 1",
+                "kind": "progress",
+                "label": "progress",
+                "text": "Halfway done",
+            }),
+            content: json!("<momo-mail>Halfway done</momo-mail>"),
+            wake: false,
+            folded: false,
+            timestamp: 1_500,
+            accepted: true,
+        };
+        let legacy_deleted = SessionMail {
+            key: "momo-mail:deleted-1".into(),
+            details: json!({
+                "id": "close:/s/w1.jsonl:1600:boss",
+                "from": "boss",
+                "fromTitle": "첫 인사",
+                "kind": "note",
+                "label": "note",
+                "text": "Deleted \"Worker 1\".",
+            }),
+            content: json!("Deleted \"Worker 1\"."),
+            wake: false,
+            folded: false,
+            timestamp: 1_600,
+            accepted: false,
+        };
+        let legacy_closed = SessionMail {
+            key: "momo-mail:closed-1".into(),
+            details: json!({
+                "id": "close:/s/w2.jsonl:1650:boss",
+                "from": "boss",
+                "fromTitle": "첫 인사",
+                "kind": "note",
+                "label": "note",
+                "text": "Closed \"Worker 2\" (its session stays saved).",
+            }),
+            content: json!("Closed \"Worker 2\" (its session stays saved)."),
+            wake: false,
+            folded: false,
+            timestamp: 1_650,
+            accepted: false,
+        };
+        let legacy_throwaway = SessionMail {
+            key: "momo-mail:throwaway-1".into(),
+            details: json!({
+                "id": "throwaway::/s/tmp.jsonl",
+                "from": "tmp",
+                "fromTitle": "Temp",
+                "kind": "note",
+                "label": "note",
+                "text": "Deleted \"Temp\" after its work ended.",
+            }),
+            content: json!("Deleted \"Temp\" after its work ended."),
+            wake: false,
+            folded: false,
+            timestamp: 1_700,
+            accepted: false,
+        };
+        let waking_ci = SessionMail {
+            key: "momo-mail:ci-1".into(),
+            details: json!({
+                "id": "ci-1",
+                "from": "ci-bot",
+                "fromTitle": "CI Watcher",
+                "kind": "done",
+                "label": "done",
+                "text": "Build green",
+            }),
+            content: json!("<momo-mail>Build green</momo-mail>"),
+            wake: true,
+            folded: false,
+            timestamp: 1_900,
+            accepted: true,
+        };
+        for m in [
+            &progress_mail,
+            &legacy_deleted,
+            &legacy_closed,
+            &legacy_throwaway,
+            &waking_ci,
+        ] {
+            store.append_entry(&jid, &m.entry().unwrap()).unwrap();
+        }
+
+        // Turn 2: waking CI mail that rode behind the passive progress note in the same prompt!
+        store
+            .append_entry(
+                &jid,
+                &JournalEntry::Message {
+                    seq: 3,
+                    timestamp_ms: 2_000,
+                    message: ConversationMessage::user(
+                        "[momo-mail:progress-1]\n<momo-mail>Halfway done</momo-mail>\n\n[momo-mail:ci-1]\n<momo-mail>Build green</momo-mail>",
+                    ),
+                },
+            )
+            .unwrap();
+        store
+            .append_entry(
+                &jid,
+                &JournalEntry::Message {
+                    seq: 4,
+                    timestamp_ms: 2_005,
+                    message: ConversationMessage::assistant("Noted CI"),
+                },
+            )
+            .unwrap();
+
+        // Turn 3 (ts 3000..3005)
+        store
+            .append_entry(
+                &jid,
+                &JournalEntry::Message {
+                    seq: 5,
+                    timestamp_ms: 3_000,
+                    message: ConversationMessage::user("Turn 3"),
+                },
+            )
+            .unwrap();
+        store
+            .append_entry(
+                &jid,
+                &JournalEntry::Message {
+                    seq: 6,
+                    timestamp_ms: 3_005,
+                    message: ConversationMessage::assistant("Reply 3"),
+                },
+            )
+            .unwrap();
+
+        let reg = crate::agent::AdapterRegistry::with_local_tools_in(&journal_dir);
+        let mut lane = AgentBackend::new(backend_id, Some("m1".into()), None, Some(handle));
+        lane.registry = Some(Arc::new(reg));
+        let snap = store.load(&jid).unwrap();
+        lane.transcript.hydrate_history(
+            "ag-mail-order",
+            conversation_messages_to_omp_transcript_with_timestamps(
+                snap.messages,
+                &snap.message_timestamps,
+            ),
+        );
+        lane.restore_mail().unwrap();
+
+        let history = &lane.transcript.history;
+        // No silent Deleted/Closed receipts in visible transcript history!
+        for forbidden in [
+            "momo-mail:deleted-1",
+            "momo-mail:closed-1",
+            "momo-mail:throwaway-1",
+        ] {
+            assert!(
+                !history.iter().any(|m| m["entryId"] == forbidden),
+                "cleanup receipt {forbidden} must not appear in restored history"
+            );
+        }
+        // Check exact chronological order:
+        // [0] Turn 1 (user)
+        // [1] Reply 1 (assistant)
+        // [2] progress-1 (custom momo.mail) — right before Turn 2, NOT dumped at the bottom!
+        // [3] ci-1 (custom momo.mail) — replaced in-place at Turn 2, NOT dumped at the bottom!
+        // [4] Noted CI (assistant)
+        // [5] Turn 3 (user)
+        // [6] Reply 3 (assistant)
+        assert_eq!(history.len(), 7, "history was: {history:#?}");
+        assert_eq!(history[0]["role"], "user");
+        assert_eq!(history[1]["role"], "assistant");
+        assert_eq!(history[2]["entryId"], "momo-mail:progress-1");
+        assert_eq!(history[3]["entryId"], "momo-mail:ci-1");
+        assert_eq!(history[4]["role"], "assistant");
+        assert_eq!(history[5]["role"], "user");
+        assert_eq!(history[6]["role"], "assistant");
+
+        // Close receipts are also excluded from pending mail_notes.
+        assert!(
+            !lane
+                .mail_notes
+                .iter()
+                .any(|m| m.key == "momo-mail:deleted-1" || m.key == "momo-mail:closed-1"),
+            "close receipts must not re-enter pending mail_notes"
         );
     }
 }

@@ -2845,7 +2845,23 @@ const appStartup = app.whenReady().then(async () => {
 			if (marker.peer) return devices.reviveHostTab(marker.peer, marker);
 			const win = windowManager.getMainWindow();
 			if (!win) return null;
-			const sidecar = sidecarPool.acquire(marker.cwd, win, undefined, marker.sessionPath, marker.kind);
+			const sidecar = sidecarPool.acquire(
+				marker.cwd,
+				win,
+				undefined,
+				marker.sessionPath,
+				marker.kind,
+				undefined,
+				false,
+				false,
+				false,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				marker.backend,
+				marker.resumeHandle,
+			);
 			return sidecar ? sidecarPool.tabForSession(marker.sessionPath) : null;
 		},
 		// An autopilot run is armed again before its goal resumes; the coordinator also learns when a tab's launch

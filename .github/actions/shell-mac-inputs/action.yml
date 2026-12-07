@@ -38,9 +38,7 @@ runs:
           test-automation: ${{ inputs.test-automation }}
       # The pinned, signed Brave runtime Preview browses with (resources/preview-browser.json); the Tauri bundle carries it.
       - if: inputs.runtime == 'tauri'
-        name: Stage the Preview browser
-        run: bun scripts/stage-preview-browser.ts
-        shell: bash
+        uses: ./.github/actions/stage-preview-browser
       - name: Build the app bundles
         run: |
           # The 7 GiB macOS runner hit V8's old-space limit while rendering chunks (run 45942367692).

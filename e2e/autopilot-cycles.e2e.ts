@@ -141,7 +141,9 @@ for (const language of variants(["en", "ko"] as const))
 				await expect(page.locator("[data-titlebar-worktree]")).toHaveText(TEXT[language].autopilot);
 				await expect(page.locator(".omp-titlebar-project").first()).toHaveText(project);
 				await page.keyboard.press("Escape");
-				await expect(page.locator("[data-board-project]")).toHaveText(worktreeName);
+				// The board popover closed on the earlier Escape/menu clicks (#48); reopen it to verify the project label.
+				const reopenedBoard = await openWorkBoard(page);
+				await expect(reopenedBoard.locator("[data-board-project]")).toHaveText(worktreeName);
 				// The run is a row of its project's own group, marked as a run; no group of its own.
 				const runRow = page.locator(".omp-sidebar-session-row").filter({
 					has: page.locator('[data-sidebar-worktree="autopilot"]'),

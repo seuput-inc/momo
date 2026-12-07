@@ -964,6 +964,7 @@ export class AgentControlRuntime {
 		if (
 			tool === "momo_session_open" ||
 			tool === "momo_merge" ||
+			tool === "momo_item" ||
 			tool === "momo_session_stop" ||
 			tool === "momo_autopilot"
 		)

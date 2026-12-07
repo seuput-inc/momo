@@ -2858,19 +2858,31 @@ impl AgentAdapter for DirectApiAdapter {
     }
 
     fn session_messages<'a>(&'a self, session: &'a AgentSession) -> BoxFuture<'a, Vec<Value>> {
-        let history = self
+        let (history, timestamps) = self
             .lookup_session(session.instance_id())
             .ok()
             .map(|rt| {
-                rt.history
+                let history = rt
+                    .history
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner())
-                    .clone()
+                    .clone();
+                let timestamps = rt
+                    .journal_store
+                    .as_ref()
+                    .and_then(|store| store.load(&rt.journal_id).ok())
+                    .map(|snap| snap.message_timestamps)
+                    .filter(|ts| ts.len() == history.len())
+                    .unwrap_or_default();
+                (history, timestamps)
             })
             .unwrap_or_default();
-        Box::pin(
-            async move { crate::agent::journal::conversation_messages_to_omp_transcript(history) },
-        )
+        Box::pin(async move {
+            crate::agent::journal::conversation_messages_to_omp_transcript_with_timestamps(
+                history,
+                &timestamps,
+            )
+        })
     }
 
     fn stop<'a>(&'a self, session: &'a mut AgentSession) -> BoxFuture<'a, Result<(), AgentError>> {

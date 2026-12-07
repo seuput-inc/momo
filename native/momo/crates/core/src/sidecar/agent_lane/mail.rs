@@ -31,7 +31,9 @@ fn parts(content: &Value) -> Result<(String, Vec<Value>), Fault> {
 }
 
 impl AgentBackend {
-    fn mail_store(&self) -> Result<(crate::agent::journal::JournalStore, String), Fault> {
+    pub(super) fn mail_store(
+        &self,
+    ) -> Result<(crate::agent::journal::JournalStore, String), Fault> {
         let id = self
             .resume_handle
             .as_ref()
@@ -69,7 +71,80 @@ impl AgentBackend {
         self.mail_notes.clear();
         let mut reports: Vec<_> = saved.mail.values().collect();
         reports.sort_by_key(|m| m.timestamp);
-        for mail in reports {
+
+        // Pass 1: strip passive (non-waking) mail note prefixes from user messages first, recording
+        // which user message each note rode on so it stays right before that turn instead of dumping at
+        // the end, and exposing any waking mail marker that followed it in the same turn input.
+        let mut anchors: HashMap<String, String> = HashMap::new();
+        let mut empty_users: HashSet<usize> = HashSet::new();
+        for mail in reports.iter().filter(|m| !m.wakes_turn()) {
+            let marker = format!("[{}]\n", mail.key);
+            let body = parts(&mail.content).ok().map(|(text, _)| text);
+            for (idx, msg) in self.transcript.history.iter_mut().enumerate() {
+                if msg["role"] != "user" {
+                    continue;
+                }
+                let Some(text) = msg
+                    .pointer("/content/0/text")
+                    .or_else(|| msg.get("content"))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                else {
+                    continue;
+                };
+                if !text.contains(&marker) {
+                    continue;
+                }
+                let mut restored = if let Some(body) = &body {
+                    let with_blank = format!("{marker}{body}\n\n");
+                    if text.contains(&with_blank) {
+                        text.replace(&with_blank, "")
+                    } else {
+                        let with_nl = format!("{marker}{body}\n");
+                        if text.contains(&with_nl) {
+                            text.replace(&with_nl, "")
+                        } else {
+                            text.replace(&format!("{marker}{body}"), "")
+                        }
+                    }
+                } else {
+                    text.clone()
+                };
+                if restored == text && text.starts_with(&marker) {
+                    restored = String::new();
+                }
+                if restored != text {
+                    if restored.trim().is_empty() {
+                        if mail.is_silent() {
+                            empty_users.insert(idx);
+                        } else {
+                            *msg = mail.message();
+                        }
+                    } else {
+                        if let Some(entry_id) = msg["entryId"].as_str() {
+                            anchors.insert(mail.key.clone(), entry_id.to_owned());
+                        }
+                        if msg["content"].is_array() {
+                            msg["content"][0]["text"] = json!(restored);
+                        } else {
+                            msg["content"] = json!(restored);
+                        }
+                    }
+                }
+            }
+        }
+        if !empty_users.is_empty() {
+            let mut idx = 0usize;
+            self.transcript.history.retain(|_| {
+                let keep = !empty_users.contains(&idx);
+                idx += 1;
+                keep
+            });
+            self.transcript.version += 1;
+        }
+
+        // Pass 2: replace waking mail user turns in-place now that leading passive notes are gone.
+        for mail in reports.iter().filter(|m| m.wakes_turn()) {
             let marker = format!("[{}]\n", mail.key);
             for msg in &mut self.transcript.history {
                 if msg["role"] != "user" {
@@ -82,27 +157,85 @@ impl AgentBackend {
                 else {
                     continue;
                 };
-                if mail.wakes_turn() && text.starts_with(&marker) {
+                if text.trim_start().starts_with(&marker) {
                     *msg = mail.message();
-                } else if !mail.wakes_turn()
-                    && let Ok((body, _)) = parts(&mail.content)
-                {
-                    let restored = text.replace(&format!("{marker}{body}\n\n"), "");
-                    if restored != text {
-                        if msg["content"].is_array() {
-                            msg["content"][0]["text"] = json!(restored);
-                        } else {
-                            msg["content"] = json!(restored);
-                        }
-                    }
                 }
             }
-            self.show_mail(mail, false);
-            if !mail.wakes_turn() && !mail.accepted {
-                self.mail_notes.push(mail.clone());
+        }
+
+        // Normalize any restart/retry continuation turns that became exposed after stripping passive notes.
+        for msg in &mut self.transcript.history {
+            if msg["role"] == "user" {
+                let current = std::mem::replace(msg, Value::Null);
+                *msg = normalize_continuation_entry(current);
+            }
+        }
+
+        // Pass 3: place any remaining visible mails in chronological order at their turn boundary.
+        for mail in &reports {
+            if !mail.is_silent() {
+                let anchor = anchors.get(&mail.key).map(String::as_str);
+                let position = saved.mail_positions.get(&mail.key).copied();
+                self.insert_mail_in_order(mail, anchor, position);
+            }
+            if !mail.wakes_turn() && !mail.accepted && !mail.is_close_receipt() {
+                self.mail_notes.push((*mail).clone());
             }
         }
         Ok(())
+    }
+
+    fn insert_mail_in_order(
+        &mut self,
+        mail: &SessionMail,
+        anchor_entry_id: Option<&str>,
+        journal_position: Option<usize>,
+    ) {
+        if self
+            .transcript
+            .history
+            .iter()
+            .any(|m| m["entryId"] == mail.key)
+        {
+            return;
+        }
+        let message = mail.message();
+        let insert_at = if let Some(anchor) = anchor_entry_id
+            && let Some(pos) = self
+                .transcript
+                .history
+                .iter()
+                .position(|m| m["entryId"].as_str() == Some(anchor))
+        {
+            pos
+        } else if mail.timestamp > 0
+            && self
+                .transcript
+                .history
+                .iter()
+                .any(|m| m["timestamp"].as_u64().is_some_and(|ts| ts > 0))
+        {
+            self.transcript
+                .history
+                .iter()
+                .position(|m| {
+                    matches!(m["role"].as_str(), Some("user" | "custom"))
+                        && m["timestamp"]
+                            .as_u64()
+                            .is_some_and(|ts| ts > mail.timestamp)
+                })
+                .unwrap_or(self.transcript.history.len())
+        } else if let Some(pos) = journal_position {
+            let clamped = pos.min(self.transcript.history.len());
+            self.transcript.history[clamped..]
+                .iter()
+                .position(|m| matches!(m["role"].as_str(), Some("user" | "custom")))
+                .map_or(self.transcript.history.len(), |offset| clamped + offset)
+        } else {
+            self.transcript.history.len()
+        };
+        self.transcript.history.insert(insert_at, message);
+        self.transcript.version += 1;
     }
 
     // Take worker wakes out of the runnable queue before interrupting, even when disk is full.
@@ -148,6 +281,9 @@ impl AgentBackend {
     }
 
     fn show_mail(&mut self, mail: &SessionMail, emit: bool) {
+        if mail.is_silent() {
+            return;
+        }
         if self
             .transcript
             .history
@@ -285,7 +421,11 @@ impl AgentBackend {
         self.show_mail(mail, true);
         let journaled = !mail.wakes_turn() || mail.accepted;
         let mut duplicate = prior.is_some();
-        if !wake && prior.is_none() && !self.mail_notes.iter().any(|m| m.key == key) {
+        if !wake
+            && prior.is_none()
+            && !mail.is_close_receipt()
+            && !self.mail_notes.iter().any(|m| m.key == key)
+        {
             self.mail_notes.push(mail.clone());
         }
         if !journaled {

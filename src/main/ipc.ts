@@ -2140,6 +2140,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			isPromptScoped = false,
 			fields?: Record<string, unknown>,
 		) => {
+			deps.accountsBridge.noteProviderError?.(sidecar.accountId, code, message);
 			const error = { code, message, resetsAtMs: fields?.resetsAtMs, resets_at: fields?.resets_at };
 			const dedupeKey = promptKey ?? `turn:${turnEpoch}`;
 			if (failoverInFlight || failoverTriggeredForTurn || handledFailoverKeys.has(dedupeKey)) return;

@@ -24,10 +24,19 @@ use tokio::sync::{mpsc, watch as signal};
 use crate::schedules::triggers::Context;
 use crate::server::Scope;
 
+/// Default polling interval for general GitHub events (`pull_request`, `issue`, `comment`, `push`, etc.).
+pub(crate) const GITHUB_POLL_MS: u64 = 60_000;
+/// Faster polling interval for GitHub CI events (`workflow_finished`, `ci_passed`, `ci_failure`, and run waits).
+pub(crate) const GITHUB_CI_POLL_MS: u64 = 30_000;
+/// Temporary backoff when GitHub rate limit is low or a 403/429 rate-limit response is received.
+pub(crate) const GITHUB_RATE_LIMIT_BACKOFF_MS: u64 = 5 * 60_000;
+
 #[derive(Clone, Copy, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub(crate) struct Timing {
     pub github_poll_ms: u64,
+    pub github_ci_poll_ms: Option<u64>,
+    pub github_backoff_ms: u64,
     pub git_poll_ms: u64,
     pub email_poll_ms: u64,
     pub file_debounce_ms: u64,
@@ -41,7 +50,9 @@ pub(crate) struct Timing {
 impl Default for Timing {
     fn default() -> Self {
         Self {
-            github_poll_ms: 5 * 60_000,
+            github_poll_ms: GITHUB_POLL_MS,
+            github_ci_poll_ms: None,
+            github_backoff_ms: GITHUB_RATE_LIMIT_BACKOFF_MS,
             git_poll_ms: 30_000,
             email_poll_ms: 2 * 60_000,
             file_debounce_ms: 2_000,
@@ -49,6 +60,27 @@ impl Default for Timing {
             file_retry_ms: 60_000,
             quiet_ms: 3_000,
             connector_poll_ms: 60_000,
+        }
+    }
+}
+
+impl Timing {
+    /// Effective GitHub polling interval in milliseconds.
+    ///
+    /// With default settings, CI events poll every 30s and general events every 60s.
+    /// When a test overrides `github_poll_ms` without setting `github_ci_poll_ms`,
+    /// that override applies to both so fixture timings stay respected.
+    pub(crate) fn github_poll(&self, ci: bool) -> u64 {
+        if !ci {
+            return self.github_poll_ms;
+        }
+        if let Some(ms) = self.github_ci_poll_ms {
+            return ms;
+        }
+        if self.github_poll_ms == GITHUB_POLL_MS {
+            GITHUB_CI_POLL_MS
+        } else {
+            self.github_poll_ms
         }
     }
 }

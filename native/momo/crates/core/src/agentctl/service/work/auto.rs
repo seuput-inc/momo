@@ -227,6 +227,7 @@ impl AgentControl {
             let item_finished = self.items().worker_item_finished(
                 tab.device.as_deref(),
                 &tab.tab_id,
+                &tab.former_ids,
                 tab.session_path.as_deref(),
             );
             let cleanup = {
@@ -259,11 +260,9 @@ impl AgentControl {
                 continue;
             }
             // A child restored after a relaunch is judged by its transcript: not started (asleep), or started and
-            // not run yet this launch (no lastRun). One this launch opened waits for its first turn to end.
-            if !down
-                && tab.status != TabStatus::Ready
-                && !(tab.restored && tab.status == TabStatus::Asleep)
-            {
+            // not run yet this launch (no lastRun). One this launch opened waits for its first turn to end; an idle
+            // worker (including non-OMP backends) that slept via idle-stop after finishing a turn can still retire.
+            if !down && tab.status != TabStatus::Ready && tab.status != TabStatus::Asleep {
                 continue;
             }
             if tab.last_run.is_none() && !tab.restored && !down {
@@ -277,9 +276,9 @@ impl AgentControl {
                 continue;
             }
             let (facts, answer) = self
-                .auto_close_facts(tab, opener_idle, cleanup.is_some(), down)
+                .auto_close_facts(caller, tab, opener_idle, cleanup.is_some(), down)
                 .await;
-            if cleanup.is_some()
+            if matches!(cleanup, Some(Cleanup::Throwaway))
                 && self
                     .mailbox
                     .state(&tab.tab_id, &caller.tab_id)
@@ -311,7 +310,12 @@ impl AgentControl {
             if self.moved(tab) {
                 continue;
             }
-            let reported = self.auto_done(caller, tabs, tab, &facts, &answer).await?;
+            // An opener that already merged the branch or closed the item needs no late synthetic done report.
+            let reported = if matches!(cleanup, Some(Cleanup::Merged | Cleanup::ItemClosed)) {
+                false
+            } else {
+                self.auto_done(caller, tabs, tab, &facts, &answer).await?
+            };
             // A problem child's tab holds the only live trace of its failure, and a throwaway child's session goes
             // with its tab: the report just sent is read in the opener's next turn, so the tab closes in a later
             // pass (the opener idle again, or a read of it).
@@ -564,6 +568,7 @@ impl AgentControl {
     /// `#autoCloseFacts`.
     async fn auto_close_facts(
         &self,
+        caller: &ControlTab,
         tab: &ControlTab,
         opener_idle: bool,
         disposable: bool,
@@ -659,6 +664,14 @@ impl AgentControl {
                 .unwrap_or("The worker ended its turn without an answer.")
                 .to_owned()
         };
+        let dispatch = self.mailbox.current(&tab.tab_id);
+        let mailbox_done = self
+            .mailbox
+            .state(&tab.tab_id, &caller.tab_id)
+            .is_some_and(|s| {
+                s.last.dispatch == dispatch
+                    && matches!(s.last.kind, MailKind::Done | MailKind::Review)
+            });
         let collected = opener_idle || self.mem().collected.contains(&tab.tab_id);
         (
             AutoCloseFacts {
@@ -677,7 +690,9 @@ impl AgentControl {
                 result: match parse_worker_result(last) {
                     Some(WorkerResult::Ok) => Verdict::Ok,
                     Some(WorkerResult::Problem { .. }) => Verdict::Problem,
-                    None if ending.as_ref().is_some_and(|e| e.reported_done) => Verdict::Ok,
+                    None if mailbox_done || ending.as_ref().is_some_and(|e| e.reported_done) => {
+                        Verdict::Ok
+                    }
                     None => Verdict::Missing,
                 },
                 branch,
@@ -758,10 +773,11 @@ impl AgentControl {
                 &json!({
                     "id": id,
                     "from": tab.tab_id,
-                    "fromTitle": tab.title,
+                    "fromTitle": tab.name(),
                     "kind": "note",
                     "label": "note",
                     "text": text,
+                    "silent": true,
                 }),
                 delivery_for(MailKind::Note),
             )
@@ -800,24 +816,29 @@ impl AgentControl {
         cleanup: Option<Cleanup>,
     ) -> R<()> {
         // Read before the close: the closed record keeps them for the opener's family cost.
-        let (model, cost, split) = tokio::join!(
-            async {
-                let response = self
-                    .host
-                    .command(
-                        &tab.tab_id,
-                        &json!({ "type": "get_state", "brief": true }),
-                        Deadline::Ms(self.tuning.state_timeout_ms),
-                    )
-                    .await
-                    .ok()
-                    .filter(|response| response.success)?;
-                let info: SessionStateInfo = serde_json::from_value(response.data?).ok()?;
-                info.model
-            },
-            self.cost(tab),
-            self.split(tab),
-        );
+        // Never probe an asleep or exited tab (probing an asleep tab could wake it and abort the close).
+        let (model, cost, split) = if tab.status.is_up() {
+            tokio::join!(
+                async {
+                    let response = self
+                        .host
+                        .command(
+                            &tab.tab_id,
+                            &json!({ "type": "get_state", "brief": true }),
+                            Deadline::Ms(self.tuning.state_timeout_ms),
+                        )
+                        .await
+                        .ok()
+                        .filter(|response| response.success)?;
+                    let info: SessionStateInfo = serde_json::from_value(response.data?).ok()?;
+                    info.model
+                },
+                self.cost(tab),
+                self.split(tab),
+            )
+        } else {
+            (None, 0.0, None)
+        };
         if self.moved(tab) {
             return Ok(());
         }
@@ -827,6 +848,7 @@ impl AgentControl {
             && self.items().worker_item_finished(
                 tab.device.as_deref(),
                 &tab.tab_id,
+                &tab.former_ids,
                 tab.session_path.as_deref(),
             ) != Some(true)
         {
