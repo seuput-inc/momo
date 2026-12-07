@@ -1,7 +1,8 @@
 //! What an opener hears of a child it opened besides the child's own reports and its done report: a turn that failed
 //! with nothing to retry it, an omp that stopped for good, a provider retry, a wait for a usage limit or a backoff
-//! retry, background work that keeps the child past `background_note_ms`, and a question the opener ended its turn
-//! without answering. Each is told once: per turn (`turn:` keys, cleared when the next turn is seen starting), per
+//! retry, background work that keeps the child past `background_note_ms`, a running turn that shows no step for
+//! `stall_note_ms` (the owner, Dec 2026: "알아서 점검해야지"), and a question the opener ended its turn without
+//! answering. Each is told once: per turn (`turn:` keys, cleared when the next turn is seen starting), per
 //! dispatch (a retry that comes back every ten minutes is told once), or until the omp is up again.
 //!
 //! After Orca's worker observation (stablyai/orca, MIT: `src/main/runtime/orchestration/workers/turn-stops/`
@@ -53,9 +54,13 @@ pub struct WatchFacts {
     pub opener_busy: bool,
     /// The opener ended its turn: not busy, not continuing, not waiting on a card of its own.
     pub opener_idle: bool,
+    /// How long its running turn has shown no step (no tool call started or ended, no reply written; its start counts
+    /// as one), when known.
+    pub quiet_ms: Option<f64>,
     pub now: f64,
     pub failure_settle_ms: f64,
     pub background_note_ms: f64,
+    pub stall_note_ms: f64,
 }
 
 /// One thing to tell.
@@ -81,6 +86,8 @@ pub enum Tell {
     },
     /// Its background work has kept it this long (a quiet note).
     Background { minutes: u64 },
+    /// Its running turn showed no step for this long: the opener checks it now (a mail that wakes it).
+    Stalled { minutes: u64 },
     /// Its opener ended its turn without answering it: the child is told (a quiet note) and the person notified.
     Unanswered,
 }
@@ -175,6 +182,22 @@ impl ChildWatch {
                     minutes: (waited / 60_000.0).round() as u64,
                 });
             }
+        }
+
+        // A turn with no step for `stall_note_ms` is told once per silence: a step after it starts a new one. A child
+        // waiting on its opener's answer is not stalled; that wait is told as unanswered.
+        if facts.phase == Phase::Running
+            && facts.question.is_none()
+            && facts.stall_note_ms > 0.0
+            && let Some(quiet) = facts.quiet_ms
+            && quiet >= facts.stall_note_ms
+            && self
+                .told
+                .insert(format!("turn:stall:{}", (facts.now - quiet) as i64))
+        {
+            out.push(Tell::Stalled {
+                minutes: (quiet / 60_000.0).floor() as u64,
+            });
         }
 
         if facts.question != self.question {

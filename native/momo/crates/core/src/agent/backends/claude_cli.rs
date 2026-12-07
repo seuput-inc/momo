@@ -7,6 +7,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
@@ -57,6 +58,12 @@ const DEFAULT_STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 const DEFAULT_TOOL_IDLE_TIMEOUT: Duration = Duration::from_secs(900);
 /// Bounded wait for `claude` to exit after stdout reaches EOF so a hung teardown cannot freeze a turn.
 const DEFAULT_POST_EOF_EXIT_GRACE: Duration = Duration::from_secs(10);
+/// Idle bound while Claude Code runs a background task (`run_in_background`): it prints nothing until the task ends,
+/// then replies to it in the same process. A test suite run in the background takes this long at most.
+const DEFAULT_BACKGROUND_IDLE_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+/// The notice of a turn whose reply was done and whose background task stayed silent past
+/// [`DEFAULT_BACKGROUND_IDLE_TIMEOUT`] (a warning: the reply stands).
+pub(crate) const BACKGROUND_WAIT_WARNING: &str = "background_wait_warning";
 
 /// Maps Momo [`ApprovalMode`] onto Claude Code `--permission-mode` values.
 pub const fn claude_permission_mode(mode: ApprovalMode) -> &'static str {
@@ -244,19 +251,53 @@ pub async fn pump_claude_stream<R: AsyncBufRead + Unpin>(
     Ok(parser.resume_handle())
 }
 
+/// How [`pump_claude_stream_inner`] ended a stream that did not fail.
+struct PumpEnd {
+    handle: Option<ResumeHandle>,
+    saw_turn_finished: bool,
+    /// The turn ended while Claude Code still waited on a background task: its process is ended now.
+    end_child: bool,
+}
+
+/// Sends `event` of turn `my_gen`, recording it in the session's journal first.
+async fn forward_claude_event(
+    tx: &mpsc::Sender<(Option<u64>, AgentEvent)>,
+    my_gen: Option<u64>,
+    runtime: &ClaudeSessionRuntime,
+    event: AgentEvent,
+) -> bool {
+    if let Err(error) = runtime.observe_event(&event, my_gen) {
+        let _ = tx
+            .send((
+                my_gen,
+                AgentEvent::Error {
+                    code: error.code().to_owned(),
+                    message: error.to_string(),
+                    retryable: false,
+                },
+            ))
+            .await;
+    }
+    tx.send((my_gen, event)).await.is_ok()
+}
+
 async fn pump_claude_stream_inner<R: AsyncBufRead + Unpin>(
     mut reader: R,
     parser: &mut ClaudeStreamParser,
     tx: &mpsc::Sender<(Option<u64>, AgentEvent)>,
     my_gen: Option<u64>,
     runtime: &ClaudeSessionRuntime,
-) -> Result<(Option<ResumeHandle>, bool), AgentError> {
+) -> Result<PumpEnd, AgentError> {
     let mut line = String::new();
     let mut saw_turn_finished = false;
     let mut synced_resume_id: Option<String> = None;
     loop {
         line.clear();
-        let idle_bound = if parser.has_active_tool_calls() {
+        // A background task is a tool that runs past the reply: Claude Code is silent until it ends.
+        let waits_on_background = parser.holds_finish() || parser.has_background_tasks();
+        let idle_bound = if waits_on_background {
+            runtime.background_idle_timeout
+        } else if parser.has_active_tool_calls() {
             runtime.tool_idle_timeout
         } else {
             runtime.stream_idle_timeout
@@ -264,6 +305,28 @@ async fn pump_claude_stream_inner<R: AsyncBufRead + Unpin>(
         let read = match tokio::time::timeout(idle_bound, reader.read_line(&mut line)).await {
             Ok(res) => res?,
             Err(_) => {
+                // The reply is done and only a background task's end was awaited: the turn ends as its `result` said.
+                if let Some(held) = parser.take_held_finish() {
+                    let _ = tx
+                        .send((
+                            my_gen,
+                            AgentEvent::Error {
+                                code: BACKGROUND_WAIT_WARNING.to_owned(),
+                                message: format!(
+                                    "Claude Code's background task was still silent {} min after the reply; its process was ended",
+                                    idle_bound.as_secs() / 60
+                                ),
+                                retryable: false,
+                            },
+                        ))
+                        .await;
+                    forward_claude_event(tx, my_gen, runtime, held).await;
+                    return Ok(PumpEnd {
+                        handle: parser.resume_handle(),
+                        saw_turn_finished: true,
+                        end_child: true,
+                    });
+                }
                 return Err(AgentError::Timeout {
                     operation: format!(
                         "claude CLI stream idle for {}s without output",
@@ -275,9 +338,16 @@ async fn pump_claude_stream_inner<R: AsyncBufRead + Unpin>(
         if read == 0 {
             break;
         }
+        runtime.liveness.touch();
         // A `rate_limit_event` is the account's usage window (`usage` unit); a whole-account rejection also becomes a turn error.
         crate::usage::observe_claude_line(runtime.spec.account_id.as_deref(), &line);
-        match parser.parse_line(&line) {
+        let parsed = parser.parse_line(&line);
+        runtime.liveness.set_working(
+            parser.has_active_tool_calls()
+                || parser.has_background_tasks()
+                || parser.holds_finish(),
+        );
+        match parsed {
             Ok(events) => {
                 if let Some(handle) = parser.resume_handle()
                     && synced_resume_id.as_deref() != Some(handle.native_id.as_str())
@@ -300,20 +370,12 @@ async fn pump_claude_stream_inner<R: AsyncBufRead + Unpin>(
                     if matches!(event, AgentEvent::TurnFinished { .. }) {
                         saw_turn_finished = true;
                     }
-                    if let Err(error) = runtime.observe_event(&event, my_gen) {
-                        let _ = tx
-                            .send((
-                                my_gen,
-                                AgentEvent::Error {
-                                    code: error.code().to_owned(),
-                                    message: error.to_string(),
-                                    retryable: false,
-                                },
-                            ))
-                            .await;
-                    }
-                    if tx.send((my_gen, event)).await.is_err() {
-                        return Ok((parser.resume_handle(), saw_turn_finished));
+                    if !forward_claude_event(tx, my_gen, runtime, event).await {
+                        return Ok(PumpEnd {
+                            handle: parser.resume_handle(),
+                            saw_turn_finished,
+                            end_child: false,
+                        });
                     }
                 }
             }
@@ -331,7 +393,57 @@ async fn pump_claude_stream_inner<R: AsyncBufRead + Unpin>(
             }
         }
     }
-    Ok((parser.resume_handle(), saw_turn_finished))
+    // The stream ended before Claude Code replied to its background tasks: the turn ends as its last `result` said.
+    if let Some(held) = parser.take_held_finish() {
+        saw_turn_finished = true;
+        forward_claude_event(tx, my_gen, runtime, held).await;
+    }
+    Ok(PumpEnd {
+        handle: parser.resume_handle(),
+        saw_turn_finished,
+        end_child: false,
+    })
+}
+
+/// Clears a session's `launching` mark however the start of its turn ends.
+struct LaunchMark<'a>(&'a std::sync::atomic::AtomicBool);
+
+impl Drop for LaunchMark<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Relaxed);
+    }
+}
+
+/// Ends the turn of a turn task that stopped before sending its end (a panic): the tab would otherwise run forever.
+struct TurnEndGuard {
+    tx: mpsc::Sender<(Option<u64>, AgentEvent)>,
+    my_gen: Option<u64>,
+    turn_id: Option<String>,
+    armed: bool,
+}
+
+impl Drop for TurnEndGuard {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        let _ = self.tx.try_send((
+            self.my_gen,
+            AgentEvent::Error {
+                code: "turn_task_lost".to_owned(),
+                message: "Claude Code's turn stopped without finishing; Momo ended it".to_owned(),
+                retryable: true,
+            },
+        ));
+        let _ = self.tx.try_send((
+            self.my_gen,
+            AgentEvent::TurnFinished {
+                turn_id: self.turn_id.take(),
+                reason: TurnFinishReason::Error,
+                resume_handle: None,
+            },
+        ));
+    }
 }
 
 struct ClaudeSessionRuntime {
@@ -350,7 +462,12 @@ struct ClaudeSessionRuntime {
     pending_handoff_history: StdMutex<Vec<crate::agent::types::HistoryMessage>>,
     stream_idle_timeout: Duration,
     tool_idle_timeout: Duration,
+    background_idle_timeout: Duration,
     post_eof_exit_grace: Duration,
+    /// The running turn's last sign of life (`AgentAdapter::turn_liveness`).
+    liveness: crate::agent::LivenessClock,
+    /// A turn is being started (sign-in check, spawn) and has no task in `active_turn_task` yet.
+    launching: std::sync::atomic::AtomicBool,
 }
 
 impl ClaudeSessionRuntime {
@@ -455,6 +572,7 @@ pub struct ClaudeCliAdapter {
     sessions: Arc<StdMutex<HashMap<u64, Arc<ClaudeSessionRuntime>>>>,
     stream_idle_timeout: Duration,
     tool_idle_timeout: Duration,
+    background_idle_timeout: Duration,
     post_eof_exit_grace: Duration,
 }
 
@@ -473,6 +591,7 @@ impl ClaudeCliAdapter {
             sessions: Arc::new(StdMutex::new(HashMap::new())),
             stream_idle_timeout: DEFAULT_STREAM_IDLE_TIMEOUT,
             tool_idle_timeout: DEFAULT_TOOL_IDLE_TIMEOUT,
+            background_idle_timeout: DEFAULT_BACKGROUND_IDLE_TIMEOUT,
             post_eof_exit_grace: DEFAULT_POST_EOF_EXIT_GRACE,
         }
     }
@@ -508,6 +627,7 @@ impl ClaudeCliAdapter {
     ) -> Self {
         self.stream_idle_timeout = stream_idle;
         self.tool_idle_timeout = tool_idle;
+        self.background_idle_timeout = tool_idle;
         self.post_eof_exit_grace = post_eof_grace;
         self
     }
@@ -581,6 +701,7 @@ impl AgentAdapter for ClaudeCliAdapter {
         let sessions = Arc::clone(&self.sessions);
         let stream_idle_timeout = self.stream_idle_timeout;
         let tool_idle_timeout = self.tool_idle_timeout;
+        let background_idle_timeout = self.background_idle_timeout;
         let post_eof_exit_grace = self.post_eof_exit_grace;
         // An ephemeral session (`SessionSpec::ephemeral`) leaves no journal of Momo's behind.
         let journal_store = self.journal_store.clone().filter(|_| !spec.ephemeral);
@@ -649,7 +770,10 @@ impl AgentAdapter for ClaudeCliAdapter {
                 pending_handoff_history: StdMutex::new(handoff_history),
                 stream_idle_timeout,
                 tool_idle_timeout,
+                background_idle_timeout,
                 post_eof_exit_grace,
+                liveness: crate::agent::LivenessClock::default(),
+                launching: std::sync::atomic::AtomicBool::new(false),
             });
             let mut session = AgentSession::new_tagged(session_id, backend, caps, rx);
             if let Some(handle) = initial_resume {
@@ -685,6 +809,9 @@ impl AgentAdapter for ClaudeCliAdapter {
         Box::pin(async move {
             crate::agent::attachments::validate(backend, &input.attachments)?;
             let runtime = runtime?;
+            runtime.liveness.restart();
+            runtime.launching.store(true, Ordering::Relaxed);
+            let launching = LaunchMark(&runtime.launching);
             let my_gen = input.turn_gen;
             runtime.record_user(&input)?;
             // A Momo-named conversation is not Claude Code's: its first turn starts a new Claude Code session.
@@ -808,7 +935,15 @@ impl AgentAdapter for ClaudeCliAdapter {
             let (turn_gen, mut cancel_rx) = runtime.active_cancel.begin();
 
             let runtime_bg = Arc::clone(&runtime);
+            let turn_id = input.turn_id.clone();
             let handle = tokio::spawn(async move {
+                // A turn task that ends without its turn's end (a panic) still ends the turn.
+                let mut end_guard = TurnEndGuard {
+                    tx: runtime_bg.event_tx.clone(),
+                    my_gen,
+                    turn_id,
+                    armed: true,
+                };
                 // Held until the turn's process has ended, then removed.
                 let _instructions = instructions;
                 let mut parser = ClaudeStreamParser::new();
@@ -818,12 +953,15 @@ impl AgentAdapter for ClaudeCliAdapter {
                 let mut stream_timed_out = false;
                 let mut stream_errored = false;
                 let mut saw_turn_finished = false;
+                let mut end_child = false;
 
                 tokio::select! {
                     result = pump_claude_stream_inner(reader, &mut parser, &tx, my_gen, &runtime_bg) => {
                         match result {
-                            Ok((Some(handle), finished)) => {
-                                if let Err(error) = runtime_bg.set_resume_handle(handle) {
+                            Ok(end) => {
+                                if let Some(handle) = end.handle
+                                    && let Err(error) = runtime_bg.set_resume_handle(handle)
+                                {
                                     let _ = tx
                                         .send((
                                             my_gen,
@@ -835,10 +973,8 @@ impl AgentAdapter for ClaudeCliAdapter {
                                         ))
                                         .await;
                                 }
-                                saw_turn_finished = finished;
-                            }
-                            Ok((None, finished)) => {
-                                saw_turn_finished = finished;
+                                saw_turn_finished = end.saw_turn_finished;
+                                end_child = end.end_child;
                             }
                             Err(error) => {
                                 stream_errored = true;
@@ -871,7 +1007,7 @@ impl AgentAdapter for ClaudeCliAdapter {
                 // If stdout timed out, terminate the hung process tree immediately; if stdout hit EOF
                 // normally, bound `child.wait()` so a hung teardown cannot block turn completion forever.
                 let (interrupted, exit_status, stderr_tail) =
-                    if stream_interrupted || stream_timed_out {
+                    if stream_interrupted || stream_timed_out || end_child {
                         let (_, status, tail) = finish_cli_child(
                             &mut child,
                             &mut process_tree,
@@ -1048,14 +1184,35 @@ impl AgentAdapter for ClaudeCliAdapter {
                     let _ = tx.send((my_gen, ev)).await;
                 }
                 runtime_bg.active_cancel.finish(turn_gen);
+                end_guard.armed = false;
             });
             *runtime
                 .active_turn_task
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(handle);
+            drop(launching);
 
             Ok(())
         })
+    }
+
+    fn turn_liveness(&self, session_id: &str) -> Option<crate::agent::TurnLiveness> {
+        let runtime = self
+            .sessions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .values()
+            .find(|runtime| runtime.spec.session_id == session_id)
+            .cloned()?;
+        // A turn being started is alive; otherwise its task is, until it ended (with its turn's end, or a panic).
+        let alive = runtime.launching.load(Ordering::Relaxed)
+            || runtime
+                .active_turn_task
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .as_ref()
+                .is_some_and(|task| !task.is_finished());
+        Some(runtime.liveness.snapshot(alive))
     }
 
     fn interrupt<'a>(&'a self, session: &'a AgentSession) -> BoxFuture<'a, Result<(), AgentError>> {
@@ -2108,7 +2265,10 @@ mod tests {
             pending_handoff_history: StdMutex::new(Vec::new()),
             stream_idle_timeout: DEFAULT_STREAM_IDLE_TIMEOUT,
             tool_idle_timeout: DEFAULT_TOOL_IDLE_TIMEOUT,
+            background_idle_timeout: DEFAULT_BACKGROUND_IDLE_TIMEOUT,
             post_eof_exit_grace: DEFAULT_POST_EOF_EXIT_GRACE,
+            liveness: crate::agent::LivenessClock::default(),
+            launching: std::sync::atomic::AtomicBool::new(false),
         });
 
         let runtime_bg = Arc::clone(&runtime);
@@ -2160,10 +2320,10 @@ mod tests {
         );
 
         drop(writer);
-        let (handle, finished) = pump_task.await.unwrap().unwrap();
-        assert!(finished);
+        let end = pump_task.await.unwrap().unwrap();
+        assert!(end.saw_turn_finished);
         assert_eq!(
-            handle,
+            end.handle,
             Some(ResumeHandle::new(
                 BackendId::ProviderCli(ProviderCliKind::ClaudeCode),
                 "cl-before-eof-1",
@@ -2422,6 +2582,152 @@ mod tests {
                 .unwrap_or(false);
             assert!(!alive, "stalled claude child {pid} must be terminated");
         }
+        adapter.stop(&mut session).await.unwrap();
+    }
+
+    /// Claude Code replies again after its `result` once a background task ends (the captured stream, split at that
+    /// result by a pause): the tab's turn ends once, after that reply, and the reply is part of the turn.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_reply_after_a_background_task_is_one_turn_that_ends_with_its_last_result() {
+        use std::os::unix::fs::PermissionsExt;
+        let capture = include_str!("fixtures/claude/background_task.ndjson");
+        let lines: Vec<&str> = capture.lines().collect();
+        let first_result = lines
+            .iter()
+            .position(|line| line.contains(r#""type":"result""#))
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let before = dir.path().join("before.ndjson");
+        let after = dir.path().join("after.ndjson");
+        std::fs::write(&before, lines[..=first_result].join("\n") + "\n").unwrap();
+        std::fs::write(&after, lines[first_result + 1..].join("\n") + "\n").unwrap();
+        let bin = dir.path().join("fake-claude-background.sh");
+        std::fs::write(
+            &bin,
+            format!(
+                "#!/bin/sh\ncat >/dev/null\ncat \"{}\"\nsleep 0.3\ncat \"{}\"\n",
+                before.display(),
+                after.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let adapter = ClaudeCliAdapter::with_binary(bin);
+        let mut session = adapter
+            .start(SessionSpec::new("tab-claude-background", dir.path()))
+            .await
+            .unwrap();
+        let mut rx = session.take_events().unwrap();
+        adapter
+            .send_turn(&session, TurnInput::text("start it in the background"))
+            .await
+            .unwrap();
+        let mut text = String::new();
+        let mut finishes = Vec::new();
+        while let Some(ev) = tokio::time::timeout(Duration::from_secs(10), rx.recv())
+            .await
+            .expect("the turn ends")
+        {
+            match ev {
+                AgentEvent::TextDelta { text: delta, .. } => text.push_str(&delta),
+                AgentEvent::TurnFinished { reason, .. } => {
+                    finishes.push(reason);
+                    // Anything after it would be a second end.
+                    if let Ok(Some(late)) =
+                        tokio::time::timeout(Duration::from_millis(300), rx.recv()).await
+                    {
+                        assert!(
+                            !matches!(late, AgentEvent::TurnFinished { .. }),
+                            "one end per turn"
+                        );
+                    }
+                    break;
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(finishes, vec![TurnFinishReason::Completed]);
+        assert!(text.contains("started"), "{text}");
+        assert!(text.contains("background probe finished"), "{text}");
+        adapter.stop(&mut session).await.unwrap();
+    }
+
+    /// A background task that stays silent past its bound ends the turn as its reply's `result` said, with a warning,
+    /// and its process is ended; the lane's watchdog meanwhile reads the turn as alive and working.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_silent_background_task_ends_the_replied_turn_with_a_warning() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("bg.pid");
+        let bin = dir.path().join("fake-claude-bg-silent.sh");
+        std::fs::write(
+            &bin,
+            format!(
+                "#!/bin/sh\ncat >/dev/null\necho $$ > \"{}\"\n\
+                 echo '{{\"type\":\"system\",\"subtype\":\"task_started\",\"task_id\":\"bg1\",\"is_backgrounded\":true}}'\n\
+                 echo '{{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"session_id\":\"s-bg\"}}'\n\
+                 exec sleep 30\n",
+                pid_file.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // Background tasks share the tool bound here (`with_stream_timeouts`): shorter than the stream's, so only the
+        // wait after the reply can time out.
+        let adapter = ClaudeCliAdapter::with_binary(bin).with_stream_timeouts(
+            Duration::from_secs(5),
+            Duration::from_millis(1500),
+            Duration::from_millis(200),
+        );
+        let mut session = adapter
+            .start(SessionSpec::new("tab-claude-bg-silent", dir.path()))
+            .await
+            .unwrap();
+        let mut rx = session.take_events().unwrap();
+        adapter
+            .send_turn(&session, TurnInput::text("hello"))
+            .await
+            .unwrap();
+        // Replied, waiting on its background task: alive and working.
+        let mut liveness = None;
+        for _ in 0..100 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            let now = adapter.turn_liveness("tab-claude-bg-silent").unwrap();
+            if now.working {
+                liveness = Some(now);
+                break;
+            }
+        }
+        assert!(liveness.is_some_and(|now| now.alive), "{liveness:?}");
+        let mut warned = false;
+        let mut reason = None;
+        while let Some(ev) = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+            .await
+            .expect("the turn ends")
+        {
+            match ev {
+                AgentEvent::Error { code, .. } if code == BACKGROUND_WAIT_WARNING => warned = true,
+                AgentEvent::TurnFinished { reason: r, .. } => {
+                    reason = Some(r);
+                    break;
+                }
+                _ => {}
+            }
+        }
+        assert!(warned);
+        assert_eq!(reason, Some(TurnFinishReason::Completed));
+        let pid = std::fs::read_to_string(&pid_file).unwrap();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let alive = std::process::Command::new("kill")
+            .args(["-0", pid.trim()])
+            .status()
+            .is_ok_and(|s| s.success());
+        assert!(!alive, "the waiting claude process is ended");
+        let liveness = adapter.turn_liveness("tab-claude-bg-silent").unwrap();
+        assert!(!liveness.alive, "the turn task ended");
         adapter.stop(&mut session).await.unwrap();
     }
 }

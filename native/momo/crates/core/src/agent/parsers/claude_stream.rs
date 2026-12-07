@@ -35,6 +35,13 @@ pub struct ClaudeStreamParser {
     streamed_text_in_msg: bool,
     streamed_thinking_in_msg: bool,
     last_message_id: Option<String>,
+    /// Background tasks (`run_in_background` shells, background agents) Claude Code reports running. While one runs,
+    /// a `result` is not the end of the turn: when the task ends, Claude Code tells the model and replies again in the
+    /// same process, ending with a second `result` (Claude Code 2.1.337, `agent/backends/fixtures/claude/background_task.ndjson`).
+    background_tasks: HashSet<String>,
+    /// The `TurnFinished` of a `result` that came while background tasks ran: sent with the next `result`'s place, or
+    /// by the reader when the stream ends without one ([`Self::take_held_finish`]).
+    held_finish: Option<AgentEvent>,
     /// Reset timestamp (Unix ms) observed on a `rate_limit_event` in the current turn, carried
     /// onto subsequent `rate_limit_error` / `result` errors so rotation records the exact cooldown.
     last_rate_limit_resets_at_ms: Option<u64>,
@@ -58,6 +65,21 @@ impl ClaudeStreamParser {
     /// Whether Claude Code currently has one or more tool calls in flight (used to pick a longer stream idle bound).
     pub fn has_active_tool_calls(&self) -> bool {
         !self.running_tool_ids.is_empty()
+    }
+
+    /// Whether Claude Code reports a background task still running (its own `background_tasks_changed`).
+    pub fn has_background_tasks(&self) -> bool {
+        !self.background_tasks.is_empty()
+    }
+
+    /// Whether a `result` came while background tasks ran and its `TurnFinished` waits for Claude Code's reply to them.
+    pub fn holds_finish(&self) -> bool {
+        self.held_finish.is_some()
+    }
+
+    /// The held `TurnFinished`, when the stream ends (or is ended) before Claude Code replied to its background tasks.
+    pub fn take_held_finish(&mut self) -> Option<AgentEvent> {
+        self.held_finish.take()
     }
 
     /// Resets per-turn streaming state while retaining `session_id` and tool-name lookup history.
@@ -179,6 +201,32 @@ impl ClaudeStreamParser {
                     message,
                     retryable: true,
                 });
+            }
+            // The whole list of running background tasks.
+            Some("background_tasks_changed") => {
+                self.background_tasks = obj
+                    .get("tasks")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|task| task.get("task_id").and_then(Value::as_str))
+                    .map(str::to_owned)
+                    .collect();
+            }
+            Some("task_started")
+                if obj
+                    .get("is_backgrounded")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false) =>
+            {
+                if let Some(id) = non_empty_str(obj, "task_id") {
+                    self.background_tasks.insert(id.to_owned());
+                }
+            }
+            Some("task_notification") => {
+                if let Some(id) = non_empty_str(obj, "task_id") {
+                    self.background_tasks.remove(id);
+                }
             }
             _ => {}
         }
@@ -540,11 +588,18 @@ impl ClaudeStreamParser {
 
         let turn_id = self.current_turn_id.take();
         let resume_handle = self.resume_handle().map(Box::new);
-        events.push(AgentEvent::TurnFinished {
+        let finished = AgentEvent::TurnFinished {
             turn_id,
             reason,
             resume_handle,
-        });
+        };
+        // Claude Code replies again once its background tasks end: the turn goes on until that reply's `result`.
+        self.held_finish = None;
+        if self.background_tasks.is_empty() {
+            events.push(finished);
+        } else {
+            self.held_finish = Some(finished);
+        }
         self.reset_turn();
     }
 
@@ -759,6 +814,78 @@ mod tests {
             "protocol"
         );
         assert_eq!(parser.parse_line("[1, 2]").unwrap_err().code(), "protocol");
+    }
+
+    /// Claude Code 2.1.337, captured: a `run_in_background` shell, the reply "started" and its `result`, then the task's
+    /// notification, a second reply in the same process and its `result`. The turn ends once, at the second `result`:
+    /// a finish at the first let the reply after it reopen a run in the tab whose end the lane then refused (the tab
+    /// showed running forever).
+    #[test]
+    fn a_result_while_a_background_task_runs_ends_the_turn_only_after_claude_replies_to_it() {
+        let capture = include_str!("../backends/fixtures/claude/background_task.ndjson");
+        let mut parser = ClaudeStreamParser::new();
+        let mut finishes = Vec::new();
+        let mut held_at = None;
+        let lines: Vec<&str> = capture.lines().collect();
+        for (index, line) in lines.iter().enumerate() {
+            let events = parser.parse_line(line).unwrap();
+            if line.contains(r#""type":"result""#) && held_at.is_none() {
+                held_at = Some(index);
+                assert!(parser.holds_finish(), "the first result waits for the task");
+                assert!(parser.has_background_tasks());
+            }
+            for event in events {
+                if let AgentEvent::TurnFinished { reason, .. } = event {
+                    finishes.push((index, reason));
+                }
+            }
+        }
+        assert_eq!(
+            finishes,
+            vec![(lines.len() - 1, TurnFinishReason::Completed)]
+        );
+        assert!(!parser.holds_finish());
+        assert!(!parser.has_background_tasks());
+    }
+
+    /// A stream that ends while a background task still runs hands its held finish to the reader, once.
+    #[test]
+    fn a_held_finish_is_taken_once_when_the_stream_ends_before_the_reply() {
+        let mut parser = ClaudeStreamParser::new();
+        parser
+            .parse_line(r#"{"type":"system","subtype":"task_started","task_id":"bg1","is_backgrounded":true}"#)
+            .unwrap();
+        let events = parser
+            .parse_line(
+                r#"{"type":"result","subtype":"success","is_error":false,"session_id":"s"}"#,
+            )
+            .unwrap();
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, AgentEvent::TurnFinished { .. }))
+        );
+        assert!(matches!(
+            parser.take_held_finish(),
+            Some(AgentEvent::TurnFinished {
+                reason: TurnFinishReason::Completed,
+                ..
+            })
+        ));
+        assert!(parser.take_held_finish().is_none());
+        // A foreground task (no `is_backgrounded`) holds nothing.
+        let mut parser = ClaudeStreamParser::new();
+        parser
+            .parse_line(r#"{"type":"system","subtype":"task_started","task_id":"t1"}"#)
+            .unwrap();
+        let events = parser
+            .parse_line(r#"{"type":"result","subtype":"success","is_error":false}"#)
+            .unwrap();
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, AgentEvent::TurnFinished { .. }))
+        );
     }
 
     #[test]

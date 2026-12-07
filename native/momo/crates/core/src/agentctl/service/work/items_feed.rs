@@ -13,7 +13,9 @@ use super::super::js::trim;
 use super::super::types::{ControlTab, DeviceState, Schedule, SchedulesState};
 use super::super::util::join;
 use super::super::{AgentControl, lock};
-use super::bots::{BotView, collect_worker_items, new_id, validate_item_batch, worker_json, worker_tab};
+use super::bots::{
+    BotView, collect_worker_items, new_id, validate_item_batch, worker_json, worker_tab,
+};
 use super::items::{item_live_tab, item_store_error, read_facts, session_state};
 use crate::agentctl::journal::bots::{BotRecord, WORKERS_KEPT, specialty};
 use crate::agentctl::journal::items::{ItemRecord, Items, STATUSES, parse_iso};
@@ -437,11 +439,7 @@ fn bot_home_routines(bot: &BotRecord, schedules: &SchedulesState) -> Vec<Value> 
                 .runs
                 .iter()
                 .find(|run| run.schedule_id == schedule.id);
-            let next = schedules
-                .next_runs
-                .get(&schedule.id)
-                .cloned()
-                .flatten();
+            let next = schedules.next_runs.get(&schedule.id).cloned().flatten();
             let state = if last.is_some_and(|run| run.status == "running") {
                 "running"
             } else if last.is_some_and(|run| run.status == "failed") {

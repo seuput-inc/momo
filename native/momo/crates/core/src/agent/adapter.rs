@@ -5,7 +5,9 @@
 
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex as StdMutex;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::Instant;
 
 static NEXT_SESSION_INSTANCE_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -278,6 +280,13 @@ pub trait AgentAdapter: Send + Sync {
         true
     }
 
+    /// How session `session_id`'s running turn stands, for the lane's stall watchdog (`sidecar/agent_lane/stall.rs`):
+    /// whether what would end the turn (its process, its reader) still runs, and how long it has been silent. `None`
+    /// when the backend cannot tell; the lane then goes by the events it received.
+    fn turn_liveness(&self, _session_id: &str) -> Option<TurnLiveness> {
+        None
+    }
+
     /// Delivers the person's decision for a pending [`AgentEvent::ApprovalRequested`] under its
     /// original `request_id`. An id the backend no longer waits on (answered, resolved by the
     /// backend, or its turn ended) is not an error. A decision that cannot be delivered must leave
@@ -372,6 +381,67 @@ pub trait AgentAdapter: Send + Sync {
 
     /// Stops the session and tears down any child process or active network stream.
     fn stop<'a>(&'a self, session: &'a mut AgentSession) -> BoxFuture<'a, Result<(), AgentError>>;
+}
+
+/// What a backend knows of its running turn ([`AgentAdapter::turn_liveness`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TurnLiveness {
+    /// What ends the turn (its CLI process, the task reading it) still runs. `false`: it ended and the turn's end
+    /// may never come.
+    pub alive: bool,
+    /// Milliseconds since the backend last read anything of the turn (a stream line, tool output).
+    pub quiet_ms: u64,
+    /// A tool or a background task runs, so a long silence can be its work.
+    pub working: bool,
+}
+
+/// A backend's record of its running turn's last sign of life, read into [`TurnLiveness`].
+#[derive(Debug)]
+pub struct LivenessClock {
+    last: StdMutex<Instant>,
+    working: AtomicBool,
+}
+
+impl Default for LivenessClock {
+    fn default() -> Self {
+        Self {
+            last: StdMutex::new(Instant::now()),
+            working: AtomicBool::new(false),
+        }
+    }
+}
+
+impl LivenessClock {
+    /// The turn showed a sign of life now.
+    pub fn touch(&self) {
+        *self
+            .last
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Instant::now();
+    }
+
+    /// Whether a tool or background task runs now.
+    pub fn set_working(&self, working: bool) {
+        self.working.store(working, Ordering::Relaxed);
+    }
+
+    /// A new turn starts: silent since now, nothing running yet.
+    pub fn restart(&self) {
+        self.touch();
+        self.set_working(false);
+    }
+
+    pub fn snapshot(&self, alive: bool) -> TurnLiveness {
+        let last = *self
+            .last
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        TurnLiveness {
+            alive,
+            quiet_ms: u64::try_from(last.elapsed().as_millis()).unwrap_or(u64::MAX),
+            working: self.working.load(Ordering::Relaxed),
+        }
+    }
 }
 
 #[cfg(test)]
