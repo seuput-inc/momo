@@ -64,20 +64,11 @@ import { openExternal } from "../../../lib/open-external";
 import { sessionPathOptionsForDevice } from "../../../stores/remote";
 import { useTabsStore } from "../../../stores/tabs";
 import { useUiStore } from "../../../stores/ui";
-import {
-	Button,
-	Card,
-	type ContextMenuItem,
-	IconButton,
-	LinkButton,
-	MenuButton,
-	PathText,
-	TextArea,
-} from "../../common";
+import { Button, Card, IconButton, LinkButton, MenuButton, PathText, TextArea } from "../../common";
 import { openBotChat } from "../bot-launch";
 import { botChatHome } from "../bot-view";
 import { formatSnooze } from "./BotItemDialogs";
-import { snoozeMenu, useItemMoves } from "./BotItems";
+import { moveMenu, useItemMoves } from "./BotItems";
 import { ItemAnswerEditor } from "./ItemAnswerEditor";
 import { ItemStatusIcon, itemLive, itemWorkerDone, statusName } from "./ItemStatusIcon";
 import {
@@ -220,20 +211,6 @@ export function BotItemPage({
 		boxRef.current?.focus();
 	};
 
-	const statusItems: ContextMenuItem[] = [
-		...PICKER_STATUSES.map(
-			(status): ContextMenuItem => ({
-				id: status,
-				label: statusName(status, t, true),
-				checked: status === item.status,
-				// Waiting again edits what it waits on.
-				disabled: status === item.status && status !== "waiting",
-				onSelect: () => moves.move([item], status),
-			}),
-		),
-		...(open ? snoozeMenu([item], moves, t, true) : []),
-	];
-
 	return (
 		<div
 			className="flex min-h-0 flex-1 flex-col"
@@ -262,24 +239,21 @@ export function BotItemPage({
 						{t("bots.items.view.place", { index: at + 1, total: order.length })}
 					</span>
 				)}
-				<IconButton
-					data-bot-item-step="previous"
-					disabled={!previous}
-					icon={<ChevronUp />}
-					label={t("bots.items.view.previous")}
-					onClick={() => previous && onStep(previous)}
-					shortcut={actionKbd("botItem.previous", overrides)}
-					size="sm"
-				/>
-				<IconButton
-					data-bot-item-step="next"
-					disabled={!next}
-					icon={<ChevronDown />}
-					label={t("bots.items.view.next")}
-					onClick={() => next && onStep(next)}
-					shortcut={actionKbd("botItem.next", overrides)}
-					size="sm"
-				/>
+				{(["previous", "next"] as const).map(step => {
+					const to = step === "previous" ? previous : next;
+					return (
+						<IconButton
+							data-bot-item-step={step}
+							disabled={!to}
+							icon={step === "previous" ? <ChevronUp /> : <ChevronDown />}
+							key={step}
+							label={t(`bots.items.view.${step}`)}
+							onClick={() => to && onStep(to)}
+							shortcut={actionKbd(`botItem.${step}`, overrides)}
+							size="sm"
+						/>
+					);
+				})}
 			</div>
 			<div className="min-h-0 flex-1 overflow-y-auto" ref={viewport}>
 				<div className="flex flex-col gap-3 px-4 pt-3">
@@ -287,7 +261,12 @@ export function BotItemPage({
 						<span className="tabular-nums text-(--sc-text-subtle)">#{item.number}</span> {item.title}
 					</h2>
 					<div className="flex min-w-0 flex-wrap items-center gap-1">
-						<MenuButton items={statusItems} label={t("bots.items.view.statusLabel")} size="sm" variant="ghost">
+						<MenuButton
+							items={moveMenu([item], moves, t, item.status)}
+							label={t("bots.items.view.statusLabel")}
+							size="sm"
+							variant="ghost"
+						>
 							<span className="flex items-center gap-1.5" data-bot-item-status={item.status}>
 								<ItemStatusIcon live={itemLive(item)} status={item.status} />
 								{statusName(item.status, t)}
@@ -316,32 +295,29 @@ export function BotItemPage({
 						)}
 					</div>
 					{item.snoozedUntil && isSnoozed(item, now) && (
-						<div className="flex items-center gap-2 text-sc-xs text-(--sc-text-muted)" data-bot-item-snoozed>
-							<AlarmClock aria-hidden className="size-(--sc-icon-sm)" />
-							<span className="flex-1">
-								{t("bots.items.snooze.until", { when: formatSnooze(Date.parse(item.snoozedUntil), now) })}
-							</span>
-							<Button onClick={() => moves.snooze([item], null)} size="sm" variant="secondary">
-								{t("bots.items.snooze.unsnooze")}
-							</Button>
-						</div>
+						<Notice
+							action={
+								<Button onClick={() => moves.snooze([item], null)} size="sm" variant="secondary">
+									{t("bots.items.snooze.unsnooze")}
+								</Button>
+							}
+							alarm
+							hook="snoozed"
+						>
+							{t("bots.items.snooze.until", { when: formatSnooze(Date.parse(item.snoozedUntil), now) })}
+						</Notice>
 					)}
 					{item.after && (
-						<div className="flex items-center gap-2 text-sc-xs text-(--sc-text-muted)" data-bot-item-after>
-							<span className="flex-1">
-								{item.afterNumber !== undefined
-									? t("bots.items.after", { number: item.afterNumber })
-									: t("bots.items.afterGone")}
-							</span>
-						</div>
+						<Notice hook="after">
+							{item.afterNumber !== undefined
+								? t("bots.items.after", { number: item.afterNumber })
+								: t("bots.items.afterGone")}
+						</Notice>
 					)}
 					{item.limitUntil && (
-						<div className="flex items-center gap-2 text-sc-xs text-(--sc-text-muted)" data-bot-item-limit>
-							<AlarmClock aria-hidden className="size-(--sc-icon-sm)" />
-							<span className="flex-1">
-								{t("bots.items.limitUntil", { when: formatSnooze(Date.parse(item.limitUntil), now) })}
-							</span>
-						</div>
+						<Notice alarm hook="limit">
+							{t("bots.items.limitUntil", { when: formatSnooze(Date.parse(item.limitUntil), now) })}
+						</Notice>
 					)}
 					{"description" in item && item.description && (
 						<div className="text-sc-sm" data-bot-item-description>
@@ -407,6 +383,30 @@ export function BotItemPage({
 			</div>
 			<CommentBox bot={bot} boxRef={boxRef} item={item} question={question} t={t} />
 			{moves.dialog}
+		</div>
+	);
+}
+
+/** A line under the header saying when the item comes back or what it waits for (`alarm`: a clock before it). */
+function Notice({
+	hook,
+	alarm = false,
+	action,
+	children,
+}: {
+	hook: string;
+	alarm?: boolean;
+	action?: ReactNode;
+	children: ReactNode;
+}) {
+	return (
+		<div
+			className="flex items-center gap-2 text-sc-xs text-(--sc-text-muted)"
+			{...{ [`data-bot-item-${hook}`]: true }}
+		>
+			{alarm && <AlarmClock aria-hidden className="size-(--sc-icon-sm)" />}
+			<span className="flex-1">{children}</span>
+			{action}
 		</div>
 	);
 }

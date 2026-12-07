@@ -721,7 +721,7 @@ describe("DesktopSessionTabs", () => {
 		await mount(undefined, <DesktopSessionTabs />);
 	};
 
-	it("lists real tabs, guards Delete on running work, and never fetches usage in the strip", async () => {
+	it("lists real tabs, hides running work on Delete without stopping it, and never fetches usage in the strip", async () => {
 		await start();
 		const active = document.querySelector('[role="tab"][aria-selected="true"]');
 		expect(active?.textContent).toContain("First task");
@@ -745,10 +745,15 @@ describe("DesktopSessionTabs", () => {
 		await act(async () => {
 			active?.dispatchEvent(press);
 		});
-		expect(useUiStore.getState().armedCloseTab?.tabId).toBe("one");
+		// The strip's close only takes the running tab off the strip: no close, no confirm, the run goes on.
+		await vi.waitFor(() =>
+			expect(useTabsStore.getState().tabs.find(tab => tab.id === "one")?.stripHidden).toBe(true),
+		);
+		expect(useUiStore.getState().armedCloseTab).toBeNull();
 		expect(useTabsStore.getState().tabs.map(tab => tab.id)).toContain("one");
+		expect(useTabsStore.getState().activeTabId).toBe("two");
+		expect(document.querySelector('[role="tab"][data-session-tab="one"]')).toBeNull();
 		expect(getSessionStats).not.toHaveBeenCalled();
-		useUiStore.getState().cancelCloseTab();
 	});
 
 	it("opens the active tab's actions using Shift+F10 or the visible menu button", async () => {

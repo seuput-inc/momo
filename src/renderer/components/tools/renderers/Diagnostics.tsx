@@ -3,8 +3,8 @@ import { useState } from "react";
 import { cx } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
 import { revealAndFocus } from "../../../lib/reveal-focus";
-import { asArray, asNonEmptyString, asRecord } from "../../../lib/wire-value";
 import { LinkButton } from "../../common";
+import { asArray, asNonEmptyString, asRecord, asStringArray } from "./tool-frame";
 
 /**
  * LSP diagnostics stock attaches to edit/write results and late-diagnostic
@@ -66,10 +66,9 @@ interface DiagGroup {
 export function asFileDiagnostics(value: unknown, path?: string): FileDiagnostics | undefined {
 	const record = asRecord(value);
 	if (!record) return undefined;
-	const messages = asArray(record.messages).filter((message): message is string => typeof message === "string");
 	return {
 		path: asNonEmptyString(record.path) ?? path,
-		messages,
+		messages: asStringArray(record.messages),
 		summary: asNonEmptyString(record.summary),
 		errored: record.errored === true,
 	};
