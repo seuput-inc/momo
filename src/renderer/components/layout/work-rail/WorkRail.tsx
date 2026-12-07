@@ -4,6 +4,11 @@
  * island row, 0 px. While the panel is closed or hidden (a narrow window, a split pane, a phone), the same facts fold
  * into the composer's own first line, inside its border: 32 px (30 px on a phone) over one hairline.
  *
+ * The rail shows only while there is work to act on or watch (#73), else nothing, 0 px: a bot's chat with a question,
+ * a worker at work, a branch to merge or an item in progress (`BotRailModel.empty`; planned items and routines alone
+ * do not raise it); a session with an open todo, changes, a running or failed check, a port or an agent
+ * (`sessionRailActive`; a clean branch's name alone does not). The panel's own button still opens the panel or sheet.
+ *
  * - A bot's chat (B1): `● Needs you N  question | Reply | ◌ N | ⑂ N | Merge | ☰ N | ↻ N`: the workers at work, the
  *   branches to merge, the open items and the routines are a mark and a figure each, their words the part's name and
  *   tooltip. Reply (the first question's quick replies, or Reply yourself) and Merge (the merge asked in the bot's own message
@@ -51,7 +56,7 @@ import { type Repository, repositoryDiff, useRepository } from "../../panels/use
 import { devServers } from "../work-board/session-board";
 import { useRecentChecks } from "../work-board/use-turn-check";
 import { WorkBoardHost } from "../work-board/WorkBoard";
-import { botRailModel, todoRail } from "./work-rail-model";
+import { botRailModel, sessionRailActive, todoRail } from "./work-rail-model";
 
 // The sheet holds the panel's views (BotInspectorHome, WorkSummaryPanel): loaded on the first tap, never on the
 // phone's first screen.
@@ -199,7 +204,8 @@ function BotRail({ bot, phone, tabId }: { bot: Bot; phone: boolean; tabId: strin
 	const model = useMemo(() => {
 		const open = items.filter(item => !item.closedAt && !isClosed(item.status));
 		const needs = itemsNeedingYou(open, null, Date.now());
-		return botRailModel({ open, needs, workers: bot.workers ?? [], routines });
+		const working = open.filter(item => item.status === "working").length;
+		return botRailModel({ open, needs, workers: bot.workers ?? [], routines, working });
 	}, [items, bot.workers, routines]);
 	// The workers the rail names: the merges it asks for and, on a phone, the one at work.
 	const named = useMemo(() => (model.lead ? [...model.mergeable, model.lead] : model.mergeable), [model]);
@@ -398,8 +404,18 @@ function SessionRail({ phone, tabId }: { phone: boolean; tabId: string | null })
 			<span data-diff="added">+{diff.added}</span> <span data-diff="removed">−{diff.removed}</span>
 		</span>
 	);
+	const active = sessionRailActive({
+		todo,
+		files: diff.files,
+		ahead,
+		behind: compare?.behind ?? 0,
+		checks,
+		port: !!port,
+		agents,
+		phone,
+	});
+	if (!active) return null;
 	if (phone) {
-		if (!todo && diff.files === 0 && agents === 0) return null;
 		return (
 			<RailFrame bot={undefined} phone workersOf={children > 0 ? tabId : null}>
 				{branch && (
@@ -428,7 +444,6 @@ function SessionRail({ phone, tabId }: { phone: boolean; tabId: string | null })
 			</RailFrame>
 		);
 	}
-	if (!branch && !todo && diff.files === 0 && checks.length === 0 && !port && agents === 0) return null;
 	return (
 		<RailFrame bot={undefined} phone={false}>
 			{branch && (
