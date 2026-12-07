@@ -58,6 +58,8 @@ export interface CodeBlockProps {
 	endActions?: ReactNode;
 	/** No border, radius or fill: the block sits inside a box that already has them. */
 	bare?: boolean;
+	/** Surface token behind a `bare` block so engines without scroll timelines match the edge-fade cover to it. */
+	surface?: "canvas" | "sidebar" | "elevated";
 	/**
 	 * `reply`: a fence in a reply, which takes Orca's code-block head (no band or rule, the code right under it).
 	 * `tool` (the default): a tool body's code, which keeps its framed head.
@@ -137,6 +139,7 @@ export function CodeBlock({
 	headerActions,
 	endActions,
 	bare = false,
+	surface,
 	chrome = "tool",
 	className,
 }: CodeBlockProps) {
@@ -234,6 +237,7 @@ export function CodeBlock({
 				className,
 			)}
 			data-bare={bare ? "" : undefined}
+			data-surface={bare ? surface : undefined}
 		>
 			{hasHeader && (
 				<FigureHeader

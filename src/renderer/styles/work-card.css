@@ -1545,11 +1545,11 @@ html[data-shell="phone"][data-input="touch"] .omp-message-actions {
 
 /* Without scroll timelines each edge keeps a shadow under the text, which a cover that scrolls with the lines hides at
    the first and the last column. It tapers to nothing at the top and bottom: a band of the full height read as a
-   scrollbar track. A code block's <pre> draws the same pair over its own box's surface (a bare one lies on its
-   figure's, so it draws none): a wrapped or fitting one never scrolls, so its covers stay on both shadows, and a diff
-   fence's translucent line bands lie over cover and shadow alike. */
+   scrollbar track. A code block's <pre> draws the same pair over its own box's surface (a bare one draws it only when
+   told the surface token it lies on, e.g. a Figure card's `sidebar`): a wrapped or fitting one never scrolls, so its
+   covers stay on both shadows, and a diff fence's translucent line bands lie over cover and shadow alike. */
 @supports not (animation-timeline: scroll()) {
-	:is(.omp-bash-output, .omp-code-block:not([data-bare]) pre) {
+	:is(.omp-bash-output, .omp-code-block:not([data-bare]) pre, .omp-code-block[data-bare][data-surface] pre) {
 		background:
 			linear-gradient(to right, var(--scroll-edge-cover) 40%, transparent) left / 1.5rem 100% local no-repeat,
 			linear-gradient(to left, var(--scroll-edge-cover) 40%, transparent) right / 1.5rem 100% local no-repeat,
@@ -1558,11 +1558,17 @@ html[data-shell="phone"][data-input="touch"] .omp-message-actions {
 			no-repeat;
 	}
 
-	.omp-bash-output {
+	.omp-bash-output,
+	.omp-code-block[data-surface="canvas"] pre {
 		--scroll-edge-cover: var(--sc-surface-canvas);
 	}
 
-	.omp-code-block:not([data-bare]) pre {
+	.omp-code-block:not([data-bare]) pre,
+	.omp-code-block[data-surface="elevated"] pre {
 		--scroll-edge-cover: var(--sc-surface-elevated);
+	}
+
+	.omp-code-block[data-surface="sidebar"] pre {
+		--scroll-edge-cover: var(--sc-surface-sidebar);
 	}
 }
