@@ -23,6 +23,7 @@ import {
 	TOOL_ROW_CLASS,
 	ToolCard,
 	ToolPathTarget,
+	ToolRowStateBadge,
 	ToolStatusIcon,
 	useSliverGuard,
 } from "../ToolCard";
@@ -122,17 +123,7 @@ export function ReadGroupCard({
 					</span>
 				)}
 				<span className="omp-tool-meta ms-auto flex shrink-0 items-center gap-1.5 ps-2">
-					{state === "error" ? (
-						<span className="shrink-0 rounded-(--sc-radius-xs) bg-(--sc-danger-soft) px-1.5 py-0.5 text-sc-2xs font-medium text-(--sc-danger-on-soft)">
-							{t("tools.status.failed")}
-						</span>
-					) : state === "aborted" ? (
-						<span className="shrink-0 text-sc-xs text-(--sc-text-muted)">{t("tools.status.interrupted")}</span>
-					) : state === "running" ? (
-						<span className="sr-only">{t("tools.status.running")}</span>
-					) : (
-						<span className="sr-only">{t("tools.status.done")}</span>
-					)}
+					<ToolRowStateBadge state={state} />
 					{thoughts ? <ThoughtCount count={thoughts.count} /> : null}
 				</span>
 			</DisclosureButton>

@@ -4,6 +4,7 @@
  */
 
 import { useContext, useLayoutEffect, useMemo, useSyncExternalStore } from "react";
+import { isA2uiToolName } from "../../../../resources/gui-bridge/modes/a2ui-contracts";
 import { useMessagesStore } from "../../stores/messages";
 import { SessionRuntimeContext } from "../../stores/session-runtime-context";
 import { callIdOfEntryKey, useToolsStore } from "../../stores/tools";
@@ -24,7 +25,7 @@ export function useA2uiSession(): A2uiSession {
 	const liveTools = useToolsStore(s => s.liveTools);
 	const calls = useMemo(() => {
 		const streaming = [...liveTools].flatMap(([key, entry]) =>
-			entry.toolName === "a2ui" && entry.status === "pending"
+			isA2uiToolName(entry.toolName) && entry.status === "pending"
 				? [{ id: callIdOfEntryKey(key), key, args: entry.args }]
 				: [],
 		);
