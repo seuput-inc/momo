@@ -4313,9 +4313,14 @@ async fn cli_profile_identity(
         }
         // CLAUDE_CONFIG_DIR selects the account. macOS Keychain discovery needs the login's HOME.
         let file = dir.join(".credentials.json");
-        if file.exists() && !claude_file_current(&file) {
+        if file.exists()
+            && !claude_file_current(&file)
+            && crate::usage::active::claude_oauth::has_usable_credentials(dir).await == Some(false)
+        {
             return None;
         }
+        let user_data = crate::accounts::shared_registry().user_data().to_path_buf();
+        let _ = crate::usage::active::claude_oauth::preflight_for_cli(Some(dir), &user_data).await;
         let Ok(Ok(out)) = tokio::time::timeout(Duration::from_secs(12), cmd.output()).await else {
             return None;
         };

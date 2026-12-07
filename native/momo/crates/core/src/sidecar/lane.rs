@@ -3090,10 +3090,17 @@ impl Lane {
                         self.emit("sidecar.resumeHandle", json!({ "resumeHandle": handle }));
                     }
                 }
-                AgentEvent::TurnFinished { resume_handle, .. } => {
+                AgentEvent::TurnFinished {
+                    reason,
+                    resume_handle,
+                    ..
+                } => {
                     active
                         .streaming
                         .store(false, std::sync::atomic::Ordering::Relaxed);
+                    if *reason == crate::agent::TurnFinishReason::Completed {
+                        crate::usage::note_account_turn_succeeded(self.agent.account_id.as_deref());
+                    }
                     if let Some(handle) = resume_handle.as_deref().cloned() {
                         let native_id = handle.native_id.clone();
                         let handle = self.adopt_native_handle(handle);

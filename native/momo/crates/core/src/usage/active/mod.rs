@@ -23,6 +23,7 @@
 
 pub(crate) mod antigravity;
 pub(crate) mod claude;
+pub(crate) mod claude_oauth;
 pub(crate) mod codex;
 #[cfg(test)]
 mod tests;
@@ -122,6 +123,20 @@ impl Outcome {
 
 /// How long a provider that answered 429 is left alone.
 const RATE_LIMIT_HOLD_MS: u64 = 15 * 60 * 1000;
+/// Base and ceiling for exponential backoff on consecutive transient usage read failures (1m -> 2m -> 4m -> 8m -> 15m).
+const TRANSIENT_BACKOFF_BASE_MS: u64 = 60 * 1000;
+const TRANSIENT_BACKOFF_MAX_MS: u64 = 15 * 60 * 1000;
+
+/// Exponential backoff delay for consecutive transient read failures (1-based count).
+pub(crate) fn transient_backoff_ms(failures: u32) -> u64 {
+    if failures == 0 {
+        return AUTO_EVERY_MS;
+    }
+    let shift = failures.saturating_sub(1).min(4);
+    TRANSIENT_BACKOFF_BASE_MS
+        .saturating_mul(1u64 << shift)
+        .min(TRANSIENT_BACKOFF_MAX_MS)
+}
 
 /// When each account (of each `<userData>`) was last read, and when it may be read again on its own.
 #[derive(Default)]
@@ -131,6 +146,8 @@ struct Pace {
     hold_until: HashMap<(PathBuf, String), u64>,
     /// Waiting for the person (`Hold::UntilAsked`).
     asked: HashSet<(PathBuf, String)>,
+    /// Consecutive transient failure count per account (for exponential backoff, reset on success).
+    transient_failures: HashMap<(PathBuf, String), u32>,
 }
 
 static PACE: LazyLock<Mutex<Pace>> = LazyLock::new(|| Mutex::new(Pace::default()));
@@ -224,19 +241,37 @@ fn due(user_data: &Path, target: &Target, force: bool, now: u64) -> bool {
     let every = if force {
         FORCED_EVERY_MS
     } else {
-        AUTO_EVERY_MS
+        let failures = pace.transient_failures.get(&key).copied().unwrap_or(0);
+        transient_backoff_ms(failures)
     };
     pace.last
         .get(&key)
         .is_none_or(|last| now.saturating_sub(*last) >= every)
 }
 
+#[cfg(test)]
 fn mark(user_data: &Path, account_id: &str, now: u64, hold: Hold) {
+    mark_with_transient(user_data, account_id, now, hold, false);
+}
+
+fn mark_with_transient(
+    user_data: &Path,
+    account_id: &str,
+    now: u64,
+    hold: Hold,
+    transient_failure: bool,
+) {
     let key = (user_data.to_path_buf(), account_id.to_owned());
     let mut pace = pace();
     pace.last.insert(key.clone(), now);
     pace.hold_until.remove(&key);
     pace.asked.remove(&key);
+    if transient_failure {
+        let count = pace.transient_failures.entry(key.clone()).or_insert(0);
+        *count = count.saturating_add(1);
+    } else {
+        pace.transient_failures.remove(&key);
+    }
     match hold {
         Hold::None => {}
         Hold::RateLimited(ms) => {
@@ -324,12 +359,15 @@ where
         let Ok((target, outcome)) = joined else {
             continue;
         };
-        let hold = match &outcome {
-            Outcome::Failed { hold, .. } => *hold,
-            _ => Hold::None,
+        let (hold, transient_failure) = match &outcome {
+            Outcome::Failed {
+                hold, auth: false, ..
+            } => (*hold, matches!(hold, Hold::None)),
+            Outcome::Failed { hold, .. } => (*hold, false),
+            _ => (Hold::None, false),
         };
         let at = crate::clock::now_ms();
-        mark(&user_data, &target.account_id, at, hold);
+        mark_with_transient(&user_data, &target.account_id, at, hold, transient_failure);
         apply(registry, book, &target, outcome, at);
         read_count += 1;
     }

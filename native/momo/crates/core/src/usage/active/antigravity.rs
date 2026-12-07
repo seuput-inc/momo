@@ -188,8 +188,68 @@ pub(crate) fn ran_model_turn(stdout: &str) -> bool {
     })
 }
 
-/// What agy's failing output says of the account.
+/// Whether `lower` carries an explicit permanent OAuth revocation/expiry signal (never a transient
+/// transport error or short-lived access-token rotation race).
+fn is_permanent_oauth_error(lower: &str) -> bool {
+    [
+        "invalid_grant",
+        "token_revoked",
+        "refresh_token_revoked",
+        "refresh_token_expired",
+        "refresh_token_reused",
+        "refresh_token_invalidated",
+        "account_deleted",
+        "account_deactivated",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+}
+
+/// Whether `lower` describes a transient transport/network/5xx error (e.g. during an OAuth refresh).
+fn is_transient_transport_error(lower: &str) -> bool {
+    [
+        "connection refused",
+        "connection reset",
+        "timed out",
+        "timeout",
+        "econnreset",
+        "etimedout",
+        "enotfound",
+        "broken pipe",
+        "unexpected eof",
+        "service unavailable",
+        "temporarily unavailable",
+        "bad gateway",
+        "gateway timeout",
+        "network is unreachable",
+        "temporary failure",
+        "502",
+        "503",
+        "504",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+}
+
+/// What agy's failing output says of the account (without live-session or refresh-token context).
+#[cfg(test)]
 pub(crate) fn classify_failure(stdout: &str, stderr: &str) -> Outcome {
+    classify_failure_with_context(stdout, stderr, false, false)
+}
+
+/// Classifies an `agy` usage failure with awareness of whether the account holds a `refresh_token`
+/// or has an active live `agy acp` session running right now.
+///
+/// Prevents false `AuthExpired` (`로그인 만료`) when a live Antigravity session is working and the
+/// usage probe hits a transient transport error, rate limit, or mid-rotation 401/UNAUTHENTICATED.
+/// Permanent OAuth expiry (`invalid_grant`, revoked token, interactive browser sign-in prompt, or
+/// unauthenticated with no refresh token and no live session) still reports `signed_out`.
+pub(crate) fn classify_failure_with_context(
+    stdout: &str,
+    stderr: &str,
+    has_refresh_token: bool,
+    live_session_active: bool,
+) -> Outcome {
     if stderr.contains("Authentication required. Please visit the URL") {
         // agy opened its browser sign-in: no automatic read until the person signs in again and refreshes.
         return Outcome::Failed {
@@ -199,6 +259,11 @@ pub(crate) fn classify_failure(stdout: &str, stderr: &str) -> Outcome {
         };
     }
     let text = format!("{stdout}\n{stderr}");
+    let lower = text.to_ascii_lowercase();
+    if is_permanent_oauth_error(&lower) {
+        return Outcome::signed_out("signed_out");
+    }
+    let recoverable_auth = live_session_active || has_refresh_token;
     for line in text.lines() {
         let Some(at) = line.find("AGY_ERROR:") else {
             continue;
@@ -216,20 +281,35 @@ pub(crate) fn classify_failure(stdout: &str, stderr: &str) -> Outcome {
             .get("error_code")
             .and_then(Value::as_f64)
             .map(|c| c as u64);
-        if status == "UNAUTHENTICATED" || code == Some(401) {
-            return Outcome::signed_out("signed_out");
+        if status == "RESOURCE_EXHAUSTED" || code == Some(429) {
+            return Outcome::rate_limited();
+        }
+        if matches!(
+            status.as_str(),
+            "UNAVAILABLE" | "DEADLINE_EXCEEDED" | "INTERNAL"
+        ) || code.is_some_and(|code| (500..600).contains(&code))
+        {
+            return Outcome::failed("server");
         }
         if status == "PERMISSION_DENIED" || code == Some(403) {
             return Outcome::failed("no_quota");
         }
-        if status == "RESOURCE_EXHAUSTED" || code == Some(429) {
-            return Outcome::rate_limited();
-        }
-        if code.is_some_and(|code| (500..600).contains(&code)) {
-            return Outcome::failed("server");
+        if status == "UNAUTHENTICATED" || code == Some(401) {
+            if is_transient_transport_error(&lower) {
+                return Outcome::failed("unreachable");
+            }
+            if recoverable_auth {
+                return Outcome::failed("renews_on_run");
+            }
+            return Outcome::signed_out("signed_out");
         }
     }
-    let lower = text.to_ascii_lowercase();
+    if lower.contains("resource_exhausted") || lower.contains("too many requests") {
+        return Outcome::rate_limited();
+    }
+    if is_transient_transport_error(&lower) {
+        return Outcome::failed("unreachable");
+    }
     if [
         "not logged in",
         "not signed in",
@@ -243,6 +323,9 @@ pub(crate) fn classify_failure(stdout: &str, stderr: &str) -> Outcome {
     .iter()
     .any(|phrase| lower.contains(phrase))
     {
+        if recoverable_auth {
+            return Outcome::failed("renews_on_run");
+        }
         return Outcome::signed_out("signed_out");
     }
     Outcome::failed("no_report")
@@ -262,15 +345,28 @@ pub(crate) fn reading(windows: Vec<UsageWindow>, now: u64) -> Reading {
     }
 }
 
+/// What checking this computer's own agy sign-in found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum HostSignIn {
+    Present,
+    /// Neither token file nor Keychain item exists (`security` exited 44).
+    Missing,
+    /// Token file absent and macOS Keychain did not answer (locked/busy/timeout): never signed out.
+    Unreadable,
+}
+
 /// Whether this computer's own agy has a stored sign-in to read with, without asking agy (which would open its
 /// browser): its token file, else its Keychain item.
-async fn host_signed_in() -> bool {
+async fn host_signed_in() -> HostSignIn {
     let token_file = super::home_dir().is_some_and(|home| {
         home.join(".gemini")
             .join(crate::accounts::store::AGY_TOKEN)
             .is_file()
     });
-    token_file || keychain_item_present().await
+    if token_file {
+        return HostSignIn::Present;
+    }
+    keychain_item_presence().await
 }
 
 /// Whether `env` is an isolated account's (its own agy home, file token storage forced).
@@ -280,8 +376,10 @@ fn isolated(env: &BTreeMap<String, String>) -> bool {
 }
 
 /// Whether agy's own Keychain item (`gemini` / `antigravity`) exists; its secret is not read.
+/// Distinguishes `errSecItemNotFound` (44) from locked/timed-out Keychain so a transient Keychain
+/// hiccup never marks a working account as signed out.
 #[cfg(target_os = "macos")]
-async fn keychain_item_present() -> bool {
+async fn keychain_item_presence() -> HostSignIn {
     let mut command = tokio::process::Command::new("/usr/bin/security");
     command
         .args(["find-generic-password", "-s", "gemini", "-a", "antigravity"])
@@ -289,15 +387,48 @@ async fn keychain_item_present() -> bool {
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .kill_on_drop(true);
-    matches!(
-        tokio::time::timeout(std::time::Duration::from_secs(3), command.status()).await,
-        Ok(Ok(status)) if status.success()
-    )
+    let Ok(Ok(status)) =
+        tokio::time::timeout(std::time::Duration::from_secs(3), command.status()).await
+    else {
+        return HostSignIn::Unreadable;
+    };
+    if status.success() {
+        HostSignIn::Present
+    } else if status.code() == Some(44) {
+        HostSignIn::Missing
+    } else {
+        HostSignIn::Unreadable
+    }
 }
 
 #[cfg(not(target_os = "macos"))]
-async fn keychain_item_present() -> bool {
-    false
+async fn keychain_item_presence() -> HostSignIn {
+    HostSignIn::Missing
+}
+
+/// Whether an agy OAuth token file holds a non-empty `refresh_token` (`token.refresh_token` or top-level).
+pub(crate) fn token_file_has_refresh(path: &Path) -> bool {
+    let Some(raw) = crate::accounts::store::read_agy_token(path) else {
+        return false;
+    };
+    let Ok(json) = serde_json::from_str::<Value>(&raw) else {
+        return false;
+    };
+    let inner = json.get("token").unwrap_or(&json);
+    inner
+        .get("refresh_token")
+        .or_else(|| inner.get("refreshToken"))
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty())
+}
+
+/// Outcome when checking a host Antigravity sign-in finds it missing or unreadable.
+pub(super) fn without_host_sign_in(sign_in: HostSignIn) -> Outcome {
+    match sign_in {
+        HostSignIn::Unreadable => Outcome::failed("credential"),
+        HostSignIn::Missing => Outcome::signed_out("signed_out"),
+        HostSignIn::Present => Outcome::Skipped,
+    }
 }
 
 /// Reads `reader` to its end, keeping the first `cap` bytes and dropping the rest (so a chatty agy never fills the
@@ -389,8 +520,11 @@ pub(crate) async fn read_with(
     env.insert("AGY_CLI_DISABLE_AUTO_UPDATE".to_owned(), "true".to_owned());
     crate::agent::backends::detect::with_host_tool_env(&mut env).await;
     let isolated = isolated(&env);
-    if !isolated && !host_signed_in().await {
-        return Outcome::signed_out("signed_out");
+    if !isolated {
+        let sign_in = host_signed_in().await;
+        if sign_in != HostSignIn::Present {
+            return without_host_sign_in(sign_in);
+        }
     }
     let version =
         crate::agent::backends::antigravity::probe_agy_version(binary, cfg!(windows), &env).await;
@@ -400,6 +534,10 @@ pub(crate) async fn read_with(
     if isolated && version.is_none_or(|v| v < (1, 5, 22)) {
         return Outcome::failed("agy_update:1.5.22");
     }
+    // Check whether a live `agy acp` session already holds this account's token lease BEFORE we
+    // take our own lease, so a concurrent token rotation never mislabels a working account.
+    let live_session_active =
+        isolated && crate::agent::backends::antigravity::has_active_antigravity_lease(&env);
     // Held until agy has exited: the token file stays for the read, and is gone after it unless a session holds it.
     let _lease = if isolated {
         match crate::agent::backends::antigravity::materialize_antigravity_auth(
@@ -416,6 +554,12 @@ pub(crate) async fn read_with(
     } else {
         None
     };
+    let token_path = if isolated {
+        Some(PathBuf::from(&env["ANTIGRAVITY_GEMINI_DIR"]).join(crate::accounts::store::AGY_TOKEN))
+    } else {
+        super::home_dir().map(|h| h.join(".gemini").join(crate::accounts::store::AGY_TOKEN))
+    };
+    let has_refresh_token = token_path.as_deref().is_some_and(token_file_has_refresh);
     // Only this read-only subcommand lacks ACP's --gemini-dir (agy 1.5.25).
     // It never opens a session. Keep its private home out of the shared account environment.
     let args = if isolated {
@@ -430,20 +574,47 @@ pub(crate) async fn read_with(
         USAGE_ARGS.iter().map(|arg| (*arg).to_owned()).collect()
     };
     let spec = CliCommandSpec::new(binary.to_path_buf(), args, cfg!(windows));
-    let Some((stdout, stderr)) = run_bounded(&spec, &env, RUN_BOUND).await else {
-        return Outcome::failed("timeout");
-    };
-    let now = crate::clock::now_ms();
-    match parse_stdout(&stdout) {
-        Some(windows) if windows.is_empty() => Outcome::failed("no_quota"),
-        Some(windows) => Outcome::Reading(reading(windows, now)),
-        None if ran_model_turn(&stdout) => {
-            UNSUPPORTED
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .insert(binary.to_path_buf());
-            Outcome::failed("agy_update")
+    for attempt in 0..2 {
+        let Some((stdout, stderr)) = run_bounded(&spec, &env, RUN_BOUND).await else {
+            return Outcome::failed("timeout");
+        };
+        let now = crate::clock::now_ms();
+        match parse_stdout(&stdout) {
+            Some(windows) if windows.is_empty() => return Outcome::failed("no_quota"),
+            Some(windows) => return Outcome::Reading(reading(windows, now)),
+            None if ran_model_turn(&stdout) => {
+                UNSUPPORTED
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .insert(binary.to_path_buf());
+                return Outcome::failed("agy_update");
+            }
+            None => {
+                let outcome = classify_failure_with_context(
+                    &stdout,
+                    &stderr,
+                    has_refresh_token,
+                    live_session_active,
+                );
+                let should_retry = attempt == 0
+                    && matches!(
+                        &outcome,
+                        Outcome::Failed {
+                            auth: false,
+                            hold: Hold::None,
+                            message,
+                        } if matches!(
+                            message.as_str(),
+                            "renews_on_run" | "unreachable" | "server" | "no_report"
+                        )
+                    );
+                if should_retry {
+                    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                    continue;
+                }
+                return outcome;
+            }
         }
-        None => classify_failure(&stdout, &stderr),
     }
+    Outcome::failed("no_report")
 }

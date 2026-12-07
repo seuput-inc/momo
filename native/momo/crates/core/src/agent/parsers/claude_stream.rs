@@ -30,6 +30,8 @@ pub struct ClaudeStreamParser {
     started_tool_ids: HashSet<String>,
     /// Calls whose whole `tool_use` block arrived (the CLI's `assistant` message): they run from here.
     whole_tool_ids: HashSet<String>,
+    /// Tool calls currently executing (started and not yet matched by a `tool_result`).
+    running_tool_ids: HashSet<String>,
     streamed_text_in_msg: bool,
     streamed_thinking_in_msg: bool,
     last_message_id: Option<String>,
@@ -50,6 +52,11 @@ impl ClaudeStreamParser {
             .map(|id| ResumeHandle::new(BackendId::ProviderCli(ProviderCliKind::ClaudeCode), id))
     }
 
+    /// Whether Claude Code currently has one or more tool calls in flight (used to pick a longer stream idle bound).
+    pub fn has_active_tool_calls(&self) -> bool {
+        !self.running_tool_ids.is_empty()
+    }
+
     /// Resets per-turn streaming state while retaining `session_id` and tool-name lookup history.
     pub fn reset_turn(&mut self) {
         self.current_turn_id = None;
@@ -58,6 +65,7 @@ impl ClaudeStreamParser {
         self.active_tool_calls.clear();
         self.started_tool_ids.clear();
         self.whole_tool_ids.clear();
+        self.running_tool_ids.clear();
         self.streamed_text_in_msg = false;
         self.streamed_thinking_in_msg = false;
         self.last_message_id = None;
@@ -217,6 +225,7 @@ impl ClaudeStreamParser {
                     }
                     self.tool_names.insert(call_id.clone(), tool_name.clone());
                     self.started_tool_ids.insert(call_id.clone());
+                    self.running_tool_ids.insert(call_id.clone());
                     self.ensure_turn_open(None, None, events);
                     events.push(AgentEvent::ToolCallStarted {
                         call_id,
@@ -370,6 +379,7 @@ impl ClaudeStreamParser {
                             let tool_name = name.to_owned();
                             self.tool_names.insert(call_id.clone(), tool_name.clone());
                             self.started_tool_ids.insert(call_id.clone());
+                            self.running_tool_ids.insert(call_id.clone());
                             // The whole block, once: a call whose block streamed (`content_block_start`) was
                             // announced without arguments, and this report says it is complete and runs now.
                             if self.whole_tool_ids.insert(call_id.clone()) {
@@ -417,6 +427,7 @@ impl ClaudeStreamParser {
                 .unwrap_or(false);
             let output = part.get("content").and_then(extract_text_content);
             let name = self.tool_names.get(tool_use_id).cloned();
+            self.running_tool_ids.remove(tool_use_id);
             events.push(AgentEvent::ToolCallFinished {
                 call_id: tool_use_id.to_owned(),
                 name,

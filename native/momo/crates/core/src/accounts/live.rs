@@ -347,6 +347,16 @@ pub(super) async fn cli(
     } else {
         None
     };
+    if backend == BackendId::ProviderCli(ProviderCliKind::ClaudeCode)
+        && !env.contains_key("ANTHROPIC_API_KEY")
+    {
+        let dir = env
+            .get("CLAUDE_CONFIG_DIR")
+            .filter(|d| !d.is_empty())
+            .map(Path::new);
+        let user_data = crate::accounts::shared_registry().user_data().to_path_buf();
+        let _ = crate::usage::active::claude_oauth::preflight_for_cli(dir, &user_data).await;
+    }
     let mut cmd = build_tokio_command(&spec, Some(home), env, &["CLAUDECODE"]);
     cmd.stderr(Stdio::null());
     let spawned = match backend {

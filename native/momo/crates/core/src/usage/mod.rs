@@ -36,6 +36,18 @@ pub fn shared_book() -> Arc<UsageBook> {
     book_for_dir(crate::accounts::shared_registry().user_data())
 }
 
+/// Self-heals an account's sign-in status (`NeedsAuth` → `Ready`) and clears any stale
+/// `auth_expired` / `renews_on_run` failure in the usage book when a live CLI turn completes
+/// successfully on that account.
+pub fn note_account_turn_succeeded(account_id: Option<&str>) {
+    let Some(account_id) = account_id else {
+        return;
+    };
+    let registry = crate::accounts::shared_registry();
+    registry.record_sign_in(account_id, true);
+    book_for_dir(registry.user_data()).clear_auth_failure(account_id);
+}
+
 /// A Claude Code stdout line of a session of `account_id`: a `rate_limit_event` updates that account's window. Any
 /// other line, or a session without a registered account, is left alone.
 pub fn observe_claude_line(account_id: Option<&str>, line: &str) {
