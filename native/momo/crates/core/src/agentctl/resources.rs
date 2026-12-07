@@ -3,7 +3,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use momo_checks::heavy::BudgetSnapshot;
+use momo_checks::heavy::{BudgetSnapshot, MemoryPressure};
 
 const NUMERIC_BUILD_LIMITS: [&str; 7] = [
     "CARGO_BUILD_JOBS",
@@ -491,6 +491,75 @@ fn limit_build_jobs_inner(
     }
 }
 
+/// Memory one coding worker holds besides the builds the heavy slots gate: its agent CLI or omp, language servers and
+/// the node tooling it starts. Not a per-device number: the budget divides the computer's own RAM by it.
+const WORKER_MEM: u64 = 2 * 1024 * 1024 * 1024;
+
+/// How hard the host's memory is pressed, as the resource guard reads it.
+pub(crate) fn pressure_level(snap: BudgetSnapshot) -> MemoryPressure {
+    if snap.critical {
+        MemoryPressure::Critical
+    } else if snap.warning {
+        MemoryPressure::Warn
+    } else {
+        MemoryPressure::Normal
+    }
+}
+
+/// The host-wide budget of concurrent workers (every bot and chat on this computer together), computed from the
+/// computer's physical and available RAM, its memory pressure and the workers already running; never a fixed number.
+/// `code` bounds coding workers; light ones (`throwaway` questions that edit nothing) get `light` above it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct HostWorkerBudget {
+    pub active: usize,
+    pub code: usize,
+    pub light: usize,
+    pub pressure: MemoryPressure,
+    pub available_bytes: u64,
+    pub total_bytes: u64,
+}
+
+impl HostWorkerBudget {
+    /// A quarter of RAM stays the system's and the apps'; each worker takes `WORKER_MEM` of the rest, at most one per
+    /// core. What is free now caps growth (an eighth of RAM kept free), a pressure warning holds the count where it is
+    /// and critical pressure starts nothing. One worker may always start on an idle host short of critical pressure.
+    pub(crate) fn compute(snap: BudgetSnapshot, cores: usize, active: usize) -> Self {
+        let pressure = pressure_level(snap);
+        let total = snap.total_bytes;
+        let capacity = (((total - total / 4) / WORKER_MEM) as usize)
+            .min(cores.max(1))
+            .max(1);
+        let headroom =
+            (snap.available_bytes.min(total).saturating_sub(total / 8) / WORKER_MEM) as usize;
+        let (code, light_extra) = match pressure {
+            MemoryPressure::Normal => (
+                capacity.min(active + headroom).max(1),
+                (capacity / 2).max(1),
+            ),
+            MemoryPressure::Warn => (capacity.min(active).max(1), 1),
+            MemoryPressure::Critical => (capacity.min(active), 0),
+        };
+        Self {
+            active,
+            code,
+            light: code + light_extra,
+            pressure,
+            available_bytes: snap.available_bytes,
+            total_bytes: total,
+        }
+    }
+
+    /// Whether one more worker (`light` or coding) may start now.
+    pub(crate) fn admits(&self, light: bool) -> bool {
+        self.active < if light { self.light } else { self.code }
+    }
+
+    /// Coding worker slots still free.
+    pub(crate) fn free(&self) -> usize {
+        self.code.saturating_sub(self.active)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -775,5 +844,40 @@ mod tests {
             run(&["build"], &[(MOMO_CLI_ENV, "/nonexistent/momo")]),
             "CARGO:build|ACTIVE=0"
         );
+    }
+
+    #[test]
+    fn the_host_worker_budget_follows_ram_and_pressure_not_a_fixed_number() {
+        let snap = |total_gb: u64, free_gb: u64, warning: bool, critical: bool| BudgetSnapshot {
+            jobs: 8,
+            available_bytes: free_gb * GIB,
+            total_bytes: total_gb * GIB,
+            warning,
+            critical,
+        };
+        // 16 GB with 10 GB free: capacity 6 (12 GB / 2), headroom 4 → an idle host starts 4, light ones 3 more.
+        let idle = HostWorkerBudget::compute(snap(16, 10, false, false), 10, 0);
+        assert_eq!((idle.code, idle.light), (4, 7));
+        assert!(idle.admits(false));
+        // Running workers count against what is free: 4 running with 2 GB left free keeps the cap where they are.
+        let busy = HostWorkerBudget::compute(snap(16, 2, false, false), 10, 4);
+        assert_eq!(busy.code, 4);
+        assert!(!busy.admits(false) && busy.admits(true));
+        // A bigger computer gets more, bounded by its cores.
+        let big = HostWorkerBudget::compute(snap(64, 50, false, false), 12, 0);
+        assert_eq!(big.code, 12);
+        // A warning holds the count; one may still start on an idle host. Critical starts nothing.
+        let warn = HostWorkerBudget::compute(snap(16, 1, true, false), 10, 3);
+        assert_eq!((warn.code, warn.free()), (3, 0));
+        assert_eq!(
+            HostWorkerBudget::compute(snap(16, 1, true, false), 10, 0).code,
+            1
+        );
+        let critical = HostWorkerBudget::compute(snap(16, 0, false, true), 10, 2);
+        assert!(!critical.admits(false) && !critical.admits(true));
+        assert_eq!(critical.pressure, MemoryPressure::Critical);
+        // An unreadable host (no total) still lets one worker run.
+        let unknown = HostWorkerBudget::compute(snap(0, 0, true, false), 4, 0);
+        assert_eq!(unknown.code, 1);
     }
 }

@@ -1409,7 +1409,12 @@ impl AgentControl {
                 self.compare(&caller, tabs, args.sessions, args.criteria)
                     .await
             }
-            Tool::Report => self.report(&caller, tabs, typed(parsed, tool)?).await,
+            Tool::Report => {
+                let reported = self.report(&caller, tabs, typed(parsed, tool)?).await;
+                // A worker that reported may have freed a host worker slot.
+                sessions::queue::kick();
+                reported
+            }
             Tool::Merge => {
                 let args: types::MergeArgs = typed(parsed, tool)?;
                 let target = self
@@ -2339,6 +2344,27 @@ pub(crate) fn active_host_workers() -> usize {
         .len()
         .max(crate::procs::live_cli::live_lane_count())
         .max(1)
+}
+
+/// Workers running on this computer, for the host worker budget (`sessions::queue`): tabs another session's agent
+/// opened that are starting, working or still owe their opener a report, plus opens admitted and not a tab yet. A
+/// worker that reported and idles holds no slot (#146 puts it to sleep).
+pub(crate) fn host_worker_load() -> usize {
+    let controls: Vec<_> = lock(&INSTANCES).values().cloned().collect();
+    let mut workers = HashSet::new();
+    for ctl in &controls {
+        let state = ctl.host.state();
+        for tab in &state.tabs {
+            if tab.viewing || tab.device.is_some() || tab.opened_by_session.is_none() {
+                continue;
+            }
+            let up = tab.status.is_up() || tab.status == types::TabStatus::Starting;
+            if up && (tab.busy || !ctl.dispatches_settled(&tab.tab_id, true)) {
+                workers.insert(tab.tab_id.clone());
+            }
+        }
+    }
+    workers.len() + sessions::queue::inflight()
 }
 
 pub(crate) fn revoked_native_session(lane: &str, session: Option<&str>) -> bool {
