@@ -1,10 +1,10 @@
 import { Check, MessageCircleQuestion } from "lucide-react";
 import { resultDetails, resultText } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
-import { asArray, asRecord, asString } from "../../../lib/wire-value";
 import { CardFrame } from "../../chat/cards/CardFrame";
 import { Badge } from "../../common";
 import type { ToolRendererProps } from "../ToolCard";
+import { asArray, asRecord, asRecords, asString, asStringArray, firstNonEmpty } from "./tool-frame";
 
 interface AskOption {
 	label: string;
@@ -25,29 +25,23 @@ function optionsFrom(value: unknown): AskOption[] {
 export function AskRenderer({ args, result, isPartial, isError }: ToolRendererProps) {
 	const t = useT();
 	const details = resultDetails(result) ?? asRecord(result);
-	const answers = asArray(details?.results)
-		.map(asRecord)
-		.filter(item => item !== undefined);
-	const original = asArray(args.questions)
-		.map(asRecord)
-		.filter(item => item !== undefined);
+	const answers = asRecords(details?.results);
+	const original = asRecords(args.questions);
 	const questions = original.length > 0 ? original : answers.length > 0 ? answers : [args];
 	const hasStructuredAnswer =
-		answers.length > 0 || Array.isArray(details?.selectedOptions) || typeof details?.customInput === "string";
+		answers.length > 0 || Array.isArray(details?.selectedOptions) || asString(details?.customInput) !== undefined;
 	const fallback = !hasStructuredAnswer || isError ? resultText(result).trim() : "";
 
 	return (
 		<div className="flex flex-col gap-3">
 			{questions.map((question, index) => {
 				const answer =
-					(typeof question.id === "string" ? answers.find(item => item.id === question.id) : answers[index]) ??
+					(asString(question.id) !== undefined ? answers.find(item => item.id === question.id) : answers[index]) ??
 					(questions.length === 1 ? details : undefined);
-				const text = asString(question.question) ?? asString(question.message) ?? asString(answer?.question);
+				const text = firstNonEmpty(question, "question", "message") ?? asString(answer?.question);
 				const originalOptions = optionsFrom(question.options);
 				const options = originalOptions.length > 0 ? originalOptions : optionsFrom(answer?.options);
-				const selected = new Set(
-					asArray(answer?.selectedOptions).filter((item): item is string => typeof item === "string"),
-				);
+				const selected = new Set(asStringArray(answer?.selectedOptions));
 				const choices = options.length > 0 && (
 					<div className="flex flex-col gap-1">
 						{options.map((option, optionIndex) => {

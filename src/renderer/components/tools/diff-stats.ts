@@ -1,6 +1,7 @@
 import { resultDetails, resultText } from "../../lib/format";
+import { asNonEmptyString, asRecord, asString } from "../../lib/wire-value";
 import { xdevWriteTarget } from "../../lib/xdev";
-import { editTextPair } from "./edit-args";
+import { editRawInput, editTextPair, hasUriScheme } from "./edit-args";
 import { parseChangeGroups } from "./renderers/AstEditRenderer";
 
 export interface DiffStats {
@@ -48,21 +49,22 @@ function resultDiffStats(details: Record<string, unknown> | undefined): DiffStat
 	if (Array.isArray(details.perFileResults)) {
 		const parts: DiffStats[] = [];
 		for (const entry of details.perFileResults) {
-			const diff = entry != null && typeof entry === "object" ? (entry as Record<string, unknown>).diff : undefined;
-			if (typeof diff === "string" && diff) parts.push(unifiedDiffStats(diff));
+			const diff = asNonEmptyString(asRecord(entry)?.diff);
+			if (diff) parts.push(unifiedDiffStats(diff));
 		}
 		if (parts.length > 0) return sum(parts);
 	}
-	return typeof details.diff === "string" && details.diff ? unifiedDiffStats(details.diff) : null;
+	const diff = asNonEmptyString(details.diff);
+	return diff ? unifiedDiffStats(diff) : null;
 }
 
 /** Replace-mode edit args (`old_text`/`new_text`, per edit or top level): every old line goes, every new line comes. */
 function oldNewArgStats(args: Record<string, unknown>): DiffStats | null {
 	const pairs = Array.isArray(args.edits) ? args.edits : [args];
 	const parts: DiffStats[] = [];
-	for (const record of pairs) {
-		if (record == null || typeof record !== "object") continue;
-		const pair = editTextPair(record as Record<string, unknown>);
+	for (const entry of pairs) {
+		const record = asRecord(entry);
+		const pair = record ? editTextPair(record) : undefined;
 		if (pair) parts.push({ added: lineCount(pair.newText ?? ""), removed: lineCount(pair.oldText ?? "") });
 	}
 	return sum(parts);
@@ -94,20 +96,20 @@ export function toolDiffStats(
 			const fromResult = resultDiffStats(details);
 			if (fromResult) return fromResult;
 			if (details) return null;
-			const input = typeof args.input === "string" ? args.input : typeof args._input === "string" ? args._input : "";
+			const input = editRawInput(args);
 			return oldNewArgStats(args) ?? (input ? patchInputStats(input) : null);
 		}
 		case "write": {
 			if (xdevWriteTarget(args)) return null;
-			const path = typeof args.path === "string" ? args.path : "";
-			if (/^[a-z][a-z0-9+.-]*:\/\//i.test(path)) return null;
+			const path = asString(args.path) ?? "";
+			if (hasUriScheme(path)) return null;
 			const fromResult = resultDiffStats(details);
 			if (fromResult) return fromResult;
 			if (details?.overwritten === true || typeof args.content !== "string") return null;
 			return { added: lineCount(args.content), removed: 0 };
 		}
 		case "ast_edit": {
-			const text = typeof details?.displayContent === "string" ? details.displayContent : resultText(result);
+			const text = asString(details?.displayContent) ?? resultText(result);
 			const parts: DiffStats[] = [];
 			for (const group of parseChangeGroups(text)) {
 				for (const row of group.rows) {
