@@ -31,8 +31,9 @@ import { WebWindows } from "./web/web-client-window";
 import { TestRouterHost } from "./web/ws-router-test-rig";
 import { withRemovalClaim } from "./worktree-removals";
 
-// The core this file starts also sends the pool's pushes itself (`pages.rs`), for the comparison at the end.
-process.env.MOMO_TEST_PAGES_SHADOW = "1";
+// The core this file starts hands main a copy of each push it sends to pages (`pages.rs`): no shell serves the
+// test's windows, so the pool delivers the copy to them.
+process.env.MOMO_TEST_PAGES_ECHO = "1";
 
 /** Minimal SidecarManager stand-in: an EventEmitter with lifecycle recording. */
 class FakeSidecar extends EventEmitter {
@@ -54,6 +55,11 @@ class FakeSidecar extends EventEmitter {
 	shownCalls: Array<[viewer: string, shown: boolean]> = [];
 	setShown(viewer: string, shown: boolean): void {
 		this.shownCalls.push([viewer, shown]);
+	}
+	/** 1 while some window shows the tab (the core wired it full and told main, `shown`), else 0. */
+	get wired(): number {
+		const last = this.shownCalls.filter(([viewer]) => viewer === "windows").at(-1);
+		return last?.[1] === true ? 1 : 0;
 	}
 	constructor(public cwd: string) {
 		super();
@@ -952,13 +958,13 @@ describe("SidecarPool tabs", () => {
 		pool.acquire("/a", fw.win, "tab-a");
 		pool.acquire("/b", fw.win, "tab-b");
 		const [a, b] = sidecars;
-		// Full wiring (one `beforeResponse` listener among others) is on only for the shown tab, never twice.
-		expect(a?.listenerCount("beforeResponse")).toBe(1);
-		expect(b?.listenerCount("beforeResponse")).toBe(0);
+		// Full wiring is on only for the shown tab, never twice.
+		expect(a?.wired).toBe(1);
+		expect(b?.wired).toBe(0);
 
 		expect(pool.setActiveTab(fw.win, "tab-b")).toBe(true);
-		expect(a?.listenerCount("beforeResponse")).toBe(0);
-		expect(b?.listenerCount("beforeResponse")).toBe(1);
+		expect(a?.wired).toBe(0);
+		expect(b?.wired).toBe(1);
 
 		fw.sent.length = 0;
 		a?.emitAgentEvents(["agent_start"]);
@@ -968,15 +974,15 @@ describe("SidecarPool tabs", () => {
 
 		// Switching back re-arms A exactly once (one batch per emit, not two).
 		expect(pool.setActiveTab(fw.win, "tab-a")).toBe(true);
-		expect(a?.listenerCount("beforeResponse")).toBe(1);
-		expect(b?.listenerCount("beforeResponse")).toBe(0);
+		expect(a?.wired).toBe(1);
+		expect(b?.wired).toBe(0);
 		fw.sent.length = 0;
 		a?.emitAgentEvents(["agent_end"]);
 		expect(fw.sentTo(IPC_EVENTS.EVENTS_BATCH)).toHaveLength(1);
 
 		// Re-setting the already-active tab is a no-op.
 		expect(pool.setActiveTab(fw.win, "tab-a")).toBe(true);
-		expect(a?.listenerCount("beforeResponse")).toBe(1);
+		expect(a?.wired).toBe(1);
 		// Foreign/unknown tabs are refused.
 		expect(pool.setActiveTab(fakeWindow(2).win, "tab-a")).toBe(false);
 		expect(pool.setActiveTab(fw.win, "nope")).toBe(false);
@@ -998,7 +1004,7 @@ describe("SidecarPool tabs", () => {
 				ratio: 0.65,
 			}),
 		).toBe(true);
-		expect([a, b, c].map(sidecar => sidecar?.listenerCount("beforeResponse"))).toEqual([1, 1, 0]);
+		expect([a, b, c].map(sidecar => sidecar?.wired)).toEqual([1, 1, 0]);
 		fw.sent.length = 0;
 		a?.emitAgentEvents(["agent_start"]);
 		b?.emitAgentEvents(["agent_start"]);
@@ -1027,8 +1033,8 @@ describe("SidecarPool tabs", () => {
 		expect(pool.releaseTab("tab-b")).toBe(true);
 		expect(pool.activeTabForWindow(fw.win)).toBe("tab-a");
 		expect(pool.tabLayoutForWindow(fw.win)?.split).toBeUndefined();
-		expect(a?.listenerCount("beforeResponse")).toBe(1);
-		expect(c?.listenerCount("beforeResponse")).toBe(0);
+		expect(a?.wired).toBe(1);
+		expect(c?.wired).toBe(0);
 	});
 
 	it("routes four visible streams and roundtrips a two-by-two layout", () => {
@@ -1042,7 +1048,7 @@ describe("SidecarPool tabs", () => {
 			second: { axis: "rows" as const, ratio: 0.4, first: { tabId: "c" }, second: { tabId: "d" } },
 		};
 		expect(pool.setTabView(fw.win, "c", ["a", "b", "c", "d"], split)).toBe(true);
-		expect(sidecars.map(sidecar => sidecar.listenerCount("beforeResponse"))).toEqual([1, 1, 1, 1, 0]);
+		expect(sidecars.map(sidecar => sidecar.wired)).toEqual([1, 1, 1, 1, 0]);
 		const layout = pool.tabLayoutForWindow(fw.win);
 		expect(layout?.split).toEqual({
 			axis: "columns",
@@ -1345,7 +1351,7 @@ describe("SidecarPool tabs", () => {
 		expect(pool.size).toBe(1);
 		expect(pool.sidecarForWindow(fw.win)).toBe(b);
 		expect(pool.activeTabForWindow(fw.win)).toBe("tab-b");
-		expect(b?.listenerCount("beforeResponse")).toBe(1);
+		expect(b?.wired).toBe(1);
 
 		// Unknown tab is a no-op; closing the last tab leaves the window tab-less.
 		expect(pool.releaseTab("tab-a")).toBe(false);
@@ -4447,7 +4453,7 @@ describe("SidecarPool multi-viewer", () => {
 	it("fans one set of sidecar listeners out to every window that shows the tab", () => {
 		const { pool, sidecar, desktop, phone } = shared();
 		// One full wiring for both windows.
-		expect(sidecar.listenerCount("beforeResponse")).toBe(1);
+		expect(sidecar.wired).toBe(1);
 		sidecar.emitAgentEvents(["agent_start"]);
 		expect(desktop.sentTo(IPC_EVENTS.EVENTS_BATCH)).toHaveLength(1);
 		expect(phone.sentTo(IPC_EVENTS.EVENTS_BATCH)).toHaveLength(1);
@@ -4573,7 +4579,7 @@ describe("SidecarPool multi-viewer", () => {
 		expect(desktop.sentTo(IPC_EVENTS.TAB_LIST_CHANGED).at(-1)?.data).toEqual({
 			tabs: pool.tabsForWindow(desktop.win),
 		});
-		expect(sidecar.listenerCount("beforeResponse")).toBe(1);
+		expect(sidecar.wired).toBe(1);
 		desktop.sent.length = 0;
 		sidecar.emitAgentEvents(["agent_start"]);
 		expect(desktop.sentTo(IPC_EVENTS.EVENTS_BATCH)).toHaveLength(1);
@@ -5349,11 +5355,16 @@ describe("SidecarPool and a lost core", () => {
 	});
 });
 
-describe("the core's page sends (C4, docs/rust-node-removal.md)", () => {
-	/** The pool's own pushes: each is an item main forwards today, and the core sends the same beside it. */
-	const POOL_CHANNELS = new Set<string>([IPC_EVENTS.TAB_STATUS, IPC_EVENTS.TAB_LIST_CHANGED, IPC_EVENTS.EXTENSION_UI]);
+describe("the core's page sends (C4, C5: docs/rust-node-removal.md)", () => {
+	/** The pool's own pushes: the core sends them to pages, and a test core hands main the same copy for its windows. */
+	const POOL_CHANNELS = new Set<string>([
+		IPC_EVENTS.TAB_STATUS,
+		IPC_EVENTS.TAB_LIST_CHANGED,
+		IPC_EVENTS.EXTENSION_UI,
+		IPC_EVENTS.SIDECAR_STATUS,
+	]);
 
-	it("sends every window the pool's pushes main sends it, in the same order and the same JSON", async () => {
+	it("sends each window exactly the pushes its test copy carries, in the same order and the same JSON", async () => {
 		const { pool, sidecars } = fakePool();
 		const windows = [fakeWindow(901), fakeWindow(902)];
 		const fromCore = new Map<number, Array<{ channel: string; data: unknown }>>(
@@ -5368,8 +5379,8 @@ describe("the core's page sends (C4, docs/rust-node-removal.md)", () => {
 						.map(entry => ({ channel: entry.channel, data: JSON.parse(JSON.stringify(entry.data)) })),
 				]),
 			);
-		// The pool's calls are synchronous, so main has sent everything once the steps ran; the core's frames come over
-		// another connection and may trail them. Compared whenever either moves after that.
+		// The pool's calls are synchronous, so the windows hold every copy once the steps ran; the core's page pushes come
+		// over the owner's connection and may trail them. Compared whenever either moves after that.
 		let ran = false;
 		const same = Promise.withResolvers<void>();
 		const check = () => {
