@@ -831,10 +831,17 @@ html[data-input="touch"] .omp-message-error-detail {
 	margin-top: 0;
 }
 
-/* The raw text's copy button sits beside a block that scrolls: 12 px apart, its reach stops short of the block. */
-html[data-shell="phone"] .omp-message-error-detail > div {
-	gap: var(--sc-space-3);
-	--hit-gap-x: var(--sc-space-3);
+/* Under a finger the corner action grows to the 32 px icon floor and reaches 6 px past each edge for a 44 px
+   hit area: placing it 6 px inside a block at least 44 px tall keeps its whole reach inside the raw block, clear
+   of the summary above, the text beside it and the card's actions below. */
+html[data-input="touch"] .omp-details-pre--with-aside {
+	min-block-size: var(--sc-touch-target);
+	padding-inline-end: calc(var(--sc-touch-target) + var(--sc-space-0-5));
+}
+
+html[data-input="touch"] .omp-details-aside {
+	top: var(--sc-space-1-5);
+	inset-inline-end: var(--sc-space-1-5);
 }
 
 /* Schedules: a long name and a "frequency · folder" line wrap under the badge instead of cutting off at 8 px. */
