@@ -561,6 +561,7 @@ export const ComposerToolbar = memo(function ComposerToolbar({
 			<IconButton
 				{...hold}
 				ref={orchestrationAnchor}
+				data-orchestration-trigger
 				icon={<Workflow />}
 				label={t("settings.section.orchestration")}
 				aria-haspopup="dialog"

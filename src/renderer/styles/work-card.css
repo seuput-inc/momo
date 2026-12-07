@@ -1491,33 +1491,35 @@ html[data-shell="phone"][data-input="touch"] .omp-message-actions {
 
 /* Lines that run on past an edge fade into the surface there, and only then: each fade is as wide as the scroll
    timeline says is left to scroll that way (none on the left at rest, none on the right at the end), and an output
-   that fits has no timeline, so both stay at their 0 px rest. */
-@property --bash-edge-fade {
+   that fits has no timeline, so both stay at their 0 px rest. A code block's <pre> takes the same fades (#114): its
+   long lines were cut mid-glyph at the box's edge. A wrapped one is no scroller, so it has no timeline and no fade;
+   a diff fence's line bands fade with their text only on the side there is more to scroll to. */
+@property --scroll-edge-fade {
 	syntax: "<length>";
 	inherits: false;
 	initial-value: 0px;
 }
 
-@property --bash-edge-fade-start {
+@property --scroll-edge-fade-start {
 	syntax: "<length>";
 	inherits: false;
 	initial-value: 0px;
 }
 
-@keyframes omp-bash-fade { /* motion-ok: on a scroll timeline, it repaints only on a sideways scroll */
+@keyframes omp-scroll-edge-fade { /* motion-ok: on a scroll timeline, it repaints only on a sideways scroll */
 	from {
-		--bash-edge-fade-start: 0px;
-		--bash-edge-fade: 1.5rem;
+		--scroll-edge-fade-start: 0px;
+		--scroll-edge-fade: 1.5rem;
 	}
 	10% {
-		--bash-edge-fade-start: 1.5rem;
+		--scroll-edge-fade-start: 1.5rem;
 	}
 	90% {
-		--bash-edge-fade: 1.5rem;
+		--scroll-edge-fade: 1.5rem;
 	}
 	to {
-		--bash-edge-fade-start: 1.5rem;
-		--bash-edge-fade: 0px;
+		--scroll-edge-fade-start: 1.5rem;
+		--scroll-edge-fade: 0px;
 	}
 }
 
@@ -1528,22 +1530,22 @@ html[data-shell="phone"][data-input="touch"] .omp-message-actions {
 }
 
 @supports (animation-timeline: scroll()) {
-	.omp-bash-output {
+	:is(.omp-bash-output, .omp-code-block pre) {
 		mask-image: linear-gradient(
 			to right,
 			transparent,
-			#000 var(--bash-edge-fade-start),
-			#000 calc(100% - var(--bash-edge-fade)),
+			#000 var(--scroll-edge-fade-start),
+			#000 calc(100% - var(--scroll-edge-fade)),
 			transparent
 		);
-		animation: omp-bash-fade linear both; /* motion-ok: scroll position, not time, drives the edge fade */
+		animation: omp-scroll-edge-fade linear both; /* motion-ok: scroll position, not time, drives the edge fade */
 		animation-timeline: scroll(self inline);
 	}
 }
 
-/* Without scroll timelines each edge keeps a shadow under the text, which a cover that scrolls with the lines hides at
-   the first and the last column. It tapers to nothing at the top and bottom: a band of the full height read as a
-   scrollbar track. */
+/* Without scroll timelines each edge of a bash output keeps a shadow under the text, which a cover that scrolls with
+   the lines hides at the first and the last column. It tapers to nothing at the top and bottom: a band of the full
+   height read as a scrollbar track. */
 @supports not (animation-timeline: scroll()) {
 	.omp-bash-output {
 		background:
