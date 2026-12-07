@@ -14,6 +14,7 @@
 import { create } from "zustand";
 import type { PreviewElement } from "../../shared/preview";
 import { outboxSession } from "./outbox";
+import { storedList } from "./stored-list";
 import { useTabsStore } from "./tabs";
 
 /** A 1-based line range of a file, `start <= end`. */
@@ -65,14 +66,6 @@ export function previewPageKey(state: { url: string }): string {
 	return state.url;
 }
 
-function storage(): Storage | null {
-	try {
-		return typeof localStorage === "undefined" ? null : localStorage;
-	} catch {
-		return null;
-	}
-}
-
 function isNote(value: unknown): value is ReviewNote {
 	if (typeof value !== "object" || value === null) return false;
 	if (!("id" in value && "owner" in value && "body" in value && "createdAt" in value && "anchor" in value))
@@ -90,16 +83,7 @@ function isNote(value: unknown): value is ReviewNote {
 	);
 }
 
-function readStored(): ReviewNote[] | null {
-	const store = storage();
-	if (!store) return null;
-	try {
-		const parsed: unknown = JSON.parse(store.getItem(STORAGE_KEY) ?? "[]");
-		return Array.isArray(parsed) ? parsed.filter(isNote) : [];
-	} catch {
-		return [];
-	}
-}
+const persistence = storedList(STORAGE_KEY, isNote);
 
 type PreviewAnchor = Extract<ReviewNoteAnchor, { kind: "preview" }>;
 
@@ -129,7 +113,7 @@ export const useReviewNotesStore = create<ReviewNotesStore>()((set, get) => {
 	 * never written to `localStorage`, which drafts and the outbox share (a few region PNGs would fill it).
 	 */
 	const stored = (): ReviewNote[] | null => {
-		const list = readStored();
+		const list = persistence.read();
 		if (!list) return null;
 		const images = new Map(
 			get().notes.flatMap(note =>
@@ -144,25 +128,15 @@ export const useReviewNotesStore = create<ReviewNotesStore>()((set, get) => {
 	/** Apply `change` to the stored list (another window may have changed it since this one read it) and keep it. */
 	const write = (change: (notes: ReviewNote[]) => ReviewNote[]) => {
 		const next = change(stored() ?? get().notes).slice(-NOTES_LIMIT);
-		let saved = true;
-		try {
-			const store = storage();
-			if (store) {
-				const kept = next.map(note => {
-					if (note.anchor.kind !== "preview" || !note.anchor.image) return note;
-					const { image: _image, ...anchor } = note.anchor;
-					return { ...note, anchor };
-				});
-				if (kept.length === 0) store.removeItem(STORAGE_KEY);
-				else store.setItem(STORAGE_KEY, JSON.stringify(kept));
-			}
-		} catch {
-			saved = false;
-		}
+		const saved = persistence.write(next, note => {
+			if (note.anchor.kind !== "preview" || !note.anchor.image) return note;
+			const { image: _image, ...anchor } = note.anchor;
+			return { ...note, anchor };
+		});
 		set({ notes: next, saved });
 	};
 	return {
-		notes: readStored() ?? [],
+		notes: persistence.read() ?? [],
 		saved: true,
 		add: input => {
 			const result: { note?: ReviewNote } = {};
@@ -199,11 +173,7 @@ export const useReviewNotesStore = create<ReviewNotesStore>()((set, get) => {
 	};
 });
 
-if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
-	window.addEventListener("storage", event => {
-		if (event.key === STORAGE_KEY || event.key === null) useReviewNotesStore.getState().reload();
-	});
-}
+persistence.onChange(() => useReviewNotesStore.getState().reload());
 
 // A tab's first message gives it its session: notes written before then follow it to the session's key.
 useTabsStore.subscribe((state, previous) => {

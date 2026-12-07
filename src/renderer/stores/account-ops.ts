@@ -27,20 +27,11 @@ import {
 import type { AccountsStoreState } from "./accounts";
 import type { OrchestrationStoreState } from "./orchestration";
 
-type AccountsSet = (
-	partial:
-		| Partial<AccountsStoreState>
-		| ((state: AccountsStoreState) => Partial<AccountsStoreState> | AccountsStoreState),
-) => void;
-type OrchestrationSet = (
-	partial:
-		| Partial<OrchestrationStoreState>
-		| ((state: OrchestrationStoreState) => Partial<OrchestrationStoreState> | OrchestrationStoreState),
-) => void;
+type StoreSet<S> = (partial: Partial<S> | ((state: S) => Partial<S> | S)) => void;
 
 export interface AccountsOpCtx {
 	getApi: typeof accountsApi;
-	set: AccountsSet;
+	set: StoreSet<AccountsStoreState>;
 	get: () => AccountsStoreState;
 	ensureSync: () => void;
 	pruneSelectionByTab: (
@@ -53,7 +44,7 @@ export interface AccountsOpCtx {
 
 export interface OrchestrationOpCtx {
 	getApi: typeof orchestrationApi;
-	set: OrchestrationSet;
+	set: StoreSet<OrchestrationStoreState>;
 	get: () => OrchestrationStoreState;
 	ensureSync: () => void;
 	getCoreInstanceEpoch: () => number;
@@ -95,28 +86,46 @@ export async function cliLoginStatusAction(
 	return api.cliLoginStatus({ loginId });
 }
 
-export async function addApiAction(
+async function addAccount(
 	ctx: AccountsOpCtx,
-	request: AccountsAddApiRequest,
+	add: (api: Window["omp"]["accounts"]) => Promise<AccountMutationResponse>,
 ): Promise<AccountMutationResponse> {
 	const api = ctx.getApi();
 	if (!api) return { ok: false, error: "Accounts API unavailable" };
 	ctx.ensureSync();
-	const response = await api.addApi(request);
+	const response = await add(api);
 	if (response.ok) await ctx.get().load(true);
 	return response;
 }
 
-export async function addOmpAction(
-	ctx: AccountsOpCtx,
-	request: AccountsAddOmpRequest,
-): Promise<AccountMutationResponse> {
-	const api = ctx.getApi();
-	if (!api) return { ok: false, error: "Accounts API unavailable" };
+export const addApiAction = (ctx: AccountsOpCtx, request: AccountsAddApiRequest) =>
+	addAccount(ctx, api => api.addApi(request));
+
+export const addOmpAction = (ctx: AccountsOpCtx, request: AccountsAddOmpRequest) =>
+	addAccount(ctx, api => api.addOmp(request));
+
+/** R10 P2-9: apply a mutation only while its core and revision still own the account list. */
+function beginAccountChange(ctx: AccountsOpCtx) {
 	ctx.ensureSync();
-	const response = await api.addOmp(request);
-	if (response.ok) await ctx.get().load(true);
-	return response;
+	const { revision, coreInstanceId } = ctx.get();
+	const epoch = ctx.getCoreInstanceEpoch();
+	return (change: (accounts: RegisteredAccount[]) => RegisteredAccount[], prune: boolean) => {
+		ctx.set(state => {
+			if (
+				ctx.getCoreInstanceEpoch() !== epoch ||
+				state.coreInstanceId !== coreInstanceId ||
+				state.revision > revision
+			)
+				return state;
+			const accounts = change(state.accounts);
+			return {
+				accounts,
+				revision: state.revision + 1,
+				loaded: true,
+				...(prune && { selectionByTab: ctx.pruneSelectionByTab(state.selectionByTab, accounts) }),
+			};
+		});
+	};
 }
 
 export async function updateAccountAction(
@@ -125,32 +134,13 @@ export async function updateAccountAction(
 ): Promise<AccountMutationResponse> {
 	const api = ctx.getApi();
 	if (!api) return { ok: false, error: "Accounts API unavailable" };
-	ctx.ensureSync();
-	const revBefore = ctx.get().revision;
-	const instanceBefore = ctx.get().coreInstanceId;
-	const epochBefore = ctx.getCoreInstanceEpoch();
+	const apply = beginAccountChange(ctx);
 	const response = await api.update(request);
 	// Key storage leaves the document revision unchanged. Verification updates its readiness and revision.
 	if (request.apiKey !== undefined && response.ok) return ctx.get().verifyAccount(request.id);
 	if (response.ok && response.account) {
 		const updated = response.account;
-		ctx.set(state => {
-			// R10 P2-9: Discard stale mutation result if Core restarted into a new instance while in flight!
-			if (
-				ctx.getCoreInstanceEpoch() !== epochBefore ||
-				state.coreInstanceId !== instanceBefore ||
-				state.revision > revBefore
-			) {
-				return state;
-			}
-			const nextAccounts = state.accounts.map(item => (item.id === updated.id ? updated : item));
-			return {
-				accounts: nextAccounts,
-				revision: state.revision + 1,
-				loaded: true,
-				selectionByTab: ctx.pruneSelectionByTab(state.selectionByTab, nextAccounts),
-			};
-		});
+		apply(accounts => accounts.map(item => (item.id === updated.id ? updated : item)), true);
 	}
 	return response;
 }
@@ -158,27 +148,11 @@ export async function updateAccountAction(
 export async function verifyAccountAction(ctx: AccountsOpCtx, id: string): Promise<AccountMutationResponse> {
 	const api = ctx.getApi();
 	if (!api) return { ok: false, error: "Accounts API unavailable" };
-	ctx.ensureSync();
-	const revBefore = ctx.get().revision;
-	const instanceBefore = ctx.get().coreInstanceId;
-	const epochBefore = ctx.getCoreInstanceEpoch();
+	const apply = beginAccountChange(ctx);
 	const response = await api.verify({ id });
 	if (response.ok && response.account) {
 		const verified = response.account;
-		ctx.set(state => {
-			if (
-				ctx.getCoreInstanceEpoch() !== epochBefore ||
-				state.coreInstanceId !== instanceBefore ||
-				state.revision > revBefore
-			) {
-				return state;
-			}
-			return {
-				accounts: state.accounts.map(item => (item.id === verified.id ? verified : item)),
-				revision: state.revision + 1,
-				loaded: true,
-			};
-		});
+		apply(accounts => accounts.map(item => (item.id === verified.id ? verified : item)), false);
 	}
 	return response;
 }
@@ -186,34 +160,14 @@ export async function verifyAccountAction(ctx: AccountsOpCtx, id: string): Promi
 export async function removeAccountAction(ctx: AccountsOpCtx, id: string): Promise<AccountsRemoveResponse> {
 	const api = ctx.getApi();
 	if (!api) return { ok: false, error: "Accounts API unavailable" };
-	ctx.ensureSync();
-	const revBefore = ctx.get().revision;
-	const instanceBefore = ctx.get().coreInstanceId;
-	const epochBefore = ctx.getCoreInstanceEpoch();
+	const apply = beginAccountChange(ctx);
 	const response = await api.remove({ id });
-	if (response.ok) {
-		ctx.set(state => {
-			if (
-				ctx.getCoreInstanceEpoch() !== epochBefore ||
-				state.coreInstanceId !== instanceBefore ||
-				state.revision > revBefore
-			) {
-				return state;
-			}
-			const nextAccounts = state.accounts.filter(item => item.id !== id);
-			return {
-				accounts: nextAccounts,
-				revision: state.revision + 1,
-				loaded: true,
-				selectionByTab: ctx.pruneSelectionByTab(state.selectionByTab, nextAccounts),
-			};
-		});
-	}
+	if (response.ok) apply(accounts => accounts.filter(item => item.id !== id), true);
 	return response;
 }
 
 /** The latest `saveOrchestrationAction`: only it settles `saving` / `error` (R11 P2-11). */
-const orchestrationSaves = new WeakMap<OrchestrationSet, number>();
+const orchestrationSaves = new WeakMap<OrchestrationOpCtx["set"], number>();
 
 export async function saveOrchestrationAction(
 	ctx: OrchestrationOpCtx,

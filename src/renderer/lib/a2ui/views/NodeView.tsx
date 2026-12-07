@@ -11,6 +11,7 @@ import { useT } from "../../i18n";
 import { useSignal } from "../use-signal";
 import { ChartView } from "./Chart";
 import { IconView, ImageView, TextView } from "./content";
+import { BadgeView, CalloutView, CodeView, ProgressView, StatView, TableView } from "./display";
 import { ButtonView, CheckBoxView, ChoicePickerView, DateTimeInputView, SliderView, TextFieldView } from "./inputs";
 import { CardView, ColumnView, DividerView, ListView, ModalView, RowView, TabsView } from "./layout";
 import type { ViewProps } from "./props";
@@ -36,6 +37,12 @@ export const A2UI_VIEWS: Record<string, View> = {
 	Slider: SliderView,
 	DateTimeInput: DateTimeInputView,
 	Chart: ChartView,
+	Badge: BadgeView,
+	Progress: ProgressView,
+	Stat: StatView,
+	Table: TableView,
+	Code: CodeView,
+	Callout: CalloutView,
 };
 
 /** `inline`: inside a button or a dialog trigger, where a Text is the label's words and a Button its label. */

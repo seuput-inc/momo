@@ -2,8 +2,8 @@
 
 The renderer's design system: every primitive a surface is built from. Read this before you write UI; reach for a
 component here before a raw element, and read the component's file header for its full rules. Import from the barrel
-(`components/common` → `index.ts`) except for `QrCode`: import `components/common/QrCode` directly so the phone
-does not load the QR encoder before Settings opens. Every primitive renders in the internal style guide
+(`components/common` → `index.ts`) except for `QrCode` and `A2uiSurface`: import `components/common/QrCode` or
+`components/common/A2uiSurface` directly so the phone does not load the QR encoder or `@a2ui/web_core` before needed. Every primitive renders in the internal style guide
 (`MOMO_STYLEGUIDE=1`, or `#/styleguide` on the dev harness).
 
 `scripts/lint-controls.mjs` (run with the other surface rules by `scripts/lint-surfaces.mjs`, so by `bun run check` and
@@ -90,6 +90,7 @@ allow-list beside the marker.
 | Text that changes in place (an automatic title evolving) | `SwapText` (`scope` names what it belongs to) | a fade of your own |
 | A title editor's ask-for-a-title button | `AutoTitleButton` | a sparkle button of your own |
 | A code a phone camera reads (pairing) | `QrCode` (drawn locally, never by an image service) | an image URL |
+| A declarative A2UI v1.0 surface in a panel, card, bot surface or extension view | `A2uiSurface` (import `components/common/A2uiSurface` directly so `@a2ui/web_core` stays lazy; pass `messages` and optional `onAction`, `inert`, `showErrors`, `fallback`) | a second `A2uiSession` wrapper of your own |
 | The app's mark | `BrandMark` | an inline copy of the π |
 | The picture of a repository a row works in (a session row's leading mark) | `ProjectArtwork` (`src`: the repository's image or its owner's avatar, a `data:` URI or a URL the app serves; with none, or one that fails, the name's letter on a hue from the name; decorative, the row says the name in words) | an `<img>` of your own, a letter in a coloured span |
 | A bot's face | `BotFace` (`seed`: the bot's id, the same face on every device; `presence` what it acts out; drawn at rest, the rig loads after the page; still under reduced motion, off screen, in a hidden window and in test runs; decorative). Bots draw it through `bots/BotAvatar`; legacy pictures are never read | a letter tile, an animation of your own |
