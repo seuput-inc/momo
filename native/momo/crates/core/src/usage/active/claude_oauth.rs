@@ -241,7 +241,7 @@ fn decode_hex_utf8(hex: &str) -> Option<String> {
     String::from_utf8(bytes).ok()
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(target_os = "macos")]
 fn encode_hex(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len() * 2);
     for b in bytes {

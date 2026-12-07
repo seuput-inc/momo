@@ -10,7 +10,8 @@ import type { AgentSessionEvent } from "../shared/rpc-types";
  * `MOMO_TEST_BATCH_INTERVAL_MS` widens it for e2e/event-replay.e2e.ts, which
  * needs frames to sit in a batch while snapshot responses go past them.
  */
-export const BATCH_INTERVAL_MS = Number(process.env.MOMO_TEST_BATCH_INTERVAL_MS) || 32;
+export const BATCH_INTERVAL_MS =
+	Number(process.env.MOMO_TEST_BATCH_INTERVAL_MS ?? process.env.MOMO_TEST_EVENT_BATCH_MS) || 32;
 const MAX_BUFFER_SIZE = 1000;
 
 type FlushCallback = (events: AgentSessionEvent[]) => void;

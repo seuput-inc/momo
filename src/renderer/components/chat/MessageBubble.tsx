@@ -76,6 +76,8 @@ export interface MessageBubbleProps {
 	clockRepeats?: boolean;
 	/** The transcript's newest reply: its actions stay in view, as Orca's latest response keeps its controls. */
 	latestResponse?: boolean;
+	/** A row follows that newest reply: its action row keeps the turn's bottom padding under it (`data-actions-followed`). */
+	actionsFollowed?: boolean;
 	/** This reply ends a finished turn: the model and tokens of the whole turn, drawn under it (`turnUsageRows`). */
 	turnUsage?: TurnUsage;
 }
@@ -638,6 +640,7 @@ export const MessageBubble = memo(function MessageBubble({
 	reaction,
 	clockRepeats = false,
 	latestResponse = false,
+	actionsFollowed = false,
 	turnUsage,
 	runningIndicator = "spinner",
 }: MessageBubbleProps) {
@@ -943,6 +946,7 @@ export const MessageBubble = memo(function MessageBubble({
 				compactChrome && "omp-assistant-turn--compact",
 				compactChrome ? "py-1.5" : "py-3",
 			)}
+			data-actions-followed={(!compactChrome && latestResponse && actionsFollowed) || undefined}
 		>
 			<div className="omp-transcript-content min-w-0">
 				{customLabel && <div className="mb-1.5 text-sc-xs font-medium text-(--sc-text-muted)">{customLabel}</div>}

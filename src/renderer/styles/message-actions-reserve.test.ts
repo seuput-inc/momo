@@ -32,11 +32,29 @@ describe("a reply's action row", () => {
 			/--sc-actions-row: calc\(var\(--sc-actions-button\) \+ 2 \* \(var\(--sc-actions-tray-pad\) \+ 1px\)\);/,
 		);
 		expect(editorial).toMatch(/--sc-actions-reserve: calc\(var\(--sc-actions-row\) \+ var\(--sc-space-0-5\)\);/);
-		const inset = /bottom: var\(--sc-space-0-5\);/.test(block(".omp-transcript-editorial .omp-assistant-actions"));
-		expect(inset).toBe(true);
+		const actions = block(".omp-transcript-editorial .omp-assistant-actions");
+		expect(actions).toMatch(/bottom: calc\(var\(--sc-space-0-5\) \+ var\(--sc-actions-below\)\);/);
+		// Nothing is added under the row unless a row follows it (below).
+		expect(block(".omp-transcript-editorial .omp-assistant-turn")).toMatch(/--sc-actions-below: 0px;/);
 		// 30 px of tray and its 2 px inset: the old 28 + 2 px reserve was 2 px short.
 		expect(button + 2 * (pad + 1)).toBe(30);
 		expect(token("--sc-space-0-5")).toBe(2);
+	});
+
+	// The newest reply's row stays in view. With a row after it (a prompt whose turn drew no reply, a session's report)
+	// it stood 2 px above that row, against the 28 px a turn boundary keeps: measured 14 px to the next prompt's bubble
+	// and 2 px to a report's row at 1400 px (#88).
+	it("keeps the turn's bottom padding under the newest reply's row when a row follows it", () => {
+		const turn = block(".omp-transcript-editorial .omp-assistant-turn");
+		// The turn grows by what the row is lifted: the row never climbs into the reply's last line.
+		expect(turn).toMatch(
+			/calc\(max\(var\(--sc-reply-pad-bottom\), var\(--sc-actions-reserve\)\) \+ var\(--sc-actions-below\)\)/,
+		);
+		expect(block(".omp-transcript-editorial .omp-assistant-turn[data-actions-followed]")).toMatch(
+			/--sc-actions-below: var\(--sc-reply-pad-bottom\);/,
+		);
+		// A row shown on hover must move nothing: only the marked turn sets it.
+		expect(css.match(/--sc-actions-below:/g)).toHaveLength(2);
 	});
 
 	it("holds the phone's flat row (touch draws no tray) clear of the reply's last line", () => {
