@@ -1,3 +1,4 @@
+import { useItemTitledChildren } from "../../../hooks/use-item-links";
 import { useOpenedChildren } from "../../../hooks/use-opened-children";
 import { useT } from "../../../lib/i18n";
 import { useRuntimeTabId } from "../../../stores/session-runtime-context";
@@ -14,7 +15,8 @@ export function CoordinationSub({ entry }: { entry: ToolEntry }) {
 	const t = useT();
 	const runtimeTabId = useRuntimeTabId();
 	const activeTabId = useTabsStore(state => state.activeTabId);
-	const { rows } = useOpenedChildren(runtimeTabId ?? activeTabId);
+	const tabId = runtimeTabId ?? activeTabId;
+	const rows = useItemTitledChildren(tabId, useOpenedChildren(tabId).rows);
 	const text = coordinationWords(entry, t, id => rows.find(row => row.tabId === id || row.key === id)?.title);
 	return (
 		<div className="omp-work-sub" title={text}>

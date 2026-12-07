@@ -3,8 +3,8 @@ import { useRef } from "react";
 import { useBackgroundJobs } from "../../../hooks/use-background-jobs";
 import { useOpenedChildren } from "../../../hooks/use-opened-children";
 import { useOverlayPresence } from "../../../hooks/use-overlay-presence";
+import { usePanelHoldsWork } from "../../../hooks/use-panel-holds-work";
 import { useSchedulesOf } from "../../../hooks/use-schedules";
-import { useShellMode } from "../../../hooks/use-shell-mode";
 import { useTabPollKey } from "../../../hooks/use-tab-poll";
 import { ATTENTION_LABEL_KEY } from "../../../lib/attention";
 import { cx, formatClock, formatClockFull } from "../../../lib/format";
@@ -76,9 +76,7 @@ export function WorkspaceIsland() {
 	const turnRuns = useSessionStore(state => state.isStreaming);
 	// One fact, one place (#48): while the side panel shows, the session's work is there and nothing floats above the
 	// composer; while it is closed the composer's work rail says it and its pane mark (`data-work-rail`) hides the row.
-	const panelShown = useUiStore(state => state.panelVisible);
-	const phone = useShellMode() === "phone";
-	const panelHolds = panelShown && !phone;
+	const panelHolds = usePanelHoldsWork();
 	const shown = !panelHolds && !turnRuns && (listed > 0 || now.unlisted || routinesNow.count > 0);
 	const { mounted, closing } = useOverlayPresence(shown, "fast");
 	// The row fades out with the counts it last showed: its sources are already empty by then.

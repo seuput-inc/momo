@@ -38,6 +38,7 @@ import {
 import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { type Bot, type BotWorker, itemsNeedingYou } from "../../../shared/bots";
 import type { ItemsV2Request, ListedItem } from "../../../shared/items-v2";
+import { useWorkerItemTitles } from "../../hooks/use-item-links";
 import { handToTab } from "../../lib/composer-handoff";
 import { formatClock } from "../../lib/format";
 import { useT } from "../../lib/i18n";
@@ -217,7 +218,7 @@ function SheetFold({
 	);
 }
 
-function WorkerRow({ worker }: { worker: BotWorker }) {
+function WorkerRow({ worker, itemTitle }: { worker: BotWorker; itemTitle?: string }) {
 	const t = useT();
 	// The bot's chat the panel follows: the merge is asked in its message box.
 	const runtimeTab = useRuntimeTabId();
@@ -237,7 +238,8 @@ function WorkerRow({ worker }: { worker: BotWorker }) {
 			setStopping(false);
 		}
 	};
-	const title = worker.title || t("bots.chats.untitled");
+	// The item it works on names it; a worker no item names keeps its session's title (#71).
+	const title = itemTitle || worker.title || t("bots.chats.untitled");
 	const stateWord = WORKER_STATE_WORDS[worker.state] ? t(`bots.workers.state.${worker.state}`) : null;
 	const merge =
 		finished && worker.branch && chatTab
@@ -305,6 +307,7 @@ function Workers({ bot }: { bot: Bot }) {
 		const rank = (worker: BotWorker) => (worker.state === "working" ? 0 : worker.state === "idle" ? 1 : 2);
 		return active.sort((a, b) => rank(a) - rank(b));
 	}, [bot.workers]);
+	const itemTitle = useWorkerItemTitles(bot, workers);
 	const [all, setAll] = useState(false);
 	if (workers.length === 0) return null;
 	const running = workers.filter(worker => worker.state === "working").length;
@@ -319,7 +322,7 @@ function Workers({ bot }: { bot: Bot }) {
 		>
 			<ul className="flex flex-col" data-bot-workers>
 				{shown.map(worker => (
-					<WorkerRow key={worker.session} worker={worker} />
+					<WorkerRow itemTitle={itemTitle(worker)} key={worker.session} worker={worker} />
 				))}
 			</ul>
 			{workers.length > shown.length && (

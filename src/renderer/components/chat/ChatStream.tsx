@@ -115,7 +115,7 @@ import {
 import { installSelectionDrag, selectionRowSpan } from "./viewport/selection-drag";
 import { TranscriptFind } from "./viewport/TranscriptFind";
 import { estimateRowSize, RowSizeLearner, rowSizeKey } from "./viewport/transcript-row-estimate";
-import { ChildrenAtWork, useHasChildrenAtWork } from "./work/ChildrenAtWork";
+import { ChildrenAtWork, useShowsChildrenAtWork } from "./work/ChildrenAtWork";
 import { REVEAL_STEP_EVENT, type RevealStepRequest, revealStep, type StepReveal } from "./work/reveal-step";
 import { StepGroups } from "./work/StepGroups";
 import { turnGoals } from "./work/work-run";
@@ -207,7 +207,7 @@ function SessionTranscript() {
 	const awaitingModelSince = useSessionStore(s => s.awaitingModelSince);
 	const retryInfo = useSessionStore(s => s.retryInfo);
 	const compactionInfo = useSessionStore(s => s.compactionInfo);
-	const childrenAtWork = useHasChildrenAtWork();
+	const childrenAtWork = useShowsChildrenAtWork();
 	const awaitingConnection = useAwaitingConnection();
 	const resuming = useResuming();
 	const cutOff = useCutOff();
