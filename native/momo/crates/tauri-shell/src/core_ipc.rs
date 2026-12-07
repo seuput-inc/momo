@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use serde_json::{Value, json};
+use shell_core::wire::AfterPush;
 use tokio::io::{
     AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader,
 };
@@ -32,7 +33,9 @@ use crate::log::log;
 const CONNECT_RETRY_LIMIT: Duration = Duration::from_secs(2);
 const CONNECT_RETRY_PAUSE: Duration = Duration::from_millis(5);
 
-type Reply = mpsc::Sender<Result<Option<Value>, Value>>;
+/// The stamp comes from the connection that answered, including a refusal. Locally failed/queued calls have none.
+type Completion = (Option<AfterPush>, Result<Option<Value>, Value>);
+type Reply = mpsc::Sender<Completion>;
 
 struct Held {
     caller: Value,
@@ -86,14 +89,22 @@ struct Inner {
 
 /// A core IPC call already enqueued onto `CoreIpc` in arrival order; call `wait()` off the UI thread.
 pub(crate) struct PendingCall {
-    wait: mpsc::Receiver<Result<Option<Value>, Value>>,
+    wait: mpsc::Receiver<Completion>,
+    desktop: bool,
 }
 
 impl PendingCall {
     pub(crate) fn wait(self) -> Result<Option<Value>, Value> {
-        self.wait
+        let (after, outcome) = self
+            .wait
             .recv()
-            .unwrap_or_else(|_| Err(core_exited("momo-core ended")))
+            .map_err(|_| core_exited("momo-core ended"))?;
+        if self.desktop
+            && let Some(after) = after
+        {
+            crate::core_pages::wait(after);
+        }
+        outcome
     }
 }
 
@@ -343,6 +354,7 @@ impl CoreIpc {
         channel: &str,
         args: &Value,
     ) -> Result<PendingCall, Value> {
+        let desktop = matches!(caller, Caller::Page(_));
         let caller = caller_json(caller);
         let (reply, wait) = mpsc::channel();
         {
@@ -370,7 +382,7 @@ impl CoreIpc {
                 }
             }
         }
-        Ok(PendingCall { wait })
+        Ok(PendingCall { wait, desktop })
     }
 
     /// Calls `channel` directly on the running `momo-core`. Blocks off the UI thread until answered (for `invoke`)
@@ -537,7 +549,7 @@ impl CoreIpc {
                 }
                 frame = read_frame(&mut reader, &mut line_buf) => {
                     match frame {
-                        Ok(Some((frame, bin))) => deliver_reply(&pending, frame, bin),
+                        Ok(Some((frame, bin))) => deliver_reply(&pending, generation, frame, bin),
                         Ok(None) | Err(_) => break,
                     }
                 }
@@ -753,7 +765,12 @@ fn unpack_bin_refs(value: &mut Value, bin: &[u8]) -> Result<(), Value> {
     Ok(())
 }
 
-fn deliver_reply(pending: &Arc<Mutex<HashMap<u64, Reply>>>, frame: Value, bin: Option<Vec<u8>>) {
+fn deliver_reply(
+    pending: &Arc<Mutex<HashMap<u64, Reply>>>,
+    generation: u64,
+    frame: Value,
+    bin: Option<Vec<u8>>,
+) {
     let Some(id) = frame["id"].as_u64() else {
         return;
     };
@@ -764,12 +781,16 @@ fn deliver_reply(pending: &Arc<Mutex<HashMap<u64, Reply>>>, frame: Value, bin: O
     let Some(reply) = reply else {
         return;
     };
+    let after = frame["pushed"]
+        .as_u64()
+        .filter(|&n| n > 0)
+        .map(|pushed| AfterPush { generation, pushed });
     let outcome = if frame["ok"] == true {
         let mut value = frame["result"].get("value").cloned();
         if let (Some(v), Some(bytes)) = (&mut value, bin.as_deref())
             && let Err(err) = unpack_bin_refs(v, bytes)
         {
-            let _ = reply.send(Err(err));
+            let _ = reply.send((after, Err(err)));
             return;
         }
         Ok(value)
@@ -780,7 +801,7 @@ fn deliver_reply(pending: &Arc<Mutex<HashMap<u64, Reply>>>, frame: Value, bin: O
             .unwrap_or("momo-core refused IPC call");
         Err(json!({"code": code, "message": message}))
     };
-    let _ = reply.send(outcome);
+    let _ = reply.send((after, outcome));
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -825,7 +846,7 @@ fn dispatch_to_ready(
             bin: Some(bin),
         },
         Err(err) => {
-            let _ = reply.send(Err(err));
+            let _ = reply.send((None, Err(err)));
             return;
         }
     };
@@ -841,15 +862,15 @@ fn dispatch_to_ready(
                     .unwrap_or_else(PoisonError::into_inner)
                     .remove(&id)
             {
-                let _ = reply.send(Err(core_exited("momo-core ended")));
+                let _ = reply.send((None, Err(core_exited("momo-core ended"))));
             }
         }
         Dir::Send => {
             // A send acknowledges once queued for the core's writer stream (docs/rust-node-removal.md §4).
             if writer.send(frame).is_ok() {
-                let _ = reply.send(Ok(None));
+                let _ = reply.send((None, Ok(None)));
             } else {
-                let _ = reply.send(Err(core_exited("momo-core ended")));
+                let _ = reply.send((None, Err(core_exited("momo-core ended"))));
             }
         }
     }
@@ -861,7 +882,7 @@ fn fail_phase(phase: Phase, error: Value) {
         Phase::Starting { held, shutdown, .. } => {
             drop(shutdown);
             for item in held {
-                let _ = item.reply.send(Err(error.clone()));
+                let _ = item.reply.send((None, Err(error.clone())));
             }
         }
         Phase::Ready {
@@ -871,7 +892,7 @@ fn fail_phase(phase: Phase, error: Value) {
             let waiting =
                 std::mem::take(&mut *pending.lock().unwrap_or_else(PoisonError::into_inner));
             for (_, reply) in waiting {
-                let _ = reply.send(Err(error.clone()));
+                let _ = reply.send((None, Err(error.clone())));
             }
         }
     }
@@ -1019,6 +1040,39 @@ mod tests {
             )
             .unwrap_err();
         assert_eq!(err["code"], "core_exited");
+    }
+
+    #[test]
+    fn direct_desktop_answers_wait_off_the_reader_and_paired_answers_can_pass_them() {
+        let pending: Arc<Mutex<HashMap<u64, Reply>>> = Arc::default();
+        let generation = 711;
+        let (done, finished) = mpsc::channel();
+        for (id, desktop, ok) in [(1, true, true), (2, true, false), (3, false, true)] {
+            let (reply, wait) = mpsc::channel();
+            let call = PendingCall { wait, desktop };
+            let done = done.clone();
+            thread::spawn(move || done.send((id, call.wait())).unwrap());
+            let frame = json!({"id":id, "ok":ok, "result":{"value":id}, "error":{"code":"gone","message":"gone"}, "pushed":4});
+            pending.lock().unwrap().insert(id, reply);
+            deliver_reply(&pending, generation, frame, None);
+        }
+        assert_eq!(
+            finished.recv_timeout(Duration::from_secs(5)).unwrap(),
+            (3, Ok(Some(json!(3))))
+        );
+        assert!(finished.recv_timeout(Duration::from_millis(50)).is_err());
+        crate::core_pages::ended(generation);
+        let mut rest = (0..2)
+            .map(|_| finished.recv_timeout(Duration::from_secs(5)).unwrap())
+            .collect::<Vec<_>>();
+        rest.sort_by_key(|(id, _)| *id);
+        assert_eq!(
+            rest,
+            [
+                (1, Ok(Some(json!(1)))),
+                (2, Err(json!({"code":"gone", "message":"gone"})))
+            ]
+        );
     }
 
     #[test]

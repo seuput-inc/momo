@@ -79,6 +79,7 @@ async fn an_answer_comes_after_the_items_its_request_made() {
         .await;
     let answer = client.until_answer(2).await;
     assert_eq!(answer["result"], 7);
+    assert!(answer["pushed"].is_u64());
     let item = client.position(|frame| frame["event"] == "hub.out" && frame["data"]["to"] == 9001);
     let reply = client.position(|frame| frame["id"] == 2);
     assert!(item < reply);
@@ -188,5 +189,7 @@ async fn closing_fails_the_instances_asks() {
             json!({"to": 9004, "method": "mark", "params": {}}),
         )
         .await;
-    assert_eq!(client.until_answer(4).await["error"]["code"], "no_instance");
+    let refused = client.until_answer(4).await;
+    assert_eq!(refused["error"]["code"], "no_instance");
+    assert!(refused["pushed"].is_u64());
 }
