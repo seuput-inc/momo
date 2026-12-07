@@ -20,6 +20,7 @@ import type {
 	CleanupCandidate,
 	CleanupScan,
 	IpcAgentBackendId,
+	MachineResources,
 	RemovalIdentity,
 	RemovalWork,
 	ResourcesAction,
@@ -30,6 +31,7 @@ import type {
 	SpaceSnapshot,
 	SpaceState,
 } from "../shared/ipc-types";
+import { machineResources } from "../shared/machine-resources";
 
 import { core } from "./core/process";
 import type { RemovalRequest, RemovedWorkspace } from "./disk/care";
@@ -51,15 +53,26 @@ export interface ResourcesReader {
 	autoCleanup?(): Promise<AutoCleanupReport | null>;
 }
 
+/** A paired host's resources (`host.resources.get`); null when it cannot answer. */
+export type HostResourcesReader = (device: string, detail: boolean) => Promise<MachineResources | null>;
+
 /**
  * `resources:read`'s answer for its view: none = each session (All sessions › Resources), `"workspaces"` = memory per
- * workspace and chat, `{ space: true, scan }` = disk space per workspace. Anything else reads as none.
+ * workspace and chat, `{ machine: true, device?, detail? }` = one computer at a glance (a paired host's through
+ * `host`), `{ space: true, scan }` = disk space per workspace. Anything else reads as none.
  */
 export async function readResources(
 	view: unknown,
 	resources: ResourcesReader | undefined,
-): Promise<SessionUse[] | ResourceUsage | SpaceState | CleanupScan | AutoCleanupReport | null> {
+	host?: HostResourcesReader,
+): Promise<SessionUse[] | ResourceUsage | MachineResources | SpaceState | CleanupScan | AutoCleanupReport | null> {
 	if (view === "workspaces") return (await resources?.workspaces()) ?? null;
+	if (typeof view === "object" && view !== null && (view as { machine?: unknown }).machine === true) {
+		const { device, detail } = view as { device?: unknown; detail?: unknown };
+		if (typeof device === "string" && device !== "") return (await host?.(device, detail === true)) ?? null;
+		const usage = await resources?.workspaces();
+		return usage ? machineResources(usage, detail === true) : null;
+	}
 	if (typeof view === "object" && view !== null && (view as { autoCleanup?: unknown }).autoCleanup === true)
 		return (await resources?.autoCleanup?.()) ?? null;
 	if (typeof view === "object" && view !== null && (view as { cleanup?: unknown }).cleanup === true)

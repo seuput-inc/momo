@@ -4,8 +4,59 @@
  * says why while the kept answer stays.
  */
 import { describe, expect, it, vi } from "vitest";
-import type { SpaceSnapshot } from "../shared/ipc-types";
+import type { ResourceUsage, SpaceSnapshot } from "../shared/ipc-types";
+import { machineResources } from "../shared/machine-resources";
+import { MachineResourcesSchema } from "./remote/app-protocol";
 import { ResourceUsageService, readResources } from "./resource-usage";
+
+const GB = 1024 ** 3;
+/** One workspace with one chat, the app and nothing left by closed sessions. */
+function usage(): ResourceUsage {
+	const session = {
+		tag: "a".repeat(32),
+		backend: { kind: "omp" as const },
+		cpuPercent: 3,
+		totalBytes: GB,
+		ompBytes: GB,
+		childrenBytes: 0,
+		stockWorkerBytes: 0,
+		totalCpuMs: 10,
+		processCount: 1,
+		childCount: 0,
+		stockWorkerCount: 0,
+		hasBlockingChildren: false,
+		overBudget: false,
+		topProcesses: [{ pid: 41, ppid: 1, name: "bun", bytes: GB, omp: true, cpuPercent: 3 }],
+		history: [GB],
+	};
+	return {
+		systemBytes: 16 * GB,
+		availableBytes: 6 * GB,
+		agentBytes: GB,
+		terminalBytes: 0,
+		ptys: [],
+		groups: [{ key: "/w", name: "w", bots: false, cpuPercent: 3, bytes: GB, workspaces: [0] }],
+		sampledAtMs: 7,
+		totalBytes: 2 * GB,
+		workspaces: [
+			{
+				path: "/w",
+				name: "w",
+				known: true,
+				cpuPercent: 3,
+				bytes: GB,
+				cpuMs: 10,
+				processCount: 1,
+				sessions: [session],
+				history: [GB],
+			},
+		],
+		app: { cpuPercent: 1.5, bytes: GB, processCount: 2, topProcesses: [], history: [] },
+		closed: { cpuPercent: null, bytes: 0, processCount: 0, groups: [], history: [] },
+		history: [],
+		ms: 4,
+	};
+}
 
 function snapshot(paths: string[]): SpaceSnapshot {
 	return {
@@ -119,6 +170,49 @@ describe("readResources", () => {
 		expect(reader.space.mock.calls).toEqual([[true], [false]]);
 		expect(await readResources({ space: true }, undefined)).toEqual({ snapshot: null, scanning: false });
 		expect(await readResources(undefined, undefined)).toBeNull();
+	});
+
+	it("answers one computer at a glance: this one from its own reading, a paired host through the link", async () => {
+		const reader = {
+			use: vi.fn(async () => []),
+			workspaces: vi.fn(async (): Promise<ResourceUsage | null> => usage()),
+			space: vi.fn(async (scan: boolean) => ({ snapshot: null, scanning: scan })),
+			cleanup: vi.fn(async () => null),
+		};
+		const glance = {
+			sampledAtMs: 7,
+			cpuPercent: 4.5,
+			momoBytes: 2 * GB,
+			systemBytes: 16 * GB,
+			availableBytes: 6 * GB,
+			sessions: 1,
+		};
+		const host = vi.fn(async (_device: string, detail: boolean) => machineResources(usage(), detail));
+		expect(await readResources({ machine: true }, reader, host)).toEqual(glance);
+		expect(await readResources({ machine: true, detail: true }, reader, host)).toEqual({ ...glance, usage: usage() });
+		expect(host).not.toHaveBeenCalled();
+		expect(await readResources({ machine: true, device: "pc-b" }, reader, host)).toEqual(glance);
+		await readResources({ machine: true, device: "pc-b", detail: true }, reader, host);
+		expect(host.mock.calls).toEqual([
+			["pc-b", false],
+			["pc-b", true],
+		]);
+		expect(reader.workspaces).toHaveBeenCalledTimes(2);
+		// No link to ask through, or a core that cannot read: no figures.
+		expect(await readResources({ machine: true, device: "pc-b" }, reader)).toBeNull();
+		reader.workspaces.mockResolvedValueOnce(null);
+		expect(await readResources({ machine: true }, reader, host)).toBeNull();
+	});
+
+	it("takes a host's reply as sent, a backend this release does not know without its mark, and refuses another shape", () => {
+		const whole = machineResources(usage(), true);
+		expect(MachineResourcesSchema.parse(JSON.parse(JSON.stringify(whole)))).toEqual(whole);
+		expect(MachineResourcesSchema.parse(null)).toBeNull();
+		const newer = JSON.parse(JSON.stringify(whole));
+		newer.usage.workspaces[0].sessions[0].backend = { kind: "from_a_newer_release" };
+		expect(MachineResourcesSchema.parse(newer)?.usage?.workspaces[0].sessions[0].backend).toBeNull();
+		expect(() => MachineResourcesSchema.parse({ ...whole, momoBytes: "2 GB" })).toThrow();
+		expect(() => MachineResourcesSchema.parse({ snapshot: null, scanning: false })).toThrow();
 	});
 });
 
