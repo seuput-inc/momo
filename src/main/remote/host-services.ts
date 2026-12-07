@@ -2674,9 +2674,11 @@ export class LocalHostServices implements HostServices {
 		const problems = new Map([...this.#childProblems.values()].flatMap(children => [...children]));
 		// Every row says, even `null` for none: an older host's rows say nothing, and a device lists those as before.
 		return rows.map(row => {
-			const childProblem = problems.get(row.path);
-			const heldOnHost = held.has(row.path);
-			const openedBySession = (heldOnHost ? undefined : row.openedBySession) ?? openers.get(row.path) ?? null;
+			const childProblem = problems.get(row.path) ?? (row.viewPath ? problems.get(row.viewPath) : undefined);
+			const heldInPool = held.has(row.path) || (row.viewPath !== undefined && held.has(row.viewPath));
+			const heldOnHost = row.heldOnHost === true || heldInPool;
+			const liveOpener = openers.get(row.path) ?? (row.viewPath ? openers.get(row.viewPath) : undefined);
+			const openedBySession = liveOpener ?? (heldInPool && !row.liveRef ? undefined : row.openedBySession) ?? null;
 			const info: SessionInfo = {
 				...row,
 				openedBySession,

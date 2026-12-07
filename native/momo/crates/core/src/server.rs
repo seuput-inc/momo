@@ -405,11 +405,14 @@ where
                 let id = request.id;
                 // The handler is called here, before the next line is read: what it does before its first await
                 // (an `ipc.call` taking its place in its caller's lane) happens in the order the lines came.
+                let page_call = request.method == "ipc.call";
                 let started = begin(&registry, request, cancel, events);
                 tasks.spawn(async move {
-                    let frame = match finish(started).await {
-                        Ok(reply) => Frame::result(id, &reply.result, reply.bin),
-                        Err(fault) => Frame::error(id, &fault.code, &fault.message),
+                    let outcome = finish(started).await;
+                    let pushed = page_call.then(crate::pages::pushed);
+                    let frame = match outcome {
+                        Ok(reply) => Frame::result(id, &reply.result, reply.bin, pushed),
+                        Err(fault) => Frame::error(id, &fault.code, &fault.message, pushed),
                     };
                     in_flight(&requests).remove(&id);
                     let _ = frames.send(frame);
@@ -632,6 +635,30 @@ mod tests {
         assert_eq!(answers[position(3)]["error"]["code"], "unknown_method");
         client_write.shutdown().await.unwrap();
         drop(client_write);
+        server.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn direct_page_answers_carry_the_push_sequence_on_success_and_refusal() {
+        let mut methods = Registry::default();
+        methods.add("ipc.call", |call| {
+            Box::pin(async move {
+                if call.params::<bool>()? {
+                    Reply::json(&42)
+                } else {
+                    Err(Fault::new("refused", "refused"))
+                }
+            })
+        });
+        let (mut lines, mut client, server) = start(methods).await;
+        for ok in [true, false] {
+            let request = format!("{{\"id\":1,\"method\":\"ipc.call\",\"params\":{ok}}}\n");
+            client.write_all(request.as_bytes()).await.unwrap();
+            let answer = next(&mut lines).await;
+            assert_eq!(answer["ok"], ok);
+            assert!(answer["pushed"].is_u64());
+        }
+        client.shutdown().await.unwrap();
         server.await.unwrap().unwrap();
     }
 
