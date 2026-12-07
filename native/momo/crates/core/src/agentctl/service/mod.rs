@@ -164,6 +164,9 @@ pub struct Mem {
     pub closed_turns: HashMap<String, Shared<Value>>,
     /// What each opened child's opener was told beyond the child's own reports (`rules::child_watch`).
     pub watched: HashMap<String, crate::agentctl::rules::child_watch::ChildWatch>,
+    /// Each running tab's last step (its turn's start, a tool call started or ended, a reply written), `Date.now()`
+    /// ms, from the pool's activity (`note_step`): how long a running child has shown nothing (`Tell::Stalled`).
+    pub stepped_at: HashMap<String, f64>,
     /// Tabs a control tool is closing right now (`close_tab`): their release is no close by the person.
     pub tool_closing: HashSet<String>,
     /// Main tracks v1 subscribers separately from v2 readers.
@@ -473,6 +476,17 @@ impl AgentControl {
         control.hold_paused();
         control.settle_moves();
         Ok(control)
+    }
+
+    /// `tab_id`'s running turn showed a sign of life now (`running`), or its turn ended or its tab went (`!running`).
+    pub fn note_step(&self, tab_id: &str, running: bool) {
+        let now = self.now();
+        let mut mem = self.mem();
+        if running {
+            mem.stepped_at.insert(tab_id.to_owned(), now);
+        } else {
+            mem.stepped_at.remove(tab_id);
+        }
     }
 
     /// A message reached `tab_id`: a blocking wait of its own ends (`#arrived`).
