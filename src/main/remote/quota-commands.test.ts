@@ -15,7 +15,7 @@ function rpcCommandTypes(): string[] {
 	const end = source.indexOf("// RPC Responses", start);
 	if (start < 0 || end < 0) throw new Error("RpcCommand union not found in rpc-types.ts");
 	const types = new Set<string>();
-	for (const match of source.slice(start, end).matchAll(/\btype: "([a-z_]+)"/g)) types.add(match[1] as string);
+	for (const match of source.slice(start, end).matchAll(/\btype: "([a-z0-9_]+)"/g)) types.add(match[1] as string);
 	return [...types].sort();
 }
 
