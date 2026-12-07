@@ -15,19 +15,18 @@
 
 use std::future::Future;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use serde_json::Value;
 
 use super::claude_oauth::{self, EnsureOutcome};
+use super::oauth;
 use super::{HttpAnswer, Outcome, Target, reset_ms};
 use crate::usage::model::{
     PlanTier, Reading, UsagePlan, UsageSource, UsageWindow, WindowKind, WindowStatus,
 };
+use crate::usage::normalize::capitalize;
 
 const USAGE_URL: &str = "https://api.anthropic.com/api/oauth/usage";
-/// Short backoff before retrying a transient network/5xx error on the usage endpoint.
-const USAGE_TRANSIENT_RETRY_MS: &[u64] = &[500];
 const HOUR_MS: u64 = 60 * 60 * 1000;
 const WEEK_MS: u64 = 7 * 24 * HOUR_MS;
 const MONTH_MS: u64 = 30 * 24 * HOUR_MS;
@@ -68,27 +67,7 @@ impl Credentials {
 /// Claude Code's stored credentials JSON (`{"claudeAiOauth": {...}}`); `None` without an access token.
 #[cfg(test)]
 pub(crate) fn parse_credentials(raw: &str) -> Option<Credentials> {
-    let value: Value = serde_json::from_str(raw.trim()).ok()?;
-    let oauth = value.get("claudeAiOauth")?;
-    let token = oauth
-        .get("accessToken")
-        .and_then(Value::as_str)
-        .filter(|token| !token.is_empty())?
-        .to_owned();
-    let number = |key: &str| oauth.get(key).and_then(Value::as_f64).map(|v| v as u64);
-    Some(Credentials {
-        token,
-        refreshable: oauth
-            .get("refreshToken")
-            .and_then(Value::as_str)
-            .is_some_and(|token| !token.is_empty()),
-        access_expires_ms: number("expiresAt"),
-        refresh_expires_ms: number("refreshTokenExpiresAt"),
-        plan: claude_plan(
-            oauth.get("subscriptionType").and_then(Value::as_str),
-            oauth.get("rateLimitTier").and_then(Value::as_str),
-        ),
-    })
+    claude_oauth::parse_raw_credentials(raw).map(|raw| raw.credentials)
 }
 
 /// The plan Claude Code wrote beside the token. Claude Code still stores the old Max tiers: `max` with a `max_20x`
@@ -145,19 +124,8 @@ fn window(
         used: Some(used),
         resets_at_ms: reset_ms(obj.get("resets_at")),
         duration_ms: Some(length),
-        status: if used >= 1.0 {
-            WindowStatus::Exhausted
-        } else {
-            WindowStatus::Ok
-        },
+        status: WindowStatus::from_used(used),
         group: None,
-    })
-}
-
-fn capitalize(word: &str) -> String {
-    let mut chars = word.chars();
-    chars.next().map_or_else(String::new, |first| {
-        first.to_uppercase().collect::<String>() + chars.as_str()
     })
 }
 
@@ -306,11 +274,7 @@ fn monthly_window(body: &Value) -> Option<UsageWindow> {
         used: Some(used),
         resets_at_ms: None,
         duration_ms: Some(MONTH_MS),
-        status: if used >= 1.0 {
-            WindowStatus::Exhausted
-        } else {
-            WindowStatus::Ok
-        },
+        status: WindowStatus::from_used(used),
         group: None,
     })
 }
@@ -345,6 +309,19 @@ fn is_permanent_auth_body(body: &[u8]) -> bool {
     .any(|needle| text.contains(needle))
 }
 
+fn is_scope_error(body: &[u8]) -> bool {
+    serde_json::from_slice::<Value>(body)
+        .ok()
+        .and_then(|value| {
+            value
+                .pointer("/error/message")
+                .or_else(|| value.get("message"))
+                .and_then(Value::as_str)
+                .map(|s| s.to_ascii_lowercase().contains("scope"))
+        })
+        .unwrap_or(false)
+}
+
 /// What a non-success answer means for this sign-in.
 #[cfg(test)]
 pub(crate) fn classify(status: u16, body: &[u8], credentials: &Credentials, now: u64) -> Outcome {
@@ -358,20 +335,8 @@ pub(crate) fn classify_with_retry_after(
     credentials: &Credentials,
     now: u64,
 ) -> Outcome {
-    let message = serde_json::from_slice::<Value>(body)
-        .ok()
-        .and_then(|value| {
-            value
-                .pointer("/error/message")
-                .or_else(|| value.get("message"))
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-        })
-        .unwrap_or_default();
     match status {
-        401 | 403 if message.to_ascii_lowercase().contains("scope") => {
-            Outcome::failed("signin_scope")
-        }
+        401 | 403 if is_scope_error(body) => Outcome::failed("signin_scope"),
         401 => {
             let renewable = credentials.renewable(now) && !is_permanent_auth_body(body);
             if renewable {
@@ -457,43 +422,6 @@ fn outcome_from_ensure(
     }
 }
 
-async fn get_usage_with_retry<Get, GetFut>(
-    token: &str,
-    retry_ms: &[u64],
-    get: &Get,
-) -> Result<HttpAnswer, String>
-where
-    Get: Fn(String) -> GetFut,
-    GetFut: Future<Output = Result<HttpAnswer, String>>,
-{
-    let mut attempt = 0usize;
-    loop {
-        let answer = get(token.to_owned()).await;
-        let transient = match &answer {
-            Ok(ans) => (500..600).contains(&ans.status),
-            Err(_) => true,
-        };
-        if transient && let Some(&delay_ms) = retry_ms.get(attempt) {
-            attempt += 1;
-            tokio::time::sleep(Duration::from_millis(delay_ms)).await;
-            continue;
-        }
-        return answer;
-    }
-}
-
-fn is_scope_error(body: &[u8]) -> bool {
-    serde_json::from_slice::<Value>(body)
-        .ok()
-        .and_then(|v| {
-            v.pointer("/error/message")
-                .or_else(|| v.get("message"))
-                .and_then(Value::as_str)
-                .map(|s| s.to_ascii_lowercase().contains("scope"))
-        })
-        .unwrap_or(false)
-}
-
 /// Core Claude usage read with injectable credential refresh and HTTP GET (used by production and unit tests).
 pub(crate) async fn read_with<Ensure, EnsureFut, Get, GetFut>(
     isolated: bool,
@@ -508,61 +436,20 @@ where
     Get: Fn(String) -> GetFut,
     GetFut: Future<Output = Result<HttpAnswer, String>>,
 {
-    let credentials = match outcome_from_ensure(isolated, ensure(None).await) {
-        Ok(credentials) => credentials,
-        Err(outcome) => return *outcome,
-    };
-    let answer = get_usage_with_retry(&credentials.token, retry_ms, &get).await;
-    let now = now_ms();
-    match answer {
-        Ok(HttpAnswer {
-            status: 200, body, ..
-        }) => match serde_json::from_slice::<Value>(&body) {
-            Ok(value) => Outcome::Reading(reading(&value, credentials.plan.clone(), now)),
-            Err(_) => Outcome::failed("unreadable"),
+    oauth::read_oauth_usage(
+        now_ms,
+        retry_ms,
+        |creds: &Credentials| creds.token.as_str(),
+        |body| !is_scope_error(body),
+        |value, creds, now| Some(reading(value, creds.plan.clone(), now)),
+        classify_with_retry_after,
+        |rejected| {
+            let fut = ensure(rejected);
+            async move { outcome_from_ensure(isolated, fut.await) }
         },
-        Ok(HttpAnswer {
-            status: 401,
-            body,
-            retry_after_ms,
-        }) if !is_scope_error(&body) => {
-            // ANY 401 (even one whose body says "revoked") may be a stale access token superseded
-            // by an external `claude` CLI rotation or re-login. ALWAYS re-read/refresh under lock
-            // once before declaring the account signed out.
-            match outcome_from_ensure(isolated, ensure(Some(credentials.token.clone())).await) {
-                Ok(refreshed) if refreshed.token != credentials.token => {
-                    let retry = get_usage_with_retry(&refreshed.token, retry_ms, &get).await;
-                    let now_retry = now_ms();
-                    match retry {
-                        Ok(HttpAnswer {
-                            status: 200, body, ..
-                        }) => match serde_json::from_slice::<Value>(&body) {
-                            Ok(value) => {
-                                Outcome::Reading(reading(&value, refreshed.plan.clone(), now_retry))
-                            }
-                            Err(_) => Outcome::failed("unreadable"),
-                        },
-                        Ok(ans) => classify_with_retry_after(
-                            ans.status,
-                            &ans.body,
-                            ans.retry_after_ms,
-                            &refreshed,
-                            now_retry,
-                        ),
-                        Err(code) if code == "timeout" => Outcome::failed("timeout"),
-                        Err(_) => Outcome::failed("unreachable"),
-                    }
-                }
-                Ok(same) => classify_with_retry_after(401, &body, retry_after_ms, &same, now_ms()),
-                Err(outcome) => *outcome,
-            }
-        }
-        Ok(ans) => {
-            classify_with_retry_after(ans.status, &ans.body, ans.retry_after_ms, &credentials, now)
-        }
-        Err(code) if code == "timeout" => Outcome::failed("timeout"),
-        Err(_) => Outcome::failed("unreachable"),
-    }
+        |creds| get(creds.token),
+    )
+    .await
 }
 
 pub(crate) async fn read(target: &Target) -> Outcome {
@@ -572,7 +459,7 @@ pub(crate) async fn read(target: &Target) -> Outcome {
     read_with(
         dir.is_some(),
         crate::clock::now_ms,
-        USAGE_TRANSIENT_RETRY_MS,
+        oauth::USAGE_TRANSIENT_RETRY_MS,
         move |rejected| {
             let dir = dir_for_ensure.clone();
             let user_data = user_data.clone();
