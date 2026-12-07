@@ -1459,14 +1459,51 @@ html[data-input="touch"] .omp-message-actions-tray {
 /* TurnErrorNotice framing polish. */
 .omp-turn-quiet-pill {
 	display: inline-flex;
-	align-items: center;
+	align-items: flex-start;
 	gap: var(--sc-space-1-5);
-	padding: 2px var(--sc-space-2);
-	border-radius: var(--sc-radius-full);
+	max-width: 100%;
+	margin-top: var(--sc-space-2);
+	padding: var(--sc-space-1) calc(var(--sc-space-2) + var(--sc-space-0-5));
+	/* A one-line pill reads as a capsule (its half height is ~12 px); a long retried reason that wraps onto
+	   two or more lines stays a tidy rounded box instead of a giant lozenge whose curves crowd the text. */
+	border-radius: var(--sc-radius-lg);
 	border: var(--sc-hairline) solid var(--sc-line);
 	background: color-mix(in srgb, var(--sc-text) 3%, var(--sc-surface-canvas));
 	color: var(--sc-text-muted);
 	font-size: var(--sc-font-xs);
+	line-height: var(--sc-leading-snug);
+	word-break: keep-all;
+	overflow-wrap: anywhere;
+}
+
+/* A standalone stopped or retried turn has no prose above it: keep the assistant turn's own top rhythm. */
+.omp-turn-quiet-pill:first-child {
+	margin-top: 0;
+}
+
+/* Keep the leading glyph optically centred on the first line whether the pill stays on one line or wraps. */
+.omp-turn-quiet-pill > svg {
+	margin-top: max(0px, calc((var(--sc-font-xs) * var(--sc-leading-snug) - var(--sc-icon-sm)) / 2));
+}
+
+/* DetailsDisclosure raw block: spans the full width while an optional corner action (e.g. Copy) sits inside the
+   top-right corner over reserved trailing padding, clear of the first line and desktop scrollbars alike. */
+.omp-details-body {
+	position: relative;
+}
+
+.omp-details-pre--with-aside {
+	padding-inline-end: calc(var(--sc-button-sm) + var(--sc-space-4));
+}
+
+.omp-details-aside {
+	position: absolute;
+	top: 5px;
+	inset-inline-end: var(--sc-space-2);
+	z-index: var(--sc-z-raised);
+	display: flex;
+	border-radius: var(--sc-radius-sm);
+	background: var(--sc-surface-elevated);
 }
 
 .omp-error-meta-pill {
