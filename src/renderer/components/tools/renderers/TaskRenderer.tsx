@@ -2,10 +2,19 @@ import { Bot, Check, Eye, Wrench, X } from "lucide-react";
 import { type ReactNode, useState } from "react";
 import type { StoreApi } from "zustand/vanilla";
 import { useFrameSelector } from "../../../hooks/use-frame-selector";
-import { basename, cx, formatDuration, formatElapsed, formatTokens, headLines, resultText } from "../../../lib/format";
+import {
+	basename,
+	cx,
+	formatDuration,
+	formatElapsed,
+	formatTokens,
+	headLines,
+	oneLine,
+	resultDetails,
+	resultText,
+} from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
 import { useNowTick } from "../../../lib/now-tick";
-import { asArray, asNumber, asRecord, asString } from "../../../lib/wire-value";
 import { useRuntimeTabId, useSessionRuntime } from "../../../stores/session-runtime-context";
 import { type SubagentsStore, useSubagentsStore } from "../../../stores/subagents";
 import { useUiStore } from "../../../stores/ui";
@@ -14,8 +23,7 @@ import { SubagentSurface } from "../../chat/work/WorkMap";
 import { Badge, ErrorDetail, IconButton, LinkButton } from "../../common";
 import { statusMeta, subagentElapsedMs } from "../../panels/subagent-graph";
 import type { ToolRendererProps } from "../ToolCard";
-import { resultDetails } from "./result";
-import { ToolTextPreview } from "./ToolTextPreview";
+import { ToolSurface, ToolTextPreview } from "./ToolTextPreview";
 import {
 	extractMissingYieldWarning,
 	extractReviewResult,
@@ -33,6 +41,17 @@ import {
 	YIELD_CAP,
 	yieldLabels,
 } from "./task-render-utils";
+import {
+	asArray,
+	asNumber,
+	asRecord,
+	asRecords,
+	asString,
+	asTrimmedString,
+	effectiveResultFallback,
+	mapDefined,
+	ToolTreeLine,
+} from "./tool-frame";
 
 /**
  * Task (subagent spawn): live & settled Orca-grade subagent run cards. Mirrors the TUI task
@@ -103,9 +122,49 @@ function AgentStats({ stats }: { stats: StatOpts }) {
 	);
 }
 
+/** Extract the per-agent metrics from a progress or finalized result record. */
+function rowStats(row: Record<string, unknown>, cost?: number): StatOpts {
+	return {
+		toolCount: asNumber(row.toolCount),
+		requests: asNumber(row.requests),
+		contextTokens: asNumber(row.contextTokens),
+		contextWindow: asNumber(row.contextWindow),
+		cost: cost ?? asNumber(row.cost),
+		resolvedModel: asString(row.resolvedModel),
+	};
+}
+
 /** Usage cost from a SingleResult's aggregated `usage` envelope. */
 function resultCost(row: Record<string, unknown>): number {
 	return asNumber(asRecord(asRecord(row.usage)?.cost)?.total) ?? 0;
+}
+
+function useSubagentsStoreApi(): StoreApi<SubagentsStore> {
+	const runtime = useSessionRuntime();
+	return (runtime?.stores.get("subagents") as StoreApi<SubagentsStore> | undefined) ?? useSubagentsStore;
+}
+
+function unmatchedProgress(
+	results: Record<string, unknown>[],
+	progress: Record<string, unknown>[],
+): Record<string, unknown>[] {
+	return progress.filter(row => !results.some(res => asString(res.id) === asString(row.id)));
+}
+
+function parseRowBase(row: Record<string, unknown>) {
+	const rawId = asString(row.id) ?? "?";
+	const yieldValue = asRecord(row.extractedToolData)?.yield;
+	return {
+		rawId,
+		id: formatTaskId(rawId),
+		description: asTrimmedString(row.description),
+		agent: asString(row.agent),
+		assignment: asString(row.assignment) ?? asString(row.task),
+		yieldValue,
+		yieldItems: normalizeYieldData(yieldValue),
+		nested: nestedSnapshots(row),
+		retryFailure: asRecord(row.retryFailure),
+	};
 }
 
 // ---------------------------------------------------------------------------
@@ -116,7 +175,7 @@ function resultCost(row: Record<string, unknown>): number {
 // sections.
 function yieldPreview(item: RenderYieldItem, finalizeLabel: string): string {
 	if (item.data === undefined) return finalizeLabel;
-	if (typeof item.data === "string") return item.data.replace(/\s+/g, " ").trim();
+	if (typeof item.data === "string") return oneLine(item.data);
 	try {
 		return JSON.stringify(item.data) ?? "null";
 	} catch {
@@ -134,23 +193,23 @@ function YieldLines({ value }: { value: unknown }) {
 	}
 	if (typed.length === 0) return null;
 	const visible = typed.slice(-YIELD_CAP);
+	const finalizeLabel = t("tools.task.yieldFinalize");
 	return (
 		<div className="flex flex-col gap-0.5">
-			{visible.map(({ item, labels }, i) => (
-				<div key={i} className="flex gap-1.5 font-mono text-sc-xs leading-relaxed">
-					<span aria-hidden className="shrink-0 text-(--sc-text-subtle)">
-						└
-					</span>
-					<span className="min-w-0 truncate" title={yieldPreview(item, t("tools.task.yieldFinalize"))}>
-						<span className="text-(--sc-text-muted)">
-							{t("tools.task.yieldLabel", { suffix: Array.isArray(item.type) ? "+" : "" })}[{labels.join(", ")}]:
-						</span>{" "}
-						<span className="text-(--sc-text-secondary)">
-							{yieldPreview(item, t("tools.task.yieldFinalize"))}
+			{visible.map(({ item, labels }, i) => {
+				const preview = yieldPreview(item, finalizeLabel);
+				return (
+					<ToolTreeLine key={i}>
+						<span className="min-w-0 truncate" title={preview}>
+							<span className="text-(--sc-text-muted)">
+								{t("tools.task.yieldLabel", { suffix: Array.isArray(item.type) ? "+" : "" })}[
+								{labels.join(", ")}]:
+							</span>{" "}
+							<span className="text-(--sc-text-secondary)">{preview}</span>
 						</span>
-					</span>
-				</div>
-			))}
+					</ToolTreeLine>
+				);
+			})}
 			{typed.length > visible.length && (
 				<div className="pl-3.5 font-mono text-sc-xs text-(--sc-text-muted)">
 					{t("tools.task.moreYields", {
@@ -175,7 +234,7 @@ function ReviewBlock({ review }: { review: ReviewResult }) {
 	for (const finding of review.findings) {
 		counts[finding.priority] = (counts[finding.priority] ?? 0) + 1;
 	}
-	const flat = review.explanation.replace(/\s+/g, " ").trim();
+	const flat = oneLine(review.explanation);
 	const preview = flat.split(/[.!?]/)[0]?.trim();
 	return (
 		<div className="flex flex-col gap-1.5 rounded-(--sc-radius-md) border border-(--sc-line) bg-(--sc-surface-sidebar) px-2.5 py-2">
@@ -282,12 +341,8 @@ function NestedTaskTree({ list, depth, ctx }: { list: Record<string, unknown>[];
 				}
 				ctx.seen.add(details);
 				try {
-					const results = asArray(details.results)
-						.map(asRecord)
-						.filter((r): r is Record<string, unknown> => r != null);
-					const progress = asArray(details.progress)
-						.map(asRecord)
-						.filter((r): r is Record<string, unknown> => r != null);
+					const results = asRecords(details.results);
+					const progress = asRecords(details.progress);
 					if (results.length > 0) {
 						return (
 							<div key={i} className="flex flex-col gap-1.5">
@@ -327,10 +382,7 @@ function NestedTaskTree({ list, depth, ctx }: { list: Record<string, unknown>[];
 
 /** Nested snapshots = completed `task` extractions plus the in-flight call. */
 function nestedSnapshots(row: Record<string, unknown>): Record<string, unknown>[] {
-	const extracted = asRecord(row.extractedToolData);
-	const completed = asArray(extracted?.task)
-		.map(asTaskDetails)
-		.filter((r): r is Record<string, unknown> => r != null);
+	const completed = mapDefined(asRecord(row.extractedToolData)?.task, asTaskDetails);
 	const inflight = asTaskDetails(row.inflightTaskDetails);
 	return inflight ? [...completed, inflight] : completed;
 }
@@ -373,20 +425,14 @@ function useSubagentInspector(rawId: string, store: StoreApi<SubagentsStore>) {
 function ProgressAgentRow({ row, depth, ctx }: { row: Record<string, unknown>; depth: number; ctx: TreeCtx }) {
 	const t = useT();
 	const status = asString(row.status) ?? "running";
-	const rawId = asString(row.id) ?? "?";
-	const id = formatTaskId(rawId);
-	const description = asString(row.description)?.trim() || undefined;
-	const agent = asString(row.agent);
+	const { rawId, id, description, agent, assignment, yieldValue, yieldItems, nested, retryFailure } =
+		parseRowBase(row);
 	const retryState = asRecord(row.retryState);
-	const retryFailure = asRecord(row.retryFailure);
 	const currentTool = asString(row.currentTool);
 	const toolDetail = asString(row.lastIntent) ?? asString(row.currentToolArgs);
 	const currentToolStartMs = asNumber(row.currentToolStartMs);
 	const recentTool = asRecord(asArray(row.recentTools)[0]);
-	const assignment = asString(row.assignment) ?? asString(row.task);
-	const yieldValue = asRecord(row.extractedToolData)?.yield;
-	const review = status === "completed" ? extractReviewResult(normalizeYieldData(yieldValue)) : undefined;
-	const nested = nestedSnapshots(row);
+	const review = status === "completed" ? extractReviewResult(yieldItems) : undefined;
 	const inspector = useSubagentInspector(rawId, ctx.store);
 
 	const runState: SubagentRunState =
@@ -424,8 +470,10 @@ function ProgressAgentRow({ row, depth, ctx }: { row: Record<string, unknown>; d
 		Boolean(retryState && status === "running") ||
 		Boolean(retryFailure && status !== "running") ||
 		Boolean(review) ||
-		normalizeYieldData(yieldValue).some(item => yieldLabels(item.type).length > 0) ||
+		yieldItems.some(item => yieldLabels(item.type).length > 0) ||
 		nested.length > 0;
+	const recentDetail = asString(row.lastIntent) ?? asString(recentTool?.args);
+	const retryFailAttempt = asNumber(retryFailure?.attempt) ?? 0;
 
 	return (
 		<SubagentRunCard
@@ -434,20 +482,7 @@ function ProgressAgentRow({ row, depth, ctx }: { row: Record<string, unknown>; d
 			elapsed={durationMs > 0 ? formatElapsed(durationMs) : undefined}
 			headerAction={inspector.button}
 			inspection={inspector.panel}
-			metrics={
-				status === "running" || status === "completed" ? (
-					<AgentStats
-						stats={{
-							toolCount: asNumber(row.toolCount),
-							requests: asNumber(row.requests),
-							contextTokens: asNumber(row.contextTokens),
-							contextWindow: asNumber(row.contextWindow),
-							cost: asNumber(row.cost),
-							resolvedModel: asString(row.resolvedModel),
-						}}
-					/>
-				) : undefined
-			}
+			metrics={status === "running" || status === "completed" ? <AgentStats stats={rowStats(row)} /> : undefined}
 			name={id}
 			role={agent}
 			state={runState}
@@ -463,10 +498,7 @@ function ProgressAgentRow({ row, depth, ctx }: { row: Record<string, unknown>; d
 
 					{status === "running" &&
 						(currentTool ? (
-							<div className="flex min-w-0 items-center gap-1.5 font-mono text-sc-xs leading-relaxed">
-								<span aria-hidden className="shrink-0 text-(--sc-accent)">
-									└
-								</span>
+							<ToolTreeLine markerClassName="text-(--sc-accent)">
 								<span
 									className="min-w-0 truncate text-(--sc-text-secondary)"
 									title={toolDetail ? `${currentTool}: ${toolDetail}` : currentTool}
@@ -479,28 +511,20 @@ function ProgressAgentRow({ row, depth, ctx }: { row: Record<string, unknown>; d
 										· {formatDuration(elapsed)}
 									</span>
 								)}
-							</div>
+							</ToolTreeLine>
 						) : (
 							recentTool && (
-								<div className="flex min-w-0 items-center gap-1.5 font-mono text-sc-xs leading-relaxed">
-									<span aria-hidden className="shrink-0 text-(--sc-text-subtle)">
-										└
-									</span>
+								<ToolTreeLine>
 									<span className="min-w-0 truncate text-(--sc-text-muted)">
 										{asString(recentTool.tool)}
-										{(asString(row.lastIntent) ?? asString(recentTool.args)) && (
-											<span>: {asString(row.lastIntent) ?? asString(recentTool.args)}</span>
-										)}
+										{recentDetail && <span>: {recentDetail}</span>}
 									</span>
-								</div>
+								</ToolTreeLine>
 							)
 						))}
 
 					{retryState && status === "running" && (
-						<div className="flex min-w-0 items-center gap-1.5 font-mono text-sc-xs leading-relaxed">
-							<span aria-hidden className="shrink-0 text-(--sc-warning)">
-								└
-							</span>
+						<ToolTreeLine markerClassName="text-(--sc-warning)">
 							<span className="min-w-0 truncate text-(--sc-warning)" title={asString(retryState.errorMessage)}>
 								{t(retryRemainingMs > 0 ? "tools.task.retryWait" : "tools.task.retryNow", {
 									attempt: asNumber(retryState.attempt) ?? 0,
@@ -509,21 +533,18 @@ function ProgressAgentRow({ row, depth, ctx }: { row: Record<string, unknown>; d
 									message: asString(retryState.errorMessage) ?? "",
 								})}
 							</span>
-						</div>
+						</ToolTreeLine>
 					)}
 					{retryFailure && status !== "running" && (
-						<div className="flex min-w-0 items-center gap-1.5 font-mono text-sc-xs leading-relaxed">
-							<span aria-hidden className="shrink-0 text-(--sc-danger)">
-								└
-							</span>
+						<ToolTreeLine markerClassName="text-(--sc-danger)">
 							<span className="min-w-0 truncate text-(--sc-danger)" title={asString(retryFailure.errorMessage)}>
 								{t("tools.task.retryGaveUp", {
-									count: asNumber(retryFailure.attempt) ?? 0,
-									plural: (asNumber(retryFailure.attempt) ?? 0) === 1 ? "" : "s",
+									count: retryFailAttempt,
+									plural: retryFailAttempt === 1 ? "" : "s",
 									message: asString(retryFailure.errorMessage) ?? "",
 								})}
 							</span>
-						</div>
+						</ToolTreeLine>
 					)}
 
 					{review ? <ReviewBlock review={review} /> : <YieldLines value={yieldValue} />}
@@ -538,24 +559,20 @@ function ProgressAgentRow({ row, depth, ctx }: { row: Record<string, unknown>; d
 /** Finalized agent row: framed `SubagentRunCard` with verdict/output peek, nested results, and error. */
 function ResultAgentRow({ row, depth, ctx }: { row: Record<string, unknown>; depth: number; ctx: TreeCtx }) {
 	const t = useT();
-	const rawId = asString(row.id) ?? "?";
-	const id = formatTaskId(rawId);
-	const description = asString(row.description)?.trim() || undefined;
-	const agent = asString(row.agent);
+	const { rawId, id, description, agent, assignment, yieldValue, yieldItems, nested, retryFailure } =
+		parseRowBase(row);
 	const aborted = row.aborted === true;
 	const error = asString(row.error);
-	const mergeFailed = !aborted && (asNumber(row.exitCode) ?? 0) === 0 && !!error;
-	const success = !aborted && (asNumber(row.exitCode) ?? 0) === 0 && !error;
-	const output = asString(row.output) ?? "";
-	const { warning: missingYieldWarning, rest: outputRest } = extractMissingYieldWarning(output);
+	const exitZero = (asNumber(row.exitCode) ?? 0) === 0;
+	const mergeFailed = !aborted && exitZero && !!error;
+	const success = !aborted && exitZero && !error;
+	const { warning: missingYieldWarning, rest: outputRest } = extractMissingYieldWarning(asString(row.output) ?? "");
 	const needsWarning = Boolean(missingYieldWarning) && success;
-	const assignment = asString(row.assignment) ?? asString(row.task);
-	const yieldValue = asRecord(row.extractedToolData)?.yield;
-	const yieldItems = normalizeYieldData(yieldValue);
 	const review = extractReviewResult(yieldItems);
-	const nested = nestedSnapshots(row);
-	const retryFailure = asRecord(row.retryFailure);
 	const inspector = useSubagentInspector(rawId, ctx.store);
+	const abortReason = asString(row.abortReason);
+	const patchPath = asString(row.patchPath);
+	const branchName = asString(row.branchName);
 
 	const runState: SubagentRunState = aborted
 		? "cancelled"
@@ -576,19 +593,19 @@ function ResultAgentRow({ row, depth, ctx }: { row: Record<string, unknown>; dep
 					? t("tools.task.badge.mergeFailed")
 					: t("tools.task.badge.warning");
 
-	const hasCustomRendering = review != null || yieldItems.some(item => yieldLabels(item.type).length > 0);
+	const hasTypedYields = yieldItems.some(item => yieldLabels(item.type).length > 0);
+	const hasCustomRendering = review != null || hasTypedYields;
+	const showArtifact = !aborted && exitZero && Boolean(patchPath || branchName);
+	const showError = Boolean(error && (!success || mergeFailed) && (!aborted || error !== abortReason));
 	const hasBody =
 		Boolean(assignment && assignment !== description) ||
-		Boolean(aborted && asString(row.abortReason)) ||
-		Boolean(review) ||
-		yieldItems.some(item => yieldLabels(item.type).length > 0) ||
+		Boolean(aborted && abortReason) ||
+		hasCustomRendering ||
 		Boolean(!hasCustomRendering && outputRest.trim()) ||
 		Boolean(missingYieldWarning) ||
 		nested.length > 0 ||
-		Boolean(
-			!aborted && (asNumber(row.exitCode) ?? 0) === 0 && (asString(row.patchPath) || asString(row.branchName)),
-		) ||
-		Boolean(error && (!success || mergeFailed) && (!aborted || error !== asString(row.abortReason)));
+		showArtifact ||
+		showError;
 
 	return (
 		<SubagentRunCard
@@ -614,18 +631,7 @@ function ResultAgentRow({ row, depth, ctx }: { row: Record<string, unknown>; dep
 			elapsed={formatDuration(asNumber(row.durationMs) ?? 0)}
 			headerAction={inspector.button}
 			inspection={inspector.panel}
-			metrics={
-				<AgentStats
-					stats={{
-						toolCount: asNumber(row.toolCount),
-						requests: asNumber(row.requests),
-						contextTokens: asNumber(row.contextTokens),
-						contextWindow: asNumber(row.contextWindow),
-						cost: resultCost(row),
-						resolvedModel: asString(row.resolvedModel),
-					}}
-				/>
-			}
+			metrics={<AgentStats stats={rowStats(row, resultCost(row))} />}
 			name={id}
 			role={agent}
 			state={runState}
@@ -639,11 +645,11 @@ function ResultAgentRow({ row, depth, ctx }: { row: Record<string, unknown>; dep
 						</div>
 					)}
 
-					{aborted && asString(row.abortReason) && (
+					{aborted && abortReason && (
 						<div className="flex min-w-0 items-center gap-1.5 text-sc-xs">
 							<X aria-hidden className="size-(--sc-icon-sm) shrink-0 text-(--sc-danger)" />
-							<span className="min-w-0 truncate text-(--sc-text-muted)" title={asString(row.abortReason)}>
-								{asString(row.abortReason)}
+							<span className="min-w-0 truncate text-(--sc-text-muted)" title={abortReason}>
+								{abortReason}
 							</span>
 						</div>
 					)}
@@ -665,24 +671,18 @@ function ResultAgentRow({ row, depth, ctx }: { row: Record<string, unknown>; dep
 
 					{nested.length > 0 && <NestedTaskTree ctx={ctx} depth={depth} list={nested} />}
 
-					{!aborted && (asNumber(row.exitCode) ?? 0) === 0 && asString(row.patchPath) && (
-						<div className="truncate font-mono text-sc-xs text-(--sc-text-muted)" title={asString(row.patchPath)}>
-							{t("tools.task.patch", { path: asString(row.patchPath) ?? "" })}
+					{!aborted && exitZero && patchPath && (
+						<div className="truncate font-mono text-sc-xs text-(--sc-text-muted)" title={patchPath}>
+							{t("tools.task.patch", { path: patchPath })}
 						</div>
 					)}
-					{!aborted &&
-						(asNumber(row.exitCode) ?? 0) === 0 &&
-						!asString(row.patchPath) &&
-						asString(row.branchName) && (
-							<div
-								className="truncate font-mono text-sc-xs text-(--sc-text-muted)"
-								title={asString(row.branchName)}
-							>
-								{t("tools.task.branch", { name: asString(row.branchName) ?? "" })}
-							</div>
-						)}
+					{!aborted && exitZero && !patchPath && branchName && (
+						<div className="truncate font-mono text-sc-xs text-(--sc-text-muted)" title={branchName}>
+							{t("tools.task.branch", { name: branchName })}
+						</div>
+					)}
 
-					{error && (!success || mergeFailed) && (!aborted || error !== asString(row.abortReason)) && (
+					{showError && error && (
 						<div
 							className={cx("min-w-0 text-sc-xs", mergeFailed ? "text-(--sc-warning)" : "text-(--sc-danger)")}
 							title={error}
@@ -703,7 +703,7 @@ function ResultOutputPreview({ text }: { text: string }) {
 	const [expanded, setExpanded] = useState(false);
 	const { head, omitted } = headLines(text, OUTPUT_PREVIEW_LINES);
 	return (
-		<div className="rounded-(--sc-radius-md) border border-(--sc-line) bg-(--sc-surface-elevated) px-2.5 py-2">
+		<ToolSurface className="rounded-(--sc-radius-md) border border-(--sc-line) px-2.5 py-2">
 			<pre className="max-h-40 overflow-auto font-mono text-sc-xs leading-relaxed whitespace-pre-wrap text-(--sc-text-secondary)">
 				{expanded ? text : head}
 			</pre>
@@ -714,7 +714,7 @@ function ResultOutputPreview({ text }: { text: string }) {
 					</LinkButton>
 				</div>
 			)}
-		</div>
+		</ToolSurface>
 	);
 }
 
@@ -733,13 +733,11 @@ export function TaskRenderer({
 	toolCallId,
 }: ToolRendererProps) {
 	const t = useT();
-	const runtime = useSessionRuntime();
-	const store = (runtime?.stores.get("subagents") as StoreApi<SubagentsStore> | undefined) ?? useSubagentsStore;
-	const agent = typeof args.agent === "string" ? args.agent : "task";
-	const name = typeof args.name === "string" ? args.name : null;
-	const description =
-		typeof args.i === "string" ? args.i : typeof args.description === "string" ? args.description : "";
-	const taskText = typeof args.task === "string" ? args.task : "";
+	const store = useSubagentsStoreApi();
+	const agent = asString(args.agent) ?? "task";
+	const name = asString(args.name) ?? null;
+	const description = asString(args.i) ?? asString(args.description) ?? "";
+	const taskText = asString(args.task) ?? "";
 
 	const statusLabel = isError
 		? t("subagent.status.failed")
@@ -748,23 +746,17 @@ export function TaskRenderer({
 			: t("subagent.status.completed");
 	const statusTone = isError ? "error" : isPartial ? "accent" : "success";
 
-	const effective = isPartial && partialResult != null ? partialResult : result;
+	const effective = effectiveResultFallback({ isPartial, partialResult, result });
 	const details = resultDetails(result) ?? resultDetails(partialResult);
 	const text = resultText(effective);
 
-	const results = asArray(details?.results)
-		.map(asRecord)
-		.filter((r): r is Record<string, unknown> => r != null);
-	const progress = asArray(details?.progress)
-		.map(asRecord)
-		.filter((r): r is Record<string, unknown> => r != null);
+	const results = asRecords(details?.results);
+	const progress = asRecords(details?.progress);
 	const totalDurationMs = asNumber(details?.totalDurationMs) ?? 0;
 	const hasResults = results.length > 0;
 	// Result rows win once any exist; progress rows for spawns without a result
 	// (a mixed call's async subset) render as a supplement below.
-	const supplemental = hasResults
-		? progress.filter(row => !results.some(res => asString(res.id) === asString(row.id)))
-		: [];
+	const supplemental = hasResults ? unmatchedProgress(results, progress) : [];
 
 	// Live rows carry elapsed times and retry countdowns — tick once a second
 	// while the call runs so they stay fresh between partial emissions.
@@ -794,33 +786,19 @@ export function TaskRenderer({
 		else if (asString(row.error)) mergeFailedCount++;
 		else successCount++;
 	}
-	const summaryParts: ReactNode[] = [];
-	if (abortedCount > 0)
-		summaryParts.push(
-			<span key="aborted" className="text-(--sc-danger)">
-				{t("tools.task.footer.aborted", { count: abortedCount })}
-			</span>,
-		);
-	if (successCount > 0)
-		summaryParts.push(
-			<span key="succeeded" className="text-(--sc-success)">
-				{t("tools.task.footer.succeeded", { count: successCount })}
-			</span>,
-		);
-	if (mergeFailedCount > 0)
-		summaryParts.push(
-			<span key="merge" className="text-(--sc-warning)">
-				{t("tools.task.footer.mergeFailed", { count: mergeFailedCount })}
-			</span>,
-		);
-	if (failCount > 0)
-		summaryParts.push(
-			<span key="failed" className="text-(--sc-danger)">
-				{t("tools.task.footer.failed", { count: failCount })}
-			</span>,
-		);
-	if (requestTotal > 0)
-		summaryParts.push(<span key="req">{t("tools.task.footer.requests", { count: requestTotal })}</span>);
+	const summaryParts: ReactNode[] = [
+		[abortedCount, "tools.task.footer.aborted", "text-(--sc-danger)"],
+		[successCount, "tools.task.footer.succeeded", "text-(--sc-success)"],
+		[mergeFailedCount, "tools.task.footer.mergeFailed", "text-(--sc-warning)"],
+		[failCount, "tools.task.footer.failed", "text-(--sc-danger)"],
+		[requestTotal, "tools.task.footer.requests", undefined],
+	]
+		.filter(([count]) => (count as number) > 0)
+		.map(([count, key, className]) => (
+			<span key={key as string} className={className as string | undefined}>
+				{t(key as string, { count: count as number })}
+			</span>
+		));
 	summaryParts.push(
 		<span key="duration" className="tabular-nums">
 			{formatDuration(totalDurationMs)}
@@ -830,22 +808,14 @@ export function TaskRenderer({
 	// Cycle guard for nested task trees: one set per render pass, threaded down.
 	const ctx: TreeCtx = { seen: new Set<object>(), now, store };
 
-	const markerIndex = (() => {
-		const lines = text.split("\n");
-		return lines.findIndex(
-			line =>
-				line.includes("<system-notification>") ||
-				line.startsWith("Applied patches:") ||
-				line.startsWith("No changes to apply."),
-		);
-	})();
-	const trailingLines =
-		markerIndex >= 0
-			? text
-					.split("\n")
-					.slice(markerIndex)
-					.filter(line => line.trim())
-			: [];
+	const textLines = text.split("\n");
+	const markerIndex = textLines.findIndex(
+		line =>
+			line.includes("<system-notification>") ||
+			line.startsWith("Applied patches:") ||
+			line.startsWith("No changes to apply."),
+	);
+	const trailingLines = markerIndex >= 0 ? textLines.slice(markerIndex).filter(line => line.trim()) : [];
 
 	return (
 		<div className="flex flex-col gap-2">
@@ -865,9 +835,9 @@ export function TaskRenderer({
 			</div>
 			{description && <div className="text-sc-sm text-(--sc-text-muted)">{description}</div>}
 			{taskText && (
-				<div className="max-h-32 overflow-auto rounded-(--sc-radius-md) border border-(--sc-line) bg-(--sc-surface-elevated) px-2.5 py-2 text-sc-sm leading-relaxed whitespace-pre-wrap text-(--sc-text-secondary)">
+				<ToolSurface className="max-h-32 overflow-auto rounded-(--sc-radius-md) border border-(--sc-line) px-2.5 py-2 font-sans text-sc-sm leading-relaxed whitespace-pre-wrap text-(--sc-text-secondary)">
 					{taskText}
-				</div>
+				</ToolSurface>
 			)}
 
 			{!hasResults && progress.length > 0 && (
@@ -934,22 +904,19 @@ function TaskWorkPreview({
 	toolCallId?: string;
 	active: boolean;
 }) {
-	const runtime = useSessionRuntime();
-	const store = (runtime?.stores.get("subagents") as StoreApi<SubagentsStore> | undefined) ?? useSubagentsStore;
+	const store = useSubagentsStoreApi();
 	const rosterKey = useFrameSelector(store, s =>
 		Array.from(s.subagents.values())
 			.filter(agent => agent.parentToolCallId === toolCallId && toolCallId !== undefined)
 			.map(agent => agent.id)
 			.join("\n"),
 	);
-	const rows = [...results, ...progress.filter(row => !results.some(result => result.id === row.id))];
+	const rows = [...results, ...unmatchedProgress(results, progress)];
 	for (const id of rosterKey.split("\n").filter(Boolean)) {
 		if (!rows.some(row => row.id === id)) rows.push({ id });
 	}
 	if (rows.length === 0) {
-		const tasks = asArray(args.tasks)
-			.map(asRecord)
-			.filter((row): row is Record<string, unknown> => row !== undefined);
+		const tasks = asRecords(args.tasks);
 		rows.push(...(tasks.length > 0 ? tasks : [args]));
 	}
 	return (

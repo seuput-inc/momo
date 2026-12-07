@@ -5,7 +5,7 @@
  */
 
 import { Gauge, Shrink, Smile, Target, TextQuote } from "lucide-react";
-import { type ReactNode, useId, useState } from "react";
+import { type ReactNode, useState } from "react";
 import {
 	type GuiDisplayBoolField,
 	saveGuiPreference,
@@ -17,10 +17,16 @@ import { setCodeLineNumbersPref } from "../../lib/markdown";
 import { toast } from "../../stores/toast";
 import { type TranscriptDetail, useUiStore } from "../../stores/ui";
 import { webRuntime } from "../../web/runtime";
-import { Badge, Button, Input } from "../common";
+import { Badge, Button } from "../common";
 import { DesktopPetRow } from "../pet/DesktopPetRow";
-import { SettingsAdvanced, SettingsRow, SettingsSection, SettingsSelectRow, SettingsSwitchRow } from "./SettingsLayout";
-import { onDraftKeyDown, useAsyncAction, useAsyncRead } from "./shared";
+import {
+	SettingsAdvanced,
+	SettingsInputRow,
+	SettingsSection,
+	SettingsSelectRow,
+	SettingsSwitchRow,
+} from "./SettingsLayout";
+import { blurOnEnter, useAsyncAction, useAsyncRead } from "./shared";
 import { TerminalAppearanceSection } from "./TerminalAppearanceSection";
 import { ThemePicker } from "./ThemePicker";
 import { ThinkingDisplayRow } from "./ThinkingDisplayRow";
@@ -96,7 +102,6 @@ export function AppearanceSection() {
 	const storedLineNumbers = useAsyncRead(() => window.omp.prefs.get("codeLineNumbers"));
 	const [lineNumbersOverride, setLineNumbersOverride] = useState<boolean | null>(null);
 	const codeLineNumbers = lineNumbersOverride ?? storedLineNumbers === true;
-	const pasteId = useId();
 
 	const applyStorePreference = (
 		key: "compactDensity" | "colorBlindMode" | "followAgentTheme" | "reduceVisualEffects",
@@ -217,21 +222,17 @@ export function AppearanceSection() {
 					/>
 				</SettingsSection>
 				<SettingsSection title={t("settings.appearance.input")}>
-					<SettingsRow
-						control={
-							<Input
-								id={pasteId}
-								min={0}
-								onBlur={commitPasteThreshold}
-								onChange={event => setPasteThresholdDraft(event.target.value)}
-								onKeyDown={event => onDraftKeyDown(event, { onEnter: target => target.blur() })}
-								step={1}
-								type="number"
-								value={pasteThresholdDraft ?? String(pasteMenuThreshold)}
-							/>
-						}
-						htmlFor={pasteId}
+					<SettingsInputRow
 						id="setting-gui-pasteMenuThreshold"
+						input={{
+							min: 0,
+							onBlur: commitPasteThreshold,
+							onChange: event => setPasteThresholdDraft(event.target.value),
+							onKeyDown: blurOnEnter,
+							step: 1,
+							type: "number",
+							value: pasteThresholdDraft ?? String(pasteMenuThreshold),
+						}}
 						label={t("settings.display.pasteMenuThreshold")}
 					/>
 				</SettingsSection>

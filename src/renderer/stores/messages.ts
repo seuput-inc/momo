@@ -3,6 +3,7 @@ import type { AgentMessage, AgentSessionEvent, MessagesPage, ReadGroupTarget } f
 import { messageIdentity, sameDelivery, sameMessageContent } from "../lib/message-identity";
 import { applyTurnMeterEvent, EMPTY_TURN_METER, type TurnMeter } from "../lib/turn-meter";
 import { createScopedStoreHook } from "./session-runtime-context";
+import { appendToGroup } from "./store-collections";
 
 export interface MessagesStore {
 	messages: AgentMessage[];
@@ -307,6 +308,12 @@ export const createMessagesStore = () =>
 				readTargets,
 				runPrompt,
 			} = state;
+			function resetStream(message: AgentMessage | null) {
+				streamingMessage = message;
+				streamingText = "";
+				streamingTextBlocks = EMPTY_MESSAGE_STREAM.streamingTextBlocks;
+				streamingThinking = "";
+			}
 			let transcriptResync = false;
 			const inserted = new Set<AgentMessage>();
 			const now = Date.now();
@@ -333,10 +340,7 @@ export const createMessagesStore = () =>
 					// A snapshot's copy overtook the end of the stream shown here: that stream closes.
 					if (event.type === "message_end" && streamingThis) {
 						turnMeter = applyTurnMeterEvent(turnMeter, event, now);
-						streamingMessage = null;
-						streamingText = "";
-						streamingTextBlocks = EMPTY_MESSAGE_STREAM.streamingTextBlocks;
-						streamingThinking = "";
+						resetStream(null);
 					}
 					continue;
 				}
@@ -354,10 +358,7 @@ export const createMessagesStore = () =>
 					case "message_start":
 						// Only assistant messages stream. Other deliveries are atomic.
 						if (event.message.role !== "assistant") break;
-						streamingMessage = event.message;
-						streamingText = "";
-						streamingTextBlocks = EMPTY_MESSAGE_STREAM.streamingTextBlocks;
-						streamingThinking = "";
+						resetStream(event.message);
 						break;
 					case "message_update": {
 						const update = event.assistantMessageEvent;
@@ -428,10 +429,7 @@ export const createMessagesStore = () =>
 					case "message_end":
 						liveMessages = appendLiveMessages(liveMessages, [event.message], state.sharedTab, ownSends);
 						if (event.message.role === "assistant") {
-							streamingMessage = null;
-							streamingText = "";
-							streamingTextBlocks = EMPTY_MESSAGE_STREAM.streamingTextBlocks;
-							streamingThinking = "";
+							resetStream(null);
 						}
 						break;
 					case "agent_start":
@@ -475,10 +473,7 @@ export const createMessagesStore = () =>
 								if (readTargets.size > 0) readTargets = new Map();
 							}
 						}
-						streamingMessage = null;
-						streamingText = "";
-						streamingTextBlocks = EMPTY_MESSAGE_STREAM.streamingTextBlocks;
-						streamingThinking = "";
+						resetStream(null);
 						runPrompt = null;
 						break;
 				}
@@ -549,9 +544,7 @@ export const createMessagesStore = () =>
 			for (const message of fetched) {
 				const identity = messageIdentity(message);
 				if (!message.entryId || !identity) continue;
-				const matches = committedByIdentity.get(identity);
-				if (matches) matches.push(message);
-				else committedByIdentity.set(identity, [message]);
+				appendToGroup(committedByIdentity, identity, message);
 			}
 			const liveMessages = state.liveMessages.filter(message => {
 				const identity = messageIdentity(message);

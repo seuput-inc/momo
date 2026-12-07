@@ -4,6 +4,8 @@ import { resultDetails } from "../lib/format";
 import { parseStreamingArgs, streamingParseStep } from "../lib/streaming-json";
 import { createScopedStoreHook } from "./session-runtime-context";
 
+import { appendToGroup } from "./store-collections";
+
 export interface ToolEntry {
 	toolName: string;
 	args: Record<string, unknown>;
@@ -58,11 +60,19 @@ function resultsByCallId(messages: readonly AgentMessage[]): Map<string, AgentMe
 	const results = new Map<string, AgentMessage[]>();
 	for (const message of messages) {
 		if (message.role !== "toolResult" || !message.toolCallId) continue;
-		const list = results.get(message.toolCallId);
-		if (list) list.push(message);
-		else results.set(message.toolCallId, [message]);
+		appendToGroup(results, message.toolCallId, message);
 	}
 	return results;
+}
+
+/** Consume one result per call, in occurrence order even when the provider reuses an id. */
+function transcriptResults(results: Map<string, AgentMessage[]>) {
+	const indexes = new Map<string, number>();
+	return (id: string) => {
+		const index = indexes.get(id) ?? 0;
+		indexes.set(id, index + 1);
+		return results.get(id)?.[index];
+	};
 }
 
 /**
@@ -84,16 +94,13 @@ function committedResultOf(committed: readonly AgentMessage[], callId: string): 
  * results by occurrence as `hydrateMessages` pairs them.
  */
 export function transcriptToolEntries(messages: readonly AgentMessage[], now = Date.now()): ToolEntry[] {
-	const results = resultsByCallId(messages);
-	const taken = new Map<string, number>();
+	const takeResult = transcriptResults(resultsByCallId(messages));
 	const entries: ToolEntry[] = [];
 	for (const message of messages) {
 		if (message.role !== "assistant" || !Array.isArray(message.content)) continue;
 		for (const block of message.content) {
 			if (block.type !== "toolCall") continue;
-			const index = taken.get(block.id) ?? 0;
-			taken.set(block.id, index + 1);
-			entries.push(transcriptEntry(block, message, results.get(block.id)?.[index], now));
+			entries.push(transcriptEntry(block, message, takeResult(block.id), now));
 		}
 	}
 	return entries;
@@ -224,72 +231,52 @@ function callIdentity(message: AgentMessage, callId: string): string | undefined
 	return message.timestamp === undefined ? undefined : `${String(message.timestamp)}\u0000${callId}`;
 }
 
-export const createToolsStore = () => {
-	let nextOccurrenceByCallId = new Map<string, number>();
-	let latestEntryKeyByCallId = new Map<string, string>();
-	let streamEntryKeysByIndex = new Map<number, string>();
-	/** Timestamp of the assistant message `streamEntryKeysByIndex` belongs to. */
-	let streamMessageTimestamp: AgentMessage["timestamp"] | undefined;
-	let queuedExecutionKeysByCallId = new Map<string, string[]>();
-	let runningEntryKeyByCallId = new Map<string, string>();
-	let readTargets = new Map<string, { path: string; selector?: string } | null>();
-	/** Revision of the last live write per key since the last rebuild (`keepChangedSince`). */
-	let writtenAt = new Map<string, number>();
-	/**
-	 * Keys finished by `tool_execution_end` since the last `agent_end`, per raw
-	 * call id in end order. `agent_end` points them at the committed result
-	 * messages so the event's own copy of the payload can be released.
-	 */
-	let uncommittedKeysByCallId = new Map<string, string[]>();
-	/**
-	 * Keys of calls whose assistant message has ended (its `message_end`, or a transcript),
-	 * by `callIdentity`. A late frame behind a snapshot, or a replayed one, finds the call's
-	 * entry here instead of opening a second entry that would take its execution events.
-	 */
-	let endedCallKeys = new Map<string, string>();
-	/**
-	 * Timestamps of the assistant messages that ended. Their late or replayed stream frames
-	 * change nothing, nor the stream of the message after them.
-	 */
-	let endedMessages = new Set<string>();
-
-	const resetEntryKeyTracking = (): void => {
-		nextOccurrenceByCallId = new Map();
-		latestEntryKeyByCallId = new Map();
-		streamEntryKeysByIndex = new Map();
-		streamMessageTimestamp = undefined;
-		queuedExecutionKeysByCallId = new Map();
-		runningEntryKeyByCallId = new Map();
-		writtenAt = new Map();
-		uncommittedKeysByCallId = new Map();
-		endedCallKeys = new Map();
-		endedMessages = new Set();
-		readTargets = new Map();
+/** A rebuild starts a fresh set of indexes and can still consult the previous one for newer live frames. */
+function newEntryTracking() {
+	return {
+		nextOccurrenceByCallId: new Map<string, number>(),
+		latestEntryKeyByCallId: new Map<string, string>(),
+		streamEntryKeysByIndex: new Map<number, string>(),
+		/** Timestamp of the assistant message `streamEntryKeysByIndex` belongs to. */
+		streamMessageTimestamp: undefined as AgentMessage["timestamp"],
+		queuedExecutionKeysByCallId: new Map<string, string[]>(),
+		runningEntryKeyByCallId: new Map<string, string>(),
+		readTargets: new Map<string, { path: string; selector?: string } | null>(),
+		/** Revision of the last live write per key since the last rebuild (`keepChangedSince`). */
+		writtenAt: new Map<string, number>(),
+		/**
+		 * Keys finished by `tool_execution_end` since the last `agent_end`, per raw
+		 * call id in end order. `agent_end` points them at the committed result
+		 * messages so the event's own copy of the payload can be released.
+		 */
+		uncommittedKeysByCallId: new Map<string, string[]>(),
+		/**
+		 * Keys of calls whose assistant message has ended (its `message_end`, or a transcript),
+		 * by `callIdentity`. A late frame behind a snapshot, or a replayed one, finds the call's
+		 * entry here instead of opening a second entry that would take its execution events.
+		 */
+		endedCallKeys: new Map<string, string>(),
+		/**
+		 * Timestamps of the assistant messages that ended. Their late or replayed stream frames
+		 * change nothing, nor the stream of the message after them.
+		 */
+		endedMessages: new Set<string>(),
 	};
+}
 
+export const createToolsStore = () => {
+	let tracking = newEntryTracking();
 	const allocateEntryKey = (callId: string): string => {
-		const occurrence = nextOccurrenceByCallId.get(callId) ?? 0;
-		nextOccurrenceByCallId.set(callId, occurrence + 1);
+		const occurrence = tracking.nextOccurrenceByCallId.get(callId) ?? 0;
+		tracking.nextOccurrenceByCallId.set(callId, occurrence + 1);
 		const key = occurrence === 0 ? callId : `${OCCURRENCE_KEY_PREFIX}${JSON.stringify([callId, occurrence])}`;
-		latestEntryKeyByCallId.set(callId, key);
+		tracking.latestEntryKeyByCallId.set(callId, key);
 		return key;
 	};
 
 	const bindCallEntryKey = (call: object, callId: string, key: string): void => {
 		callEntryKeys.set(call, key);
-		latestEntryKeyByCallId.set(callId, key);
-	};
-
-	const queueExecutionKey = (callId: string, key: string): void => {
-		const queue = queuedExecutionKeysByCallId.get(callId);
-		if (queue) queue.push(key);
-		else queuedExecutionKeysByCallId.set(callId, [key]);
-	};
-
-	const queueUncommittedKey = (callId: string, key: string): void => {
-		const queue = uncommittedKeysByCallId.get(callId);
-		if (queue) queue.push(key);
-		else uncommittedKeysByCallId.set(callId, [key]);
+		tracking.latestEntryKeyByCallId.set(callId, key);
 	};
 
 	/**
@@ -301,12 +288,12 @@ export const createToolsStore = () => {
 	 * first, and a tab that missed that end rebuilds from the transcript on return).
 	 */
 	const takeExecutionKey = (callId: string, lookup: (key: string) => ToolEntry | undefined): string | undefined => {
-		const queue = queuedExecutionKeysByCallId.get(callId);
+		const queue = tracking.queuedExecutionKeysByCallId.get(callId);
 		const queued = queue?.shift();
-		if (queue?.length === 0) queuedExecutionKeysByCallId.delete(callId);
+		if (queue?.length === 0) tracking.queuedExecutionKeysByCallId.delete(callId);
 		if (queued) return queued;
 
-		const latest = latestEntryKeyByCallId.get(callId);
+		const latest = tracking.latestEntryKeyByCallId.get(callId);
 		const latestEntry = latest ? lookup(latest) : undefined;
 		if (!latest || !latestEntry) return allocateEntryKey(callId);
 		return latestEntry.status === "done" || latestEntry.status === "error" ? undefined : latest;
@@ -324,14 +311,49 @@ export const createToolsStore = () => {
 		lookup: (key: string) => ToolEntry | undefined,
 		write: (key: string, entry: ToolEntry) => void,
 	): void => {
-		readTargets.set(callId, target);
-		const running = runningEntryKeyByCallId.get(callId);
-		const key = running ?? latestEntryKeyByCallId.get(callId);
+		tracking.readTargets.set(callId, target);
+		const running = tracking.runningEntryKeyByCallId.get(callId);
+		const key = running ?? tracking.latestEntryKeyByCallId.get(callId);
 		const existing = key ? lookup(key) : undefined;
 		if (!key || !existing) return;
 		write(key, { ...existing, args: { ...existing.args, __ompReadGroup: target } });
-		if (running) readTargets.delete(callId);
+		if (running) tracking.readTargets.delete(callId);
 	};
+
+	function restoreTranscript(
+		messages: readonly AgentMessage[],
+		results: Map<string, AgentMessage[]>,
+		now: number,
+		trackUnanswered: boolean,
+	) {
+		const takeResult = transcriptResults(results);
+		const tools = new Map<string, ToolEntry>();
+		let trailingUnanswered: string[] = [];
+		let trailingMessage: AgentMessage | null = null;
+		for (const message of messages) {
+			if (message.role !== "assistant" || !Array.isArray(message.content)) continue;
+			if (message.timestamp !== undefined) tracking.endedMessages.add(String(message.timestamp));
+			let unanswered: string[] | undefined;
+			for (const block of message.content) {
+				if (block.type !== "toolCall") continue;
+				const key = allocateEntryKey(block.id);
+				bindCallEntryKey(block, block.id, key);
+				const identity = callIdentity(message, block.id);
+				if (identity) tracking.endedCallKeys.set(identity, key);
+				const result = takeResult(block.id);
+				if (trackUnanswered && !result) {
+					unanswered ??= [];
+					unanswered.push(key);
+				}
+				tools.set(key, transcriptEntry(block, message, result, now));
+			}
+			if (unanswered) {
+				trailingUnanswered = unanswered;
+				trailingMessage = message;
+			}
+		}
+		return { tools, trailingMessage, trailingUnanswered };
+	}
 
 	return createStore<ToolsStore>()((set, get) => ({
 		finishedTools: new Map(),
@@ -340,54 +362,24 @@ export const createToolsStore = () => {
 		liveTools: new Map(),
 		partialResults: new Map(),
 		revision: 0,
-		entryKeyForCallId: id => latestEntryKeyByCallId.get(id) ?? id,
+		entryKeyForCallId: id => tracking.latestEntryKeyByCallId.get(id) ?? id,
 		hydrateMessages: (messages, options) => {
 			const now = Date.now();
 			const since = options?.keepChangedSince;
 			const state = get();
-			const previousRunning = runningEntryKeyByCallId;
-			const previousQueued = queuedExecutionKeysByCallId;
-			const previousStreaming = streamEntryKeysByIndex;
-			const previousStreamTimestamp = streamMessageTimestamp;
-			const previousWritten = writtenAt;
-			const previousUncommitted = uncommittedKeysByCallId;
-			const previousEnded = endedCallKeys;
-			const previousEndedMessages = endedMessages;
-			const previousReadTargets = readTargets;
-			resetEntryKeyTracking();
+			const previous = tracking;
+			tracking = newEntryTracking();
 
-			// Pair repeated raw ids by occurrence, not with a last-write-wins map.
-			const results = resultsByCallId(messages);
-			const resultIndexes = new Map<string, number>();
-
-			const tools = new Map<string, ToolEntry>();
 			// A committed assistant message whose calls were never answered is a
 			// dead letter — unless the turn that produced it is still running and
 			// nothing but its calls' results was committed after it (parallel calls
 			// answer one by one). Only that trailing case stays live.
-			let trailingUnanswered: string[] = [];
-			let trailingMessage: AgentMessage | null = null;
-			for (const message of messages) {
-				if (message.role !== "assistant" || !Array.isArray(message.content)) continue;
-				if (message.timestamp !== undefined) endedMessages.add(String(message.timestamp));
-				const unanswered: string[] = [];
-				for (const block of message.content) {
-					if (block.type !== "toolCall") continue;
-					const key = allocateEntryKey(block.id);
-					bindCallEntryKey(block, block.id, key);
-					const identity = callIdentity(message, block.id);
-					if (identity) endedCallKeys.set(identity, key);
-					const resultIndex = resultIndexes.get(block.id) ?? 0;
-					const result = results.get(block.id)?.[resultIndex];
-					resultIndexes.set(block.id, resultIndex + 1);
-					if (!result) unanswered.push(key);
-					tools.set(key, transcriptEntry(block, message, result, now));
-				}
-				if (unanswered.length > 0) {
-					trailingUnanswered = unanswered;
-					trailingMessage = message;
-				}
-			}
+			const { tools, trailingUnanswered, trailingMessage } = restoreTranscript(
+				messages,
+				resultsByCallId(messages),
+				now,
+				true,
+			);
 			const trailingIndex = trailingMessage ? messages.lastIndexOf(trailingMessage) : -1;
 			const running = options?.runningCallIds;
 			// A steer committed while the step's calls run does not end the step, as
@@ -416,7 +408,7 @@ export const createToolsStore = () => {
 					kept.add(key);
 					tools.set(key, entry);
 				};
-				for (const [key, revision] of previousWritten) {
+				for (const [key, revision] of previous.writtenAt) {
 					if (revision <= since) continue;
 					const entry = selectToolEntry(state, key);
 					// A persisted result settles a call that has none of its own (an end event
@@ -428,8 +420,9 @@ export const createToolsStore = () => {
 				for (const [key, entry] of state.liveTools) if (!kept.has(key) && !tools.has(key)) keep(key, entry);
 				// A call that reported its result live while the snapshot does not hold the result
 				// message yet (stock persists it right after the end event): that result stands.
-				for (const [identity, key] of previousEnded) {
-					if (kept.has(key) || endedCallKeys.get(identity) !== key || tools.get(key)?.result != null) continue;
+				for (const [identity, key] of previous.endedCallKeys) {
+					if (kept.has(key) || tracking.endedCallKeys.get(identity) !== key || tools.get(key)?.result != null)
+						continue;
 					const entry = selectToolEntry(state, key);
 					if (entry?.status === "done" || entry?.status === "error") keep(key, entry);
 				}
@@ -438,33 +431,34 @@ export const createToolsStore = () => {
 				for (const key of kept) {
 					if (transcriptKeys.has(key)) continue;
 					const { callId, occurrence } = parseEntryKey(key);
-					if (occurrence < (nextOccurrenceByCallId.get(callId) ?? 0)) continue;
-					nextOccurrenceByCallId.set(callId, occurrence + 1);
-					latestEntryKeyByCallId.set(callId, key);
+					if (occurrence < (tracking.nextOccurrenceByCallId.get(callId) ?? 0)) continue;
+					tracking.nextOccurrenceByCallId.set(callId, occurrence + 1);
+					tracking.latestEntryKeyByCallId.set(callId, key);
 				}
-				for (const [callId, key] of previousRunning) {
+				for (const [callId, key] of previous.runningEntryKeyByCallId) {
 					if (!kept.has(key)) continue;
-					runningEntryKeyByCallId.set(callId, key);
-					latestEntryKeyByCallId.set(callId, key);
+					tracking.runningEntryKeyByCallId.set(callId, key);
+					tracking.latestEntryKeyByCallId.set(callId, key);
 				}
-				for (const [callId, keys] of previousQueued) {
-					for (const key of keys) if (kept.has(key)) queueExecutionKey(callId, key);
+				for (const [callId, keys] of previous.queuedExecutionKeysByCallId) {
+					for (const key of keys)
+						if (kept.has(key)) appendToGroup(tracking.queuedExecutionKeysByCallId, callId, key);
 				}
-				for (const [callId, keys] of previousUncommitted) {
-					for (const key of keys) if (kept.has(key)) queueUncommittedKey(callId, key);
+				for (const [callId, keys] of previous.uncommittedKeysByCallId) {
+					for (const key of keys) if (kept.has(key)) appendToGroup(tracking.uncommittedKeysByCallId, callId, key);
 				}
-				for (const [identity, key] of previousEnded)
-					if (kept.has(key) && !endedCallKeys.has(identity)) endedCallKeys.set(identity, key);
-				for (const timestamp of previousEndedMessages) endedMessages.add(timestamp);
+				for (const [identity, key] of previous.endedCallKeys)
+					if (kept.has(key) && !tracking.endedCallKeys.has(identity)) tracking.endedCallKeys.set(identity, key);
+				for (const timestamp of previous.endedMessages) tracking.endedMessages.add(timestamp);
 				for (const key of kept)
 					if (state.partialResults.has(key)) partialResults.set(key, state.partialResults.get(key));
-				const streaming = [...previousStreaming].filter(([, key]) => kept.has(key));
+				const streaming = [...previous.streamEntryKeysByIndex].filter(([, key]) => kept.has(key));
 				if (streaming.length > 0) {
-					streamEntryKeysByIndex = new Map(streaming);
-					streamMessageTimestamp = previousStreamTimestamp;
+					tracking.streamEntryKeysByIndex = new Map(streaming);
+					tracking.streamMessageTimestamp = previous.streamMessageTimestamp;
 				}
 				// Read metadata no snapshot carries for a call that has not started yet.
-				for (const [callId, target] of previousReadTargets)
+				for (const [callId, target] of previous.readTargets)
 					joinReadTarget(
 						callId,
 						target,
@@ -489,7 +483,7 @@ export const createToolsStore = () => {
 				for (const block of message.content) {
 					if (block.type !== "toolCall") continue;
 					// The same raw id again would shift the occurrence keys of the loaded calls.
-					if (nextOccurrenceByCallId.has(block.id)) return rebuild();
+					if (tracking.nextOccurrenceByCallId.has(block.id)) return rebuild();
 					calls.set(block.id, (calls.get(block.id) ?? 0) + 1);
 				}
 			}
@@ -501,24 +495,8 @@ export const createToolsStore = () => {
 				loaded.some(message => message.role === "toolResult" && unanswered.has(message.toolCallId ?? ""))
 			)
 				return rebuild();
-			const now = Date.now();
-			const resultIndexes = new Map<string, number>();
-			const entries: [string, ToolEntry][] = [];
-			for (const message of older) {
-				if (message.role !== "assistant" || !Array.isArray(message.content)) continue;
-				if (message.timestamp !== undefined) endedMessages.add(String(message.timestamp));
-				for (const block of message.content) {
-					if (block.type !== "toolCall") continue;
-					const key = allocateEntryKey(block.id);
-					bindCallEntryKey(block, block.id, key);
-					const identity = callIdentity(message, block.id);
-					if (identity) endedCallKeys.set(identity, key);
-					const resultIndex = resultIndexes.get(block.id) ?? 0;
-					resultIndexes.set(block.id, resultIndex + 1);
-					entries.push([key, transcriptEntry(block, message, results.get(block.id)?.[resultIndex], now)]);
-				}
-			}
-			if (entries.length === 0) return;
+			const { tools: entries } = restoreTranscript(older, results, Date.now(), false);
+			if (entries.size === 0) return;
 			// Older calls are never the streaming turn's: every one is terminal.
 			const state = get();
 			set({
@@ -542,7 +520,7 @@ export const createToolsStore = () => {
 			const lookup = (key: string): ToolEntry | undefined => liveNow().get(key) ?? finished.get(key);
 			const put = (key: string, entry: ToolEntry): void => {
 				wrote = true;
-				writtenAt.set(key, revision);
+				tracking.writtenAt.set(key, revision);
 				if (entry.status === "pending" || entry.status === "running") {
 					writableLive().set(key, entry);
 					if (finished.delete(key)) finishedChanged = true;
@@ -564,24 +542,24 @@ export const createToolsStore = () => {
 						const timestamp = event.message.timestamp;
 						if (
 							event.message.role !== "assistant" ||
-							timestamp === streamMessageTimestamp ||
-							endedMessages.has(String(timestamp))
+							timestamp === tracking.streamMessageTimestamp ||
+							tracking.endedMessages.has(String(timestamp))
 						)
 							break;
-						streamEntryKeysByIndex.clear();
-						streamMessageTimestamp = timestamp;
+						tracking.streamEntryKeysByIndex.clear();
+						tracking.streamMessageTimestamp = timestamp;
 						break;
 					}
 					case "message_update": {
 						// Its message ended already (a snapshot holds it, or this is a replay): nothing streams.
-						if (endedMessages.has(String(event.message.timestamp))) break;
+						if (tracking.endedMessages.has(String(event.message.timestamp))) break;
 						// A tab that sat in the background missed this message's
 						// message_start (and maybe the previous one's message_end), so
 						// the index → key map can still hold the last message's calls.
 						// Same new-message test as the messages store: the timestamp.
-						if (streamMessageTimestamp !== event.message.timestamp) {
-							streamEntryKeysByIndex.clear();
-							streamMessageTimestamp = event.message.timestamp;
+						if (tracking.streamMessageTimestamp !== event.message.timestamp) {
+							tracking.streamEntryKeysByIndex.clear();
+							tracking.streamMessageTimestamp = event.message.timestamp;
 						}
 						const ame = event.assistantMessageEvent;
 						if (ame.type === "toolcall_delta") {
@@ -591,10 +569,10 @@ export const createToolsStore = () => {
 							// tool-call id from the very first delta.
 							const block = Array.isArray(ame.partial?.content) ? ame.partial.content[ame.contentIndex] : null;
 							if (block?.type !== "toolCall") break;
-							let key = streamEntryKeysByIndex.get(ame.contentIndex);
+							let key = tracking.streamEntryKeysByIndex.get(ame.contentIndex);
 							if (!key) {
 								key = allocateEntryKey(block.id);
-								streamEntryKeysByIndex.set(ame.contentIndex, key);
+								tracking.streamEntryKeysByIndex.set(ame.contentIndex, key);
 							}
 							bindCallEntryKey(block, block.id, key);
 							const existing = lookup(key);
@@ -630,29 +608,29 @@ export const createToolsStore = () => {
 					case "message_end": {
 						if (event.message.role !== "assistant" || !Array.isArray(event.message.content)) break;
 						const timestamp = String(event.message.timestamp);
-						if (endedMessages.has(timestamp)) {
+						if (tracking.endedMessages.has(timestamp)) {
 							// A late or replayed end of a message the store already holds: its entries
 							// keep their state and execution routes, and the stream after it its keys;
 							// this copy's calls only resolve to those entries.
 							for (const block of event.message.content) {
 								if (block.type !== "toolCall") continue;
-								const ended = endedCallKeys.get(callIdentity(event.message, block.id) ?? "");
+								const ended = tracking.endedCallKeys.get(callIdentity(event.message, block.id) ?? "");
 								if (ended) callEntryKeys.set(block, ended);
 							}
 							break;
 						}
-						if (event.message.timestamp !== undefined) endedMessages.add(timestamp);
+						if (event.message.timestamp !== undefined) tracking.endedMessages.add(timestamp);
 						for (const [contentIndex, block] of event.message.content.entries()) {
 							if (block.type !== "toolCall") continue;
 							const identity = callIdentity(event.message, block.id);
-							const key = streamEntryKeysByIndex.get(contentIndex) ?? allocateEntryKey(block.id);
+							const key = tracking.streamEntryKeysByIndex.get(contentIndex) ?? allocateEntryKey(block.id);
 							bindCallEntryKey(block, block.id, key);
-							queueExecutionKey(block.id, key);
-							if (identity) endedCallKeys.set(identity, key);
+							appendToGroup(tracking.queuedExecutionKeysByCallId, block.id, key);
+							if (identity) tracking.endedCallKeys.set(identity, key);
 							const existing = lookup(key);
 							// Bridge read metadata travels beside the message and can arrive first.
-							const readGroup = readTargets.has(block.id)
-								? readTargets.get(block.id)
+							const readGroup = tracking.readTargets.has(block.id)
+								? tracking.readTargets.get(block.id)
 								: existing?.args.__ompReadGroup;
 							const args =
 								readGroup !== undefined && !("__ompReadGroup" in block.arguments)
@@ -674,21 +652,21 @@ export const createToolsStore = () => {
 								});
 							}
 						}
-						streamEntryKeysByIndex.clear();
+						tracking.streamEntryKeysByIndex.clear();
 						break;
 					}
 					case "tool_execution_start": {
 						const key = takeExecutionKey(event.toolCallId, lookup);
 						if (!key) break;
-						latestEntryKeyByCallId.set(event.toolCallId, key);
-						runningEntryKeyByCallId.set(event.toolCallId, key);
+						tracking.latestEntryKeyByCallId.set(event.toolCallId, key);
+						tracking.runningEntryKeyByCallId.set(event.toolCallId, key);
 						const existing = lookup(key);
 						const existingArgs = existing?.args;
 						put(key, {
 							toolName: event.toolName,
 							intent: event.intent,
-							args: readTargets.has(event.toolCallId)
-								? { ...event.args, __ompReadGroup: readTargets.get(event.toolCallId) }
+							args: tracking.readTargets.has(event.toolCallId)
+								? { ...event.args, __ompReadGroup: tracking.readTargets.get(event.toolCallId) }
 								: existingArgs && "__ompReadGroup" in existingArgs
 									? { ...event.args, __ompReadGroup: existingArgs.__ompReadGroup }
 									: event.args,
@@ -700,24 +678,26 @@ export const createToolsStore = () => {
 							startTime: existing?.status === "running" ? existing.startTime : Date.now(),
 							endTime: null,
 						});
-						readTargets.delete(event.toolCallId);
+						tracking.readTargets.delete(event.toolCallId);
 						break;
 					}
 					case "tool_execution_update": {
 						const key =
-							runningEntryKeyByCallId.get(event.toolCallId) ?? latestEntryKeyByCallId.get(event.toolCallId);
+							tracking.runningEntryKeyByCallId.get(event.toolCallId) ??
+							tracking.latestEntryKeyByCallId.get(event.toolCallId);
 						const status = key ? lookup(key)?.status : undefined;
 						if (key && (status === "running" || status === "pending")) {
 							partials ??= new Map(state.partialResults);
 							partials.set(key, event.partialResult);
-							writtenAt.set(key, revision);
+							tracking.writtenAt.set(key, revision);
 							wrote = true;
 						}
 						break;
 					}
 					case "tool_execution_end": {
 						const key =
-							runningEntryKeyByCallId.get(event.toolCallId) ?? latestEntryKeyByCallId.get(event.toolCallId);
+							tracking.runningEntryKeyByCallId.get(event.toolCallId) ??
+							tracking.latestEntryKeyByCallId.get(event.toolCallId);
 						const existing = key ? lookup(key) : undefined;
 						// A settled call keeps its result and its end time: this end is late or a replay.
 						if (key && existing && existing.status !== "done" && existing.status !== "error") {
@@ -728,9 +708,9 @@ export const createToolsStore = () => {
 								isError: event.isError ?? false,
 								endTime: Date.now(),
 							});
-							queueUncommittedKey(event.toolCallId, key);
+							appendToGroup(tracking.uncommittedKeysByCallId, event.toolCallId, key);
 						}
-						runningEntryKeyByCallId.delete(event.toolCallId);
+						tracking.runningEntryKeyByCallId.delete(event.toolCallId);
 						break;
 					}
 					case "agent_end": {
@@ -743,7 +723,7 @@ export const createToolsStore = () => {
 						for (let index = committed.length - 1; index >= 0; index--) {
 							const message = committed[index];
 							if (message?.role !== "toolResult" || !message.toolCallId) continue;
-							const key = uncommittedKeysByCallId.get(message.toolCallId)?.pop();
+							const key = tracking.uncommittedKeysByCallId.get(message.toolCallId)?.pop();
 							const entry = key ? finished.get(key) : undefined;
 							if (
 								!key ||
@@ -759,7 +739,7 @@ export const createToolsStore = () => {
 							});
 							finishedChanged = true;
 						}
-						uncommittedKeysByCallId = new Map();
+						tracking.uncommittedKeysByCallId = new Map();
 						// The run is over for good, so none of its calls executes any more. One whose end event never
 						// reached this store (frames lost while its tab was out of view) settles from the result the run
 						// committed, else as `aborted`, as a history rebuild settles an unanswered call: its card would
@@ -781,9 +761,9 @@ export const createToolsStore = () => {
 											}
 										: { ...entry, status: "aborted", endTime: Date.now() },
 								);
-								runningEntryKeyByCallId.delete(callId);
+								tracking.runningEntryKeyByCallId.delete(callId);
 							}
-							queuedExecutionKeysByCallId = new Map();
+							tracking.queuedExecutionKeysByCallId = new Map();
 						}
 						const current = partials ?? state.partialResults;
 						if (current.size > 0) {
@@ -806,7 +786,7 @@ export const createToolsStore = () => {
 			});
 		},
 		reset: () => {
-			resetEntryKeyTracking();
+			tracking = newEntryTracking();
 			const state = get();
 			set({
 				finishedTools: new Map(),

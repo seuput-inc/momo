@@ -65,6 +65,8 @@ export const ItemsV2RequestSchema = z.discriminatedUnion("action", [
 	}),
 	/** What the workers of a bot's items in progress do now (#109): read from their host each time, never cached. */
 	z.strictObject({ protocol, action: z.literal("itemsLive"), bot: key }),
+	/** Host-authoritative bot Home snapshot (workers + live activity + routines + identity) (#140). */
+	z.strictObject({ protocol, action: z.literal("botHome"), bot: key }),
 	z.strictObject({
 		protocol,
 		action: z.literal("itemsPage"),
@@ -188,6 +190,14 @@ export type ListedBotsState = Omit<BotsState, "items" | "remote"> & {
 const isClosed = (row: { status: string }) => row.status === "done" || row.status === "canceled";
 const open = summary.check(z.refine(r => !isClosed(r)));
 const counts = z.record(key, z.strictObject({ openCount: nat, closedTotal: nat, archiveRevision: nat }));
+const workerLive = z.object({
+	tool: optionalText,
+	detail: optionalText,
+	phase: optionalText,
+	model: optionalText,
+	progress: optionalText,
+	elapsed: z.optional(nat),
+});
 const worker = z.object({
 	session: text,
 	device: optionalText,
@@ -196,9 +206,14 @@ const worker = z.object({
 	title: text,
 	cwd: text,
 	branch: z.nullable(text),
+	worktree: z.optional(z.nullable(text)),
 	since: text,
 	state: z.enum(["working", "idle", "closed"]),
 	tabId: optionalText,
+	itemId: optionalText,
+	itemNumber: z.optional(number),
+	itemTitle: optionalText,
+	live: z.optional(workerLive),
 });
 const bot = z.object({
 	id: key,
@@ -313,6 +328,37 @@ const reply = {
 			}),
 		),
 	}),
+	botHome: z.strictObject({
+		...meta,
+		bot: key,
+		workers: z.array(worker),
+		live: z.array(
+			z.strictObject({
+				item: key,
+				session: optionalText,
+				tool: optionalText,
+				detail: optionalText,
+				phase: optionalText,
+				model: optionalText,
+				progress: optionalText,
+				elapsed: z.optional(nat),
+			}),
+		),
+		routines: z.array(
+			z.strictObject({
+				id: key,
+				name: text,
+				state: z.enum(["failed", "running", "paused", "scheduled"]),
+				next: z.nullable(text),
+				own: z.nullable(z.enum(["lookAround", "tidy"])),
+			}),
+		),
+		identity: z.strictObject({
+			specialty: z.optional(z.nullable(text)),
+			soulExists: z.boolean(),
+			memoryExists: z.boolean(),
+		}),
+	}),
 	itemsPage: z.strictObject({
 		...meta,
 		closed: z.array(summary.check(z.refine(isClosed))).check(z.maxLength(50)),
@@ -354,6 +400,8 @@ export function parseItemsV2Reply<R extends ItemsV2Request>(request: R, raw: unk
 			(typeof request.id === "string" ? result.item.id : result.item.number) !== request.id)
 	)
 		throw new Error("Item detail scope mismatch");
+	if ("bot" in result && "routines" in result && (request.action !== "botHome" || result.bot !== request.bot))
+		throw new Error("Bot home scope mismatch");
 	return result as ItemsV2Reply<R>;
 }
 
@@ -363,7 +411,6 @@ const legacyShare = z.object({
 	state: z.object({
 		bots: z.array(
 			z.omit(bot, {
-				workers: true,
 				launch: true,
 				skillProjects: true,
 				hostMcp: true,
@@ -456,6 +503,38 @@ export function projectLegacyItemsV2<R extends ItemsV2Request>(r: R, raw: unknow
 	} else if (r.action === "itemsLive") {
 		// A previous host says nothing of what its workers do now; the rows keep their word.
 		value = { ...flags, live: [] };
+	} else if (r.action === "botHome") {
+		const found = bots.find(b => b.id === r.bot);
+		if (!found) throw new Error("Bot not found");
+		const bySession = new Map<string, { id: string; number: number; title: string }>();
+		for (const row of items) {
+			if (row.bot !== r.bot) continue;
+			for (const l of row.links) {
+				if (l.kind !== "session") continue;
+				const prev = bySession.get(l.ref);
+				if (!prev || row.number > prev.number)
+					bySession.set(l.ref, { id: row.id, number: row.number, title: row.title });
+			}
+		}
+		const workers = (found.workers ?? []).map(w => {
+			const linked = bySession.get(w.session) ?? (w.tabId ? bySession.get(w.tabId) : undefined);
+			return linked
+				? {
+						...w,
+						itemId: w.itemId ?? linked.id,
+						itemNumber: w.itemNumber ?? linked.number,
+						itemTitle: w.itemTitle ?? linked.title,
+					}
+				: w;
+		});
+		value = {
+			...flags,
+			bot: r.bot,
+			workers,
+			live: [],
+			routines: [],
+			identity: { specialty: found.specialty ?? null, soulExists: false, memoryExists: false },
+		};
 	} else if (r.action === "itemsPage") {
 		if (!bots.some(b => b.id === r.id)) throw new Error("Bot not found");
 		const filtered = items.filter(i => i.bot === r.id && isClosed(i)).map(summarize);

@@ -8,9 +8,7 @@ import { usageViewKo } from "./usage-view";
 export const ko: Record<string, string> = {
 	"tabs.scrollPrevious": "이전 탭 보기",
 	"tabs.scrollNext": "다음 탭 보기",
-	"accounts.rotation.onLimit": "자동 한도 순환",
-	"accounts.rotation.onLimitHint":
-		"계정 한도에 도달하면 같은 프로바이더와 엔드포인트에서 잔여 한도가 가장 많은 계정으로 전환해요.",
+	"accounts.rotation.label": "계정 순환",
 	"accounts.rotation.active": "현재 탭에서 사용 중",
 	"accounts.rotation.next": "다음 계정: {label}",
 	"accounts.rotation.cooldown": "{time}까지 한도 제한",
@@ -5098,15 +5096,10 @@ export const ko: Record<string, string> = {
 	// Settings › Models & providers: account rotation (providers/RotationModeControl.tsx)
 	"providers.rotation.label": "OMP 프로필 내 로그인 계정 순환",
 	"providers.rotation.quota": "한도 순환",
-	"providers.rotation.even": "균등 순환",
-	"providers.rotation.quotaDesc":
-		"곧 초기화되는 한도부터 먼저 써요. 다른 계정이 확실히 더 낫다면 다음 턴에 그 계정으로 옮겨요.",
-	"providers.rotation.evenDesc":
-		"새 세션마다 계정을 번갈아 써서 사용량을 고르게 나눠요. 세션은 한도에 닿을 때까지 쓰던 계정을 계속 쓰고, 한도에 닿은 계정은 건너뛰어요.",
-	"providers.rotation.hint": "로그인한 계정이 두 개 이상인 프로바이더에 적용돼요.",
+	"providers.rotation.drain": "소진 순환",
 	"providers.rotation.host": "{name}에서 실행되는 세션이 이 설정을 따라요.",
 	"providers.rotation.evenUnavailable":
-		"이 omp 버전에서는 균등 순환을 쓸 수 없어요. Momo가 omp를 직접 최신으로 유지해요.",
+		"이 omp 버전에서는 소진 순환을 쓸 수 없어요. Momo가 omp를 직접 최신으로 유지해요.",
 	"providers.rotation.loadFailed": "계정 순환 설정을 읽지 못했어요",
 	"providers.rotation.saveFailed": "계정 순환 방식을 바꾸지 못했어요",
 
@@ -8171,9 +8164,6 @@ export const ko: Record<string, string> = {
 		"선택한 모델은 이 세션에만 적용돼요. 새 세션은 기본 역할 모델로 시작해요(설정 › 모델 및 계정 › 모델 역할).",
 	"modelPicker.keys.move": "이동",
 	"modelPicker.keys.pick": "선택",
-	"modelPicker.account.label": "계정",
-	"modelPicker.account.auto": "자동",
-	"modelPicker.account.autoHint": "자동은 사용량이 가장 많이 남은 계정에서 모델을 실행해요.",
 	"modelPicker.manageProviders": "프로바이더 관리",
 	"providerCfg.protocol.openai-completions": "OpenAI 호환 (Chat Completions)",
 	"providerCfg.protocol.openai-responses": "OpenAI Responses API",

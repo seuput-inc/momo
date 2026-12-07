@@ -2,9 +2,10 @@ import { FolderOpen } from "lucide-react";
 import { cx, resultDetails, resultText } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
 import { GLOB_PREVIEW_PATHS, PREVIEW_SCROLL_MD } from "../../../lib/preview";
-import { asArray, asNumber, asRecord, asString } from "../../../lib/wire-value";
 import { PathLink } from "../media/PathLink";
 import type { ToolRendererProps } from "../ToolCard";
+import { ToolSurface } from "./ToolTextPreview";
+import { asNumber, asRecord, asString, asStringArray, effectiveResult, firstNonEmpty, ToolHeader } from "./tool-frame";
 
 const MAX_PATHS = GLOB_PREVIEW_PATHS;
 
@@ -16,10 +17,11 @@ const MAX_PATHS = GLOB_PREVIEW_PATHS;
  * (`GlobToolDetails`): an empty timed-out scan is "incomplete", never "no
  * files", and a cut list names why (result limit, line/size limit).
  */
-export function GlobRenderer({ args, result, isPartial, partialResult, livePreview }: ToolRendererProps) {
+export function GlobRenderer(props: ToolRendererProps) {
+	const { args, isPartial, livePreview } = props;
 	const t = useT();
-	const pattern = typeof args.path === "string" ? args.path : typeof args.pattern === "string" ? args.pattern : "";
-	const effective = isPartial ? partialResult : result;
+	const pattern = firstNonEmpty(args, "path", "pattern") ?? "";
+	const effective = effectiveResult(props);
 	const details = resultDetails(effective);
 	const listedPaths = Array.isArray(details?.files) ? details.files.map(String) : null;
 	const totalCount = asNumber(details?.fileCount) ?? listedPaths?.length;
@@ -44,7 +46,7 @@ export function GlobRenderer({ args, result, isPartial, partialResult, livePrevi
 		reasons.push(t(truncation.truncatedBy === "lines" ? "tools.glob.lineLimit" : "tools.glob.sizeLimit"));
 	const artifactId = asString(truncation?.artifactId);
 	if (artifactId) reasons.push(`artifact://${artifactId}`);
-	const missingPaths = asArray(details?.missingPaths).filter((entry): entry is string => typeof entry === "string");
+	const missingPaths = asStringArray(details?.missingPaths);
 	const settled = !isPartial && details != null;
 	const emptyIncomplete = settled && totalCount === 0 && (timedOut || truncated);
 	const count = totalCount ?? paths.length;
@@ -52,36 +54,31 @@ export function GlobRenderer({ args, result, isPartial, partialResult, livePrevi
 	return (
 		<div className={livePreview ? "omp-tool-results flex flex-col gap-1" : "flex flex-col gap-1"}>
 			{!livePreview && (
-				<div className="flex items-center gap-1.5 font-mono text-omp-sm">
-					<FolderOpen className="size-(--sc-icon-sm) shrink-0 text-[var(--sc-text-subtle)]" />
-					<span className="truncate text-[var(--sc-text)]">{pattern}</span>
-					<span className="ml-auto flex shrink-0 items-center gap-1.5 text-omp-xs text-[var(--sc-text-subtle)]">
+				<ToolHeader>
+					<FolderOpen className="size-(--sc-icon-sm) shrink-0 text-(--sc-text-subtle)" />
+					<span className="truncate text-(--sc-text)">{pattern}</span>
+					<span className="ml-auto flex shrink-0 items-center gap-1.5 text-omp-xs text-(--sc-text-subtle)">
 						{settled && (truncated || timedOut) && (
-							<span className="text-[var(--sc-warning)]">
+							<span className="text-(--sc-warning)">
 								{t(timedOut ? "tools.glob.timedOut" : "tools.grep.truncated")}
 							</span>
 						)}
 						<span>{isPartial ? t("tools.glob.matching") : t("tools.glob.paths", { count })}</span>
 					</span>
-				</div>
+				</ToolHeader>
 			)}
 			{paths.length > 0 && (
-				<div
-					className={cx(
-						"rounded bg-[var(--sc-surface-elevated)] px-2 py-1 font-mono text-omp-sm leading-[1.5]",
-						PREVIEW_SCROLL_MD,
-					)}
-				>
+				<ToolSurface className={cx("leading-[1.5]", PREVIEW_SCROLL_MD)}>
 					{paths.map((p, i) => (
 						<PathLink
 							key={i}
 							path={p.endsWith("/") ? p.slice(0, -1) : p}
-							className="w-full truncate whitespace-pre text-[var(--sc-text-muted)] transition-colors hover:bg-[var(--sc-selected)]/50"
+							className="w-full truncate whitespace-pre text-(--sc-text-muted) transition-colors hover:bg-(--sc-selected)/50"
 						>
-							{p.endsWith("/") ? <span className="text-[var(--sc-status-path)]">{p}</span> : p}
+							{p.endsWith("/") ? <span className="text-(--sc-status-path)">{p}</span> : p}
 						</PathLink>
 					))}
-				</div>
+				</ToolSurface>
 			)}
 			{emptyIncomplete && <div className="text-sc-sm text-(--sc-warning)">{t("tools.glob.incomplete")}</div>}
 			{settled && reasons.length > 0 && !emptyIncomplete && (

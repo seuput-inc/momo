@@ -17,10 +17,19 @@ use std::time::{Duration, Instant};
 
 use crate::heavy::Volumes;
 
+const MIB: u64 = 1024 * 1024;
 const GIB: u64 = 1024 * 1024 * 1024;
 /// Free space under which a running heavy command is stopped: what the system still needs to write its own files.
 pub const DANGER: u64 = 3 * GIB;
-/// How often the volumes are read.
+/// Single-tick swap surge while OS memory warning is active that pauses a heavy command before OOM/thrashing.
+const SWAP_SURGE_STEP_WARN: u64 = 256 * MIB;
+/// Single-tick swap surge that pauses a heavy command even before the OS warning level flips.
+const SWAP_SURGE_STEP_CRITICAL: u64 = 512 * MIB;
+/// Cumulative swap growth since command start while OS memory warning is active that pauses a heavy command.
+const SWAP_SURGE_TOTAL_WARN: u64 = GIB;
+/// How long critical memory/swap danger must persist before terminating a heavy command.
+pub const MEMORY_SUSTAIN: Duration = Duration::from_secs(30);
+/// How often the volumes and memory pressure are read.
 const EVERY: Duration = Duration::from_secs(5);
 /// How long a stopped command has between SIGTERM and SIGKILL (Windows ends the tree at once).
 pub const GRACE: Duration = Duration::from_secs(10);
@@ -37,10 +46,19 @@ pub fn gb(bytes: u64) -> String {
     }
 }
 
-/// The volumes' watch for one running command; ends when dropped.
+/// Optional pause/resume hooks for a running heavy child process group (Unix `SIGSTOP`/`SIGCONT`; Windows leaves
+/// this `None` and warns before terminating on sustained danger).
+pub struct PauseControl {
+    pub pause: Box<dyn FnMut() + Send>,
+    pub resume: Box<dyn FnMut() + Send>,
+}
+
+/// The volumes and memory/swap watch for one running command; ends when dropped.
 pub struct Watch {
     stop: Arc<AtomicBool>,
     stopped_for_disk: Arc<AtomicBool>,
+    stopped_for_memory: Arc<AtomicBool>,
+    paused: Arc<AtomicBool>,
     handle: Option<JoinHandle<()>>,
 }
 
@@ -54,23 +72,65 @@ impl Watch {
         say: impl Fn(&str) + Send + 'static,
         stop_command: Option<Box<dyn FnOnce() + Send>>,
     ) -> Watch {
+        Self::start_inner(volumes, every, MEMORY_SUSTAIN, say, stop_command, None)
+    }
+
+    /// Like [`Watch::start`], also pausing and resuming a heavy child process group on critical RAM / swap surges.
+    pub fn start_with_pause(
+        volumes: Volumes,
+        every: Option<Duration>,
+        say: impl Fn(&str) + Send + 'static,
+        stop_command: Option<Box<dyn FnOnce() + Send>>,
+        pause_control: Option<PauseControl>,
+    ) -> Watch {
+        Self::start_inner(
+            volumes,
+            every,
+            MEMORY_SUSTAIN,
+            say,
+            stop_command,
+            pause_control,
+        )
+    }
+
+    fn start_inner(
+        volumes: Volumes,
+        every: Option<Duration>,
+        memory_sustain: Duration,
+        say: impl Fn(&str) + Send + 'static,
+        stop_command: Option<Box<dyn FnOnce() + Send>>,
+        pause_control: Option<PauseControl>,
+    ) -> Watch {
         let stop = Arc::new(AtomicBool::new(false));
         let stopped_for_disk = Arc::new(AtomicBool::new(false));
-        let (stop_flag, stopped) = (stop.clone(), stopped_for_disk.clone());
+        let stopped_for_memory = Arc::new(AtomicBool::new(false));
+        let paused_flag = Arc::new(AtomicBool::new(false));
+        let (stop_flag, stopped, stopped_mem, paused_out) = (
+            stop.clone(),
+            stopped_for_disk.clone(),
+            stopped_for_memory.clone(),
+            paused_flag.clone(),
+        );
         let every = every.unwrap_or(EVERY);
+        let begun = Instant::now();
+        let first: Vec<(String, u64)> = volumes
+            .read()
+            .into_iter()
+            .map(|d| (d.path, d.free))
+            .collect();
+        let mut prev_pressure = volumes.read_pressure();
+        let mut start_swap = prev_pressure.map_or(0, |p| p.swap);
         let handle = std::thread::spawn(move || {
-            let begun = Instant::now();
             let danger = volumes.danger;
-            let first: Vec<(String, u64)> = volumes
-                .read()
-                .into_iter()
-                .map(|d| (d.path, d.free))
-                .collect();
             let mut previous: Vec<(String, u64, Instant)> =
                 first.iter().map(|(p, f)| (p.clone(), *f, begun)).collect();
             let mut low: Vec<String> = Vec::new();
             let mut stop_command = stop_command;
+            let mut pause_control = pause_control;
             let mut warned_danger = false;
+            let mut warned_memory_danger = false;
+            let mut paused = false;
+            let mut danger_since: Option<Instant> = None;
             while !stop_flag.load(Ordering::Relaxed) {
                 let wake = Instant::now() + every;
                 while Instant::now() < wake && !stop_flag.load(Ordering::Relaxed) {
@@ -110,6 +170,8 @@ impl Watch {
                     } else if disk.free < danger {
                         if let Some(stop_now) = stop_command.take() {
                             stopped.store(true, Ordering::Relaxed);
+                            paused = false;
+                            paused_out.store(false, Ordering::Relaxed);
                             say(&format!(
                                 "stopping the command: {} left on {} (under {}), {pace}; its log and results stay",
                                 gb(disk.free),
@@ -133,17 +195,116 @@ impl Watch {
                     previous.retain(|(p, ..)| *p != disk.path);
                     previous.push((disk.path, disk.free, now));
                 }
+                if let Some(current) = volumes.read_pressure() {
+                    let prev_swap = prev_pressure.map_or(current.swap, |p| p.swap);
+                    let swap_step = current.swap.saturating_sub(prev_swap);
+                    let swap_total = current.swap.saturating_sub(start_swap);
+                    let swap_surge = swap_step >= SWAP_SURGE_STEP_CRITICAL
+                        || (current.warning
+                            && (swap_step >= SWAP_SURGE_STEP_WARN
+                                || swap_total >= SWAP_SURGE_TOTAL_WARN));
+                    let memory_danger = current.critical || swap_surge;
+                    if memory_danger {
+                        let since = *danger_since.get_or_insert(now);
+                        let why = if current.critical && swap_surge {
+                            format!(
+                                "critical memory pressure with swap surge (+{}, {} free)",
+                                gb(swap_step.max(swap_total)),
+                                gb(current.available_bytes)
+                            )
+                        } else if current.critical {
+                            format!(
+                                "critical memory pressure ({} free)",
+                                gb(current.available_bytes)
+                            )
+                        } else {
+                            format!(
+                                "swap surge (+{} in step, +{} since start, {} free)",
+                                gb(swap_step),
+                                gb(swap_total),
+                                gb(current.available_bytes)
+                            )
+                        };
+                        if !paused {
+                            if let Some(control) = pause_control.as_mut() {
+                                (control.pause)();
+                                paused = true;
+                                paused_out.store(true, Ordering::Relaxed);
+                                say(&format!(
+                                    "pausing heavy command ({why}); will resume when memory pressure eases"
+                                ));
+                            } else if !warned_memory_danger {
+                                warned_memory_danger = true;
+                                say(&format!(
+                                    "memory danger while running ({why}); will stop if pressure persists"
+                                ));
+                            }
+                        }
+                        if now.duration_since(since) >= memory_sustain {
+                            if let Some(stop_now) = stop_command.take() {
+                                stopped_mem.store(true, Ordering::Relaxed);
+                                paused = false;
+                                paused_out.store(false, Ordering::Relaxed);
+                                say(&format!(
+                                    "stopping the command: sustained {why} for {}s; its log and results stay",
+                                    memory_sustain.as_secs()
+                                ));
+                                std::thread::spawn(stop_now);
+                            } else if !warned_memory_danger {
+                                warned_memory_danger = true;
+                                say(&format!(
+                                    "sustained {why}: stop the heavy command holding this slot now"
+                                ));
+                            }
+                        }
+                    } else {
+                        danger_since = None;
+                        warned_memory_danger = false;
+                        if paused {
+                            if let Some(control) = pause_control.as_mut() {
+                                (control.resume)();
+                            }
+                            paused = false;
+                            paused_out.store(false, Ordering::Relaxed);
+                            start_swap = current.swap;
+                            say(&format!(
+                                "resuming heavy command: memory pressure eased ({} free)",
+                                gb(current.available_bytes)
+                            ));
+                        }
+                    }
+                    prev_pressure = Some(current);
+                }
+            }
+            // Never leave a paused child frozen if the watch ends before a stop took over.
+            if paused
+                && !stopped_mem.load(Ordering::Relaxed)
+                && !stopped.load(Ordering::Relaxed)
+                && let Some(control) = pause_control.as_mut()
+            {
+                (control.resume)();
+                paused_out.store(false, Ordering::Relaxed);
             }
         });
         Watch {
             stop,
             stopped_for_disk,
+            stopped_for_memory,
+            paused: paused_flag,
             handle: Some(handle),
         }
     }
 
     pub fn stopped_for_disk(&self) -> bool {
         self.stopped_for_disk.load(Ordering::Relaxed)
+    }
+
+    pub fn stopped_for_memory(&self) -> bool {
+        self.stopped_for_memory.load(Ordering::Relaxed)
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.paused.load(Ordering::Relaxed)
     }
 }
 
@@ -312,5 +473,236 @@ mod tests {
             lines.iter().filter(|l| l.starts_with("disk low")).count(),
             1
         );
+    }
+
+    #[test]
+    fn critical_memory_pauses_then_resumes_when_pressure_eases() {
+        use crate::heavy::{Cpu, Pressure};
+        use std::sync::atomic::AtomicUsize;
+
+        let critical = Arc::new(AtomicBool::new(false));
+        let crit_probe = critical.clone();
+        let volumes = Volumes::of_work(&std::env::temp_dir(), &[], &|_| None)
+            .with_probe(Arc::new(|_| Some((Some(1), 100 * GIB, 500 * GIB))))
+            .with_pressure(Arc::new(move |_| {
+                let crit = crit_probe.load(Ordering::Relaxed);
+                Ok(Pressure {
+                    jobs: 2,
+                    available_bytes: if crit { 512 * MIB } else { 12 * GIB },
+                    total_bytes: 16 * GIB,
+                    cpu: Cpu::default(),
+                    critical: crit,
+                    warning: crit,
+                    swap: 0,
+                })
+            }));
+        let pauses = Arc::new(AtomicUsize::new(0));
+        let resumes = Arc::new(AtomicUsize::new(0));
+        let stopped = Arc::new(AtomicBool::new(false));
+        let said = Arc::new(Mutex::new(Vec::<String>::new()));
+        let (p2, r2, s2, said2) = (
+            pauses.clone(),
+            resumes.clone(),
+            stopped.clone(),
+            said.clone(),
+        );
+        let watch = Watch::start_inner(
+            volumes,
+            Some(Duration::from_millis(15)),
+            Duration::from_secs(10),
+            move |line| said2.lock().unwrap().push(line.to_string()),
+            Some(Box::new(move || s2.store(true, Ordering::Relaxed))),
+            Some(PauseControl {
+                pause: Box::new(move || {
+                    p2.fetch_add(1, Ordering::Relaxed);
+                }),
+                resume: Box::new(move || {
+                    r2.fetch_add(1, Ordering::Relaxed);
+                }),
+            }),
+        );
+        let wait_for = |cond: &dyn Fn() -> bool| {
+            let until = Instant::now() + Duration::from_secs(5);
+            while !cond() && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+
+        critical.store(true, Ordering::Relaxed);
+        wait_for(&|| pauses.load(Ordering::Relaxed) == 1);
+        assert!(watch.is_paused());
+        assert!(!stopped.load(Ordering::Relaxed));
+
+        critical.store(false, Ordering::Relaxed);
+        wait_for(&|| resumes.load(Ordering::Relaxed) == 1);
+        assert!(!watch.is_paused());
+        assert!(!stopped.load(Ordering::Relaxed));
+        assert!(!watch.stopped_for_memory());
+        let lines = said.lock().unwrap().clone();
+        assert!(lines.iter().any(|l| l.starts_with("pausing heavy command")));
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.starts_with("resuming heavy command"))
+        );
+    }
+
+    #[test]
+    fn swap_surge_pauses_and_sustained_danger_stops_the_command() {
+        use crate::heavy::{Cpu, Pressure};
+        use std::sync::atomic::AtomicUsize;
+
+        let swap = Arc::new(AtomicU64::new(0));
+        let warning = Arc::new(AtomicBool::new(false));
+        let (swap_probe, warn_probe) = (swap.clone(), warning.clone());
+        let volumes = Volumes::of_work(&std::env::temp_dir(), &[], &|_| None)
+            .with_probe(Arc::new(|_| Some((Some(1), 100 * GIB, 500 * GIB))))
+            .with_pressure(Arc::new(move |_| {
+                Ok(Pressure {
+                    jobs: 1,
+                    available_bytes: 2 * GIB,
+                    total_bytes: 16 * GIB,
+                    cpu: Cpu::default(),
+                    critical: false,
+                    warning: warn_probe.load(Ordering::Relaxed),
+                    swap: swap_probe.load(Ordering::Relaxed),
+                })
+            }));
+        let pauses = Arc::new(AtomicUsize::new(0));
+        let stopped = Arc::new(AtomicBool::new(false));
+        let (p2, s2) = (pauses.clone(), stopped.clone());
+        let watch = Watch::start_inner(
+            volumes,
+            Some(Duration::from_millis(15)),
+            Duration::from_millis(60),
+            |_| {},
+            Some(Box::new(move || s2.store(true, Ordering::Relaxed))),
+            Some(PauseControl {
+                pause: Box::new(move || {
+                    p2.fetch_add(1, Ordering::Relaxed);
+                }),
+                resume: Box::new(|| {}),
+            }),
+        );
+        let wait_for = |cond: &dyn Fn() -> bool| {
+            let until = Instant::now() + Duration::from_secs(5);
+            while !cond() && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+
+        warning.store(true, Ordering::Relaxed);
+        // Sustained >1 GiB cumulative swap growth under warning triggers pause then stop.
+        swap.store(2 * GIB, Ordering::Relaxed);
+        wait_for(&|| pauses.load(Ordering::Relaxed) >= 1);
+        wait_for(&|| stopped.load(Ordering::Relaxed));
+        assert!(stopped.load(Ordering::Relaxed));
+        assert!(watch.stopped_for_memory());
+        assert!(!watch.stopped_for_disk());
+    }
+
+    #[test]
+    fn fallback_without_pause_control_warns_then_stops_on_sustained_critical() {
+        use crate::heavy::{Cpu, Pressure};
+
+        let volumes = Volumes::of_work(&std::env::temp_dir(), &[], &|_| None)
+            .with_probe(Arc::new(|_| Some((Some(1), 100 * GIB, 500 * GIB))))
+            .with_pressure(Arc::new(|_| {
+                Ok(Pressure {
+                    jobs: 1,
+                    available_bytes: 256 * MIB,
+                    total_bytes: 16 * GIB,
+                    cpu: Cpu::default(),
+                    critical: true,
+                    warning: true,
+                    swap: 0,
+                })
+            }));
+        let said = Arc::new(Mutex::new(Vec::<String>::new()));
+        let stopped = Arc::new(AtomicBool::new(false));
+        let (said2, stopped2) = (said.clone(), stopped.clone());
+        let watch = Watch::start_inner(
+            volumes,
+            Some(Duration::from_millis(15)),
+            Duration::from_millis(60),
+            move |line| said2.lock().unwrap().push(line.to_string()),
+            Some(Box::new(move || stopped2.store(true, Ordering::Relaxed))),
+            None,
+        );
+        let until = Instant::now() + Duration::from_secs(5);
+        while !stopped.load(Ordering::Relaxed) && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(stopped.load(Ordering::Relaxed));
+        assert!(watch.stopped_for_memory());
+        let lines = said.lock().unwrap().clone();
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.starts_with("memory danger while running"))
+        );
+        assert!(lines.iter().any(|l| l.starts_with("stopping the command:")));
+    }
+
+    #[test]
+    fn dropping_watch_while_paused_resumes_the_child() {
+        use crate::heavy::{Cpu, Pressure};
+        use std::sync::atomic::AtomicUsize;
+
+        let volumes = Volumes::of_work(&std::env::temp_dir(), &[], &|_| None)
+            .with_probe(Arc::new(|_| Some((Some(1), 100 * GIB, 500 * GIB))))
+            .with_pressure(Arc::new(|_| {
+                Ok(Pressure {
+                    jobs: 1,
+                    available_bytes: 256 * MIB,
+                    total_bytes: 16 * GIB,
+                    cpu: Cpu::default(),
+                    critical: true,
+                    warning: true,
+                    swap: 0,
+                })
+            }));
+        let pauses = Arc::new(AtomicUsize::new(0));
+        let resumes = Arc::new(AtomicUsize::new(0));
+        let (p2, r2) = (pauses.clone(), resumes.clone());
+        let watch = Watch::start_inner(
+            volumes,
+            Some(Duration::from_millis(15)),
+            Duration::from_secs(60),
+            |_| {},
+            None,
+            Some(PauseControl {
+                pause: Box::new(move || {
+                    p2.fetch_add(1, Ordering::Relaxed);
+                }),
+                resume: Box::new(move || {
+                    r2.fetch_add(1, Ordering::Relaxed);
+                }),
+            }),
+        );
+        let until = Instant::now() + Duration::from_secs(5);
+        while pauses.load(Ordering::Relaxed) == 0 && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(watch.is_paused());
+        drop(watch);
+        assert_eq!(resumes.load(Ordering::Relaxed), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_process_group_sigstop_and_sigcont_work_cleanly() {
+        let mut cmd = std::process::Command::new("sleep");
+        cmd.arg("30");
+        crate::sys::child_defaults(&mut cmd, true);
+        let mut child = cmd.spawn().unwrap();
+        let pid = child.id();
+        crate::sys::signal_group(pid, libc::SIGSTOP);
+        std::thread::sleep(Duration::from_millis(30));
+        assert!(crate::sys::alive(pid));
+        crate::sys::signal_group(pid, libc::SIGTERM);
+        crate::sys::signal_group(pid, libc::SIGCONT);
+        let status = child.wait().unwrap();
+        assert!(!status.success());
     }
 }

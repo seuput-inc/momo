@@ -26,7 +26,7 @@ import { translate } from "../../../lib/i18n";
 import { useBotsStore } from "../../../stores/bots";
 import { queryItems } from "../../../stores/item-query";
 import { toast, toastError, useToastStore } from "../../../stores/toast";
-import type { AnswerReview } from "../inbox-answers";
+import type { AnswerReceipt, AnswerReview } from "../inbox-answers";
 import type { DecisionAnswer } from "./item-model";
 
 export interface PendingComment {
@@ -76,6 +76,11 @@ function setPending(item: string, change: (list: PendingComment[]) => PendingCom
 	useItemsUi.setState(state => ({ pending: { ...state.pending, [item]: change(state.pending[item] ?? []) } }));
 }
 
+/** Marks the comment `requestId` on its way to `item` failed (Retry and Discard) or sending again. */
+function setFailed(item: string, requestId: string, failed: boolean): void {
+	setPending(item, list => list.map(known => (known.requestId === requestId ? { ...known, failed } : known)));
+}
+
 type ItemTarget = Pick<Item, "device" | "bot" | "id">;
 
 export function itemUiKey(item: Pick<Item, "device" | "id">): string {
@@ -107,6 +112,7 @@ function clearAnsweredInboxDraft(item: ItemTarget, question: number): void {
 // receipt stay retryable until retry settles them via `itemReceipt` or a snapshot with `events` proves that exact
 // `requestId` was answered. Replacements keep `needs_you` + a new question id, preserving QuestionInbox's "changed"
 // banner and stale-draft receipts; mid-flight batch sends finish their own receipts.
+const unsettled = (receipt: AnswerReceipt) => receipt.outcome === "failed" || receipt.outcome === "unconfirmed";
 useBotsStore.subscribe(({ state }) => {
 	const { inboxDrafts, inboxReceipts, inboxSending } = useItemsUi.getState();
 	if (inboxSending || !inboxDrafts.length) return;
@@ -120,9 +126,7 @@ useBotsStore.subscribe(({ state }) => {
 	const remaining = inboxDrafts.filter(draft => {
 		const match = allItems.find(entry => entry.id === draft.itemId && entry.device === draft.device);
 		const retryable = inboxReceipts.some(
-			receipt =>
-				receipt.draft.requestId === draft.requestId &&
-				(receipt.outcome === "failed" || receipt.outcome === "unconfirmed"),
+			receipt => receipt.draft.requestId === draft.requestId && unsettled(receipt),
 		);
 		if (retryable) {
 			const confirmed = Boolean(
@@ -147,8 +151,7 @@ useBotsStore.subscribe(({ state }) => {
 		const nextReceipts =
 			confirmedRequestIds.size > 0
 				? inboxReceipts.map(receipt =>
-						confirmedRequestIds.has(receipt.draft.requestId) &&
-						(receipt.outcome === "failed" || receipt.outcome === "unconfirmed")
+						confirmedRequestIds.has(receipt.draft.requestId) && unsettled(receipt)
 							? { draft: receipt.draft, outcome: "sent" as const }
 							: receipt,
 					)
@@ -162,16 +165,11 @@ async function post(item: ItemTarget, entry: PendingComment): Promise<void> {
 	const device = item.device ?? null;
 	let replaced = false;
 	try {
-		const state =
-			entry.question === undefined
-				? await useBotsStore.getState().command({
-						action: "item",
-						device,
-						id: item.id,
-						comment: entry.text,
-						requestId: entry.requestId,
-					})
-				: await postItemAnswer(item, entry.question, entry.text, entry.requestId);
+		const state = await (entry.question === undefined
+			? useBotsStore
+					.getState()
+					.command({ action: "item", device, id: item.id, comment: entry.text, requestId: entry.requestId })
+			: postItemAnswer(item, entry.question, entry.text, entry.requestId));
 		replaced = state.refused === "question_changed";
 	} catch (error) {
 		const receipt = await queryItems(device, {
@@ -184,9 +182,7 @@ async function post(item: ItemTarget, entry: PendingComment): Promise<void> {
 		}).catch(() => undefined);
 		replaced = receipt?.outcome === "question_changed";
 		if (!replaced && receipt?.outcome !== "answered" && receipt?.outcome !== "commented") {
-			setPending(key, list =>
-				list.map(known => (known.requestId === entry.requestId ? { ...known, failed: true } : known)),
-			);
+			setFailed(key, entry.requestId, true);
 			toastError({ title: translate("bots.items.comment.failed"), error });
 			return;
 		}
@@ -217,7 +213,7 @@ export function retryComment(item: ItemTarget, requestId: string): void {
 	const key = itemUiKey(item);
 	const entry = useItemsUi.getState().pending[key]?.find(known => known.requestId === requestId);
 	if (!entry?.failed) return;
-	setPending(key, list => list.map(known => (known.requestId === requestId ? { ...known, failed: false } : known)));
+	setFailed(key, requestId, false);
 	void post(item, { ...entry, failed: false });
 }
 
@@ -262,21 +258,28 @@ function batchTitle({ device, ids, change }: Batch): string {
 		.join(" · ");
 }
 
+/** A toast about `batch`: its title names the move, `error` goes under it. */
+const batchNotice = (batch: Batch, message: string, error?: unknown, variant: "warning" | "error" = "warning") => ({
+	variant,
+	title: batchTitle(batch),
+	message,
+	detail: errorDetail(error),
+});
+
+/** The Retry notice still shown for the batch `id`. */
+const retryNotice = (id: string) =>
+	useToastStore.getState().toasts.find(entry => entry.action?.key === BATCH_KEY + id && !entry.exitingAt);
+
 function dismissRetry(id: string): void {
-	const notice = useToastStore
-		.getState()
-		.toasts.find(entry => entry.action?.key === BATCH_KEY + id && !entry.exitingAt);
+	const notice = retryNotice(id);
 	if (notice) useToastStore.getState().dismiss(notice.id);
 }
 
 function offerRetry(id: string, raw: string, batch: Batch, error?: unknown): void {
-	if (useToastStore.getState().toasts.some(entry => entry.action?.key === BATCH_KEY + id && !entry.exitingAt)) return;
+	if (retryNotice(id)) return;
 	const key = BATCH_KEY + id;
 	toast({
-		variant: "warning",
-		title: batchTitle(batch),
-		message: translate("bots.items.batch.unknown"),
-		detail: errorDetail(error),
+		...batchNotice(batch, translate("bots.items.batch.unknown"), error),
 		durationMs: Number.POSITIVE_INFINITY,
 		action: { key, label: translate("common.retry"), run: () => dispatchBatch(id, batch, raw) },
 		secondAction: {
@@ -341,17 +344,10 @@ async function dispatchBatch(id: string, batch: Batch, raw?: string): Promise<vo
 			refused = receipt.data.refused;
 			localStorage.removeItem(key);
 		}
-		if (refused)
-			toast({ variant: "warning", title: batchTitle(batch), message: translate("bots.items.batch.refused") });
+		if (refused) toast(batchNotice(batch, translate("bots.items.batch.refused")));
 	} catch (error) {
 		if (raw !== undefined) offerRetry(id, raw, batch, error);
-		else
-			toast({
-				variant: "warning",
-				title: batchTitle(batch),
-				message: translate("bots.items.batch.legacyUnknown"),
-				detail: errorDetail(error),
-			});
+		else toast(batchNotice(batch, translate("bots.items.batch.legacyUnknown"), error));
 	} finally {
 		sending.delete(id);
 	}
@@ -379,12 +375,7 @@ async function submitBatch(items: readonly ItemTarget[], change: ItemBatchChange
 		}
 		if (durable) localStorage.setItem(key, raw);
 	} catch (error) {
-		toast({
-			variant: "error",
-			title: batchTitle(batch),
-			message: translate("bots.items.batch.notSent"),
-			detail: errorDetail(error),
-		});
+		toast(batchNotice(batch, translate("bots.items.batch.notSent"), error, "error"));
 		return;
 	}
 	return dispatchBatch(requestId, batch, durable ? raw : undefined);

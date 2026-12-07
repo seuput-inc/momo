@@ -18,7 +18,7 @@ import { ACCOUNT_ROTATION_MODES, type AccountRotationMode } from "../../../../sh
 import { useT } from "../../../lib/i18n";
 import { useHostView } from "../../../stores/remote";
 import { toastError } from "../../../stores/toast";
-import { SegmentedChoice, SettingInfo, Spinner } from "../../common";
+import { SegmentedChoice, Spinner } from "../../common";
 import { useDeviceSetting } from "./provider-helpers";
 
 export function RotationModeControl({ device }: { device?: string }) {
@@ -41,7 +41,7 @@ export function RotationModeControl({ device }: { device?: string }) {
 	});
 	const mode = state?.mode ?? null;
 	const evenSupported = state?.evenSupported ?? null;
-	const available = (option: AccountRotationMode) => option !== "even" || evenSupported !== false;
+	const available = (option: AccountRotationMode) => option !== "drain" || evenSupported !== false;
 
 	const choose = (next: AccountRotationMode) => {
 		if (!mode || next === mode || saving || !available(next)) return;
@@ -54,7 +54,6 @@ export function RotationModeControl({ device }: { device?: string }) {
 				<span className="text-sc-md font-medium text-(--sc-text)" id={labelId}>
 					{t("providers.rotation.label")}
 				</span>
-				{mode && <SettingInfo text={`${t(`providers.rotation.${mode}Desc`)} ${t("providers.rotation.hint")}`} />}
 				<SegmentedChoice
 					aria-busy={saving || mode === null}
 					aria-labelledby={labelId}
