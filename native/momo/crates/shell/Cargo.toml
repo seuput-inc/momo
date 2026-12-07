@@ -1,6 +1,4 @@
-# Momo's shell: a CEF window host that Node's main process drives (PROTOCOL.md). A workspace root of its own,
-# excluded from `native/momo`'s: the core workspace, `bun run build:native`, `cargo test --workspace` and every
-# vitest run must never need the CEF archive or a C++ toolchain. `bun run build:shell` builds this one.
+# Shared shell library (`shell_core`) and rollback launcher (`momo-launcher`) used by `tauri-shell`.
 [workspace]
 resolver = "3"
 
@@ -12,23 +10,11 @@ rust-version = "1.95"
 license = "Apache-2.0"
 publish = false
 
-[features]
-default = ["cef-host"]
-cef-host = ["dep:cef", "dep:tray-icon"]
-
-# The pure parts (framing, ranges, paths, safeStorage, Local Storage) are the library, so `cargo test` runs them in a
-# test executable that never imports libcef.dll; the binary links CEF and has no tests of its own.
 [lib]
 name = "shell_core"
 path = "src/lib.rs"
 
-[[bin]]
-name = "momo-shell"
-path = "src/main.rs"
-test = false
-required-features = ["cef-host"]
-
-# The macOS bundle's CFBundleExecutable (`Contents/MacOS/Momo`): no CEF, only std and what the library needs. It execs
+# The macOS bundle's CFBundleExecutable (`Contents/MacOS/Momo`): only std and what the library needs. It spawns
 # `momo-shell` and watches the first start of a freshly installed version (launcher.rs). Windows builds a stub.
 [[bin]]
 name = "momo-launcher"
@@ -40,14 +26,7 @@ test = false
 name = "mac_alert"
 harness = false
 
-[build-dependencies]
-# Windows: the embedded manifest (supportedOS + PerMonitorV2 + long paths; without it CEF's GPU process crash-loops) and the icon.
-embed-resource = "3"
-
 [dependencies]
-# Default features off: `sandbox` would link CEF's sandbox library (the shell runs with no_sandbox, as Electron's
-# sandbox was off for the main window's helpers) and `resources` is for bundling tools we do not use.
-cef = { version = "=156.4.0", optional = true, default-features = false, features = ["build-util"] }
 serde = { version = "1", features = ["derive"] }
 # float_roundtrip: a number is read as its digits say, as the core's wire does (crates/core).
 serde_json = { version = "1", features = ["float_roundtrip"] }
@@ -66,8 +45,6 @@ pbkdf2 = { version = "0.13", default-features = false, features = ["hmac"] }
 sha1 = "0.11"
 aes = "0.9"
 cbc = { version = "0.2", features = ["alloc"] }
-# Only the CEF binary's tray uses it; the library the Tauri host links stays free of a second muda.
-tray-icon = { version = "0.26", optional = true }
 # wc.frame: the latest painted frame of an offscreen page as JPEG or PNG.
 jpeg-encoder = "0.7"
 png = "0.18"

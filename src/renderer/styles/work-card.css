@@ -1397,10 +1397,6 @@ html[data-shell="phone"] .omp-work-metric {
 	padding-inline: var(--sc-space-1-5);
 }
 
-html[data-shell="phone"] .omp-work-metric[data-work-finding="preview"] .omp-work-metric-label {
-	display: none;
-}
-
 html[data-shell="phone"] .omp-live-work-strip {
 	min-height: var(--sc-control-md);
 	padding-inline: var(--sc-space-1-5);
@@ -1431,10 +1427,13 @@ html[data-input="touch"] :is(.omp-work-verdict, .omp-work-verdict-more) {
 	min-height: var(--sc-row-touch);
 }
 
+/* Six chips wrap to two lines at 390 px. The lines sit 36 px apart, a reach each with none left over: a chip's ::after
+   grows from its padding box (26 px) by the 10 px it declares, 4 px past its border, and the 8 px row gap holds both
+   neighbours' 4 px. At 14 px the two lines stood 42 px apart and read as two separate rows. */
 html[data-shell="phone"][data-input="touch"] .omp-work-metrics {
-	gap: 14px;
-	--hit-gap-x: 14px;
-	--hit-gap-y: 14px;
+	gap: 8px 10px;
+	--hit-gap-x: 10px;
+	--hit-gap-y: 10px;
 }
 
 html[data-shell="phone"][data-input="touch"] .omp-work-facts {
@@ -1490,12 +1489,45 @@ html[data-shell="phone"][data-input="touch"] .omp-message-actions {
 	scrollbar-width: thin;
 }
 
-/* The local cover scrolls away from the fixed edge shadow. At the last column it covers the shadow again. */
+/* Lines that run on past the right edge fade into the surface there, and only then: the fade is as wide as the scroll
+   timeline says is left to scroll, and an output that fits has no timeline, so the mask stays at its 0 px rest. */
+@property --bash-edge-fade {
+	syntax: "<length>";
+	inherits: false;
+	initial-value: 0px;
+}
+
+@keyframes omp-bash-fade { /* motion-ok: on a scroll timeline, it repaints only on a sideways scroll */
+	from,
+	90% {
+		--bash-edge-fade: 1.5rem;
+	}
+	to {
+		--bash-edge-fade: 0px;
+	}
+}
+
 .omp-bash-output {
 	max-inline-size: 100%;
 	overflow-x: auto;
 	overscroll-behavior-inline: contain;
-	background:
-		linear-gradient(to left, var(--sc-surface-canvas) 40%, transparent) right / 1.5rem 100% local no-repeat,
-		linear-gradient(to left, var(--sc-line-strong), transparent) right / 0.75rem 100% scroll no-repeat;
+}
+
+@supports (animation-timeline: scroll()) {
+	.omp-bash-output {
+		mask-image: linear-gradient(to left, transparent, #000 var(--bash-edge-fade));
+		animation: omp-bash-fade linear both; /* motion-ok: scroll position, not time, drives the edge fade */
+		animation-timeline: scroll(self inline);
+	}
+}
+
+/* Without scroll timelines the edge keeps a shadow under the text, which a cover that scrolls with the lines hides at
+   the last column. It tapers to nothing at the top and bottom: a band of the full height read as a scrollbar track. */
+@supports not (animation-timeline: scroll()) {
+	.omp-bash-output {
+		background:
+			linear-gradient(to left, var(--sc-surface-canvas) 40%, transparent) right / 1.5rem 100% local no-repeat,
+			radial-gradient(farthest-side at 100% 50%, var(--sc-line-strong), transparent) right / 0.5rem 100% scroll
+			no-repeat;
+	}
 }
