@@ -140,6 +140,22 @@
 	color: var(--sc-diff-removed);
 	background: var(--sc-diff-removed-bg);
 }
+/* Each changed line is one band from edge to edge of its box, as a diff reads: a wash that ended with each line's
+   last character drew a ragged block per line. The code grows to its longest line so the bands also span a block that
+   scrolls sideways, and each band reaches through the <pre>'s side margin (CodeBlock.tsx `--sc-code-pad-x`). */
+.omp-code-block pre > code:has(> :is(.hljs-addition, .hljs-deletion)) {
+	display: inline-block;
+	min-width: 100%;
+	vertical-align: top;
+}
+.omp-code-block pre > code > :is(.hljs-addition, .hljs-deletion) {
+	display: inline-block;
+	box-sizing: content-box;
+	min-width: 100%;
+	margin-inline: calc(-1 * var(--sc-code-pad-x, 0px));
+	padding-inline: var(--sc-code-pad-x, 0px);
+	vertical-align: top;
+}
 /* Live thinking tail inherits the thinking body's typography — the reply
    tail's 14.5px would visibly outweigh promoted paragraphs inside the
    12px thinking block. */
