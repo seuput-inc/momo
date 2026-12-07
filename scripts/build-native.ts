@@ -62,6 +62,8 @@ export function sourceFiles(root = REPO_ROOT): string[] {
 		"scripts/cargo.ts",
 		"scripts/worker-budget.ts",
 		"resources/gui-bridge/wsl/probe-tools.sh",
+		"resources/gui-bridge/modes/a2ui-catalog.json",
+		"resources/gui-bridge/modes/a2ui-schema.json",
 		"resources/gui-bridge/modes/bot-section.json",
 		"resources/gui-bridge/modes/default-browser-section.json",
 		"resources/gui-bridge/turn-scope-policy.json",

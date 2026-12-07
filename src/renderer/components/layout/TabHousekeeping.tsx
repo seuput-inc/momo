@@ -13,6 +13,8 @@
  *   and with no row they could not find it again. A tab they never showed (an
  *   agent's background tab waiting for its first prompt) or one a split shows
  *   stays.
+ * - The top strip follows the sessions that exist (`stores/tab-strip-sync.ts`): a tab whose session was deleted
+ *   elsewhere leaves it, and a second tab of one session closes (or, still at work, stays hidden).
  */
 
 import { useEffect, useMemo, useRef } from "react";
@@ -20,11 +22,13 @@ import { splitTabIds } from "../../../shared/split-layout";
 import { useSessionList } from "../../hooks/use-session-list";
 import { useSwitchingTabs } from "../../hooks/use-session-switch";
 import { sessionHasContent } from "../../lib/session-title";
+import { tabKeepsWorking } from "../../lib/tab-close";
 import { type ComposerStore, useComposerStore } from "../../stores/composer";
 import { type MessagesStore, useMessagesStore } from "../../stores/messages";
 import { type QueueStore, useQueueStore } from "../../stores/queue";
 import { type SessionStore, useSessionStore } from "../../stores/session";
 import { sessionRuntimeStore } from "../../stores/session-runtime-context";
+import { startTabStripSync } from "../../stores/tab-strip-sync";
 import { isTabClosed, useTabsStore } from "../../stores/tabs";
 import { useUiStore } from "../../stores/ui";
 
@@ -53,6 +57,19 @@ export function TabHousekeeping({ confirmCloseMs = CONFIRM_CLOSE_MS }: { confirm
 	if (activeTabId) shownRef.current.add(activeTabId);
 	const sessionsById = useMemo(() => new Map(sessions.map(session => [session.id, session])), [sessions]);
 	const sessionsByPath = useMemo(() => new Map(sessions.map(session => [session.path, session])), [sessions]);
+
+	useEffect(
+		() =>
+			startTabStripSync(tabKeepsWorking, () => {
+				const session = useSessionStore.getState();
+				return {
+					activeTabId: useTabsStore.getState().activeTabId,
+					streaming: session.isStreaming,
+					compacting: session.isCompacting,
+				};
+			}),
+		[],
+	);
 
 	useEffect(() => {
 		if (!armedCloseTab) return;

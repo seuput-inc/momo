@@ -15,7 +15,8 @@ import { type AutoTitleSettings, titleSuppressedByEnv } from "../../resources/gu
 import type { DelegationMode } from "../../resources/gui-bridge/modes/delegation-contracts";
 import { JUDGE_ASSIST_SET } from "../../resources/gui-bridge/modes/judge-assist-contracts";
 import type { NextPromptSettings } from "../../resources/gui-bridge/modes/next-prompt-contracts";
-import type { UserProfile } from "../../resources/gui-bridge/modes/user-profile-contracts";
+import { replyLanguageInstruction } from "../../resources/gui-bridge/modes/reply-language-contracts";
+import { type UserProfile, userProfileInstruction } from "../../resources/gui-bridge/modes/user-profile-contracts";
 import type { PromptOriginEnv } from "../../resources/gui-bridge/prompt-origin-contracts";
 import type { AccountRotationMode } from "../shared/account-rotation";
 import type { AgentBrowser } from "../shared/default-browser";
@@ -933,6 +934,8 @@ export class SidecarManager extends EventEmitter {
 	#laneTold: { suggestions: boolean; shown: boolean } | null = null;
 	/** A {@link #tellLane} send is in flight. */
 	#laneTelling = false;
+	/** The person's sections the lane of a tab on another backend last accepted or was opened with (null: untold). */
+	#sectionsTold: string | null = null;
 	/** Who shows the tab now (`setShown`): the pool's windows, paired devices, views. */
 	readonly #shownBy = new Set<string>();
 	/**
@@ -1597,6 +1600,7 @@ export class SidecarManager extends EventEmitter {
 		// An OMP lane's bridge hears the suggestion switches; another backend's lane is told by `sidecar.open` below.
 		this.#laneTold = null;
 		this.#laneTelling = false;
+		this.#sectionsTold = null;
 		if (options.backend && options.backend.kind !== "omp") this.#openProcesses();
 		const tuning = { ...(options.startQueue ?? { startsAtOnce: 0 }), ...options.tuning };
 		this.#postOpen(
@@ -1625,6 +1629,7 @@ export class SidecarManager extends EventEmitter {
 					? { prefsFile: options.prefsFile }
 					: {}),
 				...(options.backend && options.backend.kind !== "omp" ? this.#laneSuggestions() : {}),
+				...(options.backend && options.backend.kind !== "omp" ? this.#laneSections() : {}),
 				...(this.#accountId ? { accountId: this.#accountId } : {}),
 				...(options.resumeHandle ? { resumeHandle: options.resumeHandle } : {}),
 				...(options.sessionTitle && options.backend && options.backend.kind !== "omp"
@@ -2150,6 +2155,7 @@ export class SidecarManager extends EventEmitter {
 		this.#agentLane = event.executionHost === "agent";
 		// A tab on another backend has no bridge to connect: its lane hears what changed since its open.
 		this.#tellLane();
+		this.#tellSections();
 		this.#recovered("spawned");
 		this.#startStep("spawned");
 		this.emit("spawned");
@@ -2408,7 +2414,7 @@ export class SidecarManager extends EventEmitter {
 	/**
 	 * Frames omp sent before a response went out first: it can be a snapshot (`get_state`, a transcript page, a
 	 * subagent's messages) that already holds them. The core's batch closed before the answer; `beforeResponse` tells
-	 * the listeners of a tab without a lane (`RemoteSidecar` emits it too).
+	 * the listeners of a tab without a lane (`CoreRemoteTab` emits it too).
 	 */
 	#flushBeforeResponse(): void {
 		this.emit("beforeResponse");
@@ -2797,6 +2803,7 @@ export class SidecarManager extends EventEmitter {
 	 * forget like syncImageGeneration: an unconnected bridge syncs on connect.
 	 */
 	syncReplyLanguage(): void {
+		if (this.#agentLane) return this.#tellSections();
 		const language = this.#options.replyLanguage?.() ?? null;
 		void this.#bridge?.request("reply_language_set", { language }).catch(() => {});
 	}
@@ -2820,6 +2827,7 @@ export class SidecarManager extends EventEmitter {
 	 * syncReplyLanguage: an unconnected bridge syncs on connect.
 	 */
 	syncUserProfile(): void {
+		if (this.#agentLane) return this.#tellSections();
 		const profile = this.#options.userProfile?.();
 		if (profile) void this.#bridge?.request("user_profile_set", profile).catch(() => {});
 	}
@@ -2841,6 +2849,46 @@ export class SidecarManager extends EventEmitter {
 				?.request("next_prompt_set", { suggestions: settings.suggestions, inline: settings.inline })
 				.catch(() => {});
 		}
+	}
+
+	/**
+	 * Settings › General's conversation language and profile in the words omp's bridge adds to its system prompt
+	 * (`modes/reply-language.ts`, `modes/user-profile.ts`): a tab on another backend has no bridge, so its lane adds
+	 * them to the standing instructions of its turns (core `agent_lane.rs` `PersonSections`).
+	 */
+	#personSections(): { replyLanguage: string | null; userProfile: string | null } {
+		const profile = this.#options.userProfile?.();
+		return {
+			replyLanguage: replyLanguageInstruction(this.#options.replyLanguage?.()) ?? null,
+			userProfile: (profile && userProfileInstruction(profile)) ?? null,
+		};
+	}
+
+	/** The sections `sidecar.open` hands the lane of a tab on another backend. */
+	#laneSections(): { replyLanguage: string | null; userProfile: string | null } {
+		const sections = this.#personSections();
+		this.#sectionsTold = JSON.stringify(sections);
+		return sections;
+	}
+
+	/**
+	 * A change of the sections since the lane of a tab on another backend last heard them, sent once it spawned
+	 * (`standing_sections_set`); one before the spawn goes with it. A refused or lost send is sent again at the next
+	 * change or spawn.
+	 */
+	#tellSections(): void {
+		const client = this.#rpcClient;
+		if (!client || !this.#agentLane) return;
+		const sections = this.#personSections();
+		const told = JSON.stringify(sections);
+		if (told === this.#sectionsTold) return;
+		this.#sectionsTold = told;
+		const untold = () => {
+			if (this.#sectionsTold === told) this.#sectionsTold = null;
+		};
+		void client.command({ type: "standing_sections_set", ...sections }).then(response => {
+			if (!response.success) untold();
+		}, untold);
 	}
 
 	/** A tab on another backend's suggestion switch and viewers, as `sidecar.open` hands them to its lane. */

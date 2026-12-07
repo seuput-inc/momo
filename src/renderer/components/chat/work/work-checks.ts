@@ -44,6 +44,16 @@ export function firstErrorLine(output: string): string | undefined {
 	return hit.length > ERROR_LINE_MAX ? `${hit.slice(0, ERROR_LINE_MAX - 1)}…` : hit;
 }
 
+/** What a failed call other than a command answered, as its cause: its first line, which says what went wrong. */
+function firstLine(text: string): string | undefined {
+	const line = text
+		.split(/\r?\n/)
+		.map(line => line.trim())
+		.find(Boolean);
+	if (!line) return undefined;
+	return line.length > ERROR_LINE_MAX ? `${line.slice(0, ERROR_LINE_MAX - 1)}…` : line;
+}
+
 /** One command of a run, as its verdict reads it (`WorkCommandOutcome` carries more for display). */
 export interface CommandCall {
 	command: string;
@@ -342,7 +352,11 @@ export function workVerdict<C extends CommandCall>(
 	const failedCheck = checks.find(check => !check.passed);
 	const failure = failedCheck ? undefined : failedCommands.findLast(call => !checkKind(call.command));
 	const failedStep = failedSteps[0]?.toolCallId;
-	const cause = failedCheck?.cause ?? (failure?.text ? firstErrorLine(failure.text) : undefined);
+	const step = failedCheck || failure ? undefined : failedSteps[0];
+	const cause =
+		failedCheck?.cause ??
+		(failure?.text ? firstErrorLine(failure.text) : undefined) ??
+		(step?.text ? firstLine(step.text) : undefined);
 	const toolCallId = failedCheck?.toolCallId ?? failure?.toolCallId ?? failedStep;
 	return {
 		checks,

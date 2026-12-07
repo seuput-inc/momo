@@ -197,10 +197,10 @@ describe("machineFor", () => {
 		const host = fakeHost((method, params) =>
 			method === "host.accountRotation.set" && typeof params === "object" && params !== null && "mode" in params
 				? { mode: params.mode, evenSupported: false }
-				: { mode: "even", evenSupported: true },
+				: { mode: "drain", evenSupported: true },
 		);
 		const remote = new RemoteMachine({ request: host.request, device: "host-b", statsText });
-		await expect(remote.accountRotation()).resolves.toEqual({ mode: "even", evenSupported: true });
+		await expect(remote.accountRotation()).resolves.toEqual({ mode: "drain", evenSupported: true });
 		await expect(remote.setAccountRotation("quota")).resolves.toEqual({ mode: "quota", evenSupported: false });
 		expect(host.calls.map(({ method, params }) => ({ method, params }))).toEqual([
 			{ method: "host.accountRotation.get", params: {} },
@@ -499,12 +499,12 @@ describe("LocalMachine", () => {
 		}
 		const prefs = rotationPrefs("quota", null);
 		const machine = localMachine(0, "scheduled", undefined, prefs.deps);
-		await expect(machine.setAccountRotation("even")).resolves.toEqual({ mode: "even", evenSupported: null });
-		expect(prefs.writes).toEqual(["even"]);
+		await expect(machine.setAccountRotation("drain")).resolves.toEqual({ mode: "drain", evenSupported: null });
+		expect(prefs.writes).toEqual(["drain"]);
 		// What a renderer could send over IPC: the type says nothing about it.
 		const bad = "round-robin" as AccountRotationMode;
 		await expect(machine.setAccountRotation(bad)).rejects.toThrow(/Invalid account rotation/);
-		expect(prefs.writes).toEqual(["even"]);
+		expect(prefs.writes).toEqual(["drain"]);
 	});
 
 	it("starts the host's own OmpUpdater in the background and answers with its state at that moment", async () => {

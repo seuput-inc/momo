@@ -3513,7 +3513,7 @@ describe("LocalHostServices", () => {
 		await services.call(before.peer, "tab.open", { rtab: "old", cwd: workDir, fresh: true }, before);
 		await services.call(before.peer, "tab.start", { rtab: "old" }, before);
 		sidecars[0]?.setStatus("ready");
-		// A Direct API tab's session is its native id, never a `.jsonl` file (remote-sidecar sends it as `sessionPath`).
+		// A Direct API tab's session is its native id, never a `.jsonl` file (the device's tab sends it as `sessionPath`).
 		sidecars[0]?.emit("session", { sessionId: "direct:abc", sessionFile: "direct:abc" });
 		services.disconnected(before.peer, before);
 
@@ -6495,11 +6495,11 @@ describe("LocalHostServices host.* calls", () => {
 			mode: "quota",
 			evenSupported: true,
 		});
-		await expect(services.call(x.peer, "host.accountRotation.set", { mode: "even" }, x)).resolves.toEqual({
-			mode: "even",
+		await expect(services.call(x.peer, "host.accountRotation.set", { mode: "drain" }, x)).resolves.toEqual({
+			mode: "drain",
 			evenSupported: true,
 		});
-		expect(machine.setAccountRotation).toHaveBeenCalledWith("even");
+		expect(machine.setAccountRotation).toHaveBeenCalledWith("drain");
 		for (const bad of [{}, { mode: "round-robin" }, { mode: 1 }]) {
 			await expect(services.call(x.peer, "host.accountRotation.set", bad, x)).rejects.toThrow(
 				/Invalid host.accountRotation.set/,

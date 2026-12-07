@@ -181,6 +181,82 @@ async fn a_later_item_starts_only_once_its_predecessor_is_done_and_then_once() {
     );
 }
 
+#[tokio::test]
+async fn successors_freed_together_wake_their_bot_in_one_mail_held_while_the_host_is_full() {
+    use crate::agentctl::resources::HostWorkerBudget;
+    use crate::agentctl::service::sessions::queue::{kick, set_test_budget};
+    let root = Scratch::new();
+    let mails = Mails::default();
+    let receiver = Receiver::default();
+    let (control, asked, _) = ada(
+        &root,
+        mails.clone(),
+        opener(receiver.clone(), Arc::default()),
+    )
+    .await;
+    *receiver.lock().unwrap() = Some(control.clone());
+    let review = add(&control, "Review the change", None).await;
+    let docs = add(&control, "Write the docs", Some("1")).await;
+    let ship = add(&control, "Ship it", Some("1")).await;
+    let mut pairs = [format!("{docs}-{review}"), format!("{ship}-{review}")];
+    pairs.sort();
+    let id = format!("item-ready-{}", pairs.join("-"));
+
+    // Every worker slot of the computer is taken: the wake waits instead of a turn per item.
+    let full = HostWorkerBudget {
+        active: 3,
+        code: 3,
+        light: 4,
+        pressure: momo_checks::heavy::MemoryPressure::Normal,
+        available_bytes: 1 << 30,
+        total_bytes: 16 << 30,
+    };
+    set_test_budget(Some(full));
+    let done = control
+        .run(
+            "bot1",
+            "momo_item",
+            json!({ "action": "done", "item": "1" }),
+            None,
+        )
+        .await;
+    assert!(!done.is_error, "{}", done.text);
+    tokio::task::yield_now().await;
+    assert_eq!(delivered(&mails, &id), 0);
+
+    // A slot frees: one mail names both items and the host's room.
+    set_test_budget(Some(HostWorkerBudget { active: 1, ..full }));
+    kick();
+    for _ in 0..500 {
+        if delivered(&mails, &id) > 0 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    set_test_budget(None);
+    assert_eq!(delivered(&mails, &id), 1);
+    let handed: Vec<String> = asked
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(method, args)| method == "mail" && args["details"]["id"] == id)
+        .map(|(_, args)| args.to_string())
+        .collect();
+    assert_eq!(handed.len(), 1, "{handed:?}");
+    for want in ["#2", "#3", "Write the docs", "Ship it", "1/3 worker slots", "2 free"] {
+        assert!(handed[0].contains(want), "{want}: {}", handed[0]);
+    }
+    assert!(
+        asked
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|(method, args)| method != "mail"
+                || !args["details"]["id"].as_str().is_some_and(|known| known.starts_with("item-ready-") && known != id)),
+        "one mail for the bot, not one per item"
+    );
+}
+
 /// An item of Ada's with an open question, and the question's id.
 async fn asking(control: &AgentControl) -> (String, u64) {
     let id = add(control, "Ship it?", None).await;

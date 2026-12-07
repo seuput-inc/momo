@@ -35,8 +35,8 @@ pub use types::{
     CliLoginStatusRequest, CliLoginStatusResponse, FallbackConfig, FallbackTrigger,
     HostCliProbeItem, OmpAddMode, OrchestrationConfig, OrchestrationGetResponse,
     OrchestrationUpdateRequest, OrchestrationUpdateResponse, ProbeHostResponse, RegisteredAccount,
-    RemoveAccountResponse, ResolvedAccountSession, SetTabSelectionRequest, SetTabSelectionResponse,
-    StoredAccount, UpdateAccountRequest,
+    RemoveAccountResponse, ResolvedAccountSession, RotationStrategy, SetTabSelectionRequest,
+    SetTabSelectionResponse, StoredAccount, UpdateAccountRequest,
 };
 
 static REGISTRY: LazyLock<RwLock<Option<Arc<AccountRegistry>>>> =

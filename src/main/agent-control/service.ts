@@ -29,6 +29,8 @@
  *           A session the user hid from agents refuses all, whatever the switches.
  *   never   accounts, settings, permissions (those go through `momo_app`).
  */
+
+import type { A2UI_MCP_TOOL } from "../../../resources/gui-bridge/modes/a2ui-contracts";
 import type { AutopilotStartOptions, AutopilotStatus } from "../../../resources/gui-bridge/modes/autopilot-contracts";
 import type {
 	AgentAppEvent,
@@ -1031,7 +1033,7 @@ export class AgentControl {
 	 */
 	run(
 		callerTabId: string,
-		tool: AgentControlToolName,
+		tool: AgentControlToolName | typeof A2UI_MCP_TOOL,
 		args: unknown,
 		call?: { id: string; resent?: boolean; localSession?: string },
 	): Promise<ToolOutcome> {

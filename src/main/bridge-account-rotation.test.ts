@@ -14,7 +14,7 @@ import {
 	lastDecision,
 	MID_TURN_DRAIN_MARGIN,
 	parseLedger,
-	planEvenRotation,
+	planDrainRotation,
 	type QuotaRerankAuth,
 	type QuotaRerankStock,
 	type RankRead,
@@ -117,98 +117,35 @@ describe("gui-bridge account rotation", () => {
 		expect(pins).toEqual([]);
 	});
 
-	it("hands new sessions the accounts in turn in even mode, as automatic warm pins", () => {
-		setAccountRotation({ mode: "even" });
-		const { auth, pins } = fakeAuth();
-		const ledger = memoryLedger();
-		for (const [index, sessionId] of ["s1", "s2", "s3", "s4"].entries()) {
-			rotateBeforePrompt(
-				() => ({ auth, provider: "anthropic", modelId: "m", sessionId }),
-				STOCK,
-				ledger,
-				NOW + index,
-			);
-		}
-		expect(pins).toEqual([
-			{ sessionId: "s1", credentialId: 7, restoredAtMs: NOW },
-			{ sessionId: "s2", credentialId: 9, restoredAtMs: NOW + 1 },
-			{ sessionId: "s3", credentialId: 7, restoredAtMs: NOW + 2 },
-			{ sessionId: "s4", credentialId: 9, restoredAtMs: NOW + 3 },
-		]);
-		expect(ledger.current()).toEqual({ "anthropic/a7@example.com": NOW + 2, "anthropic/a9@example.com": NOW + 3 });
-	});
-
-	it("still takes turns when sessions start in the same millisecond", () => {
-		setAccountRotation({ mode: "even" });
-		const { auth, pins } = fakeAuth();
-		const ledger = memoryLedger();
-		for (const sessionId of ["s1", "s2", "s3", "s4"]) {
-			rotateBeforePrompt(() => ({ auth, provider: "anthropic", modelId: "m", sessionId }), STOCK, ledger, NOW);
-		}
-		expect(pins.map(pin => pin.credentialId)).toEqual([7, 9, 7, 9]);
-	});
-
-	it("continues the turn another omp left in the shared ledger", () => {
-		setAccountRotation({ mode: "even" });
-		const { auth, pins } = fakeAuth();
-		const ledger = memoryLedger({ "anthropic/a7@example.com": NOW - 10, "anthropic/a9@example.com": NOW - 20 });
-		rotateBeforePrompt(() => ({ auth, provider: "anthropic", modelId: "m", sessionId: "s1" }), STOCK, ledger, NOW);
-		expect(pins.map(pin => pin.credentialId)).toEqual([9]);
-	});
-
-	it("skips an account blocked for this model until its block ends; other models' blocks don't count", () => {
-		setAccountRotation({ mode: "even" });
-		const blocks: RotationBlock[] = [
-			{ credentialId: 7, providerKey: "anthropic:oauth", blockScope: "", blockedUntilMs: NOW + HOUR },
-			{ credentialId: 9, providerKey: "anthropic:oauth", blockScope: "model:other", blockedUntilMs: NOW + HOUR },
-		];
-		const { auth, pins } = fakeAuth([7, 9], blocks);
-		const ledger = memoryLedger();
-		rotateBeforePrompt(() => ({ auth, provider: "anthropic", modelId: "m", sessionId: "s1" }), STOCK, ledger, NOW);
-		rotateBeforePrompt(
-			() => ({ auth, provider: "anthropic", modelId: "m", sessionId: "s2" }),
-			STOCK,
-			ledger,
-			NOW + 1,
-		);
-		expect(pins.map(pin => pin.credentialId)).toEqual([9, 9]);
-		// The block has run out by now: account 7 is back in turn.
-		rotateBeforePrompt(
-			() => ({ auth, provider: "anthropic", modelId: "m", sessionId: "s3" }),
-			STOCK,
-			ledger,
-			NOW + HOUR,
-		);
-		expect(pins.map(pin => pin.credentialId)).toEqual([9, 9, 7]);
-	});
-
-	it("keeps a session on its account, renews an idle pin there, and moves it only when the account is blocked", () => {
-		setAccountRotation({ mode: "even" });
+	it("keeps a session on its account in drain mode, renews an idle pin, and lets stock pick next when blocked or unpinned", () => {
+		setAccountRotation({ mode: "drain" });
 		const blocks: RotationBlock[] = [];
 		const { auth, pins, served } = fakeAuth([7, 9], blocks);
 		const ledger = memoryLedger();
 		const prompt = () => ({ auth, provider: "anthropic", modelId: "m", sessionId: "s1" });
 
+		// Unpinned session: leaves selection to stock's quota ranking.
+		expect(rotateBeforePrompt(prompt, STOCK, ledger, NOW)).toEqual({ pin: false });
+		expect(pins).toEqual([]);
+
+		// Active warm pin: stays on account 9.
 		served("s1", 9, NOW - 5 * 60_000);
 		expect(rotateBeforePrompt(prompt, STOCK, ledger, NOW)).toEqual({ pin: false });
 		expect(pins).toEqual([]);
 
-		// Idle past the warm window: stock would re-rank by quota; even mode keeps the account.
+		// Idle past the warm window: stock would re-rank by quota; drain mode keeps the account.
 		served("s1", 9, NOW - 2 * HOUR);
 		expect(rotateBeforePrompt(prompt, STOCK, ledger, NOW)).toEqual({ pin: true, credentialId: 9, kind: "renew" });
 		expect(ledger.current()).toEqual({});
 
+		// Blocked active pin: lets stock's quota selector pick the next available account.
 		blocks.push({ credentialId: 9, providerKey: "anthropic:oauth", blockScope: "auth", blockedUntilMs: NOW + HOUR });
-		expect(rotateBeforePrompt(prompt, STOCK, ledger, NOW + 1)).toEqual({
-			pin: true,
-			credentialId: 7,
-			kind: "assign",
-		});
-		expect(pins.map(pin => pin.credentialId)).toEqual([9, 7]);
+		expect(rotateBeforePrompt(prompt, STOCK, ledger, NOW + 1)).toEqual({ pin: false });
+		expect(pins.map(pin => pin.credentialId)).toEqual([9]);
 	});
 
 	it("leaves single-account providers, key overrides and fully blocked pools to stock", () => {
-		setAccountRotation({ mode: "even" });
+		setAccountRotation({ mode: "drain" });
 		const single = fakeAuth([7]);
 		rotateBeforePrompt(
 			() => ({ auth: single.auth, provider: "x", modelId: "m", sessionId: "s" }),
@@ -244,19 +181,20 @@ describe("gui-bridge account rotation", () => {
 	it("follows stock's warm test: a pin without a last-use time, or a provider without a warm window, stays warm", () => {
 		const active = { credentialId: 1, active: true, blocked: false };
 		const other = { credentialId: 2, active: false, blocked: false };
-		expect(planEvenRotation([active, other], NOW, HOUR)).toEqual({ pin: false });
-		expect(planEvenRotation([{ ...active, lastUsedAtMs: 0 }, other], NOW, undefined)).toEqual({ pin: false });
-		expect(planEvenRotation([{ ...active, lastUsedAtMs: NOW - HOUR }, other], NOW, HOUR)).toEqual({
+		expect(planDrainRotation([active, other], NOW, HOUR)).toEqual({ pin: false });
+		expect(planDrainRotation([{ ...active, lastUsedAtMs: 0 }, other], NOW, undefined)).toEqual({ pin: false });
+		expect(planDrainRotation([{ ...active, lastUsedAtMs: NOW - HOUR }, other], NOW, HOUR)).toEqual({
 			pin: true,
 			credentialId: 1,
 			kind: "renew",
 		});
 	});
 
-	it("refuses a mode it doesn't know", () => {
+	it("refuses a mode it doesn't know and maps legacy even to drain", () => {
 		expect(() => setAccountRotation({ mode: "round-robin" })).toThrow(/account_rotation_set/);
 		expect(() => setAccountRotation(null)).toThrow(/account_rotation_set/);
-		expect(setAccountRotation({ mode: "even" })).toEqual({ mode: "even" });
+		expect(setAccountRotation({ mode: "drain" })).toEqual({ mode: "drain" });
+		expect(setAccountRotation({ mode: "even" })).toEqual({ mode: "drain" });
 	});
 
 	it("reads a malformed ledger as empty and prunes month-old turns on write", () => {

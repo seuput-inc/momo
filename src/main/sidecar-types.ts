@@ -48,7 +48,7 @@ export interface BotChatSpawn {
 
 /**
  * What the pool, ipc.ts and the host-tool executor need from a tab's sidecar:
- * the local SidecarManager, a RemoteSidecar whose omp runs on a paired host, or a HostedTabView of the omp
+ * the local SidecarManager, a CoreRemoteTab whose omp runs on a paired host, or a HostedTabView of the omp
  * this computer runs for a paired device.
  * Events are SidecarManager's (see FRAME_EVENTS in sidecar.ts), re-emitted verbatim by remote ones, which
  * add `openAsks` (ExtensionUIRequest[]): every ask the host's omp holds, sent on each re-attach;
@@ -60,6 +60,8 @@ export interface SidecarLike extends Pick<EventEmitter, "on" | "off" | "once" | 
 	restoredBotId?: string;
 	/** The tab's lane in the core (a `SidecarManager`'s): the core sends its pages what the lane carries. None: main feeds the core. */
 	laneId?: string;
+	/** A device's tab whose omp runs on a paired host, the core's own (`core-remote-tab.ts`): the core feeds its pool. */
+	readonly coreFed?: boolean;
 	readonly status: SidecarStatus;
 	readonly statusPayload: SidecarStatusPayload;
 	readonly cwd: string;
@@ -145,8 +147,8 @@ export interface SidecarLike extends Pick<EventEmitter, "on" | "off" | "once" | 
 	/** Local sidecars only: pick up an extension update or another session's MCP change in the live session. */
 	reloadExtensions?(plan: Pick<ExtensionApplyPlan, "reconnect" | "mcp"> & { reload: boolean }): Promise<void>;
 	adoptCwd(cwd: string): boolean;
-	/** A local omp takes the frame at once. A paired host's tab returns a promise for a user's answer, and
-	 * throws or rejects `remote_offline` (or the host's refusal) when the host did not take it (see RemoteSidecar). */
+	/** A local omp takes the frame at once. A paired host's tab returns a promise that rejects `remote_offline` (or
+	 * the host's refusal) when the host did not take a user's answer (see `core-remote-tab.ts`). */
 	sendSideChannel(frame: object): Promise<void> | void;
 	syncImageGeneration(): void;
 	/** Push this machine's reply-language setting to the live session (the omp's own machine decides). */

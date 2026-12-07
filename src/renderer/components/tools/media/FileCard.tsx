@@ -38,6 +38,7 @@ import { useRuntimeTabId } from "../../../stores/session-runtime-context";
 import { Chip, LinkButton, Tooltip } from "../../common";
 import { parseDelimited } from "../../panels/viewers/delimited";
 import { fileExtension, fileIconKind, viewerKind } from "../../panels/viewers/file-kind";
+import { lineCount } from "../diff-stats";
 import { FileActions, previewFile } from "./file-actions";
 import { ToolImage } from "./ToolImage";
 import { useNearViewport } from "./ToolMedia";
@@ -111,11 +112,6 @@ export function fileCardKind(path: string, directory = false): FileCardKind {
 	}
 }
 
-/** A card (it has something to draw) or a row (it has not). */
-export function fileCardShape(kind: FileCardKind): "card" | "row" {
-	return KINDS[kind].preview ? "card" : "row";
-}
-
 /** Files past this stay a card without a preview (the chat's PDF thumbnail ceiling). */
 const PREVIEW_MAX_BYTES = 20 * 1024 * 1024;
 /** Text read for a CSV or page preview and a CSV's row count (the Files viewer's first read). */
@@ -138,11 +134,6 @@ type CardState =
 	| { status: "failed" }
 	| { status: "ready"; kind: FileCardKind; size: number };
 
-function lineCount(text: string): number {
-	if (text === "") return 0;
-	return text.split("\n").length - (text.endsWith("\n") ? 1 : 0);
-}
-
 interface PreviewProps {
 	path: string;
 	name: string;
@@ -160,9 +151,9 @@ function readTextFor(path: string, tabId: string | undefined) {
 	return tabId ? window.omp.fs.read(path, TEXT_PREVIEW_BYTES, tabId) : window.omp.fs.read(path, TEXT_PREVIEW_BYTES);
 }
 
-/** A load that runs once per path and tab, dropping its answer when the card left. */
+/** A load that runs once per path and tab, dropping its answer (and running optional cleanup) when the card leaves. */
 function useLoad(
-	run: (live: () => boolean) => Promise<void>,
+	run: (live: () => boolean, onCleanup: (fn: () => void) => void) => Promise<void>,
 	onFailed: () => void,
 	path: string,
 	tabId: string | undefined,
@@ -170,9 +161,16 @@ function useLoad(
 	// biome-ignore lint/correctness/useExhaustiveDependencies: the load and its failure are callbacks of the same file
 	useEffect(() => {
 		let alive = true;
-		run(() => alive).catch(() => alive && onFailed());
+		let cleanup: (() => void) | undefined;
+		run(
+			() => alive,
+			fn => {
+				cleanup = fn;
+			},
+		).catch(() => alive && onFailed());
 		return () => {
 			alive = false;
+			cleanup?.();
 		};
 	}, [path, tabId]);
 }
@@ -206,40 +204,32 @@ function ImagePreview({ path, name, tabId, onFailed }: PreviewProps) {
 function PdfPreview({ path, tabId, onFailed }: PreviewProps) {
 	const canvasRef = useRef<HTMLCanvasElement>(null);
 	const [drawn, setDrawn] = useState(false);
-	// biome-ignore lint/correctness/useExhaustiveDependencies: onFailed is a notification
-	useEffect(() => {
-		let alive = true;
-		let destroy: (() => Promise<void>) | undefined;
-		void (async () => {
-			try {
-				const file = await readBinaryFor(path, tabId);
-				if (!file.ok) throw file;
-				// Lazy chunk: pdf.js loads only when a PDF preview is on screen, like the Files viewer's.
-				const { getDocument } = await import("../../panels/viewers/pdf-runtime");
-				if (!alive) return;
-				const task = getDocument({ data: file.data });
-				destroy = () => task.destroy();
-				const doc = await task.promise;
-				const page = await doc.getPage(1);
-				const canvas = canvasRef.current;
-				if (!alive || !canvas) return;
-				const natural = page.getViewport({ scale: 1 });
-				const viewport = page.getViewport({
-					scale: (PDF_PAGE_WIDTH / natural.width) * (window.devicePixelRatio || 1),
-				});
-				canvas.width = Math.floor(viewport.width);
-				canvas.height = Math.floor(viewport.height);
-				await page.render({ canvas, viewport }).promise;
-				if (alive) setDrawn(true);
-			} catch {
-				if (alive) onFailed();
-			}
-		})();
-		return () => {
-			alive = false;
-			void destroy?.();
-		};
-	}, [path, tabId]);
+	useLoad(
+		async (live, onCleanup) => {
+			const file = await readBinaryFor(path, tabId);
+			if (!file.ok) throw file;
+			// Lazy chunk: pdf.js loads only when a PDF preview is on screen, like the Files viewer's.
+			const { getDocument } = await import("../../panels/viewers/pdf-runtime");
+			if (!live()) return;
+			const task = getDocument({ data: file.data });
+			onCleanup(() => void task.destroy());
+			const doc = await task.promise;
+			const page = await doc.getPage(1);
+			const canvas = canvasRef.current;
+			if (!live() || !canvas) return;
+			const natural = page.getViewport({ scale: 1 });
+			const viewport = page.getViewport({
+				scale: (PDF_PAGE_WIDTH / natural.width) * (window.devicePixelRatio || 1),
+			});
+			canvas.width = Math.floor(viewport.width);
+			canvas.height = Math.floor(viewport.height);
+			await page.render({ canvas, viewport }).promise;
+			if (live()) setDrawn(true);
+		},
+		onFailed,
+		path,
+		tabId,
+	);
 	return <canvas aria-hidden className="omp-file-card-page" hidden={!drawn} ref={canvasRef} />;
 }
 

@@ -17,6 +17,7 @@
 //! call scope is the task-local `CALL_KEY`, and a `Promise.all` is `util::join::all` on the calling task (never
 //! `tokio::spawn`, which would drop the scope).
 
+pub mod a2ui;
 pub mod attach;
 pub mod fail;
 pub mod host;
@@ -861,6 +862,9 @@ impl AgentControl {
                 is_error: true,
             };
         }
+        if known_tool == Tool::A2ui {
+            return self.run_a2ui(caller_tab_id, &tabs, args, call).await;
+        }
         self.name_untitled(&mut tabs).await;
         let caller = tabs.iter().find(|tab| tab.tab_id == caller_tab_id).cloned();
         // Item mail reconciles its own durable intent and checks current authorization even on replay.
@@ -1419,7 +1423,12 @@ impl AgentControl {
                 self.compare(&caller, tabs, args.sessions, args.criteria)
                     .await
             }
-            Tool::Report => self.report(&caller, tabs, typed(parsed, tool)?).await,
+            Tool::Report => {
+                let reported = self.report(&caller, tabs, typed(parsed, tool)?).await;
+                // A worker that reported may have freed a host worker slot.
+                sessions::queue::kick();
+                reported
+            }
             Tool::Merge => {
                 let args: types::MergeArgs = typed(parsed, tool)?;
                 let target = self
@@ -1440,6 +1449,191 @@ impl AgentControl {
             Tool::Bot => self.bot_tool(&caller, tabs, typed(parsed, tool)?).await,
             Tool::Item => self.item_tool(&caller, typed(parsed, tool)?).await,
             Tool::Room => self.room_tool(&caller, typed(parsed, tool)?).await,
+            Tool::A2ui => fail("momo_a2ui is handled directly by run_a2ui"),
+        }
+    }
+
+    /// Executes `momo_a2ui` for non-OMP sessions (MCP + Direct API): validates against Momo's A2UI
+    /// catalog and §4 caps, rejects outside/worker sessions, returns display-only immediately, and
+    /// routes interactive surfaces through the tab's `extension_ui_request { method: "form" }` channel.
+    async fn run_a2ui(
+        &self,
+        caller_tab_id: &str,
+        tabs: &[ControlTab],
+        args: Value,
+        call: Option<CallId>,
+    ) -> ToolOutcome {
+        let refused = |errors: Vec<a2ui::A2uiError>| ToolOutcome {
+            text: a2ui::a2ui_error_text(&errors),
+            is_error: true,
+        };
+        if crate::agentctl::runtime::is_outside(caller_tab_id) {
+            return refused(vec![a2ui::A2uiError {
+                code: "VALIDATION_FAILED".to_owned(),
+                surface_id: None,
+                path: "/messages".to_owned(),
+                message: "momo_a2ui can only be called from an active Momo chat session."
+                    .to_owned(),
+            }]);
+        }
+        let state = self.host.state();
+        let Some(caller) = tabs.iter().find(|tab| tab.tab_id == caller_tab_id) else {
+            return ToolOutcome {
+                text: TAB_GONE.to_owned(),
+                is_error: true,
+            };
+        };
+        // Worker / subagent sessions have no person watching their transcript; allow main sessions
+        // and bot home/regular chats opened for the owner.
+        if caller.opened_by_session.is_some()
+            || state.parent_of(&caller.tab_id).is_some()
+            || self.native_worker(caller)
+        {
+            return refused(vec![a2ui::A2uiError {
+                code: "VALIDATION_FAILED".to_owned(),
+                surface_id: None,
+                path: "/messages".to_owned(),
+                message: "Only a main chat or bot chat shows surfaces to the person; worker sessions cannot call momo_a2ui."
+                    .to_owned(),
+            }]);
+        }
+        let prior_messages = match self
+            .host
+            .command(
+                &caller.tab_id,
+                &json!({ "type": "get_messages" }),
+                Deadline::Default,
+            )
+            .await
+        {
+            Ok(resp) if resp.success => resp
+                .data
+                .as_ref()
+                .and_then(|d| {
+                    d.get("messages")
+                        .and_then(Value::as_array)
+                        .or_else(|| d.as_array())
+                })
+                .cloned()
+                .unwrap_or_default(),
+            _ => Vec::new(),
+        };
+        // Only treat `call.id` as the transcript call id when it actually appears in the transcript
+        // (Direct API passes the real call id; MCP `runSocketCaller` generates a random UUID).
+        let raw_call_id = call.as_ref().map(|c| c.id.as_str());
+        let known_call_id = raw_call_id.filter(|cid| {
+            prior_messages.iter().any(|msg| {
+                msg.get("content")
+                    .and_then(Value::as_array)
+                    .is_some_and(|blocks| {
+                        blocks.iter().any(|b| {
+                            b.get("type").and_then(Value::as_str) == Some("toolCall")
+                                && b.get("id").and_then(Value::as_str) == Some(*cid)
+                        })
+                    })
+            })
+        });
+        let prior = a2ui::prior_calls_from_messages(&prior_messages, known_call_id);
+        let check = a2ui::check_a2ui_call(args.get("messages"), &prior);
+        if !check.errors.is_empty() {
+            return refused(check.errors);
+        }
+        if !check.interactive {
+            let shown = if check.touched.is_empty() {
+                "nothing left".to_owned()
+            } else {
+                check.touched.join(", ")
+            };
+            return ToolOutcome {
+                text: format!("Shown to the person: {shown}. It needs no answer."),
+                is_error: false,
+            };
+        }
+        let has_window = state
+            .window_of
+            .get(&caller.tab_id)
+            .is_some_and(|w| !w.is_empty());
+        if let Some(err) = a2ui::a2ui_unanswerable(false, has_window) {
+            return refused(vec![err]);
+        }
+        let mut cmd = json!({
+            "type": "agent_control_a2ui_form",
+            "surfaceIds": check.touched,
+        });
+        if let Some(cid) = raw_call_id.filter(|s| !s.is_empty()) {
+            cmd["toolCallId"] = json!(cid);
+        }
+        let response = match self
+            .host
+            .command(&caller.tab_id, &cmd, Deadline::None)
+            .await
+        {
+            Ok(resp) => resp,
+            Err(_) => {
+                if let Some(err) = a2ui::a2ui_unanswerable(false, false) {
+                    return refused(vec![err]);
+                }
+                return ToolOutcome {
+                    text: "Stopped before the person answered.".to_owned(),
+                    is_error: true,
+                };
+            }
+        };
+        if !response.success {
+            let err_text = response.error.as_deref().unwrap_or("");
+            if (err_text.contains("session is gone")
+                || err_text.contains("no Momo window")
+                || err_text.contains("unsupported"))
+                && let Some(err) = a2ui::a2ui_unanswerable(false, false)
+            {
+                return refused(vec![err]);
+            }
+            return ToolOutcome {
+                text: if err_text.is_empty() {
+                    "Stopped before the person answered.".to_owned()
+                } else {
+                    err_text.to_owned()
+                },
+                is_error: true,
+            };
+        }
+        let data = response.data.as_ref();
+        if let Some(reason) = data
+            .and_then(|d| d.get("unanswerable"))
+            .and_then(Value::as_str)
+        {
+            let err = if reason == "autopilot" {
+                a2ui::a2ui_unanswerable(true, true)
+            } else {
+                a2ui::a2ui_unanswerable(false, false)
+            };
+            if let Some(err) = err {
+                return refused(vec![err]);
+            }
+        }
+        if data.and_then(|d| d.get("aborted")).and_then(Value::as_bool) == Some(true) {
+            return ToolOutcome {
+                text: "Stopped before the person answered.".to_owned(),
+                is_error: true,
+            };
+        }
+        if data
+            .and_then(|d| d.get("cancelled"))
+            .and_then(Value::as_bool)
+            == Some(true)
+        {
+            return ToolOutcome {
+                text: "The person dismissed the surface without acting.".to_owned(),
+                is_error: false,
+            };
+        }
+        let raw_answer = data
+            .and_then(|d| d.get("data"))
+            .and_then(|d| d.get(a2ui::A2UI_ANSWER_FIELD))
+            .and_then(Value::as_str);
+        ToolOutcome {
+            text: a2ui::a2ui_answer_text(raw_answer),
+            is_error: false,
         }
     }
 
@@ -1592,6 +1786,16 @@ pub(crate) fn instance(port: u64) -> Result<AgentControl, Fault> {
     })
 }
 
+#[cfg(test)]
+pub(crate) fn test_register(port: u64, control: AgentControl) {
+    lock(&INSTANCES).insert(port, control);
+}
+
+#[cfg(test)]
+pub(crate) fn test_unregister(port: u64) {
+    lock(&INSTANCES).remove(&port);
+}
+
 #[derive(Deserialize)]
 struct OpenParams {
     #[serde(default, rename = "hostTools")]
@@ -1626,7 +1830,14 @@ async fn open(call: Call) -> Result<Reply, Fault> {
             format!("Could not open the items store: {error}"),
         )
     })?;
-    let _ = control.native_tools.set(params.host_tools);
+    let mut host_tools = params.host_tools;
+    if !host_tools
+        .iter()
+        .any(|tool| tool.name == a2ui::A2UI_MCP_TOOL)
+    {
+        host_tools.push(a2ui::a2ui_tool_schema());
+    }
+    let _ = control.native_tools.set(host_tools);
     control.tell_quiet_folders();
     if let Some(config) = params.runtime {
         let invalidate = || -> Box<dyn Fn() + Send + Sync> {
@@ -2071,9 +2282,13 @@ pub(crate) fn promote_item_session(file: &std::path::Path, old: &str, new: &str)
         if !store.stored_at(file) {
             continue;
         }
-        if let Err(error) = store.promote_local_session(old, new) {
-            eprintln!("[items] could not update worker address: {error}");
-        }
+        let items_changed = match store.promote_local_session(old, new) {
+            Ok(changed) => changed,
+            Err(error) => {
+                eprintln!("[items] could not update worker address: {error}");
+                false
+            }
+        };
         drop(store);
         let mut bots = control.bots();
         let owners: Vec<_> = bots
@@ -2086,16 +2301,24 @@ pub(crate) fn promote_item_session(file: &std::path::Path, old: &str, new: &str)
             })
             .map(|b| b.id.clone())
             .collect();
+        let mut bots_changed = false;
         for id in owners {
-            if let Err(error) = bots.change_peer(&id, |b| {
+            match bots.change_peer(&id, |b| {
                 for w in &mut b.workers {
                     if w.device.is_none() && w.session == old {
                         w.session = new.into();
                     }
                 }
             }) {
-                eprintln!("[bots] could not update worker address: {error}");
+                Ok(()) => bots_changed = true,
+                Err(error) => eprintln!("[bots] could not update worker address: {error}"),
             }
+        }
+        drop(bots);
+        if bots_changed {
+            control.bots_changed();
+        } else if items_changed {
+            control.items_changed(false);
         }
     }
 }
@@ -2106,6 +2329,56 @@ pub(crate) fn stopping_worker_tags() -> HashSet<String> {
         tags.extend(ctl.items().stopping_tags().map(str::to_owned));
     }
     tags
+}
+
+/// Number of active local worker/session lanes running on this host (minimum 1), used to divide build/memory budgets.
+pub(crate) fn active_host_workers() -> usize {
+    let controls: Vec<_> = lock(&INSTANCES).values().cloned().collect();
+    let mut active_tabs = HashSet::new();
+    for ctl in &controls {
+        let state = ctl.host.state();
+        for tab in &state.tabs {
+            if tab.viewing || tab.device.is_some() {
+                continue;
+            }
+            let running = tab.busy
+                || matches!(
+                    tab.status,
+                    types::TabStatus::Running | types::TabStatus::Starting
+                );
+            let unsettled_worker = tab.opened_by_session.is_some()
+                && tab.status.is_up()
+                && !ctl.dispatches_settled(&tab.tab_id, true);
+            if running || unsettled_worker {
+                active_tabs.insert(tab.tab_id.clone());
+            }
+        }
+    }
+    active_tabs
+        .len()
+        .max(crate::procs::live_cli::live_lane_count())
+        .max(1)
+}
+
+/// Workers running on this computer, for the host worker budget (`sessions::queue`): tabs another session's agent
+/// opened that are starting, working or still owe their opener a report, plus opens admitted and not a tab yet. A
+/// worker that reported and idles holds no slot (#146 puts it to sleep).
+pub(crate) fn host_worker_load() -> usize {
+    let controls: Vec<_> = lock(&INSTANCES).values().cloned().collect();
+    let mut workers = HashSet::new();
+    for ctl in &controls {
+        let state = ctl.host.state();
+        for tab in &state.tabs {
+            if tab.viewing || tab.device.is_some() || tab.opened_by_session.is_none() {
+                continue;
+            }
+            let up = tab.status.is_up() || tab.status == types::TabStatus::Starting;
+            if up && (tab.busy || !ctl.dispatches_settled(&tab.tab_id, true)) {
+                workers.insert(tab.tab_id.clone());
+            }
+        }
+    }
+    workers.len() + sessions::queue::inflight()
 }
 
 pub(crate) fn revoked_native_session(lane: &str, session: Option<&str>) -> bool {

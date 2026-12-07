@@ -129,6 +129,11 @@ impl ScheduleSource<'_> {
         Ok(self.command(json!({ "action": "get" })).await?.schedules)
     }
 
+    /// The whole Schedules state (paused, schedules, runs, nextRuns) on this computer.
+    pub async fn state(&self) -> R<SchedulesState> {
+        self.command(json!({ "action": "get" })).await
+    }
+
     /// The id comes from the save itself: a diff against an earlier read would hand a concurrent create's schedule to
     /// this caller.
     pub async fn save(&self, draft: &ScheduleDraft) -> R<ScheduleRow> {

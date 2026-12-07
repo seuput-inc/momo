@@ -1,7 +1,7 @@
 import { ChevronRight } from "lucide-react";
 import { type ReactNode, useId, useState } from "react";
 import { useT } from "../../lib/i18n";
-import { Banner, Button, Input, Select, type SelectOption, Switch } from "../common";
+import { Banner, Button, Input, type InputProps, Select, type SelectOption, Switch } from "../common";
 import { type SettingRowProps, SettingRow as SettingsRow } from "../common/SettingRow";
 import { useDraftText, useMainPreference } from "./shared";
 
@@ -24,6 +24,18 @@ export function SettingsAdvanced({ children, label }: { children: ReactNode; lab
 			</summary>
 			<div className="settings-advanced-body">{children}</div>
 		</details>
+	);
+}
+
+/** The row's main control with extra content beside it (`before` a select or switch, `after` an input). */
+function controlCluster(main: ReactNode, before?: ReactNode, after?: ReactNode, always = false): ReactNode {
+	if (!always && !before && !after) return main;
+	return (
+		<span className="flex items-center justify-end gap-2">
+			{before}
+			{main}
+			{after}
+		</span>
 	);
 }
 
@@ -70,12 +82,12 @@ export function SettingsSwitchRow({
 		<SettingsRow
 			badge={badge}
 			compactControl={compactControl ?? !extra}
-			control={
-				<span className="flex items-center justify-end gap-2">
-					{extra}
-					<Switch checked={checked} disabled={disabled || asking} id={switchId} onCheckedChange={change} />
-				</span>
-			}
+			control={controlCluster(
+				<Switch checked={checked} disabled={disabled || asking} id={switchId} onCheckedChange={change} />,
+				extra,
+				undefined,
+				true,
+			)}
 			description={description}
 			tipOnly={tipOnly}
 			footer={
@@ -140,30 +152,21 @@ export function SettingsSelectRow({
 	...rowProps
 }: SettingsSelectRowProps) {
 	const selectId = useId();
-	const select = (
-		<Select
-			className={selectClassName}
-			controlSize={controlSize}
-			disabled={disabled}
-			id={selectId}
-			onChange={event => onValueChange(event.target.value)}
-			options={options}
-			value={value}
-		/>
-	);
 	return (
 		<SettingsRow
 			{...rowProps}
-			control={
-				extra ? (
-					<span className="flex items-center justify-end gap-2">
-						{extra}
-						{select}
-					</span>
-				) : (
-					select
-				)
-			}
+			control={controlCluster(
+				<Select
+					className={selectClassName}
+					controlSize={controlSize}
+					disabled={disabled}
+					id={selectId}
+					onChange={event => onValueChange(event.target.value)}
+					options={options}
+					value={value}
+				/>,
+				extra,
+			)}
 			htmlFor={selectId}
 		/>
 	);
@@ -182,6 +185,22 @@ export function PrefSwitchRow({
 	return <SettingsSwitchRow {...rowProps} checked={checked} onCheckedChange={setChecked} />;
 }
 
+/** A settings row whose right-column control is a labeled `<Input>`, with an optional suffix after it. */
+export function SettingsInputRow({
+	input,
+	suffix,
+	...rowProps
+}: Omit<SettingRowProps, "control" | "htmlFor"> & { input: InputProps; suffix?: ReactNode }) {
+	const inputId = useId();
+	return (
+		<SettingsRow
+			{...rowProps}
+			control={controlCluster(<Input id={inputId} {...input} />, undefined, suffix)}
+			htmlFor={inputId}
+		/>
+	);
+}
+
 /** A settings row whose right-column control is a clamped integer draft input committing on blur/Enter. */
 export function SettingsNumberRow({
 	value,
@@ -192,7 +211,6 @@ export function SettingsNumberRow({
 	disabled,
 	controlSize = "sm",
 	inputClassName = "w-24",
-	suffix,
 	inputProps,
 	...rowProps
 }: Omit<SettingRowProps, "control" | "htmlFor"> & {
@@ -207,7 +225,6 @@ export function SettingsNumberRow({
 	suffix?: ReactNode;
 	inputProps?: Record<string, string | number | boolean | undefined>;
 }) {
-	const inputId = useId();
 	const committed = String(value);
 	const draft = useDraftText(committed, raw => {
 		const trimmed = raw.trim();
@@ -220,38 +237,20 @@ export function SettingsNumberRow({
 		draft.setDraft(String(clamped));
 		if (clamped !== value) onCommit(clamped);
 	});
-	const input = (
-		<Input
-			{...inputProps}
-			className={inputClassName}
-			controlSize={controlSize}
-			disabled={disabled}
-			id={inputId}
-			inputMode="numeric"
-			max={max}
-			min={min}
-			onBlur={draft.onBlur}
-			onChange={event => draft.setDraft(event.target.value)}
-			onFocus={draft.onFocus}
-			onKeyDown={draft.onKeyDown}
-			type="number"
-			value={draft.draft}
-		/>
-	);
 	return (
-		<SettingsRow
+		<SettingsInputRow
 			{...rowProps}
-			control={
-				suffix ? (
-					<span className="flex items-center justify-end gap-2">
-						{input}
-						{suffix}
-					</span>
-				) : (
-					input
-				)
-			}
-			htmlFor={inputId}
+			input={{
+				...inputProps,
+				...draft.inputProps,
+				className: inputClassName,
+				controlSize,
+				disabled,
+				inputMode: "numeric",
+				max,
+				min,
+				type: "number",
+			}}
 		/>
 	);
 }

@@ -1,10 +1,9 @@
 import { FilePlus2, Settings2 } from "lucide-react";
-import { type ReactNode, useState } from "react";
+import { useState } from "react";
 import { DiffView } from "../../../lib/diff";
-import { cx, headLines, languageFromPath, resultDetails, resultText } from "../../../lib/format";
+import { basename, cx, headLines, languageFromPath, resultDetails, resultText } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
 import { PREVIEW_SCROLL_LG, PREVIEW_TEXT_CHARS } from "../../../lib/preview";
-import { asRecord, asString } from "../../../lib/wire-value";
 import { CodeBlock } from "../../chat/CodeBlock";
 import { MermaidBlock } from "../../chat/MermaidBlock";
 import { SvgBlock } from "../../chat/SvgBlock";
@@ -14,47 +13,27 @@ import { BodyPathLink, DiffStatChip, type ToolRendererProps } from "../ToolCard"
 import { ProtocolWriteRenderer } from "./CoordinationRenderer";
 import { DiagnosticsChip, DiagnosticsSection, resultDiagnostics } from "./Diagnostics";
 import { liveDiffProps } from "./live-diff";
+import {
+	asBoolean,
+	asNonEmptyString,
+	asRecord,
+	asString,
+	effectiveResultFallback,
+	firstNonEmpty,
+	parseCfgUrl,
+	ToolHeader,
+} from "./tool-frame";
 
 /** Written files drawn as a figure, as stock omp draws their fence in a reply. */
-type WriteFigure = "svg" | "mermaid";
-
-function writeFigure(path: string): WriteFigure | null {
+function writeFigure(path: string): "svg" | "mermaid" | null {
 	if (/\.svg$/i.test(path)) return "svg";
 	if (/\.(?:mmd|mermaid)$/i.test(path)) return "mermaid";
 	return null;
 }
 
 /**
- * A written .svg / .mmd / .mermaid file as a figure: the picture or diagram
- * with the code view (the card's usual diff or content) one icon away, all in
- * one box headed by the file name. An svg that does not parse yet (still
- * streaming, or broken) and a mermaid write still streaming show only the
- * code, as stock waits for a mermaid fence to close.
- */
-function WriteFigureView({
-	figure,
-	content,
-	fileName,
-	streaming,
-	codeView,
-}: {
-	figure: WriteFigure;
-	content: string;
-	fileName: string;
-	streaming: boolean;
-	codeView: (bare: boolean) => ReactNode;
-}) {
-	if (figure === "svg")
-		return <SvgBlock code={content} codeView={codeView(true)} fallback={codeView(false)} title={fileName} />;
-	if (streaming || content.trim() === "") return codeView(false);
-	return <MermaidBlock code={content} codeView={codeView(true)} title={fileName} />;
-}
-
-/**
  * `write cfg://path[/save]` (stock pi-coding-agent `ui/tools/write.tsx` cfgView):
- * the setting, its scope (session or saved), the outcome of the user's
- * approval, and `previous → value`; a saved value a higher layer still
- * shadows says so. `details.cfg` is `CfgWriteDetails` (values display-formatted, secrets redacted).
+ * the setting, its scope (session or saved), the outcome of the user's approval, and `previous → value`.
  */
 function CfgWriteView({
 	path,
@@ -69,25 +48,18 @@ function CfgWriteView({
 }) {
 	const t = useT();
 	const cfg = asRecord(resultDetails(result)?.cfg);
-	const segments = path
-		.trim()
-		.slice("cfg://".length)
-		.replace(/[?#].*$/s, "")
-		.split(/[/.]/)
-		.filter(Boolean);
-	const urlSave = segments.length > 1 && segments.at(-1) === "save";
-	if (urlSave) segments.pop();
-	const settingPath = asString(cfg?.path) ?? segments.join(".");
-	const save = typeof cfg?.save === "boolean" ? cfg.save : urlSave;
+	const parsed = parseCfgUrl(path, true);
+	const settingPath = asString(cfg?.path) ?? parsed?.path ?? "";
+	const save = asBoolean(cfg?.save) ?? parsed?.save ?? false;
 	const outcome = asString(cfg?.outcome);
 	const value = asString(cfg?.value) ?? (content.trim() || "…");
 	const previous = asString(cfg?.previous);
 	const effective = asString(cfg?.effective);
 	return (
 		<div className="flex flex-col gap-1" data-tool-cfg-write>
-			<div className="flex items-center gap-1.5 font-mono text-omp-sm">
-				<Settings2 className="size-(--sc-icon-sm) shrink-0 text-[var(--sc-text-subtle)]" />
-				<span className="min-w-0 truncate text-[var(--sc-text-muted)]">{settingPath}</span>
+			<ToolHeader>
+				<Settings2 className="size-(--sc-icon-sm) shrink-0 text-(--sc-text-subtle)" />
+				<span className="min-w-0 truncate text-(--sc-text-muted)">{settingPath}</span>
 				<span className={cx("shrink-0 text-sc-xs", save ? "text-(--sc-accent)" : "text-(--sc-text-subtle)")}>
 					{t(save ? "tools.cfg.persist" : "tools.cfg.session")}
 				</span>
@@ -97,16 +69,16 @@ function CfgWriteView({
 				{outcome === "unchanged" && (
 					<span className="shrink-0 text-sc-xs text-(--sc-text-subtle)">{t("tools.cfg.unchanged")}</span>
 				)}
-			</div>
+			</ToolHeader>
 			{isError ? (
 				<div className="whitespace-pre-wrap text-sc-sm text-(--sc-danger)">
 					{resultText(result).trim() || t("tools.cfg.writeFailed")}
 				</div>
 			) : (
 				<div className="break-words font-mono text-omp-sm">
-					{previous !== undefined && <span className="text-[var(--sc-text-subtle)]">{previous} </span>}
-					<span className="text-[var(--sc-text-subtle)]">→ </span>
-					<span className="text-[var(--sc-tool-output)]">{value}</span>
+					{previous !== undefined && <span className="text-(--sc-text-subtle)">{previous} </span>}
+					<span className="text-(--sc-text-subtle)">→ </span>
+					<span className="text-(--sc-tool-output)">{value}</span>
 				</div>
 			)}
 			{effective !== undefined && (
@@ -124,49 +96,28 @@ function CfgWriteView({
  */
 /** Preview ceiling for diff-less write content (lines entered into the DOM). */
 const WRITE_PREVIEW_LINES = 500;
-export function WriteRenderer({
-	args,
-	result,
-	isError,
-	isPartial,
-	partialResult,
-	interrupted,
-	livePreview,
-	rowShowsTarget,
-}: ToolRendererProps) {
+export function WriteRenderer(props: ToolRendererProps) {
+	const { args, result, isError, isPartial, livePreview, rowShowsTarget } = props;
 	const t = useT();
 	const [open, setOpen] = useState(livePreview === true);
-	const path = typeof args.path === "string" ? args.path : typeof args.file_path === "string" ? args.file_path : "";
-	const content = typeof args.content === "string" ? args.content : "";
+	const path = firstNonEmpty(args, "path", "file_path") ?? "";
+	const content = asString(args.content) ?? "";
 	if (/^(?:agent|proc):\/\//i.test(path)) {
-		return (
-			<ProtocolWriteRenderer
-				args={args}
-				content={content}
-				interrupted={interrupted}
-				isError={isError}
-				isPartial={isPartial}
-				partialResult={partialResult}
-				result={result}
-				target={path}
-			/>
-		);
+		return <ProtocolWriteRenderer {...props} content={content} target={path} />;
 	}
 	if (/^cfg:\/\//i.test(path)) {
 		return <CfgWriteView content={content} isError={isError} path={path} result={result} />;
 	}
 	const lineCount = content ? content.split("\n").length : 0;
-	// Preview ceiling: the full written file must not enter the DOM — the
-	// height class only clips after layout. Copy stays available via the file.
 	const { head: previewContent, omitted: previewOmitted } = headLines(content, WRITE_PREVIEW_LINES);
 	const liveContent = livePreview
 		? content.slice(-PREVIEW_TEXT_CHARS).split("\n").slice(-WRITE_PREVIEW_LINES).join("\n")
 		: previewContent;
 
-	const details = resultDetails(isPartial ? (partialResult ?? result) : result);
-	const diff = typeof details?.diff === "string" && details.diff ? details.diff : null;
+	const details = resultDetails(effectiveResultFallback(props));
+	const diff = asNonEmptyString(details?.diff) ?? null;
 	const overwritten = details?.overwritten === true;
-	const openPath = typeof details?.resolvedPath === "string" ? details.resolvedPath : path;
+	const openPath = asString(details?.resolvedPath) ?? path;
 	const stats = diff ? unifiedDiffStats(diff) : null;
 	const diagnostics = isError ? [] : resultDiagnostics(details);
 	// Failed writes must surface the reason (permission/conflict), not a
@@ -218,50 +169,45 @@ export function WriteRenderer({
 			</div>
 		);
 	}
+	const fileName = basename(path) || path;
 	return (
 		<div className="flex flex-col gap-1.5">
-			<div className="flex items-center gap-1.5 font-mono text-omp-sm">
+			<ToolHeader>
 				{/* Its own box: the disclosure is full width, this one is as wide as its icons. */}
 				<span className="flex shrink-0">
 					<DisclosureButton
 						aria-label={t("tools.write.content")}
-						chevronClassName="size-(--sc-icon-sm) text-[var(--sc-text-subtle)]"
-						className="gap-1.5 transition-colors hover:text-[var(--sc-text)]"
+						chevronClassName="size-(--sc-icon-sm) text-(--sc-text-subtle)"
+						className="gap-1.5 transition-colors hover:text-(--sc-text)"
 						onToggle={() => setOpen(v => !v)}
 						open={open}
 					>
-						<FilePlus2 aria-hidden className="size-(--sc-icon-sm) shrink-0 text-[var(--sc-text-subtle)]" />
+						<FilePlus2 aria-hidden className="size-(--sc-icon-sm) shrink-0 text-(--sc-text-subtle)" />
 					</DisclosureButton>
 				</span>
 				<BodyPathLink openPath={openPath} path={path} rowShowsTarget={rowShowsTarget} />
-				<span className="ml-auto flex shrink-0 items-center gap-1.5 text-omp-xs text-[var(--sc-text-subtle)]">
+				<span className="ml-auto flex shrink-0 items-center gap-1.5 text-omp-xs text-(--sc-text-subtle)">
 					{stats && !rowShowsTarget && <DiffStatChip stats={stats} />}
-					{overwritten && !diff && (
-						<span className="text-[var(--sc-warning)]">{t("tools.write.overwritten")}</span>
-					)}
+					{overwritten && !diff && <span className="text-(--sc-warning)">{t("tools.write.overwritten")}</span>}
 					{details?.madeExecutable === true && (
-						<span className="text-[var(--sc-success)]">{t("tools.write.executable")}</span>
+						<span className="text-(--sc-success)">{t("tools.write.executable")}</span>
 					)}
 					{rowShowsTarget ? null : <DiagnosticsChip files={diagnostics} />}
 					<span>{t("tools.write.lines", { count: lineCount })}</span>
 				</span>
-			</div>
+			</ToolHeader>
 			{open && isError && errorText?.head && (
-				<div className="max-h-72 overflow-y-auto rounded-(--sc-radius-lg) border border-[var(--sc-danger)]/35 bg-[var(--sc-danger-soft)] px-3 py-2 font-mono text-omp-sm break-words whitespace-pre-wrap text-[var(--sc-danger)]">
+				<div className="max-h-72 overflow-y-auto rounded-(--sc-radius-lg) border border-(--sc-danger)/35 bg-(--sc-danger-soft) px-3 py-2 font-mono text-omp-sm break-words whitespace-pre-wrap text-(--sc-danger-on-soft)">
 					{errorText.head}
 				</div>
 			)}
 			{!isError &&
 				open &&
 				codeView &&
-				(figure ? (
-					<WriteFigureView
-						codeView={codeView}
-						content={content}
-						figure={figure}
-						fileName={path.split(/[\\/]/).pop() || path}
-						streaming={isPartial === true}
-					/>
+				(figure === "svg" ? (
+					<SvgBlock code={content} codeView={codeView(true)} fallback={codeView(false)} title={fileName} />
+				) : figure === "mermaid" && !isPartial && content.trim() !== "" ? (
+					<MermaidBlock code={content} codeView={codeView(true)} title={fileName} />
 				) : (
 					codeView(false)
 				))}
