@@ -1556,4 +1556,218 @@ mod tests {
         assert_eq!(frame["reason"], "no_model");
         assert_eq!(rig.fake.started() + rig.omp.started(), 0);
     }
+
+    // ---- `agent_control_aside` on a backend other than omp (#115) ---------------------------------------------------
+    // These ride this module's fake backend: a turn it is sent stays running until the test ends it.
+
+    const ASIDE_BACKENDS: [BackendId; 4] = [
+        BackendId::ProviderCli(ProviderCliKind::ClaudeCode),
+        BackendId::ProviderCli(ProviderCliKind::Codex),
+        BackendId::ProviderCli(ProviderCliKind::Antigravity),
+        BackendId::DirectApi(DirectApiProvider::Anthropic),
+    ];
+
+    fn aside_rig(backend: BackendId) -> Rig {
+        let mut rig = rig(backend, Answer::Never);
+        rig.lane.agent.account_id = Some("acct".into());
+        rig.lane.suggest.enabled = false;
+        rig
+    }
+
+    fn aside(text: &str) -> Value {
+        json!({ "type": "agent_control_aside", "message": text })
+    }
+
+    fn send(
+        rig: &mut Rig,
+        seq: u64,
+        request: Value,
+    ) -> crate::sidecar::agent_lane::DispatchOutcome {
+        let lane = &mut rig.lane;
+        lane.agent
+            .dispatch_request(
+                &request,
+                &lane.tab,
+                &lane.cwd,
+                seq,
+                lane.generation,
+                0,
+                lane.inbox.clone(),
+                &mut None,
+                true,
+            )
+            .expect("accepted")
+    }
+
+    /// Runs the lane's inbox until `done` holds.
+    async fn pump_until(rig: &mut Rig, done: impl Fn(&Rig) -> bool) {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !done(rig) {
+                let msg = rig.rx.recv().await.expect("inbox open");
+                rig.lane.handle(msg);
+            }
+        })
+        .await
+        .expect("the lane gets there");
+    }
+
+    fn sent(rig: &Rig) -> usize {
+        rig.fake.prompts.lock().unwrap().len()
+    }
+
+    /// The backend ends its running turn.
+    async fn end_turn(rig: &mut Rig) {
+        let tx = rig
+            .fake
+            .senders
+            .lock()
+            .unwrap()
+            .values()
+            .next()
+            .cloned()
+            .expect("a started session");
+        tx.send(AgentEvent::TurnFinished {
+            turn_id: None,
+            reason: TurnFinishReason::Completed,
+            resume_handle: None,
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_aside_to_an_idle_session_starts_its_turn_at_once_on_every_other_backend() {
+        for backend in ASIDE_BACKENDS {
+            let mut rig = aside_rig(backend);
+            let message = "<momo-agent-message from=\"hub\">look at #115</momo-agent-message>";
+            let outcome = send(&mut rig, 1, aside(message));
+            assert!(
+                matches!(
+                    outcome,
+                    crate::sidecar::agent_lane::DispatchOutcome::Deferred
+                ),
+                "{backend}: an idle session runs it as its turn"
+            );
+            pump_until(&mut rig, |rig| sent(rig) == 1).await;
+            assert_eq!(rig.fake.prompts.lock().unwrap()[0], message, "{backend}");
+            assert!(rig.lane.agent.active_turn_in_flight(), "{backend}");
+            assert!(rig.lane.agent.asides.is_empty(), "{backend}");
+            // The same message again (a resend whose first answer was lost) runs nothing.
+            let crate::sidecar::agent_lane::DispatchOutcome::Immediate(again) =
+                send(&mut rig, 2, aside(message))
+            else {
+                panic!("{backend}: a resend is answered at once");
+            };
+            assert_eq!(again["success"], true);
+            assert_eq!(again["data"]["duplicate"], true, "{backend}");
+            assert!(rig.lane.agent.asides.is_empty(), "{backend}");
+        }
+    }
+
+    #[tokio::test]
+    async fn asides_to_a_working_session_wait_for_its_turn_and_then_run_together_once() {
+        for backend in ASIDE_BACKENDS {
+            let mut rig = aside_rig(backend);
+            send(
+                &mut rig,
+                1,
+                json!({ "type": "prompt", "message": "long task" }),
+            );
+            pump_until(&mut rig, |rig| {
+                sent(rig) == 1 && rig.lane.agent.active_turn_in_flight()
+            })
+            .await;
+
+            // Two messages and the second one again, while the turn runs: each answered at once, none cuts the turn.
+            let picture = json!({ "type": "image", "mimeType": "image/png", "data": "AQ==" });
+            let mut second =
+                aside("<momo-agent-message>second [momo request r-2]</momo-agent-message>");
+            second["images"] = json!([picture]);
+            for (seq, request, queued) in [
+                (
+                    2,
+                    aside("<momo-agent-message>first</momo-agent-message>"),
+                    1,
+                ),
+                (3, second.clone(), 2),
+            ] {
+                let crate::sidecar::agent_lane::DispatchOutcome::Immediate(ack) =
+                    send(&mut rig, seq, request)
+                else {
+                    panic!("{backend}: a working session answers an aside at once");
+                };
+                assert_eq!(ack["success"], true, "{backend}");
+                assert_eq!(ack["command"], "agent_control_aside");
+                assert_eq!(ack["data"]["queued"], queued, "{backend}");
+                assert!(
+                    ack["data"].get("idle").is_none(),
+                    "{backend}: never sent again as a prompt"
+                );
+            }
+            let crate::sidecar::agent_lane::DispatchOutcome::Immediate(dup) =
+                send(&mut rig, 4, second)
+            else {
+                panic!("{backend}: a resend is answered at once");
+            };
+            assert_eq!(dup["data"]["duplicate"], true, "{backend}");
+            assert_eq!(rig.lane.agent.asides.len(), 2, "{backend}");
+            assert_eq!(sent(&rig), 1, "{backend}: the running turn was not cut");
+            assert_eq!(*rig.fake.stops.lock().unwrap(), 0, "{backend}");
+            // Not in the person's queue.
+            let state = immediate(&mut rig.lane, json!({"type":"get_state"}));
+            assert_eq!(state["data"]["queuedMessageCount"], 0, "{backend}");
+
+            // The turn ends: both go in as one next turn, in order, with the picture.
+            end_turn(&mut rig).await;
+            pump_until(&mut rig, |rig| sent(rig) == 2).await;
+            let inputs = rig.fake.inputs.lock().unwrap();
+            assert_eq!(
+                inputs[1].prompt,
+                "<momo-agent-message>first</momo-agent-message>\n\n<momo-agent-message>second [momo request r-2]</momo-agent-message>",
+                "{backend}"
+            );
+            assert_eq!(inputs[1].attachments.len(), 1, "{backend}");
+            assert_eq!(
+                inputs[1].attachments[0].data_base64.as_deref(),
+                Some("AQ==")
+            );
+            drop(inputs);
+            assert!(rig.lane.agent.asides.is_empty(), "{backend}");
+            assert!(rig.lane.agent.active_turn_in_flight(), "{backend}");
+        }
+    }
+
+    #[tokio::test]
+    async fn asides_go_before_the_persons_queue_and_a_stop_drops_them() {
+        let mut rig = aside_rig(BackendId::ProviderCli(ProviderCliKind::ClaudeCode));
+        send(
+            &mut rig,
+            1,
+            json!({ "type": "prompt", "message": "long task" }),
+        );
+        pump_until(&mut rig, |rig| {
+            sent(rig) == 1 && rig.lane.agent.active_turn_in_flight()
+        })
+        .await;
+        send(
+            &mut rig,
+            2,
+            json!({ "type": "follow_up", "message": "person's next" }),
+        );
+        send(&mut rig, 3, aside("from the hub"));
+        end_turn(&mut rig).await;
+        pump_until(&mut rig, |rig| sent(rig) == 2).await;
+        assert_eq!(rig.fake.prompts.lock().unwrap()[1], "from the hub");
+        assert_eq!(
+            rig.lane.agent.judge.queue.len(),
+            1,
+            "the person's follow-up waits its turn"
+        );
+
+        // A Stop: an aside still waiting never starts a turn after it.
+        send(&mut rig, 4, aside("late"));
+        assert_eq!(rig.lane.agent.asides.len(), 1);
+        send(&mut rig, 5, json!({ "type": "abort" }));
+        assert!(rig.lane.agent.asides.is_empty());
+    }
 }

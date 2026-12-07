@@ -26,6 +26,7 @@ use tokio::sync::{mpsc, oneshot};
 use crate::server::{Answer, Call, Events, Fault, Registry, Reply};
 
 mod agent_lane;
+mod aside;
 mod auto_title;
 mod bot;
 mod bot_rules;

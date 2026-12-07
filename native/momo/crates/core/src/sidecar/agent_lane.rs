@@ -1671,6 +1671,8 @@ pub(super) struct AgentBackend {
     pub(super) thinking_configured: Option<String>,
     pub(super) thinking_level: Option<String>,
     pub(super) judge: super::thinking::Judge,
+    /// Other sessions' messages (`agent_control_aside`) waiting for the running turn to end ([`super::aside`]).
+    pub(super) asides: super::aside::Asides,
     promoting: HashMap<u64, QueuedPrompt>,
     /// The resume handle changed under a speed change and the pool has not heard it yet ([`Self::take_changed_handle`]).
     handle_changed: bool,
@@ -1731,6 +1733,7 @@ impl AgentBackend {
             isolated_env: BTreeMap::new(),
             direct_api,
             judge: Default::default(),
+            asides: Default::default(),
             promoting: HashMap::new(),
             thinking_level: resume_handle
                 .as_ref()
@@ -2923,6 +2926,7 @@ impl AgentBackend {
             && self.approvals.is_empty()
             && self.promoting.is_empty()
             && self.judge.queue.is_empty()
+            && self.asides.is_empty()
             && !self.judge.waiting()
             && !self.judge.booting
     }
@@ -3059,7 +3063,12 @@ impl AgentBackend {
 
         if matches!(
             command,
-            "prompt" | "steer" | "follow_up" | "agent_control_item_mail" | "agent_control_mail"
+            "prompt"
+                | "steer"
+                | "follow_up"
+                | "agent_control_item_mail"
+                | "agent_control_mail"
+                | "agent_control_aside"
         ) && crate::agentctl::service::revoked_native_session(
             tab,
             self.resume_handle.as_ref().map(|h| h.native_id.as_str()),
@@ -4144,6 +4153,8 @@ impl AgentBackend {
             )),
             "abort" | "abort_and_restore_queue" => {
                 self.stop_queued_mail(now_ms);
+                // Like omp's asides, ones still waiting go with the turn the person stopped: never a new turn after Stop.
+                self.asides.clear();
                 let restored = (command == "abort_and_restore_queue").then(|| {
                     let entries: Vec<_> = self
                         .judge
@@ -4318,6 +4329,70 @@ impl AgentBackend {
                     "success": true,
                     "data": { "scope": scope.map(|scope| scope.name()) },
                 })))
+            }
+            // `momo_session_send` to this tab while it works (omp: stock's aside, `agent_control.aside`). Idle, the message
+            // starts its turn at once; working, it waits without cutting the run and every waiting one goes in together
+            // as the next turn once this one ends (`Lane::start_next_prompt`). Either way the sender is answered now. A
+            // resend of a message already taken (its `requestId`, else its text with the request mark) runs nothing.
+            "agent_control_aside" => {
+                let message = parsed
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                if message.trim().is_empty() {
+                    return Err(Fault::new(
+                        "invalid_params",
+                        "agent_control_aside needs message",
+                    ));
+                }
+                if self.bot.is_some() && !super::bot_rules::takes_instructions(self.backend) {
+                    return Err(Fault::new(
+                        "unsupported_backend_command",
+                        super::bot_rules::refusal(crate::agent::backend_display_name(self.backend)),
+                    ));
+                }
+                // Pictures are checked before anything is kept, as a prompt's are.
+                parse_turn_attachments(parsed, self.backend)?;
+                let images = parsed
+                    .get("images")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                let key = super::aside::Asides::key(parsed);
+                let answer = |data: Value| {
+                    DispatchOutcome::Immediate(json!({
+                        "id": req_id,
+                        "type": "response",
+                        "command": "agent_control_aside",
+                        "success": true,
+                        "data": data,
+                    }))
+                };
+                if self.asides.seen(&key) {
+                    return Ok(answer(json!({ "duplicate": true })));
+                }
+                let working = self.active_turn_in_flight()
+                    || self.is_streaming()
+                    || self.start_in_flight
+                    || self.judge.booting
+                    || self.judge.admitted.is_some()
+                    || self.judge.waiting()
+                    || !self.judge.queue.is_empty()
+                    || !self.promoting.is_empty()
+                    || !self.asides.is_empty();
+                if working {
+                    self.asides.admit(key, message.to_owned(), images);
+                    return Ok(answer(json!({ "queued": self.asides.len() })));
+                }
+                let mut prompt = json!({ "type": "prompt", "id": req_id, "message": message });
+                if !images.is_empty() {
+                    prompt["images"] = Value::Array(images);
+                }
+                let outcome = self.dispatch_request(
+                    &prompt, tab, cwd, seq, generation, now_ms, inbox, reply, judge,
+                )?;
+                self.asides.delivered(key);
+                Ok(outcome)
             }
             // `momo open`: another session's agent opened this chat. omp's bridge journals it and registers the worker
             // contract (`agent_control.worker`); here the contract rides the instruction channel of each turn.
@@ -4530,6 +4605,7 @@ impl AgentBackend {
             || self.judge.waiting()
             || self.judge.booting
             || !self.judge.queue.is_empty()
+            || !self.asides.is_empty()
         {
             return None;
         }
@@ -4760,6 +4836,7 @@ impl AgentBackend {
             || self.start_in_flight
             || !self.promoting.is_empty()
             || !self.judge.queue.is_empty()
+            || !self.asides.is_empty()
         {
             return Err(Fault::new(
                 "busy",
@@ -4847,6 +4924,7 @@ impl AgentBackend {
         self.promoting.clear();
         let had_queue = !self.judge.queue.is_empty();
         self.judge.queue.clear();
+        self.asides.clear();
         self.judge.booting = false;
         self.revoke_start();
         self.start_in_flight = false;
