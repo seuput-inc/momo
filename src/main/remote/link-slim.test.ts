@@ -1,16 +1,29 @@
+/**
+ * What a window and a paired device read of a streaming `message_update` and of a subagent's frames: the link's copy
+ * of the slimming rule (`link-events.ts`; the core slims the windows' stream, `remote/events/slim.rs`, held to these
+ * rows by `link-events-core.test.ts`). Captured as `message-update-slim` and, for {@link slimSubagentFrame}, beside it.
+ */
 import { afterAll, describe, expect, it, vi } from "vitest";
-import { createMessagesStore } from "../renderer/stores/messages";
-import { createToolsStore, selectToolEntry } from "../renderer/stores/tools";
-import type { AgentMessage, AgentSessionEvent, AssistantMessageEvent, MessageContent } from "../shared/rpc-types";
-import { createMessageUpdateSlimmer, slimMessageUpdate } from "./message-update-slim";
-import { createLinkEventDecoder, createLinkEventEncoder } from "./remote/link-events";
-import { writeCaptured } from "./remote/link-events-capture";
+import { createMessagesStore } from "../../renderer/stores/messages";
+import { createToolsStore, selectToolEntry } from "../../renderer/stores/tools";
+import type {
+	AgentMessage,
+	AgentSessionEvent,
+	AssistantMessageEvent,
+	MessageContent,
+	SubagentFrame,
+} from "../../shared/rpc-types";
+import {
+	createLinkEventDecoder,
+	createLinkEventEncoder,
+	createMessageUpdateSlimmer,
+	slimMessageUpdate,
+	slimSubagentFrame,
+} from "./link-events";
+import { writeCaptured } from "./link-events-capture";
 
-vi.mock("./message-update-slim", async importOriginal =>
-	(await import("./remote/link-events-capture")).captureModule(await importOriginal<object>()),
-);
-vi.mock("./remote/link-events", async importOriginal =>
-	(await import("./remote/link-events-capture")).captureModule(await importOriginal<object>()),
+vi.mock("./link-events", async importOriginal =>
+	(await import("./link-events-capture")).captureModule(await importOriginal<object>()),
 );
 afterAll(() => writeCaptured("message-update-slim"));
 
@@ -257,5 +270,68 @@ describe("a narration block streaming", () => {
 			store.getState().applyEvents(delivered.slice(3));
 			expect(store.getState()).toMatchObject({ streamingText: said, streamingThinking: reasoning });
 		}
+	});
+});
+
+const subagentReply = (text: string): AgentMessage => ({
+	role: "assistant",
+	content: [{ type: "text", text }],
+	timestamp: 7,
+	usage: { input: 1, output: 9, totalTokens: 10 },
+});
+
+const delta = (text: string): SubagentFrame => ({
+	type: "subagent_event",
+	payload: {
+		id: "scout",
+		event: {
+			type: "message_update",
+			message: subagentReply(text),
+			assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "!", partial: subagentReply(text) },
+		},
+	},
+});
+
+describe("slimSubagentFrame", () => {
+	it("drops the accumulated reply from message updates but keeps what the surface reads", () => {
+		const frame = delta("x".repeat(10_000));
+		const forwarded = slimSubagentFrame(frame);
+		if (forwarded?.type !== "subagent_event" || forwarded.payload.event.type !== "message_update")
+			throw new Error("expected a message update");
+		expect(forwarded.payload.id).toBe("scout");
+		expect(forwarded.payload.event.message).toEqual({
+			role: "assistant",
+			timestamp: 7,
+			usage: { input: 1, output: 9, totalTokens: 10 },
+		});
+		expect(forwarded.payload.event.assistantMessageEvent).toEqual({
+			type: "text_delta",
+			contentIndex: 0,
+			delta: "!",
+		});
+		expect(JSON.stringify(forwarded).length).toBeLessThan(400);
+		// The sidecar's frame (shared with other listeners) is never mutated.
+		expect(frame.type === "subagent_event" && frame.payload.event.type === "message_update").toBe(true);
+		if (frame.type === "subagent_event" && frame.payload.event.type === "message_update")
+			expect(frame.payload.event.assistantMessageEvent.partial).toBeDefined();
+	});
+
+	it("sends a subagent's turn end as its type and its messages without request bookkeeping", () => {
+		const event = (value: unknown): SubagentFrame =>
+			({ type: "subagent_event", payload: { id: "scout", event: value } }) as SubagentFrame;
+		const bookkept = {
+			...subagentReply("done"),
+			inputTransformations: [{ type: "thinking_dropped" }],
+			requestControls: {},
+		};
+		const result = { role: "toolResult", toolCallId: "c1", content: [{ type: "text", text: "x".repeat(4000) }] };
+		expect(slimSubagentFrame(event({ type: "turn_end", message: bookkept, toolResults: [result] }))).toEqual(
+			event({ type: "turn_end" }),
+		);
+		expect(slimSubagentFrame(event({ type: "message_end", message: bookkept }))).toEqual(
+			event({ type: "message_end", message: subagentReply("done") }),
+		);
+		const plain = event({ type: "tool_execution_start", toolCallId: "c1", toolName: "read", args: {} });
+		expect(slimSubagentFrame(plain)).toBe(plain);
 	});
 });
