@@ -1942,10 +1942,11 @@ pub enum Tool {
     Bot,
     Item,
     Room,
+    A2ui,
 }
 
 impl Tool {
-    pub const ALL: [Tool; 19] = [
+    pub const ALL: [Tool; 20] = [
         Tool::List,
         Tool::Open,
         Tool::Send,
@@ -1965,6 +1966,7 @@ impl Tool {
         Tool::Bot,
         Tool::Item,
         Tool::Room,
+        Tool::A2ui,
     ];
 
     pub fn name(self) -> &'static str {
@@ -1988,6 +1990,7 @@ impl Tool {
             Tool::Bot => "momo_bot",
             Tool::Item => "momo_item",
             Tool::Room => "momo_room",
+            Tool::A2ui => "momo_a2ui",
         }
     }
 

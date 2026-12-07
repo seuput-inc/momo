@@ -158,6 +158,30 @@ export function snoozeMenu(
 	];
 }
 
+/**
+ * Move to: each status (`current`, one item's, checked; Waiting again edits what it waits on, any other the same is
+ * off), then the snooze choices for the ones still open.
+ */
+export function moveMenu(
+	items: readonly ListedItem[],
+	moves: ItemMoves,
+	t: (key: string, params?: Record<string, string | number>) => string,
+	current?: ItemStatus,
+): ContextMenuItem[] {
+	const open = items.filter(item => !isClosed(item.status));
+	return [
+		...PICKER_STATUSES.map(
+			(status): ContextMenuItem => ({
+				id: status,
+				label: statusName(status, t, true),
+				...(current && { checked: status === current, disabled: status === current && status !== "waiting" }),
+				onSelect: () => moves.move(items, status),
+			}),
+		),
+		...(open.length > 0 ? snoozeMenu(open, moves, t, true) : []),
+	];
+}
+
 export interface BotItemsProps {
 	/** The bot, or a group's members. */
 	bots: readonly Bot[];
@@ -413,23 +437,7 @@ export function BotItems({ bots, group, active = true, onOpen, onOrder }: BotIte
 				>
 					<span className="text-sc-sm">{t("bots.items.selected", { count: picked.length })}</span>
 					<MenuButton
-						items={[
-							...PICKER_STATUSES.map(
-								(status): ContextMenuItem => ({
-									id: status,
-									label: statusName(status, t, true),
-									onSelect: () => moves.move(picked, status),
-								}),
-							),
-							...(picked.some(item => !isClosed(item.status))
-								? snoozeMenu(
-										picked.filter(item => !isClosed(item.status)),
-										moves,
-										t,
-										true,
-									)
-								: []),
-						]}
+						items={moveMenu(picked, moves, t)}
 						label={t("bots.items.pill.moveCount", { count: picked.length })}
 						side="above"
 						size="sm"

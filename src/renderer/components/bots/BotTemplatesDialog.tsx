@@ -284,35 +284,21 @@ function TemplateDetail({ template, onUse, onBack }: { template: BotTemplate; on
 			<section className="flex flex-col gap-1.5">
 				<SectionLabel as="h4">{t("bots.templates.comesWith")}</SectionLabel>
 				<ul className="flex flex-col gap-1 text-sc-sm">
-					{template.skills.map(id => (
-						<li className="flex items-center gap-2" key={id}>
-							<Sparkles aria-hidden className="size-(--sc-icon-sm) shrink-0 text-(--sc-text-muted)" />
-							<span className="font-mono text-sc-xs">{id}</span>
-							<span className="ml-auto text-sc-xs text-(--sc-text-muted)">{t("bots.templates.skill")}</span>
-						</li>
-					))}
-					{template.routines.map(routine => (
-						<li className="flex items-center gap-2" key={routine.label}>
-							<CalendarClock aria-hidden className="size-(--sc-icon-sm) shrink-0 text-(--sc-text-muted)" />
-							<span>{routine.label}</span>
-							<span className="ml-auto text-sc-xs text-(--sc-text-muted)">{t("bots.templates.off")}</span>
-						</li>
-					))}
-					{template.events.map(event => (
-						<li className="flex items-center gap-2" key={event}>
-							<Zap aria-hidden className="size-(--sc-icon-sm) shrink-0 text-(--sc-text-muted)" />
-							<span className="min-w-0">{event}</span>
+					{[
+						...template.skills.map(id => ({ Icon: Sparkles, what: id, state: "skill" })),
+						...template.routines.map(routine => ({ Icon: CalendarClock, what: routine.label, state: "off" })),
+						...template.events.map(event => ({ Icon: Zap, what: event, state: "inFirstChat" })),
+						...template.connectors.map(connector => ({
+							Icon: Plug,
+							what: t(`bots.connector.${connector}`),
+							state: "notConnected",
+						})),
+					].map(({ Icon, what, state }) => (
+						<li className="flex items-center gap-2" key={`${state}:${what}`}>
+							<Icon aria-hidden className="size-(--sc-icon-sm) shrink-0 text-(--sc-text-muted)" />
+							<span className={state === "skill" ? "font-mono text-sc-xs" : "min-w-0"}>{what}</span>
 							<span className="ml-auto shrink-0 text-sc-xs text-(--sc-text-muted)">
-								{t("bots.templates.inFirstChat")}
-							</span>
-						</li>
-					))}
-					{template.connectors.map(connector => (
-						<li className="flex items-center gap-2" key={connector}>
-							<Plug aria-hidden className="size-(--sc-icon-sm) shrink-0 text-(--sc-text-muted)" />
-							<span>{t(`bots.connector.${connector}`)}</span>
-							<span className="ml-auto text-sc-xs text-(--sc-text-muted)">
-								{t("bots.templates.notConnected")}
+								{t(`bots.templates.${state}`)}
 							</span>
 						</li>
 					))}

@@ -6,6 +6,7 @@
 import { create } from "zustand";
 import type { AiMemoryState } from "../../shared/ai-memory";
 import { lastRead, rememberRead } from "../lib/last-read";
+import { mirrorState } from "./state-mirror";
 
 const LAST_KEY = "ai-memory";
 
@@ -15,27 +16,15 @@ interface AiMemoryStore {
 	reset: () => void;
 }
 
-let unsubscribe: (() => void) | null = null;
-
 export const useAiMemoryStore = create<AiMemoryStore>()(set => ({
 	// The last state this device saw (the page's frame and rows at once); the read below replaces it in place.
 	state: lastRead<AiMemoryState>(undefined, LAST_KEY) ?? null,
-	load: async () => {
-		try {
-			unsubscribe ??= window.omp.aiMemory.onState(state => {
-				rememberRead(undefined, LAST_KEY, state);
-				set({ state });
-			});
-			const state = await window.omp.aiMemory.getState();
+	...mirrorState(
+		() => window.omp.aiMemory,
+		state => {
 			rememberRead(undefined, LAST_KEY, state);
 			set({ state });
-		} catch {
-			// The views keep what they have; the next open reads again.
-		}
-	},
-	reset: () => {
-		unsubscribe?.();
-		unsubscribe = null;
-		set({ state: null });
-	},
+		},
+		() => set({ state: null }),
+	),
 }));
