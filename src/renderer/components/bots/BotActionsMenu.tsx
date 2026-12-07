@@ -5,12 +5,21 @@ import { translate, useT } from "../../lib/i18n";
 import { useBotsStore } from "../../stores/bots";
 import { toast, toastError } from "../../stores/toast";
 import { MenuButton } from "../common";
+import { toastFailure } from "./bot-kit";
 
 export function setBotPaused(bot: Bot, paused: boolean): void {
 	void useBotsStore
 		.getState()
 		.command({ action: "update", id: bot.id, paused })
-		.catch(error => toastError({ title: translate("bots.pause.failed"), error }));
+		.catch(toastFailure(translate("bots.pause.failed")));
+}
+
+/** Copies the bot's folder, and says so. */
+export function copyBotPath(bot: Bot): void {
+	void navigator.clipboard
+		.writeText(bot.folder)
+		.then(() => toast({ variant: "success", message: translate("bots.menu.pathCopied") }))
+		.catch(() => {});
 }
 
 export async function exportBot(bot: Bot): Promise<void> {
@@ -59,11 +68,7 @@ export function BotActionsMenu({ bot }: { bot: Bot }) {
 					icon: Copy,
 					separatorBefore: true,
 					label: t("bots.menu.copyPath"),
-					onSelect: () =>
-						void navigator.clipboard
-							.writeText(bot.folder)
-							.then(() => toast({ variant: "success", message: t("bots.menu.pathCopied") }))
-							.catch(() => {}),
+					onSelect: () => copyBotPath(bot),
 				},
 			]}
 			label={t("bots.pane.more")}

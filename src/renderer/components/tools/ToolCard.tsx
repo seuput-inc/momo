@@ -248,6 +248,39 @@ export function ThoughtCount({ count }: { count: number }) {
 	);
 }
 
+/** Right-side status label shared by step rows (failed pill, no-match/interrupted label, or sr-only running/done). */
+export function ToolRowStateBadge({
+	state,
+	noMatch,
+}: {
+	state: "running" | "error" | "aborted" | "done";
+	noMatch?: boolean;
+}) {
+	const t = useT();
+	if (state === "error") {
+		return (
+			<span className="omp-tool-state shrink-0 rounded-(--sc-radius-xs) bg-(--sc-danger-soft) px-1.5 py-0.5 text-sc-2xs font-medium text-(--sc-danger-on-soft)">
+				{t("tools.status.failed")}
+			</span>
+		);
+	}
+	if (noMatch) {
+		return (
+			<span className="omp-tool-state shrink-0 text-sc-xs text-(--sc-text-muted)">
+				{t("tools.agentDesktop.noMatch")}
+			</span>
+		);
+	}
+	if (state === "aborted") {
+		return (
+			<span className="omp-tool-state shrink-0 text-sc-xs text-(--sc-text-muted)">
+				{t("tools.status.interrupted")}
+			</span>
+		);
+	}
+	return <span className="sr-only">{t(state === "running" ? "tools.status.running" : "tools.status.done")}</span>;
+}
+
 /** `+N −M` on a collapsed file-changing row; numbers carry the meaning, color only reinforces it. */
 export function DiffStatChip({ stats }: { stats: DiffStats }) {
 	const t = useT();
@@ -459,23 +492,10 @@ export function ToolCard({
 				<span className="omp-tool-meta ms-auto flex shrink-0 items-center gap-1.5 ps-2">
 					{diffStats && (diffStats.added > 0 || diffStats.removed > 0) ? <DiffStatChip stats={diffStats} /> : null}
 					<DiagnosticsChip files={diagnostics} />
-					{failed ? (
-						<span className="omp-tool-state shrink-0 rounded-(--sc-radius-xs) bg-(--sc-danger-soft) px-1.5 py-0.5 text-sc-2xs font-medium text-(--sc-danger-on-soft)">
-							{t("tools.status.failed")}
-						</span>
-					) : noMatch ? (
-						<span className="omp-tool-state shrink-0 text-sc-xs text-(--sc-text-muted)">
-							{t("tools.agentDesktop.noMatch")}
-						</span>
-					) : isAborted ? (
-						<span className="omp-tool-state shrink-0 text-sc-xs text-(--sc-text-muted)">
-							{t("tools.status.interrupted")}
-						</span>
-					) : status === "running" ? (
-						<span className="sr-only">{t("tools.status.running")}</span>
-					) : (
-						<span className="sr-only">{t("tools.status.done")}</span>
-					)}
+					<ToolRowStateBadge
+						noMatch={noMatch}
+						state={failed ? "error" : isAborted ? "aborted" : status === "running" ? "running" : "done"}
+					/>
 					{exitCode !== undefined ? (
 						// Orca's command metadata (`NativeChatCommandMetadata`): the exit code beside the time, red when non-zero.
 						<span

@@ -7,8 +7,8 @@ import { useT } from "../../lib/i18n";
 import { useMinuteTick } from "../../lib/now-tick";
 import type { QuestionRow } from "../../lib/question-inbox";
 import { groupQuestions, openQuestionInChat } from "../../lib/question-inbox-view";
-import { toastError } from "../../stores/toast";
 import { Badge, Button, Card, EmptyState, PageLayout } from "../common";
+import { toastFailure } from "./bot-kit";
 import { botChatHome } from "./bot-view";
 import {
 	type AnswerReceipt,
@@ -36,6 +36,7 @@ function QuestionField({
 	onEdit: (row: InboxItemRow, next: DecisionAnswer[]) => void;
 }) {
 	const t = useT();
+	const openInChat = () => void openQuestionInChat(row).catch(toastFailure(t("inbox.openFailed")));
 	const question = row.source === "item" ? row.item.question : undefined;
 	const draft = drafts.find(entry => entry.key === row.key && entry.question.id === question?.id);
 	const changed =
@@ -111,13 +112,7 @@ function QuestionField({
 								data-inbox-open-chat
 								disabled={sending}
 								icon={<MessageSquare />}
-								onClick={async () => {
-									try {
-										await openQuestionInChat(row);
-									} catch (error) {
-										toastError({ title: t("inbox.openFailed"), error });
-									}
-								}}
+								onClick={openInChat}
 								size="sm"
 								variant="ghost"
 							>
@@ -137,13 +132,7 @@ function QuestionField({
 								<MessageSquare />
 							) : undefined
 						}
-						onClick={async () => {
-							try {
-								await openQuestionInChat(row);
-							} catch (error) {
-								toastError({ title: t("inbox.openFailed"), error });
-							}
-						}}
+						onClick={openInChat}
 						size="sm"
 					>
 						{row.source === "access" && botChatHome(row.bot)

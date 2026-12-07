@@ -1,9 +1,9 @@
 import { CheckCircle2, Circle, CircleDot, ListTodo, MinusCircle, XCircle } from "lucide-react";
 import type { TodoTask } from "../../../../shared/rpc-types";
-import { cx } from "../../../lib/format";
+import { cx, resultDetails, resultText } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
 import type { ToolRendererProps } from "../ToolCard";
-import { resultBodyText, resultDetails } from "./result";
+import { asRecord, asRecords, asString, mapDefined, ToolMutedNote } from "./tool-frame";
 
 /** Task payload inside `details.phases` — rpc TodoTask plus the optional blocker note. */
 type TodoDetailsTask = TodoTask & { blocker?: string };
@@ -28,30 +28,24 @@ const STATUS_META: Record<TodoTask["status"], { icon: typeof Circle; color: stri
 };
 
 function asPhases(value: unknown): TodoDetailsPhase[] {
-	if (!Array.isArray(value)) return [];
-	const phases: TodoDetailsPhase[] = [];
-	for (const entry of value) {
-		if (entry == null || typeof entry !== "object") continue;
-		const record = entry as Record<string, unknown>;
-		if (typeof record.name !== "string" || !Array.isArray(record.tasks)) continue;
+	return mapDefined(value, entry => {
+		const record = asRecord(entry);
+		const name = asString(record?.name);
+		if (!record || name === undefined || !Array.isArray(record.tasks)) return undefined;
 		const tasks = record.tasks.filter(
-			(task): task is TodoDetailsTask =>
-				task != null && typeof task === "object" && typeof (task as TodoDetailsTask).content === "string",
+			(task): task is TodoDetailsTask => asString(asRecord(task)?.content) !== undefined,
 		);
-		phases.push({ name: record.name, tasks });
-	}
-	return phases;
+		return { name, tasks };
+	});
 }
 
 function asCompletedTasks(value: unknown): TodoCompletionTransition[] {
-	if (!Array.isArray(value)) return [];
-	return value.filter(
-		(entry): entry is TodoCompletionTransition =>
-			entry != null &&
-			typeof entry === "object" &&
-			typeof (entry as TodoCompletionTransition).phase === "string" &&
-			typeof (entry as TodoCompletionTransition).content === "string",
-	);
+	return mapDefined(value, entry => {
+		const record = asRecord(entry);
+		const phase = asString(record?.phase);
+		const content = asString(record?.content);
+		return phase !== undefined && content !== undefined ? { phase, content } : undefined;
+	});
 }
 
 /** Single-op `{op,task?,phase?}` plus the legacy `{ops:[...]}` batch shape. */
@@ -62,10 +56,8 @@ interface TodoArgOp {
 }
 
 function normalizeTodoOps(args: Record<string, unknown>): TodoArgOp[] {
-	if (Array.isArray(args.ops)) {
-		return args.ops.filter((entry): entry is TodoArgOp => entry != null && typeof entry === "object");
-	}
-	return typeof args.op === "string" ? [args as TodoArgOp] : [];
+	if (Array.isArray(args.ops)) return asRecords(args.ops) as TodoArgOp[];
+	return asString(args.op) !== undefined ? [args as TodoArgOp] : [];
 }
 
 /**
@@ -144,9 +136,9 @@ export function TodoRenderer({ args, result, isError, isPartial, partialResult }
 	const completedTasks = asCompletedTasks(details?.completedTasks ?? liveDetails?.completedTasks);
 
 	if (isError) {
-		const errorText = resultBodyText(result).trim() || resultBodyText(partialResult).trim();
+		const errorText = resultText(result).trim() || resultText(partialResult).trim();
 		return (
-			<div className="flex items-start gap-1.5 text-omp-sm text-[var(--sc-danger)]">
+			<div className="flex items-start gap-1.5 text-omp-sm text-(--sc-danger)">
 				<XCircle className="size-(--sc-icon-sm) mt-0.5 shrink-0" />
 				<span className="whitespace-pre-wrap">{errorText || t("todoPanel.updateFailed")}</span>
 			</div>
@@ -154,9 +146,8 @@ export function TodoRenderer({ args, result, isError, isPartial, partialResult }
 	}
 
 	if (phases.length === 0) {
-		// Provider text on the fallback path (todo summary or refusal note).
-		const fallback = resultBodyText(result).trim() || resultBodyText(partialResult).trim();
-		return <div className="text-omp-sm italic text-[var(--sc-text-subtle)]">{fallback || t("tools.todo.empty")}</div>;
+		const fallback = resultText(result).trim() || resultText(partialResult).trim();
+		return <ToolMutedNote>{fallback || t("tools.todo.empty")}</ToolMutedNote>;
 	}
 
 	// Tasks that just transitioned to completed, keyed by phase — rendered in
