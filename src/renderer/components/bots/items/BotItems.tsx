@@ -39,7 +39,7 @@ import {
 import { BotAvatar } from "../BotAvatar";
 import { botPageKey } from "../bot-page";
 import { formatSnooze, presetName, SnoozeDialog, WaitDialog } from "./BotItemDialogs";
-import { ItemStatusIcon, itemLive, statusName } from "./ItemStatusIcon";
+import { ItemStatusIcon, itemLive, itemWorkerDone, statusName } from "./ItemStatusIcon";
 import { ArchiveReader, type ArchiveSlice } from "./item-archive";
 import {
 	filterItems,
@@ -669,6 +669,11 @@ function ItemRow({
 								data-bot-item-unseen
 								role="img"
 							/>
+						)}
+						{!closed && !snoozed && itemWorkerDone(item) && (
+							<span className="text-(--sc-success)" data-bot-item-worker-done>
+								{t("bots.items.status.workerDone")}
+							</span>
 						)}
 						{snoozed && item.snoozedUntil
 							? t("bots.items.snooze.rowUntil", { when: formatSnooze(Date.parse(item.snoozedUntil), now) })

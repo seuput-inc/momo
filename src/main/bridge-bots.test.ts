@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -80,6 +80,24 @@ describe("a bot chat's prompt section", () => {
 		expect(text).toContain("inspect the worker's diff directly");
 		expect(text).toContain("cross-review with a `review` worker");
 		expect(text).toContain("momo_merge");
+		expect(text).toContain("Multi-step roadmap pre-registration");
+		expect(text).toContain('status: "planned", linking dependencies with `after`');
+		expect(text).toContain("Immediate board sync on worker done");
+		expect(text).toContain("call `momo_item done` in that same turn");
+		expect(text).toContain(
+			"Unmerged worktrees/branches with unmerged commits are protected and NOT deleted while unmerged",
+		);
+	});
+
+	it("matches the Rust sidecar/bot_rules_cases.json fixture byte for byte", () => {
+		const cases = JSON.parse(
+			readFileSync(join(process.cwd(), "native/momo/crates/core/src/sidecar/bot_rules_cases.json"), "utf8"),
+		) as { withSoul: string; noSoul: string; firstSoul: string };
+		const named = { id: "b1", name: "Ada {folder}", folder: "/x/ada", paused: false, firstRun: false };
+		const first = { id: "b1", name: "Ada", folder: "/x/ada", paused: false, firstRun: true };
+		expect(botSection(named, "  # Ada\n\nI build.\n")).toBe(cases.withSoul);
+		expect(botSection(first, null)).toBe(cases.noSoul);
+		expect(botSection(first, "x".repeat(9000))).toBe(cases.firstSoul);
 	});
 });
 

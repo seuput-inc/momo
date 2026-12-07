@@ -121,6 +121,16 @@ export function itemLive(item: ListedItem): boolean {
 	return item.links.some(link => link.kind === "session" && (link.state === "working" || link.state === "waiting"));
 }
 
+/** Whether a working item's linked worker reported `done` and is now idle, awaiting coordinator review/close. */
+export function itemWorkerDone(item: ListedItem): boolean {
+	if (item.status !== "working" || itemLive(item)) return false;
+	if (!("events" in item)) return item.workerDone === true;
+	return (
+		item.links.some(link => link.kind === "session" && link.state === "done") &&
+		item.events.some(event => event.kind === "worker" && event.state === "done")
+	);
+}
+
 /** How far up a session's openers `botWorkRuns` follows to find the bot's chat (a worker's worker's worker…). */
 const OPENER_DEPTH = 8;
 

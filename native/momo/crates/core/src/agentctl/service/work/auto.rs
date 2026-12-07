@@ -516,9 +516,11 @@ impl AgentControl {
             mail
         };
         mail.dispatch = dispatch;
-        mail.instruction = Some(
-            "This child session ended its turn without calling momo_report. Inspect its work with momo_session_read or send follow-up instructions with momo_session_send.".to_owned(),
-        );
+        let base_instruction = "This child session ended its turn without calling momo_report. Inspect its work with momo_session_read or send follow-up instructions with momo_session_send.";
+        mail.instruction = Some(match self.working_item_done_reminder(tab) {
+            Some(reminder) => format!("{base_instruction} {reminder}"),
+            None => base_instruction.to_owned(),
+        });
         self.host
             .mail(
                 &caller.tab_id,

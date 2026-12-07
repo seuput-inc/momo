@@ -16,6 +16,7 @@ import {
 	botWorkerChildren,
 	botWorkRuns,
 	freeBotName,
+	itemWorkerDone,
 	keepUnshownOrder,
 	remoteBotTree,
 	reorderBots,
@@ -520,5 +521,40 @@ describe("botWorkRuns: work no chat row shows still turns the bot's arc", () => 
 		expect(botFacts(ada, [], 0).working).toBe(false);
 		expect(botFacts(ada, [], 0, true).working).toBe(true);
 		expect(botFacts(ada, [chat("/s/x")], 0, true).working).toBe(true);
+	});
+
+	it("marks a working item whose linked worker finished and is idle as pending review", () => {
+		const baseSummary = {
+			id: "i1",
+			bot: "a",
+			number: 1,
+			session: "/s/a-home.jsonl",
+			title: "Sync board",
+			status: "working" as const,
+			version: 1,
+			createdAt: "2026-12-01T00:00:00.000Z",
+			updatedAt: "2026-12-01T00:00:00.000Z",
+			touched: 1,
+			askedAt: null,
+			sessionLinks: ["/s/w1.jsonl"],
+			lastEvent: 2,
+			othersLast: 2,
+		};
+		expect(itemWorkerDone({ ...baseSummary, workerDone: true })).toBe(true);
+		expect(itemWorkerDone({ ...baseSummary, live: true, workerDone: true })).toBe(false);
+		expect(itemWorkerDone({ ...baseSummary, status: "done", workerDone: true })).toBe(false);
+		expect(itemWorkerDone(baseSummary)).toBe(false);
+		const detailItem: ListedItem = {
+			...baseSummary,
+			links: [{ kind: "session", ref: "/s/w1.jsonl", state: "done" }],
+			events: [{ id: 2, at: "2026-12-01T00:01:00.000Z", actor: "bot", kind: "worker", state: "done" }],
+		};
+		expect(itemWorkerDone(detailItem)).toBe(true);
+		expect(
+			itemWorkerDone({
+				...detailItem,
+				links: [{ kind: "session", ref: "/s/w1.jsonl", state: "working" }],
+			}),
+		).toBe(false);
 	});
 });
