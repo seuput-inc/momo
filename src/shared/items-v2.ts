@@ -222,7 +222,7 @@ const bot = z.object({
 		z.object({ on: z.boolean(), every: z.enum(LOOK_EVERY), weekdaysOnly: z.boolean(), focus: text }),
 	),
 	workers: z.optional(z.array(worker)),
-	workerLinks: z.optional(z.array(z.object({ session: text, openedBySession: text }))),
+	workerLinks: z.optional(z.array(z.object({ session: text, openedBySession: text, tabId: optionalText }))),
 	skillProjects: z.optional(texts),
 	hostMcp: z.optional(z.nullable(texts)),
 	launch: z.optional(texts),

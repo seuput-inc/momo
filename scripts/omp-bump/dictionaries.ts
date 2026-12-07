@@ -12,6 +12,7 @@ import { fileURLToPath } from "node:url";
 import { HIDDEN_ROLES, ROLE_ORDER } from "../../resources/gui-bridge/model-role-contracts";
 import { VISUALS_TEMPLATE_VARIABLES } from "../../resources/gui-bridge/modes/visuals-core";
 import { MOMO_ROLES } from "../../resources/gui-bridge/momo-role-contracts";
+import { bunBin } from "../../src/main/test-bun";
 import {
 	FALLBACK_PROVIDER_IDS,
 	PROVIDER_BRANDS,
@@ -38,7 +39,7 @@ export const INSTALLED_OMP_ROOT = path.join(
 /** The facts of the omp package at `root`, read by Bun in a child process (stock's modules do not load in Node). */
 export function readStockFacts(root: string): StockFacts {
 	const script = fileURLToPath(new URL("./stock-facts.ts", import.meta.url));
-	const output = execFileSync("bun", [script], {
+	const output = execFileSync(bunBin(), [script], {
 		encoding: "utf8",
 		env: { ...process.env, OMP_PACKAGE_ROOT: root },
 		timeout: 60_000,

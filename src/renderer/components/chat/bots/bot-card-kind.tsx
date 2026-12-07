@@ -104,7 +104,7 @@ export function BotToolCard(props: {
  */
 export const BotCardsInRun = createContext(false);
 
-/** A finished run's bot cards, in call order, under the run. */
+/** A finished run's bot cards, in call order, under the run, inside the turn's column like the run's own row. */
 export function RunBotCards({ messages }: { messages: readonly AgentMessage[] }) {
 	const calls = messages.flatMap(message =>
 		message.role === "assistant" && Array.isArray(message.content)
@@ -115,7 +115,7 @@ export function RunBotCards({ messages }: { messages: readonly AgentMessage[] })
 	);
 	if (calls.length === 0) return null;
 	return (
-		<div className="flex flex-col" data-run-bot-cards>
+		<div className="flex flex-col ps-(--sc-editorial-inset) pe-(--sc-editorial-edge)" data-run-bot-cards>
 			{calls.map(call => (
 				<RunBotCard args={call.arguments ?? {}} entryKey={toolEntryKey(call)} key={call.id} toolName={call.name} />
 			))}
