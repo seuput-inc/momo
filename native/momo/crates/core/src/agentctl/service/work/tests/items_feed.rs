@@ -134,9 +134,10 @@ async fn seed_delta_replay_archive_and_metadata_have_separate_payloads() {
         assert!(local[k].is_array());
         assert!(seed.get(k).is_none());
     }
-    for k in ["launch", "picture", "workers", "skillProjects"] {
+    for k in ["launch", "picture", "skillProjects", "hostMcp"] {
         assert!(seed["bots"][0].get(k).is_none());
     }
+    assert_eq!(seed["bots"][0]["workers"], local["bots"][0]["workers"]);
     assert_eq!(seed["open"][0]["sessionLinks"], json!(["/s/work.jsonl"]));
     assert_eq!(seed["counts"]["b"]["openCount"], 1);
     for k in ["events", "description", "doneMeans", "closeNote", "links"] {
@@ -702,4 +703,214 @@ async fn a_numeric_bot_comment_leaves_the_chat_digest_alone_but_a_new_question_r
     assert_eq!(row["question"]["text"], "Which?");
     assert_eq!(row["question"]["options"], json!(["A", "B"]));
     assert_eq!(row["question"]["recommended"], 1);
+}
+
+#[tokio::test]
+async fn bot_home_returns_identical_host_authoritative_snapshot_for_local_and_peer() {
+    let root = Scratch::new();
+    let root_dir = root.0.to_string_lossy().into_owned();
+    std::fs::write(root.0.join("SOUL.md"), "# Maple\n\nShips releases cleanly.").unwrap();
+    std::fs::write(root.0.join("MEMORY.md"), "- Always run tests\n").unwrap();
+    let mut world = bot_world("demo");
+    let worker = &mut world["tabs"][3];
+    worker["status"] = json!("running");
+    worker["busy"] = json!(true);
+    worker["busySince"] = json!(990_000.0);
+    worker["worktree"] = json!({
+        "name": "agent-140",
+        "branch": "momo/agent/agent-140",
+        "baseCwd": "/repo",
+        "path": "/repo/workspaces/agent-140"
+    });
+    world["scheduleDevices"] = json!([""]);
+    let (host, _) = rig(
+        world,
+        Caps::default(),
+        main_of(move |method, args| {
+            if method == "schedules.command" && args["request"]["action"] == "get" {
+                return Some(json!({
+                    "paused": false,
+                    "schedules": [{
+                        "id": "sched-look",
+                        "name": "[agent] Shared name: Morning sweep",
+                        "prompt": "Look",
+                        "cwd": root_dir,
+                        "enabled": true,
+                        "frequency": {"kind": "daily", "time": "09:00", "days": [1, 2, 3, 4, 5]},
+                        "createdAt": "2026-12-01T00:00:00Z",
+                        "autoApprove": false,
+                        "model": null
+                    }],
+                    "runs": [],
+                    "nextRuns": {"sched-look": "2026-12-08T09:00:00Z"}
+                }));
+            }
+            if method != "command" {
+                return None;
+            }
+            let data = match args["command"]["type"].as_str()? {
+                "get_state" => json!({
+                    "model": {"provider": "anthropic", "id": "claude-opus-5-5"},
+                    "todoPhases": [{
+                        "name": "Plan",
+                        "tasks": [
+                            {"content": "Step 1", "status": "completed"},
+                            {"content": "Step 2", "status": "in_progress"},
+                            {"content": "Dropped", "status": "abandoned"}
+                        ]
+                    }]
+                }),
+                "get_transcript_page" => json!({"messages": [
+                    {"role": "user", "content": "Ship it"},
+                    {"role": "assistant", "content": [
+                        {"type": "toolCall", "id": "c1", "name": "Bash", "arguments": {"command": "cargo test"}}
+                    ]}
+                ]}),
+                _ => return None,
+            };
+            Some(json!({"success": true, "data": data}))
+        }),
+    );
+    own_rows(&host, &root, "Centralize bot home");
+    host.bots().change("b", |bot| {
+        bot.look_around = Some("sched-look".into());
+        bot.workers.push(crate::agentctl::journal::bots::BotWorker {
+            session: "/s/work.jsonl".into(),
+            device: None,
+            origin: Some(crate::agentctl::journal::bots::WorkerOrigin::Opened),
+            opened_by_session: Some("/s/bot.jsonl".into()),
+            title: "Initial prompt".into(),
+            cwd: "/repo/workspaces/agent-140".into(),
+            branch: Some("momo/agent/agent-140".into()),
+            since: "2026-12-01T00:00:00Z".into(),
+        });
+    });
+
+    let query = json!({"protocol": 2, "action": "botHome", "bot": "b"});
+    let mut local_query = query.clone();
+    local_query["device"] = Value::Null;
+    let mut local = host.items_query(local_query).await.unwrap();
+    let mut peer = host.items_answer_from(&query).await.unwrap();
+    assert!(local["workers"][0]["live"]["elapsed"].as_u64().is_some());
+    assert!(peer["workers"][0]["live"]["elapsed"].as_u64().is_some());
+    // Strip wall-clock ms drift between the two consecutive calls before comparing full equality.
+    for snap in [&mut local, &mut peer] {
+        snap["workers"][0]["live"].as_object_mut().unwrap().remove("elapsed");
+        snap["live"][0].as_object_mut().unwrap().remove("elapsed");
+    }
+    assert_eq!(local, peer);
+
+    assert_eq!(local["bot"], "b");
+    assert_eq!(local["workers"].as_array().unwrap().len(), 1);
+    let w = &local["workers"][0];
+    assert_eq!(w["session"], "/s/work.jsonl");
+    assert_eq!(w["state"], "working");
+    assert_eq!(w["branch"], "momo/agent/agent-140");
+    assert_eq!(w["worktree"], "/repo/workspaces/agent-140");
+    assert_eq!(w["tabId"], "work1");
+    assert_eq!(w["itemId"], "collision");
+    assert_eq!(w["itemNumber"], 1);
+    assert_eq!(w["itemTitle"], "Centralize bot home");
+    assert_eq!(w["live"]["tool"], "Bash");
+    assert_eq!(w["live"]["detail"], "cargo test");
+    assert_eq!(w["live"]["model"], "anthropic/claude-opus-5-5");
+    assert_eq!(w["live"]["progress"], "1/2");
+
+    assert_eq!(local["live"].as_array().unwrap().len(), 1);
+    assert_eq!(local["live"][0]["item"], "collision");
+    assert_eq!(local["live"][0]["session"], "/s/work.jsonl");
+    assert_eq!(local["live"][0]["progress"], "1/2");
+    assert_eq!(local["live"][0]["model"], "anthropic/claude-opus-5-5");
+
+    assert_eq!(local["routines"].as_array().unwrap().len(), 1);
+    assert_eq!(local["routines"][0]["id"], "sched-look");
+    assert_eq!(local["routines"][0]["own"], "lookAround");
+    assert_eq!(local["routines"][0]["state"], "scheduled");
+
+    assert_eq!(
+        local["identity"],
+        json!({
+            "specialty": "Ships releases cleanly.",
+            "soulExists": true,
+            "memoryExists": true,
+        })
+    );
+
+    // Feed bots also carry the exact same workers schema locally and over peer_bot.
+    let local_feed = host
+        .items_query(json!({"protocol": 2, "action": "itemsFeed", "device": null}))
+        .await
+        .unwrap();
+    let peer_feed_val = peer_feed(&host, None);
+    assert_eq!(
+        peer_feed_val["bots"][0]["workers"],
+        local_feed["bots"][0]["workers"]
+    );
+    assert_eq!(peer_feed_val["bots"][0]["workers"][0]["itemNumber"], 1);
+}
+
+#[tokio::test]
+async fn stop_worker_aborts_running_worker_locally_and_from_paired_peer() {
+    let root = Scratch::new();
+    let mut world = bot_world("demo");
+    world["tabs"][3]["status"] = json!("running");
+    world["tabs"][3]["busy"] = json!(true);
+    let (host, asked) = rig(
+        world,
+        Caps::default(),
+        main_of(|method, args| {
+            if method == "command" && args["command"]["type"] == "abort" {
+                return Some(json!({"success": true}));
+            }
+            None
+        }),
+    );
+    own_rows(&host, &root, "Stoppable worker");
+    host.bots().change("b", |bot| {
+        bot.workers.push(crate::agentctl::journal::bots::BotWorker {
+            session: "/s/work.jsonl".into(),
+            device: None,
+            origin: Some(crate::agentctl::journal::bots::WorkerOrigin::Opened),
+            opened_by_session: Some("/s/bot.jsonl".into()),
+            title: "Worker".into(),
+            cwd: "/w".into(),
+            branch: Some("momo/agent/w".into()),
+            since: "2026-12-01T00:00:00Z".into(),
+        });
+    });
+
+    // Local stopWorker
+    host.bots_command(json!({"action": "stopWorker", "id": "b", "session": "/s/work.jsonl"}))
+        .await
+        .unwrap();
+    // Remote peer stopWorker via bots_from
+    let peer_reply = host
+        .bots_from(
+            json!({"action": "stopWorker", "id": "b", "session": "/s/work.jsonl"}),
+            "peer-1",
+            "MacBook",
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(peer_reply["state"]["bots"][0]["workers"].is_array());
+    // Refuses to stop an unrelated session not owned by the bot
+    assert!(
+        host.bots_from(
+            json!({"action": "stopWorker", "id": "b", "session": "/s/other.jsonl"}),
+            "peer-1",
+            "MacBook",
+            None,
+        )
+        .await
+        .is_err()
+    );
+    let aborts: Vec<_> = asked
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(m, a)| m == "command" && a["command"]["type"] == "abort" && a["tabId"] == "work1")
+        .cloned()
+        .collect();
+    assert_eq!(aborts.len(), 2);
 }

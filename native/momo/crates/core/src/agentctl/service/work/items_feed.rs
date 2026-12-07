@@ -1,6 +1,7 @@
 //! Protocol 2 reads are scoped to exactly one host. Neither the local store nor this host's
 //! version chain contains a paired host's rows.
 
+use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::Path;
 
@@ -9,12 +10,12 @@ use serde_json::{Value, json};
 use super::super::fail::{Fail, R, fail};
 use super::super::host::HostState;
 use super::super::js::trim;
-use super::super::types::{ControlTab, DeviceState};
+use super::super::types::{ControlTab, DeviceState, Schedule, SchedulesState};
 use super::super::util::join;
 use super::super::{AgentControl, lock};
-use super::bots::{BotView, new_id, validate_item_batch};
+use super::bots::{BotView, collect_worker_items, new_id, validate_item_batch, worker_json, worker_tab};
 use super::items::{item_store_error, link_tab, read_facts, session_state};
-use crate::agentctl::journal::bots::BotRecord;
+use crate::agentctl::journal::bots::{BotRecord, WORKERS_KEPT, specialty};
 use crate::agentctl::journal::items::{ItemRecord, Items, STATUSES, parse_iso};
 use crate::agentctl::journal::looks::OPEN_FOR_MS;
 
@@ -63,6 +64,10 @@ enum Query<'a> {
     Live {
         bot: &'a str,
     },
+    /// Host-authoritative bot Home snapshot (workers + live activity + routines + identity) (#140).
+    BotHome {
+        bot: &'a str,
+    },
     Page {
         bot: &'a str,
         before: Option<(f64, u32)>,
@@ -109,6 +114,12 @@ impl<'a> Query<'a> {
             Some("itemsLive") => {
                 keys(v, &["protocol", "action", "bot"])?;
                 Ok(Self::Live {
+                    bot: text(&v["bot"], 256)?,
+                })
+            }
+            Some("botHome") => {
+                keys(v, &["protocol", "action", "bot"])?;
+                Ok(Self::BotHome {
                     bot: text(&v["bot"], 256)?,
                 })
             }
@@ -321,6 +332,8 @@ fn dynamic_stamp(state: &HostState, bots: &[BotRecord]) -> u64 {
             &tab.device,
             tab.busy,
             session_state(tab),
+            tab.title.as_str(),
+            tab.worktree.as_ref().map(|w| (&w.branch, &w.path)),
             tab.scheduled_retry
                 .as_ref()
                 .filter(|r| r.limit)
@@ -401,6 +414,82 @@ fn decorate_rows(
     Ok(expires)
 }
 
+fn is_bot_schedule(bot: &BotRecord, schedule: &Schedule) -> bool {
+    if schedule.device.is_some() {
+        return false;
+    }
+    if schedule.draft.cwd == bot.folder {
+        return true;
+    }
+    schedule.draft.wake_session.as_deref().is_some_and(|wake| {
+        bot.home.as_deref() == Some(wake) || bot.sessions.iter().any(|chat| chat == wake)
+    })
+}
+
+fn bot_home_routines(bot: &BotRecord, schedules: &SchedulesState) -> Vec<Value> {
+    let mut rows: Vec<(usize, u8, Option<f64>, Value)> = schedules
+        .schedules
+        .iter()
+        .filter(|schedule| is_bot_schedule(bot, schedule))
+        .enumerate()
+        .map(|(index, schedule)| {
+            let last = schedules
+                .runs
+                .iter()
+                .find(|run| run.schedule_id == schedule.id);
+            let next = schedules
+                .next_runs
+                .get(&schedule.id)
+                .cloned()
+                .flatten();
+            let state = if last.is_some_and(|run| run.status == "running") {
+                "running"
+            } else if last.is_some_and(|run| run.status == "failed") {
+                "failed"
+            } else if !schedule.draft.enabled || schedules.paused {
+                "paused"
+            } else {
+                "scheduled"
+            };
+            let rank = match state {
+                "failed" => 0,
+                "running" => 1,
+                "scheduled" => 2,
+                _ => 3,
+            };
+            let own = if bot.look_around.as_deref() == Some(schedule.id.as_str()) {
+                Some("lookAround")
+            } else if bot.tidy.as_deref() == Some(schedule.id.as_str()) {
+                Some("tidy")
+            } else {
+                None
+            };
+            let next_ms = next.as_deref().and_then(parse_iso);
+            (
+                index,
+                rank,
+                next_ms,
+                json!({
+                    "id": schedule.id,
+                    "name": schedule.draft.name,
+                    "state": state,
+                    "next": next,
+                    "own": own,
+                }),
+            )
+        })
+        .collect();
+    rows.sort_by(|a, b| {
+        a.1.cmp(&b.1)
+            .then_with(|| match (a.2, b.2) {
+                (Some(x), Some(y)) => x.total_cmp(&y),
+                _ => std::cmp::Ordering::Equal,
+            })
+            .then_with(|| a.0.cmp(&b.0))
+    });
+    rows.into_iter().map(|(_, _, _, row)| row).collect()
+}
+
 impl AgentControl {
     /// Only the owner's entry accepts a host. Main validates the remote reply for this request
     /// at the link boundary (including a negotiated old-host projection); errors stay errors.
@@ -444,8 +533,136 @@ impl AgentControl {
     async fn answer_items_v2(&self, query: Query<'_>, peer: bool) -> R<Value> {
         match query {
             Query::Live { bot } => self.items_live(bot).await,
+            Query::BotHome { bot } => self.bot_home_snapshot(bot).await,
             query => self.read_items_v2(query, peer),
         }
+    }
+
+    /// `botHome`: host-authoritative bot Home model (#140), identical for local windows and paired peers.
+    /// Produces the bot's workers (with linked item metadata and live activity), live item activity lines
+    /// (including todo progress and model), ranked routines from host schedules, and identity file summary.
+    async fn bot_home_snapshot(&self, bot_id: &str) -> R<Value> {
+        let state = self.host.state();
+        let (bot, item_links, working_items) = {
+            let bots = self.bots();
+            let bot = bots
+                .all()
+                .iter()
+                .find(|b| b.id == bot_id)
+                .cloned()
+                .ok_or_else(|| Fail::Tool("No such bot on this computer.".into()))?;
+            let items = self.items();
+            let item_links = collect_worker_items(&items, std::slice::from_ref(&bot), &state.tabs)
+                .remove(&bot.id)
+                .unwrap_or_default();
+            let working_items: Vec<(String, String, ControlTab)> = items
+                .bot_open(&bot.id)
+                .filter(|item| item.status == "working")
+                .filter_map(|item| {
+                    let (session, tab) = item
+                        .links
+                        .iter()
+                        .rev()
+                        .filter(|link| link.kind == "session")
+                        .filter_map(|link| {
+                            let tab = link_tab(&state, &link.target)?;
+                            tab.busy.then(|| (link.target.clone(), tab.clone()))
+                        })
+                        .next()?;
+                    Some((item.id.clone(), session, tab))
+                })
+                .collect();
+            (bot, item_links, working_items)
+        };
+
+        let kept_workers = &bot.workers[bot.workers.len().saturating_sub(WORKERS_KEPT)..];
+        let mut workers_json: Vec<Value> = kept_workers
+            .iter()
+            .map(|worker| worker_json(worker, &state.tabs, Some(&item_links)))
+            .collect();
+
+        // Deduplicate every busy tab across both workers and working items so each live session is queried once.
+        let mut busy_tabs: HashMap<String, ControlTab> = HashMap::new();
+        for worker in kept_workers {
+            if let Some(tab) = worker_tab(worker, &state.tabs).filter(|tab| tab.busy) {
+                busy_tabs
+                    .entry(tab.tab_id.clone())
+                    .or_insert_with(|| tab.clone());
+            }
+        }
+        for (_, _, tab) in &working_items {
+            busy_tabs
+                .entry(tab.tab_id.clone())
+                .or_insert_with(|| tab.clone());
+        }
+        let tab_list: Vec<ControlTab> = busy_tabs.into_values().collect();
+
+        let fetch_live = async {
+            let mut info_by_tab = HashMap::new();
+            for batch in tab_list.chunks(LIVE_BATCH) {
+                let results = join::all(
+                    batch
+                        .iter()
+                        .map(|tab| {
+                            let tab_id = tab.tab_id.clone();
+                            join::boxed(async move { (tab_id, self.live_worker_info(tab).await) })
+                        })
+                        .collect(),
+                )
+                .await;
+                for (tab_id, info) in results {
+                    info_by_tab.insert(tab_id, info);
+                }
+            }
+            info_by_tab
+        };
+
+        let fetch_schedules = async {
+            match self.schedule_source(None) {
+                Some(source) => source.state().await.ok(),
+                None => None,
+            }
+        };
+
+        let (info_by_tab, schedules_state) = tokio::join!(fetch_live, fetch_schedules);
+
+        for row in &mut workers_json {
+            if let Some(tab_id) = row.get("tabId").and_then(Value::as_str)
+                && let Some(info) = info_by_tab.get(tab_id)
+                && !info.is_empty()
+            {
+                row["live"] = info.to_worker_json();
+            }
+        }
+
+        let live: Vec<Value> = working_items
+            .iter()
+            .filter_map(|(item_id, session, tab)| {
+                let info = info_by_tab.get(&tab.tab_id)?;
+                Some(info.to_item_json(item_id, Some(session), true))
+            })
+            .collect();
+
+        let routines = schedules_state
+            .as_ref()
+            .map(|schedules| bot_home_routines(&bot, schedules))
+            .unwrap_or_default();
+
+        let folder = Path::new(&bot.folder);
+        let identity = json!({
+            "specialty": specialty(folder),
+            "soulExists": folder.join("SOUL.md").is_file(),
+            "memoryExists": folder.join("MEMORY.md").is_file(),
+        });
+
+        Ok(json!({
+            "protocol": 2,
+            "bot": bot.id,
+            "workers": workers_json,
+            "live": live,
+            "routines": routines,
+            "identity": identity,
+        }))
     }
 
     /// `itemsLive`: for each of `bot`'s items in progress whose linked session runs now, what that session does
@@ -617,8 +834,8 @@ impl AgentControl {
                     .map_err(item_store_error)?
             }
             Query::Feed(_) => unreachable!(),
-            // Asynchronous: `answer_items_v2` reads it.
-            Query::Live { .. } => return Err(invalid()),
+            // Asynchronous: `answer_items_v2` reads them.
+            Query::Live { .. } | Query::BotHome { .. } => return Err(invalid()),
         };
         answer["protocol"] = json!(2);
         Ok(answer)
@@ -650,6 +867,11 @@ impl AgentControl {
         let seed = answer.get("open").is_some();
         let field = if seed { "open" } else { "set" };
         let expiry = decorate_rows(&mut answer[field], &items, bots.all(), state, now)?;
+        let worker_items = if seed {
+            collect_worker_items(&items, bots.all(), &state.tabs)
+        } else {
+            HashMap::new()
+        };
         drop(items);
         if seed {
             view.expires = expiry;
@@ -667,6 +889,7 @@ impl AgentControl {
                 state,
                 now,
                 if peer { BotView::Peer } else { BotView::Local },
+                &worker_items,
             );
             if !peer {
                 answer["remote"] = Value::Array(self.across().copies.sources());

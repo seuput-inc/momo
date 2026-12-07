@@ -329,6 +329,37 @@ impl Items {
         reply
     }
 
+    /// For each session ref in `sessions`, the newest item (highest `number`) of `bot` linked to it:
+    /// `(item.id, item.number, item.title)`. Matches `linkedItemTitle` on the renderer.
+    pub fn bot_session_items(
+        &self,
+        bot: &str,
+        sessions: &[&str],
+    ) -> HashMap<String, (String, u32, String)> {
+        let mut map: HashMap<String, (String, u32, String)> = HashMap::new();
+        let Some(index) = self.feed.bots.get(bot) else {
+            return map;
+        };
+        let wanted: HashSet<_> = sessions.iter().copied().collect();
+        for at in self.linked_rows(std::iter::once(index), &wanted) {
+            let item = &self.items[at];
+            for link in &item.links {
+                if link.kind == "session" && wanted.contains(link.target.as_str()) {
+                    let replace = map
+                        .get(&link.target)
+                        .is_none_or(|existing| item.number > existing.1);
+                    if replace {
+                        map.insert(
+                            link.target.clone(),
+                            (item.id.clone(), item.number, item.title.clone()),
+                        );
+                    }
+                }
+            }
+        }
+        map
+    }
+
     pub fn feed_revision(&self) -> u64 {
         self.feed.revision
     }

@@ -21,6 +21,8 @@ export interface ItemLiveLine {
 	detail?: string;
 	/** `provider/id`. */
 	model?: string;
+	/** Plan progress (`"done/total"`) from the worker's `todoPhases`. */
+	progress?: string;
 	/** When its worker's turn started, on this computer's clock. */
 	since?: number;
 }
