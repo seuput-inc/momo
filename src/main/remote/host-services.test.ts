@@ -48,6 +48,7 @@ import type {
 	IpcBenchmarkRunResult,
 	IpcModelSetupRunResult,
 	ModelOverrideInput,
+	ResourceUsage,
 	SessionInfo,
 } from "../../shared/ipc-types";
 import { HOST_DOWNLOAD_PART_BYTES, HOST_UPLOAD_PART_BYTES } from "../../shared/ipc-types";
@@ -6473,6 +6474,39 @@ describe("LocalHostServices host.* calls", () => {
 			);
 		}
 		expect(machine.setAccountRotation).toHaveBeenCalledTimes(1);
+	});
+
+	it("serves this computer's resources at a glance, its whole reading only when asked, and nothing it cannot read", async () => {
+		const reading = {
+			sampledAtMs: 5,
+			systemBytes: 64,
+			availableBytes: 40,
+			totalBytes: 9,
+			workspaces: [{ cpuPercent: 2, sessions: [{}, {}] }],
+			app: { cpuPercent: 1 },
+			closed: { cpuPercent: null },
+		} as unknown as ResourceUsage;
+		const resources = vi.fn(async (): Promise<ResourceUsage | null> => reading);
+		const { services } = setup(60_000, { resources });
+		const x = new FakeConnection(peer("device-x"));
+		const glance = {
+			sampledAtMs: 5,
+			cpuPercent: 3,
+			momoBytes: 9,
+			systemBytes: 64,
+			availableBytes: 40,
+			sessions: 2,
+		};
+		await expect(services.call(x.peer, "host.resources.get", {}, x)).resolves.toEqual(glance);
+		await expect(services.call(x.peer, "host.resources.get", { detail: true }, x)).resolves.toEqual({
+			...glance,
+			usage: reading,
+		});
+		await expect(services.call(x.peer, "host.resources.get", { detail: "yes" }, x)).rejects.toThrow(
+			/Invalid host.resources.get/,
+		);
+		resources.mockResolvedValueOnce(null);
+		await expect(services.call(x.peer, "host.resources.get", {}, x)).resolves.toBeNull();
 	});
 
 	it("serves the host's Momo state and passes only known update actions to its updater", async () => {
