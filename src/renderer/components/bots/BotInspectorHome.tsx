@@ -9,7 +9,9 @@
  * - Workers (N): the sessions its chats opened or were handed (`bot.workers`), the title over what each does; a running
  *   one has Open and Stop, a finished one with a branch Merge (the ask goes into the bot's own message box: the bot
  *   lands it with `momo_merge`) and Open.
- * - Items (N · done M): its other open items; a row opens the item in place.
+ * - Items (N · done M): its other open items, in progress first and then the waiting ones, every one of them; under
+ *   them its three latest done items, and one line that opens the earlier ones in a list that scrolls in itself (#76).
+ *   A row opens the item in place.
  * - Routines (N): its schedules and watches with their next run, and Schedules ↗ (Settings › Schedules).
  * - Identity: SOUL.md and MEMORY.md, opened in the bot's Settings.
  *
@@ -37,6 +39,7 @@ import {
 } from "lucide-react";
 import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { type Bot, type BotWorker, itemsNeedingYou } from "../../../shared/bots";
+import { activityAt } from "../../../shared/item-activity";
 import type { ItemsV2Request, ListedItem } from "../../../shared/items-v2";
 import { useWorkerItemTitles } from "../../hooks/use-item-links";
 import { handToTab } from "../../lib/composer-handoff";
@@ -60,19 +63,38 @@ import { isClosed, questionLine } from "./items/item-model";
 import { itemPlace, panelItemsOwner, parseItemPlace } from "./items/item-place";
 import { openItem, sendComment, useItemsUi } from "./items/item-store";
 
-/** The open feed groups done and canceled in closedTotal. Count only done rows in its versioned archive. */
-function ArchivedDoneCount({ bot, online }: { bot: Bot; online: boolean }) {
-	const [count, setCount] = useState<number>();
+/** Done rows the Items section shows before the fold. */
+const RECENT_DONE = 3;
+
+/** In progress first, then the rest of the open items (planned, waiting) in the order the feed gives them. */
+function workingFirst(items: readonly ListedItem[]): ListedItem[] {
+	const rank = (item: ListedItem) => (item.status === "working" ? 0 : 1);
+	return [...items].sort((a, b) => rank(a) - rank(b));
+}
+
+/**
+ * The bot's done items, most recent first, and whether every one is read. The open feed holds no closed row and its
+ * `closedTotal` groups done and canceled, so the rows come from the versioned archive, page by page (the newest page
+ * shows at once); a list without an archive (`listed`) is sorted here the way the archive orders its own.
+ */
+function useDoneItems(
+	bot: Bot,
+	online: boolean,
+	listed: readonly ListedItem[],
+	source: string | null,
+): { rows: readonly ListedItem[]; complete: boolean } {
+	const [read, setRead] = useState<{ source: string; rows: ListedItem[]; complete: boolean }>();
 	const { id, device } = bot;
 	useEffect(() => {
+		if (source === null) return;
 		let active = true;
-		async function read() {
-			let total = 0;
+		const rows: ListedItem[] = [];
+		async function walk(source: string) {
 			let request: Extract<ItemsV2Request, { action: "itemsPage" }> = { protocol: 2, action: "itemsPage", id };
 			while (active) {
 				const page =
 					cachedItemQuery(device ?? null, request) ?? (online && (await queryItems(device ?? null, request)));
-				if (!page) return;
+				if (!page || !active) return;
 				const before = request.before;
 				if (
 					page.next &&
@@ -80,20 +102,28 @@ function ArchivedDoneCount({ bot, online }: { bot: Bot; online: boolean }) {
 					(page.next.at > before.at || (page.next.at === before.at && page.next.number >= before.number))
 				)
 					return;
-				total += page.closed.filter(item => item.status === "done").length;
-				if (!page.next) {
-					if (active) setCount(total);
-					return;
-				}
+				for (const row of page.closed) if (row.status === "done") rows.push(device ? { ...row, device } : row);
+				setRead({ source, rows: [...rows], complete: !page.next });
+				if (!page.next) return;
 				request = { ...request, before: page.next };
 			}
 		}
-		void read().catch(() => {});
+		void walk(source).catch(() => {});
 		return () => {
 			active = false;
 		};
-	}, [device, id, online]);
-	return count ?? "—";
+	}, [device, id, online, source]);
+	return useMemo(() => {
+		if (source !== null)
+			return read?.source === source ? { rows: read.rows, complete: read.complete } : { rows: [], complete: false };
+		const now = Date.now();
+		const rows = listed
+			.filter(item => item.status === "done")
+			.map(item => ({ item, at: activityAt(item, now) }))
+			.sort((a, b) => b.at - a.at || b.item.number - a.item.number)
+			.map(entry => entry.item);
+		return { rows, complete: true };
+	}, [listed, read, source]);
 }
 
 /** One question waiting on the owner: the question, its item, its quick replies (`primary`: the screen's one white). */
@@ -463,8 +493,19 @@ export function BotInspectorHome({ bot, sheet = false }: { bot: Bot; sheet?: boo
 	const online = useBotsStore(s => s.hostLive(bot.device));
 	const open = items.filter(item => !item.closedAt && !isClosed(item.status));
 	const needs = itemsNeedingYou(open, null, Date.now());
-	const rest = open.filter(item => !needs.includes(item));
-	const order = [...needs, ...rest].map(item => itemPlace(bot.id, bot.device, item.id));
+	const rest = workingFirst(open.filter(item => !needs.includes(item)));
+	const done = useDoneItems(
+		bot,
+		online,
+		items,
+		counts?.closedTotal ? JSON.stringify([bot.device, bot.id, epoch, counts.archiveRevision]) : null,
+	);
+	const [earlier, setEarlier] = useState(false);
+	const recentDone = done.rows.slice(0, RECENT_DONE);
+	const earlierDone = done.rows.slice(RECENT_DONE);
+	const order = [...needs, ...rest, ...recentDone, ...(earlier ? earlierDone : [])].map(item =>
+		itemPlace(bot.id, bot.device, item.id),
+	);
 	const [openedBot, openedId] = opened ? parseItemPlace(botPageKey(bot.id, bot.device), opened) : ["", null];
 	if (openedId != null && openedBot === botPageKey(bot.id, bot.device))
 		return (
@@ -483,41 +524,72 @@ export function BotInspectorHome({ bot, sheet = false }: { bot: Bot; sheet?: boo
 				/>
 			</div>
 		);
-	const done = counts?.closedTotal ? (
-		<ArchivedDoneCount
-			key={JSON.stringify([bot.device, bot.id, epoch, counts.archiveRevision])}
-			bot={bot}
-			online={online}
-		/>
-	) : (
-		items.filter(item => item.status === "done").length
-	);
-	const itemRows =
-		rest.length > 0 ? (
-			<ul className="-mx-2 flex flex-col" data-inspector-items>
-				{rest.map(item => (
-					<li key={item.id}>
-						<ListRow
-							leading={<ItemStatusIcon live={itemLive(item)} status={item.status} />}
-							meta={
-								<span className="text-sc-xs text-(--sc-text-subtle)">
-									{t(`bots.items.status.${item.status}`)}
-								</span>
-							}
-							onClick={() => openItem(owner, itemPlace(bot.id, bot.device, item.id))}
-							rowProps={{ "data-inspector-open-item": item.id }}
-							size="sm"
-							title={
-								<>
-									<span className="text-(--sc-text-subtle) tabular-nums">#{item.number}</span> {item.title}
-								</>
-							}
-							titleText={`#${item.number} ${item.title}`}
-						/>
-					</li>
-				))}
-			</ul>
-		) : null;
+	const itemRow = (item: ListedItem) => {
+		const closed = item.status === "done";
+		return (
+			<li key={item.id}>
+				<ListRow
+					leading={<ItemStatusIcon live={itemLive(item)} status={item.status} />}
+					// A done row's mark says it: it carries no status word, and its title steps back.
+					meta={
+						closed ? undefined : (
+							<span className="text-sc-xs text-(--sc-text-subtle)">{t(`bots.items.status.${item.status}`)}</span>
+						)
+					}
+					onClick={() => openItem(owner, itemPlace(bot.id, bot.device, item.id))}
+					rowProps={closed ? { "data-inspector-done-item": item.id } : { "data-inspector-open-item": item.id }}
+					size="sm"
+					title={
+						<span className={closed ? "text-(--sc-text-muted)" : undefined}>
+							<span className="text-(--sc-text-subtle) tabular-nums">#{item.number}</span> {item.title}
+						</span>
+					}
+					titleText={`#${item.number} ${item.title}`}
+				/>
+			</li>
+		);
+	};
+	const hasRows = rest.length > 0 || recentDone.length > 0;
+	// In progress, then waiting, all of them; under them the three latest done, the earlier ones behind one line.
+	const itemRows = hasRows ? (
+		<>
+			{rest.length > 0 && (
+				<ul className="-mx-2 flex flex-col" data-inspector-items>
+					{rest.map(itemRow)}
+				</ul>
+			)}
+			{recentDone.length > 0 && (
+				<ul className="-mx-2 flex flex-col" data-inspector-done-items>
+					{recentDone.map(itemRow)}
+				</ul>
+			)}
+			{earlierDone.length > 0 && (
+				<>
+					<Button
+						aria-expanded={earlier}
+						className="-ml-2"
+						data-inspector-done-more=""
+						icon={earlier ? <ChevronDown /> : <ChevronRight />}
+						onClick={() => setEarlier(value => !value)}
+						size="sm"
+						variant="ghost"
+					>
+						{t(earlier ? "bots.inspector.doneLess" : "bots.inspector.doneMore", { count: earlierDone.length })}
+					</Button>
+					{earlier && (
+						// However many there are, they scroll in here: the sections under them keep their place.
+						<ul
+							className="-mx-2 mt-1 flex max-h-64 flex-col overflow-y-auto overscroll-contain"
+							data-inspector-done-earlier
+						>
+							{earlierDone.map(itemRow)}
+						</ul>
+					)}
+				</>
+			)}
+		</>
+	) : null;
+	const doneCount = done.complete ? done.rows.length : "—";
 	// The screen's one white button: the first quick reply of the first question.
 	const firstAsking = needs.find(item => (item.question?.options.length ?? 0) > 0)?.id;
 	return (
@@ -536,14 +608,14 @@ export function BotInspectorHome({ bot, sheet = false }: { bot: Bot; sheet?: boo
 				</PanelSection>
 			)}
 			<Workers bot={bot} />
-			{sheet && rest.length > 0 ? (
+			{sheet && hasRows ? (
 				<SheetFold
 					icon={<ListTodo aria-hidden />}
 					label={t("bots.pane.items")}
 					name="items"
 					summary={
 						<span data-inspector-done>
-							{rest.length} · {t("bots.inspector.itemsDone")} {done}
+							{rest.length} · {t("bots.inspector.itemsDone")} {doneCount}
 						</span>
 					}
 				>
@@ -553,7 +625,7 @@ export function BotInspectorHome({ bot, sheet = false }: { bot: Bot; sheet?: boo
 				<PanelSection
 					end={
 						<span className="tabular-nums" data-inspector-done>
-							{t("bots.inspector.itemsDone")} {done}
+							{t("bots.inspector.itemsDone")} {doneCount}
 						</span>
 					}
 					figure={rest.length}

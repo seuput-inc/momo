@@ -3,7 +3,11 @@ import type { Bot, Item } from "../../shared/bots";
 export const quietScenario = typeof location !== "undefined" ? new URLSearchParams(location.search).get("quiet") : null;
 
 export function quietBots(home: string, dockWorkers = false): Bot[] {
-	return quietScenario === "bot" || quietScenario === "bot-ask" || quietScenario === "peer-request" || dockWorkers
+	return quietScenario === "bot" ||
+		quietScenario === "bot-ask" ||
+		quietScenario === "bot-items" ||
+		quietScenario === "peer-request" ||
+		dockWorkers
 		? [
 				{
 					id: "fixture-quiet",
@@ -49,8 +53,59 @@ export function quietBots(home: string, dockWorkers = false): Bot[] {
 		: [];
 }
 
+/**
+ * `?quiet=bot-items`: a bot with items in every state, given out of order: two in progress, three waiting, and
+ * twenty-seven done (three shown, the earlier ones behind the fold) with a canceled one among them (#76).
+ */
+function sortedItems(bot: string, session: string): Item[] {
+	const ko = new URLSearchParams(location.search).get("lang") === "ko";
+	const start = Date.parse("2026-11-01T00:00:00Z");
+	const row = (number: number, status: Item["status"], title: string, extra: Partial<Item> = {}): Item => {
+		const at = new Date(start + number * 3_600_000).toISOString();
+		return {
+			bot,
+			id: `sorted-${number}`,
+			number,
+			session,
+			title,
+			status,
+			links: [],
+			events: [],
+			createdAt: at,
+			updatedAt: at,
+			version: 1,
+			...((status === "done" || status === "canceled") && { closedAt: at }),
+			...extra,
+		};
+	};
+	const done = ko
+		? ["릴리스 노트 초안", "의존성 점검", "빌드 캐시 정리", "접근성 검사", "번역 키 동기화", "스크린샷 갱신"]
+		: [
+				"Draft the release notes",
+				"Audit dependencies",
+				"Clear the build cache",
+				"Run the accessibility audit",
+				"Sync locale keys",
+				"Refresh screenshots",
+			];
+	return [
+		row(41, "waiting", ko ? "디자인 검토 회신 기다리기" : "Wait for the design review", {
+			wait: { text: ko ? "디자인 검토" : "Design review" },
+		}),
+		row(42, "working", ko ? "항목 섹션 정렬" : "Sort the Items section"),
+		row(43, "planned", ko ? "모바일 시트 점검" : "Check the phone sheet"),
+		row(44, "working", ko ? "완료 목록 내부 스크롤" : "Scroll the done list in place"),
+		row(45, "planned", ko ? "주간 보고서 작성" : "Write the weekly report"),
+		...Array.from({ length: 27 }, (_, i) =>
+			row(10 + i, "done", `${done[i % done.length]} ${Math.floor(i / done.length) + 1}`),
+		),
+		row(40, "canceled", ko ? "취소된 실험" : "A canceled experiment"),
+	];
+}
+
 /** `?quiet=bot-ask`: the bot asked the owner on item #3 from its home chat (the chip in the transcript, Needs you in the panel). */
 export function quietItems(bot: string, session: string): Item[] {
+	if (quietScenario === "bot-items") return sortedItems(bot, session);
 	if (quietScenario !== "bot-ask") return [];
 	const at = "2026-11-27T00:00:00Z";
 	const ko = new URLSearchParams(location.search).get("lang") === "ko";
