@@ -1,3 +1,4 @@
+import type { AgentReviewResult } from "../../shared/agent-control";
 import type { Bot, Item } from "../../shared/bots";
 
 export const quietScenario = typeof location !== "undefined" ? new URLSearchParams(location.search).get("quiet") : null;
@@ -25,6 +26,37 @@ export function quietBots(home: string, dockWorkers = false): Bot[] {
 					tidy: null,
 					quiet: [],
 					createdAt: "2026-10-01T00:00:00Z",
+					// `?quiet=bot-items`: #42 and #46 each name a worker at work, #44 one that finished on a branch (#79).
+					...(quietScenario === "bot-items" && {
+						workers: [
+							{
+								session: "live-42",
+								tabId: "live-42",
+								title: "Before starting, reset to the latest dev",
+								cwd: "/fixture/renamed-bot",
+								branch: "momo/agent/agent-42",
+								since: "2026-11-27T00:00:00Z",
+								state: "working" as const,
+							},
+							{
+								session: "/fixture/sessions/done-44.jsonl",
+								title: "Before starting, reset to the latest dev",
+								cwd: "/fixture/renamed-bot",
+								branch: "momo/agent/agent-44",
+								since: "2026-11-27T00:00:00Z",
+								state: "idle" as const,
+							},
+							{
+								session: "live-46",
+								tabId: "live-46",
+								title: "Before starting, reset to the latest dev",
+								cwd: "/fixture/renamed-bot",
+								branch: "momo/agent/agent-46",
+								since: "2026-11-27T00:00:00Z",
+								state: "working" as const,
+							},
+						],
+					}),
 					// `?workers`: item #52 names `child-1` (transport.ts), so its row reads by the item; the other keeps its
 					// session's title (#71).
 					...(dockWorkers && {
@@ -92,15 +124,52 @@ function sortedItems(bot: string, session: string): Item[] {
 		row(41, "waiting", ko ? "디자인 검토 회신 기다리기" : "Wait for the design review", {
 			wait: { text: ko ? "디자인 검토" : "Design review" },
 		}),
-		row(42, "working", ko ? "항목 섹션 정렬" : "Sort the Items section"),
+		row(42, "working", ko ? "항목 섹션 정렬" : "Sort the Items section", {
+			links: [{ kind: "session", ref: "live-42" }],
+		}),
 		row(43, "planned", ko ? "모바일 시트 점검" : "Check the phone sheet"),
-		row(44, "working", ko ? "완료 목록 내부 스크롤" : "Scroll the done list in place"),
+		row(44, "working", ko ? "완료 목록 내부 스크롤" : "Scroll the done list in place", {
+			links: [{ kind: "session", ref: "/fixture/sessions/done-44.jsonl" }],
+		}),
 		row(45, "planned", ko ? "주간 보고서 작성" : "Write the weekly report"),
+		row(46, "working", ko ? "진행 중 항목 실시간 표현" : "Show items in progress live", {
+			links: [{ kind: "session", ref: "live-46" }],
+		}),
 		...Array.from({ length: 27 }, (_, i) =>
 			row(10 + i, "done", `${done[i % done.length]} ${Math.floor(i / done.length) + 1}`),
 		),
 		row(40, "canceled", ko ? "취소된 실험" : "A canceled experiment"),
 	];
+}
+
+/** `?quiet=bot-items`: main's review list of the bot's chat, what its two workers at work do now and run on (#79). */
+export function quietReview(): AgentReviewResult {
+	if (quietScenario !== "bot-items") return { items: [] };
+	const ko = new URLSearchParams(location.search).get("lang") === "ko";
+	const now = Date.now();
+	const item = (tabId: string, step: string, ago: number): AgentReviewResult["items"][number] => ({
+		tabId,
+		title: "",
+		state: "running",
+		commitsAhead: 0,
+		files: 0,
+		added: 0,
+		removed: 0,
+		uncommitted: 0,
+		answer: "",
+		step,
+		runningSince: now - ago,
+	});
+	return {
+		items: [
+			item("live-42", ko ? "bun test BotInspectorHome 실행 중" : "Running bun test BotInspectorHome", 194_000),
+			item("live-46", ko ? "BotInspectorHome.tsx 수정 중" : "Editing BotInspectorHome.tsx", 47_000),
+		],
+		usage: {
+			"live-42": { model: "openai/gpt-5.4", cost: 0 },
+			"live-46": { model: "anthropic/claude-sonnet-5-5", cost: 0 },
+		},
+	};
 }
 
 /** `?quiet=bot-ask`: the bot asked the owner on item #3 from its home chat (the chip in the transcript, Needs you in the panel). */
