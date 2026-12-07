@@ -10,31 +10,30 @@ import { toast } from "../../stores/toast";
 import { useUiStore } from "../../stores/ui";
 import { Button, InlineNotice, Modal, Spinner, TextArea } from "../common";
 
-/** Apply one frame to its record; `btw_record` replaces it (last one wins), `btw_delta` extends the latest answer. */
 function applyBtwFrame(record: BtwHistoryRecord | undefined, frame: RpcBtwFrame): BtwHistoryRecord | undefined {
 	if (frame.type === "btw_record") return frame.record;
 	if (!record) return undefined;
 	const latest: BtwHistoryTurn = record.followUps?.at(-1) ?? record;
 	const patched = { ...latest, answer: latest.answer + frame.delta };
-	if (!record.followUps?.length) return { ...record, ...patched };
-	return { ...record, followUps: [...record.followUps.slice(0, -1), patched] };
+	return record.followUps?.length
+		? { ...record, followUps: [...record.followUps.slice(0, -1), patched] }
+		: { ...record, ...patched };
 }
 
 export function BtwDialog() {
 	const t = useT();
 	const command = useTabCommand();
 	const generation = useRef(0);
-	/** Frames for records this dialog has not adopted yet; they can overtake the `btw` response across IPC. */
 	const pending = useRef(new Map<string, RpcBtwFrame[]>());
 	const activeId = useRef<string | null>(null);
 	const [draft, setDraft] = useState("");
-	const question = useUiStore(state => state.btwRequest);
-	const closeStore = useUiStore(state => state.closeBtw);
+	const question = useUiStore(s => s.btwRequest);
+	const closeStore = useUiStore(s => s.closeBtw);
 	const [record, setRecord] = useState<BtwHistoryRecord | null>(null);
 	const [error, setError] = useState<string | null>(null);
 	const [starting, setStarting] = useState(false);
 
-	// biome-ignore lint/correctness/useExhaustiveDependencies: changing the bound task invalidates the pending answer even if its question is identical.
+	// biome-ignore lint/correctness/useExhaustiveDependencies: changing the bound task invalidates pending answers.
 	useEffect(() => {
 		generation.current++;
 		pending.current.clear();
@@ -44,20 +43,17 @@ export function BtwDialog() {
 		setStarting(false);
 		setDraft(question ?? "");
 		if (question === null) return;
-		const unsubscribe = window.omp.events.onBtwFrame(frame => {
+		const off = window.omp.events.onBtwFrame(frame => {
 			if (!acceptsActiveTabEvents()) return;
 			const id = frame.type === "btw_record" ? frame.record.id : frame.recordId;
-			if (id === activeId.current) {
-				setRecord(current => applyBtwFrame(current ?? undefined, frame) ?? current);
-				return;
-			}
-			const buffered = pending.current.get(id);
-			if (buffered) buffered.push(frame);
+			if (id === activeId.current) return setRecord(cur => applyBtwFrame(cur ?? undefined, frame) ?? cur);
+			const list = pending.current.get(id);
+			if (list) list.push(frame);
 			else pending.current.set(id, [frame]);
 		});
 		return () => {
 			generation.current++;
-			unsubscribe();
+			off();
 		};
 	}, [question, command]);
 
@@ -73,12 +69,10 @@ export function BtwDialog() {
 		setRecord(null);
 		setStarting(true);
 		try {
-			const response = await command({ type: "btw", question: draft.trim() });
+			const res = await command({ type: "btw", question: draft.trim() });
 			if (generation.current !== version) return;
-			if (!response.success) throw new Error(response.error);
-			// The sidecar's `btw` response carries the record it just checkpointed as running.
-			const result = response.data as { record: BtwHistoryRecord };
-			let adopted: BtwHistoryRecord | undefined = result.record;
+			if (!res.success) throw new Error(res.error);
+			let adopted: BtwHistoryRecord | undefined = (res.data as { record: BtwHistoryRecord }).record;
 			activeId.current = adopted.id;
 			for (const frame of pending.current.get(adopted.id) ?? []) adopted = applyBtwFrame(adopted, frame);
 			pending.current.clear();
@@ -90,34 +84,25 @@ export function BtwDialog() {
 		}
 	};
 
-	const cancel = (): void => {
+	const cancel = () => {
 		const id = activeId.current;
-		if (!id || turn?.status !== "running") return;
-		void command({ type: "btw_cancel", recordId: id }).catch(() => {});
+		if (id && turn?.status === "running") void command({ type: "btw_cancel", recordId: id }).catch(() => {});
 	};
 
-	const close = (): void => {
-		cancel();
-		closeStore();
-	};
-
-	const copyAnswer = async (): Promise<void> => {
+	const copyAnswer = async () => {
 		if (!turn?.answer.trim()) return;
-		if (!(await copyText(turn.answer))) {
-			toast({ variant: "error", message: t("btw.copyFailed") });
-			return;
-		}
-		toast({ variant: "success", message: t("btw.copied") });
+		toast(
+			(await copyText(turn.answer))
+				? { variant: "success", message: t("btw.copied") }
+				: { variant: "error", message: t("btw.copyFailed") },
+		);
 	};
 
 	const failure = error ?? (turn?.status === "error" ? (turn.error ?? t("btw.failed")) : null);
+	const cancelled = turn?.status === "cancelled" || turn?.status === "interrupted";
 
 	return (
 		<Modal
-			onClose={close}
-			open={question !== null}
-			size="lg"
-			title={t("btw.title")}
 			footer={
 				<>
 					<Button
@@ -139,15 +124,22 @@ export function BtwDialog() {
 					)}
 				</>
 			}
+			onClose={() => {
+				cancel();
+				closeStore();
+			}}
+			open={question !== null}
+			size="lg"
+			title={t("btw.title")}
 		>
 			<div className="mb-4 flex items-start gap-2.5 text-sc-sm text-(--sc-text-muted)">
 				<MessageCircleQuestion aria-hidden className="mt-2 size-(--sc-icon-md) shrink-0" />
 				<TextArea
 					aria-label={t("btw.title")}
-					value={draft}
-					onChange={event => setDraft(event.target.value)}
 					disabled={running}
+					onChange={e => setDraft(e.target.value)}
 					rows={3}
+					value={draft}
 				/>
 			</div>
 			{failure ? (
@@ -155,9 +147,7 @@ export function BtwDialog() {
 			) : turn?.answer ? (
 				<div className="max-h-[55vh] overflow-y-auto pr-1">
 					<MarkdownRenderer content={turn.answer} />
-					{turn.status === "cancelled" || turn.status === "interrupted" ? (
-						<div className="mt-2 text-sc-sm text-(--sc-text-muted)">{t("btw.cancelled")}</div>
-					) : null}
+					{cancelled && <div className="mt-2 text-sc-sm text-(--sc-text-muted)">{t("btw.cancelled")}</div>}
 				</div>
 			) : running ? (
 				<div
@@ -166,7 +156,7 @@ export function BtwDialog() {
 				>
 					<Spinner size="sm" /> {t("btw.thinking")}
 				</div>
-			) : turn?.status === "cancelled" || turn?.status === "interrupted" ? (
+			) : cancelled ? (
 				<div className="py-4 text-sc-sm text-(--sc-text-muted)">{t("btw.cancelled")}</div>
 			) : null}
 		</Modal>

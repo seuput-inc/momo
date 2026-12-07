@@ -1,14 +1,6 @@
 /**
- * The new task sheet (Orca FB76/FB79/FB81: `new-workspace/composer/*`, `project-selection/*`, `run-target/*`,
- * `branch-selection/*`, MIT, re-implemented): one sheet for the project, the computer it runs on, a worktree of its
- * own or not (its name, base and sparse preset), the first prompt and its files. Submit closes the sheet at once; the
- * task's steps run in `stores/new-tasks.ts` and show on its sidebar row, which keeps a failed one with Retry.
- *
- * A worktree's branch is `<prefix><name>` (Settings › Project folders › Worktree branch prefix, else momo/) at
- * `~/momo/workspaces/<repo>/<name>`; with no name typed, the first prompt names it (the session title model, FB40), and
- * the ✨ button asks for that name while the sheet is open. Its git runs on a tab of the chosen computer: the focused
- * tab when it runs there, else any tab there. A repository with no `.momo/worktree-setup` is offered a draft from
- * another tool's config (FX21), which the person reads, edits and saves; nothing runs unseen.
+ * New task sheet: project, computer, optional worktree (name, base, sparse preset,
+ * setup draft), first prompt and attachments. Submit delegates to `stores/new-tasks.ts`.
  */
 
 import { Paperclip } from "lucide-react";
@@ -46,41 +38,30 @@ import {
 	Select,
 	TextArea,
 } from "../common";
+import { DialogFooterActions, requireRpc, useBusyAction } from "./picker-shell";
 
-/**
- * One toast for what fetching the remote default branch brought, what `.worktreeinclude` copied and how
- * `.momo/worktree-setup` went; nothing when none ran.
- */
 export function announcePreparation(
 	result: RpcWorktreeCreateResult,
 	t: (key: string, params?: Record<string, string | number>) => string,
 ): void {
 	const { base, seed, setup } = result;
 	if (!base && !seed && !setup) return;
-	const lines: string[] = [];
-	if (base) {
-		const ref = base.ref;
-		lines.push(
-			base.error
-				? t("worktree.baseFetchFailed", { ref })
+	const lines = [
+		base &&
+			(base.error
+				? t("worktree.baseFetchFailed", { ref: base.ref })
 				: !base.fetched
-					? t("worktree.baseRecent", { ref })
+					? t("worktree.baseRecent", { ref: base.ref })
 					: base.behind
-						? t("worktree.baseFetched", { ref, count: base.behind })
-						: t("worktree.baseUpToDate", { ref }),
-		);
-	}
-	if (seed) {
-		lines.push(
-			seed.skipped.length
+						? t("worktree.baseFetched", { ref: base.ref, count: base.behind })
+						: t("worktree.baseUpToDate", { ref: base.ref })),
+		seed &&
+			(seed.skipped.length
 				? t("worktree.seedCopiedSkipped", { count: seed.copied, skipped: seed.skipped.length })
-				: t("worktree.seedCopied", { count: seed.copied }),
-		);
-	}
-	if (setup)
-		lines.push(
-			setup.ok ? t("worktree.setupOk") : t(setup.timedOut ? "worktree.setupTimedOut" : "worktree.setupFailed"),
-		);
+				: t("worktree.seedCopied", { count: seed.copied })),
+		setup &&
+			(setup.ok ? t("worktree.setupOk") : t(setup.timedOut ? "worktree.setupTimedOut" : "worktree.setupFailed")),
+	].filter(Boolean);
 	const detail = [
 		...(base?.error ? [base.error] : (base?.subjects ?? [])),
 		...(seed?.skipped.map(item => `${item.path}: ${item.reason}`) ?? []),
@@ -95,29 +76,34 @@ export function announcePreparation(
 
 setNewTaskAnnouncer(made => announcePreparation(made, translate));
 
+const CHECK_ROW = "flex min-h-8 cursor-pointer items-center gap-2 text-sc-md text-(--sc-text)";
 type BaseChoice = "HEAD" | "default" | "ref";
+const BASE_KEYS: Record<BaseChoice, string> = {
+	HEAD: "worktree.baseHead",
+	default: "worktree.baseDefault",
+	ref: "newTask.baseRef",
+};
 const LOCAL = "";
 
-/** A tab of the computer `device` runs, whose main answers the worktree commands; the focused tab first. */
 function useDeviceRpc(device: string | undefined): TabRpc | null {
 	const focusedRpc = useTabRpc();
 	const focusedDevice = useFocusedTabDevice();
-	const otherTab = useTabsStore(state => state.tabs.find(tab => tab.device === device && !tab.placeholder)?.id);
-	return useMemo(() => {
-		if (focusedDevice === device) return focusedRpc;
-		return otherTab ? createTabRpc(ensureTabRuntime(otherTab).command) : null;
-	}, [device, focusedDevice, focusedRpc, otherTab]);
+	const otherTab = useTabsStore(s => s.tabs.find(tab => tab.device === device && !tab.placeholder)?.id);
+	return useMemo(
+		() =>
+			focusedDevice === device ? focusedRpc : otherTab ? createTabRpc(ensureTabRuntime(otherTab).command) : null,
+		[device, focusedDevice, focusedRpc, otherTab],
+	);
 }
 
-/** The project folders this computer's (or the paired host's) sessions worked in, newest first. */
 function useProjects(device: string | undefined, pinned: readonly string[]): string[] {
 	const { sessions } = useSessionList("global", device);
 	return useMemo(() => {
 		const seen = new Map<string, number>();
-		for (const session of sessions) {
-			if (session.kind === "chat" || isMomoWorktreeFolder(session.cwd)) continue;
-			const at = Date.parse(session.modified) || 0;
-			if ((seen.get(session.cwd) ?? -1) < at) seen.set(session.cwd, at);
+		for (const s of sessions) {
+			if (s.kind === "chat" || isMomoWorktreeFolder(s.cwd)) continue;
+			const at = Date.parse(s.modified) || 0;
+			if ((seen.get(s.cwd) ?? -1) < at) seen.set(s.cwd, at);
 		}
 		const recent = [...seen.entries()].sort((a, b) => b[1] - a[1]).map(([cwd]) => cwd);
 		return [...new Set([...pinned.filter(Boolean), ...recent])].slice(0, 15);
@@ -127,11 +113,12 @@ function useProjects(device: string | undefined, pinned: readonly string[]): str
 export function WorktreeDialog() {
 	const t = useT();
 	const formId = useId();
-	const dialog = useUiStore(state => state.worktreeDialog);
-	const close = useUiStore(state => state.closeWorktreeDialog);
-	const sessionCwd = useSessionStore(state => state.cwd);
+	const branchListId = useId();
+	const dialog = useUiStore(s => s.worktreeDialog);
+	const close = useUiStore(s => s.closeWorktreeDialog);
+	const sessionCwd = useSessionStore(s => s.cwd);
 	const focusedDevice = useFocusedTabDevice();
-	const hosts = useRemoteStore(state => state.state?.hosts);
+	const hosts = useRemoteStore(s => s.state?.hosts);
 
 	const [device, setDevice] = useState<string | undefined>(undefined);
 	const [project, setProject] = useState("");
@@ -146,17 +133,16 @@ export function WorktreeDialog() {
 	const [draft, setDraft] = useState<RpcSetupDraft | null>(null);
 	const [draftText, setDraftText] = useState("");
 	const [draftOpen, setDraftOpen] = useState(false);
-	const [savingDraft, setSavingDraft] = useState(false);
-	const [suggesting, setSuggesting] = useState(false);
 	const [branches, setBranches] = useState<RpcGitBranch[]>([]);
 	const [branchPrefix, setBranchPrefix] = useState<string | null>(null);
 	const fileInput = useRef<HTMLInputElement>(null);
-	const branchListId = useId();
+	const suggestAction = useBusyAction();
+	const draftAction = useBusyAction();
 
 	const rpc = useDeviceRpc(device);
 	const projects = useProjects(device, device === focusedDevice ? [dialog?.baseCwd ?? "", sessionCwd] : []);
 
-	// biome-ignore lint/correctness/useExhaustiveDependencies: an opening, not every focus change, sets the start values.
+	// biome-ignore lint/correctness/useExhaustiveDependencies: an opening sets the start values.
 	useEffect(() => {
 		if (!dialog) return;
 		setDevice(focusedDevice);
@@ -170,13 +156,10 @@ export function WorktreeDialog() {
 		setSparse("");
 		setDraftOpen(false);
 		let live = true;
-		// Started inside a promise so a missing prefs API (tests) leaves the default prefix.
 		void Promise.resolve()
 			.then(() => window.omp.prefs.get(WORKTREE_BRANCH_PREFIX_PREF))
 			.then(
-				stored => {
-					if (live) setBranchPrefix(worktreeBranchPrefix(stored));
-				},
+				stored => live && setBranchPrefix(worktreeBranchPrefix(stored)),
 				() => undefined,
 			);
 		return () => {
@@ -184,8 +167,6 @@ export function WorktreeDialog() {
 		};
 	}, [dialog]);
 
-	// What the project's repository offers a worktree: the remote default branch fetched while the person types (so a
-	// `default`-based create finds it fresh), its sparse presets, its branches and a setup draft when it has no script.
 	const repoCwd = dialog && worktree && rpc ? project : "";
 	useEffect(() => {
 		setPresets([]);
@@ -194,27 +175,22 @@ export function WorktreeDialog() {
 		if (!repoCwd || !rpc) return;
 		let live = true;
 		rpc.worktreePrefetch(repoCwd).catch(() => undefined);
-		void rpc.worktreeSparsePresets(repoCwd).then(
-			response => {
-				if (live && response.success) setPresets((response.data as RpcSparsePreset[] | null) ?? []);
-			},
-			() => undefined,
-		);
-		void rpc.worktreeSetupDraft(repoCwd).then(
-			response => {
-				const found = response.success ? (response.data as RpcSetupDraft | null) : null;
-				if (!live) return;
+		void Promise.allSettled([
+			rpc.worktreeSparsePresets(repoCwd),
+			rpc.worktreeSetupDraft(repoCwd),
+			rpc.command({ type: "git_branches" }),
+		]).then(([presetsRes, draftRes, branchesRes]) => {
+			if (!live) return;
+			if (presetsRes.status === "fulfilled" && presetsRes.value.success)
+				setPresets((presetsRes.value.data as RpcSparsePreset[] | null) ?? []);
+			if (draftRes.status === "fulfilled" && draftRes.value.success) {
+				const found = draftRes.value.data as RpcSetupDraft | null;
 				setDraft(found);
 				setDraftText(found?.text ?? "");
-			},
-			() => undefined,
-		);
-		void rpc.command({ type: "git_branches" }).then(
-			response => {
-				if (live && response.success) setBranches((response.data as RpcGitBranch[] | null) ?? []);
-			},
-			() => undefined,
-		);
+			}
+			if (branchesRes.status === "fulfilled" && branchesRes.value.success)
+				setBranches((branchesRes.value.data as RpcGitBranch[] | null) ?? []);
+		});
 		return () => {
 			live = false;
 		};
@@ -225,7 +201,7 @@ export function WorktreeDialog() {
 	const baseRef = base === "ref" ? ref.trim() : base;
 	const canStart = Boolean(project) && (!worktree || (rpc !== null && nameValid && baseRef !== ""));
 	const deviceName = (id: string | undefined) =>
-		id === undefined ? t("newTask.thisComputer") : (hosts?.find(host => host.deviceId === id)?.name ?? id);
+		id === undefined ? t("newTask.thisComputer") : (hosts?.find(h => h.deviceId === id)?.name ?? id);
 
 	const submit = () => {
 		if (!canStart || !rpc) return;
@@ -247,84 +223,73 @@ export function WorktreeDialog() {
 		close();
 	};
 
-	const suggest = async () => {
-		if (!rpc || !prompt.trim()) return;
-		setSuggesting(true);
-		try {
-			const response = await rpc.worktreeNameSuggest(prompt.trim());
-			const title = response.success ? (response.data as { title?: string | null } | null)?.title : null;
+	const suggest = () =>
+		rpc &&
+		prompt.trim() &&
+		suggestAction.run(t("newTask.noSuggestion"), async () => {
+			const res = await rpc.worktreeNameSuggest(prompt.trim());
+			const title = res.success ? (res.data as { title?: string | null } | null)?.title : null;
 			const suggested = title ? worktreeSlug(title) : "";
 			if (suggested) setName(suggested);
 			else toast({ variant: "info", message: t("newTask.noSuggestion") });
-		} catch (error) {
-			toastError({ title: t("newTask.noSuggestion"), error });
-		} finally {
-			setSuggesting(false);
-		}
-	};
+		});
 
-	const saveDraft = async () => {
-		if (!rpc || !draft) return;
-		setSavingDraft(true);
-		try {
-			const response = await rpc.worktreeSetupSave(project, draftText);
-			if (!response.success) throw response;
-			toast({ variant: "success", message: t("newTask.setupSaved", { script: draft.script }) });
-			setDraft(null);
-		} catch (error) {
-			toastError({ title: t("newTask.setupSaveFailed"), error: inlineFailure(error, t("newTask.setupSaveFailed")) });
-		} finally {
-			setSavingDraft(false);
-		}
-	};
+	const saveDraft = () =>
+		rpc &&
+		draft &&
+		draftAction.run(null, async () => {
+			try {
+				requireRpc(await rpc.worktreeSetupSave(project, draftText));
+				toast({ variant: "success", message: t("newTask.setupSaved", { script: draft.script }) });
+				setDraft(null);
+			} catch (error) {
+				toastError({
+					title: t("newTask.setupSaveFailed"),
+					error: inlineFailure(error, t("newTask.setupSaveFailed")),
+				});
+			}
+		});
 
-	const addFiles = (list: FileList | null) => {
-		if (list && list.length > 0) setFiles(previous => [...previous, ...Array.from(list)]);
-	};
-	const onDrop = (event: DragEvent) => {
-		if (event.dataTransfer.files.length === 0) return;
-		event.preventDefault();
-		addFiles(event.dataTransfer.files);
+	const addFiles = (list: FileList | null) => list?.length && setFiles(prev => [...prev, ...Array.from(list)]);
+	const onDrop = (e: DragEvent) => {
+		if (e.dataTransfer.files.length === 0) return;
+		e.preventDefault();
+		addFiles(e.dataTransfer.files);
 	};
 
 	const deviceOptions = [
 		{ value: LOCAL, label: t("newTask.thisComputer") },
 		...(hosts ?? [])
-			.filter(host => host.state === "online" || host.deviceId === device)
-			.map(host => ({ value: host.deviceId, label: host.name })),
+			.filter(h => h.state === "online" || h.deviceId === device)
+			.map(h => ({ value: h.deviceId, label: h.name })),
 	];
 
 	return (
 		<Modal
-			open={dialog !== null}
-			onClose={close}
-			title={t("worktree.title")}
-			size="md"
 			footer={
-				<>
-					<Button type="button" variant="ghost" onClick={close}>
-						{t("common.cancel")}
-					</Button>
-					<Button
-						type="submit"
-						form={formId}
-						variant="primary"
-						disabled={!canStart}
-						disabledReason={
-							worktree && !rpc ? t("newTask.noTabThere", { device: deviceName(device) }) : undefined
-						}
-					>
-						{t("worktree.submit")}
-					</Button>
-				</>
+				<DialogFooterActions
+					onCancel={close}
+					submitLabel={t("worktree.submit")}
+					submitProps={{
+						type: "submit",
+						form: formId,
+						disabled: !canStart,
+						disabledReason:
+							worktree && !rpc ? t("newTask.noTabThere", { device: deviceName(device) }) : undefined,
+					}}
+				/>
 			}
+			onClose={close}
+			open={dialog !== null}
+			size="md"
+			title={t("worktree.title")}
 		>
 			<form
-				id={formId}
 				className="flex flex-col gap-3"
 				data-new-task-sheet
-				onSubmit={event => {
-					event.preventDefault();
+				id={formId}
+				onSubmit={e => {
+					e.preventDefault();
 					submit();
 				}}
 			>
@@ -332,8 +297,8 @@ export function WorktreeDialog() {
 					<Select
 						data-new-task-device
 						label={t("newTask.device")}
-						onChange={event => {
-							const next = event.target.value || undefined;
+						onChange={e => {
+							const next = e.target.value || undefined;
 							setDevice(next);
 							setProject(next === focusedDevice ? (dialog?.baseCwd ?? sessionCwd) : "");
 						}}
@@ -346,7 +311,7 @@ export function WorktreeDialog() {
 						<Select
 							data-new-task-project
 							label={t("newTask.project")}
-							onChange={event => setProject(event.target.value)}
+							onChange={e => setProject(e.target.value)}
 							options={[...(project && !projects.includes(project) ? [project] : []), ...projects].map(cwd => ({
 								value: cwd,
 								label: `${basename(cwd)} — ${cwd}`,
@@ -355,13 +320,11 @@ export function WorktreeDialog() {
 						/>
 					</div>
 					<Button
-						onClick={() => {
+						onClick={() =>
 							void pickWorkspaceDirectory({ device })
-								.then(folder => {
-									if (folder) setProject(folder);
-								})
-								.catch(() => undefined);
-						}}
+								.then(f => f && setProject(f))
+								.catch(() => undefined)
+						}
 						type="button"
 						variant="secondary"
 					>
@@ -372,16 +335,15 @@ export function WorktreeDialog() {
 					autoGrow
 					data-new-task-prompt
 					label={t("newTask.prompt")}
-					onChange={event => setPrompt(event.target.value)}
-					onDragOver={event => {
-						if (event.dataTransfer.types.includes("Files")) event.preventDefault();
+					onChange={e => setPrompt(e.target.value)}
+					onDragOver={e => {
+						if (e.dataTransfer.types.includes("Files")) e.preventDefault();
 					}}
 					onDrop={onDrop}
 					placeholder={t("newTask.promptPlaceholder")}
 					rows={3}
 					value={prompt}
 				/>
-				{/* On touch each button's reach stops half way to the worktree switch's row (the form's 12 px gap). */}
 				<div
 					className="flex flex-wrap items-center gap-1.5"
 					style={{ "--hit-gap-x": "6px", "--hit-gap-y": "12px" } as CSSProperties}
@@ -398,9 +360,9 @@ export function WorktreeDialog() {
 					<input
 						className="hidden"
 						multiple
-						onChange={event => {
-							addFiles(event.target.files);
-							event.target.value = "";
+						onChange={e => {
+							addFiles(e.target.files);
+							e.target.value = "";
 						}}
 						ref={fileInput}
 						type="file"
@@ -408,42 +370,32 @@ export function WorktreeDialog() {
 					{files.map((file, at) => (
 						<Chip
 							key={`${file.name}:${at}`}
-							onRemove={() => setFiles(previous => previous.filter((_, index) => index !== at))}
+							onRemove={() => setFiles(prev => prev.filter((_, i) => i !== at))}
 							removeLabel={t("newTask.removeFile", { name: file.name })}
 						>
 							{file.name}
 						</Chip>
 					))}
 				</div>
-				<label
-					data-check-label
-					className="flex min-h-8 cursor-pointer items-center gap-2 text-sc-md text-(--sc-text)"
-				>
-					<Checkbox
-						checked={worktree}
-						data-new-task-worktree
-						onChange={event => setWorktree(event.target.checked)}
-					/>
+				<label className={CHECK_ROW} data-check-label>
+					<Checkbox checked={worktree} data-new-task-worktree onChange={e => setWorktree(e.target.checked)} />
 					{t("newTask.ownWorktree")}
 				</label>
 				<Collapse open={worktree}>
 					<div className="flex flex-col gap-3 pl-6">
-						{/* The suggest button's reach stops half way to the field (the row's 8 px gap), or a tablet tap on the
-						    field's right edge was the button's. Beside the field, not inside it: on a phone the button is 44 px
-						    high over a 36 px field. */}
 						<div className="flex items-end gap-2" style={{ "--hit-gap-x": "8px" } as CSSProperties}>
 							<div className="min-w-0 flex-1">
 								<Input
 									label={t("worktree.nameLabel")}
 									maxLength={41}
-									onChange={event => setName(event.target.value)}
+									onChange={e => setName(e.target.value)}
 									placeholder={t("newTask.namePlaceholder")}
 									value={name}
 								/>
 							</div>
 							<AutoTitleButton
 								onClick={() => void suggest()}
-								pending={suggesting}
+								pending={suggestAction.busy}
 								unavailableReason={prompt.trim() ? undefined : t("newTask.suggestNeedsPrompt")}
 							/>
 						</div>
@@ -455,26 +407,16 @@ export function WorktreeDialog() {
 							</p>
 						)}
 						{!nameValid && (
-							<p role="alert" className="text-sc-sm text-(--sc-danger)">
+							<p className="text-sc-sm text-(--sc-danger)" role="alert">
 								{t("worktree.invalidName")}
 							</p>
 						)}
-						<fieldset data-worktree-base className="flex flex-col gap-1.5">
+						<fieldset className="flex flex-col gap-1.5" data-worktree-base>
 							<FieldLabel as="legend">{t("worktree.baseLabel")}</FieldLabel>
 							{(["HEAD", "default", "ref"] as const).map(value => (
-								<label
-									data-check-label
-									key={value}
-									className="flex min-h-8 cursor-pointer items-center gap-2 text-sc-md text-(--sc-text)"
-								>
-									<Radio name="worktree-base" checked={base === value} onChange={() => setBase(value)} />
-									{t(
-										value === "HEAD"
-											? "worktree.baseHead"
-											: value === "default"
-												? "worktree.baseDefault"
-												: "newTask.baseRef",
-									)}
+								<label className={CHECK_ROW} data-check-label key={value}>
+									<Radio checked={base === value} name="worktree-base" onChange={() => setBase(value)} />
+									{t(BASE_KEYS[value])}
 								</label>
 							))}
 							{base === "ref" && (
@@ -482,13 +424,13 @@ export function WorktreeDialog() {
 									<Input
 										aria-label={t("newTask.baseRef")}
 										list={branchListId}
-										onChange={event => setRef(event.target.value)}
+										onChange={e => setRef(e.target.value)}
 										placeholder="origin/main"
 										value={ref}
 									/>
 									<datalist id={branchListId}>
-										{branches.map(branch => (
-											<option key={branch.name} value={branch.name} />
+										{branches.map(b => (
+											<option key={b.name} value={b.name} />
 										))}
 									</datalist>
 								</>
@@ -500,13 +442,10 @@ export function WorktreeDialog() {
 								data-new-task-sparse
 								hint={t("newTask.sparseHint")}
 								label={t("newTask.sparse")}
-								onChange={event => setSparse(event.target.value)}
+								onChange={e => setSparse(e.target.value)}
 								options={[
 									{ value: "", label: t("newTask.sparseWhole") },
-									...presets.map(preset => ({
-										value: preset.name,
-										label: `${preset.name} (${preset.folders.join(", ")})`,
-									})),
+									...presets.map(p => ({ value: p.name, label: `${p.name} (${p.folders.join(", ")})` })),
 								]}
 								value={sparse}
 							/>
@@ -515,7 +454,7 @@ export function WorktreeDialog() {
 							<div className="flex flex-col gap-2" data-new-task-setup-draft>
 								<p className="text-sc-sm text-(--sc-text-secondary)">
 									{t("newTask.setupDraft", { file: draft.file, script: draft.script })}{" "}
-									<Button onClick={() => setDraftOpen(open => !open)} size="sm" type="button" variant="ghost">
+									<Button onClick={() => setDraftOpen(v => !v)} size="sm" type="button" variant="ghost">
 										{t(draftOpen ? "newTask.setupHide" : "newTask.setupReview")}
 									</Button>
 								</p>
@@ -525,12 +464,12 @@ export function WorktreeDialog() {
 											aria-label={draft.script}
 											autoGrow
 											mono
-											onChange={event => setDraftText(event.target.value)}
+											onChange={e => setDraftText(e.target.value)}
 											value={draftText}
 										/>
 										<div>
 											<Button
-												loading={savingDraft}
+												loading={draftAction.busy}
 												onClick={() => void saveDraft()}
 												size="sm"
 												type="button"

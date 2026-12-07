@@ -11,18 +11,14 @@ import { ModelLabel } from "../settings/ModelLabel";
 import { ModelValueSelect } from "../settings/ModelValueSelect";
 import { compactModelLabels, modelRefOf } from "../settings/providers/provider-marks";
 
-function formatMetric(value: number, suffix = ""): string {
-	return Number.isFinite(value) ? `${value.toFixed(value >= 100 ? 0 : 1)}${suffix}` : "—";
-}
-
-function resultError(report: IpcBenchmarkModelReport): string {
-	return report.results.find(result => !result.ok)?.error ?? "—";
-}
+const formatMetric = (value: number, suffix = "") =>
+	Number.isFinite(value) ? `${value.toFixed(value >= 100 ? 0 : 1)}${suffix}` : "—";
+const resultError = (report: IpcBenchmarkModelReport) => report.results.find(r => !r.ok)?.error ?? "—";
+const inRange = (n: number, min: number, max: number) => Number.isInteger(n) && n >= min && n <= max;
 
 export function BenchmarkDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
 	const t = useT();
-	const activeModel = useModelStore(state => state.model);
-	// `omp bench` runs where the focused tab's omp does; the abort goes to the same machine.
+	const activeModel = useModelStore(s => s.model);
 	const device = useFocusedTabDevice();
 	const runDevice = useRef<string | undefined>(undefined);
 	const [models, setModels] = useState("");
@@ -31,45 +27,34 @@ export function BenchmarkDialog({ open, onClose }: { open: boolean; onClose: () 
 	const [parallel, setParallel] = useState(2);
 	const [running, setRunning] = useState(false);
 	const [error, setError] = useState<InlineFailure | null>(null);
-	// The benchmark writes its diagnostics to stderr on both success and failure,
-	// so a run that produced no rows still has a reason to show.
 	const [stderr, setStderr] = useState<string | null>(null);
 	const [result, setResult] = useState<IpcBenchmarkRunResult | null>(null);
 	const modelsId = useId();
 
 	useEffect(() => {
-		if (!open || models) return;
-		if (activeModel) setModels(`${activeModel.provider}/${activeModel.id}`);
+		if (open && !models && activeModel) setModels(`${activeModel.provider}/${activeModel.id}`);
 	}, [activeModel, models, open]);
 
-	const close = () => {
-		if (!running) onClose();
-	};
 	const selectors = [
 		...new Set(
 			models
 				.split(/[\s,]+/)
-				.map(value => value.trim())
+				.map(v => v.trim())
 				.filter(Boolean),
 		),
 	];
 	const valid =
 		selectors.length > 0 &&
 		selectors.length <= 8 &&
-		selectors.every(value => value.length <= 200 && !value.startsWith("-")) &&
-		Number.isInteger(runs) &&
-		runs >= 1 &&
-		runs <= 20 &&
-		Number.isInteger(parallel) &&
-		parallel >= 1 &&
-		parallel <= 8;
-	const abort = async () => {
-		try {
-			await window.omp.bench.abort(runDevice.current);
-		} catch (cause) {
-			setError(inlineFailure(cause, t("benchmark.abortFailed")));
-		}
-	};
+		selectors.every(v => v.length <= 200 && !v.startsWith("-")) &&
+		inRange(runs, 1, 20) &&
+		inRange(parallel, 1, 8);
+
+	const abort = () =>
+		void window.omp.bench
+			.abort(runDevice.current)
+			.catch(cause => setError(inlineFailure(cause, t("benchmark.abortFailed"))));
+
 	const run = async () => {
 		if (running || !valid) return;
 		setRunning(true);
@@ -78,8 +63,7 @@ export function BenchmarkDialog({ open, onClose }: { open: boolean; onClose: () 
 		try {
 			runDevice.current = device;
 			const next = await window.omp.bench.run({ models: selectors, profile, runs, parallel }, device);
-			const output = next.stderr?.trim();
-			setStderr(output ? output : null);
+			setStderr(next.stderr?.trim() || null);
 			if (next.success) setResult(next);
 			else setError(inlineFailure(next, t("benchmark.failed")));
 		} catch (cause) {
@@ -88,21 +72,17 @@ export function BenchmarkDialog({ open, onClose }: { open: boolean; onClose: () 
 			setRunning(false);
 		}
 	};
-	const reportRefs = result?.success
-		? result.summary.models.map(report => modelRefOf(report.selector, report.model))
-		: [];
-	const reportLabels = compactModelLabels(reportRefs);
+
+	const reportLabels = compactModelLabels(
+		result?.success ? result.summary.models.map(r => modelRefOf(r.selector, r.model)) : [],
+	);
 
 	return (
 		<Modal
-			onClose={close}
-			open={open}
-			size="lg"
-			title={t("benchmark.title")}
 			footer={
 				<>
 					{running && (
-						<Button onClick={() => void abort()} variant="danger">
+						<Button onClick={abort} variant="danger">
 							{t("common.cancel")}
 						</Button>
 					)}
@@ -111,6 +91,10 @@ export function BenchmarkDialog({ open, onClose }: { open: boolean; onClose: () 
 					</Button>
 				</>
 			}
+			onClose={() => !running && onClose()}
+			open={open}
+			size="lg"
+			title={t("benchmark.title")}
 		>
 			<div className="space-y-4">
 				<p className="text-sc-sm text-(--sc-text-muted)">{t("benchmark.description")}</p>
@@ -119,23 +103,21 @@ export function BenchmarkDialog({ open, onClose }: { open: boolean; onClose: () 
 						<FieldLabel htmlFor={modelsId}>{t("benchmark.models")}</FieldLabel>
 						<div className="space-y-2" data-benchmark-models>
 							<ModelValueSelect
+								disabled={running || selectors.length >= 8}
 								id={modelsId}
 								kind="model"
-								value=""
+								onCommit={value => value && setModels([...new Set([...selectors, value])].join(", "))}
 								placeholder={t("benchmark.addModel")}
-								disabled={running || selectors.length >= 8}
-								onCommit={value => {
-									if (value) setModels([...new Set([...selectors, value])].join(", "));
-								}}
+								value=""
 							/>
 							<div className="flex flex-wrap gap-1" data-benchmark-chips>
 								{selectors.map(selector => (
 									<Button
-										disabled={running}
-										className="max-w-full"
-										key={selector}
-										onClick={() => setModels(selectors.filter(value => value !== selector).join(", "))}
 										aria-label={t("benchmark.removeModel", { model: selector })}
+										className="max-w-full"
+										disabled={running}
+										key={selector}
+										onClick={() => setModels(selectors.filter(v => v !== selector).join(", "))}
 										size="sm"
 										trailingIcon={<X aria-hidden />}
 									>
@@ -146,21 +128,21 @@ export function BenchmarkDialog({ open, onClose }: { open: boolean; onClose: () 
 						</div>
 					</div>
 					<Select
-						label={t("benchmark.profile")}
 						disabled={running}
-						onChange={event => setProfile(event.target.value as IpcBenchmarkProfile)}
-						value={profile}
+						label={t("benchmark.profile")}
+						onChange={e => setProfile(e.target.value as IpcBenchmarkProfile)}
 						options={(["mix", "chat", "prefill", "generation"] as const).map(value => ({
 							value,
 							label: t(`benchmark.profile.${value}`),
 						}))}
+						value={profile}
 					/>
 					<Input
 						disabled={running}
 						label={t("benchmark.runs")}
 						max={20}
 						min={1}
-						onChange={event => setRuns(Number(event.target.value))}
+						onChange={e => setRuns(Number(e.target.value))}
 						type="number"
 						value={runs}
 					/>
@@ -169,7 +151,7 @@ export function BenchmarkDialog({ open, onClose }: { open: boolean; onClose: () 
 						label={t("benchmark.parallel")}
 						max={8}
 						min={1}
-						onChange={event => setParallel(Number(event.target.value))}
+						onChange={e => setParallel(Number(e.target.value))}
 						type="number"
 						value={parallel}
 					/>
@@ -179,16 +161,15 @@ export function BenchmarkDialog({ open, onClose }: { open: boolean; onClose: () 
 						count: selectors.length * (Number.isInteger(runs) && runs > 0 ? runs : 0),
 					})}
 				</p>
-
 				{(error ?? stderr) && (
 					<div
-						role={error ? "alert" : "status"}
 						className={cx(
 							"rounded-(--sc-radius-md) border p-3 text-sc-sm",
 							error
 								? "border-(--sc-danger) bg-(--sc-danger-soft) text-(--sc-danger-on-soft)"
 								: "border-(--sc-line) text-(--sc-text-muted)",
 						)}
+						role={error ? "alert" : "status"}
 					>
 						{error && (
 							<div>
@@ -222,14 +203,22 @@ export function BenchmarkDialog({ open, onClose }: { open: boolean; onClose: () 
 							</thead>
 							<tbody className="divide-y divide-(--sc-line) tabular-nums">
 								{result.summary.models.map(report => {
-									const succeeded = report.results.filter(item => item.ok).length;
+									const s = report.stats;
+									const cells = [
+										`${report.results.filter(item => item.ok).length}/${report.results.length}`,
+										s ? formatMetric(s.ttftMs.p50, " ms") : "—",
+										s ? formatMetric(s.prefillTps.p50, " tok/s") : "—",
+										s ? formatMetric(s.generationTps.p50, " tok/s") : "—",
+										s ? formatMetric(s.tokensPerSecond.p50, " tok/s") : "—",
+										s ? formatUsd(s.cost) : "—",
+									];
 									return (
-										<tr key={report.selector} title={report.stats ? undefined : resultError(report)}>
+										<tr key={report.selector} title={s ? undefined : resultError(report)}>
 											<td className="px-3 py-2 text-(--sc-text)">
 												<span title={`${report.model} · ${report.selector}`}>
 													<ModelLabel
-														provider={modelRefOf(report.selector).provider}
 														label={reportLabels.get(report.selector) ?? { name: report.model }}
+														provider={modelRefOf(report.selector).provider}
 													/>
 												</span>
 												{report.results.some(item => !item.ok) && (
@@ -239,20 +228,11 @@ export function BenchmarkDialog({ open, onClose }: { open: boolean; onClose: () 
 													/>
 												)}
 											</td>
-											<td className="px-3 py-2">{`${succeeded}/${report.results.length}`}</td>
-											<td className="px-3 py-2">
-												{report.stats ? formatMetric(report.stats.ttftMs.p50, " ms") : "—"}
-											</td>
-											<td className="px-3 py-2">
-												{report.stats ? formatMetric(report.stats.prefillTps.p50, " tok/s") : "—"}
-											</td>
-											<td className="px-3 py-2">
-												{report.stats ? formatMetric(report.stats.generationTps.p50, " tok/s") : "—"}
-											</td>
-											<td className="px-3 py-2">
-												{report.stats ? formatMetric(report.stats.tokensPerSecond.p50, " tok/s") : "—"}
-											</td>
-											<td className="px-3 py-2">{report.stats ? formatUsd(report.stats.cost) : "—"}</td>
+											{cells.map((cell, i) => (
+												<td className="px-3 py-2" key={i}>
+													{cell}
+												</td>
+											))}
 										</tr>
 									);
 								})}
