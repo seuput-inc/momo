@@ -113,6 +113,48 @@ impl AgentBackend {
                 }
                 json!({"removed":removed})
             }
+            // The composer's edit of a queued message: its text changes in place, its attachments stay.
+            "queue_edit" => {
+                let Some(text) = command["text"].as_str() else {
+                    return Err(Fault::new("queue_error", "text must be a string"));
+                };
+                let index = self.queued_position(command)?;
+                let item = &mut self.judge.queue[index];
+                let has_images = item.request["images"]
+                    .as_array()
+                    .is_some_and(|images| !images.is_empty());
+                if text.trim().is_empty() && !has_images {
+                    return Err(Fault::new(
+                        "queue_error",
+                        "A queued message needs text or an attachment",
+                    ));
+                }
+                if item.request["message"].as_str() != Some(text) {
+                    item.request["message"] = json!(text);
+                    self.queue_changed();
+                }
+                json!({"updated":true})
+            }
+            // ↑ in an empty composer (TUI dequeue): the newest message the person queued comes back to it, unsent.
+            "dequeue" => {
+                let popped = self
+                    .judge
+                    .queue
+                    .iter()
+                    .rposition(|item| item.queued_at.is_some())
+                    .and_then(|index| self.judge.queue.remove(index));
+                match popped {
+                    Some(item) => {
+                        self.queue_changed();
+                        json!({
+                            "text": item.request["message"].as_str().unwrap_or_default(),
+                            "images": item.request["images"].as_array().cloned().unwrap_or_default(),
+                            "mode": "followUp",
+                        })
+                    }
+                    None => Value::Null,
+                }
+            }
             _ => unreachable!(),
         };
         Ok(DispatchOutcome::Immediate(
