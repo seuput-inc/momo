@@ -146,7 +146,7 @@ import { createCliToolsFixture } from "./fixture-cli-tools";
 import { JOB_TREE_SUBAGENTS, jobTreeRows } from "./fixture-jobs";
 import { MCP_SERVERS } from "./fixture-mcp";
 import { memoryAnswer } from "./fixture-memory";
-import { quietBots, quietItems, quietReview } from "./fixture-quiet-bot";
+import { quietBots, quietItems, quietLive, quietReview } from "./fixture-quiet-bot";
 import {
 	autoCleanupFixture,
 	cleanupFixture,
@@ -1613,6 +1613,7 @@ export function createHarnessTransport(prefs: Record<string, unknown>): { transp
 				const source = device === null ? state : state.remote?.find(h => h.device === device);
 				if (!source) throw new Error("Unknown fixture device");
 				const request = ItemsV2RequestSchema.parse(args[1]);
+				if (request.action === "itemsLive" && !harness.bots) return quietLive();
 				const { legacy: _legacy, ...reply } = projectLegacyItemsV2(request, {
 					version: `fixture.${itemVersion}`,
 					state: source,

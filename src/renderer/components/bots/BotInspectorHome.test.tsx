@@ -4,7 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from "vitest";
 import type { StoreApi } from "zustand/vanilla";
 import type { Bot, BotsRequest, BotsState, Item } from "../../../shared/bots";
-import { projectLegacyItemsV2 } from "../../../shared/items-v2";
+import { parseItemsV2Reply, projectLegacyItemsV2 } from "../../../shared/items-v2";
 import { useChatInspector } from "../../hooks/use-chat-inspector";
 import { useCurrentSessionTitle } from "../../hooks/use-current-session-title";
 import { I18nProvider } from "../../lib/i18n";
@@ -720,6 +720,34 @@ describe("the bot Home's items in progress (#79)", () => {
 			expect(one?.querySelector("[data-inspector-item-elapsed]")).toBeNull();
 		}
 	});
+
+	it.each([undefined, "paired-host"])(
+		"updates the activity and model from the item's host (%s) without an opener review",
+		async device => {
+			vi.useFakeTimers();
+			useBotsStore.setState({ hostLive: () => true });
+			const snapshots = [
+				{ tool: "Bash", detail: "cargo test", model: "anthropic/claude-opus-5-5" },
+				{ tool: "Edit", detail: "main.rs", model: "openai/gpt-5.4" },
+			];
+			const asks: (string | null)[] = [];
+			window.omp.bots.itemsV2 = async (host, request) => {
+				if (request.action !== "itemsLive") throw new Error("unrelated read");
+				expect(request.bot).toBe(bot.id);
+				asks.push(host);
+				return parseItemsV2Reply(request, { protocol: 2, live: [{ item: linked.id, ...snapshots.shift() }] });
+			};
+			const row = await show({ ...bot, device }, [{ ...linked, device }]);
+			const activity = () => row(linked.id)?.querySelector("[data-inspector-item-activity]")?.textContent;
+			const side = () => row(linked.id)?.querySelector("[data-inspector-item-side]")?.textContent;
+			expect(activity()).toBe("Bash · cargo test");
+			expect(side()).toBe(compactModelText(compactModelLabel({ provider: "anthropic", id: "claude-opus-5-5" })));
+			await act(async () => vi.advanceTimersByTimeAsync(2000));
+			expect(activity()).toBe("Edit · main.rs");
+			expect(side()).toBe(compactModelText(compactModelLabel({ provider: "openai", id: "gpt-5.4" })));
+			expect(asks).toEqual([device ?? null, device ?? null]);
+		},
+	);
 
 	it("counts from the item's last move and says Working… while no worker is linked, and offers no worker action", async () => {
 		const row = await show(bot, [working]);
