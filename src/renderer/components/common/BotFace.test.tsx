@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { parseHTML } from "linkedom";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -7,7 +8,7 @@ import { presencePose } from "../../lib/bot-face-acting";
 import { attachBotFace } from "../../lib/bot-face-motion";
 import { AvatarDynamics, activeFaceCount } from "../../lib/bot-face-rig";
 import { BotAvatar } from "../bots/BotAvatar";
-import { BotFace } from "./BotFace";
+import { BotFace, faceClock } from "./BotFace";
 
 const { document, window, Event, HTMLElement, Element, Node } = parseHTML("<html><body></body></html>");
 const globals = globalThis as Record<string, unknown>;
@@ -135,5 +136,85 @@ describe("a bot's face", () => {
 		});
 		for (const pose of poses.slice(1))
 			for (const key of Object.keys(pose) as (keyof typeof pose)[]) expect(pose[key]).toBeCloseTo(poses[0][key], 3);
+	});
+});
+
+describe("a bot's face between the rig's moves (styles/bot-face.css)", () => {
+	const css = readFileSync(new URL("../../styles/bot-face.css", import.meta.url), "utf8");
+	const mood = (node: HTMLElement) => node.querySelector("[data-bot-face]")?.getAttribute("data-face-mood");
+
+	it("acts out its bot's state: free, working, needs you, paused, failed", async () => {
+		const bot = { id: "bot-1", name: "Ada" };
+		const page = await mount(
+			<>
+				<BotAvatar bot={bot} />
+				<BotAvatar bot={bot} working />
+				<BotAvatar bot={bot} mark="needsYou" working />
+				<BotAvatar bot={bot} mark="paused" working />
+				<BotAvatar bot={bot} mark="failed" />
+			</>,
+		);
+		const moods = [...page.querySelectorAll("[data-bot-avatar]")].map(node => mood(node as HTMLElement));
+		expect(moods).toEqual(["idle", "thinking", "waiting", "asleep", "troubled"]);
+		// The CSS life waits for the rig, which never loads in a test run.
+		expect(page.querySelector("[data-face-live]")).toBeNull();
+	});
+
+	it("gives each bot its own clock, so two faces side by side never blink together", async () => {
+		const page = await mount(
+			<>
+				<BotAvatar bot={{ id: "bot-yuyu", name: "유유" }} />
+				<BotAvatar bot={{ id: "bot-momo", name: "모모" }} />
+				<BotAvatar bot={{ id: "bot-yuyu", name: "유유" }} />
+			</>,
+		);
+		const clocks = ([...page.querySelectorAll("[data-bot-face]")] as HTMLElement[]).map(face => [
+			face.style.getPropertyValue("--bot-phase"),
+			face.style.getPropertyValue("--bot-tempo"),
+		]);
+		expect(clocks[0]).toEqual(clocks[2]);
+		expect(clocks[0]).not.toEqual(clocks[1]);
+		for (let i = 0; i < 40; i++) {
+			const { "--bot-phase": phase, "--bot-tempo": tempo } = faceClock(`bot-${i}`);
+			expect(phase).toMatch(/^-\d+ms$/);
+			expect(Number.parseInt(phase.slice(1), 10)).toBeLessThan(12_000);
+			expect(Number(tempo)).toBeGreaterThanOrEqual(0.88);
+			expect(Number(tempo)).toBeLessThanOrEqual(1.16);
+		}
+		const phases = new Set(Array.from({ length: 40 }, (_, i) => faceClock(`bot-${i}`)["--bot-phase"]));
+		expect(phases.size).toBeGreaterThan(36);
+	});
+
+	it("loops only on a live face, each on its bot's phase and tempo", () => {
+		const loops = [...css.matchAll(/([^{}]+)\{[^{}]*animation:([^;]*infinite[^;]*);/g)];
+		expect(loops.map(([, , value]) => value.match(/omp-face-[a-z]+/)?.[0]).sort()).toEqual([
+			"omp-face-blink",
+			"omp-face-doze",
+			"omp-face-glance",
+			"omp-face-perk",
+			"omp-face-read",
+		]);
+		for (const [, selector, value] of loops) {
+			expect(selector).toContain("[data-face-live]");
+			expect(value).toContain("var(--bot-tempo, 1)");
+			expect(value).toContain("var(--bot-phase, 0s)");
+		}
+	});
+
+	it("rests every loop and the hover under reduced motion", () => {
+		const block = css.match(/@media \(prefers-reduced-motion: reduce\)\s*\{([\s\S]*?)\n\}/)?.[1] ?? "";
+		expect(block).toMatch(
+			/\[data-bot-face\],\s*\[data-bot-face\] :is\(\.omp-face-hop, \.omp-face-gaze, \.omp-face-eyes\)\s*\{\s*animation: none;/,
+		);
+		expect(block).toMatch(/\.omp-face-eyes\s*\{\s*scale: none;/);
+	});
+
+	it("wraps the rig's contours in the groups the CSS moves, never the rig's own", async () => {
+		const page = await mount(<BotFace seed="bot-1" />);
+		const eyes = page.querySelector(".omp-face-hop .omp-face-gaze .omp-face-eyes");
+		expect(eyes?.querySelector('[data-face-part="left"]')).not.toBeNull();
+		expect(page.querySelector('.omp-face-hop > [data-face-part="character"]')).not.toBeNull();
+		for (const group of page.querySelectorAll(".omp-face-hop, .omp-face-gaze, .omp-face-eyes"))
+			expect(group.getAttribute("transform")).toBeNull();
 	});
 });

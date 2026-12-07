@@ -9,6 +9,7 @@ The owner's decisions this system keeps (each pinned by its own tests; see `.mom
 - Unfocused window: endless cues step at 10 fps (`lib/cue-clock.ts`); hidden: paused.
 - Reduced motion: still or instant. `html[data-gpu="software"]`: one-shots instant, the loops held at 10 fps by the cue clock (4 Nov 2026; a still cue read as the app having stopped).
 - Anything that loops animates transform and opacity only; the work board runs one animation.
+- Bot faces live at rest (owner, 7 Dec 2026, #105): `styles/bot-face.css` blinks, glances, reads while working, perks while waiting and sleeps while paused, on CSS loops of transform only, each bot on its own `--bot-phase`/`--bot-tempo` from its id. They run only once the face rig is live (never in a test run), are held by the cue clock like every loop and rest under reduced motion; the idle cost row below predates them.
 
 ## 1. Prior art
 
