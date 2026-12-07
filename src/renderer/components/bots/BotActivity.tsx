@@ -34,14 +34,7 @@ import {
 	X,
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
-import {
-	type Bot,
-	type BotFile,
-	type BotMemoryRow,
-	type BotSuggestion,
-	type BotWorker,
-	itemsNeedingYou,
-} from "../../../shared/bots";
+import { type Bot, type BotFile, type BotMemoryRow, type BotSuggestion, itemsNeedingYou } from "../../../shared/bots";
 import { useWorkerItemTitles } from "../../hooks/use-item-links";
 import { useQuestionInbox } from "../../hooks/use-question-inbox";
 import { formatClock } from "../../lib/format";
@@ -51,7 +44,6 @@ import type { QuestionRow } from "../../lib/question-inbox";
 import { openInboxRow } from "../../lib/question-inbox-view";
 import { listedBotItems, useBotsStore } from "../../stores/bots";
 import { useRemoteStore } from "../../stores/remote";
-import { useTabsStore } from "../../stores/tabs";
 import { toast, toastError } from "../../stores/toast";
 import { useUiStore } from "../../stores/ui";
 import { webRuntime } from "../../web/runtime";
@@ -78,6 +70,7 @@ import {
 } from "./bot-automations";
 import { type LaunchStep, openBotHome, retryKickoff, useBotLaunch } from "./bot-launch";
 import { openBotPage } from "./bot-page";
+import { canOpenWorker, openBotWorker, workerDisplayTitle } from "./bot-workers";
 import { showBotItem } from "./items/item-place";
 import {
 	lastTidy,
@@ -416,16 +409,10 @@ function Workers({ bot }: { bot: Bot }) {
 	const t = useT();
 	const [all, setAll] = useState(false);
 	const workers = useMemo(() => [...(bot.workers ?? [])].reverse(), [bot.workers]);
-	const itemTitle = useWorkerItemTitles(bot, workers);
+	const unresolved = useMemo(() => workers.filter(w => w.itemNumber === undefined), [workers]);
+	const itemTitle = useWorkerItemTitles(bot, unresolved);
 	if (workers.length === 0) return null;
 	const shown = all ? workers : workers.slice(0, ROWS);
-	const open = (worker: BotWorker) => {
-		useUiStore.getState().closeDestination();
-		const tabs = useTabsStore.getState();
-		if (worker.tabId) void tabs.switchTab(worker.tabId).catch(() => {});
-		else if (worker.session.includes("/") || worker.session.includes("\\"))
-			void tabs.openTab({ cwd: worker.cwd, sessionPath: worker.session, kind: "agent" }).catch(() => {});
-	};
 	return (
 		<section aria-label={t("bots.workers.title")} className="flex flex-col gap-1" data-bot-workers>
 			<SectionLabel count={workers.length}>{t("bots.workers.title")}</SectionLabel>
@@ -450,13 +437,9 @@ function Workers({ bot }: { bot: Bot }) {
 							{t(`bots.workers.state.${worker.state}`)}
 						</Badge>
 					}
-					onClick={
-						worker.tabId || worker.session.includes("/") || worker.session.includes("\\")
-							? () => open(worker)
-							: undefined
-					}
+					onClick={canOpenWorker(worker, bot) ? () => openBotWorker(worker, bot) : undefined}
 					size="sm"
-					title={itemTitle(worker) || worker.title || t("bots.chats.untitled")}
+					title={workerDisplayTitle(worker, itemTitle(worker), t("bots.chats.untitled"))}
 				/>
 			))}
 			{workers.length > shown.length && (
