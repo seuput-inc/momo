@@ -1498,6 +1498,12 @@ html[data-input="touch"] .omp-message-actions-tray {
 	flex-shrink: 0;
 }
 
+/* The provider's symbol starts on the reply's text column: its slot, wider than the glyph drawn at this size, would
+   set it in from the lines above. The first-letter square of a provider without a symbol is its own edge and stays. */
+.omp-turn-meta [data-provider-mark]:not([data-provider-mark="fallback"]) {
+	width: auto;
+}
+
 /* The buttons, and a clock that repeats the message before it (MessageBubble `clockRepeats`), show on hover, on focus
    and, under a finger, on a tap (sticky :hover); a new minute's clock always shows on a reply. */
 .omp-transcript-editorial .omp-message-actions {
