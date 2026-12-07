@@ -391,8 +391,10 @@ pub enum RotationStrategy {
     /// demoting hot 5h windows (>= 85%), and otherwise preferring larger remaining headroom.
     #[default]
     Quota,
-    /// Spread across non-exhausted, non-cooldown accounts in least-recently-used order.
-    Even,
+    /// Use the current account until exhausted or cooled down, then switch to the next available
+    /// account ranked by imminent reset and remaining headroom. Legacy stored `"even"` maps here.
+    #[serde(alias = "even")]
+    Drain,
 }
 
 fn default_rotate_always_on() -> bool {

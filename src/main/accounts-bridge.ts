@@ -441,8 +441,9 @@ export class AccountsCoreBridge {
 				if (this.#synced && !isNewOrchInstance && nextRev < this.#orchestrationRevision) return;
 				if (nextInstance) this.#orchestrationCoreInstanceId = nextInstance;
 				this.#orchestration = data.config;
-				if (data.config.rotationStrategy === "quota" || data.config.rotationStrategy === "even") {
-					const nextMode = data.config.rotationStrategy;
+				const rawStrategy = data.config.rotationStrategy as string | undefined;
+				if (rawStrategy === "quota" || rawStrategy === "drain" || rawStrategy === "even") {
+					const nextMode = parseAccountRotationPref(rawStrategy);
 					if (nextMode !== this.#rotationMode) {
 						this.#rotationMode = nextMode;
 						this.#onRotationStrategyChanged?.(nextMode);
@@ -522,12 +523,11 @@ export class AccountsCoreBridge {
 				const canReset = (allowRevisionReset || isNewOrchInstance) && this.#lastLiveOrchestrationEpoch !== epoch;
 				if (canReset || !this.#synced || nextRev >= this.#orchestrationRevision) {
 					this.#orchestration = result.orchestration.config;
-					if (
-						result.orchestration.config.rotationStrategy === "quota" ||
-						result.orchestration.config.rotationStrategy === "even"
-					) {
-						if (nextRev > 0 || result.orchestration.config.rotationStrategy === "even") {
-							this.#rotationMode = result.orchestration.config.rotationStrategy;
+					const rawStrategy = result.orchestration.config.rotationStrategy as string | undefined;
+					if (rawStrategy === "quota" || rawStrategy === "drain" || rawStrategy === "even") {
+						const parsed = parseAccountRotationPref(rawStrategy);
+						if (nextRev > 0 || parsed === "drain") {
+							this.#rotationMode = parsed;
 						}
 					}
 					this.#orchestrationRevision = nextRev;
@@ -610,8 +610,9 @@ export class AccountsCoreBridge {
 		if (orchestration) {
 			this.#orchestration = orchestration.config;
 			this.#orchestrationRevision = orchestration.revision;
-			if (orchestration.config.rotationStrategy === "quota" || orchestration.config.rotationStrategy === "even") {
-				this.#rotationMode = orchestration.config.rotationStrategy;
+			const rawStrategy = orchestration.config.rotationStrategy as string | undefined;
+			if (rawStrategy === "quota" || rawStrategy === "drain" || rawStrategy === "even") {
+				this.#rotationMode = parseAccountRotationPref(rawStrategy);
 			}
 		}
 		this.#synced = true;
@@ -916,7 +917,7 @@ export class AccountsCoreBridge {
 
 	/**
 	 * Spreads new session and worker assignments across healthy sibling accounts of the same
-	 * backend and endpoint according to the active rotation mode (`quota` or `even`), automatically
+	 * backend and endpoint according to the active rotation mode (`quota` or `drain`), automatically
 	 * skipping exhausted and cooled-down accounts before hitting 100%.
 	 */
 	#rotateSiblingSelection(base: ResolvedAccountSelection, recordAssignment: boolean): ResolvedAccountSelection {
@@ -933,50 +934,39 @@ export class AccountsCoreBridge {
 		const available = siblings.filter(account => !this.#isExhausted(account.id, base.modelId, base.subProvider, now));
 		if (!available.length) return base;
 
-		let winner = origAccount;
-		if (this.#rotationMode === "even") {
-			const ranked = [...available].sort((a, b) => {
-				const la = this.#evenLastUsed.get(a.id) ?? 0;
-				const lb = this.#evenLastUsed.get(b.id) ?? 0;
-				if (la !== lb) return la - lb;
-				const ua = this.#quotaRank(a.id, base.modelId, base.subProvider, now).band === 2 ? 1 : 0;
-				const ub = this.#quotaRank(b.id, base.modelId, base.subProvider, now).band === 2 ? 1 : 0;
-				if (ua !== ub) return ua - ub;
-				if (a.id === base.accountId) return -1;
-				if (b.id === base.accountId) return 1;
-				return a.id.localeCompare(b.id);
-			});
-			winner = ranked[0] ?? origAccount;
-			if (recordAssignment) this.#evenLastUsed.set(winner.id, ++this.#evenCounter);
-		} else {
-			// Quota mode: only rerank when usage/cooldown data exists for at least one sibling.
-			const anySignal = siblings.some(account => {
-				const entry = this.#entryFor(account.id, base.subProvider);
-				return Boolean(
-					entry &&
-						(entry.state.state === "ok" ||
-							(entry.cooldownUntilMs && entry.cooldownUntilMs > now) ||
-							entry.state.state === "auth_expired" ||
-							entry.state.state === "refresh_failed"),
-				);
-			});
-			if (!anySignal) return base;
-			const ranked = [...available].sort((a, b) => {
-				const ra = this.#quotaRank(a.id, base.modelId, base.subProvider, now);
-				const rb = this.#quotaRank(b.id, base.modelId, base.subProvider, now);
-				if (ra.band !== rb.band) return ra.band - rb.band;
-				if (rb.score !== ra.score) return rb.score - ra.score;
-				if (rb.headroom !== ra.headroom) return rb.headroom - ra.headroom;
-				const la = this.#evenLastUsed.get(a.id) ?? 0;
-				const lb = this.#evenLastUsed.get(b.id) ?? 0;
-				if (la !== lb) return la - lb;
-				if (a.id === base.accountId) return -1;
-				if (b.id === base.accountId) return 1;
-				return a.id.localeCompare(b.id);
-			});
-			winner = ranked[0] ?? origAccount;
-			if (recordAssignment) this.#evenLastUsed.set(winner.id, ++this.#evenCounter);
+		// Drain mode: keep using the current account while it is not exhausted or cooled down.
+		if (this.#rotationMode === "drain" && available.some(account => account.id === base.accountId)) {
+			return base;
 		}
+
+		// Quota mode (or Drain mode when the current account is exhausted/cooled down):
+		// rank available siblings by imminent reset and remaining headroom.
+		const anySignal = siblings.some(account => {
+			const entry = this.#entryFor(account.id, base.subProvider);
+			return Boolean(
+				entry &&
+					(entry.state.state === "ok" ||
+						(entry.cooldownUntilMs && entry.cooldownUntilMs > now) ||
+						entry.state.state === "auth_expired" ||
+						entry.state.state === "refresh_failed"),
+			);
+		});
+		if (this.#rotationMode === "quota" && !anySignal) return base;
+		const ranked = [...available].sort((a, b) => {
+			const ra = this.#quotaRank(a.id, base.modelId, base.subProvider, now);
+			const rb = this.#quotaRank(b.id, base.modelId, base.subProvider, now);
+			if (ra.band !== rb.band) return ra.band - rb.band;
+			if (rb.score !== ra.score) return rb.score - ra.score;
+			if (rb.headroom !== ra.headroom) return rb.headroom - ra.headroom;
+			const la = this.#evenLastUsed.get(a.id) ?? 0;
+			const lb = this.#evenLastUsed.get(b.id) ?? 0;
+			if (la !== lb) return la - lb;
+			if (a.id === base.accountId) return -1;
+			if (b.id === base.accountId) return 1;
+			return a.id.localeCompare(b.id);
+		});
+		const winner = ranked[0] ?? origAccount;
+		if (recordAssignment) this.#evenLastUsed.set(winner.id, ++this.#evenCounter);
 		if (winner.id === base.accountId) return base;
 		const modelSupported =
 			!base.modelId ||

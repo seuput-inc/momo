@@ -5426,15 +5426,20 @@ fn legacy_rotate_on_usage_limit_false_always_loads_true_and_strategy_persists() 
 
     let mut next = loaded.config.clone();
     next.rotate_on_usage_limit = false;
-    next.rotation_strategy = RotationStrategy::Even;
+    next.rotation_strategy = RotationStrategy::Drain;
     let saved = reg.orchestration_update(next);
     assert!(saved.ok);
     let saved_cfg = saved.config.unwrap();
     assert!(saved_cfg.rotate_on_usage_limit);
-    assert_eq!(saved_cfg.rotation_strategy, RotationStrategy::Even);
+    assert_eq!(saved_cfg.rotation_strategy, RotationStrategy::Drain);
 
     let reloaded = isolated_registry(profile.path());
     let reread = reloaded.orchestration_get().unwrap().config;
     assert!(reread.rotate_on_usage_limit);
-    assert_eq!(reread.rotation_strategy, RotationStrategy::Even);
+    assert_eq!(reread.rotation_strategy, RotationStrategy::Drain);
+
+    // Legacy stored `"even"` deserializes to `Drain` and serializes as `"drain"`.
+    let parsed: RotationStrategy = serde_json::from_str("\"even\"").unwrap();
+    assert_eq!(parsed, RotationStrategy::Drain);
+    assert_eq!(serde_json::to_string(&parsed).unwrap(), "\"drain\"");
 }
