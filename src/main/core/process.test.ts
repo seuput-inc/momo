@@ -117,6 +117,19 @@ describe("CoreProcess", () => {
 		});
 	});
 
+	it("keeps the highest push read across both streams, scoped to the answering core", async () => {
+		const core = startCore();
+		const first = (await echo(core, { value: null })).generation;
+		core.observePagePush(first, 7);
+		core.observePagePush(first, 3);
+		expect(core.pageFence).toEqual({ generation: first, pushed: 7 });
+		await core.stop();
+		const second = (await echo(core, { value: null })).generation;
+		core.observePagePush(second, 1);
+		core.observePagePush(first, 99);
+		expect(core.pageFence).toEqual({ generation: second, pushed: 1 });
+	});
+
 	it("names the core that answered or sent an event, and fences a call to the core it was meant for", async () => {
 		const core = startCore();
 		const ready = Promise.withResolvers<number>();
