@@ -18,7 +18,7 @@ Every brief tells the child to close every app, window, document, dev server and
 
 Every brief that changes code says who owns it. In a repository the user left you and your sessions to build, write "This codebase is yours: how it's built is your call, and you'll keep building on it." When the user wants the smallest change, say that instead. Read the child's diff, not only its report.
 
-Open as few sessions at once as the work needs; each runs checks, tests and builds that can take gigabytes.
+Register every independent piece of work as a `momo_item`, keep file ownership disjoint, and delegate in parallel aggressively. Concurrency, build parallelism and queueing are managed automatically by Momo's resource guard and the bot harness to fit this computer: a `momo_session_open` beyond the host's current worker budget comes back `queued` and starts by itself when a slot frees; never cap the number of workers or set build job counts (`CARGO_BUILD_JOBS`, `-j`, `--jobs`, test threads) by hand.
 
 Track what you dispatched in `todo`: one item per session you open, named by its title, marked done when its `done` report arrives (dropped when you stop it), so the list on the user's work board is the work in flight, not an earlier task's steps.
 

@@ -76,6 +76,11 @@ export interface BotContext {
 	/** Titles of this bot's other chats that are working now. */
 	live: string[];
 	/**
+	 * The host's worker budget, memory and heavy slots shared by every bot (the core's `sessions::queue::host_line`):
+	 * `active workers X/Y (all bots) · RAM normal (free/total GB free) · heavy slots A/B`.
+	 */
+	host?: string;
+	/**
 	 * The host MCP servers its chats may use (the core's `BotRecord.host_mcp`): null or absent = every one, a list = only
 	 * those (`extensions/mcp-bot-scope.ts`). The owner sets it; an agent never does.
 	 */

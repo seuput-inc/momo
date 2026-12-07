@@ -143,6 +143,13 @@ describe("the turn note", () => {
 		expect(changed?.content).toContain("Waiting on the owner");
 	});
 
+	it("carries the host's worker budget line the core sends", () => {
+		const host = "active workers 2/6 (all bots) · RAM normal (9/16 GB free) · heavy slots 1/4";
+		const note = botNote(context({ host }), [], "hello");
+		expect(note?.content).toContain(`Host: ${host}.`);
+		expect(parseBotContext(context({ host: "  " }))?.host).toBeUndefined();
+	});
+
 	it("comes again after a compaction dropped the last one", () => {
 		const first = botNote(context(), [], "hello");
 		const branch = [noteEntry(first?.digest ?? ""), { type: "compaction" }];

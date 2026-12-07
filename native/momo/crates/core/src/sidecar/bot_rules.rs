@@ -233,6 +233,188 @@ pub(super) fn quoted_memory(memory: Option<&str>) -> String {
     )
 }
 
+/// A text field as the bridge's `line` keeps it: whitespace runs to one space, trimmed, at most 400 UTF-16 units.
+fn brief_line(value: Option<&Value>) -> String {
+    let text = value
+        .and_then(Value::as_str)
+        .map(|text| text.split_whitespace().collect::<Vec<_>>().join(" "))
+        .unwrap_or_default();
+    js_slice(&text, 400).to_owned()
+}
+
+/// One item of the digest, as the bridge's `brief` and `item` render it: `- #N title [status]`, and what it asks.
+fn digest_item(value: &Value) -> Option<String> {
+    let number = value.get("number").and_then(Value::as_u64)?;
+    let title = brief_line(value.get("title"));
+    let status = brief_line(value.get("status"));
+    if title.is_empty() || status.is_empty() {
+        return None;
+    }
+    let question = value.get("question");
+    let asked = question
+        .and_then(|q| q.get("decisions"))
+        .and_then(Value::as_array)
+        .map(|decisions| {
+            decisions
+                .iter()
+                .map(|decision| {
+                    let prompt = brief_line(decision.get("question"));
+                    let said: Vec<String> = decision
+                        .get("options")
+                        .and_then(Value::as_array)
+                        .map(|options| {
+                            options
+                                .iter()
+                                .map(|o| brief_line(Some(o)))
+                                .filter(|o| !o.is_empty())
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    if !prompt.is_empty() && !said.is_empty() {
+                        format!("{prompt} ({})", said.join(" / "))
+                    } else {
+                        prompt
+                    }
+                })
+                .filter(|text| !text.is_empty())
+                .take(5)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let text: Vec<String> = std::iter::once(brief_line(question.and_then(|q| q.get("text"))))
+        .chain(asked)
+        .filter(|text| !text.is_empty())
+        .collect();
+    let ask = if text.is_empty() {
+        String::new()
+    } else {
+        let options: Vec<String> = question
+            .and_then(|q| q.get("options"))
+            .and_then(Value::as_array)
+            .map(|options| {
+                options
+                    .iter()
+                    .map(|o| brief_line(Some(o)))
+                    .filter(|o| !o.is_empty())
+                    .take(10)
+                    .collect()
+            })
+            .unwrap_or_default();
+        format!(
+            " — asks: {}{}",
+            text.join("; "),
+            if options.is_empty() {
+                String::new()
+            } else {
+                format!(" ({})", options.join(" / "))
+            }
+        )
+    };
+    Some(format!("- #{number} {title} [{status}]{ask}"))
+}
+
+/// What the bot should know at this turn's start, from the core's `BotContext`: the bridge's `botDigest` for a bot
+/// chat on another backend (open items, what waits on the owner, its other chats at work, the host's worker budget
+/// and its host MCP scope).
+pub(super) fn digest(context: &Value) -> String {
+    const LIST_MAX: usize = 50;
+    let list = |key: &str| -> Vec<String> {
+        context
+            .get(key)
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(digest_item)
+                    .take(LIST_MAX)
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let items = list("items");
+    let needs_you = list("needsYou");
+    let live: Vec<String> = context
+        .get("live")
+        .and_then(Value::as_array)
+        .map(|live| {
+            live.iter()
+                .map(|name| brief_line(Some(name)))
+                .filter(|name| !name.is_empty())
+                .take(LIST_MAX)
+                .collect()
+        })
+        .unwrap_or_default();
+    let host = brief_line(context.get("host"));
+    let paused = context.pointer("/bot/paused").and_then(Value::as_bool) == Some(true);
+    let scope = match context.get("hostMcp") {
+        None | Some(Value::Null) => String::new(),
+        Some(Value::Array(names)) => {
+            let mut allowed: Vec<String> = Vec::new();
+            for name in names.iter().filter_map(Value::as_str).map(str::trim) {
+                if !name.is_empty() && !allowed.iter().any(|seen| seen == name) {
+                    allowed.push(name.to_owned());
+                }
+            }
+            if allowed.is_empty() {
+                "Your owner allows you no host MCP servers; ask the owner if a task needs one."
+                    .to_owned()
+            } else {
+                format!(
+                    "Host MCP servers your owner allows you: {}. Others are off for you; ask the owner for more.",
+                    allowed.join(", ")
+                )
+            }
+        }
+        Some(_) => "Your owner allows you no host MCP servers; ask the owner if a task needs one."
+            .to_owned(),
+    };
+    [
+        if paused {
+            "You are paused: nothing wakes you until the owner resumes you.".to_owned()
+        } else {
+            String::new()
+        },
+        if items.is_empty() {
+            "No open items.".to_owned()
+        } else {
+            format!("Open items:\n{}", items.join("\n"))
+        },
+        if needs_you.is_empty() {
+            String::new()
+        } else {
+            format!("Waiting on the owner:\n{}", needs_you.join("\n"))
+        },
+        if live.is_empty() {
+            String::new()
+        } else {
+            format!("Your other chats at work now: {}.", live.join("; "))
+        },
+        if host.is_empty() {
+            String::new()
+        } else {
+            format!("Host: {host}.")
+        },
+        scope,
+    ]
+    .into_iter()
+    .filter(|part| !part.is_empty())
+    .collect::<Vec<_>>()
+    .join("\n\n")
+}
+
+/// The turn note a digest rides in, as omp's bridge sends it (`botNote`).
+pub(super) fn note(digest: &str) -> String {
+    format!("<momo-bot-note>\n{digest}\n</momo-bot-note>")
+}
+
+/// A message with the bot note this lane appended to it taken off (the owner's words as they typed them).
+fn without_note(text: &str) -> &str {
+    match text.rfind("\n\n<momo-bot-note>\n") {
+        Some(at) if text.trim_end().ends_with("</momo-bot-note>") => &text[..at],
+        _ => text,
+    }
+}
+
 /// Whether `backend` takes standing instructions per turn apart from the user's message.
 pub(super) fn takes_instructions(backend: BackendId) -> bool {
     match backend {
@@ -282,6 +464,7 @@ pub(super) fn instructions(bot: &BotRules, backend: &str) -> String {
 /// A message the owner typed, as opposed to another session's message, a mail or a wake-up (the bridge's
 /// `ownerPrompt`; the markers are the core's own, `service/wrap.rs`).
 fn owner_typed(text: &str) -> bool {
+    let text = without_note(text);
     let start = text.trim_start();
     !text.trim().is_empty()
         && !start.starts_with("<momo-")
@@ -292,7 +475,7 @@ fn owner_typed(text: &str) -> bool {
 /// The owner's own typed words of a message: quoted lines and pasted blocks left out (Orca's `ownerTypedSegments`).
 pub(super) fn typed_words(text: &str) -> String {
     let mut kept = String::new();
-    let mut rest = text;
+    let mut rest = without_note(text);
     while let Some(open) = rest.find("<pasted_content") {
         kept.push_str(&rest[..open]);
         kept.push('\u{2063}');
@@ -406,6 +589,39 @@ mod tests {
         ] {
             assert!(text.contains(required), "missing rule: {required}");
         }
+    }
+
+    /// The bridge's `botDigest` for the same context (bots-core.ts): a bot chat on another backend gets the items,
+    /// what waits on the owner, its other chats and the host line the core sends, never dropped.
+    #[test]
+    fn the_digest_keeps_items_needs_you_live_and_the_host_line() {
+        let context = json!({
+            "bot": { "id": "b1", "name": "Ada", "folder": "/x", "paused": true },
+            "items": [
+                { "number": 3, "title": "Ship  it", "status": "working" },
+                { "number": 4, "title": "Pick a db", "status": "needs_you",
+                  "question": { "text": "Which?", "options": ["pg", "sqlite"] } },
+            ],
+            "needsYou": [{ "number": 4, "title": "Pick a db", "status": "needs_you",
+                  "question": { "text": "Which?", "options": ["pg", "sqlite"] } }],
+            "live": ["Planner"],
+            "host": "active workers 2/6 (all bots) · RAM normal (9/16 GB free) · heavy slots 1/4",
+            "hostMcp": ["github", "github", " "],
+        });
+        assert_eq!(
+            digest(&context),
+            "You are paused: nothing wakes you until the owner resumes you.\n\n\
+             Open items:\n- #3 Ship it [working]\n- #4 Pick a db [needs_you] — asks: Which? (pg / sqlite)\n\n\
+             Waiting on the owner:\n- #4 Pick a db [needs_you] — asks: Which? (pg / sqlite)\n\n\
+             Your other chats at work now: Planner.\n\n\
+             Host: active workers 2/6 (all bots) · RAM normal (9/16 GB free) · heavy slots 1/4.\n\n\
+             Host MCP servers your owner allows you: github. Others are off for you; ask the owner for more."
+        );
+        assert_eq!(digest(&json!({ "bot": {} })), "No open items.");
+        // The note a lane appends is not the owner's words.
+        let said = format!("hi there\n\n{}", note("No open items."));
+        assert!(owner_typed(&said));
+        assert_eq!(typed_words(&said), "hi there");
     }
 
     #[test]
