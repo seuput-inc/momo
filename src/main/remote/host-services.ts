@@ -350,6 +350,11 @@ function coreRequestKey(value: unknown): string | undefined {
 
 /** Session-index changes come in bursts while an agent writes; one push per burst. */
 const SESSIONS_CHANGED_DEBOUNCE_MS = 300;
+/**
+ * The last of the hosted tabs' numbers on the links (`HostTab.linkTab`): one sequence for every `LocalHostServices` in
+ * the process, started at the clock so a main started again never names a tab the core still holds read chains for.
+ */
+let lastLinkTab = Date.now() * 1000;
 let nextUploadOwner = 0;
 /** The tabs a session opened on paired devices change in bursts (a spawn, its status, its title): one push per burst. */
 export const REMOTE_OPENED_DEBOUNCE_MS = 250;
@@ -978,8 +983,6 @@ export class LocalHostServices implements HostServices {
 	readonly #moves = new MovesInFlight();
 	readonly #uploadOwner = ++nextUploadOwner;
 	#claimSerial = 0;
-	/** The last of the tabs' numbers on the links (`HostTab.linkTab`). */
-	#linkTabs = 0;
 	/** An answer with attachments for a tab that runs here is one claimed step (`TargetAnswer`), as `localTabs.targetAnswer` is for a window's. */
 	readonly #answers = new TargetAnswer({
 		askOpen: (tabId, id) => this.#byResume(tabId)?.asks.has(id) === true,
@@ -3788,7 +3791,7 @@ export class LocalHostServices implements HostServices {
 			...(sessionPath && !view ? { catalogStarted: true as const } : {}),
 			sessionFile: sessionPath,
 			formerRtabs: [],
-			linkTab: ++this.#linkTabs,
+			linkTab: ++lastLinkTab,
 			graceTimer: undefined,
 			// The tab it views may be mid-turn as the device joins it: its events so far reached nobody here.
 			run: view?.sidecar instanceof HostedTabView ? runFromReading(view.sidecar.runReading()) : idleRun(),
