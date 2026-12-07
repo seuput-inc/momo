@@ -1187,8 +1187,8 @@ export const REQUIREMENTS: Readonly<Record<FeatureId, FeatureRequirement>> = {
 	/**
 	 * turn-stages.ts: the main session's `subscribe` and live `model`/`isStreaming`, and three instance methods wrapped
 	 * once: `prompt` (a prompt's wait, and its setup ending before `agent_start`), `extensionRunner.emitBeforeAgentStart`
-	 * (every extension's before_agent_start handlers) and `agent.streamFn` (the main loop's own provider requests).
-	 * Imports nothing from omp.
+	 * (every extension's before_agent_start handlers) and `agent.streamFn` (the main loop's own provider requests, whose
+	 * reply also gets the request's reasoning effort as `thinkingLevel`). Imports nothing from omp.
 	 */
 	turnStages: {
 		session: [

@@ -273,6 +273,10 @@ pub(super) struct AgentTranscriptBridge {
     assistant_entry_id: String,
     timestamp_ms: u64,
     model: Option<String>,
+    /// The reasoning effort the lane sent with the turn's prompt (`TurnInput.effort`): the chosen level, or the one
+    /// an `auto` chat's judge settled on. It goes on each reply as `thinkingLevel` (the line under a finished turn
+    /// names it); `None` when the turn named none, and its replies then carry no key.
+    effort: Option<String>,
     text: String,
     thinking: String,
     thinking_index: Option<u32>,
@@ -648,6 +652,11 @@ impl AgentTranscriptBridge {
         Ok(page)
     }
 
+    /// The effort the prompt being sent carries, for the replies that answer it.
+    pub(super) fn set_turn_effort(&mut self, effort: Option<String>) {
+        self.effort = effort;
+    }
+
     pub(super) fn all_messages(&self) -> Vec<Value> {
         self.history.clone()
     }
@@ -719,6 +728,9 @@ impl AgentTranscriptBridge {
             });
             if let Some(model) = &self.model {
                 message["model"] = json!(model);
+            }
+            if let Some(effort) = &self.effort {
+                message["thinkingLevel"] = json!(effort);
             }
             // Stock's own words for a stopped request: the transcript folds that reply into the card it stopped. A
             // failed one says why, or that it failed when its backend never said: an empty error step reads as nothing.
@@ -949,6 +961,9 @@ impl AgentTranscriptBridge {
         }
         if let Some(model) = &self.model {
             msg["model"] = json!(model);
+        }
+        if let Some(effort) = &self.effort {
+            msg["thinkingLevel"] = json!(effort);
         }
         if let Some(reason) = stop_reason {
             msg["stopReason"] = json!(reason);
@@ -3726,6 +3741,7 @@ impl AgentBackend {
                     .thinking_level
                     .clone()
                     .filter(|level| self.turn_levels(parsed).contains(level));
+                self.transcript.set_turn_effort(input.effort.clone());
                 let reply = reply.take();
                 tokio::spawn(async move {
                     let mut submitted = false;
@@ -3932,6 +3948,7 @@ impl AgentBackend {
                     .thinking_level
                     .clone()
                     .filter(|level| self.turn_levels(parsed).contains(level));
+                self.transcript.set_turn_effort(input.effort.clone());
                 let turn_state = Arc::clone(&self.turn_state);
                 let expected_turn_gen = self.current_turn_gen();
                 let preallocated_fallback = if !supports_mid_turn_steer {
@@ -7026,6 +7043,51 @@ the task"
                 resume_handle: None,
             },
         ));
+    }
+
+    /// A reply names the effort its turn's prompt was sent with (an `auto` chat's judged level included), and a turn
+    /// sent with none carries no key.
+    #[test]
+    fn replies_carry_the_effort_their_turn_was_sent_with() {
+        let mut bridge = AgentTranscriptBridge::default();
+        let backend = BackendId::DirectApi(DirectApiProvider::Anthropic);
+        let mut turn = |turn_gen: u64, effort: Option<&str>| {
+            bridge.set_turn_effort(effort.map(str::to_owned));
+            let mut frames = Vec::new();
+            for event in [
+                AgentEvent::TurnStarted {
+                    turn_id: Some(format!("t{turn_gen}")),
+                    model: Some("claude-sonnet-4-6".into()),
+                    resume_handle: None,
+                },
+                AgentEvent::TextDelta {
+                    text: "Done.".into(),
+                    block_index: Some(0),
+                },
+                AgentEvent::TurnFinished {
+                    turn_id: None,
+                    reason: TurnFinishReason::Completed,
+                    resume_handle: None,
+                },
+            ] {
+                frames.extend(bridge.translate(backend, &event, turn_gen, "direct:s1", 1000));
+            }
+            frames
+                .into_iter()
+                .find(|frame| frame["type"] == "message_end")
+                .expect("the turn's reply ended")["message"]
+                .clone()
+        };
+        assert_eq!(turn(1, Some("high"))["thinkingLevel"], "high");
+        assert_eq!(turn(2, Some("low"))["thinkingLevel"], "low");
+        assert_eq!(turn(3, None).get("thinkingLevel"), None);
+        let committed = bridge.all_messages();
+        let levels: Vec<_> = committed
+            .iter()
+            .filter(|message| message["role"] == "assistant")
+            .map(|message| message["thinkingLevel"].as_str())
+            .collect();
+        assert_eq!(levels, [Some("high"), Some("low"), None]);
     }
 
     #[test]

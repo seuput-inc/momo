@@ -411,6 +411,43 @@ type Callback = (...args: unknown[]) => unknown;
 interface StreamOptions {
 	onPayload?: Callback;
 	onResponse?: Callback;
+	reasoning?: unknown;
+	disableReasoning?: unknown;
+	forceReasoningOff?: unknown;
+}
+
+/**
+ * The reasoning effort a request of the main loop goes out with, as stock's agent loop hands it to the stream
+ * function (`reasoning`, and `disableReasoning` for Off): the chosen level, or the one an `auto` session resolved for
+ * this turn. Nothing for a model that does not reason, or a request that names no effort.
+ */
+export function requestEffort(model: unknown, options: unknown): string | undefined {
+	const given = record(options);
+	if (!given || !record(model)?.reasoning) return undefined;
+	if (given.disableReasoning === true || given.forceReasoningOff === true) return "off";
+	return typeof given.reasoning === "string" && given.reasoning ? given.reasoning : undefined;
+}
+
+/**
+ * Writes `effort` on the reply a request ends with, as `thinkingLevel` (the line under a finished turn names it; the
+ * owner's request, #75: an `auto` session says which level each turn ran at). On the stream's own result promise,
+ * registered before the agent loop awaits it: the loop journals and emits that same object at `message_end`, so the
+ * level is in the live event, the journal and every later transcript page.
+ */
+function stampEffort(dispatched: unknown, effort: string): void {
+	const stamp = (stream: unknown) => {
+		const result = record(stream)?.result;
+		if (typeof result !== "function") return;
+		Promise.resolve((result as Callback).call(stream)).then(
+			message => {
+				const reply = record(message);
+				if (reply?.role === "assistant") reply.thinkingLevel = effort;
+			},
+			() => {},
+		);
+	};
+	if (typeof record(dispatched)?.then === "function") Promise.resolve(dispatched).then(stamp, () => {});
+	else stamp(dispatched);
 }
 
 /** A response the provider can stream from: an error status (429, 5xx, a 400 stock rebuilds for) is no answer. */
@@ -429,7 +466,8 @@ function answers(response: unknown): boolean {
  * too, as the main agent. Why (28-29 Oct 2026, this Mac): 21 lines named a gap from `turn_start` with 2-12 requests
  * in one call, three of them a response before the request; a side request had replaced the main request's time while
  * that request waited minutes for Anthropic's answer. An agent without `streamFn` is left alone (those two stages
- * and the cue's signals are then missing).
+ * and the cue's signals are then missing). The reply each request ends with also gets the effort the request went out
+ * with ({@link requestEffort}).
  */
 export function wrapStreamFn(
 	agent: unknown,
@@ -445,7 +483,8 @@ export function wrapStreamFn(
 		const onResponse = options?.onResponse;
 		const rawProvider = (model as { provider?: unknown } | null | undefined)?.provider;
 		const provider = typeof rawProvider === "string" && rawProvider ? rawProvider : undefined;
-		return (original as Callback).call(this, model, context, {
+		const effort = requestEffort(model, options);
+		const dispatched = (original as Callback).call(this, model, context, {
 			...options,
 			onPayload: (...args: unknown[]) => {
 				recorder.providerRequest();
@@ -458,5 +497,7 @@ export function wrapStreamFn(
 				return onResponse?.(...args);
 			},
 		});
+		if (effort) stampEffort(dispatched, effort);
+		return dispatched;
 	};
 }

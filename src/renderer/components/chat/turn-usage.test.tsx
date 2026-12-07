@@ -1,7 +1,8 @@
 /**
  * The line under a finished turn (#74): the model that answered and the tokens of every request the turn made, on
  * the turn's last reply only; nothing for a turn still running or one that recorded neither; and never beside the
- * detailed usage row that already says it.
+ * detailed usage row that already says it. Beside the model, the reasoning effort the turn really ran at (#75): the
+ * level an `auto` session resolved, a chosen level as it is, and nothing for a reply that records none.
  */
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it } from "vitest";
@@ -74,6 +75,7 @@ describe("turnUsageRows", () => {
 		expect(turns[0]?.[1]).toEqual({
 			model: "claude-opus-5-5",
 			provider: "anthropic",
+			thinkingLevel: "",
 			models: ["openai/gpt-6", "anthropic/claude-opus-5-5"],
 			requests: 4,
 			// Input counts cache writes with it, as the usage row does: 150 + 10 + 7 + 30.
@@ -125,6 +127,58 @@ describe("turnUsageRows", () => {
 		expect(turns[0]?.[1]).toMatchObject({ requests: 2, input: 30, output: 3 });
 	});
 
+	it("names the effort each turn's last reply ran at: what auto resolved, a chosen level, none when unrecorded", () => {
+		// The hosts write the level the request really ran at on the reply; an auto session's is never "auto".
+		const turns = shown([
+			user("design the cache"),
+			work("a", { usage: usage(10, 1), thinkingLevel: "high" }),
+			result("a"),
+			reply("Designed.", { usage: usage(20, 2), thinkingLevel: "high" }),
+			user("rename it"),
+			reply("Renamed.", { usage: usage(5, 1), thinkingLevel: "low" }),
+			user("thanks"),
+			reply("Welcome.", { usage: usage(1, 1) }),
+		]);
+		expect(turns.map(([row, turn]) => [textOf(row), turn.thinkingLevel])).toEqual([
+			["Designed.", "high"],
+			["Renamed.", "low"],
+			["Welcome.", ""],
+		]);
+	});
+
+	it("draws the model and effort of a turn whose backend reports no usage, matched by entry id", () => {
+		const messages = [
+			user("go"),
+			work("a", { entryId: "s:1", provider: undefined, model: "gpt-6", thinkingLevel: "medium" }),
+			result("a"),
+			reply("Done.", { entryId: "s:2", provider: undefined, model: "gpt-6", thinkingLevel: "medium" }),
+			user("again"),
+			reply("Still running.", { entryId: "s:3", thinkingLevel: "high" }),
+		];
+		const turns = shown(messages, true);
+		expect(turns.map(([row]) => textOf(row))).toEqual(["Done."]);
+		expect(turns[0]?.[1]).toEqual({
+			model: "gpt-6",
+			provider: "",
+			thinkingLevel: "medium",
+			models: ["gpt-6"],
+			requests: 0,
+			input: 0,
+			output: 0,
+			cacheRead: 0,
+			cacheWrite: 0,
+		});
+		expect(shown(messages).map(([, turn]) => turn.thinkingLevel)).toEqual(["medium", "high"]);
+		// A change of effort alone is a new object: the memoized row redraws.
+		const rows = buildHistoryRows(messages, "compact");
+		const first = turnUsageRows(messages, rows, false);
+		const changed = messages.map(message =>
+			message.entryId === "s:2" ? { ...message, thinkingLevel: "low" } : message,
+		);
+		const second = turnUsageRows(changed, buildHistoryRows(changed, "compact"), false, first);
+		expect([...second.values()][0]?.thinkingLevel).toBe("low");
+	});
+
 	it("keeps an unchanged turn's object across rebuilds", () => {
 		const messages = [user("go"), reply("Done.", { usage: usage(1, 1) })];
 		const rows = buildHistoryRows(messages, "compact");
@@ -137,6 +191,7 @@ describe("turnUsageRows", () => {
 const turn: TurnUsage = {
 	model: "claude-opus-5-5",
 	provider: "anthropic",
+	thinkingLevel: "",
 	models: ["anthropic/claude-opus-5-5"],
 	requests: 3,
 	input: 12_400,
@@ -184,6 +239,45 @@ describe("TurnMeta", () => {
 		expect(parts(noTokens)).toEqual(["model"]);
 		expect(noTokens).not.toMatch(/>0</);
 		expect(render(<TurnMeta usage={{ ...turn, model: "", input: 0, output: 0, cacheRead: 0 }} />)).toBe("");
+	});
+});
+
+describe("TurnMeta effort", () => {
+	const effortOf = (html: string) => />([^<]*)<\/span><\/span><span class="omp-turn-meta-tokens"/.exec(html)?.[1];
+
+	it("names the level the turn ran at beside the model, in the picker's words, and in the tooltip", () => {
+		const html = render(<TurnMeta usage={{ ...turn, thinkingLevel: "high" }} />);
+		expect(parts(html)).toEqual(["model", "effort", "tokens"]);
+		expect(effortOf(html)).toBe("· High");
+		expect((/title="([^"]*)"/.exec(html)?.[1] ?? "").split("\n").slice(0, 2)).toEqual([
+			"anthropic/claude-opus-5-5",
+			"Thinking level: High",
+		]);
+		for (const [level, name] of [
+			["off", "Off"],
+			["minimal", "Minimal"],
+			["low", "Low"],
+			["medium", "Medium"],
+			["xhigh", "XHigh"],
+			["max", "Max"],
+			// A level Momo has no name for reads as its provider spells it.
+			["turbo", "turbo"],
+		]) {
+			expect(effortOf(render(<TurnMeta usage={{ ...turn, thinkingLevel: level ?? "" }} />))).toBe(`· ${name}`);
+		}
+	});
+
+	it("leaves the effort out of a turn that records none, and draws it alone with the model when there are no tokens", () => {
+		const none = render(<TurnMeta usage={turn} />);
+		expect(parts(none)).toEqual(["model", "tokens"]);
+		expect(none).not.toContain("Thinking level");
+		const bare = { ...turn, thinkingLevel: "medium", requests: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+		const noTokens = render(<TurnMeta usage={bare} />);
+		expect(parts(noTokens)).toEqual(["model", "effort"]);
+		expect(noTokens).toContain("· Medium");
+		const alone = render(<TurnMeta usage={{ ...bare, model: "", provider: "", models: [] }} />);
+		expect(parts(alone)).toEqual(["effort"]);
+		expect(alone).toContain(">Medium<");
 	});
 });
 
