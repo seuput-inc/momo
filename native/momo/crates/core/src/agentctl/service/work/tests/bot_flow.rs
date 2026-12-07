@@ -626,3 +626,92 @@ async fn non_omp_workers_retire_on_item_done_and_merge_across_all_backends() {
         receiver.lock().unwrap().take();
     }
 }
+
+#[tokio::test]
+async fn done_report_mail_reminds_coordinator_to_close_working_item() {
+    let root = Scratch::new();
+    let files = flow_files(&root);
+    let mails = Mails::default();
+    let receiver = Receiver::default();
+    let (control, asked, bot) =
+        ada_in(&root, &files, mails.clone(), worker_main(receiver.clone())).await;
+    *receiver.lock().unwrap() = Some(control.clone());
+    let folder = control.bot_named("Ada").unwrap().folder;
+
+    let added = control
+        .run(
+            "bot1",
+            "momo_item",
+            json!({ "action": "add", "title": "Sync board on done" }),
+            None,
+        )
+        .await;
+    assert!(!added.is_error, "{}", added.text);
+    let item = control
+        .items()
+        .find(&bot, "#1")
+        .unwrap()
+        .unwrap()
+        .id
+        .clone();
+    let opened = control
+        .run(
+            "bot1",
+            "momo_session_open",
+            json!({ "item": item, "worktree": false, "message": "Do it." }),
+            None,
+        )
+        .await;
+    assert!(!opened.is_error, "{}", opened.text);
+    crate::ports::apply_state(control.host.port(), 1, &opened_world(&folder).to_string()).unwrap();
+    control.observe_bots();
+
+    // While item #1 is still `working`, a `done` report mail reminds the coordinator with `#1` and `momo_item done`.
+    let reported = control
+        .run(
+            "work1",
+            "momo_report",
+            json!({ "kind": "done", "text": "Finished work.", "id": "r-working" }),
+            None,
+        )
+        .await;
+    assert!(!reported.is_error, "{}", reported.text);
+    let first_mails = mails_to(&asked, "bot1");
+    assert_eq!(first_mails.len(), 1, "{first_mails:?}");
+    let first_content = first_mails[0]["content"].as_str().unwrap_or("");
+    assert!(first_content.contains("#1"), "{first_content}");
+    assert!(
+        first_content.contains(
+            "검토·병합이 끝나면 반드시 `momo_item done`으로 아이템을 닫아 보드를 최신화하세요"
+        ),
+        "{first_content}"
+    );
+
+    // Once item #1 is closed, a later `done` report does not carry the working-item reminder.
+    let closed = control
+        .run(
+            "bot1",
+            "momo_item",
+            json!({ "action": "done", "item": "#1", "note": "Merged." }),
+            None,
+        )
+        .await;
+    assert!(!closed.is_error, "{}", closed.text);
+    let reported_after = control
+        .run(
+            "work1",
+            "momo_report",
+            json!({ "kind": "done", "text": "Follow-up done.", "id": "r-closed" }),
+            None,
+        )
+        .await;
+    assert!(!reported_after.is_error, "{}", reported_after.text);
+    let all_mails = mails_to(&asked, "bot1");
+    assert_eq!(all_mails.len(), 2, "{all_mails:?}");
+    let second_content = all_mails[1]["content"].as_str().unwrap_or("");
+    assert!(
+        !second_content.contains("momo_item done"),
+        "closed item should not trigger board-sync reminder: {second_content}"
+    );
+    receiver.lock().unwrap().take();
+}

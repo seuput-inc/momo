@@ -1157,6 +1157,14 @@ impl AgentControl {
                 .collect()
         });
         mail.dispatch = args.dispatch.clone().filter(|d| !d.is_empty());
+        if to_parent
+            && kind == MailKind::Done
+            && let Some(reminder) = self.working_item_done_reminder(caller)
+        {
+            mail.instruction = Some(format!(
+                "Judge it against the acceptance you gave (momo_compare, momo_session_read), then merge or reply. {reminder}"
+            ));
+        }
         if !self.mailbox.knows(&caller.tab_id) {
             let seeded = self.journal_marks(&caller.tab_id).await.dispatch;
             self.mailbox.seed(&caller.tab_id, seeded);

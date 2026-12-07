@@ -173,6 +173,7 @@ const summary = z.strictObject({
 	askedAt: z.nullable(z.int()),
 	sessionLinks: texts,
 	live: z.optional(z.literal(true)),
+	workerDone: z.optional(z.literal(true)),
 	lastEvent: nat,
 	othersLast: nat,
 });
@@ -369,14 +370,19 @@ function summarize({
 	let lastEvent = 0;
 	for (const e of events) lastEvent = Math.max(lastEvent, e.id);
 	const at = asked ? Date.parse(asked.at) : NaN;
+	const live = links.some(l => l.kind === "session" && (l.state === "working" || l.state === "waiting"));
+	const workerDone =
+		row.status === "working" &&
+		!live &&
+		links.some(l => l.kind === "session" && l.state === "done") &&
+		events.some(e => e.kind === "worker" && e.state === "done");
 	return {
 		...row,
 		touched: row.touched ?? (Date.parse(row.updatedAt) || 0),
 		askedAt: Number.isFinite(at) ? at : null,
 		sessionLinks: links.filter(l => l.kind === "session").map(l => l.ref),
-		...(links.some(l => l.kind === "session" && (l.state === "working" || l.state === "waiting"))
-			? { live: true as const }
-			: {}),
+		...(live ? { live: true as const } : {}),
+		...(workerDone ? { workerDone: true as const } : {}),
 		lastEvent,
 		othersLast: othersLast(events),
 	};
