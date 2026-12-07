@@ -6,6 +6,7 @@
 import type { CheckKind } from "../../../../../resources/gui-bridge/command-verdict-core";
 import { TURN_EDIT_TOOLS } from "../../../../shared/turn-edits";
 import { agentDesktopCall, isAgentDesktopLookupMiss } from "../../../lib/agent-desktop-name";
+import { resultText } from "../../../lib/format";
 import { xdevWriteTarget } from "../../../lib/xdev";
 import type { ToolEntry } from "../../../stores/tools";
 import { editArgumentPaths } from "../../tools/edit-args";
@@ -65,6 +66,8 @@ export function stepOperations(entries: readonly (readonly [string, ToolEntry])[
 		if (!tools.has(family(entry)) || !settled(entry)) return [];
 		const failed = entry.status === "error" || entry.isError;
 		if (failed && !failure(entry)) return [];
+		// What the failed call answered says why it failed: the verdict's cause, never an empty "Error".
+		const text = failed ? resultText(entry.result).trim() : "";
 		return [
 			{
 				toolCallId,
@@ -73,6 +76,7 @@ export function stepOperations(entries: readonly (readonly [string, ToolEntry])[
 				startTime: entry.startTime,
 				...(entry.endTime !== null ? { endTime: entry.endTime } : {}),
 				outcome: failed ? ("failed" as const) : ("passed" as const),
+				...(text ? { text } : {}),
 			},
 		];
 	});

@@ -637,6 +637,22 @@ impl Copies {
             .map(|(device, bot)| (device.clone(), bot.clone()))
     }
 
+    /// Every paired host whose copy holds a bot named `name` (any case), with the name that host goes by.
+    pub(crate) fn hosts_of_bot(&self, name: &str) -> Vec<(String, String)> {
+        let wanted = name.to_lowercase();
+        self.hosts
+            .iter()
+            .filter(|(_, copy)| {
+                copy.rows.bots.iter().any(|(_, bot)| {
+                    bot.get("name")
+                        .and_then(Value::as_str)
+                        .is_some_and(|name| name.to_lowercase() == wanted)
+                })
+            })
+            .map(|(device, copy)| (device.clone(), copy.name.clone()))
+            .collect()
+    }
+
     /// The bot of paired host `device` whose chats run in `folder` (a tab of that host in it is one of its chats).
     pub(crate) fn bot_in_folder(&self, device: &str, folder: &str) -> Option<Value> {
         self.hosts

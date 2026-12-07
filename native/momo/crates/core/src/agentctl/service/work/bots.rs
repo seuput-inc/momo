@@ -16,7 +16,8 @@ use super::super::host::{Deadline, Host};
 use super::super::resolve::OpenOptions;
 use super::super::text::saved_id_of_path;
 use super::super::types::{
-    BotArgs, ControlTab, LOOK_PROMPT_OPENING, ScheduleDraft, ScheduleFrequency, SendArgs, TabStatus,
+    BotArgs, ControlDevice, ControlTab, LOOK_PROMPT_OPENING, ScheduleDraft, ScheduleFrequency,
+    SendArgs, StoredSession, TabStatus,
 };
 use super::bot_files;
 use super::bot_first_run::{ChatFacts, bot_command, first_run_home};
@@ -2071,7 +2072,8 @@ impl AgentControl {
         }
     }
 
-    /// `bot:<name>` (this computer's bot) or `bot:<name>@<device>` (a paired computer's, which refuses unless this
+    /// `bot:<name>` (this computer's bot, else the one paired computer whose bot has that name, as a reply to a bot
+    /// that wrote from there names it) or `bot:<name>@<device>` (a paired computer's, which refuses unless this
     /// computer is in that bot's reach): the tab of the bot's home chat, a message to which is the ask.
     pub(crate) async fn bot_target(
         &self,
@@ -2085,7 +2087,7 @@ impl AgentControl {
         };
         let device = match device {
             Some(device) => self.device(device)?,
-            None => None,
+            None => self.paired_bot_host(name)?,
         };
         let Some(device) = device else {
             return self.bot_tab(name).await;
@@ -2095,14 +2097,70 @@ impl AgentControl {
             .1
             .is_some();
         let path = self.host.bot_home(&device.id, name, from_bot).await?;
-        let Some(saved) = saved_id_of_path(Some(&path)) else {
-            return fail(format!(
-                "The bot {name} on {} names no saved chat.",
-                device.name
-            ));
+        let target = match remote_home_tab(tabs, &device.id, &path) {
+            Some(tab) => tab,
+            None => match saved_id_of_path(Some(&path)) {
+                Some(saved) => {
+                    return self
+                        .open(tabs, &saved, caller, "send to", OpenOptions::default())
+                        .await;
+                }
+                // A home chat that is not a stock file (a native conversation) has no saved id: that computer's
+                // list names it by its conversation, and a tab there that holds it is joined.
+                None => {
+                    let rows = self
+                        .over_link(Some(&device.id), || {
+                            self.host.stored(Some(&device.id), None)
+                        })
+                        .await?;
+                    let row = rows
+                        .into_iter()
+                        .find(|row| {
+                            row.path == path
+                                || row
+                                    .native_handle
+                                    .as_ref()
+                                    .is_some_and(|handle| handle.native_id == path)
+                        })
+                        .unwrap_or_else(|| StoredSession {
+                            id: path.clone(),
+                            path: path.clone(),
+                            device: Some(device.id.clone()),
+                            device_name: Some(device.name.clone()),
+                            ..StoredSession::default()
+                        });
+                    self.join_stored(caller, &row, "send to").await?
+                }
+            },
         };
-        self.open(tabs, &saved, caller, "send to", OpenOptions::default())
-            .await
+        if target.tab_id == caller.tab_id {
+            return fail("You cannot send to your own session with this tool.");
+        }
+        Ok(target)
+    }
+
+    /// For `bot:<name>` with no bot of that name here: the paired computer whose bot it is, when exactly one has it.
+    fn paired_bot_host(&self, name: &str) -> R<Option<ControlDevice>> {
+        if self.bots().find(name).is_some() {
+            return Ok(None);
+        }
+        let hosts = self.across().copies.hosts_of_bot(name);
+        match hosts.as_slice() {
+            [] => Ok(None),
+            [(id, label)] => match self.host.state().device(id).cloned() {
+                Some(device) => Ok(Some(device)),
+                None => fail(format!(
+                    "The bot {name} is on {label}, which is no longer paired with this computer."
+                )),
+            },
+            many => fail(format!(
+                "Bots named {name} are on several paired computers ({}): name one as bot:{name}@<computer>.",
+                many.iter()
+                    .map(|(_, label)| label.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )),
+        }
     }
 
     /// The owner's `BotsRequest` (Settings, the Bots page): the state after it. A change to a paired host's bot or item
@@ -2936,4 +2994,19 @@ fn worker_json(worker: &BotWorker, tabs: &[ControlTab]) -> Value {
 /// A schedule removal that failed only because the schedule is gone already (its owner deleted it in Settings).
 fn schedule_gone(error: &Fail) -> bool {
     error.message().contains("Schedule not found")
+}
+
+/// The open tab of paired computer `device` that holds the home chat `home`: a stock file by its path, a native
+/// conversation by its id.
+fn remote_home_tab(tabs: &[ControlTab], device: &str, home: &str) -> Option<ControlTab> {
+    tabs.iter()
+        .find(|tab| {
+            tab.device.as_deref() == Some(device)
+                && (tab.session_path.as_deref() == Some(home)
+                    || tab
+                        .native_handle
+                        .as_ref()
+                        .is_some_and(|handle| handle.native_id == home))
+        })
+        .cloned()
 }
