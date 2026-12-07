@@ -155,8 +155,8 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
 			});
 			if (!deletedBot.device) useSidebarPrefs.getState().forgetWorkspace(deletedBot.folder);
 		}
-		// A lost follow-up read does not undo the owner's confirmed write.
-		await readFeed(device ?? null, true).catch(() => {});
+		// A lost follow-up read does not undo the owner's confirmed write; it is read again later.
+		await readFeed(device ?? null, true).catch(() => retryLater(device ?? null));
 		return reply;
 	},
 	reset: () => set({ state: EMPTY, live: false }),
@@ -164,6 +164,46 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
 
 const reads = new Map<string | null, { again: boolean; seed: boolean; promise: Promise<void> }>();
 let stop: (() => void) | undefined;
+
+/** A failed read is tried again after this, doubling per failure in a row up to `RETRY_MAX_MS`. */
+const RETRY_FIRST_MS = 500;
+const RETRY_MAX_MS = 30_000;
+const retries = new Map<string | null, { timer?: ReturnType<typeof setTimeout>; failures: number }>();
+
+/**
+ * Reads a feed and, when the read fails, reads it again later (#139). A read refused at launch (the core's port not
+ * bound yet, the control service starting) is otherwise never repeated: main forwards a feed's changes only to a
+ * window whose read of it succeeded, so no push ever comes, and the sidebar keeps the paired hosts' bots, whose links
+ * come up later and read them again, without this computer's own.
+ */
+function load(device: string | null, force: boolean): void {
+	void readFeed(device, force).then(
+		() => cancelRetry(device),
+		() => retryLater(device),
+	);
+}
+
+function retryLater(device: string | null): void {
+	// Only while subscribed, and a paired host's feed only while its link is up (its link coming up reads it).
+	if (!stop || (device !== null && !hosts.get(device)?.online)) return;
+	const retry = retries.get(device) ?? { failures: 0 };
+	retries.set(device, retry);
+	if (retry.timer) return;
+	const delay = Math.min(RETRY_MAX_MS, RETRY_FIRST_MS * 2 ** retry.failures);
+	retry.failures++;
+	retry.timer = setTimeout(() => {
+		retry.timer = undefined;
+		load(device, false);
+	}, delay);
+}
+
+function cancelRetry(device?: string | null): void {
+	for (const [key, retry] of retries)
+		if (device === undefined || key === device) {
+			clearTimeout(retry.timer);
+			retries.delete(key);
+		}
+}
 
 function publish() {
 	indexed = listedSources();
@@ -267,44 +307,62 @@ function discover(notify = true) {
 		if (!next.has(device)) {
 			sources.delete(device);
 			reads.delete(device);
+			cancelRetry(device);
 		}
 	hosts = next;
 	if (changed) {
 		cacheHosts([...hosts.values()]);
 		if (notify) publish();
 	}
-	for (const device of fetch) void readFeed(device, false).catch(() => {});
+	for (const device of fetch) load(device, false);
 }
 
 export function ensureBots(): void {
 	if (stop || typeof window === "undefined" || !window.omp?.bots?.itemsV2) return;
 	const off = window.omp.bots.onItemsV2Changed(({ device, reseed }) => {
-		if (!device || hosts.has(device)) void readFeed(device, reseed).catch(() => {});
+		if (!device || hosts.has(device)) load(device, reseed);
 	});
 	const offPeers = useRemoteStore.subscribe((next, prev) => {
 		if (next.state?.hosts !== prev.state?.hosts) discover();
 	});
 	const offLink = webRuntime()?.onConnectionState(state => {
-		if (state === "open") for (const device of [null, ...hosts.keys()]) void readFeed(device, false).catch(() => {});
+		if (state === "open") for (const device of [null, ...hosts.keys()]) load(device, false);
 	});
+	// Coming back to the window reads again every feed no read has reached yet, without waiting out a retry.
+	const wake = () => {
+		if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+		for (const device of [null, ...hosts.keys()])
+			if (!sources.get(device)?.ready && (device === null || hosts.get(device)?.online)) load(device, false);
+	};
+	const listen = typeof window.addEventListener === "function" && typeof document !== "undefined";
+	if (listen) {
+		window.addEventListener("focus", wake);
+		document.addEventListener("visibilitychange", wake);
+	}
 	stop = () => {
 		off();
 		offPeers();
 		offLink?.();
+		if (listen) {
+			window.removeEventListener("focus", wake);
+			document.removeEventListener("visibilitychange", wake);
+		}
+		cancelRetry();
 	};
 	discover();
-	void readFeed(null, true).catch(() => {});
+	load(null, true);
 }
 
 /** A bot may have edited its soul without an item change. */
 export function refreshBots(): void {
 	if (!stop) return ensureBots();
-	for (const device of [null, ...hosts.keys()]) void readFeed(device, true).catch(() => {});
+	for (const device of [null, ...hosts.keys()]) load(device, true);
 }
 
 export function resetBotsForTest(): void {
 	stop?.();
 	stop = undefined;
+	cancelRetry();
 	reads.clear();
 	sources.clear();
 	hosts.clear();
