@@ -6,8 +6,7 @@ import {
 	worktreeBranchPrefix,
 } from "../../../shared/worktree-branch";
 import { useT } from "../../lib/i18n";
-import { Input } from "../common";
-import { SettingsRow } from "./SettingsLayout";
+import { SettingsInputRow } from "./SettingsLayout";
 import { onDraftKeyDown, usePreference } from "./shared";
 
 export function WorktreeBranchPrefixRow() {
@@ -29,29 +28,25 @@ export function WorktreeBranchPrefixRow() {
 	const examplePrefix = valid && trimmed ? trimmed : GUI_WORKTREE_BRANCH_PREFIX;
 	const example = t("settings.worktreeBranchPrefix.example", { branch: `${examplePrefix}fix-login` });
 	return (
-		<SettingsRow
-			control={
-				<Input
-					aria-describedby={`${id}-example`}
-					error={valid ? undefined : t("settings.worktreeBranchPrefix.invalid")}
-					id={id}
-					maxLength={WORKTREE_BRANCH_PREFIX_MAX}
-					mono
-					onBlur={commit}
-					onChange={event => setDraft(event.target.value)}
-					onKeyDown={event => onDraftKeyDown(event, { onEnter: commit, onEscape: () => setDraft(saved) })}
-					placeholder={GUI_WORKTREE_BRANCH_PREFIX}
-					spellCheck={false}
-					value={draft}
-				/>
-			}
+		<SettingsInputRow
 			footer={
 				<span className="sr-only" id={`${id}-example`}>
 					{example}
 				</span>
 			}
-			htmlFor={id}
 			id="setting-gui-worktreeBranchPrefix"
+			input={{
+				"aria-describedby": `${id}-example`,
+				error: valid ? undefined : t("settings.worktreeBranchPrefix.invalid"),
+				maxLength: WORKTREE_BRANCH_PREFIX_MAX,
+				mono: true,
+				onBlur: commit,
+				onChange: event => setDraft(event.target.value),
+				onKeyDown: event => onDraftKeyDown(event, { onEnter: commit, onEscape: () => setDraft(saved) }),
+				placeholder: GUI_WORKTREE_BRANCH_PREFIX,
+				spellCheck: false,
+				value: draft,
+			}}
 			label={t("settings.worktreeBranchPrefix")}
 		/>
 	);

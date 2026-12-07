@@ -13,19 +13,16 @@ export function roleEffortOptions(accounts: readonly RegisteredAccount[], ref: A
 	return modelEffortOptions(levels, accounts.find(account => account.id === ref.accountId)?.kind !== "omp");
 }
 
-export function RoleEffortChoice({
-	accounts,
-	value,
-	label,
-	disabled,
-	onChange,
-}: {
+/** Props shared by the per-role choices beside a role's model select. */
+export interface RoleChoiceProps {
 	accounts: readonly RegisteredAccount[];
 	value: AccountModelRef | null;
 	label: string;
 	disabled?: boolean;
 	onChange: (next: AccountModelRef) => void;
-}) {
+}
+
+export function RoleEffortChoice({ accounts, value, label, disabled, onChange }: RoleChoiceProps) {
 	const t = useT();
 	const options = roleEffortOptions(accounts, value);
 	const { model, effort } = value ? roleModelEffort(accounts, value) : { model: undefined, effort: undefined };
