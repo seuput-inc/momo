@@ -1,41 +1,371 @@
 /**
- * Agents › GitHub (C94–C99): issues, Actions, releases, notifications and
- * repositories of the focused tab's machine's `gh`. The bar on top picks the
- * GitHub host (when gh is signed in to more than one, e.g. an Enterprise
- * server) and the repository: the tab checkout's by default, or any
- * `OWNER/NAME` the user names.
+ * Agents › GitHub (C94–C99): issues, projects, Actions, releases, notifications and
+ * repositories of the focused tab's machine's `gh`, plus the host's API quota popover.
  */
-import { CircleDot, GitFork } from "lucide-react";
-import { useEffect, useState } from "react";
-import { GITHUB_REPO_PATTERN, type GithubTarget } from "../../../../shared/github";
-import { useGithubLoad } from "../../../lib/github";
-import { useT } from "../../../lib/i18n";
-import { openExternal } from "../../../lib/open-external";
-import { sameRepo, useGithubNav } from "../../../stores/github-nav";
-import { focusedTabDevice } from "../../../stores/remote";
+import { CircleDot, Gauge, GitFork, Pencil, Plus, Rocket, Tag } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 import {
-	Button,
-	EmptyState,
+	GITHUB_REPO_PATTERN,
+	type GithubRateResource,
+	type GithubReleaseDetail,
+	type GithubTarget,
+} from "../../../../shared/github";
+import { formatBytes, formatClock, formatTimeAgo, uiLocale } from "../../../lib/format";
+import { github, useGithubLoad } from "../../../lib/github";
+import { useT } from "../../../lib/i18n";
+import { sameRepo, useGithubNav } from "../../../stores/github-nav";
+import {
+	Badge,
+	ConfirmDialog,
 	ErrorDetail,
 	Input,
+	Popover,
+	ProgressBar,
 	SegmentedChoice,
 	Select,
-	Skeleton,
 	SkeletonRows,
-	Tabs,
+	Switch,
+	TextArea,
 } from "../../common";
-import { GithubSignIn } from "../../onboarding/GithubSignIn";
+import {
+	ActionButton,
+	AsyncMasterDetail,
+	DetailArticle,
+	ErrorEmpty,
+	FormModal,
+	GithubAuthGate,
+	ProbeSkeleton,
+	RefreshButton,
+	StateTabs,
+	ToolbarInputForm,
+	tOptions,
+} from "../shared";
 import { GithubActions } from "./GithubActions";
 import { GithubIssues } from "./GithubIssues";
 import { GithubNotifications } from "./GithubNotifications";
 import { GithubProjects } from "./GithubProjects";
-import { GithubQuota } from "./GithubQuota";
-import { GithubReleases } from "./GithubReleases";
 import { GithubRepos } from "./GithubRepos";
+import { type GithubSectionProps, GithubToolbar, NeedsRepo, useGithubMutation } from "./shared";
 
 const SECTIONS = ["issues", "projects", "actions", "releases", "notifications", "repos"] as const;
 type Section = (typeof SECTIONS)[number];
-const GH_INSTALL_URL = "https://cli.github.com";
+
+interface ReleaseDraft {
+	tag: string;
+	title: string;
+	notes: string;
+	target: string;
+	draft: boolean;
+	prerelease: boolean;
+}
+
+function ReleaseEditor(p: {
+	initial: ReleaseDraft;
+	editing: boolean;
+	onClose: () => void;
+	onSubmit: (value: ReleaseDraft) => Promise<boolean>;
+}) {
+	const t = useT();
+	const [value, setValue] = useState(p.initial);
+	const valid = Boolean(value.tag.trim() && value.title.trim()) && !/^-|\s/.test(value.tag.trim());
+	return (
+		<FormModal
+			formId="github-release-editor"
+			onClose={p.onClose}
+			onSubmit={async () => {
+				if (
+					valid &&
+					(await p.onSubmit({
+						...value,
+						tag: value.tag.trim(),
+						title: value.title.trim(),
+						target: value.target.trim(),
+					}))
+				)
+					p.onClose();
+			}}
+			open
+			size="lg"
+			submitDisabled={!valid}
+			submitLabel={t(p.editing ? "common.save" : "github.releases.create")}
+			title={t(p.editing ? "github.releases.editTitle" : "github.releases.newTitle", { tag: p.initial.tag })}
+		>
+			<div className="grid grid-cols-2 gap-3">
+				<Input
+					autoFocus={!p.editing}
+					disabled={p.editing}
+					label={t("github.releases.tag")}
+					mono
+					onChange={e => setValue({ ...value, tag: e.target.value })}
+					placeholder="v1.0.0"
+					value={value.tag}
+				/>
+				{!p.editing && (
+					<Input
+						hint={t("github.releases.targetHint")}
+						label={t("github.releases.target")}
+						mono
+						onChange={e => setValue({ ...value, target: e.target.value })}
+						value={value.target}
+					/>
+				)}
+			</div>
+			<Input
+				autoFocus={p.editing}
+				label={t("github.releases.title")}
+				onChange={e => setValue({ ...value, title: e.target.value })}
+				value={value.title}
+			/>
+			<TextArea
+				autoGrow
+				label={t("github.releases.notes")}
+				onChange={e => setValue({ ...value, notes: e.target.value })}
+				rows={8}
+				value={value.notes}
+			/>
+			<div className="flex flex-wrap gap-6">
+				{(["draft", "prerelease"] as const).map(key => (
+					<Switch
+						checked={value[key]}
+						key={key}
+						label={t(`github.releases.${key}`)}
+						onCheckedChange={checked => setValue({ ...value, [key]: checked })}
+					/>
+				))}
+			</div>
+		</FormModal>
+	);
+}
+
+function ReleaseBadges({ release }: { release: { isDraft: boolean; isPrerelease: boolean; isLatest: boolean } }) {
+	const t = useT();
+	return (
+		<>
+			{release.isDraft && <Badge variant="warning">{t("github.releases.draft")}</Badge>}
+			{release.isPrerelease && <Badge variant="info">{t("github.releases.prerelease")}</Badge>}
+			{release.isLatest && <Badge variant="success">{t("github.releases.latest")}</Badge>}
+		</>
+	);
+}
+
+function ReleaseDetail({
+	release,
+	target,
+	onChanged,
+}: {
+	release: GithubReleaseDetail;
+	target: GithubTarget;
+	onChanged: () => void;
+}) {
+	const t = useT();
+	const { busy, run } = useGithubMutation();
+	const [editing, setEditing] = useState(false);
+	const [publishing, setPublishing] = useState(false);
+	const baseDraft: ReleaseDraft = {
+		tag: release.tag,
+		title: release.name || release.tag,
+		notes: release.body,
+		target: release.target,
+		draft: release.isDraft,
+		prerelease: release.isPrerelease,
+	};
+	const save = (value: ReleaseDraft, success?: string) =>
+		run(
+			"edit",
+			() =>
+				github({
+					...target,
+					op: "release_edit",
+					tag: release.tag,
+					title: value.title,
+					notes: value.notes,
+					draft: value.draft,
+					prerelease: value.prerelease,
+				}),
+			{ success, onSuccess: onChanged },
+		);
+	return (
+		<DetailArticle
+			actions={
+				<>
+					<ActionButton icon={<Pencil />} onClick={() => setEditing(true)}>
+						{t("common.edit")}
+					</ActionButton>
+					{release.isDraft && (
+						<ActionButton
+							icon={<Rocket />}
+							loading={busy === "edit" && publishing}
+							onClick={() => setPublishing(true)}
+							variant="primary"
+						>
+							{t("github.releases.publish")}
+						</ActionButton>
+					)}
+				</>
+			}
+			attrs={{ "data-github-release": release.tag }}
+			body={[release.body, t("github.releases.noNotes")]}
+			externalUrl={release.url || undefined}
+			meta={
+				<>
+					<span className="font-mono">{release.tag}</span>
+					{release.target && <span className="font-mono">{release.target}</span>}
+					<span>{formatTimeAgo(release.publishedAt || release.createdAt)}</span>
+					<ReleaseBadges release={release} />
+				</>
+			}
+			title={release.name || release.tag}
+		>
+			{release.assets.length > 0 && (
+				<section aria-label={t("github.releases.assets")} className="border-t border-(--sc-line) pt-4">
+					<h4 className="mb-2 text-sc-sm font-semibold text-(--sc-text)">{t("github.releases.assets")}</h4>
+					<ul className="flex flex-col gap-1 text-sc-sm">
+						{release.assets.map(asset => (
+							<li className="flex items-center gap-3" key={asset.name}>
+								<span className="min-w-0 flex-1 truncate font-mono text-(--sc-text)">{asset.name}</span>
+								<span className="shrink-0 tabular-nums text-(--sc-text-muted)">{formatBytes(asset.size)}</span>
+								<span className="shrink-0 tabular-nums text-(--sc-text-muted)">
+									{t("github.releases.downloads", { count: asset.downloads })}
+								</span>
+							</li>
+						))}
+					</ul>
+				</section>
+			)}
+			{editing && <ReleaseEditor editing initial={baseDraft} onClose={() => setEditing(false)} onSubmit={save} />}
+			<ConfirmDialog
+				busy={busy !== null}
+				confirmLabel={t("github.releases.publish")}
+				consequence={t("github.releases.publishConfirm", { tag: release.tag })}
+				onCancel={() => setPublishing(false)}
+				onConfirm={() =>
+					void save({ ...baseDraft, draft: false }, t("github.releases.published")).then(() =>
+						setPublishing(false),
+					)
+				}
+				open={publishing}
+				title={t("github.releases.publishTitle")}
+			/>
+		</DetailArticle>
+	);
+}
+
+function GithubReleases({ target, repoName, targetKey }: GithubSectionProps) {
+	const t = useT();
+	const [selected, setSelected] = useState<string | null>(null);
+	const [creating, setCreating] = useState(false);
+	const { run } = useGithubMutation();
+	const list = useGithubLoad(repoName ? { ...target, op: "release_list" } : null, targetKey);
+	const detail = useGithubLoad(
+		repoName && selected !== null ? { ...target, op: "release_get", tag: selected } : null,
+		`${targetKey}|${selected}`,
+	);
+	if (!repoName) return <NeedsRepo />;
+	return (
+		<>
+			<GithubToolbar>
+				<ActionButton icon={<Plus />} onClick={() => setCreating(true)}>
+					{t("github.releases.new")}
+				</ActionButton>
+				<RefreshButton className="ml-auto" loading={list.loading} onClick={list.reload} />
+			</GithubToolbar>
+			<AsyncMasterDetail
+				detail={detail}
+				emptyLabel={t("github.releases.empty")}
+				keyOf={item => item.tag}
+				label={t("github.releases.list")}
+				list={list}
+				onSelect={setSelected}
+				renderDetail={(data, reloadBoth) => (
+					<ReleaseDetail key={data.tag} onChanged={reloadBoth} release={data} target={target} />
+				)}
+				rowOf={item => ({
+					leading: <Tag aria-hidden className="size-(--sc-icon-sm) shrink-0 text-(--sc-text-muted)" />,
+					title: item.name || item.tag,
+					secondary: (
+						<>
+							<span className="min-w-0 truncate font-mono">{item.tag}</span>
+							<ReleaseBadges release={item} />
+							<span className="ml-auto shrink-0">{formatTimeAgo(item.publishedAt || item.createdAt)}</span>
+						</>
+					),
+				})}
+				rows={list.data ?? []}
+				selected={selected}
+			/>
+			{creating && (
+				<ReleaseEditor
+					editing={false}
+					initial={{ tag: "", title: "", notes: "", target: "", draft: true, prerelease: false }}
+					onClose={() => setCreating(false)}
+					onSubmit={value =>
+						run(
+							"create",
+							() => github({ ...target, op: "release_create", ...value, target: value.target || undefined }),
+							{
+								success: t(value.draft ? "github.releases.createdDraft" : "github.releases.created"),
+								onSuccess: () => {
+									list.reload();
+									setSelected(value.tag);
+								},
+							},
+						)
+					}
+				/>
+			)}
+		</>
+	);
+}
+
+/** GitHub API quota of the chosen host: REST, GraphQL and search, read on demand when the popover opens. */
+function GithubQuota({ target }: { target: GithubTarget }) {
+	const t = useT();
+	const anchor = useRef<HTMLButtonElement>(null);
+	const [open, setOpen] = useState(false);
+	const [rows, setRows] = useState<GithubRateResource[] | null>(null);
+	const [error, setError] = useState<unknown>(null);
+	const num = (v: number) => v.toLocaleString(uiLocale());
+	return (
+		<>
+			<ActionButton
+				icon={<Gauge />}
+				onClick={() => {
+					setOpen(true);
+					setError(null);
+					github({ op: "rate_limit", ...(target.host ? { host: target.host } : {}) }).then(setRows, setError);
+				}}
+				ref={anchor}
+				variant="ghost"
+			>
+				{t("github.quota.open")}
+			</ActionButton>
+			<Popover anchorRef={anchor} ariaLabel={t("github.quota.title")} onClose={() => setOpen(false)} open={open}>
+				<div className="flex w-72 flex-col gap-3" data-github-quota>
+					<p className="text-sc-sm font-semibold text-(--sc-text)">{t("github.quota.title")}</p>
+					{error ? (
+						<ErrorDetail error={error} />
+					) : !rows ? (
+						<SkeletonRows label={t("github.quota.reading")} widths={[90, 90, 90]} />
+					) : (
+						rows.map(row => (
+							<div className="flex flex-col gap-1" key={row.name}>
+								<ProgressBar
+									label={t(`github.quota.${row.name}`)}
+									labelCase="keep"
+									value={row.limit > 0 ? row.remaining / row.limit : 0}
+									valueText={t("github.quota.left", { left: num(row.remaining), limit: num(row.limit) })}
+								/>
+								<span className="text-sc-xs text-(--sc-text-muted)">
+									{t("github.quota.resets", { time: formatClock(row.reset * 1000) })}
+								</span>
+							</div>
+						))
+					)}
+				</div>
+			</Popover>
+		</>
+	);
+}
 
 export function GithubCenter() {
 	const t = useT();
@@ -43,13 +373,11 @@ export function GithubCenter() {
 	const [host, setHost] = useState("");
 	const [repoInput, setRepoInput] = useState("");
 	const [repoOverride, setRepoOverride] = useState<string | null>(null);
-	const [repoInvalid, setRepoInvalid] = useState(false);
 	const probe = useGithubLoad({ op: "hosts" }, "hosts");
 	const origin = useGithubLoad(
 		probe.data?.repo && !host ? { op: "repo_get" } : null,
 		`origin|${probe.data?.repo ?? ""}`,
 	);
-	// An issue another surface asked for: its repository's issues (the checkout's own, else named), on gh's host.
 	const asked = useGithubNav(state => state.issue);
 	const checkout = probe.data?.repo;
 	useEffect(() => {
@@ -59,97 +387,38 @@ export function GithubCenter() {
 		setRepoOverride(sameRepo(asked.repo, checkout) ? null : asked.repo);
 	}, [asked, checkout]);
 
+	const recheck = <ActionButton onClick={probe.reload}>{t("prCenter.recheck")}</ActionButton>;
 	if (!probe.data) {
-		if (probe.error) {
-			const missing = probe.errorCode === "gh_missing";
-			// On this computer the connect card installs a missing gh by itself and then signs in; a paired
-			// host's gh is the host's to set up (its own link below).
-			const connectHere = missing && focusedTabDevice() === undefined;
-			const empty = (
-				<EmptyState
-					actions={
-						<>
-							{missing && !connectHere && (
-								<Button onClick={() => openExternal(GH_INSTALL_URL)} size="sm" variant="primary">
-									{t("prCenter.installGh")}
-								</Button>
-							)}
-							<Button onClick={probe.reload} size="sm" variant="secondary">
-								{t("prCenter.recheck")}
-							</Button>
-						</>
-					}
-					description={
-						missing ? (
-							t(
-								connectHere
-									? "prCenter.unavailableHint.gh_missing_local"
-									: "prCenter.unavailableHint.gh_missing",
-							)
-						) : (
-							<span role="alert">
-								<ErrorDetail error={probe.error} />
-							</span>
-						)
-					}
-					icon={<GitFork />}
-					title={t(missing ? "prCenter.unavailable.gh_missing" : "github.probeFailed")}
-				/>
-			);
-			if (!connectHere) return empty;
+		if (!probe.error) return <ProbeSkeleton label={t("github.probing")} widths={[58, 44, 66, 40, 52]} />;
+		if (probe.errorCode === "gh_missing")
 			return (
-				<div className="flex flex-1 flex-col items-center justify-center overflow-y-auto">
-					{empty}
-					<GithubSignIn className="mb-8 w-full max-w-lg" onSignedIn={probe.reload} />
-				</div>
+				<GithubAuthGate icon={<GitFork />} onSignedIn={probe.reload} reason="gh_missing" recheckAction={recheck} />
 			);
-		}
-		return (
-			<div aria-busy className="flex min-h-0 flex-1 flex-col">
-				<div className="shrink-0 border-b border-(--sc-line) px-6 py-3 min-[1280px]:px-10">
-					<Skeleton className="h-7 w-72 rounded-(--sc-radius-md)" />
-				</div>
-				<div className="px-3 py-2">
-					<SkeletonRows label={t("github.probing")} widths={[58, 44, 66, 40, 52]} />
-				</div>
-			</div>
-		);
+		return <ErrorEmpty actions={recheck} error={probe.error} icon={<GitFork />} title={t("github.probeFailed")} />;
 	}
 
 	const { hosts, repo: checkoutRepo } = probe.data;
-	if (hosts.length === 0) {
-		const local = focusedTabDevice() === undefined;
+	if (hosts.length === 0)
 		return (
-			<div className="flex flex-1 flex-col items-center justify-center overflow-y-auto">
-				<EmptyState
-					actions={
-						<Button onClick={probe.reload} size="sm" variant="secondary">
-							{t("prCenter.recheck")}
-						</Button>
-					}
-					description={t(
-						local
-							? "prCenter.unavailableHint.gh_unauthenticated"
-							: "prCenter.unavailableHint.gh_unauthenticated_remote",
-					)}
-					icon={<GitFork />}
-					title={t("prCenter.unavailable.gh_unauthenticated")}
-				/>
-				{local && <GithubSignIn className="mb-8 w-full max-w-lg" onSignedIn={probe.reload} />}
-			</div>
+			<GithubAuthGate
+				icon={<GitFork />}
+				onSignedIn={probe.reload}
+				reason="gh_unauthenticated"
+				recheckAction={recheck}
+			/>
 		);
-	}
 
 	const target: GithubTarget = { host: host || undefined, repo: repoOverride ?? undefined };
-	// A fork's checkout offers its upstream's issues and runs too (Orca `IssueSourceSelector.tsx`).
 	const parent = !host && (repoOverride === null || repoOverride === origin.data?.parent) ? origin.data?.parent : null;
-	// Another host has no checkout repository: its sections need a named one.
 	const repoName = repoOverride ?? (host ? null : checkoutRepo);
 	const targetKey = `${host}|${repoOverride ?? ""}`;
 	const sectionProps = { target, repoName, targetKey };
 	const placeholder = checkoutRepo && !host ? checkoutRepo : "owner/name";
-	// The field already reads the repository the sections show (as its placeholder or its applied value): say it once.
 	const repoInField = repoName !== null && repoName === (repoInput.trim() || placeholder);
+	const resetRepo = () => {
+		setRepoOverride(null);
+		setRepoInput("");
+	};
 	return (
 		<div className="flex min-h-0 flex-1 flex-col" data-github-center>
 			<div className="flex shrink-0 flex-wrap items-center gap-3 border-b border-(--sc-line) px-6 py-3 min-[1280px]:px-10">
@@ -157,60 +426,39 @@ export function GithubCenter() {
 					<Select
 						aria-label={t("github.host")}
 						controlSize="sm"
-						onChange={event => {
-							setHost(event.target.value === hosts[0] ? "" : event.target.value);
-							setRepoOverride(null);
-							setRepoInput("");
+						onChange={e => {
+							setHost(e.target.value === hosts[0] ? "" : e.target.value);
+							resetRepo();
 						}}
 						options={hosts.map(value => ({ value, label: value }))}
 						value={host || hosts[0]}
 					/>
 				)}
-				<form
-					className="flex min-w-0 items-center gap-2"
-					onSubmit={event => {
-						event.preventDefault();
-						const value = repoInput.trim();
+				<ToolbarInputForm
+					extra={
+						repoOverride && (
+							<ActionButton onClick={resetRepo} variant="ghost">
+								{t(checkoutRepo && !host ? "github.useProjectRepository" : "common.clear")}
+							</ActionButton>
+						)
+					}
+					invalidMessage={t("github.repositoryInvalid")}
+					label={t("github.repository")}
+					leadingIcon={<CircleDot />}
+					onChange={setRepoInput}
+					onSubmit={value => {
 						if (!value) {
 							setRepoOverride(null);
-							setRepoInvalid(false);
-							return;
+							return true;
 						}
-						const valid = GITHUB_REPO_PATTERN.test(value);
-						setRepoInvalid(!valid);
-						if (valid) setRepoOverride(value);
+						if (!GITHUB_REPO_PATTERN.test(value)) return false;
+						setRepoOverride(value);
+						return true;
 					}}
-				>
-					<Input
-						aria-invalid={repoInvalid}
-						aria-label={t("github.repository")}
-						controlSize="sm"
-						error={repoInvalid ? t("github.repositoryInvalid") : undefined}
-						leadingIcon={<CircleDot />}
-						mono
-						onChange={event => {
-							setRepoInput(event.target.value);
-							setRepoInvalid(false);
-						}}
-						placeholder={placeholder}
-						value={repoInput}
-					/>
-					<Button size="sm" type="submit" variant="secondary">
-						{t("github.useRepository")}
-					</Button>
-					{repoOverride && (
-						<Button
-							onClick={() => {
-								setRepoOverride(null);
-								setRepoInput("");
-							}}
-							size="sm"
-							variant="ghost"
-						>
-							{t(checkoutRepo && !host ? "github.useProjectRepository" : "common.clear")}
-						</Button>
-					)}
-				</form>
+					placeholder={placeholder}
+					submitLabel={t("github.useRepository")}
+					value={repoInput}
+				/>
 				{!repoInField && (
 					<span className="min-w-0 truncate font-mono text-sc-sm text-(--sc-text-muted)" data-github-repo-shown>
 						{repoName ?? t("github.noRepository")}
@@ -226,21 +474,18 @@ export function GithubCenter() {
 							setRepoInput(upstream ? parent : "");
 						}}
 						optionAttr="data-github-source"
-						options={[
-							{ value: "origin", label: t("github.source.origin") },
-							{ value: "upstream", label: t("github.source.upstream") },
-						]}
+						options={tOptions(t, "github.source", ["origin", "upstream"] as const)}
 						value={repoOverride === parent ? "upstream" : "origin"}
 					/>
 				)}
 				<GithubQuota target={target} />
-				<Tabs
-					activeId={section}
+				<StateTabs
+					active={section}
 					ariaLabel={t("github.sections")}
 					className="ml-auto"
-					onChange={id => setSection(id as Section)}
-					tabs={SECTIONS.map(id => ({ id, label: t(`github.section.${id}`) }))}
-					variant="segmented"
+					labelFor={id => t(`github.section.${id}`)}
+					onChange={setSection}
+					values={SECTIONS}
 				/>
 			</div>
 			{section === "issues" && <GithubIssues {...sectionProps} />}

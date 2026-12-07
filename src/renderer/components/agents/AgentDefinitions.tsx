@@ -1,16 +1,6 @@
 /**
- * Agents › Definitions: every project / user / bundled agent discovered for
- * the attached workspace, with enable/disable, a per-agent model override and
- * a prewalk override (the task.disabledAgents / task.agentModelOverrides /
- * task.agentPrewalk settings the TUI agent dashboard writes). Names that only
- * survive in settings or in the live roster stay listed so their overrides
- * can still be cleared.
- *
- * Authoring: New agent / Templates open the agent editor and the template
- * gallery; each row's menu edits, duplicates (a bundled or plugin agent
- * becomes an overriding user/project copy), opens, reveals or deletes the
- * definition file. Only files directly in the user or project agents
- * directory are editable.
+ * Agents › Definitions: workspace/user/bundled agent roster with enable/disable, model and prewalk overrides,
+ * authoring editor, template gallery, and role-model migration dialog.
  */
 
 import {
@@ -22,69 +12,361 @@ import {
 	MoreHorizontal,
 	Pencil,
 	Plus,
-	RefreshCw,
 	Trash2,
 	Users,
 } from "lucide-react";
-import { memo, useCallback, useEffect, useMemo, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { type AgentDraft, draftFromFields, emptyAgentDraft, splitFrontmatter } from "../../../shared/agent-definition";
-import { replaceModelLine, templateModelOffer } from "../../../shared/agent-template-migration";
-import { type AgentTemplate, templateDraft } from "../../../shared/agent-templates";
+import {
+	type ModelLineEdit,
+	replaceModelLine,
+	type TemplateModelOffer,
+	templateModelOffer,
+} from "../../../shared/agent-template-migration";
+import { AGENT_TEMPLATES, type AgentTemplate, templateDraft } from "../../../shared/agent-templates";
 import type {
 	AgentFileScope,
 	RpcAgentDefinitionDetail,
 	RpcAgentDefinitionInfo,
 	RpcAgentFileContent,
+	RpcAgentTemplatesInstallResult,
+	RpcResponse,
 } from "../../../shared/rpc-types";
 import { cx } from "../../lib/format";
-import { useT } from "../../lib/i18n";
+import { useLang, useT } from "../../lib/i18n";
 import { isImeKeyEvent } from "../../lib/ime";
 import { useTabRpc } from "../../lib/tab-rpc";
 import { useFocusedTabDevice } from "../../stores/remote";
+import { useSessionStore } from "../../stores/session";
 import { useSubagentsStore } from "../../stores/subagents";
 import { toast, toastError } from "../../stores/toast";
 import {
 	Badge,
 	Button,
+	Card,
 	ConfirmDialog,
 	type ContextMenuItem,
 	EmptyState,
-	IconButton,
 	Input,
 	MenuButton,
 	SearchField,
 	Select,
+	Sheet,
 	SkeletonRows,
 	Switch,
-	Tabs,
 } from "../common";
 import { AgentEditorSheet, type AgentEditorTarget, revealAgentFile } from "./AgentEditorSheet";
-import { AgentModelUpdateDialog, type AgentModelUpdateTarget } from "./AgentModelUpdateDialog";
-import { AgentTemplateGallery } from "./AgentTemplateGallery";
-import { type AgentSettingsState, agentSourceLabel, useAgentSettings } from "./agent-settings";
+import {
+	ActionButton,
+	agentSourceLabel,
+	ErrorEmpty,
+	FormModal,
+	MetaGrid,
+	RefreshButton,
+	rpcOk,
+	StateTabs,
+	tOptions,
+	useAction,
+} from "./shared";
 
 type DefinitionAction = "edit" | "duplicate" | "open" | "reveal" | "delete";
+type PrewalkState = "default" | "on" | "off";
+type SourceFilter = "all" | RpcAgentDefinitionInfo["source"];
 
 interface DefinitionEntry extends Partial<RpcAgentDefinitionInfo> {
 	name: string;
 }
-
-type PrewalkState = "default" | "on" | "off";
-const PREWALK_STATES: readonly PrewalkState[] = ["default", "on", "off"];
-
-/** Current prewalk override for an agent (agent default → on → off). */
-function prewalkStateOf(overrides: Record<string, string>, name: string): PrewalkState {
-	const value = overrides[name]?.trim().toLowerCase();
-	return value === "on" || value === "off" ? value : "default";
+interface AgentSettingsState {
+	disabledAgents: string[];
+	modelOverrides: Record<string, string>;
+	prewalkOverrides: Record<string, string>;
+	definitions: RpcAgentDefinitionInfo[];
+}
+interface ModelUpdateTarget {
+	name: string;
+	scope: AgentFileScope;
+	filePath: string;
+	offer: TemplateModelOffer;
+	edit: ModelLineEdit;
 }
 
-function formatAgentOutput(value: unknown): string | undefined {
-	if (value === undefined) return undefined;
-	try {
-		return JSON.stringify(value);
-	} catch {
-		return String(value);
+const PREWALK_STATES: readonly PrewalkState[] = ["default", "on", "off"];
+const SOURCE_FILTERS: readonly SourceFilter[] = ["all", "project", "user", "bundled"];
+const SETTINGS_PATHS = ["task.disabledAgents", "task.agentModelOverrides", "task.agentPrewalk"] as const;
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+const stringRecord = (v: unknown): Record<string, string> =>
+	isRecord(v)
+		? Object.fromEntries(Object.entries(v).filter((e): e is [string, string] => typeof e[1] === "string"))
+		: {};
+const prewalkStateOf = (overrides: Record<string, string>, name: string): PrewalkState => {
+	const v = overrides[name]?.trim().toLowerCase();
+	return v === "on" || v === "off" ? v : "default";
+};
+
+function pickAgentSettings(data: unknown, rawDefs: unknown): AgentSettingsState {
+	const raw = (rawDefs as { agents?: unknown } | undefined)?.agents;
+	const definitions = Array.isArray(raw)
+		? raw.filter(
+				(a): a is RpcAgentDefinitionInfo =>
+					isRecord(a) &&
+					typeof a.name === "string" &&
+					typeof a.description === "string" &&
+					(a.source === "bundled" || a.source === "user" || a.source === "project"),
+			)
+		: [];
+	const values = (data as { values?: Record<string, unknown> } | undefined)?.values ?? {};
+	const disabled = values["task.disabledAgents"];
+	const prewalk = values["task.agentPrewalk"];
+	const modelOverrides = stringRecord(values["task.agentModelOverrides"]);
+	for (const a of definitions) if (a.overrideModel !== undefined) modelOverrides[a.name] = a.overrideModel;
+	return {
+		disabledAgents: Array.isArray(disabled) ? disabled.filter((v): v is string => typeof v === "string") : [],
+		modelOverrides,
+		prewalkOverrides:
+			isRecord(prewalk) && Object.values(prewalk).every(v => typeof v === "string")
+				? (prewalk as Record<string, string>)
+				: {},
+		definitions,
+	};
+}
+
+function useAgentSettings() {
+	const t = useT();
+	const ready = useSessionStore(s => s.status) === "ready";
+	const [state, setState] = useState<AgentSettingsState | null>(null);
+	const [error, setError] = useState<string | null>(null);
+	const [loading, setLoading] = useState(false);
+	const [busy, setBusy] = useState(false);
+	const stateRef = useRef<AgentSettingsState | null>(null);
+	const setBoth = useCallback((next: AgentSettingsState | null) => {
+		stateRef.current = next;
+		setState(next);
+	}, []);
+
+	const load = useCallback(
+		async (silent: boolean) => {
+			if (!ready) {
+				setError(t("agentHub.notConnected"));
+				return setLoading(false);
+			}
+			if (!silent) {
+				setLoading(true);
+				setError(null);
+			}
+			try {
+				const [settings, defs] = await Promise.all([
+					window.omp.rpc.getSettings([...SETTINGS_PATHS]),
+					window.omp.rpc.getAgentDefinitions(),
+				]);
+				const failed = !settings.success ? settings.error : !defs.success ? defs.error : null;
+				if (failed) {
+					if (!silent) setError(failed);
+				} else {
+					setBoth(pickAgentSettings(settings.data, defs.data));
+					if (!silent) setError(null);
+				}
+			} catch (cause) {
+				if (!silent) setError(String(cause));
+			} finally {
+				if (!silent) setLoading(false);
+			}
+		},
+		[ready, t, setBoth],
+	);
+
+	useEffect(() => {
+		void load(false);
+	}, [load]);
+
+	const mutate = useCallback(
+		async (optimistic: AgentSettingsState, action: () => Promise<RpcResponse>) => {
+			if (!ready) return setError(t("agentHub.notConnected"));
+			const prev = stateRef.current;
+			setBoth(optimistic);
+			setBusy(true);
+			try {
+				rpcOk(await action());
+			} catch (cause) {
+				setBoth(prev);
+				toastError({ title: t("agentHub.actionFailed"), error: cause });
+				void load(true);
+			} finally {
+				setBusy(false);
+			}
+		},
+		[ready, t, load, setBoth],
+	);
+
+	return { state, error, loading, busy, ready, refresh: useCallback(() => void load(false), [load]), mutate };
+}
+
+function copyName(name: string, taken: readonly string[]): string {
+	const used = new Set(taken.map(e => e.toLowerCase()));
+	for (let i = 1; ; i++) {
+		const candidate = i === 1 ? `${name}-copy` : `${name}-copy-${i}`;
+		if (!used.has(candidate.toLowerCase())) return candidate;
 	}
+}
+
+function ModelUpdateDialog(p: { target: ModelUpdateTarget | null; onClose: () => void; onDone: () => void }) {
+	const t = useT();
+	const rpc = useTabRpc();
+	const { busy, run } = useAction<"update">();
+	const target = p.target;
+	return (
+		<FormModal
+			busy={busy === "update"}
+			cancelAutoFocus
+			onClose={p.onClose}
+			onConfirm={() => {
+				if (!target) return;
+				const { scope, name, edit, filePath } = target;
+				void run(
+					"update",
+					async () =>
+						rpcOk(await rpc.writeAgentFile({ scope, name, content: edit.content, replacePath: filePath })),
+					{
+						errorTitle: t("agentHub.actionFailed"),
+						success: { title: t("agentHub.defs.roleModel.done", { name }), message: filePath },
+						onSuccess: () => {
+							p.onDone();
+							p.onClose();
+						},
+					},
+				);
+			}}
+			open={target !== null}
+			submitDisabled={busy === "update"}
+			submitLabel={t("agentHub.defs.roleModel.confirm")}
+			title={t("agentHub.defs.roleModel.title", { name: target?.name ?? "" })}
+		>
+			{target && (
+				<div className="flex flex-col gap-3">
+					<p className="text-sc-sm break-all text-(--sc-text-muted)">{target.filePath}</p>
+					<Card className="overflow-hidden" padding="none">
+						{(
+							[
+								[
+									target.edit.before,
+									"-",
+									"removed",
+									"bg-(--sc-danger-soft) text-(--sc-text-secondary)",
+									"text-(--sc-danger)",
+								],
+								[
+									target.edit.after,
+									"+",
+									"added",
+									"bg-(--sc-success-soft) text-(--sc-text)",
+									"text-(--sc-success)",
+								],
+							] as const
+						).map(([lines, sign, key, rowCls, signCls]) => (
+							<div className={`flex gap-2 px-3 py-1.5 ${rowCls}`} key={sign}>
+								<span aria-hidden className={signCls}>
+									{sign}
+								</span>
+								<span className="sr-only">{t(`agentHub.defs.roleModel.${key}`)}</span>
+								<pre className="min-w-0 flex-1 font-mono text-sc-sm break-all whitespace-pre-wrap">{lines}</pre>
+							</div>
+						))}
+					</Card>
+					<p className="text-sc-sm text-(--sc-text-secondary)">{t("agentHub.defs.roleModel.only")}</p>
+					{!target.offer.legacy && (
+						<p className="text-sc-sm text-(--sc-warning)">{t("agentHub.defs.roleModel.edited")}</p>
+					)}
+				</div>
+			)}
+		</FormModal>
+	);
+}
+
+function TemplateGallery(p: {
+	open: boolean;
+	definitions: readonly RpcAgentDefinitionInfo[];
+	onClose: () => void;
+	onCustomize: (template: AgentTemplate, scope: AgentFileScope) => void;
+	onInstalled: () => void;
+}) {
+	const t = useT();
+	const { lang } = useLang();
+	const rpc = useTabRpc();
+	const [scope, setScope] = useState<AgentFileScope>("user");
+	const { busy, run } = useAction<"install">();
+	const byName = new Map(p.definitions.map(d => [d.name, d]));
+	return (
+		<Sheet
+			footer={
+				<>
+					<div className="mr-auto w-44">
+						<Select
+							aria-label={t("agentStudio.scope.label")}
+							onChange={e => setScope(e.target.value as AgentFileScope)}
+							options={tOptions(t, "agentStudio.scope", ["user", "project"] as const)}
+							value={scope}
+						/>
+					</div>
+					<Button
+						loading={busy === "install"}
+						onClick={() =>
+							void run(
+								"install",
+								async () => {
+									const res = rpcOk<RpcAgentTemplatesInstallResult>(await rpc.installAgentTemplates(scope));
+									toast({
+										variant: res.installed.length > 0 ? "success" : "info",
+										title: t("agentStudio.gallery.added", { count: res.installed.length }),
+										message:
+											res.skipped.length > 0
+												? t("agentStudio.gallery.skipped", { names: res.skipped.join(", ") })
+												: res.dir,
+									});
+									p.onInstalled();
+									p.onClose();
+								},
+								{ errorTitle: t("agentStudio.gallery.addFailed") },
+							)
+						}
+						variant="primary"
+					>
+						{t("agentStudio.gallery.addAll", { count: AGENT_TEMPLATES.length })}
+					</Button>
+				</>
+			}
+			onClose={p.onClose}
+			open={p.open}
+			size="md"
+			title={t("agentStudio.gallery.title")}
+		>
+			<ul className="-my-1 divide-y divide-(--sc-line)">
+				{AGENT_TEMPLATES.map(template => {
+					const existing = byName.get(template.name);
+					return (
+						<li className="flex items-start gap-3 py-3.5" key={template.name}>
+							<div className="min-w-0 flex-1">
+								<div className="flex flex-wrap items-center gap-2">
+									<h3 className="text-sc-md font-medium text-(--sc-text)">{template.title[lang]}</h3>
+									{existing && (
+										<Badge variant="success">
+											{t("agentStudio.gallery.exists", { source: agentSourceLabel(t, existing.source) })}
+										</Badge>
+									)}
+								</div>
+								<p className="mt-0.5 text-sc-sm text-(--sc-text-muted)">{template.summary[lang]}</p>
+								<p className="mt-1 text-sc-md text-(--sc-text-subtle)">
+									<span className="font-mono">{template.name}</span>
+									{` · ${template.model.join(" → ")} · ${t(`input.thinking.name.${template.thinkingLevel}`)} · ${t("agentStudio.gallery.toolCount", { count: template.tools.length })}`}
+								</p>
+							</div>
+							<ActionButton onClick={() => p.onCustomize(template, scope)}>
+								{t("agentStudio.gallery.customize")}
+							</ActionButton>
+						</li>
+					);
+				})}
+			</ul>
+		</Sheet>
+	);
 }
 
 function DefinitionDetails({
@@ -93,155 +375,108 @@ function DefinitionDetails({
 	prewalk,
 }: {
 	entry: DefinitionEntry;
-	override: string | undefined;
+	override?: string;
 	prewalk: PrewalkState;
 }) {
 	const t = useT();
-	const yesNo = (value: boolean | undefined) =>
-		value === undefined ? undefined : value ? t("common.yes") : t("common.no");
-	const details = [
-		[t("agentHub.defs.detail.path"), entry.filePath],
-		[t("agentHub.defs.detail.defaultPattern"), entry.defaultPatterns?.join(", ") || t("agentHub.defs.modelSession")],
-		[t("agentHub.defs.detail.defaultResolved"), entry.defaultResolved],
+	const yesNo = (v: boolean | undefined) => (v === undefined ? undefined : t(v ? "common.yes" : "common.no"));
+	const session = t("agentHub.defs.modelSession");
+	let output: string | undefined;
+	if (entry.output !== undefined) {
+		try {
+			output = JSON.stringify(entry.output);
+		} catch {
+			output = String(entry.output);
+		}
+	}
+	const rawRows: Array<readonly [string, string | undefined]> = [
+		["path", entry.filePath],
+		["defaultPattern", entry.defaultPatterns?.join(", ") || session],
+		["defaultResolved", entry.defaultResolved],
+		["effectivePattern", override || entry.effectivePatterns?.join(", ") || session],
+		["effectiveResolved", [entry.effectiveResolved, entry.effectiveThinkingLevel].filter(Boolean).join(" · ")],
 		[
-			t("agentHub.defs.detail.effectivePattern"),
-			override || entry.effectivePatterns?.join(", ") || t("agentHub.defs.modelSession"),
-		],
-		[
-			t("agentHub.defs.detail.effectiveResolved"),
-			[entry.effectiveResolved, entry.effectiveThinkingLevel].filter(Boolean).join(" · ") || undefined,
-		],
-		[
-			t("agentHub.defs.detail.prewalk"),
+			"prewalk",
 			[
 				t(`agentHub.defs.prewalk.${prewalk}`),
 				entry.prewalkPattern,
-				entry.prewalkResolved ? `→ ${entry.prewalkResolved}` : undefined,
+				entry.prewalkResolved && `→ ${entry.prewalkResolved}`,
 			]
 				.filter(Boolean)
 				.join(" "),
 		],
-		[t("agentHub.defs.detail.thinking"), entry.thinkingLevel],
-		[t("agentHub.defs.detail.tools"), entry.tools?.join(", ")],
-		[
-			t("agentHub.defs.detail.spawns"),
-			entry.spawns === "*" ? "*" : Array.isArray(entry.spawns) ? entry.spawns.join(", ") : undefined,
-		],
-		[t("agentHub.defs.detail.skills"), entry.autoloadSkills?.join(", ")],
-		[t("agentHub.defs.detail.blocking"), yesNo(entry.blocking)],
-		[t("agentHub.defs.detail.readSummarize"), yesNo(entry.readSummarize)],
-		[t("agentHub.defs.detail.output"), formatAgentOutput(entry.output)],
-	].filter((row): row is [string, string] => typeof row[1] === "string" && row[1].length > 0);
-
+		["thinking", entry.thinkingLevel],
+		["tools", entry.tools?.join(", ")],
+		["spawns", entry.spawns === "*" ? "*" : Array.isArray(entry.spawns) ? entry.spawns.join(", ") : undefined],
+		["skills", entry.autoloadSkills?.join(", ")],
+		["blocking", yesNo(entry.blocking)],
+		["readSummarize", yesNo(entry.readSummarize)],
+		["output", output],
+	];
+	const rows = rawRows
+		.filter((row): row is readonly [string, string] => typeof row[1] === "string" && row[1].length > 0)
+		.map(([key, value]) => [t(`agentHub.defs.detail.${key}`), value] as const);
 	return (
 		<details className="group/details">
 			<summary className="flex min-h-(--sc-control-sm) w-fit cursor-pointer list-none items-center gap-1 rounded-(--sc-radius-sm) text-sc-xs text-(--sc-text-muted) hover:text-(--sc-text) focus-visible:outline-(length:--sc-focus-width) focus-visible:outline-(--sc-focus-ring) [&::-webkit-details-marker]:hidden">
 				<ChevronRight aria-hidden className="size-3 shrink-0 group-open/details:rotate-90" />
 				{t("agentHub.defs.inspect")}
 			</summary>
-			<dl className="mt-2 grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1 rounded-(--sc-radius-md) bg-(--sc-surface-sidebar) px-3 py-2 text-sc-xs">
-				{details.map(([label, value]) => (
-					<div className="contents" key={label}>
-						<dt className="text-(--sc-text-muted)">{label}</dt>
-						<dd className="font-mono break-all text-(--sc-text-secondary)">{value}</dd>
-					</div>
-				))}
-			</dl>
+			<MetaGrid
+				className="mt-2 grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1 rounded-(--sc-radius-md) bg-(--sc-surface-sidebar) px-3 py-2 text-sc-xs"
+				ddClassName="font-mono break-all text-(--sc-text-secondary)"
+				rows={rows}
+			/>
 		</details>
 	);
 }
 
-/** The row's ⋯ menu: only files in the user/project agents directory are editable; anything discovered can be copied. */
-function DefinitionMenu({
-	entry,
-	onAction,
-}: {
-	entry: DefinitionEntry;
-	onAction: (action: DefinitionAction, entry: DefinitionEntry) => void;
-}) {
-	const t = useT();
-	// A remote tab's agent files live on its host: no native app here can open or reveal them.
-	const remoteTab = useFocusedTabDevice() !== undefined;
-	if (!entry.source) return null;
-	const editable = Boolean(entry.scope && entry.filePath);
-	const onDisk = Boolean(
-		!remoteTab && entry.filePath && !entry.filePath.startsWith("embedded:") && entry.source !== "bundled",
-	);
-	const item = (id: DefinitionAction, label: string, icon: ContextMenuItem["icon"], danger?: boolean) => ({
-		id,
-		label,
-		icon,
-		danger,
-		onSelect: () => onAction(id, entry),
-	});
-	const items: ContextMenuItem[] = [
-		...(editable ? [item("edit", t("agentStudio.row.edit"), Pencil)] : []),
-		item("duplicate", entry.scope ? t("agentStudio.row.duplicate") : t("agentStudio.row.customizeCopy"), Copy),
-		...(onDisk
-			? [
-					item("open", t("agentStudio.file.open"), ExternalLink),
-					item("reveal", t("agentStudio.file.reveal"), FolderOpen),
-				]
-			: []),
-		...(editable ? [item("delete", t("agentStudio.row.delete"), Trash2, true)] : []),
-	];
-	return (
-		<MenuButton
-			align="end"
-			icon={<MoreHorizontal />}
-			items={items}
-			label={t("agentStudio.row.menu", { name: entry.name })}
-			size="sm"
-			variant="ghost"
-		/>
-	);
+interface RowHandlers {
+	toggle: (name: string, disabled: boolean) => void;
+	beginEdit: (name: string) => void;
+	cancelEdit: () => void;
+	saveModel: (name: string, raw: string) => void;
+	setPrewalk: (name: string, next: PrewalkState) => void;
+	offerUpdate: (entry: DefinitionEntry) => void;
+	action: (action: DefinitionAction, entry: DefinitionEntry) => void;
 }
 
-/** `<name>-copy`, `<name>-copy-2`, … — the first name no discovered agent uses. */
-function copyName(name: string, taken: readonly string[]): string {
-	const used = new Set(taken.map(entry => entry.toLowerCase()));
-	for (let index = 1; ; index++) {
-		const candidate = index === 1 ? `${name}-copy` : `${name}-copy-${index}`;
-		if (!used.has(candidate.toLowerCase())) return candidate;
-	}
-}
-
-const DefinitionRow = memo(function DefinitionRow({
-	entry,
-	state,
-	busy,
-	editing,
-	onToggle,
-	onBeginModelEdit,
-	onCancelModelEdit,
-	onSaveModel,
-	onSetPrewalk,
-	onOfferUpdate,
-	onAction,
-}: {
+const DefinitionRow = memo(function DefinitionRow(p: {
 	entry: DefinitionEntry;
 	state: AgentSettingsState;
 	busy: boolean;
 	editing: boolean;
-	onToggle: (name: string, disabled: boolean) => void;
-	onBeginModelEdit: (name: string) => void;
-	onCancelModelEdit: () => void;
-	onSaveModel: (name: string, raw: string) => void;
-	onSetPrewalk: (name: string, next: PrewalkState) => void;
-	onOfferUpdate: (entry: DefinitionEntry) => void;
-	onAction: (action: DefinitionAction, entry: DefinitionEntry) => void;
+	handlers: RowHandlers;
 }) {
+	const { entry, state, busy, editing, handlers } = p;
 	const t = useT();
+	const remoteTab = useFocusedTabDevice() !== undefined;
 	const [draft, setDraft] = useState("");
 	const disabled = state.disabledAgents.includes(entry.name);
 	const override = state.modelOverrides[entry.name]?.trim() || undefined;
 	const prewalk = prewalkStateOf(state.prewalkOverrides, entry.name);
 	const offer = templateModelOffer(entry);
 
-	// Seed the draft when this row enters edit mode.
 	useEffect(() => {
 		if (editing) setDraft(override ?? "");
 	}, [editing, override]);
+
+	const editable = Boolean(entry.scope && entry.filePath);
+	const onDisk = Boolean(
+		!remoteTab && entry.filePath && !entry.filePath.startsWith("embedded:") && entry.source !== "bundled",
+	);
+	const menuSpecs: Array<false | [DefinitionAction, string, ContextMenuItem["icon"], boolean?]> = entry.source
+		? [
+				editable && ["edit", t("agentStudio.row.edit"), Pencil],
+				["duplicate", t(entry.scope ? "agentStudio.row.duplicate" : "agentStudio.row.customizeCopy"), Copy],
+				onDisk && ["open", t("agentStudio.file.open"), ExternalLink],
+				onDisk && ["reveal", t("agentStudio.file.reveal"), FolderOpen],
+				editable && ["delete", t("agentStudio.row.delete"), Trash2, true],
+			]
+		: [];
+	const menuItems: ContextMenuItem[] = menuSpecs
+		.filter((s): s is [DefinitionAction, string, ContextMenuItem["icon"], boolean?] => Boolean(s))
+		.map(([id, label, icon, danger]) => ({ id, label, icon, danger, onSelect: () => handlers.action(id, entry) }));
 
 	return (
 		<li className="flex flex-col gap-2.5 py-2.5 agent-definition-row">
@@ -267,9 +502,18 @@ const DefinitionRow = memo(function DefinitionRow({
 					checked={!disabled}
 					disabled={busy}
 					label={t("agents.defs.enableAgent", { name: entry.name })}
-					onCheckedChange={enabled => onToggle(entry.name, !enabled)}
+					onCheckedChange={en => handlers.toggle(entry.name, !en)}
 				/>
-				<DefinitionMenu entry={entry} onAction={onAction} />
+				{menuItems.length > 0 && (
+					<MenuButton
+						align="end"
+						icon={<MoreHorizontal />}
+						items={menuItems}
+						label={t("agentStudio.row.menu", { name: entry.name })}
+						size="sm"
+						variant="ghost"
+					/>
+				)}
 			</div>
 			<div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-sc-sm">
 				<div className="flex min-w-0 items-center gap-2">
@@ -283,31 +527,25 @@ const DefinitionRow = memo(function DefinitionRow({
 								controlSize="sm"
 								disabled={busy}
 								mono
-								onChange={event => setDraft(event.target.value)}
-								onKeyDown={event => {
-									if (isImeKeyEvent(event)) return;
-									if (event.key === "Enter") onSaveModel(entry.name, draft);
-									else if (event.key === "Escape") {
-										// The edit owns Escape; the page must not close under it.
-										event.preventDefault();
-										event.stopPropagation();
-										onCancelModelEdit();
+								onChange={e => setDraft(e.target.value)}
+								onKeyDown={e => {
+									if (isImeKeyEvent(e)) return;
+									if (e.key === "Enter") handlers.saveModel(entry.name, draft);
+									else if (e.key === "Escape") {
+										e.preventDefault();
+										e.stopPropagation();
+										handlers.cancelEdit();
 									}
 								}}
 								placeholder={t("agentHub.defs.modelPlaceholder")}
 								value={draft}
 							/>
-							<Button
-								disabled={busy}
-								onClick={() => onSaveModel(entry.name, draft)}
-								size="sm"
-								variant="secondary"
-							>
+							<ActionButton disabled={busy} onClick={() => handlers.saveModel(entry.name, draft)}>
 								{t("common.save")}
-							</Button>
-							<Button disabled={busy} onClick={onCancelModelEdit} size="sm" variant="ghost">
+							</ActionButton>
+							<ActionButton disabled={busy} onClick={handlers.cancelEdit} variant="ghost">
 								{t("common.cancel")}
-							</Button>
+							</ActionButton>
 						</>
 					) : (
 						<>
@@ -316,9 +554,9 @@ const DefinitionRow = memo(function DefinitionRow({
 							>
 								{override ?? t("agentHub.defs.modelSession")}
 							</span>
-							<Button disabled={busy} onClick={() => onBeginModelEdit(entry.name)} size="sm" variant="ghost">
+							<ActionButton disabled={busy} onClick={() => handlers.beginEdit(entry.name)} variant="ghost">
 								{t("agentHub.defs.modelEdit")}
-							</Button>
+							</ActionButton>
 						</>
 					)}
 				</div>
@@ -328,8 +566,8 @@ const DefinitionRow = memo(function DefinitionRow({
 						aria-label={t("agentHub.defs.prewalkLabel")}
 						controlSize="sm"
 						disabled={busy}
-						onChange={event => onSetPrewalk(entry.name, event.target.value as PrewalkState)}
-						options={PREWALK_STATES.map(value => ({ value, label: t(`agentHub.defs.prewalk.${value}`) }))}
+						onChange={e => handlers.setPrewalk(entry.name, e.target.value as PrewalkState)}
+						options={tOptions(t, "agentHub.defs.prewalk", PREWALK_STATES)}
 						value={prewalk}
 					/>
 				</div>
@@ -337,18 +575,15 @@ const DefinitionRow = memo(function DefinitionRow({
 			{offer && (
 				<div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sc-sm text-(--sc-text-muted)">
 					<span>{t(offer.legacy ? "agentHub.defs.roleModel.hint" : "agentHub.defs.roleModel.hintEdited")}</span>
-					<Button disabled={busy} onClick={() => onOfferUpdate(entry)} size="sm" variant="secondary">
+					<ActionButton disabled={busy} onClick={() => handlers.offerUpdate(entry)}>
 						{t("agentHub.defs.roleModel.update")}
-					</Button>
+					</ActionButton>
 				</div>
 			)}
 			<DefinitionDetails entry={entry} override={override} prewalk={prewalk} />
 		</li>
 	);
 });
-
-type SourceFilter = "all" | RpcAgentDefinitionInfo["source"];
-const SOURCE_FILTERS: readonly SourceFilter[] = ["all", "project", "user", "bundled"];
 
 export function AgentDefinitions() {
 	const tabRpc = useTabRpc();
@@ -358,20 +593,23 @@ export function AgentDefinitions() {
 	const [query, setQuery] = useState("");
 	const [sourceFilter, setSourceFilter] = useState<SourceFilter>("all");
 	const [editingName, setEditingName] = useState<string | null>(null);
+	const [editorTarget, setEditorTarget] = useState<AgentEditorTarget | null>(null);
+	const [galleryOpen, setGalleryOpen] = useState(false);
+	const [deleting, setDeleting] = useState<DefinitionEntry | null>(null);
+	const [modelUpdate, setModelUpdate] = useState<ModelUpdateTarget | null>(null);
+	const { busy: actionBusy, run } = useAction<"delete">();
 
-	// Every definition discovered for the workspace, plus settings-only and
-	// live-session names in case a definition was removed.
 	const entries = useMemo(() => {
 		const state = rpc.state;
 		const byName = new Map<string, DefinitionEntry>();
 		if (state) {
-			for (const definition of state.definitions) byName.set(definition.name, definition);
-			const settingsNames = [
+			for (const def of state.definitions) byName.set(def.name, def);
+			for (const name of [
 				...state.disabledAgents,
 				...Object.keys(state.modelOverrides),
 				...Object.keys(state.prewalkOverrides),
-			];
-			for (const name of settingsNames) if (!byName.has(name)) byName.set(name, { name });
+			])
+				if (!byName.has(name)) byName.set(name, { name });
 		}
 		for (const sub of subagents.values()) {
 			const existing = byName.get(sub.agent);
@@ -383,211 +621,149 @@ export function AgentDefinitions() {
 
 	const sourceCounts = useMemo(() => {
 		const counts: Record<SourceFilter, number> = { all: entries.length, project: 0, user: 0, bundled: 0 };
-		for (const entry of entries) {
-			if (entry.source && entry.source in counts) counts[entry.source as RpcAgentDefinitionInfo["source"]]++;
-		}
+		for (const e of entries)
+			if (e.source && e.source in counts) counts[e.source as RpcAgentDefinitionInfo["source"]]++;
 		return counts;
 	}, [entries]);
 
 	const filtered = useMemo(() => {
 		const q = query.trim().toLowerCase();
-		return entries.filter(entry => {
-			if (sourceFilter !== "all" && entry.source !== sourceFilter) return false;
-			return !q || entry.name.toLowerCase().includes(q) || entry.description?.toLowerCase().includes(q);
-		});
+		return entries.filter(
+			e =>
+				(sourceFilter === "all" || e.source === sourceFilter) &&
+				(!q || e.name.toLowerCase().includes(q) || e.description?.toLowerCase().includes(q)),
+		);
 	}, [entries, query, sourceFilter]);
 
-	const toggleAgent = useCallback(
-		(name: string, disabled: boolean) => {
-			const state = rpc.state;
-			if (!state) return;
-			const next = new Set(state.disabledAgents);
-			if (disabled) next.add(name);
-			else next.delete(name);
-			const disabledAgents = [...next].sort((a, b) => a.localeCompare(b));
-			void rpc.mutate({ ...state, disabledAgents }, () => tabRpc.setSetting("task.disabledAgents", disabledAgents));
-		},
-		[rpc, tabRpc.setSetting],
-	);
-
-	const saveModel = useCallback(
-		(name: string, raw: string) => {
-			const state = rpc.state;
-			if (!state) return;
-			const value = raw.trim();
-			const modelOverrides = { ...state.modelOverrides };
-			if (value) modelOverrides[name] = value;
-			else delete modelOverrides[name];
-			setEditingName(null);
-			void rpc.mutate({ ...state, modelOverrides }, () =>
-				tabRpc.setSetting("task.agentModelOverrides", modelOverrides),
-			);
-		},
-		[rpc, tabRpc.setSetting],
-	);
-
-	const setPrewalk = useCallback(
-		(name: string, next: PrewalkState) => {
-			const state = rpc.state;
-			if (!state) return;
-			const prewalkOverrides = { ...state.prewalkOverrides };
-			if (next === "default") delete prewalkOverrides[name];
-			else prewalkOverrides[name] = next;
-			void rpc.mutate({ ...state, prewalkOverrides }, () =>
-				tabRpc.setSetting("task.agentPrewalk", prewalkOverrides),
-			);
-		},
-		[rpc, tabRpc.setSetting],
-	);
-
-	const [editorTarget, setEditorTarget] = useState<AgentEditorTarget | null>(null);
-	const [galleryOpen, setGalleryOpen] = useState(false);
-	const [deleting, setDeleting] = useState<DefinitionEntry | null>(null);
-	const [deleteBusy, setDeleteBusy] = useState(false);
-	const definitions = rpc.state?.definitions ?? [];
-
-	const failed = useCallback(
-		(message: string) => toastError({ title: t("agentHub.actionFailed"), error: message }),
-		[t],
-	);
-
+	const failed = useCallback((error: unknown) => toastError({ title: t("agentHub.actionFailed"), error }), [t]);
 	const readFile = useCallback(
 		async (filePath: string): Promise<RpcAgentFileContent | null> => {
-			const response = await tabRpc.readAgentFile(filePath);
-			if (!response.success) {
-				failed(response.error);
+			const res = await tabRpc.readAgentFile(filePath);
+			if (!res.success) {
+				failed(res.error);
 				return null;
 			}
-			return response.data as RpcAgentFileContent;
+			return res.data as RpcAgentFileContent;
 		},
 		[tabRpc, failed],
 	);
 
-	const onAction = useCallback(
-		async (action: DefinitionAction, entry: DefinitionEntry) => {
-			const filePath = entry.filePath;
-			if (action === "open" || action === "reveal") {
-				if (filePath) await revealAgentFile(filePath, action, t("agentStudio.file.openFailed"));
-				return;
-			}
-			if (action === "delete") {
-				setDeleting(entry);
-				return;
-			}
-			if (action === "edit" && filePath) {
-				const file = await readFile(filePath);
+	const handlers = useMemo<RowHandlers>(() => {
+		const patch = <K extends keyof AgentSettingsState>(key: K, setting: string, value: AgentSettingsState[K]) => {
+			if (rpc.state) void rpc.mutate({ ...rpc.state, [key]: value }, () => tabRpc.setSetting(setting, value));
+		};
+		const patchMap = (key: "modelOverrides" | "prewalkOverrides", setting: string, name: string, value?: string) => {
+			if (!rpc.state) return;
+			const next = { ...rpc.state[key] };
+			if (value) next[name] = value;
+			else delete next[name];
+			patch(key, setting, next);
+		};
+		return {
+			toggle: (name, disabled) => {
+				if (!rpc.state) return;
+				const next = new Set(rpc.state.disabledAgents);
+				if (disabled) next.add(name);
+				else next.delete(name);
+				patch(
+					"disabledAgents",
+					"task.disabledAgents",
+					[...next].sort((a, b) => a.localeCompare(b)),
+				);
+			},
+			beginEdit: setEditingName,
+			cancelEdit: () => setEditingName(null),
+			saveModel: (name, raw) => {
+				setEditingName(null);
+				patchMap("modelOverrides", "task.agentModelOverrides", name, raw.trim() || undefined);
+			},
+			setPrewalk: (name, v) =>
+				patchMap("prewalkOverrides", "task.agentPrewalk", name, v === "default" ? undefined : v),
+			offerUpdate: async entry => {
+				if (!entry.filePath) return;
+				const file = await readFile(entry.filePath);
 				if (!file) return;
-				const draft = file.parsed
-					? draftFromFields(file.parsed.fields, file.parsed.body)
-					: { ...emptyAgentDraft(), name: entry.name, instructions: splitFrontmatter(file.content).body };
-				setEditorTarget({
-					mode: "edit",
-					draft,
+				const offer = templateModelOffer({
+					name: entry.name,
 					scope: file.scope,
-					original: file.content,
 					filePath: file.filePath,
-					parseError: file.parseError,
+					model: file.parsed?.fields.model,
 				});
-				return;
-			}
-			if (action !== "duplicate") return;
-			const taken = (rpc.state?.definitions ?? []).map(definition => definition.name);
-			if (entry.scope && filePath) {
-				// A copy of an editable file keeps its unknown keys and comments.
-				const file = await readFile(filePath);
-				if (!file) return;
-				if (!file.parsed) {
-					failed(file.parseError ?? t("agentHub.actionFailed"));
-					return;
+				if (!offer) return rpc.refresh();
+				const edit = replaceModelLine(file.content, offer.to);
+				if (!edit) return failed(t("agentHub.defs.roleModel.noLine", { name: entry.name }));
+				setModelUpdate({ name: entry.name, scope: file.scope, filePath: file.filePath, offer, edit });
+			},
+			action: async (action, entry) => {
+				const filePath = entry.filePath;
+				if (action === "open" || action === "reveal")
+					return filePath
+						? void (await revealAgentFile(filePath, action, t("agentStudio.file.openFailed")))
+						: undefined;
+				if (action === "delete") return setDeleting(entry);
+				if ((action === "edit" || (action === "duplicate" && entry.scope)) && filePath) {
+					const file = await readFile(filePath);
+					if (!file) return;
+					if (action === "duplicate" && !file.parsed) return failed(file.parseError ?? t("agentHub.actionFailed"));
+					const draft = file.parsed
+						? draftFromFields(file.parsed.fields, file.parsed.body)
+						: { ...emptyAgentDraft(), name: entry.name, instructions: splitFrontmatter(file.content).body };
+					if (action === "edit")
+						return setEditorTarget({
+							mode: "edit",
+							draft,
+							scope: file.scope,
+							original: file.content,
+							filePath: file.filePath,
+							parseError: file.parseError,
+						});
+					const taken = (rpc.state?.definitions ?? []).map(d => d.name);
+					return setEditorTarget({
+						mode: "create",
+						draft: { ...draft, name: copyName(draft.name || entry.name, taken) },
+						scope: file.scope,
+						original: file.content,
+					});
 				}
-				const draft = draftFromFields(file.parsed.fields, file.parsed.body);
-				setEditorTarget({
-					mode: "create",
-					draft: { ...draft, name: copyName(draft.name || entry.name, taken) },
-					scope: file.scope,
-					original: file.content,
-				});
-				return;
-			}
-			// Bundled and plugin agents: same name, so the copy overrides the original.
-			const response = await tabRpc.getAgentDefinition(entry.name);
-			if (!response.success) {
-				failed(response.error);
-				return;
-			}
-			const detail = response.data as RpcAgentDefinitionDetail;
-			const { systemPrompt, ...fields } = detail;
-			setEditorTarget({ mode: "create", draft: draftFromFields(fields, systemPrompt), scope: "user" });
-		},
-		[readFile, rpc.state, tabRpc, failed, t],
-	);
-
-	const [modelUpdate, setModelUpdate] = useState<AgentModelUpdateTarget | null>(null);
-
-	// The offer is recomputed from the file as it is now, so the diff is what a click writes.
-	const offerModelUpdate = useCallback(
-		async (entry: DefinitionEntry) => {
-			if (!entry.filePath) return;
-			const file = await readFile(entry.filePath);
-			if (!file) return;
-			const offer = templateModelOffer({
-				name: entry.name,
-				scope: file.scope,
-				filePath: file.filePath,
-				model: file.parsed?.fields.model,
-			});
-			if (!offer) {
-				rpc.refresh();
-				return;
-			}
-			const edit = replaceModelLine(file.content, offer.to);
-			if (!edit) {
-				failed(t("agentHub.defs.roleModel.noLine", { name: entry.name }));
-				return;
-			}
-			setModelUpdate({ name: entry.name, scope: file.scope, filePath: file.filePath, offer, edit });
-		},
-		[readFile, failed, rpc, t],
-	);
+				if (action !== "duplicate") return;
+				const res = await tabRpc.getAgentDefinition(entry.name);
+				if (!res.success) return failed(res.error);
+				const { systemPrompt, ...fields } = res.data as RpcAgentDefinitionDetail;
+				setEditorTarget({ mode: "create", draft: draftFromFields(fields, systemPrompt), scope: "user" });
+			},
+		};
+	}, [rpc, tabRpc, readFile, failed, t]);
 
 	const openNew = (draft: AgentDraft = emptyAgentDraft(), scope: AgentFileScope = "user") =>
 		setEditorTarget({ mode: "create", draft, scope });
 
-	const onSaved = (saved: { name: string; filePath: string }) => {
-		setEditorTarget(null);
-		toast({ variant: "success", title: t("agentStudio.save.saved", { name: saved.name }), message: saved.filePath });
-		rpc.refresh();
-	};
-
-	const confirmDelete = async () => {
-		const filePath = deleting?.filePath;
-		if (!deleting || !filePath) return;
-		setDeleteBusy(true);
-		try {
-			const response = await tabRpc.deleteAgentFile(filePath);
-			if (!response.success) failed(response.error);
-			else
-				toast({
-					variant: "success",
-					title: t("agentStudio.delete.done", { name: deleting.name }),
-					message: filePath,
-				});
-			setDeleting(null);
-			rpc.refresh();
-		} finally {
-			setDeleteBusy(false);
-		}
-	};
-
 	const loadedState = rpc.state;
+	const definitions = loadedState?.definitions ?? [];
 	const notConnected = !rpc.ready ? t("agentHub.notConnected") : undefined;
-	// No agent at all: the empty state carries the actions that make one, and no filter has anything to split.
 	const noAgents = Boolean(loadedState) && entries.length === 0;
-	const sourceTabs = SOURCE_FILTERS.filter(
-		source => source === "all" || source === sourceFilter || sourceCounts[source] > 0,
-	);
+	const sourceTabs = SOURCE_FILTERS.filter(s => s === "all" || s === sourceFilter || sourceCounts[s] > 0);
 	const showSources =
-		sourceFilter !== "all" || sourceTabs.some(source => source !== "all" && sourceCounts[source] < sourceCounts.all);
+		sourceFilter !== "all" || sourceTabs.some(s => s !== "all" && sourceCounts[s] < sourceCounts.all);
+	const authoringButtons = (primaryFirst: boolean, size?: "sm") => {
+		const common = { disabled: !rpc.ready, disabledReason: notConnected, size };
+		const create = (
+			<Button {...common} icon={<Plus />} key="new" onClick={() => openNew()} variant="primary">
+				{t("agentStudio.newAgent")}
+			</Button>
+		);
+		const templates = (
+			<Button
+				{...common}
+				icon={<LayoutTemplate />}
+				key="tpl"
+				onClick={() => setGalleryOpen(true)}
+				variant="secondary"
+			>
+				{t("agentStudio.templates")}
+			</Button>
+		);
+		return primaryFirst ? [create, templates] : [templates, create];
+	};
 
 	return (
 		<div className="flex flex-col gap-4">
@@ -600,49 +776,19 @@ export function AgentDefinitions() {
 					value={query}
 				/>
 				{showSources && (
-					<Tabs
-						activeId={sourceFilter}
+					<StateTabs
+						active={sourceFilter}
 						ariaLabel={t("agents.defs.sourceFilter")}
-						data-agent-sources
-						onChange={id => setSourceFilter(id as SourceFilter)}
-						tabs={sourceTabs.map(source => ({
-							id: source,
-							label: source === "all" ? t("agentHub.source.all") : t(`agentHub.source.${source}`),
-							badge: sourceCounts[source],
-						}))}
-						variant="segmented"
+						attrs={{ "data-agent-sources": true }}
+						badgeFor={s => sourceCounts[s]}
+						labelFor={s => t(`agentHub.source.${s}`)}
+						onChange={setSourceFilter}
+						values={sourceTabs}
 					/>
 				)}
 				<div className="ml-auto flex flex-wrap items-center gap-2">
-					<IconButton
-						disabled={!rpc.ready}
-						icon={<RefreshCw />}
-						label={notConnected ?? t("common.refresh")}
-						loading={rpc.loading}
-						onClick={rpc.refresh}
-					/>
-					{!noAgents && (
-						<>
-							<Button
-								disabled={!rpc.ready}
-								icon={<LayoutTemplate />}
-								onClick={() => setGalleryOpen(true)}
-								disabledReason={notConnected}
-								variant="secondary"
-							>
-								{t("agentStudio.templates")}
-							</Button>
-							<Button
-								disabled={!rpc.ready}
-								icon={<Plus />}
-								onClick={() => openNew()}
-								disabledReason={notConnected}
-								variant="primary"
-							>
-								{t("agentStudio.newAgent")}
-							</Button>
-						</>
-					)}
+					<RefreshButton disabled={!rpc.ready} label={notConnected} loading={rpc.loading} onClick={rpc.refresh} />
+					{!noAgents && authoringButtons(false)}
 				</div>
 			</div>
 
@@ -650,50 +796,18 @@ export function AgentDefinitions() {
 				rpc.loading || (!rpc.error && rpc.ready) ? (
 					<SkeletonRows className="py-4" label={t("common.loading")} widths={[52, 68, 44, 60, 50]} />
 				) : (
-					<EmptyState
-						actions={
-							<Button
-								disabled={!rpc.ready}
-								icon={<RefreshCw />}
-								onClick={rpc.refresh}
-								size="sm"
-								disabledReason={notConnected}
-								variant="secondary"
-							>
-								{t("common.retry")}
-							</Button>
-						}
-						description={<span role="alert">{rpc.error}</span>}
+					<ErrorEmpty
+						error={rpc.error}
 						icon={<Users />}
+						onRetry={rpc.refresh}
+						retryDisabled={!rpc.ready}
+						retryDisabledReason={notConnected}
 						title={t("agentHub.loadFailed")}
 					/>
 				)
 			) : noAgents ? (
 				<EmptyState
-					actions={
-						<>
-							<Button
-								disabled={!rpc.ready}
-								icon={<Plus />}
-								onClick={() => openNew()}
-								size="sm"
-								disabledReason={notConnected}
-								variant="primary"
-							>
-								{t("agentStudio.newAgent")}
-							</Button>
-							<Button
-								disabled={!rpc.ready}
-								icon={<LayoutTemplate />}
-								onClick={() => setGalleryOpen(true)}
-								size="sm"
-								disabledReason={notConnected}
-								variant="secondary"
-							>
-								{t("agentStudio.templates")}
-							</Button>
-						</>
-					}
+					actions={authoringButtons(true, "sm")}
 					description={t("agentHub.defs.emptyHint")}
 					icon={<Users />}
 					title={t("agentHub.defs.empty")}
@@ -701,16 +815,14 @@ export function AgentDefinitions() {
 			) : filtered.length === 0 ? (
 				<EmptyState
 					actions={
-						<Button
+						<ActionButton
 							onClick={() => {
 								setQuery("");
 								setSourceFilter("all");
 							}}
-							size="sm"
-							variant="secondary"
 						>
 							{t("agents.defs.clearFilters")}
-						</Button>
+						</ActionButton>
 					}
 					icon={<Users />}
 					title={t("agentHub.defs.empty")}
@@ -722,14 +834,8 @@ export function AgentDefinitions() {
 							busy={rpc.busy || !rpc.ready}
 							editing={editingName === entry.name}
 							entry={entry}
+							handlers={handlers}
 							key={entry.name}
-							onAction={onAction}
-							onBeginModelEdit={setEditingName}
-							onCancelModelEdit={() => setEditingName(null)}
-							onSaveModel={saveModel}
-							onSetPrewalk={setPrewalk}
-							onOfferUpdate={offerModelUpdate}
-							onToggle={toggleAgent}
 							state={loadedState}
 						/>
 					))}
@@ -739,14 +845,22 @@ export function AgentDefinitions() {
 			<AgentEditorSheet
 				definitions={definitions}
 				onClose={() => setEditorTarget(null)}
-				onSaved={onSaved}
+				onSaved={saved => {
+					setEditorTarget(null);
+					toast({
+						variant: "success",
+						title: t("agentStudio.save.saved", { name: saved.name }),
+						message: saved.filePath,
+					});
+					rpc.refresh();
+				}}
 				target={editorTarget}
 			/>
-			<AgentModelUpdateDialog onClose={() => setModelUpdate(null)} onDone={rpc.refresh} target={modelUpdate} />
-			<AgentTemplateGallery
+			<ModelUpdateDialog onClose={() => setModelUpdate(null)} onDone={rpc.refresh} target={modelUpdate} />
+			<TemplateGallery
 				definitions={definitions}
 				onClose={() => setGalleryOpen(false)}
-				onCustomize={(template: AgentTemplate, scope) => {
+				onCustomize={(template, scope) => {
 					setGalleryOpen(false);
 					openNew(templateDraft(template), scope);
 				}}
@@ -754,11 +868,23 @@ export function AgentDefinitions() {
 				open={galleryOpen}
 			/>
 			<ConfirmDialog
-				busy={deleteBusy}
+				busy={actionBusy === "delete"}
 				confirmLabel={t("agentStudio.row.delete")}
 				consequence={t("agentStudio.delete.warning")}
 				onCancel={() => setDeleting(null)}
-				onConfirm={() => void confirmDelete()}
+				onConfirm={() => {
+					const filePath = deleting?.filePath;
+					if (!deleting || !filePath) return;
+					const { name } = deleting;
+					void run("delete", async () => rpcOk(await tabRpc.deleteAgentFile(filePath)), {
+						errorTitle: t("agentHub.actionFailed"),
+						success: { title: t("agentStudio.delete.done", { name }), message: filePath },
+						onFinally: () => {
+							setDeleting(null);
+							rpc.refresh();
+						},
+					});
+				}}
 				open={deleting !== null}
 				title={t("agentStudio.delete.title", { name: deleting?.name ?? "" })}
 			>
