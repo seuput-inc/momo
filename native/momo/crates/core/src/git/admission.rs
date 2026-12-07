@@ -147,13 +147,18 @@ impl Permit {
                 result = &mut running => result,
             }
         };
-        let stopped = watch.stopped_for_disk();
+        let stopped_disk = watch.stopped_for_disk();
+        let stopped_memory = watch.stopped_for_memory();
         drop(watch);
         drop(scope);
         ended.wait().await;
-        if stopped {
+        if stopped_disk {
             Err(refused(
                 "Stopped worktree writes at the emergency disk threshold",
+            ))
+        } else if stopped_memory {
+            Err(refused(
+                "Stopped worktree work after sustained critical memory pressure",
             ))
         } else {
             result

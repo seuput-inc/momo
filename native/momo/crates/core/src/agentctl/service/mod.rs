@@ -1578,6 +1578,16 @@ pub(crate) fn instance(port: u64) -> Result<AgentControl, Fault> {
     })
 }
 
+#[cfg(test)]
+pub(crate) fn test_register(port: u64, control: AgentControl) {
+    lock(&INSTANCES).insert(port, control);
+}
+
+#[cfg(test)]
+pub(crate) fn test_unregister(port: u64) {
+    lock(&INSTANCES).remove(&port);
+}
+
 #[derive(Deserialize)]
 struct OpenParams {
     #[serde(default, rename = "hostTools")]
@@ -2092,6 +2102,35 @@ pub(crate) fn stopping_worker_tags() -> HashSet<String> {
         tags.extend(ctl.items().stopping_tags().map(str::to_owned));
     }
     tags
+}
+
+/// Number of active local worker/session lanes running on this host (minimum 1), used to divide build/memory budgets.
+pub(crate) fn active_host_workers() -> usize {
+    let controls: Vec<_> = lock(&INSTANCES).values().cloned().collect();
+    let mut active_tabs = HashSet::new();
+    for ctl in &controls {
+        let state = ctl.host.state();
+        for tab in &state.tabs {
+            if tab.viewing || tab.device.is_some() {
+                continue;
+            }
+            let running = tab.busy
+                || matches!(
+                    tab.status,
+                    types::TabStatus::Running | types::TabStatus::Starting
+                );
+            let unsettled_worker = tab.opened_by_session.is_some()
+                && tab.status.is_up()
+                && !ctl.dispatches_settled(&tab.tab_id, true);
+            if running || unsettled_worker {
+                active_tabs.insert(tab.tab_id.clone());
+            }
+        }
+    }
+    active_tabs
+        .len()
+        .max(crate::procs::live_cli::live_lane_count())
+        .max(1)
 }
 
 pub(crate) fn revoked_native_session(lane: &str, session: Option<&str>) -> bool {

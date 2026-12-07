@@ -17,4 +17,4 @@ mod watch;
 pub use sys::disk_space;
 #[cfg(windows)]
 pub use sys::windows_memory_pressure;
-pub use watch::Watch;
+pub use watch::{PauseControl, Watch};

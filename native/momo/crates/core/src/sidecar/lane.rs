@@ -3776,7 +3776,13 @@ impl Lane {
         }
         match (start, error) {
             (Some(mut start), None) => {
-                crate::agentctl::resources::limit_build_jobs(&mut start.env);
+                crate::agentctl::resources::limit_build_jobs_with_cli(
+                    &mut start.env,
+                    self.agent
+                        .control_env
+                        .get("MOMO_CLI_COMMAND")
+                        .map(String::as_str),
+                );
                 start.env.remove("MOMO_ITEM_WORK");
                 let mut proof = None;
                 let assignment = self.items_file.as_deref().and_then(|file| {
