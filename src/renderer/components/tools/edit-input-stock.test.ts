@@ -9,6 +9,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
+import { bunBin } from "../../../main/test-bun";
 import { editArgumentPaths, editInputSections } from "./edit-args";
 
 const stockModules = path.join(os.homedir(), ".bun/install/global/node_modules");
@@ -61,7 +62,7 @@ console.log("stock edit input assertions passed");
 `;
 			fs.writeFileSync(path.join(dir, "check.ts"), script);
 			expect(
-				execFileSync("bun", [path.join(dir, "check.ts")], {
+				execFileSync(bunBin(), [path.join(dir, "check.ts")], {
 					encoding: "utf8",
 					env: { ...process.env, PI_CODING_AGENT_DIR: dir },
 					timeout: 30_000,

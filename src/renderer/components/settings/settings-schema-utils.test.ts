@@ -1,10 +1,14 @@
-import { spawnSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { promisify } from "node:util";
 import { beforeAll, describe, expect, it } from "vitest";
+import { bunBin } from "../../../main/test-bun";
 import type { SettingEntry } from "../../../shared/rpc-types";
 import { conditionParent, isSettingVisible } from "./settings-schema-utils";
+
+const execFileAsync = promisify(execFile);
 
 const stockRoot = path.join(os.homedir(), ".bun/install/global/node_modules/@oh-my-pi/pi-coding-agent");
 // Gate on the exact modules evaluated below: a CI runner can carry the package
@@ -58,10 +62,12 @@ interface StockConditions {
 	results: Record<string, boolean[]>;
 }
 
-function stockConditions(): StockConditions {
-	// Stock reads Bun-native modules and its global settings instance; evaluate it in Bun.
-	const result = spawnSync(
-		"bun",
+async function stockConditions(): Promise<StockConditions> {
+	// Stock reads Bun-native modules and its global settings instance; evaluate it asynchronously in Bun so
+	// transpiling stock's config graph under Linux CI load neither blocks the Vitest worker thread nor trips the
+	// default 10 s hook timeout.
+	const { stdout } = await execFileAsync(
+		bunBin(),
 		[
 			"--eval",
 			`
@@ -69,41 +75,45 @@ function stockConditions(): StockConditions {
 		const os = await import("node:os");
 		const path = await import("node:path");
 		const root = ${JSON.stringify(stockRoot)};
-		const { Settings, resetSettingsForTest } = await import(root + "/src/config/settings.ts");
-		const { createSettingsHost } = await import(root + "/src/config/settings-ui.ts");
-		const { orderedSettings } = await import(root + "/src/config/all-settings.ts");
+		const [{ Settings, resetSettingsForTest }, { createSettingsHost }, { orderedSettings }] = await Promise.all([
+			import(root + "/src/config/settings.ts"),
+			import(root + "/src/config/settings-ui.ts"),
+			import(root + "/src/config/all-settings.ts"),
+		]);
 		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "omp-conditions-"));
-		const nameOf = new Map(orderedSettings().map(setting => [setting.id, setting.ui?.condition]));
-		const gates = new Map();
-		for (const entry of createSettingsHost().entries) {
-			const name = nameOf.get(entry.path);
-			if (name && entry.condition && !gates.has(name)) gates.set(name, entry.condition);
-		}
-		const results = {};
-		for (const [name, cases] of Object.entries(${JSON.stringify(CASES)})) {
-			results[name] = [];
-			for (const overrides of cases) {
-				resetSettingsForTest();
-				await Settings.init({ inMemory: true, agentDir: dir, cwd: dir, overrides });
-				results[name].push(gates.get(name)?.() ?? null);
+		try {
+			const nameOf = new Map(orderedSettings().map(setting => [setting.id, setting.ui?.condition]));
+			const gates = new Map();
+			for (const entry of createSettingsHost().entries) {
+				const name = nameOf.get(entry.path);
+				if (name && entry.condition && !gates.has(name)) gates.set(name, entry.condition);
 			}
+			const results = {};
+			for (const [name, cases] of Object.entries(${JSON.stringify(CASES)})) {
+				results[name] = [];
+				for (const overrides of cases) {
+					resetSettingsForTest();
+					await Settings.init({ inMemory: true, agentDir: dir, cwd: dir, overrides });
+					results[name].push(gates.get(name)?.() ?? null);
+				}
+			}
+			console.log(JSON.stringify({ names: [...gates.keys()], results }));
+		} finally {
+			fs.rmSync(dir, { recursive: true, force: true });
 		}
-		fs.rmSync(dir, { recursive: true, force: true });
-		console.log(JSON.stringify({ names: [...gates.keys()], results }));
 	`,
 		],
-		{ encoding: "utf8" },
+		{ encoding: "utf8", timeout: 55_000, maxBuffer: 4 * 1024 * 1024 },
 	);
-	if (result.status !== 0) throw new Error(result.stderr);
-	return JSON.parse(result.stdout) as StockConditions;
+	return JSON.parse(stdout) as StockConditions;
 }
 
 describe.skipIf(!stockAvailable)("settings condition gates against installed stock", () => {
 	// A skipped describe still runs its body while collecting; only hooks and tests are skipped.
 	let stock: StockConditions = { names: [], results: {} };
-	beforeAll(() => {
-		stock = stockConditions();
-	});
+	beforeAll(async () => {
+		stock = await stockConditions();
+	}, 60_000);
 
 	it("covers every stock condition as a settings-backed gate or a host gate", () => {
 		expect(stock.names.filter(name => !HOST_GATES.includes(name) && !UNLISTED_GATES.includes(name)).sort()).toEqual(
