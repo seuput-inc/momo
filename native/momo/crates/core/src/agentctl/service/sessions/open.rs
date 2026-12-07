@@ -471,22 +471,24 @@ impl AgentControl {
             RequiredCapabilities::none()
         };
         let runs_on = device.clone().unwrap_or_else(|| caller.device.clone());
-        let specialist = args.model.as_deref().and_then(orchestration_role);
-        let worker_route = (session_path.is_none()
-            && (specialist.is_some() || args.model.as_deref().is_none_or(str::is_empty)))
-        .then(|| {
-            let slot = specialist.map_or(0, |role| {
-                let mut mem = self.mem();
-                let next = mem
-                    .role_slots
-                    .entry((runs_on.clone(), role.to_owned()))
-                    .or_default();
-                let slot = *next;
-                *next = next.wrapping_add(1);
-                slot
-            });
+        // A new session's role pool: the role `model` names, and the `worker` role when it names none, so an open that
+        // leaves `model` out spreads across Settings › Orchestration's worker pool, round robin per computer and role.
+        // Main runs an empty pool on the caller's live model and effort (`workerSelection`). A `provider/id`, a model
+        // id or a stock role opens no pool, and a reopen keeps the model it saved.
+        let specialist = match args.model.as_deref().filter(|model| !model.is_empty()) {
+            Some(model) => orchestration_role(model),
+            None => Some("worker"),
+        };
+        let worker_route = specialist.filter(|_| session_path.is_none()).map(|role| {
+            let mut mem = self.mem();
+            let next = mem
+                .role_slots
+                .entry((runs_on.clone(), role.to_owned()))
+                .or_default();
+            let slot = *next;
+            *next = next.wrapping_add(1);
             super::super::types::WorkerRoute {
-                role: specialist.map(str::to_owned),
+                role: Some(role.to_owned()),
                 slot,
             }
         });
@@ -1395,11 +1397,21 @@ impl AgentControl {
             return fail("Give each worker its own item in sessions[].");
         }
         let mut items = sessions.unwrap_or_else(|| vec![single]);
-        // From a bot's chat: an open names the item it works on, and inherits the chat's live selection unless it names a model.
+        // From a bot's chat: an open names the item it works on. One that names no model goes to the worker pool like any
+        // open (`open_one`), and runs on the chat's live selection only while that pool is empty.
         let bot = self
             .bot_of_folder(&caller.cwd)
             .filter(|_| caller.device.is_none());
         let outside = self.host.state().outside_caller(&caller.tab_id).is_some();
+        // A caller outside Momo has no live selection: the bot's own model stands in for it, never for this computer's
+        // worker pool.
+        let worker_pool = outside
+            && bot.is_some()
+            && self.bots().profile().is_some_and(|profile| {
+                has_worker_pool(
+                    &crate::accounts::AccountRegistry::load_orchestration_readonly(profile),
+                )
+            });
         let mut addressed = std::collections::HashSet::new();
         for item in &mut items {
             if let Some(key) = item.item.as_deref() {
@@ -1421,7 +1433,11 @@ impl AgentControl {
                 }
                 item.item = Some(found.id.clone());
             }
-            if outside && item.reopen.is_none() && item.model.as_deref().is_none_or(str::is_empty) {
+            if outside
+                && item.reopen.is_none()
+                && item.model.as_deref().is_none_or(str::is_empty)
+                && !(worker_pool && item.device.is_none())
+            {
                 item.model = bot.as_ref().and_then(|bot| bot.model.clone());
             }
             if let Some(bot) = &bot
@@ -1632,6 +1648,16 @@ fn orchestration_role(model: &str) -> Option<&'static str> {
     ]
     .into_iter()
     .find(|role| role.eq_ignore_ascii_case(model))
+}
+
+/// Whether Settings › Orchestration gives the worker role a model pool (its model or an alternate); an empty one
+/// ("follow the current chat model") runs on the caller's selection.
+fn has_worker_pool(config: &crate::accounts::OrchestrationConfig) -> bool {
+    config.worker.is_some()
+        || config
+            .role_alternates
+            .get("worker")
+            .is_some_and(|alternates| !alternates.is_empty())
 }
 
 /// Whether a bot's open of `one` (from a chat in `bot_folder`) gets a worktree of its own (Orca's `bot-preamble.ts:74`,

@@ -1,21 +1,14 @@
 /**
- * The session checkout as the work surface reads it (#47/#48): its uncommitted changes and its range against the base,
- * read again whenever the checkout's fingerprint moves, polled while the window shows. The side panel's Work view
- * (`WorkSummaryPanel`) and the composer's work rail (`WorkRail`, while the panel is closed) share it; the Changes
- * view (`RepositoryChanges`) shares the fingerprint read and its period. A module of its own so the rail, which is on
- * the first screen, never pulls the panel's views in with it.
+ * The session checkout as the work surface reads it: uncommitted changes and base range,
+ * re-read whenever the checkout's fingerprint moves while the window is visible.
+ * Kept free of panel UI imports because `WorkRail` loads it on the first screen.
  */
 import { useEffect, useRef, useState } from "react";
 import type { RpcGitChanges, RpcGitCompare, RpcGitFingerprint } from "../../../shared/rpc-types";
 import type { TabRpc } from "../../lib/tab-rpc";
 
-/** How often the open list asks git again while the window is visible. */
 export const REPOSITORY_WATCH_MS = 3000;
 
-/**
- * The checkout's fingerprint, or null when git could not answer (a failed poll never forces a reload). `root`
- * is the worktree root this tab's last full read reported, so main skips asking git for it on every poll.
- */
 export async function readFingerprint(rpc: TabRpc, root: string | null): Promise<string | null> {
 	try {
 		const response = await rpc.getGitFingerprint(root ?? undefined);
@@ -26,72 +19,103 @@ export async function readFingerprint(rpc: TabRpc, root: string | null): Promise
 	}
 }
 
+/**
+ * Polls `getGitFingerprint` while the window is visible: clears its timer while `document.hidden`
+ * and checks immediately when visibility returns.
+ */
+export function useFingerprintWatch(
+	rpc: TabRpc,
+	getRoot: () => string | null,
+	onFingerprint: (fingerprint: string | null) => void | Promise<void>,
+	options?: { immediate?: boolean; onReset?: () => void },
+): void {
+	const refs = useRef({ getRoot, onFingerprint, onReset: options?.onReset });
+	refs.current = { getRoot, onFingerprint, onReset: options?.onReset };
+	const immediate = options?.immediate ?? false;
+	useEffect(() => {
+		let active = true;
+		let reading = false;
+		let timer: number | undefined;
+		refs.current.onReset?.();
+		const check = async () => {
+			if (document.hidden || reading) return;
+			reading = true;
+			try {
+				const fp = await readFingerprint(rpc, refs.current.getRoot());
+				if (active) await refs.current.onFingerprint(fp);
+			} finally {
+				reading = false;
+			}
+		};
+		const sync = () => {
+			if (document.hidden) {
+				window.clearInterval(timer);
+				timer = undefined;
+				return;
+			}
+			timer ??= window.setInterval(() => void check(), REPOSITORY_WATCH_MS);
+			void check();
+		};
+		if (!document.hidden) {
+			if (immediate) void check();
+			timer = window.setInterval(() => void check(), REPOSITORY_WATCH_MS);
+		}
+		document.addEventListener("visibilitychange", sync);
+		return () => {
+			active = false;
+			window.clearInterval(timer);
+			document.removeEventListener("visibilitychange", sync);
+		};
+	}, [rpc, immediate]);
+}
+
 export interface Repository {
 	changes: RpcGitChanges | null;
 	compare: RpcGitCompare | null;
 }
 
-/** The checkout's uncommitted changes and its range against the base, read again whenever its fingerprint moves. */
 export function useRepository(rpc: TabRpc): Repository {
 	const [repository, setRepository] = useState<Repository>({ changes: null, compare: null });
-	const fingerprint = useRef<string | null>(null);
-	const root = useRef<string | null>(null);
-	useEffect(() => {
-		let active = true;
-		let reading = false;
-		fingerprint.current = null;
-		root.current = null;
-		setRepository({ changes: null, compare: null });
-		const read = async () => {
-			if (reading || document.hidden) return;
-			reading = true;
-			try {
-				const next = await readFingerprint(rpc, root.current);
-				if (!active || (next !== null && next === fingerprint.current)) return;
-				// A read that fails (or a client without it) leaves that half empty, never a rejection; a folder that is no
-				// repository has no range to ask for.
-				const changes = await Promise.resolve()
-					.then(() => rpc.getGitChanges())
-					.catch(() => null);
-				const isRepo = changes?.success === true && (changes.data as RpcGitChanges | undefined)?.isRepo === true;
-				const compare = isRepo
-					? await Promise.resolve()
-							.then(() => rpc.command({ type: "get_git_compare" }))
-							.catch(() => null)
-					: null;
-				if (!active) return;
-				fingerprint.current = next;
-				const changesData = changes?.success ? (changes.data as RpcGitChanges) : null;
-				root.current = changesData?.root ?? null;
-				setRepository({
-					changes: changesData,
-					compare: compare?.success ? ((compare.data as RpcGitCompare | null) ?? null) : null,
-				});
-			} finally {
-				reading = false;
-			}
-		};
-		void read();
-		const timer = window.setInterval(() => void read(), REPOSITORY_WATCH_MS);
-		const onVisible = () => void read();
-		document.addEventListener("visibilitychange", onVisible);
-		return () => {
-			active = false;
-			window.clearInterval(timer);
-			document.removeEventListener("visibilitychange", onVisible);
-		};
-	}, [rpc]);
+	const state = useRef<{ fingerprint: string | null; root: string | null; seq: number }>({
+		fingerprint: null,
+		root: null,
+		seq: 0,
+	});
+	useFingerprintWatch(
+		rpc,
+		() => state.current.root,
+		async next => {
+			if (next !== null && next === state.current.fingerprint) return;
+			const seq = state.current.seq;
+			const changes = await Promise.resolve()
+				.then(() => rpc.getGitChanges())
+				.catch(() => null);
+			const changesData = changes?.success ? (changes.data as RpcGitChanges) : null;
+			const compare = changesData?.isRepo
+				? await Promise.resolve()
+						.then(() => rpc.command({ type: "get_git_compare" }))
+						.catch(() => null)
+				: null;
+			if (seq !== state.current.seq) return;
+			state.current.fingerprint = next;
+			state.current.root = changesData?.root ?? null;
+			setRepository({
+				changes: changesData,
+				compare: compare?.success ? ((compare.data as RpcGitCompare | null) ?? null) : null,
+			});
+		},
+		{
+			immediate: true,
+			onReset: () => {
+				state.current = { fingerprint: null, root: null, seq: state.current.seq + 1 };
+				setRepository({ changes: null, compare: null });
+			},
+		},
+	);
 	return repository;
 }
 
-/** The files a checkout changed (against its base, else uncommitted) and their added and removed lines. */
-export function repositoryDiff(repository: Repository): {
-	files: number;
-	added: number;
-	removed: number;
-	capped: boolean;
-} {
-	const { changes, compare } = repository;
+export function repositoryDiff({ changes, compare }: Repository) {
 	const files = compare?.files ?? changes?.files ?? [];
 	return {
 		files: files.length,

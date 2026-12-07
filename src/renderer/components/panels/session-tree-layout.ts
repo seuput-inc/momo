@@ -1,18 +1,11 @@
 /**
  * Session tree layout: hand-rolled layered tidy-tree (depth rows top→bottom,
- * parents centered horizontally on their children) — no graph dependency.
- * Pure data + geometry only: the panel applies cosmetic drag offsets,
- * viewport culling, and pan/zoom at render time.
- *
- * Data source is the `get_session_tree` RPC (nodes carry parentId, role,
- * timestamp, active-branch and leaf markers).
+ * parents centered horizontally on their children) for `get_session_tree`.
  */
 
-/** Synthetic node anchoring every root (or unresolved-parent) message. */
 export const SESSION_ROOT_ID = "__session_root__";
-
 export const TREE_NODE_WIDTH = 232;
-/** Fits the head row and two preview lines up to an 18 px reading size, so a clamped preview ends on a whole line. */
+/** Fits the head row and two preview lines up to an 18 px reading size. */
 export const TREE_NODE_HEIGHT = 88;
 export const TREE_ROOT_HEIGHT = 30;
 const TREE_GAP_X = 28;
@@ -21,21 +14,17 @@ const TREE_PAD = 20;
 
 export type SessionTreeRole = "user" | "assistant" | "system";
 
-/** Wire shape of one node in the `get_session_tree` RPC result. */
 export interface SessionTreeEntry {
 	entryId: string;
-	/** Nearest ancestor that is itself present in the tree array; null for the first message. */
 	parentId: string | null;
 	role: SessionTreeRole;
 	textPreview: string;
-	/** Epoch ms; 0 when unknown (flat-chain fallback). */
 	timestamp: number;
 	label?: string;
 	onActiveBranch: boolean;
 	isLeaf: boolean;
 }
 
-/** Wire shape of the `get_session_tree` RPC result data. */
 export interface SessionTreeResult {
 	tree: SessionTreeEntry[];
 	activeLeafId: string | null;
@@ -43,7 +32,6 @@ export interface SessionTreeResult {
 
 export interface SessionTreeLayoutNode {
 	id: string;
-	/** Null only for the synthetic session-start node. */
 	entry: SessionTreeEntry | null;
 	depth: number;
 	x: number;
@@ -61,33 +49,20 @@ export interface SessionTreeLayout {
 	edges: SessionTreeLayoutEdge[];
 	width: number;
 	height: number;
-	/** Entries with more than one child (real fork points). */
 	forkCount: number;
-	/** Non-root node count. */
 	nodeCount: number;
 }
 
-/**
- * Layered tidy-tree layout: depth rows top→bottom, siblings in wire order
- * left→right, parents centered on children. Every entry hangs off the
- * synthetic session-start node unless its `parentId` resolves to another
- * entry, so the result is always a single tree.
- */
+/** Layered tidy-tree layout using explicit stacks so arbitrarily deep chains never overflow the call stack. */
 export function buildSessionTreeLayout(entries: SessionTreeEntry[]): SessionTreeLayout {
-	const byId = new Map<string, SessionTreeEntry>();
-	for (const entry of entries) byId.set(entry.entryId, entry);
-
+	const byId = new Map(entries.map(entry => [entry.entryId, entry]));
 	const parentOf = new Map<string, string>();
 	for (const entry of entries) {
-		const parent = entry.parentId;
-		parentOf.set(
-			entry.entryId,
-			parent !== null && parent !== entry.entryId && byId.has(parent) ? parent : SESSION_ROOT_ID,
-		);
+		const p = entry.parentId;
+		parentOf.set(entry.entryId, p !== null && p !== entry.entryId && byId.has(p) ? p : SESSION_ROOT_ID);
 	}
 
-	// A parent cycle re-attaches the node that closes it to the root: walk up once per chain, marking as we go, so
-	// the pass stays linear on a long unbranched session (one walk per entry was quadratic).
+	// Break any parent cycle in linear time by attaching the cycle-closing node to the synthetic root.
 	const settled = new Set<string>([SESSION_ROOT_ID]);
 	for (const entry of entries) {
 		const path: string[] = [];
@@ -95,7 +70,6 @@ export function buildSessionTreeLayout(entries: SessionTreeEntry[]): SessionTree
 		let cursor = entry.entryId;
 		while (!settled.has(cursor)) {
 			if (onPath.has(cursor)) {
-				// `cursor` closes a cycle: hang it off the root, which settles the whole path.
 				parentOf.set(cursor, SESSION_ROOT_ID);
 				break;
 			}
@@ -114,9 +88,6 @@ export function buildSessionTreeLayout(entries: SessionTreeEntry[]): SessionTree
 		else childrenOf.set(parent, [entry.entryId]);
 	}
 
-	// Depth top-down, then tidy columns bottom-up: leaves take successive x slots in wire order and internal nodes
-	// centre on their children. Both passes use an explicit stack: a session thousands of entries deep is one chain,
-	// and a recursive walk ran out of call stack on it (v0.36.1, a phone's "Maximum call stack size exceeded").
 	const depthOf = new Map<string, number>([[SESSION_ROOT_ID, 0]]);
 	const order: string[] = [];
 	const pending = [SESSION_ROOT_ID];
@@ -125,25 +96,20 @@ export function buildSessionTreeLayout(entries: SessionTreeEntry[]): SessionTree
 		order.push(id);
 		const kids = childrenOf.get(id) ?? [];
 		const depth = (depthOf.get(id) ?? 0) + 1;
-		// Reversed, so the first child is visited first and leaves are met in wire order.
-		for (let index = kids.length - 1; index >= 0; index--) {
-			const kid = kids[index] as string;
+		for (let i = kids.length - 1; i >= 0; i--) {
+			const kid = kids[i] as string;
 			depthOf.set(kid, depth);
 			pending.push(kid);
 		}
 	}
+
 	let leafCount = 0;
 	const slotOf = new Map<string, number>();
-	for (const id of order) {
-		if (!childrenOf.has(id)) slotOf.set(id, leafCount++);
-	}
-	for (let index = order.length - 1; index >= 0; index--) {
-		const id = order[index] as string;
+	for (const id of order) if (!childrenOf.has(id)) slotOf.set(id, leafCount++);
+	for (let i = order.length - 1; i >= 0; i--) {
+		const id = order[i] as string;
 		const kids = childrenOf.get(id);
-		if (!kids) continue;
-		const first = slotOf.get(kids[0] as string) ?? 0;
-		const last = slotOf.get(kids.at(-1) as string) ?? 0;
-		slotOf.set(id, (first + last) / 2);
+		if (kids) slotOf.set(id, ((slotOf.get(kids[0] as string) ?? 0) + (slotOf.get(kids.at(-1) as string) ?? 0)) / 2);
 	}
 
 	const colPitch = TREE_NODE_WIDTH + TREE_GAP_X;
@@ -157,6 +123,7 @@ export function buildSessionTreeLayout(entries: SessionTreeEntry[]): SessionTree
 			y: TREE_PAD,
 		},
 	];
+	const edges: SessionTreeLayoutEdge[] = [];
 	let maxDepth = 0;
 	let forkCount = 0;
 	for (const entry of entries) {
@@ -170,10 +137,6 @@ export function buildSessionTreeLayout(entries: SessionTreeEntry[]): SessionTree
 			x: TREE_PAD + (slotOf.get(entry.entryId) ?? 0) * colPitch,
 			y: TREE_PAD + depth * rowPitch,
 		});
-	}
-
-	const edges: SessionTreeLayoutEdge[] = [];
-	for (const entry of entries) {
 		const parentId = parentOf.get(entry.entryId) ?? SESSION_ROOT_ID;
 		edges.push({ id: `${parentId}->${entry.entryId}`, parentId, childId: entry.entryId });
 	}

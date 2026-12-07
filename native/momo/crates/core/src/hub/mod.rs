@@ -362,7 +362,7 @@ fn flush() {
                         id,
                         result: Ok(value),
                     } => serde_json::to_string(
-                        &serde_json::json!({"id": id, "ok": true, "result": value}),
+                        &serde_json::json!({"id": id, "ok": true, "result": value, "pushed": crate::pages::pushed()}),
                     ),
                     Line::Answer {
                         id,
@@ -370,6 +370,7 @@ fn flush() {
                     } => serde_json::to_string(&serde_json::json!({
                         "id": id,
                         "ok": false,
+                        "pushed": crate::pages::pushed(),
                         "error": ErrorBody { code: &fault.code, message: &fault.message },
                     })),
                 };

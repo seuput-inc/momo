@@ -1,12 +1,6 @@
 /**
- * The Changes panel's source-control row: branch picker, Pull (with the behind
- * count; a branch diverged from its upstream asks whether to merge or rebase,
- * with the commands shown to copy), Sync (fetch, then pull and push, or a leased
- * force push of a branch rebased after it was pushed) and Push or Publish (with
- * the ahead count), a menu for fetch, stash, pop and undo-last-commit, and the
- * banner of a merge, rebase, cherry-pick or revert that stopped (continue, skip a
- * commit, abort, review the conflicts here or ask this session's agent).
- * The list's own refresh sits in the toolbar above.
+ * The Changes panel's source-control row: branch picker, Pull/Sync/Push/Publish, overflow menu
+ * (fetch, stash, pop, undo-last-commit), and the stopped operation banner (merge/rebase/cherry-pick/revert).
  */
 import {
 	Archive,
@@ -20,7 +14,7 @@ import {
 	Sparkles,
 	Undo2,
 } from "lucide-react";
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 import { isConflictStatus } from "../../../../shared/git-status";
 import type { RpcGitChanges, RpcGitHead, RpcGitRemoteResult } from "../../../../shared/rpc-types";
 import { handToTab } from "../../../lib/composer-handoff";
@@ -29,12 +23,13 @@ import { useT } from "../../../lib/i18n";
 import type { TabRpc } from "../../../lib/tab-rpc";
 import { useRuntimeTabId } from "../../../stores/session-runtime-context";
 import { toastError } from "../../../stores/toast";
-import { Button, ConfirmDialog, CopyButton, InlineNotice, MenuButton, Modal } from "../../common";
+import { Button, CopyButton, InlineNotice, MenuButton, Modal } from "../../common";
+import { unwrapRpc } from "../panel-hooks";
+import { useConfirmDialog } from "../panel-primitives";
 import { BranchPicker } from "./BranchPicker";
 import type { NameRequest } from "./NameDialog";
 import type { ScmRunner } from "./use-scm-action";
 
-/** The commands a diverged Pull offers, as the person could type them (Orca `pull-policy-error-notice.tsx`). */
 const PULL_POLICIES = [
 	{ rebase: false, command: "git pull --no-rebase" },
 	{ rebase: true, command: "git pull --rebase" },
@@ -53,30 +48,31 @@ export function SourceControlBar({
 	conflicts: number;
 	runner: ScmRunner;
 	requestName: (request: NameRequest) => void;
-	/** Opens the conflict review of the stopped operation. */
 	onReview?: () => void;
 }) {
 	const t = useT();
 	const tabId = useRuntimeTabId();
-	const [confirm, setConfirm] = useState<"undo" | "abort" | null>(null);
 	const { busy, run } = runner;
-	// A Pull of a branch that diverged from its upstream asks how to join them first (FR30).
+	const { confirm, dialog: confirmDialog } = useConfirmDialog();
 	const [diverged, setDiverged] = useState(false);
-	const pull = (rebase?: boolean) =>
-		void run(
-			"pull",
-			{ type: "git_remote", action: "pull", ...(rebase === undefined ? {} : { rebase }) },
-			{ failure: t("scm.remote.pullFailed") },
+
+	const remote = (action: "pull" | "sync" | "push" | "fetch", extra?: { rebase?: boolean }, success?: string) =>
+		void run<RpcGitRemoteResult>(
+			action,
+			{ type: "git_remote", action, ...extra },
+			{ failure: t(`scm.remote.${action}Failed`), success },
 		);
+	const operation = (action: "continue" | "skip" | "abort") =>
+		void run(action, { type: "git_operation", action }, { failure: t(`scm.operation.${action}Failed`) });
+
 	const blocked = busy !== null || head.operation !== null;
 	const remoteReason = !head.hasRemote ? t("scm.remote.none") : !head.branch ? t("scm.remote.detached") : undefined;
-	const operationLabel = head.operation ? t(`scm.operation.${head.operation}`) : "";
-	// The conflicted paths are read when asked: the panel's list may be filtered by its search.
+	const remoteDisabled = blocked || remoteReason !== undefined;
+	const opLabel = head.operation ? t(`scm.operation.${head.operation}`) : "";
+
 	const resolveWithAgent = async (target: string) => {
 		try {
-			const response = await rpc.getGitChanges();
-			if (!response.success) throw new Error(response.error ?? t("rpc.failed"));
-			const changes = response.data as RpcGitChanges;
+			const changes = await unwrapRpc<RpcGitChanges>(rpc.getGitChanges(), t("rpc.failed"));
 			const files = changes.files.filter(file => isConflictStatus(file.status)).map(file => file.path);
 			handToTab(target, {
 				text: resolveConflictsPrompt({ operation: head.operation, files, cwd: changes.root ?? "" }),
@@ -86,87 +82,64 @@ export function SourceControlBar({
 			toastError({ title: t("fixWithAgent.failed"), error });
 		}
 	};
+
+	const remoteBtn = (
+		key: string,
+		icon: ReactNode,
+		labelKey: string,
+		title: string,
+		onClick: () => void,
+		extra?: { count?: number; disabled?: boolean },
+	) => (
+		<Button
+			disabled={remoteDisabled || extra?.disabled}
+			icon={icon}
+			loading={busy === key}
+			onClick={onClick}
+			size="sm"
+			title={remoteReason ?? title}
+			variant="ghost"
+		>
+			{t(labelKey)}
+			{extra?.count ? <span className="tabular-nums text-(--sc-text-muted)">{extra.count}</span> : null}
+		</Button>
+	);
+
 	return (
 		<>
 			<div className="flex flex-wrap items-center gap-1 border-b border-(--sc-line) px-2 py-1.5" data-scm-bar>
 				<BranchPicker branch={head.branch} disabled={blocked} requestName={requestName} rpc={rpc} runner={runner} />
 				<div data-scm-actions className="ml-auto flex shrink-0 items-center gap-0.5">
-					<Button
-						disabled={blocked || remoteReason !== undefined || !head.upstream}
-						icon={<ArrowDown />}
-						loading={busy === "pull"}
-						onClick={() => (head.ahead > 0 && head.behind > 0 ? setDiverged(true) : pull())}
-						size="sm"
-						title={
-							remoteReason ??
-							(head.upstream
-								? t("scm.remote.pullTitle", { upstream: head.upstream })
-								: t("scm.remote.noUpstream"))
-						}
-						variant="ghost"
-					>
-						{t("scm.remote.pull")}
-						{head.behind > 0 && <span className="tabular-nums text-(--sc-text-muted)">{head.behind}</span>}
-					</Button>
+					{remoteBtn(
+						"pull",
+						<ArrowDown />,
+						"scm.remote.pull",
+						head.upstream ? t("scm.remote.pullTitle", { upstream: head.upstream }) : t("scm.remote.noUpstream"),
+						() => (head.ahead > 0 && head.behind > 0 ? setDiverged(true) : remote("pull")),
+						{ count: head.behind, disabled: !head.upstream },
+					)}
 					{head.upstream ? (
 						<>
-							<Button
-								disabled={blocked || remoteReason !== undefined}
-								icon={<ArrowDownUp />}
-								loading={busy === "sync"}
-								onClick={() =>
-									void run(
-										"sync",
-										{ type: "git_remote", action: "sync" },
-										{ failure: t("scm.remote.syncFailed") },
-									)
-								}
-								size="sm"
-								title={remoteReason ?? t("scm.remote.syncTitle", { upstream: head.upstream })}
-								variant="ghost"
-							>
-								{t("scm.remote.sync")}
-							</Button>
-							<Button
-								disabled={blocked || remoteReason !== undefined}
-								icon={<ArrowUp />}
-								loading={busy === "push"}
-								onClick={() =>
-									void run(
-										"push",
-										{ type: "git_remote", action: "push" },
-										{ failure: t("scm.remote.pushFailed") },
-									)
-								}
-								size="sm"
-								title={remoteReason ?? t("scm.remote.pushTitle", { upstream: head.upstream })}
-								variant="ghost"
-							>
-								{t("scm.remote.push")}
-								{head.ahead > 0 && <span className="tabular-nums text-(--sc-text-muted)">{head.ahead}</span>}
-							</Button>
+							{remoteBtn(
+								"sync",
+								<ArrowDownUp />,
+								"scm.remote.sync",
+								t("scm.remote.syncTitle", { upstream: head.upstream }),
+								() => remote("sync"),
+							)}
+							{remoteBtn(
+								"push",
+								<ArrowUp />,
+								"scm.remote.push",
+								t("scm.remote.pushTitle", { upstream: head.upstream }),
+								() => remote("push"),
+								{ count: head.ahead },
+							)}
 						</>
 					) : (
-						<Button
-							disabled={blocked || remoteReason !== undefined}
-							icon={<CloudUpload />}
-							loading={busy === "push"}
-							onClick={() =>
-								void run<RpcGitRemoteResult>(
-									"push",
-									{ type: "git_remote", action: "push" },
-									{
-										failure: t("scm.remote.pushFailed"),
-										success: t("scm.remote.published", { branch: head.branch ?? "" }),
-									},
-								)
-							}
-							size="sm"
-							title={remoteReason ?? t("scm.remote.publishTitle")}
-							variant="ghost"
-						>
-							{t("scm.remote.publish")}
-						</Button>
+						remoteBtn("push", <CloudUpload />, "scm.remote.publish", t("scm.remote.publishTitle"), () =>
+							remote("push", undefined, t("scm.remote.published", { branch: head.branch ?? "" })),
+						)
 					)}
 					<MenuButton
 						align="end"
@@ -179,12 +152,7 @@ export function SourceControlBar({
 								icon: RefreshCcw,
 								disabled: !head.hasRemote || head.operation !== null,
 								disabledReason: head.hasRemote ? undefined : t("scm.remote.none"),
-								onSelect: () =>
-									void run(
-										"fetch",
-										{ type: "git_remote", action: "fetch" },
-										{ failure: t("scm.remote.fetchFailed") },
-									),
+								onSelect: () => remote("fetch"),
 							},
 							{
 								id: "stash",
@@ -220,7 +188,15 @@ export function SourceControlBar({
 								icon: Undo2,
 								disabled: head.operation !== null,
 								separatorBefore: true,
-								onSelect: () => setConfirm("undo"),
+								onSelect: () =>
+									confirm({
+										title: t("scm.undoCommitTitle"),
+										body: t("scm.undoCommitBody"),
+										consequence: head.upstream && head.ahead === 0 ? t("scm.undoCommitPushed") : undefined,
+										confirmLabel: t("scm.undoCommit"),
+										onConfirm: () =>
+											void run("undo", { type: "git_undo_commit" }, { failure: t("scm.undoCommitFailed") }),
+									}),
 							},
 						]}
 						label={t("scm.more")}
@@ -251,13 +227,7 @@ export function SourceControlBar({
 							<Button
 								disabled={busy !== null || conflicts > 0}
 								loading={busy === "continue"}
-								onClick={() =>
-									void run(
-										"continue",
-										{ type: "git_operation", action: "continue" },
-										{ failure: t("scm.operation.continueFailed") },
-									)
-								}
+								onClick={() => operation("continue")}
 								size="sm"
 								variant="secondary"
 							>
@@ -267,20 +237,26 @@ export function SourceControlBar({
 								<Button
 									disabled={busy !== null}
 									loading={busy === "skip"}
-									onClick={() =>
-										void run(
-											"skip",
-											{ type: "git_operation", action: "skip" },
-											{ failure: t("scm.operation.skipFailed") },
-										)
-									}
+									onClick={() => operation("skip")}
 									size="sm"
 									variant="ghost"
 								>
 									{t("scm.operation.skip")}
 								</Button>
 							)}
-							<Button disabled={busy !== null} onClick={() => setConfirm("abort")} size="sm" variant="ghost">
+							<Button
+								disabled={busy !== null}
+								onClick={() =>
+									confirm({
+										title: t("scm.operation.abortTitle", { operation: opLabel }),
+										body: t("scm.operation.abortBody", { operation: opLabel }),
+										confirmLabel: t("scm.operation.abort"),
+										onConfirm: () => operation("abort"),
+									})
+								}
+								size="sm"
+								variant="ghost"
+							>
 								{t("scm.operation.abort")}
 							</Button>
 						</div>
@@ -288,37 +264,11 @@ export function SourceControlBar({
 					className="px-3"
 					detail={conflicts > 0 ? t("scm.operation.conflicts", { count: conflicts }) : t("scm.operation.resolved")}
 					live
-					title={t("scm.operation.inProgress", { operation: operationLabel })}
+					title={t("scm.operation.inProgress", { operation: opLabel })}
 					tone={conflicts > 0 ? "warning" : "info"}
 				/>
 			)}
-			<ConfirmDialog
-				confirmLabel={confirm === "undo" ? t("scm.undoCommit") : t("scm.operation.abort")}
-				consequence={
-					confirm === "undo" && head.upstream && head.ahead === 0 ? t("scm.undoCommitPushed") : undefined
-				}
-				onCancel={() => setConfirm(null)}
-				onConfirm={() => {
-					const action = confirm;
-					setConfirm(null);
-					if (action === "undo")
-						void run("undo", { type: "git_undo_commit" }, { failure: t("scm.undoCommitFailed") });
-					else if (action === "abort")
-						void run(
-							"abort",
-							{ type: "git_operation", action: "abort" },
-							{ failure: t("scm.operation.abortFailed") },
-						);
-				}}
-				open={confirm !== null}
-				title={
-					confirm === "undo"
-						? t("scm.undoCommitTitle")
-						: t("scm.operation.abortTitle", { operation: operationLabel })
-				}
-			>
-				{confirm === "undo" ? t("scm.undoCommitBody") : t("scm.operation.abortBody", { operation: operationLabel })}
-			</ConfirmDialog>
+			{confirmDialog}
 			<Modal
 				footer={
 					<>
@@ -330,11 +280,11 @@ export function SourceControlBar({
 								key={policy.command}
 								onClick={() => {
 									setDiverged(false);
-									pull(policy.rebase);
+									remote("pull", { rebase: policy.rebase });
 								}}
 								variant={policy.rebase ? "primary" : "secondary"}
 							>
-								{policy.rebase ? t("scm.remote.pullRebase") : t("scm.remote.pullMerge")}
+								{t(policy.rebase ? "scm.remote.pullRebase" : "scm.remote.pullMerge")}
 							</Button>
 						))}
 					</>

@@ -57,7 +57,7 @@ const { useTabsStore } = await import("../../stores/tabs");
 const { useUiStore } = await import("../../stores/ui");
 const { useModelStore } = await import("../../stores/model");
 const { setFocusedSessionRuntime } = await import("../../stores/session-runtime-context");
-const { AccountUsageLimits } = await import("../settings/accounts/AccountUsageLimits");
+const { AccountUsageNotes, AccountUsageWindows } = await import("../settings/accounts/AccountUsageLimits");
 
 let root: Root;
 let container: HTMLElement;
@@ -684,12 +684,14 @@ describe("whose usage and when it is read", () => {
 		const entries = [
 			ompEntry("anthropic", "work", [usageWindow("5h", 0.3), usageWindow("7d", 0.6)], { active: true }),
 		];
-		const limits = () => <AccountUsageLimits accountId="acct_omp" scope={{ entries, accounts: [], rotate: false }} />;
+		const limits = () => (
+			<AccountUsageWindows accountId="acct_omp" scope={{ entries, accounts: [], rotate: false }} />
+		);
 		await mount(limits());
-		expect(container.querySelectorAll("[data-usage-window]").length).toBe(2);
+		expect(container.querySelectorAll("[data-account-usage-window]").length).toBe(2);
 		await act(async () => useUsageOverviewStore.getState().setHidden("acct_omp", true));
 		await settle();
-		expect(container.querySelectorAll("[data-usage-window]").length).toBe(0);
+		expect(container.querySelectorAll("[data-account-usage-window]").length).toBe(0);
 		expect(container.textContent).toContain("Usage off");
 	});
 
@@ -726,5 +728,76 @@ describe("whose usage and when it is read", () => {
 		// The read's figures land, in the order chosen meanwhile.
 		expect(store().overview?.entries.map(e => e.key)).toEqual(["acct_b", "acct_a"]);
 		overviewCall.mockImplementation(async (_sort?: UsageSort) => overview);
+	});
+
+	it("preserves last-known-good figures without error copy or warning marks on transient refresh failures", async () => {
+		const transientWithLkg = cliEntry("acct_claude", "Claude Code", [usageWindow("7d", 0.51, 5 * DAY)], {
+			plan: { tier: "max", label: "Max" },
+			state: { state: "refresh_failed", message: "rate_limited" },
+		});
+		const permanentWithLkg = cliEntry("acct_agy", "Antigravity", [usageWindow("7d:gemini", 0.2, 5 * DAY)], {
+			backend: { kind: "provider_cli", provider: "antigravity" },
+			provider: "antigravity",
+			state: { state: "refresh_failed", message: "agy_update:1.5.22" },
+		});
+		const confirmedExpiredWithLkg = cliEntry("acct_codex", "Codex", [usageWindow("5h", 0.1, HOUR)], {
+			backend: { kind: "provider_cli", provider: "codex" },
+			provider: "codex",
+			state: { state: "auth_expired" },
+		});
+		overview = overviewOf([transientWithLkg, permanentWithLkg, confirmedExpiredWithLkg], 3);
+		await openPopover();
+
+		// Status bar keeps Claude's 7D 51% without any attention triangle, while permanent/expired still warn.
+		const claudeChip = container.querySelector('[data-usage-chip="acct_claude"]');
+		expect(claudeChip?.textContent).toBe("7D 51%");
+		const attentionMarks = [...container.querySelectorAll("[data-usage-attention]")].map(el =>
+			el.getAttribute("data-usage-attention"),
+		);
+		expect(attentionMarks).toEqual(["refresh_failed", "auth_expired"]);
+
+		// Popover row for Claude shows reset & 51%, NOT "Refresh failed".
+		const claudeRow = rows().find(row => row.getAttribute("data-usage-entry") === "acct_claude");
+		expect(claudeRow?.querySelector("[data-usage-state]")).toBeNull();
+		expect(claudeRow?.textContent).toContain("51%");
+		expect(claudeRow?.textContent).not.toContain("Refresh failed");
+
+		// Detail panel for Claude suppresses transient failure text while keeping the window bars.
+		const detail = await openDetail(claudeRow);
+		expect(detail?.querySelector("[data-usage-detail-state]")).toBeNull();
+		expect(detail?.textContent).toContain("51%");
+		expect(detail?.textContent).not.toContain("Refresh failed");
+
+		// Permanent setup failure (agy_update) and confirmed auth_expired still show their state text.
+		const agyRow = rows().find(row => row.getAttribute("data-usage-entry") === "acct_agy");
+		expect(agyRow?.querySelector("[data-usage-state]")?.textContent).toBe("Refresh failed");
+		const codexRow = rows().find(row => row.getAttribute("data-usage-entry") === "acct_codex");
+		expect(codexRow?.querySelector("[data-usage-state]")?.textContent).toBe("Sign-in expired");
+
+		// AccountUsageNotes/AccountUsageWindows in Settings › Accounts also suppress transient failure text over LKG bars.
+		await act(async () => root.unmount());
+		const accountScope = { entries: [transientWithLkg], accounts: [], rotate: false };
+		await mount(
+			<div>
+				<AccountUsageNotes accountId="acct_claude" scope={accountScope} />
+				<AccountUsageWindows accountId="acct_claude" scope={accountScope} />
+			</div>,
+		);
+		expect(container.textContent).toContain("51%");
+		expect(container.textContent).not.toContain("Refresh failed");
+	});
+
+	it("coalesces concurrent autoRefresh calls into a single core usage:refresh request", async () => {
+		const gate = Promise.withResolvers<UsageOverview>();
+		const snap = overviewOf([cliEntry("acct_claude", "Claude Code", [usageWindow("7d", 0.35)])]);
+		refreshCall.mockImplementationOnce(async () => gate.promise);
+		const store = useUsageOverviewStore.getState;
+		const first = store().autoRefresh();
+		const second = store().autoRefresh();
+		const third = store().autoRefresh();
+		expect(refreshCall).toHaveBeenCalledTimes(1);
+		gate.resolve(snap);
+		await Promise.all([first, second, third]);
+		expect(store().overview?.entries[0]?.accountId).toBe("acct_claude");
 	});
 });

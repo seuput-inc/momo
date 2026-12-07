@@ -102,6 +102,16 @@ describe("TurnErrorNotice usage limit", () => {
 		expect(container.querySelector("[data-quota-resume]")).toBeNull();
 	});
 
+	it("marks a card that stacks the raw text or a countdown, so its actions take their own row", async () => {
+		await mount(7);
+		expect(container.querySelector(".omp-message-error")?.hasAttribute("data-stacked")).toBe(true);
+		await unmount();
+		// A title and one sentence: the actions stay beside the text.
+		await mount(7, "");
+		expect(container.querySelector(".omp-message-error-detail")).toBeNull();
+		expect(container.querySelector(".omp-message-error")?.hasAttribute("data-stacked")).toBe(false);
+	});
+
 	it("shows the provider's wait for this key instead of a subscription reset", async () => {
 		await mount(7, LIMIT, {
 			provider: "anthropic-api-key",
@@ -325,6 +335,7 @@ describe("TurnErrorNotice scheduled retry", () => {
 		expect(card?.textContent).toContain("Plan limit reached");
 		expect(card?.textContent).toContain("Credit use is off");
 		expect(container.querySelector("[data-limit-wait]")?.textContent).toContain(formatClock(at));
+		expect(card?.hasAttribute("data-stacked")).toBe(true);
 		const buttons = [...container.querySelectorAll("button")];
 		expect(buttons.map(button => button.textContent)).not.toContain("Try again");
 		const openProviders = vi.fn();
@@ -377,5 +388,33 @@ describe("TurnErrorNotice scheduled retry", () => {
 		await mount(2, SERVER);
 		expect(container.querySelector("[data-scheduled-retry]")).toBeNull();
 		expect(container.textContent).toContain("Try again");
+	});
+
+	it("lets CSS own the quiet pill's top margin so standalone stopped and retried turns sit at the turn's rhythm", async () => {
+		await unmount();
+		await act(async () => {
+			root = createRoot(container);
+			root.render(
+				<I18nProvider>
+					<TurnErrorNotice stopReason="aborted" timestamp={2} />
+				</I18nProvider>,
+			);
+		});
+		const stopped = container.querySelector(".omp-turn-stopped.omp-turn-quiet-pill");
+		expect(stopped).not.toBeNull();
+		expect(stopped?.classList.contains("mt-2")).toBe(false);
+		await unmount();
+
+		useMessagesStore.setState({
+			messages: [
+				{ role: "user", content: "go", timestamp: 1 },
+				{ role: "assistant", content: [], stopReason: "error", errorMessage: SERVER, timestamp: 2 },
+				{ role: "assistant", content: [{ type: "text", text: "ok" }], timestamp: 3 },
+			] as never,
+		});
+		await mount(2, SERVER);
+		const retried = container.querySelector(".omp-turn-retried.omp-turn-quiet-pill");
+		expect(retried).not.toBeNull();
+		expect(retried?.classList.contains("mt-2")).toBe(false);
 	});
 });

@@ -32,7 +32,9 @@ type Receiver = Arc<Mutex<Option<AgentControl>>>;
 
 /// A fake main that spawns `work1` for the bot's open (accepting the reserved open as main's spawn does) and whose
 /// worker bridge fences item work.
-fn worker_main(receiver: Receiver) -> impl Fn(&str, &Value) -> Option<Value> + Send + 'static {
+pub(super) fn worker_main(
+    receiver: Receiver,
+) -> impl Fn(&str, &Value) -> Option<Value> + Send + 'static {
     move |method, args| match method {
         "spawn" => {
             let service = receiver.lock().unwrap().clone().unwrap();

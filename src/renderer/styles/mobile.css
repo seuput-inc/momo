@@ -229,7 +229,16 @@ html[data-shell] [data-sheet-placement="full"] > [data-sheet-panel] {
 }
 
 html[data-shell] [data-sheet-placement="bottom"] > [data-sheet-panel] {
+	/* A column of its own, so the surface shrinks to this cap and its body scrolls: the surface's inherited
+	   `max-height` is this percentage against the panel's own auto height, which is no cap at all, and a sheet taller
+	   than the screen then ran off its bottom edge with nothing to scroll (the work sheet at 393 x 659, #121). */
+	display: flex;
+	flex-direction: column;
 	max-height: calc(100% - var(--safe-t) - 1rem);
+}
+
+html[data-shell] [data-sheet-placement="bottom"] > [data-sheet-panel] > .omp-sheet-surface {
+	min-height: 0;
 }
 
 /* Toasts sit at the top right: clear the notch / rounded corner / landscape cutout. */
@@ -290,6 +299,18 @@ html[data-shell] .omp-widget-float {
 		);
 	}
 }
+/* The details disclosure (DetailsDisclosure) keeps its toggle's reach inside its own box: a 25 px summary reaches
+   10 px past each edge, so it carries that room as its margin and the body under it adds none. Nothing above it, the
+   raw text it opens or a control under it then sits inside the toggle's hit area, whatever the caller puts around. */
+html[data-input="touch"] [data-details-disclosure] > summary {
+	margin-block: 10px;
+	--hit-gap-y: 20px;
+}
+
+html[data-input="touch"] [data-details-disclosure] > summary + div {
+	margin-top: 0;
+}
+
 html[data-input="touch"] [data-feedback-include] {
 	--hit-gap-y: 4px;
 }
@@ -321,11 +342,22 @@ html[data-input="touch"] [data-choice-list] {
 	--hit-gap-y: 4px;
 }
 
-/* A file card's place and menu buttons sit 10 px apart on touch, each reaching half of it (36 px targets). */
+/* A file card's place and menu buttons sit 10 px apart on touch, each reaching half of it (36 px targets).
+   Compact file chips use inline 16 px icons spaced 8 px apart with vertical room between wrapped rows. */
 html[data-input="touch"] .omp-file-card-actions {
 	gap: 10px;
 	--hit-gap-x: 10px;
 	--hit-gap-y: 6px;
+}
+
+html[data-input="touch"] .omp-file-card[data-shape="row"] .omp-file-card-actions {
+	gap: 8px;
+	--hit-gap-x: 8px;
+	--hit-gap-y: 6px;
+}
+
+html[data-input="touch"] :is(.omp-chat-media-list, .omp-prompt-files) {
+	gap: var(--sc-space-2);
 }
 
 /* ── Phone density: smaller and denser than the desktop, like a phone chat app ────────────────────────────── */
@@ -367,8 +399,12 @@ html[data-shell="phone"] .omp-transcript-editorial {
 	--sc-actions-reserve: calc(var(--sc-actions-button) + var(--sc-space-2));
 }
 
-html[data-shell="phone"] .omp-user-bubble {
-	padding: var(--sc-space-1) var(--sc-space-2);
+/* On a phone, `--sc-radius-xl` grows to 16 px for sheets and the composer; a user bubble keeps the 12 px card radius
+   with 6 px / 12 px padding so 1–2 line prompts stay compact without turning into pills and corner text clears the arc. */
+html[data-shell="phone"] .omp-user-bubble,
+html[data-shell="phone"] .omp-transcript-editorial .omp-user-bubble {
+	border-radius: var(--sc-radius-lg);
+	padding: var(--sc-space-1-5) var(--sc-space-3);
 }
 
 html[data-shell="phone"] .omp-transcript-editorial :is(.omp-tool-body, .omp-read-group-body, .omp-step-group-body) {
@@ -380,7 +416,21 @@ html[data-shell="phone"] .omp-file-card-view {
 	aspect-ratio: 2 / 1;
 }
 
-html[data-shell="phone"] .omp-file-card[data-shape="row"],
+/* On a phone, preview cards fill the column with a lower 5/2 frame; files without a preview stay compact
+   inline chips (`data-shape="row"`) that flow naturally across rows. */
+html[data-shell="phone"] :is(.omp-chat-media-list, .omp-prompt-files) > .omp-file-card[data-shape="card"] {
+	width: 100%;
+}
+
+html[data-shell="phone"] :is(.omp-chat-media-list, .omp-prompt-files) > .omp-file-card[data-shape="card"] .omp-file-card-view {
+	aspect-ratio: 5 / 2;
+}
+
+html[data-shell="phone"] .omp-file-card[data-shape="row"] {
+	max-width: 100%;
+	padding-block: var(--sc-space-1);
+}
+
 html[data-shell="phone"] .omp-file-card:not([data-shape="row"]) .omp-file-card-foot {
 	padding-block: var(--sc-space-1);
 }
@@ -782,6 +832,43 @@ html[data-shell="phone"] .omp-banner {
 	gap: var(--sc-space-1-5);
 }
 
+/* A failed turn's card (TurnErrorNotice) is no one-line notice: its text, countdown and details stack, and its
+   recovery actions wrap under them. They start at the text's edge rather than floating right, and the card keeps
+   the room their 44 px reach needs: 10 px above a 24 px button stays inside the 12 px row gap, 10 px below inside
+   the 12 px padding, and a second row of actions sits 20 px down so neither row's reach covers the other. */
+html[data-shell="phone"] .omp-message-error {
+	padding: var(--sc-space-3);
+	row-gap: var(--sc-space-3);
+}
+
+html[data-shell="phone"] .omp-message-error > .omp-banner-actions {
+	flex-basis: 100%;
+	justify-content: flex-start;
+	margin-inline-start: calc(var(--sc-icon-md) + var(--sc-space-1-5));
+	column-gap: var(--sc-space-2);
+	row-gap: var(--sc-space-5);
+	--hit-gap-x: var(--sc-space-2);
+	--hit-gap-y: var(--sc-space-5);
+}
+
+/* Under a finger the disclosure's toggle brings its own 10 px (above): the card adds none over it. */
+html[data-input="touch"] .omp-message-error-detail {
+	margin-top: 0;
+}
+
+/* Under a finger the corner action grows to the 32 px icon floor and reaches 6 px past each edge for a 44 px
+   hit area: placing it 6 px inside a block at least 44 px tall keeps its whole reach inside the raw block, clear
+   of the summary above, the text beside it and the card's actions below. */
+html[data-input="touch"] .omp-details-pre--with-aside {
+	min-block-size: var(--sc-touch-target);
+	padding-inline-end: calc(var(--sc-touch-target) + var(--sc-space-0-5));
+}
+
+html[data-input="touch"] .omp-details-aside {
+	top: var(--sc-space-1-5);
+	inset-inline-end: var(--sc-space-1-5);
+}
+
 /* Schedules: a long name and a "frequency · folder" line wrap under the badge instead of cutting off at 8 px. */
 html[data-shell="phone"] .omp-sched-name {
 	display: -webkit-box;
@@ -946,7 +1033,10 @@ html[data-input="touch"] [data-debug-examples] {
 	--hit-gap-y: 14px;
 }
 
-html[data-input="touch"] [data-icon-button]:not([data-icon-size="inline"]) {
+/* A floor, not a size: `:where()` keeps it one attribute lighter than a touch rule that names the button's place
+   (`html[data-input="touch"] .omp-composer-toolbar [data-icon-button]`, 40 px), so that rule wins although this
+   sheet loads last. At the same weight this one won by load order alone and those sizes never applied (#118). */
+html[data-input="touch"] [data-icon-button]:where(:not([data-icon-size="inline"])) {
 	min-inline-size: 32px;
 	min-block-size: 32px;
 	/* Standalone controls own the full target. Inline actions share their chip or row. */

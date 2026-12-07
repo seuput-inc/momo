@@ -3,7 +3,7 @@ import * as path from "node:path";
 import { type Browser, chromium, expect, type Page, test } from "@playwright/test";
 import { createServer, type ViteDevServer } from "vite";
 import { type Look, lookTag, measure, measureDensity, openLook, openSurface, resetPage } from "./responsive-audit";
-import { SURFACES } from "./responsive-surfaces";
+import { OPEN_BOARD, SURFACES } from "./responsive-surfaces";
 
 // The default run's responsive smoke: a phone (390) and a portrait tablet (834), en light, a handful of key surfaces
 // (session, drawer, Mode popover, model picker, a side panel, Settings, Agents, a card, toasts). Nothing may scroll
@@ -199,7 +199,7 @@ for (const look of BOARD_LOOKS) {
 		const strip = SURFACES.find(surface => surface.id === "board-strip-open");
 		if (!strip) throw new Error("no board-strip-open surface");
 		await openSurface(page, strip, look);
-		expect(await page.locator("[data-work-strip-panel]").count(), "board expanded").toBe(1);
+		expect(await page.locator(OPEN_BOARD).count(), "board expanded").toBe(1);
 		const board = page.locator("[data-work-board-panel]").first();
 		const widths = await board.evaluate(element => ({ scroll: element.scrollWidth, client: element.clientWidth }));
 		expect(widths.scroll, "the board's content width").toBeLessThanOrEqual(widths.client);
@@ -332,8 +332,11 @@ for (const look of TOUCH_LOOKS) {
 				const spacedTarget =
 					issue.kind === "small-target" &&
 					/\[data-ask-step\]|\[data-figure-header\]|\[data-switch-tile\]/.test(issue.at);
-				// The work rail's parts and its chevron are whole 36 px targets under a finger (composer.css).
-				const workStrip = issue.kind === "small-target" && /\[data-work-chip\]|\[data-rail-part=/.test(issue.at);
+				// The work rail's parts and its chevron (a phone's whole line) are whole 36 px targets under a finger
+				// (composer.css).
+				const workStrip =
+					issue.kind === "small-target" &&
+					/\[data-work-chip\]|\[data-rail-part=|\[data-rail-open-sheet\]/.test(issue.at);
 				// A dock card's head is a 36 px target.
 				const dockTarget = issue.kind === "small-target" && issue.at.includes("[data-dock-card]");
 				if (

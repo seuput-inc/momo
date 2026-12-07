@@ -1,13 +1,11 @@
-import { useEffect, useId, useState } from "react";
+import { useEffect, useState } from "react";
 import { TERMINAL_SHELL_PREF, type TerminalShell } from "../../../shared/terminal-types";
 import { saveGuiPreference } from "../../lib/display-preferences";
 import { useT } from "../../lib/i18n";
-import { Select } from "../common";
-import { SettingsRow } from "./SettingsLayout";
+import { SettingsSelectRow } from "./SettingsLayout";
 
 export function TerminalShellRow() {
 	const t = useT();
-	const id = useId();
 	const [shells, setShells] = useState<TerminalShell[] | null>(null);
 	const [value, setValue] = useState("");
 	useEffect(() => {
@@ -30,25 +28,16 @@ export function TerminalShellRow() {
 		};
 	}, []);
 	return (
-		<SettingsRow
-			control={
-				<Select
-					disabled={!shells || shells.length < 2}
-					id={id}
-					onChange={event => {
-						const next = event.target.value;
-						void saveGuiPreference(TERMINAL_SHELL_PREF, next, () => setValue(next));
-					}}
-					options={[
-						{ value: "", label: t("settings.gui.terminalShellDefault") },
-						...(shells ?? []).map(shell => ({ value: shell.path, label: `${shell.name} · ${shell.path}` })),
-					]}
-					value={value}
-				/>
-			}
-			htmlFor={id}
+		<SettingsSelectRow
+			disabled={!shells || shells.length < 2}
 			id="setting-gui-terminalShell"
 			label={t("settings.gui.terminalShell")}
+			onValueChange={next => void saveGuiPreference(TERMINAL_SHELL_PREF, next, () => setValue(next))}
+			options={[
+				{ value: "", label: t("settings.gui.terminalShellDefault") },
+				...(shells ?? []).map(shell => ({ value: shell.path, label: `${shell.name} · ${shell.path}` })),
+			]}
+			value={value}
 		/>
 	);
 }

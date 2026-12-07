@@ -1636,7 +1636,8 @@ impl Ctx {
                 if e.device.is_some() || e.hosted_view || e.unstarted || e.placeholder { return None; }
                 Some(json!({"tabId":tab,"sessionPath":e.session_file,"cwd":f["cwd"],"kind":e.kind,
                     "title":f["title"],"status":f["status"],"backend":e.backend,
-                    "journalId":e.resume_handle.as_ref().filter(|h| Some(h.backend) == e.backend).and_then(|h| h.journal_id())}))
+                    "journalId":e.resume_handle.as_ref().filter(|h| Some(h.backend) == e.backend).and_then(|h| h.journal_id()),
+                    "openedBySession": Self::local_entry_opener(pool, e)}))
             })
         }).collect()))
     }
@@ -1734,6 +1735,22 @@ impl Ctx {
         })
     }
 
+    fn local_entry_opener(pool: &Pool, entry: &Entry) -> Option<String> {
+        if entry.device.is_some() || entry.hosted_view || entry.opened_by_device.is_some() {
+            return None;
+        }
+        let from_tab = entry
+            .opened_by
+            .as_ref()
+            .and_then(|tab| pool.entry(tab))
+            .and_then(|opener| opener.session_file.clone());
+        from_tab
+            .or_else(|| entry.opened_by_session.clone())
+            .filter(|opener| {
+                !opener.is_empty() && entry.session_file.as_deref() != Some(opener.as_str())
+            })
+    }
+
     /// Who opened what in this computer's windows: child session file → its opener's file.
     pub(super) fn session_openers(&self) -> Value {
         self.with(|pool| {
@@ -1742,16 +1759,7 @@ impl Ctx {
                 let Some(file) = entry.session_file.as_ref().filter(|file| !file.is_empty()) else {
                     continue;
                 };
-                if entry.device.is_some() || entry.hosted_view || entry.opened_by_device.is_some() {
-                    continue;
-                }
-                let from_tab = entry
-                    .opened_by
-                    .as_ref()
-                    .and_then(|tab| pool.entry(tab))
-                    .and_then(|opener| opener.session_file.clone());
-                let opener = from_tab.or_else(|| entry.opened_by_session.clone());
-                if let Some(opener) = opener.filter(|opener| !opener.is_empty() && opener != file) {
+                if let Some(opener) = Self::local_entry_opener(pool, entry) {
                     match openers.iter_mut().find(|(child, _)| child == file) {
                         Some((_, slot)) => *slot = opener,
                         None => openers.push((file.clone(), opener)),
@@ -3097,9 +3105,13 @@ impl Ctx {
                     .as_array()
                     .map(|wins| wins.iter().filter_map(Value::as_i64).collect())
                     .unwrap_or_default();
+                for &win in &wired {
+                    entry.page.wired(win);
+                }
                 if !wired.is_empty() {
                     entry.full = Some(wired);
                 }
+                entry.bot_chat_id = tab["botChatId"].as_str().map(str::to_owned);
                 entry.device_views = tab["views"]
                     .as_array()
                     .map(|views| views.iter().filter_map(Value::as_u64).collect())
@@ -3115,6 +3127,7 @@ impl Ctx {
                 seq
             });
             self.when_closed(win, super::state::Closer::Entry(seq));
+            self.name_lane(id, tab["lane"].as_str().map(str::to_owned));
         }
     }
 }

@@ -364,7 +364,7 @@ for (const { engine, device } of variants(
 			await page.context().close();
 		});
 
-		test("the work rail is the composer's first line; its chevron expands the board above the composer", async () => {
+		test("the work rail is the composer's first line; its chevron expands the board above the composer, a phone's line opens the one work sheet", async () => {
 			const page = await openHarness(browser, device.name, { theme: "light", lang: "en" });
 			const rail = page.locator("[data-work-rail-line]");
 			const chip = page.locator('[data-work-chip=""]');
@@ -383,6 +383,47 @@ for (const { engine, device } of variants(
 			await expect(page.locator("[data-workspace-island]:visible")).toHaveCount(0);
 			const viewport = page.viewportSize();
 			expect((viewport?.height ?? 0) - (composerBox.y + composerBox.height)).toBeLessThan(24);
+			// A phone's rail is one tap target with one way in (#121): no chevron of its own opens a second card over the
+			// line. It pulls up the one bottom sheet: the usage meters, the board's zones the Work view does not list (each
+			// one line until tapped) and the Work view, every control 40 px.
+			if (device.shell === "phone") {
+				await expect(chip).toHaveCount(0);
+				const opener = page.locator("[data-rail-open-sheet]");
+				await expect(opener).toHaveAttribute("aria-expanded", "false");
+				await opener.click();
+				const sheet = page.locator('[data-sheet-kind="work-rail"]');
+				await expect(sheet).toBeVisible();
+				await expect(page.locator("[data-work-strip-panel]")).toHaveCount(0);
+				await expect(sheet.locator("[data-work-summary-panel], [data-inspector-bot]").first()).toBeVisible();
+				// Each fact once: the todos are the Work view's list, never a zone of the board beside it.
+				await expect(sheet.locator('[data-panel-section="todos"]')).toContainText("1/3");
+				await expect(sheet.locator('[data-work-sheet-board] [data-board-section="plan"]')).toHaveCount(0);
+				await expect(sheet.locator('[data-work-sheet-board] [data-board-section="current"]')).toHaveCount(0);
+				// The meters lead the sheet, over everything else in it.
+				const order = await sheet.evaluate(element => {
+					const top = (selector: string) => element.querySelector(selector)?.getBoundingClientRect().top ?? null;
+					return { meters: top("[data-work-sheet-meters]"), view: top("[data-work-summary-panel]") };
+				});
+				if (order.meters !== null && order.view !== null) expect(order.meters).toBeLessThan(order.view);
+				// A list row's own button is no box to measure: its hit area is the whole row (`data-row-hit`), so the row is.
+				const small = await sheet.evaluate(
+					element =>
+						[...element.querySelectorAll("button")]
+							.filter(button => button.getClientRects().length > 0)
+							.map(
+								button =>
+									(button.hasAttribute("data-row-hit") ? button.closest(".omp-list-row") : null) ?? button,
+							)
+							.map(target => target.getBoundingClientRect())
+							.filter(box => box.height < 40).length,
+				);
+				expect(small).toBe(0);
+				await page.goBack();
+				await expect(sheet).toHaveCount(0);
+				await expect(opener).toHaveAttribute("aria-expanded", "false");
+				await page.context().close();
+				return;
+			}
 			// The chevron expands the board above the composer: no sheet, no scrim, and nothing beside the columns moves.
 			const panel = page.locator("[data-work-strip-panel]");
 			await expect(panel).toHaveCount(0);
@@ -439,23 +480,6 @@ for (const { engine, device } of variants(
 			await expect(panel).toBeVisible();
 			await page.goBack();
 			await expect(panel).toHaveCount(0);
-			// A phone's rail is one tap target that pulls the panel's own view up as a bottom sheet, every control 40 px.
-			if (device.shell === "phone") {
-				await page.locator("[data-rail-open-sheet]").click();
-				const sheet = page.locator('[data-sheet-kind="work-rail"]');
-				await expect(sheet).toBeVisible();
-				await expect(sheet.locator("[data-work-summary-panel], [data-inspector-bot]").first()).toBeVisible();
-				const small = await sheet.evaluate(
-					element =>
-						[...element.querySelectorAll("button")]
-							.filter(button => button.getClientRects().length > 0)
-							.map(button => button.getBoundingClientRect())
-							.filter(box => box.height < 40).length,
-				);
-				expect(small).toBe(0);
-				await page.goBack();
-				await expect(sheet).toHaveCount(0);
-			}
 			await page.context().close();
 		});
 
@@ -708,11 +732,13 @@ for (const { engine, device } of variants(
 						await page.goBack();
 						await expect(drawer(page)).toHaveCount(0);
 					}
-					await page.locator('[data-work-chip=""]').click();
-					await expect(page.locator("[data-work-strip-panel]")).toBeVisible();
+					// The board: over the rail's chevron, or on a phone in the rail's one work sheet (#121).
+					const board = page.locator('[data-work-strip-panel], [data-sheet-kind="work-rail"]');
+					await page.locator('[data-work-chip=""], [data-rail-open-sheet]').first().click();
+					await expect(board).toBeVisible();
 					await capture(page, "board", tag);
 					await page.goBack();
-					await expect(page.locator("[data-work-strip-panel]")).toHaveCount(0);
+					await expect(board).toHaveCount(0);
 					await panelButton(page).click();
 					await capture(page, "panel", tag);
 					await page.context().close();

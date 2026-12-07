@@ -4,6 +4,7 @@ import { ipcErrorCode } from "../../../../shared/ipc-error-codes";
 import { useT } from "../../../lib/i18n";
 import { useFocusedTabDevice } from "../../../stores/remote";
 import { Banner, Button, Input, Modal } from "../../common";
+import { useAsyncAction } from "../shared";
 import { useProviderLogin } from "./ProviderLogin";
 
 export function useProviderConnection(
@@ -15,7 +16,7 @@ export function useProviderConnection(
 	const login = useProviderLogin(onConnected);
 	const [step, setStep] = useState<"choose" | "key" | null>(null);
 	const [error, setError] = useState("");
-	const [saving, setSaving] = useState(false);
+	const { busy: saving, run } = useAsyncAction();
 	const input = useRef<HTMLInputElement>(null);
 	const close = () => {
 		if (!saving) setStep(null);
@@ -28,45 +29,44 @@ export function useProviderConnection(
 		}
 		return false;
 	};
-	const save = async () => {
+	const save = () => {
 		const apiKey = input.current?.value.trim();
 		if (saving) return;
 		if (!apiKey) {
 			setError(t("providers.claude.keyRequired"));
 			return;
 		}
-		setSaving(true);
 		setError("");
-		let id = "anthropic-api-key";
-		try {
-			const catalog = await window.omp.models.listProviders(device);
-			for (let n = 2; catalog.providers.some(provider => provider.id === id); n++) id = `anthropic-api-key-${n}`;
-			await window.omp.models.upsertProvider(
-				{
-					id,
-					onlyIfAbsent: true,
-					baseUrl: CLAUDE_API_URL,
-					api: "anthropic-messages",
-					auth: "apiKey",
-					apiKey,
-					models: [],
-				},
-				device,
-			);
-		} catch (reason) {
-			setError(
-				t(
-					ipcErrorCode(reason) === "source_unavailable"
-						? "providers.claude.noCatalog"
-						: "providerCfg.toast.saveFailed",
-				),
-			);
-			return;
-		} finally {
-			setSaving(false);
-		}
-		setStep(null);
-		await onKeyConnected(id);
+		void run(async () => {
+			let id = "anthropic-api-key";
+			try {
+				const catalog = await window.omp.models.listProviders(device);
+				for (let n = 2; catalog.providers.some(provider => provider.id === id); n++) id = `anthropic-api-key-${n}`;
+				await window.omp.models.upsertProvider(
+					{
+						id,
+						onlyIfAbsent: true,
+						baseUrl: CLAUDE_API_URL,
+						api: "anthropic-messages",
+						auth: "apiKey",
+						apiKey,
+						models: [],
+					},
+					device,
+				);
+			} catch (reason) {
+				setError(
+					t(
+						ipcErrorCode(reason) === "source_unavailable"
+							? "providers.claude.noCatalog"
+							: "providerCfg.toast.saveFailed",
+					),
+				);
+				return;
+			}
+			setStep(null);
+			await onKeyConnected(id);
+		});
 	};
 	const claudePanel = step && (
 		<Modal
@@ -101,7 +101,7 @@ export function useProviderConnection(
 					data-claude-key
 					onSubmit={event => {
 						event.preventDefault();
-						void save();
+						save();
 					}}
 				>
 					<Input

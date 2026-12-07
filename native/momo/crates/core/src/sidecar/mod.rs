@@ -894,6 +894,9 @@ fn open_lane(call: Call, params: OpenParams, bot: Option<bot::BotChat>) -> Answe
         }
         // A request the previous numbering left behind is stale.
         entry.buffer.retain(|at, _| *at > seq);
+        if params.route {
+            crate::pool::route(&params.tab);
+        }
         entry.inbox = Some(lane::Lane::open(params, bot, call.events.clone(), reply));
         entry.events = Some(call.events.clone());
         entry.next = Some(seq + 1);

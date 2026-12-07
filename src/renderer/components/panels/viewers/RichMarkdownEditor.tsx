@@ -1,27 +1,15 @@
 /**
- * The Files editor's Rich view of a Markdown file (#77 unit 11, F04; its own chunk, loaded when a Markdown file is
- * edited). It edits `FileEditor`'s one document: every change goes out through `onChange` as the whole new source,
- * which `rich-markdown.ts` builds by replacing only the edited run. Opening the view, or leaving it without typing,
- * changes nothing.
- *
- * Each run is a `contentEditable` field whose children this file builds itself (never from HTML); React renders only
- * the empty host. Pasted and dropped content goes in as plain text, so nothing a clipboard holds (an `<img onerror>`,
- * a link) reaches the page. Links are text with their destination as a tooltip; nothing here navigates.
+ * The Files editor's Rich view of a Markdown file (#77 unit 11, F04; its own chunk).
+ * Edits `FileEditor`'s single source document in place via `rich-markdown.ts`; pasted/dropped
+ * content is inserted as plain text and links never navigate.
  */
 import { Bold, Code, Italic, Strikethrough } from "lucide-react";
-import {
-	type ClipboardEvent,
-	type DragEvent,
-	type KeyboardEvent,
-	useEffect,
-	useLayoutEffect,
-	useMemo,
-	useRef,
-} from "react";
+import { type KeyboardEvent, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { cx } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
 import { isImeKeyEvent } from "../../../lib/ime";
 import { Checkbox, IconButton } from "../../common";
+import { useLatest } from "../panel-hooks";
 import {
 	type Block,
 	type Item,
@@ -37,7 +25,6 @@ import {
 const FOLLOW_MS = 150;
 
 interface Edits {
-	/** A run's new source text. */
 	edit: (path: string, text: string) => void;
 	toggle: (itemKey: string) => void;
 	save?: () => void;
@@ -52,13 +39,11 @@ function command(name: string, value?: string): void {
 
 function RunField({ run, edits, className }: { run: Run; edits: Edits; className?: string }) {
 	const ref = useRef<HTMLDivElement>(null);
-	/** The text this field last sent; the same text coming back as `run.source` is its own echo, not a new document. */
 	const sent = useRef<string | null>(null);
+	const built = useRef<string | null>(null);
 	const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
-	const runRef = useRef(run);
-	runRef.current = run;
-	const editsRef = useRef(edits);
-	editsRef.current = edits;
+	const runRef = useLatest(run);
+	const editsRef = useLatest(edits);
 
 	const flush = () => {
 		if (timer.current) clearTimeout(timer.current);
@@ -66,16 +51,12 @@ function RunField({ run, edits, className }: { run: Run; edits: Edits; className
 		const host = ref.current;
 		if (!host || !runRef.current.editable) return;
 		const text = serializeRun(host, runRef.current);
-		if (text === runRef.current.source && sent.current === null) return;
-		if (text === sent.current) return;
+		if ((text === runRef.current.source && sent.current === null) || text === sent.current) return;
 		sent.current = text;
 		editsRef.current.edit(runRef.current.path, text);
 	};
-	const flushRef = useRef(flush);
-	flushRef.current = flush;
+	const flushRef = useLatest(flush);
 
-	/** The source the field's children were built from: another field's edit re-reads the document, not this field. */
-	const built = useRef<string | null>(null);
 	useLayoutEffect(() => {
 		const host = ref.current;
 		if (!host) return;
@@ -90,12 +71,8 @@ function RunField({ run, edits, className }: { run: Run; edits: Edits; className
 	}, [run]);
 
 	// A field that goes away (the view switched, the tab closed) sends what was typed last.
-	useEffect(() => () => flushRef.current(), []);
+	useEffect(() => () => flushRef.current(), [flushRef]);
 
-	const onInput = () => {
-		if (timer.current) clearTimeout(timer.current);
-		timer.current = setTimeout(flush, FOLLOW_MS);
-	};
 	const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
 		if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s") {
 			event.preventDefault();
@@ -105,23 +82,16 @@ function RunField({ run, edits, className }: { run: Run; edits: Edits; className
 		}
 		if (event.key !== "Enter" || isImeKeyEvent(event)) return;
 		event.preventDefault();
-		// A cell's line is `<br>`, a heading's none; a paragraph keeps one line break (a blank line would split it).
 		if (run.kind === "heading") return;
 		if (run.kind === "cell") command("insertLineBreak");
 		else command("insertText", "\n");
 	};
-	const plain = (text: string) => {
-		const clean = run.kind === "heading" ? text.replace(/\s*\r?\n\s*/g, " ") : text.replace(/\r\n?/g, "\n");
-		command("insertText", clean);
-	};
-	const onPaste = (event: ClipboardEvent<HTMLDivElement>) => {
-		event.preventDefault();
-		plain(event.clipboardData.getData("text/plain"));
-	};
-	const onDrop = (event: DragEvent<HTMLDivElement>) => {
-		event.preventDefault();
-		const text = event.dataTransfer.getData("text/plain");
-		if (text) plain(text);
+	const insertPlain = (text: string) => {
+		if (text)
+			command(
+				"insertText",
+				run.kind === "heading" ? text.replace(/\s*\r?\n\s*/g, " ") : text.replace(/\r\n?/g, "\n"),
+			);
 	};
 
 	return (
@@ -138,10 +108,19 @@ function RunField({ run, edits, className }: { run: Run; edits: Edits; className
 			contentEditable={run.editable ? (run.kind === "code" ? "plaintext-only" : true) : false}
 			data-rich-run={run.path}
 			onBlur={flush}
-			onDrop={onDrop}
-			onInput={onInput}
+			onDrop={e => {
+				e.preventDefault();
+				insertPlain(e.dataTransfer.getData("text/plain"));
+			}}
+			onInput={() => {
+				if (timer.current) clearTimeout(timer.current);
+				timer.current = setTimeout(flush, FOLLOW_MS);
+			}}
 			onKeyDown={onKeyDown}
-			onPaste={onPaste}
+			onPaste={e => {
+				e.preventDefault();
+				insertPlain(e.clipboardData.getData("text/plain"));
+			}}
 			ref={ref}
 			role="textbox"
 			spellCheck={run.kind !== "code"}
@@ -151,27 +130,13 @@ function RunField({ run, edits, className }: { run: Run; edits: Edits; className
 	);
 }
 
-const HEADING = [
-	"text-xl font-bold",
-	"text-lg font-bold",
-	"text-base font-semibold",
-	"font-semibold",
-	"font-semibold",
-	"font-semibold",
-];
-
-function Blocks({ blocks, edits }: { blocks: readonly Block[]; edits: Edits }) {
-	return (
-		<>
-			{blocks.map(block => (
-				<BlockView block={block} edits={edits} key={block.key} />
-			))}
-		</>
-	);
-}
+const HEADING = ["text-xl font-bold", "text-lg font-bold", "text-base font-semibold"];
+const renderBlocks = (blocks: readonly Block[], edits: Edits) =>
+	blocks.map(block => <BlockView block={block} edits={edits} key={block.key} />);
 
 function ItemView({ item, edits }: { item: Item; edits: Edits }) {
 	const t = useT();
+	const body = renderBlocks(item.children, edits);
 	return (
 		<li className="ml-5 [&::marker]:text-[var(--sc-md-list-bullet)]" data-rich-item={item.key}>
 			{item.task ? (
@@ -182,12 +147,10 @@ function ItemView({ item, edits }: { item: Item; edits: Edits }) {
 						className="mt-1"
 						onChange={() => edits.toggle(item.key)}
 					/>
-					<div className="min-w-0 flex-1">
-						<Blocks blocks={item.children} edits={edits} />
-					</div>
+					<div className="min-w-0 flex-1">{body}</div>
 				</div>
 			) : (
-				<Blocks blocks={item.children} edits={edits} />
+				body
 			)}
 		</li>
 	);
@@ -196,24 +159,23 @@ function ItemView({ item, edits }: { item: Item; edits: Edits }) {
 function BlockView({ block, edits }: { block: Block; edits: Edits }) {
 	switch (block.type) {
 		case "heading":
-			return (
-				<div
-					className={cx("mt-3 mb-1 text-[var(--sc-md-heading)]", HEADING[block.depth - 1])}
-					data-rich-block="heading"
-				>
-					<RunField edits={edits} run={block.run} />
-				</div>
-			);
 		case "paragraph":
 			return (
-				<div className="my-1.5" data-rich-block="paragraph">
+				<div
+					className={
+						block.type === "heading"
+							? cx("mt-3 mb-1 text-[var(--sc-md-heading)]", HEADING[block.depth - 1] ?? "font-semibold")
+							: "my-1.5"
+					}
+					data-rich-block={block.type}
+				>
 					<RunField edits={edits} run={block.run} />
 				</div>
 			);
 		case "quote":
 			return (
 				<blockquote className="my-1.5 border-l-2 border-[var(--sc-md-quote-border)] pl-3 text-[var(--sc-md-quote)]">
-					<Blocks blocks={block.children} edits={edits} />
+					{renderBlocks(block.children, edits)}
 				</blockquote>
 			);
 		case "list": {
@@ -273,81 +235,66 @@ function BlockView({ block, edits }: { block: Block; edits: Edits }) {
 	}
 }
 
-export default function RichMarkdownEditor({
-	value,
-	onChange,
-	onSave,
-	ariaLabel,
-}: {
+export default function RichMarkdownEditor(p: {
 	value: string;
 	onChange: (value: string) => void;
 	onSave?: () => void;
 	ariaLabel: string;
 }) {
 	const t = useT();
-	const doc = useMemo(() => readDocument(value), [value]);
-	const valueRef = useRef(value);
-	valueRef.current = value;
-	const onChangeRef = useRef(onChange);
-	onChangeRef.current = onChange;
-	const edits = useMemo<Edits>(
-		() => ({
-			edit: (path, text) => {
-				const next = replaceRun(valueRef.current, path, text);
-				if (next !== null && next !== valueRef.current) {
-					valueRef.current = next;
-					onChangeRef.current(next);
-				}
-			},
-			toggle: itemKey => {
-				const next = toggleTask(valueRef.current, itemKey);
-				if (next !== null) {
-					valueRef.current = next;
-					onChangeRef.current(next);
-				}
-			},
-			save: onSave,
+	const doc = useMemo(() => readDocument(p.value), [p.value]);
+	const valueRef = useLatest(p.value);
+	const onChangeRef = useLatest(p.onChange);
+	const edits = useMemo<Edits>(() => {
+		const commit = (next: string | null) => {
+			if (next !== null && next !== valueRef.current) {
+				valueRef.current = next;
+				onChangeRef.current(next);
+			}
+		};
+		return {
+			edit: (path, text) => commit(replaceRun(valueRef.current, path, text)),
+			toggle: itemKey => commit(toggleTask(valueRef.current, itemKey)),
+			save: p.onSave,
 			readOnlyLabel: t("richMarkdown.sourceOnly"),
-		}),
-		[onSave, t],
-	);
-	const toolbar: Array<[string, typeof Bold, string]> = [
-		[t("richMarkdown.bold"), Bold, "bold"],
-		[t("richMarkdown.italic"), Italic, "italic"],
-		[t("richMarkdown.strike"), Strikethrough, "strikeThrough"],
+		};
+	}, [p.onSave, t, valueRef, onChangeRef]);
+
+	const toolbar: Array<[string, typeof Bold, () => void]> = [
+		[t("richMarkdown.bold"), Bold, () => command("bold")],
+		[t("richMarkdown.italic"), Italic, () => command("italic")],
+		[t("richMarkdown.strike"), Strikethrough, () => command("strikeThrough")],
+		[
+			t("richMarkdown.code"),
+			Code,
+			() => {
+				const text = window.getSelection()?.toString() ?? "";
+				if (text) command("insertHTML", `<code>${text.replace(/[&<>"']/g, ch => `&#${ch.charCodeAt(0)};`)}</code>`);
+			},
+		],
 	];
+
 	return (
 		<div className="flex h-full min-h-0 flex-col" data-rich-markdown>
 			<div aria-label={t("richMarkdown.toolbar")} className="flex shrink-0 items-center gap-0.5 pb-1" role="toolbar">
-				{toolbar.map(([label, Icon, name]) => (
+				{toolbar.map(([label, Icon, run]) => (
 					<IconButton
 						icon={<Icon />}
-						key={name}
+						key={label}
 						label={label}
-						onClick={() => command(name)}
+						onClick={run}
 						// Keep the selection in the field the command applies to.
 						onMouseDown={event => event.preventDefault()}
 						size="sm"
 					/>
 				))}
-				<IconButton
-					icon={<Code />}
-					label={t("richMarkdown.code")}
-					onClick={() => {
-						const text = window.getSelection()?.toString() ?? "";
-						if (text)
-							command("insertHTML", `<code>${text.replace(/[&<>"']/g, ch => `&#${ch.charCodeAt(0)};`)}</code>`);
-					}}
-					onMouseDown={event => event.preventDefault()}
-					size="sm"
-				/>
 			</div>
 			<div
-				aria-label={ariaLabel}
+				aria-label={p.ariaLabel}
 				className="min-h-0 flex-1 overflow-auto rounded-(--sc-radius-md) border border-(--sc-line-strong) bg-(--sc-surface-input) px-4 py-2 text-sc-sm leading-(--sc-leading-normal) text-(--sc-text)"
 				role="group"
 			>
-				<Blocks blocks={doc.blocks} edits={edits} />
+				{renderBlocks(doc.blocks, edits)}
 			</div>
 		</div>
 	);

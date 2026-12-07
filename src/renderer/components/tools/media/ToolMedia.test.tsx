@@ -372,7 +372,7 @@ describe("files a reply names", () => {
 		expect(fs.readImage.mock.calls).toEqual([["./out/chart.svg"]]);
 	});
 
-	it("shows a picture it cannot read as its card's tile, never a broken image", async () => {
+	it("shows a picture it cannot read as a compact file chip, never a broken image", async () => {
 		install({
 			readImage: vi.fn<ReadImage>(async () => ({
 				ok: false,
@@ -384,7 +384,8 @@ describe("files a reply names", () => {
 		});
 		await mount(<ReplyFiles references={[{ path: "gone.png", kind: "image" }]} />);
 		expect(container.querySelector("img")).toBeNull();
-		expect(container.querySelector("[data-file-card='image'] .omp-file-card-tile")).not.toBeNull();
+		expect(container.querySelector("[data-file-card='image']")?.getAttribute("data-shape")).toBe("row");
+		expect(container.querySelector("[data-file-card='image'] .omp-file-card-chip-icon")).not.toBeNull();
 		expect(container.querySelector("[data-file-card='image'] .omp-file-card-name")?.textContent).toBe("gone.png");
 	});
 

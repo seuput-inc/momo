@@ -39,10 +39,10 @@ import { useShellInput } from "../../hooks/use-shell-mode";
 import { cx } from "../../lib/format";
 import { isImeKeyEvent } from "../../lib/ime";
 import { motionPlay } from "../../lib/motion";
-import { Button, type ButtonSize, type ButtonVariant } from "./Button";
+import { Button, type ButtonVariant } from "./Button";
 import { isTopmostDialog, registerDialogLayer } from "./dialog-layer";
 import { focusNear, placeOf } from "./focus-place";
-import { IconButton } from "./IconButton";
+import { IconButton, type IconButtonSize } from "./IconButton";
 import { Kbd } from "./Kbd";
 import { SheetHandle } from "./Sheet";
 import { Tooltip, type TooltipSide } from "./Tooltip";
@@ -482,7 +482,7 @@ export interface MenuButtonProps {
 	/** Visible trigger text; renders a Button. */
 	children?: ReactNode;
 	variant?: ButtonVariant;
-	size?: ButtonSize;
+	size?: IconButtonSize;
 	/** Which trigger edge the menu lines up with. */
 	align?: MenuAlign;
 	/** Right opens beside the trigger on pointer and touch. Above prefers the space over it. */
@@ -560,7 +560,13 @@ export function MenuButton({
 					variant={variant ?? "ghost"}
 				/>
 			) : (
-				<Button {...triggerProps} aria-label={label} icon={icon} size={size} variant={variant ?? "secondary"}>
+				<Button
+					{...triggerProps}
+					aria-label={label}
+					icon={icon}
+					size={size === "inline" ? "sm" : size}
+					variant={variant ?? "secondary"}
+				>
 					{children}
 				</Button>
 			)}

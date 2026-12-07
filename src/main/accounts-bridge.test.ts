@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { ACCOUNTS_CHANGED, ORCHESTRATION_CHANGED } from "../shared/account-channels";
 import type { RegisteredAccount } from "../shared/accounts";
 import { DEFAULT_AGENT_BACKEND_PREF } from "../shared/agent-backend-channels";
-import { emptyOrchestrationConfig, type OrchestrationConfig } from "../shared/orchestration";
+import { emptyOrchestrationConfig, type OrchestrationConfig, withRoleModels } from "../shared/orchestration";
 import {
 	ACCOUNTS_INITIALIZED_PREF,
 	AccountsCoreBridge,
@@ -509,6 +509,50 @@ describe("AccountsCoreBridge (Rust Core single source of truth)", () => {
 		expect(bridge.workerSelection({ slot: 0 })).toMatchObject(design);
 	});
 
+	it("spreads consecutive worker slots over a three-model worker pool and inherits the parent only while it is empty", () => {
+		// The owner's pool (#103): Opus on Claude Code, GPT on Codex, Gemini on Antigravity; the parent bot chat runs on
+		// Gemini. The core asks for worker slots 0, 1, 2 when an open names no model.
+		const claude = sampleAccount(
+			"claude",
+			{ kind: "provider_cli", provider: "claude_code" },
+			{ modelId: "claude-opus-5-5" },
+		);
+		const codex = sampleAccount("codex", { kind: "provider_cli", provider: "codex" }, { modelId: "gpt-6.2-astra" });
+		const agy = sampleAccount("agy", { kind: "provider_cli", provider: "antigravity" }, { modelId: "gemini-4-neon" });
+		const pool = [
+			{ accountId: claude.id, modelId: "claude-opus-5-5", effort: "auto" },
+			{ accountId: codex.id, modelId: "gpt-6.2-astra", effort: "auto" },
+			{ accountId: agy.id, modelId: "gemini-4-neon", effort: "auto" },
+		];
+		const parent = { backend: agy.backend, accountId: agy.id, modelId: "gemini-4-neon", effort: "high" };
+		const bridge = new AccountsCoreBridge(makeTempDir());
+		const configure = (worker: typeof pool) =>
+			bridge.applySnapshotForTest(
+				{ accounts: [claude, codex, agy], revision: 1 },
+				{ revision: 1, config: withRoleModels(emptyOrchestrationConfig(), "worker", worker) },
+			);
+		configure(pool);
+		expect(
+			[0, 1, 2, 3].map(slot => {
+				const picked = bridge.workerSelection({ role: "worker", slot, parent });
+				return [picked?.accountId, picked?.modelSpec, picked?.effort];
+			}),
+		).toEqual([
+			[claude.id, "claude-opus-5-5", "auto"],
+			[codex.id, "gpt-6.2-astra", "auto"],
+			[agy.id, "gemini-4-neon", "auto"],
+			[claude.id, "claude-opus-5-5", "auto"],
+		]);
+		// "Follow the current chat model": the parent's model and effort, on its own account.
+		configure([]);
+		for (const slot of [0, 1, 2])
+			expect(bridge.workerSelection({ role: "worker", slot, parent })).toMatchObject({
+				accountId: agy.id,
+				modelSpec: "gemini-4-neon",
+				effort: "high",
+			});
+	});
+
 	it("skips an account whose sign-in expired for the coordinator, workers, roles, fallback and schedules", () => {
 		const expired = {
 			...sampleAccount("claude_expired", { kind: "provider_cli", provider: "claude_code" }, { modelId: "opus" }),
@@ -644,8 +688,15 @@ describe("AccountsCoreBridge (Rust Core single source of truth)", () => {
 		// 3) Live runtime `OAuth session expired` error immediately excludes the failing account from the role pool
 		//    and falls back to the caller model once no valid model remains in the pool.
 		expect(isAuthExpiredError("auth_error", "OAuth session expired")).toBe(true);
+		expect(isAuthExpiredError("400", "invalid_grant: token revoked")).toBe(true);
 		expect(classifyFallbackTrigger(undefined, "OAuth session expired")).toBe("auth_error");
 		expect(isAuthExpiredError("403", "Model not enabled for organization")).toBe(false);
+		// Transient network, rate-limit, 5xx, timeout, and Keychain errors never trigger false auth-expiry.
+		expect(isAuthExpiredError("429", "Too many requests (401 retry later)")).toBe(false);
+		expect(isAuthExpiredError("503", "Service unavailable during token refresh: unauthorized")).toBe(false);
+		expect(isAuthExpiredError("timeout", "Request timed out while checking 401 auth")).toBe(false);
+		expect(isAuthExpiredError("network", "ECONNRESET connection reset (unauthenticated)")).toBe(false);
+		expect(isAuthExpiredError("keychain", "macOS keychain locked: authentication_error")).toBe(false);
 
 		bridge.markAuthExpired(validSecond.id);
 		expect(bridge.workerSelection({ role: "worker", slot: 0, parent: callerParent })).toMatchObject({
@@ -653,6 +704,10 @@ describe("AccountsCoreBridge (Rust Core single source of truth)", () => {
 			modelId: "gemini-4-neon",
 			effort: "medium",
 		});
+		// Clearing runtime auth expiry restores selection immediately once the account recovers.
+		bridge.clearAuthExpired(validSecond.id);
+		expect(bridge.workerSelection({ role: "worker", slot: 0, parent: callerParent })?.accountId).toBe(validSecond.id);
+		bridge.markAuthExpired(validSecond.id);
 
 		// 4) Re-authenticating the account (newer `updatedAtMs` + `ready`) restores it to the role pool.
 		bridge.applySnapshotForTest(

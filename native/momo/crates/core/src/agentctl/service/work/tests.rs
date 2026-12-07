@@ -2577,6 +2577,157 @@ async fn managed_item_open_commits_before_spawn_and_first_prompt() {
     );
 }
 
+/// A fake main for a bot's opens: every spawn answers `work1`, whose commands succeed (its model list offers
+/// `host/pinned`, the bot's own model).
+fn opens_work1(method: &str, args: &Value) -> Option<Value> {
+    match method {
+        "spawn" => Some(json!({ "tabId": "work1" })),
+        "command" if args["tabId"] == "work1" => Some(match args["command"]["type"].as_str() {
+            Some("get_available_models") => json!({
+                "success": true,
+                "data": { "models": [{ "provider": "host", "id": "pinned" }] }
+            }),
+            Some("agent_control_worker") => json!({ "success": true, "data": { "itemFence": 1 } }),
+            _ => json!({ "success": true }),
+        }),
+        _ => None,
+    }
+}
+
+/// The worker routes main was asked for (`spawnBackend` pre-flights, then spawns), and the models set on children.
+fn routes_and_models(asked: &Asked) -> (Vec<Value>, Vec<Value>, Vec<Value>) {
+    let calls = asked.lock().unwrap();
+    let of = |name: &str| -> Vec<Value> {
+        calls
+            .iter()
+            .filter(|(method, _)| method == name)
+            .map(|(_, args)| {
+                if name == "spawn" {
+                    args["request"]["workerRoute"].clone()
+                } else {
+                    args["workerRoute"].clone()
+                }
+            })
+            .collect()
+    };
+    let models = calls
+        .iter()
+        .filter(|(method, args)| method == "command" && args["command"]["type"] == "set_model")
+        .map(|(_, args)| args["command"].clone())
+        .collect();
+    (of("spawnBackend"), of("spawn"), models)
+}
+
+#[tokio::test]
+async fn a_bot_chats_item_open_goes_to_the_role_pool_even_with_a_bot_model() {
+    // The bot has a model of its own and its chat runs on another: an item opened with no model still asks for the
+    // worker pool, one with `design` the design pool, and neither gets a `set_model` to the bot's or the chat's model.
+    for (open, role) in [
+        (json!({ "item": "1", "message": "build it" }), "worker"),
+        (
+            json!({ "item": "1", "message": "draw it", "model": "design" }),
+            "design",
+        ),
+    ] {
+        let root = Scratch::new();
+        let receiver = Arc::new(Mutex::new(None));
+        let (control, asked, bot) = ada(
+            &root,
+            Mails::default(),
+            bot_flow::worker_main(receiver.clone()),
+        )
+        .await;
+        *receiver.lock().unwrap() = Some(control.clone());
+        control
+            .bots()
+            .change(&bot, |board| board.model = Some("host/pinned".into()));
+        let added = control
+            .run(
+                "bot1",
+                "momo_item",
+                json!({"action":"add","title":"Task"}),
+                None,
+            )
+            .await;
+        assert!(!added.is_error, "{}", added.text);
+        let opened = control.run("bot1", "momo_session_open", open, None).await;
+        assert!(!opened.is_error, "{}", opened.text);
+        let (checked, spawned, models) = routes_and_models(&asked);
+        let expected = vec![json!({"role":role,"slot":0})];
+        assert_eq!(checked, expected);
+        assert_eq!(spawned, expected);
+        assert!(models.is_empty(), "{models:?}");
+        receiver.lock().unwrap().take();
+    }
+}
+
+#[tokio::test]
+async fn an_outside_callers_open_in_a_bot_folder_takes_the_bot_model_only_while_the_worker_pool_is_empty()
+ {
+    // A caller outside Momo (the momo CLI) has no live selection: the bot's model stands in for it while
+    // Settings › Orchestration leaves the worker role empty, and never over a worker pool that is set.
+    for pool in [false, true] {
+        let root = Scratch::new();
+        if pool {
+            std::fs::write(
+                root.0.join("orchestration.json"),
+                json!({
+                    "version": 1,
+                    "revision": 1,
+                    "config": {
+                        "worker": { "accountId": "acc_a", "modelId": "model-a" },
+                        "roleAlternates": { "worker": [
+                            { "accountId": "acc_b", "modelId": "model-b" },
+                            { "accountId": "acc_c", "modelId": "model-c" },
+                        ] },
+                    },
+                })
+                .to_string(),
+            )
+            .unwrap();
+        }
+        let files = kept_files(&root);
+        let (control, _, bot) = ada_in(&root, &files, Mails::default(), |_, _| None).await;
+        control
+            .bots()
+            .change(&bot, |board| board.model = Some("host/pinned".into()));
+        let folder = control.bot_named("Ada").unwrap().folder;
+        let mut state = bot_world(&folder);
+        state["outsideCallers"] = json!({ "outside:cli#1": {
+            "tabId": "outside:cli#1", "title": "cli", "cwd": folder, "status": "ready", "busy": false, "asks": [], "hidden": false
+        } });
+        state["outsideWindow"] = json!("w");
+        drop(control);
+        let (control, asked) = rig_files(
+            state,
+            Caps::default(),
+            &files,
+            bots_main(Mails::default(), opens_work1),
+        );
+        let opened = control
+            .run(
+                "outside:cli#1",
+                "momo_session_open",
+                json!({ "message": "go" }),
+                None,
+            )
+            .await;
+        assert!(!opened.is_error, "{}", opened.text);
+        let (_, spawned, models) = routes_and_models(&asked);
+        if pool {
+            assert_eq!(spawned, vec![json!({"role":"worker","slot":0})]);
+            assert!(models.is_empty(), "{models:?}");
+        } else {
+            // A named model opens no pool: the child is put on it.
+            assert_eq!(spawned, vec![Value::Null]);
+            assert_eq!(
+                models,
+                vec![json!({ "type": "set_model", "provider": "host", "modelId": "pinned" })]
+            );
+        }
+    }
+}
+
 #[tokio::test]
 async fn a_session_an_item_opened_is_linked_and_names_its_file_once_it_has_one() {
     let root = Scratch::new();

@@ -4,14 +4,12 @@ import { basename, formatBytes } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { lastRead, rememberRead } from "../../lib/last-read";
 import { useTimeAgo } from "../../lib/now-tick";
-import { toastError } from "../../stores/toast";
 import { useUiStore } from "../../stores/ui";
 import { Button } from "../common";
 import { SettingsRow } from "./SettingsLayout";
+import { type Translate, useAsyncAction } from "./shared";
 
 const READ_KEY = "disk-care";
-
-type Translate = (key: string, params?: Record<string, string | number>) => string;
 
 /** `ago`: when the last run ended, kept current by the row. */
 function valueLine(t: Translate, state: DiskCareState | null, ago: string): string {
@@ -44,7 +42,7 @@ function tooltip(t: Translate, state: DiskCareState | null): string {
 export function DiskCareRow() {
 	const t = useT();
 	const [state, setState] = useState<DiskCareState | null>(() => lastRead<DiskCareState>(undefined, READ_KEY) ?? null);
-	const [starting, setStarting] = useState(false);
+	const cleanAction = useAsyncAction();
 	const lastRunAgo = useTimeAgo(state?.lastRun?.endedAt);
 
 	useEffect(() => {
@@ -68,19 +66,13 @@ export function DiskCareRow() {
 		};
 	}, []);
 
-	const running = starting || state?.running === true;
-	const clean = async () => {
-		setStarting(true);
-		try {
+	const running = cleanAction.busy || state?.running === true;
+	const clean = () =>
+		cleanAction.run(async () => {
 			const next = await window.omp.diskCare.run();
 			setState(next);
 			rememberRead(undefined, READ_KEY, next);
-		} catch (error) {
-			toastError({ title: t("diskCare.cleanFailed"), error });
-		} finally {
-			setStarting(false);
-		}
-	};
+		}, t("diskCare.cleanFailed"));
 
 	return (
 		<SettingsRow

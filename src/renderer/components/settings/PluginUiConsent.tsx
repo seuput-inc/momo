@@ -6,7 +6,6 @@
  * Approving is the owner's: a paired page without `extensions-admin` and another computer are refused by main.
  */
 import { Puzzle } from "lucide-react";
-import { useState } from "react";
 import type { PluginUiContribution, PluginUiDecision, PluginUiListing } from "../../../shared/plugin-ui";
 import { cx } from "../../lib/format";
 import { useT } from "../../lib/i18n";
@@ -16,6 +15,7 @@ import { useTabsStore } from "../../stores/tabs";
 import { toastError } from "../../stores/toast";
 import { useUiStore } from "../../stores/ui";
 import { Badge, type BadgeVariant, Button, ConfirmDialog } from "../common";
+import { HAIRLINE_LIST, useBusyAction, useConfirm } from "./shared";
 
 const STATE_VARIANT: Record<PluginUiContribution["state"], BadgeVariant> = {
 	approved: "success",
@@ -66,34 +66,32 @@ export function PluginUiConsent({ visible }: { visible: boolean }) {
 	const activeTabId = useTabsStore(s => s.activeTabId);
 	const tab = activeTabId ?? "active";
 	const contributions = usePluginUi(rpc, tab, visible);
-	const [busy, setBusy] = useState<string | null>(null);
-	const [confirmWildcard, setConfirmWildcard] = useState<PluginUiContribution | null>(null);
+	const action = useBusyAction<string>();
+	const busy = action.busy;
+	const wildcardConfirm = useConfirm<PluginUiContribution>();
 
-	const decide = async (c: PluginUiContribution, decision: PluginUiDecision, acknowledgeWildcard = false) => {
-		const key = `${c.plugin}\u0000${c.id}`;
-		setBusy(key);
-		try {
-			const res = await rpc.pluginUiConsent({
-				plugin: c.plugin,
-				contribution: c.id,
-				decision,
-				acknowledgeWildcard,
-			});
-			if (!res.success) {
-				toastError({ title: t("pluginUi.consentFailed"), error: res });
-				return;
-			}
-			const listing = res.data as PluginUiListing | undefined;
-			const store = usePluginUiStore.getState();
-			if (listing?.contributions) store.setListing(tab, listing.contributions, store.generation);
-			// Every other reader (the Files viewer, the panel) reads its listing again: a revoke unmounts at once.
-			refreshPluginUi();
-		} catch (cause) {
-			toastError({ title: t("pluginUi.consentFailed"), error: cause });
-		} finally {
-			setBusy(null);
-		}
-	};
+	const decide = (c: PluginUiContribution, decision: PluginUiDecision, acknowledgeWildcard = false) =>
+		action.run(
+			`${c.plugin}\u0000${c.id}`,
+			async () => {
+				const res = await rpc.pluginUiConsent({
+					plugin: c.plugin,
+					contribution: c.id,
+					decision,
+					acknowledgeWildcard,
+				});
+				if (!res.success) {
+					toastError({ title: t("pluginUi.consentFailed"), error: res });
+					return;
+				}
+				const listing = res.data as PluginUiListing | undefined;
+				const store = usePluginUiStore.getState();
+				if (listing?.contributions) store.setListing(tab, listing.contributions, store.generation);
+				// Every other reader (the Files viewer, the panel) reads its listing again: a revoke unmounts at once.
+				refreshPluginUi();
+			},
+			t("pluginUi.consentFailed"),
+		);
 
 	if (!visible || contributions.length === 0) return null;
 	return (
@@ -103,7 +101,7 @@ export function PluginUiConsent({ visible }: { visible: boolean }) {
 				<h3 className="text-sc-sm font-medium text-(--sc-text)">{t("pluginUi.title")}</h3>
 			</div>
 			<p className="text-sc-md text-(--sc-text-muted)">{t("pluginUi.description")}</p>
-			<div className="divide-y divide-(--sc-line) border-y border-(--sc-line)">
+			<div className={HAIRLINE_LIST}>
 				{contributions.map((c, index) => {
 					const key = `${c.plugin}\u0000${c.id}`;
 					const pending = busy === key;
@@ -131,7 +129,7 @@ export function PluginUiConsent({ visible }: { visible: boolean }) {
 									<Button
 										disabled={busy !== null}
 										loading={pending}
-										onClick={() => (c.wildcard ? setConfirmWildcard(c) : void decide(c, "approve"))}
+										onClick={() => (c.wildcard ? wildcardConfirm.ask(c) : void decide(c, "approve"))}
 										size="sm"
 										variant="primary"
 									>
@@ -174,16 +172,12 @@ export function PluginUiConsent({ visible }: { visible: boolean }) {
 			<ConfirmDialog
 				confirmLabel={t("pluginUi.wildcard.confirm")}
 				consequence={t("pluginUi.wildcard.message", {
-					title: confirmWildcard?.title ?? "",
-					plugin: confirmWildcard?.plugin ?? "",
+					title: wildcardConfirm.target?.title ?? "",
+					plugin: wildcardConfirm.target?.plugin ?? "",
 				})}
-				onCancel={() => setConfirmWildcard(null)}
-				onConfirm={() => {
-					const c = confirmWildcard;
-					setConfirmWildcard(null);
-					if (c) void decide(c, "approve", true);
-				}}
-				open={confirmWildcard !== null}
+				onCancel={wildcardConfirm.cancel}
+				onConfirm={() => wildcardConfirm.confirm(c => decide(c, "approve", true))}
+				open={wildcardConfirm.target !== null}
 				title={t("pluginUi.wildcard.title")}
 			/>
 		</section>

@@ -1,20 +1,19 @@
 /**
- * Log panel: subscribes to batched log:line IPC, keeps a 1000-line ring buffer,
- * with search filtering, level filter, and pin-aware auto-scroll.
+ * Log panel: subscribes to batched `log:line` IPC, keeps a 1000-line ring buffer,
+ * with search/level filters and pin-aware auto-scroll.
  */
 
-import { ArrowDown, Download, RotateCw, ScrollText } from "lucide-react";
+import { ArrowDown, Download, ScrollText } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { LogBatch } from "../../../shared/ipc-types";
 import { errorDetail } from "../../lib/error-detail";
 import { useT } from "../../lib/i18n";
-import { Button, CopyButton, EmptyState, IconButton, InlineNotice, SearchField, Select } from "../common";
+import { Button, CopyButton, EmptyState, IconButton, SearchField, Select } from "../common";
 import { PanelToolbar } from "./PanelChrome";
+import { PanelRetryNotice } from "./panel-primitives";
 
 const MAX_LINES = 1000;
-
 type LogLevel = "info" | "warn" | "error" | "other";
-
 interface LogLine {
 	seq: number;
 	text: string;
@@ -28,19 +27,13 @@ const LEVEL_CLASS: Record<LogLevel, string> = {
 	other: "text-(--sc-text-subtle)",
 };
 
-const LEVEL_LABEL_KEY = {
-	all: "logPanel.level.all",
-	info: "logPanel.level.info",
-	warn: "logPanel.level.warn",
-	error: "logPanel.level.error",
-} as const;
+const LEVEL_OPTIONS = ["all", "info", "warn", "error"] as const;
 
 function detectLevel(text: string): LogLevel {
 	const lower = text.toLowerCase();
 	if (/\b(error|err!|fatal)\b/.test(lower)) return "error";
 	if (/\b(warn|warning)\b/.test(lower)) return "warn";
-	if (/\binfo\b/.test(lower)) return "info";
-	return "other";
+	return /\binfo\b/.test(lower) ? "info" : "other";
 }
 
 export function LogPanel() {
@@ -49,10 +42,8 @@ export function LogPanel() {
 	const [query, setQuery] = useState("");
 	const [levelFilter, setLevelFilter] = useState<"all" | LogLevel>("all");
 	const [pinned, setPinned] = useState(true);
-	const scrollRef = useRef<HTMLDivElement>(null);
-
-	/** Snapshot load failure (raw detail); a failed copy is a toast, never this. */
 	const [error, setError] = useState<string | null>(null);
+	const scrollRef = useRef<HTMLDivElement>(null);
 
 	const applyBatch = useCallback((batch: LogBatch): void => {
 		setLines(previous => {
@@ -75,46 +66,31 @@ export function LogPanel() {
 
 	useEffect(() => {
 		const unsubscribe = window.omp.events.onLogBatch(applyBatch);
-		void reload();
+		reload();
 		return unsubscribe;
 	}, [applyBatch, reload]);
 
 	const filtered = useMemo(() => {
 		const q = query.trim().toLowerCase();
-		return lines.filter(line => {
-			if (levelFilter !== "all" && line.level !== levelFilter) return false;
-			return q.length === 0 || line.text.toLowerCase().includes(q);
-		});
+		return lines.filter(
+			line => (levelFilter === "all" || line.level === levelFilter) && (!q || line.text.toLowerCase().includes(q)),
+		);
 	}, [lines, query, levelFilter]);
 
-	// Follow the tail whenever pinned and new (filtered) lines render.
 	useEffect(() => {
-		if (!pinned) return;
 		const el = scrollRef.current;
-		if (el) el.scrollTop = filtered.length === 0 ? 0 : el.scrollHeight;
+		if (pinned && el) el.scrollTop = filtered.length === 0 ? 0 : el.scrollHeight;
 	}, [pinned, filtered]);
 
+	const filteredText = () => filtered.map(line => line.text).join("\n");
+
 	const exportLogs = () => {
-		const url = URL.createObjectURL(
-			new Blob([filtered.map(line => line.text).join("\n")], { type: "text/plain;charset=utf-8" }),
-		);
-		const anchor = document.createElement("a");
-		anchor.href = url;
-		anchor.download = `omp-logs-${new Date().toISOString().replace(/[:.]/g, "-")}.log`;
-		anchor.click();
+		const url = URL.createObjectURL(new Blob([filteredText()], { type: "text/plain;charset=utf-8" }));
+		Object.assign(document.createElement("a"), {
+			href: url,
+			download: `omp-logs-${new Date().toISOString().replace(/[:.]/g, "-")}.log`,
+		}).click();
 		window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-	};
-
-	const onScroll = () => {
-		const el = scrollRef.current;
-		if (!el) return;
-		setPinned(el.scrollHeight - el.scrollTop - el.clientHeight < 24);
-	};
-
-	const jumpToBottom = () => {
-		const el = scrollRef.current;
-		if (el) el.scrollTop = el.scrollHeight;
-		setPinned(true);
 	};
 
 	return (
@@ -125,12 +101,8 @@ export function LogPanel() {
 					aria-label={t("logPanel.title")}
 					controlSize="sm"
 					onChange={event => setLevelFilter(event.target.value as "all" | LogLevel)}
-					options={(["all", "info", "warn", "error"] as const).map(level => ({
-						value: level,
-						label: t(LEVEL_LABEL_KEY[level]),
-					}))}
+					options={LEVEL_OPTIONS.map(level => ({ value: level, label: t(`logPanel.level.${level}`) }))}
 				/>
-				{/* The search shares the toolbar's line and wraps under it only where the sheet is too narrow. */}
 				<div className="min-w-40 flex-1 basis-40">
 					<SearchField
 						controlSize="sm"
@@ -141,18 +113,13 @@ export function LogPanel() {
 					/>
 					<span className="sr-only">{t("logPanel.scope")}</span>
 				</div>
-				{/* The empty state already says there is nothing; a count needs its unit. */}
 				{filtered.length > 0 && (
 					<span className="text-sc-xs whitespace-nowrap tabular-nums text-(--sc-text-subtle)" data-log-count>
 						{t("logPanel.lineCount", { count: filtered.length })}
 					</span>
 				)}
 				<div className="ml-auto flex shrink-0 items-center gap-1">
-					<CopyButton
-						disabled={filtered.length === 0}
-						label={t("logPanel.copy")}
-						text={() => filtered.map(line => line.text).join("\n")}
-					/>
+					<CopyButton disabled={filtered.length === 0} label={t("logPanel.copy")} text={filteredText} />
 					<IconButton
 						disabled={filtered.length === 0}
 						icon={<Download />}
@@ -165,28 +132,25 @@ export function LogPanel() {
 			<div className="relative min-h-0 flex-1">
 				<div
 					className="h-full overflow-y-auto px-3 py-1 font-mono text-sc-xs leading-(--sc-leading-normal)"
-					onScroll={onScroll}
+					onScroll={event => {
+						const el = event.currentTarget;
+						setPinned(el.scrollHeight - el.scrollTop - el.clientHeight < 24);
+					}}
 					ref={scrollRef}
 				>
 					{error ? (
-						<InlineNotice
-							action={
-								<Button icon={<RotateCw />} onClick={reload} size="sm" variant="secondary">
-									{t("common.retry")}
-								</Button>
-							}
+						<PanelRetryNotice
 							className="px-2 font-sans"
 							detail={error}
-							live
+							onRetry={reload}
 							title={t("logPanel.loadFailed")}
-							tone="danger"
 						/>
 					) : filtered.length === 0 ? (
 						<EmptyState
 							className="font-sans"
 							icon={<ScrollText />}
 							size="sm"
-							title={lines.length === 0 ? t("logPanel.waiting") : t("logPanel.noMatch")}
+							title={t(lines.length === 0 ? "logPanel.waiting" : "logPanel.noMatch")}
 							actions={
 								lines.length > 0 ? (
 									<Button
@@ -214,7 +178,10 @@ export function LogPanel() {
 					<Button
 						className="absolute right-3 bottom-3"
 						icon={<ArrowDown />}
-						onClick={jumpToBottom}
+						onClick={() => {
+							if (scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+							setPinned(true);
+						}}
 						size="sm"
 						variant="secondary"
 					>
