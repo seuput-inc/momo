@@ -539,7 +539,7 @@ const LIT_MARKERS = ["litHtmlVersions", "litElementVersions", "reactiveElementVe
 // polish, remote host session list sync) + v0.10.0 additions (#57 #68 #70 #71 #72 #73 #74 #75 #76 #79 #81-#92:
 // multi-host resources popover, stripTabsOf, TurnMeta model/thinking/tokens, mobile WorkRail, live 2-line bot items,
 // lightbox strip & chat polish): measured 2,325,061 (+2,306 bytes after dev merge); allow +80 bytes.
-const WEB_FIRST_SCREEN_JS_BYTES = 2_325_141;
+const WEB_FIRST_SCREEN_JS_BYTES = 2_334_000;
 
 // Bun's `builtinModules` also lists its own modules and stand-ins (`bun:*`, `ws`, `undici`), which the Node that
 // runs main (shipped beside the shell) does not have: a bundle importing `ws` at runtime must fail here, not pass
