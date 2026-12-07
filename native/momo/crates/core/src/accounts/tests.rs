@@ -5282,3 +5282,112 @@ fn default_user_data_dir_is_isolated_under_cfg_test() {
         assert_ne!(dir, real_mac);
     }
 }
+
+/// A transient CLI failure during `verify()` (e.g. unreadable output while valid credentials are on
+/// disk) must NEVER downgrade a `Ready` account to `NeedsAuth`, and recovering to `Ready` must
+/// immediately clear any stale `auth_expired` failure in `UsageBook`.
+#[cfg(unix)]
+#[tokio::test]
+async fn verify_transient_failure_keeps_ready_status_and_recovery_clears_usage_auth_failure() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let profile_dir = tempfile::tempdir().unwrap();
+    let bin_dir = tempfile::tempdir().unwrap();
+    let mode_file = bin_dir.path().join("mode");
+    fs::write(&mode_file, "ok").unwrap();
+    let claude = bin_dir.path().join("claude");
+    fs::write(
+        &claude,
+        format!(
+            r#"#!/bin/sh
+mode=$(cat '{}')
+if [ "$mode" = "transient" ]; then
+    echo "network glitch" >&2
+    exit 1
+fi
+echo '{{"loggedIn":true,"email":"owner@example.invalid","subscriptionType":"max"}}'
+"#,
+            mode_file.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let host_home = tempfile::tempdir().unwrap();
+    let host_claude = host_home.path().join(".claude");
+    fs::create_dir_all(&host_claude).unwrap();
+    fs::write(
+        host_claude.join(".credentials.json"),
+        json!({
+            "claudeAiOauth": {
+                "accessToken": "valid-access",
+                "refreshToken": "valid-refresh",
+                "expiresAt": 4_000_000_000_000u64,
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let discovery = DiscoveryEnv {
+        path_dirs: vec![bin_dir.path().to_path_buf()],
+        extra_dirs: Vec::new(),
+        managed_dirs: Vec::new(),
+        managed_first: Vec::new(),
+        pathext: Vec::new(),
+        is_windows: false,
+    };
+    let registry = Arc::new(
+        AccountRegistry::new(profile_dir.path())
+            .with_discovery_env(discovery)
+            .with_host_home(host_home.path()),
+    );
+    let account = registry
+        .add_cli_start(AddCliStartRequest {
+            backend: BackendId::ProviderCli(ProviderCliKind::ClaudeCode),
+            label: "Claude Verify".into(),
+            mode: CliAddMode::ImportHost,
+        })
+        .await
+        .account
+        .expect("imported claude");
+    assert_eq!(account.status, AccountStatus::Ready);
+
+    // 1. Transient CLI error while valid credentials exist: verify() fails transiently without
+    //    downgrading account status from Ready to NeedsAuth!
+    fs::write(&mode_file, "transient").unwrap();
+    let res = registry.verify(&account.id).await;
+    assert!(!res.ok);
+    assert_eq!(
+        registry.get_account(&account.id).unwrap().status,
+        AccountStatus::Ready,
+        "transient verify error must never downgrade Ready to NeedsAuth"
+    );
+
+    // 2. When UsageBook holds a stale auth failure and verify() succeeds, the stale failure clears.
+    let book = crate::usage::book_for_dir(profile_dir.path());
+    book.record_failure(&account.id, "signed_out", true, 1_000);
+    let before = book.overview(
+        &registry.list().unwrap().accounts,
+        crate::usage::UsageSort::default(),
+        2_000,
+    );
+    assert_eq!(
+        before.entries[0].state,
+        crate::usage::UsageState::AuthExpired
+    );
+
+    fs::write(&mode_file, "ok").unwrap();
+    let res = registry.verify(&account.id).await;
+    assert!(res.ok);
+    let after = book.overview(
+        &registry.list().unwrap().accounts,
+        crate::usage::UsageSort::default(),
+        3_000,
+    );
+    assert_ne!(
+        after.entries[0].state,
+        crate::usage::UsageState::AuthExpired,
+        "successful verify() must clear stale auth_expired in UsageBook"
+    );
+}
