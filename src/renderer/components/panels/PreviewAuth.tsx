@@ -1,7 +1,6 @@
 /**
- * A server asks the person to sign in to load the Preview's page (HTTP basic or digest auth; Orca's
- * `page-prompts/browser-http-auth-prompt.ts`). A dialog, so the native page view hides under it. The name and password
- * go to that one challenge (`authAnswer`) and nothing keeps them: no history, no store, no autofill.
+ * HTTP basic/digest auth prompt for the Preview's page. Credentials go to the single
+ * challenge (`authAnswer`) and are never persisted.
  */
 import { useEffect, useState } from "react";
 import type { PreviewAuthPrompt } from "../../../shared/preview";
@@ -13,14 +12,12 @@ export function PreviewAuthDialog({
 	onAnswer,
 }: {
 	auth: PreviewAuthPrompt | null;
-	/** The name and password, or null to cancel (the page shows the server's refusal). */
 	onAnswer: (id: number, answer: { username: string; password: string } | null) => void;
 }) {
 	const t = useT();
 	const [username, setUsername] = useState("");
 	const [password, setPassword] = useState("");
 	const id = auth?.id;
-	// A new prompt starts empty; what was typed for the last one is gone.
 	// biome-ignore lint/correctness/useExhaustiveDependencies: cleared per prompt
 	useEffect(() => {
 		setUsername("");
@@ -32,20 +29,20 @@ export function PreviewAuthDialog({
 	};
 	return (
 		<Modal
-			open={auth !== null}
-			onClose={() => answer(null)}
-			size="sm"
-			title={t("panel.preview.auth.title")}
 			footer={
 				<>
-					<Button size="sm" variant="secondary" onClick={() => answer(null)}>
+					<Button onClick={() => answer(null)} size="sm" variant="secondary">
 						{t("common.cancel")}
 					</Button>
-					<Button size="sm" variant="primary" type="submit" form="preview-auth">
+					<Button form="preview-auth" size="sm" type="submit" variant="primary">
 						{t("panel.preview.auth.signIn")}
 					</Button>
 				</>
 			}
+			onClose={() => answer(null)}
+			open={auth !== null}
+			size="sm"
+			title={t("panel.preview.auth.title")}
 		>
 			<div className="mb-2 text-sc-sm text-(--sc-text-muted)">
 				{auth &&

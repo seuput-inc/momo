@@ -1,11 +1,6 @@
 /**
- * The main transcript's scroll behaviour for a list that is not virtualized: it
- * follows the live edge while the reader stays there, a reader's gesture away
- * from the edge (wheel up, a key, the scrollbar, a touch) takes the viewport
- * and nothing moves it again until they come back or ask for the latest.
- * Content growth is followed in the same frame it is laid out (ResizeObserver),
- * so streamed output is never painted below the fold. Same edge rule
- * (`isTranscriptAtLiveEdge`) as ChatStream.
+ * Live-edge scroll behavior for non-virtualized transcripts: tracks ResizeObserver growth
+ * while pinned, yields to any upward user gesture, and matches ChatStream's edge threshold.
  */
 
 import {
@@ -23,7 +18,6 @@ import { isTranscriptAtLiveEdge } from "../chat/viewport/scroll";
 export interface StickToBottom {
 	scrollerRef: RefObject<HTMLDivElement | null>;
 	contentRef: RefObject<HTMLDivElement | null>;
-	/** The view follows the live edge; false shows "jump to latest". */
 	pinned: boolean;
 	jumpToLatest: () => void;
 	scrollerProps: {
@@ -40,7 +34,6 @@ export function useStickToBottom(): StickToBottom {
 	const contentRef = useRef<HTMLDivElement>(null);
 	const [pinned, setPinned] = useState(true);
 	const pinnedRef = useRef(true);
-	// The offset the follower last wrote: the scroll event that write raises is not the reader moving.
 	const writtenTop = useRef<number | null>(null);
 
 	const pin = useCallback((next: boolean) => {
@@ -72,11 +65,9 @@ export function useStickToBottom(): StickToBottom {
 	const onScroll = useCallback(() => {
 		const el = scrollerRef.current;
 		if (!el) return;
-		if (writtenTop.current !== null && Math.abs(el.scrollTop - writtenTop.current) < 1) {
-			writtenTop.current = null;
-			return;
-		}
+		const expected = writtenTop.current;
 		writtenTop.current = null;
+		if (expected !== null && Math.abs(el.scrollTop - expected) < 1) return;
 		pin(isTranscriptAtLiveEdge(el));
 	}, [pin]);
 
@@ -92,16 +83,13 @@ export function useStickToBottom(): StickToBottom {
 		jumpToLatest,
 		scrollerProps: {
 			onScroll,
-			// Up is a gesture away from the edge: take the viewport before the next frame's growth can pull it back.
 			onWheel: event => {
 				if (event.deltaY < 0) pin(false);
 			},
 			onTouchMove: () => {
-				const el = scrollerRef.current;
-				if (el && !isTranscriptAtLiveEdge(el)) pin(false);
+				if (scrollerRef.current && !isTranscriptAtLiveEdge(scrollerRef.current)) pin(false);
 			},
 			onPointerDown: event => {
-				// The scrollbar's gutter: a press there is the reader taking the viewport.
 				if (event.clientX >= event.currentTarget.getBoundingClientRect().right - 20) pin(false);
 			},
 			onKeyDown: event => {

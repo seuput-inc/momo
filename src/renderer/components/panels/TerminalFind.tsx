@@ -1,8 +1,8 @@
 import type { ISearchOptions } from "@xterm/addon-search";
-import { CaseSensitive, Regex } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { useT } from "../../lib/i18n";
-import { FindBar, IconButton, PopoverSurface } from "../common";
+import { FindBar, PopoverSurface } from "../common";
+import { SearchOptionToggles } from "./panel-primitives";
 
 /** What the find bar needs of xterm's search addon (`@xterm/addon-search`). */
 export interface TerminalSearch {
@@ -24,10 +24,7 @@ const DECORATIONS = {
 	activeMatchColorOverviewRuler: "#ff9900",
 };
 
-/**
- * A narrow or unreflowed screen can make a decoration's width negative: the search itself ran, so only that error is
- * dropped (Orca `terminal-search-safe-find.ts`).
- */
+/** Drops decoration width errors on narrow/unreflowed screens (Orca `terminal-search-safe-find.ts`). */
 function safeFind(find: () => boolean): void {
 	try {
 		find();
@@ -36,10 +33,7 @@ function safeFind(find: () => boolean): void {
 	}
 }
 
-/**
- * Find in the terminal's scrollback (Orca `terminal-pane/search/TerminalSearch.tsx`): as typed, case and regex
- * toggles, the match count, Enter next, Shift+Enter previous, Escape closes and gives the shell its focus back.
- */
+/** Scrollback find bar (Orca `TerminalSearch.tsx`): incremental search, case/regex toggles, Enter/Shift+Enter/Esc. */
 export function TerminalFind({ search, onClose }: { search: TerminalSearch; onClose: () => void }) {
 	const t = useT();
 	const [query, setQuery] = useState("");
@@ -50,6 +44,7 @@ export function TerminalFind({ search, onClose }: { search: TerminalSearch; onCl
 		(incremental: boolean): ISearchOptions => ({ caseSensitive, regex, incremental, decorations: DECORATIONS }),
 		[caseSensitive, regex],
 	);
+
 	useEffect(() => {
 		const subscription = search.onDidChangeResults(setResults);
 		return () => {
@@ -57,6 +52,7 @@ export function TerminalFind({ search, onClose }: { search: TerminalSearch; onCl
 			search.clearDecorations();
 		};
 	}, [search]);
+
 	useEffect(() => {
 		if (!query) {
 			search.clearDecorations();
@@ -65,9 +61,8 @@ export function TerminalFind({ search, onClose }: { search: TerminalSearch; onCl
 		}
 		safeFind(() => search.findNext(query, options(true)));
 	}, [query, search, options]);
-	const next = () => query && safeFind(() => search.findNext(query, options(false)));
-	const previous = () => query && safeFind(() => search.findPrevious(query, options(false)));
-	// xterm reports -1 once the matches pass its highlight limit.
+
+	// xterm reports -1 once matches pass its highlight limit.
 	const status = !query
 		? ""
 		: results.resultCount === 0
@@ -75,6 +70,7 @@ export function TerminalFind({ search, onClose }: { search: TerminalSearch; onCl
 			: results.resultIndex === -1
 				? `${results.resultCount}+`
 				: `${results.resultIndex + 1}/${results.resultCount}`;
+
 	return (
 		<div className="absolute top-2 right-3 z-10" data-terminal-find>
 			<PopoverSurface className="w-80 max-w-[calc(100%-1rem)] p-1.5">
@@ -87,27 +83,32 @@ export function TerminalFind({ search, onClose }: { search: TerminalSearch; onCl
 					nextLabel={t("panel.terminal.find.next")}
 					onClose={onClose}
 					onQuery={setQuery}
-					onStep={direction => (direction > 0 ? next() : previous())}
+					onStep={dir =>
+						query &&
+						safeFind(() =>
+							dir > 0 ? search.findNext(query, options(false)) : search.findPrevious(query, options(false)),
+						)
+					}
 					previousLabel={t("panel.terminal.find.previous")}
 					query={query}
 					status={status}
 					tools={
-						<>
-							<IconButton
-								icon={<CaseSensitive />}
-								label={t("panel.terminal.find.case")}
-								onClick={() => setCaseSensitive(on => !on)}
-								pressed={caseSensitive}
-								size="sm"
-							/>
-							<IconButton
-								icon={<Regex />}
-								label={t("panel.terminal.find.regex")}
-								onClick={() => setRegex(on => !on)}
-								pressed={regex}
-								size="sm"
-							/>
-						</>
+						<SearchOptionToggles
+							items={[
+								{
+									kind: "case",
+									label: t("panel.terminal.find.case"),
+									pressed: caseSensitive,
+									onToggle: () => setCaseSensitive(on => !on),
+								},
+								{
+									kind: "regex",
+									label: t("panel.terminal.find.regex"),
+									pressed: regex,
+									onToggle: () => setRegex(on => !on),
+								},
+							]}
+						/>
 					}
 				/>
 			</PopoverSurface>

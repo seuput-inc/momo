@@ -1,10 +1,6 @@
 /**
- * Conflict review for a stopped merge, rebase, cherry-pick or revert (Orca's `conflict-review/*`, FR85): every file
- * still in conflict, each with its diff and a way to settle it here (keep HEAD's side, the incoming side or both, or mark
- * it resolved once edited by hand: the core stages it), and the files resolved since the stop under them. A file
- * leaves the unresolved list only when git says so; one this computer saw conflicted in this stop is remembered as
- * resolved (C1-29), so a failed read of the list never reads as "all resolved". When nothing is left it says so and
- * offers Continue.
+ * Conflict review for a stopped merge, rebase, cherry-pick or revert: lists unresolved files with
+ * settle actions (keep ours/theirs/both or mark resolved) and tracks files resolved during this stop.
  */
 import { Check, CheckCircle2, FileDiff, MoreHorizontal } from "lucide-react";
 import { isConflictStatus } from "../../../../shared/git-status";
@@ -14,7 +10,7 @@ import { Button, EmptyState, ListRow, MenuButton, SectionLabel } from "../../com
 import { FileIcon } from "../viewers/FileViewer";
 import type { ScmRunner } from "./use-scm-action";
 
-/** The paths seen conflicted per stop (`checkout:operation:head`), kept while the app runs. */
+/** The paths seen conflicted per stop (`checkout:operation`), kept while the app runs. */
 const seen = new Map<string, Set<string>>();
 
 export function ConflictReview({
@@ -24,10 +20,8 @@ export function ConflictReview({
 	runner,
 	onOpen,
 }: {
-	/** Names the stop: the checkout, the operation and the commit it stopped on. */
 	stop: string;
 	files: RpcGitChanges["files"];
-	/** A stopped rebase: git's "ours" is the base replayed onto, "theirs" the person's own commit. */
 	rebase: boolean;
 	runner: ScmRunner;
 	onOpen: (path: string) => void;
@@ -54,8 +48,8 @@ export function ConflictReview({
 				<EmptyState
 					actions={
 						<Button
-							loading={runner.busy === "continue"}
 							disabled={busy}
+							loading={runner.busy === "continue"}
 							onClick={() =>
 								void runner.run(
 									"continue",

@@ -1,54 +1,35 @@
 /**
- * The Changes panel of a folder that holds several repositories but is none itself (Orca's folder workspaces, FR40, and
- * nested-repo import, FB45): the repositories one walk found (`get_nested_repos`), each a section that opens its own
- * source control, and the same list as a checklist that adds the picked ones to the sidebar as projects. A walk that
- * stopped at its limit says so.
+ * The Changes panel of a folder that holds several repositories but is none itself: lists discovered
+ * nested repositories (`get_nested_repos`), opens per-repo source control, and imports picked repos as projects.
  */
 import { FolderGit2, FolderPlus } from "lucide-react";
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useState } from "react";
 import type { RpcNestedRepos } from "../../../../shared/rpc-types";
-import { errorDetail } from "../../../lib/error-detail";
 import { useFocusedScope } from "../../../lib/focused-scope";
 import { useT } from "../../../lib/i18n";
 import type { TabRpc } from "../../../lib/tab-rpc";
 import { toast, toastError } from "../../../stores/toast";
 import { Button, Checkbox, DisclosureButton, EmptyState, InlineNotice, SkeletonRows } from "../../common";
+import { joinPath, toggleSetItem, unwrapRpc, useCachedRpc } from "../panel-hooks";
+import { PanelRetryNotice } from "../panel-primitives";
 
 export function NestedRepositories({ rpc, section }: { rpc: TabRpc; section: (repo: string) => ReactNode }) {
 	const t = useT();
 	const { cwd, device } = useFocusedScope();
-	const [nested, setNested] = useState<RpcNestedRepos | null>(null);
-	const [error, setError] = useState<string | null>(null);
 	const [open, setOpen] = useState<string | null>(null);
-	const [picked, setPicked] = useState<ReadonlySet<string>>(() => new Set());
-	useEffect(() => {
-		let active = true;
-		setNested(null);
-		setError(null);
-		rpc.command({ type: "get_nested_repos" }).then(
-			response => {
-				if (!active) return;
-				if (response.success) setNested(response.data as RpcNestedRepos);
-				else setError(response.error ?? t("rpc.failed"));
-			},
-			cause => {
-				if (active) setError(errorDetail(cause));
-			},
-		);
-		return () => {
-			active = false;
-		};
-	}, [rpc, t]);
-	if (error)
-		return <InlineNotice className="px-3" detail={error} live title={t("scm.nested.loadFailed")} tone="danger" />;
+	const [picked, setPicked] = useState<Set<string>>(() => new Set());
+	const { data: nested, error } = useCachedRpc<RpcNestedRepos>({
+		fetcher: () => unwrapRpc<RpcNestedRepos>(rpc.command({ type: "get_nested_repos" }), t("rpc.failed")),
+		deps: [rpc],
+	});
+	if (error) return <PanelRetryNotice className="px-3" detail={error} title={t("scm.nested.loadFailed")} />;
 	if (!nested) return <SkeletonRows className="px-3 py-2" label={t("common.loading")} widths={[50, 64, 44]} />;
 	if (nested.repos.length === 0)
 		return <EmptyState icon={<FolderGit2 />} size="sm" title={t("diffPanel.notRepoTitle")} />;
 	const addPicked = async () => {
-		const folder = cwd.replace(/[\\/]+$/, "");
 		try {
 			for (const repo of picked)
-				await window.omp.sidebarProjects.command({ action: "add", path: `${folder}/${repo}` }, device);
+				await window.omp.sidebarProjects.command({ action: "add", path: joinPath(cwd, repo) }, device);
 			toast({ variant: "success", message: t("scm.nested.added", { count: picked.size }) });
 			setPicked(new Set());
 		} catch (cause) {
@@ -90,14 +71,7 @@ export function NestedRepositories({ rpc, section }: { rpc: TabRpc; section: (re
 							<Checkbox
 								aria-label={t("scm.nested.pick", { name: repo })}
 								checked={picked.has(repo)}
-								onChange={() =>
-									setPicked(previous => {
-										const next = new Set(previous);
-										if (next.has(repo)) next.delete(repo);
-										else next.add(repo);
-										return next;
-									})
-								}
+								onChange={() => setPicked(previous => toggleSetItem(previous, repo))}
 							/>
 							<DisclosureButton
 								className="min-w-0 flex-1"

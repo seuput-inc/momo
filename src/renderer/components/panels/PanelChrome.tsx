@@ -1,18 +1,11 @@
 import type { ReactNode } from "react";
-import { createContext, useContext } from "react";
-import { createPortal } from "react-dom";
+import { createContext } from "react";
 import { cx } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { Tooltip } from "../common";
 
 /** Actions stay owned by the view; the container supplies a slim view-toolbar slot. */
 export const PanelActionsContext = createContext<HTMLElement | null>(null);
-
-export function PanelActions({ children }: { children: ReactNode }) {
-	const target = useContext(PanelActionsContext);
-	const actions = <div className="no-drag flex shrink-0 items-center gap-0.5">{children}</div>;
-	return target ? createPortal(actions, target) : actions;
-}
 
 export function PanelToolbar({ children, className }: { children: ReactNode; className?: string }) {
 	return (
@@ -69,10 +62,10 @@ export function ChangeStatus({
 	);
 }
 
-export function ChangeCounts({ added, removed }: { added?: number; removed?: number }) {
+export function ChangeCounts({ added, removed, className }: { added?: number; removed?: number; className?: string }) {
 	if (added === undefined || removed === undefined) return null;
 	return (
-		<span className="flex shrink-0 gap-1.5 text-sc-xs tabular-nums">
+		<span className={cx("flex shrink-0 gap-1.5 text-sc-xs tabular-nums", className)}>
 			<span className="text-(--sc-success)">+{added}</span>
 			<span className="text-(--sc-danger)">−{removed}</span>
 		</span>
