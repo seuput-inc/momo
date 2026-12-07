@@ -7,6 +7,7 @@
 import { create } from "zustand";
 import type { CliToolKind, CliToolsState } from "../../shared/cli-tools";
 import { translate } from "../lib/i18n";
+import { mirrorState } from "./state-mirror";
 import { toastError } from "./toast";
 
 type Action = "install" | "check" | "update";
@@ -20,37 +21,32 @@ interface CliToolsStore {
 	reset: () => void;
 }
 
-let unsubscribe: (() => void) | null = null;
-
-export const useCliToolsStore = create<CliToolsStore>()(set => ({
-	state: null,
-	load: async () => {
-		if (!window.omp?.cliTools) return;
-		try {
-			unsubscribe ??= window.omp.cliTools.onState(state => set({ state }));
-			set({ state: await window.omp.cliTools.getState() });
-		} catch {
-			// The block keeps what it has; the next open reads again.
-		}
-	},
-	run: async (action, cli) => {
-		try {
-			const api = window.omp.cliTools;
-			const state =
-				action === "install" && cli
-					? await api.install(cli)
-					: action === "update" && cli
-						? await api.update(cli)
-						: await api.check(cli);
-			set({ state });
-		} catch (error) {
-			toastError({ title: translate(`cliTools.failed.${action}`), error });
-		}
-	},
-	setAutoUpdate: on => set(store => (store.state ? { state: { ...store.state, autoUpdate: on } } : store)),
-	reset: () => {
-		unsubscribe?.();
-		unsubscribe = null;
-		set({ state: null });
-	},
-}));
+export const useCliToolsStore = create<CliToolsStore>()(set => {
+	const mirror = mirrorState(
+		() => window.omp.cliTools,
+		state => set({ state }),
+		() => set({ state: null }),
+	);
+	return {
+		state: null,
+		load: async () => {
+			if (window.omp?.cliTools) return mirror.load();
+		},
+		reset: mirror.reset,
+		run: async (action, cli) => {
+			try {
+				const api = window.omp.cliTools;
+				const state =
+					action === "install" && cli
+						? await api.install(cli)
+						: action === "update" && cli
+							? await api.update(cli)
+							: await api.check(cli);
+				set({ state });
+			} catch (error) {
+				toastError({ title: translate(`cliTools.failed.${action}`), error });
+			}
+		},
+		setAutoUpdate: on => set(store => (store.state ? { state: { ...store.state, autoUpdate: on } } : store)),
+	};
+});
