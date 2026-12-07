@@ -126,6 +126,17 @@ describe("the Bots section's order", () => {
 		expect(sortBots([b, there], "manual", ["a", "b"], facts([]), false)).toEqual([there, b]);
 	});
 
+	it("never drops this computer's bot beside a paired host's, whatever the sort or the saved order (#139)", () => {
+		const here = bot("bot-0d12db461b44", { name: "모모", folder: "/Users/me/.momo/bots/모모-2".normalize("NFD") });
+		const there = bot("bot-0d12db461b44", { name: "유유", device: "macbook" });
+		for (const sort of ["manual", "smart", "recent", "name"] as const)
+			for (const order of [[], ["macbook\0bot-0d12db461b44"], ["bot-0d12db461b44"], ["gone"]])
+				for (const hidePaused of [false, true])
+					expect(new Set(sortBots([there, here], sort, order, facts([]), hidePaused))).toEqual(
+						new Set([here, there]),
+					);
+	});
+
 	it("reorders by a drop: the dragged bot takes the place of the one it is over", () => {
 		const bots = [bot("a"), bot("a", { device: "studio" }), bot("c")];
 		expect(reorderBots(bots, "a", "c")).toEqual(["studio\0a", "c", "a"]);

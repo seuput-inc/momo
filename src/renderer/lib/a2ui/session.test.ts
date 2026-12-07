@@ -280,4 +280,52 @@ describe("A2uiSession", () => {
 			{ name: "go", surfaceId: "s", sourceComponentId: "root", context: { who: "Ann" } },
 		]);
 	});
+
+	it("folds non-OMP MCP and Direct API tool names and replays text-only tool results", () => {
+		const actionJson = JSON.stringify({
+			name: "submit",
+			surfaceId: "contact",
+			sourceComponentId: "send",
+			context: { name: "Kai" },
+			dataModel: { name: "Kai" },
+		});
+		const mcpAssistant: AgentMessage = {
+			role: "assistant",
+			content: [{ type: "toolCall", id: "mcp-1", name: "mcp_momo_momo_a2ui", arguments: { messages: FORM } }],
+			timestamp: 1,
+		};
+		const mcpResult: AgentMessage = {
+			role: "toolResult",
+			toolCallId: "mcp-1",
+			toolName: "mcp_momo_momo_a2ui",
+			isError: false,
+			content: [
+				{ type: "text", text: `The person pressed send (action "submit") on surface contact.\n${actionJson}` },
+			],
+			timestamp: 2,
+		};
+		const directRefusedCall: AgentMessage = {
+			role: "assistant",
+			content: [{ type: "toolCall", id: "dir-2", name: "momo_a2ui", arguments: { messages: CHART } }],
+			timestamp: 3,
+		};
+		const directRefusedResult: AgentMessage = {
+			role: "toolResult",
+			toolCallId: "dir-2",
+			toolName: "momo_a2ui",
+			isError: true,
+			content: [
+				{
+					type: "text",
+					text: 'Not shown: the messages are not valid A2UI for Momo. Fix these and call a2ui again.\n{"code":"VALIDATION_FAILED","path":"/messages","message":"bad"}',
+				},
+			],
+			timestamp: 4,
+		};
+		const session = fold([mcpAssistant, mcpResult, directRefusedCall, directRefusedResult]);
+		expect(session.surface("contact")?.dataModel.get("/name")).toBe("Kai");
+		// Refused text-only non-OMP call is dropped from the fold
+		expect(session.surface("chart")).toBeUndefined();
+		expect(session.call("dir-2")).toBeUndefined();
+	});
 });

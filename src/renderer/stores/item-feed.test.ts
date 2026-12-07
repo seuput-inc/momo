@@ -1,4 +1,4 @@
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Bot, ItemsV2Change } from "../../shared/bots";
 import type { ItemSummary, ItemsV2Reply, ItemsV2Request } from "../../shared/items-v2";
 
@@ -276,4 +276,124 @@ it("publishes a new state reference when an item's live flag flips in a delta (#
 	f.change(null);
 	await vi.waitFor(() => expect(useBotsStore.getState().state).not.toBe(liveState));
 	expect(useBotsStore.getState().state.items[0]).not.toHaveProperty("live");
+});
+
+describe("this computer's feed read refused at launch (#139)", () => {
+	const peerBot: Bot = { ...bot, id: "p", name: "Desk bot", folder: "/desk" };
+	const peerSeed = (): Feed => ({ ...seed([], "peer.1"), bots: [peerBot], counts: {} });
+	const refused = () => Object.assign(new Error("Routines, bots, trackers and projects service is not connected"));
+
+	afterEach(() => vi.useRealTimers());
+
+	it("reads the local feed again until it answers, and lists its bot before the paired host's", async () => {
+		vi.useFakeTimers();
+		const f = fixture();
+		let up = false;
+		f.itemsV2.mockImplementation(async device => {
+			if (device) return peerSeed();
+			if (!up) throw refused();
+			return { ...seed([]), remote: [{ device: "peer", name: "Desk", online: true }] };
+		});
+		const { useRemoteStore } = await import("./remote");
+		useRemoteStore.setState({
+			state: { hosts: [{ deviceId: "peer", name: "Desk", state: "online" }] },
+		} as never);
+		const { ensureBots, useBotsStore } = await import("./bots");
+		ensureBots();
+		await vi.advanceTimersByTimeAsync(0);
+		// The paired host's link answers; this computer's own read was refused.
+		expect(useBotsStore.getState().state.bots.map(b => b.id)).toEqual(["p"]);
+		expect(useBotsStore.getState().live).toBe(false);
+		await vi.advanceTimersByTimeAsync(500);
+		expect(useBotsStore.getState().state.bots.map(b => b.id)).toEqual(["p"]);
+		up = true;
+		await vi.advanceTimersByTimeAsync(1000);
+		expect(useBotsStore.getState().live).toBe(true);
+		expect(useBotsStore.getState().state.bots.map(b => [b.id, b.device])).toEqual([
+			["b", undefined],
+			["p", "peer"],
+		]);
+		// Answered: no read is left scheduled.
+		const reads = f.itemsV2.mock.calls.filter(([device]) => device === null).length;
+		await vi.advanceTimersByTimeAsync(60_000);
+		expect(f.itemsV2.mock.calls.filter(([device]) => device === null)).toHaveLength(reads);
+	});
+
+	it("keeps the listed bots through a failed read and backs off to a capped delay", async () => {
+		vi.useFakeTimers();
+		const f = fixture();
+		f.itemsV2.mockResolvedValueOnce(seed([row(1)]));
+		const { ensureBots, useBotsStore } = await import("./bots");
+		ensureBots();
+		await vi.advanceTimersByTimeAsync(0);
+		expect(useBotsStore.getState().state.bots.map(b => b.id)).toEqual(["b"]);
+		f.itemsV2.mockRejectedValue(refused());
+		f.change(null, true);
+		await vi.advanceTimersByTimeAsync(0);
+		expect(useBotsStore.getState().state.bots.map(b => b.id)).toEqual(["b"]);
+		const count = () => f.itemsV2.mock.calls.length;
+		const before = count();
+		// 0.5 s, 1 s, 2 s, … then every 30 s.
+		await vi.advanceTimersByTimeAsync(500 + 1000 + 2000 + 4000 + 8000 + 16000);
+		expect(count() - before).toBe(6);
+		await vi.advanceTimersByTimeAsync(29_999);
+		expect(count() - before).toBe(6);
+		await vi.advanceTimersByTimeAsync(1);
+		expect(count() - before).toBe(7);
+		expect(useBotsStore.getState().state.bots.map(b => b.id)).toEqual(["b"]);
+		f.itemsV2.mockResolvedValue(seed([row(1)], "local.2"));
+		await vi.advanceTimersByTimeAsync(30_000);
+		expect(useBotsStore.getState().state.items[0].id).toBe("row-1");
+		const settled = count();
+		await vi.advanceTimersByTimeAsync(120_000);
+		expect(count()).toBe(settled);
+	});
+
+	it("reads a refused feed again when the window comes back, without waiting out the retry", async () => {
+		vi.useFakeTimers();
+		const f = fixture();
+		const target = new EventTarget();
+		const omp = (window as unknown as { omp: unknown }).omp;
+		vi.stubGlobal("window", Object.assign(target, { omp }));
+		vi.stubGlobal("document", Object.assign(new EventTarget(), { visibilityState: "visible" }));
+		f.itemsV2.mockRejectedValueOnce(refused()).mockResolvedValueOnce(seed([]));
+		const { ensureBots, useBotsStore } = await import("./bots");
+		ensureBots();
+		await vi.advanceTimersByTimeAsync(0);
+		expect(useBotsStore.getState().live).toBe(false);
+		target.dispatchEvent(new Event("focus"));
+		await vi.advanceTimersByTimeAsync(0);
+		expect(useBotsStore.getState().live).toBe(true);
+		expect(useBotsStore.getState().state.bots.map(b => b.id)).toEqual(["b"]);
+	});
+});
+
+it("keeps this computer's bots in the launch cache through many row updates (#139)", async () => {
+	const f = fixture();
+	const { KIND_LIMITS } = await import("../lib/snapshot-cache");
+	const rows = KIND_LIMITS.panel + 10;
+	f.itemsV2.mockResolvedValueOnce(seed(Array.from({ length: rows }, (_, i) => row(i + 1))));
+	const { ensureBots, useBotsStore } = await import("./bots");
+	ensureBots();
+	await vi.waitFor(() => expect(useBotsStore.getState().live).toBe(true));
+	// More row patches than the panel cache keeps (one per changed row): without care the head goes first.
+	for (let version = 2; version <= rows + 1; version++) {
+		f.itemsV2.mockResolvedValueOnce({
+			protocol: 2,
+			kind: "delta",
+			base: `local.${version - 1}`,
+			version: `local.${version}`,
+			set: [{ ...row(version - 1), lastEvent: version, version }],
+			remove: [],
+			counts: {},
+		});
+		f.change(null);
+		await vi.waitFor(() =>
+			expect(useBotsStore.getState().state.items.some(item => item.version === version)).toBe(true),
+		);
+	}
+	vi.resetModules();
+	const restored = (await import("./bots")).useBotsStore.getState();
+	expect(restored.live).toBe(false);
+	expect(restored.state.bots.map(b => b.id)).toEqual(["b"]);
 });

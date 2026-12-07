@@ -10,6 +10,7 @@
  */
 import { create } from "zustand";
 import type { ExtensionUIRequest, ExtensionUIResponse, ImageContent } from "../../shared/rpc-types";
+import { storedList } from "./stored-list";
 
 export type OutboxSend =
 	| {
@@ -69,14 +70,6 @@ export function outboxSession(tab: { id: string; device?: string; sessionId?: st
 	return `${tab.device ?? ""}|${tab.sessionId ? `s:${tab.sessionId}` : `t:${tab.id}`}`;
 }
 
-function storage(): Storage | null {
-	try {
-		return typeof localStorage === "undefined" ? null : localStorage;
-	} catch {
-		return null;
-	}
-}
-
 function isItem(value: unknown): value is OutboxItem {
 	if (typeof value !== "object" || value === null) return false;
 	const item = value as Partial<OutboxItem>;
@@ -90,16 +83,7 @@ function isItem(value: unknown): value is OutboxItem {
 	);
 }
 
-function readStored(): OutboxItem[] | null {
-	const store = storage();
-	if (!store) return null;
-	try {
-		const parsed: unknown = JSON.parse(store.getItem(STORAGE_KEY) ?? "[]");
-		return Array.isArray(parsed) ? parsed.filter(isItem) : [];
-	} catch {
-		return [];
-	}
-}
+const persistence = storedList(STORAGE_KEY, isItem);
 
 /** A try cut off by a reload or a closed page was on its way: it is held again, and may have arrived. */
 function settled(items: OutboxItem[]): OutboxItem[] {
@@ -109,21 +93,12 @@ function settled(items: OutboxItem[]): OutboxItem[] {
 export const useOutboxStore = create<OutboxStore>()((set, get) => {
 	/** Apply `change` to the stored list (another window may have changed it since this one read it) and keep it. */
 	const write = (change: (items: OutboxItem[]) => OutboxItem[]) => {
-		const next = change(readStored() ?? get().items);
-		let saved = true;
-		try {
-			const store = storage();
-			if (store) {
-				if (next.length === 0) store.removeItem(STORAGE_KEY);
-				else store.setItem(STORAGE_KEY, JSON.stringify(next));
-			}
-		} catch {
-			saved = false;
-		}
+		const next = change(persistence.read() ?? get().items);
+		const saved = persistence.write(next);
 		set({ items: next, saved });
 	};
 	return {
-		items: settled(readStored() ?? []),
+		items: settled(persistence.read() ?? []),
 		saved: true,
 		hold: item => write(items => [...items.filter(entry => entry.id !== item.id), item]),
 		patch: (id, change) =>
@@ -137,18 +112,14 @@ export const useOutboxStore = create<OutboxStore>()((set, get) => {
 			),
 		drop: id => write(items => items.filter(item => item.id !== id)),
 		reload: () => {
-			const stored = readStored();
+			const stored = persistence.read();
 			if (stored) set({ items: stored });
 		},
 		reset: () => set({ items: [], saved: true }),
 	};
 });
 
-if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
-	window.addEventListener("storage", event => {
-		if (event.key === STORAGE_KEY || event.key === null) useOutboxStore.getState().reload();
-	});
-}
+persistence.onChange(() => useOutboxStore.getState().reload());
 
 /** The items waiting for one session, oldest first. */
 export function outboxFor(items: readonly OutboxItem[], session: string): OutboxItem[] {

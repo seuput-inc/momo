@@ -1270,18 +1270,115 @@ pub fn current_step(messages: &[AgentMessage]) -> Option<String> {
     None
 }
 
-/// Argument keys that say what a call works on, in the order a row prefers them: a shell call's command, a file
-/// tool's file, a search's pattern or query, a fetch's address.
-const CALL_SUBJECT_KEYS: [&str; 8] = [
+/// Argument keys that say what a call works on, in the order a row prefers them: an explicit summary, a shell call's
+/// command, a file tool's file, a search's pattern or query, a fetch's address (covers OMP, Claude Code, Codex,
+/// Antigravity and MCP tools).
+const CALL_SUBJECT_KEYS: [&str; 18] = [
+    "toolSummary",
     "command",
+    "CommandLine",
     "cmd",
     "file_path",
+    "Path",
+    "TargetFile",
+    "AbsolutePath",
     "path",
+    "DirectoryPath",
+    "SearchPath",
     "pattern",
+    "Pattern",
     "query",
+    "Query",
     "url",
+    "Url",
     "description",
 ];
+
+fn is_path_subject_key(key: &str) -> bool {
+    matches!(
+        key,
+        "file_path" | "Path" | "TargetFile" | "AbsolutePath" | "path" | "DirectoryPath" | "SearchPath"
+    )
+}
+
+fn subject_from_command_array(items: &[Value]) -> Option<String> {
+    let parts: Vec<&str> = items
+        .iter()
+        .filter_map(Value::as_str)
+        .map(trim)
+        .filter(|part| !part.is_empty())
+        .collect();
+    if parts.is_empty() {
+        return None;
+    }
+    // Codex shell calls often wrap commands as `["bash", "-lc", "<script>"]` or `["/bin/zsh", "-lc", "<script>"]`.
+    let raw = if parts.len() >= 3
+        && matches!(
+            parts[0].rsplit(['/', '\\']).next(),
+            Some("sh" | "bash" | "zsh" | "cmd" | "cmd.exe" | "powershell" | "pwsh")
+        )
+        && matches!(parts[1], "-c" | "-lc" | "/c" | "/C" | "-Command")
+    {
+        parts[2..].join(" ")
+    } else {
+        parts.join(" ")
+    };
+    raw.lines()
+        .map(trim)
+        .find(|line| !line.is_empty())
+        .map(str::to_owned)
+}
+
+fn subject_from_changes(value: &Value) -> Option<String> {
+    let path = match value {
+        Value::Array(items) => items.iter().find_map(|item| {
+            item.get("path")
+                .or_else(|| item.get("file_path"))
+                .and_then(Value::as_str)
+                .or_else(|| item.as_str())
+        }),
+        Value::Object(map) => map.keys().next().map(String::as_str),
+        _ => None,
+    }?;
+    path.rsplit(['/', '\\'])
+        .find(|part| !part.is_empty())
+        .map(str::to_owned)
+}
+
+/// Formats one tool call as `(tool_name, short_subject)` for `botHome` / `itemsLive` rows (#109, #140).
+pub fn tool_activity_label(
+    name: &str,
+    arguments: &Value,
+    intent: Option<&str>,
+) -> (String, Option<String>) {
+    let subject = intent
+        .map(trim)
+        .filter(|intent| !intent.is_empty())
+        .map(str::to_owned)
+        .or_else(|| {
+            CALL_SUBJECT_KEYS.iter().find_map(|key| {
+                let raw = arguments.get(*key)?;
+                if let Some(text) = raw.as_str() {
+                    let value = trim(text);
+                    let value = if is_path_subject_key(key) {
+                        value.rsplit(['/', '\\']).find(|part| !part.is_empty())?
+                    } else {
+                        value.lines().map(trim).find(|line| !line.is_empty())?
+                    };
+                    return Some(value.to_owned());
+                }
+                if matches!(*key, "command" | "CommandLine" | "cmd")
+                    && let Some(array) = raw.as_array()
+                {
+                    return subject_from_command_array(array);
+                }
+                None
+            })
+        })
+        .or_else(|| arguments.get("changes").and_then(subject_from_changes))
+        .map(|subject| one_line(&subject, 80));
+    (name.to_owned(), subject)
+}
 
 /// What a running worker does now, for its item's row on the bot Home (#109): the newest tool call of its running turn
 /// (the one running, else the last it ran) as the tool's name and the few words saying what on: the call's intent,
@@ -1317,35 +1414,12 @@ pub fn live_activity(messages: &[AgentMessage]) -> Option<(String, Option<String
             }
             let call = (name, arguments, intent);
             if !answered.contains(id) {
-                return Some(activity_label(call));
+                return Some(tool_activity_label(name, arguments, intent.as_deref()));
             }
             latest.get_or_insert(call);
         }
     }
-    latest.map(activity_label)
-}
-
-fn activity_label(
-    (name, arguments, intent): (&String, &Value, &Option<String>),
-) -> (String, Option<String>) {
-    let subject = intent
-        .as_deref()
-        .map(trim)
-        .filter(|intent| !intent.is_empty())
-        .map(str::to_owned)
-        .or_else(|| {
-            CALL_SUBJECT_KEYS.iter().find_map(|key| {
-                let value = trim(arguments.get(*key)?.as_str()?);
-                let value = if matches!(*key, "file_path" | "path") {
-                    value.rsplit(['/', '\\']).find(|part| !part.is_empty())?
-                } else {
-                    value.lines().map(trim).find(|line| !line.is_empty())?
-                };
-                Some(value.to_owned())
-            })
-        })
-        .map(|subject| one_line(&subject, 80));
-    (name.clone(), subject)
+    latest.map(|(name, arguments, intent)| tool_activity_label(name, arguments, intent.as_deref()))
 }
 
 /// What a page opens with when its `before` cursor named no page of the session as it is now, and the newest came instead.
