@@ -33,15 +33,8 @@ import {
 	Trash2,
 	X,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
-import {
-	type Bot,
-	type BotFile,
-	type BotMemoryRow,
-	type BotSuggestion,
-	type BotWorker,
-	itemsNeedingYou,
-} from "../../../shared/bots";
+import { type ReactNode, useEffect, useMemo, useState } from "react";
+import { type Bot, type BotFile, type BotMemoryRow, type BotSuggestion, itemsNeedingYou } from "../../../shared/bots";
 import { useWorkerItemTitles } from "../../hooks/use-item-links";
 import { useQuestionInbox } from "../../hooks/use-question-inbox";
 import { formatClock } from "../../lib/format";
@@ -51,7 +44,6 @@ import type { QuestionRow } from "../../lib/question-inbox";
 import { openInboxRow } from "../../lib/question-inbox-view";
 import { listedBotItems, useBotsStore } from "../../stores/bots";
 import { useRemoteStore } from "../../stores/remote";
-import { useTabsStore } from "../../stores/tabs";
 import { toast, toastError } from "../../stores/toast";
 import { useUiStore } from "../../stores/ui";
 import { webRuntime } from "../../web/runtime";
@@ -76,6 +68,7 @@ import {
 	turnedOffAfterFailures,
 	useSchedulesOf,
 } from "./bot-automations";
+import { openWorker, toastFailure, useBusy, useShowMore, workerOpens } from "./bot-kit";
 import { type LaunchStep, openBotHome, retryKickoff, useBotLaunch } from "./bot-launch";
 import { openBotPage } from "./bot-page";
 import { showBotItem } from "./items/item-place";
@@ -105,6 +98,34 @@ export function BotActivity({ bot }: { bot: Bot }) {
 	);
 }
 
+/** One of the Activity's sections: its label (with its count and action) over its rows; `hook` its `data-*` mark. */
+function Section({
+	hook,
+	label,
+	title = label,
+	count,
+	action,
+	className = "flex flex-col gap-1",
+	children,
+}: {
+	hook: string;
+	label: string;
+	title?: string;
+	count?: number;
+	action?: ReactNode;
+	className?: string;
+	children: ReactNode;
+}) {
+	return (
+		<section aria-label={label} className={className} {...{ [`data-${hook}`]: true }}>
+			<SectionLabel action={action} count={count}>
+				{title}
+			</SectionLabel>
+			{children}
+		</section>
+	);
+}
+
 function StepMark({ step }: { step: LaunchStep }) {
 	if (step === "done") return <Check aria-hidden className="size-(--sc-icon-md) text-(--sc-success)" />;
 	if (step === "failed") return <CircleAlert aria-hidden className="size-(--sc-icon-md) text-(--sc-danger)" />;
@@ -119,7 +140,7 @@ function StepMark({ step }: { step: LaunchStep }) {
 function BotFirstScreen({ bot }: { bot: Bot }) {
 	const t = useT();
 	const launch = useBotLaunch(s => (bot.device ? undefined : s.launches[bot.id]));
-	const [retrying, setRetrying] = useState(false);
+	const [retrying, retry] = useBusy();
 	const sent = (bot.kickoffs?.length ?? 0) > 0;
 	const silent = bot.kickoffSilent === true;
 	if (bot.peerPending)
@@ -138,8 +159,7 @@ function BotFirstScreen({ bot }: { bot: Bot }) {
 		},
 	];
 	return (
-		<section aria-label={t("bots.first.title")} className="flex flex-col gap-2" data-bot-first-screen>
-			<SectionLabel>{t("bots.first.title")}</SectionLabel>
+		<Section className="flex flex-col gap-2" hook="bot-first-screen" label={t("bots.first.title")}>
 			<ol className="flex flex-col gap-1.5">
 				{steps.map(({ label, step }) => (
 					<li className="flex items-center gap-2 text-sc-sm" data-step={step} key={label}>
@@ -156,17 +176,14 @@ function BotFirstScreen({ bot }: { bot: Bot }) {
 					data-bot-kickoff-retry
 					icon={<RotateCcw />}
 					loading={retrying}
-					onClick={() => {
-						setRetrying(true);
-						void retryKickoff(bot.id).finally(() => setRetrying(false));
-					}}
+					onClick={() => void retry(() => retryKickoff(bot.id))}
 					size="sm"
 					variant="secondary"
 				>
 					{t("bots.first.retry")}
 				</Button>
 			)}
-		</section>
+		</Section>
 	);
 }
 
@@ -182,7 +199,6 @@ function NeedsYou({ bot }: { bot: Bot }) {
 	const t = useT();
 	const state = useBotsStore(s => s.state);
 	const inbox = useQuestionInbox().filter(row => row.bot?.id === bot.id && row.device === bot.device);
-	const [all, setAll] = useState(false);
 	const askers = inbox.filter(row => row.source === "access");
 	const rows: NeedRow[] = inbox
 		.filter(row => row.source !== "access")
@@ -211,10 +227,9 @@ function NeedsYou({ bot }: { bot: Bot }) {
 	);
 	// Approvals never fold away (Orca's BotNeedsYouSection).
 	const approvals = rows.filter(row => row.kind === "approval").length;
-	const shown = all ? rows : rows.slice(0, Math.max(ROWS, approvals));
+	const { shown, more } = useShowMore(rows, Math.max(ROWS, approvals));
 	return (
-		<section aria-label={t("bots.needs.title")} className="flex flex-col gap-1" data-bot-needs-you>
-			<SectionLabel count={rows.length + askers.length}>{t("bots.needs.title")}</SectionLabel>
+		<Section count={rows.length + askers.length} hook="bot-needs-you" label={t("bots.needs.title")}>
 			{askers.map(row => (
 				<AccessAsk key={row.key} row={row} />
 			))}
@@ -249,14 +264,10 @@ function NeedsYou({ bot }: { bot: Bot }) {
 							title={row.title}
 						/>
 					))}
-					{rows.length > shown.length && (
-						<Button className="self-start" onClick={() => setAll(true)} size="sm" variant="ghost">
-							{t("bots.showMore", { count: rows.length - shown.length })}
-						</Button>
-					)}
+					{more}
 				</>
 			)}
-		</section>
+		</Section>
 	);
 }
 
@@ -266,22 +277,14 @@ const SUGGESTIONS_SHOWN = 3;
 /** Someone who asked the bot through a connector without being on its list: Allow adds them, Decline stops asking. */
 function AccessAsk({ row }: { row: Extract<QuestionRow, { source: "access" }> }) {
 	const t = useT();
-	const [busy, setBusy] = useState(false);
+	const [busy, run] = useBusy();
 	const { person: asker, scheduleId } = row;
 	const service = t(`bots.connectors.service.${row.service}`);
-	const answer = (allow: boolean) => {
-		setBusy(true);
-		window.omp.schedules
-			.command({ action: "answerAsker", id: scheduleId, person: asker.person, allow })
-			.then(() => {
-				setBusy(false);
-				if (allow) toast({ variant: "success", message: t("bots.needs.accessAllowed", { name: asker.name }) });
-			})
-			.catch((error: unknown) => {
-				setBusy(false);
-				toastError({ title: t("bots.needs.accessFailed"), error });
-			});
-	};
+	const answer = (allow: boolean) =>
+		void run(async () => {
+			await window.omp.schedules.command({ action: "answerAsker", id: scheduleId, person: asker.person, allow });
+			if (allow) toast({ variant: "success", message: t("bots.needs.accessAllowed", { name: asker.name }) });
+		}, t("bots.needs.accessFailed"));
 	return (
 		<ListRow
 			actions={
@@ -315,7 +318,6 @@ function Suggestions({ bot }: { bot: Bot }) {
 	const t = useT();
 	const looks = useBotsStore(s => s.state.looks?.find(look => look.bot === bot.id));
 	const command = useBotsStore(s => s.command);
-	const [all, setAll] = useState(false);
 	const items = looks?.items ?? [];
 	const seenAt = looks?.seenAt ?? 0;
 	// What was new when the list came into view keeps its mark while it stays in view.
@@ -328,31 +330,27 @@ function Suggestions({ bot }: { bot: Bot }) {
 	const act = (item: BotSuggestion, how: "start" | "dismiss") =>
 		void command({ action: "suggestion", id: bot.id, suggestion: item.id, act: how })
 			.then(() => (how === "start" ? openBotHome(bot, item.ask) : undefined))
-			.catch((error: unknown) => toastError({ title: t("bots.suggestions.failed"), error }));
-	const lookNow = () => {
-		if (bot.lookAround)
-			void window.omp.schedules
-				.command({ action: "runNow", id: bot.lookAround }, bot.device)
-				.then(() => toast({ variant: "success", message: t("bots.suggestions.looking") }))
-				.catch((error: unknown) => toastError({ title: t("bots.suggestions.lookFailed"), error }));
-		else
-			void command({ action: "update", id: bot.id, lookAround: { on: true } }).catch((error: unknown) =>
-				toastError({ title: t("bots.suggestions.lookFailed"), error }),
-			);
-	};
-	const shown = all ? items : items.slice(0, SUGGESTIONS_SHOWN);
+			.catch(toastFailure(t("bots.suggestions.failed")));
+	const lookNow = () =>
+		void (
+			bot.lookAround
+				? window.omp.schedules
+						.command({ action: "runNow", id: bot.lookAround }, bot.device)
+						.then(() => toast({ variant: "success", message: t("bots.suggestions.looking") }))
+				: command({ action: "update", id: bot.id, lookAround: { on: true } })
+		).catch(toastFailure(t("bots.suggestions.lookFailed")));
+	const { shown, more } = useShowMore(items, SUGGESTIONS_SHOWN);
 	return (
-		<section aria-label={t("bots.suggestions.title")} className="flex flex-col gap-1" data-bot-suggestions>
-			<SectionLabel
-				action={
-					<Button disabled={!bot.home || bot.paused} onClick={lookNow} size="sm" variant="ghost">
-						{on ? t("bots.suggestions.lookNow") : t("bots.suggestions.turnOn")}
-					</Button>
-				}
-				count={items.length}
-			>
-				{t("bots.suggestions.title")}
-			</SectionLabel>
+		<Section
+			action={
+				<Button disabled={!bot.home || bot.paused} onClick={lookNow} size="sm" variant="ghost">
+					{on ? t("bots.suggestions.lookNow") : t("bots.suggestions.turnOn")}
+				</Button>
+			}
+			count={items.length}
+			hook="bot-suggestions"
+			label={t("bots.suggestions.title")}
+		>
 			{looks?.lastLookedAt ? (
 				<p className="text-sc-md text-(--sc-text-muted)" data-bot-looked>
 					{t("bots.suggestions.looked", { when: formatClock(looks.lastLookedAt) })}
@@ -402,33 +400,20 @@ function Suggestions({ bot }: { bot: Bot }) {
 					tooltip={t("bots.suggestions.startHint")}
 				/>
 			))}
-			{items.length > shown.length && (
-				<Button className="self-start" onClick={() => setAll(true)} size="sm" variant="ghost">
-					{t("bots.showMore", { count: items.length - shown.length })}
-				</Button>
-			)}
-		</section>
+			{more}
+		</Section>
 	);
 }
 
 /** The sessions its chats opened or were handed (Orca's `bot-work-store.ts` rows): what each does, and its branch. */
 function Workers({ bot }: { bot: Bot }) {
 	const t = useT();
-	const [all, setAll] = useState(false);
 	const workers = useMemo(() => [...(bot.workers ?? [])].reverse(), [bot.workers]);
 	const itemTitle = useWorkerItemTitles(bot, workers);
+	const { shown, more } = useShowMore(workers, ROWS);
 	if (workers.length === 0) return null;
-	const shown = all ? workers : workers.slice(0, ROWS);
-	const open = (worker: BotWorker) => {
-		useUiStore.getState().closeDestination();
-		const tabs = useTabsStore.getState();
-		if (worker.tabId) void tabs.switchTab(worker.tabId).catch(() => {});
-		else if (worker.session.includes("/") || worker.session.includes("\\"))
-			void tabs.openTab({ cwd: worker.cwd, sessionPath: worker.session, kind: "agent" }).catch(() => {});
-	};
 	return (
-		<section aria-label={t("bots.workers.title")} className="flex flex-col gap-1" data-bot-workers>
-			<SectionLabel count={workers.length}>{t("bots.workers.title")}</SectionLabel>
+		<Section count={workers.length} hook="bot-workers" label={t("bots.workers.title")}>
 			{shown.map(worker => (
 				<ListRow
 					rowProps={{ "data-bot-worker": worker.state }}
@@ -450,21 +435,13 @@ function Workers({ bot }: { bot: Bot }) {
 							{t(`bots.workers.state.${worker.state}`)}
 						</Badge>
 					}
-					onClick={
-						worker.tabId || worker.session.includes("/") || worker.session.includes("\\")
-							? () => open(worker)
-							: undefined
-					}
+					onClick={workerOpens(worker) ? () => openWorker(worker) : undefined}
 					size="sm"
 					title={itemTitle(worker) || worker.title || t("bots.chats.untitled")}
 				/>
 			))}
-			{workers.length > shown.length && (
-				<Button className="self-start" onClick={() => setAll(true)} size="sm" variant="ghost">
-					{t("bots.showMore", { count: workers.length - shown.length })}
-				</Button>
-			)}
-		</section>
+			{more}
+		</Section>
 	);
 }
 
@@ -486,7 +463,7 @@ function Automations({ bot }: { bot: Bot }) {
 		void window.omp.schedules
 			.command(request, bot.device)
 			.then(() => (done ? toast({ variant: "success", message: done }) : undefined))
-			.catch((error: unknown) => toastError({ title: t("bots.automations.failed"), error }));
+			.catch(toastFailure(t("bots.automations.failed")));
 	const label = (row: BotAutomation) =>
 		row.own === "lookAround"
 			? t("bots.automations.lookAround")
@@ -494,15 +471,10 @@ function Automations({ bot }: { bot: Bot }) {
 				? t("bots.automations.tidy")
 				: automationName(row.schedule.name, bot.name);
 	const startDraft = () =>
-		void openBotHome(bot, t("bots.automations.draft")).catch(error =>
-			toastError({ title: t("bots.automations.failed"), error }),
-		);
+		void openBotHome(bot, t("bots.automations.draft")).catch(toastFailure(t("bots.automations.failed")));
 	const add = <IconButton icon={<Plus />} label={t("bots.automations.new")} onClick={startDraft} size="sm" />;
 	return (
-		<section aria-label={t("bots.automations.title")} className="flex flex-col gap-1" data-bot-automations>
-			<SectionLabel action={add} count={rows.length}>
-				{t("bots.automations.title")}
-			</SectionLabel>
+		<Section action={add} count={rows.length} hook="bot-automations" label={t("bots.automations.title")}>
 			{shown.map(row => {
 				const needsHost = !hostWindow && row.schedule.needsHostActivation;
 				return (
@@ -602,7 +574,7 @@ function Automations({ bot }: { bot: Bot }) {
 				open={deleting !== null}
 				title={t("bots.automations.deleteTitle")}
 			/>
-		</section>
+		</Section>
 	);
 }
 
@@ -667,56 +639,52 @@ function TidyUp({ bot }: { bot: Bot }) {
 	}, [bot.id]);
 	const lines = run?.lines ?? null;
 	const canUndo = run?.undoable === true;
-	const write = async (content: string) => {
-		if (!memory) return;
-		const written = await window.omp.bots.file({
-			id: bot.id,
-			file: "MEMORY.md",
-			content,
-			expectedMtimeMs: memory.mtimeMs,
-		});
-		setMemory(written);
-		if (written.changed) toast({ variant: "warning", message: t("bots.tidy.changedMeanwhile") });
-		return written.changed !== true;
-	};
-	// One change undone: MEMORY.md as it is now, with that line put back or taken out; a file changed meanwhile is kept.
-	const undoLine = async (change: MemoryLineChange) => {
+	// An Undo writes MEMORY.md as it is now with its change; a file changed meanwhile is kept. What it wrote counts for
+	// the next one: a line comes back once. `whole`: the upkeep's one Undo.
+	const undoWith = async (change: (content: string, run: TidyRun) => string, whole = false) => {
 		if (!memory || !run) return;
 		try {
-			const next = undoMemoryLine(memory.content, change, run.row, run.later);
-			// What this Undo wrote counts for the next one: a line comes back once.
-			if (await write(next)) setRun({ ...run, later: withUndone(run.later, memory.content, next) });
-		} catch (error) {
-			toastError({ title: t("bots.tidy.undoFailed"), error });
-		}
-	};
-	const lineChanges = run?.changes ?? [];
-	const undo = async () => {
-		if (!run || !memory) return;
-		try {
-			const next = run.row
-				? undoMemoryRow(memory.content, run.row, run.later)
-				: run.changes.reduce((text, change) => undoMemoryLine(text, change), memory.content);
-			if (await write(next)) {
-				setUndone(true);
-				setRun({ ...run, later: withUndone(run.later, memory.content, next) });
+			const content = change(memory.content, run);
+			const written = await window.omp.bots.file({
+				id: bot.id,
+				file: "MEMORY.md",
+				content,
+				expectedMtimeMs: memory.mtimeMs,
+			});
+			setMemory(written);
+			if (written.changed) {
+				toast({ variant: "warning", message: t("bots.tidy.changedMeanwhile") });
+				return;
 			}
+			if (whole) setUndone(true);
+			setRun({ ...run, later: withUndone(run.later, memory.content, content) });
 		} catch (error) {
 			toastError({ title: t("bots.tidy.undoFailed"), error });
 		}
 	};
+	const undoLine = (change: MemoryLineChange) =>
+		undoWith((content, { row, later }) => undoMemoryLine(content, change, row, later));
+	const undo = () =>
+		undoWith(
+			(content, { row, later, changes }) =>
+				row
+					? undoMemoryRow(content, row, later)
+					: changes.reduce((text, change) => undoMemoryLine(text, change), content),
+			true,
+		);
+	const lineChanges = run?.changes ?? [];
 	const groups = ["Learned", "Merged", "Replaced", "Filed", "Archived"] as const;
 	return (
-		<section aria-label={t("bots.tidy.title")} className="flex flex-col gap-1" data-bot-tidy>
-			<SectionLabel
-				action={
-					<Button onClick={() => openBotPage(bot.id, "settings", bot.device)} size="sm" variant="ghost">
-						{t("bots.tidy.memory")}
-					</Button>
-				}
-			>
-				{t("bots.tidy.section")}
-			</SectionLabel>
+		<Section
+			action={
+				<Button onClick={() => openBotPage(bot.id, "settings", bot.device)} size="sm" variant="ghost">
+					{t("bots.tidy.memory")}
+				</Button>
+			}
+			hook="bot-tidy"
+			label={t("bots.tidy.title")}
+			title={t("bots.tidy.section")}
+		>
 			{turnedOff !== null && (
 				<Banner
 					actions={
@@ -724,7 +692,7 @@ function TidyUp({ bot }: { bot: Bot }) {
 							onClick={() =>
 								void window.omp.schedules
 									.command({ action: "setEnabled", id: bot.tidy ?? "", enabled: true })
-									.catch((error: unknown) => toastError({ title: t("bots.automations.failed"), error }))
+									.catch(toastFailure(t("bots.automations.failed")))
 							}
 							size="sm"
 							variant="secondary"
@@ -821,6 +789,6 @@ function TidyUp({ bot }: { bot: Bot }) {
 					</div>
 				</Modal>
 			)}
-		</section>
+		</Section>
 	);
 }
