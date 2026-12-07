@@ -1181,6 +1181,46 @@ impl AgentControl {
         Ok(())
     }
 
+    /// Item numbers (`#N`, sorted ascending) of `working` items currently linked to `caller`, formatted as a board-sync
+    /// reminder for a `done` report mail.
+    pub(crate) fn working_item_done_reminder(&self, caller: &ControlTab) -> Option<String> {
+        let path = caller.session_path.as_deref().filter(|p| !p.is_empty());
+        let mut targets = vec![caller.tab_id.as_str()];
+        if let Some(path) = path {
+            targets.push(path);
+        }
+        let store = self.items();
+        let mut numbers: Vec<u32> = store
+            .linking(&targets, self.now())
+            .into_iter()
+            .filter_map(|id| {
+                let item = store.get(&id)?;
+                if item.status != "working" {
+                    return None;
+                }
+                let authorized = item.work.as_ref().is_none_or(|work| {
+                    work.authorized()
+                        && (work.accepted_tab.as_deref() == Some(caller.tab_id.as_str())
+                            || path.is_some() && work.session.as_deref() == path)
+                });
+                authorized.then_some(item.number)
+            })
+            .collect();
+        numbers.sort_unstable();
+        numbers.dedup();
+        if numbers.is_empty() {
+            return None;
+        }
+        let refs = numbers
+            .iter()
+            .map(|n| format!("#{n}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        Some(format!(
+            "연결된 아이템 {refs}이(가) 아직 working 상태입니다. 검토·병합이 끝나면 반드시 `momo_item done`으로 아이템을 닫아 보드를 최신화하세요."
+        ))
+    }
+
     /// A session an item links reported to its opener that it is done or blocked: the item's Activity says so.
     pub(crate) fn item_worker_report(
         &self,

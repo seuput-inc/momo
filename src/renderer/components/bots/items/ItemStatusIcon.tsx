@@ -8,7 +8,7 @@ import type { ItemStatus } from "../../../../shared/bots";
 import { cx } from "../../../lib/format";
 import { WorkingArc } from "../../common";
 
-export { itemLive } from "../bot-view";
+export { itemLive, itemWorkerDone } from "../bot-view";
 
 const ICONS = {
 	planned: Circle,

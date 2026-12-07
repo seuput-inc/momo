@@ -79,7 +79,7 @@ import { botChatHome } from "../bot-view";
 import { formatSnooze } from "./BotItemDialogs";
 import { snoozeMenu, useItemMoves } from "./BotItems";
 import { ItemAnswerEditor } from "./ItemAnswerEditor";
-import { ItemStatusIcon, itemLive, statusName } from "./ItemStatusIcon";
+import { ItemStatusIcon, itemLive, itemWorkerDone, statusName } from "./ItemStatusIcon";
 import {
 	answersText,
 	type DecisionAnswer,
@@ -293,6 +293,11 @@ export function BotItemPage({
 								{statusName(item.status, t)}
 							</span>
 						</MenuButton>
+						{itemWorkerDone(item) && (
+							<span className="text-sc-xs font-medium text-(--sc-success)" data-bot-item-worker-done>
+								{t("bots.items.status.workerDone")}
+							</span>
+						)}
 						{"events" in item &&
 							item.links.map(link => (
 								<LinkChip key={`${link.kind}:${link.ref}`} link={link} device={item.device} />
