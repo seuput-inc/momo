@@ -10,7 +10,7 @@ import assert from "node:assert/strict";
 import { setTimeout as delay } from "node:timers/promises";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentSessionEvent } from "../../shared/rpc-types";
-import { createMessageUpdateSlimmer } from "../message-update-slim";
+import { createMessageUpdateSlimmer } from "./link-events";
 import { writeCaptured } from "./link-events-capture";
 import {
 	closeSessions,

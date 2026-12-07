@@ -25,6 +25,7 @@ mod later;
 pub mod layout;
 mod listen;
 mod omap;
+mod page;
 mod persist;
 mod routes;
 mod run;
@@ -142,10 +143,18 @@ fn open(id: u64, opts: &RawValue, out: Out) -> Result<(), Fault> {
         out,
         pool: Rc::new(RefCell::new(pool)),
         channels: Rc::new(serde_json::from_value(opts["channels"].clone()).unwrap_or_default()),
+        frames: Rc::new(serde_json::from_value(opts["frames"].clone()).unwrap_or_default()),
     };
     POOLS.with(|pools| pools.borrow_mut().insert(id, ctx));
     Ok(())
 }
+
+/// Pool instance `id`, on the hub thread.
+fn ctx_of(id: u64) -> Option<Ctx> {
+    POOLS.with(|pools| pools.borrow().get(&id).cloned())
+}
+
+pub(crate) use page::{lane_ended, lane_event, route, routed};
 
 fn close(id: u64) {
     POOLS.with(|pools| pools.borrow_mut().remove(&id));
@@ -301,6 +310,10 @@ fn dispatch(ctx: Ctx, method: &str, p: P) -> Outcome {
             )
         }),
         "windowClosed" => later(async move { done(ctx.window_closed(p.i("win")?).await) }),
+        "resnapshot" => {
+            ctx.resnapshot(p.oi("win").unwrap_or_default());
+            Outcome::done()
+        }
         "immediate" => later(async move { done(ctx.immediate(&p.s("tab")?, &p.s("kind")?).await) }),
         "size" => now(Value::from(ctx.with(|pool| pool.entries.len()))),
         "tabFacts" => now(ctx.tab_facts(&p.s("tab").unwrap_or_default())),

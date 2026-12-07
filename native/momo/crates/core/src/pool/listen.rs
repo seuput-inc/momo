@@ -65,6 +65,50 @@ impl Ctx {
                     .await
             }
             "events" => self.feed_events(tab, payload).await,
+            // C5 (`page.rs`): what a tab without a lane pushes, and the tab's lane.
+            "lane" => {
+                self.name_lane(tab, payload.as_str().map(str::to_owned));
+                Ok(())
+            }
+            "pageEvents" => {
+                let list = |value: &Value| value.as_array().cloned();
+                let Some(events) = list(&payload["events"]) else {
+                    return Ok(());
+                };
+                // Main fed the batch: the rules read it in the same call, as `feed("events")` did.
+                let projected = self.page_batch(tab, events, list(&payload["host"]));
+                if projected.is_empty() {
+                    return Ok(());
+                }
+                Box::pin(self.feed(tab, "events", &Value::Array(projected), false)).await
+            }
+            "pageSubagent" => {
+                self.page_subagent(tab, payload.clone());
+                Ok(())
+            }
+            "pageForward" => {
+                if let Some(key) = payload["key"].as_str() {
+                    self.page_forward(tab, key, payload["payload"].clone());
+                }
+                Ok(())
+            }
+            "pageStatus" => {
+                self.page_status(tab, payload);
+                Ok(())
+            }
+            "pageFlush" => {
+                self.page_flush(tab);
+                Ok(())
+            }
+            "mainStream" => {
+                let full = payload.as_bool() == Some(true);
+                self.with(|pool| {
+                    if let Some(entry) = pool.entry_mut(tab) {
+                        entry.page.main_full = full;
+                    }
+                });
+                Ok(())
+            }
             "resumeHandle" => self.feed_resume_handle(tab, payload).await,
             "backendResolved" => self.feed_backend_resolved(tab, payload).await,
             other => Err(fault("no_event", format!("The pool hears no `{other}`"))),
@@ -743,15 +787,16 @@ impl Ctx {
         Ok(())
     }
 
-    /// A turn ended on a tab that waits for the new omp: one tick later (main's `setImmediate`), so every listener of
-    /// the turn's last events has seen them before the process goes.
+    /// A turn ended on a tab that waits for the new omp: the restart runs in the job that sent the turn's last batch
+    /// (C5). Main's listeners still see the turn's last events before the omp's exit: both reach main on the lane's
+    /// stream, in order.
     pub(super) fn schedule_omp_restart(&self, tab: &str) {
         let pending = self.with(|pool| {
             pool.entry(tab)
                 .is_some_and(|entry| entry.omp_restart_pending && !entry.busy())
         });
         if pending {
-            self.push(&json!({"k": "immediate", "tab": tab, "kind": "omp"}));
+            self.run_immediate(tab, "omp");
         }
     }
 
@@ -761,8 +806,19 @@ impl Ctx {
                 .is_some_and(|entry| entry.extension_pending.is_some() && !entry.busy())
         });
         if pending {
-            self.push(&json!({"k": "immediate", "tab": tab, "kind": "ext"}));
+            self.run_immediate(tab, "ext");
         }
+    }
+
+    fn run_immediate(&self, tab: &str, kind: &'static str) {
+        self.page_flush(tab);
+        let ctx = self.clone();
+        let tab = tab.to_owned();
+        super::spawn(async move {
+            if let Err(error) = ctx.immediate(&tab, kind).await {
+                eprintln!("momo-core: the pool's {kind} step of {tab} failed: {error:?}");
+            }
+        });
     }
 
     /// The tick came: the restart or the extension apply the turn's end asked for runs if it still applies.
