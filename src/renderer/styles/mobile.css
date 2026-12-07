@@ -786,6 +786,31 @@ html[data-shell="phone"] .omp-banner {
 	gap: var(--sc-space-1-5);
 }
 
+/* A failed turn's card (TurnErrorNotice) is no one-line notice: its text, countdown and details stack, and its
+   recovery actions wrap under them. They start at the text's edge rather than floating right, and the card keeps
+   the room their 44 px reach needs: 10 px above a 24 px button stays inside the 12 px row gap, 10 px below inside
+   the 12 px padding, and a second row of actions sits 20 px down so neither row's reach covers the other. */
+html[data-shell="phone"] .omp-message-error {
+	padding: var(--sc-space-3);
+	row-gap: var(--sc-space-3);
+}
+
+html[data-shell="phone"] .omp-message-error > .omp-banner-actions {
+	flex-basis: 100%;
+	justify-content: flex-start;
+	margin-inline-start: calc(var(--sc-icon-md) + var(--sc-space-1-5));
+	column-gap: var(--sc-space-2);
+	row-gap: var(--sc-space-5);
+	--hit-gap-x: var(--sc-space-2);
+	--hit-gap-y: var(--sc-space-5);
+}
+
+/* The raw text's copy button sits beside a block that scrolls: 12 px apart, its reach stops short of the block. */
+html[data-shell="phone"] .omp-message-error-detail > div {
+	gap: var(--sc-space-3);
+	--hit-gap-x: var(--sc-space-3);
+}
+
 /* Schedules: a long name and a "frequency · folder" line wrap under the badge instead of cutting off at 8 px. */
 html[data-shell="phone"] .omp-sched-name {
 	display: -webkit-box;
