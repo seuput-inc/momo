@@ -367,8 +367,12 @@ html[data-shell="phone"] .omp-transcript-editorial {
 	--sc-actions-reserve: calc(var(--sc-actions-button) + var(--sc-space-2));
 }
 
-html[data-shell="phone"] .omp-user-bubble {
-	padding: var(--sc-space-1) var(--sc-space-2);
+/* On a phone, `--sc-radius-xl` grows to 16 px for sheets and the composer; a user bubble keeps the 12 px card radius
+   with 6 px / 12 px padding so 1–2 line prompts stay compact without turning into pills and corner text clears the arc. */
+html[data-shell="phone"] .omp-user-bubble,
+html[data-shell="phone"] .omp-transcript-editorial .omp-user-bubble {
+	border-radius: var(--sc-radius-lg);
+	padding: var(--sc-space-1-5) var(--sc-space-3);
 }
 
 html[data-shell="phone"] .omp-transcript-editorial :is(.omp-tool-body, .omp-read-group-body, .omp-step-group-body) {
