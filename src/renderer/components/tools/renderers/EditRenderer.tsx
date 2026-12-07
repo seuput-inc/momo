@@ -1,10 +1,8 @@
 import { ArrowRightLeft, FilePlus2, Pencil, Trash2 } from "lucide-react";
-import type { ReactNode } from "react";
 import { DiffView } from "../../../lib/diff";
-import { cx, headLines } from "../../../lib/format";
+import { cx, headLines, resultDetails, resultText } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
 import { PREVIEW_SCROLL_LG } from "../../../lib/preview";
-import { asNonEmptyString } from "../../../lib/wire-value";
 import { ErrorDetail } from "../../common";
 import { unifiedDiffStats } from "../diff-stats";
 import {
@@ -14,13 +12,15 @@ import {
 	type EditPerFileResult,
 	editArgumentPaths,
 	editInputSections,
+	editRawInput,
 	editRecordDiff,
 } from "../edit-args";
 import { PathLink } from "../media/PathLink";
 import { BodyPathLink, DiffStatChip, ToolPathTarget, type ToolRendererProps } from "../ToolCard";
 import { DiagnosticsSection, diagnosticsCount, resultDiagnostics } from "./Diagnostics";
 import { liveDiffProps } from "./live-diff";
-import { resultBodyText, resultDetails } from "./result";
+import { ToolSurface } from "./ToolTextPreview";
+import { asNonEmptyString, asNumber, asRecords, asString, ToolMutedNote } from "./tool-frame";
 
 /** Ceiling for error bodies (hashline mismatches embed source context). */
 const EDIT_ERROR_LINES = 100;
@@ -73,12 +73,10 @@ function EditHeader({
 			{bare || plainEdit ? null : (
 				<>
 					<Icon
-						className={[
-							"size-(--sc-icon-sm)",
-							cx("shrink-0", isError ? "text-(--sc-danger)" : "text-(--sc-text-subtle)"),
-						]
-							.filter(Boolean)
-							.join(" ")}
+						className={cx(
+							"size-(--sc-icon-sm) shrink-0",
+							isError ? "text-(--sc-danger)" : "text-(--sc-text-subtle)",
+						)}
 					/>
 					<span
 						className={cx("shrink-0 font-semibold", isError ? "text-(--sc-danger)" : "text-(--sc-text-muted)")}
@@ -107,36 +105,41 @@ function EditHeader({
 	);
 }
 
-/** A file's diff: the newest changed region on the live surface (its newest hunk kept in view), the whole diff in the transcript. */
+/** A file's diff: the newest changed region on the live surface, the whole diff in the transcript. */
 function EditDiff({ diff, path, livePreview }: { diff: string; path: string; livePreview?: boolean }) {
 	return (
-		<div className="omp-tool-diff-well overflow-hidden rounded-(--sc-radius-lg) border border-(--sc-line) bg-(--sc-surface-elevated)">
+		<ToolSurface className="omp-tool-diff-well overflow-hidden rounded-(--sc-radius-lg) border border-(--sc-line) p-0 font-sans">
 			<DiffView
 				{...(livePreview ? liveDiffProps(diff) : { diff })}
 				className={PREVIEW_SCROLL_LG}
 				filePath={path}
 				variant="chat"
 			/>
+		</ToolSurface>
+	);
+}
+
+function EditErrorBox({ error, omitted = 0, scroll }: { error?: string; omitted?: number; scroll?: boolean }) {
+	const t = useT();
+	return (
+		<div
+			className={cx(
+				"rounded bg-(--sc-tool-error-bg) px-2 py-1.5 text-omp-sm text-(--sc-danger)",
+				scroll && "max-h-72 overflow-y-auto",
+			)}
+		>
+			{t("tools.edit.failed")}
+			<ErrorDetail className="mt-1 whitespace-pre-wrap" error={error} />
+			{omitted > 0 && <div className="mt-1 text-omp-xs opacity-70">{t("tools.read.more", { count: omitted })}</div>}
 		</div>
 	);
 }
 
-/** Header (null on the live surface, where the card heading already names the file) above one diff. */
-function FileEditPreview({
-	header,
-	diff,
-	path,
-	livePreview,
-}: {
-	header: ReactNode;
-	diff: string;
-	path: string;
-	livePreview?: boolean;
-}) {
+function PendingNotice({ label }: { label: string }) {
 	return (
-		<div className="flex flex-col gap-1.5">
-			{header}
-			<EditDiff diff={diff} path={path} livePreview={livePreview} />
+		<div className="flex items-center gap-1.5 text-omp-sm text-(--sc-text-subtle)">
+			<span aria-hidden className="size-[7px] shrink-0 rounded-full bg-(--sc-accent)" />
+			{label}
 		</div>
 	);
 }
@@ -150,51 +153,38 @@ function PerFileEditBlock({ file, livePreview }: { file: EditPerFileResult; live
 		return (
 			<div className="flex flex-col gap-1.5">
 				<EditHeader op={file.op} path={displayPath} moveTo={file.move} isError />
-				<div className="rounded bg-[var(--sc-tool-error-bg)] px-2 py-1.5 text-omp-sm text-[var(--sc-danger)]">
-					{t("tools.edit.failed")}
-					<ErrorDetail className="mt-1 whitespace-pre-wrap" error={file.displayErrorText ?? file.errorText} />
-				</div>
+				<EditErrorBox error={file.displayErrorText ?? file.errorText} />
 			</div>
 		);
 	}
 
 	// Delete and move-only results carry no diff — inline status rows.
 	if (!file.diff) {
-		if (file.op === "delete") {
-			return <EditHeader op="delete" path={displayPath} moveTo={file.move} />;
-		}
+		if (file.op === "delete") return <EditHeader op="delete" path={displayPath} moveTo={file.move} />;
 		if (file.move || file.sourcePath) {
 			return <EditHeader title={t("tools.edit.op.move")} path={displayPath} moveTo={file.move ?? file.path} />;
 		}
 		return (
 			<div className="flex flex-col gap-1.5">
 				<EditHeader op={file.op} path={displayPath} />
-				{file.op !== "create" && (
-					<div className="text-omp-sm italic text-[var(--sc-text-subtle)]">
-						{t("tools.edit.noChangesTo", { path: file.path })}
-					</div>
-				)}
+				{file.op !== "create" && <ToolMutedNote>{t("tools.edit.noChangesTo", { path: file.path })}</ToolMutedNote>}
 			</div>
 		);
 	}
 
 	// Live, the card names the operation: each file keeps only its name and stats.
 	return (
-		<FileEditPreview
-			header={
-				<EditHeader
-					op={file.op}
-					path={displayPath}
-					moveTo={file.move}
-					firstChangedLine={file.firstChangedLine}
-					diff={file.diff}
-					bare={livePreview}
-				/>
-			}
-			diff={file.diff}
-			path={displayPath}
-			livePreview={livePreview}
-		/>
+		<div className="flex flex-col gap-1.5">
+			<EditHeader
+				op={file.op}
+				path={displayPath}
+				moveTo={file.move}
+				firstChangedLine={file.firstChangedLine}
+				diff={file.diff}
+				bare={livePreview}
+			/>
+			<EditDiff diff={file.diff} path={displayPath} livePreview={livePreview} />
+		</div>
 	);
 }
 
@@ -239,9 +229,7 @@ function EditContent({
 	// Args drive the header and the no-details fallback (streaming previews,
 	// legacy history). Replace mode: edits[] of old_text/new_text; patch mode:
 	// edits[] of op/rename/diff; hashline: edits[] with per-entry paths.
-	const argEdits = Array.isArray(args.edits)
-		? args.edits.filter((entry): entry is Record<string, unknown> => entry != null && typeof entry === "object")
-		: [];
+	const argEdits = asRecords(args.edits);
 	const firstEdit = argEdits[0];
 	const argPaths = editArgumentPaths(args);
 	const totalFiles = argPaths.length;
@@ -253,8 +241,8 @@ function EditContent({
 		asNonEmptyString(firstEdit?.rename) ??
 		asNonEmptyString(firstEdit?.move) ??
 		asNonEmptyString(details?.move);
-	const detailDiff = typeof details?.diff === "string" ? details.diff : "";
-	const firstChangedLine = typeof details?.firstChangedLine === "number" ? details.firstChangedLine : undefined;
+	const detailDiff = asString(details?.diff) ?? "";
+	const firstChangedLine = asNumber(details?.firstChangedLine);
 
 	// Multi-file batch: one block per file result, plus a pending indicator
 	// for files still being processed.
@@ -265,32 +253,19 @@ function EditContent({
 				{perFileResults.map((file, index) => (
 					<PerFileEditBlock key={`${index}:${file.path}`} file={file} livePreview={livePreview} />
 				))}
-				{remaining > 0 && isPartial && (
-					<div className="flex items-center gap-1.5 text-omp-sm text-[var(--sc-text-subtle)]">
-						<span aria-hidden className="size-[7px] shrink-0 rounded-full bg-(--sc-accent)" />
-						{t("tools.edit.morePending", { count: remaining })}
-					</div>
-				)}
+				{remaining > 0 && isPartial && <PendingNotice label={t("tools.edit.morePending", { count: remaining })} />}
 			</div>
 		);
 	}
 
 	if (isError) {
-		const bodyText = (resultBodyText(result) || resultBodyText(partialResult)).trim();
+		const bodyText = (resultText(result) || resultText(partialResult)).trim();
 		const rawError = asNonEmptyString(details?.displayErrorText) ?? asNonEmptyString(details?.errorText) ?? bodyText;
-		// Hashline-mismatch errors embed source context; a single minified line
-		// can be enormous — cap before it enters the DOM.
 		const { head: cappedError, omitted } = headLines(rawError, EDIT_ERROR_LINES);
 		return (
 			<div className="flex flex-col gap-1.5">
 				<EditHeader op={op} path={rawPath} moveTo={rename} isError rowShowsTarget={rowShowsTarget} />
-				<div className="max-h-72 overflow-y-auto rounded bg-[var(--sc-tool-error-bg)] px-2 py-1.5 text-omp-sm text-[var(--sc-danger)]">
-					{t("tools.edit.failed")}
-					<ErrorDetail className="mt-1 whitespace-pre-wrap" error={cappedError} />
-					{omitted > 0 && (
-						<div className="mt-1 text-omp-xs opacity-70">{t("tools.read.more", { count: omitted })}</div>
-					)}
-				</div>
+				<EditErrorBox error={cappedError} omitted={omitted} scroll />
 			</div>
 		);
 	}
@@ -309,7 +284,7 @@ function EditContent({
 	}
 
 	// apply_patch mode: the raw input is a patch document, not a unified diff.
-	const patchInput = asNonEmptyString(args.input) ?? asNonEmptyString(args._input);
+	const patchInput = asNonEmptyString(editRawInput(args));
 	// One diff for the whole call: the authoritative result, else (streaming or
 	// legacy history) the args' patch, else a top-level legacy old/new pair.
 	const singleDiff = details
@@ -319,35 +294,30 @@ function EditContent({
 			(argEdits.length === 0 && !patchInput ? editRecordDiff(args) : undefined));
 	if (singleDiff) {
 		return (
-			<FileEditPreview
-				header={
-					livePreview ? null : (
-						<EditHeader
-							op={op}
-							path={rawPath}
-							moveTo={rename}
-							firstChangedLine={firstChangedLine}
-							diff={singleDiff}
-							rowShowsTarget={rowShowsTarget}
-						/>
-					)
-				}
-				diff={singleDiff}
-				path={rawPath}
-				livePreview={livePreview}
-			/>
+			<div className="flex flex-col gap-1.5">
+				{livePreview ? null : (
+					<EditHeader
+						op={op}
+						path={rawPath}
+						moveTo={rename}
+						firstChangedLine={firstChangedLine}
+						diff={singleDiff}
+						rowShowsTarget={rowShowsTarget}
+					/>
+				)}
+				<EditDiff diff={singleDiff} path={rawPath} livePreview={livePreview} />
+			</div>
 		);
 	}
 
 	if (details) {
-		// No textual diff: a create (header says it all) or a genuine no-op.
 		return (
 			<div className="flex flex-col gap-1.5">
 				<EditHeader op={op} path={rawPath} moveTo={rename} rowShowsTarget={rowShowsTarget} />
 				{op !== "create" && (
-					<div className="text-omp-sm italic text-[var(--sc-text-subtle)]">
+					<ToolMutedNote>
 						{rawPath ? t("tools.edit.noChangesTo", { path: rawPath }) : t("tools.edit.noChanges")}
-					</div>
+					</ToolMutedNote>
 				)}
 			</div>
 		);
@@ -407,12 +377,7 @@ function EditContent({
 	// Like stock's streaming edit call, the hashline/apply_patch DSL is never shown: until a diff
 	// exists, each target file with its operation. Live, the card heading already names the first.
 	const inputFiles = patchInput ? editInputSections(patchInput).slice(livePreview ? 1 : 0) : [];
-	const pending = isPartial ? (
-		<div className="flex items-center gap-1.5 text-omp-sm text-[var(--sc-text-subtle)]">
-			<span aria-hidden className="size-[7px] shrink-0 rounded-full bg-(--sc-accent)" />
-			{t("tools.edit.applying")}
-		</div>
-	) : null;
+	const pending = isPartial ? <PendingNotice label={t("tools.edit.applying")} /> : null;
 	if (inputFiles.length > 0) {
 		return (
 			<div className="flex flex-col gap-1.5">
@@ -434,7 +399,7 @@ function EditContent({
 	return (
 		<div className="flex flex-col gap-1.5">
 			<EditHeader op={op} path={rawPath} moveTo={rename} rowShowsTarget={rowShowsTarget} />
-			<div className="text-omp-sm italic text-[var(--sc-text-subtle)]">{t("tools.edit.applied")}</div>
+			<ToolMutedNote>{t("tools.edit.applied")}</ToolMutedNote>
 		</div>
 	);
 }

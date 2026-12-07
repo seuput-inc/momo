@@ -51,6 +51,15 @@ export function metaTruncation(details: Record<string, unknown> | undefined): Tr
 	return truncation ? describeTruncation(truncation) : null;
 }
 
+/** Resolve any `details.meta` truncation notice and strip its LLM-facing trailer from `text`. */
+export function stripMetaTruncation(
+	text: string,
+	details: Record<string, unknown> | undefined,
+): { body: string; truncation: TruncationNotice | null } {
+	const truncation = metaTruncation(details);
+	return { body: truncation ? stripGeneratedOutputNotice(text) : text, truncation };
+}
+
 /** One quiet warning line for a truncated result. */
 export function TruncationNote({ notice }: { notice: TruncationNotice }) {
 	const t = useT();

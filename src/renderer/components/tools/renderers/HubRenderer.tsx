@@ -1,18 +1,28 @@
 import { Radio, Send, SquareTerminal, Users } from "lucide-react";
-import { formatDuration, resultText } from "../../../lib/format";
+import { formatDuration, resultDetails, resultText } from "../../../lib/format";
 import { translate, useT } from "../../../lib/i18n";
-import { asArray, asRecord } from "../../../lib/wire-value";
 import type { ToolRendererProps } from "../ToolCard";
-import { resultDetails } from "./result";
-import { ToolTextPreview } from "./ToolTextPreview";
+import { asCoordMessage, type CoordMessage, parseCoordCancelled, parseCoordReceipts } from "./CoordinationRenderer";
+import { ToolSurface, ToolTextPreview } from "./ToolTextPreview";
+import {
+	asArray,
+	asNonEmptyString,
+	asNumber,
+	asRecord,
+	asString,
+	asStringArray,
+	effectiveResult,
+	firstNonEmpty,
+	mapDefined,
+	ToolColorDot,
+	ToolHeader,
+	translateOrFallback,
+} from "./tool-frame";
 
 /**
  * Hub wire shape: `{ content: [{ type: "text", text }], details }` where
  * `details` is `HubDetails` (packages/coding-agent/src/tools/hub/types.ts) —
- * either `CoordinationDetails` (messaging/jobs):
- *   { op, from?, to?, receipts?, waited?, inbox?, peers?, jobs?, agents?, cancelled? }
- * or `LaunchToolDetails` (supervised processes):
- *   { op, daemon?, daemons?, terminalRows?, spec?, state?, cursor?, matched? }
+ * either `CoordinationDetails` (messaging/jobs) or `LaunchToolDetails` (supervised processes).
  */
 
 interface RosterPeer {
@@ -23,23 +33,11 @@ interface RosterPeer {
 	activity?: string;
 }
 
-interface JobRow {
+interface HubJobRow {
 	id: string;
 	status?: string;
 	label?: string;
 	durationMs?: number;
-}
-
-interface Receipt {
-	to: string;
-	outcome?: string;
-	error?: string;
-}
-
-interface HubMessage {
-	from?: string;
-	body?: string;
-	ts?: number;
 }
 
 interface ProcRow {
@@ -55,106 +53,64 @@ function extractPeers(details: Record<string, unknown> | undefined): RosterPeer[
 	for (const p of asArray(details?.peers)) {
 		if (typeof p === "string") {
 			out.push({ id: p });
-			continue;
+		} else {
+			const pr = asRecord(p);
+			if (!pr) continue;
+			const unread = asNumber(pr.unread);
+			out.push({
+				id: firstNonEmpty(pr, "id", "displayName", "name") ?? "?",
+				agent: firstNonEmpty(pr, "kind", "agent"),
+				state: firstNonEmpty(pr, "status", "state"),
+				unread: unread != null && unread > 0 ? unread : undefined,
+				activity: asString(pr.activity),
+			});
 		}
-		const pr = asRecord(p);
-		if (!pr) continue;
-		out.push({
-			id:
-				typeof pr.id === "string"
-					? pr.id
-					: typeof pr.displayName === "string"
-						? pr.displayName
-						: typeof pr.name === "string"
-							? pr.name
-							: "?",
-			agent: typeof pr.kind === "string" ? pr.kind : typeof pr.agent === "string" ? pr.agent : undefined,
-			state: typeof pr.status === "string" ? pr.status : typeof pr.state === "string" ? pr.state : undefined,
-			unread: typeof pr.unread === "number" && pr.unread > 0 ? pr.unread : undefined,
-			activity: typeof pr.activity === "string" ? pr.activity : undefined,
-		});
 		if (out.length >= 50) break;
 	}
 	return out;
 }
 
-function extractJobs(details: Record<string, unknown> | undefined): JobRow[] {
-	const out: JobRow[] = [];
+function extractJobs(details: Record<string, unknown> | undefined): HubJobRow[] {
+	const out: HubJobRow[] = [];
 	for (const j of asArray(details?.jobs)) {
 		const jr = asRecord(j);
-		if (!jr || typeof jr.id !== "string") continue;
-		out.push({
-			id: jr.id,
-			status: typeof jr.status === "string" ? jr.status : undefined,
-			label: typeof jr.label === "string" ? jr.label : undefined,
-			durationMs: typeof jr.durationMs === "number" ? jr.durationMs : undefined,
-		});
-		if (out.length >= 50) break;
+		const id = asString(jr?.id);
+		if (!jr || id === undefined) continue;
+		out.push({ id, status: asString(jr.status), label: asString(jr.label), durationMs: asNumber(jr.durationMs) });
+		if (out.length >= 50) return out;
 	}
 	for (const a of asArray(details?.agents)) {
 		const ar = asRecord(a);
-		if (!ar || typeof ar.id !== "string") continue;
+		const id = asString(ar?.id);
+		if (!ar || id === undefined) continue;
 		out.push({
-			id: ar.id,
+			id,
 			status: ar.live === false ? "stale" : "running",
-			label: typeof ar.activity === "string" ? ar.activity : undefined,
-			durationMs: typeof ar.ageMs === "number" ? ar.ageMs : undefined,
+			label: asString(ar.activity),
+			durationMs: asNumber(ar.ageMs),
 		});
 		if (out.length >= 50) break;
 	}
 	return out;
 }
 
-function extractReceipts(details: Record<string, unknown> | undefined): Receipt[] {
-	const out: Receipt[] = [];
-	for (const r of asArray(details?.receipts)) {
-		const rr = asRecord(r);
-		if (!rr || typeof rr.to !== "string") continue;
-		out.push({
-			to: rr.to,
-			outcome: typeof rr.outcome === "string" ? rr.outcome : undefined,
-			error: typeof rr.error === "string" ? rr.error : undefined,
-		});
-	}
-	return out;
-}
-
-function extractCancelled(details: Record<string, unknown> | undefined): Array<{ id: string; status?: string }> {
-	const out: Array<{ id: string; status?: string }> = [];
-	for (const c of asArray(details?.cancelled)) {
-		const cr = asRecord(c);
-		if (!cr || typeof cr.id !== "string") continue;
-		out.push({ id: cr.id, status: typeof cr.status === "string" ? cr.status : undefined });
-	}
-	return out;
-}
-
-function asMessage(value: unknown): HubMessage | undefined {
-	const mr = asRecord(value);
-	if (!mr) return undefined;
-	return {
-		from: typeof mr.from === "string" ? mr.from : undefined,
-		body: typeof mr.body === "string" ? mr.body : undefined,
-		ts: typeof mr.ts === "number" ? mr.ts : undefined,
-	};
-}
-
 function extractProcs(details: Record<string, unknown> | undefined): ProcRow[] {
-	const out: ProcRow[] = [];
-	const push = (value: unknown): void => {
+	const toProc = (value: unknown): ProcRow | undefined => {
 		const dr = asRecord(value);
-		if (!dr || typeof dr.name !== "string") return;
-		out.push({
-			name: dr.name,
-			state: typeof dr.state === "string" ? dr.state : undefined,
-			pid: typeof dr.pid === "number" ? dr.pid : undefined,
-			exitCode: typeof dr.exitCode === "number" ? dr.exitCode : undefined,
-			restartCount: typeof dr.restartCount === "number" && dr.restartCount > 0 ? dr.restartCount : undefined,
-		});
+		const name = asString(dr?.name);
+		if (!dr || name === undefined) return undefined;
+		const restartCount = asNumber(dr.restartCount);
+		return {
+			name,
+			state: asString(dr.state),
+			pid: asNumber(dr.pid),
+			exitCode: asNumber(dr.exitCode),
+			restartCount: restartCount != null && restartCount > 0 ? restartCount : undefined,
+		};
 	};
-	push(details?.daemon);
-	for (const d of asArray(details?.daemons)) push(d);
-	return out;
+	const single = toProc(details?.daemon);
+	const list = mapDefined(details?.daemons, toProc);
+	return single ? [single, ...list] : list;
 }
 
 /** Launch details carry process state keys coordination results never define. */
@@ -171,8 +127,8 @@ function isLaunchDetails(details: Record<string, unknown>): boolean {
 
 function messageAge(ts: number | undefined): string {
 	if (!ts) return "";
-	const seconds = Math.max(0, (Date.now() - ts) / 1000);
-	return seconds < 45 ? translate("time.justNow") : formatDuration(Date.now() - ts);
+	const delta = Date.now() - ts;
+	return Math.max(0, delta / 1000) < 45 ? translate("time.justNow") : formatDuration(delta);
 }
 
 const STATE_COLOR: Record<string, string> = {
@@ -189,40 +145,45 @@ const STATE_COLOR: Record<string, string> = {
 	stale: "var(--sc-warning)",
 };
 
+const dotColor = (state: string | undefined) => STATE_COLOR[state ?? ""] ?? "var(--sc-text-subtle)";
+
+function MessageLine({ message, fallbackSender }: { message: CoordMessage; fallbackSender?: string }) {
+	const age = messageAge(message.ts);
+	const sender = message.from ?? fallbackSender;
+	return (
+		<>
+			<div className="flex items-center gap-2 font-mono text-omp-xs text-(--sc-text-subtle)">
+				{sender && <span className="font-semibold text-(--sc-text)">{sender}</span>}
+				{age && <span>{age}</span>}
+			</div>
+			{message.body && (
+				<div className="mt-0.5 font-sans text-omp-sm leading-[1.45] text-(--sc-text-muted)">{message.body}</div>
+			)}
+		</>
+	);
+}
+
 /** Hub: peer roster, job list, process list, or message log depending on the op. */
-export function HubRenderer({ args, result, isError, isPartial, partialResult }: ToolRendererProps) {
+export function HubRenderer(props: ToolRendererProps) {
+	const { args, isError } = props;
 	const t = useT();
-	const stateLabel = (state: string): string => {
-		const key = `tools.hub.state.${state}`;
-		const label = t(key);
-		return label === key ? state : label;
-	};
-	const op = typeof args.op === "string" ? args.op : "";
-	const effective = isPartial ? partialResult : result;
+	const stateLabel = (state: string) => translateOrFallback(t, "tools.hub.state", state);
+	const op = asString(args.op) ?? "";
+	const effective = effectiveResult(props);
 	const details = resultDetails(effective);
 	const launch = details != null && isLaunchDetails(details);
 	const peers = launch ? [] : extractPeers(details);
 	const jobs = launch ? [] : extractJobs(details);
-	const receipts = launch ? [] : extractReceipts(details);
+	const receipts = launch ? [] : parseCoordReceipts(details?.receipts);
 	const procs = extractProcs(details);
-	const terminalRows = launch ? asArray(details?.terminalRows).filter((r): r is string => typeof r === "string") : [];
-	// describe/wait payloads the card previously dropped entirely: a describe
-	// without its spec showed nothing the call was made for, and a timed-out
-	// wait rendered like a normal process row.
-	const spec =
-		launch && details?.spec != null && typeof details.spec === "object"
-			? (details.spec as Record<string, unknown>)
-			: null;
-	const hubState = launch && typeof details?.state === "string" ? details.state : undefined;
+	const terminalRows = launch ? asStringArray(details?.terminalRows) : [];
+	const spec = launch ? (asRecord(details?.spec) ?? null) : null;
+	const hubState = launch ? asString(details?.state) : undefined;
 	const timedOut = launch && details?.timedOut === true;
-	const matched = launch && typeof details?.matched === "string" ? details.matched : undefined;
-	const waited = launch ? undefined : asMessage(details?.waited);
-	const inbox = launch
-		? []
-		: asArray(details?.inbox)
-				.map(asMessage)
-				.filter((m): m is HubMessage => m != null);
-	const cancelled = launch ? [] : extractCancelled(details);
+	const matched = launch ? asString(details?.matched) : undefined;
+	const waited = launch ? undefined : asCoordMessage(details?.waited);
+	const inbox = launch ? [] : mapDefined(details?.inbox, asCoordMessage);
+	const cancelled = launch ? [] : parseCoordCancelled(details?.cancelled);
 	const text = resultText(effective);
 	const hasStructured =
 		peers.length > 0 ||
@@ -245,191 +206,161 @@ export function HubRenderer({ args, result, isError, isPartial, partialResult }:
 				: op === "list"
 					? Users
 					: Radio;
+	const to = asString(args.to);
+	const name = asString(args.name);
+	const message = asNonEmptyString(args.message);
 
 	return (
 		<div className="flex flex-col gap-1.5">
-			<div className="flex items-center gap-1.5 font-mono text-omp-sm">
-				<Icon className="size-(--sc-icon-sm) shrink-0 text-[var(--sc-status-subagents)]" />
-				<span className="font-semibold text-[var(--sc-text)]">{op || "hub"}</span>
-				{typeof args.to === "string" && <span className="text-[var(--sc-md-link)]">→ {args.to}</span>}
-				{typeof args.name === "string" && <span className="text-[var(--sc-status-path)]">{args.name}</span>}
+			<ToolHeader>
+				<Icon className="size-(--sc-icon-sm) shrink-0 text-(--sc-status-subagents)" />
+				<span className="font-semibold text-(--sc-text)">{op || "hub"}</span>
+				{to && <span className="text-(--sc-md-link)">→ {to}</span>}
+				{name && <span className="text-(--sc-status-path)">{name}</span>}
 				{hubState && (
-					<span
-						className="ml-auto shrink-0 text-omp-xs"
-						style={{ color: STATE_COLOR[hubState] ?? "var(--sc-text-subtle)" }}
-					>
+					<span className="ml-auto shrink-0 text-omp-xs" style={{ color: dotColor(hubState) }}>
 						{stateLabel(hubState)}
 					</span>
 				)}
 				{timedOut && (
-					<span className="ml-auto shrink-0 text-omp-xs text-[var(--sc-warning)]">{t("tools.hub.timedOut")}</span>
+					<span className="ml-auto shrink-0 text-omp-xs text-(--sc-warning)">{t("tools.hub.timedOut")}</span>
 				)}
-			</div>
+			</ToolHeader>
 			{spec && (
-				<div className="rounded bg-[var(--sc-surface-elevated)] px-2 py-1.5 font-mono text-omp-sm leading-[1.6] text-[var(--sc-tool-output)]">
+				<ToolSurface className="py-1.5 leading-[1.6] text-(--sc-tool-output)">
 					<div className="truncate">
-						<span className="text-[var(--sc-text-subtle)]">$ </span>
+						<span className="text-(--sc-text-subtle)">$ </span>
 						{String(spec.application ?? "")} {asArray(spec.args).map(String).join(" ")}
 					</div>
-					{typeof spec.cwd === "string" && (
-						<div className="truncate text-[var(--sc-text-subtle)]">cwd: {spec.cwd}</div>
-					)}
-					<div className="text-[var(--sc-text-subtle)]">
+					{asString(spec.cwd) && <div className="truncate text-(--sc-text-subtle)">cwd: {asString(spec.cwd)}</div>}
+					<div className="text-(--sc-text-subtle)">
 						pty: {spec.pty === true ? "on" : "off"} · restart: {String(spec.restart ?? "no")} · persist:{" "}
 						{spec.persist === true ? "on" : "off"}
 						{spec.detached === true ? " · detached" : ""}
 					</div>
-				</div>
+				</ToolSurface>
 			)}
-			{typeof args.message === "string" && args.message && (
-				<div className="rounded-(--sc-radius-md) bg-[var(--sc-surface-elevated)] px-2 py-1.5 text-omp-sm leading-[1.45] text-[var(--sc-text-muted)]">
-					{args.message}
-				</div>
+			{message && (
+				<ToolSurface className="rounded-(--sc-radius-md) py-1.5 font-sans leading-[1.45] text-(--sc-text-muted)">
+					{message}
+				</ToolSurface>
 			)}
 
 			{receipts.length > 0 && (
-				<div className="rounded bg-[var(--sc-surface-elevated)] px-2 py-1 font-mono text-omp-sm leading-[1.7]">
+				<ToolSurface className="leading-[1.7]">
 					{receipts.map(r => (
 						<div key={r.to} className="flex items-center gap-2">
-							<span
-								className="h-1.5 w-1.5 shrink-0 rounded-full"
-								style={{ background: r.outcome === "failed" ? "var(--sc-danger)" : "var(--sc-success)" }}
-							/>
-							<span className="text-[var(--sc-md-link)]">→ {r.to}</span>
-							<span className="text-[var(--sc-text-subtle)]">{r.outcome ?? "sent"}</span>
-							{r.error && <span className="truncate text-[var(--sc-danger)]">{r.error}</span>}
+							<ToolColorDot color={r.outcome === "failed" ? "var(--sc-danger)" : "var(--sc-success)"} />
+							<span className="text-(--sc-md-link)">→ {r.to}</span>
+							<span className="text-(--sc-text-subtle)">{r.outcome ?? "sent"}</span>
+							{r.error && <span className="truncate text-(--sc-danger)">{r.error}</span>}
 						</div>
 					))}
-				</div>
+				</ToolSurface>
 			)}
 
 			{waited && (
-				<div className="rounded-(--sc-radius-md) bg-[var(--sc-surface-elevated)] px-2 py-1.5">
-					<div className="flex items-center gap-2 font-mono text-omp-xs text-[var(--sc-text-subtle)]">
-						{waited.from && <span className="font-semibold text-[var(--sc-text)]">{waited.from}</span>}
-						{messageAge(waited.ts) && <span>{messageAge(waited.ts)}</span>}
-					</div>
-					{waited.body && (
-						<div className="mt-0.5 text-omp-sm leading-[1.45] text-[var(--sc-text-muted)]">{waited.body}</div>
-					)}
-				</div>
+				<ToolSurface className="rounded-(--sc-radius-md) py-1.5">
+					<MessageLine message={waited} />
+				</ToolSurface>
 			)}
 
 			{inbox.length > 0 && (
-				<div className="max-h-48 overflow-auto rounded bg-[var(--sc-surface-elevated)] px-2 py-1">
+				<ToolSurface className="max-h-48 overflow-auto">
 					{inbox.map((m, i) => (
 						<div key={i} className="py-0.5">
-							<span className="font-mono text-omp-xs font-semibold text-[var(--sc-text)]">{m.from ?? "?"}</span>
-							{messageAge(m.ts) && (
-								<span className="ml-2 font-mono text-omp-xs text-[var(--sc-text-subtle)]">
-									{messageAge(m.ts)}
-								</span>
-							)}
-							{m.body && <div className="text-omp-sm leading-[1.45] text-[var(--sc-text-muted)]">{m.body}</div>}
+							<MessageLine fallbackSender="?" message={m} />
 						</div>
 					))}
-				</div>
+				</ToolSurface>
 			)}
 
 			{peers.length > 0 && (
-				<div className="max-h-48 overflow-auto rounded bg-[var(--sc-surface-elevated)] px-2 py-1 font-mono text-omp-sm leading-[1.7]">
+				<ToolSurface className="max-h-48 overflow-auto leading-[1.7]">
 					{peers.map(peer => (
 						<div key={peer.id} className="flex items-center gap-2">
-							<span
-								className="h-1.5 w-1.5 shrink-0 rounded-full"
-								style={{ background: STATE_COLOR[peer.state ?? ""] ?? "var(--sc-text-subtle)" }}
-							/>
-							<span className="font-semibold text-[var(--sc-text)]">{peer.id}</span>
-							{peer.agent && <span className="text-[var(--sc-text-subtle)]">({peer.agent})</span>}
+							<ToolColorDot color={dotColor(peer.state)} />
+							<span className="font-semibold text-(--sc-text)">{peer.id}</span>
+							{peer.agent && <span className="text-(--sc-text-subtle)">({peer.agent})</span>}
 							{peer.unread != null && (
-								<span className="rounded bg-[var(--sc-accent)]/15 px-1 py-px text-omp-xxs font-semibold text-[var(--sc-accent)]">
+								<span className="rounded bg-(--sc-accent)/15 px-1 py-px text-omp-xxs font-semibold text-(--sc-accent)">
 									{peer.unread}
 								</span>
 							)}
 							{peer.state && (
-								<span className="ml-auto text-omp-xs text-[var(--sc-text-subtle)]">
-									{stateLabel(peer.state)}
-								</span>
+								<span className="ml-auto text-omp-xs text-(--sc-text-subtle)">{stateLabel(peer.state)}</span>
 							)}
 						</div>
 					))}
-				</div>
+				</ToolSurface>
 			)}
 
 			{jobs.length > 0 && (
-				<div className="max-h-48 overflow-auto rounded bg-[var(--sc-surface-elevated)] px-2 py-1 font-mono text-omp-sm leading-[1.7]">
+				<ToolSurface className="max-h-48 overflow-auto leading-[1.7]">
 					{jobs.map(job => (
 						<div key={job.id} className="flex items-center gap-2">
-							<span
-								className="h-1.5 w-1.5 shrink-0 rounded-full"
-								style={{ background: STATE_COLOR[job.status ?? ""] ?? "var(--sc-text-subtle)" }}
-							/>
-							<span className="shrink-0 font-semibold text-[var(--sc-text)]">{job.id}</span>
+							<ToolColorDot color={dotColor(job.status)} />
+							<span className="shrink-0 font-semibold text-(--sc-text)">{job.id}</span>
 							{job.label && (
-								<span className="min-w-0 flex-1 truncate text-[var(--sc-text-muted)]" title={job.label}>
+								<span className="min-w-0 flex-1 truncate text-(--sc-text-muted)" title={job.label}>
 									{job.label}
 								</span>
 							)}
 							{job.status === "stale" && (
-								<span className="ml-auto shrink-0 text-omp-xs text-[var(--sc-warning)]">
+								<span className="ml-auto shrink-0 text-omp-xs text-(--sc-warning)">
 									{stateLabel(job.status)}
 								</span>
 							)}
 							{job.durationMs != null && (
-								<span className="shrink-0 text-omp-xs tabular-nums text-[var(--sc-text-subtle)]">
+								<span className="shrink-0 text-omp-xs tabular-nums text-(--sc-text-subtle)">
 									{formatDuration(job.durationMs)}
 								</span>
 							)}
 						</div>
 					))}
-				</div>
+				</ToolSurface>
 			)}
 
 			{cancelled.length > 0 && (
-				<div className="rounded bg-[var(--sc-surface-elevated)] px-2 py-1 font-mono text-omp-sm leading-[1.7]">
+				<ToolSurface className="leading-[1.7]">
 					{cancelled.map(c => (
 						<div key={c.id} className="flex items-center gap-2">
-							<span className="font-semibold text-[var(--sc-text)]">{c.id}</span>
-							<span className="text-[var(--sc-text-subtle)]">{stateLabel(c.status ?? "cancelled")}</span>
+							<span className="font-semibold text-(--sc-text)">{c.id}</span>
+							<span className="text-(--sc-text-subtle)">{stateLabel(c.status ?? "cancelled")}</span>
 						</div>
 					))}
-				</div>
+				</ToolSurface>
 			)}
 
 			{procs.length > 0 && (
-				<div className="max-h-48 overflow-auto rounded bg-[var(--sc-surface-elevated)] px-2 py-1 font-mono text-omp-sm leading-[1.7]">
+				<ToolSurface className="max-h-48 overflow-auto leading-[1.7]">
 					{procs.map(proc => (
 						<div key={proc.name} className="flex items-center gap-2">
-							<span
-								className="h-1.5 w-1.5 shrink-0 rounded-full"
-								style={{ background: STATE_COLOR[proc.state ?? ""] ?? "var(--sc-text-subtle)" }}
-							/>
-							<span className="font-semibold text-[var(--sc-text)]">{proc.name}</span>
+							<ToolColorDot color={dotColor(proc.state)} />
+							<span className="font-semibold text-(--sc-text)">{proc.name}</span>
 							{proc.pid != null && (
-								<span className="text-omp-xs text-[var(--sc-text-subtle)]">
+								<span className="text-omp-xs text-(--sc-text-subtle)">
 									{t("tools.hub.pid", { pid: proc.pid })}
 								</span>
 							)}
 							{proc.exitCode != null && (
-								<span className="text-omp-xs text-[var(--sc-text-subtle)]">
+								<span className="text-omp-xs text-(--sc-text-subtle)">
 									{t("tools.hub.exit", { code: proc.exitCode })}
 								</span>
 							)}
 							{proc.restartCount != null && (
-								<span className="text-omp-xs text-[var(--sc-text-subtle)]">↻ {proc.restartCount}</span>
+								<span className="text-omp-xs text-(--sc-text-subtle)">↻ {proc.restartCount}</span>
 							)}
 							{proc.state && (
-								<span className="ml-auto text-omp-xs text-[var(--sc-text-subtle)]">
-									{stateLabel(proc.state)}
-								</span>
+								<span className="ml-auto text-omp-xs text-(--sc-text-subtle)">{stateLabel(proc.state)}</span>
 							)}
 						</div>
 					))}
-				</div>
+				</ToolSurface>
 			)}
 
 			{matched && (
-				<div className="font-mono text-omp-sm text-[var(--sc-success)]">
+				<div className="font-mono text-omp-sm text-(--sc-success)">
 					{t("tools.hub.matched", { value: matched })}
 				</div>
 			)}
