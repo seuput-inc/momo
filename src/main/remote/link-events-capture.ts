@@ -6,8 +6,8 @@
  * modules as they are.
  *
  * Write the rows again: `MOMO_LINK_EVENTS_CAPTURE=write bunx vitest run --project=node
- * src/main/remote/link-events.test.ts src/main/message-update-slim.test.ts src/main/subagent-frames.test.ts
- * src/main/frame-bookkeeping.test.ts src/main/remote/link-events-stock.test.ts
+ * src/main/remote/link-events.test.ts src/main/remote/link-slim.test.ts src/main/frame-bookkeeping.test.ts
+ * src/main/remote/link-events-stock.test.ts
  * src/main/remote/link-traffic-report.test.ts`.
  */
 import { mkdirSync, writeFileSync } from "node:fs";

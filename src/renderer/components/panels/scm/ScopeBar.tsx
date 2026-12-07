@@ -1,8 +1,6 @@
 /**
- * Which changes the Changes panel lists (Orca's change scope, `change-scope-bar.tsx`, FR27): the uncommitted work, or
- * everything the branch holds against its base (committed and uncommitted, from the merge-base). Against the base it
- * names the base (the picker pins one for the repository), counts the commits each side has, warns which files would
- * conflict when the base's commits come in (FR51) and rebases onto the base (FR29; a stop is the operation banner's).
+ * Change scope bar for the Changes panel: switches between uncommitted changes and the full branch range
+ * against its base ref, with base picker, ahead/behind counts, conflict preview, and rebase onto base.
  */
 import { GitPullRequestArrow } from "lucide-react";
 import type { RpcGitCompare, RpcGitHead, RpcGitRebased } from "../../../../shared/rpc-types";
@@ -10,7 +8,7 @@ import { useT } from "../../../lib/i18n";
 import type { TabRpc } from "../../../lib/tab-rpc";
 import { toast } from "../../../stores/toast";
 import { Button, InlineNotice, Tabs } from "../../common";
-import { BasePicker } from "./BasePicker";
+import { BasePicker } from "./BranchPicker";
 import type { ScmRunner } from "./use-scm-action";
 
 export type ChangeScope = "uncommitted" | "base";
@@ -28,7 +26,6 @@ export function ScopeBar({
 	head: RpcGitHead;
 	scope: ChangeScope;
 	onScope: (scope: ChangeScope) => void;
-	/** The base range; undefined while it is read, null when the checkout has no base to compare with. */
 	compare: RpcGitCompare | null | undefined;
 }) {
 	const t = useT();
@@ -61,23 +58,23 @@ export function ScopeBar({
 					<>
 						<BasePicker compare={compare ?? null} disabled={blocked} rpc={rpc} runner={runner} />
 						{compare && (
-							<span className="text-sc-xs tabular-nums text-(--sc-text-muted)" data-base-counts>
-								{t("scm.base.counts", { ahead: compare.ahead, behind: compare.behind })}
-							</span>
-						)}
-						{compare && (
-							<Button
-								className="ml-auto"
-								disabled={blocked || compare.behind === 0}
-								disabledReason={compare.behind === 0 ? t("scm.base.upToDate") : undefined}
-								icon={<GitPullRequestArrow />}
-								loading={runner.busy === "rebase"}
-								onClick={() => rebase(compare.baseRef)}
-								size="sm"
-								variant="ghost"
-							>
-								{t("scm.base.rebase")}
-							</Button>
+							<>
+								<span className="text-sc-xs tabular-nums text-(--sc-text-muted)" data-base-counts>
+									{t("scm.base.counts", { ahead: compare.ahead, behind: compare.behind })}
+								</span>
+								<Button
+									className="ml-auto"
+									disabled={blocked || compare.behind === 0}
+									disabledReason={compare.behind === 0 ? t("scm.base.upToDate") : undefined}
+									icon={<GitPullRequestArrow />}
+									loading={runner.busy === "rebase"}
+									onClick={() => rebase(compare.baseRef)}
+									size="sm"
+									variant="ghost"
+								>
+									{t("scm.base.rebase")}
+								</Button>
+							</>
 						)}
 					</>
 				)}

@@ -33,8 +33,34 @@ Reflect.set(window, "omp", {
 	prefs: { get: vi.fn(async () => undefined), set: vi.fn(async () => {}) },
 });
 
-// The board's disclosure is the board's own (WorkBoard tests); here only where the rail puts it.
-vi.mock("../work-board/WorkBoard", () => ({ WorkBoardHost: () => <span data-board-host="" /> }));
+// The board's disclosure is the board's own (WorkBoard tests); here only where the rail puts it, and on a phone
+// what the board says while closed (`status`), a "show the run" (`reveal`) and what the one sheet is handed.
+const board = vi.hoisted(() => ({
+	reveal: 0,
+	status: { label: null, spoken: null, state: "idle", run: false } as {
+		label: string | null;
+		spoken: string | null;
+		state: "waiting" | "working" | "idle";
+		run: boolean;
+	},
+	sheets: [] as { open: boolean; bot: string | undefined; reveal: number; pane: boolean }[],
+}));
+vi.mock("../work-board/WorkBoard", () => ({
+	WorkBoardHost: () => <span data-board-host="" />,
+	useBoardReveal: () => board.reveal,
+}));
+vi.mock("../work-board/WorkBoardChip", () => ({ useBoardStatus: () => board.status }));
+vi.mock("./WorkRailSheet", () => ({
+	default: (props: { open: boolean; bot?: { name: string }; reveal: number; pane: HTMLElement }) => {
+		board.sheets.push({
+			open: props.open,
+			bot: props.bot?.name,
+			reveal: props.reveal,
+			pane: props.pane.classList.contains("omp-session-pane"),
+		});
+		return props.open ? <div data-sheet-stub="" /> : null;
+	},
+}));
 
 // The checkout as git would answer it.
 const repo = vi.hoisted(() => ({
@@ -130,6 +156,9 @@ beforeEach(() => {
 	repo.value = { changes: null, compare: null };
 	bots.bot = null;
 	bots.items = [];
+	board.reveal = 0;
+	board.status = { label: null, spoken: null, state: "idle", run: false };
+	board.sheets = [];
 	for (const action of Object.values(actions)) action.mockClear();
 });
 
@@ -371,9 +400,11 @@ describe("WorkRail on a phone: one dense line that opens the sheet (#72)", () =>
 		await mount();
 		expect(rail()?.hasAttribute("data-phone")).toBe(true);
 		expect(line()).toBe("Workers 3·#72 Phone railItems 1");
-		// No part is a control of its own: the whole line is the one button, the board's chevron after it.
+		// No part is a control of its own: the whole line is the one button, and no board disclosure stands beside it
+		// (#121: one way in).
 		expect(pane.querySelectorAll("button[data-rail-part]")).toHaveLength(0);
-		expect(pane.querySelector("[data-board-host]")).not.toBeNull();
+		expect(pane.querySelector("[data-board-host]")).toBeNull();
+		expect(pane.querySelectorAll("button")).toHaveLength(1);
 		// The rail names the workers, so the transcript's line per child steps aside.
 		expect(railHoldsWorkers).toBe(true);
 		// A worker no item names keeps its session's title.
@@ -424,6 +455,94 @@ describe("WorkRail on a phone: one dense line that opens the sheet (#72)", () =>
 		expect(part("diff")?.textContent).toBe("+12 −3");
 		expect(pane.querySelectorAll("button[data-rail-part]")).toHaveLength(0);
 		expect(railHoldsWorkers).toBe(false);
+	});
+});
+
+describe("WorkRail on a phone: one way into one sheet (#121)", () => {
+	const opener = () => pane.querySelector<HTMLElement>("[data-rail-open-sheet]");
+	const lastSheet = () => board.sheets.at(-1);
+	const asSession = () => {
+		asPhone();
+		useTodoStore.getState().setPhases(PLAN);
+	};
+	/** A finger down at `from` and up at `to` on the line (linkedom has no TouchEvent). */
+	const drag = async (from: number, to: number) => {
+		const touch = (type: string, key: "touches" | "changedTouches", clientY: number) => {
+			const event = new Event(type, { bubbles: true });
+			Object.assign(event, { [key]: [{ clientY }] });
+			return event;
+		};
+		await act(async () => {
+			opener()?.dispatchEvent(touch("touchstart", "touches", from) as never);
+			opener()?.dispatchEvent(touch("touchend", "changedTouches", to) as never);
+		});
+	};
+
+	it("ends the line in the chevron and mounts no sheet before the first tap", async () => {
+		asSession();
+		await mount();
+		expect(opener()?.querySelector(".omp-work-rail-open svg")).not.toBeNull();
+		expect(opener()?.getAttribute("aria-expanded")).toBe("false");
+		expect(board.sheets).toEqual([]);
+		expect(pane.querySelector("[data-rail-status]")).toBeNull();
+	});
+
+	it("opens the sheet on a tap, in its session pane, and closes with it", async () => {
+		asSession();
+		await mount();
+		await act(async () => opener()?.click());
+		expect(lastSheet()).toEqual({ open: true, bot: undefined, reveal: 0, pane: true });
+		expect(opener()?.getAttribute("aria-expanded")).toBe("true");
+		expect(pane.querySelectorAll("[data-sheet-stub]")).toHaveLength(1);
+	});
+
+	it("hands a bot's chat to the sheet", async () => {
+		asPhone();
+		bots.bot = { id: "momo", name: "Momo", workers: [] };
+		bots.items = [{ id: "i2", number: 2, title: "Release notes", status: "working" }];
+		await mount();
+		await act(async () => opener()?.click());
+		expect(lastSheet()).toMatchObject({ open: true, bot: "Momo" });
+	});
+
+	it("opens on a swipe up, not on a short or downward drag", async () => {
+		asSession();
+		await mount();
+		await drag(300, 290);
+		await drag(300, 360);
+		expect(board.sheets).toEqual([]);
+		await drag(300, 260);
+		expect(lastSheet()?.open).toBe(true);
+	});
+
+	it("opens on a reveal of the run, handing its figure on", async () => {
+		asSession();
+		await mount();
+		board.reveal = 3;
+		await act(async () =>
+			root.render(
+				<I18nProvider>
+					<WorkRail />
+					<Probe />
+				</I18nProvider>,
+			),
+		);
+		expect(lastSheet()).toMatchObject({ open: true, reveal: 3 });
+	});
+
+	it("says the board's state on the line: the attention tint, a run's rocket and the words read aloud", async () => {
+		asSession();
+		board.status = { label: "2 need you", spoken: "2 need you", state: "waiting", run: false };
+		await mount();
+		expect(opener()?.getAttribute("data-state")).toBe("waiting");
+		expect(opener()?.querySelector("[data-rail-run]")).toBeNull();
+		expect(pane.querySelector("[data-rail-status]")?.textContent).toBe("2 need you");
+		// The words are read beside the line, never part of what it shows.
+		expect(opener()?.textContent).toBe("Todos 1/3");
+		await act(async () => root.unmount());
+		board.status = { label: "Autopilot · Cycle 2", spoken: "Autopilot · Cycle 2", state: "working", run: true };
+		await mount();
+		expect(opener()?.querySelector("[data-rail-run]")).not.toBeNull();
 	});
 });
 

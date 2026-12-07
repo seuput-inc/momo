@@ -6,7 +6,7 @@
  * short wait (`retryMs`, growing); only after `maxFailures` failures in a row does the page give up and reload,
  * and that reload waits for a moment nobody uses the page (sw-update.ts `reloadWhenUnused`).
  */
-import type { ShellStreamReset } from "../../preload/shell";
+import type { ShellStreamReset } from "../../preload/tauri";
 
 interface DeferredReload {
 	recheck(): void;

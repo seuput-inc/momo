@@ -1,6 +1,3 @@
-#[path = "../shell/build/last_electron.rs"]
-mod last_electron;
-
 // Windows enables WS_EX_LAYERED on WS_CHILD windows (used by `windows_chrome` for the shaped
 // title-bar input overlay over WebView2) only when the executable manifest declares Windows 8+
 // OS compatibility. Keep tauri-build's Common-Controls v6 dependency alongside `<compatibility>`.
@@ -29,7 +26,8 @@ const WINDOWS_APP_MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8" stand
 "#;
 
 fn main() {
-    last_electron::emit("../shell/last-electron.json");
+    // Momo starts directly on Tauri 2 with no legacy Electron rollback target.
+    println!("cargo:rustc-env=MOMO_LAST_ELECTRON_TAG=");
     // tauri.conf.json's `version` is the app's package.json, which tauri-build writes into the Windows version resource
     // (ProductVersion): a version bump must re-run this script.
     println!("cargo:rerun-if-changed=../../../../package.json");

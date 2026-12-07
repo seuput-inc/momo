@@ -1,27 +1,13 @@
-/**
- * Settings › Models & providers › Account pools: which signed-in accounts each
- * agent may use (`task.agentAccountPools`, omp 18.8.1+; rules in
- * account-pools.ts). Agents are the focused tab's agent definitions plus any
- * name the setting already holds; accounts are the connected subscription
- * providers' accounts the Providers section already read, keyed by the
- * identity key the bridge reports. Shown only when the omp has both the
- * setting and the identity keys, so an older omp shows nothing. Edits target
- * the global layer (config.yml); a project or `--config` value that overrides
- * it is called out. Keys of accounts not signed in here stay listed, checked,
- * until unchecked. Everything goes through the tab's RPC, so a paired host's
- * tab edits the host's pools with the host's accounts.
- */
-
-import { ChevronDown, RefreshCw } from "lucide-react";
+import { ChevronDown } from "lucide-react";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { z } from "zod";
 import type { ProviderAccountsResult, ProviderInfo } from "../../../../shared/rpc-types";
 import { cx } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
 import { useTabRpc } from "../../../lib/tab-rpc";
-import { toastError } from "../../../stores/toast";
 import { Badge, Button, Checkbox, InlineNotice, ListRow } from "../../common";
 import { SettingsSection } from "../SettingsLayout";
+import { RetryNotice, runTabRpc, useAsyncAction } from "../shared";
 import {
 	AGENT_ACCOUNT_POOLS_PATH,
 	type AgentAccountPools,
@@ -35,7 +21,6 @@ import {
 } from "./account-pools";
 import { listsAccounts } from "./provider-groups";
 
-/** A connected subscription provider and its account read (null until it answered). */
 export interface PoolProvider {
 	provider: ProviderInfo;
 	result: ProviderAccountsResult | null;
@@ -49,25 +34,14 @@ const settingsData = z.object({
 });
 const definitionsData = z.object({ agents: z.array(z.object({ name: z.string().min(1) })) });
 
-interface Loaded {
-	/** The global layer's map; null when it is not one this editor can edit. */
-	pools: AgentAccountPools | null;
-	/** A project or overlay layer sets the value too, and wins. */
-	overridden: boolean;
-	agents: string[];
-}
-
-/**
- * One provider block of an agent: the accounts that can join a pool, plus saved keys no account here has
- * (`orphanKeys`: signed out; `unreadKeys`: an account list that did not read, so they may still be signed in).
- */
-interface ProviderBlock {
+type Loaded = { pools: AgentAccountPools | null; overridden: boolean; agents: string[] };
+type ProviderBlock = {
 	id: string;
 	name: string;
 	accounts: { key: string | null; label: string; credentialId: number }[];
 	orphanKeys: string[];
 	unreadKeys: string[];
-}
+};
 
 function providerBlocks(providers: readonly PoolProvider[], pools: AgentAccountPools, agent: string): ProviderBlock[] {
 	const blocks: ProviderBlock[] = [];
@@ -87,7 +61,6 @@ function providerBlocks(providers: readonly PoolProvider[], pools: AgentAccountP
 		const orphanKeys = (poolFor(pools, agent, id) ?? []).filter(key => !known.has(key));
 		blocks.push({ id, name: provider.name, accounts, orphanKeys, unreadKeys: [] });
 	}
-	// A subscription whose accounts did not read (yet) names no pool id: which saved keys are its is unknown.
 	const unread = providers.some(({ provider, result }) => listsAccounts(provider) && !result?.credentialProvider);
 	for (const id of restrictedProviders(pools, agent)) {
 		if (seen.has(id)) continue;
@@ -97,18 +70,8 @@ function providerBlocks(providers: readonly PoolProvider[], pools: AgentAccountP
 	return blocks;
 }
 
-function AgentPool({
-	agent,
-	missing,
-	pools,
-	providers,
-	disabled,
-	expanded,
-	onToggleExpanded,
-	onChange,
-}: {
+function AgentPool(p: {
 	agent: string;
-	/** Named by the setting but not among this workspace's agent definitions. */
 	missing: boolean;
 	pools: AgentAccountPools;
 	providers: readonly PoolProvider[];
@@ -119,8 +82,8 @@ function AgentPool({
 }) {
 	const t = useT();
 	const regionId = useId();
-	const restricted = restrictedProviders(pools, agent);
-	const keyCount = restricted.reduce((sum, provider) => sum + (poolFor(pools, agent, provider)?.length ?? 0), 0);
+	const restricted = restrictedProviders(p.pools, p.agent);
+	const keyCount = restricted.reduce((sum, provider) => sum + (poolFor(p.pools, p.agent, provider)?.length ?? 0), 0);
 	const summary =
 		restricted.length === 0
 			? t("accountPools.unrestricted")
@@ -129,15 +92,15 @@ function AgentPool({
 				: t("accountPools.restricted", { count: keyCount });
 	const checkbox = (provider: string, key: string, label: string, title?: string) => (
 		<label
-			data-check-label
 			className="flex min-h-7 min-w-0 items-center gap-2 text-sc-sm text-(--sc-text)"
+			data-check-label
 			key={key}
 			title={title}
 		>
 			<Checkbox
-				checked={poolIncludes(pools, agent, provider, key)}
-				disabled={disabled}
-				onChange={event => onChange(togglePoolAccount(pools, agent, provider, key, event.target.checked))}
+				checked={poolIncludes(p.pools, p.agent, provider, key)}
+				disabled={p.disabled}
+				onChange={e => p.onChange(togglePoolAccount(p.pools, p.agent, provider, key, e.target.checked))}
 			/>
 			<span className="min-w-0 truncate">{label}</span>
 		</label>
@@ -145,36 +108,36 @@ function AgentPool({
 	return (
 		<li>
 			<ListRow
-				buttonProps={{ "aria-expanded": expanded, "aria-controls": regionId }}
+				buttonProps={{ "aria-expanded": p.expanded, "aria-controls": regionId }}
 				meta={summary}
-				onClick={onToggleExpanded}
+				onClick={p.onToggleExpanded}
 				title={
 					<span className="flex min-w-0 items-center gap-1.5">
-						<span className="min-w-0 truncate">{agent}</span>
-						{missing && <Badge variant="warning">{t("accountPools.agentMissing")}</Badge>}
+						<span className="min-w-0 truncate">{p.agent}</span>
+						{p.missing && <Badge variant="warning">{t("accountPools.agentMissing")}</Badge>}
 					</span>
 				}
-				titleText={agent}
+				titleText={p.agent}
 				trailing={
 					<ChevronDown
 						aria-hidden
 						className={cx(
 							"omp-disclosure-chevron size-(--sc-icon-sm) text-(--sc-text-muted)",
-							expanded && "rotate-180",
+							p.expanded && "rotate-180",
 						)}
 					/>
 				}
 			/>
-			{expanded && (
+			{p.expanded && (
 				<div className="flex flex-col gap-2 pr-2.5 pb-2 pl-9" id={regionId}>
-					{providerBlocks(providers, pools, agent).map(block => (
+					{providerBlocks(p.providers, p.pools, p.agent).map(block => (
 						<fieldset className="min-w-0" key={block.id}>
 							<legend className="pb-0.5 text-sc-sm font-medium text-(--sc-text-muted)">{block.name}</legend>
 							{block.accounts.map(account =>
 								account.key === null ? (
 									<label
-										data-check-label
 										className="flex min-h-7 min-w-0 items-center gap-2 text-sc-sm text-(--sc-text-muted)"
+										data-check-label
 										key={`none-${account.credentialId}`}
 									>
 										<Checkbox checked={false} disabled readOnly />
@@ -193,8 +156,8 @@ function AgentPool({
 					{restricted.length > 0 && (
 						<Button
 							className="-ml-2 self-start"
-							disabled={disabled}
-							onClick={() => onChange(clearAgentPool(pools, agent))}
+							disabled={p.disabled}
+							onClick={() => p.onChange(clearAgentPool(p.pools, p.agent))}
 							size="sm"
 							variant="ghost"
 						>
@@ -219,7 +182,7 @@ export function AccountPoolsEditor({
 	const [loaded, setLoaded] = useState<Loaded | null>(null);
 	const [error, setError] = useState<string | null>(null);
 	const [loading, setLoading] = useState(false);
-	const [saving, setSaving] = useState(false);
+	const { busy: saving, run: runSave } = useAsyncAction();
 	const [expanded, setExpanded] = useState<string | null>(null);
 	const requestVersion = useRef(0);
 
@@ -254,23 +217,17 @@ export function AccountPoolsEditor({
 		if (sidecarReady) void load();
 	}, [sidecarReady, load]);
 
-	const write = async (next: AgentAccountPools) => {
+	const write = (next: AgentAccountPools) => {
 		if (!loaded) return;
 		const previous = loaded;
 		setLoaded({ ...loaded, pools: next });
-		setSaving(true);
-		try {
-			const response = await tabRpc.setSetting(AGENT_ACCOUNT_POOLS_PATH, serializeAgentAccountPools(next));
-			if (!response.success) {
-				setLoaded(previous);
-				toastError({ title: t("accountPools.saveFailed"), error: response });
-			}
-		} catch (cause) {
-			setLoaded(previous);
-			toastError({ title: t("accountPools.saveFailed"), error: cause });
-		} finally {
-			setSaving(false);
-		}
+		void runSave(async () => {
+			const res = await runTabRpc(
+				() => tabRpc.setSetting(AGENT_ACCOUNT_POOLS_PATH, serializeAgentAccountPools(next)),
+				t("accountPools.saveFailed"),
+			);
+			if (!res.ok) setLoaded(previous);
+		});
 	};
 
 	const pools = loaded?.pools;
@@ -281,21 +238,13 @@ export function AccountPoolsEditor({
 	return (
 		<SettingsSection id="settings-models-account-pools" title={t("accountPools.title")}>
 			{error && (
-				<InlineNotice
-					action={
-						<Button
-							disabled={!sidecarReady || loading}
-							icon={<RefreshCw />}
-							onClick={() => void load()}
-							size="sm"
-							variant="ghost"
-						>
-							{t("common.retry")}
-						</Button>
-					}
+				<RetryNotice
 					detail={error}
+					disabled={!sidecarReady || loading}
+					onRetry={() => void load()}
 					title={t("accountPools.loadFailed")}
 					tone="danger"
+					variant="ghost"
 				/>
 			)}
 			{loaded?.overridden && <InlineNotice title={t("accountPools.overridden")} tone="info" />}

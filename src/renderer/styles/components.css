@@ -140,6 +140,27 @@
 	color: var(--sc-diff-removed);
 	background: var(--sc-diff-removed-bg);
 }
+/* Each changed line is one band from edge to edge of its box, as a diff reads: a wash that ended with each line's
+   last character drew a ragged block per line. The code grows to its longest line so the bands also span a block that
+   scrolls sideways, and each band reaches through the <pre>'s side margin (CodeBlock.tsx `--sc-code-pad-x`). */
+/* The block's own default; the <pre> sets the margin it draws with (CodeBlock.tsx). Declared in a stylesheet so the
+   token is a known one (tokens.test.ts). */
+.omp-code-block {
+	--sc-code-pad-x: 0.75rem;
+}
+.omp-code-block pre > code:has(> :is(.hljs-addition, .hljs-deletion)) {
+	display: inline-block;
+	min-width: 100%;
+	vertical-align: top;
+}
+.omp-code-block pre > code > :is(.hljs-addition, .hljs-deletion) {
+	display: inline-block;
+	box-sizing: content-box;
+	min-width: 100%;
+	margin-inline: calc(-1 * var(--sc-code-pad-x, 0px));
+	padding-inline: var(--sc-code-pad-x, 0px);
+	vertical-align: top;
+}
 /* Live thinking tail inherits the thinking body's typography — the reply
    tail's 14.5px would visibly outweigh promoted paragraphs inside the
    12px thinking block. */
@@ -269,13 +290,9 @@
 	color: var(--sc-md-list-bullet);
 	font-weight: 600;
 }
-/* GFM task lists: the checkbox takes the bullet's place, as on GitHub. */
-.markdown-body .contains-task-list {
-	padding-inline-start: 0.2em;
-}
-.markdown-body .task-list-item .contains-task-list {
-	padding-inline-start: 1.6em;
-}
+/* GFM task lists: the checkbox takes the bullet's place, as on GitHub. It floats in the list's own gutter, a 1.4em
+   slot (0.95em box, 0.45em gap) that takes no room in the line, so an item's words start exactly where a bullet's or a
+   number's do (in the line it pushed them 0.5em right of the list above) and a second line wraps under the first. */
 .markdown-body li.task-list-item {
 	list-style: none;
 	margin-inline-start: 0;
@@ -286,10 +303,12 @@
 	appearance: none;
 	display: inline-grid;
 	place-content: center;
+	float: inline-start;
 	width: 0.95em;
 	height: 0.95em;
-	margin: 0 0.5em 0 0;
-	vertical-align: -0.12em;
+	margin-block: 0.3em 0;
+	margin-block: calc((1lh - 0.95em) / 2) 0;
+	margin-inline: -1.4em 0.45em;
 	border: 1px solid var(--sc-line-control);
 	border-radius: var(--sc-radius-xs);
 }
@@ -341,6 +360,22 @@
 	font-weight: 600;
 	color: var(--sc-md-alert-color);
 }
+/* A quote's rule spans its text, not its text's margins: the first and last block (a paragraph, a list, a code
+   block, an alert's label) drop the outer margin, so the rule reaches as far above the first line as below the last,
+   and an alert's label sits 0.3em over its body with no paragraph gap stacked on it. `:is()` takes its heavier
+   argument's weight, so these outweigh the transcript's paragraph, list and item margins
+   (`.omp-transcript-editorial .markdown-body :is(p, .omp-md-p)`) wherever the quote sits. */
+:is(.markdown-body, .omp-transcript-editorial .markdown-body) blockquote > :first-child,
+:is(.markdown-body, .omp-transcript-editorial .markdown-body) blockquote > .omp-md-alert-title + * {
+	margin-top: 0;
+}
+:is(.markdown-body, .omp-transcript-editorial .markdown-body) blockquote > :last-child,
+:is(.markdown-body, .omp-transcript-editorial .markdown-body) blockquote > :is(ul, ol):last-child > li:last-child {
+	margin-bottom: 0;
+}
+:is(.markdown-body, .omp-transcript-editorial .markdown-body) blockquote > .omp-md-alert-title:not(:last-child) {
+	margin-bottom: 0.3em;
+}
 /* In-page targets (headings, footnotes) stop clear of the pane's top edge. */
 .markdown-body [id] {
 	scroll-margin-top: var(--sc-space-4);
@@ -389,15 +424,25 @@
 	border: none;
 	padding: 0;
 	font-size: inherit;
+	line-height: inherit;
+	vertical-align: inherit;
 	color: var(--sc-text);
 }
 .markdown-body code {
 	font-family: var(--sc-font-mono);
+}
+/* Inline code chips keep the paragraph's vertical rhythm: no vertical padding on top of the monospace
+   em-box + hairline border (otherwise a 22 px chip exceeds the 20.15 px line step and crowds adjacent
+   lines), line-height 1 so monospace metrics never inflate the line box, baseline aligned with prose. */
+.markdown-body :not(pre) > code {
 	font-size: var(--sc-chat-code-size, 0.85em);
+	line-height: 1;
+	vertical-align: baseline;
 	background: var(--sc-inline-code-bg);
 	border: var(--sc-hairline) solid var(--sc-line);
 	border-radius: var(--sc-radius-xs);
-	padding: var(--sc-space-0-5) var(--sc-space-1);
+	padding: 0 var(--sc-space-1);
+	box-decoration-break: clone;
 	color: var(--sc-text-secondary);
 }
 .markdown-body table {
@@ -423,20 +468,29 @@
 	color: var(--sc-text-secondary);
 }
 /* On a phone's column a wide table scrolls sideways instead of squeezing each cell to a word per line (a seven-column
-   table's notes ran 12 lines tall at 390 px). A cell of a sentence or more (markdown.tsx `TableCell`) keeps room for
-   a few lines: at the 7 em every cell gets, a 50-character note scrolled out of view stood five lines tall and made
-   every visible row as tall. */
+   table's notes ran 12 lines tall at 390 px). A cell of a sentence or more (markdown.tsx `TableCell`: `long` from 24
+   letters wide, `prose` from 60) keeps room to end in two lines, a long note in three: a cell scrolled out of view
+   sets its row's height too, and at 14em a 57-letter cell stood three lines beside one-line cells (at 20em a
+   90-letter note did), blank lines under everything in view. 22em still leaves the next column's edge in a 390 px
+   screen.
+   A cell of a word or two (`short`: a number, a mark, a status) keeps to its own width on one line instead: four
+   such columns at 7 em each overflowed a 390 px column by 26 px, so a table whose text all fit drew the edge shade
+   of one that scrolls. */
 @container omp-workspace (max-width: 600px) {
-	.markdown-body td {
+	.markdown-body td:not([data-cell-text="short"]) {
 		min-width: 7em;
 	}
 
+	.markdown-body td[data-cell-text="short"] {
+		white-space: nowrap;
+	}
+
 	.markdown-body td[data-cell-text="long"] {
-		min-width: 14em;
+		min-width: 17em;
 	}
 
 	.markdown-body td[data-cell-text="prose"] {
-		min-width: 20em;
+		min-width: 22em;
 	}
 }
 /* A key a reply names (<kbd>): a keycap, shown on a phone too (mobile.css hides only the app's shortcut chips). */
@@ -563,6 +617,8 @@
 	background: transparent;
 	color: inherit;
 	font-size: inherit;
+	line-height: inherit;
+	vertical-align: inherit;
 }
 .markdown-body strong {
 	font-weight: 650;
@@ -1220,9 +1276,20 @@
 	background: var(--sc-unread);
 }
 
+/* Floating jump-to-latest control (ChatJumpPill.tsx, JumpToLatest.tsx): opaque popover surface so code blocks and
+   prose behind the circular button never bleed through, lifted by a crisp hairline border and subtle elevation. */
+[data-jump-to-latest] {
+	background: var(--sc-surface-popover);
+	box-shadow: var(--sc-shadow-sm), var(--sc-shadow-md);
+}
+
+[data-jump-to-latest]:hover {
+	background: linear-gradient(var(--sc-hover), var(--sc-hover)), var(--sc-surface-popover);
+}
+
 /* Floating unread new-rows jump pill (ChatJumpPill.tsx). */
 .omp-jump-pill[data-has-unread="true"] {
-	border-color: color-mix(in srgb, var(--sc-unread) 38%, var(--sc-line));
+	border-color: color-mix(in srgb, var(--sc-unread) 38%, var(--sc-line-strong));
 }
 
 .omp-jump-pill-dot {
@@ -1332,6 +1399,13 @@ html[data-input="touch"] .omp-message-actions-tray {
 	gap: var(--sc-space-2);
 }
 
+/* The card opens outside the transcript, so it takes the Hangul reading rule itself: a description wrapped at a
+   syllable ("텍스트에 / 서") read broken; an overlong URL in it still breaks. */
+:root:lang(ko) .omp-link-peek-card {
+	word-break: keep-all;
+	overflow-wrap: anywhere;
+}
+
 .omp-link-peek-header {
 	display: flex;
 	min-width: 0;
@@ -1392,14 +1466,51 @@ html[data-input="touch"] .omp-message-actions-tray {
 /* TurnErrorNotice framing polish. */
 .omp-turn-quiet-pill {
 	display: inline-flex;
-	align-items: center;
+	align-items: flex-start;
 	gap: var(--sc-space-1-5);
-	padding: 2px var(--sc-space-2);
-	border-radius: var(--sc-radius-full);
+	max-width: 100%;
+	margin-top: var(--sc-space-2);
+	padding: var(--sc-space-1) calc(var(--sc-space-2) + var(--sc-space-0-5));
+	/* A one-line pill reads as a capsule (its half height is ~12 px); a long retried reason that wraps onto
+	   two or more lines stays a tidy rounded box instead of a giant lozenge whose curves crowd the text. */
+	border-radius: var(--sc-radius-lg);
 	border: var(--sc-hairline) solid var(--sc-line);
 	background: color-mix(in srgb, var(--sc-text) 3%, var(--sc-surface-canvas));
 	color: var(--sc-text-muted);
 	font-size: var(--sc-font-xs);
+	line-height: var(--sc-leading-snug);
+	word-break: keep-all;
+	overflow-wrap: anywhere;
+}
+
+/* A standalone stopped or retried turn has no prose above it: keep the assistant turn's own top rhythm. */
+.omp-turn-quiet-pill:first-child {
+	margin-top: 0;
+}
+
+/* Keep the leading glyph optically centred on the first line whether the pill stays on one line or wraps. */
+.omp-turn-quiet-pill > svg {
+	margin-top: max(0px, calc((var(--sc-font-xs) * var(--sc-leading-snug) - var(--sc-icon-sm)) / 2));
+}
+
+/* DetailsDisclosure raw block: spans the full width while an optional corner action (e.g. Copy) sits inside the
+   top-right corner over reserved trailing padding, clear of the first line and desktop scrollbars alike. */
+.omp-details-body {
+	position: relative;
+}
+
+.omp-details-pre--with-aside {
+	padding-inline-end: calc(var(--sc-button-sm) + var(--sc-space-4));
+}
+
+.omp-details-aside {
+	position: absolute;
+	top: 5px;
+	inset-inline-end: var(--sc-space-2);
+	z-index: var(--sc-z-raised);
+	display: flex;
+	border-radius: var(--sc-radius-sm);
+	background: var(--sc-surface-elevated);
 }
 
 .omp-error-meta-pill {
@@ -1408,11 +1519,24 @@ html[data-input="touch"] .omp-message-actions-tray {
 	gap: var(--sc-space-1);
 	margin-top: var(--sc-space-1-5);
 	padding: 2px var(--sc-space-2);
-	border-radius: var(--sc-radius-full);
+	/* A one-line pill reads as a capsule (its half height is about this radius); a countdown that wraps to two lines
+	   in a narrow card stays a rounded box instead of a lozenge. */
+	border-radius: var(--sc-radius-lg);
 	border: 1px solid color-mix(in srgb, var(--sc-danger) 24%, transparent);
 	background: color-mix(in srgb, var(--sc-surface-canvas) 55%, transparent);
 	font-size: var(--sc-font-xs);
 	color: var(--sc-text-secondary);
+}
+
+/* A failed turn's card that stacks a countdown or the raw text under its sentence (TurnErrorNotice `data-stacked`):
+   beside such a column the actions hung at mid-height, between the countdown and the details, and squeezed the
+   countdown onto two lines. They take a row of their own under the text instead, starting at the text's edge (past
+   the glyph and the banner's 12 px gap), as on a phone (mobile.css). A card of a title and one sentence keeps them
+   beside the text. */
+.omp-message-error[data-stacked] > .omp-banner-actions {
+	flex-basis: 100%;
+	justify-content: flex-start;
+	margin-inline-start: calc(var(--sc-icon-md) + var(--sc-space-3));
 }
 
 
@@ -1470,6 +1594,12 @@ html[data-input="touch"] .omp-message-actions-tray {
 	flex-shrink: 0;
 }
 
+/* The provider's symbol starts on the reply's text column: its slot, wider than the glyph drawn at this size, would
+   set it in from the lines above. The first-letter square of a provider without a symbol is its own edge and stays. */
+.omp-turn-meta [data-provider-mark]:not([data-provider-mark="fallback"]) {
+	width: auto;
+}
+
 /* The buttons, and a clock that repeats the message before it (MessageBubble `clockRepeats`), show on hover, on focus
    and, under a finger, on a tap (sticky :hover); a new minute's clock always shows on a reply. */
 .omp-transcript-editorial .omp-message-actions {
@@ -1499,13 +1629,23 @@ html[data-input="touch"] [data-update-notice] {
 /* Assistant turn: content first, no bubble. Its actions sit at the bottom-right
    of the turn, in the reserved row below the last line. */
 .omp-transcript-editorial .omp-assistant-turn {
-	padding: var(--sc-reply-pad-top) var(--sc-editorial-edge) max(var(--sc-reply-pad-bottom), var(--sc-actions-reserve)) var(--sc-editorial-inset) !important;
+	--sc-actions-below: 0px;
+	padding: var(--sc-reply-pad-top) var(--sc-editorial-edge)
+		calc(max(var(--sc-reply-pad-bottom), var(--sc-actions-reserve)) + var(--sc-actions-below)) var(--sc-editorial-inset) !important;
 }
 
 .omp-transcript-editorial .omp-assistant-actions {
 	position: absolute;
 	right: var(--sc-editorial-edge);
-	bottom: var(--sc-space-0-5);
+	bottom: calc(var(--sc-space-0-5) + var(--sc-actions-below));
+}
+
+/* The newest reply's row stays in view (MessageActions `latest`), and the reserve it sits in is the turn's whole
+   bottom padding: with a row after it (a prompt whose turn drew no reply, a session's report, the status line) it
+   stood 2 px off that row. There the turn keeps its bottom padding under the action row as well, so the row belongs
+   to the reply above it. A row shown on hover moves nothing and stays where it is. */
+.omp-transcript-editorial .omp-assistant-turn[data-actions-followed] {
+	--sc-actions-below: var(--sc-reply-pad-bottom);
 }
 
 .omp-transcript-editorial .omp-assistant-turn--compact {
@@ -1695,6 +1835,19 @@ html[data-input="touch"]
 	padding-inline: var(--sc-space-1-5);
 	background: var(--sc-surface-canvas);
 	box-shadow: none;
+}
+
+/* With no hairline under it, the pinned command line cut the output line scrolling beneath it mid-glyph, leaving a
+   row of specks under the command. The canvas fades out instead, within the output's top padding and the first
+   line's leading, so a first line at rest is never dimmed. */
+.omp-execution-group .omp-work-stage .omp-bash-live .omp-bash-prompt::after {
+	content: "";
+	position: absolute;
+	inset-inline: 0;
+	top: 100%;
+	height: var(--sc-space-2);
+	background: linear-gradient(to bottom, var(--sc-surface-canvas) 40%, transparent);
+	pointer-events: none;
 }
 
 .omp-execution-group .omp-work-stage .omp-bash-output {
@@ -2185,9 +2338,24 @@ html[data-input="touch"]
 .omp-file-card[data-shape="row"] {
 	flex-direction: row;
 	align-items: center;
-	gap: var(--sc-space-2);
-	width: min(20rem, 100%);
-	padding: var(--sc-space-1-5) var(--sc-space-1) var(--sc-space-1-5) var(--sc-space-1-5);
+	gap: var(--sc-space-1-5);
+	width: auto;
+	max-width: min(17rem, 100%);
+	min-height: 28px;
+	overflow: visible;
+	padding: 3px var(--sc-space-1-5) 3px var(--sc-space-2);
+	border-radius: var(--sc-radius-md);
+}
+
+.omp-file-card-chip-icon {
+	width: var(--sc-icon-sm);
+	height: var(--sc-icon-sm);
+	flex: none;
+	color: var(--sc-text-muted);
+}
+
+.omp-file-card[data-state="missing"] .omp-file-card-chip-icon {
+	color: var(--sc-text-subtle);
 }
 
 .omp-file-card-view {
@@ -2353,6 +2521,7 @@ html[data-input="touch"]
 }
 
 .omp-file-card[data-shape="row"] .omp-file-card-foot {
+	gap: var(--sc-space-1-5);
 	padding: 0;
 }
 
@@ -2364,12 +2533,35 @@ html[data-input="touch"]
 	color: var(--sc-text);
 }
 
+.omp-file-card[data-shape="row"] .omp-file-card-caption {
+	flex-direction: row;
+	align-items: center;
+	gap: var(--sc-space-1-5);
+}
+
 .omp-file-card-name {
-	overflow: hidden;
+	display: inline-flex;
+	align-items: baseline;
+	gap: 0;
+	min-width: 0;
+	max-width: 100%;
 	font-size: var(--sc-font-sm);
 	font-weight: 500;
-	text-overflow: ellipsis;
 	white-space: nowrap;
+}
+
+.omp-file-card[data-shape="row"] .omp-file-card-name {
+	font-size: var(--sc-font-xs);
+}
+
+.omp-file-card-name-stem {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.omp-file-card-name-ext {
+	flex: none;
 }
 
 .omp-file-card-meta {
@@ -2397,7 +2589,8 @@ html[data-input="touch"]
 .omp-prompt-files {
 	display: flex;
 	flex-wrap: wrap;
-	gap: var(--sc-space-2);
+	align-items: center;
+	gap: var(--sc-space-1-5);
 	margin-top: var(--sc-space-2);
 }
 
@@ -2449,7 +2642,8 @@ html[data-input="touch"]
 	overflow-y: auto;
 	overscroll-behavior: contain;
 	margin-top: var(--sc-space-1);
-	padding-inline-start: 1.375rem;
+	/* Under the headline's words: its glyph and the `gap-1.5` after it (ReasoningRow.tsx). */
+	padding-inline-start: calc(var(--sc-icon-sm) + var(--sc-space-1-5));
 	color: var(--sc-text-subtle);
 	line-height: var(--sc-leading-relaxed);
 }
@@ -2594,7 +2788,7 @@ html[data-input="touch"]
 	margin: 1.4em 0 0.5em;
 }
 
-.omp-transcript-editorial .markdown-body :is(ul, ol):not(.contains-task-list) {
+.omp-transcript-editorial .markdown-body :is(ul, ol) {
 	margin: 0.6em 0;
 	padding-inline-start: 1.4em;
 }
@@ -2647,13 +2841,24 @@ html[data-input="touch"]
 	border-bottom: 0;
 }
 
+/* The last column ends at the table's edge: its gap to a next column made the
+   table wider than its text by that much, which is sideways scroll with
+   nothing to reach. */
+.omp-transcript-editorial .markdown-body :is(th, td):last-child {
+	padding-inline-end: 0;
+}
+
 /* Wide math and tables scroll sideways inside the column. Instead of a raw
    scrollbar track, an edge shade appears only on the side with more content
    (the canvas-colored covers scroll with the content and hide the shade at
    either end); the bar itself stays thin. The shade starts one pixel in from
    the edge: on a box at a fractional x the covers only partly cover the edge
    pixel, and a shade there drew a 1 px seam down both sides of a block that
-   does not scroll. */
+   does not scroll. It is also one pixel short at the top and bottom: the
+   covers are sized from the scrolled content and the shade from the box, so on
+   a block of fractional height or y the shade ran one device pixel past the
+   cover, a faint dash under the block's corner that came and went with the
+   page's scroll position. */
 .omp-transcript-editorial :is(.omp-assistant-turn, .omp-thinking-body) .markdown-body :is(.katex-display, table) {
 	--sc-scroll-cover: var(--sc-surface-canvas);
 	--sc-scroll-shade: color-mix(in srgb, var(--sc-text) 14%, transparent);
@@ -2662,8 +2867,8 @@ html[data-input="touch"]
 	background:
 		linear-gradient(to right, var(--sc-scroll-cover) 30%, transparent) left center / 2.5rem 100% no-repeat local,
 		linear-gradient(to left, var(--sc-scroll-cover) 30%, transparent) right center / 2.5rem 100% no-repeat local,
-		linear-gradient(to right, transparent 1px, var(--sc-scroll-shade) 1px, transparent) left center / 0.75rem 100% no-repeat scroll,
-		linear-gradient(to left, transparent 1px, var(--sc-scroll-shade) 1px, transparent) right center / 0.75rem 100% no-repeat scroll;
+		linear-gradient(to right, transparent 1px, var(--sc-scroll-shade) 1px, transparent) left center / 0.75rem calc(100% - 2px) no-repeat scroll,
+		linear-gradient(to left, transparent 1px, var(--sc-scroll-shade) 1px, transparent) right center / 0.75rem calc(100% - 2px) no-repeat scroll;
 }
 
 /* Mouse and trackpad only (see global.css Scrollbars): touch keeps the overlay bar. */

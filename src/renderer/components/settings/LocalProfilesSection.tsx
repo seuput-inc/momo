@@ -6,12 +6,12 @@ import {
 	type ProfilesRequest,
 } from "../../../shared/profiles";
 import { useT } from "../../lib/i18n";
-import { isImeKeyEvent } from "../../lib/ime";
 import { profileLabel, useProfiles, useProfilesState } from "../../stores/profiles";
 import { toastError } from "../../stores/toast";
 import { webRuntime } from "../../web/runtime";
 import { Button, ConfirmDialog, Input } from "../common";
 import { SettingsRow, SettingsSection } from "./SettingsLayout";
+import { onDraftKeyDown, useAsyncAction, useConfirm } from "./shared";
 
 export function LocalProfilesSection() {
 	const t = useT();
@@ -23,23 +23,14 @@ export function LocalProfilesSection() {
 	const state = useProfilesState(onLoadError);
 	const [name, setName] = useState("");
 	const [renaming, setRenaming] = useState<{ id: string; draft: string } | null>(null);
-	const [deleting, setDeleting] = useState<LocalProfile | null>(null);
-	const [busy, setBusy] = useState(false);
+	const deleteConfirm = useConfirm<LocalProfile>();
+	const action = useAsyncAction();
 	// A paired page has no profile channel (the core refuses it): this computer's windows only.
 	if (typeof window === "undefined" || !window.omp?.profiles || webRuntime()) return null;
 
-	const run = async (request: Exclude<ProfilesRequest, { action: "list" }>): Promise<boolean> => {
-		setBusy(true);
-		try {
-			await useProfiles.getState().change(request);
-			return true;
-		} catch (error) {
-			toastError({ title: t("settings.profiles.failed"), error });
-			return false;
-		} finally {
-			setBusy(false);
-		}
-	};
+	const run = (request: Exclude<ProfilesRequest, { action: "list" }>) =>
+		action.run(() => useProfiles.getState().change(request), t("settings.profiles.failed"));
+	const busy = action.busy;
 	const tooLong = (text: string) => text.trim().length > PROFILE_NAME_MAX;
 	const defaultLabel = t("settings.profiles.default");
 
@@ -76,11 +67,12 @@ export function LocalProfilesSection() {
 									}
 									onBlur={commitRename}
 									onChange={event => setRenaming({ id: profile.id, draft: event.target.value })}
-									onKeyDown={event => {
-										if (isImeKeyEvent(event)) return;
-										if (event.key === "Enter") event.currentTarget.blur();
-										if (event.key === "Escape") setRenaming(null);
-									}}
+									onKeyDown={event =>
+										onDraftKeyDown(event, {
+											onEnter: target => target.blur(),
+											onEscape: () => setRenaming(null),
+										})
+									}
 									spellCheck={false}
 									value={renaming.draft}
 								/>
@@ -108,7 +100,7 @@ export function LocalProfilesSection() {
 										<Button
 											disabled={busy || owns}
 											disabledReason={owns ? t("ipcError.profile_not_empty") : undefined}
-											onClick={() => setDeleting(profile)}
+											onClick={() => deleteConfirm.ask(profile)}
 											size="sm"
 											variant="danger-soft"
 										>
@@ -160,14 +152,14 @@ export function LocalProfilesSection() {
 				busy={busy}
 				confirmLabel={t("common.delete")}
 				consequence={t("settings.profiles.deleteBody")}
-				onCancel={() => setDeleting(null)}
-				onConfirm={() => {
-					const target = deleting;
-					if (!target) return;
-					void run({ action: "delete", id: target.id, confirm: target.id }).then(() => setDeleting(null));
-				}}
-				open={deleting !== null}
-				title={t("settings.profiles.deleteTitle", { name: deleting ? profileLabel(deleting, defaultLabel) : "" })}
+				onCancel={deleteConfirm.cancel}
+				onConfirm={() =>
+					deleteConfirm.confirm(target => run({ action: "delete", id: target.id, confirm: target.id }))
+				}
+				open={deleteConfirm.target !== null}
+				title={t("settings.profiles.deleteTitle", {
+					name: deleteConfirm.target ? profileLabel(deleteConfirm.target, defaultLabel) : "",
+				})}
 			/>
 		</SettingsSection>
 	);

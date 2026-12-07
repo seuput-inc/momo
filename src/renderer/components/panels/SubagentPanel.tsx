@@ -1,19 +1,12 @@
 /**
- * The side panel's Subagent view: one subagent's live transcript next to the
- * session, opened by dragging its sidebar row onto a pane or from the row's
- * menu. Panes are tabs main owns, each with its own omp, so a subagent never
- * becomes a pane of its own; its transcript reads through the owning tab's
- * runtime, like the sidebar's sheet, and stays put while another tab is in
- * front. The transcript is the main one's own components at the panel's width
- * (`SubagentTranscript`); the header is one line (agent and model mark, then
- * status, tokens, clock and the open/stop/copy icons); while the agent runs,
- * the footer steers it with the composer's look.
+ * Side panel's Subagent view: one-line header (agent/model mark, status, tokens, elapsed,
+ * open/stop/copy), live transcript (`SubagentTranscript`), and steer form while running.
  */
 
 import { Bot, Maximize2, Square } from "lucide-react";
 import { useCallback, useState } from "react";
 import { restartCutNote } from "../../../shared/restart-cuts";
-import type { SubagentSnapshot } from "../../../shared/rpc-types";
+import type { AgentMessage, SubagentSnapshot } from "../../../shared/rpc-types";
 import { cx, formatElapsed, formatTokens } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { useNowTick } from "../../lib/now-tick";
@@ -33,10 +26,8 @@ import {
 	subagentElapsedMs,
 	subagentPrimaryLabel,
 } from "./subagent-graph";
-import { transcriptToText } from "./subagent-transcript-text";
 import { type SubagentTranscriptState, useSubagentTranscript } from "./use-subagent-transcript";
 
-/** Status dot color by the shared status presentation; only state carries color. */
 const DOT_CLASS: Record<StatusMeta["variant"], string> = {
 	default: "bg-(--sc-text-subtle)",
 	accent: "bg-(--sc-accent)",
@@ -47,6 +38,28 @@ const DOT_CLASS: Record<StatusMeta["variant"], string> = {
 	attention: "bg-(--sc-attention)",
 	muted: "bg-(--sc-text-subtle)",
 };
+
+/** Prose of a subagent transcript formatted for clipboard copy (tool work omitted). */
+export function transcriptToText(
+	messages: readonly AgentMessage[],
+	labels: { user: string; assistant: string },
+): string {
+	const turns: string[] = [];
+	for (const { role, content } of messages) {
+		if (role !== "user" && role !== "assistant") continue;
+		const text =
+			typeof content === "string"
+				? content.trim()
+				: Array.isArray(content)
+					? content
+							.flatMap(part => (part.type === "text" ? [part.text] : []))
+							.join("\n")
+							.trim()
+					: "";
+		if (text) turns.push(`${role === "user" ? labels.user : labels.assistant}\n${text}`);
+	}
+	return turns.join("\n\n");
+}
 
 function Gone() {
 	const t = useT();
@@ -61,12 +74,6 @@ function Gone() {
 	);
 }
 
-/** `anthropic/claude-sonnet-4-5` → the provider whose mark stands for the model. */
-function modelProvider(model: string | undefined): { id: string; name: string } | null {
-	const id = model?.includes("/") ? model.slice(0, model.indexOf("/")) : "";
-	return id ? { id, name: id } : null;
-}
-
 function SubagentHeader({
 	agent,
 	transcript,
@@ -79,17 +86,15 @@ function SubagentHeader({
 	const t = useT();
 	const rpc = useTabRpc();
 	const refresh = useSubagentsStore(s => s.refresh);
-	const live = isLiveSubagentStatus(agent.status);
-	const now = useNowTick(live);
+	const now = useNowTick(isLiveSubagentStatus(agent.status));
 	const [stopping, setStopping] = useState(false);
 	const meta = statusMeta(agent.status);
 	const status = t(meta.labelKey);
 	const model = agent.progress?.resolvedModel;
-	const provider = modelProvider(model);
+	const providerId = model?.includes("/") ? model.slice(0, model.indexOf("/")) : "";
 	const label = subagentPrimaryLabel(agent);
 	const elapsed = subagentElapsedMs(agent, now);
 	const tokens = agent.progress?.tokens ?? 0;
-	const stoppable = isSteerableSubagent(agent);
 	const stop = useCallback(async () => {
 		setStopping(true);
 		try {
@@ -105,14 +110,14 @@ function SubagentHeader({
 				className="flex min-w-0 flex-1 items-center gap-2"
 				title={[agent.agent, label, model, restartCutNote(agent)].filter(Boolean).join("\n")}
 			>
-				{provider ? (
-					<ProviderMark className="size-4" provider={provider} />
+				{providerId ? (
+					<ProviderMark className="size-4" provider={{ id: providerId, name: providerId }} />
 				) : (
 					<Bot aria-hidden className="size-(--sc-icon-sm) shrink-0 text-(--sc-text-muted)" />
 				)}
 				<span className="min-w-0 truncate text-sc-sm">
 					<span className="font-medium text-(--sc-text)">{agent.agent}</span>
-					{label !== agent.agent ? <span className="text-(--sc-text-muted)"> · {label}</span> : null}
+					{label !== agent.agent && <span className="text-(--sc-text-muted)"> · {label}</span>}
 				</span>
 			</div>
 			<div
@@ -123,19 +128,19 @@ function SubagentHeader({
 					<span aria-hidden className={cx("size-1.5 rounded-full", DOT_CLASS[meta.variant])} />
 					<span className="omp-subagent-header-status-label">{status}</span>
 				</span>
-				{tokens > 0 ? (
+				{tokens > 0 && (
 					<span
 						className="omp-subagent-header-tokens"
 						title={t("workBoard.tokens", { tokens: formatTokens(tokens) })}
 					>
 						{formatTokens(tokens)}
 					</span>
-				) : null}
-				{elapsed !== null && elapsed >= 1000 ? <span>{formatElapsed(elapsed)}</span> : null}
+				)}
+				{elapsed !== null && elapsed >= 1000 && <span>{formatElapsed(elapsed)}</span>}
 			</div>
 			<div className="no-drag flex shrink-0 items-center gap-0.5">
 				<IconButton icon={<Maximize2 />} label={t("panel.subagent.openFull")} onClick={onOpenFull} size="sm" />
-				{stoppable ? (
+				{isSteerableSubagent(agent) && (
 					<IconButton
 						icon={<Square />}
 						label={t("sidebar.subagents.stop")}
@@ -143,14 +148,11 @@ function SubagentHeader({
 						onClick={() => void stop()}
 						size="sm"
 					/>
-				) : null}
+				)}
 				<CopyButton
 					label={t("panel.subagent.copy")}
 					text={() =>
-						transcriptToText(transcript.messages, {
-							user: t("panel.subagent.copyTask"),
-							assistant: agent.agent,
-						})
+						transcriptToText(transcript.messages, { user: t("panel.subagent.copyTask"), assistant: agent.agent })
 					}
 				/>
 			</div>
@@ -177,9 +179,7 @@ function SubagentView({ agent }: { agent: SubagentSnapshot }) {
 
 function SubagentById({ agentId }: { agentId: string }) {
 	const agent = useSubagentsStore(s => s.subagents.get(agentId));
-	if (!agent) return <Gone />;
-	// One view per agent: switching agents starts its transcript and scroll afresh.
-	return <SubagentView agent={agent} key={agent.id} />;
+	return agent ? <SubagentView agent={agent} key={agent.id} /> : <Gone />;
 }
 
 export function SubagentPanel({ subagent }: { subagent: PanelSubagent | null }) {

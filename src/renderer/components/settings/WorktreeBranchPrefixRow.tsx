@@ -5,43 +5,26 @@ import {
 	WORKTREE_BRANCH_PREFIX_PREF,
 	worktreeBranchPrefix,
 } from "../../../shared/worktree-branch";
-import { saveGuiPreference } from "../../lib/display-preferences";
 import { useT } from "../../lib/i18n";
-import { isImeKeyEvent } from "../../lib/ime";
 import { Input } from "../common";
 import { SettingsRow } from "./SettingsLayout";
+import { onDraftKeyDown, usePreference } from "./shared";
 
 export function WorktreeBranchPrefixRow() {
 	const t = useT();
 	const id = useId();
-	const [saved, setSaved] = useState("");
-	const [draft, setDraft] = useState("");
-	useEffect(() => {
-		let live = true;
-		// Started inside a promise so a missing prefs API (tests) leaves the field empty.
-		void Promise.resolve()
-			.then(() => window.omp.prefs.get(WORKTREE_BRANCH_PREFIX_PREF))
-			.then(
-				stored => {
-					if (!live) return;
-					const value = worktreeBranchPrefix(stored) ?? "";
-					setSaved(value);
-					setDraft(value);
-				},
-				() => undefined,
-			);
-		return () => {
-			live = false;
-		};
-	}, []);
+	const [saved, setSaved] = usePreference<string>(WORKTREE_BRANCH_PREFIX_PREF, {
+		parse: stored => worktreeBranchPrefix(stored) ?? "",
+		fallback: "",
+	});
+	const [draft, setDraft] = useState(saved);
+	useEffect(() => setDraft(saved), [saved]);
 	const trimmed = draft.trim();
 	const valid = trimmed === "" || worktreeBranchPrefix(trimmed) !== null;
 	const commit = () => {
 		if (!valid || trimmed === saved) return;
-		void saveGuiPreference(WORKTREE_BRANCH_PREFIX_PREF, trimmed, () => {
-			setSaved(trimmed);
-			setDraft(trimmed);
-		});
+		setSaved(trimmed);
+		setDraft(trimmed);
 	};
 	const examplePrefix = valid && trimmed ? trimmed : GUI_WORKTREE_BRANCH_PREFIX;
 	const example = t("settings.worktreeBranchPrefix.example", { branch: `${examplePrefix}fix-login` });
@@ -56,11 +39,7 @@ export function WorktreeBranchPrefixRow() {
 					mono
 					onBlur={commit}
 					onChange={event => setDraft(event.target.value)}
-					onKeyDown={event => {
-						if (isImeKeyEvent(event)) return;
-						if (event.key === "Enter") commit();
-						if (event.key === "Escape") setDraft(saved);
-					}}
+					onKeyDown={event => onDraftKeyDown(event, { onEnter: commit, onEscape: () => setDraft(saved) })}
 					placeholder={GUI_WORKTREE_BRANCH_PREFIX}
 					spellCheck={false}
 					value={draft}

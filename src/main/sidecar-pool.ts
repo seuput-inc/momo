@@ -72,7 +72,6 @@ import {
 	WorkerRouteSchema,
 } from "../shared/orchestration";
 import {
-	type AgentMessage,
 	type AgentSessionEvent,
 	BLOCKING_UI_METHODS,
 	type ExtensionUIRequest,
@@ -97,7 +96,6 @@ import { type Hub, type HubItem, hub } from "./core/hub";
 import { CoreError, isCoreShutdown, isHubGivenUp } from "./core/process";
 import { deletedSessionsOpen } from "./deleted-sessions";
 import { type ExtensionApplyPlan, extensionApplyDecision } from "./extension-reload";
-import { createMessageUpdateSlimmer } from "./message-update-slim";
 import { ModelWaitTracker } from "./model-wait-count";
 import { noteOmpExit } from "./omp-exits";
 import { ompRestartDecision } from "./omp-restart";
@@ -108,11 +106,16 @@ import type { TabHolder } from "./remote/protocol";
 import { type PendingStartGuard, RpcTimeoutError } from "./rpc-client";
 import type { SessionSummaries, SummaryFacts, SummarySource } from "./session-summaries";
 import type { SettleWatch } from "./settle-watch";
-import type { BotCallSource, SidecarSessionIdentity, SidecarStartGate } from "./sidecar";
-import { claudeRetryBlocked, type RunReading } from "./sidecar-run-state";
+import {
+	type BotCallSource,
+	frameTypesOf,
+	pooledByCore,
+	type SidecarSessionIdentity,
+	type SidecarStartGate,
+} from "./sidecar";
+import type { RunReading } from "./sidecar-run-state";
 import { type BotChatSpawn, type SidecarLike, VIEW_ENDED_EVENT } from "./sidecar-types";
 import { nextSnowflake } from "./snowflake";
-import { createSubagentFrameBatcher } from "./subagent-frames";
 import { MAX_FORMER_TAB_IDS, type PersistedTabLayout, TAB_LAYOUT_VERSION } from "./tab-layout";
 import { MovesInFlight, type ResumeFact } from "./turn-resume";
 import { recordTurnStop, type TurnStopBy } from "./turn-stop-log";
@@ -250,36 +253,30 @@ export interface ControlWindowTabs {
 /** How long "Stop and delete" waits for a stopped turn to end before it gives up (`stopSession`). */
 export const STOP_SESSION_WAIT_MS = 60_000;
 
-/** Sidecar events a visible tab forwards to its window unchanged, as `{ tabId, payload }`. */
-const FORWARDED_TAB_EVENTS: ReadonlyArray<readonly [event: string, channel: string]> = [
-	["liveFrame", IPC_EVENTS.LIVE_FRAME],
-	["btwFrame", IPC_EVENTS.BTW_FRAME],
-	["modelCatalogUpdate", IPC_EVENTS.MODEL_CATALOG_UPDATE],
-	["commandsUpdate", IPC_EVENTS.COMMANDS_UPDATE],
-	["configUpdate", IPC_EVENTS.CONFIG_UPDATE],
-	["promptResult", IPC_EVENTS.PROMPT_RESULT],
-	["commandOutput", IPC_EVENTS.COMMAND_OUTPUT],
-	["sessionInfoUpdate", IPC_EVENTS.SESSION_INFO_UPDATE],
-	["extensionError", IPC_EVENTS.EXTENSION_ERROR],
+/**
+ * Sidecar events a visible tab forwards to its windows unchanged, as `{ tabId, payload }`, by the `IPC_EVENTS` key they
+ * go on. The core sends them (`pool/page.rs`): a lane's from the frames it reads, a tab without a lane's as main feeds
+ * them.
+ */
+const FORWARDED_TAB_EVENTS: ReadonlyArray<readonly [event: string, key: keyof typeof IPC_EVENTS]> = [
+	["liveFrame", "LIVE_FRAME"],
+	["btwFrame", "BTW_FRAME"],
+	["modelCatalogUpdate", "MODEL_CATALOG_UPDATE"],
+	["commandsUpdate", "COMMANDS_UPDATE"],
+	["configUpdate", "CONFIG_UPDATE"],
+	["promptResult", "PROMPT_RESULT"],
+	["commandOutput", "COMMAND_OUTPUT"],
+	["sessionInfoUpdate", "SESSION_INFO_UPDATE"],
+	["extensionError", "EXTENSION_ERROR"],
 ];
 
-/**
- * A tab's full-channel forwarders: one set of sidecar listeners for every window that shows it. Which windows are in
- * it is the core's (`wireFull` / `unwireFull` items); the forwarders and their slimmers are handles only main holds.
- */
-interface FullWiring {
-	/** Window id → that window and its own message-update slimmer (its first update of a message stays whole). */
-	windows: Map<number, { win: ClientWindow; slim: (events: AgentSessionEvent[]) => AgentSessionEvent[] }>;
-	/** Delivers the subagent frames still batched. */
-	flush: () => void;
-	/**
-	 * Sends an agent-event batch to every window showing the tab. Called by the tab's one `events` listener before it
-	 * feeds the core, whose TAB_STATUS for that batch must come after: a window reads the run's end from that status.
-	 */
-	forwardEvents: (events: AgentSessionEvent[]) => void;
-	/** Takes the listeners off the sidecar. */
-	remove: () => void;
-}
+/** The frame tables the core's pool classifies a lane's frames by (`FrameTables`, handed at open). */
+const FRAME_TABLES = {
+	subagent: frameTypesOf("subagentFrame"),
+	forward: Object.fromEntries(
+		FORWARDED_TAB_EVENTS.flatMap(([event, key]) => frameTypesOf(event).map(type => [type, key] as const)),
+	),
+};
 
 /** What main holds of a tab: the handles. Everything the pool knows about the tab is in the core. */
 interface TabHandle {
@@ -302,7 +299,8 @@ interface TabHandle {
 	openedBy: string | null;
 	openedBySession: string | null;
 	openedByDevice: string | null;
-	full: FullWiring | null;
+	/** The windows the core wired the tab's full channel to (its `shown` items), kept only to seed a new core. */
+	shownIn: Set<number>;
 	/** Paired devices that view this tab through their own tab on this host, by the id the core knows them by. */
 	views: Map<number, HostedTabView>;
 }
@@ -331,112 +329,8 @@ interface SidecarFacts {
 	bridge: boolean;
 }
 
-/** What `projectEvents` leaves of one agent event: only what the core's run rules read. */
-type ProjectedEvent = Record<string, unknown>;
-
 /** A tab's summary facts as the core answers them: no session file yet is null (the caller names the unsaved key). */
 type CoreSummaryFacts = Omit<SummaryFacts, "sessionPath"> & { sessionPath: string | null };
-
-/** The text a user message carries (a string, or its text blocks; attachments are not text). */
-function messageText(message: AgentMessage): string {
-	const { content } = message;
-	if (typeof content === "string") return content;
-	if (!Array.isArray(content)) return "";
-	return content.map(block => (block.type === "text" ? block.text : "")).join("");
-}
-
-/** A `goal_updated` event's goal status (stock's `Goal.status`), or null without a goal. */
-function goalStatus(goal: unknown): string | null {
-	return typeof goal === "object" && goal !== null && "status" in goal && typeof goal.status === "string"
-		? goal.status
-		: null;
-}
-
-/**
- * The agent events the core's rules read, and of each only what they read. A streaming reply makes a `message_update`
- * per delta, each carrying the whole message so far: none of that crosses (the windows' forwarders have it), nor the
- * events no rule reads; only a batch that holds one the rules read is fed.
- */
-function projectEvents(events: AgentSessionEvent[]): ProjectedEvent[] {
-	const kept: ProjectedEvent[] = [];
-	for (const event of events) {
-		switch (event.type) {
-			case "agent_start":
-			case "tool_execution_start":
-			case "tool_execution_end":
-			case "auto_compaction_start":
-			case "auto_compaction_end":
-			case "manual_compaction_start":
-			case "manual_compaction_end":
-				kept.push({ type: event.type });
-				break;
-			case "agent_end": {
-				// The outcome reads the last assistant reply only: its stop reason, error and text.
-				const last = event.messages?.findLast(message => message.role === "assistant");
-				const content = last?.content;
-				kept.push({
-					type: event.type,
-					isTerminal: event.isTerminal,
-					hostTurn: "hostTurn" in event ? event.hostTurn : undefined,
-					messages: last
-						? [
-								{
-									role: "assistant",
-									stopReason: last.stopReason,
-									errorMessage: last.errorMessage,
-									...(claudeRetryBlocked(last) && { retryBlocked: true }),
-									content:
-										typeof content === "string"
-											? content
-											: Array.isArray(content)
-												? content.flatMap(part =>
-														part.type === "text" ? [{ type: "text", text: part.text }] : [],
-													)
-												: undefined,
-								},
-							]
-						: [],
-				});
-				break;
-			}
-			case "auto_retry_start":
-				kept.push({
-					type: event.type,
-					attempt: event.attempt,
-					maxAttempts: event.maxAttempts,
-					delayMs: event.delayMs,
-					errorMessage: event.errorMessage,
-				});
-				break;
-			case "auto_retry_end":
-				kept.push({
-					type: event.type,
-					success: event.success,
-					attempt: event.attempt,
-					hostTurn: "hostTurn" in event ? event.hostTurn : undefined,
-					finalError: event.finalError,
-				});
-				break;
-			case "goal_updated":
-				// Only whether the goal is active: an idle goal session gets a relaunch marker (resume/facts.rs).
-				kept.push({ type: event.type, goal: { status: goalStatus(event.goal) } });
-				break;
-			case "message_end":
-				kept.push({
-					type: event.type,
-					message: {
-						role: event.message.role,
-						...(event.message.role === "user" ? { text: messageText(event.message) } : {}),
-						...(event.message.role === "assistant" &&
-							claudeRetryBlocked(event.message) && { retryBlocked: true }),
-					},
-				});
-				break;
-			default:
-		}
-	}
-	return kept;
-}
 
 /** The facts main works out of a request with the helpers it shares with the page. */
 function kindsOf(request: ExtensionUIRequest) {
@@ -539,6 +433,11 @@ export class SidecarPool {
 
 	/** Which tabs wait on one provider together (model-wait-count.ts); fed by every tab's events, here and by host-services. */
 	readonly modelWait = new ModelWaitTracker();
+	/**
+	 * A batch of a tab's events reached the windows `wins` that show it (from the core): a paired device that drives
+	 * the tab is charged its reply tokens (`ws-router.ts`).
+	 */
+	onPagedEvents: ((wins: number[], tabId: string, events: AgentSessionEvent[]) => void) | null = null;
 
 	constructor(factory: SidecarFactory) {
 		this.#factory = factory;
@@ -588,6 +487,7 @@ export class SidecarPool {
 					maxFormerTabIds: MAX_FORMER_TAB_IDS,
 					stopSessionWaitMs: STOP_SESSION_WAIT_MS,
 					channels: IPC_EVENTS,
+					frames: FRAME_TABLES,
 				},
 				{
 					item: item => this.#item(item),
@@ -643,8 +543,10 @@ export class SidecarPool {
 				openedBy: handle.openedBy,
 				openedBySession: handle.openedBySession,
 				openedByDevice: handle.openedByDevice,
-				full: [...(handle.full?.windows.keys() ?? [])],
+				full: [...handle.shownIn],
 				views: [...handle.views.keys()],
+				lane: handle.sidecar.laneId ?? null,
+				botChatId: handle.botChat?.botChatId ?? handle.sidecar.restoredBotId ?? null,
 			}));
 		// Opening the replacement already seeds it. Retrying seed itself would add every tab twice.
 		this.#hub.call(this.#id, "seed", { tabs, now: Date.now(), wt: this.onWindowTabsChanged !== null });
@@ -691,32 +593,30 @@ export class SidecarPool {
 				return;
 			}
 			case "send": {
+				// A test core's copy of a push no page of it heard (`MOMO_TEST_PAGES_ECHO`): the test's desktop windows and
+				// a paired window the core's router has no device for hear it here.
 				const channel = IPC_EVENTS[item.channel as keyof typeof IPC_EVENTS];
-				let data = item.data;
-				if (channel === IPC_EVENTS.TAB_STATUS && data && typeof data === "object" && "tabId" in data) {
-					data = this.#withBotChatId(data as { tabId: string });
-				} else if (
-					channel === IPC_EVENTS.TAB_LIST_CHANGED &&
-					data &&
-					typeof data === "object" &&
-					"tabs" in data &&
-					Array.isArray((data as { tabs: unknown }).tabs)
-				) {
-					const payload = data as { tabs: IpcTabInfo[] };
-					data = { ...payload, tabs: payload.tabs.map(info => this.#withBotChatId(info)) };
-				}
 				for (const id of item.wins as number[]) {
 					const win = this.#windows.get(id);
-					if (win) forwardToWindow(win, channel, data);
+					if (win) forwardToWindow(win, channel, item.data);
 				}
 				return;
 			}
-			case "wireFull":
-				this.#wireFull(item.tab as string, item.win as number);
+			case "shown": {
+				const handle = this.#handles.get(item.tab as string);
+				if (!handle) return;
+				handle.shownIn.add(item.win as number);
+				// The first window shows the tab: its omp may suggest again (a phone's page is a window here).
+				if (item.first === true) handle.sidecar.setShown?.(POOL_VIEWER, true);
 				return;
-			case "unwireFull":
-				this.#unwireFull(item.tab as string, item.win as number, item.last === true);
+			}
+			case "unshown": {
+				const handle = this.#handles.get(item.tab as string);
+				if (!handle) return;
+				handle.shownIn.delete(item.win as number);
+				if (item.last === true) handle.sidecar.setShown?.(POOL_VIEWER, false);
 				return;
+			}
 			case "sessionFile": {
 				const handle = this.#handles.get(item.tab as string);
 				if (handle) handle.sessionFile = (item.file as string | null) ?? null;
@@ -781,16 +681,6 @@ export class SidecarPool {
 					.get(item.tab as string)
 					?.sidecar.reloadExtensions?.(item.plan as ExtensionApplyPlan)
 					?.catch(() => {});
-				return;
-			case "immediate":
-				// One tick later, so every listener of the turn's last events has seen them before the process goes.
-				setImmediate(() => {
-					try {
-						this.#call("immediate", { tab: item.tab, kind: item.kind });
-					} catch {
-						// A lost core takes the pending restart with it.
-					}
-				});
 				return;
 			case "settle": {
 				const token = item.token as number;
@@ -908,8 +798,11 @@ export class SidecarPool {
 				this.#hold(tab, sidecar, win, device, false);
 				this.#wireLight(tab, sidecar);
 				if (!device) this.summaries?.track(sidecar);
+				const botChatId = botChat?.botChatId ?? sidecar.restoredBotId;
 				return {
 					status,
+					...(sidecar.laneId !== undefined ? { lane: sidecar.laneId } : {}),
+					...(botChatId ? { botChatId } : {}),
 					...(sidecar.backend ? { backend: sidecar.backend } : {}),
 					...(!device && "accountId" in sidecar ? { accountId: sidecar.accountId ?? null } : {}),
 					...(!device && sidecar.model ? { modelId: sidecar.model } : {}),
@@ -1193,6 +1086,8 @@ export class SidecarPool {
 				sessionEnded: payload.sessionEnded,
 				failure: payload.needsAccount ? { code: "needs_account" } : (failureOf(payload) ?? null),
 			});
+			// A lane's status reaches the pages from the core itself; main's predictions never do.
+			if (sidecar.laneId === undefined) feed("pageStatus", { ...payload, cwd: sidecar.cwd });
 		});
 		// R7 P1-10: Keep Rust pool entry's `(accountId, backend, modelId, subProvider)` in sync
 		// when a remote native `set_model` switches accounts inside `agent_lane`!
@@ -1303,6 +1198,8 @@ export class SidecarPool {
 		sidecar.on("hostReplyDelivered", (id: string) => this.hostReplyDelivered?.(id));
 		// Momo registers no host URI schemes: fail the read/write instead of leaving omp waiting, shown tab or hidden.
 		sidecar.on("hostUriRequest", (request: HostUriRequest) => {
+			// A lane refuses it itself, in the core.
+			if (sidecar.laneId !== undefined) return;
 			sidecar.sendSideChannel({
 				type: "host_uri_result",
 				id: request.id,
@@ -1323,99 +1220,29 @@ export class SidecarPool {
 		// And the cut-off row of that window's tab: its Continue and Dismiss go back to the host (`continueHostCut`).
 		sidecar.on("cutOff", (cutOff: IpcCutOff | undefined) => feed("cutOff", cutOff ?? null));
 		// Agent-end means one run yielded; upstream prompt/session-settled frames keep background async work
-		// represented as running until it is quiet.
+		// represented as running until it is quiet. A lane's batch already reached the pages and the core's rules
+		// (`pool/page.rs`); a tab without a lane, and a notice main made, go there now.
 		sidecar.on("events", (events: AgentSessionEvent[], hostEvents = events) => {
 			const handle = this.#handles.get(tab);
-			handle?.full?.forwardEvents(events);
 			this.modelWait.observe(tab, handle?.device ?? "", events);
-			const projected = projectEvents(hostEvents);
-			if (projected.length > 0) feed("events", projected);
+			if (handle && handle.shownIn.size > 0) this.onPagedEvents?.([...handle.shownIn], tab, events);
+			if (pooledByCore.has(events)) return;
+			feed("pageEvents", { events, ...(hostEvents !== events ? { host: hostEvents } : {}) });
 		});
-	}
-
-	// ---- the full channel ---------------------------------------------------------------------------------------
-
-	/**
-	 * Full-channel wiring for window `winId`, at the core's word (`wireFull`): the sidecar listeners exist once per tab
-	 * and fan out to every window the tab is visible in; a window already wired is left untouched.
-	 */
-	#wireFull(tab: string, winId: number): void {
-		const handle = this.#handles.get(tab);
-		const win = this.#windows.get(winId);
-		if (!handle || !win || handle.full?.windows.has(winId)) return;
-		// A fresh slimmer per window: the first update of each message after the tab becomes visible there keeps
-		// its full snapshot (it missed message_start).
-		const shown = { win, slim: createMessageUpdateSlimmer() };
-		if (handle.full) {
-			handle.full.windows.set(winId, shown);
-			return;
-		}
-		const { sidecar } = handle;
-		const windows: FullWiring["windows"] = new Map([[winId, shown]]);
-		const removers: (() => void)[] = [];
-		// One push object for every window: a web page's frame text is then made once for all the pages showing the tab.
-		const forwardActive = <T>(channel: string, payload: T): void => {
-			const data = { tabId: tab, payload };
-			for (const target of windows.values()) forwardToWindow(target.win, channel, data);
-		};
-		const wire = <T>(event: string, listener: (payload: T) => void): void => {
-			sidecar.on(event, listener);
-			removers.push(() => {
-				sidecar.off(event, listener);
+		// What only a tab without a lane hands main: the core sends it to the windows that show the tab.
+		sidecar.on("beforeResponse", () => {
+			if (sidecar.laneId === undefined) feed("pageFlush");
+		});
+		sidecar.on("subagentFrame", (frame: SubagentFrame) => {
+			if (!pooledByCore.has(frame)) feed("pageSubagent", frame);
+		});
+		for (const [event, key] of FORWARDED_TAB_EVENTS) {
+			sidecar.on(event, (payload: unknown) => {
+				if (typeof payload === "object" && payload !== null && pooledByCore.has(payload)) return;
+				feed("pageForward", { key, payload: payload ?? null });
 			});
-		};
-		const subagentFrames = createSubagentFrameBatcher(frames => forwardActive(IPC_EVENTS.SUBAGENT_FRAMES, frames));
-		wire("subagentFrame", (frame: SubagentFrame) => subagentFrames.push(frame));
-		const forwardEvents = (events: AgentSessionEvent[]): void => {
-			// Subagent frames that arrived first leave first, as when each was sent alone.
-			subagentFrames.flush();
-			// Windows whose slimmers stand at the same message get the same slimmed batch, and so the same push object.
-			const pushes = new Map<AgentSessionEvent[], { tabId: string; payload: AgentSessionEvent[] }>();
-			for (const target of windows.values()) {
-				const payload = target.slim(events);
-				let data = pushes.get(payload);
-				if (!data) {
-					data = { tabId: tab, payload };
-					pushes.set(payload, data);
-				}
-				forwardToWindow(target.win, IPC_EVENTS.EVENTS_BATCH, data);
-			}
-		};
-		// A response (a subagent's messages, a transcript) can hold frames still batched here.
-		wire("beforeResponse", () => subagentFrames.flush());
-		wire("status", (payload: SidecarStatusPayload) => {
-			forwardActive(IPC_EVENTS.SIDECAR_STATUS, { ...payload, cwd: sidecar.cwd });
-		});
-		for (const [event, channel] of FORWARDED_TAB_EVENTS) {
-			wire(event, (payload: unknown) => forwardActive(channel, payload));
 		}
-		handle.full = {
-			windows,
-			flush: () => subagentFrames.flush(),
-			forwardEvents,
-			remove: () => {
-				for (const remove of removers) remove();
-			},
-		};
-		// The first window shows the tab: its omp may suggest again (a phone's page is a window here).
-		sidecar.setShown?.(POOL_VIEWER, true);
-	}
-
-	/** Stop forwarding the tab's full channel to window `winId` (`unwireFull`); the last window takes the listeners off. */
-	#unwireFull(tab: string, winId: number, last: boolean): void {
-		const full = this.#handles.get(tab)?.full;
-		if (!full?.windows.has(winId)) return;
-		if (last) {
-			const handle = this.#handles.get(tab);
-			if (handle) handle.full = null;
-			full.remove();
-			handle?.sidecar.setShown?.(POOL_VIEWER, false);
-			// Already received while shown: deliver them, as when each was sent alone.
-			full.flush();
-			return;
-		}
-		full.flush();
-		full.windows.delete(winId);
+		sidecar.on("lane", (lane: string) => feed("lane", lane));
 	}
 
 	// ---- the pool's methods ---------------------------------------------------------------------------------------
@@ -1502,7 +1329,7 @@ export class SidecarPool {
 			openedBy: null,
 			openedBySession: null,
 			openedByDevice: null,
-			full: null,
+			shownIn: new Set(),
 			views: new Map(),
 		};
 		this.#handles.set(tab, handle);
@@ -2238,11 +2065,7 @@ export class SidecarPool {
 	 * carries the text the page missed instead of deltas glued after a gap.
 	 */
 	resnapshotWindow(win: ClientWindow): void {
-		const winId = this.#windowId(win);
-		for (const handle of this.#handles.values()) {
-			const shown = handle.full?.windows.get(winId);
-			if (shown) shown.slim = createMessageUpdateSlimmer();
-		}
+		this.#call("resnapshot", { win: this.#windowId(win) });
 	}
 
 	#withBotChatId<T extends { tabId: string }>(info: T): T {
@@ -2323,6 +2146,7 @@ export class SidecarPool {
 				tabId: string;
 				sessionPath?: string;
 				journalId?: string;
+				openedBySession?: string | null;
 				cwd: string;
 				kind: "agent" | "chat";
 				title?: string;

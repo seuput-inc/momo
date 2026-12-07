@@ -18,8 +18,9 @@ import { toast } from "../../../stores/toast";
 import { useUiStore } from "../../../stores/ui";
 import { Button, LinkButton } from "../../common";
 import { SettingsRow, SettingsSection } from "../SettingsLayout";
-import { modelRoleName } from "../schema-i18n";
+import { resolveRoleName, useAsyncAction } from "../shared";
 import {
+	applyRoleWrites,
 	loadSetupRecord,
 	offersNewSetup,
 	parseSetupFacts,
@@ -39,7 +40,8 @@ export function ModelSetupEntry() {
 	const [record, setRecord] = useState<SetupRecord | undefined>();
 	// The signature of the roles and facts as they are now; read only when a record has one to compare with.
 	const [signature, setSignature] = useState<string | undefined>();
-	const [undoing, setUndoing] = useState(false);
+	const undoAction = useAsyncAction();
+	const undoing = undoAction.busy;
 
 	// Read when the entry mounts, the sidecar reconnects and the dialog closes (an apply stores a new record).
 	useEffect(() => {
@@ -67,28 +69,19 @@ export function ModelSetupEntry() {
 		};
 	}, [device, dialogOpen, sidecarReady, tabRpc]);
 
-	const undo = async () => {
+	const undo = () => {
 		const applied = record?.applied;
 		if (!applied) return;
-		setUndoing(true);
-		try {
+		void undoAction.run(async () => {
 			const rolesRes = await tabRpc.getModelRoles();
 			if (!rolesRes.success) {
 				toast({ variant: "error", title: t("modelSetup.undo.failedTitle"), message: errorDetail(rolesRes) });
 				return;
 			}
 			const roles = (rolesRes.data as ModelRolesResult).roles;
-			const nameOf = (id: string) => modelRoleName(lang, roles.find(role => role.id === id)?.name ?? id);
+			const nameOf = (id: string) => resolveRoleName(roles, lang, id);
 			const { restore, skipped } = undoSteps(applied, roles);
-			const failures: Array<{ role: string; error: unknown }> = [];
-			for (const step of restore) {
-				try {
-					const res = await tabRpc.setModelRole(step.role, step.model);
-					if (!res.success) failures.push({ role: step.role, error: res });
-				} catch (error) {
-					failures.push({ role: step.role, error });
-				}
-			}
+			const failures = await applyRoleWrites(tabRpc.setModelRole, restore);
 			await saveSetupRecord(device, undefined).catch(() => {});
 			setRecord(undefined);
 			setSignature(undefined);
@@ -113,11 +106,7 @@ export function ModelSetupEntry() {
 						}
 					: { variant: "info", message: [t("modelSetup.undo.nothing"), left].filter(Boolean).join(" ") },
 			);
-		} catch (error) {
-			toast({ variant: "error", title: t("modelSetup.undo.failedTitle"), message: errorDetail(error) });
-		} finally {
-			setUndoing(false);
-		}
+		}, t("modelSetup.undo.failedTitle"));
 	};
 
 	const applied = record?.applied;

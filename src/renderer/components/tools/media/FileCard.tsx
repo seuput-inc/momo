@@ -377,6 +377,32 @@ function kindLabel(kind: FileCardKind, path: string, t: ReturnType<typeof useT>)
 	return BY_EXTENSION.has(kind) && extension ? extension.toUpperCase() : t(`fileCard.kind.${kind}`);
 }
 
+/** Splits a filename so long names elide the stem while preserving the extension (`.pdf`, `.tsx`, …). */
+export function splitFileName(name: string): [stem: string, tail: string] {
+	const dot = name.lastIndexOf(".");
+	if (dot <= 0 || name.length - dot > 8) return [name, ""];
+	return [name.slice(0, dot), name.slice(dot)];
+}
+
+function FileNameLabel({ name }: { name: string }) {
+	const [stem, tail] = splitFileName(name);
+	if (!tail) return <span className="omp-file-card-name-stem">{stem}</span>;
+	return (
+		<>
+			<span className="omp-file-card-name-stem">{stem}</span>
+			<span className="omp-file-card-name-ext">{tail}</span>
+		</>
+	);
+}
+
+function chipIconFor(kind: FileCardKind, path: string): LucideIcon {
+	if (kind === "text") {
+		const iconKind = fileIconKind(path);
+		if (iconKind === "code" || iconKind === "json") return FileCode;
+	}
+	return KINDS[kind].icon;
+}
+
 /** The file's type as a tile (the meta line names it in words). */
 function KindTile({ kind }: { kind: FileCardKind }) {
 	const Icon = KINDS[kind].icon;
@@ -506,20 +532,17 @@ export function FileCard({
 	}
 
 	const spec = KINDS[kind];
-	const shape = row ? "row" : fileCardShape(kind);
-	const previewSource = spec.preview;
+	const previewSource = row ? null : spec.preview;
 	const canPreview =
-		shape === "card" &&
-		previewSource !== null &&
-		near &&
-		state.status === "ready" &&
-		state.size <= PREVIEW_MAX_BYTES &&
-		!previewFailed;
+		previewSource !== null && near && state.status === "ready" && state.size <= PREVIEW_MAX_BYTES && !previewFailed;
+	const shape: "card" | "row" = canPreview ? "card" : "row";
 	const Preview = previewSource ? PREVIEWS[previewSource] : null;
-	const actions = <FileActions dir={dir} disabled={missing} name={name} path={path} />;
+	const ChipIcon = chipIconFor(kind, path);
+	const actions = <FileActions compact={shape === "row"} dir={dir} disabled={missing} name={name} path={path} />;
+	const tooltipContent = shape === "row" && meta ? `${path} · ${meta}` : path;
 	const caption = (
 		<span className="omp-file-card-caption">
-			<Tooltip content={path}>
+			<Tooltip content={tooltipContent}>
 				<LinkButton
 					aria-label={t(dir ? "fileCard.openFolder" : "fileCard.previewName", { name })}
 					className="omp-file-card-name"
@@ -527,10 +550,10 @@ export function FileCard({
 					onClick={open}
 					tone="inherit"
 				>
-					{name}
+					<FileNameLabel name={name} />
 				</LinkButton>
 			</Tooltip>
-			<span className="omp-file-card-meta" data-file-card-meta>
+			<span className={shape === "row" && !missing ? "sr-only" : "omp-file-card-meta"} data-file-card-meta>
 				{meta}
 			</span>
 		</span>
@@ -574,7 +597,7 @@ export function FileCard({
 					) : null}
 				</span>
 			) : (
-				<KindTile kind={kind} />
+				<ChipIcon aria-hidden className="omp-file-card-chip-icon" />
 			)}
 			<span className="omp-file-card-foot">
 				{caption}

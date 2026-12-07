@@ -1,30 +1,18 @@
 /**
  * docx-preview, imported lazily by DocxView so the renderer (and its JSZip)
- * loads only when a Word document opens. The document renders into the
- * caller's shadow root, so its generated stylesheet cannot reach the app.
- * Everything that could fetch is cut before it lands: alt-chunks (raw HTML in
- * an iframe) are off, images and fonts become data: URLs from the package,
- * and `stripExternalResources` removes any remaining outside URL, link target
- * and embedding element. The CSP (no inline script, img/font/connect limited
- * to self, data: and blob:) is the second wall.
+ * loads only when a Word document opens. Renders into a shadow root with all
+ * external URLs, links, event handlers, and embedding elements stripped.
  */
 import { renderAsync } from "docx-preview";
 
-/** Attributes that load or navigate to a URL. */
-const URL_ATTRIBUTES = ["src", "srcset", "href", "xlink:href", "poster", "background", "action", "formaction", "data"];
-/** Elements a document preview never needs, each a way to load or run something. */
+const URL_ATTRIBUTES = "src srcset href xlink:href poster background action formaction data".split(" ");
 const BLOCKED_ELEMENTS =
 	"script, iframe, frame, frameset, object, embed, link, meta, base, form, audio, video, source, track";
 const INLINE_URL = /^(?:data:|blob:)/i;
 const CSS_URL = /url\(\s*(['"]?)(?!data:|blob:)[^)]*\)/gi;
 const CSS_IMPORT = /@import[^;]*;?/gi;
 
-/**
- * Leaves only package-inline resources in a rendered document: outside URLs
- * dropped, hyperlinks inert (their target kept as a tooltip), event-handler
- * attributes and embedding elements removed, CSS `url()`s to anything but
- * data:/blob: and `@import`s blanked.
- */
+/** Strips outside URLs, link targets (kept as tooltip), event handlers, embedding elements, and external CSS URLs. */
 export function stripExternalResources(root: Element | DocumentFragment | ShadowRoot): void {
 	for (const element of root.querySelectorAll(BLOCKED_ELEMENTS)) element.remove();
 	for (const element of root.querySelectorAll("*")) {
@@ -32,12 +20,9 @@ export function stripExternalResources(root: Element | DocumentFragment | Shadow
 			const value = element.getAttribute(name);
 			if (value === null) continue;
 			if (element.localName === "a" && name === "href") {
-				// A link would navigate the app window; keep where it pointed as a hint.
 				element.removeAttribute(name);
-				if (value !== "" && !value.startsWith("#")) element.setAttribute("title", value);
-			} else if (!INLINE_URL.test(value.trim())) {
-				element.removeAttribute(name);
-			}
+				if (value && !value.startsWith("#")) element.setAttribute("title", value);
+			} else if (!INLINE_URL.test(value.trim())) element.removeAttribute(name);
 		}
 		for (const attribute of [...element.attributes]) {
 			if (/^on/i.test(attribute.name)) element.removeAttribute(attribute.name);
@@ -70,7 +55,6 @@ export async function renderDocx(
 		renderAltChunks: false,
 		renderComments: false,
 		renderChanges: false,
-		// data: URLs: nothing to revoke, and allowed by the CSP's img-src/font-src.
 		useBase64URL: true,
 	});
 	stripExternalResources(styles);

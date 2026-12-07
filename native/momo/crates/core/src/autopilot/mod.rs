@@ -18,10 +18,11 @@
 
 pub mod audit;
 pub mod branches;
-mod coordinator;
+pub(crate) mod coordinator;
 mod cycle;
+pub mod guard;
 pub mod land_check;
-mod release;
+pub(crate) mod release;
 mod run;
 pub mod ship;
 mod start;
@@ -38,6 +39,7 @@ use crate::ports::Port;
 use crate::run::Runner;
 use crate::server::{Fault, Registry};
 
+pub(crate) use coordinator::page_status;
 pub use coordinator::register as register_coordinator;
 
 /// The durations the core's clock runs: the real ones by default, shortened by the parity suites (the core's clock cannot

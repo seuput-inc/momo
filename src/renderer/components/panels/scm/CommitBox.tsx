@@ -1,14 +1,14 @@
 /**
- * Commit form above the changed files: message (first line is the summary),
- * a message written by stock `omp commit --dry-run` from the staged diff,
- * amend (prefilled with the last message) and Commit with the staged count
- * and branch. Conflicts and an empty index block it with the reason shown.
+ * Commit form above the changed files: message input, stock `omp commit --dry-run` message generation,
+ * amend toggle (prefilling the last commit message), and Commit button with staged count and branch.
  */
 import { GitCommitHorizontal, Sparkles } from "lucide-react";
 import { useId, useState } from "react";
 import { useT } from "../../../lib/i18n";
+import { isImeKeyEvent } from "../../../lib/ime";
 import type { TabRpc } from "../../../lib/tab-rpc";
 import { Button, Checkbox, IconButton, TextArea } from "../../common";
+import { unwrapRpc } from "../panel-hooks";
 import type { ScmRunner } from "./use-scm-action";
 
 export function CommitBox({
@@ -69,10 +69,11 @@ export function CommitBox({
 	const toggleAmend = async (next: boolean) => {
 		setAmend(next);
 		if (!next || message.trim()) return;
-		const response = await rpc.command({ type: "git_last_commit_message" }).catch(() => null);
-		const data = response?.success ? response.data : null;
-		if (data && typeof data === "object" && "message" in data && typeof data.message === "string")
-			setMessage(data.message);
+		const data = await unwrapRpc<{ message?: string }>(
+			rpc.command({ type: "git_last_commit_message" }),
+			t("rpc.failed"),
+		).catch(() => null);
+		if (typeof data?.message === "string") setMessage(data.message);
 	};
 
 	return (
@@ -86,7 +87,7 @@ export function CommitBox({
 					onChange={event => setMessage(event.target.value)}
 					onInput={event => setMessage(event.currentTarget.value)}
 					onKeyDown={event => {
-						if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && !event.nativeEvent.isComposing) {
+						if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && !isImeKeyEvent(event)) {
 							event.preventDefault();
 							void commit();
 						}
