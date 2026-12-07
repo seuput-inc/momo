@@ -1,17 +1,10 @@
 /**
- * Feedback dialog: collects a bug/feature report and hands it to GitHub's
- * issue form (prefilled title/body/labels). Nothing is sent in-app — the user
- * reviews and posts on github.com, and diagnostics (environment, recent
- * runtime errors) are opt-in checkboxes with the exact text previewed.
- *
- * A picture (picked, pasted or dropped; one, scaled down past GitHub's 10 MB) cannot ride the issue URL: Continue
- * copies it to the clipboard and the body marks where to paste it. Orca's feedback attaches pictures it uploads to
- * its own server (sidebar/sidebar-feedback/feedback-image-attachments.ts:153, use-feedback-image-drop.ts); Momo
- * sends nothing in-app.
+ * Feedback dialog: collects a bug/feature report with optional screenshot and
+ * opt-in diagnostics, then hands it to GitHub's prefilled issue form.
  */
 
 import { ExternalLink, ImagePlus } from "lucide-react";
-import { type ClipboardEvent, type DragEvent, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { type ClipboardEvent, type DragEvent, useEffect, useId, useRef, useState } from "react";
 import { buildIssueUrl, FEEDBACK_KINDS, type FeedbackKind, formatErrorTail } from "../../../shared/feedback";
 import type { SystemInfo } from "../../../shared/ipc-types";
 import { formatBytes } from "../../lib/format";
@@ -21,31 +14,28 @@ import { openExternal } from "../../lib/open-external";
 import { toastError } from "../../stores/toast";
 import { useUiStore } from "../../stores/ui";
 import { Button, Card, Checkbox, FieldLabel, Input, Modal, SegmentedChoice, SettingInfo, TextArea } from "../common";
+import { DialogFooterActions } from "./picker-shell";
 
 const LOG_TAIL_LINES = 20;
-/** GitHub's limit for a picture pasted into an issue. */
 const PICTURE_MAX_BYTES = 10 * 1024 * 1024;
+const firstImage = (files: FileList | null | undefined) => [...(files ?? [])].find(f => f.type.startsWith("image/"));
 
 interface Picture {
 	name: string;
 	blob: Blob;
 	url: string;
-	/** The size it came in at, when it was scaled down to fit. */
 	shrunkFrom?: number;
-}
-
-function firstImage(files: FileList | null | undefined): File | undefined {
-	return [...(files ?? [])].find(file => file.type.startsWith("image/"));
 }
 
 export function FeedbackDialog() {
 	const t = useT();
-	const open = useUiStore(state => state.feedbackOpen);
-	const prefill = useUiStore(state => state.feedbackPrefill);
-	const close = useUiStore(state => state.closeFeedback);
+	const open = useUiStore(s => s.feedbackOpen);
+	const prefill = useUiStore(s => s.feedbackPrefill);
+	const close = useUiStore(s => s.closeFeedback);
+	const kindLabelId = useId();
+	const fileInputRef = useRef<HTMLInputElement>(null);
 
 	const [kind, setKind] = useState<FeedbackKind>("bug");
-	const kindLabelId = useId();
 	const [title, setTitle] = useState("");
 	const [description, setDescription] = useState("");
 	const [includeEnv, setIncludeEnv] = useState(true);
@@ -54,46 +44,38 @@ export function FeedbackDialog() {
 	const [errorTail, setErrorTail] = useState<readonly string[]>([]);
 	const [picture, setPicture] = useState<Picture | null>(null);
 	const [pictureError, setPictureError] = useState<string | null>(null);
-	const fileInputRef = useRef<HTMLInputElement>(null);
 
 	useEffect(() => () => (picture ? URL.revokeObjectURL(picture.url) : undefined), [picture]);
 
-	const takePicture = useCallback(
-		async (file: File) => {
-			setPictureError(null);
-			let blob: Blob = file;
-			if (file.size > PICTURE_MAX_BYTES) {
-				const smaller = await shrinkImage(file, PICTURE_MAX_BYTES).catch(() => null);
-				if (!smaller) {
-					setPictureError(t("feedback.pictureTooLarge"));
-					return;
-				}
-				blob = smaller;
-			}
-			setPicture({
-				name: file.name || "screenshot.png",
-				blob,
-				url: URL.createObjectURL(blob),
-				...(blob === file ? {} : { shrunkFrom: file.size }),
-			});
-		},
-		[t],
-	);
-	const onPaste = (event: ClipboardEvent) => {
-		const file = firstImage(event.clipboardData.files);
-		// A paste that carries text stays the text field's.
-		if (!file || event.clipboardData.getData("text/plain")) return;
-		event.preventDefault();
+	const takePicture = async (file: File) => {
+		setPictureError(null);
+		let blob: Blob = file;
+		if (file.size > PICTURE_MAX_BYTES) {
+			const smaller = await shrinkImage(file, PICTURE_MAX_BYTES).catch(() => null);
+			if (!smaller) return setPictureError(t("feedback.pictureTooLarge"));
+			blob = smaller;
+		}
+		setPicture({
+			name: file.name || "screenshot.png",
+			blob,
+			url: URL.createObjectURL(blob),
+			...(blob === file ? {} : { shrunkFrom: file.size }),
+		});
+	};
+
+	const onPaste = (e: ClipboardEvent) => {
+		const file = firstImage(e.clipboardData.files);
+		if (!file || e.clipboardData.getData("text/plain")) return;
+		e.preventDefault();
 		void takePicture(file);
 	};
-	const onDrop = (event: DragEvent) => {
-		const file = firstImage(event.dataTransfer.files);
+	const onDrop = (e: DragEvent) => {
+		const file = firstImage(e.dataTransfer.files);
 		if (!file) return;
-		event.preventDefault();
+		e.preventDefault();
 		void takePicture(file);
 	};
 
-	// Reload diagnostics and reset the draft every time the dialog opens.
 	useEffect(() => {
 		if (!open) return;
 		setTitle(prefill?.title ?? "");
@@ -115,22 +97,18 @@ export function FeedbackDialog() {
 			.catch(() => setErrorTail([]));
 	}, [open, prefill]);
 
-	const errorPreview = useMemo(() => formatErrorTail(errorTail), [errorTail]);
-	const envLine = useMemo(
-		() =>
-			info
-				? t("feedback.envLine", {
-						version: info.appVersion,
-						platform: info.platform,
-						arch: info.arch,
-						electron: info.electron,
-					})
-				: null,
-		[info, t],
-	);
-
+	const errorPreview = formatErrorTail(errorTail);
+	const envLine = info
+		? t("feedback.envLine", {
+				version: info.appVersion,
+				platform: info.platform,
+				arch: info.arch,
+				electron: info.electron,
+			})
+		: null;
 	const canSubmit = description.trim().length > 0;
-	const submit = useCallback(() => {
+
+	const submit = () => {
 		if (!canSubmit) return;
 		const url = buildIssueUrl({
 			kind,
@@ -141,34 +119,31 @@ export function FeedbackDialog() {
 			prefillError: prefill?.error ?? null,
 			picture: picture !== null,
 		});
-		// Started inside the click, before the browser takes focus.
 		if (picture)
-			copyImageBlob(picture.blob).catch((error: unknown) => {
-				toastError({ title: t("feedback.pictureCopyFailed"), error });
-			});
+			copyImageBlob(picture.blob).catch((error: unknown) =>
+				toastError({ title: t("feedback.pictureCopyFailed"), error }),
+			);
 		openExternal(url);
 		close();
-	}, [canSubmit, kind, title, description, includeEnv, includeErrors, info, errorTail, prefill, picture, close, t]);
+	};
 
 	return (
 		<Modal
+			footer={
+				<DialogFooterActions
+					cancelLabel={t("feedback.cancel")}
+					onCancel={close}
+					size="sm"
+					submitLabel={t("feedback.submit")}
+					submitProps={{ disabled: !canSubmit, icon: <ExternalLink />, onClick: submit }}
+				/>
+			}
 			onClose={close}
 			open={open}
 			size="lg"
 			title={t("feedback.title")}
-			footer={
-				<>
-					<Button onClick={close} size="sm" variant="ghost">
-						{t("feedback.cancel")}
-					</Button>
-					<Button disabled={!canSubmit} icon={<ExternalLink />} onClick={submit} size="sm" variant="primary">
-						{t("feedback.submit")}
-					</Button>
-				</>
-			}
 		>
-			{/* Paste or drop a picture anywhere in the form. */}
-			<div className="space-y-4" onDragOver={event => event.preventDefault()} onDrop={onDrop} onPaste={onPaste}>
+			<div className="space-y-4" onDragOver={e => e.preventDefault()} onDrop={onDrop} onPaste={onPaste}>
 				<div>
 					<FieldLabel as="span" id={kindLabelId}>
 						{t("feedback.kind")}
@@ -182,15 +157,13 @@ export function FeedbackDialog() {
 						value={kind}
 					/>
 				</div>
-
 				<Input
 					label={t("feedback.summary")}
+					maxLength={120}
+					onChange={e => setTitle(e.target.value)}
 					placeholder={t("feedback.summaryPlaceholder")}
 					value={title}
-					onChange={event => setTitle(event.target.value)}
-					maxLength={120}
 				/>
-
 				{prefill?.error && (
 					<div>
 						<FieldLabel as="span">{t("feedback.capturedError")}</FieldLabel>
@@ -201,16 +174,14 @@ export function FeedbackDialog() {
 						</Card>
 					</div>
 				)}
-
 				<TextArea
 					label={t("feedback.description")}
+					onChange={e => setDescription(e.target.value)}
 					placeholder={t("feedback.descriptionPlaceholder")}
-					value={description}
-					onChange={event => setDescription(event.target.value)}
-					rows={6}
 					required
+					rows={6}
+					value={description}
 				/>
-
 				<div data-feedback-picture>
 					<FieldLabel as="span">{t("feedback.picture")}</FieldLabel>
 					{picture ? (
@@ -255,23 +226,18 @@ export function FeedbackDialog() {
 					<input
 						accept="image/*"
 						className="hidden"
-						onChange={event => {
-							const file = firstImage(event.target.files);
-							event.target.value = "";
+						onChange={e => {
+							const file = firstImage(e.target.files);
+							e.target.value = "";
 							if (file) void takePicture(file);
 						}}
 						ref={fileInputRef}
 						type="file"
 					/>
 				</div>
-
-				<Card data-feedback-include className="space-y-2">
-					<label data-check-label className="flex items-start gap-2.5 text-sc-sm text-(--sc-text)">
-						<Checkbox
-							checked={includeEnv}
-							onChange={event => setIncludeEnv(event.target.checked)}
-							className="mt-0.5"
-						/>
+				<Card className="space-y-2" data-feedback-include>
+					<label className="flex items-start gap-2.5 text-sc-sm text-(--sc-text)" data-check-label>
+						<Checkbox checked={includeEnv} className="mt-0.5" onChange={e => setIncludeEnv(e.target.checked)} />
 						<span>
 							{t("feedback.includeEnv")}
 							{includeEnv && envLine && (
@@ -280,18 +246,17 @@ export function FeedbackDialog() {
 						</span>
 					</label>
 					<div>
-						<div data-feedback-options className="flex items-center gap-1.5">
-							<label data-check-label className="flex items-start gap-2.5 text-sc-sm text-(--sc-text)">
+						<div className="flex items-center gap-1.5" data-feedback-options>
+							<label className="flex items-start gap-2.5 text-sc-sm text-(--sc-text)" data-check-label>
 								<Checkbox
 									checked={includeErrors}
-									onChange={event => setIncludeErrors(event.target.checked)}
 									className="mt-0.5"
+									onChange={e => setIncludeErrors(e.target.checked)}
 								/>
 								<span>{t("feedback.includeErrors")}</span>
 							</label>
 							<SettingInfo text={t("feedback.includeErrorsInfo")} />
 						</div>
-						{/* Kept outside the label: clicking the preview to read/select text must not toggle the box. */}
 						{includeErrors && (
 							<details className="mt-1 ml-6">
 								<summary className="cursor-pointer text-sc-sm text-(--sc-text-muted) hover:text-(--sc-text-secondary)">
@@ -304,7 +269,6 @@ export function FeedbackDialog() {
 						)}
 					</div>
 				</Card>
-
 				<p className="text-sc-sm leading-relaxed text-(--sc-text-muted)">{t("feedback.note")}</p>
 			</div>
 		</Modal>

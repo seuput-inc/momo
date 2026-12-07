@@ -1,34 +1,18 @@
 /**
- * Model picker (Picker container): search, models grouped by provider as in
- * every model list (`groupModelsByProvider`), current model checked. Picking switches this
- * session only (stock `set_model`, which persists nothing). The default new sessions open on
- * (`modelRoles.default`) is written only by Settings › Models & accounts › Model roles (the
- * owner's rule); a first run with no default is settled by `ensureServingDefault`.
+ * Model picker: search, models grouped by provider, current model checked.
+ * Picking switches this session only (stock `set_model`).
  */
 
-import { Check, KeyRound, RefreshCw, Settings2, TriangleAlert } from "lucide-react";
-import {
-	lazy,
-	type KeyboardEvent as ReactKeyboardEvent,
-	Suspense,
-	useCallback,
-	useEffect,
-	useId,
-	useLayoutEffect,
-	useMemo,
-	useRef,
-	useState,
-} from "react";
+import { KeyRound, Settings2, TriangleAlert } from "lucide-react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ModelInfo, ModelReleaseDatesResult } from "../../../shared/rpc-types";
 import { refreshModelState } from "../../hooks/session-hydration";
 import { applyModelInfo, hydrateSession } from "../../hooks/use-rpc-events";
 import { pickerSearchUsesKeyboard } from "../../hooks/use-shell-mode";
 import { compactionPointValue, useCompactionPoints } from "../../lib/compaction-limits";
 import { type InlineFailure, inlineFailure } from "../../lib/error-detail";
-import { cx, formatTokens } from "../../lib/format";
+import { formatTokens } from "../../lib/format";
 import { useT } from "../../lib/i18n";
-import { isImeKeyEvent } from "../../lib/ime";
-import { listboxTarget } from "../../lib/listbox-nav";
 import { runManualMaintenance } from "../../lib/messages";
 import { claudeApiKeyLabel, modelProviderGroup } from "../../lib/model-provider-group";
 import { useTabRpc } from "../../lib/tab-rpc";
@@ -45,30 +29,32 @@ import {
 	Collapse,
 	DisclosureButton,
 	EmptyState,
-	IconButton,
 	InlineNotice,
 	KeyHints,
-	Modal,
-	type ModalAnchor,
 	OptionGroup,
-	OptionRow,
-	SearchField,
 	SettingInfo,
 	SkeletonRows,
-	Spinner,
 	Tabs,
 } from "../common";
 import { KeyQueryFailure } from "../common/KeyQueryFailure";
-import { SpeedModeField, ThinkingLevelField, useSpeedModeOptions } from "../layout/composer/ThinkingControl";
 import { ProviderMark } from "../settings/providers/ProviderMark";
 import { MIN_SERVING_CONTEXT, modelDisplayName } from "../settings/providers/provider-catalog";
 import { compactModelLabels, groupModelsByProvider } from "../settings/providers/provider-marks";
+import {
+	DEFAULT_SKELETON_WIDTHS,
+	ModelEffortRows,
+	ModelOptionRow,
+	ModelPickerModal,
+	ModelRefreshButton,
+	ModelSearchBar,
+	RetryNotice,
+	usePickerNav,
+} from "./picker-shell";
 
 const LazyCoordinatorModelPicker = lazy(() =>
-	import("./CoordinatorModelPicker").then(module => ({ default: module.CoordinatorModelPicker })),
+	import("./CoordinatorModelPicker").then(m => ({ default: m.CoordinatorModelPicker })),
 );
 
-/** Rows in the Recent group (stock's `/models` hub keeps 15; a dialog wants a glance). */
 const RECENT_LIMIT = 5;
 const RECENT_GROUP = "recent";
 const CURRENT_GROUP = "current";
@@ -76,26 +62,21 @@ const AUTO_GROUP = "claude-api-auto";
 
 interface PickerGroup {
 	id: string;
-	/** The provider every row belongs to; null for the Current and Recent groups. */
 	provider: string | null;
 	models: ModelInfo[];
 	collapsed: boolean;
 }
 
 type RemoteAwareModel = ModelInfo & { accountId?: string; accountLabel?: string; subProvider?: string | null };
-
-function modelRowKey(model: ModelInfo): string {
-	const acct = (model as RemoteAwareModel).accountId;
-	return acct ? `${acct}:${model.provider}/${model.id}` : `${model.provider}/${model.id}`;
-}
+const modelRowKey = (m: ModelInfo) =>
+	(m as RemoteAwareModel).accountId
+		? `${(m as RemoteAwareModel).accountId}:${m.provider}/${m.id}`
+		: `${m.provider}/${m.id}`;
 
 export function ModelPicker() {
 	const tabId = useRuntimeTabId();
-	const activeTabId = useTabsStore(state => state.activeTabId);
-	const effectiveTabId = tabId || activeTabId;
-	// Remote/paired tabs run on the paired host: never show local-only accounts as if they control
-	// the remote host — route cleanly to the remote tab's host model list/switch RPC.
-	const tab = useTabsStore(state => state.tabs.find(tab => tab.id === effectiveTabId));
+	const activeTabId = useTabsStore(s => s.activeTabId);
+	const tab = useTabsStore(s => s.tabs.find(c => c.id === (tabId || activeTabId)));
 	if (tab?.device || hasAccountsApi() || tab?.backend?.kind !== "omp") {
 		return (
 			<Suspense fallback={null}>
@@ -110,14 +91,14 @@ function LegacyOmpModelPicker() {
 	const tabRpc = useTabRpc();
 	const tabId = useRuntimeTabId();
 	const t = useT();
-	const open = useUiStore(state => state.modelPickerOpen);
-	const close = useUiStore(state => state.closeModelPicker);
-	const openProviders = useUiStore(state => state.openProviders);
-	const generation = useModelStore(state => state.catalogGeneration);
+	const open = useUiStore(s => s.modelPickerOpen);
+	const close = useUiStore(s => s.closeModelPicker);
+	const openProviders = useUiStore(s => s.openProviders);
+	const generation = useModelStore(s => s.catalogGeneration);
 	const [readSince, setReadSince] = useState<number | null>(() => generation);
 	const accountRead = readSince === null || generation > readSince;
-	const catalog = useModelStore(state => state.availableModels);
-	const discovery = useModelStore(state => state.discoveryStates);
+	const catalog = useModelStore(s => s.availableModels);
+	const discovery = useModelStore(s => s.discoveryStates);
 	const failedKeys = useMemo(
 		() =>
 			new Map(
@@ -130,30 +111,25 @@ function LegacyOmpModelPicker() {
 	const availableModels = useMemo(
 		() =>
 			catalog.filter(
-				row =>
-					!failedKeys.has(row.provider) &&
-					(!row.pickerAvailability || (accountRead && row.pickerAvailability !== "account-unverified")),
+				r =>
+					!failedKeys.has(r.provider) &&
+					(!r.pickerAvailability || (accountRead && r.pickerAvailability !== "account-unverified")),
 			),
 		[catalog, accountRead, failedKeys],
 	);
 	const unconfirmed = catalog.some(
-		row =>
-			!failedKeys.has(row.provider) &&
-			row.pickerAvailability &&
-			(!accountRead || row.pickerAvailability === "account-unverified"),
+		r =>
+			!failedKeys.has(r.provider) &&
+			r.pickerAvailability &&
+			(!accountRead || r.pickerAvailability === "account-unverified"),
 	);
-	const catalogProviders = useModelStore(state => state.providers);
-	// The person's model is checked, also while a fallback answers in its place.
+	const catalogProviders = useModelStore(s => s.providers);
 	const current = useModelStore(chosenModelOf);
-	const autoRoute = useModelStore(state => state.claudeApiRoute);
-	const supportsThinking = useModelStore(state => state.availableThinkingLevels.length > 0);
-	const hasSpeedModes = useSpeedModeOptions().length > 0;
-	const refreshProviders = useModelStore(state => state.refreshProviders);
-	// Live session usage: models whose window is smaller render with an
-	// over-context warning and compact-first on pick (TUI markOverContext parity).
-	const contextUsage = useSessionStore(state => state.contextUsage);
-	const sidecarReady = useSessionStore(state => state.status) === "ready";
-	// Where each model auto-compacts (stock `/models` preview parity); null on an omp before 18.8.5.
+	const autoRoute = useModelStore(s => s.claudeApiRoute);
+	const supportsThinking = useModelStore(s => s.availableThinkingLevels.length > 0);
+	const refreshProviders = useModelStore(s => s.refreshProviders);
+	const contextUsage = useSessionStore(s => s.contextUsage);
+	const sidecarReady = useSessionStore(s => s.status) === "ready";
 	const compactionPoints = useCompactionPoints(open);
 
 	const [query, setQuery] = useState("");
@@ -162,20 +138,13 @@ function LegacyOmpModelPicker() {
 	const [releaseDates, setReleaseDates] = useState<ReadonlyMap<string, number>>(() => new Map());
 	const [switching, setSwitching] = useState<string | null>(null);
 	const [loading, setLoading] = useState(false);
-	const [refreshing, setRefreshing] = useState(false);
 	const [error, setError] = useState<InlineFailure | null>(null);
-	const [activeIndex, setActiveIndex] = useState(0);
-	const inputRef = useRef<HTMLInputElement>(null);
-	const listRef = useRef<HTMLDivElement>(null);
-	const listboxId = useId();
 	const requestVersion = useRef(0);
 	const [recentSelectors, setRecentSelectors] = useState<readonly string[]>([]);
 
 	const load = useCallback(
 		async (forceRefresh: boolean, failedCopy?: string): Promise<void> => {
 			const version = ++requestVersion.current;
-			// The list the store already holds (this session's, or the last run's snapshot) stays on screen and the
-			// read replaces it in place: the wait only shows when nothing is known yet.
 			const known = useModelStore.getState().availableModels.length > 0;
 			setLoading(!known);
 			setError(null);
@@ -203,12 +172,13 @@ function LegacyOmpModelPicker() {
 		if (!open) setReadSince(generation);
 	}, [open, generation]);
 
+	// biome-ignore lint/correctness/useExhaustiveDependencies: reset picker state on open.
 	useEffect(() => {
-		if (!open) return undefined;
+		if (!open) return;
 		setQuery("");
 		setPickedGroup(null);
 		setOpenRouterExpanded(false);
-		setActiveIndex(0);
+		nav.setActiveIndex(0);
 		void load(false);
 		return () => {
 			requestVersion.current++;
@@ -216,65 +186,42 @@ function LegacyOmpModelPicker() {
 		};
 	}, [open, load]);
 
-	const hasOpenRouter = availableModels.some(model => model.provider === "openrouter");
+	const hasOpenRouter = availableModels.some(m => m.provider === "openrouter");
 	useEffect(() => {
-		if (!open || !sidecarReady || !hasOpenRouter) return undefined;
+		if (!open || !sidecarReady) return;
 		let cancelled = false;
 		void tabRpc
-			.getModelReleaseDates()
-			.then(response => {
-				if (cancelled || !response.success) return;
-				const data = response.data as ModelReleaseDatesResult | undefined;
-				setReleaseDates(new Map(Object.entries(data?.dates ?? {})));
+			.getRecentModels()
+			.then(res => {
+				const raw = res.success ? (res.data as { selectors?: unknown } | undefined)?.selectors : undefined;
+				if (!cancelled && Array.isArray(raw))
+					setRecentSelectors(raw.filter((s): s is string => typeof s === "string"));
+				else if (!cancelled) setRecentSelectors([]);
 			})
 			.catch(() => undefined);
+		if (hasOpenRouter) {
+			void tabRpc
+				.getModelReleaseDates()
+				.then(res => {
+					if (!cancelled && res.success)
+						setReleaseDates(
+							new Map(Object.entries((res.data as ModelReleaseDatesResult | undefined)?.dates ?? {})),
+						);
+				})
+				.catch(() => undefined);
+		}
 		return () => {
 			cancelled = true;
 		};
 	}, [open, sidecarReady, hasOpenRouter, tabRpc]);
 
-	// The picker opens over the focused session's composer, its right edge on the composer's (the model chip's
-	// side), and leaves the window as it is behind it. Without a composer on screen (a page open) it opens at the top.
-	const [anchor, setAnchor] = useState<ModalAnchor | null>(null);
-	useLayoutEffect(() => {
-		if (!open) return undefined;
-		const measure = () => {
-			const box = document
-				.querySelector('.omp-session-pane[data-active="true"] .omp-composer-box')
-				?.getBoundingClientRect();
-			setAnchor(box && box.width > 0 && box.height > 0 ? { top: box.top, right: box.right } : null);
-		};
-		measure();
-		window.addEventListener("resize", measure);
-		return () => window.removeEventListener("resize", measure);
-	}, [open]);
-
-	// Stock's MRU order; an omp without it (or a failed read) just shows no Recent group.
-	useEffect(() => {
-		if (!open || !sidecarReady) return undefined;
-		let cancelled = false;
-		void tabRpc
-			.getRecentModels()
-			.then(response => {
-				const data = response.success ? response.data : undefined;
-				const selectors =
-					data && typeof data === "object" && "selectors" in data && Array.isArray(data.selectors)
-						? data.selectors.filter((selector): selector is string => typeof selector === "string")
-						: [];
-				if (!cancelled) setRecentSelectors(selectors);
-			})
-			.catch(() => undefined);
-		return () => {
-			cancelled = true;
-		};
-	}, [open, sidecarReady, tabRpc]);
-
 	const nameByProvider = useMemo(
 		() =>
 			new Map(
-				catalogProviders.map(({ id, name }) => {
-					return [id, modelProviderGroup(id) === "anthropic-api-key" ? claudeApiKeyLabel(id, name, t) : name];
-				}),
+				catalogProviders.map(({ id, name }) => [
+					id,
+					modelProviderGroup(id) === "anthropic-api-key" ? claudeApiKeyLabel(id, name, t) : name,
+				]),
 			),
 		[catalogProviders, t],
 	);
@@ -296,7 +243,6 @@ function LegacyOmpModelPicker() {
 					id,
 					label,
 					tooltip: label,
-
 					leading: (
 						<span aria-hidden className="relative">
 							<ProviderMark
@@ -312,8 +258,9 @@ function LegacyOmpModelPicker() {
 			}),
 		[catalogProviders, connected, nameByProvider, t],
 	);
-	const preferredGroup = pickedGroup ?? (current && modelProviderGroup(current.provider));
-	const activeGroup = providerTabs.find(tab => tab.id === preferredGroup)?.id ?? providerTabs[0]?.id;
+	const activeGroup =
+		providerTabs.find(tab => tab.id === (pickedGroup ?? (current && modelProviderGroup(current.provider))))?.id ??
+		providerTabs[0]?.id;
 	const visibleFailures =
 		activeGroup === "anthropic-api-key" ? [...failedKeys.values()].filter(s => connected.has(s.provider)) : [];
 	const labels = useMemo(() => compactModelLabels(availableModels), [availableModels]);
@@ -321,30 +268,23 @@ function LegacyOmpModelPicker() {
 	const groups = useMemo((): PickerGroup[] => {
 		const q = query.trim().toLowerCase();
 		const filtered = availableModels.filter(
-			model =>
-				connected.has(model.provider) &&
-				modelProviderGroup(model.provider) === activeGroup &&
-				(q.length === 0 ||
-					model.id.toLowerCase().includes(q) ||
-					model.provider.toLowerCase().includes(q) ||
-					(nameByProvider.get(model.provider)?.toLowerCase().includes(q) ?? false) ||
-					model.name?.toLowerCase().includes(q) ||
-					model.description?.toLowerCase().includes(q)),
+			m =>
+				connected.has(m.provider) &&
+				modelProviderGroup(m.provider) === activeGroup &&
+				(!q ||
+					[m.id, m.provider, nameByProvider.get(m.provider), m.name, m.description].some(v =>
+						v?.toLowerCase().includes(q),
+					)),
 		);
+		const relOf = (id: string) => {
+			const rel = releaseDates.get(id);
+			return typeof rel === "number" && Number.isFinite(rel) ? rel : -Infinity;
+		};
 		const byProvider = groupModelsByProvider(filtered, catalogProviders).map(
 			({ provider, models }): PickerGroup => ({
 				id: provider,
 				provider,
-				models:
-					provider === "openrouter"
-						? [...models].sort((a, b) => {
-								const aRelease = releaseDates.get(a.id);
-								const bRelease = releaseDates.get(b.id);
-								const aDate = typeof aRelease === "number" && Number.isFinite(aRelease) ? aRelease : -Infinity;
-								const bDate = typeof bRelease === "number" && Number.isFinite(bRelease) ? bRelease : -Infinity;
-								return bDate === aDate ? 0 : bDate > aDate ? 1 : -1;
-							})
-						: models,
+				models: provider === "openrouter" ? [...models].sort((a, b) => relOf(b.id) - relOf(a.id) || 0) : models,
 				collapsed: provider === "openrouter" && !q && !openRouterExpanded,
 			}),
 		);
@@ -352,19 +292,19 @@ function LegacyOmpModelPicker() {
 		if (activeGroup === "anthropic-api-key" && byProvider.length > 1) {
 			const first = new Map<string, ModelInfo>();
 			const shared = new Map<string, ModelInfo>();
-			for (const group of byProvider) {
-				for (const model of group.models) {
-					if (model.pickerAvailability !== "account-verified") continue;
-					const previous = first.get(model.id);
-					if (!previous) first.set(model.id, model);
-					else if (previous.provider !== model.provider) shared.set(model.id, previous);
+			for (const g of byProvider) {
+				for (const m of g.models) {
+					if (m.pickerAvailability !== "account-verified") continue;
+					const prev = first.get(m.id);
+					if (!prev) first.set(m.id, m);
+					else if (prev.provider !== m.provider) shared.set(m.id, prev);
 				}
 			}
 			if (shared.size) auto = { id: AUTO_GROUP, provider: null, models: [...shared.values()], collapsed: false };
 		}
 		if (q.length > 0) return auto ? [auto, ...byProvider] : byProvider;
-		const bySelector = new Map(filtered.map(model => [`${model.provider}/${model.id}`, model]));
-		const recent = recentSelectors.flatMap(selector => bySelector.get(selector) ?? []).slice(0, RECENT_LIMIT);
+		const bySelector = new Map(filtered.map(m => [`${m.provider}/${m.id}`, m]));
+		const recent = recentSelectors.flatMap(s => bySelector.get(s) ?? []).slice(0, RECENT_LIMIT);
 		const currentModel =
 			current?.provider === "openrouter" ? bySelector.get(`${current.provider}/${current.id}`) : undefined;
 		return [
@@ -388,76 +328,54 @@ function LegacyOmpModelPicker() {
 
 	const waitingForModels = loading && availableModels.length === 0;
 	const showOptions = !error && !waitingForModels && groups.length > 0;
-
-	// Flat row order (group order → in-group order) for keyboard navigation; a
-	// recent model also listed under its provider is a separate row.
 	const flatOptions = useMemo(
 		() =>
 			showOptions
-				? groups.flatMap(group =>
-						(group.collapsed ? [] : group.models).map(model => {
-							const accountId = (model as RemoteAwareModel).accountId;
-							return {
-								provider: model.provider,
-								modelId: model.id,
-								accountId,
-								model,
-								auto: group.id === AUTO_GROUP,
-								key: `${group.id}:${modelRowKey(model)}`,
-							};
-						}),
+				? groups.flatMap(g =>
+						(g.collapsed ? [] : g.models).map(model => ({
+							provider: model.provider,
+							modelId: model.id,
+							accountId: (model as RemoteAwareModel).accountId,
+							model,
+							auto: g.id === AUTO_GROUP,
+							key: `${g.id}:${modelRowKey(model)}`,
+						})),
 					)
 				: [],
 		[groups, showOptions],
 	);
-	const indexByKey = useMemo(() => new Map(flatOptions.map((option, index) => [option.key, index])), [flatOptions]);
+	const indexByKey = useMemo(() => new Map(flatOptions.map((o, i) => [o.key, i])), [flatOptions]);
 
-	// Clamp the highlight when the visible list shrinks (search, reload).
-	useEffect(() => {
-		setActiveIndex(index => Math.min(index, Math.max(0, flatOptions.length - 1)));
-	}, [flatOptions.length]);
+	const isOverContext = (m: ModelInfo) =>
+		(contextUsage?.tokens ?? 0) > 0 &&
+		(m.contextWindow ?? 0) > 0 &&
+		(contextUsage?.tokens ?? 0) > (m.contextWindow ?? 0);
 
-	useEffect(() => {
-		listRef.current?.querySelector(`[data-option-index="${activeIndex}"]`)?.scrollIntoView({ block: "nearest" });
-	}, [activeIndex]);
-
-	const isOverContext = (model: ModelInfo): boolean => {
-		const tokens = contextUsage?.tokens ?? 0;
-		const contextWindow = model.contextWindow ?? 0;
-		return tokens > 0 && contextWindow > 0 && tokens > contextWindow;
-	};
-
-	/** The full name and secondary facts of a row, said once under the list for the highlighted row. */
-	const describeModel = (model: ModelInfo): string => {
-		const key = `${model.provider}/${model.id}`;
-		const isCurrent = current?.provider === model.provider && current.id === model.id;
+	const describeModel = (m: ModelInfo): string => {
+		const isCurrent = current?.provider === m.provider && current.id === m.id;
 		const compaction =
-			model.contextWindow == null && modelProviderGroup(model.provider) === "anthropic-api-key"
+			m.contextWindow == null && modelProviderGroup(m.provider) === "anthropic-api-key"
 				? undefined
-				: compactionPoints?.bySelector.get(key);
-		const compactionValue = compaction ? compactionPointValue(compaction) : null;
+				: compactionPoints?.bySelector.get(`${m.provider}/${m.id}`);
+		const compactVal = compaction ? compactionPointValue(compaction) : null;
 		return [
-			modelDisplayName(model),
-			model.name && model.name !== model.id ? model.id : null,
-			model.description,
-			model.int != null && Number.isFinite(model.int)
-				? t("modelPicker.intelligence", { value: Math.round(model.int) })
-				: null,
-			model.tps != null && Number.isFinite(model.tps) && model.tps > 0
-				? t("modelPicker.speed", { value: model.tps >= 10 ? Math.round(model.tps) : model.tps.toFixed(1) })
+			modelDisplayName(m),
+			m.name && m.name !== m.id ? m.id : null,
+			m.description,
+			m.int != null && Number.isFinite(m.int) ? t("modelPicker.intelligence", { value: Math.round(m.int) }) : null,
+			m.tps != null && Number.isFinite(m.tps) && m.tps > 0
+				? t("modelPicker.speed", { value: m.tps >= 10 ? Math.round(m.tps) : m.tps.toFixed(1) })
 				: null,
 			compaction
-				? compactionValue === null
+				? compactVal === null
 					? t("compactionLimits.compactsOff")
-					: t("compactionLimits.compactsAt", { value: compactionValue })
+					: t("compactionLimits.compactsAt", { value: compactVal })
 				: null,
-			model.contextWindow != null && model.contextWindow < MIN_SERVING_CONTEXT
-				? t("modelPicker.smallContextHint")
-				: null,
-			!isCurrent && isOverContext(model)
+			m.contextWindow != null && m.contextWindow < MIN_SERVING_CONTEXT ? t("modelPicker.smallContextHint") : null,
+			!isCurrent && isOverContext(m)
 				? t("modelPicker.overContextHint", {
 						current: formatTokens(contextUsage?.tokens),
-						limit: formatTokens(model.contextWindow),
+						limit: formatTokens(m.contextWindow),
 					})
 				: null,
 		]
@@ -467,8 +385,7 @@ function LegacyOmpModelPicker() {
 
 	const select = async (provider: string, modelId: string, auto: boolean, accountId?: string) => {
 		if (!sidecarReady) return;
-		const key = accountId ? `${accountId}:${provider}/${modelId}` : `${provider}/${modelId}`;
-		setSwitching(key);
+		setSwitching(accountId ? `${accountId}:${provider}/${modelId}` : `${provider}/${modelId}`);
 		try {
 			const target = availableModels.find(
 				m =>
@@ -476,9 +393,6 @@ function LegacyOmpModelPicker() {
 					m.id === modelId &&
 					(accountId === undefined || (m as RemoteAwareModel).accountId === accountId),
 			);
-			// TUI parity: picking a model whose context window is smaller than the
-			// live session usage compacts with the CURRENT model first, then
-			// switches. The row carries the over-context warning before the pick.
 			const overContext = target !== undefined && isOverContext(target);
 			if (overContext) {
 				const {
@@ -486,41 +400,26 @@ function LegacyOmpModelPicker() {
 					cancelled,
 					skipped,
 				} = await runManualMaintenance("compact", () => tabRpc.compact(), tabId);
-				if (cancelled) {
-					toast({ variant: "info", message: t("command.compactCancelled") });
-					return;
-				}
-				// Nothing to compact (said already): the switch the person asked for still goes ahead.
-				if (!skipped && !compactRes.success) {
-					toastError({ title: t("modelPicker.compactFailed"), error: compactRes });
-					return;
-				}
+				if (cancelled) return void toast({ variant: "info", message: t("command.compactCancelled") });
+				if (!skipped && !compactRes.success)
+					return void toastError({ title: t("modelPicker.compactFailed"), error: compactRes });
 				if (!skipped) toast({ variant: "info", message: t("modelPicker.compactedSwitching") });
 			}
-			const targetMeta = target as RemoteAwareModel | undefined;
-			const effectiveAccountId = accountId ?? targetMeta?.accountId;
+			const meta = target as RemoteAwareModel | undefined;
+			const effectiveAccountId = accountId ?? meta?.accountId;
 			const response = auto
 				? await tabRpc.command({ type: "set_claude_api_auto_model", modelId })
-				: targetMeta?.subProvider !== undefined || effectiveAccountId
+				: meta?.subProvider !== undefined || effectiveAccountId
 					? await tabRpc.command({
 							type: "set_model",
 							provider,
 							modelId,
-							...(targetMeta?.subProvider !== undefined ? { subProvider: targetMeta.subProvider } : {}),
+							...(meta?.subProvider !== undefined ? { subProvider: meta.subProvider } : {}),
 							...(effectiveAccountId ? { accountId: effectiveAccountId } : {}),
 						})
 					: await tabRpc.setModel(provider, modelId);
-			if (!response.success) {
-				toastError({ title: t("modelPicker.failed"), error: response });
-				return;
-			}
-			// The response carries the sidecar's live model. Applying it here covers
-			// the switch that emits no model_changed at all — re-picking the current
-			// model is a server-side no-op, so the event channel can never heal a
-			// stale label.
+			if (!response.success) return void toastError({ title: t("modelPicker.failed"), error: response });
 			if (tabId) applyModelInfo(response.data, tabId, { picked: true });
-			// Compaction rewrote the transcript — rehydrate so the chat and the
-			// context bar reflect the compacted session, not just the new model.
 			if (overContext) await hydrateSession();
 			else if (tabId) await refreshModelState(tabId);
 			close();
@@ -531,95 +430,58 @@ function LegacyOmpModelPicker() {
 		}
 	};
 
-	const onKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
-		if (isImeKeyEvent(event)) return;
-		const target = listboxTarget(event.key, activeIndex, flatOptions.length, { wrap: false });
-		if (target !== null) {
-			event.preventDefault();
-			setActiveIndex(target);
-			return;
-		}
-		if (event.key === "Enter") {
-			event.preventDefault();
-			const option = flatOptions[activeIndex];
-			if (option) void select(option.provider, option.modelId, option.auto, option.accountId);
-		}
-	};
+	const nav = usePickerNav({
+		open,
+		count: flatOptions.length,
+		focusOnOpen: false,
+		onSelect: index => {
+			const o = flatOptions[index];
+			if (o) void select(o.provider, o.modelId, o.auto, o.accountId);
+		},
+	});
 
 	const manageProviders = () => {
 		close();
 		openProviders();
 	};
-
-	const activeModel = showOptions ? flatOptions[activeIndex]?.model : undefined;
+	const activeModel = showOptions ? flatOptions[nav.activeIndex]?.model : undefined;
 	const activeDetail = activeModel ? describeModel(activeModel) : "";
-	const detailId = `${listboxId}-detail`;
+	const detailId = `${nav.listboxId}-detail`;
+	const notConnected = t("modelPicker.notConnected");
 
 	return (
-		<Modal
-			anchor={anchor}
-			ariaLabel={t("modelPicker.searchLabel")}
-			backdrop={false}
-			bodyClassName="flex flex-col p-0"
-			chromeless
-			onClose={close}
-			open={open}
-			placement={anchor ? "above" : "top"}
-			size="picker-compact"
-		>
+		<ModelPickerModal ariaLabel={t("modelPicker.searchLabel")} onClose={close} open={open}>
 			<div className="flex h-full min-h-0 flex-col">
 				{activeGroup && (
 					<Tabs
+						activeId={activeGroup}
 						ariaLabel={t("modelCompare.providerFilter")}
 						className="shrink-0 px-1.5"
-						activeId={activeGroup}
-						tabs={providerTabs}
 						onChange={(id, via) => {
 							setPickedGroup(id);
 							setQuery("");
-							setActiveIndex(0);
-							if (via === "click" && pickerSearchUsesKeyboard()) inputRef.current?.focus();
+							nav.setActiveIndex(0);
+							if (via === "click" && pickerSearchUsesKeyboard()) nav.inputRef.current?.focus();
 						}}
+						tabs={providerTabs}
 					/>
 				)}
-				<div className="flex shrink-0 items-center gap-1 border-b border-(--sc-line) p-1.5">
-					<div className="min-w-0 flex-1">
-						<SearchField
-							className="focus:border-(--sc-line-control)! focus-visible:outline-none"
-							data-dialog-nofocus={pickerSearchUsesKeyboard() ? undefined : ""}
-							listbox={{
-								id: listboxId,
-								activeId: flatOptions.length > 0 ? `${listboxId}-option-${activeIndex}` : undefined,
-							}}
-							aria-describedby={activeDetail ? detailId : undefined}
-							controlSize="sm"
-							label={t("modelPicker.searchLabel")}
-							onKeyDown={onKeyDown}
-							onValueChange={setQuery}
-							placeholder={t("modelPicker.placeholder")}
-							ref={inputRef}
-							value={query}
+				<ModelSearchBar
+					actions={
+						<ModelRefreshButton
+							disabled={!sidecarReady}
+							disabledReason={notConnected}
+							onRefresh={() => load(true)}
 						/>
-					</div>
-					{/* Asks the providers again (Orca's `AgentPickerRefreshModelsButton.tsx`): a model the account just gained shows. */}
-					<IconButton
-						data-model-refresh
-						disabled={!sidecarReady}
-						disabledReason={t("modelPicker.notConnected")}
-						icon={<RefreshCw />}
-						label={t("modelPicker.refresh")}
-						loading={refreshing}
-						onClick={() => {
-							setRefreshing(true);
-							void load(true).finally(() => setRefreshing(false));
-						}}
-						size="sm"
-						variant="ghost"
-					/>
-				</div>
+					}
+					describedBy={activeDetail ? detailId : undefined}
+					nav={nav}
+					onQueryChange={setQuery}
+					query={query}
+				/>
 				{!error &&
 					visibleFailures.map(({ provider, fetchedAt, lastConfirmedAt, models, stale }) => (
-						<div key={provider} className="px-2 py-1 text-sc-sm">
+						<div className="px-2 py-1 text-sc-sm" key={provider}>
 							<strong>{nameByProvider.get(provider) ?? provider}</strong>
 							<KeyQueryFailure
 								account={nameByProvider.get(provider) ?? provider}
@@ -636,7 +498,7 @@ function LegacyOmpModelPicker() {
 						action={
 							<Button
 								disabled={!sidecarReady}
-								disabledReason={t("modelPicker.notConnected")}
+								disabledReason={notConnected}
 								onClick={() => void load(true)}
 								size="sm"
 							>
@@ -650,24 +512,18 @@ function LegacyOmpModelPicker() {
 				)}
 				<div
 					className="min-h-0 flex-1 overflow-y-auto p-1"
-					id={listboxId}
-					ref={listRef}
+					id={nav.listboxId}
+					ref={nav.listRef}
 					role={showOptions ? "listbox" : undefined}
 				>
 					{error ? (
-						<InlineNotice
-							action={
-								<Button
-									disabled={!sidecarReady}
-									disabledReason={t("modelPicker.notConnected")}
-									onClick={() => void load(true, t("modelPicker.stillNotResponding"))}
-									size="sm"
-								>
-									{t("common.retry")}
-								</Button>
-							}
+						<RetryNotice
 							className="px-2"
-							detail={error.cause}
+							disabled={!sidecarReady}
+							disabledReason={notConnected}
+							failure={error}
+							onRetry={() => void load(true, t("modelPicker.stillNotResponding"))}
+							retryIcon={undefined}
 							title={
 								<>
 									{error.message}
@@ -676,11 +532,10 @@ function LegacyOmpModelPicker() {
 									</span>
 								</>
 							}
-							tone="danger"
 						/>
 					) : (visibleFailures.length > 0 && groups.length === 0) ||
 						(unconfirmed && availableModels.length === 0) ? null : waitingForModels ? (
-						<SkeletonRows className="py-2" label={t("modelPicker.loading")} widths={[60, 44, 70, 52]} />
+						<SkeletonRows className="py-2" label={t("modelPicker.loading")} widths={DEFAULT_SKELETON_WIDTHS} />
 					) : !activeGroup || availableModels.length === 0 ? (
 						<EmptyState
 							actions={
@@ -698,9 +553,7 @@ function LegacyOmpModelPicker() {
 						/>
 					) : (
 						<>
-							{!sidecarReady && (
-								<InlineNotice className="px-2" title={t("modelPicker.notConnected")} tone="warning" />
-							)}
+							{!sidecarReady && <InlineNotice className="px-2" title={notConnected} tone="warning" />}
 							{groups.map(({ id: groupId, provider, models, collapsed }) => {
 								const groupName =
 									provider === null
@@ -720,7 +573,7 @@ function LegacyOmpModelPicker() {
 												<DisclosureButton
 													aria-label={groupName}
 													inline
-													onToggle={() => setOpenRouterExpanded(value => !value)}
+													onToggle={() => setOpenRouterExpanded(v => !v)}
 													open={!collapsed}
 												>
 													{models.length}
@@ -740,7 +593,6 @@ function LegacyOmpModelPicker() {
 											{models.map(model => {
 												const meta = model as RemoteAwareModel;
 												const rowKey = modelRowKey(model);
-												const labelKey = `${model.provider}/${model.id}`;
 												const auto = groupId === AUTO_GROUP;
 												const currentAcct = (current as RemoteAwareModel | null | undefined)?.accountId;
 												const isCurrent =
@@ -749,12 +601,10 @@ function LegacyOmpModelPicker() {
 													(auto
 														? autoRoute?.provider === current.provider
 														: current.provider === model.provider && !autoRoute);
-												const optionIndex = indexByKey.get(`${groupId}:${rowKey}`);
-												const isActive = optionIndex !== undefined && optionIndex === activeIndex;
 												const over = !isCurrent && isOverContext(model);
-												const small =
-													model.contextWindow != null && model.contextWindow < MIN_SERVING_CONTEXT;
-												const label = labels.get(labelKey) ?? { name: modelDisplayName(model) };
+												const label = labels.get(`${model.provider}/${model.id}`) ?? {
+													name: modelDisplayName(model),
+												};
 												const apiKey = modelProviderGroup(model.provider) === "anthropic-api-key";
 												const baseSuffix = auto
 													? undefined
@@ -763,83 +613,58 @@ function LegacyOmpModelPicker() {
 															? nameByProvider.get(model.provider)
 															: label.suffix?.replace(model.provider, "").trim()
 														: label.suffix;
-												const suffix =
-													[meta.accountLabel, baseSuffix].filter(Boolean).join(" · ") || undefined;
 												return (
-													<OptionRow
-														active={isActive}
-														data-model-option
-														data-option-index={optionIndex}
-														disabled={switching !== null || !sidecarReady}
-														key={rowKey}
-														id={
-															optionIndex === undefined
-																? undefined
-																: `${listboxId}-option-${optionIndex}`
-														}
-														onClick={() => void select(model.provider, model.id, auto, meta.accountId)}
-														onMouseEnter={() => {
-															if (optionIndex !== undefined) setActiveIndex(optionIndex);
-														}}
-														pointerMoves
-														selected={isCurrent}
-														size="xs"
-													>
-														<ProviderMark
-															className="size-4"
-															provider={{
-																id: apiKey ? "anthropic" : model.provider,
-																name: nameByProvider.get(model.provider) ?? model.provider,
-															}}
-														/>
-														<span
-															className={cx(
-																"flex min-w-0 flex-1 items-baseline gap-1.5 text-sc-sm",
-																isCurrent ? "font-medium text-(--sc-text)" : "text-(--sc-text)",
-																over && "text-(--sc-text-muted)",
-															)}
-														>
-															<span className="min-w-0 truncate">{label.name}</span>
-															{suffix && (
-																<span className="shrink-0 text-sc-2xs font-normal text-(--sc-text-muted) tabular-nums">
-																	{suffix}
-																</span>
-															)}
-														</span>
-														{model.isRecommended && (
-															<Badge variant="accent">{t("modelPicker.badge.recommended")}</Badge>
-														)}
-														{model.isNew && <Badge variant="info">{t("modelPicker.badge.new")}</Badge>}
-														{model.isBeta && (
-															<Badge variant="warning">{t("modelPicker.badge.beta")}</Badge>
-														)}
-														{model.contextWindow != null && (
-															<span
-																className={cx(
-																	"shrink-0 text-sc-2xs tabular-nums",
-																	small ? "text-(--sc-warning)" : "text-(--sc-text-muted)",
+													<ModelOptionRow
+														badges={
+															<>
+																{model.isRecommended && (
+																	<Badge variant="accent">{t("modelPicker.badge.recommended")}</Badge>
 																)}
-															>
-																{formatTokens(model.contextWindow, { trimZero: true })}
-															</span>
-														)}
-														{over && (
-															<span
-																aria-label={t("modelPicker.overContext")}
-																className="flex shrink-0 text-(--sc-warning)"
-																role="img"
-															>
-																<TriangleAlert aria-hidden className="size-(--sc-icon-sm)" />
-															</span>
-														)}
-														{switching === rowKey && <Spinner size="sm" spin />}
-														{isCurrent && (
-															<Check
-																aria-label={t("modelPicker.current")}
-																className="size-(--sc-icon-sm) shrink-0 text-(--sc-text-secondary)"
+																{model.isNew && (
+																	<Badge variant="info">{t("modelPicker.badge.new")}</Badge>
+																)}
+																{model.isBeta && (
+																	<Badge variant="warning">{t("modelPicker.badge.beta")}</Badge>
+																)}
+															</>
+														}
+														contextWindow={model.contextWindow}
+														disabled={switching !== null || !sidecarReady}
+														isCurrent={isCurrent}
+														key={rowKey}
+														leading={
+															<ProviderMark
+																className="size-4"
+																provider={{
+																	id: apiKey ? "anthropic" : model.provider,
+																	name: nameByProvider.get(model.provider) ?? model.provider,
+																}}
 															/>
-														)}
-													</OptionRow>
+														}
+														muted={over}
+														name={label.name}
+														nav={nav}
+														onClick={() => void select(model.provider, model.id, auto, meta.accountId)}
+														optionIndex={indexByKey.get(`${groupId}:${rowKey}`)}
+														smallContext={
+															model.contextWindow != null && model.contextWindow < MIN_SERVING_CONTEXT
+														}
+														suffix={
+															[meta.accountLabel, baseSuffix].filter(Boolean).join(" · ") || undefined
+														}
+														switching={switching === rowKey}
+														trailing={
+															over && (
+																<span
+																	aria-label={t("modelPicker.overContext")}
+																	className="flex shrink-0 text-(--sc-warning)"
+																	role="img"
+																>
+																	<TriangleAlert aria-hidden className="size-(--sc-icon-sm)" />
+																</span>
+															)
+														}
+													/>
 												);
 											})}
 										</Collapse>
@@ -849,7 +674,6 @@ function LegacyOmpModelPicker() {
 						</>
 					)}
 				</div>
-				{/* The highlighted row's facts, where the keyboard is: the rows never take focus (the field drives them). */}
 				{activeDetail && (
 					<p
 						className="line-clamp-2 border-t border-(--sc-line) px-3 py-1.5 text-sc-xs break-words text-(--sc-text-muted) keyboard-hint"
@@ -859,19 +683,7 @@ function LegacyOmpModelPicker() {
 						{activeDetail}
 					</p>
 				)}
-				{/* Model and effort in one place: the segmented thinking row for the model in use (two taps from the
-				    model chip). Picking a model closes the dialog, so the row is for the current one. */}
-				{supportsThinking && (
-					<div className="shrink-0 border-t border-(--sc-line) px-3 py-2" data-model-picker-thinking>
-						<ThinkingLevelField />
-					</div>
-				)}
-				{/* Speed beside effort: only where the model in use has a faster tier (no row otherwise). */}
-				{hasSpeedModes && (
-					<div className="shrink-0 border-t border-(--sc-line) px-3 py-2" data-model-picker-speed>
-						<SpeedModeField />
-					</div>
-				)}
+				<ModelEffortRows supportsThinking={supportsThinking} />
 				<KeyHints
 					data-model-picker-footer
 					hints={[
@@ -885,6 +697,6 @@ function LegacyOmpModelPicker() {
 					</Button>
 				</KeyHints>
 			</div>
-		</Modal>
+		</ModelPickerModal>
 	);
 }

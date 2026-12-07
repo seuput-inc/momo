@@ -1,61 +1,42 @@
-/**
- * Shown when switching to a session whose saved model can no longer be
- * restored (provider removed, signed out, model retired). Upstream refuses to
- * silently continue such a transcript on another model, so the user decides:
- * reopen it bound to the current model, or stay where they are.
- */
+/** Shown when switching to a session whose saved model can no longer be restored. */
 
-import { useState } from "react";
 import { switchSessionNow } from "../../hooks/use-session-switch";
 import { useT } from "../../lib/i18n";
 import { useModelStore } from "../../stores/model";
 import { useUiStore } from "../../stores/ui";
-import { Button, Modal } from "../common";
+import { Modal } from "../common";
+import { DialogFooterActions, useBusyAction } from "./picker-shell";
 
 export function ModelRestoreDialog() {
 	const t = useT();
 	const prompt = useUiStore(s => s.modelRestorePrompt);
 	const close = useUiStore(s => s.closeModelRestore);
 	const current = useModelStore(s => s.model);
-	const [busy, setBusy] = useState(false);
-
+	const { busy, run } = useBusyAction();
 	const currentLabel = current ? (current.name ?? `${current.provider}/${current.id}`) : null;
 
-	const openWithCurrent = async () => {
-		if (!prompt || !current) return;
-		setBusy(true);
-		try {
-			const switched = await switchSessionNow(prompt.session, { provider: current.provider, modelId: current.id });
-			if (switched) close();
-		} finally {
-			setBusy(false);
-		}
-	};
+	const openWithCurrent = () =>
+		prompt &&
+		current &&
+		void run(null, async () => {
+			if (await switchSessionNow(prompt.session, { provider: current.provider, modelId: current.id })) close();
+		});
 
 	return (
 		<Modal
+			footer={
+				<DialogFooterActions
+					cancelProps={{ autoFocus: true }}
+					onCancel={close}
+					size="sm"
+					submitLabel={currentLabel ? t("modelRestore.openWith", { model: currentLabel }) : undefined}
+					submitProps={{ disabled: busy, loading: busy, onClick: openWithCurrent }}
+				/>
+			}
 			onClose={close}
 			open={prompt !== null}
 			size="sm"
 			title={t("modelRestore.title")}
-			footer={
-				<>
-					<Button autoFocus onClick={close} size="sm" variant="ghost">
-						{t("common.cancel")}
-					</Button>
-					{currentLabel ? (
-						<Button
-							disabled={busy}
-							loading={busy}
-							onClick={() => void openWithCurrent()}
-							size="sm"
-							variant="primary"
-						>
-							{t("modelRestore.openWith", { model: currentLabel })}
-						</Button>
-					) : null}
-				</>
-			}
 		>
 			<div className="space-y-2 text-sc-md leading-relaxed break-words text-(--sc-text-secondary)">
 				<p>{t("modelRestore.message", { model: prompt?.missingModel ?? "" })}</p>

@@ -248,6 +248,59 @@ describe("a bare NO_REPLY in the transcript", () => {
 		expect(text()).not.toContain("NO_REPLY");
 	});
 
+	it("hides repeated markers as separate live blocks, after message_end and after reload", async () => {
+		const token = { type: "text", text: "NO_REPLY" } as const;
+		const final: AgentMessage = {
+			role: "assistant",
+			content: [token, token],
+			entryId: "wake-2",
+			timestamp: now + 3,
+			model: "gemini-4-neon",
+			thinkingLevel: "medium",
+		};
+		await open();
+		await play(liveFrames(final));
+		await play([
+			{
+				type: "message_update",
+				message: { ...final, content: [] },
+				assistantMessageEvent: { type: "text_delta", contentIndex: 1, delta: "NO_REPLY" },
+			},
+		] as AgentSessionEvent[]);
+		expect(text()).not.toContain("NO_REPLY");
+		expect(useMessagesStore.getState().streamingText).toBe("NO_REPLYNO_REPLY");
+		// A paired window can receive the complete in-flight content instead of the earlier deltas.
+		const snapshot = { ...final, content: [token, { type: "text", text: "**NO_REPLY**" }] };
+		await play([
+			{
+				type: "message_update",
+				message: snapshot,
+				assistantMessageEvent: { type: "text_delta", contentIndex: 1, delta: "**" },
+			},
+		] as AgentSessionEvent[]);
+		expect(useMessagesStore.getState().streamingText).toBe("NO_REPLY**NO_REPLY**");
+		expect(text()).not.toContain("NO_REPLY");
+		await play([{ type: "message_end", message: final }, { type: "agent_end" }] as AgentSessionEvent[]);
+		expect(cards()).toBe(1);
+		expect(text()).not.toContain("NO_REPLY");
+		expect(text()).not.toContain("gemini-4-neon");
+		served = [
+			user,
+			{
+				...final,
+				content: [
+					{ type: "thinking", thinking: "checked" },
+					{ ...token, text: "NO_REPLY\n\nNO_REPLY" },
+				],
+			},
+		];
+		await act(async () => hydrateSession());
+		expect(text()).not.toContain("NO_REPLY");
+		expect(text()).not.toContain("gemini-4-neon");
+		expect(cards()).toBe(0);
+		expect(host.querySelector(".omp-assistant-turn")).toBeNull();
+	});
+
 	it("never shows for Antigravity ACP message_end payloads, split text chunks, thinking+NO_REPLY, toolCall+NO_REPLY, or journal restore", async () => {
 		// Exact shape emitted by AgentTranscriptBridge (agent_lane.rs) for an Antigravity ACP turn.
 		const acpMessageEnd: AgentMessage = {
@@ -283,7 +336,12 @@ describe("a bare NO_REPLY in the transcript", () => {
 			entryId: "agy-conv-1:e-5",
 			timestamp: now + 13,
 			stopReason: "toolUse",
-			content: [call, { type: "text", text: "`NO_REPLY`" }],
+			content: [
+				call,
+				{ type: "text", text: "`NO_REPLY`" },
+				{ ...call, id: "call-2" },
+				{ type: "text", text: "NO_REPLY" },
+			],
 		};
 		// Restored from momo-journal (journal.rs conversation_messages_to_omp_transcript: no stopReason, no timestamp).
 		const journalRestored: AgentMessage = {
@@ -291,7 +349,16 @@ describe("a bare NO_REPLY in the transcript", () => {
 			entryId: "agy-conv-1:e-6",
 			content: [{ type: "text", text: "**NO_REPLY**" }],
 		};
-		served = [user, toolAndDressed, result, acpMessageEnd, splitChunks, narratedBare, journalRestored];
+		served = [
+			user,
+			toolAndDressed,
+			result,
+			{ ...result, toolCallId: "call-2" },
+			acpMessageEnd,
+			splitChunks,
+			narratedBare,
+			journalRestored,
+		];
 		await open();
 		await act(async () => hydrateSession());
 		expect(cards()).toBe(1);

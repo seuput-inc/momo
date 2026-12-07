@@ -19,6 +19,7 @@
  *
  * Each has Hide (FC20, `NativeChatCardHideButton.tsx`): that kind leaves every chat (`hidden-cards.ts`).
  */
+
 import { CalendarClock, EyeOff, ListTodo, Moon, Send, Wrench } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
 import { type Bot, ITEM_STATUSES, type ItemStatus } from "../../../../shared/bots";
@@ -49,6 +50,7 @@ import { CardActions, CardFrame, CardStatus } from "../cards/CardFrame";
 import type { BotCardKind } from "./bot-card-kind";
 import { botTarget, useCardHidden } from "./bot-card-kind";
 import { ensureHiddenCards, hideCardKind } from "./hidden-cards";
+import { withoutNoReplyTail } from "./quiet-turns";
 
 const text = (value: unknown): string => (typeof value === "string" ? value.trim() : "");
 const firstLine = (value: string): string =>
@@ -534,7 +536,7 @@ export function BotToolCard({
 export function QuietReply({ text: words }: { text: string }) {
 	const t = useT();
 	const [open, setOpen] = useState(false);
-	const body = words.replace(/\n?[^\n]*NO_REPLY[^\n]*\s*$/, "").trim();
+	const body = withoutNoReplyTail(words).trim();
 	return (
 		<div className="ps-(--sc-editorial-inset) pe-(--sc-editorial-edge)" data-bot-quiet-reply>
 			<Row icon={<Moon />} kind="quietRuns">
