@@ -147,11 +147,11 @@ pub(crate) fn ingest_stock(registry: &AccountRegistry, book: &UsageBook, params:
     if omp_account(registry, &params.account_id).is_none() {
         return false;
     }
-    book.ingest_stock(
-        &params.account_id,
-        stock_readings(&params.reports),
-        crate::clock::now_ms(),
-    );
+    let readings = stock_readings(&params.reports);
+    if !readings.is_empty() {
+        registry.record_sign_in(&params.account_id, true);
+    }
+    book.ingest_stock(&params.account_id, readings, crate::clock::now_ms());
     true
 }
 

@@ -25,6 +25,7 @@ pub(crate) mod antigravity;
 pub(crate) mod claude;
 pub(crate) mod claude_oauth;
 pub(crate) mod codex;
+pub(crate) mod codex_oauth;
 #[cfg(test)]
 mod tests;
 
@@ -105,10 +106,14 @@ impl Outcome {
     }
 
     pub(crate) fn rate_limited() -> Self {
+        Self::rate_limited_for(None)
+    }
+
+    pub(crate) fn rate_limited_for(retry_after_ms: Option<u64>) -> Self {
         Self::Failed {
             message: "rate_limited".to_owned(),
             auth: false,
-            hold: Hold::RateLimited(RATE_LIMIT_HOLD_MS),
+            hold: Hold::RateLimited(retry_after_ms.unwrap_or(RATE_LIMIT_HOLD_MS)),
         }
     }
 
@@ -121,8 +126,12 @@ impl Outcome {
     }
 }
 
-/// How long a provider that answered 429 is left alone.
+/// Default hold when a provider answers 429 without a `Retry-After` header.
 const RATE_LIMIT_HOLD_MS: u64 = 15 * 60 * 1000;
+/// Lower bound for a `Retry-After` hold so tiny/zero values cannot spin tight loops.
+const RETRY_AFTER_MIN_MS: u64 = 10 * 1000;
+/// Upper bound for a `Retry-After` hold so a bogus far-future date cannot stall forever.
+const RETRY_AFTER_MAX_MS: u64 = 60 * 60 * 1000;
 /// Base and ceiling for exponential backoff on consecutive transient usage read failures (1m -> 2m -> 4m -> 8m -> 15m).
 const TRANSIENT_BACKOFF_BASE_MS: u64 = 60 * 1000;
 const TRANSIENT_BACKOFF_MAX_MS: u64 = 15 * 60 * 1000;
@@ -138,21 +147,138 @@ pub(crate) fn transient_backoff_ms(failures: u32) -> u64 {
         .min(TRANSIENT_BACKOFF_MAX_MS)
 }
 
+/// Applies bounded ±15% jitter to [`transient_backoff_ms`] so multiple failing accounts do not
+/// synchronize retries into a thundering herd.
+pub(crate) fn transient_backoff_jittered_ms(failures: u32, account_id: &str, now_ms: u64) -> u64 {
+    let base = transient_backoff_ms(failures);
+    if failures == 0 {
+        return base;
+    }
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325 ^ u64::from(failures) ^ (now_ms / 1000);
+    for byte in account_id.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    // Map hash into [850, 1150] permille (0.85x .. 1.15x).
+    let factor_permille = 850 + (hash % 301);
+    base.saturating_mul(factor_permille) / 1000
+}
+
+/// Parses an HTTP `Retry-After` header (delta-seconds or RFC 7231 IMF-fixdate) into a bounded
+/// hold duration in milliseconds (`[10s, 60m]`).
+pub(crate) fn parse_retry_after_ms(header: Option<&str>, now_ms: u64) -> Option<u64> {
+    let raw = header?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    if let Ok(secs) = raw.parse::<f64>()
+        && secs.is_finite()
+        && secs >= 0.0
+    {
+        let ms = (secs * 1000.0).round() as u64;
+        return Some(ms.clamp(RETRY_AFTER_MIN_MS, RETRY_AFTER_MAX_MS));
+    }
+    let target_ms = parse_http_date_ms(raw)?;
+    let delta = target_ms.saturating_sub(now_ms);
+    Some(delta.clamp(RETRY_AFTER_MIN_MS, RETRY_AFTER_MAX_MS))
+}
+
+/// Parses an RFC 7231 IMF-fixdate (`"Mon, 07 Dec 2026 15:45:00 GMT"`) into Unix epoch ms.
+fn parse_http_date_ms(raw: &str) -> Option<u64> {
+    // Strip optional leading weekday ("Mon, ").
+    let rest = raw.split_once(',').map_or(raw, |(_, after)| after).trim();
+    let parts: Vec<&str> = rest.split_whitespace().collect();
+    if parts.len() < 4 {
+        return None;
+    }
+    let day: u32 = parts[0].parse().ok()?;
+    let month: u32 = match parts[1].to_ascii_lowercase().as_str() {
+        "jan" => 1,
+        "feb" => 2,
+        "mar" => 3,
+        "apr" => 4,
+        "may" => 5,
+        "jun" => 6,
+        "jul" => 7,
+        "aug" => 8,
+        "sep" => 9,
+        "oct" => 10,
+        "nov" => 11,
+        "dec" => 12,
+        _ => return None,
+    };
+    let year: i64 = parts[2].parse().ok()?;
+    let mut hms = parts[3].split(':');
+    let hour: u64 = hms.next()?.parse().ok()?;
+    let min: u64 = hms.next()?.parse().ok()?;
+    let sec: u64 = hms.next()?.parse().ok()?;
+    if !(1..=31).contains(&day) || hour > 23 || min > 59 || sec > 60 || year < 1970 {
+        return None;
+    }
+    // Howard Hinnant's civil-to-days algorithm (UTC epoch 1970-01-01 = day 0).
+    let y = year - i64::from(month <= 2);
+    let era = y.div_euclid(400);
+    let yoe = (y - era * 400) as u64;
+    let m = u64::from(month);
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + u64::from(day) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe as i64 - 719_468;
+    if days < 0 {
+        return None;
+    }
+    let secs = (days as u64)
+        .checked_mul(86_400)?
+        .checked_add(hour * 3_600 + min * 60 + sec)?;
+    secs.checked_mul(1000)
+}
+
 /// When each account (of each `<userData>`) was last read, and when it may be read again on its own.
 #[derive(Default)]
 struct Pace {
     last: HashMap<(PathBuf, String), u64>,
     /// A provider's rate limit: binding on every read until then.
     hold_until: HashMap<(PathBuf, String), u64>,
+    /// Jittered exponential backoff deadline after consecutive transient failures (non-forced reads).
+    backoff_until: HashMap<(PathBuf, String), u64>,
     /// Waiting for the person (`Hold::UntilAsked`).
     asked: HashSet<(PathBuf, String)>,
     /// Consecutive transient failure count per account (for exponential backoff, reset on success).
     transient_failures: HashMap<(PathBuf, String), u32>,
 }
 
+type AccountKey = (PathBuf, String);
+type InFlightMap = HashMap<AccountKey, tokio::sync::watch::Receiver<bool>>;
+
 static PACE: LazyLock<Mutex<Pace>> = LazyLock::new(|| Mutex::new(Pace::default()));
-/// One refresh at a time: a second one waits and then finds the accounts just read.
-static RUNNING: LazyLock<tokio::sync::Mutex<()>> = LazyLock::new(|| tokio::sync::Mutex::new(()));
+/// Per-account single-flight table: concurrent refreshes for the same `(user_data, account_id)`
+/// coalesce onto the one in-flight read instead of firing duplicate HTTP/CLI requests.
+static IN_FLIGHT: LazyLock<Mutex<InFlightMap>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+struct InFlightGuard {
+    key: (PathBuf, String),
+    tx: tokio::sync::watch::Sender<bool>,
+}
+
+impl Drop for InFlightGuard {
+    fn drop(&mut self) {
+        let _ = self.tx.send(true);
+        IN_FLIGHT
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(&self.key);
+    }
+}
+
+/// Clears any rate-limit hold, backoff, or `UntilAsked` wait for `account_id` (e.g. after a
+/// successful re-authentication, verification, or live turn).
+pub(crate) fn clear_account_pace(user_data: &Path, account_id: &str) {
+    let key = (user_data.to_path_buf(), account_id.to_owned());
+    let mut pace = pace();
+    pace.hold_until.remove(&key);
+    pace.backoff_until.remove(&key);
+    pace.asked.remove(&key);
+    pace.transient_failures.remove(&key);
+}
 
 fn pace() -> std::sync::MutexGuard<'static, Pace> {
     PACE.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -188,9 +314,66 @@ pub(crate) fn turned_off(user_data: &Path) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// Cheap local-only check (no network, no CLI spawn) for whether an account previously marked
+/// `NeedsAuth` has freshly written, usable credentials on disk from an external CLI sign-in.
+fn external_credentials_refreshed(
+    cli: ProviderCliKind,
+    env: &BTreeMap<String, String>,
+    updated_at_ms: u64,
+    now_ms: u64,
+) -> bool {
+    let mtime_newer = |path: &Path| -> bool {
+        std::fs::symlink_metadata(path)
+            .ok()
+            .filter(|m| m.is_file())
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_millis() as u64)
+            .is_some_and(|mtime| mtime > updated_at_ms)
+    };
+    match cli {
+        ProviderCliKind::ClaudeCode => {
+            let dir = env
+                .get("CLAUDE_CONFIG_DIR")
+                .filter(|d| !d.is_empty())
+                .map(Path::new);
+            let Some(path) = claude_oauth::credentials_file_path(dir) else {
+                return false;
+            };
+            mtime_newer(&path)
+                && claude_oauth::read_raw_file(&path)
+                    .is_some_and(|raw| raw.credentials.usable(now_ms))
+        }
+        ProviderCliKind::Codex => {
+            let dir = env
+                .get("CODEX_HOME")
+                .filter(|d| !d.is_empty())
+                .map(Path::new);
+            let Some(path) = codex_oauth::auth_file_path(dir) else {
+                return false;
+            };
+            mtime_newer(&path)
+                && codex_oauth::read_raw_file(&path).is_some_and(|raw| raw.usable(now_ms))
+        }
+        ProviderCliKind::Antigravity => {
+            let path = env
+                .get("ANTIGRAVITY_GEMINI_DIR")
+                .filter(|d| !d.is_empty())
+                .map(|d| PathBuf::from(d).join(crate::accounts::store::AGY_TOKEN))
+                .or_else(|| {
+                    home_dir().map(|h| h.join(".gemini").join(crate::accounts::store::AGY_TOKEN))
+                });
+            path.as_deref().is_some_and(|p| {
+                mtime_newer(p) && crate::accounts::store::read_agy_token(p).is_some()
+            })
+        }
+        ProviderCliKind::GenericPty => false,
+    }
+}
+
 /// The accounts a refresh reads: enabled, registered CLI accounts of a provider with a usage reader, whose sign-in is
 /// not already known to be gone, unless `signed_out` (the person's refresh, after signing in again: a reading brings
-/// the account back).
+/// the account back) or newer usable credentials appeared on disk from an external CLI sign-in.
 pub(crate) fn targets(
     registry: &AccountRegistry,
     exclude: &[String],
@@ -199,10 +382,10 @@ pub(crate) fn targets(
     let Ok(list) = registry.list() else {
         return Vec::new();
     };
+    let now_ms = crate::clock::now_ms();
     list.accounts
         .into_iter()
         .filter(|account| account.enabled && account.kind == AccountRuntimeKind::ProviderCli)
-        .filter(|account| signed_out || account.status != AccountStatus::NeedsAuth)
         .filter(|account| !exclude.contains(&account.id))
         .filter_map(|account| {
             let BackendId::ProviderCli(cli) = account.backend else {
@@ -216,6 +399,12 @@ pub(crate) fn targets(
             }
             // The environment its sessions get: an isolated account's home, nothing for this computer's sign-in.
             let env = registry.resolve_session(&account.id).ok()?.isolated_env;
+            if !signed_out && account.status == AccountStatus::NeedsAuth {
+                if !external_credentials_refreshed(cli, &env, account.updated_at_ms, now_ms) {
+                    return None;
+                }
+                clear_account_pace(registry.user_data(), &account.id);
+            }
             Some(Target {
                 account_id: account.id,
                 cli,
@@ -237,6 +426,14 @@ fn due(user_data: &Path, target: &Target, force: bool, now: u64) -> bool {
     if pace.asked.contains(&key) {
         // Signed in again and pressed refresh: read now, however recent the failed read was.
         return force;
+    }
+    if !force
+        && pace
+            .backoff_until
+            .get(&key)
+            .is_some_and(|until| *until > now)
+    {
+        return false;
     }
     let every = if force {
         FORCED_EVERY_MS
@@ -265,10 +462,14 @@ fn mark_with_transient(
     let mut pace = pace();
     pace.last.insert(key.clone(), now);
     pace.hold_until.remove(&key);
+    pace.backoff_until.remove(&key);
     pace.asked.remove(&key);
     if transient_failure {
         let count = pace.transient_failures.entry(key.clone()).or_insert(0);
         *count = count.saturating_add(1);
+        let delay = transient_backoff_jittered_ms(*count, account_id, now);
+        pace.backoff_until
+            .insert(key.clone(), now.saturating_add(delay));
     } else {
         pace.transient_failures.remove(&key);
     }
@@ -323,8 +524,9 @@ pub(crate) fn apply(
     }
 }
 
-/// Reads every due account with `read` (each in its own task, all at once) and records what each found. Answers how
-/// many accounts were read.
+/// Reads every due account with `read` (each in its own task, all at once) using per-account
+/// single-flight coalescing: concurrent refreshes for the same account share the in-flight read
+/// instead of triggering duplicate provider calls. Answers how many accounts this call read.
 pub(crate) async fn refresh_with<F, Fut>(
     registry: &AccountRegistry,
     book: &UsageBook,
@@ -335,28 +537,45 @@ where
     F: Fn(Target) -> Fut,
     Fut: Future<Output = Outcome> + Send + 'static,
 {
-    let _one = RUNNING.lock().await;
     let user_data = registry.user_data().to_path_buf();
     let now = crate::clock::now_ms();
     let mut exclude = options.exclude.clone();
     exclude.extend(turned_off(&user_data));
-    let due_targets: Vec<Target> = targets(registry, &exclude, options.force)
-        .into_iter()
-        .filter(|target| due(&user_data, target, options.force, now))
-        .collect();
+    let candidates = targets(registry, &exclude, options.force);
+
     let mut tasks = tokio::task::JoinSet::new();
-    for target in due_targets.iter().cloned() {
-        let reading = read(target.clone());
-        tasks.spawn(async move {
-            let outcome = tokio::time::timeout(READ_BOUND, reading)
-                .await
-                .unwrap_or_else(|_| Outcome::failed("timeout"));
-            (target, outcome)
-        });
+    let mut joined_waiters = Vec::new();
+
+    {
+        let mut inflight = IN_FLIGHT
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        for target in candidates {
+            let key = (user_data.clone(), target.account_id.clone());
+            if let Some(rx) = inflight.get(&key) {
+                // Single-flight coalesce: reuse the active read for this account.
+                joined_waiters.push(rx.clone());
+                continue;
+            }
+            if !due(&user_data, &target, options.force, now) {
+                continue;
+            }
+            let (tx, rx) = tokio::sync::watch::channel(false);
+            inflight.insert(key.clone(), rx);
+            let guard = InFlightGuard { key, tx };
+            let reading = read(target.clone());
+            tasks.spawn(async move {
+                let outcome = tokio::time::timeout(READ_BOUND, reading)
+                    .await
+                    .unwrap_or_else(|_| Outcome::failed("timeout"));
+                (target, outcome, guard)
+            });
+        }
     }
+
     let mut read_count = 0;
     while let Some(joined) = tasks.join_next().await {
-        let Ok((target, outcome)) = joined else {
+        let Ok((target, outcome, guard)) = joined else {
             continue;
         };
         let (hold, transient_failure) = match &outcome {
@@ -369,8 +588,16 @@ where
         let at = crate::clock::now_ms();
         mark_with_transient(&user_data, &target.account_id, at, hold, transient_failure);
         apply(registry, book, &target, outcome, at);
+        // Drop the in-flight guard AFTER pace and UsageBook are updated so coalesced waiters
+        // observe the freshly recorded reading immediately upon waking.
+        drop(guard);
         read_count += 1;
     }
+
+    for mut rx in joined_waiters {
+        let _ = rx.wait_for(|done| *done).await;
+    }
+
     read_count
 }
 
@@ -414,13 +641,21 @@ pub(crate) async fn proxy_for(user_data: &Path, url: &str) -> Option<String> {
     .url
 }
 
-/// A GET of `url` with `headers`, bounded, through the proxy [`proxy_for`] picks. Answers the status and body; the
-/// request's headers never leave this function.
+/// One HTTP JSON answer carrying status, body, and any parsed `Retry-After` hold duration.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct HttpAnswer {
+    pub status: u16,
+    pub body: Vec<u8>,
+    pub retry_after_ms: Option<u64>,
+}
+
+/// A GET of `url` with `headers`, bounded, through the proxy [`proxy_for`] picks. Answers status,
+/// body, and any `Retry-After` duration; the request's headers never leave this function.
 pub(crate) async fn get_json(
     user_data: &Path,
     url: &str,
     headers: &[(&'static str, &str)],
-) -> Result<(u16, Vec<u8>), String> {
+) -> Result<HttpAnswer, String> {
     let proxy = proxy_for(user_data, url).await;
     let request = crate::http::Request {
         url,
@@ -434,7 +669,15 @@ pub(crate) async fn get_json(
     )
     .await
     {
-        Ok(Ok(answer)) => Ok((answer.status, answer.body)),
+        Ok(Ok(answer)) => {
+            let retry_after_ms =
+                parse_retry_after_ms(answer.retry_after.as_deref(), crate::clock::now_ms());
+            Ok(HttpAnswer {
+                status: answer.status,
+                body: answer.body,
+                retry_after_ms,
+            })
+        }
         Ok(Err(failure)) => Err(format!("{failure:?}")),
         Err(_) => Err("timeout".to_owned()),
     }

@@ -710,14 +710,18 @@ impl AgentAdapter for ClaudeCliAdapter {
                 // Serialize OAuth token refresh per account BEFORE spawning `claude` so parallel
                 // workers and the usage poller never race on the single-use rotating `refresh_token`.
                 if !effective_env.contains_key("ANTHROPIC_API_KEY")
-                    && let Some(config_dir) = effective_env
+                    && (effective_env
+                        .get("CLAUDE_CONFIG_DIR")
+                        .is_some_and(|d| !d.is_empty())
+                        || runtime.spec.account_id.is_some())
+                {
+                    let config_dir = effective_env
                         .get("CLAUDE_CONFIG_DIR")
                         .filter(|d| !d.is_empty())
-                {
+                        .map(Path::new);
                     let user_data = crate::accounts::shared_registry().user_data().to_path_buf();
                     if let Err(_code) = crate::usage::active::claude_oauth::preflight_for_cli(
-                        Some(Path::new(config_dir)),
-                        &user_data,
+                        config_dir, &user_data,
                     )
                     .await
                     {
