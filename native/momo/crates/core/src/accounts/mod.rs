@@ -46,28 +46,38 @@ static BY_DIR: LazyLock<RwLock<HashMap<PathBuf, Weak<AccountRegistry>>>> =
 static PROFILE_CONFIGURED: AtomicBool = AtomicBool::new(false);
 
 /// Default `<userData>` directory when `ipc.start` has not yet configured one.
+///
+/// Under `#[cfg(test)]`, always resolves into an isolated per-process temp directory so unit
+/// tests can never read or write the user's real Momo profile.
 pub fn default_user_data_dir() -> PathBuf {
-    #[cfg(windows)]
-    if let Some(appdata) = std::env::var_os("APPDATA").filter(|v| !v.is_empty()) {
-        return PathBuf::from(appdata).join("momo");
+    #[cfg(test)]
+    {
+        std::env::temp_dir().join(format!("momo-test-user-data-{}", std::process::id()))
     }
-    #[cfg(target_os = "macos")]
-    if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
-        return PathBuf::from(home)
-            .join("Library")
-            .join("Application Support")
-            .join("momo");
+    #[cfg(not(test))]
+    {
+        #[cfg(windows)]
+        if let Some(appdata) = std::env::var_os("APPDATA").filter(|v| !v.is_empty()) {
+            return PathBuf::from(appdata).join("momo");
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
+            return PathBuf::from(home)
+                .join("Library")
+                .join("Application Support")
+                .join("momo");
+        }
+        #[cfg(not(any(windows, target_os = "macos")))]
+        if let Some(xdg) = std::env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()) {
+            return PathBuf::from(xdg).join("momo");
+        } else if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
+            return PathBuf::from(home)
+                .join(".local")
+                .join("share")
+                .join("momo");
+        }
+        std::env::temp_dir().join("momo-accounts")
     }
-    #[cfg(not(any(windows, target_os = "macos")))]
-    if let Some(xdg) = std::env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()) {
-        return PathBuf::from(xdg).join("momo");
-    } else if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
-        return PathBuf::from(home)
-            .join(".local")
-            .join("share")
-            .join("momo");
-    }
-    std::env::temp_dir().join("momo-accounts")
 }
 
 /// Returns the shared [`AccountRegistry`] for a specific `<userData>` directory, reusing any live
