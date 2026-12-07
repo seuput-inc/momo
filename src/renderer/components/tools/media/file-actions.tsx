@@ -71,7 +71,7 @@ export async function saveFileCopy(context: Pick<FileActionContext, "path" | "ta
 			action:
 				savedTo && surface !== "web"
 					? {
-							label: t(PLATFORM === "windows" ? "markdown.path.revealExplorer" : "markdown.path.revealFinder"),
+							label: t(revealLabel("local")),
 							run: () => void runNative(t, () => window.omp.fs.revealCopy(savedTo)),
 						}
 					: undefined,
@@ -180,11 +180,13 @@ export function FileActions({
 	name,
 	dir = false,
 	disabled = false,
+	compact = false,
 }: {
 	path: string;
 	name: string;
 	dir?: boolean;
 	disabled?: boolean;
+	compact?: boolean;
 }) {
 	const t = useT();
 	const tabId = useRuntimeTabId();
@@ -192,6 +194,7 @@ export function FileActions({
 	if (disabled) return null;
 	const primary = primaryFileAction({ path, dir, tabId, surface, t });
 	const PrimaryIcon = primary?.icon;
+	const buttonSize = compact ? "inline" : "sm";
 	return (
 		<span className="omp-file-card-actions">
 			{primary && PrimaryIcon ? (
@@ -203,7 +206,7 @@ export function FileActions({
 						event.stopPropagation();
 						primary.run();
 					}}
-					size="sm"
+					size={buttonSize}
 				/>
 			) : null}
 			<MenuButton
@@ -211,7 +214,7 @@ export function FileActions({
 				icon={<MoreHorizontal />}
 				items={fileActionItems({ path, dir, tabId, surface, t })}
 				label={t("fileCard.actions", { name })}
-				size="sm"
+				size={buttonSize}
 				variant="ghost"
 			/>
 		</span>

@@ -1,12 +1,4 @@
-/**
- * Review notes on screen (`stores/review-notes.ts`): the editor a note is written in, a note's card, and the notes
- * shelf of the Changes view (Orca's `source-control/notes/notes-shelf.tsx` and `diff-comments-list.tsx`, MIT: the
- * session's notes by file, each with its place, copy and delete; Send to an agent, copy all, clear all).
- *
- * Send hands every note, as one message (`lib/review-notes.ts`), to the composer of the session the person picks (this
- * one, another open one, a new one in this folder; `lib/composer-handoff.ts`), ahead of its draft and unsent; the notes
- * that left are removed, as Orca removes delivered notes. Clear asks first.
- */
+/** Review notes UI (`stores/review-notes.ts`): note editor, note card, send menu, and Changes notes shelf. */
 import { MessageSquareText, MoreHorizontal, Pencil, Send, Trash2 } from "lucide-react";
 import { type ReactNode, useMemo, useState } from "react";
 import { handToComposer } from "../../../lib/composer-handoff";
@@ -29,22 +21,20 @@ import {
 	MenuButton,
 	TextArea,
 } from "../../common";
-import { composerTargetItems, useOtherSessionTargets } from "./composer-targets";
+import { useComposerTargetItems } from "./composer-targets";
 
-/** The panel's session and its notes key; null owner while the panel has no tab. */
-export function useNotesOwner(): { tabId: string | null; owner: string | null } {
-	const tabId = useRuntimeTabId();
+export function useNotesOwner(explicitTabId?: string | null): { tabId: string | null; owner: string | null } {
+	const runtimeTabId = useRuntimeTabId();
+	const tabId = explicitTabId === undefined ? runtimeTabId : explicitTabId;
 	const tab = useTabsStore(state => state.tabs.find(entry => entry.id === tabId));
 	return { tabId, owner: tab ? notesOwner(tab) : null };
 }
 
-/** The session's notes, oldest first. */
 export function useSessionNotes(owner: string | null): ReviewNote[] {
 	const notes = useReviewNotesStore(state => state.notes);
 	return useMemo(() => (owner ? notesOf(notes, owner) : []), [notes, owner]);
 }
 
-/** A note being written: Save (⌘/Ctrl+Enter) keeps it, Cancel (Esc) drops it; an empty note cannot be saved. */
 export function NoteEditor({
 	initial = "",
 	label,
@@ -54,20 +44,15 @@ export function NoteEditor({
 	onChange,
 }: {
 	initial?: string;
-	/** Where the note goes, for its field's name ("Note on lines 3-5"). */
 	label: string;
-	/** What the note is on (a quoted passage), shown above the field. */
 	context?: ReactNode;
 	onSave: (body: string) => void;
 	onCancel: () => void;
-	/** Each edit of the text, for an owner that keeps the draft while this editor unmounts (a scrolled-away row). */
 	onChange?: (body: string) => void;
 }) {
 	const t = useT();
 	const [body, setBody] = useState(initial);
-	const save = () => {
-		if (body.trim()) onSave(body.trim());
-	};
+	const save = () => body.trim() && onSave(body.trim());
 	return (
 		<div className="flex flex-col gap-2 p-2" data-note-editor>
 			{context}
@@ -106,7 +91,6 @@ export function NoteEditor({
 	);
 }
 
-/** A saved note: its place, its text, Edit and Delete. `onOpen` shows where it sits. */
 export function NoteCard({ note, onOpen, compact }: { note: ReviewNote; onOpen?: () => void; compact?: boolean }) {
 	const t = useT();
 	const [editing, setEditing] = useState(false);
@@ -165,12 +149,9 @@ export function NoteCard({ note, onOpen, compact }: { note: ReviewNote; onOpen?:
 	);
 }
 
-/** The place a group of notes is shown under: the file's path, or the Preview page's title. */
-function groupKey(note: ReviewNote): string {
-	return note.anchor.kind === "preview" ? `preview:${note.anchor.page}` : `file:${note.anchor.path}`;
-}
+const groupKey = (note: ReviewNote): string =>
+	note.anchor.kind === "preview" ? `preview:${note.anchor.page}` : `file:${note.anchor.path}`;
 
-/** Send every note of `notes` to a session the menu offers, then drop them. */
 export function NotesSendMenu({
 	notes,
 	tabId,
@@ -178,15 +159,12 @@ export function NotesSendMenu({
 }: {
 	notes: readonly ReviewNote[];
 	tabId: string | null;
-	/** The trigger's text; an icon alone when absent. */
 	label?: string;
 }) {
 	const t = useT();
-	const others = useOtherSessionTargets(tabId);
-	const items = composerTargetItems(t, tabId, others, target => {
-		const message = reviewNotesMessage(t, notes);
+	const items = useComposerTargetItems(tabId, target => {
 		const ids = notes.map(note => note.id);
-		void handToComposer(target, { ...message, mode: "prepend" })
+		void handToComposer(target, { ...reviewNotesMessage(t, notes), mode: "prepend" })
 			.then(handed => {
 				if (!handed) return;
 				useReviewNotesStore.getState().remove(ids);
@@ -194,19 +172,20 @@ export function NotesSendMenu({
 			})
 			.catch(() => toast({ variant: "error", message: t("composerTarget.failed") }));
 	});
-	return label ? (
-		<MenuButton disabled={notes.length === 0} items={items} label={t("reviewNotes.send")} size="sm" variant="primary">
+	return (
+		<MenuButton
+			disabled={notes.length === 0}
+			icon={label ? undefined : <Send />}
+			items={items}
+			label={t("reviewNotes.send")}
+			size="sm"
+			variant={label ? "primary" : undefined}
+		>
 			{label}
 		</MenuButton>
-	) : (
-		<MenuButton disabled={notes.length === 0} icon={<Send />} items={items} label={t("reviewNotes.send")} size="sm" />
 	);
 }
 
-/**
- * The session's notes at the top of the Changes view: a count that folds the list open, Send, Copy all and a menu
- * with Clear all. Nothing shows while the session has no note. `onOpen` shows a Changes note's file.
- */
 export function NotesShelf({ onOpen }: { onOpen?: (note: ReviewNote) => void }) {
 	const t = useT();
 	const { tabId, owner } = useNotesOwner();
@@ -215,24 +194,26 @@ export function NotesShelf({ onOpen }: { onOpen?: (note: ReviewNote) => void }) 
 	const [clearing, setClearing] = useState(false);
 	const groups = useMemo(() => {
 		const byPlace = new Map<string, ReviewNote[]>();
-		for (const note of notes) byPlace.set(groupKey(note), [...(byPlace.get(groupKey(note)) ?? []), note]);
+		for (const note of notes) {
+			const key = groupKey(note);
+			byPlace.set(key, [...(byPlace.get(key) ?? []), note]);
+		}
 		return [...byPlace.values()];
 	}, [notes]);
 	if (notes.length === 0) return null;
-	const message = reviewNotesMessage(t, notes);
 	return (
 		<section aria-label={t("reviewNotes.title")} className="border-b border-(--sc-line)" data-notes-shelf>
 			<div className="flex min-w-0 items-center gap-1 px-3 py-1">
 				<DisclosureButton
 					className="flex min-w-0 flex-1 items-center gap-1.5 text-left text-sc-xs text-(--sc-text-muted)"
-					onToggle={() => setOpen(value => !value)}
+					onToggle={() => setOpen(v => !v)}
 					open={open}
 				>
 					<span>{t("reviewNotes.title")}</span>
 					<Badge size="xs">{notes.length}</Badge>
 				</DisclosureButton>
 				<NotesSendMenu label={t("reviewNotes.send")} notes={notes} tabId={tabId} />
-				<CopyButton label={t("reviewNotes.copyAll")} text={message.text} />
+				<CopyButton label={t("reviewNotes.copyAll")} text={reviewNotesMessage(t, notes).text} />
 				<MenuButton
 					icon={<MoreHorizontal />}
 					items={[
@@ -251,9 +232,9 @@ export function NotesShelf({ onOpen }: { onOpen?: (note: ReviewNote) => void }) 
 			<Collapse open={open}>
 				<div className="flex max-h-72 flex-col gap-2 overflow-y-auto px-3 pb-2" data-notes-list>
 					{groups.map(group => {
-						const [first] = group;
+						const first = group[0];
 						if (!first) return null;
-						const anchor = first.anchor;
+						const { anchor } = first;
 						return (
 							<div key={groupKey(first)}>
 								<p

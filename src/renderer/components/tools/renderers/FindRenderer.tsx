@@ -10,6 +10,17 @@ import {
 } from "../../../lib/preview";
 import { PathLink } from "../media/PathLink";
 import type { ToolRendererProps } from "../ToolCard";
+import { ToolPreBox, ToolSurface } from "./ToolTextPreview";
+import {
+	asNumber,
+	asRecord,
+	asString,
+	asStringArray,
+	effectiveResult,
+	ToolErrorBox,
+	ToolHeader,
+	ToolMutedNote,
+} from "./tool-frame";
 
 /** Display projection of pi-coding-agent tools/details/find.ts's FindToolDetails, not grep's wire format. */
 interface FindRange {
@@ -65,39 +76,26 @@ function hitPath(rel: string, cwd: unknown): string {
 }
 
 /** Semantic search: ranked files and verified passages, plus text-only phase updates. */
-export function FindRenderer({
-	args,
-	result,
-	isError,
-	isPartial,
-	partialResult,
-	interrupted,
-	livePreview,
-}: ToolRendererProps) {
+export function FindRenderer(props: ToolRendererProps) {
+	const { args, result, isError, isPartial, interrupted, livePreview } = props;
 	const t = useT();
-	const effective = isPartial ? partialResult : result;
+	const effective = effectiveResult(props);
 	const details = resultDetails(effective);
-	const query = typeof details?.query === "string" ? details.query : typeof args.query === "string" ? args.query : "";
-	const scope =
-		typeof details?.scopePath === "string" ? details.scopePath : typeof args.path === "string" ? args.path : "";
-	const rawKeywords = details?.keywords ?? args.grep_keywords;
-	const keywords = Array.isArray(rawKeywords)
-		? rawKeywords.filter((value): value is string => typeof value === "string")
-		: [];
-	const stats =
-		details?.stats && typeof details.stats === "object" ? (details.stats as Record<string, unknown>) : undefined;
-	const failed = Boolean(
-		isError || (effective && typeof effective === "object" && "isError" in effective && effective.isError),
-	);
+	const query = asString(details?.query) ?? asString(args.query) ?? "";
+	const scope = asString(details?.scopePath) ?? asString(args.path) ?? "";
+	const keywords = asStringArray(details?.keywords ?? args.grep_keywords);
+	const stats = asRecord(details?.stats);
+	const failed = Boolean(isError || asRecord(effective)?.isError);
 	// `result == null` alone is not liveness: an interrupted call never gets one.
 	const pending = !failed && !interrupted && (isPartial || result == null);
 	const structured = Array.isArray(details?.hits);
 	const hits = structured
 		? (details.hits as unknown[]).filter(isHit).sort((a, b) => b.contentScore - a.contentScore)
 		: [];
-	const failures = Array.isArray(stats?.failures)
-		? stats.failures.filter((value): value is string => typeof value === "string")
-		: [];
+	const failures = asStringArray(stats?.failures);
+	const filesRead = asNumber(stats?.filesRead);
+	const threshold = asNumber(details?.threshold);
+	const errorCount = asNumber(stats?.errors);
 
 	// One shared row AND character budget for the whole hit list, not per file.
 	let rows = GREP_PREVIEW_MATCHES;
@@ -132,10 +130,10 @@ export function FindRenderer({
 	return (
 		<div className={livePreview ? "omp-tool-results flex min-w-0 flex-col gap-1.5" : "flex min-w-0 flex-col gap-1.5"}>
 			{!livePreview && (
-				<div className="flex min-w-0 items-center gap-1.5 font-mono text-omp-sm">
-					<Search className="size-(--sc-icon-sm) shrink-0 text-[var(--sc-text-subtle)]" />
-					<span className="min-w-0 flex-1 truncate text-[var(--sc-accent)]">{previewText(query, 1)}</span>
-					<span className="shrink-0 text-omp-xs text-[var(--sc-text-subtle)]">
+				<ToolHeader className="min-w-0">
+					<Search className="size-(--sc-icon-sm) shrink-0 text-(--sc-text-subtle)" />
+					<span className="min-w-0 flex-1 truncate text-(--sc-accent)">{previewText(query, 1)}</span>
+					<span className="shrink-0 text-omp-xs text-(--sc-text-subtle)">
 						{failed
 							? t("tools.find.failed")
 							: pending
@@ -144,112 +142,99 @@ export function FindRenderer({
 									? t("tools.find.hits", { count: hits.length })
 									: ""}
 					</span>
-				</div>
+				</ToolHeader>
 			)}
 			{!livePreview && scope && (
-				<div className="truncate font-mono text-omp-xs text-[var(--sc-text-subtle)]">
+				<div className="truncate font-mono text-omp-xs text-(--sc-text-subtle)">
 					{t("tools.grep.scope", { scope: shortenPath(previewText(scope, 1)) })}
 				</div>
 			)}
 			{!livePreview && keywords.length > 0 && (
-				<div className="truncate font-mono text-omp-xs text-[var(--sc-text-subtle)]">
+				<div className="truncate font-mono text-omp-xs text-(--sc-text-subtle)">
 					{t("tools.find.keywords", { keywords: previewText(keywords.join(", "), 1) })}
 				</div>
 			)}
 			{!pending && !failed && structured && (
 				<>
 					{!livePreview && (
-						<div className="flex flex-wrap gap-2 text-omp-xs text-[var(--sc-text-subtle)]">
-							{typeof stats?.filesRead === "number" && (
-								<span>{t("tools.find.filesRead", { count: stats.filesRead })}</span>
-							)}
-							{typeof details?.threshold === "number" && (
-								<span>{t("tools.find.threshold", { score: details.threshold.toFixed(2) })}</span>
+						<div className="flex flex-wrap gap-2 text-omp-xs text-(--sc-text-subtle)">
+							{filesRead !== undefined && <span>{t("tools.find.filesRead", { count: filesRead })}</span>}
+							{threshold !== undefined && (
+								<span>{t("tools.find.threshold", { score: threshold.toFixed(2) })}</span>
 							)}
 						</div>
 					)}
 					{hits.length === 0 ? (
-						<div className="text-omp-sm italic text-[var(--sc-text-subtle)]">{t("tools.find.empty")}</div>
+						<ToolMutedNote>{t("tools.find.empty")}</ToolMutedNote>
 					) : (
-						<ol
-							className={cx(
-								"rounded bg-[var(--sc-surface-elevated)] px-2 py-1 font-mono text-omp-sm",
-								PREVIEW_SCROLL_MD,
-							)}
-						>
-							{shown.map(({ hit, label, ranges }, index) => (
-								<li key={index} className="py-1">
-									<div className="flex items-center gap-2">
-										<span className="shrink-0 tabular-nums text-[var(--sc-text-subtle)]">{index + 1}.</span>
-										<span
-											title={t("tools.find.relevance")}
-											className="shrink-0 tabular-nums text-[var(--sc-accent)]"
-										>
-											{hit.contentScore.toFixed(2)}
-										</span>
-										<PathLink
-											path={hitPath(hit.rel, details?.cwd)}
-											className="truncate text-[var(--sc-status-path)]"
-										>
-											{label}
-										</PathLink>
-									</div>
-									{!livePreview && Number.isFinite(hit.linesSeen) && (
-										<div className="text-omp-xs text-[var(--sc-text-subtle)]">
-											{t(hit.truncated ? "tools.find.partialCoverage" : "tools.find.coverage", {
-												count: hit.linesSeen,
-											})}
-										</div>
-									)}
-									{ranges.map((range, rangeIndex) => (
-										<div key={rangeIndex} className="flex min-w-0 gap-2 pl-4">
-											<PathLink
-												path={hitPath(hit.rel, details?.cwd)}
-												className="shrink-0 text-[var(--sc-status-path)]"
-											>
-												:{range.start}
-												{range.end !== range.start ? `–${range.end}` : ""}
-											</PathLink>
+						<ToolSurface className={PREVIEW_SCROLL_MD}>
+							<ol>
+								{shown.map(({ hit, label, ranges }, index) => (
+									<li key={index} className="py-1">
+										<div className="flex items-center gap-2">
+											<span className="shrink-0 tabular-nums text-(--sc-text-subtle)">{index + 1}.</span>
 											<span
 												title={t("tools.find.relevance")}
-												className="shrink-0 tabular-nums text-[var(--sc-text-subtle)]"
+												className="shrink-0 tabular-nums text-(--sc-accent)"
 											>
-												{range.p.toFixed(2)}
+												{hit.contentScore.toFixed(2)}
 											</span>
-											<span className="min-w-0 truncate whitespace-pre text-[var(--sc-tool-output)]">
-												{range.snippet}
-											</span>
+											<PathLink
+												path={hitPath(hit.rel, details?.cwd)}
+												className="truncate text-(--sc-status-path)"
+											>
+												{label}
+											</PathLink>
 										</div>
-									))}
-								</li>
-							))}
-						</ol>
+										{!livePreview && Number.isFinite(hit.linesSeen) && (
+											<div className="text-omp-xs text-(--sc-text-subtle)">
+												{t(hit.truncated ? "tools.find.partialCoverage" : "tools.find.coverage", {
+													count: hit.linesSeen,
+												})}
+											</div>
+										)}
+										{ranges.map((range, rangeIndex) => (
+											<div key={rangeIndex} className="flex min-w-0 gap-2 pl-4">
+												<PathLink
+													path={hitPath(hit.rel, details?.cwd)}
+													className="shrink-0 text-(--sc-status-path)"
+												>
+													:{range.start}
+													{range.end !== range.start ? `–${range.end}` : ""}
+												</PathLink>
+												<span
+													title={t("tools.find.relevance")}
+													className="shrink-0 tabular-nums text-(--sc-text-subtle)"
+												>
+													{range.p.toFixed(2)}
+												</span>
+												<span className="min-w-0 truncate whitespace-pre text-(--sc-tool-output)">
+													{range.snippet}
+												</span>
+											</div>
+										))}
+									</li>
+								))}
+							</ol>
+						</ToolSurface>
 					)}
 					{clipped && (
-						<div className="text-omp-xs text-[var(--sc-text-subtle)]">{t("tools.find.previewTruncated")}</div>
+						<div className="text-omp-xs text-(--sc-text-subtle)">{t("tools.find.previewTruncated")}</div>
 					)}
 				</>
 			)}
-			{(pending || failed || !structured) && text && (
-				<pre
-					className={cx(
-						"whitespace-pre-wrap break-words rounded px-2 py-1 font-mono text-omp-sm",
-						failed
-							? "bg-[var(--sc-tool-error-bg)] text-[var(--sc-danger)]"
-							: "bg-[var(--sc-surface-elevated)] text-[var(--sc-tool-output)]",
-						PREVIEW_SCROLL_SM,
-					)}
-				>
-					{text}
-				</pre>
-			)}
+			{(pending || failed || !structured) &&
+				text &&
+				(failed ? (
+					<ToolErrorBox className={cx("break-words py-1 text-omp-sm", PREVIEW_SCROLL_SM)}>{text}</ToolErrorBox>
+				) : (
+					<ToolPreBox className={cx("break-words py-1", PREVIEW_SCROLL_SM)} text={text} />
+				))}
 			{!pending && !failed && !structured && !text && (
-				<div className="text-omp-sm text-[var(--sc-text-subtle)]">{t("tools.find.noResult")}</div>
+				<div className="text-omp-sm text-(--sc-text-subtle)">{t("tools.find.noResult")}</div>
 			)}
-			{!pending && !failed && typeof stats?.errors === "number" && stats.errors > 0 && (
-				<div className="text-omp-xs text-[var(--sc-warning)]">
-					{t("tools.find.errors", { count: stats.errors })}
-				</div>
+			{!pending && !failed && errorCount !== undefined && errorCount > 0 && (
+				<div className="text-omp-xs text-(--sc-warning)">{t("tools.find.errors", { count: errorCount })}</div>
 			)}
 			{!pending && !failed && failures.length > 0 && (
 				<pre

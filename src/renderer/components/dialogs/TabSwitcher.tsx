@@ -1,9 +1,4 @@
-/**
- * ⌃⇥ tab switcher: while ⌃ is held, the open tabs most recent first, with the
- * previous one picked (⌃⇧⇥ picks the oldest). Each further ⇥ (⇧⇥ back, or the
- * arrows) moves the pick; releasing ⌃ or Enter switches to it, Esc leaves the
- * focus where it was. A quick ⌃⇥ tap therefore flips between the last two tabs.
- */
+/** ⌃⇥ MRU tab switcher overlay; releasing ⌃ or pressing Enter focuses the chosen tab. */
 
 import { useEffect, useId, useState } from "react";
 import { create } from "zustand";
@@ -15,13 +10,9 @@ import { focusSessionTab, tabChipParts, useTabsStore } from "../../stores/tabs";
 import { useUiStore } from "../../stores/ui";
 import { Modal, OptionRow, SessionTitle } from "../common";
 
-/** Which way the opening press moved: ⌃⇥ (1) or ⌃⇧⇥ (-1). */
 export const useTabSwitcherStore = create<{ step: 1 | -1 }>()(() => ({ step: 1 }));
-
-/** The pick an opening starts on: the previous tab (⌃⇥) or the oldest (⌃⇧⇥). */
-function initialPick(count: number, step: 1 | -1): number {
-	return step > 0 ? Math.min(1, count - 1) : count - 1;
-}
+const initialPick = (count: number, step: 1 | -1) => (step > 0 ? Math.min(1, count - 1) : count - 1);
+const closeTabSwitcher = () => useUiStore.setState({ tabSwitcherOpen: false });
 
 export function TabSwitcher() {
 	const t = useT();
@@ -31,8 +22,6 @@ export function TabSwitcher() {
 	const listedRowOf = useTabListRows();
 	const mru = useTabHistoryStore(state => state.mru);
 	const ordered = mru.flatMap(id => tabs.find(tab => tab.id === id) ?? []);
-	// Null until ⇥ or an arrow moves the pick: the opening's own pick is derived,
-	// so the overlay's first frame already marks it.
 	const [moved, setMoved] = useState<number | null>(null);
 	const index = moved ?? initialPick(ordered.length, step);
 	const listId = useId();
@@ -42,15 +31,12 @@ export function TabSwitcher() {
 	}, [open]);
 
 	useEffect(() => {
-		const close = () => useUiStore.setState({ tabSwitcherOpen: false });
 		const commit = () => {
 			if (!useUiStore.getState().tabSwitcherOpen) return;
 			const target = document.querySelector<HTMLElement>(`#${CSS.escape(listId)} [aria-selected="true"]`);
-			close();
-			// A quick tap releases ⌃ before the overlay renders (nothing moved yet):
-			// the opening's pick, from the same most-recent order.
-			const { tabs } = useTabsStore.getState();
-			const order = useTabHistoryStore.getState().mru.filter(id => tabs.some(tab => tab.id === id));
+			closeTabSwitcher();
+			const { tabs: liveTabs } = useTabsStore.getState();
+			const order = useTabHistoryStore.getState().mru.filter(id => liveTabs.some(tab => tab.id === id));
 			const tabId = target?.dataset.tabId ?? order[initialPick(order.length, useTabSwitcherStore.getState().step)];
 			if (tabId) void focusSessionTab(tabId);
 		};
@@ -67,14 +53,12 @@ export function TabSwitcher() {
 				);
 			};
 			if (event.key === "Tab") move(event.shiftKey ? -1 : 1);
-			else if (event.key === "ArrowDown") move(1);
-			else if (event.key === "ArrowUp") move(-1);
+			else if (event.key === "ArrowDown" || event.key === "ArrowUp") move(event.key === "ArrowDown" ? 1 : -1);
 			else if (event.key === "Enter" && !isImeKeyEvent(event)) {
 				event.preventDefault();
 				commit();
 			}
 		};
-		// Installed for the window's life: a quick tap can release ⌃ before the overlay paints.
 		const onKeyUp = (event: KeyboardEvent) => {
 			if (event.key === "Control") commit();
 		};
@@ -91,7 +75,7 @@ export function TabSwitcher() {
 			ariaLabel={t("tabSwitcher.title")}
 			bodyClassName="p-1.5"
 			chromeless
-			onClose={() => useUiStore.setState({ tabSwitcherOpen: false })}
+			onClose={closeTabSwitcher}
 			open={open}
 			placement="top"
 			size="sm"
@@ -100,14 +84,14 @@ export function TabSwitcher() {
 				{ordered.map((tab, position) => (
 					<OptionRow
 						active={position === index}
-						size="sm"
 						data-tab-id={tab.id}
 						key={tab.id}
 						onClick={() => {
-							useUiStore.setState({ tabSwitcherOpen: false });
+							closeTabSwitcher();
 							void focusSessionTab(tab.id);
 						}}
 						onMouseEnter={() => setMoved(position)}
+						size="sm"
 					>
 						<SessionTitle
 							className="flex-1 text-sc-md text-(--sc-text)"

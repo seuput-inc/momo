@@ -1,16 +1,7 @@
 /**
- * Extension UI dispatcher: renders the oldest pending extension_ui_request
- * as a non-modal card docked above the composer (select / confirm / input /
- * editor / open_url; ask through prompt/QuestionCard), routes tool-approval selects to ApprovalCard,
- * turns `notify` into a toast, and enforces request timeouts with a visible
- * countdown. Stock answers one dialog at a time; the rest wait in the queue
- * and the card says how many follow.
- *
- * `setStatus` / `setWidget` / `setTitle` are captured by the extension-ui
- * store: widgets render above or under the input box by their placement,
- * status texts as one line under it (where stock's TUI status line sits), and
- * the title per tab through the window title. `set_editor_text` / `cancel`
- * are consumed here or by the store and never render.
+ * Extension UI dispatcher: renders the oldest pending extension_ui_request as a
+ * docked prompt card above the composer, turns `notify` into a toast, enforces
+ * timeouts, and renders extension widgets and status lines.
  */
 
 import {
@@ -21,7 +12,15 @@ import {
 	SquarePen,
 	TextCursorInput,
 } from "lucide-react";
-import { Fragment, type KeyboardEvent as ReactKeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
+import {
+	Fragment,
+	type KeyboardEvent as ReactKeyboardEvent,
+	type ReactNode,
+	useEffect,
+	useMemo,
+	useRef,
+	useState,
+} from "react";
 import { createPortal } from "react-dom";
 import { OAUTH_PASTE_PROMPT } from "../../../../resources/gui-bridge/extensions/oauth-contracts";
 import { a2uiMarkerToolCallId } from "../../../../resources/gui-bridge/modes/a2ui-contracts";
@@ -46,273 +45,177 @@ import { isLiveAutopilot, useAutopilotStore } from "../../stores/autopilot";
 import { isApprovalRequest, openUrlTarget, useExtensionUiStore } from "../../stores/extension-ui";
 import { useFocusedTabDevice } from "../../stores/remote";
 import { useRuntimeTabId, useTabCommand } from "../../stores/session-runtime-context";
-import { useTabsStore } from "../../stores/tabs";
 import { toast } from "../../stores/toast";
 import { approvalHeldBack } from "../autopilot/autopilot-view";
 import { Button, Card, ChoiceList, Input, Kbd, TextArea } from "../common";
 import { A2uiWaitingRow } from "../tools";
 import { ApprovalCard } from "./prompt/ApprovalCard";
 import { useAskDock, useBelowEditorDock } from "./prompt/ask-dock";
-import { PromptCard, PromptQueueContext, TimeoutFooter } from "./prompt/PromptCard";
+import { PromptCard, PromptQueueContext, splitTitle, TimeoutFooter, useActiveTabFocus } from "./prompt/PromptCard";
 import { type FormProblem, QuestionCard } from "./prompt/QuestionCard";
-import { splitTitle } from "./prompt/split-title";
 
-/** Requests handled elsewhere (store/router) — never rendered as dialogs. */
 const NON_DIALOG_METHODS = new Set(["notify", "setStatus", "setWidget", "setTitle", "set_editor_text", "cancel"]);
+const TIMED_METHODS = new Set(["select", "confirm", "input", "ask", "form"]);
 
-/** A request the person answers on a card (not a notice, a widget or an editor fill). */
-export function isDialogRequest(request: Pick<ExtensionUIRequest, "method">): boolean {
-	return !NON_DIALOG_METHODS.has(request.method);
+export const isDialogRequest = (request: Pick<ExtensionUIRequest, "method">) => !NON_DIALOG_METHODS.has(request.method);
+
+function PromptBody({ text, secondary }: { text?: string; secondary?: boolean }) {
+	if (!text) return null;
+	return (
+		<p
+			className={cx(
+				"mb-2 text-sc-sm break-words whitespace-pre-wrap",
+				secondary ? "leading-(--sc-leading-normal) text-(--sc-text-secondary)" : "text-(--sc-text-muted)",
+			)}
+		>
+			{text}
+		</p>
+	);
 }
 
-function WidgetPanel({ name, lines }: { name: string; lines: string[] }) {
+function PromptCancelFooter(p: {
+	remaining?: number | null;
+	leading?: ReactNode;
+	onCancel: () => void;
+	onSubmit?: () => void;
+}) {
+	const t = useT();
 	return (
-		<div
-			aria-label={name}
-			className="pointer-events-auto rounded-(--sc-radius-lg) border border-(--sc-line) bg-(--sc-surface-popover) px-3 py-2 shadow-(--sc-shadow-md)"
-			role="region"
-		>
-			<div className="mb-1 text-sc-xs font-medium text-(--sc-text-muted)">{name}</div>
-			{lines.map((line, index) => (
+		<>
+			{p.leading}
+			{p.remaining !== undefined && <TimeoutFooter remaining={p.remaining} />}
+			<div className="ml-auto flex gap-2">
+				<Button onClick={p.onCancel} size="sm" variant="ghost">
+					{t("common.cancel")}
+				</Button>
+				{p.onSubmit && (
+					<Button onClick={p.onSubmit} size="sm" variant="primary">
+						{t("extDialog.submit")}
+					</Button>
+				)}
+			</div>
+		</>
+	);
+}
+
+function WidgetList({ widgets, className }: { widgets: Array<[string, string[]]>; className: string }) {
+	if (widgets.length === 0) return null;
+	return (
+		<div className={className}>
+			{widgets.map(([name, lines]) => (
 				<div
-					className="font-mono text-sc-xs leading-snug break-words whitespace-pre-wrap text-(--sc-text)"
-					key={index}
+					aria-label={name}
+					className="pointer-events-auto rounded-(--sc-radius-lg) border border-(--sc-line) bg-(--sc-surface-popover) px-3 py-2 shadow-(--sc-shadow-md)"
+					key={name}
+					role="region"
 				>
-					{line === "" ? "\u00A0" : <AnsiText text={line} />}
+					<div className="mb-1 text-sc-xs font-medium text-(--sc-text-muted)">{name}</div>
+					{lines.map((line, i) => (
+						<div
+							className="font-mono text-sc-xs leading-snug break-words whitespace-pre-wrap text-(--sc-text)"
+							key={i}
+						>
+							{line === "" ? "\u00A0" : <AnsiText text={line} />}
+						</div>
+					))}
 				</div>
 			))}
 		</div>
 	);
 }
 
-/**
- * Stock's status line (pi-coding-agent modes/view-model/status-line `hookStatuses`): every `setStatus`
- * text, ordered by key, on one row joined by dots, with runs of whitespace
- * collapsed like stock's `sanitizeStatusText`. SGR colors stay (AnsiText).
- */
-function ExtensionStatusLine({ statuses }: { statuses: Record<string, string> }) {
-	const t = useT();
-	const texts = Object.keys(statuses)
-		.sort((a, b) => a.localeCompare(b))
-		.map(key => (statuses[key] ?? "").replace(/\s+/g, " ").trim())
-		.filter(text => text !== "");
-	if (texts.length === 0) return null;
-	return (
-		<div
-			aria-label={t("extDialog.status")}
-			className="flex min-w-0 items-center gap-1.5 overflow-hidden px-3 pt-1.5 text-sc-xs whitespace-nowrap text-(--sc-text-muted)"
-			data-extension-status
-			role="group"
-		>
-			{texts.map((text, index) => (
-				<Fragment key={index}>
-					{index > 0 && (
-						<span aria-hidden className="text-(--sc-text-subtle)">
-							·
-						</span>
-					)}
-					<span className="min-w-0 truncate">
-						<AnsiText text={text} />
-					</span>
-				</Fragment>
-			))}
-		</div>
-	);
-}
-
-/**
- * Extension-pushed widgets and status texts, where stock's TUI draws them:
- * above-editor widgets in the dock above the composer, below-editor widgets
- * and the status line under the input box. The `next-prompt` widget is the
- * composer's placeholder (InputArea), not a panel. Without a mounted composer
- * (Settings open) widgets float at the bottom and the status line waits.
- */
 function ExtensionSurfaces() {
+	const t = useT();
 	const above = useAskDock();
 	const below = useBelowEditorDock();
-	const widgetPanels = useExtensionUiStore(state => state.widgetPanels);
-	const placements = useExtensionUiStore(state => state.widgetPlacements);
-	const statuses = useExtensionUiStore(state => state.statusWidgets);
+	const widgetPanels = useExtensionUiStore(s => s.widgetPanels);
+	const placements = useExtensionUiStore(s => s.widgetPlacements);
+	const statuses = useExtensionUiStore(s => s.statusWidgets);
 	const widgets = Object.entries(widgetPanels).filter(([key]) => key !== NEXT_PROMPT_WIDGET);
 	const belowWidgets = below ? widgets.filter(([key]) => placements[key] === "belowEditor") : [];
 	const aboveWidgets = below ? widgets.filter(([key]) => placements[key] !== "belowEditor") : widgets;
-	const aboveSurface =
-		aboveWidgets.length === 0 ? null : (
-			<div
-				className={cx(
-					"pointer-events-none flex max-h-[40vh] flex-col gap-1.5 overflow-y-auto",
-					above ? "mb-2" : "omp-widget-float fixed bottom-9 left-1/2 z-40 w-[min(560px,92vw)] -translate-x-1/2",
-				)}
-			>
-				{aboveWidgets.map(([key, lines]) => (
-					<WidgetPanel key={key} lines={lines} name={key} />
-				))}
-			</div>
-		);
-	const belowSurface = below
-		? createPortal(
-				<>
-					{belowWidgets.length > 0 && (
-						<div className="mt-2 flex max-h-[30vh] flex-col gap-1.5 overflow-y-auto">
-							{belowWidgets.map(([key, lines]) => (
-								<WidgetPanel key={key} lines={lines} name={key} />
-							))}
-						</div>
-					)}
-					<ExtensionStatusLine statuses={statuses} />
-				</>,
-				below,
-			)
-		: null;
+	const statusTexts = Object.keys(statuses)
+		.sort((a, b) => a.localeCompare(b))
+		.map(key => (statuses[key] ?? "").replace(/\s+/g, " ").trim())
+		.filter(Boolean);
+	const aboveSurface = (
+		<WidgetList
+			className={cx(
+				"pointer-events-none flex max-h-[40vh] flex-col gap-1.5 overflow-y-auto",
+				above ? "mb-2" : "omp-widget-float fixed bottom-9 left-1/2 z-40 w-[min(560px,92vw)] -translate-x-1/2",
+			)}
+			widgets={aboveWidgets}
+		/>
+	);
 	return (
 		<>
-			{aboveSurface && above ? createPortal(aboveSurface, above) : aboveSurface}
-			{belowSurface}
+			{aboveWidgets.length > 0 && (above ? createPortal(aboveSurface, above) : aboveSurface)}
+			{below &&
+				createPortal(
+					<>
+						<WidgetList
+							className="mt-2 flex max-h-[30vh] flex-col gap-1.5 overflow-y-auto"
+							widgets={belowWidgets}
+						/>
+						{statusTexts.length > 0 && (
+							<div
+								aria-label={t("extDialog.status")}
+								className="flex min-w-0 items-center gap-1.5 overflow-hidden px-3 pt-1.5 text-sc-xs whitespace-nowrap text-(--sc-text-muted)"
+								data-extension-status
+								role="group"
+							>
+								{statusTexts.map((text, i) => (
+									<Fragment key={i}>
+										{i > 0 && (
+											<span aria-hidden className="text-(--sc-text-subtle)">
+												·
+											</span>
+										)}
+										<span className="min-w-0 truncate">
+											<AnsiText text={text} />
+										</span>
+									</Fragment>
+								))}
+							</div>
+						)}
+					</>,
+					below,
+				)}
 		</>
 	);
 }
 
-/**
- * Milliseconds left before stock gives up on the request. Stock starts the
- * timer when it sends the request, so the countdown runs from its arrival,
- * not from when the card got its turn on screen.
- */
 function useCountdown(request: ExtensionUIRequest | null, arrivedAt: number | undefined): number | null {
-	const timeout =
-		request &&
-		(request.method === "select" ||
-			request.method === "confirm" ||
-			request.method === "input" ||
-			request.method === "ask" ||
-			request.method === "form")
-			? request.timeout
-			: undefined;
+	const timeout = request && TIMED_METHODS.has(request.method) && "timeout" in request ? request.timeout : undefined;
 	const [, setTick] = useState(0);
 	useEffect(() => {
 		if (timeout === undefined) return;
 		const timer = setInterval(() => setTick(v => v + 1), 200);
 		return () => clearInterval(timer);
 	}, [timeout]);
-	// Derived per request at render: a state-held countdown leaked the previous
-	// request's last value (0 ms) into the next commit, whose auto-cancel effect
-	// then answered the new request as timed out.
-	if (timeout === undefined) return null;
-	return Math.max(0, timeout - (Date.now() - (arrivedAt ?? Date.now())));
+	return timeout === undefined ? null : Math.max(0, timeout - (Date.now() - (arrivedAt ?? Date.now())));
 }
 
-function SelectDialog({
-	request,
-	remaining,
-	onValue,
-	onCancel,
-}: {
-	request: Extract<ExtensionUIRequest, { method: "select" }>;
+const looksLikeJson = (text: string) => {
+	const s = text.trim();
+	return (s.startsWith("{") && s.endsWith("}")) || (s.startsWith("[") && s.endsWith("]"));
+};
+
+function TextPromptDialog(p: {
+	request: Extract<ExtensionUIRequest, { method: "input" | "editor" }>;
 	remaining: number | null;
 	onValue: (value: string) => void;
 	onCancel: () => void;
 }) {
 	const t = useT();
-	const { label, body } = splitTitle(request.title);
-	return (
-		<PromptCard
-			digitCount={request.options.length}
-			footer={
-				<>
-					<TimeoutFooter remaining={remaining} />
-					<Button className="ml-auto" onClick={onCancel} size="sm" variant="ghost">
-						{t("common.cancel")}
-					</Button>
-				</>
-			}
-			icon={ListChecks}
-			label={label}
-			onCancel={onCancel}
-			onDigit={n => {
-				const option = request.options[n - 1];
-				if (option !== undefined) onValue(option);
-			}}
-		>
-			{body && <p className="mb-2 text-sc-sm break-words whitespace-pre-wrap text-(--sc-text-muted)">{body}</p>}
-			<ChoiceList
-				choices={request.options.map((option, index) => ({
-					key: option,
-					label: option,
-					description: request.optionDetails?.[index]?.description,
-				}))}
-				onChoose={onValue}
-			/>
-		</PromptCard>
-	);
-}
+	const signInHost = useExtensionUiStore(s => s.lastOpenUrlHost);
+	const inputRef = useRef<HTMLInputElement>(null);
+	const areaRef = useRef<HTMLTextAreaElement>(null);
+	const { request } = p;
+	const isEditor = request.method === "editor";
+	useActiveTabFocus(isEditor ? areaRef : inputRef);
 
-function ConfirmDialog({
-	request,
-	remaining,
-	onConfirm,
-	onCancel,
-}: {
-	request: Extract<ExtensionUIRequest, { method: "confirm" }>;
-	remaining: number | null;
-	onConfirm: (confirmed: boolean) => void;
-	onCancel: () => void;
-}) {
-	const t = useT();
-	return (
-		<PromptCard
-			digitCount={2}
-			footer={
-				<>
-					<TimeoutFooter remaining={remaining} />
-					<Button className="ml-auto" onClick={onCancel} size="sm" variant="ghost">
-						{t("common.cancel")}
-					</Button>
-				</>
-			}
-			icon={ShieldQuestion}
-			label={request.title}
-			onCancel={onCancel}
-			onDigit={n => {
-				if (n === 1) onConfirm(true);
-				else if (n === 2) onConfirm(false);
-			}}
-		>
-			{request.message && (
-				<p className="mb-2 text-sc-sm leading-(--sc-leading-normal) break-words whitespace-pre-wrap text-(--sc-text-secondary)">
-					{request.message}
-				</p>
-			)}
-			<ChoiceList
-				choices={[
-					{ key: "approve", label: t("approval.approve") },
-					{ key: "deny", label: t("approval.deny"), tone: "danger" },
-				]}
-				onChoose={key => onConfirm(key === "approve")}
-			/>
-		</PromptCard>
-	);
-}
-
-/** Single-line answer: Enter submits, Escape cancels. Focus starts in the field. */
-function InputDialog({
-	request,
-	remaining,
-	onValue,
-	onCancel,
-}: {
-	request: Extract<ExtensionUIRequest, { method: "input" }>;
-	remaining: number | null;
-	onValue: (value: string) => void;
-	onCancel: () => void;
-}) {
-	const t = useT();
-	const tabId = useRuntimeTabId();
-	const signInHost = useExtensionUiStore(state => state.lastOpenUrlHost);
-	const fieldRef = useRef<HTMLInputElement>(null);
-	// Stock's code paste beside an OAuth callback, outside the login panel (an
-	// MCP server's sign-in passes it as the placeholder): a sign-in step in the
-	// UI language, an optional fallback for when the browser cannot reach omp,
-	// so no countdown.
-	const oauthPaste = request.title === OAUTH_PASTE_PROMPT || request.placeholder === OAUTH_PASTE_PROMPT;
+	const oauthPaste = !isEditor && (request.title === OAUTH_PASTE_PROMPT || request.placeholder === OAUTH_PASTE_PROMPT);
 	const { label, body } = oauthPaste
 		? {
 				label: signInHost
@@ -321,219 +224,82 @@ function InputDialog({
 				body: t("extDialog.oauthPaste.hint"),
 			}
 		: splitTitle(request.title);
-	useEffect(() => {
-		if (tabId && useTabsStore.getState().activeTabId !== tabId) return;
-		fieldRef.current?.focus();
-	}, [tabId]);
-	const submit = () => onValue(fieldRef.current?.value ?? "");
-	const onKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
+	const promptStyle = isEditor && request.promptStyle === true;
+	const prefill = isEditor ? (request.prefill ?? "") : "";
+	const submit = () => p.onValue((isEditor ? areaRef.current?.value : inputRef.current?.value) ?? "");
+	const onKeyDown = (event: ReactKeyboardEvent<HTMLInputElement | HTMLTextAreaElement>) => {
 		if (event.key !== "Enter" || isImeKeyEvent(event.nativeEvent)) return;
+		if (isEditor && !(event.metaKey || event.ctrlKey || (promptStyle && !event.shiftKey))) return;
 		event.preventDefault();
 		submit();
 	};
+
 	return (
 		<PromptCard
 			footer={
-				<>
-					{!oauthPaste && <TimeoutFooter remaining={remaining} />}
-					<div className="ml-auto flex gap-2">
-						<Button onClick={onCancel} size="sm" variant="ghost">
-							{t("common.cancel")}
-						</Button>
-						<Button onClick={submit} size="sm" variant="primary">
-							{t("extDialog.submit")}
-						</Button>
-					</div>
-				</>
+				<PromptCancelFooter
+					leading={
+						isEditor && (
+							<span className="flex items-center gap-3 text-sc-xs text-(--sc-text-muted)">
+								<span className="flex items-center gap-1.5">
+									<Kbd shortcut={promptStyle ? "↵" : "⌘↵"} />
+									{t("extDialog.editor.hintSubmit")}
+								</span>
+								<span className="flex items-center gap-1.5">
+									<Kbd shortcut={promptStyle ? "⇧↵" : "↵"} />
+									{t("extDialog.editor.hintNewline")}
+								</span>
+							</span>
+						)
+					}
+					onCancel={p.onCancel}
+					onSubmit={submit}
+					remaining={isEditor || oauthPaste ? undefined : p.remaining}
+				/>
 			}
-			icon={TextCursorInput}
+			icon={isEditor ? SquarePen : TextCursorInput}
 			label={label}
-			onCancel={onCancel}
+			onCancel={p.onCancel}
 		>
-			{body && <p className="mb-2 text-sc-sm break-words whitespace-pre-wrap text-(--sc-text-muted)">{body}</p>}
-			<Input
-				aria-label={oauthPaste ? t("extDialog.oauthPaste.field") : label}
-				onKeyDown={onKeyDown}
-				placeholder={oauthPaste ? undefined : request.placeholder}
-				ref={fieldRef}
-			/>
-		</PromptCard>
-	);
-}
-
-function looksLikeJson(text: string): boolean {
-	const trimmed = text.trim();
-	return (trimmed.startsWith("{") && trimmed.endsWith("}")) || (trimmed.startsWith("[") && trimmed.endsWith("]"));
-}
-
-/**
- * Multi-line answer: Cmd/Ctrl+Enter submits, Enter adds a newline, Escape
- * cancels. With `promptStyle` (stock's one-line prompt editor, pi-coding-agent
- * ui/overlays/panels/hook-dialogs.tsx) Enter submits and Shift+Enter adds the newline; Cmd/Ctrl+Enter
- * still submits.
- */
-function EditorDialog({
-	request,
-	onValue,
-	onCancel,
-}: {
-	request: Extract<ExtensionUIRequest, { method: "editor" }>;
-	onValue: (value: string) => void;
-	onCancel: () => void;
-}) {
-	const t = useT();
-	const tabId = useRuntimeTabId();
-	const fieldRef = useRef<HTMLTextAreaElement>(null);
-	const prefill = request.prefill ?? "";
-	const promptStyle = request.promptStyle === true;
-	const { label, body } = splitTitle(request.title);
-	useEffect(() => {
-		if (tabId && useTabsStore.getState().activeTabId !== tabId) return;
-		fieldRef.current?.focus();
-	}, [tabId]);
-	const submit = () => onValue(fieldRef.current?.value ?? "");
-	const onKeyDown = (event: ReactKeyboardEvent<HTMLTextAreaElement>) => {
-		if (event.key !== "Enter" || isImeKeyEvent(event.nativeEvent)) return;
-		const submits = event.metaKey || event.ctrlKey || (promptStyle && !event.shiftKey);
-		if (!submits) return;
-		event.preventDefault();
-		submit();
-	};
-	return (
-		<PromptCard
-			footer={
-				<>
-					<span className="flex items-center gap-3 text-sc-xs text-(--sc-text-muted)">
-						<span className="flex items-center gap-1.5">
-							<Kbd shortcut={promptStyle ? "↵" : "⌘↵"} />
-							{t("extDialog.editor.hintSubmit")}
-						</span>
-						<span className="flex items-center gap-1.5">
-							<Kbd shortcut={promptStyle ? "⇧↵" : "↵"} />
-							{t("extDialog.editor.hintNewline")}
-						</span>
-					</span>
-					<div className="ml-auto flex gap-2">
-						<Button onClick={onCancel} size="sm" variant="ghost">
-							{t("common.cancel")}
-						</Button>
-						<Button onClick={submit} size="sm" variant="primary">
-							{t("extDialog.submit")}
-						</Button>
-					</div>
-				</>
-			}
-			icon={SquarePen}
-			label={label}
-			onCancel={onCancel}
-		>
-			{body && <p className="mb-2 text-sc-sm break-words whitespace-pre-wrap text-(--sc-text-muted)">{body}</p>}
-			<TextArea
-				aria-label={label}
-				autoGrow
-				className="max-h-[min(40vh,24rem)] overflow-y-auto"
-				defaultValue={prefill}
-				mono={looksLikeJson(prefill)}
-				onKeyDown={onKeyDown}
-				ref={fieldRef}
-				rows={promptStyle ? 1 : 4}
-				spellCheck={false}
-			/>
-		</PromptCard>
-	);
-}
-
-/** A link the extension wants opened: 1 opens it in the browser and answers "done", 2 cancels. */
-function OpenUrlDialog({
-	request,
-	onDone,
-	onCancel,
-}: {
-	request: Extract<ExtensionUIRequest, { method: "open_url" }>;
-	onDone: () => void;
-	onCancel: () => void;
-}) {
-	const t = useT();
-	const device = useFocusedTabDevice();
-	const target = openUrlTarget(request, device !== undefined);
-	const choose = (key: string) => {
-		if (key !== "open") {
-			onCancel();
-			return;
-		}
-		openExternal(target);
-		onDone();
-	};
-	return (
-		<PromptCard
-			icon={ExternalLink}
-			label={t("extDialog.openUrl.title")}
-			onCancel={onCancel}
-			onDigit={n => {
-				if (n === 1) choose("open");
-				else if (n === 2) choose("cancel");
-			}}
-		>
-			{request.instructions && (
-				<p className="mb-2 text-sc-sm break-words whitespace-pre-wrap text-(--sc-text-muted)">
-					{request.instructions}
-				</p>
+			<PromptBody text={body} />
+			{isEditor ? (
+				<TextArea
+					aria-label={label}
+					autoGrow
+					className="max-h-[min(40vh,24rem)] overflow-y-auto"
+					defaultValue={prefill}
+					mono={looksLikeJson(prefill)}
+					onKeyDown={onKeyDown}
+					ref={areaRef}
+					rows={promptStyle ? 1 : 4}
+					spellCheck={false}
+				/>
+			) : (
+				<Input
+					aria-label={oauthPaste ? t("extDialog.oauthPaste.field") : label}
+					onKeyDown={onKeyDown}
+					placeholder={oauthPaste ? undefined : request.placeholder}
+					ref={inputRef}
+				/>
 			)}
-			<Card
-				className="mb-2 font-mono text-sc-sm break-all text-(--sc-text-secondary) select-text"
-				padding="sm"
-				surface="2"
-			>
-				{target}
-			</Card>
-			<ChoiceList
-				choices={[
-					{ key: "open", label: t("extDialog.openUrl.open") },
-					{ key: "cancel", label: t("common.cancel") },
-				]}
-				onChoose={choose}
-			/>
 		</PromptCard>
 	);
 }
 
-/**
- * One `ask` answer as the rpc wire carries it. The wire has only
- * `selectedOptions` and `customInput` (stock rpc-mode `parseAskDialogResponse`),
- * so a note rides in `customInput`, worded like stock's own ask result
- * (`formatQuestionResult`'s ` (note: …)` suffix). Stock rejects a
- * single-select answer that carries both an option and text, so there the
- * picked option moves into the text with the note.
- */
-function askWireAnswer(item: ExtensionAskDialogResultItem): {
-	id: string;
-	selectedOptions: string[];
-	customInput?: string;
-} {
+function askWireAnswer(item: ExtensionAskDialogResultItem) {
 	const note = item.note?.trim() ?? "";
-	if (note === "") return { id: item.id, selectedOptions: item.selectedOptions, customInput: item.customInput };
+	if (!note) return { id: item.id, selectedOptions: item.selectedOptions, customInput: item.customInput };
 	const custom = item.customInput?.trim() ?? "";
-	const foldOption = !item.multi && custom === "" && item.selectedOptions.length > 0;
+	const foldOption = !item.multi && !custom && item.selectedOptions.length > 0;
 	const base = foldOption ? (item.selectedOptions[0] ?? "") : custom;
 	return {
 		id: item.id,
 		selectedOptions: foldOption ? [] : item.selectedOptions,
-		customInput: base === "" ? `(note: ${note})` : `${base} (note: ${note})`,
+		customInput: base ? `${base} (note: ${note})` : `(note: ${note})`,
 	};
 }
 
-interface FormView {
-	questions: ExtensionAskDialogQuestion[];
-	context?: string;
-}
-
-/** Stock parses and validates on the tab that owns the form. Projection never opens a second dialog. */
-function NativeFormDialog({
-	request,
-	remaining,
-	onCancel,
-	onData,
-}: {
+function NativeFormDialog(p: {
 	request: Extract<ExtensionUIRequest, { method: "form" }>;
 	remaining: number | null;
 	onCancel: () => void;
@@ -541,59 +307,60 @@ function NativeFormDialog({
 }) {
 	const command = useTabCommand();
 	const t = useT();
-	const [view, setView] = useState<FormView>();
+	const [view, setView] = useState<{ questions: ExtensionAskDialogQuestion[]; context?: string }>();
 	const [error, setError] = useState("");
 	const [attempt, retry] = useState(0);
 	const revision = useRef(0);
-	// biome-ignore lint/correctness/useExhaustiveDependencies: retrying the same form must request a fresh projection.
+
+	// biome-ignore lint/correctness/useExhaustiveDependencies: retrying requests a fresh projection.
 	useEffect(() => {
 		const current = ++revision.current;
-		void command({ type: "project_ask_form", html: request.html })
-			.then(response => {
+		void command({ type: "project_ask_form", html: p.request.html })
+			.then(res => {
 				if (revision.current !== current) return;
-				if (!response.success) throw new Error(response.error);
-				setView(response.data as FormView);
+				if (!res.success) throw new Error(res.error);
+				setView(res.data as { questions: ExtensionAskDialogQuestion[]; context?: string });
 			})
 			.catch(cause => {
 				if (revision.current === current) setError(cause instanceof Error ? cause.message : String(cause));
 			});
-		return () => {
-			revision.current++;
-		};
-	}, [command, request.html, attempt]);
+		return () => void revision.current++;
+	}, [command, p.request.html, attempt]);
+
 	const cancel = () => {
 		revision.current++;
-		onCancel();
+		p.onCancel();
 	};
 	const submit = async (result: ExtensionAskDialogResult): Promise<void | FormProblem> => {
 		if (result.kind === "chat") return cancel();
 		const current = ++revision.current;
-		const response = await command({
+		const res = await command({
 			type: "project_ask_form",
-			html: request.html,
+			html: p.request.html,
 			answers: result.results.map(({ id, selectedOptions, customInput }) => ({ id, selectedOptions, customInput })),
 		});
 		if (current !== revision.current) return;
-		if (!response.success) throw new Error(response.error);
-		const reply = response.data as FormDataReply | FormProblem;
+		if (!res.success) throw new Error(res.error);
+		const reply = res.data as FormDataReply | FormProblem;
 		if ("problem" in reply) return reply;
-		await onData(reply);
+		await p.onData(reply);
 	};
+
 	if (view?.questions.length) {
 		return (
 			<QuestionCard
-				request={{ type: "extension_ui_request", method: "ask", id: request.id, questions: view.questions }}
-				remaining={remaining}
-				onSubmit={submit}
 				onCancel={cancel}
+				onSubmit={submit}
+				remaining={p.remaining}
+				request={{ type: "extension_ui_request", method: "ask", id: p.request.id, questions: view.questions }}
 			/>
 		);
 	}
 	return (
-		<PromptCard label={t("workBoard.question")} icon={MessageCircleQuestion} onCancel={cancel}>
+		<PromptCard icon={MessageCircleQuestion} label={t("workBoard.question")} onCancel={cancel}>
 			{view?.context && <MarkdownRenderer content={view.context} />}
 			{error && <p role="alert">{error}</p>}
-			<TimeoutFooter remaining={remaining} />
+			<TimeoutFooter remaining={p.remaining} />
 			{error && (
 				<Button
 					onClick={() => {
@@ -625,8 +392,10 @@ function ActiveDialog({
 	remaining: number | null;
 	arrivedAt: number | undefined;
 }) {
+	const t = useT();
+	const device = useFocusedTabDevice();
 	const sendResponse = useExtensionUiResponder();
-	const removeRequest = useExtensionUiStore(state => state.removeRequest);
+	const removeRequest = useExtensionUiStore(s => s.removeRequest);
 	const sending = useRef<string | null>(null);
 
 	const respond = async (
@@ -638,7 +407,6 @@ function ActiveDialog({
 			| { cancelled: true },
 		submitted = false,
 	) => {
-		// The card stays until main handed the answer on: a paired host's tab with its link down refuses it.
 		if (sending.current === request.id) return;
 		sending.current = request.id;
 		const title =
@@ -651,60 +419,85 @@ function ActiveDialog({
 	const cancel = () => respond({ cancelled: true });
 
 	switch (request.method) {
-		case "select":
-			return isApprovalRequest(request) ? (
-				<ApprovalCard arrivedAt={arrivedAt} onRespond={respond} remaining={remaining} request={request} />
-			) : (
-				<SelectDialog
+		case "select": {
+			const selectReq = request;
+			if (isApprovalRequest(request))
+				return <ApprovalCard arrivedAt={arrivedAt} onRespond={respond} remaining={remaining} request={request} />;
+			const { label, body } = splitTitle(selectReq.title);
+			const choose = (value: string) => respond({ value }, true);
+			return (
+				<PromptCard
+					digitCount={selectReq.options.length}
+					footer={<PromptCancelFooter onCancel={cancel} remaining={remaining} />}
+					icon={ListChecks}
+					label={label}
 					onCancel={cancel}
-					onValue={value => respond({ value }, true)}
-					remaining={remaining}
-					request={request}
-				/>
+					onDigit={n => selectReq.options[n - 1] !== undefined && choose(selectReq.options[n - 1])}
+				>
+					<PromptBody text={body} />
+					<ChoiceList
+						choices={selectReq.options.map((option, i) => ({
+							key: option,
+							label: option,
+							description: selectReq.optionDetails?.[i]?.description,
+						}))}
+						onChoose={choose}
+					/>
+				</PromptCard>
 			);
+		}
 		case "confirm":
 			return (
-				<ConfirmDialog
+				<PromptCard
+					digitCount={2}
+					footer={<PromptCancelFooter onCancel={cancel} remaining={remaining} />}
+					icon={ShieldQuestion}
+					label={request.title}
 					onCancel={cancel}
-					onConfirm={confirmed => respond({ confirmed })}
-					remaining={remaining}
-					request={request}
-				/>
+					onDigit={n => (n === 1 || n === 2) && respond({ confirmed: n === 1 })}
+				>
+					<PromptBody secondary text={request.message} />
+					<ChoiceList
+						choices={[
+							{ key: "approve", label: t("approval.approve") },
+							{ key: "deny", label: t("approval.deny"), tone: "danger" },
+						]}
+						onChoose={key => respond({ confirmed: key === "approve" })}
+					/>
+				</PromptCard>
 			);
 		case "input":
+		case "editor":
 			return (
-				// Keyed: consecutive input requests must not inherit the previous
-				// request's typed draft.
-				<InputDialog
+				<TextPromptDialog
 					key={request.id}
 					onCancel={cancel}
 					onValue={value =>
-						respond({ value }, request.title !== OAUTH_PASTE_PROMPT && request.placeholder !== OAUTH_PASTE_PROMPT)
+						respond(
+							{ value },
+							request.method === "editor" ||
+								(request.title !== OAUTH_PASTE_PROMPT && request.placeholder !== OAUTH_PASTE_PROMPT),
+						)
 					}
 					remaining={remaining}
 					request={request}
 				/>
 			);
 		case "form": {
-			// An `a2ui` call's form: its card in the chat answers it (docs/design/a2ui.md §2), the dock only says where.
 			const a2uiCall = a2uiMarkerToolCallId(request.html);
-			if (a2uiCall !== undefined) {
-				return <A2uiWaitingRow callId={a2uiCall} onSkip={cancel} remaining={remaining} />;
-			}
-			return (
+			return a2uiCall !== undefined ? (
+				<A2uiWaitingRow callId={a2uiCall} onSkip={cancel} remaining={remaining} />
+			) : (
 				<NativeFormDialog
 					key={request.id}
-					request={request}
-					remaining={remaining}
-					onData={data => respond(data, true)}
 					onCancel={cancel}
+					onData={data => respond(data, true)}
+					remaining={remaining}
+					request={request}
 				/>
 			);
 		}
 		case "ask":
-			// Upstream's opt-in protocol (enabled via set_ask_dialog at session
-			// start): same dialog, but the wire wants one `answers` entry per
-			// question. "Chat instead" has no answers shape — report it as a cancel.
 			return (
 				<QuestionCard
 					key={request.id}
@@ -719,25 +512,39 @@ function ActiveDialog({
 					request={request}
 				/>
 			);
-		case "editor":
+		case "open_url": {
+			const target = openUrlTarget(request, device !== undefined);
+			const choose = (key: string) => {
+				if (key !== "open") return cancel();
+				openExternal(target);
+				void respond({ value: "done" });
+			};
 			return (
-				<EditorDialog
+				<PromptCard
+					icon={ExternalLink}
 					key={request.id}
+					label={t("extDialog.openUrl.title")}
 					onCancel={cancel}
-					onValue={value => respond({ value }, true)}
-					request={request}
-				/>
+					onDigit={n => (n === 1 || n === 2) && choose(n === 1 ? "open" : "cancel")}
+				>
+					<PromptBody text={request.instructions} />
+					<Card
+						className="mb-2 font-mono text-sc-sm break-all text-(--sc-text-secondary) select-text"
+						padding="sm"
+						surface="2"
+					>
+						{target}
+					</Card>
+					<ChoiceList
+						choices={[
+							{ key: "open", label: t("extDialog.openUrl.open") },
+							{ key: "cancel", label: t("common.cancel") },
+						]}
+						onChoose={choose}
+					/>
+				</PromptCard>
 			);
-		case "open_url":
-			// Keyed: each link gets a fresh card, so focus lands on it again.
-			return (
-				<OpenUrlDialog
-					key={request.id}
-					onCancel={cancel}
-					onDone={() => respond({ value: "done" })}
-					request={request}
-				/>
-			);
+		}
 		default:
 			return null;
 	}
@@ -746,17 +553,14 @@ function ActiveDialog({
 export function ExtensionDialog() {
 	const sendResponse = useExtensionUiResponder();
 	const tabId = useRuntimeTabId();
-	const pending = useExtensionUiStore(state => state.pendingRequests);
-	const selected = useExtensionUiStore(state => state.selectedRequestId);
-	const arrivals = useExtensionUiStore(state => state.arrivedAt);
-	const removeRequest = useExtensionUiStore(state => state.removeRequest);
-	const loginRequestIds = useExtensionUiStore(state => state.loginRequestIds);
-	// An Autopilot tab's approvals are answered by main's approver: the card would only flash, so it waits out a grace period.
+	const pending = useExtensionUiStore(s => s.pendingRequests);
+	const selected = useExtensionUiStore(s => s.selectedRequestId);
+	const arrivals = useExtensionUiStore(s => s.arrivedAt);
+	const removeRequest = useExtensionUiStore(s => s.removeRequest);
+	const loginRequestIds = useExtensionUiStore(s => s.loginRequestIds);
 	const autopilot = useAutopilotStore(isLiveAutopilot);
-	const holding = autopilot && pending.some(req => isApprovalRequest(req));
-	const now = useNowTick(holding);
+	const now = useNowTick(autopilot && pending.some(isApprovalRequest));
 
-	// A sign-in's own requests render in its login panel, never as a card here.
 	const dialogs = useMemo(
 		() =>
 			pending.filter(
@@ -767,22 +571,16 @@ export function ExtensionDialog() {
 			),
 		[pending, loginRequestIds, autopilot, arrivals, now],
 	);
-	const request = (selected && dialogs.find(dialog => dialog.id === selected)) || dialogs[0] || null;
+	const request = (selected && dialogs.find(d => d.id === selected)) || dialogs[0] || null;
 	const arrivedAt = request ? arrivals[request.id] : undefined;
 	const remaining = useCountdown(request, arrivedAt);
 
-	// Consume non-dialog requests in place. Editor mutations must target real
-	// GUI surfaces directly; dispatching listenerless events drops them.
 	useEffect(() => {
 		for (const req of pending) {
-			// The inline sign-in panel shows its own progress notices.
 			if (Object.hasOwn(loginRequestIds, req.id)) continue;
 			if (req.method === "notify") {
-				// Suppress xdev mount notifications — they are startup-time
-				// informational messages that don't need user attention.
 				if (!req.message.startsWith("xd://: mounted")) {
 					const variant = req.notifyType ?? "info";
-					// Stock's TUI keeps an error in the transcript; here it stays until dismissed.
 					toast({
 						variant,
 						message: req.message,
@@ -803,15 +601,9 @@ export function ExtensionDialog() {
 		}
 	}, [pending, removeRequest, tabId, loginRequestIds]);
 
-	// Timeout: auto-cancel with timedOut marker.
 	useEffect(() => {
 		if (!request || remaining === null || remaining > 0) return;
-		sendResponse({
-			type: "extension_ui_response",
-			id: request.id,
-			cancelled: true,
-			timedOut: true,
-		});
+		sendResponse({ type: "extension_ui_response", id: request.id, cancelled: true, timedOut: true });
 		removeRequest(request.id);
 	}, [request, remaining, removeRequest, sendResponse]);
 
@@ -820,22 +612,18 @@ export function ExtensionDialog() {
 			<ExtensionSurfaces />
 			{request && (
 				<PromptQueueContext.Provider value={dialogs.length - 1}>
-					<ActiveDialog key={request.id} arrivedAt={arrivedAt} remaining={remaining} request={request} />
+					<ActiveDialog arrivedAt={arrivedAt} key={request.id} remaining={remaining} request={request} />
 				</PromptQueueContext.Provider>
 			)}
 		</>
 	);
 }
 
-/**
- * A child session's first open card, drawn inside the child's runtime and (through `ForeignPrompt`) in its opener's
- * ask dock, so the person answers it without leaving the opener (Orca's worker approvals, FC40). Only the card: the
- * child's notices, widgets and timeouts stay its own dialog's, which runs whenever its tab is on screen.
- */
+/** A child session's first open card, drawn inside the child's runtime in its opener's ask dock. */
 export function ChildAskCard() {
-	const pending = useExtensionUiStore(state => state.pendingRequests);
-	const arrivals = useExtensionUiStore(state => state.arrivedAt);
-	const loginRequestIds = useExtensionUiStore(state => state.loginRequestIds);
+	const pending = useExtensionUiStore(s => s.pendingRequests);
+	const arrivals = useExtensionUiStore(s => s.arrivedAt);
+	const loginRequestIds = useExtensionUiStore(s => s.loginRequestIds);
 	const request = pending.find(req => isDialogRequest(req) && !Object.hasOwn(loginRequestIds, req.id)) ?? null;
 	const arrivedAt = request ? arrivals[request.id] : undefined;
 	const remaining = useCountdown(request, arrivedAt);

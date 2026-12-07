@@ -10,6 +10,7 @@
  */
 import { useEffect, useState } from "react";
 import { ipcErrorCode } from "../../../../shared/ipc-error-codes";
+import { tabArg } from "./use-file-read";
 
 export type MediaKind = "audio" | "video";
 
@@ -20,16 +21,11 @@ export type MediaSource =
 
 export type MediaSourceState = MediaSource | { status: "idle" } | { status: "loading" };
 
-interface Shared {
-	refs: number;
-	load: Promise<MediaSource>;
-}
-
-const sources = new Map<string, Shared>();
+const sources = new Map<string, { refs: number; load: Promise<MediaSource> }>();
 
 async function loadMedia(path: string, tabId: string | undefined, kind: MediaKind): Promise<MediaSource> {
 	try {
-		const stream = tabId ? await window.omp.fs.mediaStream(path, tabId) : await window.omp.fs.mediaStream(path);
+		const stream = await window.omp.fs.mediaStream(path, ...tabArg(tabId));
 		if (stream.ok) return { status: "ready", url: stream.url, mime: stream.mime, size: stream.size };
 		if (ipcErrorCode(stream) !== "remote_path_native") return { status: "unavailable", error: stream };
 		const read = tabId
@@ -51,9 +47,7 @@ async function loadMedia(path: string, tabId: string | undefined, kind: MediaKin
 
 function release(key: string): void {
 	const shared = sources.get(key);
-	if (!shared) return;
-	shared.refs -= 1;
-	if (shared.refs > 0) return;
+	if (!shared || --shared.refs > 0) return;
 	sources.delete(key);
 	void shared.load.then(source => {
 		if (source.status !== "ready") return;

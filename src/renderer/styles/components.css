@@ -1399,6 +1399,13 @@ html[data-input="touch"] .omp-message-actions-tray {
 	gap: var(--sc-space-2);
 }
 
+/* The card opens outside the transcript, so it takes the Hangul reading rule itself: a description wrapped at a
+   syllable ("텍스트에 / 서") read broken; an overlong URL in it still breaks. */
+:root:lang(ko) .omp-link-peek-card {
+	word-break: keep-all;
+	overflow-wrap: anywhere;
+}
+
 .omp-link-peek-header {
 	display: flex;
 	min-width: 0;
@@ -2331,9 +2338,24 @@ html[data-input="touch"]
 .omp-file-card[data-shape="row"] {
 	flex-direction: row;
 	align-items: center;
-	gap: var(--sc-space-2);
-	width: min(20rem, 100%);
-	padding: var(--sc-space-1-5) var(--sc-space-1) var(--sc-space-1-5) var(--sc-space-1-5);
+	gap: var(--sc-space-1-5);
+	width: auto;
+	max-width: min(17rem, 100%);
+	min-height: 28px;
+	overflow: visible;
+	padding: 3px var(--sc-space-1-5) 3px var(--sc-space-2);
+	border-radius: var(--sc-radius-md);
+}
+
+.omp-file-card-chip-icon {
+	width: var(--sc-icon-sm);
+	height: var(--sc-icon-sm);
+	flex: none;
+	color: var(--sc-text-muted);
+}
+
+.omp-file-card[data-state="missing"] .omp-file-card-chip-icon {
+	color: var(--sc-text-subtle);
 }
 
 .omp-file-card-view {
@@ -2499,6 +2521,7 @@ html[data-input="touch"]
 }
 
 .omp-file-card[data-shape="row"] .omp-file-card-foot {
+	gap: var(--sc-space-1-5);
 	padding: 0;
 }
 
@@ -2510,12 +2533,35 @@ html[data-input="touch"]
 	color: var(--sc-text);
 }
 
+.omp-file-card[data-shape="row"] .omp-file-card-caption {
+	flex-direction: row;
+	align-items: center;
+	gap: var(--sc-space-1-5);
+}
+
 .omp-file-card-name {
-	overflow: hidden;
+	display: inline-flex;
+	align-items: baseline;
+	gap: 0;
+	min-width: 0;
+	max-width: 100%;
 	font-size: var(--sc-font-sm);
 	font-weight: 500;
-	text-overflow: ellipsis;
 	white-space: nowrap;
+}
+
+.omp-file-card[data-shape="row"] .omp-file-card-name {
+	font-size: var(--sc-font-xs);
+}
+
+.omp-file-card-name-stem {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.omp-file-card-name-ext {
+	flex: none;
 }
 
 .omp-file-card-meta {
@@ -2543,7 +2589,8 @@ html[data-input="touch"]
 .omp-prompt-files {
 	display: flex;
 	flex-wrap: wrap;
-	gap: var(--sc-space-2);
+	align-items: center;
+	gap: var(--sc-space-1-5);
 	margin-top: var(--sc-space-2);
 }
 

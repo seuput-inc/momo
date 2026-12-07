@@ -27,21 +27,17 @@ export function PathLink({ path, children, className }: { path: string; children
 	const linkMenu = useLinkMenu(tabId);
 	if (!path) return <span className={className}>{children}</span>;
 
+	const onFailure = (code: string | undefined, error: unknown) => {
+		if (code === "remote_path_native") useUiStore.getState().openFilePreview(path);
+		else toastError({ title: t("tools.path.openFailed"), error });
+	};
+
 	const open = async () => {
 		try {
 			const result = await (tabId ? window.omp.system.openPath(path, tabId) : window.omp.system.openPath(path));
-			if (result?.ok) return;
-			if (result?.code === "remote_path_native") {
-				useUiStore.getState().openFilePreview(path);
-				return;
-			}
-			toastError({ title: t("tools.path.openFailed"), error: result?.error ? result : path });
+			if (!result?.ok) onFailure(result?.code, result?.error ? result : path);
 		} catch (cause) {
-			if (ipcErrorCode(cause) === "remote_path_native") {
-				useUiStore.getState().openFilePreview(path);
-				return;
-			}
-			toastError({ title: t("tools.path.openFailed"), error: cause });
+			onFailure(ipcErrorCode(cause), cause);
 		}
 	};
 

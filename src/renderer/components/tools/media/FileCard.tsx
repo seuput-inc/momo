@@ -38,6 +38,7 @@ import { useRuntimeTabId } from "../../../stores/session-runtime-context";
 import { Chip, LinkButton, Tooltip } from "../../common";
 import { parseDelimited } from "../../panels/viewers/delimited";
 import { fileExtension, fileIconKind, viewerKind } from "../../panels/viewers/file-kind";
+import { lineCount } from "../diff-stats";
 import { FileActions, previewFile } from "./file-actions";
 import { ToolImage } from "./ToolImage";
 import { useNearViewport } from "./ToolMedia";
@@ -111,11 +112,6 @@ export function fileCardKind(path: string, directory = false): FileCardKind {
 	}
 }
 
-/** A card (it has something to draw) or a row (it has not). */
-export function fileCardShape(kind: FileCardKind): "card" | "row" {
-	return KINDS[kind].preview ? "card" : "row";
-}
-
 /** Files past this stay a card without a preview (the chat's PDF thumbnail ceiling). */
 const PREVIEW_MAX_BYTES = 20 * 1024 * 1024;
 /** Text read for a CSV or page preview and a CSV's row count (the Files viewer's first read). */
@@ -138,11 +134,6 @@ type CardState =
 	| { status: "failed" }
 	| { status: "ready"; kind: FileCardKind; size: number };
 
-function lineCount(text: string): number {
-	if (text === "") return 0;
-	return text.split("\n").length - (text.endsWith("\n") ? 1 : 0);
-}
-
 interface PreviewProps {
 	path: string;
 	name: string;
@@ -160,9 +151,9 @@ function readTextFor(path: string, tabId: string | undefined) {
 	return tabId ? window.omp.fs.read(path, TEXT_PREVIEW_BYTES, tabId) : window.omp.fs.read(path, TEXT_PREVIEW_BYTES);
 }
 
-/** A load that runs once per path and tab, dropping its answer when the card left. */
+/** A load that runs once per path and tab, dropping its answer (and running optional cleanup) when the card leaves. */
 function useLoad(
-	run: (live: () => boolean) => Promise<void>,
+	run: (live: () => boolean, onCleanup: (fn: () => void) => void) => Promise<void>,
 	onFailed: () => void,
 	path: string,
 	tabId: string | undefined,
@@ -170,9 +161,16 @@ function useLoad(
 	// biome-ignore lint/correctness/useExhaustiveDependencies: the load and its failure are callbacks of the same file
 	useEffect(() => {
 		let alive = true;
-		run(() => alive).catch(() => alive && onFailed());
+		let cleanup: (() => void) | undefined;
+		run(
+			() => alive,
+			fn => {
+				cleanup = fn;
+			},
+		).catch(() => alive && onFailed());
 		return () => {
 			alive = false;
+			cleanup?.();
 		};
 	}, [path, tabId]);
 }
@@ -206,40 +204,32 @@ function ImagePreview({ path, name, tabId, onFailed }: PreviewProps) {
 function PdfPreview({ path, tabId, onFailed }: PreviewProps) {
 	const canvasRef = useRef<HTMLCanvasElement>(null);
 	const [drawn, setDrawn] = useState(false);
-	// biome-ignore lint/correctness/useExhaustiveDependencies: onFailed is a notification
-	useEffect(() => {
-		let alive = true;
-		let destroy: (() => Promise<void>) | undefined;
-		void (async () => {
-			try {
-				const file = await readBinaryFor(path, tabId);
-				if (!file.ok) throw file;
-				// Lazy chunk: pdf.js loads only when a PDF preview is on screen, like the Files viewer's.
-				const { getDocument } = await import("../../panels/viewers/pdf-runtime");
-				if (!alive) return;
-				const task = getDocument({ data: file.data });
-				destroy = () => task.destroy();
-				const doc = await task.promise;
-				const page = await doc.getPage(1);
-				const canvas = canvasRef.current;
-				if (!alive || !canvas) return;
-				const natural = page.getViewport({ scale: 1 });
-				const viewport = page.getViewport({
-					scale: (PDF_PAGE_WIDTH / natural.width) * (window.devicePixelRatio || 1),
-				});
-				canvas.width = Math.floor(viewport.width);
-				canvas.height = Math.floor(viewport.height);
-				await page.render({ canvas, viewport }).promise;
-				if (alive) setDrawn(true);
-			} catch {
-				if (alive) onFailed();
-			}
-		})();
-		return () => {
-			alive = false;
-			void destroy?.();
-		};
-	}, [path, tabId]);
+	useLoad(
+		async (live, onCleanup) => {
+			const file = await readBinaryFor(path, tabId);
+			if (!file.ok) throw file;
+			// Lazy chunk: pdf.js loads only when a PDF preview is on screen, like the Files viewer's.
+			const { getDocument } = await import("../../panels/viewers/pdf-runtime");
+			if (!live()) return;
+			const task = getDocument({ data: file.data });
+			onCleanup(() => void task.destroy());
+			const doc = await task.promise;
+			const page = await doc.getPage(1);
+			const canvas = canvasRef.current;
+			if (!live() || !canvas) return;
+			const natural = page.getViewport({ scale: 1 });
+			const viewport = page.getViewport({
+				scale: (PDF_PAGE_WIDTH / natural.width) * (window.devicePixelRatio || 1),
+			});
+			canvas.width = Math.floor(viewport.width);
+			canvas.height = Math.floor(viewport.height);
+			await page.render({ canvas, viewport }).promise;
+			if (live()) setDrawn(true);
+		},
+		onFailed,
+		path,
+		tabId,
+	);
 	return <canvas aria-hidden className="omp-file-card-page" hidden={!drawn} ref={canvasRef} />;
 }
 
@@ -377,6 +367,32 @@ function kindLabel(kind: FileCardKind, path: string, t: ReturnType<typeof useT>)
 	return BY_EXTENSION.has(kind) && extension ? extension.toUpperCase() : t(`fileCard.kind.${kind}`);
 }
 
+/** Splits a filename so long names elide the stem while preserving the extension (`.pdf`, `.tsx`, …). */
+export function splitFileName(name: string): [stem: string, tail: string] {
+	const dot = name.lastIndexOf(".");
+	if (dot <= 0 || name.length - dot > 8) return [name, ""];
+	return [name.slice(0, dot), name.slice(dot)];
+}
+
+function FileNameLabel({ name }: { name: string }) {
+	const [stem, tail] = splitFileName(name);
+	if (!tail) return <span className="omp-file-card-name-stem">{stem}</span>;
+	return (
+		<>
+			<span className="omp-file-card-name-stem">{stem}</span>
+			<span className="omp-file-card-name-ext">{tail}</span>
+		</>
+	);
+}
+
+function chipIconFor(kind: FileCardKind, path: string): LucideIcon {
+	if (kind === "text") {
+		const iconKind = fileIconKind(path);
+		if (iconKind === "code" || iconKind === "json") return FileCode;
+	}
+	return KINDS[kind].icon;
+}
+
 /** The file's type as a tile (the meta line names it in words). */
 function KindTile({ kind }: { kind: FileCardKind }) {
 	const Icon = KINDS[kind].icon;
@@ -506,20 +522,17 @@ export function FileCard({
 	}
 
 	const spec = KINDS[kind];
-	const shape = row ? "row" : fileCardShape(kind);
-	const previewSource = spec.preview;
+	const previewSource = row ? null : spec.preview;
 	const canPreview =
-		shape === "card" &&
-		previewSource !== null &&
-		near &&
-		state.status === "ready" &&
-		state.size <= PREVIEW_MAX_BYTES &&
-		!previewFailed;
+		previewSource !== null && near && state.status === "ready" && state.size <= PREVIEW_MAX_BYTES && !previewFailed;
+	const shape: "card" | "row" = canPreview ? "card" : "row";
 	const Preview = previewSource ? PREVIEWS[previewSource] : null;
-	const actions = <FileActions dir={dir} disabled={missing} name={name} path={path} />;
+	const ChipIcon = chipIconFor(kind, path);
+	const actions = <FileActions compact={shape === "row"} dir={dir} disabled={missing} name={name} path={path} />;
+	const tooltipContent = shape === "row" && meta ? `${path} · ${meta}` : path;
 	const caption = (
 		<span className="omp-file-card-caption">
-			<Tooltip content={path}>
+			<Tooltip content={tooltipContent}>
 				<LinkButton
 					aria-label={t(dir ? "fileCard.openFolder" : "fileCard.previewName", { name })}
 					className="omp-file-card-name"
@@ -527,10 +540,10 @@ export function FileCard({
 					onClick={open}
 					tone="inherit"
 				>
-					{name}
+					<FileNameLabel name={name} />
 				</LinkButton>
 			</Tooltip>
-			<span className="omp-file-card-meta" data-file-card-meta>
+			<span className={shape === "row" && !missing ? "sr-only" : "omp-file-card-meta"} data-file-card-meta>
 				{meta}
 			</span>
 		</span>
@@ -574,7 +587,7 @@ export function FileCard({
 					) : null}
 				</span>
 			) : (
-				<KindTile kind={kind} />
+				<ChipIcon aria-hidden className="omp-file-card-chip-icon" />
 			)}
 			<span className="omp-file-card-foot">
 				{caption}

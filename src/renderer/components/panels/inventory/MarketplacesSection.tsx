@@ -1,34 +1,36 @@
-import { useTabRpc } from "../../../lib/tab-rpc";
 /**
- * Interactive Marketplaces tab body: add-marketplace form plus per-marketplace
- * rows with catalog refresh, inline-confirmed removal, and a lazy-expanded
- * available-plugins list with install/upgrade/uninstall row actions.
- *
- * Every mutation rides marketplace_action and refetches only after any required
- * origin-tab restart settles. No optimistic derivation of plugin counts or
- * install state, and no dependency on available_commands_update ordering.
+ * Interactive Marketplaces tab: add-marketplace form and per-marketplace cards with
+ * catalog refresh, inline-confirmed removal, and lazy-expanded available-plugins rows.
  */
 
-import { Check, ChevronDown, ChevronRight, Plus, RefreshCw, Trash2, X } from "lucide-react";
+import { ChevronDown, ChevronRight, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { useCallback, useId, useState } from "react";
 import type { RpcMarketplaceInfo, RpcMarketplacePluginInfo } from "../../../../shared/rpc-types";
 import { useT } from "../../../lib/i18n";
 import { isImeKeyEvent } from "../../../lib/ime";
 import { openExternal } from "../../../lib/open-external";
-import {
-	capturePluginActivationOrigin,
-	handlePluginActivation,
-	isPluginActivationOriginActive,
-} from "../../../lib/plugin-activation";
+import { useTabRpc } from "../../../lib/tab-rpc";
 import { refreshPluginUi } from "../../../stores/plugin-ui";
 import { Badge, Button, IconButton, InlineNotice, Input, LinkButton, Spinner } from "../../common";
 import { shortenSource } from "../inventory-utils";
+import { omitKey } from "../panel-hooks";
+import { InlineConfirm, PanelRetryNotice } from "../panel-primitives";
 import { availablePluginActions, classifyMarketplaceSource, type MarketplacePluginAction } from "./marketplace-source";
-import { listAvailablePlugins, mutationError } from "./rpc-result";
+import { listAvailablePlugins, mutationError, runPluginActivation } from "./rpc-result";
 
-// ============================================================================
-// Add marketplace form
-// ============================================================================
+function MarketplaceError({ title, detail, className }: { title: string; detail?: string; className?: string }) {
+	const t = useT();
+	return (
+		<InlineNotice
+			className={className}
+			copyLabel={t("marketplace.copyError")}
+			detail={detail}
+			live
+			title={title}
+			tone="danger"
+		/>
+	);
+}
 
 export function AddMarketplaceForm({ onAdded, ready = true }: { onAdded: () => Promise<void>; ready?: boolean }) {
 	const tabRpc = useTabRpc();
@@ -39,25 +41,19 @@ export function AddMarketplaceForm({ onAdded, ready = true }: { onAdded: () => P
 	const [invalid, setInvalid] = useState(false);
 	const hintId = useId();
 
-	const submit = async (): Promise<void> => {
+	const submit = async () => {
 		if (!ready) return;
 		const trimmed = source.trim();
-		// Client-side parity with the agent's classifySource: a bare name is
-		// rejected inline before the RPC fires (same rule order, same verdict).
-		if (classifyMarketplaceSource(trimmed) === null) {
-			setInvalid(true);
-			return;
-		}
+		if (classifyMarketplaceSource(trimmed) === null) return setInvalid(true);
 		setBusy(true);
 		setError(null);
 		setInvalid(false);
 		try {
-			const res = await tabRpc.marketplaceAction({ action: "add", source: trimmed });
-			const failure = mutationError(res, t("marketplace.unknownError"));
-			if (failure !== null) {
-				setError(failure);
-				return;
-			}
+			const failure = mutationError(
+				await tabRpc.marketplaceAction({ action: "add", source: trimmed }),
+				t("marketplace.unknownError"),
+			);
+			if (failure !== null) return setError(failure);
 			setSource("");
 			await onAdded();
 		} catch (cause) {
@@ -83,8 +79,7 @@ export function AddMarketplaceForm({ onAdded, ready = true }: { onAdded: () => P
 							setInvalid(false);
 						}}
 						onKeyDown={event => {
-							if (isImeKeyEvent(event)) return;
-							if (event.key === "Enter") void submit();
+							if (!isImeKeyEvent(event) && event.key === "Enter") void submit();
 						}}
 						placeholder={t("marketplace.sourcePlaceholder")}
 						spellCheck={false}
@@ -94,10 +89,10 @@ export function AddMarketplaceForm({ onAdded, ready = true }: { onAdded: () => P
 				</div>
 				<Button
 					disabled={source.trim() === "" || busy || !ready}
+					disabledReason={!ready ? t("invPanel.notConnected") : undefined}
 					icon={<Plus />}
 					loading={busy}
 					onClick={() => void submit()}
-					disabledReason={!ready ? t("invPanel.notConnected") : undefined}
 				>
 					{t("marketplace.add")}
 				</Button>
@@ -105,30 +100,11 @@ export function AddMarketplaceForm({ onAdded, ready = true }: { onAdded: () => P
 			<p className="text-sc-sm text-(--sc-text-muted)" id={hintId}>
 				{t("marketplace.sourceHint")}
 			</p>
-			{invalid && (
-				<InlineNotice
-					copyLabel={t("marketplace.copyError")}
-					live
-					title={t("marketplace.sourceInvalid")}
-					tone="danger"
-				/>
-			)}
-			{error && (
-				<InlineNotice
-					copyLabel={t("marketplace.copyError")}
-					detail={error}
-					live
-					title={t("marketplace.addFailed")}
-					tone="danger"
-				/>
-			)}
+			{invalid && <MarketplaceError title={t("marketplace.sourceInvalid")} />}
+			{error && <MarketplaceError detail={error} title={t("marketplace.addFailed")} />}
 		</div>
 	);
 }
-
-// ============================================================================
-// Available plugin row
-// ============================================================================
 
 function AvailablePluginRow({
 	plugin,
@@ -140,19 +116,20 @@ function AvailablePluginRow({
 	onCancelInstall,
 }: {
 	plugin: RpcMarketplacePluginInfo;
-	/** This row's in-flight action (its button shows the spinner). */
 	busyAction: MarketplacePluginAction | null;
-	/** Another row's action is in flight — one mutation per marketplace at a time. */
 	anyBusy: boolean;
-	/** Install clicked but not yet confirmed — the Install button swaps to confirm/cancel. */
 	confirmingInstall: boolean;
 	onAction: (pluginName: string, action: MarketplacePluginAction) => void;
 	onConfirmInstall: (pluginName: string) => void;
 	onCancelInstall: () => void;
 }) {
 	const t = useT();
-	const repository = plugin.repository;
-	const homepage = plugin.homepage;
+	const meta = [plugin.author, plugin.license, plugin.category].filter(Boolean);
+	const links = [
+		plugin.repository && { url: plugin.repository, label: t("marketplace.repository") },
+		plugin.homepage && { url: plugin.homepage, label: t("marketplace.homepage") },
+	].filter(Boolean) as Array<{ url: string; label: string }>;
+
 	return (
 		<div className="flex items-center gap-3 py-2.5">
 			<div className="flex min-w-0 flex-1 flex-col gap-0.5">
@@ -169,51 +146,32 @@ function AvailablePluginRow({
 						{t("marketplace.installConfirmHint")}
 					</span>
 				)}
-				{(plugin.author ||
-					plugin.license ||
-					plugin.category ||
-					repository ||
-					homepage ||
-					(plugin.tags?.length ?? 0) > 0) && (
+				{(meta.length > 0 || links.length > 0 || (plugin.tags?.length ?? 0) > 0) && (
 					<div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-sc-xs text-(--sc-text-muted)">
-						{plugin.author && <span>{plugin.author}</span>}
-						{plugin.license && <span>{plugin.license}</span>}
-						{plugin.category && <span>{plugin.category}</span>}
+						{meta.map(item => (
+							<span key={item}>{item}</span>
+						))}
 						{plugin.tags?.map(tag => (
 							<span key={tag}>#{tag}</span>
 						))}
-						{repository && (
-							<LinkButton onClick={() => openExternal(repository)} title={repository}>
-								{t("marketplace.repository")}
+						{links.map(link => (
+							<LinkButton key={link.label} onClick={() => openExternal(link.url)} title={link.url}>
+								{link.label}
 							</LinkButton>
-						)}
-						{homepage && (
-							<LinkButton onClick={() => openExternal(homepage)} title={homepage}>
-								{t("marketplace.homepage")}
-							</LinkButton>
-						)}
+						))}
 					</div>
 				)}
 			</div>
 			<div className="flex shrink-0 items-center gap-1.5">
 				{confirmingInstall ? (
-					<span className="flex shrink-0 items-center gap-0.5">
-						<IconButton
-							disabled={anyBusy}
-							icon={<Check />}
-							label={t("marketplace.installConfirm")}
-							onClick={() => onConfirmInstall(plugin.name)}
-							size="sm"
-							variant="primary"
-						/>
-						<IconButton
-							disabled={anyBusy}
-							icon={<X />}
-							label={t("common.cancel")}
-							onClick={onCancelInstall}
-							size="sm"
-						/>
-					</span>
+					<InlineConfirm
+						className="shrink-0"
+						confirmLabel={t("marketplace.installConfirm")}
+						confirmVariant="primary"
+						disabled={anyBusy}
+						onCancel={onCancelInstall}
+						onConfirm={() => onConfirmInstall(plugin.name)}
+					/>
 				) : (
 					availablePluginActions(plugin.installed).map(action => (
 						<Button
@@ -234,17 +192,12 @@ function AvailablePluginRow({
 	);
 }
 
-// ============================================================================
-// Marketplace card
-// ============================================================================
-
 export function MarketplaceCard({
 	marketplace,
 	reload,
 	ready = true,
 }: {
 	marketplace: RpcMarketplaceInfo;
-	/** Refetch get_marketplaces (card data: name, source, plugin count, cache note). */
 	reload: () => Promise<void>;
 	ready?: boolean;
 }) {
@@ -261,22 +214,15 @@ export function MarketplaceCard({
 	const [pluginErrors, setPluginErrors] = useState<Readonly<Record<string, string>>>({});
 	const [confirmInstall, setConfirmInstall] = useState<string | null>(null);
 
-	/** list_available — lazy on first expand, then cached in component state. */
-	const fetchAvailable = useCallback(async (): Promise<void> => {
+	const fetchAvailable = useCallback(async () => {
 		if (!ready) return;
 		setListLoading(true);
 		setListError(null);
 		try {
-			const res = await tabRpc.marketplaceAction({
-				action: "list_available",
-				marketplace: marketplace.name,
-			});
+			const res = await tabRpc.marketplaceAction({ action: "list_available", marketplace: marketplace.name });
 			const result = listAvailablePlugins(res, t("marketplace.unknownError"));
-			if (result.ok) {
-				setAvailable(result.plugins);
-			} else {
-				setListError(result.error);
-			}
+			if (result.ok) setAvailable(result.plugins);
+			else setListError(result.error);
 		} catch (cause) {
 			setListError(String(cause));
 		} finally {
@@ -284,119 +230,59 @@ export function MarketplaceCard({
 		}
 	}, [marketplace.name, ready, t, tabRpc.marketplaceAction]);
 
-	const toggleExpanded = (): void => {
+	const toggleExpanded = () => {
 		if (!ready) return;
 		const next = !expanded;
 		setExpanded(next);
 		if (next && available === null && !listLoading) void fetchAvailable();
 	};
 
-	/** Catalog refresh — long-running (clone/fetch), spinner for the duration. */
-	const refreshCatalog = async (): Promise<void> => {
+	const runMarketplaceAction = async (action: "update" | "remove") => {
 		if (!ready) return;
-		setBusyAction("update");
+		setBusyAction(action);
 		setCardError(null);
 		try {
-			const res = await tabRpc.marketplaceAction({ action: "update", marketplace: marketplace.name });
-			const failure = mutationError(res, t("marketplace.unknownError"));
-			if (failure !== null) {
-				setCardError(failure);
-				return;
-			}
-			// The catalog changed — refresh both the card (count/cache note) and,
-			// when expanded, the available list (versions may have moved).
-			if (expanded) await fetchAvailable();
-			await reload();
-			// A marketplace update or removal can change the plugins it installed, and so their panels and editors.
-			refreshPluginUi();
-		} catch (cause) {
-			setCardError(String(cause));
-		} finally {
-			setBusyAction(null);
-		}
-	};
-
-	const removeMarketplace = async (): Promise<void> => {
-		if (!ready) return;
-		setBusyAction("remove");
-		setCardError(null);
-		try {
-			const res = await tabRpc.marketplaceAction({ action: "remove", marketplace: marketplace.name });
-			const failure = mutationError(res, t("marketplace.unknownError"));
-			if (failure !== null) {
-				setCardError(failure);
-				setConfirmingRemove(false);
-				return;
-			}
-			await reload();
-			refreshPluginUi();
-		} catch (cause) {
-			setCardError(String(cause));
-			setConfirmingRemove(false);
-		} finally {
-			setBusyAction(null);
-		}
-	};
-
-	const runPluginAction = (pluginName: string, action: MarketplacePluginAction): void => {
-		if (!ready) return;
-		// The catalog wire carries no omp manifest, so the GUI cannot know
-		// pre-install whether a plugin ships executable entry points — confirm
-		// every install (metadata is visible on the row).
-		if (action === "install") {
-			setConfirmInstall(pluginName);
-			return;
-		}
-		void executePluginAction(pluginName, action);
-	};
-
-	const executePluginAction = async (pluginName: string, action: MarketplacePluginAction): Promise<void> => {
-		if (!ready) return;
-		const origin = capturePluginActivationOrigin();
-		if (!origin) {
-			setPluginErrors(prev => ({ ...prev, [pluginName]: t("pluginActivation.routePending") }));
-			return;
-		}
-		setConfirmInstall(prev => (prev === pluginName ? null : prev));
-		setPluginBusy({ name: pluginName, action });
-		setPluginErrors(prev => {
-			if (!(pluginName in prev)) return prev;
-			const rest = { ...prev };
-			delete rest[pluginName];
-			return rest;
-		});
-		try {
-			const res = await tabRpc.marketplaceAction({
-				action,
-				marketplace: marketplace.name,
-				plugin: pluginName,
-			});
-			const failure = mutationError(res, t("marketplace.unknownError"));
-			if (failure !== null) {
-				if (isPluginActivationOriginActive(origin)) {
-					setPluginErrors(prev => ({ ...prev, [pluginName]: failure }));
-				}
-				return;
-			}
-			const data = res.data as { activation?: string } | undefined;
-			await handlePluginActivation(
-				data?.activation,
-				{
-					pluginId: `${pluginName}@${marketplace.name}`,
-					expected: action === "uninstall" ? "disabled" : "enabled",
-				},
-				origin,
+			const failure = mutationError(
+				await tabRpc.marketplaceAction({ action, marketplace: marketplace.name }),
+				t("marketplace.unknownError"),
 			);
-			if (!isPluginActivationOriginActive(origin)) return;
-			await fetchAvailable();
-			await reload();
-		} catch (cause) {
-			if (isPluginActivationOriginActive(origin)) {
-				setPluginErrors(prev => ({ ...prev, [pluginName]: String(cause) }));
+			if (failure !== null) {
+				setCardError(failure);
+				if (action === "remove") setConfirmingRemove(false);
+				return;
 			}
+			if (action === "update" && expanded) await fetchAvailable();
+			await reload();
+			refreshPluginUi();
+		} catch (cause) {
+			setCardError(String(cause));
+			if (action === "remove") setConfirmingRemove(false);
 		} finally {
-			setPluginBusy(null);
+			setBusyAction(null);
 		}
+	};
+
+	const executePluginAction = (pluginName: string, action: MarketplacePluginAction) => {
+		if (!ready) return;
+		void runPluginActivation({
+			pluginId: `${pluginName}@${marketplace.name}`,
+			expected: action === "uninstall" ? "disabled" : "enabled",
+			unknownError: t("marketplace.unknownError"),
+			run: () => tabRpc.marketplaceAction({ action, marketplace: marketplace.name, plugin: pluginName }),
+			onNoOrigin: () => setPluginErrors(prev => ({ ...prev, [pluginName]: t("pluginActivation.routePending") })),
+			onStart: () => {
+				setConfirmInstall(prev => (prev === pluginName ? null : prev));
+				setPluginBusy({ name: pluginName, action });
+				setPluginErrors(prev => omitKey(prev, pluginName));
+			},
+			onError: err =>
+				setPluginErrors(prev => ({ ...prev, [pluginName]: typeof err === "string" ? err : String(err) })),
+			onSuccess: async () => {
+				await fetchAvailable();
+				await reload();
+			},
+			onFinally: () => setPluginBusy(null),
+		});
 	};
 
 	const actionsDisabled = busyAction !== null || !ready;
@@ -415,14 +301,11 @@ export function MarketplaceCard({
 				<div className="flex min-w-0 flex-1 flex-col gap-0.5">
 					<div className="flex flex-wrap items-center gap-1.5">
 						<span className="text-sc-md font-medium text-(--sc-text)">{marketplace.name}</span>
-						{marketplace.pluginCount !== undefined ? (
-							<Badge variant="default">
-								{t("invPanel.marketplaces.pluginCount", { count: marketplace.pluginCount })}
-							</Badge>
-						) : (
-							<Badge variant="muted">{t("invPanel.marketplaces.notFetched")}</Badge>
-						)}
-						{/* Catalogs are cache-backed — the note is always visible. */}
+						<Badge variant={marketplace.pluginCount !== undefined ? "default" : "muted"}>
+							{marketplace.pluginCount !== undefined
+								? t("invPanel.marketplaces.pluginCount", { count: marketplace.pluginCount })
+								: t("invPanel.marketplaces.notFetched")}
+						</Badge>
 						<span className="text-sc-xs text-(--sc-text-muted)">{t("marketplace.cacheNote")}</span>
 					</div>
 					<span className="truncate font-mono text-sc-xs text-(--sc-text-muted)" title={marketplace.source}>
@@ -434,28 +317,19 @@ export function MarketplaceCard({
 					icon={<RefreshCw />}
 					label={!ready ? t("invPanel.notConnected") : t("marketplace.refresh")}
 					loading={busyAction === "update"}
-					onClick={() => void refreshCatalog()}
+					onClick={() => void runMarketplaceAction("update")}
 					size="sm"
 				/>
 				{confirmingRemove ? (
-					<span className="flex shrink-0 items-center gap-0.5">
-						<IconButton
-							disabled={actionsDisabled}
-							icon={<Check />}
-							label={t("marketplace.removeConfirm")}
-							loading={busyAction === "remove"}
-							onClick={() => void removeMarketplace()}
-							size="sm"
-							variant="danger"
-						/>
-						<IconButton
-							disabled={actionsDisabled}
-							icon={<X />}
-							label={t("common.cancel")}
-							onClick={() => setConfirmingRemove(false)}
-							size="sm"
-						/>
-					</span>
+					<InlineConfirm
+						className="shrink-0"
+						confirmLabel={t("marketplace.removeConfirm")}
+						confirmVariant="danger"
+						disabled={actionsDisabled}
+						loading={busyAction === "remove"}
+						onCancel={() => setConfirmingRemove(false)}
+						onConfirm={() => void runMarketplaceAction("remove")}
+					/>
 				) : (
 					<IconButton
 						disabled={actionsDisabled}
@@ -466,16 +340,7 @@ export function MarketplaceCard({
 					/>
 				)}
 			</div>
-			{cardError && (
-				<InlineNotice
-					className="mb-2"
-					copyLabel={t("marketplace.copyError")}
-					detail={cardError}
-					live
-					title={t("marketplace.actionFailed")}
-					tone="danger"
-				/>
-			)}
+			{cardError && <MarketplaceError className="mb-2" detail={cardError} title={t("marketplace.actionFailed")} />}
 			{expanded && (
 				<div className="mb-2 ml-9 flex flex-col gap-2">
 					{available === null && listLoading ? (
@@ -483,26 +348,14 @@ export function MarketplaceCard({
 							<Spinner label={t("common.loading")} />
 						</div>
 					) : available === null && listError !== null ? (
-						<>
-							<InlineNotice
-								copyLabel={t("marketplace.copyError")}
-								detail={listError}
-								live
-								title={t("marketplace.listFailed")}
-								tone="danger"
-							/>
-							<div>
-								<Button
-									disabled={!ready}
-									icon={<RefreshCw />}
-									onClick={() => void fetchAvailable()}
-									size="sm"
-									disabledReason={!ready ? t("invPanel.notConnected") : undefined}
-								>
-									{t("common.retry")}
-								</Button>
-							</div>
-						</>
+						<PanelRetryNotice
+							copyLabel={t("marketplace.copyError")}
+							detail={listError}
+							onRetry={() => void fetchAvailable()}
+							retryDisabled={!ready}
+							retryDisabledReason={!ready ? t("invPanel.notConnected") : undefined}
+							title={t("marketplace.listFailed")}
+						/>
 					) : available !== null && available.length === 0 ? (
 						<p className="py-2 text-sc-sm text-(--sc-text-muted)">{t("marketplace.availableEmpty")}</p>
 					) : (
@@ -514,34 +367,25 @@ export function MarketplaceCard({
 											anyBusy={pluginBusy !== null || !ready}
 											busyAction={pluginBusy?.name === plugin.name ? pluginBusy.action : null}
 											confirmingInstall={confirmInstall === plugin.name}
-											onAction={runPluginAction}
+											onAction={(name, action) =>
+												action === "install" ? setConfirmInstall(name) : executePluginAction(name, action)
+											}
 											onCancelInstall={() => setConfirmInstall(null)}
-											onConfirmInstall={name => void executePluginAction(name, "install")}
+											onConfirmInstall={name => executePluginAction(name, "install")}
 											plugin={plugin}
 										/>
 										{pluginErrors[plugin.name] && (
-											<InlineNotice
+											<MarketplaceError
 												className="mb-2.5"
-												copyLabel={t("marketplace.copyError")}
 												detail={pluginErrors[plugin.name]}
-												live
 												title={t("marketplace.actionFailed")}
-												tone="danger"
 											/>
 										)}
 									</div>
 								))}
 							</div>
 							{listLoading && <Spinner label={t("common.loading")} size="sm" />}
-							{listError && (
-								<InlineNotice
-									copyLabel={t("marketplace.copyError")}
-									detail={listError}
-									live
-									title={t("marketplace.listFailed")}
-									tone="danger"
-								/>
-							)}
+							{listError && <MarketplaceError detail={listError} title={t("marketplace.listFailed")} />}
 						</>
 					)}
 				</div>

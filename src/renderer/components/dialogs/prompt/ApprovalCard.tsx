@@ -1,16 +1,4 @@
-/**
- * Tool-approval card for the sidecar's approval `select` (see
- * `isApprovalRequest`). It renders as the docked prompt card above the
- * composer (like the Claude app's permission prompt): tool name, capability
- * tier badge, a monospace args preview, then numbered choices in stock's
- * order (`approvalChoices`): under "Ask and remember" the folder or target to
- * remember for this session, then for every session; this call only; "Approve
- * <subject> for this session" when stock offers it; Deny. Focus lands on the
- * card, never on an approval; Deny (or Escape) answers "Deny". The call-only
- * approval is the default answer (Orca's approval card): its number is filled
- * and the first Tab from the card reaches it. The arguments read three lines
- * with Details to open the rest (Orca's quiet approval detail).
- */
+/** Tool-approval prompt card docked above the composer. */
 
 import { ChevronDown, ShieldAlert, Terminal } from "lucide-react";
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -42,7 +30,6 @@ const READ_TOOLS = new Set([
 	"recall",
 	"get_branch_messages",
 ]);
-
 const WRITE_TOOLS = new Set([
 	"edit",
 	"write",
@@ -57,21 +44,6 @@ const WRITE_TOOLS = new Set([
 	"todo",
 	"goal",
 ]);
-
-/** Tier badge: read=green, write=yellow, exec=red (default tier is exec). */
-function tierFor(toolName: string): { key: string; variant: BadgeVariant } {
-	if (READ_TOOLS.has(toolName)) return { key: "approval.tier.read", variant: "success" };
-	if (WRITE_TOOLS.has(toolName)) return { key: "approval.tier.write", variant: "warning" };
-	return { key: "approval.tier.exec", variant: "error" };
-}
-
-/** How long the agent has waited on this approval, counted from its arrival (queued time included); "" before a second. */
-function useWaitedFor(since: number | undefined): string {
-	const now = useNowTick(since !== undefined);
-	return since === undefined ? "" : formatElapsed(now - since);
-}
-
-/** The card's words for each remembering answer, by what it covers and for how long. */
 const GRANT_LABELS: Record<`${ApprovalGrantChoice["kind"]}:${"session" | "always"}`, string> = {
 	"folder:session": "approval.grant.folder",
 	"folder:always": "approval.grant.folderAlways",
@@ -80,18 +52,14 @@ const GRANT_LABELS: Record<`${ApprovalGrantChoice["kind"]}:${"session" | "always
 	"target:session": "approval.grant.target",
 	"target:always": "approval.grant.targetAlways",
 };
-
-function grantKey(grant: ApprovalGrantChoice): keyof typeof GRANT_LABELS {
-	return `${grant.kind}:${grant.always ? "always" : "session"}`;
-}
-
-/** Lines a closed preview shows (Orca's `line-clamp-3`). */
 const PREVIEW_LINES = 3;
 
-/**
- * The call's arguments, three lines until Details opens the rest (Orca's use-native-chat-approval-quiet-detail):
- * Details shows when the text has more lines than that or wraps past them in a narrow pane.
- */
+function tierFor(toolName: string): { key: string; variant: BadgeVariant } {
+	if (READ_TOOLS.has(toolName)) return { key: "approval.tier.read", variant: "success" };
+	if (WRITE_TOOLS.has(toolName)) return { key: "approval.tier.write", variant: "warning" };
+	return { key: "approval.tier.exec", variant: "error" };
+}
+
 function ApprovalArgs({ body }: { body: string }) {
 	const t = useT();
 	const [open, setOpen] = useState(false);
@@ -103,7 +71,6 @@ function ApprovalArgs({ body }: { body: string }) {
 		if (!node || open) return;
 		const measure = () => setClamped(node.scrollHeight > node.clientHeight + 1);
 		measure();
-		// A narrower pane can wrap a short command past the clamp.
 		if (typeof ResizeObserver === "undefined") return;
 		const observer = new ResizeObserver(measure);
 		observer.observe(node);
@@ -147,28 +114,28 @@ export function ApprovalCard({
 }: {
 	request: ApprovalSelect;
 	onRespond: (response: ApprovalResponse) => void;
-	/** Milliseconds before omp stops waiting; null without a timeout. */
 	remaining: number | null;
 	arrivedAt: number | undefined;
 }) {
 	const t = useT();
 	const { toolName, body } = useMemo(() => {
-		const lines = request.title.split("\n");
-		const first = lines[0] ?? "";
+		const [first = "", ...rest] = request.title.split("\n");
 		const name = first.startsWith(APPROVAL_TITLE_PREFIX) ? first.slice(APPROVAL_TITLE_PREFIX.length).trim() : first;
-		const rest = lines.slice(1).join("\n").trim();
-		return { toolName: name || t("approval.unknownTool"), body: rest };
+		return { toolName: name || t("approval.unknownTool"), body: rest.join("\n").trim() };
 	}, [request.title, t]);
 
 	const tier = tierFor(toolName);
-	const waited = useWaitedFor(arrivedAt);
+	const now = useNowTick(arrivedAt !== undefined);
+	const waited = arrivedAt === undefined ? "" : formatElapsed(now - arrivedAt);
 	const deny = () => onRespond({ value: APPROVE_DENY });
 	const offered = approvalChoices(request);
 	const session = offered?.session;
 	const choices = [
 		...(offered?.grants ?? []).map(grant => ({
 			key: grant.option,
-			label: t(GRANT_LABELS[grantKey(grant)], { folder: grant.folder ?? "" }),
+			label: t(GRANT_LABELS[`${grant.kind}:${grant.always ? "always" : "session"}`], {
+				folder: grant.folder ?? "",
+			}),
 		})),
 		{
 			key: offered?.once ?? "Approve",
