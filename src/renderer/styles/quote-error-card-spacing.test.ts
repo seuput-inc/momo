@@ -75,10 +75,13 @@ describe("a failed turn's card on a phone", () => {
 		expect(actions).toMatch(/--hit-gap-y:\s*var\(--sc-space-5\);/);
 	});
 
-	it("keeps the copy button's reach off the raw text block it sits beside", () => {
-		const detail = block(mobile, 'html[data-shell="phone"] .omp-message-error-detail > div');
-		expect(detail).toMatch(/gap:\s*var\(--sc-space-3\);/);
-		expect(detail).toMatch(/--hit-gap-x:\s*var\(--sc-space-3\);/);
+	it("keeps the copy button's 44 px touch reach inside the full-width raw text block", () => {
+		const pre = block(mobile, 'html[data-input="touch"] .omp-details-pre--with-aside');
+		expect(pre).toMatch(/min-block-size:\s*var\(--sc-touch-target\);/);
+		expect(pre).toMatch(/padding-inline-end:\s*calc\(var\(--sc-touch-target\) \+ var\(--sc-space-0-5\)\);/);
+		const aside = block(mobile, 'html[data-input="touch"] .omp-details-aside');
+		expect(aside).toMatch(/top:\s*var\(--sc-space-1-5\);/);
+		expect(aside).toMatch(/inset-inline-end:\s*var\(--sc-space-1-5\);/);
 	});
 
 	it("draws the countdown pill as a rounded box that stays tidy when it wraps", () => {
