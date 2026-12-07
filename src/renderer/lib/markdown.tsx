@@ -479,15 +479,23 @@ function StyledTable({ children, ...props }: ComponentPropsWithoutRef<"table">) 
 
 type CellNode = { type: string; value?: string; children?: CellNode[] };
 
+/** A wide glyph (Hangul, kana, CJK ideographs, full-width forms) fills a whole em, about two Latin letters. */
+const WIDE_GLYPH =
+	/[\u1100-\u115f\u2e80-\u303e\u3041-\u33ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7a3\uf900-\ufaff\uff00-\uff60\uffe0-\uffe6]/g;
+
+/** How wide a cell's text runs on one line, in Latin letters (half an em each): its length, a wide glyph twice. */
 function cellTextLength(node: CellNode | undefined): number {
 	if (!node) return 0;
-	if (node.type === "text") return node.value?.length ?? 0;
+	if (node.type === "text") {
+		const text = node.value ?? "";
+		return text.length + (text.match(WIDE_GLYPH)?.length ?? 0);
+	}
 	return (node.children ?? []).reduce((sum, child) => sum + cellTextLength(child), 0);
 }
 
 /**
- * A cell says how much text it holds, so a phone's narrow column keeps a cell of prose wide enough to read in a few
- * lines (components.css) and the table scrolls sideways instead of growing each row tall.
+ * A cell says how much text it holds, so a phone's narrow column keeps a cell of prose wide enough to read in two or
+ * three lines (components.css) and the table scrolls sideways instead of growing each row tall.
  */
 function TableCell({ node, ...props }: ComponentPropsWithoutRef<"td"> & { node?: CellNode }) {
 	const length = cellTextLength(node);
