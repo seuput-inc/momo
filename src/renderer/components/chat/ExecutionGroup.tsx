@@ -362,7 +362,18 @@ export function ExecutionGroup({
 			? [desktopFact, ...(runSentence ? [runSentence] : [])]
 			: [runSentence ?? t("chat.work.stepCount", { total: totalSteps, plural })];
 	const commandFailures = verdict.failedCommands.filter(command => !checkKind(command.command));
-	const error = state === "running" ? undefined : verdict.error;
+	// A failure whose call said nothing is named by that call, so the chip never reads a bare "Error".
+	const failedCall = verdict.error?.cause
+		? undefined
+		: [...verdict.failedSteps, ...verdict.failedCommands].find(
+				call => call.toolCallId !== undefined && call.toolCallId === verdict.error?.toolCallId,
+			);
+	const error =
+		state === "running" || !verdict.error
+			? undefined
+			: failedCall
+				? { ...verdict.error, cause: callLabel(failedCall) }
+				: verdict.error;
 	const previewUrl =
 		state === "running" ? undefined : outcome.commands.findLast(command => command.previewUrl)?.previewUrl;
 	const changed = state !== "running" && outcome.files.length > 0;
