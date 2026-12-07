@@ -6,7 +6,8 @@ use super::AgentControl;
 use super::host::{Deadline, HostState};
 use super::js::{one_line, trim};
 use super::text::{
-    ask_title, current_step, elapsed_text, open_in_text, transcript_ending, transcript_page,
+    ask_title, current_step, elapsed_text, live_activity, open_in_text, transcript_ending,
+    transcript_page,
 };
 use super::types::{ControlTab, SessionStateInfo, StoredWork, TabStatus, running_agent_count};
 use crate::agentctl::rules::pickup::{PickupFacts, PickupReport, pickup_of};
@@ -22,6 +23,19 @@ pub struct SessionState {
 }
 
 impl AgentControl {
+    async fn state_data(&self, tab: &ControlTab, command: Value) -> Option<Value> {
+        let response = self
+            .host
+            .command(
+                &tab.tab_id,
+                &command,
+                Deadline::Ms(self.tuning.state_timeout_ms),
+            )
+            .await
+            .ok()?;
+        response.success.then_some(response.data).flatten()
+    }
+
     /// `#state`: `get_state`, the last assistant text and, while a turn runs, the tail of its transcript, each with
     /// `state_timeout_ms` and a failure read as nothing. A hidden session, or one whose omp is not up, says nothing.
     pub async fn session_state(&self, tab: &ControlTab) -> SessionState {
@@ -42,19 +56,7 @@ impl AgentControl {
                 ..SessionState::default()
             };
         }
-        let deadline = Deadline::Ms(self.tuning.state_timeout_ms);
-        let call = |command: Value| async move {
-            let response = self
-                .host
-                .command(&tab.tab_id, &command, deadline)
-                .await
-                .ok()?;
-            if response.success {
-                Some(response.data.unwrap_or(Value::Null))
-            } else {
-                None
-            }
-        };
+        let call = |command| self.state_data(tab, command);
         let (state, last, page) = tokio::join!(
             call(json!({ "type": "get_state", "brief": true })),
             call(json!({ "type": "get_last_assistant_text" })),
@@ -99,6 +101,62 @@ impl AgentControl {
             step,
             subagents: running_agent_count(self.host.state().summary_of(tab)),
         }
+    }
+
+    /// A running worker's line on its item's row (#109, the bot Home's `itemsLive`): what it does now
+    /// (`live_activity`), the model it runs on and how long its turn has run (`elapsed`, ms: a paired viewer places it
+    /// on its own clock). Read the way `session_state` reads a session, from its omp or non-OMP lane alike, so a
+    /// worker shows the same wherever its item is listed; a hidden session or one whose omp is not up says only its
+    /// clock.
+    pub async fn live_line(&self, item: &str, tab: &ControlTab) -> Value {
+        let mut line = json!({ "item": item });
+        if let Some(since) = tab.busy_since.filter(|since| *since > 0.0) {
+            line["elapsed"] = json!((self.now() - since).max(0.0).round() as u64);
+        }
+        if tab.hidden || !tab.status.is_up() {
+            return line;
+        }
+        let call = |command| self.state_data(tab, command);
+        let (state, page) = tokio::join!(
+            call(json!({ "type": "get_state", "brief": true })),
+            call(json!({ "type": "get_transcript_page", "fromEnd": true, "limit": 8 })),
+        );
+        let model = state
+            .and_then(|data| serde_json::from_value::<SessionStateInfo>(data).ok())
+            .and_then(|state| state.model)
+            .filter(|model| !model.id.is_empty())
+            .map(|model| format!("{}/{}", model.provider, model.id));
+        // A provider CLI can choose its default at turn start. In that case get_state has no
+        // selected model, but the assistant step records the model the CLI actually used.
+        let model = model.or_else(|| {
+            page.as_ref()?
+                .get("messages")?
+                .as_array()?
+                .iter()
+                .rev()
+                .take_while(|message| message["role"] != "user")
+                .filter(|message| message["role"] == "assistant")
+                .find_map(|message| {
+                    let id = message["model"].as_str().filter(|id| !id.is_empty())?;
+                    let provider = message["provider"]
+                        .as_str()
+                        .or_else(|| tab.backend.map(|b| b.canonical_name()));
+                    Some(provider.map_or_else(|| id.to_owned(), |p| format!("{p}/{id}")))
+                })
+        });
+        if let Some(model) = model {
+            line["model"] = json!(model);
+        }
+        if let Some((tool, subject)) = page
+            .and_then(|data| transcript_page(&data))
+            .and_then(|page| live_activity(&page.messages))
+        {
+            line["tool"] = json!(tool);
+            if let Some(subject) = subject {
+                line["detail"] = json!(subject);
+            }
+        }
+        line
     }
 
     /// `#stateLine`.
