@@ -186,6 +186,7 @@ export async function buildTauri(testAutomation = false): Promise<string> {
 
 if (import.meta.main) {
 	const testAutomation = process.argv.includes("--test-automation");
-	if (process.argv.includes("--check")) console.log(checkTauri(stagedDir(), testAutomation));
+	if (process.argv.includes("--source-sha256")) console.log(sourceSha256());
+	else if (process.argv.includes("--check")) console.log(checkTauri(stagedDir(), testAutomation));
 	else console.log(await buildTauri(testAutomation));
 }
