@@ -37,6 +37,7 @@ import {
 	WorkingArc,
 } from "../../common";
 import { BotAvatar } from "../BotAvatar";
+import { toastFailure } from "../bot-kit";
 import { openBotDialog, openBotHome } from "../bot-launch";
 import { useBotPage } from "../bot-page";
 import { ItemsPane } from "../items/ItemsPane";
@@ -53,9 +54,7 @@ export function BotRoom({ room }: { room: Room }) {
 	const [deleting, setDeleting] = useState(false);
 	const open = room.messages.some(message => message.turns.some(turn => turn.state === "asked"));
 	const setMode = (replyMode: RoomReplyMode) =>
-		void command({ action: "roomUpdate", id: room.id, replyMode }).catch((error: unknown) =>
-			toastError({ title: t("bots.groups.updateFailed"), error }),
-		);
+		void command({ action: "roomUpdate", id: room.id, replyMode }).catch(toastFailure(t("bots.groups.updateFailed")));
 	const menu: ContextMenuItem[] = [
 		{
 			id: "members",
@@ -63,25 +62,13 @@ export function BotRoom({ room }: { room: Room }) {
 			icon: UsersRound,
 			onSelect: () => openBotDialog({ kind: "group", room: room.id }),
 		},
-		{
-			id: "mode-all",
-			label: t("bots.groups.replies.all"),
-			checked: room.replyMode === "all",
-			separatorBefore: true,
-			onSelect: () => setMode("all"),
-		},
-		{
-			id: "mode-mentions",
-			label: t("bots.groups.replies.mentions"),
-			checked: room.replyMode === "mentions",
-			onSelect: () => setMode("mentions"),
-		},
-		...members.map(
-			(bot): ContextMenuItem => ({
-				id: `mode-${bot.id}`,
-				label: t("bots.groups.replies.bot", { name: bot.name }),
-				checked: room.replyMode === `bot:${bot.id}`,
-				onSelect: () => setMode(`bot:${bot.id}`),
+		...(["all", "mentions", ...members.map(bot => `bot:${bot.id}` as const)] as const).map(
+			(mode, index): ContextMenuItem => ({
+				id: mode.startsWith("bot:") ? `mode-${mode.slice(4)}` : `mode-${mode}`,
+				label: replyModeName(mode, members, t),
+				checked: room.replyMode === mode,
+				separatorBefore: index === 0,
+				onSelect: () => setMode(mode),
 			}),
 		),
 		{
@@ -91,9 +78,7 @@ export function BotRoom({ room }: { room: Room }) {
 			disabled: !open,
 			separatorBefore: true,
 			onSelect: () =>
-				void command({ action: "roomStop", id: room.id }).catch((error: unknown) =>
-					toastError({ title: t("bots.groups.stopFailed"), error }),
-				),
+				void command({ action: "roomStop", id: room.id }).catch(toastFailure(t("bots.groups.stopFailed"))),
 		},
 		{ id: "delete", label: t("bots.groups.delete"), icon: Trash2, danger: true, onSelect: () => setDeleting(true) },
 	];
@@ -111,7 +96,7 @@ export function BotRoom({ room }: { room: Room }) {
 				<div className="flex min-w-0 flex-1 flex-col">
 					<h2 className="truncate text-sc-md font-semibold">{room.name}</h2>
 					<p className="truncate text-sc-xs text-(--sc-text-muted)">
-						{members.map(bot => bot.name).join(", ")} · {replyModeName(room, members, t)}
+						{members.map(bot => bot.name).join(", ")} · {replyModeName(room.replyMode, members, t)}
 					</p>
 				</div>
 				<MenuButton icon={<MoreHorizontal />} items={menu} label={t("bots.groups.menu")} size="sm" />
@@ -142,7 +127,7 @@ export function BotRoom({ room }: { room: Room }) {
 					setDeleting(false);
 					void command({ action: "roomDelete", id: room.id })
 						.then(() => useBotPage.setState({ roomId: null }))
-						.catch((error: unknown) => toastError({ title: t("bots.groups.deleteFailed"), error }));
+						.catch(toastFailure(t("bots.groups.deleteFailed")));
 				}}
 				open={deleting}
 				title={t("bots.groups.deleteTitle", { name: room.name })}
@@ -152,13 +137,12 @@ export function BotRoom({ room }: { room: Room }) {
 }
 
 function replyModeName(
-	room: Room,
+	mode: RoomReplyMode,
 	members: readonly Bot[],
 	t: (key: string, params?: Record<string, string>) => string,
 ) {
-	if (room.replyMode === "all") return t("bots.groups.replies.all");
-	if (room.replyMode === "mentions") return t("bots.groups.replies.mentions");
-	const bot = members.find(member => `bot:${member.id}` === room.replyMode);
+	if (mode === "mentions") return t("bots.groups.replies.mentions");
+	const bot = members.find(member => `bot:${member.id}` === mode);
 	return bot ? t("bots.groups.replies.bot", { name: bot.name }) : t("bots.groups.replies.all");
 }
 

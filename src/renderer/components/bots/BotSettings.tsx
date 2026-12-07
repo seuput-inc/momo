@@ -23,6 +23,7 @@ import {
 	FileDown,
 	FolderGit2,
 	Laptop,
+	type LucideIcon,
 	Plug,
 	Plus,
 	Smile,
@@ -30,7 +31,7 @@ import {
 	Users,
 	X,
 } from "lucide-react";
-import { useEffect, useId, useState } from "react";
+import { type ComponentProps, type ReactNode, useEffect, useId, useState } from "react";
 import { BOT_HOST_MCP_MAX, BOT_SKILL_PROJECTS_MAX, LOOK_EVERY, LOOK_FOCUS_MAX } from "../../../shared/bot-limits";
 import { BOT_QUIET_KINDS, type Bot, type BotFile, type BotQuietKind, type BotsRequest } from "../../../shared/bots";
 import { useT } from "../../lib/i18n";
@@ -39,7 +40,7 @@ import { MarkdownRenderer } from "../../lib/markdown";
 import { pickWorkspaceDirectory } from "../../lib/workspace-dirs";
 import { useBotsStore } from "../../stores/bots";
 import { useRemoteStore } from "../../stores/remote";
-import { toast, toastError } from "../../stores/toast";
+import { toastError } from "../../stores/toast";
 import { useUiStore } from "../../stores/ui";
 import {
 	Banner,
@@ -59,9 +60,10 @@ import {
 	TextArea,
 	TextEditor,
 } from "../common";
-import { exportBot } from "./BotActionsMenu";
+import { copyBotPath, exportBot } from "./BotActionsMenu";
 import { BotAvatar } from "./BotAvatar";
 import { BotConnectorsSection } from "./BotConnectors";
+import { RowIcon, toastFailure } from "./bot-kit";
 import { openBotDialog, openBotHome } from "./bot-launch";
 import { useBotPage } from "./bot-page";
 
@@ -89,9 +91,38 @@ function useUpdate(bot: Bot) {
 	const t = useT();
 	const command = useBotsStore(s => s.command);
 	return (change: Omit<Extract<BotsRequest, { action: "update" }>, "action" | "id">) =>
-		void command({ action: "update", id: bot.id, ...change }).catch((error: unknown) =>
-			toastError({ title: t("bots.settings.saveFailed"), error }),
-		);
+		void command({ action: "update", id: bot.id, ...change }).catch(toastFailure(t("bots.settings.saveFailed")));
+}
+
+/** A group of the settings under its label; `gap` parts its rows (a field group is roomier). */
+function Group({
+	label,
+	gap = "gap-1",
+	children,
+	...props
+}: { label: string; gap?: string; children: ReactNode } & Record<`data-${string}`, true>) {
+	return (
+		<section className={`flex flex-col ${gap}`} {...props}>
+			<SectionLabel>{label}</SectionLabel>
+			{children}
+		</section>
+	);
+}
+
+/** A settings row: its icon, its title, and a chevron where it opens a page of its own (`page`). */
+function SettingsRow({
+	icon,
+	page = false,
+	...props
+}: { icon: LucideIcon; page?: boolean } & Omit<ComponentProps<typeof ListRow>, "leading" | "size" | "trailing">) {
+	return (
+		<ListRow
+			{...props}
+			leading={<RowIcon icon={icon} />}
+			size="sm"
+			trailing={page ? <RowIcon className="text-(--sc-text-subtle)" icon={ChevronRight} /> : undefined}
+		/>
+	);
 }
 
 /**
@@ -121,7 +152,7 @@ function BotHostMcp({ bot, update }: { bot: Bot; update: ReturnType<typeof useUp
 						<p className="text-sc-md text-(--sc-text-muted)">{t("bots.settings.hostMcpNone")}</p>
 					)}
 					{allowed.map(name => (
-						<ListRow
+						<SettingsRow
 							actions={
 								<IconButton
 									icon={<X />}
@@ -130,9 +161,8 @@ function BotHostMcp({ bot, update }: { bot: Bot; update: ReturnType<typeof useUp
 									size="sm"
 								/>
 							}
+							icon={Plug}
 							key={name}
-							leading={<Plug aria-hidden className="size-(--sc-icon-md) text-(--sc-text-muted)" />}
-							size="sm"
 							title={name}
 						/>
 					))}
@@ -218,8 +248,7 @@ function BotSettingsRoot({
 				</div>
 			</Card>
 
-			<section className="flex flex-col gap-2">
-				<SectionLabel>{t("bots.settings.agent")}</SectionLabel>
+			<Group gap="gap-2" label={t("bots.settings.agent")}>
 				<SwitchField
 					checked={!bot.paused}
 					label={t("bots.settings.active")}
@@ -242,22 +271,16 @@ function BotSettingsRoot({
 					<Button
 						className="col-start-2 row-start-1 @md:col-start-3"
 						icon={<Copy />}
-						onClick={() =>
-							void navigator.clipboard
-								.writeText(bot.folder)
-								.then(() => toast({ variant: "success", message: t("bots.menu.pathCopied") }))
-								.catch(() => {})
-						}
+						onClick={() => copyBotPath(bot)}
 						size="sm"
 						variant="ghost"
 					>
 						{t("bots.menu.copyPath")}
 					</Button>
 				</div>
-			</section>
+			</Group>
 
-			<section className="flex flex-col gap-2" data-bot-look-around>
-				<SectionLabel>{t("bots.settings.schedule")}</SectionLabel>
+			<Group data-bot-look-around gap="gap-2" label={t("bots.settings.schedule")}>
 				<SwitchField
 					checked={lookOn}
 					label={t("bots.settings.lookAround")}
@@ -317,10 +340,9 @@ function BotSettingsRoot({
 						value={tidyTime}
 					/>
 				</div>
-			</section>
+			</Group>
 
-			<section className="flex flex-col gap-2">
-				<SectionLabel>{t("bots.settings.items")}</SectionLabel>
+			<Group gap="gap-2" label={t("bots.settings.items")}>
 				<Select
 					label={t("bots.settings.staleAfter")}
 					onChange={event => {
@@ -333,30 +355,16 @@ function BotSettingsRoot({
 					}))}
 					value={String(bot.staleDays ?? 0)}
 				/>
-			</section>
+			</Group>
 
-			<section className="flex flex-col gap-1">
-				<SectionLabel>{t("bots.settings.soulMemory")}</SectionLabel>
-				<ListRow
-					leading={<Smile aria-hidden className="size-(--sc-icon-md) text-(--sc-text-muted)" />}
-					onClick={() => onPage("soul")}
-					size="sm"
-					title={t("bots.settings.soul")}
-					trailing={<ChevronRight aria-hidden className="size-(--sc-icon-md) text-(--sc-text-subtle)" />}
-				/>
-				<ListRow
-					leading={<Brain aria-hidden className="size-(--sc-icon-md) text-(--sc-text-muted)" />}
-					onClick={() => onPage("memory")}
-					size="sm"
-					title={t("bots.settings.memory")}
-					trailing={<ChevronRight aria-hidden className="size-(--sc-icon-md) text-(--sc-text-subtle)" />}
-				/>
-			</section>
+			<Group label={t("bots.settings.soulMemory")}>
+				<SettingsRow icon={Smile} onClick={() => onPage("soul")} page title={t("bots.settings.soul")} />
+				<SettingsRow icon={Brain} onClick={() => onPage("memory")} page title={t("bots.settings.memory")} />
+			</Group>
 
-			<section className="flex flex-col gap-1">
-				<SectionLabel>{t("bots.settings.access")}</SectionLabel>
-				<ListRow
-					leading={<Users aria-hidden className="size-(--sc-icon-md) text-(--sc-text-muted)" />}
+			<Group label={t("bots.settings.access")}>
+				<SettingsRow
+					icon={Users}
 					meta={
 						bot.allPaired
 							? t("bots.access.allPaired")
@@ -365,16 +373,11 @@ function BotSettingsRoot({
 								: t("bots.access.onlyYou")
 					}
 					onClick={bot.device ? undefined : () => onPage("access")}
-					size="sm"
+					page={!bot.device}
 					title={t("bots.access.title")}
-					trailing={
-						bot.device ? undefined : (
-							<ChevronRight aria-hidden className="size-(--sc-icon-md) text-(--sc-text-subtle)" />
-						)
-					}
 				/>
-				<ListRow
-					leading={<BookOpen aria-hidden className="size-(--sc-icon-md) text-(--sc-text-muted)" />}
+				<SettingsRow
+					icon={BookOpen}
 					onClick={() =>
 						void openBotHome(bot)
 							.then(tab => {
@@ -382,7 +385,6 @@ function BotSettingsRoot({
 							})
 							.catch(() => {})
 					}
-					size="sm"
 					title={t("bots.settings.skills")}
 				/>
 				{!bot.device && (
@@ -390,7 +392,7 @@ function BotSettingsRoot({
 						<div className="flex flex-col gap-1" data-bot-skill-projects>
 							<FieldLabel>{t("bots.settings.skillProjects")}</FieldLabel>
 							{(bot.skillProjects ?? []).map(project => (
-								<ListRow
+								<SettingsRow
 									actions={
 										<IconButton
 											icon={<X />}
@@ -403,9 +405,8 @@ function BotSettingsRoot({
 											size="sm"
 										/>
 									}
+									icon={FolderGit2}
 									key={project}
-									leading={<FolderGit2 aria-hidden className="size-(--sc-icon-md) text-(--sc-text-muted)" />}
-									size="sm"
 									title={<PathText path={project} />}
 								/>
 							))}
@@ -427,33 +428,25 @@ function BotSettingsRoot({
 								{t("bots.settings.skillProjectAdd")}
 							</Button>
 						</div>
-						<ListRow
-							leading={<Plug aria-hidden className="size-(--sc-icon-md) text-(--sc-text-muted)" />}
+						<SettingsRow
+							icon={Plug}
 							onClick={() => useUiStore.getState().openSettings("tools:mcp")}
-							size="sm"
+							page
 							title={t("bots.settings.mcp")}
-							trailing={<ChevronRight aria-hidden className="size-(--sc-icon-md) text-(--sc-text-subtle)" />}
 						/>
 						<BotHostMcp bot={bot} update={update} />
 					</>
 				)}
-			</section>
+			</Group>
 
 			{!bot.device && (
-				<section className="flex flex-col gap-1">
-					<SectionLabel>{t("bots.settings.package")}</SectionLabel>
-					<ListRow
-						leading={<FileDown aria-hidden className="size-(--sc-icon-md) text-(--sc-text-muted)" />}
-						onClick={() => void exportBot(bot)}
-						size="sm"
-						title={t("bots.settings.export")}
-					/>
-				</section>
+				<Group label={t("bots.settings.package")}>
+					<SettingsRow icon={FileDown} onClick={() => void exportBot(bot)} title={t("bots.settings.export")} />
+				</Group>
 			)}
 			{!bot.device && <BotConnectorsSection bot={bot} />}
 
-			<section className="flex flex-col gap-2">
-				<SectionLabel>{t("bots.settings.notifications")}</SectionLabel>
+			<Group gap="gap-2" label={t("bots.settings.notifications")}>
 				{BOT_QUIET_KINDS.map(kind => (
 					<SwitchField
 						checked={!bot.quiet.includes(kind)}
@@ -462,7 +455,7 @@ function BotSettingsRoot({
 						onCheckedChange={on => quietToggle(kind, on)}
 					/>
 				))}
-			</section>
+			</Group>
 
 			<Button
 				className="self-start"

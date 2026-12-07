@@ -9,7 +9,7 @@
  * display profile above stays one per computer whichever local profile is active.
  */
 
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
 	EXPERIENCE_LEVELS,
 	type ExperienceLevel,
@@ -21,14 +21,12 @@ import {
 import { saveGuiPreference } from "../../lib/display-preferences";
 import { useT } from "../../lib/i18n";
 import { toastError } from "../../stores/toast";
-import { Input } from "../common";
 import { LocalProfilesSection } from "./LocalProfilesSection";
-import { SettingsRow, SettingsSection, SettingsSelectRow } from "./SettingsLayout";
-import { onDraftKeyDown } from "./shared";
+import { SettingsInputRow, SettingsSection, SettingsSelectRow } from "./SettingsLayout";
+import { blurOnEnter } from "./shared";
 
 export function ProfileSection() {
 	const t = useT();
-	const nameId = useId();
 	const [profile, setProfile] = useState<UserProfile | null>(null);
 	const [draft, setDraft] = useState<string | null>(null);
 	// Edits apply at once and build on the latest one, so a level picked while
@@ -85,23 +83,19 @@ export function ProfileSection() {
 	return (
 		<>
 			<SettingsSection title={t("settings.general.profile")}>
-				<SettingsRow
-					control={
-						<Input
-							autoComplete="nickname"
-							disabled={profile === null}
-							error={tooLong ? t("settings.gui.profileNameTooLong", { max: USER_PROFILE_NAME_MAX }) : undefined}
-							id={nameId}
-							onBlur={commitName}
-							onChange={event => setDraft(event.target.value)}
-							onKeyDown={event => onDraftKeyDown(event, { onEnter: target => target.blur() })}
-							placeholder={t("settings.gui.profileNamePlaceholder")}
-							spellCheck={false}
-							value={draft ?? profile?.name ?? ""}
-						/>
-					}
-					htmlFor={nameId}
+				<SettingsInputRow
 					id="setting-gui-profileName"
+					input={{
+						autoComplete: "nickname",
+						disabled: profile === null,
+						error: tooLong ? t("settings.gui.profileNameTooLong", { max: USER_PROFILE_NAME_MAX }) : undefined,
+						onBlur: commitName,
+						onChange: event => setDraft(event.target.value),
+						onKeyDown: blurOnEnter,
+						placeholder: t("settings.gui.profileNamePlaceholder"),
+						spellCheck: false,
+						value: draft ?? profile?.name ?? "",
+					}}
 					label={t("settings.gui.profileName")}
 				/>
 				<SettingsSelectRow

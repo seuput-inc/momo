@@ -77,6 +77,12 @@ It starts from the basic catalog (component names and props unchanged where kept
 | `ChoicePicker` | single: `Radio` group, or `Select` past 15 options; multiple: `Checkbox` group; `displayStyle: chips` → `Chip` toggles | `FieldLabel` names the group |
 | `Slider` | **new** `components/common/Slider` | the kit has no range control; added per the README's rules (catalog row, styleguide sample, linkedom test) |
 | `Chart` (Momo's own) | chart.js through `lib/chart.ts` | `kind` bar/line/doughnut, `labels`, `series` bound to the data model; replaces upstream's `VegaChart` (§3) |
+| `Badge` (Momo's own) | `Badge` | `label`, `tone` neutral/accent/success/warning/danger → the kit's variants (`danger` → `error`) |
+| `Progress` (Momo's own) | `ProgressBar` (`progress`, 6 px) | `value` 0..`max` (default 100, may be bound), optional `label`, `tone` colours the fill |
+| `Stat` (Momo's own) | a hairline tile, figure in `tabular-nums` | `label`, `value` (a string as shown), optional `delta` coloured by `tone`, `caption`; several sit in a `Row` |
+| `Table` (Momo's own) | a `table` scrolling sideways | `columns` [{`key`, `label`, `align`}] (1–12), `rows` literal (≤ 200) or bound; short cells keep one line, as a reply's table; `compact` |
+| `Code` (Momo's own) | `chat/CodeBlock` (`reply` chrome) | `code`, `language`, `copyable` (default on); no guessing, no line numbers |
+| `Callout` (Momo's own) | the reply's alert (`> [!TIP]`) | `tone` info/tip/warning/danger, optional `title`, `body` (Markdown); colour on the rule and heading only; untitled, the kind names it for a screen reader |
 | `Video`, `AudioPlayer` | not in the catalog | no use worth the egress (§4); an agent that sends one gets a validation error |
 
 Functions: the basic set above. `openUrl` stays (it needs a user gesture by spec) and goes through `lib/open-external.ts`, http(s) only. No agent-side functions: the processor is set up so an unknown `@call` is an error, never a `callAgentFunction` (the spec allows a renderer to reject functions its catalogs do not name; which web_core option does that is unit 2's first case).
