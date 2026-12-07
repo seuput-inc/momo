@@ -40,6 +40,7 @@ import { withoutControlEnv } from "./control-socket/env";
 import { type CoreCallOptions, CoreError, core } from "./core/process";
 import { desktopExitReceipt } from "./desktop-slot-exit";
 import { withoutFrameBookkeeping } from "./frame-bookkeeping";
+import { GUI_TOOL_DEFINITIONS } from "./gui-tools";
 import { mainT } from "./i18n";
 import { localHandlerFor, localResponse, runLocalCommand } from "./local";
 import { type AgentHostContext, agentHostCommand } from "./local/agent-host";
@@ -61,7 +62,6 @@ import {
 } from "./omp-launch";
 import { ompLogTail } from "./omp-log-tail";
 import { OMP_TELEMETRY_OFF, type OmpResolution, ompBunDefaults, ompPathEnv } from "./omp-runtime";
-import { VISUALIZE_DEFINITION } from "./preview/visuals";
 import { createLinkEventDecoder } from "./remote/link-events";
 import { RpcClient, RpcTimeoutError } from "./rpc-client";
 import type { SessionProcesses, SessionProcessHandle } from "./session-processes";
@@ -69,7 +69,6 @@ import type { BotLaunch, DesktopSlotProcess } from "./sidecar-types";
 import { tookStep } from "./slow-steps";
 import { needsShell, spawnArgs, spawnCommand } from "./spawn";
 import { stockHelperRequest } from "./stock-helper";
-import { TERMINAL_READ_DEFINITION } from "./terminal/agent-tool";
 
 /** `ctx.send` from GUI-side handlers: stock commands such as `get_entries` on a long session. */
 const LOCAL_SEND_TIMEOUT_MS = 120_000;
@@ -2790,11 +2789,7 @@ export class SidecarManager extends EventEmitter {
 
 	/** The GUI-executed tools: the lane registers them with the omp's protocol negotiation (the launch answer), before its first `get_state`. */
 	#hostTools() {
-		return [
-			TERMINAL_READ_DEFINITION,
-			VISUALIZE_DEFINITION,
-			...(this.#options.hostTools?.() ? AGENT_CONTROL_DEFINITIONS : []),
-		];
+		return [...GUI_TOOL_DEFINITIONS, ...(this.#options.hostTools?.() ? AGENT_CONTROL_DEFINITIONS : [])];
 	}
 
 	/**

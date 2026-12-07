@@ -180,6 +180,23 @@ async fn tool(
         }
         return open_once(link, connection, request, tool.to_owned(), id).await;
     }
+    // The GUI tools (`gui_terminal_read`, `gui_visualize`) of a non-OMP tab's MCP server run for that tab in the core.
+    if let Some(name) = request.text("tool") {
+        let args = request
+            .value("args")
+            .and_then(|args| serde_json::from_str(args.get()).ok())
+            .unwrap_or_else(|| serde_json::json!({}));
+        if let Some(outcome) = crate::agentctl::service::run_caller_gui_tool(
+            &connection.caller.id,
+            connection.caller.local_session.as_deref(),
+            &name,
+            args,
+        )
+        .await
+        {
+            return json(&outcome);
+        }
+    }
     let answer = link
         .run(
             &connection.caller,

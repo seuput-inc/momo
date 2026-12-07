@@ -2252,6 +2252,20 @@ impl AgentAdapter for DirectApiAdapter {
             if let Some((control, _)) = &host {
                 tools.extend_from_slice(control.native_tools());
             }
+            // The GUI tools main runs for this tab (`gui_terminal_read`, `gui_visualize`), switch or not.
+            let gui =
+                (runtime.spec.hosted && !runtime.spec.disable_tools && !runtime.spec.ephemeral)
+                    .then(|| {
+                        crate::agentctl::service::gui_host(
+                            &runtime.spec.session_id,
+                            BackendId::DirectApi(provider),
+                            &native_session,
+                        )
+                    })
+                    .flatten();
+            if let Some((control, _)) = &gui {
+                tools.extend_from_slice(control.gui_tools());
+            }
             let api_key = match api_key_res {
                 Some(res) => res?,
                 None => None,
@@ -2718,6 +2732,24 @@ impl AgentAdapter for DirectApiAdapter {
                                             &runtime_bg.spec.session_id,
                                             &native_session,
                                             &invocation,
+                                        )
+                                        .await;
+                                    Ok(ToolExecutionResult {
+                                        output: result.text,
+                                        is_error: result.is_error,
+                                    })
+                                } else if let Some((control, tab)) = &gui
+                                    && control
+                                        .gui_tools()
+                                        .iter()
+                                        .any(|tool| tool.name == call.name)
+                                {
+                                    let result = control
+                                        .gui_tool(
+                                            tab,
+                                            &native_session,
+                                            &call.name,
+                                            invocation.arguments.clone(),
                                         )
                                         .await;
                                     Ok(ToolExecutionResult {

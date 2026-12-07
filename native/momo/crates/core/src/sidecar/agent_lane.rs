@@ -10,6 +10,7 @@ pub(super) mod autopilot;
 mod mail;
 mod queue;
 pub(super) mod stall;
+mod turn_scope;
 pub(super) use queue::QueuedPrompt;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -1885,6 +1886,8 @@ pub(super) struct AgentBackend {
     /// A host-issued restriction for the next turn (`agent_turn_scope`, a bot's Look around): taken by the turn it
     /// starts, so it never outlives that turn, whether it ends, fails or is stopped.
     turn_scope: Option<crate::agent::TurnPermissionScope>,
+    /// The Look around holding this chat and how the last ones' turns ended (`agent_lane/turn_scope.rs`).
+    scopes: turn_scope::Scopes,
     /// What the session's turns do, as their accepted events showed it (`get_state` → `turnState`, `isCompacting`).
     turn_observer: TurnObserver,
     /// Native Autopilot run state for non-OMP tabs (`autopilot_bridge` / `set_goal` loop).
@@ -1983,6 +1986,7 @@ impl AgentBackend {
             title_task: None,
             title_epoch: 0,
             turn_scope: None,
+            scopes: turn_scope::Scopes::default(),
             turn_observer: TurnObserver::default(),
             autopilot: None,
             goal: None,
@@ -2321,6 +2325,7 @@ impl AgentBackend {
         let AgentEvent::TurnFinished { reason, .. } = event else {
             return;
         };
+        self.note_scope_turn_finished(event);
         if !reason.delivered() {
             let _ = self.restore_mail();
         }
@@ -2733,6 +2738,7 @@ impl AgentBackend {
             .begin_turn(requested_turn_id);
         let closed = self.follow_turn(turn_gen, Some(turn_id.clone()));
         self.outbox.extend(closed);
+        self.note_scope_turn_begun(turn_gen);
         (turn_gen, turn_id)
     }
 
@@ -4775,41 +4781,10 @@ impl AgentBackend {
                     "data": data,
                 })))
             }
-            // The core's Look around wake: the next turn runs under a host-issued scope (`agent/permission_scope.rs`),
-            // or (`scope: null`) the one not yet taken is dropped. A backend whose tools Momo cannot hold to it refuses,
-            // so the core starts nothing there.
+            // The core's Look around wake (`agent_lane/turn_scope.rs`): `start` takes the scope and starts the wake-up's
+            // own turn in one step, `clear` says how that token's turn stands, `stop` aborts that turn alone.
             "agent_turn_scope" => {
-                let scope = match parsed.get("scope") {
-                    None | Some(Value::Null) => None,
-                    Some(Value::String(name)) => Some(
-                        crate::agent::TurnPermissionScope::parse(name).ok_or_else(|| {
-                            Fault::new("invalid_params", format!("Unknown turn scope `{name}`"))
-                        })?,
-                    ),
-                    Some(_) => {
-                        return Err(Fault::new(
-                            "invalid_params",
-                            "agent_turn_scope needs a scope name or null",
-                        ));
-                    }
-                };
-                if scope.is_some() && !self.backend.holds_turn_scope() {
-                    return Err(Fault::new(
-                        "unsupported_capability",
-                        format!(
-                            "{} cannot hold a turn to read_only_look_around: its own CLI runs its tools.",
-                            crate::agent::backend_display_name(self.backend)
-                        ),
-                    ));
-                }
-                self.turn_scope = scope;
-                Ok(DispatchOutcome::Immediate(json!({
-                    "id": req_id,
-                    "type": "response",
-                    "command": "agent_turn_scope",
-                    "success": true,
-                    "data": { "scope": scope.map(|scope| scope.name()) },
-                })))
+                self.turn_scope_command(parsed, &req_id, tab, cwd, seq, generation, now_ms, inbox)
             }
             // `momo_session_send` to this tab while it works (omp: stock's aside, `agent_control.aside`). Idle, the message
             // starts its turn at once; working, it waits without cutting the run and every waiting one goes in together
@@ -6974,56 +6949,162 @@ mod tests {
         let _ = std::fs::remove_dir_all(folder);
     }
 
-    fn turn_scope(backend: &mut AgentBackend, scope: Value) -> Result<Value, Fault> {
+    const TOKEN: &str = "0123456789abcdef0123";
+
+    fn scope_command(backend: &mut AgentBackend, command: Value) -> Result<Value, Fault> {
         let (inbox, _rx) = mpsc::unbounded_channel();
         let mut none = None;
-        let command = json!({ "type": "agent_turn_scope", "scope": scope }).to_string();
-        match backend.dispatch_command(&command, "tab-bot", "/repo", 3, 1, 0, inbox, &mut none) {
+        let mut command = command;
+        command["type"] = json!("agent_turn_scope");
+        match backend.dispatch_command(
+            &command.to_string(),
+            "tab-bot",
+            "/repo",
+            3,
+            1,
+            0,
+            inbox,
+            &mut none,
+        ) {
             Ok(DispatchOutcome::Immediate(answer)) => Ok(answer),
             Ok(_) => panic!("expected Immediate"),
             Err(fault) => Err(fault),
         }
     }
 
+    fn look_start(token: &str) -> Value {
+        json!({
+            "action": "start",
+            "scope": "read_only_look_around",
+            "bot": "b1",
+            "token": token,
+            "content": "Look around: read, then suggest.",
+            "details": { "id": format!("wake-{token}"), "turnScope": "read_only_look_around" },
+        })
+    }
+
     #[tokio::test]
-    async fn a_look_around_scope_rides_exactly_the_next_turn_and_never_a_later_one() {
+    async fn a_look_around_holds_exactly_its_own_turn_and_answers_for_its_token() {
         use crate::agent::TurnPermissionScope::ReadOnlyLookAround;
+        let journals = tempfile::tempdir().unwrap();
         let adapter = Arc::new(MockDirectAdapter::new(DirectApiProvider::Anthropic));
         let (mut backend, inbox, mut rx) = started_lane(&adapter, None).await;
-        let set = turn_scope(&mut backend, json!("read_only_look_around")).unwrap();
-        assert_eq!(set["data"]["scope"], "read_only_look_around");
-        owner_says(&mut backend, &adapter, &inbox, &mut rx, "Look around").await;
-        owner_says(&mut backend, &adapter, &inbox, &mut rx, "Now fix it").await;
+        let mut reg = AdapterRegistry::with_local_tools_in(journals.path());
+        reg.register(Arc::clone(&adapter) as Arc<dyn AgentAdapter>);
+        backend.registry = Some(Arc::new(reg));
+        // A token the lane never held reads as released, with no end.
+        let unknown =
+            scope_command(&mut backend, json!({ "action": "clear", "token": TOKEN })).unwrap();
+        assert_eq!(unknown["data"], json!({ "released": true }));
+
+        let started = scope_command(&mut backend, look_start(TOKEN)).unwrap();
+        assert_eq!(started["data"]["scope"], "read_only_look_around");
+        // The wake-up's own turn took the scope.
+        let super::super::lane::Msg::AgentCommandDone { .. } = rx.recv().await.unwrap() else {
+            panic!("expected the wake-up's turn");
+        };
         assert_eq!(
             *adapter.scopes.lock().unwrap(),
-            vec![Some(ReadOnlyLookAround), None]
+            vec![Some(ReadOnlyLookAround)]
         );
-        // A scope the core withdrew (its wake ended before a turn took it) never reaches a turn.
-        turn_scope(&mut backend, json!("read_only_look_around")).unwrap();
-        turn_scope(&mut backend, Value::Null).unwrap();
-        owner_says(&mut backend, &adapter, &inbox, &mut rx, "And again").await;
+        assert!(adapter.turns.lock().unwrap()[0].contains("Look around: read, then suggest."));
+        // While it runs: held, a second Look around is refused, and a stop of another token touches nothing.
+        let held =
+            scope_command(&mut backend, json!({ "action": "clear", "token": TOKEN })).unwrap();
+        assert_eq!(held["data"], json!({ "released": false }));
+        let other = "fedcba9876543210fedc";
+        assert_eq!(
+            scope_command(&mut backend, look_start(other))
+                .unwrap_err()
+                .code,
+            "busy"
+        );
+        let missed =
+            scope_command(&mut backend, json!({ "action": "stop", "token": other })).unwrap();
+        assert_eq!(missed["data"], json!({ "stopped": false }));
+        // Its turn ends: released, with how it ended; the owner's next turn runs unscoped.
+        backend.settle_turn(&AgentEvent::TurnFinished {
+            turn_id: None,
+            reason: TurnFinishReason::Completed,
+            resume_handle: None,
+        });
+        backend
+            .active
+            .as_ref()
+            .unwrap()
+            .streaming
+            .store(false, Ordering::Relaxed);
+        backend.turn_state.lock().unwrap().active_turn_in_flight = false;
+        let ended =
+            scope_command(&mut backend, json!({ "action": "clear", "token": TOKEN })).unwrap();
+        assert_eq!(
+            ended["data"],
+            json!({ "released": true, "end": { "status": "ended", "stopReason": "stop" } })
+        );
+        owner_says(&mut backend, &adapter, &inbox, &mut rx, "Now fix it").await;
         assert_eq!(adapter.scopes.lock().unwrap().last(), Some(&None));
         assert_eq!(
-            turn_scope(&mut backend, json!("anything"))
+            scope_command(&mut backend, json!({ "action": "start", "scope": "anything", "bot": "b1", "token": TOKEN, "content": "x", "details": {} }))
                 .unwrap_err()
                 .code,
             "invalid_params"
         );
     }
 
+    #[tokio::test]
+    async fn a_stopped_look_around_reads_as_stopped_and_a_busy_chat_refuses_one() {
+        let journals = tempfile::tempdir().unwrap();
+        let adapter = Arc::new(MockDirectAdapter::new(DirectApiProvider::Anthropic));
+        let (mut backend, _inbox, mut rx) = started_lane(&adapter, None).await;
+        let mut reg = AdapterRegistry::with_local_tools_in(journals.path());
+        reg.register(Arc::clone(&adapter) as Arc<dyn AgentAdapter>);
+        backend.registry = Some(Arc::new(reg));
+        backend.turn_state.lock().unwrap().active_turn_in_flight = true;
+        assert_eq!(
+            scope_command(&mut backend, look_start(TOKEN))
+                .unwrap_err()
+                .code,
+            "busy"
+        );
+        assert!(backend.turn_scope.is_none());
+        backend.turn_state.lock().unwrap().active_turn_in_flight = false;
+        scope_command(&mut backend, look_start(TOKEN)).unwrap();
+        let _ = rx.recv().await;
+        let stopped =
+            scope_command(&mut backend, json!({ "action": "stop", "token": TOKEN })).unwrap();
+        assert_eq!(stopped["data"], json!({ "stopped": true }));
+        backend.settle_turn(&AgentEvent::TurnFinished {
+            turn_id: None,
+            reason: TurnFinishReason::Interrupted,
+            resume_handle: None,
+        });
+        let ended =
+            scope_command(&mut backend, json!({ "action": "clear", "token": TOKEN })).unwrap();
+        assert_eq!(
+            ended["data"],
+            json!({ "released": true, "end": { "status": "stopped" } })
+        );
+    }
+
     #[test]
-    fn a_provider_cli_lane_refuses_a_look_around_scope_it_cannot_hold() {
-        for cli in [
-            crate::agent::ProviderCliKind::ClaudeCode,
-            crate::agent::ProviderCliKind::Codex,
-            crate::agent::ProviderCliKind::Antigravity,
+    fn only_a_lane_that_can_hold_reading_takes_a_look_around() {
+        use crate::agent::ProviderCliKind;
+        for (cli, approval) in [
+            (ProviderCliKind::Antigravity, ApprovalMode::AutoApprove),
+            (ProviderCliKind::GenericPty, ApprovalMode::AutoApprove),
+            // Codex's Ask runs on `app-server`, whose thread keeps the policy it opened with.
+            (ProviderCliKind::Codex, ApprovalMode::Ask),
         ] {
             let mut backend = AgentBackend::new(BackendId::ProviderCli(cli), None, None, None);
-            let refused = turn_scope(&mut backend, json!("read_only_look_around")).unwrap_err();
+            backend.approval_mode = approval;
+            let refused = scope_command(&mut backend, look_start(TOKEN)).unwrap_err();
             assert_eq!(refused.code, "unsupported_capability", "{cli}");
             assert!(backend.turn_scope.is_none());
-            // Clearing is always fine.
-            turn_scope(&mut backend, Value::Null).unwrap();
+        }
+        for cli in [ProviderCliKind::ClaudeCode, ProviderCliKind::Codex] {
+            let mut backend = AgentBackend::new(BackendId::ProviderCli(cli), None, None, None);
+            backend.approval_mode = ApprovalMode::AutoApprove;
+            assert!(backend.holds_turn_scope_now(), "{cli}");
         }
     }
 
@@ -7051,13 +7132,15 @@ mod tests {
                 BackendId::DirectApi(DirectApiProvider::Anthropic),
                 "applied_live",
             ),
+            // A resumed Claude Code or Codex conversation answers from its first instructions: changed ones ride
+            // the next turn's message (`bot_rules.rs`), so they too reach the next turn.
             (
                 BackendId::ProviderCli(crate::agent::ProviderCliKind::ClaudeCode),
-                "pending_next_session",
+                "applied_live",
             ),
             (
                 BackendId::ProviderCli(crate::agent::ProviderCliKind::Codex),
-                "pending_next_session",
+                "applied_live",
             ),
         ] {
             let mut lane = AgentBackend::new(backend, None, None, None);

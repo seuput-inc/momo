@@ -88,6 +88,7 @@ import type { FamilyEdits } from "../../shared/turn-edits";
 import type { HostBotsRoomPost, HostBotsUpdate, PeerBotHome, PeerBotIntent } from "../bots";
 import { CorePort } from "../core/ports";
 import { CoreError, core } from "../core/process";
+import { GUI_TOOL_DEFINITIONS } from "../gui-tools";
 import type { PairedArtifactAsk, PeerItemAsk, PeerItemCheck, PeerItemStep, PeerItemVerdict } from "../remote/item-work";
 import { RpcTimeoutError } from "../rpc-client";
 import type { Pace } from "../session-pace";
@@ -563,6 +564,12 @@ export interface AgentControlHost {
 	botsRoomPostTo?(device: string, post: unknown): boolean;
 	/** One reply through a bot's connector (`connectorCredential`): the credential main holds for that post only. */
 	connectorCredential?(service: string, account: string): Promise<unknown>;
+	/**
+	 * A GUI tool call (`gui_terminal_read`, `gui_visualize`) of the non-OMP tab `tabId` (its MCP `tools/call`, a direct
+	 * API's tool loop): the core checked the tab and its turn scope (`agentctl::service::gui_tool`); main runs it as
+	 * omp's `host_tool_call` runs (ipc.ts).
+	 */
+	guiTool?(tabId: string, tool: string, args: Record<string, unknown>): Promise<ToolOutcome>;
 	/**
 	 * Every tombstone (`deleted-sessions.ts`): when the session was deleted, from any path and any launch (the
 	 * sidebar's Delete, `/delete`, a paired device), by its file and computer, or by its saved id alone.
@@ -1232,6 +1239,7 @@ export class AgentControl {
 		const sweepMs = host.runtime?.sweepMs;
 		await core().call("agentControl.open", {
 			hostTools: AGENT_CONTROL_DEFINITIONS,
+			guiTools: GUI_TOOL_DEFINITIONS,
 			port: this.#port.id,
 			...this.#port.first(),
 			files: {
@@ -1650,6 +1658,11 @@ export class AgentControl {
 				coded(() => {
 					if (!host.connectorCredential) throw new Error("A bot's connectors are not available here.");
 					return host.connectorCredential(service, account);
+				}),
+			guiTool: ({ tabId, tool, args }: { tabId: string; tool: string; args: Record<string, unknown> }) =>
+				coded(() => {
+					if (!host.guiTool) throw new Error("The GUI tools are not available here.");
+					return host.guiTool(tabId, tool, args);
 				}),
 			setOpener: ({ tabId, openerTabId }: { tabId: string; openerTabId: string }) =>
 				coded(() => {

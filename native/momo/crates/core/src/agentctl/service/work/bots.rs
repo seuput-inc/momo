@@ -130,7 +130,8 @@ End with NO_REPLY; one short line for your owner may come before it."
 
 /// A changed bot context reached the chat's next turn (`agent_control_bot`'s `instructions`).
 pub(crate) const APPLIED_LIVE: &str = "applied_live";
-/// The chat's conversation keeps the rules it started with until the chat's next conversation (Claude Code, Codex CLI).
+/// The chat's conversation keeps the rules it started with until the chat's next conversation (a lane that cannot hand
+/// it changed ones, `sidecar/bot_rules.rs` `adoption`).
 pub(crate) const PENDING_NEXT_SESSION: &str = "pending_next_session";
 
 /// How the bot context just handed to `tab` takes effect: what its lane said (`sidecar/bot_rules.rs` `adoption`), else
