@@ -11,6 +11,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { useUiStore } from "../stores/ui";
+import { readStyles } from "../styles/stylesheet-test-source";
 import { loadHljs } from "./highlight";
 import { I18nProvider } from "./i18n";
 import { loadWordFade, MarkdownRenderer, preloadMarkdownPipeline } from "./markdown";
@@ -74,6 +75,32 @@ describe("task lists", () => {
 		expect(page.querySelector("ul")?.getAttribute("class") ?? "").not.toContain("fixed");
 		expect(page.querySelector("li")?.getAttribute("class") ?? "").not.toContain("absolute");
 	});
+
+	// Measured on the harness (1400 px and 390 px, both themes): in the line, the box and its gap pushed an item's
+	// words 6.6 px right of the bullet list above (x 375 against 368).
+	it("starts an item's words where a bullet's start: the checkbox fills the list's gutter and no room in the line", () => {
+		const css = readStyles("components").replace(/\/\*[\s\S]*?\*\//g, "");
+		const rule = (selector: string): string => {
+			const at = css.indexOf(`\n${selector} {`);
+			expect(at, selector).toBeGreaterThan(-1);
+			return css.slice(at, css.indexOf("}", at));
+		};
+		const em = (text: string, property: string): number[] => {
+			const value = new RegExp(`\\s${property}:\\s*([^;]+);`).exec(text)?.[1] ?? "";
+			return value.split(/\s+/).map(part => Number.parseFloat(part));
+		};
+		// A task list is indented like every list: no rule of its own, and the editorial one leaves none out.
+		expect(css).not.toMatch(/\.contains-task-list\s*\{/);
+		expect(css).not.toContain(":not(.contains-task-list)");
+		const list = rule(".omp-transcript-editorial .markdown-body :is(ul, ol)");
+		const box = rule('.markdown-body .task-list-item input[type="checkbox"]');
+		expect(box).toMatch(/\sfloat:\s*inline-start;/);
+		const [pull = Number.NaN, gap = Number.NaN] = em(box, "margin-inline");
+		const [width = Number.NaN] = em(box, "width");
+		// Pulled back by the gutter's width, and box + gap fill exactly that: the line starts at the item's edge.
+		expect(-pull).toBeCloseTo(em(list, "padding-inline-start")[0] ?? Number.NaN, 5);
+		expect(pull + width + gap).toBeCloseTo(0, 5);
+	});
 });
 
 describe("tables", () => {
@@ -85,6 +112,34 @@ describe("tables", () => {
 		expect(right?.getAttribute("style") ?? "").toContain("text-align:right");
 		expect(page.querySelectorAll("td")[2]?.getAttribute("style") ?? "").toContain("text-align:right");
 		expect(center?.textContent).toBe("Count");
+	});
+
+	it("says how much text a cell holds, a wide glyph counting twice", () => {
+		const latin = "The header row stays on one line while the cells wrap";
+		const page = doc(
+			[
+				"| a | b | c | d | e |",
+				"|---|---|---|---|---|",
+				`| fits | ${latin} | **${"x".repeat(30)}** ${"y".repeat(30)} | 가로로 넘치는 표의 긴 메모 칸 | 짧은 칸 |`,
+			].join("\n"),
+		);
+		const kinds = Array.from(page.querySelectorAll("td")).map(cell => cell.getAttribute("data-cell-text"));
+		// 4, 52 and 61 letters; 13 Hangul and 4 spaces read as 30 letters wide, 3 and 1 as 7.
+		expect(kinds).toEqual([null, "long", "prose", "long", null]);
+	});
+
+	// Measured at 390 px on the harness's seven-column table: at 14em its 52-letter note, scrolled out of view,
+	// stood three lines beside one-line cells (row 79 px); with room for two lines the row is 57 px.
+	it("gives a long cell room to end in two lines on a phone, a cell out of view setting its row's height too", () => {
+		const css = readStyles("components").replace(/\/\*[\s\S]*?\*\//g, "");
+		const phone = css.slice(css.indexOf("@container omp-workspace (max-width: 600px) {\n\t.markdown-body td {"));
+		const minWidth = (kind: string): number =>
+			Number(new RegExp(`td\\[data-cell-text="${kind}"\\] \\{\\s*min-width: ([\\d.]+)em;`).exec(phone)?.[1]);
+		// A Latin letter averages half an em and a cell's padding takes 0.9em: 59 letters in two lines need 15.7em.
+		expect(minWidth("long")).toBeGreaterThanOrEqual(59 / 2 / 2 + 0.9);
+		// The widest cell still leaves the next column's edge on a 390 px screen (a 366 px column of 14 px text).
+		expect(minWidth("prose")).toBeGreaterThan(minWidth("long"));
+		expect(minWidth("prose") * 14).toBeLessThan(366 - 24);
 	});
 });
 
