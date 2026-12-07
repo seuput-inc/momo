@@ -1,12 +1,22 @@
 import { Globe } from "lucide-react";
-import { resultText } from "../../../lib/format";
+import { resultDetails, resultText } from "../../../lib/format";
 import { translate, useT } from "../../../lib/i18n";
 import { MarkdownRenderer } from "../../../lib/markdown";
 import { openExternal } from "../../../lib/open-external";
-import { asRecord } from "../../../lib/wire-value";
 import { LinkButton } from "../../common";
 import type { ToolRendererProps } from "../ToolCard";
-import { resultDetails } from "./result";
+import { ToolSurface } from "./ToolTextPreview";
+import {
+	asArray,
+	asNumber,
+	asRecord,
+	asString,
+	asTrimmedString,
+	effectiveResultFallback,
+	ToolErrorBox,
+	ToolHeader,
+	ToolMutedNote,
+} from "./tool-frame";
 
 /**
  * Web search wire shape: `{ content: [{ type: "text", text }], details }`
@@ -79,13 +89,12 @@ function parseSearch(result: unknown): SearchParsed {
 	// address dropped (its title and snippet kept), a hit with nothing left dropped, and a repeated address listed once.
 	const sources: SearchSource[] = [];
 	const seen = new Set<string>();
-	const text = (value: unknown) => (typeof value === "string" && value.trim() ? value.trim() : undefined);
-	for (const s of Array.isArray(response?.sources) ? response.sources : []) {
+	for (const s of asArray(response?.sources)) {
 		const sr = asRecord(s);
 		if (!sr) continue;
 		const url = webAddress(sr.url);
-		const title = text(sr.title);
-		const snippet = text(sr.snippet);
+		const title = asTrimmedString(sr.title);
+		const snippet = asTrimmedString(sr.snippet);
 		if (!url && !title && !snippet) continue;
 		if (url) {
 			if (seen.has(url)) continue;
@@ -95,129 +104,125 @@ function parseSearch(result: unknown): SearchParsed {
 			title,
 			url,
 			snippet,
-			publishedDate: text(sr.publishedDate),
-			ageSeconds: typeof sr.ageSeconds === "number" ? sr.ageSeconds : undefined,
+			publishedDate: asTrimmedString(sr.publishedDate),
+			ageSeconds: asNumber(sr.ageSeconds),
 		});
 	}
-	const searchQueries = Array.isArray(response?.searchQueries) ? response.searchQueries : [];
+	const provider = asString(response?.provider);
 	return {
-		error: typeof details?.error === "string" ? details.error : undefined,
-		provider: typeof response?.provider === "string" && response.provider !== "none" ? response.provider : undefined,
-		model: typeof response?.model === "string" ? response.model : undefined,
-		authMode: typeof response?.authMode === "string" ? response.authMode : undefined,
+		error: asString(details?.error),
+		provider: provider && provider !== "none" ? provider : undefined,
+		model: asString(response?.model),
+		authMode: asString(response?.authMode),
 		usage: asRecord(response?.usage),
-		query: searchQueries.find((q): q is string => typeof q === "string" && q.trim().length > 0),
-		answer: typeof response?.answer === "string" ? response.answer.trim() : "",
+		query: asArray(response?.searchQueries).find((q): q is string => asTrimmedString(q) !== undefined),
+		answer: asTrimmedString(response?.answer) ?? "",
 		sources,
 	};
 }
 
 /** Web search: query header, markdown answer, sources with domain/age, provider metadata. */
-export function WebSearchRenderer({ args, result, partialResult, isPartial, livePreview }: ToolRendererProps) {
+export function WebSearchRenderer(props: ToolRendererProps) {
+	const { args, isPartial, livePreview } = props;
 	const t = useT();
-	const effective = isPartial ? (partialResult ?? result) : result;
+	const effective = effectiveResultFallback(props);
 	const parsed = parseSearch(effective);
-	const query = typeof args.query === "string" && args.query.trim() ? args.query : parsed.query;
+	const query = asTrimmedString(args.query) ? asString(args.query) : parsed.query;
 	const answer = parsed.answer || resultText(effective).trim();
 	const authShort = parsed.authMode === "oauth" ? "OAuth" : parsed.authMode === "api_key" ? "API" : parsed.authMode;
 	const providerInfo = parsed.model ? `${parsed.model} @ ${parsed.provider ?? "?"}` : parsed.provider;
 	const usageParts: string[] = [];
 	if (parsed.usage) {
-		const u = parsed.usage;
-		if (typeof u.inputTokens === "number")
-			usageParts.push(t("tools.websearch.inputTokens", { count: u.inputTokens }));
-		if (typeof u.outputTokens === "number")
-			usageParts.push(t("tools.websearch.outputTokens", { count: u.outputTokens }));
-		if (typeof u.totalTokens === "number")
-			usageParts.push(t("tools.websearch.totalTokens", { count: u.totalTokens }));
-		if (typeof u.searchRequests === "number")
-			usageParts.push(t("tools.websearch.searchRequests", { count: u.searchRequests }));
+		for (const [field, key] of [
+			["inputTokens", "tools.websearch.inputTokens"],
+			["outputTokens", "tools.websearch.outputTokens"],
+			["totalTokens", "tools.websearch.totalTokens"],
+			["searchRequests", "tools.websearch.searchRequests"],
+		] as const) {
+			const count = asNumber(parsed.usage[field]);
+			if (count !== undefined) usageParts.push(t(key, { count }));
+		}
 	}
 
 	return (
 		<div className={livePreview ? "omp-tool-results omp-tool-web flex flex-col gap-1.5" : "flex flex-col gap-1.5"}>
 			{!livePreview && (
-				<div className="flex items-center gap-1.5 font-mono text-omp-sm">
-					<Globe className="size-(--sc-icon-sm) shrink-0 text-[var(--sc-link)]" />
-					<span className="min-w-0 flex-1 truncate text-[var(--sc-text)]">
+				<ToolHeader>
+					<Globe className="size-(--sc-icon-sm) shrink-0 text-(--sc-link)" />
+					<span className="min-w-0 flex-1 truncate text-(--sc-text)">
 						{query || t("tools.websearch.fallback")}
 					</span>
 					{parsed.sources.length > 0 && (
-						<span className="shrink-0 text-omp-xs text-[var(--sc-text-subtle)]">
+						<span className="shrink-0 text-omp-xs text-(--sc-text-subtle)">
 							{t("tools.websearch.sources", { count: parsed.sources.length })}
 						</span>
 					)}
-				</div>
+				</ToolHeader>
 			)}
 
 			{parsed.error && (
-				<div className="rounded bg-[var(--sc-tool-error-bg)] px-2 py-1.5 text-omp-sm text-[var(--sc-danger)]">
+				<ToolErrorBox className="font-sans text-omp-sm">
 					{t("tools.websearch.error", { error: parsed.error })}
-				</div>
+				</ToolErrorBox>
 			)}
 
 			{!parsed.error && answer && (!livePreview || parsed.sources.length === 0) && (
-				<div className="rounded bg-[var(--sc-surface-elevated)] px-2 py-1.5 text-omp-sm [&_.markdown-body]:text-omp-sm">
+				<ToolSurface className="py-1.5 font-sans [&_.markdown-body]:text-omp-sm">
 					<MarkdownRenderer content={answer} />
-				</div>
+				</ToolSurface>
 			)}
 
 			{parsed.sources.length > 0 && (
-				// Orca's search results (`NativeChatSearchResults`): one framed mono list, each hit its title then its address,
-				// muted, then its snippet; the site and the age ride in the link's tooltip.
-				<ul
-					className="space-y-0.5 rounded-(--sc-radius-lg) border border-(--sc-line) bg-(--sc-surface-elevated) p-2 font-mono text-sc-xs text-(--sc-text)"
-					data-web-results=""
-				>
-					{parsed.sources.slice(0, 8).map((item, i) => {
-						const age = formatAge(item.ageSeconds) || item.publishedDate || "";
-						const domain = domainOf(item.url);
-						const label = item.title ?? item.url ?? t("tools.websearch.resultN", { index: i + 1 });
-						const openable = typeof item.url === "string" && /^https?:\/\//i.test(item.url);
-						const tooltip = [item.url, [domain, age].filter(Boolean).join(" · "), item.snippet]
-							.filter(Boolean)
-							.join("\n");
-						const words = (
-							<>
-								{label}
-								{item.url && label !== item.url ? (
-									<span className="ms-1.5 text-(--sc-text-subtle)">{item.url}</span>
-								) : null}
-							</>
-						);
-						return (
-							<li className="min-w-0" key={item.url ?? i}>
-								{openable ? (
-									<LinkButton
-										className="block w-full min-w-0 truncate text-start underline underline-offset-2"
-										onClick={() => openExternal(item.url as string)}
-										title={tooltip}
-										tone="inherit"
-									>
-										{words}
-									</LinkButton>
-								) : (
-									<span className="block truncate" title={tooltip}>
-										{words}
-									</span>
-								)}
-								{/* Momo keeps the hit's snippet under it, muted (the live surface reads it). */}
-								{item.snippet ? (
-									<span className="block truncate font-sans text-(--sc-text-subtle)">{item.snippet}</span>
-								) : null}
+				<ToolSurface className="rounded-(--sc-radius-lg) border border-(--sc-line) p-2 text-sc-xs text-(--sc-text)">
+					<ul className="space-y-0.5" data-web-results="">
+						{parsed.sources.slice(0, 8).map((item, i) => {
+							const age = formatAge(item.ageSeconds) || item.publishedDate || "";
+							const domain = domainOf(item.url);
+							const label = item.title ?? item.url ?? t("tools.websearch.resultN", { index: i + 1 });
+							const tooltip = [item.url, [domain, age].filter(Boolean).join(" · "), item.snippet]
+								.filter(Boolean)
+								.join("\n");
+							const words = (
+								<>
+									{label}
+									{item.url && label !== item.url ? (
+										<span className="ms-1.5 text-(--sc-text-subtle)">{item.url}</span>
+									) : null}
+								</>
+							);
+							return (
+								<li className="min-w-0" key={item.url ?? i}>
+									{item.url ? (
+										<LinkButton
+											className="block w-full min-w-0 truncate text-start underline underline-offset-2"
+											onClick={() => openExternal(item.url as string)}
+											title={tooltip}
+											tone="inherit"
+										>
+											{words}
+										</LinkButton>
+									) : (
+										<span className="block truncate" title={tooltip}>
+											{words}
+										</span>
+									)}
+									{item.snippet ? (
+										<span className="block truncate font-sans text-(--sc-text-subtle)">{item.snippet}</span>
+									) : null}
+								</li>
+							);
+						})}
+						{parsed.sources.length > 8 && (
+							<li className="text-(--sc-text-subtle)">
+								{t("tools.websearch.more", { count: parsed.sources.length - 8 })}
 							</li>
-						);
-					})}
-					{parsed.sources.length > 8 && (
-						<li className="text-(--sc-text-subtle)">
-							{t("tools.websearch.more", { count: parsed.sources.length - 8 })}
-						</li>
-					)}
-				</ul>
+						)}
+					</ul>
+				</ToolSurface>
 			)}
 
 			{!livePreview && (providerInfo || usageParts.length > 0) && !isPartial && (
-				<div className="font-mono text-omp-xs text-[var(--sc-text-subtle)]">
+				<div className="font-mono text-omp-xs text-(--sc-text-subtle)">
 					{providerInfo && (
 						<span>
 							{providerInfo}
@@ -230,9 +235,7 @@ export function WebSearchRenderer({ args, result, partialResult, isPartial, live
 			)}
 
 			{!parsed.error && !answer && parsed.sources.length === 0 && (
-				<div className="text-omp-sm italic text-[var(--sc-text-subtle)]">
-					{isPartial ? t("tools.websearch.searching") : t("tools.websearch.noResults")}
-				</div>
+				<ToolMutedNote>{isPartial ? t("tools.websearch.searching") : t("tools.websearch.noResults")}</ToolMutedNote>
 			)}
 		</div>
 	);

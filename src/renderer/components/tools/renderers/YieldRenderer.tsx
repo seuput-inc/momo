@@ -1,10 +1,10 @@
+import { resultDetails, resultText } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
 import { MarkdownRenderer } from "../../../lib/markdown";
-import { asRecord } from "../../../lib/wire-value";
 import type { ToolRendererProps } from "../ToolCard";
 import { JSON_TREE_MAX_DEPTH, JsonTree } from "./JsonTree";
-import { resultBodyText, resultDetails } from "./result";
 import { ToolTextPreview } from "./ToolTextPreview";
+import { asNonEmptyString, asNumber, asRecord, asStringArray } from "./tool-frame";
 
 /**
  * Stock's `yield` ("Submit result", pi-coding-agent `ui/tools/yield.tsx`): what a subagent
@@ -18,19 +18,15 @@ export function YieldRenderer({ args, result, isError, isPartial }: ToolRenderer
 	const t = useT();
 	const settled = !isPartial && result != null;
 	const details = settled && !isError ? resultDetails(result) : undefined;
-	const type = details?.type ?? args.type;
-	const sections = Array.isArray(type) ? type.filter((entry): entry is string => typeof entry === "string") : [];
+	const sections = asStringArray(details?.type ?? args.type);
 	const data = details?.data !== undefined ? details.data : (args.data ?? undefined);
-	let error = typeof args.error === "string" && args.error ? args.error : undefined;
-	if (settled && isError) error = resultBodyText(result).trim() || t("tools.yield.failed");
+	let error = asNonEmptyString(args.error);
+	if (settled && isError) error = resultText(result).trim() || t("tools.yield.failed");
 	else if (details?.status === "aborted") {
-		error =
-			(typeof details.error === "string" && details.error) ||
-			resultBodyText(result).trim() ||
-			t("tools.yield.aborted");
+		error = asNonEmptyString(details.error) || resultText(result).trim() || t("tools.yield.aborted");
 	}
-	const target =
-		typeof args.key === "number" ? t("tools.yield.item", { key: args.key }) : sections.join(", ") || undefined;
+	const key = asNumber(args.key);
+	const target = key !== undefined ? t("tools.yield.item", { key }) : sections.join(", ") || undefined;
 	const record = asRecord(data);
 	const size = Array.isArray(data)
 		? t("tools.yield.items", { count: data.length })
