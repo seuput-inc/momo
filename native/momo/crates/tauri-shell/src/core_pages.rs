@@ -4,6 +4,7 @@
 
 use crate::{log, page_push, runtime};
 use serde_json::{Value, json};
+use shell_core::wire::{AfterPush, WireError};
 use std::collections::HashMap;
 use std::sync::{Condvar, LazyLock, Mutex, PoisonError};
 
@@ -89,20 +90,24 @@ pub(super) fn ended(generation: u64) {
     FENCE.ended(generation);
 }
 
-/// Takes `after: {generation, pushed}` off main's `ipc.invoke` answer and returns once the shell admitted that push
-/// (the answer reaches the page after every push the core made before main read it). Blocks: call off the UI thread.
-pub(super) fn fence(answer: &mut Value) {
-    let Some(after) = answer
-        .as_object_mut()
-        .and_then(|answer| answer.remove("after"))
-    else {
-        return;
+pub(super) fn wait(after: AfterPush) {
+    if after.pushed != 0 {
+        FENCE.wait(after.generation, after.pushed);
+    }
+}
+
+/// Removes main's stamp before returning the page's original result. Called off the UI and socket reader threads.
+pub(super) fn fence(answer: &mut Result<Value, WireError>) {
+    let after = match answer {
+        Ok(value) => value
+            .as_object_mut()
+            .and_then(|value| value.remove("after"))
+            .as_ref()
+            .and_then(AfterPush::read),
+        Err(error) => error.after.take(),
     };
-    if let (Some(generation), Some(pushed)) =
-        (after["generation"].as_u64(), after["pushed"].as_u64())
-        && pushed > 0
-    {
-        FENCE.wait(generation, pushed);
+    if let Some(after) = after {
+        wait(after);
     }
 }
 
@@ -126,6 +131,39 @@ mod tests {
 
     fn held(released: &mpsc::Receiver<()>) -> bool {
         released.recv_timeout(Duration::from_millis(50)).is_err()
+    }
+
+    #[test]
+    fn stamped_main_answers_preserve_the_value_or_error_after_admission() {
+        use shell_core::wire::{Incoming, read_frame};
+        let generation = 733;
+        let error = br#"{"id":1,"ok":false,"error":{"code":"busy","message":"tab busy","after":{"generation":733,"pushed":8}}}"#;
+        let Some(Incoming::Answer {
+            result: refusal, ..
+        }) = read_frame(&mut &error[..]).unwrap()
+        else {
+            panic!("expected an answer")
+        };
+        for (pushed, mut answer, expected) in [
+            (
+                7,
+                Ok(json!({"value":{"after":1},"after":{"generation":generation,"pushed":7}})),
+                Ok(json!({"value":{"after":1}})),
+            ),
+            (8, refusal, Err(WireError::new("busy", "tab busy"))),
+        ] {
+            let (done, received) = mpsc::channel();
+            thread::spawn(move || {
+                fence(&mut answer);
+                done.send(answer).unwrap();
+            });
+            assert!(received.recv_timeout(Duration::from_millis(50)).is_err());
+            FENCE.admitted(generation, pushed);
+            assert_eq!(
+                received.recv_timeout(Duration::from_secs(5)).unwrap(),
+                expected
+            );
+        }
     }
 
     #[test]
