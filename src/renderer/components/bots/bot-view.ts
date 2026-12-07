@@ -148,42 +148,67 @@ export function botWorkRuns(
 	summaries: readonly SessionSummary[],
 	items: readonly ListedItem[],
 	options?: SessionPathMatchOptions,
-	rows: readonly Pick<SessionInfo, "path" | "cwd" | "openedBySession">[] = [],
+	rows: readonly Pick<
+		SessionInfo,
+		"path" | "cwd" | "openedBySession" | "viewPath" | "sessionRef" | "ownerTabId"
+	>[] = [],
 ): boolean {
 	if (items.some(item => item.status === "working" && itemLive(item))) return true;
 	const owners = botRowOwners([bot], options);
 	const workers: readonly (Pick<BotWorker, "session"> & Partial<BotWorker>)[] =
 		(bot.device ? bot.workerLinks : bot.workers) ?? [];
-	const rowOf = (path: string) => rows.find(row => sameSessionPath(row.path, path, options));
+	const rowOf = (path: string) =>
+		rows.find(
+			row =>
+				sameSessionPath(row.path, path, options) ||
+				sameSessionPath(row.viewPath, path, options) ||
+				sameSessionPath(row.sessionRef, path, options),
+		);
+	const rowOfSummary = (summary: SessionSummary) =>
+		rowOf(summary.sessionPath) ??
+		(summary.tabId !== undefined ? rows.find(row => row.ownerTabId === summary.tabId) : undefined);
 	const ownsSession = (path: string, cwd = "") =>
 		sameSessionPath(path, bot.home, options) ||
 		bot.sessions.some(chat => sameSessionPath(chat, path, options)) ||
 		workers.some(worker => sameSessionPath(worker.session, path, options)) ||
 		botFolderOf(owners, { path, cwd }) !== undefined;
 	// Whether the bot's chat (or a worker of it) opened this session, by the host's own openers.
-	const openedByBot = (path: string) => {
-		let row = rowOf(path);
+	const openedByBot = (start: (typeof rows)[number] | undefined) => {
+		let row = start;
 		for (let depth = 0; row && depth < OPENER_DEPTH; depth++) {
 			const opener = row.openedBySession;
-			if (!opener || sameSessionPath(opener, row.path, options)) return false;
+			if (!opener || sameSessionPath(opener, row.path, options) || sameSessionPath(opener, row.viewPath, options))
+				return false;
 			const openerRow = rowOf(opener);
-			if (ownsSession(opener, openerRow?.cwd)) return true;
+			if (
+				ownsSession(opener, openerRow?.cwd) ||
+				(openerRow !== undefined &&
+					(ownsSession(openerRow.path, openerRow.cwd) ||
+						(openerRow.viewPath !== undefined && ownsSession(openerRow.viewPath, openerRow.cwd))))
+			)
+				return true;
 			row = openerRow;
 		}
 		return false;
 	};
 	const named = new Set<object>();
 	for (const summary of summaries) {
+		const summaryRow = rowOfSummary(summary);
 		const worker = workers.find(
 			known =>
 				sameSessionPath(known.session, summary.sessionPath, options) ||
-				known.session === summary.tabId ||
-				(known.tabId !== undefined && known.tabId === summary.tabId),
+				(summary.tabId !== undefined &&
+					(known.session === summary.tabId || (known.tabId !== undefined && known.tabId === summary.tabId))) ||
+				(summaryRow !== undefined &&
+					(sameSessionPath(known.session, summaryRow.path, options) ||
+						sameSessionPath(known.session, summaryRow.viewPath, options) ||
+						(summaryRow.ownerTabId !== undefined &&
+							(known.session === summaryRow.ownerTabId || known.tabId === summaryRow.ownerTabId)))),
 		);
 		if (worker) named.add(worker);
 		else if (
 			botFolderOf(owners, { path: summary.sessionPath, cwd: summary.cwd }) === undefined &&
-			!openedByBot(summary.sessionPath)
+			!openedByBot(summaryRow)
 		)
 			continue;
 		if (sessionRun(summary).running) return true;
