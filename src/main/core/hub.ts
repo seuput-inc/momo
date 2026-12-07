@@ -288,6 +288,7 @@ parentPort.on("message", message => {
 `;
 
 interface Line {
+	pushed?: number;
 	tick?: true;
 	id?: number;
 	ok?: boolean;
@@ -634,6 +635,10 @@ export class Hub {
 		const text = new TextDecoder().decode(new Uint8Array(connection.sab, DATA_OFFSET, length).slice());
 		Atomics.store(control, STATE, IDLE);
 		const handed = JSON.parse(text) as { lines: Line[]; lost: string | null };
+		// Record every answer at hand-over, including nested, asynchronous and late answers.
+		for (const line of handed.lines) {
+			if (line.pushed) core().observePagePush(connection.generation, line.pushed);
+		}
 		// Lost now, not in a microtask: the caller's loop reads `dead` before it waits again.
 		if (handed.lost) this.#lose(connection, new CoreError("hub_lost", handed.lost));
 		return handed.lines;
