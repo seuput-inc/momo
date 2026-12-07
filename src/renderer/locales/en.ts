@@ -8,9 +8,7 @@ import { usageViewEn } from "./usage-view";
 export const en: Record<string, string> = {
 	"tabs.scrollPrevious": "Show previous tabs",
 	"tabs.scrollNext": "Show next tabs",
-	"accounts.rotation.onLimit": "Auto limit rotation",
-	"accounts.rotation.onLimitHint":
-		"When an account reaches its limit, switch to an eligible account on the same provider and endpoint with the most quota left.",
+	"accounts.rotation.label": "Account rotation",
 	"accounts.rotation.active": "Active in this tab",
 	"accounts.rotation.next": "Next account: {label}",
 	"accounts.rotation.cooldown": "Limited until {time}",
@@ -5112,16 +5110,11 @@ export const en: Record<string, string> = {
 
 	// Settings › Models & providers: account rotation (providers/RotationModeControl.tsx)
 	"providers.rotation.label": "Sign-in rotation within OMP",
-	"providers.rotation.quota": "Quota-based",
-	"providers.rotation.even": "Even",
-	"providers.rotation.quotaDesc":
-		"Spends first the quota that resets soonest. A session moves to another account at its next turn when that one ranks clearly better.",
-	"providers.rotation.evenDesc":
-		"Alternates accounts for each new session to spread usage evenly. A session keeps its account until it hits its limit; accounts at their limit are skipped.",
-	"providers.rotation.hint": "Applies to providers with two or more signed-in accounts.",
+	"providers.rotation.quota": "Quota rotation",
+	"providers.rotation.drain": "Drain rotation",
 	"providers.rotation.host": "Sessions on {name} follow this setting.",
 	"providers.rotation.evenUnavailable":
-		"Even rotation isn't available with this omp version. Momo keeps omp up to date on its own.",
+		"Drain rotation isn't available with this omp version. Momo keeps omp up to date on its own.",
 	"providers.rotation.loadFailed": "Couldn't read the account rotation setting",
 	"providers.rotation.saveFailed": "Couldn't change the account rotation",
 
@@ -8197,9 +8190,6 @@ export const en: Record<string, string> = {
 		"Your pick changes this session only. New sessions start on the default role (Settings › Models & accounts › Model roles).",
 	"modelPicker.keys.move": "move",
 	"modelPicker.keys.pick": "choose",
-	"modelPicker.account.label": "Account",
-	"modelPicker.account.auto": "Auto",
-	"modelPicker.account.autoHint": "Auto runs each model on the account with the most usage left.",
 	"modelPicker.manageProviders": "Manage providers",
 	"providerCfg.protocol.openai-completions": "OpenAI-compatible (Chat Completions)",
 	"providerCfg.protocol.openai-responses": "OpenAI Responses API",

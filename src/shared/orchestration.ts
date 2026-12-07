@@ -61,7 +61,7 @@ export const FallbackConfigSchema = z.object({
 });
 export type FallbackConfig = z.infer<typeof FallbackConfigSchema>;
 
-export const ROTATION_STRATEGIES = ["quota", "even"] as const;
+export const ROTATION_STRATEGIES = ["quota", "drain"] as const;
 export const RotationStrategySchema = z.enum(ROTATION_STRATEGIES);
 export type RotationStrategy = z.infer<typeof RotationStrategySchema>;
 
