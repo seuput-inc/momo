@@ -8,6 +8,7 @@ import { existsSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
+import { bunBin } from "../../../main/test-bun";
 import {
 	type ChainContext,
 	chainKeyFor,
@@ -210,7 +211,7 @@ console.log(JSON.stringify(cases.map(item => {
 	const key = resolveRetryFallbackChainKey(context, item.selector, undefined, item.hint);
 	return { kind, key: key === undefined ? null : Object.hasOwn(item.chains, key) ? key : "default" };
 })));`;
-		const stock = JSON.parse(execFileSync("bun", ["-e", script], { encoding: "utf8" })) as {
+		const stock = JSON.parse(execFileSync(bunBin(), ["-e", script], { encoding: "utf8" })) as {
 			kind: boolean;
 			key: string | null;
 		}[];

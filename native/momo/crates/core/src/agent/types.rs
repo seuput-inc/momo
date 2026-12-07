@@ -808,6 +808,10 @@ pub struct TurnInput {
     /// text. It narrows the session's approval mode for this turn only and is gone with it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permission_scope: Option<TurnPermissionScope>,
+    /// Runtime Autopilot safety and ship-level guard (`autopilot::guard::AutopilotToolGuard`) enforced before
+    /// Direct API tool execution.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub autopilot_guard: Option<crate::autopilot::guard::AutopilotToolGuard>,
 }
 
 impl TurnInput {
@@ -824,6 +828,7 @@ impl TurnInput {
             speed: None,
             effort: None,
             permission_scope: None,
+            autopilot_guard: None,
         }
     }
 }

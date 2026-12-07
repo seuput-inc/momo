@@ -256,6 +256,44 @@ describe("BashRenderer", () => {
 		expect(prompt).toContain("background: var(--sc-surface-elevated)");
 	});
 
+	it("fades the output under the work stage's pinned command line, which has no hairline to cut it on", () => {
+		const stylesheet = readStyles("components");
+		const stage = "\\.omp-execution-group \\.omp-work-stage \\.omp-bash-live \\.omp-bash-prompt";
+		const prompt = stylesheet.match(new RegExp(`${stage} \\{([^}]+)\\}`))?.[1] ?? "";
+		expect(prompt).toContain("background: var(--sc-surface-canvas)");
+		expect(prompt).toContain("box-shadow: none");
+		// Without the fade the tail-following scroll showed the bottom 6 px of a line right under the command (#92).
+		const fade = stylesheet.match(new RegExp(`${stage}::after \\{([^}]+)\\}`))?.[1] ?? "";
+		expect(fade).toContain("position: absolute");
+		expect(fade).toContain("top: 100%");
+		expect(fade).toContain("inset-inline: 0");
+		expect(fade).toContain("height: var(--sc-space-2)");
+		expect(fade).toContain("background: linear-gradient(to bottom, var(--sc-surface-canvas) 40%, transparent)");
+		expect(fade).toContain("pointer-events: none");
+	});
+
+	it("fades lines that run past the output's right edge only while there is more to scroll to", () => {
+		const stylesheet = readStyles("work-card");
+		const block = (head: string): string => {
+			const start = stylesheet.indexOf(head);
+			return start < 0 ? "" : stylesheet.slice(start, stylesheet.indexOf("\n}\n", start));
+		};
+		// The fade's width rests at 0: an output that fits has no scroll timeline, so nothing is drawn on its edge.
+		expect(block("@property --bash-edge-fade {")).toMatch(/syntax: "<length>";[^}]*initial-value: 0px/);
+		const frames = block("@keyframes omp-bash-fade {");
+		expect(frames).toMatch(/from,\s*90% \{\s*--bash-edge-fade: 1\.5rem/);
+		expect(frames).toMatch(/to \{\s*--bash-edge-fade: 0px/);
+		const timeline = block("@supports (animation-timeline: scroll()) {");
+		expect(timeline).toContain("mask-image: linear-gradient(to left, transparent, #000 var(--bash-edge-fade))");
+		expect(timeline).toContain("animation-timeline: scroll(self inline)");
+		// A full-height band of --sc-line-strong on the edge read as a scrollbar track on a dark phone (#99): the
+		// fallback's shadow tapers, and no path paints a straight band.
+		const fallback = block("@supports not (animation-timeline: scroll()) {");
+		expect(fallback).toContain("radial-gradient(farthest-side at 100% 50%, var(--sc-line-strong), transparent)");
+		expect(fallback).toContain("var(--sc-surface-canvas) 40%, transparent) right / 1.5rem 100% local no-repeat");
+		expect(stylesheet).not.toMatch(/linear-gradient\(to left, var\(--sc-line-strong\)/);
+	});
+
 	it("keeps plain output as a single text node (no span explosion)", async () => {
 		await mount(<BashRenderer args={{ command: "ls" }} result={bashResult("a\nb\nc")} />);
 		expect(container.textContent).toContain("a\nb\nc");
