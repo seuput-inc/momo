@@ -2050,7 +2050,7 @@ export const ko: Record<string, string> = {
 	"image.actualSize": "원래 크기로 보기",
 	"image.previous": "이전 이미지",
 	"image.next": "다음 이미지",
-	"image.position": "{total}개 중 {index}번째",
+	"image.position": "{index} / {total}",
 	"image.step": "{total}개 중 {index}번째 이미지: {name}",
 	"image.openDefault": "기본 앱으로 열기",
 	"link.openFailed": "링크를 열지 못했어요",

@@ -2059,7 +2059,7 @@ export const en: Record<string, string> = {
 	"image.actualSize": "Show actual size",
 	"image.previous": "Previous image",
 	"image.next": "Next image",
-	"image.position": "{index} of {total}",
+	"image.position": "{index} / {total}",
 	"image.step": "Image {index} of {total}: {name}",
 	"image.openDefault": "Open in default app",
 	"link.openFailed": "Couldn't open the link",

@@ -487,3 +487,60 @@ export function chatWaveCPolishMessages(base: number): Record<string, unknown>[]
 		},
 	];
 }
+
+/** A drawn stand-in for a screenshot: a titled window in one hue, so each picture of a gallery reads apart. */
+function galleryShot(title: string, hue: number): string {
+	const svg = [
+		'<svg xmlns="http://www.w3.org/2000/svg" width="960" height="600" viewBox="0 0 960 600">',
+		`<rect width="960" height="600" fill="hsl(${hue} 30% 16%)"/>`,
+		`<rect x="0" y="0" width="960" height="56" fill="hsl(${hue} 30% 22%)"/>`,
+		`<rect x="0" y="56" width="220" height="544" fill="hsl(${hue} 30% 19%)"/>`,
+		...[0, 1, 2, 3, 4].map(
+			row =>
+				`<rect x="24" y="${96 + row * 44}" width="${172 - row * 18}" height="14" rx="7" fill="hsl(${hue} 30% 34%)"/>`,
+		),
+		`<rect x="260" y="104" width="640" height="200" rx="14" fill="hsl(${hue} 55% 46%)"/>`,
+		...[0, 1, 2].map(
+			column =>
+				`<rect x="${260 + column * 220}" y="340" width="200" height="200" rx="14" fill="hsl(${hue} 30% 26%)"/>`,
+		),
+		`<text x="32" y="36" font-family="system-ui, sans-serif" font-size="20" font-weight="600" fill="hsl(${hue} 60% 88%)">${title}</text>`,
+		"</svg>",
+	].join("");
+	return `data:image/svg+xml;base64,${btoa(svg)}`;
+}
+
+/**
+ * Dev-harness picture gallery (`?chatwave=gallery`): one reply whose pictures sit apart, between its paragraphs and
+ * inside its list, as an agent shows the screens it changed. Any of them opens the viewer on all of them.
+ */
+export function chatGalleryMessages(base: number): Record<string, unknown>[] {
+	return [
+		{
+			role: "assistant",
+			content: [
+				{
+					type: "text",
+					text: [
+						"The four screens after the change, in the order a person meets them.",
+						"",
+						`![Sign in](${galleryShot("Sign in", 215)})`,
+						"",
+						"After signing in the home list opens:",
+						"",
+						`- The project list: ![Projects home](${galleryShot("Projects home", 150)})`,
+						`- One project open: ![Project view](${galleryShot("Project view", 28)})`,
+						"",
+						"Settings kept its layout; only the header moved.",
+						"",
+						`![Settings](${galleryShot("Settings", 280)})`,
+					].join("\n"),
+				},
+			],
+			stopReason: "stop",
+			model: "claude-sonnet-5-5",
+			provider: "anthropic",
+			timestamp: base,
+		},
+	];
+}
