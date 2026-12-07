@@ -1128,11 +1128,14 @@ impl Lane {
                         .control_env
                         .insert(crate::procs::SESSION_TAG_ENV.to_owned(), tag);
                 }
-                agent.accounts_override = params
-                    .accounts_dir
-                    .as_deref()
-                    .map(std::path::Path::new)
-                    .map(crate::accounts::registry_for_dir);
+                if let Some(dir) = params.accounts_dir.as_deref().map(std::path::Path::new) {
+                    agent.accounts_override = Some(crate::accounts::registry_for_dir(dir));
+                    agent.registry = Some(Arc::new(
+                        crate::agent::AdapterRegistry::with_local_tools_in(
+                            dir.join("agent-journals"),
+                        ),
+                    ));
+                }
                 agent =
                     agent.with_account(params.account_id, params.sub_provider, params.isolated_env);
                 if let Some(speed) = params.speed {
