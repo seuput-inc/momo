@@ -164,6 +164,7 @@ export interface RouterConfig {
 		desktopOnly: readonly string[];
 		workspaceOnly: readonly string[];
 		tabList: string;
+		pictures: string[];
 	};
 	protocol: number;
 	features: WebFeatures;
@@ -360,6 +361,7 @@ export class WsRouter {
 				desktopOnly: DESKTOP_ONLY_PUSH,
 				workspaceOnly: [SIDEBAR_PROJECTS_STATE, IPC_EVENTS.REMOTE_STATE],
 				tabList: IPC_EVENTS.TAB_LIST_CHANGED,
+				pictures: Object.keys(PICTURE_CHANNELS),
 			},
 			protocol: WEB_PROTOCOL_VERSION,
 			features: this.#deps.features(),
@@ -504,9 +506,14 @@ export class WsRouter {
 	/** A finished turn's tokens go to the device that drove the tab, whether or not its page is looking. */
 	#recordTokens(deviceId: string, channel: string, payload: unknown): void {
 		if (channel !== IPC_EVENTS.EVENTS_BATCH || !isTabBatch(payload)) return;
-		if (this.#drivers.get(payload.tabId) !== deviceId) return;
+		this.recordReplyTokens(deviceId, payload.tabId, payload.payload);
+	}
+
+	/** The tokens of a batch of tab `tabId` the device's window got (from the core's pool, `pool/page.rs`). */
+	recordReplyTokens(deviceId: string, tabId: string, events: readonly AgentSessionEvent[]): void {
+		if (this.#drivers.get(tabId) !== deviceId) return;
 		let tokens = 0;
-		for (const event of payload.payload) tokens += assistantTokens(event);
+		for (const event of events) tokens += assistantTokens(event);
 		if (tokens > 0) this.#deps.quota.record(deviceId, { tokens });
 	}
 

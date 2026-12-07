@@ -13,7 +13,9 @@
  *   them its three latest done items, and one line that opens the earlier ones in a list that scrolls in itself (#76).
  *   A row opens the item in place. One in progress has two lines (#79, `WorkingItemRow`): its running clock, with its
  *   worker's Open and Stop in the clock's place under the pointer, over what the worker does now and its plan's
- *   progress or its model; once that worker has finished with a branch, the done mark, "Ready to merge" and Merge.
+ *   progress or its model; once that worker has finished with a branch, the done mark, "Ready to
+ *   merge" and Merge. What the worker does now and runs on come from the bot's host (`useItemsLive`, #109), here and
+ *   on a paired computer's Home alike.
  * - Routines (N): its schedules and watches with their next run, and Schedules ↗ (Settings › Schedules).
  * - Identity: SOUL.md and MEMORY.md, opened in the bot's Settings.
  *
@@ -45,6 +47,7 @@ import { type Bot, type BotWorker, itemsNeedingYou } from "../../../shared/bots"
 import { activityAt } from "../../../shared/item-activity";
 import type { ItemsV2Request, ListedItem } from "../../../shared/items-v2";
 import { useWorkerItemTitles } from "../../hooks/use-item-links";
+import { type ItemLiveLine, useItemsLive } from "../../hooks/use-items-live";
 import { handToTab } from "../../lib/composer-handoff";
 import { cx, formatClock, formatElapsed } from "../../lib/format";
 import { useT } from "../../lib/i18n";
@@ -393,12 +396,16 @@ function todoProgress({ phases }: TodoStore): string | null {
 
 const modelSelector = ({ model }: ModelStore) => (model ? `${model.provider}/${model.id}` : null);
 
+/** What a call works on, after its tool: "Bash · cargo test". */
+const callLine = ({ tool, detail }: ItemLiveLine) => (tool ? oneLine(detail ? `${tool} · ${detail}` : tool) : null);
+
 /**
- * What a worker's session says of itself right now, from what this window already holds: its tab (the turn's start),
- * main's review list of whichever chat opened it (its open tool call, its last report, its model) and its own
- * runtime (its plan, its model). Nothing is asked for here.
+ * What a worker's session says of itself right now: its host's live line for the item (`line`: its tool call, its
+ * model, its turn's start; the one source for a paired host's bot, which carries no workers here), and what this
+ * window already holds: its tab (the turn's start), main's review list of whichever chat opened it (its open tool
+ * call, its last report, its model) and its own runtime (its plan, its model).
  */
-function useWorkerLive(worker: BotWorker | undefined) {
+function useWorkerLive(worker: BotWorker | undefined, line: ItemLiveLine | undefined) {
 	const session = worker?.session;
 	const tabId = worker?.tabId;
 	const since = useTabsStore(state => (tabId ? state.tabs.find(tab => tab.id === tabId)?.runningSince : undefined));
@@ -414,11 +421,12 @@ function useWorkerLive(worker: BotWorker | undefined) {
 	);
 	const ownModel = useTabStoreWord(tabId, "model", modelSelector);
 	const progress = useTabStoreWord(tabId, "todo", todoProgress);
-	const model = modelRefOf(usedModel ?? ownModel ?? "");
+	const model = modelRefOf(line?.model ?? usedModel ?? ownModel ?? "");
 	const label = useModelLabel(model.provider, model.id);
 	return {
-		since: since ?? review?.runningSince,
+		since: since ?? review?.runningSince ?? line?.since,
 		stopping: review?.stopping === true,
+		call: line ? callLine(line) : null,
 		step: review?.step?.trim() ? oneLine(review.step) : null,
 		report: review?.report?.text.trim() ? oneLine(review.report.text) : null,
 		progress,
@@ -437,23 +445,27 @@ const epochOf = (iso: string): number | undefined => Date.parse(iso) || undefine
 /**
  * An item in progress, in two lines (#79). Over: its mark, number and title, and at the end how long it has run (its
  * worker's turn, else since the item last moved); under the pointer that clock gives its place to the worker's Open
- * and Stop. Under: what the worker does now in one line (its open tool call, else its last report, else a word), and
- * its plan's progress or its model. A worker that finished with a branch turns the row to the done mark, "Ready to
- * merge" and Merge, with no clock: nothing runs. `actions`: off in the phone's sheet, which has no pointer.
+ * and Stop. Under: what the worker does now in one line (the tool call its host reads, else its open tool call in the
+ * review list, else its last report, else a word until its turn calls a tool), and its plan's progress
+ * or its model. A worker that finished with a branch turns the row to the done mark, "Ready to merge" and
+ * Merge, with no clock: nothing runs. `actions`: off in the phone's sheet, which has no pointer. `line`: what the
+ * bot's host reads of the item's running session (#109).
  */
 function WorkingItemRow({
 	item,
 	worker,
+	line,
 	actions,
 	onOpen,
 }: {
 	item: ListedItem;
 	worker: BotWorker | undefined;
+	line: ItemLiveLine | undefined;
 	actions: boolean;
 	onOpen: () => void;
 }) {
 	const t = useT();
-	const live = useWorkerLive(worker);
+	const live = useWorkerLive(worker, line);
 	const name = `#${item.number} ${item.title}`;
 	const { stop, stopping } = useWorkerStop(worker);
 	const merge = useWorkerMerge(worker, name);
@@ -461,16 +473,17 @@ function WorkingItemRow({
 	const review = worker?.state === "idle" && Boolean(worker.branch);
 	const since = review
 		? undefined
-		: ((atWork ? (live.since ?? epochOf(worker.since)) : undefined) ?? epochOf(item.updatedAt));
+		: ((atWork ? (live.since ?? epochOf(worker.since)) : line?.since) ?? epochOf(item.updatedAt));
 	const activity = review
 		? t("bots.inspector.itemReview")
 		: live.stopping
 			? t("workBoard.opened.stopping")
-			: atWork
-				? (live.step ?? live.report ?? t("bots.inspector.itemWorking"))
-				: worker
-					? (live.report ?? t("bots.workers.state.idle"))
-					: t("bots.inspector.itemWorking");
+			: (live.call ??
+				(atWork || line
+					? (live.step ?? live.report ?? t("bots.inspector.itemWorking"))
+					: worker
+						? (live.report ?? t("bots.workers.state.idle"))
+						: t("bots.inspector.itemWorking")));
 	const side = review ? null : (live.progress ?? live.model);
 	const opens = worker !== undefined && workerOpens(worker);
 	const quick = actions && worker !== undefined && (opens || stop !== undefined);
@@ -484,7 +497,7 @@ function WorkingItemRow({
 				{review ? (
 					<Check aria-hidden className="size-3.5 text-(--sc-success)" />
 				) : (
-					<ItemStatusIcon live={atWork || itemLive(item)} status="working" />
+					<ItemStatusIcon live={atWork || line !== undefined || itemLive(item)} status="working" />
 				)}
 			</span>
 			<span className="min-w-0 flex-1">
@@ -746,6 +759,13 @@ export function BotInspectorHome({ bot, sheet = false }: { bot: Bot; sheet?: boo
 	// every change, and read once here for a panel opened after the last push.
 	const chatTab = useBotChatTab();
 	const linkedAtWork = rest.some(item => item.status === "working" && itemWorker(item, bot)?.state === "working");
+	// What each worker does now, from the bot's host: asked while an item is in progress and the host is reachable.
+	const hasLinkedWork = rest.some(
+		item =>
+			item.status === "working" &&
+			("events" in item ? item.links.some(link => link.kind === "session") : item.sessionLinks.length > 0),
+	);
+	const liveLines = useItemsLive(bot.id, bot.device, online && !opened && hasLinkedWork);
 	useEffect(() => {
 		ensureAgentReviewSubscription();
 		if (chatTab && linkedAtWork) void useAgentReviewStore.getState().refresh(chatTab);
@@ -782,6 +802,7 @@ export function BotInspectorHome({ bot, sheet = false }: { bot: Bot; sheet?: boo
 					actions={!sheet}
 					item={item}
 					key={item.id}
+					line={liveLines.get(item.id)}
 					onOpen={openHere}
 					worker={itemWorker(item, bot)}
 				/>

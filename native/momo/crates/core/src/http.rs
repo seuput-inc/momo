@@ -31,7 +31,7 @@ use std::sync::{Arc, LazyLock};
 
 use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
 use hyper::body::{Bytes, Incoming};
-use hyper::header::LOCATION;
+use hyper::header::{LOCATION, RETRY_AFTER};
 use hyper_util::rt::TokioIo;
 use rustls::ClientConfig;
 use rustls::pki_types::pem::PemObject;
@@ -69,6 +69,7 @@ pub struct Request<'a> {
 pub struct Response {
     pub status: u16,
     pub body: Vec<u8>,
+    pub retry_after: Option<String>,
 }
 
 /// Why no answer came. It names a kind, never anything of the request.
@@ -545,6 +546,13 @@ async fn collect_response(
     body_max: usize,
 ) -> Result<Response, Failure> {
     let status = response.status().as_u16();
+    let retry_after = response
+        .headers()
+        .get(RETRY_AFTER)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
     let body = Limited::new(response.into_body(), body_max)
         .collect()
         .await
@@ -558,6 +566,7 @@ async fn collect_response(
     Ok(Response {
         status,
         body: body.to_bytes().to_vec(),
+        retry_after,
     })
 }
 
