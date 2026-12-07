@@ -6,8 +6,10 @@ import type { AgentReviewItem } from "../../../../shared/agent-control";
 import { formatElapsed } from "../../../lib/format";
 import { I18nProvider } from "../../../lib/i18n";
 import { useAgentReviewStore } from "../../../stores/agent-review";
+import { useBotsStore } from "../../../stores/bots";
 import { type SessionTab, useTabsStore } from "../../../stores/tabs";
 import { type ToolEntry, toolEntriesState, useToolsStore } from "../../../stores/tools";
+import { useUiStore } from "../../../stores/ui";
 import { useWorkBoardStore } from "../../../stores/work-board";
 
 const { document, window, Event, HTMLElement, Element, Node, MutationObserver } =
@@ -104,6 +106,7 @@ afterEach(async () => {
 	useTabsStore.getState().reset();
 	useAgentReviewStore.getState().reset();
 	useWorkBoardStore.getState().reset();
+	useUiStore.setState({ panelVisible: false });
 	command.mockClear();
 	vi.useRealTimers();
 });
@@ -248,5 +251,54 @@ describe("between the parent's turns", () => {
 			useAgentReviewStore.getState().apply({ tabId: "p", items: [] });
 		});
 		expect(rows()).toHaveLength(0);
+	});
+
+	it("names a child a bot item works through by that item, and any other by its own title (#71)", async () => {
+		const bot = { id: "maple", name: "Maple", folder: "/w", sessions: [] };
+		const before = useBotsStore.getState();
+		const read = vi.fn(async (_device: string | null, request: { sessions: string[] }) => ({
+			protocol: 2,
+			links: [{ session: "c1", number: 67, title: "Resume after restart" }].filter(link =>
+				request.sessions.includes(link.session),
+			),
+		}));
+		Object.assign(window.omp, { bots: { itemsV2: read } });
+		try {
+			useBotsStore.setState({ state: { bots: [bot], items: [] } } as never);
+			await act(async () =>
+				root.render(
+					<I18nProvider>
+						<ChildrenAtWork />
+					</I18nProvider>,
+				),
+			);
+			await rowsLoaded();
+			await act(async () => {});
+			expect(read).toHaveBeenCalledWith(null, expect.objectContaining({ action: "itemsLinked", bot: "maple" }));
+			expect(rows().map(row => row.querySelector(".omp-children-at-work-title")?.textContent)).toEqual([
+				"#67 Resume after restart",
+				"Settings page",
+			]);
+		} finally {
+			useBotsStore.setState(before);
+		}
+	});
+
+	it("draws no line beside the open side panel, which lists the same sessions (#71)", async () => {
+		useUiStore.setState({ panelVisible: true });
+		await act(async () =>
+			root.render(
+				<I18nProvider>
+					<ChildrenAtWork />
+				</I18nProvider>,
+			),
+		);
+		await rowsLoaded();
+		expect(rows()).toHaveLength(0);
+		expect(container.querySelector("[data-children-at-work]")).toBeNull();
+		// Closing the panel brings the lines back: the transcript is then the one place that says them.
+		await act(async () => useUiStore.setState({ panelVisible: false }));
+		await rowsLoaded();
+		expect(rows()).toHaveLength(2);
 	});
 });

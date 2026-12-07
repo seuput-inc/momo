@@ -23,7 +23,9 @@ import { lazy, type MouseEvent, type ReactNode, Suspense, useLayoutEffect, useMe
 import { type Bot, itemsNeedingYou } from "../../../../shared/bots";
 import { useBackgroundJobs } from "../../../hooks/use-background-jobs";
 import { revealBotPanel } from "../../../hooks/use-chat-inspector";
+import { useWorkerItemTitles } from "../../../hooks/use-item-links";
 import { useOpenedChildren } from "../../../hooks/use-opened-children";
+import { usePanelHoldsWork } from "../../../hooks/use-panel-holds-work";
 import { useShellMode } from "../../../hooks/use-shell-mode";
 import { useBotsAvailable } from "../../../lib/bots-source";
 import { handToTab } from "../../../lib/composer-handoff";
@@ -177,6 +179,7 @@ function BotRail({ bot, phone, tabId }: { bot: Bot; phone: boolean; tabId: strin
 		const needs = itemsNeedingYou(open, null, Date.now());
 		return botRailModel({ open, needs, workers: bot.workers ?? [], routines });
 	}, [items, bot.workers, routines]);
+	const itemTitle = useWorkerItemTitles(bot, model.mergeable);
 	const [menu, setMenu] = useState<ContextMenuAnchor | null>(null);
 	const first = model.needs[0];
 	if (model.empty) return null;
@@ -194,7 +197,7 @@ function BotRail({ bot, phone, tabId }: { bot: Bot; phone: boolean; tabId: strin
 	const mergeable = model.mergeable[0];
 	const merge = () => {
 		if (!mergeable || !tabId) return;
-		const title = mergeable.title || t("bots.chats.untitled");
+		const title = itemTitle(mergeable) || mergeable.title || t("bots.chats.untitled");
 		handToTab(tabId, {
 			text: t("bots.inspector.workerMergeAsk", { title, branch: mergeable.branch ?? "" }),
 			mode: "append",
@@ -464,8 +467,7 @@ function PaneRail({ phone }: { phone: boolean }) {
 /** The composer's first line while the side panel is closed; nothing (0 px) while it shows. */
 export function WorkRail() {
 	const phone = useShellMode() === "phone";
-	const panelShown = useUiStore(state => state.panelVisible);
-	if (panelShown && !phone) return null;
+	if (usePanelHoldsWork()) return null;
 	return (
 		<PanelErrorBoundary>
 			<PaneRail phone={phone} />

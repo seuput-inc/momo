@@ -33,7 +33,7 @@ import {
 	Trash2,
 	X,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
 	type Bot,
 	type BotFile,
@@ -42,6 +42,7 @@ import {
 	type BotWorker,
 	itemsNeedingYou,
 } from "../../../shared/bots";
+import { useWorkerItemTitles } from "../../hooks/use-item-links";
 import { useQuestionInbox } from "../../hooks/use-question-inbox";
 import { formatClock } from "../../lib/format";
 import { useT } from "../../lib/i18n";
@@ -414,7 +415,8 @@ function Suggestions({ bot }: { bot: Bot }) {
 function Workers({ bot }: { bot: Bot }) {
 	const t = useT();
 	const [all, setAll] = useState(false);
-	const workers = [...(bot.workers ?? [])].reverse();
+	const workers = useMemo(() => [...(bot.workers ?? [])].reverse(), [bot.workers]);
+	const itemTitle = useWorkerItemTitles(bot, workers);
 	if (workers.length === 0) return null;
 	const shown = all ? workers : workers.slice(0, ROWS);
 	const open = (worker: BotWorker) => {
@@ -454,7 +456,7 @@ function Workers({ bot }: { bot: Bot }) {
 							: undefined
 					}
 					size="sm"
-					title={worker.title || t("bots.chats.untitled")}
+					title={itemTitle(worker) || worker.title || t("bots.chats.untitled")}
 				/>
 			))}
 			{workers.length > shown.length && (

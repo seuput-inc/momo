@@ -296,6 +296,49 @@ describe("the bot Home's operations", () => {
 		expect(doc.querySelector('[data-panel-section="workers"]')?.textContent).toContain("1 running · 1 done");
 	});
 
+	it("names a worker by the item it works on, and one no item names by its session's title (#71)", async () => {
+		const withWorkers: Bot = {
+			...bot,
+			workers: [
+				{
+					session: "/s/run.jsonl",
+					title: "Before starting, reset to dev",
+					cwd: "/w/run",
+					branch: "agent-run",
+					since: AT,
+					state: "working",
+				},
+				{
+					session: "/s/plain.jsonl",
+					title: "Plain worker",
+					cwd: "/w/plain",
+					branch: null,
+					since: AT,
+					state: "idle",
+				},
+			],
+		};
+		const linkedItem = item("work-2", 2, {
+			title: "Tidy the changelog",
+			links: [{ kind: "session", ref: "/s/run.jsonl" }],
+		});
+		window.omp.bots.itemsV2 = async (_device, request) =>
+			projectLegacyItemsV2(request, { version: "fixture.1", state: { bots: [withWorkers], items: [linkedItem] } });
+		await act(async () =>
+			root.render(
+				<I18nProvider>
+					<BotInspectorHome bot={withWorkers} />
+				</I18nProvider>,
+			),
+		);
+		await act(async () => {});
+		const titles = [...globalThis.document.querySelectorAll("[data-bot-worker]")].map(
+			row => row.querySelector("span.font-medium")?.textContent,
+		);
+		expect(titles).toEqual(["#2 Tidy the changelog", "Plain worker"]);
+		expect(globalThis.document.body.textContent).not.toContain("Before starting, reset to dev");
+	});
+
 	it("says a worker's state in a word and its branch by its own name, and never a raw key for a state it has no word for", async () => {
 		const withWorkers: Bot = {
 			...bot,
