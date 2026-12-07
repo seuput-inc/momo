@@ -1047,16 +1047,23 @@ html[data-shell="phone"] [data-composer-region] {
 	padding-bottom: calc(var(--sc-space-1) + var(--safe-b));
 }
 
-/* Any touch screen sizes the toolbar's icon buttons as 40 px squares (matching the 44 px hit area under 4 px gap and
-   keeping Send circular on a tablet) and widens queue row actions past the 32 px floor (mobile.css). They stand before
-   the phone's rules, which weigh the same and take the toolbar's to 44 px by coming later (#118, #119). */
-html[data-input="touch"] .omp-composer-toolbar [data-icon-button] {
+/* Any touch screen sizes the toolbar's icon buttons and the context ring as 40 px squares (matching the 44 px hit
+   area under 4 px gap, keeping Send circular and the ring on the buttons' centre line on a tablet, where the ring's
+   28 px left it a 32 px reach) and a queue row's actions as 36 px squares 8 px apart: the 44 px row holds them, and
+   each reaches 44 without touching its neighbour's. They stand before the phone's rules, which weigh the same and
+   take the toolbar's to 44 px by coming later (#118, #119, #120). */
+html[data-input="touch"] .omp-composer-toolbar :is([data-icon-button], .omp-context-usage-trigger) {
 	min-inline-size: 40px;
 	min-block-size: 40px;
 }
 
+html[data-input="touch"] .composer-queue-entry [data-queue-row-actions] {
+	gap: 8px;
+}
+
 html[data-input="touch"] .composer-queue-entry [data-icon-button] {
-	min-inline-size: 42px;
+	min-inline-size: 36px;
+	min-block-size: 36px;
 }
 
 html[data-shell="phone"] .omp-composer-toolbar {

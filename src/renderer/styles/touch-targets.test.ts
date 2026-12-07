@@ -107,15 +107,27 @@ describe("the touch icon-button floor", () => {
 
 	it("leaves the phone's 44 px toolbar squares after the 40 px every touch screen gets", () => {
 		const composer = readStyles("composer");
-		const touch = composer.indexOf('\nhtml[data-input="touch"] .omp-composer-toolbar [data-icon-button] {');
+		const touch = composer.indexOf(
+			'\nhtml[data-input="touch"] .omp-composer-toolbar :is([data-icon-button], .omp-context-usage-trigger) {',
+		);
 		const phone = composer.indexOf(
 			'\nhtml[data-shell="phone"] .omp-composer-toolbar :is(.omp-context-usage-trigger, [data-run-settings-trigger], [data-orchestration-trigger]) {',
 		);
 		expect(touch).toBeGreaterThan(-1);
 		expect(phone).toBeGreaterThan(touch);
-		expect(rule('html[data-input="touch"] .composer-queue-entry [data-icon-button]')).toContain(
-			"min-inline-size: 42px",
+		// The tablet's context ring is a 40 px square like the buttons beside it: at its 28 px it reached 32 (#120).
+		expect(
+			rule('html[data-input="touch"] .omp-composer-toolbar :is([data-icon-button], .omp-context-usage-trigger)'),
+		).toMatch(/min-inline-size:\s*40px;\s*min-block-size:\s*40px/);
+		// Queue row actions are 36 px squares inside the 44 px row (4 px padding each way), 8 px apart: each reaches 44
+		// under the floor's full reach and meets its neighbour's edge, never overlapping (42×32 before, #120).
+		expect(rule('html[data-input="touch"] .composer-queue-entry [data-icon-button]')).toMatch(
+			/min-inline-size:\s*36px;\s*min-block-size:\s*36px/,
 		);
+		expect(rule('html[data-input="touch"] .composer-queue-entry [data-queue-row-actions]')).toMatch(/gap:\s*8px/);
+		expect(rule('html[data-input="touch"] .composer-queue-entry')).toMatch(/min-height:\s*2\.75rem/);
+		expect(read("../components/layout/composer/ComposerQueue.tsx")).toMatch(/py-1 [^"]*composer-queue-entry/);
+		expect(read("../components/layout/composer/ComposerQueue.tsx")).toContain("data-queue-row-actions");
 		// No rule needs an extra attribute to out-weigh the floor any more.
 		expect(composer).not.toContain("[data-orchestration-trigger][data-icon-button]");
 	});
@@ -528,7 +540,9 @@ describe("the phone composer", () => {
 		const gap = rule(
 			"html[data-shell] :is(.omp-composer-toolbar, .omp-composer-send-cluster, .omp-composer-scroll, .omp-composer-actions)",
 		);
-		const toolbarIcon = rule('html[data-input="touch"] .omp-composer-toolbar [data-icon-button]');
+		const toolbarIcon = rule(
+			'html[data-input="touch"] .omp-composer-toolbar :is([data-icon-button], .omp-context-usage-trigger)',
+		);
 		expect(toolbarIcon).toContain("min-inline-size: 40px");
 		expect(toolbarIcon).toContain("min-block-size: 40px");
 		expect(gap).toMatch(/--hit-gap-x:\s*4px/);
