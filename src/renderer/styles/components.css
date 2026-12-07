@@ -140,6 +140,27 @@
 	color: var(--sc-diff-removed);
 	background: var(--sc-diff-removed-bg);
 }
+/* Each changed line is one band from edge to edge of its box, as a diff reads: a wash that ended with each line's
+   last character drew a ragged block per line. The code grows to its longest line so the bands also span a block that
+   scrolls sideways, and each band reaches through the <pre>'s side margin (CodeBlock.tsx `--sc-code-pad-x`). */
+/* The block's own default; the <pre> sets the margin it draws with (CodeBlock.tsx). Declared in a stylesheet so the
+   token is a known one (tokens.test.ts). */
+.omp-code-block {
+	--sc-code-pad-x: 0.75rem;
+}
+.omp-code-block pre > code:has(> :is(.hljs-addition, .hljs-deletion)) {
+	display: inline-block;
+	min-width: 100%;
+	vertical-align: top;
+}
+.omp-code-block pre > code > :is(.hljs-addition, .hljs-deletion) {
+	display: inline-block;
+	box-sizing: content-box;
+	min-width: 100%;
+	margin-inline: calc(-1 * var(--sc-code-pad-x, 0px));
+	padding-inline: var(--sc-code-pad-x, 0px);
+	vertical-align: top;
+}
 /* Live thinking tail inherits the thinking body's typography — the reply
    tail's 14.5px would visibly outweigh promoted paragraphs inside the
    12px thinking block. */
@@ -269,13 +290,9 @@
 	color: var(--sc-md-list-bullet);
 	font-weight: 600;
 }
-/* GFM task lists: the checkbox takes the bullet's place, as on GitHub. */
-.markdown-body .contains-task-list {
-	padding-inline-start: 0.2em;
-}
-.markdown-body .task-list-item .contains-task-list {
-	padding-inline-start: 1.6em;
-}
+/* GFM task lists: the checkbox takes the bullet's place, as on GitHub. It floats in the list's own gutter, a 1.4em
+   slot (0.95em box, 0.45em gap) that takes no room in the line, so an item's words start exactly where a bullet's or a
+   number's do (in the line it pushed them 0.5em right of the list above) and a second line wraps under the first. */
 .markdown-body li.task-list-item {
 	list-style: none;
 	margin-inline-start: 0;
@@ -286,10 +303,12 @@
 	appearance: none;
 	display: inline-grid;
 	place-content: center;
+	float: inline-start;
 	width: 0.95em;
 	height: 0.95em;
-	margin: 0 0.5em 0 0;
-	vertical-align: -0.12em;
+	margin-block: 0.3em 0;
+	margin-block: calc((1lh - 0.95em) / 2) 0;
+	margin-inline: -1.4em 0.45em;
 	border: 1px solid var(--sc-line-control);
 	border-radius: var(--sc-radius-xs);
 }
@@ -423,20 +442,29 @@
 	color: var(--sc-text-secondary);
 }
 /* On a phone's column a wide table scrolls sideways instead of squeezing each cell to a word per line (a seven-column
-   table's notes ran 12 lines tall at 390 px). A cell of a sentence or more (markdown.tsx `TableCell`) keeps room for
-   a few lines: at the 7 em every cell gets, a 50-character note scrolled out of view stood five lines tall and made
-   every visible row as tall. */
+   table's notes ran 12 lines tall at 390 px). A cell of a sentence or more (markdown.tsx `TableCell`: `long` from 24
+   letters wide, `prose` from 60) keeps room to end in two lines, a long note in three: a cell scrolled out of view
+   sets its row's height too, and at 14em a 57-letter cell stood three lines beside one-line cells (at 20em a
+   90-letter note did), blank lines under everything in view. 22em still leaves the next column's edge in a 390 px
+   screen.
+   A cell of a word or two (`short`: a number, a mark, a status) keeps to its own width on one line instead: four
+   such columns at 7 em each overflowed a 390 px column by 26 px, so a table whose text all fit drew the edge shade
+   of one that scrolls. */
 @container omp-workspace (max-width: 600px) {
-	.markdown-body td {
+	.markdown-body td:not([data-cell-text="short"]) {
 		min-width: 7em;
 	}
 
+	.markdown-body td[data-cell-text="short"] {
+		white-space: nowrap;
+	}
+
 	.markdown-body td[data-cell-text="long"] {
-		min-width: 14em;
+		min-width: 17em;
 	}
 
 	.markdown-body td[data-cell-text="prose"] {
-		min-width: 20em;
+		min-width: 22em;
 	}
 }
 /* A key a reply names (<kbd>): a keycap, shown on a phone too (mobile.css hides only the app's shortcut chips). */
@@ -1499,13 +1527,23 @@ html[data-input="touch"] [data-update-notice] {
 /* Assistant turn: content first, no bubble. Its actions sit at the bottom-right
    of the turn, in the reserved row below the last line. */
 .omp-transcript-editorial .omp-assistant-turn {
-	padding: var(--sc-reply-pad-top) var(--sc-editorial-edge) max(var(--sc-reply-pad-bottom), var(--sc-actions-reserve)) var(--sc-editorial-inset) !important;
+	--sc-actions-below: 0px;
+	padding: var(--sc-reply-pad-top) var(--sc-editorial-edge)
+		calc(max(var(--sc-reply-pad-bottom), var(--sc-actions-reserve)) + var(--sc-actions-below)) var(--sc-editorial-inset) !important;
 }
 
 .omp-transcript-editorial .omp-assistant-actions {
 	position: absolute;
 	right: var(--sc-editorial-edge);
-	bottom: var(--sc-space-0-5);
+	bottom: calc(var(--sc-space-0-5) + var(--sc-actions-below));
+}
+
+/* The newest reply's row stays in view (MessageActions `latest`), and the reserve it sits in is the turn's whole
+   bottom padding: with a row after it (a prompt whose turn drew no reply, a session's report, the status line) it
+   stood 2 px off that row. There the turn keeps its bottom padding under the action row as well, so the row belongs
+   to the reply above it. A row shown on hover moves nothing and stays where it is. */
+.omp-transcript-editorial .omp-assistant-turn[data-actions-followed] {
+	--sc-actions-below: var(--sc-reply-pad-bottom);
 }
 
 .omp-transcript-editorial .omp-assistant-turn--compact {
@@ -1695,6 +1733,19 @@ html[data-input="touch"]
 	padding-inline: var(--sc-space-1-5);
 	background: var(--sc-surface-canvas);
 	box-shadow: none;
+}
+
+/* With no hairline under it, the pinned command line cut the output line scrolling beneath it mid-glyph, leaving a
+   row of specks under the command. The canvas fades out instead, within the output's top padding and the first
+   line's leading, so a first line at rest is never dimmed. */
+.omp-execution-group .omp-work-stage .omp-bash-live .omp-bash-prompt::after {
+	content: "";
+	position: absolute;
+	inset-inline: 0;
+	top: 100%;
+	height: var(--sc-space-2);
+	background: linear-gradient(to bottom, var(--sc-surface-canvas) 40%, transparent);
+	pointer-events: none;
 }
 
 .omp-execution-group .omp-work-stage .omp-bash-output {
@@ -2449,7 +2500,8 @@ html[data-input="touch"]
 	overflow-y: auto;
 	overscroll-behavior: contain;
 	margin-top: var(--sc-space-1);
-	padding-inline-start: 1.375rem;
+	/* Under the headline's words: its glyph and the `gap-1.5` after it (ReasoningRow.tsx). */
+	padding-inline-start: calc(var(--sc-icon-sm) + var(--sc-space-1-5));
 	color: var(--sc-text-subtle);
 	line-height: var(--sc-leading-relaxed);
 }
@@ -2594,7 +2646,7 @@ html[data-input="touch"]
 	margin: 1.4em 0 0.5em;
 }
 
-.omp-transcript-editorial .markdown-body :is(ul, ol):not(.contains-task-list) {
+.omp-transcript-editorial .markdown-body :is(ul, ol) {
 	margin: 0.6em 0;
 	padding-inline-start: 1.4em;
 }
@@ -2647,13 +2699,24 @@ html[data-input="touch"]
 	border-bottom: 0;
 }
 
+/* The last column ends at the table's edge: its gap to a next column made the
+   table wider than its text by that much, which is sideways scroll with
+   nothing to reach. */
+.omp-transcript-editorial .markdown-body :is(th, td):last-child {
+	padding-inline-end: 0;
+}
+
 /* Wide math and tables scroll sideways inside the column. Instead of a raw
    scrollbar track, an edge shade appears only on the side with more content
    (the canvas-colored covers scroll with the content and hide the shade at
    either end); the bar itself stays thin. The shade starts one pixel in from
    the edge: on a box at a fractional x the covers only partly cover the edge
    pixel, and a shade there drew a 1 px seam down both sides of a block that
-   does not scroll. */
+   does not scroll. It is also one pixel short at the top and bottom: the
+   covers are sized from the scrolled content and the shade from the box, so on
+   a block of fractional height or y the shade ran one device pixel past the
+   cover, a faint dash under the block's corner that came and went with the
+   page's scroll position. */
 .omp-transcript-editorial :is(.omp-assistant-turn, .omp-thinking-body) .markdown-body :is(.katex-display, table) {
 	--sc-scroll-cover: var(--sc-surface-canvas);
 	--sc-scroll-shade: color-mix(in srgb, var(--sc-text) 14%, transparent);
@@ -2662,8 +2725,8 @@ html[data-input="touch"]
 	background:
 		linear-gradient(to right, var(--sc-scroll-cover) 30%, transparent) left center / 2.5rem 100% no-repeat local,
 		linear-gradient(to left, var(--sc-scroll-cover) 30%, transparent) right center / 2.5rem 100% no-repeat local,
-		linear-gradient(to right, transparent 1px, var(--sc-scroll-shade) 1px, transparent) left center / 0.75rem 100% no-repeat scroll,
-		linear-gradient(to left, transparent 1px, var(--sc-scroll-shade) 1px, transparent) right center / 0.75rem 100% no-repeat scroll;
+		linear-gradient(to right, transparent 1px, var(--sc-scroll-shade) 1px, transparent) left center / 0.75rem calc(100% - 2px) no-repeat scroll,
+		linear-gradient(to left, transparent 1px, var(--sc-scroll-shade) 1px, transparent) right center / 0.75rem calc(100% - 2px) no-repeat scroll;
 }
 
 /* Mouse and trackpad only (see global.css Scrollbars): touch keeps the overlay bar. */

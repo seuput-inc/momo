@@ -614,10 +614,24 @@ impl Coordinator {
             text(&made, "branch").unwrap_or_default().to_owned(),
             text(&made, "baseCwd").unwrap_or_default().to_owned(),
         );
+        let created_branch =
+            target.is_some() || matches!(choice, Choice::New { .. }) || mode == Mode::Remote;
         let guide = guide_work.await.ok().flatten();
-        if let Some(guide) = &guide {
-            self.commit_guide(&git, &made_path, text(guide, "text").unwrap_or_default())
-                .await?;
+        if let Some(guide) = &guide
+            && let Err(error) = self
+                .commit_guide(&git, &made_path, text(guide, "text").unwrap_or_default())
+                .await
+        {
+            self.rollback_start_worktree(
+                &git,
+                &made_path,
+                &made_base,
+                &toplevel,
+                &made_branch,
+                created_branch,
+            )
+            .await;
+            return Err(error);
         }
         // The run's own checkout holds the guide now, so its Release section counts when no rules file names a procedure.
         let (procedure, blocked) = self.release_for(&made_path).await;
@@ -659,9 +673,9 @@ impl Coordinator {
             checkout_branch.clone()
         };
         let run_id = branches::run_id_for(&made_branch, date);
-        let spawned: Value = self
+        let spawned = match self
             .port
-            .ask(
+            .ask::<Value, _>(
                 "spawnTab",
                 &json!({
                     "call": params.call,
@@ -671,8 +685,32 @@ impl Coordinator {
                     },
                 }),
             )
-            .await?;
+            .await
+        {
+            Ok(value) => value,
+            Err(error) => {
+                self.rollback_start_worktree(
+                    &git,
+                    &made_path,
+                    &made_base,
+                    &toplevel,
+                    &made_branch,
+                    created_branch,
+                )
+                .await;
+                return Err(Oops::from(error));
+            }
+        };
         let Some(new_tab) = text(&spawned, "tabId").map(str::to_owned) else {
+            self.rollback_start_worktree(
+                &git,
+                &made_path,
+                &made_base,
+                &toplevel,
+                &made_branch,
+                created_branch,
+            )
+            .await;
             return Err(oops(
                 "autopilot_failed",
                 "The Autopilot tab could not be opened.",
@@ -712,19 +750,78 @@ impl Coordinator {
             .await;
         run.lock().starting = false;
         if let Err(error) = armed {
-            // The tab stays (its worktree has nothing in it yet); the run does not.
             let _ = self
                 .bridge(&new_tab, &self.contracts.bridge.disarm, json!({}), None)
                 .await;
             locked(&self.runs).remove(&new_tab);
             self.port
                 .tell("mirror", &json!({"tab": new_tab, "gone": true}));
+            // Release the freshly spawned tab (and close it in its window) before removing its
+            // worktree so no process holds the folder open and no orphan tab or worktree remains.
+            let _ = self
+                .port
+                .ask::<Value, _>("release", &json!({"tab": new_tab, "call": params.call}))
+                .await;
+            self.rollback_start_worktree(
+                &git,
+                &made_path,
+                &made_base,
+                &toplevel,
+                &made_branch,
+                created_branch,
+            )
+            .await;
             return Err(error);
         }
         let status = self.fetch_status(&run).await?;
         let mut answer = status_answer(status, true);
         answer["tabId"] = json!(new_tab);
         Ok(answer)
+    }
+
+    /// Removes a freshly created Autopilot worktree (and its newly created branch, never a
+    /// pre-existing local branch) when `start` fails during guide commit, tab spawn, or arming.
+    async fn rollback_start_worktree(
+        &self,
+        git: &Git,
+        made_path: &str,
+        made_base: &str,
+        toplevel: &str,
+        made_branch: &str,
+        delete_branch: bool,
+    ) {
+        if made_path.is_empty() {
+            return;
+        }
+        let primary = if made_base.is_empty() {
+            toplevel
+        } else {
+            made_base
+        };
+        if primary.is_empty() {
+            return;
+        }
+        // Never touch the primary checkout itself.
+        if resolve("/", made_path) == resolve("/", primary) {
+            return;
+        }
+        let removed = match crate::git::worktree::git_remove(git, primary, &[], made_path, slow())
+            .await
+        {
+            Ok(out) if out.code == 0 => true,
+            _ => crate::git::worktree::git_remove(git, primary, &["--force"], made_path, slow())
+                .await
+                .is_ok_and(|out| out.code == 0),
+        };
+        if !removed {
+            let _ = git.run(primary, &["worktree", "prune"], slow()).await;
+            let _ = std::fs::remove_dir_all(made_path);
+        }
+        if delete_branch && !made_branch.is_empty() {
+            let _ = git
+                .run(primary, &["branch", "-D", "--", made_branch], slow())
+                .await;
+        }
     }
 
     #[allow(clippy::too_many_arguments)]

@@ -146,10 +146,16 @@ function call(kind: Exclude<Kind, "ready">, payload: object): Promise<unknown> {
 	return ready.promise.then(gen => nativeCall(kind, withGeneration(encoded, gen)));
 }
 
+export interface ShellStreamReset {
+	onReset(listener: () => void): () => void;
+	pending(): object | null;
+	acknowledge(token: object): void;
+}
+
 const listeners = new Map<string, Set<(data: unknown) => void>>();
 let pendingReset: object | null = null;
 const resetListeners = new Set<() => void>();
-const shellStream = {
+const shellStream: ShellStreamReset = {
 	onReset(listener: () => void): () => void {
 		resetListeners.add(listener);
 		if (pendingReset) listener();
