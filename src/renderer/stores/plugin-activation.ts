@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { withoutKey } from "./store-collections";
 
 export interface PluginActivationTarget {
 	pluginId: string;
@@ -32,19 +33,13 @@ export const usePluginActivationStore = create<PluginActivationStore>((set, get)
 	takeActivation: tabId => {
 		const pending = get().pendingByTab[tabId] ?? null;
 		if (!pending) return null;
-		set(state => {
-			const pendingByTab = { ...state.pendingByTab };
-			delete pendingByTab[tabId];
-			return { pendingByTab };
-		});
+		set(state => ({ pendingByTab: withoutKey(state.pendingByTab, tabId) }));
 		return pending;
 	},
 	clearActivation: tabId =>
 		set(state => {
 			if (!(tabId in state.pendingByTab)) return state;
-			const pendingByTab = { ...state.pendingByTab };
-			delete pendingByTab[tabId];
-			return { pendingByTab };
+			return { pendingByTab: withoutKey(state.pendingByTab, tabId) };
 		}),
 	reset: () => set({ pendingByTab: {} }),
 }));

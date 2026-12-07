@@ -13,6 +13,7 @@ import {
 import { translate } from "../lib/i18n";
 import { lastRead, rememberRead } from "../lib/last-read";
 import { hidden, onWindowReturn } from "../lib/visible-poll";
+import { withoutKey } from "./store-collections";
 import { useTabsStore } from "./tabs";
 import { toast, toastError } from "./toast";
 
@@ -84,6 +85,14 @@ const repoKey = (scope: FocusedScope) => `pr:repo:${scope.cwd}`;
 /** A filter adds its part to a list's key; no filter adds none, so the plain lists keep their keys. */
 const listKey = (scope: FocusedScope, state: string, view: string, filter: RpcPrListFilter) =>
 	`pr:list:${scope.cwd}:${state}:${view}${Object.values(filter).some(Boolean) ? `:${JSON.stringify(filter)}` : ""}`;
+function cachedList(
+	scope: FocusedScope,
+	state: PrCenterStore["listState"],
+	view: RpcPrListView,
+	filter: RpcPrListFilter,
+) {
+	return lastRead<RpcPrListItem[]>(scope.device, listKey(scope, state, view, filter)) ?? [];
+}
 const detailKey = (scope: FocusedScope, number: number) => `pr:detail:${scope.cwd}:${number}`;
 const diffKey = (scope: FocusedScope, number: number, path: string) => `pr:diff:${scope.cwd}:${number}:${path}`;
 
@@ -252,6 +261,20 @@ function schedulePending(): void {
 	);
 }
 
+/** Paint the list for the new filters immediately, then refresh it through the usual read queue. */
+function changeList(change: Partial<Pick<PrCenterStore, "listState" | "listView" | "listFilter">>): void {
+	const current = store();
+	const { listState = current.listState, listView = current.listView, listFilter = current.listFilter } = change;
+	usePrCenterStore.setState({
+		...change,
+		list: cachedList(current.scope, listState, listView, listFilter),
+		selected: null,
+		detail: null,
+		expandedFiles: {},
+	});
+	void store().refresh();
+}
+
 export const usePrCenterStore = create<PrCenterStore>()((set, get) => ({
 	...initialState,
 
@@ -262,7 +285,7 @@ export const usePrCenterStore = create<PrCenterStore>()((set, get) => ({
 		set({
 			scope,
 			repo: lastRead<RpcPrRepo>(scope.device, repoKey(scope)) ?? null,
-			list: lastRead<RpcPrListItem[]>(scope.device, listKey(scope, listState, listView, listFilter)) ?? [],
+			list: cachedList(scope, listState, listView, listFilter),
 			selected: null,
 			detail: null,
 			detailLoading: false,
@@ -294,7 +317,7 @@ export const usePrCenterStore = create<PrCenterStore>()((set, get) => ({
 				set({
 					listView: "all",
 					listFilter: {},
-					list: lastRead<RpcPrListItem[]>(scope.device, listKey(scope, listState, "all", {})) ?? [],
+					list: cachedList(scope, listState, "all", {}),
 				});
 			}
 			if (repo.available) rememberRead(scope.device, repoKey(scope), repo);
@@ -315,43 +338,13 @@ export const usePrCenterStore = create<PrCenterStore>()((set, get) => ({
 		await readList(gen, background);
 	},
 
-	setListState: state => {
-		if (state === get().listState) return;
-		const { scope, listView, listFilter } = get();
-		set({
-			listState: state,
-			list: lastRead<RpcPrListItem[]>(scope.device, listKey(scope, state, listView, listFilter)) ?? [],
-			selected: null,
-			detail: null,
-			expandedFiles: {},
-		});
-		void get().refresh();
+	setListState: listState => {
+		if (listState !== get().listState) changeList({ listState });
 	},
-
-	setListView: view => {
-		if (view === get().listView) return;
-		const { scope, listState, listFilter } = get();
-		set({
-			listView: view,
-			list: lastRead<RpcPrListItem[]>(scope.device, listKey(scope, listState, view, listFilter)) ?? [],
-			selected: null,
-			detail: null,
-			expandedFiles: {},
-		});
-		void get().refresh();
+	setListView: listView => {
+		if (listView !== get().listView) changeList({ listView });
 	},
-
-	setListFilter: filter => {
-		const { scope, listState, listView } = get();
-		set({
-			listFilter: filter,
-			list: lastRead<RpcPrListItem[]>(scope.device, listKey(scope, listState, listView, filter)) ?? [],
-			selected: null,
-			detail: null,
-			expandedFiles: {},
-		});
-		void get().refresh();
-	},
+	setListFilter: listFilter => changeList({ listFilter }),
 
 	reloadSelected: async () => {
 		const number = get().selected;
@@ -377,9 +370,7 @@ export const usePrCenterStore = create<PrCenterStore>()((set, get) => ({
 	toggleFile: async path => {
 		const current = get().expandedFiles[path];
 		if (current) {
-			const next = { ...get().expandedFiles };
-			delete next[path];
-			set({ expandedFiles: next });
+			set({ expandedFiles: withoutKey(get().expandedFiles, path) });
 			return;
 		}
 		const number = get().selected;
