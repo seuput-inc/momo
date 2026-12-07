@@ -197,7 +197,7 @@ export function WriteRenderer(props: ToolRendererProps) {
 				</span>
 			</ToolHeader>
 			{open && isError && errorText?.head && (
-				<div className="max-h-72 overflow-y-auto rounded-(--sc-radius-lg) border border-(--sc-danger)/35 bg-(--sc-danger-soft) px-3 py-2 font-mono text-omp-sm break-words whitespace-pre-wrap text-(--sc-danger)">
+				<div className="max-h-72 overflow-y-auto rounded-(--sc-radius-lg) border border-(--sc-danger)/35 bg-(--sc-danger-soft) px-3 py-2 font-mono text-omp-sm break-words whitespace-pre-wrap text-(--sc-danger-on-soft)">
 					{errorText.head}
 				</div>
 			)}
