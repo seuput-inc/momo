@@ -203,6 +203,14 @@ export const createSubagentsStore = (command: TabCommand = activeTabCommand) => 
 		usage.set(message.timestamp, tokens);
 		return tokens - previous;
 	};
+	function surfaceUpdate(state: SubagentsStore, id: string, tokens: number) {
+		return {
+			surfaceVersion: state.surfaceVersion + 1,
+			observedTokens: tokens
+				? new Map(state.observedTokens).set(id, (state.observedTokens.get(id) ?? 0) + tokens)
+				: state.observedTokens,
+		};
+	}
 	return createStore<SubagentsStore>()((set, get) => ({
 		subagents: new Map(),
 		transcripts,
@@ -244,12 +252,7 @@ export const createSubagentsStore = (command: TabCommand = activeTabCommand) => 
 						turnIsLive: status === "running" || status === "pending",
 					});
 					const tokens = read.messages.reduce((total, message) => total + captureOutput(id, message), 0);
-					set(state => ({
-						surfaceVersion: state.surfaceVersion + 1,
-						observedTokens: tokens
-							? new Map(state.observedTokens).set(id, (state.observedTokens.get(id) ?? 0) + tokens)
-							: state.observedTokens,
-					}));
+					set(state => surfaceUpdate(state, id, tokens));
 				})
 				.then(() => {
 					hydration.pending = false;
@@ -290,15 +293,7 @@ export const createSubagentsStore = (command: TabCommand = activeTabCommand) => 
 							? captureOutput(frame.payload.id, event.message)
 							: 0;
 					if (surface.getState().revision !== version || tokens)
-						set(state => ({
-							surfaceVersion: state.surfaceVersion + 1,
-							observedTokens: tokens
-								? new Map(state.observedTokens).set(
-										frame.payload.id,
-										(state.observedTokens.get(frame.payload.id) ?? 0) + tokens,
-									)
-								: state.observedTokens,
-						}));
+						set(state => surfaceUpdate(state, frame.payload.id, tokens));
 					break;
 				}
 				case "subagent_lifecycle": {
