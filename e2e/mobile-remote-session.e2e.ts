@@ -1,7 +1,7 @@
 /**
  * A paired phone opens sessions that run on another computer this one is paired with (two apps on the fake omp,
  * remote-harness.ts, plus the phone's real page in Chromium behind the fake `tailscale serve`, phone-serve.ts).
- * The chain is phone page → this computer's main (the device's WebClientWindow) → RemoteSidecar → the host's
+ * The chain is phone page → this computer's main (the device's WebClientWindow) → the device tab in the core (CoreRemoteTab) → the host's
  * LocalHostServices. The host's paths are Windows-shaped (backslashes), as on the PC that reported the hang.
  *
  * The first test walks every way a host session reaches the phone and checks the transcript shows and a prompt

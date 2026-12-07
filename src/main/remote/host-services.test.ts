@@ -3513,7 +3513,7 @@ describe("LocalHostServices", () => {
 		await services.call(before.peer, "tab.open", { rtab: "old", cwd: workDir, fresh: true }, before);
 		await services.call(before.peer, "tab.start", { rtab: "old" }, before);
 		sidecars[0]?.setStatus("ready");
-		// A Direct API tab's session is its native id, never a `.jsonl` file (remote-sidecar sends it as `sessionPath`).
+		// A Direct API tab's session is its native id, never a `.jsonl` file (the device's tab sends it as `sessionPath`).
 		sidecars[0]?.emit("session", { sessionId: "direct:abc", sessionFile: "direct:abc" });
 		services.disconnected(before.peer, before);
 

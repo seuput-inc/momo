@@ -41,7 +41,7 @@ export function isRuntimeFailure(entry: RuntimeLogLine): boolean {
 		// Electron's child-process-gone: only a clean exit is no failure.
 		case "child-process":
 			return details.reason !== "clean-exit";
-		// A remote tab whose start the host refused (remote-sidecar.ts `failed`); an `unanswered` request is a wait.
+		// A remote tab whose start the host refused (the core's `remote/devices/tab.rs`); an `unanswered` request is a wait.
 		case "remote-tab":
 			return entry.message === "failed";
 		// A continuation whose omp never came up, or one whose restore and retry both left the turn not going on.

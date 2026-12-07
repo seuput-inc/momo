@@ -856,6 +856,15 @@ impl AgentControl {
                 "it is {}, so that card stays open, and it reads this at its first step after the user has answered",
                 self.state_line(&self.host.state(), target, &SessionState::default())
             )
+        } else if response.as_ref().is_some_and(|answer| {
+            answer.success
+                && answer
+                    .data
+                    .as_ref()
+                    .is_some_and(|data| data.get("queued").is_some())
+        }) {
+            // A backend other than omp has no step to hand it over at: its lane keeps it and starts it as the next turn.
+            "it is working, so this waits without cutting its run and starts its next turn as soon as this one ends, together with every other message waiting for it".to_owned()
         } else if woke {
             "delivered as steer; it is inside a blocking momo_session_result wait, which returns now with a note, so it reads this at once".to_owned()
         } else {
