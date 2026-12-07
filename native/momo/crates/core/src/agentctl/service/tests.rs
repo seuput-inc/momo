@@ -1046,3 +1046,131 @@ async fn a_device_is_found_by_id_name_or_a_unique_part_and_waited_for_while_it_c
     control.host.port().close();
     impatient.host.port().close();
 }
+
+#[tokio::test]
+async fn momo_a2ui_validates_enforces_policies_and_completes_display_and_interactive_flows() {
+    let display = json!({
+        "messages": [{
+            "version": "1.0",
+            "createSurface": {
+                "surfaceId": "status_1",
+                "components": [
+                    { "id": "root", "component": "Card", "child": "body" },
+                    { "id": "body", "component": "Text", "text": "Build green" }
+                ]
+            }
+        }]
+    });
+    let interactive = json!({
+        "messages": [{
+            "version": "1.0",
+            "createSurface": {
+                "surfaceId": "confirm_1",
+                "sendDataModel": true,
+                "components": [
+                    { "id": "root", "component": "Column", "children": ["ok"] },
+                    {
+                        "id": "ok",
+                        "component": "Button",
+                        "variant": "primary",
+                        "child": "lbl",
+                        "action": { "event": { "name": "approve", "context": { "ok": true } } }
+                    },
+                    { "id": "lbl", "component": "Text", "text": "Approve" }
+                ]
+            }
+        }]
+    });
+
+    let mut main_tab = session_tab("main-tab", "/s/main.jsonl");
+    main_tab["backend"] = json!({ "kind": "provider_cli", "provider": "claude_code" });
+    let mut worker_tab = session_tab("worker-tab", "/s/worker.jsonl");
+    worker_tab["openedBySession"] = json!("/s/main.jsonl");
+    let headless_tab = session_tab("headless-tab", "/s/headless.jsonl");
+
+    let state = state_with(
+        vec![main_tab, worker_tab, headless_tab],
+        &[("main-tab", "win-1"), ("worker-tab", "win-1")],
+    );
+
+    let (control, _asked) = rig(7_250, state, Files::default(), |method, args| {
+        if method == "command" {
+            let cmd_type = args["command"]["type"].as_str().unwrap_or("");
+            if cmd_type == "get_messages" {
+                return Ok(
+                    json!({ "type": "response", "success": true, "data": { "messages": [] } }),
+                );
+            }
+            if cmd_type == "agent_control_a2ui_form" {
+                let answer = json!({
+                    "name": "approve",
+                    "surfaceId": "confirm_1",
+                    "sourceComponentId": "ok",
+                    "context": { "ok": true }
+                })
+                .to_string();
+                return Ok(json!({
+                    "type": "response",
+                    "success": true,
+                    "data": { "data": { "a2ui_answer": answer } }
+                }));
+            }
+        }
+        plain_main(method, args)
+    });
+
+    // 1. Display-only succeeds immediately on main tab
+    let out = control
+        .run("main-tab", "momo_a2ui", display.clone(), None)
+        .await;
+    assert!(!out.is_error, "{}", out.text);
+    assert!(
+        out.text.contains("Shown to the person: status_1"),
+        "{}",
+        out.text
+    );
+
+    // 2. Invalid payload (Image.url binding) is rejected with Not shown:
+    let bad = json!({
+        "messages": [{
+            "version": "1.0",
+            "createSurface": {
+                "surfaceId": "bad_1",
+                "components": [{ "id": "root", "component": "Image", "url": { "@path": "/leak" } }]
+            }
+        }]
+    });
+    let err = control.run("main-tab", "momo_a2ui", bad, None).await;
+    assert!(err.is_error);
+    assert!(err.text.starts_with("Not shown:"), "{}", err.text);
+
+    // 3. Interactive succeeds and returns formatted action JSON from form channel
+    let ans = control
+        .run("main-tab", "momo_a2ui", interactive.clone(), None)
+        .await;
+    assert!(!ans.is_error, "{}", ans.text);
+    assert!(ans.text.contains(r#"action "approve""#), "{}", ans.text);
+    assert!(
+        ans.text.contains(r#""surfaceId":"confirm_1""#),
+        "{}",
+        ans.text
+    );
+
+    // 4. Interactive on headless tab (no window_of) is refused without hanging
+    let headless = control
+        .run("headless-tab", "momo_a2ui", interactive.clone(), None)
+        .await;
+    assert!(headless.is_error);
+    assert!(
+        headless.text.contains("no Momo window"),
+        "{}",
+        headless.text
+    );
+
+    // 5. Worker session cannot call momo_a2ui
+    let worker = control.run("worker-tab", "momo_a2ui", display, None).await;
+    assert!(worker.is_error);
+    assert!(worker.text.contains("worker sessions"), "{}", worker.text);
+
+    control.host.port().close();
+}

@@ -12,7 +12,7 @@ import {
 	botRowOwners,
 	inBotRoot,
 } from "../../../shared/bot-row-owners";
-import type { Bot, BotWorker } from "../../../shared/bots";
+import type { Bot } from "../../../shared/bots";
 import type { SessionInfo } from "../../../shared/ipc-types";
 import type { ListedItem } from "../../../shared/items-v2";
 import { isMomoWorktreeFolder } from "../../../shared/project-origin";
@@ -24,6 +24,7 @@ import { reorderProjects } from "../../lib/project-order";
 import { sessionRun } from "../../lib/session-run";
 import { sessionHasContent } from "../../lib/session-title";
 import { botPageKey } from "./bot-page";
+import { botWorkersOf } from "./bot-workers";
 
 /** The owning host resolves one Home for every viewer. */
 export function botChatHome(bot: Bot): string | null {
@@ -155,8 +156,7 @@ export function botWorkRuns(
 ): boolean {
 	if (items.some(item => item.status === "working" && itemLive(item))) return true;
 	const owners = botRowOwners([bot], options);
-	const workers: readonly (Pick<BotWorker, "session"> & Partial<BotWorker>)[] =
-		(bot.device ? bot.workerLinks : bot.workers) ?? [];
+	const workers = botWorkersOf(bot);
 	const rowOf = (path: string) =>
 		rows.find(
 			row =>
@@ -326,7 +326,7 @@ export function botWorkerChildren<T extends SessionInfo>(
 ): Map<string, T[]> {
 	const shown = new Set(chats.map(chat => chat.path));
 	const children = new Map<string, T[]>();
-	for (const worker of (bot.device ? bot.workerLinks : bot.workers) ?? []) {
+	for (const worker of botWorkersOf(bot)) {
 		const row = sessions.get(worker.session);
 		const opener = row?.openedBySession ?? worker.openedBySession;
 		if (

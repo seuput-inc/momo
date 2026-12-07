@@ -12,7 +12,7 @@
  * - `ConnectorOfferCard` (FM64): the card a bot's `momo_bot offer_connector` leaves in its chat, whose button opens the
  *   dialog on that service.
  */
-import { CalendarDays, GitPullRequest, Hash, ListChecks, Mail, Plus, Trash2 } from "lucide-react";
+import { CalendarDays, GitPullRequest, Hash, ListChecks, type LucideIcon, Mail, Plus, Trash2 } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
 import {
 	ANYONE,
@@ -33,7 +33,7 @@ import { webhookUrl } from "../../lib/schedule-text";
 import { chromePlatform } from "../../lib/window-chrome";
 import { useBotsStore } from "../../stores/bots";
 import { useGithubAuthStore } from "../../stores/github-auth";
-import { toast, toastError } from "../../stores/toast";
+import { toast } from "../../stores/toast";
 import {
 	Banner,
 	Button,
@@ -50,16 +50,17 @@ import {
 } from "../common";
 import { useSchedulesOf } from "./bot-automations";
 import { botHandle, GITHUB_ASK_EVENTS, slackManifest } from "./bot-connector-setup";
+import { RowIcon, toastFailure, useBusy } from "./bot-kit";
 
 const SLACK_APPS_URL = "https://api.slack.com/apps?new_app=1";
 const GOOGLE_CLOUD_URL = "https://console.cloud.google.com/apis/credentials";
 
-const ICONS: Record<BotConnector["service"], ReactNode> = {
-	slack: <Hash aria-hidden className="size-(--sc-icon-md) text-(--sc-text-muted)" />,
-	github: <GitPullRequest aria-hidden className="size-(--sc-icon-md) text-(--sc-text-muted)" />,
-	linear: <ListChecks aria-hidden className="size-(--sc-icon-md) text-(--sc-text-muted)" />,
-	google: <CalendarDays aria-hidden className="size-(--sc-icon-md) text-(--sc-text-muted)" />,
-	gmail: <Mail aria-hidden className="size-(--sc-icon-md) text-(--sc-text-muted)" />,
+const ICONS: Record<BotConnector["service"], LucideIcon> = {
+	slack: Hash,
+	github: GitPullRequest,
+	linear: ListChecks,
+	google: CalendarDays,
+	gmail: Mail,
 };
 
 /** The setup a connector is changed in: a bot's Gmail and its calendar share the Google one. */
@@ -79,24 +80,43 @@ function peopleOf(text: string): string[] {
 	];
 }
 
-/** This computer's bots' Slack apps and Google sign-ins, read once per surface (their tokens never come back). */
-function useSlackApps(): [BotConnectorsState, (state: BotConnectorsState) => void] {
-	const [state, setState] = useState<BotConnectorsState>({ slack: [], google: [] });
+/** Reads once (once `read` is on) what `load` answers; the setter takes a newer read. */
+function useRead<T>(initial: T, load: (() => Promise<T>) | undefined, read = true): [T, (value: T) => void] {
+	const [value, setValue] = useState(initial);
+	// biome-ignore lint/correctness/useExhaustiveDependencies: one read per surface (and per `read` turning on)
 	useEffect(() => {
-		if (typeof window.omp?.botConnectors?.command !== "function") return;
+		if (!read || !load) return;
 		let live = true;
-		window.omp.botConnectors
-			.command({ action: "list" })
-			.then(read => {
-				if (live) setState(read);
+		load()
+			.then(found => {
+				if (live) setValue(found);
 			})
 			.catch(() => {});
 		return () => {
 			live = false;
 		};
-	}, []);
-	return [state, setState];
+	}, [read]);
+	return [value, setValue];
 }
+
+/** This computer's bots' Slack apps and Google sign-ins, read once per surface (their tokens never come back). */
+const useSlackApps = () =>
+	useRead<BotConnectorsState>(
+		{ slack: [], google: [] },
+		typeof window.omp?.botConnectors?.command === "function"
+			? () => window.omp.botConnectors.command({ action: "list" })
+			: undefined,
+	);
+
+/** This computer's Linear accounts and the one chosen, read once `read` is on. */
+const useTrackers = (read = true) =>
+	useRead<TrackersState | null>(
+		null,
+		typeof window.omp?.trackers?.command === "function"
+			? () => window.omp.trackers.command({ action: "state" })
+			: undefined,
+		read,
+	);
 
 /** The connector's place in words: the Slack workspace, the repository, the Linear workspace. */
 function placeOf(connector: BotConnector, apps: BotConnectorsState, trackers: TrackersState | null): string {
@@ -145,16 +165,9 @@ export function BotConnectorsSection({ bot }: { bot: Bot }) {
 	const t = useT();
 	const schedules = useSchedulesOf(undefined);
 	const [apps, setApps] = useSlackApps();
-	const [trackers, setTrackers] = useState<TrackersState | null>(null);
+	const [trackers, setTrackers] = useTrackers();
 	const command = useBotsStore(s => s.command);
 	const [dialog, setDialog] = useState<{ service?: BotConnectorService; connector?: BotConnector } | null>(null);
-	useEffect(() => {
-		if (typeof window.omp?.trackers?.command !== "function") return;
-		window.omp.trackers
-			.command({ action: "state" })
-			.then(setTrackers)
-			.catch(() => {});
-	}, []);
 	const connectors = schedules.schedules
 		.filter(schedule => isBotSchedule(bot, schedule))
 		.flatMap(schedule => connectorOf(schedule) ?? []);
@@ -186,9 +199,7 @@ export function BotConnectorsSection({ bot }: { bot: Bot }) {
 											action: "disconnect",
 											id: bot.id,
 											schedule: connector.schedule.id,
-										}).catch((error: unknown) =>
-											toastError({ title: t("bots.connectors.saveFailed"), error }),
-										),
+										}).catch(toastFailure(t("bots.connectors.saveFailed"))),
 								},
 							]}
 							label={t("bots.connectors.menu")}
@@ -198,7 +209,7 @@ export function BotConnectorsSection({ bot }: { bot: Bot }) {
 					}
 					rowProps={{ "data-bot-connector": connector.service }}
 					key={connector.schedule.id}
-					leading={ICONS[connector.service]}
+					leading={<RowIcon icon={ICONS[connector.service]} />}
 					meta={connector.schedule.enabled ? whoLabel(t, connector) : t("bots.connectors.off")}
 					onClick={() => setDialog({ service: setupOf(connector), connector })}
 					size="sm"
@@ -223,6 +234,14 @@ export function BotConnectorsSection({ bot }: { bot: Bot }) {
 
 /** Where the setup is: picking the service, its form, or done with its Try it line. */
 type Step = { kind: "pick" } | { kind: "setup"; service: BotConnectorService } | { kind: "done"; schedule: string };
+
+/** What every setup sheet is handed: the bot, the connector it changes (none: a new one), Cancel and Done. */
+interface SetupProps<S extends BotConnector["service"]> {
+	bot: Bot;
+	connector?: Extract<BotConnector, { service: S }>;
+	onCancel: () => void;
+	onDone: (schedule: string) => void;
+}
 
 export function ConnectorDialog({
 	bot,
@@ -252,6 +271,7 @@ export function ConnectorDialog({
 					schedule.id === step.schedule ? (connectorOf(schedule) ?? []) : [],
 				)[0]
 			: undefined;
+	const setup = { bot, onCancel: onClose, onDone: (schedule: string) => setStep({ kind: "done", schedule }) };
 	return (
 		<Modal
 			footer={
@@ -279,7 +299,7 @@ export function ConnectorDialog({
 							rowProps={{ "data-connector-pick": service }}
 							description={t(`bots.connectors.catalog.${service}`)}
 							key={service}
-							leading={ICONS[service]}
+							leading={<RowIcon icon={ICONS[service]} />}
 							onClick={() => setStep({ kind: "setup", service })}
 							title={t(`bots.connectors.service.${service}`)}
 						/>
@@ -288,40 +308,29 @@ export function ConnectorDialog({
 			)}
 			{step.kind === "setup" && step.service === "slack" && (
 				<SlackSetup
+					{...setup}
 					apps={apps}
-					bot={bot}
 					connector={connector?.service === "slack" ? connector : undefined}
 					onApps={onApps}
-					onCancel={onClose}
-					onDone={schedule => setStep({ kind: "done", schedule })}
 				/>
 			)}
 			{step.kind === "setup" && step.service === "github" && (
-				<GithubSetup
-					bot={bot}
-					connector={connector?.service === "github" ? connector : undefined}
-					onCancel={onClose}
-					onDone={schedule => setStep({ kind: "done", schedule })}
-				/>
+				<GithubSetup {...setup} connector={connector?.service === "github" ? connector : undefined} />
 			)}
 			{step.kind === "setup" && step.service === "linear" && (
 				<LinearSetup
-					bot={bot}
+					{...setup}
 					connector={connector?.service === "linear" ? connector : undefined}
-					onCancel={onClose}
-					onDone={schedule => setStep({ kind: "done", schedule })}
 					onTrackers={onTrackers}
 					trackers={trackers}
 				/>
 			)}
 			{step.kind === "setup" && step.service === "google" && (
 				<GoogleSetup
+					{...setup}
 					apps={apps}
-					bot={bot}
 					connector={connector?.service === "google" || connector?.service === "gmail" ? connector : undefined}
 					onApps={onApps}
-					onCancel={onClose}
-					onDone={schedule => setStep({ kind: "done", schedule })}
 				/>
 			)}
 			{step.kind === "done" && done && <TryIt bot={bot} connector={done} />}
@@ -339,7 +348,7 @@ function TryIt({ bot, connector }: { bot: Bot; connector: BotConnector }) {
 					<HowToAsk bot={bot} connector={connector} />
 				</p>
 			</Card>
-			<p className="text-sc-md text-(--sc-text-muted)">{t(`bots.connectors.answers.${connector.service}`)}</p>
+			<Hint>{t(`bots.connectors.answers.${connector.service}`)}</Hint>
 			{connector.service === "slack" && (
 				<div className="flex min-w-0 items-center gap-2 text-sc-xs" data-connector-hook>
 					<span className="shrink-0 text-(--sc-text-muted)">{t("bots.connectors.slack.hookPath")}</span>
@@ -351,40 +360,54 @@ function TryIt({ bot, connector }: { bot: Bot; connector: BotConnector }) {
 	);
 }
 
+/**
+ * Who may ask through a connector, as its setup holds it: anyone, or the people listed (`people`, a comma list: the
+ * connector's own list, else `initial`); `listed` is that list read, `from` the list saved with `*` alone for anyone.
+ */
+function useWho(connector: { from: readonly string[] } | undefined, initial = "") {
+	const [anyone, setAnyone] = useState(connector?.from.includes(ANYONE) ?? false);
+	const [people, setPeople] = useState(connector?.from.filter(person => person !== ANYONE).join(", ") ?? initial);
+	const listed = peopleOf(people);
+	return { anyone, setAnyone, people, setPeople, listed, from: anyone ? [ANYONE] : listed };
+}
+
 /** Who may ask through a connector (FK-B33): the people listed, or anyone who can write there. */
-function WhoCanAsk({
-	people,
-	anyone,
-	hint,
-	onPeople,
-	onAnyone,
-}: {
-	people: string;
-	anyone: boolean;
-	hint: string;
-	onPeople: (text: string) => void;
-	onAnyone: (on: boolean) => void;
-}) {
+function WhoCanAsk({ who, hint }: { who: ReturnType<typeof useWho>; hint: string }) {
 	const t = useT();
 	return (
 		<div className="flex flex-col gap-2">
 			<SwitchField
-				checked={anyone}
+				checked={who.anyone}
 				description={t("bots.connectors.who.anyoneHint")}
 				label={t("bots.connectors.who.anyoneSwitch")}
-				onCheckedChange={onAnyone}
+				onCheckedChange={who.setAnyone}
 			/>
-			{!anyone && (
+			{!who.anyone && (
 				<Input
 					hint={hint}
 					label={t("bots.connectors.who.title")}
 					mono
-					onChange={event => onPeople(event.target.value)}
-					value={people}
+					onChange={event => who.setPeople(event.target.value)}
+					value={who.people}
 				/>
 			)}
 		</div>
 	);
+}
+
+/** One numbered step of a setup sheet. */
+function SetupStep({ title, children }: { title: string; children: ReactNode }) {
+	return (
+		<section className="flex flex-col gap-2">
+			<SectionLabel as="h4">{title}</SectionLabel>
+			{children}
+		</section>
+	);
+}
+
+/** A setup sheet's muted line. */
+function Hint({ children }: { children: ReactNode }) {
+	return <p className="text-sc-md text-(--sc-text-muted)">{children}</p>;
 }
 
 /** Saves the routine (new, or `connector`'s in place) and answers its schedule id. */
@@ -403,62 +426,56 @@ async function connect(bot: Bot, on: ScheduleEvent, connector?: BotConnector): P
 	return after.schedules.find(schedule => !before.has(schedule.id))?.id ?? null;
 }
 
+/**
+ * A setup's Cancel and Save. Save runs `save`, which answers the routine's schedule id (null when none was found,
+ * undefined when nothing was saved); a save says so for `service` and ends on the Try it line.
+ */
 function SetupFooter({
-	saving,
-	disabled,
+	service,
+	ready,
 	onCancel,
-	onSave,
+	onDone,
+	save,
 }: {
-	saving: boolean;
-	disabled: boolean;
+	service: BotConnectorService;
+	ready: boolean;
 	onCancel: () => void;
-	onSave: () => void;
+	onDone: (schedule: string) => void;
+	save: () => Promise<string | null | undefined>;
 }) {
 	const t = useT();
+	const [saving, run] = useBusy();
+	const onSave = () =>
+		void run(async () => {
+			const schedule = await save();
+			if (schedule === undefined) return;
+			toast({
+				variant: "success",
+				message: t("bots.connectors.saved", { service: t(`bots.connectors.service.${service}`) }),
+			});
+			if (schedule) onDone(schedule);
+		}, t("bots.connectors.saveFailed"));
 	return (
 		<div className="flex justify-end gap-2">
 			<Button onClick={onCancel} variant="ghost">
 				{t("bots.connectors.cancel")}
 			</Button>
-			<Button disabled={disabled} loading={saving} onClick={onSave} variant="primary">
+			<Button disabled={!ready} loading={saving} onClick={onSave} variant="primary">
 				{t("bots.connectors.save")}
 			</Button>
 		</div>
 	);
 }
 
-function useSave(onDone: (schedule: string) => void) {
-	const t = useT();
-	const [saving, setSaving] = useState(false);
-	const run = (work: () => Promise<string | null>) => {
-		setSaving(true);
-		work()
-			.then(schedule => {
-				setSaving(false);
-				if (schedule) onDone(schedule);
-			})
-			.catch((error: unknown) => {
-				setSaving(false);
-				toastError({ title: t("bots.connectors.saveFailed"), error });
-			});
-	};
-	return [saving, run] as const;
-}
-
 function CredentialFileButton({ onImport }: { onImport: () => Promise<void> }) {
 	const t = useT();
-	const [busy, setBusy] = useState(false);
+	const [busy, run] = useBusy();
 	if (chromePlatform() === "web") return <Banner variant="neutral">{t("bots.connectors.hostImport")}</Banner>;
 	return (
 		<Button
 			disabled={busy}
 			loading={busy}
-			onClick={() => {
-				setBusy(true);
-				void onImport()
-					.catch((error: unknown) => toastError({ title: t("bots.connectors.saveFailed"), error }))
-					.finally(() => setBusy(false));
-			}}
+			onClick={() => void run(onImport, t("bots.connectors.saveFailed"))}
 			size="sm"
 			variant="secondary"
 		>
@@ -474,28 +491,18 @@ function SlackSetup({
 	onApps,
 	onCancel,
 	onDone,
-}: {
-	bot: Bot;
-	connector?: Extract<BotConnector, { service: "slack" }>;
-	apps: BotConnectorsState;
-	onApps: (state: BotConnectorsState) => void;
-	onCancel: () => void;
-	onDone: (schedule: string) => void;
-}) {
+}: SetupProps<"slack"> & { apps: BotConnectorsState; onApps: (state: BotConnectorsState) => void }) {
 	const t = useT();
 	const [account, setAccount] = useState(connector?.account ?? "");
 	const kept = apps.slack.find(app => app.id === account);
 	const [mode, setMode] = useState<"socket" | "url">(
 		kept && !kept.socketMode && kept.signingSecret ? "url" : "socket",
 	);
-	const [anyone, setAnyone] = useState(connector?.from.includes(ANYONE) ?? false);
-	const [people, setPeople] = useState(connector?.from.filter(person => person !== ANYONE).join(", ") ?? "");
-	const [saving, save] = useSave(onDone);
+	const who = useWho(connector);
 	const manifest = slackManifest(bot.name);
-	const from = anyone ? [ANYONE] : peopleOf(people);
 	const ready =
 		Boolean(bot.home) &&
-		from.length > 0 &&
+		who.from.length > 0 &&
 		!kept?.needsReentry &&
 		Boolean(mode === "socket" ? kept?.socketMode : kept?.signingSecret);
 	return (
@@ -510,11 +517,8 @@ function SlackSetup({
 				]}
 				value={mode}
 			/>
-			<p className="text-sc-md text-(--sc-text-muted)">
-				{mode === "socket" ? t("bots.connectors.slack.socketHint") : t("bots.connectors.slack.urlHint")}
-			</p>
-			<section className="flex flex-col gap-2">
-				<SectionLabel as="h4">{t("bots.connectors.slack.step1")}</SectionLabel>
+			<Hint>{mode === "socket" ? t("bots.connectors.slack.socketHint") : t("bots.connectors.slack.urlHint")}</Hint>
+			<SetupStep title={t("bots.connectors.slack.step1")}>
 				<Card padding="sm" surface="code">
 					<pre className="max-h-40 overflow-auto font-mono text-sc-xs" data-slack-manifest>
 						{manifest}
@@ -526,12 +530,9 @@ function SlackSetup({
 						{t("bots.connectors.slack.open")}
 					</Button>
 				</div>
-			</section>
-			<section className="flex flex-col gap-2">
-				<SectionLabel as="h4">{t("bots.connectors.slack.step2")}</SectionLabel>
-				<p className="text-sc-md text-(--sc-text-muted)">
-					{t(mode === "socket" ? "bots.connectors.slack.socketFile" : "bots.connectors.slack.urlFile")}
-				</p>
+			</SetupStep>
+			<SetupStep title={t("bots.connectors.slack.step2")}>
+				<Hint>{t(mode === "socket" ? "bots.connectors.slack.socketFile" : "bots.connectors.slack.urlFile")}</Hint>
 				{apps.slack.length > 0 && (
 					<Select
 						label={t("bots.connectors.slack.workspace")}
@@ -554,62 +555,36 @@ function SlackSetup({
 						if (state.importedId) setAccount(state.importedId);
 					}}
 				/>
-			</section>
-			<section className="flex flex-col gap-2">
-				<SectionLabel as="h4">{t("bots.connectors.slack.step3")}</SectionLabel>
-				<WhoCanAsk
-					anyone={anyone}
-					hint={t("bots.connectors.who.slackHint")}
-					onAnyone={setAnyone}
-					onPeople={setPeople}
-					people={people}
-				/>
-			</section>
+			</SetupStep>
+			<SetupStep title={t("bots.connectors.slack.step3")}>
+				<WhoCanAsk hint={t("bots.connectors.who.slackHint")} who={who} />
+			</SetupStep>
 			<SetupFooter
-				disabled={!ready}
 				onCancel={onCancel}
-				onSave={() =>
-					save(async () => {
-						if (!kept) return null;
-						const schedule = await connect(bot, { source: "slack", account: kept.id, from }, connector);
-						toast({
-							variant: "success",
-							message: t("bots.connectors.saved", { service: t("bots.connectors.service.slack") }),
-						});
-						return schedule;
-					})
+				onDone={onDone}
+				ready={ready}
+				save={async () =>
+					kept ? connect(bot, { source: "slack", account: kept.id, from: who.from }, connector) : undefined
 				}
-				saving={saving}
+				service="slack"
 			/>
 		</div>
 	);
 }
 
-function GithubSetup({
-	bot,
-	connector,
-	onCancel,
-	onDone,
-}: {
-	bot: Bot;
-	connector?: Extract<BotConnector, { service: "github" }>;
-	onCancel: () => void;
-	onDone: (schedule: string) => void;
-}) {
+function GithubSetup({ bot, connector, onCancel, onDone }: SetupProps<"github">) {
 	const t = useT();
 	const login = useGithubAuthStore(s => s.state.status?.login ?? null);
 	const refresh = useGithubAuthStore(s => s.refresh);
 	useEffect(() => void refresh(), [refresh]);
 	const [repo, setRepo] = useState(connector?.repo ?? "");
-	const [anyone, setAnyone] = useState(connector?.from.includes(ANYONE) ?? false);
-	const [people, setPeople] = useState(connector?.from.filter(person => person !== ANYONE).join(", ") ?? "");
+	const who = useWho(connector);
+	const { setPeople } = who;
 	useEffect(() => {
 		if (!connector && login) setPeople(current => current || login);
-	}, [connector, login]);
-	const [saving, save] = useSave(onDone);
+	}, [connector, login, setPeople]);
 	const handle = connector?.handle ?? botHandle(bot.name);
-	const from = peopleOf(people);
-	const ready = Boolean(bot.home) && /^[\w.-]+\/[\w.-]+$/.test(repo.trim()) && (anyone || from.length > 0);
+	const ready = Boolean(bot.home) && /^[\w.-]+\/[\w.-]+$/.test(repo.trim()) && (who.anyone || who.listed.length > 0);
 	return (
 		<div className="flex flex-col gap-4" data-connector-setup="github">
 			<Input
@@ -620,40 +595,26 @@ function GithubSetup({
 				placeholder="owner/name"
 				value={repo}
 			/>
-			<WhoCanAsk
-				anyone={anyone}
-				hint={t("bots.connectors.who.githubHint")}
-				onAnyone={setAnyone}
-				onPeople={setPeople}
-				people={people}
-			/>
-			<p className="text-sc-md text-(--sc-text-muted)">
-				{t("bots.connectors.github.asYou", { login: login ?? "—", handle })}
-			</p>
+			<WhoCanAsk hint={t("bots.connectors.who.githubHint")} who={who} />
+			<Hint>{t("bots.connectors.github.asYou", { login: login ?? "—", handle })}</Hint>
 			<SetupFooter
-				disabled={!ready}
 				onCancel={onCancel}
-				onSave={() =>
-					save(async () => {
-						const schedule = await connect(
-							bot,
-							{
-								source: "github",
-								repo: repo.trim(),
-								events: [...GITHUB_ASK_EVENTS],
-								ask: handle,
-								...(anyone ? {} : { from }),
-							},
-							connector,
-						);
-						toast({
-							variant: "success",
-							message: t("bots.connectors.saved", { service: t("bots.connectors.service.github") }),
-						});
-						return schedule;
-					})
+				onDone={onDone}
+				ready={ready}
+				save={() =>
+					connect(
+						bot,
+						{
+							source: "github",
+							repo: repo.trim(),
+							events: [...GITHUB_ASK_EVENTS],
+							ask: handle,
+							...(who.anyone ? {} : { from: who.listed }),
+						},
+						connector,
+					)
 				}
-				saving={saving}
+				service="github"
 			/>
 		</div>
 	);
@@ -666,25 +627,15 @@ function LinearSetup({
 	onTrackers,
 	onCancel,
 	onDone,
-}: {
-	bot: Bot;
-	connector?: Extract<BotConnector, { service: "linear" }>;
-	trackers: TrackersState | null;
-	onTrackers: (state: TrackersState) => void;
-	onCancel: () => void;
-	onDone: (schedule: string) => void;
-}) {
+}: SetupProps<"linear"> & { trackers: TrackersState | null; onTrackers: (state: TrackersState) => void }) {
 	const t = useT();
 	const accounts = (trackers?.accounts ?? []).filter(account => account.provider === "linear");
 	const [selected, setAccount] = useState(connector?.account);
 	const account = selected ?? trackers?.selected.linear;
 	const accountId = accounts.find(known => known.id === account)?.id ?? accounts[0]?.id ?? "";
-	const [anyone, setAnyone] = useState(connector?.from.includes(ANYONE) ?? false);
-	const [people, setPeople] = useState(connector?.from.filter(person => person !== ANYONE).join(", ") ?? "me");
-	const [saving, save] = useSave(onDone);
+	const who = useWho(connector, "me");
 	const handle = connector?.handle ?? botHandle(bot.name);
-	const from = anyone ? [ANYONE] : peopleOf(people);
-	const ready = Boolean(bot.home) && accountId !== "" && from.length > 0;
+	const ready = Boolean(bot.home) && accountId !== "" && who.from.length > 0;
 	return (
 		<div className="flex flex-col gap-4" data-connector-setup="linear">
 			{accounts.length > 0 ? (
@@ -696,7 +647,7 @@ function LinearSetup({
 				/>
 			) : (
 				<>
-					<p className="text-sc-md text-(--sc-text-muted)">{t("bots.connectors.linear.keyHint")}</p>
+					<Hint>{t("bots.connectors.linear.keyHint")}</Hint>
 					<CredentialFileButton
 						onImport={async () => {
 							const state = await window.omp.botConnectors.command({ action: "importLinear" });
@@ -707,36 +658,21 @@ function LinearSetup({
 					/>
 				</>
 			)}
-			<WhoCanAsk
-				anyone={anyone}
-				hint={t("bots.connectors.who.linearHint")}
-				onAnyone={setAnyone}
-				onPeople={setPeople}
-				people={people}
-			/>
-			<p className="text-sc-md text-(--sc-text-muted)">{t("bots.connectors.linear.asYou", { handle })}</p>
+			<WhoCanAsk hint={t("bots.connectors.who.linearHint")} who={who} />
+			<Hint>{t("bots.connectors.linear.asYou", { handle })}</Hint>
 			<SetupFooter
-				disabled={!ready}
 				onCancel={onCancel}
-				onSave={() =>
-					save(async () => {
-						const schedule = await connect(
-							bot,
-							{ source: "linear", account: accountId, handle, from },
-							connector,
-						);
-						toast({
-							variant: "success",
-							message: t("bots.connectors.saved", { service: t("bots.connectors.service.linear") }),
-						});
-						return schedule;
-					})
-				}
-				saving={saving}
+				onDone={onDone}
+				ready={ready}
+				save={() => connect(bot, { source: "linear", account: accountId, handle, from: who.from }, connector)}
+				service="linear"
 			/>
 		</div>
 	);
 }
+
+/** Ends a Google sign-in waiting in the browser: its own answer says how it ended; after one that ended, main has none. */
+const cancelGoogleSignIn = () => void window.omp.botConnectors.command({ action: "cancelGoogle" }).catch(() => {});
 
 /**
  * Google (Orca `google-setup.md`, `google-scopes.ts:24-68`, `google-trigger-match.ts:173-199`): the person's own
@@ -750,57 +686,32 @@ function GoogleSetup({
 	onApps,
 	onCancel,
 	onDone,
-}: {
-	bot: Bot;
-	connector?: Extract<BotConnector, { service: "google" | "gmail" }>;
-	apps: BotConnectorsState;
-	onApps: (state: BotConnectorsState) => void;
-	onCancel: () => void;
-	onDone: (schedule: string) => void;
-}) {
+}: SetupProps<"google" | "gmail"> & { apps: BotConnectorsState; onApps: (state: BotConnectorsState) => void }) {
 	const t = useT();
 	const [account, setAccount] = useState(connector?.account ?? apps.google[0]?.email ?? "");
-	const [signingIn, setSigningIn] = useState(false);
+	const [signingIn, runSignIn] = useBusy();
 	const [calendar, setCalendar] = useState(connector ? connector.service === "google" : true);
 	const [lead, setLead] = useState(String(connector?.service === "google" ? connector.leadMinutes : 10));
 	const [gmail, setGmail] = useState(connector?.service === "gmail");
 	const [gmailFrom, setGmailFrom] = useState(connector?.service === "gmail" ? (connector.from ?? "") : "");
-	const [saving, save] = useSave(onDone);
 	const kept = apps.google.find(known => known.email === account);
 	const minutes = Number.parseInt(lead, 10);
+	const web = chromePlatform() === "web";
 	const ready =
 		Boolean(bot.home) &&
 		Boolean(kept) &&
 		!kept?.needsReentry &&
 		(calendar || gmail) &&
 		(!calendar || (minutes >= 0 && minutes <= 1440));
-	const signIn = () => {
-		setSigningIn(true);
-		window.omp.botConnectors
-			.command({ action: "signInGoogle" })
-			.then(state => {
-				setSigningIn(false);
-				onApps(state);
-				const signed = state.google.find(item => item.id === state.importedId);
-				if (signed) setAccount(signed.email);
-			})
-			.catch((error: unknown) => {
-				setSigningIn(false);
-				toastError({ title: t("bots.connectors.google.signInFailed"), error });
-			});
-	};
-	const cancelSignIn = () =>
-		void window.omp.botConnectors.command({ action: "cancelGoogle" }).catch(() => {
-			// The sign-in's own answer says how it ended.
-		});
-	// A sign-in still waiting in the browser when the sheet closes ends with it (after one that ended, main has none).
-	useEffect(() => {
-		if (!signingIn) return;
-		return () =>
-			void window.omp.botConnectors.command({ action: "cancelGoogle" }).catch(() => {
-				// Nothing was waiting.
-			});
-	}, [signingIn]);
+	const signIn = () =>
+		void runSignIn(async () => {
+			const state = await window.omp.botConnectors.command({ action: "signInGoogle" });
+			onApps(state);
+			const signed = state.google.find(item => item.id === state.importedId);
+			if (signed) setAccount(signed.email);
+		}, t("bots.connectors.google.signInFailed"));
+	// A sign-in still waiting in the browser when the sheet closes ends with it.
+	useEffect(() => (signingIn ? cancelGoogleSignIn : undefined), [signingIn]);
 	return (
 		<div className="flex flex-col gap-4" data-connector-setup="google">
 			{apps.google.length > 0 && (
@@ -818,50 +729,41 @@ function GoogleSetup({
 				<>
 					{kept?.needsReentry && <Banner variant="warning">{t("bots.connectors.google.reentry")}</Banner>}
 					{!kept && (
-						<section className="flex flex-col gap-2">
-							<SectionLabel as="h4">{t("bots.connectors.google.step1")}</SectionLabel>
-							<p className="text-sc-md text-(--sc-text-muted)">{t("bots.connectors.google.step1Hint")}</p>
+						<SetupStep title={t("bots.connectors.google.step1")}>
+							<Hint>{t("bots.connectors.google.step1Hint")}</Hint>
 							<div className="flex gap-2">
 								<Button onClick={() => openExternal(GOOGLE_CLOUD_URL)} size="sm" variant="secondary">
 									{t("bots.connectors.google.open")}
 								</Button>
 							</div>
-							<p className="text-sc-md text-(--sc-text-muted)">{t("bots.connectors.google.clientFileHint")}</p>
-						</section>
+							<Hint>{t("bots.connectors.google.clientFileHint")}</Hint>
+						</SetupStep>
 					)}
-					<section className="flex flex-col gap-2">
-						<SectionLabel as="h4">{t("bots.connectors.google.step2")}</SectionLabel>
-						<p className="text-sc-md text-(--sc-text-muted)">
+					<SetupStep title={t("bots.connectors.google.step2")}>
+						<Hint>
 							{t(
-								chromePlatform() === "web"
+								web
 									? "bots.connectors.hostImport"
 									: signingIn
 										? "bots.connectors.google.waiting"
 										: "bots.connectors.google.signInHint",
 							)}
-						</p>
+						</Hint>
 						<div className="flex gap-2">
-							<Button
-								disabled={chromePlatform() === "web"}
-								loading={signingIn}
-								onClick={signIn}
-								size="sm"
-								variant="primary"
-							>
+							<Button disabled={web} loading={signingIn} onClick={signIn} size="sm" variant="primary">
 								{t("bots.connectors.google.signIn")}
 							</Button>
 							{signingIn && (
-								<Button onClick={cancelSignIn} size="sm" variant="ghost">
+								<Button onClick={cancelGoogleSignIn} size="sm" variant="ghost">
 									{t("bots.connectors.cancel")}
 								</Button>
 							)}
 						</div>
-					</section>
+					</SetupStep>
 				</>
 			)}
 			{kept && !kept.needsReentry && (
-				<section className="flex flex-col gap-2">
-					<SectionLabel as="h4">{t("bots.connectors.google.step3", { name: bot.name })}</SectionLabel>
+				<SetupStep title={t("bots.connectors.google.step3", { name: bot.name })}>
 					{connector?.service !== "gmail" && (
 						<>
 							{!connector && (
@@ -905,40 +807,35 @@ function GoogleSetup({
 							)}
 						</>
 					)}
-				</section>
+				</SetupStep>
 			)}
 			<SetupFooter
-				disabled={!ready}
 				onCancel={onCancel}
-				onSave={() =>
-					save(async () => {
-						let first: string | null = null;
-						if (calendar)
-							first = await connect(
-								bot,
-								{ source: "google", account, leadMinutes: minutes },
-								connector?.service === "google" ? connector : undefined,
-							);
-						if (gmail) {
-							const made = await connect(
-								bot,
-								{
-									source: "email",
-									account: `${GMAIL_ACCOUNT}${account}`,
-									...(gmailFrom.trim() ? { from: gmailFrom.trim() } : {}),
-								},
-								connector?.service === "gmail" ? connector : undefined,
-							);
-							first ??= made;
-						}
-						toast({
-							variant: "success",
-							message: t("bots.connectors.saved", { service: t("bots.connectors.service.google") }),
-						});
-						return first;
-					})
-				}
-				saving={saving}
+				onDone={onDone}
+				ready={ready}
+				save={async () => {
+					let first: string | null = null;
+					if (calendar)
+						first = await connect(
+							bot,
+							{ source: "google", account, leadMinutes: minutes },
+							connector?.service === "google" ? connector : undefined,
+						);
+					if (gmail) {
+						const made = await connect(
+							bot,
+							{
+								source: "email",
+								account: `${GMAIL_ACCOUNT}${account}`,
+								...(gmailFrom.trim() ? { from: gmailFrom.trim() } : {}),
+							},
+							connector?.service === "gmail" ? connector : undefined,
+						);
+						first ??= made;
+					}
+					return first;
+				}}
+				service="google"
 			/>
 		</div>
 	);
@@ -952,17 +849,10 @@ export function ConnectorOfferCard({ bot, service }: { bot: Bot; service: BotCon
 	const t = useT();
 	const [open, setOpen] = useState(false);
 	const [apps, setApps] = useSlackApps();
-	const [trackers, setTrackers] = useState<TrackersState | null>(null);
-	useEffect(() => {
-		if (!open || typeof window.omp?.trackers?.command !== "function") return;
-		window.omp.trackers
-			.command({ action: "state" })
-			.then(setTrackers)
-			.catch(() => {});
-	}, [open]);
+	const [trackers, setTrackers] = useTrackers(open);
 	return (
 		<Card className="flex items-center gap-3" data-connector-offer={service} padding="md">
-			{ICONS[service]}
+			<RowIcon icon={ICONS[service]} />
 			<div className="flex min-w-0 flex-1 flex-col">
 				<span className="text-sc-sm font-medium">{t("bots.connectors.offer.title")}</span>
 				<span className="text-sc-xs text-(--sc-text-muted)">{t(`bots.connectors.catalog.${service}`)}</span>
