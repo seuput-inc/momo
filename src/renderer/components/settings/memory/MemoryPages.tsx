@@ -21,16 +21,14 @@ import {
 	ConfirmDialog,
 	DisclosureButton,
 	ListRow,
-	MasterDetail,
 	PathText,
 	SearchField,
 	SectionLabel,
 	SettingInfo,
-	SkeletonRows,
 	TextArea,
 	TimeAgo,
 } from "../../common";
-import { MemoryFrame, MutedLine, ReadError, unusualTier, useMemoryAction } from "./memory-ui";
+import { MemoryMasterDetail, MemoryReadState, unusualTier, useMemoryAction } from "./memory-ui";
 import { projectKey, useMemoryRead } from "./use-memory-read";
 
 const OTHER = "other";
@@ -90,13 +88,12 @@ export function MemoryPages({ project }: { project: AiMemoryProjectRef }) {
 				placeholder={t("memory.pages.filter")}
 				value={filter}
 			/>
-			<ReadError error={pages.error} onRetry={pages.refresh} />
-			{pages.data === undefined && !pages.error && (
-				<SkeletonRows label={t("common.loading")} widths={[70, 55, 62]} />
-			)}
-			{pages.data && groups.length === 0 && deleted.length === 0 && (
-				<MutedLine data-memory-empty>{t("memory.pages.empty")}</MutedLine>
-			)}
+			<MemoryReadState
+				empty={Boolean(pages.data && groups.length === 0 && deleted.length === 0)}
+				emptyText={t("memory.pages.empty")}
+				read={pages}
+				widths={[70, 55, 62]}
+			/>
 			{groups.map(([group, list]) => {
 				const folded = collapsed.has(group) && !filter.trim();
 				return (
@@ -170,22 +167,15 @@ export function MemoryPages({ project }: { project: AiMemoryProjectRef }) {
 	);
 
 	return (
-		<MemoryFrame>
-			<MasterDetail
-				backLabel={t("memory.pages.back")}
-				detail={
-					open ? (
-						<PageReader key={`${open.path}`} onClose={() => setOpen(null)} target={open} />
-					) : (
-						<MutedLine data-memory-pick>{t("memory.pages.pick")}</MutedLine>
-					)
-				}
-				label={t("memory.tab.pages")}
-				list={list}
-				onBack={() => setOpen(null)}
-				open={open !== null}
-			/>
-		</MemoryFrame>
+		<MemoryMasterDetail
+			backLabel={t("memory.pages.back")}
+			detail={open ? <PageReader key={open.path} onClose={() => setOpen(null)} target={open} /> : null}
+			label={t("memory.tab.pages")}
+			list={list}
+			onBack={() => setOpen(null)}
+			open={open !== null}
+			pickText={t("memory.pages.pick")}
+		/>
 	);
 }
 
@@ -202,8 +192,7 @@ function PageReader({ target, onClose }: { target: MemoryPageTarget; onClose: ()
 	if (!page) {
 		return (
 			<div className="p-3" data-memory-reader>
-				<ReadError error={read.error} onRetry={read.refresh} />
-				{!read.error && <SkeletonRows label={t("common.loading")} widths={[50, 90, 80, 70]} />}
+				<MemoryReadState read={read} widths={[50, 90, 80, 70]} />
 			</div>
 		);
 	}

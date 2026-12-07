@@ -7,8 +7,8 @@ import { useState } from "react";
 import type { AiMemoryHandoff, AiMemoryProjectRef } from "../../../../shared/ai-memory";
 import { formatTimeAgo, oneLine } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
-import { Badge, Button, ConfirmDialog, ListRow, MasterDetail, SectionLabel, SkeletonRows, TimeAgo } from "../../common";
-import { HOME_AGENT, MemoryFrame, MutedLine, ReadError, useMemoryAction } from "./memory-ui";
+import { Badge, Button, ConfirmDialog, ListRow, SectionLabel, TimeAgo } from "../../common";
+import { HOME_AGENT, MemoryMasterDetail, MemoryReadState, useMemoryAction } from "./memory-ui";
 import { projectKey, useMemoryRead } from "./use-memory-read";
 
 export function MemoryHandoffs({ project }: { project: AiMemoryProjectRef }) {
@@ -27,9 +27,11 @@ export function MemoryHandoffs({ project }: { project: AiMemoryProjectRef }) {
 			<p className="flex items-center gap-1 px-1 pb-3 text-sc-md text-(--sc-text-muted)">
 				{t("memory.handoffs.title")}
 			</p>
-			<ReadError error={read.error} onRetry={read.refresh} />
-			{read.data === undefined && !read.error && <SkeletonRows label={t("common.loading")} widths={[70, 55]} />}
-			{read.data && items.length === 0 && <MutedLine data-memory-empty>{t("memory.handoffs.empty")}</MutedLine>}
+			<MemoryReadState
+				empty={Boolean(read.data && items.length === 0)}
+				emptyText={t("memory.handoffs.empty")}
+				read={read}
+			/>
 			{items.map(item => {
 				const agent = item.agent || "?";
 				return (
@@ -112,21 +114,18 @@ export function MemoryHandoffs({ project }: { project: AiMemoryProjectRef }) {
 				title={t("memory.handoffs.cancel.title")}
 			/>
 		</article>
-	) : (
-		<MutedLine data-memory-pick>{t("memory.handoffs.pick")}</MutedLine>
-	);
+	) : null;
 
 	return (
-		<MemoryFrame>
-			<MasterDetail
-				backLabel={t("memory.tab.handoffs")}
-				detail={detail}
-				label={t("memory.tab.handoffs")}
-				list={list}
-				onBack={() => setOpenId(null)}
-				open={chosen !== null}
-			/>
-		</MemoryFrame>
+		<MemoryMasterDetail
+			backLabel={t("memory.tab.handoffs")}
+			detail={detail}
+			label={t("memory.tab.handoffs")}
+			list={list}
+			onBack={() => setOpenId(null)}
+			open={chosen !== null}
+			pickText={t("memory.handoffs.pick")}
+		/>
 	);
 }
 

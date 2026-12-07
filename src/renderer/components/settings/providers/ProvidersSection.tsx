@@ -1,33 +1,9 @@
-/**
- * Settings › Models & accounts › Providers & accounts — connection only, in
- * three parts: "Providers & accounts" is ONE open list grouped by provider
- * company (the owner's call, 31 Oct 2026): each connected provider is a
- * group, its header the mark, the brand name, an account count and (for a
- * subscription) an "Add account" button beside the provider's own ⋯, and
- * its accounts rows under it (ProviderAccounts, ConnectedRow); a provider
- * with one credential is the header alone. The groups are built once by
- * `buildProviderGroups` (provider-catalog.ts), sorted by company; names are
- * brands (`shortProviderName`), stock's full name stays the tooltip. Then the
- * account-switching mode, and
- * "Add a provider", a compact searchable grid of marks and names
- * (ProviderPicker). "Custom endpoints" lists this machine's models.yml entries
- * (neutral first-letter mark) and opens the inline form (`ui.providerForm`,
- * opened by `openProviderConfig`) in place of all of them. The model roles
- * come after, in `modelSettings`; "Account pools" (AccountPoolsEditor, omp
- * 18.8.1+ only) limits which of those accounts each agent may use, from the
- * same account reads, folded under Advanced. A failed read is a quiet
- * InlineNotice in the part it concerns. A tab on a paired host edits the
- * host's models.yml in-app; "Edit config" opens this device's file only, so it
- * is not offered there.
- */
-
 import { CircleDashed, FileCode2, KeyRound, LogOut, Pencil, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useId, useMemo, useState } from "react";
 import { CLAUDE_API_URL, isClaudeKeyAccount } from "../../../../../resources/gui-bridge/claude-key-models";
 import type { CustomProviderView } from "../../../../shared/ipc-types";
 import type { ProviderAccountsResult, ProviderInfo } from "../../../../shared/rpc-types";
 import { useUsage } from "../../../hooks/use-usage-reports";
-import { errorDetail } from "../../../lib/error-detail";
 import { useT } from "../../../lib/i18n";
 import { claudeApiKeyLabel } from "../../../lib/model-provider-group";
 import { useTabRpc } from "../../../lib/tab-rpc";
@@ -45,13 +21,13 @@ import {
 	ListRow,
 	Spinner,
 } from "../../common";
-import { SettingsAdvanced, SettingsSection } from "../SettingsLayout";
+import { SettingsAdvanced, SettingsSection, SettingsSwitchRow } from "../SettingsLayout";
+import { RetryNotice, runTabRpc, useBusyAction, useConfirm } from "../shared";
 import { AccountPoolsEditor } from "./AccountPoolsEditor";
 import { useProviderConnection } from "./ClaudeConnection";
 import { ProviderGroupItem } from "./ConnectedRow";
 import { CreditSpendRow } from "./CreditSpendRow";
 import { CustomProviderForm } from "./CustomProviderForm";
-import { LocalEnginesRow } from "./LocalEnginesRow";
 import { ModelOverrides } from "./ModelOverrides";
 import {
 	type AccountRowLayout,
@@ -60,128 +36,125 @@ import {
 	ProviderAccountRows,
 	useProviderAccounts,
 } from "./ProviderAccounts";
-import {
-	authLabel,
-	type ProviderCatalog,
-	type RowHandlers,
-	unlistedCustomReason,
-	useProviderCatalog,
-} from "./ProviderList";
+import { authLabel, type ProviderCatalog, unlistedCustomReason, useProviderCatalog } from "./ProviderList";
 import { type ProviderLogin, ProviderLoginPanel } from "./ProviderLogin";
 import { ProviderMark } from "./ProviderMark";
 import { ProviderPicker } from "./ProviderPicker";
 import { providerDiscoveryErrors } from "./provider-catalog";
 import { buildProviderGroups, listsAccounts, type ProviderGroup, shortProviderName } from "./provider-groups";
+import { modelCountLabel, refreshCatalogOrWarn, useDeviceSetting } from "./provider-helpers";
 import { RotationModeControl } from "./RotationModeControl";
 
-/** The header and rows of one connected provider: the account rows under it for a subscription, else one row. */
-function ConnectedProviderRows({
-	group,
-	config,
-	keyName,
-	onEdit,
-	onDelete,
-	login,
-	busyProvider,
-	sidecarReady,
-	layout,
-	handlers,
-	revision,
-	usagePolls,
-	onChanged,
-	onAccounts,
-}: {
+function focusTarget(container: HTMLElement | null | undefined, focusButton: boolean) {
+	container?.scrollIntoView({ block: "center" });
+	(focusButton ? (container?.querySelector<HTMLElement>("button") ?? container) : container)?.focus({
+		preventScroll: true,
+	});
+}
+
+function LocalEnginesRow({ device }: { device?: string }) {
+	const t = useT();
+	const { state, unavailable, save } = useDeviceSetting({
+		device,
+		read: dev => window.omp.localEngines.get(dev),
+		write: (next: boolean, dev) => window.omp.localEngines.set(next, dev),
+		saveErrorTitle: t("settings.saveFailed"),
+	});
+	if (unavailable) return null;
+	return (
+		<div data-local-engine-detect>
+			<SettingsSwitchRow
+				checked={state?.enabled ?? true}
+				disabled={state === null}
+				id="setting-models-localEngines"
+				label={t("settings.models.localEngines")}
+				onCheckedChange={save}
+			/>
+		</div>
+	);
+}
+
+function ConnectedProviderRows(p: {
 	group: ProviderGroup;
 	config: CustomProviderView | undefined;
 	keyName: (id: string) => string;
 	onEdit: (config: CustomProviderView) => void;
 	onDelete: (config: CustomProviderView) => void;
+	onConnect: (provider: ProviderInfo) => void;
+	onLogout: (provider: ProviderInfo) => void;
 	login: ProviderLogin;
 	busyProvider: string | null;
 	sidecarReady: boolean;
-	/** The columns every account row of the list shares. */
 	layout: AccountRowLayout;
-	handlers: RowHandlers;
 	revision: number;
-	/** The tab's usage poll count (`UsageFeed.polls`): each move re-reads the account quotas. */
 	usagePolls: number;
 	onChanged: () => Promise<unknown>;
-	/** Each account read of this provider, for the account pool editor (one read serves both). */
 	onAccounts: (providerId: string, result: ProviderAccountsResult | null) => void;
 }) {
 	const t = useT();
-	const { provider } = group;
-	const accounts = group.kind === "accounts";
-	const state = useProviderAccounts(provider.id, listsAccounts(provider) && sidecarReady, revision, usagePolls);
+	const { provider } = p.group;
+	const state = useProviderAccounts(provider.id, listsAccounts(provider) && p.sidecarReady, p.revision, p.usagePolls);
 	const result = provider.authenticated ? state.result : null;
-	useEffect(() => onAccounts(provider.id, result), [onAccounts, provider.id, result]);
-	if (accounts) {
+	useEffect(() => p.onAccounts(provider.id, result), [p.onAccounts, provider.id, result]);
+	if (p.group.kind === "accounts") {
 		return (
 			<ProviderAccountRows
-				adding={login.state.running || login.busy}
-				group={group}
-				layout={layout}
-				keyName={keyName}
-				onEdit={onEdit}
-				onDelete={onDelete}
-				onAdd={() => void login.start(provider.id)}
-				onChanged={onChanged}
-				onSignOutAll={() => handlers.onLogout?.(provider)}
-				sidecarReady={sidecarReady}
+				adding={p.login.state.running || p.login.busy}
+				group={p.group}
+				keyName={p.keyName}
+				layout={p.layout}
+				onAdd={() => void p.login.start(provider.id)}
+				onChanged={p.onChanged}
+				onDelete={p.onDelete}
+				onEdit={p.onEdit}
+				onSignOutAll={() => p.onLogout(provider)}
+				sidecarReady={p.sidecarReady}
 				state={state}
 			/>
 		);
 	}
-	// A key written in models.yml is reinstalled by every catalog reload, so
-	// signing out would clear a credential the provider never used; editing
-	// the entry is what actually removes it.
-	const canLogout = handlers.onLogout && !config?.hasApiKey;
-	const claudeApi = config?.baseUrl === CLAUDE_API_URL && config.api === "anthropic-messages";
+	const claudeApi = p.config?.baseUrl === CLAUDE_API_URL && p.config.api === "anthropic-messages";
 	const menu: ContextMenuItem[] = [
 		...(provider.loginAvailable
 			? [
 					{
 						id: "credentials",
-						label: t("providers.updateCredentials", { provider: group.shortName }),
+						label: t("providers.updateCredentials", { provider: p.group.shortName }),
 						icon: KeyRound,
-						disabled: !sidecarReady || login.busy,
-						onSelect: () => handlers.onConnect(provider),
+						disabled: !p.sidecarReady || p.login.busy,
+						onSelect: () => p.onConnect(provider),
 					},
 				]
 			: []),
-		...(canLogout
+		...(!p.config?.hasApiKey
 			? [
 					{
 						id: "sign-out",
 						label: t("providers.logout"),
 						icon: LogOut,
 						danger: true,
-						disabled: !sidecarReady,
-						onSelect: () => handlers.onLogout?.(provider),
+						disabled: !p.sidecarReady,
+						onSelect: () => p.onLogout(provider),
 					},
 				]
 			: []),
 	];
 	return (
 		<ProviderGroupItem
-			addDisabled={!sidecarReady || login.busy}
-			onAdd={claudeApi ? () => void login.start("anthropic") : undefined}
-			after={claudeApi && config.hasApiKey ? <ClaudeApiBilling /> : undefined}
+			addDisabled={!p.sidecarReady || p.login.busy}
+			after={claudeApi && p.config?.hasApiKey ? <ClaudeApiBilling /> : undefined}
 			badges={provider.disabled && <Badge variant="warning">{t("providers.badge.disabled")}</Badge>}
-			busy={busyProvider === provider.id || (login.state.running && login.state.providerId === provider.id)}
+			busy={p.busyProvider === provider.id || (p.login.state.running && p.login.state.providerId === provider.id)}
 			detail={[
 				provider.account ?? authLabel(provider, t),
-				provider.modelCount === 1
-					? t("providers.modelOne")
-					: provider.modelCount > 0
-						? t("providers.models", { count: provider.modelCount })
-						: null,
+				provider.modelCount > 0 ? modelCountLabel(provider.modelCount, t) : null,
 			]
 				.filter(Boolean)
 				.join(" · ")}
 			detailTitle={provider.baseUrl}
-			group={group}
+			group={p.group}
 			menu={menu}
+			onAdd={claudeApi ? () => void p.login.start("anthropic") : undefined}
 		/>
 	);
 }
@@ -209,11 +182,11 @@ function CustomEndpoints({
 					{device === undefined && (
 						<Button
 							icon={<FileCode2 />}
-							onClick={() => {
-								void window.omp.models.openConfig().catch(cause => {
-									toastError({ title: t("providers.editConfig"), error: cause });
-								});
-							}}
+							onClick={() =>
+								void window.omp.models
+									.openConfig()
+									.catch(cause => toastError({ title: t("providers.editConfig"), error: cause }))
+							}
 							size="sm"
 							variant="ghost"
 						>
@@ -240,13 +213,8 @@ function CustomEndpoints({
 				<ul>
 					{configs.map(config => {
 						const provider = listed.get(config.id);
-						const models = provider?.modelCount ?? 0;
 						const description = [
-							provider === undefined
-								? unlistedCustomReason(config, t)
-								: models === 1
-									? t("providers.modelOne")
-									: t("providers.models", { count: models }),
+							provider === undefined ? unlistedCustomReason(config, t) : modelCountLabel(provider.modelCount, t),
 							config.baseUrl,
 						]
 							.filter(Boolean)
@@ -300,7 +268,6 @@ export function ProvidersSection({
 	modelSettings,
 }: {
 	pollMs?: number;
-	/** Leads the folded Advanced group, before account pools, custom endpoints and model overrides. */
 	advancedSettings?: ReactNode;
 	modelSettings?: ReactNode;
 }) {
@@ -314,14 +281,11 @@ export function ProvidersSection({
 	const providerForm = useUiStore(state => state.providerForm);
 	const openProviderConfig = useUiStore(state => state.openProviderConfig);
 	const closeProviderForm = useUiStore(state => state.closeProviderForm);
-	const [busyProvider, setBusyProvider] = useState<string | null>(null);
-	const [pendingLogout, setPendingLogout] = useState<ProviderInfo | null>(null);
-	const [pendingDelete, setPendingDelete] = useState<CustomProviderView | null>(null);
-	/** "Add a provider" picker; `null` until toggled: open only while nothing is connected. */
+	const { busy: busyProvider, run: runProvider } = useBusyAction<string>();
+	const logoutConfirm = useConfirm<ProviderInfo>();
+	const deleteConfirm = useConfirm<CustomProviderView>();
 	const [pickerOpen, setPickerOpen] = useState<boolean | null>(null);
-	/** Bumped after any sign-in or sign-out here: the account lists read again. */
 	const [accountsRevision, setAccountsRevision] = useState(0);
-	/** Each connected row's latest account read, by provider id: the account pool editor's accounts. */
 	const [accountResults, setAccountResults] = useState<Record<string, ProviderAccountsResult | null>>({});
 	const onAccounts = useCallback((providerId: string, result: ProviderAccountsResult | null) => {
 		setAccountResults(previous =>
@@ -330,7 +294,6 @@ export function ProvidersSection({
 	}, []);
 	const rowLayout = useMemo(() => accountRowLayout(Object.values(accountResults)), [accountResults]);
 	const { providers, load } = catalog;
-	// The account rows' quotas follow the tab's one usage poll, joined here once while any row lists accounts.
 	const usagePolls = useUsage(feed => feed.polls, !(providerForm && catalog.options) && providers.some(listsAccounts));
 
 	const onConnected = useCallback(
@@ -338,8 +301,6 @@ export function ProvidersSection({
 			const before = providers.find(provider => provider.id === providerId);
 			await load(true);
 			setAccountsRevision(revision => revision + 1);
-			// A provider connected from the picker now sits under Connected; the picker
-			// (and a search that only it matched) folds away instead of saying nothing matches.
 			if (!before?.authenticated) setPickerOpen(null);
 			toast({
 				variant: "success",
@@ -349,17 +310,11 @@ export function ProvidersSection({
 		[load, providers, t],
 	);
 	const { login, claudePanel, retryLogin } = useProviderConnection(onConnected);
-	/**
-	 * The form stands in for the whole section, so closing it lands back at the
-	 * top. This is the endpoint it saved or edited ("" after cancelling an add):
-	 * once the list shows it, it scrolls into view and takes focus.
-	 */
 	const [returnTo, setReturnTo] = useState<string | null>(null);
-	const customConfigs = catalog.customConfigs;
-	const reloading = catalog.loading;
+	const { customConfigs, loading: reloading } = catalog;
+
 	useEffect(() => {
 		if (providerForm || returnTo === null || reloading) return;
-		// After the reload a save starts: the rows above have settled, and a new endpoint is listed.
 		if (returnTo && !customConfigs.some(config => config.id === returnTo)) return;
 		const section = document.getElementById("settings-models-custom");
 		const row = returnTo
@@ -367,17 +322,10 @@ export function ProvidersSection({
 					item => item.dataset.customProvider === returnTo,
 				)
 			: section?.querySelector<HTMLElement>("[data-custom-add]");
-		// Centered, so the whole row stays clear of the window edge and the toasts it raised.
-		row?.scrollIntoView({ block: "center" });
-		(returnTo ? row?.querySelector<HTMLElement>("button") : row)?.focus({ preventScroll: true });
+		focusTarget(row, Boolean(returnTo));
 		setReturnTo(null);
 	}, [providerForm, returnTo, customConfigs, reloading]);
 
-	/**
-	 * A request to show one provider's card (`focusProvider`, from a Model roles row that needs its key): a
-	 * provider not connected yet sits in the picker, which stays folded while others are connected, so open it,
-	 * then scroll to the card and focus its button. A provider with no card here lands on the section.
-	 */
 	const providerFocus = useUiStore(state => state.providerFocus);
 	const clearProviderFocus = useUiStore(state => state.clearProviderFocus);
 	useEffect(() => {
@@ -401,23 +349,15 @@ export function ProvidersSection({
 					item.dataset.featuredProvider ??
 					item.dataset.providerConnect) === providerFocus.id,
 		);
-		(card ?? section)?.scrollIntoView({ block: "center" });
-		(card?.querySelector<HTMLElement>("button") ?? card)?.focus({ preventScroll: true });
+		focusTarget(card ?? section, Boolean(card));
 		clearProviderFocus();
 	}, [providerFocus, providerForm, providers, catalog.error, pickerOpen, clearProviderFocus]);
 
-	/** Provider-wide sign-out: every stored account. One account is removed from its own row. */
-	const logout = async (provider: ProviderInfo) => {
-		setPendingLogout(null);
-		setBusyProvider(provider.id);
-		try {
-			const response = await tabRpc.disconnectProvider(provider.id);
-			if (!response.success) {
-				toastError({ title: t("providers.logoutFailed"), error: response });
-				return;
-			}
-			// A non-forced read answers from a still-fresh cache row, which is how
-			// a signed-out provider used to keep showing as connected.
+	const logout = (provider: ProviderInfo) => {
+		logoutConfirm.cancel();
+		void runProvider(provider.id, async () => {
+			const res = await runTabRpc(() => tabRpc.disconnectProvider(provider.id), t("providers.logoutFailed"));
+			if (!res.ok) return;
 			const fresh = await load(true);
 			setAccountsRevision(revision => revision + 1);
 			toast({
@@ -430,31 +370,21 @@ export function ProvidersSection({
 					message: t("providers.logoutKept", { provider: shortProviderName(provider) }),
 				});
 			}
-		} catch (cause) {
-			toastError({ title: t("providers.logoutFailed"), error: cause });
-		} finally {
-			setBusyProvider(null);
-		}
+		});
 	};
 
-	const deleteConfig = async (config: CustomProviderView) => {
-		setBusyProvider(config.id);
-		try {
-			await window.omp.models.deleteProvider(config.id, device);
+	const deleteConfig = (config: CustomProviderView) =>
+		void runProvider(config.id, async () => {
 			try {
-				await refreshProviders(true);
+				await window.omp.models.deleteProvider(config.id, device);
+				await refreshCatalogOrWarn(refreshProviders, t);
+				toast({ variant: "success", message: t("providerCfg.toast.deleted", { id: config.id }) });
+				deleteConfirm.cancel();
+				await load();
 			} catch (cause) {
-				toast({ variant: "warning", message: t("providerCfg.toast.refreshFailed"), detail: errorDetail(cause) });
+				toastError({ title: t("providerCfg.toast.deleteFailed"), error: cause });
 			}
-			toast({ variant: "success", message: t("providerCfg.toast.deleted", { id: config.id }) });
-			setPendingDelete(null);
-			await load();
-		} catch (cause) {
-			toastError({ title: t("providerCfg.toast.deleteFailed"), error: cause });
-		} finally {
-			setBusyProvider(null);
-		}
-	};
+		});
 
 	if (providerForm && catalog.options) {
 		return (
@@ -462,7 +392,6 @@ export function ProvidersSection({
 				<CustomProviderForm
 					editing={providerForm.edit}
 					existing={catalog.customConfigs}
-					options={catalog.options}
 					key={providerForm.edit?.id ?? "new"}
 					onCancel={() => {
 						setReturnTo(providerForm.edit?.id ?? "");
@@ -471,10 +400,10 @@ export function ProvidersSection({
 					onSaved={providerId => {
 						toast({ variant: "success", message: t("providerCfg.toast.saved", { id: providerId }) });
 						setReturnTo(providerId);
-						// Reload first: the list that replaces the form then waits for it before scrolling.
 						void load();
 						closeProviderForm();
 					}}
+					options={catalog.options}
 				/>
 			</SettingsSection>
 		);
@@ -489,10 +418,6 @@ export function ProvidersSection({
 	const connected = groups.map(group => group.provider);
 	const configById = new Map(catalog.customConfigs.map(config => [config.id, config]));
 	const providerNames = new Map(providers.map(provider => [provider.id, provider.name]));
-	const handlers: RowHandlers = {
-		onConnect: provider => void login.start(provider.id),
-		onLogout: setPendingLogout,
-	};
 	const showPicker = pickerOpen ?? connected.length === 0;
 	const loginProvider = providers.find(row => row.id === login.state.providerId);
 	const loginName = loginProvider ? shortProviderName(loginProvider) : (login.state.providerId ?? "");
@@ -515,22 +440,14 @@ export function ProvidersSection({
 				title={t("settings.models.providers")}
 			>
 				{catalog.error && (
-					<InlineNotice
-						action={
-							<Button
-								disabled={!catalog.sidecarReady}
-								icon={<RefreshCw />}
-								onClick={() => void load(true)}
-								size="sm"
-								variant="ghost"
-							>
-								{t("common.retry")}
-							</Button>
-						}
+					<RetryNotice
 						detail={catalog.error}
+						disabled={!catalog.sidecarReady}
 						live
+						onRetry={() => void load(true)}
 						title={providers.length > 0 ? t("providers.stale") : t("providers.loadFailed")}
 						tone="danger"
+						variant="ghost"
 					/>
 				)}
 				{!catalog.error && !catalog.sidecarReady && providers.length === 0 && (
@@ -555,15 +472,16 @@ export function ProvidersSection({
 								busyProvider={busyProvider}
 								config={configById.get(group.provider.id)}
 								group={group}
-								handlers={handlers}
 								key={group.provider.id}
 								keyName={id => claudeApiKeyLabel(id, providerNames.get(id), t)}
-								onEdit={openProviderConfig}
-								onDelete={setPendingDelete}
 								layout={rowLayout}
 								login={login}
 								onAccounts={onAccounts}
 								onChanged={() => load(true)}
+								onConnect={provider => void login.start(provider.id)}
+								onDelete={deleteConfirm.ask}
+								onEdit={openProviderConfig}
+								onLogout={logoutConfirm.ask}
 								revision={accountsRevision}
 								sidecarReady={catalog.sidecarReady}
 								usagePolls={usagePolls}
@@ -616,39 +534,39 @@ export function ProvidersSection({
 				)}
 
 				<ConfirmDialog
-					busy={pendingLogout !== null && busyProvider === pendingLogout.id}
+					busy={logoutConfirm.target !== null && busyProvider === logoutConfirm.target.id}
 					confirmLabel={t("providers.logoutConfirm")}
 					consequence={t("providers.logoutWarning")}
-					onCancel={() => setPendingLogout(null)}
-					onConfirm={() => {
-						if (pendingLogout) void logout(pendingLogout);
-					}}
-					open={pendingLogout !== null}
-					title={t("providers.logoutTitle", { provider: pendingLogout ? shortProviderName(pendingLogout) : "" })}
+					onCancel={logoutConfirm.cancel}
+					onConfirm={() => logoutConfirm.confirm(logout)}
+					open={logoutConfirm.target !== null}
+					title={t("providers.logoutTitle", {
+						provider: logoutConfirm.target ? shortProviderName(logoutConfirm.target) : "",
+					})}
 				>
-					{t("providers.logoutBody", { provider: pendingLogout ? shortProviderName(pendingLogout) : "" })}
+					{t("providers.logoutBody", {
+						provider: logoutConfirm.target ? shortProviderName(logoutConfirm.target) : "",
+					})}
 				</ConfirmDialog>
 				<ConfirmDialog
-					busy={pendingDelete !== null && busyProvider === pendingDelete.id}
+					busy={deleteConfirm.target !== null && busyProvider === deleteConfirm.target.id}
 					confirmLabel={t("providerCfg.delete.confirm")}
-					consequence={t("providerCfg.delete.body", { id: pendingDelete?.id ?? "" })}
-					onCancel={() => setPendingDelete(null)}
+					consequence={t("providerCfg.delete.body", { id: deleteConfirm.target?.id ?? "" })}
+					onCancel={deleteConfirm.cancel}
 					onConfirm={() => {
-						if (pendingDelete) void deleteConfig(pendingDelete);
+						if (deleteConfirm.target) deleteConfig(deleteConfirm.target);
 					}}
-					open={pendingDelete !== null}
+					open={deleteConfirm.target !== null}
 					title={t("providerCfg.delete.title")}
 				/>
 			</SettingsSection>
-			{/* Connection ends here: accounts, live quota, rotation and the user's own endpoints. */}
 			<CustomEndpoints
 				busyProvider={busyProvider}
 				catalog={catalog}
-				onDelete={setPendingDelete}
+				onDelete={deleteConfirm.ask}
 				onEdit={config => openProviderConfig(config)}
 			/>
 			{modelSettings}
-			{/* Reset passes, account pools and model overrides: rarely changed, folded. */}
 			<SettingsAdvanced>
 				{advancedSettings}
 				<AccountPoolsEditor
