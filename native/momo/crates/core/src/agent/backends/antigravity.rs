@@ -1047,11 +1047,17 @@ impl AntigravityStreamParser {
         let failed = non_empty_str(result, "status").is_some_and(|status| status != "SUCCESS")
             || finished_reason == Some("error");
         let reason = if failed {
+            let raw_message =
+                non_empty_str(result, "error").unwrap_or("Antigravity CLI turn failed");
+            let (code, message) = normalize_antigravity_error(
+                "antigravity_error",
+                None,
+                raw_message,
+                result.get("error_details").or_else(|| result.get("data")),
+            );
             events.push(AgentEvent::Error {
-                code: "antigravity_error".to_owned(),
-                message: non_empty_str(result, "error")
-                    .unwrap_or("Antigravity CLI turn failed")
-                    .to_owned(),
+                code,
+                message,
                 retryable: false,
             });
             TurnFinishReason::Error
@@ -1284,12 +1290,17 @@ impl AntigravityStreamParser {
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
                 if is_error {
-                    let message = non_empty_str(obj, "error")
+                    let raw_message = non_empty_str(obj, "error")
                         .or_else(|| non_empty_str(obj, "message"))
-                        .unwrap_or("Antigravity CLI turn failed")
-                        .to_owned();
+                        .unwrap_or("Antigravity CLI turn failed");
+                    let (code, message) = normalize_antigravity_error(
+                        "antigravity_error",
+                        None,
+                        raw_message,
+                        obj.get("data"),
+                    );
                     events.push(AgentEvent::Error {
-                        code: "antigravity_error".to_owned(),
+                        code,
                         message,
                         retryable: false,
                     });
@@ -1317,13 +1328,18 @@ impl AntigravityStreamParser {
                 });
             }
             "error" => {
-                let code = non_empty_str(obj, "code")
-                    .unwrap_or("antigravity_error")
-                    .to_owned();
-                let message = non_empty_str(obj, "message")
+                let raw_code = non_empty_str(obj, "code").unwrap_or("antigravity_error");
+                let raw_message = non_empty_str(obj, "message")
                     .or_else(|| non_empty_str(obj, "error"))
-                    .unwrap_or("Antigravity CLI error")
-                    .to_owned();
+                    .unwrap_or("Antigravity CLI error");
+                let (code, message) = normalize_antigravity_error(
+                    raw_code,
+                    obj.get("status_code")
+                        .or_else(|| obj.get("error_code"))
+                        .and_then(Value::as_i64),
+                    raw_message,
+                    obj.get("data"),
+                );
                 let retryable = obj
                     .get("retryable")
                     .and_then(Value::as_bool)
@@ -1700,7 +1716,11 @@ async fn send_tagged(
 
 #[derive(Debug, Clone)]
 pub(crate) enum AcpRpcFailure {
-    JsonRpc { code: i64, message: String },
+    JsonRpc {
+        code: i64,
+        message: String,
+        data: Option<Value>,
+    },
     Agent(AgentError),
 }
 
@@ -1719,12 +1739,113 @@ impl AcpRpcFailure {
 
     pub(super) fn into_agent_error(self) -> AgentError {
         match self {
-            Self::JsonRpc { code, message } => AgentError::Protocol {
+            Self::JsonRpc { code, message, .. } => AgentError::Protocol {
                 message: format!("{message} ({code})"),
             },
             Self::Agent(err) => err,
         }
     }
+
+    pub(super) fn into_turn_error(self) -> (String, String) {
+        match self {
+            Self::JsonRpc {
+                code,
+                message,
+                data,
+            } => normalize_antigravity_error(
+                "antigravity_error",
+                Some(code),
+                &format!("{message} ({code})"),
+                data.as_ref(),
+            ),
+            Self::Agent(err) => {
+                let msg = err.to_string();
+                normalize_antigravity_error("antigravity_error", None, &msg, None)
+            }
+        }
+    }
+}
+
+/// Normalizes Antigravity `RESOURCE_EXHAUSTED` / HTTP 429 / quota errors into the structured
+/// `account_quota_exhausted` error code so `usage::rotation::explicit` detects and cools down the
+/// exhausted quota pool cleanly.
+pub(crate) fn normalize_antigravity_error(
+    default_code: &str,
+    rpc_code: Option<i64>,
+    raw_message: &str,
+    data: Option<&Value>,
+) -> (String, String) {
+    let data_status = data
+        .and_then(|d| d.get("status").or_else(|| d.get("code")))
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_ascii_uppercase();
+    let data_code = data
+        .and_then(|d| d.get("error_code").or_else(|| d.get("statusCode")))
+        .and_then(Value::as_i64);
+    let lower_code = default_code.to_ascii_lowercase();
+    let lower_msg = raw_message.to_ascii_lowercase();
+    let is_quota = rpc_code == Some(429)
+        || data_code == Some(429)
+        || data_status == "RESOURCE_EXHAUSTED"
+        || matches!(
+            lower_code.as_str(),
+            "resource_exhausted"
+                | "account_quota_exhausted"
+                | "quota_exhausted"
+                | "usage_limit_reached"
+                | "rate_limit_error"
+        )
+        || [
+            "resource_exhausted",
+            "quota exceeded",
+            "quota_exceeded",
+            "usage limit",
+            "too many requests",
+            "http 429",
+            "status 429",
+            "error 429",
+            "code 429",
+            "429:",
+            "(429)",
+            "rate limit exceeded",
+            "rate_limit_exceeded",
+            "rate_limit_error",
+        ]
+        .iter()
+        .any(|needle| lower_msg.contains(needle));
+    if !is_quota {
+        return (default_code.to_owned(), raw_message.to_owned());
+    }
+    let mut message = raw_message.to_owned();
+    if let Some(d) = data {
+        let resets_at_ms = d
+            .get("resetsAtMs")
+            .or_else(|| d.get("resets_at_ms"))
+            .and_then(Value::as_u64)
+            .or_else(|| {
+                d.get("resetsAt")
+                    .or_else(|| d.get("resets_at"))
+                    .and_then(Value::as_u64)
+                    .map(|v| if v < 10_000_000_000 { v * 1000 } else { v })
+            });
+        if let Some(at) = resets_at_ms
+            && !message.contains(crate::agent::turn_state::RESETS_AT_TAG)
+        {
+            message.push_str(&format!(
+                " ({}: {at})",
+                crate::agent::turn_state::RESETS_AT_TAG
+            ));
+        } else if let Some(retry_ms) = d
+            .get("retryAfterMs")
+            .or_else(|| d.get("retry_after_ms"))
+            .and_then(Value::as_u64)
+            && !lower_msg.contains("retry-after-ms")
+        {
+            message.push_str(&format!(" retry-after-ms={retry_ms}"));
+        }
+    }
+    ("account_quota_exhausted".to_owned(), message)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1985,7 +2106,7 @@ pub(super) fn send_acp_frame(
     })
 }
 
-pub(super) fn parse_acp_jsonrpc_error(err: &Value) -> (i64, String) {
+pub(super) fn parse_acp_jsonrpc_error(err: &Value) -> (i64, String, Option<Value>) {
     let code = err.get("code").and_then(Value::as_i64).unwrap_or(-32000);
     let message = err
         .get("message")
@@ -1993,7 +2114,8 @@ pub(super) fn parse_acp_jsonrpc_error(err: &Value) -> (i64, String) {
         .filter(|s| !s.trim().is_empty())
         .unwrap_or("Antigravity ACP error")
         .to_owned();
-    (code, message)
+    let data = err.get("data").filter(|v| !v.is_null()).cloned();
+    (code, message, data)
 }
 
 type ActiveAcpLease = Arc<StdMutex<Option<(u64, Arc<AcpServerLease>)>>>;
@@ -3597,13 +3719,10 @@ impl AgentAdapter for AntigravityCliAdapter {
                             )
                             .await;
                         }
-                        let _ = send_tagged(
-                            &tx,
-                            my_gen,
-                            &runtime_bg,
-                            failure("antigravity_error", msg),
-                        )
-                        .await;
+                        let (err_code, err_msg) =
+                            normalize_antigravity_error("antigravity_error", None, &msg, None);
+                        let _ = send_tagged(&tx, my_gen, &runtime_bg, failure(&err_code, err_msg))
+                            .await;
                         let _ =
                             send_tagged(&tx, my_gen, &runtime_bg, finish(TurnFinishReason::Error))
                                 .await;
@@ -3663,14 +3782,9 @@ impl AgentAdapter for AntigravityCliAdapter {
                             .active_turn_child
                             .lock()
                             .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
-                        let msg = err.into_agent_error().to_string();
-                        let _ = send_tagged(
-                            &tx,
-                            my_gen,
-                            &runtime_bg,
-                            failure("antigravity_error", msg),
-                        )
-                        .await;
+                        let (err_code, err_msg) = err.into_turn_error();
+                        let _ = send_tagged(&tx, my_gen, &runtime_bg, failure(&err_code, err_msg))
+                            .await;
                         let _ =
                             send_tagged(&tx, my_gen, &runtime_bg, finish(TurnFinishReason::Error))
                                 .await;
@@ -3701,8 +3815,8 @@ impl AgentAdapter for AntigravityCliAdapter {
                                 closing.push(finish(map_antigravity_finish_reason(stop_reason)));
                             }
                             Ok(Err(rpc_err)) => {
-                                let msg = rpc_err.into_agent_error().to_string();
-                                closing.push(failure("antigravity_error", msg));
+                                let (err_code, err_msg) = rpc_err.into_turn_error();
+                                closing.push(failure(&err_code, err_msg));
                                 closing.push(finish(TurnFinishReason::Error));
                             }
                             Err(_) => {
@@ -7366,5 +7480,39 @@ done"#,
 
         adapter.stop(&mut s2).await.unwrap();
         adapter.stop(&mut s1).await.unwrap();
+    }
+
+    #[test]
+    fn normalizes_resource_exhausted_and_429_acp_errors_for_rotation() {
+        let err_frame = json!({
+            "code": -32000,
+            "message": "RESOURCE_EXHAUSTED: Quota exceeded for Gemini pool",
+            "data": { "status": "RESOURCE_EXHAUSTED", "retryAfterMs": 45_000 }
+        });
+        let (rpc_code, rpc_msg, rpc_data) = parse_acp_jsonrpc_error(&err_frame);
+        let failure = AcpRpcFailure::JsonRpc {
+            code: rpc_code,
+            message: rpc_msg,
+            data: rpc_data,
+        };
+        let (code, msg) = failure.into_turn_error();
+        assert_eq!(code, "account_quota_exhausted");
+        assert!(msg.contains("retry-after-ms=45000"), "{msg}");
+        assert!(crate::usage::rotation::explicit(
+            &json!({ "code": code, "message": msg }),
+            BackendId::ProviderCli(ProviderCliKind::Antigravity),
+        ));
+
+        let (code429, msg429) = normalize_antigravity_error(
+            "antigravity_error",
+            Some(429),
+            "Too many requests",
+            Some(&json!({ "resetsAtMs": 1_800_000_000_000u64 })),
+        );
+        assert_eq!(code429, "account_quota_exhausted");
+        assert_eq!(
+            crate::agent::turn_state::resets_at_ms(&msg429),
+            Some(1_800_000_000_000)
+        );
     }
 }

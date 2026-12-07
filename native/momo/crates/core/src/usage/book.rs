@@ -53,6 +53,9 @@ struct BookDoc {
     failures: BTreeMap<String, Failure>,
     #[serde(default)]
     samples: Vec<UsageSample>,
+    /// Last-assigned Unix ms per `account_id` for `even` (LRU) rotation across spawns/switches.
+    #[serde(default)]
+    assignments: BTreeMap<String, u64>,
 }
 
 pub struct UsageBook {
@@ -138,10 +141,14 @@ impl UsageBook {
     }
 
     fn mutate<R>(&self, apply: impl FnOnce(&mut BookDoc) -> R) -> R {
-        let mut guard = self.lock();
-        let doc = guard.get_or_insert_with(BookDoc::default);
-        let out = apply(doc);
-        self.save(doc);
+        let out = {
+            let mut guard = self.lock();
+            let doc = guard.get_or_insert_with(BookDoc::default);
+            let out = apply(doc);
+            self.save(doc);
+            out
+        };
+        crate::accounts::ipc::notify_usage_changed_for_file(&self.file);
         out
     }
 
@@ -296,6 +303,46 @@ impl UsageBook {
         });
     }
 
+    /// Records the latest assignment time of `account_id` (monotonic even on equal timestamps) for
+    /// `even` (LRU) rotation across sessions and workers.
+    pub fn record_assignment(&self, account_id: &str, now_ms: u64) {
+        self.mutate(|doc| {
+            let max_seen = doc.assignments.values().copied().max().unwrap_or(0);
+            let stamp = now_ms.max(max_seen.saturating_add(1));
+            doc.assignments.insert(account_id.to_owned(), stamp);
+        });
+    }
+
+    /// Snapshot of persisted LRU assignment timestamps (`account_id -> last_assigned_ms`).
+    pub(crate) fn assignments_snapshot(&self) -> BTreeMap<String, u64> {
+        let guard = self.lock();
+        guard
+            .as_ref()
+            .map(|doc| doc.assignments.clone())
+            .unwrap_or_default()
+    }
+
+    /// Snapshot of active cooldowns (`account_id -> scope -> until_ms`) strictly after `now_ms`.
+    pub(crate) fn active_cooldowns(&self, now_ms: u64) -> BTreeMap<String, BTreeMap<String, u64>> {
+        let guard = self.lock();
+        guard
+            .as_ref()
+            .map(|doc| {
+                doc.cooldowns
+                    .iter()
+                    .filter_map(|(acct, scopes)| {
+                        let live: BTreeMap<String, u64> = scopes
+                            .iter()
+                            .filter(|(_, end)| **end > now_ms)
+                            .map(|(k, v)| (k.clone(), *v))
+                            .collect();
+                        (!live.is_empty()).then(|| (acct.clone(), live))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     /// Every enabled registered account, measured or not, in `sort` order. Readings of accounts no longer registered
     /// are dropped from the book.
     pub fn overview(
@@ -351,6 +398,8 @@ impl UsageBook {
             scopes.retain(|_, end| *end > now_ms);
             registered.contains_key(id.as_str()) && !scopes.is_empty()
         });
+        doc.assignments
+            .retain(|id, _| registered.contains_key(id.as_str()));
         for entry in &mut entries {
             entry.cooldown_until_ms = doc
                 .cooldowns
@@ -361,7 +410,18 @@ impl UsageBook {
         let next: Vec<_> = entries
             .iter()
             .map(|e| {
-                super::rotation::next_account(e, &entries, accounts).map(|c| c.account_id.clone())
+                super::rotation::next_account_with_context(
+                    e,
+                    &entries,
+                    accounts,
+                    None,
+                    crate::accounts::RotationStrategy::Quota,
+                    &doc.assignments,
+                    &doc.cooldowns,
+                    &[],
+                    now_ms,
+                )
+                .map(|c| c.account_id.clone())
             })
             .collect();
         for (entry, next) in entries.iter_mut().zip(next) {
@@ -437,10 +497,28 @@ pub(crate) fn trim(samples: &mut Vec<UsageSample>, now_ms: u64) {
     }
 }
 
-/// The share a window reads now: one whose reset has passed gave its quota back and reads 0 until the next reading.
-fn current(window: &UsageWindow, now_ms: u64) -> UsageWindow {
+/// Fallback duration of a window kind when the provider omitted `duration_ms`.
+pub(crate) fn window_duration_ms(window: &UsageWindow) -> u64 {
+    const HOUR_MS: u64 = 60 * 60 * 1000;
+    window.duration_ms.unwrap_or(match window.kind {
+        WindowKind::FiveHour => 5 * HOUR_MS,
+        WindowKind::Daily => 24 * HOUR_MS,
+        WindowKind::Weekly => 7 * 24 * HOUR_MS,
+        WindowKind::Monthly => 30 * 24 * HOUR_MS,
+        WindowKind::Model => 7 * 24 * HOUR_MS,
+        WindowKind::Other => 5 * HOUR_MS,
+    })
+}
+
+/// The share a window reads now: one whose reset has passed (or that lacked a reset time and is
+/// older than its full window duration) gave its quota back and reads 0 until the next reading.
+fn current(window: &UsageWindow, fetched_at_ms: u64, now_ms: u64) -> UsageWindow {
     let mut out = window.clone();
-    if window.resets_at_ms.is_some_and(|at| at <= now_ms) {
+    let expired_by_reset = window.resets_at_ms.is_some_and(|at| at <= now_ms);
+    let expired_by_age = window.resets_at_ms.is_none()
+        && fetched_at_ms > 0
+        && now_ms.saturating_sub(fetched_at_ms) >= window_duration_ms(window);
+    if expired_by_reset || expired_by_age {
         out.used = window.used.map(|_| 0.0);
         out.status = WindowStatus::Ok;
         out.resets_at_ms = None;
@@ -592,7 +670,7 @@ fn entry(
             reading
                 .windows
                 .iter()
-                .map(|window| current(window, now_ms))
+                .map(|window| current(window, reading.fetched_at_ms, now_ms))
                 .collect()
         })
         .unwrap_or_default();

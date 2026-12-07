@@ -1585,7 +1585,8 @@ fn orchestration_crud_validates_accounts_and_remove_clears_dangling_refs() {
             "design".into(),
             vec![role_chains["review"][1].clone()],
         )]),
-        rotate_on_usage_limit: false,
+        rotate_on_usage_limit: true,
+        rotation_strategy: crate::accounts::RotationStrategy::Quota,
         default_coordinator: Some(AccountModelRef {
             account_id: a1.id.clone(),
             model_id: "claude-sonnet-4-6".into(),
@@ -5390,4 +5391,50 @@ echo '{{"loggedIn":true,"email":"owner@example.invalid","subscriptionType":"max"
         crate::usage::UsageState::AuthExpired,
         "successful verify() must clear stale auth_expired in UsageBook"
     );
+}
+
+#[test]
+fn legacy_rotate_on_usage_limit_false_always_loads_true_and_strategy_persists() {
+    use crate::accounts::RotationStrategy;
+    let profile = tempfile::tempdir().unwrap();
+    let orch_path = profile.path().join("orchestration.json");
+    fs::write(
+        &orch_path,
+        serde_json::to_vec_pretty(&json!({
+            "version": 1,
+            "revision": 3,
+            "config": {
+                "rotateOnUsageLimit": false,
+                "fallback": {
+                    "enabled": false,
+                    "triggers": ["rate_limit"],
+                    "defaultChain": [],
+                    "roleChains": {}
+                }
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let reg = isolated_registry(profile.path());
+    let loaded = reg.orchestration_get().unwrap();
+    assert!(
+        loaded.config.rotate_on_usage_limit,
+        "legacy rotateOnUsageLimit=false must always normalize to true"
+    );
+    assert_eq!(loaded.config.rotation_strategy, RotationStrategy::Quota);
+
+    let mut next = loaded.config.clone();
+    next.rotate_on_usage_limit = false;
+    next.rotation_strategy = RotationStrategy::Even;
+    let saved = reg.orchestration_update(next);
+    assert!(saved.ok);
+    let saved_cfg = saved.config.unwrap();
+    assert!(saved_cfg.rotate_on_usage_limit);
+    assert_eq!(saved_cfg.rotation_strategy, RotationStrategy::Even);
+
+    let reloaded = isolated_registry(profile.path());
+    let reread = reloaded.orchestration_get().unwrap().config;
+    assert!(reread.rotate_on_usage_limit);
+    assert_eq!(reread.rotation_strategy, RotationStrategy::Even);
 }

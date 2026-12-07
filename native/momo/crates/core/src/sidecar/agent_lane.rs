@@ -1362,14 +1362,18 @@ impl AgentTranscriptBridge {
                 if notice_level(code) == "error" {
                     self.turn_error = Some(message.clone());
                 }
-                frames.push(json!({
+                let mut frame = json!({
                     "type": "notice",
                     "level": notice_level(code),
                     "message": message,
                     "source": code,
                     "code": code,
                     "backend": backend,
-                }));
+                });
+                if let Some(resets_at_ms) = crate::agent::turn_state::resets_at_ms(message) {
+                    frame["resetsAtMs"] = json!(resets_at_ms);
+                }
+                frames.push(frame);
             }
             AgentEvent::TurnFinished { reason, .. } => {
                 let stop_reason = match reason {
@@ -4269,7 +4273,9 @@ impl AgentBackend {
                             "success": true,
                         })),
                         Err(error) => {
-                            let code = error.code().to_owned();
+                            let code =
+                                crate::agent::backends::direct_api::direct_turn_error_code(&error)
+                                    .to_owned();
                             let message = error.to_string();
                             let retryable = error.is_retryable();
                             let _ = inbox.send(super::lane::Msg::AgentEvent {
@@ -4503,7 +4509,9 @@ impl AgentBackend {
                             "Steer fallback was superseded by another turn and was not sent",
                         )),
                         SteerOutcome::Failed(error) => {
-                            let code = error.code().to_owned();
+                            let code =
+                                crate::agent::backends::direct_api::direct_turn_error_code(&error)
+                                    .to_owned();
                             let message = error.to_string();
                             let retryable = error.is_retryable();
                             let superseded_untagged = effective_turn_gen.is_none()
@@ -4872,6 +4880,20 @@ impl AgentBackend {
                     provenance.insert(
                         "tools.approvalMode".to_owned(),
                         json!({ "layers": [{ "scope": "global", "value": value }] }),
+                    );
+                }
+                if paths.is_empty() || paths.contains(&"retry.enabled") {
+                    values.insert("retry.enabled".to_owned(), Value::Bool(true));
+                    provenance.insert(
+                        "retry.enabled".to_owned(),
+                        json!({ "layers": [{ "scope": "default", "value": true }] }),
+                    );
+                }
+                if paths.is_empty() || paths.contains(&"retry.fallbackChains") {
+                    values.insert("retry.fallbackChains".to_owned(), json!({}));
+                    provenance.insert(
+                        "retry.fallbackChains".to_owned(),
+                        json!({ "layers": [{ "scope": "default", "value": {} }] }),
                     );
                 }
                 Ok(DispatchOutcome::Immediate(json!({
@@ -11227,7 +11249,7 @@ the task"
         use crate::agent::ProviderCliKind;
         for backend in [
             BackendId::ProviderCli(ProviderCliKind::Antigravity),
-            BackendId::ProviderCli(ProviderCliKind::ClaudeCode),
+            BackendId::ProviderCli(crate::agent::ProviderCliKind::ClaudeCode),
             BackendId::ProviderCli(ProviderCliKind::Codex),
             BackendId::DirectApi(DirectApiProvider::Anthropic),
         ] {
@@ -11332,6 +11354,49 @@ the task"
             panic!("expected immediate response");
         };
         assert_eq!(ro_resp["data"]["values"]["tools.approvalMode"], "read-only");
+
+        // Non-OMP get_settings reports `retry.enabled: true` and `retry.fallbackChains: {}` for TurnResume.
+        let retry_get = ro_lane
+            .dispatch_command(
+                &json!({
+                    "id": "g-retry",
+                    "type": "get_settings",
+                    "paths": ["retry.enabled", "retry.fallbackChains"],
+                })
+                .to_string(),
+                "tab-ro",
+                "/repo",
+                1,
+                2,
+                0,
+                inbox.clone(),
+                &mut no_reply,
+            )
+            .unwrap();
+        let DispatchOutcome::Immediate(retry_resp) = retry_get else {
+            panic!("expected immediate response");
+        };
+        assert_eq!(retry_resp["data"]["values"]["retry.enabled"], true);
+        assert_eq!(
+            retry_resp["data"]["values"]["retry.fallbackChains"],
+            json!({})
+        );
+
+        // AgentEvent::Error carrying `resets-at-ms` surfaces structured `resetsAtMs` on the notice frame.
+        let mut bridge = AgentTranscriptBridge::default();
+        let err_frames = bridge.translate(
+            BackendId::ProviderCli(crate::agent::ProviderCliKind::ClaudeCode),
+            &AgentEvent::Error {
+                code: "account_quota_exhausted".into(),
+                message: "Account usage limit reached (resets-at-ms: 1800000000000)".into(),
+                retryable: false,
+            },
+            1,
+            "s-rl",
+            1_000,
+        );
+        assert_eq!(err_frames[0]["code"], "account_quota_exhausted");
+        assert_eq!(err_frames[0]["resetsAtMs"], 1_800_000_000_000u64);
 
         // get_settings(["tools.approvalMode"]) reflects the live value.
         let outcome = backend
