@@ -33,15 +33,20 @@ describe("Korean reading rules", () => {
 	});
 });
 
-describe("chat file cards on a phone", () => {
-	const cards = 'html[data-shell="phone"] :is(.omp-chat-media-list, .omp-prompt-files) > .omp-file-card';
+describe("chat file cards on a phone and compact file chips", () => {
+	const previewCards =
+		'html[data-shell="phone"] :is(.omp-chat-media-list, .omp-prompt-files) > .omp-file-card[data-shape="card"]';
 
-	it("take the column's width, with a lower preview", () => {
-		expect(block(mobile, cards)).toMatch(/width:\s*100%;/);
-		expect(block(mobile, `${cards} .omp-file-card-view`)).toMatch(/aspect-ratio:\s*5 \/ 2;/);
+	it("scope full-width 5/2 framing to preview cards only, leaving non-preview files as auto-width inline chips", () => {
+		expect(block(mobile, previewCards)).toMatch(/width:\s*100%;/);
+		expect(block(mobile, `${previewCards} .omp-file-card-view`)).toMatch(/aspect-ratio:\s*5 \/ 2;/);
+		expect(block(components, '.omp-file-card[data-shape="row"]')).toMatch(/width:\s*auto;/);
+		expect(block(components, '.omp-file-card[data-shape="row"]')).toMatch(/overflow:\s*visible;/);
+		expect(block(components, ".omp-file-card-name-stem")).toMatch(/text-overflow:\s*ellipsis;/);
+		expect(block(components, ".omp-file-card-name-ext")).toMatch(/flex:\s*none;/);
 	});
 
-	it("leave the desktop card at its own width", () => {
+	it("leave the desktop preview card at its own width", () => {
 		expect(block(components, ".omp-file-card")).toMatch(/width:\s*min\(15rem, 100%\);/);
 	});
 });

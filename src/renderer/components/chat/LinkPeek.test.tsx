@@ -134,25 +134,21 @@ describe("LinkPeek", () => {
 		expect(again).toContain("Example docs");
 	});
 
-	it("constrains a long distinct host span with min-w-0 truncate when siteName is present", async () => {
+	it("omits the duplicate host in the header when siteName is present, keeping the full URL in the footer", async () => {
 		command.mockResolvedValue({
 			success: true,
 			data: {
 				siteName: "Example Documentation Portal",
-				title: "Overflow guard",
-				description: "Long host should truncate inside narrow cards.",
+				title: "No duplicate host",
+				description: "Header gives siteName the full width while the footer shows the URL.",
 			},
 		});
 		await peek("https://very-long-subdomain.internal.docs.example.org/reference");
 		const header = document.querySelector("[data-link-peek='web'] .omp-link-peek-header");
+		const footer = document.querySelector("[data-link-peek='web'] .omp-link-peek-footer");
 		expect(header).not.toBeNull();
-		const hostSpan = Array.from(header?.querySelectorAll("span") ?? []).find(
-			span => span.textContent === "very-long-subdomain.internal.docs.example.org",
-		);
-		expect(hostSpan).toBeDefined();
-		expect(hostSpan?.classList.contains("min-w-0")).toBe(true);
-		expect(hostSpan?.classList.contains("truncate")).toBe(true);
-		expect(hostSpan?.classList.contains("shrink-0")).toBe(false);
+		expect(header?.textContent).toBe("Example Documentation Portal");
+		expect(footer?.textContent).toContain("very-long-subdomain.internal.docs.example.org/reference");
 	});
 
 	it("shows no card for plain http, a bare host or a local link", async () => {

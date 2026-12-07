@@ -35,7 +35,6 @@ function WebPeek({ url }: { url: string }) {
 	const page = state.status === "ready" ? state.value : null;
 	const { host, displayUrl } = cleanUrlSummary(url);
 	const siteLabel = page?.siteName?.trim() || host;
-	const showDistinctHost = Boolean(page?.siteName && page.siteName.toLowerCase() !== host.toLowerCase());
 
 	return (
 		<div className="omp-link-peek-card" data-link-peek="web">
@@ -44,9 +43,6 @@ function WebPeek({ url }: { url: string }) {
 					<Globe className="size-(--sc-icon-sm)" />
 				</span>
 				<span className="min-w-0 truncate font-medium text-(--sc-text-secondary)">{siteLabel}</span>
-				{showDistinctHost ? (
-					<span className="ms-auto min-w-0 truncate text-sc-2xs text-(--sc-text-subtle)">{host}</span>
-				) : null}
 			</div>
 			{state.status === "loading" ? (
 				<PeekSkeleton />
