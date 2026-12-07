@@ -1,10 +1,3 @@
-/**
- * Settings › Agent behavior › Dictation › Transcription: where a take becomes text. On this computer (stock's speech
- * model, the default: nothing leaves it), or an OpenAI-compatible service the person sets up here (Orca's
- * `OpenAiCompatibleProviderDialog.tsx`, MIT, commit d75eb51c: base URL, model, optional key). The key goes one way:
- * typed here, sent to main once, never read back; the row only knows whether one is stored. A page without the
- * permission (a paired device without accounts) shows no row.
- */
 import { useCallback, useEffect, useId, useState } from "react";
 import {
 	isSameOpenAiCompatibleEndpoint,
@@ -18,17 +11,17 @@ import { useT } from "../../lib/i18n";
 import { toastError } from "../../stores/toast";
 import { Button, Input, Select } from "../common";
 import { SettingsRow } from "./SettingsLayout";
+import { useAsyncAction } from "./shared";
 
 export function TranscriptionTargetRow() {
 	const t = useT();
 	const [state, setState] = useState<TranscriptionTargetState | null>(null);
-	/** The service is being set up or edited (shown while it is chosen, or picked without one saved). */
 	const [editing, setEditing] = useState(false);
 	const [baseUrl, setBaseUrl] = useState("");
 	const [model, setModel] = useState("");
 	const [apiKey, setApiKey] = useState("");
-	const [pending, setPending] = useState(false);
 	const [error, setError] = useState<string | null>(null);
+	const { busy: pending, run: runAction } = useAsyncAction();
 	const ids = { baseUrl: useId(), model: useId(), apiKey: useId() };
 
 	const adopt = useCallback((next: TranscriptionTargetState) => {
@@ -54,19 +47,16 @@ export function TranscriptionTargetRow() {
 		};
 	}, [adopt]);
 
-	const run = async (request: TranscriptionTargetRequest): Promise<boolean> => {
-		setPending(true);
-		try {
-			adopt(await window.omp.transcriptionTarget.command(request));
-			return true;
-		} catch (cause) {
-			setError(cause instanceof Error ? cause.message : String(cause));
-			if (request.action !== "save") toastError({ title: t("settings.dictation.serviceSaveFailed"), error: cause });
-			return false;
-		} finally {
-			setPending(false);
-		}
-	};
+	const run = (request: TranscriptionTargetRequest) =>
+		runAction(async () => {
+			try {
+				adopt(await window.omp.transcriptionTarget.command(request));
+			} catch (cause) {
+				setError(cause instanceof Error ? cause.message : String(cause));
+				if (request.action !== "save")
+					toastError({ title: t("settings.dictation.serviceSaveFailed"), error: cause });
+			}
+		});
 
 	if (!state) return null;
 	const provider = state.provider;
@@ -77,18 +67,12 @@ export function TranscriptionTargetRow() {
 
 	const choose = (next: TranscriptionTargetKind) => {
 		setError(null);
+		setEditing(next === "openai-compatible");
 		if (next === "local") {
-			setEditing(false);
 			if (state.active !== "local") void run({ action: "use", target: "local" });
-			return;
+		} else if (provider && state.active !== "openai-compatible") {
+			void run({ action: "use", target: "openai-compatible" });
 		}
-		setEditing(true);
-		if (provider && state.active !== "openai-compatible") void run({ action: "use", target: "openai-compatible" });
-	};
-
-	const save = async () => {
-		if (!canSave) return;
-		await run({ action: "save", provider: { baseUrl, model, ...(apiKey ? { apiKey } : {}) } });
 	};
 
 	return (
@@ -112,7 +96,8 @@ export function TranscriptionTargetRow() {
 						data-transcription-service
 						onSubmit={event => {
 							event.preventDefault();
-							void save();
+							if (canSave)
+								void run({ action: "save", provider: { baseUrl, model, ...(apiKey ? { apiKey } : {}) } });
 						}}
 					>
 						<Input

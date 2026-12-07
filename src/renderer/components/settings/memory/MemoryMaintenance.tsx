@@ -13,21 +13,21 @@ import type {
 } from "../../../../shared/ai-memory";
 import { useT } from "../../../lib/i18n";
 import { useMemoryPageStore } from "../../../stores/memory-page";
-import { Badge, Button, ConfirmDialog, Input, Modal } from "../../common";
+import { Badge, Button, ConfirmDialog, Input } from "../../common";
 import { SettingsRow } from "../SettingsLayout";
-import { MutedLine, useMemoryAction } from "./memory-ui";
+import { FormModal } from "../shared";
+import { knownLabel, MutedLine, useMemoryAction } from "./memory-ui";
 import { projectKey, useMemoryRead } from "./use-memory-read";
 
-/** ai-memory's lint finding kinds with a label of their own; a kind a newer server adds shows as is. */
-const LINT_KINDS: Record<string, true> = {
-	broken_link: true,
-	contradiction: true,
-	duplicate: true,
-	feedback_flagged: true,
-	pinned_expiring: true,
-	rule_suggestion: true,
-	stale: true,
-};
+const LINT_KINDS = new Set([
+	"broken_link",
+	"contradiction",
+	"duplicate",
+	"feedback_flagged",
+	"pinned_expiring",
+	"rule_suggestion",
+	"stale",
+]);
 
 export function MemoryMaintenance({ project, state }: { project: AiMemoryProjectRef; state: AiMemoryState }) {
 	const t = useT();
@@ -119,7 +119,7 @@ export function MemoryMaintenance({ project, state }: { project: AiMemoryProject
 							key={`${finding.kind}:${finding.message}`}
 						>
 							<Badge variant={finding.severity === "error" ? "error" : "warning"}>
-								{Object.hasOwn(LINT_KINDS, finding.kind) ? t(`memory.lint.kind.${finding.kind}`) : finding.kind}
+								{knownLabel(t, "memory.lint.kind", LINT_KINDS, finding.kind)}
 							</Badge>
 							<span className="min-w-0 flex-1 truncate" title={finding.message}>
 								{finding.message}
@@ -224,30 +224,20 @@ export function MemoryMaintenance({ project, state }: { project: AiMemoryProject
 				open={confirmSweep}
 				title={t("memory.maint.sweep.title")}
 			/>
-			<Modal
-				footer={
-					<>
-						<Button onClick={() => setPurge(false)} variant="secondary">
-							{t("common.cancel")}
-						</Button>
-						<Button
-							data-memory-purge-confirm
-							disabled={typed.trim() !== word}
-							loading={busy === "purge"}
-							onClick={() =>
-								void run("purge", () => window.omp.aiMemory.purge(), t("memory.maint.purged")).then(() =>
-									setPurge(false),
-								)
-							}
-							variant="danger"
-						>
-							{t("memory.maint.purge")}
-						</Button>
-					</>
-				}
+			<FormModal
 				onClose={() => setPurge(false)}
+				onSubmit={() =>
+					void run("purge", () => window.omp.aiMemory.purge(), t("memory.maint.purged")).then(() =>
+						setPurge(false),
+					)
+				}
 				open={purge}
+				saving={busy === "purge"}
 				size="sm"
+				submitDisabled={typed.trim() !== word}
+				submitLabel={t("memory.maint.purge")}
+				submitTestAttrs={{ "data-memory-purge-confirm": "" }}
+				submitVariant="danger"
 				title={t("memory.maint.purge.title")}
 			>
 				<div className="flex flex-col gap-3 text-sc-md text-(--sc-text-secondary)">
@@ -260,7 +250,7 @@ export function MemoryMaintenance({ project, state }: { project: AiMemoryProject
 						value={typed}
 					/>
 				</div>
-			</Modal>
+			</FormModal>
 		</div>
 	);
 }

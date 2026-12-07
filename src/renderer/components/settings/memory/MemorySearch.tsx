@@ -9,8 +9,7 @@ import type { AiMemoryPageRef, AiMemoryProjectRef } from "../../../../shared/ai-
 import { useT } from "../../../lib/i18n";
 import { useMemoryPageStore } from "../../../stores/memory-page";
 import { ListRow, SearchField, TimeAgo } from "../../common";
-import { projectLabel } from "./MemorySection";
-import { MutedLine, ReadError, unusualTier } from "./memory-ui";
+import { MutedLine, projectLabel, ReadError, unusualTier } from "./memory-ui";
 
 export type SearchScope = "project" | "all";
 /** Kept across tab switches for the run. */

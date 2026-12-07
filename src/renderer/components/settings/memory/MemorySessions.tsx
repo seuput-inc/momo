@@ -12,8 +12,8 @@ import type {
 } from "../../../../shared/ai-memory";
 import { formatTimeAgo } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
-import { Badge, Button, CopyButton, ListRow, MasterDetail, SkeletonRows, TimeAgo } from "../../common";
-import { HOME_AGENT, MemoryFrame, MutedLine, ReadError } from "./memory-ui";
+import { Badge, Button, CopyButton, ListRow, TimeAgo } from "../../common";
+import { HOME_AGENT, knownLabel, MemoryMasterDetail, MemoryReadState } from "./memory-ui";
 import { projectKey, useMemoryRead } from "./use-memory-read";
 
 const PAGE = 50;
@@ -22,18 +22,18 @@ const LONG = 400;
 const folder = (cwd: string) => cwd.split(/[\\/]/).filter(Boolean).pop() ?? cwd;
 
 /** ai-memory's observation kinds with a label of their own; a kind a newer server adds shows as is. */
-const OBSERVATION_KINDS: Record<string, true> = {
-	"session-start": true,
-	"user-prompt": true,
-	"pre-tool-use": true,
-	"post-tool-use": true,
-	"pre-compact": true,
-	"post-compaction": true,
-	notification: true,
-	stop: true,
-	"session-end": true,
-	other: true,
-};
+const OBSERVATION_KINDS = new Set([
+	"session-start",
+	"user-prompt",
+	"pre-tool-use",
+	"post-tool-use",
+	"pre-compact",
+	"post-compaction",
+	"notification",
+	"stop",
+	"session-end",
+	"other",
+]);
 
 export function MemorySessions({ project }: { project: AiMemoryProjectRef }) {
 	const t = useT();
@@ -48,9 +48,11 @@ export function MemorySessions({ project }: { project: AiMemoryProjectRef }) {
 			<p className="flex items-center gap-1 px-1 pb-3 text-sc-md text-(--sc-text-muted)">
 				{t("memory.sessions.title")}
 			</p>
-			<ReadError error={read.error} onRetry={read.refresh} />
-			{read.data === undefined && !read.error && <SkeletonRows label={t("common.loading")} widths={[70, 55]} />}
-			{read.data && read.data.length === 0 && <MutedLine data-memory-empty>{t("memory.sessions.empty")}</MutedLine>}
+			<MemoryReadState
+				empty={Boolean(read.data && read.data.length === 0)}
+				emptyText={t("memory.sessions.empty")}
+				read={read}
+			/>
 			{(read.data ?? []).map(session => {
 				const count = t("memory.sessions.total", { count: session.observations });
 				return (
@@ -88,22 +90,15 @@ export function MemorySessions({ project }: { project: AiMemoryProjectRef }) {
 	);
 
 	return (
-		<MemoryFrame>
-			<MasterDetail
-				backLabel={t("memory.tab.sessions")}
-				detail={
-					chosen ? (
-						<Observations key={chosen.id} project={project} session={chosen} />
-					) : (
-						<MutedLine data-memory-pick>{t("memory.sessions.pick")}</MutedLine>
-					)
-				}
-				label={t("memory.tab.sessions")}
-				list={list}
-				onBack={() => setOpenId(null)}
-				open={chosen !== null}
-			/>
-		</MemoryFrame>
+		<MemoryMasterDetail
+			backLabel={t("memory.tab.sessions")}
+			detail={chosen ? <Observations key={chosen.id} project={project} session={chosen} /> : null}
+			label={t("memory.tab.sessions")}
+			list={list}
+			onBack={() => setOpenId(null)}
+			open={chosen !== null}
+			pickText={t("memory.sessions.pick")}
+		/>
 	);
 }
 
@@ -125,8 +120,7 @@ function Observations({ project, session }: { project: AiMemoryProjectRef; sessi
 					{session.cwd}
 				</span>
 			</header>
-			<ReadError error={read.error} onRetry={read.refresh} />
-			{!data && !read.error && <SkeletonRows label={t("common.loading")} widths={[90, 70, 80]} />}
+			<MemoryReadState read={read} widths={[90, 70, 80]} />
 			{data?.observations.map(observation => (
 				<ObservationBlock key={observation.id} observation={observation} />
 			))}
@@ -169,9 +163,7 @@ function ObservationBlock({ observation }: { observation: AiMemoryObservation })
 		>
 			<p className="flex min-w-0 items-center gap-2 text-sc-md text-(--sc-text-muted)">
 				<Badge variant="muted">
-					{Object.hasOwn(OBSERVATION_KINDS, observation.kind)
-						? t(`memory.observation.kind.${observation.kind}`)
-						: observation.kind}
+					{knownLabel(t, "memory.observation.kind", OBSERVATION_KINDS, observation.kind)}
 				</Badge>
 				<span>{formatTimeAgo(observation.createdAt)}</span>
 				<span className="min-w-0 truncate text-sc-sm text-(--sc-text)">{observation.title}</span>

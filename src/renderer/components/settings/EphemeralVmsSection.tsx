@@ -6,7 +6,7 @@
  * the first screen) and absent on a paired page, which has no VM channel.
  */
 import { FileCode2, FolderInput, Plus, ShieldAlert } from "lucide-react";
-import { useCallback, useId, useState } from "react";
+import { useCallback, useState } from "react";
 import {
 	VM_RECIPE_NAME_MAX,
 	type VmInstance,
@@ -20,8 +20,9 @@ import { useT } from "../../lib/i18n";
 import { pickWorkspaceDirectory } from "../../lib/workspace-dirs";
 import { useVms, useVmsState, vmsApi } from "../../stores/ephemeral-vms";
 import { toast, toastError } from "../../stores/toast";
-import { Badge, type BadgeVariant, Button, ConfirmDialog, EmptyState, Input, Modal } from "../common";
+import { Badge, type BadgeVariant, Button, ConfirmDialog, EmptyState, Input } from "../common";
 import { SettingsRow, SettingsSection } from "./SettingsLayout";
+import { FormModal, useAsyncAction, useConfirm } from "./shared";
 
 const STATUS_VARIANT: Record<VmStatus, BadgeVariant> = {
 	creating: "info",
@@ -30,33 +31,39 @@ const STATUS_VARIANT: Record<VmStatus, BadgeVariant> = {
 	destroying: "warning",
 	failed: "error",
 };
-
 const EMPTY_DRAFT: VmRecipeDraft = { name: "", create: "", destroy: "", status: "", stop: "", resume: "" };
+const CMD_KEYS = ["create", "destroy", "status", "stop", "resume"] as const;
+const INSTANCE_ACTIONS: readonly {
+	can: keyof ReturnType<typeof vmActions>;
+	label: string;
+	variant: "secondary" | "ghost" | "danger-soft";
+	action?: "cancel" | "stop" | "resume" | "refresh" | "dismiss";
+}[] = [
+	{ can: "cancel", label: "settings.vms.cancelCreate", variant: "secondary", action: "cancel" },
+	{ can: "stop", label: "settings.vms.stop", variant: "ghost", action: "stop" },
+	{ can: "resume", label: "settings.vms.resume", variant: "secondary", action: "resume" },
+	{ can: "refresh", label: "settings.vms.refresh", variant: "ghost", action: "refresh" },
+	{ can: "destroy", label: "settings.vms.destroy", variant: "danger-soft" },
+	{ can: "dismiss", label: "settings.vms.dismiss", variant: "ghost", action: "dismiss" },
+];
 
 export function EphemeralVmsSection() {
 	const t = useT();
 	const onLoadError = useCallback((error: unknown) => toastError({ title: t("settings.vms.loadFailed"), error }), [t]);
 	const state = useVmsState(onLoadError);
-	const [busy, setBusy] = useState(false);
+	const action = useAsyncAction();
+	const busy = action.busy;
 	const [editing, setEditing] = useState<VmRecipeDraft | null>(null);
-	const [reviewing, setReviewing] = useState<VmRecipe | null>(null);
-	const [destroying, setDestroying] = useState<VmInstance | null>(null);
+	const review = useConfirm<VmRecipe>();
+	const destroy = useConfirm<VmInstance>();
 	if (!vmsApi()) return null;
 
-	const run = async (request: Exclude<VmsRequest, { action: "list" }>): Promise<boolean> => {
-		setBusy(true);
-		try {
+	const run = (request: Exclude<VmsRequest, { action: "list" }>): Promise<boolean> =>
+		action.run(async () => {
 			const answer = await useVms.getState().change(request);
 			if (request.action === "importRepo")
 				toast({ message: t("settings.vms.imported", { count: answer.ids?.length ?? 0 }), variant: "info" });
-			return true;
-		} catch (error) {
-			toastError({ title: t("settings.vms.failed"), error });
-			return false;
-		} finally {
-			setBusy(false);
-		}
-	};
+		}, t("settings.vms.failed"));
 	const recipeOf = (id: string) => state?.recipes.find(recipe => recipe.id === id);
 	const importRepo = async () => {
 		const project = await pickWorkspaceDirectory({ title: t("settings.vms.importRepo") });
@@ -117,7 +124,7 @@ export function EphemeralVmsSection() {
 								<Button
 									disabled={busy}
 									icon={<ShieldAlert />}
-									onClick={() => setReviewing(recipe)}
+									onClick={() => review.ask(recipe)}
 									size="sm"
 									variant="secondary"
 								>
@@ -162,65 +169,23 @@ export function EphemeralVmsSection() {
 						}
 						control={
 							<div className="flex flex-wrap justify-end gap-2">
-								{can.cancel && (
-									<Button
-										disabled={busy}
-										onClick={() => void run({ action: "cancel", id: instance.id })}
-										size="sm"
-										variant="secondary"
-									>
-										{t("settings.vms.cancelCreate")}
-									</Button>
-								)}
-								{can.stop && (
-									<Button
-										disabled={busy}
-										onClick={() => void run({ action: "stop", id: instance.id })}
-										size="sm"
-										variant="ghost"
-									>
-										{t("settings.vms.stop")}
-									</Button>
-								)}
-								{can.resume && (
-									<Button
-										disabled={busy}
-										onClick={() => void run({ action: "resume", id: instance.id })}
-										size="sm"
-										variant="secondary"
-									>
-										{t("settings.vms.resume")}
-									</Button>
-								)}
-								{can.refresh && (
-									<Button
-										disabled={busy}
-										onClick={() => void run({ action: "refresh", id: instance.id })}
-										size="sm"
-										variant="ghost"
-									>
-										{t("settings.vms.refresh")}
-									</Button>
-								)}
-								{can.destroy && (
-									<Button
-										disabled={busy}
-										onClick={() => setDestroying(instance)}
-										size="sm"
-										variant="danger-soft"
-									>
-										{t("settings.vms.destroy")}
-									</Button>
-								)}
-								{can.dismiss && (
-									<Button
-										disabled={busy}
-										onClick={() => void run({ action: "dismiss", id: instance.id })}
-										size="sm"
-										variant="ghost"
-									>
-										{t("settings.vms.dismiss")}
-									</Button>
+								{INSTANCE_ACTIONS.map(
+									item =>
+										can[item.can] && (
+											<Button
+												disabled={busy}
+												key={item.can}
+												onClick={() =>
+													item.action
+														? void run({ action: item.action, id: instance.id })
+														: destroy.ask(instance)
+												}
+												size="sm"
+												variant={item.variant}
+											>
+												{t(item.label)}
+											</Button>
+										),
 								)}
 							</div>
 						}
@@ -252,30 +217,27 @@ export function EphemeralVmsSection() {
 			<ConfirmDialog
 				busy={busy}
 				confirmLabel={t("settings.vms.approve")}
-				consequence={reviewing ? <RecipeCommands origin={reviewing.origin} recipe={reviewing} /> : null}
-				onCancel={() => setReviewing(null)}
+				consequence={review.target ? <RecipeCommands origin={review.target.origin} recipe={review.target} /> : null}
+				onCancel={review.cancel}
 				onConfirm={() => {
-					const target = reviewing;
-					if (!target) return;
-					void run({ action: "approve", id: target.id, fingerprint: target.fingerprint }).then(() =>
-						setReviewing(null),
-					);
+					const target = review.target;
+					if (target)
+						void run({ action: "approve", id: target.id, fingerprint: target.fingerprint }).then(review.cancel);
 				}}
-				open={reviewing !== null}
-				title={t("settings.vms.approveTitle", { name: reviewing?.name ?? "" })}
+				open={review.target !== null}
+				title={t("settings.vms.approveTitle", { name: review.target?.name ?? "" })}
 			/>
 			<ConfirmDialog
 				busy={busy}
 				confirmLabel={t("settings.vms.destroyConfirm")}
 				consequence={t("settings.vms.destroyBody")}
-				onCancel={() => setDestroying(null)}
+				onCancel={destroy.cancel}
 				onConfirm={() => {
-					const target = destroying;
-					if (!target) return;
-					void run({ action: "destroy", id: target.id, confirm: target.id }).then(() => setDestroying(null));
+					const target = destroy.target;
+					if (target) void run({ action: "destroy", id: target.id, confirm: target.id }).then(destroy.cancel);
 				}}
-				open={destroying !== null}
-				title={t("settings.vms.destroyTitle", { name: destroying?.id ?? "" })}
+				open={destroy.target !== null}
+				title={t("settings.vms.destroyTitle", { name: destroy.target?.id ?? "" })}
 			/>
 		</SettingsSection>
 	);
@@ -306,28 +268,23 @@ export function quoteArg(arg: string): string {
 	return `"${arg.replaceAll('"', '\\"')}"`;
 }
 
-/** The exact commands an approval allows, as the core will run them. */
 function RecipeCommands({ recipe, origin }: { recipe: VmRecipe; origin?: string }) {
 	const t = useT();
-	const rows: Array<[string, string[] | undefined]> = [
-		["create", recipe.commands.create],
-		["destroy", recipe.commands.destroy],
-		["status", recipe.commands.status],
-		["stop", recipe.commands.stop],
-		["resume", recipe.commands.resume],
-	];
 	return (
 		<div className="flex flex-col gap-2" data-vm-review>
 			<p>{t("settings.vms.approveBody", { origin: origin ?? "" })}</p>
 			<dl className="flex flex-col gap-1 font-mono text-sc-xs">
-				{rows
-					.filter((row): row is [string, string[]] => row[1] !== undefined)
-					.map(([name, argv]) => (
+				{CMD_KEYS.flatMap(name => {
+					const argv = recipe.commands[name];
+					return argv ? (
 						<div key={name}>
 							<dt className="text-(--sc-text-secondary)">{name}</dt>
 							<dd className="break-all">{argv.map(quoteArg).join(" ")}</dd>
 						</div>
-					))}
+					) : (
+						[]
+					);
+				})}
 			</dl>
 		</div>
 	);
@@ -345,7 +302,6 @@ function RecipeDialog({
 	onSave: (recipe: VmRecipeDraft) => void;
 }) {
 	const t = useT();
-	const formId = useId();
 	const [value, setValue] = useState<VmRecipeDraft>(EMPTY_DRAFT);
 	const [shown, setShown] = useState<VmRecipeDraft | null>(null);
 	// A new draft (another recipe, or the dialog opened again) replaces what was typed.
@@ -366,51 +322,34 @@ function RecipeDialog({
 	const tooLong = value.name.trim().length > VM_RECIPE_NAME_MAX;
 	const ready = value.name.trim() !== "" && !tooLong && value.create.trim() !== "" && value.destroy.trim() !== "";
 	return (
-		<Modal
-			footer={
-				<>
-					<Button onClick={onClose} variant="ghost">
-						{t("common.cancel")}
-					</Button>
-					<Button disabled={busy || !ready} form={formId} type="submit">
-						{t("settings.vms.editor.save")}
-					</Button>
-				</>
-			}
+		<FormModal
 			onClose={onClose}
+			onSubmit={() => {
+				if (ready) onSave(value);
+			}}
 			open={draft !== null}
+			saving={busy}
+			submitDisabled={!ready}
+			submitLabel={t("settings.vms.editor.save")}
 			title={draft?.id ? t("settings.vms.editor.editTitle") : t("settings.vms.editor.title")}
 		>
-			<form
-				className="flex flex-col gap-3"
-				id={formId}
-				onSubmit={event => {
-					event.preventDefault();
-					if (ready) onSave(value);
+			<p className="text-sc-sm text-(--sc-text-secondary)">{t("settings.vms.editor.hint")}</p>
+			<Input
+				error={tooLong ? t("settings.vms.editor.nameTooLong", { max: VM_RECIPE_NAME_MAX }) : undefined}
+				label={t("settings.vms.editor.name")}
+				onChange={event => setValue({ ...value, name: event.target.value })}
+				value={value.name}
+			/>
+			{CMD_KEYS.map((key, index) => field(key, index >= 2))}
+			<Input
+				inputMode="numeric"
+				label={t("settings.vms.editor.timeout")}
+				onChange={event => {
+					const seconds = Number.parseInt(event.target.value, 10);
+					setValue({ ...value, timeoutSecs: Number.isFinite(seconds) ? seconds : undefined });
 				}}
-			>
-				<p className="text-sc-sm text-(--sc-text-secondary)">{t("settings.vms.editor.hint")}</p>
-				<Input
-					error={tooLong ? t("settings.vms.editor.nameTooLong", { max: VM_RECIPE_NAME_MAX }) : undefined}
-					label={t("settings.vms.editor.name")}
-					onChange={event => setValue({ ...value, name: event.target.value })}
-					value={value.name}
-				/>
-				{field("create", false)}
-				{field("destroy", false)}
-				{field("status", true)}
-				{field("stop", true)}
-				{field("resume", true)}
-				<Input
-					inputMode="numeric"
-					label={t("settings.vms.editor.timeout")}
-					onChange={event => {
-						const seconds = Number.parseInt(event.target.value, 10);
-						setValue({ ...value, timeoutSecs: Number.isFinite(seconds) ? seconds : undefined });
-					}}
-					value={value.timeoutSecs === undefined ? "" : String(value.timeoutSecs)}
-				/>
-			</form>
-		</Modal>
+				value={value.timeoutSecs === undefined ? "" : String(value.timeoutSecs)}
+			/>
+		</FormModal>
 	);
 }

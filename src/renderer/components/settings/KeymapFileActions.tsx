@@ -16,10 +16,10 @@ import {
 	keymapFileText,
 	readKeymapFile,
 } from "../../lib/keymap-file";
-import { THIS_COMPUTER_TAB } from "../../lib/local-files";
 import { toast, toastError } from "../../stores/toast";
 import { useUiStore } from "../../stores/ui";
 import { Button, Modal } from "../common";
+import { readLocalTextFile } from "./shared";
 
 /** A file read to a preview: its text, and the shortcuts its changes were measured against. */
 type Opened = Extract<KeymapFileRead, { ok: true }> & { file: string; text: string; base: KeymapOverrides };
@@ -62,12 +62,11 @@ export function KeymapFileActions() {
 			const file = Array.isArray(picked) ? picked[0] : undefined;
 			if (typeof file !== "string") return;
 			// The file was picked on this computer: read here even while the window shows a paired computer's tab.
-			const read = await window.omp.fs.read(file, KEYMAP_FILE_MAX_BYTES, THIS_COMPUTER_TAB);
-			if (!read.ok || read.binary || read.truncated) throw new Error(read.error ?? t("hotkeys.file.notKeymap"));
+			const content = await readLocalTextFile(file, KEYMAP_FILE_MAX_BYTES, t("hotkeys.file.notKeymap"));
 			const base = useUiStore.getState().keymapOverrides;
-			const result = readKeymapFile(read.content, base);
+			const result = readKeymapFile(content, base);
 			if (!result.ok) throw new Error(t(`hotkeys.file.${result.reason}`));
-			setOpened({ ...result, file, text: read.content, base });
+			setOpened({ ...result, file, text: content, base });
 		} catch (error) {
 			toastError({ title: t("hotkeys.file.openFailed"), error });
 		}
