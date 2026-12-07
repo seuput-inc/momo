@@ -2192,15 +2192,18 @@ export class AgentControlRuntime {
 		const sidecar = this.#deps.pool.sidecarOf(tabId);
 		if (
 			!win &&
-			(command.type === "agent_control_mail" ||
-				command.type === "agent_control_item_mail" ||
-				command.type === "agent_control_sent" ||
-				command.type === "abort") &&
-			sidecar?.backend &&
-			sidecar.backend.kind !== "omp" &&
-			!sidecar.device &&
-			!sidecar.shared &&
-			sidecar.rpcClient
+			!sidecar?.device &&
+			!sidecar?.shared &&
+			sidecar?.rpcClient &&
+			(command.type === "get_state" ||
+				command.type === "get_transcript_page" ||
+				command.type === "get_last_assistant_text" ||
+				((command.type === "agent_control_mail" ||
+					command.type === "agent_control_item_mail" ||
+					command.type === "agent_control_sent" ||
+					command.type === "abort") &&
+					sidecar.backend &&
+					sidecar.backend.kind !== "omp"))
 		) {
 			return sidecar.rpcClient.command(command, timeoutMs);
 		}

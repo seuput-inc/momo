@@ -2253,9 +2253,13 @@ pub(crate) fn promote_item_session(file: &std::path::Path, old: &str, new: &str)
         if !store.stored_at(file) {
             continue;
         }
-        if let Err(error) = store.promote_local_session(old, new) {
-            eprintln!("[items] could not update worker address: {error}");
-        }
+        let items_changed = match store.promote_local_session(old, new) {
+            Ok(changed) => changed,
+            Err(error) => {
+                eprintln!("[items] could not update worker address: {error}");
+                false
+            }
+        };
         drop(store);
         let mut bots = control.bots();
         let owners: Vec<_> = bots
@@ -2268,16 +2272,24 @@ pub(crate) fn promote_item_session(file: &std::path::Path, old: &str, new: &str)
             })
             .map(|b| b.id.clone())
             .collect();
+        let mut bots_changed = false;
         for id in owners {
-            if let Err(error) = bots.change_peer(&id, |b| {
+            match bots.change_peer(&id, |b| {
                 for w in &mut b.workers {
                     if w.device.is_none() && w.session == old {
                         w.session = new.into();
                     }
                 }
             }) {
-                eprintln!("[bots] could not update worker address: {error}");
+                Ok(()) => bots_changed = true,
+                Err(error) => eprintln!("[bots] could not update worker address: {error}"),
             }
+        }
+        drop(bots);
+        if bots_changed {
+            control.bots_changed();
+        } else if items_changed {
+            control.items_changed(false);
         }
     }
 }
