@@ -1,38 +1,143 @@
-/**
- * Settings › Schedules › Email accounts: the mailboxes this computer's email routines poll over IMAP/TLS. Each row names
- * the account (label, `username @ host`, mailbox) with Test, Edit and Remove behind its ⋯ (Test logs in and opens the
- * mailbox once, the answer stays on the row). Main keeps the accounts and the encrypted passwords; a password is write-only, so nothing
- * here reads, shows or logs one. A tab on a paired host shows one line instead: its accounts are set on that computer.
- */
-import {
-	CheckCircle2,
-	KeyRound,
-	Mail,
-	MoreHorizontal,
-	Pencil,
-	PlugZap,
-	Plus,
-	RefreshCw,
-	Trash2,
-	XCircle,
-} from "lucide-react";
+import { CheckCircle2, KeyRound, Mail, MoreHorizontal, Pencil, PlugZap, Plus, Trash2, XCircle } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
-import type {
-	MailAccount,
-	MailAccountDraft,
-	MailAccountsRequest,
-	MailAccountTest,
+import {
+	MAIL_DEFAULT_MAILBOX,
+	MAIL_DEFAULT_PORT,
+	type MailAccount,
+	type MailAccountDraft,
+	type MailAccountsRequest,
+	type MailAccountTest,
+	mailAccountProblem,
 } from "../../../shared/mail-accounts";
 import { useT } from "../../lib/i18n";
 import { useMailReentryStore } from "../../stores/mail-reentry";
 import { toastError } from "../../stores/toast";
-import { Banner, Button, ConfirmDialog, ErrorDetail, MenuButton, SkeletonRows, Spinner } from "../common";
+import { Button, ConfirmDialog, Input, MenuButton, SkeletonRows, Spinner } from "../common";
 import { SettingInfo } from "../common/SettingInfo";
-import { MailAccountDialog } from "./MailAccountDialog";
 import { SettingsSection } from "./SettingsLayout";
+import { FormModal, SettingsLoadGate, useAsyncAction, useConfirm } from "./shared";
 
-/** A row's last test: running, or its answer. */
 type RowTest = "testing" | MailAccountTest;
+type MailForm = { label: string; host: string; port: string; username: string; mailbox: string; password: string };
+
+const initialForm = (account: MailAccount | null): MailForm => ({
+	label: account?.label ?? "",
+	host: account?.host ?? "",
+	port: String(account?.port ?? MAIL_DEFAULT_PORT),
+	username: account?.username ?? "",
+	mailbox: account?.mailbox ?? MAIL_DEFAULT_MAILBOX,
+	password: "",
+});
+
+function MailAccountDialog(p: {
+	open: boolean;
+	account: MailAccount | null;
+	onClose: () => void;
+	onSave: (draft: MailAccountDraft) => Promise<boolean>;
+}) {
+	const t = useT();
+	const [form, setForm] = useState<MailForm>(() => initialForm(p.account));
+	const [touched, setTouched] = useState(false);
+	const saveAction = useAsyncAction();
+	useEffect(() => {
+		if (!p.open) return;
+		setForm(initialForm(p.account));
+		setTouched(false);
+	}, [p.open, p.account]);
+
+	const set = <K extends keyof MailForm>(key: K, value: MailForm[K]) => setForm(prev => ({ ...prev, [key]: value }));
+	const keepsPassword = p.account?.hasPassword === true;
+	const draft: MailAccountDraft = {
+		label: form.label.trim(),
+		host: form.host.trim(),
+		port: form.port.trim() === "" ? Number.NaN : Number(form.port),
+		username: form.username.trim(),
+		mailbox: form.mailbox.trim(),
+		...(form.password ? { password: form.password } : {}),
+	};
+	const problem = mailAccountProblem(draft, keepsPassword);
+	const errorFor = (field: NonNullable<typeof problem>) =>
+		touched && problem === field ? t(`mail.problem.${field}`) : undefined;
+
+	return (
+		<FormModal
+			formClassName="flex flex-col gap-4"
+			formProps={{ "data-mail-account-form": true }}
+			onClose={p.onClose}
+			onSubmit={async () => {
+				setTouched(true);
+				if (!problem) await saveAction.run(() => p.onSave(draft));
+			}}
+			open={p.open}
+			saving={saveAction.busy}
+			size="sm"
+			submitLabel={t(p.account ? "mail.save" : "mail.create")}
+			title={t(p.account ? "mail.dialog.edit" : "mail.dialog.new")}
+		>
+			<Input
+				autoFocus
+				error={errorFor("label")}
+				label={t("mail.field.label")}
+				maxLength={60}
+				onChange={e => set("label", e.target.value)}
+				placeholder={t("mail.field.labelPlaceholder")}
+				value={form.label}
+			/>
+			<div className="grid grid-cols-[minmax(0,1fr)_6rem] items-start gap-3">
+				<Input
+					autoCapitalize="off"
+					autoCorrect="off"
+					error={errorFor("host")}
+					label={t("mail.field.host")}
+					mono
+					onChange={e => set("host", e.target.value)}
+					placeholder="imap.example.com"
+					spellCheck={false}
+					value={form.host}
+				/>
+				<Input
+					error={errorFor("port")}
+					label={t("mail.field.port")}
+					max={65_535}
+					min={1}
+					onChange={e => set("port", e.target.value)}
+					type="number"
+					value={form.port}
+				/>
+			</div>
+			<Input
+				autoCapitalize="off"
+				autoComplete="off"
+				autoCorrect="off"
+				error={errorFor("username")}
+				label={t("mail.field.username")}
+				onChange={e => set("username", e.target.value)}
+				spellCheck={false}
+				value={form.username}
+			/>
+			<Input
+				autoComplete="new-password"
+				error={errorFor("password")}
+				hint={keepsPassword ? t("mail.field.passwordKeep") : undefined}
+				label={t("mail.field.password")}
+				maxLength={1000}
+				onChange={e => set("password", e.target.value)}
+				type="password"
+				value={form.password}
+			/>
+			<Input
+				autoCapitalize="off"
+				autoComplete="off"
+				error={errorFor("mailbox")}
+				label={t("mail.field.mailbox")}
+				mono
+				onChange={e => set("mailbox", e.target.value)}
+				spellCheck={false}
+				value={form.mailbox}
+			/>
+		</FormModal>
+	);
+}
 
 export function MailAccounts({ device }: { device: string | undefined }) {
 	const t = useT();
@@ -53,7 +158,7 @@ function LocalMailAccounts() {
 	const [accounts, setAccounts] = useState<MailAccount[] | null>(null);
 	const [loadError, setLoadError] = useState<unknown>(null);
 	const [editing, setEditing] = useState<{ account: MailAccount | null } | null>(null);
-	const [removing, setRemoving] = useState<MailAccount | null>(null);
+	const removeConfirm = useConfirm<MailAccount>();
 	const [tests, setTests] = useState<Record<string, RowTest>>({});
 
 	const load = useCallback(async () => {
@@ -112,22 +217,16 @@ function LocalMailAccounts() {
 	if (!accounts) {
 		return (
 			<SettingsSection id="settings-mail-accounts" title={t("mail.title")}>
-				{loadError ? (
-					<Banner
-						actions={
-							<Button icon={<RefreshCw />} onClick={() => void load()} size="sm">
-								{t("common.retry")}
-							</Button>
-						}
-						live
-						title={t("mail.loadFailed")}
-						variant="danger"
-					>
-						<ErrorDetail error={loadError} />
-					</Banner>
-				) : (
-					<SkeletonRows label={t("mail.loading")} widths={[58, 44]} />
-				)}
+				<SettingsLoadGate
+					error={loadError}
+					errorTitle={t("mail.loadFailed")}
+					loadingFallback={<SkeletonRows label={t("mail.loading")} widths={[58, 44]} />}
+					onRetry={() => void load()}
+					ready={false}
+					retryVariant={undefined}
+				>
+					{null}
+				</SettingsLoadGate>
 			</SettingsSection>
 		);
 	}
@@ -223,7 +322,7 @@ function LocalMailAccounts() {
 													label: t("mail.remove"),
 													icon: Trash2,
 													danger: true,
-													onSelect: () => setRemoving(account),
+													onSelect: () => removeConfirm.ask(account),
 												},
 											]}
 											label={t("mail.menu", { name: account.label })}
@@ -245,14 +344,10 @@ function LocalMailAccounts() {
 			/>
 			<ConfirmDialog
 				confirmLabel={t("mail.remove")}
-				consequence={t("mail.removeMessage", { name: removing?.label ?? "" })}
-				onCancel={() => setRemoving(null)}
-				onConfirm={() => {
-					const target = removing;
-					setRemoving(null);
-					if (target) void send({ action: "remove", id: target.id });
-				}}
-				open={removing !== null}
+				consequence={t("mail.removeMessage", { name: removeConfirm.target?.label ?? "" })}
+				onCancel={removeConfirm.cancel}
+				onConfirm={() => removeConfirm.confirm(target => send({ action: "remove", id: target.id }))}
+				open={removeConfirm.target !== null}
 				title={t("mail.removeTitle")}
 			/>
 		</>

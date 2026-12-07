@@ -1,28 +1,15 @@
-import { useEffect, useId, useState } from "react";
 import { IDLE_STOP_MINUTE_CHOICES, IDLE_STOP_NEVER, IDLE_STOP_PREF, idleStopMinutes } from "../../../shared/idle-stop";
-import { saveGuiPreference } from "../../lib/display-preferences";
 import { useT } from "../../lib/i18n";
-import { Select } from "../common";
-import { SettingsRow } from "./SettingsLayout";
+import { SettingsSelectRow } from "./SettingsLayout";
+import { usePreference } from "./shared";
 
 export function IdleStopRow() {
 	const t = useT();
-	const id = useId();
-	const [minutes, setMinutes] = useState<number | null>(null);
-	useEffect(() => {
-		let live = true;
-		void window.omp.prefs.get(IDLE_STOP_PREF).then(
-			stored => {
-				if (live) setMinutes(idleStopMinutes(stored));
-			},
-			() => {
-				if (live) setMinutes(idleStopMinutes(undefined));
-			},
-		);
-		return () => {
-			live = false;
-		};
-	}, []);
+	const [minutes, setMinutes] = usePreference<number, null>(IDLE_STOP_PREF, {
+		initial: null,
+		parse: idleStopMinutes,
+		fallback: idleStopMinutes(undefined),
+	});
 	const label = (choice: number) =>
 		choice === IDLE_STOP_NEVER
 			? t("settings.gui.idleStop.never")
@@ -36,22 +23,16 @@ export function IdleStopRow() {
 			? IDLE_STOP_MINUTE_CHOICES
 			: [minutes, ...IDLE_STOP_MINUTE_CHOICES];
 	return (
-		<SettingsRow
-			control={
-				<Select
-					disabled={minutes === null}
-					id={id}
-					onChange={event => {
-						const next = Number(event.target.value);
-						if (Number.isFinite(next)) void saveGuiPreference(IDLE_STOP_PREF, next, () => setMinutes(next));
-					}}
-					options={choices.map(choice => ({ value: String(choice), label: label(choice) }))}
-					value={String(minutes ?? idleStopMinutes(undefined))}
-				/>
-			}
-			htmlFor={id}
+		<SettingsSelectRow
+			disabled={minutes === null}
 			id="setting-gui-idleStop"
 			label={t("settings.gui.idleStop")}
+			onValueChange={raw => {
+				const next = Number(raw);
+				if (Number.isFinite(next)) setMinutes(next);
+			}}
+			options={choices.map(choice => ({ value: String(choice), label: label(choice) }))}
+			value={String(minutes ?? idleStopMinutes(undefined))}
 		/>
 	);
 }

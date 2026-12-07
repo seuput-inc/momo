@@ -66,7 +66,7 @@ let container: HTMLElement;
 let root: Root;
 let pane: HTMLElement;
 
-async function mount(more: Array<Record<string, unknown>> = []): Promise<void> {
+async function mount(more: Array<Record<string, unknown>> = [], sheet?: "bot" | "session"): Promise<void> {
 	useTabsStore.setState({
 		tabs: [
 			{ id: "t1", cwd: "/w", status: "ready", kind: "agent", unreadDone: false, sessionPath: "/s/t1.jsonl" },
@@ -84,7 +84,7 @@ async function mount(more: Array<Record<string, unknown>> = []): Promise<void> {
 	await act(async () => {
 		root.render(
 			<I18nProvider>
-				<WorkBoard pane={pane} />
+				<WorkBoard pane={pane} sheet={sheet} />
 			</I18nProvider>,
 		);
 	});
@@ -162,6 +162,22 @@ describe("work board opened sessions", () => {
 		unreadDone: false,
 		openedBy: "t1",
 		...extra,
+	});
+
+	it("lists none of them in a bot's work sheet, whose Home names them as Workers; a session's sheet keeps them (#121)", async () => {
+		const family = [
+			child("c-run", { status: "running", task: "Run the suite" }),
+			child("c-ask", { title: "Needs an answer", awaitingInput: "input" }),
+		];
+		await mount(family, "bot");
+		expect(pane.querySelectorAll("[data-board-opened]")).toHaveLength(0);
+		expect(pane.querySelectorAll("[data-board-section]")).toHaveLength(0);
+		expect(pane.querySelector("[data-board-work-tree]")).toBeNull();
+		await act(async () => root.unmount());
+		container.remove();
+		await mount(family, "session");
+		expect(needs()?.querySelector('[data-board-opened="c-ask"]')).not.toBeNull();
+		expect(opened()?.querySelector('[data-board-opened="c-run"]')).not.toBeNull();
 	});
 
 	it("lists the ones that wait under Needs you and the other unfinished under Now; the finished fold into one 'n done' row", async () => {

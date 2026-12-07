@@ -101,6 +101,8 @@ interface SummaryScope {
 	/** The docked board's folds as they were when the panel opened. */
 	folded: Readonly<Partial<Record<WorkBoardSectionId, true>>>;
 	set: (id: WorkBoardSectionId, open: boolean) => void;
+	/** The fold's chevron ends the zone's line, after its figure and aside, as a phone sheet's folded sections do. */
+	chevronEnd: boolean;
 }
 
 const SummaryContext = createContext<SummaryScope | null>(null);
@@ -109,20 +111,26 @@ const SummaryContext = createContext<SummaryScope | null>(null);
  * The strip panel's board (WorkBoardChip holds `open` and `folded` for one open of the panel). A zone with a summary
  * line starts closed; Needs you starts open; any other zone starts as the docked board's fold was when the panel
  * opened (`folded`, a snapshot: another pane folding it later leaves this open alone). The folds are only read, so
- * `workBoardCollapsed` never changes from the strip.
+ * `workBoardCollapsed` never changes from the strip. A phone's work sheet holds the same board (`chevronEnd`: its zones
+ * read as the sheet's own folded lines, the whole line the fold's tap).
  */
 export function SummaryBoard({
 	open,
 	folded,
 	onChange,
+	chevronEnd = false,
 	children,
 }: {
 	open: ZoneOpen;
 	folded: SummaryScope["folded"];
 	onChange: (id: WorkBoardSectionId, open: boolean) => void;
+	chevronEnd?: boolean;
 	children: ReactNode;
 }) {
-	const scope = useMemo<SummaryScope>(() => ({ open, folded, set: onChange }), [open, folded, onChange]);
+	const scope = useMemo<SummaryScope>(
+		() => ({ open, folded, set: onChange, chevronEnd }),
+		[open, folded, onChange, chevronEnd],
+	);
 	return <SummaryContext.Provider value={scope}>{children}</SummaryContext.Provider>;
 }
 
@@ -131,7 +139,8 @@ const FOLLOW_MS = 1000;
 
 function scrollIntoStripBody(zone: HTMLElement): void {
 	const body = zone.closest<HTMLElement>(".omp-work-strip-body");
-	if (!body) return;
+	// A phone's work sheet scrolls the board with the rest of the sheet: whichever box that is brings the zone in.
+	if (!body) return zone.closest("[data-work-sheet-board]") ? zone.scrollIntoView?.({ block: "nearest" }) : undefined;
 	const box = zone.getBoundingClientRect();
 	const view = body.getBoundingClientRect();
 	const by = Math.min(box.top - view.top, box.bottom - view.bottom);
@@ -200,6 +209,14 @@ export function BoardSection({
 	useListMotion(list, { selector: "li[data-flip-key]", enter: true });
 	const folded = !open;
 	const line = scope && folded ? summary : undefined;
+	const chevronEnd = scope?.chevronEnd === true;
+	const chevron = (
+		<ChevronRight
+			aria-hidden
+			className="omp-disclosure-chevron omp-work-board-chevron"
+			data-open={!folded || undefined}
+		/>
+	);
 	return (
 		<section
 			aria-labelledby={headId}
@@ -214,15 +231,13 @@ export function BoardSection({
 					aria-expanded={!folded}
 					className="omp-work-board-fold"
 					data-board-summary={line ? id : undefined}
+					// In a phone's sheet the whole line is the fold's tap (the kit's row-hit: its reach is the line's).
+					data-row-hit={chevronEnd ? "" : undefined}
 					onClick={toggle}
 					title={t(folded ? "workBoard.expand" : "workBoard.collapse", { section: title })}
 					type="button"
 				>
-					<ChevronRight
-						aria-hidden
-						className="omp-disclosure-chevron omp-work-board-chevron"
-						data-open={!folded || undefined}
-					/>
+					{!chevronEnd && chevron}
 					<span className={mid || line ? "omp-work-board-zone-title" : "truncate"}>{title}</span>
 					{line ? <span className="omp-work-board-summary">{line.lead}</span> : mid}
 					{line ? (
@@ -233,6 +248,7 @@ export function BoardSection({
 				</button>
 				{action}
 				{aside ? <span className="omp-work-board-aside">{aside}</span> : null}
+				{chevronEnd && chevron}
 			</h3>
 			{live ? (
 				<span aria-live="polite" className="sr-only" role="status">
