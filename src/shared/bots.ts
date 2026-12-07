@@ -73,8 +73,8 @@ export interface Bot {
 	lookSetting?: BotLookSetting;
 	/** Sessions its chats opened or were handed, oldest first (absent in a state from before them). */
 	workers?: BotWorker[];
-	/** Saved worker and opener files on a paired host; its worker activity and launch details stay there. */
-	workerLinks?: { session: string; openedBySession: string }[];
+	/** Saved and live worker links on a paired host; worker activity and launch details stay there. */
+	workerLinks?: { session: string; openedBySession: string; tabId?: string }[];
 	/** Project folders whose skills its chats load besides its own. */
 	skillProjects?: string[];
 	/**
