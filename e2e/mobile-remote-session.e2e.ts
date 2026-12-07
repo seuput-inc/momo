@@ -30,7 +30,7 @@ import {
 	type RemoteInstance,
 	type RemoteProfile,
 } from "./remote-harness";
-import { openWorkBoardZone, workRail } from "./work-rail";
+import { openWorkBoardZone, railOpener, workRail } from "./work-rail";
 
 /** The page goes to the background (`visibilitychange`), as a locked phone's does. */
 async function setHidden(page: Page, hidden: boolean): Promise<void> {
@@ -529,7 +529,7 @@ test("the phone's work strip shows a host session's running turn, its todos and 
 		await expect(phone.getByText("Answer to Working on the host")).toBeVisible({ timeout: 30_000 });
 		const tabId = (await phone.evaluate(() => window.omp.tabs.list())).find(tab => tab.sessionPath === stored)?.tabId;
 		if (!tabId) throw new Error("no host tab");
-		const strip = phone.locator("[data-work-strip] [data-work-chip]");
+		const strip = railOpener(phone);
 		await sendFromPhone(phone, "fixture steer work");
 		await expect(strip).toBeVisible({ timeout: 20_000 });
 		for (const command of ["fixture:todo", "fixture:subagents"])
@@ -537,7 +537,7 @@ test("the phone's work strip shows a host session's running turn, its todos and 
 				tabId,
 				command,
 			] as const);
-		// The phone's work rail says the plan's share; the board above it (its Now zone) names the subagents' tasks.
+		// The phone's work rail says the plan's share; the board in its sheet (its Now zone) names the subagents' tasks.
 		await expect(workRail(phone)).toContainText("0/6", { timeout: 20_000 });
 		const now = (await openWorkBoardZone(phone, "now")).locator('[data-board-section="now"]');
 		await expect(now).toContainText("Map the settings code");
