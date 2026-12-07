@@ -1100,6 +1100,8 @@ export const en: Record<string, string> = {
 	"autopilot.sheet.worktreeNote": "Uncommitted changes are not included.",
 	"autopilot.sheet.start": "Start Autopilot",
 	"autopilot.sheet.blocked.notRepo": "This folder is not a git repository.",
+	"autopilot.sheet.blocked.unsupportedBackend":
+		"Autopilot requires OMP, Claude Code, Codex CLI, Antigravity CLI, or a Direct API backend.",
 	"input.runSettings.title": "Run settings",
 	"input.runSettings.thinking": "Thinking level",
 	"input.runSettings.approval": "Tool approval",
@@ -2057,7 +2059,7 @@ export const en: Record<string, string> = {
 	"image.actualSize": "Show actual size",
 	"image.previous": "Previous image",
 	"image.next": "Next image",
-	"image.position": "{index} of {total}",
+	"image.position": "{index} / {total}",
 	"image.step": "Image {index} of {total}: {name}",
 	"image.openDefault": "Open in default app",
 	"link.openFailed": "Couldn't open the link",
