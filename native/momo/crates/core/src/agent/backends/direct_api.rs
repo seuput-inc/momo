@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use tokio_rustls::TlsConnector;
 use url::{Host, Position, Url};
 
@@ -1556,9 +1556,6 @@ async fn stream_http_sse(
     Ok(collector.into_outcome())
 }
 
-/// Optional approval callback invoked for mutating/unsandboxed tools under [`ApprovalMode::Ask`].
-pub type ApprovalCallback = Arc<dyn Fn(&ToolInvocation) -> ApprovalDecision + Send + Sync>;
-
 fn is_read_only_tool(name: &str) -> bool {
     matches!(name, "read_file" | "list_dir")
 }
@@ -1591,6 +1588,8 @@ struct DirectSessionRuntime {
     approval_mode: StdMutex<ApprovalMode>,
     allow_session_grants: AtomicBool,
     session_approved: AtomicBool,
+    /// Ask-mode tool calls held for the person's answer (`respond_approval`), by call id.
+    pending_approvals: StdMutex<HashMap<String, oneshot::Sender<ApprovalDecision>>>,
     journal_store: Option<Arc<JournalStore>>,
     journal_id: String,
     next_seq: AtomicU64,
@@ -1619,6 +1618,42 @@ impl DirectSessionRuntime {
         {
             self.session_approved.store(false, Ordering::SeqCst);
         }
+    }
+
+    /// Holds `request_id` until the person answers it; the receiver reads `Cancelled` when the hold is dropped.
+    fn hold_approval(&self, request_id: &str) -> oneshot::Receiver<ApprovalDecision> {
+        let (tx, rx) = oneshot::channel();
+        self.pending_approvals
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(request_id.to_owned(), tx);
+        rx
+    }
+
+    /// Hands the person's answer to the held call; an id no longer held (answered, its turn ended) is ignored.
+    fn answer_approval(&self, request_id: &str, decision: ApprovalDecision) {
+        let held = self
+            .pending_approvals
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(request_id);
+        if let Some(tx) = held {
+            let _ = tx.send(decision);
+        }
+    }
+
+    fn holds_approval(&self, request_id: &str) -> bool {
+        self.pending_approvals
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .contains_key(request_id)
+    }
+
+    fn drop_approval(&self, request_id: &str) {
+        self.pending_approvals
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(request_id);
     }
 
     fn next_journal_seq(&self) -> u64 {
@@ -1876,7 +1911,6 @@ pub struct DirectApiAdapter {
     tool_executor: Arc<dyn ToolExecutor>,
     transport: Arc<dyn SseTransport>,
     journal_store: Option<Arc<JournalStore>>,
-    approval_callback: Option<ApprovalCallback>,
     sessions: Arc<StdMutex<HashMap<u64, Arc<DirectSessionRuntime>>>>,
 }
 
@@ -1887,7 +1921,6 @@ impl fmt::Debug for DirectApiAdapter {
             .field("has_api_key_override", &self.api_key_override.is_some())
             .field("has_secret_resolver", &self.secret_resolver.is_some())
             .field("has_journal_store", &self.journal_store.is_some())
-            .field("has_approval_callback", &self.approval_callback.is_some())
             .finish()
     }
 }
@@ -1901,15 +1934,8 @@ impl DirectApiAdapter {
             tool_executor,
             transport: Arc::new(HyperSseTransport),
             journal_store: None,
-            approval_callback: None,
             sessions: Arc::new(StdMutex::new(HashMap::new())),
         }
-    }
-
-    /// Attaches an explicit approval callback consulted under [`ApprovalMode::Ask`].
-    pub fn with_approval_callback(mut self, callback: ApprovalCallback) -> Self {
-        self.approval_callback = Some(callback);
-        self
     }
 
     /// Injects an explicit API key (for secret-store lookup or tests; never printed by `Debug`).
@@ -2163,6 +2189,7 @@ impl AgentAdapter for DirectApiAdapter {
                 approval_mode: StdMutex::new(initial_mode),
                 allow_session_grants: AtomicBool::new(initial_allow_session),
                 session_approved: AtomicBool::new(false),
+                pending_approvals: StdMutex::new(HashMap::new()),
                 journal_store,
                 journal_id,
                 next_seq: AtomicU64::new(next_seq),
@@ -2198,7 +2225,6 @@ impl AgentAdapter for DirectApiAdapter {
         let provider = self.provider;
         let tool_executor = Arc::clone(&self.tool_executor);
         let transport = Arc::clone(&self.transport);
-        let approval_callback = self.approval_callback.clone();
         // A session whose model may use no tool (`SessionSpec::disable_tools`) sends no tool definition, and a tool call
         // the model writes anyway ends the turn unexecuted (`tools.is_empty()` below).
         let mut tools = if runtime.as_ref().is_ok_and(|rt| rt.spec.disable_tools) {
@@ -2549,6 +2575,8 @@ impl AgentAdapter for DirectApiAdapter {
                                     {
                                         None
                                     } else {
+                                        // Held before the card goes out, so an answer that comes at once finds it.
+                                        let held = runtime_bg.hold_approval(&call.call_id);
                                         let _ = tx
                                             .send((
                                                 my_gen,
@@ -2567,9 +2595,33 @@ impl AgentAdapter for DirectApiAdapter {
                                                 },
                                             ))
                                             .await;
-                                        match approval_callback.as_ref().map(|cb| cb(&invocation)) {
-                                            Some(ApprovalDecision::AllowOnce) => None,
-                                            Some(ApprovalDecision::AllowSession) => {
+                                        // The person's answer through the lane's approval card (`respond_approval`);
+                                        // a Stop meanwhile ends the turn with the call unrun.
+                                        let decision = tokio::select! {
+                                            answer = held => Some(answer.unwrap_or(ApprovalDecision::Cancelled)),
+                                            _ = &mut cancel_rx => None,
+                                        };
+                                        let Some(decision) = decision else {
+                                            runtime_bg.drop_approval(&call.call_id);
+                                            runtime_bg
+                                                .finish_turn(
+                                                    &tx,
+                                                    my_gen,
+                                                    AgentEvent::TurnFinished {
+                                                        turn_id: input.turn_id.clone(),
+                                                        reason: TurnFinishReason::Interrupted,
+                                                        resume_handle: Some(Box::new(
+                                                            runtime_bg.snapshot_resume_handle(),
+                                                        )),
+                                                    },
+                                                )
+                                                .await;
+                                            cancelled = true;
+                                            break;
+                                        };
+                                        match decision {
+                                            ApprovalDecision::AllowOnce => None,
+                                            ApprovalDecision::AllowSession => {
                                                 if runtime_bg
                                                     .allow_session_grants
                                                     .load(Ordering::SeqCst)
@@ -2590,7 +2642,7 @@ impl AgentAdapter for DirectApiAdapter {
                                                     ))
                                                 }
                                             }
-                                            Some(ApprovalDecision::Deny { reason }) => {
+                                            ApprovalDecision::Deny { reason } => {
                                                 Some(policy_denied_tool_result(
                                                     "ask",
                                                     "approval_denied",
@@ -2603,7 +2655,7 @@ impl AgentAdapter for DirectApiAdapter {
                                                     }),
                                                 ))
                                             }
-                                            Some(ApprovalDecision::Cancelled) => {
+                                            ApprovalDecision::Cancelled => {
                                                 Some(policy_denied_tool_result(
                                                     "ask",
                                                     "approval_cancelled",
@@ -2614,15 +2666,6 @@ impl AgentAdapter for DirectApiAdapter {
                                                     ),
                                                 ))
                                             }
-                                            None => Some(policy_denied_tool_result(
-                                                "ask",
-                                                "approval_required",
-                                                &call.name,
-                                                format!(
-                                                    "Tool `{}` requires explicit approval under Ask policy; refusing unapproved execution",
-                                                    call.name
-                                                ),
-                                            )),
                                         }
                                     }
                                 }
@@ -2785,6 +2828,42 @@ impl AgentAdapter for DirectApiAdapter {
         Box::pin(async move {
             let runtime = runtime?;
             let _ = runtime.cancel_active_turn();
+            Ok(())
+        })
+    }
+
+    /// Ask mode holds a tool call until the person answers its card (`respond_approval`).
+    fn answers_approvals(&self) -> bool {
+        true
+    }
+
+    fn offers_session_approval(&self, session_id: &str, request_id: &str) -> bool {
+        // Sessions are keyed by instance: the newest one of this session id is the live one.
+        self.sessions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .iter()
+            .filter(|(_, runtime)| runtime.spec.session_id == session_id)
+            .max_by_key(|(instance, _)| **instance)
+            .is_some_and(|(_, runtime)| {
+                runtime.allow_session_grants.load(Ordering::SeqCst)
+                    && runtime.current_approval_mode() != ApprovalMode::ReadOnly
+                    && runtime.holds_approval(request_id)
+            })
+    }
+
+    fn respond_approval<'a>(
+        &'a self,
+        session: &'a AgentSession,
+        request_id: &'a str,
+        decision: ApprovalDecision,
+    ) -> BoxFuture<'a, Result<(), AgentError>> {
+        // A session that is gone has no turn left to run the call.
+        let runtime = self.lookup_session(session.instance_id()).ok();
+        Box::pin(async move {
+            if let Some(runtime) = runtime {
+                runtime.answer_approval(request_id, decision);
+            }
             Ok(())
         })
     }
@@ -4145,7 +4224,8 @@ pub(crate) mod tests {
             .count();
         assert_eq!(denied_count, 2);
 
-        // 2. Ask without an approval callback must emit ApprovalRequested and fail closed.
+        // 2. Ask holds each call until the person answers its card: the write allowed once runs, the denied
+        // command does not.
         let transport_ask = Arc::new(ScriptedSseTransport::new(vec![mutating_round, done_round]));
         let adapter_ask = DirectApiAdapter::new(DirectApiProvider::Anthropic, executor)
             .with_api_key("sk-ant-policy-test")
@@ -4163,37 +4243,109 @@ pub(crate) mod tests {
             .await
             .unwrap();
 
+        assert!(adapter_ask.answers_approvals());
         let mut ask_events = Vec::new();
         while let Some(ev) = ask_rx.recv().await {
             let done = matches!(ev, AgentEvent::TurnFinished { .. });
+            if let AgentEvent::ApprovalRequested {
+                request_id,
+                tool_name,
+                ..
+            } = &ev
+            {
+                assert!(adapter_ask.offers_session_approval("tab-ask", request_id));
+                let decision = if tool_name.as_deref() == Some("write_file") {
+                    assert!(
+                        !target_file.exists(),
+                        "Ask must NOT run write_file before its answer"
+                    );
+                    ApprovalDecision::AllowOnce
+                } else {
+                    ApprovalDecision::Deny { reason: None }
+                };
+                adapter_ask
+                    .respond_approval(&ask_session, request_id, decision)
+                    .await
+                    .unwrap();
+            }
             ask_events.push(ev);
             if done {
                 break;
             }
         }
-        assert!(
-            !target_file.exists(),
-            "Ask must NOT auto-execute write_file"
-        );
+        assert_eq!(std::fs::read_to_string(&target_file).unwrap(), "owned");
         let approval_req_count = ask_events
             .iter()
             .filter(|ev| matches!(ev, AgentEvent::ApprovalRequested { .. }))
             .count();
         assert_eq!(approval_req_count, 2);
-        let ask_denied_count = ask_events
+        let ask_denied = ask_events
             .iter()
-            .filter(|ev| {
-                matches!(
-                    ev,
-                    AgentEvent::ToolCallFinished {
-                        is_error: true,
-                        output: Some(out),
-                        ..
-                    } if out.contains("approval_required")
-                )
+            .filter_map(|ev| match ev {
+                AgentEvent::ToolCallFinished {
+                    is_error: true,
+                    output: Some(out),
+                    name,
+                    ..
+                } if out.contains("approval_denied") => name.clone(),
+                _ => None,
             })
-            .count();
-        assert_eq!(ask_denied_count, 2);
+            .collect::<Vec<_>>();
+        assert_eq!(ask_denied, vec!["run_command".to_owned()]);
+    }
+
+    #[tokio::test]
+    async fn a_stop_while_an_ask_call_waits_ends_the_turn_with_the_call_unrun() {
+        let ws = tempfile::tempdir().unwrap();
+        let target_file = ws.path().join("held.txt");
+        let round = concat!(
+            "event: message_start\n",
+            "data: {\"type\":\"message_start\",\"message\":{\"id\":\"m_h1\",\"model\":\"claude-sonnet-4-6\",\"usage\":{\"input_tokens\":10}}}\n\n",
+            "event: content_block_start\n",
+            "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"tu_h1\",\"name\":\"write_file\"}}\n\n",
+            "event: content_block_delta\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"path\\\":\\\"held.txt\\\",\\\"content\\\":\\\"x\\\"}\"}}\n\n",
+            "event: message_delta\n",
+            "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"},\"usage\":{\"output_tokens\":5}}\n\n",
+            "event: message_stop\n",
+            "data: {\"type\":\"message_stop\"}\n\n",
+        )
+        .to_owned();
+        let adapter = DirectApiAdapter::new(
+            DirectApiProvider::Anthropic,
+            Arc::new(LocalToolExecutor::with_root(ws.path())),
+        )
+        .with_api_key("sk-ant-held")
+        .with_transport(Arc::new(ScriptedSseTransport::new(vec![round])));
+        let mut spec = SessionSpec::new("tab-held", ws.path());
+        spec.approval_mode = ApprovalMode::Ask;
+        let mut session = adapter.start(spec).await.unwrap();
+        let mut rx = session.take_events().unwrap();
+        adapter
+            .send_turn(&session, TurnInput::text("Write it"))
+            .await
+            .unwrap();
+        let mut held = None;
+        while let Some(ev) = rx.recv().await {
+            match ev {
+                AgentEvent::ApprovalRequested { request_id, .. } => {
+                    held = Some(request_id);
+                    adapter.interrupt(&session).await.unwrap();
+                }
+                AgentEvent::TurnFinished { reason, .. } => {
+                    assert_eq!(reason, TurnFinishReason::Interrupted);
+                    break;
+                }
+                _ => {}
+            }
+        }
+        let held = held.expect("the call asked for approval");
+        // A late answer to a call the stopped turn dropped runs nothing.
+        adapter
+            .respond_approval(&session, &held, ApprovalDecision::AllowOnce)
+            .await
+            .unwrap();
+        assert!(!target_file.exists());
     }
 
     #[tokio::test]

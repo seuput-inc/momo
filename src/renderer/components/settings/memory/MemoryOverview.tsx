@@ -4,6 +4,7 @@
  * are always on (29 Oct 2026): there is no switch.
  */
 import { FolderOpen, KeyRound, RefreshCw, SquareTerminal } from "lucide-react";
+import type { ReactNode } from "react";
 import type {
 	AiMemoryOverview,
 	AiMemoryPhase,
@@ -165,15 +166,14 @@ export function MemoryOverview({
 					{counts && (
 						<SettingsRow
 							compactControl
-							control={
-								<span className="text-sc-sm text-(--sc-text-secondary)" data-memory-counts>
-									{t("memory.overview.counts.value", {
-										pages: counts.pages,
-										sessions: counts.sessions,
-										observations: counts.observations,
-									})}
-								</span>
-							}
+							control={valueText(
+								"data-memory-counts",
+								t("memory.overview.counts.value", {
+									pages: counts.pages,
+									sessions: counts.sessions,
+									observations: counts.observations,
+								}),
+							)}
 							id="setting-aiMemory-counts"
 							label={t("memory.overview.counts")}
 							tipOnly
@@ -181,11 +181,7 @@ export function MemoryOverview({
 					)}
 					<SettingsRow
 						compactControl
-						control={
-							<span className="text-sc-sm text-(--sc-text-secondary)" data-memory-last>
-								{lastCaptureText}
-							</span>
-						}
+						control={valueText("data-memory-last", lastCaptureText)}
 						description={activityTip}
 						id="setting-aiMemory-last"
 						label={t("memory.overview.last")}
@@ -193,11 +189,10 @@ export function MemoryOverview({
 					/>
 					<SettingsRow
 						compactControl
-						control={
-							<span className="text-sc-sm text-(--sc-text-secondary)" data-memory-disk>
-								{stats ? formatBytes(stats.diskBytes) : t("memory.overview.unknown")}
-							</span>
-						}
+						control={valueText(
+							"data-memory-disk",
+							stats ? formatBytes(stats.diskBytes) : t("memory.overview.unknown"),
+						)}
 						id="setting-aiMemory-disk"
 						label={t("memory.overview.disk")}
 						tipOnly
@@ -320,6 +315,15 @@ export function MemoryOverview({
 				label={t("memory.overview.privacy")}
 			/>
 		</>
+	);
+}
+
+/** A read-only row value; `attr` is the data attribute the row's tests and styles read. */
+function valueText(attr: string, text: ReactNode) {
+	return (
+		<span className="text-sc-sm text-(--sc-text-secondary)" {...{ [attr]: true }}>
+			{text}
+		</span>
 	);
 }
 

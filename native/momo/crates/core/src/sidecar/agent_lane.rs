@@ -102,6 +102,15 @@ struct OpenApproval {
     kind: crate::agent::ApprovalKind,
 }
 
+/// One A2UI interactive marker form open in the tab, waiting for the person to press a button or skip.
+struct OpenA2uiForm {
+    seq: u64,
+    req_id: String,
+    generation: u64,
+    inbox: mpsc::UnboundedSender<super::lane::Msg>,
+    reply: Option<tokio::sync::oneshot::Sender<Result<(), Fault>>>,
+}
+
 /// A Direct API account's endpoint when it has a custom base URL (the adapter finds the key by the account).
 fn account_api_config(backend: BackendId, base_url: Option<String>) -> Option<DirectApiConfig> {
     let BackendId::DirectApi(provider) = backend else {
@@ -691,6 +700,67 @@ impl AgentTranscriptBridge {
         let mut ids: Vec<String> = self.running_tools.keys().cloned().collect();
         ids.sort_unstable();
         ids
+    }
+
+    /// Best live tool call for the running turn: (1) an actively executing tool (`running_tools`), (2) a tool whose
+    /// arguments are currently streaming in the open assistant step (`tool_calls`), or (3) the most recent tool call
+    /// completed earlier in this same turn (`turn_messages`). None before the turn calls any tool.
+    pub(super) fn live_tool_call(&self) -> Option<(String, Value)> {
+        if !self.running_tools.is_empty() {
+            for msg in self.turn_messages.iter().rev() {
+                let Some(blocks) = msg.get("content").and_then(Value::as_array) else {
+                    continue;
+                };
+                for block in blocks.iter().rev() {
+                    if block.get("type").and_then(Value::as_str) != Some("toolCall") {
+                        continue;
+                    }
+                    let Some(id) = block.get("id").and_then(Value::as_str) else {
+                        continue;
+                    };
+                    if let Some(args) = self.running_tools.get(id) {
+                        let name = block
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .filter(|n| !n.is_empty())
+                            .map(str::to_owned)
+                            .or_else(|| self.tool_names.get(id).cloned())
+                            .unwrap_or_default();
+                        if !name.is_empty() {
+                            return Some((name, args.clone()));
+                        }
+                    }
+                }
+            }
+            if let Some((id, args)) = self.running_tools.iter().next()
+                && let Some(name) = self.tool_names.get(id).filter(|n| !n.is_empty())
+            {
+                return Some((name.clone(), args.clone()));
+            }
+        }
+        if let Some(call) = self.tool_calls.iter().rev().find(|c| !c.name.is_empty()) {
+            return Some((call.name.clone(), call.finalized_arguments()));
+        }
+        for msg in self.turn_messages.iter().rev() {
+            let Some(blocks) = msg.get("content").and_then(Value::as_array) else {
+                continue;
+            };
+            for block in blocks.iter().rev() {
+                if block.get("type").and_then(Value::as_str) != Some("toolCall") {
+                    continue;
+                }
+                let Some(name) = block
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .filter(|n| !n.is_empty())
+                else {
+                    continue;
+                };
+                let args = block.get("arguments").cloned().unwrap_or(Value::Null);
+                return Some((name.to_owned(), args));
+            }
+        }
+        None
     }
 
     fn start_turn(&mut self, session_id: &str, turn_gen: u64, out: &mut Vec<Value>) {
@@ -1320,6 +1390,57 @@ impl AgentTranscriptBridge {
         }
         frames
     }
+
+    /// Whether `call_id` is an active (pending, declared, or running) tool call of the current turn.
+    pub(super) fn has_live_tool_call(&self, call_id: &str) -> bool {
+        self.running_tools.contains_key(call_id)
+            || self.declared_tools.contains_key(call_id)
+            || self.tool_calls.iter().any(|c| c.call_id == call_id)
+    }
+
+    /// Newest active A2UI tool call id in this turn (used to bind an MCP `momo_a2ui` call's marker
+    /// form to the backend's transcript `toolCallId`).
+    pub(super) fn active_a2ui_call_id(&self) -> Option<String> {
+        use crate::agentctl::service::a2ui::is_a2ui_tool_name;
+        for msg in self.turn_messages.iter().rev() {
+            let Some(blocks) = msg.get("content").and_then(Value::as_array) else {
+                continue;
+            };
+            for block in blocks.iter().rev() {
+                if block.get("type").and_then(Value::as_str) != Some("toolCall") {
+                    continue;
+                }
+                let Some(id) = block.get("id").and_then(Value::as_str) else {
+                    continue;
+                };
+                let Some(name) = block.get("name").and_then(Value::as_str) else {
+                    continue;
+                };
+                if is_a2ui_tool_name(name)
+                    && (self.running_tools.contains_key(id) || self.declared_tools.contains_key(id))
+                {
+                    return Some(id.to_owned());
+                }
+            }
+        }
+        if let Some(call) = self
+            .tool_calls
+            .iter()
+            .rev()
+            .find(|c| is_a2ui_tool_name(&c.name))
+        {
+            return Some(call.call_id.clone());
+        }
+        self.running_tools
+            .keys()
+            .chain(self.declared_tools.keys())
+            .find(|id| {
+                self.tool_names
+                    .get(id.as_str())
+                    .is_some_and(|name| is_a2ui_tool_name(name))
+            })
+            .cloned()
+    }
 }
 
 /// The frames an open chat hears when a non-omp backend's compaction starts or ends: the pair omp sends for its own
@@ -1611,6 +1732,43 @@ impl TurnGenState {
 const WORKER_CONTRACT_KEY: &str = "workerContract";
 const PENDING: &str = "pending";
 
+/// The person's own sections of a non-OMP chat's standing instructions: what omp's bridge puts in every system prompt
+/// for Settings › General's conversation language and profile, rendered by main from the same words
+/// (`replyLanguageInstruction`, `userProfileInstruction`). Each is a whole section or absent (off, unset, English).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct PersonSections {
+    pub reply_language: Option<String>,
+    pub user_profile: Option<String>,
+}
+
+impl PersonSections {
+    /// Longer than any section main renders; a bigger value is not one.
+    const MAX_SECTION: usize = 4096;
+
+    fn section(value: Option<&Value>, key: &str) -> Result<Option<String>, Fault> {
+        match value {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(text)) if text.trim().is_empty() => Ok(None),
+            Some(Value::String(text)) if text.len() <= Self::MAX_SECTION => Ok(Some(text.clone())),
+            Some(_) => Err(Fault::new(
+                "invalid_params",
+                format!(
+                    "`{key}` needs a section of at most {} bytes, or null",
+                    Self::MAX_SECTION
+                ),
+            )),
+        }
+    }
+
+    /// `{replyLanguage, userProfile}` of `sidecar.open` or `standing_sections_set`.
+    pub(super) fn from_command(value: &Value) -> Result<Self, Fault> {
+        Ok(Self {
+            reply_language: Self::section(value.get("replyLanguage"), "replyLanguage")?,
+            user_profile: Self::section(value.get("userProfile"), "userProfile")?,
+        })
+    }
+}
+
 /// Per-lane multi-backend state held alongside the legacy OMP fields.
 pub(super) struct AgentBackend {
     mail_notes: Vec<crate::agent::journal::SessionMail>,
@@ -1642,10 +1800,16 @@ pub(super) struct AgentBackend {
     pub agent_dir: Option<PathBuf>,
     /// Momo's `prefs.json`, where `tools.approvalMode` of non-OMP tabs persists (`paths::APPROVAL_MODE_PREF`).
     pub approval_prefs: Option<PathBuf>,
+    /// Settings › General's conversation language and profile as main renders them for omp's bridge
+    /// (`<reply-language>`, `<user-profile>`): at the lane's open and again on change (`standing_sections_set`).
+    pub person_sections: PersonSections,
     /// Approval cards open for the active session, by card id: the backend holds each action
     /// until the person's answer reaches it (`answer_approval`) or the card is withdrawn and the
     /// action declined (`withdraw_approvals`).
     approvals: HashMap<String, OpenApproval>,
+    /// Interactive A2UI marker forms open for the active session, by card id: `momo_a2ui` waits on
+    /// the deferred `agent_control_a2ui_form` RPC until the person clicks a button, skips, or stops.
+    a2ui_forms: HashMap<String, OpenA2uiForm>,
     /// Shared monotonic per-turn lifecycle state so delayed completions from an earlier turn never
     /// terminate a newly started turn (including `steer` -> `send_turn` fallbacks).
     turn_state: Arc<StdMutex<TurnGenState>>,
@@ -1676,6 +1840,8 @@ pub(super) struct AgentBackend {
     pub(super) thinking_configured: Option<String>,
     pub(super) thinking_level: Option<String>,
     pub(super) judge: super::thinking::Judge,
+    /// Other sessions' messages (`agent_control_aside`) waiting for the running turn to end ([`super::aside`]).
+    pub(super) asides: super::aside::Asides,
     promoting: HashMap<u64, QueuedPrompt>,
     /// The resume handle changed under a speed change and the pool has not heard it yet ([`Self::take_changed_handle`]).
     handle_changed: bool,
@@ -1743,6 +1909,7 @@ impl AgentBackend {
             isolated_env: BTreeMap::new(),
             direct_api,
             judge: Default::default(),
+            asides: Default::default(),
             promoting: HashMap::new(),
             thinking_level: resume_handle
                 .as_ref()
@@ -1767,7 +1934,9 @@ impl AgentBackend {
             approval_policy_shared: Arc::new(StdMutex::new((ApprovalMode::Ask, true))),
             agent_dir: None,
             approval_prefs: None,
+            person_sections: PersonSections::default(),
             approvals: HashMap::new(),
+            a2ui_forms: HashMap::new(),
             turn_state: Arc::new(StdMutex::new(TurnGenState::default())),
             start_epoch: Arc::new(crate::control::session::Epoch::new(0)),
             start_gate: Arc::new(AsyncMutex::new(())),
@@ -2337,18 +2506,65 @@ impl AgentBackend {
     }
 
     /// Builds a structured `ModelInfo` JSON object for `get_state` / `set_model` responses.
+    /// Falls back to the runtime model reported by `TurnStarted` when no explicit model was pre-selected on the lane
+    /// (provider CLIs that pick their own default model at turn start).
     pub(super) fn structured_model_info(&self) -> Option<Value> {
         let model_id = self
             .model
             .as_deref()
             .map(str::trim)
-            .filter(|m| !m.is_empty())?;
+            .filter(|m| !m.is_empty())
+            .or_else(|| {
+                self.transcript
+                    .model
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|m| !m.is_empty())
+            })?;
         Some(self.structured_model_info_for(
             self.account_id.as_deref(),
             self.backend,
             model_id,
             self.sub_provider.as_deref(),
         ))
+    }
+
+    /// Authoritative live snapshot of this non-OMP lane for `botHome` / `itemsLive` (#140).
+    pub(super) fn live_snapshot(&self) -> super::LaneLiveSnapshot {
+        use crate::agent::turn_state::TurnPhase;
+        let model = self.structured_model_info().and_then(|info| {
+            let id = info.get("id").and_then(Value::as_str).filter(|s| !s.is_empty())?;
+            let provider = info
+                .get("provider")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty());
+            Some(provider.map_or_else(|| id.to_owned(), |p| format!("{p}/{id}")))
+        });
+        let phase = match self.turn_observer.phase() {
+            TurnPhase::Idle | TurnPhase::Error | TurnPhase::Aborted => {
+                if self.turn_observer.is_compacting() {
+                    Some("compacting".to_owned())
+                } else if self.is_streaming() {
+                    Some("thinking".to_owned())
+                } else {
+                    None
+                }
+            }
+            active => serde_json::to_value(active)
+                .ok()
+                .and_then(|v| v.as_str().map(str::to_owned)),
+        };
+        let tool = if self.is_streaming() || self.turn_observer.turn_active() {
+            self.transcript.live_tool_call()
+        } else {
+            None
+        };
+        super::LaneLiveSnapshot {
+            tool,
+            phase,
+            model,
+            non_omp: true,
+        }
     }
 
     fn structured_model_info_for(
@@ -2466,6 +2682,7 @@ impl AgentBackend {
     fn follow_turn(&mut self, turn_gen: u64, turn_id: Option<String>) -> Vec<Value> {
         let was_compacting = self.turn_observer.begin_turn(Some(turn_gen), turn_id);
         let mut frames = self.withdraw_approvals();
+        frames.extend(self.withdraw_a2ui_forms());
         if was_compacting {
             frames.extend(compaction_frames(Some(CompactionChange::Ended {
                 confirmed: false,
@@ -2639,6 +2856,7 @@ impl AgentBackend {
             AgentEvent::TurnFinished { .. } => {
                 // The turn is over: whatever it still asked can no longer run.
                 let mut frames = self.withdraw_approvals();
+                frames.extend(self.withdraw_a2ui_forms());
                 frames.extend(self.transcript.translate(
                     self.backend,
                     event,
@@ -2825,6 +3043,125 @@ impl AgentBackend {
         frames
     }
 
+    /// Opens an interactive A2UI marker form (`extension_ui_request { method: "form" }`) and parks
+    /// the calling `agent_control_a2ui_form` RPC until the person answers, skips, or the turn ends.
+    #[allow(clippy::too_many_arguments)]
+    fn open_a2ui_form(
+        &mut self,
+        tab: &str,
+        parsed: &Value,
+        seq: u64,
+        req_id: String,
+        generation: u64,
+        inbox: mpsc::UnboundedSender<super::lane::Msg>,
+        reply: Option<tokio::sync::oneshot::Sender<Result<(), Fault>>>,
+    ) -> DispatchOutcome {
+        if self.autopilot.as_ref().is_some_and(|ap| ap.is_live()) {
+            return DispatchOutcome::Immediate(json!({
+                "id": req_id,
+                "type": "response",
+                "command": "agent_control_a2ui_form",
+                "success": true,
+                "data": { "unanswerable": "autopilot" },
+            }));
+        }
+        let card_id = next_card_id(tab);
+        let requested_id = parsed
+            .get("toolCallId")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty());
+        let first_surface = parsed
+            .get("surfaceIds")
+            .and_then(Value::as_array)
+            .and_then(|arr| arr.first())
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty());
+        let marker_id = match requested_id {
+            Some(cid) if self.transcript.has_live_tool_call(cid) => cid.to_owned(),
+            _ => self
+                .transcript
+                .active_a2ui_call_id()
+                .or_else(|| first_surface.map(crate::agentctl::service::a2ui::a2ui_surface_marker))
+                .or_else(|| requested_id.map(str::to_owned))
+                .unwrap_or_else(|| card_id.clone()),
+        };
+        let frame = json!({
+            "type": "extension_ui_request",
+            "id": card_id,
+            "method": "form",
+            "html": crate::agentctl::service::a2ui::a2ui_marker_form(&marker_id),
+        });
+        self.a2ui_forms.insert(
+            card_id,
+            OpenA2uiForm {
+                seq,
+                req_id,
+                generation,
+                inbox,
+                reply,
+            },
+        );
+        self.outbox.push(frame);
+        DispatchOutcome::Deferred
+    }
+
+    /// Delivers an `extension_ui_response` to a pending A2UI marker form, resolving its deferred RPC.
+    pub(super) fn answer_a2ui_form(&mut self, frame: &Value) -> bool {
+        let Some(form) = frame["id"]
+            .as_str()
+            .and_then(|id| self.a2ui_forms.remove(id))
+        else {
+            return false;
+        };
+        let data = if frame.get("cancelled").and_then(Value::as_bool) == Some(true) {
+            json!({ "cancelled": true })
+        } else if let Some(d) = frame.get("data") {
+            json!({ "data": d })
+        } else {
+            json!({ "cancelled": true })
+        };
+        let _ = form.inbox.send(super::lane::Msg::AgentCommandDone {
+            generation: form.generation,
+            seq: form.seq,
+            reply: form.reply,
+            result: Ok(json!({
+                "id": form.req_id,
+                "type": "response",
+                "command": "agent_control_a2ui_form",
+                "success": true,
+                "data": data,
+            })),
+        });
+        true
+    }
+
+    /// Closes every open A2UI marker form (Stop, turn end, sleep, close) and wakes any waiting
+    /// `momo_a2ui` call with `{ aborted: true }`.
+    pub(super) fn withdraw_a2ui_forms(&mut self) -> Vec<Value> {
+        let mut frames = Vec::new();
+        for (card_id, form) in self.a2ui_forms.drain() {
+            frames.push(json!({
+                "type": "extension_ui_request",
+                "id": format!("withdrawn:{card_id}"),
+                "method": "cancel",
+                "targetId": card_id,
+            }));
+            let _ = form.inbox.send(super::lane::Msg::AgentCommandDone {
+                generation: form.generation,
+                seq: form.seq,
+                reply: form.reply,
+                result: Ok(json!({
+                    "id": form.req_id,
+                    "type": "response",
+                    "command": "agent_control_a2ui_form",
+                    "success": true,
+                    "data": { "aborted": true },
+                })),
+            });
+        }
+        frames
+    }
+
     fn take_approvals(&mut self) -> (Vec<Value>, Vec<(String, ApprovalDecision)>) {
         let mut frames = Vec::new();
         let mut denials = Vec::new();
@@ -2958,6 +3295,7 @@ impl AgentBackend {
             && self.approvals.is_empty()
             && self.promoting.is_empty()
             && self.judge.queue.is_empty()
+            && self.asides.is_empty()
             && !self.judge.waiting()
             && !self.judge.booting
     }
@@ -3094,7 +3432,12 @@ impl AgentBackend {
 
         if matches!(
             command,
-            "prompt" | "steer" | "follow_up" | "agent_control_item_mail" | "agent_control_mail"
+            "prompt"
+                | "steer"
+                | "follow_up"
+                | "agent_control_item_mail"
+                | "agent_control_mail"
+                | "agent_control_aside"
         ) && crate::agentctl::service::revoked_native_session(
             tab,
             self.resume_handle.as_ref().map(|h| h.native_id.as_str()),
@@ -3105,7 +3448,9 @@ impl AgentBackend {
             ));
         }
         match command {
-            "get_queue" | "queue_remove" | "queue_clear" => self.queue_command(parsed, &req_id),
+            "get_queue" | "queue_remove" | "queue_clear" | "queue_edit" | "dequeue" => {
+                self.queue_command(parsed, &req_id)
+            }
             "queue_move" => {
                 if parsed["toLane"] != "steering" {
                     return Err(Fault::new(
@@ -3220,6 +3565,9 @@ impl AgentBackend {
                 // calls that have not started yet as waiting, not running (`RpcSessionState.runningToolCallIds`).
                 if self.is_streaming() {
                     data["runningToolCallIds"] = json!(self.transcript.running_tool_call_ids());
+                    if let Some((name, arguments)) = self.transcript.live_tool_call() {
+                        data["activeTool"] = json!({ "name": name, "arguments": arguments });
+                    }
                 }
                 Ok(DispatchOutcome::Immediate(json!({
                     "id": req_id,
@@ -4170,10 +4518,15 @@ impl AgentBackend {
                 });
                 Ok(DispatchOutcome::Deferred)
             }
+            "agent_control_a2ui_form" => {
+                Ok(self.open_a2ui_form(tab, parsed, seq, req_id, generation, inbox, reply.take()))
+            }
             "extension_ui_response" => {
                 // An answer for a card this lane no longer holds (answered elsewhere, withdrawn)
                 // has nothing left to reach.
-                self.answer_approval(parsed);
+                if !self.answer_a2ui_form(parsed) {
+                    self.answer_approval(parsed);
+                }
                 Ok(DispatchOutcome::Immediate(json!({
                     "id": req_id,
                     "type": "response",
@@ -4192,6 +4545,8 @@ impl AgentBackend {
             )),
             "abort" | "abort_and_restore_queue" => {
                 self.stop_queued_mail(now_ms);
+                // Like omp's asides, ones still waiting go with the turn the person stopped: never a new turn after Stop.
+                self.asides.clear();
                 if let Some(goal) = self.goal.as_mut()
                     && goal.status == autopilot::GoalStatus::Active
                 {
@@ -4249,6 +4604,8 @@ impl AgentBackend {
                 // declined before the interrupt (a backend waiting on it would never end the turn) and its card closes.
                 let (cards, denials) = self.take_approvals();
                 self.outbox.extend(cards);
+                let a2ui_cancels = self.withdraw_a2ui_forms();
+                self.outbox.extend(a2ui_cancels);
                 self.turn_observer.request_cancel();
                 tokio::spawn(async move {
                     let guard = session.lock().await;
@@ -4372,6 +4729,70 @@ impl AgentBackend {
                     "success": true,
                     "data": { "scope": scope.map(|scope| scope.name()) },
                 })))
+            }
+            // `momo_session_send` to this tab while it works (omp: stock's aside, `agent_control.aside`). Idle, the message
+            // starts its turn at once; working, it waits without cutting the run and every waiting one goes in together
+            // as the next turn once this one ends (`Lane::start_next_prompt`). Either way the sender is answered now. A
+            // resend of a message already taken (its `requestId`, else its text with the request mark) runs nothing.
+            "agent_control_aside" => {
+                let message = parsed
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                if message.trim().is_empty() {
+                    return Err(Fault::new(
+                        "invalid_params",
+                        "agent_control_aside needs message",
+                    ));
+                }
+                if self.bot.is_some() && !super::bot_rules::takes_instructions(self.backend) {
+                    return Err(Fault::new(
+                        "unsupported_backend_command",
+                        super::bot_rules::refusal(crate::agent::backend_display_name(self.backend)),
+                    ));
+                }
+                // Pictures are checked before anything is kept, as a prompt's are.
+                parse_turn_attachments(parsed, self.backend)?;
+                let images = parsed
+                    .get("images")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                let key = super::aside::Asides::key(parsed);
+                let answer = |data: Value| {
+                    DispatchOutcome::Immediate(json!({
+                        "id": req_id,
+                        "type": "response",
+                        "command": "agent_control_aside",
+                        "success": true,
+                        "data": data,
+                    }))
+                };
+                if self.asides.seen(&key) {
+                    return Ok(answer(json!({ "duplicate": true })));
+                }
+                let working = self.active_turn_in_flight()
+                    || self.is_streaming()
+                    || self.start_in_flight
+                    || self.judge.booting
+                    || self.judge.admitted.is_some()
+                    || self.judge.waiting()
+                    || !self.judge.queue.is_empty()
+                    || !self.promoting.is_empty()
+                    || !self.asides.is_empty();
+                if working {
+                    self.asides.admit(key, message.to_owned(), images);
+                    return Ok(answer(json!({ "queued": self.asides.len() })));
+                }
+                let mut prompt = json!({ "type": "prompt", "id": req_id, "message": message });
+                if !images.is_empty() {
+                    prompt["images"] = Value::Array(images);
+                }
+                let outcome = self.dispatch_request(
+                    &prompt, tab, cwd, seq, generation, now_ms, inbox, reply, judge,
+                )?;
+                self.asides.delivered(key);
+                Ok(outcome)
             }
             // `momo open`: another session's agent opened this chat. omp's bridge journals it and registers the worker
             // contract (`agent_control.worker`); here the contract rides the instruction channel of each turn.
@@ -4596,6 +5017,15 @@ impl AgentBackend {
             "set_goal" => {
                 self.handle_set_goal(parsed, &req_id, tab, cwd, seq, generation, now_ms, inbox)
             }
+            "standing_sections_set" => {
+                self.person_sections = PersonSections::from_command(parsed)?;
+                Ok(DispatchOutcome::Immediate(json!({
+                    "id": req_id,
+                    "type": "response",
+                    "command": "standing_sections_set",
+                    "success": true,
+                })))
+            }
             "get_session_stats" => Ok(DispatchOutcome::Immediate(json!({
                 "id": req_id,
                 "type": "response",
@@ -4626,6 +5056,7 @@ impl AgentBackend {
             || self.judge.waiting()
             || self.judge.booting
             || !self.judge.queue.is_empty()
+            || !self.asides.is_empty()
         {
             return None;
         }
@@ -5267,6 +5698,15 @@ impl AgentBackend {
                 .as_deref()
                 .filter(|_| !self.is_omp() && super::bot_rules::takes_instructions(self.backend))
                 .map(super::browser_rules::current_section),
+            // omp's bridge adds these to its own system prompt (`modes/reply-language.ts`, `modes/user-profile.ts`).
+            self.person_sections
+                .reply_language
+                .clone()
+                .filter(|_| !self.is_omp() && super::bot_rules::takes_instructions(self.backend)),
+            self.person_sections
+                .user_profile
+                .clone()
+                .filter(|_| !self.is_omp() && super::bot_rules::takes_instructions(self.backend)),
             self.autopilot
                 .as_ref()
                 .filter(|_| super::bot_rules::takes_instructions(self.backend))
@@ -5286,6 +5726,7 @@ impl AgentBackend {
             || self.start_in_flight
             || !self.promoting.is_empty()
             || !self.judge.queue.is_empty()
+            || !self.asides.is_empty()
         {
             return Err(Fault::new(
                 "busy",
@@ -5377,6 +5818,7 @@ impl AgentBackend {
         self.promoting.clear();
         let had_queue = !self.judge.queue.is_empty();
         self.judge.queue.clear();
+        self.asides.clear();
         self.judge.booting = false;
         self.revoke_start();
         self.start_in_flight = false;
@@ -5389,6 +5831,7 @@ impl AgentBackend {
             state.superseded_turns = 0;
         }
         let (mut frames, denials) = self.take_approvals();
+        frames.extend(self.withdraw_a2ui_forms());
         if had_queue {
             frames.push(json!({"type":"queue_update","steering":[], "followUp":[]}));
         }
@@ -6844,6 +7287,80 @@ mod tests {
             )
             .expect("a worker is marked");
         assert!(matches!(marked, DispatchOutcome::Immediate(ref r) if r["success"] == true));
+    }
+
+    /// Settings › General's conversation language and profile reach a non-OMP chat's standing instructions as main
+    /// renders them (`standing_sections_set`), follow a change, and leave with it; omp's bridge adds its own.
+    #[test]
+    fn a_non_omp_chat_follows_the_reply_language_and_profile_sections() {
+        let command = |value: Value| {
+            let mut command = json!({ "type": "standing_sections_set" });
+            command
+                .as_object_mut()
+                .unwrap()
+                .extend(value.as_object().unwrap().clone());
+            command
+        };
+        let language =
+            "<reply-language>\nBy default, write your replies in Korean.\n</reply-language>";
+        let profile = "<user-profile>\nAddress the user as \"Jin\".\n</user-profile>";
+        for (backend, steered) in [
+            (
+                BackendId::ProviderCli(crate::agent::ProviderCliKind::ClaudeCode),
+                true,
+            ),
+            (
+                BackendId::ProviderCli(crate::agent::ProviderCliKind::Codex),
+                true,
+            ),
+            (
+                BackendId::ProviderCli(crate::agent::ProviderCliKind::Antigravity),
+                true,
+            ),
+            (BackendId::DirectApi(DirectApiProvider::Anthropic), true),
+            (BackendId::Omp, false),
+        ] {
+            let mut lane = AgentBackend::new(backend, None, None, None);
+            let (inbox, _rx) = mpsc::unbounded_channel();
+            let mut none = None;
+            let mut set = |lane: &mut AgentBackend, value: Value, seq: u64| {
+                lane.dispatch_command(
+                    &command(value).to_string(),
+                    "tab",
+                    "/repo",
+                    seq,
+                    1,
+                    0,
+                    inbox.clone(),
+                    &mut none,
+                )
+            };
+            assert!(matches!(
+                set(&mut lane, json!({ "replyLanguage": language, "userProfile": profile }), 1),
+                Ok(DispatchOutcome::Immediate(ref r)) if r["success"] == true
+            ));
+            let text = lane.standing_instructions().unwrap_or_default();
+            assert_eq!(text.contains(language), steered, "{backend:?}");
+            assert_eq!(text.contains(profile), steered, "{backend:?}");
+            // Off or unset: the section leaves with the next turn.
+            set(
+                &mut lane,
+                json!({ "replyLanguage": null, "userProfile": profile }),
+                2,
+            )
+            .unwrap();
+            let text = lane.standing_instructions().unwrap_or_default();
+            assert!(!text.contains("<reply-language>"), "{backend:?}");
+            assert_eq!(text.contains(profile), steered, "{backend:?}");
+            let refused =
+                set(&mut lane, json!({ "replyLanguage": 3 }), 3).expect_err("not a section");
+            assert_eq!(refused.code, "invalid_params");
+            assert_eq!(
+                lane.person_sections.user_profile.as_deref(),
+                Some(profile),
+                "a refusal keeps them"
+            );
+        }
     }
 
     /// A turn's end as the lane hears it (`Lane::on_agent_event`).
@@ -11634,5 +12151,343 @@ the task"
                 .any(|m| m.key == "momo-mail:deleted-1" || m.key == "momo-mail:closed-1"),
             "close receipts must not re-enter pending mail_notes"
         );
+    }
+
+    #[test]
+    fn a2ui_form_opens_marker_request_and_resolves_on_extension_ui_response_or_withdraw() {
+        let mut lane = AgentBackend::new(
+            BackendId::ProviderCli(crate::agent::ProviderCliKind::ClaudeCode),
+            Some("sonnet".into()),
+            None,
+            None,
+        );
+        // Simulate an in-flight MCP momo_a2ui tool call in the transcript so marker binds to its call id.
+        let _ = lane.transcript.translate(
+            BackendId::ProviderCli(crate::agent::ProviderCliKind::ClaudeCode),
+            &AgentEvent::ToolCallStarted {
+                call_id: "toolu_a2ui_1".to_owned(),
+                name: "mcp__momo__momo_a2ui".to_owned(),
+                arguments: Some(Box::new(json!({ "messages": [] }))),
+            },
+            1,
+            "s-a2ui",
+            1_000,
+        );
+        let (inbox_tx, mut inbox_rx) = mpsc::unbounded_channel();
+        let mut reply_slot = None;
+        let outcome = lane
+            .dispatch_request(
+                &json!({
+                    "id": "req-a2ui-1",
+                    "type": "agent_control_a2ui_form",
+                    "toolCallId": "random-mcp-uuid",
+                    "surfaceIds": ["deploy_confirm"],
+                }),
+                "tab-a2ui",
+                "/tmp",
+                10,
+                1,
+                1_001,
+                inbox_tx.clone(),
+                &mut reply_slot,
+                false,
+            )
+            .unwrap();
+        assert!(matches!(outcome, DispatchOutcome::Deferred));
+        let outbox = lane.take_outbox();
+        assert_eq!(outbox.len(), 1);
+        assert_eq!(outbox[0]["type"], "extension_ui_request");
+        assert_eq!(outbox[0]["method"], "form");
+        let card_id = outbox[0]["id"].as_str().unwrap().to_owned();
+        let html = outbox[0]["html"].as_str().unwrap();
+        assert!(
+            html.contains(r#"data-momo-a2ui="toolu_a2ui_1""#),
+            "marker should bind to active transcript tool call id, got: {html}"
+        );
+
+        // Answering with action JSON resolves the deferred RPC command.
+        let answer_json = r#"{"name":"deploy","surfaceId":"deploy_confirm","sourceComponentId":"ok","context":{"region":"eu"}}"#;
+        let answered = lane
+            .dispatch_request(
+                &json!({
+                    "type": "extension_ui_response",
+                    "id": card_id,
+                    "data": { "a2ui_answer": answer_json },
+                }),
+                "tab-a2ui",
+                "/tmp",
+                11,
+                1,
+                1_002,
+                inbox_tx.clone(),
+                &mut None,
+                false,
+            )
+            .unwrap();
+        assert!(matches!(answered, DispatchOutcome::Immediate(_)));
+        match inbox_rx.try_recv().unwrap() {
+            crate::sidecar::lane::Msg::AgentCommandDone { seq, result, .. } => {
+                assert_eq!(seq, 10);
+                let val = result.unwrap();
+                assert_eq!(val["command"], "agent_control_a2ui_form");
+                assert_eq!(val["data"]["data"]["a2ui_answer"], answer_json);
+            }
+            _ => panic!("unexpected inbox msg"),
+        }
+
+        // Opening a second form when no live tool call exists falls back to `surface:<id>` marker,
+        // and withdrawing it emits a `cancel` frame and wakes the RPC with `{ aborted: true }`.
+        let _ = lane.transcript.translate(
+            BackendId::ProviderCli(crate::agent::ProviderCliKind::ClaudeCode),
+            &AgentEvent::ToolCallFinished {
+                call_id: "toolu_a2ui_1".to_owned(),
+                name: Some("mcp__momo__momo_a2ui".to_owned()),
+                output: Some("ok".to_owned()),
+                is_error: false,
+            },
+            1,
+            "s-a2ui",
+            1_003,
+        );
+        let outcome2 = lane
+            .dispatch_request(
+                &json!({
+                    "id": "req-a2ui-2",
+                    "type": "agent_control_a2ui_form",
+                    "surfaceIds": ["fallback_surface"],
+                }),
+                "tab-a2ui",
+                "/tmp",
+                12,
+                1,
+                1_004,
+                inbox_tx.clone(),
+                &mut None,
+                false,
+            )
+            .unwrap();
+        assert!(matches!(outcome2, DispatchOutcome::Deferred));
+        let outbox2 = lane.take_outbox();
+        let card_id2 = outbox2[0]["id"].as_str().unwrap().to_owned();
+        assert!(
+            outbox2[0]["html"]
+                .as_str()
+                .unwrap()
+                .contains(r#"data-momo-a2ui="surface:fallback_surface""#)
+        );
+
+        let cancels = lane.withdraw_a2ui_forms();
+        assert_eq!(cancels.len(), 1);
+        assert_eq!(cancels[0]["method"], "cancel");
+        assert_eq!(cancels[0]["targetId"], card_id2);
+        match inbox_rx.try_recv().unwrap() {
+            crate::sidecar::lane::Msg::AgentCommandDone { seq, result, .. } => {
+                assert_eq!(seq, 12);
+                assert_eq!(result.unwrap()["data"]["aborted"], true);
+            }
+            _ => panic!("unexpected inbox msg"),
+        }
+    }
+
+    #[test]
+    fn a2ui_form_refuses_immediately_when_autopilot_is_live() {
+        let mut lane = AgentBackend::new(
+            BackendId::ProviderCli(crate::agent::ProviderCliKind::Codex),
+            Some("gpt-5".into()),
+            None,
+            None,
+        );
+        let armed = autopilot::NativeAutopilot::arm(
+            None,
+            &json!({
+                "role": "parent",
+                "root": "/tmp",
+                "run": "run-1",
+                "branch": "autopilot/test",
+                "baseBranch": "dev",
+            }),
+            1_000,
+            false,
+        )
+        .unwrap();
+        lane.autopilot = Some(armed);
+        let (inbox_tx, _inbox_rx) = mpsc::unbounded_channel();
+        let outcome = lane
+            .dispatch_request(
+                &json!({
+                    "id": "req-auto",
+                    "type": "agent_control_a2ui_form",
+                    "surfaceIds": ["confirm"],
+                }),
+                "tab-auto",
+                "/tmp",
+                20,
+                1,
+                1_001,
+                inbox_tx,
+                &mut None,
+                false,
+            )
+            .unwrap();
+        match outcome {
+            DispatchOutcome::Immediate(resp) => {
+                assert_eq!(resp["data"]["unanswerable"], "autopilot");
+            }
+            DispatchOutcome::Deferred => panic!("expected immediate unanswerable under autopilot"),
+        }
+        assert!(lane.take_outbox().is_empty());
+    }
+
+    #[test]
+    fn live_snapshot_and_get_state_track_model_phase_and_tools_across_non_omp_backends() {
+        use crate::agent::{DirectApiProvider, ProviderCliKind};
+
+        // 1) Claude Code with NO pre-selected model: CLI picks model at TurnStarted, streams thinking, then streams a
+        //    tool call's arguments BEFORE close_step, then runs it, then finishes and returns to thinking.
+        let mut claude = AgentBackend::new(
+            BackendId::ProviderCli(ProviderCliKind::ClaudeCode),
+            None,
+            None,
+            None,
+        );
+        claude.translate_current(
+            &AgentEvent::TurnStarted {
+                turn_id: Some("t1".into()),
+                model: Some("claude-opus-4-6".into()),
+                resume_handle: None,
+            },
+            "cc-1",
+            1_000,
+        );
+        claude.translate_current(
+            &AgentEvent::ThinkingDelta {
+                text: "Checking the diff".into(),
+                block_index: Some(0),
+            },
+            "cc-1",
+            1_010,
+        );
+        // Before any tool call closes, live_snapshot and get_state already expose model + thinking phase.
+        let snap_think = claude.live_snapshot();
+        assert_eq!(snap_think.phase.as_deref(), Some("thinking"));
+        assert_eq!(snap_think.tool, None);
+        assert!(
+            snap_think
+                .model
+                .as_deref()
+                .is_some_and(|m| m.ends_with("/claude-opus-4-6")),
+            "unexpected model: {:?}",
+            snap_think.model
+        );
+        assert!(snap_think.non_omp);
+
+        // Streaming tool call announced without arguments yet (before close_step / transcript history).
+        claude.translate_current(
+            &AgentEvent::ToolCallStarted {
+                call_id: "tu_1".into(),
+                name: "Bash".into(),
+                arguments: None,
+            },
+            "cc-1",
+            1_020,
+        );
+        claude.translate_current(
+            &AgentEvent::ToolCallDelta {
+                call_id: "tu_1".into(),
+                arguments_delta: Some(r#"{"command":"cargo test -p momo-core"}"#.into()),
+                output_delta: None,
+            },
+            "cc-1",
+            1_030,
+        );
+        let snap_stream = claude.live_snapshot();
+        assert_eq!(
+            snap_stream.tool,
+            Some(("Bash".into(), json!({"command": "cargo test -p momo-core"})))
+        );
+
+        // Tool finishes -> phase returns to thinking, while the turn's latest tool stays visible as recent step.
+        claude.translate_current(
+            &AgentEvent::ToolCallFinished {
+                call_id: "tu_1".into(),
+                name: Some("Bash".into()),
+                output: Some("ok".into()),
+                is_error: false,
+            },
+            "cc-1",
+            1_040,
+        );
+        let snap_after = claude.live_snapshot();
+        assert_eq!(snap_after.phase.as_deref(), Some("thinking"));
+        assert_eq!(
+            snap_after.tool,
+            Some(("Bash".into(), json!({"command": "cargo test -p momo-core"})))
+        );
+
+        // Turn finishes -> tool clears and phase leaves active states.
+        claude.translate_current(
+            &AgentEvent::TurnFinished {
+                turn_id: Some("t1".into()),
+                reason: TurnFinishReason::Completed,
+                resume_handle: None,
+            },
+            "cc-1",
+            1_050,
+        );
+        let snap_idle = claude.live_snapshot();
+        assert_eq!(snap_idle.tool, None);
+        assert_eq!(snap_idle.phase, None);
+
+        // 2) Antigravity, Codex, and Direct API each report active tool + phase + model accurately.
+        for (backend, model, tool_name, args) in [
+            (
+                BackendId::ProviderCli(ProviderCliKind::Antigravity),
+                "gemini-2.5-pro",
+                "read_file",
+                json!({"Path": "/repo/src/items_feed.rs"}),
+            ),
+            (
+                BackendId::ProviderCli(ProviderCliKind::Codex),
+                "gpt-5.4",
+                "shell",
+                json!({"command": ["bash", "-lc", "cargo check"]}),
+            ),
+            (
+                BackendId::DirectApi(DirectApiProvider::Anthropic),
+                "claude-sonnet-4-6",
+                "edit_file",
+                json!({"path": "/repo/src/state.rs"}),
+            ),
+        ] {
+            let mut lane = AgentBackend::new(backend, Some(model.into()), None, None);
+            lane.translate_current(
+                &AgentEvent::TurnStarted {
+                    turn_id: Some("t-run".into()),
+                    model: None,
+                    resume_handle: None,
+                },
+                "s-run",
+                2_000,
+            );
+            lane.translate_current(
+                &AgentEvent::ToolCallStarted {
+                    call_id: "c-1".into(),
+                    name: tool_name.into(),
+                    arguments: Some(Box::new(args.clone())),
+                },
+                "s-run",
+                2_010,
+            );
+            let snap = lane.live_snapshot();
+            assert_eq!(snap.phase.as_deref(), Some("tool_running"));
+            assert_eq!(snap.tool, Some((tool_name.into(), args)));
+            assert!(
+                snap.model
+                    .as_deref()
+                    .is_some_and(|m| m.ends_with(&format!("/{model}"))),
+                "expected {model} for {backend:?}, got {:?}",
+                snap.model
+            );
+        }
     }
 }

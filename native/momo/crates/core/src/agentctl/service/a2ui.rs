@@ -1,0 +1,2122 @@
+//! Native Rust A2UI v1.0 validator, tool schema, and marker-form helpers for non-OMP backends
+//! (Antigravity, Claude Code, Codex via `momo mcp`, and Direct API via `AgentControl::native_tools`).
+//!
+//! Mirrors `resources/gui-bridge/modes/a2ui-core.ts` and `a2ui-contracts.ts` (`docs/design/a2ui.md` §1, §4):
+//! - Catalog and schema metadata are embedded from `resources/gui-bridge/modes/a2ui-{catalog,schema}.json`
+//!   (single source of truth; zero drift with the OMP bridge and renderer).
+//! - Enforces every security & integrity cap: messages ≤ 256 KB, ≤ 200 components/surface, nesting depth ≤ 20,
+//!   dataModel ≤ 256 KB, `Image.url` must be a literal string (no `@path`/`@call`), no `Video`/`AudioPlayer`,
+//!   no `TextField.variant == "obscured"`, no `callRendererFunction`/`agentFunctionResponse`, UAX #31 component
+//!   ids and metadata extension names, prototype-pollution path blocking, `openUrl` http(s) check, exactly one
+//!   `root` per surface, every child reference resolves, no cycles, unique `surfaceId` per session, updates only
+//!   in the creating turn, and one call per assistant message.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::LazyLock;
+
+use icu_properties::CodePointSetData;
+use icu_properties::props::{XidContinue, XidStart};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+
+use crate::agent::ToolSchema;
+
+/// Tool name exposed on the Momo MCP server and Direct API (avoids colliding with OMP's bridge `a2ui`).
+pub const A2UI_MCP_TOOL: &str = "momo_a2ui";
+pub const A2UI_BRIDGE_TOOL: &str = "a2ui";
+pub const A2UI_CATALOG_ID: &str = "https://github.com/seuput-inc/momo/a2ui/v1";
+pub const A2UI_MARKER_ATTRIBUTE: &str = "data-momo-a2ui";
+pub const A2UI_ANSWER_FIELD: &str = "a2ui_answer";
+pub const A2UI_ANSWER_MAX_CHARS: usize = 65_536;
+pub const A2UI_SURFACE_MARKER_PREFIX: &str = "surface:";
+
+pub const MAX_MESSAGES_BYTES: usize = 256 * 1024;
+pub const MAX_COMPONENTS: usize = 200;
+pub const MAX_DEPTH: usize = 20;
+pub const MAX_DATA_MODEL_BYTES: usize = 256 * 1024;
+pub const MAX_ERRORS: usize = 8;
+
+const CATALOG_JSON: &str =
+    include_str!("../../../../../../../resources/gui-bridge/modes/a2ui-catalog.json");
+const SCHEMA_JSON: &str =
+    include_str!("../../../../../../../resources/gui-bridge/modes/a2ui-schema.json");
+
+const KINDS: [&str; 4] = [
+    "createSurface",
+    "updateComponents",
+    "updateDataModel",
+    "deleteSurface",
+];
+const V08_KINDS: [&str; 3] = ["surfaceUpdate", "beginRendering", "dataModelUpdate"];
+const UNSAFE_KEYS: [&str; 3] = ["__proto__", "constructor", "prototype"];
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct A2uiError {
+    pub code: String,
+    #[serde(rename = "surfaceId", skip_serializing_if = "Option::is_none")]
+    pub surface_id: Option<String>,
+    pub path: String,
+    pub message: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct PriorCall {
+    pub messages: Option<Value>,
+    pub ok: bool,
+    pub same_turn: bool,
+    pub sibling: bool,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct CheckResult {
+    pub errors: Vec<A2uiError>,
+    pub touched: Vec<String>,
+    pub interactive: bool,
+}
+
+#[derive(Clone, Debug)]
+struct RefPath {
+    path: Vec<String>,
+    list: bool,
+}
+
+#[derive(Clone, Debug)]
+struct ComponentMeta {
+    allowed_keys: HashSet<String>,
+    required_keys: Vec<String>,
+    enum_props: HashMap<String, Vec<String>>,
+    refs: Vec<RefPath>,
+    summary_line: String,
+}
+
+struct CatalogIndex {
+    component_names: Vec<String>,
+    components: HashMap<String, ComponentMeta>,
+    function_names: Vec<String>,
+    function_args: HashMap<String, HashSet<String>>,
+    description: String,
+}
+
+static CATALOG: LazyLock<CatalogIndex> = LazyLock::new(build_catalog_index);
+
+fn resolve_node<'a>(defs: &'a Map<String, Value>, node: &'a Value) -> &'a Value {
+    let mut cur = node;
+    let mut guard = 0;
+    while guard < 16 {
+        guard += 1;
+        let Some(ref_str) = cur.get("$ref").and_then(Value::as_str) else {
+            return cur;
+        };
+        let Some(name) = ref_str.strip_prefix("#/$defs/") else {
+            return cur;
+        };
+        let Some(target) = defs.get(name) else {
+            return cur;
+        };
+        cur = target;
+    }
+    cur
+}
+
+fn collect_declared_keys(defs: &Map<String, Value>, node: &Value, into: &mut HashSet<String>) {
+    let target = resolve_node(defs, node);
+    if let Some(props) = target.get("properties").and_then(Value::as_object) {
+        for key in props.keys() {
+            into.insert(key.clone());
+        }
+    }
+    if let Some(parts) = target.get("allOf").and_then(Value::as_array) {
+        for part in parts {
+            collect_declared_keys(defs, part, into);
+        }
+    }
+}
+
+fn collect_required_and_enums(
+    defs: &Map<String, Value>,
+    node: &Value,
+    required: &mut BTreeSet<String>,
+    enums: &mut HashMap<String, Vec<String>>,
+) {
+    let target = resolve_node(defs, node);
+    if let Some(req) = target.get("required").and_then(Value::as_array) {
+        for item in req {
+            if let Some(name) = item.as_str() {
+                required.insert(name.to_owned());
+            }
+        }
+    }
+    if let Some(props) = target.get("properties").and_then(Value::as_object) {
+        for (key, prop) in props {
+            let resolved = resolve_node(defs, prop);
+            if let Some(values) = resolved.get("enum").and_then(Value::as_array) {
+                let list: Vec<String> = values
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect();
+                if !list.is_empty() {
+                    enums.insert(key.clone(), list);
+                }
+            }
+        }
+    }
+    if let Some(parts) = target.get("allOf").and_then(Value::as_array) {
+        for part in parts {
+            collect_required_and_enums(defs, part, required, enums);
+        }
+    }
+}
+
+fn collect_ref_paths(node: &Value, path: &mut Vec<String>, out: &mut Vec<RefPath>) {
+    let Some(obj) = node.as_object() else {
+        return;
+    };
+    if let Some(r) = obj.get("$ref").and_then(Value::as_str) {
+        if r == "#/$defs/ComponentId" || r == "#/$defs/Child" {
+            out.push(RefPath {
+                path: path.clone(),
+                list: false,
+            });
+        } else if r == "#/$defs/ChildList" {
+            out.push(RefPath {
+                path: path.clone(),
+                list: true,
+            });
+        }
+    }
+    if let Some(props) = obj.get("properties").and_then(Value::as_object) {
+        for (key, child) in props {
+            path.push(key.clone());
+            collect_ref_paths(child, path, out);
+            path.pop();
+        }
+    }
+    if let Some(parts) = obj.get("allOf").and_then(Value::as_array) {
+        for part in parts {
+            collect_ref_paths(part, path, out);
+        }
+    }
+    if let Some(items) = obj.get("items") {
+        path.push("*".to_owned());
+        collect_ref_paths(items, path, out);
+        path.pop();
+    }
+}
+
+fn build_component_line(defs: &Map<String, Value>, name: &str) -> String {
+    let key = format!("catalog_component_{name}");
+    let Some(raw) = defs.get(&key) else {
+        return format!("{name}()");
+    };
+    let def = resolve_node(defs, raw);
+    let mut parts = vec![def];
+    if let Some(all_of) = def.get("allOf").and_then(Value::as_array) {
+        for part in all_of {
+            parts.push(resolve_node(defs, part));
+        }
+    }
+    let mut required = HashSet::new();
+    for part in &parts {
+        if let Some(req) = part.get("required").and_then(Value::as_array) {
+            for item in req {
+                if let Some(s) = item.as_str() {
+                    required.insert(s.to_owned());
+                }
+            }
+        }
+    }
+    let mut props = Vec::new();
+    for part in &parts {
+        if let Some(map) = part.get("properties").and_then(Value::as_object) {
+            for (prop_key, prop_val) in map {
+                if prop_key == "component" || prop_key == "weight" {
+                    continue;
+                }
+                let enum_suffix = prop_val
+                    .get("enum")
+                    .and_then(Value::as_array)
+                    .map(|vals| {
+                        let joined = vals
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .collect::<Vec<_>>()
+                            .join("|");
+                        if joined.is_empty() {
+                            String::new()
+                        } else {
+                            format!(": {joined}")
+                        }
+                    })
+                    .unwrap_or_default();
+                let star = if required.contains(prop_key) { "*" } else { "" };
+                props.push(format!("{prop_key}{star}{enum_suffix}"));
+            }
+        }
+    }
+    format!("{name}({})", props.join(", "))
+}
+
+fn build_catalog_index() -> CatalogIndex {
+    let catalog: Value = serde_json::from_str(CATALOG_JSON).expect("a2ui-catalog.json is valid");
+    let schema: Value = serde_json::from_str(SCHEMA_JSON).expect("a2ui-schema.json is valid");
+    let defs = schema
+        .get("$defs")
+        .and_then(Value::as_object)
+        .expect("a2ui-schema.json has $defs");
+
+    let mut common_keys = HashSet::new();
+    if let Some(common) = defs.get("ComponentCommon") {
+        collect_declared_keys(defs, common, &mut common_keys);
+    }
+
+    let mut component_names = Vec::new();
+    let mut components = HashMap::new();
+    if let Some(cat_components) = catalog.get("components").and_then(Value::as_object) {
+        for name in cat_components.keys() {
+            component_names.push(name.clone());
+            let mut allowed_keys = common_keys.clone();
+            let mut required_set = BTreeSet::new();
+            let mut enum_props = HashMap::new();
+            let mut refs = Vec::new();
+            if let Some(def) = defs.get(&format!("catalog_component_{name}")) {
+                collect_declared_keys(defs, def, &mut allowed_keys);
+                collect_required_and_enums(defs, def, &mut required_set, &mut enum_props);
+                let mut path = Vec::new();
+                collect_ref_paths(def, &mut path, &mut refs);
+                refs.retain(|r| r.path.first().map(String::as_str) != Some("id"));
+            }
+            let summary_line = build_component_line(defs, name);
+            components.insert(
+                name.clone(),
+                ComponentMeta {
+                    allowed_keys,
+                    required_keys: required_set.into_iter().collect(),
+                    enum_props,
+                    refs,
+                    summary_line,
+                },
+            );
+        }
+    }
+
+    let mut function_names = Vec::new();
+    let mut function_args = HashMap::new();
+    if let Some(cat_functions) = catalog.get("functions").and_then(Value::as_object) {
+        for (name, def) in cat_functions {
+            function_names.push(name.clone());
+            let mut args = HashSet::new();
+            if let Some(args_node) = def.get("properties").and_then(|p| p.get("args")) {
+                collect_declared_keys(defs, args_node, &mut args);
+            }
+            function_args.insert(name.clone(), args);
+        }
+    }
+    let mut index_args = HashSet::new();
+    if let Some(args_node) = defs
+        .get("IndexSystemFunction")
+        .and_then(|n| n.get("properties"))
+        .and_then(|p| p.get("args"))
+    {
+        collect_declared_keys(defs, args_node, &mut index_args);
+    }
+    function_args.insert("@index".to_owned(), index_args);
+
+    let component_lines: Vec<&str> = component_names
+        .iter()
+        .filter_map(|name| components.get(name).map(|m| m.summary_line.as_str()))
+        .collect();
+    let example = json!([{
+        "version": "1.0",
+        "createSurface": {
+            "surfaceId": "deploy_confirm",
+            "components": [
+                { "id": "root", "component": "Card", "child": "body" },
+                { "id": "body", "component": "Column", "children": ["title", "env", "ok"] },
+                { "id": "title", "component": "Text", "text": "Deploy v2.3 to production?", "variant": "body" },
+                {
+                    "id": "env",
+                    "component": "ChoicePicker",
+                    "label": "Region",
+                    "options": [{ "label": "EU", "value": "eu" }, { "label": "US", "value": "us" }],
+                    "value": { "@path": "/region" }
+                },
+                {
+                    "id": "ok",
+                    "component": "Button",
+                    "variant": "primary",
+                    "child": "ok_label",
+                    "action": { "event": { "name": "deploy", "context": { "region": { "@path": "/region" } } } }
+                },
+                { "id": "ok_label", "component": "Text", "text": "Deploy" }
+            ],
+            "dataModel": { "region": ["eu"] }
+        }
+    }]);
+    let description = [
+        "Show the person a small UI inline in the Momo chat, drawn with Momo's own controls on their computer and phone (A2UI v1.0): a form to fill in, a confirmation with details, a choice that needs context, a chart, a table or key figures.",
+        r#"messages: A2UI v1.0 messages, each {"version":"1.0", <one of createSurface | updateComponents | updateDataModel | deleteSurface>}. A surface is a flat list of components; exactly one has id "root"; containers name children by id (ids: letters, digits, _). Bind values with {"@path":"/json/pointer"}; inputs write to the surface's data model."#,
+        r#"A Button whose action is {"event":{"name","context":{...}}} makes this call wait until the person presses it; the result is that action with its context resolved (sendDataModel: true on createSurface adds the whole data model). Without such a button the call returns at once."#,
+        "Surface ids are unique in the session. Change a surface only in the turn that created it; later, create a new one. Never ask for a password or other secret here: answers are kept in the session.",
+        &format!("Components (* required): {}.", component_lines.join("; ")),
+        &format!(
+            r#"Functions ({{"@call": name, "args": {{...}}}} in values and in a component's "@checks": [{{"condition", "message"}}]): {}, @index."#,
+            function_names.join(", ")
+        ),
+        &format!("Example: {example}"),
+    ]
+    .join("\n");
+
+    CatalogIndex {
+        component_names,
+        components,
+        function_names,
+        function_args,
+        description,
+    }
+}
+
+/// Tool schema exposed on the Momo MCP server (`hostTools`) and Direct API (`native_tools`).
+pub fn a2ui_tool_schema() -> ToolSchema {
+    ToolSchema {
+        name: A2UI_MCP_TOOL.to_owned(),
+        description: CATALOG.description.clone(),
+        input_schema: json!({
+            "type": "object",
+            "properties": {
+                "messages": {
+                    "type": "array",
+                    "items": { "type": "object" },
+                    "description": "A2UI v1.0 messages, applied in order"
+                }
+            },
+            "required": ["messages"],
+            "additionalProperties": false
+        }),
+    }
+}
+
+/// Whether `name` refers to Momo's A2UI tool across all backends (OMP, Direct API, MCP-prefixed).
+pub fn is_a2ui_tool_name(name: &str) -> bool {
+    if name == A2UI_BRIDGE_TOOL || name == A2UI_MCP_TOOL {
+        return true;
+    }
+    if name.ends_with(&format!("_{A2UI_MCP_TOOL}"))
+        || name.ends_with(&format!("/{A2UI_MCP_TOOL}"))
+        || name.ends_with(&format!(":{A2UI_MCP_TOOL}"))
+    {
+        return true;
+    }
+    let lower = name.to_ascii_lowercase();
+    for prefix in ["mcp__momo__", "mcp_momo_", "momo/", "momo:"] {
+        if lower == format!("{prefix}{A2UI_BRIDGE_TOOL}") {
+            return true;
+        }
+    }
+    if let Some((_, tail)) = lower.rsplit_once(':')
+        && (tail == format!("mcp_momo_{A2UI_BRIDGE_TOOL}")
+            || tail == format!("mcp__momo__{A2UI_BRIDGE_TOOL}"))
+    {
+        return true;
+    }
+    false
+}
+
+/// Escapes HTML attribute characters matching `a2ui-contracts.ts` `escapeAttribute`.
+fn escape_attribute(value: &str) -> String {
+    value
+        .replace('&', "&amp;")
+        .replace('"', "&quot;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+/// Builds the exact stock html-form marker that `A2uiRenderer` and `ExtensionDialog` recognize.
+pub fn a2ui_marker_form(marker_id: &str) -> String {
+    format!(
+        r#"<form {A2UI_MARKER_ATTRIBUTE}="{}"><p>The agent is waiting for your answer in the form above.</p><textarea name="{A2UI_ANSWER_FIELD}" maxlength="{A2UI_ANSWER_MAX_CHARS}"></textarea></form>"#,
+        escape_attribute(marker_id)
+    )
+}
+
+/// Builds a fallback surface-based marker when an MCP call arrives before `ToolCallStarted`.
+pub fn a2ui_surface_marker(surface_id: &str) -> String {
+    format!("{A2UI_SURFACE_MARKER_PREFIX}{surface_id}")
+}
+
+/// Checks Unicode UAX #31 identifier syntax (`^[\p{XID_Start}_][\p{XID_Continue}]*$`).
+pub fn is_uax31_ident(s: &str) -> bool {
+    let mut chars = s.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    let xid_start = CodePointSetData::new::<XidStart>();
+    let xid_continue = CodePointSetData::new::<XidContinue>();
+    if first != '_' && !xid_start.contains(first) {
+        return false;
+    }
+    chars.all(|c| xid_continue.contains(c))
+}
+
+fn pointer(parts: &[String]) -> String {
+    let mut out = String::new();
+    for part in parts {
+        out.push('/');
+        out.push_str(&part.replace('~', "~0").replace('/', "~1"));
+    }
+    out
+}
+
+fn byte_length(value: &Value) -> usize {
+    serde_json::to_string(value).map_or(0, |s| s.len())
+}
+
+fn pointer_tokens(path: Option<&str>) -> Vec<String> {
+    path.unwrap_or("/")
+        .split('/')
+        .skip(1)
+        .filter(|t| !t.is_empty())
+        .map(|t| t.replace("~1", "/").replace("~0", "~"))
+        .collect()
+}
+
+fn is_unsafe_path(path: Option<&str>) -> bool {
+    pointer_tokens(path)
+        .iter()
+        .any(|t| UNSAFE_KEYS.contains(&t.as_str()))
+}
+
+fn set_at(root: Value, path: Option<&str>, value: Value) -> Value {
+    let tokens = pointer_tokens(path);
+    if tokens.iter().any(|t| UNSAFE_KEYS.contains(&t.as_str())) {
+        return root;
+    }
+    if tokens.is_empty() {
+        return if value.is_null() { json!({}) } else { value };
+    }
+    let mut top = match root {
+        Value::Object(map) => Value::Object(map),
+        _ => json!({}),
+    };
+    let mut current = &mut top;
+    for (idx, token) in tokens.iter().enumerate() {
+        let last = idx == tokens.len() - 1;
+        match current {
+            Value::Array(arr) => {
+                let Ok(at) = token.parse::<usize>() else {
+                    break;
+                };
+                if last {
+                    if value.is_null() {
+                        if at < arr.len() {
+                            arr.remove(at);
+                        }
+                    } else {
+                        if at >= arr.len() {
+                            arr.resize(at + 1, Value::Null);
+                        }
+                        arr[at] = value;
+                    }
+                    break;
+                }
+                if at >= arr.len() {
+                    arr.resize(at + 1, json!({}));
+                }
+                if !arr[at].is_object() && !arr[at].is_array() {
+                    arr[at] = json!({});
+                }
+                current = &mut arr[at];
+            }
+            Value::Object(map) => {
+                if last {
+                    if value.is_null() {
+                        map.remove(token);
+                    } else {
+                        map.insert(token.clone(), value);
+                    }
+                    break;
+                }
+                let entry = map.entry(token.clone()).or_insert_with(|| json!({}));
+                if !entry.is_object() && !entry.is_array() {
+                    *entry = json!({});
+                }
+                current = entry;
+            }
+            _ => break,
+        }
+    }
+    top
+}
+
+struct Surface {
+    components: BTreeMap<String, Map<String, Value>>,
+    data_model: Value,
+}
+
+fn body_of(envelope: &Value) -> Option<(&'static str, &Map<String, Value>, String)> {
+    let obj = envelope.as_object()?;
+    let kind = KINDS.iter().copied().find(|k| obj.contains_key(*k))?;
+    let body = obj.get(kind)?.as_object()?;
+    let id = body.get("surfaceId")?.as_str()?.to_owned();
+    Some((kind, body, id))
+}
+
+fn apply_envelope(
+    envelope: &Value,
+    turn: &mut HashMap<String, Surface>,
+    alive: &mut HashSet<String>,
+) {
+    let Some((kind, body, id)) = body_of(envelope) else {
+        return;
+    };
+    match kind {
+        "createSurface" => {
+            alive.insert(id.clone());
+            let mut surface = Surface {
+                components: BTreeMap::new(),
+                data_model: body.get("dataModel").cloned().unwrap_or_else(|| json!({})),
+            };
+            if let Some(comps) = body.get("components").and_then(Value::as_array) {
+                for comp in comps {
+                    if let Some(map) = comp.as_object()
+                        && let Some(cid) = map.get("id").and_then(Value::as_str)
+                    {
+                        surface.components.insert(cid.to_owned(), map.clone());
+                    }
+                }
+            }
+            turn.insert(id, surface);
+        }
+        "deleteSurface" => {
+            alive.remove(&id);
+            turn.remove(&id);
+        }
+        "updateComponents" => {
+            if let Some(surface) = turn.get_mut(&id)
+                && let Some(comps) = body.get("components").and_then(Value::as_array)
+            {
+                for comp in comps {
+                    if let Some(map) = comp.as_object()
+                        && let Some(cid) = map.get("id").and_then(Value::as_str)
+                    {
+                        surface.components.insert(cid.to_owned(), map.clone());
+                    }
+                }
+            }
+        }
+        "updateDataModel" => {
+            if let Some(surface) = turn.get_mut(&id) {
+                let path = body.get("path").and_then(Value::as_str);
+                let val = body.get("value").cloned().unwrap_or(Value::Null);
+                let prev = std::mem::replace(&mut surface.data_model, json!({}));
+                surface.data_model = set_at(prev, path, val);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn child_refs(component: &Map<String, Value>) -> Vec<(Option<String>, Vec<String>)> {
+    let Some(kind) = component.get("component").and_then(Value::as_str) else {
+        return Vec::new();
+    };
+    let Some(meta) = CATALOG.components.get(kind) else {
+        return Vec::new();
+    };
+    let mut refs = Vec::new();
+    let root_val = Value::Object(component.clone());
+
+    fn walk(
+        value: &Value,
+        rest: &[String],
+        at: &mut Vec<String>,
+        list: bool,
+        out: &mut Vec<(Option<String>, Vec<String>)>,
+    ) {
+        if rest.is_empty() {
+            if !list {
+                out.push((value.as_str().map(str::to_owned), at.clone()));
+            } else if let Some(arr) = value.as_array() {
+                for (index, item) in arr.iter().enumerate() {
+                    at.push(index.to_string());
+                    out.push((item.as_str().map(str::to_owned), at.clone()));
+                    at.pop();
+                }
+            } else if let Some(obj) = value.as_object() {
+                at.push("componentId".to_owned());
+                out.push((
+                    obj.get("componentId")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned),
+                    at.clone(),
+                ));
+                at.pop();
+            }
+            return;
+        }
+        let head = &rest[0];
+        let tail = &rest[1..];
+        if head == "*" {
+            if let Some(arr) = value.as_array() {
+                for (index, item) in arr.iter().enumerate() {
+                    at.push(index.to_string());
+                    walk(item, tail, at, list, out);
+                    at.pop();
+                }
+            }
+        } else if let Some(obj) = value.as_object()
+            && let Some(next) = obj.get(head)
+        {
+            at.push(head.clone());
+            walk(next, tail, at, list, out);
+            at.pop();
+        }
+    }
+
+    for r in &meta.refs {
+        let mut at = Vec::new();
+        walk(&root_val, &r.path, &mut at, r.list, &mut refs);
+    }
+    refs
+}
+
+fn check_calls(value: &Value, path: &mut Vec<String>, report: &mut dyn FnMut(&[String], String)) {
+    match value {
+        Value::Array(arr) => {
+            for (index, item) in arr.iter().enumerate() {
+                path.push(index.to_string());
+                check_calls(item, path, report);
+                path.pop();
+            }
+        }
+        Value::Object(map) => {
+            if let Some(call_val) = map.get("@call") {
+                match call_val.as_str() {
+                    Some(name) => {
+                        if let Some(allowed_args) = CATALOG.function_args.get(name) {
+                            for (key, val) in map {
+                                if key == "@call" || key == "args" {
+                                    continue;
+                                }
+                                if key == "catalogId" && name != "@index" {
+                                    if val.as_str() != Some(A2UI_CATALOG_ID) {
+                                        path.push(key.clone());
+                                        report(
+                                            path,
+                                            format!("Only {A2UI_CATALOG_ID} is available here."),
+                                        );
+                                        path.pop();
+                                    }
+                                    continue;
+                                }
+                                path.push(key.clone());
+                                report(
+                                    path,
+                                    format!(r#"Function call "{name}" takes no "{key}" property."#),
+                                );
+                                path.pop();
+                            }
+                            if let Some(args_val) = map.get("args") {
+                                if let Some(args_map) = args_val.as_object() {
+                                    for key in args_map.keys() {
+                                        if !allowed_args.contains(key) {
+                                            path.push("args".to_owned());
+                                            path.push(key.clone());
+                                            report(
+                                                path,
+                                                format!(r#""{name}" takes no argument "{key}"."#),
+                                            );
+                                            path.pop();
+                                            path.pop();
+                                        }
+                                    }
+                                    if name == "openUrl"
+                                        && let Some(url_str) =
+                                            args_map.get("url").and_then(Value::as_str)
+                                        && !is_http_url(url_str)
+                                    {
+                                        path.push("args".to_owned());
+                                        path.push("url".to_owned());
+                                        report(
+                                            path,
+                                            "openUrl opens only an http(s) address.".to_owned(),
+                                        );
+                                        path.pop();
+                                        path.pop();
+                                    }
+                                } else {
+                                    path.push("args".to_owned());
+                                    report(path, format!(r#""{name}" args must be an object."#));
+                                    path.pop();
+                                }
+                            }
+                        } else {
+                            path.push("@call".to_owned());
+                            report(
+                                path,
+                                format!(
+                                    r#"Unknown function "{name}". Momo runs: {}, @index."#,
+                                    CATALOG.function_names.join(", ")
+                                ),
+                            );
+                            path.pop();
+                        }
+                    }
+                    None => {
+                        path.push("@call".to_owned());
+                        report(path, "@call must be a function name string.".to_owned());
+                        path.pop();
+                    }
+                }
+            }
+            for (key, item) in map {
+                path.push(key.clone());
+                check_calls(item, path, report);
+                path.pop();
+            }
+        }
+        _ => {}
+    }
+}
+
+fn is_http_url(url: &str) -> bool {
+    let lower = url.to_ascii_lowercase();
+    let rest = if let Some(r) = lower.strip_prefix("https://") {
+        r
+    } else if let Some(r) = lower.strip_prefix("http://") {
+        r
+    } else {
+        return false;
+    };
+    let host = rest.split('/').next().unwrap_or("");
+    !host.is_empty() && !host.chars().any(char::is_whitespace)
+}
+
+fn check_metadata(value: &Value, path: &[String], report: &mut dyn FnMut(&[String], String)) {
+    let Some(map) = value.as_object() else {
+        report(path, "Metadata must be an object.".to_owned());
+        return;
+    };
+    for (key, extensions) in map {
+        let mut child = path.to_vec();
+        child.push(key.clone());
+        if key != "extensions" {
+            report(
+                &child,
+                format!(r#"Metadata holds only "extensions", not "{key}"."#),
+            );
+            continue;
+        }
+        let Some(ext_map) = extensions.as_object() else {
+            report(&child, "Extensions must be an object.".to_owned());
+            continue;
+        };
+        for name in ext_map.keys() {
+            if !is_uax31_ident(name) {
+                let mut ext_path = child.clone();
+                ext_path.push(name.clone());
+                report(
+                    &ext_path,
+                    format!(r#"Extension name "{name}" is not a Unicode identifier."#),
+                );
+            }
+        }
+    }
+}
+
+fn check_action(action: &Value, base: &[String], report: &mut dyn FnMut(&[String], String)) {
+    let Some(map) = action.as_object() else {
+        report(base, "Button action must be an object.".to_owned());
+        return;
+    };
+    let has_event = map.contains_key("event");
+    let has_fn = map.contains_key("functionCall");
+    if has_event == has_fn || map.len() != 1 {
+        report(
+            base,
+            r#"Button action must have exactly one of "event" or "functionCall"."#.to_owned(),
+        );
+        return;
+    }
+    if let Some(event) = map.get("event") {
+        let mut ep = base.to_vec();
+        ep.push("event".to_owned());
+        let Some(emap) = event.as_object() else {
+            report(&ep, "action.event must be an object.".to_owned());
+            return;
+        };
+        if !emap
+            .get("name")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.is_empty())
+        {
+            let mut np = ep.clone();
+            np.push("name".to_owned());
+            report(
+                &np,
+                "action.event.name must be a non-empty string.".to_owned(),
+            );
+        }
+        if let Some(ctx) = emap.get("context")
+            && !ctx.is_object()
+        {
+            let mut cp = ep.clone();
+            cp.push("context".to_owned());
+            report(&cp, "action.event.context must be an object.".to_owned());
+        }
+        for key in emap.keys() {
+            if !matches!(key.as_str(), "name" | "context" | "userMessage") {
+                let mut kp = ep.clone();
+                kp.push(key.clone());
+                report(&kp, format!(r#"action.event has no property "{key}"."#));
+            }
+        }
+    } else if let Some(func) = map.get("functionCall") {
+        let mut fp = base.to_vec();
+        fp.push("functionCall".to_owned());
+        if !func.as_object().is_some_and(|f| f.contains_key("@call")) {
+            report(
+                &fp,
+                r#"action.functionCall must be a {"@call": ...} object."#.to_owned(),
+            );
+        }
+    }
+}
+
+fn check_components(
+    components: &Value,
+    prefix: &[String],
+    surface_id: Option<&str>,
+    errors: &mut Vec<A2uiError>,
+) {
+    let mut local = |sub: &[String], message: String| {
+        let mut full = prefix.to_vec();
+        full.extend_from_slice(sub);
+        errors.push(A2uiError {
+            code: "VALIDATION_FAILED".to_owned(),
+            surface_id: surface_id.map(str::to_owned),
+            path: pointer(&full),
+            message,
+        });
+    };
+
+    let Some(arr) = components.as_array() else {
+        local(
+            &["components".to_owned()],
+            "components must be a non-empty array.".to_owned(),
+        );
+        return;
+    };
+    if arr.is_empty() {
+        local(
+            &["components".to_owned()],
+            "components must be a non-empty array.".to_owned(),
+        );
+        return;
+    }
+
+    for (index, item) in arr.iter().enumerate() {
+        let comp_path = vec!["components".to_owned(), index.to_string()];
+        let Some(comp) = item.as_object() else {
+            local(&comp_path, "Each component must be an object.".to_owned());
+            continue;
+        };
+        let kind_val = comp.get("component");
+        let Some(kind) = kind_val.and_then(Value::as_str) else {
+            let mut p = comp_path.clone();
+            p.push("component".to_owned());
+            local(
+                &p,
+                format!(
+                    "Unknown component {}. Momo draws: {}.",
+                    kind_val.map_or_else(|| "null".to_owned(), Value::to_string),
+                    CATALOG.component_names.join(", ")
+                ),
+            );
+            continue;
+        };
+        let Some(meta) = CATALOG.components.get(kind) else {
+            let mut p = comp_path.clone();
+            p.push("component".to_owned());
+            local(
+                &p,
+                format!(
+                    r#"Unknown component "{kind}". Momo draws: {}."#,
+                    CATALOG.component_names.join(", ")
+                ),
+            );
+            continue;
+        };
+        let id_val = comp.get("id");
+        if !id_val.and_then(Value::as_str).is_some_and(is_uax31_ident) {
+            let mut p = comp_path.clone();
+            p.push("id".to_owned());
+            local(
+                &p,
+                format!(
+                    "Component id {} must be an identifier: letters, digits and _, not starting with a digit.",
+                    id_val.map_or_else(|| "undefined".to_owned(), Value::to_string)
+                ),
+            );
+        }
+        for key in comp.keys() {
+            if !meta.allowed_keys.contains(key) {
+                let mut p = comp_path.clone();
+                p.push(key.clone());
+                local(&p, format!(r#"{kind} has no property "{key}"."#));
+            }
+        }
+        for req in &meta.required_keys {
+            if !comp.contains_key(req) {
+                let mut p = comp_path.clone();
+                p.push(req.clone());
+                local(&p, format!(r#"{kind} requires property "{req}"."#));
+            }
+        }
+        for (prop, allowed) in &meta.enum_props {
+            if let Some(val) = comp.get(prop) {
+                let ok = val
+                    .as_str()
+                    .is_some_and(|s| allowed.iter().any(|candidate| candidate == s));
+                if !ok {
+                    let mut p = comp_path.clone();
+                    p.push(prop.clone());
+                    local(
+                        &p,
+                        format!(r#"{kind}.{prop} must be one of: {}."#, allowed.join(", ")),
+                    );
+                }
+            }
+        }
+        if let Some(cat) = comp.get("@catalogId")
+            && cat.as_str() != Some(A2UI_CATALOG_ID)
+        {
+            let mut p = comp_path.clone();
+            p.push("@catalogId".to_owned());
+            local(&p, format!("Only {A2UI_CATALOG_ID} is available here."));
+        }
+        if let Some(metadata) = comp.get("@metadata") {
+            let mut p = comp_path.clone();
+            p.push("@metadata".to_owned());
+            check_metadata(metadata, &p, &mut local);
+        }
+        // Security §4: Image.url MUST be a literal string, never a data binding or function call.
+        if kind == "Image"
+            && let Some(url) = comp.get("url")
+            && !url.is_string()
+        {
+            let mut p = comp_path.clone();
+            p.push("url".to_owned());
+            local(
+                &p,
+                "Image.url must be a literal string (data bindings are not allowed for image URLs)."
+                    .to_owned(),
+            );
+        }
+        // Security §4: Chart series cap (1..=8).
+        if kind == "Chart"
+            && let Some(series) = comp.get("series")
+        {
+            let mut p = comp_path.clone();
+            p.push("series".to_owned());
+            match series.as_array() {
+                Some(arr) if (1..=8).contains(&arr.len()) => {}
+                _ => local(
+                    &p,
+                    "Chart.series must be an array of 1 to 8 series.".to_owned(),
+                ),
+            }
+        }
+        // Security §4: Table caps (1..=12 columns; at most 200 literal rows, or a data binding).
+        if kind == "Table" {
+            if let Some(columns) = comp.get("columns")
+                && !columns
+                    .as_array()
+                    .is_some_and(|arr| (1..=12).contains(&arr.len()))
+            {
+                let mut p = comp_path.clone();
+                p.push("columns".to_owned());
+                local(
+                    &p,
+                    "Table.columns must be an array of 1 to 12 columns.".to_owned(),
+                );
+            }
+            if let Some(rows) = comp.get("rows") {
+                let ok = match rows {
+                    Value::Array(arr) => arr.len() <= 200 && arr.iter().all(Value::is_object),
+                    Value::Object(map) => {
+                        map.len() == 1 && map.get("@path").is_some_and(Value::is_string)
+                    }
+                    _ => false,
+                };
+                if !ok {
+                    let mut p = comp_path.clone();
+                    p.push("rows".to_owned());
+                    local(
+                        &p,
+                        r#"Table.rows must be an array of at most 200 row objects or {"@path": ...}."#
+                            .to_owned(),
+                    );
+                }
+            }
+        }
+        // Button action shape.
+        if kind == "Button"
+            && let Some(action) = comp.get("action")
+        {
+            let mut p = comp_path.clone();
+            p.push("action".to_owned());
+            check_action(action, &p, &mut local);
+        }
+        // Validate every `@call` nested inside the component.
+        let mut call_path = comp_path.clone();
+        check_calls(item, &mut call_path, &mut local);
+    }
+}
+
+fn check_envelope(envelope: &Value, index: usize, errors: &mut Vec<A2uiError>) {
+    let base = vec!["messages".to_owned(), index.to_string()];
+    let report =
+        |errors: &mut Vec<A2uiError>, sub: &[String], message: String, surface_id: Option<&str>| {
+            let mut full = base.clone();
+            full.extend_from_slice(sub);
+            errors.push(A2uiError {
+                code: "VALIDATION_FAILED".to_owned(),
+                surface_id: surface_id.map(str::to_owned),
+                path: pointer(&full),
+                message,
+            });
+        };
+
+    let Some(map) = envelope.as_object() else {
+        report(
+            errors,
+            &[],
+            "Each message must be an object.".to_owned(),
+            None,
+        );
+        return;
+    };
+    if map.contains_key("callRendererFunction") {
+        report(
+            errors,
+            &["callRendererFunction".to_owned()],
+            "Momo runs no renderer function for the agent; send only surface messages.".to_owned(),
+            None,
+        );
+        return;
+    }
+    if map.contains_key("agentFunctionResponse") {
+        report(
+            errors,
+            &["agentFunctionResponse".to_owned()],
+            "Momo's surfaces call no agent function; there is nothing to answer.".to_owned(),
+            None,
+        );
+        return;
+    }
+    if V08_KINDS.iter().any(|k| map.contains_key(*k)) {
+        report(
+            errors,
+            &[],
+            "This is A2UI v0.8. Send v1.0 messages: createSurface, updateComponents, updateDataModel, deleteSurface."
+                .to_owned(),
+            None,
+        );
+        return;
+    }
+    if map.get("version").and_then(Value::as_str) != Some("1.0") {
+        report(
+            errors,
+            &["version".to_owned()],
+            r#"Every message needs "version": "1.0"."#.to_owned(),
+            None,
+        );
+        return;
+    }
+    let present: Vec<&str> = KINDS
+        .iter()
+        .copied()
+        .filter(|k| map.contains_key(*k))
+        .collect();
+    if present.len() != 1 || map.len() != 2 {
+        report(
+            errors,
+            &[],
+            format!("A message holds exactly one of {}.", KINDS.join(", ")),
+            None,
+        );
+        return;
+    }
+    let kind = present[0];
+    let Some(body) = map.get(kind).and_then(Value::as_object) else {
+        report(
+            errors,
+            &[kind.to_owned()],
+            format!("{kind} must be an object."),
+            None,
+        );
+        return;
+    };
+    let surface_id = body.get("surfaceId").and_then(Value::as_str);
+    if !surface_id.is_some_and(|s| !s.is_empty()) {
+        report(
+            errors,
+            &[kind.to_owned(), "surfaceId".to_owned()],
+            format!("{kind}.surfaceId must be a non-empty string."),
+            None,
+        );
+        return;
+    }
+
+    let allowed_body_keys: &[&str] = match kind {
+        "createSurface" => &[
+            "surfaceId",
+            "catalogId",
+            "components",
+            "dataModel",
+            "sendDataModel",
+            "metadata",
+        ],
+        "updateComponents" => &["surfaceId", "components"],
+        "updateDataModel" => &["surfaceId", "path", "value"],
+        "deleteSurface" => &["surfaceId"],
+        _ => &[],
+    };
+    for key in body.keys() {
+        if !allowed_body_keys.contains(&key.as_str()) {
+            report(
+                errors,
+                &[kind.to_owned(), key.clone()],
+                format!(r#"{kind} has no property "{key}"."#),
+                surface_id,
+            );
+        }
+    }
+
+    match kind {
+        "createSurface" => {
+            if let Some(cat) = body.get("catalogId")
+                && cat.as_str() != Some(A2UI_CATALOG_ID)
+            {
+                report(
+                    errors,
+                    &[kind.to_owned(), "catalogId".to_owned()],
+                    format!("Only {A2UI_CATALOG_ID} is available here (or leave catalogId out)."),
+                    surface_id,
+                );
+            }
+            if let Some(send_dm) = body.get("sendDataModel")
+                && !send_dm.is_boolean()
+            {
+                report(
+                    errors,
+                    &[kind.to_owned(), "sendDataModel".to_owned()],
+                    "sendDataModel must be a boolean.".to_owned(),
+                    surface_id,
+                );
+            }
+            if let Some(dm) = body.get("dataModel")
+                && !dm.is_object()
+            {
+                report(
+                    errors,
+                    &[kind.to_owned(), "dataModel".to_owned()],
+                    "dataModel must be an object.".to_owned(),
+                    surface_id,
+                );
+            }
+            if let Some(metadata) = body.get("metadata") {
+                let mut local = |sub: &[String], message: String| {
+                    report(errors, sub, message, surface_id);
+                };
+                check_metadata(
+                    metadata,
+                    &[kind.to_owned(), "metadata".to_owned()],
+                    &mut local,
+                );
+            }
+            if let Some(components) = body.get("components") {
+                let mut prefix = base.clone();
+                prefix.push(kind.to_owned());
+                check_components(components, &prefix, surface_id, errors);
+            }
+        }
+        "updateComponents" => {
+            let Some(components) = body.get("components") else {
+                report(
+                    errors,
+                    &[kind.to_owned(), "components".to_owned()],
+                    "updateComponents requires components.".to_owned(),
+                    surface_id,
+                );
+                return;
+            };
+            let mut prefix = base.clone();
+            prefix.push(kind.to_owned());
+            check_components(components, &prefix, surface_id, errors);
+        }
+        "updateDataModel" => {
+            if !body.contains_key("value") {
+                report(
+                    errors,
+                    &[kind.to_owned(), "value".to_owned()],
+                    "updateDataModel requires value.".to_owned(),
+                    surface_id,
+                );
+            }
+            if let Some(path_val) = body.get("path") {
+                match path_val.as_str() {
+                    Some(p) if is_unsafe_path(Some(p)) => {
+                        report(
+                            errors,
+                            &[kind.to_owned(), "path".to_owned()],
+                            "A data model path cannot step through __proto__, constructor or prototype."
+                                .to_owned(),
+                            surface_id,
+                        );
+                    }
+                    Some(p) if !p.is_empty() && !p.starts_with('/') => {
+                        report(
+                            errors,
+                            &[kind.to_owned(), "path".to_owned()],
+                            "updateDataModel.path must be a JSON Pointer starting with '/'."
+                                .to_owned(),
+                            surface_id,
+                        );
+                    }
+                    Some(_) => {}
+                    None => {
+                        report(
+                            errors,
+                            &[kind.to_owned(), "path".to_owned()],
+                            "updateDataModel.path must be a string.".to_owned(),
+                            surface_id,
+                        );
+                    }
+                }
+            }
+        }
+        "deleteSurface" => {}
+        _ => {}
+    }
+}
+
+fn check_surface(id: &str, surface: &Surface, errors: &mut Vec<A2uiError>) {
+    let push = |errors: &mut Vec<A2uiError>, path: String, message: String, code: &str| {
+        errors.push(A2uiError {
+            code: code.to_owned(),
+            surface_id: Some(id.to_owned()),
+            path,
+            message,
+        });
+    };
+    if surface.components.len() > MAX_COMPONENTS {
+        push(
+            errors,
+            String::new(),
+            format!(
+                "Surface {id} has {} components; at most {MAX_COMPONENTS}.",
+                surface.components.len()
+            ),
+            "VALIDATION_FAILED",
+        );
+    }
+    if byte_length(&surface.data_model) > MAX_DATA_MODEL_BYTES {
+        push(
+            errors,
+            String::new(),
+            format!(
+                "Surface {id}'s data model is over {} KB.",
+                MAX_DATA_MODEL_BYTES / 1024
+            ),
+            "VALIDATION_FAILED",
+        );
+    }
+    if !surface.components.contains_key("root") {
+        push(
+            errors,
+            String::new(),
+            format!(
+                r#"Surface {id} has no component with id "root"; it is what the surface shows."#
+            ),
+            "INTEGRITY_ERROR",
+        );
+        return;
+    }
+    for (component_id, component) in &surface.components {
+        for (ref_id, ref_path) in child_refs(component) {
+            let resolved = ref_id
+                .as_deref()
+                .is_some_and(|target| surface.components.contains_key(target));
+            if !resolved {
+                let target_repr = ref_id
+                    .as_deref()
+                    .map_or_else(|| "null".to_owned(), |s| format!(r#""{s}""#));
+                push(
+                    errors,
+                    format!("/{component_id}/{}", ref_path.join("/")),
+                    format!(
+                        "{component_id} names child {target_repr}, which this surface does not have."
+                    ),
+                    "INTEGRITY_ERROR",
+                );
+            }
+        }
+    }
+
+    fn visit(
+        id: &str,
+        surface: &Surface,
+        component_id: &str,
+        trail: &mut Vec<String>,
+        errors: &mut Vec<A2uiError>,
+    ) -> bool {
+        if trail.iter().any(|seen| seen == component_id) {
+            let mut cycle = trail.clone();
+            cycle.push(component_id.to_owned());
+            errors.push(A2uiError {
+                code: "INTEGRITY_ERROR".to_owned(),
+                surface_id: Some(id.to_owned()),
+                path: format!("/{component_id}"),
+                message: format!("Components {} contain each other.", cycle.join(" → ")),
+            });
+            return false;
+        }
+        if trail.len() >= MAX_DEPTH {
+            errors.push(A2uiError {
+                code: "VALIDATION_FAILED".to_owned(),
+                surface_id: Some(id.to_owned()),
+                path: format!("/{component_id}"),
+                message: format!("Surface {id} nests deeper than {MAX_DEPTH} levels."),
+            });
+            return false;
+        }
+        let Some(component) = surface.components.get(component_id) else {
+            return true;
+        };
+        trail.push(component_id.to_owned());
+        for (ref_id, _) in child_refs(component) {
+            if let Some(child_id) = ref_id
+                && !visit(id, surface, &child_id, trail, errors)
+            {
+                trail.pop();
+                return false;
+            }
+        }
+        trail.pop();
+        true
+    }
+
+    let mut trail = Vec::new();
+    visit(id, surface, "root", &mut trail, errors);
+}
+
+fn has_event_action(surface: &Surface) -> bool {
+    surface.components.values().any(|comp| {
+        comp.get("action")
+            .and_then(Value::as_object)
+            .and_then(|a| a.get("event"))
+            .is_some_and(Value::is_object)
+    })
+}
+
+/// Validates envelope shapes and payload caps without session state.
+pub fn check_a2ui_messages(messages: Option<&Value>) -> Vec<A2uiError> {
+    let mut errors = Vec::new();
+    let Some(arr) = messages.and_then(Value::as_array) else {
+        errors.push(A2uiError {
+            code: "VALIDATION_FAILED".to_owned(),
+            surface_id: None,
+            path: "/messages".to_owned(),
+            message: "messages must be a non-empty array of A2UI v1.0 messages.".to_owned(),
+        });
+        return errors;
+    };
+    if arr.is_empty() {
+        errors.push(A2uiError {
+            code: "VALIDATION_FAILED".to_owned(),
+            surface_id: None,
+            path: "/messages".to_owned(),
+            message: "messages must be a non-empty array of A2UI v1.0 messages.".to_owned(),
+        });
+        return errors;
+    }
+    if byte_length(messages.unwrap()) > MAX_MESSAGES_BYTES {
+        errors.push(A2uiError {
+            code: "VALIDATION_FAILED".to_owned(),
+            surface_id: None,
+            path: "/messages".to_owned(),
+            message: format!(
+                "messages are over {} KB; send a smaller surface.",
+                MAX_MESSAGES_BYTES / 1024
+            ),
+        });
+        return errors;
+    }
+    for (index, envelope) in arr.iter().enumerate() {
+        check_envelope(envelope, index, &mut errors);
+        if errors.len() >= MAX_ERRORS {
+            break;
+        }
+    }
+    errors.truncate(MAX_ERRORS);
+    errors
+}
+
+/// Validates a full call against catalog rules, caps, and prior calls on the session branch.
+pub fn check_a2ui_call(messages: Option<&Value>, prior: &[PriorCall]) -> CheckResult {
+    let shape = check_a2ui_messages(messages);
+    if !shape.is_empty() {
+        return CheckResult {
+            errors: shape,
+            touched: Vec::new(),
+            interactive: false,
+        };
+    }
+    let Some(arr) = messages.and_then(Value::as_array) else {
+        return CheckResult::default();
+    };
+    if prior.iter().any(|c| c.sibling) {
+        return CheckResult {
+            errors: vec![A2uiError {
+                code: "INTEGRITY_ERROR".to_owned(),
+                surface_id: None,
+                path: "/messages".to_owned(),
+                message: "Send one a2ui call per message: calls of one message can race each other. Put every surface message in that one call."
+                    .to_owned(),
+            }],
+            touched: Vec::new(),
+            interactive: false,
+        };
+    }
+
+    let mut alive = HashSet::new();
+    let mut turn = HashMap::new();
+    for call in prior {
+        if !call.ok {
+            continue;
+        }
+        let Some(envelopes) = call.messages.as_ref().and_then(Value::as_array) else {
+            continue;
+        };
+        for envelope in envelopes {
+            let Some((kind, _, id)) = body_of(envelope) else {
+                continue;
+            };
+            if call.same_turn {
+                apply_envelope(envelope, &mut turn, &mut alive);
+            } else if kind == "createSurface" {
+                alive.insert(id);
+            } else if kind == "deleteSurface" {
+                alive.remove(&id);
+            }
+        }
+    }
+
+    let mut errors = Vec::new();
+    let mut touched_order: Vec<String> = Vec::new();
+    let mut touched_set: HashSet<String> = HashSet::new();
+    for (index, envelope) in arr.iter().enumerate() {
+        let Some((kind, _, id)) = body_of(envelope) else {
+            continue;
+        };
+        let path = format!("/messages/{index}/{kind}/surfaceId");
+        if kind == "createSurface" && alive.contains(&id) {
+            errors.push(A2uiError {
+                code: "INTEGRITY_ERROR".to_owned(),
+                surface_id: Some(id.clone()),
+                path,
+                message: format!(
+                    "Surface {id} already exists in this session; use a new surfaceId."
+                ),
+            });
+            continue;
+        }
+        if kind != "createSurface" && !turn.contains_key(&id) {
+            let message = if alive.contains(&id) {
+                format!(
+                    "Surface {id} belongs to an earlier turn and can no longer change; create a new surface."
+                )
+            } else {
+                format!("There is no surface {id} in this turn; create it first.")
+            };
+            errors.push(A2uiError {
+                code: "INTEGRITY_ERROR".to_owned(),
+                surface_id: Some(id),
+                path,
+                message,
+            });
+            continue;
+        }
+        apply_envelope(envelope, &mut turn, &mut alive);
+        if kind == "deleteSurface" {
+            touched_set.remove(&id);
+            touched_order.retain(|s| s != &id);
+        } else if touched_set.insert(id.clone()) {
+            touched_order.push(id);
+        }
+    }
+    if !errors.is_empty() {
+        errors.truncate(MAX_ERRORS);
+        return CheckResult {
+            errors,
+            touched: Vec::new(),
+            interactive: false,
+        };
+    }
+
+    let mut interactive = false;
+    for id in &touched_order {
+        if let Some(surface) = turn.get(id) {
+            check_surface(id, surface, &mut errors);
+            if has_event_action(surface) {
+                interactive = true;
+            }
+        }
+    }
+    if !errors.is_empty() {
+        errors.truncate(MAX_ERRORS);
+        return CheckResult {
+            errors,
+            touched: Vec::new(),
+            interactive: false,
+        };
+    }
+    CheckResult {
+        errors: Vec::new(),
+        touched: touched_order,
+        interactive,
+    }
+}
+
+/// Extracts prior A2UI calls from a transcript's `messages` array (`get_messages` shape).
+pub fn prior_calls_from_messages(
+    messages: &[Value],
+    current_call_id: Option<&str>,
+) -> Vec<PriorCall> {
+    let turn_start = messages
+        .iter()
+        .rposition(|m| m.get("role").and_then(Value::as_str) == Some("user"));
+    let mut failed: HashMap<String, bool> = HashMap::new();
+    for msg in messages {
+        if msg.get("role").and_then(Value::as_str) == Some("toolResult")
+            && let Some(id) = msg.get("toolCallId").and_then(Value::as_str)
+        {
+            failed.insert(
+                id.to_owned(),
+                msg.get("isError").and_then(Value::as_bool) == Some(true),
+            );
+        }
+    }
+    let mut calls = Vec::new();
+    for (index, msg) in messages.iter().enumerate() {
+        if msg.get("role").and_then(Value::as_str) != Some("assistant") {
+            continue;
+        }
+        let Some(content) = msg.get("content").and_then(Value::as_array) else {
+            continue;
+        };
+        let blocks: Vec<&Map<String, Value>> = content
+            .iter()
+            .filter_map(Value::as_object)
+            .filter(|b| {
+                b.get("type").and_then(Value::as_str) == Some("toolCall")
+                    && b.get("name")
+                        .and_then(Value::as_str)
+                        .is_some_and(is_a2ui_tool_name)
+            })
+            .collect();
+        let own = current_call_id.and_then(|cur| {
+            blocks
+                .iter()
+                .position(|b| b.get("id").and_then(Value::as_str) == Some(cur))
+        });
+        for (position, block) in blocks.iter().enumerate() {
+            if let Some(own_pos) = own
+                && position >= own_pos
+            {
+                continue;
+            }
+            let id = block.get("id").and_then(Value::as_str).unwrap_or_default();
+            // When `current_call_id` is unknown (MCP UUID doesn't match provider id), skip an unanswered
+            // in-flight call at the very end of the transcript (it is likely this very call).
+            if current_call_id.is_none() && !failed.contains_key(id) && index + 1 == messages.len()
+            {
+                continue;
+            }
+            let ok = failed.get(id).copied() == Some(false);
+            let same_turn = turn_start.is_none_or(|start| index > start);
+            calls.push(PriorCall {
+                messages: block
+                    .get("arguments")
+                    .and_then(Value::as_object)
+                    .and_then(|args| args.get("messages"))
+                    .cloned(),
+                ok,
+                same_turn,
+                sibling: own.is_some(),
+            });
+        }
+    }
+    calls
+}
+
+/// Agent-facing error text for refused A2UI payloads (matches `a2uiErrorText` in `a2ui-core.ts`).
+pub fn a2ui_error_text(errors: &[A2uiError]) -> String {
+    let mut lines = Vec::with_capacity(errors.len() + 1);
+    lines.push(
+        "Not shown: the messages are not valid A2UI for Momo. Fix these and call a2ui again."
+            .to_owned(),
+    );
+    for err in errors {
+        if let Ok(line) = serde_json::to_string(err) {
+            lines.push(line);
+        }
+    }
+    lines.join("\n")
+}
+
+/// Matches `a2uiUnanswerable` in `a2ui-core.ts`: prevents interactive calls from blocking forever
+/// during unattended runs (Autopilot) or in headless sessions without a Momo window.
+pub fn a2ui_unanswerable(unattended: bool, has_window: bool) -> Option<A2uiError> {
+    let why = if unattended {
+        "Nobody is there to press a button: this is an unattended run."
+    } else if !has_window {
+        "Nobody can press a button here: this session has no Momo window."
+    } else {
+        return None;
+    };
+    Some(A2uiError {
+        code: "VALIDATION_FAILED".to_owned(),
+        surface_id: None,
+        path: "/messages".to_owned(),
+        message: format!("{why} Show the surface without an event button, or decide yourself."),
+    })
+}
+
+/// Formats the person's marker-form answer (JSON action or fallback plain text) for the agent.
+pub fn a2ui_answer_text(raw: Option<&str>) -> String {
+    let text = raw.unwrap_or("");
+    if let Ok(Value::Object(parsed)) = serde_json::from_str::<Value>(text)
+        && let (Some(name), Some(surface_id), Some(source_component_id), Some(Value::Object(_))) = (
+            parsed.get("name").and_then(Value::as_str),
+            parsed.get("surfaceId").and_then(Value::as_str),
+            parsed.get("sourceComponentId").and_then(Value::as_str),
+            parsed.get("context"),
+        )
+    {
+        let mut action = Map::new();
+        action.insert("name".to_owned(), Value::String(name.to_owned()));
+        action.insert("surfaceId".to_owned(), Value::String(surface_id.to_owned()));
+        action.insert(
+            "sourceComponentId".to_owned(),
+            Value::String(source_component_id.to_owned()),
+        );
+        if let Some(ts) = parsed.get("timestamp").and_then(Value::as_str) {
+            action.insert("timestamp".to_owned(), Value::String(ts.to_owned()));
+        }
+        if let Some(msg) = parsed.get("userMessage").and_then(Value::as_str) {
+            action.insert("userMessage".to_owned(), Value::String(msg.to_owned()));
+        }
+        action.insert("context".to_owned(), parsed["context"].clone());
+        if let Some(dm) = parsed.get("dataModel").filter(|v| v.is_object()) {
+            action.insert("dataModel".to_owned(), dm.clone());
+        }
+        let mut lines = vec![format!(
+            r#"The person pressed {source_component_id} (action "{name}") on surface {surface_id}."#
+        )];
+        if let Some(msg) = parsed
+            .get("userMessage")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        {
+            lines.push(msg.to_owned());
+        }
+        lines.push(Value::Object(action).to_string());
+        return lines.join("\n");
+    }
+    format!(
+        "The person answered in text (their Momo showed the surface as a plain question):\n{text}"
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn display_messages(surface_id: &str) -> Value {
+        json!([{
+            "version": "1.0",
+            "createSurface": {
+                "surfaceId": surface_id,
+                "components": [
+                    { "id": "root", "component": "Card", "child": "txt" },
+                    { "id": "txt", "component": "Text", "text": "Hello from A2UI" }
+                ]
+            }
+        }])
+    }
+
+    fn interactive_messages(surface_id: &str) -> Value {
+        json!([{
+            "version": "1.0",
+            "createSurface": {
+                "surfaceId": surface_id,
+                "sendDataModel": true,
+                "components": [
+                    { "id": "root", "component": "Column", "children": ["name", "ok"] },
+                    { "id": "name", "component": "TextField", "label": "Name", "value": { "@path": "/name" } },
+                    {
+                        "id": "ok",
+                        "component": "Button",
+                        "variant": "primary",
+                        "child": "ok_label",
+                        "action": { "event": { "name": "submit", "context": { "name": { "@path": "/name" } } } }
+                    },
+                    { "id": "ok_label", "component": "Text", "text": "Submit" }
+                ],
+                "dataModel": { "name": "" }
+            }
+        }])
+    }
+
+    #[test]
+    fn schema_advertises_momo_a2ui_and_all_catalog_components() {
+        let schema = a2ui_tool_schema();
+        assert_eq!(schema.name, "momo_a2ui");
+        assert!(schema.description.contains("Text("));
+        assert!(schema.description.contains("Chart("));
+        for name in [
+            "Badge(",
+            "Progress(",
+            "Stat(",
+            "Table(",
+            "Code(",
+            "Callout(",
+        ] {
+            assert!(schema.description.contains(name), "missing {name}");
+        }
+        assert_eq!(CATALOG.component_names.len(), 23);
+        assert!(schema.description.contains("ChoicePicker("));
+        assert!(!schema.description.contains("Video("));
+        assert!(!schema.description.contains("AudioPlayer("));
+        assert_eq!(schema.input_schema["required"], json!(["messages"]));
+    }
+
+    #[test]
+    fn matches_all_backend_a2ui_tool_names() {
+        for name in [
+            "a2ui",
+            "momo_a2ui",
+            "mcp_momo_momo_a2ui",
+            "mcp__momo__momo_a2ui",
+            "mcp_momo_a2ui",
+            "mcp__momo__a2ui",
+            "momo/momo_a2ui",
+            "momo:momo_a2ui",
+            "momo/a2ui",
+            "default_api:mcp_momo_momo_a2ui",
+        ] {
+            assert!(is_a2ui_tool_name(name), "expected match for {name}");
+        }
+        for other in [
+            "read",
+            "write",
+            "momo_notify",
+            "custom_a2ui",
+            "mcp__other__a2ui",
+        ] {
+            assert!(!is_a2ui_tool_name(other), "unexpected match for {other}");
+        }
+    }
+
+    #[test]
+    fn validates_display_only_and_interactive_surfaces() {
+        let display = check_a2ui_call(Some(&display_messages("s1")), &[]);
+        assert!(display.errors.is_empty(), "{:?}", display.errors);
+        assert_eq!(display.touched, vec!["s1"]);
+        assert!(!display.interactive);
+
+        let interactive = check_a2ui_call(Some(&interactive_messages("s2")), &[]);
+        assert!(interactive.errors.is_empty(), "{:?}", interactive.errors);
+        assert_eq!(interactive.touched, vec!["s2"]);
+        assert!(interactive.interactive);
+    }
+
+    #[test]
+    fn validates_system_display_components() {
+        let surface = |components: Value| json!([{ "version": "1.0", "createSurface": { "surfaceId": "sys", "components": components } }]);
+        let all = surface(json!([
+            { "id": "root", "component": "Column", "children": ["b", "p", "s", "t", "c", "n"] },
+            { "id": "b", "component": "Badge", "label": "Shipped", "tone": "success" },
+            { "id": "p", "component": "Progress", "value": 64, "label": "Tests", "tone": "accent" },
+            { "id": "s", "component": "Stat", "label": "Builds", "value": "1,204", "delta": "+12%", "tone": "success" },
+            {
+                "id": "t",
+                "component": "Table",
+                "columns": [{ "key": "name", "label": "Name" }, { "key": "ms", "label": "ms", "align": "end" }],
+                "rows": [{ "name": "boot", "ms": 412 }],
+                "compact": true
+            },
+            { "id": "c", "component": "Code", "code": "bun run build", "language": "bash", "copyable": false },
+            { "id": "n", "component": "Callout", "tone": "tip", "title": "Tip", "body": "Run it twice." }
+        ]));
+        let result = check_a2ui_call(Some(&all), &[]);
+        assert!(result.errors.is_empty(), "{:?}", result.errors);
+        assert!(!result.interactive);
+
+        let bound = surface(json!([{
+            "id": "root", "component": "Table",
+            "columns": [{ "key": "a", "label": "A" }], "rows": { "@path": "/rows" }
+        }]));
+        assert!(check_a2ui_call(Some(&bound), &[]).errors.is_empty());
+
+        let bad_tone =
+            surface(json!([{ "id": "root", "component": "Badge", "label": "x", "tone": "pink" }]));
+        let errors = check_a2ui_call(Some(&bad_tone), &[]).errors;
+        assert_eq!(
+            errors[0].path,
+            "/messages/0/createSurface/components/0/tone"
+        );
+
+        let no_body = surface(json!([{ "id": "root", "component": "Callout", "tone": "info" }]));
+        let errors = check_a2ui_call(Some(&no_body), &[]).errors;
+        assert!(
+            errors[0]
+                .message
+                .contains(r#"Callout requires property "body""#)
+        );
+
+        let columns: Vec<Value> = (0..13)
+            .map(|i| json!({ "key": format!("k{i}"), "label": "x" }))
+            .collect();
+        let wide = surface(
+            json!([{ "id": "root", "component": "Table", "columns": columns, "rows": [] }]),
+        );
+        let errors = check_a2ui_call(Some(&wide), &[]).errors;
+        assert!(errors[0].message.contains("1 to 12 columns"));
+
+        let rows: Vec<Value> = (0..201).map(|i| json!({ "k": i })).collect();
+        let long = surface(json!([{
+            "id": "root", "component": "Table", "columns": [{ "key": "k", "label": "K" }], "rows": rows
+        }]));
+        let errors = check_a2ui_call(Some(&long), &[]).errors;
+        assert!(errors[0].message.contains("at most 200 row objects"));
+    }
+
+    #[test]
+    fn enforces_security_and_integrity_caps() {
+        // Rejects Video / AudioPlayer
+        let video = json!([{
+            "version": "1.0",
+            "createSurface": {
+                "surfaceId": "v",
+                "components": [{ "id": "root", "component": "Video", "url": "https://example.com/v.mp4" }]
+            }
+        }]);
+        assert!(!check_a2ui_call(Some(&video), &[]).errors.is_empty());
+
+        // Rejects non-literal Image.url (data binding exfiltration)
+        let img_bind = json!([{
+            "version": "1.0",
+            "createSurface": {
+                "surfaceId": "img",
+                "components": [{ "id": "root", "component": "Image", "url": { "@path": "/secret" } }]
+            }
+        }]);
+        let res = check_a2ui_call(Some(&img_bind), &[]);
+        assert!(res.errors.iter().any(|e| e.path.ends_with("/url")));
+
+        // Rejects TextField obscured variant
+        let obscured = json!([{
+            "version": "1.0",
+            "createSurface": {
+                "surfaceId": "pw",
+                "components": [{ "id": "root", "component": "TextField", "label": "Secret", "value": "", "variant": "obscured" }]
+            }
+        }]);
+        assert!(!check_a2ui_call(Some(&obscured), &[]).errors.is_empty());
+
+        // Rejects missing root
+        let no_root = json!([{
+            "version": "1.0",
+            "createSurface": {
+                "surfaceId": "nr",
+                "components": [{ "id": "body", "component": "Text", "text": "Hi" }]
+            }
+        }]);
+        let res = check_a2ui_call(Some(&no_root), &[]);
+        assert!(res.errors.iter().any(|e| e.code == "INTEGRITY_ERROR"));
+
+        // Rejects cycles
+        let cycle = json!([{
+            "version": "1.0",
+            "createSurface": {
+                "surfaceId": "cyc",
+                "components": [
+                    { "id": "root", "component": "Card", "child": "a" },
+                    { "id": "a", "component": "Card", "child": "root" }
+                ]
+            }
+        }]);
+        let res = check_a2ui_call(Some(&cycle), &[]);
+        assert!(res.errors.iter().any(|e| e.code == "INTEGRITY_ERROR"));
+
+        // Rejects depth > 20
+        let mut deep_comps = Vec::new();
+        for i in 0..=21 {
+            let id = if i == 0 {
+                "root".to_owned()
+            } else {
+                format!("c{i}")
+            };
+            if i == 21 {
+                deep_comps.push(json!({ "id": id, "component": "Text", "text": "leaf" }));
+            } else {
+                deep_comps
+                    .push(json!({ "id": id, "component": "Card", "child": format!("c{}", i + 1) }));
+            }
+        }
+        let deep = json!([{ "version": "1.0", "createSurface": { "surfaceId": "d", "components": deep_comps } }]);
+        let res = check_a2ui_call(Some(&deep), &[]);
+        assert!(
+            res.errors
+                .iter()
+                .any(|e| e.message.contains("deeper than 20"))
+        );
+
+        // Rejects > 200 components
+        let mut many_comps = vec![json!({
+            "id": "root",
+            "component": "Column",
+            "children": (1..=200).map(|i| format!("t{i}")).collect::<Vec<_>>()
+        })];
+        for i in 1..=200 {
+            many_comps.push(json!({ "id": format!("t{i}"), "component": "Text", "text": "x" }));
+        }
+        let too_many = json!([{ "version": "1.0", "createSurface": { "surfaceId": "m", "components": many_comps } }]);
+        let res = check_a2ui_call(Some(&too_many), &[]);
+        assert!(res.errors.iter().any(|e| e.message.contains("at most 200")));
+
+        // Rejects messages > 256 KB
+        let huge = json!([{
+            "version": "1.0",
+            "createSurface": {
+                "surfaceId": "big",
+                "components": [{ "id": "root", "component": "Text", "text": "a".repeat(260 * 1024) }]
+            }
+        }]);
+        let res = check_a2ui_call(Some(&huge), &[]);
+        assert!(res.errors.iter().any(|e| e.message.contains("256 KB")));
+
+        // Rejects prototype pollution in updateDataModel.path
+        let proto = json!([
+            {
+                "version": "1.0",
+                "createSurface": {
+                    "surfaceId": "pp",
+                    "components": [{ "id": "root", "component": "Text", "text": "ok" }]
+                }
+            },
+            {
+                "version": "1.0",
+                "updateDataModel": { "surfaceId": "pp", "path": "/__proto__/polluted", "value": true }
+            }
+        ]);
+        let res = check_a2ui_call(Some(&proto), &[]);
+        assert!(res.errors.iter().any(|e| e.path.ends_with("/path")));
+
+        // Rejects callRendererFunction and v0.8 messages
+        let refused_fn = json!([{ "version": "1.0", "callRendererFunction": { "functionCallId": "1", "callFunction": { "@call": "openUrl" } } }]);
+        assert!(!check_a2ui_call(Some(&refused_fn), &[]).errors.is_empty());
+
+        let v08 = json!([{ "surfaceUpdate": { "surfaceId": "old" } }]);
+        let res = check_a2ui_call(Some(&v08), &[]);
+        assert!(res.errors.iter().any(|e| e.message.contains("v0.8")));
+
+        // Rejects non-http openUrl
+        let bad_url = json!([{
+            "version": "1.0",
+            "createSurface": {
+                "surfaceId": "u",
+                "components": [
+                    { "id": "root", "component": "Button", "child": "l", "action": { "functionCall": { "@call": "openUrl", "args": { "url": "javascript:alert(1)" } } } },
+                    { "id": "l", "component": "Text", "text": "Click" }
+                ]
+            }
+        }]);
+        let res = check_a2ui_call(Some(&bad_url), &[]);
+        assert!(res.errors.iter().any(|e| e.message.contains("http(s)")));
+    }
+
+    #[test]
+    fn enforces_unique_surface_ids_and_same_turn_updates() {
+        let prior = vec![PriorCall {
+            messages: Some(display_messages("s1")),
+            ok: true,
+            same_turn: false,
+            sibling: false,
+        }];
+        // Reusing surfaceId from an earlier turn fails
+        let dup = check_a2ui_call(Some(&display_messages("s1")), &prior);
+        assert!(
+            dup.errors
+                .iter()
+                .any(|e| e.code == "INTEGRITY_ERROR" && e.message.contains("already exists"))
+        );
+
+        // Updating surface from an earlier turn fails
+        let upd_old = json!([{
+            "version": "1.0",
+            "updateDataModel": { "surfaceId": "s1", "value": { "x": 1 } }
+        }]);
+        let res = check_a2ui_call(Some(&upd_old), &prior);
+        assert!(
+            res.errors
+                .iter()
+                .any(|e| e.code == "INTEGRITY_ERROR" && e.message.contains("earlier turn"))
+        );
+
+        // Updating surface from the SAME turn succeeds
+        let same_turn_prior = vec![PriorCall {
+            messages: Some(display_messages("s1")),
+            ok: true,
+            same_turn: true,
+            sibling: false,
+        }];
+        let res = check_a2ui_call(Some(&upd_old), &same_turn_prior);
+        assert!(res.errors.is_empty(), "{:?}", res.errors);
+    }
+
+    #[test]
+    fn formats_marker_form_unanswerable_and_answers() {
+        assert_eq!(
+            a2ui_marker_form("call_1"),
+            r#"<form data-momo-a2ui="call_1"><p>The agent is waiting for your answer in the form above.</p><textarea name="a2ui_answer" maxlength="65536"></textarea></form>"#
+        );
+        assert!(
+            a2ui_unanswerable(true, true)
+                .unwrap()
+                .message
+                .contains("unattended")
+        );
+        assert!(
+            a2ui_unanswerable(false, false)
+                .unwrap()
+                .message
+                .contains("no Momo window")
+        );
+        assert!(a2ui_unanswerable(false, true).is_none());
+
+        let answered = a2ui_answer_text(Some(
+            r#"{"name":"deploy","surfaceId":"s1","sourceComponentId":"ok","context":{"region":"eu"}}"#,
+        ));
+        assert!(answered.starts_with(r#"The person pressed ok (action "deploy") on surface s1."#));
+        assert!(answered.contains(r#""region":"eu""#));
+
+        let plain = a2ui_answer_text(Some("yes deploy eu"));
+        assert!(plain.contains("answered in text"));
+        assert!(plain.contains("yes deploy eu"));
+    }
+}

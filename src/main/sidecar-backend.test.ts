@@ -453,6 +453,53 @@ describe("SidecarManager multi-backend wiring", () => {
 		sidecar.dispose();
 	});
 
+	it("hands a tab on another backend's lane the conversation language and profile, then each change (#142)", async () => {
+		const prefs: { language: string | undefined; profile: { name: string; experience: "expert" | null } } = {
+			language: "Korean",
+			profile: { name: "", experience: null },
+		};
+		const sidecar = new SidecarManager({
+			omp: async () => ({ ok: false, error: "omp not needed" }),
+			cwd: "/repo",
+			fresh: true,
+			backend: CODEX_BACKEND,
+			replyLanguage: () => prefs.language,
+			userProfile: () => prefs.profile,
+		});
+		sidecar.start();
+		const openCall = coreState.calls.find(c => c.method === "sidecar.open");
+		// The lane opens with the sections omp's bridge would add to its system prompt: none for an empty profile.
+		expect(openCall?.params.replyLanguage).toEqual(expect.stringContaining("write your replies, plans"));
+		expect(openCall?.params.replyLanguage).toEqual(expect.stringContaining("in Korean"));
+		expect(openCall?.params.userProfile).toBeNull();
+		const tab = String(openCall?.params.tab);
+		const told = () =>
+			coreState.calls
+				.filter(c => c.method === "sidecar.command")
+				.map(c => c.params.command as { type: string; replyLanguage?: string | null; userProfile?: string | null })
+				.filter(command => command.type === "standing_sections_set");
+		coreState.mockCore.emit("sidecar.spawned", { tab, cmd: 2, spawnId: 1, wrapped: false, executionHost: "agent" });
+		await new Promise(resolve => setTimeout(resolve, 0));
+		// Nothing changed since the open: nothing is sent at the spawn.
+		expect(told()).toEqual([]);
+
+		prefs.profile = { name: "Jin", experience: "expert" };
+		sidecar.syncUserProfile();
+		await vi.waitFor(() => expect(told()).toHaveLength(1));
+		expect(told()[0]?.userProfile).toEqual(expect.stringContaining('Address the user as "Jin"'));
+		expect(told()[0]?.replyLanguage).toEqual(expect.stringContaining("in Korean"));
+		// English (or off) is stock's own language: the section leaves.
+		prefs.language = "English";
+		sidecar.syncReplyLanguage();
+		await vi.waitFor(() => expect(told()).toHaveLength(2));
+		expect(told()[1]?.replyLanguage).toBeNull();
+		// The same state again sends nothing.
+		sidecar.syncReplyLanguage();
+		await new Promise(resolve => setTimeout(resolve, 0));
+		expect(told()).toHaveLength(2);
+		sidecar.dispose();
+	});
+
 	it("still tells a tab on another backend's lane a change made while a send it then refused was in flight", async () => {
 		const prefs = { suggestions: true, inline: true };
 		const sidecar = new SidecarManager({
@@ -2451,6 +2498,24 @@ describe("a provider CLI tab's host-level commands", () => {
 		// A change needs an omp to make it: refused by name, not as the lane's raw "only available on the OMP backend".
 		const write = await rpc.command({ type: "set_setting", path: "x", value: 1 } as never);
 		expect(write).toMatchObject({ success: false, code: "omp_required" });
+		expect(laneCommands()).toEqual([]);
+	});
+
+	it("answers a tab on another backend's host commands without a bridge instead of the lane's OMP-only refusal (#142)", async () => {
+		const rpc = clientOf(readyTab("/repo", CLAUDE));
+		// omp's pins file through the stock helper while no omp tab runs.
+		await expect(
+			rpc.command({ type: "set_session_pinned", sessionId: "s-1", pinned: true } as never),
+		).resolves.toMatchObject({ success: true });
+		expect(stockState.calls.at(-1)).toEqual({
+			method: "sessions.setPinned",
+			params: { sessionId: "s-1", pinned: true },
+		});
+		// Speech needs omp's model or the person's service: refused by name, not by the lane.
+		await expect(rpc.command({ type: "synthesize_speech", text: "hi" } as never)).resolves.toMatchObject({
+			success: false,
+			code: "omp_required",
+		});
 		expect(laneCommands()).toEqual([]);
 	});
 
