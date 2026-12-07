@@ -72,6 +72,8 @@ export interface AutopilotPool {
 		scheduledRetry?: boolean;
 	} | null;
 	releaseTabWhenExited(tabId: string): Promise<void>;
+	/** Tell a window that main closed a tab it just spawned (e.g. a failed Autopilot start rollback). */
+	announceClosed?(win: ClientWindow, tabId: string): void;
 	noteStopped(tabId: string): void;
 	routeSideChannel(id: string, frame: object, tabId?: string): Promise<boolean>;
 }
@@ -651,7 +653,13 @@ export class Autopilot {
 			},
 			ready: ({ tab }: { tab: string }) => this.#readyWait(tab),
 			readyCancel: ({ tab }: { tab: string }) => this.#readyCancels.get(tab)?.(),
-			release: ({ tab }: { tab: string }) => deps.pool.releaseTabWhenExited(tab),
+			release: async ({ tab, call: callId }: { tab: string; call?: number }) => {
+				await deps.pool.releaseTabWhenExited(tab);
+				if (callId !== undefined) {
+					const held = this.#calls.get(callId);
+					if (held) deps.pool.announceClosed?.(held.win, tab);
+				}
+			},
 			noteStopped: ({ tab }: { tab: string }) => deps.pool.noteStopped(tab),
 			turnStop: (stop: Parameters<typeof recordTurnStop>[0]) => recordTurnStop(stop),
 			answer: ({ id, tab, response }: { id: string; tab: string; response: object }) =>
