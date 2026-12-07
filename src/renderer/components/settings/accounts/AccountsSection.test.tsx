@@ -409,6 +409,26 @@ describe("AccountsSection", () => {
 		expect(limits?.[0]?.closest("[data-account-card]")?.getAttribute("data-account-card")).toBe("acct_1");
 		expect(limits?.[0]?.textContent).toContain(lang === "ko" ? "한도 도달" : "Fable limit reached");
 		expect(limits?.[0]?.textContent).toContain(lang === "ko" ? "후 초기화" : "resets in");
+		// The row says who, plan, state and what it serves, never how Momo stores the sign-in.
+		for (const stored of ["분리된 CLI 홈", "Isolated CLI home", "암호화된 API 키", "Encrypted API key"])
+			expect(container?.textContent).not.toContain(stored);
+		expect(container?.querySelector('[data-account-card="acct_1"] [data-account-meta]')?.textContent).toBe(
+			lang === "ko" ? "모델 1개" : "1 models",
+		);
+		// Each window still counting is one line of the grid: name, bar, share, short countdown. The 5h window whose
+		// reset has passed is left out; nothing measured (the API key) draws no usage at all.
+		const windows = (id: string) =>
+			[...(container?.querySelectorAll(`[data-account-card="${id}"] [data-account-usage-window]`) ?? [])].map(cell =>
+				[...cell.children].map(part => part.firstChild?.textContent),
+			);
+		// Two hours ahead, read a moment later (or within the same millisecond).
+		const countdown = expect.stringMatching(/^(1h 59m|2h)$/);
+		expect(windows("acct_1")).toEqual([["Fable", "", "100%", countdown]]);
+		expect(windows("acct_2")).toEqual([["5h", "", "40%", countdown]]);
+		expect(
+			container?.querySelector('[data-account-card="acct_2"] [role=progressbar]')?.getAttribute("aria-valuenow"),
+		).toBe("0.4");
+		expect(container?.querySelector('[data-account-card="acct_3"] [data-account-usage]')).toBeNull();
 	});
 
 	it("handles pending CLI sign-in with authUrl and Cancel calling accounts:add-cli-cancel", async () => {

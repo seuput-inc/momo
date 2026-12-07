@@ -299,6 +299,46 @@ describe("Autopilot start sheet", () => {
 		expect($("button[data-autopilot-start]")?.disabled).toBe(false);
 	});
 
+	it("allows Start on supported non-OMP backends and blocks generic_pty with a clear notice", async () => {
+		installMockOmp();
+		for (const backend of [
+			{ kind: "direct_api", provider: "anthropic" },
+			{ kind: "provider_cli", provider: "claude_code" },
+			{ kind: "provider_cli", provider: "codex" },
+			{ kind: "provider_cli", provider: "antigravity" },
+		] as const) {
+			useTabsStore.setState({
+				tabs: [{ id: "t-non-omp", cwd: "/repo", status: "ready", kind: "agent", unreadDone: false, backend }],
+				activeTabId: "t-non-omp",
+			} as never);
+			setFocusedSessionRuntime("t-non-omp");
+			await mount(<ComposerModes />);
+			await openSheet();
+			expect($("button[data-autopilot-start]")?.disabled).toBe(false);
+			await act(async () => root.unmount());
+		}
+
+		useTabsStore.setState({
+			tabs: [
+				{
+					id: "t-pty",
+					cwd: "/repo",
+					status: "ready",
+					kind: "agent",
+					unreadDone: false,
+					backend: { kind: "provider_cli", provider: "generic_pty" },
+				},
+			],
+			activeTabId: "t-pty",
+		} as never);
+		setFocusedSessionRuntime("t-pty");
+		await mount(<ComposerModes />);
+		await openSheet();
+		expect(document.body.textContent).toContain(translate("autopilot.sheet.blocked.unsupportedBackend"));
+		expect($("button[data-autopilot-start]")?.disabled).toBe(true);
+		setFocusedSessionRuntime(null);
+	});
+
 	it("starts from a paired host's tab: the host runs it and this device opens the run's session", async () => {
 		installMockOmp();
 		setAutopilot.mockImplementation(async () =>

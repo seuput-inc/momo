@@ -2323,6 +2323,7 @@ export class SidecarPool {
 				tabId: string;
 				sessionPath?: string;
 				journalId?: string;
+				openedBySession?: string | null;
 				cwd: string;
 				kind: "agent" | "chat";
 				title?: string;
