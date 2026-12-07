@@ -69,6 +69,7 @@ import type {
 } from "../../shared/ipc-types";
 import { pathBaseName, worktreeKindOf } from "../../shared/project-origin";
 import { BLOCKING_UI_METHODS, type ExtensionUIRequest, type RpcSessionState } from "../../shared/rpc-types";
+import { findSessionTab, normalizeSessionPathKey } from "../../shared/session-path-match";
 import { failureOf } from "../../shared/session-summary";
 import {
 	attachTabSession,
@@ -206,6 +207,11 @@ export interface SessionTab {
 	 */
 	stripVisible?: true;
 	/**
+	 * The person took the tab off the top strip with its × while its session keeps running (`hideTabFromStrip`): the
+	 * sidecar stays, the sidebar row opens it again, and any explicit focus or split brings it back to the strip.
+	 */
+	stripHidden?: true;
+	/**
 	 * A tab of the last run, painted from the tab snapshot until `tabs.list` answers (lib/tab-snapshot.ts): its id is
 	 * the old one, nothing runs behind it. The list adopts it into the real tab of the same session or drops it.
 	 */
@@ -222,19 +228,68 @@ export function isAgentOpenedTab(tab: Pick<SessionTab, "openedBy" | "openedBySes
  * agent-opened background workers stay hidden until explicitly activated, focused, or split.
  */
 export function isStripTab(
-	tab: Pick<SessionTab, "id" | "openedBy" | "openedBySession" | "stripVisible">,
+	tab: Pick<SessionTab, "id" | "openedBy" | "openedBySession" | "stripVisible" | "stripHidden">,
 	state: Pick<TabsStore, "activeTabId" | "split">,
 ): boolean {
-	if (!isAgentOpenedTab(tab)) return true;
-	if (tab.stripVisible) return true;
 	if (tab.id === state.activeTabId) return true;
 	if (state.split && splitTabIds(state.split).includes(tab.id)) return true;
-	return false;
+	if (tab.stripHidden) return false;
+	if (!isAgentOpenedTab(tab)) return true;
+	return tab.stripVisible === true;
 }
 
-/** Tabs currently shown in the desktop top tab strip, in strip order. */
+/** `tab` back on the strip: an explicit focus, split or open of it undoes a × that only hid it. */
+function revealedTab(tab: SessionTab): SessionTab {
+	const { stripHidden: _hidden, ...shown } = tab;
+	return isAgentOpenedTab(tab) ? { ...shown, stripVisible: true } : shown;
+}
+
+/**
+ * The session a tab holds, by every identity it carries (the normalized session file and the session id, each on its
+ * computer); empty for a tab with no session yet. Two tabs sharing any key show the same session.
+ */
+export function tabSessionKeys(tab: Pick<SessionTab, "sessionPath" | "sessionId" | "device">): string[] {
+	const device = tab.device ?? "";
+	const keys: string[] = [];
+	if (tab.sessionPath) keys.push(`${device}\0path\0${normalizeSessionPathKey(tab.sessionPath)}`);
+	if (tab.sessionId) keys.push(`${device}\0id\0${tab.sessionId}`);
+	return keys;
+}
+
+/**
+ * The tabs that show a session another tab of this window shows too, each beside the one that stands for it: the
+ * focused or split one first, then a live one over a ghost, then the first in order.
+ */
+export function duplicateSessionTabs(
+	state: Pick<TabsStore, "tabs" | "activeTabId" | "split">,
+): Array<{ tab: SessionTab; keeper: SessionTab }> {
+	const inView = new Set(state.split ? splitTabIds(state.split) : []);
+	if (state.activeTabId) inView.add(state.activeTabId);
+	const rank = (tab: SessionTab) => (inView.has(tab.id) ? 0 : tab.ghost ? 2 : 1);
+	const ordered = state.tabs
+		.map((tab, index) => ({ tab, index }))
+		.sort((a, b) => rank(a.tab) - rank(b.tab) || a.index - b.index);
+	const keeperOf = new Map<string, SessionTab>();
+	const duplicates: Array<{ tab: SessionTab; keeper: SessionTab }> = [];
+	for (const { tab } of ordered) {
+		const keys = tabSessionKeys(tab);
+		const keeper = keys.map(key => keeperOf.get(key)).find(found => found !== undefined);
+		if (keeper) {
+			duplicates.push({ tab, keeper });
+			continue;
+		}
+		for (const key of keys) keeperOf.set(key, tab);
+	}
+	return duplicates;
+}
+
+/** Tabs currently shown in the desktop top tab strip, in strip order: one chip per session. */
 export function stripTabsOf(state: Pick<TabsStore, "tabs" | "activeTabId" | "split">): SessionTab[] {
-	return state.tabs.filter(tab => isStripTab(tab, state));
+	const shown = state.tabs.filter(tab => isStripTab(tab, state));
+	const duplicates = duplicateSessionTabs({ ...state, tabs: shown });
+	if (duplicates.length === 0) return shown;
+	const dropped = new Set(duplicates.map(entry => entry.tab.id));
+	return shown.filter(tab => !dropped.has(tab.id));
 }
 
 /** The tabs of the last run as ghosts, their first-frame state; null on a first start. */
@@ -575,6 +630,7 @@ function projectSessionTab(
 				: {}),
 		...(previous?.viewerCount === undefined ? {} : { viewerCount: previous.viewerCount }),
 		...(previous?.stripVisible ? { stripVisible: true as const } : {}),
+		...(previous?.stripHidden ? { stripHidden: true as const } : {}),
 	};
 }
 
@@ -961,6 +1017,12 @@ export interface TabsStore {
 		options?: { rejectIfBusy?: boolean; notifyRefusal?: boolean },
 	) => Promise<void>;
 	/**
+	 * The top strip's ×: take the tab off the strip and out of the view while its session keeps running (no stop, no
+	 * close prompt). The window moves to another strip tab first; false when there is none to move to, or the view could
+	 * not let it go (the Files editor's unsaved edits ask first). A later focus, split or open brings it back.
+	 */
+	hideTabFromStrip: (id: string) => Promise<boolean>;
+	/**
 	 * `sessionPath` is being deleted: `tabId`, the tab showing it, closes as `closeTab` closes it (the
 	 * window's last tab gives way to the empty start tab first), and the closed-tab history forgets the
 	 * session. False when the tab stayed (its unsaved Files edits ask first, or it became busy/compacting
@@ -1204,8 +1266,8 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 			// remembers stays (a failed route converges here), minus closed tabs.
 			const claimed = new Set(visibleTabIds({ activeTabId, split }));
 			const tabsWithVisibility = tabs.map(tab =>
-				isAgentOpenedTab(tab) && !tab.stripVisible && claimed.has(tab.id)
-					? { ...tab, stripVisible: true as const }
+				claimed.has(tab.id) && (tab.stripHidden || (isAgentOpenedTab(tab) && !tab.stripVisible))
+					? revealedTab(tab)
 					: tab,
 			);
 			const fromMain = list.flatMap(info => (info.rememberedSplit ? [info.rememberedSplit] : []));
@@ -1266,8 +1328,18 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 	openTab: args =>
 		openingTab(
 			(async () => {
-				const activeTab = get().tabs.find(tab => tab.id === get().activeTabId);
 				const device = args?.device;
+				// A session this window already shows gets its tab back, never a second one beside it (one chip per session).
+				const shownTab =
+					args?.sessionPath && args.localBot === undefined && !args.botHome && !args.restoreSaved
+						? findSessionTab(get().tabs, args.sessionPath, device)
+						: undefined;
+				if (shownTab) {
+					if (shownTab.id === get().activeTabId) useUiStore.getState().closeDestination();
+					await get().switchTab(shownTab.id);
+					return shownTab.id;
+				}
+				const activeTab = get().tabs.find(tab => tab.id === get().activeTabId);
 				// The focused tab's folder only means something on its own device.
 				const inheritCwd = activeTab?.device === device;
 				const runtimeCwd = sessionRuntimeStore<SessionStore>(get().activeTabId, "session")?.getState().cwd;
@@ -1411,9 +1483,9 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 		const before = get();
 		if (id === before.activeTabId) {
 			const current = before.tabs.find(tab => tab.id === id);
-			if (current && isAgentOpenedTab(current) && !current.stripVisible) {
+			if (current && (current.stripHidden || (isAgentOpenedTab(current) && !current.stripVisible))) {
 				set(state => ({
-					tabs: state.tabs.map(tab => (tab.id === id ? { ...tab, stripVisible: true as const } : tab)),
+					tabs: state.tabs.map(tab => (tab.id === id ? revealedTab(tab) : tab)),
 				}));
 			}
 			return;
@@ -1472,12 +1544,7 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 				id,
 				viewAfterPick({ split: state.split, remembered: state.rememberedSplits }, id),
 				state.tabs.map(tab => {
-					if (tab.id === id)
-						return {
-							...tab,
-							unreadDone: false,
-							...(isAgentOpenedTab(tab) ? { stripVisible: true as const } : {}),
-						};
+					if (tab.id === id) return { ...revealedTab(tab), unreadDone: false };
 					return tab.id === state.activeTabId && outgoingStreaming ? { ...tab, status: "running" } : tab;
 				}),
 				fetched,
@@ -1518,11 +1585,7 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 			activeTabId,
 			id,
 			{ split, remembered },
-			state.tabs.map(tab =>
-				tab.id === id
-					? { ...tab, unreadDone: false, ...(isAgentOpenedTab(tab) ? { stripVisible: true as const } : {}) }
-					: tab,
-			),
+			state.tabs.map(tab => (tab.id === id ? { ...revealedTab(tab), unreadDone: false } : tab)),
 		);
 	},
 
@@ -1876,6 +1939,30 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 		// A failed removePane left main's split in view; its next list no longer names this tab.
 		const { split } = get();
 		if (split && splitTabIds(split).includes(id)) await get().reconcileTabs();
+	},
+
+	hideTabFromStrip: async id => {
+		const state = get();
+		const tab = state.tabs.find(entry => entry.id === id);
+		if (!tab || tab.ghost) return false;
+		if (!stripTabsOf(state).some(entry => entry.id !== id && !entry.ghost)) return false;
+		// A split pane leaves the split first; the window then moves off it if it still has the focus.
+		for (let step = 0; step < 2; step++) {
+			const leaving = leaveTabView(get, id);
+			if (!leaving) break;
+			await leaving;
+		}
+		const now = get();
+		if (now.activeTabId === id || (now.split && splitTabIds(now.split).includes(id))) return false;
+		if (!now.tabs.some(entry => entry.id === id)) return true;
+		set(current => ({
+			tabs: current.tabs.map(entry => {
+				if (entry.id !== id) return entry;
+				const { stripVisible: _visible, ...hidden } = entry;
+				return { ...hidden, stripHidden: true as const };
+			}),
+		}));
+		return true;
 	},
 
 	closeDeletedSession: async (sessionPath, tabId, options) => {

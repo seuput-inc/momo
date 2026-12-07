@@ -9,11 +9,18 @@ import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from "vite
 import type { IpcSpawnTabPayload, IpcTabInfo } from "../../shared/ipc-types";
 import { useReviewNotesStore } from "../stores/review-notes";
 import { useSessionStore } from "../stores/session";
-import { type SessionTab, useTabsStore } from "../stores/tabs";
+import { type SessionTab, stripTabsOf, useTabsStore } from "../stores/tabs";
 import { useToastStore } from "../stores/toast";
 import { useUiStore } from "../stores/ui";
 import { translate } from "./i18n";
-import { closeActiveTab, closeOtherTabs, closeSessionTab, performTabClose, tabNeedsCloseConfirm } from "./tab-close";
+import {
+	closeActiveTab,
+	closeOtherTabs,
+	closeSessionTab,
+	dismissStripTab,
+	performTabClose,
+	tabNeedsCloseConfirm,
+} from "./tab-close";
 
 interface MockOmp {
 	tabs: {
@@ -82,6 +89,81 @@ describe("tabNeedsCloseConfirm", () => {
 		expect(tabNeedsCloseConfirm(tab("a", { status: "error" }), idle)).toBe(false);
 		// A restored tab with no process cannot lose work; ⌘W must close it flat.
 		expect(tabNeedsCloseConfirm(tab("a", { status: "asleep" }), idle)).toBe(false);
+	});
+});
+
+describe("dismissStripTab (the top strip's ×)", () => {
+	it("hides a running tab from the strip without stopping, closing or asking", async () => {
+		useTabsStore.setState({ tabs: [tab("a", { status: "running" }), tab("b")], activeTabId: "a" });
+
+		expect(await dismissStripTab("a")).toBe("hidden");
+		expect(omp.tabs.close).not.toHaveBeenCalled();
+		expect(useUiStore.getState().armedCloseTab).toBeNull();
+		expect(useToastStore.getState().toasts).toEqual([]);
+		const state = useTabsStore.getState();
+		expect(state.activeTabId).toBe("b");
+		expect(state.tabs.map(entry => entry.id)).toEqual(["a", "b"]);
+		expect(stripTabsOf(state).map(entry => entry.id)).toEqual(["b"]);
+
+		// The sidebar's pick (or any focus) brings it back to the strip, still the same live tab.
+		await useTabsStore.getState().switchTab("a");
+		const back = useTabsStore.getState();
+		expect(back.tabs.find(entry => entry.id === "a")?.stripHidden).toBeUndefined();
+		expect(stripTabsOf(back).map(entry => entry.id)).toEqual(["a", "b"]);
+		expect(omp.tabs.close).not.toHaveBeenCalled();
+	});
+
+	it("hides a remote (paired host) tab still at work or waiting on an answer instead of closing it", async () => {
+		useTabsStore.setState({
+			tabs: [tab("r", { device: "mini", status: "starting" }), tab("q", { awaitingInput: "input" }), tab("b")],
+			activeTabId: "b",
+		});
+
+		expect(await dismissStripTab("r")).toBe("hidden");
+		expect(await dismissStripTab("q")).toBe("hidden");
+		expect(omp.tabs.close).not.toHaveBeenCalled();
+		expect(stripTabsOf(useTabsStore.getState()).map(entry => entry.id)).toEqual(["b"]);
+	});
+
+	it("hides a worktree tab instead of opening the cleanup prompt", async () => {
+		useTabsStore.setState({
+			tabs: [
+				tab("a", {
+					sessionPath: "/s/a.jsonl",
+					worktree: { name: "fix", branch: "omp/gui/fix", baseCwd: "/work/base", path: "/wt/gui-fix-1234567" },
+				}),
+				tab("b"),
+			],
+			activeTabId: "a",
+		});
+
+		expect(await dismissStripTab("a")).toBe("hidden");
+		expect(useUiStore.getState().worktreeClosePrompt).toBeNull();
+		expect(omp.tabs.close).not.toHaveBeenCalled();
+	});
+
+	it("closes an idle tab outright with no confirm; its session stays in the sidebar", async () => {
+		useTabsStore.setState({ tabs: [tab("a", { sessionPath: "/s/a.jsonl" }), tab("b")], activeTabId: "a" });
+
+		expect(await dismissStripTab("a")).toBe("closed");
+		await vi.waitFor(() => expect(omp.tabs.close).toHaveBeenCalledWith("a"));
+		expect(useUiStore.getState().armedCloseTab).toBeNull();
+	});
+
+	it("keeps the empty new-tab cleanup: an unstarted tab closes rather than hiding where no row could find it", async () => {
+		useTabsStore.setState({ tabs: [tab("new", { unstarted: true }), tab("b")], activeTabId: "new" });
+
+		expect(await dismissStripTab("new")).toBe("closed");
+		await vi.waitFor(() => expect(omp.tabs.close).toHaveBeenCalledWith("new"));
+		expect(useTabsStore.getState().tabs.map(entry => entry.id)).toEqual(["b"]);
+	});
+
+	it("does nothing to the strip's only tab", async () => {
+		useTabsStore.setState({ tabs: [tab("a", { status: "running" })], activeTabId: "a", listed: true });
+
+		expect(await dismissStripTab("a")).toBe("nothing");
+		expect(useTabsStore.getState().tabs[0]?.stripHidden).toBeUndefined();
+		expect(omp.tabs.close).not.toHaveBeenCalled();
 	});
 });
 
