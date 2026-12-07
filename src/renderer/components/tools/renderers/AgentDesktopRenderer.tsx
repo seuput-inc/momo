@@ -10,14 +10,14 @@ import { agentDesktopSummary, isAgentDesktopNoMatch } from "../../../lib/agent-d
 import { extractImageDataUrls } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
 import { MarkdownRenderer } from "../../../lib/markdown";
-import { asNumber, asRecord, asString } from "../../../lib/wire-value";
 import { MacPermissionFix } from "../../chat/MacPermissionFix";
 import { Collapse, DisclosureButton, type TreeNode, TreeView } from "../../common";
 import { CaptureResult } from "../media/CaptureResult";
 import type { ToolRendererProps } from "../ToolCard";
 import { JsonTree } from "./JsonTree";
 import { McpRenderer } from "./McpRenderer";
-import { ToolTextPreview } from "./ToolTextPreview";
+import { ToolSurface, ToolTextPreview } from "./ToolTextPreview";
+import { asNumber, asRecord, asString, clipText, effectiveResultFallback, type TranslateFn } from "./tool-frame";
 
 /** Levels open at first, as the JSON tree's: deeper rows are one click or arrow key away. */
 const OPEN_DEPTH = 2;
@@ -25,19 +25,17 @@ const OPEN_DEPTH = 2;
 /** A value past this many characters is clipped on its row (the raw result below holds it whole). */
 const VALUE_CHARS = 60;
 
-type Translate = ReturnType<typeof useT>;
-
 function treeNodes(
 	nodes: AgentDesktopNode[],
 	parentId: string,
 	depth: number,
 	open: Set<string>,
-	t: Translate,
+	t: TranslateFn,
 ): TreeNode[] {
 	return nodes.map((node, index) => {
 		const id = `${parentId}.${index}`;
 		if (node.children.length > 0 && depth < OPEN_DEPTH) open.add(id);
-		const value = node.value && node.value.length > VALUE_CHARS ? `${node.value.slice(0, VALUE_CHARS)}…` : node.value;
+		const value = node.value ? clipText(node.value, VALUE_CHARS) : node.value;
 		// What agent-desktop did not read under this element: a count it took, or only that it stopped.
 		const unread =
 			node.unread !== undefined
@@ -77,14 +75,14 @@ function ElementTree({ nodes, label }: { nodes: AgentDesktopNode[]; label: strin
 	}, [nodes, t]);
 	const [expanded, setExpanded] = useState(built.open);
 	return (
-		<div aria-label={label} className="rounded bg-[var(--sc-surface-elevated)] text-omp-sm" role="group">
+		<ToolSurface aria-label={label} className="p-0 font-sans" role="group">
 			<TreeView
 				className="max-h-72 overflow-auto"
 				expanded={expanded}
 				nodes={built.rows}
 				onExpandedChange={setExpanded}
 			/>
-		</div>
+		</ToolSurface>
 	);
 }
 
@@ -140,9 +138,9 @@ const SAID_KEYS: Record<string, true> = { disposition: true, snapshot_id: true }
  * whether it is safe to try again. A result that is no envelope reads as any other MCP tool's.
  */
 export function AgentDesktopRenderer(props: ToolRendererProps) {
-	const { args, result, isPartial, partialResult, livePreview } = props;
+	const { args, isPartial, livePreview } = props;
 	const t = useT();
-	const effective = isPartial && partialResult != null ? partialResult : result;
+	const effective = effectiveResultFallback(props);
 	const envelope = useMemo(() => parseAgentDesktopResult(effective), [effective]);
 	if (effective == null) {
 		return isPartial ? (

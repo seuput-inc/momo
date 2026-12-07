@@ -39,7 +39,7 @@ import {
 	Volume2,
 	Wrench,
 } from "lucide-react";
-import { type ComponentType, Suspense } from "react";
+import { type ComponentType, type ReactNode, Suspense } from "react";
 import { AGENT_CONTROL_TOOLS } from "../../../shared/agent-control";
 import { agentDesktopCommand, agentDesktopSummary, isAgentDesktopTool } from "../../lib/agent-desktop-name";
 import { idleChunk, lazyChunk } from "../../lib/chunk-load";
@@ -47,7 +47,7 @@ import { resultDetails, sanitizeToolText } from "../../lib/format";
 import { translate } from "../../lib/i18n";
 import { decodeXdevPayload, xdevDispatch, xdevInnerResult, xdevWriteTarget } from "../../lib/xdev";
 import { Skeleton } from "../common";
-import { editArgumentPaths, editArgumentSummary } from "./edit-args";
+import { editArgumentPaths, editArgumentSummary, hasUriScheme } from "./edit-args";
 import { AskRenderer } from "./renderers/AskRenderer";
 import { AstEditRenderer } from "./renderers/AstEditRenderer";
 import { AstGrepRenderer } from "./renderers/AstGrepRenderer";
@@ -69,6 +69,7 @@ import { ReadRenderer } from "./renderers/ReadRenderer";
 import { ResolveRenderer } from "./renderers/ResolveRenderer";
 import { ThinkRenderer } from "./renderers/ThinkRenderer";
 import { TodoRenderer } from "./renderers/TodoRenderer";
+import { clipText } from "./renderers/tool-frame";
 import { WebSearchRenderer } from "./renderers/WebSearchRenderer";
 import { YieldRenderer } from "./renderers/YieldRenderer";
 import type { ToolRendererProps } from "./ToolCard";
@@ -77,10 +78,7 @@ export type { ToolRendererProps };
 
 /** Clipped by CSS, but a megabyte of pasted text must not enter the DOM. */
 const CARD_TEXT_MAX_CHARS = 160;
-
-function clipCardText(text: string): string {
-	return text.length > CARD_TEXT_MAX_CHARS ? `${text.slice(0, CARD_TEXT_MAX_CHARS)}…` : text;
-}
+const clipCardText = (text: string) => clipText(text, CARD_TEXT_MAX_CHARS);
 
 /** Device writes whose payload is prose (a plan, an issue report) rather than JSON arguments. */
 const NOTE_DEVICES: Record<string, ComponentType<ToolRendererProps>> = {
@@ -237,24 +235,44 @@ export function preloadFileChangeRenderers(): Promise<unknown> {
 function BodyPlaceholder() {
 	return <Skeleton className="h-16 w-full" data-tool-body-placeholder="" />;
 }
+
+function idleRenderer(load: () => Promise<ComponentType<ToolRendererProps>>): ComponentType<ToolRendererProps> {
+	return idleChunk(load, BodyPlaceholder).Component;
+}
+
+function lazyRenderer(
+	load: () => Promise<ComponentType<ToolRendererProps>>,
+	fallback: ReactNode = null,
+): ComponentType<ToolRendererProps> {
+	const Lazy = lazyChunk(() => load().then(Component => ({ default: Component })));
+	return (props: ToolRendererProps) => (
+		<Suspense fallback={fallback}>
+			<Lazy {...props} />
+		</Suspense>
+	);
+}
+
 const loadVibe = () => import("./renderers/VibeRenderer");
-const VibeSpawnRenderer = idleChunk(() => loadVibe().then(m => m.VibeSpawnRenderer), BodyPlaceholder).Component;
-const VibeSendRenderer = idleChunk(() => loadVibe().then(m => m.VibeSendRenderer), BodyPlaceholder).Component;
-const VibeWaitRenderer = idleChunk(() => loadVibe().then(m => m.VibeWaitRenderer), BodyPlaceholder).Component;
-const VibeKillRenderer = idleChunk(() => loadVibe().then(m => m.VibeKillRenderer), BodyPlaceholder).Component;
-const VibeListRenderer = idleChunk(() => loadVibe().then(m => m.VibeListRenderer), BodyPlaceholder).Component;
-const HubRenderer = idleChunk(
-	() => import("./renderers/HubRenderer").then(m => m.HubRenderer),
-	BodyPlaceholder,
-).Component;
-const LspRenderer = idleChunk(
-	() => import("./renderers/LspRenderer").then(m => m.LspRenderer),
-	BodyPlaceholder,
-).Component;
-const DebugRenderer = idleChunk(
-	() => import("./renderers/DebugRenderer").then(m => m.DebugRenderer),
-	BodyPlaceholder,
-).Component;
+const VibeSpawnRenderer = idleRenderer(() => loadVibe().then(m => m.VibeSpawnRenderer));
+const VibeSendRenderer = idleRenderer(() => loadVibe().then(m => m.VibeSendRenderer));
+const VibeWaitRenderer = idleRenderer(() => loadVibe().then(m => m.VibeWaitRenderer));
+const VibeKillRenderer = idleRenderer(() => loadVibe().then(m => m.VibeKillRenderer));
+const VibeListRenderer = idleRenderer(() => loadVibe().then(m => m.VibeListRenderer));
+const HubRenderer = idleRenderer(() => import("./renderers/HubRenderer").then(m => m.HubRenderer));
+const LspRenderer = idleRenderer(() => import("./renderers/LspRenderer").then(m => m.LspRenderer));
+const DebugRenderer = idleRenderer(() => import("./renderers/DebugRenderer").then(m => m.DebugRenderer));
+
+// Own chunks so the paired phone's first screen stays inside its JS budget (scripts/check-main-bundle.ts).
+const TaskRenderer = lazyRenderer(
+	() => import("./renderers/TaskRenderer").then(m => m.TaskRenderer),
+	<Skeleton className="h-12 w-full" />,
+);
+const AgentDesktopRenderer = lazyRenderer(() =>
+	import("./renderers/AgentDesktopRenderer").then(m => m.AgentDesktopRenderer),
+);
+const ScheduleRenderer = lazyRenderer(() => import("./renderers/ScheduleRenderer").then(m => m.ScheduleRenderer));
+const BotRenderer = lazyRenderer(() => import("./renderers/BotRenderer").then(m => m.BotRenderer));
+const GithubRenderer = lazyRenderer(() => import("./renderers/GithubRenderer").then(m => m.GithubRenderer));
 
 /**
  * Tool name → renderer. Every name the sidecar can emit for a top-level call
@@ -363,73 +381,6 @@ export function WritePlaceholder(props: ToolRendererProps) {
 	);
 }
 
-const LazyTaskRenderer = lazyChunk(() =>
-	import("./renderers/TaskRenderer").then(module => ({ default: module.TaskRenderer })),
-);
-
-function TaskRenderer(props: ToolRendererProps) {
-	return (
-		<Suspense fallback={<Skeleton className="h-12 w-full" />}>
-			<LazyTaskRenderer {...props} />
-		</Suspense>
-	);
-}
-
-// Its own chunk: the paired phone's first screen stays inside its JavaScript budget (scripts/check-main-bundle.ts).
-const LazyAgentDesktopRenderer = lazyChunk(() =>
-	import("./renderers/AgentDesktopRenderer").then(module => ({ default: module.AgentDesktopRenderer })),
-);
-
-// Its own chunk too: the schedule card's trigger words (shared/schedules, lib/schedule-text) stay off the phone's first
-// screen.
-const LazyScheduleRenderer = lazyChunk(() =>
-	import("./renderers/ScheduleRenderer").then(module => ({ default: module.ScheduleRenderer })),
-);
-
-function ScheduleRenderer(props: ToolRendererProps) {
-	return (
-		<Suspense fallback={null}>
-			<LazyScheduleRenderer {...props} />
-		</Suspense>
-	);
-}
-
-// Its own chunk too: a bot's Connect card carries the connectors' setup (bots/BotConnectors), off the phone's first
-// screen.
-const LazyBotRenderer = lazyChunk(() =>
-	import("./renderers/BotRenderer").then(module => ({ default: module.BotRenderer })),
-);
-
-function BotRenderer(props: ToolRendererProps) {
-	return (
-		<Suspense fallback={null}>
-			<LazyBotRenderer {...props} />
-		</Suspense>
-	);
-}
-
-function AgentDesktopRenderer(props: ToolRendererProps) {
-	return (
-		<Suspense fallback={null}>
-			<LazyAgentDesktopRenderer {...props} />
-		</Suspense>
-	);
-}
-
-// Its own chunk too: the GitHub card's live PR reads, mentions and link cards (lib/link-peek.ts, the PR Center's store)
-// stay off the phone's first screen.
-const LazyGithubRenderer = lazyChunk(() =>
-	import("./renderers/GithubRenderer").then(module => ({ default: module.GithubRenderer })),
-);
-
-function GithubRenderer(props: ToolRendererProps) {
-	return (
-		<Suspense fallback={null}>
-			<LazyGithubRenderer {...props} />
-		</Suspense>
-	);
-}
-
 // Its own chunk too: the A2UI engine (web_core, zod) and its views load with the first card that needs them. One loader
 // for both places it draws, since what this file adds runs on the phone's first screen.
 const a2uiChunk = () => import("./renderers/A2uiRenderer");
@@ -475,6 +426,10 @@ function argLine(args: Record<string, unknown>, keys: readonly string[]): string
 	return "";
 }
 
+function argPair(args: Record<string, unknown>, first: readonly string[], second: readonly string[]): string {
+	return [argLine(args, first), argLine(args, second)].filter(Boolean).join(" ");
+}
+
 /**
  * `LSP · references foo` instead of `xd://lsp`, so a collapsed device call
  * reads as the tool that ran (parity with the TUI's activity summary).
@@ -482,7 +437,7 @@ function argLine(args: Record<string, unknown>, keys: readonly string[]): string
 function xdevSummary(device: string, content: unknown): string {
 	const args = decodeXdevPayload(content);
 	if (isAgentDesktopTool(device)) return agentDesktopSummary(args);
-	const detail = [argLine(args, DEVICE_VERB_KEYS), argLine(args, DEVICE_OBJECT_KEYS)].filter(Boolean).join(" ");
+	const detail = argPair(args, DEVICE_VERB_KEYS, DEVICE_OBJECT_KEYS);
 	return detail ? `${device} · ${detail}` : device;
 }
 
@@ -515,13 +470,13 @@ const SUMMARIES: Record<string, (args: Record<string, unknown>) => string> = {
 	glob: args => argLine(args, ["path", "pattern"]),
 	ast_grep: args => argLine(args, ["pat", "pattern", "query"]),
 	ast_edit: args => argLine(args, ["pat", "pattern"]),
-	lsp: args => [argLine(args, ["action"]), argLine(args, ["symbol", "file", "path"])].filter(Boolean).join(" "),
+	lsp: args => argPair(args, ["action"], ["symbol", "file", "path"]),
 	task: args => argLine(args, ["i", "name", "description"]),
-	todo: args => [argLine(args, ["op"]), argLine(args, ["task", "reason"])].filter(Boolean).join(" "),
+	todo: args => argPair(args, ["op"], ["task", "reason"]),
 	eval: args => argLine(args, ["title", "language"]),
-	debug: args => [argLine(args, ["action"]), argLine(args, ["program", "file", "symbol"])].filter(Boolean).join(" "),
+	debug: args => argPair(args, ["action"], ["program", "file", "symbol"]),
 	github: args => argLine(args, ["action", "repo", "url"]),
-	hub: args => argLine(args, ["op", "agent"]),
+	hub: args => argPair(args, ["op"], ["agent"]),
 	// Stock's wait takes no arguments: the model's intent, else what every wait is for, in the UI
 	// language (a fixed English phrase read "대기 background activity" in a Korean card).
 	wait: args => argLine(args, ["i"]) || translate("tools.wait.target"),
@@ -532,8 +487,8 @@ const SUMMARIES: Record<string, (args: Record<string, unknown>) => string> = {
 	security_scan: args => argLine(args, ["action", "target_kind"]),
 	context_notes: args => argLine(args, ["text"]),
 	learn: args => argLine(args, ["memory"]),
-	manage_skill: args => [argLine(args, ["action"]), argLine(args, ["name"])].filter(Boolean).join(" "),
-	memory_edit: args => [argLine(args, ["op"]), argLine(args, ["id"])].filter(Boolean).join(" "),
+	manage_skill: args => argPair(args, ["action"], ["name"]),
+	memory_edit: args => argPair(args, ["op"], ["id"]),
 	retain: args => firstItemContent(args) || argLine(args, ["text", "memory"]),
 	recall: args => argLine(args, ["query", "text"]),
 	reflect: args => argLine(args, ["topic", "query"]),
@@ -559,70 +514,75 @@ export function getToolSummary(name: string, args: Record<string, unknown>): str
 export type ToolActivity = "read" | "edit" | "run" | "search" | "other";
 
 interface ToolMeta {
-	/** `tools.label.<label>` i18n suffix; aliases share one label. */
-	label: string;
+	/** `tools.label.<label>` i18n suffix; defaults to the tool key when omitted. */
+	label?: string;
 	icon: LucideIcon;
 	activity: ToolActivity;
 }
 
-const MEMORY: Omit<ToolMeta, "label"> = { icon: BookMarked, activity: "other" };
-const TODO: ToolMeta = { label: "todo", icon: ListTodo, activity: "other" };
-const GITHUB: ToolMeta = { label: "github", icon: GitPullRequest, activity: "other" };
-const VIBE: ToolMeta = { label: "vibe", icon: Sparkles, activity: "other" };
+const meta = (icon: LucideIcon, activity: ToolActivity = "other", label?: string): ToolMeta => ({
+	icon,
+	activity,
+	label,
+});
+const MEMORY = meta(BookMarked);
+const TODO = meta(ListTodo, "other", "todo");
+const GITHUB = meta(GitPullRequest, "other", "github");
+const VIBE = meta(Sparkles, "other", "vibe");
 
 /** Human label + kind icon per tool name; unknown tools keep their raw name and a wrench. */
 const TOOL_META: Record<string, ToolMeta> = {
-	read: { label: "read", icon: FileText, activity: "read" },
-	a2ui: { label: "a2ui", icon: AppWindow, activity: "other" },
-	write: { label: "write", icon: FilePlus2, activity: "edit" },
-	edit: { label: "edit", icon: Pencil, activity: "edit" },
-	apply_patch: { label: "apply_patch", icon: Pencil, activity: "edit" },
-	ast_edit: { label: "ast_edit", icon: FileCode2, activity: "edit" },
-	bash: { label: "bash", icon: Terminal, activity: "run" },
-	eval: { label: "eval", icon: Code2, activity: "run" },
-	grep: { label: "grep", icon: Search, activity: "search" },
-	find: { label: "find", icon: FileSearch, activity: "search" },
-	glob: { label: "glob", icon: FolderSearch, activity: "search" },
-	ast_grep: { label: "ast_grep", icon: SearchCode, activity: "search" },
-	web_search: { label: "web_search", icon: Globe, activity: "search" },
-	lsp: { label: "lsp", icon: Braces, activity: "other" },
-	task: { label: "task", icon: Bot, activity: "other" },
+	read: meta(FileText, "read"),
+	a2ui: meta(AppWindow),
+	write: meta(FilePlus2, "edit"),
+	edit: meta(Pencil, "edit"),
+	apply_patch: meta(Pencil, "edit"),
+	ast_edit: meta(FileCode2, "edit"),
+	bash: meta(Terminal, "run"),
+	eval: meta(Code2, "run"),
+	grep: meta(Search, "search"),
+	find: meta(FileSearch, "search"),
+	glob: meta(FolderSearch, "search"),
+	ast_grep: meta(SearchCode, "search"),
+	web_search: meta(Globe, "search"),
+	lsp: meta(Braces),
+	task: meta(Bot),
 	todo: TODO,
 	todowrite: TODO,
 	todo_write: TODO,
 	set_todos: TODO,
-	browser: { label: "browser", icon: AppWindow, activity: "other" },
-	computer: { label: "computer", icon: MousePointer2, activity: "other" },
+	browser: meta(AppWindow),
+	computer: meta(MousePointer2),
 	github: GITHUB,
 	gh: GITHUB,
-	debug: { label: "debug", icon: Bug, activity: "other" },
-	ask: { label: "ask", icon: MessageCircleQuestion, activity: "other" },
-	wait: { label: "wait", icon: Hourglass, activity: "other" },
-	goal: { label: "goal", icon: Target, activity: "other" },
-	hub: { label: "hub", icon: Network, activity: "other" },
-	retain: { label: "retain", ...MEMORY },
-	recall: { label: "recall", ...MEMORY },
-	reflect: { label: "reflect", ...MEMORY },
-	memory_edit: { label: "memory_edit", ...MEMORY },
-	learn: { label: "learn", ...MEMORY },
-	context_notes: { label: "context_notes", icon: StickyNote, activity: "other" },
-	manage_skill: { label: "manage_skill", icon: Wrench, activity: "other" },
-	generate_image: { label: "generate_image", icon: ImagePlus, activity: "other" },
-	tts: { label: "tts", icon: Volume2, activity: "other" },
-	resolve: { label: "resolve", icon: CheckCheck, activity: "other" },
-	reject: { label: "reject", icon: Ban, activity: "other" },
-	checkpoint: { label: "checkpoint", icon: Flag, activity: "other" },
-	rewind: { label: "rewind", icon: History, activity: "other" },
-	security_scan: { label: "security_scan", icon: ShieldCheck, activity: "other" },
+	debug: meta(Bug),
+	ask: meta(MessageCircleQuestion),
+	wait: meta(Hourglass),
+	goal: meta(Target),
+	hub: meta(Network),
+	retain: MEMORY,
+	recall: MEMORY,
+	reflect: MEMORY,
+	memory_edit: MEMORY,
+	learn: MEMORY,
+	context_notes: meta(StickyNote),
+	manage_skill: meta(Wrench),
+	generate_image: meta(ImagePlus),
+	tts: meta(Volume2),
+	resolve: meta(CheckCheck),
+	reject: meta(Ban),
+	checkpoint: meta(Flag),
+	rewind: meta(History),
+	security_scan: meta(ShieldCheck),
 	vibe_spawn: VIBE,
 	vibe_send: VIBE,
 	vibe_wait: VIBE,
 	vibe_kill: VIBE,
 	vibe_list: VIBE,
-	think: { label: "think", icon: Brain, activity: "other" },
-	yield: { label: "yield", icon: Send, activity: "other" },
-	propose: { label: "propose", icon: ClipboardList, activity: "other" },
-	report_issue: { label: "report_issue", icon: MessageSquareWarning, activity: "other" },
+	think: meta(Brain),
+	yield: meta(Send),
+	propose: meta(ClipboardList),
+	report_issue: meta(MessageSquareWarning),
 };
 
 /** Stock eval's language tokens (`py`, `js` and their long forms) as people name them. */
@@ -659,17 +619,17 @@ const FILE_TARGET_TOOLS: Record<string, true> = { read: true, write: true, edit:
 export function getToolHeader(name: string, args: Record<string, unknown>): ToolHeader {
 	const device = name === "write" ? xdevWriteTarget(args) : undefined;
 	const tool = device || name;
-	const meta = TOOL_META[tool];
+	const info = TOOL_META[tool];
 	const header: ToolHeader = {
 		tool,
-		labelKey: meta ? `tools.label.${meta.label}` : null,
-		icon: meta?.icon ?? Wrench,
-		activity: meta?.activity ?? "other",
+		labelKey: info ? `tools.label.${info.label ?? tool}` : null,
+		icon: info?.icon ?? Wrench,
+		activity: info?.activity ?? "other",
 		target: "",
 	};
 	// `mcp__server_tool` (direct or as an `xd://` device) reads as "server · tool" with a plug.
-	const desktop = !meta && isAgentDesktopTool(tool);
-	const mcp = meta || desktop ? null : parseMcpToolName(tool);
+	const desktop = !info && isAgentDesktopTool(tool);
+	const mcp = info || desktop ? null : parseMcpToolName(tool);
 	if (mcp) {
 		header.labelKey = "tools.label.mcpTool";
 		header.labelParams = mcp;
@@ -686,17 +646,14 @@ export function getToolHeader(name: string, args: Record<string, unknown>): Tool
 		// A prose device (propose, report_issue) heads with its first line, as stock's device call preview does.
 		const prose = NOTE_DEVICES[device] && Object.keys(payload).length === 0 ? argLine(args, ["content"]) : "";
 		header.target = clipCardText(
-			desktop
-				? agentDesktopSummary(payload)
-				: prose ||
-						[argLine(payload, DEVICE_VERB_KEYS), argLine(payload, DEVICE_OBJECT_KEYS)].filter(Boolean).join(" "),
+			desktop ? agentDesktopSummary(payload) : prose || argPair(payload, DEVICE_VERB_KEYS, DEVICE_OBJECT_KEYS),
 		);
 		return header;
 	}
 	if (FILE_TARGET_TOOLS[name]) {
 		const paths = name === "edit" || name === "apply_patch" ? editArgumentPaths(args) : [];
 		const path = paths[0] ?? argLine(args, ["path", "file", "file_path"]);
-		if (path && !/^[a-z][a-z0-9+.-]*:\/\//i.test(path)) {
+		if (path && !hasUriScheme(path)) {
 			header.path = clipCardText(path);
 			header.target = header.path;
 			if (paths.length > 1) header.moreFiles = paths.length - 1;
