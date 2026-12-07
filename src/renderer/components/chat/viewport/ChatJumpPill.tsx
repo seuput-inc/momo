@@ -44,14 +44,14 @@ export function ChatJumpPill({
 	const accessibleLabel = hasUnread ? `${jumpLabel} · +${unreadCount} ${newLabel}` : jumpLabel;
 
 	return (
-		/* controls-ok: floating glass transcript jump pill (.omp-jump-pill) */
+		/* controls-ok: floating opaque transcript jump pill (.omp-jump-pill) */
 		<button
 			aria-hidden={pinned || undefined}
 			aria-label={accessibleLabel}
 			data-has-unread={showLiveCue ? "true" : undefined}
 			data-jump-to-latest=""
 			className={cx(
-				"omp-floating omp-jump-pill absolute left-1/2 z-(--sc-z-sticky) flex h-8 -translate-x-1/2 cursor-pointer items-center gap-1.5 rounded-full border border-(--sc-line) px-3 text-sc-xs font-medium text-(--sc-text) transition-[opacity,translate,background-color,border-color] hover:border-(--sc-line-strong) hover:bg-(--sc-surface-popover)",
+				"omp-jump-pill absolute left-1/2 z-(--sc-z-sticky) flex h-8 -translate-x-1/2 cursor-pointer items-center gap-1.5 rounded-full border border-(--sc-line-strong) bg-(--sc-surface-popover) px-3 text-sc-xs font-medium text-(--sc-text) transition-[opacity,translate,background-color,border-color] hover:border-(--sc-line-control)",
 				pinned
 					? "pointer-events-none translate-y-10 opacity-0 duration-(--sc-duration-instant) ease-(--sc-ease-exit)"
 					: "translate-y-0 opacity-100 duration-(--sc-duration-fast) ease-(--sc-ease-enter)",
@@ -78,7 +78,7 @@ export function ChatJumpPill({
 				</span>
 			) : null}
 			<span className="omp-jump-label">{jumpLabel}</span>
-			<ArrowDown aria-hidden className="size-(--sc-icon-sm) shrink-0 text-(--sc-text-muted)" />
+			<ArrowDown aria-hidden className="size-(--sc-icon-sm) shrink-0 text-(--sc-text)" />
 		</button>
 	);
 }
