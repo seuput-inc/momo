@@ -803,8 +803,9 @@ function MarkdownImageFallback({ alt, path, failed }: { alt: string; path?: stri
 			className="my-1 inline-flex max-w-full items-center gap-1.5 rounded-(--sc-radius-md) border border-[var(--sc-line)] px-2 py-1 text-omp-md text-[var(--sc-text-subtle)]"
 		>
 			<span className="truncate">{alt || path || t("tools.image.alt")}</span>
-			{alt && path && <span className="truncate font-mono text-omp-xs opacity-70">{path}</span>}
-			{failed && <span className="text-omp-xs">{t("markdown.imageFailed")}</span>}
+			{/* The path gives way first (it is in the tooltip); the reason stays whole on one line. */}
+			{alt && path && <span className="min-w-0 shrink-[4] truncate font-mono text-omp-xs opacity-70">{path}</span>}
+			{failed && <span className="shrink-0 whitespace-nowrap text-omp-xs">{t("markdown.imageFailed")}</span>}
 		</span>
 	);
 }
