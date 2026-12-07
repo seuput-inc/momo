@@ -57,7 +57,7 @@ const { useTabsStore } = await import("../../stores/tabs");
 const { useUiStore } = await import("../../stores/ui");
 const { useModelStore } = await import("../../stores/model");
 const { setFocusedSessionRuntime } = await import("../../stores/session-runtime-context");
-const { AccountUsageWindows } = await import("../settings/accounts/AccountUsageLimits");
+const { AccountUsageNotes, AccountUsageWindows } = await import("../settings/accounts/AccountUsageLimits");
 
 let root: Root;
 let container: HTMLElement;
@@ -774,13 +774,14 @@ describe("whose usage and when it is read", () => {
 		const codexRow = rows().find(row => row.getAttribute("data-usage-entry") === "acct_codex");
 		expect(codexRow?.querySelector("[data-usage-state]")?.textContent).toBe("Sign-in expired");
 
-		// AccountUsageLimits in Settings › Accounts also suppresses transient failure text over LKG bars.
+		// AccountUsageNotes/AccountUsageWindows in Settings › Accounts also suppress transient failure text over LKG bars.
 		await act(async () => root.unmount());
+		const accountScope = { entries: [transientWithLkg], accounts: [], rotate: false };
 		await mount(
-			<AccountUsageLimits
-				accountId="acct_claude"
-				scope={{ entries: [transientWithLkg], accounts: [], rotate: false }}
-			/>,
+			<div>
+				<AccountUsageNotes accountId="acct_claude" scope={accountScope} />
+				<AccountUsageWindows accountId="acct_claude" scope={accountScope} />
+			</div>,
 		);
 		expect(container.textContent).toContain("51%");
 		expect(container.textContent).not.toContain("Refresh failed");
