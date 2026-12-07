@@ -15,8 +15,8 @@ inputs:
     description: "'false' for a job that never drives a page through Playwright."
     default: "true"
   runtime:
-    description: "The actual replacement host; cef is retained only for historical regression runs."
-    default: "cef"
+    description: "Host runtime (tauri)."
+    default: "tauri"
   test-automation:
     description: "runtime tauri: 'false' stages the release host (no embedded WebDriver); the Windows move check reads the moved profile from disk and must run the host a release ships."
     default: "true"
@@ -27,10 +27,6 @@ runs:
       - uses: ./.github/actions/install
         with:
           builder: ${{ inputs.builder }}
-      - if: inputs.runtime == 'cef'
-        uses: ./.github/actions/shell
-        with:
-          licenses: "true"
       - if: inputs.runtime == 'tauri'
         uses: ./.github/actions/tauri-shell
         # The macOS move checks drive the updated page through the embedded WebDriver, which only a test build carries.

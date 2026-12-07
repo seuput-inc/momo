@@ -562,10 +562,10 @@ if (external.size > 0) {
 	process.exit(1);
 }
 
-// out/preload/shell.js (CEF) and tauri.js (Tauri) are classic scripts the host injects into every page before its own
-// scripts: no module syntax (no import, no require, no exports) and wrapped, so none of their names joins the page's
-// global scope, and no shared chunk next to them.
-for (const name of ["shell", "tauri"]) {
+// out/preload/tauri.js is a classic script the Tauri host injects into every page before its own
+// scripts: no module syntax (no import, no require, no exports) and wrapped, so none of its names joins the page's
+// global scope, and no shared chunk next to it.
+for (const name of ["tauri"]) {
 	const preload = await fs.readFile(fileURLToPath(new URL(`../out/preload/${name}.js`, import.meta.url)), "utf8");
 	const preloadImports = new Bun.Transpiler({ loader: "js" }).scanImports(preload).map(entry => entry.path);
 	const preloadProblems = [
