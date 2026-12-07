@@ -255,16 +255,14 @@ impl AgentControl {
             .as_ref()
             .and_then(|state| todo_progress(&state.todo_phases));
         if info.phase.is_none() {
-            info.phase = parsed_state
-                .as_ref()
-                .and_then(|state| {
-                    state
-                        .turn_state
-                        .as_ref()
-                        .and_then(|ts| ts.phase.as_deref())
-                        .and_then(active_turn_phase)
-                        .or_else(|| state.is_compacting.then(|| "compacting".to_owned()))
-                });
+            info.phase = parsed_state.as_ref().and_then(|state| {
+                state
+                    .turn_state
+                    .as_ref()
+                    .and_then(|ts| ts.phase.as_deref())
+                    .and_then(active_turn_phase)
+                    .or_else(|| state.is_compacting.then(|| "compacting".to_owned()))
+            });
         }
         let model = parsed_state
             .as_ref()

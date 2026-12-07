@@ -2589,7 +2589,10 @@ impl AgentBackend {
     pub(super) fn live_snapshot(&self) -> super::LaneLiveSnapshot {
         use crate::agent::turn_state::TurnPhase;
         let model = self.structured_model_info().and_then(|info| {
-            let id = info.get("id").and_then(Value::as_str).filter(|s| !s.is_empty())?;
+            let id = info
+                .get("id")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())?;
             let provider = info
                 .get("provider")
                 .and_then(Value::as_str)

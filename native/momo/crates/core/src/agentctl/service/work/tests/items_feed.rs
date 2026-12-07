@@ -795,7 +795,10 @@ async fn bot_home_returns_identical_host_authoritative_snapshot_for_local_and_pe
     assert!(peer["workers"][0]["live"]["elapsed"].as_u64().is_some());
     // Strip wall-clock ms drift between the two consecutive calls before comparing full equality.
     for snap in [&mut local, &mut peer] {
-        snap["workers"][0]["live"].as_object_mut().unwrap().remove("elapsed");
+        snap["workers"][0]["live"]
+            .as_object_mut()
+            .unwrap()
+            .remove("elapsed");
         snap["live"][0].as_object_mut().unwrap().remove("elapsed");
     }
     assert_eq!(local, peer);
@@ -925,8 +928,8 @@ async fn bot_home_keeps_live_activity_after_pending_native_session_promotion_and
 
     // 1) Verify `promote_local_session` promotes `item.links` as well as `item.work.session` and updates the feed.
     {
-        let mut store = crate::agentctl::journal::items::Items::new(Some(items_file.clone()))
-            .unwrap();
+        let mut store =
+            crate::agentctl::journal::items::Items::new(Some(items_file.clone())).unwrap();
         store
             .add(ItemRecord {
                 id: "item-promote".into(),
@@ -943,15 +946,18 @@ async fn bot_home_keeps_live_activity_after_pending_native_session_promotion_and
                     target: "momo-pending-aaaa".into(),
                     ..ItemLink::default()
                 }],
-                work: Some(serde_json::from_value(json!({
-                    "generation": 1,
-                    "effectKey": "eff-60",
-                    "requestedBy": "/s/bot.jsonl",
-                    "acceptedTab": "work1",
-                    "session": "momo-pending-aaaa",
-                    "revoked": false,
-                    "released": false
-                })).unwrap()),
+                work: Some(
+                    serde_json::from_value(json!({
+                        "generation": 1,
+                        "effectKey": "eff-60",
+                        "requestedBy": "/s/bot.jsonl",
+                        "acceptedTab": "work1",
+                        "session": "momo-pending-aaaa",
+                        "revoked": false,
+                        "released": false
+                    }))
+                    .unwrap(),
+                ),
                 ..ItemRecord::default()
             })
             .unwrap();
@@ -967,8 +973,14 @@ async fn bot_home_keeps_live_activity_after_pending_native_session_promotion_and
             Some("thread_real_60")
         );
         assert_eq!(
-            store.bot_session_items("b", &["thread_real_60"]).get("thread_real_60"),
-            Some(&("item-promote".into(), 60, "Promote pending native link".into()))
+            store
+                .bot_session_items("b", &["thread_real_60"])
+                .get("thread_real_60"),
+            Some(&(
+                "item-promote".into(),
+                60,
+                "Promote pending native link".into()
+            ))
         );
     }
 
@@ -997,7 +1009,9 @@ async fn bot_home_keeps_live_activity_after_pending_native_session_promotion_and
                     }
                 }),
                 // Even if the transcript page hasn't committed the in-flight tool yet, `activeTool` fills it.
-                "get_transcript_page" => json!({"messages": [{"role": "user", "content": "Fix it"}]}),
+                "get_transcript_page" => {
+                    json!({"messages": [{"role": "user", "content": "Fix it"}]})
+                }
                 _ => return None,
             };
             Some(json!({"success": true, "data": data}))
@@ -1040,15 +1054,18 @@ async fn bot_home_keeps_live_activity_after_pending_native_session_promotion_and
                 target: "momo-pending-stuck".into(),
                 ..ItemLink::default()
             }],
-            work: Some(serde_json::from_value(json!({
-                "generation": 1,
-                "effectKey": "eff-61",
-                "requestedBy": "/s/bot.jsonl",
-                "acceptedTab": "work1",
-                "session": "6d605048-real-uuid",
-                "revoked": false,
-                "released": false
-            })).unwrap()),
+            work: Some(
+                serde_json::from_value(json!({
+                    "generation": 1,
+                    "effectKey": "eff-61",
+                    "requestedBy": "/s/bot.jsonl",
+                    "acceptedTab": "work1",
+                    "session": "6d605048-real-uuid",
+                    "revoked": false,
+                    "released": false
+                }))
+                .unwrap(),
+            ),
             ..ItemRecord::default()
         })
         .unwrap();
@@ -1063,7 +1080,10 @@ async fn bot_home_keeps_live_activity_after_pending_native_session_promotion_and
     assert_eq!(home["workers"][0]["live"]["tool"], "read_file");
     assert_eq!(home["workers"][0]["live"]["detail"], "items_feed.rs");
     assert_eq!(home["workers"][0]["live"]["phase"], "tool_running");
-    assert_eq!(home["workers"][0]["live"]["model"], "antigravity/gemini-2.5-pro");
+    assert_eq!(
+        home["workers"][0]["live"]["model"],
+        "antigravity/gemini-2.5-pro"
+    );
     assert_eq!(home["live"].as_array().unwrap().len(), 1);
     assert_eq!(home["live"][0]["item"], "item-stuck");
     assert_eq!(home["live"][0]["session"], "6d605048-real-uuid");
@@ -1099,7 +1119,9 @@ async fn bot_home_reports_thinking_phase_and_model_when_no_tool_has_run_yet() {
                     "model": {"provider": "openai", "id": "gpt-5.4"},
                     "turnState": {"phase": "thinking"}
                 }),
-                "get_transcript_page" => json!({"messages": [{"role": "user", "content": "Analyze"}]}),
+                "get_transcript_page" => {
+                    json!({"messages": [{"role": "user", "content": "Analyze"}]})
+                }
                 _ => return None,
             };
             Some(json!({"success": true, "data": data}))
@@ -1199,17 +1221,14 @@ async fn bot_home_reads_live_state_directly_from_live_core_lane_without_main_rpc
     assert_eq!(home["workers"][0]["live"]["tool"], "run_command");
     assert_eq!(home["workers"][0]["live"]["detail"], "Run core tests");
     assert_eq!(home["workers"][0]["live"]["phase"], "tool_running");
-    assert_eq!(home["workers"][0]["live"]["model"], "antigravity/gemini-2.5-pro");
+    assert_eq!(
+        home["workers"][0]["live"]["model"],
+        "antigravity/gemini-2.5-pro"
+    );
     assert_eq!(home["live"][0]["tool"], "run_command");
     assert_eq!(home["live"][0]["detail"], "Run core tests");
     assert_eq!(home["live"][0]["phase"], "tool_running");
     assert_eq!(home["live"][0]["model"], "antigravity/gemini-2.5-pro");
     // No main `command` RPC was even needed for the non-OMP local lane.
-    assert!(
-        !asked
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|(m, _)| m == "command")
-    );
+    assert!(!asked.lock().unwrap().iter().any(|(m, _)| m == "command"));
 }
