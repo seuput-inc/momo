@@ -94,14 +94,11 @@ export function QuotaCell({
 	account,
 	columns,
 	tracks,
-	compact = false,
 	now,
 }: {
 	account: AccountQuotaSource;
 	columns: readonly UsageLimit[];
 	tracks: number;
-	/** Slim bars with small type (`UsageGauges compact`): the sidebar's width. */
-	compact?: boolean;
 	now: number;
 }) {
 	const t = useT();
@@ -121,14 +118,7 @@ export function QuotaCell({
 			data-quota-updated={account.fetchedAt === undefined ? undefined : formatClock(account.fetchedAt)}
 			title={title}
 		>
-			<UsageGauges
-				columns={columns}
-				compact={compact}
-				limits={limits}
-				resets
-				sharedLabels={compact}
-				tracks={tracks}
-			/>
+			<UsageGauges columns={columns} limits={limits} resets tracks={tracks} />
 		</div>
 	);
 }

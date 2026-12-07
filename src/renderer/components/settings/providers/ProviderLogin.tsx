@@ -1,30 +1,4 @@
-/**
- * Inline provider sign-in. omp's `login` RPC drives every flow (OAuth in the
- * browser, API key paste, device code) through `open_url`, `input` and info
- * `notify` extension requests; the ones that arrive while a sign-in started
- * here is in flight belong to it (`loginRequestIds` in the extension-ui store)
- * and render in the provider row, never as a chat card. The key/code field is
- * masked.
- *
- * A browser sign-in (stock's callback-server flows, e.g. Claude and ChatGPT)
- * finishes on its own once the browser reaches omp's loopback callback. Stock
- * still races a code paste against that callback ("Paste the authorization
- * code (or full redirect URL)", callback-server.ts `#waitForCallback`) and
- * never closes it, so the panel keeps waiting for the browser first, offers
- * the paste as a secondary fallback, and answers the leftover request once
- * `login` returns. An empty answer before that would only make stock ask again.
- * A browser sign-in this desktop page starts on a local tab opens the browser by itself;
- * a device code, a key page, a resumed sign-in and a remote browser leave it to the button.
- *
- * On a paired host's tab or a web viewer, omp's callback server runs on another
- * computer. The link is the provider's own URL (never the host's localhost/launch),
- * and the paste is how the code reaches the host, so the fallback starts open,
- * unless this computer's main stands in for the host's callback (`signInRelay`).
- * Cancel before the first request keeps the panel open until the link or prompt
- * arrives, then cancels it without opening the browser.
- */
-
-import { ChevronDown, ExternalLink, Eye, EyeOff } from "lucide-react";
+import { ChevronDown, ExternalLink } from "lucide-react";
 import { type FormEvent, useCallback, useEffect, useId, useRef, useState } from "react";
 import type { ExtensionUIRequest } from "../../../../shared/rpc-types";
 import { useExtensionUiResponder } from "../../../hooks/use-extension-ui";
@@ -38,7 +12,10 @@ import { useRuntimeTabId } from "../../../stores/session-runtime-context";
 import { tabReady } from "../../../stores/tab-ready-gate";
 import { toastError } from "../../../stores/toast";
 import { webPwa } from "../../../web/pwa";
-import { Banner, Button, Card, IconButton, Input, Spinner } from "../../common";
+import { Banner, Button, Card, Spinner } from "../../common";
+import { SecretInput } from "../shared";
+
+const useIsRemoteLogin = () => useFocusedTabDevice() !== undefined || webPwa() !== null;
 
 interface LoginPrompt {
 	id: string;
@@ -47,23 +24,13 @@ interface LoginPrompt {
 }
 
 export interface ProviderLoginState {
-	/** Provider whose sign-in is in flight, or whose last attempt failed. */
 	providerId: string | null;
 	running: boolean;
-	/** When this sign-in sent `login`: only requests that arrived since are its own. */
 	since: number;
-	/**
-	 * Sign-in or key page omp asked to open. `target` is what the button opens,
-	 * `url` stock's authorization URL. `oauth`: a browser sign-in with a
-	 * callback server (it sent a `launchUrl`).
-	 */
 	link: { target: string; url: string; instructions?: string; oauth: boolean } | null;
-	/** omp is waiting for a pasted key / code. */
 	prompt: LoginPrompt | null;
-	/** Stock's latest progress line for this sign-in (`onProgress`, an info `notify`). */
 	progress: string | null;
 	error: string | null;
-	/** This page took the sign-in over from main after a reload (`adoptedLogin`), so it shows no step yet. */
 	resumed: boolean;
 }
 
@@ -78,29 +45,24 @@ const IDLE: ProviderLoginState = {
 	resumed: false,
 };
 
-/** Stock's progress lines for a browser sign-in (callback-server.ts `login`, openai-codex.ts), in the UI language. */
 const STOCK_PROGRESS: Record<string, string> = {
 	"Waiting for browser authentication...": "providerList.login.waiting",
 	"Exchanging authorization code for tokens...": "providerList.login.exchanging",
 	"Exchanging authorization code for tokens…": "providerList.login.exchanging",
 };
 
-/** The browser page an `open_url` request asks to open, as the panel keeps it. */
-function loginLink(
+const loginLink = (
 	request: Extract<ExtensionUIRequest, { method: "open_url" }>,
 	remote: boolean,
-): NonNullable<ProviderLoginState["link"]> {
-	return {
-		target: openUrlTarget(request, remote),
-		url: request.url,
-		instructions: request.instructions,
-		oauth: request.launchUrl !== undefined,
-	};
-}
+): NonNullable<ProviderLoginState["link"]> => ({
+	target: openUrlTarget(request, remote),
+	url: request.url,
+	instructions: request.instructions,
+	oauth: request.launchUrl !== undefined,
+});
 
 export interface ProviderLogin {
 	state: ProviderLoginState;
-	/** The tab still owns a login, even after Cancel closed its panel. */
 	busy: boolean;
 	start: (providerId: string) => Promise<boolean>;
 	submit: (value: string) => void;
@@ -122,7 +84,7 @@ export function useProviderLogin(onConnected: (providerId: string) => Promise<vo
 	const adopted = useExtensionUiStore(state => state.adoptedLogin);
 	const hideAdoptedLogin = useExtensionUiStore(state => state.hideAdoptedLogin);
 	const dismissAdoptedLogin = useExtensionUiStore(state => state.dismissAdoptedLogin);
-	const remote = useFocusedTabDevice() !== undefined || webPwa() !== null;
+	const remote = useIsRemoteLogin();
 	const [state, setState] = useState<ProviderLoginState>(IDLE);
 	const attempt = useRef(0);
 	const loginSent = useRef(false);
@@ -303,7 +265,6 @@ function PromptForm({
 }: {
 	prompt: LoginPrompt;
 	label: string;
-	/** Id of the text that explains the field, shown outside the form row. */
 	describedBy?: string;
 	autoFocus: boolean;
 	primary: boolean;
@@ -312,7 +273,6 @@ function PromptForm({
 }) {
 	const t = useT();
 	const [value, setValue] = useState("");
-	const [reveal, setReveal] = useState(false);
 	const submit = (event: FormEvent) => {
 		event.preventDefault();
 		if (value.trim()) onSubmit(value);
@@ -320,24 +280,15 @@ function PromptForm({
 	return (
 		<form className="flex items-end gap-2" onSubmit={submit}>
 			<div className="min-w-0 flex-1">
-				<Input
+				<SecretInput
 					aria-describedby={describedBy}
-					autoComplete="off"
 					autoFocus={autoFocus}
+					hideLabel={t("providerList.login.hide")}
 					label={label}
 					mono
 					onChange={event => setValue(event.target.value)}
 					placeholder={prompt.placeholder}
-					spellCheck={false}
-					trailing={
-						<IconButton
-							icon={reveal ? <EyeOff /> : <Eye />}
-							label={reveal ? t("providerList.login.hide") : t("providerList.login.show")}
-							onClick={() => setReveal(prev => !prev)}
-							size="sm"
-						/>
-					}
-					type={reveal ? "text" : "password"}
+					showLabel={t("providerList.login.show")}
 					value={value}
 				/>
 			</div>
@@ -366,7 +317,7 @@ export function ProviderLoginPanel({
 	const t = useT();
 	const { state } = login;
 	const host = useFocusedHost();
-	const remote = useFocusedTabDevice() !== undefined || webPwa() !== null;
+	const remote = useIsRemoteLogin();
 	// This computer's browser comes back to this computer's own loopback, and main hands the callback to the host
 	// (main/remote/sign-in-relay.ts); a phone's browser never reaches this computer's loopback.
 	const relay = useExtensionUiStore(store => (webPwa() === null ? store.signInRelay : null));

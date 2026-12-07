@@ -10,15 +10,15 @@
 
 import { useState } from "react";
 import { useT } from "../../lib/i18n";
-import { toastError } from "../../stores/toast";
 import { Button, ConfirmDialog } from "../common";
 import { SettingsRow } from "./SettingsLayout";
+import { useAsyncAction } from "./shared";
 
 export function RemoveFromComputerRow() {
 	const t = useT();
 	const [asking, setAsking] = useState(false);
 	const [terminalWired, setTerminalWired] = useState(false);
-	const [busy, setBusy] = useState(false);
+	const removeAction = useAsyncAction();
 
 	const ask = () => {
 		setAsking(true);
@@ -29,16 +29,11 @@ export function RemoveFromComputerRow() {
 	};
 
 	const remove = async () => {
-		setBusy(true);
-		try {
+		const ok = await removeAction.run(async () => {
 			// Null: the running-work guard kept the app; nothing was removed. Otherwise the app is quitting.
 			if ((await window.omp.app.removeFromComputer()) === null) setAsking(false);
-		} catch (error) {
-			toastError({ title: t("settings.remove.failed"), error });
-			setAsking(false);
-		} finally {
-			setBusy(false);
-		}
+		}, t("settings.remove.failed"));
+		if (!ok) setAsking(false);
 	};
 
 	return (
@@ -54,7 +49,7 @@ export function RemoveFromComputerRow() {
 				label={t("settings.remove.label")}
 			/>
 			<ConfirmDialog
-				busy={busy}
+				busy={removeAction.busy}
 				confirmLabel={t("settings.remove.confirm")}
 				consequence={t("settings.remove.quits")}
 				onCancel={() => setAsking(false)}

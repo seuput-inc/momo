@@ -439,15 +439,19 @@ async function updater(page: Page, status: Record<string, unknown>): Promise<voi
 }
 
 const isPhone = (look: Look): boolean => look.width < 600;
+/** The open board: the panel over the rail's chevron, or on a phone its part of the rail's one work sheet (#121). */
+export const OPEN_BOARD = "[data-work-strip-panel], [data-work-sheet-board]";
+
 /**
  * The busy board's disclosure: the chevron at the end of the composer's work rail (#48), drawn while the side panel is
- * closed. The harness's `?board=busy` lands its turn, question and goal together 1.5 s after boot (dev-harness/boot.ts),
+ * closed; on a phone the rail's whole line, which opens the work sheet that holds the board (#121). The harness's
+ * `?board=busy` lands its turn, question and goal together 1.5 s after boot (dev-harness/boot.ts),
  * so there it waits for the question; the parity sheet's `board` session asks none (the Escape each view presses before
  * it shows a session would answer it), so there it waits for its running work.
  */
 function busyBoard(page: Page): Locator {
-	const harness = page.url().includes("board=busy");
-	return page.locator(harness ? "[data-work-chip][data-state='waiting']" : "[data-work-chip]").first();
+	const waiting = page.url().includes("board=busy") ? "[data-state='waiting']" : "";
+	return page.locator(`[data-work-chip]${waiting}, [data-rail-open-sheet]${waiting}`).first();
 }
 
 /** Opens the busy board from the work rail: the side panel (open by itself on a wide window) closed first. */
@@ -1845,10 +1849,10 @@ export const SURFACES: readonly Surface[] = [
 	{
 		id: "board-strip",
 		area: "A",
-		title: "Work board (busy session, ?board=busy), expanded from the work rail's chevron above the composer, the side panel closed",
+		title: "Work board (busy session, ?board=busy), expanded from the work rail's chevron above the composer (a phone: in the rail's work sheet), the side panel closed",
 		query: "&board=busy",
 		open: openBusyBoard,
-		ready: "[data-work-strip-panel]",
+		ready: OPEN_BOARD,
 		settle: 600,
 		parity: { session: "board", after: closePanelView },
 	},
@@ -1859,9 +1863,12 @@ export const SURFACES: readonly Surface[] = [
 		query: "&board=busy",
 		open: async page => {
 			await openBusyBoard(page);
-			// Current work's rows are a lazy chunk: its line arrives last, after the others.
-			const lines = page.locator("[data-work-strip-panel] [data-board-summary]");
-			await page.locator("[data-work-strip-panel] [data-board-section='current']").waitFor({ timeout: 15_000 });
+			// Current work's rows are a lazy chunk: its line arrives last, after the others. A phone's sheet draws no
+			// such zone beside the Work view, which lists the changes and checks itself.
+			const lines = page.locator(OPEN_BOARD).locator("[data-board-summary]");
+			await page.locator(OPEN_BOARD).first().waitFor({ timeout: 15_000 });
+			if ((await page.locator("[data-work-sheet-board]").count()) === 0)
+				await page.locator("[data-work-strip-panel] [data-board-section='current']").waitFor({ timeout: 15_000 });
 			for (let left = await lines.count(); left > 0; left = await lines.count()) await lines.first().click();
 		},
 		ready: "[data-work-board-panel]",
@@ -1880,7 +1887,7 @@ export const SURFACES: readonly Surface[] = [
 	{
 		id: "work-rail-sheet",
 		area: "A",
-		title: "Work sheet: a phone's work rail pulled up into the panel's own view, every control a 40 px target",
+		title: "Work sheet: a phone's work rail pulled up into the one sheet (meters, the board's zones, the panel's own view), every control a 40 px target",
 		query: "&board=busy",
 		when: isPhone,
 		open: page => page.locator("[data-rail-open-sheet]").first().click(),

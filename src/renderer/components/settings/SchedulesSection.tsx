@@ -1,31 +1,19 @@
-/**
- * Settings › Schedules: prompts main runs as stock `omp -p` in a project folder
- * on a timer while Momo is open (src/main/schedules.ts). Two views: Schedules
- * lists each schedule, found by a search over name, prompt and folder and grouped
- * by project folder, with its trigger, next start and last outcome; a master
- * switch holds them all, each has its own switch, Run now / Stop, Edit and Delete,
- * and a webhook routine opens its URL, key, signature and recent calls. New
- * schedules start blank or from a template. Recent runs show their status, length
- * and captured log. All runs is one table of every kept run. While the focused tab
- * runs on a paired host the section is that host's (SECTION_SCOPE `host`): every
- * read and change goes to its own ScheduleService and its pushes keep it live.
- */
 import {
 	CalendarClock,
 	ChevronDown,
 	ChevronRight,
 	LayoutTemplate,
+	MessageSquare,
 	MoreHorizontal,
 	Pencil,
 	Play,
 	Plus,
-	RefreshCw,
 	Square,
 	Trash2,
 } from "lucide-react";
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useId, useRef, useState } from "react";
 import type { Schedule, ScheduleDraft, ScheduleRun, SchedulesRequest, SchedulesState } from "../../../shared/schedules";
-import { basename, durationBetween, formatClock, formatTimeAgo } from "../../lib/format";
+import { basename, cx, durationBetween, formatClock, formatTimeAgo } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { frequencySummary, RUN_STATUS_BADGE, runUsageText } from "../../lib/schedule-text";
 import { useFocusedTabDevice } from "../../stores/remote";
@@ -33,11 +21,11 @@ import { useSessionStore } from "../../stores/session";
 import { toastError } from "../../stores/toast";
 import {
 	Badge,
-	Banner,
 	Button,
+	Card,
 	Collapse,
 	ConfirmDialog,
-	ErrorDetail,
+	EmptyState,
 	IconButton,
 	MenuButton,
 	SearchField,
@@ -53,14 +41,16 @@ import { MailAccounts } from "./MailAccounts";
 import { ScheduleDialog, type ScheduleSeed } from "./ScheduleDialog";
 import { SettingsRow, SettingsSection } from "./SettingsLayout";
 import { RunLog } from "./schedules/RunLog";
-import { RunsTable } from "./schedules/RunsTable";
-import { SCHEDULE_TEMPLATES } from "./schedules/templates";
 import { WebhookPanel } from "./schedules/WebhookPanel";
+import { SettingsLoadGate, useConfirm } from "./shared";
 
-/** Runs listed before "Show all". */
 const RUNS_SHOWN = 20;
+const SCHEDULE_TEMPLATES: readonly { id: string; frequency: Schedule["frequency"] }[] = [
+	{ id: "review", frequency: { kind: "daily", time: "09:00", days: [1, 2, 3, 4, 5] } },
+	{ id: "prs", frequency: { kind: "interval", minutes: 30 } },
+	{ id: "cleanup", frequency: { kind: "daily", time: "17:00", days: [] } },
+];
 
-/** Schedules whose name, prompt or folder holds `query` (case aside), grouped by folder in their listed order. */
 function groupsOf(schedules: readonly Schedule[], query: string): [string, Schedule[]][] {
 	const needle = query.trim().toLowerCase();
 	const groups = new Map<string, Schedule[]>();
@@ -76,12 +66,11 @@ export function SchedulesSection() {
 	const t = useT();
 	useFirstVisitTour("schedules");
 	const cwd = useSessionStore(state => state.cwd);
-	// A tab on a paired host shows and edits that host's schedules: they run on the host, in its folders.
 	const device = useFocusedTabDevice();
 	const [state, setState] = useState<SchedulesState | null>(null);
 	const [loadError, setLoadError] = useState<unknown>(null);
 	const [editing, setEditing] = useState<{ schedule: Schedule | null; template?: ScheduleSeed } | null>(null);
-	const [deleting, setDeleting] = useState<Schedule | null>(null);
+	const deleteConfirm = useConfirm<Schedule>();
 	const [openLog, setOpenLog] = useState<string | null>(null);
 	const [showAllRuns, setShowAllRuns] = useState(false);
 	const [view, setView] = useState<"schedules" | "runs">("schedules");
@@ -89,11 +78,6 @@ export function SchedulesSection() {
 	const [openHook, setOpenHook] = useState<string | null>(null);
 	const masterId = useId();
 
-	// Main pushes every change (`onState`) and also answers the command that caused it with the state at that moment.
-	// A run that ends right after Stop (a wait for memory cancelled, a process that exits at once) pushes "stopped"
-	// before a slow reply with "running" arrives: that reply is older than the push, and applying it left the row on
-	// "Running 61 ms" for good (nightlies 41622973444, 41817431850, 41921143051). A push seen while a command was in
-	// flight stands; the reply then only repeats what it already says.
 	const pushes = useRef(0);
 	const pushed = useCallback((next: SchedulesState) => {
 		pushes.current++;
@@ -113,15 +97,12 @@ export function SchedulesSection() {
 		}
 	}, [device, settle]);
 	useEffect(() => {
-		// Another machine's schedules never paint over this one's while it loads.
 		setState(null);
 		setOpenLog(null);
 		const unsubscribe =
 			device === undefined
 				? window.omp.schedules.onState(pushed)
-				: window.omp.schedules.onHostState((from, next) => {
-						if (from === device) pushed(next);
-					});
+				: window.omp.schedules.onHostState((from, next) => from === device && pushed(next));
 		void load();
 		return unsubscribe;
 	}, [load, device, pushed]);
@@ -142,7 +123,7 @@ export function SchedulesSection() {
 		);
 		setEditing(null);
 	};
-	const fromTemplate = (id: (typeof SCHEDULE_TEMPLATES)[number]["id"]) => {
+	const fromTemplate = (id: string) => {
 		const template = SCHEDULE_TEMPLATES.find(item => item.id === id);
 		if (!template) return;
 		setEditing({
@@ -154,30 +135,20 @@ export function SchedulesSection() {
 			},
 		});
 	};
-	const showRun = (runId: string) => {
-		setView("runs");
-		setOpenLog(runId);
-	};
 
 	if (!state) {
 		return (
 			<SettingsSection>
-				{loadError ? (
-					<Banner
-						actions={
-							<Button icon={<RefreshCw />} onClick={() => void load()} size="sm">
-								{t("common.retry")}
-							</Button>
-						}
-						live
-						title={t("schedules.loadFailed")}
-						variant="danger"
-					>
-						<ErrorDetail error={loadError} />
-					</Banner>
-				) : (
-					<SkeletonRows label={t("schedules.loading")} widths={[70, 52, 64]} />
-				)}
+				<SettingsLoadGate
+					error={loadError}
+					errorTitle={t("schedules.loadFailed")}
+					loadingFallback={<SkeletonRows label={t("schedules.loading")} widths={[70, 52, 64]} />}
+					onRetry={() => void load()}
+					ready={false}
+					retryVariant={undefined}
+				>
+					{null}
+				</SettingsLoadGate>
 			</SettingsSection>
 		);
 	}
@@ -185,7 +156,6 @@ export function SchedulesSection() {
 	const running = new Map(state.runs.filter(run => run.status === "running").map(run => [run.scheduleId, run]));
 	const lastRun = (id: string) => state.runs.find(run => run.scheduleId === id && run.status !== "running");
 	const names = new Map(state.schedules.map(schedule => [schedule.id, schedule.name]));
-	// A running run stays here too (its log, trigger and start); its Stop lives on the schedule's row only.
 	const runs = showAllRuns ? state.runs : state.runs.slice(0, RUNS_SHOWN);
 	const groups = groupsOf(state.schedules, query);
 	const toggleLog = (runId: string) => setOpenLog(current => (current === runId ? null : runId));
@@ -200,12 +170,6 @@ export function SchedulesSection() {
 			{t("schedules.new")}
 		</Button>
 	);
-	const templateItems = SCHEDULE_TEMPLATES.map(template => ({
-		id: template.id,
-		label: t(`schedules.template.${template.id}.name`),
-		description: frequencySummary(template.frequency),
-		onSelect: () => fromTemplate(template.id),
-	}));
 
 	const scheduleRow = (schedule: Schedule) => {
 		const active = running.get(schedule.id);
@@ -259,7 +223,6 @@ export function SchedulesSection() {
 								size="sm"
 							/>
 						)}
-						{/* Every switch in Settings stands in the right column; this one leads the row's actions. */}
 						<Switch
 							checked={schedule.enabled}
 							className="me-1.5"
@@ -297,7 +260,7 @@ export function SchedulesSection() {
 									label: t("schedules.delete"),
 									icon: Trash2,
 									danger: true,
-									onSelect: () => setDeleting(schedule),
+									onSelect: () => deleteConfirm.ask(schedule),
 								},
 							]}
 							label={t("schedules.menu", { name: schedule.name })}
@@ -309,7 +272,10 @@ export function SchedulesSection() {
 					<Collapse open={hookOpen}>
 						<WebhookPanel
 							calls={state.calls?.[schedule.id] ?? []}
-							onShowRun={showRun}
+							onShowRun={runId => {
+								setView("runs");
+								setOpenLog(runId);
+							}}
 							schedule={schedule}
 							send={send}
 						/>
@@ -350,8 +316,6 @@ export function SchedulesSection() {
 				</SettingsSection>
 			) : (
 				<>
-					{/* No title of its own: the page's heading already reads "Schedules", and a second region of that name beside the
-					    page's would break the landmarks' unique names (axe landmark-unique). */}
 					<SettingsSection
 						actions={
 							state.schedules.length > 0 ? (
@@ -360,7 +324,12 @@ export function SchedulesSection() {
 									<MenuButton
 										align="end"
 										icon={<LayoutTemplate />}
-										items={templateItems}
+										items={SCHEDULE_TEMPLATES.map(template => ({
+											id: template.id,
+											label: t(`schedules.template.${template.id}.name`),
+											description: frequencySummary(template.frequency),
+											onSelect: () => fromTemplate(template.id),
+										}))}
 										label={t("schedules.templates")}
 										size="sm"
 									/>
@@ -369,7 +338,6 @@ export function SchedulesSection() {
 						}
 						id="settings-schedules-list"
 					>
-						{/* The "only while Momo is open" rule sits behind the master row's info glyph, not as a paragraph. */}
 						<SettingsRow
 							compactControl
 							control={
@@ -443,20 +411,20 @@ export function SchedulesSection() {
 							<ul className="flex flex-col" data-schedule-runs>
 								{runs.map(run => (
 									<RunRow
+										device={device}
 										key={run.id}
 										name={names.get(run.scheduleId) ?? t("schedules.deletedSchedule")}
+										onResend={device ? undefined : () => void send({ action: "resend", runId: run.id })}
 										onToggleLog={() => toggleLog(run.id)}
 										open={openLog === run.id}
 										run={run}
-										device={device}
-										onResend={device ? undefined : () => void send({ action: "resend", runId: run.id })}
 									/>
 								))}
 							</ul>
 							{state.runs.length > RUNS_SHOWN && (
 								<Button
 									aria-expanded={showAllRuns}
-									onClick={() => setShowAllRuns(value => !value)}
+									onClick={() => setShowAllRuns(v => !v)}
 									size="sm"
 									variant="ghost"
 								>
@@ -481,39 +449,28 @@ export function SchedulesSection() {
 			/>
 			<ConfirmDialog
 				confirmLabel={t("schedules.delete")}
-				consequence={t("schedules.deleteMessage", { name: deleting?.name ?? "" })}
-				onCancel={() => setDeleting(null)}
-				onConfirm={() => {
-					const target = deleting;
-					setDeleting(null);
-					if (target) void send({ action: "delete", id: target.id });
-				}}
-				open={deleting !== null}
+				consequence={t("schedules.deleteMessage", { name: deleteConfirm.target?.name ?? "" })}
+				onCancel={deleteConfirm.cancel}
+				onConfirm={() => deleteConfirm.confirm(target => send({ action: "delete", id: target.id }))}
+				open={deleteConfirm.target !== null}
 				title={t("schedules.deleteTitle")}
 			/>
 		</>
 	);
 }
 
-function RunRow({
-	run,
-	name,
-	open,
-	onToggleLog,
-	device,
-	onResend,
-}: {
+function RunRow(p: {
 	run: ScheduleRun;
 	name: string;
 	open: boolean;
 	onToggleLog: () => void;
 	device: string | undefined;
-	/** "Send again" for a run that could not start; this computer's own runs only. */
 	onResend?: () => void;
 }) {
 	const t = useT();
+	const { run } = p;
 	const duration = run.status === "skipped" ? null : durationBetween(run.startedAt, run.endedAt);
-	const Chevron = open ? ChevronDown : ChevronRight;
+	const Chevron = p.open ? ChevronDown : ChevronRight;
 	return (
 		<li className="border-b border-(--sc-line) last:border-b-0" data-schedule-run-row={run.id}>
 			<div className="omp-run-head flex min-w-0 items-center gap-2 py-2">
@@ -524,14 +481,14 @@ function RunRow({
 					</span>
 				) : null}
 				<span className="omp-run-name min-w-0 flex-1 truncate text-sc-sm text-(--sc-text)">
-					{name}
+					{p.name}
 					{run.trigger !== "schedule" && (
 						<span className="text-(--sc-text-muted)"> · {t(`schedules.trigger.${run.trigger}`)}</span>
 					)}
 					{run.outcome && (
 						<span className="text-(--sc-text-muted)" data-schedule-run-outcome={run.outcome}>
-							{" "}
-							· {t(`schedules.outcome.${run.outcome}`)}
+							{" · "}
+							{t(`schedules.outcome.${run.outcome}`)}
 						</span>
 					)}
 				</span>
@@ -542,14 +499,14 @@ function RunRow({
 						{run.usage ? ` · ${runUsageText(run.usage)}` : ""}
 					</span>
 				</Tooltip>
-				{run.notStarted && !run.resentAs && onResend && (
-					<Button onClick={onResend} size="sm" variant="ghost">
+				{run.notStarted && !run.resentAs && p.onResend && (
+					<Button onClick={p.onResend} size="sm" variant="ghost">
 						{t("schedules.resend")}
 					</Button>
 				)}
 				{run.status !== "skipped" && (
-					<Button aria-expanded={open} icon={<Chevron />} onClick={onToggleLog} size="sm" variant="ghost">
-						{open ? t("schedules.hideLog") : t("schedules.showLog")}
+					<Button aria-expanded={p.open} icon={<Chevron />} onClick={p.onToggleLog} size="sm" variant="ghost">
+						{p.open ? t("schedules.hideLog") : t("schedules.showLog")}
 					</Button>
 				)}
 			</div>
@@ -563,7 +520,139 @@ function RunRow({
 					{run.detail}
 				</p>
 			)}
-			{open && <RunLog device={device} run={run} />}
+			{p.open && <RunLog device={p.device} run={run} />}
 		</li>
+	);
+}
+
+const RUNS_CELL = "border-b border-(--sc-line) px-2 py-1.5 align-middle";
+const RUNS_HEAD = cx(RUNS_CELL, "text-sc-xs font-medium whitespace-nowrap text-(--sc-text-muted)");
+const RUNS_COLUMNS = ["schedule", "trigger", "status", "started", "duration", "usage"] as const;
+
+function RunsTable({
+	runs,
+	schedules,
+	device,
+	openLog,
+	onToggleLog,
+	onRunAgain,
+	onOpenSession,
+}: {
+	runs: readonly ScheduleRun[];
+	schedules: readonly Schedule[];
+	device: string | undefined;
+	openLog: string | null;
+	onToggleLog: (runId: string) => void;
+	onRunAgain: (scheduleId: string) => void;
+	onOpenSession: (run: ScheduleRun) => void;
+}) {
+	const t = useT();
+	if (runs.length === 0) return <EmptyState size="row" title={t("schedules.allRuns.empty")} />;
+	const byId = new Map(schedules.map(schedule => [schedule.id, schedule]));
+	return (
+		<Card className="overflow-x-auto" data-schedule-runs-table padding="none">
+			<table className="w-full min-w-[40rem] border-separate border-spacing-0 text-left text-sc-sm">
+				<thead>
+					<tr>
+						{RUNS_COLUMNS.map(col => (
+							<th className={RUNS_HEAD} key={col} scope="col">
+								{t(`schedules.allRuns.${col}`)}
+							</th>
+						))}
+						<th className={RUNS_HEAD} scope="col">
+							<span className="sr-only">{t("schedules.allRuns.actions")}</span>
+						</th>
+					</tr>
+				</thead>
+				<tbody>
+					{runs.map(run => {
+						const schedule = byId.get(run.scheduleId);
+						const name = schedule?.name ?? t("schedules.deletedSchedule");
+						const open = openLog === run.id;
+						const Chevron = open ? ChevronDown : ChevronRight;
+						const duration = run.status === "skipped" ? null : durationBetween(run.startedAt, run.endedAt);
+						return (
+							<Fragment key={run.id}>
+								<tr data-schedule-table-run={run.id}>
+									<td className={cx(RUNS_CELL, "max-w-[14rem]")}>
+										<div className="truncate text-(--sc-text)">{name}</div>
+										{run.worktree && (
+											<div
+												className="truncate text-sc-xs text-(--sc-text-muted)"
+												data-schedule-run-worktree
+												title={run.worktree}
+											>
+												{t("schedules.allRuns.worktree", { name: basename(run.worktree) || run.worktree })}
+											</div>
+										)}
+									</td>
+									<td className={cx(RUNS_CELL, "max-w-[12rem] truncate text-(--sc-text-muted)")}>
+										{run.trigger === "schedule"
+											? schedule
+												? frequencySummary(schedule.frequency)
+												: "—"
+											: t(`schedules.trigger.${run.trigger}`)}
+									</td>
+									<td className={RUNS_CELL}>
+										<Badge variant={RUN_STATUS_BADGE[run.status]}>
+											{t(`schedules.status.${run.status}`)}
+										</Badge>
+									</td>
+									<td
+										className={cx(RUNS_CELL, "whitespace-nowrap text-(--sc-text-muted)")}
+										title={formatClock(run.startedAt)}
+									>
+										{formatTimeAgo(run.startedAt)}
+									</td>
+									<td className={cx(RUNS_CELL, "whitespace-nowrap tabular-nums text-(--sc-text-muted)")}>
+										{duration ?? "—"}
+									</td>
+									<td className={cx(RUNS_CELL, "whitespace-nowrap tabular-nums text-(--sc-text-muted)")}>
+										{run.usage ? runUsageText(run.usage) : "—"}
+									</td>
+									<td className={cx(RUNS_CELL, "whitespace-nowrap")}>
+										<div className="flex items-center justify-end gap-0.5">
+											{run.status !== "skipped" && (
+												<IconButton
+													aria-expanded={open}
+													icon={<Chevron />}
+													label={open ? t("schedules.hideLog") : t("schedules.allRuns.viewLog")}
+													onClick={() => onToggleLog(run.id)}
+													size="sm"
+												/>
+											)}
+											{run.session && (
+												<IconButton
+													data-schedule-open-session
+													icon={<MessageSquare />}
+													label={t("schedules.allRuns.openSession")}
+													onClick={() => onOpenSession(run)}
+													size="sm"
+												/>
+											)}
+											{schedule && (
+												<IconButton
+													icon={<Play />}
+													label={t("schedules.allRuns.runAgain", { name })}
+													onClick={() => onRunAgain(schedule.id)}
+													size="sm"
+												/>
+											)}
+										</div>
+									</td>
+								</tr>
+								{open && (
+									<tr>
+										<td className="px-2 pt-1" colSpan={7}>
+											<RunLog device={device} run={run} />
+										</td>
+									</tr>
+								)}
+							</Fragment>
+						);
+					})}
+				</tbody>
+			</table>
+		</Card>
 	);
 }

@@ -7,7 +7,7 @@
  */
 
 import { Play, Send } from "lucide-react";
-import { useEffect, useId, useState } from "react";
+import { useId, useState } from "react";
 import { CLOSE_TO_TRAY_PREF, KEEP_AWAKE_WORKING_PREF, RESUME_INTERRUPTED_PREF } from "../../../shared/desktop-prefs";
 import type { IpcNotifyTestResult } from "../../../shared/ipc-types";
 import { isUiLanguage, UI_LANGUAGE_NAMES, UI_LANGUAGES } from "../../../shared/ui-language";
@@ -31,28 +31,18 @@ import { OutputStyleRow } from "./OutputStyleRow";
 import { PreviewHomePageRow, PreviewProfilesRow, PreviewSearchRow } from "./PreviewNavigationRows";
 import { ProfileSection } from "./ProfileSection";
 import { ReplyLanguageRow } from "./ReplyLanguageRow";
-import { SettingsAdvanced, SettingsRow, SettingsSection, SettingsSwitchRow } from "./SettingsLayout";
+import {
+	PrefSwitchRow,
+	SettingsAdvanced,
+	SettingsRow,
+	SettingsSection,
+	SettingsSelectRow,
+	SettingsSwitchRow,
+} from "./SettingsLayout";
+import { useAsyncAction } from "./shared";
 import { TerminalShellRow } from "./TerminalShellRow";
 
 const PANEL_SIDES: readonly PanelSide[] = ["right", "left"];
-
-/** A boolean preference main reads (close to tray, keep awake, worktree auto-clean); `fallback` until it loads or while it was never set. */
-export function useMainPreference(key: string, fallback = false): [boolean, (next: boolean) => void] {
-	const [value, setValue] = useState(fallback);
-	useEffect(() => {
-		let live = true;
-		void window.omp.prefs.get(key).then(
-			stored => {
-				if (live) setValue(typeof stored === "boolean" ? stored : fallback);
-			},
-			() => undefined,
-		);
-		return () => {
-			live = false;
-		};
-	}, [key, fallback]);
-	return [value, next => void saveGuiPreference(key, next, () => setValue(next))];
-}
 
 export function GeneralSection() {
 	const t = useT();
@@ -85,41 +75,27 @@ export function GeneralSection() {
 		await previewNotificationSound(notificationVolume, next, file);
 	};
 	const [notifyTest, setNotifyTest] = useState<IpcNotifyTestResult | null>(null);
-	const [notifyTesting, setNotifyTesting] = useState(false);
+	const notifyAction = useAsyncAction();
 	const linkPreview = useUiStore(state => state.linkPreview);
 	const panelTab = useUiStore(state => state.panelTab);
 	const panelSide = useUiStore(state => state.panelSide);
-	const [closeToTray, setCloseToTray] = useMainPreference(CLOSE_TO_TRAY_PREF, true);
-	const [keepAwake, setKeepAwake] = useMainPreference(KEEP_AWAKE_WORKING_PREF, true);
-	const [resumeInterrupted, setResumeInterrupted] = useMainPreference(RESUME_INTERRUPTED_PREF, true);
-	const languageId = useId();
-	const panelId = useId();
-	const panelSideId = useId();
 	const volumeId = useId();
 	const sendNotifyTest = () => {
-		setNotifyTesting(true);
-		void window.omp.system
-			.notifyTest()
-			.then(setNotifyTest, () => setNotifyTest("failed"))
-			.finally(() => setNotifyTesting(false));
+		void notifyAction.run(async () => {
+			setNotifyTest(await window.omp.system.notifyTest().catch(() => "failed" as const));
+		});
 	};
 	return (
 		<>
 			<SettingsSection title={t("settings.general.language")}>
-				<SettingsRow
-					control={
-						<Select
-							id={languageId}
-							onChange={event => {
-								if (isUiLanguage(event.target.value)) setLang(event.target.value);
-							}}
-							options={UI_LANGUAGES.map(value => ({ value, label: UI_LANGUAGE_NAMES[value] }))}
-							value={lang}
-						/>
-					}
-					htmlFor={languageId}
+				<SettingsSelectRow
 					id="setting-gui-language"
 					label={t("settings.gui.language")}
+					onValueChange={next => {
+						if (isUiLanguage(next)) setLang(next);
+					}}
+					options={UI_LANGUAGES.map(value => ({ value, label: UI_LANGUAGE_NAMES[value] }))}
+					value={lang}
 				/>
 				<ReplyLanguageRow />
 				<OutputStyleRow />
@@ -134,7 +110,7 @@ export function GeneralSection() {
 							<Button
 								data-notify-test
 								icon={<Send />}
-								loading={notifyTesting}
+								loading={notifyAction.busy}
 								onClick={sendNotifyTest}
 								size="sm"
 								variant="ghost"
@@ -282,62 +258,48 @@ export function GeneralSection() {
 				<PreviewSearchRow />
 				<PreviewProfilesRow />
 				{PLATFORM === "windows" && (
-					<SettingsSwitchRow
-						checked={closeToTray}
+					<PrefSwitchRow
+						fallback
 						id="setting-gui-closeToTray"
 						label={t("settings.gui.closeToTray")}
-						onCheckedChange={setCloseToTray}
+						prefKey={CLOSE_TO_TRAY_PREF}
 					/>
 				)}
-				<SettingsSwitchRow
-					checked={keepAwake}
+				<PrefSwitchRow
+					fallback
 					id="setting-gui-keepAwakeWorking"
 					label={t("settings.gui.keepAwakeWorking")}
-					onCheckedChange={setKeepAwake}
+					prefKey={KEEP_AWAKE_WORKING_PREF}
 				/>
-				<SettingsSwitchRow
-					checked={resumeInterrupted}
+				<PrefSwitchRow
+					fallback
 					id="setting-gui-resumeInterrupted"
 					label={t("settings.gui.resumeInterrupted")}
-					onCheckedChange={setResumeInterrupted}
+					prefKey={RESUME_INTERRUPTED_PREF}
 				/>
 			</SettingsSection>
 			<GithubAccountSection />
 			<SettingsAdvanced>
 				<SettingsSection title={t("settings.general.window")}>
-					<SettingsRow
-						control={
-							<Select
-								id={panelId}
-								onChange={event => {
-									const next = event.target.value as PanelTab;
-									void saveGuiPreference("defaultPanelTab", next, () =>
-										useUiStore.getState().setPanelTab(next),
-									);
-								}}
-								options={PANEL_TABS.map(value => ({ value, label: t(`panel.tabs.${value}`) }))}
-								value={migrateDefaultPanelTab(panelTab)}
-							/>
-						}
-						htmlFor={panelId}
+					<SettingsSelectRow
 						id="setting-gui-panelDefault"
 						label={t("settings.gui.panelDefault")}
+						onValueChange={value => {
+							const next = value as PanelTab;
+							void saveGuiPreference("defaultPanelTab", next, () => useUiStore.getState().setPanelTab(next));
+						}}
+						options={PANEL_TABS.map(value => ({ value, label: t(`panel.tabs.${value}`) }))}
+						value={migrateDefaultPanelTab(panelTab)}
 					/>
-					<SettingsRow
-						control={
-							<Select
-								id={panelSideId}
-								onChange={event => {
-									const next = event.target.value === "left" ? "left" : "right";
-									void saveGuiPreference("panelSide", next, () => useUiStore.setState({ panelSide: next }));
-								}}
-								options={PANEL_SIDES.map(value => ({ value, label: t(`settings.gui.panelSide.${value}`) }))}
-								value={panelSide}
-							/>
-						}
-						htmlFor={panelSideId}
+					<SettingsSelectRow
 						id="setting-gui-panelSide"
 						label={t("settings.gui.panelSide")}
+						onValueChange={value => {
+							const next: PanelSide = value === "left" ? "left" : "right";
+							void saveGuiPreference("panelSide", next, () => useUiStore.setState({ panelSide: next }));
+						}}
+						options={PANEL_SIDES.map(value => ({ value, label: t(`settings.gui.panelSide.${value}`) }))}
+						value={panelSide}
 					/>
 					<TerminalShellRow />
 				</SettingsSection>

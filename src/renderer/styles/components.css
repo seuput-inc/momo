@@ -360,6 +360,22 @@
 	font-weight: 600;
 	color: var(--sc-md-alert-color);
 }
+/* A quote's rule spans its text, not its text's margins: the first and last block (a paragraph, a list, a code
+   block, an alert's label) drop the outer margin, so the rule reaches as far above the first line as below the last,
+   and an alert's label sits 0.3em over its body with no paragraph gap stacked on it. `:is()` takes its heavier
+   argument's weight, so these outweigh the transcript's paragraph, list and item margins
+   (`.omp-transcript-editorial .markdown-body :is(p, .omp-md-p)`) wherever the quote sits. */
+:is(.markdown-body, .omp-transcript-editorial .markdown-body) blockquote > :first-child,
+:is(.markdown-body, .omp-transcript-editorial .markdown-body) blockquote > .omp-md-alert-title + * {
+	margin-top: 0;
+}
+:is(.markdown-body, .omp-transcript-editorial .markdown-body) blockquote > :last-child,
+:is(.markdown-body, .omp-transcript-editorial .markdown-body) blockquote > :is(ul, ol):last-child > li:last-child {
+	margin-bottom: 0;
+}
+:is(.markdown-body, .omp-transcript-editorial .markdown-body) blockquote > .omp-md-alert-title:not(:last-child) {
+	margin-bottom: 0.3em;
+}
 /* In-page targets (headings, footnotes) stop clear of the pane's top edge. */
 .markdown-body [id] {
 	scroll-margin-top: var(--sc-space-4);
@@ -1443,14 +1459,51 @@ html[data-input="touch"] .omp-message-actions-tray {
 /* TurnErrorNotice framing polish. */
 .omp-turn-quiet-pill {
 	display: inline-flex;
-	align-items: center;
+	align-items: flex-start;
 	gap: var(--sc-space-1-5);
-	padding: 2px var(--sc-space-2);
-	border-radius: var(--sc-radius-full);
+	max-width: 100%;
+	margin-top: var(--sc-space-2);
+	padding: var(--sc-space-1) calc(var(--sc-space-2) + var(--sc-space-0-5));
+	/* A one-line pill reads as a capsule (its half height is ~12 px); a long retried reason that wraps onto
+	   two or more lines stays a tidy rounded box instead of a giant lozenge whose curves crowd the text. */
+	border-radius: var(--sc-radius-lg);
 	border: var(--sc-hairline) solid var(--sc-line);
 	background: color-mix(in srgb, var(--sc-text) 3%, var(--sc-surface-canvas));
 	color: var(--sc-text-muted);
 	font-size: var(--sc-font-xs);
+	line-height: var(--sc-leading-snug);
+	word-break: keep-all;
+	overflow-wrap: anywhere;
+}
+
+/* A standalone stopped or retried turn has no prose above it: keep the assistant turn's own top rhythm. */
+.omp-turn-quiet-pill:first-child {
+	margin-top: 0;
+}
+
+/* Keep the leading glyph optically centred on the first line whether the pill stays on one line or wraps. */
+.omp-turn-quiet-pill > svg {
+	margin-top: max(0px, calc((var(--sc-font-xs) * var(--sc-leading-snug) - var(--sc-icon-sm)) / 2));
+}
+
+/* DetailsDisclosure raw block: spans the full width while an optional corner action (e.g. Copy) sits inside the
+   top-right corner over reserved trailing padding, clear of the first line and desktop scrollbars alike. */
+.omp-details-body {
+	position: relative;
+}
+
+.omp-details-pre--with-aside {
+	padding-inline-end: calc(var(--sc-button-sm) + var(--sc-space-4));
+}
+
+.omp-details-aside {
+	position: absolute;
+	top: 5px;
+	inset-inline-end: var(--sc-space-2);
+	z-index: var(--sc-z-raised);
+	display: flex;
+	border-radius: var(--sc-radius-sm);
+	background: var(--sc-surface-elevated);
 }
 
 .omp-error-meta-pill {
@@ -1459,11 +1512,24 @@ html[data-input="touch"] .omp-message-actions-tray {
 	gap: var(--sc-space-1);
 	margin-top: var(--sc-space-1-5);
 	padding: 2px var(--sc-space-2);
-	border-radius: var(--sc-radius-full);
+	/* A one-line pill reads as a capsule (its half height is about this radius); a countdown that wraps to two lines
+	   in a narrow card stays a rounded box instead of a lozenge. */
+	border-radius: var(--sc-radius-lg);
 	border: 1px solid color-mix(in srgb, var(--sc-danger) 24%, transparent);
 	background: color-mix(in srgb, var(--sc-surface-canvas) 55%, transparent);
 	font-size: var(--sc-font-xs);
 	color: var(--sc-text-secondary);
+}
+
+/* A failed turn's card that stacks a countdown or the raw text under its sentence (TurnErrorNotice `data-stacked`):
+   beside such a column the actions hung at mid-height, between the countdown and the details, and squeezed the
+   countdown onto two lines. They take a row of their own under the text instead, starting at the text's edge (past
+   the glyph and the banner's 12 px gap), as on a phone (mobile.css). A card of a title and one sentence keeps them
+   beside the text. */
+.omp-message-error[data-stacked] > .omp-banner-actions {
+	flex-basis: 100%;
+	justify-content: flex-start;
+	margin-inline-start: calc(var(--sc-icon-md) + var(--sc-space-3));
 }
 
 

@@ -196,9 +196,9 @@ const called = (page: Page, command: string): Promise<boolean> =>
 			),
 		command,
 	);
-/** The work strip shows its lines whole: none cut at the chip's bottom (the chrome's budget counts them all). */
+/** The work rail shows its line whole: nothing cut at its bottom (the chrome's budget counts it). */
 async function expectStripUnclipped(page: Page): Promise<void> {
-	const chip = page.locator("[data-work-strip] [data-work-chip]");
+	const chip = page.locator("[data-rail-open-sheet]");
 	await expect(chip).toBeVisible();
 	const fit = await chip.evaluate(element => element.scrollHeight - element.clientHeight);
 	expect(fit, "work strip lines cut").toBeLessThanOrEqual(0);

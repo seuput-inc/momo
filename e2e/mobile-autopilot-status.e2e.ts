@@ -59,10 +59,10 @@ test("a phone says a live run's state once: the strip, not the dock row or the R
 		await phone.locator("[data-run-settings-trigger]").click();
 		await phone.locator("[data-tab-id='autopilot']").click();
 		await phone.locator("[data-autopilot-start]").click();
-		const strip = phone.locator("[data-work-strip] [data-work-chip]");
-		// A run is its rocket, then its state; the word "Autopilot" is for screen readers (WorkBoardChip).
-		await expect(strip).toContainText(/Cycle \d+/, { timeout: 60_000 });
-		await expect(strip.locator("[data-work-chip-run]")).toBeVisible();
+		// A run is its rocket at the end of the phone's rail line; its state is read aloud beside it (WorkRail's
+		// `PhoneLine`, #121: the line is the one way into the work sheet).
+		await expect(phone.locator("[data-rail-status]")).toContainText(/Cycle \d+/, { timeout: 60_000 });
+		await expect(phone.locator("[data-rail-open-sheet] [data-rail-run]")).toBeVisible();
 		// The dock row is in the DOM (the desktop shows it) but gives way beside the strip.
 		await expect(phone.locator("[data-autopilot-dock]")).toBeHidden();
 		// The Run chip keeps its glyph; its label no longer repeats the state.

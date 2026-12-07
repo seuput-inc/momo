@@ -1,7 +1,7 @@
 import { AUTO_TITLE_EVOLVE_PREF, AUTO_TITLE_PREF } from "../../../../resources/gui-bridge/modes/auto-title-contracts";
 import { useT } from "../../lib/i18n";
-import { useMainPreference } from "./GeneralSection";
 import { SettingsSwitchRow } from "./SettingsLayout";
+import { useMainPreference } from "./shared";
 
 export function AutoTitleRow() {
 	const t = useT();
