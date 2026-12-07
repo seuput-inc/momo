@@ -10,7 +10,7 @@ import { useBotsStore } from "../../../stores/bots";
 import { Checkbox, Input } from "../../common";
 import { BotAvatar } from "../BotAvatar";
 import { BotOwner } from "../BotOwner";
-import { ChoiceLabel, FormDialog, useFormAction } from "../bot-form";
+import { ChoiceLabel, FormDialog, useFormAction } from "../bot-kit";
 import { openRoomPage } from "../bot-page";
 
 export function GroupDialog({ room, onClose }: { room?: Room; onClose: () => void }) {

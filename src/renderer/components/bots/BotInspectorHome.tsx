@@ -67,7 +67,7 @@ import { Button, EmptyState, IconButton, LinkButton, ListRow, PanelSection, Stat
 import { oneLine } from "../layout/work-board/opened-children";
 import { useModelLabel } from "../settings/ModelLabel";
 import { compactModelText, modelRefOf } from "../settings/providers/provider-marks";
-import { automationLabel, botAutomations, useSchedulesOf } from "./bot-automations";
+import { automationName, botAutomations, useSchedulesOf } from "./bot-automations";
 import { openWorker, useBusy, useShowMore, workerOpens } from "./bot-kit";
 import { botPageKey, openBotFile } from "./bot-page";
 import { ItemInspector } from "./items/ItemInspector";
@@ -620,6 +620,12 @@ function Routines({ bot, sheet }: { bot: Bot; sheet: boolean }) {
 	const rows = botAutomations(bot, schedules);
 	// Settings › Schedules is this computer's: a paired host's bot's routines are listed here only.
 	const openSchedules = bot.device ? undefined : () => useUiStore.getState().openSettings("schedules");
+	const label = (row: (typeof rows)[number]) =>
+		row.own === "lookAround"
+			? t("bots.automations.lookAround")
+			: row.own === "tidy"
+				? t("bots.automations.tidy")
+				: automationName(row.schedule.name, bot.name);
 	const list = rows.length > 0 && (
 		<ul className="-mx-2 flex flex-col" data-bot-automations>
 			{rows.map(row => (
@@ -646,7 +652,7 @@ function Routines({ bot, sheet }: { bot: Bot; sheet: boolean }) {
 						onClick={openSchedules}
 						rowProps={{ "data-bot-automation": row.state }}
 						size="sm"
-						title={automationLabel(row, bot, t)}
+						title={label(row)}
 					/>
 				</li>
 			))}
