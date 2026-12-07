@@ -1527,13 +1527,23 @@ html[data-input="touch"] [data-update-notice] {
 /* Assistant turn: content first, no bubble. Its actions sit at the bottom-right
    of the turn, in the reserved row below the last line. */
 .omp-transcript-editorial .omp-assistant-turn {
-	padding: var(--sc-reply-pad-top) var(--sc-editorial-edge) max(var(--sc-reply-pad-bottom), var(--sc-actions-reserve)) var(--sc-editorial-inset) !important;
+	--sc-actions-below: 0px;
+	padding: var(--sc-reply-pad-top) var(--sc-editorial-edge)
+		calc(max(var(--sc-reply-pad-bottom), var(--sc-actions-reserve)) + var(--sc-actions-below)) var(--sc-editorial-inset) !important;
 }
 
 .omp-transcript-editorial .omp-assistant-actions {
 	position: absolute;
 	right: var(--sc-editorial-edge);
-	bottom: var(--sc-space-0-5);
+	bottom: calc(var(--sc-space-0-5) + var(--sc-actions-below));
+}
+
+/* The newest reply's row stays in view (MessageActions `latest`), and the reserve it sits in is the turn's whole
+   bottom padding: with a row after it (a prompt whose turn drew no reply, a session's report, the status line) it
+   stood 2 px off that row. There the turn keeps its bottom padding under the action row as well, so the row belongs
+   to the reply above it. A row shown on hover moves nothing and stays where it is. */
+.omp-transcript-editorial .omp-assistant-turn[data-actions-followed] {
+	--sc-actions-below: var(--sc-reply-pad-bottom);
 }
 
 .omp-transcript-editorial .omp-assistant-turn--compact {
@@ -2477,7 +2487,8 @@ html[data-input="touch"]
 	overflow-y: auto;
 	overscroll-behavior: contain;
 	margin-top: var(--sc-space-1);
-	padding-inline-start: 1.375rem;
+	/* Under the headline's words: its glyph and the `gap-1.5` after it (ReasoningRow.tsx). */
+	padding-inline-start: calc(var(--sc-icon-sm) + var(--sc-space-1-5));
 	color: var(--sc-text-subtle);
 	line-height: var(--sc-leading-relaxed);
 }
