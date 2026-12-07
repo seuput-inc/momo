@@ -241,3 +241,39 @@ it("keeps the original create acknowledgement when the follow-up feed cannot be 
 	await expect(useBotsStore.getState().command({ action: "create", name: bot.name })).resolves.toEqual(reply);
 	expect(command).toHaveBeenCalledTimes(1);
 });
+
+it("publishes a new state reference when an item's live flag flips in a delta (#90)", async () => {
+	const f = fixture();
+	const working = { ...row(1), status: "working" as const };
+	f.itemsV2
+		.mockResolvedValueOnce(seed([working], "desk.1"))
+		.mockResolvedValueOnce({
+			protocol: 2,
+			kind: "delta",
+			base: "desk.1",
+			version: "desk.2",
+			set: [{ ...working, live: true as const }],
+			remove: [],
+			counts: {},
+		})
+		.mockResolvedValueOnce({
+			protocol: 2,
+			kind: "delta",
+			base: "desk.2",
+			version: "desk.3",
+			set: [working],
+			remove: [],
+			counts: {},
+		});
+	const { ensureBots, useBotsStore } = await import("./bots");
+	ensureBots();
+	await vi.waitFor(() => expect(useBotsStore.getState().live).toBe(true));
+	const initial = useBotsStore.getState().state;
+	f.change(null);
+	await vi.waitFor(() => expect(useBotsStore.getState().state).not.toBe(initial));
+	const liveState = useBotsStore.getState().state;
+	expect(liveState.items[0]).toMatchObject({ id: "row-1", live: true });
+	f.change(null);
+	await vi.waitFor(() => expect(useBotsStore.getState().state).not.toBe(liveState));
+	expect(useBotsStore.getState().state.items[0]).not.toHaveProperty("live");
+});

@@ -2,7 +2,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { core } from "../core/process";
 import { Answered, HostError, ShellClient } from "./client";
 import { duplexPair } from "./duplex-pair";
 import { encodeFrame, FrameReader } from "./wire";
@@ -54,6 +55,37 @@ describe("ShellClient", () => {
 		open.push(...clients);
 		return clients;
 	};
+
+	it("stamps a desktop invoke at completion, for a value and for a rejection", async () => {
+		const [nodeEnd, shellEnd] = duplexPair();
+		const node = new ShellClient(nodeEnd);
+		open.push(node);
+		const after = { generation: 4, pushed: 8 };
+		const read = vi.spyOn(core(), "pageFence", "get").mockReturnValue(undefined);
+		const frames = new FrameReader();
+		const received = shellEnd.iterator({ destroyOnReturn: false });
+		try {
+			node.handle("ipc.invoke", ({ fail }: { fail: boolean }) => {
+				read.mockReturnValue(after);
+				if (fail) throw new HostError("closed", "tab closed");
+				return { value: null };
+			});
+			for (const fail of [false, true]) {
+				read.mockReturnValue(undefined);
+				shellEnd.write(encodeFrame({ id: 1, method: "ipc.invoke", params: { fail } }));
+				const [frame] = frames.push((await received.next()).value as Buffer);
+				expect(frame?.head).toEqual(
+					fail
+						? { id: 1, ok: false, error: { code: "closed", message: "tab closed", after } }
+						: { id: 1, ok: true, result: { value: null, after } },
+				);
+			}
+		} finally {
+			read.mockRestore();
+			await received.return?.();
+			shellEnd.destroy();
+		}
+	});
 
 	it("answers requests both ways, with bin on the request and on the answer", async () => {
 		const [node, shell] = pair();

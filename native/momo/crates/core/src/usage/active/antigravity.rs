@@ -382,6 +382,7 @@ pub(super) enum HostSignIn {
     /// Neither token file nor Keychain item exists (`security` exited 44).
     Missing,
     /// Token file absent and macOS Keychain did not answer (locked/busy/timeout): never signed out.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     Unreadable,
 }
 

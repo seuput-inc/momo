@@ -7,7 +7,7 @@ import { Plug, Terminal } from "lucide-react";
 import { type BackendId, backendMeta } from "../../../shared/agent-backends";
 import { cx } from "../../lib/format";
 import { BrandMark } from "../common";
-import { ProviderMark } from "../settings/providers/ProviderMark";
+import { defaultMarkSize, ProviderMark } from "../settings/providers/ProviderMark";
 
 export interface BackendMarkProps {
 	backend: BackendId;
@@ -16,11 +16,16 @@ export interface BackendMarkProps {
 
 export function BackendMark({ backend, className }: BackendMarkProps) {
 	const meta = backendMeta(backend);
+	const defaultSize = defaultMarkSize(className);
 	if (backend.kind === "omp") {
 		return (
 			<span
 				aria-hidden
-				className={cx("flex size-5 shrink-0 items-center justify-center text-(--sc-text-secondary)", className)}
+				className={cx(
+					"flex shrink-0 items-center justify-center text-(--sc-text-secondary)",
+					defaultSize,
+					className,
+				)}
 				data-backend-mark="omp"
 			>
 				<BrandMark size={16} />
@@ -34,7 +39,7 @@ export function BackendMark({ backend, className }: BackendMarkProps) {
 	return (
 		<span
 			aria-hidden
-			className={cx("flex size-5 shrink-0 items-center justify-center text-(--sc-text-muted)", className)}
+			className={cx("flex shrink-0 items-center justify-center text-(--sc-text-muted)", defaultSize, className)}
 			data-backend-mark={meta.canonicalName}
 		>
 			<Icon className="size-(--sc-icon-sm)" />
