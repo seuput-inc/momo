@@ -9,18 +9,20 @@ inputs:
 runs:
   using: composite
   steps:
-    # The host's Windows version resource carries the app's version (tauri.conf.json reads package.json), so a new version
-    # is a new host.
-    - name: The app version
-      id: app
+    # Use build-tauri.ts's own source fingerprint (which already excludes tauri-build's generated `gen/` and `target/`,
+    # includes `channels.json`, `app-compatibility.json`, and `package.json`'s version). GitHub's `hashFiles` over
+    # `tauri-shell/**` drifted whenever a prior build wrote `tauri-shell/gen/schemas/`, causing 100% cache misses
+    # between `bins` and `mac`/`win` in v0.9.0 (run 47689522532).
+    - name: Fingerprint the Tauri shell inputs
+      id: inputs
       shell: bash
-      run: echo "version=$(jq -er .version package.json)" >> "$GITHUB_OUTPUT"
+      run: echo "digest=$(bun scripts/build-tauri.ts --source-sha256)" >> "$GITHUB_OUTPUT"
     - name: Restore the staged Tauri shell
       id: shell-cache
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: resources/momo-tauri
-        key: momo-tauri-${{ runner.os }}-${{ runner.arch }}-${{ inputs.test-automation == 'true' && 'test-automation' || 'release' }}-v${{ steps.app.outputs.version }}-${{ hashFiles('native/momo/rust-toolchain.toml', 'native/momo/crates/core/src/owner.rs', 'native/momo/Cargo.toml', 'native/momo/crates/tauri-shell/**', '!native/momo/crates/tauri-shell/target/**', 'native/momo/crates/shell/**', '!native/momo/crates/shell/target/**', 'native/momo/crates/shell-preview/**', '!native/momo/crates/shell-preview/target/**', 'native/momo/crates/sysproxy/**', 'scripts/build-tauri.ts', 'scripts/cargo.ts', 'src/shared/app-compatibility.json', 'resources/brand/tray*.png') }}
+        key: momo-tauri-${{ runner.os }}-${{ runner.arch }}-${{ inputs.test-automation == 'true' && 'test-automation' || 'release' }}-${{ steps.inputs.outputs.digest }}
     - if: steps.shell-cache.outputs.cache-hit != 'true'
       uses: ./.github/actions/native-toolchain
       with:
