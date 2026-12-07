@@ -430,6 +430,99 @@ describe("botWorkRuns: work no chat row shows still turns the bot's arc", () => 
 		).toBe(true);
 	});
 
+	it("turns a paired host's idle bot working for delegated non-OMP and unsaved worktree workers (#90)", () => {
+		// Real-world scenario: Windows desktop viewing Mac mini's bot (`momo`) whose Home chat is idle while two
+		// Antigravity workers it opened via `momo_session_open` run in project worktrees.
+		const momo = bot("momo", {
+			device: "mini",
+			folder: "/Users/owner/.momo/bots/momo",
+			home: "agy-momo-home",
+			sessions: ["agy-momo-home"],
+			workerLinks: [],
+		});
+		const rows = [
+			{
+				path: "momo-journal:antigravity:hash-w1",
+				viewPath: "agy-w1",
+				sessionRef: "momo-live:w1",
+				ownerTabId: "tab-w1",
+				cwd: "/Users/owner/momo/workspaces/momo/agent-40db850a",
+				openedBySession: "agy-momo-home",
+			},
+			{
+				path: "momo-live:w2",
+				sessionRef: "momo-live:w2",
+				ownerTabId: "tab-w2",
+				cwd: "/Users/owner/momo/workspaces/momo/agent-99aa22bb",
+				openedBySession: "agy-momo-home",
+			},
+			// A grandchild non-OMP worker opened by w1's raw native session id.
+			{
+				path: "momo-journal:antigravity:hash-w1-child",
+				viewPath: "agy-w1-child",
+				ownerTabId: "tab-w1-child",
+				cwd: "/Users/owner/momo/workspaces/momo/agent-cc33dd44",
+				openedBySession: "agy-w1",
+			},
+			{
+				path: "momo-journal:antigravity:hash-other",
+				viewPath: "agy-other",
+				ownerTabId: "tab-other",
+				cwd: "/Users/owner/work/momo",
+				openedBySession: null,
+			},
+		];
+		const homeIdle = summary("agy-momo-home", "/Users/owner/.momo/bots/momo", { status: "ready", tabId: "tab-home" });
+		const w1 = (status: SessionSummary["status"]) =>
+			summary("agy-w1", "/Users/owner/momo/workspaces/momo/agent-40db850a", { status, tabId: "tab-w1" });
+		const w2Unsaved = (status: SessionSummary["status"]) =>
+			summary("unsaved:tab-w2", "/Users/owner/momo/workspaces/momo/agent-99aa22bb", { status, tabId: "tab-w2" });
+
+		// 1. Both non-OMP workers running while Home is idle: matched via hostLists viewPath & ownerTabId even with empty workerLinks.
+		expect(botWorkRuns(momo, [homeIdle, w1("running"), w2Unsaved("running")], [], { windows: false }, rows)).toBe(
+			true,
+		);
+		// 2. Only the unsaved worker running: matched via ownerTabId.
+		expect(botWorkRuns(momo, [homeIdle, w1("ready"), w2Unsaved("running")], [], { windows: false }, rows)).toBe(true);
+		// 3. Only the grandchild non-OMP worker running: matched across viewPath hop.
+		expect(
+			botWorkRuns(
+				momo,
+				[
+					homeIdle,
+					summary("agy-w1-child", "/Users/owner/momo/workspaces/momo/agent-cc33dd44", { tabId: "tab-w1-child" }),
+				],
+				[],
+				{ windows: false },
+				rows,
+			),
+		).toBe(true);
+		// 4. Both finish, or only an unrelated session runs: bot stops working.
+		expect(botWorkRuns(momo, [homeIdle, w1("ready"), w2Unsaved("ready")], [], { windows: false }, rows)).toBe(false);
+		expect(
+			botWorkRuns(
+				momo,
+				[homeIdle, summary("agy-other", "/Users/owner/work/momo", { tabId: "tab-other" })],
+				[],
+				{ windows: false },
+				rows,
+			),
+		).toBe(false);
+		// 5. Via paired workerLinks carrying tabId (even before hostLists arrives): still turns working!
+		const withLinks = bot("momo", {
+			...momo,
+			workerLinks: [
+				{ session: "agy-w1", openedBySession: "agy-momo-home", tabId: "tab-w1" },
+				{ session: "tab-w2", openedBySession: "agy-momo-home", tabId: "tab-w2" },
+			],
+		});
+		expect(botWorkRuns(withLinks, [homeIdle, w1("running")], [], { windows: false }, [])).toBe(true);
+		expect(botWorkRuns(withLinks, [homeIdle, w2Unsaved("running")], [], { windows: false }, [])).toBe(true);
+		expect(botWorkRuns(withLinks, [homeIdle, w1("ready"), w2Unsaved("ready")], [], { windows: false }, [])).toBe(
+			false,
+		);
+	});
+
 	it("reads a Windows bot's work whatever the path's case, slashes or trailing separator (#42)", () => {
 		const win = bot("w", {
 			folder: "C:\\Users\\admin\\.momo\\bots\\w",

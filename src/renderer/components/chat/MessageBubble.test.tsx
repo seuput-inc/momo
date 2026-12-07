@@ -1310,4 +1310,21 @@ describe("MessageBubble latest response (Orca's assistant row)", () => {
 		expect(html(true)).toContain("data-latest-response");
 		expect(html(false)).not.toContain("data-latest-response");
 	});
+
+	it("marks the turn only where a row follows the newest reply's actions (#88)", () => {
+		const turn = (latestResponse: boolean, actionsFollowed: boolean) =>
+			renderToStaticMarkup(
+				<I18nProvider>
+					<MessageBubble
+						actionsFollowed={actionsFollowed}
+						latestResponse={latestResponse}
+						message={reply("Done.")}
+					/>
+				</I18nProvider>,
+			);
+		expect(turn(true, true)).toContain("data-actions-followed");
+		// The transcript's last row keeps its tight foot; an earlier reply's row shows on hover and must move nothing.
+		expect(turn(true, false)).not.toContain("data-actions-followed");
+		expect(turn(false, true)).not.toContain("data-actions-followed");
+	});
 });
