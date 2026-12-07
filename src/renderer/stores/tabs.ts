@@ -796,45 +796,39 @@ export function tabDisplayParts(
 		: tabChipParts(tab, tabs, rowOf);
 }
 
+function usePaneTab<T>(select: (tab: SessionTab | undefined) => T): T {
+	const tabId = useRuntimeTabId();
+	return useTabsStore(state => select(state.tabs.find(tab => tab.id === (tabId ?? state.activeTabId))));
+}
+
 /**
  * Kind of the window's active tab ("agent" default). The single read point
  * for the chat tab's no-project chrome (title, placeholder, empty state) —
  * components never re-derive kind from session state, argv, or the file.
  */
 export function useActiveTabKind(): SessionKind {
-	const tabId = useRuntimeTabId();
-	return useTabsStore(state => state.tabs.find(tab => tab.id === (tabId ?? state.activeTabId))?.kind ?? "agent");
+	return usePaneTab(tab => tab?.kind ?? "agent");
 }
 
 /** The calling pane's tab id while its turn waits for the internet connection (main continues it once it is back); null otherwise. */
 export function useAwaitingConnection(): string | null {
-	const tabId = useRuntimeTabId();
-	return useTabsStore(state => {
-		const tab = state.tabs.find(candidate => candidate.id === (tabId ?? state.activeTabId));
-		return tab?.awaitingConnection === true ? tab.id : null;
-	});
+	return usePaneTab(tab => (tab?.awaitingConnection === true ? tab.id : null));
 }
 
 /** The calling pane's tab id while a relaunch continues it and its turn has not started yet; null otherwise. */
 export function useResuming(): string | null {
-	const tabId = useRuntimeTabId();
-	return useTabsStore(state => {
-		const tab = state.tabs.find(candidate => candidate.id === (tabId ?? state.activeTabId));
-		return tab?.resuming === true ? tab.id : null;
-	});
+	return usePaneTab(tab => (tab?.resuming === true ? tab.id : null));
 }
 
 /** The calling pane's tab id and why its cut-off turn waits for the person's Continue; null when it does not. */
 export function useCutOff(): { tabId: string; cutOff: IpcCutOff } | null {
-	const tabId = useRuntimeTabId();
-	const tab = useTabsStore(state => state.tabs.find(candidate => candidate.id === (tabId ?? state.activeTabId)));
+	const tab = usePaneTab(tab => tab);
 	return tab?.cutOff ? { tabId: tab.id, cutOff: tab.cutOff } : null;
 }
 
 /** The calling pane's tab id and its scheduled retry (main re-sends the failed turn at `at`); null when none is armed. */
 export function useScheduledRetry(): (IpcScheduledRetry & { tabId: string }) | null {
-	const tabId = useRuntimeTabId();
-	const tab = useTabsStore(state => state.tabs.find(candidate => candidate.id === (tabId ?? state.activeTabId)));
+	const tab = usePaneTab(tab => tab);
 	return tab?.scheduledRetry ? { tabId: tab.id, ...tab.scheduledRetry } : null;
 }
 
@@ -1010,6 +1004,14 @@ export interface TabsStore {
 	/** Move a tab to a 0-based strip position (tab overview drag); main keeps the order for ⌘1…⌘9 and the saved layout. */
 	moveTab: (id: string, toIndex: number) => Promise<void>;
 	reset: () => void;
+}
+
+function tabsAfterFocus(tabs: SessionTab[], id: string, outgoingStreaming?: string | null): SessionTab[] {
+	return tabs.map(tab => {
+		if (tab.id === id)
+			return { ...tab, unreadDone: false, ...(isAgentOpenedTab(tab) ? { stripVisible: true as const } : {}) };
+		return tab.id === outgoingStreaming ? { ...tab, status: "running" } : tab;
+	});
 }
 
 const restored = ghostTabs();
@@ -1471,15 +1473,7 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 				state.activeTabId,
 				id,
 				viewAfterPick({ split: state.split, remembered: state.rememberedSplits }, id),
-				state.tabs.map(tab => {
-					if (tab.id === id)
-						return {
-							...tab,
-							unreadDone: false,
-							...(isAgentOpenedTab(tab) ? { stripVisible: true as const } : {}),
-						};
-					return tab.id === state.activeTabId && outgoingStreaming ? { ...tab, status: "running" } : tab;
-				}),
+				tabsAfterFocus(state.tabs, id, outgoingStreaming ? state.activeTabId : null),
 				fetched,
 			);
 		} finally {
@@ -1514,16 +1508,7 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 			return;
 		}
 		set({ paneFocus: id });
-		await focusTab(
-			activeTabId,
-			id,
-			{ split, remembered },
-			state.tabs.map(tab =>
-				tab.id === id
-					? { ...tab, unreadDone: false, ...(isAgentOpenedTab(tab) ? { stripVisible: true as const } : {}) }
-					: tab,
-			),
-		);
+		await focusTab(activeTabId, id, { split, remembered }, tabsAfterFocus(state.tabs, id));
 	},
 
 	openPaneView: async (view, placement, tabId, targetKey) => {
