@@ -1,10 +1,12 @@
-//! Always-on automatic registered-account rotation (`quota` / `even`).
+//! Always-on automatic registered-account rotation (`quota` / `drain`, legacy `"even"` -> `drain`).
 //!
 //! - `quota` (default): consumes accounts whose reset window is approaching with larger remaining
 //!   headroom first (`required_drain = remaining / time_left`, weighted 7d/5h + 5h >= 85% hot
 //!   demotion), and otherwise prefers larger remaining headroom. Proactive spread happens on fresh
 //!   spawns and at turn start before 100% exhaustion.
-//! - `even`: rotates least-recently-used across non-exhausted, non-cooldown accounts.
+//! - `drain`: stays on the current account across `Spawn`/`TurnStart` while it is not exhausted or
+//!   cooled down; once exhausted/cooled down (or on an explicit quota error), switches to the next
+//!   available account ranked by imminent reset and remaining headroom.
 //!
 //! Candidate bands: measured available (cool -> hot) -> unmeasured (`NoData` / `Unsupported`) ->
 //! exhausted/cooldown (ineligible). Antigravity's `Gemini` and `Claude/GPT` quota pools are judged
@@ -347,28 +349,18 @@ fn pick_best<'a>(
     if candidates.is_empty() {
         return None;
     }
-    candidates.sort_by(|a, b| match strategy {
-        RotationStrategy::Quota => {
-            let ra = quota_rank(a, model, now);
-            let rb = quota_rank(b, model, now);
-            let la = assignments.get(&a.account_id).copied().unwrap_or(0);
-            let lb = assignments.get(&b.account_id).copied().unwrap_or(0);
-            ra.band
-                .cmp(&rb.band)
-                .then_with(|| rb.score.total_cmp(&ra.score))
-                .then_with(|| rb.headroom.total_cmp(&ra.headroom))
-                .then_with(|| la.cmp(&lb))
-                .then_with(|| a.account_id.cmp(&b.account_id))
-        }
-        RotationStrategy::Even => {
-            let la = assignments.get(&a.account_id).copied().unwrap_or(0);
-            let lb = assignments.get(&b.account_id).copied().unwrap_or(0);
-            let ua = u8::from(quota_rank(a, model, now).band == 2);
-            let ub = u8::from(quota_rank(b, model, now).band == 2);
-            la.cmp(&lb)
-                .then_with(|| ua.cmp(&ub))
-                .then_with(|| a.account_id.cmp(&b.account_id))
-        }
+    candidates.sort_by(|a, b| {
+        let _ = strategy;
+        let ra = quota_rank(a, model, now);
+        let rb = quota_rank(b, model, now);
+        let la = assignments.get(&a.account_id).copied().unwrap_or(0);
+        let lb = assignments.get(&b.account_id).copied().unwrap_or(0);
+        ra.band
+            .cmp(&rb.band)
+            .then_with(|| rb.score.total_cmp(&ra.score))
+            .then_with(|| rb.headroom.total_cmp(&ra.headroom))
+            .then_with(|| la.cmp(&lb))
+            .then_with(|| a.account_id.cmp(&b.account_id))
     });
     candidates.into_iter().next()
 }
@@ -689,6 +681,9 @@ pub(super) fn decide(
 
     match phase {
         RotationPhase::Spawn => {
+            if strategy == RotationStrategy::Drain {
+                return json!({"action":"stay"});
+            }
             if let Some(best) = pick_best(
                 current,
                 &entries,
@@ -713,7 +708,7 @@ pub(super) fn decide(
             json!({"action":"stay"})
         }
         RotationPhase::TurnStart => {
-            if strategy == RotationStrategy::Even {
+            if strategy == RotationStrategy::Drain {
                 return json!({"action":"stay"});
             }
             let Some(best) = pick_best(
@@ -757,7 +752,7 @@ fn strategy_from_prefs(user_data: &std::path::Path) -> Option<RotationStrategy> 
     let path_str = prefs_file.to_str()?;
     let value = crate::prefs::get(path_str, "accountRotation").ok()??;
     match value.as_str() {
-        Some("even") => Some(RotationStrategy::Even),
+        Some("drain" | "even") => Some(RotationStrategy::Drain),
         Some("quota") => Some(RotationStrategy::Quota),
         _ => None,
     }

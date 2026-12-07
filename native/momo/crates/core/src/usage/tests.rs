@@ -1121,7 +1121,7 @@ fn quota_rotation_ranks_by_headroom_imminent_reset_drain_and_hot_demotion() {
 }
 
 #[test]
-fn even_rotation_spreads_lru_and_skips_exhausted_and_cooldown_accounts() {
+fn drain_rotation_stays_until_exhausted_then_switches_by_quota_rank() {
     use super::rotation::{Request, RotationPhase, decide};
     use crate::accounts::RotationStrategy;
     let (_dir, book) = fresh_book();
@@ -1130,15 +1130,55 @@ fn even_rotation_spreads_lru_and_skips_exhausted_and_cooldown_accounts() {
         account("b", CODEX, "B"),
         account("c", CODEX, "C"),
     ];
-    for id in ["a", "b", "c"] {
-        let reading = codex_reading(
-            &json!({"primary":{"usedPercent":10,"windowDurationMins":300,"resetsAt":NOW+HOUR}}),
+    // `a` is hot (90% used), `b` resets soon with 70% headroom, `c` resets much later with 80% headroom.
+    book.record_reading(
+        "a",
+        codex_reading(
+            &json!({"primary":{"usedPercent":90,"windowDurationMins":300,"resetsAt":NOW+4*HOUR}}),
             NOW,
         )
-        .unwrap();
-        book.record_reading(id, reading, NOW);
+        .unwrap(),
+        NOW,
+    );
+    book.record_reading(
+        "b",
+        codex_reading(
+            &json!({"primary":{"usedPercent":30,"windowDurationMins":300,"resetsAt":NOW+HOUR}}),
+            NOW,
+        )
+        .unwrap(),
+        NOW,
+    );
+    book.record_reading(
+        "c",
+        codex_reading(
+            &json!({"primary":{"usedPercent":20,"windowDurationMins":300,"resetsAt":NOW+5*HOUR}}),
+            NOW,
+        )
+        .unwrap(),
+        NOW,
+    );
+    // In Drain mode, both Spawn and TurnStart stay on `a` while it still has headroom (not exhausted/cooled down).
+    for phase in [RotationPhase::Spawn, RotationPhase::TurnStart] {
+        assert_eq!(
+            decide(
+                &book,
+                &accounts,
+                &Request {
+                    account_id: "a".into(),
+                    phase: Some(phase),
+                    ..Default::default()
+                },
+                RotationStrategy::Drain,
+                NOW,
+            )["action"],
+            "stay"
+        );
     }
-    let spawn = |t| {
+
+    // Once `a` is cooled down / exhausted, Drain switches to `b` (imminent reset / highest drain score).
+    book.cool_down("a", "codex", NOW + HOUR);
+    assert_eq!(
         decide(
             &book,
             &accounts,
@@ -1147,20 +1187,28 @@ fn even_rotation_spreads_lru_and_skips_exhausted_and_cooldown_accounts() {
                 phase: Some(RotationPhase::Spawn),
                 ..Default::default()
             },
-            RotationStrategy::Even,
-            t,
-        )
-    };
-    // Round 1: a (stays), then b, then c, then back to a.
-    assert_eq!(spawn(NOW + 1)["action"], "stay");
-    assert_eq!(spawn(NOW + 2)["accountId"], "b");
-    assert_eq!(spawn(NOW + 3)["accountId"], "c");
-    assert_eq!(spawn(NOW + 4)["action"], "stay");
+            RotationStrategy::Drain,
+            NOW,
+        )["accountId"],
+        "b"
+    );
 
-    // Put `b` in cooldown -> skips `b` and picks `c`, then `a`.
+    // If `b` is also cooled down, Drain switches to `c`.
     book.cool_down("b", "codex", NOW + HOUR);
-    assert_eq!(spawn(NOW + 5)["accountId"], "c");
-    assert_eq!(spawn(NOW + 6)["action"], "stay");
+    assert_eq!(
+        decide(
+            &book,
+            &accounts,
+            &Request {
+                account_id: "a".into(),
+                phase: Some(RotationPhase::TurnStart),
+                ..Default::default()
+            },
+            RotationStrategy::Drain,
+            NOW,
+        )["accountId"],
+        "c"
+    );
 }
 
 #[test]

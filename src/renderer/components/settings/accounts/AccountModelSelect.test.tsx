@@ -98,10 +98,10 @@ describe("AccountModelSelect", () => {
 			"Gemini 4 Carbon",
 		]);
 		expect(onChange).not.toHaveBeenCalled();
-		await act(async () => document.querySelector<HTMLButtonElement>('[data-model-account-choice="second"]')!.click());
+		expect(document.querySelector("[data-model-picker-account]")).toBeNull();
 		await act(async () => document.querySelector<HTMLButtonElement>('[data-model-id="gemini-4-carbon"]')!.click());
 		expect(onChange).toHaveBeenCalledWith({
-			accountId: "second",
+			accountId: "acct_agy",
 			modelId: "gemini-4-carbon",
 			subProvider: null,
 			effort: "auto",

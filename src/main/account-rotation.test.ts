@@ -33,9 +33,9 @@ describe("accountRotationDeps", () => {
 		});
 
 		expect(deps.read()).toBeUndefined();
-		deps.write("even");
-		expect(store.get(ACCOUNT_ROTATION_PREF)).toBe("even");
-		expect(deps.read()).toBe("even");
+		deps.write("drain");
+		expect(store.get(ACCOUNT_ROTATION_PREF)).toBe("drain");
+		expect(deps.read()).toBe("drain");
 		expect(local.map(entry => entry.syncs)).toEqual([1, 1]);
 		expect(remote.syncs).toBe(0);
 		expect(hosted).toBe(1);
