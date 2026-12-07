@@ -59,7 +59,7 @@ const UsageProviderDetail = lazyChunk(() => import("./UsageProviderDetail"));
 type Translate = ReturnType<typeof useT>;
 
 /** One window: its name, a short bar and the share ("주간 ━━ 51%"). */
-export function WindowGauge({ window, t, wide = false }: { window: UsageWindowInfo; t: Translate; wide?: boolean }) {
+function WindowGauge({ window, t, wide = false }: { window: UsageWindowInfo; t: Translate; wide?: boolean }) {
 	const label = windowLabel(window, t);
 	return (
 		<span className="inline-flex min-w-0 items-center gap-1.5" data-usage-window={window.id}>

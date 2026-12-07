@@ -277,11 +277,20 @@ describe("the cache's lock between Momo processes", () => {
 		expect(left(root)).toEqual([]);
 	});
 
-	/** A process id that was running and has ended. */
-	async function deadPid(): Promise<number> {
-		const child = spawn(process.execPath, ["-e", ""], { stdio: "ignore" });
-		await new Promise(resolve => child.once("exit", resolve));
-		return child.pid as number;
+	/**
+	 * A positive integer PID that no running process holds and parallel workers cannot reuse: Windows assigns PIDs as
+	 * multiples of 4 well below 10^9 and aggressively reuses recently exited PIDs within milliseconds under parallel
+	 * test load, while POSIX `PID_MAX` stays far below 999_999_999.
+	 */
+	function unusedPid(): number {
+		for (let candidate = 999_999_999; candidate > 999_999_900; candidate -= 2) {
+			try {
+				process.kill(candidate, 0);
+			} catch (error) {
+				if ((error as NodeJS.ErrnoException).code !== "EPERM") return candidate;
+			}
+		}
+		throw new Error("Could not find an unused PID");
 	}
 
 	/** Writes the lock with `text`, last touched `age` ms ago. */
@@ -312,7 +321,7 @@ describe("the cache's lock between Momo processes", () => {
 	});
 
 	it("several takers of a dead process's lock at once: exactly one holds it, and no renamed lock is left", async () => {
-		const pid = await deadPid();
+		const pid = unusedPid();
 		for (let round = 0; round < 25; round++) {
 			const root = cacheWith({});
 			lockWith(root, JSON.stringify({ pid, token: "gone" }));
@@ -322,11 +331,75 @@ describe("the cache's lock between Momo processes", () => {
 			await takers.find(Boolean)?.();
 			expect(fs.readdirSync(root)).toEqual([]);
 		}
+	}, 15_000);
+
+	it("recovers from transient Windows DELETE_PENDING/sharing errors (EPERM/EBUSY/EACCES) while taking over a dead lock", async () => {
+		const pid = unusedPid();
+		const root = cacheWith({});
+		lockWith(root, JSON.stringify({ pid, token: "gone" }));
+
+		const realReadFile = fs.promises.readFile.bind(fs.promises);
+		const realUnlink = fs.promises.unlink.bind(fs.promises);
+		const realWriteFile = fs.promises.writeFile.bind(fs.promises);
+		const realRm = fs.promises.rm.bind(fs.promises);
+
+		let readFaults = 1;
+		let unlinkFaults = 1;
+		let writeAfterUnlinkFaults = 1;
+		let guardRmFaults = 1;
+		let unlinked = false;
+
+		vi.spyOn(fs.promises, "readFile").mockImplementation(((file: fs.PathLike, options?: unknown) => {
+			if (String(file).endsWith(CACHE_LOCK) && readFaults > 0) {
+				readFaults--;
+				return Promise.reject(Object.assign(new Error("EACCES: sharing violation"), { code: "EACCES" }));
+			}
+			return realReadFile(file, options as Parameters<typeof realReadFile>[1]);
+		}) as typeof fs.promises.readFile);
+
+		vi.spyOn(fs.promises, "unlink").mockImplementation(async file => {
+			if (String(file).endsWith(CACHE_LOCK) && unlinkFaults > 0) {
+				unlinkFaults--;
+				throw Object.assign(new Error("EBUSY: resource busy"), { code: "EBUSY" });
+			}
+			await realUnlink(file);
+			if (String(file).endsWith(CACHE_LOCK)) unlinked = true;
+		});
+
+		vi.spyOn(fs.promises, "writeFile").mockImplementation(((file: fs.PathLike, data: unknown, options?: unknown) => {
+			if (String(file).endsWith(CACHE_LOCK) && unlinked && writeAfterUnlinkFaults > 0) {
+				writeAfterUnlinkFaults--;
+				return Promise.reject(Object.assign(new Error("EPERM: delete pending"), { code: "EPERM" }));
+			}
+			return realWriteFile(
+				file,
+				data as Parameters<typeof realWriteFile>[1],
+				options as Parameters<typeof realWriteFile>[2],
+			);
+		}) as typeof fs.promises.writeFile);
+
+		vi.spyOn(fs.promises, "rm").mockImplementation(async (file, options) => {
+			if (String(file).endsWith(`${CACHE_LOCK}.reclaim`) && guardRmFaults > 0) {
+				guardRmFaults--;
+				throw Object.assign(new Error("EPERM: guard busy"), { code: "EPERM" });
+			}
+			return realRm(file, options);
+		});
+
+		const release = await takeCacheLock(root, 0);
+		expect(release).toBeDefined();
+		expect(readFaults).toBe(0);
+		expect(unlinkFaults).toBe(0);
+		expect(writeAfterUnlinkFaults).toBe(0);
+		expect(guardRmFaults).toBe(0);
+		expect(fs.readdirSync(root)).toEqual([CACHE_LOCK]);
+		await release?.();
+		expect(fs.readdirSync(root)).toEqual([]);
 	});
 
 	it("a reclaim guard its process left behind does not keep a dead process's lock forever", async () => {
 		const root = cacheWith(installed());
-		const pid = await deadPid();
+		const pid = unusedPid();
 		lockWith(root, JSON.stringify({ pid, token: "gone" }));
 		fs.writeFileSync(path.join(root, `${CACHE_LOCK}.reclaim`), JSON.stringify({ pid, token: "reclaimer" }));
 		const release = await takeCacheLock(root, 1_000);

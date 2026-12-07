@@ -741,6 +741,7 @@ impl Rig {
         let found = loop {
             let event = self.recv("the command's answer").await;
             if event.name == "sidecar.answer" && event.data["seq"] == json!(seq) {
+                assert!(event.data["pushed"].is_u64());
                 break event;
             }
             self.backlog.push_back(event);

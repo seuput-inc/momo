@@ -499,7 +499,7 @@ impl ClaudeCliAdapter {
         self
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn with_stream_timeouts(
         mut self,
         stream_idle: Duration,

@@ -193,9 +193,9 @@ What shipped, and where the facts of what was deleted live now:
 - **A command that has printed nothing** sits as a prompt line at the top of the stage, not as a pill in the middle of an
   empty one.
 
-Phone: the facts start at the card's inset, the chips are compact and the dev-server chip is its globe alone, so the usual
-three chips fit one row; with four chips (files, two checks, preview) they still wrap, because a phone's chips keep their
-14 px touch gap.
+Phone: the facts start at the card's inset and the chips are compact, every one with its name (the dev-server chip was a
+bare globe until 7 Dec 2026). More than three chips wrap to a second line 36 px under the first: an 8 px row gap, each
+chip reaching 36 px.
 
 ## Red only for a failure still standing (R3-3, 25 Oct 2026)
 
