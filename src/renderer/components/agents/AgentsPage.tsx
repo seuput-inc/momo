@@ -1,28 +1,55 @@
 /**
- * Agents destination: a full page in the main area with
- * four tabs — Live (the session's subagents), Definitions (enable, model and
- * prewalk overrides per agent), Pull requests and GitHub (issues, Actions,
- * releases, notifications, repositories, beside Linear and Jira). The active tab lives in the
- * ui store (`agentsTab`, `openAgents(tab)`) so ⌥A, ⌥P, the palette, menus and
- * links land on the right one.
+ * Agents destination: full page with four tabs — Live, Definitions, Pull requests and GitHub
+ * (GitHub over gh, GitLab over glab, Linear and Jira over their APIs).
  */
 
+import { useState } from "react";
 import { useT } from "../../lib/i18n";
 import { useSubagentsStore } from "../../stores/subagents";
 import { type AgentsTab, useUiStore } from "../../stores/ui";
-import { PageLayout, Tabs } from "../common";
+import { PageLayout, SegmentedChoice, Tabs } from "../common";
 import { isLiveSubagentStatus } from "../panels/subagent-graph";
 import { AgentDefinitions } from "./AgentDefinitions";
+import { GithubCenter } from "./github/GithubCenter";
 import { LiveAgents } from "./LiveAgents";
 import { PullRequests } from "./PullRequests";
-import { WorkSources } from "./sources/WorkSources";
+import { tOptions } from "./shared";
+import { GitlabCenter, TrackerCenter } from "./sources/TrackerCenter";
 
-const TAB_LABEL_KEY: Record<AgentsTab, string> = {
-	live: "agents.tabs.live",
-	definitions: "agents.tabs.definitions",
-	prs: "agents.tabs.prs",
-	github: "agents.tabs.github",
-};
+const TABS: readonly AgentsTab[] = ["live", "definitions", "prs", "github"];
+const SOURCES = ["github", "gitlab", "linear", "jira"] as const;
+type Source = (typeof SOURCES)[number];
+
+let lastSource: Source = "github";
+
+function WorkSources() {
+	const t = useT();
+	const [source, setSource] = useState<Source>(lastSource);
+	return (
+		<div className="flex min-h-0 flex-1 flex-col" data-work-sources={source}>
+			<div className="flex shrink-0 items-center border-b border-(--sc-line) px-6 pt-3 pb-2 min-[1280px]:px-10">
+				<SegmentedChoice
+					aria-label={t("workSources.label")}
+					fit="content"
+					onChange={next => {
+						lastSource = next;
+						setSource(next);
+					}}
+					optionAttr="data-work-source"
+					options={tOptions(t, "workSources", SOURCES)}
+					value={source}
+				/>
+			</div>
+			{source === "github" ? (
+				<GithubCenter />
+			) : source === "gitlab" ? (
+				<GitlabCenter />
+			) : (
+				<TrackerCenter key={source} provider={source} />
+			)}
+		</div>
+	);
+}
 
 export function AgentsPage() {
 	const t = useT();
@@ -37,15 +64,15 @@ export function AgentsPage() {
 	return (
 		<PageLayout
 			body={tab === "prs" || tab === "github" ? "fill" : "scroll"}
-			panelLabel={t(TAB_LABEL_KEY[tab])}
+			panelLabel={t(`agents.tabs.${tab}`)}
 			tabs={
 				<Tabs
 					activeId={tab}
 					ariaLabel={t("agents.title")}
 					onChange={id => openAgents(id as AgentsTab)}
-					tabs={(Object.keys(TAB_LABEL_KEY) as AgentsTab[]).map(id => ({
+					tabs={TABS.map(id => ({
 						id,
-						label: t(TAB_LABEL_KEY[id]),
+						label: t(`agents.tabs.${id}`),
 						badge: id === "live" && runningCount > 0 ? runningCount : undefined,
 					}))}
 				/>
