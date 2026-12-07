@@ -5,14 +5,16 @@ import { useUiStore } from "../../../stores/ui";
 import { IconButton } from "../../common";
 import { CaptureResult } from "../media/CaptureResult";
 import type { ToolRendererProps } from "../ToolCard";
+import { asString, effectiveResultFallback, firstNonEmpty } from "./tool-frame";
 
 /** Browser automation: action description + screenshot thumbnail when present. */
-export function BrowserRenderer({ args, result, isError, isPartial, partialResult, livePreview }: ToolRendererProps) {
+export function BrowserRenderer(props: ToolRendererProps) {
+	const { args, isError, isPartial, livePreview } = props;
 	const t = useT();
-	const effective = isPartial ? (partialResult ?? result) : result;
+	const effective = effectiveResultFallback(props);
 	const details = resultDetails(effective);
-	const action = typeof args.action === "string" ? args.action : typeof args.code === "string" ? args.code : "";
-	const url = typeof details?.url === "string" ? details.url : typeof args.url === "string" ? args.url : "";
+	const action = firstNonEmpty(args, "action", "code") ?? "";
+	const url = asString(details?.url) ?? asString(args.url) ?? "";
 
 	return (
 		<CaptureResult

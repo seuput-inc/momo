@@ -1,7 +1,7 @@
 import { AppWindow } from "lucide-react";
 import { memo, useState } from "react";
 import { AnsiText, hasAnsi } from "../../../lib/ansi";
-import { cx, extractImageDataUrls, formatDuration, resultText } from "../../../lib/format";
+import { cx, extractImageDataUrls, formatDuration, resultDetails, resultText } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
 import { devServerUrl } from "../../../lib/panel-auto-open";
 import { PREVIEW_SCROLL_MD } from "../../../lib/preview";
@@ -12,7 +12,7 @@ import { LinkButton } from "../../common";
 import { ResultImages } from "../media/ResultImages";
 import type { ToolRendererProps } from "../ToolCard";
 import { describeTruncation, stripGeneratedOutputNotice, TruncationNote, type TruncationNotice } from "./output-meta";
-import { resultDetails } from "./result";
+import { asNumber, asRecord, asString, effectiveResult } from "./tool-frame";
 
 function BashOutput({ text }: { text: string }) {
 	const openPreview = useUiStore(s => s.openPreview);
@@ -102,10 +102,6 @@ interface BashParsed {
 	truncation: TruncationNotice | null;
 }
 
-function asNumber(value: unknown): number | undefined {
-	return typeof value === "number" && Number.isFinite(value) ? value : undefined;
-}
-
 /**
  * Trailer notices the agent appends to the text body. Matched by anchored
  * regex rather than the exact mirror strings: the `details` block decides
@@ -165,29 +161,17 @@ function parseBashResult(result: unknown): BashParsed {
 	const timedOut = details?.timedOut === true;
 	const timeoutSeconds = asNumber(details?.timeoutSeconds);
 	const requestedTimeoutSeconds = asNumber(details?.requestedTimeoutSeconds);
-	const asyncInfo =
-		details?.async != null && typeof details.async === "object"
-			? (details.async as { state?: unknown; jobId?: unknown })
-			: undefined;
-	const backgroundJobId = typeof asyncInfo?.jobId === "string" ? asyncInfo.jobId : undefined;
-	const meta =
-		details?.meta != null && typeof details.meta === "object" ? (details.meta as Record<string, unknown>) : undefined;
-	const truncation =
-		meta?.truncation != null && typeof meta.truncation === "object"
-			? (meta.truncation as Record<string, unknown>)
-			: undefined;
+	const asyncInfo = asRecord(details?.async);
+	const backgroundJobId = asString(asyncInfo?.jobId);
+	const meta = asRecord(details?.meta);
+	const truncation = asRecord(meta?.truncation);
 
 	// Strip trailer notices only when `details` confirms they were appended;
 	// re-stated below from the structured fields instead. Reverse wire order:
 	// wrappedExecute's notice, then the artifact footer, then the inner
 	// timeout/background/exit/clamp/wall lines.
 	if (meta) text = stripGeneratedOutputNotice(text);
-	let artifactId =
-		typeof details?.artifactId === "string"
-			? details.artifactId
-			: typeof truncation?.artifactId === "string"
-				? truncation.artifactId
-				: undefined;
+	let artifactId = asString(details?.artifactId) ?? asString(truncation?.artifactId);
 	const artifactMatch = artifactId ? text.match(RAW_ARTIFACT_RE) : null;
 	if (artifactMatch) {
 		artifactId = artifactMatch[1] ?? artifactMatch[2];
@@ -228,7 +212,7 @@ function liveOutputOf(command: string, output: string): string {
 
 /** A command that has printed nothing (yet): the live stage shows its command line alone. */
 export function isSilentCommand(args: Record<string, unknown>, result: unknown): boolean {
-	const command = typeof args.command === "string" ? args.command : "";
+	const command = asString(args.command) ?? "";
 	return (
 		command !== "" &&
 		liveOutputOf(command, parseBashResult(result).output) === "" &&
@@ -241,18 +225,11 @@ export function isSilentCommand(args: Record<string, unknown>, result: unknown):
  * that shows the whole command (`rowShowsTarget`) the command line keeps only its badges; the elapsed badge stays,
  * since it is the command's own wall time and the row's time also counts the model's turn before it.
  */
-export function BashRenderer({
-	args,
-	result,
-	isError,
-	isPartial,
-	partialResult,
-	livePreview,
-	rowShowsTarget,
-}: ToolRendererProps) {
+export function BashRenderer(props: ToolRendererProps) {
+	const { args, isError, isPartial, livePreview, rowShowsTarget } = props;
 	const t = useT();
-	const command = typeof args.command === "string" ? args.command : "";
-	const effective = isPartial ? partialResult : result;
+	const command = asString(args.command) ?? "";
+	const effective = effectiveResult(props);
 	const parsed = parseBashResult(effective);
 	const notes = [
 		parsed.backgrounded ? t("tools.bash.background", { id: parsed.backgrounded }) : null,

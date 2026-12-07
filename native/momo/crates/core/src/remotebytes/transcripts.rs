@@ -18,14 +18,13 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use serde::Deserialize;
 use serde_json::value::RawValue;
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
 use super::folder::{self, Folder};
-use super::{Unanswered, ask, blocking, js};
-use crate::server::{Call, Fault, Reply};
+use super::{blocking, js};
+use crate::server::Fault;
 
 /// A JSON object as `JSON.parse` keeps it: each key's value as written, a repeated key's last.
 type Fields = HashMap<String, Box<RawValue>>;
@@ -245,61 +244,8 @@ where
     Ok(Some(format!("[{}]", parts.join(","))))
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct JournalParams {
-    dir: PathBuf,
-    limit: u64,
-    key: String,
-    from_byte: Box<RawValue>,
-    asker: u64,
-}
-
-/// `remotebytes.readJournal {dir, limit, key, fromByte, asker}` → `{held}`: the messages kept here to put before the
-/// host's answer, or null when main answers the renderer with the host's read as it came. The host is asked through
-/// main (`journal` ask: `fromByte`, `knownTail`), which answers the read's `{data}` (none when it failed).
-pub async fn read_journal(call: Call) -> Result<Reply, Fault> {
-    let params: JournalParams = call.params()?;
-    let folder = folder::folder(&params.dir);
-    let _turn = folder.turn(&params.key).await;
-    let path = file(&params.dir, "j", &params.key);
-    let events = call.events.clone();
-    let scope = call.scope.clone();
-    let merge = read_journal_with(
-        &folder,
-        path,
-        params.from_byte,
-        params.limit,
-        |fetch| async move {
-            let mut data = Map::new();
-            data.insert("fromByte".into(), raw_value(&fetch.from_byte));
-            if let Some(tail) = fetch.known_tail {
-                data.insert("knownTail".into(), raw_value(&tail));
-            }
-            let answer = ask(&events, Some(&scope), params.asker, "journal", data)
-                .await
-                .map_err(|Unanswered| Unanswered::fault())?;
-            let mut fields: Fields = serde_json::from_str(answer.get()).unwrap_or_default();
-            Ok(fields.remove("data"))
-        },
-    )
-    .await?;
-    let held = merge.unwrap_or_else(|| "null".into());
-    Ok(Reply {
-        result: RawValue::from_string(format!("{{\"held\":{held}}}"))
-            .map_err(|error| Fault::new("internal", error.to_string()))?,
-        bin: None,
-    })
-}
-
 fn raw_value(raw: &RawValue) -> Value {
     serde_json::from_str(raw.get()).unwrap_or(Value::Null)
-}
-
-#[derive(Deserialize)]
-struct PageParams {
-    dir: PathBuf,
-    key: String,
 }
 
 /// The tail page kept: `{version, page}` when its version is a string and its page an object.
@@ -335,43 +281,57 @@ pub(super) fn load_page(file: &Path) -> Option<String> {
     ))
 }
 
-/// `remotebytes.page {dir, key}` → the tail page kept for `key` with the version it was read at, or null.
-pub async fn page(call: Call) -> Result<Reply, Fault> {
-    let params: PageParams = call.params()?;
-    let path = file(&params.dir, "p", &params.key);
-    let kept = blocking(move || load_page(&path))
-        .await?
-        .unwrap_or_else(|| "null".into());
-    Ok(Reply {
-        result: RawValue::from_string(kept)
-            .map_err(|error| Fault::new("internal", error.to_string()))?,
-        bin: None,
-    })
-}
-
-#[derive(Deserialize)]
-struct KeepPageParams {
-    dir: PathBuf,
+/// The device's tab reads through the cache itself (R-D: was main's `TranscriptCache` over these calls): the journal
+/// read of `key` from `from_byte`, the host asked through `fetch` (its read's `data`, None for a failed read). Answers
+/// the messages kept here to put before the host's answer, or None when the host's read goes as it came.
+pub(crate) async fn journal<F, R>(
+    dir: &Path,
     limit: u64,
-    key: String,
-    version: Box<RawValue>,
-    page: Box<RawValue>,
+    key: &str,
+    from_byte: &Value,
+    fetch: F,
+) -> Result<Option<Vec<Value>>, Fault>
+where
+    F: FnOnce(Value, Option<Value>) -> R,
+    R: Future<Output = Result<Option<Value>, Fault>>,
+{
+    let folder = folder::folder(dir);
+    let _turn = folder.turn(key).await;
+    let path = file(dir, "j", key);
+    let from_byte = RawValue::from_string(crate::remote::events::js::stringify(from_byte))
+        .map_err(|error| Fault::new("internal", error.to_string()))?;
+    let merge = read_journal_with(&folder, path, from_byte, limit, |asked| async move {
+        let tail = asked.known_tail.as_deref().map(raw_value);
+        let data = fetch(raw_value(&asked.from_byte), tail).await?;
+        data.map(|data| {
+            RawValue::from_string(crate::remote::events::js::stringify(&data))
+                .map_err(|error| Fault::new("internal", error.to_string()))
+        })
+        .transpose()
+    })
+    .await?;
+    Ok(merge.map(|held| serde_json::from_str::<Vec<Value>>(&held).unwrap_or_default()))
 }
 
-/// `remotebytes.keepPage {dir, limit, key, version, page}`: keeps the tail page read at `version`, replacing the
-/// last. A disk that refuses it changes nothing: the page is read from the host again next time.
-pub async fn keep_page(call: Call) -> Result<Reply, Fault> {
-    let params: KeepPageParams = call.params()?;
-    let folder = folder::folder(&params.dir);
-    let _turn = folder.turn(&format!("p\0{}", params.key)).await;
-    let path = file(&params.dir, "p", &params.key);
+/// The tail page kept for `key` with the version it was read at.
+pub(crate) async fn kept_page(dir: &Path, key: &str) -> Option<(Value, Value)> {
+    let path = file(dir, "p", key);
+    let kept = blocking(move || load_page(&path)).await.ok().flatten()?;
+    let mut kept: Map<String, Value> = serde_json::from_str(&kept).ok()?;
+    Some((kept.remove("version")?, kept.remove("page")?))
+}
+
+/// Keeps the tail page read at `version` for `key`, replacing the last; a disk that refuses it changes nothing.
+pub(crate) async fn keep(dir: &Path, limit: u64, key: &str, version: &Value, page: &Value) {
+    let folder = folder::folder(dir);
+    let _turn = folder.turn(&format!("p\0{key}")).await;
+    let path = file(dir, "p", key);
     let text = format!(
         "{{\"version\":{},\"page\":{}}}",
-        params.version.get(),
-        params.page.get()
+        crate::remote::events::js::stringify(version),
+        crate::remote::events::js::stringify(page)
     );
-    blocking(move || folder.write(&path, text.as_bytes(), params.limit)).await?;
-    Reply::json(&Value::Null)
+    let _ = blocking(move || folder.write(&path, text.as_bytes(), limit)).await;
 }
 
 #[cfg(test)]

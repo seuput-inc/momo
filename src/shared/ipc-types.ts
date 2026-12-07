@@ -730,7 +730,7 @@ export type RuntimeErrorSource =
 	 */
 	| "web-reload"
 	/**
-	 * A tab on a paired host coming up (src/main/remote/remote-sidecar.ts): `message` is open, start, ready, stalled or
+	 * A tab on a paired host coming up (the core's remote/devices/tab.rs): `message` is open, start, ready, stalled or
 	 * failed, `details` the device, rtab, `ms` since the bring-up began and, when it stalled or failed, the `step`.
 	 */
 	| "remote-tab"
@@ -1243,7 +1243,7 @@ export interface IpcSignIn {
 }
 
 /**
- * A paired host's browser sign-in, as this computer's browser comes back from it (main/remote/sign-in-relay.ts):
+ * A paired host's browser sign-in, as this computer's browser comes back from it (the core's remotebytes/signin.rs):
  * main listens on the host's callback port on this computer's loopback and hands the callback over (`listening`),
  * or that port is taken here, so the address the browser ends on has to be pasted (`port`).
  */

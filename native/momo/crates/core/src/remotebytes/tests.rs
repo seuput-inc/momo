@@ -10,8 +10,8 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use super::folder::folder;
-use super::{answer, blobs, signin, transcripts};
-use crate::server::{Call, Events, Fault, PushCall, Scope};
+use super::{blobs, signin, transcripts};
+use crate::server::Fault;
 
 fn captured() -> Value {
     serde_json::from_str(include_str!("captured.json")).unwrap()
@@ -238,30 +238,32 @@ fn writes_the_failure_page_as_the_typescript_did() {
     }
 }
 
-/// The relay ends (main's close, or the timeout) between the listener's check and its ask: main released its asker
-/// with the end, so it answers the ask `failed`. Nothing was forwarded, so the browser hears the 409 of a relay that
-/// was closed already, never the 502 of a host that could not take the callback.
+/// The relay ends (the tab's close, or the timeout) while a callback is on its way to the host: the tab drops a
+/// forward of an ended stand-in, so nothing was forwarded and the browser hears the 409 of a relay that was closed
+/// already, never the 502 of a host that could not take the callback.
 #[tokio::test]
-async fn a_callback_asked_after_the_relay_ended_is_answered_409() {
+async fn a_callback_forwarded_after_the_relay_ended_is_answered_409() {
     let port = std::net::TcpListener::bind(("127.0.0.1", 0))
         .unwrap()
         .local_addr()
         .unwrap()
         .port();
-    let (events, _keep, mut frames) = Events::capture();
-    let start = json!({
-        "relay": 7, "port": port, "path": "/callback", "state": "xyz", "hosts": ["127.0.0.1"],
-        "loopbackHosts": ["127.0.0.1", "localhost"], "timeoutMs": 60_000,
+    let relay = std::sync::Arc::new(std::sync::OnceLock::<u64>::new());
+    let (asked, mut forwarded) = tokio::sync::mpsc::unbounded_channel::<(String, String)>();
+    let closing = relay.clone();
+    let forward: signin::Forward = std::sync::Arc::new(move |path, query| {
+        let _ = asked.send((path, query));
+        signin::close_relay(*closing.get().unwrap());
+        Box::pin(async { Value::Null })
     });
-    let started = signin::start(Call {
-        params: raw(&start.to_string()),
-        bin: None,
-        scope: Scope::detached(),
-        events: events.clone(),
-    })
-    .await
+    let callback = signin::loopback_callback(&format!(
+        "https://auth.example/authorize?state=xyz&redirect_uri=http%3A%2F%2F127.0.0.1%3A{port}%2Fcallback"
+    ))
     .unwrap();
-    assert_eq!(started.result.get(), r#"{"listening":true}"#);
+    let (id, started) =
+        signin::start_in_core(callback, None, 60_000, forward, std::sync::Arc::new(|| {}));
+    relay.set(id).unwrap();
+    assert_eq!(started.await, json!({"listening": true}));
 
     let mut browser = tokio::net::TcpStream::connect(("127.0.0.1", port))
         .await
@@ -269,26 +271,10 @@ async fn a_callback_asked_after_the_relay_ended_is_answered_409() {
     let request =
         format!("GET /callback?code=abc&state=xyz HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
     browser.write_all(request.as_bytes()).await.unwrap();
-    let asked: Value = {
-        let frame = frames.recv().await.unwrap();
-        serde_json::from_slice(frame.parts().0).unwrap()
-    };
-    assert_eq!(asked["event"], "remotebytes.ask");
-
-    signin::close(PushCall {
-        params: raw(r#"{"relay":7}"#),
-        bin: None,
-        events: events.clone(),
-    });
-    let failed = json!({"call": asked["data"]["call"], "failed": true});
-    answer(Call {
-        params: raw(&failed.to_string()),
-        bin: None,
-        scope: Scope::detached(),
-        events,
-    })
-    .await
-    .unwrap();
+    assert_eq!(
+        forwarded.recv().await,
+        Some(("/callback".to_string(), "code=abc&state=xyz".to_string()))
+    );
 
     let mut page = Vec::new();
     browser.read_to_end(&mut page).await.unwrap();

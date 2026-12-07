@@ -1,7 +1,7 @@
 /**
  * Pool of per-tab sidecar processes, with no limit on their number.
  *
- * Each TAB owns one sidecar (a local SidecarManager, or a RemoteSidecar for a tab on a paired host); a window holds N
+ * Each TAB owns one sidecar (a local SidecarManager, or a CoreRemoteTab for a tab on a paired host); a window holds N
  * tabs. The pool wires each sidecar's events to its owning window, and releases the sidecar (listeners first, then
  * dispose) when its tab closes or its window closes.
  *
@@ -270,6 +270,9 @@ const FORWARDED_TAB_EVENTS: ReadonlyArray<readonly [event: string, key: keyof ty
 	["extensionError", "EXTENSION_ERROR"],
 ];
 
+/** `FORWARDED_TAB_EVENTS` by event name, for a device's tab in the core, which forwards them itself (`tabs.rs`). */
+export const FORWARDED_TAB_EVENT_KEYS: Readonly<Record<string, string>> = Object.fromEntries(FORWARDED_TAB_EVENTS);
+
 /** The frame tables the core's pool classifies a lane's frames by (`FrameTables`, handed at open). */
 const FRAME_TABLES = {
 	subagent: frameTypesOf("subagentFrame"),
@@ -395,7 +398,7 @@ export class SidecarPool {
 				botSource?: BotCallSource,
 		  ) => void)
 		| null = null;
-	/** A paired host took a host tool result this computer sent (`RemoteSidecar`'s `hostReplyDelivered`), by call id. */
+	/** A paired host took a host tool result this computer sent (the device tab's `hostReplyDelivered`), by call id. */
 	hostReplyDelivered: ((id: string) => void) | null = null;
 	/** This computer's own device id: a host's review list names a child that runs here by it. */
 	selfDeviceId: (() => string) | null = null;
@@ -473,6 +476,12 @@ export class SidecarPool {
 
 	#ensureOpen(): void {
 		if (!this.#id) this.#openInstance();
+	}
+
+	/** The pool's instance in the core (opened if it was not): a device's tab there feeds it (`tabs.rs`). */
+	coreInstance(): number {
+		this.#ensureOpen();
+		return this.#id;
 	}
 
 	#openInstance(): void {
@@ -1067,6 +1076,8 @@ export class SidecarPool {
 	/** Per-tab light wiring, attached for the entry's whole life: each event is fed to the core as the sidecar emits it. */
 	#wireLight(tab: string, sidecar: SidecarLike): void {
 		const feed = (event: string, payload: unknown = null): void => {
+			// A device's tab in the core feeds its pool there, before main hears it (`remote/devices/tabs.rs`).
+			if (sidecar.coreFed === true) return;
 			try {
 				this.#call("feed", { tab, event, payload: payload ?? null, fromLink: sidecar.statusFromLink === true });
 			} catch (error) {
@@ -1362,7 +1373,7 @@ export class SidecarPool {
 	 * sidecar holds ~200 MB of private memory, so a restored layout must not pay for tabs nobody has looked at. The
 	 * spawn happens the first time the tab is rendered.
 	 *
-	 * `device` runs the tab on a paired host: the factory returns a RemoteSidecar and the cwd is the host's path, so it
+	 * `device` runs the tab on a paired host: the factory returns a CoreRemoteTab and the cwd is the host's path, so it
 	 * is not resolved here (the host canonicalizes it). `task`: what another session's agent opened it for, on the
 	 * entry before its first status reaches a window. `formerIds`: the ids the session's tab had before this one,
 	 * newest first (a paired host's tab re-adopted after a relaunch: `readopt.ts`); they name it while it holds `sessionPath`.

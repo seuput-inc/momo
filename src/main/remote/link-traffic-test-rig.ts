@@ -1,8 +1,9 @@
 /**
  * The rig the link traffic tests share: two RemoteDevices over real loopback sockets, the host running a real
  * LocalHostServices and a real SidecarManager over the scripted fake omp (`test-traffic-omp.ts`), the device a
- * RemoteSidecar. Every `Link.send` is counted at the moment main hands it to the core (wire bytes = JSON + 4-byte
- * header + 12-byte nonce + 16-byte tag, as if nothing were deflated). The spy is on `Link.prototype`, so one test file runs one session at a time; the tests
+ * CoreRemoteTab. Every `Link.send` (the host's frames) is counted at the moment main hands it to the core, and every
+ * request and cancel the device's core sent when the host's main receives it (wire bytes = JSON + 4-byte header +
+ * 12-byte nonce + 16-byte tag, as if nothing were deflated). The spy is on `Link.prototype`, so one test file runs one session at a time; the tests
  * are split over files (`link-traffic-*.test.ts`) so their sessions run side by side.
  */
 import { readFileSync } from "node:fs";
@@ -20,9 +21,9 @@ import { SidecarManager } from "../sidecar";
 import type { SidecarLike } from "../sidecar-types";
 import { RM_TEMP, writeFakeOmp } from "../test-fake-omp";
 import { testOmpAccount } from "../test-omp-account";
+import type { CoreRemoteTab } from "./core-remote-tab";
 import { type HostAsk, RemoteHost } from "./host-server";
 import { type HostServicesDeps, LocalHostServices } from "./host-services";
-import type { RemoteSidecar } from "./remote-sidecar";
 import { type Computer, DevicesRig } from "./test-devices";
 import { Link, type TrafficHandler } from "./wire";
 
@@ -49,6 +50,7 @@ interface Row {
 export type DeviceKind = "current" | "noDeflateContext" | "noDeflate" | "noListReads" | "slimEventsOnly" | "older";
 
 const sendOriginal = Link.prototype.send;
+const deliverOriginal = Link.prototype.deliver;
 /** The core calls whose `capabilities` become a device's hello. */
 const HELLO_METHODS = new Set([
 	"remote.handshake",
@@ -125,6 +127,7 @@ export class LinkRecorder {
 	readonly #methods = new Map<number, string>();
 	#spy: MockInstance | null = null;
 	#helloSpy: MockInstance | null = null;
+	#deliverSpy: MockInstance | null = null;
 
 	/** The hello goes out as the build `device` sent it; the host answers with the frames that build can read. */
 	start(device: DeviceKind = "current"): void {
@@ -133,6 +136,15 @@ export class LinkRecorder {
 		this.#spy.mockImplementation(function (this: Link, sent: object) {
 			record(sent);
 			return sendOriginal.call(this, sent);
+		});
+		// The device's requests leave from its core (the core numbers them): counted as the host's main gets them.
+		this.#deliverSpy = vi.spyOn(Link.prototype, "deliver");
+		this.#deliverSpy.mockImplementation(function (this: Link, json: Uint8Array, bytes?: number) {
+			const message = JSON.parse(Buffer.from(json.buffer, json.byteOffset, json.byteLength).toString("utf8")) as {
+				t?: string;
+			};
+			if (message.t === "req" || message.t === "cancel") record(message);
+			return deliverOriginal.call(this, json, bytes);
 		});
 		// The core builds the hello from the capabilities main hands its client (`remote.client.open`), a Connect's
 		// first contact (`remote.devices.connect`) or a single handshake.
@@ -157,6 +169,8 @@ export class LinkRecorder {
 		this.#spy = null;
 		this.#helloSpy?.mockRestore();
 		this.#helloSpy = null;
+		this.#deliverSpy?.mockRestore();
+		this.#deliverSpy = null;
 	}
 
 	reset(): void {
@@ -324,7 +338,7 @@ function hostServices(
 }
 
 export interface Session {
-	sidecar: RemoteSidecar;
+	sidecar: CoreRemoteTab;
 	recorder: LinkRecorder;
 	rig: DevicesRig;
 	/** Every omp event and subagent frame the device's sidecar delivered to its pool, in order. */
