@@ -496,20 +496,13 @@ function textColumns(text: string): number {
 const SHORT_CELL_COLUMNS = 12;
 
 /**
- * A cell says how much text it holds, so a phone's narrow column keeps a cell of prose wide enough to read in a few
- * lines (components.css) and the table scrolls sideways instead of growing each row tall, while a cell of a word or
- * two takes only its own width.
+ * A cell says how much text it holds, so a phone's narrow column keeps a cell of prose wide enough to read in two or
+ * three lines (components.css) and the table scrolls sideways instead of growing each row tall, while a cell of a
+ * word or two takes only its own width.
  */
 function TableCell({ node, ...props }: ComponentPropsWithoutRef<"td"> & { node?: CellNode }) {
-	const text = cellText(node);
-	const size =
-		text.length >= 60
-			? "prose"
-			: text.length >= 24
-				? "long"
-				: textColumns(text) <= SHORT_CELL_COLUMNS
-					? "short"
-					: undefined;
+	const columns = textColumns(cellText(node));
+	const size = columns >= 60 ? "prose" : columns >= 24 ? "long" : columns <= SHORT_CELL_COLUMNS ? "short" : undefined;
 	return <td {...props} data-cell-text={size} />;
 }
 

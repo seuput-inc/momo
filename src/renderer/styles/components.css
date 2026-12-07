@@ -290,13 +290,9 @@
 	color: var(--sc-md-list-bullet);
 	font-weight: 600;
 }
-/* GFM task lists: the checkbox takes the bullet's place, as on GitHub. */
-.markdown-body .contains-task-list {
-	padding-inline-start: 0.2em;
-}
-.markdown-body .task-list-item .contains-task-list {
-	padding-inline-start: 1.6em;
-}
+/* GFM task lists: the checkbox takes the bullet's place, as on GitHub. It floats in the list's own gutter, a 1.4em
+   slot (0.95em box, 0.45em gap) that takes no room in the line, so an item's words start exactly where a bullet's or a
+   number's do (in the line it pushed them 0.5em right of the list above) and a second line wraps under the first. */
 .markdown-body li.task-list-item {
 	list-style: none;
 	margin-inline-start: 0;
@@ -307,10 +303,12 @@
 	appearance: none;
 	display: inline-grid;
 	place-content: center;
+	float: inline-start;
 	width: 0.95em;
 	height: 0.95em;
-	margin: 0 0.5em 0 0;
-	vertical-align: -0.12em;
+	margin-block: 0.3em 0;
+	margin-block: calc((1lh - 0.95em) / 2) 0;
+	margin-inline: -1.4em 0.45em;
 	border: 1px solid var(--sc-line-control);
 	border-radius: var(--sc-radius-xs);
 }
@@ -444,9 +442,11 @@
 	color: var(--sc-text-secondary);
 }
 /* On a phone's column a wide table scrolls sideways instead of squeezing each cell to a word per line (a seven-column
-   table's notes ran 12 lines tall at 390 px). A cell of a sentence or more (markdown.tsx `TableCell`) keeps room for
-   a few lines: at the 7 em every cell gets, a 50-character note scrolled out of view stood five lines tall and made
-   every visible row as tall.
+   table's notes ran 12 lines tall at 390 px). A cell of a sentence or more (markdown.tsx `TableCell`: `long` from 24
+   letters wide, `prose` from 60) keeps room to end in two lines, a long note in three: a cell scrolled out of view
+   sets its row's height too, and at 14em a 57-letter cell stood three lines beside one-line cells (at 20em a
+   90-letter note did), blank lines under everything in view. 22em still leaves the next column's edge in a 390 px
+   screen.
    A cell of a word or two (`short`: a number, a mark, a status) keeps to its own width on one line instead: four
    such columns at 7 em each overflowed a 390 px column by 26 px, so a table whose text all fit drew the edge shade
    of one that scrolls. */
@@ -460,11 +460,11 @@
 	}
 
 	.markdown-body td[data-cell-text="long"] {
-		min-width: 14em;
+		min-width: 17em;
 	}
 
 	.markdown-body td[data-cell-text="prose"] {
-		min-width: 20em;
+		min-width: 22em;
 	}
 }
 /* A key a reply names (<kbd>): a keycap, shown on a phone too (mobile.css hides only the app's shortcut chips). */
@@ -2622,7 +2622,7 @@ html[data-input="touch"]
 	margin: 1.4em 0 0.5em;
 }
 
-.omp-transcript-editorial .markdown-body :is(ul, ol):not(.contains-task-list) {
+.omp-transcript-editorial .markdown-body :is(ul, ol) {
 	margin: 0.6em 0;
 	padding-inline-start: 1.4em;
 }
