@@ -8,7 +8,6 @@ export interface NameRequest {
 	label: string;
 	submitLabel: string;
 	initial?: string;
-	/** An empty value is allowed (an optional stash message). */
 	optional?: boolean;
 	onSubmit: (value: string) => void;
 }

@@ -1,25 +1,11 @@
 /**
- * The side panel's Work view for a project session (#47, the 5.2 work surface, sheet A2): what the session's code
- * stands at, in dense one-line monospace rows under five sections parted by one hairline each. No pills, no cards.
- *
- * - Worktree: the branch, how far it is ahead of and behind its base (`get_git_compare`), the uncommitted changes
- *   (`get_git_changes`) and the folder.
- * - Todos (done/total): the session's todo list in stored order, a finished task struck through behind a check, the
- *   task at work behind the working arc (`--sc-working`), the rest behind an empty ring.
- * - Changes (files · +A −D): the files the branch changed against its base (else the uncommitted ones), each with its
- *   git letter and lines; a row opens Source Control.
- * - Checks (passed/total): the session's newest check runs (`recentChecks`), passed, failed or running with their time;
- *   a row opens the Checks view.
- * - Running: the dev servers the session's background jobs serve (`devServers`), each with Preview, Terminal and Stop;
- *   the section is left out while none runs.
- *
- * Everything is read from what the app already keeps or asks git for: the repository reads repeat only when the
- * checkout's fingerprint moves, polled while the window shows (as the Changes view does).
+ * The side panel's Work view for a project session: worktree, todos, changes, checks, and running dev servers
+ * in dense one-line monospace rows separated by hairlines.
  */
 import { Check, Circle, GitBranch, Globe, Minus, Square, SquareTerminal, X } from "lucide-react";
 import { useMemo, useState } from "react";
 import { useBackgroundJobs, useJobsRead } from "../../hooks/use-background-jobs";
-import { formatAgo, formatDuration } from "../../lib/format";
+import { cx, formatAgo, formatDuration } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { useMinuteTick, useNowTick } from "../../lib/now-tick";
 import { useTabRpc } from "../../lib/tab-rpc";
@@ -32,19 +18,22 @@ import { elapsedLabel } from "../layout/work-board/board-parts";
 import { type DevServer, devServers, type LastCheck } from "../layout/work-board/session-board";
 import { checkWords, useRecentChecks } from "../layout/work-board/use-turn-check";
 import { ChangeCounts, ChangeStatus } from "./PanelChrome";
-import { statusName } from "./RepositoryChanges";
+import { unwrapRpc } from "./panel-hooks";
+import { statusName } from "./scm/scm-ui";
 import { type Repository, repositoryDiff, useRepository } from "./use-repository";
 
-/** Changed files the section lists before "N more files" (the rest are one tap away in Source Control). */
 export const WORK_CHANGES_ROWS = 8;
-/** Todos the section lists before "+N more". */
 export const WORK_TODO_ROWS = 10;
 
-function WorktreeSection({ repository, cwd }: { repository: Repository; cwd: string }) {
+type TodoRow = { content: string; status: "done" | "active" | "open" };
+const TODO_ROW_TONE: Record<TodoRow["status"], string> = {
+	done: "text-(--sc-text-subtle)",
+	active: "font-medium text-(--sc-text)",
+	open: "text-(--sc-text-secondary)",
+};
+
+function WorktreeSection({ repository: { changes, compare }, cwd }: { repository: Repository; cwd: string }) {
 	const t = useT();
-	const { changes, compare } = repository;
-	const branch = changes?.head?.branch ?? null;
-	const uncommitted = changes?.files.length ?? 0;
 	if (changes && !changes.isRepo)
 		return (
 			<PanelSection label={t("work.summary.worktree")} name="worktree">
@@ -53,24 +42,18 @@ function WorktreeSection({ repository, cwd }: { repository: Repository; cwd: str
 			</PanelSection>
 		);
 	const facts = [
-		compare
-			? t("work.summary.worktree.range", {
-					base: compare.baseRef,
-					ahead: compare.ahead,
-					behind: compare.behind,
-				})
-			: null,
-		changes ? t("work.summary.worktree.uncommitted", { count: uncommitted }) : null,
-	].filter((fact): fact is string => fact !== null);
+		compare &&
+			t("work.summary.worktree.range", { base: compare.baseRef, ahead: compare.ahead, behind: compare.behind }),
+		changes && t("work.summary.worktree.uncommitted", { count: changes.files.length }),
+	].filter(Boolean);
 	return (
 		<PanelSection label={t("work.summary.worktree")} name="worktree">
 			<div className="flex min-h-5.5 min-w-0 items-center gap-2 font-mono text-sc-sm text-(--sc-text)">
 				<GitBranch aria-hidden className="size-(--sc-icon-sm) shrink-0 text-(--sc-text-subtle)" />
 				<span className="truncate" data-work-branch>
-					{changes ? (branch ?? t("work.summary.worktree.detached")) : "—"}
+					{changes ? (changes.head?.branch ?? t("work.summary.worktree.detached")) : "—"}
 				</span>
 			</div>
-			{/* Under the branch's name, not its mark: the facts and the folder read as the branch's own lines. */}
 			<div className="ms-[calc(var(--sc-icon-sm)+0.5rem)] min-w-0">
 				{facts.length > 0 && (
 					<p className="mt-0.5 text-sc-xs text-pretty text-(--sc-text-muted) tabular-nums" data-work-range>
@@ -83,36 +66,23 @@ function WorktreeSection({ repository, cwd }: { repository: Repository; cwd: str
 	);
 }
 
-type TodoRow = { content: string; status: "done" | "active" | "open" };
-
-function TodoMark({ status }: { status: TodoRow["status"] }) {
-	if (status === "done") return <Check aria-hidden className="size-(--sc-icon-sm) shrink-0 text-(--sc-text-subtle)" />;
-	if (status === "active")
-		return (
-			<span className="flex size-(--sc-icon-sm) shrink-0 items-center text-sc-sm">
-				<WorkingArc state="turn" />
-			</span>
-		);
-	return <Circle aria-hidden className="size-(--sc-icon-sm) shrink-0 text-(--sc-text-subtle)" />;
-}
-
 function TodoSection() {
 	const t = useT();
 	const phases = useTodoStore(state => state.phases);
-	const rows = useMemo(() => {
-		const list: TodoRow[] = [];
-		for (const phase of phases)
-			for (const task of phase.tasks) {
-				if (task.status === "abandoned") continue;
-				list.push({
-					content: task.content,
-					status: task.status === "completed" ? "done" : task.status === "in_progress" ? "active" : "open",
-				});
-			}
-		return list;
-	}, [phases]);
+	const rows = useMemo<TodoRow[]>(
+		() =>
+			phases.flatMap(p =>
+				p.tasks
+					.filter(task => task.status !== "abandoned")
+					.map(task => ({
+						content: task.content,
+						status: task.status === "completed" ? "done" : task.status === "in_progress" ? "active" : "open",
+					})),
+			),
+		[phases],
+	);
 	if (rows.length === 0) return null;
-	const done = rows.filter(row => row.status === "done").length;
+	const done = rows.filter(r => r.status === "done").length;
 	const shown = rows.slice(0, WORK_TODO_ROWS);
 	return (
 		<PanelSection figure={`${done}/${rows.length}`} label={t("work.summary.todos")} name="todos">
@@ -128,17 +98,19 @@ function TodoSection() {
 			<ul className="flex flex-col">
 				{shown.map((row, index) => (
 					<li
-						className={
-							row.status === "done"
-								? "flex h-7 min-w-0 items-center gap-2.5 text-sc-sm text-(--sc-text-subtle)"
-								: row.status === "active"
-									? "flex h-7 min-w-0 items-center gap-2.5 text-sc-sm font-medium text-(--sc-text)"
-									: "flex h-7 min-w-0 items-center gap-2.5 text-sc-sm text-(--sc-text-secondary)"
-						}
+						className={cx("flex h-7 min-w-0 items-center gap-2.5 text-sc-sm", TODO_ROW_TONE[row.status])}
 						data-todo-state={row.status}
 						key={`${index}:${row.content}`}
 					>
-						<TodoMark status={row.status} />
+						{row.status === "done" ? (
+							<Check aria-hidden className="size-(--sc-icon-sm) shrink-0 text-(--sc-text-subtle)" />
+						) : row.status === "active" ? (
+							<span className="flex size-(--sc-icon-sm) shrink-0 items-center text-sc-sm">
+								<WorkingArc state="turn" />
+							</span>
+						) : (
+							<Circle aria-hidden className="size-(--sc-icon-sm) shrink-0 text-(--sc-text-subtle)" />
+						)}
 						<span
 							className={
 								row.status === "done" ? "truncate line-through decoration-(--sc-line-control)" : "truncate"
@@ -160,8 +132,7 @@ function TodoSection() {
 
 function ChangesSection({ repository }: { repository: Repository }) {
 	const t = useT();
-	const { changes, compare } = repository;
-	const files = compare?.files ?? changes?.files ?? [];
+	const files = repository.compare?.files ?? repository.changes?.files ?? [];
 	if (files.length === 0) return null;
 	const { added, removed, capped } = repositoryDiff(repository);
 	const openDiff = () => useUiStore.getState().setPanelTab("diff");
@@ -186,7 +157,6 @@ function ChangesSection({ repository }: { repository: Repository }) {
 								rowProps={{ "data-work-file": file.path }}
 								size="sm"
 								title={
-									// The file's own name never gives way: a long folder clips first, its end kept.
 									<span className="flex min-w-0">
 										{slash >= 0 && (
 											<span className="min-w-[3ch] shrink truncate text-(--sc-text-subtle) [direction:rtl]">
@@ -218,35 +188,36 @@ function ChangesSection({ repository }: { repository: Repository }) {
 	);
 }
 
-function CheckMark({ check }: { check: LastCheck }) {
-	if (check.state === "running")
-		return (
-			<span className="flex text-sc-sm">
-				<WorkingArc state="turn" />
-			</span>
-		);
-	if (check.state === "passed") return <Check aria-hidden className="text-(--sc-success)" />;
-	return <X aria-hidden className="text-(--sc-danger)" />;
-}
-
 function CheckRow({ check }: { check: LastCheck }) {
 	const t = useT();
 	const running = check.state === "running";
 	const now = useNowTick(running);
+	const minute = useMinuteTick(!running);
 	const time = running
 		? elapsedLabel(now - check.startedAt)
 		: check.durationMs !== undefined
 			? formatDuration(check.durationMs)
 			: undefined;
-	// The receipt: how long it took and when it ended; the mark already says how it went.
-	const minute = useMinuteTick(!running);
 	const endedAt = check.durationMs !== undefined ? check.startedAt + check.durationMs : undefined;
-	const ended = !running && endedAt !== undefined ? formatAgo(endedAt, Math.max(minute, endedAt)) : "";
-	const word = running ? t("work.summary.check.running") : ended;
+	const word = running
+		? t("work.summary.check.running")
+		: endedAt !== undefined
+			? formatAgo(endedAt, Math.max(minute, endedAt))
+			: "";
 	return (
 		<ListRow
 			className="min-h-6.5 py-0"
-			leading={<CheckMark check={check} />}
+			leading={
+				running ? (
+					<span className="flex text-sc-sm">
+						<WorkingArc state="turn" />
+					</span>
+				) : check.state === "passed" ? (
+					<Check aria-hidden className="text-(--sc-success)" />
+				) : (
+					<X aria-hidden className="text-(--sc-danger)" />
+				)
+			}
 			meta={
 				<span className="font-mono text-sc-2xs text-(--sc-text-subtle) tabular-nums">
 					{[time, word].filter(Boolean).join(" · ")}
@@ -265,7 +236,7 @@ function ChecksSection() {
 	const t = useT();
 	const checks = useRecentChecks();
 	if (checks.length === 0) return null;
-	const passed = checks.filter(check => check.state === "passed").length;
+	const passed = checks.filter(c => c.state === "passed").length;
 	return (
 		<PanelSection figure={`${passed}/${checks.length}`} label={t("work.summary.checks")} name="checks">
 			<ul className="-mx-2 flex flex-col">
@@ -288,8 +259,7 @@ function PortRow({ server }: { server: DevServer }) {
 	const stop = async () => {
 		setStopping(true);
 		try {
-			const response = await rpc.command({ type: "cancel_job", jobId: server.jobId });
-			if (!response.success) throw new Error(response.error);
+			await unwrapRpc(rpc.command({ type: "cancel_job", jobId: server.jobId }), t("work.summary.port.stopFailed"));
 			await readJobs();
 		} catch (cause) {
 			toastError({ title: t("work.summary.port.stopFailed"), error: cause });
@@ -357,11 +327,10 @@ export function WorkSummaryPanel() {
 	const rpc = useTabRpc();
 	const cwd = useSessionStore(state => state.cwd);
 	const repository = useRepository(rpc);
-	const hasTodos = useTodoStore(state => state.phases.some(phase => phase.tasks.length > 0));
-	const quiet = !hasTodos && repository.changes === null && !cwd;
+	const hasTodos = useTodoStore(state => state.phases.some(p => p.tasks.length > 0));
 	return (
 		<div className="flex min-h-0 flex-1 flex-col overflow-auto pb-3" data-work-summary-panel="">
-			{quiet ? (
+			{!hasTodos && repository.changes === null && !cwd ? (
 				<EmptyState
 					description={t("work.summary.empty")}
 					icon={<Minus />}

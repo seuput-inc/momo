@@ -1,15 +1,30 @@
 /**
- * Branch chip and picker for the Changes panel: the current branch (or a
- * detached HEAD), a filter, local then remote branches newest first, and per
- * branch merge into the current one, rename, delete and copy its name. Creating
- * takes the filter text; Enter in the filter creates only when no branch it
- * matches can be switched to, else it goes to that branch. A branch another
- * worktree holds says where, cannot be switched to, and opens that worktree's
- * session instead (Orca BranchPicker's "checked out in path → open workspace").
+ * Branch and base-ref pickers for the Changes panel: `BranchPicker` switches, creates, merges, renames,
+ * deletes or copies branches (opening another worktree's session when held there); `BasePicker` pins
+ * the base ref for the "Against base" scope (`git_set_base`) or resets to automatic.
  */
-import { Copy, FolderOpen, GitBranch, GitMerge, MoreHorizontal, Pencil, Plus, Trash2 } from "lucide-react";
-import { type KeyboardEvent as ReactKeyboardEvent, useMemo, useRef, useState } from "react";
-import type { RpcGitBranch } from "../../../../shared/rpc-types";
+import {
+	Copy,
+	FolderOpen,
+	GitBranch,
+	GitCompareArrows,
+	GitMerge,
+	MoreHorizontal,
+	Pencil,
+	Plus,
+	RotateCcw,
+	Trash2,
+} from "lucide-react";
+import {
+	Fragment,
+	type KeyboardEvent as ReactKeyboardEvent,
+	type ReactNode,
+	type RefObject,
+	useMemo,
+	useRef,
+	useState,
+} from "react";
+import type { RpcCommand, RpcGitBranch, RpcGitCompare } from "../../../../shared/rpc-types";
 import { useFocusedScope } from "../../../lib/focused-scope";
 import { useT } from "../../../lib/i18n";
 import { isImeKeyEvent } from "../../../lib/ime";
@@ -18,10 +33,8 @@ import { useTabsStore } from "../../../stores/tabs";
 import { toast, toastError } from "../../../stores/toast";
 import {
 	Button,
-	ConfirmDialog,
 	type ContextMenuItem,
 	EmptyState,
-	InlineNotice,
 	ListRow,
 	MenuButton,
 	Popover,
@@ -29,6 +42,7 @@ import {
 	SectionLabel,
 	SkeletonRows,
 } from "../../common";
+import { PanelRetryNotice, useConfirmDialog } from "../panel-primitives";
 import type { NameRequest } from "./NameDialog";
 import { useBranchList } from "./use-branch-list";
 import type { ScmRunner } from "./use-scm-action";
@@ -39,6 +53,122 @@ export async function openWorktreeSession(folder: string, device: string | undef
 	const open = tabs.tabs.find(tab => tab.cwd === folder && (tab.device ?? undefined) === device);
 	if (open) await tabs.switchTab(open.id);
 	else await tabs.openTab({ cwd: folder, kind: "agent", ...(device ? { device } : {}) });
+}
+
+type BranchCmd = Extract<RpcCommand, { type: "git_branch" }>;
+const branchCmd = (
+	action: BranchCmd["action"],
+	name: string,
+	extra?: Partial<Pick<BranchCmd, "newName" | "force">>,
+): BranchCmd => ({ type: "git_branch", action, name, ...extra });
+
+const SECTIONS = [
+	{ remote: false, key: "scm.branch.local", pad: "pt-1" },
+	{ remote: true, key: "scm.branch.remote", pad: "pt-2" },
+] as const;
+
+function useBranchPopover(rpc: TabRpc, excludeCurrent = false) {
+	const anchorRef = useRef<HTMLButtonElement>(null);
+	const [open, setOpen] = useState(false);
+	const [query, setQuery] = useState("");
+	const { list, error } = useBranchList(rpc, open);
+	const trimmed = query.trim();
+	const needle = trimmed.toLocaleLowerCase();
+	const shown = useMemo(
+		() =>
+			(list ?? []).filter(
+				item => (!excludeCurrent || !item.current) && item.name.toLocaleLowerCase().includes(needle),
+			),
+		[list, needle, excludeCurrent],
+	);
+	const close = () => {
+		setOpen(false);
+		setQuery("");
+	};
+	return { anchorRef, open, toggle: () => setOpen(v => !v), close, query, setQuery, trimmed, list, error, shown };
+}
+
+interface BranchPickerShellProps {
+	state: ReturnType<typeof useBranchPopover>;
+	trigger: {
+		icon: ReactNode;
+		label: string;
+		title: string;
+		ariaLabel?: string;
+		disabled?: boolean;
+		dataBase?: boolean;
+	};
+	ariaLabel: string;
+	filterLabel: string;
+	skeletonWidths: readonly number[];
+	fieldRef?: RefObject<HTMLInputElement | null>;
+	listRef?: RefObject<HTMLDivElement | null>;
+	onKeyDown?: (event: ReactKeyboardEvent<HTMLInputElement>) => void;
+	header?: ReactNode;
+	empty?: ReactNode;
+	renderRow: (item: RpcGitBranch) => ReactNode;
+}
+
+function BranchListPopover(p: BranchPickerShellProps) {
+	const t = useT();
+	const { state, trigger } = p;
+	return (
+		<>
+			<Button
+				aria-expanded={state.open}
+				aria-haspopup="dialog"
+				aria-label={trigger.ariaLabel}
+				className="min-w-0 max-w-[16rem]"
+				data-base-picker={trigger.dataBase || undefined}
+				disabled={trigger.disabled}
+				icon={trigger.icon}
+				onClick={state.toggle}
+				ref={state.anchorRef}
+				size="sm"
+				title={trigger.title}
+				variant="ghost"
+			>
+				<span className="truncate">{trigger.label}</span>
+			</Button>
+			<Popover anchorRef={state.anchorRef} ariaLabel={p.ariaLabel} onClose={state.close} open={state.open}>
+				<div className="flex w-[min(22rem,calc(100vw-2rem))] flex-col gap-2 p-2">
+					<SearchField
+						autoFocus
+						controlSize="sm"
+						label={p.filterLabel}
+						onKeyDown={p.onKeyDown}
+						onValueChange={state.setQuery}
+						placeholder={p.filterLabel}
+						ref={p.fieldRef}
+						value={state.query}
+					/>
+					<div className="max-h-[min(24rem,60dvh)] overflow-y-auto" ref={p.listRef}>
+						{p.header}
+						{state.error ? (
+							<PanelRetryNotice detail={state.error} title={t("scm.branch.loadFailed")} />
+						) : state.list === null ? (
+							<SkeletonRows className="py-1" label={t("common.loading")} widths={p.skeletonWidths} />
+						) : (
+							<>
+								{SECTIONS.map(({ remote, key, pad }) => {
+									const group = state.shown.filter(item => item.remote === remote);
+									return group.length > 0 ? (
+										<Fragment key={key}>
+											<SectionLabel as="h4" className={`px-2 ${pad} pb-0.5`}>
+												{t(key)}
+											</SectionLabel>
+											{group.map(p.renderRow)}
+										</Fragment>
+									) : null;
+								})}
+								{p.empty}
+							</>
+						)}
+					</div>
+				</div>
+			</Popover>
+		</>
+	);
 }
 
 export function BranchPicker({
@@ -55,47 +185,36 @@ export function BranchPicker({
 	requestName: (request: NameRequest) => void;
 }) {
 	const t = useT();
-	const anchorRef = useRef<HTMLButtonElement>(null);
-	const [open, setOpen] = useState(false);
-	const [query, setQuery] = useState("");
 	const { device } = useFocusedScope();
-	const { list, error } = useBranchList(rpc, open);
-	const [deleting, setDeleting] = useState<{ name: string; force: boolean } | null>(null);
-
-	const copyName = (name: string) => {
-		close();
-		navigator.clipboard.writeText(name).then(
-			() => toast({ variant: "success", message: t("scm.branch.copied", { name }) }),
-			error => toastError({ title: t("scm.branch.copyFailed"), error }),
-		);
-	};
-
-	const needle = query.trim().toLocaleLowerCase();
-	const shown = useMemo(
-		() => (list ?? []).filter(item => item.name.toLocaleLowerCase().includes(needle)),
-		[list, needle],
-	);
-	const local = shown.filter(item => !item.remote);
-	const remote = shown.filter(item => item.remote);
-	const exact = (list ?? []).some(item => !item.remote && item.name === query.trim());
-
-	const close = () => {
-		setOpen(false);
-		setQuery("");
-	};
-	const act = (key: string, command: Parameters<ScmRunner["run"]>[1], failure: string, success?: string) => {
-		close();
-		void runner.run(key, command, { failure, success });
-	};
-
+	const state = useBranchPopover(rpc);
+	const { confirm, dialog } = useConfirmDialog();
 	const listRef = useRef<HTMLDivElement>(null);
 	const fieldRef = useRef<HTMLInputElement>(null);
-	/** The branches a key can land on, in the order shown: never the current one or one another worktree holds. */
-	const rows = (): HTMLButtonElement[] =>
+
+	const canCreate = Boolean(state.trimmed) && !(state.list ?? []).some(b => !b.remote && b.name === state.trimmed);
+	const act = (key: string, command: RpcCommand, failure: string, success?: string) => {
+		state.close();
+		void runner.run(key, command, { failure, success });
+	};
+	const createBranch = () => act("create", branchCmd("create", state.trimmed), t("scm.branch.createFailed"));
+
+	const askDelete = (name: string, force: boolean) =>
+		confirm({
+			title: t("scm.branch.deleteTitle", { name }),
+			confirmLabel: t(force ? "scm.branch.forceDelete" : "scm.branch.delete"),
+			consequence: t(force ? "scm.branch.forceDeleteBody" : "scm.branch.deleteBody", { name }),
+			onConfirm: () =>
+				void runner
+					.run("delete", branchCmd("delete", name, { force }), { failure: t("scm.branch.deleteFailed") })
+					.then(result => {
+						if (result === undefined && !force) askDelete(name, true);
+					}),
+		});
+
+	const rows = () =>
 		Array.from(listRef.current?.querySelectorAll<HTMLButtonElement>("button[data-branch-row]") ?? []).filter(
 			row => !row.disabled,
 		);
-	// ↑/↓ walk the branches; ↑ from the first goes back to the filter. A row's ⋯ stays on Tab.
 	const moveBetweenRows = (event: ReactKeyboardEvent<HTMLButtonElement>) => {
 		if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
 		const all = rows();
@@ -107,8 +226,9 @@ export function BranchPicker({
 		else all[Math.min(next, all.length - 1)]?.focus();
 	};
 
-	const row = (item: RpcGitBranch) => {
+	const renderRow = (item: RpcGitBranch) => {
 		const held = item.worktree !== null;
+		const localOther = !item.remote && !item.current;
 		const items: ContextMenuItem[] = [];
 		if (held && item.worktree)
 			items.push({
@@ -116,13 +236,13 @@ export function BranchPicker({
 				label: t("scm.branch.openWorktree"),
 				icon: FolderOpen,
 				onSelect: () => {
-					close();
-					openWorktreeSession(item.worktree ?? "", device).catch(error =>
-						toastError({ title: t("scm.branch.openWorktreeFailed"), error }),
+					state.close();
+					openWorktreeSession(item.worktree ?? "", device).catch(err =>
+						toastError({ title: t("scm.branch.openWorktreeFailed"), error: err }),
 					);
 				},
 			});
-		if (!item.remote && !item.current)
+		if (localOther)
 			items.push(
 				{
 					id: "merge",
@@ -132,7 +252,7 @@ export function BranchPicker({
 					onSelect: () =>
 						act(
 							"merge",
-							{ type: "git_branch", action: "merge", name: item.name },
+							branchCmd("merge", item.name),
 							t("scm.branch.mergeFailed"),
 							t("scm.branch.merged", { name: item.name }),
 						),
@@ -142,24 +262,33 @@ export function BranchPicker({
 					label: t("scm.branch.rename"),
 					icon: Pencil,
 					onSelect: () => {
-						close();
+						state.close();
 						requestName({
 							title: t("scm.branch.renameTitle", { name: item.name }),
 							label: t("scm.branch.nameLabel"),
 							submitLabel: t("scm.branch.rename"),
 							initial: item.name,
 							onSubmit: newName =>
-								void runner.run(
-									"rename",
-									{ type: "git_branch", action: "rename", name: item.name, newName },
-									{ failure: t("scm.branch.renameFailed") },
-								),
+								void runner.run("rename", branchCmd("rename", item.name, { newName }), {
+									failure: t("scm.branch.renameFailed"),
+								}),
 						});
 					},
 				},
 			);
-		items.push({ id: "copy", label: t("scm.branch.copyName"), icon: Copy, onSelect: () => copyName(item.name) });
-		if (!item.remote && !item.current)
+		items.push({
+			id: "copy",
+			label: t("scm.branch.copyName"),
+			icon: Copy,
+			onSelect: () => {
+				state.close();
+				navigator.clipboard.writeText(item.name).then(
+					() => toast({ variant: "success", message: t("scm.branch.copied", { name: item.name }) }),
+					err => toastError({ title: t("scm.branch.copyFailed"), error: err }),
+				);
+			},
+		});
+		if (localOther)
 			items.push({
 				id: "delete",
 				label: t("scm.branch.delete"),
@@ -168,8 +297,8 @@ export function BranchPicker({
 				disabled: held,
 				separatorBefore: true,
 				onSelect: () => {
-					close();
-					setDeleting({ name: item.name, force: false });
+					state.close();
+					askDelete(item.name, false);
 				},
 			});
 		return (
@@ -181,9 +310,7 @@ export function BranchPicker({
 					disabled={item.current || held}
 					leading={<GitBranch aria-hidden className="size-(--sc-icon-sm)" />}
 					meta={item.current ? t("scm.branch.current") : undefined}
-					onClick={() =>
-						act("switch", { type: "git_branch", action: "switch", name: item.name }, t("scm.branch.switchFailed"))
-					}
+					onClick={() => act("switch", branchCmd("switch", item.name), t("scm.branch.switchFailed"))}
 					selected={item.current}
 					size="sm"
 					title={item.name}
@@ -200,116 +327,107 @@ export function BranchPicker({
 		);
 	};
 
+	const title = branch ? t("scm.branch.switchTitle", { name: branch }) : t("scm.branch.detached");
 	return (
 		<>
-			<Button
-				aria-expanded={open}
-				aria-haspopup="dialog"
-				className="min-w-0 max-w-[16rem]"
-				disabled={disabled}
-				icon={<GitBranch />}
-				onClick={() => setOpen(value => !value)}
-				ref={anchorRef}
-				size="sm"
-				aria-label={branch ? t("scm.branch.switchTitle", { name: branch }) : t("scm.branch.detached")}
-				title={branch ? t("scm.branch.switchTitle", { name: branch }) : t("scm.branch.detached")}
-				variant="ghost"
-			>
-				<span className="truncate">{branch ?? t("scm.branch.detached")}</span>
-			</Button>
-			<Popover anchorRef={anchorRef} ariaLabel={t("scm.branch.pickerLabel")} onClose={close} open={open}>
-				<div className="flex w-[min(22rem,calc(100vw-2rem))] flex-col gap-2 p-2">
-					<SearchField
-						autoFocus
-						ref={fieldRef}
-						controlSize="sm"
-						label={t("scm.branch.filter")}
-						onKeyDown={event => {
-							if (isImeKeyEvent(event)) return;
-							// A branch the filter matches comes first: Enter or ↓ goes to it (Enter there switches), so a
-							// typed part of a name never makes a new branch by itself. Enter creates only when nothing matches.
-							const first = rows()[0];
-							if ((event.key === "ArrowDown" || event.key === "Enter") && first) {
-								event.preventDefault();
-								first.focus();
-								return;
-							}
-							if (event.key === "Enter" && query.trim() && !exact) {
-								event.preventDefault();
-								act(
-									"create",
-									{ type: "git_branch", action: "create", name: query.trim() },
-									t("scm.branch.createFailed"),
-								);
-							}
-						}}
-						onValueChange={setQuery}
-						placeholder={t("scm.branch.filter")}
-						value={query}
-					/>
-					<div className="max-h-[min(24rem,60dvh)] overflow-y-auto" ref={listRef}>
-						{query.trim() && !exact && (
-							<ListRow
-								leading={<Plus aria-hidden className="size-(--sc-icon-sm)" />}
-								onClick={() =>
-									act(
-										"create",
-										{ type: "git_branch", action: "create", name: query.trim() },
-										t("scm.branch.createFailed"),
-									)
-								}
-								size="sm"
-								title={t("scm.branch.create", { name: query.trim() })}
-							/>
-						)}
-						{error ? (
-							<InlineNotice detail={error} live title={t("scm.branch.loadFailed")} tone="danger" />
-						) : list === null ? (
-							<SkeletonRows className="py-1" label={t("common.loading")} widths={[60, 44, 70, 52]} />
-						) : (
-							<>
-								{local.length > 0 && (
-									<SectionLabel as="h4" className="px-2 pt-1 pb-0.5">
-										{t("scm.branch.local")}
-									</SectionLabel>
-								)}
-								{local.map(row)}
-								{remote.length > 0 && (
-									<SectionLabel as="h4" className="px-2 pt-2 pb-0.5">
-										{t("scm.branch.remote")}
-									</SectionLabel>
-								)}
-								{remote.map(row)}
-								{shown.length === 0 && !query.trim() && <EmptyState size="sm" title={t("scm.branch.none")} />}
-							</>
-						)}
-					</div>
-				</div>
-			</Popover>
-			<ConfirmDialog
-				confirmLabel={deleting?.force ? t("scm.branch.forceDelete") : t("scm.branch.delete")}
-				consequence={t(deleting?.force ? "scm.branch.forceDeleteBody" : "scm.branch.deleteBody", {
-					name: deleting?.name ?? "",
-				})}
-				onCancel={() => setDeleting(null)}
-				onConfirm={() => {
-					const target = deleting;
-					setDeleting(null);
-					if (!target) return;
-					void runner
-						.run(
-							"delete",
-							{ type: "git_branch", action: "delete", name: target.name, force: target.force },
-							{ failure: t("scm.branch.deleteFailed") },
-						)
-						.then(result => {
-							// `git branch -d` refuses an unmerged branch; offer the forced delete once.
-							if (result === undefined && !target.force) setDeleting({ name: target.name, force: true });
-						});
+			<BranchListPopover
+				ariaLabel={t("scm.branch.pickerLabel")}
+				empty={state.shown.length === 0 && !state.trimmed && <EmptyState size="sm" title={t("scm.branch.none")} />}
+				fieldRef={fieldRef}
+				filterLabel={t("scm.branch.filter")}
+				header={
+					canCreate && (
+						<ListRow
+							leading={<Plus aria-hidden className="size-(--sc-icon-sm)" />}
+							onClick={createBranch}
+							size="sm"
+							title={t("scm.branch.create", { name: state.trimmed })}
+						/>
+					)
+				}
+				listRef={listRef}
+				onKeyDown={event => {
+					if (isImeKeyEvent(event)) return;
+					const first = rows()[0];
+					if ((event.key === "ArrowDown" || event.key === "Enter") && first) {
+						event.preventDefault();
+						first.focus();
+						return;
+					}
+					if (event.key === "Enter" && canCreate) {
+						event.preventDefault();
+						createBranch();
+					}
 				}}
-				open={deleting !== null}
-				title={t("scm.branch.deleteTitle", { name: deleting?.name ?? "" })}
+				renderRow={renderRow}
+				skeletonWidths={[60, 44, 70, 52]}
+				state={state}
+				trigger={{
+					icon: <GitBranch />,
+					label: branch ?? t("scm.branch.detached"),
+					title,
+					ariaLabel: title,
+					disabled,
+				}}
 			/>
+			{dialog}
 		</>
+	);
+}
+
+export function BasePicker({
+	rpc,
+	compare,
+	disabled,
+	runner,
+}: {
+	rpc: TabRpc;
+	compare: Pick<RpcGitCompare, "baseRef" | "source" | "pinned"> | null;
+	disabled?: boolean;
+	runner: ScmRunner;
+}) {
+	const t = useT();
+	const state = useBranchPopover(rpc, true);
+	const pick = (base: string | null) => {
+		state.close();
+		void runner.run("base", { type: "git_set_base", base }, { failure: t("scm.base.setFailed") });
+	};
+	return (
+		<BranchListPopover
+			ariaLabel={t("scm.base.pickerLabel")}
+			filterLabel={t("scm.base.filter")}
+			header={
+				<ListRow
+					description={t("scm.base.automaticHint")}
+					leading={<RotateCcw aria-hidden className="size-(--sc-icon-sm)" />}
+					onClick={() => pick(null)}
+					selected={compare !== null && compare.pinned === undefined}
+					size="sm"
+					title={t("scm.base.automatic")}
+				/>
+			}
+			renderRow={item => (
+				<ListRow
+					key={`${item.remote ? "r" : "l"}:${item.name}`}
+					meta={compare?.pinned === item.name ? t("scm.base.pinned") : undefined}
+					onClick={() => pick(item.name)}
+					selected={compare?.baseRef === item.name}
+					size="sm"
+					title={item.name}
+					titleText={item.name}
+				/>
+			)}
+			skeletonWidths={[60, 44, 70]}
+			state={state}
+			trigger={{
+				icon: <GitCompareArrows />,
+				label: compare ? compare.baseRef : t("scm.base.none"),
+				title: compare
+					? t("scm.base.title", { base: compare.baseRef, why: t(`scm.base.source.${compare.source}`) })
+					: t("scm.base.none"),
+				disabled,
+				dataBase: true,
+			}}
+		/>
 	);
 }
