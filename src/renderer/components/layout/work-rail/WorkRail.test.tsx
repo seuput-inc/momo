@@ -3,6 +3,9 @@ import { act } from "react";
 import type { Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BotWorker } from "../../../../shared/bots";
+import { PHONE_QUERY } from "../../../hooks/shell-queries";
+import { useRailHoldsWorkers } from "../../../hooks/use-panel-holds-work";
+import { resetShellModeForTests } from "../../../hooks/use-shell-mode";
 import { I18nProvider } from "../../../lib/i18n";
 import { useTabsStore } from "../../../stores/tabs";
 import { useTodoStore } from "../../../stores/todo";
@@ -94,9 +97,29 @@ async function mount(): Promise<void> {
 		root.render(
 			<I18nProvider>
 				<WorkRail />
+				<Probe />
 			</I18nProvider>,
 		);
 	});
+}
+
+/** Whether the transcript's lines per child step aside for this tab's rail (ChildrenAtWork reads the same). */
+let railHoldsWorkers = false;
+function Probe() {
+	railHoldsWorkers = useRailHoldsWorkers("t1");
+	return null;
+}
+
+function asPhone(): void {
+	document.documentElement.dataset.platform = "web";
+	Object.assign(window, {
+		matchMedia: (query: string) => ({
+			matches: query === PHONE_QUERY,
+			addEventListener: () => {},
+			removeEventListener: () => {},
+		}),
+	});
+	resetShellModeForTests();
 }
 
 const rail = () => pane.querySelector("[data-work-rail-line]");
@@ -116,6 +139,10 @@ afterEach(async () => {
 	useTodoStore.getState().reset();
 	useTabsStore.getState().reset();
 	useUiStore.setState({ panelVisible: false });
+	linked.titles = {};
+	delete document.documentElement.dataset.platform;
+	Object.assign(window, { matchMedia: undefined });
+	resetShellModeForTests();
 });
 
 const PLAN = [
@@ -238,6 +265,86 @@ describe("WorkRail: one fact, one place", () => {
 	});
 });
 
+describe("WorkRail on a phone: one dense line that opens the sheet (#72)", () => {
+	const line = () => pane.querySelector("[data-rail-open-sheet]")?.textContent;
+	const WORKERS: BotWorker[] = [
+		{ session: "s0", title: "Older run", cwd: "/w", branch: null, since: "", state: "working" },
+		{ session: "s1", title: "Before starting, reset to dev", cwd: "/w", branch: null, since: "", state: "working" },
+		{ session: "s2", title: "Session cleanup", cwd: "/w", branch: "agent-5a04", since: "", state: "idle" },
+	];
+	const ASK = {
+		id: "i1",
+		number: 1,
+		title: "CI cache",
+		status: "needs_you",
+		question: { id: 7, text: "Share the cache across branches?", options: ["Share", "Split"] },
+	};
+	const OPEN = { id: "i2", number: 2, title: "Release notes", status: "in_progress" };
+
+	it("names a bot's workers, the newest one at work by its item, and the open items", async () => {
+		asPhone();
+		bots.bot = { id: "momo", name: "Momo", workers: WORKERS };
+		bots.items = [OPEN];
+		linked.titles = { s1: "#72 Phone rail" };
+		await mount();
+		expect(rail()?.hasAttribute("data-phone")).toBe(true);
+		expect(line()).toBe("Workers 3·#72 Phone railItems 1");
+		// No part is a control of its own: the whole line is the one button, the board's chevron after it.
+		expect(pane.querySelectorAll("button[data-rail-part]")).toHaveLength(0);
+		expect(pane.querySelector("[data-board-host]")).not.toBeNull();
+		// The rail names the workers, so the transcript's line per child steps aside.
+		expect(railHoldsWorkers).toBe(true);
+		// A worker no item names keeps its session's title.
+		await act(async () => root.unmount());
+		linked.titles = {};
+		await mount();
+		expect(line()).toBe("Workers 3·Before starting, reset to devItems 1");
+	});
+
+	it("leads with the question while one waits, the workers a count after it", async () => {
+		asPhone();
+		bots.bot = { id: "momo", name: "Momo", workers: WORKERS };
+		bots.items = [ASK, OPEN];
+		await mount();
+		expect(line()).toBe("Needs you 1·Share the cache across branches?Workers 3");
+		expect(part("items")).toBeNull();
+	});
+
+	it("says what waits to merge once no worker runs, and the items alone without workers", async () => {
+		asPhone();
+		bots.bot = { id: "momo", name: "Momo", workers: [WORKERS[2]!] };
+		bots.items = [OPEN];
+		await mount();
+		expect(line()).toBe("Workers 1To merge 1Items 1");
+		await act(async () => root.unmount());
+		bots.bot = { id: "momo", name: "Momo", workers: [] };
+		await mount();
+		expect(line()).toBe("Items 1");
+		// No worker to name: the transcript keeps its lines.
+		expect(railHoldsWorkers).toBe(false);
+	});
+
+	it("reads a session as branch, todos and changes", async () => {
+		asPhone();
+		repo.value = {
+			changes: { isRepo: true, head: { branch: "feat/rail" }, files: [] },
+			compare: {
+				baseRef: "dev",
+				ahead: 2,
+				behind: 0,
+				files: [{ path: "a.ts", status: "M", added: 12, removed: 3 }],
+			},
+		};
+		useTodoStore.getState().setPhases(PLAN);
+		await mount();
+		expect(part("branch")?.textContent).toBe("feat/rail↑2");
+		expect(part("todos")?.textContent).toBe("Todos 1/3");
+		expect(part("diff")?.textContent).toBe("+12 −3");
+		expect(pane.querySelectorAll("button[data-rail-part]")).toHaveLength(0);
+		expect(railHoldsWorkers).toBe(false);
+	});
+});
+
 describe("work-rail-model", () => {
 	it("reads a todo list as done of total and the task at work, else the next one", () => {
 		expect(todoRail([])).toBeNull();
@@ -272,6 +379,7 @@ describe("work-rail-model", () => {
 			routines: 2,
 		});
 		expect(model).toMatchObject({ running: 1, workers: 3, items: 2, routines: 2, empty: false });
+		expect(model.lead?.state).toBe("working");
 		expect(model.mergeable.map(entry => entry.branch)).toEqual(["one"]);
 		expect(botRailModel({ open: [], needs: [], workers: [], routines: 0 }).empty).toBe(true);
 	});

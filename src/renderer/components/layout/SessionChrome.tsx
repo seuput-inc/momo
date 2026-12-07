@@ -9,8 +9,11 @@ import { useT } from "../../lib/i18n";
 import { actionKbd } from "../../lib/keymap";
 import { combinedTitle } from "../../lib/session-title";
 import { useSessionStore } from "../../stores/session";
+import { useRuntimeTabId } from "../../stores/session-runtime-context";
+import { useTabsStore } from "../../stores/tabs";
 import { useUiStore } from "../../stores/ui";
 import { useWebLinkLost } from "../../web/link-status";
+import { useBotBanner } from "../bots/BotHomeBanner";
 import { Button, IconButton, MenuButton, SessionTitle, Tooltip } from "../common";
 import { PanelToggle } from "./PanelToggle";
 import { SessionIdentity, SessionRename, sessionCommands } from "./SessionControls";
@@ -56,6 +59,11 @@ export function WebSessionBar() {
 	const [editingName, setEditingName] = useState(false);
 	const displayParts = useCurrentSessionTitle();
 	const home = useBotHomeName();
+	// A home chat's bar is titled by its bot's pill (`SessionIdentity`'s banner): the face and the name, once (#72).
+	const cwd = useSessionStore(s => s.cwd);
+	const runtimeTabId = useRuntimeTabId();
+	const tab = useTabsStore(s => s.tabs.find(entry => entry.id === (runtimeTabId ?? s.activeTabId)));
+	const pillTitles = useBotBanner({ cwd, device: tab?.device, sessionPath: tab?.sessionPath })?.home === true;
 	const displayName = combinedTitle(displayParts);
 	const state = useSessionStatus();
 	const startRename = () => setEditingName(true);
@@ -76,7 +84,7 @@ export function WebSessionBar() {
 					<h1 className="sr-only" data-titlebar-heading="">
 						{displayName}
 					</h1>
-					{home ? (
+					{pillTitles ? null : home ? (
 						<span data-titlebar-session-name="" className="truncate px-2 text-sc-md font-semibold">
 							{displayName}
 						</span>

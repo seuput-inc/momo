@@ -12,6 +12,8 @@ export interface BotRailModel<Item> {
 	running: number;
 	/** Every worker the bot has not closed. */
 	workers: number;
+	/** The worker the phone's line names: the newest one at work. */
+	lead?: BotWorker;
 	/** Finished workers with a branch: the merges the rail can ask for, newest first. */
 	mergeable: readonly BotWorker[];
 	/** Other open items (not waiting on the owner). */
@@ -28,7 +30,9 @@ export function botRailModel<Item>(input: {
 	routines: number;
 }): BotRailModel<Item> {
 	const needs = input.needs;
-	const running = input.workers.filter(worker => worker.state === "working").length;
+	const working = input.workers.filter(worker => worker.state === "working");
+	const running = working.length;
+	const lead = working.at(-1);
 	const workers = input.workers.filter(worker => worker.state !== "closed").length;
 	const mergeable = input.workers.filter(worker => worker.state === "idle" && !!worker.branch).toReversed();
 	const items = input.open.length - needs.length;
@@ -36,6 +40,7 @@ export function botRailModel<Item>(input: {
 		needs,
 		running,
 		workers,
+		...(lead && { lead }),
 		mergeable,
 		items,
 		routines: input.routines,
