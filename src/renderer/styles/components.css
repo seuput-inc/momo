@@ -360,6 +360,22 @@
 	font-weight: 600;
 	color: var(--sc-md-alert-color);
 }
+/* A quote's rule spans its text, not its text's margins: the first and last block (a paragraph, a list, a code
+   block, an alert's label) drop the outer margin, so the rule reaches as far above the first line as below the last,
+   and an alert's label sits 0.3em over its body with no paragraph gap stacked on it. `:is()` takes its heavier
+   argument's weight, so these outweigh the transcript's paragraph, list and item margins
+   (`.omp-transcript-editorial .markdown-body :is(p, .omp-md-p)`) wherever the quote sits. */
+:is(.markdown-body, .omp-transcript-editorial .markdown-body) blockquote > :first-child,
+:is(.markdown-body, .omp-transcript-editorial .markdown-body) blockquote > .omp-md-alert-title + * {
+	margin-top: 0;
+}
+:is(.markdown-body, .omp-transcript-editorial .markdown-body) blockquote > :last-child,
+:is(.markdown-body, .omp-transcript-editorial .markdown-body) blockquote > :is(ul, ol):last-child > li:last-child {
+	margin-bottom: 0;
+}
+:is(.markdown-body, .omp-transcript-editorial .markdown-body) blockquote > .omp-md-alert-title:not(:last-child) {
+	margin-bottom: 0.3em;
+}
 /* In-page targets (headings, footnotes) stop clear of the pane's top edge. */
 .markdown-body [id] {
 	scroll-margin-top: var(--sc-space-4);
@@ -1459,7 +1475,9 @@ html[data-input="touch"] .omp-message-actions-tray {
 	gap: var(--sc-space-1);
 	margin-top: var(--sc-space-1-5);
 	padding: 2px var(--sc-space-2);
-	border-radius: var(--sc-radius-full);
+	/* A one-line pill reads as a capsule (its half height is about this radius); a countdown that wraps to two lines
+	   in a narrow card stays a rounded box instead of a lozenge. */
+	border-radius: var(--sc-radius-lg);
 	border: 1px solid color-mix(in srgb, var(--sc-danger) 24%, transparent);
 	background: color-mix(in srgb, var(--sc-surface-canvas) 55%, transparent);
 	font-size: var(--sc-font-xs);
