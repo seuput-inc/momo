@@ -49,14 +49,17 @@ export function isAbsoluteChatPath(path: string): boolean {
 	return /^(?:\/|~[\\/]|[A-Za-z]:[\\/]|\\\\)/.test(path);
 }
 
-/** `file:///a/b%20c.mp4` → `/a/b c.mp4` (malformed escapes stay as written). */
-export function fileUrlPath(url: string): string {
-	const raw = url.replace(/^file:\/\//i, "");
+function safeDecode(raw: string): string {
 	try {
 		return decodeURIComponent(raw);
 	} catch {
 		return raw;
 	}
+}
+
+/** `file:///a/b%20c.mp4` → `/a/b c.mp4` (malformed escapes stay as written). */
+export function fileUrlPath(url: string): string {
+	return safeDecode(url.replace(/^file:\/\//i, ""));
 }
 
 /**
@@ -69,12 +72,7 @@ export function localFilePath(href: string): string | null {
 	if (/^file:\/\//i.test(href)) return fileUrlPath(href.replace(/[?#].*$/, ""));
 	if (/^[a-z][a-z0-9+.-]*:/i.test(href) && !/^[a-z]:[\\/]/i.test(href)) return null;
 	const raw = href.replace(/[?#].*$/, "");
-	if (!raw) return null;
-	try {
-		return decodeURIComponent(raw);
-	} catch {
-		return raw;
-	}
+	return raw ? safeDecode(raw) : null;
 }
 
 /** Paths found under `details.value` (a browser run's return), at most `depth` levels down. */

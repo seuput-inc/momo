@@ -17,9 +17,10 @@ import { sessionPathOptionsForDevice } from "../../stores/remote";
 import type { SessionStore } from "../../stores/session";
 import { sessionRuntimeStore } from "../../stores/session-runtime-context";
 import { useTabsStore } from "../../stores/tabs";
-import { toast, toastError } from "../../stores/toast";
+import { toast } from "../../stores/toast";
 import { Badge, Button, ConfirmDialog, EmptyState, Input, ListRow, MenuButton, SearchField, TimeAgo } from "../common";
 import { BotHomeRow } from "./BotHomeRow";
+import { toastFailure } from "./bot-kit";
 import { openBotChat, openBotHome } from "./bot-launch";
 import { botChatHome } from "./bot-view";
 
@@ -106,10 +107,7 @@ export function BotChats({ bot }: { bot: Bot }) {
 								onBlur={() => {
 									const name = renaming.name.trim();
 									setRenaming(null);
-									if (name)
-										void renameSession(session.path, name).catch((error: unknown) =>
-											toastError({ title: t("rename.failed"), error }),
-										);
+									if (name) void renameSession(session.path, name).catch(toastFailure(t("rename.failed")));
 								}}
 								onChange={event => setRenaming({ path: session.path, name: event.target.value })}
 								onKeyDown={event => {
@@ -193,7 +191,7 @@ export function BotChats({ bot }: { bot: Bot }) {
 							}
 							return deleteSession(target.path);
 						})
-						.catch((error: unknown) => toastError({ title: t("bots.chats.deleteFailed"), error }));
+						.catch(toastFailure(t("bots.chats.deleteFailed")));
 				}}
 				open={deleting !== null}
 				title={t("bots.chats.deleteTitle")}
