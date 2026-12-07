@@ -34,8 +34,11 @@ mod unix {
     use shell_core::launcher::{self, Release};
     use shell_core::startup;
 
-    /// The last Electron release (`last-electron.json`, baked by build.rs): the app the rollback puts back.
-    const LAST_ELECTRON_TAG: &str = env!("MOMO_LAST_ELECTRON_TAG");
+    /// Legacy Electron rollback tag (empty for Momo, which starts directly on Tauri 2).
+    const LAST_ELECTRON_TAG: &str = match option_env!("MOMO_LAST_ELECTRON_TAG") {
+        Some(tag) => tag,
+        None => "",
+    };
     /// Hidden first argument of the watcher: `--momo-launcher-watch <shell pid> <bundle> <user data> <version>`.
     const WATCH_FLAG: &str = "--momo-launcher-watch";
 

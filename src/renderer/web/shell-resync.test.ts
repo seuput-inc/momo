@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { ShellStreamReset } from "../../preload/shell";
+import type { ShellStreamReset } from "../../preload/tauri";
 import { installShellResync } from "./resync";
 
 function stream() {

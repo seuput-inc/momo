@@ -485,10 +485,13 @@ src/main/tab-spawn-reopen.test.ts	tooling	-	Vitest suite: Reopen Closed Tab of C
 src/main/tab-spawn.test.ts	tooling	-	Vitest suite: spawnTabForWindow refusal contracts.
 src/main/tab-spawn.ts	mixed	3	fs.stat checks the recorded folder before and after a disk-care restore. The same-tick sessionOwner/attachViewer pair and hosted view handles stay with the local and paired pool callers.
 src/main/test-bridge-probe.ts	tooling	-	runBridgeProbe and runStock prepare isolated bridge fixtures against installed stock omp.
+src/main/test-bun.test.ts	tooling	-	Tests Bun executable resolution for test runners.
+src/main/test-bun.ts	tooling	-	Resolves the Bun binary path for Vitest helpers.
 src/main/test-codex-picker.ts	tooling	-	Builds synthetic account fixtures for picker tests.
 src/main/test-fake-judge.ts	tooling	-	fakeJudge records judge requests and returns test-controlled answers.
 src/main/test-fake-omp.ts	tooling	-	writeFakeOmp/writeFakeBin create platform-specific test launchers tied to the test runner's lifetime.
 src/main/test-fixtures/schedule-cli.mjs	tooling	-	Provider CLI fixture for headless schedule runs.
+src/main/test-folders.test.ts	tooling	-	Tests removeWhenFree retry behavior for transient filesystem locks.
 src/main/test-folders.ts	tooling	-	removeWhenFree retries test-folder cleanup after transient filesystem locks.
 src/main/test-full-disk.ts	tooling	-	withFullDisk injects partial writes and ENOSPC for disk-full tests.
 src/main/test-hold-open.ts	tooling	-	holdOpen launches a child to keep a file open for lock-contention tests.
