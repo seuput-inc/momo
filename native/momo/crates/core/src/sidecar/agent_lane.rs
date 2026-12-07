@@ -702,6 +702,67 @@ impl AgentTranscriptBridge {
         ids
     }
 
+    /// Best live tool call for the running turn: (1) an actively executing tool (`running_tools`), (2) a tool whose
+    /// arguments are currently streaming in the open assistant step (`tool_calls`), or (3) the most recent tool call
+    /// completed earlier in this same turn (`turn_messages`). None before the turn calls any tool.
+    pub(super) fn live_tool_call(&self) -> Option<(String, Value)> {
+        if !self.running_tools.is_empty() {
+            for msg in self.turn_messages.iter().rev() {
+                let Some(blocks) = msg.get("content").and_then(Value::as_array) else {
+                    continue;
+                };
+                for block in blocks.iter().rev() {
+                    if block.get("type").and_then(Value::as_str) != Some("toolCall") {
+                        continue;
+                    }
+                    let Some(id) = block.get("id").and_then(Value::as_str) else {
+                        continue;
+                    };
+                    if let Some(args) = self.running_tools.get(id) {
+                        let name = block
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .filter(|n| !n.is_empty())
+                            .map(str::to_owned)
+                            .or_else(|| self.tool_names.get(id).cloned())
+                            .unwrap_or_default();
+                        if !name.is_empty() {
+                            return Some((name, args.clone()));
+                        }
+                    }
+                }
+            }
+            if let Some((id, args)) = self.running_tools.iter().next()
+                && let Some(name) = self.tool_names.get(id).filter(|n| !n.is_empty())
+            {
+                return Some((name.clone(), args.clone()));
+            }
+        }
+        if let Some(call) = self.tool_calls.iter().rev().find(|c| !c.name.is_empty()) {
+            return Some((call.name.clone(), call.finalized_arguments()));
+        }
+        for msg in self.turn_messages.iter().rev() {
+            let Some(blocks) = msg.get("content").and_then(Value::as_array) else {
+                continue;
+            };
+            for block in blocks.iter().rev() {
+                if block.get("type").and_then(Value::as_str) != Some("toolCall") {
+                    continue;
+                }
+                let Some(name) = block
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .filter(|n| !n.is_empty())
+                else {
+                    continue;
+                };
+                let args = block.get("arguments").cloned().unwrap_or(Value::Null);
+                return Some((name.to_owned(), args));
+            }
+        }
+        None
+    }
+
     fn start_turn(&mut self, session_id: &str, turn_gen: u64, out: &mut Vec<Value>) {
         self.reset();
         session_id.clone_into(&mut self.turn_scope);
@@ -2400,18 +2461,65 @@ impl AgentBackend {
     }
 
     /// Builds a structured `ModelInfo` JSON object for `get_state` / `set_model` responses.
+    /// Falls back to the runtime model reported by `TurnStarted` when no explicit model was pre-selected on the lane
+    /// (provider CLIs that pick their own default model at turn start).
     pub(super) fn structured_model_info(&self) -> Option<Value> {
         let model_id = self
             .model
             .as_deref()
             .map(str::trim)
-            .filter(|m| !m.is_empty())?;
+            .filter(|m| !m.is_empty())
+            .or_else(|| {
+                self.transcript
+                    .model
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|m| !m.is_empty())
+            })?;
         Some(self.structured_model_info_for(
             self.account_id.as_deref(),
             self.backend,
             model_id,
             self.sub_provider.as_deref(),
         ))
+    }
+
+    /// Authoritative live snapshot of this non-OMP lane for `botHome` / `itemsLive` (#140).
+    pub(super) fn live_snapshot(&self) -> super::LaneLiveSnapshot {
+        use crate::agent::turn_state::TurnPhase;
+        let model = self.structured_model_info().and_then(|info| {
+            let id = info.get("id").and_then(Value::as_str).filter(|s| !s.is_empty())?;
+            let provider = info
+                .get("provider")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty());
+            Some(provider.map_or_else(|| id.to_owned(), |p| format!("{p}/{id}")))
+        });
+        let phase = match self.turn_observer.phase() {
+            TurnPhase::Idle | TurnPhase::Error | TurnPhase::Aborted => {
+                if self.turn_observer.is_compacting() {
+                    Some("compacting".to_owned())
+                } else if self.is_streaming() {
+                    Some("thinking".to_owned())
+                } else {
+                    None
+                }
+            }
+            active => serde_json::to_value(active)
+                .ok()
+                .and_then(|v| v.as_str().map(str::to_owned)),
+        };
+        let tool = if self.is_streaming() || self.turn_observer.turn_active() {
+            self.transcript.live_tool_call()
+        } else {
+            None
+        };
+        super::LaneLiveSnapshot {
+            tool,
+            phase,
+            model,
+            non_omp: true,
+        }
     }
 
     fn structured_model_info_for(
@@ -3410,6 +3518,9 @@ impl AgentBackend {
                 // calls that have not started yet as waiting, not running (`RpcSessionState.runningToolCallIds`).
                 if self.is_streaming() {
                     data["runningToolCallIds"] = json!(self.transcript.running_tool_call_ids());
+                    if let Some((name, arguments)) = self.transcript.live_tool_call() {
+                        data["activeTool"] = json!({ "name": name, "arguments": arguments });
+                    }
                 }
                 Ok(DispatchOutcome::Immediate(json!({
                     "id": req_id,
@@ -12025,5 +12136,158 @@ the task"
             DispatchOutcome::Deferred => panic!("expected immediate unanswerable under autopilot"),
         }
         assert!(lane.take_outbox().is_empty());
+    }
+
+    #[test]
+    fn live_snapshot_and_get_state_track_model_phase_and_tools_across_non_omp_backends() {
+        use crate::agent::{DirectApiProvider, ProviderCliKind};
+
+        // 1) Claude Code with NO pre-selected model: CLI picks model at TurnStarted, streams thinking, then streams a
+        //    tool call's arguments BEFORE close_step, then runs it, then finishes and returns to thinking.
+        let mut claude = AgentBackend::new(
+            BackendId::ProviderCli(ProviderCliKind::ClaudeCode),
+            None,
+            None,
+            None,
+        );
+        claude.translate_current(
+            &AgentEvent::TurnStarted {
+                turn_id: Some("t1".into()),
+                model: Some("claude-opus-4-6".into()),
+                resume_handle: None,
+            },
+            "cc-1",
+            1_000,
+        );
+        claude.translate_current(
+            &AgentEvent::ThinkingDelta {
+                text: "Checking the diff".into(),
+                block_index: Some(0),
+            },
+            "cc-1",
+            1_010,
+        );
+        // Before any tool call closes, live_snapshot and get_state already expose model + thinking phase.
+        let snap_think = claude.live_snapshot();
+        assert_eq!(snap_think.phase.as_deref(), Some("thinking"));
+        assert_eq!(snap_think.tool, None);
+        assert!(
+            snap_think
+                .model
+                .as_deref()
+                .is_some_and(|m| m.ends_with("/claude-opus-4-6")),
+            "unexpected model: {:?}",
+            snap_think.model
+        );
+        assert!(snap_think.non_omp);
+
+        // Streaming tool call announced without arguments yet (before close_step / transcript history).
+        claude.translate_current(
+            &AgentEvent::ToolCallStarted {
+                call_id: "tu_1".into(),
+                name: "Bash".into(),
+                arguments: None,
+            },
+            "cc-1",
+            1_020,
+        );
+        claude.translate_current(
+            &AgentEvent::ToolCallDelta {
+                call_id: "tu_1".into(),
+                arguments_delta: Some(r#"{"command":"cargo test -p momo-core"}"#.into()),
+                output_delta: None,
+            },
+            "cc-1",
+            1_030,
+        );
+        let snap_stream = claude.live_snapshot();
+        assert_eq!(
+            snap_stream.tool,
+            Some(("Bash".into(), json!({"command": "cargo test -p momo-core"})))
+        );
+
+        // Tool finishes -> phase returns to thinking, while the turn's latest tool stays visible as recent step.
+        claude.translate_current(
+            &AgentEvent::ToolCallFinished {
+                call_id: "tu_1".into(),
+                name: Some("Bash".into()),
+                output: Some("ok".into()),
+                is_error: false,
+            },
+            "cc-1",
+            1_040,
+        );
+        let snap_after = claude.live_snapshot();
+        assert_eq!(snap_after.phase.as_deref(), Some("thinking"));
+        assert_eq!(
+            snap_after.tool,
+            Some(("Bash".into(), json!({"command": "cargo test -p momo-core"})))
+        );
+
+        // Turn finishes -> tool clears and phase leaves active states.
+        claude.translate_current(
+            &AgentEvent::TurnFinished {
+                turn_id: Some("t1".into()),
+                reason: TurnFinishReason::Completed,
+                resume_handle: None,
+            },
+            "cc-1",
+            1_050,
+        );
+        let snap_idle = claude.live_snapshot();
+        assert_eq!(snap_idle.tool, None);
+        assert_eq!(snap_idle.phase, None);
+
+        // 2) Antigravity, Codex, and Direct API each report active tool + phase + model accurately.
+        for (backend, model, tool_name, args) in [
+            (
+                BackendId::ProviderCli(ProviderCliKind::Antigravity),
+                "gemini-2.5-pro",
+                "read_file",
+                json!({"Path": "/repo/src/items_feed.rs"}),
+            ),
+            (
+                BackendId::ProviderCli(ProviderCliKind::Codex),
+                "gpt-5.4",
+                "shell",
+                json!({"command": ["bash", "-lc", "cargo check"]}),
+            ),
+            (
+                BackendId::DirectApi(DirectApiProvider::Anthropic),
+                "claude-sonnet-4-6",
+                "edit_file",
+                json!({"path": "/repo/src/state.rs"}),
+            ),
+        ] {
+            let mut lane = AgentBackend::new(backend, Some(model.into()), None, None);
+            lane.translate_current(
+                &AgentEvent::TurnStarted {
+                    turn_id: Some("t-run".into()),
+                    model: None,
+                    resume_handle: None,
+                },
+                "s-run",
+                2_000,
+            );
+            lane.translate_current(
+                &AgentEvent::ToolCallStarted {
+                    call_id: "c-1".into(),
+                    name: tool_name.into(),
+                    arguments: Some(Box::new(args.clone())),
+                },
+                "s-run",
+                2_010,
+            );
+            let snap = lane.live_snapshot();
+            assert_eq!(snap.phase.as_deref(), Some("tool_running"));
+            assert_eq!(snap.tool, Some((tool_name.into(), args)));
+            assert!(
+                snap.model
+                    .as_deref()
+                    .is_some_and(|m| m.ends_with(&format!("/{model}"))),
+                "expected {model} for {backend:?}, got {:?}",
+                snap.model
+            );
+        }
     }
 }
