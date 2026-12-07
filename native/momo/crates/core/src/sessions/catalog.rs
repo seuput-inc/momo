@@ -128,6 +128,7 @@ struct Lane {
     backend: Option<BackendId>,
     session_path: Option<String>,
     journal_id: Option<String>,
+    opened_by_session: Option<String>,
     title: Option<String>,
     stamp: i64,
     status: String,
@@ -439,6 +440,18 @@ fn list(input: List) -> Result<Reply, Fault> {
         item["heldOnHost"] = json!(true);
         item["ownerStatus"] = json!(lane.status);
         item["historyOnly"] = json!(false);
+        if let Some(opener) = lane
+            .opened_by_session
+            .as_deref()
+            .filter(|opener| !opener.is_empty() && *opener != path)
+        {
+            item["openedBySession"] = json!(opener);
+        } else if item.get("personClosedChild") == Some(&json!(true))
+            && let Some(fields) = item.as_object_mut()
+        {
+            fields.remove("openedBySession");
+            fields.remove("personClosedChild");
+        }
         if !titled.contains(&path)
             && lane
                 .title
@@ -975,5 +988,58 @@ mod tests {
         let mut query = scope(d.path());
         query["sessionRef"] = json!("momo-journal:openai:outside");
         assert!(lookup(serde_json::from_value(query).unwrap(), true).is_err());
+    }
+
+    #[test]
+    fn live_lanes_preserve_opened_by_session_for_non_omp_and_unsaved_workers() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        let backend = BackendId::ProviderCli(ProviderCliKind::Antigravity);
+        let worker_id = "agy-worker-1";
+        let journal_id = cli_journal_id(backend, worker_id);
+        let store = journal(root, backend, &journal_id);
+        message(&store, &journal_id);
+        let lanes = json!([
+            {
+                "ownerRef": "momo-live:w1",
+                "tabId": "tab-w1",
+                "cwd": root,
+                "kind": "agent",
+                "backend": backend,
+                "sessionPath": worker_id,
+                "journalId": journal_id,
+                "openedBySession": "agy-momo-home",
+                "title": "Worker 1",
+                "stamp": 10,
+                "status": "running"
+            },
+            {
+                "ownerRef": "momo-live:w2",
+                "tabId": "tab-w2",
+                "cwd": root,
+                "kind": "agent",
+                "backend": backend,
+                "sessionPath": Value::Null,
+                "journalId": Value::Null,
+                "openedBySession": "agy-momo-home",
+                "title": "Worker 2 unsaved",
+                "stamp": 20,
+                "status": "running"
+            }
+        ]);
+        let catalog = read(root, json!([]), lanes);
+        let rows = catalog["sessions"].as_array().unwrap();
+        let saved_row = rows
+            .iter()
+            .find(|r| r["ownerTabId"] == "tab-w1")
+            .expect("saved non-omp worker row");
+        assert_eq!(saved_row["viewPath"], worker_id);
+        assert_eq!(saved_row["openedBySession"], "agy-momo-home");
+        let unsaved_row = rows
+            .iter()
+            .find(|r| r["ownerTabId"] == "tab-w2")
+            .expect("unsaved worker row");
+        assert_eq!(unsaved_row["path"], "momo-live:w2");
+        assert_eq!(unsaved_row["openedBySession"], "agy-momo-home");
     }
 }
