@@ -256,6 +256,22 @@ describe("BashRenderer", () => {
 		expect(prompt).toContain("background: var(--sc-surface-elevated)");
 	});
 
+	it("fades the output under the work stage's pinned command line, which has no hairline to cut it on", () => {
+		const stylesheet = readStyles("components");
+		const stage = "\\.omp-execution-group \\.omp-work-stage \\.omp-bash-live \\.omp-bash-prompt";
+		const prompt = stylesheet.match(new RegExp(`${stage} \\{([^}]+)\\}`))?.[1] ?? "";
+		expect(prompt).toContain("background: var(--sc-surface-canvas)");
+		expect(prompt).toContain("box-shadow: none");
+		// Without the fade the tail-following scroll showed the bottom 6 px of a line right under the command (#92).
+		const fade = stylesheet.match(new RegExp(`${stage}::after \\{([^}]+)\\}`))?.[1] ?? "";
+		expect(fade).toContain("position: absolute");
+		expect(fade).toContain("top: 100%");
+		expect(fade).toContain("inset-inline: 0");
+		expect(fade).toContain("height: var(--sc-space-2)");
+		expect(fade).toContain("background: linear-gradient(to bottom, var(--sc-surface-canvas) 40%, transparent)");
+		expect(fade).toContain("pointer-events: none");
+	});
+
 	it("keeps plain output as a single text node (no span explosion)", async () => {
 		await mount(<BashRenderer args={{ command: "ls" }} result={bashResult("a\nb\nc")} />);
 		expect(container.textContent).toContain("a\nb\nc");
