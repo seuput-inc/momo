@@ -10,6 +10,7 @@ import type { AgentMessage } from "../../../shared/rpc-types";
 import { I18nProvider } from "../../lib/i18n";
 import { useModelStore } from "../../stores/model";
 import { useSettingsStore } from "../../stores/settings";
+import { readStyles } from "../../styles/stylesheet-test-source";
 import { buildHistoryRows, type HistoryRow } from "./chat-stream-utils";
 import { MessageBubble } from "./MessageBubble";
 import { TurnMeta } from "./rows/TurnMeta";
@@ -239,6 +240,22 @@ describe("TurnMeta", () => {
 		expect(parts(noTokens)).toEqual(["model"]);
 		expect(noTokens).not.toMatch(/>0</);
 		expect(render(<TurnMeta usage={{ ...turn, model: "", input: 0, output: 0, cacheRead: 0 }} />)).toBe("");
+	});
+});
+
+describe("TurnMeta alignment", () => {
+	it("starts the provider's symbol on the reply's text column, not set in by its slot (#106)", () => {
+		// The symbol is drawn at the glyph size here, inside a slot sized for a model list: centred in it, the line
+		// began 4 px right of the lines above. The slot takes the glyph's width; a first-letter square keeps its own.
+		const html = render(<TurnMeta usage={turn} />);
+		expect(html).toMatch(/data-provider-mark="(?!fallback)[a-z-]+"/);
+		const rule = (selector: string) => {
+			const stylesheet = readStyles("components");
+			const start = stylesheet.indexOf(`\n${selector} {`);
+			return start < 0 ? "" : stylesheet.slice(start, stylesheet.indexOf("}", start));
+		};
+		expect(rule('.omp-turn-meta [data-provider-mark]:not([data-provider-mark="fallback"])')).toContain("width: auto");
+		expect(rule(".omp-turn-meta svg")).toContain("width: var(--sc-icon-glyph-fill)");
 	});
 });
 
