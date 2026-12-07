@@ -1,14 +1,6 @@
-/**
- * Settings › Mobile web: the connected devices (name with Rename, a connected dot, last seen, Tailscale user,
- * today's model use, the access tier with a select for the presets and per-permission switches under a
- * disclosure, Limits, Block), the blocked ones with Unblock, and the Tailscale users allowed to reach the page.
- * Block keeps a device out for good (its Tailscale node, or its whole login when Tailscale gave no node
- * identity: the confirm says so). Main owns the lists; every action answers with the whole new list (devices,
- * blocks) or state (users).
- */
 import { Ban, Gauge, MoreHorizontal, Pencil, Smartphone, Trash2, UserRound } from "lucide-react";
-import { useId, useState } from "react";
-import type { PeerView } from "../../../shared/ipc-types";
+import { useId, useRef, useState } from "react";
+import type { PeerLimits, PeerView } from "../../../shared/ipc-types";
 import {
 	type MobileWebState,
 	WEB_GRANT_PRESETS,
@@ -18,14 +10,136 @@ import {
 	webDeviceTier,
 } from "../../../shared/mobile-web";
 import { WEB_PERMISSIONS, type WebPermission } from "../../../shared/web-protocol";
+import { formatTokens } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { isImeKeyEvent } from "../../lib/ime";
 import { useTimeAgo } from "../../lib/now-tick";
 import { mobileWebCommand, mobileWebDeviceAction, mobileWebUnblock } from "../../stores/mobile-web";
 import { Badge, Button, ConfirmDialog, IconButton, Input, ListRow, MenuButton, Select, Switch } from "../common";
-import { DeviceNameField } from "./DeviceNameField";
-import { PeerLimitsDialog, peerUsageLine } from "./PeerLimitsDialog";
 import { SettingsSection, SettingsSwitchRow } from "./SettingsLayout";
+import { FormModal, onDraftKeyDown, type Translate, useAsyncAction, useConfirm } from "./shared";
+
+export function DeviceNameField({
+	name,
+	onSave,
+	onDone,
+}: {
+	name: string;
+	onSave: (next: string) => void;
+	onDone: () => void;
+}) {
+	const t = useT();
+	const [draft, setDraft] = useState(name);
+	const cancelled = useRef(false);
+	return (
+		<Input
+			aria-label={t("remote.host.name")}
+			autoFocus
+			controlSize="sm"
+			data-device-rename
+			maxLength={64}
+			onBlur={event => {
+				const next = event.currentTarget.value.trim();
+				if (!cancelled.current && next && next !== name) onSave(next);
+				onDone();
+			}}
+			onChange={event => setDraft(event.target.value)}
+			onKeyDown={event =>
+				onDraftKeyDown(event, { discardRef: cancelled, onEnter: target => target.blur(), onEscape: onDone })
+			}
+			value={draft}
+		/>
+	);
+}
+
+function parseLimit(raw: string): number | undefined | null {
+	const trimmed = raw.trim().replaceAll(",", "");
+	if (trimmed === "") return undefined;
+	if (!/^\d+$/.test(trimmed)) return null;
+	const value = Number(trimmed);
+	return Number.isSafeInteger(value) ? value : null;
+}
+
+export function peerUsageLine(peer: Pick<PeerView, "limits" | "usage">, t: Translate): string | null {
+	const { requestsPerDay, tokensPerDay } = peer.limits;
+	if (requestsPerDay === undefined && tokensPerDay === undefined) {
+		return peer.usage.requests > 0 || peer.usage.tokens > 0
+			? t("remote.limits.today", { requests: peer.usage.requests, tokens: formatTokens(peer.usage.tokens) })
+			: null;
+	}
+	return t("remote.limits.todayOf", {
+		requests: peer.usage.requests,
+		requestsLimit: requestsPerDay ?? "∞",
+		tokens: formatTokens(peer.usage.tokens),
+		tokensLimit: tokensPerDay === undefined ? "∞" : formatTokens(tokensPerDay),
+	});
+}
+
+export function PeerLimitsDialog({
+	peer,
+	onClose,
+	onSave,
+}: {
+	peer: Pick<PeerView, "deviceId" | "name" | "limits" | "usage"> | null;
+	onClose: () => void;
+	onSave: (deviceId: string, limits: PeerLimits) => Promise<void>;
+}) {
+	const t = useT();
+	const [requests, setRequests] = useState(peer?.limits.requestsPerDay?.toString() ?? "");
+	const [tokens, setTokens] = useState(peer?.limits.tokensPerDay?.toString() ?? "");
+	const saveAction = useAsyncAction();
+	const requestsLimit = parseLimit(requests);
+	const tokensLimit = parseLimit(tokens);
+	const valid = requestsLimit !== null && tokensLimit !== null;
+	const save = async () => {
+		if (!peer || !valid) return;
+		await saveAction.run(async () => {
+			await onSave(peer.deviceId, {
+				...(requestsLimit !== undefined ? { requestsPerDay: requestsLimit } : {}),
+				...(tokensLimit !== undefined ? { tokensPerDay: tokensLimit } : {}),
+			});
+			onClose();
+		});
+	};
+	return (
+		<FormModal
+			formProps={{ "data-peer-limits": true }}
+			onClose={onClose}
+			onSubmit={save}
+			open={peer !== null}
+			saving={saveAction.busy}
+			submitDisabled={!valid}
+			submitLabel={t("common.save")}
+			title={peer ? t("remote.limits.title", { name: peer.name }) : ""}
+		>
+			{(
+				[
+					["requests", requests, setRequests, requestsLimit],
+					["tokens", tokens, setTokens, tokensLimit],
+				] as const
+			).map(([field, value, setValue, parsed]) => (
+				<Input
+					error={parsed === null ? t("remote.limits.invalid") : undefined}
+					hint={t(`remote.limits.${field}Hint`)}
+					inputMode="numeric"
+					key={field}
+					label={t(`remote.limits.${field}`)}
+					onChange={event => setValue(event.target.value)}
+					placeholder={t("remote.limits.none")}
+					value={value}
+				/>
+			))}
+			{peer && (
+				<p className="text-sc-md text-(--sc-text-muted)">
+					{t("remote.limits.today", {
+						requests: peer.usage.requests,
+						tokens: formatTokens(peer.usage.tokens),
+					})}
+				</p>
+			)}
+		</FormModal>
+	);
+}
 
 /**
  * The one "approve new devices on this computer" switch, for phones (Mobile web) and computers (Momo sharing)
@@ -50,21 +164,6 @@ export function ConfirmNewDevicesRow({ state }: { state: MobileWebState }) {
 
 const PRESET_NAMES = Object.keys(WEB_GRANT_PRESETS) as WebGrantPreset[];
 
-/** The device as the limits dialog and the usage line read a paired computer. */
-function asPeer(device: WebDeviceInfo): PeerView {
-	return {
-		deviceId: device.id,
-		name: device.name,
-		login: device.tailscaleLogin,
-		online: device.connected,
-		// A phone's page is the computer's own build: no version of its own to name.
-		appVersion: null,
-		lastSeenAt: device.lastSeenAt,
-		limits: device.limits,
-		usage: device.usage,
-	};
-}
-
 /** One paired device: its row, its access tier and its permissions. */
 function DeviceRow({
 	device,
@@ -83,7 +182,7 @@ function DeviceRow({
 	const parts = [
 		seen,
 		device.tailscaleLogin ? t("mobileWeb.devices.user", { user: device.tailscaleLogin }) : "",
-		peerUsageLine(asPeer(device), t) ?? "",
+		peerUsageLine(device, t) ?? "",
 	].filter(Boolean);
 	const line = parts.join(" · ");
 
@@ -199,8 +298,7 @@ function DeviceRow({
 export function MobileWebDevices({ devices }: { devices: WebDeviceInfo[] }) {
 	const t = useT();
 	const [limitsFor, setLimitsFor] = useState<string | null>(null);
-	/** The device a Block waits on: it stays out until it is unblocked. */
-	const [revoking, setRevoking] = useState<WebDeviceInfo | null>(null);
+	const revoke = useConfirm<WebDeviceInfo>();
 	const limited = devices.find(device => device.id === limitsFor);
 	return (
 		<SettingsSection title={t("mobileWeb.devices.title")}>
@@ -211,7 +309,7 @@ export function MobileWebDevices({ devices }: { devices: WebDeviceInfo[] }) {
 							device={device}
 							key={device.id}
 							onLimits={() => setLimitsFor(device.id)}
-							onRevoke={() => setRevoking(device)}
+							onRevoke={() => revoke.ask(device)}
 						/>
 					))}
 				</div>
@@ -221,26 +319,25 @@ export function MobileWebDevices({ devices }: { devices: WebDeviceInfo[] }) {
 			<ConfirmDialog
 				confirmLabel={t("mobileWeb.devices.revoke")}
 				consequence={
-					revoking?.blockScope === "login"
+					revoke.target?.blockScope === "login"
 						? t("mobileWeb.devices.revokeBodyLogin", {
-								name: revoking.name,
-								user: revoking.tailscaleLogin ?? "",
+								name: revoke.target.name,
+								user: revoke.target.tailscaleLogin ?? "",
 							})
-						: t("mobileWeb.devices.revokeBody", { name: revoking?.name ?? "" })
+						: t("mobileWeb.devices.revokeBody", { name: revoke.target?.name ?? "" })
 				}
-				onCancel={() => setRevoking(null)}
-				onConfirm={() => {
-					const target = revoking;
-					setRevoking(null);
-					if (target) {
-						void mobileWebDeviceAction(
-							() => window.omp.mobileWeb.devices.revoke(target.id),
-							t("mobileWeb.devices.revokeFailed"),
-						);
-					}
-				}}
-				open={revoking !== null}
-				title={t("mobileWeb.devices.revokeTitle", { name: revoking?.name ?? "" })}
+				onCancel={revoke.cancel}
+				onConfirm={() =>
+					revoke.confirm(
+						target =>
+							void mobileWebDeviceAction(
+								() => window.omp.mobileWeb.devices.revoke(target.id),
+								t("mobileWeb.devices.revokeFailed"),
+							),
+					)
+				}
+				open={revoke.target !== null}
+				title={t("mobileWeb.devices.revokeTitle", { name: revoke.target?.name ?? "" })}
 			/>
 			<PeerLimitsDialog
 				key={limitsFor ?? ""}
@@ -251,7 +348,11 @@ export function MobileWebDevices({ devices }: { devices: WebDeviceInfo[] }) {
 						t("remote.limits.saveFailed"),
 					);
 				}}
-				peer={limited ? asPeer(limited) : null}
+				peer={
+					limited
+						? { deviceId: limited.id, name: limited.name, limits: limited.limits, usage: limited.usage }
+						: null
+				}
 			/>
 		</SettingsSection>
 	);
@@ -301,13 +402,10 @@ export function MobileWebAllowedUsers({ state }: { state: MobileWebState }) {
 	const t = useT();
 	const inputId = useId();
 	const [draft, setDraft] = useState("");
-	const [saving, setSaving] = useState(false);
+	const { busy: saving, run } = useAsyncAction();
 	const own = state.user?.trim().toLowerCase() ?? null;
-	const save = async (users: string[]) => {
-		setSaving(true);
-		await mobileWebCommand({ action: "set-allowed-users", users }, t("mobileWeb.users.failed"));
-		setSaving(false);
-	};
+	const save = (users: string[]) =>
+		run(() => mobileWebCommand({ action: "set-allowed-users", users }, t("mobileWeb.users.failed")));
 	const add = async () => {
 		const login = draft.trim();
 		if (!login || saving) return;
