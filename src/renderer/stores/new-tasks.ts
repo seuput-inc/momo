@@ -10,6 +10,7 @@
  * Orca FB17 (MIT, re-implemented): `rows/PendingWorktreeRow.tsx:40-113`, `worktree-creation/worktree-setup-steps.ts:31-104`
  * (a step runs, is done with its time, or failed; steps not reached are pending) and `worktree-creation-clock.ts:4-24`.
  */
+
 import { create } from "zustand";
 import type {
 	ImageContent,
@@ -25,6 +26,7 @@ import { type InlineFailure, inlineFailure } from "../lib/error-detail";
 import { translate } from "../lib/i18n";
 import { createTabRpc, type TabRpc } from "../lib/tab-rpc";
 import { webRuntime } from "../web/runtime";
+import { withoutKey } from "./store-collections";
 import { ensureTabRuntime } from "./tab-runtime";
 import { type SessionTab, useTabsStore } from "./tabs";
 import { toast } from "./toast";
@@ -322,11 +324,7 @@ async function run(id: string): Promise<void> {
 		const next = task.steps.find(step => step.state !== "done");
 		if (!next) {
 			// Its session's row takes over.
-			useNewTasksStore.setState(state => {
-				const { [id]: _done, ...rest } = state.tasks;
-				return { tasks: rest };
-			});
-			rpcs.delete(id);
+			forgetTask(id);
 			return;
 		}
 		setStep(id, next.id, "running");
@@ -381,9 +379,10 @@ export function retryNewTask(id: string): void {
 
 /** Forget a failed task: what it already made (a worktree) stays, as a failed create's row does in Orca. */
 export function dismissNewTask(id: string): void {
-	useNewTasksStore.setState(state => {
-		const { [id]: _gone, ...rest } = state.tasks;
-		return { tasks: rest };
-	});
+	forgetTask(id);
+}
+
+function forgetTask(id: string): void {
+	useNewTasksStore.setState(state => ({ tasks: withoutKey(state.tasks, id) }));
 	rpcs.delete(id);
 }

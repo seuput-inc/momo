@@ -20,7 +20,7 @@ The design record is `docs/design/a2ui.md`; this file holds the rules a change m
 ### The bridge tool (`modes/a2ui.ts`, `a2ui-core.ts`, `a2ui-contracts.ts`)
 - Main agent only, registered while `A2UI_ENABLED` (`a2ui-contracts.ts`; `MOMO_TEST_A2UI=1` turns it on for tests), because a call no window can draw waits on a form nobody answers. A refused payload is a returned error result with `details.errors` (the spec's error objects); a Stop is a thrown error. Display-only returns `{shown}`; an interactive call waits on stock's form channel with `a2uiMarkerForm(toolCallId)` and returns `{action}`, `{dismissed: true}` or, from an Momo that drew the marker as a plain ask, `{text}`.
 - Surface ids are unique per session; an update names a surface created earlier in the same turn. Caps (§4 of the design): messages ≤ 256 KB, ≤ 200 components a surface, depth ≤ 20, data model ≤ 256 KB, answer ≤ `A2UI_ANSWER_MAX_CHARS`.
-- `Image.url` is a literal; there is no password field; no Video or AudioPlayer.
+- `Image.url` is a literal; there is no password field; no Video or AudioPlayer. `Chart.series` 1–8, `Table.columns` 1–12 and literal `Table.rows` ≤ 200 (the schema and the core's `a2ui.rs` both refuse more).
 
 ### The renderer
 - **The transcript is the only state.** `lib/a2ui/session.ts` folds a session's `a2ui` calls in transcript order (plus each answer's `dataModel` re-applied) through one web_core `MessageProcessor`; `sync` applies only what is new and rebuilds on anything else. Calls are keyed by the tools store's entry key (`toolEntryKey`), never a numbering of their own. A refused call is dropped from the fold.

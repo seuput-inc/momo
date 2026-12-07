@@ -137,7 +137,7 @@ impl Default for RuntimeConfig {
 /// Every outside caller's id starts with this; no tab id does.
 const OUTSIDE_PREFIX: &str = "outside:";
 
-fn is_outside(id: &str) -> bool {
+pub(crate) fn is_outside(id: &str) -> bool {
     id.starts_with(OUTSIDE_PREFIX)
 }
 

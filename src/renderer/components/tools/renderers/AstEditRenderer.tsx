@@ -1,9 +1,11 @@
 import { FileCode2 } from "lucide-react";
-import { cx, resultDetails, resultText } from "../../../lib/format";
+import type { ReactNode } from "react";
+import { cx, oneLine, resultDetails, resultText } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
 import { Badge } from "../../common";
 import type { ToolRendererProps } from "../ToolCard";
-import { ToolTextPreview } from "./ToolTextPreview";
+import { ToolSurface, ToolTextPreview } from "./ToolTextPreview";
+import { asNumber, asRecords, asString, asStringArray, effectiveResult, ToolHeader, ToolMutedNote } from "./tool-frame";
 
 /**
  * ast_edit: staged AST rewrite preview. Reads the structured details envelope
@@ -78,111 +80,109 @@ export function parseChangeGroups(text: string): ChangeGroup[] {
 	return groups;
 }
 
-/** ast-grep/ast-edit `parseErrors` (capped at stock's PARSE_ERRORS_LIMIT, `parseErrorsTotal` before the cap). */
-export function ParseIssues({ details }: { details: Record<string, unknown> | undefined }) {
+/** Shared scope/searched/limit badge strip for ast-edit and ast-grep. */
+export function AstMetaBadges({
+	children,
+	scope,
+	filesSearched,
+	limitReached,
+}: {
+	children: ReactNode;
+	scope?: string;
+	filesSearched: number;
+	limitReached: boolean;
+}) {
 	const t = useT();
-	const parseErrors = Array.isArray(details?.parseErrors)
-		? details.parseErrors.filter((e): e is string => typeof e === "string")
-		: [];
-	if (parseErrors.length === 0) return null;
-	const parseErrorsTotal =
-		typeof details?.parseErrorsTotal === "number" ? details.parseErrorsTotal : parseErrors.length;
 	return (
-		<div className="rounded bg-[var(--sc-surface-elevated)] px-2 py-1.5 font-mono text-omp-sm leading-[1.45]">
-			<div className="text-[var(--sc-warning)]">
-				{parseErrorsTotal > parseErrors.length
-					? t("tools.astedit.parseIssuesCapped", { shown: parseErrors.length, total: parseErrorsTotal })
-					: t("tools.astedit.parseIssues", {
-							count: parseErrors.length,
-						})}
-			</div>
-			{parseErrors.map((err, i) => (
-				<div key={i} className="whitespace-pre-wrap text-[var(--sc-warning)]">
-					- {err}
-				</div>
-			))}
-			{parseErrorsTotal > parseErrors.length && (
-				<div className="text-[var(--sc-text-subtle)]">
-					{t("tools.astedit.parseMore", { count: parseErrorsTotal - parseErrors.length })}
-				</div>
+		<div className="flex flex-wrap items-center gap-1">
+			{children}
+			{scope && (
+				<span title={scope} className="min-w-0">
+					<Badge className="max-w-64 truncate">{t("tools.astedit.scope", { path: scope })}</Badge>
+				</span>
 			)}
+			{filesSearched > 0 && <Badge>{t("tools.astedit.searched", { count: filesSearched })}</Badge>}
+			{limitReached && <Badge variant="warning">{t("tools.astedit.limitChip")}</Badge>}
 		</div>
 	);
 }
 
-export function AstEditRenderer({ args, result, isError, isPartial, partialResult }: ToolRendererProps) {
+/** ast-grep/ast-edit `parseErrors` (capped at stock's PARSE_ERRORS_LIMIT, `parseErrorsTotal` before the cap). */
+export function ParseIssues({ details }: { details: Record<string, unknown> | undefined }) {
 	const t = useT();
+	const parseErrors = asStringArray(details?.parseErrors);
+	if (parseErrors.length === 0) return null;
+	const parseErrorsTotal = asNumber(details?.parseErrorsTotal) ?? parseErrors.length;
+	return (
+		<ToolSurface className="py-1.5 leading-[1.45]">
+			<div className="text-(--sc-warning)">
+				{parseErrorsTotal > parseErrors.length
+					? t("tools.astedit.parseIssuesCapped", { shown: parseErrors.length, total: parseErrorsTotal })
+					: t("tools.astedit.parseIssues", { count: parseErrors.length })}
+			</div>
+			{parseErrors.map((err, i) => (
+				<div key={i} className="whitespace-pre-wrap text-(--sc-warning)">
+					- {err}
+				</div>
+			))}
+			{parseErrorsTotal > parseErrors.length && (
+				<div className="text-(--sc-text-subtle)">
+					{t("tools.astedit.parseMore", { count: parseErrorsTotal - parseErrors.length })}
+				</div>
+			)}
+		</ToolSurface>
+	);
+}
 
-	// Args: { ops: [{ pat, out }], paths: [] } — description metadata only; the
-	// change set itself arrives via the result envelope.
-	const ops = Array.isArray(args.ops) ? (args.ops as Array<{ pat?: unknown }>) : [];
-	const fullPattern = ops.length === 1 && typeof ops[0]?.pat === "string" ? ops[0].pat : "";
-	// Status-line preview: collapse whitespace runs so a multi-line pattern stays one line.
-	const pattern = fullPattern.replace(/\s+/g, " ").trim();
-	const argPaths = Array.isArray(args.paths) ? args.paths.filter((p): p is string => typeof p === "string") : [];
+export function AstEditRenderer(props: ToolRendererProps) {
+	const { args, isError, isPartial } = props;
+	const t = useT();
+	const ops = asRecords(args.ops);
+	const fullPattern = ops.length === 1 ? (asString(ops[0]?.pat) ?? "") : "";
+	const pattern = oneLine(fullPattern);
+	const argPaths = asStringArray(args.paths);
 
-	const effective = isPartial ? partialResult : result;
+	const effective = effectiveResult(props);
 	const details = resultDetails(effective);
 	const text = resultText(effective);
 
-	const totalReplacements = typeof details?.totalReplacements === "number" ? details.totalReplacements : 0;
-	const filesTouched = typeof details?.filesTouched === "number" ? details.filesTouched : 0;
-	const filesSearched = typeof details?.filesSearched === "number" ? details.filesSearched : 0;
+	const totalReplacements = asNumber(details?.totalReplacements) ?? 0;
+	const filesTouched = asNumber(details?.filesTouched) ?? 0;
+	const filesSearched = asNumber(details?.filesSearched) ?? 0;
 	const limitReached = details?.limitReached === true;
 	const staged = details?.applied === false;
-	const scope = typeof details?.scopePath === "string" && details.scopePath ? details.scopePath : argPaths.join(", ");
+	const scope = asString(details?.scopePath) || argPaths.join(", ");
 	const parseErrorCount = Array.isArray(details?.parseErrors) ? details.parseErrors.length : 0;
-	const displayContent = typeof details?.displayContent === "string" ? details.displayContent : "";
+	const displayContent = asString(details?.displayContent) ?? "";
 
-	const hasDetails = details != null;
-	const zeroResult = hasDetails && totalReplacements === 0;
-	// displayContent carries the user-facing tree; fall back to the plain text
-	// (model format) when it is absent. Zero-replacement results have no change
-	// tree — their text is just "No replacements made" + parse issues — and error
-	// results render their message in the error block below, not as pseudo-changes.
+	const settled = details != null && !isPartial && !isError;
+	const zeroResult = details != null && totalReplacements === 0;
 	const groups = isError || zeroResult ? [] : parseChangeGroups(displayContent || text);
 
 	return (
 		<div className="flex flex-col gap-1.5">
-			{/* Header: pattern preview + rewrite/proposed badges */}
-			<div className="flex items-center gap-1.5 font-mono text-omp-sm">
-				<FileCode2 className="size-(--sc-icon-sm) shrink-0 text-[var(--sc-md-code)]" />
-				<span className="min-w-0 flex-1 truncate text-[var(--sc-text)]" title={fullPattern || undefined}>
+			<ToolHeader>
+				<FileCode2 className="size-(--sc-icon-sm) shrink-0 text-(--sc-md-code)" />
+				<span className="min-w-0 flex-1 truncate text-(--sc-text)" title={fullPattern || undefined}>
 					{pattern || t("tools.astedit.fallback")}
 				</span>
 				{ops.length > 1 && <Badge>{t("tools.astedit.rewrites", { count: ops.length })}</Badge>}
 				{staged && !isPartial && !isError && totalReplacements > 0 && (
 					<Badge variant="warning">{t("tools.astedit.proposed")}</Badge>
 				)}
-			</div>
+			</ToolHeader>
 
-			{/* Meta chips: counts, scope, searched, limit (TUI status-line meta) */}
-			{hasDetails && !isPartial && !isError && (
-				<div className="flex flex-wrap items-center gap-1">
-					<Badge>
-						{t("tools.astedit.replacements", {
-							count: totalReplacements,
-						})}
-					</Badge>
+			{settled && (
+				<AstMetaBadges filesSearched={filesSearched} limitReached={limitReached} scope={scope}>
+					<Badge>{t("tools.astedit.replacements", { count: totalReplacements })}</Badge>
 					{totalReplacements > 0 && <Badge>{t("tools.astedit.files", { count: filesTouched })}</Badge>}
-					{scope && (
-						<span title={scope} className="min-w-0">
-							<Badge className="max-w-64 truncate">{t("tools.astedit.scope", { path: scope })}</Badge>
-						</span>
-					)}
-					{filesSearched > 0 && <Badge>{t("tools.astedit.searched", { count: filesSearched })}</Badge>}
-					{limitReached && <Badge variant="warning">{t("tools.astedit.limitChip")}</Badge>}
-				</div>
+				</AstMetaBadges>
 			)}
 
-			{/* Per-file change groups: styled old (-) → new (+) lines */}
 			{groups.length > 0 && (
 				<div className="flex max-h-72 flex-col gap-1.5 overflow-y-auto">
 					{groups.map((group, gi) => (
-						<div
-							key={gi}
-							className="rounded bg-[var(--sc-surface-elevated)] py-1 font-mono text-omp-sm leading-[1.45]"
-						>
+						<ToolSurface className="px-0 leading-[1.45]" key={gi}>
 							{group.rows.map((row, ri) => {
 								if (row.type === "header") {
 									return (
@@ -191,8 +191,8 @@ export function AstEditRenderer({ args, result, isError, isPartial, partialResul
 											className={cx(
 												"truncate px-2",
 												row.text.endsWith("/") || row.depth === 1
-													? "text-[var(--sc-accent)]"
-													: "text-[var(--sc-text-subtle)]",
+													? "text-(--sc-accent)"
+													: "text-(--sc-text-subtle)",
 											)}
 										>
 											{row.text}
@@ -201,7 +201,7 @@ export function AstEditRenderer({ args, result, isError, isPartial, partialResul
 								}
 								if (row.type === "context") {
 									return (
-										<div key={ri} className="whitespace-pre-wrap px-2 text-[var(--sc-tool-output)]">
+										<div key={ri} className="whitespace-pre-wrap px-2 text-(--sc-tool-output)">
 											{row.content}
 										</div>
 									);
@@ -213,8 +213,8 @@ export function AstEditRenderer({ args, result, isError, isPartial, partialResul
 										className={cx(
 											"flex gap-2 px-2",
 											added
-												? "bg-[var(--sc-diff-added)]/10 text-[var(--sc-diff-added)]"
-												: "bg-[var(--sc-diff-removed)]/10 text-[var(--sc-diff-removed)]",
+												? "bg-(--sc-diff-added)/10 text-(--sc-diff-added)"
+												: "bg-(--sc-diff-removed)/10 text-(--sc-diff-removed)",
 										)}
 									>
 										<span className="w-8 shrink-0 select-none text-right tabular-nums opacity-60">
@@ -225,26 +225,21 @@ export function AstEditRenderer({ args, result, isError, isPartial, partialResul
 									</div>
 								);
 							})}
-						</div>
+						</ToolSurface>
 					))}
 				</div>
 			)}
 
-			{/* Limit-reached note (TUI body line) */}
 			{limitReached && !isPartial && !isError && (
-				<div className="text-omp-sm text-[var(--sc-warning)]">{t("tools.astedit.limitReached")}</div>
+				<div className="text-omp-sm text-(--sc-warning)">{t("tools.astedit.limitReached")}</div>
 			)}
 
-			{/* Parse issues: count label + capped bullet list + overflow note */}
 			{!isPartial && !isError && <ParseIssues details={details} />}
 
-			{/* States */}
-			{isPartial && (
-				<div className="text-omp-sm italic text-[var(--sc-text-subtle)]">{t("tools.astedit.editing")}</div>
-			)}
+			{isPartial && <ToolMutedNote>{t("tools.astedit.editing")}</ToolMutedNote>}
 			{isError && <ToolTextPreview text={text || t("tools.astedit.failed")} isError />}
-			{!isPartial && !isError && zeroResult && parseErrorCount === 0 && (
-				<div className="text-omp-sm italic text-[var(--sc-text-subtle)]">{t("tools.astedit.noReplacements")}</div>
+			{settled && zeroResult && parseErrorCount === 0 && (
+				<ToolMutedNote>{t("tools.astedit.noReplacements")}</ToolMutedNote>
 			)}
 		</div>
 	);
