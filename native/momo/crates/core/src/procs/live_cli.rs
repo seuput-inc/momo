@@ -60,6 +60,17 @@ pub(crate) fn of_lane(lane: &str) -> Vec<u32> {
     pids
 }
 
+/// Distinct local lanes currently holding a running provider CLI child process.
+pub(crate) fn live_lane_count() -> usize {
+    let lanes: std::collections::HashSet<String> = LIVE
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .values()
+        .map(|(owner, _)| owner.clone())
+        .collect();
+    lanes.len()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

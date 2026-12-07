@@ -1933,9 +1933,20 @@ impl Ctx {
         let mut list = Vec::new();
         let facts = self.facts(&tabs).await?;
         for tab in &tabs {
-            let Some((quiet, label, backend, resume_handle, session_path)) = self.with(|pool| {
+            let Some((
+                quiet,
+                agent_owned,
+                worker_done,
+                label,
+                backend,
+                resume_handle,
+                session_path,
+            )) = self.with(|pool| {
                 let entry = pool.entry(tab)?;
-                let quiet = pool.is_quiet(tab, &facts[tab.as_str()]);
+                let tab_facts = &facts[tab.as_str()];
+                let quiet = pool.is_quiet(tab, tab_facts);
+                let agent_owned = Pool::is_worker(entry);
+                let worker_done = agent_owned && pool.is_worker_done(tab, tab_facts);
                 let label = entry
                     .title
                     .clone()
@@ -1951,12 +1962,15 @@ impl Ctx {
                     .unwrap_or_else(|| entry.tab_id.clone());
                 Some((
                     quiet,
+                    agent_owned,
+                    worker_done,
                     label,
                     entry.backend,
                     entry.resume_handle.clone(),
                     entry.session_file.clone(),
                 ))
-            }) else {
+            })
+            else {
                 continue;
             };
             let mut item = Map::new();
@@ -1986,6 +2000,10 @@ impl Ctx {
             }
             item.insert("label".into(), Value::from(label));
             item.insert("quiet".into(), Value::from(quiet));
+            if agent_owned {
+                item.insert("agentOwned".into(), Value::from(true));
+                item.insert("workerDone".into(), Value::from(worker_done));
+            }
             // Which backend runs it and whether that backend can sleep and wake (`AgentAdapter::hibernate`): the
             // hibernation engine reads them so a Direct API tab (no process) can sleep and a generic terminal never
             // tries. No backend recorded is omp.
