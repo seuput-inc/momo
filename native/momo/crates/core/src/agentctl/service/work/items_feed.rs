@@ -333,13 +333,29 @@ fn decorate(
     now: f64,
     detail: bool,
 ) -> f64 {
+    let mut live = false;
+    let mut any_session_done = false;
     let (stale, limit) = read_facts(state, item, bot, |index, status| {
         if detail {
             row["links"][index]["state"] = json!(status);
         } else if matches!(status, "working" | "waiting") {
+            live = true;
             row["live"] = Value::Bool(true);
+        } else if status == "done" {
+            any_session_done = true;
         }
     });
+    if !detail
+        && item.status == "working"
+        && !live
+        && any_session_done
+        && item
+            .events
+            .iter()
+            .any(|event| event.kind == "worker" && event.state.as_deref() == Some("done"))
+    {
+        row["workerDone"] = Value::Bool(true);
+    }
     if detail && let Some(fields) = row.as_object_mut() {
         fields.remove("stale");
         fields.remove("limitUntil");

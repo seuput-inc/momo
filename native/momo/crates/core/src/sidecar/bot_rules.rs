@@ -398,6 +398,11 @@ mod tests {
             "inspect the worker's diff directly",
             "cross-review with a `review` worker",
             "momo_merge",
+            "Multi-step roadmap pre-registration",
+            "status: \"planned\", linking dependencies with `after`",
+            "Immediate board sync on worker done",
+            "call `momo_item done` in that same turn",
+            "Unmerged worktrees/branches with unmerged commits are protected and NOT deleted while unmerged",
         ] {
             assert!(text.contains(required), "missing rule: {required}");
         }

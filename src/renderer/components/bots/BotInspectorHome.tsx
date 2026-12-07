@@ -55,7 +55,7 @@ import { Button, EmptyState, IconButton, LinkButton, ListRow, PanelSection, Stat
 import { automationName, botAutomations, useSchedulesOf } from "./bot-automations";
 import { botPageKey, openBotFile } from "./bot-page";
 import { ItemInspector } from "./items/ItemInspector";
-import { ItemStatusIcon, itemLive } from "./items/ItemStatusIcon";
+import { ItemStatusIcon, itemLive, itemWorkerDone } from "./items/ItemStatusIcon";
 import { isClosed, questionLine } from "./items/item-model";
 import { itemPlace, panelItemsOwner, parseItemPlace } from "./items/item-place";
 import { openItem, sendComment, useItemsUi } from "./items/item-store";
@@ -500,9 +500,15 @@ export function BotInspectorHome({ bot, sheet = false }: { bot: Bot; sheet?: boo
 						<ListRow
 							leading={<ItemStatusIcon live={itemLive(item)} status={item.status} />}
 							meta={
-								<span className="text-sc-xs text-(--sc-text-subtle)">
-									{t(`bots.items.status.${item.status}`)}
-								</span>
+								itemWorkerDone(item) ? (
+									<span className="text-sc-xs text-(--sc-success)" data-bot-item-worker-done>
+										{t("bots.items.status.workerDone")}
+									</span>
+								) : (
+									<span className="text-sc-xs text-(--sc-text-subtle)">
+										{t(`bots.items.status.${item.status}`)}
+									</span>
+								)
 							}
 							onClick={() => openItem(owner, itemPlace(bot.id, bot.device, item.id))}
 							rowProps={{ "data-inspector-open-item": item.id }}
