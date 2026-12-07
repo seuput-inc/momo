@@ -354,7 +354,7 @@ fn build_catalog_index() -> CatalogIndex {
         }
     }]);
     let description = [
-        "Show the person a small UI inline in the Momo chat, drawn with Momo's own controls on their computer and phone (A2UI v1.0): a form to fill in, a confirmation with details, a choice that needs context, or a chart.",
+        "Show the person a small UI inline in the Momo chat, drawn with Momo's own controls on their computer and phone (A2UI v1.0): a form to fill in, a confirmation with details, a choice that needs context, a chart, a table or key figures.",
         r#"messages: A2UI v1.0 messages, each {"version":"1.0", <one of createSurface | updateComponents | updateDataModel | deleteSurface>}. A surface is a flat list of components; exactly one has id "root"; containers name children by id (ids: letters, digits, _). Bind values with {"@path":"/json/pointer"}; inputs write to the surface's data model."#,
         r#"A Button whose action is {"event":{"name","context":{...}}} makes this call wait until the person presses it; the result is that action with its context resolved (sendDataModel: true on createSurface adds the whole data model). Without such a button the call returns at once."#,
         "Surface ids are unique in the session. Change a surface only in the turn that created it; later, create a new one. Never ask for a password or other secret here: answers are kept in the session.",
@@ -1025,6 +1025,39 @@ fn check_components(
                     &p,
                     "Chart.series must be an array of 1 to 8 series.".to_owned(),
                 ),
+            }
+        }
+        // Security §4: Table caps (1..=12 columns; at most 200 literal rows, or a data binding).
+        if kind == "Table" {
+            if let Some(columns) = comp.get("columns")
+                && !columns
+                    .as_array()
+                    .is_some_and(|arr| (1..=12).contains(&arr.len()))
+            {
+                let mut p = comp_path.clone();
+                p.push("columns".to_owned());
+                local(
+                    &p,
+                    "Table.columns must be an array of 1 to 12 columns.".to_owned(),
+                );
+            }
+            if let Some(rows) = comp.get("rows") {
+                let ok = match rows {
+                    Value::Array(arr) => arr.len() <= 200 && arr.iter().all(Value::is_object),
+                    Value::Object(map) => {
+                        map.len() == 1 && map.get("@path").is_some_and(Value::is_string)
+                    }
+                    _ => false,
+                };
+                if !ok {
+                    let mut p = comp_path.clone();
+                    p.push("rows".to_owned());
+                    local(
+                        &p,
+                        r#"Table.rows must be an array of at most 200 row objects or {"@path": ...}."#
+                            .to_owned(),
+                    );
+                }
             }
         }
         // Button action shape.
@@ -1754,6 +1787,17 @@ mod tests {
         assert_eq!(schema.name, "momo_a2ui");
         assert!(schema.description.contains("Text("));
         assert!(schema.description.contains("Chart("));
+        for name in [
+            "Badge(",
+            "Progress(",
+            "Stat(",
+            "Table(",
+            "Code(",
+            "Callout(",
+        ] {
+            assert!(schema.description.contains(name), "missing {name}");
+        }
+        assert_eq!(CATALOG.component_names.len(), 23);
         assert!(schema.description.contains("ChoicePicker("));
         assert!(!schema.description.contains("Video("));
         assert!(!schema.description.contains("AudioPlayer("));
@@ -1798,6 +1842,67 @@ mod tests {
         assert!(interactive.errors.is_empty(), "{:?}", interactive.errors);
         assert_eq!(interactive.touched, vec!["s2"]);
         assert!(interactive.interactive);
+    }
+
+    #[test]
+    fn validates_system_display_components() {
+        let surface = |components: Value| json!([{ "version": "1.0", "createSurface": { "surfaceId": "sys", "components": components } }]);
+        let all = surface(json!([
+            { "id": "root", "component": "Column", "children": ["b", "p", "s", "t", "c", "n"] },
+            { "id": "b", "component": "Badge", "label": "Shipped", "tone": "success" },
+            { "id": "p", "component": "Progress", "value": 64, "label": "Tests", "tone": "accent" },
+            { "id": "s", "component": "Stat", "label": "Builds", "value": "1,204", "delta": "+12%", "tone": "success" },
+            {
+                "id": "t",
+                "component": "Table",
+                "columns": [{ "key": "name", "label": "Name" }, { "key": "ms", "label": "ms", "align": "end" }],
+                "rows": [{ "name": "boot", "ms": 412 }],
+                "compact": true
+            },
+            { "id": "c", "component": "Code", "code": "bun run build", "language": "bash", "copyable": false },
+            { "id": "n", "component": "Callout", "tone": "tip", "title": "Tip", "body": "Run it twice." }
+        ]));
+        let result = check_a2ui_call(Some(&all), &[]);
+        assert!(result.errors.is_empty(), "{:?}", result.errors);
+        assert!(!result.interactive);
+
+        let bound = surface(json!([{
+            "id": "root", "component": "Table",
+            "columns": [{ "key": "a", "label": "A" }], "rows": { "@path": "/rows" }
+        }]));
+        assert!(check_a2ui_call(Some(&bound), &[]).errors.is_empty());
+
+        let bad_tone =
+            surface(json!([{ "id": "root", "component": "Badge", "label": "x", "tone": "pink" }]));
+        let errors = check_a2ui_call(Some(&bad_tone), &[]).errors;
+        assert_eq!(
+            errors[0].path,
+            "/messages/0/createSurface/components/0/tone"
+        );
+
+        let no_body = surface(json!([{ "id": "root", "component": "Callout", "tone": "info" }]));
+        let errors = check_a2ui_call(Some(&no_body), &[]).errors;
+        assert!(
+            errors[0]
+                .message
+                .contains(r#"Callout requires property "body""#)
+        );
+
+        let columns: Vec<Value> = (0..13)
+            .map(|i| json!({ "key": format!("k{i}"), "label": "x" }))
+            .collect();
+        let wide = surface(
+            json!([{ "id": "root", "component": "Table", "columns": columns, "rows": [] }]),
+        );
+        let errors = check_a2ui_call(Some(&wide), &[]).errors;
+        assert!(errors[0].message.contains("1 to 12 columns"));
+
+        let rows: Vec<Value> = (0..201).map(|i| json!({ "k": i })).collect();
+        let long = surface(json!([{
+            "id": "root", "component": "Table", "columns": [{ "key": "k", "label": "K" }], "rows": rows
+        }]));
+        let errors = check_a2ui_call(Some(&long), &[]).errors;
+        assert!(errors[0].message.contains("at most 200 row objects"));
     }
 
     #[test]
