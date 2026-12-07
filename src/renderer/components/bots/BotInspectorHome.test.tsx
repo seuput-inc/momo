@@ -212,6 +212,117 @@ describe("the side panel's bot Home", () => {
 		expect(primary.map(button => button.textContent)).toEqual(["Today"]);
 	});
 
+	it("orders items in progress, waiting, then done: every open one, the three latest done, the earlier ones folded into a list that scrolls in itself (#76)", async () => {
+		const stamp = (minute: number) => new Date(Date.parse(AT) + minute * 60_000).toISOString();
+		// More open items than any cut would keep, given out of order; 58 done over two archive pages, canceled between.
+		const opened = Array.from({ length: 12 }, (_, i) =>
+			item(`open-${i}`, 100 + i, { status: (["waiting", "working", "planned"] as const)[i % 3] }),
+		);
+		const closed = Array.from({ length: 64 }, (_, i) =>
+			item(`closed-${i}`, 200 + i, {
+				status: i % 11 === 10 ? "canceled" : "done",
+				closedAt: stamp(i),
+				updatedAt: stamp(i),
+			}),
+		);
+		const items = [asking, ...opened, ...closed];
+		window.omp.bots.itemsV2 = async (_device, request) =>
+			projectLegacyItemsV2(request, { version: "fixture.1", state: { bots: [bot], items } });
+		ensureBots();
+		await act(async () =>
+			root.render(
+				<I18nProvider>
+					<BotInspectorHome bot={bot} />
+				</I18nProvider>,
+			),
+		);
+		await act(async () => new Promise(resolve => setTimeout(resolve, 0)));
+		const doc = globalThis.document;
+		const ids = (selector: string, attribute: string) =>
+			[...doc.querySelectorAll(selector)].map(row => row.getAttribute(attribute));
+
+		// In progress first, then the waiting ones (planned, waiting) as the feed gives them; none is cut.
+		const working = opened.filter(row => row.status === "working").map(row => row.id);
+		const waiting = opened.filter(row => row.status !== "working").map(row => row.id);
+		expect(ids("[data-inspector-open-item]", "data-inspector-open-item")).toEqual([...working, ...waiting]);
+		expect(working).toHaveLength(4);
+		expect(waiting).toHaveLength(8);
+		// The question stays under Needs you, never among them.
+		expect(doc.querySelector('[data-inspector-open-item="ask-3"]')).toBeNull();
+
+		// Under them the three latest done; a canceled one (closed-54, closed-43, …) is never listed.
+		const done = closed.filter(row => row.status === "done").reverse();
+		expect(done).toHaveLength(59);
+		expect(ids("[data-inspector-done-item]", "data-inspector-done-item")).toEqual(
+			done.slice(0, 3).map(row => row.id),
+		);
+		const section = doc.querySelector('[data-panel-section="items"]');
+		const marks = [...(section?.querySelectorAll("[data-inspector-open-item], [data-inspector-done-item]") ?? [])];
+		expect(marks.map(row => row.hasAttribute("data-inspector-done-item"))).toEqual([
+			...Array.from({ length: 12 }, () => false),
+			true,
+			true,
+			true,
+		]);
+		expect(doc.querySelector("[data-inspector-done]")?.textContent).toBe("Done 59");
+		// A done row says so by its mark alone: no status word, no line through its title.
+		const row = doc.querySelector("[data-inspector-done-item]");
+		expect(row?.textContent).toBe(`#${done[0].number} ${done[0].title}`);
+		expect(row?.innerHTML).not.toContain("line-through");
+
+		// The earlier ones wait behind one line.
+		const more = doc.querySelector("[data-inspector-done-more]");
+		expect(more?.textContent).toBe("56 earlier done");
+		expect(more?.getAttribute("aria-expanded")).toBe("false");
+		expect(doc.querySelector("[data-inspector-done-earlier]")).toBeNull();
+
+		// Opened, they scroll inside their own list (a height limit and its own vertical scroll), newest first.
+		await click("[data-inspector-done-more]");
+		const earlier = doc.querySelector("[data-inspector-done-earlier]");
+		expect(earlier?.getAttribute("class")).toMatch(/(^| )max-h-\S+/);
+		expect(earlier?.getAttribute("class")).toMatch(/(^| )overflow-y-auto( |$)/);
+		expect(ids("[data-inspector-done-earlier] [data-inspector-done-item]", "data-inspector-done-item")).toEqual(
+			done.slice(3).map(row => row.id),
+		);
+		expect(doc.querySelectorAll("[data-inspector-done-items] [data-inspector-done-item]")).toHaveLength(3);
+		expect(doc.querySelector("[data-inspector-done-more]")?.getAttribute("aria-expanded")).toBe("true");
+		expect(doc.querySelector("[data-inspector-done-more]")?.textContent).toBe("Hide earlier done");
+
+		// Folded again by the same line.
+		await click("[data-inspector-done-more]");
+		expect(doc.querySelector("[data-inspector-done-earlier]")).toBeNull();
+		expect(doc.querySelectorAll("[data-inspector-done-item]")).toHaveLength(3);
+
+		// A done row opens its item in place, like an open one.
+		await click(`[data-inspector-done-item="${done[1].id}"] button`);
+		expect(useItemsUi.getState().open[panelItemsOwner(bot)]).toBe(itemPlace(bot.id, undefined, done[1].id));
+	});
+
+	it("shows no fold while three done items or fewer exist, and lists them in the phone's sheet too", async () => {
+		const stamp = (minute: number) => new Date(Date.parse(AT) + minute * 60_000).toISOString();
+		const done = [0, 1, 2].map(i =>
+			item(`d-${i}`, 10 + i, { status: "done", closedAt: stamp(i), updatedAt: stamp(i) }),
+		);
+		useBotsStore.setState({ state: { bots: [bot], items: [...done, item("p", 4, { status: "planned" }), working] } });
+		await act(async () =>
+			root.render(
+				<I18nProvider>
+					<BotInspectorHome bot={bot} sheet />
+				</I18nProvider>,
+			),
+		);
+		const doc = globalThis.document;
+		expect(
+			doc.querySelector('[data-sheet-fold][data-panel-section="items"] [data-inspector-done]')?.textContent,
+		).toBe("2 · Done 3");
+		await click('[data-panel-section="items"] button');
+		const rows = [...doc.querySelectorAll("[data-inspector-open-item], [data-inspector-done-item]")];
+		expect(
+			rows.map(row => row.getAttribute("data-inspector-open-item") ?? row.getAttribute("data-inspector-done-item")),
+		).toEqual(["work-2", "p", "d-2", "d-1", "d-0"]);
+		expect(doc.querySelector("[data-inspector-done-more]")).toBeNull();
+	});
+
 	it("lists the bot's questions under Needs you, opens one in place with its quick replies, and answers through the core", async () => {
 		await act(async () =>
 			root.render(
