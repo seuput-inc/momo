@@ -51,12 +51,21 @@ export function lineBreakOf(text: string): "\n" | "\r\n" | null {
 /** Quiet time after the last keystroke before autosave writes the draft. */
 export const AUTOSAVE_DELAY_MS = 1000;
 
+export type ReadOnlyReason = "tooLarge" | "binary" | "encoding" | "lineEndings" | "unverified";
+
 export type FileEditorView =
 	| { status: "loading" }
-	/** `cause` is the failed result or the thrown error. */
 	| { status: "error"; cause: unknown }
-	| { status: "readOnly"; reason: "tooLarge" | "binary" | "encoding" | "lineEndings" | "unverified" }
+	| { status: "readOnly"; reason: ReadOnlyReason }
 	| { status: "ready" };
+
+function readOnlyReason(read: IpcFsReadResult): ReadOnlyReason | null {
+	if (read.binary) return "binary";
+	if (read.truncated) return "tooLarge";
+	if (read.lossy) return "encoding";
+	if (typeof read.version !== "string") return "unverified";
+	return lineBreakOf(read.content) === null ? "lineEndings" : null;
+}
 
 /** A draft the disk does not hold, kept beyond the page, and the version of the file it was typed on. */
 export interface KeptDraft {
@@ -67,7 +76,6 @@ export interface KeptDraft {
 /** Where one file's kept draft lives (the page's storage, `kept-drafts.ts`). */
 export interface KeptDraftStore {
 	read(): KeptDraft | null;
-	/** False when it could not be kept (the storage is full or refused). */
 	write(kept: KeptDraft): boolean;
 	clear(): void;
 }
@@ -76,18 +84,10 @@ export interface FileEditorSavesDeps {
 	stat(): Promise<IpcFsStatResult>;
 	read(): Promise<IpcFsReadResult>;
 	write(content: string, expected: { mtimeMs: number; version: string }, force: boolean): Promise<IpcFsMutateResult>;
-	/** Anything shown changed: view, draft, saving, conflict. */
 	changed(): void;
-	/** The write landed: its modification time and byte size. */
 	saved(mtimeMs: number, size: number): void;
-	/** A write failed for a reason other than `changed_on_disk`. */
 	failed(cause: unknown): void;
-	/**
-	 * The editor closed with a draft no save could write (a conflict, a failure): offer it to the person. `kept`: it
-	 * is also in the page's storage and comes back when the file is opened again.
-	 */
 	unsaved?(draft: string, kept: boolean): void;
-	/** Keeps a draft the disk does not hold beyond the page (B2); none keeps it in memory only. */
 	kept?: KeptDraftStore;
 	setTimer?: (run: () => void, ms: number) => unknown;
 	clearTimer?: (timer: unknown) => void;
@@ -96,39 +96,25 @@ export interface FileEditorSavesDeps {
 export class FileEditorSaves {
 	readonly #deps: FileEditorSavesDeps;
 	#view: FileEditorView = { status: "loading" };
-	/** The text on disk as of `#mtimeMs`, as far as this editor knows. */
 	#saved = "";
 	#mtimeMs = 0;
-	/**
-	 * SHA-256 of `#saved` as the core reported it (of the text a kept draft was typed on, when it comes back over another
-	 * version as the conflict); the editor takes no typing without it (B1).
-	 */
+	/** SHA-256 of `#saved` (or of the kept draft's base on conflict); the editor takes no typing without it (B1). */
 	#version: string | undefined = undefined;
-	/** The draft is in `deps.kept` (this editor wrote it there or brought it back from there). */
 	#kept = false;
 	#draft = "";
-	/** Counts the person's edits; a reload or a save compares it to see whether typing happened meanwhile. */
 	#edits = 0;
-	/** Bumped when the editor's document is replaced (a load): the text field remounts with it. */
 	#generation = 0;
 	#loads = 0;
 	#saving = false;
-	/** A save asked for while one was in flight runs when it ends. */
 	#again = false;
-	/** A disk change seen while a save was in flight is checked once the save's time is known. */
 	#recheck = false;
 	#conflict = false;
-	/** The last write failed; autosave waits for the next edit. */
 	#failed = false;
-	/** Something asks the person whether to drop the edits: autosave must not save them under that question. */
 	#held = false;
 	#timer: unknown = null;
 	#disposed = false;
-	/** Closed with `flush`: saves still write the draft, nothing more is shown. */
 	#closing = false;
-	/** The conflict's Reload is reading the disk: the editor takes no typing until it is in. */
 	#reloading = false;
-	/** The line break the loaded file uses; the text field writes its edits with it. */
 	#lineBreak: "\n" | "\r\n" = "\n";
 
 	constructor(deps: FileEditorSavesDeps) {
@@ -150,7 +136,6 @@ export class FileEditorSaves {
 	get conflict(): boolean {
 		return this.#conflict;
 	}
-	/** The conflict's Reload is reading: the text field is read-only meanwhile. */
 	get reloading(): boolean {
 		return this.#reloading;
 	}
@@ -179,10 +164,8 @@ export class FileEditorSaves {
 		}
 		this.#cancelTimer();
 		const current = () => !this.#disposed && !this.#closing && load === this.#loads;
-		const typedSince = () => this.#edits !== edits;
-		/** A read that did not give a text: a shown editor the person typed into since stays as it is. */
 		const unread = (view: FileEditorView, cause: unknown) => {
-			if (shown && (mode === "discard" || (mode === "disk" && typedSince()))) {
+			if (shown && (mode === "discard" || (mode === "disk" && this.#edits !== edits))) {
 				this.#deps.failed(cause);
 				return this.#show(this.#view);
 			}
@@ -196,13 +179,9 @@ export class FileEditorSaves {
 			const read = await this.#deps.read();
 			if (!current()) return;
 			if (!read.ok) return unread({ status: "error", cause: read }, read);
-			if (read.binary) return unread({ status: "readOnly", reason: "binary" }, read);
-			if (read.truncated) return unread({ status: "readOnly", reason: "tooLarge" }, read);
-			if (read.lossy) return unread({ status: "readOnly", reason: "encoding" }, read);
-			if (typeof read.version !== "string") return unread({ status: "readOnly", reason: "unverified" }, read);
-			const lineBreak = lineBreakOf(read.content);
-			if (lineBreak === null) return unread({ status: "readOnly", reason: "lineEndings" }, read);
-			if (mode === "disk" && typedSince() && this.#draft !== this.#saved) {
+			const reason = readOnlyReason(read);
+			if (reason) return unread({ status: "readOnly", reason }, read);
+			if (mode === "disk" && this.#edits !== edits && this.#draft !== this.#saved) {
 				this.#conflict = true;
 				return this.#show(this.#view);
 			}
@@ -212,9 +191,9 @@ export class FileEditorSaves {
 			this.#conflict = false;
 			this.#failed = false;
 			this.#draft = read.content;
-			this.#lineBreak = lineBreak;
+			this.#lineBreak = lineBreakOf(read.content) ?? "\n";
 			// The first text this editor shows: a draft an earlier page kept for the file comes back over it.
-			if (!shown) this.#restore(read.content, read.version);
+			if (!shown) this.#restore(read.content, read.version as string);
 			this.#generation++;
 			this.#show({ status: "ready" });
 		} catch (cause) {
@@ -228,7 +207,6 @@ export class FileEditorSaves {
 		}
 	}
 
-	/** The person changed the text. */
 	edit(text: string): void {
 		if (this.#reloading || this.#draft === text) return;
 		this.#draft = text;
@@ -277,14 +255,10 @@ export class FileEditorSaves {
 				this.#failed = false;
 				this.#deps.saved(result.mtimeMs, new TextEncoder().encode(content).byteLength);
 			} else if (result.code === "changed_on_disk") this.#conflict = true;
-			else {
-				this.#failed = true;
-				this.#deps.failed(result);
-			}
+			else this.#fail(result);
 		} catch (cause) {
 			if (this.#disposed) return;
-			this.#failed = true;
-			this.#deps.failed(cause);
+			this.#fail(cause);
 		} finally {
 			this.#saving = false;
 		}
@@ -294,9 +268,7 @@ export class FileEditorSaves {
 		if (this.#closing) {
 			// Closed while this write was on its way: what is still unsaved (typed meanwhile, or an undo back to the
 			// text on disk before) is written now; a draft no save can write is offered to the person.
-			if (this.#draft === this.#saved) return;
-			if (this.#conflict || this.#failed) this.#deps.unsaved?.(this.#draft, this.#kept);
-			else await this.save();
+			await this.#flushClosing();
 			return;
 		}
 		if (this.#recheck) {
@@ -351,14 +323,22 @@ export class FileEditorSaves {
 		this.#closing = true;
 		// The page may go before any save below lands (a reload, a quit): the draft is kept first.
 		this.#keep();
-		if (this.#saving || this.#draft === this.#saved) return;
-		if (this.#conflict || this.#failed) this.#deps.unsaved?.(this.#draft, this.#kept);
-		else void this.save();
+		if (!this.#saving) void this.#flushClosing();
 	}
 
-	/** The editor goes without its draft (tests, and the person's Discard). */
 	dispose(): void {
 		this.close({ flush: false });
+	}
+
+	#fail(cause: unknown): void {
+		this.#failed = true;
+		this.#deps.failed(cause);
+	}
+
+	#flushClosing(): Promise<void> | undefined {
+		if (this.#draft === this.#saved) return;
+		if (this.#conflict || this.#failed) this.#deps.unsaved?.(this.#draft, this.#kept);
+		else return this.save();
 	}
 
 	/** A draft an earlier page kept for this file, over the text just read (`content`, of `version`). */

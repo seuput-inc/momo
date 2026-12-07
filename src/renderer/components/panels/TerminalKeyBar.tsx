@@ -11,18 +11,21 @@ import {
 } from "../../lib/terminal-keys";
 import { Button } from "../common";
 
-/** How long an arrow is held before it repeats, and the gap between repeats. */
 const REPEAT_DELAY_MS = 400;
 const REPEAT_MS = 100;
-
-/** A held modifier reads as pressed beside its neighbours. */
 const KEY = "min-w-(--sc-control-md) aria-pressed:bg-(--sc-selected)";
 
+function storage(): Storage | undefined {
+	try {
+		return window.localStorage;
+	} catch {
+		return undefined;
+	}
+}
+
 /**
- * The keys a soft keyboard lacks, above it (design §7.2): text size on the left, then a row that scrolls sideways.
- * A key goes out on pointer down (no wait for the click) and never takes focus from the terminal, so the soft
- * keyboard stays up; a held arrow repeats. Ctrl and Alt are sticky toggles the panel applies to the next key. The keys
- * this device presses most come first, ordered once when the bar opens.
+ * Touch key bar above the soft keyboard (design §7.2): font-scale controls and a horizontally scrolling key row.
+ * Keys fire on pointer-down without stealing focus; held arrows repeat; Ctrl/Alt are sticky modifiers.
  */
 export function TerminalKeyBar({
 	held,
@@ -37,7 +40,6 @@ export function TerminalKeyBar({
 	disabled: boolean;
 	onModifier: (modifier: "ctrl" | "alt") => void;
 	onKey: (key: TerminalKey) => void;
-	/** `smaller` / `larger` step the scale; `reset` returns to 100 %. */
 	onFontScale: (change: "smaller" | "larger" | "reset") => void;
 }) {
 	const t = useT();
@@ -49,6 +51,7 @@ export function TerminalKeyBar({
 		repeating.current = {};
 	}, []);
 	useEffect(() => stop, [stop]);
+
 	const press = (key: TerminalKey) => {
 		noteKeyUse(storage(), key.id);
 		if (key.modifier) {
@@ -62,6 +65,18 @@ export function TerminalKeyBar({
 			repeating.current.interval = window.setInterval(() => onKey(key), REPEAT_MS);
 		}, REPEAT_DELAY_MS);
 	};
+
+	const fontButtons = [
+		{ id: "smaller", label: t("panel.terminal.fontSmaller"), text: "A−", disabled: fontScale <= FONT_SCALE_MIN },
+		{
+			id: "reset",
+			label: t("panel.terminal.fontScale", { percent: fontScale }),
+			text: `${fontScale}%`,
+			cls: "tabular-nums",
+		},
+		{ id: "larger", label: t("panel.terminal.fontLarger"), text: "A+", disabled: fontScale >= FONT_SCALE_MAX },
+	] as const;
+
 	return (
 		<div
 			className="flex min-w-0 shrink-0 items-center gap-1 border-t border-(--sc-line) bg-(--sc-surface-sidebar) px-2"
@@ -70,37 +85,20 @@ export function TerminalKeyBar({
 			data-terminal-keybar
 		>
 			<div data-terminal-keys className="flex shrink-0 items-center gap-1">
-				<Button
-					aria-label={t("panel.terminal.fontSmaller")}
-					className={KEY}
-					variant="secondary"
-					data-terminal-font="smaller"
-					disabled={fontScale <= FONT_SCALE_MIN}
-					onClick={() => onFontScale("smaller")}
-				>
-					A−
-				</Button>
-				<Button
-					aria-label={t("panel.terminal.fontScale", { percent: fontScale })}
-					className={`${KEY} tabular-nums`}
-					variant="secondary"
-					data-terminal-font="reset"
-					onClick={() => onFontScale("reset")}
-				>
-					{fontScale}%
-				</Button>
-				<Button
-					aria-label={t("panel.terminal.fontLarger")}
-					className={KEY}
-					variant="secondary"
-					data-terminal-font="larger"
-					disabled={fontScale >= FONT_SCALE_MAX}
-					onClick={() => onFontScale("larger")}
-				>
-					A+
-				</Button>
+				{fontButtons.map(btn => (
+					<Button
+						key={btn.id}
+						aria-label={btn.label}
+						className={"cls" in btn ? `${KEY} ${btn.cls}` : KEY}
+						variant="secondary"
+						data-terminal-font={btn.id}
+						disabled={"disabled" in btn ? btn.disabled : undefined}
+						onClick={() => onFontScale(btn.id)}
+					>
+						{btn.text}
+					</Button>
+				))}
 			</div>
-			{/* The scroller clips its keys' hit areas to its own box: it takes the bar's padding, so a key's reach fills the bar. */}
 			<div
 				data-terminal-keys
 				className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto py-1 [scrollbar-width:none]"
@@ -115,7 +113,6 @@ export function TerminalKeyBar({
 						disabled={disabled}
 						key={key.id}
 						onClick={event => {
-							// A pointer press already sent the key; a click with no pointer (the keyboard) sends it here.
 							if (event.detail === 0) press(key);
 						}}
 						onKeyUp={stop}
@@ -134,12 +131,4 @@ export function TerminalKeyBar({
 			</div>
 		</div>
 	);
-}
-
-function storage(): Storage | undefined {
-	try {
-		return window.localStorage;
-	} catch {
-		return undefined;
-	}
 }
