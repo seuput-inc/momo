@@ -74,6 +74,7 @@ import {
 	type SessionTab,
 	settleTabExtensionUiRequests,
 	steppingFromTabId,
+	stripTabsOf,
 	tabChipLabel,
 	tabChipParts,
 	tabDisplayParts,
@@ -4514,5 +4515,102 @@ describe("a generated title on another backend's tab", () => {
 		status("t0", { title: null });
 		expect(shown("t0").chip).toBe("alpha");
 		expect(shown("t1").chip).toBe("Empty CSV export");
+	});
+});
+
+describe("background agent worker strip visibility", () => {
+	it("hides background agent workers from stripTabsOf until activated, focused, or split, while keeping normal and bot home tabs visible", async () => {
+		const home: IpcTabInfo = {
+			tabId: "bot-home",
+			cwd: "/bots/yuyu",
+			status: "ready",
+			kind: "chat",
+			botChatId: "yuyu",
+			active: true,
+			visible: true,
+		};
+		const userTab: IpcTabInfo = {
+			tabId: "user-1",
+			cwd: "/work/momo",
+			status: "ready",
+			kind: "agent",
+			active: false,
+			visible: false,
+		};
+		const bgWorker1: IpcTabInfo = {
+			tabId: "worker-1",
+			cwd: "/work/momo",
+			status: "running",
+			kind: "agent",
+			openedBy: "bot-home",
+			openedBySession: "/bots/yuyu/home.jsonl",
+			active: false,
+			visible: false,
+		};
+		const bgWorker2: IpcTabInfo = {
+			tabId: "worker-2",
+			cwd: "/work/momo",
+			status: "ready",
+			kind: "agent",
+			openedBySession: "/bots/yuyu/home.jsonl",
+			active: false,
+			visible: false,
+		};
+		omp.tabs.list.mockResolvedValueOnce([home, userTab, bgWorker1, bgWorker2]);
+		await useTabsStore.getState().reconcileTabs();
+
+		const stripIds = () => stripTabsOf(useTabsStore.getState()).map(tab => tab.id);
+		expect(stripIds()).toEqual(["bot-home", "user-1"]);
+
+		// Subsequent TAB_STATUS updates keep an unopened background worker hidden.
+		useTabsStore.getState().applyTabStatus({
+			tabId: "worker-1",
+			cwd: "/work/momo",
+			status: "ready",
+			kind: "agent",
+			openedBy: "bot-home",
+			openedBySession: "/bots/yuyu/home.jsonl",
+			title: "Phase 2",
+		});
+		expect(stripIds()).toEqual(["bot-home", "user-1"]);
+
+		// ⌘2 / ⌘9 (switchTabAt) navigate only visible strip tabs, skipping hidden workers.
+		await useTabsStore.getState().switchTabAt("last");
+		expect(useTabsStore.getState().activeTabId).toBe("user-1");
+		expect(stripIds()).toEqual(["bot-home", "user-1"]);
+
+		// Explicitly activating worker-1 reveals it in the strip and keeps it visible after switching away.
+		await useTabsStore.getState().switchTab("worker-1");
+		expect(stripIds()).toEqual(["bot-home", "user-1", "worker-1"]);
+		await useTabsStore.getState().switchTab("bot-home");
+		expect(stripIds()).toEqual(["bot-home", "user-1", "worker-1"]);
+
+		// Opening worker-2 via show: "split-right" (applyAgentView) reveals it too.
+		await useTabsStore.getState().applyAgentView({ tabId: "worker-2", how: "split-right" });
+		expect(stripIds()).toEqual(["bot-home", "user-1", "worker-1", "worker-2"]);
+		await useTabsStore.getState().unsplit("bot-home");
+		expect(stripIds()).toEqual(["bot-home", "user-1", "worker-1", "worker-2"]);
+	});
+
+	it("keeps hidden background workers untouched on closeTabsInScope and switches to a visible strip tab on closeTab", async () => {
+		useTabsStore.setState({
+			tabs: [
+				{ id: "t0", cwd: "/a", status: "ready", kind: "agent", unreadDone: false },
+				{ id: "w0", cwd: "/a", status: "ready", kind: "agent", openedBy: "t0", unreadDone: false },
+				{ id: "t1", cwd: "/b", status: "ready", kind: "agent", unreadDone: false },
+			],
+			activeTabId: "t1",
+			split: null,
+		});
+
+		// Closing active visible tab t1 switches to visible t0, not hidden background worker w0.
+		await useTabsStore.getState().closeTab("t1");
+		expect(useTabsStore.getState().activeTabId).toBe("t0");
+		expect(useTabsStore.getState().tabs.map(tab => tab.id)).toEqual(["t0", "w0"]);
+
+		// Close others on t0 does not close hidden background worker w0.
+		const kept = await closeTabsInScope("t0", "others");
+		expect(kept).toBe(0);
+		expect(useTabsStore.getState().tabs.map(tab => tab.id)).toEqual(["t0", "w0"]);
 	});
 });

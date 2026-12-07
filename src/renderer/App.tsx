@@ -89,6 +89,7 @@ import { useStarterGuideStore } from "./stores/starter-guide";
 import {
 	focusedPaneKey,
 	steppingFromTabId,
+	stripTabsOf,
 	useActiveTabKind,
 	useSessionTabs,
 	useTabsStore,
@@ -760,7 +761,7 @@ export function App({ desktopBar }: { desktopBar: ReactNode }) {
 						void state.focusPane(keys[(index + step + keys.length) % keys.length]!);
 						return;
 					}
-					const ids = state.tabs.map(tab => tab.id);
+					const ids = stripTabsOf(state).map(tab => tab.id);
 					if (ids.length < 2) return;
 					const from = steppingFromTabId(state);
 					const index = from ? ids.indexOf(from) : -1;

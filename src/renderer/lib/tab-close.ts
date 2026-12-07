@@ -15,7 +15,7 @@
 import { type CloseScope, closeScopeKeys } from "../../shared/split-layout";
 import { notesOf, notesOwner, useReviewNotesStore } from "../stores/review-notes";
 import { useSessionStore } from "../stores/session";
-import { type SessionTab, tabOwnsUnsavedEdits, useTabsStore } from "../stores/tabs";
+import { type SessionTab, stripTabsOf, tabOwnsUnsavedEdits, useTabsStore } from "../stores/tabs";
 import { toast } from "../stores/toast";
 import { useUiStore } from "../stores/ui";
 import { translate } from "./i18n";
@@ -140,7 +140,9 @@ export async function closeTabsInScope(keepId: string, scope: CloseScope): Promi
 	};
 	const named = new Set(
 		closeScopeKeys(
-			store.tabs.filter(tab => !tab.ghost).map(tab => tab.id),
+			stripTabsOf(store)
+				.filter(tab => !tab.ghost)
+				.map(tab => tab.id),
 			keepId,
 			scope,
 		),

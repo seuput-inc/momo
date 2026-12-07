@@ -201,10 +201,40 @@ export interface SessionTab {
 	/** How many windows besides the owner show this tab; absent when none does. Main's list is the authority. */
 	viewerCount?: number;
 	/**
+	 * An agent-opened background worker (`openedBy` / `openedBySession`) stays hidden from the desktop top tab strip
+	 * until the user explicitly opens/activates it (or it is focused/split via `show: "focus"` / `"split-*"`).
+	 */
+	stripVisible?: true;
+	/**
 	 * A tab of the last run, painted from the tab snapshot until `tabs.list` answers (lib/tab-snapshot.ts): its id is
 	 * the old one, nothing runs behind it. The list adopts it into the real tab of the same session or drops it.
 	 */
 	ghost?: true;
+}
+
+/** Whether `tab` was opened by another agent/session (`openedBy` or `openedBySession`). */
+export function isAgentOpenedTab(tab: Pick<SessionTab, "openedBy" | "openedBySession">): boolean {
+	return Boolean(tab.openedBy || tab.openedBySession);
+}
+
+/**
+ * Whether `tab` should be shown in the desktop top tab strip. Normal user tabs and bot home tabs are always shown;
+ * agent-opened background workers stay hidden until explicitly activated, focused, or split.
+ */
+export function isStripTab(
+	tab: Pick<SessionTab, "id" | "openedBy" | "openedBySession" | "stripVisible">,
+	state: Pick<TabsStore, "activeTabId" | "split">,
+): boolean {
+	if (!isAgentOpenedTab(tab)) return true;
+	if (tab.stripVisible) return true;
+	if (tab.id === state.activeTabId) return true;
+	if (state.split && splitTabIds(state.split).includes(tab.id)) return true;
+	return false;
+}
+
+/** Tabs currently shown in the desktop top tab strip, in strip order. */
+export function stripTabsOf(state: Pick<TabsStore, "tabs" | "activeTabId" | "split">): SessionTab[] {
+	return state.tabs.filter(tab => isStripTab(tab, state));
 }
 
 /** The tabs of the last run as ghosts, their first-frame state; null on a first start. */
@@ -298,12 +328,18 @@ function leaveTabView(get: () => TabsStore, id: string): Promise<void> | undefin
 				.map(leafKey),
 		);
 	if (id !== current.activeTabId) return undefined;
-	const open = new Set(current.tabs.filter(tab => !tab.ghost && tab.id !== id).map(tab => tab.id));
+	const stripOpen = new Set(
+		current.tabs.filter(tab => !tab.ghost && tab.id !== id && isStripTab(tab, current)).map(tab => tab.id),
+	);
+	const open =
+		stripOpen.size > 0
+			? stripOpen
+			: new Set(current.tabs.filter(tab => !tab.ghost && tab.id !== id).map(tab => tab.id));
 	const idx = current.tabs.findIndex(tab => tab.id === id);
 	const next =
 		useTabHistoryStore.getState().mru.find(tabId => open.has(tabId)) ??
-		current.tabs.slice(idx + 1).find(tab => !tab.ghost)?.id ??
-		[...current.tabs.slice(0, idx)].reverse().find(tab => !tab.ghost)?.id;
+		current.tabs.slice(idx + 1).find(tab => open.has(tab.id))?.id ??
+		[...current.tabs.slice(0, idx)].reverse().find(tab => open.has(tab.id))?.id;
 	return next ? get().switchTab(next) : undefined;
 }
 
@@ -538,6 +574,7 @@ function projectSessionTab(
 				? { botChatId: previous.botChatId }
 				: {}),
 		...(previous?.viewerCount === undefined ? {} : { viewerCount: previous.viewerCount }),
+		...(previous?.stripVisible ? { stripVisible: true as const } : {}),
 	};
 }
 
@@ -1166,14 +1203,19 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 			// Main's remembered splits win; without any, what this window already
 			// remembers stays (a failed route converges here), minus closed tabs.
 			const claimed = new Set(visibleTabIds({ activeTabId, split }));
+			const tabsWithVisibility = tabs.map(tab =>
+				isAgentOpenedTab(tab) && !tab.stripVisible && claimed.has(tab.id)
+					? { ...tab, stripVisible: true as const }
+					: tab,
+			);
 			const fromMain = list.flatMap(info => (info.rememberedSplit ? [info.rememberedSplit] : []));
 			const rememberedSplits = readRememberedSplits(
 				fromMain.length > 0 ? fromMain : state.rememberedSplits,
-				id => (tabs.some(tab => tab.id === id) ? id : null),
+				id => (tabsWithVisibility.some(tab => tab.id === id) ? id : null),
 				claimed,
 			);
 			mainRemembersSplits = fromMain.length > 0;
-			return { tabs, activeTabId, split, rememberedSplits, listed: true };
+			return { tabs: tabsWithVisibility, activeTabId, split, rememberedSplits, listed: true };
 		});
 		// A ghost is gone by now, adopted or not: its runtime (the seeded transcript) goes with it.
 		for (const ghost of ghosts) if (!get().tabs.some(tab => tab.id === ghost.id)) deleteSessionRuntime(ghost.id);
@@ -1367,7 +1409,15 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 
 	switchTab: async id => {
 		const before = get();
-		if (id === before.activeTabId) return;
+		if (id === before.activeTabId) {
+			const current = before.tabs.find(tab => tab.id === id);
+			if (current && isAgentOpenedTab(current) && !current.stripVisible) {
+				set(state => ({
+					tabs: state.tabs.map(tab => (tab.id === id ? { ...tab, stripVisible: true as const } : tab)),
+				}));
+			}
+			return;
+		}
 		const target = before.tabs.find(tab => tab.id === id);
 		// A ghost is only a picture of last time's tab: main does not know it yet.
 		if (!target || target.ghost) return;
@@ -1422,7 +1472,12 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 				id,
 				viewAfterPick({ split: state.split, remembered: state.rememberedSplits }, id),
 				state.tabs.map(tab => {
-					if (tab.id === id) return { ...tab, unreadDone: false };
+					if (tab.id === id)
+						return {
+							...tab,
+							unreadDone: false,
+							...(isAgentOpenedTab(tab) ? { stripVisible: true as const } : {}),
+						};
 					return tab.id === state.activeTabId && outgoingStreaming ? { ...tab, status: "running" } : tab;
 				}),
 				fetched,
@@ -1463,7 +1518,11 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 			activeTabId,
 			id,
 			{ split, remembered },
-			state.tabs.map(tab => (tab.id === id ? { ...tab, unreadDone: false } : tab)),
+			state.tabs.map(tab =>
+				tab.id === id
+					? { ...tab, unreadDone: false, ...(isAgentOpenedTab(tab) ? { stripVisible: true as const } : {}) }
+					: tab,
+			),
 		);
 	},
 
@@ -1953,8 +2012,8 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 	},
 
 	switchTabAt: async position => {
-		const { tabs } = get();
-		const target = position === "last" ? tabs.at(-1) : tabs[position - 1];
+		const strip = stripTabsOf(get());
+		const target = position === "last" ? strip.at(-1) : strip[position - 1];
 		if (target) await get().switchTab(target.id);
 	},
 
