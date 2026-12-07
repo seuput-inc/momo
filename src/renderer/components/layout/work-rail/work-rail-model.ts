@@ -19,7 +19,10 @@ export interface BotRailModel<Item> {
 	/** Other open items (not waiting on the owner). */
 	items: number;
 	routines: number;
-	/** Nothing to say: the rail draws nothing. */
+	/**
+	 * Nothing to act on or watch now (#73): no question, no worker at work, no branch to merge, no item in progress.
+	 * The rail draws nothing (0 px); planned items and routines alone never raise it, they ride along once it shows.
+	 */
 	empty: boolean;
 }
 
@@ -28,6 +31,8 @@ export function botRailModel<Item>(input: {
 	needs: readonly Item[];
 	workers: readonly BotWorker[];
 	routines: number;
+	/** How many of `open` are in progress (status `working`). */
+	working?: number;
 }): BotRailModel<Item> {
 	const needs = input.needs;
 	const working = input.workers.filter(worker => worker.state === "working");
@@ -44,7 +49,7 @@ export function botRailModel<Item>(input: {
 		mergeable,
 		items,
 		routines: input.routines,
-		empty: needs.length === 0 && running === 0 && workers === 0 && items === 0 && input.routines === 0,
+		empty: needs.length === 0 && running === 0 && mergeable.length === 0 && (input.working ?? 0) === 0,
 	};
 }
 
@@ -73,4 +78,27 @@ export function todoRail(phases: readonly TodoPhase[]): TodoRail | null {
 		}
 	if (total === 0) return null;
 	return { done, total, ...(active ? { active } : next && done < total ? { next } : {}) };
+}
+
+/**
+ * Whether a project session has work to show (#73): a todo still open, changes (uncommitted files, or commits ahead
+ * of or behind the base), a check running or failed, a dev server's port, an agent or child session at work. A clean,
+ * idle checkout says nothing: its branch name alone never raises the rail, nor do a finished todo list or checks that
+ * all passed. A phone's line names only the todos, the changes and the agents, so only those raise it there.
+ */
+export function sessionRailActive(input: {
+	todo: TodoRail | null;
+	files: number;
+	ahead: number;
+	behind: number;
+	checks: readonly { state: string }[];
+	port: boolean;
+	agents: number;
+	phone: boolean;
+}): boolean {
+	const todoOpen = !!input.todo && input.todo.done < input.todo.total;
+	const changed = input.files > 0 || input.ahead > 0 || input.behind > 0;
+	if (todoOpen || changed || input.agents > 0) return true;
+	if (input.phone) return false;
+	return input.port || input.checks.some(check => check.state === "running" || check.state === "failed");
 }
