@@ -1,5 +1,6 @@
 // A write under the real ~/.omp, ~/.pi, ~/.config/omp or Momo's userData fails the test.
 import "./scripts/vitest-real-home-guard";
+import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeEach, expect } from "vitest";
@@ -20,6 +21,13 @@ dropGitSelectors();
 
 // Fixture checkouts must not contend with the real check that already owns this test worker's slot.
 process.env.MOMO_HEAVY_DIR = join(tmpdir(), `worktree-test-pool-${process.pid}-${process.env.VITEST_WORKER_ID ?? 0}`);
+
+// Native processes are outside the Node fs guard. A directly launched core takes MOMO_USER_DATA;
+// CoreProcess also redirects the OS profile fallbacks for cores started before a profile is configured.
+// claimRunTemp() in vitest.config.ts owns this folder and removes it when the run ends.
+const coreHome = mkdtempSync(join(tmpdir(), "momo-core-home-"));
+process.env.MOMO_TEST_CORE_HOME = coreHome;
+process.env.MOMO_USER_DATA = join(coreHome, "profile");
 
 // Nor the real home's Momo folders: a worktree a test makes goes to `<this>/momo/workspaces`, a bot to `<this>/.momo/bots`
 // (src/main/momo-paths.ts), never the person's. A test that names its own home sets it again.
