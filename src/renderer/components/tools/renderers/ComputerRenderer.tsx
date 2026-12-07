@@ -5,21 +5,23 @@ import { needsMacPermission } from "../../../lib/mac-permission-error";
 import { LazyMacPermissionFix } from "../../chat/LazyMacPermissionFix";
 import { CaptureResult } from "../media/CaptureResult";
 import type { ToolRendererProps } from "../ToolCard";
+import { asString, effectiveResultFallback } from "./tool-frame";
 
 /** Computer use: action description + screenshot. */
-export function ComputerRenderer({ args, result, isError, isPartial, partialResult, livePreview }: ToolRendererProps) {
+export function ComputerRenderer(props: ToolRendererProps) {
+	const { args, isError, isPartial, livePreview } = props;
 	const t = useT();
 	const coordinate = Array.isArray(args.coordinate) ? (args.coordinate as number[]).join(", ") : "";
-	const text = typeof args.text === "string" ? args.text : "";
-	const effective = isPartial ? (partialResult ?? result) : result;
+	const text = asString(args.text) ?? "";
+	const effective = effectiveResultFallback(props);
 	const output = resultText(effective);
 
 	return (
 		<>
 			<CaptureResult
 				livePreview={livePreview}
-				icon={<Monitor className="size-(--sc-icon-sm) shrink-0 text-[var(--sc-status-path)]" />}
-				action={typeof args.action === "string" ? args.action : ""}
+				icon={<Monitor className="size-(--sc-icon-sm) shrink-0 text-(--sc-status-path)" />}
+				action={asString(args.action) ?? ""}
 				screenshot={extractImageDataUrls(effective).at(-1)}
 				screenshotAlt={t("tools.computer.captureAlt")}
 				imageClass="max-h-64"

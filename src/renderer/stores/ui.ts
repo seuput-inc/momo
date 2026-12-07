@@ -52,6 +52,11 @@ function filesShown(state: Pick<UiStore, "filesPaneTabId" | "filesPaneOffScreen"
 	return state.filesPaneOffScreen ? { shown: panel, release: wanted } : { shown: wanted, release: {} };
 }
 
+function fileViewChange(state: UiStore, next: Partial<UiStore>, discard = state.fileEditDirty): Partial<UiStore> {
+	const { shown, release } = filesShown(state);
+	return discard ? { pendingFileSwitch: { ...next, ...release }, ...shown } : { ...next, ...shown, ...release };
+}
+
 export const CLOSED_FILE_VIEW: Pick<
 	UiStore,
 	"filePreviewPath" | "filePreviewLine" | "fileTabs" | "filesRevealPath" | "filePreviewExpanded"
@@ -542,7 +547,36 @@ function editKeymap(edit: KeymapEdit): void {
 	void loadKeymap([]);
 }
 
+/** Session-scoped controls all start closed and close together on a session switch. */
+const closedSessionOverlays = {
+	commandPaletteOpen: false,
+	quickOpenOpen: false,
+	tabSwitcherOpen: false,
+	tabOverviewOpen: false,
+	modelPickerOpen: false,
+	modesOpen: false,
+	importDialogOpen: false,
+	copySelectorOpen: false,
+	activeToolsOpen: false,
+	shareSessionOpen: false,
+	forceToolOpen: false,
+	projectPickerIntent: null,
+	btwRequest: null,
+	debugOpen: false,
+	liveOpen: false,
+	renameDialogOpen: false,
+	worktreeDialog: null,
+	worktreeClosePrompt: null,
+	armedCloseTab: null,
+	terminalExpanded: false,
+	sessionPickerOpen: false,
+	branchPickerOpen: false,
+	sessionSwitchPrompt: null,
+	modelRestorePrompt: null,
+};
+
 export const useUiStore = create<UiStore>()((set, get) => ({
+	...closedSessionOverlays,
 	displayPreferences: {},
 	sidebarVisible: readSidebarVisible(),
 	panelVisible: false,
@@ -571,11 +605,8 @@ export const useUiStore = create<UiStore>()((set, get) => ({
 	quickTerminalOpen: false,
 	setQuickTerminalOpen: open => set({ quickTerminalOpen: open }),
 	filePreviewExpanded: false,
-	terminalExpanded: false,
 	fileViewModes: new Map(),
 	previewUrl: null,
-	commandPaletteOpen: false,
-	modelPickerOpen: false,
 	destination: "session",
 	agentsTab: "live",
 	boardView: "board",
@@ -643,11 +674,10 @@ export const useUiStore = create<UiStore>()((set, get) => ({
 			filePreviewLine: options?.line ?? null,
 			fileTabs: withFileTab(get().fileTabs, path, options?.keep === true),
 		};
-		const { shown, release } = filesShown(get());
 		// Bringing an off-screen pane's editor back draws it anew: its edits ask first even for the file it shows.
-		if (get().fileEditDirty && (path !== get().filePreviewPath || get().filesPaneOffScreen))
-			set({ pendingFileSwitch: { ...next, ...release }, ...shown });
-		else set({ ...next, ...shown, ...release });
+		const state = get();
+		const changesEditor = path !== state.filePreviewPath || state.filesPaneOffScreen;
+		set(fileViewChange(state, next, state.fileEditDirty && changesEditor));
 	},
 	keepFileOpen: path =>
 		set({ fileTabs: get().fileTabs.map(tab => (tab.path === path ? { path, preview: false } : tab)) }),
@@ -667,15 +697,11 @@ export const useUiStore = create<UiStore>()((set, get) => ({
 	},
 	revealInFiles: path => {
 		const next = { filesRevealPath: path, filePreviewPath: null, filePreviewLine: null };
-		const { shown, release } = filesShown(get());
-		if (get().fileEditDirty) set({ pendingFileSwitch: { ...next, ...release }, ...shown });
-		else set({ ...next, ...shown, ...release });
+		set(fileViewChange(get(), next));
 	},
 	openFilesSearch: () => {
 		const next = { filesSearchSeq: get().filesSearchSeq + 1, filePreviewPath: null, filePreviewLine: null };
-		const { shown, release } = filesShown(get());
-		if (get().fileEditDirty) set({ pendingFileSwitch: { ...next, ...release }, ...shown });
-		else set({ ...next, ...shown, ...release });
+		set(fileViewChange(get(), next));
 	},
 	setFileEditDirty: dirty => set({ fileEditDirty: dirty }),
 	holdTabClose: tabId => set({ pendingFileSwitch: { discardedForTabClose: tabId } }),
@@ -787,15 +813,12 @@ export const useUiStore = create<UiStore>()((set, get) => ({
 	themePickerOpen: false,
 	openThemePicker: () => set({ themePickerOpen: true }),
 	closeThemePicker: () => set({ themePickerOpen: false }),
-	modesOpen: false,
 	modesTab: null,
 	// The mode popover lives on the composer: a request from a page returns to the session.
 	openModes: tab => set({ modesOpen: true, modesTab: tab ?? null, destination: "session" }),
 	closeModes: () => set({ modesOpen: false }),
-	importDialogOpen: false,
 	openImportDialog: () => set({ importDialogOpen: true }),
 	closeImportDialog: () => set({ importDialogOpen: false }),
-	copySelectorOpen: false,
 	openCopySelector: () => set({ copySelectorOpen: true }),
 	closeCopySelector: () => set({ copySelectorOpen: false }),
 	changelogOpen: false,
@@ -808,10 +831,8 @@ export const useUiStore = create<UiStore>()((set, get) => ({
 	closeChangelog: () => set({ changelogOpen: false }),
 	showWhatsNewCard: (version, since) => set({ whatsNewCard: { version, since } }),
 	dismissWhatsNewCard: () => set({ whatsNewCard: null }),
-	activeToolsOpen: false,
 	openActiveTools: () => set({ activeToolsOpen: true }),
 	closeActiveTools: () => set({ activeToolsOpen: false }),
-	shareSessionOpen: false,
 	openShareSession: () => set({ shareSessionOpen: true }),
 	closeShareSession: () => set({ shareSessionOpen: false }),
 	openJobs: () => get().openViewSheet("jobs"),
@@ -822,19 +843,14 @@ export const useUiStore = create<UiStore>()((set, get) => ({
 	// One sheet at a time: it replaces a view sheet.
 	openMissingFolder: request => set({ missingFolder: request, viewSheet: null }),
 	closeMissingFolder: () => set({ missingFolder: null }),
-	forceToolOpen: false,
 	openForceTool: () => set({ forceToolOpen: true }),
 	closeForceTool: () => set({ forceToolOpen: false }),
-	projectPickerIntent: null,
 	openProjectPicker: (intent = "switch") => set({ projectPickerIntent: intent }),
 	closeProjectPicker: () => set({ projectPickerIntent: null }),
-	btwRequest: null,
 	openBtw: question => set({ btwRequest: question }),
 	closeBtw: () => set({ btwRequest: null }),
-	debugOpen: false,
 	openDebug: () => set({ debugOpen: true }),
 	closeDebug: () => set({ debugOpen: false }),
-	liveOpen: false,
 	openLive: () => set({ liveOpen: true }),
 	closeLive: () => set({ liveOpen: false }),
 	providerForm: null,
@@ -844,66 +860,32 @@ export const useUiStore = create<UiStore>()((set, get) => ({
 		get().openSettings("models");
 	},
 	closeProviderForm: () => set({ providerForm: null }),
-	renameDialogOpen: false,
 	openRenameDialog: () => set({ renameDialogOpen: true }),
 	closeRenameDialog: () => set({ renameDialogOpen: false }),
-	worktreeDialog: null,
 	openWorktreeDialog: context => set({ worktreeDialog: context ?? {} }),
 	closeWorktreeDialog: () => set({ worktreeDialog: null }),
-	worktreeClosePrompt: null,
 	openWorktreeClosePrompt: (tabId, options) =>
 		set({ worktreeClosePrompt: { tabId, ...(options?.rejectIfBusy ? { rejectIfBusy: true } : {}) } }),
 	closeWorktreeClosePrompt: () => set({ worktreeClosePrompt: null }),
-	quickOpenOpen: false,
 	openQuickOpen: () => set({ quickOpenOpen: true }),
 	closeQuickOpen: () => set({ quickOpenOpen: false }),
-	tabSwitcherOpen: false,
-	tabOverviewOpen: false,
-	armedCloseTab: null,
 	armCloseTab: tabId => set({ armedCloseTab: { tabId } }),
 	cancelCloseTab: () => set({ armedCloseTab: null }),
-	sessionPickerOpen: false,
 	openSessionPicker: () => set({ sessionPickerOpen: true }),
 	closeSessionPicker: () => set({ sessionPickerOpen: false }),
-	branchPickerOpen: false,
 	openBranchPicker: () => set({ branchPickerOpen: true }),
 	closeBranchPicker: () => set({ branchPickerOpen: false }),
 	openSessionTree: () => get().openViewSheet("tree"),
-	sessionSwitchPrompt: null as SessionInfo | null,
 	requestSessionSwitch: session => set({ sessionSwitchPrompt: session }),
 	closeSessionSwitch: () => set({ sessionSwitchPrompt: null }),
-	modelRestorePrompt: null as { session: SessionInfo; missingModel: string } | null,
 	requestModelRestore: prompt => set({ modelRestorePrompt: prompt }),
 	closeModelRestore: () => set({ modelRestorePrompt: null }),
 	closeSessionOverlays: () =>
 		set({
-			commandPaletteOpen: false,
-			quickOpenOpen: false,
-			tabSwitcherOpen: false,
-			tabOverviewOpen: false,
-			modelPickerOpen: false,
-			modesOpen: false,
-			importDialogOpen: false,
-			copySelectorOpen: false,
-			activeToolsOpen: false,
-			shareSessionOpen: false,
-			forceToolOpen: false,
-			projectPickerIntent: null,
-			btwRequest: null,
-			debugOpen: false,
-			liveOpen: false,
-			renameDialogOpen: false,
-			worktreeDialog: null,
-			worktreeClosePrompt: null,
-			armedCloseTab: null,
+			...closedSessionOverlays,
 			// An editor with unsaved edits stays: the panel pins to the tab that owns it (PanelContainer). The Files editor
 			// laid out as a split pane keeps its file too: the file is that pane's tab's, whatever the window focuses.
 			...(get().fileEditDirty || get().filesPaneTabId !== null ? {} : CLOSED_FILE_VIEW),
-			terminalExpanded: false,
-			sessionPickerOpen: false,
-			branchPickerOpen: false,
-			sessionSwitchPrompt: null,
-			modelRestorePrompt: null,
 		}),
 	setTheme: theme => set({ theme }),
 	setFontSize: size => set({ fontSize: size }),

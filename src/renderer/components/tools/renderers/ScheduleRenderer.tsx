@@ -12,15 +12,15 @@ import {
 	type ScheduleFrequency,
 	SESSION_EVENT_KINDS,
 } from "../../../../shared/schedules";
+import { resultText } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
 import { frequencySummary, webhookUrl } from "../../../lib/schedule-text";
-import { asArray, asRecord } from "../../../lib/wire-value";
 import { CopyButton } from "../../common";
 import type { ToolRendererProps } from "../ToolCard";
 import { GenericRenderer } from "./GenericRenderer";
-import { resultBodyText } from "./result";
+import { asArray, asNumber, asRecord, asString, asTrimmedString, effectiveResult, ToolHeader } from "./tool-frame";
 
-const text = (value: unknown): string | undefined => (typeof value === "string" && value.trim() ? value : undefined);
+const nonBlank = (value: unknown): string | undefined => (asTrimmedString(value) ? asString(value) : undefined);
 
 /** The known kinds an agent's `events` names; anything else is left out. */
 function kindsOf<K extends string>(value: unknown, allowed: readonly K[]): K[] {
@@ -33,35 +33,39 @@ function eventOf(on: Record<string, unknown>): ScheduleEvent | null {
 		case "webhook":
 			return { source: "webhook", key: "" };
 		case "github": {
-			const from = typeof on.from === "string" ? on.from.split(",").map(login => login.trim()) : undefined;
+			const from = asString(on.from)
+				?.split(",")
+				.map(login => login.trim());
+			const label = nonBlank(on.label);
+			const contains = nonBlank(on.contains);
 			return {
 				source: "github",
-				repo: text(on.repo) ?? "",
+				repo: nonBlank(on.repo) ?? "",
 				events: kindsOf(on.events, GITHUB_EVENT_KINDS),
 				...(from?.length ? { from } : {}),
-				...(text(on.label) ? { label: on.label as string } : {}),
-				...(text(on.contains) ? { contains: on.contains as string } : {}),
+				...(label ? { label } : {}),
+				...(contains ? { contains } : {}),
 			};
 		}
 		case "files":
-			return { source: "files", path: text(on.path) ?? "" };
+			return { source: "files", path: nonBlank(on.path) ?? "" };
 		case "git":
-			return { source: "git", repo: text(on.repo) ?? "", branch: text(on.branch) ?? "" };
+			return { source: "git", repo: nonBlank(on.repo) ?? "", branch: nonBlank(on.branch) ?? "" };
 		case "session":
-			return { source: "session", events: kindsOf(on.events, SESSION_EVENT_KINDS), folder: text(on.folder) };
+			return { source: "session", events: kindsOf(on.events, SESSION_EVENT_KINDS), folder: nonBlank(on.folder) };
 		case "email":
 			return {
 				source: "email",
-				account: text(on.account) ?? "",
-				from: text(on.from),
-				subject: text(on.subject),
-				to: text(on.to),
+				account: nonBlank(on.account) ?? "",
+				from: nonBlank(on.from),
+				subject: nonBlank(on.subject),
+				to: nonBlank(on.to),
 			};
 		case "calendar":
 			return {
 				source: "calendar",
-				url: text(on.url) ?? "",
-				leadMinutes: typeof on.lead_minutes === "number" ? on.lead_minutes : 10,
+				url: nonBlank(on.url) ?? "",
+				leadMinutes: asNumber(on.lead_minutes) ?? 10,
 			};
 		default:
 			return null;
@@ -72,58 +76,63 @@ function eventOf(on: Record<string, unknown>): ScheduleEvent | null {
 function whenOf(args: Record<string, unknown>, inMinutes: (count: number) => string): string {
 	const on = asRecord(args.on);
 	const event = on ? eventOf(on) : null;
+	const by = nonBlank(args.by);
+	const every = asNumber(args.every_minutes);
+	const dailyAt = nonBlank(args.daily_at);
+	const cron = nonBlank(args.cron);
+	const at = nonBlank(args.at);
 	const frequency: ScheduleFrequency | null = event
-		? { kind: "event", event, ...(text(args.by) ? { by: args.by as string } : {}) }
-		: typeof args.every_minutes === "number"
-			? { kind: "interval", minutes: args.every_minutes }
-			: text(args.daily_at)
+		? { kind: "event", event, ...(by ? { by } : {}) }
+		: every !== undefined
+			? { kind: "interval", minutes: every }
+			: dailyAt
 				? {
 						kind: "daily",
-						time: args.daily_at as string,
+						time: dailyAt,
 						days: asArray(args.days).filter((day): day is number => typeof day === "number"),
 					}
-				: text(args.cron)
-					? { kind: "cron", expr: args.cron as string }
-					: text(args.at)
-						? { kind: "once", at: args.at as string }
+				: cron
+					? { kind: "cron", expr: cron }
+					: at
+						? { kind: "once", at }
 						: null;
 	if (frequency) return frequencySummary(frequency);
-	return typeof args.in_minutes === "number" ? inMinutes(args.in_minutes) : "";
+	const minutes = asNumber(args.in_minutes);
+	return minutes !== undefined ? inMinutes(minutes) : "";
 }
 
 export function ScheduleRenderer(props: ToolRendererProps) {
-	const { args, result, isError, isPartial, partialResult } = props;
+	const { args, isError } = props;
 	const t = useT();
 	const action = args.action;
 	if (isError || (action !== "create" && action !== "update" && action !== "run" && action !== "cancel"))
 		return <GenericRenderer {...props} />;
 	if (action === "run" || action === "cancel") {
 		return (
-			<div className="flex items-center gap-1.5 text-omp-sm text-[var(--sc-text)]" data-tool-schedule={action}>
-				<CalendarClock className="size-(--sc-icon-sm) shrink-0 text-[var(--sc-text-muted)]" />
+			<ToolHeader className="font-sans text-(--sc-text)" data-tool-schedule={action}>
+				<CalendarClock className="size-(--sc-icon-sm) shrink-0 text-(--sc-text-muted)" />
 				{action === "run" ? t("tools.schedule.run") : t("tools.schedule.cancel")}
-			</div>
+			</ToolHeader>
 		);
 	}
 	const when = whenOf(args, count => t("tools.schedule.inMinutes", { count }));
-	// The answer's webhook line: "Webhook: POST /hooks/<id> on that computer's Momo web server … Bearer <key>".
-	const hook = /POST \/hooks\/([A-Za-z0-9_-]+)/.exec(resultBodyText(isPartial ? partialResult : result))?.[1];
+	const hook = /POST \/hooks\/([A-Za-z0-9_-]+)/.exec(resultText(effectiveResult(props)))?.[1];
 	return (
 		<div className="flex flex-col gap-1.5" data-tool-schedule={action}>
-			<div className="flex min-w-0 items-center gap-1.5 text-omp-sm text-[var(--sc-text)]">
-				<CalendarClock className="size-(--sc-icon-sm) shrink-0 text-[var(--sc-text-muted)]" />
+			<ToolHeader className="min-w-0 font-sans text-(--sc-text)">
+				<CalendarClock className="size-(--sc-icon-sm) shrink-0 text-(--sc-text-muted)" />
 				<span className="min-w-0 truncate">
-					{t("tools.schedule.saved", { name: text(args.name) ?? "", when }).replace(/ · $/, "")}
+					{t("tools.schedule.saved", { name: nonBlank(args.name) ?? "", when }).replace(/ · $/, "")}
 				</span>
-			</div>
+			</ToolHeader>
 			{hook && (
 				<div
-					className="flex min-w-0 items-center gap-1.5 rounded border border-[var(--sc-line)] px-2 py-1 text-omp-sm"
+					className="flex min-w-0 items-center gap-1.5 rounded border border-(--sc-line) px-2 py-1 text-omp-sm"
 					data-tool-schedule-webhook
 				>
-					<Webhook className="size-(--sc-icon-sm) shrink-0 text-[var(--sc-text-muted)]" />
-					<span className="shrink-0 text-[var(--sc-text-muted)]">{t("tools.schedule.webhook")}</span>
-					<code className="min-w-0 flex-1 truncate font-mono text-[var(--sc-text)]">/hooks/{hook}</code>
+					<Webhook className="size-(--sc-icon-sm) shrink-0 text-(--sc-text-muted)" />
+					<span className="shrink-0 text-(--sc-text-muted)">{t("tools.schedule.webhook")}</span>
+					<code className="min-w-0 flex-1 truncate font-mono text-(--sc-text)">/hooks/{hook}</code>
 					<CopyButton label={t("tools.schedule.copyUrl")} text={webhookUrl(hook)} />
 				</div>
 			)}

@@ -142,6 +142,22 @@ export interface BotLooks {
 	lastLookedAt: number | null;
 }
 
+/** Live activity of a running worker, read once on its host (`botHome`, #140). */
+export interface BotWorkerLive {
+	/** The tool its running turn calls now, else the last it called; absent before the first. */
+	tool?: string;
+	/** What that call works on, in a few words. */
+	detail?: string;
+	/** Current turn phase (`thinking`, `responding`, `tool_running`, `compacting`, `awaiting_approval`, `rate_limited`, `starting`, `cancelling`). */
+	phase?: string;
+	/** What the worker runs on: `provider/id`. */
+	model?: string;
+	/** Plan progress (`"done/total"`) from the worker's `todoPhases`. */
+	progress?: string;
+	/** How long its turn has run (ms, by its host's clock). */
+	elapsed?: number;
+}
+
 /** One session a bot's chat opened or was handed, and what its tab does now. */
 export interface BotWorker {
 	/** Its session file, else its tab id until it has one. */
@@ -155,11 +171,19 @@ export interface BotWorker {
 	cwd: string;
 	/** Its worktree's branch. */
 	branch: string | null;
+	/** Its worktree's path on the bot's host, when running in a worktree. */
+	worktree?: string | null;
 	/** When the bot was first seen with it (ISO). */
 	since: string;
 	state: "working" | "idle" | "closed";
-	/** The tab holding it on this computer, while one does. */
+	/** The tab holding it on the bot's host, while one does. */
 	tabId?: string;
+	/** The newest bot item linked to this worker, resolved on the bot's host. */
+	itemId?: string;
+	itemNumber?: number;
+	itemTitle?: string;
+	/** Live turn activity while running, populated by `botHome`. */
+	live?: BotWorkerLive;
 }
 
 /** What a bot's chats can notify (Orca's per-bot notification toggles): an approval or question, a finished turn, a failure. */
@@ -502,7 +526,9 @@ export type BotsRequest =
 	 * `schedule`, that routine of the bot changed in place (its id, so a Slack app's request URL, stays).
 	 */
 	| { action: "connect"; id: string; on: ScheduleEvent; schedule?: string }
-	| { action: "disconnect"; id: string; schedule: string };
+	| { action: "disconnect"; id: string; schedule: string }
+	/** Stops a running worker of `id` on the bot's host (local or paired peer, #140). */
+	| { action: "stopWorker"; id: string; session: string; device?: string };
 
 type Unrouted<T> = T extends unknown ? Omit<T, "device"> : never;
 export type ItemChangeRequest = Unrouted<Extract<BotsRequest, { action: "item" | "itemBatch" | "itemsOpened" }>>;

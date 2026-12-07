@@ -36,15 +36,20 @@ pub const WRITES_ENV: &str = "MOMO_WRITE_BYTES";
 pub const DANGER_ENV: &str = "MOMO_HEAVY_DANGER_GB";
 
 const GIB: u64 = 1024 * 1024 * 1024;
+/// Conservative available-RAM reserve required per concurrent heavy slot (Rust/test builds easily peak at 4-6 GB).
+pub(crate) const SLOT_MEM_RESERVE: u64 = 5 * GIB;
 const POLL: Duration = Duration::from_millis(250);
 /// A ticket still being made (`.tmp`, locked before it is renamed into the queue) older than this was left by a
 /// waiter that died in between.
 const TMP_STALE: Duration = Duration::from_secs(60);
 
-/// Logical CPU capacity backed by currently available memory.
-pub(crate) fn jobs_for_memory(available: u64, total: u64, cores: usize) -> usize {
-    let share = (available.min(total) as u128 * cores as u128) / u128::from(total.max(1));
-    (share as usize).max(1)
+/// Heavy slot capacity capped by both proportional CPU share and absolute available RAM (`SLOT_MEM_RESERVE` per slot).
+pub(crate) fn jobs_for_memory(available_bytes: u64, total_bytes: u64, cores: usize) -> usize {
+    let available = available_bytes.min(total_bytes);
+    let cores_share =
+        ((u128::from(available) * cores as u128) / u128::from(total_bytes.max(1))) as usize;
+    let mem_slots = (available / SLOT_MEM_RESERVE) as usize;
+    cores_share.min(mem_slots).max(1)
 }
 
 pub(crate) fn cores() -> usize {
@@ -129,6 +134,8 @@ pub enum MemoryPressure {
 #[derive(Clone, Copy)]
 pub(crate) struct Pressure {
     pub jobs: usize,
+    pub available_bytes: u64,
+    pub total_bytes: u64,
     pub cpu: Cpu,
     pub critical: bool,
     pub warning: bool,
@@ -175,7 +182,13 @@ impl Pressure {
     }
 
     fn build_jobs(self) -> usize {
-        if self.critical { 1 } else { self.jobs }
+        if self.critical {
+            0
+        } else if self.warning {
+            1
+        } else {
+            self.jobs
+        }
     }
 
     fn hold(self, before: Self, competing_work: bool) -> Option<WaitReason> {
@@ -193,6 +206,47 @@ impl Pressure {
             None
         }
     }
+}
+
+/// Snapshot of host memory and heavy-slot capacity used to budget worker environments.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BudgetSnapshot {
+    pub jobs: usize,
+    pub available_bytes: u64,
+    pub total_bytes: u64,
+    pub warning: bool,
+    pub critical: bool,
+}
+
+impl BudgetSnapshot {
+    /// Parallel build jobs per worker given the host's active worker count.
+    pub fn worker_jobs(self, active_workers: usize) -> usize {
+        if self.warning || self.critical {
+            1
+        } else {
+            (self.jobs / active_workers.max(1)).isqrt().clamp(1, 4)
+        }
+    }
+}
+
+/// Reads the host's current memory and slot budget snapshot (safe conservative fallback on OS read failure).
+pub fn budget_snapshot() -> BudgetSnapshot {
+    crate::sys::pressure(false).map_or(
+        BudgetSnapshot {
+            jobs: 1,
+            available_bytes: 0,
+            total_bytes: 0,
+            warning: true,
+            critical: false,
+        },
+        |p| BudgetSnapshot {
+            jobs: p.jobs,
+            available_bytes: p.available_bytes,
+            total_bytes: p.total_bytes,
+            warning: p.warning,
+            critical: p.critical,
+        },
+    )
 }
 
 /// Parallel build jobs for a newly started agent on this computer.
@@ -249,6 +303,7 @@ impl Disk {
 }
 
 pub type Probe = std::sync::Arc<dyn Fn(&Path) -> Option<(Option<u64>, u64, u64)> + Send + Sync>;
+pub(crate) type PressureProbe = std::sync::Arc<dyn Fn(bool) -> io::Result<Pressure> + Send + Sync>;
 
 /// The volumes a heavy command writes to: its own folder, the temp folder it is given (`TMPDIR`, Windows `TEMP`/`TMP`)
 /// and every folder its arguments name (`--output test-results`, `--outputFile=/Volumes/BACKUP/r.json`), each read on
@@ -264,7 +319,7 @@ pub struct Volumes {
     claims: Result<Option<BTreeMap<PathBuf, u64>>, String>,
     undeclared: Claim,
     wait_for_host_load: bool,
-    pressure: fn(bool) -> io::Result<Pressure>,
+    pressure: PressureProbe,
 }
 
 /// The nearest folder of `path` that exists (an output folder is often made by the command itself).
@@ -387,7 +442,7 @@ impl Volumes {
                 Claim::Unmetered
             },
             wait_for_host_load: true,
-            pressure: crate::sys::pressure,
+            pressure: std::sync::Arc::new(crate::sys::pressure),
             danger,
             probe: std::sync::Arc::new(|path| {
                 let dir = existing(path)?;
@@ -401,16 +456,30 @@ impl Volumes {
     #[cfg(test)]
     pub fn with_probe(mut self, probe: Probe) -> Volumes {
         self.probe = probe;
-        self.pressure = |_| {
+        self.pressure = std::sync::Arc::new(|_| {
             Ok(Pressure {
                 jobs: usize::MAX,
+                available_bytes: 64 * GIB,
+                total_bytes: 64 * GIB,
                 cpu: Cpu::default(),
                 critical: false,
                 warning: false,
                 swap: 0,
             })
-        };
+        });
         self
+    }
+
+    /// Injects a custom memory/swap pressure probe (tests).
+    #[cfg(test)]
+    pub(crate) fn with_pressure(mut self, pressure: PressureProbe) -> Volumes {
+        self.pressure = pressure;
+        self
+    }
+
+    /// Best-effort memory/swap pressure sample for the running command's watchdog.
+    pub(crate) fn read_pressure(&self) -> Option<Pressure> {
+        (self.pressure)(false).ok()
     }
 
     fn measure(&self, for_admission: bool) -> io::Result<Vec<Disk>> {
@@ -996,9 +1065,10 @@ impl Pool {
             let live = self.reservations()?;
             let mut pressure =
                 now.hold(before, self.volumes.wait_for_host_load && live.occupied > 0);
+            let limit = now.build_jobs();
             if self.adaptive
-                && live.occupied > 0
-                && live.occupied.saturating_add(want) > now.build_jobs()
+                && (live.occupied > 0 || limit == 0)
+                && live.occupied.saturating_add(want) > limit
                 && pressure.is_none()
             {
                 pressure = Some(WaitReason::Slots);
@@ -1288,17 +1358,26 @@ mod tests {
     }
 
     #[test]
-    fn shares_logical_cpus_in_proportion_to_available_memory() {
-        assert_eq!(jobs_for_memory(100, 100, 16), 16);
-        assert_eq!(jobs_for_memory(25, 100, 16), 4);
-        assert_eq!(jobs_for_memory(0, 100, 16), 1);
-        assert_eq!(jobs_for_memory(100, 0, 16), 1);
+    fn shares_logical_cpus_bounded_by_absolute_available_ram() {
+        // 16-core 128 GB host with 100% free: cores bound (16 < 25).
+        assert_eq!(jobs_for_memory(128 * GIB, 128 * GIB, 16), 16);
+        // 16-core 128 GB host with 25% free (32 GB): cores share is 4, RAM allows 6 -> 4.
+        assert_eq!(jobs_for_memory(32 * GIB, 128 * GIB, 16), 4);
+        // 10-core 16 GB Mac mini at 60% free (~9.6 GB): cores share would be 6, RAM reserve caps to 1.
+        assert_eq!(jobs_for_memory(96 * GIB / 10, 16 * GIB, 10), 1);
+        // 10-core 32 GB Mac mini at 60% free (~19.2 GB): cores share is 6, RAM reserve (5 GB/slot) caps to 3.
+        assert_eq!(jobs_for_memory(192 * GIB / 10, 32 * GIB, 10), 3);
+        // Low / zero / degenerate inputs clamp to 1 under non-critical pressure.
+        assert_eq!(jobs_for_memory(0, 16 * GIB, 16), 1);
+        assert_eq!(jobs_for_memory(16 * GIB, 0, 16), 1);
     }
 
     #[test]
     fn agent_builds_share_the_remaining_cpu_and_memory() {
         let pressure = Pressure {
             jobs: 16,
+            available_bytes: 96 * GIB,
+            total_bytes: 128 * GIB,
             cpu: Cpu::default(),
             critical: false,
             warning: false,
@@ -1329,6 +1408,25 @@ mod tests {
             .worker_budget(),
             1
         );
+        let snap = BudgetSnapshot {
+            jobs: 16,
+            available_bytes: 96 * GIB,
+            total_bytes: 128 * GIB,
+            warning: false,
+            critical: false,
+        };
+        assert_eq!(snap.worker_jobs(1), 4);
+        assert_eq!(snap.worker_jobs(2), 2);
+        assert_eq!(snap.worker_jobs(4), 2);
+        assert_eq!(snap.worker_jobs(8), 1);
+        assert_eq!(
+            BudgetSnapshot {
+                warning: true,
+                ..snap
+            }
+            .worker_jobs(1),
+            1
+        );
     }
 
     #[test]
@@ -1339,6 +1437,8 @@ mod tests {
             static TOTAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
             Ok(Pressure {
                 jobs: usize::MAX,
+                available_bytes: 64 * GIB,
+                total_bytes: 64 * GIB,
                 critical: false,
                 warning: false,
                 swap: 0,
@@ -1351,7 +1451,7 @@ mod tests {
                 },
             })
         }
-        pool.volumes.pressure = busy;
+        pool.volumes.pressure = Arc::new(busy);
         let mut first = Some(
             pool.acquire(1, owner("first"), |_| panic!("first waited"))
                 .unwrap(),
@@ -1360,10 +1460,10 @@ mod tests {
         let mut checkout = synthetic_pool(&dir, 3);
         checkout.volumes = Volumes::for_targets(vec![dir.clone()], Some(writes))
             .with_probe(pool.volumes.probe.clone());
-        checkout.volumes.pressure = |load| {
+        checkout.volumes.pressure = Arc::new(|load| {
             assert!(!load, "checkout sampled host load");
             busy(load)
-        };
+        });
         let tree = checkout
             .acquire(1, owner("checkout"), |_| panic!("checkout waited"))
             .unwrap();
@@ -1391,16 +1491,18 @@ mod tests {
                 }));
         pool.volumes.need = Some(GIB);
         pool.volumes.danger = GIB;
-        pool.volumes.pressure = |load| {
+        pool.volumes.pressure = Arc::new(|load| {
             assert!(!load);
             Ok(Pressure {
                 jobs: usize::MAX,
+                available_bytes: 64 * GIB,
+                total_bytes: 64 * GIB,
                 cpu: Cpu::default(),
                 critical: STAGE.get() == 0,
                 warning: false,
                 swap: 0,
             })
-        };
+        });
         let deadline = Instant::now() + Duration::from_secs(5);
         let lease = pool
             .acquire_unless(
@@ -1436,15 +1538,17 @@ mod tests {
         thread_local! { static JOBS: std::cell::Cell<usize> = const { std::cell::Cell::new(2) }; }
         let (dir, mut pool) = temp_pool(4);
         pool.adaptive = true;
-        pool.volumes.pressure = |_| {
+        pool.volumes.pressure = Arc::new(|_| {
             Ok(Pressure {
                 jobs: JOBS.get(),
+                available_bytes: 32 * GIB,
+                total_bytes: 64 * GIB,
                 critical: CRITICAL.get(),
                 warning: false,
                 cpu: Cpu::default(),
                 swap: 0,
             })
-        };
+        });
         let mut leases = Vec::new();
         for name in ["one", "two", "three", "four"] {
             let deadline = Instant::now() + Duration::from_secs(5);
@@ -1739,26 +1843,33 @@ mod tests {
     }
 
     #[test]
-    fn warning_alone_does_not_hold_work_but_growing_swap_or_saturation_does() {
+    fn warning_clamps_slots_to_one_critical_to_zero_and_growing_swap_holds() {
         let base = Pressure {
-            jobs: usize::MAX,
+            jobs: 6,
+            available_bytes: 32 * GIB,
+            total_bytes: 64 * GIB,
             cpu: Cpu::default(),
             critical: false,
-            warning: true,
+            warning: false,
             swap: 9,
         };
-        assert_eq!(base.build_jobs(), base.jobs);
+        assert_eq!(base.build_jobs(), 6);
+        let warn = Pressure {
+            warning: true,
+            ..base
+        };
+        assert_eq!(warn.build_jobs(), 1);
         assert_eq!(
             Pressure {
                 critical: true,
-                ..base
+                ..warn
             }
             .build_jobs(),
-            1
+            0
         );
-        assert_eq!(base.hold(base, true), None);
+        assert_eq!(warn.hold(warn, true), None);
         assert_eq!(
-            Pressure { swap: 10, ..base }.hold(base, false),
+            Pressure { swap: 10, ..warn }.hold(warn, false),
             Some(WaitReason::GrowingSwap)
         );
         let busy = Pressure {
@@ -1766,18 +1877,60 @@ mod tests {
             cpu: true,
             #[cfg(windows)]
             cpu: Cpu { idle: 0, total: 1 },
-            ..base
+            ..warn
         };
-        assert_eq!(busy.hold(base, false), None);
-        assert_eq!(busy.hold(base, true), Some(WaitReason::HostLoad));
+        assert_eq!(busy.hold(warn, false), None);
+        assert_eq!(busy.hold(warn, true), Some(WaitReason::HostLoad));
         assert_eq!(
             Pressure {
                 critical: true,
-                ..base
+                ..warn
             }
-            .hold(base, false),
+            .hold(warn, false),
             Some(WaitReason::CriticalMemory)
         );
+    }
+
+    #[test]
+    fn adaptive_pool_limits_to_one_on_warn_and_zero_on_critical() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let (dir, mut pool) = temp_pool(4);
+        pool.adaptive = true;
+        let warning = Arc::new(AtomicBool::new(true));
+        let critical = Arc::new(AtomicBool::new(false));
+        let (w_flag, c_flag) = (warning.clone(), critical.clone());
+        pool.volumes.pressure = Arc::new(move |_| {
+            Ok(Pressure {
+                jobs: 4,
+                available_bytes: 20 * GIB,
+                total_bytes: 32 * GIB,
+                cpu: Cpu::default(),
+                warning: w_flag.load(Ordering::Relaxed),
+                critical: c_flag.load(Ordering::Relaxed),
+                swap: 0,
+            })
+        });
+        assert_eq!(pool.status().size, 1);
+        let first = pool
+            .acquire(1, owner("first"), |_| panic!("first should fit on warn"))
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let second = pool
+            .acquire_unless(
+                1,
+                owner("second"),
+                false,
+                |wait| {
+                    assert_eq!(wait.pressure, Some(WaitReason::Slots));
+                    warning.store(false, Ordering::Relaxed);
+                },
+                &|| Instant::now() >= deadline,
+            )
+            .unwrap();
+        drop((first, second));
+        critical.store(true, Ordering::Relaxed);
+        assert_eq!(pool.status().size, 0);
+        fs::remove_dir_all(dir).unwrap();
     }
 
     const WORKER_DIR: &str = "MOMO_TEST_QUEUE_WORKER_DIR";

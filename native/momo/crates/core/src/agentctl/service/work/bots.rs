@@ -16,7 +16,8 @@ use super::super::host::{Deadline, Host};
 use super::super::resolve::OpenOptions;
 use super::super::text::saved_id_of_path;
 use super::super::types::{
-    BotArgs, ControlTab, LOOK_PROMPT_OPENING, ScheduleDraft, ScheduleFrequency, SendArgs, TabStatus,
+    BotArgs, ControlDevice, ControlTab, LOOK_PROMPT_OPENING, ScheduleDraft, ScheduleFrequency,
+    SendArgs, StoredSession, TabStatus,
 };
 use super::bot_files;
 use super::bot_first_run::{ChatFacts, bot_command, first_run_home};
@@ -66,7 +67,7 @@ pub(super) const TIDY_PROMPT: &str = "Tidy your memory: read MEMORY.md in your f
 /// Notification kinds a bot's chats can be quiet about (`Bot.quiet`).
 const QUIET_KINDS: [&str; 3] = ["permission", "done", "failed"];
 /// What a paired device may ask of this computer's bots (`bots_from`).
-const FROM_DEVICE: [&str; 12] = [
+const FROM_DEVICE: [&str; 13] = [
     "get",
     "create",
     "createFolder",
@@ -79,6 +80,7 @@ const FROM_DEVICE: [&str; 12] = [
     "itemsOpened",
     "file",
     "memoryHistory",
+    "stopWorker",
 ];
 /// The longest first message a create may carry (a template's or an import's kickoff).
 const KICKOFF_MAX: usize = 8_000;
@@ -316,9 +318,13 @@ impl AgentControl {
     fn own_bots_state(&self) -> Value {
         let now = self.now();
         let bots: Vec<BotRecord> = self.bots().all().to_vec();
-        let items = self.items().v1(now);
         let state = self.host.state();
-        let mut snapshot = self.bot_metadata(&bots, &state, now, BotView::Legacy);
+        let (items, worker_items) = {
+            let items = self.items();
+            let worker_items = collect_worker_items(&items, &bots, &state.tabs);
+            (items.v1(now), worker_items)
+        };
+        let mut snapshot = self.bot_metadata(&bots, &state, now, BotView::Legacy, &worker_items);
         snapshot["items"] = Value::Array(
             items
                 .iter()
@@ -338,6 +344,7 @@ impl AgentControl {
         state: &super::super::host::HostState,
         now: f64,
         view: BotView,
+        worker_items: &HashMap<String, HashMap<String, (String, u32, String)>>,
     ) -> Value {
         let looks: Vec<Value> = if view == BotView::Peer {
             Vec::new()
@@ -430,11 +437,12 @@ impl AgentControl {
                 if let Some(said) = specialty(Path::new(&bot.folder)) {
                     value["specialty"] = json!(said);
                 }
+                let item_links = worker_items.get(&bot.id);
                 value["workers"] = json!(
                     bot.workers
                         .iter()
                         .skip(bot.workers.len().saturating_sub(WORKERS_KEPT))
-                        .map(|worker| worker_json(worker, &state.tabs))
+                        .map(|worker| worker_json(worker, &state.tabs, item_links))
                         .collect::<Vec<Value>>()
                 );
                 if view == BotView::Peer {
@@ -1241,7 +1249,7 @@ impl AgentControl {
                             continue;
                         }
                     }
-                    let mut row = worker_json(worker, tabs);
+                    let mut row = worker_json(worker, tabs, None);
                     row.as_object_mut().unwrap().remove("openedBySession");
                     rows.push(row);
                 }
@@ -2071,7 +2079,8 @@ impl AgentControl {
         }
     }
 
-    /// `bot:<name>` (this computer's bot) or `bot:<name>@<device>` (a paired computer's, which refuses unless this
+    /// `bot:<name>` (this computer's bot, else the one paired computer whose bot has that name, as a reply to a bot
+    /// that wrote from there names it) or `bot:<name>@<device>` (a paired computer's, which refuses unless this
     /// computer is in that bot's reach): the tab of the bot's home chat, a message to which is the ask.
     pub(crate) async fn bot_target(
         &self,
@@ -2085,7 +2094,7 @@ impl AgentControl {
         };
         let device = match device {
             Some(device) => self.device(device)?,
-            None => None,
+            None => self.paired_bot_host(name)?,
         };
         let Some(device) = device else {
             return self.bot_tab(name).await;
@@ -2095,14 +2104,70 @@ impl AgentControl {
             .1
             .is_some();
         let path = self.host.bot_home(&device.id, name, from_bot).await?;
-        let Some(saved) = saved_id_of_path(Some(&path)) else {
-            return fail(format!(
-                "The bot {name} on {} names no saved chat.",
-                device.name
-            ));
+        let target = match remote_home_tab(tabs, &device.id, &path) {
+            Some(tab) => tab,
+            None => match saved_id_of_path(Some(&path)) {
+                Some(saved) => {
+                    return self
+                        .open(tabs, &saved, caller, "send to", OpenOptions::default())
+                        .await;
+                }
+                // A home chat that is not a stock file (a native conversation) has no saved id: that computer's
+                // list names it by its conversation, and a tab there that holds it is joined.
+                None => {
+                    let rows = self
+                        .over_link(Some(&device.id), || {
+                            self.host.stored(Some(&device.id), None)
+                        })
+                        .await?;
+                    let row = rows
+                        .into_iter()
+                        .find(|row| {
+                            row.path == path
+                                || row
+                                    .native_handle
+                                    .as_ref()
+                                    .is_some_and(|handle| handle.native_id == path)
+                        })
+                        .unwrap_or_else(|| StoredSession {
+                            id: path.clone(),
+                            path: path.clone(),
+                            device: Some(device.id.clone()),
+                            device_name: Some(device.name.clone()),
+                            ..StoredSession::default()
+                        });
+                    self.join_stored(caller, &row, "send to").await?
+                }
+            },
         };
-        self.open(tabs, &saved, caller, "send to", OpenOptions::default())
-            .await
+        if target.tab_id == caller.tab_id {
+            return fail("You cannot send to your own session with this tool.");
+        }
+        Ok(target)
+    }
+
+    /// For `bot:<name>` with no bot of that name here: the paired computer whose bot it is, when exactly one has it.
+    fn paired_bot_host(&self, name: &str) -> R<Option<ControlDevice>> {
+        if self.bots().find(name).is_some() {
+            return Ok(None);
+        }
+        let hosts = self.across().copies.hosts_of_bot(name);
+        match hosts.as_slice() {
+            [] => Ok(None),
+            [(id, label)] => match self.host.state().device(id).cloned() {
+                Some(device) => Ok(Some(device)),
+                None => fail(format!(
+                    "The bot {name} is on {label}, which is no longer paired with this computer."
+                )),
+            },
+            many => fail(format!(
+                "Bots named {name} are on several paired computers ({}): name one as bot:{name}@<computer>.",
+                many.iter()
+                    .map(|(_, label)| label.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )),
+        }
     }
 
     /// The owner's `BotsRequest` (Settings, the Bots page): the state after it. A change to a paired host's bot or item
@@ -2151,13 +2216,16 @@ impl AgentControl {
         }
         if matches!(
             request["action"].as_str(),
-            Some("create" | "createFolder" | "homeChat")
+            Some("create" | "createFolder" | "homeChat" | "stopWorker")
         ) && let Some(device) = request.as_object_mut().and_then(|map| map.remove("device"))
         {
-            let Some(device) = device.as_str().filter(|id| !id.is_empty()) else {
-                return fail("Select a connected computer.");
+            return match device {
+                Value::Null if request["action"] == "stopWorker" => {
+                    self.own_bots_command(request, None).await
+                }
+                Value::String(id) if !id.is_empty() => self.bots_command_on(&id, request).await,
+                _ => fail("Select a connected computer."),
             };
-            return self.bots_command_on(device, request).await;
         }
         match self.bots_owner(&request) {
             Some(device) => self.bots_command_on(&device, request).await,
@@ -2165,13 +2233,12 @@ impl AgentControl {
         }
     }
 
-    /// The paired host whose bot (`update`, `delete`, `itemsOpened`, `file`) or item (`item`) the request names, when
+    /// The paired host whose bot (`update`, `delete`, `itemsOpened`, `file`, `stopWorker`) or item (`item`) the request names, when
     /// it is not this computer's.
     fn bots_owner(&self, request: &Value) -> Option<String> {
         let kind = match request.get("action").and_then(Value::as_str)? {
-            "update" | "deletePreview" | "delete" | "itemsOpened" | "file" | "memoryHistory" => {
-                Kind::Bots
-            }
+            "update" | "deletePreview" | "delete" | "itemsOpened" | "file" | "memoryHistory"
+            | "stopWorker" => Kind::Bots,
             "item" => Kind::Items,
             _ => return None,
         };
@@ -2368,6 +2435,43 @@ impl AgentControl {
                 return self.saved_native_bot_chat(&id, request["session"].as_str().unwrap());
             }
             "homeChat" => return self.open_home_chat(&id, request["newChat"] == true).await,
+            "stopWorker" => {
+                let bot = self.bot_named(&id)?;
+                let Some(session) = request
+                    .get("session")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                else {
+                    return fail("Name the worker session to stop.");
+                };
+                let state = self.host.state();
+                let Some(worker) = bot.workers.iter().rev().find(|worker| {
+                    worker.session == session
+                        || worker_tab(worker, &state.tabs)
+                            .is_some_and(|tab| tab.tab_id == session)
+                }) else {
+                    return fail("That worker does not belong to this bot.");
+                };
+                if let Some(tab) = worker_tab(worker, &state.tabs).filter(|tab| tab.busy) {
+                    let response = self
+                        .host
+                        .command(
+                            &tab.tab_id,
+                            &json!({ "type": "abort" }),
+                            Deadline::Ms(self.tuning.state_timeout_ms),
+                        )
+                        .await?;
+                    if !response.success {
+                        return fail(
+                            response
+                                .error
+                                .as_deref()
+                                .unwrap_or("Could not stop the worker."),
+                        );
+                    }
+                }
+            }
             "get" => {}
             "artifacts" | "artifactRecall" | "artifactPreview" | "artifactShare"
             | "artifactRevoke" => {
@@ -2909,17 +3013,55 @@ pub(in crate::agentctl::service) fn worker_seen(
     }
 }
 
-fn worker_tab<'a>(worker: &BotWorker, tabs: &'a [ControlTab]) -> Option<&'a ControlTab> {
+pub(super) fn worker_tab<'a>(worker: &BotWorker, tabs: &'a [ControlTab]) -> Option<&'a ControlTab> {
     tabs.iter().find(|tab| {
         tab.device == worker.device
             && (tab.session_path.as_deref() == Some(worker.session.as_str())
-                || tab.tab_id == worker.session)
+                || tab.tab_id == worker.session
+                || tab.former_ids.iter().any(|id| id == &worker.session))
     })
 }
 
-/// One of a bot's workers as the state carries it (`BotWorker` of `src/shared/bots.ts`): the record, and what its tab on
-/// this computer does now (`working`, `idle`, or `closed` when no tab holds it).
-fn worker_json(worker: &BotWorker, tabs: &[ControlTab]) -> Value {
+/// For each bot, map each worker's session/tab references to its newest linked item `(id, number, title)`.
+pub(super) fn collect_worker_items(
+    items: &Items,
+    bots: &[BotRecord],
+    tabs: &[ControlTab],
+) -> HashMap<String, HashMap<String, (String, u32, String)>> {
+    let mut out = HashMap::new();
+    for bot in bots {
+        let mut sessions: Vec<&str> = Vec::new();
+        for worker in bot
+            .workers
+            .iter()
+            .skip(bot.workers.len().saturating_sub(WORKERS_KEPT))
+        {
+            sessions.push(worker.session.as_str());
+            if let Some(tab) = worker_tab(worker, tabs) {
+                sessions.push(tab.tab_id.as_str());
+                if let Some(path) = tab.session_path.as_deref() {
+                    sessions.push(path);
+                }
+            }
+        }
+        if !sessions.is_empty() {
+            let links = items.bot_session_items(&bot.id, &sessions);
+            if !links.is_empty() {
+                out.insert(bot.id.clone(), links);
+            }
+        }
+    }
+    out
+}
+
+/// One of a bot's workers as the state carries it (`BotWorker` of `src/shared/bots.ts`): the record, what its tab on
+/// this computer does now (`working`, `idle`, or `closed` when no tab holds it), its worktree path, and the newest
+/// bot item linked to it (`itemId`, `itemNumber`, `itemTitle`).
+pub(super) fn worker_json(
+    worker: &BotWorker,
+    tabs: &[ControlTab],
+    item_links: Option<&HashMap<String, (String, u32, String)>>,
+) -> Value {
     let tab = worker_tab(worker, tabs);
     let mut value = serde_json::to_value(worker).unwrap_or(Value::Null);
     value["state"] = json!(match tab {
@@ -2929,6 +3071,37 @@ fn worker_json(worker: &BotWorker, tabs: &[ControlTab]) -> Value {
     });
     if let Some(tab) = tab {
         value["tabId"] = json!(tab.tab_id);
+        if value["title"].as_str().is_none_or(str::is_empty) && !tab.name().is_empty() {
+            value["title"] = json!(tab.name());
+        }
+        if let Some(worktree) = &tab.worktree {
+            if value["branch"].is_null() && !worktree.branch.is_empty() {
+                value["branch"] = json!(worktree.branch);
+            }
+            if !worktree.path.is_empty() {
+                value["worktree"] = json!(worktree.path);
+            }
+        }
+    }
+    if value.get("worktree").is_none()
+        && value["branch"].as_str().is_some_and(|b| !b.is_empty())
+        && !worker.cwd.is_empty()
+    {
+        value["worktree"] = json!(worker.cwd);
+    }
+    if let Some(links) = item_links {
+        let linked = links
+            .get(&worker.session)
+            .or_else(|| {
+                tab.and_then(|tab| tab.session_path.as_deref())
+                    .and_then(|path| links.get(path))
+            })
+            .or_else(|| tab.and_then(|tab| links.get(&tab.tab_id)));
+        if let Some((item_id, number, title)) = linked {
+            value["itemId"] = json!(item_id);
+            value["itemNumber"] = json!(number);
+            value["itemTitle"] = json!(title);
+        }
     }
     value
 }
@@ -2936,4 +3109,19 @@ fn worker_json(worker: &BotWorker, tabs: &[ControlTab]) -> Value {
 /// A schedule removal that failed only because the schedule is gone already (its owner deleted it in Settings).
 fn schedule_gone(error: &Fail) -> bool {
     error.message().contains("Schedule not found")
+}
+
+/// The open tab of paired computer `device` that holds the home chat `home`: a stock file by its path, a native
+/// conversation by its id.
+fn remote_home_tab(tabs: &[ControlTab], device: &str, home: &str) -> Option<ControlTab> {
+    tabs.iter()
+        .find(|tab| {
+            tab.device.as_deref() == Some(device)
+                && (tab.session_path.as_deref() == Some(home)
+                    || tab
+                        .native_handle
+                        .as_ref()
+                        .is_some_and(|handle| handle.native_id == home))
+        })
+        .cloned()
 }

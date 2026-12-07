@@ -2856,6 +2856,118 @@ async fn a_bot_by_name_is_its_home_chat_and_another_computer_reaches_it_unless_r
     assert!(control.bot_target(&caller, &tabs, "Nobody").await.is_err());
 }
 
+/// A world where the paired computer `맥북` is online and shows its tab `yuyu1` holding `home`.
+fn paired_bot_world(folder: &str, home: &str) -> Value {
+    let mut world = bot_world(folder);
+    world["devices"] = json!([{ "id": "mac1", "name": "맥북", "state": "online" }]);
+    world["tabs"].as_array_mut().unwrap().push(tab(
+        "yuyu1",
+        json!({ "title": "유유 chat", "device": "mac1", "cwd": "/bots/yuyu", "sessionPath": home }),
+    ));
+    world["windowOf"]["yuyu1"] = json!("w");
+    world
+}
+
+#[tokio::test]
+async fn a_paired_bot_whose_home_is_a_native_conversation_is_its_open_tab_there() {
+    let root = Scratch::new();
+    let home = "0b9f6c1e-2c33-4f1d-9a51-7d1c2f0e4a10";
+    let (control, asked, _) = ada(&root, Mails::default(), move |method, _| {
+        (method == "botHome").then(|| json!({ "path": home, "name": "유유" }))
+    })
+    .await;
+    let world = paired_bot_world(&root.0.join("ada").to_string_lossy(), home);
+    crate::ports::apply_state(control.host.port(), 1, &world.to_string()).unwrap();
+    let tabs = control.host.state().tabs.clone();
+    let caller = tabs
+        .iter()
+        .find(|tab| tab.tab_id == "bot1")
+        .unwrap()
+        .clone();
+    let target = control
+        .bot_target(&caller, &tabs, "유유@맥북")
+        .await
+        .unwrap();
+    assert_eq!(target.tab_id, "yuyu1");
+    let asked = asked.lock().unwrap();
+    let (_, args) = asked
+        .iter()
+        .find(|(method, _)| method == "botHome")
+        .unwrap();
+    assert_eq!(args["device"], "mac1");
+    assert_eq!(args["fromBot"], true);
+}
+
+#[tokio::test]
+async fn a_reply_to_a_bot_of_a_paired_computer_by_its_bare_name_reaches_that_computer() {
+    let root = Scratch::new();
+    let (control, asked, _) = ada(&root, Mails::default(), |method, _| {
+        (method == "botHome").then(|| json!({ "path": "/s/t_remote.jsonl", "name": "유유" }))
+    })
+    .await;
+    let world = paired_bot_world(&root.0.join("ada").to_string_lossy(), "/s/t_remote.jsonl");
+    crate::ports::apply_state(control.host.port(), 1, &world.to_string()).unwrap();
+    let tabs = control.host.state().tabs.clone();
+    let caller = tabs
+        .iter()
+        .find(|tab| tab.tab_id == "bot1")
+        .unwrap()
+        .clone();
+    // Before the paired computer shared its bots, the name is no bot anywhere.
+    let none = control
+        .bot_target(&caller, &tabs, "유유")
+        .await
+        .unwrap_err();
+    assert!(none.message().contains("No bot"), "{}", none.message());
+    let copy = |version: &str| json!({ "version": version, "state": { "bots": [{ "id": "yy", "name": "유유", "folder": "/bots/yuyu" }], "items": [] } });
+    assert!(
+        control
+            .across()
+            .copies
+            .apply("mac1", "맥북", true, Some(&copy("e1.1")))
+    );
+    assert_eq!(
+        control
+            .bot_target(&caller, &tabs, "유유")
+            .await
+            .unwrap()
+            .tab_id,
+        "yuyu1"
+    );
+    assert!(
+        asked
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(method, args)| method == "botHome" && args["device"] == "mac1")
+    );
+    // This computer's own bot of that name stays the one a bare name means.
+    assert_eq!(
+        control
+            .bot_target(&caller, &tabs, "Ada")
+            .await
+            .unwrap()
+            .tab_id,
+        "bot1"
+    );
+    // Two paired computers with a bot of that name: the address has to say which.
+    assert!(
+        control
+            .across()
+            .copies
+            .apply("mini1", "맥미니", true, Some(&copy("e2.1")))
+    );
+    let both = control
+        .bot_target(&caller, &tabs, "유유")
+        .await
+        .unwrap_err();
+    assert!(
+        both.message().contains("bot:유유@<computer>"),
+        "{}",
+        both.message()
+    );
+}
+
 #[tokio::test]
 async fn a_failed_legacy_peer_write_neither_consumes_the_notice_nor_grants_access() {
     let root = Scratch::new();

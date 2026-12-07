@@ -49,15 +49,17 @@ function viaBridge(method: string): LocalHandler {
 
 /**
  * A dictation command: the bridge's (stock's speech model on this computer, the default), or, while the person chose
- * an OpenAI-compatible service (`transcription-target.ts`), `external`'s answer. Nothing leaves the computer otherwise.
+ * an OpenAI-compatible service (`transcription-target.ts`), its answer (`EXTERNAL_DICTATION`). Nothing leaves the
+ * computer otherwise.
  */
-function dictation(method: string, external: LocalHandler): LocalHandler {
+function dictation(method: keyof typeof EXTERNAL_DICTATION): LocalHandler {
 	const local = viaBridge(method);
-	return (command, ctx) => (transcriptionTargets()?.external() ? external(command, ctx) : local(command, ctx));
+	const external = EXTERNAL_DICTATION[method];
+	return (command, ctx) => (transcriptionTargets()?.external() ? external(command) : local(command, ctx));
 }
 
 /** A take sent whole to the service; its failures keep their `transcription_*` code for the composer. */
-const transcribeExternally: LocalHandler = async command => {
+const transcribeExternally = async (command: Parameters<LocalHandler>[0]): Promise<unknown> => {
 	const targets = transcriptionTargets();
 	if (!targets) throw new LocalCommandError("Dictation is not available yet", "transcription_not_set_up");
 	const audio = typeof command.audioBase64 === "string" ? Buffer.from(command.audioBase64, "base64") : null;
@@ -75,24 +77,65 @@ const transcribeExternally: LocalHandler = async command => {
 	}
 };
 
+/** The answers of the person's speech service (`transcription-target.ts`), which need no omp. */
+const EXTERNAL_DICTATION = {
+	transcribe_audio: transcribeExternally,
+	// The service needs no model here: nothing to download or warm, and no live take (the take goes whole).
+	stt_prepare: async () => ({ language: null, modelKey: "openai-compatible", state: "ready" }),
+	stt_warm: async () => ({ warmed: false }),
+	stt_stream_start: async () => ({ streamId: null }),
+} satisfies Record<string, (command: Parameters<LocalHandler>[0]) => Promise<unknown>>;
+
+/** Speech commands: stock's speech models run inside an omp (its bridge), unless the person chose a speech service. */
+export const SPEECH_COMMANDS: ReadonlySet<string> = new Set([
+	"transcribe_audio",
+	"synthesize_speech",
+	"stt_prepare",
+	"stt_warm",
+	"stt_stream_start",
+	"stt_stream_audio",
+	"stt_stream_stop",
+	"stt_stream_cancel",
+	"dictation_cleanup",
+]);
+
+/**
+ * A speech command of a tab with no omp of its own (a chat on another backend) when no omp tab of this computer can
+ * take it (`agent-host.ts`): the person's speech service when one is chosen, else refused with `omp_required`, since
+ * stock's speech models run inside an omp.
+ */
+export async function speechWithoutOmp(command: Parameters<LocalHandler>[0]): Promise<unknown> {
+	const external = Object.hasOwn(EXTERNAL_DICTATION, command.type)
+		? EXTERNAL_DICTATION[command.type as keyof typeof EXTERNAL_DICTATION]
+		: undefined;
+	if (external && transcriptionTargets()?.external()) return external(command);
+	throw new LocalCommandError(
+		"Voice runs on omp's speech model, and no omp session runs on this computer. Open an omp session, or choose a speech service in Settings.",
+		"omp_required",
+	);
+}
+
+/** A take's cancel: the service's request ends at once. Stock's own transcription has no cancel; the page drops its late
+ * words either way. Main's alone, so a tab on another backend answers it too (`agent-host.ts`). */
+export async function cancelTake(command: Parameters<LocalHandler>[0]): Promise<unknown> {
+	const id = typeof command.requestId === "string" ? command.requestId : "";
+	return transcriptionTargets()?.cancel(id) ?? { cancelled: false };
+}
+
+/** A conversation link's hover card: the core reads the page (crates/core/src/web_peek.rs) on this tab's computer. */
+export async function webPeek(command: Parameters<LocalHandler>[0]): Promise<RpcWebPeek | null> {
+	return (await core().call<RpcWebPeek | null>("webPeek.get", { url: String(command.url) }, { timeoutMs: 10_000 }))
+		.result;
+}
+
 export const handlers: Record<string, LocalHandler> = {
 	project_ask_form: viaBridge("project_ask_form"),
-	transcribe_audio: dictation("transcribe_audio", transcribeExternally),
-	// A take's cancel: the service's request ends at once. Stock's own transcription has no cancel; the page drops its
-	// late words either way.
-	transcribe_cancel: async command => {
-		const id = typeof command.requestId === "string" ? command.requestId : "";
-		return transcriptionTargets()?.cancel(id) ?? { cancelled: false };
-	},
+	transcribe_audio: dictation("transcribe_audio"),
+	transcribe_cancel: async command => cancelTake(command),
 	synthesize_speech: viaBridge("synthesize_speech"),
-	// The service needs no model here: nothing to download or warm, and no live take (the take goes whole).
-	stt_prepare: dictation("stt_prepare", async () => ({
-		language: null,
-		modelKey: "openai-compatible",
-		state: "ready",
-	})),
-	stt_warm: dictation("stt_warm", async () => ({ warmed: false })),
-	stt_stream_start: dictation("stt_stream_start", async () => ({ streamId: null })),
+	stt_prepare: dictation("stt_prepare"),
+	stt_warm: dictation("stt_warm"),
+	stt_stream_start: dictation("stt_stream_start"),
 	stt_stream_audio: viaBridge("stt_stream_audio"),
 	stt_stream_stop: viaBridge("stt_stream_stop"),
 	stt_stream_cancel: viaBridge("stt_stream_cancel"),
@@ -123,7 +166,5 @@ export const handlers: Record<string, LocalHandler> = {
 	// Agent-managed worktrees under ~/.omp/wt (stock `omp worktree list|clear --json`, orphaned only).
 	get_agent_worktrees: (_command, ctx) => listAgentWorktrees(ompLaunch(ctx, "worktrees"), ctx.cwd),
 	clear_agent_worktrees: (_command, ctx) => clearAgentWorktrees(ompLaunch(ctx, "worktrees"), ctx.cwd),
-	// A conversation link's hover card: the core reads the page (crates/core/src/web_peek.rs) on this tab's computer.
-	web_peek: async command =>
-		(await core().call<RpcWebPeek | null>("webPeek.get", { url: String(command.url) }, { timeoutMs: 10_000 })).result,
+	web_peek: async command => webPeek(command),
 };

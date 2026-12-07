@@ -534,6 +534,142 @@ pub enum Msg {
         reply: oneshot::Sender<Option<oneshot::Receiver<bool>>>,
     },
     IsBusy(oneshot::Sender<bool>),
+    LiveSnapshot(oneshot::Sender<super::LaneLiveSnapshot>),
+}
+
+/// Live OMP turn activity observed directly from stdout frames in `route_frame` (#140).
+#[derive(Default)]
+struct OmpLiveState {
+    /// Currently executing tool calls (`toolCallId`, `toolName`, `args`), in start order.
+    active_tools: Vec<(String, String, Value)>,
+    /// Most recent tool call of the running turn (`toolName`, `args`).
+    last_tool: Option<(String, Value)>,
+    /// Current turn phase (`starting`, `thinking`, `responding`, `tool_running`, `compacting`).
+    phase: Option<&'static str>,
+    /// Last seen model (`provider/id`) from assistant frames.
+    model: Option<String>,
+}
+
+impl OmpLiveState {
+    fn clear_turn(&mut self) {
+        self.active_tools.clear();
+        self.last_tool = None;
+        self.phase = None;
+    }
+
+    fn note_message_model(&mut self, message: &Value) {
+        let Some(id) = message
+            .get("model")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())
+        else {
+            return;
+        };
+        let provider = message
+            .get("provider")
+            .and_then(Value::as_str)
+            .filter(|p| !p.is_empty());
+        self.model = Some(provider.map_or_else(|| id.to_owned(), |p| format!("{p}/{id}")));
+    }
+
+    fn observe_frame(&mut self, ty: &str, raw: &[u8]) {
+        match ty {
+            "agent_start" => {
+                self.active_tools.clear();
+                self.last_tool = None;
+                self.phase = Some("starting");
+            }
+            "auto_compaction_start" => {
+                self.phase = Some("compacting");
+            }
+            "auto_compaction_end" => {
+                if self.phase == Some("compacting") {
+                    self.phase = Some(if self.active_tools.is_empty() {
+                        "thinking"
+                    } else {
+                        "tool_running"
+                    });
+                }
+            }
+            "tool_execution_start" => {
+                if let Ok(v) = serde_json::from_slice::<Value>(raw)
+                    && let Some(name) = v
+                        .get("toolName")
+                        .and_then(Value::as_str)
+                        .filter(|n| !n.is_empty())
+                {
+                    let id = v
+                        .get("toolCallId")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_owned();
+                    let args = v.get("args").cloned().unwrap_or(Value::Null);
+                    self.active_tools.retain(|(existing, _, _)| existing != &id);
+                    self.active_tools.push((id, name.to_owned(), args.clone()));
+                    self.last_tool = Some((name.to_owned(), args));
+                    self.phase = Some("tool_running");
+                }
+            }
+            "tool_execution_end" => {
+                if let Ok(v) = serde_json::from_slice::<Value>(raw) {
+                    if let Some(id) = v.get("toolCallId").and_then(Value::as_str) {
+                        self.active_tools.retain(|(existing, _, _)| existing != id);
+                    }
+                    self.phase = Some(if self.active_tools.is_empty() {
+                        "thinking"
+                    } else {
+                        "tool_running"
+                    });
+                }
+            }
+            "message_start" | "message_end" => {
+                if let Ok(v) = serde_json::from_slice::<Value>(raw)
+                    && let Some(msg) = v.get("message")
+                {
+                    self.note_message_model(msg);
+                }
+            }
+            "message_update" => {
+                if let Ok(v) = serde_json::from_slice::<Value>(raw) {
+                    if let Some(msg) = v.get("message") {
+                        self.note_message_model(msg);
+                    }
+                    if let Some(kind) = v
+                        .pointer("/assistantMessageEvent/type")
+                        .and_then(Value::as_str)
+                    {
+                        match kind {
+                            "thinking_start" | "thinking_delta" if self.active_tools.is_empty() => {
+                                self.phase = Some("thinking");
+                            }
+                            "text_start" | "text_delta" | "toolcall_start" | "toolcall_delta"
+                                if self.active_tools.is_empty() =>
+                            {
+                                self.phase = Some("responding");
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            "agent_end" => self.clear_turn(),
+            _ => {}
+        }
+    }
+
+    fn snapshot(&self) -> super::LaneLiveSnapshot {
+        let tool = self
+            .active_tools
+            .last()
+            .map(|(_, name, args)| (name.clone(), args.clone()))
+            .or_else(|| self.last_tool.clone());
+        super::LaneLiveSnapshot {
+            tool,
+            phase: self.phase.map(str::to_owned),
+            model: self.model.clone(),
+            non_omp: false,
+        }
+    }
 }
 
 /// What a test sets apart from the app's lanes (`sidecar.open`'s `tuning`).
@@ -646,6 +782,12 @@ pub struct OpenParams {
     pub suggestions: Option<bool>,
     #[serde(default)]
     pub suggest_shown: Option<bool>,
+    /// A tab on another backend: Settings › General's conversation language and profile, rendered as omp's bridge puts
+    /// them in its system prompt (`agent_lane::PersonSections`); a change comes later as `standing_sections_set`.
+    #[serde(default)]
+    pub reply_language: Option<String>,
+    #[serde(default)]
+    pub user_profile: Option<String>,
 }
 
 #[derive(Clone, Default, PartialEq, Debug)]
@@ -975,6 +1117,8 @@ pub struct Lane {
     stream: Stream,
     /// Whether an OMP turn (`agent_start` .. `agent_end`) is currently active on this lane.
     omp_turn_active: bool,
+    /// Live OMP turn state (active tool, phase, model) captured from stdout frames.
+    omp_live: OmpLiveState,
     /// Optional per-lane account registry override (when `accountsDir` was passed to `sidecar.open`).
 
     /// Multi-backend runtime state (defaults to `BackendId::Omp` for legacy sidecar path).
@@ -1121,6 +1265,7 @@ impl Lane {
             ready: None,
             stream: Stream::default(),
             omp_turn_active: false,
+            omp_live: OmpLiveState::default(),
             agent: {
                 let mut agent = AgentBackend::new(
                     backend,
@@ -1186,6 +1331,15 @@ impl Lane {
                 }
                 if !is_omp && !params.initial_history.is_empty() {
                     agent.handoff_history = params.initial_history.clone();
+                }
+                if !is_omp {
+                    // What main sent at the open is its own rendering; one it could not have meant reads as unset.
+                    agent.person_sections =
+                        super::agent_lane::PersonSections::from_command(&json!({
+                            "replyLanguage": params.reply_language,
+                            "userProfile": params.user_profile,
+                        }))
+                        .unwrap_or_default();
                 }
                 agent
             },
@@ -1959,6 +2113,14 @@ impl Lane {
             }
             Msg::IsBusy(reply) => {
                 let _ = reply.send(self.is_busy());
+            }
+            Msg::LiveSnapshot(reply) => {
+                let snapshot = if !self.agent.is_omp() {
+                    self.agent.live_snapshot()
+                } else {
+                    self.omp_live.snapshot()
+                };
+                let _ = reply.send(snapshot);
             }
         }
         false
@@ -3117,6 +3279,8 @@ impl Lane {
                 if drop_active_on_error {
                     let withdrawn = self.agent.withdraw_approvals();
                     self.emit_agent_frames(&withdrawn);
+                    let a2ui_withdrawn = self.agent.withdraw_a2ui_forms();
+                    self.emit_agent_frames(&a2ui_withdrawn);
                     self.agent.active = None;
                 }
                 if let Some(reply) = reply {
@@ -3258,7 +3422,7 @@ impl Lane {
             return;
         };
         self.emit_agent_frames(&completion.frames);
-        if !self.agent.judge.queue.is_empty() {
+        if !self.agent.judge.queue.is_empty() || !self.agent.asides.is_empty() {
             self.start_next_prompt();
         } else if completion.continue_next {
             match self.agent.start_autopilot_cycle(
@@ -3289,6 +3453,27 @@ impl Lane {
     fn start_next_prompt(&mut self) {
         if self.agent.judge.booting || self.agent.active_turn_in_flight() {
             return;
+        }
+        // Other sessions' messages that came while the turn ran go first, all of them in one turn: omp reads them at
+        // the step boundary, before anything the person queued for after the turn.
+        if let Some(asides) = self.agent.asides.take_prompt() {
+            match self.agent.dispatch_request(
+                &asides,
+                &self.tab,
+                &self.cwd,
+                0,
+                self.generation,
+                now_ms(),
+                self.inbox.clone(),
+                &mut None,
+                true,
+            ) {
+                Ok(_) => return,
+                Err(fault) => {
+                    let notice = json!({"type":"notice","level":"error","code":fault.code,"message":fault.message});
+                    self.emit_frame(value_frame(&notice), None);
+                }
+            }
         }
         while let Some(item) = self.agent.judge.queue.pop_front() {
             if item.queued_at.is_some() {
@@ -3780,7 +3965,13 @@ impl Lane {
         }
         match (start, error) {
             (Some(mut start), None) => {
-                crate::agentctl::resources::limit_build_jobs(&mut start.env);
+                crate::agentctl::resources::limit_build_jobs_with_cli(
+                    &mut start.env,
+                    self.agent
+                        .control_env
+                        .get("MOMO_CLI_COMMAND")
+                        .map(String::as_str),
+                );
                 start.env.remove("MOMO_ITEM_WORK");
                 let mut proof = None;
                 let assignment = self.items_file.as_deref().and_then(|file| {
@@ -4763,6 +4954,7 @@ impl Lane {
         }
         let ty = frame.ty.clone().unwrap_or_default();
         if ty != "response" {
+            self.omp_live.observe_frame(ty.as_str(), &frame.raw);
             match ty.as_str() {
                 "agent_start" => {
                     self.omp_turn_active = true;
@@ -4777,6 +4969,7 @@ impl Lane {
                 }
                 "agent_end" => {
                     self.omp_turn_active = false;
+                    self.omp_live.clear_turn();
                     let delivered = self.run_messages.take_all();
                     if self.running.is_some()
                         && let Ok(mut event) = serde_json::from_slice::<Value>(&frame.raw)
@@ -5712,6 +5905,7 @@ impl Lane {
         }
         self.stream.reset();
         self.omp_turn_active = false;
+        self.omp_live.clear_turn();
         self.generation += 1;
         self.slow_epoch += 1;
         self.slow = false;
@@ -6127,6 +6321,7 @@ mod codex_r10_lane_tests {
             ready: None,
             stream: Stream::default(),
             omp_turn_active: false,
+            omp_live: OmpLiveState::default(),
 
             agent,
             suggest: super::super::suggest::Suggest::default(),
@@ -6836,5 +7031,48 @@ mod codex_r10_lane_tests {
             }
         }
         assert_eq!(handles, [json!("direct:seeded-1")]);
+    }
+
+    #[test]
+    fn omp_live_state_tracks_thinking_tools_model_and_clears_on_agent_end() {
+        let mut live = OmpLiveState::default();
+        live.observe_frame("agent_start", br#"{"type":"agent_start"}"#);
+        assert_eq!(live.snapshot().phase.as_deref(), Some("starting"));
+
+        live.observe_frame(
+            "message_update",
+            br#"{"type":"message_update","message":{"role":"assistant","provider":"anthropic","model":"claude-opus-4-6"},"assistantMessageEvent":{"type":"thinking_delta","delta":"..."}}"#,
+        );
+        let snap = live.snapshot();
+        assert_eq!(snap.phase.as_deref(), Some("thinking"));
+        assert_eq!(snap.model.as_deref(), Some("anthropic/claude-opus-4-6"));
+        assert_eq!(snap.tool, None);
+
+        live.observe_frame(
+            "tool_execution_start",
+            br#"{"type":"tool_execution_start","toolCallId":"c1","toolName":"bash","args":{"command":"cargo test"}}"#,
+        );
+        let snap = live.snapshot();
+        assert_eq!(snap.phase.as_deref(), Some("tool_running"));
+        assert_eq!(
+            snap.tool,
+            Some(("bash".into(), json!({"command": "cargo test"})))
+        );
+
+        live.observe_frame(
+            "tool_execution_end",
+            br#"{"type":"tool_execution_end","toolCallId":"c1","toolName":"bash"}"#,
+        );
+        let snap = live.snapshot();
+        assert_eq!(snap.phase.as_deref(), Some("thinking"));
+        assert_eq!(
+            snap.tool,
+            Some(("bash".into(), json!({"command": "cargo test"})))
+        );
+
+        live.observe_frame("agent_end", br#"{"type":"agent_end","messages":[]}"#);
+        let snap = live.snapshot();
+        assert_eq!(snap.phase, None);
+        assert_eq!(snap.tool, None);
     }
 }

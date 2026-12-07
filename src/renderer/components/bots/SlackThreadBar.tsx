@@ -6,17 +6,20 @@
  * off until turned on). Any other chat, the bot's home chat among them, shows nothing: it never posts.
  */
 import { Hash } from "lucide-react";
-import { useState } from "react";
 import type { SlackMirrorAction, SlackMirrorPost, SlackThreadChat } from "../../../shared/schedules";
 import { useT } from "../../lib/i18n";
 import { openExternal } from "../../lib/open-external";
 import { useTabsStore } from "../../stores/tabs";
-import { toastError } from "../../stores/toast";
 import { Badge, Button, Card, Switch } from "../common";
 import { useSchedulesOf } from "./bot-automations";
+import { useBusy } from "./bot-kit";
 
 /** Posted messages shown besides every failed one. */
 const SHOWN_POSTS = 3;
+
+/** What a failed post offers, and a posted one. */
+const POST_FAILED_OPS = ["retry", "dismiss"] as const;
+const POST_POSTED_OPS = ["delete"] as const;
 
 /** Whether the chat is set to post: on, not blocked, and no Slack Connect thread left off (Orca `slackMirrorMayPost`). */
 function mirrorOn(chat: SlackThreadChat): boolean {
@@ -34,7 +37,7 @@ export default function SlackThreadBar({ tabId }: { tabId: string }) {
 	const t = useT();
 	const session = useTabsStore(s => s.tabs.find(tab => tab.id === tabId && !tab.device)?.sessionPath);
 	const schedules = useSchedulesOf(undefined);
-	const [busy, setBusy] = useState(false);
+	const [busy, run] = useBusy();
 	if (!session) return null;
 	const found = Object.entries(schedules.threads ?? {}).flatMap(([id, chats]) =>
 		chats.filter(chat => chat.session === session).map(chat => ({ id, chat })),
@@ -42,16 +45,8 @@ export default function SlackThreadBar({ tabId }: { tabId: string }) {
 	if (!found) return null;
 	const { id, chat } = found;
 	const channel = chat.key.split(":")[1];
-	const act = (change: SlackMirrorAction) => {
-		setBusy(true);
-		window.omp.schedules
-			.command({ action: "mirror", ...change })
-			.then(() => setBusy(false))
-			.catch((error: unknown) => {
-				setBusy(false);
-				toastError({ title: t("bots.mirror.failed"), error });
-			});
-	};
+	const act = (change: SlackMirrorAction) =>
+		void run(() => window.omp.schedules.command({ action: "mirror", ...change }), t("bots.mirror.failed"));
 	const posts = chat.posts ?? [];
 	const shown: SlackMirrorPost[] = [
 		...posts.filter(post => post.state === "failed"),
@@ -94,35 +89,18 @@ export default function SlackThreadBar({ tabId }: { tabId: string }) {
 							<span className="min-w-0 flex-1 truncate" title={post.error ?? post.text}>
 								{post.text}
 							</span>
-							{post.state === "failed" && (
-								<>
+							{(post.state === "failed" ? POST_FAILED_OPS : post.state === "posted" ? POST_POSTED_OPS : []).map(
+								op => (
 									<Button
 										disabled={busy}
-										onClick={() => act({ op: "retry", id, key: chat.key, post: post.id })}
+										key={op}
+										onClick={() => act({ op, id, key: chat.key, post: post.id })}
 										size="sm"
 										variant="ghost"
 									>
-										{t("bots.mirror.retry")}
+										{t(`bots.mirror.${op}`)}
 									</Button>
-									<Button
-										disabled={busy}
-										onClick={() => act({ op: "dismiss", id, key: chat.key, post: post.id })}
-										size="sm"
-										variant="ghost"
-									>
-										{t("bots.mirror.dismiss")}
-									</Button>
-								</>
-							)}
-							{post.state === "posted" && (
-								<Button
-									disabled={busy}
-									onClick={() => act({ op: "delete", id, key: chat.key, post: post.id })}
-									size="sm"
-									variant="ghost"
-								>
-									{t("bots.mirror.delete")}
-								</Button>
+								),
 							)}
 						</li>
 					))}
