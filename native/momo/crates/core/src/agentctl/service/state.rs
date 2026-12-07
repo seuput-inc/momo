@@ -4,8 +4,10 @@ use serde_json::{Value, json};
 
 use super::AgentControl;
 use super::host::{Deadline, HostState};
-use super::js::one_line;
-use super::text::{ask_title, current_step, elapsed_text, open_in_text, transcript_page};
+use super::js::{one_line, trim};
+use super::text::{
+    ask_title, current_step, elapsed_text, open_in_text, transcript_ending, transcript_page,
+};
 use super::types::{ControlTab, SessionStateInfo, StoredWork, TabStatus, running_agent_count};
 use crate::agentctl::rules::pickup::{PickupFacts, PickupReport, pickup_of};
 
@@ -23,8 +25,22 @@ impl AgentControl {
     /// `#state`: `get_state`, the last assistant text and, while a turn runs, the tail of its transcript, each with
     /// `state_timeout_ms` and a failure read as nothing. A hidden session, or one whose omp is not up, says nothing.
     pub async fn session_state(&self, tab: &ControlTab) -> SessionState {
-        if tab.hidden || !tab.status.is_up() {
+        if tab.hidden {
             return SessionState::default();
+        }
+        let run_reply = || {
+            tab.last_run
+                .as_ref()
+                .and_then(|run| run.reply.as_deref())
+                .map(trim)
+                .filter(|reply| !reply.is_empty())
+                .map(str::to_owned)
+        };
+        if !tab.status.is_up() {
+            return SessionState {
+                last: run_reply(),
+                ..SessionState::default()
+            };
         }
         let deadline = Deadline::Ms(self.tuning.state_timeout_ms);
         let call = |command: Value| async move {
@@ -58,11 +74,25 @@ impl AgentControl {
                 serde_json::from_value(data).ok()
             }
         });
-        let last =
-            last.and_then(|data| data.get("text").and_then(Value::as_str).map(str::to_owned));
-        let step = page
-            .and_then(|data| transcript_page(&data))
+        let page_parsed = page.and_then(|data| transcript_page(&data));
+        let step = page_parsed
+            .as_ref()
             .and_then(|page| current_step(&page.messages));
+        let mut last = last
+            .and_then(|data| data.get("text").and_then(Value::as_str).map(str::to_owned))
+            .filter(|text| !trim(text).is_empty())
+            .or_else(run_reply);
+        if last.is_none() {
+            let transcript_last = if let Some(parsed) = &page_parsed {
+                transcript_ending(&parsed.messages).last
+            } else {
+                call(json!({ "type": "get_transcript_page", "fromEnd": true, "limit": 20 }))
+                    .await
+                    .and_then(|data| transcript_page(&data))
+                    .and_then(|parsed| transcript_ending(&parsed.messages).last)
+            };
+            last = transcript_last.filter(|text| !trim(text).is_empty());
+        }
         SessionState {
             state: state_info,
             last,
