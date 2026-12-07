@@ -1489,20 +1489,34 @@ html[data-shell="phone"][data-input="touch"] .omp-message-actions {
 	scrollbar-width: thin;
 }
 
-/* Lines that run on past the right edge fade into the surface there, and only then: the fade is as wide as the scroll
-   timeline says is left to scroll, and an output that fits has no timeline, so the mask stays at its 0 px rest. */
+/* Lines that run on past an edge fade into the surface there, and only then: each fade is as wide as the scroll
+   timeline says is left to scroll that way (none on the left at rest, none on the right at the end), and an output
+   that fits has no timeline, so both stay at their 0 px rest. */
 @property --bash-edge-fade {
 	syntax: "<length>";
 	inherits: false;
 	initial-value: 0px;
 }
 
+@property --bash-edge-fade-start {
+	syntax: "<length>";
+	inherits: false;
+	initial-value: 0px;
+}
+
 @keyframes omp-bash-fade { /* motion-ok: on a scroll timeline, it repaints only on a sideways scroll */
-	from,
+	from {
+		--bash-edge-fade-start: 0px;
+		--bash-edge-fade: 1.5rem;
+	}
+	10% {
+		--bash-edge-fade-start: 1.5rem;
+	}
 	90% {
 		--bash-edge-fade: 1.5rem;
 	}
 	to {
+		--bash-edge-fade-start: 1.5rem;
 		--bash-edge-fade: 0px;
 	}
 }
@@ -1515,18 +1529,27 @@ html[data-shell="phone"][data-input="touch"] .omp-message-actions {
 
 @supports (animation-timeline: scroll()) {
 	.omp-bash-output {
-		mask-image: linear-gradient(to left, transparent, #000 var(--bash-edge-fade));
+		mask-image: linear-gradient(
+			to right,
+			transparent,
+			#000 var(--bash-edge-fade-start),
+			#000 calc(100% - var(--bash-edge-fade)),
+			transparent
+		);
 		animation: omp-bash-fade linear both; /* motion-ok: scroll position, not time, drives the edge fade */
 		animation-timeline: scroll(self inline);
 	}
 }
 
-/* Without scroll timelines the edge keeps a shadow under the text, which a cover that scrolls with the lines hides at
-   the last column. It tapers to nothing at the top and bottom: a band of the full height read as a scrollbar track. */
+/* Without scroll timelines each edge keeps a shadow under the text, which a cover that scrolls with the lines hides at
+   the first and the last column. It tapers to nothing at the top and bottom: a band of the full height read as a
+   scrollbar track. */
 @supports not (animation-timeline: scroll()) {
 	.omp-bash-output {
 		background:
+			linear-gradient(to right, var(--sc-surface-canvas) 40%, transparent) left / 1.5rem 100% local no-repeat,
 			linear-gradient(to left, var(--sc-surface-canvas) 40%, transparent) right / 1.5rem 100% local no-repeat,
+			radial-gradient(farthest-side at 0 50%, var(--sc-line-strong), transparent) left / 0.5rem 100% scroll no-repeat,
 			radial-gradient(farthest-side at 100% 50%, var(--sc-line-strong), transparent) right / 0.5rem 100% scroll
 			no-repeat;
 	}
