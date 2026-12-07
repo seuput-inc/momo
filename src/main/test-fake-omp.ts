@@ -15,6 +15,7 @@ import { execFile } from "node:child_process";
 import { chmod, mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import { bunBin } from "./test-bun";
 
 const run = promisify(execFile);
 
@@ -79,7 +80,7 @@ export async function writeFakeBin(dir: string, name: string, source: string): P
 	const exe = join(dir, `${name}.exe`);
 	// Never `execFileSync`: the compile takes seconds on a loaded Windows runner, and a worker blocked that long misses
 	// vitest's `onTaskUpdate` call (an unhandled "Timeout calling onTaskUpdate" fails the whole run).
-	await run("bun", ["build", "--compile", script, "--outfile", exe]);
+	await run(bunBin(), ["build", "--compile", script, "--outfile", exe]);
 	return exe;
 }
 

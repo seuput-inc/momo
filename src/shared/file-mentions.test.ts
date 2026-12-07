@@ -8,6 +8,7 @@ import { existsSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
+import { bunBin } from "../main/test-bun";
 import { extractFileMentions, removeFileMention, replaceFileMentions, splitAttachedMentions } from "./file-mentions";
 
 const stockFile = path.join(
@@ -31,7 +32,7 @@ describe("file mentions", () => {
 	it.skipIf(!existsSync(stockFile))("matches the installed stock function", () => {
 		// Stock modules need Bun's runtime; vitest runs on Node, so a Bun child evaluates them.
 		const script = `import { extractFileMentions } from ${JSON.stringify(stockFile)};\nconsole.log(JSON.stringify(${JSON.stringify(CASES.map(([text]) => text))}.map(extractFileMentions)));`;
-		const stock = JSON.parse(execFileSync("bun", ["-e", script], { encoding: "utf8" })) as string[][];
+		const stock = JSON.parse(execFileSync(bunBin(), ["-e", script], { encoding: "utf8" })) as string[][];
 		expect(CASES.map(([text]) => extractFileMentions(text))).toEqual(stock);
 	});
 

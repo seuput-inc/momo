@@ -9,13 +9,13 @@
  * Skipped without an installed omp.
  */
 import { spawn } from "node:child_process";
-import { chmodSync, cpSync, existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { AGENT_DESKTOP_ENV } from "../../resources/gui-bridge/modes/computer-use-contracts";
 import { OMP_COMMAND, INSTALLED_OMP as omp, stockFixtureEnv, stopOmpDaemon } from "./test-bridge-probe";
-import { ompRuns, RM_TEMP, writeFakeBin } from "./test-fake-omp";
+import { ompRuns, writeFakeBin } from "./test-fake-omp";
 import { removeWhenFree } from "./test-folders";
 
 /** A command no machine has: stock's spawn fails at once. */
@@ -41,6 +41,8 @@ process.stdin.on("data", chunk => {
 		} else send({ jsonrpc: "2.0", id: message.id, result: {} });
 	}
 });
+process.stdin.on("end", () => process.exit(0));
+process.stdin.on("close", () => process.exit(0));
 `;
 
 const PROBE = `
@@ -54,6 +56,13 @@ export default function (pi) {
    console.error("CHECK_PROBE=" + JSON.stringify({ verdict, ms: Date.now() - started }));
   } catch (err) {
    console.error("CHECK_PROBE_ERROR=" + String(err && err.stack || err));
+  } finally {
+   try {
+    await Promise.race([
+     MCPManager.instance()?.disconnectAll(),
+     new Promise(resolve => setTimeout(resolve, 3_000)),
+    ]);
+   } catch {}
   }
   process.exit(0);
  });
@@ -65,8 +74,17 @@ const CONFIG_PROBE = `
 import { MCPManager } from "@oh-my-pi/pi-coding-agent/mcp/manager";
 export default function (pi) {
  pi.on("session_start", async () => {
-  const config = MCPManager.instance()?.getServerConfig("agent-desktop");
-  console.error("CHECK_PROBE=" + JSON.stringify({ found: config !== undefined, timeout: config?.timeout ?? null }));
+  try {
+   const config = MCPManager.instance()?.getServerConfig("agent-desktop");
+   console.error("CHECK_PROBE=" + JSON.stringify({ found: config !== undefined, timeout: config?.timeout ?? null }));
+  } finally {
+   try {
+    await Promise.race([
+     MCPManager.instance()?.disconnectAll(),
+     new Promise(resolve => setTimeout(resolve, 3_000)),
+    ]);
+   } catch {}
+  }
   process.exit(0);
  });
 }
@@ -92,11 +110,13 @@ async function runCheck<T = Probe>(command: string, mode: string, checkMs: numbe
 		CHECK_MS: String(checkMs),
 		[AGENT_DESKTOP_ENV]: command,
 	};
+	let child: ReturnType<typeof spawn> | undefined;
+	let closed: PromiseWithResolvers<void> | undefined;
 	try {
 		cpSync(resolve("resources/gui-bridge"), join(isolated, "bridge"), { recursive: true });
 		const extension = join(isolated, "bridge", "check-probe.ts");
 		writeFileSync(extension, probe);
-		const child = spawn(
+		child = spawn(
 			OMP_COMMAND.file,
 			[
 				...OMP_COMMAND.args,
@@ -112,20 +132,24 @@ async function runCheck<T = Probe>(command: string, mode: string, checkMs: numbe
 			],
 			{ cwd: isolated, env, stdio: ["pipe", "ignore", "pipe"] },
 		);
-		child.stdin.end();
+		child.stdin?.end();
 		let stderr = "";
-		child.stderr.on("data", chunk => {
+		child.stderr?.on("data", chunk => {
 			stderr += String(chunk);
 		});
-		const closed = Promise.withResolvers<void>();
-		child.once("close", () => closed.resolve());
-		child.once("error", error => closed.reject(error));
-		const timer = setTimeout(() => child.kill(), 120_000);
+		closed = Promise.withResolvers<void>();
+		child.once("close", () => closed?.resolve());
+		child.once("error", error => closed?.reject(error));
+		const timer = setTimeout(() => child?.kill(), 120_000);
 		await closed.promise.finally(() => clearTimeout(timer));
 		const line = stderr.split(/\r?\n/).find(value => value.startsWith("CHECK_PROBE="));
 		expect(line, stderr.slice(-2500)).toMatch(/^CHECK_PROBE=/);
 		return JSON.parse(line?.slice("CHECK_PROBE=".length) ?? "{}") as T;
 	} finally {
+		if (child && child.exitCode === null && child.signalCode === null) {
+			child.kill();
+			if (closed) await closed.promise.catch(() => {});
+		}
 		const stoppedAt = Date.now();
 		const pid = stopOmpDaemon(isolated, env);
 		if (pid !== undefined) {
@@ -144,7 +168,7 @@ describe.skipIf(!existsSync(omp))("the agent-desktop check on stock's MCP manage
 		dir = mkdtempSync(join(tmpdir(), "momo-fake-agent-desktop-"));
 		server = await writeFakeBin(dir, "fake-agent-desktop", FAKE_SERVER);
 	}, 120_000);
-	afterAll(() => rmSync(dir, RM_TEMP));
+	afterAll(() => removeWhenFree(dir));
 
 	it("passes a server that answers", async () => {
 		const { verdict } = await runCheck(server, "", 15_000);
