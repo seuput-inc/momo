@@ -249,6 +249,12 @@ describe("TurnMeta alignment", () => {
 		// began 4 px right of the lines above. The slot takes the glyph's width; a first-letter square keeps its own.
 		const html = render(<TurnMeta usage={turn} />);
 		expect(html).toMatch(/data-provider-mark="(?!fallback)[a-z-]+"/);
+		expect(html).toContain("size-4");
+		expect(html).not.toContain("size-5");
+		const fallback = render(<TurnMeta usage={{ ...turn, provider: "acme-gateway" }} />);
+		expect(fallback).toContain('data-provider-mark="fallback"');
+		expect(fallback).toContain("size-4");
+		expect(fallback).not.toContain("size-5");
 		const rule = (selector: string) => {
 			const stylesheet = readStyles("components");
 			const start = stylesheet.indexOf(`\n${selector} {`);
