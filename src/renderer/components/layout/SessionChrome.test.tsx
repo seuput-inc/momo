@@ -92,11 +92,17 @@ const regenerateSessionTitle = vi.fn(
 		data: { title: "Generated" },
 	}),
 );
+const tabsApi = {
+	setActive: vi.fn(async () => true),
+	setView: vi.fn(async () => true),
+	list: vi.fn(async () => []),
+};
 (
 	window as unknown as {
 		omp: {
 			sessions: typeof sessions;
 			events: typeof events;
+			tabs: typeof tabsApi;
 			rpc: {
 				getSessionStats: typeof getSessionStats;
 				setSessionName: typeof setSessionName;
@@ -104,7 +110,7 @@ const regenerateSessionTitle = vi.fn(
 			};
 		};
 	}
-).omp = { sessions, events, rpc: { getSessionStats, setSessionName, regenerateSessionTitle } };
+).omp = { sessions, events, tabs: tabsApi, rpc: { getSessionStats, setSessionName, regenerateSessionTitle } };
 
 let container: TestElement;
 let root: Root;
@@ -848,5 +854,78 @@ describe("DesktopSessionTabs", () => {
 		await click(document.querySelector('[role="tab"][data-session-tab="one"]'));
 		expect(useUiStore.getState().destination).toBe("session");
 		expect(useTabsStore.getState().activeTabId).toBe("one");
+	});
+
+	it("hides background agent workers from the top tab bar until explicitly opened or focused, while always showing normal and bot home tabs", async () => {
+		useTabsStore.setState({
+			tabs: [
+				{
+					id: "bot-home",
+					title: "유유",
+					cwd: "/bots/yuyu",
+					status: "ready",
+					kind: "chat",
+					botChatId: "yuyu",
+					unreadDone: false,
+				},
+				{
+					id: "user-tab",
+					title: "모모",
+					cwd: "/work/momo",
+					status: "ready",
+					kind: "agent",
+					unreadDone: false,
+				},
+				{
+					id: "worker-bg-1",
+					title: "Phase 2",
+					cwd: "/work/momo",
+					status: "running",
+					kind: "agent",
+					openedBy: "bot-home",
+					openedBySession: "/bots/yuyu/home.jsonl",
+					unreadDone: false,
+				},
+				{
+					id: "worker-bg-2",
+					title: "AWS SES",
+					cwd: "/work/momo",
+					status: "ready",
+					kind: "agent",
+					openedBySession: "/bots/yuyu/home.jsonl",
+					unreadDone: false,
+				},
+			],
+			activeTabId: "bot-home",
+			split: null,
+		});
+		useSessionStore.setState({ sessionId: "s-home", sessionName: "유유", status: "ready" });
+		await mount(undefined, <DesktopSessionTabs />);
+
+		const tabIds = () =>
+			Array.from(document.querySelectorAll('[role="tab"][data-session-tab]')).map(el =>
+				el.getAttribute("data-session-tab"),
+			);
+
+		// Normal user tab and bot home tab are shown; background agent workers stay hidden.
+		expect(tabIds()).toEqual(["bot-home", "user-tab"]);
+
+		// Explicitly activating a worker (e.g. clicking Open in bot home panel / sidebar) reveals it in the strip.
+		await act(async () => {
+			await useTabsStore.getState().switchTab("worker-bg-1");
+		});
+		expect(tabIds()).toEqual(["bot-home", "user-tab", "worker-bg-1"]);
+
+		// Switching back to the bot home tab keeps the user-opened worker visible in the strip.
+		await act(async () => {
+			await useTabsStore.getState().switchTab("bot-home");
+		});
+		expect(tabIds()).toEqual(["bot-home", "user-tab", "worker-bg-1"]);
+
+		// Opening another worker via show: "focus" (applyAgentView) also reveals it in the strip.
+		await act(async () => {
+			await useTabsStore.getState().applyAgentView({ tabId: "worker-bg-2", how: "focus" });
+		});
+		expect(tabIds()).toEqual(["bot-home", "user-tab", "worker-bg-1", "worker-bg-2"]);
 	});
 });
