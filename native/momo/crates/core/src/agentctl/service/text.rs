@@ -1064,9 +1064,17 @@ pub struct TranscriptEnding {
     pub person_prompted: bool,
 }
 
-/// `momo_report {kind: "done"}` to the opener: as the tool itself, or written to its device.
+/// `momo_report {kind: "done"}` to the opener: as the tool itself (including MCP-prefixed names used by
+/// non-OMP backends such as `mcp__momo__momo_report`, `mcp_momo_momo_report`, `momo/momo_report`), or written to
+/// its device.
 pub fn is_done_report(name: &str, args: &Value) -> bool {
-    if name == Tool::Report.name() {
+    let report = Tool::Report.name();
+    if name == report
+        || name.ends_with(&format!("__{report}"))
+        || name.ends_with(&format!("_{report}"))
+        || name.ends_with(&format!("/{report}"))
+        || name.ends_with(&format!(":{report}"))
+    {
         return done_to_opener(args);
     }
     name == "write"

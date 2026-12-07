@@ -926,6 +926,19 @@ impl AgentControl {
             changed
         };
         self.stop_revoked_worker(&changed);
+        if changed.status == "done"
+            && let Some(work) = &changed.work
+        {
+            let tab_id = {
+                let state = self.host.state();
+                Self::local_worker_tab(&state, work)
+                    .map(|tab| tab.tab_id.clone())
+                    .or_else(|| work.accepted_tab.clone())
+            };
+            if let Some(tab_id) = tab_id {
+                self.mem().collected.insert(tab_id);
+            }
+        }
         if !changed.is_open() && is_open(&found.status) {
             journal_line(Path::new(&bot.folder), &closing_line(&changed, &at), &at);
         }
