@@ -24,7 +24,7 @@ import {
 	untilAnswered,
 	variants,
 } from "./harness";
-import { openWorkBoardZone, workBoardPanel, workRail } from "./work-rail";
+import { closeWorkBoard, openWorkBoardZone, railOpener, workBoardPanel, workRail } from "./work-rail";
 
 const ENGINES = variants([
 	{ name: "webkit", type: webkit as BrowserType, device: devices["iPhone 15"] },
@@ -103,15 +103,15 @@ for (const engine of ENGINES)
 				throw error;
 			}
 			await expect(phone.locator("[data-composer-input]").first()).toBeEditable({ timeout: 60_000 });
-			const strip = phone.locator("[data-work-strip] [data-work-chip]");
-			// The rail says the plan's share; the board above it (its Now zone) names each running thing.
+			const strip = railOpener(phone);
+			// The rail says the plan's share; the board in its sheet (its Now zone) names each running thing.
 			const rail = workRail(phone);
 			const lines = workBoardPanel(phone).locator('[data-board-section="now"]');
-			/** The board's Now zone opened from the rail's chevron, then folded away again for the next step. */
+			/** The board's Now zone opened from the rail's line, then the sheet closed again for the next step. */
 			const nowSays = async (text: string) => {
 				await openWorkBoardZone(phone, "now");
 				await expect(lines).toContainText(text);
-				await strip.click();
+				await closeWorkBoard(phone);
 			};
 
 			// (a) The phone's own tab: a running turn sent from its composer, then its todos and subagents.
