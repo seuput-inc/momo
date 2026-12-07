@@ -64,9 +64,9 @@ describe("the details disclosure's toggle under a finger", () => {
 		expect(block(mobile, 'html[data-input="touch"] .omp-message-error-detail')).toMatch(/margin-top:\s*0;/);
 	});
 
-	it("matches the component's markup: the summary, then the body row", () => {
+	it("matches the component's markup: the summary, then the body container", () => {
 		expect(disclosure).toContain('data-details-disclosure=""');
-		expect(disclosure).toMatch(/<\/summary>\s*<div className="mt-1 flex items-start gap-1">/);
+		expect(disclosure).toMatch(/<\/summary>\s*<div className="omp-details-body mt-1" data-details-body="">/);
 	});
 
 	it("keeps the desktop spacing: no rule moves the toggle outside touch", () => {

@@ -107,7 +107,7 @@ export function TurnErrorNotice({
 
 	if (!refusal && description.kind === "aborted") {
 		return (
-			<p className="omp-turn-stopped omp-turn-quiet-pill mt-2">
+			<p className="omp-turn-stopped omp-turn-quiet-pill">
 				<Ban aria-hidden className="size-(--sc-icon-sm) shrink-0" />
 				{t("turnError.aborted.title")}
 			</p>
@@ -122,7 +122,7 @@ export function TurnErrorNotice({
 
 	if (retried) {
 		return (
-			<p className="omp-turn-retried omp-turn-quiet-pill mt-2" data-turn-retried>
+			<p className="omp-turn-retried omp-turn-quiet-pill" data-turn-retried>
 				<RotateCcw aria-hidden className="size-(--sc-icon-sm) shrink-0" />
 				{t("turnError.retried", { title })}
 			</p>
