@@ -2,7 +2,7 @@
  * A collapsed monospace body for the raw text behind a failure, adapted from Orca's `NativeChatDetailsDisclosure`
  * (`messages/diagnostics/NativeChatProviderDetails.tsx`, MIT, see THIRD_PARTY_NOTICES.txt): a native `<details>` whose
  * summary is a quiet mono line led by a turning `›`, opening to a bounded, scrollable block. Momo's change: an optional
- * trailing control beside the body (the copy button).
+ * corner control overlaid at the top-right of the body (the copy button), so the raw text keeps the card's full width.
  */
 import type { ReactNode } from "react";
 import { cx } from "../../../lib/format";
@@ -18,7 +18,7 @@ export function DetailsDisclosure({
 	summary: string;
 	lead?: ReactNode;
 	trail?: ReactNode;
-	/** Beside the body, e.g. a copy button. */
+	/** Overlaid at the top-right of the body block, e.g. a copy button. */
 	aside?: ReactNode;
 	className?: string;
 	children: ReactNode;
@@ -36,11 +36,20 @@ export function DetailsDisclosure({
 				<span className="min-w-0 truncate">{summary}</span>
 				{trail}
 			</summary>
-			<div className="mt-1 flex items-start gap-1">
-				<pre className="max-h-64 min-w-0 flex-1 overflow-auto rounded-(--sc-radius-md) border border-(--sc-line) bg-(--sc-surface-elevated) p-2 font-mono text-sc-xs break-words whitespace-pre-wrap text-(--sc-text) select-text">
+			<div className="omp-details-body mt-1" data-details-body="">
+				<pre
+					className={cx(
+						"omp-details-pre max-h-64 min-w-0 w-full overflow-auto rounded-(--sc-radius-md) border border-(--sc-line) bg-(--sc-surface-elevated) p-2 font-mono text-sc-xs break-words whitespace-pre-wrap text-(--sc-text) select-text",
+						Boolean(aside) && "omp-details-pre--with-aside",
+					)}
+				>
 					{children}
 				</pre>
-				{aside}
+				{aside ? (
+					<div className="omp-details-aside" data-details-aside="">
+						{aside}
+					</div>
+				) : null}
 			</div>
 		</details>
 	);

@@ -63,6 +63,8 @@ export const ItemsV2RequestSchema = z.discriminatedUnion("action", [
 		bot: key,
 		sessions: z.array(sessionKey).check(z.minLength(1), z.maxLength(ITEMS_LINKED_MAX)),
 	}),
+	/** What the workers of a bot's items in progress do now (#109): read from their host each time, never cached. */
+	z.strictObject({ protocol, action: z.literal("itemsLive"), bot: key }),
 	z.strictObject({
 		protocol,
 		action: z.literal("itemsPage"),
@@ -222,7 +224,7 @@ const bot = z.object({
 		z.object({ on: z.boolean(), every: z.enum(LOOK_EVERY), weekdaysOnly: z.boolean(), focus: text }),
 	),
 	workers: z.optional(z.array(worker)),
-	workerLinks: z.optional(z.array(z.object({ session: text, openedBySession: text }))),
+	workerLinks: z.optional(z.array(z.object({ session: text, openedBySession: text, tabId: optionalText }))),
 	skillProjects: z.optional(texts),
 	hostMcp: z.optional(z.nullable(texts)),
 	launch: z.optional(texts),
@@ -293,6 +295,23 @@ const reply = {
 	itemsLinked: z.strictObject({
 		...meta,
 		links: z.array(z.strictObject({ session: sessionKey, number, title: text })),
+	}),
+	itemsLive: z.strictObject({
+		...meta,
+		live: z.array(
+			z.strictObject({
+				/** The item in progress (its id). */
+				item: key,
+				/** The tool its worker's running turn calls now, else the last it called; absent before the first. */
+				tool: optionalText,
+				/** What that call works on, in a few words: its intent, command, file, pattern or address. */
+				detail: optionalText,
+				/** What the worker runs on: `provider/id`. */
+				model: optionalText,
+				/** How long its turn has run (ms, by its host's clock). */
+				elapsed: z.optional(nat),
+			}),
+		),
 	}),
 	itemsPage: z.strictObject({
 		...meta,
@@ -434,6 +453,9 @@ export function projectLegacyItemsV2<R extends ItemsV2Request>(r: R, raw: unknow
 						.map(l => ({ session: l.ref, number: i.number, title: i.title })),
 				),
 		};
+	} else if (r.action === "itemsLive") {
+		// A previous host says nothing of what its workers do now; the rows keep their word.
+		value = { ...flags, live: [] };
 	} else if (r.action === "itemsPage") {
 		if (!bots.some(b => b.id === r.id)) throw new Error("Bot not found");
 		const filtered = items.filter(i => i.bot === r.id && isClosed(i)).map(summarize);

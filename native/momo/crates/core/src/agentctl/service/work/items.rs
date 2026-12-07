@@ -250,6 +250,14 @@ fn stale_at(item: &ItemRecord, days: f64, working: bool) -> Option<f64> {
     Some(start + days * factor * DAY_MS)
 }
 
+/// The tab holding an item's session link: by its tab id, or by its session file on this computer.
+pub(super) fn link_tab<'a>(state: &'a HostState, target: &str) -> Option<&'a ControlTab> {
+    state.tabs.iter().find(|tab| {
+        tab.tab_id == target
+            || (tab.device.is_none() && tab.session_path.as_deref() == Some(target))
+    })
+}
+
 /// Read-time facts without copying an item's history. Only detail and v1 read each link's state.
 pub(super) fn read_facts(
     state: &HostState,
@@ -266,12 +274,7 @@ pub(super) fn read_facts(
         .enumerate()
         .filter(|(_, link)| link.kind == "session")
     {
-        let tab = state.tabs.iter().find(|tab| {
-            tab.tab_id == link.target
-                || (tab.device.is_none()
-                    && tab.session_path.as_deref() == Some(link.target.as_str()))
-        });
-        let status = match tab {
+        let status = match link_tab(state, &link.target) {
             Some(tab) => {
                 if let Some(retry) = tab.scheduled_retry.as_ref().filter(|retry| retry.limit) {
                     earliest = earliest.min(retry.at);

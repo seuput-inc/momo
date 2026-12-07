@@ -20,8 +20,7 @@ import { useT } from "../../lib/i18n";
 import { useOmpUpdateStore } from "../../stores/omp-update";
 import { IconButton, InlineNotice } from "../common";
 import { SettingsSwitchRow } from "./SettingsLayout";
-
-type Translate = (key: string, params?: Record<string, string | number>) => string;
+import type { Translate } from "./shared";
 
 const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * HOUR_MS;

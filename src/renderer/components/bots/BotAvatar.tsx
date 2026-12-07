@@ -1,7 +1,8 @@
 /**
  * A bot's permanent id seeds its living face, with one corner mark for an exception only (Orca's
  * `bot-avatar-status-badge.tsx:53-103`, look S7): needs the person, failed or paused. The face acts out the same facts:
- * it waits on the person, droops when its newest chat failed, thinks while one of its chats runs (`working`). A working
+ * it waits on the person, droops when its newest chat failed, thinks while one of its chats runs (`working`), sleeps
+ * while paused. A working
  * bot shows its working mark at the row's end, never here. Decorative: the row says the state in words.
  */
 import type { Bot } from "../../../shared/bots";
@@ -40,7 +41,12 @@ export function BotAvatar({
 }) {
 	return (
 		<span className={cx("relative inline-flex shrink-0", className)} data-bot-avatar>
-			<BotFace presence={presenceOf(mark, working)} seed={bot.id ?? bot.name} size={size} />
+			<BotFace
+				asleep={mark === "paused"}
+				presence={presenceOf(mark, working)}
+				seed={bot.id ?? bot.name}
+				size={size}
+			/>
 			{mark && (
 				<StatusDot
 					className="absolute -right-0.5 -bottom-0.5 ring-2 ring-(--sc-surface-sidebar)"

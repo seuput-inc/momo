@@ -2493,23 +2493,39 @@ impl AgentAdapter for DirectApiAdapter {
                             cwd: runtime_bg.spec.cwd.clone(),
                         };
 
-                        // A host-issued turn scope (a bot's Look around) narrows this turn first: what it refuses
-                        // never reaches the session's approval policy, whatever that allows.
-                        let scope_denial = input.permission_scope.and_then(|scope| {
-                            crate::agent::permission_scope::tool_refusal(
-                                scope,
-                                &call.name,
-                                &call.arguments,
-                            )
-                            .map(|message| {
-                                policy_denied_tool_result(
-                                    scope.name(),
-                                    "policy_denied",
+                        // A host-issued turn scope (a bot's Look around) or Autopilot guard narrows this turn first:
+                        // what it refuses never reaches the session's approval policy, whatever that allows.
+                        let scope_denial = input
+                            .permission_scope
+                            .and_then(|scope| {
+                                crate::agent::permission_scope::tool_refusal(
+                                    scope,
                                     &call.name,
-                                    message,
+                                    &call.arguments,
                                 )
+                                .map(|message| {
+                                    policy_denied_tool_result(
+                                        scope.name(),
+                                        "policy_denied",
+                                        &call.name,
+                                        message,
+                                    )
+                                })
                             })
-                        });
+                            .or_else(|| {
+                                input.autopilot_guard.as_ref().and_then(|guard| {
+                                    guard
+                                        .tool_refusal(&call.name, &call.arguments)
+                                        .map(|message| {
+                                            policy_denied_tool_result(
+                                                "autopilot",
+                                                "policy_denied",
+                                                &call.name,
+                                                message,
+                                            )
+                                        })
+                                })
+                            });
                         // Enforce session approval policy before executing any non-read-only tool.
                         let policy_denial: Option<String> = if scope_denial.is_some() {
                             scope_denial
