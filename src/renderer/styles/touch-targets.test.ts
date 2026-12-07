@@ -14,6 +14,110 @@ const rule = (selector: string): string => {
 };
 const touchRoot = rule('html[data-input="touch"]');
 
+// The 32 px floor every standalone icon button gets on touch (mobile.css, the last sheet to load).
+const ICON_FLOOR = 'html[data-input="touch"] [data-icon-button]:where(:not([data-icon-size="inline"]))';
+
+/** A selector's weight as [ids, classes and attributes, elements]; `:where()` weighs nothing, `:is()`/`:not()` their heaviest argument. */
+function specificity(selector: string): [number, number, number] {
+	const weight: [number, number, number] = [0, 0, 0];
+	const heaviest = (list: string): [number, number, number] =>
+		splitSelectors(list)
+			.map(specificity)
+			.sort((a, b) => b[0] - a[0] || b[1] - a[1] || b[2] - a[2])[0] ?? [0, 0, 0];
+	for (let at = 0; at < selector.length; ) {
+		const rest = selector.slice(at);
+		const functional = /^:(where|is|not|has)\(/.exec(rest);
+		if (functional) {
+			let depth = 0;
+			let end = functional[0].length - 1;
+			do {
+				if (rest[end] === "(") depth++;
+				if (rest[end] === ")") depth--;
+				end++;
+			} while (depth > 0);
+			if (functional[1] !== "where") {
+				const inner = heaviest(rest.slice(functional[0].length, end - 1));
+				for (const index of [0, 1, 2] as const) weight[index] += inner[index];
+			}
+			at += end;
+			continue;
+		}
+		const simple =
+			/^#[\w-]+/.exec(rest) ??
+			/^\.[\w-]+/.exec(rest) ??
+			/^\[[^\]]*\]/.exec(rest) ??
+			/^::?[\w-]+/.exec(rest) ??
+			/^[a-zA-Z][\w-]*/.exec(rest);
+		if (!simple) {
+			at++;
+			continue;
+		}
+		const token = simple[0];
+		if (token.startsWith("#")) weight[0]++;
+		else if (token.startsWith("::") || /^[a-zA-Z]/.test(token)) weight[2]++;
+		else weight[1]++;
+		at += token.length;
+	}
+	return weight;
+}
+
+function splitSelectors(list: string): string[] {
+	const parts: string[] = [];
+	let depth = 0;
+	let current = "";
+	for (const char of list) {
+		if (char === "(" || char === "[") depth++;
+		if (char === ")" || char === "]") depth--;
+		if (char === "," && depth === 0) {
+			parts.push(current.trim());
+			current = "";
+		} else current += char;
+	}
+	return [...parts, current.trim()].filter(Boolean);
+}
+
+const outweighs = (a: string, b: string): boolean => {
+	const [x, y] = [specificity(a), specificity(b)];
+	return (x[0] - y[0] || x[1] - y[1] || x[2] - y[2]) > 0;
+};
+
+describe("the touch icon-button floor", () => {
+	it("weighs less than every touch rule that sizes an icon button in its place, whatever the load order", () => {
+		// mobile.css loads after components.css (main.tsx), so a tie goes to the floor: the composer toolbar's 40 px
+		// and the queue rows' 42 px never applied, and the Workflow button needed a heavier selector for its 44 (#118).
+		expect(specificity(ICON_FLOOR)).toEqual([0, 2, 1]);
+		expect(specificity('html[data-input="touch"] [data-icon-button]:not([data-icon-size="inline"])')).toEqual([
+			0, 3, 1,
+		]);
+		const sheets = readStyles("components", "work-board", "sidebar");
+		const placed = [...sheets.matchAll(/^(html\[data-(?:input|shell)=[^{}]*) \{([^{}]*)\}/gm)].filter(
+			([, selector, body]) =>
+				/\[data-icon-button\]|\.omp-work-copy|\.omp-work-board-action|\.omp-sidebar-project-menu|\[data-sidebar-group-new\]|\[data-orchestration-trigger\]/.test(
+					selector,
+				) && /(?:min-(?:width|height|inline-size|block-size)|--hit-gap-[xy]):/.test(body),
+		);
+		expect(placed.length).toBeGreaterThan(5);
+		for (const [, selectors] of placed)
+			for (const selector of splitSelectors(selectors.replace(/\s+/g, " ")))
+				expect(outweighs(selector, ICON_FLOOR), selector).toBe(true);
+	});
+
+	it("leaves the phone's 44 px toolbar squares after the 40 px every touch screen gets", () => {
+		const composer = readStyles("composer");
+		const touch = composer.indexOf('\nhtml[data-input="touch"] .omp-composer-toolbar [data-icon-button] {');
+		const phone = composer.indexOf(
+			'\nhtml[data-shell="phone"] .omp-composer-toolbar :is(.omp-context-usage-trigger, [data-run-settings-trigger], [data-orchestration-trigger]) {',
+		);
+		expect(touch).toBeGreaterThan(-1);
+		expect(phone).toBeGreaterThan(touch);
+		expect(rule('html[data-input="touch"] .composer-queue-entry [data-icon-button]')).toContain(
+			"min-inline-size: 42px",
+		);
+		// No rule needs an extra attribute to out-weigh the floor any more.
+		expect(composer).not.toContain("[data-orchestration-trigger][data-icon-button]");
+	});
+});
+
 describe("touch targets and type", () => {
 	it("uses one control and type scale and a 32 px standalone icon surface on touch", () => {
 		const phone = readStyles("mobile", "composer", "sidebar", "settings");
@@ -28,9 +132,7 @@ describe("touch targets and type", () => {
 		]) {
 			expect(tokens).toContain(`--sc-font-${name}: calc(var(--gui-font-size, 15px) * ${size} / 15)`);
 		}
-		expect(rule('html[data-input="touch"] [data-icon-button]:not([data-icon-size="inline"])')).toMatch(
-			/min-inline-size: 32px;\s*min-block-size: 32px/,
-		);
+		expect(rule(ICON_FLOOR)).toMatch(/min-inline-size: 32px;\s*min-block-size: 32px/);
 		expect(touchRoot).toContain("--sc-touch-target: 44px");
 		expect(
 			rule(
@@ -414,11 +516,6 @@ describe("the phone composer", () => {
 			),
 		).toMatch(/min-width:\s*44px;\s*height:\s*44px/);
 		expect(read("../components/layout/composer/ComposerToolbar.tsx")).toContain("data-orchestration-trigger");
-		// mobile.css's 32 px icon-button floor ties with the rule above and loads later, so the Workflow button needs
-		// the heavier selector to reach its 44 px.
-		expect(
-			rule('html[data-shell="phone"] .omp-composer-toolbar [data-orchestration-trigger][data-icon-button]'),
-		).toMatch(/min-inline-size:\s*44px/);
 		// The Run chip's glyph draws at the 16 px of the glyphs beside it, not its desktop 14 px (#114).
 		expect(rule('html[data-shell="phone"] .omp-composer-toolbar [data-run-settings-trigger] > svg')).toMatch(
 			/width:\s*var\(--sc-icon-md\);\s*height:\s*var\(--sc-icon-md\)/,
