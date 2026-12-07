@@ -62,7 +62,7 @@ import {
 } from "../common";
 import { useBotHostName } from "./BotOwner";
 import {
-	automationLabel,
+	automationName,
 	type BotAutomation,
 	botAutomations,
 	turnedOffAfterFailures,
@@ -464,7 +464,12 @@ function Automations({ bot }: { bot: Bot }) {
 			.command(request, bot.device)
 			.then(() => (done ? toast({ variant: "success", message: done }) : undefined))
 			.catch(toastFailure(t("bots.automations.failed")));
-	const label = (row: BotAutomation) => automationLabel(row, bot, t);
+	const label = (row: BotAutomation) =>
+		row.own === "lookAround"
+			? t("bots.automations.lookAround")
+			: row.own === "tidy"
+				? t("bots.automations.tidy")
+				: automationName(row.schedule.name, bot.name);
 	const startDraft = () =>
 		void openBotHome(bot, t("bots.automations.draft")).catch(toastFailure(t("bots.automations.failed")));
 	const add = <IconButton icon={<Plus />} label={t("bots.automations.new")} onClick={startDraft} size="sm" />;

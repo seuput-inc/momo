@@ -67,15 +67,9 @@ export function turnedOffAfterFailures(state: SchedulesState, id: string): strin
 	return runs.find(run => run.status === "failed")?.error ?? "";
 }
 
-/**
- * An automation's name as a bot's row says it: its own routines by what they do, any other schedule by its name
- * without the agent marker and the bot's own name in front.
- */
-export function automationLabel(row: BotAutomation, bot: Bot, t: (key: string) => string): string {
-	if (row.own === "lookAround") return t("bots.automations.lookAround");
-	if (row.own === "tidy") return t("bots.automations.tidy");
-	let name = row.schedule.name;
-	for (const prefix of [AGENT_SCHEDULE_PREFIX, `${bot.name}: `]) {
+/** A schedule's name as a bot's row says it: without the agent marker and the bot's own name in front. */
+export function automationName(name: string, bot: string): string {
+	for (const prefix of [AGENT_SCHEDULE_PREFIX, `${bot}: `]) {
 		if (name.startsWith(prefix)) name = name.slice(prefix.length);
 	}
 	return name;

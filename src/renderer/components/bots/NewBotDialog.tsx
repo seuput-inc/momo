@@ -7,7 +7,7 @@ import { botTemplateWords } from "../../locales/bot-templates";
 import { useBotsStore } from "../../stores/bots";
 import { usePairedHosts, useRemoteStore } from "../../stores/remote";
 import { Banner, BotFace, Button, Checkbox, FieldLabel, Input, Select, TextArea } from "../common";
-import { FormDialog, failureText, useFormAction } from "./bot-form";
+import { FormDialog, failureText, useFormAction } from "./bot-kit";
 import { createBot, type NewBotDraft, openBotDialog } from "./bot-launch";
 import { freeBotName } from "./bot-view";
 import { botCreateFailure, botHostRows, failedHostProbe, type HostState } from "./new-bot-hosts";

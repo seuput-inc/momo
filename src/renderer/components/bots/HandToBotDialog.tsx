@@ -9,7 +9,7 @@ import { useT } from "../../lib/i18n";
 import { useBotsStore } from "../../stores/bots";
 import { Radio, TextArea } from "../common";
 import { BotAvatar } from "./BotAvatar";
-import { ChoiceLabel, FormDialog, useFormAction } from "./bot-form";
+import { ChoiceLabel, FormDialog, useFormAction } from "./bot-kit";
 import { openBotDialog } from "./bot-launch";
 
 const NEW = "new";

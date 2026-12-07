@@ -14,12 +14,15 @@ import { useBotsStore } from "../../stores/bots";
 import { toast } from "../../stores/toast";
 import { Button, CopyButton, Input, PathText, Radio, Spinner } from "../common";
 import { BotAvatar } from "./BotAvatar";
-import { ChoiceLabel, FormDialog, failureText, useFormAction } from "./bot-form";
-import { RowIcon } from "./bot-kit";
-import { type BotImportPick, createBot, IMPORT_EXPORT_PROMPT } from "./bot-launch";
+import { ChoiceLabel, FormDialog, failureText, RowIcon, useFormAction } from "./bot-kit";
+import { type BotImportPick, createBot } from "./bot-launch";
 import { freeBotName } from "./bot-view";
 
 const OTHER = "other";
+
+/** What the owner pastes into the old bot when its app is not found on this computer. */
+const IMPORT_EXPORT_PROMPT =
+	"Save who you are, what you remember and your skills as plain files in a new folder named <your name>-export in my Downloads folder: SOUL.md (who you are and how you work), MEMORY.md (one fact per line), and skills/<name>/SKILL.md for each skill. Leave out keys, tokens and passwords. Reply with the folder's path.";
 
 export function ImportBotDialog({ onClose }: { onClose: () => void }) {
 	const t = useT();

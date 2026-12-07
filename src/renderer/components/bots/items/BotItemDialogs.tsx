@@ -13,8 +13,7 @@ import { ITEM_WAIT_MAX, type Item } from "../../../../shared/bots";
 import { uiLocale } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
 import { Button, Input, ListRow, Modal, Select } from "../../common";
-import { FormDialog } from "../bot-form";
-import { RowIcon } from "../bot-kit";
+import { FormDialog, RowIcon } from "../bot-kit";
 import { SNOOZE_MAX_MS, type SnoozePreset, snoozeAt, snoozePresets, snoozeSlots, snoozeTimeFormat } from "./item-model";
 
 /** A wake time as rows and menus say it: "6:00 PM", "Thu 9:00 AM" or "Nov 30, 9:00 AM". */
