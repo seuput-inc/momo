@@ -5,6 +5,7 @@
  * mermaid source view, code wrap, streaming-safe fences, and the link
  * schemes the transcript opens (local://, mailto:).
  */
+import { readFileSync } from "node:fs";
 import { parseHTML } from "linkedom";
 import { act, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -85,6 +86,33 @@ describe("tables", () => {
 		expect(right?.getAttribute("style") ?? "").toContain("text-align:right");
 		expect(page.querySelectorAll("td")[2]?.getAttribute("style") ?? "").toContain("text-align:right");
 		expect(center?.textContent).toBe("Count");
+	});
+
+	// components.css keeps a phone's cell 7 em wide unless it is `short`: four short columns at 7 em each overflowed
+	// a 390 px column, and a table whose text all fit drew the edge shade of one that scrolls.
+	it("marks a cell by how much text it holds", () => {
+		const prose = "This note runs well past sixty characters so the phone keeps it readable.";
+		const page = doc(
+			`| A | B | C | D | E | F |\n|---|---|---|---|---|---|\n| 2,156,302 | ✅ | 합격 완료 | 다크 라이트 테마 | Phone first screen JS sizes | ${prose} |\n|  | \`all\` | Prompt section | x | x | x |`,
+		);
+		const marks = Array.from(page.querySelectorAll("td")).map(cell => cell.getAttribute("data-cell-text"));
+		// A wide (Hangul) letter counts as two: four of them are short, seven are not.
+		expect(marks.slice(0, 6)).toEqual(["short", "short", "short", null, "long", "prose"]);
+		// An empty cell and a code span are short; a two-word label of 14 letters is not.
+		expect(marks.slice(6, 9)).toEqual(["short", "short", null]);
+	});
+
+	it("draws the scroll shade inside its cover and ends the last column at the table's edge", () => {
+		const css = readFileSync(new URL("../styles/components.css", import.meta.url), "utf8");
+		// The shade is one pixel short on every side: at full height it ran a device pixel past the cover on a block
+		// of fractional height, a dash under the block's corner that came and went while the page scrolled.
+		const shades = css.match(/var\(--sc-scroll-shade\) 1px, transparent\) (?:left|right) center \/ [^,;]+/g) ?? [];
+		expect(shades).toHaveLength(2);
+		for (const shade of shades) expect(shade).toMatch(/\/ 0\.75rem calc\(100% - 2px\) no-repeat scroll$/);
+		expect(css).toMatch(
+			/\.omp-transcript-editorial \.markdown-body :is\(th, td\):last-child \{\s*padding-inline-end: 0;/,
+		);
+		expect(css).toMatch(/\.markdown-body td:not\(\[data-cell-text="short"\]\) \{\s*min-width: 7em;/);
 	});
 });
 
