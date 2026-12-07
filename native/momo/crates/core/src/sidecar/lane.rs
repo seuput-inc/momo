@@ -3256,7 +3256,7 @@ impl Lane {
             return;
         };
         self.emit_agent_frames(&completion.frames);
-        if !self.agent.judge.queue.is_empty() {
+        if !self.agent.judge.queue.is_empty() || !self.agent.asides.is_empty() {
             self.start_next_prompt();
         } else if completion.continue_next {
             match self.agent.start_autopilot_cycle(
@@ -3287,6 +3287,27 @@ impl Lane {
     fn start_next_prompt(&mut self) {
         if self.agent.judge.booting || self.agent.active_turn_in_flight() {
             return;
+        }
+        // Other sessions' messages that came while the turn ran go first, all of them in one turn: omp reads them at
+        // the step boundary, before anything the person queued for after the turn.
+        if let Some(asides) = self.agent.asides.take_prompt() {
+            match self.agent.dispatch_request(
+                &asides,
+                &self.tab,
+                &self.cwd,
+                0,
+                self.generation,
+                now_ms(),
+                self.inbox.clone(),
+                &mut None,
+                true,
+            ) {
+                Ok(_) => return,
+                Err(fault) => {
+                    let notice = json!({"type":"notice","level":"error","code":fault.code,"message":fault.message});
+                    self.emit_frame(value_frame(&notice), None);
+                }
+            }
         }
         while let Some(item) = self.agent.judge.queue.pop_front() {
             if item.queued_at.is_some() {
