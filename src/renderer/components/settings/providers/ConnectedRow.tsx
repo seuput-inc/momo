@@ -17,7 +17,7 @@
 import { MoreHorizontal, Plus } from "lucide-react";
 import type { CSSProperties, ReactNode } from "react";
 import { useT } from "../../../lib/i18n";
-import { Button, Collapse, type ContextMenuItem, DisclosureButton, MenuButton, Spinner } from "../../common";
+import { Button, type ContextMenuItem, MenuButton, Spinner } from "../../common";
 import { ProviderMark } from "./ProviderMark";
 import type { ProviderGroup } from "./provider-groups";
 
@@ -60,7 +60,6 @@ export function ProviderGroupItem({
 	addDisabled = false,
 	menu,
 	busy = false,
-	fold,
 	children,
 	after,
 }: {
@@ -77,8 +76,6 @@ export function ProviderGroupItem({
 	/** The provider's own actions; no ⋯ slot at all when absent. */
 	menu?: ContextMenuItem[];
 	busy?: boolean;
-	/** The head folds the account list: `open` and its toggle (the sidebar remembers it). */
-	fold?: { open: boolean; onToggle: () => void };
 	/** The account rows (`ConnectedRow`s and notices) of a subscription. */
 	children?: ReactNode;
 	/** Rendered inside the group after its account list (a confirm dialog). */
@@ -89,61 +86,41 @@ export function ProviderGroupItem({
 	const single = group.kind === "single";
 	const secondary = detail ?? plan;
 	const countText = count !== undefined && count > 1 ? t("providers.accounts.count", { count }) : null;
-	const list = children && (
-		<ul aria-label={fullName} className="flex flex-col" data-provider-accounts>
-			{children}
-		</ul>
-	);
-	const identity = (
-		<>
-			<ProviderMark provider={provider} />
-			<span className="flex min-w-0 flex-1 items-baseline gap-2">
-				<span className="max-w-[60%] shrink-0 truncate font-medium text-sc-md text-(--sc-text)" data-provider-name>
-					{shortName}
-				</span>
-				{secondary && (
-					<span
-						className={`min-w-0 truncate text-sc-sm text-(--sc-text-muted)${detail === undefined ? " hidden @md:inline" : ""}`}
-						data-account-label
-						title={detailTitle}
-					>
-						{secondary}
-					</span>
-				)}
-				{countText && (
-					<span className="shrink-0 text-sc-sm whitespace-nowrap text-(--sc-text-muted)" data-account-count>
-						{secondary && detail === undefined ? (
-							<>
-								<span className="hidden @md:inline">· </span>
-								{countText}
-							</>
-						) : (
-							countText
-						)}
-					</span>
-				)}
-			</span>
-		</>
-	);
 	return (
 		<li className="@container py-1.5" data-provider-row={provider.id}>
 			<div className="flex min-h-8 items-center gap-x-3 px-2.5" data-provider-head>
-				{fold ? (
-					<DisclosureButton
-						chevron="end"
-						className="min-w-0 flex-1 gap-2.5 rounded-(--sc-radius-md)"
-						data-provider-fold={provider.id}
-						onToggle={fold.onToggle}
-						open={fold.open}
-						title={fullName}
-					>
-						{identity}
-					</DisclosureButton>
-				) : (
-					<div className="flex min-w-0 flex-1 items-center gap-2.5" title={fullName}>
-						{identity}
-					</div>
-				)}
+				<div className="flex min-w-0 flex-1 items-center gap-2.5" title={fullName}>
+					<ProviderMark provider={provider} />
+					<span className="flex min-w-0 flex-1 items-baseline gap-2">
+						<span
+							className="max-w-[60%] shrink-0 truncate font-medium text-sc-md text-(--sc-text)"
+							data-provider-name
+						>
+							{shortName}
+						</span>
+						{secondary && (
+							<span
+								className={`min-w-0 truncate text-sc-sm text-(--sc-text-muted)${detail === undefined ? " hidden @md:inline" : ""}`}
+								data-account-label
+								title={detailTitle}
+							>
+								{secondary}
+							</span>
+						)}
+						{countText && (
+							<span className="shrink-0 text-sc-sm whitespace-nowrap text-(--sc-text-muted)" data-account-count>
+								{secondary && detail === undefined ? (
+									<>
+										<span className="hidden @md:inline">· </span>
+										{countText}
+									</>
+								) : (
+									countText
+								)}
+							</span>
+						)}
+					</span>
+				</div>
 				{single && detail !== undefined && badges && (
 					<span className="flex shrink-0 items-center gap-1.5">{badges}</span>
 				)}
@@ -162,7 +139,11 @@ export function ProviderGroupItem({
 				)}
 				{menu && <RowMenu busy={busy} label={t("providers.row.actions", { name: fullName })} menu={menu} />}
 			</div>
-			{list && (fold ? <Collapse open={fold.open}>{list}</Collapse> : list)}
+			{children && (
+				<ul aria-label={fullName} className="flex flex-col" data-provider-accounts>
+					{children}
+				</ul>
+			)}
 			{after}
 		</li>
 	);

@@ -13,76 +13,39 @@
  * gui-bridge `accountRotation` feature.
  */
 
-import { useEffect, useId, useRef, useState } from "react";
+import { useId } from "react";
 import { ACCOUNT_ROTATION_MODES, type AccountRotationMode } from "../../../../shared/account-rotation";
 import { useT } from "../../../lib/i18n";
 import { useHostView } from "../../../stores/remote";
 import { toastError } from "../../../stores/toast";
 import { SegmentedChoice, SettingInfo, Spinner } from "../../common";
-
-const LABEL_KEY: Record<AccountRotationMode, string> = {
-	quota: "providers.rotation.quota",
-	even: "providers.rotation.even",
-};
-
-const DESCRIPTION_KEY: Record<AccountRotationMode, string> = {
-	quota: "providers.rotation.quotaDesc",
-	even: "providers.rotation.evenDesc",
-};
+import { useDeviceSetting } from "./provider-helpers";
 
 export function RotationModeControl({ device }: { device?: string }) {
 	const t = useT();
 	const labelId = useId();
 	const hostName = useHostView(device)?.name;
-	const [mode, setMode] = useState<AccountRotationMode | null>(null);
-	const [evenSupported, setEvenSupported] = useState<boolean | null>(null);
-	const [saving, setSaving] = useState(false);
-	/** Bumped per device and per save, so a late answer for another machine or an older choice is dropped. */
-	const request = useRef(0);
-
-	useEffect(() => {
-		const version = ++request.current;
-		setMode(null);
-		setEvenSupported(null);
-		setSaving(false);
-		window.omp.accountRotation
-			.get(device)
-			.then(state => {
-				if (version !== request.current) return;
-				setMode(state.mode);
-				setEvenSupported(state.evenSupported);
-			})
-			.catch((error: unknown) => {
-				if (version !== request.current) return;
-				// Stock behaviour is what runs when nothing could be read.
-				setMode("quota");
-				toastError({ title: t("providers.rotation.loadFailed"), error });
-			});
-	}, [device, t]);
-
+	const { state, saving, save } = useDeviceSetting<
+		{ mode: AccountRotationMode; evenSupported: boolean | null },
+		AccountRotationMode
+	>({
+		device,
+		read: dev => window.omp.accountRotation.get(dev),
+		write: (next, dev) => window.omp.accountRotation.set(next, dev),
+		onLoadError: error => {
+			toastError({ title: t("providers.rotation.loadFailed"), error });
+			return { mode: "quota", evenSupported: null };
+		},
+		saveErrorTitle: t("providers.rotation.saveFailed"),
+		optimistic: (current, next) => ({ mode: next, evenSupported: current?.evenSupported ?? null }),
+	});
+	const mode = state?.mode ?? null;
+	const evenSupported = state?.evenSupported ?? null;
 	const available = (option: AccountRotationMode) => option !== "even" || evenSupported !== false;
 
 	const choose = (next: AccountRotationMode) => {
 		if (!mode || next === mode || saving || !available(next)) return;
-		const version = ++request.current;
-		const previous = mode;
-		setMode(next);
-		setSaving(true);
-		window.omp.accountRotation
-			.set(next, device)
-			.then(state => {
-				if (version !== request.current) return;
-				setMode(state.mode);
-				setEvenSupported(state.evenSupported);
-			})
-			.catch((error: unknown) => {
-				if (version !== request.current) return;
-				setMode(previous);
-				toastError({ title: t("providers.rotation.saveFailed"), error });
-			})
-			.finally(() => {
-				if (version === request.current) setSaving(false);
-			});
+		save(next);
 	};
 
 	return (
@@ -91,7 +54,7 @@ export function RotationModeControl({ device }: { device?: string }) {
 				<span className="text-sc-md font-medium text-(--sc-text)" id={labelId}>
 					{t("providers.rotation.label")}
 				</span>
-				{mode && <SettingInfo text={`${t(DESCRIPTION_KEY[mode])} ${t("providers.rotation.hint")}`} />}
+				{mode && <SettingInfo text={`${t(`providers.rotation.${mode}Desc`)} ${t("providers.rotation.hint")}`} />}
 				<SegmentedChoice
 					aria-busy={saving || mode === null}
 					aria-labelledby={labelId}
@@ -101,7 +64,7 @@ export function RotationModeControl({ device }: { device?: string }) {
 					optionAttr="data-rotation-mode"
 					options={ACCOUNT_ROTATION_MODES.map(option => ({
 						value: option,
-						label: t(LABEL_KEY[option]),
+						label: t(`providers.rotation.${option}`),
 						disabled: !available(option),
 					}))}
 					value={mode}

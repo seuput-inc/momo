@@ -20,10 +20,12 @@ import { useInstallGuidance } from "../../web/install-ui";
 import { linkLog } from "../../web/link-log";
 import type { PushAvailability, PushViewState } from "../../web/push-client";
 import type { WebPwa } from "../../web/pwa";
-import { Banner, Button, SectionLabel, SkeletonRows } from "../common";
+import { Banner, Button, SectionLabel } from "../common";
 import { SettingsAdvanced, SettingsRow, SettingsSection, SettingsSwitchRow } from "./SettingsLayout";
+import { RpcSkeleton, useAsyncAction } from "./shared";
 
-const UNAVAILABLE_KEY: Record<Exclude<PushAvailability, "ready" | "needs-install">, string> = {
+const UNAVAILABLE_KEY: Record<Exclude<PushAvailability, "ready">, string> = {
+	"needs-install": "web.push.needsInstall",
 	insecure: "web.push.insecure",
 	unsupported: "web.push.unsupported",
 	"host-off": "web.push.hostOff",
@@ -35,46 +37,41 @@ const CATEGORY_KEY: Record<WebPushCategory, string> = {
 	ask: "web.push.category.ask",
 };
 
-/** Share › Add to Home Screen, for iOS and iPadOS. */
-export function IosInstallSteps() {
+function InstallStepList({ steps }: { steps: readonly string[] }) {
 	const t = useT();
 	return (
 		<ol
 			className="flex list-decimal flex-col gap-1 ps-5 text-sc-sm text-(--sc-text-secondary)"
 			data-web-install-steps
 		>
-			<li>{t("web.install.ios1")}</li>
-			<li>{t("web.install.ios2")}</li>
-			<li>{t("web.install.ios3")}</li>
+			{steps.map(key => (
+				<li key={key}>{t(key)}</li>
+			))}
 		</ol>
 	);
+}
+
+/** Share › Add to Home Screen, for iOS and iPadOS. */
+export function IosInstallSteps() {
+	return <InstallStepList steps={installStepKeys("ios-share")} />;
 }
 
 function InstallSection({ pwa }: { pwa: WebPwa }) {
 	const t = useT();
 	const guidance = useInstallGuidance(pwa);
-	const [busy, setBusy] = useState(false);
+	const installAction = useAsyncAction();
 	// Installed there is nothing to do: no group at all.
 	if (guidance === "none" || guidance === "installed") return null;
 	const steps = installStepKeys(guidance);
 	return (
 		<SettingsSection title={t("web.install.title")}>
 			<div data-web-install={guidance}>
-				{guidance === "ios-share" && (
-					<SettingsRow id="settings-web-install" label={t("web.install.iosTitle")}>
-						<IosInstallSteps />
-					</SettingsRow>
-				)}
-				{(guidance === "samsung-menu" || guidance === "firefox-menu") && (
-					<SettingsRow id="settings-web-install" label={t("web.install.menu")}>
-						<ol
-							className="flex list-decimal flex-col gap-1 ps-5 text-sc-sm text-(--sc-text-secondary)"
-							data-web-install-steps
-						>
-							{steps.map(key => (
-								<li key={key}>{t(key)}</li>
-							))}
-						</ol>
+				{steps.length > 0 && (
+					<SettingsRow
+						id="settings-web-install"
+						label={t(guidance === "ios-share" ? "web.install.iosTitle" : "web.install.menu")}
+					>
+						<InstallStepList steps={steps} />
 					</SettingsRow>
 				)}
 				{guidance === "prompt" && (
@@ -83,11 +80,8 @@ function InstallSection({ pwa }: { pwa: WebPwa }) {
 						control={
 							<Button
 								icon={<Download />}
-								loading={busy}
-								onClick={() => {
-									setBusy(true);
-									void pwa.install.install().finally(() => setBusy(false));
-								}}
+								loading={installAction.busy}
+								onClick={() => void installAction.run(() => pwa.install.install())}
 								size="sm"
 							>
 								{t("web.install.menu")}
@@ -109,9 +103,11 @@ function NotificationsSection({ pwa }: { pwa: WebPwa }) {
 		() => pwa.push.state,
 	);
 	const [loaded, setLoaded] = useState(false);
-	const [busy, setBusy] = useState(false);
+	const pushAction = useAsyncAction();
+	const testAction = useAsyncAction();
 	const [test, setTest] = useState<IpcPushTestResult | null>(null);
-	const [testing, setTesting] = useState(false);
+	const busy = pushAction.busy;
+	const testing = testAction.busy;
 
 	useEffect(() => {
 		let cancelled = false;
@@ -126,30 +122,12 @@ function NotificationsSection({ pwa }: { pwa: WebPwa }) {
 		};
 	}, [pwa, t]);
 
-	const run = (action: () => Promise<unknown>) => {
-		setBusy(true);
-		void action()
-			.catch(error => toastError({ title: t("web.push.failed"), error }))
-			.finally(() => setBusy(false));
-	};
+	const run = (action: () => Promise<unknown>) => void pushAction.run(action, t("web.push.failed"));
+	const sendTest = () =>
+		void testAction.run(async () => {
+			setTest(await window.omp.system.testPush().catch(() => "failed" as const));
+		});
 
-	const sendTest = () => {
-		setTesting(true);
-		void window.omp.system
-			.testPush()
-			.then(setTest, () => setTest("failed"))
-			.finally(() => setTesting(false));
-	};
-
-	if (view.availability === "needs-install") {
-		return (
-			<SettingsSection title={t("web.push.title")}>
-				<div data-web-push-state="needs-install">
-					<Banner variant="info">{t("web.push.needsInstall")}</Banner>
-				</div>
-			</SettingsSection>
-		);
-	}
 	if (view.availability !== "ready") {
 		return (
 			<SettingsSection title={t("web.push.title")}>
@@ -162,7 +140,7 @@ function NotificationsSection({ pwa }: { pwa: WebPwa }) {
 	if (!loaded) {
 		return (
 			<SettingsSection title={t("web.push.title")}>
-				<SkeletonRows className="py-2" label={t("common.loading")} widths={[60, 44, 70, 52]} />
+				<RpcSkeleton />
 			</SettingsSection>
 		);
 	}

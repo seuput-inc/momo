@@ -107,7 +107,7 @@ export function TurnErrorNotice({
 
 	if (!refusal && description.kind === "aborted") {
 		return (
-			<p className="omp-turn-stopped omp-turn-quiet-pill mt-2">
+			<p className="omp-turn-stopped omp-turn-quiet-pill">
 				<Ban aria-hidden className="size-(--sc-icon-sm) shrink-0" />
 				{t("turnError.aborted.title")}
 			</p>
@@ -122,7 +122,7 @@ export function TurnErrorNotice({
 
 	if (retried) {
 		return (
-			<p className="omp-turn-retried omp-turn-quiet-pill mt-2" data-turn-retried>
+			<p className="omp-turn-retried omp-turn-quiet-pill" data-turn-retried>
 				<RotateCcw aria-hidden className="size-(--sc-icon-sm) shrink-0" />
 				{t("turnError.retried", { title })}
 			</p>
@@ -172,6 +172,9 @@ export function TurnErrorNotice({
 		: retryArmed
 			? description.actions.filter(action => action !== "retry")
 			: description.actions;
+	// A card that stacks a countdown or the raw text under its sentence gives its actions a row of their own
+	// (components.css); a title and one sentence keep them beside the text.
+	const stacked = retryArmed || showReset || Boolean(description.detail);
 	const retrySeconds = scheduled ? Math.max(0, Math.ceil((scheduled.at - now) / 1000)) : 0;
 	return (
 		<Banner
@@ -222,6 +225,7 @@ export function TurnErrorNotice({
 			]}
 			className="omp-message-error mt-3 flex-wrap"
 			data-claude-refusal={refusal ? true : undefined}
+			data-stacked={stacked ? true : undefined}
 			title={title}
 			variant="danger"
 		>

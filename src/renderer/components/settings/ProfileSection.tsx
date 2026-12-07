@@ -20,16 +20,15 @@ import {
 } from "../../../../resources/gui-bridge/modes/user-profile-contracts";
 import { saveGuiPreference } from "../../lib/display-preferences";
 import { useT } from "../../lib/i18n";
-import { isImeKeyEvent } from "../../lib/ime";
 import { toastError } from "../../stores/toast";
-import { Input, Select } from "../common";
+import { Input } from "../common";
 import { LocalProfilesSection } from "./LocalProfilesSection";
-import { SettingsRow, SettingsSection } from "./SettingsLayout";
+import { SettingsRow, SettingsSection, SettingsSelectRow } from "./SettingsLayout";
+import { onDraftKeyDown } from "./shared";
 
 export function ProfileSection() {
 	const t = useT();
 	const nameId = useId();
-	const experienceId = useId();
 	const [profile, setProfile] = useState<UserProfile | null>(null);
 	const [draft, setDraft] = useState<string | null>(null);
 	// Edits apply at once and build on the latest one, so a level picked while
@@ -95,10 +94,7 @@ export function ProfileSection() {
 							id={nameId}
 							onBlur={commitName}
 							onChange={event => setDraft(event.target.value)}
-							onKeyDown={event => {
-								if (isImeKeyEvent(event)) return;
-								if (event.key === "Enter") event.currentTarget.blur();
-							}}
+							onKeyDown={event => onDraftKeyDown(event, { onEnter: target => target.blur() })}
 							placeholder={t("settings.gui.profileNamePlaceholder")}
 							spellCheck={false}
 							value={draft ?? profile?.name ?? ""}
@@ -108,31 +104,24 @@ export function ProfileSection() {
 					id="setting-gui-profileName"
 					label={t("settings.gui.profileName")}
 				/>
-				<SettingsRow
-					control={
-						<Select
-							disabled={profile === null}
-							id={experienceId}
-							onChange={event => {
-								const value = event.target.value;
-								const experience = (EXPERIENCE_LEVELS as readonly string[]).includes(value)
-									? (value as ExperienceLevel)
-									: null;
-								save({ experience });
-							}}
-							options={[
-								{ value: "", label: t("settings.gui.profileExperience.none") },
-								...EXPERIENCE_LEVELS.map(value => ({
-									value,
-									label: t(`settings.gui.profileExperience.${value}`),
-								})),
-							]}
-							value={profile?.experience ?? ""}
-						/>
-					}
-					htmlFor={experienceId}
+				<SettingsSelectRow
+					disabled={profile === null}
 					id="setting-gui-profileExperience"
 					label={t("settings.gui.profileExperience")}
+					onValueChange={value => {
+						const experience = (EXPERIENCE_LEVELS as readonly string[]).includes(value)
+							? (value as ExperienceLevel)
+							: null;
+						save({ experience });
+					}}
+					options={[
+						{ value: "", label: t("settings.gui.profileExperience.none") },
+						...EXPERIENCE_LEVELS.map(value => ({
+							value,
+							label: t(`settings.gui.profileExperience.${value}`),
+						})),
+					]}
+					value={profile?.experience ?? ""}
 				/>
 			</SettingsSection>
 			<LocalProfilesSection />
