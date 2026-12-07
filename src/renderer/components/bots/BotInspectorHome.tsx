@@ -622,16 +622,7 @@ export function BotInspectorHome({ bot, sheet = false }: { bot: Bot; sheet?: boo
 					{itemRows}
 				</SheetFold>
 			) : (
-				<PanelSection
-					end={
-						<span className="tabular-nums" data-inspector-done>
-							{t("bots.inspector.itemsDone")} {doneCount}
-						</span>
-					}
-					figure={rest.length}
-					label={t("bots.pane.items")}
-					name="items"
-				>
+				<PanelSection label={t("bots.pane.items")} name="items">
 					{itemRows ??
 						(needs.length === 0 && (
 							<EmptyState
