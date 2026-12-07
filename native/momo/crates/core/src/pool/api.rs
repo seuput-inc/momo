@@ -1529,11 +1529,19 @@ impl Ctx {
                     if let Some(prompt) = &entry.unsaved_prompt {
                         fact.insert("unsavedPrompt".into(), Value::from(prompt.clone()));
                     }
-                    if entry
+                    if let Some(backend) = entry
                         .backend
-                        .is_some_and(|backend| backend != crate::agent::BackendId::Omp)
+                        .filter(|backend| *backend != crate::agent::BackendId::Omp)
                     {
                         fact.insert("nonOmpBackend".into(), Value::Bool(true));
+                        if let Ok(value) = serde_json::to_value(backend) {
+                            fact.insert("backend".into(), value);
+                        }
+                        if let Some(handle) = entry.resume_handle.as_ref()
+                            && let Ok(value) = serde_json::to_value(handle)
+                        {
+                            fact.insert("resumeHandle".into(), value);
+                        }
                     }
                     if let Some(opener) =
                         entry.opened_by.as_ref().filter(|opener| !opener.is_empty())

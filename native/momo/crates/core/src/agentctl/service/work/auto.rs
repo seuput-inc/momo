@@ -758,10 +758,11 @@ impl AgentControl {
                 &json!({
                     "id": id,
                     "from": tab.tab_id,
-                    "fromTitle": tab.title,
+                    "fromTitle": tab.name(),
                     "kind": "note",
                     "label": "note",
                     "text": text,
+                    "silent": true,
                 }),
                 delivery_for(MailKind::Note),
             )

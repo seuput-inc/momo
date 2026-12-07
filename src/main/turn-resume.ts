@@ -35,8 +35,9 @@
  * the core ended every omp it ran, so each turn it cut goes on once its tab's next omp is up.
  */
 import { readFileSync } from "node:fs";
+import { parseIpcAgentBackendId } from "../shared/agent-backend-channels";
 import { parseAgentMessage } from "../shared/agent-control";
-import type { IpcCutOff, IpcScheduledRetry, IpcTabRunOutcome } from "../shared/ipc-types";
+import type { IpcAgentBackendId, IpcCutOff, IpcScheduledRetry, IpcTabRunOutcome } from "../shared/ipc-types";
 import { LIMIT_LOOK_MS, QUOTA_FALLBACK_MS } from "../shared/quota-reset";
 import type { RpcCommand, RpcResponse } from "../shared/rpc-types";
 import { writeFileAtomicDeferred } from "./atomic-file";
@@ -87,6 +88,10 @@ export interface ResumeMarker {
 	 * instead of retrying at once; a marker without one (an older version's) is retried at launch.
 	 */
 	until?: number;
+	/** Non-OMP execution backend (`ProviderCli` / `DirectApi`) so `openTab` revives the session on its own backend. */
+	backend?: IpcAgentBackendId;
+	/** Non-OMP session resume handle so `openTab` reattaches to the interrupted conversation if missing from layout. */
+	resumeHandle?: unknown;
 }
 
 /** What the pool knows about one tab, the only input of the marker rules. */
@@ -137,6 +142,8 @@ export interface ResumeFact {
 	unsavedPrompt?: string;
 	/** The tab runs a Provider CLI or a direct API: its cut-off prompt is never sent again (core `resume/facts.rs`). */
 	nonOmpBackend?: boolean;
+	backend?: IpcAgentBackendId;
+	resumeHandle?: unknown;
 	/**
 	 * How often the tab's omp died and its manager started another (`restarting`): the run died with it, so a marker
 	 * the tab had then continues on the next omp as a relaunch's does.
@@ -369,7 +376,22 @@ export class InterruptedTurnStore {
 function sanitizeMarker(value: unknown): ResumeMarker | null {
 	if (typeof value !== "object" || value === null) return null;
 	const record = value as Record<string, unknown>;
-	const { window, tab, device, peer, sessionPath, cwd, kind, startedAt, reason, prompt, background, until } = record;
+	const {
+		window,
+		tab,
+		device,
+		peer,
+		sessionPath,
+		cwd,
+		kind,
+		startedAt,
+		reason,
+		prompt,
+		background,
+		until,
+		backend,
+		resumeHandle,
+	} = record;
 	if (
 		typeof window !== "number" ||
 		typeof tab !== "string" ||
@@ -391,6 +413,11 @@ function sanitizeMarker(value: unknown): ResumeMarker | null {
 	if (typeof prompt === "string" && prompt) marker.prompt = prompt;
 	if (background === true) marker.background = true;
 	if (reason === "limit" && typeof until === "number" && Number.isFinite(until)) marker.until = until;
+	const parsedBackend = parseIpcAgentBackendId(backend);
+	if (parsedBackend && parsedBackend.kind !== "omp") {
+		marker.backend = parsedBackend;
+		if (resumeHandle !== undefined && resumeHandle !== null) marker.resumeHandle = resumeHandle;
+	}
 	return marker;
 }
 
