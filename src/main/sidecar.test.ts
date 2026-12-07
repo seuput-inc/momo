@@ -23,7 +23,10 @@ let testAccountsDir = "";
 let testOmpAccountId = "";
 
 beforeAll(async () => {
-	testAccountsDir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-sidecar-test-accounts-"));
+	const workerHome = process.env.MOMO_TEST_CORE_HOME;
+	if (!workerHome) throw new Error("Missing Vitest core home");
+	testAccountsDir = await fs.mkdtemp(path.join(workerHome, "sidecar-accounts-"));
+	core().userDataDir = testAccountsDir;
 	await core().call("accounts.subscribe", { userData: testAccountsDir });
 	const added = await core().call<{ ok: boolean; account?: { id: string } }>("accounts.addOmp", {
 		label: "Sidecar Test OMP",
@@ -37,7 +40,8 @@ beforeAll(async () => {
 
 afterAll(async () => {
 	if (testAccountsDir) {
-		await fs.rm(testAccountsDir, RM_TEMP).catch(() => undefined);
+		await core().stop();
+		await fs.rm(testAccountsDir, RM_TEMP);
 	}
 });
 
@@ -2063,6 +2067,17 @@ describe("SidecarManager", () => {
 
 describe("R16 B2a × B5 through the core", () => {
 	it("a worker mail answered in a removed isolated OMP account reaches the Direct API journal with its conversation", async () => {
+		// Ask the real binary where it would look without an explicit journal directory.
+		// Verify the worker isolation before the account switch can create a journal there.
+		const usage = await core().call<{ rows: { source: string; paths: string[] }[] }>("disk.historyUsage", {
+			home: testAccountsDir,
+		});
+		const fallback = usage.result.rows.find(row => row.source === "direct-api")?.paths[0];
+		const workerHome = path.dirname(testAccountsDir);
+		if (!fallback) throw new Error("Missing default journal path");
+		expect(path.dirname(workerHome)).toBe(os.tmpdir());
+		expect(fallback.startsWith(workerHome + path.sep)).toBe(true);
+
 		// Stock journals the mail that woke the tab (carrying handoff A, R16 B5) as a top-level `custom_message`
 		// `momo.mail` row; the core must read it as the user turn it was live, after the account's profile is deleted.
 		const added = await core().call<{ ok: boolean; account?: { id: string } }>("accounts.addOmp", {
@@ -2127,7 +2142,7 @@ describe("R16 B2a × B5 through the core", () => {
 			});
 			const direct = api.result?.account?.id ?? "";
 			expect(direct).not.toBe("");
-			const handle = new Promise<unknown>(resolve => sidecar.once("resumeHandle", resolve));
+			const handle = new Promise<{ nativeId: string }>(resolve => sidecar.once("resumeHandle", resolve));
 			const { applyTabAccountSelection } = await import("./tab-account-selection");
 			const pool = {
 				sidecarForTab: () => sidecar as never,
@@ -2148,9 +2163,26 @@ describe("R16 B2a × B5 through the core", () => {
 			);
 			expect(selected).toEqual({ ok: true, error: null });
 
+			const resumeHandle = await handle;
+			expect(resumeHandle.nativeId).toMatch(/^direct:[\w-]+$/);
+			const filename = `${resumeHandle.nativeId.slice("direct:".length)}.jsonl`;
+			const saved = await fs.readFile(path.join(testAccountsDir, "agent-journals", filename), "utf8");
+			expect(saved).toContain("QUESTION-Q58");
+			await expect(fs.stat(fallback)).rejects.toMatchObject({ code: "ENOENT" });
+			if (process.platform === "darwin") {
+				// Check only this run's journal ID, even when a live desktop is using the same Mac.
+				const realJournals = path.join(
+					os.userInfo().homedir,
+					"Library",
+					"Application Support",
+					"momo",
+					"agent-journals",
+				);
+				await expect(fs.stat(path.join(realJournals, filename))).rejects.toMatchObject({ code: "ENOENT" });
+			}
 			const journal = await core().call<{ messages: Array<{ role: string; content: unknown }> }>(
 				"agent.persistedHistory",
-				{ resumeHandle: await handle },
+				{ resumeHandle },
 			);
 			const text = JSON.stringify(journal.result.messages);
 			const count = (marker: string) => text.split(marker).length - 1;
