@@ -639,15 +639,13 @@ impl OmpLiveState {
                         .and_then(Value::as_str)
                     {
                         match kind {
-                            "thinking_start" | "thinking_delta" => {
-                                if self.active_tools.is_empty() {
-                                    self.phase = Some("thinking");
-                                }
+                            "thinking_start" | "thinking_delta" if self.active_tools.is_empty() => {
+                                self.phase = Some("thinking");
                             }
-                            "text_start" | "text_delta" | "toolcall_start" | "toolcall_delta" => {
-                                if self.active_tools.is_empty() {
-                                    self.phase = Some("responding");
-                                }
+                            "text_start" | "text_delta" | "toolcall_start" | "toolcall_delta"
+                                if self.active_tools.is_empty() =>
+                            {
+                                self.phase = Some("responding");
                             }
                             _ => {}
                         }
