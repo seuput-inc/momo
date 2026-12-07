@@ -9,7 +9,7 @@ import type { UsageEntry } from "../../../../shared/usage-overview";
 import { cx } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
 import { Badge, ConfirmDialog, IconButton, Switch } from "../../common";
-import { AccountUsageLimits, type AccountUsageScope } from "./AccountUsageLimits";
+import { AccountUsageNotes, type AccountUsageScope, AccountUsageWindows } from "./AccountUsageLimits";
 
 export interface AccountCardProps {
 	account: RegisteredAccount;
@@ -61,37 +61,31 @@ export function AccountCard({
 	const plan = account.identity?.planTier?.trim();
 	const status = statusBadgeMeta(account, t, usage?.entries);
 	const identity = accountDisplayIdentity(account, usage?.accounts ?? [], t);
-	const storageText =
-		account.storage.kind === "managed_cli_home"
-			? account.storage.isolated
-				? t("accounts.storage.isolatedCli")
-				: t("accounts.storage.importedCli")
-			: account.storage.kind === "omp_profile"
-				? account.storage.isolated
-					? t("accounts.storage.isolatedOmp")
-					: t("accounts.storage.existingOmp")
-				: t("accounts.storage.encryptedKey");
-
-	const subtitleParts = [
+	// Who it is and what it serves; how the sign-in is stored is Momo's own business and is not said here.
+	const meta = [
 		account.identity?.email && account.identity.orgName,
-		account.storage.kind === "omp_profile" && !account.identity?.email?.trim() && !account.identity?.orgName?.trim()
-			? null
-			: storageText,
 		account.cachedModels.length > 0 ? t("accounts.modelCount", { count: account.cachedModels.length }) : null,
-	].filter(Boolean);
+	]
+		.filter(Boolean)
+		.join(" · ");
+	const showUsage = account.enabled && usage;
 
 	return (
 		<>
+			{/*
+			 * One line where the row has room: who, plan and state, what it serves, the actions; its windows in a grid
+			 * under it. On a phone the name leads alone, the windows follow, and the actions close the row.
+			 */}
 			<div
-				className={cx(
-					"flex flex-wrap items-center gap-x-3 gap-y-1.5 py-2 transition-colors",
-					!account.enabled && "opacity-70",
-				)}
+				className={cx("@container py-1.5 transition-colors", !account.enabled && "opacity-70")}
 				data-account-card={account.id}
 				data-account-enabled={account.enabled ? "true" : "false"}
 			>
-				<div className="min-w-0 flex-[1_1_14rem]" data-account-identity>
-					<div className="flex flex-wrap items-center gap-1.5">
+				<div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 [grid-template-areas:'id_id'_'more_more'_'meta_actions'] @lg:grid-cols-[minmax(0,auto)_minmax(0,1fr)_auto] @lg:[grid-template-areas:'id_meta_actions'_'more_more_more']">
+					<div
+						className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 [grid-area:id]"
+						data-account-identity
+					>
 						<span className="truncate text-sc-md font-medium text-(--sc-text)">{identity}</span>
 						{plan && (
 							<Badge data-account-plan title={plan} truncate variant="accent">
@@ -99,54 +93,61 @@ export function AccountCard({
 							</Badge>
 						)}
 						<Badge variant={status.variant}>{status.label}</Badge>
-						{account.enabled && usage && <AccountUsageLimits accountId={account.id} scope={usage} />}
+						{showUsage && <AccountUsageNotes accountId={account.id} scope={usage} />}
 					</div>
-					<p className="mt-0.5 truncate text-sc-xs text-(--sc-text-muted)" title={subtitleParts.join(" · ")}>
-						{subtitleParts.join(" · ")}
+					<p
+						className="truncate text-sc-xs text-(--sc-text-muted) [grid-area:meta]"
+						data-account-meta
+						title={meta}
+					>
+						{meta}
 					</p>
-					{account.status.state === "error" && account.status.message && (
-						<p className="mt-0.5 text-sc-md text-(--sc-danger)">{account.status.message}</p>
-					)}
-				</div>
-				<div className="ml-auto flex max-w-full flex-wrap items-center gap-1.5">
-					<Switch
-						aria-label={t("accounts.action.toggleEnabled", { label: identity })}
-						checked={account.enabled}
-						disabled={busy}
-						onCheckedChange={checked => void onToggleEnabled(account, checked)}
-						size="sm"
-					/>
-					{onReauthenticate && account.kind !== "omp" && (
-						<IconButton
+					<div className="flex min-w-0 flex-col gap-1 empty:hidden [grid-area:more] not-empty:mt-1 @lg:not-empty:mb-0.5">
+						{account.status.state === "error" && account.status.message && (
+							<p className="text-sc-xs text-(--sc-danger)">{account.status.message}</p>
+						)}
+						{showUsage && <AccountUsageWindows accountId={account.id} scope={usage} />}
+					</div>
+					<div className="flex items-center justify-self-end gap-1.5 [grid-area:actions]">
+						<Switch
+							aria-label={t("accounts.action.toggleEnabled", { label: identity })}
+							checked={account.enabled}
 							disabled={busy}
-							icon={<LogIn />}
-							label={t("accounts.reauthenticate")}
-							onClick={() => onReauthenticate(account)}
+							onCheckedChange={checked => void onToggleEnabled(account, checked)}
+							size="sm"
+						/>
+						{onReauthenticate && account.kind !== "omp" && (
+							<IconButton
+								disabled={busy}
+								icon={<LogIn />}
+								label={t("accounts.reauthenticate")}
+								onClick={() => onReauthenticate(account)}
+								size="sm"
+								variant="ghost"
+							/>
+						)}
+						<IconButton
+							disabled={busy || verifying}
+							icon={<RefreshCw />}
+							label={t("accounts.action.verify")}
+							loading={verifying}
+							onClick={() => {
+								setVerifying(true);
+								void onVerify(account).finally(() => setVerifying(false));
+							}}
 							size="sm"
 							variant="ghost"
 						/>
-					)}
-					<IconButton
-						disabled={busy || verifying}
-						icon={<RefreshCw />}
-						label={t("accounts.action.verify")}
-						loading={verifying}
-						onClick={() => {
-							setVerifying(true);
-							void onVerify(account).finally(() => setVerifying(false));
-						}}
-						size="sm"
-						variant="ghost"
-					/>
-					<IconButton
-						disabled={busy}
-						icon={<Trash2 />}
-						label={t("accounts.action.remove")}
-						onClick={() => setConfirmRemoveOpen(true)}
-						size="sm"
-						tone="danger"
-						variant="ghost"
-					/>
+						<IconButton
+							disabled={busy}
+							icon={<Trash2 />}
+							label={t("accounts.action.remove")}
+							onClick={() => setConfirmRemoveOpen(true)}
+							size="sm"
+							tone="danger"
+							variant="ghost"
+						/>
+					</div>
 				</div>
 			</div>
 
