@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.11.0] - 2026-12-07
+
+전 제공자의 사용량 새로고침과 로그인 안정성을 근본적으로 끌어올리고, 비OMP Autopilot·오케스트레이션 역할 풀 자동 분산·Rust 단일 이벤트 드레인·모바일 통합 작업 시트와 20라운드 채팅 UI 정밀 개선을 반영했습니다.
+
+- **사용량 새로고침 · 로그인 만료 오탐 근본 제거**: 모든 제공자(Claude Code · Codex · Antigravity · OMP/Direct API)에 직전 정상 스냅샷 유지(Stale-While-Revalidate), 계정별 single-flight 요청 병합, `Retry-After` 존중 및 지터 지수 백오프를 적용했습니다. Codex OAuth(`codex_oauth.rs`) 10분 선제 갱신·교차 프로세스 파일 락·회전 토큰 복구를 추가하고, Claude Code·Antigravity의 401/403·키체인 잠금·네트워크 일시 오류로 인한 거짓 `로그인 만료`를 차단했으며, 외부 CLI 재로그인 시 자동 회복되도록 보강했습니다.
+- **비OMP Autopilot · 오케스트레이션 자동 분산 · 봇 실시간 표시**: Antigravity·Claude Code·Codex·Direct API에서도 OMP `gui-bridge` 없이 네이티브 Autopilot이 동작하며, 시작 실패 시 고아 워크트리·탭을 자동 롤백합니다. `momo_session_open`에서 `model`을 생략해도 설정된 `워커` 오케스트레이션 풀로 자동 순환 배정되며, 원격 기기 봇 사이드바 작업 중(🟡) 표시와 봇 홈 진행 중 항목 2행 실시간 도구·활동·모델명 표시를 복구했습니다. 봇 아바타(`BotAvatar`/`BotFace`)에 눈 깜빡임·시선 스캔·호버·상태별 순수 CSS 마이크로 애니메이션을 추가했습니다.
+- **채팅 · 모바일 · 계정/사용량 UI 전면 다듬기**: 모바일 `WorkRail`의 이중 진입점(플로팅 보드 카드 + 봇 바텀 시트)을 단일 바 → 단일 통합 바텀 시트로 통합하고 긴 바텀 시트 스크롤 클리핑을 수정했습니다. 설정 계정 목록에서 `"분리 보관"`·`"분리된 CLI 홈"` 등 내부 저장 방식 문구를 제거하고 2열 정렬 사용량 그리드로 정보 밀도를 높였습니다. 다중 이미지 라이트박스에 카톡 스타일 하단 썸네일 스트립과 한 손가락 스와이프를 추가하고, 20라운드에 걸쳐 `<html lang>` 한글 행간·어절 줄바꿈(`keep-all`), 미리보기 없는 파일의 컴팩트 1행 다중 칩화·확장자 보존 말줄임, diff 풀폭 띠, 코드/출력 양쪽 페이드, 인용구·에러 카드·점프 버튼·터치 타깃 캐스케이드를 전면 교정했습니다.
+- **Rust Phase F 코어 이관 · CEF 완전 제거 · 안정성**: `momo-core` 단일 이벤트 드레인(C5 컷오버 + 데스크톱 `answer fence`)을 완료하고 Node `EventBatcher`/`message-update-slim`/`subagent-frames`를 제거했으며, 원격 `RemoteTab` 상태기계(R-D 1단계)를 Rust로 이관했습니다. CEF 호스트 잔여물과 데드 코드·중복 UI 셸을 대거 정리해 32.5K LOC 이상 감축했고, 복수 `NO_REPLY` 블록 노출(`NO_REPLY\nNO_REPLY`), Vitest `momo-core` 프로필 저널 누출(`momo-b2a-b5-*`), CI 플레이크 4건을 근본 수정했습니다.
+
+<!-- en -->
+
+Hardened usage refresh and OAuth sign-in reliability across every provider, added native non-OMP Autopilot and automatic worker-pool orchestration, cut over to the Rust core single event drain, unified the mobile work sheet, and shipped 20 rounds of chat UI polish.
+
+- **Resilient usage refresh & zero false sign-in expiry**: Added Last-Known-Good (stale-while-revalidate) snapshots, per-account single-flight coalescing, `Retry-After` support, and jittered exponential backoff across Claude Code, Codex, Antigravity, and OMP/Direct API. Implemented native Codex OAuth (`codex_oauth.rs`) with 10-minute proactive refresh, cross-process file locks, and external rotation recovery; eliminated false `Sign-in expired` errors from transient 401/403, Keychain locks, or network blips; and auto-cleared stale auth failures after external CLI re-login.
+- **Non-OMP Autopilot, auto worker-pool orchestration & live bot indicators**: Enabled native Autopilot on Antigravity, Claude Code, Codex, and Direct API without OMP's `gui-bridge`, with automatic orphan worktree/tab rollback on start failure. Omitting `model` in `momo_session_open` now distributes across the configured `worker` orchestration pool automatically. Restored remote bot sidebar working arcs (🟡) and live 2-line tool activity + model names on Bot Home, and added pure-CSS micro-animations (blinking, reading scan, hover, paused breathing) to `BotAvatar`/`BotFace`.
+- **Chat, mobile & accounts/usage UI polish**: Unified the split mobile `WorkRail` entry points into a single bar opening one integrated bottom sheet and fixed tall sheet scroll clipping. Removed internal storage labels (`Isolated`, `Isolated CLI home`) from Settings › Accounts and compacted account usage into an aligned 2-column grid. Added a bottom thumbnail strip and 1-finger swipe to the multi-image lightbox, and completed 20 rounds of chat polish including live `<html lang>` sync for Korean typography (`keep-all`), compact multi-per-row chips with extension-preserving truncation for non-preview files, full-width diff bands, dual-edge scroll fades, quote/error-card alignment, and touch-target cascade fixes.
+- **Rust Phase F core cutover, CEF removal & reliability**: Completed the Rust `momo-core` single event drain cutover (C5 + desktop answer fence), deleted Node's `EventBatcher`/`message-update-slim`/`subagent-frames`, and ported the `RemoteTab` state machine (R-D step 1) to Rust. Removed remaining CEF host artifacts, dead code, and duplicated renderer shells (>32.5K net LOC reduced), and fixed multi-block `NO_REPLY` leaks, Vitest `momo-core` profile journal leaks (`momo-b2a-b5-*`), and 4 CI test flakes.
+
 ## [0.10.0] - 2026-12-07
 
 비OMP 백엔드의 재시작 이어받기·워커 자동 정리·OAuth 안정성을 대폭 보강하고, 멀티 호스트 리소스 팝오버·턴 메타(모델·추론 강도·토큰)·봇 홈 실시간 항목 표시를 추가했습니다.

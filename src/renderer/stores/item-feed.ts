@@ -32,6 +32,8 @@ export class ItemFeed {
 	ready = false;
 	epoch?: string;
 	private base?: string;
+	/** The head `cacheSeed` last wrote (its bots, counts and page count), rewritten to keep it in the panel cache. */
+	private head?: object;
 
 	constructor(readonly device: string | null) {}
 
@@ -95,7 +97,8 @@ export class ItemFeed {
 		const pages = Math.min(KIND_LIMITS.panel - 1, Math.ceil(open.length / 50));
 		for (let i = 0; i < pages; i++)
 			snapshots().write("panel", ns, `${key}:base:${head.version}:${i}`, open.slice(i * 50, (i + 1) * 50));
-		snapshots().write("panel", ns, key, { ...head, pages });
+		this.head = { ...head, pages };
+		snapshots().write("panel", ns, key, this.head);
 	}
 
 	private indexRows() {
@@ -118,7 +121,8 @@ export class ItemFeed {
 		this.version = delta.version;
 		let structure = false,
 			facts = false,
-			inbox = false;
+			inbox = false,
+			patched = false;
 		for (const id of delta.remove) {
 			const slot = this.slots.get(id);
 			if (slot === undefined) continue;
@@ -174,7 +178,10 @@ export class ItemFeed {
 			if (group && groupSlot !== undefined) group.rows[groupSlot] = row;
 			const global = this.globalSlots.get(row.id);
 			if (global !== undefined) state.items[global] = row;
-			if (!structure) snapshots().write("panel", snapshotNs(this.device), `${key}:${this.base}:${row.id}`, update);
+			if (!structure) {
+				snapshots().write("panel", snapshotNs(this.device), `${key}:${this.base}:${row.id}`, update);
+				patched = true;
+			}
 		}
 		for (const [bot, next] of Object.entries(delta.counts)) {
 			const prev = this.counts[bot];
@@ -188,7 +195,10 @@ export class ItemFeed {
 			this.counts[bot] = next;
 			this.revisions.set(bot, revision);
 			this.linkRevisions.set(bot, revision);
-			if (!structure) snapshots().write("panel", snapshotNs(this.device), `${key}:count:${this.base}:${bot}`, next);
+			if (!structure) {
+				snapshots().write("panel", snapshotNs(this.device), `${key}:count:${this.base}:${bot}`, next);
+				patched = true;
+			}
 		}
 		if (structure) {
 			this.indexRows();
@@ -204,6 +214,10 @@ export class ItemFeed {
 				looks: this.looks,
 			});
 			this.base = this.version;
+		} else if (patched && this.head) {
+			// The panel cache drops its oldest entries first, and row patches are written far more often than the head
+			// (#139): rewrite the head after them, or the next launch paints this host's items without its bots.
+			snapshots().write("panel", snapshotNs(this.device), key, this.head);
 		}
 		return { structure, facts, inbox };
 	}

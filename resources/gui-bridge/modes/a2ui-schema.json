@@ -1512,6 +1512,260 @@
 				"description"
 			]
 		},
+		"catalog_component_Badge": {
+			"type": "object",
+			"description": "A short status label of one or two words.",
+			"properties": {
+				"component": {
+					"const": "Badge"
+				},
+				"label": {
+					"$ref": "#/$defs/DynamicString",
+					"description": "The label's words."
+				},
+				"tone": {
+					"type": "string",
+					"description": "What the label means: neutral, the active mode (accent), done (success), needs a look (warning), failed (danger).",
+					"enum": [
+						"neutral",
+						"accent",
+						"success",
+						"warning",
+						"danger"
+					],
+					"default": "neutral"
+				},
+				"weight": {
+					"$ref": "#/$defs/catalog_Weight"
+				}
+			},
+			"required": [
+				"component",
+				"label"
+			]
+		},
+		"catalog_component_Progress": {
+			"type": "object",
+			"description": "A slim bar showing how far something got, with its percent.",
+			"properties": {
+				"component": {
+					"const": "Progress"
+				},
+				"value": {
+					"$ref": "#/$defs/DynamicNumber",
+					"description": "How far it got, from 0 to max."
+				},
+				"max": {
+					"type": "number",
+					"exclusiveMinimum": 0,
+					"description": "The value of a full bar.",
+					"default": 100
+				},
+				"label": {
+					"$ref": "#/$defs/DynamicString",
+					"description": "A short name left of the bar."
+				},
+				"tone": {
+					"type": "string",
+					"description": "The fill's colour.",
+					"enum": [
+						"neutral",
+						"accent",
+						"success",
+						"warning",
+						"danger"
+					],
+					"default": "accent"
+				},
+				"weight": {
+					"$ref": "#/$defs/catalog_Weight"
+				}
+			},
+			"required": [
+				"component",
+				"value"
+			]
+		},
+		"catalog_component_Stat": {
+			"type": "object",
+			"description": "One key figure with its name: a metric tile. Put several in a Row.",
+			"properties": {
+				"component": {
+					"const": "Stat"
+				},
+				"label": {
+					"$ref": "#/$defs/DynamicString",
+					"description": "What the figure counts."
+				},
+				"value": {
+					"$ref": "#/$defs/DynamicString",
+					"description": "The figure as shown, e.g. \"1,204\" or \"98.2%\"."
+				},
+				"delta": {
+					"$ref": "#/$defs/DynamicString",
+					"description": "Its change, e.g. \"+12%\", coloured by tone."
+				},
+				"caption": {
+					"$ref": "#/$defs/DynamicString",
+					"description": "One short line under the figure."
+				},
+				"tone": {
+					"type": "string",
+					"description": "Whether the change is good (success), worrying (warning), bad (danger) or neither.",
+					"enum": [
+						"neutral",
+						"accent",
+						"success",
+						"warning",
+						"danger"
+					],
+					"default": "neutral"
+				},
+				"weight": {
+					"$ref": "#/$defs/catalog_Weight"
+				}
+			},
+			"required": [
+				"component",
+				"label",
+				"value"
+			]
+		},
+		"catalog_component_Table": {
+			"type": "object",
+			"description": "Rows of values under column headers; a wide table scrolls sideways.",
+			"properties": {
+				"component": {
+					"const": "Table"
+				},
+				"columns": {
+					"type": "array",
+					"minItems": 1,
+					"maxItems": 12,
+					"description": "The columns, left to right.",
+					"items": {
+						"type": "object",
+						"properties": {
+							"key": {
+								"type": "string",
+								"description": "The row field this column shows."
+							},
+							"label": {
+								"$ref": "#/$defs/DynamicString",
+								"description": "The column header."
+							},
+							"align": {
+								"type": "string",
+								"description": "The cells' alignment; end for numbers.",
+								"enum": [
+									"start",
+									"center",
+									"end"
+								],
+								"default": "start"
+							}
+						},
+						"required": [
+							"key",
+							"label"
+						],
+						"additionalProperties": false
+					}
+				},
+				"rows": {
+					"description": "One object per row, its fields named by the columns' keys (strings, numbers or booleans): a literal array or a path to an array in the data model.",
+					"oneOf": [
+						{
+							"type": "array",
+							"maxItems": 200,
+							"items": {
+								"type": "object"
+							}
+						},
+						{
+							"$ref": "#/$defs/DataBinding"
+						}
+					]
+				},
+				"compact": {
+					"type": "boolean",
+					"description": "Tighter rows, for a long table.",
+					"default": false
+				},
+				"weight": {
+					"$ref": "#/$defs/catalog_Weight"
+				}
+			},
+			"required": [
+				"component",
+				"columns",
+				"rows"
+			]
+		},
+		"catalog_component_Code": {
+			"type": "object",
+			"description": "A block of code or command output, coloured by its language.",
+			"properties": {
+				"component": {
+					"const": "Code"
+				},
+				"code": {
+					"$ref": "#/$defs/DynamicString",
+					"description": "The code."
+				},
+				"language": {
+					"type": "string",
+					"description": "Its language, e.g. ts, python, bash, json; plain text when omitted."
+				},
+				"copyable": {
+					"type": "boolean",
+					"description": "Whether it has a copy button.",
+					"default": true
+				},
+				"weight": {
+					"$ref": "#/$defs/catalog_Weight"
+				}
+			},
+			"required": [
+				"component",
+				"code"
+			]
+		},
+		"catalog_component_Callout": {
+			"type": "object",
+			"description": "A marked note beside the content: information, a tip, a warning or a danger.",
+			"properties": {
+				"component": {
+					"const": "Callout"
+				},
+				"tone": {
+					"type": "string",
+					"description": "The kind of note.",
+					"enum": [
+						"info",
+						"tip",
+						"warning",
+						"danger"
+					],
+					"default": "info"
+				},
+				"title": {
+					"$ref": "#/$defs/DynamicString",
+					"description": "A short heading."
+				},
+				"body": {
+					"$ref": "#/$defs/DynamicString",
+					"description": "The note, in simple Markdown like Text."
+				},
+				"weight": {
+					"$ref": "#/$defs/catalog_Weight"
+				}
+			},
+			"required": [
+				"component",
+				"body"
+			]
+		},
 		"catalog_function_required": {
 			"type": "object",
 			"description": "Checks that the value is not null, undefined, or empty.",
@@ -2054,6 +2308,24 @@
 				},
 				{
 					"$ref": "#/$defs/catalog_component_Chart"
+				},
+				{
+					"$ref": "#/$defs/catalog_component_Badge"
+				},
+				{
+					"$ref": "#/$defs/catalog_component_Progress"
+				},
+				{
+					"$ref": "#/$defs/catalog_component_Stat"
+				},
+				{
+					"$ref": "#/$defs/catalog_component_Table"
+				},
+				{
+					"$ref": "#/$defs/catalog_component_Code"
+				},
+				{
+					"$ref": "#/$defs/catalog_component_Callout"
 				}
 			],
 			"discriminator": {

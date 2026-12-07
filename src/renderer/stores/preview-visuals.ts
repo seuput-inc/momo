@@ -3,8 +3,10 @@
  * panel of their tab. Main sends one event per open; the panel of that tab
  * shows them (now when it is mounted, else the next time it is).
  */
+
 import { useEffect } from "react";
 import { create } from "zustand";
+import { withoutKey } from "./store-collections";
 import { useTabsStore } from "./tabs";
 import { useUiStore } from "./ui";
 
@@ -28,10 +30,7 @@ export const usePreviewVisualsStore = create<PreviewVisualsState>((set, get) => 
 		})),
 	take: tabId => {
 		const ids = get().pending[tabId] ?? [];
-		if (ids.length > 0) {
-			const { [tabId]: _taken, ...rest } = get().pending;
-			set({ pending: rest });
-		}
+		if (ids.length > 0) set({ pending: withoutKey(get().pending, tabId) });
 		return ids;
 	},
 	reset: () => set({ pending: {} }),
