@@ -1229,19 +1229,27 @@ mod tests {
         client.inner().state = LinkState::Online;
         client.inner().link = Some(1);
         client.requests().link = Some((1, link));
-        (client, commands, dir, Told(frames, told))
+        (
+            client,
+            commands,
+            dir,
+            Told {
+                _keep: frames,
+                read: told,
+            },
+        )
     }
 
     /// What the client tells main, and the sender that keeps that output alive.
-    struct Told(
-        mpsc::UnboundedSender<crate::wire::Frame>,
-        mpsc::UnboundedReceiver<crate::wire::Frame>,
-    );
+    struct Told {
+        _keep: mpsc::UnboundedSender<crate::wire::Frame>,
+        read: mpsc::UnboundedReceiver<crate::wire::Frame>,
+    }
 
     /// Every event the client told main so far.
     fn told_now(told: &mut Told) -> Vec<(String, Value)> {
         let mut all = Vec::new();
-        while let Ok(frame) = told.1.try_recv() {
+        while let Ok(frame) = told.read.try_recv() {
             let value: Value = serde_json::from_slice(frame.parts().0).unwrap();
             all.push((
                 value["event"].as_str().unwrap().to_owned(),

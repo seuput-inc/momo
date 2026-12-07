@@ -28,6 +28,7 @@ import { pooledByCore } from "../sidecar";
 import type { SidecarLike } from "../sidecar-types";
 import type { TabBridgeArg } from "./app-protocol";
 import { type RemoteClient, RemoteError } from "./client";
+import { createLinkEventDecoder } from "./link-events";
 
 const OFFLINE_TEXT = "The device running this tab is offline";
 
@@ -173,6 +174,8 @@ export class CoreRemoteTab extends EventEmitter implements SidecarLike {
 	/** start()/restart() was called: a core that comes back starts the tab again. */
 	#wanted = false;
 	#disposed = false;
+	/** Rebuilds the reduced `message_update`s of main's copy; a new core starts its copy whole. */
+	#rebuild = createLinkEventDecoder();
 	restoredBotId?: string;
 
 	readonly #rpc: Pick<RpcClient, "command"> = {
@@ -421,7 +424,9 @@ export class CoreRemoteTab extends EventEmitter implements SidecarLike {
 				return;
 			}
 			case "events": {
-				const events = arg as object[];
+				// Main's copy reduces each `message_update` after its message's first (`pool::main_copy`), as a lane's
+				// does: rebuilt whole here, as `SidecarManager` rebuilds its lane's.
+				const events = this.#rebuild.events(arg as never) as unknown as object[];
 				pooledByCore.add(events);
 				this.emit("events", events, events);
 				return;
@@ -472,6 +477,7 @@ export class CoreRemoteTab extends EventEmitter implements SidecarLike {
 		if (this.#disposed) return;
 		this.#offline = true;
 		this.#processAlive = false;
+		this.#rebuild = createLinkEventDecoder();
 		this.#opened = this.#open();
 		if (this.#wanted) {
 			const resume = this.#resume ?? undefined;
