@@ -57,7 +57,7 @@ const { useTabsStore } = await import("../../stores/tabs");
 const { useUiStore } = await import("../../stores/ui");
 const { useModelStore } = await import("../../stores/model");
 const { setFocusedSessionRuntime } = await import("../../stores/session-runtime-context");
-const { AccountUsageLimits } = await import("../settings/accounts/AccountUsageLimits");
+const { AccountUsageWindows } = await import("../settings/accounts/AccountUsageLimits");
 
 let root: Root;
 let container: HTMLElement;
@@ -684,12 +684,14 @@ describe("whose usage and when it is read", () => {
 		const entries = [
 			ompEntry("anthropic", "work", [usageWindow("5h", 0.3), usageWindow("7d", 0.6)], { active: true }),
 		];
-		const limits = () => <AccountUsageLimits accountId="acct_omp" scope={{ entries, accounts: [], rotate: false }} />;
+		const limits = () => (
+			<AccountUsageWindows accountId="acct_omp" scope={{ entries, accounts: [], rotate: false }} />
+		);
 		await mount(limits());
-		expect(container.querySelectorAll("[data-usage-window]").length).toBe(2);
+		expect(container.querySelectorAll("[data-account-usage-window]").length).toBe(2);
 		await act(async () => useUsageOverviewStore.getState().setHidden("acct_omp", true));
 		await settle();
-		expect(container.querySelectorAll("[data-usage-window]").length).toBe(0);
+		expect(container.querySelectorAll("[data-account-usage-window]").length).toBe(0);
 		expect(container.textContent).toContain("Usage off");
 	});
 
