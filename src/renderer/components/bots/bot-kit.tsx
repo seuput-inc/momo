@@ -5,14 +5,12 @@
  */
 import type { LucideIcon } from "lucide-react";
 import { type ComponentProps, type FormEvent, type KeyboardEvent, type ReactNode, useId, useState } from "react";
-import type { BotWorker } from "../../../shared/bots";
 import { useT } from "../../lib/i18n";
-import { useTabsStore } from "../../stores/tabs";
 import { toastError } from "../../stores/toast";
-import { useUiStore } from "../../stores/ui";
 import { Button, Modal } from "../common";
 
 export { toastFailure } from "./bot-launch";
+export { canOpenWorker as workerOpens, openBotWorker as openWorker } from "./bot-workers";
 
 /** An action's busy state: `run` holds it while `work` runs and toasts a failure under `failTitle` (undefined back). */
 export function useBusy() {
@@ -53,19 +51,6 @@ export function RowIcon({
 	className?: string;
 }) {
 	return <Icon aria-hidden className={`size-(--sc-icon-md) ${className}`} />;
-}
-
-/** Whether a worker's session can open here: its tab, or its saved file. */
-export const workerOpens = (worker: BotWorker) =>
-	Boolean(worker.tabId) || worker.session.includes("/") || worker.session.includes("\\");
-
-/** Open a worker's session: its tab while one holds it, else its saved file. */
-export function openWorker(worker: BotWorker): void {
-	useUiStore.getState().closeDestination();
-	const tabs = useTabsStore.getState();
-	if (worker.tabId) void tabs.switchTab(worker.tabId).catch(() => {});
-	else if (workerOpens(worker))
-		void tabs.openTab({ cwd: worker.cwd, sessionPath: worker.session, kind: "agent" }).catch(() => {});
 }
 
 /** A failure's own words, for a dialog's error line. */

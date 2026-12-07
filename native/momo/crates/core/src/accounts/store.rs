@@ -3864,6 +3864,8 @@ impl AccountRegistry {
             };
         }
         clamp_orchestration_options(&mut config, &guard.accounts_doc.accounts);
+        // Automatic account rotation is always ON and cannot be disabled.
+        config.rotate_on_usage_limit = true;
 
         let mut next_doc = guard.orchestration_doc.clone();
         next_doc.config = config.clone();

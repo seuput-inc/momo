@@ -1409,7 +1409,12 @@ impl AgentControl {
                 self.compare(&caller, tabs, args.sessions, args.criteria)
                     .await
             }
-            Tool::Report => self.report(&caller, tabs, typed(parsed, tool)?).await,
+            Tool::Report => {
+                let reported = self.report(&caller, tabs, typed(parsed, tool)?).await;
+                // A worker that reported may have freed a host worker slot.
+                sessions::queue::kick();
+                reported
+            }
             Tool::Merge => {
                 let args: types::MergeArgs = typed(parsed, tool)?;
                 let target = self
@@ -1765,6 +1770,16 @@ pub(crate) fn instance(port: u64) -> Result<AgentControl, Fault> {
             format!("no agent-control service on port {port}"),
         )
     })
+}
+
+#[cfg(test)]
+pub(crate) fn test_register(port: u64, control: AgentControl) {
+    lock(&INSTANCES).insert(port, control);
+}
+
+#[cfg(test)]
+pub(crate) fn test_unregister(port: u64) {
+    lock(&INSTANCES).remove(&port);
 }
 
 #[derive(Deserialize)]
@@ -2253,9 +2268,13 @@ pub(crate) fn promote_item_session(file: &std::path::Path, old: &str, new: &str)
         if !store.stored_at(file) {
             continue;
         }
-        if let Err(error) = store.promote_local_session(old, new) {
-            eprintln!("[items] could not update worker address: {error}");
-        }
+        let items_changed = match store.promote_local_session(old, new) {
+            Ok(changed) => changed,
+            Err(error) => {
+                eprintln!("[items] could not update worker address: {error}");
+                false
+            }
+        };
         drop(store);
         let mut bots = control.bots();
         let owners: Vec<_> = bots
@@ -2268,16 +2287,24 @@ pub(crate) fn promote_item_session(file: &std::path::Path, old: &str, new: &str)
             })
             .map(|b| b.id.clone())
             .collect();
+        let mut bots_changed = false;
         for id in owners {
-            if let Err(error) = bots.change_peer(&id, |b| {
+            match bots.change_peer(&id, |b| {
                 for w in &mut b.workers {
                     if w.device.is_none() && w.session == old {
                         w.session = new.into();
                     }
                 }
             }) {
-                eprintln!("[bots] could not update worker address: {error}");
+                Ok(()) => bots_changed = true,
+                Err(error) => eprintln!("[bots] could not update worker address: {error}"),
             }
+        }
+        drop(bots);
+        if bots_changed {
+            control.bots_changed();
+        } else if items_changed {
+            control.items_changed(false);
         }
     }
 }
@@ -2288,6 +2315,56 @@ pub(crate) fn stopping_worker_tags() -> HashSet<String> {
         tags.extend(ctl.items().stopping_tags().map(str::to_owned));
     }
     tags
+}
+
+/// Number of active local worker/session lanes running on this host (minimum 1), used to divide build/memory budgets.
+pub(crate) fn active_host_workers() -> usize {
+    let controls: Vec<_> = lock(&INSTANCES).values().cloned().collect();
+    let mut active_tabs = HashSet::new();
+    for ctl in &controls {
+        let state = ctl.host.state();
+        for tab in &state.tabs {
+            if tab.viewing || tab.device.is_some() {
+                continue;
+            }
+            let running = tab.busy
+                || matches!(
+                    tab.status,
+                    types::TabStatus::Running | types::TabStatus::Starting
+                );
+            let unsettled_worker = tab.opened_by_session.is_some()
+                && tab.status.is_up()
+                && !ctl.dispatches_settled(&tab.tab_id, true);
+            if running || unsettled_worker {
+                active_tabs.insert(tab.tab_id.clone());
+            }
+        }
+    }
+    active_tabs
+        .len()
+        .max(crate::procs::live_cli::live_lane_count())
+        .max(1)
+}
+
+/// Workers running on this computer, for the host worker budget (`sessions::queue`): tabs another session's agent
+/// opened that are starting, working or still owe their opener a report, plus opens admitted and not a tab yet. A
+/// worker that reported and idles holds no slot (#146 puts it to sleep).
+pub(crate) fn host_worker_load() -> usize {
+    let controls: Vec<_> = lock(&INSTANCES).values().cloned().collect();
+    let mut workers = HashSet::new();
+    for ctl in &controls {
+        let state = ctl.host.state();
+        for tab in &state.tabs {
+            if tab.viewing || tab.device.is_some() || tab.opened_by_session.is_none() {
+                continue;
+            }
+            let up = tab.status.is_up() || tab.status == types::TabStatus::Starting;
+            if up && (tab.busy || !ctl.dispatches_settled(&tab.tab_id, true)) {
+                workers.insert(tab.tab_id.clone());
+            }
+        }
+    }
+    workers.len() + sessions::queue::inflight()
 }
 
 pub(crate) fn revoked_native_session(lane: &str, session: Option<&str>) -> bool {

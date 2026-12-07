@@ -6495,11 +6495,11 @@ describe("LocalHostServices host.* calls", () => {
 			mode: "quota",
 			evenSupported: true,
 		});
-		await expect(services.call(x.peer, "host.accountRotation.set", { mode: "even" }, x)).resolves.toEqual({
-			mode: "even",
+		await expect(services.call(x.peer, "host.accountRotation.set", { mode: "drain" }, x)).resolves.toEqual({
+			mode: "drain",
 			evenSupported: true,
 		});
-		expect(machine.setAccountRotation).toHaveBeenCalledWith("even");
+		expect(machine.setAccountRotation).toHaveBeenCalledWith("drain");
 		for (const bad of [{}, { mode: "round-robin" }, { mode: 1 }]) {
 			await expect(services.call(x.peer, "host.accountRotation.set", bad, x)).rejects.toThrow(
 				/Invalid host.accountRotation.set/,

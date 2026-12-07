@@ -1,6 +1,6 @@
 /**
  * Pure model/tab/account derivation for the Coordinator model picker:
- * provider tabs, deduplicated model rows, short account names, and `auto` selection.
+ * provider tabs, deduplicated model rows, and automatic account selection.
  */
 
 import { ipcBackendDisplayName, ipcBackendKey } from "../../../shared/account-channels";
@@ -30,9 +30,6 @@ const OMP_PROVIDER_NAMES: Record<string, string> = {
 	xai: "xAI",
 	"xai-oauth": "Grok",
 };
-
-export const AUTO_ACCOUNT = "auto";
-export const accountChoices = new Map<string, string>();
 
 export const ompSubProvider = (model: AccountModelDescriptor) => model.subProvider ?? model.provider;
 const endpointOf = (account: RegisteredAccount) => account.customBaseUrl?.trim().replace(/\/+$/, "") || undefined;
@@ -129,16 +126,14 @@ export interface PickerRow {
 export function pickerRows(
 	accounts: readonly RegisteredAccount[],
 	tabs: readonly PickerTab[],
-	choice: (tab: string) => string,
 	query: string,
 	t?: Parameters<typeof accountDisplayIdentity>[2],
 ): PickerRow[] {
 	const q = query.trim().toLowerCase();
 	const byKey = new Map<string, PickerRow>();
 	for (const tab of tabs) {
-		const chosen = choice(tab.id);
 		for (const account of accounts) {
-			if (!tab.accounts.includes(account) || (chosen !== AUTO_ACCOUNT && account.id !== chosen)) continue;
+			if (!tab.accounts.includes(account)) continue;
 			const haystack = `${tab.label} ${accountDisplayIdentity(account, accounts, t)}`.toLowerCase();
 			for (const model of account.cachedModels) {
 				if (modelTabOf(account, model) !== tab.id) continue;
@@ -161,9 +156,6 @@ export function pickerRows(
 	}
 	return [...byKey.values()];
 }
-
-export const shortAccountLabels = (tab: PickerTab, t?: Parameters<typeof accountDisplayIdentity>[2]) =>
-	new Map(tab.accounts.map(a => [a.id, accountDisplayIdentity(a, tab.accounts, t)]));
 
 const accountWide = (w: UsageWindowInfo) => w.kind !== "model";
 const windowSpent = (w: UsageWindowInfo) => w.status === "exhausted" || (w.used ?? 0) >= 1;

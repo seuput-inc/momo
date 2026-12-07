@@ -867,6 +867,7 @@ fn wire_shape_is_camel_case_with_tagged_state() {
 #[test]
 fn account_rotation_uses_whole_account_windows_and_one_explicit_cooldown() {
     use super::rotation::{Request, decide};
+    use crate::accounts::RotationStrategy;
     let (_dir, book) = fresh_book();
     let mut accounts = [
         account("a", CODEX, "A"),
@@ -883,7 +884,7 @@ fn account_rotation_uses_whole_account_windows_and_one_explicit_cooldown() {
         .unwrap();
         book.record_reading(id, reading, NOW);
     };
-    let pick = |error, enabled| {
+    let pick = |error| {
         decide(
             &book,
             &accounts,
@@ -891,18 +892,19 @@ fn account_rotation_uses_whole_account_windows_and_one_explicit_cooldown() {
                 account_id: "a".into(),
                 provider: None,
                 error,
+                ..Default::default()
             },
-            enabled,
+            RotationStrategy::Quota,
             NOW,
         )
     };
     record("a", 100, NOW + HOUR);
     record("foreign", 0, NOW + HOUR);
-    assert_eq!(pick(None, true)["action"], "stop"); // another provider and unmeasured account are ineligible
+    // Unmeasured (NoData) same-provider sibling `b` is eligible when `a` is exhausted; foreign provider is never picked.
+    assert_eq!(pick(None)["accountId"], "b");
     record("b", 25, NOW + DAY);
-    assert_eq!(pick(None, false)["action"], "stay");
-    assert_eq!(pick(None, true)["accountId"], "b");
-    assert_eq!(pick(None, true)["label"], "next@example.test");
+    assert_eq!(pick(None)["accountId"], "b");
+    assert_eq!(pick(None)["label"], "next@example.test");
     let mut without_email = accounts.clone();
     without_email[1].identity.email = None;
     let current = Request {
@@ -910,12 +912,24 @@ fn account_rotation_uses_whole_account_windows_and_one_explicit_cooldown() {
         ..Default::default()
     };
     assert_eq!(
-        decide(&book, &without_email, &current, true, NOW)["label"],
+        decide(
+            &book,
+            &without_email,
+            &current,
+            RotationStrategy::Quota,
+            NOW
+        )["label"],
         "Studio"
     );
     without_email[1].identity.org_name = None;
     assert_eq!(
-        decide(&book, &without_email, &current, true, NOW)["label"],
+        decide(
+            &book,
+            &without_email,
+            &current,
+            RotationStrategy::Quota,
+            NOW
+        )["label"],
         "Codex CLI · #b"
     );
     record("a", 10, NOW + HOUR);
@@ -924,19 +938,16 @@ fn account_rotation_uses_whole_account_windows_and_one_explicit_cooldown() {
         "All available accounts have exhausted a shared session limit",
     ] {
         assert_eq!(
-            pick(Some(json!({"code":"429","message":message})), true)["action"],
+            pick(Some(json!({"code":"429","message":message})))["action"],
             "stay"
         );
-        assert_eq!(pick(None, true)["action"], "stay");
+        assert_eq!(pick(None)["action"], "stay");
     }
     let error = json!({"code":"usageLimitExceeded","resets_at":(NOW+HOUR)/1000});
-    assert_eq!(pick(Some(error), true)["accountId"], "b");
-    assert_eq!(pick(None, true)["accountId"], "b");
+    assert_eq!(pick(Some(error))["accountId"], "b");
+    assert_eq!(pick(None)["accountId"], "b");
     record("b", 100, NOW + DAY);
-    assert_eq!(
-        pick(None, true),
-        json!({"action":"stop","resetAtMs":NOW+HOUR})
-    );
+    assert_eq!(pick(None), json!({"action":"stop","resetAtMs":NOW+HOUR}));
     assert_eq!(
         decide(
             &book,
@@ -945,7 +956,7 @@ fn account_rotation_uses_whole_account_windows_and_one_explicit_cooldown() {
                 account_id: "a".into(),
                 ..Default::default()
             },
-            true,
+            RotationStrategy::Quota,
             NOW + HOUR
         )["action"],
         "stay"
@@ -953,7 +964,7 @@ fn account_rotation_uses_whole_account_windows_and_one_explicit_cooldown() {
 }
 
 #[test]
-fn registered_rotation_reads_the_saved_policy_and_the_provider_scoped_book() {
+fn registered_rotation_is_always_on_and_handles_missing_omp_sub_provider() {
     use super::rotation::{Request, registered};
     let profile = tempfile::tempdir().unwrap();
     let bins = tempfile::tempdir().unwrap();
@@ -992,22 +1003,426 @@ fn registered_rotation_reads_the_saved_policy_and_the_provider_scoped_book() {
             &json!({"accountId":id,"reports":[report]})
         ));
     }
+    // Rotation is always ON by default without toggling `rotateOnUsageLimit`.
     let mut req = Request {
-        account_id: a,
+        account_id: a.clone(),
         provider: Some("anthropic".into()),
-        error: None,
+        ..Default::default()
     };
-    assert_eq!(registered(&reg, &req).unwrap()["action"], "stay");
-    assert!(
-        reg.orchestration_update(crate::accounts::OrchestrationConfig {
-            rotate_on_usage_limit: true,
-            ..Default::default()
-        })
-        .ok
-    );
     assert_eq!(registered(&reg, &req).unwrap()["accountId"], b);
+    // Missing `subProvider` on OMP falls back cleanly using model prefix or active entry provider instead of staying.
+    req.provider = None;
+    req.model = Some("anthropic/claude-sonnet-4-6".into());
+    assert_eq!(registered(&reg, &req).unwrap()["accountId"], b);
+    req.model = None;
+    assert_eq!(registered(&reg, &req).unwrap()["accountId"], b);
+    // An explicit unknown provider still stays.
     req.provider = Some("other".into());
     assert_eq!(registered(&reg, &req).unwrap()["action"], "stay");
+}
+
+#[test]
+fn quota_rotation_ranks_by_headroom_imminent_reset_drain_and_hot_demotion() {
+    use super::rotation::{Request, RotationPhase, decide};
+    use crate::accounts::RotationStrategy;
+    let (_dir, book) = fresh_book();
+    let accounts = [
+        account("a", CLAUDE, "A"),
+        account("b", CLAUDE, "B"),
+        account("c", CLAUDE, "C"),
+    ];
+    let put = |id: &str, used_5h: f64, reset_5h: u64, used_7d: f64, reset_7d: u64| {
+        book.record_reading(
+            id,
+            Reading {
+                provider: "claude_code".into(),
+                credential: None,
+                plan: None,
+                windows: vec![
+                    UsageWindow {
+                        id: "5h".into(),
+                        kind: WindowKind::FiveHour,
+                        label: String::new(),
+                        used: Some(used_5h),
+                        resets_at_ms: Some(reset_5h),
+                        duration_ms: Some(5 * HOUR),
+                        status: WindowStatus::Ok,
+                        group: None,
+                    },
+                    UsageWindow {
+                        id: "7d".into(),
+                        kind: WindowKind::Weekly,
+                        label: String::new(),
+                        used: Some(used_7d),
+                        resets_at_ms: Some(reset_7d),
+                        duration_ms: Some(7 * DAY),
+                        status: WindowStatus::Ok,
+                        group: None,
+                    },
+                ],
+                fetched_at_ms: NOW,
+                source: UsageSource::ClaudeOauth,
+                credits: None,
+                active: false,
+            },
+            NOW,
+        );
+    };
+
+    // Scenario 1: Same reset windows -> picks account with largest remaining headroom (`b`: 80% left vs `a`: 30% left).
+    put("a", 0.70, NOW + 4 * HOUR, 0.70, NOW + 5 * DAY);
+    put("b", 0.20, NOW + 4 * HOUR, 0.20, NOW + 5 * DAY);
+    put("c", 0.50, NOW + 4 * HOUR, 0.50, NOW + 5 * DAY);
+    let spawn_req = Request {
+        account_id: "a".into(),
+        phase: Some(RotationPhase::Spawn),
+        ..Default::default()
+    };
+    assert_eq!(
+        decide(&book, &accounts, &spawn_req, RotationStrategy::Quota, NOW)["accountId"],
+        "b"
+    );
+    // Proactive spread at turn start before 100% exhaustion (0.8 / 0.3 = 2.67 >= 2.0 margin).
+    let turn_req = Request {
+        account_id: "a".into(),
+        phase: Some(RotationPhase::TurnStart),
+        ..Default::default()
+    };
+    assert_eq!(
+        decide(&book, &accounts, &turn_req, RotationStrategy::Quota, NOW)["accountId"],
+        "b"
+    );
+
+    // Scenario 2: Imminent reset with remaining quota (`c`: 50% left resetting in 3h) beats `b` (90% left resetting in 6d).
+    put("a", 0.30, NOW + 4 * HOUR, 0.30, NOW + 6 * DAY);
+    put("b", 0.10, NOW + 4 * HOUR, 0.10, NOW + 6 * DAY);
+    put("c", 0.30, NOW + 4 * HOUR, 0.50, NOW + 3 * HOUR);
+    assert_eq!(
+        decide(&book, &accounts, &spawn_req, RotationStrategy::Quota, NOW)["accountId"],
+        "c"
+    );
+
+    // Hot demotion: when `c`'s 5h window hits >= 85%, it is demoted behind cooler sibling `b`.
+    put("c", 0.88, NOW + 4 * HOUR, 0.50, NOW + 3 * HOUR);
+    assert_eq!(
+        decide(&book, &accounts, &spawn_req, RotationStrategy::Quota, NOW)["accountId"],
+        "b"
+    );
+    // Proactive hot->cool switch at turn start even before hitting 100%.
+    let hot_turn = Request {
+        account_id: "c".into(),
+        phase: Some(RotationPhase::TurnStart),
+        ..Default::default()
+    };
+    assert_eq!(
+        decide(&book, &accounts, &hot_turn, RotationStrategy::Quota, NOW)["accountId"],
+        "b"
+    );
+}
+
+#[test]
+fn drain_rotation_stays_until_exhausted_then_switches_by_quota_rank() {
+    use super::rotation::{Request, RotationPhase, decide};
+    use crate::accounts::RotationStrategy;
+    let (_dir, book) = fresh_book();
+    let accounts = [
+        account("a", CODEX, "A"),
+        account("b", CODEX, "B"),
+        account("c", CODEX, "C"),
+    ];
+    // `a` is hot (90% used), `b` resets soon with 70% headroom, `c` resets much later with 80% headroom.
+    book.record_reading(
+        "a",
+        codex_reading(
+            &json!({"primary":{"usedPercent":90,"windowDurationMins":300,"resetsAt":NOW+4*HOUR}}),
+            NOW,
+        )
+        .unwrap(),
+        NOW,
+    );
+    book.record_reading(
+        "b",
+        codex_reading(
+            &json!({"primary":{"usedPercent":30,"windowDurationMins":300,"resetsAt":NOW+HOUR}}),
+            NOW,
+        )
+        .unwrap(),
+        NOW,
+    );
+    book.record_reading(
+        "c",
+        codex_reading(
+            &json!({"primary":{"usedPercent":20,"windowDurationMins":300,"resetsAt":NOW+5*HOUR}}),
+            NOW,
+        )
+        .unwrap(),
+        NOW,
+    );
+    // In Drain mode, both Spawn and TurnStart stay on `a` while it still has headroom (not exhausted/cooled down).
+    for phase in [RotationPhase::Spawn, RotationPhase::TurnStart] {
+        assert_eq!(
+            decide(
+                &book,
+                &accounts,
+                &Request {
+                    account_id: "a".into(),
+                    phase: Some(phase),
+                    ..Default::default()
+                },
+                RotationStrategy::Drain,
+                NOW,
+            )["action"],
+            "stay"
+        );
+    }
+
+    // Once `a` is cooled down / exhausted, Drain switches to `b` (imminent reset / highest drain score).
+    book.cool_down("a", "codex", NOW + HOUR);
+    assert_eq!(
+        decide(
+            &book,
+            &accounts,
+            &Request {
+                account_id: "a".into(),
+                phase: Some(RotationPhase::Spawn),
+                ..Default::default()
+            },
+            RotationStrategy::Drain,
+            NOW,
+        )["accountId"],
+        "b"
+    );
+
+    // If `b` is also cooled down, Drain switches to `c`.
+    book.cool_down("b", "codex", NOW + HOUR);
+    assert_eq!(
+        decide(
+            &book,
+            &accounts,
+            &Request {
+                account_id: "a".into(),
+                phase: Some(RotationPhase::TurnStart),
+                ..Default::default()
+            },
+            RotationStrategy::Drain,
+            NOW,
+        )["accountId"],
+        "c"
+    );
+}
+
+#[test]
+fn nodata_candidates_and_antigravity_pools_and_direct_api_429_rotation() {
+    use super::rotation::{Request, RotationPhase, decide};
+    use crate::accounts::RotationStrategy;
+    use crate::agent::types::{DirectApiProvider, ProviderCliKind};
+
+    // 1. Measured available -> NoData -> exhausted ordering.
+    let (_dir, book) = fresh_book();
+    let accounts = [
+        account("a", CLAUDE, "A"),
+        account("b_nodata", CLAUDE, "B"),
+        account("c_measured", CLAUDE, "C"),
+    ];
+    book.record_reading(
+        "a",
+        Reading {
+            provider: "claude_code".into(),
+            credential: None,
+            plan: None,
+            windows: vec![UsageWindow {
+                id: "5h".into(),
+                kind: WindowKind::FiveHour,
+                label: String::new(),
+                used: Some(1.0),
+                resets_at_ms: Some(NOW + HOUR),
+                duration_ms: Some(5 * HOUR),
+                status: WindowStatus::Exhausted,
+                group: None,
+            }],
+            fetched_at_ms: NOW,
+            source: UsageSource::ClaudeOauth,
+            credits: None,
+            active: false,
+        },
+        NOW,
+    );
+    book.record_reading(
+        "c_measured",
+        Reading {
+            provider: "claude_code".into(),
+            credential: None,
+            plan: None,
+            windows: vec![UsageWindow {
+                id: "5h".into(),
+                kind: WindowKind::FiveHour,
+                label: String::new(),
+                used: Some(0.5),
+                resets_at_ms: Some(NOW + 4 * HOUR),
+                duration_ms: Some(5 * HOUR),
+                status: WindowStatus::Ok,
+                group: None,
+            }],
+            fetched_at_ms: NOW,
+            source: UsageSource::ClaudeOauth,
+            credits: None,
+            active: false,
+        },
+        NOW,
+    );
+    let req = Request {
+        account_id: "a".into(),
+        ..Default::default()
+    };
+    // Measured available (`c_measured`) wins over `b_nodata`.
+    assert_eq!(
+        decide(&book, &accounts, &req, RotationStrategy::Quota, NOW)["accountId"],
+        "c_measured"
+    );
+    // When `c_measured` is excluded or cooled down, `b_nodata` is chosen instead of stopping!
+    let req_excl = Request {
+        account_id: "a".into(),
+        exclude_account_ids: vec!["c_measured".into()],
+        ..Default::default()
+    };
+    assert_eq!(
+        decide(&book, &accounts, &req_excl, RotationStrategy::Quota, NOW)["accountId"],
+        "b_nodata"
+    );
+
+    // 2. Antigravity Gemini vs Claude/GPT pool separation (windows + pool-scoped cooldown).
+    let agy = BackendId::ProviderCli(ProviderCliKind::Antigravity);
+    let agy_accounts = [account("ag1", agy, "AG1"), account("ag2", agy, "AG2")];
+    book.record_reading(
+        "ag1",
+        Reading {
+            provider: "antigravity".into(),
+            credential: None,
+            plan: None,
+            windows: vec![
+                UsageWindow {
+                    id: "5h:gemini".into(),
+                    kind: WindowKind::FiveHour,
+                    label: String::new(),
+                    used: Some(1.0),
+                    resets_at_ms: Some(NOW + HOUR),
+                    duration_ms: Some(5 * HOUR),
+                    status: WindowStatus::Exhausted,
+                    group: Some("Gemini".into()),
+                },
+                UsageWindow {
+                    id: "5h:3p".into(),
+                    kind: WindowKind::FiveHour,
+                    label: String::new(),
+                    used: Some(0.1),
+                    resets_at_ms: Some(NOW + 4 * HOUR),
+                    duration_ms: Some(5 * HOUR),
+                    status: WindowStatus::Ok,
+                    group: Some("Claude/GPT".into()),
+                },
+            ],
+            fetched_at_ms: NOW,
+            source: UsageSource::AntigravityCli,
+            credits: None,
+            active: false,
+        },
+        NOW,
+    );
+    // Gemini model on ag1 is exhausted -> switches to ag2 (NoData).
+    let gemini_req = Request {
+        account_id: "ag1".into(),
+        model: Some("gemini-4-neon".into()),
+        phase: Some(RotationPhase::TurnStart),
+        ..Default::default()
+    };
+    assert_eq!(
+        decide(
+            &book,
+            &agy_accounts,
+            &gemini_req,
+            RotationStrategy::Quota,
+            NOW
+        )["accountId"],
+        "ag2"
+    );
+    // Claude model on ag1 uses Claude/GPT pool (10% used) -> NOT blocked, stays on ag1!
+    let claude_req = Request {
+        account_id: "ag1".into(),
+        model: Some("claude-sonnet-4-6".into()),
+        phase: Some(RotationPhase::TurnStart),
+        ..Default::default()
+    };
+    assert_eq!(
+        decide(
+            &book,
+            &agy_accounts,
+            &claude_req,
+            RotationStrategy::Quota,
+            NOW
+        )["action"],
+        "stay"
+    );
+    // RESOURCE_EXHAUSTED error on ag1 Gemini cools down only Gemini pool, not Claude/GPT pool.
+    let agy_err = Request {
+        account_id: "ag1".into(),
+        model: Some("gemini-4-neon".into()),
+        error: Some(
+            json!({"code":"account_quota_exhausted","message":"RESOURCE_EXHAUSTED: Quota exceeded"}),
+        ),
+        ..Default::default()
+    };
+    assert_eq!(
+        decide(&book, &agy_accounts, &agy_err, RotationStrategy::Quota, NOW)["accountId"],
+        "ag2"
+    );
+    assert_eq!(
+        decide(
+            &book,
+            &agy_accounts,
+            &claude_req,
+            RotationStrategy::Quota,
+            NOW
+        )["action"],
+        "stay"
+    );
+
+    // 3. Direct API (UsageState::Unsupported) rotates on HTTP 429 / quota error with cooldown.
+    let direct = BackendId::DirectApi(DirectApiProvider::Anthropic);
+    let direct_accounts = [
+        account("api1", direct, "API 1"),
+        account("api2", direct, "API 2"),
+    ];
+    let api_err = Request {
+        account_id: "api1".into(),
+        error: Some(json!({"code":"rate_limit_error","message":"HTTP 429 retry-after-ms=60000"})),
+        ..Default::default()
+    };
+    assert_eq!(
+        decide(
+            &book,
+            &direct_accounts,
+            &api_err,
+            RotationStrategy::Quota,
+            NOW
+        )["accountId"],
+        "api2"
+    );
+    // Once api2 also hits 429 while api1 is still in cooldown -> stops with resetAtMs.
+    let api2_err = Request {
+        account_id: "api2".into(),
+        error: Some(json!({"code":"rate_limit_error","message":"HTTP 429 retry-after-ms=30000"})),
+        exclude_account_ids: vec!["api1".into()],
+        ..Default::default()
+    };
+    let stopped = decide(
+        &book,
+        &direct_accounts,
+        &api2_err,
+        RotationStrategy::Quota,
+        NOW,
+    );
+    assert_eq!(stopped["action"], "stop");
+    assert_eq!(stopped["resetAtMs"], NOW + 30_000);
 }
 
 /// `usage.reports`: on a computer whose tabs run Claude Code, Codex or Antigravity and no omp, `get_usage` answers the

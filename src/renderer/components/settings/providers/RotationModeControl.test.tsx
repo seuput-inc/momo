@@ -93,49 +93,45 @@ afterEach(async () => {
 });
 
 describe("RotationModeControl", () => {
-	it("shows this device's mode with its explanation and saves a switch to even", async () => {
+	it("shows this device's mode and saves a switch to drain", async () => {
 		await mount();
 		expect(accountRotation.get).toHaveBeenCalledWith(undefined);
 		expect(option("quota").getAttribute("aria-checked")).toBe("true");
-		expect(option("even").getAttribute("aria-checked")).toBe("false");
+		expect(option("drain").getAttribute("aria-checked")).toBe("false");
 		expect(text()).toContain(translate("providers.rotation.label"));
-		expect(text()).toContain(translate("providers.rotation.quotaDesc"));
-		expect(text()).toContain(translate("providers.rotation.hint"));
 
-		await pick("even");
-		expect(accountRotation.set).toHaveBeenCalledWith("even", undefined);
-		expect(option("even").getAttribute("aria-checked")).toBe("true");
-		expect(text()).toContain(translate("providers.rotation.evenDesc"));
-		expect(text()).not.toContain(translate("providers.rotation.quotaDesc"));
+		await pick("drain");
+		expect(accountRotation.set).toHaveBeenCalledWith("drain", undefined);
+		expect(option("drain").getAttribute("aria-checked")).toBe("true");
 
 		// Choosing the current mode again saves nothing.
-		await pick("even");
+		await pick("drain");
 		expect(accountRotation.set).toHaveBeenCalledTimes(1);
 	});
 
 	it("reads and writes a paired host's own setting and says its sessions follow it", async () => {
-		state = { mode: "even", evenSupported: true };
+		state = { mode: "drain", evenSupported: true };
 		await mount("host-b");
 		expect(accountRotation.get).toHaveBeenCalledWith("host-b");
-		expect(option("even").getAttribute("aria-checked")).toBe("true");
+		expect(option("drain").getAttribute("aria-checked")).toBe("true");
 		expect(text()).toContain(translate("providers.rotation.host", { name: translate("remote.tab.unknownDevice") }));
 		await pick("quota");
 		expect(accountRotation.set).toHaveBeenCalledWith("quota", "host-b");
 	});
 
-	it("disables even on an omp without the feature and says why", async () => {
+	it("disables drain on an omp without the feature and says why", async () => {
 		state = { mode: "quota", evenSupported: false };
 		await mount();
-		expect(option("even").disabled).toBe(true);
+		expect(option("drain").disabled).toBe(true);
 		expect(text()).toContain(translate("providers.rotation.evenUnavailable"));
-		await pick("even");
+		await pick("drain");
 		expect(accountRotation.set).not.toHaveBeenCalled();
 	});
 
 	it("keeps the old mode and toasts when a save fails", async () => {
 		failSet = true;
 		await mount();
-		await pick("even");
+		await pick("drain");
 		expect(option("quota").getAttribute("aria-checked")).toBe("true");
 		expect(useToastStore.getState().toasts.map(entry => entry.title)).toEqual([
 			translate("providers.rotation.saveFailed"),

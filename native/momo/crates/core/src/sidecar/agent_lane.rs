@@ -702,6 +702,67 @@ impl AgentTranscriptBridge {
         ids
     }
 
+    /// Best live tool call for the running turn: (1) an actively executing tool (`running_tools`), (2) a tool whose
+    /// arguments are currently streaming in the open assistant step (`tool_calls`), or (3) the most recent tool call
+    /// completed earlier in this same turn (`turn_messages`). None before the turn calls any tool.
+    pub(super) fn live_tool_call(&self) -> Option<(String, Value)> {
+        if !self.running_tools.is_empty() {
+            for msg in self.turn_messages.iter().rev() {
+                let Some(blocks) = msg.get("content").and_then(Value::as_array) else {
+                    continue;
+                };
+                for block in blocks.iter().rev() {
+                    if block.get("type").and_then(Value::as_str) != Some("toolCall") {
+                        continue;
+                    }
+                    let Some(id) = block.get("id").and_then(Value::as_str) else {
+                        continue;
+                    };
+                    if let Some(args) = self.running_tools.get(id) {
+                        let name = block
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .filter(|n| !n.is_empty())
+                            .map(str::to_owned)
+                            .or_else(|| self.tool_names.get(id).cloned())
+                            .unwrap_or_default();
+                        if !name.is_empty() {
+                            return Some((name, args.clone()));
+                        }
+                    }
+                }
+            }
+            if let Some((id, args)) = self.running_tools.iter().next()
+                && let Some(name) = self.tool_names.get(id).filter(|n| !n.is_empty())
+            {
+                return Some((name.clone(), args.clone()));
+            }
+        }
+        if let Some(call) = self.tool_calls.iter().rev().find(|c| !c.name.is_empty()) {
+            return Some((call.name.clone(), call.finalized_arguments()));
+        }
+        for msg in self.turn_messages.iter().rev() {
+            let Some(blocks) = msg.get("content").and_then(Value::as_array) else {
+                continue;
+            };
+            for block in blocks.iter().rev() {
+                if block.get("type").and_then(Value::as_str) != Some("toolCall") {
+                    continue;
+                }
+                let Some(name) = block
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .filter(|n| !n.is_empty())
+                else {
+                    continue;
+                };
+                let args = block.get("arguments").cloned().unwrap_or(Value::Null);
+                return Some((name.to_owned(), args));
+            }
+        }
+        None
+    }
+
     fn start_turn(&mut self, session_id: &str, turn_gen: u64, out: &mut Vec<Value>) {
         self.reset();
         session_id.clone_into(&mut self.turn_scope);
@@ -1301,14 +1362,18 @@ impl AgentTranscriptBridge {
                 if notice_level(code) == "error" {
                     self.turn_error = Some(message.clone());
                 }
-                frames.push(json!({
+                let mut frame = json!({
                     "type": "notice",
                     "level": notice_level(code),
                     "message": message,
                     "source": code,
                     "code": code,
                     "backend": backend,
-                }));
+                });
+                if let Some(resets_at_ms) = crate::agent::turn_state::resets_at_ms(message) {
+                    frame["resetsAtMs"] = json!(resets_at_ms);
+                }
+                frames.push(frame);
             }
             AgentEvent::TurnFinished { reason, .. } => {
                 let stop_reason = match reason {
@@ -1667,6 +1732,43 @@ impl TurnGenState {
 const WORKER_CONTRACT_KEY: &str = "workerContract";
 const PENDING: &str = "pending";
 
+/// The person's own sections of a non-OMP chat's standing instructions: what omp's bridge puts in every system prompt
+/// for Settings › General's conversation language and profile, rendered by main from the same words
+/// (`replyLanguageInstruction`, `userProfileInstruction`). Each is a whole section or absent (off, unset, English).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct PersonSections {
+    pub reply_language: Option<String>,
+    pub user_profile: Option<String>,
+}
+
+impl PersonSections {
+    /// Longer than any section main renders; a bigger value is not one.
+    const MAX_SECTION: usize = 4096;
+
+    fn section(value: Option<&Value>, key: &str) -> Result<Option<String>, Fault> {
+        match value {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(text)) if text.trim().is_empty() => Ok(None),
+            Some(Value::String(text)) if text.len() <= Self::MAX_SECTION => Ok(Some(text.clone())),
+            Some(_) => Err(Fault::new(
+                "invalid_params",
+                format!(
+                    "`{key}` needs a section of at most {} bytes, or null",
+                    Self::MAX_SECTION
+                ),
+            )),
+        }
+    }
+
+    /// `{replyLanguage, userProfile}` of `sidecar.open` or `standing_sections_set`.
+    pub(super) fn from_command(value: &Value) -> Result<Self, Fault> {
+        Ok(Self {
+            reply_language: Self::section(value.get("replyLanguage"), "replyLanguage")?,
+            user_profile: Self::section(value.get("userProfile"), "userProfile")?,
+        })
+    }
+}
+
 /// Per-lane multi-backend state held alongside the legacy OMP fields.
 pub(super) struct AgentBackend {
     mail_notes: Vec<crate::agent::journal::SessionMail>,
@@ -1698,6 +1800,9 @@ pub(super) struct AgentBackend {
     pub agent_dir: Option<PathBuf>,
     /// Momo's `prefs.json`, where `tools.approvalMode` of non-OMP tabs persists (`paths::APPROVAL_MODE_PREF`).
     pub approval_prefs: Option<PathBuf>,
+    /// Settings › General's conversation language and profile as main renders them for omp's bridge
+    /// (`<reply-language>`, `<user-profile>`): at the lane's open and again on change (`standing_sections_set`).
+    pub person_sections: PersonSections,
     /// Approval cards open for the active session, by card id: the backend holds each action
     /// until the person's answer reaches it (`answer_approval`) or the card is withdrawn and the
     /// action declined (`withdraw_approvals`).
@@ -1719,6 +1824,12 @@ pub(super) struct AgentBackend {
     /// The bot this chat belongs to (`agent_control_bot`), whose section rides each turn's instruction channel
     /// (`bot_rules`).
     pub bot: Option<super::bot_rules::BotRules>,
+    /// The bot's turn digest from its newest context (`bot_rules::digest`), and the one the conversation last took:
+    /// a turn starts with a `<momo-bot-note>` when they differ, as omp's bridge sends `botNote`.
+    bot_digest: Option<String>,
+    bot_digest_sent: Option<String>,
+    /// The digest the turn in flight carries; it is the conversation's once that turn was delivered.
+    bot_digest_carried: Option<String>,
     /// Another session's agent opened this chat (`agent_control_worker`, `momo open`): the worker contract rides each
     /// turn's instruction channel, as omp's bridge registers it as a prompt section. A new session drops it. Kept on
     /// the resume handle (`metadata.worker`), as omp journals it, so a restart or reopen keeps the contract.
@@ -1829,6 +1940,7 @@ impl AgentBackend {
             approval_policy_shared: Arc::new(StdMutex::new((ApprovalMode::Ask, true))),
             agent_dir: None,
             approval_prefs: None,
+            person_sections: PersonSections::default(),
             approvals: HashMap::new(),
             a2ui_forms: HashMap::new(),
             turn_state: Arc::new(StdMutex::new(TurnGenState::default())),
@@ -1837,6 +1949,9 @@ impl AgentBackend {
             start_in_flight: false,
             handoff_history: Vec::new(),
             bot: None,
+            bot_digest: None,
+            bot_digest_sent: None,
+            bot_digest_carried: None,
             speed: saved_speed,
             handle_changed: false,
             title,
@@ -2184,6 +2299,11 @@ impl AgentBackend {
         if !reason.delivered() {
             let _ = self.restore_mail();
         }
+        if let Some(digest) = self.bot_digest_carried.take()
+            && reason.delivered()
+        {
+            self.bot_digest_sent = Some(digest);
+        }
         if std::mem::take(&mut self.contract_sent) && reason.delivered() {
             self.worker_contract_pending = false;
             self.restamp_worker();
@@ -2203,6 +2323,23 @@ impl AgentBackend {
 {text}",
             super::bot_rules::worker_contract()
         )
+    }
+
+    /// A bot chat's turn takes its digest as a `<momo-bot-note>` after its message when the conversation does not hold
+    /// that digest yet (omp's bridge `botNote`): open items, what waits on the owner, its other chats at work and the
+    /// host's worker budget. The owner's words stay first.
+    fn include_bot_note(&mut self, input: &mut TurnInput) {
+        let Some(digest) = self.bot.as_ref().and(self.bot_digest.as_ref()) else {
+            return;
+        };
+        // A slash command keeps its words to itself; the note goes with the next turn.
+        if self.bot_digest_sent.as_ref() == Some(digest)
+            || input.prompt.trim_start().starts_with('/')
+        {
+            return;
+        }
+        input.prompt = format!("{}\n\n{}", input.prompt, super::bot_rules::note(digest));
+        self.bot_digest_carried = Some(digest.clone());
     }
 
     /// The resume handle once after a speed change rewrote it, for the pool to save.
@@ -2400,18 +2537,65 @@ impl AgentBackend {
     }
 
     /// Builds a structured `ModelInfo` JSON object for `get_state` / `set_model` responses.
+    /// Falls back to the runtime model reported by `TurnStarted` when no explicit model was pre-selected on the lane
+    /// (provider CLIs that pick their own default model at turn start).
     pub(super) fn structured_model_info(&self) -> Option<Value> {
         let model_id = self
             .model
             .as_deref()
             .map(str::trim)
-            .filter(|m| !m.is_empty())?;
+            .filter(|m| !m.is_empty())
+            .or_else(|| {
+                self.transcript
+                    .model
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|m| !m.is_empty())
+            })?;
         Some(self.structured_model_info_for(
             self.account_id.as_deref(),
             self.backend,
             model_id,
             self.sub_provider.as_deref(),
         ))
+    }
+
+    /// Authoritative live snapshot of this non-OMP lane for `botHome` / `itemsLive` (#140).
+    pub(super) fn live_snapshot(&self) -> super::LaneLiveSnapshot {
+        use crate::agent::turn_state::TurnPhase;
+        let model = self.structured_model_info().and_then(|info| {
+            let id = info.get("id").and_then(Value::as_str).filter(|s| !s.is_empty())?;
+            let provider = info
+                .get("provider")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty());
+            Some(provider.map_or_else(|| id.to_owned(), |p| format!("{p}/{id}")))
+        });
+        let phase = match self.turn_observer.phase() {
+            TurnPhase::Idle | TurnPhase::Error | TurnPhase::Aborted => {
+                if self.turn_observer.is_compacting() {
+                    Some("compacting".to_owned())
+                } else if self.is_streaming() {
+                    Some("thinking".to_owned())
+                } else {
+                    None
+                }
+            }
+            active => serde_json::to_value(active)
+                .ok()
+                .and_then(|v| v.as_str().map(str::to_owned)),
+        };
+        let tool = if self.is_streaming() || self.turn_observer.turn_active() {
+            self.transcript.live_tool_call()
+        } else {
+            None
+        };
+        super::LaneLiveSnapshot {
+            tool,
+            phase,
+            model,
+            non_omp: true,
+        }
     }
 
     fn structured_model_info_for(
@@ -2506,6 +2690,8 @@ impl AgentBackend {
         self.worker_contract_pending =
             self.worker && !super::bot_rules::takes_instructions(backend);
         self.contract_sent = false;
+        self.bot_digest_sent = None;
+        self.bot_digest_carried = None;
         self.hold_worker_mark();
         self.clamp_model_options();
         Ok(true)
@@ -3295,7 +3481,9 @@ impl AgentBackend {
             ));
         }
         match command {
-            "get_queue" | "queue_remove" | "queue_clear" => self.queue_command(parsed, &req_id),
+            "get_queue" | "queue_remove" | "queue_clear" | "queue_edit" | "dequeue" => {
+                self.queue_command(parsed, &req_id)
+            }
             "queue_move" => {
                 if parsed["toLane"] != "steering" {
                     return Err(Fault::new(
@@ -3410,6 +3598,9 @@ impl AgentBackend {
                 // calls that have not started yet as waiting, not running (`RpcSessionState.runningToolCallIds`).
                 if self.is_streaming() {
                     data["runningToolCallIds"] = json!(self.transcript.running_tool_call_ids());
+                    if let Some((name, arguments)) = self.transcript.live_tool_call() {
+                        data["activeTool"] = json!({ "name": name, "arguments": arguments });
+                    }
                 }
                 Ok(DispatchOutcome::Immediate(json!({
                     "id": req_id,
@@ -3948,6 +4139,7 @@ impl AgentBackend {
                 input.turn_gen = Some(turn_gen);
                 input.attachments = attachments;
                 self.include_mail_notes(&mut input);
+                self.include_bot_note(&mut input);
                 input.model_override = parsed
                     .get("model")
                     .and_then(Value::as_str)
@@ -4081,7 +4273,9 @@ impl AgentBackend {
                             "success": true,
                         })),
                         Err(error) => {
-                            let code = error.code().to_owned();
+                            let code =
+                                crate::agent::backends::direct_api::direct_turn_error_code(&error)
+                                    .to_owned();
                             let message = error.to_string();
                             let retryable = error.is_retryable();
                             let _ = inbox.send(super::lane::Msg::AgentEvent {
@@ -4315,7 +4509,9 @@ impl AgentBackend {
                             "Steer fallback was superseded by another turn and was not sent",
                         )),
                         SteerOutcome::Failed(error) => {
-                            let code = error.code().to_owned();
+                            let code =
+                                crate::agent::backends::direct_api::direct_turn_error_code(&error)
+                                    .to_owned();
                             let message = error.to_string();
                             let retryable = error.is_retryable();
                             let superseded_untagged = effective_turn_gen.is_none()
@@ -4507,6 +4703,7 @@ impl AgentBackend {
                 };
                 let changed = self.bot.as_ref() != Some(&bot);
                 self.bot = Some(bot);
+                self.bot_digest = parsed.get("context").map(super::bot_rules::digest);
                 if !super::bot_rules::takes_instructions(self.backend) {
                     return Err(Fault::new(
                         "unsupported_backend_command",
@@ -4685,6 +4882,20 @@ impl AgentBackend {
                         json!({ "layers": [{ "scope": "global", "value": value }] }),
                     );
                 }
+                if paths.is_empty() || paths.contains(&"retry.enabled") {
+                    values.insert("retry.enabled".to_owned(), Value::Bool(true));
+                    provenance.insert(
+                        "retry.enabled".to_owned(),
+                        json!({ "layers": [{ "scope": "default", "value": true }] }),
+                    );
+                }
+                if paths.is_empty() || paths.contains(&"retry.fallbackChains") {
+                    values.insert("retry.fallbackChains".to_owned(), json!({}));
+                    provenance.insert(
+                        "retry.fallbackChains".to_owned(),
+                        json!({ "layers": [{ "scope": "default", "value": {} }] }),
+                    );
+                }
                 Ok(DispatchOutcome::Immediate(json!({
                     "id": req_id,
                     "type": "response",
@@ -4840,6 +5051,15 @@ impl AgentBackend {
             }
             "set_goal" => {
                 self.handle_set_goal(parsed, &req_id, tab, cwd, seq, generation, now_ms, inbox)
+            }
+            "standing_sections_set" => {
+                self.person_sections = PersonSections::from_command(parsed)?;
+                Ok(DispatchOutcome::Immediate(json!({
+                    "id": req_id,
+                    "type": "response",
+                    "command": "standing_sections_set",
+                    "success": true,
+                })))
             }
             "get_session_stats" => Ok(DispatchOutcome::Immediate(json!({
                 "id": req_id,
@@ -5513,6 +5733,15 @@ impl AgentBackend {
                 .as_deref()
                 .filter(|_| !self.is_omp() && super::bot_rules::takes_instructions(self.backend))
                 .map(super::browser_rules::current_section),
+            // omp's bridge adds these to its own system prompt (`modes/reply-language.ts`, `modes/user-profile.ts`).
+            self.person_sections
+                .reply_language
+                .clone()
+                .filter(|_| !self.is_omp() && super::bot_rules::takes_instructions(self.backend)),
+            self.person_sections
+                .user_profile
+                .clone()
+                .filter(|_| !self.is_omp() && super::bot_rules::takes_instructions(self.backend)),
             self.autopilot
                 .as_ref()
                 .filter(|_| super::bot_rules::takes_instructions(self.backend))
@@ -5551,6 +5780,9 @@ impl AgentBackend {
         self.worker = false;
         self.worker_contract_pending = false;
         self.contract_sent = false;
+        // The new conversation holds no digest yet: its first turn carries one.
+        self.bot_digest_sent = None;
+        self.bot_digest_carried = None;
         // The new conversation is untitled; a request still on its way names the old one and is called off.
         self.title = None;
         self.cancel_title();
@@ -6633,9 +6865,20 @@ mod tests {
             "I keep the owner's CI green and fast.\n",
         )
         .unwrap();
+        // The turn digest (`<momo-bot-note>`, omp's `botNote`) follows the owner's words once per change.
         let (said, system) = owner_says(&mut backend, &adapter, &inbox, &mut rx, "again").await;
-        assert_eq!(said, "again");
+        assert_eq!(
+            said,
+            "again\n\n<momo-bot-note>\nNo open items.\n</momo-bot-note>"
+        );
         assert!(system.unwrap().contains("green and fast"));
+        // Once a turn with it was delivered the conversation holds it; an undelivered one carries it again.
+        turn_finished(&mut backend, TurnFinishReason::Error);
+        let (said, _) = owner_says(&mut backend, &adapter, &inbox, &mut rx, "retry").await;
+        assert!(said.ends_with("</momo-bot-note>"), "{said}");
+        turn_finished(&mut backend, TurnFinishReason::Completed);
+        let (said, _) = owner_says(&mut backend, &adapter, &inbox, &mut rx, "once more").await;
+        assert_eq!(said, "once more");
         let DispatchOutcome::Immediate(told) = backend
             .dispatch_command(
                 &bot_context(&folder),
@@ -6651,7 +6894,7 @@ mod tests {
         else {
             panic!("expected Immediate");
         };
-        assert_eq!(told["data"]["ownerTurns"], 2);
+        assert_eq!(told["data"]["ownerTurns"], 4);
         // (What started the last answered turn is read from the transcript's answers: `bot_rules.rs`'s tests.)
 
         // A resumed conversation gets them the same way: the handle carries nothing of them.
@@ -6673,7 +6916,11 @@ mod tests {
             .unwrap();
         let (said, system) =
             owner_says(&mut resumed, &adapter, &inbox, &mut rx, "after restart").await;
-        assert_eq!(said, "after restart");
+        // A new lane does not know which digest the resumed conversation holds: its first turn carries it once.
+        assert_eq!(
+            said,
+            "after restart\n\n<momo-bot-note>\nNo open items.\n</momo-bot-note>"
+        );
         let rules = system.unwrap();
         assert!(
             rules.contains("green and fast") && rules.contains("This chat runs on Antigravity CLI")
@@ -7093,6 +7340,80 @@ mod tests {
             )
             .expect("a worker is marked");
         assert!(matches!(marked, DispatchOutcome::Immediate(ref r) if r["success"] == true));
+    }
+
+    /// Settings › General's conversation language and profile reach a non-OMP chat's standing instructions as main
+    /// renders them (`standing_sections_set`), follow a change, and leave with it; omp's bridge adds its own.
+    #[test]
+    fn a_non_omp_chat_follows_the_reply_language_and_profile_sections() {
+        let command = |value: Value| {
+            let mut command = json!({ "type": "standing_sections_set" });
+            command
+                .as_object_mut()
+                .unwrap()
+                .extend(value.as_object().unwrap().clone());
+            command
+        };
+        let language =
+            "<reply-language>\nBy default, write your replies in Korean.\n</reply-language>";
+        let profile = "<user-profile>\nAddress the user as \"Jin\".\n</user-profile>";
+        for (backend, steered) in [
+            (
+                BackendId::ProviderCli(crate::agent::ProviderCliKind::ClaudeCode),
+                true,
+            ),
+            (
+                BackendId::ProviderCli(crate::agent::ProviderCliKind::Codex),
+                true,
+            ),
+            (
+                BackendId::ProviderCli(crate::agent::ProviderCliKind::Antigravity),
+                true,
+            ),
+            (BackendId::DirectApi(DirectApiProvider::Anthropic), true),
+            (BackendId::Omp, false),
+        ] {
+            let mut lane = AgentBackend::new(backend, None, None, None);
+            let (inbox, _rx) = mpsc::unbounded_channel();
+            let mut none = None;
+            let mut set = |lane: &mut AgentBackend, value: Value, seq: u64| {
+                lane.dispatch_command(
+                    &command(value).to_string(),
+                    "tab",
+                    "/repo",
+                    seq,
+                    1,
+                    0,
+                    inbox.clone(),
+                    &mut none,
+                )
+            };
+            assert!(matches!(
+                set(&mut lane, json!({ "replyLanguage": language, "userProfile": profile }), 1),
+                Ok(DispatchOutcome::Immediate(ref r)) if r["success"] == true
+            ));
+            let text = lane.standing_instructions().unwrap_or_default();
+            assert_eq!(text.contains(language), steered, "{backend:?}");
+            assert_eq!(text.contains(profile), steered, "{backend:?}");
+            // Off or unset: the section leaves with the next turn.
+            set(
+                &mut lane,
+                json!({ "replyLanguage": null, "userProfile": profile }),
+                2,
+            )
+            .unwrap();
+            let text = lane.standing_instructions().unwrap_or_default();
+            assert!(!text.contains("<reply-language>"), "{backend:?}");
+            assert_eq!(text.contains(profile), steered, "{backend:?}");
+            let refused =
+                set(&mut lane, json!({ "replyLanguage": 3 }), 3).expect_err("not a section");
+            assert_eq!(refused.code, "invalid_params");
+            assert_eq!(
+                lane.person_sections.user_profile.as_deref(),
+                Some(profile),
+                "a refusal keeps them"
+            );
+        }
     }
 
     /// A turn's end as the lane hears it (`Lane::on_agent_event`).
@@ -10928,7 +11249,7 @@ the task"
         use crate::agent::ProviderCliKind;
         for backend in [
             BackendId::ProviderCli(ProviderCliKind::Antigravity),
-            BackendId::ProviderCli(ProviderCliKind::ClaudeCode),
+            BackendId::ProviderCli(crate::agent::ProviderCliKind::ClaudeCode),
             BackendId::ProviderCli(ProviderCliKind::Codex),
             BackendId::DirectApi(DirectApiProvider::Anthropic),
         ] {
@@ -11033,6 +11354,49 @@ the task"
             panic!("expected immediate response");
         };
         assert_eq!(ro_resp["data"]["values"]["tools.approvalMode"], "read-only");
+
+        // Non-OMP get_settings reports `retry.enabled: true` and `retry.fallbackChains: {}` for TurnResume.
+        let retry_get = ro_lane
+            .dispatch_command(
+                &json!({
+                    "id": "g-retry",
+                    "type": "get_settings",
+                    "paths": ["retry.enabled", "retry.fallbackChains"],
+                })
+                .to_string(),
+                "tab-ro",
+                "/repo",
+                1,
+                2,
+                0,
+                inbox.clone(),
+                &mut no_reply,
+            )
+            .unwrap();
+        let DispatchOutcome::Immediate(retry_resp) = retry_get else {
+            panic!("expected immediate response");
+        };
+        assert_eq!(retry_resp["data"]["values"]["retry.enabled"], true);
+        assert_eq!(
+            retry_resp["data"]["values"]["retry.fallbackChains"],
+            json!({})
+        );
+
+        // AgentEvent::Error carrying `resets-at-ms` surfaces structured `resetsAtMs` on the notice frame.
+        let mut bridge = AgentTranscriptBridge::default();
+        let err_frames = bridge.translate(
+            BackendId::ProviderCli(crate::agent::ProviderCliKind::ClaudeCode),
+            &AgentEvent::Error {
+                code: "account_quota_exhausted".into(),
+                message: "Account usage limit reached (resets-at-ms: 1800000000000)".into(),
+                retryable: false,
+            },
+            1,
+            "s-rl",
+            1_000,
+        );
+        assert_eq!(err_frames[0]["code"], "account_quota_exhausted");
+        assert_eq!(err_frames[0]["resetsAtMs"], 1_800_000_000_000u64);
 
         // get_settings(["tools.approvalMode"]) reflects the live value.
         let outcome = backend
@@ -12025,5 +12389,158 @@ the task"
             DispatchOutcome::Deferred => panic!("expected immediate unanswerable under autopilot"),
         }
         assert!(lane.take_outbox().is_empty());
+    }
+
+    #[test]
+    fn live_snapshot_and_get_state_track_model_phase_and_tools_across_non_omp_backends() {
+        use crate::agent::{DirectApiProvider, ProviderCliKind};
+
+        // 1) Claude Code with NO pre-selected model: CLI picks model at TurnStarted, streams thinking, then streams a
+        //    tool call's arguments BEFORE close_step, then runs it, then finishes and returns to thinking.
+        let mut claude = AgentBackend::new(
+            BackendId::ProviderCli(ProviderCliKind::ClaudeCode),
+            None,
+            None,
+            None,
+        );
+        claude.translate_current(
+            &AgentEvent::TurnStarted {
+                turn_id: Some("t1".into()),
+                model: Some("claude-opus-4-6".into()),
+                resume_handle: None,
+            },
+            "cc-1",
+            1_000,
+        );
+        claude.translate_current(
+            &AgentEvent::ThinkingDelta {
+                text: "Checking the diff".into(),
+                block_index: Some(0),
+            },
+            "cc-1",
+            1_010,
+        );
+        // Before any tool call closes, live_snapshot and get_state already expose model + thinking phase.
+        let snap_think = claude.live_snapshot();
+        assert_eq!(snap_think.phase.as_deref(), Some("thinking"));
+        assert_eq!(snap_think.tool, None);
+        assert!(
+            snap_think
+                .model
+                .as_deref()
+                .is_some_and(|m| m.ends_with("/claude-opus-4-6")),
+            "unexpected model: {:?}",
+            snap_think.model
+        );
+        assert!(snap_think.non_omp);
+
+        // Streaming tool call announced without arguments yet (before close_step / transcript history).
+        claude.translate_current(
+            &AgentEvent::ToolCallStarted {
+                call_id: "tu_1".into(),
+                name: "Bash".into(),
+                arguments: None,
+            },
+            "cc-1",
+            1_020,
+        );
+        claude.translate_current(
+            &AgentEvent::ToolCallDelta {
+                call_id: "tu_1".into(),
+                arguments_delta: Some(r#"{"command":"cargo test -p momo-core"}"#.into()),
+                output_delta: None,
+            },
+            "cc-1",
+            1_030,
+        );
+        let snap_stream = claude.live_snapshot();
+        assert_eq!(
+            snap_stream.tool,
+            Some(("Bash".into(), json!({"command": "cargo test -p momo-core"})))
+        );
+
+        // Tool finishes -> phase returns to thinking, while the turn's latest tool stays visible as recent step.
+        claude.translate_current(
+            &AgentEvent::ToolCallFinished {
+                call_id: "tu_1".into(),
+                name: Some("Bash".into()),
+                output: Some("ok".into()),
+                is_error: false,
+            },
+            "cc-1",
+            1_040,
+        );
+        let snap_after = claude.live_snapshot();
+        assert_eq!(snap_after.phase.as_deref(), Some("thinking"));
+        assert_eq!(
+            snap_after.tool,
+            Some(("Bash".into(), json!({"command": "cargo test -p momo-core"})))
+        );
+
+        // Turn finishes -> tool clears and phase leaves active states.
+        claude.translate_current(
+            &AgentEvent::TurnFinished {
+                turn_id: Some("t1".into()),
+                reason: TurnFinishReason::Completed,
+                resume_handle: None,
+            },
+            "cc-1",
+            1_050,
+        );
+        let snap_idle = claude.live_snapshot();
+        assert_eq!(snap_idle.tool, None);
+        assert_eq!(snap_idle.phase, None);
+
+        // 2) Antigravity, Codex, and Direct API each report active tool + phase + model accurately.
+        for (backend, model, tool_name, args) in [
+            (
+                BackendId::ProviderCli(ProviderCliKind::Antigravity),
+                "gemini-2.5-pro",
+                "read_file",
+                json!({"Path": "/repo/src/items_feed.rs"}),
+            ),
+            (
+                BackendId::ProviderCli(ProviderCliKind::Codex),
+                "gpt-5.4",
+                "shell",
+                json!({"command": ["bash", "-lc", "cargo check"]}),
+            ),
+            (
+                BackendId::DirectApi(DirectApiProvider::Anthropic),
+                "claude-sonnet-4-6",
+                "edit_file",
+                json!({"path": "/repo/src/state.rs"}),
+            ),
+        ] {
+            let mut lane = AgentBackend::new(backend, Some(model.into()), None, None);
+            lane.translate_current(
+                &AgentEvent::TurnStarted {
+                    turn_id: Some("t-run".into()),
+                    model: None,
+                    resume_handle: None,
+                },
+                "s-run",
+                2_000,
+            );
+            lane.translate_current(
+                &AgentEvent::ToolCallStarted {
+                    call_id: "c-1".into(),
+                    name: tool_name.into(),
+                    arguments: Some(Box::new(args.clone())),
+                },
+                "s-run",
+                2_010,
+            );
+            let snap = lane.live_snapshot();
+            assert_eq!(snap.phase.as_deref(), Some("tool_running"));
+            assert_eq!(snap.tool, Some((tool_name.into(), args)));
+            assert!(
+                snap.model
+                    .as_deref()
+                    .is_some_and(|m| m.ends_with(&format!("/{model}"))),
+                "expected {model} for {backend:?}, got {:?}",
+                snap.model
+            );
+        }
     }
 }

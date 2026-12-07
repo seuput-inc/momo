@@ -68,9 +68,10 @@ import {
 	turnedOffAfterFailures,
 	useSchedulesOf,
 } from "./bot-automations";
-import { openWorker, toastFailure, useBusy, useShowMore, workerOpens } from "./bot-kit";
+import { toastFailure, useBusy, useShowMore } from "./bot-kit";
 import { type LaunchStep, openBotHome, retryKickoff, useBotLaunch } from "./bot-launch";
 import { openBotPage } from "./bot-page";
+import { canOpenWorker, openBotWorker, workerDisplayTitle } from "./bot-workers";
 import { showBotItem } from "./items/item-place";
 import {
 	lastTidy,
@@ -409,7 +410,8 @@ function Suggestions({ bot }: { bot: Bot }) {
 function Workers({ bot }: { bot: Bot }) {
 	const t = useT();
 	const workers = useMemo(() => [...(bot.workers ?? [])].reverse(), [bot.workers]);
-	const itemTitle = useWorkerItemTitles(bot, workers);
+	const unresolved = useMemo(() => workers.filter(w => w.itemNumber === undefined), [workers]);
+	const itemTitle = useWorkerItemTitles(bot, unresolved);
 	const { shown, more } = useShowMore(workers, ROWS);
 	if (workers.length === 0) return null;
 	return (
@@ -435,9 +437,9 @@ function Workers({ bot }: { bot: Bot }) {
 							{t(`bots.workers.state.${worker.state}`)}
 						</Badge>
 					}
-					onClick={workerOpens(worker) ? () => openWorker(worker) : undefined}
+					onClick={canOpenWorker(worker, bot) ? () => openBotWorker(worker, bot) : undefined}
 					size="sm"
-					title={itemTitle(worker) || worker.title || t("bots.chats.untitled")}
+					title={workerDisplayTitle(worker, itemTitle(worker), t("bots.chats.untitled"))}
 				/>
 			))}
 			{more}

@@ -358,6 +358,6 @@ export function install(pi: ExtensionAPI): void {
 }
 
 export const methods = guard("accountRotation", {
-	/** `{mode: "quota" | "even"}`: main sends it to every live local sidecar on change and on bridge connect. */
+	/** `{mode: "quota" | "drain"}`: main sends it to every live local sidecar on change and on bridge connect. */
 	account_rotation_set: async params => setAccountRotation(params),
 });

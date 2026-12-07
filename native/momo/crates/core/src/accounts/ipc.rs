@@ -82,6 +82,34 @@ pub(crate) fn notify_orchestration_changed(reg: &AccountRegistry) {
     }
 }
 
+/// Emits a `usage.changed` event to the subscribed Node Main process when the shared
+/// profile's `UsageBook` changes (readings, cooldowns, or LRU rotation assignments), so Main's
+/// worker/new-session account selection always sees fresh headroom and cooldown state.
+pub(crate) fn notify_usage_changed_for_file(book_file: &Path) {
+    let Some(events) = MAIN_EVENTS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone()
+    else {
+        return;
+    };
+    let reg = super::shared_registry();
+    if book_file.parent() != Some(reg.user_data()) {
+        return;
+    }
+    let Ok(list) = reg.list() else {
+        return;
+    };
+    let overview = crate::usage::book_for_dir(reg.user_data()).overview(
+        &list.accounts,
+        crate::usage::UsageSort::default(),
+        crate::clock::now_ms(),
+    );
+    if let Ok(payload) = serde_json::to_value(overview) {
+        events.send("usage.changed", &payload);
+    }
+}
+
 use super::store::AccountRegistry;
 use super::types::{
     AccountIdRequest, AccountModelDescriptor, AddApiRequest, AddCliCancelRequest,
@@ -933,10 +961,16 @@ fn rpc_accounts_subscribe(call: Call) -> Answer {
                 Some(err),
             ),
         };
+        let usage = crate::usage::book_for_dir(reg.user_data()).overview(
+            &accounts.accounts,
+            crate::usage::UsageSort::default(),
+            crate::clock::now_ms(),
+        );
         Reply::json(&json!({
             "coreInstanceId": CORE_INSTANCE_ID.as_str(),
             "accounts": accounts,
             "orchestration": orchestration,
+            "usage": usage,
             "accountsError": accounts_error,
             "orchestrationError": orchestration_error,
         }))

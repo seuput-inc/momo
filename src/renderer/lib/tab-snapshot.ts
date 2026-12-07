@@ -28,6 +28,7 @@ export interface TabSnapshotEntry {
 	openedBySession?: string;
 	openedByDevice?: string;
 	stripVisible?: true;
+	stripHidden?: true;
 }
 
 export interface TabSnapshot {
@@ -89,6 +90,7 @@ export function tabSnapshotEntry(tab: TabSnapshotEntry): TabSnapshotEntry {
 		...(tab.openedBySession === undefined ? {} : { openedBySession: tab.openedBySession }),
 		...(tab.openedByDevice === undefined ? {} : { openedByDevice: tab.openedByDevice }),
 		...(tab.stripVisible ? { stripVisible: true as const } : {}),
+		...(tab.stripHidden ? { stripHidden: true as const } : {}),
 	};
 }
 

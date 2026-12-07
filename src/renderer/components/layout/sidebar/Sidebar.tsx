@@ -1596,7 +1596,7 @@ export function Sidebar({
 			? bots.find(
 					bot =>
 						bot.device === focused.device &&
-						(bot.device ? bot.workerLinks : bot.workers)?.some(worker => worker.session === file),
+						(bot.workers ?? bot.workerLinks)?.some(worker => worker.session === file),
 				)
 			: undefined);
 	const home =

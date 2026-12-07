@@ -273,6 +273,14 @@ impl Items {
         positions.into_iter().map(|at| &self.items[at])
     }
 
+    /// Every currently open item across all bots, read from the feed's open index without a full table scan.
+    pub fn all_open(&self) -> impl Iterator<Item = &ItemRecord> {
+        self.feed
+            .bots
+            .values()
+            .flat_map(|idx| idx.open.iter().map(|id| &self.items[self.by_id[id]]))
+    }
+
     pub fn latest_event(&self, bot: &str) -> u64 {
         self.feed.bots.get(bot).map_or(0, |idx| idx.latest_event)
     }
@@ -327,6 +335,54 @@ impl Items {
         let mut reply = json!({});
         reply["links"] = Value::Array(links);
         reply
+    }
+
+    /// For each session ref in `sessions`, the newest item (highest `number`) of `bot` linked to it:
+    /// `(item.id, item.number, item.title)`. Matches `linkedItemTitle` on the renderer, and also falls back to active
+    /// `item.work` bindings so a worker whose native session id promoted ahead of `item.links` stays paired to its item.
+    pub fn bot_session_items(
+        &self,
+        bot: &str,
+        sessions: &[&str],
+    ) -> HashMap<String, (String, u32, String)> {
+        let mut map: HashMap<String, (String, u32, String)> = HashMap::new();
+        let Some(index) = self.feed.bots.get(bot) else {
+            return map;
+        };
+        let wanted: HashSet<_> = sessions.iter().copied().collect();
+        let mut record = |key: &str, item: &ItemRecord| {
+            let replace = map
+                .get(key)
+                .is_none_or(|existing| item.number > existing.1);
+            if replace {
+                map.insert(
+                    key.to_owned(),
+                    (item.id.clone(), item.number, item.title.clone()),
+                );
+            }
+        };
+        for at in self.linked_rows(std::iter::once(index), &wanted) {
+            let item = &self.items[at];
+            for link in &item.links {
+                if link.kind == "session" && wanted.contains(link.target.as_str()) {
+                    record(&link.target, item);
+                }
+            }
+        }
+        for item in self.bot_open(bot) {
+            let Some(work) = item.work.as_ref().filter(|work| !work.released) else {
+                continue;
+            };
+            for candidate in [work.session.as_deref(), work.accepted_tab.as_deref()]
+                .into_iter()
+                .flatten()
+            {
+                if wanted.contains(candidate) {
+                    record(candidate, item);
+                }
+            }
+        }
+        map
     }
 
     pub fn feed_revision(&self) -> u64 {

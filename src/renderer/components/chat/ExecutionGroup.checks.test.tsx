@@ -315,7 +315,9 @@ describe("work card recovery", () => {
 		]);
 		expect(mark()?.getAttribute("data-state")).toBe("complete");
 		expect(container.querySelector('[data-work-finding="error"]')).toBeNull();
-		expect(finding("intermediate").getAttribute("title")).toBe("✕ edit src/a.ts");
+		expect(finding("intermediate").getAttribute("title")).toBe(
+			"✕ edit src/a.ts: Edit rejected: old text not found in src/a.ts",
+		);
 		await click(container.querySelector(".omp-work-copy") as unknown as HTMLElement);
 		expect(writeText.mock.calls[0]?.[0]).toContain("Failed along the way, not rerun\n- ✕ edit src/a.ts");
 	});

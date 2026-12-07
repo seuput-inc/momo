@@ -367,6 +367,8 @@ export const QUOTA_FREE_COMMAND_TYPES = [
 	"share_session",
 	"ssh_manage",
 	"ssh_test",
+	// Main's own push of the conversation language and profile to a tab on another backend (host-only).
+	"standing_sections_set",
 	// `stt_prepare` only checks or downloads the speech model's weights, polled while they download; `stt_warm` loads
 	// weights already here. A live take's audio, stop and cancel belong to the take `stt_stream_start` counted.
 	"stt_prepare",

@@ -1,29 +1,27 @@
 /**
- * The side panel's Home for a bot chat (#47, the 5.2 work surface, sheet A1): the bot's operations, in body type and
- * two-line rows, under five sections parted by one hairline each (`PanelSection`), with one white button on the
- * screen at most (the first quick reply of the first question):
+ * The side panel's Home for a bot chat (#47, the 5.2 work surface, sheet A1; host-authoritative #140):
+ * the bot's operations, in body type and two-line rows, under five sections parted by one hairline each
+ * (`PanelSection`), with one white button on the screen at most (the first quick reply of the first question):
  *
  * - Needs you (N): its items waiting on the owner's answer, the question in full, the item under it, its quick replies
  *   and Reply yourself (the item opened in place, Orca's `BotItemPane`); left out while nothing waits. The question's
  *   line opens the item too. An answer goes through the core's `items` command (`sendComment`).
- * - Workers (N): the sessions its chats opened or were handed (`bot.workers`), the title over what each does; a running
- *   one has Open and Stop, a finished one with a branch Merge (the ask goes into the bot's own message box: the bot
- *   lands it with `momo_merge`) and Open.
- * - Items (N · done M): its other open items, in progress first and then the waiting ones, every one of them; under
- *   them its three latest done items, and one line that opens the earlier ones in a list that scrolls in itself (#76).
- *   A row opens the item in place. One in progress has two lines (#79, `WorkingItemRow`): its running clock, with its
- *   worker's Open and Stop in the clock's place under the pointer, over what the worker does now and its plan's
- *   progress or its model; once that worker has finished with a branch, the done mark, "Ready to
- *   merge" and Merge. What the worker does now and runs on come from the bot's host (`useItemsLive`, #109), here and
- *   on a paired computer's Home alike.
- * - Routines (N): its schedules and watches with their next run, and Schedules ↗ (Settings › Schedules).
+ * - Workers (N): the host-authoritative worker list (`botHome` / `bot.workers`), identical on local and paired peers;
+ *   each row shows the item-resolved title, state and branch, with Open (↗), Stop (■) routed through `stopWorker`,
+ *   and Merge for finished workers with a branch.
+ * - Items: open items (in progress first, then waiting/planned), followed by the three latest done items and a
+ *   foldable scrollable list of earlier done items (#76). In-progress items render in two lines (#79) from the single
+ *   host-authoritative live snapshot (`useBotHome`: tool/detail, plan progress or model, elapsed clock), with no
+ *   local-only tab/review store scraping.
+ * - Routines (N): host-authoritative routines (`botHome.routines`, falling back to `useSchedulesOf` on legacy hosts),
+ *   with Schedules ↗ when local.
  * - Identity: SOUL.md and MEMORY.md, opened in the bot's Settings.
  *
  * In the phone's work sheet (`sheet`, sheet C2) Items, Routines and Identity are one 44 px line each (its name, its
  * summary, a chevron) that opens its rows in place, so Needs you and Workers stay in the first screen.
  *
  * An item opened from any of them (a row, the chat's item chip, the question inbox's Open in chat) takes the list's
- * place (`ItemInspector`, Back returns). The rows come from the core's items read, the one source every view reads.
+ * place (`ItemInspector`, Back returns).
  */
 import {
 	ArrowUpRight,
@@ -41,35 +39,30 @@ import {
 	Reply,
 	Square,
 } from "lucide-react";
-import { type ReactNode, useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
-import type { StoreApi } from "zustand/vanilla";
+import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { type Bot, type BotWorker, itemsNeedingYou } from "../../../shared/bots";
 import { activityAt } from "../../../shared/item-activity";
 import type { ItemsV2Request, ListedItem } from "../../../shared/items-v2";
+import { type BotHomeIdentity, type BotHomeRoutine, useBotHome } from "../../hooks/use-bot-home";
 import { useWorkerItemTitles } from "../../hooks/use-item-links";
-import { type ItemLiveLine, useItemsLive } from "../../hooks/use-items-live";
+import type { ItemLiveLine } from "../../hooks/use-items-live";
 import { handToTab } from "../../lib/composer-handoff";
 import { cx, formatClock, formatElapsed } from "../../lib/format";
 import { useT } from "../../lib/i18n";
-import { abortActiveTurn } from "../../lib/messages";
 import { useNowTick } from "../../lib/now-tick";
-import { createTabRpc } from "../../lib/tab-rpc";
-import { ensureAgentReviewSubscription, useAgentReviewStore } from "../../stores/agent-review";
 import { itemCounts, itemEpoch, listedBotItems, useBotsStore } from "../../stores/bots";
 import { cachedItemQuery, queryItems } from "../../stores/item-query";
-import type { ModelStore } from "../../stores/model";
-import { type RuntimeStoreKey, useRuntimeTabId, useTabSessionRuntime } from "../../stores/session-runtime-context";
-import { ensureTabRuntime } from "../../stores/tab-runtime";
+import { useRuntimeTabId } from "../../stores/session-runtime-context";
 import { useTabsStore } from "../../stores/tabs";
-import type { TodoStore } from "../../stores/todo";
 import { useUiStore } from "../../stores/ui";
 import { Button, EmptyState, IconButton, LinkButton, ListRow, PanelSection, StatusDot, WorkingArc } from "../common";
 import { oneLine } from "../layout/work-board/opened-children";
 import { useModelLabel } from "../settings/ModelLabel";
 import { compactModelText, modelRefOf } from "../settings/providers/provider-marks";
 import { automationName, botAutomations, useSchedulesOf } from "./bot-automations";
-import { openWorker, useBusy, useShowMore, workerOpens } from "./bot-kit";
+import { useBusy, useShowMore } from "./bot-kit";
 import { botPageKey, openBotFile } from "./bot-page";
+import { canOpenWorker, openBotWorker, stopBotWorker, workerDisplayTitle } from "./bot-workers";
 import { ItemInspector } from "./items/ItemInspector";
 import { ItemStatusIcon, itemLive } from "./items/ItemStatusIcon";
 import { isClosed, questionLine } from "./items/item-model";
@@ -195,18 +188,18 @@ const WORKER_STATE_WORDS: Record<string, true> = { working: true, idle: true, cl
 /** A worktree branch's own name ("momo/agent/agent-72210c11" → "agent-72210c11"); the whole branch is the tooltip. */
 const branchLeaf = (branch: string) => branch.slice(branch.lastIndexOf("/") + 1) || branch;
 
-/** A worker's Open (where its session can open) and Stop (while it works on a tab here). */
-function WorkerActions({ worker }: { worker: BotWorker }) {
+/** A worker's Open (local or paired host) and Stop (routed through `stopWorker` on its host). */
+function WorkerActions({ bot, worker, online }: { bot: Bot; worker: BotWorker; online: boolean }) {
 	const t = useT();
-	const { stop, stopping } = useWorkerStop(worker);
+	const { stop, stopping } = useWorkerStop(worker, bot, online);
 	return (
 		<>
-			{workerOpens(worker) && (
+			{canOpenWorker(worker, bot) && (
 				<IconButton
 					className="text-(--sc-text-subtle)"
 					icon={<ArrowUpRight />}
 					label={t("bots.inspector.workerOpen")}
-					onClick={() => openWorker(worker)}
+					onClick={() => openBotWorker(worker, bot)}
 					size="sm"
 				/>
 			)}
@@ -236,40 +229,6 @@ function MergeButton({ onClick, className }: { onClick: () => void; className: s
 		<Button className={className} icon={<GitMerge />} onClick={onClick} size="sm" variant="secondary">
 			{t("bots.inspector.workerMerge")}
 		</Button>
-	);
-}
-
-/**
- * A Home section: on a wide window a `PanelSection`, in the phone's sheet folded to one line (`SheetFold`) whose
- * `summary` says what it holds.
- */
-function HomeSection({
-	sheet,
-	name,
-	icon,
-	label,
-	summary,
-	figure,
-	end,
-	children,
-}: {
-	sheet: boolean;
-	name: string;
-	icon: ReactNode;
-	label: string;
-	summary: ReactNode;
-	figure?: number;
-	end?: ReactNode;
-	children: ReactNode;
-}) {
-	return sheet ? (
-		<SheetFold icon={icon} label={label} name={name} summary={summary}>
-			{children}
-		</SheetFold>
-	) : (
-		<PanelSection end={end} figure={figure} label={label} name={name}>
-			{children}
-		</PanelSection>
 	);
 }
 
@@ -319,6 +278,40 @@ function SheetFold({
 	);
 }
 
+/**
+ * A Home section: on a wide window a `PanelSection`, in the phone's sheet folded to one line (`SheetFold`) whose
+ * `summary` says what it holds.
+ */
+function HomeSection({
+	sheet,
+	name,
+	icon,
+	label,
+	summary,
+	figure,
+	end,
+	children,
+}: {
+	sheet: boolean;
+	name: string;
+	icon: ReactNode;
+	label: string;
+	summary: ReactNode;
+	figure?: number;
+	end?: ReactNode;
+	children: ReactNode;
+}) {
+	return sheet ? (
+		<SheetFold icon={icon} label={label} name={name} summary={summary}>
+			{children}
+		</SheetFold>
+	) : (
+		<PanelSection end={end} figure={figure} label={label} name={name}>
+			{children}
+		</PanelSection>
+	);
+}
+
 /** The bot's chat the panel follows: a worker's merge is asked in its message box. */
 function useBotChatTab(): string | null {
 	const runtimeTab = useRuntimeTabId();
@@ -326,18 +319,21 @@ function useBotChatTab(): string | null {
 	return runtimeTab ?? activeTab;
 }
 
-/** Stop for a worker at work on a tab here (`abortActiveTurn`); `stopping` while the ask is out. */
-function useWorkerStop(worker: BotWorker | undefined): { stop: (() => void) | undefined; stopping: boolean } {
+/** Stop for a worker at work on its host (local or paired peer) through `stopWorker`; `stopping` while the ask is out. */
+function useWorkerStop(
+	worker: BotWorker | undefined,
+	bot: Bot,
+	online: boolean,
+): { stop: (() => void) | undefined; stopping: boolean } {
 	const t = useT();
 	const [stopping, run] = useBusy();
-	const tabId = worker?.state === "working" ? worker.tabId : undefined;
-	if (!tabId) return { stop: undefined, stopping };
-	const stop = () =>
-		void run(
-			() => abortActiveTurn(createTabRpc(ensureTabRuntime(tabId).command), tabId, "agents-page"),
-			t("bots.inspector.workerStopFailed"),
-		);
-	return { stop, stopping };
+	const canStop =
+		worker?.state === "working" && (online || !bot.device) && (Boolean(worker.tabId) || Boolean(worker.session));
+	if (!canStop || !worker) return { stop: undefined, stopping };
+	return {
+		stop: () => void run(() => stopBotWorker(worker, bot), t("bots.inspector.workerStopFailed")),
+		stopping,
+	};
 }
 
 /**
@@ -352,13 +348,43 @@ function useWorkerMerge(worker: BotWorker | undefined, title: string): (() => vo
 	return () => handToTab(chatTab, { text: t("bots.inspector.workerMergeAsk", { title, branch }), mode: "append" });
 }
 
-function WorkerRow({ worker, itemTitle }: { worker: BotWorker; itemTitle?: string }) {
+/** Known active turn phases from `botHome` that map to dedicated status strings. */
+const LIVE_PHASES: Record<string, true> = {
+	starting: true,
+	thinking: true,
+	responding: true,
+	tool_running: true,
+	compacting: true,
+	awaiting_approval: true,
+	rate_limited: true,
+	cancelling: true,
+};
+
+function phaseLabel(phase: string | undefined, t: ReturnType<typeof useT>): string | null {
+	return phase && LIVE_PHASES[phase] ? t(`bots.inspector.phase.${phase}`) : null;
+}
+
+function WorkerRow({
+	bot,
+	worker,
+	itemTitle,
+	online,
+}: {
+	bot: Bot;
+	worker: BotWorker;
+	itemTitle?: string;
+	online: boolean;
+}) {
 	const t = useT();
 	const working = worker.state === "working";
 	const finished = worker.state === "idle";
-	// The item it works on names it; a worker no item names keeps its session's title (#71).
-	const title = itemTitle || worker.title || t("bots.chats.untitled");
-	const stateWord = WORKER_STATE_WORDS[worker.state] ? t(`bots.workers.state.${worker.state}`) : null;
+	// Host-resolved item title first, then legacy item link, then session title (#71, #140).
+	const title = workerDisplayTitle(worker, itemTitle, t("bots.chats.untitled"));
+	const liveStep = working ? (callLine(worker.live) ?? phaseLabel(worker.live?.phase, t)) : null;
+	const stateWord = liveStep ?? (WORKER_STATE_WORDS[worker.state] ? t(`bots.workers.state.${worker.state}`) : null);
+	const model = modelRefOf(working ? (worker.live?.model ?? "") : "");
+	const label = useModelLabel(model.provider, model.id);
+	const compactModel = model.id ? compactModelText(label) : null;
 	const merge = useWorkerMerge(worker, title);
 	return (
 		<li className="flex min-h-11 min-w-0 items-center gap-1" data-bot-worker={worker.state}>
@@ -375,7 +401,9 @@ function WorkerRow({ worker, itemTitle }: { worker: BotWorker; itemTitle?: strin
 				<span className="block truncate text-sc-sm font-medium text-(--sc-text)">{title}</span>
 				<span className="mt-px block truncate text-sc-xs text-(--sc-text-muted)" data-bot-worker-sub>
 					{stateWord}
-					{stateWord && worker.branch ? " · " : null}
+					{stateWord && compactModel ? " · " : null}
+					{compactModel ? <span className="text-(--sc-text-subtle)">{compactModel}</span> : null}
+					{(stateWord || compactModel) && worker.branch ? " · " : null}
 					{worker.branch ? (
 						<span className="font-mono text-sc-2xs" title={worker.branch}>
 							{branchLeaf(worker.branch)}
@@ -384,85 +412,28 @@ function WorkerRow({ worker, itemTitle }: { worker: BotWorker; itemTitle?: strin
 				</span>
 			</span>
 			{merge && <MergeButton className="mr-0.5" onClick={merge} />}
-			<WorkerActions worker={worker} />
+			<WorkerActions bot={bot} online={online} worker={worker} />
 		</li>
 	);
 }
 
-/** The worker a bot item's session link names: the one at work, else the newest one still open. */
-function itemWorker(item: ListedItem, bot: Bot): BotWorker | undefined {
+/** The worker a bot item's link names: matching host-resolved `itemId`, session ref, or host tab id. */
+function itemWorker(item: ListedItem, workers: readonly BotWorker[]): BotWorker | undefined {
 	const refs =
 		"events" in item ? item.links.filter(link => link.kind === "session").map(link => link.ref) : item.sessionLinks;
-	if (refs.length === 0) return undefined;
-	// The core first records a worker's tab id, then replaces it with its session path. A tab id never crosses hosts.
-	const linked = (bot.workers ?? []).filter(
+	const linked = workers.filter(
 		worker =>
 			worker.state !== "closed" &&
-			(refs.includes(worker.session) || (!bot.device && worker.tabId !== undefined && refs.includes(worker.tabId))),
+			(worker.itemId === item.id ||
+				(refs.length > 0 &&
+					(refs.includes(worker.session) || (worker.tabId !== undefined && refs.includes(worker.tabId))))),
 	);
 	return linked.findLast(worker => worker.state === "working") ?? linked.at(-1);
 }
 
-/**
- * One word of another tab's runtime store (its plan's progress, its model), following that store as it changes; null
- * while this window holds no runtime of the tab.
- */
-function useTabStoreWord<S>(
-	tabId: string | undefined,
-	key: RuntimeStoreKey,
-	word: (state: S) => string | null,
-): string | null {
-	const store = useTabSessionRuntime(tabId ?? null)?.stores.get(key) as StoreApi<S> | undefined;
-	const subscribe = useCallback((listener: () => void) => store?.subscribe(listener) ?? (() => {}), [store]);
-	const read = () => (store ? word(store.getState()) : null);
-	return useSyncExternalStore(subscribe, read, read);
-}
-
-/** A plan's progress, "3/5": its closed tasks over the ones it still counts; null without a plan. */
-function todoProgress({ phases }: TodoStore): string | null {
-	const tasks = phases.flatMap(phase => phase.tasks).filter(task => task.status !== "abandoned");
-	return tasks.length > 0 ? `${tasks.filter(task => task.status === "completed").length}/${tasks.length}` : null;
-}
-
-const modelSelector = ({ model }: ModelStore) => (model ? `${model.provider}/${model.id}` : null);
-
 /** What a call works on, after its tool: "Bash · cargo test". */
-const callLine = ({ tool, detail }: ItemLiveLine) => (tool ? oneLine(detail ? `${tool} · ${detail}` : tool) : null);
-
-/**
- * What a worker's session says of itself right now: its host's live line for the item (`line`: its tool call, its
- * model, its turn's start; the one source for a paired host's bot, which carries no workers here), and what this
- * window already holds: its tab (the turn's start), main's review list of whichever chat opened it (its open tool
- * call, its last report, its model) and its own runtime (its plan, its model).
- */
-function useWorkerLive(worker: BotWorker | undefined, line: ItemLiveLine | undefined) {
-	const session = worker?.session;
-	const tabId = worker?.tabId;
-	const since = useTabsStore(state => (tabId ? state.tabs.find(tab => tab.id === tabId)?.runningSince : undefined));
-	const review = useAgentReviewStore(state => {
-		if (!session) return undefined;
-		for (const items of Object.values(state.byTab))
-			for (const item of items)
-				if (item.sessionPath === session || item.tabId === session || (tabId && item.tabId === tabId)) return item;
-		return undefined;
-	});
-	const usedModel = useAgentReviewStore(state =>
-		session ? (state.usage[session] ?? (tabId ? state.usage[tabId] : undefined))?.model : undefined,
-	);
-	const ownModel = useTabStoreWord(tabId, "model", modelSelector);
-	const progress = useTabStoreWord(tabId, "todo", todoProgress);
-	const model = modelRefOf(line?.model ?? usedModel ?? ownModel ?? "");
-	const label = useModelLabel(model.provider, model.id);
-	return {
-		since: since ?? review?.runningSince ?? line?.since,
-		stopping: review?.stopping === true,
-		call: line ? callLine(line) : null,
-		step: review?.step?.trim() ? oneLine(review.step) : null,
-		report: review?.report?.text.trim() ? oneLine(review.report.text) : null,
-		progress,
-		model: model.id ? compactModelText(label) : null,
-	};
-}
+const callLine = (line: Pick<ItemLiveLine, "tool" | "detail"> | undefined) =>
+	line?.tool ? oneLine(line.detail ? `${line.tool} · ${line.detail}` : line.tool) : null;
 
 /** A running clock from `since` ("3m 14s"), on the one tick every live clock shares. */
 function Elapsed({ since }: { since: number }) {
@@ -473,49 +444,62 @@ function Elapsed({ since }: { since: number }) {
 const epochOf = (iso: string): number | undefined => Date.parse(iso) || undefined;
 
 /**
- * An item in progress, in two lines (#79). Over: its mark, number and title, and at the end how long it has run (its
- * worker's turn, else since the item last moved); under the pointer that clock gives its place to the worker's Open
- * and Stop. Under: what the worker does now in one line (the tool call its host reads, else its open tool call in the
- * review list, else its last report, else a word until its turn calls a tool), and its plan's progress
- * or its model. A worker that finished with a branch turns the row to the done mark, "Ready to merge" and
- * Merge, with no clock: nothing runs. `actions`: off in the phone's sheet, which has no pointer. `line`: what the
- * bot's host reads of the item's running session (#109).
+ * An item in progress, in two lines (#79, centralized in #140). Over: its mark, number and title, and at the end how
+ * long it has run (from the host's live clock, else since the worker/item started); under the pointer that clock gives
+ * its place to the worker's Open and Stop. Under: what the worker does now in one line (from the host's live snapshot)
+ * and its plan's progress or its model. A worker that finished with a branch turns the row to the done mark, "Ready to
+ * review and merge" and Merge, with no clock.
  */
 function WorkingItemRow({
+	bot,
 	item,
 	worker,
 	line,
+	online,
 	actions,
 	onOpen,
 }: {
+	bot: Bot;
 	item: ListedItem;
 	worker: BotWorker | undefined;
 	line: ItemLiveLine | undefined;
+	online: boolean;
 	actions: boolean;
 	onOpen: () => void;
 }) {
 	const t = useT();
-	const live = useWorkerLive(worker, line);
+	const workerLive = worker?.live;
+	const mergedLive = {
+		tool: line?.tool ?? workerLive?.tool,
+		detail: line?.tool ? line.detail : (workerLive?.detail ?? line?.detail),
+		phase: line?.phase ?? workerLive?.phase,
+		model: line?.model ?? workerLive?.model,
+		progress: line?.progress ?? workerLive?.progress,
+	};
+	const model = modelRefOf(mergedLive.model ?? "");
+	const label = useModelLabel(model.provider, model.id);
+	const compactModel = model.id ? compactModelText(label) : null;
 	const name = `#${item.number} ${item.title}`;
-	const { stop } = useWorkerStop(worker);
 	const merge = useWorkerMerge(worker, name);
 	const atWork = worker?.state === "working";
 	const review = worker?.state === "idle" && Boolean(worker.branch);
 	const since = review
 		? undefined
-		: ((atWork ? (live.since ?? epochOf(worker.since)) : line?.since) ?? epochOf(item.updatedAt));
+		: (line?.since ?? (atWork ? epochOf(worker.since) : undefined) ?? epochOf(item.updatedAt));
 	const activity = review
 		? t("bots.inspector.itemReview")
-		: live.stopping
-			? t("workBoard.opened.stopping")
-			: (live.call ??
-				(atWork || line
-					? (live.step ?? live.report ?? t("bots.inspector.itemWorking"))
-					: worker
-						? (live.report ?? t("bots.workers.state.idle"))
-						: t("bots.inspector.itemWorking")));
-	const side = review ? null : (live.progress ?? live.model);
-	const quick = actions && worker !== undefined && (workerOpens(worker) || stop !== undefined) ? worker : undefined;
+		: (callLine(mergedLive) ??
+			phaseLabel(mergedLive.phase, t) ??
+			(atWork || line
+				? t("bots.inspector.itemWorking")
+				: worker
+					? t("bots.workers.state.idle")
+					: t("bots.inspector.itemWorking")));
+	const progress = mergedLive.progress ?? null;
+	const side = review ? null : (progress ?? compactModel);
+	const canStop =
+		worker?.state === "working" && (online || !bot.device) && (Boolean(worker.tabId) || Boolean(worker.session));
+	const quick = actions && worker !== undefined && (canOpenWorker(worker, bot) || canStop);
 	return (
 		<li
 			className="group/row relative flex min-w-0 gap-2 rounded-(--sc-radius-sm) px-2 py-1 hover:bg-(--sc-hover)"
@@ -554,12 +538,12 @@ function WorkingItemRow({
 									<Elapsed since={since} />
 								</span>
 							)}
-							{quick && (
+							{quick && worker && (
 								<span
 									className="pointer-events-none relative z-(--sc-z-raised) -mr-1.5 flex items-center gap-0.5 opacity-0 transition-opacity duration-(--sc-duration-fast) [grid-area:1/1] group-hover/row:pointer-events-auto group-hover/row:opacity-100 group-has-[:focus-visible]/row:pointer-events-auto group-has-[:focus-visible]/row:opacity-100"
 									data-inspector-item-actions
 								>
-									<WorkerActions worker={quick} />
+									<WorkerActions bot={bot} online={online} worker={worker} />
 								</span>
 							)}
 						</span>
@@ -585,14 +569,16 @@ function WorkingItemRow({
 	);
 }
 
-function Workers({ bot }: { bot: Bot }) {
+function Workers({ bot, allWorkers, online }: { bot: Bot; allWorkers: readonly BotWorker[]; online: boolean }) {
 	const t = useT();
 	const workers = useMemo(() => {
-		const active = [...(bot.workers ?? [])].reverse().filter(worker => worker.state !== "closed");
+		const active = [...allWorkers].reverse().filter(worker => worker.state !== "closed");
 		const rank = (worker: BotWorker) => (worker.state === "working" ? 0 : worker.state === "idle" ? 1 : 2);
 		return active.sort((a, b) => rank(a) - rank(b));
-	}, [bot.workers]);
-	const itemTitle = useWorkerItemTitles(bot, workers);
+	}, [allWorkers]);
+	// Fallback lookup only for workers that didn't already carry host-resolved item metadata (legacy hosts/tests).
+	const unresolved = useMemo(() => workers.filter(w => w.itemNumber === undefined), [workers]);
+	const itemTitle = useWorkerItemTitles(bot, unresolved);
 	const { shown, more } = useShowMore(workers, 5, "-ml-2");
 	if (workers.length === 0) return null;
 	const running = workers.filter(worker => worker.state === "working").length;
@@ -606,7 +592,13 @@ function Workers({ bot }: { bot: Bot }) {
 		>
 			<ul className="flex flex-col" data-bot-workers>
 				{shown.map(worker => (
-					<WorkerRow itemTitle={itemTitle(worker)} key={worker.session} worker={worker} />
+					<WorkerRow
+						bot={bot}
+						itemTitle={itemTitle(worker)}
+						key={worker.session}
+						online={online}
+						worker={worker}
+					/>
 				))}
 			</ul>
 			{more}
@@ -614,22 +606,32 @@ function Workers({ bot }: { bot: Bot }) {
 	);
 }
 
-function Routines({ bot, sheet }: { bot: Bot; sheet: boolean }) {
+function Routines({ bot, routines, sheet }: { bot: Bot; routines: readonly BotHomeRoutine[] | null; sheet: boolean }) {
 	const t = useT();
-	const schedules = useSchedulesOf(bot.device);
-	const rows = botAutomations(bot, schedules);
-	// Settings › Schedules is this computer's: a paired host's bot's routines are listed here only.
-	const openSchedules = bot.device ? undefined : () => useUiStore.getState().openSettings("schedules");
-	const label = (row: (typeof rows)[number]) =>
+	// Fall back to `useSchedulesOf` only when host-authoritative `botHome.routines` is not yet available (legacy hosts).
+	const schedules = useSchedulesOf(bot.device, routines === null);
+	const rows: readonly BotHomeRoutine[] = useMemo(() => {
+		if (routines !== null) return routines;
+		return botAutomations(bot, schedules).map(row => ({
+			id: row.schedule.id,
+			name: row.schedule.name,
+			state: row.state,
+			next: row.next,
+			own: row.own,
+		}));
+	}, [bot, routines, schedules]);
+	const label = (row: BotHomeRoutine) =>
 		row.own === "lookAround"
 			? t("bots.automations.lookAround")
 			: row.own === "tidy"
 				? t("bots.automations.tidy")
-				: automationName(row.schedule.name, bot.name);
+				: automationName(row.name, bot.name);
+	// Settings › Schedules is this computer's: a paired host's bot's routines are listed here only.
+	const openSchedules = bot.device ? undefined : () => useUiStore.getState().openSettings("schedules");
 	const list = rows.length > 0 && (
 		<ul className="-mx-2 flex flex-col" data-bot-automations>
 			{rows.map(row => (
-				<li key={row.schedule.id}>
+				<li key={row.id}>
 					<ListRow
 						leading={
 							row.state === "failed" ? (
@@ -683,28 +685,25 @@ function Routines({ bot, sheet }: { bot: Bot; sheet: boolean }) {
 	);
 }
 
-function Identity({ bot, sheet }: { bot: Bot; sheet: boolean }) {
+function Identity({ bot, identity, sheet }: { bot: Bot; identity: BotHomeIdentity | null; sheet: boolean }) {
 	const t = useT();
+	const specialty = identity?.specialty ?? bot.specialty ?? undefined;
 	const files = [
-		{ file: "soul" as const, name: "SOUL.md", detail: t("bots.inspector.soul"), icon: <FileText aria-hidden /> },
-		{ file: "memory" as const, name: "MEMORY", detail: t("bots.inspector.memory"), icon: <Brain aria-hidden /> },
+		{
+			file: "soul" as const,
+			name: "SOUL.md",
+			detail: t("bots.inspector.soul"),
+			tooltip: specialty,
+			icon: <FileText aria-hidden />,
+		},
+		{
+			file: "memory" as const,
+			name: "MEMORY",
+			detail: t("bots.inspector.memory"),
+			tooltip: undefined,
+			icon: <Brain aria-hidden />,
+		},
 	];
-	const list = (
-		<ul className="-mx-2 flex flex-col">
-			{files.map(entry => (
-				<li key={entry.file}>
-					<ListRow
-						leading={entry.icon}
-						meta={<span className="text-sc-xs text-(--sc-text-subtle)">{entry.detail}</span>}
-						onClick={() => openBotFile(bot.id, entry.file, bot.device)}
-						rowProps={{ "data-bot-identity": entry.file }}
-						size="sm"
-						title={<span className="font-mono">{entry.name}</span>}
-					/>
-				</li>
-			))}
-		</ul>
-	);
 	return (
 		<HomeSection
 			icon={<Brain aria-hidden />}
@@ -713,7 +712,21 @@ function Identity({ bot, sheet }: { bot: Bot; sheet: boolean }) {
 			sheet={sheet}
 			summary="SOUL · MEMORY"
 		>
-			{list}
+			<ul className="-mx-2 flex flex-col">
+				{files.map(entry => (
+					<li key={entry.file}>
+						<ListRow
+							leading={entry.icon}
+							meta={<span className="text-sc-xs text-(--sc-text-subtle)">{entry.detail}</span>}
+							onClick={() => openBotFile(bot.id, entry.file, bot.device)}
+							rowProps={{ "data-bot-identity": entry.file }}
+							size="sm"
+							title={<span className="font-mono">{entry.name}</span>}
+							tooltip={entry.tooltip}
+						/>
+					</li>
+				))}
+			</ul>
 		</HomeSection>
 	);
 }
@@ -738,6 +751,7 @@ export function BotInspectorHome({
 	const epoch = useBotsStore(() => itemEpoch(bot.device ?? null));
 	const items = listedBotItems(state, bot.device, bot.id);
 	const counts = useBotsStore(() => itemCounts(bot.device, bot.id));
+	const itemRev = useBotsStore(s => s.itemRevision(bot.device, bot.id));
 	const online = useBotsStore(s => s.hostLive(bot.device));
 	const open = items.filter(item => !item.closedAt && !isClosed(item.status));
 	const needs = itemsNeedingYou(open, null, Date.now());
@@ -749,21 +763,17 @@ export function BotInspectorHome({
 		counts?.closedTotal ? JSON.stringify([bot.device, bot.id, epoch, counts.archiveRevision]) : null,
 	);
 	const [earlier, setEarlier] = useState(false);
-	// A worker's open tool call, report and model come with main's review list of the chat that opened it: pushed on
-	// every change, and read once here for a panel opened after the last push.
-	const chatTab = useBotChatTab();
-	const linkedAtWork = rest.some(item => item.status === "working" && itemWorker(item, bot)?.state === "working");
-	// What each worker does now, from the bot's host: asked while an item is in progress and the host is reachable.
-	const hasLinkedWork = rest.some(
-		item =>
-			item.status === "working" &&
-			("events" in item ? item.links.some(link => link.kind === "session") : item.sessionLinks.length > 0),
-	);
-	const liveLines = useItemsLive(bot.id, bot.device, online && !opened && hasLinkedWork);
-	useEffect(() => {
-		ensureAgentReviewSubscription();
-		if (chatTab && linkedAtWork) void useAgentReviewStore.getState().refresh(chatTab);
-	}, [chatTab, linkedAtWork]);
+
+	const hasRunningWork =
+		(bot.workers ?? []).some(worker => worker.state === "working") ||
+		rest.some(
+			item =>
+				item.status === "working" &&
+				("events" in item ? item.links.some(link => link.kind === "session") : item.sessionLinks.length > 0),
+		);
+	const refreshKey = `${epoch ?? ""}:${itemRev}:${(bot.workers ?? []).map(w => `${w.session}:${w.state}`).join(",")}`;
+	const home = useBotHome(bot, { online, active: !opened, hasRunningWork, refreshKey });
+
 	const recentDone = done.rows.slice(0, RECENT_DONE);
 	const earlierDone = done.rows.slice(RECENT_DONE);
 	const order = [...needs, ...rest, ...recentDone, ...(earlier ? earlierDone : [])].map(item =>
@@ -794,11 +804,13 @@ export function BotInspectorHome({
 			return (
 				<WorkingItemRow
 					actions={!sheet}
+					bot={bot}
 					item={item}
 					key={item.id}
-					line={liveLines.get(item.id)}
+					line={home.liveByItem.get(item.id)}
 					onOpen={openHere}
-					worker={itemWorker(item, bot)}
+					online={online}
+					worker={itemWorker(item, home.workers)}
 				/>
 			);
 		return (
@@ -883,7 +895,7 @@ export function BotInspectorHome({
 					</ul>
 				</PanelSection>
 			)}
-			<Workers bot={bot} />
+			<Workers allWorkers={home.workers} bot={bot} online={online} />
 			{sheetWork}
 			<HomeSection
 				icon={<ListTodo aria-hidden />}
@@ -906,8 +918,8 @@ export function BotInspectorHome({
 						/>
 					))}
 			</HomeSection>
-			<Routines bot={bot} sheet={sheet} />
-			<Identity bot={bot} sheet={sheet} />
+			<Routines bot={bot} routines={home.routines} sheet={sheet} />
+			<Identity bot={bot} identity={home.identity} sheet={sheet} />
 		</div>
 	);
 }

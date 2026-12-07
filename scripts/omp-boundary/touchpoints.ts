@@ -1986,7 +1986,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 		area: "helper",
 		contract: "internal",
 		summary:
-			"Session lease, move and hand-over: `parseTitleSlotFromContent`, `tryAcquireSessionLease`, `SessionManager.open/moveTo/close`, and where a session handed from a paired computer lands (`SessionManager.getDefaultSessionDir`, `getBlobsDir`); a session is opened only once another omp let go of it.",
+			"Session lease, move and hand-over: `parseTitleSlotFromContent`, `tryAcquireSessionLease`, `SessionManager.open/moveTo/close`, and where a session handed from a paired computer lands (`SessionManager.getDefaultSessionDir`, `getBlobsDir`); a session is opened only once another omp let go of it; and omp's session pins for a chat on another backend (`sessions.setPinned`: `loadPinnedSessionIds`, `replaceFileAtomically`, `withFileLock`, through `session-pins-core.ts`).",
 		files: [
 			"resources/gui-bridge/stock-helper/sessions.ts",
 			"resources/gui-bridge/capabilities.ts",
@@ -2005,8 +2005,17 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"SessionManager.create/ensureOnDisk",
 			"SessionManager.getDefaultSessionDir",
 			"getBlobsDir",
+			"@oh-my-pi/pi-coding-agent/session/session-pins",
+			"@oh-my-pi/pi-coding-agent/utils/atomic-file",
+			"loadPinnedSessionIds",
+			"replaceFileAtomically",
+			"withFileLock",
 		],
-		tests: ["src/main/session-free-stock.test.ts", "src/main/stock-helper-sessions.test.ts"],
+		tests: [
+			"src/main/session-free-stock.test.ts",
+			"src/main/stock-helper-sessions.test.ts",
+			"src/main/bridge-session-pins.test.ts",
+		],
 	},
 	{
 		id: "H05",

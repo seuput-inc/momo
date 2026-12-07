@@ -35,6 +35,9 @@ pub struct ClaudeStreamParser {
     streamed_text_in_msg: bool,
     streamed_thinking_in_msg: bool,
     last_message_id: Option<String>,
+    /// Reset timestamp (Unix ms) observed on a `rate_limit_event` in the current turn, carried
+    /// onto subsequent `rate_limit_error` / `result` errors so rotation records the exact cooldown.
+    last_rate_limit_resets_at_ms: Option<u64>,
 }
 
 impl ClaudeStreamParser {
@@ -69,6 +72,7 @@ impl ClaudeStreamParser {
         self.streamed_text_in_msg = false;
         self.streamed_thinking_in_msg = false;
         self.last_message_id = None;
+        self.last_rate_limit_resets_at_ms = None;
     }
 
     /// Parses one NDJSON line from Claude Code stdout into zero or more normalized events.
@@ -96,23 +100,25 @@ impl ClaudeStreamParser {
             Some("user") => self.handle_user(obj, &mut events),
             Some("control_request") => self.handle_control_request(obj, &mut events),
             Some("rate_limit_event") => {
-                if let Some(window) = crate::usage::normalize::claude_rate_limit_window(&value)
-                    && window.kind != crate::usage::WindowKind::Model
-                    && window.status == crate::usage::WindowStatus::Exhausted
-                {
-                    // When the window resets rides along (`resets-at-ms`), so the tab's state can say when it frees.
-                    let message = match window.resets_at_ms {
-                        Some(at) => format!(
-                            "Account usage limit reached ({}: {at})",
-                            crate::agent::turn_state::RESETS_AT_TAG
-                        ),
-                        None => "Account usage limit reached".to_owned(),
-                    };
-                    events.push(AgentEvent::Error {
-                        code: "account_quota_exhausted".into(),
-                        message,
-                        retryable: false,
-                    });
+                if let Some(window) = crate::usage::normalize::claude_rate_limit_window(&value) {
+                    if let Some(at) = window.resets_at_ms {
+                        self.last_rate_limit_resets_at_ms = Some(at);
+                    }
+                    if window.kind != crate::usage::WindowKind::Model
+                        && window.status == crate::usage::WindowStatus::Exhausted
+                    {
+                        // When the window resets rides along (`resets-at-ms`), so the lane can emit
+                        // a structured `resetsAtMs` field for rotation cooldowns and tab state.
+                        let message = Self::with_reset_tag(
+                            "Account usage limit reached".to_owned(),
+                            window.resets_at_ms,
+                        );
+                        events.push(AgentEvent::Error {
+                            code: "account_quota_exhausted".into(),
+                            message,
+                            retryable: false,
+                        });
+                    }
                 }
             }
             Some("result") => self.handle_result(obj, &mut events),
@@ -295,15 +301,21 @@ impl ClaudeStreamParser {
             }
             Some("error") => {
                 let err_obj = event.get("error").and_then(Value::as_object);
-                let code = err_obj
+                let raw_code = err_obj
                     .and_then(|err| non_empty_str(err, "type"))
-                    .unwrap_or("stream_error")
-                    .to_owned();
-                let message = err_obj
+                    .unwrap_or("stream_error");
+                let raw_message = err_obj
                     .and_then(|err| non_empty_str(err, "message"))
-                    .unwrap_or("Claude stream error")
-                    .to_owned();
-                let retryable = matches!(code.as_str(), "overloaded_error" | "rate_limit_error");
+                    .unwrap_or("Claude stream error");
+                let resets = err_obj
+                    .and_then(Self::extract_reset_ms)
+                    .or_else(|| Self::extract_reset_ms(obj))
+                    .or(self.last_rate_limit_resets_at_ms);
+                let (code, message) = Self::normalize_limit_error(raw_code, raw_message, resets);
+                let retryable = matches!(
+                    code.as_str(),
+                    "overloaded_error" | "rate_limit_error" | "rate_limit"
+                );
                 events.push(AgentEvent::Error {
                     code,
                     message,
@@ -316,15 +328,20 @@ impl ClaudeStreamParser {
 
     fn handle_assistant(&mut self, obj: &Map<String, Value>, events: &mut Vec<AgentEvent>) {
         if let Some(err_code) = non_empty_str(obj, "error") {
-            let message = obj
+            let raw_message = obj
                 .get("message")
                 .and_then(Value::as_object)
                 .and_then(|msg| msg.get("content"))
                 .and_then(extract_text_content)
                 .unwrap_or_else(|| err_code.to_owned());
-            let retryable = matches!(err_code, "rate_limit" | "overloaded" | "server_error");
+            let resets = Self::extract_reset_ms(obj).or(self.last_rate_limit_resets_at_ms);
+            let (code, message) = Self::normalize_limit_error(err_code, &raw_message, resets);
+            let retryable = matches!(
+                code.as_str(),
+                "rate_limit" | "rate_limit_error" | "overloaded" | "server_error"
+            );
             events.push(AgentEvent::Error {
-                code: err_code.to_owned(),
+                code,
                 message,
                 retryable,
             });
@@ -497,12 +514,14 @@ impl ClaudeStreamParser {
             .unwrap_or(false);
         let subtype = non_empty_str(obj, "subtype");
         if is_error {
-            let message = non_empty_str(obj, "result")
+            let raw_message = non_empty_str(obj, "result")
                 .or_else(|| non_empty_str(obj, "error"))
-                .unwrap_or("Claude turn failed")
-                .to_owned();
+                .unwrap_or("Claude turn failed");
+            let resets = Self::extract_reset_ms(obj).or(self.last_rate_limit_resets_at_ms);
+            let (code, message) =
+                Self::normalize_limit_error(subtype.unwrap_or("result_error"), raw_message, resets);
             events.push(AgentEvent::Error {
-                code: subtype.unwrap_or("result_error").to_owned(),
+                code,
                 message,
                 retryable: false,
             });
@@ -527,6 +546,78 @@ impl ClaudeStreamParser {
             resume_handle,
         });
         self.reset_turn();
+    }
+
+    fn extract_reset_ms(obj: &Map<String, Value>) -> Option<u64> {
+        for key in ["resetsAtMs", "resets_at_ms"] {
+            if let Some(ms) = obj.get(key).and_then(Value::as_u64).filter(|&v| v > 0) {
+                return Some(ms);
+            }
+        }
+        for key in ["resetsAt", "resets_at"] {
+            if let Some(val) = obj.get(key).and_then(Value::as_u64).filter(|&v| v > 0) {
+                return Some(if val < 10_000_000_000 {
+                    val.saturating_mul(1000)
+                } else {
+                    val
+                });
+            }
+        }
+        None
+    }
+
+    fn with_reset_tag(message: String, resets_at_ms: Option<u64>) -> String {
+        match resets_at_ms {
+            Some(at) if !message.contains(crate::agent::turn_state::RESETS_AT_TAG) => {
+                format!(
+                    "{message} ({}: {at})",
+                    crate::agent::turn_state::RESETS_AT_TAG
+                )
+            }
+            _ => message,
+        }
+    }
+
+    fn normalize_limit_error(
+        raw_code: &str,
+        raw_message: &str,
+        resets_at_ms: Option<u64>,
+    ) -> (String, String) {
+        let lower_code = raw_code.to_ascii_lowercase();
+        let lower_msg = raw_message.to_ascii_lowercase().replace('’', "'");
+        let is_quota_msg = [
+            "you've hit your usage limit",
+            "you have hit your usage limit",
+            "you've hit your claude usage limit",
+            "you've hit your plan limit",
+            "you've hit your session limit",
+            "you've hit your weekly limit",
+            "you've hit your limit",
+            "account usage limit reached",
+            "usage_limit_reached",
+        ]
+        .iter()
+        .any(|needle| lower_msg.contains(needle));
+        let is_rate_limit = matches!(lower_code.as_str(), "rate_limit_error" | "rate_limit")
+            || lower_msg.contains("rate_limit_error")
+            || lower_msg.contains("rate limit")
+            || lower_msg.contains("too many requests")
+            || lower_msg.contains("api error: 429")
+            || lower_msg.contains("http 429")
+            || lower_msg.contains("status 429");
+        if is_quota_msg {
+            (
+                "account_quota_exhausted".to_owned(),
+                Self::with_reset_tag(raw_message.to_owned(), resets_at_ms),
+            )
+        } else if is_rate_limit {
+            (
+                "rate_limit_error".to_owned(),
+                Self::with_reset_tag(raw_message.to_owned(), resets_at_ms),
+            )
+        } else {
+            (raw_code.to_owned(), raw_message.to_owned())
+        }
     }
 }
 
@@ -668,5 +759,41 @@ mod tests {
             "protocol"
         );
         assert_eq!(parser.parse_line("[1, 2]").unwrap_err().code(), "protocol");
+    }
+
+    #[test]
+    fn normalizes_rate_limit_event_resets_and_429_rate_limit_errors() {
+        let mut parser = ClaudeStreamParser::new();
+        let rl = r#"{"type":"rate_limit_event","rate_limit_info":{"rateLimitType":"five_hour","status":"rejected","utilization":1.0,"resetsAt":1800000000}}"#;
+        let evs = parser.parse_line(rl).unwrap();
+        assert_eq!(evs.len(), 1);
+        match &evs[0] {
+            AgentEvent::Error { code, message, .. } => {
+                assert_eq!(code, "account_quota_exhausted");
+                assert_eq!(
+                    crate::agent::turn_state::resets_at_ms(message),
+                    Some(1_800_000_000_000)
+                );
+            }
+            other => panic!("expected Error, got {other:?}"),
+        }
+
+        // Subsequent 429 rate_limit_error in result carries normalized code and reset timestamp.
+        let res = r#"{"type":"result","subtype":"error_during_execution","is_error":true,"result":"API Error: 429 rate_limit_error: too many requests"}"#;
+        let evs = parser.parse_line(res).unwrap();
+        assert!(evs.iter().any(|ev| matches!(
+            ev,
+            AgentEvent::Error { code, message, .. }
+                if code == "rate_limit_error"
+                    && crate::agent::turn_state::resets_at_ms(message) == Some(1_800_000_000_000)
+        )));
+
+        // Stream-level 429 rate_limit_error without prior rate_limit_event still emits rate_limit_error.
+        let stream_rl = r#"{"type":"stream_event","event":{"type":"error","error":{"type":"rate_limit_error","message":"429 Too Many Requests"}}}"#;
+        let evs = parser.parse_line(stream_rl).unwrap();
+        assert!(matches!(
+            &evs[0],
+            AgentEvent::Error { code, retryable: true, .. } if code == "rate_limit_error"
+        ));
     }
 }

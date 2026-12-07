@@ -383,12 +383,45 @@ impl Default for FallbackConfig {
     }
 }
 
+/// Strategy used by Momo's always-on automatic account rotation across sibling accounts.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RotationStrategy {
+    /// Drain accounts with imminent resets and larger remaining quota first (`required_drain`),
+    /// demoting hot 5h windows (>= 85%), and otherwise preferring larger remaining headroom.
+    #[default]
+    Quota,
+    /// Use the current account until exhausted or cooled down, then switch to the next available
+    /// account ranked by imminent reset and remaining headroom. Legacy stored `"even"` maps here.
+    #[serde(alias = "even")]
+    Drain,
+}
+
+fn default_rotate_always_on() -> bool {
+    true
+}
+
+/// Legacy `orchestration.json` files may contain `"rotateOnUsageLimit": false`; account rotation is
+/// now always enabled and cannot be disabled, so any stored boolean normalizes to `true`.
+fn deserialize_rotate_always_on<'de, D>(deserializer: D) -> Result<bool, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let _ = Option::<bool>::deserialize(deserializer)?;
+    Ok(true)
+}
+
 /// Single-coordinator + specialist role assignments and fallback routing configuration.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct OrchestrationConfig {
-    #[serde(default)]
+    #[serde(
+        default = "default_rotate_always_on",
+        deserialize_with = "deserialize_rotate_always_on"
+    )]
     pub rotate_on_usage_limit: bool,
+    #[serde(default)]
+    pub rotation_strategy: RotationStrategy,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_coordinator: Option<AccountModelRef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -404,6 +437,22 @@ pub struct OrchestrationConfig {
     pub role_alternates: BTreeMap<String, Vec<AccountModelRef>>,
     #[serde(default)]
     pub fallback: FallbackConfig,
+}
+
+impl Default for OrchestrationConfig {
+    fn default() -> Self {
+        Self {
+            rotate_on_usage_limit: true,
+            rotation_strategy: RotationStrategy::Quota,
+            default_coordinator: None,
+            worker: None,
+            review: None,
+            fast_helper: None,
+            design: None,
+            role_alternates: BTreeMap::new(),
+            fallback: FallbackConfig::default(),
+        }
+    }
 }
 
 /// Passive host CLI probe row returned by `accounts:probe-host` (wizard-only; never auto-registers).

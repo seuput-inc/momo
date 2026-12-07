@@ -105,6 +105,7 @@ export const tabsFixture = (): IpcTabInfo[] =>
 	SEEDS.map((seed, index) => ({
 		tabId: seed.tabId,
 		cwd: seed.cwd,
+		...(index === 0 && quietScenario === "bot-items-remote" ? { device: "host-1" } : {}),
 		...familyOpener(index),
 		status: FAMILY_DEMO && (index === 1 || index >= 3) ? "running" : "ready",
 		active: index === 0,

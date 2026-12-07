@@ -6,33 +6,19 @@ import { pickerSearchUsesKeyboard } from "../../hooks/use-shell-mode";
 import { useT } from "../../lib/i18n";
 import { useUsageOverviewStore } from "../../stores/usage-overview";
 import { BackendMark } from "../agent-backends/BackendMark";
-import {
-	BrandMark,
-	EmptyState,
-	InlineNotice,
-	OptionGroup,
-	SegmentedChoice,
-	Select,
-	type TabItem,
-	Tabs,
-} from "../common";
+import { BrandMark, EmptyState, InlineNotice, OptionGroup, type TabItem, Tabs } from "../common";
 import { ProviderMark } from "../settings/providers/ProviderMark";
 import { sameNameSuffixes } from "../settings/providers/provider-marks";
 import {
-	AUTO_ACCOUNT,
 	autoAccount,
-	isReady,
 	modelTabOf,
 	type PickerRow,
 	type PickerTab,
 	pickerRows,
 	providerTabsOf,
 	rowKeyOf,
-	shortAccountLabels,
 } from "./coordinator-picker-model";
 import { ModelOptionRow, ModelSearchBar, usePickerNav } from "./picker-shell";
-
-const SEGMENTED_ACCOUNTS = 3;
 
 export interface CoordinatorOption {
 	key: string;
@@ -44,24 +30,21 @@ export function ProviderModelList(p: {
 	open: boolean;
 	activeAccounts: readonly RegisteredAccount[];
 	currentSelection?: AccountModelRef | null;
-	accountChoices: Map<string, string>;
 	device?: string;
 	switchingKey?: string | null;
 	disabled?: boolean;
-	moveCurrentOnAccountChoice?: boolean;
-	selectOption: (option: CoordinatorOption, stay?: boolean) => Promise<boolean>;
+	selectOption: (option: CoordinatorOption) => Promise<boolean>;
 	actions?: ReactNode;
 	notice?: ReactNode;
 	emptyState?: ReactNode;
 	footer?: ReactNode;
 }) {
-	const { open, activeAccounts, currentSelection, accountChoices, device, switchingKey, selectOption } = p;
+	const { open, activeAccounts, currentSelection, device, switchingKey, selectOption } = p;
 	const disabled = p.disabled ?? false;
 	const t = useT();
 	const usageEntries = useUsageOverviewStore(s => (s.device === device ? s.overview?.entries : undefined));
 	const [query, setQuery] = useState("");
 	const [pickedTab, setPickedTab] = useState<string | null>(null);
-	const [, setChoiceVersion] = useState(0);
 	const seedHighlight = useRef(false);
 
 	const selectedAccount = activeAccounts.find(a => a.id === currentSelection?.accountId);
@@ -123,15 +106,6 @@ export function ProviderModelList(p: {
 		[providers],
 	);
 
-	const choiceKey = (tab: string) => `${device ?? ""}|${tab}`;
-	const readyOf = (tab: PickerTab) => tab.accounts.filter(isReady);
-	const choiceOf = (tab: string): string => {
-		const held = accountChoices.get(choiceKey(tab));
-		const item = providers.find(c => c.id === tab);
-		const ready = item ? readyOf(item) : [];
-		return held && ready.length > 1 && ready.some(a => a.id === held) ? held : AUTO_ACCOUNT;
-	};
-	const choices = providers.map(tab => choiceOf(tab.id)).join(",");
 	const orderedAccounts = useMemo(
 		() =>
 			[...activeAccounts].sort(
@@ -139,10 +113,9 @@ export function ProviderModelList(p: {
 			),
 		[activeAccounts, currentSelection?.accountId],
 	);
-	// biome-ignore lint/correctness/useExhaustiveDependencies: `choices` stands for `choiceOf`'s answers.
 	const rows = useMemo(
-		() => pickerRows(orderedAccounts, searching ? providers : viewTab ? [viewTab] : [], choiceOf, query, t),
-		[orderedAccounts, providers, viewTab, searching, query, choices, t],
+		() => pickerRows(orderedAccounts, searching ? providers : viewTab ? [viewTab] : [], query, t),
+		[orderedAccounts, providers, viewTab, searching, query, t],
 	);
 	const sections = useMemo(() => {
 		const byTab = new Map<string, { tab: PickerTab; rows: PickerRow[] }>();
@@ -161,20 +134,14 @@ export function ProviderModelList(p: {
 	const flatOptions = useMemo(() => sections.flatMap(s => s.rows), [sections]);
 	const indexByKey = useMemo(() => new Map(flatOptions.map((row, i) => [row.key, i])), [flatOptions]);
 
-	const accountFor = (row: PickerRow): RegisteredAccount => {
-		const chosen = choiceOf(row.tab);
-		return (
-			(chosen === AUTO_ACCOUNT
-				? autoAccount(
-						row.accounts,
-						currentSelection?.accountId,
-						usageEntries,
-						Date.now(),
-						providers.find(tab => tab.id === row.tab)?.subProvider,
-					)
-				: row.accounts.find(a => a.id === chosen)) ?? row.accounts[0]
-		);
-	};
+	const accountFor = (row: PickerRow): RegisteredAccount =>
+		autoAccount(
+			row.accounts,
+			currentSelection?.accountId,
+			usageEntries,
+			Date.now(),
+			providers.find(tab => tab.id === row.tab)?.subProvider,
+		) ?? row.accounts[0];
 	const optionFor = (row: PickerRow, account = accountFor(row)): CoordinatorOption => ({
 		key: row.key,
 		account,
@@ -232,43 +199,6 @@ export function ProviderModelList(p: {
 		nav.setActiveIndex(index);
 	}, [currentKey, indexByKey, query]);
 
-	const chooseAccount = (tab: PickerTab, value: string) => {
-		const key = choiceKey(tab.id);
-		const previous = accountChoices.get(key);
-		const hold = (choice: string | undefined) => {
-			if (choice === undefined) accountChoices.delete(key);
-			else accountChoices.set(key, choice);
-			setChoiceVersion(v => v + 1);
-		};
-		hold(value);
-		if (!p.moveCurrentOnAccountChoice || tab.id !== currentTab || !currentModel || !selectedAccount || !currentKey)
-			return;
-		const offering = tab.accounts.filter(a =>
-			findAccountModel(a.cachedModels, currentModel.id, currentModel.subProvider),
-		);
-		const target =
-			value === AUTO_ACCOUNT
-				? autoAccount(offering, selectedAccount.id, usageEntries, Date.now(), tab.subProvider)
-				: offering.find(a => a.id === value);
-		if (!target || target.id === selectedAccount.id) return;
-		void selectOption(
-			optionFor({ key: currentKey, tab: tab.id, model: currentModel, accounts: offering }, target),
-			true,
-		).then(applied => !applied && hold(previous));
-	};
-
-	const accountTab = !searching && viewTab && readyOf(viewTab).length > 1 ? viewTab : undefined;
-	const accountLabels = useMemo(() => (accountTab ? shortAccountLabels(accountTab, t) : null), [accountTab, t]);
-	const accountOptions =
-		accountTab && accountLabels
-			? [
-					{ value: AUTO_ACCOUNT, label: t("modelPicker.account.auto"), name: t("modelPicker.account.autoHint") },
-					...readyOf(accountTab).map(a => {
-						const label = accountLabels.get(a.id) ?? a.id;
-						return { value: a.id, label, name: label };
-					}),
-				]
-			: null;
 	const retiredSelection = currentSelection && selectedAccount?.modelsSource === "live" && !currentModel;
 
 	return (
@@ -287,42 +217,6 @@ export function ProviderModelList(p: {
 					}}
 					tabs={providerTabs}
 				/>
-			)}
-			{accountTab && accountOptions && (
-				<div
-					className="flex shrink-0 items-center gap-2 border-b border-(--sc-line) px-2 py-1"
-					data-model-picker-account={accountTab.id}
-				>
-					<span className="shrink-0 text-sc-xs text-(--sc-text-muted)" id={`${nav.listboxId}-account`}>
-						{t("modelPicker.account.label")}
-					</span>
-					{readyOf(accountTab).length <= SEGMENTED_ACCOUNTS ? (
-						<SegmentedChoice
-							aria-labelledby={`${nav.listboxId}-account`}
-							className="min-w-0 max-w-full overflow-x-auto [&>button]:h-6"
-							disabled={switchingKey != null || disabled}
-							fit="content"
-							onChange={value => chooseAccount(accountTab, value)}
-							optionAttr="data-model-account-choice"
-							options={accountOptions}
-							selectOnArrow={false}
-							value={choiceOf(accountTab.id)}
-						/>
-					) : (
-						<div className="min-w-0 flex-1">
-							<Select
-								aria-labelledby={`${nav.listboxId}-account`}
-								controlSize="sm"
-								data-model-account-select
-								disabled={switchingKey != null || disabled}
-								onChange={e => chooseAccount(accountTab, e.currentTarget.value)}
-								options={accountOptions}
-								title={t("modelPicker.account.autoHint")}
-								value={choiceOf(accountTab.id)}
-							/>
-						</div>
-					)}
-				</div>
 			)}
 			{retiredSelection && (
 				<InlineNotice title={t("modelPicker.retired", { model: currentSelection.modelId })} tone="warning" />
