@@ -1,7 +1,9 @@
 /**
  * The session's work in the two places it lives (#47/#48, the 5.2 work surface): the side panel on a wide window
  * (it opens by itself at 1200 px and up), else the composer's work rail, whose last part (a chevron) opens the work
- * board above the composer. Nothing about the work shows around the composer beside the open panel.
+ * board above the composer. Nothing about the work shows around the composer beside the open panel. A phone's rail is
+ * one line with one way in (#121): it opens the work sheet, which holds the usage meters, the panel's view and the
+ * board's zones that view does not list; the helpers below reach the board in either place.
  */
 import type { Locator, Page } from "@playwright/test";
 
@@ -22,16 +24,38 @@ export async function closeSidePanel(page: Page): Promise<void> {
 	await panel.waitFor({ state: "hidden" });
 }
 
-/** The work board's panel above the rail, while open (not one still leaving). */
-export const workBoardPanel = (page: Page): Locator => page.locator("[data-work-strip-panel]:not([data-leaving])");
+/** A phone's rail line: the one tap target that opens the work sheet. */
+export const railOpener = (page: Page): Locator => page.locator("[data-rail-open-sheet]").first();
 
-/** Open the work board from the rail's chevron (closing the side panel first); returns the board inside it. */
+/** A phone's work sheet: the meters, the panel's view (a bot's Home, a session's Work view) and the board's zones. */
+export const workSheet = (page: Page): Locator => page.locator('[data-sheet-kind="work-rail"]');
+
+/** What the board says while closed, as read aloud: the chevron's status line, or beside a phone's rail line. */
+export const workBoardStatus = (page: Page): Locator =>
+	page.locator("[data-work-chip] [role=status], [data-rail-status]").first();
+
+/** The work board's panel above the rail, or its part of a phone's work sheet, while open (not one still leaving). */
+export const workBoardPanel = (page: Page): Locator =>
+	page.locator('[data-work-strip-panel]:not([data-leaving]), [data-sheet-kind="work-rail"] [data-work-sheet-board]');
+
+/**
+ * Open the work board from the rail (closing the side panel first): its chevron, or a phone's line, whose sheet holds
+ * it. Returns the board.
+ */
 export async function openWorkBoard(page: Page): Promise<Locator> {
 	await closeSidePanel(page);
 	const panel = workBoardPanel(page);
-	if (!(await panel.isVisible())) await page.locator("[data-work-chip]").first().click();
+	if (!(await panel.isVisible())) await page.locator("[data-work-chip], [data-rail-open-sheet]").first().click();
 	await panel.waitFor();
 	return panel.locator("[data-work-board-panel]");
+}
+
+/** Fold the board away again: the chevron's second tap, or the phone sheet's close. */
+export async function closeWorkBoard(page: Page): Promise<void> {
+	const sheet = workSheet(page);
+	if (await sheet.isVisible()) await sheet.locator("[data-dialog-close]").first().click();
+	else if (await workBoardPanel(page).isVisible()) await page.locator("[data-work-chip]").first().click();
+	await workBoardPanel(page).waitFor({ state: "hidden" });
 }
 
 /** Open the work board and one of its zones (`now`, `plan`, …) from its summary line; returns the open board panel. */
