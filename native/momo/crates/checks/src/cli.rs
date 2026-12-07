@@ -648,6 +648,7 @@ pub fn stop_process(pid: u32, grace: std::time::Duration) {
         let first = tree(pid);
         for p in &first {
             crate::sys::signal(*p, libc::SIGTERM);
+            crate::sys::signal(*p, libc::SIGCONT);
         }
         let until = std::time::Instant::now() + grace;
         while std::time::Instant::now() < until && first.iter().any(|p| crate::sys::alive(*p)) {
@@ -719,15 +720,51 @@ fn run_holding(command: &[String], lease: Option<&heavy::Lease>) -> i32 {
             // The terminal's Ctrl-C reaches the command's group already; a kill aimed at this process is passed on.
             if signal != libc::SIGINT {
                 crate::sys::signal(pid, signal);
+                if signal == libc::SIGTERM || signal == libc::SIGHUP {
+                    crate::sys::signal(pid, libc::SIGCONT);
+                }
             }
         }
     });
     let here = std::env::current_dir().unwrap_or_else(|_| std::env::temp_dir());
-    let watch = crate::watch::Watch::start(
+    #[cfg(unix)]
+    let pause_control = {
+        let paused_pids = std::sync::Arc::new(std::sync::Mutex::new(Vec::<u32>::new()));
+        let pause_list = paused_pids.clone();
+        let resume_list = paused_pids;
+        Some(crate::watch::PauseControl {
+            pause: Box::new(move || {
+                let mut pids = tree(pid);
+                // Pause parent before descendants so it stops spawning new children while freezing.
+                pids.reverse();
+                for p in &pids {
+                    crate::sys::signal(*p, libc::SIGSTOP);
+                }
+                if let Ok(mut guard) = pause_list.lock() {
+                    *guard = pids;
+                }
+            }),
+            resume: Box::new(move || {
+                let mut pids = tree(pid);
+                if let Ok(mut guard) = resume_list.lock() {
+                    pids.extend(guard.drain(..));
+                }
+                pids.sort_unstable();
+                pids.dedup();
+                for p in pids {
+                    crate::sys::signal(p, libc::SIGCONT);
+                }
+            }),
+        })
+    };
+    #[cfg(not(unix))]
+    let pause_control = None;
+    let watch = crate::watch::Watch::start_with_pause(
         heavy::Volumes::of_work(&here, command, &env),
         None,
         |line| eprintln!("momo: {line}"),
         Some(Box::new(move || stop_process(pid, crate::watch::GRACE))),
+        pause_control,
     );
     let out = std::sync::Arc::new(crate::watch::Capped::new(io::stdout()));
     let err = std::sync::Arc::new(crate::watch::Capped::new(io::stderr()));
