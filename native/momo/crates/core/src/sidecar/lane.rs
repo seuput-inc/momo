@@ -461,6 +461,8 @@ pub enum Msg {
         turn_gen: Option<u64>,
         event: Box<AgentEvent>,
     },
+    /// The stall watchdog's tick (`agent_lane/stall.rs`).
+    AgentStallCheck,
     /// A `steer`'s recorded prompt learned its turn generation: the running turn took it, or the
     /// backend runs it as a new turn (`AgentTranscriptBridge::assign_prompt_turn`). Sent before
     /// anything of that turn.
@@ -934,6 +936,8 @@ pub struct Lane {
     /// `start()` calls so far; a superseded resolution must not spawn.
     start_seq: u64,
     spawn_counter: u64,
+    /// The stall watchdog's timer of an agent backend's turns runs (`agent_lane/stall.rs`); it ends with the inbox.
+    stall_ticker: bool,
     runtime_known: bool,
     disposed: bool,
     /// The app is quitting: nothing starts again.
@@ -1086,6 +1090,7 @@ impl Lane {
             generation: 0,
             start_seq: 0,
             spawn_counter: 0,
+            stall_ticker: false,
             runtime_known: false,
             disposed: false,
             quit: false,
@@ -1780,6 +1785,7 @@ impl Lane {
                 turn_gen,
                 event,
             } => self.on_agent_event(generation, turn_gen, *event),
+            Msg::AgentStallCheck => self.on_agent_stall_check(),
             Msg::AgentPromptTurn {
                 generation,
                 entry_id,
@@ -2873,6 +2879,7 @@ impl Lane {
                         }
                     });
                 }
+                self.start_stall_ticker();
                 self.spawn_counter += 1;
                 self.emit(
                     "sidecar.spawned",
@@ -3146,6 +3153,7 @@ impl Lane {
             self.drop_superseded_event(&event);
             return;
         };
+        self.agent.stall.observe(&event, event_gen, now_ms());
         self.agent.settle_turn(&event);
         if let Some(active) = &self.agent.active {
             match &event {
@@ -3238,6 +3246,61 @@ impl Lane {
             } else {
                 self.start_next_prompt();
             }
+        }
+    }
+
+    /// One tick per lane, for as long as the lane takes messages.
+    fn start_stall_ticker(&mut self) {
+        if self.stall_ticker {
+            return;
+        }
+        self.stall_ticker = true;
+        let inbox = self.inbox.clone();
+        tokio::spawn(async move {
+            let every = super::agent_lane::stall::CHECK_EVERY;
+            let mut ticks = tokio::time::interval_at(tokio::time::Instant::now() + every, every);
+            ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                ticks.tick().await;
+                if inbox.send(Msg::AgentStallCheck).is_err() {
+                    break;
+                }
+            }
+        });
+    }
+
+    /// The stall watchdog's check of the running turn: a turn whose backend task is gone, or that stays silent too
+    /// long, ends here instead of running forever (`agent_lane/stall.rs`).
+    fn on_agent_stall_check(&mut self) {
+        use super::agent_lane::stall;
+        let Some(active) = &self.agent.active else {
+            return;
+        };
+        let liveness = active.adapter.turn_liveness(&active.session_id);
+        let (turn_gen, in_flight, turn_id) = self.agent.turn_flight();
+        let waiting = self.agent.waits_on_person();
+        let step = self
+            .agent
+            .stall
+            .check(now_ms(), turn_gen, in_flight, waiting, liveness);
+        let backend = crate::agent::backend_display_name(self.agent.backend);
+        let Some(verdict) = stall::verdict(step, backend, turn_id) else {
+            return;
+        };
+        eprintln!("[lane {}] turn {turn_gen}: {}", self.tab, verdict.log);
+        if verdict.interrupt {
+            let (adapter, session) = (active.adapter.clone(), active.session.clone());
+            tokio::spawn(async move {
+                if let Ok(guard) =
+                    tokio::time::timeout(Duration::from_secs(10), session.lock()).await
+                {
+                    let _ = adapter.interrupt(&guard).await;
+                }
+            });
+        }
+        let generation = self.generation;
+        for event in verdict.events {
+            self.on_agent_event(generation, Some(turn_gen), event);
         }
     }
 
@@ -6089,6 +6152,7 @@ mod codex_r10_lane_tests {
             generation: 1,
             start_seq: 1,
             spawn_counter: 0,
+            stall_ticker: false,
             runtime_known: false,
             disposed: false,
             quit: false,
