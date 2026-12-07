@@ -1057,9 +1057,23 @@ html[data-shell="phone"] :is(.omp-composer-add, .omp-composer-mic, .omp-composer
 	height: 44px;
 }
 
-html[data-shell="phone"] .omp-composer-toolbar :is(.omp-context-usage-trigger, [data-run-settings-trigger]) {
+/* The Workflow button sits between them: at its desktop 32 px it was the one short square in the row (#114). */
+html[data-shell="phone"] .omp-composer-toolbar :is(.omp-context-usage-trigger, [data-run-settings-trigger], [data-orchestration-trigger]) {
 	min-width: 44px;
 	height: 44px;
+}
+
+/* An icon button's touch floor (mobile.css `[data-icon-button]:not([data-icon-size="inline"])`, 32 px) weighs as much as
+   the rule above and loads after it: the extra attribute keeps the Workflow button the row's 44 px square. */
+html[data-shell="phone"] .omp-composer-toolbar [data-orchestration-trigger][data-icon-button] {
+	min-inline-size: 44px;
+}
+
+/* The Run chip's glyph draws at the 16 px of the Workflow glyph, the model mark and the context ring beside it: at
+   the chip's desktop 14 px it read as the one small icon in the row (#114). + and Send keep their 18 px. */
+html[data-shell="phone"] .omp-composer-toolbar [data-run-settings-trigger] > svg {
+	width: var(--sc-icon-md);
+	height: var(--sc-icon-md);
 }
 
 html[data-shell="phone"] :is(.omp-composer-add, .omp-composer-mic, .omp-composer-action) > svg:not(.omp-composer-stop-glyph) {

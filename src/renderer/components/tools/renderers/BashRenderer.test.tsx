@@ -279,22 +279,24 @@ describe("BashRenderer", () => {
 			return start < 0 ? "" : stylesheet.slice(start, stylesheet.indexOf("\n}\n", start));
 		};
 		// Each fade's width rests at 0: an output that fits has no scroll timeline, so nothing is drawn on its edges.
-		for (const fade of ["--bash-edge-fade", "--bash-edge-fade-start"])
+		for (const fade of ["--scroll-edge-fade", "--scroll-edge-fade-start"])
 			expect(block(`@property ${fade} {`)).toMatch(/syntax: "<length>";[^}]*initial-value: 0px/);
-		const frames = block("@keyframes omp-bash-fade {");
+		const frames = block("@keyframes omp-scroll-edge-fade {");
 		// The right edge: full until the last tenth of the scroll, gone at its end.
-		expect(frames).toMatch(/from \{[^}]*--bash-edge-fade: 1\.5rem/);
-		expect(frames).toMatch(/90% \{\s*--bash-edge-fade: 1\.5rem/);
-		expect(frames).toMatch(/to \{[^}]*--bash-edge-fade: 0px/);
+		expect(frames).toMatch(/from \{[^}]*--scroll-edge-fade: 1\.5rem/);
+		expect(frames).toMatch(/90% \{\s*--scroll-edge-fade: 1\.5rem/);
+		expect(frames).toMatch(/to \{[^}]*--scroll-edge-fade: 0px/);
 		// The left edge mirrors it (#106): nothing at rest, where a scrolled line was cut at the padding, then full.
-		expect(frames).toMatch(/from \{\s*--bash-edge-fade-start: 0px/);
-		expect(frames).toMatch(/10% \{\s*--bash-edge-fade-start: 1\.5rem/);
-		expect(frames).toMatch(/to \{\s*--bash-edge-fade-start: 1\.5rem/);
+		expect(frames).toMatch(/from \{\s*--scroll-edge-fade-start: 0px/);
+		expect(frames).toMatch(/10% \{\s*--scroll-edge-fade-start: 1\.5rem/);
+		expect(frames).toMatch(/to \{\s*--scroll-edge-fade-start: 1\.5rem/);
 		const timeline = block("@supports (animation-timeline: scroll()) {").replace(/\s+/g, " ");
 		expect(timeline).toContain(
-			"mask-image: linear-gradient( to right, transparent, #000 var(--bash-edge-fade-start), #000 calc(100% - var(--bash-edge-fade)), transparent )",
+			"mask-image: linear-gradient( to right, transparent, #000 var(--scroll-edge-fade-start), #000 calc(100% - var(--scroll-edge-fade)), transparent )",
 		);
 		expect(timeline).toContain("animation-timeline: scroll(self inline)");
+		// A code block's <pre> takes the same fades (#114); a wrapped one is no scroller, so it has no timeline.
+		expect(timeline).toContain(":is(.omp-bash-output, .omp-code-block pre) {");
 		// A full-height band of --sc-line-strong on the edge read as a scrollbar track on a dark phone (#99): the
 		// fallback's shadows taper, each under a cover that scrolls with the lines, and no path paints a straight band.
 		const fallback = block("@supports not (animation-timeline: scroll()) {");
