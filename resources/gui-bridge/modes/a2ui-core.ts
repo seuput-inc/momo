@@ -626,7 +626,7 @@ const EXAMPLE = [
 /** The tool's description: when to use it, the rules, Momo's catalog in one line per component, one example. */
 export function a2uiToolDescription(): string {
 	return [
-		"Show the person a small UI in the chat, drawn with Momo's own controls on their computer and phone (A2UI v1.0): a form to fill in, a confirmation with details, a choice that needs context, a chart. For one quick question use ask; for free drawing use gui_visualize or an svg block.",
+		"Show the person a small UI in the chat, drawn with Momo's own controls on their computer and phone (A2UI v1.0): a form to fill in, a confirmation with details, a choice that needs context, a chart, a table or key figures. For one quick question use ask; for free drawing use gui_visualize or an svg block.",
 		'messages: A2UI v1.0 messages, each {"version":"1.0", <one of createSurface | updateComponents | updateDataModel | deleteSurface>}. A surface is a flat list of components; exactly one has id "root"; containers name children by id (ids: letters, digits, _). Bind values with {"@path":"/json/pointer"}; inputs write to the surface\'s data model.',
 		'A Button whose action is {"event":{"name","context":{...}}} makes this call wait until the person presses it; the result is that action with its context resolved (sendDataModel: true on createSurface adds the whole data model). Without such a button the call returns at once.',
 		"Surface ids are unique in the session. Change a surface only in the turn that created it; later, create a new one. Never ask for a password or other secret here: answers are kept in the session.",
