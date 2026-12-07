@@ -6,6 +6,7 @@
 //! run through this module via [`AdapterRegistry`], emitting normalized `sidecar.agentEvent`
 //! payloads and persisting [`ResumeHandle`] across `sidecar.sleep` / `sidecar.wake`.
 
+pub(super) mod autopilot;
 mod mail;
 mod queue;
 pub(super) use queue::QueuedPrompt;
@@ -1686,6 +1687,13 @@ pub(super) struct AgentBackend {
     turn_scope: Option<crate::agent::TurnPermissionScope>,
     /// What the session's turns do, as their accepted events showed it (`get_state` → `turnState`, `isCompacting`).
     turn_observer: TurnObserver,
+    /// Native Autopilot run state for non-OMP tabs (`autopilot_bridge` / `set_goal` loop).
+    pub(super) autopilot: Option<autopilot::NativeAutopilot>,
+    /// Native Goal mode state for non-OMP tabs (`set_goal` / `get_goal`), driving Autopilot cycles.
+    pub(super) goal: Option<autopilot::NativeGoal>,
+    /// Cumulative tokens and USD observed on this session (`get_session_stats`).
+    pub(super) session_tokens: u64,
+    pub(super) session_cost_usd: f64,
     /// Frames a command produced besides its answer (the approval cards a Stop closed): the lane sends them right
     /// after the command ([`Self::take_outbox`]).
     outbox: Vec<Value>,
@@ -1769,6 +1777,10 @@ impl AgentBackend {
             title_epoch: 0,
             turn_scope: None,
             turn_observer: TurnObserver::default(),
+            autopilot: None,
+            goal: None,
+            session_tokens: 0,
+            session_cost_usd: 0.0,
             outbox: Vec::new(),
         }
     }
@@ -2531,6 +2543,25 @@ impl AgentBackend {
         now_ms: u64,
     ) -> Vec<Value> {
         let mut frames = self.sync_turn_observer();
+        if let AgentEvent::Usage { usage } = event {
+            self.session_tokens = self
+                .session_tokens
+                .saturating_add(autopilot::total_tokens(usage));
+            if let Some(cost) = usage.cost_usd
+                && cost.is_finite()
+                && cost > 0.0
+            {
+                self.session_cost_usd += cost;
+            }
+        }
+        if let Some(ap) = self.autopilot.as_mut() {
+            if matches!(event, AgentEvent::TurnStarted { .. })
+                && let Some(update) = ap.on_turn_started(now_ms)
+            {
+                frames.push(update);
+            }
+            ap.observe_event(event);
+        }
         // An approval the backend answers by itself (no card: a direct API tab's Ask policy denies the call and goes
         // on) holds nothing: only one the person answers waits.
         let held =
@@ -3715,6 +3746,10 @@ impl AgentBackend {
                 // words stay theirs and the provider's stored conversation never holds the rules as a user message.
                 input.system_prompt = self.standing_instructions();
                 input.permission_scope = self.turn_scope.take();
+                input.autopilot_guard = self
+                    .autopilot
+                    .as_ref()
+                    .and_then(autopilot::NativeAutopilot::tool_guard);
                 input.turn_id = Some(turn_id.clone());
                 input.turn_gen = Some(turn_gen);
                 input.attachments = attachments;
@@ -3925,6 +3960,11 @@ impl AgentBackend {
                     .map_or(tab, |h| h.native_id.as_str())
                     .to_owned();
                 let mut input = TurnInput::text(text);
+                input.system_prompt = self.standing_instructions();
+                input.autopilot_guard = self
+                    .autopilot
+                    .as_ref()
+                    .and_then(autopilot::NativeAutopilot::tool_guard);
                 input.attachments = attachments;
                 input.model_override = parsed
                     .get("model")
@@ -4144,6 +4184,12 @@ impl AgentBackend {
             )),
             "abort" | "abort_and_restore_queue" => {
                 self.stop_queued_mail(now_ms);
+                if let Some(goal) = self.goal.as_mut()
+                    && goal.status == autopilot::GoalStatus::Active
+                {
+                    goal.status = autopilot::GoalStatus::Paused;
+                    self.outbox.push(goal.updated_frame());
+                }
                 let restored = (command == "abort_and_restore_queue").then(|| {
                     let entries: Vec<_> = self
                         .judge
@@ -4510,6 +4556,34 @@ impl AgentBackend {
                 now_ms,
                 inbox,
             ),
+            "autopilot_bridge" => self
+                .handle_autopilot_bridge(parsed, &req_id, tab, cwd, seq, generation, now_ms, inbox),
+            "get_goal" => {
+                let data = self.goal.as_ref().map_or_else(
+                    || json!({ "enabled": false }),
+                    autopilot::NativeGoal::state_json,
+                );
+                Ok(DispatchOutcome::Immediate(json!({
+                    "id": req_id,
+                    "type": "response",
+                    "command": "get_goal",
+                    "success": true,
+                    "data": data,
+                })))
+            }
+            "set_goal" => {
+                self.handle_set_goal(parsed, &req_id, tab, cwd, seq, generation, now_ms, inbox)
+            }
+            "get_session_stats" => Ok(DispatchOutcome::Immediate(json!({
+                "id": req_id,
+                "type": "response",
+                "command": "get_session_stats",
+                "success": true,
+                "data": {
+                    "tokens": { "total": self.session_tokens },
+                    "cost": self.session_cost_usd,
+                },
+            }))),
             other => Err(Fault::new(
                 "unsupported_backend_command",
                 format!(
@@ -4724,6 +4798,432 @@ impl AgentBackend {
         })))
     }
 
+    fn apply_runtime_approval_override(&mut self, mode: ApprovalMode, setting: Option<String>) {
+        self.approval_mode = mode;
+        self.approval_setting = setting;
+        self.sync_shared_approval_policy();
+        let allow_session = self.allows_session_grants();
+        if let Some(active) = self.active.as_ref() {
+            let adapter = Arc::clone(&active.adapter);
+            let session = Arc::clone(&active.session);
+            let update_lock = Arc::clone(&self.approval_update_lock);
+            let policy_shared = Arc::clone(&self.approval_policy_shared);
+            tokio::spawn(async move {
+                let _update_guard = update_lock.lock().await;
+                let guard = session.lock().await;
+                if adapter
+                    .set_approval_policy(&guard, mode, allow_session)
+                    .await
+                    .is_ok()
+                {
+                    *policy_shared
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner()) = (mode, allow_session);
+                }
+            });
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn handle_autopilot_bridge(
+        &mut self,
+        parsed: &Value,
+        req_id: &str,
+        tab: &str,
+        cwd: &str,
+        seq: u64,
+        generation: u64,
+        now_ms: u64,
+        inbox: mpsc::UnboundedSender<super::lane::Msg>,
+    ) -> Result<DispatchOutcome, Fault> {
+        let method = parsed
+            .get("method")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let params = parsed.get("params").unwrap_or(&Value::Null);
+
+        let ok = |data: Value| {
+            Ok(DispatchOutcome::Immediate(json!({
+                "id": req_id,
+                "type": "response",
+                "command": "autopilot_bridge",
+                "success": true,
+                "data": data,
+            })))
+        };
+        let fail = |message: String| {
+            Ok(DispatchOutcome::Immediate(json!({
+                "id": req_id,
+                "type": "response",
+                "command": "autopilot_bridge",
+                "success": false,
+                "error": message,
+            })))
+        };
+
+        match method {
+            "modes.autopilot_status" => {
+                if self.autopilot.is_none() {
+                    self.autopilot = autopilot::NativeAutopilot::load_for_cwd(cwd);
+                }
+                let status = self
+                    .autopilot
+                    .as_ref()
+                    .map_or_else(|| json!({ "active": false }), |ap| ap.status(now_ms));
+                ok(status)
+            }
+            "modes.autopilot_guide" => match autopilot::ensure_guide_sync(params) {
+                Ok(guide) => ok(guide),
+                Err(err) => fail(err),
+            },
+            "modes.autopilot_arm" => {
+                if !super::bot_rules::takes_instructions(self.backend) {
+                    return fail(format!(
+                        "Autopilot is not supported on {} because it takes no standing instructions.",
+                        crate::agent::backend_display_name(self.backend)
+                    ));
+                }
+                let resume = params.get("resume").and_then(Value::as_bool) == Some(true);
+                if resume && self.autopilot.is_none() {
+                    self.autopilot = autopilot::NativeAutopilot::load_for_cwd(cwd);
+                }
+                let existing = self.autopilot.take();
+                let saved_prior = existing
+                    .as_ref()
+                    .and_then(|e| e.saved_approval.clone())
+                    .unwrap_or_else(|| (self.approval_mode, self.approval_setting.clone()));
+                let goal_active = self.goal.is_some();
+                match autopilot::NativeAutopilot::arm(existing, params, now_ms, goal_active) {
+                    Ok(mut armed) => {
+                        armed.saved_approval = Some(saved_prior);
+                        let status = armed.status(now_ms);
+                        self.autopilot = Some(armed);
+                        self.apply_runtime_approval_override(
+                            ApprovalMode::FullAccess,
+                            Some("yolo".to_owned()),
+                        );
+                        self.outbox.push(json!({
+                            "type": "autopilot_update",
+                            "status": status,
+                        }));
+                        ok(status)
+                    }
+                    Err(err) => fail(err),
+                }
+            }
+            "modes.autopilot_disarm" => {
+                let Some(ap) = self.autopilot.as_mut() else {
+                    return ok(json!({ "active": false }));
+                };
+                let status = ap.disarm(now_ms);
+                let restore = ap.saved_approval.take();
+                if let Some((prev_mode, prev_setting)) = restore {
+                    self.apply_runtime_approval_override(prev_mode, prev_setting);
+                }
+                self.outbox.push(json!({
+                    "type": "autopilot_update",
+                    "status": status,
+                }));
+                ok(status)
+            }
+            "modes.autopilot_set_state" => {
+                let Some(ap) = self.autopilot.as_mut() else {
+                    return fail("This session is not an autopilot run.".to_owned());
+                };
+                let (status, entered_stopping) = ap.set_state(params, now_ms);
+                self.outbox.push(json!({
+                    "type": "autopilot_update",
+                    "status": status,
+                }));
+                if entered_stopping
+                    && self.is_streaming()
+                    && self
+                        .active
+                        .as_ref()
+                        .is_some_and(|a| a.capabilities.mid_turn_steer)
+                {
+                    let steer = json!({
+                        "type": "steer",
+                        "message": autopilot::STOPPING_STEER,
+                    });
+                    let _ = self.dispatch_request(
+                        &steer, tab, cwd, seq, generation, now_ms, inbox, &mut None, false,
+                    );
+                }
+                ok(status)
+            }
+            "modes.autopilot_configure" => {
+                let Some(ap) = self.autopilot.as_mut() else {
+                    return fail("This session is not an autopilot run.".to_owned());
+                };
+                let status = ap.configure(params, now_ms);
+                self.outbox.push(json!({
+                    "type": "autopilot_update",
+                    "status": status,
+                }));
+                ok(status)
+            }
+            "modes.autopilot_note" => {
+                let Some(ap) = self.autopilot.as_mut() else {
+                    return fail("This session is not an autopilot run.".to_owned());
+                };
+                match ap.add_note(params, now_ms) {
+                    Ok(status) => {
+                        self.outbox.push(json!({
+                            "type": "autopilot_update",
+                            "status": status,
+                        }));
+                        ok(status)
+                    }
+                    Err(err) => fail(err),
+                }
+            }
+            "modes.autopilot_dismiss" => {
+                let Some(ap) = self.autopilot.as_mut() else {
+                    return fail("This session is not an autopilot run.".to_owned());
+                };
+                match ap.dismiss_followup(params, now_ms) {
+                    Ok(status) => {
+                        self.outbox.push(json!({
+                            "type": "autopilot_update",
+                            "status": status,
+                        }));
+                        ok(status)
+                    }
+                    Err(err) => fail(err),
+                }
+            }
+            "modes.autopilot_ship_action" => {
+                let Some(ap) = self.autopilot.as_mut() else {
+                    return fail("This session is not an autopilot run.".to_owned());
+                };
+                match ap.record_ship_action(params, now_ms) {
+                    Ok(status) => {
+                        self.outbox.push(json!({
+                            "type": "autopilot_update",
+                            "status": status,
+                        }));
+                        ok(status)
+                    }
+                    Err(err) => fail(err),
+                }
+            }
+            "modes.autopilot_mark_reverted" => {
+                let Some(ap) = self.autopilot.as_mut() else {
+                    return fail("This session is not an autopilot run.".to_owned());
+                };
+                match ap.mark_reverted(params, now_ms) {
+                    Ok(status) => {
+                        self.outbox.push(json!({
+                            "type": "autopilot_update",
+                            "status": status,
+                        }));
+                        ok(status)
+                    }
+                    Err(err) => fail(err),
+                }
+            }
+            "modes.autopilot_take_ship_requests" => {
+                let data = self.autopilot.as_mut().map_or_else(
+                    || json!({ "requests": [] }),
+                    |ap| ap.take_ship_requests(now_ms),
+                );
+                ok(data)
+            }
+            "modes.autopilot_cycle_amend" => {
+                let Some(ap) = self.autopilot.as_mut() else {
+                    return fail("This session is not an autopilot run.".to_owned());
+                };
+                match ap.amend_cycle(params, now_ms) {
+                    Ok(status) => {
+                        self.outbox.push(json!({
+                            "type": "autopilot_update",
+                            "status": status,
+                        }));
+                        ok(status)
+                    }
+                    Err(err) => fail(err),
+                }
+            }
+            other => Err(Fault::new(
+                "invalid_method",
+                format!("{other} is not an autopilot method."),
+            )),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn handle_set_goal(
+        &mut self,
+        parsed: &Value,
+        req_id: &str,
+        tab: &str,
+        cwd: &str,
+        seq: u64,
+        generation: u64,
+        now_ms: u64,
+        inbox: mpsc::UnboundedSender<super::lane::Msg>,
+    ) -> Result<DispatchOutcome, Fault> {
+        let action = parsed.get("action").and_then(Value::as_str);
+        let ok = |data: Value| {
+            Ok(DispatchOutcome::Immediate(json!({
+                "id": req_id,
+                "type": "response",
+                "command": "set_goal",
+                "success": true,
+                "data": data,
+            })))
+        };
+        let fail = |message: String| {
+            Ok(DispatchOutcome::Immediate(json!({
+                "id": req_id,
+                "type": "response",
+                "command": "set_goal",
+                "success": false,
+                "error": message,
+            })))
+        };
+
+        match action {
+            Some("pause") => {
+                let data = if let Some(goal) = self.goal.as_mut() {
+                    goal.status = autopilot::GoalStatus::Paused;
+                    self.outbox.push(goal.updated_frame());
+                    goal.state_json()
+                } else {
+                    json!({ "enabled": false })
+                };
+                ok(data)
+            }
+            Some("drop") => {
+                self.goal = None;
+                self.outbox.push(autopilot::dropped_goal_frame());
+                ok(json!({ "enabled": false }))
+            }
+            Some("resume") => {
+                if self.goal.is_none()
+                    && self
+                        .autopilot
+                        .as_ref()
+                        .is_some_and(autopilot::NativeAutopilot::is_parent)
+                {
+                    self.goal = Some(autopilot::NativeGoal {
+                        objective: "Autopilot: keep developing this project across all areas."
+                            .to_owned(),
+                        status: autopilot::GoalStatus::Active,
+                        token_budget: None,
+                    });
+                }
+                let Some(goal) = self.goal.as_mut() else {
+                    return fail("No goal to resume.".to_owned());
+                };
+                goal.status = autopilot::GoalStatus::Active;
+                let data = goal.state_json();
+                self.outbox.push(goal.updated_frame());
+                if let Err(err) =
+                    self.start_autopilot_cycle(tab, cwd, seq, generation, now_ms, inbox)
+                {
+                    return fail(err.message);
+                }
+                ok(data)
+            }
+            None | Some("create") => {
+                let objective = parsed
+                    .get("objective")
+                    .and_then(Value::as_str)
+                    .map(crate::fs::order::js_trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        Fault::new("invalid_params", "set_goal requires a non-empty objective.")
+                    })?
+                    .to_owned();
+                let token_budget = parsed
+                    .get("tokenBudget")
+                    .and_then(Value::as_u64)
+                    .filter(|v| *v > 0);
+                let goal = autopilot::NativeGoal {
+                    objective,
+                    status: autopilot::GoalStatus::Active,
+                    token_budget,
+                };
+                let data = goal.state_json();
+                self.outbox.push(goal.updated_frame());
+                self.goal = Some(goal);
+                if let Err(err) =
+                    self.start_autopilot_cycle(tab, cwd, seq, generation, now_ms, inbox)
+                {
+                    self.goal = None;
+                    return fail(err.message);
+                }
+                ok(data)
+            }
+            Some(other) => fail(format!("Unknown set_goal action `{other}`.")),
+        }
+    }
+
+    /// Starts the next Autopilot/Goal turn when idle and the goal is active.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn start_autopilot_cycle(
+        &mut self,
+        tab: &str,
+        cwd: &str,
+        seq: u64,
+        generation: u64,
+        now_ms: u64,
+        inbox: mpsc::UnboundedSender<super::lane::Msg>,
+    ) -> Result<bool, Fault> {
+        let Some(goal) = self.goal.as_ref() else {
+            return Ok(false);
+        };
+        if goal.status != autopilot::GoalStatus::Active
+            || self.is_streaming()
+            || self.active_turn_in_flight()
+            || self.start_in_flight
+            || self.judge.booting
+            || self.judge.admitted.is_some()
+            || !self.judge.queue.is_empty()
+        {
+            return Ok(false);
+        }
+        let objective = goal.objective.clone();
+        let prompt_text = if let Some(ap) = self.autopilot.as_mut() {
+            if !ap.is_parent() || !ap.is_running() {
+                return Ok(false);
+            }
+            ap.build_cycle_prompt(&objective)
+        } else {
+            objective
+        };
+        let prompt = json!({
+            "type": "prompt",
+            "message": prompt_text,
+        });
+        self.dispatch_request(
+            &prompt, tab, cwd, seq, generation, now_ms, inbox, &mut None, false,
+        )?;
+        Ok(true)
+    }
+
+    pub(super) fn take_autopilot_finalize(
+        &mut self,
+        reason: TurnFinishReason,
+        now_ms: u64,
+    ) -> (Option<autopilot::PendingCycleFinalize>, Option<Value>) {
+        self.autopilot
+            .as_mut()
+            .map_or((None, None), |ap| ap.take_finalize(reason, now_ms))
+    }
+
+    pub(super) fn complete_autopilot_cycle(
+        &mut self,
+        finalized: autopilot::FinalizedCycle,
+    ) -> Option<autopilot::CycleCompletion> {
+        let goal = self.goal.as_ref();
+        self.autopilot
+            .as_mut()
+            .map(|ap| ap.complete_cycle(finalized, goal))
+    }
+
     /// What a turn gets through the backend's instruction channel: a bot chat's section, the worker contract of a
     /// chat another session's agent opened, and Settings' default browser (`browser_rules.rs`). A backend without the channel (generic PTY) gets neither here: a bot chat
     /// there is refused at `prompt`, and a worker's contract goes ahead of its first prompt (`prompt_text`).
@@ -4745,6 +5245,10 @@ impl AgentBackend {
                 .as_deref()
                 .filter(|_| !self.is_omp() && super::bot_rules::takes_instructions(self.backend))
                 .map(super::browser_rules::current_section),
+            self.autopilot
+                .as_ref()
+                .filter(|_| super::bot_rules::takes_instructions(self.backend))
+                .and_then(autopilot::NativeAutopilot::standing_instructions),
         ]
         .into_iter()
         .flatten()
@@ -4783,6 +5287,10 @@ impl AgentBackend {
         self.cancel_title();
         self.title_epoch += 1;
         self.turn_observer = TurnObserver::default();
+        self.autopilot = None;
+        self.goal = None;
+        self.session_tokens = 0;
+        self.session_cost_usd = 0.0;
         Ok(())
     }
 

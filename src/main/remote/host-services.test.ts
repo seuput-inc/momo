@@ -4931,6 +4931,38 @@ describe("LocalHostServices", () => {
 		expect(await list()).toEqual([{ path: child, openedBySession: "/s/new-opener.jsonl", heldOnHost: true }]);
 	});
 
+	it("decorates non-OMP journal and unsaved live rows with their opener via viewPath or liveRef (#90)", async () => {
+		const openers = new Map<string, string>([["agy-worker-1", "agy-momo-home"]]);
+		const { services, local } = setup(60_000, {
+			sessionIndex: {
+				list: async () => [
+					{
+						path: "momo-journal:antigravity:j1",
+						viewPath: "agy-worker-1",
+						liveRef: "momo-live:w1",
+						ownerTabId: "tab-w1",
+						heldOnHost: true,
+					},
+					{
+						path: "momo-live:w2",
+						liveRef: "momo-live:w2",
+						ownerTabId: "tab-w2",
+						heldOnHost: true,
+						openedBySession: "agy-momo-home",
+					},
+				],
+			} as unknown as HostServicesDeps["sessionIndex"],
+			sessionOpeners: () => openers,
+		});
+		local.owned.set("agy-worker-1", { tabId: "tab-w1", winId: 1 });
+		const x = new FakeConnection(peer("device-x"));
+		const rows = (await services.call(x.peer, "sessions.list", { scope: "global" }, x)) as SessionInfo[];
+		expect(rows.map(r => [r.path, r.openedBySession, r.heldOnHost])).toEqual([
+			["momo-journal:antigravity:j1", "agy-momo-home", true],
+			["momo-live:w2", "agy-momo-home", true],
+		]);
+	});
+
 	it("tells a device which listed sessions a tab here holds, so it keeps their rows as this computer's sidebar does", async () => {
 		const row = (path: string) => ({ path, id: path, title: path, cwd: workDir, firstMessage: "" });
 		const { services, local } = setup(60_000, {

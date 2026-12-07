@@ -1364,6 +1364,7 @@ function SessionTranscript() {
 												<>
 													<MessageBubble
 														clockRepeats={repeatedClocks.has(row)}
+														actionsFollowed={item.index < rows.length - 1}
 														latestResponse={row === latestResponse}
 														message={row.message}
 														reaction={row.reaction}

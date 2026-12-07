@@ -18,10 +18,11 @@
 
 pub mod audit;
 pub mod branches;
-mod coordinator;
+pub(crate) mod coordinator;
 mod cycle;
+pub mod guard;
 pub mod land_check;
-mod release;
+pub(crate) mod release;
 mod run;
 pub mod ship;
 mod start;

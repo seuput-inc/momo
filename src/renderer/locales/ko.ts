@@ -1091,6 +1091,8 @@ export const ko: Record<string, string> = {
 	"autopilot.sheet.worktreeNote": "커밋하지 않은 변경은 포함되지 않아요.",
 	"autopilot.sheet.start": "오토파일럿 시작",
 	"autopilot.sheet.blocked.notRepo": "이 폴더는 git 저장소가 아니에요.",
+	"autopilot.sheet.blocked.unsupportedBackend":
+		"오토파일럿은 OMP, Claude Code, Codex CLI, Antigravity CLI 또는 Direct API 백엔드에서만 시작할 수 있어요.",
 	"input.runSettings.title": "실행 설정",
 	"input.runSettings.thinking": "사고 수준",
 	"input.runSettings.approval": "도구 승인",
@@ -2048,7 +2050,7 @@ export const ko: Record<string, string> = {
 	"image.actualSize": "원래 크기로 보기",
 	"image.previous": "이전 이미지",
 	"image.next": "다음 이미지",
-	"image.position": "{total}개 중 {index}번째",
+	"image.position": "{index} / {total}",
 	"image.step": "{total}개 중 {index}번째 이미지: {name}",
 	"image.openDefault": "기본 앱으로 열기",
 	"link.openFailed": "링크를 열지 못했어요",
