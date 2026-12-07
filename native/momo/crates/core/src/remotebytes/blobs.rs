@@ -8,17 +8,13 @@
 //! are checked against their address before they are kept or shown, so a host can never put another picture under
 //! a reference. Files: `<64 hex>`, the picture's bytes. Concurrent reads of one blob share one request.
 
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use base64::Engine;
-use serde::Deserialize;
-use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
+use super::blocking;
 use super::folder::{self, Folder};
-use super::{ask, blocking};
-use crate::server::{Call, Events, Fault, Reply, Scope};
 
 const BLOB_REF_PREFIX: &str = "blob:sha256:";
 
@@ -132,14 +128,16 @@ impl Drop for Loading<'_> {
 }
 
 /// `load`, shared by every read of the same reference at the same time.
-async fn shared(
+async fn shared<F, R>(
     folder: &Arc<Folder>,
     reference: String,
     limit: u64,
-    events: &Events,
-    scope: &Scope,
-    asker: u64,
-) -> Option<String> {
+    fetch: F,
+) -> Option<String>
+where
+    F: FnOnce(String) -> R,
+    R: Future<Output = Option<String>>,
+{
     let waiting = {
         let mut loading = folder.loading.lock().unwrap_or_else(|p| p.into_inner());
         match loading.get_mut(&reference) {
@@ -162,35 +160,28 @@ async fn shared(
         reference: &reference,
         data: None,
     };
-    loading.data = load(folder, &reference, limit, true, || async {
-        let mut data = Map::new();
-        data.insert("ref".into(), Value::String(reference.clone()));
-        let answer = ask(events, Some(scope), asker, "blob", data).await.ok()?;
-        serde_json::from_str::<Option<String>>(answer.get())
-            .ok()
-            .flatten()
-    })
-    .await;
+    let asked = reference.clone();
+    loading.data = load(folder, &reference, limit, true, || fetch(asked)).await;
     loading.data.clone()
 }
 
-#[derive(Deserialize)]
-struct ResolveParams {
-    dir: PathBuf,
+/// Each reference's base64 bytes (in the order of `refs`), from the folder in `dir`, else from the host through
+/// `fetch` (each blob once, however many reads ask at the same time); None where the host has none or sent others.
+pub(crate) async fn resolve_refs<F, R>(
+    dir: &std::path::Path,
     limit: u64,
     refs: Vec<String>,
-    asker: u64,
-}
-
-/// `remotebytes.resolveBlobs {dir, limit, refs, asker}` → each reference's base64 bytes, or null where the host has
-/// none or sent other bytes (in the order of `refs`).
-pub async fn resolve(call: Call) -> Result<Reply, Fault> {
-    let params: ResolveParams = call.params()?;
-    let folder = folder::folder(&params.dir);
+    fetch: F,
+) -> Vec<Option<String>>
+where
+    F: Fn(String) -> R + Clone,
+    R: Future<Output = Option<String>>,
+{
+    let folder = folder::folder(dir);
     // The folder first, every reference in one read, so the host is asked for what it lacks in the order of `refs`, as
     // the TypeScript asked it: each `shared` below sends its ask on its first poll, and `join_all` polls in order.
     let reading = folder.clone();
-    let wanted = params.refs.clone();
+    let wanted = refs.clone();
     let on_disk: Vec<Option<String>> = blocking(move || {
         wanted
             .iter()
@@ -204,24 +195,17 @@ pub async fn resolve(call: Call) -> Result<Reply, Fault> {
             })
             .collect()
     })
-    .await?;
-    let reads = params
-        .refs
-        .into_iter()
-        .zip(on_disk)
-        .map(|(reference, on_disk)| {
-            let folder = &folder;
-            let events = &call.events;
-            let scope = &call.scope;
-            async move {
-                match on_disk {
-                    Some(data) => Some(data),
-                    None => {
-                        shared(folder, reference, params.limit, events, scope, params.asker).await
-                    }
-                }
+    .await
+    .unwrap_or_else(|_| vec![None; refs.len()]);
+    let reads = refs.into_iter().zip(on_disk).map(|(reference, on_disk)| {
+        let folder = &folder;
+        let fetch = fetch.clone();
+        async move {
+            match on_disk {
+                Some(data) => Some(data),
+                None => shared(folder, reference, limit, fetch).await,
             }
-        });
-    let found = futures_util::future::join_all(reads).await;
-    Reply::json(&found)
+        }
+    });
+    futures_util::future::join_all(reads).await
 }

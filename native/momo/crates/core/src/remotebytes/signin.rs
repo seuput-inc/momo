@@ -1,11 +1,10 @@
-//! A paired host's browser sign-in, finished in THIS computer's browser (was `src/main/remote/sign-in-relay.ts`'s
-//! listener; main's `startSignInRelay` reads the authorization URL and answers the forwards). Stock's flow runs on the
-//! host, so the authorization URL's `redirect_uri` is the host's loopback callback, and the provider sends this
-//! computer's browser to this computer's loopback. While the host's `login` runs, this computer listens on that port
-//! on its own loopback, hands the browser's callback to main (`signIn` ask; main sends it over the link as
-//! `host.signIn.callback`) and gives the browser the page the host's omp answered.
-//! On the host, `signInReplay` sends that query only to stock's advertised loopback callback. Main keeps the tab's
-//! one-use path and state checks.
+//! A paired host's browser sign-in, finished in THIS computer's browser (was `src/main/remote/sign-in-relay.ts`; R-D
+//! moved its owner, the device's tab, into the core). Stock's flow runs on the host, so the authorization URL's
+//! `redirect_uri` is the host's loopback callback, and the provider sends this computer's browser to this computer's
+//! loopback. While the host's `login` runs, this computer listens on that port on its own loopback, hands the
+//! browser's callback to the tab (which sends it over the link as `host.signIn.callback`) and gives the browser the
+//! page the host's omp answered.
+//! On the host, `signInReplay` sends that query only to stock's advertised loopback callback.
 //!
 //! Guards: loopback only (both families for `localhost`, as stock binds them), the callback's exact path, the flow's
 //! `state`, a loopback Host header (no DNS rebinding), one use, and an end with the sign-in, at Cancel or after
@@ -24,12 +23,11 @@ use hyper::service::service_fn;
 use hyper::{Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
 use serde::Deserialize;
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
 
-use super::ask;
-use crate::server::{Call, Events, Fault, PushCall, Reply};
+use crate::server::{Call, Fault, Reply};
 
 const PAGE_UNITS: usize = 64 * 1024;
 
@@ -175,12 +173,23 @@ pub(super) async fn cancel(call: Call) -> Result<Reply, Fault> {
     Reply::json(&())
 }
 
+/// Who the relay hands a callback to and tells its end: a device's tab in the core (R-D), which forwards over its own
+/// link.
+struct Teller {
+    forward: Forward,
+    ended: Arc<dyn Fn() + Send + Sync>,
+}
+
+/// Hands the browser's callback (path, query without `?`) to the host: answers `{page}` or `{failure: {title, message}}`.
+pub(crate) type Forward =
+    Arc<dyn Fn(String, String) -> futures_util::future::BoxFuture<'static, Value> + Send + Sync>;
+
 struct Relay {
     id: u64,
     path: String,
     state: String,
     loopback_hosts: Vec<String>,
-    events: Events,
+    teller: Teller,
     closed: watch::Sender<bool>,
     busy: Mutex<bool>,
     /// What still holds a listener of the relay: its start while it binds, and each accept task. The end is told only
@@ -230,8 +239,7 @@ impl Relay {
     }
 
     fn ended(&self) {
-        self.events
-            .send("remotebytes.signInEnded", &json!({"relay": self.id}));
+        (self.teller.ended)();
     }
 }
 
@@ -266,16 +274,92 @@ struct StartParams {
     timeout_ms: u64,
 }
 
-/// `remotebytes.signInStart` → `{listening: true}`, or `{listening: false, port}` when this computer already uses
-/// the port (then nothing listens), or `{closed: true}` when it was closed meanwhile.
-pub async fn start(call: Call) -> Result<Reply, Fault> {
-    let params: StartParams = call.params()?;
+/// The stand-ins' numbers.
+static CORE_RELAYS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1 << 52);
+
+/// What a device's tab in the core needs of a sign-in's loopback callback (`loopbackCallback`, sign-in-callback.ts).
+pub(crate) struct Callback {
+    pub port: u16,
+    pub path: String,
+    pub state: String,
+    pub hosts: Vec<String>,
+}
+
+/// The loopback callback stock's authorization URL names: `http://localhost|127.0.0.1|[::1]:<port><path>` with the
+/// flow's `state`; None for any other (no stand-in then).
+pub(crate) fn loopback_callback(authorization_url: &str) -> Option<Callback> {
+    let authorize = url::Url::parse(authorization_url).ok()?;
+    let redirect = authorize
+        .query_pairs()
+        .find(|(name, _)| name == "redirect_uri")
+        .map(|(_, value)| value.into_owned())?;
+    let state = authorize
+        .query_pairs()
+        .find(|(name, _)| name == "state")
+        .map(|(_, value)| value.into_owned())
+        .filter(|state| !state.is_empty())?;
+    let url = url::Url::parse(&redirect).ok()?;
+    let host = url.host_str()?;
+    if url.scheme() != "http" || !LOOPBACK_HOSTS.contains(&host) {
+        return None;
+    }
+    let port = url.port()?;
+    let hosts = match host {
+        "localhost" => vec!["127.0.0.1".into(), "::1".into()],
+        "[::1]" => vec!["::1".into()],
+        other => vec![other.to_owned()],
+    };
+    Some(Callback {
+        port,
+        path: url.path().to_owned(),
+        state,
+        hosts,
+    })
+}
+
+/// The callback hosts stock serves (`LOOPBACK_HOSTS`, sign-in-callback.ts).
+pub(crate) const LOOPBACK_HOSTS: [&str; 3] = ["localhost", "127.0.0.1", "[::1]"];
+
+/// Starts a stand-in a device's tab in the core runs: its number, and the start's answer (`{listening}`, or
+/// `{listening: false, port}`, or `{closed: true}`). `ended` is told once nothing listens any more.
+pub(crate) fn start_in_core(
+    callback: Callback,
+    port: Option<u16>,
+    timeout_ms: u64,
+    forward: Forward,
+    ended: Arc<dyn Fn() + Send + Sync>,
+) -> (u64, futures_util::future::BoxFuture<'static, Value>) {
+    let id = CORE_RELAYS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let params = StartParams {
+        relay: id,
+        port: port.unwrap_or(callback.port),
+        path: callback.path,
+        state: callback.state,
+        hosts: callback.hosts,
+        loopback_hosts: LOOPBACK_HOSTS
+            .iter()
+            .map(|host| (*host).to_owned())
+            .collect(),
+        timeout_ms,
+    };
+    (id, Box::pin(run(params, Teller { forward, ended })))
+}
+
+/// Ends the stand-in `id` a device's tab in the core started.
+pub(crate) fn close_relay(id: u64) {
+    let relay = relays().get(&id).cloned();
+    if let Some(relay) = relay {
+        relay.close();
+    }
+}
+
+async fn run(params: StartParams, teller: Teller) -> Value {
     let relay = Arc::new(Relay {
         id: params.relay,
         path: params.path,
         state: params.state,
         loopback_hosts: params.loopback_hosts,
-        events: call.events.clone(),
+        teller,
         closed: watch::channel(false).0,
         busy: Mutex::new(false),
         holders: Mutex::new(0),
@@ -295,7 +379,7 @@ pub async fn start(call: Call) -> Result<Reply, Fault> {
     for (index, host) in params.hosts.iter().enumerate() {
         let bound = TcpListener::bind((host.as_str(), params.port)).await;
         if relay.is_closed() {
-            return Reply::json(&json!({"closed": true}));
+            return json!({"closed": true});
         }
         match bound {
             Ok(listener) => listeners.push(listener),
@@ -303,7 +387,7 @@ pub async fn start(call: Call) -> Result<Reply, Fault> {
             Err(error) if index > 0 && error.kind() != std::io::ErrorKind::AddrInUse => {}
             Err(_) => {
                 relay.close();
-                return Reply::json(&json!({"listening": false, "port": params.port}));
+                return json!({"listening": false, "port": params.port});
             }
         }
     }
@@ -311,21 +395,7 @@ pub async fn start(call: Call) -> Result<Reply, Fault> {
         tokio::spawn(accept(Hold::new(&relay), listener));
     }
     drop(hold);
-    Reply::json(&json!({"listening": true}))
-}
-
-/// `remotebytes.signInClose {relay}`: the sign-in ended or a newer page replaced it.
-pub fn close(push: PushCall) {
-    let Ok(params) = serde_json::from_str::<Map<String, Value>>(push.params.get()) else {
-        return;
-    };
-    let relay = params
-        .get("relay")
-        .and_then(Value::as_u64)
-        .and_then(|id| relays().get(&id).cloned());
-    if let Some(relay) = relay {
-        relay.close();
-    }
+    json!({"listening": true})
 }
 
 /// Resolves once the relay closed (the guard `wait_for` gives is no `Send`, so it never crosses an await).
@@ -457,7 +527,7 @@ struct Words {
 struct Forwarded {
     page: Option<Page>,
     failure: Option<Words>,
-    /// Main closed the stand-in before its close reached here: nothing was forwarded.
+    /// The tab closed the stand-in before its close reached here: nothing was forwarded.
     #[serde(default)]
     closed: bool,
 }
@@ -484,20 +554,17 @@ async fn handle(relay: &Relay, request: Request<Incoming>) -> Response<Full<Byte
         }
         *busy = true;
     }
-    let mut data = Map::new();
-    data.insert("path".into(), callback.path.into());
-    data.insert("query".into(), callback.query.into());
-    let forwarded = ask(&relay.events, None, relay.id, "signIn", data)
-        .await
-        .ok()
-        .and_then(|answer| serde_json::from_str::<Forwarded>(answer.get()).ok());
+    let forwarded = serde_json::from_value::<Forwarded>(
+        (relay.teller.forward)(callback.path, callback.query).await,
+    )
+    .ok();
     match forwarded {
         Some(Forwarded { closed: true, .. }) => {
             relay.close();
             answer(409, Some("text/plain; charset=utf-8"), String::new())
         }
-        // The relay ended between the check above and the ask: main released its asker on the end, so the ask reached
-        // nobody and nothing was forwarded. The same answer as a relay closed before the callback came.
+        // The relay ended between the check above and the forward: the tab drops a forward of an ended stand-in, so
+        // nothing was forwarded. The same answer as a relay closed before the callback came.
         None if relay.is_closed() => answer(409, Some("text/plain; charset=utf-8"), String::new()),
         Some(Forwarded {
             page: Some(page), ..

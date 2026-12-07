@@ -14,6 +14,7 @@ pub mod client;
 pub(crate) mod gate;
 mod order;
 pub mod tab;
+pub(crate) mod tabs;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -190,6 +191,11 @@ static LISTENS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// Client `id` (`remote.client.open`'s number), while it is open.
+pub(crate) fn client_of(id: u64) -> Option<Arc<Client>> {
+    locked(&CLIENTS).get(&id).cloned()
 }
 
 pub(crate) fn instance(id: u64) -> Option<Arc<Devices>> {
@@ -1586,6 +1592,7 @@ async fn connect_first(call: Call) -> Result<Reply, Fault> {
 }
 
 pub fn register(registry: &mut Registry) {
+    tabs::register(registry);
     registry.add("remote.devices.open", |call| Box::pin(open(call)));
     registry.add("remote.devices.editOrder", |call| {
         Box::pin(edit_order(call))

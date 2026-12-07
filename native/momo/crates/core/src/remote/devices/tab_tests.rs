@@ -249,6 +249,8 @@ fn options() -> TabOptions {
         keep_on_host: Arc::new(|| false),
         max_command_timeout_ms: 600_000,
         known_codes: Arc::new(known),
+        bytes: None,
+        sign_in: None,
     }
 }
 
@@ -762,7 +764,7 @@ async fn resets_the_old_omp_before_reporting_its_replacement() {
         let mut seen = Vec::new();
         for out in r.out.outs() {
             match out {
-                Out::Status { payload, turn } => {
+                Out::Status { payload, turn, .. } => {
                     seen.push(json!([payload["status"], turn != Turn::Absent]))
                 }
                 Out::Event { name, arg } if name == "hostRun" => seen.push(arg),
