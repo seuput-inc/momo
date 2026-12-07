@@ -162,16 +162,11 @@ async function post(item: ItemTarget, entry: PendingComment): Promise<void> {
 	const device = item.device ?? null;
 	let replaced = false;
 	try {
-		const state =
-			entry.question === undefined
-				? await useBotsStore.getState().command({
-						action: "item",
-						device,
-						id: item.id,
-						comment: entry.text,
-						requestId: entry.requestId,
-					})
-				: await postItemAnswer(item, entry.question, entry.text, entry.requestId);
+		const state = await (entry.question === undefined
+			? useBotsStore
+					.getState()
+					.command({ action: "item", device, id: item.id, comment: entry.text, requestId: entry.requestId })
+			: postItemAnswer(item, entry.question, entry.text, entry.requestId));
 		replaced = state.refused === "question_changed";
 	} catch (error) {
 		const receipt = await queryItems(device, {
@@ -262,15 +257,17 @@ function batchTitle({ device, ids, change }: Batch): string {
 		.join(" · ");
 }
 
+/** The Retry notice still shown for the batch `id`. */
+const retryNotice = (id: string) =>
+	useToastStore.getState().toasts.find(entry => entry.action?.key === BATCH_KEY + id && !entry.exitingAt);
+
 function dismissRetry(id: string): void {
-	const notice = useToastStore
-		.getState()
-		.toasts.find(entry => entry.action?.key === BATCH_KEY + id && !entry.exitingAt);
+	const notice = retryNotice(id);
 	if (notice) useToastStore.getState().dismiss(notice.id);
 }
 
 function offerRetry(id: string, raw: string, batch: Batch, error?: unknown): void {
-	if (useToastStore.getState().toasts.some(entry => entry.action?.key === BATCH_KEY + id && !entry.exitingAt)) return;
+	if (retryNotice(id)) return;
 	const key = BATCH_KEY + id;
 	toast({
 		variant: "warning",

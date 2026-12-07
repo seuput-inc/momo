@@ -13,6 +13,8 @@ import { ITEM_WAIT_MAX, type Item } from "../../../../shared/bots";
 import { uiLocale } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
 import { Button, Input, ListRow, Modal, Select } from "../../common";
+import { FormDialog } from "../bot-form";
+import { RowIcon } from "../bot-kit";
 import { SNOOZE_MAX_MS, type SnoozePreset, snoozeAt, snoozePresets, snoozeSlots, snoozeTimeFormat } from "./item-model";
 
 /** A wake time as rows and menus say it: "6:00 PM", "Thu 9:00 AM" or "Nov 30, 9:00 AM". */
@@ -35,50 +37,31 @@ export function WaitDialog({
 	onClose: () => void;
 }) {
 	const t = useT();
-	const formId = useId();
 	const [only] = items;
 	const [text, setText] = useState(items.length === 1 && only?.status === "waiting" ? (only.wait?.text ?? "") : "");
-	const submit = () => {
-		if (text.trim()) onDone(text.trim());
-	};
 	return (
-		<Modal
-			footer={
-				<>
-					<Button onClick={onClose} type="button" variant="ghost">
-						{t("common.cancel")}
-					</Button>
-					<Button disabled={!text.trim()} form={formId} type="submit" variant="primary">
-						{t("bots.items.wait.confirm")}
-					</Button>
-				</>
-			}
+		<FormDialog
+			className=""
+			disabled={!text.trim()}
+			formProps={{ "data-bot-item-wait-dialog": true }}
 			onClose={onClose}
-			open
+			onSubmit={() => text.trim() && onDone(text.trim())}
 			size="sm"
+			submitLabel={t("bots.items.wait.confirm")}
 			title={
 				items.length === 1 && only
 					? t("bots.items.wait.titleOne", { title: only.title })
 					: t("bots.items.wait.titleMany", { count: items.length })
 			}
 		>
-			<form
-				data-bot-item-wait-dialog
-				id={formId}
-				onSubmit={event => {
-					event.preventDefault();
-					submit();
-				}}
-			>
-				<Input
-					aria-label={t("bots.items.wait.placeholder")}
-					maxLength={ITEM_WAIT_MAX}
-					onChange={event => setText(event.target.value)}
-					placeholder={t("bots.items.wait.placeholder")}
-					value={text}
-				/>
-			</form>
-		</Modal>
+			<Input
+				aria-label={t("bots.items.wait.placeholder")}
+				maxLength={ITEM_WAIT_MAX}
+				onChange={event => setText(event.target.value)}
+				placeholder={t("bots.items.wait.placeholder")}
+				value={text}
+			/>
+		</FormDialog>
 	);
 }
 
@@ -169,7 +152,7 @@ export function SnoozeDialog({ onSnooze, onClose }: { onSnooze: (until: number) 
 						/>
 					))}
 					<ListRow
-						leading={<CalendarDays aria-hidden className="size-(--sc-icon-md) text-(--sc-text-muted)" />}
+						leading={<RowIcon icon={CalendarDays} />}
 						onClick={() => setPicking(true)}
 						size="sm"
 						title={t("bots.items.snooze.pickCustom")}
