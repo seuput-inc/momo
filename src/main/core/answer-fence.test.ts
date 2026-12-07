@@ -7,7 +7,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { answerAsks } from "../ai-memory/core-asks";
 import { servePull } from "../ai-memory/sync";
-import { registerAsker } from "../remote/bytes-asks";
 import { MobileWebService } from "../tailscale/service";
 
 type Listener = (data: unknown, bin: Uint8Array | null, generation: number) => void;
@@ -53,27 +52,6 @@ beforeEach(() => {
 });
 
 describe("an answer to the core's question", () => {
-	it("goes to the core that asked: remote bytes", async () => {
-		const asker = registerAsker(async question => ({ echoed: question.kind }));
-		ask("remotebytes.ask", { call: 4, asker: asker.id, kind: "page" }, 7);
-		await vi.waitFor(() => expect(answerTo("remotebytes.answer")).toBeDefined());
-		expect(answerTo("remotebytes.answer")).toEqual({
-			method: "remotebytes.answer",
-			params: { call: 4, result: { echoed: "page" } },
-			options: { generation: 7 },
-		});
-		asker.release();
-	});
-
-	it("goes to the core that asked: a refused remote bytes question", async () => {
-		ask("remotebytes.ask", { call: 5, asker: 999, kind: "page" }, 3);
-		await vi.waitFor(() => expect(answerTo("remotebytes.answer")).toBeDefined());
-		expect(answerTo("remotebytes.answer")).toMatchObject({
-			params: { call: 5, failed: true },
-			options: { generation: 3 },
-		});
-	});
-
 	it("goes to the core that asked: memory sync", async () => {
 		await servePull({ server: () => null, selfId: () => "me" } as never, "peer", {} as never);
 		fake.calls.length = 0;

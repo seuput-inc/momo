@@ -2408,7 +2408,7 @@ export class SidecarManager extends EventEmitter {
 	/**
 	 * Frames omp sent before a response went out first: it can be a snapshot (`get_state`, a transcript page, a
 	 * subagent's messages) that already holds them. The core's batch closed before the answer; `beforeResponse` tells
-	 * the listeners of a tab without a lane (`RemoteSidecar` emits it too).
+	 * the listeners of a tab without a lane (`CoreRemoteTab` emits it too).
 	 */
 	#flushBeforeResponse(): void {
 		this.emit("beforeResponse");

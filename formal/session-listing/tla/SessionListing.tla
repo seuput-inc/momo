@@ -435,10 +435,11 @@ HostEvent(d, i) ==
 \* after that loop: the reply's frame resolves the read's promise (HostReplyArrive), the frames behind it in that chunk
 \* run (HostEvent: a delta of the held version applies), and only then the read continues (HostReplyResume). The model lets any
 \* number of events run between the two (a superset of the frames of one drain).
-\* @code native/momo/crates/core/src/remote/link.rs:503-561 drain: the core opens a link's frames in order and hands each to main as one event, through the one writer
+\* @code native/momo/crates/core/src/remote/link.rs:526-588 drain: the core opens a link's frames in order and hands each to main as one event, through the one writer (a frame the router takes is not handed on)
 \* @code src/main/core/process.ts:179-216 FrameReader.push delivers every frame of a chunk before any promise continues.
 \* @code src/main/remote/wire.ts:161-166 Link.deliver: a link's message reaches its listener in the same synchronous call
-\* @code src/main/remote/client.ts:443-460 #onMessage resolves the pending sessions.list request or dispatches an event.
+\* @code native/momo/crates/core/src/remote/devices/client.rs:938-986 Client::route: the reply's res answers main's call inside the drain (remote.client.answer on the same writer), before the frames behind it
+\* @code src/main/remote/client.ts:412-420 answered resolves the pending sessions.list request; #onMessage dispatches each event.
 HostReplyArrive(d, i) ==
     /\ ~Busy
     /\ RepOk(lk[d], i, LinkMode) /\ lk[d][i].kind = "reply" /\ rp[d] = NoMsg /\ Len(ip[d]) + 3 <= MaxCh
@@ -475,8 +476,8 @@ HostReplyResume(d) ==
 \* ===== the link =====
 
 \* The connection drops: what was in flight is lost, a read of the host fails (and so does the window's ask).
-\* @code src/main/remote/client.ts:414-420 A close or offline state drops the link.
-\* @code src/main/remote/client.ts:428-435 #dropLink rejects each pending request.
+\* @code src/main/remote/client.ts:441-456 told: an offline state drops the link.
+\* @code native/momo/crates/core/src/remote/devices/client.rs:631-661 Client::dropped: offline is told, then each of main's pending requests fails remote_offline (remote.client.answer).
 \* @code src/main/remote/devices.ts:979-994 The state handler returns when the link is not online.
 \* @code src/main/remote/host-session-list.ts:87-115 #read throws; its finally still runs
 LinkDrop(d) ==

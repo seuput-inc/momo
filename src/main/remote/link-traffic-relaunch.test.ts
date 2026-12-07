@@ -24,8 +24,8 @@ import type { AgentMessage, RpcCommand, RpcResponse } from "../../shared/rpc-typ
 import { SidecarManager } from "../sidecar";
 import { RM_TEMP, writeFakeOmp } from "../test-fake-omp";
 import { testOmpAccount } from "../test-omp-account";
+import type { CoreRemoteTab } from "./core-remote-tab";
 import { closeSessions, onHostLinkTraffic, openSession } from "./link-traffic-test-rig";
-import type { RemoteSidecar } from "./remote-sidecar";
 import type { Computer } from "./test-devices";
 
 /** The core starts an omp tab only for a registered account. */
@@ -185,7 +185,7 @@ interface Tab {
 const marks = new Map<string, string>();
 const settled = (id: string) => marks.get(id) ?? `completed:${id}`;
 
-function tabOf(sidecar: RemoteSidecar, workDir: string): Tab {
+function tabOf(sidecar: CoreRemoteTab, workDir: string): Tab {
 	const send: Send = command => {
 		const client = sidecar.rpcClient;
 		if (!client) throw new Error("the device's tab has no client");
@@ -233,7 +233,7 @@ async function hours() {
 	}
 	for (const [index, dir] of workDirs.entries()) await writeWork(dir, index + 1);
 	let device = first.device;
-	const sidecars: RemoteSidecar[] = [first.sidecar];
+	const sidecars: CoreRemoteTab[] = [first.sidecar];
 	for (const [index, dir] of workDirs.entries()) {
 		if (index === 0) continue;
 		const started = startSidecar(device, first.hostId, `t${index + 1}`, dir);
@@ -273,7 +273,7 @@ async function hours() {
 		}
 	});
 	await phase("window reload", async () => {
-		tabs = tabs.map(tab => tabOf(sidecars[tabs.indexOf(tab)] as RemoteSidecar, tab.workDir));
+		tabs = tabs.map(tab => tabOf(sidecars[tabs.indexOf(tab)] as CoreRemoteTab, tab.workDir));
 		for (const tab of tabs) await hydrate(tab, true);
 	});
 	await phase("one session works on", async () => {

@@ -169,9 +169,7 @@ runs:
         src/main/web/blocks-store.test.ts
         src/main/web/serve-secret.test.ts
         src/main/web/web-stores-client.test.ts
-        src/main/remote/transcript-cache.test.ts
-        src/main/remote/image-blob-cache.test.ts
-        src/main/remote/sign-in-relay.test.ts
+        src/main/remote/link-traffic-transcripts.test.ts
         src/main/sign-in-callback.test.ts
         src/main/remote/link-traffic-images.test.ts
         src/main/remote/link-events-core.test.ts

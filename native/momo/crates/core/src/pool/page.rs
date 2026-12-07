@@ -276,29 +276,7 @@ fn emit_batch(lane: &str, batch: Vec<Value>) {
         .as_ref()
         .is_none_or(|(ctx, tab)| ctx.with(|pool| pool.entry(tab).is_some_and(main_reads_whole)));
     let (out, cmd, events) = with_stream(lane, |stream| {
-        let mut missed = false;
-        let mut out = Vec::with_capacity(batch.len());
-        for event in &batch {
-            match event["type"].as_str() {
-                Some("message_update" | "tool_execution_update") if !full => missed = true,
-                Some("message_update") => out.push(
-                    stream
-                        .main
-                        .slim(std::slice::from_ref(event))
-                        .first()
-                        .cloned()
-                        .unwrap_or_else(|| event.clone()),
-                ),
-                Some("message_end" | "agent_end") => {
-                    stream.main.reset();
-                    out.push(event.clone());
-                }
-                _ => out.push(event.clone()),
-            }
-        }
-        if missed {
-            stream.main.reset();
-        }
+        let out = main_copy(full, &mut stream.main, &batch);
         let cmd = stream.cmd.take().unwrap_or(Value::Null);
         (out, cmd, stream.events.clone())
     });
@@ -318,8 +296,35 @@ fn emit_batch(lane: &str, batch: Vec<Value>) {
     events.send_bin("sidecar.events", &data, text);
 }
 
+/// What main reads of a batch (`full`: the whole stream, else no `message_update` or `tool_execution_update`): a
+/// `message_update` slimmed by `main`, which starts over whenever main missed an update.
+pub(crate) fn main_copy(full: bool, main: &mut Slimmer, batch: &[Value]) -> Vec<Value> {
+    let mut missed = false;
+    let mut out = Vec::with_capacity(batch.len());
+    for event in batch {
+        match event["type"].as_str() {
+            Some("message_update" | "tool_execution_update") if !full => missed = true,
+            Some("message_update") => out.push(
+                main.slim(std::slice::from_ref(event))
+                    .first()
+                    .cloned()
+                    .unwrap_or_else(|| event.clone()),
+            ),
+            Some("message_end" | "agent_end") => {
+                main.reset();
+                out.push(event.clone());
+            }
+            _ => out.push(event.clone()),
+        }
+    }
+    if missed {
+        main.reset();
+    }
+    out
+}
+
 /// Main reads the whole stream of a tab a paired device views (its link's encoder) or that it asked it of.
-fn main_reads_whole(entry: &super::state::Entry) -> bool {
+pub(super) fn main_reads_whole(entry: &super::state::Entry) -> bool {
     entry.page.main_full || !entry.device_views.is_empty()
 }
 
