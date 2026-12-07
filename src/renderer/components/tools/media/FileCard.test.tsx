@@ -29,6 +29,7 @@ Object.assign(globalThis as Record<string, unknown>, {
 
 const files: Record<string, { stat: IpcFsStatResult; content?: string }> = {
 	"data/rows.csv": { stat: { ok: true, mtimeMs: 1, size: 2_048 }, content: "name,qty\nbolt,3\nnut,9\n" },
+	"data/very-long-measurement-sheet.csv": { stat: { ok: true, mtimeMs: 1, size: 128 } },
 	"notes.md": { stat: { ok: true, mtimeMs: 1, size: 40 }, content: "# Notes\nline two\nline three\n" },
 	"dist/app.zip": { stat: { ok: true, mtimeMs: 1, size: 1_024 } },
 	"/tmp/board.html": {
@@ -66,7 +67,7 @@ Object.assign(window, {
 
 // After the linkedom globals above: react-dom and the components read `document`/`window` when they load.
 const { createRoot } = await import("react-dom/client");
-const { FileCard } = await import("./FileCard");
+const { FileCard, splitFileName } = await import("./FileCard");
 const { DraftFileCards } = await import("../../layout/composer/DraftFileCards");
 
 let container: InstanceType<typeof HTMLElement>;
@@ -178,6 +179,27 @@ describe("FileCard", () => {
 		expect(revealPath).not.toHaveBeenCalled();
 		await click("button[aria-label='More for app.zip']");
 		expect(menuLabels()).toEqual(["Preview", "Save to this computer", "Copy path"]);
+	});
+
+	it("collapses a file whose preview fails into a compact inline chip preserving its extension", async () => {
+		read.mockResolvedValueOnce({ ok: false, content: "", truncated: false, binary: false, size: 0 });
+		await render(<FileCard path="data/very-long-measurement-sheet.csv" />);
+		const card = container.querySelector("[data-file-card]");
+		expect(card?.getAttribute("data-shape")).toBe("row");
+		expect(card?.querySelector(".omp-file-card-view")).toBeNull();
+		expect(card?.querySelector(".omp-file-card-name-stem")?.textContent).toBe("very-long-measurement-sheet");
+		expect(card?.querySelector(".omp-file-card-name-ext")?.textContent).toBe(".csv");
+		expect(card?.querySelector("[data-file-card-meta]")?.classList.contains("sr-only")).toBe(true);
+		const iconButtons = [...(card?.querySelectorAll("[data-icon-button]") ?? [])];
+		expect(iconButtons.length).toBeGreaterThan(0);
+		for (const btn of iconButtons) expect(btn.getAttribute("data-icon-size")).toBe("inline");
+	});
+
+	it("splits filenames so extensions stay intact under truncation", () => {
+		expect(splitFileName("report-v3.pdf")).toEqual(["report-v3", ".pdf"]);
+		expect(splitFileName("Component.test.tsx")).toEqual(["Component.test", ".tsx"]);
+		expect(splitFileName("Makefile")).toEqual(["Makefile", ""]);
+		expect(splitFileName(".gitignore")).toEqual([".gitignore", ""]);
 	});
 });
 
