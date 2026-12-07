@@ -146,7 +146,7 @@ import { createCliToolsFixture } from "./fixture-cli-tools";
 import { JOB_TREE_SUBAGENTS, jobTreeRows } from "./fixture-jobs";
 import { MCP_SERVERS } from "./fixture-mcp";
 import { memoryAnswer } from "./fixture-memory";
-import { quietBots, quietItems } from "./fixture-quiet-bot";
+import { quietBots, quietItems, quietReview } from "./fixture-quiet-bot";
 import {
 	autoCleanupFixture,
 	cleanupFixture,
@@ -829,7 +829,7 @@ export function createHarnessTransport(prefs: Record<string, unknown>): { transp
 			case "get_queue":
 				return respond(command, { steering: [], followUp: [] });
 			case "agent_control_review":
-				return respond(command, BOARD_BUSY ? boardReview() : { items: [] });
+				return respond(command, BOARD_BUSY ? boardReview() : quietReview());
 			case "get_session_tree":
 				return respond(command, SESSION_TREE);
 			// `get_usage` also feeds the sidebar usage meter, the composer's account limit and the turn-error notice,

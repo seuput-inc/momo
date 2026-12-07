@@ -212,7 +212,7 @@ export function openedChildCounts(rows: readonly OpenedChildRow[]): OpenedChildC
 /** A report or step as one line, cut at a word near this many characters (the row truncates it further). */
 const ACTIVITY_CHARS = 120;
 
-function oneLine(text: string): string {
+export function oneLine(text: string): string {
 	const line = text.replace(/\s+/g, " ").trim();
 	if (line.length <= ACTIVITY_CHARS) return line;
 	const cut = line.slice(0, ACTIVITY_CHARS);
