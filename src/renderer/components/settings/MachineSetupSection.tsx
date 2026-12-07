@@ -40,6 +40,7 @@ import {
 import { ExtensionUpdateRows } from "./ExtensionUpdateRows";
 import { MemoryComponentRow } from "./memory/MemoryComponentRow";
 import { OmpUpdateNowButton, OmpUpdateStatus } from "./OmpUpdateRows";
+import { RetryNotice } from "./shared";
 
 /**
  * The Git item under Mandatory ASLR: the probe's finding with one Fix button, or, once Windows holds the
@@ -246,15 +247,11 @@ export function MachineSetupSection() {
 				state.items.map(item => <SetupItemRow item={item} key={item.id} windows={state.platform === "win32"} />)
 			) : loadError ? (
 				<div className="px-3.5 py-2.5">
-					<InlineNotice
-						action={
-							<Button onClick={() => void useMachineSetupStore.getState().load()} size="sm" variant="ghost">
-								{t("common.retry")}
-							</Button>
-						}
+					<RetryNotice
 						detail={loadError}
+						onRetry={() => void useMachineSetupStore.getState().load()}
+						retryIcon={false}
 						title={t("machineSetup.loadFailed")}
-						tone="danger"
 					/>
 				</div>
 			) : (

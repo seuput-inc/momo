@@ -101,6 +101,12 @@ export class WebWindows {
 		this.#named?.(win, false);
 	}
 
+	/** The device whose window has id `id`; none for a desktop window's id or a window gone. */
+	deviceOf(id: number): string | undefined {
+		for (const [deviceId, win] of this.#windows) if (win.webContents.id === id) return deviceId;
+		return undefined;
+	}
+
 	destroyAll(): void {
 		for (const deviceId of [...this.#windows.keys()]) this.destroy(deviceId);
 	}

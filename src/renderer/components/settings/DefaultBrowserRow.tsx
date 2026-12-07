@@ -7,7 +7,7 @@
  * looks again when the window regains focus: the person installs a browser or ego-browser, then comes back.
  */
 
-import { type ReactNode, useCallback, useEffect, useId, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useState } from "react";
 import {
 	type AgentBrowserStatus,
 	CHROMIUM_BROWSER_NAMES,
@@ -18,21 +18,25 @@ import {
 	isDefaultBrowserPref,
 	parseDefaultBrowser,
 } from "../../../shared/default-browser";
-import { saveGuiPreference } from "../../lib/display-preferences";
 import { useT } from "../../lib/i18n";
-import { toast, toastError } from "../../stores/toast";
-import { Button, Select } from "../common";
-import { SettingsRow } from "./SettingsLayout";
+import { toast } from "../../stores/toast";
+import { Button } from "../common";
+import { SettingsSelectRow } from "./SettingsLayout";
+import { useAsyncAction, usePreference } from "./shared";
 
 /** How long the three setup steps stay up: the person reads them while switching to the browser. */
 const STEPS_TOAST_MS = 30_000;
 
 export function DefaultBrowserRow() {
 	const t = useT();
-	const id = useId();
-	const [pref, setPref] = useState<DefaultBrowserPref | null>(null);
+	const [pref, setPref] = usePreference<DefaultBrowserPref, null>(DEFAULT_BROWSER_PREF, {
+		initial: null,
+		parse: parseDefaultBrowser,
+		fallback: "auto",
+		loadErrorTitle: t("settings.gui.defaultBrowserLoadFailed"),
+	});
 	const [status, setStatus] = useState<AgentBrowserStatus | null>(null);
-	const [installing, setInstalling] = useState(false);
+	const installAction = useAsyncAction();
 
 	const probe = useCallback(() => {
 		let live = true;
@@ -49,17 +53,6 @@ export function DefaultBrowserRow() {
 	}, []);
 
 	useEffect(() => {
-		let live = true;
-		window.omp.prefs
-			.get(DEFAULT_BROWSER_PREF)
-			.then(stored => {
-				if (live) setPref(parseDefaultBrowser(stored));
-			})
-			.catch((error: unknown) => {
-				if (!live) return;
-				setPref("auto");
-				toastError({ title: t("settings.gui.defaultBrowserLoadFailed"), error });
-			});
 		const stop = probe();
 		// The extension is loaded in the browser's own window: look again when the person comes back.
 		const onFocus = () => {
@@ -67,11 +60,10 @@ export function DefaultBrowserRow() {
 		};
 		window.addEventListener("focus", onFocus);
 		return () => {
-			live = false;
 			stop();
 			window.removeEventListener("focus", onFocus);
 		};
-	}, [t, probe]);
+	}, [probe]);
 
 	const picked = pref === null ? undefined : chromiumBrowserOf(pref);
 	const pickedBrowser = status?.browsers.find(browser => browser.id === picked);
@@ -110,23 +102,16 @@ export function DefaultBrowserRow() {
 		{ value: "builtin", label: t("settings.gui.defaultBrowser.builtin") },
 	];
 
-	const install = (browser: ChromiumBrowserId) => {
-		setInstalling(true);
-		window.omp.prefs
-			.installBrowserRelay(browser)
-			.then(() => {
-				toast({
-					variant: "info",
-					title: t("settings.gui.defaultBrowserStepsTitle", { name: CHROMIUM_BROWSER_NAMES[browser] }),
-					message: t("settings.gui.defaultBrowserSteps"),
-					durationMs: STEPS_TOAST_MS,
-				});
-			})
-			.catch((error: unknown) => {
-				toastError({ title: t("settings.gui.defaultBrowserInstallFailed"), error });
-			})
-			.finally(() => setInstalling(false));
-	};
+	const install = (browser: ChromiumBrowserId) =>
+		void installAction.run(async () => {
+			await window.omp.prefs.installBrowserRelay(browser);
+			toast({
+				variant: "info",
+				title: t("settings.gui.defaultBrowserStepsTitle", { name: CHROMIUM_BROWSER_NAMES[browser] }),
+				message: t("settings.gui.defaultBrowserSteps"),
+				durationMs: STEPS_TOAST_MS,
+			});
+		}, t("settings.gui.defaultBrowserInstallFailed"));
 
 	let note: ReactNode = null;
 	if (status && pref === "ego" && !status.egoInstalled) {
@@ -136,7 +121,7 @@ export function DefaultBrowserRow() {
 			<span className="inline-flex flex-wrap items-center gap-2" data-default-browser-unverified="true">
 				{t("settings.gui.defaultBrowserRelayUnverified", { name: CHROMIUM_BROWSER_NAMES[picked] })}
 				{pickedBrowser && status.nativeHostBrowsers.includes(picked) && (
-					<Button loading={installing} onClick={() => install(picked)} size="sm" variant="secondary">
+					<Button loading={installAction.busy} onClick={() => install(picked)} size="sm" variant="secondary">
 						{t("settings.gui.defaultBrowserInstall")}
 					</Button>
 				)}
@@ -145,24 +130,16 @@ export function DefaultBrowserRow() {
 	}
 
 	return (
-		<SettingsRow
-			control={
-				<Select
-					disabled={pref === null}
-					id={id}
-					onChange={event => {
-						const next = event.target.value;
-						if (isDefaultBrowserPref(next))
-							void saveGuiPreference(DEFAULT_BROWSER_PREF, next, () => setPref(next));
-					}}
-					options={options}
-					value={pref ?? "auto"}
-				/>
-			}
+		<SettingsSelectRow
 			description={note ?? undefined}
-			htmlFor={id}
+			disabled={pref === null}
 			id="setting-gui-defaultBrowser"
 			label={t("settings.gui.defaultBrowser")}
+			onValueChange={next => {
+				if (isDefaultBrowserPref(next)) setPref(next);
+			}}
+			options={options}
+			value={pref ?? "auto"}
 		/>
 	);
 }

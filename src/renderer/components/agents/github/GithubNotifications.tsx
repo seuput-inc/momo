@@ -1,12 +1,13 @@
-import { Bell, CheckCheck, ExternalLink, MailOpen, RefreshCw } from "lucide-react";
+import { Bell, CheckCheck, ExternalLink, MailOpen } from "lucide-react";
 import { useState } from "react";
 import { cx, formatTimeAgo } from "../../../lib/format";
 import { github, useGithubLoad } from "../../../lib/github";
 import { githubNotificationReasonLabel, githubNotificationTypeLabel } from "../../../lib/github-state";
 import { useT } from "../../../lib/i18n";
 import { openExternal } from "../../../lib/open-external";
-import { AsyncSection, Badge, Button, IconButton, Tabs } from "../../common";
-import { type GithubSectionProps, GithubToolbar, pausedNotice, useGithubMutation } from "./shared";
+import { Badge, IconButton } from "../../common";
+import { ActionButton, LoadSection, RefreshButton, StateTabs } from "../shared";
+import { type GithubSectionProps, GithubToolbar, useGithubMutation } from "./shared";
 
 /** The signed-in account's notifications on the chosen host (no repository needed). */
 export function GithubNotifications({ target, targetKey }: Pick<GithubSectionProps, "target" | "targetKey">) {
@@ -20,50 +21,34 @@ export function GithubNotifications({ target, targetKey }: Pick<GithubSectionPro
 	return (
 		<>
 			<GithubToolbar>
-				<Tabs
-					activeId={all ? "all" : "unread"}
+				<StateTabs
+					active={all ? "all" : "unread"}
 					ariaLabel={t("github.notifications.filter")}
+					labelFor={id => t(`github.notifications.${id}`)}
 					onChange={id => setAll(id === "all")}
-					tabs={[
-						{ id: "unread", label: t("github.notifications.unread") },
-						{ id: "all", label: t("github.notifications.all") },
-					]}
-					variant="segmented"
+					values={["unread", "all"] as const}
 				/>
-				<Button
+				<ActionButton
 					disabled={unread === 0}
 					icon={<CheckCheck />}
 					loading={busy === "all"}
 					onClick={() =>
-						void run(
-							"all",
-							() => github({ ...host, op: "notification_read_all" }),
-							t("github.actionFailed"),
-							t("github.notifications.allRead"),
-						).then(done => done && list.reload())
+						void run("all", () => github({ ...host, op: "notification_read_all" }), {
+							success: t("github.notifications.allRead"),
+							onSuccess: list.reload,
+						})
 					}
-					size="sm"
-					variant="secondary"
 				>
 					{t("github.notifications.markAllRead")}
-				</Button>
-				<IconButton
-					className="ml-auto"
-					icon={<RefreshCw />}
-					label={t("common.refresh")}
-					loading={list.loading}
-					onClick={list.reload}
-				/>
+				</ActionButton>
+				<RefreshButton className="ml-auto" loading={list.loading} onClick={list.reload} />
 			</GithubToolbar>
 			<div className="min-h-0 flex-1 overflow-y-auto px-4 py-2 min-[1280px]:px-8">
-				<AsyncSection
-					emptyLabel={t(all ? "github.notifications.emptyAll" : "github.notifications.empty")}
+				<LoadSection
 					empty={rows.length === 0}
-					error={list.error}
+					emptyLabel={t(all ? "github.notifications.emptyAll" : "github.notifications.empty")}
 					hasData={rows.length > 0}
-					loading={list.loading && !list.data}
-					notice={pausedNotice(list.pausedUntil)}
-					onRetry={list.reload}
+					load={list}
 				>
 					<ul aria-label={t("github.notifications.list")} className="flex flex-col">
 						{rows.map(row => (
@@ -116,11 +101,9 @@ export function GithubNotifications({ target, targetKey }: Pick<GithubSectionPro
 										label={t("github.notifications.markRead", { title: row.title })}
 										loading={busy === row.id}
 										onClick={() =>
-											void run(
-												row.id,
-												() => github({ ...host, op: "notification_read", id: row.id }),
-												t("github.actionFailed"),
-											).then(done => done && list.reload())
+											void run(row.id, () => github({ ...host, op: "notification_read", id: row.id }), {
+												onSuccess: list.reload,
+											})
 										}
 										size="sm"
 									/>
@@ -128,7 +111,7 @@ export function GithubNotifications({ target, targetKey }: Pick<GithubSectionPro
 							</li>
 						))}
 					</ul>
-				</AsyncSection>
+				</LoadSection>
 			</div>
 		</>
 	);

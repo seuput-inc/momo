@@ -6,43 +6,31 @@
  * start, so nothing is pushed to the open ones.
  */
 
-import { useEffect, useId, useState } from "react";
+import { useEffect } from "react";
 import {
 	COMPUTER_USE_PREF,
 	type ComputerUseEngine,
 	isComputerUseEngine,
 	parseComputerUseEngine,
 } from "../../../shared/computer-use";
-import { saveGuiPreference } from "../../lib/display-preferences";
 import { useT } from "../../lib/i18n";
 import { useMachineSetupStore } from "../../stores/machine-setup";
-import { toastError } from "../../stores/toast";
-import { Select } from "../common";
-import { SettingsRow } from "./SettingsLayout";
+import { SettingsSelectRow } from "./SettingsLayout";
+import { usePreference } from "./shared";
 
 export function ComputerUseRow() {
 	const t = useT();
-	const id = useId();
-	const [pref, setPref] = useState<ComputerUseEngine | null>(null);
+	const [pref, setPref] = usePreference<ComputerUseEngine, null>(COMPUTER_USE_PREF, {
+		initial: null,
+		parse: parseComputerUseEngine,
+		fallback: parseComputerUseEngine(undefined),
+		loadErrorTitle: t("settings.gui.computerUseLoadFailed"),
+	});
 	const item = useMachineSetupStore(state => state.state?.items.find(entry => entry.id === "agent-desktop"));
 
 	useEffect(() => {
 		useMachineSetupStore.getState().ensureLoaded();
-		let live = true;
-		window.omp.prefs
-			.get(COMPUTER_USE_PREF)
-			.then(stored => {
-				if (live) setPref(parseComputerUseEngine(stored));
-			})
-			.catch((error: unknown) => {
-				if (!live) return;
-				setPref(parseComputerUseEngine(undefined));
-				toastError({ title: t("settings.gui.computerUseLoadFailed"), error });
-			});
-		return () => {
-			live = false;
-		};
-	}, [t]);
+	}, []);
 
 	// Not shown before detection has answered: "not installed" would flash on a computer that has it.
 	const presence = item?.presence;
@@ -55,26 +43,19 @@ export function ComputerUseRow() {
 	}
 
 	return (
-		<SettingsRow
-			control={
-				<Select
-					disabled={pref === null}
-					id={id}
-					onChange={event => {
-						const next = event.target.value;
-						if (isComputerUseEngine(next)) void saveGuiPreference(COMPUTER_USE_PREF, next, () => setPref(next));
-					}}
-					options={[
-						{ value: "agent-desktop", label: t("settings.gui.computerUse.agentDesktop") },
-						{ value: "builtin", label: t("settings.gui.computerUse.builtin") },
-					]}
-					value={pref ?? "agent-desktop"}
-				/>
-			}
-			status={note ? <span data-computer-use-installed={installed}>{note}</span> : undefined}
-			htmlFor={id}
+		<SettingsSelectRow
+			disabled={pref === null}
 			id="setting-gui-computerUse"
 			label={t("settings.gui.computerUse")}
+			onValueChange={next => {
+				if (isComputerUseEngine(next)) setPref(next);
+			}}
+			options={[
+				{ value: "agent-desktop", label: t("settings.gui.computerUse.agentDesktop") },
+				{ value: "builtin", label: t("settings.gui.computerUse.builtin") },
+			]}
+			status={note ? <span data-computer-use-installed={installed}>{note}</span> : undefined}
+			value={pref ?? "agent-desktop"}
 		/>
 	);
 }

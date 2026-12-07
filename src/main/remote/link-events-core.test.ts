@@ -1,7 +1,7 @@
 /**
  * The link's event encoding in the real momo-core binary (native-rust ledger R4, `crates/core/src/remote/events/`)
  * against the TypeScript in `link-events.ts`: every call the TypeScript tests made (`link-events.test.ts`,
- * `message-update-slim.test.ts`, `subagent-frames.test.ts`, `frame-bookkeeping.test.ts`, the installed omp's run of
+ * `link-slim.test.ts` (captured as `message-update-slim`; `subagent-frames` holds the deleted batcher's rows), `frame-bookkeeping.test.ts`, the installed omp's run of
  * `link-events-stock.test.ts` and the traffic rig's streams of `link-traffic-report.test.ts`, captured by
  * `link-events-capture.ts`) is made again on the core, which must answer the very JSON text the TypeScript gave and
  * send the very tab events. `MOMO_LINK_EVENTS_COST=1` also prints what the TypeScript sender costs per event on the
@@ -14,15 +14,16 @@ import { describe, expect, it } from "vitest";
 import type { AgentSessionEvent, SubagentFrame } from "../../shared/rpc-types";
 import { core } from "../core/process";
 import { withoutFrameBookkeeping } from "../frame-bookkeeping";
-import { createMessageUpdateSlimmer, slimMessageUpdate } from "../message-update-slim";
-import { slimSubagentFrame } from "../subagent-frames";
 import {
 	createLinkEventDecoder,
 	createLinkEventEncoder,
 	createLinkEventSender,
+	createMessageUpdateSlimmer,
 	createReadDecoder,
 	createReadEncoder,
 	encodedReadKey,
+	slimMessageUpdate,
+	slimSubagentFrame,
 	type WireSubagentFrame,
 } from "./link-events";
 import { CAPTURED_DIR, type Row } from "./link-events-capture";

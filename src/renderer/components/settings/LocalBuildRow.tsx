@@ -14,6 +14,7 @@ import { toastError } from "../../stores/toast";
 import { runUpdaterAction, useUpdaterStore } from "../../stores/updater";
 import { Badge, Button } from "../common";
 import { SettingsRow } from "./SettingsLayout";
+import { useAsyncAction } from "./shared";
 
 const REFUSAL_KEY: Record<LocalBuildRefusal, string> = {
 	path: "updates.localBuild.refused.path",
@@ -32,28 +33,27 @@ export function LocalBuildRow() {
 	const t = useT();
 	const status = useUpdaterStore(state => state.status);
 	const [local, setLocal] = useState<LocalBuildState>({ state: "none" });
-	const [busy, setBusy] = useState(false);
+	const action = useAsyncAction();
+	const busy = action.busy;
 	const installing = status.state === "downloaded" && status.installing === true;
 
-	const ask = async (request: LocalBuildRequest) => {
-		setBusy(true);
-		try {
+	const ask = (request: LocalBuildRequest) =>
+		action.run(async () => {
 			const next = await window.omp.updater.localBuild(request);
 			if (next) setLocal(next);
-		} catch (error) {
-			toastError({ title: t("updates.localBuild.failed"), error });
-		} finally {
-			setBusy(false);
-		}
-	};
+		}, t("updates.localBuild.failed"));
 
 	useEffect(() => {
+		let live = true;
 		window.omp.updater.localBuild({ action: "state" }).then(
 			next => {
-				if (next) setLocal(next);
+				if (live && next) setLocal(next);
 			},
 			() => undefined,
 		);
+		return () => {
+			live = false;
+		};
 	}, []);
 
 	const pick = async () => {

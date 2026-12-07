@@ -15,7 +15,7 @@ import { type ElectronApplication, _electron as electron } from "playwright";
 import { fixtureTailscale } from "./fixture/fake-tailscale-install";
 import { phonePaired, ServeProxy, serveSites } from "./fixture/phone-serve";
 import { captureTo, controlToolCaller, cssString, exitApp, fixtureOmp, openedSessions, untilAnswered } from "./harness";
-import { openWorkBoardZone } from "./work-rail";
+import { closeWorkBoard, openWorkBoardZone, railOpener } from "./work-rail";
 
 const CAPTURES = process.env.MOMO_VIEWER_FAMILY;
 
@@ -135,13 +135,13 @@ test("a phone viewing a desktop's session lists the sessions its agent opened, r
 		await expect(phone.locator("[data-composer-input]").first()).toBeEditable({ timeout: 60_000 });
 		const phoneTabs = () => phone.evaluate(() => window.omp.tabs.list());
 		expect((await phoneTabs()).some(tab => children.includes(tab.tabId))).toBe(false);
-		// The work board (the rail's chevron, its Now zone) saying both (52ed702f) says the page settled on the opener
+		// The work board (in the rail's sheet, its Now zone) saying both (52ed702f) says the page settled on the opener
 		// with main's list in hand; a drawer opened before that is closed again by the page's own switch.
-		await expect(phone.locator("[data-work-chip]")).toBeVisible({ timeout: 20_000 });
+		await expect(railOpener(phone)).toBeVisible({ timeout: 20_000 });
 		const now = (await openWorkBoardZone(phone, "now")).locator('[data-board-section="now"]');
 		for (const title of ["Fix the upload", "Tidy the docs"])
 			await expect(now).toContainText(title, { timeout: 20_000 });
-		await phone.locator("[data-work-chip]").click();
+		await closeWorkBoard(phone);
 		await phone.locator("header button:has(svg.lucide-menu)").click();
 		const sidebar = phone.locator("[data-drawer] .omp-session-sidebar");
 		const openerRow = sidebar.locator(`.omp-sidebar-session-row[data-session-path=${cssString(openerSession)}]`);

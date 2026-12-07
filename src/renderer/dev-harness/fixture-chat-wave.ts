@@ -334,6 +334,12 @@ export const WAVE_C_WEB_PEEKS: Record<string, { title: string; description: stri
 			"Gesture-vetoed tail anchoring, hover-awakened turn scrub rails, unread new-rows markers, and zero-jank virtualized scroll budgets.",
 		siteName: "Orca Docs",
 	},
+	"https://developer.mozilla.org/ko/docs/Web/CSS/Reference/Properties/word-break": {
+		title: "word-break - CSS: 계단식 스타일 시트 | MDN 웹 문서",
+		description:
+			"CSS word-break 속성은 텍스트가 콘텐츠 박스 밖으로 넘칠 때 줄을 어디서 바꿀지 지정합니다. keep-all은 한국어·중국어·일본어 텍스트에서 단어 중간 줄바꿈을 막습니다.",
+		siteName: "MDN 웹 문서 (Mozilla Developer Network)",
+	},
 	"https://example.com/docs": {
 		title: "Momo Developer Documentation",
 		description: "Architecture notes, design tokens, and cross-surface parity rules for desktop and paired views.",
@@ -484,6 +490,57 @@ export function chatWaveCPolishMessages(base: number): Record<string, unknown>[]
 			model: "claude-sonnet-5-5",
 			provider: "anthropic",
 			timestamp: base + 4 * MINUTE + 15_000,
+		},
+	];
+}
+
+/**
+ * Dev-harness Korean chat (`?chatwave=ko-files&lang=ko`): a prompt with attached files, and a reply with paragraphs,
+ * a table, a long URL and code mixed into Hangul, links that peek and files it names. The `:root:lang(ko)` reading
+ * rules (leading, word-boundary wrapping) and the file and link cards are measured on it.
+ */
+export function chatKoFilesMessages(base: number): Record<string, unknown>[] {
+	return [
+		{
+			role: "user",
+			content: [
+				{
+					type: "text",
+					text: [
+						"첨부한 디자인 감사 보고서와 측정 시트를 확인하고, 한국어 채팅의 행간과 줄바꿈이 어절 단위로 자연스럽게 이어지는지 390px 화면에서도 점검해 주세요. https://github.com/seuput-inc/momo/blob/dev/src/renderer/styles/components.css#L2735-L2740 이 규칙이 실제로 켜지는지도 봐 주세요.",
+						"",
+						"@docs/design-loop/2026-12-07-한국어-타이포그래피-실측-감사-보고서-최종본-v3.pdf @src/renderer/dev-harness/fixtures/very-long-measurement-sheet-for-mobile-and-desktop-viewports.csv",
+					].join("\n"),
+				},
+			],
+			timestamp: base,
+		},
+		{
+			role: "assistant",
+			content: [
+				{
+					type: "text",
+					text: [
+						"확인했습니다. `:root:lang(ko)` 규칙은 문서 루트의 언어가 한국어일 때만 적용되는데, 지금까지는 `<html lang>`이 영어로 고정되어 있어서 어시스턴트 응답의 넉넉한 행간과 어절 단위 줄바꿈이 한 번도 켜지지 않았습니다.",
+						"",
+						"긴 토큰이 섞인 문단도 넘치지 않아야 합니다: src/renderer/components/tools/media/FileCard.tsx 와 https://developer.mozilla.org/ko/docs/Web/CSS/Reference/Properties/word-break?utm_source=momo-design-loop-r19-measurement 같은 주소, 그리고 `useLayoutEffect(() => { document.documentElement.lang = lang; }, [lang])` 같은 인라인 코드가 한 줄에 함께 놓여도 화면 밖으로 밀려나지 않습니다.",
+						"",
+						"참고 자료는 [MDN의 word-break 문서](https://developer.mozilla.org/ko/docs/Web/CSS/Reference/Properties/word-break)와 [PR #412](https://github.com/seuput-inc/momo/pull/412)입니다.",
+						"",
+						"| 항목 | 이전 | 이후 | 비고 |",
+						"|---|---|---|---|",
+						"| 어시스턴트 본문 행간 | 기본 행간 | 넉넉한 행간 | 한국어에서만 적용 |",
+						"| 사용자 버블 줄바꿈 | 음절 단위로 끊김 | 어절 단위 유지 | 긴 경로는 그대로 끊김 |",
+						"| 표 셀 | 단어 중간 줄바꿈 | 어절 단위 유지 | 넓은 표는 가로 스크롤 |",
+						"",
+						"측정 결과는 `docs/design-loop/r19/한국어-채팅-행간-및-줄바꿈-측정-결과-1400px-390px.pdf`와 `docs/design-loop/r19/link-and-file-card-measurements.xlsx`에 정리했습니다.",
+					].join("\n"),
+				},
+			],
+			stopReason: "stop",
+			model: "claude-sonnet-5-5",
+			provider: "anthropic",
+			timestamp: base + 40_000,
 		},
 	];
 }

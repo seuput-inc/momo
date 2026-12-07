@@ -80,6 +80,12 @@ function hasCharge(spend: SessionSpend | null): spend is SessionSpend {
 	return spend !== null && Object.values(spend.providers).some(row => row.billing === "metered" && row.cost > 0);
 }
 
+/** A board that lists no opened session (a bot's work sheet: its Home's Workers are those sessions). */
+const NO_CHILDREN: ReturnType<typeof useOpenedChildren> = {
+	rows: [],
+	counts: { running: 0, waiting: 0, done: 0, total: 0 },
+};
+
 /** Steps Now lists for the turn: the newest one, the live one when a call runs. */
 const TURN_STEPS = 1;
 /** A call's clock and the turn's come from different events of one batch: a call within this of the start is the turn's. */
@@ -227,15 +233,46 @@ function goalNote(
 }
 
 /**
- * The board inside the work rail's disclosure (WorkBoardChip): it takes no margin of the pane; the rail already hides
- * the dock cards that say the same (`data-work-rail`).
+ * The meters line: the subscription accounts' windows and each metered provider's charge of this session, side by
+ * side where they fit. The board's head draws it, and a phone's work sheet as its first line (`sheet`,
+ * WorkRailSheet.tsx); with nothing to show it takes no room.
  */
-export function WorkBoard({ pane }: { pane: HTMLElement }) {
+export function BoardMeters({ sheet = false }: { sheet?: boolean }) {
+	const spend = useSessionSpend();
+	// A run's head carries each metered provider's charge in its totals' tooltip, so the spend line gives way.
+	const runTotals = useAutopilotStore(state => isAutopilotTab(state) && state.status.totals !== undefined);
+	return (
+		<div
+			className={sheet ? "omp-work-board-meters omp-work-sheet-meters" : "omp-work-board-meters"}
+			data-work-sheet-meters={sheet ? "" : undefined}
+		>
+			<AccountLimit />
+			{!runTotals && hasCharge(spend) ? (
+				<Suspense fallback={null}>
+					<SessionSpendLine spend={spend} />
+				</Suspense>
+			) : null}
+		</div>
+	);
+}
+
+/**
+ * Which view a phone's work sheet draws beside the board (#121: one sheet, each fact once). The board then leaves out
+ * its head (the sheet's first line is the meters) and what that view lists:
+ * - `bot` (the bot's Home): the bot's item questions (Home's Needs you) and the sessions it opened (Home's Workers).
+ * - `session` (the Work view): the todos and Current work (the view's Todos, Changes, Checks and Running).
+ */
+export type BoardSheet = "bot" | "session";
+
+/**
+ * The board inside the work rail's disclosure (WorkBoardChip): it takes no margin of the pane; the rail already hides
+ * the dock cards that say the same (`data-work-rail`). On a phone it is part of the rail's sheet (`sheet`).
+ */
+export function WorkBoard({ pane, sheet }: { pane: HTMLElement; sheet?: BoardSheet }) {
 	const t = useT();
 	const runtimeTabId = useRuntimeTabId();
 	const activeTabId = useTabsStore(state => state.activeTabId);
 	const tabId = runtimeTabId ?? activeTabId;
-	const spend = useSessionSpend();
 	const awaitsAccount = useTabAwaitsAccount(tabId);
 	useEffect(() => {
 		ensureAgentReviewSubscription();
@@ -259,27 +296,36 @@ export function WorkBoard({ pane }: { pane: HTMLElement }) {
 	const subagents = useSubagentsStore(state => state.subagents);
 	const agents = useMemo(() => liveSubagents(subagents), [subagents]);
 	const jobs = useBackgroundJobs();
-	const opened = useOpenedChildren(tabId);
+	const everyChild = useOpenedChildren(tabId);
+	// Beside a bot's Home, its Workers are these sessions: the board lists none of them a second time.
+	const opened = sheet === "bot" ? NO_CHILDREN : everyChild;
 	// A child a bot item names reads by that item (#71).
 	const openedRows = useItemTitledChildren(tabId, opened.rows);
 	const delegation = useAgentReviewStore(state => (tabId ? state.delegation[tabId] : undefined));
 
 	const phases = useTodoStore(state => state.phases);
 	const planVisible = useTodoStore(selectTodoCardVisible);
-	const plan = useMemo(() => (planVisible ? todoBoard(phases) : null), [phases, planVisible]);
+	// Beside the Work view, its Todos section is the list.
+	const plan = useMemo(
+		() => (planVisible && sheet !== "session" ? todoBoard(phases) : null),
+		[phases, planVisible, sheet],
+	);
 	const listFreshness = useTodoFreshness();
 	const freshness = plan ? listFreshness : null;
 
-	const goal = useSessionStore(state => state.goal);
+	const goal = useSessionStore(state => (sheet === "session" ? null : state.goal));
 	const goalState = useSessionStore(state => state.goalState);
 	const goalStatus = goalState?.status;
 	const goalDetail = useGoalDetail(goal?.objective, goalState, turnActive);
 	// An Autopilot tab's board is the run's home: its head names the run, its first sections are the run's.
 	const autopilotTab = useAutopilotStore(isAutopilotTab);
-	// A run's head carries each metered provider's charge in its totals' tooltip, so the board's own spend line gives way.
-	const runTotals = useAutopilotStore(state => isAutopilotTab(state) && state.status.totals !== undefined);
 	const autopilotRunning = useAutopilotStore(state => isLiveAutopilot(state) && state.status.state === "running");
-	const questions = useSessionQuestions(tabId);
+	const everyQuestion = useSessionQuestions(tabId);
+	// Beside a bot's Home, its Needs you holds the items' questions with their replies.
+	const questions = useMemo(
+		() => (sheet === "bot" ? everyQuestion.filter(row => row.source !== "item") : everyQuestion),
+		[everyQuestion, sheet],
+	);
 
 	const lastTurn = useTodoStore(state => state.lastTurn);
 	const running = agents.length + jobs.length + opened.counts.running;
@@ -297,7 +343,9 @@ export function WorkBoard({ pane }: { pane: HTMLElement }) {
 	}, [hydrate]);
 
 	const asks = questions.map(questionAttentionKind);
-	const showsLast = !turnActive && lastTurn !== null;
+	// Beside the Work view, what the turn left is that view's Changes and Checks.
+	const showsCurrent = sheet !== "session";
+	const showsLast = showsCurrent && !turnActive && lastTurn !== null;
 	const present =
 		turnActive ||
 		autopilotTab ||
@@ -415,51 +463,52 @@ export function WorkBoard({ pane }: { pane: HTMLElement }) {
 	const planFigure = plan && (plan.rows.length > 0 || showsGoal) ? `${plan.done}/${plan.total}` : undefined;
 
 	return (
-		<aside aria-label={t("workBoard.label")} className="omp-work-board" data-work-board-panel>
+		<aside
+			aria-label={t("workBoard.label")}
+			className="omp-work-board"
+			data-board-sheet={sheet}
+			data-work-board-panel
+		>
 			{/* One line naming the board (the pulse beside it), the project of a
 			   linked worktree, then one line of meters: the subscription accounts' windows and a metered provider's
-			   charge side by side where they fit (each item's details are its tooltip). The strip names itself above. */}
-			<header className="omp-work-board-head" data-board-head>
-				<span aria-hidden className="omp-work-board-pulse" data-state={counts.pulse} />
-				<h2 className="omp-work-board-name" data-board-name>
-					{autopilotTab ? (
-						// A run's board is named by its rocket (the user's call, 23 Oct 2026); the word is for screen readers.
-						<>
-							<Rocket aria-hidden className="inline size-(--sc-icon-sm) align-[-0.125em]" />
-							<span className="sr-only">{t("autopilot.name")}</span>
-						</>
-					) : (
-						t("workBoard.label")
-					)}
-				</h2>
-				{autopilotTab ? (
-					<Suspense fallback={null}>
-						<AutopilotBoardHead />
-					</Suspense>
-				) : null}
-				{projectLine?.worktree ? (
-					<span className="omp-work-board-project" data-board-project title={projectLine.tooltip}>
-						{projectLine.worktree.worktree?.kind === "autopilot" ? (
-							// A run is its project and the rocket, as in the title bar; the word is for screen readers.
+			   charge side by side where they fit (each item's details are its tooltip). The strip names itself above.
+			   In a phone's sheet only a run's own head is left: the sheet's first line is the meters. */}
+			{(!sheet || autopilotTab) && (
+				<header className="omp-work-board-head" data-board-head>
+					{!sheet && <span aria-hidden className="omp-work-board-pulse" data-state={counts.pulse} />}
+					<h2 className="omp-work-board-name" data-board-name>
+						{autopilotTab ? (
+							// A run's board is named by its rocket (the user's call, 23 Oct 2026); the word is for screen readers.
 							<>
-								{projectLine.worktree.project}
-								<Rocket aria-hidden className="ms-1 inline size-(--sc-icon-sm) align-[-0.125em]" />
-								<span className="sr-only"> · {kindLabels.autopilot}</span>
+								<Rocket aria-hidden className="inline size-(--sc-icon-sm) align-[-0.125em]" />
+								<span className="sr-only">{t("autopilot.name")}</span>
 							</>
 						) : (
-							projectLine.name
+							t("workBoard.label")
 						)}
-					</span>
-				) : null}
-				<div className="omp-work-board-meters">
-					<AccountLimit />
-					{!runTotals && hasCharge(spend) ? (
+					</h2>
+					{autopilotTab ? (
 						<Suspense fallback={null}>
-							<SessionSpendLine spend={spend} />
+							<AutopilotBoardHead />
 						</Suspense>
 					) : null}
-				</div>
-			</header>
+					{projectLine?.worktree && !sheet ? (
+						<span className="omp-work-board-project" data-board-project title={projectLine.tooltip}>
+							{projectLine.worktree.worktree?.kind === "autopilot" ? (
+								// A run is its project and the rocket, as in the title bar; the word is for screen readers.
+								<>
+									{projectLine.worktree.project}
+									<Rocket aria-hidden className="ms-1 inline size-(--sc-icon-sm) align-[-0.125em]" />
+									<span className="sr-only"> · {kindLabels.autopilot}</span>
+								</>
+							) : (
+								projectLine.name
+							)}
+						</span>
+					) : null}
+					{!sheet && <BoardMeters />}
+				</header>
+			)}
 
 			{counts.needs > 0 && (
 				<BoardSection
@@ -722,42 +771,54 @@ export function WorkBoard({ pane }: { pane: HTMLElement }) {
 					)}
 				</BoardSection>
 			)}
-			<Suspense fallback={null}>
-				<SessionSlot
-					aside={showsLast && lastTurn ? formatDuration(lastTurn.end - lastTurn.start) : undefined}
-					turn={turnActive && startedAt !== null ? { start: startedAt, end: null } : lastTurn}
-				/>
-			</Suspense>
+			{showsCurrent && (
+				<Suspense fallback={null}>
+					<SessionSlot
+						aside={showsLast && lastTurn ? formatDuration(lastTurn.end - lastTurn.start) : undefined}
+						turn={turnActive && startedAt !== null ? { start: startedAt, end: null } : lastTurn}
+					/>
+				</Suspense>
+			)}
 		</aside>
 	);
 }
 
 /**
- * Mount point at the end of a session pane's work rail (the composer's first line while the side panel is closed,
- * `WorkRail`, #48): the board's disclosure, which expands into the board. Beside an open side panel nothing mounts
- * (the panel's views hold the session's work: one fact, one place). A reveal for this pane's tab (`revealWorkBoard`:
- * the composer chip's or the dock's "show the run") opens the run's zone; the store closes the panel for it, so a
- * reveal this mount has not shown yet (`shown`) is taken when it mounts.
+/**
+ * The reveal this pane has still to show (`revealWorkBoard`: the composer chip's or the dock's "show the run"), as a
+ * figure that moves once per reveal meant for this pane's tab; 0 before any. The store closes the side panel for a
+ * reveal, so one this mount has not shown yet (`shown`) is taken when it mounts.
  */
-export function WorkBoardHost() {
+export function useBoardReveal(): number {
 	const reveal = useUiStore(state => state.workBoardReveal);
 	const runtimeTabId = useRuntimeTabId();
 	const activeTabId = useTabsStore(state => state.activeTabId);
 	const tabId = runtimeTabId ?? activeTabId;
-	const [stripReveal, setStripReveal] = useState(0);
+	const [shown, setShown] = useState(0);
 	const seenReveal = useRef(reveal && !reveal.shown ? 0 : (reveal?.seq ?? 0));
+	useEffect(() => {
+		if (!reveal || reveal.seq === seenReveal.current) return;
+		seenReveal.current = reveal.seq;
+		if (reveal.tabId !== null && reveal.tabId !== tabId) return;
+		setShown(reveal.seq);
+		if (!reveal.shown) useUiStore.setState({ workBoardReveal: { ...reveal, shown: true } });
+	}, [reveal, tabId]);
+	return shown;
+}
+
+/**
+ * Mount point at the end of a session pane's work rail (the composer's first line while the side panel is closed,
+ * `WorkRail`, #48): the board's disclosure, which expands into the board. Beside an open side panel nothing mounts
+ * (the panel's views hold the session's work: one fact, one place), and a phone's rail mounts none: its one line opens
+ * the sheet that holds the board (#121). A reveal for this pane's tab opens the run's zone.
+ */
+export function WorkBoardHost() {
+	const stripReveal = useBoardReveal();
 	const slot = useRef<HTMLSpanElement>(null);
 	const [pane, setPane] = useState<HTMLElement | null>(null);
 	useLayoutEffect(() => {
 		setPane(slot.current?.closest<HTMLElement>(".omp-session-pane") ?? null);
 	}, []);
-	useEffect(() => {
-		if (!reveal || reveal.seq === seenReveal.current) return;
-		seenReveal.current = reveal.seq;
-		if (reveal.tabId !== null && reveal.tabId !== tabId) return;
-		setStripReveal(reveal.seq);
-		if (!reveal.shown) useUiStore.setState({ workBoardReveal: { ...reveal, shown: true } });
-	}, [reveal, tabId]);
 	return (
 		<>
 			<span hidden ref={slot} />
