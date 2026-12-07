@@ -16,7 +16,7 @@ import { useT } from "../../lib/i18n";
 import { chromePlatform } from "../../lib/window-chrome";
 import { ensurePreviewNavigation, usePreviewNavigationStore } from "../../stores/preview-navigation";
 import { Button, Input } from "../common";
-import { SettingsRow, SettingsSelectRow } from "./SettingsLayout";
+import { SettingsInputRow, SettingsRow, SettingsSelectRow } from "./SettingsLayout";
 import { onDraftKeyDown } from "./shared";
 
 /** A text field that keeps its draft until Enter or leaving it saves, and Escape puts the saved value back. */
@@ -28,7 +28,6 @@ function useDraft(saved: string) {
 
 export function PreviewHomePageRow() {
 	const t = useT();
-	const id = useId();
 	useEffect(ensurePreviewNavigation, []);
 	const saved = usePreviewNavigationStore(s => s.home) ?? "";
 	const [draft, setDraft] = useDraft(saved);
@@ -44,22 +43,18 @@ export function PreviewHomePageRow() {
 		});
 	};
 	return (
-		<SettingsRow
-			control={
-				<Input
-					error={next === null ? t("settings.gui.previewHomeInvalid") : undefined}
-					id={id}
-					inputMode="url"
-					onBlur={commit}
-					onChange={event => setDraft(event.target.value)}
-					onKeyDown={event => onDraftKeyDown(event, { onEnter: commit, onEscape: () => setDraft(saved) })}
-					placeholder="https://example.com"
-					spellCheck={false}
-					value={draft}
-				/>
-			}
-			htmlFor={id}
+		<SettingsInputRow
 			id="setting-gui-previewHomePage"
+			input={{
+				error: next === null ? t("settings.gui.previewHomeInvalid") : undefined,
+				inputMode: "url",
+				onBlur: commit,
+				onChange: event => setDraft(event.target.value),
+				onKeyDown: event => onDraftKeyDown(event, { onEnter: commit, onEscape: () => setDraft(saved) }),
+				placeholder: "https://example.com",
+				spellCheck: false,
+				value: draft,
+			}}
 			label={t("settings.gui.previewHome")}
 		/>
 	);
