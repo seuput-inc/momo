@@ -1100,6 +1100,8 @@ export const en: Record<string, string> = {
 	"autopilot.sheet.worktreeNote": "Uncommitted changes are not included.",
 	"autopilot.sheet.start": "Start Autopilot",
 	"autopilot.sheet.blocked.notRepo": "This folder is not a git repository.",
+	"autopilot.sheet.blocked.unsupportedBackend":
+		"Autopilot requires OMP, Claude Code, Codex CLI, Antigravity CLI, or a Direct API backend.",
 	"input.runSettings.title": "Run settings",
 	"input.runSettings.thinking": "Thinking level",
 	"input.runSettings.approval": "Tool approval",
