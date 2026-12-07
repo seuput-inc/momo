@@ -19,6 +19,8 @@ const CLOCK_SLACK_MS = 3_000;
 export interface ItemLiveLine {
 	tool?: string;
 	detail?: string;
+	/** Current turn phase (`thinking`, `responding`, `compacting`, `awaiting_approval`, etc.). */
+	phase?: string;
 	/** `provider/id`. */
 	model?: string;
 	/** Plan progress (`"done/total"`) from the worker's `todoPhases`. */

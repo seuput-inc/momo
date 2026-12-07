@@ -873,7 +873,8 @@ describe("the bot Home's items in progress (#79)", () => {
 		expect(remoteView).toEqual(localView);
 		expect(remoteView.workerStates).toEqual(["working", "idle"]);
 		expect(remoteView.workerTitles).toEqual(["#2 Tidy the changelog", "#7 Finish release notes"]);
-		expect(remoteView.workerSubs).toEqual(["Working · agent-run", "Idle · agent-done"]);
+		const expectedModel = compactModelText(compactModelLabel({ provider: "anthropic", id: "claude-opus-5-5" }));
+		expect(remoteView.workerSubs).toEqual([`Bash · cargo test · ${expectedModel} · agent-run`, "Idle · agent-done"]);
 		expect(remoteView.itemActivity).toBe("Bash · cargo test");
 		expect(remoteView.itemSide).toBe("2/3");
 		expect(remoteView.routines).toEqual(["Look around"]);
@@ -904,6 +905,51 @@ describe("the bot Home's items in progress (#79)", () => {
 			device: "paired-host",
 		});
 	});
+
+	it.each([undefined, "paired-host"])(
+		"shows live thinking phase and model instead of Working… fallback when a running worker has no active tool yet (%s)",
+		async device => {
+			useBotsStore.setState({ hostLive: () => true });
+			const thinkingWorker = {
+				...runner,
+				state: "working" as const,
+				itemId: linked.id,
+				itemNumber: linked.number,
+				itemTitle: linked.title,
+				live: {
+					phase: "thinking",
+					model: "anthropic/claude-opus-5-5",
+					elapsed: 12_000,
+				},
+			};
+			window.omp.bots.itemsV2 = async (_host, request) => {
+				if (request.action !== "botHome") throw new Error(`unexpected ${request.action}`);
+				return parseItemsV2Reply(request, {
+					protocol: 2,
+					bot: bot.id,
+					workers: [thinkingWorker],
+					live: [
+						{
+							item: linked.id,
+							session: runner.session,
+							phase: "thinking",
+							model: "anthropic/claude-opus-5-5",
+							elapsed: 12_000,
+						},
+					],
+					routines: [],
+					identity: { specialty: null, soulExists: true, memoryExists: false },
+				});
+			};
+			const row = await show({ ...bot, device, workers: [thinkingWorker] }, [{ ...linked, device }]);
+			const expectedModel = compactModelText(compactModelLabel({ provider: "anthropic", id: "claude-opus-5-5" }));
+			expect(row(linked.id)?.querySelector("[data-inspector-item-activity]")?.textContent).toBe("Thinking…");
+			expect(row(linked.id)?.querySelector("[data-inspector-item-side]")?.textContent).toBe(expectedModel);
+			expect(
+				globalThis.document.querySelector('[data-bot-worker="working"] [data-bot-worker-sub]')?.textContent,
+			).toBe(`Thinking… · ${expectedModel} · agent-run`);
+		},
+	);
 
 	it("counts from the item's last move and says Working… while no worker is linked, and offers no worker action", async () => {
 		const row = await show(bot, [working]);

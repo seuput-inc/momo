@@ -914,3 +914,302 @@ async fn stop_worker_aborts_running_worker_locally_and_from_paired_peer() {
         .collect();
     assert_eq!(aborts.len(), 2);
 }
+
+#[tokio::test]
+async fn bot_home_keeps_live_activity_after_pending_native_session_promotion_and_heals_stuck_links()
+{
+    let root = Scratch::new();
+    let dir = root.0.join("bot");
+    std::fs::create_dir_all(&dir).unwrap();
+    let items_file = root.0.join("items.json");
+
+    // 1) Verify `promote_local_session` promotes `item.links` as well as `item.work.session` and updates the feed.
+    {
+        let mut store = crate::agentctl::journal::items::Items::new(Some(items_file.clone()))
+            .unwrap();
+        store
+            .add(ItemRecord {
+                id: "item-promote".into(),
+                bot: "b".into(),
+                number: 60,
+                session: "/s/bot.jsonl".into(),
+                title: "Promote pending native link".into(),
+                status: "working".into(),
+                created_at: "2026-12-01T00:00:00Z".into(),
+                updated_at: "2026-12-01T00:00:00Z".into(),
+                touched: 1_000.0,
+                links: vec![ItemLink {
+                    kind: "session".into(),
+                    target: "momo-pending-aaaa".into(),
+                    ..ItemLink::default()
+                }],
+                work: Some(serde_json::from_value(json!({
+                    "generation": 1,
+                    "effectKey": "eff-60",
+                    "requestedBy": "/s/bot.jsonl",
+                    "acceptedTab": "work1",
+                    "session": "momo-pending-aaaa",
+                    "revoked": false,
+                    "released": false
+                })).unwrap()),
+                ..ItemRecord::default()
+            })
+            .unwrap();
+        assert!(
+            store
+                .promote_local_session("momo-pending-aaaa", "thread_real_60")
+                .unwrap()
+        );
+        let promoted = store.get("item-promote").unwrap();
+        assert_eq!(promoted.links[0].target, "thread_real_60");
+        assert_eq!(
+            promoted.work.as_ref().and_then(|w| w.session.as_deref()),
+            Some("thread_real_60")
+        );
+        assert_eq!(
+            store.bot_session_items("b", &["thread_real_60"]).get("thread_real_60"),
+            Some(&("item-promote".into(), 60, "Promote pending native link".into()))
+        );
+    }
+
+    // 2) Simulate an ALREADY-STUCK live item whose `item.links` still holds `momo-pending-stuck` while `item.work`,
+    //    `bot.workers`, and the live tab already promoted to the real Antigravity conversation UUID.
+    let mut world = bot_world("demo");
+    world["tabs"][3]["status"] = json!("running");
+    world["tabs"][3]["busy"] = json!(true);
+    world["tabs"][3]["busySince"] = json!(1_700_000_000_000.0);
+    world["tabs"][3]["sessionPath"] = json!("6d605048-real-uuid");
+    world["tabs"][3]["backend"] = json!({"kind": "provider_cli", "provider": "antigravity"});
+    let (host, _) = rig(
+        world,
+        Caps::default(),
+        main_of(|method, args| {
+            if method != "command" || args["tabId"] != "work1" {
+                return None;
+            }
+            let data = match args["command"]["type"].as_str()? {
+                "get_state" => json!({
+                    "model": {"provider": "antigravity", "id": "gemini-2.5-pro"},
+                    "turnState": {"phase": "tool_running"},
+                    "activeTool": {
+                        "name": "read_file",
+                        "arguments": {"Path": "/repo/src/items_feed.rs"}
+                    }
+                }),
+                // Even if the transcript page hasn't committed the in-flight tool yet, `activeTool` fills it.
+                "get_transcript_page" => json!({"messages": [{"role": "user", "content": "Fix it"}]}),
+                _ => return None,
+            };
+            Some(json!({"success": true, "data": data}))
+        }),
+    );
+    host.bots().add(BotRecord {
+        id: "b".into(),
+        name: "Yuyu".into(),
+        folder: dir.to_string_lossy().into(),
+        home: Some("/s/bot.jsonl".into()),
+        sessions: vec!["/s/bot.jsonl".into()],
+        ..Default::default()
+    });
+    host.items().new_board("b");
+    host.bots().change("b", |bot| {
+        bot.workers.push(crate::agentctl::journal::bots::BotWorker {
+            session: "6d605048-real-uuid".into(),
+            device: None,
+            origin: Some(crate::agentctl::journal::bots::WorkerOrigin::Opened),
+            opened_by_session: Some("/s/bot.jsonl".into()),
+            title: "Raw prompt".into(),
+            cwd: "/w".into(),
+            branch: Some("momo/agent/agy-61".into()),
+            since: "2026-12-01T00:00:00Z".into(),
+        });
+    });
+    host.items()
+        .add(ItemRecord {
+            id: "item-stuck".into(),
+            bot: "b".into(),
+            number: 61,
+            session: "/s/bot.jsonl".into(),
+            title: "Already stuck pending link".into(),
+            status: "working".into(),
+            created_at: "2026-12-01T00:00:00Z".into(),
+            updated_at: "2026-12-01T00:00:00Z".into(),
+            touched: 1_000.0,
+            links: vec![ItemLink {
+                kind: "session".into(),
+                target: "momo-pending-stuck".into(),
+                ..ItemLink::default()
+            }],
+            work: Some(serde_json::from_value(json!({
+                "generation": 1,
+                "effectKey": "eff-61",
+                "requestedBy": "/s/bot.jsonl",
+                "acceptedTab": "work1",
+                "session": "6d605048-real-uuid",
+                "revoked": false,
+                "released": false
+            })).unwrap()),
+            ..ItemRecord::default()
+        })
+        .unwrap();
+
+    // Even BEFORE settle_item_links runs, botHome binds the item and returns real tool/detail/phase/model.
+    let home = host
+        .items_query(json!({"protocol": 2, "action": "botHome", "bot": "b", "device": null}))
+        .await
+        .unwrap();
+    assert_eq!(home["workers"][0]["itemId"], "item-stuck");
+    assert_eq!(home["workers"][0]["itemNumber"], 61);
+    assert_eq!(home["workers"][0]["live"]["tool"], "read_file");
+    assert_eq!(home["workers"][0]["live"]["detail"], "items_feed.rs");
+    assert_eq!(home["workers"][0]["live"]["phase"], "tool_running");
+    assert_eq!(home["workers"][0]["live"]["model"], "antigravity/gemini-2.5-pro");
+    assert_eq!(home["live"].as_array().unwrap().len(), 1);
+    assert_eq!(home["live"][0]["item"], "item-stuck");
+    assert_eq!(home["live"][0]["session"], "6d605048-real-uuid");
+    assert_eq!(home["live"][0]["tool"], "read_file");
+    assert_eq!(home["live"][0]["detail"], "items_feed.rs");
+    assert_eq!(home["live"][0]["phase"], "tool_running");
+    assert_eq!(home["live"][0]["model"], "antigravity/gemini-2.5-pro");
+
+    // `settle_item_links` heals the stale `momo-pending-stuck` link in place.
+    assert!(host.settle_item_links(&host.host.state()));
+    assert_eq!(
+        host.items().get("item-stuck").unwrap().links[0].target,
+        "6d605048-real-uuid"
+    );
+}
+
+#[tokio::test]
+async fn bot_home_reports_thinking_phase_and_model_when_no_tool_has_run_yet() {
+    let root = Scratch::new();
+    let mut world = bot_world("demo");
+    world["tabs"][3]["status"] = json!("running");
+    world["tabs"][3]["busy"] = json!(true);
+    world["tabs"][3]["busySince"] = json!(1_700_000_000_000.0);
+    let (host, _) = rig(
+        world,
+        Caps::default(),
+        main_of(|method, args| {
+            if method != "command" || args["tabId"] != "work1" {
+                return None;
+            }
+            let data = match args["command"]["type"].as_str()? {
+                "get_state" => json!({
+                    "model": {"provider": "openai", "id": "gpt-5.4"},
+                    "turnState": {"phase": "thinking"}
+                }),
+                "get_transcript_page" => json!({"messages": [{"role": "user", "content": "Analyze"}]}),
+                _ => return None,
+            };
+            Some(json!({"success": true, "data": data}))
+        }),
+    );
+    own_rows(&host, &root, "Thinking before first tool");
+    host.bots().change("b", |bot| {
+        bot.workers.push(crate::agentctl::journal::bots::BotWorker {
+            session: "/s/work.jsonl".into(),
+            device: None,
+            origin: Some(crate::agentctl::journal::bots::WorkerOrigin::Opened),
+            opened_by_session: Some("/s/bot.jsonl".into()),
+            title: "Thinker".into(),
+            cwd: "/w".into(),
+            branch: Some("momo/agent/think".into()),
+            since: "2026-12-01T00:00:00Z".into(),
+        });
+    });
+
+    let home = host
+        .items_query(json!({"protocol": 2, "action": "botHome", "bot": "b", "device": null}))
+        .await
+        .unwrap();
+    assert_eq!(home["workers"][0]["live"]["phase"], "thinking");
+    assert_eq!(home["workers"][0]["live"]["model"], "openai/gpt-5.4");
+    assert!(home["workers"][0]["live"].get("tool").is_none());
+    assert_eq!(home["live"][0]["phase"], "thinking");
+    assert_eq!(home["live"][0]["model"], "openai/gpt-5.4");
+    assert!(home["live"][0].get("tool").is_none());
+
+    // Legacy `itemsLive` keeps its strict contract (no `phase` key).
+    let legacy = host
+        .items_query(json!({"protocol": 2, "action": "itemsLive", "bot": "b", "device": null}))
+        .await
+        .unwrap();
+    assert_eq!(legacy["live"][0]["model"], "openai/gpt-5.4");
+    assert!(legacy["live"][0].get("phase").is_none());
+}
+
+#[tokio::test]
+async fn bot_home_reads_live_state_directly_from_live_core_lane_without_main_rpc() {
+    use crate::sidecar::LaneLiveSnapshot;
+
+    // Register a real live lane inbox in `sidecar` that answers `Msg::LiveSnapshot` directly (the same channel a real
+    // non-OMP `Lane` answers on), and verify `bot_home_snapshot` gets tool/detail/phase/model even when main's
+    // `command` RPC fails (e.g. windowless/headless tab).
+    let lane_tab = format!("test-live-lane-{}", std::process::id());
+    let responder = crate::sidecar::register_test_live_lane(
+        &lane_tab,
+        LaneLiveSnapshot {
+            tool: Some((
+                "run_command".into(),
+                json!({"CommandLine": "cargo test -p momo-core", "toolSummary": "Run core tests"}),
+            )),
+            phase: Some("tool_running".into()),
+            model: Some("antigravity/gemini-2.5-pro".into()),
+            non_omp: true,
+        },
+    );
+
+    let root = Scratch::new();
+    let mut world = bot_world("demo");
+    world["tabs"][3]["status"] = json!("running");
+    world["tabs"][3]["busy"] = json!(true);
+    world["tabs"][3]["busySince"] = json!(1_700_000_000_000.0);
+    world["tabs"][3]["laneTab"] = json!(lane_tab);
+    let (host, asked) = rig(
+        world,
+        Caps::default(),
+        // Main RPC fails for every command — proving `botHome` reads directly from the live core lane!
+        main_of(|method, _| {
+            (method == "command")
+                .then(|| json!({"success": false, "error": "That session is gone."}))
+        }),
+    );
+    own_rows(&host, &root, "Direct core lane live read");
+    host.bots().change("b", |bot| {
+        bot.workers.push(crate::agentctl::journal::bots::BotWorker {
+            session: "/s/work.jsonl".into(),
+            device: None,
+            origin: Some(crate::agentctl::journal::bots::WorkerOrigin::Opened),
+            opened_by_session: Some("/s/bot.jsonl".into()),
+            title: "Headless worker".into(),
+            cwd: "/w".into(),
+            branch: Some("momo/agent/headless".into()),
+            since: "2026-12-01T00:00:00Z".into(),
+        });
+    });
+
+    let home = host
+        .items_query(json!({"protocol": 2, "action": "botHome", "bot": "b", "device": null}))
+        .await
+        .unwrap();
+    crate::sidecar::unregister_test_lane(&lane_tab);
+    responder.abort();
+
+    assert_eq!(home["workers"][0]["live"]["tool"], "run_command");
+    assert_eq!(home["workers"][0]["live"]["detail"], "Run core tests");
+    assert_eq!(home["workers"][0]["live"]["phase"], "tool_running");
+    assert_eq!(home["workers"][0]["live"]["model"], "antigravity/gemini-2.5-pro");
+    assert_eq!(home["live"][0]["tool"], "run_command");
+    assert_eq!(home["live"][0]["detail"], "Run core tests");
+    assert_eq!(home["live"][0]["phase"], "tool_running");
+    assert_eq!(home["live"][0]["model"], "antigravity/gemini-2.5-pro");
+    // No main `command` RPC was even needed for the non-OMP local lane.
+    assert!(
+        !asked
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(m, _)| m == "command")
+    );
+}
