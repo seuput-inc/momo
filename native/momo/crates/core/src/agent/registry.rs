@@ -170,30 +170,40 @@ pub fn discovery_status_for(candidates: &[InstalledBackend], backend: BackendId)
 
 /// Default profile-scoped directory for Direct API JSONL session journals when an explicit
 /// `userData` path has not yet been provided by the host shell.
+///
+/// Under `#[cfg(test)]`, always resolves into an isolated per-process temp directory so unit
+/// tests can never leak ghost session journals into the user's real Momo profile.
 pub fn default_profile_journal_dir() -> PathBuf {
-    #[cfg(windows)]
-    if let Some(appdata) = std::env::var_os("APPDATA").filter(|v| !v.is_empty()) {
-        return PathBuf::from(appdata).join("momo").join("agent-journals");
+    #[cfg(test)]
+    {
+        std::env::temp_dir().join(format!("momo-test-agent-journals-{}", std::process::id()))
     }
-    #[cfg(target_os = "macos")]
-    if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
-        return PathBuf::from(home)
-            .join("Library")
-            .join("Application Support")
-            .join("momo")
-            .join("agent-journals");
+    #[cfg(not(test))]
+    {
+        #[cfg(windows)]
+        if let Some(appdata) = std::env::var_os("APPDATA").filter(|v| !v.is_empty()) {
+            return PathBuf::from(appdata).join("momo").join("agent-journals");
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
+            return PathBuf::from(home)
+                .join("Library")
+                .join("Application Support")
+                .join("momo")
+                .join("agent-journals");
+        }
+        #[cfg(not(any(windows, target_os = "macos")))]
+        if let Some(xdg) = std::env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()) {
+            return PathBuf::from(xdg).join("momo").join("agent-journals");
+        } else if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
+            return PathBuf::from(home)
+                .join(".local")
+                .join("share")
+                .join("momo")
+                .join("agent-journals");
+        }
+        std::env::temp_dir().join("momo-agent-journals")
     }
-    #[cfg(not(any(windows, target_os = "macos")))]
-    if let Some(xdg) = std::env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()) {
-        return PathBuf::from(xdg).join("momo").join("agent-journals");
-    } else if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
-        return PathBuf::from(home)
-            .join(".local")
-            .join("share")
-            .join("momo")
-            .join("agent-journals");
-    }
-    std::env::temp_dir().join("momo-agent-journals")
 }
 
 /// Central registry owning registered [`AgentAdapter`] instances and deterministic selection rules.
@@ -927,5 +937,23 @@ mod tests {
             BackendId::ProviderCli(ProviderCliKind::GenericPty)
                 .supports(crate::agent::types::HarnessCapability::PtyWorker)
         );
+    }
+
+    #[test]
+    fn default_profile_journal_dir_is_isolated_under_cfg_test() {
+        let dir = default_profile_journal_dir();
+        assert!(
+            dir.starts_with(std::env::temp_dir()),
+            "expected test default journal dir under temp_dir, got {}",
+            dir.display()
+        );
+        if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
+            let real_mac = PathBuf::from(&home)
+                .join("Library")
+                .join("Application Support")
+                .join("momo")
+                .join("agent-journals");
+            assert_ne!(dir, real_mac);
+        }
     }
 }

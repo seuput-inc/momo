@@ -2659,6 +2659,14 @@ async fn fresh_bot_chat_starts_on_its_registered_account_and_switches_models() {
             .unwrap(),
         BOT
     );
+    let journal_dir = profile.path().join("agent-journals");
+    assert!(
+        std::fs::read_dir(&journal_dir)
+            .ok()
+            .is_some_and(|mut entries| entries.next().is_some()),
+        "expected direct-api journal inside isolated temp profile {}",
+        journal_dir.display()
+    );
     rig.call("agentControl.close", json!({"port":port}))
         .await
         .unwrap();
@@ -2713,6 +2721,14 @@ async fn pinned_stock_bot_starts_on_its_registered_direct_account_with_history()
             .await
             .unwrap(),
         BOT
+    );
+    let journal_dir = profile.path().join("agent-journals");
+    assert!(
+        std::fs::read_dir(&journal_dir)
+            .ok()
+            .is_some_and(|mut entries| entries.next().is_some()),
+        "expected direct-api journal inside isolated temp profile {}",
+        journal_dir.display()
     );
     rig.call("agentControl.close", json!({"port":port}))
         .await
