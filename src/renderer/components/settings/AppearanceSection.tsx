@@ -5,7 +5,7 @@
  */
 
 import { Gauge, Shrink, Smile, Target, TextQuote } from "lucide-react";
-import { type ReactNode, useEffect, useId, useState } from "react";
+import { type ReactNode, useId, useState } from "react";
 import {
 	type GuiDisplayBoolField,
 	saveGuiPreference,
@@ -13,14 +13,14 @@ import {
 	useDisplayPreference,
 } from "../../lib/display-preferences";
 import { useT } from "../../lib/i18n";
-import { isImeKeyEvent } from "../../lib/ime";
 import { setCodeLineNumbersPref } from "../../lib/markdown";
 import { toast } from "../../stores/toast";
 import { type TranscriptDetail, useUiStore } from "../../stores/ui";
 import { webRuntime } from "../../web/runtime";
-import { Badge, Button, Input, Select } from "../common";
+import { Badge, Button, Input } from "../common";
 import { DesktopPetRow } from "../pet/DesktopPetRow";
-import { SettingsAdvanced, SettingsRow, SettingsSection, SettingsSwitchRow } from "./SettingsLayout";
+import { SettingsAdvanced, SettingsRow, SettingsSection, SettingsSelectRow, SettingsSwitchRow } from "./SettingsLayout";
+import { onDraftKeyDown, useAsyncAction, useAsyncRead } from "./shared";
 import { TerminalAppearanceSection } from "./TerminalAppearanceSection";
 import { ThemePicker } from "./ThemePicker";
 import { ThinkingDisplayRow } from "./ThinkingDisplayRow";
@@ -44,26 +44,22 @@ export function DisplayPreferenceRow({ field }: { field: keyof typeof DISPLAY_IC
 	const t = useT();
 	const value = useDisplayPreference(field);
 	const overridden = useUiStore(state => state.displayPreferences[field] != null);
-	const [saving, setSaving] = useState(false);
-	const save = async (next: boolean | null) => {
-		setSaving(true);
-		await setDisplayPreference(field, next);
-		setSaving(false);
-	};
+	const action = useAsyncAction();
+	const save = (next: boolean | null) => void action.run(() => setDisplayPreference(field, next));
 	return (
 		<SettingsSwitchRow
 			checked={value}
-			disabled={saving}
+			disabled={action.busy}
 			extra={
 				overridden ? (
-					<Button disabled={saving} onClick={() => void save(null)} size="sm" variant="ghost">
+					<Button disabled={action.busy} onClick={() => save(null)} size="sm" variant="ghost">
 						{t("settings.display.inherit")}
 					</Button>
 				) : undefined
 			}
 			id={`setting-gui-${field}`}
 			label={t(`settings.display.${field}`)}
-			onCheckedChange={next => void save(next)}
+			onCheckedChange={save}
 		/>
 	);
 }
@@ -97,23 +93,10 @@ export function AppearanceSection() {
 	const pasteMenuThreshold = useDisplayPreference("pasteMenuThreshold");
 	const mobileEnterSends = useUiStore(state => state.displayPreferences.mobileEnterSends === true);
 	const [pasteThresholdDraft, setPasteThresholdDraft] = useState<string | null>(null);
-	const [codeLineNumbers, setCodeLineNumbers] = useState(false);
-	const fontSizeId = useId();
-	const transcriptId = useId();
+	const storedLineNumbers = useAsyncRead(() => window.omp.prefs.get("codeLineNumbers"));
+	const [lineNumbersOverride, setLineNumbersOverride] = useState<boolean | null>(null);
+	const codeLineNumbers = lineNumbersOverride ?? storedLineNumbers === true;
 	const pasteId = useId();
-
-	useEffect(() => {
-		let cancelled = false;
-		void window.omp.prefs
-			.get("codeLineNumbers")
-			.then(value => {
-				if (!cancelled) setCodeLineNumbers(value === true);
-			})
-			.catch(() => {});
-		return () => {
-			cancelled = true;
-		};
-	}, []);
 
 	const applyStorePreference = (
 		key: "compactDensity" | "colorBlindMode" | "followAgentTheme" | "reduceVisualEffects",
@@ -134,6 +117,14 @@ export function AppearanceSection() {
 		});
 	};
 
+	const fontSizeOptions = [
+		{ value: "default", label: t("settings.gui.fontSizeDefault", { size: 13 }) },
+		...(fontSize !== undefined && !FONT_SIZES.some(size => size === fontSize)
+			? [{ value: String(fontSize), label: t("settings.gui.fontSizeOption", { size: fontSize }) }]
+			: []),
+		...FONT_SIZES.map(size => ({ value: String(size), label: t("settings.gui.fontSizeOption", { size }) })),
+	];
+
 	return (
 		<>
 			<ThisDeviceNote />
@@ -143,30 +134,15 @@ export function AppearanceSection() {
 			</SettingsSection>
 
 			<SettingsSection title={t("settings.appearance.text")}>
-				<SettingsRow
-					control={
-						<Select
-							id={fontSizeId}
-							onChange={event => {
-								const next = event.target.value === "default" ? undefined : Number(event.target.value);
-								void saveGuiPreference("fontSize", next, () => useUiStore.getState().setFontSize(next));
-							}}
-							value={fontSize ?? "default"}
-						>
-							<option value="default">{t("settings.gui.fontSizeDefault", { size: 13 })}</option>
-							{fontSize !== undefined && !FONT_SIZES.some(size => size === fontSize) && (
-								<option value={String(fontSize)}>{t("settings.gui.fontSizeOption", { size: fontSize })}</option>
-							)}
-							{FONT_SIZES.map(size => (
-								<option key={size} value={String(size)}>
-									{t("settings.gui.fontSizeOption", { size })}
-								</option>
-							))}
-						</Select>
-					}
-					htmlFor={fontSizeId}
+				<SettingsSelectRow
 					id="setting-gui-fontSize"
 					label={t("settings.gui.fontSize")}
+					onValueChange={value => {
+						const next = value === "default" ? undefined : Number(value);
+						void saveGuiPreference("fontSize", next, () => useUiStore.getState().setFontSize(next));
+					}}
+					options={fontSizeOptions}
+					value={fontSize !== undefined ? String(fontSize) : "default"}
 				/>
 				<SettingsSwitchRow
 					checked={compactDensity}
@@ -189,26 +165,20 @@ export function AppearanceSection() {
 			</SettingsSection>
 
 			<SettingsSection title={t("settings.display.title")}>
-				<SettingsRow
-					control={
-						<Select
-							id={transcriptId}
-							onChange={event => {
-								const next = event.target.value as TranscriptDetail;
-								void saveGuiPreference("transcriptDetail", next, () =>
-									useUiStore.getState().setTranscriptDetail(next),
-								);
-							}}
-							options={[
-								{ value: "compact", label: t("settings.gui.transcript.compact") },
-								{ value: "full", label: t("settings.gui.transcript.full") },
-							]}
-							value={transcriptDetail}
-						/>
-					}
-					htmlFor={transcriptId}
+				<SettingsSelectRow
 					id="setting-gui-transcriptDetail"
 					label={t("settings.gui.transcriptDetail")}
+					onValueChange={value => {
+						const next = value as TranscriptDetail;
+						void saveGuiPreference("transcriptDetail", next, () =>
+							useUiStore.getState().setTranscriptDetail(next),
+						);
+					}}
+					options={[
+						{ value: "compact", label: t("settings.gui.transcript.compact") },
+						{ value: "full", label: t("settings.gui.transcript.full") },
+					]}
+					value={transcriptDetail}
 				/>
 				<ThinkingDisplayRow />
 				<SettingsSwitchRow
@@ -217,7 +187,7 @@ export function AppearanceSection() {
 					label={t("codeblock.lineNumbers")}
 					onCheckedChange={next =>
 						void setCodeLineNumbersPref(next).then(ok => {
-							if (ok) setCodeLineNumbers(next);
+							if (ok) setLineNumbersOverride(next);
 						})
 					}
 				/>
@@ -254,10 +224,7 @@ export function AppearanceSection() {
 								min={0}
 								onBlur={commitPasteThreshold}
 								onChange={event => setPasteThresholdDraft(event.target.value)}
-								onKeyDown={event => {
-									if (isImeKeyEvent(event)) return;
-									if (event.key === "Enter") event.currentTarget.blur();
-								}}
+								onKeyDown={event => onDraftKeyDown(event, { onEnter: target => target.blur() })}
 								step={1}
 								type="number"
 								value={pasteThresholdDraft ?? String(pasteMenuThreshold)}

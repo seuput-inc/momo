@@ -18,10 +18,9 @@ import {
 	webhookSenderMakesSecret,
 	webhookSenderTakesSecret,
 } from "../../../../shared/schedules";
-import { copyText, formatClock, formatTimeAgo } from "../../../lib/format";
+import { formatClock, formatTimeAgo } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
 import { webhookCallLine, webhookCurl, webhookUrl } from "../../../lib/schedule-text";
-import { toast } from "../../../stores/toast";
 import {
 	Badge,
 	type BadgeVariant,
@@ -38,6 +37,7 @@ import {
 	Select,
 	Tooltip,
 } from "../../common";
+import { copyWithToast, FormModal, useAsyncAction } from "../shared";
 
 /** Sends one schedules command; true once it went through (a failure was already said). */
 export type ScheduleSend = (request: SchedulesRequest) => Promise<boolean>;
@@ -114,12 +114,10 @@ export function WebhookPanel({
 				<Button
 					icon={<Terminal />}
 					onClick={() =>
-						void copyText(webhookCurl(schedule.id, key)).then(ok =>
-							toast(
-								ok
-									? { variant: "success", message: t("schedules.webhook.curlCopied") }
-									: { variant: "error", message: t("common.copyFailed") },
-							),
+						copyWithToast(
+							webhookCurl(schedule.id, key),
+							t("schedules.webhook.curlCopied"),
+							t("common.copyFailed"),
 						)
 					}
 					size="sm"
@@ -264,11 +262,10 @@ function SecretDialog({
 	onClose: () => void;
 }) {
 	const t = useT();
-	const formId = useId();
 	const [sender, setSender] = useState<WebhookSender>(current ?? "standard");
 	const [mode, setMode] = useState<"generate" | "paste">("generate");
 	const [pasted, setPasted] = useState("");
-	const [saving, setSaving] = useState(false);
+	const saveAction = useAsyncAction();
 	// A made secret is only ever a Copy button here, and goes when this dialog unmounts.
 	const [made, setMade] = useState<string | null>(null);
 	const choosesMode = webhookSenderMakesSecret(sender) && webhookSenderTakesSecret(sender);
@@ -277,9 +274,10 @@ function SecretDialog({
 
 	const save = async () => {
 		const secret = generates ? newWebhookSecret(sender, bytes => crypto.getRandomValues(bytes)) : pasted.trim();
-		setSaving(true);
-		const ok = await send({ action: "setSecret", id: schedule.id, sender, secret });
-		setSaving(false);
+		let ok = false;
+		await saveAction.run(async () => {
+			ok = await send({ action: "setSecret", id: schedule.id, sender, secret });
+		});
 		if (!ok) return;
 		if (generates) setMade(secret);
 		else onClose();
@@ -295,15 +293,7 @@ function SecretDialog({
 						</Button>
 						<Button
 							data-webhook-secret-copy
-							onClick={() =>
-								void copyText(made).then(ok =>
-									toast(
-										ok
-											? { variant: "success", message: t("schedules.secret.copied") }
-											: { variant: "error", message: t("common.copyFailed") },
-									),
-								)
-							}
+							onClick={() => copyWithToast(made, t("schedules.secret.copied"), t("common.copyFailed"))}
 							variant="primary"
 						>
 							{t("schedules.secret.copy")}
@@ -321,70 +311,47 @@ function SecretDialog({
 	}
 
 	return (
-		<Modal
-			footer={
-				<>
-					<Button onClick={onClose} variant="ghost">
-						{t("common.cancel")}
-					</Button>
-					<Button
-						disabled={!generates && !pasted.trim()}
-						form={formId}
-						loading={saving}
-						type="submit"
-						variant="primary"
-					>
-						{generates ? t("schedules.secret.generate") : t("schedules.save")}
-					</Button>
-				</>
-			}
+		<FormModal
+			formProps={{ "data-webhook-secret-form": true }}
 			onClose={onClose}
+			onSubmit={save}
 			open
+			saving={saveAction.busy}
 			size="sm"
+			submitDisabled={!generates && !pasted.trim()}
+			submitLabel={generates ? t("schedules.secret.generate") : t("schedules.save")}
 			title={current ? t("schedules.secret.changeTitle") : t("schedules.secret.addTitle")}
 		>
-			<form
-				className="flex flex-col gap-3"
-				data-webhook-secret-form
-				id={formId}
-				onSubmit={event => {
-					event.preventDefault();
-					void save();
-				}}
-			>
-				<p className="text-sc-sm text-(--sc-text-muted)">{t("schedules.secret.note", { name: schedule.name })}</p>
-				<Select
-					label={t("schedules.secret.sender")}
-					onChange={event => setSender(event.target.value as WebhookSender)}
-					options={WEBHOOK_SENDERS.map(value => ({ value, label: WEBHOOK_SENDER_NAMES[value] }))}
-					value={sender}
+			<p className="text-sc-sm text-(--sc-text-muted)">{t("schedules.secret.note", { name: schedule.name })}</p>
+			<Select
+				label={t("schedules.secret.sender")}
+				onChange={event => setSender(event.target.value as WebhookSender)}
+				options={WEBHOOK_SENDERS.map(value => ({ value, label: WEBHOOK_SENDER_NAMES[value] }))}
+				value={sender}
+			/>
+			{choosesMode && (
+				<SegmentedChoice
+					aria-label={t("schedules.secret.mode")}
+					onChange={setMode}
+					optionAttr="data-webhook-secret-mode"
+					options={[
+						{ value: "generate", label: t("schedules.secret.modeGenerate") },
+						{ value: "paste", label: t("schedules.secret.modePaste") },
+					]}
+					value={mode}
 				/>
-				{choosesMode && (
-					<SegmentedChoice
-						aria-label={t("schedules.secret.mode")}
-						onChange={setMode}
-						optionAttr="data-webhook-secret-mode"
-						options={[
-							{ value: "generate", label: t("schedules.secret.modeGenerate") },
-							{ value: "paste", label: t("schedules.secret.modePaste") },
-						]}
-						value={mode}
-					/>
-				)}
-				{generates ? (
-					<p className="text-sc-md text-(--sc-text-muted)">
-						{t("schedules.secret.generateNote", { sender: name })}
-					</p>
-				) : (
-					<Input
-						autoComplete="off"
-						label={t("schedules.secret.paste", { sender: name })}
-						onChange={event => setPasted(event.target.value)}
-						type="password"
-						value={pasted}
-					/>
-				)}
-			</form>
-		</Modal>
+			)}
+			{generates ? (
+				<p className="text-sc-md text-(--sc-text-muted)">{t("schedules.secret.generateNote", { sender: name })}</p>
+			) : (
+				<Input
+					autoComplete="off"
+					label={t("schedules.secret.paste", { sender: name })}
+					onChange={event => setPasted(event.target.value)}
+					type="password"
+					value={pasted}
+				/>
+			)}
+		</FormModal>
 	);
 }

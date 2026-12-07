@@ -1,27 +1,5 @@
-/**
- * Settings › Models › Compare: sortable/filterable matrix of every available
- * model across providers — auth status, context window, cost per 1M tokens,
- * provider quota, role assignments, and the current session model.
- *
- * Row click sets the session model (set_model); the per-row role picker assigns
- * the model to a role (set_model_role). Current model + role assignments are
- * highlighted; provider quota from get_usage renders inline per provider. The
- * live benchmark stays a dialog, opened through `onOpenBenchmark`.
- *
- * Catalog note: the model and provider columns come from the per-tab model
- * store, not a private copy. A `model_catalog_update` push and an opening read
- * race, and only the store's generation guard can tell which won; roles stay
- * local, usage is the tab's shared poll (hooks/use-usage-reports.ts).
- *
- * Wire note: `get_available_models` serializes full catalog `Model` objects —
- * `cost {input,output,cacheRead,cacheWrite}` ($/1M tokens),
- * `contextWindow` (number|null), `maxTokens` (number|null), `reasoning` — even
- * though these extended fields may be absent on older sidecars. Values are
- * read defensively below and degrade to "—" when unavailable.
- */
-
 import { Check, Gauge, RefreshCw, SearchX } from "lucide-react";
-import { type ReactNode, useCallback, useEffect, useId, useMemo, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useState } from "react";
 import type {
 	ModelInfo,
 	ModelRoleEntry,
@@ -39,7 +17,7 @@ import { usageLimitLabel } from "../../lib/usage-labels";
 import { inUseReport, tightestLimit } from "../../lib/usage-reports";
 import { useModelStore } from "../../stores/model";
 import { useSessionStore } from "../../stores/session";
-import { toast, toastError } from "../../stores/toast";
+import { toast } from "../../stores/toast";
 import {
 	Badge,
 	type BadgeVariant,
@@ -51,16 +29,12 @@ import {
 	ProgressBar,
 	SearchField,
 	Select,
-	SkeletonRows,
 	type SortDirection,
 	SortHeader,
 	Switch,
 } from "../common";
 import { modelRoleName } from "./schema-i18n";
-
-// ============================================================================
-// Derived row + helpers
-// ============================================================================
+import { RetryNotice, RpcSkeleton, runTabRpc, type Translate, useBusyAction } from "./shared";
 
 const ROLE_BADGE: Record<string, BadgeVariant> = {
 	success: "success",
@@ -79,7 +53,6 @@ export interface Row {
 	providerName: string;
 	id: string;
 	name: string | null;
-	/** False when get_providers failed or the provider isn't listed — auth shown as "?". */
 	authKnown: boolean;
 	authenticated: boolean;
 	authKind: ProviderInfo["authKind"];
@@ -91,20 +64,9 @@ export interface Row {
 	quota: { limit: UsageLimit; fraction: number } | null;
 }
 
-function cmpNumber(a: number | null, b: number | null, dir: 1 | -1): number {
-	if (a === null && b === null) return 0;
-	if (a === null) return 1; // nulls always last, regardless of direction
-	if (b === null) return -1;
-	return (a - b) * dir;
-}
+const cmpNumber = (a: number | null, b: number | null, dir: 1 | -1) =>
+	a === null && b === null ? 0 : a === null ? 1 : b === null ? -1 : (a - b) * dir;
 
-/**
- * Joins the catalog snapshot with the role and usage feeds into table rows.
- * `roles`/`usage` may be null when their call failed — rows still render with
- * degraded role/quota cells rather than dropping models. A provider that is
- * absent from `providers` (or an empty list from a catalog generation that
- * carried none) renders auth as "?", never as "no auth".
- */
 export function buildModelRows(input: {
 	models: ModelInfo[];
 	providers: ProviderInfo[];
@@ -115,7 +77,6 @@ export function buildModelRows(input: {
 	return input.models.map(model => {
 		const key = `${model.provider}/${model.id}`;
 		const provider = providerById.get(model.provider);
-		// The account this tab's session uses: with two sign-ins, the last report was not it.
 		const report = inUseReport(input.usage ?? [], model.provider);
 		return {
 			key,
@@ -137,19 +98,10 @@ export function buildModelRows(input: {
 }
 
 type SortKey = "provider" | "model" | "context" | "cost" | "roles";
-
 export type UnusableReason = "disabled" | "no-auth";
 
-/**
- * Why a row cannot be made the session model. Auth that the catalog simply did
- * not describe is *not* a reason: a degraded `get_providers` read is not
- * evidence of no access, and treating it as one would lock the whole matrix.
- */
-export function unusableReason(row: Row): UnusableReason | null {
-	if (row.disabled) return "disabled";
-	if (row.authKnown && !row.authenticated) return "no-auth";
-	return null;
-}
+export const unusableReason = (row: Row): UnusableReason | null =>
+	row.disabled ? "disabled" : row.authKnown && !row.authenticated ? "no-auth" : null;
 
 const COMPARATORS: Record<SortKey, (a: Row, b: Row, dir: 1 | -1) => number> = {
 	provider: (a, b, dir) =>
@@ -160,35 +112,25 @@ const COMPARATORS: Record<SortKey, (a: Row, b: Row, dir: 1 | -1) => number> = {
 	roles: (a, b, dir) => cmpNumber(a.roles.length, b.roles.length, dir),
 };
 
-type TFn = (key: string, params?: Record<string, string | number>) => string;
-
-/** Separate borders: a collapsed border would scroll away under the sticky header. */
 const CELL = "border-b border-(--sc-line) px-3 py-2";
+const SORT_COLUMNS: readonly { key: SortKey; labelKey: string; align?: "end" }[] = [
+	{ key: "provider", labelKey: "modelCompare.col.provider" },
+	{ key: "model", labelKey: "modelCompare.col.model" },
+	{ key: "context", labelKey: "modelCompare.col.context", align: "end" },
+	{ key: "cost", labelKey: "modelCompare.col.cost", align: "end" },
+	{ key: "roles", labelKey: "modelCompare.col.roles" },
+];
 
-// ============================================================================
-// Presentational pieces
-// ============================================================================
-
-function AuthBadge({ row, t }: { row: Row; t: TFn }) {
+function AuthBadge({ row, t }: { row: Row; t: Translate }) {
 	if (!row.authKnown) return <Badge variant="muted">?</Badge>;
 	if (!row.authenticated) return <Badge variant="muted">{t("providers.badge.noAuth")}</Badge>;
-	if (row.authKind === "oauth")
-		return (
-			<Badge dot variant="success">
-				{t("providers.badge.oauth")}
-			</Badge>
-		);
 	if (row.authKind === "env") return <Badge variant="info">{t("providers.badge.env")}</Badge>;
 	return (
 		<Badge dot variant="success">
-			{t("providers.badge.apikey")}
+			{t(row.authKind === "oauth" ? "providers.badge.oauth" : "providers.badge.apikey")}
 		</Badge>
 	);
 }
-
-// ============================================================================
-// Section
-// ============================================================================
 
 export function ModelCompareSection({ onOpenBenchmark }: { onOpenBenchmark: () => void }) {
 	const tabRpc = useTabRpc();
@@ -203,7 +145,6 @@ export function ModelCompareSection({ onOpenBenchmark }: { onOpenBenchmark: () =
 
 	const [roles, setRoles] = useState<ModelRoleEntry[] | null>(null);
 	const [roleMeta, setRoleMeta] = useState<ModelRoleMetadata[] | null>(null);
-	// The quota column reads through the tab's one usage poll (hooks/use-usage-reports.ts).
 	const { reports: usage, error: usageError } = useUsage(feed => feed);
 	const readUsage = useUsageRead();
 	const [loading, setLoading] = useState(false);
@@ -213,25 +154,19 @@ export function ModelCompareSection({ onOpenBenchmark }: { onOpenBenchmark: () =
 	const [providerFilter, setProviderFilter] = useState("all");
 	const [authOnly, setAuthOnly] = useState(false);
 	const [sort, setSort] = useState<{ key: SortKey; dir: 1 | -1 }>({ key: "provider", dir: 1 });
-	const [busyKey, setBusyKey] = useState<string | null>(null);
+	const { busy: busyKey, run: runRow } = useBusyAction<string>();
 
 	const load = useCallback(async () => {
 		setFatalError(null);
 		setFailedSections([]);
-		// Disconnected is shown as its own banner; the catalog the store already
-		// holds stays on screen with every commit locked.
 		if (!sidecarReady) return;
 		setLoading(true);
-		// One forced read for both catalog columns: models and providers must come
-		// from the same generation, and a non-forced one is satisfied by a
-		// still-fresh cache row after a credential or models.yml change.
 		const [catalogR, rolesR, metaR] = await Promise.allSettled([
 			refreshProviders(true),
 			tabRpc.getModelRoles(),
 			tabRpc.getModelRoleMetadata(),
 		]);
 		const failed: string[] = [];
-
 		if (catalogR.status === "rejected") {
 			setFatalError(
 				catalogR.reason instanceof Error
@@ -239,25 +174,21 @@ export function ModelCompareSection({ onOpenBenchmark }: { onOpenBenchmark: () =
 					: String(catalogR.reason ?? t("modelCompare.unknownError")),
 			);
 		}
-
 		if (rolesR.status === "fulfilled" && rolesR.value.success) {
 			setRoles((rolesR.value.data as ModelRolesResult | undefined)?.roles ?? []);
 		} else {
 			setRoles(null);
 			failed.push(t("modelCompare.col.roles"));
 		}
-
-		if (metaR.status === "fulfilled" && metaR.value.success) {
-			setRoleMeta((metaR.value.data as { roles?: ModelRoleMetadata[] } | undefined)?.roles ?? []);
-		} else {
-			setRoleMeta(null);
-		}
-
+		setRoleMeta(
+			metaR.status === "fulfilled" && metaR.value.success
+				? ((metaR.value.data as { roles?: ModelRoleMetadata[] } | undefined)?.roles ?? [])
+				: null,
+		);
 		setFailedSections(failed);
 		setLoading(false);
 	}, [sidecarReady, t, refreshProviders, tabRpc.getModelRoles, tabRpc.getModelRoleMetadata]);
 
-	// Mount and every sidecar (re)connect re-read.
 	useEffect(() => {
 		void load();
 	}, [load]);
@@ -267,20 +198,15 @@ export function ModelCompareSection({ onOpenBenchmark }: { onOpenBenchmark: () =
 		try {
 			const res = await tabRpc.getModelRoles();
 			if (res.success) setRoles((res.data as ModelRolesResult | undefined)?.roles ?? []);
-		} catch {
-			/* keep stale role list; the next full load retries */
-		}
+		} catch {}
 	}, [sidecarReady, tabRpc.getModelRoles]);
 
-	/** The buttons' full re-read: the catalog, the roles and, outside its poll, the tab's usage. */
 	const reload = () => {
 		void load();
 		if (sidecarReady) void readUsage();
 	};
 	const failed = usageError === null ? failedSections : [...failedSections, t("modelCompare.col.quota")];
-
 	const metaById = useMemo(() => new Map((roleMeta ?? []).map(m => [m.id, m])), [roleMeta]);
-
 	const rows = useMemo<Row[]>(
 		() => buildModelRows({ models, providers, roles, usage }),
 		[models, providers, roles, usage],
@@ -299,24 +225,15 @@ export function ModelCompareSection({ onOpenBenchmark }: { onOpenBenchmark: () =
 
 	const visibleRows = useMemo(() => {
 		const q = query.trim().toLowerCase();
-		const filtered = rows.filter(row => {
-			if (authOnly && row.authKnown && !row.authenticated) return false;
-			if (providerFilter !== "all" && row.provider !== providerFilter) return false;
-			if (
-				q.length > 0 &&
-				!(
-					row.id.toLowerCase().includes(q) ||
-					row.provider.toLowerCase().includes(q) ||
-					row.providerName.toLowerCase().includes(q) ||
-					row.name?.toLowerCase().includes(q)
-				)
-			) {
-				return false;
-			}
-			return true;
-		});
-		const dir = sort.dir;
-		return [...filtered].sort((a, b) => COMPARATORS[sort.key](a, b, dir));
+		return rows
+			.filter(row => {
+				if (authOnly && row.authKnown && !row.authenticated) return false;
+				if (providerFilter !== "all" && row.provider !== providerFilter) return false;
+				return (
+					!q || [row.id, row.provider, row.providerName, row.name].some(text => text?.toLowerCase().includes(q))
+				);
+			})
+			.sort((a, b) => COMPARATORS[sort.key](a, b, sort.dir));
 	}, [rows, query, authOnly, providerFilter, sort]);
 
 	const isCurrent = useCallback(
@@ -332,26 +249,14 @@ export function ModelCompareSection({ onOpenBenchmark }: { onOpenBenchmark: () =
 
 	const assignSession = useCallback(
 		async (row: Row) => {
-			// The unusable check belongs here rather than only on the controls: the
-			// whole row is a click target, so a disabled "Use" button alone would not
-			// keep an off or signed-out provider from becoming the session model.
 			if (!sidecarReady || busyKey !== null || isCurrent(row) || unusableReason(row) !== null) return;
-			setBusyKey(row.key);
-			const model = row.name ?? row.key;
-			try {
-				const res = await tabRpc.setModel(row.provider, row.id);
-				if (res.success) {
-					toast({ variant: "success", message: t("modelCompare.setSuccess", { model }) });
-				} else {
-					toastError({ title: t("modelCompare.setFailed"), error: res });
-				}
-			} catch (cause) {
-				toastError({ title: t("modelCompare.setFailed"), error: cause });
-			} finally {
-				setBusyKey(null);
-			}
+			await runRow(row.key, async () => {
+				const res = await runTabRpc(() => tabRpc.setModel(row.provider, row.id), t("modelCompare.setFailed"));
+				if (res.ok)
+					toast({ variant: "success", message: t("modelCompare.setSuccess", { model: row.name ?? row.key }) });
+			});
 		},
-		[busyKey, isCurrent, sidecarReady, t, tabRpc.setModel],
+		[busyKey, isCurrent, runRow, sidecarReady, t, tabRpc],
 	);
 
 	const roleName = useCallback(
@@ -363,30 +268,22 @@ export function ModelCompareSection({ onOpenBenchmark }: { onOpenBenchmark: () =
 		async (row: Row, roleId: string) => {
 			const currentRoleId = row.roles[0]?.id ?? "";
 			if (!sidecarReady || roleId === currentRoleId || busyKey !== null) return;
-			setBusyKey(row.key);
-			const model = row.name ?? row.key;
-			try {
-				const res = roleId
-					? await tabRpc.setModelRole(roleId, row.key)
-					: await tabRpc.setModelRole(currentRoleId, null);
-				if (res.success) {
-					toast({
-						variant: "success",
-						message: roleId
-							? t("modelCompare.roleSet", { role: roleName(roleId), model })
-							: t("modelCompare.roleCleared", { role: roleName(currentRoleId) }),
-					});
-					await reloadRoles();
-				} else {
-					toastError({ title: t("modelCompare.roleFailed"), error: res });
-				}
-			} catch (cause) {
-				toastError({ title: t("modelCompare.roleFailed"), error: cause });
-			} finally {
-				setBusyKey(null);
-			}
+			await runRow(row.key, async () => {
+				const res = await runTabRpc(
+					() => (roleId ? tabRpc.setModelRole(roleId, row.key) : tabRpc.setModelRole(currentRoleId, null)),
+					t("modelCompare.roleFailed"),
+				);
+				if (!res.ok) return;
+				toast({
+					variant: "success",
+					message: roleId
+						? t("modelCompare.roleSet", { role: roleName(roleId), model: row.name ?? row.key })
+						: t("modelCompare.roleCleared", { role: roleName(currentRoleId) }),
+				});
+				await reloadRoles();
+			});
 		},
-		[busyKey, reloadRoles, roleName, sidecarReady, t, tabRpc.setModelRole],
+		[busyKey, reloadRoles, roleName, runRow, sidecarReady, t, tabRpc],
 	);
 
 	/** Roles offered in the per-row picker: non-hidden, plus any hidden role already on this row (so it can be cleared). */
@@ -406,15 +303,14 @@ export function ModelCompareSection({ onOpenBenchmark }: { onOpenBenchmark: () =
 		setAuthOnly(false);
 	};
 
-	let body: ReactNode;
-	if (fatalError !== null && rows.length === 0) {
-		body = null; // the danger banner above says what failed and offers the retry
-	} else if (loading && rows.length === 0) {
-		body = <SkeletonRows className="py-2" label={t("common.loading")} widths={[60, 44, 70, 52]} />;
-	} else if (rows.length === 0) {
-		body = sidecarReady ? <EmptyState size="sm" title={t("modelCompare.emptyCatalog")} /> : null;
-	} else if (visibleRows.length === 0) {
-		body = (
+	const body =
+		fatalError !== null && rows.length === 0 ? null : loading && rows.length === 0 ? (
+			<RpcSkeleton />
+		) : rows.length === 0 ? (
+			sidecarReady ? (
+				<EmptyState size="sm" title={t("modelCompare.emptyCatalog")} />
+			) : null
+		) : visibleRows.length === 0 ? (
 			<EmptyState
 				actions={
 					<Button onClick={clearFilters} size="sm">
@@ -425,47 +321,21 @@ export function ModelCompareSection({ onOpenBenchmark }: { onOpenBenchmark: () =
 				size="sm"
 				title={t("modelCompare.empty")}
 			/>
-		);
-	} else {
-		body = (
-			// Wide matrix: scrolls both ways inside the section instead of pushing
-			// the page wider than a 900px window.
+		) : (
 			<Card className="max-h-[70vh] overflow-auto" padding="none">
 				<table className="w-full min-w-[42rem] border-separate border-spacing-0 text-left text-sc-md">
 					<thead className="sticky top-0 z-(--sc-z-raised) bg-(--sc-surface-sidebar)">
 						<tr>
-							<SortHeader
-								className={CELL}
-								direction={sortDirection("provider")}
-								label={t("modelCompare.col.provider")}
-								onSort={() => handleSort("provider")}
-							/>
-							<SortHeader
-								className={CELL}
-								direction={sortDirection("model")}
-								label={t("modelCompare.col.model")}
-								onSort={() => handleSort("model")}
-							/>
-							<SortHeader
-								align="end"
-								className={CELL}
-								direction={sortDirection("context")}
-								label={t("modelCompare.col.context")}
-								onSort={() => handleSort("context")}
-							/>
-							<SortHeader
-								align="end"
-								className={CELL}
-								direction={sortDirection("cost")}
-								label={t("modelCompare.col.cost")}
-								onSort={() => handleSort("cost")}
-							/>
-							<SortHeader
-								className={CELL}
-								direction={sortDirection("roles")}
-								label={t("modelCompare.col.roles")}
-								onSort={() => handleSort("roles")}
-							/>
+							{SORT_COLUMNS.map(col => (
+								<SortHeader
+									align={col.align}
+									className={CELL}
+									direction={sortDirection(col.key)}
+									key={col.key}
+									label={t(col.labelKey)}
+									onSort={() => handleSort(col.key)}
+								/>
+							))}
 							<th
 								className={cx(
 									CELL,
@@ -628,7 +498,6 @@ export function ModelCompareSection({ onOpenBenchmark }: { onOpenBenchmark: () =
 				</table>
 			</Card>
 		);
-	}
 
 	return (
 		<div className="flex min-w-0 flex-col gap-3 pt-1">
@@ -639,25 +508,11 @@ export function ModelCompareSection({ onOpenBenchmark }: { onOpenBenchmark: () =
 				/>
 			)}
 			{fatalError !== null && (
-				<InlineNotice
-					action={
-						<Button icon={<RefreshCw />} onClick={reload} size="sm" variant="ghost">
-							{t("common.retry")}
-						</Button>
-					}
-					detail={fatalError}
-					live
-					title={t("modelCompare.modelsFailed")}
-					tone="danger"
-				/>
+				<RetryNotice detail={fatalError} live onRetry={reload} title={t("modelCompare.modelsFailed")} />
 			)}
 			{failed.length > 0 && (
-				<InlineNotice
-					action={
-						<Button icon={<RefreshCw />} onClick={reload} size="sm" variant="ghost">
-							{t("common.retry")}
-						</Button>
-					}
+				<RetryNotice
+					onRetry={reload}
 					title={t("modelCompare.partialWarning", { what: failed.join(", ") })}
 					tone="warning"
 				/>
