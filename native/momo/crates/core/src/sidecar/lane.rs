@@ -784,6 +784,12 @@ pub struct OpenParams {
     pub suggestions: Option<bool>,
     #[serde(default)]
     pub suggest_shown: Option<bool>,
+    /// A tab on another backend: Settings › General's conversation language and profile, rendered as omp's bridge puts
+    /// them in its system prompt (`agent_lane::PersonSections`); a change comes later as `standing_sections_set`.
+    #[serde(default)]
+    pub reply_language: Option<String>,
+    #[serde(default)]
+    pub user_profile: Option<String>,
 }
 
 #[derive(Clone, Default, PartialEq, Debug)]
@@ -1327,6 +1333,15 @@ impl Lane {
                 }
                 if !is_omp && !params.initial_history.is_empty() {
                     agent.handoff_history = params.initial_history.clone();
+                }
+                if !is_omp {
+                    // What main sent at the open is its own rendering; one it could not have meant reads as unset.
+                    agent.person_sections =
+                        super::agent_lane::PersonSections::from_command(&json!({
+                            "replyLanguage": params.reply_language,
+                            "userProfile": params.user_profile,
+                        }))
+                        .unwrap_or_default();
                 }
                 agent
             },
