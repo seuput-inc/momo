@@ -1252,7 +1252,7 @@ impl Lane {
     /// The answer to the command main numbered `seq`: omp's response line (none for a barrier), sent in order with the
     /// frames, also by a tab that is over (`quiet`): the call waits for it.
     fn answer_event(&self, seq: u64, response: Option<Vec<u8>>) {
-        let data = json!({ "tab": self.tab, "cmd": self.applied, "seq": seq });
+        let data = json!({ "tab": self.tab, "cmd": self.applied, "seq": seq, "pushed": crate::pages::pushed() });
         super::tap(&self.tab, "sidecar.answer", &data, response.as_deref());
         match response {
             Some(raw) => self.events.send_bin("sidecar.answer", &data, raw),

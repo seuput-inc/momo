@@ -5385,8 +5385,10 @@ describe("the core's page sends (C4, docs/rust-node-removal.md)", () => {
 				check();
 			};
 		}
+		let lastWindowPush = 0;
 		const off = core().on("page.push", data => {
-			const push = data as { win: number; ch: string; data: unknown };
+			const push = data as { win: number; ch: string; data: unknown; pushed: number };
+			if (fromCore.has(push.win)) lastWindowPush = push.pushed;
 			fromCore.get(push.win)?.push({ channel: push.ch, data: push.data });
 			check();
 		});
@@ -5400,6 +5402,8 @@ describe("the core's page sends (C4, docs/rust-node-removal.md)", () => {
 			sidecars[1]!.emitStatus("ready");
 			expect(pool.releaseTab("tab-b")).toBe(true);
 			pool.detachViewer(two.win, "tab-a");
+			// Snapshot main's fence synchronously, before Node gets a turn to read the owner's page.push events.
+			const after = core().pageFence;
 			ran = true;
 			check();
 			await same.promise;
@@ -5407,6 +5411,9 @@ describe("the core's page sends (C4, docs/rust-node-removal.md)", () => {
 			expect(new Set(main.get(901)!.map(entry => entry.channel))).toEqual(POOL_CHANNELS);
 			expect(main.get(902)!.length).toBeGreaterThan(0);
 			expect(fromCore).toEqual(main);
+			expect(lastWindowPush).toBeGreaterThan(0);
+			expect(after?.generation).toBe(core().generation);
+			expect(after?.pushed).toBeGreaterThanOrEqual(lastWindowPush);
 		} finally {
 			off();
 		}
