@@ -1978,7 +1978,7 @@ async fn call_method(call: Call) -> Result<Reply, Fault> {
             }
             let Read { request } = args_of(args, method)?;
             if method == "itemsQueryFrom" {
-                reply(control.items_query_from(&request))
+                reply(control.items_answer_from(&request).await)
             } else {
                 reply(control.items_query(request).await)
             }
