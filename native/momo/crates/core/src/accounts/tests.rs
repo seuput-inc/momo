@@ -5265,3 +5265,20 @@ esac"#,
     let path = fs::read_to_string(temp.path().join("policy-path")).unwrap();
     assert!(!std::path::Path::new(path.trim()).exists());
 }
+
+#[test]
+fn default_user_data_dir_is_isolated_under_cfg_test() {
+    let dir = super::default_user_data_dir();
+    assert!(
+        dir.starts_with(std::env::temp_dir()),
+        "expected test default userData dir under temp_dir, got {}",
+        dir.display()
+    );
+    if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
+        let real_mac = PathBuf::from(&home)
+            .join("Library")
+            .join("Application Support")
+            .join("momo");
+        assert_ne!(dir, real_mac);
+    }
+}
