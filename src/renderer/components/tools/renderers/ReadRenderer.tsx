@@ -9,12 +9,23 @@ import {
 } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
 import { PREVIEW_HEIGHT_LG, PREVIEW_SCROLL_LG, READ_PREVIEW_LINES } from "../../../lib/preview";
-import { asArray, asNumber, asRecord, asString } from "../../../lib/wire-value";
 import { CodeBlock } from "../../chat/CodeBlock";
+import { hasUriScheme } from "../edit-args";
 import { ToolImage } from "../media/ToolImage";
 import { BodyPathLink, type ToolRendererProps } from "../ToolCard";
 import { ProcReadRenderer } from "./CoordinationRenderer";
 import { metaTruncation, TruncationNote } from "./output-meta";
+import {
+	asNumber,
+	asRecord,
+	asString,
+	asStringArray,
+	effectiveResult,
+	parseCfgUrl,
+	ToolErrorBox,
+	ToolHeader,
+	ToolMutedNote,
+} from "./tool-frame";
 
 /**
  * File read: path header + syntax-highlighted preview. Prefers the sidecar's
@@ -41,21 +52,6 @@ interface ReadToolDetails {
 	conflictCount?: unknown;
 }
 
-/**
- * `cfg://advisor/enabled` → `advisor.enabled` (stock pi-coding-agent `internal-urls/cfg-url.ts` `parseCfgUrl`
- * segments).
- */
-function cfgUrlPath(url: string): string | null {
-	if (!/^cfg:\/\//i.test(url.trim())) return null;
-	return url
-		.trim()
-		.slice("cfg://".length)
-		.replace(/[?#].*$/s, "")
-		.split(/[/.]/)
-		.filter(Boolean)
-		.join(".");
-}
-
 /** Host of a URL for the "from …" redirect note; the raw text when it does not parse. */
 function urlHost(url: string): string {
 	try {
@@ -68,36 +64,19 @@ function urlHost(url: string): string {
 /** Strip a trailing read selector (`file.ts:50-100`, `db.sqlite:users`) for
  * display and language detection; drive letters (`C:/x`) stay intact. */
 function stripReadSelector(path: string): string {
-	if (/^[a-z][a-z0-9+.-]*:\/\//i.test(path)) return path;
+	if (hasUriScheme(path)) return path;
 	const index = path.lastIndexOf(":");
 	return index > 1 ? path.slice(0, index) : path;
 }
 
-export function ReadRenderer({
-	args,
-	result,
-	isError,
-	isPartial,
-	partialResult,
-	livePreview,
-	rowShowsTarget,
-}: ToolRendererProps) {
+export function ReadRenderer(props: ToolRendererProps) {
+	const { args, isError, isPartial, livePreview, rowShowsTarget } = props;
 	const t = useT();
-	const path = typeof args.path === "string" ? args.path : "";
-	const effective = isPartial ? partialResult : result;
+	const path = asString(args.path) ?? "";
+	const effective = effectiveResult(props);
 	const details = (resultDetails(effective) ?? {}) as ReadToolDetails;
 	if (/^proc:\/\//i.test(path) || details.proc !== undefined) {
-		return (
-			<ProcReadRenderer
-				args={args}
-				id={path.replace(/^proc:\/\//i, "")}
-				isError={isError}
-				isPartial={isPartial}
-				partialResult={partialResult}
-				procDetails={details.proc}
-				result={result}
-			/>
-		);
+		return <ProcReadRenderer {...props} id={path.replace(/^proc:\/\//i, "")} procDetails={details.proc} />;
 	}
 	const structuredPath = details.resolvedPath ?? details.finalUrl ?? details.url;
 	const basePath = typeof structuredPath === "string" && structuredPath ? structuredPath : stripReadSelector(path);
@@ -105,9 +84,8 @@ export function ReadRenderer({
 	const image = extractResultImage(effective);
 	const rawText = display?.text ?? resultText(effective);
 	const { head, omitted } = headLines(rawText, READ_PREVIEW_LINES);
-	// `read cfg://…` (stock `cfg-render.ts` describeCfgRead): the settings listing as YAML, with its counts.
 	const cfg = asRecord(details.cfg);
-	const cfgPath = cfg ? (asString(cfg.path) ?? "") : cfgUrlPath(path);
+	const cfgPath = cfg ? (asString(cfg.path) ?? "") : (parseCfgUrl(path)?.path ?? null);
 	const isUrl = details.kind === "url";
 	const suffixFrom = asString(details.suffixResolution?.from);
 	const elidedSpans = asNumber(details.summary?.elidedSpans);
@@ -126,34 +104,29 @@ export function ReadRenderer({
 		}
 		if (details.contentType) meta.push(details.contentType);
 		if (details.method) meta.push(details.method);
-		for (const note of asArray(details.notes)) if (typeof note === "string" && note) meta.push(note);
+		for (const note of asStringArray(details.notes)) if (note) meta.push(note);
 	}
 	if (suffixFrom) meta.push(t("tools.read.correctedFrom", { path: suffixFrom }));
-	if (elidedSpans !== undefined) {
-		meta.push(t("tools.read.summary", { count: elidedSpans }));
-	}
+	if (elidedSpans !== undefined) meta.push(t("tools.read.summary", { count: elidedSpans }));
 	const HeadIcon = cfgPath !== null ? Settings2 : isUrl ? Globe : FileText;
 	// Under a row that shows it, a file keeps only an "Open file" link; a URL or internal resource is no file to open.
 	const rowShowsResource = rowShowsTarget === true && cfgPath === null;
-	const showsPath = !rowShowsResource || !(isUrl || /^[a-z][a-z0-9+.-]*:\/\//i.test(basePath));
+	const showsPath = !rowShowsResource || !(isUrl || hasUriScheme(basePath));
 
 	return (
 		<div
 			className={livePreview ? "omp-tool-editor omp-tool-read flex flex-col gap-1.5" : "flex flex-col gap-1.5"}
-			// Live, the read text opens at its first line — the range start for a ranged read.
 			data-live-focus={livePreview && head && !image && !isError ? "start" : undefined}
 		>
 			{!livePreview && (
 				<div className="flex flex-col gap-0.5">
 					{showsPath || conflicts > 0 ? (
-						<div className="flex items-center gap-1.5 font-mono text-omp-sm">
+						<ToolHeader>
 							{rowShowsResource ? null : (
-								<HeadIcon className="size-(--sc-icon-sm) shrink-0 text-[var(--sc-text-subtle)]" />
+								<HeadIcon className="size-(--sc-icon-sm) shrink-0 text-(--sc-text-subtle)" />
 							)}
 							{cfgPath !== null ? (
-								<span className="min-w-0 truncate text-[var(--sc-text-muted)]">
-									{cfgPath || t("tools.cfg.all")}
-								</span>
+								<span className="min-w-0 truncate text-(--sc-text-muted)">{cfgPath || t("tools.cfg.all")}</span>
 							) : showsPath ? (
 								<BodyPathLink path={basePath} rowShowsTarget={rowShowsTarget} />
 							) : null}
@@ -162,7 +135,7 @@ export function ReadRenderer({
 									{t("tools.read.conflicts", { count: conflicts })}
 								</span>
 							)}
-						</div>
+						</ToolHeader>
 					) : null}
 					{meta.length > 0 && (
 						<div className="text-sc-xs text-(--sc-text-subtle)" data-read-meta>
@@ -176,14 +149,12 @@ export function ReadRenderer({
 					src={image.src}
 					path={details.mediaPath ?? basePath}
 					label={basename(path)}
-					className={`${PREVIEW_HEIGHT_LG} rounded-(--sc-radius-md) border border-[var(--sc-line)] object-contain`}
+					className={`${PREVIEW_HEIGHT_LG} rounded-(--sc-radius-md) border border-(--sc-line) object-contain`}
 				/>
 			) : isError ? (
-				<div
-					className={`${PREVIEW_SCROLL_LG} whitespace-pre-wrap break-words rounded bg-[var(--sc-tool-error-bg)] px-2 py-1.5 font-mono text-omp-sm text-[var(--sc-danger)]`}
-				>
+				<ToolErrorBox className={`${PREVIEW_SCROLL_LG} break-words text-omp-sm`}>
 					{head || t("tools.read.empty")}
-				</div>
+				</ToolErrorBox>
 			) : head ? (
 				<>
 					<CodeBlock
@@ -196,15 +167,13 @@ export function ReadRenderer({
 						lineNumbers={display?.lineNumbers?.slice(0, head.split("\n").length)}
 					/>
 					{omitted > 0 && (
-						<div className="text-center font-mono text-omp-xs text-[var(--sc-text-subtle)]">
+						<div className="text-center font-mono text-omp-xs text-(--sc-text-subtle)">
 							{t("tools.read.more", { count: omitted })}
 						</div>
 					)}
 				</>
 			) : (
-				<div className="text-omp-sm italic text-[var(--sc-text-subtle)]">
-					{isPartial ? t("tools.read.reading") : t("tools.read.empty")}
-				</div>
+				<ToolMutedNote>{isPartial ? t("tools.read.reading") : t("tools.read.empty")}</ToolMutedNote>
 			)}
 			{truncation ? (
 				<TruncationNote notice={truncation} />

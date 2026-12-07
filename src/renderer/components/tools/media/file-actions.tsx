@@ -71,7 +71,7 @@ export async function saveFileCopy(context: Pick<FileActionContext, "path" | "ta
 			action:
 				savedTo && surface !== "web"
 					? {
-							label: t(PLATFORM === "windows" ? "markdown.path.revealExplorer" : "markdown.path.revealFinder"),
+							label: t(revealLabel("local")),
 							run: () => void runNative(t, () => window.omp.fs.revealCopy(savedTo)),
 						}
 					: undefined,

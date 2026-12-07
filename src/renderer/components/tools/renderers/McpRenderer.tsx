@@ -1,12 +1,11 @@
-import { extractImageDataUrls, resultText } from "../../../lib/format";
+import { extractImageDataUrls, resultDetails, resultText } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
-import { asRecord, asString } from "../../../lib/wire-value";
 import { ResultImages } from "../media/ResultImages";
 import type { ToolRendererProps } from "../ToolCard";
 import { KeyValueView, ToolResultBody, visibleToolArgs } from "./GenericRenderer";
 import { JsonTree } from "./JsonTree";
-import { metaTruncation, stripGeneratedOutputNotice, TruncationNote } from "./output-meta";
-import { resultDetails } from "./result";
+import { stripMetaTruncation, TruncationNote } from "./output-meta";
+import { asRecord, asString, effectiveResultFallback, ToolDetails } from "./tool-frame";
 
 /** Registry prefix every minted MCP tool name carries (stock `MCP_TOOL_NAME_PREFIX`). */
 export const MCP_TOOL_NAME_PREFIX = "mcp__";
@@ -32,13 +31,12 @@ export function parseMcpToolName(name: string): { server: string; tool: string }
  * server's `structuredContent` folded as a tree. `MCPToolDetails.rawContent`
  * and `mcpMeta` duplicate the body and stay hidden, as in stock.
  */
-export function McpRenderer({ args, result, isError, isPartial, partialResult, livePreview }: ToolRendererProps) {
+export function McpRenderer(props: ToolRendererProps) {
+	const { args, isError, livePreview } = props;
 	const t = useT();
-	const effective = isPartial && partialResult != null ? partialResult : result;
+	const effective = effectiveResultFallback(props);
 	const details = resultDetails(effective);
-	const truncation = metaTruncation(details);
-	const text = resultText(effective);
-	const body = truncation ? stripGeneratedOutputNotice(text) : text;
+	const { body, truncation } = stripMetaTruncation(resultText(effective), details);
 	const provider = asString(details?.providerName);
 	const structured = asRecord(details?.structuredContent);
 	const images = extractImageDataUrls(effective);
@@ -60,14 +58,9 @@ export function McpRenderer({ args, result, isError, isPartial, partialResult, l
 			<ResultImages images={images} livePreview={livePreview} />
 			{truncation && <TruncationNote notice={truncation} />}
 			{structured && Object.keys(structured).length > 0 && (
-				<details>
-					<summary className="cursor-pointer list-none text-omp-xxs font-semibold uppercase tracking-wider text-[var(--sc-text-subtle)] transition-colors hover:text-[var(--sc-text)]">
-						{t("tools.mcp.structured")}
-					</summary>
-					<div className="mt-1">
-						<JsonTree hideRootKeys={false} label={t("tools.mcp.structured")} value={structured} />
-					</div>
-				</details>
+				<ToolDetails summary={t("tools.mcp.structured")}>
+					<JsonTree hideRootKeys={false} label={t("tools.mcp.structured")} value={structured} />
+				</ToolDetails>
 			)}
 		</div>
 	);
