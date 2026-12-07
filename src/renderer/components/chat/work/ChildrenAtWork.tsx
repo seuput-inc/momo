@@ -1,7 +1,8 @@
 /**
  * The sessions this one's agent opened that are still at work, in the transcript: one line each with the child's title,
  * what it does now (its step, the question it waits on) and its clock, so the main view says what is happening without
- * opening the work board. The live work card shows them while the parent's agent waits on its children
+ * opening the work board, while the side panel is closed (beside the open panel they are drawn there alone, #71).
+ * The live work card shows them while the parent's agent waits on its children
  * (`momo_session_result`); between the parent's turns the transcript's status row does. Same rows and live steps as
  * the board's "Child sessions" (`useOpenedChildren`, main's review push); nothing polls beyond the board's own ask.
  * The rows themselves (ChildrenAtWorkList.tsx) load only once a session has children at work: the phone's first screen
@@ -10,6 +11,7 @@
 import { Suspense, useEffect, useMemo } from "react";
 import { AGENT_CONTROL_TOOLS } from "../../../../shared/agent-control";
 import { useOpenedChildren } from "../../../hooks/use-opened-children";
+import { usePanelHoldsWork } from "../../../hooks/use-panel-holds-work";
 import { lazyChunk } from "../../../lib/chunk-load";
 import { ensureAgentReviewSubscription, useAgentReviewItems } from "../../../stores/agent-review";
 import { useRuntimeTabId } from "../../../stores/session-runtime-context";
@@ -80,8 +82,18 @@ export function useHasChildrenAtWork(): boolean {
 	});
 }
 
+/**
+ * Whether the transcript draws its children-at-work lines: a child is at work and the side panel, which lists the
+ * same sessions (the bot's Workers, the Work view), is not showing (#71: one fact, one place; 0 px beside the panel).
+ */
+export function useShowsChildrenAtWork(): boolean {
+	const atWork = useHasChildrenAtWork();
+	const panelHolds = usePanelHoldsWork();
+	return atWork && !panelHolds;
+}
+
 export function ChildrenAtWork({ className }: { className?: string }) {
-	if (!useHasChildrenAtWork()) return null;
+	if (!useShowsChildrenAtWork()) return null;
 	return (
 		<Suspense fallback={null}>
 			<ChildrenAtWorkList className={className} />

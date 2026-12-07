@@ -82,6 +82,21 @@ describe("todo dock model", () => {
 		expect(match(["review #1", "Exact title"])).toBeUndefined();
 	});
 
+	it("shows a runner a bot item names by that item, and any other by its own title (#71)", () => {
+		const model = buildDockModel([], {
+			links: [
+				{ number: 3, session: "worker", title: "Older item" },
+				{ number: 67, session: "worker", title: "Resume after restart" },
+			],
+			runners: [
+				{ id: "a", session: "worker", title: "Before starting, reset to dev" },
+				{ id: "b", session: "plain", title: "Plain session" },
+				{ id: "c", title: "A job" },
+			],
+		});
+		expect(model.runners.map(runner => runner.title)).toEqual(["#67 Resume after restart", "Plain session", "A job"]);
+	});
+
 	it("moves only draggable open slots, leaving active, finished and abandoned positions alone", () => {
 		const tasks = [
 			task("a", "pending"),

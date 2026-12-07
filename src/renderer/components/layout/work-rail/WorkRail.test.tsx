@@ -54,6 +54,11 @@ vi.mock("../../../stores/bots", () => ({
 	botOfFolder: () => undefined,
 	listedBotItems: () => bots.items,
 }));
+// The items' session links are the host's (use-item-links tests); here the worker one of them names.
+const linked = vi.hoisted(() => ({ titles: {} as Record<string, string> }));
+vi.mock("../../../hooks/use-item-links", () => ({
+	useWorkerItemTitles: () => (worker: BotWorker) => linked.titles[worker.session],
+}));
 vi.mock("../../bots/bot-automations", () => ({ botAutomations: () => [], useSchedulesOf: () => ({}) }));
 const actions = vi.hoisted(() => ({
 	revealBotPanel: vi.fn(),
@@ -216,6 +221,13 @@ describe("WorkRail: one fact, one place", () => {
 		await act(async () => part("merge")?.click());
 		expect(actions.handToTab).toHaveBeenCalledWith("t1", expect.objectContaining({ mode: "append" }));
 		expect(actions.handToTab.mock.calls[0]?.[1].text).toContain("agent-5a04");
+		expect(actions.handToTab.mock.calls[0]?.[1].text).toContain("Session cleanup");
+		// A worker a bot item names is asked for by that item's title (#71).
+		linked.titles = { s2: "#2 Release notes" };
+		await mount();
+		await act(async () => part("merge")?.click());
+		expect(actions.handToTab.mock.calls[1]?.[1].text).toContain("#2 Release notes");
+		expect(actions.handToTab.mock.calls[1]?.[1].text).not.toContain("Session cleanup");
 		await act(async () => part("reply")?.click());
 		const options = [...document.querySelectorAll("[data-menu-item]")].map(item => item.textContent);
 		expect(options).toEqual(["Share", "Split", "Reply yourself"]);

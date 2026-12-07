@@ -3,6 +3,7 @@
  * so it stays out of the phone's first-screen JavaScript). The work board no longer docks beside the transcript
  * (#47), so every child at work keeps its line here.
  */
+import { useItemTitledChildren } from "../../../hooks/use-item-links";
 import { useLiveReview } from "../../../hooks/use-live-review";
 import { cx, formatElapsed } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
@@ -50,7 +51,10 @@ function ChildLine({ row, now }: { row: OpenedChildRow; now: number }) {
 
 export function ChildrenAtWorkList({ className }: { className?: string }) {
 	const t = useT();
-	const { tabId, rows } = useChildrenAtWork();
+	const atWork = useChildrenAtWork();
+	const { tabId } = atWork;
+	// A child a bot item names reads by that item, never by its prompt's first line (#71).
+	const rows = useItemTitledChildren(tabId, atWork.rows);
 	const running = rows.some(row => row.status === "running");
 	useLiveReview(tabId, running);
 	const now = useNowTick(running);

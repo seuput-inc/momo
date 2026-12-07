@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
-import { ITEMS_LINKED_MAX, type ItemsV2Request } from "../../../../shared/items-v2";
 import { useJobs } from "../../../hooks/use-background-jobs";
+import { linkSessionKey, useItemLinks } from "../../../hooks/use-item-links";
 import { useLiveReview } from "../../../hooks/use-live-review";
 import { useOpenedChildren } from "../../../hooks/use-opened-children";
 import { useT } from "../../../lib/i18n";
@@ -8,7 +8,6 @@ import { requestLabel } from "../../../lib/question-inbox";
 import { parseStreamingArgs } from "../../../lib/streaming-json";
 import { botOfFolder, botOfSession, useBotsStore } from "../../../stores/bots";
 import { isUserBlockingRequest, useExtensionUiStore } from "../../../stores/extension-ui";
-import { cachedItemQuery, queryItems } from "../../../stores/item-query";
 import { useSessionStore } from "../../../stores/session";
 import { useRuntimeTabId } from "../../../stores/session-runtime-context";
 import { useSubagentsStore } from "../../../stores/subagents";
@@ -25,76 +24,6 @@ import type { DockFacts, DockRunner } from "./dock-summary";
 const NO_FACTS: DockFacts = {};
 const RECENT_MS = 15_000;
 type Completion = { at: number; text: string };
-type Links = NonNullable<DockFacts["links"]>;
-type LinkRequest = Extract<ItemsV2Request, { action: "itemsLinked" }>;
-const NO_LINKS: Links = [];
-
-function linkRequests(bot: string, aliases: Map<string, string>): LinkRequest[] {
-	if (aliases.size <= ITEMS_LINKED_MAX)
-		return [{ protocol: 2, action: "itemsLinked", bot, sessions: [...aliases.keys()] }];
-	const batches: LinkRequest[] = [];
-	const groups = new Map<string, string[]>();
-	for (const [key, session] of aliases) {
-		const group = groups.get(session);
-		if (group) group.push(key);
-		else groups.set(session, [key]);
-	}
-	// The dock matches one runner at a time. Keep its tab and path in insertion order in one reply.
-	let batch: string[] = [];
-	for (const group of groups.values()) {
-		if (batch.length + group.length > ITEMS_LINKED_MAX) batch = [];
-		for (const key of group) {
-			if (batch.length === ITEMS_LINKED_MAX) batch = [];
-			if (!batch.length) batches.push({ protocol: 2, action: "itemsLinked", bot, sessions: batch });
-			batch.push(key);
-		}
-	}
-	return batches;
-}
-
-function useDockLinks(bot: string | undefined, device: string | undefined, sessionKey: string): Links {
-	const plan = useMemo(() => {
-		if (!bot || !sessionKey) return null;
-		const aliases = new Map<string, string>(JSON.parse(sessionKey));
-		const requests = linkRequests(bot, aliases);
-		const cached = requests.map(r => cachedItemQuery(device ?? null, r)?.links);
-		return { bot, device, aliases, requests, cached };
-	}, [bot, device, sessionKey]);
-	const revision = useBotsStore(s => plan && s.linkRevision(plan.device, plan.bot));
-	const online = useBotsStore(s => !device || s.state.remote?.some(host => host.device === device && host.online));
-	const [loaded, setLoaded] = useState<{ plan: NonNullable<typeof plan>; links: Links }>();
-	useEffect(() => {
-		if (!plan || !online || revision === null) return;
-		let current = true;
-		void Promise.all(plan.requests.map(r => queryItems(plan.device ?? null, r))).then(
-			replies => {
-				if (current) setLoaded({ plan, links: replies.flatMap(reply => reply.links) });
-			},
-			// A failed refresh is not evidence that the host has no links.
-			() => undefined,
-		);
-		return () => {
-			current = false;
-		};
-	}, [online, plan, revision]);
-	return useMemo(() => {
-		if (!plan) return NO_LINKS;
-		const previous = loaded?.plan.bot === plan.bot && loaded.plan.device === plan.device ? loaded.links : NO_LINKS;
-		const raw =
-			loaded?.plan === plan
-				? loaded.links
-				: plan.requests.flatMap(
-						(r, i) => plan.cached[i] ?? previous.filter(link => r.sessions.includes(link.session)),
-					);
-		const links: Links = [];
-		for (const link of raw) {
-			const session = plan.aliases.get(link.session);
-			if (session) links.push({ ...link, session });
-		}
-		return links;
-	}, [loaded, plan]);
-}
-
 /** Only calls that still run can describe what the parent is doing now. */
 function newestLiveStep(entries: ReadonlyMap<string, ToolEntry>): ToolEntry | undefined {
 	let newest: ToolEntry | undefined;
@@ -214,7 +143,7 @@ export function useDockFacts(enabled = true): DockFacts {
 			startedAt: active ? (start ?? tab?.runningSince) : undefined,
 			nextLabel: task => t("dock.todo.next", { task }),
 		};
-		return { facts, recent, sessionKey: sessions.size ? JSON.stringify([...sessions]) : "" };
+		return { facts, recent, sessionKey: linkSessionKey(sessions) };
 	}, [active, ask, call, check, ended, jobs, opened.rows, start, subagents, t, tab, tabs]);
 	const device = tab?.device;
 	const botId = useBotsStore(state =>
@@ -222,7 +151,7 @@ export function useDockFacts(enabled = true): DockFacts {
 			? (botOfSession(state.state.bots, session, device) ?? botOfFolder(state.state.bots, cwd, device))?.id
 			: undefined,
 	);
-	const links = useDockLinks(botId, botId ? device : undefined, sessionKey);
+	const links = useItemLinks(botId, botId ? device : undefined, sessionKey);
 	const linkedFacts = useMemo(() => (enabled ? { ...facts, links } : NO_FACTS), [enabled, facts, links]);
 
 	const until = recent ? recent.at + RECENT_MS : 0;

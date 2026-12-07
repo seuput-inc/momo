@@ -21,6 +21,29 @@ export function quietBots(home: string, dockWorkers = false): Bot[] {
 					tidy: null,
 					quiet: [],
 					createdAt: "2026-10-01T00:00:00Z",
+					// `?workers`: item #52 names `child-1` (transport.ts), so its row reads by the item; the other keeps its
+					// session's title (#71).
+					...(dockWorkers && {
+						workers: [
+							{
+								session: "child-1",
+								tabId: "child-1",
+								title: "Before starting, reset to the latest dev",
+								cwd: "/fixture/renamed-bot",
+								branch: "momo/agent/agent-52",
+								since: "2026-11-27T00:00:00Z",
+								state: "working" as const,
+							},
+							{
+								session: "/fixture/sessions/plain-worker.jsonl",
+								title: "Skill packs bump themselves daily",
+								cwd: "/fixture/renamed-bot",
+								branch: "momo/agent/agent-skills",
+								since: "2026-11-27T00:00:00Z",
+								state: "idle" as const,
+							},
+						],
+					}),
 				},
 			]
 		: [];
