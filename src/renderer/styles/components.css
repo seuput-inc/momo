@@ -1484,6 +1484,17 @@ html[data-input="touch"] .omp-message-actions-tray {
 	color: var(--sc-text-secondary);
 }
 
+/* A failed turn's card that stacks a countdown or the raw text under its sentence (TurnErrorNotice `data-stacked`):
+   beside such a column the actions hung at mid-height, between the countdown and the details, and squeezed the
+   countdown onto two lines. They take a row of their own under the text instead, starting at the text's edge (past
+   the glyph and the banner's 12 px gap), as on a phone (mobile.css). A card of a title and one sentence keeps them
+   beside the text. */
+.omp-message-error[data-stacked] > .omp-banner-actions {
+	flex-basis: 100%;
+	justify-content: flex-start;
+	margin-inline-start: calc(var(--sc-icon-md) + var(--sc-space-3));
+}
+
 
 .omp-message-actions time {
 	padding-inline: var(--sc-space-1);
