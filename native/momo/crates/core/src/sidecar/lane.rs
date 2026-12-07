@@ -514,6 +514,10 @@ pub enum Msg {
         drop_active_on_error: bool,
         result: Result<Value, Fault>,
     },
+    AgentAutopilotCycleFinalized {
+        generation: u64,
+        finalized: Box<super::agent_lane::autopilot::FinalizedCycle>,
+    },
     SetSelection {
         account_id: String,
         backend: BackendId,
@@ -1810,6 +1814,10 @@ impl Lane {
                 drop_active_on_error,
                 result,
             ),
+            Msg::AgentAutopilotCycleFinalized {
+                generation,
+                finalized,
+            } => self.on_agent_autopilot_cycle_finalized(generation, *finalized),
             Msg::SetSelection {
                 account_id,
                 backend,
@@ -3151,9 +3159,67 @@ impl Lane {
         if turn_began {
             self.start_agent_title(None);
         }
-        if matches!(event, AgentEvent::TurnFinished { .. }) {
+        if let AgentEvent::TurnFinished { reason, .. } = &event {
             self.agent.judge.admitted = None;
+            let (pending_finalize, immediate_update) =
+                self.agent.take_autopilot_finalize(*reason, now_ms());
+            if let Some(frame) = immediate_update {
+                self.emit_agent_frames(&[frame]);
+            }
+            if let Some(pending) = pending_finalize {
+                let inbox = self.inbox.clone();
+                let gen_id = self.generation;
+                tokio::spawn(async move {
+                    let finalized = super::agent_lane::autopilot::inspect_git_cycle(pending).await;
+                    let _ = inbox.send(Msg::AgentAutopilotCycleFinalized {
+                        generation: gen_id,
+                        finalized: Box::new(finalized),
+                    });
+                });
+            } else {
+                self.start_next_prompt();
+            }
+        }
+    }
+
+    fn on_agent_autopilot_cycle_finalized(
+        &mut self,
+        generation: u64,
+        finalized: super::agent_lane::autopilot::FinalizedCycle,
+    ) {
+        if !self.is_live(generation) {
+            return;
+        }
+        let Some(completion) = self.agent.complete_autopilot_cycle(finalized) else {
             self.start_next_prompt();
+            return;
+        };
+        self.emit_agent_frames(&completion.frames);
+        if !self.agent.judge.queue.is_empty() {
+            self.start_next_prompt();
+        } else if completion.continue_next {
+            match self.agent.start_autopilot_cycle(
+                &self.tab,
+                &self.cwd,
+                self.applied,
+                self.generation,
+                now_ms(),
+                self.inbox.clone(),
+            ) {
+                Ok(_) => {
+                    let outbox = self.agent.take_outbox();
+                    self.emit_agent_frames(&outbox);
+                }
+                Err(fault) => {
+                    let notice = json!({
+                        "type": "notice",
+                        "level": "error",
+                        "code": fault.code,
+                        "message": fault.message,
+                    });
+                    self.emit_frame(value_frame(&notice), None);
+                }
+            }
         }
     }
 
