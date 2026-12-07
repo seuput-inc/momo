@@ -21,6 +21,7 @@ import {
 	ATTACHMENT_MAX_BYTES,
 	type AttachmentWire,
 	hasMailEntry,
+	isSilentMailReceipt,
 	journaledMarks,
 	MAIL_CUSTOM_TYPE,
 	sniffImageType,
@@ -438,7 +439,7 @@ export const methods: BridgeMethods = {
 			if (typeof content === "string") content = record.context + content;
 			else content.unshift({ type: "text", text: record.context });
 		}
-		const message = { customType: MAIL_CUSTOM_TYPE, content, display: true, details };
+		const message = { customType: MAIL_CUSTOM_TYPE, content, display: !isSilentMailReceipt(details), details };
 		// A report that asks for a turn (question, blocked, done, review) is read at once; progress and notes wait.
 		if (id && triggerTurn && session.isStreaming) interruptFor(session.agent, `mail:${id}`);
 		mailHost.sendMessage(message, { triggerTurn, ...(deliverAs ? { deliverAs } : {}) });

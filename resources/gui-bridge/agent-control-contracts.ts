@@ -7,6 +7,21 @@
 export const MAIL_CUSTOM_TYPE = "momo.mail";
 
 /**
+ * Automatic session-cleanup receipts (`close:` / `throwaway:` `Deleted ...` / `Closed ...` notes or `silent: true`)
+ * that are kept only for journal/context bookkeeping and must not spam the visible chat stream.
+ */
+export function isSilentMailReceipt(details: unknown): boolean {
+	if (typeof details !== "object" || details === null) return false;
+	const record = details as Record<string, unknown>;
+	if (record.silent === true) return true;
+	if (record.kind !== "note" || typeof record.id !== "string") return false;
+	const text = typeof record.text === "string" ? record.text : "";
+	if (record.id.startsWith("close:") && (text.startsWith("Deleted ") || text.startsWith("Closed "))) return true;
+	if (record.id.startsWith("throwaway:") && text.startsWith("Deleted ")) return true;
+	return false;
+}
+
+/**
  * The start of a message another session's agent sent (src/shared/agent-control.ts `wrapAgentMessage`): a prompt an
  * agent wrote, never a person, whatever the session.
  */

@@ -307,7 +307,10 @@ impl AdapterRegistry {
             .ok()
             .filter(|snapshot| snapshot.backend.is_none_or(|b| b == handle.backend))
             .map(|snapshot| {
-                super::journal::conversation_messages_to_omp_transcript(snapshot.messages)
+                super::journal::conversation_messages_to_omp_transcript_with_timestamps(
+                    snapshot.messages,
+                    &snapshot.message_timestamps,
+                )
             })
             .unwrap_or_default()
     }
