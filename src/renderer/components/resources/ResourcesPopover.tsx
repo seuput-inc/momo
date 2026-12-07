@@ -1,4 +1,4 @@
-import { Activity, ChevronLeft, ChevronRight, RefreshCw, Settings, Terminal } from "lucide-react";
+import { Activity, ChevronLeft, ChevronRight, HardDrive, RefreshCw, Settings, Terminal } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { SpaceState } from "../../../shared/ipc-types";
 import { formatAgo, formatBytes } from "../../lib/format";
@@ -138,13 +138,22 @@ export default function ResourcesPopover({
 					</Button>
 					{view === "memory" && (
 						<>
-							<span className="ml-auto min-w-0 truncate text-(--sc-text-muted)" data-resources-storage-line>
-								{t("resources.tab.storage")}{" "}
+							<span
+								className="ml-auto min-w-0 truncate text-(--sc-text-muted)"
+								data-resources-storage-line
+								title={
+									analysis ? `${t("resources.tab.storage")} · ${formatAgo(analysis.scannedAt)}` : undefined
+								}
+							>
+								<HardDrive
+									aria-label={t("resources.tab.storage")}
+									className="mr-1 inline size-(--sc-icon-sm) align-[-2px]"
+								/>
 								<span className="font-mono tabular-nums text-(--sc-text-secondary)">
 									{space?.scanning
 										? t("resources.storage.scanning")
 										: analysis
-											? `${formatBytes(analysis.totalBytes)} · ${formatAgo(analysis.scannedAt)}`
+											? formatBytes(analysis.totalBytes)
 											: space
 												? t("resources.notScanned")
 												: "—"}
