@@ -349,9 +349,7 @@ pub(super) fn read_facts(
         working |= matches!(status, "working" | "waiting");
         session(index, status);
     }
-    if !working
-        && let Some(tab) = item.work.as_ref().and_then(|work| work_tab(state, work))
-    {
+    if !working && let Some(tab) = item.work.as_ref().and_then(|work| work_tab(state, work)) {
         if let Some(retry) = tab.scheduled_retry.as_ref().filter(|retry| retry.limit) {
             earliest = earliest.min(retry.at);
         } else {

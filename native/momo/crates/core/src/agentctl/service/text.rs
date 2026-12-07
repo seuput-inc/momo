@@ -1297,7 +1297,13 @@ const CALL_SUBJECT_KEYS: [&str; 18] = [
 fn is_path_subject_key(key: &str) -> bool {
     matches!(
         key,
-        "file_path" | "Path" | "TargetFile" | "AbsolutePath" | "path" | "DirectoryPath" | "SearchPath"
+        "file_path"
+            | "Path"
+            | "TargetFile"
+            | "AbsolutePath"
+            | "path"
+            | "DirectoryPath"
+            | "SearchPath"
     )
 }
 
