@@ -1543,16 +1543,26 @@ html[data-shell="phone"][data-input="touch"] .omp-message-actions {
 	}
 }
 
-/* Without scroll timelines each edge of a bash output keeps a shadow under the text, which a cover that scrolls with
-   the lines hides at the first and the last column. It tapers to nothing at the top and bottom: a band of the full
-   height read as a scrollbar track. */
+/* Without scroll timelines each edge keeps a shadow under the text, which a cover that scrolls with the lines hides at
+   the first and the last column. It tapers to nothing at the top and bottom: a band of the full height read as a
+   scrollbar track. A code block's <pre> draws the same pair over its own box's surface (a bare one lies on its
+   figure's, so it draws none): a wrapped or fitting one never scrolls, so its covers stay on both shadows, and a diff
+   fence's translucent line bands lie over cover and shadow alike. */
 @supports not (animation-timeline: scroll()) {
-	.omp-bash-output {
+	:is(.omp-bash-output, .omp-code-block:not([data-bare]) pre) {
 		background:
-			linear-gradient(to right, var(--sc-surface-canvas) 40%, transparent) left / 1.5rem 100% local no-repeat,
-			linear-gradient(to left, var(--sc-surface-canvas) 40%, transparent) right / 1.5rem 100% local no-repeat,
+			linear-gradient(to right, var(--scroll-edge-cover) 40%, transparent) left / 1.5rem 100% local no-repeat,
+			linear-gradient(to left, var(--scroll-edge-cover) 40%, transparent) right / 1.5rem 100% local no-repeat,
 			radial-gradient(farthest-side at 0 50%, var(--sc-line-strong), transparent) left / 0.5rem 100% scroll no-repeat,
 			radial-gradient(farthest-side at 100% 50%, var(--sc-line-strong), transparent) right / 0.5rem 100% scroll
 			no-repeat;
+	}
+
+	.omp-bash-output {
+		--scroll-edge-cover: var(--sc-surface-canvas);
+	}
+
+	.omp-code-block:not([data-bare]) pre {
+		--scroll-edge-cover: var(--sc-surface-elevated);
 	}
 }
