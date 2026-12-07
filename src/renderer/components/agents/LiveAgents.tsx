@@ -1,13 +1,9 @@
 /**
- * Agents › Live: the session's subagents (running, parked, finished) from the
- * subagents store (get_subagents hydration + lifecycle frames), with status,
- * elapsed time, model and the latest progress note. Each row opens the agent's transcript in
- * a Sheet; row actions stop (inline-confirmed abort_subagent) or revive
- * (revive_subagent) one agent. Toolbar: pause / resume every agent, and stop
- * the whole turn while something runs.
+ * Agents › Live: the session's subagents (running, parked, finished) with status, elapsed time, model, progress note,
+ * transcript sheet, inline-confirmed stop, revive, pause/resume all, and abort turn.
  */
 
-import { Bot, Check, MessageSquare, Pause, Play, RefreshCw, RotateCcw, Square, X } from "lucide-react";
+import { Bot, Check, MessageSquare, Pause, Play, RotateCcw, Square, X } from "lucide-react";
 import { memo, useCallback, useEffect, useMemo, useState } from "react";
 import { RESTART_CUT_STATUS, restartCutNote } from "../../../shared/restart-cuts";
 import type { SubagentSnapshot } from "../../../shared/rpc-types";
@@ -18,43 +14,27 @@ import { useNowTick } from "../../lib/now-tick";
 import { useTabRpc } from "../../lib/tab-rpc";
 import { useSessionStore } from "../../stores/session";
 import { useSubagentsStore } from "../../stores/subagents";
-import { toastError } from "../../stores/toast";
 import { useUiStore } from "../../stores/ui";
-import { Badge, Button, EmptyState, ErrorDetail, IconButton, ListRow } from "../common";
+import { Badge, EmptyState, IconButton, ListRow } from "../common";
 import { SubagentTranscriptSheet } from "../panels/SubagentTranscriptSheet";
 import { runSubagentAction } from "../panels/subagent-actions";
 import { isLiveSubagentStatus, statusMeta, subagentElapsedMs, subagentPrimaryLabel } from "../panels/subagent-graph";
 import { compactModelLabel, compactModelText, modelRefOf } from "../settings/providers/provider-marks";
-import { agentSourceLabel } from "./agent-settings";
+import { ActionButton, agentSourceLabel, ErrorEmpty, rpcOk, useAction } from "./shared";
 
-/**
- * Running first, then failed, stopped, done; recency breaks ties. Keyed by the
- * live predicate rather than raw status strings: the wire status is free-form
- * (`running`/`pending`/`idle`/`parked`/`aborted` all occur).
- */
-function statusOrder(status: string): number {
-	if (isLiveSubagentStatus(status)) return 0;
-	if (status === "failed") return 1;
-	if (status === "cancelled" || status === "aborted" || status === RESTART_CUT_STATUS) return 2;
-	return 3;
-}
+const statusOrder = (status: string) =>
+	isLiveSubagentStatus(status)
+		? 0
+		: status === "failed"
+			? 1
+			: status === "cancelled" || status === "aborted" || status === RESTART_CUT_STATUS
+				? 2
+				: 3;
 
-type RowActionState = "idle" | "confirming" | "working";
-
-const AgentRow = memo(function AgentRow({
-	agent,
-	now,
-	actionState,
-	ready,
-	onView,
-	onAbort,
-	onAbortConfirm,
-	onAbortCancel,
-	onRevive,
-}: {
+const AgentRow = memo(function AgentRow(p: {
 	agent: SubagentSnapshot;
 	now: number;
-	actionState: RowActionState;
+	actionState: "idle" | "confirming" | "working";
 	ready: boolean;
 	onView: () => void;
 	onAbort: () => void;
@@ -62,65 +42,69 @@ const AgentRow = memo(function AgentRow({
 	onAbortCancel: () => void;
 	onRevive: () => void;
 }) {
+	const { agent, now, actionState, ready } = p;
 	const t = useT();
 	const meta = statusMeta(agent.status);
 	const elapsed = subagentElapsedMs(agent, now);
 	const title = subagentPrimaryLabel(agent);
-	// A stale registration has no live turn, but cancel is the recovery action
-	// upstream exposes specifically for clearing it from the registry.
 	const stoppable = (meta.live || agent.status === "stale") && agent.kind !== "advisor";
 	const revivable = agent.status === "parked" && agent.kind !== "advisor";
 	const notConnected = !ready ? t("agentHub.notConnected") : undefined;
 	const description = [
 		agent.agent,
-		agent.agentSource ? agentSourceLabel(t, agent.agentSource) : undefined,
-		agent.kind === "advisor" ? t("agentHub.hub.readOnly") : t("agentHub.hub.kind.sub"),
-		agent.progress?.resolvedModel
-			? compactModelText(compactModelLabel(modelRefOf(agent.progress.resolvedModel)))
-			: undefined,
-		// What it is doing, unless the title already says it (the title often is that description).
-		agent.progress?.description !== title ? agent.progress?.description : undefined,
-		// A restart ended it: what it was doing, in place of stock's empty-message warning.
-		agent.progress?.description ? undefined : restartCutNote(agent),
+		agent.agentSource && agentSourceLabel(t, agent.agentSource),
+		t(agent.kind === "advisor" ? "agentHub.hub.readOnly" : "agentHub.hub.kind.sub"),
+		agent.progress?.resolvedModel && compactModelText(compactModelLabel(modelRefOf(agent.progress.resolvedModel))),
+		agent.progress?.description !== title && agent.progress?.description,
+		!agent.progress?.description && restartCutNote(agent),
 	]
 		.filter(Boolean)
 		.join(" · ");
-
 	return (
 		<ListRow
 			actions={
 				<>
-					<IconButton icon={<MessageSquare />} label={t("agentHub.hub.viewMessages")} onClick={onView} size="sm" />
-					{stoppable && actionState !== "confirming" && (
-						<IconButton
-							disabled={actionState === "working" || !ready}
-							icon={<Square />}
-							label={t("agentHub.hub.abortAgent")}
-							onClick={onAbort}
-							size="sm"
-							title={notConnected}
-						/>
-					)}
-					{stoppable && actionState === "confirming" && (
-						<>
+					<IconButton
+						icon={<MessageSquare />}
+						label={t("agentHub.hub.viewMessages")}
+						onClick={p.onView}
+						size="sm"
+					/>
+					{stoppable &&
+						(actionState === "confirming" ? (
+							<>
+								<IconButton
+									autoFocus
+									disabled={!ready}
+									icon={<Check />}
+									label={t("agentHub.hub.confirmAbort")}
+									onClick={p.onAbortConfirm}
+									size="sm"
+									variant="danger"
+								/>
+								<IconButton
+									icon={<X />}
+									label={t("agentHub.hub.cancelAbort")}
+									onClick={p.onAbortCancel}
+									size="sm"
+								/>
+							</>
+						) : (
 							<IconButton
-								autoFocus
-								disabled={!ready}
-								icon={<Check />}
-								label={t("agentHub.hub.confirmAbort")}
-								onClick={onAbortConfirm}
+								disabled={actionState === "working" || !ready}
+								icon={<Square />}
+								label={t("agentHub.hub.abortAgent")}
+								onClick={p.onAbort}
 								size="sm"
-								variant="danger"
+								title={notConnected}
 							/>
-							<IconButton icon={<X />} label={t("agentHub.hub.cancelAbort")} onClick={onAbortCancel} size="sm" />
-						</>
-					)}
+						))}
 					{revivable && (
 						<IconButton
 							disabled={actionState === "working" || !ready}
 							icon={<RotateCcw />}
 							label={t("agentHub.hub.reviveAgent")}
-							onClick={onRevive}
+							onClick={p.onRevive}
 							size="sm"
 							title={notConnected}
 						/>
@@ -134,7 +118,7 @@ const AgentRow = memo(function AgentRow({
 				</Badge>
 			}
 			meta={elapsed !== null && elapsed >= 1000 ? formatElapsed(elapsed) : undefined}
-			onClick={onView}
+			onClick={p.onView}
 			selected={actionState === "confirming"}
 			title={title}
 			titleText={title}
@@ -150,68 +134,26 @@ export function LiveAgents() {
 	const subagents = useSubagentsStore(s => s.subagents);
 	const loadError = useSubagentsStore(s => s.error);
 	const openAgents = useUiStore(s => s.openAgents);
-	const [pausePending, setPausePending] = useState(false);
-	const [stopping, setStopping] = useState(false);
+	const { busy, run } = useAction<"pause" | "stop">();
 	const [viewingId, setViewingId] = useState<string | null>(null);
 	const [rowAction, setRowAction] = useState<{ id: string; state: "confirming" | "working" } | null>(null);
 
-	// The transcript sheet closes if its agent leaves the roster (released mid-view).
 	useEffect(() => {
 		if (viewingId !== null && !subagents.has(viewingId)) setViewingId(null);
 	}, [viewingId, subagents]);
-	const viewing = viewingId !== null ? (subagents.get(viewingId) ?? null) : null;
 
 	const sorted = useMemo(
 		() => [...subagents.values()].sort((a, b) => statusOrder(a.status) - statusOrder(b.status) || b.index - a.index),
 		[subagents],
 	);
-	// Per-status tallies over the statuses actually on the wire (unknown ones included).
 	const counts = useMemo(() => {
-		const result = new Map<string, number>();
-		for (const agent of subagents.values()) result.set(agent.status, (result.get(agent.status) ?? 0) + 1);
-		return result;
+		const map = new Map<string, number>();
+		for (const agent of subagents.values()) map.set(agent.status, (map.get(agent.status) ?? 0) + 1);
+		return map;
 	}, [subagents]);
-	const hasRunning = sorted.some(agent => isLiveSubagentStatus(agent.status));
+	const hasRunning = sorted.some(a => isLiveSubagentStatus(a.status));
 	const now = useNowTick(hasRunning);
-
-	const stopTurn = useCallback(async () => {
-		if (!ready) return;
-		setStopping(true);
-		try {
-			// abortActiveTurn says itself what became of the Stop.
-			await abortActiveTurn(undefined, undefined, "agents-page");
-		} catch (cause) {
-			toastError({ title: t("agentHub.hub.abortFailed"), error: cause });
-		} finally {
-			setStopping(false);
-		}
-	}, [ready, t]);
-
-	const togglePaused = useCallback(async () => {
-		if (!ready || pausePending) return;
-		setPausePending(true);
-		try {
-			const response = await tabRpc.setAgentsPaused(!agentsPaused);
-			if (!response.success) throw new Error(response.error);
-			const data = response.data as { paused?: boolean; pausedAt?: number } | undefined;
-			const paused = data?.paused ?? !agentsPaused;
-			useSessionStore.setState({
-				agentsPaused: paused,
-				agentsPausedAt: paused ? (data?.pausedAt ?? Date.now()) : null,
-			});
-		} catch (cause) {
-			toastError({ title: t("agentHub.hub.pauseFailed"), error: cause });
-		} finally {
-			setPausePending(false);
-		}
-	}, [agentsPaused, pausePending, ready, t, tabRpc.setAgentsPaused]);
-
-	// Refetch after each lifecycle action — a release/revival may not emit a
-	// frame. The store refresh merges, so finished agents survive the fetch.
-	const refresh = useCallback(() => {
-		if (!ready) return;
-		return useSubagentsStore.getState().refresh();
-	}, [ready]);
+	const refresh = useCallback(() => (ready ? useSubagentsStore.getState().refresh() : undefined), [ready]);
 
 	const runRowAction = useCallback(
 		async (id: string, action: "abort" | "revive") => {
@@ -227,13 +169,9 @@ export function LiveAgents() {
 	);
 
 	const notConnected = !ready ? t("agentHub.notConnected") : undefined;
-	// Nothing to pause until an agent exists; a standing pause still offers resume.
-	const showPause = sorted.length > 0 || agentsPaused;
-	const showToolbar = showPause;
-
 	return (
 		<div className="flex flex-col gap-4">
-			{showToolbar && (
+			{(sorted.length > 0 || agentsPaused) && (
 				<div className="flex flex-wrap items-center gap-2">
 					{[...counts].map(([status, count]) => {
 						const meta = statusMeta(status);
@@ -244,67 +182,69 @@ export function LiveAgents() {
 						);
 					})}
 					<div className="ml-auto flex items-center gap-2">
-						{showPause && (
-							<Button
-								aria-pressed={agentsPaused}
-								disabled={!ready}
-								icon={agentsPaused ? <Play /> : <Pause />}
-								loading={pausePending}
-								onClick={() => void togglePaused()}
-								size="sm"
-								title={notConnected ?? (agentsPaused ? t("agentHub.hub.resumeAgents") : t("cmd.pause.desc"))}
-								variant="secondary"
-							>
-								{agentsPaused ? t("agentHub.hub.resumeAgents") : t("agentHub.hub.pauseAgents")}
-							</Button>
-						)}
+						<ActionButton
+							aria-pressed={agentsPaused}
+							disabled={!ready}
+							icon={agentsPaused ? <Play /> : <Pause />}
+							loading={busy === "pause"}
+							onClick={() =>
+								ready &&
+								busy !== "pause" &&
+								void run(
+									"pause",
+									async () => {
+										const data = rpcOk<{ paused?: boolean; pausedAt?: number } | undefined>(
+											await tabRpc.setAgentsPaused(!agentsPaused),
+										);
+										const paused = data?.paused ?? !agentsPaused;
+										useSessionStore.setState({
+											agentsPaused: paused,
+											agentsPausedAt: paused ? (data?.pausedAt ?? Date.now()) : null,
+										});
+									},
+									{ errorTitle: t("agentHub.hub.pauseFailed") },
+								)
+							}
+							title={notConnected ?? t(agentsPaused ? "agentHub.hub.resumeAgents" : "cmd.pause.desc")}
+						>
+							{t(agentsPaused ? "agentHub.hub.resumeAgents" : "agentHub.hub.pauseAgents")}
+						</ActionButton>
 						{hasRunning && (
-							<Button
+							<ActionButton
 								disabled={!ready}
-								icon={<Square />}
-								loading={stopping}
-								onClick={() => void stopTurn()}
-								size="sm"
 								disabledReason={notConnected}
-								variant="secondary"
+								icon={<Square />}
+								loading={busy === "stop"}
+								onClick={() =>
+									ready &&
+									void run("stop", () => abortActiveTurn(undefined, undefined, "agents-page"), {
+										errorTitle: t("agentHub.hub.abortFailed"),
+									})
+								}
 							>
 								{t("agentHub.hub.abortTurn")}
-							</Button>
+							</ActionButton>
 						)}
 					</div>
 				</div>
 			)}
 
 			{sorted.length === 0 ? (
-				// A roster that never loaded is a different claim from none spawned.
 				loadError ? (
-					<EmptyState
-						actions={
-							<Button
-								disabled={!ready}
-								icon={<RefreshCw />}
-								onClick={() => void refresh()}
-								size="sm"
-								disabledReason={notConnected}
-								variant="secondary"
-							>
-								{t("common.retry")}
-							</Button>
-						}
-						description={
-							<span role="alert">
-								<ErrorDetail error={loadError} />
-							</span>
-						}
+					<ErrorEmpty
+						error={loadError}
 						icon={<Bot />}
+						onRetry={() => void refresh()}
+						retryDisabled={!ready}
+						retryDisabledReason={notConnected}
 						title={t("subagent.loadFailed")}
 					/>
 				) : (
 					<EmptyState
 						actions={
-							<Button onClick={() => openAgents("definitions")} size="sm" variant="secondary">
+							<ActionButton onClick={() => openAgents("definitions")}>
 								{t("agents.live.viewDefinitions")}
-							</Button>
+							</ActionButton>
 						}
 						description={t("subagent.emptyHint")}
 						icon={<Bot />}
@@ -330,7 +270,10 @@ export function LiveAgents() {
 				</div>
 			)}
 
-			<SubagentTranscriptSheet agent={viewing} onClose={() => setViewingId(null)} />
+			<SubagentTranscriptSheet
+				agent={viewingId !== null ? (subagents.get(viewingId) ?? null) : null}
+				onClose={() => setViewingId(null)}
+			/>
 		</div>
 	);
 }

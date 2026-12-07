@@ -1,0 +1,27 @@
+{
+  "frames": {
+    "start": { "type": "agent_start" },
+    "end": { "type": "agent_end", "messages": [] },
+    "progress": { "type": "subagent_progress", "payload": { "id": "scout" } },
+    "delta": { "type": "subagent_event", "payload": { "id": "scout", "event": {
+      "type": "message_update", "message": { "role": "assistant", "timestamp": 7, "content": [{ "type": "text", "text": "prefix" }] },
+      "assistantMessageEvent": { "type": "text_delta", "contentIndex": 0, "delta": "x", "partial": { "role": "assistant", "content": [] } }
+    } } },
+    "slimDelta": { "type": "subagent_event", "payload": { "id": "scout", "event": {
+      "type": "message_update", "message": { "role": "assistant", "timestamp": 7 },
+      "assistantMessageEvent": { "type": "text_delta", "contentIndex": 0, "delta": "x" }
+    } } }
+  },
+  "steps": [
+    ["event", "start"], ["advance", 10], ["subagent", "delta"], ["advance", 21], ["expect"],
+    ["advance", 1], ["expect", ["subagents", "slimDelta"], ["events", "start"]],
+    ["subagent", "progress"], ["advance", 16], ["event", "end"], ["advance", 16],
+    ["expect", ["subagents", "progress"]], ["settle"], ["expect", ["events", "end"]],
+    ["subagent", "delta"], ["settle"], ["expect"], ["response"], ["expect", ["subagents", "slimDelta"]],
+    ["event", "start"], ["advance", 10], ["response"], ["expect", ["events", "start"]],
+    ["event", "end"], ["advance", 22], ["expect"], ["advance", 10], ["expect", ["events", "end"]],
+    ["subagent", "progress"], ["event", "start"], ["detach"], ["expect", ["subagents", "progress"]],
+    ["subagent", "delta"], ["event", "end"], ["restart"], ["expect", ["subagents", "slimDelta"], ["events", "start", "end"]],
+    ["advance", 100], ["expect"]
+  ]
+}
