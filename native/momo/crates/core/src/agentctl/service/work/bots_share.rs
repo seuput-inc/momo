@@ -44,6 +44,23 @@ fn copy_row(row: &Value, kind: Kind) -> Value {
     }
 }
 
+fn shared_opener_ref(value: &str) -> bool {
+    value.ends_with(".jsonl")
+        || value
+            .get(..9)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("momo-wsl:"))
+        || crate::schedules::rules::native_session_id(value)
+}
+
+fn shared_saved_worker_ref(value: &str) -> bool {
+    value.ends_with(".jsonl")
+        || value.starts_with("momo-journal:")
+        || value.starts_with("direct:")
+        || value
+            .get(..9)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("momo-wsl:"))
+}
+
 pub(super) fn peer_bot(mut row: Value) -> Value {
     if let Some(fields) = row.as_object_mut() {
         let workers = fields
@@ -53,10 +70,17 @@ pub(super) fn peer_bot(mut row: Value) -> Value {
             let links: Vec<Value> = workers
                 .iter()
                 .filter_map(|worker| {
-                    let session = worker["session"].as_str()?;
-                    let opener = worker["openedBySession"].as_str()?;
-                    (session.ends_with(".jsonl") && opener.ends_with(".jsonl"))
-                        .then(|| json!({"session": session, "openedBySession": opener}))
+                    let session = worker["session"].as_str().filter(|s| !s.is_empty())?;
+                    let opener = worker["openedBySession"]
+                        .as_str()
+                        .filter(|o| shared_opener_ref(o))?;
+                    let tab_id = worker["tabId"].as_str().filter(|id| !id.is_empty());
+                    (tab_id.is_some() || shared_saved_worker_ref(session)).then(|| match tab_id {
+                        Some(tab_id) => {
+                            json!({"session": session, "openedBySession": opener, "tabId": tab_id})
+                        }
+                        None => json!({"session": session, "openedBySession": opener}),
+                    })
                 })
                 .collect();
             fields.insert("workerLinks".into(), Value::Array(links));
@@ -709,6 +733,53 @@ mod tests {
         host["bots"][0]["workers"] = json!([]);
         assert!(copies.apply("host", "Studio", true, share.take(&host).as_ref()));
         assert_eq!(copies.json()[0]["bots"][0]["workerLinks"], json!([]));
+    }
+
+    #[test]
+    fn paired_copies_keep_live_and_saved_non_omp_worker_links_with_tab_ids() {
+        let mut share = Share::new("epoch".into());
+        let mut host = state(&[("momo", "모모")], &[]);
+        host["bots"][0]["workers"] = json!([
+            {
+                "session": "agy-worker-1",
+                "openedBySession": "agy-home-1",
+                "tabId": "tab-w1",
+                "state": "working",
+                "title": "Fix #90",
+                "cwd": "/Users/owner/momo/workspaces/momo/agent-40db850a"
+            },
+            {
+                "session": "tab-w2",
+                "openedBySession": "agy-home-1",
+                "tabId": "tab-w2",
+                "state": "working",
+                "title": "Unsaved worker",
+                "cwd": "/Users/owner/momo/workspaces/momo/agent-99aa22bb"
+            },
+            {
+                "session": "direct:550e8400-e29b-41d4-a716-446655440000",
+                "openedBySession": "agy-home-1",
+                "state": "closed"
+            },
+            {
+                "session": "closed-before-save",
+                "openedBySession": "agy-home-1",
+                "state": "closed"
+            }
+        ]);
+        share.take(&host);
+        let mut copies = Copies::default();
+        assert!(copies.apply("mini", "맥미니", true, Some(&share.whole())));
+        let row = &copies.json()[0]["bots"][0];
+        assert_eq!(
+            row["workerLinks"],
+            json!([
+                {"session": "agy-worker-1", "openedBySession": "agy-home-1", "tabId": "tab-w1"},
+                {"session": "tab-w2", "openedBySession": "agy-home-1", "tabId": "tab-w2"},
+                {"session": "direct:550e8400-e29b-41d4-a716-446655440000", "openedBySession": "agy-home-1"}
+            ])
+        );
+        assert!(row.get("workers").is_none());
     }
 
     #[test]
