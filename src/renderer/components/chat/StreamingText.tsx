@@ -83,7 +83,7 @@ export function StreamingText() {
 	const segments = useMemo(() => segmentStreamingMarkdown(text), [text]);
 	const tail = segments.mathOpen ? segments.tail : withoutPendingVisualDirectiveTail(renderableTail(segments.tail));
 	// A bare NO_REPLY (or its first letters) is the turn ending quietly: no words to draw.
-	if (!streamingText || streamingNoReply(streamingText)) return null;
+	if (!streamingText || streamingNoReply(streamingText) || streamingNoReply(text)) return null;
 
 	return (
 		<div className="omp-streaming" ref={rootRef}>

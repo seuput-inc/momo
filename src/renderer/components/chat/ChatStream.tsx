@@ -1661,7 +1661,7 @@ export function StreamingRows() {
 	// every pending/running card. Per-row isolation lives in ToolCard.
 	const liveTools = useToolsStore(s => (transcriptDetail === "full" ? s.liveTools : NO_LIVE_TOOLS));
 	if (!streamingMessage) return null;
-	if (transcriptDetail !== "full") return <StreamingReply />;
+	if (transcriptDetail !== "full") return hasText ? <StreamingReply /> : null;
 	const { toolCalls, streamTools, allCards } = liveProcessParts(streamingMessage, liveTools);
 
 	const hasThinking = isRenderableMessageText(streamingThinking);
