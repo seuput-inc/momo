@@ -2110,7 +2110,7 @@ it("selects a fresh lane's registered account before launch and publishes the la
 			channel: "orchestration:update",
 			args: [
 				{
-					config: { ...before.config, rotateOnUsageLimit: false, rotationStrategy: "even" },
+					config: { ...before.config, rotateOnUsageLimit: false, rotationStrategy: "drain" },
 					expectedRevision: before.revision,
 				},
 			],
@@ -2119,7 +2119,7 @@ it("selects a fresh lane's registered account before launch and publishes the la
 		await core.stop();
 		await core.call("ipc.start", { policy: IPC_POLICY, userData: dir });
 		expect((await readPolicy()).result.value.config.rotateOnUsageLimit).toBe(true);
-		expect((await readPolicy()).result.value.config.rotationStrategy).toBe("even");
+		expect((await readPolicy()).result.value.config.rotationStrategy).toBe("drain");
 		expect(await bridge.quotaDecision(core, current, "anthropic")).toMatchObject({
 			action: "switch",
 			accountId: next,
@@ -2149,7 +2149,7 @@ it("selects a fresh lane's registered account before launch and publishes the la
 	}
 });
 
-describe("AccountsCoreBridge new-session & worker rotation (quota / even / Antigravity pools)", () => {
+describe("AccountsCoreBridge new-session & worker rotation (quota / drain / Antigravity pools)", () => {
 	const HOUR = 60 * 60 * 1000;
 	const DAY = 24 * HOUR;
 	const claudeBackend = { kind: "provider_cli" as const, provider: "claude_code" as const };
@@ -2245,7 +2245,7 @@ describe("AccountsCoreBridge new-session & worker rotation (quota / even / Antig
 		expect(bridge.defaultCoordinatorSelection()?.accountId).toBe("acc_b");
 	});
 
-	it("rotates LRU in even mode while skipping exhausted/cooldown accounts and isolates Antigravity pools", () => {
+	it("stays on current account in drain mode until exhausted/cooldown, then switches by quota rank, and isolates Antigravity pools", () => {
 		const bridge = new AccountsCoreBridge(makeTempDir());
 		const a = sampleAccount("acc_a", claudeBackend);
 		const b = sampleAccount("acc_b", claudeBackend);
@@ -2256,7 +2256,7 @@ describe("AccountsCoreBridge new-session & worker rotation (quota / even / Antig
 				revision: 1,
 				config: {
 					...emptyOrchestrationConfig(),
-					rotationStrategy: "even",
+					rotationStrategy: "drain",
 					defaultCoordinator: { accountId: a.id, modelId: a.cachedModels[0].id },
 				},
 			},
@@ -2297,12 +2297,52 @@ describe("AccountsCoreBridge new-session & worker rotation (quota / even / Antig
 				},
 			],
 		});
-		// Skips cooldown `acc_b` and alternates LRU between `acc_a` and `acc_c` (NoData allowed!).
+		// Drain mode stays on `acc_a` while it still has headroom.
 		expect([
 			bridge.defaultCoordinatorSelection()?.accountId,
 			bridge.defaultCoordinatorSelection()?.accountId,
-			bridge.defaultCoordinatorSelection()?.accountId,
-		]).toEqual(["acc_a", "acc_c", "acc_a"]);
+		]).toEqual(["acc_a", "acc_a"]);
+
+		// Once `acc_a` is in cooldown and `acc_b` is cooled down, Drain switches to `acc_c`.
+		bridge.applyUsageSnapshotForTest({
+			accountCount: 3,
+			generatedAtMs: now,
+			sort: { key: "usage", order: "desc" },
+			entries: [
+				{
+					key: "acc_a",
+					accountId: "acc_a",
+					accountLabel: "A",
+					backend: claudeBackend,
+					provider: "claude_code",
+					state: { state: "ok" },
+					cooldownUntilMs: now + HOUR,
+					windows: [
+						{ id: "5h", kind: "five_hour", label: "", used: 1, resetsAtMs: now + HOUR, status: "exhausted" },
+					],
+				},
+				{
+					key: "acc_b",
+					accountId: "acc_b",
+					accountLabel: "B",
+					backend: claudeBackend,
+					provider: "claude_code",
+					state: { state: "ok" },
+					cooldownUntilMs: now + HOUR,
+					windows: [{ id: "5h", kind: "five_hour", label: "", used: 0.2, resetsAtMs: now + HOUR, status: "ok" }],
+				},
+				{
+					key: "acc_c",
+					accountId: "acc_c",
+					accountLabel: "C",
+					backend: claudeBackend,
+					provider: "claude_code",
+					state: { state: "no_data" },
+					windows: [],
+				},
+			],
+		});
+		expect(bridge.defaultCoordinatorSelection()?.accountId).toBe("acc_c");
 
 		// Antigravity pool separation: Gemini exhausted on ag1 does NOT block Claude/GPT on ag1.
 		const ag1 = {

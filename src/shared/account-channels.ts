@@ -125,7 +125,7 @@ export function ipcBackendsEqual(
 export function emptyOrchestrationConfig() {
 	return {
 		rotateOnUsageLimit: true,
-		rotationStrategy: "quota" as "quota" | "even",
+		rotationStrategy: "quota" as "quota" | "drain",
 		defaultCoordinator: null,
 		worker: null,
 		review: null,
