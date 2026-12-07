@@ -17,17 +17,42 @@
  *   the panel's view that holds it (Work, Changes, Checks, Preview) or the sidebar's agents.
  * - A phone (C1): one summary line over a full 1 px hairline, its facts parted by middle dots and never left blank (a
  *   bot's `● Needs you N · question · Workers N`, else `◌ Workers N · the item or title of the newest one at work ·
- *   Items M`; a session's `branch ↑N · ◌ Todos N/M · +A −D · Agents N`, the branch alone giving way), that opens the bottom sheet
- *   (`WorkRailSheet`) with the panel's own view, at touch size. While it names the workers, the transcript draws no
- *   line per child at work (#72: `railSaysWorkers`, as beside the open panel).
+ *   Items M`; a session's `branch ↑N · ◌ Todos N/M · +A −D · Agents N`, the branch alone giving way), ending in a
+ *   chevron. The whole line is one way in (#121, the owner's phone: the chevron used to open the board as a second
+ *   card over the line while the line opened a sheet): a tap or a swipe up opens the one bottom sheet
+ *   (`WorkRailSheet`): the usage meters, the panel's own view and the board's zones that view does not list, at touch
+ *   size. While it names the workers, the transcript draws no line per child at work (#72: `railSaysWorkers`, as
+ *   beside the open panel).
  *
- * Parts are type alone, parted by vertical hairlines: no pill, no fill, only the `--sc-*` state dots and marks. The
- * rail's last part is the work board's disclosure (`WorkBoardHost`), which opens the board above the composer. The
+ * Parts are type alone, parted by vertical hairlines: no pill, no fill, only the `--sc-*` state dots and marks. Off a
+ * phone the rail's last part is the work board's disclosure (`WorkBoardHost`), which opens the board above the
+ * composer. The
  * rail marks its pane (`data-work-rail`) so the dock's twins of what it says (the todo card's peek, the island) step
  * aside without a `:has()` on the pane.
  */
-import { Bot as BotIcon, Check, FileDiff, GitBranch, GitMerge, ListTodo, Repeat, X } from "lucide-react";
-import { lazy, type MouseEvent, type ReactNode, Suspense, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+	Bot as BotIcon,
+	Check,
+	ChevronUp,
+	FileDiff,
+	GitBranch,
+	GitMerge,
+	ListTodo,
+	Repeat,
+	Rocket,
+	X,
+} from "lucide-react";
+import {
+	lazy,
+	type MouseEvent,
+	type ReactNode,
+	Suspense,
+	useEffect,
+	useLayoutEffect,
+	useMemo,
+	useRef,
+	useState,
+} from "react";
 import { type Bot, itemsNeedingYou } from "../../../../shared/bots";
 import { useBackgroundJobs } from "../../../hooks/use-background-jobs";
 import { revealBotPanel } from "../../../hooks/use-chat-inspector";
@@ -47,6 +72,7 @@ import { useSubagentsStore } from "../../../stores/subagents";
 import { useTabsStore } from "../../../stores/tabs";
 import { useTodoStore } from "../../../stores/todo";
 import { type InspectorTab, useUiStore } from "../../../stores/ui";
+import { useWorkBoardStore } from "../../../stores/work-board";
 import { botAutomations, useSchedulesOf } from "../../bots/bot-automations";
 import { isClosed, questionLine } from "../../bots/items/item-model";
 import { showBotItemInPanel } from "../../bots/items/item-place";
@@ -55,11 +81,12 @@ import { ContextMenu, type ContextMenuAnchor, PanelErrorBoundary, StatusDot, Wor
 import { type Repository, repositoryDiff, useRepository } from "../../panels/use-repository";
 import { devServers } from "../work-board/session-board";
 import { useRecentChecks } from "../work-board/use-turn-check";
-import { WorkBoardHost } from "../work-board/WorkBoard";
+import { useBoardReveal, WorkBoardHost } from "../work-board/WorkBoard";
+import { useBoardStatus } from "../work-board/WorkBoardChip";
 import { botRailModel, sessionRailActive, todoRail } from "./work-rail-model";
 
-// The sheet holds the panel's views (BotInspectorHome, WorkSummaryPanel): loaded on the first tap, never on the
-// phone's first screen.
+// The sheet holds the panel's views (BotInspectorHome, WorkSummaryPanel) and the board: loaded on the first tap, never
+// on the phone's first screen.
 const WorkRailSheet = lazy(() => import("./WorkRailSheet"));
 
 /** Subagent statuses at work or waiting for a follow-up: the agents the island counted. */
@@ -129,7 +156,87 @@ const dot = (
 	</span>
 );
 
-/** The rail's frame: the line, its pane mark, the board's disclosure at its end, and on a phone the sheet. */
+/** An upward drag at least this long on a phone's line pulls the sheet up, as a tap does. */
+const SWIPE_UP_PX = 24;
+
+/**
+ * A phone's rail: the one line, and the one sheet it opens (#121). The line ends in the chevron that says it opens
+ * (tinted while something waits on the person, a run's rocket before it); the board's own words are read aloud beside
+ * it. A tap or a swipe up opens the sheet, and so does "show the run" (`revealWorkBoard`), on the run's zone.
+ */
+function PhoneLine({ children, bot }: { children: ReactNode; bot: Bot | undefined }) {
+	const t = useT();
+	const status = useBoardStatus();
+	const reveal = useBoardReveal();
+	const line = useRef<HTMLButtonElement>(null);
+	const swipe = useRef<number | null>(null);
+	const [sheet, setSheet] = useState(false);
+	// The sheet's views are a lazy chunk: asked for at the first open, kept mounted after it for its exit.
+	const [pane, setPane] = useState<HTMLElement | null>(null);
+	const open = () => {
+		setPane(line.current?.closest<HTMLElement>(".omp-session-pane") ?? document.body);
+		setSheet(true);
+	};
+	// The saved folds are read before the first open: the sheet's board starts each zone as they leave it.
+	useEffect(() => {
+		void useWorkBoardStore.getState().hydrate();
+	}, []);
+	const shown = useRef(reveal);
+	// biome-ignore lint/correctness/useExhaustiveDependencies: a reveal opens the sheet once, whatever `open` closes over.
+	useEffect(() => {
+		if (reveal === shown.current) return;
+		shown.current = reveal;
+		open();
+	}, [reveal]);
+	return (
+		<>
+			{/* controls-ok: the phone's whole summary line is one tap target that opens the work sheet */}
+			<button
+				aria-expanded={sheet}
+				aria-haspopup="dialog"
+				aria-label={t("workRail.openSheet")}
+				className="omp-work-rail-line"
+				data-rail-open-sheet=""
+				data-state={status.state}
+				onClick={open}
+				onTouchEnd={event => {
+					const from = swipe.current;
+					swipe.current = null;
+					const to = event.changedTouches[0]?.clientY;
+					if (from !== null && to !== undefined && from - to >= SWIPE_UP_PX) open();
+				}}
+				onTouchStart={event => {
+					swipe.current = event.touches[0]?.clientY ?? null;
+				}}
+				ref={line}
+				type="button"
+			>
+				{children}
+				<span aria-hidden className="omp-work-rail-open">
+					{status.run && <Rocket className="omp-work-rail-icon" data-rail-run="" />}
+					<ChevronUp className="omp-work-rail-icon" />
+				</span>
+			</button>
+			{status.spoken && (
+				<span aria-live="polite" className="sr-only" data-rail-status="" role="status">
+					{status.spoken}
+				</span>
+			)}
+			{pane && (
+				<PanelErrorBoundary>
+					<Suspense fallback={null}>
+						<WorkRailSheet bot={bot} onClose={() => setSheet(false)} open={sheet} pane={pane} reveal={reveal} />
+					</Suspense>
+				</PanelErrorBoundary>
+			)}
+		</>
+	);
+}
+
+/**
+ * The rail's frame: the line and its pane mark; at its end the board's disclosure, or on a phone nothing of its own
+ * (the whole line opens the one sheet that holds the board too).
+ */
 function RailFrame({
 	children,
 	phone,
@@ -144,8 +251,6 @@ function RailFrame({
 }) {
 	const t = useT();
 	const root = useRef<HTMLDivElement>(null);
-	const [sheet, setSheet] = useState(false);
-	const [sheetLoaded, setSheetLoaded] = useState(false);
 	useLayoutEffect(() => {
 		const pane = root.current?.closest(".omp-session-pane");
 		if (!pane) return;
@@ -163,32 +268,14 @@ function RailFrame({
 			role="group"
 		>
 			{phone ? (
-				// controls-ok: the phone's whole summary line is one tap target that opens the work sheet
-				<button
-					aria-haspopup="dialog"
-					aria-label={t("workRail.openSheet")}
-					className="omp-work-rail-line"
-					data-rail-open-sheet=""
-					onClick={() => {
-						setSheetLoaded(true);
-						setSheet(true);
-					}}
-					type="button"
-				>
-					{children}
-				</button>
+				<PhoneLine bot={bot}>{children}</PhoneLine>
 			) : (
-				children
-			)}
-			<span className="omp-work-rail-end">
-				<WorkBoardHost />
-			</span>
-			{sheetLoaded && (
-				<PanelErrorBoundary>
-					<Suspense fallback={null}>
-						<WorkRailSheet bot={bot} onClose={() => setSheet(false)} open={sheet} />
-					</Suspense>
-				</PanelErrorBoundary>
+				<>
+					{children}
+					<span className="omp-work-rail-end">
+						<WorkBoardHost />
+					</span>
+				</>
 			)}
 		</div>
 	);
