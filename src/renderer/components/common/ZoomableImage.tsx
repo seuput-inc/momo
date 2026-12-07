@@ -11,8 +11,10 @@
  * the picture, one finger moves it and a tap zooms in or back (`use-pinch-view`). A picture in the transcript opens
  * the gallery of every picture loaded there when it opened, in order, as Orca's chat gallery does
  * (`NativeChatImageGalleryDialog.tsx`, MIT, see THIRD_PARTY_NOTICES.txt); elsewhere a `gallery` (every picture of one
- * message or result) is its set. The viewer steps with ←/→ and its buttons, stops at either end (focus moves to the
- * other arrow when one turns off) and says each step to screen readers; a picture that is a
+ * message or result) is its set. The viewer steps with ←/→, its buttons and a sideways swipe of one finger, stops at
+ * either end (focus moves to the other arrow when one turns off) and says each step to screen readers; under the
+ * picture a strip of thumbnails (two pictures or more) shows where it stands and jumps to any of them, as a messenger's
+ * photo viewer does (owner, 7 Dec 2026: no more open one, close, open the next). A picture that is a
  * file (`path`) also opens in the system's default app. Right-click offers
  * open, copy, save as (and default app / remove when they apply).
  */
@@ -31,6 +33,7 @@ import {
 import {
 	type ImgHTMLAttributes,
 	type KeyboardEvent,
+	type PointerEvent,
 	type Ref,
 	useContext,
 	useImperativeHandle,
@@ -60,6 +63,9 @@ export interface GalleryImage {
 	/** The transcript row the picture sits in, for a gallery opened over the transcript. */
 	rowKey?: string;
 }
+
+/** A finger that travels this far sideways, and mostly sideways, on a fitted picture steps the gallery. */
+const SWIPE_PX = 56;
 
 const noRows = () => () => {};
 const noVersion = () => 0;
@@ -149,6 +155,8 @@ export function ZoomableImage({
 		setActualSize(false);
 		setScope(null);
 		pinch.reset();
+		touches.current.clear();
+		swipe.current = null;
 	};
 	const openViewer = () => {
 		setPane(viewport ? null : (thumbRef.current?.closest<HTMLElement>(".omp-session-pane") ?? null));
@@ -238,13 +246,57 @@ export function ZoomableImage({
 	const atFirst = index <= 0;
 	const atLast = index >= items.length - 1;
 	const stepped = useRef<-1 | 1 | null>(null);
-	const step = (by: -1 | 1) => {
-		if (by < 0 ? atFirst : atLast) return;
-		stepped.current = by;
-		setIndex(current => Math.min(items.length - 1, Math.max(0, current + by)));
+	/** Another picture always starts fitted: no zoom, pan or actual size carried over. */
+	const show = (next: number) => {
+		setIndex(Math.min(items.length - 1, Math.max(0, next)));
 		setActualSize(false);
 		pinch.reset();
 	};
+	const step = (by: -1 | 1) => {
+		if (by < 0 ? atFirst : atLast) return;
+		stepped.current = by;
+		show(index + by);
+	};
+	// One finger across the fitted picture steps the gallery; a zoomed or actual-size picture keeps its fingers for
+	// moving, and two fingers are a pinch.
+	const touches = useRef(new Set<number>());
+	const swipe = useRef<{ x: number; y: number; steps: boolean } | null>(null);
+	// The click a swipe's lift may still send must not zoom the picture the swipe arrived at.
+	const swiped = useRef(false);
+	const onStagePointerDown = (event: PointerEvent<HTMLDivElement>) => {
+		swiped.current = false;
+		if (event.pointerType !== "touch") return;
+		touches.current.add(event.pointerId);
+		if (touches.current.size === 1)
+			swipe.current = {
+				x: event.clientX,
+				y: event.clientY,
+				steps: items.length > 1 && !pinch.zoomed && !actualSize,
+			};
+		else if (swipe.current) swipe.current.steps = false;
+	};
+	const onStagePointerEnd = (event: PointerEvent<HTMLDivElement>) => {
+		if (!touches.current.delete(event.pointerId) || touches.current.size > 0) return;
+		const from = swipe.current;
+		swipe.current = null;
+		if (!from?.steps || event.type !== "pointerup") return;
+		const dx = event.clientX - from.x;
+		const dy = event.clientY - from.y;
+		if (Math.abs(dx) < SWIPE_PX || Math.abs(dx) < Math.abs(dy) * 1.5) return;
+		swiped.current = true;
+		step(dx < 0 ? 1 : -1);
+	};
+	// The strip follows the picture shown, so its thumbnail never sits scrolled out of sight.
+	// biome-ignore lint/correctness/useExhaustiveDependencies: runs when the picture shown, or the set it is in, changes.
+	useLayoutEffect(() => {
+		if (!open) return;
+		const current = viewerRef.current?.querySelector<HTMLElement>('[data-image-thumb][aria-current="true"]');
+		// Focus left on a thumbnail (it was clicked) goes with the picture: its ring never marks another one.
+		const focused = document.activeElement as HTMLElement | null;
+		if (current && focused !== current && focused?.hasAttribute("data-image-thumb"))
+			current.focus({ preventScroll: true });
+		current?.scrollIntoView?.({ inline: "center", block: "nearest", behavior: "smooth" });
+	}, [open, index, items.length]);
 	// An arrow that a step turned off loses focus: it moves to the other arrow (Orca's `recoverFocus`).
 	// biome-ignore lint/correctness/useExhaustiveDependencies: runs in the commit of each step, which `index` marks.
 	useLayoutEffect(() => {
@@ -385,7 +437,12 @@ export function ZoomableImage({
 						<IconButton icon={<X />} label={t("common.close")} onClick={close} size="sm" />
 					</div>
 					{/* Clear of a phone's or tablet's home bar. */}
-					<div className="relative mb-(--safe-b,0px) min-h-0 flex-1">
+					<div
+						className={cx("relative min-h-0 flex-1", items.length < 2 && "mb-(--safe-b,0px)")}
+						onPointerCancel={onStagePointerEnd}
+						onPointerDown={onStagePointerDown}
+						onPointerUp={onStagePointerEnd}
+					>
 						{/* A pinched picture overflows by its transform: clipped, never scrolled (its own pan moves it). */}
 						<div className={cx("absolute inset-0 flex", pinch.zoomed ? "overflow-hidden" : "overflow-auto")}>
 							<button
@@ -406,6 +463,10 @@ export function ZoomableImage({
 								data-image-viewer
 								data-pinch-zoomed={pinch.zoomed || undefined}
 								onClick={event => {
+									if (swiped.current) {
+										swiped.current = false;
+										return;
+									}
 									if (!pinch.gestureClick(event.currentTarget)) setActualSize(value => !value);
 								}}
 								// The fitted picture takes every finger itself (zoom, move); actual size scrolls natively.
@@ -454,6 +515,36 @@ export function ZoomableImage({
 							</>
 						)}
 					</div>
+					{/* Every picture of the gallery, small: the one shown is ringed, any other is one click away. */}
+					{items.length > 1 && (
+						<div
+							className="flex shrink-0 justify-center border-t border-(--sc-line) bg-(--sc-surface-popover) pb-(--safe-b,0px)"
+							data-image-strip
+						>
+							<div className="flex max-w-full gap-1.5 overflow-x-auto px-3 py-2">
+								{items.map((item, at) => (
+									<button
+										aria-current={at === index ? "true" : undefined}
+										aria-label={t("image.step", { index: at + 1, total: items.length, name: item.alt })}
+										className={cx(
+											"size-14 shrink-0 overflow-hidden rounded-(--sc-radius-md) border-2 p-0 transition-opacity focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-(--sc-accent)",
+											at === index
+												? "border-(--sc-accent)"
+												: "border-transparent opacity-55 hover:opacity-100 focus-visible:opacity-100",
+										)}
+										data-image-thumb
+										// One picture can stand in a gallery twice: its place is its identity.
+										key={at}
+										onClick={() => show(at)}
+										title={item.alt || undefined}
+										type="button"
+									>
+										<img alt="" className="h-full w-full object-cover" draggable={false} src={item.src} />
+									</button>
+								))}
+							</div>
+						</div>
+					)}
 				</div>
 			</Modal>
 		</>
