@@ -5,7 +5,7 @@
  */
 
 import { isSilentMailReceipt, MAIL_CUSTOM_TYPE } from "../../../../resources/gui-bridge/agent-control-contracts";
-import { A2UI_TOOL } from "../../../../resources/gui-bridge/modes/a2ui-contracts";
+import { isA2uiToolName } from "../../../../resources/gui-bridge/modes/a2ui-contracts";
 import { asyncResultJobs } from "../../../shared/async-results";
 import type { AgentMessage, MessageContent } from "../../../shared/rpc-types";
 import { messageIdentity } from "../../lib/message-identity";
@@ -14,6 +14,7 @@ import type { ReadGroupEntry, ReadGroupUsage } from "../../lib/read-group";
 import type { TodoSnapshot } from "../../stores/todo";
 import { type ToolEntry, toolEntryKey } from "../../stores/tools";
 import type { TranscriptDetail } from "../../stores/ui";
+import { withoutNoReply, withoutNoReplyTail } from "./bots/quiet-turns";
 import { isCustomMessageCardType } from "./CustomMessageCard";
 import { completionFailureCount, deliveredJobCalls, isCompletionMessage, isRestartNotice } from "./completion-events";
 import { repeatsAnswer } from "./repeated-answer";
@@ -344,6 +345,12 @@ export function isVisibleTranscriptMessage(message: AgentMessage): boolean {
 	});
 }
 
+/** A live message owns a row when it has visible content besides its quiet markers. */
+export function isVisibleLiveMessage(message: AgentMessage): boolean {
+	const shown = withoutNoReply(message);
+	return shown !== null && isVisibleTranscriptMessage(shown);
+}
+
 /** Whether the in-flight turn owns a real visible row right now. */
 export function hasStreamingTranscriptContent(
 	message: AgentMessage | null,
@@ -352,8 +359,9 @@ export function hasStreamingTranscriptContent(
 	liveTools: ReadonlyMap<string, ToolEntry>,
 ): boolean {
 	if (!message) return false;
-	if (isRenderableMessageText(streamingText) || isRenderableMessageText(streamingThinking)) return true;
-	if (isVisibleTranscriptMessage(message)) return true;
+	if (isRenderableMessageText(withoutNoReplyTail(streamingText, true)) || isRenderableMessageText(streamingThinking))
+		return true;
+	if (isVisibleLiveMessage(message)) return true;
 	const streamStart = messageTimestampMs(message);
 	for (const entry of liveTools.values()) {
 		if ((entry.status === "pending" || entry.status === "running") && entry.startTime >= streamStart) return true;
@@ -500,7 +508,7 @@ export function buildHistoryRows(
 			// An `a2ui` call is a view drawn for the person (docs/design/a2ui.md §2): like the reply's text it stays in the
 			// chat, its own row under the card holding the message's other steps and under the text, and the run's next
 			// calls start a card under it. The card keeps no copy that could answer.
-			const views = message.content.filter(block => block.type === "toolCall" && block.name === A2UI_TOOL);
+			const views = message.content.filter(block => block.type === "toolCall" && isA2uiToolName(block.name));
 			if (views.length > 0) {
 				const work = message.content.filter(block => block.type !== "text" && !views.includes(block));
 				if (work.length > 0) processMessages.push({ ...message, content: work });

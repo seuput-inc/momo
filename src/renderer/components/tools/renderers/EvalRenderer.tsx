@@ -2,7 +2,6 @@ import { CircleX, Code2 } from "lucide-react";
 import { extractImageDataUrls, formatDuration, resultDetails, resultText } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
 import { needsMacPermission } from "../../../lib/mac-permission-error";
-import { asArray, asNumber, asRecord, asString } from "../../../lib/wire-value";
 import { CodeBlock } from "../../chat/CodeBlock";
 import { LazyMacPermissionFix } from "../../chat/LazyMacPermissionFix";
 import { Spinner } from "../../common";
@@ -12,6 +11,7 @@ import { stripBackgroundNotice } from "./BashRenderer";
 import { JsonTree } from "./JsonTree";
 import { metaTruncation, TruncationNote } from "./output-meta";
 import { ToolTextPreview } from "./ToolTextPreview";
+import { asArray, asNumber, asRecord, asString, effectiveResult, mapDefined, ToolSectionHeading } from "./tool-frame";
 
 /** Stock eval's language tokens as the highlighter names them. */
 function highlightLanguage(language: string | undefined): string {
@@ -37,41 +37,36 @@ const CELL_STATUSES: Record<string, CellView["status"]> = {
 	error: "error",
 };
 
+function parseCell(entry: unknown, withResult: boolean): CellView | undefined {
+	const cell = asRecord(entry);
+	const code = asString(cell?.code);
+	if (!cell || code === undefined) return undefined;
+	return {
+		title: asString(cell.title),
+		code,
+		language: highlightLanguage(asString(cell.language)),
+		...(withResult
+			? {
+					output: asString(cell.output),
+					status: CELL_STATUSES[asString(cell.status) ?? ""],
+					durationMs: asNumber(cell.durationMs),
+					exitCode: asNumber(cell.exitCode),
+				}
+			: undefined),
+	};
+}
+
 /**
  * Cells of an eval call (stock pi-coding-agent `tools/details/eval.ts`, `EvalToolDetails.cells`):
- * the result's per-cell code, status, time and output, else the call's
- * `cells[]` (or its single `code`) while the cells still stream.
+ * the result's per-cell code, status, time and output, else the call's `cells[]` (or single `code`).
  */
 function evalCells(args: Record<string, unknown>, details: Record<string, unknown> | undefined): CellView[] {
-	const ran = asArray(details?.cells).flatMap(entry => {
-		const cell = asRecord(entry);
-		const code = asString(cell?.code);
-		if (!cell || code === undefined) return [];
-		return [
-			{
-				title: asString(cell.title),
-				code,
-				language: highlightLanguage(asString(cell.language)),
-				output: asString(cell.output),
-				status: CELL_STATUSES[asString(cell.status) ?? ""],
-				durationMs: asNumber(cell.durationMs),
-				exitCode: asNumber(cell.exitCode),
-			},
-		];
-	});
+	const ran = mapDefined(details?.cells, entry => parseCell(entry, true));
 	if (ran.length > 0) return ran;
-	const requested = asArray(args.cells).flatMap(entry => {
-		const cell = asRecord(entry);
-		const code = asString(cell?.code);
-		return cell && code !== undefined
-			? [{ title: asString(cell.title), code, language: highlightLanguage(asString(cell.language)) }]
-			: [];
-	});
+	const requested = mapDefined(args.cells, entry => parseCell(entry, false));
 	if (requested.length > 0) return requested;
-	const code = asString(args.code);
-	return code === undefined
-		? []
-		: [{ title: asString(args.title), code, language: highlightLanguage(asString(args.language)) }];
+	const single = parseCell(args, false);
+	return single ? [single] : [];
 }
 
 function CellStatus({ cell }: { cell: CellView }) {
@@ -96,14 +91,15 @@ function CellStatus({ cell }: { cell: CellView }) {
  * values (`details.jsonOutputs`) render as JSON trees, and stock's `notice`
  * (e.g. a fallback explanation) and output truncation as quiet notes.
  */
-export function EvalRenderer({ args, result, isError, isPartial, partialResult, livePreview }: ToolRendererProps) {
+export function EvalRenderer(props: ToolRendererProps) {
+	const { args, isError, isPartial, livePreview } = props;
 	const t = useT();
-	const effective = isPartial ? partialResult : result;
+	const effective = effectiveResult(props);
 	const details = resultDetails(effective);
 	// A cell stock moved to the background ends with the same notice as a command (eval.ts):
 	// restate it as the job note instead of printing the model-facing instructions.
 	const job = asRecord(details?.async);
-	const backgrounded = job?.state === "running" && typeof job.jobId === "string" ? job.jobId : null;
+	const backgrounded = job?.state === "running" ? (asString(job.jobId) ?? null) : null;
 	const text = resultText(effective);
 	const output = backgrounded ? stripBackgroundNotice(text, backgrounded) : text;
 	const images = extractImageDataUrls(effective);
@@ -146,14 +142,9 @@ export function EvalRenderer({ args, result, isError, isPartial, partialResult, 
 			{!multi && output && (
 				<div>
 					{!livePreview && (
-						<div
-							className={
-								"mb-0.5 text-omp-xxs font-semibold uppercase tracking-wider " +
-								(isError ? "text-[var(--sc-danger)]" : "text-[var(--sc-text-subtle)]")
-							}
-						>
+						<ToolSectionHeading className={isError ? "text-(--sc-danger)" : undefined}>
 							{isError ? t("tools.eval.error") : t("tools.eval.output")}
-						</div>
+						</ToolSectionHeading>
 					)}
 					<ToolTextPreview text={output} isError={isError} />
 				</div>

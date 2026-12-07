@@ -1,11 +1,6 @@
 /**
- * The agent's in-turn prompts (ask, select, confirm, input, editor, open-url,
- * tool approval, plan approval) as one card docked directly above the
- * composer, the way the Claude app asks: no scrim, the transcript stays
- * readable, choices are numbered rows. With focus
- * in the card, 1–9 pick a row, ↑/↓ move, Enter confirms the focused row and
- * Escape answers "cancel". Without a mounted composer (Settings open) the card
- * floats at the bottom at composer width.
+ * Docked prompt card above the composer for agent in-turn prompts: numbered
+ * quick-pick digits (1–9), Escape cancel, collapse-to-strip, and focus return.
  */
 
 import { ChevronDown, ChevronUp, type LucideIcon } from "lucide-react";
@@ -25,18 +20,27 @@ import { cx } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
 import { isImeKeyEvent } from "../../../lib/ime";
 import { motionPlay } from "../../../lib/motion";
-import { useSessionRuntime } from "../../../stores/session-runtime-context";
+import { useRuntimeTabId, useSessionRuntime } from "../../../stores/session-runtime-context";
 import { useTabsStore } from "../../../stores/tabs";
 import { CardFrame } from "../../chat/cards/CardFrame";
 import { Badge, IconButton, Kbd } from "../../common";
 import { ForeignPrompt, useAskDock } from "./ask-dock";
 
-/**
- * How many prompts wait behind the card on screen. Stock answers one dialog at
- * a time and queues the rest; ExtensionDialog provides the count so the card
- * says that more follow.
- */
 export const PromptQueueContext = createContext(0);
+
+/** First line names the prompt; any following lines are its body. */
+export function splitTitle(title: string): { label: string; body: string } {
+	const [first = "", ...rest] = title.split("\n");
+	return { label: first.trim(), body: rest.join("\n").trim() };
+}
+
+/** Focuses `ref` on mount only when this card's tab is the active tab. */
+export function useActiveTabFocus(ref: RefObject<HTMLElement | null>): void {
+	const tabId = useRuntimeTabId();
+	useEffect(() => {
+		if (!tabId || useTabsStore.getState().activeTabId === tabId) ref.current?.focus();
+	}, [ref, tabId]);
+}
 
 function PromptDock({ children }: { children: ReactNode }) {
 	const dock = useAskDock();
@@ -48,18 +52,13 @@ function PromptDock({ children }: { children: ReactNode }) {
 	);
 }
 
-/** Text fields own their keys: digits and arrows type there, they don't pick rows. */
-function isTextField(target: EventTarget | null): boolean {
-	return target instanceof HTMLElement && target.matches("input, textarea, [contenteditable='true']");
-}
+const isTextField = (target: EventTarget | null): boolean =>
+	target instanceof HTMLElement && target.matches("input, textarea, [contenteditable='true']");
 
-/** Focus the first row of the card (not a destructive default), return focus on close. */
 function useCardFocus(cardRef: RefObject<HTMLElement | null>, enabled: boolean): void {
 	const tabId = useSessionRuntime()?.tabId;
 	useEffect(() => {
-		if (!enabled) return;
-		// A prompt in another visible pane must not steal keyboard focus.
-		if (tabId && useTabsStore.getState().activeTabId !== tabId) return;
+		if (!enabled || (tabId && useTabsStore.getState().activeTabId !== tabId)) return;
 		const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
 		const card = cardRef.current;
 		card?.focus();
@@ -72,26 +71,17 @@ function useCardFocus(cardRef: RefObject<HTMLElement | null>, enabled: boolean):
 }
 
 export interface PromptCardProps {
-	/** The header's title; it wraps rather than cut, so nothing the agent asked is lost. */
 	label: string;
-	/** The card's accessible name when it says more than the title ("Question: Target"); defaults to `label`. */
 	regionLabel?: string;
-	/** An id on the title, for a control the title names (`aria-labelledby`). */
 	labelId?: string;
 	icon: LucideIcon;
 	iconClassName?: string;
-	/** Right side of the header: step counter, badge. */
 	headerAside?: ReactNode;
-	/** Optional desktop-only key hints (`1–3` / `Esc`) shown in the footer when the card accepts quick digits. */
 	digitCount?: number;
-	/** Whether mounting this card steals focus into it; defaults to true for blocking turn prompts. */
 	autoFocus?: boolean;
-	/** Optional label for the Esc shortcut hint; defaults to "close". */
 	cancelHint?: string;
-	/** Marks an inline session-question card (`item` / `access`). */
 	sessionQuestion?: string;
 	onCancel: () => void;
-	/** Digit `n` (1-based) pressed with focus in the card, outside a text field. */
 	onDigit?: (n: number) => void;
 	onConfirm?: () => void;
 	children: ReactNode;
@@ -118,24 +108,21 @@ export function PromptCard({
 	const t = useT();
 	const waiting = useContext(PromptQueueContext);
 	const foreign = useContext(ForeignPrompt);
-	const tabId = useSessionRuntime()?.tabId;
-	// A child's card in its opener's dock focuses the opener's pane, where it is drawn, never the child's tab.
-	const paneTabId = foreign?.dockTabId ?? tabId;
+	const runtimeTabId = useSessionRuntime()?.tabId;
+	const paneTabId = foreign?.dockTabId ?? runtimeTabId;
 	const focusPane = () => {
 		if (paneTabId) void useTabsStore.getState().switchTab(paneTabId);
 	};
 	const cardRef = useRef<HTMLDivElement>(null);
-	useCardFocus(cardRef, autoFocus);
-	// Orca's prompt collapse: the card folds to one line above the composer and back; folding tells the agent nothing,
-	// and the card stays mounted (hidden), so what was picked or typed waits as it was.
-	const [collapsed, setCollapsed] = useState(false);
 	const stripRef = useRef<HTMLButtonElement>(null);
+	useCardFocus(cardRef, autoFocus);
+	const [collapsed, setCollapsed] = useState(false);
 	const fold = (next: boolean) => {
 		setCollapsed(next);
 		requestAnimationFrame(() => (next ? stripRef.current : cardRef.current)?.focus());
 	};
-	// The agent's request is answered by unmounting the card: it leaves a copy that plays the exit where it stood.
 	useLayoutEffect(() => () => motionPlay()?.leaveGhost(cardRef.current), []);
+
 	const onKeyDown = (event: ReactKeyboardEvent<HTMLElement>) => {
 		if (isImeKeyEvent(event.nativeEvent)) return;
 		if (onConfirm && event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
@@ -150,7 +137,6 @@ export function PromptCard({
 			onCancel();
 			return;
 		}
-		// Held on the card, the first Tab reaches the default answer, not the header's buttons (Orca's approval card).
 		if (event.key === "Tab" && !event.shiftKey && event.target === event.currentTarget) {
 			const answer = event.currentTarget.querySelector<HTMLElement>("[data-prompt-default]");
 			if (answer) {
@@ -165,17 +151,19 @@ export function PromptCard({
 			onDigit(Number(event.key));
 		}
 	};
+
 	const maxDigit = digitCount ? Math.min(9, digitCount) : 0;
 	const showShortcutStrip = Boolean(onDigit && maxDigit > 0);
-	const showFooter = Boolean(footer) || showShortcutStrip;
+	const iconEl = <Icon aria-hidden className={cx("size-(--sc-icon-sm) shrink-0 text-(--sc-accent)", iconClassName)} />;
+
 	return (
 		<PromptDock>
-			{collapsed ? (
+			{collapsed && (
 				<div
 					className="omp-prompt-strip mb-2 flex min-w-0 items-center gap-2 rounded-(--sc-radius-lg) border border-(--sc-line) bg-(--sc-surface-popover) py-1 ps-3 pe-1 shadow-(--sc-shadow-sm)"
 					data-prompt-strip
 				>
-					<Icon aria-hidden className={cx("size-(--sc-icon-sm) shrink-0 text-(--sc-accent)", iconClassName)} />
+					{iconEl}
 					<span className="min-w-0 flex-1 truncate text-sc-sm text-(--sc-text)">{label}</span>
 					<IconButton
 						icon={<ChevronUp />}
@@ -185,52 +173,19 @@ export function PromptCard({
 						size="sm"
 					/>
 				</div>
-			) : null}
+			)}
 			<CardFrame
-				hidden={collapsed}
 				aria-label={regionLabel ?? label}
+				avatar={
+					<span className="flex size-6 shrink-0 items-center justify-center rounded-(--sc-radius-md) border border-(--sc-line) bg-(--sc-surface-popover)">
+						{iconEl}
+					</span>
+				}
 				className="omp-pop-in omp-prompt-card mb-2 outline-none [--sc-pop-origin:bottom_center]"
 				data-prompt-card
 				data-session-question={sessionQuestion}
-				onKeyDown={onKeyDown}
-				onPointerDownCapture={focusPane}
-				onFocusCapture={focusPane}
-				ref={cardRef}
-				role="region"
-				tabIndex={-1}
-				avatar={
-					<span className="flex size-6 shrink-0 items-center justify-center rounded-(--sc-radius-md) border border-(--sc-line) bg-(--sc-surface-popover)">
-						<Icon aria-hidden className={cx("size-(--sc-icon-sm) shrink-0 text-(--sc-accent)", iconClassName)} />
-					</span>
-				}
-				title={<span id={labelId}>{label}</span>}
-				trailing={
-					<>
-						{" "}
-						{foreign && (
-							<span className="inline-flex min-w-0" data-prompt-from-child>
-								<Badge className="max-w-48 truncate" variant="info">
-									{t("extDialog.fromChild", { title: foreign.from })}
-								</Badge>
-							</span>
-						)}
-						{waiting > 0 && (
-							<span className="inline-flex" data-prompt-waiting>
-								<Badge variant="muted">{t("extDialog.waiting", { count: waiting })}</Badge>
-							</span>
-						)}
-						{headerAside}
-						<IconButton
-							data-prompt-collapse
-							icon={<ChevronDown />}
-							label={t("prompt.collapse")}
-							onClick={() => fold(true)}
-							size="sm"
-						/>
-					</>
-				}
 				footer={
-					showFooter && (
+					(Boolean(footer) || showShortcutStrip) && (
 						<div className="flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-2">
 							{showShortcutStrip && (
 								<span
@@ -257,6 +212,38 @@ export function PromptCard({
 						</div>
 					)
 				}
+				hidden={collapsed}
+				onFocusCapture={focusPane}
+				onKeyDown={onKeyDown}
+				onPointerDownCapture={focusPane}
+				ref={cardRef}
+				role="region"
+				tabIndex={-1}
+				title={<span id={labelId}>{label}</span>}
+				trailing={
+					<>
+						{foreign && (
+							<span className="inline-flex min-w-0" data-prompt-from-child>
+								<Badge className="max-w-48 truncate" variant="info">
+									{t("extDialog.fromChild", { title: foreign.from })}
+								</Badge>
+							</span>
+						)}
+						{waiting > 0 && (
+							<span className="inline-flex" data-prompt-waiting>
+								<Badge variant="muted">{t("extDialog.waiting", { count: waiting })}</Badge>
+							</span>
+						)}
+						{headerAside}
+						<IconButton
+							data-prompt-collapse
+							icon={<ChevronDown />}
+							label={t("prompt.collapse")}
+							onClick={() => fold(true)}
+							size="sm"
+						/>
+					</>
+				}
 			>
 				{children}
 			</CardFrame>
@@ -264,7 +251,6 @@ export function PromptCard({
 	);
 }
 
-/** Seconds left before omp stops waiting for the answer; nothing when the request has no timeout. */
 export function TimeoutFooter({ remaining }: { remaining: number | null }) {
 	const t = useT();
 	if (remaining === null) return null;

@@ -1,221 +1,178 @@
-/**
- * The Preview's opt-in persistent profiles and their extensions (absorb item 77 unit 19, P03·P04; owner-approved
- * 1 Dec 2026), from the Preview's Page options › Profiles… and Settings › General. Loaded only when opened.
- *
- * A tab is temporary by default. A persistent profile keeps its sign-ins and extensions in a browser of its own on this
- * computer; deleting it (after a confirmation) closes its tabs and removes all it kept. An extension is checked by the
- * shell and added only to the profile it was picked for; one asking for permissions beyond a page needs the person's
- * explicit consent. Only this computer's own Momo window manages them (main refuses any paired device or web page).
- */
+/** The Preview's opt-in persistent profiles and their extensions. Loaded lazily when opened. */
 import { Plus, Puzzle, Trash2, UserRound } from "lucide-react";
-import { type FormEvent, useCallback, useEffect, useId, useState } from "react";
+import { type FormEvent, useId, useState } from "react";
 import {
 	PREVIEW_PROFILE_LIMIT,
 	type PreviewExtensionReview,
 	type PreviewProfile,
+	type PreviewProfilesRequest,
 	previewProfileName,
 } from "../../../shared/preview-profiles";
 import { useT } from "../../lib/i18n";
 import { toastError } from "../../stores/toast";
 import { AsyncSection, Badge, Button, Checkbox, ConfirmDialog, Input, Modal } from "../common";
+import { causeMessage, useDialogData } from "./panel-hooks";
 
 export interface PreviewProfilesDialogProps {
 	open: boolean;
 	onClose: () => void;
-	/** Opens a new tab in `profile` (null: the temporary default); absent where there is no Preview to open it in. */
 	onOpenTab?: (profile: string | null) => void;
 }
 
+const CARD = "rounded-(--sc-radius-md) border border-(--sc-line) p-2";
+const profilesApi = <T = PreviewProfile[]>(request: PreviewProfilesRequest) =>
+	window.omp.preview.profiles(request) as Promise<T>;
+
 export default function PreviewProfilesDialog({ open, onClose, onOpenTab }: PreviewProfilesDialogProps) {
 	const t = useT();
+	const tp = (k: string, p?: Record<string, string | number>) => t(`panel.preview.profiles.${k}`, p);
 	const nameId = useId();
 	const consentId = useId();
-	const [profiles, setProfiles] = useState<PreviewProfile[] | null>(null);
-	const [error, setError] = useState<string | null>(null);
+	const {
+		data: profiles,
+		setData: setProfiles,
+		error,
+		load,
+	} = useDialogData(open, () => profilesApi({ action: "list" }));
 	const [name, setName] = useState("");
 	const [busy, setBusy] = useState(false);
 	const [deleting, setDeleting] = useState<PreviewProfile | null>(null);
 	const [review, setReview] = useState<PreviewExtensionReview | null>(null);
 	const [consent, setConsent] = useState(false);
-	const load = useCallback(() => {
-		setError(null);
-		window.omp.preview
-			.profiles({ action: "list" })
-			.then(setProfiles, reason => setError(reason instanceof Error ? reason.message : String(reason)));
-	}, []);
-	useEffect(() => {
-		if (open) load();
-	}, [open, load]);
-	/** Runs one change; the shell's answer is the new list (or null when a step has none). */
-	const run = async <T,>(change: () => Promise<T>, then?: (value: T) => void) => {
+
+	const run = async <T = PreviewProfile[]>(request: PreviewProfilesRequest, then?: (value: T) => void) => {
 		setBusy(true);
 		try {
-			const value = await change();
+			const value = await profilesApi<T>(request);
 			if (Array.isArray(value)) setProfiles(value as PreviewProfile[]);
 			then?.(value);
 		} catch (reason) {
-			toastError({ title: t("panel.preview.profiles.failed"), error: reason });
+			toastError({ title: tp("failed"), error: reason });
 		} finally {
 			setBusy(false);
 		}
 	};
+
 	const valid = previewProfileName(name);
-	const create = (event: FormEvent) => {
-		event.preventDefault();
-		if (!valid) return;
-		void run(
-			() => window.omp.preview.profiles({ action: "create", name: valid }),
-			() => setName(""),
-		);
+	const create = (e: FormEvent) => {
+		e.preventDefault();
+		if (valid) void run({ action: "create", name: valid }, () => setName(""));
 	};
-	const pickExtension = (profile: string) =>
-		void run(
-			() => window.omp.preview.profiles({ action: "pickExtension", profile }),
-			picked => {
-				setConsent(false);
-				setReview(picked);
-			},
-		);
 	const closeReview = (keep: boolean) => {
-		const current = review;
-		if (!current) return;
+		if (!review) return;
+		const { profile, token, dangerous } = review;
 		setReview(null);
-		void run(() =>
+		void run(
 			keep
-				? window.omp.preview.profiles({
-						action: "addExtension",
-						profile: current.profile,
-						token: current.token,
-						consent: current.dangerous.length > 0 && consent,
-					})
-				: window.omp.preview.profiles({
-						action: "discardExtension",
-						profile: current.profile,
-						token: current.token,
-					}),
+				? { action: "addExtension", profile, token, consent: dangerous.length > 0 && consent }
+				: { action: "discardExtension", profile, token },
 		);
 	};
-	const reviewedProfile = profiles?.find(profile => profile.id === review?.profile)?.name ?? "";
+	const reviewedProfile = profiles?.find(p => p.id === review?.profile)?.name ?? "";
+
 	return (
 		<>
-			<Modal
-				onClose={onClose}
-				open={open && !deleting && !review}
-				size="md"
-				title={t("panel.preview.profiles.title")}
-			>
+			<Modal onClose={onClose} open={open && !deleting && !review} size="md" title={tp("title")}>
 				<div className="flex flex-col gap-3" data-preview-profiles>
-					<div className="flex min-w-0 items-center gap-2 rounded-(--sc-radius-md) border border-(--sc-line) p-2">
+					<div className={`flex min-w-0 items-center gap-2 ${CARD}`}>
 						<div className="min-w-0 flex-1">
-							<div className="text-sc-sm font-medium text-(--sc-text)">
-								{t("panel.preview.profiles.temporary")}
-							</div>
-							<div className="text-sc-xs text-(--sc-text-muted)">
-								{t("panel.preview.profiles.temporaryDesc")}
-							</div>
+							<div className="text-sc-sm font-medium text-(--sc-text)">{tp("temporary")}</div>
+							<div className="text-sc-xs text-(--sc-text-muted)">{tp("temporaryDesc")}</div>
 						</div>
 						{onOpenTab && (
 							<Button onClick={() => onOpenTab(null)} size="sm" variant="secondary">
-								{t("panel.preview.profiles.openTab")}
+								{tp("openTab")}
 							</Button>
 						)}
 					</div>
 					<AsyncSection
 						empty={profiles?.length === 0}
-						emptyLabel={t("panel.preview.profiles.none")}
-						error={error}
+						emptyLabel={tp("none")}
+						error={error ? causeMessage(error) : null}
 						hasData={profiles !== null}
 						loading={profiles === null && !error}
-						onRetry={load}
+						onRetry={() => void load()}
 					>
 						<ul className="flex flex-col gap-2">
-							{profiles?.map(profile => (
-								<li
-									className="flex flex-col gap-2 rounded-(--sc-radius-md) border border-(--sc-line) p-2"
-									data-preview-profile={profile.id}
-									key={profile.id}
-								>
+							{profiles?.map(p => (
+								<li className={`flex flex-col gap-2 ${CARD}`} data-preview-profile={p.id} key={p.id}>
 									<div className="flex min-w-0 items-center gap-2">
 										<UserRound aria-hidden className="size-(--sc-icon-md) shrink-0 text-(--sc-text-muted)" />
 										<span className="min-w-0 flex-1 truncate text-sc-sm font-medium text-(--sc-text)">
-											{profile.name}
+											{p.name}
 										</span>
 										<Badge size="xs" variant="accent">
-											{t("panel.preview.profiles.persistent")}
+											{tp("persistent")}
 										</Badge>
-										{onOpenTab && !profile.deleting && (
-											<Button onClick={() => onOpenTab(profile.id)} size="sm" variant="secondary">
-												{t("panel.preview.profiles.openTab")}
+										{onOpenTab && !p.deleting && (
+											<Button onClick={() => onOpenTab(p.id)} size="sm" variant="secondary">
+												{tp("openTab")}
 											</Button>
 										)}
 										<Button
 											disabled={busy}
 											icon={<Trash2 />}
-											onClick={() => setDeleting(profile)}
+											onClick={() => setDeleting(p)}
 											size="sm"
 											variant="danger-soft"
 										>
-											{t("panel.preview.profiles.delete")}
+											{tp("delete")}
 										</Button>
 									</div>
-									{profile.deleting && (
-										<div className="text-sc-xs text-(--sc-warning)">
-											{t("panel.preview.profiles.deleting")}
-										</div>
-									)}
+									{p.deleting && <div className="text-sc-xs text-(--sc-warning)">{tp("deleting")}</div>}
 									<div className="flex flex-col gap-1 ps-6">
 										<div className="text-sc-xs font-medium text-(--sc-text-secondary)">
-											{t("panel.preview.profiles.extensions")}
+											{tp("extensions")}
 										</div>
-										{profile.extensions.length === 0 ? (
-											<div className="text-sc-xs text-(--sc-text-muted)">
-												{t("panel.preview.profiles.noExtensions")}
-											</div>
+										{p.extensions.length === 0 ? (
+											<div className="text-sc-xs text-(--sc-text-muted)">{tp("noExtensions")}</div>
 										) : (
 											<ul className="flex flex-col gap-1">
-												{profile.extensions.map(extension => (
+												{p.extensions.map(ext => (
 													<li
 														className="flex min-w-0 items-center gap-2"
-														data-preview-extension={extension.key}
-														key={extension.key}
+														data-preview-extension={ext.key}
+														key={ext.key}
 													>
 														<Puzzle
 															aria-hidden
 															className="size-(--sc-icon-sm) shrink-0 text-(--sc-text-muted)"
 														/>
 														<span className="min-w-0 flex-1 truncate text-sc-xs text-(--sc-text)">
-															{extension.name} {extension.version}
+															{ext.name} {ext.version}
 														</span>
 														<Button
 															disabled={busy}
 															onClick={() =>
-																void run(() =>
-																	window.omp.preview.profiles({
-																		action: "revokeExtension",
-																		profile: profile.id,
-																		key: extension.key,
-																	}),
-																)
+																void run({ action: "revokeExtension", profile: p.id, key: ext.key })
 															}
 															size="sm"
 															variant="ghost"
 														>
-															{t("panel.preview.profiles.revoke")}
+															{tp("revoke")}
 														</Button>
 													</li>
 												))}
 											</ul>
 										)}
-										{!profile.deleting && (
+										{!p.deleting && (
 											<div>
 												<Button
 													disabled={busy}
 													icon={<Plus />}
-													onClick={() => pickExtension(profile.id)}
+													onClick={() =>
+														void run<PreviewExtensionReview | null>(
+															{ action: "pickExtension", profile: p.id },
+															picked => {
+																setConsent(false);
+																setReview(picked);
+															},
+														)
+													}
 													size="sm"
 													variant="ghost"
 												>
-													{t("panel.preview.profiles.addExtension")}
+													{tp("addExtension")}
 												</Button>
 											</div>
 										)}
@@ -228,9 +185,9 @@ export default function PreviewProfilesDialog({ open, onClose, onOpenTab }: Prev
 						<Input
 							className="flex-1"
 							id={nameId}
-							label={t("panel.preview.profiles.name")}
+							label={tp("name")}
 							maxLength={60}
-							onChange={event => setName(event.target.value)}
+							onChange={e => setName(e.target.value)}
 							value={name}
 						/>
 						<Button
@@ -238,25 +195,18 @@ export default function PreviewProfilesDialog({ open, onClose, onOpenTab }: Prev
 							type="submit"
 							variant="primary"
 						>
-							{t("panel.preview.profiles.create")}
+							{tp("create")}
 						</Button>
 					</form>
 				</div>
 			</Modal>
 			<ConfirmDialog
 				busy={busy}
-				consequence={t("panel.preview.profiles.deleteMessage")}
+				consequence={tp("deleteMessage")}
 				onCancel={busy ? null : () => setDeleting(null)}
-				onConfirm={() => {
-					const target = deleting;
-					if (!target) return;
-					void run(
-						() => window.omp.preview.profiles({ action: "delete", id: target.id }),
-						() => setDeleting(null),
-					);
-				}}
+				onConfirm={() => deleting && void run({ action: "delete", id: deleting.id }, () => setDeleting(null))}
 				open={open && deleting !== null}
-				title={t("panel.preview.profiles.deleteTitle", { name: deleting?.name ?? "" })}
+				title={tp("deleteTitle", { name: deleting?.name ?? "" })}
 			/>
 			<Modal
 				footer={
@@ -269,44 +219,35 @@ export default function PreviewProfilesDialog({ open, onClose, onOpenTab }: Prev
 							onClick={() => closeReview(true)}
 							variant="primary"
 						>
-							{t("panel.preview.profiles.add")}
+							{tp("add")}
 						</Button>
 					</>
 				}
 				onClose={() => closeReview(false)}
 				open={open && review !== null}
 				size="sm"
-				title={t("panel.preview.profiles.reviewTitle", {
-					name: review?.name ?? "",
-					version: review?.version ?? "",
-				})}
+				title={tp("reviewTitle", { name: review?.name ?? "", version: review?.version ?? "" })}
 			>
 				<div className="flex flex-col gap-2 text-sc-sm text-(--sc-text-secondary)" data-preview-extension-review>
-					<div>{t("panel.preview.profiles.reviewProfile", { profile: reviewedProfile })}</div>
+					<div>{tp("reviewProfile", { profile: reviewedProfile })}</div>
 					{review && review.permissions.length > 0 ? (
 						<>
-							<div>{t("panel.preview.profiles.permissions")}</div>
+							<div>{tp("permissions")}</div>
 							<ul className="list-disc ps-5 font-mono text-sc-xs break-all">
-								{review.permissions.map(permission => (
-									<li key={permission}>{permission}</li>
+								{review.permissions.map(perm => (
+									<li key={perm}>{perm}</li>
 								))}
 							</ul>
 						</>
 					) : (
-						<div>{t("panel.preview.profiles.noPermissions")}</div>
+						<div>{tp("noPermissions")}</div>
 					)}
 					{review && review.dangerous.length > 0 && (
 						<>
-							<div className="text-(--sc-warning)">
-								{t("panel.preview.profiles.dangerous", { list: review.dangerous.join(", ") })}
-							</div>
-							<label data-check-label className="flex items-center gap-2" htmlFor={consentId}>
-								<Checkbox
-									checked={consent}
-									id={consentId}
-									onChange={event => setConsent(event.target.checked)}
-								/>
-								{t("panel.preview.profiles.consent")}
+							<div className="text-(--sc-warning)">{tp("dangerous", { list: review.dangerous.join(", ") })}</div>
+							<label className="flex items-center gap-2" data-check-label htmlFor={consentId}>
+								<Checkbox checked={consent} id={consentId} onChange={e => setConsent(e.target.checked)} />
+								{tp("consent")}
 							</label>
 						</>
 					)}

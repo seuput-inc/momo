@@ -1,10 +1,4 @@
-/**
- * Shown when the user opens another session while the attached session is
- * streaming or compacting. Switching in place aborts the run server-side, so
- * the dialog steers to the parallel path — open the session in a new TAB
- * (its own pooled sidecar, same window) — while keeping open-in-new-window
- * and the destructive abort-and-switch one click away.
- */
+/** Shown when opening another session while the current tab is streaming or compacting. */
 
 import { useState } from "react";
 import { switchSessionNow } from "../../hooks/use-session-switch";
@@ -26,86 +20,71 @@ export function SessionSwitchDialog() {
 		close();
 	};
 
-	const openInNewTab = async () => {
+	const run = async (kind: "new-tab" | "new-window" | "switch", action: () => Promise<boolean>) => {
 		if (!session) return;
-		setBusy("new-tab");
+		setBusy(kind);
 		try {
-			// New tab owns a pooled sidecar bound to THIS window; the pending
-			// session path is applied once that sidecar first reports ready.
-			const tabId = await useTabsStore.getState().openTab({ cwd: session.cwd, sessionPath: session.path });
-			if (tabId) dismiss();
+			if (await action()) dismiss();
 		} finally {
 			setBusy(null);
 		}
 	};
-
-	const openInNewWindow = async () => {
-		if (!session) return;
-		setBusy("new-window");
-		try {
-			const ok = await window.omp.sessions.openInNewWindow({ sessionPath: session.path, cwd: session.cwd });
-			if (!ok) {
-				toast({ variant: "error", message: t("sidebar.openFailed") });
-				return;
-			}
-			dismiss();
-		} finally {
-			setBusy(null);
-		}
-	};
-
-	const switchAnyway = async () => {
-		if (!session) return;
-		setBusy("switch");
-		try {
-			if (await switchSessionNow(session)) dismiss();
-		} finally {
-			setBusy(null);
-		}
-	};
-
-	const name = session ? sessionDisplayTitle(session, session.id) : "";
 
 	return (
 		<Modal
-			open={session !== null}
-			onClose={dismiss}
-			title={t("sessionSwitch.title")}
-			size="sm"
 			footer={
 				<>
-					<Button variant="ghost" disabled={busy !== null} onClick={dismiss}>
+					<Button disabled={busy !== null} onClick={dismiss} variant="ghost">
 						{t("common.cancel")}
 					</Button>
 					<Button
-						variant="danger"
-						loading={busy === "switch"}
 						disabled={busy !== null}
-						onClick={() => void switchAnyway()}
+						loading={busy === "switch"}
+						onClick={() => void run("switch", () => switchSessionNow(session!))}
+						variant="danger"
 					>
 						{t("sessionSwitch.switchAnyway")}
 					</Button>
 					<Button
-						variant="secondary"
-						loading={busy === "new-window"}
 						disabled={busy !== null}
-						onClick={() => void openInNewWindow()}
+						loading={busy === "new-window"}
+						onClick={() =>
+							void run("new-window", async () => {
+								const ok = await window.omp.sessions.openInNewWindow({
+									sessionPath: session!.path,
+									cwd: session!.cwd,
+								});
+								if (!ok) toast({ variant: "error", message: t("sidebar.openFailed") });
+								return ok;
+							})
+						}
+						variant="secondary"
 					>
 						{t("sessionSwitch.openNewWindow")}
 					</Button>
 					<Button
-						variant="primary"
-						loading={busy === "new-tab"}
 						disabled={busy !== null}
-						onClick={() => void openInNewTab()}
+						loading={busy === "new-tab"}
+						onClick={() =>
+							void run("new-tab", async () =>
+								Boolean(
+									await useTabsStore.getState().openTab({ cwd: session!.cwd, sessionPath: session!.path }),
+								),
+							)
+						}
+						variant="primary"
 					>
 						{t("sessionSwitch.openNewTab")}
 					</Button>
 				</>
 			}
+			onClose={dismiss}
+			open={session !== null}
+			size="sm"
+			title={t("sessionSwitch.title")}
 		>
 			<p className="text-sc-md leading-relaxed break-words text-(--sc-text-secondary)">
-				{t("sessionSwitch.body", { name })}
+				{t("sessionSwitch.body", { name: session ? sessionDisplayTitle(session, session.id) : "" })}
 			</p>
 		</Modal>
 	);

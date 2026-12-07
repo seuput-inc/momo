@@ -3,6 +3,7 @@ import type { AgentMessage, AgentSessionEvent, MessagesPage, ReadGroupTarget } f
 import { messageIdentity, sameDelivery, sameMessageContent } from "../lib/message-identity";
 import { applyTurnMeterEvent, EMPTY_TURN_METER, type TurnMeter } from "../lib/turn-meter";
 import { createScopedStoreHook } from "./session-runtime-context";
+import { appendToGroup } from "./store-collections";
 
 export interface MessagesStore {
 	messages: AgentMessage[];
@@ -17,6 +18,8 @@ export interface MessagesStore {
 	lastAppended: AgentMessage[];
 	streamingMessage: AgentMessage | null;
 	streamingText: string;
+	/** Boundaries in the raw delta buffer, where a new reader-facing content block starts. */
+	streamingTextBlocks: { index: number; start: number }[];
 	streamingThinking: string;
 	prevCursor: string | undefined;
 	pageError: string | null;
@@ -84,13 +87,18 @@ export interface MessagesStore {
 	reset: () => void;
 }
 
+export const EMPTY_MESSAGE_STREAM = {
+	streamingMessage: null as AgentMessage | null,
+	streamingText: "",
+	streamingTextBlocks: [] as MessagesStore["streamingTextBlocks"],
+	streamingThinking: "",
+};
+
 const initialState = {
 	messages: [] as AgentMessage[],
 	liveMessages: [] as AgentMessage[],
 	lastAppended: [] as AgentMessage[],
-	streamingMessage: null as AgentMessage | null,
-	streamingText: "",
-	streamingThinking: "",
+	...EMPTY_MESSAGE_STREAM,
 	prevCursor: undefined as string | undefined,
 	pageError: null as string | null,
 	isLoadingPage: false,
@@ -294,11 +302,18 @@ export const createMessagesStore = () =>
 				liveMessages,
 				streamingMessage,
 				streamingText,
+				streamingTextBlocks,
 				streamingThinking,
 				turnMeter,
 				readTargets,
 				runPrompt,
 			} = state;
+			function resetStream(message: AgentMessage | null) {
+				streamingMessage = message;
+				streamingText = "";
+				streamingTextBlocks = EMPTY_MESSAGE_STREAM.streamingTextBlocks;
+				streamingThinking = "";
+			}
 			let transcriptResync = false;
 			const inserted = new Set<AgentMessage>();
 			const now = Date.now();
@@ -325,9 +340,7 @@ export const createMessagesStore = () =>
 					// A snapshot's copy overtook the end of the stream shown here: that stream closes.
 					if (event.type === "message_end" && streamingThis) {
 						turnMeter = applyTurnMeterEvent(turnMeter, event, now);
-						streamingMessage = null;
-						streamingText = "";
-						streamingThinking = "";
+						resetStream(null);
 					}
 					continue;
 				}
@@ -345,9 +358,7 @@ export const createMessagesStore = () =>
 					case "message_start":
 						// Only assistant messages stream. Other deliveries are atomic.
 						if (event.message.role !== "assistant") break;
-						streamingMessage = event.message;
-						streamingText = "";
-						streamingThinking = "";
+						resetStream(event.message);
 						break;
 					case "message_update": {
 						const update = event.assistantMessageEvent;
@@ -365,10 +376,12 @@ export const createMessagesStore = () =>
 						if (partial.role === "assistant" && Array.isArray(partial.content)) {
 							let text = "";
 							let thinking = "";
-							for (const block of partial.content) {
-								if (block.type === "text") text += block.text;
-								else if (block.type === "thinking" && block.narration) text += block.thinking;
-								else if (block.type === "thinking") thinking += block.thinking;
+							const blocks: MessagesStore["streamingTextBlocks"] = [];
+							for (const [index, block] of partial.content.entries()) {
+								if (block.type === "text" || (block.type === "thinking" && block.narration)) {
+									blocks.push({ index, start: text.length });
+									text += block.type === "text" ? block.text : block.thinking;
+								} else if (block.type === "thinking") thinking += block.thinking;
 							}
 							const other = streamingMessage === null || streamingMessage.timestamp !== partial.timestamp;
 							// A thinking block that closed as narration is the reply from then on: the snapshot moves it.
@@ -379,13 +392,21 @@ export const createMessagesStore = () =>
 							) {
 								streamingMessage = { ...partial, content: [] };
 								streamingText = text;
+								streamingTextBlocks = blocks;
 								streamingThinking = thinking;
 								break;
 							}
 							if (text.length + thinking.length > 0) break;
 						}
-						if (update.type === "text_delta") streamingText += update.delta;
-						else if (update.type === "thinking_delta") streamingThinking += update.delta;
+						if (update.type === "text_delta") {
+							if (streamingTextBlocks.at(-1)?.index !== update.contentIndex) {
+								streamingTextBlocks = [
+									...streamingTextBlocks,
+									{ index: update.contentIndex, start: streamingText.length },
+								];
+							}
+							streamingText += update.delta;
+						} else if (update.type === "thinking_delta") streamingThinking += update.delta;
 						else if (update.type === "thinking_end") {
 							// Stock knows a block is narration only when it closes (pi-ai `ThinkingContent.narration`); the
 							// slimmer keeps that block: what streamed as thinking is said to the person, and shows as the reply.
@@ -396,6 +417,10 @@ export const createMessagesStore = () =>
 									0,
 									streamingThinking.length - block.thinking.length,
 								);
+								streamingTextBlocks = [
+									...streamingTextBlocks,
+									{ index: update.contentIndex, start: streamingText.length },
+								];
 								streamingText += block.thinking;
 							}
 						}
@@ -404,9 +429,7 @@ export const createMessagesStore = () =>
 					case "message_end":
 						liveMessages = appendLiveMessages(liveMessages, [event.message], state.sharedTab, ownSends);
 						if (event.message.role === "assistant") {
-							streamingMessage = null;
-							streamingText = "";
-							streamingThinking = "";
+							resetStream(null);
 						}
 						break;
 					case "agent_start":
@@ -450,9 +473,7 @@ export const createMessagesStore = () =>
 								if (readTargets.size > 0) readTargets = new Map();
 							}
 						}
-						streamingMessage = null;
-						streamingText = "";
-						streamingThinking = "";
+						resetStream(null);
 						runPrompt = null;
 						break;
 				}
@@ -461,6 +482,7 @@ export const createMessagesStore = () =>
 				messages === state.messages &&
 				liveMessages === state.liveMessages &&
 				streamingMessage === state.streamingMessage &&
+				streamingTextBlocks === state.streamingTextBlocks &&
 				streamingText === state.streamingText &&
 				streamingThinking === state.streamingThinking &&
 				turnMeter === state.turnMeter &&
@@ -476,6 +498,7 @@ export const createMessagesStore = () =>
 				liveMessages,
 				streamingMessage,
 				streamingText,
+				streamingTextBlocks,
 				streamingThinking,
 				turnMeter,
 				readTargets,
@@ -510,7 +533,7 @@ export const createMessagesStore = () =>
 			}),
 		appendLiveMessage: message => set(s => ({ liveMessages: [...s.liveMessages, message] })),
 		removeLiveMessage: message => set(s => ({ liveMessages: s.liveMessages.filter(entry => entry !== message) })),
-		clearStreaming: () => set({ streamingMessage: null, streamingText: "", streamingThinking: "" }),
+		clearStreaming: () => set(EMPTY_MESSAGE_STREAM),
 		clearDeliveredLiveMessages: () =>
 			set(s => ({
 				liveMessages: s.liveMessages.filter(message => isOptimisticUser(message) && !message.optimisticDelivered),
@@ -521,9 +544,7 @@ export const createMessagesStore = () =>
 			for (const message of fetched) {
 				const identity = messageIdentity(message);
 				if (!message.entryId || !identity) continue;
-				const matches = committedByIdentity.get(identity);
-				if (matches) matches.push(message);
-				else committedByIdentity.set(identity, [message]);
+				appendToGroup(committedByIdentity, identity, message);
 			}
 			const liveMessages = state.liveMessages.filter(message => {
 				const identity = messageIdentity(message);
@@ -546,7 +567,7 @@ export const createMessagesStore = () =>
 			set({
 				messages: fetched,
 				liveMessages: liveMessages.length === state.liveMessages.length ? state.liveMessages : liveMessages,
-				...(streamEnded ? { streamingMessage: null, streamingText: "", streamingThinking: "" } : {}),
+				...(streamEnded ? EMPTY_MESSAGE_STREAM : {}),
 			});
 		},
 		reset: () => set(initialState),

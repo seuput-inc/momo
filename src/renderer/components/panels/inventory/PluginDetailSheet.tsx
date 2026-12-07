@@ -1,34 +1,15 @@
-import { useTabRpc } from "../../../lib/tab-rpc";
 /**
- * Plugin detail sheet: the selected plugin's configuration, opened from a
- * row in Settings › Plugins & resources (right-edge Sheet, size lg).
- *
- * - Enabled switch: same set_plugin_enabled RPC the list-row switch uses.
- * - Features: checkbox list staged locally, saved via set_plugin_features.
- * - Settings: schema-driven single form (not stepped) reusing the Settings
- *   editors — ModelValueSelect for enums, ArrayChipEditor for string
- *   arrays, RecordKvEditor for flat records, boolean row switches, and a
- *   validated JSON textarea for complex/unknown shapes. Field-level
- *   validation errors from the server (set_plugin_setting `{ok:false,
- *   error}`) render under their field and KEEP the user's input.
- * - Masked keys (/key|token|secret|password/i) are write-only: the stored
- *   value is never echoed into an input — empty input means "keep".
- *
- * Every mutation refetches get_plugin_detail afterward — reload may change
- * derived values, so no optimistic derivation of the saved state.
+ * Plugin detail sheet: enabled toggle, features checkboxes, and schema-driven settings form.
  * `PluginDetailBody` is the sheet content (tests mount it directly).
  */
 
-import { Check, RefreshCw, RotateCcw, X } from "lucide-react";
+import { Check, RefreshCw, RotateCcw } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { RpcPluginDetail, RpcPluginInfo } from "../../../../shared/rpc-types";
 import type { InlineFailure } from "../../../lib/error-detail";
+import { cx } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
-import {
-	capturePluginActivationOrigin,
-	handlePluginActivation,
-	isPluginActivationOriginActive,
-} from "../../../lib/plugin-activation";
+import { useTabRpc } from "../../../lib/tab-rpc";
 import { useSessionStore } from "../../../stores/session";
 import { toast, toastError } from "../../../stores/toast";
 import {
@@ -50,6 +31,8 @@ import {
 import { ArrayChipEditor } from "../../settings/editors/ArrayChipEditor";
 import { RecordKvEditor } from "../../settings/editors/RecordKvEditor";
 import { type ModelValueGroup, ModelValueSelect } from "../../settings/ModelValueSelect";
+import { omitKey } from "../panel-hooks";
+import { InlineConfirm, PanelRetryNotice } from "../panel-primitives";
 import {
 	type AssembleError,
 	assembleFieldValue,
@@ -60,19 +43,34 @@ import {
 	parsePluginSettingsSchema,
 	type SettingField,
 } from "./plugin-settings";
-import { mutationError } from "./rpc-result";
+import { mutationError, runPluginActivation } from "./rpc-result";
 
 type ResetState = "idle" | "confirming" | "busy";
 
-// ============================================================================
-// Settings field row
-// ============================================================================
+const isComplexKind = (kind: SettingField["kind"]): boolean =>
+	kind === "stringArray" || kind === "record" || kind === "json";
+
+const ASSEMBLE_ERROR_KEY: Record<AssembleError, string> = {
+	number: "pluginDetail.errNumber",
+	jsonArray: "pluginDetail.errJsonArray",
+	jsonObject: "pluginDetail.errJsonObject",
+	json: "pluginDetail.errJson",
+};
+
+function FieldError({ error, className }: { error: InlineFailure | undefined; className?: string }) {
+	if (!error) return null;
+	return (
+		<span className={cx("mt-1 block text-sc-sm break-words text-(--sc-danger)", className)}>
+			{error.message}
+			<ErrorDetail className="mt-0.5" error={error.cause} />
+		</span>
+	);
+}
 
 function SettingFieldRow({
 	field,
 	value,
 	draft,
-	hasDraft,
 	hasStoredValue,
 	error,
 	saving,
@@ -80,74 +78,42 @@ function SettingFieldRow({
 	resetState,
 	onDraft,
 	onReplace,
-	onCancelReplace,
-	onResetAsk,
-	onResetConfirm,
-	onResetCancel,
+	onReset,
 }: {
 	field: SettingField;
-	/** Effective value shown by the editor (declared default when unset). */
 	value: unknown;
-	/** Whether the plugin has an explicit persisted override for this key. */
 	hasStoredValue: boolean;
-	/** Staged draft (unknown kind per editor). */
 	draft: unknown;
-	hasDraft: boolean;
-	/** Server validation or client assembly failure, rendered under the field. */
 	error: InlineFailure | undefined;
 	saving: boolean;
-	/** Masked complex field is in "replace" mode (empty JSON textarea). */
 	replacing: boolean;
 	resetState: ResetState;
 	onDraft: (value: unknown) => void;
-	onReplace: () => void;
-	onCancelReplace: () => void;
-	onResetAsk: () => void;
-	onResetConfirm: () => void;
-	onResetCancel: () => void;
+	onReplace: (active: boolean) => void;
+	onReset: (action: "ask" | "confirm" | "cancel") => void;
 }) {
 	const t = useT();
-	const hasValue = hasStoredValue;
+	const hasDraft = draft !== undefined;
 	const enumGroups = useMemo<readonly ModelValueGroup[]>(
 		() => [{ label: "", options: (field.options ?? []).map(option => ({ value: option })) }],
 		[field.options],
 	);
 
-	const resetControls = hasValue ? (
+	const resetControls = hasStoredValue ? (
 		resetState === "idle" ? (
-			<IconButton icon={<RotateCcw />} label={t("pluginDetail.reset")} onClick={onResetAsk} size="sm" />
+			<IconButton icon={<RotateCcw />} label={t("pluginDetail.reset")} onClick={() => onReset("ask")} size="sm" />
 		) : (
-			<span className="flex shrink-0 items-center gap-0.5">
-				<IconButton
-					icon={<Check />}
-					label={t("pluginDetail.resetConfirm")}
-					loading={resetState === "busy"}
-					onClick={onResetConfirm}
-					size="sm"
-					variant="danger"
-				/>
-				<IconButton
-					disabled={resetState === "busy"}
-					icon={<X />}
-					label={t("common.cancel")}
-					onClick={onResetCancel}
-					size="sm"
-				/>
-			</span>
+			<InlineConfirm
+				className="shrink-0"
+				confirmLabel={t("pluginDetail.resetConfirm")}
+				confirmVariant="danger"
+				loading={resetState === "busy"}
+				onCancel={() => onReset("cancel")}
+				onConfirm={() => onReset("confirm")}
+			/>
 		)
 	) : null;
 
-	const header = (
-		<div className="flex min-h-(--sc-control-sm) items-center gap-2">
-			<span className="truncate text-sc-md font-medium text-(--sc-text)" title={field.key}>
-				{field.key}
-			</span>
-			{field.secret && <Badge variant="warning">{t("pluginDetail.secretBadge")}</Badge>}
-			{resetControls}
-		</div>
-	);
-
-	// Boolean: full-row switch, staged into the form like every other kind.
 	if (field.kind === "boolean") {
 		return (
 			<div className="py-2">
@@ -160,40 +126,52 @@ function SettingFieldRow({
 							description={field.description}
 							disabled={saving}
 							label={field.key}
-							onCheckedChange={next => onDraft(next)}
+							onCheckedChange={onDraft}
 						/>
 					</div>
 					{resetControls && <div className="mt-1.5 shrink-0">{resetControls}</div>}
 				</div>
-				{error && (
-					<span className="mt-1 block px-2 text-sc-sm break-words text-(--sc-danger)">
-						{error.message}
-						<ErrorDetail className="mt-0.5" error={error.cause} />
-					</span>
-				)}
+				<FieldError className="px-2" error={error} />
 			</div>
 		);
 	}
 
+	const strDraft = typeof draft === "string" ? draft : "";
+	const textValue = typeof draft === "string" ? draft : draftForField(field, value);
+	const textArea = (areaValue: string, placeholder?: string) => (
+		<TextArea
+			aria-label={field.key}
+			autoGrow
+			disabled={saving}
+			mono
+			onChange={event => onDraft(event.target.value)}
+			placeholder={placeholder}
+			rows={3}
+			spellCheck={false}
+			value={areaValue}
+		/>
+	);
+	const textInput = (secret?: boolean) => (
+		<Input
+			aria-label={field.key}
+			autoComplete={secret ? "off" : undefined}
+			disabled={saving}
+			mono={secret}
+			onChange={event => onDraft(event.target.value)}
+			placeholder={secret ? t(hasStoredValue ? "pluginDetail.maskedKeep" : "pluginDetail.maskedUnset") : undefined}
+			type={secret ? "password" : field.kind === "number" ? "number" : undefined}
+			value={secret ? strDraft : textValue}
+		/>
+	);
+
 	let control: ReactNode;
 	if (field.secret) {
-		// Write-only: never echo the stored value; empty input means "keep".
-		if (field.kind === "stringArray" || field.kind === "record" || field.kind === "json") {
-			control = replacing ? (
+		control = isComplexKind(field.kind) ? (
+			replacing ? (
 				<div className="mt-2">
-					<TextArea
-						aria-label={field.key}
-						autoGrow
-						disabled={saving}
-						mono
-						onChange={event => onDraft(event.target.value)}
-						placeholder={t("pluginDetail.replaceHint")}
-						rows={3}
-						spellCheck={false}
-						value={typeof draft === "string" ? draft : ""}
-					/>
+					{textArea(strDraft, t("pluginDetail.replaceHint"))}
 					<div className="mt-1 flex justify-end">
-						<Button onClick={onCancelReplace} size="sm" type="button" variant="ghost">
+						<Button onClick={() => onReplace(false)} size="sm" type="button" variant="ghost">
 							{t("common.cancel")}
 						</Button>
 					</div>
@@ -201,123 +179,51 @@ function SettingFieldRow({
 			) : (
 				<Card className="mt-2 flex items-center justify-between px-3 py-1.5" padding="none">
 					<span className="text-sc-sm text-(--sc-text-muted)">••••••••</span>
-					<Button disabled={saving} onClick={onReplace} size="sm" type="button" variant="ghost">
+					<Button disabled={saving} onClick={() => onReplace(true)} size="sm" type="button" variant="ghost">
 						{t("pluginDetail.replace")}
 					</Button>
 				</Card>
-			);
-		} else {
-			control = (
-				<Input
-					aria-label={field.key}
-					autoComplete="off"
-					disabled={saving}
-					mono
-					onChange={event => onDraft(event.target.value)}
-					placeholder={hasValue ? t("pluginDetail.maskedKeep") : t("pluginDetail.maskedUnset")}
-					type="password"
-					value={typeof draft === "string" ? draft : ""}
-				/>
-			);
-		}
-	} else if (field.kind === "enum") {
-		control =
-			field.options !== undefined && field.options.length > 0 ? (
-				<ModelValueSelect
-					disabled={saving}
-					groups={enumGroups}
-					onCommit={next => onDraft(next)}
-					value={typeof draft === "string" ? draft : typeof value === "string" ? value : ""}
-				/>
-			) : (
-				<Input
-					aria-label={field.key}
-					disabled={saving}
-					onChange={event => onDraft(event.target.value)}
-					value={typeof draft === "string" ? draft : draftForField(field, value)}
-				/>
-			);
-	} else if (field.kind === "number") {
-		control = (
-			<Input
-				aria-label={field.key}
-				disabled={saving}
-				onChange={event => onDraft(event.target.value)}
-				type="number"
-				value={typeof draft === "string" ? draft : draftForField(field, value)}
-			/>
+			)
+		) : (
+			textInput(true)
 		);
-	} else if (field.kind === "string") {
+	} else if (field.kind === "enum" && (field.options?.length ?? 0) > 0) {
 		control = (
-			<Input
-				aria-label={field.key}
+			<ModelValueSelect
 				disabled={saving}
-				onChange={event => onDraft(event.target.value)}
-				value={typeof draft === "string" ? draft : draftForField(field, value)}
+				groups={enumGroups}
+				onCommit={onDraft}
+				value={typeof draft === "string" ? draft : typeof value === "string" ? value : ""}
 			/>
 		);
 	} else if (field.kind === "stringArray") {
 		const values = hasDraft && isFlatStringArray(draft) ? draft : isFlatStringArray(value) ? value : [];
-		control = <ArrayChipEditor disabled={saving} onCommit={next => onDraft(next)} values={values} />;
+		control = <ArrayChipEditor disabled={saving} onCommit={onDraft} values={values} />;
 	} else if (field.kind === "record") {
 		const record = hasDraft && isFlatRecord(draft) ? draft : isFlatRecord(value) ? value : {};
-		control = <RecordKvEditor disabled={saving} onCommit={next => onDraft(next)} value={record} />;
+		control = <RecordKvEditor disabled={saving} onCommit={onDraft} value={record} />;
 	} else {
-		control = (
-			<TextArea
-				aria-label={field.key}
-				autoGrow
-				disabled={saving}
-				mono
-				onChange={event => onDraft(event.target.value)}
-				rows={3}
-				spellCheck={false}
-				value={typeof draft === "string" ? draft : draftForField(field, value)}
-			/>
-		);
+		control = field.kind === "json" ? textArea(textValue) : textInput();
 	}
 
 	return (
 		<div className="py-3">
-			{header}
+			<div className="flex min-h-(--sc-control-sm) items-center gap-2">
+				<span className="truncate text-sc-md font-medium text-(--sc-text)" title={field.key}>
+					{field.key}
+				</span>
+				{field.secret && <Badge variant="warning">{t("pluginDetail.secretBadge")}</Badge>}
+				{resetControls}
+			</div>
 			{field.description && (
 				<span className="mt-0.5 block text-sc-sm text-(--sc-text-muted)">{field.description}</span>
 			)}
 			<div className="mt-2">{control}</div>
-			{error && (
-				<span className="mt-1 block text-sc-sm break-words text-(--sc-danger)">
-					{error.message}
-					<ErrorDetail className="mt-0.5" error={error.cause} />
-				</span>
-			)}
+			<FieldError error={error} />
 		</div>
 	);
 }
 
-// ============================================================================
-// Sheet
-// ============================================================================
-
-/** Badges under the sheet title: version, source, scope. */
-function PluginMeta({ plugin }: { plugin: RpcPluginInfo }) {
-	const t = useT();
-	return (
-		<span className="flex flex-wrap items-center gap-1.5">
-			{plugin.version && <span className="tabular-nums">v{plugin.version}</span>}
-			{plugin.marketplace === "npm" ? (
-				<Badge variant="info">npm</Badge>
-			) : (
-				<Badge variant="default">{plugin.marketplace}</Badge>
-			)}
-			{plugin.scope && <Badge variant="muted">{t(`invPanel.scope.${plugin.scope}`)}</Badge>}
-		</span>
-	);
-}
-
-/**
- * Right-edge Sheet hosting one plugin's detail. `plugin === null` closes it;
- * the last plugin stays rendered through the exit animation.
- */
 export function PluginDetailSheet({
 	plugin,
 	onClose,
@@ -325,45 +231,44 @@ export function PluginDetailSheet({
 }: {
 	plugin: RpcPluginInfo | null;
 	onClose: () => void;
-	/** Reload the plugins list (enabled state is visible there). */
 	onChanged: () => Promise<void>;
 }) {
+	const t = useT();
 	const lastRef = useRef(plugin);
 	if (plugin) lastRef.current = plugin;
 	const shown = plugin ?? lastRef.current;
 	return (
 		<Sheet onClose={onClose} open={plugin !== null} size="lg" title={shown?.name ?? ""}>
 			<div className="mb-2 text-sc-sm text-(--sc-text-muted)">
-				{shown ? <PluginMeta plugin={shown} /> : undefined}
+				{shown && (
+					<span className="flex flex-wrap items-center gap-1.5">
+						{shown.version && <span className="tabular-nums">v{shown.version}</span>}
+						<Badge variant={shown.marketplace === "npm" ? "info" : "default"}>{shown.marketplace}</Badge>
+						{shown.scope && <Badge variant="muted">{t(`invPanel.scope.${shown.scope}`)}</Badge>}
+					</span>
+				)}
 			</div>
 			{shown && <PluginDetailBody key={shown.id ?? shown.name} onChanged={onChanged} plugin={shown} />}
 		</Sheet>
 	);
 }
 
-export function PluginDetailBody({
-	plugin,
-	onChanged,
-}: {
-	/** The list row that was clicked (id/name/scope fallback for the RPCs). */
-	plugin: RpcPluginInfo;
-	/** Reload the plugins list (enabled state is visible there). */
-	onChanged: () => Promise<void>;
-}) {
+export function PluginDetailBody({ plugin, onChanged }: { plugin: RpcPluginInfo; onChanged: () => Promise<void> }) {
 	const tabRpc = useTabRpc();
 	const t = useT();
+	const td = (k: string, p?: Record<string, string | number>) => t(`pluginDetail.${k}`, p);
+	const detailError = (title: string, detail?: unknown) => (
+		<InlineNotice className="mt-2" copyLabel={td("copyError")} detail={detail} live title={title} tone="danger" />
+	);
 	const sidecarReady = useSessionStore(state => state.status) === "ready";
 	const pluginId = plugin.id ?? plugin.name;
 	const [detail, setDetail] = useState<RpcPluginDetail | null>(null);
 	const [loading, setLoading] = useState(true);
 	const [loadError, setLoadError] = useState<string | null>(null);
-
 	const [enabledBusy, setEnabledBusy] = useState(false);
-
 	const [featuresDraft, setFeaturesDraft] = useState<string[] | null>(null);
 	const [featuresBusy, setFeaturesBusy] = useState(false);
 	const [featuresError, setFeaturesError] = useState<InlineFailure | null>(null);
-
 	const [drafts, setDrafts] = useState<Readonly<Record<string, unknown>>>({});
 	const [fieldErrors, setFieldErrors] = useState<Readonly<Record<string, InlineFailure>>>({});
 	const [saving, setSaving] = useState(false);
@@ -373,14 +278,9 @@ export function PluginDetailBody({
 	const [resetBusy, setResetBusy] = useState(false);
 	const savedTimer = useRef<number | undefined>(undefined);
 
-	useEffect(
-		() => () => {
-			window.clearTimeout(savedTimer.current);
-		},
-		[],
-	);
+	useEffect(() => () => window.clearTimeout(savedTimer.current), []);
 
-	const load = useCallback(async (): Promise<void> => {
+	const load = useCallback(async () => {
 		setLoadError(null);
 		if (!sidecarReady) {
 			setDetail(null);
@@ -390,11 +290,8 @@ export function PluginDetailBody({
 		}
 		try {
 			const res = await tabRpc.getPluginDetail(pluginId);
-			if (res.success) {
-				setDetail(res.data as RpcPluginDetail);
-			} else {
-				setLoadError(res.error);
-			}
+			if (res.success) setDetail(res.data as RpcPluginDetail);
+			else setLoadError(res.error);
 		} catch (cause) {
 			setLoadError(String(cause));
 		} finally {
@@ -411,105 +308,54 @@ export function PluginDetailBody({
 		[detail],
 	);
 
-	// ---- enabled (set_plugin_enabled — same RPC as the list-row toggle) ----
-	const toggleEnabled = async (next: boolean): Promise<void> => {
+	const toggleEnabled = (next: boolean) => {
 		if (!sidecarReady) return;
-		const origin = capturePluginActivationOrigin();
-		if (!origin) {
-			toast({ variant: "warning", message: t("pluginActivation.routePending") });
-			return;
-		}
-		setEnabledBusy(true);
-		try {
-			const res = await tabRpc.setPluginEnabled(pluginId, next, plugin.scope);
-			if (!res.success) {
-				if (isPluginActivationOriginActive(origin)) {
-					toastError({ title: t("invPanel.pluginToggleFailed"), error: res });
-				}
-				return;
-			}
-			const data = res.data as { activation?: string } | undefined;
-			await handlePluginActivation(data?.activation, { pluginId, expected: next ? "enabled" : "disabled" }, origin);
-			if (!isPluginActivationOriginActive(origin)) return;
-			await load();
-			await onChanged();
-		} catch (cause) {
-			if (isPluginActivationOriginActive(origin)) {
-				toastError({ title: t("invPanel.pluginToggleFailed"), error: cause });
-			}
-		} finally {
-			setEnabledBusy(false);
-		}
+		void runPluginActivation({
+			pluginId,
+			expected: next ? "enabled" : "disabled",
+			run: () => tabRpc.setPluginEnabled(pluginId, next, plugin.scope),
+			onNoOrigin: () => toast({ variant: "warning", message: t("pluginActivation.routePending") }),
+			onStart: () => setEnabledBusy(true),
+			onError: error => toastError({ title: t("invPanel.pluginToggleFailed"), error }),
+			onSuccess: async () => {
+				await load();
+				await onChanged();
+			},
+			onFinally: () => setEnabledBusy(false),
+		});
 	};
 
-	// ---- features ----
 	const enabledFeatures = useMemo(() => detail?.features.filter(f => f.enabled).map(f => f.id) ?? [], [detail]);
 	const currentFeatures = featuresDraft ?? enabledFeatures;
 	const featuresDirty =
 		featuresDraft !== null && [...featuresDraft].sort().join("\0") !== [...enabledFeatures].sort().join("\0");
 
-	const toggleFeature = (id: string, on: boolean): void => {
-		setFeaturesError(null);
-		setFeaturesDraft(prev => {
-			const base = prev ?? enabledFeatures;
-			return on ? [...base, id] : base.filter(item => item !== id);
+	const saveFeatures = () => {
+		if (!sidecarReady || featuresDraft === null || featuresBusy) return;
+		void runPluginActivation({
+			pluginId,
+			expected: "enabled",
+			unknownError: t("pluginDetail.unknownError"),
+			run: () => tabRpc.setPluginFeatures(pluginId, featuresDraft),
+			onNoOrigin: () => setFeaturesError({ message: t("pluginActivation.routePending") }),
+			onStart: () => {
+				setFeaturesBusy(true);
+				setFeaturesError(null);
+			},
+			onError: cause => setFeaturesError({ message: t("pluginDetail.featuresSaveFailed"), cause }),
+			onSuccess: async () => {
+				setFeaturesDraft(null);
+				await load();
+			},
+			onFinally: () => setFeaturesBusy(false),
 		});
 	};
 
-	const saveFeatures = async (): Promise<void> => {
-		if (!sidecarReady) return;
-		const origin = capturePluginActivationOrigin();
-		if (!origin) {
-			setFeaturesError({ message: t("pluginActivation.routePending") });
-			return;
-		}
-		if (featuresDraft === null || featuresBusy) return;
-		setFeaturesBusy(true);
-		setFeaturesError(null);
-		try {
-			const res = await tabRpc.setPluginFeatures(pluginId, featuresDraft);
-			const failure = mutationError(res, t("pluginDetail.unknownError"));
-			if (failure !== null) {
-				if (isPluginActivationOriginActive(origin)) {
-					setFeaturesError({ message: t("pluginDetail.featuresSaveFailed"), cause: failure });
-				}
-				return;
-			}
-			const data = res.data as { activation?: string } | undefined;
-			await handlePluginActivation(data?.activation, { pluginId, expected: "enabled" }, origin);
-			if (!isPluginActivationOriginActive(origin)) return;
-			setFeaturesDraft(null);
-			await load();
-		} catch (cause) {
-			if (isPluginActivationOriginActive(origin)) {
-				setFeaturesError({ message: t("pluginDetail.featuresSaveFailed"), cause });
-			}
-		} finally {
-			setFeaturesBusy(false);
-		}
-	};
-
-	// ---- settings ----
-	const setDraft = (key: string, value: unknown): void => {
+	const setDraft = (key: string, value: unknown) => {
 		setDrafts(prev => ({ ...prev, [key]: value }));
-		setFieldErrors(prev => {
-			if (!(key in prev)) return prev;
-			const rest = { ...prev };
-			delete rest[key];
-			return rest;
-		});
+		setFieldErrors(prev => omitKey(prev, key));
 	};
 
-	const clearDraft = (key: string): void => {
-		setDrafts(prev => {
-			if (!(key in prev)) return prev;
-			const rest = { ...prev };
-			delete rest[key];
-			return rest;
-		});
-	};
-
-	/** Keys Save will write: non-secret fields whose draft diverges; secret fields with a non-empty draft. */
 	const dirtyKeys = useMemo(() => {
 		if (!detail) return [];
 		return fields
@@ -517,31 +363,16 @@ export function PluginDetailBody({
 				if (!(field.key in drafts)) return false;
 				const draft = drafts[field.key];
 				if (field.secret) {
-					// Write-only — empty means keep; complex kinds write only from replace mode.
-					if (field.kind === "stringArray" || field.kind === "record" || field.kind === "json") {
-						return replacingKey === field.key && typeof draft === "string" && draft.trim() !== "";
-					}
-					return typeof draft === "string" && draft !== "";
+					return isComplexKind(field.kind)
+						? replacingKey === field.key && typeof draft === "string" && draft.trim() !== ""
+						: typeof draft === "string" && draft !== "";
 				}
 				return isFieldDirty(field, draft, detail.values[field.key] ?? field.default);
 			})
 			.map(field => field.key);
 	}, [detail, fields, drafts, replacingKey]);
 
-	const assembleFailure = (error: AssembleError, detailMessage?: string): InlineFailure => {
-		switch (error) {
-			case "number":
-				return { message: t("pluginDetail.errNumber") };
-			case "jsonArray":
-				return { message: t("pluginDetail.errJsonArray") };
-			case "jsonObject":
-				return { message: t("pluginDetail.errJsonObject") };
-			case "json":
-				return { message: t("pluginDetail.errJson"), cause: detailMessage };
-		}
-	};
-
-	const saveSettings = async (): Promise<void> => {
+	const saveSettings = async () => {
 		if (!sidecarReady || !detail || saving || dirtyKeys.length === 0) return;
 		setSaving(true);
 		const failures: Record<string, InlineFailure> = {};
@@ -550,29 +381,26 @@ export function PluginDetailBody({
 			if (!dirtyKeys.includes(field.key)) continue;
 			const assembled = assembleFieldValue(field, drafts[field.key]);
 			if (!assembled.ok) {
-				// Client-side assembly failure — keep the draft, flag the field.
-				failures[field.key] = assembleFailure(assembled.error, assembled.detail);
+				failures[field.key] = {
+					message: t(ASSEMBLE_ERROR_KEY[assembled.error]),
+					...(assembled.error === "json" ? { cause: assembled.detail } : {}),
+				};
 				continue;
 			}
 			try {
-				const res = await tabRpc.setPluginSetting(pluginId, field.key, assembled.value);
-				const failure = mutationError(res, t("pluginDetail.unknownError"));
-				if (failure !== null) {
-					// Server-side validation — keep the user's input in place.
+				const failure = mutationError(
+					await tabRpc.setPluginSetting(pluginId, field.key, assembled.value),
+					t("pluginDetail.unknownError"),
+				);
+				if (failure !== null)
 					failures[field.key] = { message: t("pluginDetail.settingSaveFailed"), cause: failure };
-				} else {
-					succeeded.push(field.key);
-				}
+				else succeeded.push(field.key);
 			} catch (cause) {
 				failures[field.key] = { message: t("pluginDetail.settingSaveFailed"), cause };
 			}
 		}
 		if (succeeded.length > 0) {
-			setDrafts(prev => {
-				const next = { ...prev };
-				for (const key of succeeded) delete next[key];
-				return next;
-			});
+			setDrafts(prev => succeeded.reduce(omitKey, prev));
 			if (replacingKey !== null && succeeded.includes(replacingKey)) setReplacingKey(null);
 		}
 		setFieldErrors(failures);
@@ -582,16 +410,17 @@ export function PluginDetailBody({
 			window.clearTimeout(savedTimer.current);
 			savedTimer.current = window.setTimeout(() => setSavedTick(false), 2000);
 		}
-		// Reload may change derived values — the refetch is the source of truth.
 		await load();
 	};
 
-	const resetField = async (field: SettingField): Promise<void> => {
+	const resetField = async (field: SettingField) => {
 		if (!sidecarReady) return;
 		setResetBusy(true);
 		try {
-			const res = await tabRpc.deletePluginSetting(pluginId, field.key);
-			const failure = mutationError(res, t("pluginDetail.unknownError"));
+			const failure = mutationError(
+				await tabRpc.deletePluginSetting(pluginId, field.key),
+				t("pluginDetail.unknownError"),
+			);
 			if (failure !== null) {
 				setFieldErrors(prev => ({
 					...prev,
@@ -599,7 +428,7 @@ export function PluginDetailBody({
 				}));
 				return;
 			}
-			clearDraft(field.key);
+			setDrafts(prev => omitKey(prev, field.key));
 			if (replacingKey === field.key) setReplacingKey(null);
 			await load();
 		} catch (cause) {
@@ -611,21 +440,10 @@ export function PluginDetailBody({
 	};
 
 	const failedCount = Object.keys(fieldErrors).length;
-
-	const retry = (
-		<Button
-			disabled={!sidecarReady}
-			icon={<RefreshCw />}
-			onClick={() => {
-				setLoading(true);
-				void load();
-			}}
-			size="sm"
-			disabledReason={!sidecarReady ? t("common.notConnected") : undefined}
-		>
-			{t("common.retry")}
-		</Button>
-	);
+	const retryLoad = () => {
+		setLoading(true);
+		void load();
+	};
 
 	if (detail === null && loading) {
 		return (
@@ -636,27 +454,37 @@ export function PluginDetailBody({
 	}
 	if (detail === null && loadError !== null) {
 		return (
-			<div className="flex flex-col items-start gap-3">
-				<InlineNotice
-					className="w-full"
-					copyLabel={t("pluginDetail.copyError")}
-					detail={loadError}
-					live
-					title={t("pluginDetail.loadFailed")}
-					tone="danger"
-				/>
-				{retry}
-			</div>
+			<PanelRetryNotice
+				className="w-full"
+				copyLabel={t("pluginDetail.copyError")}
+				detail={loadError}
+				onRetry={retryLoad}
+				retryDisabled={!sidecarReady}
+				retryDisabledReason={!sidecarReady ? t("common.notConnected") : undefined}
+				title={t("pluginDetail.loadFailed")}
+			/>
 		);
 	}
 	if (detail === null) return null;
 
 	return (
 		<div className="flex flex-col gap-6">
-			{/* A failed refresh keeps the last good detail on screen — say so, and
-			    offer the re-read, instead of letting the panel look healthy. */}
 			{loadError !== null && (
-				<Banner actions={retry} title={t("pluginDetail.stale")} variant="danger">
+				<Banner
+					actions={
+						<Button
+							disabled={!sidecarReady}
+							disabledReason={!sidecarReady ? t("common.notConnected") : undefined}
+							icon={<RefreshCw />}
+							onClick={retryLoad}
+							size="sm"
+						>
+							{t("common.retry")}
+						</Button>
+					}
+					title={t("pluginDetail.stale")}
+					variant="danger"
+				>
 					<ErrorDetail error={loadError} />
 				</Banner>
 			)}
@@ -667,7 +495,7 @@ export function PluginDetailBody({
 						description={t("pluginDetail.enabledHint")}
 						disabled={enabledBusy}
 						label={t("pluginDetail.enabled")}
-						onCheckedChange={next => void toggleEnabled(next)}
+						onCheckedChange={toggleEnabled}
 					/>
 				</section>
 				<section>
@@ -679,15 +507,23 @@ export function PluginDetailBody({
 							<div className="divide-y divide-(--sc-line) border-y border-(--sc-line)">
 								{detail.features.map(feature => (
 									<label
-										data-check-label
 										className="flex cursor-pointer items-start gap-2.5 py-2.5"
+										data-check-label
 										key={feature.id}
 									>
 										<Checkbox
 											checked={currentFeatures.includes(feature.id)}
 											className="mt-1"
 											disabled={featuresBusy}
-											onChange={event => toggleFeature(feature.id, event.target.checked)}
+											onChange={event => {
+												setFeaturesError(null);
+												setFeaturesDraft(prev => {
+													const base = prev ?? enabledFeatures;
+													return event.target.checked
+														? [...base, feature.id]
+														: base.filter(item => item !== feature.id);
+												});
+											}}
 										/>
 										<span className="min-w-0 flex-1">
 											<span className="block text-sc-md font-medium text-(--sc-text)">{feature.id}</span>
@@ -700,21 +536,12 @@ export function PluginDetailBody({
 									</label>
 								))}
 							</div>
-							{featuresError && (
-								<InlineNotice
-									className="mt-2"
-									copyLabel={t("pluginDetail.copyError")}
-									detail={featuresError.cause}
-									live
-									title={featuresError.message}
-									tone="danger"
-								/>
-							)}
+							{featuresError && detailError(featuresError.message, featuresError.cause)}
 							<div className="mt-2 flex justify-end">
 								<Button
 									disabled={!sidecarReady || !featuresDirty || featuresBusy}
 									loading={featuresBusy}
-									onClick={() => void saveFeatures()}
+									onClick={saveFeatures}
 									size="sm"
 								>
 									{t("pluginDetail.saveFeatures")}
@@ -735,41 +562,29 @@ export function PluginDetailBody({
 										draft={drafts[field.key]}
 										error={fieldErrors[field.key]}
 										field={field}
-										hasDraft={field.key in drafts}
 										hasStoredValue={detail.configuredKeys.includes(field.key)}
 										key={field.key}
-										onCancelReplace={() => {
-											setReplacingKey(null);
-											clearDraft(field.key);
-										}}
 										onDraft={value => setDraft(field.key, value)}
-										onReplace={() => {
-											setReplacingKey(field.key);
-											setDraft(field.key, "");
+										onReplace={active => {
+											setReplacingKey(active ? field.key : null);
+											if (active) setDraft(field.key, "");
+											else setDrafts(prev => omitKey(prev, field.key));
 										}}
-										onResetAsk={() => setResetKey(field.key)}
-										onResetCancel={() => setResetKey(null)}
-										onResetConfirm={() => void resetField(field)}
+										onReset={action =>
+											action === "ask"
+												? setResetKey(field.key)
+												: action === "cancel"
+													? setResetKey(null)
+													: void resetField(field)
+										}
 										replacing={replacingKey === field.key}
 										resetState={resetKey === field.key ? (resetBusy ? "busy" : "confirming") : "idle"}
 										saving={saving}
-										value={
-											// Unset non-secret settings show their declared default. Secret
-											// values never cross the RPC boundary and are always write-only.
-											field.secret ? undefined : (detail.values[field.key] ?? field.default)
-										}
+										value={field.secret ? undefined : (detail.values[field.key] ?? field.default)}
 									/>
 								))}
 							</div>
-							{failedCount > 0 && (
-								<InlineNotice
-									className="mt-2"
-									copyLabel={t("pluginDetail.copyError")}
-									live
-									title={t("pluginDetail.someFailed", { count: failedCount })}
-									tone="danger"
-								/>
-							)}
+							{failedCount > 0 && detailError(td("someFailed", { count: failedCount }))}
 							<div className="mt-2 flex items-center justify-end gap-2">
 								{savedTick && (
 									<span className="flex items-center gap-1 text-sc-sm text-(--sc-success)" role="status">

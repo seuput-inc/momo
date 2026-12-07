@@ -3,11 +3,11 @@ import type { AgentMessage } from "../../../../shared/rpc-types";
 import {
 	bareNoReply,
 	compactBotHistory,
-	isLiveReplyText,
 	quietMarker,
-	streamingNoReply,
+	streamingReplyText,
 	withoutBareNoReply,
 	withoutNoReply,
+	withoutNoReplyTail,
 } from "./quiet-turns";
 
 const marker: AgentMessage = { role: "assistant", stopReason: "stop", content: "**NO_REPLY**" };
@@ -39,7 +39,12 @@ describe("compact bot history", () => {
 			details: { kind: "question" },
 			content: "Continue?",
 		};
-		const quietly = [advisor("nit"), call("read"), reply("read"), marker];
+		const read = call("read");
+		const readWithMarkers: AgentMessage = {
+			...read,
+			content: [...(Array.isArray(read.content) ? read.content : []), { type: "text", text: "NO_REPLY\nNO_REPLY" }],
+		};
+		const quietly = [advisor("nit"), readWithMarkers, reply("read"), marker];
 		const journal = [quote, result, ...quietly, ...quietly, question];
 		expect(compactBotHistory(journal)).toEqual([quote, result, question]);
 		expect(journal.filter(entry => entry === marker)).toHaveLength(2);
@@ -95,7 +100,6 @@ describe("bare NO_REPLY answers outside a bot chat", () => {
 	it("keeps NO_REPLY in words, a longer answer, a person's quotation, an error and a tool call", () => {
 		const kept: AgentMessage[] = [
 			quote,
-			result,
 			{ role: "assistant", stopReason: "stop", content: "Reply with NO_REPLY when idle." },
 			{ ...bare, errorMessage: "boom" },
 			{ ...bare, stopReason: "error" },
@@ -110,6 +114,55 @@ describe("bare NO_REPLY answers outside a bot chat", () => {
 		];
 		for (const message of kept) expect(bareNoReply(message)).toBe(false);
 		expect(withoutBareNoReply(kept)).toBe(kept);
+	});
+	it("treats repeated marker lines and blocks as one quiet answer, including in compact bot history", () => {
+		const token = { type: "text", text: "NO_REPLY" } as const;
+		for (const content of [
+			[token, token],
+			["NO_REPLY\n*", "*NO_RE", "PLY**", "NO_REPLY"].map(text => ({ type: "text" as const, text })),
+			[{ type: "text", text: "NO_REPLY\n\nNO_REPLY" }],
+			[{ type: "thinking", thinking: "checked" }, token, { type: "text", text: "  `NO_REPLY`  " }],
+			"NO_REPLY\r\n\r\n**NO_REPLY**\r\n- `NO_REPLY`.",
+		] satisfies AgentMessage["content"][]) {
+			const answer = { ...marker, content };
+			expect(quietMarker(answer)).toBe(true);
+			expect(withoutNoReply(answer)).toBeNull();
+			expect(compactBotHistory([call("read"), reply("read"), answer])).toEqual([]);
+		}
+	});
+	it("hides decorated markers at every text chunk boundary in live and completed answers", () => {
+		const raw = "NO_REPLY\n\n- **NO_REPLY**.\n  `NO_REPLY`  ";
+		for (let cut = 1; cut < raw.length; cut++) {
+			const content = [raw.slice(0, cut), raw.slice(cut)].map(text => ({ type: "text" as const, text }));
+			expect(withoutNoReply({ ...marker, content }), `cut at ${cut}`).toBeNull();
+			const shown = streamingReplyText({
+				streamingText: raw,
+				streamingTextBlocks: [
+					{ index: 0, start: 0 },
+					{ index: 1, start: cut },
+				],
+			});
+			expect(shown.trim(), `live cut at ${cut}`).toBe("");
+		}
+	});
+	it("retains the two calls in order when each is followed by a quiet marker", () => {
+		const first = { type: "toolCall", name: "bash", id: "c1", arguments: {} } as const;
+		const second = { ...first, id: "c2" };
+		const token = { type: "text", text: "NO_REPLY" } as const;
+		const work = { ...marker, content: [first, token, second, token] };
+		expect(withoutNoReply(work)).toEqual({ ...work, content: [first, second] });
+	});
+	it("strips only the trailing marker lines from prose, including narrated text", () => {
+		const body = "NO_REPLY 처리를 수정했습니다";
+		const text = `${body}\n\nNO_REPLY\n**NO_REPLY**`;
+		expect(withoutNoReply({ ...marker, content: text })).toEqual({ ...marker, content: body });
+		for (const block of [
+			{ type: "text", text },
+			{ type: "thinking", narration: true, thinking: text },
+		] as const) {
+			const clean = block.type === "text" ? { ...block, text: body } : { ...block, thinking: body };
+			expect(withoutNoReply({ ...marker, content: [block] })).toEqual({ ...marker, content: [clean] });
+		}
 	});
 	it.each([
 		["end_turn", "end_turn"],
@@ -251,8 +304,7 @@ describe("live NO_REPLY text", () => {
 			"NO_REPLY.",
 			"- NO_REPLY",
 		]) {
-			expect(streamingNoReply(text), text).toBe(true);
-			expect(isLiveReplyText(text), text).toBe(false);
+			expect(withoutNoReplyTail(text, true), text).toBe("");
 		}
 	});
 	it("streams any other reply, including one that mentions NO_REPLY", () => {
@@ -265,8 +317,7 @@ describe("live NO_REPLY text", () => {
 			"Done. NO_REPLY",
 			"NOTE",
 		]) {
-			expect(streamingNoReply(text), text).toBe(false);
-			expect(isLiveReplyText(text), text).toBe(true);
+			expect(withoutNoReplyTail(text, true), text).toBe(text);
 		}
 	});
 });

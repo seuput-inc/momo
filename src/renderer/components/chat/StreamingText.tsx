@@ -4,7 +4,7 @@ import { loadWordFade } from "../../lib/markdown";
 import { motionAllowed } from "../../lib/motion";
 import { renderableTail, segmentStreamingMarkdown } from "../../lib/streaming-markdown";
 import { useMessagesStore } from "../../stores/messages";
-import { streamingNoReply } from "./bots/quiet-turns";
+import { streamingReplyText } from "./bots/quiet-turns";
 import { ChatMarkdown } from "./ChatMarkdown";
 import { withoutPendingVisualDirectiveTail } from "./inline-visual-directive";
 import { useKeptSelection } from "./kept-selection";
@@ -57,7 +57,7 @@ function useFadeFrom(text: string): number {
 }
 
 export function StreamingText() {
-	const streamingText = useMessagesStore(s => s.streamingText);
+	const streamingText = useMessagesStore(streamingReplyText);
 	const text = useThrottledText(streamingText, STREAM_FORMAT_FLUSH_MS);
 	const fadeFrom = useFadeFrom(text);
 	// Reduced motion and software compositing draw the words as plain text: nothing would fade.
@@ -83,7 +83,7 @@ export function StreamingText() {
 	const segments = useMemo(() => segmentStreamingMarkdown(text), [text]);
 	const tail = segments.mathOpen ? segments.tail : withoutPendingVisualDirectiveTail(renderableTail(segments.tail));
 	// A bare NO_REPLY (or its first letters) is the turn ending quietly: no words to draw.
-	if (!streamingText || streamingNoReply(streamingText) || streamingNoReply(text)) return null;
+	if (!streamingText || !text) return null;
 
 	return (
 		<div className="omp-streaming" ref={rootRef}>

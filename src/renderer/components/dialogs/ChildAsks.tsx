@@ -1,16 +1,8 @@
-/**
- * A child's question in its opener's ask dock (after Orca's worker approvals, stablyai/orca
- * `components/worker-approvals/*`, MIT; re-implemented): while a session another session's agent opened waits on the
- * person and its tab is not on screen, its card shows above the opener's composer, marked with the child's name, and
- * the answer goes to the child's own request (its tab's `respondExtensionUi`, as if answered there). The opener's own
- * blocking card comes first: a child's waits until it is answered. Non-blocking inline item questions yield to a
- * blocking child approval so a child approval is never hidden. Mounted once per pane (`App.tsx`), inside the opener's runtime.
- */
+/** Renders a hidden child session's blocking prompt card in its opener's ask dock. */
 import { useEffect, useMemo, useState } from "react";
 import { useT } from "../../lib/i18n";
 import { TabRuntimeProvider } from "../../lib/tab-runtime-provider";
-import type { ExtensionUiStore } from "../../stores/extension-ui";
-import { useExtensionUiStore } from "../../stores/extension-ui";
+import { type ExtensionUiStore, useExtensionUiStore } from "../../stores/extension-ui";
 import { onSessionRuntimesChange, sessionRuntimeStore } from "../../stores/session-runtime-context";
 import { useTabsStore, visibleTabIds } from "../../stores/tabs";
 import { ChildAskCard, isDialogRequest } from "./ExtensionDialog";
@@ -23,7 +15,6 @@ function asksFor(tabId: string): boolean {
 	);
 }
 
-/** The first of `tabIds` whose runtime holds an open card, followed as their stores change. */
 function useFirstAsking(tabIds: readonly string[]): string | null {
 	const key = tabIds.join("\u0000");
 	const [asking, setAsking] = useState<string | null>(null);
@@ -49,7 +40,6 @@ function useFirstAsking(tabIds: readonly string[]): string | null {
 	return asking;
 }
 
-/** Returns the first hidden child tab of `openerTabId` that currently holds a blocking dialog request. */
 export function useChildAsking(openerTabId: string): string | null {
 	const children = useTabsStore(state => {
 		const shown = visibleTabIds(state);
@@ -58,8 +48,7 @@ export function useChildAsking(openerTabId: string): string | null {
 			.map(tab => tab.id)
 			.join("\n");
 	});
-	const childIds = useMemo(() => (children ? children.split("\n") : []), [children]);
-	return useFirstAsking(childIds);
+	return useFirstAsking(useMemo(() => (children ? children.split("\n") : []), [children]));
 }
 
 export function ChildAsks({ openerTabId }: { openerTabId: string }) {
