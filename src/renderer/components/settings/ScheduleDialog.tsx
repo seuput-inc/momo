@@ -1,17 +1,10 @@
-/**
- * Create or edit one scheduled run (Settings › Schedules): name, prompt, project folder, when it runs (an interval, a
- * time of day on chosen weekdays, a cron line, a webhook call with its "Only when" filters, or one GitHub Actions run
- * finishing, a wait that runs once), model, thinking, a
- * fresh worktree per run, --yolo, and whether it starts on. A one-time or other event-triggered schedule (made by an
- * agent) keeps its trigger: the dialog shows it in words and saving sends it back unchanged. A new webhook routine
- * saves an empty key (the core makes it); an edit sends its key back, and the core keeps its signature and old key.
- * Validation is the shared `scheduleDraftProblem`, the same check main applies before saving.
- */
-import { FolderOpen } from "lucide-react";
+import { FolderOpen, Plus, X } from "lucide-react";
 import { useEffect, useId, useMemo, useState } from "react";
 import { accountDisplayIdentity } from "../../../shared/accounts";
 import { accountModelRefKey } from "../../../shared/orchestration";
 import {
+	GITHUB_RUN_CONCLUSIONS,
+	type GithubRunConclusion,
 	SCHEDULE_MAX_INTERVAL,
 	SCHEDULE_THINKING_LEVELS,
 	type Schedule,
@@ -20,29 +13,49 @@ import {
 	type ScheduleFrequency,
 	type ScheduleThinking,
 	scheduleDraftProblem,
+	WEBHOOK_FILTER_LIMITS,
+	WEBHOOK_WHERE_OPS,
+	type WebhookWhereOp,
 } from "../../../shared/schedules";
 import { useBotsAvailable } from "../../lib/bots-source";
 import { useT } from "../../lib/i18n";
 import { frequencySummary, weekdayNames } from "../../lib/schedule-text";
 import { pickWorkspaceDirectory } from "../../lib/workspace-dirs";
 import { ensureBots, useBotsStore } from "../../stores/bots";
-import { Button, Checkbox, FieldLabel, Input, Modal, PathText, Select, SwitchField, TextArea } from "../common";
+import { Button, FieldLabel, IconButton, Input, PathText, Select, SwitchField, TextArea } from "../common";
 import { useAccountTarget } from "./accounts/account-target";
 import { ModelValueSelect } from "./ModelValueSelect";
-import { GithubRunFields, type GithubRunForm } from "./schedules/GithubRunFields";
-import { opTakesValues, WebhookFilterFields, type WebhookFilters } from "./schedules/WebhookFilterFields";
+import { CheckRow, FormModal } from "./shared";
 
 type IntervalUnit = "minutes" | "hours";
 type TriggerKind = "interval" | "daily" | "cron" | "webhook" | "githubRun";
+type WhereRow = { path: string; op: WebhookWhereOp; values: string };
+type WebhookFilters = { where: WhereRow[]; contains: string; pick: string };
+type GithubRunForm = {
+	repo: string;
+	run: string;
+	conclusion: GithubRunConclusion | "";
+	by: string;
+	bound: { repo: string; run: number; repoId: number } | null;
+};
 
-/** An ISO moment as a `datetime-local` value in this computer's time. */
+const TRIGGER_KINDS: readonly TriggerKind[] = ["daily", "interval", "cron", "webhook", "githubRun"];
+const OP_KEY: Record<WebhookWhereOp, string> = {
+	"=": "schedules.where.op.eq",
+	"!=": "schedules.where.op.ne",
+	contains: "schedules.where.op.contains",
+	exists: "schedules.where.op.exists",
+	"!exists": "schedules.where.op.missing",
+};
+const opTakesValues = (op: WebhookWhereOp) => op !== "exists" && op !== "!exists";
+
 function localInput(iso: string): string {
 	const at = new Date(iso);
-	if (Number.isNaN(at.getTime())) return "";
-	return new Date(at.getTime() - at.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
+	return Number.isNaN(at.getTime())
+		? ""
+		: new Date(at.getTime() - at.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
 }
 
-/** What a template or an edited schedule brings into the form. */
 export type ScheduleSeed = Pick<ScheduleDraft, "name" | "prompt" | "frequency"> & Partial<ScheduleDraft>;
 
 interface Form {
@@ -50,14 +63,12 @@ interface Form {
 	prompt: string;
 	cwd: string;
 	kind: TriggerKind;
-	/** A one-time or event trigger the form cannot edit: saved back as it was. */
 	fixed: ScheduleFrequency | null;
 	every: string;
 	unit: IntervalUnit;
 	time: string;
 	days: number[];
 	cron: string;
-	/** The webhook's key: empty for a new one (the core makes it), kept on an edit. */
 	key: string;
 	filters: WebhookFilters;
 	githubRun: GithubRunForm;
@@ -66,7 +77,6 @@ interface Form {
 	worktree: boolean;
 	autoApprove: boolean;
 	enabled: boolean;
-	/** The session each start wakes (a bot's home chat, or one an agent set with `target: "self"`); "" = a fresh run. Model, thinking and worktree mean nothing to a wake. */
 	wakeSession: string;
 }
 
@@ -91,7 +101,6 @@ function formFor(seed: ScheduleSeed | null, cwd: string): Form {
 				: frequency?.kind === "interval" || frequency?.kind === "cron"
 					? frequency.kind
 					: "daily",
-		// A deadline wait on a webhook is an agent's one-time trigger: kept as it is. A GitHub run wait is edited here.
 		fixed:
 			frequency?.kind === "once" || (frequency?.kind === "event" && !runWait && (!webhook || frequency.by))
 				? frequency
@@ -130,12 +139,11 @@ function formFor(seed: ScheduleSeed | null, cwd: string): Form {
 	};
 }
 
-function commaList(text: string): string[] {
-	return text
+const commaList = (text: string) =>
+	text
 		.split(",")
 		.map(item => item.trim())
 		.filter(Boolean);
-}
 
 function webhookEvent(form: Form): ScheduleEvent {
 	const where = form.filters.where
@@ -156,7 +164,6 @@ function webhookEvent(form: Form): ScheduleEvent {
 	};
 }
 
-/** A GitHub run wait: one exact run, its repository id kept while the repository and run are the ones it was bound to. */
 function githubRunFrequency(form: GithubRunForm): ScheduleFrequency {
 	const repo = form.repo.trim();
 	const id = Number(form.run.trim());
@@ -171,7 +178,6 @@ function githubRunFrequency(form: GithubRunForm): ScheduleFrequency {
 			run: { id, ...(repoId === undefined ? {} : { repoId }) },
 			...(form.conclusion ? { conclusion: form.conclusion } : {}),
 		},
-		// A deadline that does not read as a moment is left as it was typed, so the check names it.
 		...(by ? { by: Number.isNaN(by.getTime()) ? form.by : by.toISOString() } : {}),
 	};
 }
@@ -208,15 +214,166 @@ function draftOf(form: Form): ScheduleDraft {
 	};
 }
 
-/** The draft as the core checks it: a new webhook's empty key is the core's to fill, so it stands in for one here. */
 function problemOf(draft: ScheduleDraft) {
 	const { frequency } = draft;
-	if (frequency.kind === "event" && frequency.event.source === "webhook" && frequency.event.key === "")
+	if (frequency.kind === "event" && frequency.event.source === "webhook" && frequency.event.key === "") {
 		return scheduleDraftProblem({
 			...draft,
 			frequency: { ...frequency, event: { ...frequency.event, key: "0".repeat(16) } },
 		});
+	}
 	return scheduleDraftProblem(draft);
+}
+
+function WebhookFilterFields(p: {
+	filters: WebhookFilters;
+	onChange: (next: WebhookFilters) => void;
+	error?: string;
+	idPrefix: string;
+}) {
+	const t = useT();
+	const setRow = (index: number, row: Partial<WhereRow>) =>
+		p.onChange({
+			...p.filters,
+			where: p.filters.where.map((item, at) => (at === index ? { ...item, ...row } : item)),
+		});
+	return (
+		<div className="flex flex-col gap-3" data-schedule-webhook-filters>
+			<div aria-labelledby={`${p.idPrefix}-where-label`} className="flex flex-col gap-1.5" role="group">
+				<FieldLabel as="span" id={`${p.idPrefix}-where-label`}>
+					{t("schedules.where.title")}
+				</FieldLabel>
+				<p className="text-sc-md text-(--sc-text-muted)">{t("schedules.where.hint")}</p>
+				{p.filters.where.map((row, index) => (
+					<div className="flex flex-wrap items-center gap-1.5" data-schedule-where={index} key={index}>
+						<Input
+							aria-label={t("schedules.where.path")}
+							className="min-w-32 flex-1"
+							controlSize="sm"
+							maxLength={WEBHOOK_FILTER_LIMITS.path}
+							mono
+							onChange={e => setRow(index, { path: e.target.value })}
+							placeholder="body.action"
+							value={row.path}
+						/>
+						<Select
+							aria-label={t("schedules.where.op")}
+							controlSize="sm"
+							onChange={e => setRow(index, { op: e.target.value as WebhookWhereOp })}
+							options={WEBHOOK_WHERE_OPS.map(op => ({ value: op, label: t(OP_KEY[op]) }))}
+							value={row.op}
+						/>
+						{opTakesValues(row.op) && (
+							<Input
+								aria-label={t("schedules.where.values")}
+								className="min-w-32 flex-1"
+								controlSize="sm"
+								onChange={e => setRow(index, { values: e.target.value })}
+								placeholder={t("schedules.where.valuesPlaceholder")}
+								value={row.values}
+							/>
+						)}
+						<IconButton
+							icon={<X />}
+							label={t("schedules.where.remove")}
+							onClick={() =>
+								p.onChange({ ...p.filters, where: p.filters.where.filter((_, at) => at !== index) })
+							}
+							size="sm"
+						/>
+					</div>
+				))}
+				<div>
+					<Button
+						disabled={p.filters.where.length >= WEBHOOK_FILTER_LIMITS.where}
+						icon={<Plus />}
+						onClick={() =>
+							p.onChange({ ...p.filters, where: [...p.filters.where, { path: "body.", op: "=", values: "" }] })
+						}
+						size="sm"
+						variant="ghost"
+					>
+						{t("schedules.where.add")}
+					</Button>
+				</div>
+				{p.error && (
+					<span className="text-sc-sm text-(--sc-danger)" role="alert">
+						{p.error}
+					</span>
+				)}
+			</div>
+			<Input
+				label={t("schedules.where.contains")}
+				maxLength={WEBHOOK_FILTER_LIMITS.value}
+				onChange={e => p.onChange({ ...p.filters, contains: e.target.value })}
+				value={p.filters.contains}
+			/>
+			<Input
+				hint={t("schedules.where.pickHint")}
+				label={t("schedules.where.pick")}
+				mono
+				onChange={e => p.onChange({ ...p.filters, pick: e.target.value })}
+				placeholder="body.action, headers.x-github-event"
+				value={p.filters.pick}
+			/>
+		</div>
+	);
+}
+
+function GithubRunFields(p: { value: GithubRunForm; onChange: (value: GithubRunForm) => void; error?: string }) {
+	const t = useT();
+	const set = <K extends keyof GithubRunForm>(key: K, next: GithubRunForm[K]) =>
+		p.onChange({ ...p.value, [key]: next });
+	const bound =
+		p.value.bound && p.value.bound.repo === p.value.repo.trim() && String(p.value.bound.run) === p.value.run.trim()
+			? p.value.bound.repoId
+			: null;
+	return (
+		<div className="flex flex-col gap-2" data-schedule-github-run>
+			<Input
+				hint={
+					bound === null
+						? t("schedules.field.githubRepoHint")
+						: t("schedules.field.githubRepoId", { id: String(bound) })
+				}
+				label={t("schedules.field.githubRepo")}
+				mono
+				onChange={e => set("repo", e.target.value)}
+				placeholder="owner/name"
+				value={p.value.repo}
+			/>
+			<Input
+				data-schedule-github-run-id
+				error={p.error}
+				hint={t("schedules.field.githubRunHint")}
+				inputMode="numeric"
+				label={t("schedules.field.githubRun")}
+				mono
+				onChange={e => set("run", e.target.value)}
+				value={p.value.run}
+			/>
+			<Select
+				data-schedule-github-conclusion
+				label={t("schedules.field.githubConclusion")}
+				onChange={e => set("conclusion", e.target.value as GithubRunConclusion | "")}
+				options={[
+					{ value: "", label: t("schedules.field.githubConclusionAny") },
+					...GITHUB_RUN_CONCLUSIONS.map(conclusion => ({
+						value: conclusion,
+						label: t(`schedules.conclusion.${conclusion}`),
+					})),
+				]}
+				value={p.value.conclusion}
+			/>
+			<Input
+				hint={t("schedules.field.githubByHint")}
+				label={t("schedules.field.githubBy")}
+				onChange={e => set("by", e.target.value)}
+				type="datetime-local"
+				value={p.value.by}
+			/>
+		</div>
+	);
 }
 
 export function ScheduleDialog({
@@ -229,15 +386,11 @@ export function ScheduleDialog({
 	onSave,
 }: {
 	open: boolean;
-	/** The schedule to edit; null creates one. */
 	schedule: Schedule | null;
-	/** What a new schedule starts from (a template); ignored while editing. */
 	template?: ScheduleSeed | null;
 	defaultCwd: string;
-	/** The paired host the schedule runs on (its folders); absent = this computer. */
 	device?: string;
 	onClose: () => void;
-	/** Resolves once main saved it; a rejection keeps the dialog open with the reason. */
 	onSave: (draft: ScheduleDraft) => Promise<void>;
 }) {
 	const t = useT();
@@ -262,13 +415,12 @@ export function ScheduleDialog({
 				: [],
 		[open, accounts, t],
 	);
-	const formId = useId();
 	const seed = schedule ?? template;
+	const formId = useId();
 	const [form, setForm] = useState<Form>(() => formFor(seed, defaultCwd));
 	const [saving, setSaving] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 	const [touched, setTouched] = useState(false);
-	// Each opening starts from the schedule it edits (or a template, or a blank one).
 	useEffect(() => {
 		if (!open) return;
 		setForm(formFor(seed, defaultCwd));
@@ -280,13 +432,11 @@ export function ScheduleDialog({
 	const draft = draftOf(form);
 	const problem = problemOf(draft);
 	const days = weekdayNames();
-	// A schedule aimed at a bot (Orca's AutomationBotTargetFields, FK-A16): it wakes the bot's home chat in its folder.
 	const botsAvailable = useBotsAvailable();
 	const bots = useBotsStore(state => state.state.bots).filter(bot => bot.home && !bot.device);
 	useEffect(() => {
 		if (botsAvailable) ensureBots();
 	}, [botsAvailable]);
-	// A saved wake cannot become a fresh run again (the core keeps a wake a save leaves out), so it offers no "fresh".
 	const botOptions = [
 		...(schedule?.wakeSession ? [] : [{ value: "", label: t("schedules.field.runsFresh") }]),
 		...bots.map(bot => ({ value: bot.home ?? "", label: t("schedules.field.runsInBot", { name: bot.name }) })),
@@ -310,262 +460,236 @@ export function ScheduleDialog({
 	};
 
 	return (
-		<Modal
-			footer={
-				<>
-					<Button onClick={onClose} variant="ghost">
-						{t("common.cancel")}
-					</Button>
-					<Button form={formId} loading={saving} type="submit" variant="primary">
-						{schedule ? t("schedules.save") : t("schedules.create")}
-					</Button>
-				</>
-			}
+		<FormModal
+			formClassName="flex flex-col gap-4"
+			formProps={{ "data-schedule-form": true }}
 			onClose={onClose}
+			onSubmit={submit}
 			open={open}
+			saving={saving}
 			size="md"
+			submitLabel={schedule ? t("schedules.save") : t("schedules.create")}
 			title={schedule ? t("schedules.dialog.edit") : t("schedules.dialog.new")}
 		>
-			<form
-				className="flex flex-col gap-4"
-				data-schedule-form
-				id={formId}
-				onSubmit={event => {
-					event.preventDefault();
-					void submit();
-				}}
-			>
-				<Input
-					autoFocus
-					error={touched && problem === "name" ? t("schedules.problem.name") : undefined}
-					label={t("schedules.field.name")}
-					onChange={event => set("name", event.target.value)}
-					value={form.name}
+			<Input
+				autoFocus
+				error={touched && problem === "name" ? t("schedules.problem.name") : undefined}
+				label={t("schedules.field.name")}
+				onChange={e => set("name", e.target.value)}
+				value={form.name}
+			/>
+			<TextArea
+				error={touched && problem === "prompt" ? t("schedules.problem.prompt") : undefined}
+				hint={t("schedules.field.promptHint")}
+				label={t("schedules.field.prompt")}
+				onChange={e => set("prompt", e.target.value)}
+				rows={4}
+				value={form.prompt}
+			/>
+			{botsAvailable && !device && (bots.length > 0 || form.wakeSession) && (
+				<Select
+					hint={t("schedules.field.runsInHint")}
+					label={t("schedules.field.runsIn")}
+					onChange={e => {
+						const home = e.target.value;
+						const bot = bots.find(known => known.home === home);
+						setForm(current => ({ ...current, wakeSession: home, ...(bot ? { cwd: bot.folder } : {}) }));
+					}}
+					options={botOptions}
+					value={form.wakeSession}
 				/>
-				<TextArea
-					error={touched && problem === "prompt" ? t("schedules.problem.prompt") : undefined}
-					hint={t("schedules.field.promptHint")}
-					label={t("schedules.field.prompt")}
-					onChange={event => set("prompt", event.target.value)}
-					rows={4}
-					value={form.prompt}
-				/>
-				{botsAvailable && !device && (bots.length > 0 || form.wakeSession) && (
-					<Select
-						hint={t("schedules.field.runsInHint")}
-						label={t("schedules.field.runsIn")}
-						onChange={event => {
-							const home = event.target.value;
-							const bot = bots.find(known => known.home === home);
-							setForm(current => ({ ...current, wakeSession: home, ...(bot ? { cwd: bot.folder } : {}) }));
+			)}
+			<div aria-labelledby={`${formId}-cwd-label`} role="group">
+				<FieldLabel as="span" id={`${formId}-cwd-label`}>
+					{t("schedules.field.project")}
+				</FieldLabel>
+				<div className="flex min-w-0 items-center gap-2">
+					<span className="flex min-w-0 flex-1 text-sc-sm" data-schedule-cwd>
+						{form.cwd ? (
+							<PathText path={form.cwd} />
+						) : (
+							<span className="text-(--sc-text-muted)">{t("schedules.field.noFolder")}</span>
+						)}
+					</span>
+					<Button
+						icon={<FolderOpen />}
+						onClick={async () => {
+							const picked = await pickWorkspaceDirectory({ title: t("schedules.field.project"), device });
+							if (picked) set("cwd", picked);
 						}}
-						options={botOptions}
-						value={form.wakeSession}
-					/>
+						size="sm"
+						variant="secondary"
+					>
+						{t("schedules.field.chooseFolder")}
+					</Button>
+				</div>
+				{touched && problem === "cwd" && (
+					<span className="mt-1.5 block text-sc-sm text-(--sc-danger)" role="alert">
+						{t("schedules.problem.cwd")}
+					</span>
 				)}
-				{/* The folder is a path and a picker button, so the label names their group, never the button. */}
-				<div aria-labelledby={`${formId}-cwd-label`} role="group">
-					<FieldLabel as="span" id={`${formId}-cwd-label`}>
-						{t("schedules.field.project")}
-					</FieldLabel>
-					<div className="flex min-w-0 items-center gap-2">
-						<span className="flex min-w-0 flex-1 text-sc-sm" data-schedule-cwd>
-							{form.cwd ? (
-								<PathText path={form.cwd} />
-							) : (
-								<span className="text-(--sc-text-muted)">{t("schedules.field.noFolder")}</span>
-							)}
-						</span>
-						<Button
-							icon={<FolderOpen />}
-							onClick={async () => {
-								const picked = await pickWorkspaceDirectory({ title: t("schedules.field.project"), device });
-								if (picked) set("cwd", picked);
-							}}
-							size="sm"
-							variant="secondary"
-						>
-							{t("schedules.field.chooseFolder")}
-						</Button>
+			</div>
+			<div aria-labelledby={`${formId}-repeat-label`} role="group">
+				<FieldLabel as="span" id={`${formId}-repeat-label`}>
+					{t("schedules.field.repeat")}
+				</FieldLabel>
+				{form.fixed ? (
+					<div className="flex flex-col gap-0.5" data-schedule-fixed-trigger>
+						<span className="text-sc-md text-(--sc-text)">{frequencySummary(form.fixed)}</span>
+						<span className="text-sc-xs text-(--sc-text-muted)">{t("schedules.field.triggerFixed")}</span>
 					</div>
-					{touched && problem === "cwd" && (
-						<span className="mt-1.5 block text-sc-sm text-(--sc-danger)" role="alert">
-							{t("schedules.problem.cwd")}
-						</span>
-					)}
-				</div>
-				<div aria-labelledby={`${formId}-repeat-label`} role="group">
-					<FieldLabel as="span" id={`${formId}-repeat-label`}>
-						{t("schedules.field.repeat")}
-					</FieldLabel>
-					{form.fixed ? (
-						<div className="flex flex-col gap-0.5" data-schedule-fixed-trigger>
-							<span className="text-sc-md text-(--sc-text)">{frequencySummary(form.fixed)}</span>
-							<span className="text-sc-xs text-(--sc-text-muted)">{t("schedules.field.triggerFixed")}</span>
-						</div>
-					) : (
-						<div className="flex flex-col gap-2">
-							<Select
-								aria-label={t("schedules.field.repeat")}
-								data-schedule-repeat
-								onChange={event => set("kind", event.target.value as TriggerKind)}
-								options={[
-									{ value: "daily", label: t("schedules.repeat.daily") },
-									{ value: "interval", label: t("schedules.repeat.interval") },
-									{ value: "cron", label: t("schedules.repeat.cron") },
-									{ value: "webhook", label: t("schedules.repeat.webhook") },
-									{ value: "githubRun", label: t("schedules.repeat.githubRun") },
-								]}
-								value={form.kind}
-							/>
-							{form.kind === "githubRun" ? (
-								<GithubRunFields
-									error={touched && problem === "event" ? t("schedules.problem.githubRun") : undefined}
-									onChange={githubRun => set("githubRun", githubRun)}
-									value={form.githubRun}
-								/>
-							) : form.kind === "webhook" ? (
-								<>
-									{!form.key && (
-										<p className="text-sc-md text-(--sc-text-muted)">{t("schedules.field.webhookHint")}</p>
-									)}
-									<WebhookFilterFields
-										error={touched && problem === "event" ? t("schedules.problem.webhook") : undefined}
-										filters={form.filters}
-										idPrefix={formId}
-										onChange={filters => set("filters", filters)}
-									/>
-								</>
-							) : form.kind === "cron" ? (
-								<Input
-									data-schedule-cron
-									error={touched && problem === "cron" ? t("schedules.problem.cron") : undefined}
-									hint={t("schedules.field.cronHint")}
-									label={t("schedules.field.cron")}
-									mono
-									onChange={event => set("cron", event.target.value)}
-									placeholder="0 9 * * 1-5"
-									value={form.cron}
-								/>
-							) : form.kind === "interval" ? (
-								<div className="flex items-end gap-2">
-									<Input
-										className="w-24"
-										error={touched && problem === "interval" ? t("schedules.problem.interval") : undefined}
-										inputMode="numeric"
-										label={t("schedules.field.every")}
-										max={form.unit === "hours" ? SCHEDULE_MAX_INTERVAL / 60 : SCHEDULE_MAX_INTERVAL}
-										min={1}
-										onChange={event => set("every", event.target.value)}
-										type="number"
-										value={form.every}
-									/>
-									<Select
-										aria-label={t("schedules.field.every")}
-										onChange={event => set("unit", event.target.value === "hours" ? "hours" : "minutes")}
-										options={[
-											{ value: "minutes", label: t("schedules.unit.minutes") },
-											{ value: "hours", label: t("schedules.unit.hours") },
-										]}
-										value={form.unit}
-									/>
-								</div>
-							) : (
-								<div className="flex flex-col gap-2">
-									<Input
-										className="w-32"
-										error={touched && problem === "time" ? t("schedules.problem.time") : undefined}
-										label={t("schedules.field.time")}
-										onChange={event => set("time", event.target.value)}
-										type="time"
-										value={form.time}
-									/>
-									<fieldset className="flex flex-col gap-1.5">
-										<legend className="mb-1.5 text-sc-sm font-medium text-(--sc-text-secondary)">
-											{t("schedules.field.days")}
-										</legend>
-										<div data-schedule-days className="flex flex-wrap gap-1">
-											{days.map((label, day) => {
-												const on = form.days.includes(day);
-												return (
-													<Button
-														aria-pressed={on}
-														data-schedule-day={day}
-														key={label}
-														onClick={() =>
-															set(
-																"days",
-																on ? form.days.filter(item => item !== day) : [...form.days, day],
-															)
-														}
-														size="sm"
-														variant={on ? "secondary" : "ghost"}
-													>
-														{label}
-													</Button>
-												);
-											})}
-										</div>
-										<p className="text-sc-md text-(--sc-text-muted)">{t("schedules.field.daysHint")}</p>
-									</fieldset>
-								</div>
-							)}
-						</div>
-					)}
-				</div>
-				<div>
-					<FieldLabel htmlFor={`${formId}-model`}>{t("schedules.field.model")}</FieldLabel>
-					<ModelValueSelect
-						allowCustom
-						groups={modelGroups}
-						id={`${formId}-model`}
-						kind="model"
-						onCommit={value => set("model", value)}
-						placeholder={t("schedules.field.modelHint")}
-						value={form.model}
-					/>
-				</div>
-				{!form.wakeSession && (
-					<>
+				) : (
+					<div className="flex flex-col gap-2">
 						<Select
-							label={t("schedules.field.thinking")}
-							onChange={event => set("thinking", event.target.value as ScheduleThinking | "")}
-							options={[
-								{ value: "", label: t("schedules.field.thinkingDefault") },
-								...SCHEDULE_THINKING_LEVELS.map(level => ({
-									value: level,
-									label: t(`input.thinking.name.${level}`),
-								})),
-							]}
-							value={form.thinking}
+							aria-label={t("schedules.field.repeat")}
+							data-schedule-repeat
+							onChange={e => set("kind", e.target.value as TriggerKind)}
+							options={TRIGGER_KINDS.map(value => ({ value, label: t(`schedules.repeat.${value}`) }))}
+							value={form.kind}
 						/>
-						<label data-check-label className="flex items-center gap-2 text-sc-md text-(--sc-text)">
-							<Checkbox
-								checked={form.worktree}
-								data-schedule-worktree
-								onChange={event => set("worktree", event.target.checked)}
+						{form.kind === "githubRun" ? (
+							<GithubRunFields
+								error={touched && problem === "event" ? t("schedules.problem.githubRun") : undefined}
+								onChange={githubRun => set("githubRun", githubRun)}
+								value={form.githubRun}
 							/>
-							{t("schedules.field.worktree")}
-						</label>
-					</>
+						) : form.kind === "webhook" ? (
+							<>
+								{!form.key && (
+									<p className="text-sc-md text-(--sc-text-muted)">{t("schedules.field.webhookHint")}</p>
+								)}
+								<WebhookFilterFields
+									error={touched && problem === "event" ? t("schedules.problem.webhook") : undefined}
+									filters={form.filters}
+									idPrefix={formId}
+									onChange={filters => set("filters", filters)}
+								/>
+							</>
+						) : form.kind === "cron" ? (
+							<Input
+								data-schedule-cron
+								error={touched && problem === "cron" ? t("schedules.problem.cron") : undefined}
+								hint={t("schedules.field.cronHint")}
+								label={t("schedules.field.cron")}
+								mono
+								onChange={e => set("cron", e.target.value)}
+								placeholder="0 9 * * 1-5"
+								value={form.cron}
+							/>
+						) : form.kind === "interval" ? (
+							<div className="flex items-end gap-2">
+								<Input
+									className="w-24"
+									error={touched && problem === "interval" ? t("schedules.problem.interval") : undefined}
+									inputMode="numeric"
+									label={t("schedules.field.every")}
+									max={form.unit === "hours" ? SCHEDULE_MAX_INTERVAL / 60 : SCHEDULE_MAX_INTERVAL}
+									min={1}
+									onChange={e => set("every", e.target.value)}
+									type="number"
+									value={form.every}
+								/>
+								<Select
+									aria-label={t("schedules.field.every")}
+									onChange={e => set("unit", e.target.value === "hours" ? "hours" : "minutes")}
+									options={[
+										{ value: "minutes", label: t("schedules.unit.minutes") },
+										{ value: "hours", label: t("schedules.unit.hours") },
+									]}
+									value={form.unit}
+								/>
+							</div>
+						) : (
+							<div className="flex flex-col gap-2">
+								<Input
+									className="w-32"
+									error={touched && problem === "time" ? t("schedules.problem.time") : undefined}
+									label={t("schedules.field.time")}
+									onChange={e => set("time", e.target.value)}
+									type="time"
+									value={form.time}
+								/>
+								<fieldset className="flex flex-col gap-1.5">
+									<legend className="mb-1.5 text-sc-sm font-medium text-(--sc-text-secondary)">
+										{t("schedules.field.days")}
+									</legend>
+									<div className="flex flex-wrap gap-1" data-schedule-days>
+										{days.map((label, day) => {
+											const on = form.days.includes(day);
+											return (
+												<Button
+													aria-pressed={on}
+													data-schedule-day={day}
+													key={label}
+													onClick={() =>
+														set("days", on ? form.days.filter(item => item !== day) : [...form.days, day])
+													}
+													size="sm"
+													variant={on ? "secondary" : "ghost"}
+												>
+													{label}
+												</Button>
+											);
+										})}
+									</div>
+									<p className="text-sc-md text-(--sc-text-muted)">{t("schedules.field.daysHint")}</p>
+								</fieldset>
+							</div>
+						)}
+					</div>
 				)}
-				<SwitchField
-					checked={form.autoApprove}
-					description={t("schedules.field.autoApproveDesc")}
-					label={t("schedules.field.autoApprove")}
-					onCheckedChange={checked => set("autoApprove", checked)}
+			</div>
+			<div>
+				<FieldLabel htmlFor={`${formId}-model`}>{t("schedules.field.model")}</FieldLabel>
+				<ModelValueSelect
+					allowCustom
+					groups={modelGroups}
+					id={`${formId}-model`}
+					kind="model"
+					onCommit={value => set("model", value)}
+					placeholder={t("schedules.field.modelHint")}
+					value={form.model}
 				/>
-				<SwitchField
-					checked={form.enabled}
-					label={t("schedules.field.enabled")}
-					onCheckedChange={checked => set("enabled", checked)}
-				/>
-				{error && (
-					<p className="text-sc-sm text-(--sc-danger)" role="alert">
-						{error}
-					</p>
-				)}
-			</form>
-		</Modal>
+			</div>
+			{!form.wakeSession && (
+				<>
+					<Select
+						label={t("schedules.field.thinking")}
+						onChange={e => set("thinking", e.target.value as ScheduleThinking | "")}
+						options={[
+							{ value: "", label: t("schedules.field.thinkingDefault") },
+							...SCHEDULE_THINKING_LEVELS.map(level => ({
+								value: level,
+								label: t(`input.thinking.name.${level}`),
+							})),
+						]}
+						value={form.thinking}
+					/>
+					<CheckRow
+						checked={form.worktree}
+						className="text-sc-md"
+						data-schedule-worktree=""
+						label={t("schedules.field.worktree")}
+						onChange={e => set("worktree", e.target.checked)}
+					/>
+				</>
+			)}
+			<SwitchField
+				checked={form.autoApprove}
+				description={t("schedules.field.autoApproveDesc")}
+				label={t("schedules.field.autoApprove")}
+				onCheckedChange={checked => set("autoApprove", checked)}
+			/>
+			<SwitchField
+				checked={form.enabled}
+				label={t("schedules.field.enabled")}
+				onCheckedChange={checked => set("enabled", checked)}
+			/>
+			{error && (
+				<p className="text-sc-sm text-(--sc-danger)" role="alert">
+					{error}
+				</p>
+			)}
+		</FormModal>
 	);
 }

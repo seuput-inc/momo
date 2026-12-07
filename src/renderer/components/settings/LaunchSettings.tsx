@@ -4,7 +4,6 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
 import { flagsToCommandLine, type LaunchProfile, profileToFlags } from "../../../shared/launch-profile";
 import { saveGuiPreference } from "../../lib/display-preferences";
 import { useT } from "../../lib/i18n";
-import { isImeKeyEvent } from "../../lib/ime";
 import { pickWorkspaceDirectory } from "../../lib/workspace-dirs";
 import { useFocusedHost, useFocusedTabDevice } from "../../stores/remote";
 import { useSessionStore } from "../../stores/session";
@@ -16,6 +15,7 @@ import { ArrayChipEditor } from "./editors/ArrayChipEditor";
 import { SettingsRow, SettingsSection, SettingsSwitchRow } from "./SettingsLayout";
 import { LAUNCH_TEXT_FIELDS, LAUNCH_VERBATIM_FIELDS, type LaunchTextField } from "./settings-catalog";
 import { useSettingsData } from "./settings-data";
+import { onDraftKeyDown, useAsyncAction, useAsyncRead } from "./shared";
 
 /**
  * HTTP proxy for omp's network traffic — this device's own sessions (a paired
@@ -25,23 +25,12 @@ export function ProxyRow() {
 	const t = useT();
 	const host = useFocusedHost();
 	const [draft, setDraft] = useState<string | null>(null);
-	const [saved, setSaved] = useState("");
-	const [saving, setSaving] = useState(false);
+	const storedProxy = useAsyncRead(() => window.omp.prefs.get("proxyUrl"));
+	const [savedOverride, setSavedOverride] = useState<string | null>(null);
+	const saved = savedOverride ?? (typeof storedProxy === "string" ? storedProxy : "");
+	const saveAction = useAsyncAction();
 	const pending = useRef(false);
 	const inputId = useId();
-
-	useEffect(() => {
-		let cancelled = false;
-		void window.omp.prefs
-			.get("proxyUrl")
-			.then(value => {
-				if (!cancelled) setSaved(typeof value === "string" ? value : "");
-			})
-			.catch(() => {});
-		return () => {
-			cancelled = true;
-		};
-	}, []);
 
 	const commit = async () => {
 		if (draft === null || pending.current) return;
@@ -53,10 +42,9 @@ export function ProxyRow() {
 		const origin = focusedSessionRuntime();
 		const remote = host !== undefined;
 		pending.current = true;
-		setSaving(true);
-		try {
+		await saveAction.run(async () => {
 			const ok = await saveGuiPreference("proxyUrl", next || null, () => {
-				setSaved(next);
+				setSavedOverride(next);
 				setDraft(current => (current === draft ? null : current));
 			});
 			if (!ok) return;
@@ -79,27 +67,20 @@ export function ProxyRow() {
 				variant: "info",
 				message: t(restarted ? "settings.gui.proxyApplied" : "settings.gui.proxySavedPending"),
 			});
-		} catch (error) {
-			toastError({ title: t("pluginActivation.restartFailed"), error });
-		} finally {
-			pending.current = false;
-			setSaving(false);
-		}
+		}, t("pluginActivation.restartFailed"));
+		pending.current = false;
 	};
 
 	return (
 		<SettingsRow
 			control={
 				<Input
-					disabled={saving}
+					disabled={saveAction.busy}
 					id={inputId}
 					mono
 					onBlur={() => void commit()}
 					onChange={event => setDraft(event.target.value)}
-					onKeyDown={event => {
-						if (isImeKeyEvent(event)) return;
-						if (event.key === "Enter") event.currentTarget.blur();
-					}}
+					onKeyDown={event => onDraftKeyDown(event, { onEnter: target => target.blur() })}
 					placeholder="http://127.0.0.1:7890"
 					spellCheck={false}
 					value={draft ?? saved}
@@ -260,30 +241,23 @@ export function LaunchProfileSection() {
 				{...common}
 				mono
 				onChange={event => setDrafts(previous => ({ ...previous, [field]: event.target.value }))}
-				onKeyDown={event => {
-					if (isImeKeyEvent(event)) return;
-					if (event.key === "Enter") event.currentTarget.blur();
-				}}
+				onKeyDown={event => onDraftKeyDown(event, { onEnter: target => target.blur() })}
 			/>
 		);
 	};
 
 	return (
 		<SettingsSection id="setting-gui-launch" title={t("settings.launch.title")}>
-			<SettingsRow
-				id="settings-workspace-launch-systemPrompt"
-				htmlFor={ids.systemPrompt}
-				label={t("settings.launch.systemPrompt")}
-			>
-				{textField("systemPrompt", true)}
-			</SettingsRow>
-			<SettingsRow
-				id="settings-workspace-launch-appendSystemPrompt"
-				htmlFor={ids.appendSystemPrompt}
-				label={t("settings.launch.appendSystemPrompt")}
-			>
-				{textField("appendSystemPrompt", true)}
-			</SettingsRow>
+			{(["systemPrompt", "appendSystemPrompt"] as const).map(field => (
+				<SettingsRow
+					htmlFor={ids[field]}
+					id={`settings-workspace-launch-${field}`}
+					key={field}
+					label={t(`settings.launch.${field}`)}
+				>
+					{textField(field, true)}
+				</SettingsRow>
+			))}
 			<SettingsRow id="settings-workspace-launch-addDirs" label={t("settings.launch.addDirs")}>
 				<ArrayChipEditor
 					disabled={locked}
@@ -315,24 +289,15 @@ export function LaunchProfileSection() {
 				label={t("settings.launch.noLsp")}
 				onCheckedChange={value => void update({ noLsp: value })}
 			/>
-			<SettingsRow
-				control={textField("profile", false)}
-				htmlFor={ids.profile}
-				id="settings-workspace-launch-profile"
-				label={t("settings.launch.profile")}
-			/>
-			<SettingsRow
-				control={textField("sessionDir", false)}
-				htmlFor={ids.sessionDir}
-				id="settings-workspace-launch-sessionDir"
-				label={t("settings.launch.sessionDir")}
-			/>
-			<SettingsRow
-				id="settings-workspace-launch-config"
-				control={textField("config", false)}
-				htmlFor={ids.config}
-				label={t("settings.launch.config")}
-			/>
+			{(["profile", "sessionDir", "config"] as const).map(field => (
+				<SettingsRow
+					control={textField(field, false)}
+					htmlFor={ids[field]}
+					id={`settings-workspace-launch-${field}`}
+					key={field}
+					label={t(`settings.launch.${field}`)}
+				/>
+			))}
 			<SettingsRow label={t("settings.launch.preview")}>
 				<CodeBlock code={preview} language="bash" showCopy={false} showLineNumbers={false} />
 			</SettingsRow>

@@ -13,8 +13,7 @@ import { useT } from "../../lib/i18n";
 import { useExtensionUpdateStore } from "../../stores/extension-update";
 import { Badge, IconButton, InlineNotice } from "../common";
 import { SettingsRow } from "./SettingsLayout";
-
-type Translate = (key: string, params?: Record<string, string | number>) => string;
+import type { Translate } from "./shared";
 
 /** A row key (`plugin:name@market:user`) as a DOM id / test id fragment. */
 export function extensionDomId(key: string): string {
@@ -140,6 +139,8 @@ function ExtensionRowView({ row, state }: { row: ExtensionRow; state: ExtensionU
 	);
 }
 
+const GROUP_HEADING = "bg-(--sc-surface-sidebar) px-3.5 py-1.5 text-sc-sm font-semibold text-(--sc-text-muted)";
+
 export function ExtensionUpdateRows() {
 	const t = useT();
 	const state = useExtensionUpdateStore(store => store.state);
@@ -152,10 +153,7 @@ export function ExtensionUpdateRows() {
 		<>
 			{state && builtinRows.length > 0 && (
 				<>
-					<h4
-						className="bg-(--sc-surface-sidebar) px-3.5 py-1.5 text-sc-sm font-semibold text-(--sc-text-muted)"
-						data-testid="builtin-skill-update-group"
-					>
+					<h4 className={GROUP_HEADING} data-testid="builtin-skill-update-group">
 						{t("extensionUpdate.builtinGroup")}
 					</h4>
 					{builtinRows.map(row => (
@@ -163,10 +161,7 @@ export function ExtensionUpdateRows() {
 					))}
 				</>
 			)}
-			<h4
-				className="bg-(--sc-surface-sidebar) px-3.5 py-1.5 text-sc-sm font-semibold text-(--sc-text-muted)"
-				data-testid="extension-update-group"
-			>
+			<h4 className={GROUP_HEADING} data-testid="extension-update-group">
 				{t("extensionUpdate.group")}
 			</h4>
 			{state && extensionRows.map(row => <ExtensionRowView key={row.key} row={row} state={state} />)}

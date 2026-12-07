@@ -3,40 +3,32 @@
  * Editing an entry opens its page in Pages.
  */
 import { useMemo } from "react";
-import type { AiMemoryProfile, AiMemoryProfileEntry } from "../../../../shared/ai-memory";
+import type { AiMemoryProfile } from "../../../../shared/ai-memory";
 import { formatBytes } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
 import { useMemoryPageStore } from "../../../stores/memory-page";
-import { Badge, Button, SkeletonRows } from "../../common";
+import { Badge, Button } from "../../common";
 import { SettingsRow } from "../SettingsLayout";
-import { MutedLine, ReadError } from "./memory-ui";
+import { groupByKey } from "../shared";
+import { knownLabel, MemoryReadState } from "./memory-ui";
 import { useMemoryRead } from "./use-memory-read";
 
-/** ai-memory's profile categories with a label of their own; a category a newer server adds shows as is. */
-const CATEGORIES: Record<string, true> = {
-	stack: true,
-	architecture: true,
-	workflow: true,
-	testing: true,
-	tools: true,
-	style: true,
-	habits: true,
-};
+const CATEGORIES = new Set(["stack", "architecture", "workflow", "testing", "tools", "style", "habits"]);
 
 export function MemoryProfile() {
 	const t = useT();
 	const read = useMemoryRead<AiMemoryProfile>("profile", () => window.omp.aiMemory.profile());
 	const profile = read.data;
-	const groups = useMemo(() => {
-		const out = new Map<string, AiMemoryProfileEntry[]>();
-		for (const entry of profile?.entries ?? []) out.set(entry.category, [...(out.get(entry.category) ?? []), entry]);
-		return [...out];
-	}, [profile]);
+	const groups = useMemo(() => [...groupByKey(profile?.entries ?? [], entry => entry.category)], [profile]);
 
 	return (
 		<div className="flex flex-col" data-memory-profile>
-			<ReadError error={read.error} onRetry={read.refresh} />
-			{!profile && !read.error && <SkeletonRows label={t("common.loading")} widths={[70, 55, 62]} />}
+			<MemoryReadState
+				empty={Boolean(profile && profile.entries.length === 0)}
+				emptyText={t("memory.profile.empty")}
+				read={read}
+				widths={[70, 55, 62]}
+			/>
 			{profile && (
 				<SettingsRow id="setting-memory-profile" label={t("memory.profile.status")}>
 					<span className="block text-sc-sm text-(--sc-text-secondary)" data-memory-profile-status>
@@ -47,17 +39,12 @@ export function MemoryProfile() {
 					</span>
 				</SettingsRow>
 			)}
-			{profile && profile.entries.length === 0 && (
-				<MutedLine data-memory-empty>{t("memory.profile.empty")}</MutedLine>
-			)}
 			{groups.map(([category, entries]) => (
 				<section data-memory-profile-group={category} key={category}>
 					<h3 className="px-1 pt-3 pb-1 text-sc-sm font-semibold text-(--sc-text-muted)">
 						{!category
 							? t("memory.profile.general")
-							: Object.hasOwn(CATEGORIES, category)
-								? t(`memory.profile.category.${category}`)
-								: category}
+							: knownLabel(t, "memory.profile.category", CATEGORIES, category)}
 					</h3>
 					{entries.map(entry => (
 						<div
