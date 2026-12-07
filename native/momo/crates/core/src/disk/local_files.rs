@@ -1,12 +1,13 @@
 //! Ignored files a worktree's removal would lose. `git worktree remove` deletes what `.gitignore` hides (`.env.local`,
-//! a local database) without a word, forced or not. Every ignored file counts, including those `regenerable` judges a
-//! tool makes again: a `node_modules` someone patched by hand is not proven remade, so a removal is no place to assume
-//! it (a big one runs past the budget below and counts as unchecked, which keeps the worktree); one is safe
-//! when it is a link (removal unlinks it, its target stays) or the main checkout holds the same bytes at the same path
-//! (worktree seeding copies `.env` files from there). One the budget does not reach counts as unchecked, never as safe.
+//! a local database) without a word, forced or not. Regenerable build and dependency caches (`node_modules/`,
+//! `target/`, `.cache/`, `out/`, `dist/`, `.vite/`, `__pycache__/`, `.pytest_cache/`, `CACHEDIR.TAG`-tagged folders,
+//! etc.) are excluded so clean merged worktrees are never kept for gigabytes of build output, while unique user
+//! ignored files (such as `.env` or local secrets) stay protected: one is safe only when it is a link (removal unlinks
+//! it, its target stays) or the main checkout holds the same bytes at the same path (worktree seeding copies `.env`
+//! files from there). One the budget does not reach counts as unchecked, never as safe.
 //! Idea from Orca's `worktree-at-risk-local-files.ts:89-149,213-300` (MIT), re-implemented.
 
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 
 use crate::git::read::blocking;
@@ -21,6 +22,88 @@ const MAX_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
 /// Paths a refusal names.
 const NAMED: usize = 3;
+/// Cap on collapsed `git status --ignored=traditional` output.
+const STATUS_MAX_BYTES: usize = 64 * 1024 * 1024;
+/// Cache Directory Tagging Specification signature (`CACHEDIR.TAG`).
+const CACHEDIR_SIGNATURE: &[u8] = b"Signature: 8a477f597d28d172789f06886806bc55";
+
+/// Ignored directory names that hold regenerable build output or dependency caches.
+const REGENERABLE_CACHE_DIRS: &[&str] = &[
+    "node_modules",
+    "target",
+    ".cache",
+    "out",
+    "dist",
+    ".vite",
+    "__pycache__",
+    ".pytest_cache",
+    ".mypy_cache",
+    ".ruff_cache",
+    ".turbo",
+    ".next",
+    ".nuxt",
+    ".svelte-kit",
+    ".parcel-cache",
+    ".gradle",
+    "coverage",
+    ".nyc_output",
+    "build",
+];
+
+/// Ignored cache files that tools regenerate on the next run.
+const REGENERABLE_CACHE_FILES: &[&str] = &[".eslintcache", ".stylelintcache"];
+const REGENERABLE_CACHE_SUFFIXES: &[&str] = &[".tsbuildinfo", ".pyc", ".pyo"];
+
+fn is_cache_dir_name(segment: &str) -> bool {
+    REGENERABLE_CACHE_DIRS.contains(&segment)
+}
+
+fn is_cache_file_name(name: &str) -> bool {
+    REGENERABLE_CACHE_FILES.contains(&name)
+        || REGENERABLE_CACHE_SUFFIXES
+            .iter()
+            .any(|suffix| name.ends_with(suffix))
+}
+
+/// Whether an ignored relative path belongs to a regenerable build or dependency cache.
+pub(crate) fn is_regenerable_cache_path(path: &str) -> bool {
+    let is_dir = path.ends_with('/');
+    let trimmed = path.trim_end_matches('/');
+    if trimmed.is_empty() {
+        return false;
+    }
+    let mut parts = trimmed.split('/').peekable();
+    while let Some(part) = parts.next() {
+        let is_last = parts.peek().is_none();
+        if (!is_last || is_dir) && is_cache_dir_name(part) {
+            return true;
+        }
+        if is_last && !is_dir && is_cache_file_name(part) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether an ignored directory at `worktree/<entry>` has a standard `CACHEDIR.TAG` marker.
+fn has_cachedir_tag(worktree: &Path, entry: &str) -> bool {
+    if !entry.ends_with('/') {
+        return false;
+    }
+    let tag = worktree
+        .join(entry.trim_end_matches('/'))
+        .join("CACHEDIR.TAG");
+    let Ok(mut file) = std::fs::File::open(tag) else {
+        return false;
+    };
+    let mut buf = [0u8; 43];
+    file.read_exact(&mut buf).is_ok() && buf.as_slice() == CACHEDIR_SIGNATURE
+}
+
+/// Whether a collapsed ignored entry from `git status --ignored=traditional` is a regenerable cache.
+fn is_regenerable_cache_entry(worktree: &Path, entry: &str) -> bool {
+    is_regenerable_cache_path(entry) || has_cachedir_tag(worktree, entry)
+}
 
 /// What removing a worktree would lose of the files git ignores.
 #[derive(Debug, Default, PartialEq)]
@@ -69,19 +152,68 @@ enum Verdict {
     Unchecked,
 }
 
+/// Lists the ignored files of `worktree` excluding regenerable build and dependency caches.
+/// First runs a collapsed `git status --ignored=traditional` so git never walks huge ignored trees like
+/// `node_modules/` or `target/` when listing non-cache ignored files (`private_files`).
+/// Returns `None` when either git listing failed or truncated (fail closed).
+pub(crate) async fn list_non_cache_ignored(
+    git: &Git,
+    worktree: &str,
+) -> Result<Option<Vec<String>>, Fault> {
+    let status = git
+        .capped(
+            worktree,
+            &[
+                "status",
+                "--porcelain=v1",
+                "-z",
+                "--untracked-files=normal",
+                "--ignore-submodules=none",
+                "--ignored=traditional",
+            ],
+            STATUS_MAX_BYTES,
+        )
+        .await?;
+    if status.code != 0 || status.truncated {
+        return Ok(None);
+    }
+    let ignored_entries: Vec<String> = status
+        .text()
+        .split_terminator('\0')
+        .filter_map(|entry| entry.strip_prefix("!! "))
+        .map(str::to_owned)
+        .collect();
+    if ignored_entries.is_empty() {
+        return Ok(Some(Vec::new()));
+    }
+    let root = PathBuf::from(worktree);
+    let excluded: Vec<String> = blocking(move || {
+        ignored_entries
+            .into_iter()
+            .filter(|entry| is_regenerable_cache_entry(&root, entry))
+            .collect()
+    })
+    .await?;
+    let Some(listed) = super::saved::private_files(git, worktree, &excluded).await? else {
+        return Ok(None);
+    };
+    let names: Vec<String> = String::from_utf8_lossy(&listed)
+        .split_terminator('\0')
+        .filter(|name| !name.is_empty() && !is_regenerable_cache_path(name))
+        .map(str::to_owned)
+        .collect();
+    Ok(Some(names))
+}
+
 /// The ignored files of `worktree` its removal would lose, judged against the main checkout at `main`.
 pub(crate) async fn unsaved(git: &Git, worktree: &str, main: &str) -> Result<LocalFiles, Fault> {
-    let Some(listed) = super::saved::private_files(git, worktree, &[]).await? else {
+    let Some(names) = list_non_cache_ignored(git, worktree).await? else {
         // The listing failed: nothing was judged, which is not the same as nothing at risk.
         return Ok(LocalFiles {
             paths: Vec::new(),
             complete: false,
         });
     };
-    let names: Vec<String> = String::from_utf8_lossy(&listed)
-        .split_terminator('\0')
-        .map(str::to_owned)
-        .collect();
     let (worktree, main) = (PathBuf::from(worktree), PathBuf::from(main));
     blocking(move || judge(&worktree, &main, names)).await
 }
@@ -92,6 +224,9 @@ fn judge(worktree: &Path, main: &Path, names: Vec<String>) -> LocalFiles {
     let mut lost = Vec::new();
     let mut complete = true;
     for name in names {
+        if is_regenerable_cache_path(&name) {
+            continue;
+        }
         if files == 0 {
             complete = false;
             break;
@@ -249,5 +384,65 @@ mod tests {
                 complete: true,
             }
         );
+    }
+
+    #[test]
+    fn regenerable_build_and_dependency_caches_are_skipped_while_env_stays_protected() {
+        let worktree = tree(&[
+            ("node_modules/pkg/index.js", "module.exports = 1"),
+            ("packages/app/node_modules/a/b.js", "x"),
+            ("target/debug/momo-core", "bin"),
+            ("native/momo/target/release/momo", "bin"),
+            (".cache/vite/dep.js", "cached"),
+            ("out/main/index.js", "built"),
+            ("dist/bundle.js", "built"),
+            (".vite/deps/chunk.js", "built"),
+            ("__pycache__/mod.cpython-312.pyc", "pyc"),
+            (".pytest_cache/v/cache/nodeids", "[]"),
+            ("tsconfig.tsbuildinfo", "{}"),
+            (".env", "SECRET=1"),
+            ("apps/web/.env.local", "API_KEY=2"),
+            ("target.txt", "user note"),
+        ]);
+        let main = tree(&[]);
+        let names = [
+            "node_modules/pkg/index.js",
+            "packages/app/node_modules/a/b.js",
+            "target/debug/momo-core",
+            "native/momo/target/release/momo",
+            ".cache/vite/dep.js",
+            "out/main/index.js",
+            "dist/bundle.js",
+            ".vite/deps/chunk.js",
+            "__pycache__/mod.cpython-312.pyc",
+            ".pytest_cache/v/cache/nodeids",
+            "tsconfig.tsbuildinfo",
+            ".env",
+            "apps/web/.env.local",
+            "target.txt",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+        let judged = judge(worktree.path(), main.path(), names);
+        assert_eq!(
+            judged,
+            LocalFiles {
+                paths: vec![
+                    ".env".into(),
+                    "apps/web/.env.local".into(),
+                    "target.txt".into(),
+                ],
+                complete: true,
+            }
+        );
+        assert!(!judged.safe());
+        assert!(is_regenerable_cache_path("node_modules/"));
+        assert!(is_regenerable_cache_path("native/momo/target/"));
+        assert!(is_regenerable_cache_path(".cache/"));
+        assert!(is_regenerable_cache_path(".pytest_cache/"));
+        assert!(!is_regenerable_cache_path(".env"));
+        assert!(!is_regenerable_cache_path("target.txt"));
+        assert!(!is_regenerable_cache_path("secrets.json"));
     }
 }
