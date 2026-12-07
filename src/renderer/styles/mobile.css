@@ -290,6 +290,18 @@ html[data-shell] .omp-widget-float {
 		);
 	}
 }
+/* The details disclosure (DetailsDisclosure) keeps its toggle's reach inside its own box: a 25 px summary reaches
+   10 px past each edge, so it carries that room as its margin and the body under it adds none. Nothing above it, the
+   raw text it opens or a control under it then sits inside the toggle's hit area, whatever the caller puts around. */
+html[data-input="touch"] [data-details-disclosure] > summary {
+	margin-block: 10px;
+	--hit-gap-y: 20px;
+}
+
+html[data-input="touch"] [data-details-disclosure] > summary + div {
+	margin-top: 0;
+}
+
 html[data-input="touch"] [data-feedback-include] {
 	--hit-gap-y: 4px;
 }
@@ -803,6 +815,11 @@ html[data-shell="phone"] .omp-message-error > .omp-banner-actions {
 	row-gap: var(--sc-space-5);
 	--hit-gap-x: var(--sc-space-2);
 	--hit-gap-y: var(--sc-space-5);
+}
+
+/* Under a finger the disclosure's toggle brings its own 10 px (above): the card adds none over it. */
+html[data-input="touch"] .omp-message-error-detail {
+	margin-top: 0;
 }
 
 /* The raw text's copy button sits beside a block that scrolls: 12 px apart, its reach stops short of the block. */
