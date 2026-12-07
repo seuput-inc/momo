@@ -3,6 +3,7 @@ import { act } from "react";
 import type { Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentReviewItem } from "../../../../shared/agent-control";
+import { railSaysWorkers } from "../../../hooks/use-panel-holds-work";
 import { formatElapsed } from "../../../lib/format";
 import { I18nProvider } from "../../../lib/i18n";
 import { useAgentReviewStore } from "../../../stores/agent-review";
@@ -300,5 +301,25 @@ describe("between the parent's turns", () => {
 		await act(async () => useUiStore.setState({ panelVisible: false }));
 		await rowsLoaded();
 		expect(rows()).toHaveLength(2);
+	});
+
+	it("draws no line while the phone's work rail names the same workers (#72)", async () => {
+		const leave = railSaysWorkers("p");
+		await act(async () =>
+			root.render(
+				<I18nProvider>
+					<ChildrenAtWork />
+				</I18nProvider>,
+			),
+		);
+		await rowsLoaded();
+		expect(rows()).toHaveLength(0);
+		expect(container.querySelector("[data-children-at-work]")).toBeNull();
+		// Another tab's rail says nothing about this one; once this tab's rail goes, the lines are back.
+		const other = railSaysWorkers("u");
+		await act(async () => leave());
+		await rowsLoaded();
+		expect(rows()).toHaveLength(2);
+		other();
 	});
 });
