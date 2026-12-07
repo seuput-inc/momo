@@ -10,6 +10,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ModelSetupFacts } from "../../../../../resources/gui-bridge/model-setup-contracts";
+import { bunBin } from "../../../../main/test-bun";
 import type { ModelSetupPlan } from "../../../../shared/model-setup";
 import { baseSelector, type PlanRow } from "../../../../shared/role-plan";
 import type { ModelRoleCandidate, ModelRoleEntry, UsageReport } from "../../../../shared/rpc-types";
@@ -530,7 +531,7 @@ describe.skipIf(!existsSync(stockSelector))("baseSelector against installed stoc
 		];
 		// Stock imports Bun-native modules; evaluate it in Bun.
 		const result = spawnSync(
-			"bun",
+			bunBin(),
 			[
 				"--eval",
 				`const { splitThinkingSuffix, MAX_THINKING_SUFFIX_OPTIONS } = await import(${JSON.stringify(stockSelector)});
@@ -538,7 +539,7 @@ describe.skipIf(!existsSync(stockSelector))("baseSelector against installed stoc
 			],
 			{ encoding: "utf8" },
 		);
-		if (result.status !== 0) throw new Error(result.stderr);
+		if (result.status !== 0) throw new Error(result.stderr || String(result.error));
 		expect(selectors.map(baseSelector)).toEqual(JSON.parse(result.stdout));
 	});
 });
