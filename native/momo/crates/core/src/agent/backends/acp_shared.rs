@@ -673,8 +673,12 @@ impl AcpSharedServer {
                 if let Some(waiter) = waiter {
                     let answer = match obj.get("error") {
                         Some(err) if !err.is_null() => {
-                            let (code, message) = parse_acp_jsonrpc_error(err);
-                            Err(AcpRpcFailure::JsonRpc { code, message })
+                            let (code, message, data) = parse_acp_jsonrpc_error(err);
+                            Err(AcpRpcFailure::JsonRpc {
+                                code,
+                                message,
+                                data,
+                            })
                         }
                         _ => Ok(obj.get("result").cloned().unwrap_or(Value::Null)),
                     };

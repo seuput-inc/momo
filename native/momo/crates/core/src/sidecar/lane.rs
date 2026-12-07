@@ -2696,7 +2696,11 @@ impl Lane {
             let req = crate::usage::rotation::Request {
                 account_id,
                 provider: self.agent.sub_provider.clone(),
+                model: self.agent.model.clone(),
                 error: None,
+                phase: Some(crate::usage::rotation::RotationPhase::Spawn),
+                strategy: None,
+                exclude_account_ids: Vec::new(),
             };
             match crate::usage::rotation::registered(&self.agent.accounts(), &req) {
                 Ok(d) if d["action"] == "switch" => {
