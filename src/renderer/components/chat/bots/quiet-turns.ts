@@ -2,6 +2,7 @@ import { isQuietResult, NO_REPLY } from "../../../../shared/bots";
 import type { AgentMessage, MessageContent } from "../../../../shared/rpc-types";
 import { resultDetails } from "../../../lib/format";
 import { isRenderableMessageText } from "../../../lib/messages";
+import type { MessagesStore } from "../../../stores/messages";
 import { parseTodoReminder } from "../todo-reminder";
 
 /**
@@ -25,10 +26,58 @@ function settledAnswer(message: AgentMessage, ends: ReadonlySet<string>): boolea
 	);
 }
 
-/** A single line whose only content (whitespace and Markdown dressing aside) is `NO_REPLY`. */
-function isBareNoReplyText(text: string): boolean {
-	const trimmed = text.trim();
-	return trimmed.length > 0 && !trimmed.includes("\n") && isQuietResult(trimmed);
+/** The token so far, after any opening Markdown decoration. */
+function markerCore(line: string): string {
+	return line.trimStart().replace(/^(?:#+\s*|[-*>]\s+)?[*_`~\s]*/, "");
+}
+
+/** Content blocks can bisect a marker, including its Markdown decoration. */
+function continuesMarker(left: string, right: string): boolean {
+	const before = left.slice(left.lastIndexOf("\n") + 1);
+	if (!before) return false;
+	const newline = right.indexOf("\n");
+	const after = newline < 0 ? right : right.slice(0, newline);
+	if (!after) return !right;
+	const line = before + after;
+	return isQuietResult(line) || NO_REPLY.startsWith(markerCore(line));
+}
+
+/** Remove a suffix of standalone marker lines. Keep all original spacing when there is no such suffix. */
+export function withoutNoReplyTail(text: string, streaming = false): string {
+	let rest = text.trimEnd();
+	let removed = false;
+	while (rest) {
+		const start = rest.lastIndexOf("\n") + 1;
+		const line = rest.slice(start);
+		const marker = line.includes(NO_REPLY) && isQuietResult(line);
+		if (!marker) {
+			const prefix = streaming && !removed && markerCore(line);
+			if (!prefix || !NO_REPLY.startsWith(prefix)) break;
+		}
+		removed = true;
+		rest = rest.slice(0, start).trimEnd();
+	}
+	return removed ? rest : text;
+}
+
+/** Block boundaries can separate whole markers or bisect one token. Keep the original blocks and their metadata. */
+function replyParts(parts: string[], streaming = false): string[] {
+	for (let first = 0; first < parts.length; first++) {
+		let end = first;
+		let joined = parts[first];
+		while (end + 1 < parts.length && continuesMarker(joined, parts[end + 1])) joined += parts[++end];
+		const shown = withoutNoReplyTail(joined, streaming && end === parts.length - 1);
+		if (shown !== joined) {
+			let remaining = shown.length;
+			for (let i = first; i <= end; i++) {
+				const part = parts[i];
+				parts[i] = part.slice(0, remaining);
+				remaining = Math.max(0, remaining - part.length);
+			}
+		}
+		first = end;
+	}
+	return parts;
 }
 
 /** Reader-facing text carried by a content block (`text`, or `thinking` flagged as `narration`), else `null`. */
@@ -40,22 +89,7 @@ function readerTextOf(block: MessageContent): string | null {
 
 /** Only a completed marker, never a result with NO_REPLY appended or a person's quotation. */
 export function quietMarker(message: AgentMessage): boolean {
-	if (!settledAnswer(message, ANSWER_ENDS)) return false;
-	if (
-		Array.isArray(message.content) &&
-		!message.content.every(block => block.type === "text" || (block.type === "thinking" && !block.narration))
-	)
-		return false;
-	const text =
-		typeof message.content === "string"
-			? message.content
-			: Array.isArray(message.content)
-				? message.content
-						.filter(block => block.type === "text")
-						.map(block => block.text)
-						.join("")
-				: "";
-	return isBareNoReplyText(text);
+	return settledAnswer(message, ANSWER_ENDS) && withoutNoReply(message) === null;
 }
 
 const LOOKUPS = ["read", "grep", "find", "ls", "glob"];
@@ -93,7 +127,9 @@ function quietStart(messages: AgentMessage[], end: number, floor: number): numbe
 			!Array.isArray(request.content)
 		)
 			break;
-		const calls = request.content.filter(block => block.type !== "thinking" || block.narration);
+		const projected = withoutNoReply(request)?.content;
+		if (!Array.isArray(projected)) break;
+		const calls = projected.filter(block => block.type !== "thinking" || block.narration);
 		if (
 			calls.length !== 1 ||
 			calls[0]?.type !== "toolCall" ||
@@ -134,78 +170,35 @@ function speaks(block: MessageContent): boolean {
 	return false;
 }
 
-/**
- * Indices of reader-facing text blocks (`text` or `thinking` with `narration: true`) that form a bare `NO_REPLY`,
- * whether emitted as one block or split across chunks (e.g. `[{type:"text",text:"NO_"},{type:"text",text:"REPLY"}]`).
- */
-function bareNoReplyIndices(content: readonly MessageContent[]): Set<number> | null {
-	const textIndices: number[] = [];
-	let allText = "";
-	for (let i = 0; i < content.length; i++) {
-		const text = readerTextOf(content[i] as MessageContent);
-		if (text !== null) {
-			textIndices.push(i);
-			allText += text;
-		}
-	}
-	if (textIndices.length === 0) return null;
-	if (isBareNoReplyText(allText)) return new Set(textIndices);
-
-	let dropped: Set<number> | null = null;
-	let i = 0;
-	while (i < content.length) {
-		const kind = content[i]?.type;
-		if (readerTextOf(content[i] as MessageContent) === null) {
-			i++;
-			continue;
-		}
-		const start = i;
-		let runText = "";
-		while (i < content.length && content[i]?.type === kind) {
-			const text = readerTextOf(content[i] as MessageContent);
-			if (text === null) break;
-			runText += text;
-			i++;
-		}
-		if (isBareNoReplyText(runText)) {
-			dropped ??= new Set();
-			for (let j = start; j < i; j++) dropped.add(j);
-		} else {
-			for (let j = start; j < i; j++) {
-				const text = readerTextOf(content[j] as MessageContent);
-				if (text !== null && isBareNoReplyText(text)) {
-					dropped ??= new Set();
-					dropped.add(j);
-				}
-			}
-		}
-	}
-	return dropped;
-}
-
-/**
- * The message as the transcript draws it without its bare `NO_REPLY`: `null` when nothing for the reader is left
- * (a routine's or background check's silent end, with or without private reasoning), the message minus that text
- * block when it also called tools or said something else (the work card stays), and the same object otherwise.
- * An answer that only mentions NO_REPLY in its words, ends a longer text with it, failed, was stopped or was a
- * person's message keeps it.
- */
+/** Transcript projection only. Keep tool calls, images, real answers and the original journal records. */
 export function withoutNoReply(message: AgentMessage): AgentMessage | null {
 	if (!settledAnswer(message, WORK_ENDS)) return message;
 	const content = message.content;
-	if (typeof content === "string") return isBareNoReplyText(content) ? null : message;
+	if (typeof content === "string") {
+		const shown = withoutNoReplyTail(content);
+		if (shown === content) return message;
+		return shown ? { ...message, content: shown } : null;
+	}
 	if (!Array.isArray(content)) return message;
-	const dropped = bareNoReplyIndices(content);
-	if (!dropped) return message;
-	const rest = content.filter((_, index) => !dropped.has(index));
-	if (!rest.some(speaks)) return null;
-	return { ...message, content: rest };
+	const shown = replyParts(content.map(block => readerTextOf(block) ?? ""));
+	let kept: MessageContent[] | undefined;
+	for (const [index, block] of content.entries()) {
+		const original = readerTextOf(block) ?? "";
+		const text = shown[index];
+		if (text === original) {
+			kept?.push(block);
+			continue;
+		}
+		kept ??= content.slice(0, index);
+		if (text && block.type === "text") kept.push({ ...block, text });
+		if (text && block.type === "thinking") kept.push({ ...block, thinking: text });
+	}
+	if (!kept) return message;
+	return kept.some(speaks) ? { ...message, content: kept } : null;
 }
 
 /**
- * A finished answer that is the bare line `NO_REPLY` and nothing else (no tool call, error or picture): a routine's or
- * a background check's silent end. Outside a bot chat (whose quiet line `QuietReply` keeps it) it draws no bubble.
- * An answer that only mentions NO_REPLY in its words, or ends a longer answer with it, keeps its bubble.
+ * A completed marker-only answer has no transcript bubble, including when private reasoning preceded the markers.
  */
 export function bareNoReply(message: AgentMessage): boolean {
 	return withoutNoReply(message) === null;
@@ -227,19 +220,19 @@ export function withoutBareNoReply(messages: AgentMessage[]): AgentMessage[] {
 	return kept ?? messages;
 }
 
-/**
- * Live reply text that is, or is still typing toward, a bare `NO_REPLY` (`NO_`, `NO_REP`, `**NO_REPLY**`…): it draws
- * no streaming row, so the marker never flashes before the finished message drops it.
- */
-export function streamingNoReply(text: string): boolean {
-	const trimmed = text.trim();
-	if (!trimmed || trimmed.includes("\n")) return false;
-	if (isBareNoReplyText(trimmed)) return true;
-	const core = trimmed.replace(/^(?:#+\s*|[-*>]\s+)?[*_`~\s]*/, "");
-	return core.length >= 3 && NO_REPLY.startsWith(core);
+/** Apply the same projection to a snapshot or deltas, before Markdown parsing and before deciding to draw a row. */
+export function streamingReplyText({
+	streamingText,
+	streamingTextBlocks,
+}: Pick<MessagesStore, "streamingText" | "streamingTextBlocks">): string {
+	if (!streamingText.includes("N")) return streamingText;
+	if (streamingTextBlocks.length < 2) return withoutNoReplyTail(streamingText, true);
+	const parts = streamingTextBlocks.map(({ start }, i) =>
+		streamingText.slice(start, streamingTextBlocks[i + 1]?.start),
+	);
+	return replyParts(parts, true).join("");
 }
 
-/** Live reply text worth a streaming row: renderable, and not a bare `NO_REPLY` on its way ({@link streamingNoReply}). */
-export function isLiveReplyText(text: string): boolean {
-	return isRenderableMessageText(text) && !streamingNoReply(text);
+export function hasStreamingReply(state: MessagesStore): boolean {
+	return isRenderableMessageText(streamingReplyText(state));
 }

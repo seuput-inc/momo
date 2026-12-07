@@ -1,12 +1,4 @@
-/**
- * Help › "What Momo can do" (Orca's feature wall, FG57: renderer/src/components/feature-wall/FeatureWallModal.tsx,
- * FeatureWallTourSurface.tsx, setup/FeatureWallSetupChecklist.tsx): one right sheet listing what the app adds around
- * omp, each with one line, "In use" where the app knows it is (a split used, a look picked, the pet on), and the one
- * action that shows it: "Show me" spotlights the real control (the getting-started tour), "Open" goes to the place,
- * whose own first-visit tour then explains it. Orca's animated storyboards, its setup checklist of agent hooks and its
- * telemetry are not ported: Momo sets those parts up itself (machine setup) or has no such part.
- * A phone's page lists only what a phone can open.
- */
+/** Help › "What Momo can do" feature sheet. */
 
 import {
 	BarChart3,
@@ -31,9 +23,7 @@ import { usePetPrefs } from "../pet/pet-prefs";
 interface Capability {
 	id: string;
 	icon: LucideIcon;
-	/** Its getting-started step: done means in use, and "Show me" runs that step's spotlight. */
 	step?: StarterStep;
-	/** What "Open" does (ui store actions). */
 	open?: () => void;
 	desktopOnly?: true;
 }
@@ -67,16 +57,19 @@ export function CapabilitiesSheet() {
 				{CAPABILITIES.filter(item => !(onPhone && item.desktopOnly)).map(item => {
 					const Icon = item.icon;
 					const inUse = (item.step !== undefined && done.includes(item.step)) || (item.id === "pet" && petOn);
-					const run = () => {
-						close();
-						if (item.open) item.open();
-						else if (item.step) useStarterGuideStore.getState().startTour(item.step);
-					};
 					return (
 						<li data-capability={item.id} key={item.id}>
 							<ListRow
 								actions={
-									<Button onClick={run} size="sm" variant="secondary">
+									<Button
+										onClick={() => {
+											close();
+											if (item.open) item.open();
+											else if (item.step) useStarterGuideStore.getState().startTour(item.step);
+										}}
+										size="sm"
+										variant="secondary"
+									>
 										{t(item.open ? "capabilities.open" : "capabilities.showMe")}
 									</Button>
 								}

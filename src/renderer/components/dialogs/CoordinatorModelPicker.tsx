@@ -1,19 +1,7 @@
-/**
- * Unified Account-First Coordinator model selector popover (`[data-model-chip]` -> `ModelPicker`).
- *
- * Shows ONLY models from enabled registered accounts, switches atomically via `tabs:set-selection` (refusing
- * cross-account switches while a turn is streaming), and keeps Thinking Effort and Speed under the list.
- *
- * With models from two or more providers (the account's runtime: Antigravity, Claude Code, Codex, a direct API, and
- * each sub-provider an OMP account runs) a provider tab strip sits under the search field and opens on the model in
- * use's provider; a search looks through every provider. One provider shows no strip. A tab lists each model once
- * however many accounts offer it; with two or more ready accounts an `Account: Auto | 개인 | 회사` choice says which
- * one a pick runs on (`coordinator-picker-model.ts`). Nothing else: no kind badges, key hints or raw id line (the
- * owner's call, 4 Dec 2026: "부가적인 군더더기 없애").
- */
+/** Unified Account-First Coordinator model selector popover (`[data-model-chip]` -> `ModelPicker`). */
 
-import { Plus, RefreshCw } from "lucide-react";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from "react";
+import { Plus } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
 import { enabledAccounts } from "../../../shared/accounts";
 import type { RpcSessionState } from "../../../shared/rpc-types";
 import { refreshModelState } from "../../hooks/session-hydration";
@@ -30,11 +18,17 @@ import { ensureTabRuntime } from "../../stores/tab-runtime";
 import { isTabClosed, useTabsStore } from "../../stores/tabs";
 import { toast, toastError } from "../../stores/toast";
 import { useUiStore } from "../../stores/ui";
-import { Button, EmptyState, IconButton, InlineNotice, Modal, type ModalAnchor, SkeletonRows } from "../common";
-import { SpeedModeField, ThinkingLevelField, useSpeedModeOptions } from "../layout/composer/ThinkingControl";
+import { Button, EmptyState, InlineNotice, SkeletonRows } from "../common";
 import { AccountTargetNotice, useAccountTarget } from "../settings/accounts/account-target";
 import { accountChoices, startingSelection } from "./coordinator-picker-model";
 import { type CoordinatorOption, ProviderModelList } from "./ProviderModelList";
+import {
+	DEFAULT_SKELETON_WIDTHS,
+	ModelEffortRows,
+	ModelPickerModal,
+	ModelRefreshButton,
+	RetryNotice,
+} from "./picker-shell";
 
 async function verifyReplacedModelApplied(
 	tabId: string,
@@ -60,66 +54,38 @@ async function verifyReplacedModelApplied(
 export function CoordinatorModelPicker() {
 	const t = useT();
 	const runtimeTabId = useRuntimeTabId();
-	const activeTabId = useTabsStore(state => state.activeTabId);
+	const activeTabId = useTabsStore(s => s.activeTabId);
 	const effectiveTabId = runtimeTabId ?? activeTabId ?? "tab-active";
-	const device = useTabsStore(state => state.tabs.find(tab => tab.id === effectiveTabId)?.device);
+	const device = useTabsStore(s => s.tabs.find(tab => tab.id === effectiveTabId)?.device);
 	const hostName = useHostView(device)?.name ?? t("remote.tab.unknownDevice");
 	const rpc = useTabRpc();
 	const { accountsStore, orchestrationStore, api } = useAccountTarget(device);
 
-	const open = useUiStore(state => state.modelPickerOpen);
-	const close = useUiStore(state => state.closeModelPicker);
-	const openAccounts = useUiStore(state => state.openAccounts);
-
-	const addAccount = async () => {
-		close();
-		try {
-			await showSettingsOf(device);
-			openAccounts("add");
-		} catch (error) {
-			toastError({ title: t("modelPicker.addAccount"), error });
-		}
-	};
-
-	const accounts = accountsStore(state => state.accounts);
-	const loaded = accountsStore(state => state.loaded);
-	const loading = accountsStore(state => state.loading);
-	const error = accountsStore(state => state.error);
-	const loadAccounts = accountsStore(state => state.load);
-	const selectionByTab = useAccountsStore(state => state.selectionByTab);
-	const recordTabSelection = useAccountsStore(state => state.recordTabSelection);
-
-	const defaultCoordinator = orchestrationStore(state => state.config.defaultCoordinator);
-	const loadOrchestration = orchestrationStore(state => state.load);
-	const isStreaming = useSessionStore(state => state.isStreaming);
-	const supportsThinking = useModelStore(state => state.availableThinkingLevels.length > 0);
-	const hasSpeedModes = useSpeedModeOptions().length > 0;
-
+	const open = useUiStore(s => s.modelPickerOpen);
+	const close = useUiStore(s => s.closeModelPicker);
+	const openAccounts = useUiStore(s => s.openAccounts);
+	const accounts = accountsStore(s => s.accounts);
+	const loaded = accountsStore(s => s.loaded);
+	const loading = accountsStore(s => s.loading);
+	const error = accountsStore(s => s.error);
+	const loadAccounts = accountsStore(s => s.load);
+	const selectionByTab = useAccountsStore(s => s.selectionByTab);
+	const recordTabSelection = useAccountsStore(s => s.recordTabSelection);
+	const defaultCoordinator = orchestrationStore(s => s.config.defaultCoordinator);
+	const loadOrchestration = orchestrationStore(s => s.load);
+	const isStreaming = useSessionStore(s => s.isStreaming);
+	const supportsThinking = useModelStore(s => s.availableThinkingLevels.length > 0);
+	const liveModel = useModelStore(s => s.model);
+	const liveAccount = useModelStore(s => s.accountId);
 	const [switchingKey, setSwitchingKey] = useState<string | null>(null);
-	const [refreshing, setRefreshing] = useState(false);
+
 	useEffect(() => {
 		if (!open) return;
 		void loadAccounts(true, true);
 		if (!device) void loadOrchestration(false);
 	}, [open, loadAccounts, loadOrchestration, device]);
 
-	const [anchor, setAnchor] = useState<ModalAnchor | null>(null);
-	useLayoutEffect(() => {
-		if (!open) return undefined;
-		const measure = () => {
-			const box = document
-				.querySelector('.omp-session-pane[data-active="true"] .omp-composer-box')
-				?.getBoundingClientRect();
-			setAnchor(box && box.width > 0 && box.height > 0 ? { top: box.top, right: box.right } : null);
-		};
-		measure();
-		window.addEventListener("resize", measure);
-		return () => window.removeEventListener("resize", measure);
-	}, [open]);
-
 	const activeAccounts = useMemo(() => enabledAccounts(accounts), [accounts]);
-	const liveModel = useModelStore(s => s.model);
-	const liveAccount = useModelStore(s => s.accountId);
 	const currentSelection = useMemo(() => {
 		if (device && liveAccount && liveModel)
 			return { accountId: liveAccount, modelId: liveModel.id, subProvider: liveModel.subProvider };
@@ -128,107 +94,91 @@ export function CoordinatorModelPicker() {
 		return startingSelection(tabRef, activeAccounts, defaultCoordinator);
 	}, [selectionByTab, effectiveTabId, activeAccounts, defaultCoordinator, device, liveAccount, liveModel]);
 
-	const selectOption = useCallback(
-		/** `stay`: an account choice that moved the model in use keeps the picker open on it. True once applied. */
-		async (option: CoordinatorOption, stay = false): Promise<boolean> => {
-			if (isStreaming) {
-				toast({ variant: "warning", message: t("modelPicker.switchBusy") });
+	const addAccount = async () => {
+		close();
+		try {
+			await showSettingsOf(device);
+			openAccounts("add");
+		} catch (cause) {
+			toastError({ title: t("modelPicker.addAccount"), error: cause });
+		}
+	};
+
+	const selectOption = async (option: CoordinatorOption, stay = false): Promise<boolean> => {
+		if (isStreaming) {
+			toast({ variant: "warning", message: t("modelPicker.switchBusy") });
+			return false;
+		}
+		setSwitchingKey(option.key);
+		try {
+			const selection = {
+				accountId: option.account.id,
+				modelId: option.model.id,
+				subProvider: option.model.subProvider ?? null,
+			};
+			let res: { ok: true; closed?: boolean } | { ok: false; error?: string | null };
+			if (device) {
+				const reply = await rpc.command({
+					type: "set_model",
+					provider: option.model.subProvider ?? option.model.provider,
+					...selection,
+				});
+				res = reply.success
+					? { ok: true }
+					: isSessionReplaced(reply)
+						? !isTabClosed(effectiveTabId) && (await verifyReplacedModelApplied(effectiveTabId, selection))
+							? { ok: true }
+							: isTabClosed(effectiveTabId)
+								? { ok: true, closed: true }
+								: { ok: false, error: reply.error }
+						: { ok: false, error: reply.error };
+			} else {
+				res = await window.omp.tabs.setSelection({ tabId: effectiveTabId, ...selection });
+			}
+			if (!res.ok) {
+				if (res.error === "busy") toast({ variant: "warning", message: t("modelPicker.switchBusy") });
+				else toastError({ title: t("modelPicker.failed"), error: res.error ?? "" });
 				return false;
 			}
-			setSwitchingKey(option.key);
-			try {
-				const selection = {
-					accountId: option.account.id,
-					modelId: option.model.id,
-					subProvider: option.model.subProvider ?? null,
-				};
-				let res: { ok: true; closed?: boolean } | { ok: false; error?: string | null };
-				if (device) {
-					const reply = await rpc.command({
-						type: "set_model",
-						provider: option.model.subProvider ?? option.model.provider,
-						...selection,
-					});
-					res = reply.success
-						? { ok: true }
-						: isSessionReplaced(reply)
-							? !isTabClosed(effectiveTabId) && (await verifyReplacedModelApplied(effectiveTabId, selection))
-								? { ok: true }
-								: isTabClosed(effectiveTabId)
-									? { ok: true, closed: true }
-									: { ok: false, error: reply.error }
-							: { ok: false, error: reply.error };
-				} else {
-					res = await window.omp.tabs.setSelection({ tabId: effectiveTabId, ...selection });
-				}
-				if (!res.ok) {
-					if (res.error === "busy") {
-						toast({ variant: "warning", message: t("modelPicker.switchBusy") });
-					} else {
-						toastError({ title: t("modelPicker.failed"), error: res.error ?? "" });
-					}
-					return false;
-				}
-				if ("closed" in res && res.closed) {
-					close();
-					return true;
-				}
-				recordTabSelection(effectiveTabId, selection);
-				if (!device) {
-					await loadOrchestration();
-					const { config, error, setRole } = orchestrationStore.getState();
-					const previous = config.defaultCoordinator;
-					if (error) toastError({ title: t("orchestration.error.saveFailed"), error });
-					else if (
-						!previous ||
-						previous.accountId !== selection.accountId ||
-						previous.modelId !== selection.modelId ||
-						(previous.subProvider ?? null) !== selection.subProvider
-					) {
-						const saved = await setRole("defaultCoordinator", selection);
-						if (!saved.ok) toastError({ title: t("orchestration.error.saveFailed"), error: saved.error ?? "" });
-					}
-				}
-				await refreshModelState(effectiveTabId);
-				if (!stay) close();
+			if ("closed" in res && res.closed) {
+				close();
 				return true;
-			} catch (cause) {
-				toastError({ title: t("modelPicker.failed"), error: cause });
-				return false;
-			} finally {
-				setSwitchingKey(null);
 			}
-		},
-		[close, effectiveTabId, device, rpc, isStreaming, loadOrchestration, orchestrationStore, recordTabSelection, t],
-	);
+			recordTabSelection(effectiveTabId, selection);
+			if (!device) {
+				await loadOrchestration();
+				const { config, error: orchErr, setRole } = orchestrationStore.getState();
+				const prev = config.defaultCoordinator;
+				if (orchErr) toastError({ title: t("orchestration.error.saveFailed"), error: orchErr });
+				else if (
+					!prev ||
+					prev.accountId !== selection.accountId ||
+					prev.modelId !== selection.modelId ||
+					(prev.subProvider ?? null) !== selection.subProvider
+				) {
+					const saved = await setRole("defaultCoordinator", selection);
+					if (!saved.ok) toastError({ title: t("orchestration.error.saveFailed"), error: saved.error ?? "" });
+				}
+			}
+			await refreshModelState(effectiveTabId);
+			if (!stay) close();
+			return true;
+		} catch (cause) {
+			toastError({ title: t("modelPicker.failed"), error: cause });
+			return false;
+		} finally {
+			setSwitchingKey(null);
+		}
+	};
 
-	const showBusyHint = isStreaming && activeAccounts.length > 0;
 	const waiting = loading && !loaded && activeAccounts.length === 0;
-
 	const headerTitle = t("modelPicker.coordinatorTitle");
+
 	return (
-		<Modal
-			anchor={anchor}
-			ariaLabel={device ? `${headerTitle} · ${hostName}` : headerTitle}
-			backdrop={false}
-			bodyClassName="flex flex-col p-0"
-			chromeless
-			onClose={close}
-			open={open}
-			placement={anchor ? "above" : "top"}
-			size="picker-compact"
-		>
+		<ModelPickerModal ariaLabel={device ? `${headerTitle} · ${hostName}` : headerTitle} onClose={close} open={open}>
 			<div className="h-full min-h-0" data-coordinator-model-picker="true">
 				<ProviderModelList
-					open={open}
-					activeAccounts={activeAccounts}
-					currentSelection={currentSelection}
 					accountChoices={accountChoices}
-					device={device}
-					switchingKey={switchingKey}
-					disabled={isStreaming}
-					selectOption={selectOption}
-					moveCurrentOnAccountChoice
 					actions={
 						<>
 							{device && (
@@ -239,48 +189,33 @@ export function CoordinatorModelPicker() {
 									{hostName}
 								</span>
 							)}
-							<IconButton
-								data-model-refresh
-								icon={<RefreshCw />}
-								label={t("modelPicker.refresh")}
-								loading={refreshing}
+							<ModelRefreshButton
 								disabled={!api}
-								onClick={() => {
-									setRefreshing(true);
-									if (!api) return;
-									void refreshAccountModels(accountsStore.getState(), api)
-										.catch(error => toastError({ title: t("modelPicker.refresh"), error }))
-										.finally(() => setRefreshing(false));
-								}}
-								size="sm"
-								variant="ghost"
+								onRefresh={() =>
+									api &&
+									refreshAccountModels(accountsStore.getState(), api).catch(err =>
+										toastError({ title: t("modelPicker.refresh"), error: err }),
+									)
+								}
 							/>
 						</>
 					}
-					notice={
-						showBusyHint && (
-							<div className="shrink-0 border-b border-(--sc-line) px-2 py-1">
-								<InlineNotice title={t("modelPicker.busySwitchHint")} tone="warning" />
-							</div>
-						)
-					}
+					activeAccounts={activeAccounts}
+					currentSelection={currentSelection}
+					device={device}
+					disabled={isStreaming}
 					emptyState={
 						device && (!api || error || !loaded) ? (
-							<AccountTargetNotice name={hostName} error={error} retry={() => void loadAccounts(true)} />
+							<AccountTargetNotice error={error} name={hostName} retry={() => void loadAccounts(true)} />
 						) : error ? (
-							<InlineNotice
-								action={
-									<Button onClick={() => void loadAccounts(true)} size="sm">
-										{t("common.retry")}
-									</Button>
-								}
+							<RetryNotice
 								className="px-2"
-								detail={error}
-								title={t("providers.accounts.loadFailed")}
-								tone="danger"
+								failure={{ message: t("providers.accounts.loadFailed"), cause: error }}
+								onRetry={() => void loadAccounts(true)}
+								retryIcon={undefined}
 							/>
 						) : waiting ? (
-							<SkeletonRows className="py-2" label={t("modelPicker.loading")} widths={[60, 44, 70, 52]} />
+							<SkeletonRows className="py-2" label={t("modelPicker.loading")} widths={DEFAULT_SKELETON_WIDTHS} />
 						) : activeAccounts.length === 0 ? (
 							<EmptyState
 								actions={
@@ -300,23 +235,21 @@ export function CoordinatorModelPicker() {
 							/>
 						) : null
 					}
-					footer={
-						<>
-							{supportsThinking && activeAccounts.length > 0 && (
-								<div className="shrink-0 border-t border-(--sc-line) px-3 py-2" data-model-picker-thinking>
-									<ThinkingLevelField />
-								</div>
-							)}
-							{/* Speed beside effort: only where the model in use has a faster tier (no row otherwise). */}
-							{hasSpeedModes && activeAccounts.length > 0 && (
-								<div className="shrink-0 border-t border-(--sc-line) px-3 py-2" data-model-picker-speed>
-									<SpeedModeField />
-								</div>
-							)}
-						</>
+					footer={<ModelEffortRows show={activeAccounts.length > 0} supportsThinking={supportsThinking} />}
+					moveCurrentOnAccountChoice
+					notice={
+						isStreaming &&
+						activeAccounts.length > 0 && (
+							<div className="shrink-0 border-b border-(--sc-line) px-2 py-1">
+								<InlineNotice title={t("modelPicker.busySwitchHint")} tone="warning" />
+							</div>
+						)
 					}
+					open={open}
+					selectOption={selectOption}
+					switchingKey={switchingKey}
 				/>
 			</div>
-		</Modal>
+		</ModelPickerModal>
 	);
 }

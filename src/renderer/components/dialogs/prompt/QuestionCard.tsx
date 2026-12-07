@@ -7,8 +7,7 @@ import { MarkdownRenderer } from "../../../lib/markdown";
 import { useRuntimeTabId } from "../../../stores/session-runtime-context";
 import { useTabsStore } from "../../../stores/tabs";
 import { Badge, Button, ChoiceList, Input, LinkButton, Tabs, TextArea } from "../../common";
-import { PromptCard, TimeoutFooter } from "./PromptCard";
-import { splitTitle } from "./split-title";
+import { PromptCard, splitTitle, TimeoutFooter } from "./PromptCard";
 
 interface AskAnswerState {
 	selected: Set<string>;
@@ -18,21 +17,8 @@ interface AskAnswerState {
 
 export type FormProblem = { index: number; problem: string };
 
-/**
- * The ask card, one question at a time like the Claude app: a step strip on
- * top (✓ once answered, click to revisit), numbered options (1–9 pick), a
- * free-text "other" answer and an optional note under each question. Picking
- * a single-select option moves straight to the next question; the last step
- * submits. Single-select mirrors the TUI: picking an option replaces the
- * custom answer, typing one clears the option selection. Non-modal: docked
- * above the composer; Escape inside the card cancels.
- */
-export function QuestionCard({
-	request,
-	remaining,
-	onSubmit,
-	onCancel,
-}: {
+/** Stepped ask card docked above the composer with 1–9 quick pick, ↑/↓/←/→ navigation, custom text, and optional note. */
+export function QuestionCard(p: {
 	request: Extract<ExtensionUIRequest, { method: "ask" }>;
 	remaining: number | null;
 	onSubmit: (result: ExtensionAskDialogResult) => void | Promise<void | FormProblem>;
@@ -42,18 +28,12 @@ export function QuestionCard({
 	const tabId = useRuntimeTabId();
 	const formId = useId();
 	const bodyRef = useRef<HTMLDivElement>(null);
-	const questions = request.questions;
+	const stepTopRef = useRef<HTMLFormElement>(null);
+	const advanceRef = useRef<ReturnType<typeof setTimeout>>(undefined);
+	const stepFromStrip = useRef(false);
+	const { questions } = p.request;
 	const total = questions.length;
 	const [step, setStep] = useState(0);
-	const advanceRef = useRef<ReturnType<typeof setTimeout>>(undefined);
-	useEffect(() => () => clearTimeout(advanceRef.current), []);
-	// Each step opens at its top, though the card's body scrolled down the step before (Orca's step height).
-	const stepTopRef = useRef<HTMLDivElement>(null);
-	// biome-ignore lint/correctness/useExhaustiveDependencies: a new step is what resets the body's scroll.
-	useLayoutEffect(() => {
-		const body = stepTopRef.current?.closest<HTMLElement>("[data-card-body]");
-		if (body) body.scrollTop = 0;
-	}, [step]);
 	const [answers, setAnswers] = useState<AskAnswerState[]>(() =>
 		questions.map(({ formField }) => ({
 			selected: new Set<string>(formField?.checked),
@@ -64,23 +44,15 @@ export function QuestionCard({
 	const [noteOpen, setNoteOpen] = useState<ReadonlySet<number>>(() => new Set());
 	const [problem, setProblem] = useState<FormProblem | null>(null);
 	const [submitting, setSubmitting] = useState(false);
-	const question = questions[step];
-	const answer = answers[step];
-	const multi = question?.multi ?? false;
-	const last = step === total - 1;
-	const isAnswered = (index: number) => {
-		const entry = answers[index];
-		return entry !== undefined && (entry.selected.size > 0 || entry.custom.trim() !== "");
-	};
-	const unansweredCount = questions.filter((_question, index) => !isAnswered(index)).length;
-	// Stock's ask tool reads an empty answer to a lone single-choice question as
-	// "cancelled by the user" and aborts the whole turn: Submit waits for an answer.
-	const submitBlocked = submitting || (!question?.formField && last && total === 1 && !multi && !isAnswered(0));
 
-	// Each step opens on its first option, so 1–9 and ↑/↓ work right away; a step the arrows picked on the step
-	// strip keeps focus there, so the next arrow moves on.
-	const stepFromStrip = useRef(false);
-	// biome-ignore lint/correctness/useExhaustiveDependencies: a step change moves focus.
+	useEffect(() => () => clearTimeout(advanceRef.current), []);
+	// biome-ignore lint/correctness/useExhaustiveDependencies: a new step resets the card body's scroll.
+	useLayoutEffect(() => {
+		const body = stepTopRef.current?.closest<HTMLElement>("[data-card-body]");
+		if (body) body.scrollTop = 0;
+	}, [step]);
+
+	// biome-ignore lint/correctness/useExhaustiveDependencies: a step change moves focus to its first choice.
 	useEffect(() => {
 		if (stepFromStrip.current) {
 			stepFromStrip.current = false;
@@ -90,8 +62,19 @@ export function QuestionCard({
 		bodyRef.current?.querySelector<HTMLElement>("[data-choice]")?.focus();
 	}, [step, tabId]);
 
-	const update = (index: number, change: (entry: AskAnswerState) => AskAnswerState) =>
-		setAnswers(prev => prev.map((entry, at) => (at === index ? change(entry) : entry)));
+	const question = questions[step];
+	const answer = answers[step];
+	const multi = question?.multi ?? false;
+	const last = step === total - 1;
+	const isAnswered = (i: number) => {
+		const e = answers[i];
+		return e !== undefined && (e.selected.size > 0 || e.custom.trim() !== "");
+	};
+	const unansweredCount = questions.filter((_, i) => !isAnswered(i)).length;
+	const submitBlocked = submitting || (!question?.formField && last && total === 1 && !multi && !isAnswered(0));
+
+	const update = (i: number, change: (entry: AskAnswerState) => AskAnswerState) =>
+		setAnswers(prev => prev.map((entry, at) => (at === i ? change(entry) : entry)));
 
 	const choose = (label: string) => {
 		if (multi) {
@@ -103,39 +86,38 @@ export function QuestionCard({
 			});
 			return;
 		}
-		// Single-select: picking an option replaces any custom answer, then moves on once the row has shown as chosen
-		// (Orca's auto-advance: long enough to see the pick, short enough to read as one motion).
 		update(step, entry => ({ ...entry, selected: new Set([label]), custom: "" }));
 		if (!last) {
 			clearTimeout(advanceRef.current);
 			const from = step;
-			advanceRef.current = setTimeout(() => setStep(current => (current === from ? from + 1 : current)), 200);
+			advanceRef.current = setTimeout(() => setStep(c => (c === from ? from + 1 : c)), 200);
 		}
 	};
 
 	const setCustom = (custom: string) =>
 		update(step, entry =>
-			!multi && custom.trim() !== "" ? { ...entry, custom, selected: new Set<string>() } : { ...entry, custom },
+			!multi && custom.trim() ? { ...entry, custom, selected: new Set<string>() } : { ...entry, custom },
 		);
 
 	const submit = async () => {
 		setSubmitting(true);
 		setProblem(null);
 		try {
-			const result = await onSubmit({
+			const result = await p.onSubmit({
 				kind: "submit",
-				results: questions.map((item, index) => {
-					const entry = answers[index];
+				results: questions.map((item, i) => {
+					const entry = answers[i];
 					const custom = entry?.custom ?? "";
 					const note = entry?.note.trim() ?? "";
+					const labels = item.options.map(o => o.label);
 					return {
 						id: item.id,
 						question: item.question,
-						options: item.options.map(option => option.label),
+						options: labels,
 						multi: item.multi ?? false,
-						selectedOptions: item.options.map(option => option.label).filter(label => entry?.selected.has(label)),
-						...((item.formField ? custom : custom.trim()) !== "" ? { customInput: custom } : {}),
-						...(note !== "" ? { note: entry?.note ?? "" } : {}),
+						selectedOptions: labels.filter(label => entry?.selected.has(label)),
+						...((item.formField ? custom : custom.trim()) ? { customInput: custom } : {}),
+						...(note ? { note: entry?.note ?? "" } : {}),
 					};
 				}),
 			});
@@ -151,23 +133,19 @@ export function QuestionCard({
 	};
 
 	if (!question || !answer) return null;
-	const questionId = `${request.id}-q${step}`;
+	const questionId = `${p.request.id}-q${step}`;
 	const titleId = `${questionId}-title`;
 	const showNote = noteOpen.has(step) || answer.note !== "";
-	// Without a header the question's first line is the card's title, so the body draws only the lines after it.
 	const { label: title, body: questionBody } = question.header
 		? { label: question.header, body: question.question }
 		: splitTitle(question.question);
 	const choicesLabelledBy = question.header ? questionId : questionBody ? `${titleId} ${questionId}` : titleId;
-
 	const confirm = () => {
 		if (submitBlocked) return;
 		if (last) void submit();
 		else setStep(step + 1);
 	};
 
-	// Orca's question keys (use-native-chat-question-keys): ↑/↓ walk the options and then the answer field, wrapping,
-	// and leave the field only from its first or last character; ←/→ on an option step to the question before or after.
 	const onBodyKeyDown = (event: ReactKeyboardEvent<HTMLElement>) => {
 		if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || isImeKeyEvent(event.nativeEvent)) return;
 		const target = event.target instanceof HTMLElement ? event.target : null;
@@ -177,21 +155,18 @@ export function QuestionCard({
 		const field = body.querySelector<HTMLInputElement | HTMLTextAreaElement>("[data-ask-answer-field]");
 		const inField = field !== null && target === field;
 		if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
-			if (!row) return;
 			const next = step + (event.key === "ArrowRight" ? 1 : -1);
-			if (next < 0 || next >= total) return;
+			if (!row || next < 0 || next >= total) return;
 			event.preventDefault();
 			event.stopPropagation();
 			setStep(next);
 			return;
 		}
-		if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
-		if (!row && !inField) return;
+		if ((event.key !== "ArrowDown" && event.key !== "ArrowUp") || (!row && !inField)) return;
 		const up = event.key === "ArrowUp";
 		if (inField) {
 			const start = field.selectionStart ?? 0;
-			const end = field.selectionEnd ?? start;
-			if (start !== end || start !== (up ? 0 : field.value.length)) return;
+			if (start !== (field.selectionEnd ?? start) || start !== (up ? 0 : field.value.length)) return;
 		}
 		const rows = Array.from(body.querySelectorAll<HTMLButtonElement>("[data-choice]")).filter(item => !item.disabled);
 		const stops: HTMLElement[] = field ? [...rows, field] : rows;
@@ -210,7 +185,7 @@ export function QuestionCard({
 			footer={
 				<>
 					<div className="flex min-w-0 items-center gap-2">
-						<TimeoutFooter remaining={remaining} />
+						<TimeoutFooter remaining={p.remaining} />
 						{last && unansweredCount > 0 && (
 							<span className="text-sc-xs text-(--sc-text-muted)">
 								{t("extDialog.ask.unanswered", { count: unansweredCount })}
@@ -218,7 +193,7 @@ export function QuestionCard({
 						)}
 					</div>
 					<div className="ml-auto flex flex-wrap gap-2">
-						<Button onClick={() => onSubmit({ kind: "chat" })} size="sm" type="button" variant="ghost">
+						<Button onClick={() => p.onSubmit({ kind: "chat" })} size="sm" type="button" variant="ghost">
 							{t("extDialog.ask.chat")}
 						</Button>
 						{step > 0 && (
@@ -233,7 +208,6 @@ export function QuestionCard({
 				</>
 			}
 			headerAside={
-				// Orca's question header: an answered step's ✓, then where in the card this question is, in words.
 				total > 1 ? (
 					<span className="flex shrink-0 items-center gap-1.5 whitespace-nowrap text-sc-xs font-medium text-(--sc-text-muted) tabular-nums">
 						{isAnswered(step) && (
@@ -251,26 +225,25 @@ export function QuestionCard({
 			icon={MessageCircleQuestion}
 			label={title}
 			labelId={titleId}
-			// A card of several questions says which one it is on in its name (Orca's question card label).
+			onCancel={p.onCancel}
+			onConfirm={confirm}
+			onDigit={n => {
+				const option = question.options[n - 1];
+				if (option) choose(option.label);
+			}}
 			regionLabel={
 				total > 1
 					? t("extDialog.ask.regionStep", { title, step: step + 1, total })
 					: t("extDialog.ask.region", { title })
 			}
-			onConfirm={confirm}
-			onCancel={onCancel}
-			onDigit={n => {
-				const option = question.options[n - 1];
-				if (option) choose(option.label);
-			}}
 		>
 			<form
 				id={formId}
-				ref={stepTopRef as never}
-				onSubmit={event => {
-					event.preventDefault();
+				onSubmit={e => {
+					e.preventDefault();
 					confirm();
 				}}
+				ref={stepTopRef}
 			>
 				{total > 1 && (
 					<Tabs
@@ -280,7 +253,6 @@ export function QuestionCard({
 						data-ask-steps=""
 						onChange={(id, via) => {
 							const next = Number(id);
-							// A click moves on into the question; the arrows keep focus on the strip for the next arrow.
 							stepFromStrip.current = via === "key" && next !== step;
 							setStep(next);
 						}}
@@ -289,7 +261,6 @@ export function QuestionCard({
 							return {
 								id: String(index),
 								label: item.header || String(index + 1),
-								// The strip cuts a long label and shows no question but the current one's.
 								tooltip: item.header ? `${item.header} · ${item.question}` : item.question,
 								attrs: { "data-ask-step": index },
 								leading: done ? (
@@ -323,12 +294,12 @@ export function QuestionCard({
 						</div>
 					)}
 					<ChoiceList
-						choices={question.options.map((option, index) => ({
+						choices={question.options.map((option, i) => ({
 							key: option.label,
 							label: option.label,
 							description: option.description,
 							aside:
-								question.recommended === index ? (
+								question.recommended === i ? (
 									<Badge variant="accent">{t("extDialog.ask.recommended")}</Badge>
 								) : undefined,
 						}))}
@@ -338,20 +309,20 @@ export function QuestionCard({
 						selected={answer.selected}
 					/>
 					{question.options
-						.filter(option => answer.selected.has(option.label) && option.preview)
-						.map(option => (
+						.filter(o => answer.selected.has(o.label) && o.preview)
+						.map(o => (
 							<div
 								className="rounded-(--sc-radius-md) border border-(--sc-line) bg-(--sc-surface-sidebar) px-3 py-2 text-sc-sm"
-								key={`preview:${option.label}`}
+								key={`preview:${o.label}`}
 							>
-								<MarkdownRenderer content={option.preview ?? ""} />
+								<MarkdownRenderer content={o.preview ?? ""} />
 							</div>
 						))}
 					{question.formField?.multiline ? (
 						<TextArea
 							aria-label={question.question}
 							data-ask-answer-field=""
-							onChange={event => setCustom(event.target.value)}
+							onChange={e => setCustom(e.target.value)}
 							value={answer.custom}
 						/>
 					) : question.formField?.custom !== false ? (
@@ -362,7 +333,7 @@ export function QuestionCard({
 									: t("extDialog.ask.customPlaceholder")
 							}
 							data-ask-answer-field=""
-							onChange={event => setCustom(event.target.value)}
+							onChange={e => setCustom(e.target.value)}
 							placeholder={t("extDialog.ask.customPlaceholder")}
 							value={answer.custom}
 						/>
@@ -373,7 +344,7 @@ export function QuestionCard({
 							aria-label={t("extDialog.ask.notePlaceholder")}
 							autoFocus={answer.note === "" && (!tabId || useTabsStore.getState().activeTabId === tabId)}
 							controlSize="sm"
-							onChange={event => update(step, entry => ({ ...entry, note: event.target.value }))}
+							onChange={e => update(step, entry => ({ ...entry, note: e.target.value }))}
 							placeholder={t("extDialog.ask.notePlaceholder")}
 							value={answer.note}
 						/>

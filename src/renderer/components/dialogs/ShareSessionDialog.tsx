@@ -8,10 +8,10 @@ import { useTabRpc } from "../../lib/tab-rpc";
 import { useSessionStore } from "../../stores/session";
 import { useUiStore } from "../../stores/ui";
 import { Button, Card, CopyButton, EmptyState, FieldLabel, InlineNotice, Modal, PathText, Spinner } from "../common";
+import { RetryNotice, requireRpc } from "./picker-shell";
 
-/** A snapshot with no entries (`{"entries":[]}`): a session with nothing in it yet. */
 function isEmptySnapshot(text: string): boolean {
-	if (text.trim() === "") return true;
+	if (!text.trim()) return true;
 	try {
 		const data: unknown = JSON.parse(text);
 		return (
@@ -30,21 +30,18 @@ export function ShareSessionDialog() {
 	const t = useT();
 	const rpc = useTabRpc();
 	const generation = useRef(0);
+	const open = useUiStore(s => s.shareSessionOpen);
+	const close = useUiStore(s => s.closeShareSession);
+	const sidecarReady = useSessionStore(s => s.status) === "ready";
 	const [preview, setPreview] = useState<RpcShareSessionPreview | null>(null);
-	const [uploading, setUploading] = useState(false);
-	const open = useUiStore(state => state.shareSessionOpen);
-	const close = useUiStore(state => state.closeShareSession);
-	const sidecarReady = useSessionStore(state => state.status) === "ready";
 	const [result, setResult] = useState<RpcShareSessionResult | null>(null);
 	const [loading, setLoading] = useState(false);
+	const [uploading, setUploading] = useState(false);
 	const [error, setError] = useState<InlineFailure | null>(null);
 	const empty = preview !== null && isEmptySnapshot(preview.preview);
 
 	const prepare = useCallback(async () => {
-		if (!sidecarReady) {
-			setError({ message: t("sidecar.notResponding") });
-			return;
-		}
+		if (!sidecarReady) return setError({ message: t("sidecar.notResponding") });
 		const version = ++generation.current;
 		setPreview(null);
 		setUploading(false);
@@ -52,13 +49,8 @@ export function ShareSessionDialog() {
 		setError(null);
 		setLoading(true);
 		try {
-			const response = await rpc.previewShareSession();
-			if (version !== generation.current) return;
-			if (!response.success) {
-				setError(inlineFailure(response, t("shareDialog.previewFailed")));
-				return;
-			}
-			setPreview(response.data as RpcShareSessionPreview);
+			const data = requireRpc<RpcShareSessionPreview>(await rpc.previewShareSession());
+			if (version === generation.current) setPreview(data);
 		} catch (cause) {
 			if (version === generation.current) setError(inlineFailure(cause, t("shareDialog.previewFailed")));
 		} finally {
@@ -68,9 +60,7 @@ export function ShareSessionDialog() {
 
 	useEffect(() => {
 		if (open) void prepare();
-		return () => {
-			generation.current++;
-		};
+		return () => void generation.current++;
 	}, [open, prepare]);
 
 	const upload = async () => {
@@ -79,13 +69,9 @@ export function ShareSessionDialog() {
 		setUploading(true);
 		setError(null);
 		try {
-			const response = await rpc.shareSession(preview.snapshotId);
+			const data = requireRpc<RpcShareSessionResult>(await rpc.shareSession(preview.snapshotId));
 			if (version !== generation.current) return;
-			if (!response.success) {
-				setError(inlineFailure(response, t("shareDialog.error")));
-				return;
-			}
-			setResult(response.data as RpcShareSessionResult);
+			setResult(data);
 			setPreview(null);
 		} catch (cause) {
 			if (version === generation.current) setError(inlineFailure(cause, t("shareDialog.error")));
@@ -94,29 +80,27 @@ export function ShareSessionDialog() {
 		}
 	};
 
+	const notConnected = !sidecarReady ? t("sidecar.notResponding") : undefined;
+
 	return (
 		<Modal
-			onClose={uploading ? () => {} : close}
-			open={open}
-			size="md"
-			title={t("shareDialog.title")}
 			footer={
 				!loading && !result && preview ? (
 					<>
 						<Button
-							variant="secondary"
 							disabled={uploading || !sidecarReady}
+							disabledReason={notConnected}
 							onClick={() => void prepare()}
-							disabledReason={!sidecarReady ? t("sidecar.notResponding") : undefined}
+							variant="secondary"
 						>
 							{t("shareDialog.refreshPreview")}
 						</Button>
-						{empty ? null : (
+						{!empty && (
 							<Button
-								loading={uploading}
 								disabled={uploading || !sidecarReady}
+								disabledReason={notConnected}
+								loading={uploading}
 								onClick={() => void upload()}
-								disabledReason={!sidecarReady ? t("sidecar.notResponding") : undefined}
 								variant="primary"
 							>
 								{t("shareDialog.upload")}
@@ -125,6 +109,10 @@ export function ShareSessionDialog() {
 					</>
 				) : undefined
 			}
+			onClose={uploading ? () => {} : close}
+			open={open}
+			size="md"
+			title={t("shareDialog.title")}
 		>
 			{loading ? (
 				<Spinner className="w-full justify-center py-8" label={t("shareDialog.preparing")} size="sm" />
@@ -148,7 +136,7 @@ export function ShareSessionDialog() {
 							</Button>
 						</div>
 					</div>
-					{result.truncated ? <InlineNotice title={t("shareDialog.truncated")} tone="warning" /> : null}
+					{result.truncated && <InlineNotice title={t("shareDialog.truncated")} tone="warning" />}
 				</div>
 			) : preview ? (
 				empty ? (
@@ -160,7 +148,6 @@ export function ShareSessionDialog() {
 						<p className="text-sc-sm text-(--sc-text-muted)">
 							{t(preview.redactionEnabled ? "shareDialog.noteRedacted" : "shareDialog.noteUnredacted")}
 						</p>
-						{/* Where the transcript goes, read before anything is uploaded. */}
 						<p
 							className="flex min-w-0 items-baseline gap-1 text-sc-sm text-(--sc-text-muted)"
 							data-share-destination
@@ -172,15 +159,15 @@ export function ShareSessionDialog() {
 							<PathText path={preview.serverUrl} />
 						</p>
 						{preview.truncated && (
-							<p role="status" className="text-sc-sm text-(--sc-warning)">
+							<p className="text-sc-sm text-(--sc-warning)" role="status">
 								{t("shareDialog.previewTrimmed")}
 							</p>
 						)}
 						<Card
-							tabIndex={0}
-							role="region"
 							aria-label={t("shareDialog.preview")}
 							className="max-h-[40vh] overflow-auto"
+							role="region"
+							tabIndex={0}
 						>
 							<pre className="text-sc-sm whitespace-pre-wrap break-words">{preview.preview}</pre>
 						</Card>
@@ -188,23 +175,14 @@ export function ShareSessionDialog() {
 				)
 			) : null}
 			{error && (
-				<InlineNotice
-					action={
-						<Button
-							variant="secondary"
-							disabled={uploading || !sidecarReady}
-							onClick={() => void prepare()}
-							size="sm"
-							disabledReason={!sidecarReady ? t("sidecar.notResponding") : undefined}
-						>
-							{t("shareDialog.refreshPreview")}
-						</Button>
-					}
+				<RetryNotice
 					className="py-3"
-					detail={error.cause}
-					live
-					title={error.message}
-					tone="danger"
+					disabled={uploading || !sidecarReady}
+					disabledReason={notConnected}
+					failure={error}
+					onRetry={() => void prepare()}
+					retryIcon={undefined}
+					retryLabel={t("shareDialog.refreshPreview")}
 				/>
 			)}
 		</Modal>
