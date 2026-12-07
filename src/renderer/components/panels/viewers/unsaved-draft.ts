@@ -12,6 +12,7 @@ type Translate = (key: string, params?: Record<string, string | number>) => stri
 let offers = 0;
 
 export function offerUnsavedDraft(name: string, draft: string, t: Translate, kept = false): void {
+	const retry = () => offerUnsavedDraft(name, draft, t, kept);
 	toast({
 		variant: "warning",
 		title: t("fileViewer.unsavedTitle", { name }),
@@ -21,13 +22,7 @@ export function offerUnsavedDraft(name: string, draft: string, t: Translate, kep
 		action: {
 			key: `file-unsaved-${++offers}`,
 			label: t("fileViewer.copyUnsaved"),
-			run: () =>
-				void copyText(draft).then(
-					copied => {
-						if (!copied) offerUnsavedDraft(name, draft, t, kept);
-					},
-					() => offerUnsavedDraft(name, draft, t, kept),
-				),
+			run: () => void copyText(draft).then(copied => (!copied ? retry() : undefined), retry),
 		},
 	});
 }
