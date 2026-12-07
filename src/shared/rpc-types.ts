@@ -2689,6 +2689,12 @@ export interface AgentMessage {
 	details?: unknown;
 	isError?: boolean;
 	excludeFromContext?: boolean;
+	/**
+	 * The reasoning effort an assistant reply's request ran at, written by its host: the bridge for OMP (turn-stages-core
+	 * `requestEffort`) and the lane for the other backends (`agent_lane.rs` `set_turn_effort`). Never `auto`: an auto
+	 * session names the level it resolved for the turn. Absent on replies recorded before it was written.
+	 */
+	thinkingLevel?: string;
 	/** Time to first token (ms), sibling of `duration` on assistant messages — rides the wire via event passthrough (event-controller.ts:1258). */
 	ttft?: number;
 	customType?: string;

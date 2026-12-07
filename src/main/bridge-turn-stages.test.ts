@@ -6,6 +6,7 @@ import {
 } from "../../resources/gui-bridge/turn-stages-contracts";
 import {
 	noteSlowSpot,
+	requestEffort,
 	setActiveRecorder,
 	TurnStageRecorder,
 	wrapStreamFn,
@@ -674,6 +675,42 @@ describe("wrapStreamFn", () => {
 			["sent", undefined],
 			["answered", undefined],
 		]);
+	});
+
+	it("writes the effort each request went out with on the reply it ends with", async () => {
+		const w = world();
+		expect(requestEffort({ reasoning: true }, { reasoning: "high" })).toBe("high");
+		expect(requestEffort({ reasoning: true }, { reasoning: "high", disableReasoning: true })).toBe("off");
+		expect(requestEffort({ reasoning: true }, { reasoning: "low", forceReasoningOff: true })).toBe("off");
+		// A model that does not reason, and a request that names no effort, say nothing.
+		expect(requestEffort({ reasoning: false }, { reasoning: "high" })).toBeUndefined();
+		expect(requestEffort({ reasoning: true }, {})).toBeUndefined();
+		expect(requestEffort({ reasoning: true }, undefined)).toBeUndefined();
+
+		// Stock's stream: the agent loop awaits `result()` and journals that same object.
+		const replies: Record<string, unknown>[] = [];
+		const stream = () => {
+			const reply: Record<string, unknown> = { role: "assistant", content: [] };
+			replies.push(reply);
+			return { result: () => Promise.resolve(reply) };
+		};
+		const main = { streamFn: async (_model: unknown, _context: unknown, _options: unknown) => stream() };
+		wrapStreamFn(main, w.recorder, () => undefined);
+		// An auto session: the loop hands each turn the level it resolved.
+		const first = await main.streamFn({ reasoning: true }, {}, { reasoning: "medium" });
+		expect(await first.result()).toEqual({ role: "assistant", content: [], thinkingLevel: "medium" });
+		const second = await main.streamFn({ reasoning: true }, {}, { reasoning: "xhigh" });
+		expect((await second.result()).thinkingLevel).toBe("xhigh");
+		const plain = await main.streamFn({}, {}, { reasoning: "high" });
+		expect(await plain.result()).toEqual({ role: "assistant", content: [] });
+		expect(replies).toHaveLength(3);
+
+		// A stream handed back at once (no promise), and one whose result fails: the call goes on as it was.
+		const failing = Promise.reject(new Error("refused"));
+		failing.catch(() => undefined);
+		const sync = { streamFn: (_model: unknown, _context: unknown, _options: unknown) => ({ result: () => failing }) };
+		wrapStreamFn(sync, w.recorder, () => undefined);
+		await expect(sync.streamFn({ reasoning: true }, {}, { reasoning: "low" }).result()).rejects.toThrow("refused");
 	});
 
 	it("answers the wait only with a usable response: an error status leaves it waiting", async () => {

@@ -145,6 +145,11 @@ async function startOmp(provider: Provider, isolated: string, extension: string)
 			// Declared, not left unknown: omp 18.21 probes an unknown model's thinking controls with extra requests first.
 			"        reasoning: false",
 			"        cost: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 }",
+			// A model that reasons, for the effort each reply names (the scenarios above never select it).
+			"      - id: m2",
+			"        name: m2",
+			"        reasoning: true",
+			"        cost: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 }",
 			"",
 		].join("\n"),
 	);
@@ -375,5 +380,45 @@ describe.skipIf(!existsSync(omp))("turn stages on stock omp", () => {
 		// Each frame is one runtime-log line of the registered source, and the normal turns sent none.
 		expect(lines()).toHaveLength(4);
 		for (const frame of lines()) expect(turnStagesReport(frame)?.source).toBe("turn-stages");
+	}, 240_000);
+
+	/**
+	 * The same wrapper writes the effort a request went out with on its reply (turn-stages-core.ts `requestEffort`,
+	 * #75). Stock must hand the level to the stream function, and journal and emit the object the wrapper wrote on:
+	 * the live `message_end` and the transcript page both name it, and a later turn names its own level.
+	 */
+	it("names the effort a reply's request went out with, live and in the transcript", async () => {
+		const provider = await startProvider();
+		cleanups.push(() => provider.stop());
+		const isolated = mkdtempSync(join(tmpdir(), "momo-turn-effort-"));
+		chmodSync(isolated, 0o700);
+		cleanups.push(() => removeWhenFree(isolated));
+		const run = await startOmp(provider, isolated, slowHandlerExtension(isolated, join(isolated, "slow")));
+		expect((await run.send({ type: "set_auto_retry", enabled: false })).success).toBe(true);
+		expect((await run.send({ type: "set_session_name", name: "turn effort" })).success).toBe(true);
+		const replies = () =>
+			run.frames
+				.filter(frame => frame.type === "message_end")
+				.map(frame => frame.message as { role?: string; thinkingLevel?: unknown })
+				.filter(message => message.role === "assistant");
+
+		// A model that does not reason names none.
+		await (await run.prompt("hello"))();
+		expect(replies().map(message => message.thinkingLevel)).toEqual([undefined]);
+
+		expect((await run.send({ type: "set_model", provider: "fake", modelId: "m2" })).success).toBe(true);
+		for (const level of ["high", "low"]) {
+			expect((await run.send({ type: "set_thinking_level", level })).success).toBe(true);
+			await (await run.prompt(`hello at ${level}`))();
+		}
+		expect(replies().map(message => message.thinkingLevel)).toEqual([undefined, "high", "low"]);
+
+		const page = await run.bridge.request<{ messages: Array<{ role: string; thinkingLevel?: unknown }> }>(
+			"sessions.transcript",
+			{},
+		);
+		expect(
+			page.messages.filter(message => message.role === "assistant").map(message => message.thinkingLevel),
+		).toEqual([undefined, "high", "low"]);
 	}, 240_000);
 });

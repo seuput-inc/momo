@@ -22,7 +22,9 @@ import { setActiveRecorder, TurnStageRecorder, wrapStreamFn } from "./turn-stage
  *   unchanged. An omp without the method counts every run from its first event.
  * - The main agent's `streamFn`, wrapped once on that instance: the payload and response callbacks of each request
  *   the main loop itself makes (an omp without it only loses `provider_request` and `provider_response`). Each also
- *   goes to the windows as `model_request` (`sent`, `answered`) for the working cue: two frames per model call.
+ *   goes to the windows as `model_request` (`sent`, `answered`) for the working cue: two frames per model call. The
+ *   one thing it writes: the reasoning effort the request went out with, on the reply it ends with (`thinkingLevel`,
+ *   `requestEffort` in turn-stages-core.ts), for the line under a finished turn.
  */
 const RUNNER_WRAPPED = Symbol.for("momo.turn-stages.runner");
 const PROMPT_WRAPPED = Symbol.for("momo.turn-stages.prompt");
