@@ -13,6 +13,7 @@
 import { useEffect, useMemo, useState } from "react";
 import type { UsageReport } from "../../../shared/rpc-types";
 import {
+	isSuppressedTransientFailure,
 	primaryWindow,
 	type UsageEntry,
 	type UsageHistory,
@@ -131,7 +132,7 @@ function AccountCard({
 					</Button>
 				</div>
 			)}
-			{entry.state.state === "refresh_failed" && entry.state.message && (
+			{entry.state.state === "refresh_failed" && !isSuppressedTransientFailure(entry) && entry.state.message && (
 				<p className="text-sc-sm break-words text-(--sc-text-muted)">{failureText(entry.state.message, name, t)}</p>
 			)}
 			{report && <NoteFacts notes={report.notes} t={t} />}
@@ -382,7 +383,7 @@ export default function UsageDetails() {
 		return <SkeletonRows className="py-4" label={t("common.loading")} widths={[58, 72, 44, 66]} />;
 	return (
 		<div className="flex min-w-0 flex-col gap-6" data-usage-details-view>
-			{error && !live && (
+			{error && !live && !overview && (
 				<Banner live title={t("usageView.loadFailed")} variant="danger">
 					{error}
 				</Banner>
