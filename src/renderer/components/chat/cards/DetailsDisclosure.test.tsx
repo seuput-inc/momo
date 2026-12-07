@@ -25,14 +25,24 @@ describe("DetailsDisclosure", () => {
 	});
 
 	// mobile.css spaces the toggle's 44 px reach by this shape: `[data-details-disclosure] > summary`, then
-	// `> summary + div` for the body row.
-	it("puts the body row right after the summary, with the raw text and the trailing control in it", () => {
-		const details = render("Copy").querySelector("[data-details-disclosure]");
-		const [summary, body] = [...(details?.children ?? [])];
-		expect(details?.children).toHaveLength(2);
+	// `> summary + div` for the body container.
+	it("puts the full-width body container right after the summary, with an overlaid aside slot only when given", () => {
+		const plain = render().querySelector("[data-details-disclosure]");
+		const [plainSummary, plainBody] = [...(plain?.children ?? [])];
+		expect(plain?.children).toHaveLength(2);
+		expect(plainSummary?.tagName).toBe("SUMMARY");
+		expect(plainBody?.tagName).toBe("DIV");
+		expect(plainBody?.hasAttribute("data-details-body")).toBe(true);
+		expect(plainBody?.querySelector("pre")?.classList.contains("omp-details-pre--with-aside")).toBe(false);
+		expect(plainBody?.querySelector("[data-details-aside]")).toBeNull();
+
+		const withAside = render("Copy").querySelector("[data-details-disclosure]");
+		const [summary, body] = [...(withAside?.children ?? [])];
+		expect(withAside?.children).toHaveLength(2);
 		expect(summary?.tagName).toBe("SUMMARY");
 		expect(body?.tagName).toBe("DIV");
 		expect(body?.querySelector("pre")?.textContent).toBe("raw text");
-		expect(body?.querySelector("button")?.textContent).toBe("Copy");
+		expect(body?.querySelector("pre")?.classList.contains("omp-details-pre--with-aside")).toBe(true);
+		expect(body?.querySelector("[data-details-aside] button")?.textContent).toBe("Copy");
 	});
 });

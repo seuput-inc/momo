@@ -389,4 +389,32 @@ describe("TurnErrorNotice scheduled retry", () => {
 		expect(container.querySelector("[data-scheduled-retry]")).toBeNull();
 		expect(container.textContent).toContain("Try again");
 	});
+
+	it("lets CSS own the quiet pill's top margin so standalone stopped and retried turns sit at the turn's rhythm", async () => {
+		await unmount();
+		await act(async () => {
+			root = createRoot(container);
+			root.render(
+				<I18nProvider>
+					<TurnErrorNotice stopReason="aborted" timestamp={2} />
+				</I18nProvider>,
+			);
+		});
+		const stopped = container.querySelector(".omp-turn-stopped.omp-turn-quiet-pill");
+		expect(stopped).not.toBeNull();
+		expect(stopped?.classList.contains("mt-2")).toBe(false);
+		await unmount();
+
+		useMessagesStore.setState({
+			messages: [
+				{ role: "user", content: "go", timestamp: 1 },
+				{ role: "assistant", content: [], stopReason: "error", errorMessage: SERVER, timestamp: 2 },
+				{ role: "assistant", content: [{ type: "text", text: "ok" }], timestamp: 3 },
+			] as never,
+		});
+		await mount(2, SERVER);
+		const retried = container.querySelector(".omp-turn-retried.omp-turn-quiet-pill");
+		expect(retried).not.toBeNull();
+		expect(retried?.classList.contains("mt-2")).toBe(false);
+	});
 });
