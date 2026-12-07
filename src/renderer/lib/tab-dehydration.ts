@@ -13,7 +13,7 @@
  */
 import type { AgentMessage } from "../../shared/rpc-types";
 import { attachTabSession, hydrateTabSession, snapshotIdentity } from "../hooks/session-hydration";
-import type { MessagesStore } from "../stores/messages";
+import { EMPTY_MESSAGE_STREAM, type MessagesStore } from "../stores/messages";
 import type { SessionStore } from "../stores/session";
 import { onFocusedSessionRuntimeChange, sessionRuntime, sessionRuntimeStore } from "../stores/session-runtime-context";
 import type { SubagentsStore } from "../stores/subagents";
@@ -200,9 +200,7 @@ export function dehydrateTab(tabId: string): boolean {
 			messages: [],
 			liveMessages: keptLive,
 			lastAppended: [],
-			streamingMessage: null,
-			streamingText: "",
-			streamingThinking: "",
+			...EMPTY_MESSAGE_STREAM,
 			prevCursor: undefined,
 			pageError: null,
 			isLoadingPage: false,
