@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.10.0] - 2026-12-07
+
+비OMP 백엔드의 재시작 이어받기·워커 자동 정리·OAuth 안정성을 대폭 보강하고, 멀티 호스트 리소스 팝오버·턴 메타(모델·추론 강도·토큰)·봇 홈 실시간 항목 표시를 추가했습니다.
+
+- **봇 홈·채팅·모바일 UI 다듬기**: 완료된 턴 하단에 사용 모델명·실제 적용된 추론 강도(`auto` 해석 결과 포함)·턴 합산 토큰(`↑in ↓out 캐시`)을 표시합니다. 봇 홈 `항목` 목록은 `작업 중 → 대기 → 완료` 순으로 정렬하고, 진행 중인 항목을 경과 시간·실시간 활동·호버 액션(`↗` `■`)과 병합 대기 배지로 2행 표시하며, 완료 항목은 최근 3건과 `+더보기` 접힘 목록으로 정리했습니다. 우측 패널이나 모바일 레일이 이미 워커를 보여줄 때 컴포저 위 중복 워커 행을 숨기고, 에이전트가 연 백그라운드 워커는 데스크톱 상단 탭 바에 쌓이지 않도록 정리했습니다. 대기 상태의 `WorkRail`은 완전히 접혀 `0px`가 되며, 모바일 헤더의 중복 제목을 제거했습니다.
+- **멀티 호스트 리소스 팝오버**: 상태 표시줄의 기기 표시를 간결한 `[아이콘] ● 1/2` 형태로 압축하고, 클릭 시 연결된 모든 컴퓨터의 CPU·RAM·Momo 사용량과 1px 헤어라인 바를 한눈에 보여주는 통합 리소스 팝오버를 제공합니다.
+- **비OMP 오케스트레이션·재시작·OAuth·워커 자동 정리**: 앱 재시작 시 Antigravity·Claude Code·Codex·Direct API 세션도 중단된 작업을 이어받을 수 있게 복구했고, 재시작 후 메일 시간순 복원과 `Deleted`/`Closed` 영수증 스팸 숨김을 수정했습니다. Claude Code 회전형 OAuth 리프레시 토큰에 계정별 락·원자적 저장·스트림 복구를 적용하고 Antigravity 오탐 로그인 만료를 방지했습니다. 병합 완료된 워크트리에 `node_modules`·`target` 같은 재생성 가능한 캐시만 남아 있을 때도 안전하게 자동 정리(`.env` 보존)하며, `momo_report` 없이 끝난 워커도 부모 코디네이터를 자동으로 깨우도록 보강했습니다.
+- **`NO_REPLY` 잔여 누수 차단·테스트 격리·릴리즈 고속화**: `stopReason` 누락·멀티 청크·마크다운 장식 `NO_REPLY` 경로까지 완전히 숨기고, Rust 코어 테스트가 실제 사용자 사이드바에 유령 세션을 남기지 않도록 프로필·저널 경로를 테스트 전용 임시 디렉터리로 격리했습니다. macOS 체크 병렬화와 캐시 정비로 릴리즈 파이프라인 속도를 개선했습니다.
+
+<!-- en -->
+
+Hardened non-OMP relaunch continuation, automatic worktree cleanup, and OAuth refresh stability, while adding a multi-host Resources popover, per-turn model/thinking/token metadata, and live 2-line Bot Home items.
+
+- **Bot Home, chat & mobile UI polish**: Settled turns now show the model display name, resolved thinking level (including `auto`-selected effort), and summed turn token usage (`↑in ↓out cache`) in the turn footer. Bot Home items sort as `Working → Waiting → Done`, render active items in 2 live lines (elapsed clock, live tool activity, hover open/stop, and review/merge badge), and show the latest 3 completed items with an expandable `+more` drawer. Hid duplicate composer worker rows when the right panel or mobile rail already shows them, excluded agent-opened background workers from the top desktop tab strip, collapsed idle `WorkRail` to `0px`, and removed duplicate mobile header titles.
+- **Multi-host Resources popover**: Compacted the status bar machine indicator to `[icon] ● 1/2` and replaced the popover with a unified multi-computer CPU/RAM/Momo view with 1px hairline meters.
+- **Non-OMP orchestration, relaunch, OAuth & worker cleanup**: Enabled relaunch continuation for Antigravity, Claude Code, Codex, and Direct API sessions, fixed chronological mail restoration after restarts, and hid `Deleted`/`Closed` receipt noise. Added per-account locking, atomic writes, and stream recovery for rotating Claude Code OAuth refresh tokens while preventing false-positive Antigravity sign-in expiry. Auto-retire now safely removes merged worktrees containing only regenerable caches (`node_modules`, `target`, etc., preserving `.env`), and parent coordinators automatically wake when a child finishes idle without calling `momo_report`.
+- **Quiet `NO_REPLY`, test isolation & faster releases**: Closed remaining bare `NO_REPLY` leak paths (empty `stopReason`, multi-chunk blocks, markdown-wrapped text), isolated Rust core tests from real user profile/journal directories so `cargo test` never leaks ghost sessions into the sidebar, and sped up the release pipeline with cache fixes and parallel macOS checks.
+
 ## [0.9.0] - 2026-12-07
 
 작업 화면을 우측 패널·컴포저 레일·모바일 시트로 전면 리디자인하고, 자동 리소스 관리·기준 브라우저·GitHub 고속 감지를 모든 백엔드로 확장했습니다.

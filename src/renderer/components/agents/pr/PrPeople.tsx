@@ -14,6 +14,7 @@ import { useT } from "../../../lib/i18n";
 import { isImeKeyEvent } from "../../../lib/ime";
 import { toastError } from "../../../stores/toast";
 import { Chip, IconButton, OptionRow, Popover, SearchField } from "../../common";
+import { useAction } from "../shared";
 
 type Field = "reviewers" | "assignees" | "labels";
 
@@ -36,6 +37,11 @@ function targetKey(cwd: string, target: GithubTarget, op: string): string {
 	return `${cwd}\n${target.host ?? ""}\n${target.repo ?? ""}\n${op}`;
 }
 
+const namedTarget = (host?: string, repo?: string): GithubTarget => ({
+	...(host ? { host } : {}),
+	...(repo ? { repo } : {}),
+});
+
 /** The logins that can be assigned or @mentioned in `target`'s repository; empty until read (or when it failed). */
 export function useAssignable(target: GithubTarget = {}): string[] {
 	const { cwd } = useFocusedScope();
@@ -43,7 +49,7 @@ export function useAssignable(target: GithubTarget = {}): string[] {
 	const [logins, setLogins] = useState<string[]>([]);
 	useEffect(() => {
 		let live = true;
-		const named = { ...(host ? { host } : {}), ...(repo ? { repo } : {}) };
+		const named = namedTarget(host, repo);
 		readChoices(targetKey(cwd, named, "assignable"), () => github({ op: "assignable", ...named })).then(
 			found => live && setLogins(found),
 			() => undefined,
@@ -78,7 +84,7 @@ function ChoicePicker({
 	useEffect(() => {
 		if (!open) return;
 		let live = true;
-		const named = { ...(host ? { host } : {}), ...(repo ? { repo } : {}) };
+		const named = namedTarget(host, repo);
 		const op = field === "labels" ? "label_list" : "assignable";
 		readChoices(targetKey(cwd, named, op), async () =>
 			field === "labels"
@@ -143,10 +149,10 @@ function ChoicePicker({
 						value={query}
 					/>
 					<div className="flex max-h-64 flex-col overflow-y-auto" id={listId} role="listbox">
-						{options === null ? (
-							<p className="px-2 py-1 text-sc-sm text-(--sc-text-muted)">{t("prCenter.loading")}</p>
-						) : shown.length === 0 ? (
-							<p className="px-2 py-1 text-sc-sm text-(--sc-text-muted)">{t("prCenter.people.none")}</p>
+						{options === null || shown.length === 0 ? (
+							<p className="px-2 py-1 text-sc-sm text-(--sc-text-muted)">
+								{t(options === null ? "prCenter.loading" : "prCenter.people.none")}
+							</p>
 						) : (
 							shown.map((option, index) => (
 								<OptionRow
@@ -191,23 +197,19 @@ export function PeopleFields({
 	onChanged,
 }: PeopleFieldsProps) {
 	const t = useT();
-	const [busy, setBusy] = useState(false);
+	const { busy, run } = useAction<"people">();
 	const fields: Array<[Field, readonly string[]]> = [
 		...(kind === "pr" ? [["reviewers", reviewers ?? []] as [Field, readonly string[]]] : []),
 		["assignees", assignees],
 		["labels", labels],
 	];
-	const change = async (field: Field, value: string, add: boolean) => {
+	const change = (field: Field, value: string, add: boolean) => {
 		const people: GithubPeople = { [field]: [value] };
-		setBusy(true);
-		try {
-			await github({ op: "people", kind, number, add: add ? people : {}, remove: add ? {} : people, ...target });
-		} catch (error) {
-			toastError({ title: t("prCenter.people.failed"), error });
-		} finally {
-			setBusy(false);
-			onChanged();
-		}
+		void run(
+			"people",
+			() => github({ op: "people", kind, number, add: add ? people : {}, remove: add ? {} : people, ...target }),
+			{ errorTitle: t("prCenter.people.failed"), onFinally: onChanged },
+		);
 	};
 	return (
 		<dl className="grid grid-cols-[max-content_1fr] items-center gap-x-3 gap-y-1.5 text-sc-sm" data-pr-people>
@@ -219,9 +221,9 @@ export function PeopleFields({
 						{values.map(value =>
 							editable ? (
 								<Chip
-									disabled={busy}
+									disabled={busy !== null}
 									key={value}
-									onRemove={() => void change(field, value, false)}
+									onRemove={() => change(field, value, false)}
 									removeLabel={t("prCenter.people.remove", { name: value })}
 								>
 									{field === "labels" ? value : `@${value}`}
@@ -233,7 +235,7 @@ export function PeopleFields({
 						{editable && (
 							<ChoicePicker
 								field={field}
-								onPick={value => void change(field, value, true)}
+								onPick={value => change(field, value, true)}
 								taken={values}
 								target={target}
 							/>

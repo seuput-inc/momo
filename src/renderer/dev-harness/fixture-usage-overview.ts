@@ -25,7 +25,7 @@ import { DEFAULT_USAGE_SORT } from "../../shared/usage-overview";
 
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
-const HARNESS_OMP = "acct_omp_harness";
+const HARNESS_OMP = "acct_omp_host";
 
 function kindOf(id: string): UsageWindowKind {
 	if (id === "5h") return "five_hour";
@@ -125,8 +125,8 @@ function screenshotEntries(now: number): UsageEntry[] {
 			source: "claude_oauth",
 		}),
 		finish({
-			key: "acct_antigravity",
-			accountId: "acct_antigravity",
+			key: "acct_agy",
+			accountId: "acct_agy",
 			accountLabel: "Antigravity",
 			backend: { kind: "provider_cli", provider: "antigravity" },
 			provider: "antigravity",

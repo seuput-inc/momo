@@ -1729,6 +1729,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			sidecarOf: tabId => sidecarPool.sidecarOf(tabId) ?? deps.hostedTabs.sidecarOf(tabId),
 			tabFacts: tabId => sidecarPool.tabFacts(tabId),
 			releaseTabWhenExited: tabId => sidecarPool.releaseTabWhenExited(tabId),
+			announceClosed: (win, tabId) => sidecarPool.announceClosed(win, tabId),
 			noteStopped: tabId => sidecarPool.noteStopped(tabId),
 			routeSideChannel: (id, frame, tabId) => sidecarPool.routeSideChannel(id, frame, tabId),
 		},
