@@ -1,0 +1,153 @@
+/* A bot's face between the rig's moves (components/common/BotFace.tsx): a pure-CSS life on wrapper groups the rig
+   never writes, so both compose. Transform only, each loop on the loop token and curve, timed by the bot's own clock
+   (`--bot-tempo` stretches every period, `--bot-phase` starts it part-way through), so faces side by side keep their
+   own rhythm. It runs only once the rig is live (`data-face-live`: never in test runs), the cue clock holds it to
+   ten frames a second in an unfocused window, and reduced motion rests it. A paused bot's closed eyes are its state,
+   not motion, and show everywhere. */
+
+[data-bot-face] :is(.omp-face-hop, .omp-face-gaze, .omp-face-eyes) {
+	transform-box: fill-box;
+	transform-origin: center;
+}
+
+/* Free, troubled or waiting: a blink about every five seconds at an uneven beat, a double blink every other time. */
+[data-face-live]:is([data-face-mood="idle"], [data-face-mood="troubled"], [data-face-mood="waiting"]) .omp-face-eyes {
+	animation: omp-face-blink calc(var(--sc-motion-loop) * 34 * var(--bot-tempo, 1)) var(--sc-ease-loop)
+		var(--bot-phase, 0s) infinite;
+}
+
+/* Free: now and then a look to one side, a pause, the other side a little higher, then back. */
+[data-face-live][data-face-mood="idle"] .omp-face-gaze {
+	animation: omp-face-glance calc(var(--sc-motion-loop) * 53 * var(--bot-tempo, 1)) var(--sc-ease-loop)
+		var(--bot-phase, 0s) infinite;
+}
+
+/* Working: the eyes read along a line and come back for the next, beside the row's working arc. The rig blinks. */
+[data-face-live][data-face-mood="thinking"] .omp-face-gaze {
+	animation: omp-face-read calc(var(--sc-motion-loop) * 8 * var(--bot-tempo, 1)) var(--sc-ease-loop)
+		var(--bot-phase, 0s) infinite;
+}
+
+/* Needs the person: a small double hop, then a still beat, so it reads as asking, not alarm. */
+[data-face-live][data-face-mood="waiting"] {
+	animation: omp-face-perk calc(var(--sc-motion-loop) * 9 * var(--bot-tempo, 1)) var(--sc-ease-loop)
+		var(--bot-phase, 0s) infinite;
+}
+
+/* Paused: eyes closed to a line, breathing slowly. */
+[data-bot-face][data-face-mood="asleep"] .omp-face-eyes {
+	transform: scaleY(0.18);
+	transition: transform var(--sc-duration-med) var(--sc-ease-standard);
+}
+[data-face-live][data-face-mood="asleep"] {
+	animation: omp-face-doze calc(var(--sc-motion-loop) * 12 * var(--bot-tempo, 1)) var(--sc-ease-loop)
+		var(--bot-phase, 0s) infinite alternate;
+}
+
+/* Hovered, or its row is: a small hop of hello and the eyes open a little wider (a sleeping bot peeks). */
+:is([data-face-live]:hover, :hover > [data-list-row-leading] [data-face-live]) .omp-face-hop {
+	animation: omp-face-hello var(--sc-duration-slow) var(--sc-ease-standard);
+}
+[data-face-live] .omp-face-eyes {
+	transition: scale var(--sc-duration-fast) var(--sc-ease-standard);
+}
+:is([data-face-live]:hover, :hover > [data-list-row-leading] [data-face-live]) .omp-face-eyes {
+	scale: 1.12;
+}
+:is([data-face-live]:hover, :hover > [data-list-row-leading] [data-face-live])[data-face-mood="asleep"] .omp-face-eyes {
+	transform: scaleY(0.55);
+}
+
+@media (prefers-reduced-motion: reduce) {
+	[data-bot-face],
+	[data-bot-face] :is(.omp-face-hop, .omp-face-gaze, .omp-face-eyes) {
+		animation: none;
+	}
+	[data-bot-face] .omp-face-eyes {
+		scale: none;
+	}
+}
+
+@keyframes omp-face-blink {
+	0%,
+	38%,
+	40.6%,
+	88%,
+	90.4%,
+	92.8%,
+	100% {
+		transform: none;
+	}
+	39.3%,
+	89.2%,
+	91.6% {
+		transform: scaleY(0.1);
+	}
+}
+
+@keyframes omp-face-glance {
+	0%,
+	21%,
+	37%,
+	58%,
+	72%,
+	100% {
+		transform: none;
+	}
+	24%,
+	34% {
+		transform: translate(-1.2px, 0.2px);
+	}
+	61%,
+	69% {
+		transform: translate(1px, -0.5px);
+	}
+}
+
+@keyframes omp-face-read {
+	0%,
+	100% {
+		transform: translate(-0.9px, -0.3px);
+	}
+	42% {
+		transform: translate(0.9px, -0.3px);
+	}
+	50% {
+		transform: translate(-0.9px, 0.5px);
+	}
+	92% {
+		transform: translate(0.9px, 0.5px);
+	}
+}
+
+@keyframes omp-face-perk {
+	0%,
+	64%,
+	76%,
+	88%,
+	100% {
+		transform: none;
+	}
+	70% {
+		transform: translateY(-9%);
+	}
+	82% {
+		transform: translateY(-5%);
+	}
+}
+
+@keyframes omp-face-doze {
+	to {
+		transform: scale(1.03, 0.97);
+	}
+}
+
+@keyframes omp-face-hello {
+	0%,
+	100% {
+		transform: none;
+	}
+	40% {
+		transform: translateY(-10%) scale(1.04);
+	}
+}

@@ -1092,11 +1092,12 @@ pub fn register(registry: &mut Registry) {
 }
 
 /// A token minted the way main does (24 random bytes, base64url).
-#[cfg(test)]
-fn mint() -> String {
+pub(super) fn mint() -> String {
     use base64::Engine as _;
     let mut bytes = [0; 24];
-    crate::sys::random(&mut bytes).unwrap();
+    // The OS's random source does not fail on the platforms Momo runs on; a zeroed token would still be unique enough
+    // for one device's pictures but is never reached.
+    let _ = crate::sys::random(&mut bytes);
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
 }
 

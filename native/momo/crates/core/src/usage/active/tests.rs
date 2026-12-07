@@ -1160,7 +1160,7 @@ async fn claude_distinguishes_transient_and_rate_limit_errors_from_invalid_grant
         |_| async { claude_oauth::classify_refresh_response(429, b"rate limited") },
     )
     .await;
-    assert_eq!(outcome, EnsureOutcome::RateLimited);
+    assert_eq!(outcome, EnsureOutcome::RateLimited(None));
 
     // 3. Persistent network failure: returns Transient (auth=false), never AuthExpired.
     let net_attempts = Arc::new(AtomicUsize::new(0));
@@ -1242,9 +1242,17 @@ async fn claude_distinguishes_transient_and_rate_limit_errors_from_invalid_grant
             async move {
                 get_calls.fetch_add(1, Ordering::SeqCst);
                 if tok == "stale-tok-1" {
-                    Ok((401, br#"{"error":{"message":"token expired"}}"#.to_vec()))
+                    Ok(super::HttpAnswer {
+                        status: 401,
+                        body: br#"{"error":{"message":"token expired"}}"#.to_vec(),
+                        retry_after_ms: None,
+                    })
                 } else {
-                    Ok((200, usage_body))
+                    Ok(super::HttpAnswer {
+                        status: 200,
+                        body: usage_body,
+                        retry_after_ms: None,
+                    })
                 }
             }
         },
@@ -1256,7 +1264,7 @@ async fn claude_distinguishes_transient_and_rate_limit_errors_from_invalid_grant
         true,
         || NOW,
         &[1],
-        |_| async { EnsureOutcome::RateLimited },
+        |_| async { EnsureOutcome::RateLimited(None) },
         |_| async { unreachable!() },
     )
     .await;
@@ -1486,4 +1494,605 @@ read -r line && echo '{{"id":2,"result":{{"sessions":[]}}}}'
         matches!(outcome, Outcome::Reading(ref r) if !r.windows.is_empty()),
         "retry should recover from a single mid-rotation 401: {outcome:?}"
     );
+}
+
+/// Concurrent refreshes (manual clicks + auto poll + focus) for the same account must coalesce via
+/// single-flight into a single provider read, and every waiting caller observes the recorded reading.
+#[tokio::test]
+async fn concurrent_refresh_single_flight_coalesces_duplicate_account_reads() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let dir = tempfile::tempdir().unwrap();
+    let registry = profile(dir.path());
+    let book = book_for_dir(dir.path());
+    let calls = Arc::new(AtomicUsize::new(0));
+    let exclude_others = vec!["acc_agy".to_owned(), "acc_codex".to_owned()];
+
+    let mut handles = Vec::new();
+    for i in 0..6 {
+        let reg = Arc::clone(&registry);
+        let b = Arc::clone(&book);
+        let c = Arc::clone(&calls);
+        let exclude = exclude_others.clone();
+        handles.push(tokio::spawn(async move {
+            let opts = RefreshOptions {
+                force: i % 2 == 0,
+                exclude,
+            };
+            refresh_with(&reg, &b, &opts, move |_target| {
+                let c = Arc::clone(&c);
+                async move {
+                    c.fetch_add(1, Ordering::SeqCst);
+                    tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+                    Outcome::Reading(claude::reading(
+                        &claude_usage(),
+                        None,
+                        crate::clock::now_ms(),
+                    ))
+                }
+            })
+            .await
+        }));
+    }
+
+    let mut total_executed = 0usize;
+    for handle in handles {
+        total_executed += handle.await.unwrap();
+    }
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        1,
+        "concurrent refreshes must coalesce into a single provider call"
+    );
+    assert_eq!(total_executed, 1);
+
+    let accounts = registry.list().unwrap().accounts;
+    let overview = book.overview(&accounts, UsageSort::default(), crate::clock::now_ms());
+    let entry = overview
+        .entries
+        .iter()
+        .find(|e| e.account_id == "acc_claude")
+        .unwrap();
+    assert_eq!(entry.state, UsageState::Ok);
+    assert!(!entry.windows.is_empty());
+}
+
+/// `Retry-After` parsing handles delta-seconds (with [10s, 60m] clamping) and RFC 7231 HTTP-dates,
+/// and 429 responses honor the parsed hold duration instead of blindly waiting 15 minutes.
+#[test]
+fn retry_after_header_parsing_and_rate_limit_hold_respected() {
+    let now_ms = crate::agentctl::journal::items::parse_iso("2026-12-07T12:00:00Z").unwrap() as u64;
+    assert_eq!(
+        super::parse_retry_after_ms(Some("45"), now_ms),
+        Some(45_000)
+    );
+    assert_eq!(super::parse_retry_after_ms(Some("2"), now_ms), Some(10_000));
+    assert_eq!(
+        super::parse_retry_after_ms(Some("99999"), now_ms),
+        Some(3_600_000)
+    );
+    assert_eq!(
+        super::parse_retry_after_ms(Some("Mon, 07 Dec 2026 12:02:30 GMT"), now_ms),
+        Some(150_000)
+    );
+    assert_eq!(super::parse_retry_after_ms(Some("invalid"), now_ms), None);
+    assert_eq!(super::parse_retry_after_ms(None, now_ms), None);
+
+    let creds = claude::parse_credentials(&claude_credentials("max", "")).unwrap();
+    assert_eq!(
+        claude::classify_with_retry_after(429, b"{}", Some(90_000), &creds, now_ms),
+        Outcome::Failed {
+            message: "rate_limited".to_owned(),
+            auth: false,
+            hold: Hold::RateLimited(90_000),
+        }
+    );
+
+    // Jitter stays bounded within ±15% of the exponential backoff base.
+    for failures in 1..=6 {
+        let base = super::transient_backoff_ms(failures);
+        let jittered = super::transient_backoff_jittered_ms(failures, "acc_test", now_ms);
+        assert!(jittered >= base * 85 / 100 && jittered <= base * 115 / 100);
+    }
+}
+
+/// Claude proactive refresh hitting 429 while the access token is still valid keeps using the valid
+/// token; and a 401 with `"revoked"` body still re-reads disk under lock to recover when an external
+/// CLI already rotated the token.
+#[tokio::test]
+async fn claude_proactive_refresh_429_and_revoked_401_recover_via_disk_token() {
+    use super::claude_oauth::{self, EnsureOutcome, RefreshHttpOutcome, StoredRaw};
+
+    const NOW: u64 = 1_800_000_000_000;
+    let dir = tempfile::tempdir().unwrap();
+    let creds_file = dir.path().join(".credentials.json");
+    // Access token expires in 7 minutes (inside the 10-minute proactive skew window, still valid).
+    std::fs::write(
+        &creds_file,
+        json!({
+            "claudeAiOauth": {
+                "accessToken": "still-valid-access",
+                "refreshToken": "ref-1",
+                "expiresAt": NOW + 7 * 60 * 1000,
+                "subscriptionType": "max",
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let key = format!("test-proactive-429-{}", dir.path().display());
+    let outcome = claude_oauth::ensure_fresh_with(
+        &key,
+        Some(dir.path()),
+        None,
+        || NOW,
+        &[1],
+        || {
+            let f = creds_file.clone();
+            async move { claude_oauth::read_raw_file(&f).map_or(StoredRaw::None, StoredRaw::found) }
+        },
+        |_| async { Ok(()) },
+        |_| async { RefreshHttpOutcome::RateLimited(Some(60_000)) },
+    )
+    .await;
+    assert!(
+        matches!(outcome, EnsureOutcome::Ready(ref c) if c.token == "still-valid-access"),
+        "proactive 429 must fall back to still-valid access token: {outcome:?}"
+    );
+
+    // Usage endpoint returns 401 with `"revoked"` on an older token while disk holds a rotated token.
+    let usage_body = serde_json::to_vec(&claude_usage()).unwrap();
+    let recovered = claude::read_with(
+        true,
+        || NOW,
+        &[1],
+        |rejected| async move {
+            let tok = if rejected.is_some() {
+                "rotated-fresh-tok"
+            } else {
+                "stale-revoked-tok"
+            };
+            EnsureOutcome::Ready(claude::Credentials {
+                token: tok.to_owned(),
+                refreshable: true,
+                access_expires_ms: Some(NOW + HOUR),
+                refresh_expires_ms: None,
+                plan: None,
+            })
+        },
+        move |tok| {
+            let usage_body = usage_body.clone();
+            async move {
+                if tok == "stale-revoked-tok" {
+                    Ok(super::HttpAnswer {
+                        status: 401,
+                        body: br#"{"error":{"message":"OAuth token has been revoked"}}"#.to_vec(),
+                        retry_after_ms: None,
+                    })
+                } else {
+                    Ok(super::HttpAnswer {
+                        status: 200,
+                        body: usage_body,
+                        retry_after_ms: None,
+                    })
+                }
+            }
+        },
+    )
+    .await;
+    assert!(matches!(recovered, Outcome::Reading(_)), "{recovered:?}");
+}
+
+fn fake_jwt(exp_secs: u64) -> String {
+    use base64::Engine as _;
+    let header = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(r#"{"alg":"RS256"}"#);
+    let payload = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .encode(format!(r#"{{"sub":"u1","exp":{exp_secs}}}"#));
+    format!("{header}.{payload}.sig")
+}
+
+/// Codex OAuth refresh: concurrent callers dedupe to 1 POST + atomic `auth.json` write, external
+/// CLI rotations skip HTTP / recover from `invalid_grant` races, HTTP 403 never falsely marks
+/// `signed_out`, 429 honors `Retry-After`, and confirmed `invalid_grant` marks `AuthExpired`.
+#[tokio::test]
+async fn codex_oauth_refresh_dedupes_recovers_rotations_and_blocks_false_sign_out() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::codex_oauth::{self, CodexEnsureOutcome, CodexRefreshHttpOutcome, StoredCodex};
+
+    const NOW_SECS: u64 = 1_800_000_000;
+    const NOW_MS: u64 = NOW_SECS * 1000;
+
+    let expiring_jwt = fake_jwt(NOW_SECS + 5 * 60); // 5m left -> triggers 10m proactive refresh
+    let fresh_jwt = fake_jwt(NOW_SECS + 3600);
+    assert_eq!(
+        codex_oauth::jwt_expires_at_ms(&expiring_jwt),
+        Some((NOW_SECS + 5 * 60) * 1000)
+    );
+
+    let dir = tempfile::tempdir().unwrap();
+    let auth_file = dir.path().join("auth.json");
+    std::fs::write(
+        &auth_file,
+        json!({
+            "OPENAI_API_KEY": null,
+            "tokens": {
+                "access_token": expiring_jwt,
+                "refresh_token": "codex-rt-1",
+                "account_id": "acct-org-1"
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    // 1. Six concurrent callers -> exactly 1 refresh HTTP POST, atomic persistence preserves fields.
+    let refresh_calls = Arc::new(AtomicUsize::new(0));
+    let key = format!("test-codex-concurrent-{}", dir.path().display());
+    let mut handles = Vec::new();
+    for _ in 0..6 {
+        let dir_path = dir.path().to_path_buf();
+        let f = auth_file.clone();
+        let k = key.clone();
+        let calls = Arc::clone(&refresh_calls);
+        let fresh = fresh_jwt.clone();
+        handles.push(tokio::spawn(async move {
+            codex_oauth::ensure_fresh_with(
+                &k,
+                Some(dir_path.as_path()),
+                None,
+                || NOW_MS,
+                &[1],
+                || {
+                    let f = f.clone();
+                    async move {
+                        codex_oauth::read_raw_file(&f).map_or(StoredCodex::None, StoredCodex::found)
+                    }
+                },
+                |updated| {
+                    let f = f.clone();
+                    async move { codex_oauth::write_auth_file_atomic(&f, &updated.raw_doc) }
+                },
+                |body| {
+                    let calls = Arc::clone(&calls);
+                    let fresh = fresh.clone();
+                    async move {
+                        calls.fetch_add(1, Ordering::SeqCst);
+                        let req: Value = serde_json::from_slice(&body).unwrap();
+                        assert_eq!(req["grant_type"], "refresh_token");
+                        assert_eq!(req["refresh_token"], "codex-rt-1");
+                        tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+                        CodexRefreshHttpOutcome::Ok(json!({
+                            "access_token": fresh,
+                            "refresh_token": "codex-rt-2",
+                            "expires_in": 3600
+                        }))
+                    }
+                },
+            )
+            .await
+        }));
+    }
+    for h in handles {
+        let out = h.await.unwrap();
+        assert!(matches!(out, CodexEnsureOutcome::Ready(t) if t.access_token == fresh_jwt));
+    }
+    assert_eq!(refresh_calls.load(Ordering::SeqCst), 1);
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(&auth_file).unwrap()).unwrap();
+    assert_eq!(saved["tokens"]["refresh_token"], "codex-rt-2");
+    assert_eq!(saved["tokens"]["account_id"], "acct-org-1");
+    assert!(saved["last_refresh"].as_str().is_some());
+
+    // 2. Mid-refresh `invalid_grant` race: external `codex` CLI rotates `auth.json` while POST runs.
+    let expired_jwt = fake_jwt(NOW_SECS - 60);
+    std::fs::write(
+        &auth_file,
+        json!({
+            "tokens": {
+                "access_token": expired_jwt,
+                "refresh_token": "codex-raced-1",
+                "account_id": "acct-org-1"
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let winner_jwt = fake_jwt(NOW_SECS + 7200);
+    let f_race = auth_file.clone();
+    let w_race = winner_jwt.clone();
+    let recovered =
+        codex_oauth::ensure_fresh_with(
+            &key,
+            Some(dir.path()),
+            None,
+            || NOW_MS,
+            &[1],
+            || {
+                let f = auth_file.clone();
+                async move {
+                    codex_oauth::read_raw_file(&f).map_or(StoredCodex::None, StoredCodex::found)
+                }
+            },
+            |_| async { Ok(()) },
+            move |_| {
+                let f = f_race.clone();
+                let w = w_race.clone();
+                async move {
+                    codex_oauth::write_auth_file_atomic(
+                        &f,
+                        &json!({
+                            "tokens": {
+                                "access_token": w,
+                                "refresh_token": "codex-winner-2",
+                                "account_id": "acct-org-1"
+                            }
+                        }),
+                    )
+                    .unwrap();
+                    codex_oauth::classify_refresh_response(
+                        400,
+                        br#"{"error":"invalid_grant","error_description":"refresh_token_reused"}"#,
+                        None,
+                    )
+                }
+            },
+        )
+        .await;
+    assert!(
+        matches!(recovered, CodexEnsureOutcome::Ready(ref t) if t.access_token == winner_jwt),
+        "external rotation must recover from invalid_grant race: {recovered:?}"
+    );
+
+    // 3. Confirmed `invalid_grant` with unchanged `auth.json` marks AuthExpired.
+    std::fs::write(
+        &auth_file,
+        json!({
+            "tokens": {
+                "access_token": expired_jwt,
+                "refresh_token": "codex-dead-rt"
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let confirmed_expired =
+        codex_oauth::ensure_fresh_with(
+            &key,
+            Some(dir.path()),
+            None,
+            || NOW_MS,
+            &[1],
+            || {
+                let f = auth_file.clone();
+                async move {
+                    codex_oauth::read_raw_file(&f).map_or(StoredCodex::None, StoredCodex::found)
+                }
+            },
+            |_| async { Ok(()) },
+            |_| async {
+                codex_oauth::classify_refresh_response(
+                    400,
+                    br#"{"error":"invalid_grant","error_description":"Token revoked"}"#,
+                    None,
+                )
+            },
+        )
+        .await;
+    assert_eq!(
+        confirmed_expired,
+        CodexEnsureOutcome::AuthExpired("signed_out".to_owned())
+    );
+
+    // 4. HTTP 403 without permanent auth code (e.g. Cloudflare/WAF) NEVER marks signed_out.
+    let tokens = codex::parse_tokens(
+        r#"{"tokens":{"access_token":"tok","refresh_token":"ref","account_id":"org-1"}}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        codex::classify(403, b"<html>Attention Required! Cloudflare</html>", &tokens),
+        Outcome::failed("http:403")
+    );
+    // HTTP 429 honors Retry-After.
+    assert_eq!(
+        codex::classify_with_retry_after(429, b"{}", Some(120_000), &tokens),
+        Outcome::Failed {
+            message: "rate_limited".to_owned(),
+            auth: false,
+            hold: Hold::RateLimited(120_000),
+        }
+    );
+
+    // 5. `codex::read_with` refreshes on 401 and retries successfully.
+    let usage_json = serde_json::to_vec(&json!({
+        "plan_type": "plus",
+        "rate_limit": {
+            "primary_window": {"used_percent": 15.0, "limit_window_seconds": 18_000}
+        }
+    }))
+    .unwrap();
+    let read_ok = codex::read_with(
+        || NOW_MS,
+        &[1],
+        |rejected| async move {
+            let tok = if rejected.is_some() {
+                "codex-fresh"
+            } else {
+                "codex-stale"
+            };
+            CodexEnsureOutcome::Ready(codex::Tokens {
+                access_token: tok.to_owned(),
+                account_id: Some("org-1".to_owned()),
+                refreshable: true,
+                access_expires_ms: Some(NOW_MS + HOUR),
+            })
+        },
+        move |t| {
+            let body = usage_json.clone();
+            async move {
+                if t.access_token == "codex-stale" {
+                    Ok(super::HttpAnswer {
+                        status: 401,
+                        body: br#"{"error":{"code":"token_expired"}}"#.to_vec(),
+                        retry_after_ms: None,
+                    })
+                } else {
+                    Ok(super::HttpAnswer {
+                        status: 200,
+                        body,
+                        retry_after_ms: None,
+                    })
+                }
+            }
+        },
+    )
+    .await;
+    assert!(matches!(read_ok, Outcome::Reading(_)), "{read_ok:?}");
+}
+
+/// When an Antigravity account's token file rotates mid-read (e.g. live `agy acp` rotated it),
+/// even an `invalid_grant` error on attempt 0 re-reads and retries instead of marking `signed_out`.
+#[cfg(unix)]
+#[tokio::test]
+async fn antigravity_invalid_grant_recovers_when_token_rotates_mid_read() {
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::sync::Arc;
+
+    let profile_dir = tempfile::tempdir().unwrap();
+    let host_home = tempfile::tempdir().unwrap();
+    let token = host_home
+        .path()
+        .join(".gemini")
+        .join(crate::accounts::store::AGY_TOKEN);
+    std::fs::create_dir_all(token.parent().unwrap()).unwrap();
+    std::fs::write(
+        &token,
+        r#"{"token":{"access_token":"fixture-v1","refresh_token":"fixture-refresh-v1"}}"#,
+    )
+    .unwrap();
+    let bin = tempfile::tempdir().unwrap();
+    let envelope = bin.path().join("usage.json");
+    let marker = bin.path().join("first-attempt");
+    std::fs::write(&envelope, agy_stdout()).unwrap();
+    // Attempt 0 simulates a concurrent rotation updating the token file while returning invalid_grant.
+    let script = format!(
+        r#"#!/bin/sh
+if [ "$*" = "usage --json" ]; then
+    if [ ! -f '{marker}' ]; then
+        touch '{marker}'
+        printf '{{"token":{{"access_token":"fixture-v2","refresh_token":"fixture-refresh-v2"}}}}' > "$ANTIGRAVITY_GEMINI_DIR/antigravity-cli/antigravity-oauth-token"
+        echo 'AGY_ERROR: {{"status":"UNAUTHENTICATED","error_code":401,"message":"oauth2: invalid_grant"}}' >&2
+        exit 1
+    fi
+    cat '{envelope}'; exit 0
+fi
+if [ "$1" = "--version" ]; then echo 1.5.25; exit 0; fi
+read -r line && echo '{{"id":1,"result":{{"protocolVersion":1}}}}'
+read -r line && echo '{{"id":2,"result":{{"sessions":[]}}}}'
+"#,
+        marker = marker.display(),
+        envelope = envelope.display()
+    );
+    let agy = bin.path().join("agy");
+    std::fs::write(&agy, script).unwrap();
+    std::fs::set_permissions(&agy, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let discovery = crate::agent::backends::detect::DiscoveryEnv {
+        path_dirs: vec![bin.path().to_path_buf()],
+        extra_dirs: Vec::new(),
+        managed_dirs: Vec::new(),
+        managed_first: Vec::new(),
+        pathext: Vec::new(),
+        is_windows: false,
+    };
+    let registry = Arc::new(
+        AccountRegistry::new(profile_dir.path())
+            .with_discovery_env(discovery)
+            .with_host_home(host_home.path()),
+    );
+    let account = registry
+        .add_cli_start(crate::accounts::AddCliStartRequest {
+            backend: BackendId::ProviderCli(ProviderCliKind::Antigravity),
+            label: "Agy race".into(),
+            mode: crate::accounts::CliAddMode::ImportHost,
+        })
+        .await
+        .account
+        .expect("imported");
+    let target = targets(&registry, &[], false)
+        .into_iter()
+        .find(|t| t.account_id == account.id)
+        .expect("an Antigravity target");
+    let outcome = antigravity::read_with(Arc::clone(&registry), &target, &agy).await;
+    assert!(
+        matches!(outcome, Outcome::Reading(ref r) if !r.windows.is_empty()),
+        "token rotation mid-read must recover instead of falsely marking signed_out: {outcome:?}"
+    );
+}
+
+/// When an account previously marked `NeedsAuth` receives freshly written, valid credentials on disk
+/// from an external CLI login, automatic background refresh detects them, reads usage, and heals
+/// the account back to `Ready` + `UsageState::Ok` without manual intervention.
+#[tokio::test]
+async fn external_sign_in_file_update_auto_recovers_needs_auth_account() {
+    let dir = tempfile::tempdir().unwrap();
+    let registry = profile(dir.path());
+    let book = book_for_dir(dir.path());
+    // Mark acc_claude as NeedsAuth with an older updated_at_ms.
+    assert!(registry.record_sign_in("acc_claude", false));
+    book.record_failure("acc_claude", "signed_out", true, 1_000);
+    assert_eq!(
+        registry.get_account("acc_claude").unwrap().status,
+        crate::accounts::AccountStatus::NeedsAuth
+    );
+    // Without new credentials on disk, auto-refresh leaves it alone.
+    assert!(
+        targets(&registry, &[], false)
+            .iter()
+            .all(|t| t.account_id != "acc_claude")
+    );
+
+    // Wait slightly so filesystem mtime is strictly newer than updated_at_ms, then write fresh creds.
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    let claude_dir = dir.path().join("accounts/claude_code/acc_claude");
+    std::fs::write(
+        claude_dir.join(".credentials.json"),
+        json!({
+            "claudeAiOauth": {
+                "accessToken": "ext-fresh-token",
+                "refreshToken": "ext-fresh-refresh",
+                "expiresAt": crate::clock::now_ms() + 4 * HOUR,
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    // Auto-refresh (force = false) detects the fresher external credentials and recovers!
+    let auto = RefreshOptions {
+        force: false,
+        exclude: vec!["acc_agy".to_owned(), "acc_codex".to_owned()],
+    };
+    let count = refresh_with(&registry, &book, &auto, |_target| async move {
+        Outcome::Reading(claude::reading(
+            &claude_usage(),
+            None,
+            crate::clock::now_ms(),
+        ))
+    })
+    .await;
+    assert_eq!(count, 1);
+    assert_eq!(
+        registry.get_account("acc_claude").unwrap().status,
+        crate::accounts::AccountStatus::Ready
+    );
+    let accounts = registry.list().unwrap().accounts;
+    let overview = book.overview(&accounts, UsageSort::default(), crate::clock::now_ms());
+    let entry = overview
+        .entries
+        .iter()
+        .find(|e| e.account_id == "acc_claude")
+        .unwrap();
+    assert_eq!(entry.state, UsageState::Ok);
 }

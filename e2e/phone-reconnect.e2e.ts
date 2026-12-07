@@ -203,7 +203,7 @@ async function coveredControls(phone: Page): Promise<string[]> {
 		const box = notice.getBoundingClientRect();
 		const targets = [
 			...document.querySelectorAll<HTMLElement>(
-				"header.omp-titlebar button, header.omp-titlebar [data-device-chip], header.omp-titlebar [data-titlebar-session-name], [data-work-strip]",
+				"header.omp-titlebar button, header.omp-titlebar [data-device-chip], header.omp-titlebar [data-titlebar-session-name], [data-work-rail-line]",
 			),
 		].filter(el => !notice.contains(el) && el.getClientRects().length > 0);
 		const hit: string[] = [];
@@ -214,7 +214,7 @@ async function coveredControls(phone: Page): Promise<string[]> {
 			if (overlap > 0.5 && overlapY > 0.5)
 				hit.push(
 					el.getAttribute("aria-label") ??
-						el.getAttribute("data-work-strip") ??
+						el.getAttribute("data-work-rail-line") ??
 						el.textContent?.trim() ??
 						el.tagName,
 				);
@@ -330,7 +330,7 @@ for (const engine of ENGINES)
 			await expect(phone.getByText("Stream chunk 3.", { exact: false }).first()).toBeVisible({ timeout: 60_000 });
 			expect((await fixture(phone, tabId, "fixture:todo")).success).toBe(true);
 			expect((await fixture(phone, tabId, "fixture:subagents")).success).toBe(true);
-			await expect(phone.locator("[data-work-strip] [data-work-chip]")).toBeVisible({ timeout: 20_000 });
+			await expect(phone.locator("[data-rail-open-sheet]")).toBeVisible({ timeout: 20_000 });
 			await expect(phone.getByText("Stream chunk 60.", { exact: false }).first()).toBeVisible({ timeout: 60_000 });
 			// The person reads further up while it streams, and has a draft going.
 			const scroller = phone.locator(".omp-transcript-scroll:visible").first();

@@ -21,6 +21,7 @@ import { useT } from "../../lib/i18n";
 import { useTabRpc } from "../../lib/tab-rpc";
 import { isLiveAutopilot, tabAutopilotStore, useAutopilotStore } from "../../stores/autopilot";
 import { useRuntimeTabId } from "../../stores/session-runtime-context";
+import { useTabsStore } from "../../stores/tabs";
 import { useUiStore } from "../../stores/ui";
 import { AutopilotControls } from "../autopilot/AutopilotControls";
 import { FocusChips } from "../autopilot/FocusChips";
@@ -109,6 +110,7 @@ export function AutopilotModeConfig({ onStarted }: { onStarted?: () => void }) {
 	const detected = useAutopilotStore(s => s.status.ship);
 	const rpc = useTabRpc();
 	const isRepo = useIsRepo();
+	const backend = useTabsStore(s => s.tabs.find(tab => tab.id === tabId)?.backend);
 	const branches = useAutopilotStore(s => s.status.branches);
 	const { run, pending } = useAutopilotActions();
 
@@ -136,7 +138,8 @@ export function AutopilotModeConfig({ onStarted }: { onStarted?: () => void }) {
 
 	if (live) return <RunSummary onOpened={onStarted} />;
 
-	const block = isRepo === false ? "notRepo" : null;
+	const unsupportedBackend = backend?.kind === "provider_cli" && backend.provider === "generic_pty";
+	const block = isRepo === false ? "notRepo" : unsupportedBackend ? "unsupportedBackend" : null;
 	const procedure = detected?.releaseProcedure;
 	const releaseUnavailable = !procedure || detected?.releaseBlocked !== undefined;
 	const shipNote =

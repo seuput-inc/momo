@@ -1270,6 +1270,84 @@ pub fn current_step(messages: &[AgentMessage]) -> Option<String> {
     None
 }
 
+/// Argument keys that say what a call works on, in the order a row prefers them: a shell call's command, a file
+/// tool's file, a search's pattern or query, a fetch's address.
+const CALL_SUBJECT_KEYS: [&str; 8] = [
+    "command",
+    "cmd",
+    "file_path",
+    "path",
+    "pattern",
+    "query",
+    "url",
+    "description",
+];
+
+/// What a running worker does now, for its item's row on the bot Home (#109): the newest tool call of its running turn
+/// (the one running, else the last it ran) as the tool's name and the few words saying what on: the call's intent,
+/// else its command's first line, its file's name, its pattern, query or address. None before its turn calls a tool
+/// (the row keeps its word then). The same for every backend: stock omp and the non-OMP lanes both page their running
+/// turn's ended steps (`get_transcript_page`).
+pub fn live_activity(messages: &[AgentMessage]) -> Option<(String, Option<String>)> {
+    let mut answered = HashSet::new();
+    let mut latest = None;
+    for message in messages.iter().rev().take_while(|m| m.role != "user") {
+        if message.role == "toolResult" {
+            if let Some(id) = &message.tool_call_id {
+                answered.insert(id);
+            }
+            continue;
+        }
+        let (true, Some(Content::Blocks(blocks))) = (message.role == "assistant", &message.content)
+        else {
+            continue;
+        };
+        for block in blocks.iter().rev() {
+            let Block::ToolCall {
+                id,
+                name,
+                arguments,
+                intent,
+            } = block
+            else {
+                continue;
+            };
+            if name.is_empty() {
+                continue;
+            }
+            let call = (name, arguments, intent);
+            if !answered.contains(id) {
+                return Some(activity_label(call));
+            }
+            latest.get_or_insert(call);
+        }
+    }
+    latest.map(activity_label)
+}
+
+fn activity_label(
+    (name, arguments, intent): (&String, &Value, &Option<String>),
+) -> (String, Option<String>) {
+    let subject = intent
+        .as_deref()
+        .map(trim)
+        .filter(|intent| !intent.is_empty())
+        .map(str::to_owned)
+        .or_else(|| {
+            CALL_SUBJECT_KEYS.iter().find_map(|key| {
+                let value = trim(arguments.get(*key)?.as_str()?);
+                let value = if matches!(*key, "file_path" | "path") {
+                    value.rsplit(['/', '\\']).find(|part| !part.is_empty())?
+                } else {
+                    value.lines().map(trim).find(|line| !line.is_empty())?
+                };
+                Some(value.to_owned())
+            })
+        })
+        .map(|subject| one_line(&subject, 80));
+    (name.clone(), subject)
+}
+
 /// What a page opens with when its `before` cursor named no page of the session as it is now, and the newest came instead.
 pub fn stale_cursor_note(cursor: Option<&str>) -> String {
     format!(

@@ -16,8 +16,9 @@ import { BotAvatar } from "../bots/BotAvatar";
 import { BotSettings } from "../bots/BotSettings";
 import { openBotDialog } from "../bots/bot-launch";
 import { ensureHiddenCards, setCardHidden, useHiddenCards } from "../chat/bots/hidden-cards";
-import { Badge, Button, Checkbox, EmptyState, ListRow, Modal, SectionLabel, SwitchField } from "../common";
+import { Badge, Button, EmptyState, ListRow, Modal, SectionLabel, SwitchField } from "../common";
 import { SettingsSection } from "./SettingsLayout";
+import { CheckRow, useAsyncAction } from "./shared";
 
 export function BotsSection() {
 	const t = useT();
@@ -95,7 +96,7 @@ export function BotsSection() {
 function LegacyPeerAccess({ bots }: { bots: readonly Bot[] }) {
 	const t = useT();
 	const [picked, setPicked] = useState<string[] | null>(null);
-	const [saving, setSaving] = useState(false);
+	const saveAction = useAsyncAction();
 	const eligible = bots.filter(canChooseLegacyPeers);
 	if (eligible.length === 0 && !picked) return null;
 	const title = t("bots.access.legacyTitle");
@@ -106,16 +107,11 @@ function LegacyPeerAccess({ bots }: { bots: readonly Bot[] }) {
 			</Button>
 		);
 	const apply = async () => {
-		setSaving(true);
-		try {
-			await useBotsStore.getState().command({ action: "allowLegacyPeers", ids: picked });
-			setPicked(null);
-		} catch (error) {
-			toastError({ title, error });
-			setPicked([]);
-		} finally {
-			setSaving(false);
-		}
+		const ok = await saveAction.run(
+			() => useBotsStore.getState().command({ action: "allowLegacyPeers", ids: picked }),
+			title,
+		);
+		setPicked(ok ? null : []);
 	};
 	return (
 		<Modal
@@ -129,7 +125,9 @@ function LegacyPeerAccess({ bots }: { bots: readonly Bot[] }) {
 					</Button>
 					<Button
 						variant="primary"
-						disabled={saving || !picked.length || picked.some(id => !eligible.some(bot => bot.id === id))}
+						disabled={
+							saveAction.busy || !picked.length || picked.some(id => !eligible.some(bot => bot.id === id))
+						}
 						onClick={() => void apply()}
 					>
 						{t("common.apply")}
@@ -139,17 +137,15 @@ function LegacyPeerAccess({ bots }: { bots: readonly Bot[] }) {
 		>
 			<div className="mb-2 text-sc-sm text-(--sc-text-muted)">{t("bots.access.legacyHint")}</div>
 			{eligible.map(bot => (
-				<label data-check-label key={bot.id} className="flex items-center gap-2 py-1 text-sc-sm">
-					<Checkbox
-						checked={picked.includes(bot.id)}
-						onChange={event =>
-							setPicked(event.target.checked ? [...picked, bot.id] : picked.filter(id => id !== bot.id))
-						}
-					/>
-					<span>
-						{bot.name} · {bot.id}
-					</span>
-				</label>
+				<CheckRow
+					checked={picked.includes(bot.id)}
+					className="py-1"
+					key={bot.id}
+					label={`${bot.name} · ${bot.id}`}
+					onChange={event =>
+						setPicked(event.target.checked ? [...picked, bot.id] : picked.filter(id => id !== bot.id))
+					}
+				/>
 			))}
 		</Modal>
 	);

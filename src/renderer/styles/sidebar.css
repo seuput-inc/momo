@@ -68,7 +68,8 @@ html[data-input="touch"] .omp-sidebar-bot-row:has(.omp-sidebar-bot-fold) {
 	min-height: var(--sc-touch-target);
 }
 
-html[data-input="touch"] .omp-sidebar-bot-fold {
+/* Scoped under the bot row so it out-weighs mobile.css's (0,2,1) touch icon-button floor (#119). */
+html[data-input="touch"] .omp-sidebar-bot-row .omp-sidebar-bot-fold {
 	position: absolute;
 	inset-block: 0;
 	inset-inline-end: 0;

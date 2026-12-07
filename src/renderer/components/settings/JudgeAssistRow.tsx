@@ -7,21 +7,19 @@
 
 import { JUDGE_ASSIST_PREF } from "../../../../resources/gui-bridge/modes/judge-assist-contracts";
 import { useT } from "../../lib/i18n";
-import { useMainPreference } from "./GeneralSection";
-import { SettingsSwitchRow } from "./SettingsLayout";
+import { PrefSwitchRow } from "./SettingsLayout";
 
 /** Deep link to the row: Model roles' judge line opens it (`useUiStore.openSettings`). */
 export const JUDGE_ASSIST_SETTING_TARGET = "agent:setting-gui-judgeAssist";
 
 export function JudgeAssistRow() {
 	const t = useT();
-	const [enabled, setEnabled] = useMainPreference(JUDGE_ASSIST_PREF, true);
 	return (
-		<SettingsSwitchRow
-			checked={enabled}
+		<PrefSwitchRow
+			fallback
 			id="setting-gui-judgeAssist"
 			label={t("settings.gui.judgeAssist")}
-			onCheckedChange={setEnabled}
+			prefKey={JUDGE_ASSIST_PREF}
 		/>
 	);
 }
