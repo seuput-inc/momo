@@ -16,7 +16,7 @@
 //! agy runs as a managed process tree (`spawn_managed_child`): stdout is read up to [`OUTPUT_CAP`] and drained past it,
 //! stderr keeps a bounded tail, and on the deadline the whole tree (a Windows command wrapper's children too) is ended.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 
@@ -53,6 +53,20 @@ const WEEK_MS: u64 = 7 * 24 * HOUR_MS;
 /// agy binaries (by path) that answered `/usage` with a model turn: never asked again in this process.
 static UNSUPPORTED: LazyLock<Mutex<HashSet<PathBuf>>> =
     LazyLock::new(|| Mutex::new(HashSet::new()));
+/// Per-account async lock serializing `agy usage` reads so concurrent reads never race on the
+/// same account's materialized token file or OAuth refresh.
+static AGY_ACCOUNT_LOCKS: LazyLock<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn account_lock(account_id: &str) -> Arc<tokio::sync::Mutex<()>> {
+    let mut map = AGY_ACCOUNT_LOCKS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    Arc::clone(
+        map.entry(account_id.to_owned())
+            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
+    )
+}
 
 /// A pool's short name: "Gemini Models" → "Gemini", "Claude and GPT models" → "Claude/GPT".
 pub(crate) fn short_group(group: &str) -> String {
@@ -213,16 +227,26 @@ fn is_transient_transport_error(lower: &str) -> bool {
         "timed out",
         "timeout",
         "econnreset",
+        "econnrefused",
         "etimedout",
         "enotfound",
+        "ehostunreach",
+        "enetunreach",
+        "dns",
+        "tls",
+        "certificate",
+        "handshake",
+        "socket hang up",
         "broken pipe",
         "unexpected eof",
         "service unavailable",
         "temporarily unavailable",
         "bad gateway",
         "gateway timeout",
+        "internal server error",
         "network is unreachable",
         "temporary failure",
+        "500",
         "502",
         "503",
         "504",
@@ -304,7 +328,13 @@ pub(crate) fn classify_failure_with_context(
             return Outcome::signed_out("signed_out");
         }
     }
-    if lower.contains("resource_exhausted") || lower.contains("too many requests") {
+    if lower.contains("resource_exhausted")
+        || lower.contains("too many requests")
+        || lower.contains("rate limit")
+        || lower.contains("rate_limit")
+        || lower.contains("http 429")
+        || lower.contains("status 429")
+    {
         return Outcome::rate_limited();
     }
     if is_transient_transport_error(&lower) {
@@ -516,23 +546,36 @@ pub(crate) async fn read_with(
     {
         return Outcome::failed("agy_update");
     }
+    let mutex = account_lock(&target.account_id);
+    let _account_guard = mutex.lock().await;
+
     // Version and credential checks use the ordinary session environment. Disable agy's updater for this probe.
     let mut env = target.env.clone();
     env.insert("AGY_CLI_DISABLE_AUTO_UPDATE".to_owned(), "true".to_owned());
     crate::agent::backends::detect::with_host_tool_env(&mut env).await;
     let isolated = isolated(&env);
+    let mut host_keychain_sign_in = false;
     if !isolated {
         let sign_in = host_signed_in().await;
         if sign_in != HostSignIn::Present {
             return without_host_sign_in(sign_in);
         }
+        host_keychain_sign_in = super::home_dir().is_none_or(|home| {
+            !home
+                .join(".gemini")
+                .join(crate::accounts::store::AGY_TOKEN)
+                .is_file()
+        });
     }
-    let version =
-        crate::agent::backends::antigravity::probe_agy_version(binary, cfg!(windows), &env).await;
-    if version.is_none_or(|found| found < MIN_VERSION) {
+    let Some(version) =
+        crate::agent::backends::antigravity::probe_agy_version(binary, cfg!(windows), &env).await
+    else {
+        return Outcome::failed("timeout");
+    };
+    if version < MIN_VERSION {
         return Outcome::failed("agy_update:1.1.11");
     }
-    if isolated && version.is_none_or(|v| v < (1, 5, 22)) {
+    if isolated && version < (1, 5, 22) {
         return Outcome::failed("agy_update:1.5.22");
     }
     // Check whether a live `agy acp` session already holds this account's token lease BEFORE we
@@ -560,7 +603,10 @@ pub(crate) async fn read_with(
     } else {
         super::home_dir().map(|h| h.join(".gemini").join(crate::accounts::store::AGY_TOKEN))
     };
-    let has_refresh_token = token_path.as_deref().is_some_and(token_file_has_refresh);
+    // A host Keychain-backed sign-in holds Google OAuth refresh credentials in macOS Keychain even
+    // when no token file exists on disk.
+    let has_refresh_token =
+        host_keychain_sign_in || token_path.as_deref().is_some_and(token_file_has_refresh);
     // Only this read-only subcommand lacks ACP's --gemini-dir (agy 1.5.25).
     // It never opens a session. Keep its private home out of the shared account environment.
     let args = if isolated {
@@ -576,6 +622,9 @@ pub(crate) async fn read_with(
     };
     let spec = CliCommandSpec::new(binary.to_path_buf(), args, cfg!(windows));
     for attempt in 0..2 {
+        let token_before = token_path
+            .as_deref()
+            .and_then(crate::accounts::store::read_agy_token);
         let Some((stdout, stderr)) = run_bounded(&spec, &env, RUN_BOUND).await else {
             return Outcome::failed("timeout");
         };
@@ -597,8 +646,26 @@ pub(crate) async fn read_with(
                     has_refresh_token,
                     live_session_active,
                 );
-                let should_retry = attempt == 0
-                    && matches!(
+                if attempt == 0 {
+                    // Re-read token file after an auth failure: if a live `agy acp` session or
+                    // external `agy` rotated the token while our command ran (causing an
+                    // `invalid_grant` / `UNAUTHENTICATED` race), retry once with the new token
+                    // instead of falsely marking the account signed out!
+                    if matches!(&outcome, Outcome::Failed { auth: true, .. }) {
+                        let mut token_after = token_path
+                            .as_deref()
+                            .and_then(crate::accounts::store::read_agy_token);
+                        if token_after == token_before && live_session_active {
+                            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                            token_after = token_path
+                                .as_deref()
+                                .and_then(crate::accounts::store::read_agy_token);
+                        }
+                        if token_after.is_some() && token_after != token_before {
+                            continue;
+                        }
+                    }
+                    let should_retry = matches!(
                         &outcome,
                         Outcome::Failed {
                             auth: false,
@@ -609,9 +676,10 @@ pub(crate) async fn read_with(
                             "renews_on_run" | "unreachable" | "server" | "no_report"
                         )
                     );
-                if should_retry {
-                    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-                    continue;
+                    if should_retry {
+                        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                        continue;
+                    }
                 }
                 return outcome;
             }

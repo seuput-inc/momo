@@ -29,7 +29,7 @@ use std::time::Duration;
 use serde::Deserialize;
 use serde::de::{Deserializer, MapAccess, Visitor};
 use serde_json::value::RawValue;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use super::blobs::BlobStore;
 use super::deps::{BoxFuture, Connection, Outbox, Outgoing, Router};
@@ -498,6 +498,9 @@ struct Channels {
     workspace_only: Vec<String>,
     /// `TAB_LIST_CHANGED`: a device-wide one releases the pictures of tabs it no longer lists.
     tab_list: String,
+    /// `EVENTS_BATCH` and `SUBAGENT_FRAMES`: a large picture in one goes behind a `/blob` URL while the device looks.
+    #[serde(default)]
+    pictures: Vec<String>,
 }
 
 /// What main hands the router at the start: the page protocol it speaks, the host's features,
@@ -695,6 +698,15 @@ pub(crate) fn paired_windows() -> Vec<i64> {
 
 /// A push the core made to a paired device's window (`pages.rs`), under the rules of main's (`deliver_push`). A
 /// window main has not named, or whose router is gone, has no recipient.
+/// Whether a paired device's window id names a device of a live router (its pushes reach the device).
+pub(crate) fn names(win: i64) -> bool {
+    WINDOWS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&win)
+        .is_some_and(|(host, _)| host_of(*host).is_some())
+}
+
 pub(crate) fn deliver_window(win: i64, ch: &str, text: Vec<u8>) {
     let named = WINDOWS
         .lock()
@@ -707,6 +719,7 @@ pub(crate) fn deliver_window(win: i64, ch: &str, text: Vec<u8>) {
     let Some(router) = host_of(host) else {
         return;
     };
+    let text = router.lift_pictures(&device, ch, text);
     let params = DeliverParams {
         host,
         device,
@@ -716,6 +729,90 @@ pub(crate) fn deliver_window(win: i64, ch: &str, text: Vec<u8>) {
     };
     router.deliver_push(params, Some(text));
     router.drain_test();
+}
+
+/// Base64 characters of a picture from which it goes behind a blob (about 190 KB of image; `page-images.ts`).
+const PAGE_IMAGE_MIN_CHARS: usize = 256 * 1024;
+
+/// What takes a picture record and its base64 data and answers its stand-in (none: the record stays).
+type PictureSwap<'a> = dyn FnMut(&Map<String, Value>, &str) -> Option<Value> + 'a;
+
+/// `mapImagePayloads` (`stock-helper/image-payloads.ts`) over a push's data: `swap` gets each picture record in a
+/// journal position, and what it answers replaces it. A queue's pictures stay: the composer takes them back.
+fn lift_images(value: &mut Value, key: Option<&str>, swap: &mut PictureSwap<'_>) {
+    match value {
+        Value::Array(items) => {
+            for item in items {
+                lift_images(item, key, swap);
+            }
+        }
+        Value::Object(record) => {
+            if record.get("type").and_then(Value::as_str) == Some("queue_update") {
+                return;
+            }
+            if let Some(data) = record.get("data").and_then(Value::as_str)
+                && image_position(record, key)
+            {
+                if let Some(swapped) = swap(record, data) {
+                    *value = swapped;
+                }
+                return;
+            }
+            for (child, item) in record.iter_mut() {
+                lift_images(item, Some(child.as_str()), swap);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// `isImagePosition`: only these journal positions carry pictures on the links.
+fn image_position(record: &Map<String, Value>, key: Option<&str>) -> bool {
+    let image = record.get("type").and_then(Value::as_str) == Some("image");
+    match key {
+        Some("content") => image,
+        Some("images") => {
+            image
+                || record
+                    .get("mimeType")
+                    .and_then(Value::as_str)
+                    .is_some_and(|mime| mime.starts_with("image/"))
+        }
+        _ => false,
+    }
+}
+
+/// `/^image\/[\w.+-]+$/i`.
+fn image_mime(mime: &str) -> bool {
+    let lower = mime.to_ascii_lowercase();
+    lower.strip_prefix("image/").is_some_and(|rest| {
+        !rest.is_empty()
+            && rest
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'+' | b'-'))
+    })
+}
+
+/// `Buffer.from(data, "base64")`: padding optional, whitespace and stray bits forgiven.
+fn base64_bytes(data: &str) -> Option<Vec<u8>> {
+    use base64::Engine as _;
+    use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
+    let engine = GeneralPurpose::new(
+        &base64::alphabet::STANDARD,
+        GeneralPurposeConfig::new()
+            .with_decode_padding_mode(DecodePaddingMode::Indifferent)
+            .with_decode_allow_trailing_bits(true),
+    );
+    let clean: String = data
+        .chars()
+        .filter(|c| !c.is_ascii_whitespace())
+        .map(|c| match c {
+            '-' => '+',
+            '_' => '/',
+            c => c,
+        })
+        .collect();
+    engine.decode(clean.trim_end_matches('=')).ok()
 }
 
 fn now_ms() -> i64 {
@@ -1056,6 +1153,71 @@ impl Host {
         for (&conn, c) in conns {
             self.push(conn, c, batches, &pushed);
         }
+    }
+
+    /// The core's push to the device's window with each large picture behind a `/blob` URL of the device, the tab's
+    /// (`page-images.ts` while main made these pushes): only while a page of the device looks, since a hidden page
+    /// reloads its state on return.
+    fn lift_pictures(&self, device: &str, ch: &str, text: Vec<u8>) -> Vec<u8> {
+        if text.len() < PAGE_IMAGE_MIN_CHARS
+            || !self.config.channels.pictures.iter().any(|p| p == ch)
+        {
+            return text;
+        }
+        let visible = self
+            .state()
+            .conns
+            .values()
+            .any(|conn| conn.device == device && conn.visible && !conn.closed);
+        if !visible {
+            return text;
+        }
+        let Ok(mut value) = serde_json::from_slice::<Value>(&text) else {
+            return text;
+        };
+        let tab = (value["payload"].is_array())
+            .then(|| value["tabId"].as_str().map(str::to_owned))
+            .flatten();
+        let now = self.now();
+        let mut lifted = false;
+        lift_images(&mut value, None, &mut |record, data| {
+            if data.len() < PAGE_IMAGE_MIN_CHARS {
+                return None;
+            }
+            let mime = record
+                .get("mimeType")
+                .and_then(Value::as_str)
+                .unwrap_or("image/png");
+            if !image_mime(mime) {
+                return None;
+            }
+            let bytes = base64_bytes(data)?;
+            let token = super::blobs::mint();
+            self.blobs.add(
+                now,
+                &token,
+                super::blobs::NewBlob {
+                    device,
+                    picture_tab: tab.as_deref().map(Box::from),
+                    source: super::blobs::Source::Bytes(bytes.into()),
+                    mime,
+                    name: "picture",
+                    download: false,
+                },
+            );
+            let mut swapped = record.clone();
+            swapped.insert("data".into(), json!(""));
+            swapped.insert(
+                "blobUrl".into(),
+                json!(format!("{}{token}", super::blobs::URL_PREFIX)),
+            );
+            lifted = true;
+            Some(Value::Object(swapped))
+        });
+        if !lifted {
+            return text;
+        }
+        serde_json::to_vec(&value).unwrap_or(text)
     }
 
     /// A push main made to the device's window (`ws-router.ts` `#deliver`'s rules until 25 Nov 2026): a push channel

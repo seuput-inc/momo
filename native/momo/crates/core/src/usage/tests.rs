@@ -1044,3 +1044,93 @@ fn the_ledger_reads_back_as_get_usage_reports() {
     assert_eq!(limits[1]["usedFraction"], 0.51);
     assert_eq!(limits[1]["resetsAt"], NOW + 142 * HOUR);
 }
+
+/// Last-Known-Good (Stale-While-Revalidate): once an account has valid measured windows, transient
+/// refresh errors (429, 5xx, timeout, unreachable, Keychain busy) keep `UsageState::Ok` and the
+/// persisted figures intact instead of flashing "Refresh failed"; permanent setup errors and
+/// confirmed `auth` expiry still surface, and recovery clears them cleanly.
+#[test]
+fn last_known_good_preserved_across_transient_failures_and_clears_on_recovery() {
+    let (dir, book) = fresh_book();
+    let claude = account("acc_claude", CLAUDE, "Claude");
+    let reading = Reading {
+        provider: "claude_code".to_owned(),
+        credential: None,
+        plan: None,
+        windows: vec![UsageWindow {
+            id: "7d".to_owned(),
+            kind: WindowKind::Weekly,
+            label: String::new(),
+            used: Some(0.42),
+            resets_at_ms: Some(NOW + 24 * HOUR),
+            duration_ms: Some(7 * 24 * HOUR),
+            status: WindowStatus::Ok,
+            group: None,
+        }],
+        fetched_at_ms: NOW,
+        source: UsageSource::ClaudeOauth,
+        credits: None,
+        active: false,
+    };
+    book.record_reading("acc_claude", reading, NOW);
+
+    for transient in [
+        "rate_limited",
+        "http:503",
+        "timeout",
+        "unreachable",
+        "credential",
+        "renews_on_run",
+        "server",
+    ] {
+        book.record_failure("acc_claude", transient, false, NOW + 1_000);
+        let overview = book.overview(
+            std::slice::from_ref(&claude),
+            UsageSort::default(),
+            NOW + 1_000,
+        );
+        let entry = &overview.entries[0];
+        assert_eq!(
+            entry.state,
+            UsageState::Ok,
+            "transient `{transient}` must preserve LKG UsageState::Ok"
+        );
+        assert_eq!(entry.windows[0].used, Some(0.42));
+    }
+
+    // Reopening the persisted book from disk preserves the LKG snapshot and Ok state too.
+    let reopened = book_for_dir(dir.path());
+    let overview = reopened.overview(
+        std::slice::from_ref(&claude),
+        UsageSort::default(),
+        NOW + 2_000,
+    );
+    assert_eq!(overview.entries[0].state, UsageState::Ok);
+    assert_eq!(overview.entries[0].windows[0].used, Some(0.42));
+
+    // Permanent non-auth setup failure still surfaces RefreshFailed.
+    book.record_failure("acc_claude", "agy_update:1.5.22", false, NOW + 3_000);
+    let perm = book.overview(
+        std::slice::from_ref(&claude),
+        UsageSort::default(),
+        NOW + 3_000,
+    );
+    assert_eq!(
+        perm.entries[0].state,
+        UsageState::RefreshFailed {
+            message: "agy_update:1.5.22".to_owned()
+        }
+    );
+
+    // Confirmed auth expiry surfaces AuthExpired, then clears immediately on recovery.
+    book.record_failure("acc_claude", "signed_out", true, NOW + 4_000);
+    let expired = book.overview(
+        std::slice::from_ref(&claude),
+        UsageSort::default(),
+        NOW + 4_000,
+    );
+    assert_eq!(expired.entries[0].state, UsageState::AuthExpired);
+    assert!(book.clear_auth_failure("acc_claude"));
+    let healed = book.overview(&[claude], UsageSort::default(), NOW + 5_000);
+    assert_eq!(healed.entries[0].state, UsageState::Ok);
+}

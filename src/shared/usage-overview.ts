@@ -148,7 +148,41 @@ export function modelWindow(entry: UsageEntry): UsageWindowInfo | undefined {
 		.sort((a, b) => (b.used ?? 0) - (a.used ?? 0))[0];
 }
 
-/** An entry the person has to act on: its sign-in expired or its last read failed. */
+const PERMANENT_REFRESH_FAILURE_CODES = new Set([
+	"agy_missing",
+	"agy_update",
+	"binary_missing",
+	"signin_scope",
+	"no_quota",
+]);
+
+/** Whether an entry has at least one measured last-known-good usage window. */
+export function hasMeasuredWindows(entry: UsageEntry): boolean {
+	return entry.windows.some(window => window.used !== undefined);
+}
+
+/** Whether a `refresh_failed` code represents a permanent setup/CLI issue rather than a transient error. */
+export function isPermanentRefreshFailure(message: string): boolean {
+	const at = message.indexOf(":");
+	const code = at < 0 ? message : message.slice(0, at);
+	return PERMANENT_REFRESH_FAILURE_CODES.has(code);
+}
+
+/**
+ * Whether a `refresh_failed` state should stay quiet because valid last-known-good usage figures are already
+ * available and the failure is transient (429, 5xx, network, timeout, locked Keychain).
+ */
+export function isSuppressedTransientFailure(entry: UsageEntry): boolean {
+	return (
+		entry.state.state === "refresh_failed" &&
+		hasMeasuredWindows(entry) &&
+		!isPermanentRefreshFailure(entry.state.message)
+	);
+}
+
+/** An entry the person has to act on: confirmed expired sign-in, permanent setup failure, or first read failed. */
 export function usageNeedsAttention(entry: UsageEntry): boolean {
-	return entry.state.state === "auth_expired" || entry.state.state === "refresh_failed";
+	if (entry.state.state === "auth_expired") return true;
+	if (entry.state.state === "refresh_failed") return !isSuppressedTransientFailure(entry);
+	return false;
 }

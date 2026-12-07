@@ -448,6 +448,16 @@ fn current(window: &UsageWindow, now_ms: u64) -> UsageWindow {
     out
 }
 
+/// Failure codes that indicate a missing/outdated CLI or permanent permission/scope issue rather
+/// than a transient network, rate-limit, server, or credential-lock hiccup.
+pub(crate) fn is_permanent_failure(message: &str) -> bool {
+    let code = message.split(':').next().unwrap_or(message);
+    matches!(
+        code,
+        "agy_missing" | "agy_update" | "binary_missing" | "signin_scope" | "no_quota"
+    )
+}
+
 fn state_of(
     account: &RegisteredAccount,
     reading: Option<&Reading>,
@@ -468,12 +478,18 @@ fn state_of(
         AccountStatus::Ready => {}
     }
     if let Some(failure) = failure {
-        return if failure.auth {
-            UsageState::AuthExpired
-        } else {
-            UsageState::RefreshFailed {
-                message: failure.message.clone(),
-            }
+        if failure.auth {
+            return UsageState::AuthExpired;
+        }
+        // Last-Known-Good (Stale-While-Revalidate): a transient failure (429, 5xx, network,
+        // timeout, locked Keychain) never overwrites valid prior usage figures; the poller keeps
+        // them visible and retries quietly with exponential backoff.
+        let has_lkg = reading.is_some_and(|r| !r.windows.is_empty());
+        if has_lkg && !is_permanent_failure(&failure.message) {
+            return UsageState::Ok;
+        }
+        return UsageState::RefreshFailed {
+            message: failure.message.clone(),
         };
     }
     match reading {

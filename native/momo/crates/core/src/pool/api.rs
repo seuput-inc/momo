@@ -3105,9 +3105,13 @@ impl Ctx {
                     .as_array()
                     .map(|wins| wins.iter().filter_map(Value::as_i64).collect())
                     .unwrap_or_default();
+                for &win in &wired {
+                    entry.page.wired(win);
+                }
                 if !wired.is_empty() {
                     entry.full = Some(wired);
                 }
+                entry.bot_chat_id = tab["botChatId"].as_str().map(str::to_owned);
                 entry.device_views = tab["views"]
                     .as_array()
                     .map(|views| views.iter().filter_map(Value::as_u64).collect())
@@ -3123,6 +3127,7 @@ impl Ctx {
                 seq
             });
             self.when_closed(win, super::state::Closer::Entry(seq));
+            self.name_lane(id, tab["lane"].as_str().map(str::to_owned));
         }
     }
 }
