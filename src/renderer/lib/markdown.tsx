@@ -479,27 +479,31 @@ function StyledTable({ children, ...props }: ComponentPropsWithoutRef<"table">) 
 
 type CellNode = { type: string; value?: string; children?: CellNode[] };
 
-/** A wide glyph (Hangul, kana, CJK ideographs, full-width forms) fills a whole em, about two Latin letters. */
-const WIDE_GLYPH =
-	/[\u1100-\u115f\u2e80-\u303e\u3041-\u33ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7a3\uf900-\ufaff\uff00-\uff60\uffe0-\uffe6]/g;
-
-/** How wide a cell's text runs on one line, in Latin letters (half an em each): its length, a wide glyph twice. */
-function cellTextLength(node: CellNode | undefined): number {
-	if (!node) return 0;
-	if (node.type === "text") {
-		const text = node.value ?? "";
-		return text.length + (text.match(WIDE_GLYPH)?.length ?? 0);
-	}
-	return (node.children ?? []).reduce((sum, child) => sum + cellTextLength(child), 0);
+function cellText(node: CellNode | undefined): string {
+	if (!node) return "";
+	if (node.type === "text") return node.value ?? "";
+	return (node.children ?? []).map(cellText).join("");
 }
+
+/** Roughly how many Latin letters wide the text draws: a Hangul, kana, CJK or emoji character takes two. */
+function textColumns(text: string): number {
+	let columns = 0;
+	for (const char of text) columns += (char.codePointAt(0) ?? 0) >= 0x1100 ? 2 : 1;
+	return columns;
+}
+
+/** At most this many columns is `short`: about the 7 em a phone's cell is otherwise kept to, so it is no wider. */
+const SHORT_CELL_COLUMNS = 12;
 
 /**
  * A cell says how much text it holds, so a phone's narrow column keeps a cell of prose wide enough to read in two or
- * three lines (components.css) and the table scrolls sideways instead of growing each row tall.
+ * three lines (components.css) and the table scrolls sideways instead of growing each row tall, while a cell of a
+ * word or two takes only its own width.
  */
 function TableCell({ node, ...props }: ComponentPropsWithoutRef<"td"> & { node?: CellNode }) {
-	const length = cellTextLength(node);
-	return <td {...props} data-cell-text={length >= 60 ? "prose" : length >= 24 ? "long" : undefined} />;
+	const columns = textColumns(cellText(node));
+	const size = columns >= 60 ? "prose" : columns >= 24 ? "long" : columns <= SHORT_CELL_COLUMNS ? "short" : undefined;
+	return <td {...props} data-cell-text={size} />;
 }
 
 // ── codeLineNumbers pref (GUI prefs file, NOT zustand) ─────────────────────
@@ -811,8 +815,9 @@ function MarkdownImageFallback({ alt, path, failed }: { alt: string; path?: stri
 			className="my-1 inline-flex max-w-full items-center gap-1.5 rounded-(--sc-radius-md) border border-[var(--sc-line)] px-2 py-1 text-omp-md text-[var(--sc-text-subtle)]"
 		>
 			<span className="truncate">{alt || path || t("tools.image.alt")}</span>
-			{alt && path && <span className="truncate font-mono text-omp-xs opacity-70">{path}</span>}
-			{failed && <span className="text-omp-xs">{t("markdown.imageFailed")}</span>}
+			{/* The path gives way first (it is in the tooltip); the reason stays whole on one line. */}
+			{alt && path && <span className="min-w-0 shrink-[4] truncate font-mono text-omp-xs opacity-70">{path}</span>}
+			{failed && <span className="shrink-0 whitespace-nowrap text-omp-xs">{t("markdown.imageFailed")}</span>}
 		</span>
 	);
 }
