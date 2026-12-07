@@ -1,18 +1,7 @@
-/**
- * SchemaSettingRow: one agent-schema setting as a Settings row. Booleans are
- * a switch row; enums a Select; numbers/strings a field; arrays and records
- * a structured editor (JSON as the fallback) under the label. Writes go
- * through set_setting and apply immediately.
- *
- * `label`/`description` override the schema text (curated rows); `showSource`
- * (Advanced only) reveals where a configured value comes from.
- */
-
 import { Check, ChevronRight, Eye, EyeOff } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useId, useRef, useState } from "react";
 import type { SettingEntry, SettingProvenance } from "../../../shared/rpc-types";
 import { useLang, useT } from "../../lib/i18n";
-import { isImeKeyEvent } from "../../lib/ime";
 import { useTabRpc } from "../../lib/tab-rpc";
 import { toastError } from "../../stores/toast";
 import { Badge, Button, Card, IconButton, Input, Select, Spinner, TextArea } from "../common";
@@ -22,6 +11,7 @@ import { RecordKvEditor } from "./editors/RecordKvEditor";
 import { type ModelValueGroup, ModelValueSelect, settingRefKind } from "./ModelValueSelect";
 import { SettingsRow, SettingsSwitchRow } from "./SettingsLayout";
 import { schemaOptionText, schemaSettingText } from "./schema-i18n";
+import { onDraftKeyDown } from "./shared";
 
 const COMMON_SHELLS: readonly ModelValueGroup[] = [
 	{
@@ -38,7 +28,7 @@ const COMMON_SHELLS: readonly ModelValueGroup[] = [
 			"/opt/homebrew/bin/zsh",
 			"/opt/homebrew/bin/bash",
 			"/opt/homebrew/bin/fish",
-		].map(path => ({ value: path })),
+		].map(value => ({ value })),
 	},
 ];
 
@@ -46,17 +36,15 @@ function SettingStatus({ dirty, saving, saved }: { dirty: boolean; saving: boole
 	const t = useT();
 	if (saving) return <Spinner label={t("common.saving")} size="sm" spin />;
 	if (dirty) return <Badge variant="warning">{t("common.unsaved")}</Badge>;
-	if (saved)
-		return (
-			<span className="flex shrink-0 items-center gap-0.5 text-sc-xs text-(--sc-success)">
-				<Check aria-hidden className="size-(--sc-icon-sm)" />
-				{t("common.saved")}
-			</span>
-		);
-	return null;
+	if (!saved) return null;
+	return (
+		<span className="flex shrink-0 items-center gap-0.5 text-sc-xs text-(--sc-success)">
+			<Check aria-hidden className="size-(--sc-icon-sm)" />
+			{t("common.saved")}
+		</span>
+	);
 }
 
-/** `thinkingBudgets.high` → "Thinking budgets · high": a stock key nobody labelled still reads as words. */
 export function humanizeSettingPath(path: string): string {
 	return path
 		.split(".")
@@ -70,17 +58,13 @@ export function humanizeSettingPath(path: string): string {
 		.replace(/^./, first => first.toUpperCase());
 }
 
-function draftFor(entry: SettingEntry, value: unknown): string {
-	if (entry.type === "array" || entry.type === "record") {
-		return JSON.stringify(value ?? (entry.type === "array" ? [] : {}), null, 2);
-	}
-	return value === undefined || value === null ? "" : String(value);
-}
+const draftFor = (entry: SettingEntry, value: unknown) =>
+	entry.type === "array" || entry.type === "record"
+		? JSON.stringify(value ?? (entry.type === "array" ? [] : {}), null, 2)
+		: value === undefined || value === null
+			? ""
+			: String(value);
 
-/**
- * Boolean settings whose one direction lowers a safeguard: the switch asks to
- * accept the risk before it writes that value (`SettingsSwitchRow` `risk`).
- */
 export const RISKY_SETTINGS: Readonly<Record<string, { value: boolean; warning: string }>> = {
 	"secrets.enabled": { value: false, warning: "settings.risk.secrets" },
 	"share.redactSecrets": { value: false, warning: "settings.risk.shareRedact" },
@@ -240,19 +224,20 @@ function SchemaSettingRow({
 		void commit(parsed);
 	}, [draft, baseDraft, entry.type, commit, t]);
 
-	const onTextKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
-		if (isImeKeyEvent(event)) return;
-		if (event.key === "Enter") event.currentTarget.blur();
-		if (event.key === "Escape" && draft !== null) {
-			// A pending edit claims this Escape; the next one leaves the page.
-			event.preventDefault();
-			event.stopPropagation();
-			discardOnBlur.current = true;
-			setDraft(null);
-			setError(null);
-			event.currentTarget.blur();
-		}
-	};
+	const onTextKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) =>
+		onDraftKeyDown(event, {
+			discardRef: discardOnBlur,
+			onEnter: target => target.blur(),
+			onEscape:
+				draft === null
+					? undefined
+					: target => {
+							event.stopPropagation();
+							setDraft(null);
+							setError(null);
+							target.blur();
+						},
+		});
 
 	const status = <SettingStatus dirty={dirty} saving={saving} saved={saved} />;
 	// Values cached at session construction need a restart in every client.
@@ -483,6 +468,14 @@ function SchemaSettingRow({
 	}
 
 	// enum / number / string: label left, control in the right column.
+	const textInputProps = {
+		disabled: saving,
+		id: controlId,
+		onBlur: commitText,
+		onKeyDown: onTextKeyDown,
+		placeholder: emptyHint,
+		value: draft ?? baseDraft,
+	};
 	let control: ReactNode;
 	if (entry.type === "enum") {
 		const options = entry.options ?? [];
@@ -490,15 +483,7 @@ function SchemaSettingRow({
 		const hasCurrent = current !== undefined && options.some(option => option.value === current);
 		control =
 			options.length === 0 ? (
-				<Input
-					disabled={saving}
-					id={controlId}
-					onBlur={commitText}
-					onChange={event => setDraft(event.target.value)}
-					onKeyDown={onTextKeyDown}
-					placeholder={emptyHint}
-					value={draft ?? baseDraft}
-				/>
+				<Input {...textInputProps} onChange={event => setDraft(event.target.value)} />
 			) : (
 				<Select
 					disabled={saving}
@@ -524,24 +509,17 @@ function SchemaSettingRow({
 	} else if (entry.type === "number") {
 		control = (
 			<Input
-				disabled={saving}
+				{...textInputProps}
 				error={error ?? undefined}
-				id={controlId}
-				placeholder={emptyHint}
-				onBlur={commitText}
 				onChange={event => {
 					setDraft(event.target.value);
 					setError(null);
 				}}
-				onKeyDown={onTextKeyDown}
 				type="number"
-				value={draft ?? baseDraft}
 			/>
 		);
 	} else {
 		const masked = entry.secret === true && !revealed;
-		// Enumerable string settings get dropdowns (never hand-typed); then
-		// model/provider references get searchable dropdowns; secrets stay text.
 		const refKind = entry.secret === true ? null : settingRefKind(entry.path);
 		if (entry.secret !== true && entry.path === "shellPath") {
 			control = (
@@ -566,12 +544,8 @@ function SchemaSettingRow({
 		} else {
 			control = (
 				<Input
-					disabled={saving}
-					id={controlId}
-					onBlur={commitText}
+					{...textInputProps}
 					onChange={event => setDraft(event.target.value)}
-					onKeyDown={onTextKeyDown}
-					placeholder={emptyHint}
 					trailing={
 						entry.secret === true ? (
 							<IconButton
@@ -583,7 +557,6 @@ function SchemaSettingRow({
 						) : undefined
 					}
 					type={masked ? "password" : "text"}
-					value={draft ?? baseDraft}
 				/>
 			);
 		}

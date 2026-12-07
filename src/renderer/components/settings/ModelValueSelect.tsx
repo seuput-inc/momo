@@ -1,25 +1,3 @@
-/**
- * Searchable settings dropdown: values that reference a model or a provider,
- * and caller-owned value lists (shell paths, plugin enums).
- *
- * Two sources of options:
- * - Fetched (`kind`, no `groups`): string-typed settings such as
- *   mnemopi.llmModel. Options are fetched (forced) on every open through the
- *   model store, so credential and models.yml changes never leave a
- *   process-lifetime cache. Custom values stay allowed: the current value is
- *   pinned when it is not in the fetched list, and the search text can be
- *   committed verbatim.
- * - Static `groups`: a caller-owned candidate pool (model roles, shells),
- *   grouped under headings when labelled. No fetch; free-text entry only with
- *   `allowCustom`. A saved value outside the pool is still pinned so it stays
- *   visible and clearable.
- *
- * Models are grouped under their provider's name (`groupModelsByProvider`, as every model list) and show their
- * provider's mark and compact name (`compactModelLabels`); the full name and `provider/id` are the row's tooltip and
- * still match a search.
- * Commits go through the caller (`""` clears).
- */
-
 import { Check, ChevronDown, RefreshCw, Search, TriangleAlert } from "lucide-react";
 import { type KeyboardEvent, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -42,12 +20,6 @@ import {
 
 export type SettingRefKind = "model" | "provider";
 
-/**
- * Classify a setting path as a model/provider reference. Conservative by
- * design: only the last path segment is inspected, so `model.loopGuard.*`
- * (a namespace, and boolean/number-typed anyway) or `stt.language` never
- * match. Callers apply this to string-typed, non-secret entries only.
- */
 export function settingRefKind(path: string): SettingRefKind | null {
 	const segment = path.slice(path.lastIndexOf(".") + 1);
 	if (/model$/i.test(segment)) return "model";
@@ -56,22 +28,15 @@ export function settingRefKind(path: string): SettingRefKind | null {
 }
 
 export interface ModelValueOption {
-	/** Committed value (`provider/id` for models, provider id for providers). */
 	value: string;
-	/** Display name; the value itself is shown when absent. */
 	label?: string;
-	/** Muted tail telling this model from another with the same label (`CompactModelLabel.suffix`). */
 	suffix?: string;
-	/** A model's provider: its mark leads the row. */
 	provider?: string;
-	/** A model's full name: tooltip with the value, and a search match. */
 	fullName?: string;
-	/** Secondary text (a provider's name). */
 	detail?: string;
 	disabled?: boolean;
 }
 
-/** A model as a row: compact label from `labels` (computed over the whole list, so collisions get a suffix). */
 export function modelValueOption(model: ModelRef, labels: ReadonlyMap<string, CompactModelLabel>): ModelValueOption {
 	const value = `${model.provider}/${model.id}`;
 	const { name, suffix } = labels.get(value) ?? compactModelLabel(model);
@@ -89,10 +54,6 @@ export interface ModelValueGroup {
 	options: readonly ModelValueOption[];
 }
 
-/**
- * Models as option groups, one per provider (`groupModelsByProvider`); a model listed twice is kept once. `labels`
- * defaults to these models' own; a caller naming the same models elsewhere passes the labels it uses there.
- */
 export function modelValueGroups(
 	models: readonly ModelRef[],
 	providers: readonly { id: string; name: string }[],
@@ -114,11 +75,6 @@ export function modelValueGroups(
 
 type FetchState = "idle" | "loading" | "error" | "ready";
 
-/** Both readers force a catalog refresh: a non-forced read is answered by a
- * still-fresh cache row, which is exactly the stale provider/model list this
- * dropdown exists to avoid. They read through the model store so the committed
- * catalog and these options can never disagree. The provider read carries the
- * models too, and the providers' names head the model groups. */
 async function modelOptions(read: () => Promise<ProvidersResult>): Promise<ModelValueGroup[]> {
 	const { models, providers } = await read();
 	return modelValueGroups(models, providers);
@@ -126,30 +82,16 @@ async function modelOptions(read: () => Promise<ProvidersResult>): Promise<Model
 
 async function providerOptions(read: () => Promise<ProvidersResult>): Promise<ModelValueGroup[]> {
 	const { providers } = await read();
-	return [
-		{
-			label: "",
-			options: providers.map(provider => ({
-				value: provider.id,
-				detail: provider.name,
-				disabled: provider.disabled,
-			})),
-		},
-	];
+	return [{ label: "", options: providers.map(p => ({ value: p.id, detail: p.name, disabled: p.disabled })) }];
 }
 
-function matches(option: ModelValueOption, needle: string): boolean {
-	return [option.value, option.label, option.fullName, option.detail].some(text =>
+const matches = (option: ModelValueOption, needle: string) =>
+	[option.value, option.label, option.fullName, option.detail].some(text =>
 		(text ?? "").toLowerCase().includes(needle),
 	);
-}
+const optionTitle = (option: ModelValueOption) =>
+	option.fullName === undefined ? undefined : `${option.fullName} · ${option.value}`;
 
-/** A model row's tooltip: what the compact label leaves out. */
-function optionTitle(option: ModelValueOption): string | undefined {
-	return option.fullName === undefined ? undefined : `${option.fullName} · ${option.value}`;
-}
-
-/** Mark, compact name and suffix of a model option; the name alone (mono when it is the raw value) otherwise. */
 function OptionLabel({ option }: { option: ModelValueOption }) {
 	return (
 		<>
@@ -171,7 +113,6 @@ function OptionLabel({ option }: { option: ModelValueOption }) {
 const PANEL_WIDTH = 320;
 const PANEL_MAX_HEIGHT = 288;
 
-/** Panel position for a trigger rect: right-aligned to it, below unless only above has room. */
 function panelPlacement(rect: DOMRect): { top: number; left: number } {
 	const openUp = window.innerHeight - rect.bottom < PANEL_MAX_HEIGHT + 16 && rect.top > PANEL_MAX_HEIGHT + 16;
 	return {
@@ -182,53 +123,30 @@ function panelPlacement(rect: DOMRect): { top: number; left: number } {
 
 const ROW_CLASS =
 	"gap-2 rounded-(--sc-radius-sm) px-2 text-sc-md text-(--sc-text) transition-colors duration-(--sc-duration-instant) focus-visible:bg-(--sc-hover) disabled:cursor-not-allowed";
-
 const GROUP_LABEL_CLASS =
 	"px-2 pt-2 pb-0.5 text-sc-2xs font-semibold tracking-wide text-(--sc-text-muted) uppercase first:pt-1";
 
 interface ModelValueSelectBaseProps {
-	/** Current committed value; "" means unset. */
 	value: string;
 	disabled?: boolean;
-	/** Commit a new value via the caller's flow ("" clears). */
 	onCommit: (value: string) => void;
-	/** Trigger text shown while value is "" (defaults to the unset label). */
 	placeholder?: string;
-	/** Plural noun for the search and empty-state copy (defaults to the kind's noun). */
 	noun?: string;
-	/** Accessible name of the trigger when no visible label names it. */
 	ariaLabel?: string;
-	/** Context appended to the trigger's visible value in its accessible name. */
 	labelSuffix?: string;
-	/** id of the trigger, so a field's `<label htmlFor>` names and focuses it. */
 	id?: string;
-	/** Trigger tooltip (e.g. why it is disabled). */
 	title?: string;
-	/** Label of the row that commits "" (defaults to "Clear (use default)"). */
 	clearLabel?: string;
-	/** Offer the row that commits "" while a value is set (default true). */
 	clearable?: boolean;
-	/**
-	 * Chip-sized trigger with no field frame, for a toolbar or a dialog footer. Its list renders on `document.body`:
-	 * a dialog's panel (`overflow-hidden`, its entry animation's transform) would clip and misplace it.
-	 */
 	compact?: boolean;
-	/** A warning about the value (a remembered pick that is gone): a mark on the trigger, a line above the list. */
 	notice?: string;
-	/** A new bot reads the chosen computer's chat roles and their candidates. Null names this computer. */
 	device?: string | null;
 }
 
 type ModelValueSelectProps = ModelValueSelectBaseProps &
 	(
 		| { kind: SettingRefKind; groups?: undefined; allowCustom?: undefined }
-		| {
-				kind?: SettingRefKind;
-				/** Caller-owned grouped options; replaces the catalog fetch. */
-				groups: readonly ModelValueGroup[];
-				/** Let the search text be committed verbatim (fetched mode always does). */
-				allowCustom?: boolean;
-		  }
+		| { kind?: SettingRefKind; groups: readonly ModelValueGroup[]; allowCustom?: boolean }
 	);
 
 export function ModelValueSelect({

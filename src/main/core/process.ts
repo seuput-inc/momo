@@ -21,7 +21,7 @@ import { randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { connect, type Socket } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, isAbsolute, join, relative } from "node:path";
 import { Worker } from "node:worker_threads";
 import { redactDiagnosticsText } from "../../../resources/gui-bridge/redactor";
 import { withoutControlEnv } from "../control-socket/env";
@@ -680,7 +680,7 @@ export class CoreProcess {
 		const hub = place("hub");
 		const clients = place("clients");
 		const env = {
-			...withoutControlEnv(process.env),
+			...coreEnvironment(),
 			MOMO_HUB: hub.address,
 			MOMO_HUB_TOKEN: hub.token,
 			MOMO_CLIENTS: clients.address,
@@ -823,6 +823,23 @@ export class CoreProcess {
 			if (empty) this.#stopping.delete(core);
 		});
 	}
+}
+
+/** The core's OS profile fallbacks must be private even before main has a userDataDir to name. */
+function coreEnvironment(): NodeJS.ProcessEnv {
+	const env = withoutControlEnv(process.env);
+	const home = env.VITEST && env.MOMO_TEST_CORE_HOME;
+	if (home) {
+		for (const name of ["HOME", "USERPROFILE", "XDG_DATA_HOME", "APPDATA", "LOCALAPPDATA"]) {
+			const key =
+				process.platform === "win32" ? (Object.keys(env).find(k => k.toUpperCase() === name) ?? name) : name;
+			// Keep a fixture home the test put inside the run's temp folder (e.g. schedule-runtime.test.ts).
+			const dir = env[key];
+			const fromRun = dir && isAbsolute(dir) ? relative(dirname(home), dir) : undefined;
+			if (fromRun === undefined || fromRun.startsWith("..") || isAbsolute(fromRun)) env[key] = home;
+		}
+	}
+	return env;
 }
 
 /**

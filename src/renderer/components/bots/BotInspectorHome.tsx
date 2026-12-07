@@ -736,7 +736,19 @@ function Identity({ bot, sheet }: { bot: Bot; sheet: boolean }) {
 	);
 }
 
-export function BotInspectorHome({ bot, sheet = false }: { bot: Bot; sheet?: boolean }) {
+export function BotInspectorHome({
+	bot,
+	sheet = false,
+	sheetHead,
+	sheetWork,
+}: {
+	bot: Bot;
+	sheet?: boolean;
+	/** The phone sheet's first line over the sections (the usage meters); an opened item's page draws none. */
+	sheetHead?: ReactNode;
+	/** The phone sheet's own rows of the chat's work (the board's zones), under Workers and over the folded lines. */
+	sheetWork?: ReactNode;
+}) {
 	const t = useT();
 	const state = useBotsStore(s => s.state);
 	const owner = panelItemsOwner(bot);
@@ -879,6 +891,7 @@ export function BotInspectorHome({ bot, sheet = false }: { bot: Bot; sheet?: boo
 			data-inspector-bot={bot.id}
 			data-inspector-sheet={sheet || undefined}
 		>
+			{sheetHead}
 			{needs.length > 0 && (
 				<PanelSection figure={needs.length} label={t("bots.needs.title")} name="needs">
 					<ul className="flex flex-col gap-3.5" data-inspector-needs>
@@ -889,6 +902,7 @@ export function BotInspectorHome({ bot, sheet = false }: { bot: Bot; sheet?: boo
 				</PanelSection>
 			)}
 			<Workers bot={bot} />
+			{sheetWork}
 			{sheet && hasRows ? (
 				<SheetFold
 					icon={<ListTodo aria-hidden />}
