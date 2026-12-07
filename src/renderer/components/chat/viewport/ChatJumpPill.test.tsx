@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentMessage } from "../../../../shared/rpc-types";
 import { I18nProvider } from "../../../lib/i18n";
+import { readStyles } from "../../../styles/stylesheet-test-source";
 import type { Row } from "../chat-stream-utils";
 import { ChatJumpPill } from "./ChatJumpPill";
 import { countUnseenRowsSince } from "./new-rows";
@@ -68,6 +69,18 @@ describe("ChatJumpPill", () => {
 
 		await act(async () => btn.dispatchEvent(new Event("click", { bubbles: true })));
 		expect(onClick).toHaveBeenCalledTimes(1);
+	});
+
+	it("paints an opaque popover surface without translucent glass so underlying text never bleeds through (#108)", async () => {
+		const btn = await renderPill({ pinned: false, unreadCount: 0 });
+		expect(btn.className).not.toContain("omp-floating");
+		expect(btn.className).toContain("bg-(--sc-surface-popover)");
+		expect(btn.className).toContain("border-(--sc-line-strong)");
+		const stylesheet = readStyles("components");
+		const start = stylesheet.indexOf("\n[data-jump-to-latest] {");
+		const block = start < 0 ? "" : stylesheet.slice(start, stylesheet.indexOf("}", start));
+		expect(block).toContain("background: var(--sc-surface-popover)");
+		expect(block).toContain("box-shadow: var(--sc-shadow-sm), var(--sc-shadow-md)");
 	});
 });
 

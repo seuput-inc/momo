@@ -6,7 +6,15 @@
  */
 import { connect } from "node:net";
 import type { Duplex } from "node:stream";
+import { core } from "../core/process";
 import { encodeFrame, FrameReader } from "./wire";
+
+/** Sample at the write, after the handler settled, on both success and failure. The page never sees this stamp. */
+function pageAnswer(method: string, body: unknown): unknown {
+	if (method !== "ipc.invoke" || body === null || typeof body !== "object") return body;
+	const after = core().pageFence;
+	return after ? { ...body, after } : body;
+}
 
 /** An error answer (or a connection that ended) as a request sees it: `code` is the protocol's. */
 export class HostError extends Error {
@@ -245,7 +253,11 @@ export class ShellClient {
 	#serve(id: number, method: string, params: unknown, bin: Buffer | undefined): void {
 		const handler = this.#handlers.get(method);
 		if (!handler) {
-			this.#write({ id, ok: false, error: { code: "unsupported", message: `no handler for ${method}` } });
+			this.#write({
+				id,
+				ok: false,
+				error: pageAnswer(method, { code: "unsupported", message: `no handler for ${method}` }),
+			});
 			return;
 		}
 		const controller = new AbortController();
@@ -253,12 +265,15 @@ export class ShellClient {
 		void (async () => {
 			try {
 				const value = await handler((params ?? null) as never, { requestId: id, bin, signal: controller.signal });
-				if (value instanceof Answered) this.#write({ id, ok: true, result: value.result ?? null }, value.bin);
-				else this.#write({ id, ok: true, result: value ?? null });
+				const result = value instanceof Answered ? value.result : value;
+				this.#write(
+					{ id, ok: true, result: pageAnswer(method, result ?? null) },
+					value instanceof Answered ? value.bin : undefined,
+				);
 			} catch (error) {
 				const code = error instanceof HostError ? error.code : "failed";
 				const message = error instanceof Error ? error.message : String(error);
-				this.#write({ id, ok: false, error: { code, message } });
+				this.#write({ id, ok: false, error: pageAnswer(method, { code, message }) });
 			} finally {
 				this.#running.delete(id);
 			}

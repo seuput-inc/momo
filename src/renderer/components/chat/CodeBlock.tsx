@@ -216,8 +216,10 @@ export function CodeBlock({
 	// the line numbers start as close, so each stays on its line.
 	const replyHead = chrome === "reply" && hasHeader && !headerActions;
 	const vertical = replyHead ? "pt-0.5 pb-3" : "py-3";
+	// The side margin is a variable so a diff fence's line bands can reach through it to the box's edges (components.css).
 	const preClass = cx(
-		replyHead ? "px-3.5" : "px-3",
+		replyHead ? "[--sc-code-pad-x:0.875rem]" : "[--sc-code-pad-x:0.75rem]",
+		"px-(--sc-code-pad-x)",
 		vertical,
 		"font-mono",
 		codeType,

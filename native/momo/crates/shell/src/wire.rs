@@ -32,10 +32,28 @@ pub enum Incoming {
     Skipped(String),
 }
 
+/// A desktop invoke may settle once the shell admitted this push or finished reading this core's stdout.
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub struct AfterPush {
+    pub generation: u64,
+    pub pushed: u64,
+}
+
+impl AfterPush {
+    pub fn read(value: &Value) -> Option<Self> {
+        Some(Self {
+            generation: value["generation"].as_u64()?,
+            pushed: value["pushed"].as_u64()?,
+        })
+    }
+}
+
 #[derive(Debug, PartialEq, Clone)]
 pub struct WireError {
     pub code: String,
     pub message: String,
+    /// Desktop push the shell must admit before rejecting an ipc.invoke.
+    pub after: Option<AfterPush>,
 }
 
 impl WireError {
@@ -43,6 +61,7 @@ impl WireError {
         Self {
             code: code.to_string(),
             message: message.into(),
+            after: None,
         }
     }
 }
@@ -106,6 +125,7 @@ fn classify(mut head: Map<String, Value>, bin: Option<Vec<u8>>) -> Incoming {
         } else {
             let error = head.remove("error").unwrap_or(Value::Null);
             Err(WireError {
+                after: AfterPush::read(&error["after"]),
                 code: error
                     .get("code")
                     .and_then(Value::as_str)

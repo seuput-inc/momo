@@ -267,13 +267,14 @@ describe("start", () => {
 		});
 	});
 
-	it("is not a run when the goal cannot be created: disarmed, no run", async () => {
+	it("is not a run when the goal cannot be created: disarmed, tab released, worktree and branch rolled back", async () => {
 		world.failGoalCreate = true;
-		const { response, sidecar } = await start();
+		const { response } = await start();
 		expect(errorOf(response)).toMatch(/goal refused/);
 		expect(world.bridgeCalls("ap-1", AUTOPILOT_BRIDGE_METHODS.disarm)).toHaveLength(1);
-		const status = await autopilot.status(sidecar as unknown as SidecarLike, "ap-1");
-		expect(status.state).toBe("ended");
+		expect(world.released).toContain("ap-1");
+		expect(gitSync(main, "branch", "--list", "autopilot/*")).toBe("");
+		expect(gitSync(main, "worktree", "list", "--porcelain")).not.toContain("wt-");
 	});
 
 	it("answers get_autopilot on a tab that is no run with the sheet's facts", async () => {
