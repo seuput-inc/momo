@@ -406,12 +406,23 @@ describe("the phone composer", () => {
 		expect(rule('html[data-shell="phone"] :is(.omp-composer-add, .omp-composer-mic, .omp-composer-action)')).toMatch(
 			/width:\s*44px;\s*height:\s*44px/,
 		);
-		// The context ring and the Run chip's glyph are 44 px squares at least, not only 44 tall.
+		// The context ring, the Run chip's glyph and the Workflow button are 44 px squares at least, not only 44 tall:
+		// at its desktop 32 px the Workflow button was the one short square in the row (#114).
 		expect(
 			rule(
-				'html[data-shell="phone"] .omp-composer-toolbar :is(.omp-context-usage-trigger, [data-run-settings-trigger])',
+				'html[data-shell="phone"] .omp-composer-toolbar :is(.omp-context-usage-trigger, [data-run-settings-trigger], [data-orchestration-trigger])',
 			),
 		).toMatch(/min-width:\s*44px;\s*height:\s*44px/);
+		expect(read("../components/layout/composer/ComposerToolbar.tsx")).toContain("data-orchestration-trigger");
+		// mobile.css's 32 px icon-button floor ties with the rule above and loads later, so the Workflow button needs
+		// the heavier selector to reach its 44 px.
+		expect(
+			rule('html[data-shell="phone"] .omp-composer-toolbar [data-orchestration-trigger][data-icon-button]'),
+		).toMatch(/min-inline-size:\s*44px/);
+		// The Run chip's glyph draws at the 16 px of the glyphs beside it, not its desktop 14 px (#114).
+		expect(rule('html[data-shell="phone"] .omp-composer-toolbar [data-run-settings-trigger] > svg')).toMatch(
+			/width:\s*var\(--sc-icon-md\);\s*height:\s*var\(--sc-icon-md\)/,
+		);
 		expect(rule('html[data-shell="phone"] .omp-composer-toolbar')).toMatch(/min-height:\s*44px/);
 		expect(read("../components/layout/composer/ComposerToolbar.tsx")).toContain('className="omp-composer-add"');
 		const gap = rule(

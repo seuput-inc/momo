@@ -1,6 +1,8 @@
 import type { AgentReviewResult } from "../../shared/agent-control";
 import type { Bot, Item } from "../../shared/bots";
 
+import type { ItemsV2Reply } from "../../shared/items-v2";
+
 export const quietScenario = typeof location !== "undefined" ? new URLSearchParams(location.search).get("quiet") : null;
 
 export function quietBots(home: string, dockWorkers = false): Bot[] {
@@ -169,6 +171,27 @@ export function quietReview(): AgentReviewResult {
 			"live-42": { model: "openai/gpt-5.4", cost: 0 },
 			"live-46": { model: "anthropic/claude-sonnet-5-5", cost: 0 },
 		},
+	};
+}
+
+/**
+ * `?quiet=bot-items`: what the bot's host reads of its two workers at work (#109, `itemsLive`): a Claude Code worker in
+ * a shell call and a Codex worker editing a file, each with its model and its turn's clock.
+ */
+export function quietLive(): ItemsV2Reply<{ protocol: 2; action: "itemsLive"; bot: string }> {
+	if (quietScenario !== "bot-items") return { protocol: 2, live: [] };
+	return {
+		protocol: 2,
+		live: [
+			{
+				item: "sorted-42",
+				tool: "Bash",
+				detail: "cargo test -p momo-core",
+				model: "anthropic/claude-opus-5-5",
+				elapsed: 194_000,
+			},
+			{ item: "sorted-46", tool: "Edit", detail: "BotInspectorHome.tsx", model: "openai/gpt-5.4", elapsed: 47_000 },
+		],
 	};
 }
 
