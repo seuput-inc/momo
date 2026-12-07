@@ -40,7 +40,11 @@ import {
 } from "../../resources/gui-bridge/modes/next-prompt-contracts";
 import { USER_PROFILE_PREF } from "../../resources/gui-bridge/modes/user-profile-contracts";
 import { MOMO_ROLES_FILE } from "../../resources/gui-bridge/momo-role-contracts";
-import { ACCOUNT_ROTATION_LEDGER_FILE, ACCOUNT_ROTATION_PREF } from "../shared/account-rotation";
+import {
+	ACCOUNT_ROTATION_LEDGER_FILE,
+	ACCOUNT_ROTATION_PREF,
+	parseAccountRotationPref,
+} from "../shared/account-rotation";
 import { accountDisplayIdentity } from "../shared/accounts";
 import { DEFAULT_AGENT_BACKEND_PREF, parseIpcAgentBackendId } from "../shared/agent-backend-channels";
 import {
@@ -1224,6 +1228,7 @@ const appStartup = app.whenReady().then(async () => {
 			void accountsBridge.syncOmpModels(core(), models, accountId);
 		}
 	});
+	accountsBridge.setRotationMode(parseAccountRotationPref(prefsStore().get(ACCOUNT_ROTATION_PREF)));
 	await accountsBridge.connect(core(), {
 		userDataDir: app.getPath("userData"),
 		markInitialized: () => {
@@ -1231,6 +1236,13 @@ const appStartup = app.whenReady().then(async () => {
 				prefsStore().set(ACCOUNTS_INITIALIZED_PREF, true);
 			}
 		},
+	});
+	accountsBridge.setOnRotationStrategyChanged(mode => {
+		if (parseAccountRotationPref(prefsStore().get(ACCOUNT_ROTATION_PREF)) !== mode) {
+			prefsStore().set(ACCOUNT_ROTATION_PREF, mode);
+		}
+		for (const tab of sidecarPool.allSidecars()) if (!tab.device) tab.syncAccountRotation();
+		devices.hostAccountRotationChanged();
 	});
 	// What picks a new tab's backend: the factory's, and the control tools' pre-flight check of a worker's backend.
 	const backendSelection = {
@@ -1592,6 +1604,24 @@ const appStartup = app.whenReady().then(async () => {
 			prefs: { get: key => prefsStore().get(key), set: (key, value) => prefsStore().set(key, value) },
 			tabs: () => sidecarPool.allSidecars(),
 			hostedTabsChanged: () => devices.hostAccountRotationChanged(),
+			onModeChange: mode => {
+				accountsBridge.setRotationMode(mode);
+				const current = accountsBridge.getOrchestration();
+				if (current.config.rotationStrategy !== mode) {
+					void core()
+						.call("ipc.handle", {
+							channel: "orchestration:update",
+							args: [
+								{
+									config: { ...current.config, rotateOnUsageLimit: true, rotationStrategy: mode },
+									expectedRevision: current.revision,
+								},
+							],
+							userData: app.getPath("userData"),
+						})
+						.catch(() => undefined);
+				}
+			},
 			evenSupported: async () => {
 				const omp = await systemOmp();
 				return omp.ok ? bridgeHealth.supports(omp.runtime.version, "accountRotation") : null;

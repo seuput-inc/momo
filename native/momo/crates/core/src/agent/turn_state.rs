@@ -474,6 +474,11 @@ impl TurnObserver {
 /// wait (`resume::retry_after_ms`).
 pub const RESETS_AT_TAG: &str = "resets-at-ms";
 
+/// Extracts the provider reset timestamp (Unix ms) tagged with [`RESETS_AT_TAG`] in `message`.
+pub(crate) fn resets_at_ms(message: &str) -> Option<u64> {
+    tagged_number(message, RESETS_AT_TAG)
+}
+
 /// The number after `tag` and a `:` or `=` in `message`.
 fn tagged_number(message: &str, tag: &str) -> Option<u64> {
     let rest = &message[message.find(tag)? + tag.len()..];
@@ -494,6 +499,9 @@ fn is_informational(code: &str) -> bool {
 fn is_rate_limit(code: &str, message: &str) -> bool {
     let code = code.to_ascii_lowercase();
     code == "account_quota_exhausted"
+        || code == "resource_exhausted"
+        || code == "quota_exhausted"
+        || code == "insufficient_quota"
         || code.contains("rate_limit")
         || code.contains("ratelimit")
         || code.contains("usage_limit")

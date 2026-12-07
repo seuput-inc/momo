@@ -16,14 +16,14 @@
 //! agy runs as a managed process tree (`spawn_managed_child`): stdout is read up to [`OUTPUT_CAP`] and drained past it,
 //! stderr keeps a bounded tail, and on the deadline the whole tree (a Windows command wrapper's children too) is ended.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 
 use serde_json::Value;
 use tokio::io::AsyncReadExt as _;
 
-use super::{Hold, Outcome, Target, reset_ms};
+use super::{Hold, Outcome, Target, oauth, reset_ms};
 use crate::accounts::AccountRegistry;
 use crate::agent::backends::detect::{
     CliCommandSpec, build_tokio_command, detect_cli, finish_cli_child, spawn_bounded_stderr,
@@ -53,20 +53,6 @@ const WEEK_MS: u64 = 7 * 24 * HOUR_MS;
 /// agy binaries (by path) that answered `/usage` with a model turn: never asked again in this process.
 static UNSUPPORTED: LazyLock<Mutex<HashSet<PathBuf>>> =
     LazyLock::new(|| Mutex::new(HashSet::new()));
-/// Per-account async lock serializing `agy usage` reads so concurrent reads never race on the
-/// same account's materialized token file or OAuth refresh.
-static AGY_ACCOUNT_LOCKS: LazyLock<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
-
-fn account_lock(account_id: &str) -> Arc<tokio::sync::Mutex<()>> {
-    let mut map = AGY_ACCOUNT_LOCKS
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    Arc::clone(
-        map.entry(account_id.to_owned())
-            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
-    )
-}
 
 /// A pool's short name: "Gemini Models" → "Gemini", "Claude and GPT models" → "Claude/GPT".
 pub(crate) fn short_group(group: &str) -> String {
@@ -162,11 +148,7 @@ pub(crate) fn parse_envelope(value: &Value) -> Option<Vec<UsageWindow>> {
                 used: Some(used),
                 resets_at_ms: reset_ms(bucket.get("reset_time")),
                 duration_ms: length,
-                status: if used >= 1.0 {
-                    WindowStatus::Exhausted
-                } else {
-                    WindowStatus::Ok
-                },
+                status: WindowStatus::from_used(used),
                 group: Some(short.clone()),
             });
         }
@@ -546,7 +528,7 @@ pub(crate) async fn read_with(
     {
         return Outcome::failed("agy_update");
     }
-    let mutex = account_lock(&target.account_id);
+    let mutex = oauth::account_mutex("agy", &target.account_id);
     let _account_guard = mutex.lock().await;
 
     // Version and credential checks use the ordinary session environment. Disable agy's updater for this probe.

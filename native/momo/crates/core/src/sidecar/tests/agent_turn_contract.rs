@@ -278,6 +278,83 @@ async fn native_queue_is_shared_by_the_three_cli_backends_and_moves_only_the_sel
     }
 }
 
+/// The composer's ✎ and ↑ on a non-OMP tab's queue: an edit changes the queued text in place (attachments stay, a
+/// message left empty is refused), and a dequeue hands the newest queued message back unsent; omp's bridge does both
+/// for omp (`composer.dequeue`, `queue_commands.rs`).
+#[tokio::test]
+async fn a_non_omp_queue_edits_in_place_and_dequeues_the_newest_message() {
+    let (mut backend, log) = started_backend(CLAUDE);
+    prompt(&mut backend, &log, "first").await;
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let answer = |backend: &mut AgentBackend, seq, request: Value| {
+        backend
+            .dispatch_request(
+                &request,
+                "tab",
+                "/repo",
+                seq,
+                1,
+                1000,
+                tx.clone(),
+                &mut None,
+                true,
+            )
+            .map(|outcome| match outcome {
+                DispatchOutcome::Immediate(response) => response["data"].clone(),
+                _ => panic!("expected immediate response"),
+            })
+    };
+    answer(
+        &mut backend,
+        2,
+        json!({"type":"follow_up","message":"older"}),
+    )
+    .unwrap();
+    answer(
+        &mut backend,
+        3,
+        json!({"type":"follow_up","message":"newer"}),
+    )
+    .unwrap();
+    let rows = answer(&mut backend, 4, json!({"type":"get_queue"})).unwrap()["followUp"].clone();
+    backend.take_outbox();
+
+    let edited = answer(
+        &mut backend,
+        5,
+        json!({"type":"queue_edit","queueId":rows[0]["id"],"text":"older, edited"}),
+    )
+    .unwrap();
+    assert_eq!(edited, json!({"updated":true}));
+    let frame = backend.take_outbox().pop().expect("the edit is broadcast");
+    assert_eq!(frame["type"], "queue_update");
+    assert_eq!(frame["followUp"][0]["text"], "older, edited");
+    assert_eq!(frame["followUp"][0]["id"], rows[0]["id"], "edited in place");
+    let empty = answer(
+        &mut backend,
+        6,
+        json!({"type":"queue_edit","queueId":rows[0]["id"],"text":"  "}),
+    )
+    .expect_err("a text-only message left empty");
+    assert_eq!(empty.code, "queue_error");
+
+    let popped = answer(&mut backend, 7, json!({"type":"dequeue"})).unwrap();
+    assert_eq!(popped["text"], "newer");
+    assert_eq!(popped["mode"], "followUp");
+    let popped = answer(&mut backend, 8, json!({"type":"dequeue"})).unwrap();
+    assert_eq!(popped["text"], "older, edited");
+    assert_eq!(
+        answer(&mut backend, 9, json!({"type":"dequeue"})).unwrap(),
+        Value::Null
+    );
+    assert_eq!(
+        backend.queue_snapshot(),
+        json!({"steering":[],"followUp":[]})
+    );
+    // Nothing queued was sent meanwhile.
+    assert_eq!(log.lock().unwrap().as_slice(), ["send:first"]);
+}
+
 fn turn_started(turn_gen: u64) -> AgentEvent {
     AgentEvent::TurnStarted {
         turn_id: Some(format!("turn-{turn_gen}")),

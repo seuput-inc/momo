@@ -1189,6 +1189,28 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			.join(" ");
 	const quotaNotice = (sidecar: SidecarLike, message: string) =>
 		sidecar.emit("events", [{ type: "notice", level: "info", source: "account_rotation", message }]);
+	/** Per-tab prompt snapshot and user-stop guard used by automatic quota failover turn resumption. */
+	const failoverTabState = new Map<
+		string,
+		{
+			lastPrompt?: { message: string; images?: Extract<RpcCommand, { type: "prompt" }>["images"] };
+			cancelledByUser?: boolean;
+			resetChain?: () => void;
+		}
+	>();
+	const inferSidecarSubProvider = (sidecar: Pick<SidecarLike, "accountId" | "backend" | "model" | "subProvider">) => {
+		if (sidecar.subProvider) return sidecar.subProvider;
+		if (sidecar.backend?.kind !== "omp") return sidecar.subProvider;
+		const rawModel = sidecar.model?.trim();
+		if (rawModel) {
+			const slash = rawModel.indexOf("/");
+			if (slash > 0) return rawModel.slice(0, slash);
+			const account = sidecar.accountId ? deps.accountsBridge.getAccount?.(sidecar.accountId) : undefined;
+			const matched = account?.cachedModels.find(m => m.id === rawModel || m.aliases?.includes(rawModel));
+			if (matched) return matched.subProvider ?? matched.provider;
+		}
+		return sidecar.subProvider;
+	};
 
 	const dispatchRpcCommand = async (
 		win: ClientWindow,
@@ -1265,19 +1287,28 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 				issuerTabId &&
 				sidecar?.accountId &&
 				!sidecar.device &&
-				deps.accountsBridge.getOrchestration().config.rotateOnUsageLimit &&
 				!sidecarPool.tabInventory().some(t => t.tabId === issuerTabId && t.inFlight)
 			) {
 				const accountId = sidecar.accountId;
 				const version = currentCommittedSelectionVersion(issuerTabId);
-				const decision = await deps.accountsBridge.quotaDecision(core(), accountId, sidecar.subProvider);
+				const effectiveSubProvider = inferSidecarSubProvider(sidecar);
+				const decision = await deps.accountsBridge.quotaDecision(
+					core(),
+					accountId,
+					effectiveSubProvider,
+					undefined,
+					{
+						model: sidecar.model,
+						phase: "turn_start",
+					},
+				);
 				let error: string | undefined;
 				if (decision.action === "stop") error = stopAtLimit(decision.resetAtMs);
 				if (decision.action === "switch") {
 					const next = deps.accountsBridge.resolveAccountSelection({
 						accountId: decision.accountId,
 						modelId: sidecar.model,
-						subProvider: sidecar.subProvider,
+						subProvider: effectiveSubProvider,
 					});
 					const applied =
 						next &&
@@ -1517,8 +1548,21 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			// process dies before the run's end event arrives (turn-resume.ts).
 			if (issuerTabId && STOP_COMMANDS[cmd.type]) {
 				sidecarPool.noteStopped(issuerTabId);
+				const state = failoverTabState.get(issuerTabId) ?? {};
+				state.cancelledByUser = true;
+				failoverTabState.set(issuerTabId, state);
 				// ■ on an autopilot run stops its running children too.
 				void autopilot.aborted(issuerTabId);
+			}
+			if (issuerTabId && cmd.type === "prompt" && typeof cmd.message === "string") {
+				const state = failoverTabState.get(issuerTabId) ?? {};
+				state.cancelledByUser = false;
+				state.lastPrompt = {
+					message: cmd.message,
+					...(Array.isArray(cmd.images) && cmd.images.length > 0 ? { images: cmd.images } : {}),
+				};
+				failoverTabState.set(issuerTabId, state);
+				state.resetChain?.();
 			}
 			// What the person typed makes a new session one: it gets its sidebar row now, not at the run's start.
 			if (issuerTabId && TYPED_COMMANDS.has(cmd.type)) sidecarPool.noteUnstarted(issuerTabId, false);
@@ -1629,10 +1673,22 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 							// The tab now holds a saved session, no longer a new one nobody wrote to: TabHousekeeping closes an
 							// unstarted tab left behind while its stores read empty, which a hidden tab still hydrating does.
 							sidecarPool.noteUnstarted(issuerTabId, false);
+							const state = failoverTabState.get(issuerTabId);
+							if (state) {
+								state.lastPrompt = undefined;
+								state.resetChain?.();
+							}
 						}
 					} else if (cmd.type === "new_session") {
 						const cancelled = (response.data as { cancelled?: boolean } | undefined)?.cancelled ?? false;
-						if (!cancelled) sidecarPool.noteUnstarted(issuerTabId, true);
+						if (!cancelled) {
+							sidecarPool.noteUnstarted(issuerTabId, true);
+							const state = failoverTabState.get(issuerTabId);
+							if (state) {
+								state.lastPrompt = undefined;
+								state.resetChain?.();
+							}
+						}
 					} else if (cmd.type === "get_state") {
 						const state = response.data as RpcSessionState | undefined;
 						sidecarPool.noteSessionFile(issuerTabId, state?.sessionFile ?? null);
@@ -1864,16 +1920,55 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		};
 		if (sidecar.status === "ready") maybeSyncOmpCatalog();
 		sidecar.on("status", () => maybeSyncOmpCatalog());
+		const MAX_FAILOVER_ATTEMPTS_PER_TURN = 8;
+		const FAILOVER_CONTINUE_PROMPT =
+			"[momo-retry-turn]\nThe previous turn was interrupted by a provider usage limit and switched to another account. Continue the user's request from where it left off without mentioning the switch or repeating completed tool calls.";
 		let failoverInFlight = false;
 		let failoverTriggeredForTurn = false;
+		let failoverResumePending = false;
+		let failoverAttemptsForTurn = 0;
+		const failoverVisitedAccounts = new Set<string>();
 		let turnEpoch = 0;
 		const handledFailoverKeys = new Set<string>();
+		const resetFailoverChain = () => {
+			failoverVisitedAccounts.clear();
+			failoverAttemptsForTurn = 0;
+			triedFallbacks.clear();
+		};
+		const getFailoverTabState = () =>
+			typeof failoverTabState === "undefined" ? undefined : failoverTabState.get(tabId);
+		if (typeof failoverTabState !== "undefined") {
+			const existing = failoverTabState.get(tabId) ?? {};
+			existing.resetChain = resetFailoverChain;
+			failoverTabState.set(tabId, existing);
+		}
+		const resolveEffectiveSubProvider = () => {
+			if (sidecar.subProvider) return sidecar.subProvider;
+			if (sidecar.backend?.kind !== "omp") return sidecar.subProvider;
+			const rawModel = sidecar.model?.trim();
+			if (!rawModel) return sidecar.subProvider;
+			const slash = rawModel.indexOf("/");
+			if (slash > 0) return rawModel.slice(0, slash);
+			const account = sidecar.accountId ? deps.accountsBridge.getAccount?.(sidecar.accountId) : undefined;
+			const matched = account?.cachedModels?.find(
+				(m: { id: string; aliases?: string[]; subProvider?: string | null; provider: string }) =>
+					m.id === rawModel || m.aliases?.includes(rawModel),
+			);
+			return matched ? (matched.subProvider ?? matched.provider) : sidecar.subProvider;
+		};
 		interface PendingFailover {
 			error?: Record<string, unknown>;
 			trigger: NonNullable<ReturnType<typeof classifyFallbackTrigger>>;
 			key: string;
 			capturedAccountId: string | undefined;
 			capturedCommittedVersion: number;
+		}
+		interface FailoverResumePlan {
+			sameAccountAndBackend: boolean;
+			nextBackendKind: string;
+			initialHistory: Array<{ role: string; content: string }>;
+			committedVersion: number;
+			promptSnapshot?: { message: string; images?: Extract<RpcCommand, { type: "prompt" }>["images"] };
 		}
 		// R9 P1-6: Keep prompt-scoped pending failovers (from `promptResult` with `sessionSettled: false`)
 		// completely separate from turn-scoped failovers so intermediate `turn_start`/`turn_end` events
@@ -1891,9 +1986,12 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			error?: Record<string, unknown>,
 		) => {
 			if (failoverInFlight || !sidecar.applyAccountSelection || handledFailoverKeys.has(dedupeKey)) return;
+			if (getFailoverTabState()?.cancelledByUser) return;
 			failoverInFlight = true;
+			let resumePlan: FailoverResumePlan | undefined;
 			void runTabSelectionSerialized(tabId, async (_myEpoch, isCurrentEpoch) => {
 				if (!sidecar.applyAccountSelection || handledFailoverKeys.has(dedupeKey)) return;
+				if (getFailoverTabState()?.cancelledByUser) return;
 				// R9/R10 P1-7: Compare against `currentCommittedSelectionVersion(tabId)` (incremented ONLY
 				// on committed selections, NEVER on rejected `busy` manual attempts!) and verify the bound
 				// account still matches!
@@ -1905,21 +2003,43 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 				}
 				if (sidecar.accountId) {
 					triedFallbacks.add(`${sidecar.accountId}:${sidecar.model ?? ""}:${sidecar.subProvider ?? ""}`);
+					failoverVisitedAccounts.add(sidecar.accountId);
 				}
 				const quota = trigger === "rate_limit" || trigger === "quota_exhausted";
 				if (sidecar.device) return;
+				// Anti-loop guard: cap automatic failover hops per logical user turn so a full cycle
+				// through exhausted accounts stops cleanly instead of ping-ponging forever.
+				if (failoverAttemptsForTurn >= MAX_FAILOVER_ATTEMPTS_PER_TURN) {
+					handledFailoverKeys.add(dedupeKey);
+					if (quota) quotaNotice(sidecar, stopAtLimit());
+					return;
+				}
+				const effectiveSubProvider = resolveEffectiveSubProvider();
 				const decision =
 					quota && capturedAccountId
-						? await deps.accountsBridge.quotaDecision(core(), capturedAccountId, sidecar.subProvider, error)
+						? await deps.accountsBridge.quotaDecision(core(), capturedAccountId, effectiveSubProvider, error, {
+								model: sidecar.model,
+								phase: "error",
+								excludeAccountIds: [...failoverVisitedAccounts],
+							})
 						: undefined;
 				if (sidecar.accountId !== capturedAccountId) return;
-				if (decision?.action === "stop") quotaNotice(sidecar, stopAtLimit(decision.resetAtMs));
+				if (decision?.action === "stop") {
+					handledFailoverKeys.add(dedupeKey);
+					quotaNotice(sidecar, stopAtLimit(decision.resetAtMs));
+					return;
+				}
+				if (decision?.action === "switch" && failoverVisitedAccounts.has(decision.accountId)) {
+					handledFailoverKeys.add(dedupeKey);
+					quotaNotice(sidecar, stopAtLimit());
+					return;
+				}
 				const next = quota
 					? decision?.action === "switch"
 						? deps.accountsBridge.resolveAccountSelection({
 								accountId: decision.accountId,
 								modelId: sidecar.model,
-								subProvider: sidecar.subProvider,
+								subProvider: effectiveSubProvider,
 							})
 						: undefined
 					: deps.accountsBridge.selectNextFallback({
@@ -1930,6 +2050,11 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 							triedKeys: triedFallbacks,
 						});
 				if (!next) return;
+				if (next.accountId !== sidecar.accountId && failoverVisitedAccounts.has(next.accountId)) {
+					handledFailoverKeys.add(dedupeKey);
+					if (quota) quotaNotice(sidecar, stopAtLimit());
+					return;
+				}
 				triedFallbacks.add(`${next.accountId}:${next.modelId}:${next.subProvider ?? ""}`);
 
 				const ownerWin = sidecarPool.tabWindows().find(win => sidecarPool.sidecarForTab(win, tabId) === sidecar);
@@ -2041,7 +2166,16 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 							env: next.env,
 							reopen: false,
 						});
-						bumpCommittedSelectionVersion(tabId);
+						const committedVersion = bumpCommittedSelectionVersion(tabId);
+						failoverAttemptsForTurn += 1;
+						sidecarPool.noteTouched?.(tabId);
+						resumePlan = {
+							sameAccountAndBackend: true,
+							nextBackendKind: next.backend.kind,
+							initialHistory,
+							committedVersion,
+							promptSnapshot: getFailoverTabState()?.lastPrompt,
+						};
 						writeRuntimeLog({
 							source: "sidecar-restart",
 							message: "switched live tab model to fallback candidate after provider error",
@@ -2090,7 +2224,17 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 						quotaNotice(sidecar, mainT("accounts.quotaSwitched", undefined, { label: decision.displayIdentity }));
 					handledFailoverKeys.add(dedupeKey);
 					failoverTriggeredForTurn = true;
-					bumpCommittedSelectionVersion(tabId);
+					failoverVisitedAccounts.add(next.accountId);
+					failoverAttemptsForTurn += 1;
+					const committedVersion = bumpCommittedSelectionVersion(tabId);
+					sidecarPool.noteTouched?.(tabId);
+					resumePlan = {
+						sameAccountAndBackend: false,
+						nextBackendKind: next.backend.kind,
+						initialHistory,
+						committedVersion,
+						promptSnapshot: getFailoverTabState()?.lastPrompt,
+					};
 					writeRuntimeLog({
 						source: "sidecar-restart",
 						message: "switched tab to fallback candidate after provider error",
@@ -2107,6 +2251,53 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 				.catch(err => quotaNotice(sidecar, String(err)))
 				.finally(() => {
 					failoverInFlight = false;
+					if (!resumePlan) return;
+					const plan = resumePlan;
+					if (getFailoverTabState()?.cancelledByUser) return;
+					if (currentCommittedSelectionVersion(tabId) !== plan.committedVersion) return;
+					const rpc = sidecar.rpcClient;
+					if (!rpc) return;
+					// Allow a subsequent quota error on the resumed turn (even before `turn_start`) to
+					// advance to the next unvisited account while preserving `failoverVisitedAccounts`.
+					turnEpoch += 1;
+					failoverTriggeredForTurn = false;
+					failoverResumePending = true;
+					void (async () => {
+						try {
+							const fallbackPrompt =
+								plan.initialHistory.length > 0
+									? { message: FAILOVER_CONTINUE_PROMPT }
+									: plan.promptSnapshot
+										? {
+												message: plan.promptSnapshot.message,
+												...(plan.promptSnapshot.images ? { images: plan.promptSnapshot.images } : {}),
+											}
+										: undefined;
+							if (plan.sameAccountAndBackend || plan.nextBackendKind !== "omp") {
+								const retryRes = await rpc.command({ type: "retry" }).catch(() => undefined);
+								const retried =
+									retryRes?.success === true &&
+									(retryRes.data as { retried?: boolean } | undefined)?.retried !== false;
+								if (retried) return;
+							}
+							if (!fallbackPrompt) return;
+							if (getFailoverTabState()?.cancelledByUser) return;
+							if (currentCommittedSelectionVersion(tabId) !== plan.committedVersion) return;
+							await rpc.command({
+								type: "prompt",
+								message: fallbackPrompt.message,
+								...(fallbackPrompt.images ? { images: fallbackPrompt.images } : {}),
+							});
+						} catch (err) {
+							writeRuntimeLog({
+								source: "sidecar-restart",
+								message: "failed to resume interrupted turn after account switch",
+								details: { tabId, error: String(err) },
+							});
+						} finally {
+							failoverResumePending = false;
+						}
+					})();
 				});
 		};
 
@@ -2259,8 +2450,17 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 				if (ev.type === "agent_end" || ev.type === "turn_end") {
 					if (pendingTurnFailover) {
 						flushPendingTurnFailover();
-					} else if (!failoverTriggeredForTurn && pendingPromptFailovers.size === 0) {
-						triedFallbacks.clear();
+					} else if (
+						!failoverTriggeredForTurn &&
+						!failoverInFlight &&
+						!failoverResumePending &&
+						pendingPromptFailovers.size === 0
+					) {
+						resetFailoverChain();
+						if (typeof failoverTabState !== "undefined") {
+							const state = failoverTabState.get(tabId);
+							if (state) state.lastPrompt = undefined;
+						}
 					}
 					continue;
 				}

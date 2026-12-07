@@ -188,7 +188,8 @@ describe("AccountsSection", () => {
 		await mount(<AccountsSection device={device} />);
 		await act(async () => {});
 		expect(target.accounts.list).toHaveBeenCalled();
-		expect(container?.querySelector("#settings-auto-limit-rotation [role=switch]")).not.toBeNull();
+		expect(container?.querySelector("#settings-account-rotation [role=radiogroup]")).not.toBeNull();
+		expect(container?.querySelector("#settings-auto-limit-rotation")).toBeNull();
 		expect(localList).not.toHaveBeenCalled();
 		expect(container?.querySelector("[data-omp-providers-section] [data-providers-stub]")).not.toBeNull();
 		expect(container?.querySelectorAll('[id="settings-models-accounts"]').length).toBe(1);
@@ -257,7 +258,8 @@ describe("AccountsSection", () => {
 		await act(async () => {});
 		expect(probeHost).toHaveBeenCalledTimes(1);
 		expect(document.body.querySelector('[data-add-account-step="category"]')).not.toBeNull();
-		expect(container?.querySelector("#settings-auto-limit-rotation [role=switch]")).not.toBeNull();
+		expect(container?.querySelector("#settings-account-rotation [role=radiogroup]")).not.toBeNull();
+		expect(container?.querySelector("#settings-auto-limit-rotation")).toBeNull();
 		for (const kind of ["provider_cli", "direct_api", "omp"]) {
 			await act(async () => document.querySelector<HTMLButtonElement>(`[data-wizard-category="${kind}"]`)!.click());
 			const form = document.querySelector('[data-add-account-step="configure"]');
@@ -397,15 +399,19 @@ describe("AccountsSection", () => {
 		expect(limits?.length).toBe(1);
 		expect(container?.textContent).toContain(lang === "ko" ? "현재 탭에서 사용 중" : "Active in this tab");
 		expect(container?.textContent).toContain(lang === "ko" ? "한도 제한" : "Limited until");
-		const toggle = container?.querySelector<HTMLButtonElement>("#settings-auto-limit-rotation [role=switch]");
-		await act(async () => toggle?.click());
+		expect(container?.querySelector("#settings-auto-limit-rotation")).toBeNull();
+		const drainBtn = container?.querySelector<HTMLButtonElement>('[data-account-rotation-strategy="drain"]');
+		await act(async () => drainBtn?.click());
 		expect(updateRotation).toHaveBeenCalledWith(
-			expect.objectContaining({ config: expect.objectContaining({ rotateOnUsageLimit: true }) }),
+			expect.objectContaining({
+				config: expect.objectContaining({ rotateOnUsageLimit: true, rotationStrategy: "drain" }),
+			}),
 		);
 		expect(container?.textContent).toContain(
 			lang === "ko" ? "다음 계정: work@example.com" : "Next account: work@example.com",
 		);
-		expect(container?.textContent).toContain(lang === "ko" ? "자동 한도 순환" : "Auto limit rotation");
+		expect(container?.textContent).toContain(lang === "ko" ? "한도 순환" : "Quota rotation");
+		expect(container?.textContent).toContain(lang === "ko" ? "소진 순환" : "Drain rotation");
 		expect(limits?.[0]?.closest("[data-account-card]")?.getAttribute("data-account-card")).toBe("acct_1");
 		expect(limits?.[0]?.textContent).toContain(lang === "ko" ? "한도 도달" : "Fable limit reached");
 		expect(limits?.[0]?.textContent).toContain(lang === "ko" ? "후 초기화" : "resets in");

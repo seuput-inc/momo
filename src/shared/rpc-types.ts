@@ -425,6 +425,9 @@ export type RpcCommand =
 	// switches (`next_prompt_set` on the bridge) and whether any window or device shows it (`next_prompt_shown`).
 	| { id?: string; type: "next_prompt_set"; suggestions: boolean; inline: boolean }
 	| { id?: string; type: "next_prompt_shown"; shown: boolean }
+	// Main only (host-only), to a tab on another backend: Settings › General's conversation language and profile as the
+	// sections omp's bridge puts in its system prompt, for the lane's standing instructions (core `PersonSections`).
+	| { id?: string; type: "standing_sections_set"; replyLanguage: string | null; userProfile: string | null }
 	// Which device typed the next prompt of a tab several windows show: gui-bridge prompt-origin.ts (main only)
 	| { id?: string; type: "prompt_origin_set"; origin: { deviceId: string; name: string }; text: string }
 	// A person typed the message about to go in, meant to join the running turn (`steer`): gui-bridge typed-prompts.ts

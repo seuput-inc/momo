@@ -36,7 +36,6 @@ export function AccountModelSelect({
 	addIcon = false,
 }: AccountModelSelectProps) {
 	const [open, setOpen] = useState(false);
-	const [accountChoices] = useState(() => new Map<string, string>());
 	const activeAccounts = useMemo(() => {
 		const enabled = enabledAccounts(accounts);
 		if (!excludeKeys?.size) return enabled;
@@ -57,7 +56,6 @@ export function AccountModelSelect({
 	const currentModel = value && roleModelEffort(accounts, value).model;
 	const label = currentModel?.name || value?.modelId || inheritLabel || placeholder;
 	const openPicker = () => {
-		accountChoices.clear();
 		setOpen(true);
 	};
 	return (
@@ -100,7 +98,6 @@ export function AccountModelSelect({
 					<ProviderModelList
 						open
 						activeAccounts={activeAccounts}
-						accountChoices={accountChoices}
 						currentSelection={value}
 						device={device}
 						disabled={disabled}

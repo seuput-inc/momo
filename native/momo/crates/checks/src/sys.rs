@@ -98,14 +98,17 @@ pub(crate) fn pressure(sample_load: bool) -> std::io::Result<crate::heavy::Press
         }
         load >= std::thread::available_parallelism()?.get() as f64
     };
+    let mut total_bytes = 0u64;
+    read(c"hw.memsize", &mut total_bytes)?;
     let mut available_percent = 0i32;
     read(c"kern.memorystatus_level", &mut available_percent)?;
+    let available_bytes = ((u128::from(total_bytes)
+        * u128::from(available_percent.clamp(0, 100) as u64))
+        / 100) as u64;
     Ok(Pressure {
-        jobs: crate::heavy::jobs_for_memory(
-            available_percent.max(0) as u64,
-            100,
-            crate::heavy::cores(),
-        ),
+        jobs: crate::heavy::jobs_for_memory(available_bytes, total_bytes, crate::heavy::cores()),
+        available_bytes,
+        total_bytes,
         cpu: busy,
         critical: level == 4,
         warning: match level {
@@ -130,9 +133,12 @@ pub(crate) fn pressure(sample_load: bool) -> std::io::Result<crate::heavy::Press
     };
     let free = kb("MemAvailable:")?;
     let total = kb("MemTotal:")?;
+    let available_bytes = free.saturating_mul(1024);
+    let total_bytes = total.saturating_mul(1024);
     let swap = kb("SwapTotal:")?
         .checked_sub(kb("SwapFree:")?)
-        .ok_or_else(|| Error::other("swap usage unknown"))?;
+        .ok_or_else(|| Error::other("swap usage unknown"))?
+        .saturating_mul(1024);
     let busy = sample_load && {
         let load: f64 = std::fs::read_to_string("/proc/loadavg")?
             .split_whitespace()
@@ -143,7 +149,9 @@ pub(crate) fn pressure(sample_load: bool) -> std::io::Result<crate::heavy::Press
     };
     Ok(Pressure {
         cpu: busy,
-        jobs: crate::heavy::jobs_for_memory(free, total, crate::heavy::cores()),
+        jobs: crate::heavy::jobs_for_memory(available_bytes, total_bytes, crate::heavy::cores()),
+        available_bytes,
+        total_bytes,
         critical: free < total / 20,
         warning: free < total / 10,
         swap,
@@ -245,15 +253,18 @@ pub(crate) fn pressure(sample_load: bool) -> std::io::Result<crate::heavy::Press
     if sample_load && unsafe { GetSystemTimes(&mut idle, &mut kernel, &mut user) } == 0 {
         return Err(Error::other("CPU time unknown"));
     }
+    const PAGE_SIZE: u64 = 4096;
     Ok(Pressure {
         cpu: Cpu {
             idle: idle.ticks(),
             total: kernel.ticks() + user.ticks(),
         },
         jobs: crate::heavy::jobs_for_memory(free, total, crate::heavy::cores()),
+        available_bytes: free,
+        total_bytes: total,
         critical: level == crate::heavy::MemoryPressure::Critical,
         warning: level != crate::heavy::MemoryPressure::Normal,
-        swap,
+        swap: swap.saturating_mul(PAGE_SIZE),
     })
 }
 

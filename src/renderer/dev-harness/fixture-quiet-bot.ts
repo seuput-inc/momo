@@ -4,11 +4,12 @@ import type { Bot, Item } from "../../shared/bots";
 import type { ItemsV2Reply } from "../../shared/items-v2";
 
 export const quietScenario = typeof location !== "undefined" ? new URLSearchParams(location.search).get("quiet") : null;
+export const isBotItemsScenario = quietScenario === "bot-items" || quietScenario === "bot-items-remote";
 
 export function quietBots(home: string, dockWorkers = false): Bot[] {
 	return quietScenario === "bot" ||
 		quietScenario === "bot-ask" ||
-		quietScenario === "bot-items" ||
+		isBotItemsScenario ||
 		quietScenario === "peer-request" ||
 		dockWorkers
 		? [
@@ -27,35 +28,57 @@ export function quietBots(home: string, dockWorkers = false): Bot[] {
 					lookAround: null,
 					tidy: null,
 					quiet: [],
+					specialty: "Ships Momo updates and checks builds.",
 					createdAt: "2026-10-01T00:00:00Z",
-					// `?quiet=bot-items`: #42 and #46 each name a worker at work, #44 one that finished on a branch (#79).
-					...(quietScenario === "bot-items" && {
+					// `?quiet=bot-items` / `?quiet=bot-items-remote`: #42 and #46 each name a worker at work, #44 one that finished on a branch (#79, #140).
+					...(isBotItemsScenario && {
 						workers: [
 							{
-								session: "live-42",
+								session: "/fixture/sessions/live-42.jsonl",
 								tabId: "live-42",
 								title: "Before starting, reset to the latest dev",
 								cwd: "/fixture/renamed-bot",
 								branch: "momo/agent/agent-42",
+								worktree: "/fixture/workspaces/agent-42",
 								since: "2026-11-27T00:00:00Z",
 								state: "working" as const,
+								itemId: "sorted-42",
+								itemNumber: 42,
+								itemTitle:
+									new URLSearchParams(location.search).get("lang") === "ko"
+										? "항목 섹션 정렬"
+										: "Sort the Items section",
 							},
 							{
 								session: "/fixture/sessions/done-44.jsonl",
 								title: "Before starting, reset to the latest dev",
 								cwd: "/fixture/renamed-bot",
 								branch: "momo/agent/agent-44",
+								worktree: "/fixture/workspaces/agent-44",
 								since: "2026-11-27T00:00:00Z",
 								state: "idle" as const,
+								itemId: "sorted-44",
+								itemNumber: 44,
+								itemTitle:
+									new URLSearchParams(location.search).get("lang") === "ko"
+										? "완료 목록 내부 스크롤"
+										: "Scroll the done list in place",
 							},
 							{
-								session: "live-46",
+								session: "/fixture/sessions/live-46.jsonl",
 								tabId: "live-46",
 								title: "Before starting, reset to the latest dev",
 								cwd: "/fixture/renamed-bot",
 								branch: "momo/agent/agent-46",
+								worktree: "/fixture/workspaces/agent-46",
 								since: "2026-11-27T00:00:00Z",
 								state: "working" as const,
+								itemId: "sorted-46",
+								itemNumber: 46,
+								itemTitle:
+									new URLSearchParams(location.search).get("lang") === "ko"
+										? "진행 중 항목 실시간 표현"
+										: "Show items in progress live",
 							},
 						],
 					}),
@@ -127,7 +150,7 @@ function sortedItems(bot: string, session: string): Item[] {
 			wait: { text: ko ? "디자인 검토" : "Design review" },
 		}),
 		row(42, "working", ko ? "항목 섹션 정렬" : "Sort the Items section", {
-			links: [{ kind: "session", ref: "live-42" }],
+			links: [{ kind: "session", ref: "/fixture/sessions/live-42.jsonl" }],
 		}),
 		row(43, "planned", ko ? "모바일 시트 점검" : "Check the phone sheet"),
 		row(44, "working", ko ? "완료 목록 내부 스크롤" : "Scroll the done list in place", {
@@ -135,7 +158,7 @@ function sortedItems(bot: string, session: string): Item[] {
 		}),
 		row(45, "planned", ko ? "주간 보고서 작성" : "Write the weekly report"),
 		row(46, "working", ko ? "진행 중 항목 실시간 표현" : "Show items in progress live", {
-			links: [{ kind: "session", ref: "live-46" }],
+			links: [{ kind: "session", ref: "/fixture/sessions/live-46.jsonl" }],
 		}),
 		...Array.from({ length: 27 }, (_, i) =>
 			row(10 + i, "done", `${done[i % done.length]} ${Math.floor(i / done.length) + 1}`),
@@ -179,7 +202,7 @@ export function quietReview(): AgentReviewResult {
  * a shell call and a Codex worker editing a file, each with its model and its turn's clock.
  */
 export function quietLive(): ItemsV2Reply<{ protocol: 2; action: "itemsLive"; bot: string }> {
-	if (quietScenario !== "bot-items") return { protocol: 2, live: [] };
+	if (!isBotItemsScenario) return { protocol: 2, live: [] };
 	return {
 		protocol: 2,
 		live: [
@@ -195,9 +218,72 @@ export function quietLive(): ItemsV2Reply<{ protocol: 2; action: "itemsLive"; bo
 	};
 }
 
+/**
+ * `?quiet=bot-items` / `?quiet=bot-items-remote`: host-authoritative `botHome` snapshot (#140),
+ * identical on local and paired-remote hosts.
+ */
+export function quietBotHome(bot: Bot): ItemsV2Reply<{ protocol: 2; action: "botHome"; bot: string }> {
+	if (!isBotItemsScenario) {
+		return {
+			protocol: 2,
+			bot: bot.id,
+			workers: bot.workers ?? [],
+			live: [],
+			routines: [],
+			identity: { specialty: bot.specialty ?? null, soulExists: true, memoryExists: true },
+		};
+	}
+	const ko = new URLSearchParams(location.search).get("lang") === "ko";
+	const live42 = {
+		tool: "Bash",
+		detail: "cargo test -p momo-core",
+		model: "anthropic/claude-opus-5-5",
+		progress: "2/3",
+		elapsed: 194_000,
+	};
+	const live46 = {
+		tool: "Edit",
+		detail: "BotInspectorHome.tsx",
+		model: "openai/gpt-5.4",
+		elapsed: 47_000,
+	};
+	return {
+		protocol: 2,
+		bot: bot.id,
+		workers: (bot.workers ?? []).map(w =>
+			w.tabId === "live-42" ? { ...w, live: live42 } : w.tabId === "live-46" ? { ...w, live: live46 } : w,
+		),
+		live: [
+			{ item: "sorted-42", session: "/fixture/sessions/live-42.jsonl", ...live42 },
+			{ item: "sorted-46", session: "/fixture/sessions/live-46.jsonl", ...live46 },
+		],
+		routines: [
+			{
+				id: "routine-look",
+				name: ko ? "둘러보기" : "Look around",
+				state: "scheduled",
+				next: "2026-12-08T09:00:00Z",
+				own: "lookAround",
+			},
+			{
+				id: "routine-tidy",
+				name: ko ? "메모리 정리" : "Memory upkeep",
+				state: "scheduled",
+				next: "2026-12-08T03:00:00Z",
+				own: "tidy",
+			},
+		],
+		identity: {
+			specialty: bot.specialty ?? "Ships Momo updates and checks builds.",
+			soulExists: true,
+			memoryExists: true,
+		},
+	};
+}
+
 /** `?quiet=bot-ask`: the bot asked the owner on item #3 from its home chat (the chip in the transcript, Needs you in the panel). */
 export function quietItems(bot: string, session: string): Item[] {
-	if (quietScenario === "bot-items") return sortedItems(bot, session);
+	if (isBotItemsScenario) return sortedItems(bot, session);
 	if (quietScenario !== "bot-ask") return [];
 	const at = "2026-11-27T00:00:00Z";
 	const ko = new URLSearchParams(location.search).get("lang") === "ko";

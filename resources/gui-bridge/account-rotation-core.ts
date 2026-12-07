@@ -48,15 +48,17 @@
  * this file directly (src/main/bridge-account-rotation.test.ts).
  */
 
-export type AccountRotationMode = "quota" | "even";
+export type AccountRotationMode = "quota" | "drain";
 
-let mode: AccountRotationMode = process.env.MOMO_ACCOUNT_ROTATION === "even" ? "even" : "quota";
+let mode: AccountRotationMode =
+	process.env.MOMO_ACCOUNT_ROTATION === "drain" || process.env.MOMO_ACCOUNT_ROTATION === "even" ? "drain" : "quota";
 
-/** `{mode: "quota" | "even"}`; anything else is refused rather than read as quota. */
+/** `{mode: "quota" | "drain"}` (legacy `"even"` maps to `"drain"`); anything else is refused. */
 export function setAccountRotation(params: unknown): { mode: AccountRotationMode } {
 	const next = typeof params === "object" && params !== null && "mode" in params ? params.mode : undefined;
-	if (next !== "quota" && next !== "even") throw new Error('account_rotation_set needs {mode: "quota" | "even"}');
-	mode = next;
+	if (next !== "quota" && next !== "drain" && next !== "even")
+		throw new Error('account_rotation_set needs {mode: "quota" | "drain"}');
+	mode = next === "even" ? "drain" : next;
 	return { mode };
 }
 
@@ -137,11 +139,13 @@ export type RotationStep =
 const KEEP: RotationStep = { pin: false };
 
 /**
- * What even rotation does for one session before its prompt. `accounts` in
- * stock storage order (ties go to the earlier one); `warmMs` is the provider
- * strategy's `stickyWarmMs` (undefined: stock never lets a pin go cold).
+ * What drain rotation does for one session before its prompt: keep the session
+ * on its active unblocked account (renewing an idle pin so stock never hops
+ * away before exhaustion), and when it has no pin or its account is blocked,
+ * let stock's usage-ranked selector pick the next available account by
+ * imminent reset and remaining headroom.
  */
-export function planEvenRotation(
+export function planDrainRotation(
 	accounts: readonly RotationCandidate[],
 	nowMs: number,
 	warmMs: number | undefined,
@@ -152,19 +156,14 @@ export function planEvenRotation(
 		const cold = pinIsCold(active, nowMs, warmMs);
 		return cold ? { pin: true, credentialId: active.credentialId, kind: "renew" } : KEEP;
 	}
-	let next: RotationCandidate | undefined;
-	for (const account of accounts) {
-		if (account.blocked) continue;
-		if (!next || (account.lastAssignedAtMs ?? -1) < (next.lastAssignedAtMs ?? -1)) next = account;
-	}
-	// Every account blocked: stock's last-resort ladder waits for the earliest reset.
-	return next ? { pin: true, credentialId: next.credentialId, kind: "assign" } : KEEP;
+	return KEEP;
 }
 
 /**
- * The `before_agent_start` step: in even mode, pin this prompt's session to
- * its turn's account; in quota mode nothing is read or written (`prompt` is
- * not even called). Returns what it did.
+ * The `before_agent_start` step: in drain mode, keep an unblocked session on
+ * its current account (renewing cold pins) until blocked, then let stock pick
+ * the next account by quota ranking; in quota mode nothing is read or written
+ * (`prompt` is not even called). Returns what it did.
  */
 export function rotateBeforePrompt(
 	prompt: () => RotationPrompt | undefined,
@@ -172,7 +171,7 @@ export function rotateBeforePrompt(
 	ledger: RotationLedgerStore,
 	nowMs: number,
 ): RotationStep {
-	if (mode !== "even") return KEEP;
+	if (mode !== "drain") return KEEP;
 	const target = prompt();
 	if (!target) return KEEP;
 	const { auth, provider, modelId, sessionId } = target;
@@ -182,7 +181,7 @@ export function rotateBeforePrompt(
 	const blocked = blockedAccounts(auth, accounts, stock, provider, modelId, nowMs);
 	const assigned = ledger.read();
 	const keys = new Map(accounts.map(account => [account.credentialId, stock.accountKey(provider, account)]));
-	const step = planEvenRotation(
+	const step = planDrainRotation(
 		accounts.map(account => ({
 			credentialId: account.credentialId,
 			active: account.active,
@@ -433,9 +432,9 @@ export function decideMove(
  * between two model calls.
  */
 export interface RotationDecision {
-	why: RerankSkip | MoveWhy | "even";
+	why: RerankSkip | MoveWhy | "drain";
 	moved: boolean;
-	phase: RerankPhase | "even";
+	phase: RerankPhase | "drain";
 	at: number;
 }
 

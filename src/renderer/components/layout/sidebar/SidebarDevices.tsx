@@ -666,7 +666,9 @@ function DeviceSessions({
 				closed: new Set(
 					sessions.flatMap(session => (typeof session.openedBySession === "string" ? [session.path] : [])),
 				),
-				botWorkers: new Set(hostBots.flatMap(bot => bot.workerLinks?.map(worker => worker.session) ?? [])),
+				botWorkers: new Set(
+					hostBots.flatMap(bot => (bot.workers ?? bot.workerLinks)?.map(worker => worker.session) ?? []),
+				),
 				botRows,
 				botsRoot: projectList.botsRoot,
 				projects: projectList.projects,
@@ -772,7 +774,7 @@ function DeviceSessions({
 		const nested = new Set<string>();
 		const pathOptions = sessionPathOptionsForPlatform(host.platform);
 		for (const bot of visibleBots) {
-			if (!bot.workerLinks?.length) continue;
+			if (!(bot.workers ?? bot.workerLinks)?.length) continue;
 			for (const workers of remoteBotTree(bot, sessions, projectList, pathOptions).children.values())
 				for (const worker of workers) nested.add(worker.path);
 		}

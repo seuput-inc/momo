@@ -6,8 +6,8 @@ use super::AgentControl;
 use super::host::{Deadline, HostState};
 use super::js::{one_line, trim};
 use super::text::{
-    ask_title, current_step, elapsed_text, live_activity, open_in_text, transcript_ending,
-    transcript_page,
+    ask_title, current_step, elapsed_text, live_activity, open_in_text, tool_activity_label,
+    transcript_ending, transcript_page,
 };
 use super::types::{ControlTab, SessionStateInfo, StoredWork, TabStatus, running_agent_count};
 use crate::agentctl::rules::pickup::{PickupFacts, PickupReport, pickup_of};
@@ -20,6 +20,110 @@ pub struct SessionState {
     pub step: Option<String>,
     /// Its subagents that run now, from the summary every row reads.
     pub subagents: usize,
+}
+
+/// A running worker's live activity snapshot, read once on the host for `itemsLive` and `botHome` (#109, #140).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct LiveWorkerInfo {
+    pub tool: Option<String>,
+    pub detail: Option<String>,
+    /// Current turn phase (`thinking`, `responding`, `tool_running`, `compacting`, `awaiting_approval`, `rate_limited`,
+    /// `starting`, `cancelling`) when known from the lane or `get_state`.
+    pub phase: Option<String>,
+    pub model: Option<String>,
+    pub progress: Option<String>,
+    pub elapsed: Option<u64>,
+}
+
+impl LiveWorkerInfo {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.tool.is_none()
+            && self.detail.is_none()
+            && self.phase.is_none()
+            && self.model.is_none()
+            && self.progress.is_none()
+            && self.elapsed.is_none()
+    }
+
+    pub(crate) fn to_worker_json(&self) -> Value {
+        let mut obj = serde_json::Map::new();
+        if let Some(tool) = &self.tool {
+            obj.insert("tool".into(), json!(tool));
+        }
+        if let Some(detail) = &self.detail {
+            obj.insert("detail".into(), json!(detail));
+        }
+        if let Some(phase) = &self.phase {
+            obj.insert("phase".into(), json!(phase));
+        }
+        if let Some(model) = &self.model {
+            obj.insert("model".into(), json!(model));
+        }
+        if let Some(progress) = &self.progress {
+            obj.insert("progress".into(), json!(progress));
+        }
+        if let Some(elapsed) = self.elapsed {
+            obj.insert("elapsed".into(), json!(elapsed));
+        }
+        Value::Object(obj)
+    }
+
+    pub(crate) fn to_item_json(
+        &self,
+        item: &str,
+        session: Option<&str>,
+        include_extended: bool,
+    ) -> Value {
+        let mut line = json!({ "item": item });
+        if include_extended && let Some(session) = session {
+            line["session"] = json!(session);
+        }
+        if let Some(elapsed) = self.elapsed {
+            line["elapsed"] = json!(elapsed);
+        }
+        if let Some(model) = &self.model {
+            line["model"] = json!(model);
+        }
+        if include_extended && let Some(progress) = &self.progress {
+            line["progress"] = json!(progress);
+        }
+        if include_extended && let Some(phase) = &self.phase {
+            line["phase"] = json!(phase);
+        }
+        if let Some(tool) = &self.tool {
+            line["tool"] = json!(tool);
+            if let Some(detail) = &self.detail {
+                line["detail"] = json!(detail);
+            }
+        }
+        line
+    }
+}
+
+fn active_turn_phase(raw: &str) -> Option<String> {
+    match raw {
+        "starting" | "thinking" | "responding" | "tool_running" | "awaiting_approval"
+        | "compacting" | "rate_limited" | "cancelling" => Some(raw.to_owned()),
+        _ => None,
+    }
+}
+
+/// A plan's progress (`"done/total"`), counting non-abandoned tasks across every phase; None without a plan.
+fn todo_progress(phases: &[super::types::TodoPhase]) -> Option<String> {
+    let mut done = 0usize;
+    let mut total = 0usize;
+    for phase in phases {
+        for task in &phase.tasks {
+            if task.status == "abandoned" {
+                continue;
+            }
+            total += 1;
+            if task.status == "completed" {
+                done += 1;
+            }
+        }
+    }
+    (total > 0).then(|| format!("{done}/{total}"))
 }
 
 impl AgentControl {
@@ -103,60 +207,118 @@ impl AgentControl {
         }
     }
 
-    /// A running worker's line on its item's row (#109, the bot Home's `itemsLive`): what it does now
-    /// (`live_activity`), the model it runs on and how long its turn has run (`elapsed`, ms: a paired viewer places it
-    /// on its own clock). Read the way `session_state` reads a session, from its omp or non-OMP lane alike, so a
-    /// worker shows the same wherever its item is listed; a hidden session or one whose omp is not up says only its
-    /// clock.
-    pub async fn live_line(&self, item: &str, tab: &ControlTab) -> Value {
-        let mut line = json!({ "item": item });
-        if let Some(since) = tab.busy_since.filter(|since| *since > 0.0) {
-            line["elapsed"] = json!((self.now() - since).max(0.0).round() as u64);
-        }
+    /// A running worker's live activity on its host (#109, #140): what it does now (active/recent tool + argument
+    /// summary, else its live turn phase such as `thinking`/`responding`/`compacting`), the model it runs on, its
+    /// plan's progress (`todoPhases`) and how long its turn has run (`elapsed`, ms). Reads directly from the live
+    /// `momo-core` lane when present on this host (instant, zero window dependency), and merges/falls back to
+    /// `get_state` + `get_transcript_page` for OMP plans, paired-device tabs, and tests.
+    pub(crate) async fn live_worker_info(&self, tab: &ControlTab) -> LiveWorkerInfo {
+        let mut info = LiveWorkerInfo {
+            elapsed: tab
+                .busy_since
+                .filter(|since| *since > 0.0)
+                .map(|since| (self.now() - since).max(0.0).round() as u64),
+            ..Default::default()
+        };
         if tab.hidden || !tab.status.is_up() {
-            return line;
+            return info;
+        }
+        let lane_snap = if tab.device.is_none()
+            && let Some(lane_tab) = tab.lane_tab.as_deref()
+        {
+            crate::sidecar::lane_live_snapshot(lane_tab).await
+        } else {
+            None
+        };
+        if let Some(snap) = &lane_snap {
+            if let Some((name, args)) = &snap.tool {
+                let (tool, detail) = tool_activity_label(name, args, None);
+                info.tool = Some(tool);
+                info.detail = detail;
+            }
+            info.phase = snap.phase.as_deref().and_then(active_turn_phase);
+            info.model = snap.model.clone();
+            // Non-OMP lanes hold their complete live state (active/streaming/recent tool, phase, model) in memory
+            // inside `momo-core` and have no OMP `todoPhases`, so no main-process RPC hop is needed.
+            if snap.non_omp {
+                return info;
+            }
         }
         let call = |command| self.state_data(tab, command);
         let (state, page) = tokio::join!(
             call(json!({ "type": "get_state", "brief": true })),
             call(json!({ "type": "get_transcript_page", "fromEnd": true, "limit": 8 })),
         );
-        let model = state
-            .and_then(|data| serde_json::from_value::<SessionStateInfo>(data).ok())
-            .and_then(|state| state.model)
+        let parsed_state =
+            state.and_then(|data| serde_json::from_value::<SessionStateInfo>(data).ok());
+        info.progress = parsed_state
+            .as_ref()
+            .and_then(|state| todo_progress(&state.todo_phases));
+        if info.phase.is_none() {
+            info.phase = parsed_state
+                .as_ref()
+                .and_then(|state| {
+                    state
+                        .turn_state
+                        .as_ref()
+                        .and_then(|ts| ts.phase.as_deref())
+                        .and_then(active_turn_phase)
+                        .or_else(|| state.is_compacting.then(|| "compacting".to_owned()))
+                });
+        }
+        let model = parsed_state
+            .as_ref()
+            .and_then(|state| state.model.as_ref())
             .filter(|model| !model.id.is_empty())
             .map(|model| format!("{}/{}", model.provider, model.id));
         // A provider CLI can choose its default at turn start. In that case get_state has no
         // selected model, but the assistant step records the model the CLI actually used.
-        let model = model.or_else(|| {
-            page.as_ref()?
-                .get("messages")?
-                .as_array()?
-                .iter()
-                .rev()
-                .take_while(|message| message["role"] != "user")
-                .filter(|message| message["role"] == "assistant")
-                .find_map(|message| {
-                    let id = message["model"].as_str().filter(|id| !id.is_empty())?;
-                    let provider = message["provider"]
-                        .as_str()
-                        .or_else(|| tab.backend.map(|b| b.canonical_name()));
-                    Some(provider.map_or_else(|| id.to_owned(), |p| format!("{p}/{id}")))
-                })
-        });
-        if let Some(model) = model {
-            line["model"] = json!(model);
+        if info.model.is_none() {
+            info.model = model.or_else(|| {
+                page.as_ref()?
+                    .get("messages")?
+                    .as_array()?
+                    .iter()
+                    .rev()
+                    .take_while(|message| message["role"] != "user")
+                    .filter(|message| message["role"] == "assistant")
+                    .find_map(|message| {
+                        let id = message["model"].as_str().filter(|id| !id.is_empty())?;
+                        let provider = message["provider"]
+                            .as_str()
+                            .or_else(|| tab.backend.map(|b| b.canonical_name()));
+                        Some(provider.map_or_else(|| id.to_owned(), |p| format!("{p}/{id}")))
+                    })
+            });
         }
-        if let Some((tool, subject)) = page
+        let transcript_activity = page
             .and_then(|data| transcript_page(&data))
-            .and_then(|page| live_activity(&page.messages))
-        {
-            line["tool"] = json!(tool);
-            if let Some(subject) = subject {
-                line["detail"] = json!(subject);
+            .and_then(|page| live_activity(&page.messages));
+        let state_activity = parsed_state
+            .as_ref()
+            .and_then(|state| state.active_tool.as_ref())
+            .filter(|tool| !tool.name.is_empty())
+            .map(|tool| tool_activity_label(&tool.name, &tool.arguments, None));
+        if info.tool.is_none() {
+            if let Some((tool, subject)) = state_activity.or(transcript_activity) {
+                info.tool = Some(tool);
+                info.detail = subject;
             }
+        } else if info.detail.is_none()
+            && let Some((tool, Some(subject))) = transcript_activity
+            && info.tool.as_deref() == Some(tool.as_str())
+        {
+            // Keep OMP's richer `intent` detail from the transcript when `tool_execution_start` had none.
+            info.detail = Some(subject);
         }
-        line
+        info
+    }
+
+    /// A running worker's line on its item's row (#109, the legacy `itemsLive` contract).
+    pub async fn live_line(&self, item: &str, tab: &ControlTab) -> Value {
+        self.live_worker_info(tab)
+            .await
+            .to_item_json(item, None, false)
     }
 
     /// `#stateLine`.

@@ -342,6 +342,20 @@ pub(crate) fn has_live_lane(tab: &str) -> bool {
     inbox_of(tab).is_some()
 }
 
+/// Live turn activity read directly from an active lane in `momo-core`, for both OMP and non-OMP backends (#140).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct LaneLiveSnapshot {
+    /// Active (running or streaming) tool call, else the newest tool call of the running turn: `(name, arguments)`.
+    pub tool: Option<(String, Value)>,
+    /// Current turn phase (`thinking`, `responding`, `tool_running`, `compacting`, `awaiting_approval`, `rate_limited`,
+    /// `starting`, `cancelling`).
+    pub phase: Option<String>,
+    /// Current model (`provider/id`).
+    pub model: Option<String>,
+    /// True for non-OMP lanes (`AgentBackend`), which hold their complete live state inside `momo-core`.
+    pub non_omp: bool,
+}
+
 /// Returns `true` when `tab` has a live sidecar lane that is currently mid-turn.
 pub(crate) async fn is_lane_busy(tab: &str) -> bool {
     let Some(inbox) = inbox_of(tab) else {
@@ -352,6 +366,44 @@ pub(crate) async fn is_lane_busy(tab: &str) -> bool {
         return false;
     }
     answer.await.unwrap_or(false)
+}
+
+/// Reads the live turn snapshot of a running local lane directly from `momo-core` without a main-process round-trip.
+pub(crate) async fn lane_live_snapshot(tab: &str) -> Option<LaneLiveSnapshot> {
+    let inbox = inbox_of(tab)?;
+    let (reply, answer) = oneshot::channel();
+    if inbox.send(Msg::LiveSnapshot(reply)).is_err() {
+        return None;
+    }
+    tokio::time::timeout(std::time::Duration::from_secs(1), answer)
+        .await
+        .ok()?
+        .ok()
+}
+
+#[cfg(test)]
+pub(crate) fn register_test_live_lane(
+    tab: &str,
+    snapshot: LaneLiveSnapshot,
+) -> tokio::task::JoinHandle<()> {
+    let (inbox, mut rx) = mpsc::unbounded_channel();
+    let handle = tokio::spawn(async move {
+        while let Some(msg) = rx.recv().await {
+            if let Msg::LiveSnapshot(reply) = msg {
+                let _ = reply.send(snapshot.clone());
+            }
+        }
+    });
+    let mut tabs = locked(&TABS);
+    tabs.closed.remove(tab);
+    tabs.live.entry(tab.to_owned()).or_default().inbox = Some(inbox);
+    handle
+}
+
+#[cfg(test)]
+pub(crate) fn unregister_test_lane(tab: &str) {
+    let mut tabs = locked(&TABS);
+    tabs.live.remove(tab);
 }
 
 /// Atomically updates `(account_id, backend, model_id, sub_provider)` on a live sidecar lane.
