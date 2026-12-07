@@ -652,6 +652,30 @@ impl AgentTranscriptBridge {
         self.history.clone()
     }
 
+    /// The text of the most recent assistant message with non-empty text, matching stock's `get_last_assistant_text`.
+    pub(super) fn last_assistant_text(&self) -> Option<String> {
+        for message in self.history.iter().rev() {
+            if message.get("role").and_then(Value::as_str) != Some("assistant") {
+                continue;
+            }
+            let text = match message.get("content") {
+                Some(Value::String(text)) => text.clone(),
+                Some(Value::Array(blocks)) => blocks
+                    .iter()
+                    .filter(|block| block.get("type").and_then(Value::as_str) == Some("text"))
+                    .filter_map(|block| block.get("text").and_then(Value::as_str))
+                    .collect::<Vec<_>>()
+                    .join(""),
+                _ => String::new(),
+            };
+            let trimmed = text.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_owned());
+            }
+        }
+        None
+    }
+
     /// The running turn's calls that run now (their `tool_execution_start` went out, their end did not), sorted.
     pub(super) fn running_tool_call_ids(&self) -> Vec<String> {
         let mut ids: Vec<String> = self.running_tools.keys().cloned().collect();
@@ -3487,6 +3511,15 @@ impl AgentBackend {
                     "messages": self.transcript.all_messages(),
                 },
             }))),
+            "get_last_assistant_text" => Ok(DispatchOutcome::Immediate(json!({
+                "id": req_id,
+                "type": "response",
+                "command": "get_last_assistant_text",
+                "success": true,
+                "data": {
+                    "text": self.transcript.last_assistant_text(),
+                },
+            }))),
             "prompt" | "follow_up" | "steer"
                 if command != "steer"
                     || (judge && self.judge.admitted.is_some() && self.judge.waiting()) =>
@@ -5593,6 +5626,27 @@ mod tests {
         assert_eq!(page_msgs[0]["entryId"], user_entry_id);
         assert_eq!(page_msgs[1]["role"], "assistant");
         assert_eq!(page_msgs[1]["entryId"], assistant_entry_id);
+
+        // get_last_assistant_text returns the committed assistant reply for agent control reads.
+        let mut last_reply = None;
+        let DispatchOutcome::Immediate(last_resp) = backend
+            .dispatch_command(
+                r#"{"type":"get_last_assistant_text","id":"req-last"}"#,
+                "tab-direct-1",
+                "/repo",
+                4,
+                1,
+                1_700_000_000_000,
+                inbox.clone(),
+                &mut last_reply,
+            )
+            .expect("get_last_assistant_text succeeds")
+        else {
+            panic!("expected Immediate get_last_assistant_text response");
+        };
+        assert_eq!(last_resp["success"], true);
+        assert_eq!(last_resp["command"], "get_last_assistant_text");
+        assert_eq!(last_resp["data"]["text"], "echo: hello multi-agent");
 
         // Hibernate and verify resume handle is preserved and passed to resume().
         backend.hibernate(1, inbox.clone(), None);

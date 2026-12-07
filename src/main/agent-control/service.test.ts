@@ -3357,29 +3357,16 @@ describe("autoClose: opened sessions whose work landed", () => {
 		expect((await service.run("main0001", T.read, { session: child.tabId })).isError).toBe(true);
 	});
 
-	it("asks a child that ended its turn without a verdict or report to report once, then tells its opener once", async () => {
+	it("wakes the opener once with a fallback mail when a child ends its turn without a verdict or report", async () => {
 		const { host, service, child } = await finishedChild({ patch: { last: "Looked at the parser." } });
-		await service.autoClose("main0001");
-		const toChild = host.mails.filter(mail => mail.to === child.tabId);
-		expect(toChild).toHaveLength(1);
-		expect(toChild[0]?.content).toContain("Report where it stands now with momo_report");
-		expect(toChild[0]?.delivery).toEqual({ triggerTurn: true, deliverAs: "aside" });
-		// The sweep again before its next turn changes nothing.
-		await service.autoClose("main0001");
-		expect(host.mails.filter(mail => mail.to === child.tabId)).toHaveLength(1);
-		expect(host.mails.filter(mail => mail.to === "main0001")).toHaveLength(0);
-
-		// Its next turn still says nothing, word for word the same: the opener hears of it, once, without a turn.
-		child.busy = true;
-		await service.autoClose("main0001");
-		child.busy = false;
-		child.lastRun = { id: 2, stopReason: "stop" };
 		await service.autoClose("main0001");
 		await service.autoClose("main0001");
 		const toOpener = host.mails.filter(mail => mail.to === "main0001");
 		expect(toOpener).toHaveLength(1);
-		expect(toOpener[0]?.content).toContain("ended its turn again without a verdict line or a report");
-		expect(toOpener[0]?.delivery).toEqual({ triggerTurn: false });
+		expect(toOpener[0]?.content).toContain("Looked at the parser.");
+		expect(toOpener[0]?.content).toContain("ended its turn without calling momo_report");
+		expect(toOpener[0]?.delivery).toEqual({ triggerTurn: true, deliverAs: "aside" });
+		expect(host.mails.filter(mail => mail.to === child.tabId)).toHaveLength(0);
 		expect(closes(host)).toHaveLength(0);
 	});
 
