@@ -23,7 +23,12 @@ import {
 } from "lucide-react";
 import { Suspense, useMemo } from "react";
 import type { ProviderInfo } from "../../../shared/rpc-types";
-import { type UsageEntry, type UsageWindowInfo, usageNeedsAttention } from "../../../shared/usage-overview";
+import {
+	isSuppressedTransientFailure,
+	type UsageEntry,
+	type UsageWindowInfo,
+	usageNeedsAttention,
+} from "../../../shared/usage-overview";
 import { useUsageRead } from "../../hooks/use-usage-reports";
 import { lazyChunk } from "../../lib/chunk-load";
 import { cx } from "../../lib/format";
@@ -54,7 +59,7 @@ const UsageProviderDetail = lazyChunk(() => import("./UsageProviderDetail"));
 type Translate = ReturnType<typeof useT>;
 
 /** One window: its name, a short bar and the share ("주간 ━━ 51%"). */
-export function WindowGauge({ window, t, wide = false }: { window: UsageWindowInfo; t: Translate; wide?: boolean }) {
+function WindowGauge({ window, t, wide = false }: { window: UsageWindowInfo; t: Translate; wide?: boolean }) {
 	const label = windowLabel(window, t);
 	return (
 		<span className="inline-flex min-w-0 items-center gap-1.5" data-usage-window={window.id}>
@@ -78,10 +83,10 @@ const STATE_KEY: Record<string, string> = {
 	unsupported: "usageView.state.unsupported",
 };
 
-/** The row's quiet status word, or null for a measured row. */
+/** The row's quiet status word, or null for a measured row (including LKG during transient failure). */
 export function entryStateText(entry: UsageEntry, t: Translate, off = false): string | null {
 	if (off) return t("usageView.state.off");
-	if (entry.state.state === "ok") return null;
+	if (entry.state.state === "ok" || isSuppressedTransientFailure(entry)) return null;
 	const key = STATE_KEY[entry.state.state];
 	return key ? t(key) : null;
 }
@@ -205,7 +210,7 @@ function EntryRow({
 			title={title}
 			titleText={identity.account}
 			tooltip={
-				entry.state.state === "refresh_failed"
+				entry.state.state === "refresh_failed" && !isSuppressedTransientFailure(entry)
 					? failureText(entry.state.message, identity.name, t)
 					: identity.account
 			}

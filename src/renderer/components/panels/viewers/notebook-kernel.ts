@@ -1,8 +1,7 @@
 /**
  * One notebook view's kernel, without React (unit 5, F03; Orca's `ipynb-kernel-session.ts` and
- * `ipynb-kernel-runs.ts`, MIT): it starts the kernel on the first run, sends the cells one at a time in the order they
- * were asked for, long-polls the frames and hands each to the cell whose run it is, and stops the kernel when the view
- * goes. Interrupt stops the cell running and drops the ones waiting; Restart is a stop and a new kernel.
+ * `ipynb-kernel-runs.ts`, MIT): lazy start on first run, FIFO execution, long-poll frames,
+ * interrupt/restart, and stop on close.
  */
 import type {
 	NotebookFailure,
@@ -17,31 +16,24 @@ export type KernelStatus = "off" | NotebookKernelState | "unavailable";
 export interface KernelView {
 	status: KernelStatus;
 	python?: string;
-	/** Why the kernel ended, or the failure that kept it from starting. */
 	detail?: string;
 	failure?: NotebookFailure;
-	/** The cell running now, and the cells waiting, by key. */
 	running: string | null;
 	queued: string[];
-	/** Frames were dropped (too much output at once). */
 	lost: boolean;
 }
 
 export interface KernelSessionDeps {
 	request(operation: NotebookOperation): Promise<NotebookResult>;
 	changed(view: KernelView): void;
-	/** A cell's run began: its old outputs go. */
 	started(key: string): void;
 	output(key: string, frame: NotebookFrame): void;
-	/** A cell's run ended: its execution count (null when it never ran) and Jupyter's status. */
 	done(key: string, count: number | null, status: string): void;
-	/** Waits between polls after a failed one. */
 	sleep?: (ms: number) => Promise<void>;
 }
 
 const POLL_WAIT_MS = 1000;
 const RETRY_MS = 1000;
-/** A poll that keeps failing (the app restarting its core) ends the session after this many in a row. */
 const MAX_POLL_FAILURES = 5;
 
 export class NotebookKernelSession {
@@ -64,38 +56,45 @@ export class NotebookKernelSession {
 	get view(): KernelView {
 		return this.#view;
 	}
+	get #active(): boolean {
+		return this.#view.status === "starting" || this.#view.status === "ready";
+	}
 
 	#set(change: Partial<KernelView>): void {
 		this.#view = { ...this.#view, ...change };
 		this.#deps.changed(this.#view);
 	}
 
-	#syncQueue(): void {
-		this.#set({ queued: this.#queue.map(entry => entry.key) });
+	#release(id: string): void {
+		void this.#deps.request({ action: "stop", id }).catch(() => {});
+	}
+
+	#abortQueue(extra?: string | null, extraUpdate?: Partial<KernelView>): void {
+		const unrun = this.#queue.map(entry => entry.key);
+		if (extra) unrun.push(extra);
+		this.#queue = [];
+		this.#set({ queued: [], ...extraUpdate });
+		for (const key of unrun) this.#deps.done(key, null, "aborted");
 	}
 
 	/** Runs `code` as cell `key`, after the cells already waiting; the first run starts the kernel. */
 	run(key: string, code: string): void {
 		if (this.#closed) return;
 		this.#queue = [...this.#queue.filter(entry => entry.key !== key), { key, code }];
-		this.#syncQueue();
-		// Any kernel not starting or running is started again: Python or ipykernel may be there now.
-		if (this.#view.status !== "starting" && this.#view.status !== "ready") {
-			void this.start();
-			return;
-		}
-		void this.#pump();
+		this.#set({ queued: this.#queue.map(entry => entry.key) });
+		if (!this.#active) void this.start();
+		else void this.#pump();
 	}
 
 	async start(): Promise<void> {
-		if (this.#closed || this.#view.status === "starting" || this.#view.status === "ready") return;
+		if (this.#closed || this.#active) return;
 		const generation = ++this.#generation;
 		this.#after = 0;
 		this.#runs.clear();
 		this.#set({ status: "starting", detail: undefined, failure: undefined, running: null, lost: false });
 		const started = await this.#deps.request({ action: "start", path: this.#path });
 		if (generation !== this.#generation || this.#closed) {
-			if (started.ok && started.id) void this.#deps.request({ action: "stop", id: started.id });
+			if (started.ok && started.id) this.#release(started.id);
 			return;
 		}
 		if (!started.ok || !started.id) {
@@ -107,18 +106,13 @@ export class NotebookKernelSession {
 		void this.#poll(generation, started.id);
 	}
 
-	/** The waiting cells end unrun, and the session shows `status`. */
 	#abandon(status: KernelStatus, result?: NotebookResult): void {
-		const unrun = [...this.#queue.map(entry => entry.key), ...(this.#view.running ? [this.#view.running] : [])];
-		this.#queue = [];
 		this.#id = null;
-		this.#set({
+		this.#abortQueue(this.#view.running, {
 			status,
 			running: null,
-			queued: [],
 			...(result && !result.ok ? { failure: result.code, detail: result.error } : {}),
 		});
-		for (const key of unrun) this.#deps.done(key, null, "aborted");
 	}
 
 	async #poll(generation: number, id: string): Promise<void> {
@@ -128,7 +122,6 @@ export class NotebookKernelSession {
 			if (this.#closed || generation !== this.#generation) return;
 			if (!answer.ok) {
 				if (answer.code === "not_found" || ++failures >= MAX_POLL_FAILURES) {
-					// A kernel the core may still run (the polls failed, not the kernel) is not left behind.
 					if (answer.code !== "not_found") this.#release(id);
 					this.#abandon("exited", answer);
 					return;
@@ -143,7 +136,6 @@ export class NotebookKernelSession {
 			const state = answer.state ?? "starting";
 			if (state !== this.#view.status) {
 				if (state === "missing" || state === "failed" || state === "exited") {
-					// The core keeps an ended kernel's entry until it is stopped: this view frees it now.
 					this.#release(id);
 					this.#abandon(state);
 					this.#set({ detail: answer.detail ?? undefined, python: answer.python ?? this.#view.python });
@@ -155,17 +147,10 @@ export class NotebookKernelSession {
 		}
 	}
 
-	#release(id: string): void {
-		this.#deps.request({ action: "stop", id }).catch(() => {});
-	}
-
 	#frame(frame: NotebookFrame): void {
 		const key = this.#runs.get(frame.run);
 		if (!key) return;
-		if (frame.type !== "done") {
-			this.#deps.output(key, frame);
-			return;
-		}
+		if (frame.type !== "done") return this.#deps.output(key, frame);
 		this.#runs.delete(frame.run);
 		this.#deps.done(key, frame.execution_count, frame.status);
 		if (this.#view.running === key) this.#set({ running: null });
@@ -178,8 +163,7 @@ export class NotebookKernelSession {
 		if (!next) return;
 		const run = ++this.#run;
 		this.#runs.set(run, next.key);
-		this.#syncQueue();
-		this.#set({ running: next.key });
+		this.#set({ queued: this.#queue.map(entry => entry.key), running: next.key });
 		this.#deps.started(next.key);
 		const sent = await this.#deps.request({ action: "execute", id, run, code: next.code });
 		if (!sent.ok) {
@@ -190,16 +174,11 @@ export class NotebookKernelSession {
 		}
 	}
 
-	/** Stops the cell running; the cells waiting are not run. */
 	interrupt(): void {
-		const unrun = this.#queue.map(entry => entry.key);
-		this.#queue = [];
-		this.#syncQueue();
-		for (const key of unrun) this.#deps.done(key, null, "aborted");
+		this.#abortQueue();
 		if (this.#id && this.#view.running) void this.#deps.request({ action: "interrupt", id: this.#id });
 	}
 
-	/** Ends the kernel; a later run starts a new one. */
 	async stop(): Promise<void> {
 		const id = this.#id;
 		this.#generation++;
@@ -212,7 +191,6 @@ export class NotebookKernelSession {
 		await this.start();
 	}
 
-	/** The view went: the kernel goes with it and nothing more is shown. */
 	close(): void {
 		if (this.#closed) return;
 		void this.stop();

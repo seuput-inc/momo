@@ -1,11 +1,8 @@
-/**
- * The menu of where handed text goes (Orca's `ReviewNotesSendMenuContent` targets): this session, each other open
- * session of the window, or a new session in this one's folder. Kept apart from `lib/composer-handoff.ts`, which the
- * composer loads on the phone's first screen.
- */
+/** The menu of where handed text goes: this session, other open sessions, or a new session. */
 import { MessageSquarePlus, MessageSquareText, SquarePen } from "lucide-react";
 import { useMemo } from "react";
 import type { ComposerTarget } from "../../../lib/composer-handoff";
+import { useT } from "../../../lib/i18n";
 import { tabChipLabel, useTabsStore } from "../../../stores/tabs";
 import type { ContextMenuItem } from "../../common";
 
@@ -14,7 +11,6 @@ export interface OpenSessionTarget {
 	label: string;
 }
 
-/** The window's open sessions other than `currentTabId`, by their tab names, in the window's tab order. */
 export function useOtherSessionTargets(currentTabId: string | null): OpenSessionTarget[] {
 	const tabs = useTabsStore(state => state.tabs);
 	return useMemo(
@@ -28,7 +24,6 @@ export function useOtherSessionTargets(currentTabId: string | null): OpenSession
 
 type Translate = (key: string, params?: Record<string, string | number>) => string;
 
-/** The menu items: this session, each other open one, a new session in this one's folder. */
 export function composerTargetItems(
 	t: Translate,
 	currentTabId: string | null,
@@ -43,7 +38,7 @@ export function composerTargetItems(
 			icon: SquarePen,
 			onSelect: () => pick({ tabId: currentTabId }),
 		});
-	others.forEach((other, index) => {
+	for (const [index, other] of others.entries()) {
 		items.push({
 			id: `tab:${other.tabId}`,
 			label: other.label,
@@ -51,7 +46,7 @@ export function composerTargetItems(
 			separatorBefore: index === 0 && items.length > 0,
 			onSelect: () => pick({ tabId: other.tabId }),
 		});
-	});
+	}
 	if (currentTabId)
 		items.push({
 			id: "new",
@@ -62,3 +57,8 @@ export function composerTargetItems(
 		});
 	return items;
 }
+
+export const useComposerTargetItems = (
+	tabId: string | null,
+	pick: (target: ComposerTarget) => void,
+): ContextMenuItem[] => composerTargetItems(useT(), tabId, useOtherSessionTargets(tabId), pick);

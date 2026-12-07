@@ -1,20 +1,3 @@
-import { SettingsGroup } from "../common/SettingsGroup";
-/**
- * Settings › Updates: one honest overview (checking / up to date / update
- * available / could not verify) over the momo desktop app, the optional
- * GitHub token for its release feed, and a paired host's omp CLI while
- * Settings show that host — each with its current state and its action —
- * then diagnostics (stock `omp plugin doctor`, plus a way to this computer's
- * setup check) and About (the repository and its star).
- *
- * Each fact is scoped to the device it describes: the app is this device's;
- * the omp check is the shown host's, read through that host's tab and
- * dropped the moment Settings show another device. This computer's omp is
- * its own updater's (machine setup's omp row below), never a tab's check, so
- * a tab that runs no omp (another runtime, or one still starting) is no
- * failure here.
- */
-
 import { Download, FolderOpen, RefreshCw, RotateCcw, Stethoscope } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type {
@@ -52,6 +35,7 @@ import {
 	ProgressBar,
 	Spinner,
 } from "../common";
+import { SettingsGroup } from "../common/SettingsGroup";
 import { DeviceChip } from "../remote/DeviceChip";
 import { HostScoped } from "../remote/HostScope";
 import { AppAutoUpdateRow } from "./AppAutoUpdateRow";
@@ -63,21 +47,14 @@ import { OmpHeldNote, OmpTestedNote, OmpUpdateFailureNotice, OmpUpdateRows, ompT
 import { ProductStar } from "./ProductStar";
 import { RemoveFromComputerRow } from "./RemoveFromComputerRow";
 import { SettingsAdvanced, SettingsRow } from "./SettingsLayout";
+import { useAsyncAction, useAsyncRead, useBusyAction } from "./shared";
 
 export type UpdateOverviewState = "checking" | "healthy" | "attention" | "error";
 
-type ShownOverview = Exclude<UpdateOverviewState, "healthy">;
-
-const OVERVIEW_BANNER: Record<ShownOverview, BannerVariant> = {
-	checking: "info",
-	attention: "warning",
-	error: "danger",
-};
-
-const OVERVIEW_TITLE: Record<ShownOverview, string> = {
-	checking: "updates.systemChecking",
-	attention: "updates.systemAttention",
-	error: "updates.systemError",
+const OVERVIEW_BANNER: Record<Exclude<UpdateOverviewState, "healthy">, { variant: BannerVariant; titleKey: string }> = {
+	checking: { variant: "info", titleKey: "updates.systemChecking" },
+	attention: { variant: "warning", titleKey: "updates.systemAttention" },
+	error: { variant: "danger", titleKey: "updates.systemError" },
 };
 
 const ACCESS_MESSAGE: Record<UpdateAccess, string> = {
@@ -88,24 +65,55 @@ const ACCESS_MESSAGE: Record<UpdateAccess, string> = {
 	network: "updates.auth.network",
 };
 
-function appUpdateAvailable(status: UpdateStatus): boolean {
-	return status.state === "available" || status.state === "downloading" || status.state === "downloaded";
-}
-
-/** "Up to date", or the macOS a newer release needs when this Mac cannot run it. */
-function UpToDateBadge({ status }: { status: Extract<UpdateStatus, { state: "not-available" }> }) {
+function HostVersionLine(p: {
+	current: string | null | undefined;
+	latest: string | null | undefined;
+	after?: React.ReactNode;
+	dataAttr: Record<string, string | boolean>;
+}) {
 	const t = useT();
-	return status.unsupportedSystem ? (
-		<Badge variant="warning">{t("updates.needsMacos", { macos: status.unsupportedSystem.minimumMacOS })}</Badge>
-	) : (
-		<Badge variant="success">{t("updates.upToDate")}</Badge>
+	return (
+		<p
+			{...p.dataAttr}
+			className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-sc-xs tabular-nums text-(--sc-text-muted)"
+		>
+			<span>
+				{t("updates.current")}{" "}
+				<span className="font-mono text-(--sc-text)">{p.current ? `v${p.current}` : "—"}</span>
+			</span>
+			<span aria-hidden>·</span>
+			<span>
+				{t("updates.latest")} <span className="font-mono text-(--sc-text)">{p.latest ? `v${p.latest}` : "—"}</span>
+			</span>
+			{p.after}
+		</p>
 	);
 }
 
-/**
- * The shown host's omp, as `omp update --check` on that host says it. `device` names the host the facts are about:
- * a result never outlives a switch to another device.
- */
+function UpdateStatusBadge({ status, detailed = false }: { status: UpdateStatus; detailed?: boolean }) {
+	const t = useT();
+	if (status.state === "not-available") {
+		return status.unsupportedSystem ? (
+			<Badge variant="warning">{t("updates.needsMacos", { macos: status.unsupportedSystem.minimumMacOS })}</Badge>
+		) : (
+			<Badge variant="success">{t("updates.upToDate")}</Badge>
+		);
+	}
+	if (status.state === "auth-required") return <Badge variant="warning">{t("updates.authRequired")}</Badge>;
+	if (status.state === "error") return <Badge variant="error">{t("updates.checkFailed")}</Badge>;
+	if (!detailed) return null;
+	if (status.state === "available") return <Badge variant="info">{t("updates.availableShort")}</Badge>;
+	if (status.state === "downloaded" && !status.installing) {
+		return (
+			<Badge variant="success">{t(status.local ? "updates.localBuild.staged" : "updates.readyToInstall")}</Badge>
+		);
+	}
+	if (status.state === "idle" || status.state === "checking") {
+		return <Spinner label={t("updates.checking")} size="sm" />;
+	}
+	return null;
+}
+
 export interface HostOmpCheck {
 	device: string;
 	core?: RpcOmpUpdateResult;
@@ -113,22 +121,21 @@ export interface HostOmpCheck {
 	checking: boolean;
 }
 
-/**
- * Derive the honest aggregate state shown by the updates header: this device's app, and the shown host's omp check
- * (none while Settings show this computer, whose omp has its own row). A host check that has not run (its tab is
- * still starting) is not a failure.
- */
 export function updateOverviewState(status: UpdateStatus, omp: HostOmpCheck | null): UpdateOverviewState {
 	if (omp?.checking || status.state === "idle" || status.state === "checking") return "checking";
 	if (status.state === "error" || omp?.error) return "error";
-	if (status.state === "auth-required" || appUpdateAvailable(status) || omp?.core?.updateAvailable) return "attention";
+	if (
+		status.state === "auth-required" ||
+		status.state === "available" ||
+		status.state === "downloading" ||
+		status.state === "downloaded" ||
+		omp?.core?.updateAvailable
+	) {
+		return "attention";
+	}
 	return "healthy";
 }
 
-/**
- * One line per component under the failed-check banner: the app's and omp's
- * localized sentences read as text, each raw cause quieter beneath it.
- */
 export function UpdateFailureLines({
 	app,
 	core,
@@ -136,7 +143,6 @@ export function UpdateFailureLines({
 }: {
 	app: Extract<UpdateStatus, { state: "error" }> | null;
 	core: InlineFailure | undefined;
-	/** Whose omp failed: the host's name goes with it, so the line never reads as this device's. */
 	coreLabel?: string;
 }) {
 	return (
@@ -159,10 +165,6 @@ export function UpdateFailureLines({
 	);
 }
 
-/**
- * A row's running update: the app download with its percent, the omp update
- * (which reports none) as an indeterminate bar.
- */
 export function UpdateProgress({ percent, label }: { percent?: number; label: string }) {
 	return (
 		<ProgressBar
@@ -174,16 +176,7 @@ export function UpdateProgress({ percent, label }: { percent?: number; label: st
 	);
 }
 
-/**
- * `omp update --check` on the shown host, through its focused tab; nothing while Settings show this computer. The
- * facts are the host's alone: they are dropped when Settings show another device, and an answer that arrives after
- * that switch (or after a newer check) is ignored. A tab whose session is not ready yet is waited for, not a
- * failure: the check runs once it is.
- */
-function useHostOmpCheck(host: FocusedHost | undefined): {
-	omp: HostOmpCheck | null;
-	checkCore: () => Promise<void>;
-} {
+function useHostOmpCheck(host: FocusedHost | undefined) {
 	const t = useT();
 	const tabRpc = useTabRpc();
 	const sidecarReady = useSessionStore(state => state.status) === "ready";
@@ -191,7 +184,6 @@ function useHostOmpCheck(host: FocusedHost | undefined): {
 	const online = host?.online ?? false;
 	const [omp, setOmp] = useState<HostOmpCheck | null>(null);
 	const latest = useRef(0);
-	// An answer that lands after Settings closed is nobody's.
 	useEffect(
 		() => () => {
 			latest.current++;
@@ -204,7 +196,6 @@ function useHostOmpCheck(host: FocusedHost | undefined): {
 		const settle = (next: HostOmpCheck | null) => {
 			if (ask === latest.current) setOmp(next);
 		};
-		// An offline host shows its offline notice (HostScoped): nothing is asked of it until it is back.
 		if (device === undefined || !online || !sidecarReady) {
 			settle(device === undefined ? null : { device, checking: false });
 			return;
@@ -223,12 +214,10 @@ function useHostOmpCheck(host: FocusedHost | undefined): {
 		}
 	}, [device, online, sidecarReady, t, tabRpc.getOmpUpdate]);
 
-	// Another device's facts never show, not even for the render before the check above runs again.
 	const shown = omp && omp.device === device ? omp : device === undefined ? null : { device, checking: false };
 	return { omp: shown, checkCore };
 }
 
-/** Local-only advanced maintenance actions (test a local build, remove Momo from this computer). */
 export function UpdatesAdvancedFooter() {
 	const host = useFocusedHost();
 	if (host || webRuntime() !== null) return null;
@@ -242,7 +231,6 @@ export function UpdatesAdvancedFooter() {
 	);
 }
 
-/** Character count past which the installed release summary offers a More/Less toggle instead of wrapping inline. */
 const SUMMARY_CLAMP_CHARS = { ko: 36, en: 56 } as const;
 
 export function UpdatesSection() {
@@ -251,7 +239,7 @@ export function UpdatesSection() {
 	const status = useUpdaterStore(state => state.status);
 	const setStatus = useUpdaterStore(state => state.setStatus);
 	const ompUpdateState = useOmpUpdateStore(state => state.state);
-	const [guiVersion, setGuiVersion] = useState<string>();
+	const guiVersion = useAsyncRead(() => window.omp.updater.version());
 	const [summaryExpanded, setSummaryExpanded] = useState(false);
 	const { lang } = useLang();
 	const installedSummary = useInstalledReleaseSummary(guiVersion, lang);
@@ -273,7 +261,6 @@ export function UpdatesSection() {
 	}, [checkApp, checkCore]);
 
 	useEffect(() => {
-		void window.omp.updater.version().then(setGuiVersion, () => undefined);
 		void checkApp();
 	}, [checkApp]);
 	// The shown host's omp is checked when Settings show it and again when its tab is ready; this computer has none.
@@ -293,20 +280,7 @@ export function UpdatesSection() {
 		(status.state === "not-available" && Boolean(status.unsupportedSystem)) ||
 		(status.state === "downloaded" && (status.mode === "manual" || status.restartAt !== undefined));
 
-	const localStatusBadge =
-		status.state === "not-available" ? (
-			<UpToDateBadge status={status} />
-		) : status.state === "auth-required" ? (
-			<Badge variant="warning">{t("updates.authRequired")}</Badge>
-		) : status.state === "error" ? (
-			<Badge variant="error">{t("updates.checkFailed")}</Badge>
-		) : status.state === "available" ? (
-			<Badge variant="info">{t("updates.availableShort")}</Badge>
-		) : status.state === "downloaded" && !status.installing ? (
-			<Badge variant="success">{t(status.local ? "updates.localBuild.staged" : "updates.readyToInstall")}</Badge>
-		) : status.state === "idle" || status.state === "checking" ? (
-			<Spinner label={t("updates.checking")} size="sm" />
-		) : null;
+	const localStatusBadge = <UpdateStatusBadge detailed status={status} />;
 
 	const recheckIconButton = (
 		<IconButton
@@ -363,9 +337,8 @@ export function UpdatesSection() {
 
 	return (
 		<div className="space-y-6">
-			{/* Healthy, the card badges say so: the banner speaks only for a check, a failure or what needs doing. */}
 			{overview !== "healthy" && (
-				<Banner live title={t(OVERVIEW_TITLE[overview])} variant={OVERVIEW_BANNER[overview]}>
+				<Banner live title={t(OVERVIEW_BANNER[overview].titleKey)} variant={OVERVIEW_BANNER[overview].variant}>
 					{overview === "error" && (appError || coreError) ? (
 						<UpdateFailureLines app={appError} core={coreError} coreLabel={hostLabel} />
 					) : status.state === "auth-required" ? (
@@ -517,10 +490,6 @@ export function UpdatesSection() {
 	);
 }
 
-/**
- * The automatic install's quiet line, this computer's or a paired host's: the countdown with "Now" and "Later".
- * Never a modal.
- */
 function AutoInstallNotice({
 	status,
 	onRestartNow,
@@ -532,34 +501,20 @@ function AutoInstallNotice({
 }) {
 	const t = useT();
 	const seconds = useSecondsUntil(status.installing ? undefined : status.restartAt) ?? 0;
-	if (status.installing) return null;
-	if (status.restartAt !== undefined) {
-		return (
-			<p
-				className="mt-1 flex items-center gap-2 text-sc-md text-(--sc-text-muted)"
-				data-testid="auto-restart-notice"
-			>
-				<span>{t("updater.card.autoRestart", { seconds })}</span>
-				<Button onClick={onRestartNow} size="sm" variant="primary">
-					{t("updater.card.restartNow")}
-				</Button>
-				<Button onClick={onLater} size="sm" variant="ghost">
-					{t("updater.card.later")}
-				</Button>
-			</p>
-		);
-	}
-	return null;
+	if (status.installing || status.restartAt === undefined) return null;
+	return (
+		<p className="mt-1 flex items-center gap-2 text-sc-md text-(--sc-text-muted)" data-testid="auto-restart-notice">
+			<span>{t("updater.card.autoRestart", { seconds })}</span>
+			<Button onClick={onRestartNow} size="sm" variant="primary">
+				{t("updater.card.restartNow")}
+			</Button>
+			<Button onClick={onLater} size="sm" variant="ghost">
+				{t("updater.card.later")}
+			</Button>
+		</p>
+	);
 }
 
-/**
- * omp on the paired host the focused tab runs on: what `omp update --check` says there, and an update
- * run by that host's own OmpUpdater (helpers released and resumed, the setup supervisor, its tabs moved
- * to the new omp, one run at a time with its scheduled one). Its state is the one the host's own row shows:
- * read once, then followed through the host's pushes. Until the check has answered (the host's tab is still
- * starting) the row says what the host's updater last saw. The held line asks for the Update button only
- * while the row shows one, and never shows once the check finds the installed omp current.
- */
 export function HostOmpUpdateRow({
 	deviceId,
 	core,
@@ -571,7 +526,6 @@ export function HostOmpUpdateRow({
 	core: RpcOmpUpdateResult | undefined;
 	coreError: InlineFailure | undefined;
 	checking: boolean;
-	/** The host's check or update ended: read what `omp update --check` says there again. */
 	onSettled: () => void;
 }) {
 	const t = useT();
@@ -587,7 +541,6 @@ export function HostOmpUpdateRow({
 		const unsubscribe = window.omp.hostOmpUpdate.onState(update => {
 			if (update.device === deviceId) setState(update.state);
 		});
-		// Unreadable: the row keeps what `omp update --check` says.
 		window.omp.hostOmpUpdate.get(deviceId).then(
 			next => live && setState(next),
 			() => undefined,
@@ -621,12 +574,8 @@ export function HostOmpUpdateRow({
 		}
 	};
 
-	// A host on Momo 0.3.0 keeps the hold its last check saw after its omp reached that version: the row reads
-	// the host's own installed version against it at once, without waiting for this tab's check.
 	const stale = state?.held != null && state.installed !== null && !isNewer(state.held.version, state.installed);
 	const shownState = state && stale ? { ...state, held: null } : state;
-	// The check's answer when there is one, else what the host's updater saw last (a held omp is a newer one).
-	// A host without omp answers empty versions: the row shows none, not what its updater saw before omp went.
 	const missing = core?.installed === false;
 	const current = missing ? null : core?.currentVersion || shownState?.installed || null;
 	const latest = missing ? null : core?.latestVersion || shownState?.latest || null;
@@ -636,10 +585,9 @@ export function HostOmpUpdateRow({
 		shownState !== undefined &&
 		shownState.installed !== null &&
 		(shownState.latest === null ? stale : !isNewer(shownState.latest, shownState.installed));
-	// What the row shows in place of a button decides whether the held line may ask for one.
 	const control = coreError ? (
 		<Badge variant="error">{t("updates.checkFailed")}</Badge>
-	) : core?.installed === false ? (
+	) : missing ? (
 		<Badge variant="muted">{t("updates.core.notInstalled")}</Badge>
 	) : busy ? (
 		<UpdateProgress label={t(state.phase === "updating" ? "updates.core.updating" : "ompUpdate.status.checking")} />
@@ -653,36 +601,32 @@ export function HostOmpUpdateRow({
 		<Badge variant="success">{t("updates.upToDate")}</Badge>
 	) : undefined;
 	const actionable = !coreError && !busy && !checking && updatable;
-	// The live check found the installed omp current: a hold an older host still reports is not news.
 	const heldShown = shownState !== undefined && (core ? core.updateAvailable : true);
-
 	const testedKind = shownState ? ompTestedKind(shownState) : "none";
 
 	return (
 		<SettingsRow
-			compactControl
-			id="setting-host-omp"
 			badge={<DeviceChip deviceId={deviceId} />}
+			compactControl
 			control={control}
 			description={t("updates.core.hostDescription", { device: hostName })}
-			tipOnly
 			footer={
 				<>
-					<p className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-sc-xs tabular-nums text-(--sc-text-muted)">
-						<span data-host-omp-versions>
-							{t("updates.current")}{" "}
-							<span className="font-mono text-(--sc-text)">{current ? `v${current}` : "—"}</span>
-							{" · "}
-							{t("updates.latest")}{" "}
-							<span className="font-mono text-(--sc-text)">{latest ? `v${latest}` : "—"}</span>
-						</span>
-						{shownState && !missing && testedKind === "tested" && (
-							<>
-								<span aria-hidden>·</span>
-								<OmpTestedNote inline state={shownState} />
-							</>
-						)}
-					</p>
+					<HostVersionLine
+						after={
+							shownState &&
+							!missing &&
+							testedKind === "tested" && (
+								<>
+									<span aria-hidden>·</span>
+									<OmpTestedNote inline state={shownState} />
+								</>
+							)
+						}
+						current={current}
+						dataAttr={{ "data-host-omp-versions": "" }}
+						latest={latest}
+					/>
 					{shownState && heldShown && <OmpHeldNote actionable={actionable} className="mt-1" state={shownState} />}
 					{shownState && !missing && testedKind === "unverified" && (
 						<OmpTestedNote className="mt-1" state={shownState} />
@@ -690,26 +634,23 @@ export function HostOmpUpdateRow({
 					{state && <OmpUpdateFailureNotice state={state} />}
 				</>
 			}
+			id="setting-host-omp"
 			label={t("updates.core.name")}
+			tipOnly
 		/>
 	);
 }
 
-/** How often the host row re-reads a host's check or download in progress. */
 const HOST_UPDATE_POLL_MS = 1500;
 
-/**
- * B26: Momo on the paired host the focused tab runs on — its version and
- * updater state, with Check, Download and Install & restart run on the host.
- * The host refuses an install while anything runs there (`host_busy`) and one
- * that needs someone at it (`update_not_ready`, the macOS manual installer).
- */
 export function HostDesktopRow({ deviceId }: { deviceId: string }) {
 	const t = useT();
 	const [state, setState] = useState<HostDesktopState>();
 	const [failure, setFailure] = useState<InlineFailure>();
-	const [pending, setPending] = useState<HostUpdateAction>();
-	const updateState = state?.update.state;
+	const hostAction = useBusyAction<HostUpdateAction>();
+	const pending = hostAction.busy;
+	const status = state?.update;
+	const updateState = status?.state;
 
 	const read = useCallback(async () => {
 		try {
@@ -724,29 +665,24 @@ export function HostDesktopRow({ deviceId }: { deviceId: string }) {
 		void read();
 	}, [read]);
 
-	const hostUpdate = state?.update;
-	const hostNotice = hostUpdate?.state === "downloaded" && hostUpdate.restartAt !== undefined;
-	// The host's check and download run on after its reply, and its automatic install's notice changes there: follow them.
+	const hostNotice = status?.state === "downloaded" && status.restartAt !== undefined;
 	useEffect(() => {
 		if (updateState !== "checking" && updateState !== "downloading" && !hostNotice) return;
 		const timer = setInterval(() => void read(), HOST_UPDATE_POLL_MS);
 		return () => clearInterval(timer);
 	}, [read, updateState, hostNotice]);
 
-	const run = async (action: HostUpdateAction) => {
-		setPending(action);
-		try {
-			setState(await window.omp.hostDesktop.update(action, deviceId));
-			if (action === "install" || action === "restart-now")
-				toast({ variant: "success", message: t("updates.host.installing") });
-		} catch (error) {
-			toastError({ title: t("updates.host.actionFailed"), error });
-		} finally {
-			setPending(undefined);
-		}
-	};
+	const run = (action: HostUpdateAction) =>
+		hostAction.run(
+			action,
+			async () => {
+				setState(await window.omp.hostDesktop.update(action, deviceId));
+				if (action === "install" || action === "restart-now")
+					toast({ variant: "success", message: t("updates.host.installing") });
+			},
+			t("updates.host.actionFailed"),
+		);
 
-	const status = state?.update;
 	const control = failure ? (
 		<Button icon={<RefreshCw />} onClick={() => void read()} size="sm" variant="secondary">
 			{t("common.retry")}
@@ -781,18 +717,21 @@ export function HostDesktopRow({ deviceId }: { deviceId: string }) {
 		)
 	) : (
 		<div className="flex shrink-0 items-center justify-end gap-1.5">
-			{status.state === "error" ? (
-				<Badge variant="error">{t("updates.checkFailed")}</Badge>
-			) : status.state === "auth-required" ? (
-				<Badge variant="warning">{t("updates.authRequired")}</Badge>
-			) : status.state === "not-available" ? (
-				<UpToDateBadge status={status} />
-			) : null}
+			<UpdateStatusBadge status={status} />
 			<Button icon={<RefreshCw />} onClick={() => void run("check")} size="sm" variant="secondary">
 				{t("updates.host.check")}
 			</Button>
 		</div>
 	);
+
+	const hostNote =
+		status?.state === "error"
+			? status.message
+			: status?.state === "auth-required"
+				? t("updates.host.authRequired")
+				: status?.state === "downloaded" && status.mode === "manual"
+					? t("updates.host.manualHint")
+					: null;
 
 	return (
 		<SettingsRow
@@ -802,33 +741,17 @@ export function HostDesktopRow({ deviceId }: { deviceId: string }) {
 			description={t("updates.host.description")}
 			footer={
 				<>
-					{/* Compact single-line version delta: release summaries are never repeated on host comparison rows. */}
-					<p
-						className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-sc-xs tabular-nums text-(--sc-text-muted)"
-						data-host-desktop-version
-					>
-						<span>
-							{t("updates.current")}{" "}
-							<span className="font-mono text-(--sc-text)">{state?.version ? `v${state.version}` : "—"}</span>
-						</span>
-						<span aria-hidden>·</span>
-						<span>
-							{t("updates.latest")}{" "}
-							<span className="font-mono text-(--sc-text)">
-								{status && "version" in status ? `v${status.version}` : "—"}
-							</span>
-						</span>
-					</p>
+					<HostVersionLine
+						current={state?.version}
+						dataAttr={{ "data-host-desktop-version": "" }}
+						latest={status && "version" in status ? status.version : null}
+					/>
 					{failure ? (
 						<p className="mt-1 text-sc-md text-(--sc-danger)" role="alert">
 							{failure.message}
 						</p>
-					) : status?.state === "error" ? (
-						<p className="mt-1 text-sc-md text-(--sc-text-muted)">{status.message}</p>
-					) : status?.state === "auth-required" ? (
-						<p className="mt-1 text-sc-md text-(--sc-text-muted)">{t("updates.host.authRequired")}</p>
-					) : status?.state === "downloaded" && status.mode === "manual" ? (
-						<p className="mt-1 text-sc-md text-(--sc-text-muted)">{t("updates.host.manualHint")}</p>
+					) : hostNote ? (
+						<p className="mt-1 text-sc-md text-(--sc-text-muted)">{hostNote}</p>
 					) : status?.state === "downloaded" ? (
 						<AutoInstallNotice
 							onLater={() => void run("postpone")}
@@ -850,31 +773,24 @@ const DOCTOR_BADGE: Record<RpcDoctorCheck["status"], "success" | "warning" | "er
 	error: "error",
 };
 
-/**
- * Diagnostics (mixdog's "Run doctor"): stock `omp plugin doctor --json` on the
- * tab's machine, run on demand; this computer's Bun/omp/Git/gh/Node check lives
- * in Settings › General › Machine setup, one click away.
- */
 function PluginDoctorRow() {
 	const t = useT();
 	const tabRpc = useTabRpc();
 	const sidecarReady = useSessionStore(state => state.status) === "ready";
 	const [result, setResult] = useState<RpcPluginDoctorResult>();
 	const [error, setError] = useState<InlineFailure>();
-	const [running, setRunning] = useState(false);
-	const run = async () => {
-		setRunning(true);
-		setError(undefined);
-		try {
-			const response = await tabRpc.getPluginDoctor();
-			if (response.success) setResult(response.data as RpcPluginDoctorResult);
-			else setError(inlineFailure(response, t("diagnostics.failed")));
-		} catch (cause) {
-			setError(inlineFailure(cause, t("diagnostics.failed")));
-		} finally {
-			setRunning(false);
-		}
-	};
+	const { busy: running, run: runDoctor } = useAsyncAction();
+	const run = () =>
+		void runDoctor(async () => {
+			setError(undefined);
+			try {
+				const response = await tabRpc.getPluginDoctor();
+				if (response.success) setResult(response.data as RpcPluginDoctorResult);
+				else setError(inlineFailure(response, t("diagnostics.failed")));
+			} catch (cause) {
+				setError(inlineFailure(cause, t("diagnostics.failed")));
+			}
+		});
 	const problems = result?.checks.filter(check => check.status !== "ok").length ?? 0;
 	return (
 		<HostScoped>
@@ -885,13 +801,12 @@ function PluginDoctorRow() {
 						disabled={!sidecarReady || running}
 						icon={<Stethoscope />}
 						loading={running}
-						onClick={() => void run()}
+						onClick={run}
 						size="sm"
 					>
 						{t("diagnostics.run")}
 					</Button>
 				}
-				tipOnly
 				footer={
 					error ? (
 						<div className="mt-2 text-sc-md text-(--sc-danger)" role="alert">
@@ -923,36 +838,28 @@ function PluginDoctorRow() {
 				}
 				id="setting-diagnostics"
 				label={t("diagnostics.name")}
+				tipOnly
 			/>
 		</HostScoped>
 	);
 }
 
-/**
- * GitHub token for the update check (releases are public, so the default user
- * never sees this): shown only when the updater reports `auth-required` or a
- * token is already saved (so it can be removed). It offers the active source
- * (env → gh → saved token; none = anonymous), a masked field to save a token
- * (encrypted by the main process), a test, and removal of the saved token.
- */
 export function UpdateAuthRow({ onChanged }: { onChanged: () => Promise<void> }) {
 	const t = useT();
-	const [info, setInfo] = useState<UpdateAuthInfo>();
+	const initialInfo = useAsyncRead(() => window.omp.updater.authInfo());
+	const [updatedInfo, setUpdatedInfo] = useState<UpdateAuthInfo>();
+	const info = updatedInfo ?? initialInfo;
 	const [draft, setDraft] = useState("");
-	const [busy, setBusy] = useState(false);
+	const authAction = useAsyncAction();
+	const busy = authAction.busy;
 	const [result, setResult] = useState<UpdateAccess>();
 
-	useEffect(() => {
-		void window.omp.updater.authInfo().then(setInfo, () => undefined);
-	}, []);
-
 	const run = useCallback(
-		async (action: "test" | "save" | "clear") => {
-			setBusy(true);
+		(action: "test" | "save" | "clear") => {
 			setResult(undefined);
-			try {
+			return authAction.run(async () => {
 				if (action === "clear") {
-					setInfo(await window.omp.updater.clearAuth());
+					setUpdatedInfo(await window.omp.updater.clearAuth());
 				} else {
 					const pasted = draft.trim();
 					const outcome =
@@ -961,16 +868,12 @@ export function UpdateAuthRow({ onChanged }: { onChanged: () => Promise<void> })
 							: await window.omp.updater.testAuth(pasted || undefined);
 					setResult(outcome.access);
 					if (action === "save" && outcome.access === "ok") setDraft("");
-					setInfo(await window.omp.updater.authInfo());
+					setUpdatedInfo(await window.omp.updater.authInfo());
 				}
 				if (action !== "test") await onChanged();
-			} catch (error) {
-				toastError({ title: t("updates.auth.failed"), error });
-			} finally {
-				setBusy(false);
-			}
+			}, t("updates.auth.failed"));
 		},
-		[draft, onChanged, t],
+		[authAction.run, draft, onChanged, t],
 	);
 
 	const authRequired = useUpdaterStore(state => state.status.state === "auth-required");

@@ -1,6 +1,5 @@
 import {
 	ArrowDown,
-	ArrowLeft,
 	ArrowUp,
 	CheckCircle2,
 	ChevronLeft,
@@ -16,10 +15,9 @@ import {
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { isConflictStatus, stagedState } from "../../../shared/git-status";
 import type { RpcGitChanges, RpcGitCompare, RpcGitDiff } from "../../../shared/rpc-types";
-import { errorDetail } from "../../lib/error-detail";
 import { useFocusedScope } from "../../lib/focused-scope";
+import { cx } from "../../lib/format";
 import { useT } from "../../lib/i18n";
-import { lastRead, rememberRead } from "../../lib/last-read";
 import type { TabRpc } from "../../lib/tab-rpc";
 import { repoRpc, useTabRpc } from "../../lib/tab-rpc";
 import { useRuntimeTabId } from "../../stores/session-runtime-context";
@@ -27,53 +25,50 @@ import {
 	anchorFromEvent,
 	Button,
 	Checkbox,
-	ConfirmDialog,
 	ContextMenu,
 	type ContextMenuAnchor,
 	CopyButton,
 	EmptyState,
 	IconButton,
-	InlineNotice,
-	ListRow,
 	SearchField,
 	SkeletonRows,
 } from "../common";
 import { NotesShelf, useNotesOwner } from "./notes/ReviewNotes";
-import { ChangeCounts, ChangeStatus, type ChangeStatusName, PanelToolbar } from "./PanelChrome";
+import { ChangeCounts, PanelToolbar } from "./PanelChrome";
+import { joinPath, unwrapRpc, useCachedRpc } from "./panel-hooks";
+import { PanelRetryNotice, useConfirmDialog } from "./panel-primitives";
 import { BranchPullRequest } from "./scm/BranchPullRequest";
 import { ChangeTree } from "./scm/ChangeTree";
 import { CombinedDiff } from "./scm/CombinedDiff";
 import { CommitBox } from "./scm/CommitBox";
 import { ConflictReview } from "./scm/ConflictReview";
-import { DiffLines, DiffSkeleton, VirtualRows } from "./scm/DiffLines";
-import { ImageDiff } from "./scm/ImageDiff";
+import { changeStarts, DiffBody, parseRepositoryDiff, VirtualRows } from "./scm/DiffLines";
 import { NameDialog, type NameRequest } from "./scm/NameDialog";
 import { NestedRepositories } from "./scm/NestedRepositories";
-import { changeStarts, parseRepositoryDiff } from "./scm/repository-diff";
 import { type ChangeScope, ScopeBar } from "./scm/ScopeBar";
 import { SourceControlBar } from "./scm/SourceControlBar";
-import { parseSubmoduleKey, SubmoduleBadges, selectionLabel } from "./scm/submodules";
+import {
+	ChangedFileRow,
+	countDiffLines,
+	STICKY_PANEL_BAR,
+	SubViewHeader,
+	statusName,
+	sumDiffCounts,
+} from "./scm/scm-ui";
+import { parseSubmoduleKey, selectionLabel } from "./scm/submodules";
 import { useScmAction } from "./scm/use-scm-action";
-import { REPOSITORY_WATCH_MS, readFingerprint } from "./use-repository";
+import { readFingerprint, useFingerprintWatch } from "./use-repository";
 import { EDITABLE_KINDS, FileEditor } from "./viewers/FileEditor";
-import { FileIcon } from "./viewers/FileViewer";
 import { viewerKind } from "./viewers/file-kind";
 
+export { statusName };
+
 type ChangedFile = RpcGitChanges["files"][number];
-export function statusName(file: { status: string; oldPath?: string }): ChangeStatusName {
-	if (isConflictStatus(file.status)) return "conflicted";
-	if (file.status === "??") return "untracked";
-	if (file.oldPath || file.status.includes("R")) return "renamed";
-	if (file.status.includes("D")) return "deleted";
-	if (file.status.includes("A")) return "added";
-	return "modified";
-}
 
 /**
- * The Changes panel's repository view: source control, the changed files (uncommitted, or everything against the
- * base), one file's diff with previous/next change, a picture side by side and editing in place, every diff in one
- * scroll, and conflict review while an operation waits. `repo`: one repository inside a folder that holds several
- * (`NestedRepositories`), whose commands carry it.
+ * The Changes panel's repository view: source control, changed files (uncommitted or against base),
+ * one file's diff with previous/next change, image side-by-side and in-place editing, combined diff,
+ * and conflict review while an operation waits.
  */
 export function RepositoryChanges({ sourceSelector, repo }: { sourceSelector?: ReactNode; repo?: string }) {
 	const t = useT();
@@ -83,14 +78,7 @@ export function RepositoryChanges({ sourceSelector, repo }: { sourceSelector?: R
 	const [refresh, setRefresh] = useState(0);
 	const { device, cwd } = useFocusedScope();
 	const place = repo ? `${cwd}#${repo}` : cwd;
-	const changesKey = `scm:changes:${place}`;
-	// The last list of this checkout paints at the first frame; the first read below replaces it in place.
-	const [changes, setChanges] = useState<RpcGitChanges | null>(
-		() => lastRead<RpcGitChanges>(device, changesKey) ?? null,
-	);
-	const seeded = useRef(changes !== null);
 	const [scope, setScope] = useState<ChangeScope>("uncommitted");
-	// The base range: undefined until read, null when the checkout has none.
 	const [compare, setCompare] = useState<RpcGitCompare | null | undefined>(undefined);
 	const [layout, setLayout] = useState<"list" | "tree">("list");
 	const [combined, setCombined] = useState(false);
@@ -98,198 +86,131 @@ export function RepositoryChanges({ sourceSelector, repo }: { sourceSelector?: R
 	const [editing, setEditing] = useState(false);
 	const [jump, setJump] = useState<{ line: number; serial: number } | null>(null);
 	const [selected, setSelected] = useState("");
-	const [preview, setPreview] = useState<RpcGitDiff | null>(null);
-	const [error, setError] = useState<string | null>(null);
-	const [loading, setLoading] = useState(true);
 	const [query, setQuery] = useState("");
 	const [listScroller, setListScroller] = useState<HTMLDivElement | null>(null);
 	const [previewScroller, setPreviewScroller] = useState<HTMLDivElement | null>(null);
 	const [combinedScroller, setCombinedScroller] = useState<HTMLDivElement | null>(null);
 	const [nameRequest, setNameRequest] = useState<NameRequest | null>(null);
-	const [discarding, setDiscarding] = useState<string[] | null>(null);
 	const [menu, setMenu] = useState<{ anchor: ContextMenuAnchor; file: ChangedFile } | null>(null);
 	const { owner: notesOwner } = useNotesOwner();
-	const loadedFor = useRef<TabRpc | null>(null);
-	// The fingerprint read just before the last full load; a poll that reads another one reloads.
+	const { confirm, dialog: confirmDialog } = useConfirmDialog();
 	const loadedFingerprint = useRef("");
-	// The worktree root of the last full load, for this tab only.
 	const loadedRoot = useRef<{ rpc: TabRpc; root: string | null } | null>(null);
-	const previewFor = useRef<{ rpc: TabRpc; path: string } | null>(null);
-	const reload = useCallback(() => setRefresh(value => value + 1), []);
+	const loadSeq = useRef(0);
+	const reload = useCallback(() => setRefresh(v => v + 1), []);
 	const runner = useScmAction(rpc, reload);
-	// biome-ignore lint/correctness/useExhaustiveDependencies: refresh explicitly reloads the checkout.
-	useEffect(() => {
-		let active = true;
-		setLoading(true);
-		if (loadedFor.current !== rpc) {
-			if (seeded.current) seeded.current = false;
-			else {
-				setChanges(lastRead<RpcGitChanges>(device, changesKey) ?? null);
-				setSelected("");
-			}
-		}
-		setError(null);
-		// The base range is read beside the changes; a failed read keeps the last one on screen (C1-29).
-		const range =
-			scope === "base"
-				? rpc.command({ type: "get_git_compare" }).then(response => {
-						if (!response.success) throw new Error(response.error ?? t("rpc.failed"));
-						return (response.data as RpcGitCompare | null) ?? null;
-					})
-				: Promise.resolve(undefined);
-		void Promise.resolve()
-			.then(() => readFingerprint(rpc, loadedRoot.current?.rpc === rpc ? loadedRoot.current.root : null))
-			.then(fingerprint => {
-				// Read before the changes: an edit in between only makes the next poll reload once more.
-				if (active) loadedFingerprint.current = fingerprint ?? "";
-				return Promise.all([rpc.getGitChanges(), range]);
-			})
-			.then(([response, read]) => {
-				if (!active) return;
-				if (!response.success) throw new Error(response.error ?? t("rpc.failed"));
-				loadedFor.current = rpc;
-				const data = response.data as RpcGitChanges;
+	const currentRoot = () => (loadedRoot.current?.rpc === rpc ? loadedRoot.current.root : null);
+
+	const {
+		data: changes,
+		loading,
+		error: changesError,
+	} = useCachedRpc<RpcGitChanges>({
+		device,
+		cacheKey: `scm:changes:${place}`,
+		keepOnSameKey: true,
+		fetcher: async () => {
+			const seq = ++loadSeq.current;
+			const fp = await readFingerprint(rpc, currentRoot());
+			if (seq === loadSeq.current) loadedFingerprint.current = fp ?? "";
+			const [data, read] = await Promise.all([
+				unwrapRpc<RpcGitChanges>(rpc.getGitChanges(), t("rpc.failed")),
+				scope === "base"
+					? unwrapRpc<RpcGitCompare | null>(rpc.command({ type: "get_git_compare" }), t("rpc.failed"))
+					: Promise.resolve(undefined),
+			]);
+			if (seq === loadSeq.current) {
 				loadedRoot.current = { rpc, root: data.root };
-				setChanges(data);
-				rememberRead(device, changesKey, data);
-				const listed = read !== undefined ? (read?.files ?? []) : data.files;
+				const listedFiles = read !== undefined ? (read?.files ?? []) : data.files;
 				if (read !== undefined) setCompare(read);
-				// A file inside a submodule stays selected while its submodule is still listed.
-				const kept = (previous: string) => parseSubmoduleKey(previous)?.submodule ?? previous;
-				setSelected(previous => (listed.some(file => file.path === kept(previous)) ? previous : ""));
-			})
-			.catch(cause => {
-				if (active) setError(errorDetail(cause));
-			})
-			.finally(() => {
-				if (active) setLoading(false);
-			});
-		return () => {
-			active = false;
-		};
-	}, [rpc, refresh, t, device, changesKey, scope]);
-	// The checkout changes under an open panel (the agent edits, the user saves in Files or an editor): ask git
-	// for a cheap fingerprint (two processes) while the window shows and when it comes back, and read the whole
-	// checkout again only when that moved. A hidden window polls nothing.
-	useEffect(() => {
-		let active = true;
-		let reading = false;
-		let timer: number | undefined;
-		const check = async () => {
-			if (document.hidden || reading) return;
-			reading = true;
-			try {
-				const fingerprint = await readFingerprint(
-					rpc,
-					loadedRoot.current?.rpc === rpc ? loadedRoot.current.root : null,
+				setSelected(prev =>
+					listedFiles.some(file => file.path === (parseSubmoduleKey(prev)?.submodule ?? prev)) ? prev : "",
 				);
-				if (active && fingerprint !== null && fingerprint !== loadedFingerprint.current) reload();
-			} finally {
-				reading = false;
 			}
-		};
-		const sync = () => {
-			if (document.hidden) {
-				window.clearInterval(timer);
-				timer = undefined;
-				return;
-			}
-			timer ??= window.setInterval(() => void check(), REPOSITORY_WATCH_MS);
-			void check();
-		};
-		if (!document.hidden) timer = window.setInterval(() => void check(), REPOSITORY_WATCH_MS);
-		document.addEventListener("visibilitychange", sync);
-		return () => {
-			active = false;
-			window.clearInterval(timer);
-			document.removeEventListener("visibilitychange", sync);
-		};
-	}, [rpc, reload]);
-	// The base range's diffs start at its merge-base; the uncommitted ones at HEAD.
-	const against = scope === "base" ? (compare?.base ?? undefined) : undefined;
-	// biome-ignore lint/correctness/useExhaustiveDependencies: a refresh must also reload the selected diff.
+			return data;
+		},
+		deps: [rpc, refresh, scope],
+	});
+
+	useFingerprintWatch(rpc, currentRoot, fp => {
+		if (fp !== null && fp !== loadedFingerprint.current) reload();
+	});
+
+	// biome-ignore lint/correctness/useExhaustiveDependencies: reset editor/jump whenever selection or checkout switches.
 	useEffect(() => {
-		let active = true;
-		const key = `scm:diff:${place}:${against ?? ""}:${selected}`;
-		// A reload of the same file keeps its diff on screen (and its scroll) until the new one arrives.
-		const same = previewFor.current?.rpc === rpc && previewFor.current.path === selected;
-		if (!same) {
-			setPreview(selected ? (lastRead<RpcGitDiff>(device, key) ?? null) : null);
-			setEditing(false);
-			setJump(null);
-		}
-		previewFor.current = selected ? { rpc, path: selected } : null;
-		if (!selected) return;
-		setError(null);
-		const inner = parseSubmoduleKey(selected);
-		void Promise.resolve()
-			.then(() =>
-				inner
-					? rpc.command({
-							type: "get_git_submodule_diff",
-							submodule: inner.submodule,
-							path: inner.path,
-							pointer: inner.pointer,
-							...(against ? { against } : {}),
-						})
-					: rpc.getGitDiff(selected, against),
-			)
-			.then(response => {
-				if (!active) return;
-				if (!response.success) throw new Error(response.error ?? t("rpc.failed"));
-				const data = response.data as RpcGitDiff;
-				setPreview(data);
-				rememberRead(device, key, data, false);
-			})
-			.catch(cause => {
-				if (active) setError(errorDetail(cause));
-			});
-		return () => {
-			active = false;
-		};
-	}, [rpc, selected, refresh, t, device, place, against]);
+		setEditing(false);
+		setJump(null);
+	}, [rpc, selected]);
+
+	const against = scope === "base" ? (compare?.base ?? undefined) : undefined;
+	const { data: preview, error: previewError } = useCachedRpc<RpcGitDiff>({
+		enabled: selected !== "",
+		device,
+		cacheKey: selected ? `scm:diff:${place}:${against ?? ""}:${selected}` : undefined,
+		persist: false,
+		keepOnSameKey: true,
+		fetcher: () => {
+			const inner = parseSubmoduleKey(selected);
+			const call = inner
+				? rpc.command({
+						type: "get_git_submodule_diff",
+						submodule: inner.submodule,
+						path: inner.path,
+						pointer: inner.pointer,
+						...(against ? { against } : {}),
+					})
+				: rpc.getGitDiff(selected, against);
+			return unwrapRpc<RpcGitDiff>(call, t("rpc.failed"));
+		},
+		deps: [rpc, selected, refresh, against],
+	});
+
+	const error = changesError ?? (selected ? previewError : null);
 	const listed = scope === "base" ? (compare?.files ?? []) : (changes?.files ?? []);
 	const files = listed.filter(file => file.path.toLocaleLowerCase().includes(query.toLocaleLowerCase()));
 	const current = listed.find(file => file.path === selected);
 	const position = files.findIndex(file => file.path === selected);
-	const totals = listed.reduce(
-		(sum, file) => ({ added: sum.added + (file.added ?? 0), removed: sum.removed + (file.removed ?? 0) }),
-		{ added: 0, removed: 0 },
-	);
-	const counted = listed.some(file => file.added !== undefined);
-	// Staging, discarding and committing are the uncommitted list's: the base range also holds commits.
+	const totals = sumDiffCounts(listed);
 	const editable = scope === "uncommitted";
-	const staged = changes?.files.filter(file => stagedState(file.status) !== "none").length ?? 0;
-	const fullyStaged = changes?.files.filter(file => stagedState(file.status) === "all").length ?? 0;
-	const conflicts = changes?.files.filter(file => isConflictStatus(file.status)).length ?? 0;
+	const staged = changes?.files.filter(f => stagedState(f.status) !== "none").length ?? 0;
+	const fullyStaged = changes?.files.filter(f => stagedState(f.status) === "all").length ?? 0;
+	const conflicts = changes?.files.filter(f => isConflictStatus(f.status)).length ?? 0;
 	const head = changes?.head;
 	const scmBusy = runner.busy !== null;
 	const lines = useMemo(() => parseRepositoryDiff(preview?.diff ?? ""), [preview]);
 	const starts = useMemo(() => changeStarts(lines), [lines]);
-	const previewCounts = {
-		added: lines.filter(line => line.type === "add").length,
-		removed: lines.filter(line => line.type === "remove").length,
-	};
+	const previewCounts = useMemo(() => countDiffLines(lines), [lines]);
 	const root = (scope === "base" ? compare?.root : changes?.root) ?? changes?.root ?? null;
-	// A file inside a submodule is read, never edited or drawn as a picture from the parent's root.
 	const kind = selected && !parseSubmoduleKey(selected) ? viewerKind(selected) : null;
 	const canEdit =
-		preview?.kind === "text" &&
-		kind !== null &&
-		EDITABLE_KINDS[kind] === true &&
-		current?.status.includes("D") !== true;
+		preview?.kind === "text" && kind !== null && EDITABLE_KINDS[kind] === true && !current?.status.includes("D");
+
 	const showChange = (step: 1 | -1) => {
 		const at = jump?.line ?? -1;
-		const target =
-			step === 1 ? starts.find(start => start > at) : [...starts].reverse().find(start => start < (jump ? at : 0));
+		const target = step === 1 ? starts.find(s => s > at) : [...starts].reverse().find(s => s < (jump ? at : 0));
 		if (target !== undefined) setJump({ line: target, serial: (jump?.serial ?? 0) + 1 });
 	};
 	const setStaged = (paths: string[] | "all", stage: boolean) =>
 		void runner.run(
 			stage ? "stage" : "unstage",
 			stage ? { type: "git_stage", paths } : { type: "git_unstage", paths },
-			{ failure: stage ? t("scm.stageFailed") : t("scm.unstageFailed") },
+			{ failure: t(stage ? "scm.stageFailed" : "scm.unstageFailed") },
 		);
+	const askDiscard = (paths: string[]) =>
+		confirm({
+			title: t(paths.length === 1 ? "scm.discardTitle" : "scm.discardAllTitle"),
+			body:
+				paths.length === 1
+					? t("scm.discardBody", { path: paths[0] ?? "" })
+					: t("scm.discardAllBody", { count: paths.length }),
+			consequence: t("scm.discardWarning"),
+			confirmLabel: t("scm.discard"),
+			onConfirm: () => {
+				if (paths.includes(selected)) setSelected("");
+				void runner.run("discard", { type: "git_discard", paths }, { failure: t("scm.discardFailed") });
+			},
+		});
+
 	const allChecked = changes !== null && changes.files.length > 0 && fullyStaged === changes.files.length;
 	const reviewOpen = reviewing && head?.operation != null;
 	if (changes && !changes.isRepo && !repo)
@@ -305,12 +226,9 @@ export function RepositoryChanges({ sourceSelector, repo }: { sourceSelector?: R
 	};
 	return (
 		<div className="omp-changes flex min-h-0 flex-1 flex-col" data-repo={repo}>
-			{/* One block for everything above the list, so a short landscape phone can set it beside the list. */}
 			<div className="omp-changes-top flex shrink-0 flex-col">
 				<PanelToolbar>
 					{sourceSelector}
-					{/* One line says how many files changed and how many of them are staged: the stage-all box and its
-					    count sit in the toolbar, never a second line under the search. */}
 					{changes?.isRepo &&
 						(editable && changes.files.length > 0 ? (
 							<label
@@ -331,7 +249,7 @@ export function RepositoryChanges({ sourceSelector, repo }: { sourceSelector?: R
 								{t("diffPanel.repositorySummary", { count: listed.length })}
 							</span>
 						))}
-					{counted && (
+					{listed.some(f => f.added !== undefined) && (
 						<>
 							<span aria-hidden className="text-(--sc-text-subtle)">
 								·
@@ -342,8 +260,8 @@ export function RepositoryChanges({ sourceSelector, repo }: { sourceSelector?: R
 					<IconButton
 						className="ml-auto"
 						icon={<RefreshCw />}
-						loading={loading}
 						label={t("common.refresh")}
+						loading={loading}
 						onClick={reload}
 						size="sm"
 					/>
@@ -354,68 +272,50 @@ export function RepositoryChanges({ sourceSelector, repo }: { sourceSelector?: R
 					)}
 				</PanelToolbar>
 				{changes?.isRepo && head && (
-					<SourceControlBar
-						conflicts={conflicts}
-						head={head}
-						onReview={() => setReviewing(true)}
-						requestName={setNameRequest}
-						rpc={rpc}
-						runner={runner}
-					/>
-				)}
-				{changes?.isRepo && head && (
-					<ScopeBar
-						compare={compare}
-						head={head}
-						onScope={next => {
-							setScope(next);
-							setSelected("");
-							if (next === "uncommitted") setCompare(undefined);
-						}}
-						rpc={rpc}
-						runner={runner}
-						scope={scope}
-					/>
+					<>
+						<SourceControlBar
+							conflicts={conflicts}
+							head={head}
+							onReview={() => setReviewing(true)}
+							requestName={setNameRequest}
+							rpc={rpc}
+							runner={runner}
+						/>
+						<ScopeBar
+							compare={compare}
+							head={head}
+							onScope={next => {
+								setScope(next);
+								setSelected("");
+								if (next === "uncommitted") setCompare(undefined);
+							}}
+							rpc={rpc}
+							runner={runner}
+							scope={scope}
+						/>
+					</>
 				)}
 				{changes?.isRepo && head?.branch && <BranchPullRequest branch={head.branch} />}
 				{error && (
-					<InlineNotice
-						action={
-							<Button onClick={reload} size="sm" variant="ghost">
-								{t("common.retry")}
-							</Button>
-						}
-						className="px-3"
-						detail={error}
-						live
-						title={t("diffPanel.loadFailed")}
-						tone="danger"
-					/>
+					<PanelRetryNotice className="px-3" detail={error} onRetry={reload} title={t("diffPanel.loadFailed")} />
 				)}
-				<NotesShelf
-					onOpen={note => {
-						if (note.anchor.kind === "diff") openFile(note.anchor.path);
-					}}
-				/>
+				<NotesShelf onOpen={note => note.anchor.kind === "diff" && openFile(note.anchor.path)} />
 				{changes?.isRepo && head && editable && !selected && !combined && !reviewOpen && (
 					<CommitBox branch={head.branch} conflicts={conflicts} rpc={rpc} runner={runner} staged={staged} />
 				)}
 			</div>
-			{loading && !changes ? (
+			{!changes && !error ? (
 				<SkeletonRows className="px-3 py-2" label={t("common.loading")} widths={[56, 70, 48, 64, 52, 60]} />
 			) : changes && !changes.isRepo ? (
 				<EmptyState icon={<FolderGit2 />} size="sm" title={t("diffPanel.notRepoTitle")} />
 			) : reviewOpen && changes && !selected ? (
 				<div className="min-h-0 flex-1 overflow-y-auto">
-					<div className="flex min-h-(--sc-control-md) items-center gap-1 border-b border-(--sc-line) px-2 py-1">
-						<IconButton
-							icon={<ArrowLeft />}
-							label={t("scm.conflicts.close")}
-							onClick={() => setReviewing(false)}
-							size="sm"
-						/>
-						<span className="text-sc-sm font-medium">{t("scm.conflicts.title")}</span>
-					</div>
+					<SubViewHeader
+						backLabel={t("scm.conflicts.close")}
+						className="border-b border-(--sc-line)"
+						onBack={() => setReviewing(false)}
+						title={<span className="font-medium">{t("scm.conflicts.title")}</span>}
+					/>
 					<ConflictReview
 						files={changes.files}
 						onOpen={openFile}
@@ -433,15 +333,12 @@ export function RepositoryChanges({ sourceSelector, repo }: { sourceSelector?: R
 			) : combined && root ? (
 				<div className="min-h-0 flex-1 overflow-y-auto" ref={setCombinedScroller}>
 					<div>
-						<div className="flex min-h-(--sc-control-md) items-center gap-1 border-b border-(--sc-line) px-2 py-1">
-							<IconButton
-								icon={<ArrowLeft />}
-								label={t("scm.combined.close")}
-								onClick={() => setCombined(false)}
-								size="sm"
-							/>
-							<span className="text-sc-sm font-medium">{t("scm.combined.title", { count: files.length })}</span>
-						</div>
+						<SubViewHeader
+							backLabel={t("scm.combined.close")}
+							className="border-b border-(--sc-line)"
+							onBack={() => setCombined(false)}
+							title={<span className="font-medium">{t("scm.combined.title", { count: files.length })}</span>}
+						/>
 						<CombinedDiff
 							against={against}
 							files={files}
@@ -457,7 +354,7 @@ export function RepositoryChanges({ sourceSelector, repo }: { sourceSelector?: R
 			) : (
 				<div className="omp-changes-body min-h-0 flex-1" data-open={!!selected}>
 					<div ref={setListScroller} className="omp-changes-list min-h-0 overflow-y-auto px-2 pb-2">
-						<div className="sticky top-0 z-(--sc-z-sticky) flex items-center gap-1.5 bg-(--sc-surface-sidebar) py-1.5 [[data-sheet-panel]_&]:bg-(--sc-surface-popover)">
+						<div className={cx(STICKY_PANEL_BAR, "flex items-center gap-1.5 py-1.5")}>
 							<div className="min-w-0 flex-1">
 								<SearchField
 									controlSize="sm"
@@ -469,8 +366,8 @@ export function RepositoryChanges({ sourceSelector, repo }: { sourceSelector?: R
 							</div>
 							<IconButton
 								icon={layout === "list" ? <FolderTree /> : <List />}
-								label={layout === "list" ? t("scm.view.tree") : t("scm.view.list")}
-								onClick={() => setLayout(value => (value === "list" ? "tree" : "list"))}
+								label={t(layout === "list" ? "scm.view.tree" : "scm.view.list")}
+								onClick={() => setLayout(v => (v === "list" ? "tree" : "list"))}
 								size="sm"
 							/>
 							<IconButton
@@ -487,7 +384,7 @@ export function RepositoryChanges({ sourceSelector, repo }: { sourceSelector?: R
 								<Button
 									disabled={scmBusy || changes?.files.length === 0}
 									icon={<Undo2 />}
-									onClick={() => setDiscarding(changes?.files.map(file => file.path) ?? [])}
+									onClick={() => askDiscard(changes?.files.map(f => f.path) ?? [])}
 									size="sm"
 									variant="ghost"
 								>
@@ -497,8 +394,8 @@ export function RepositoryChanges({ sourceSelector, repo }: { sourceSelector?: R
 						</div>
 						{layout === "tree" ? (
 							<ChangeTree
-								files={files}
 								against={against}
+								files={files}
 								onMenu={editable ? (anchor, file) => setMenu({ anchor, file }) : undefined}
 								onSelect={setSelected}
 								refresh={refresh}
@@ -510,10 +407,8 @@ export function RepositoryChanges({ sourceSelector, repo }: { sourceSelector?: R
 							<div>
 								<VirtualRows estimate={30} itemKey={file => file.path} items={files} scroller={listScroller}>
 									{file => {
-										const slash = file.path.lastIndexOf("/");
-										const status = statusName(file);
 										const state = stagedState(file.status);
-										const conflicted = status === "conflicted";
+										const conflicted = statusName(file) === "conflicted";
 										return (
 											<div
 												className="group flex items-center gap-1"
@@ -534,11 +429,9 @@ export function RepositoryChanges({ sourceSelector, repo }: { sourceSelector?: R
 															aria-checked={
 																state === "all" ? "true" : state === "partial" ? "mixed" : "false"
 															}
-															aria-label={
-																state === "all"
-																	? t("scm.unstageFile", { path: file.path })
-																	: t("scm.stageFile", { path: file.path })
-															}
+															aria-label={t(state === "all" ? "scm.unstageFile" : "scm.stageFile", {
+																path: file.path,
+															})}
 															checked={state === "all"}
 															disabled={scmBusy}
 															indeterminate={state === "partial"}
@@ -546,57 +439,20 @@ export function RepositoryChanges({ sourceSelector, repo }: { sourceSelector?: R
 														/>
 													</label>
 												)}
-												<ListRow
+												<ChangedFileRow
 													className="min-w-0 flex-1"
-													leading={
-														file.submodule ? (
-															<FolderGit2
-																aria-hidden
-																className="size-(--sc-icon-sm) shrink-0 text-(--sc-text-muted)"
-															/>
-														) : (
-															<FileIcon
-																path={file.path}
-																className="size-(--sc-icon-sm) shrink-0 text-(--sc-text-muted)"
-															/>
-														)
-													}
-													meta={
-														<>
-															{file.submodule && <SubmoduleBadges mark={file.submodule} />}
-															<ChangeCounts added={file.added} removed={file.removed} />
-														</>
-													}
-													onClick={() => setSelected(file.path)}
-													secondary={
-														slash >= 0 && (
-															<span
-																className="min-w-0 flex-1 truncate text-left text-(--sc-text-subtle)"
-																dir="rtl"
-															>
-																{`\u200E${file.path.slice(0, slash)}`}
-															</span>
-														)
-													}
+													file={file}
+													onSelect={() => setSelected(file.path)}
 													selected={selected === file.path}
-													size="sm"
-													title={
-														<>
-															{file.path.slice(slash + 1)}
-															<span className="sr-only">, {t(`diffPanel.status.${status}`)}</span>
-														</>
-													}
-													titleText={file.oldPath ? `${file.oldPath} → ${file.path}` : file.path}
-													trailing={<ChangeStatus status={status} />}
 												/>
 												{editable && (
 													<IconButton
 														className="opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100"
-														disabled={scmBusy || conflicted}
 														data-scm-undo
+														disabled={scmBusy || conflicted}
 														icon={<Undo2 />}
 														label={t("scm.discardFile", { path: file.path })}
-														onClick={() => setDiscarding([file.path])}
+														onClick={() => askDiscard([file.path])}
 														size="sm"
 													/>
 												)}
@@ -606,14 +462,14 @@ export function RepositoryChanges({ sourceSelector, repo }: { sourceSelector?: R
 								</VirtualRows>
 								{files.length === 0 && (
 									<EmptyState
-										icon={<FolderGit2 />}
-										size="sm"
-										title={t("diffPanel.noMatch")}
 										actions={
-											<Button size="sm" variant="secondary" onClick={() => setQuery("")}>
+											<Button onClick={() => setQuery("")} size="sm" variant="secondary">
 												{t("common.clear")}
 											</Button>
 										}
+										icon={<FolderGit2 />}
+										size="sm"
+										title={t("diffPanel.noMatch")}
 									/>
 								)}
 							</div>
@@ -621,16 +477,14 @@ export function RepositoryChanges({ sourceSelector, repo }: { sourceSelector?: R
 					</div>
 					{selected && (
 						<div ref={setPreviewScroller} className="omp-changes-preview min-h-0 min-w-0 overflow-y-auto">
-							<div className="sticky top-0 z-(--sc-z-sticky) flex min-h-(--sc-control-md) flex-wrap items-center gap-1 border-b border-(--sc-line) bg-(--sc-surface-sidebar) px-2 py-1 [[data-sheet-panel]_&]:bg-(--sc-surface-popover)">
-								<IconButton
-									icon={<ArrowLeft />}
-									label={t("diffPanel.back")}
-									onClick={() => setSelected("")}
-									size="sm"
-								/>
-								<span className="min-w-0 flex-1 truncate text-sc-sm" title={selectionLabel(selected)}>
-									{selectionLabel(selected)}
-								</span>
+							<SubViewHeader
+								backLabel={t("diffPanel.back")}
+								className="flex-wrap border-b border-(--sc-line)"
+								onBack={() => setSelected("")}
+								sticky
+								title={selectionLabel(selected)}
+								titleText={selectionLabel(selected)}
+							>
 								<ChangeCounts
 									added={current?.added ?? (preview?.kind === "text" ? previewCounts.added : undefined)}
 									removed={current?.removed ?? (preview?.kind === "text" ? previewCounts.removed : undefined)}
@@ -656,16 +510,16 @@ export function RepositoryChanges({ sourceSelector, repo }: { sourceSelector?: R
 									</>
 								)}
 								<IconButton
+									disabled={position <= 0}
 									icon={<ChevronLeft />}
 									label={t("diffPanel.previous")}
-									disabled={position <= 0}
 									onClick={() => setSelected(files[position - 1]!.path)}
 									size="sm"
 								/>
 								<IconButton
+									disabled={position < 0 || position >= files.length - 1}
 									icon={<ChevronRight />}
 									label={t("diffPanel.next")}
-									disabled={position < 0 || position >= files.length - 1}
 									onClick={() => setSelected(files[position + 1]!.path)}
 									size="sm"
 								/>
@@ -673,8 +527,8 @@ export function RepositoryChanges({ sourceSelector, repo }: { sourceSelector?: R
 									<IconButton
 										data-diff-edit
 										icon={<Pencil />}
-										label={editing ? t("scm.edit.done") : t("scm.edit.start")}
-										onClick={() => setEditing(value => !value)}
+										label={t(editing ? "scm.edit.done" : "scm.edit.start")}
+										onClick={() => setEditing(v => !v)}
 										pressed={editing}
 										size="sm"
 									/>
@@ -684,38 +538,37 @@ export function RepositoryChanges({ sourceSelector, repo }: { sourceSelector?: R
 										disabled={scmBusy || !current || isConflictStatus(current.status)}
 										icon={<Undo2 />}
 										label={t("scm.revertToHead")}
-										onClick={() => setDiscarding([selected])}
+										onClick={() => askDiscard([selected])}
 										size="sm"
 									/>
 								)}
 								<CopyButton disabled={!preview?.diff} label={t("diff.copy")} text={preview?.diff ?? ""} />
-							</div>
+							</SubViewHeader>
 							{editing && root && kind ? (
 								<FileEditor
 									diskRevision={refresh}
 									kind={kind}
 									onDirtyChange={() => {}}
 									onSaved={reload}
-									path={`${root.replace(/[\\/]+$/, "")}/${selected}`}
+									path={joinPath(root, selected)}
 									tabId={tabId ?? undefined}
 								/>
-							) : !preview && !error ? (
-								<DiffSkeleton label={t("common.loading")} />
-							) : preview?.kind === "text" ? (
-								<DiffLines
+							) : (
+								<DiffBody
+									diff={preview}
+									emptyAsState
+									error={error}
+									image={
+										kind === "image" && root
+											? { against, oldPath: current?.oldPath, path: selected, root, rpc }
+											: undefined
+									}
 									jump={jump ?? undefined}
 									lines={lines}
 									notes={notesOwner ? { owner: notesOwner } : undefined}
 									path={selectionLabel(selected)}
 									scroller={previewScroller}
 								/>
-							) : preview && kind === "image" && root ? (
-								<ImageDiff against={against} oldPath={current?.oldPath} path={selected} root={root} rpc={rpc} />
-							) : (
-								preview && <EmptyState size="sm" title={t(`diffPanel.kind.${preview.kind}`)} />
-							)}
-							{preview?.truncated && !editing && (
-								<p className="p-3 text-sc-xs text-(--sc-warning)">{t("diffPanel.previewLimited")}</p>
 							)}
 						</div>
 					)}
@@ -726,16 +579,8 @@ export function RepositoryChanges({ sourceSelector, repo }: { sourceSelector?: R
 					ariaLabel={menu.file.path}
 					items={[
 						stagedState(menu.file.status) === "all"
-							? {
-									id: "unstage",
-									label: t("scm.unstage"),
-									onSelect: () => setStaged([menu.file.path], false),
-								}
-							: {
-									id: "stage",
-									label: t("scm.stage"),
-									onSelect: () => setStaged([menu.file.path], true),
-								},
+							? { id: "unstage", label: t("scm.unstage"), onSelect: () => setStaged([menu.file.path], false) }
+							: { id: "stage", label: t("scm.stage"), onSelect: () => setStaged([menu.file.path], true) },
 						{ id: "open", label: t("scm.showDiff"), onSelect: () => setSelected(menu.file.path) },
 						{
 							id: "discard",
@@ -744,7 +589,7 @@ export function RepositoryChanges({ sourceSelector, repo }: { sourceSelector?: R
 							danger: true,
 							separatorBefore: true,
 							disabled: isConflictStatus(menu.file.status),
-							onSelect: () => setDiscarding([menu.file.path]),
+							onSelect: () => askDiscard([menu.file.path]),
 						},
 					]}
 					onClose={() => setMenu(null)}
@@ -752,24 +597,7 @@ export function RepositoryChanges({ sourceSelector, repo }: { sourceSelector?: R
 					y={menu.anchor.y}
 				/>
 			)}
-			<ConfirmDialog
-				confirmLabel={t("scm.discard")}
-				consequence={t("scm.discardWarning")}
-				onCancel={() => setDiscarding(null)}
-				onConfirm={() => {
-					const paths = discarding;
-					setDiscarding(null);
-					if (!paths) return;
-					if (paths.includes(selected)) setSelected("");
-					void runner.run("discard", { type: "git_discard", paths }, { failure: t("scm.discardFailed") });
-				}}
-				open={discarding !== null}
-				title={discarding?.length === 1 ? t("scm.discardTitle") : t("scm.discardAllTitle")}
-			>
-				{discarding?.length === 1
-					? t("scm.discardBody", { path: discarding[0] ?? "" })
-					: t("scm.discardAllBody", { count: discarding?.length ?? 0 })}
-			</ConfirmDialog>
+			{confirmDialog}
 			<NameDialog onClose={() => setNameRequest(null)} request={nameRequest} />
 		</div>
 	);

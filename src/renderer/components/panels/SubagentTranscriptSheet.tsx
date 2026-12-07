@@ -1,10 +1,5 @@
 /**
- * The right-side sheet showing one subagent's transcript — Agents › Live and
- * the sidebar's subagent rows open the same surface (the side panel's
- * Subagent view reuses its transcript and steer form). Render it inside the
- * subagent's session runtime so the transcript reads from the owning tab.
- * While the subagent runs, the footer steers it like stock's Agent Hub chat
- * (RPC `steer_subagent`): the message lands in its turn as a steer.
+ * Right-side sheet for one subagent's live transcript and steer composer (`steer_subagent`).
  */
 
 import { ArrowUp } from "lucide-react";
@@ -30,26 +25,24 @@ export function SteerSubagentForm({ agent }: { agent: SubagentSnapshot }) {
 	const [text, setText] = useState("");
 	const [sending, setSending] = useState(false);
 	const fieldRef = useRef<HTMLTextAreaElement>(null);
-	const touch = useShellInput() === "touch";
-	const enterSends = useUiStore(state => state.displayPreferences.mobileEnterSends === true);
-	const enterNewline = composerEnterNewline(touch, enterSends);
+	const enterNewline = composerEnterNewline(
+		useShellInput() === "touch",
+		useUiStore(state => state.displayPreferences.mobileEnterSends === true),
+	);
 	const name = subagentPrimaryLabel(agent);
-	// Where `field-sizing` is missing the field is fitted to its text; elsewhere CSS grows it (components.css).
-	// biome-ignore lint/correctness/useExhaustiveDependencies: the height follows the text
+
+	// biome-ignore lint/correctness/useExhaustiveDependencies: height follows text when CSS field-sizing is absent
 	useLayoutEffect(() => {
 		if (fieldRef.current) fitFieldHeight(fieldRef.current, false);
 	}, [text]);
+
 	const send = async () => {
 		const message = text.trim();
 		if (!message || sending) return;
 		setSending(true);
 		try {
 			const response = await rpc.steerSubagent(agent.id, message);
-			if (!response.success) {
-				toastError({ title: t("subagent.steer.failed"), error: response });
-				return;
-			}
-			// Typing went on while it was sent: only the sent text clears.
+			if (!response.success) return void toastError({ title: t("subagent.steer.failed"), error: response });
 			setText(current => (current.trim() === message ? "" : current));
 			toast({ variant: "success", message: t("subagent.steer.sent", { name }) });
 		} catch (cause) {
@@ -59,6 +52,7 @@ export function SteerSubagentForm({ agent }: { agent: SubagentSnapshot }) {
 			fieldRef.current?.focus();
 		}
 	};
+
 	const onKeyDown = (event: ReactKeyboardEvent<HTMLTextAreaElement>) => {
 		if (isImeKeyEvent(event.nativeEvent)) return;
 		if (event.key === "Escape") {
@@ -70,11 +64,11 @@ export function SteerSubagentForm({ agent }: { agent: SubagentSnapshot }) {
 			return;
 		}
 		if (event.key !== "Enter" || event.shiftKey) return;
-		// A soft keyboard's return key adds a line; only the send button sends.
 		if (enterNewline && !event.metaKey && !event.ctrlKey && !event.altKey) return;
 		event.preventDefault();
 		void send();
 	};
+
 	return (
 		<form
 			className="omp-subagent-steer w-full"
@@ -84,9 +78,7 @@ export function SteerSubagentForm({ agent }: { agent: SubagentSnapshot }) {
 				void send();
 			}}
 		>
-			{/* The composer's own box and send button, compact: one field, one round send. */}
 			<div className="omp-composer-box flex items-end gap-1.5 rounded-(--sc-radius-xl) border border-(--sc-line) bg-(--sc-surface-input) py-1.5 pr-1.5 pl-3 shadow-(--sc-shadow-sm) transition-[border-color,box-shadow] duration-(--sc-duration-fast) ease-(--sc-ease-standard)">
-				{/* Never `disabled` while sending: a focused disabled control swallows the keystrokes; Enter is ignored instead. */}
 				<textarea
 					aria-busy={sending || undefined}
 					aria-label={t("subagent.steer.label", { name })}
@@ -123,19 +115,16 @@ export function isSteerableSubagent(agent: SubagentSnapshot): boolean {
 	return isLiveSubagentStatus(agent.status) && agent.kind !== "advisor";
 }
 
-/** The sheet's transcript: its own read of the subagent, so the sheet follows a running one too. */
 function SheetTranscript({ agent }: { agent: SubagentSnapshot }) {
-	const transcript = useSubagentTranscript(agent);
-	return <SubagentTranscript live={isLiveSubagentStatus(agent.status)} transcript={transcript} />;
+	return <SubagentTranscript live={isLiveSubagentStatus(agent.status)} transcript={useSubagentTranscript(agent)} />;
 }
 
 export function SubagentTranscriptSheet({ agent, onClose }: { agent: SubagentSnapshot | null; onClose: () => void }) {
 	const t = useT();
-	const steerable = agent !== null && isSteerableSubagent(agent);
 	return (
 		<Sheet
 			bodyClassName="flex flex-col p-0"
-			footer={steerable ? <SteerSubagentForm agent={agent} key={agent.id} /> : undefined}
+			footer={agent && isSteerableSubagent(agent) ? <SteerSubagentForm agent={agent} key={agent.id} /> : undefined}
 			onClose={onClose}
 			open={agent !== null}
 			size="lg"

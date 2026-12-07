@@ -1,6 +1,6 @@
 import { type ReactNode, Suspense } from "react";
 import { createRoot } from "react-dom/client";
-import type { ShellStreamReset } from "../preload/shell";
+import type { ShellStreamReset } from "../preload/tauri";
 import { App } from "./App";
 import { RootErrorBoundary } from "./components/common/RootErrorBoundary";
 import { loadSidebar, sessionListBeforeFirstRender } from "./components/layout/sidebar-chunk";

@@ -8,8 +8,8 @@
 //! `pushed` numbers the desktop pushes of this core process from 1, so an answer can say which pushes were made
 //! before it.
 //!
-//! Built, not called: the pool's pushes still go through main until the event drain (C5) moves their producer here.
-//! A test core started with `MOMO_TEST_PAGES_SHADOW` set sends the pool's pushes here as well (`shadow`).
+//! Every push about a tab leaves here (C5, `pool/page.rs`). A test core started with `MOMO_TEST_PAGES_ECHO` set also
+//! hands the pool's pushes to main as items (`echo`), so a test's windows hear them in the call that made them.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
@@ -20,17 +20,16 @@ use crate::server::Events;
 
 static OWNER: Mutex<Option<Events>> = Mutex::new(None);
 static PUSHED: AtomicU64 = AtomicU64::new(0);
-static SHADOW: LazyLock<bool> =
-    LazyLock::new(|| std::env::var_os("MOMO_TEST_PAGES_SHADOW").is_some());
+static ECHO: LazyLock<bool> = LazyLock::new(|| std::env::var_os("MOMO_TEST_PAGES_ECHO").is_some());
 
 /// The core's stdio, when it is its owner's and not main's (`serve_as`).
 pub fn attach(events: Events) {
     *OWNER.lock().unwrap_or_else(|e| e.into_inner()) = Some(events);
 }
 
-/// Whether a test core also sends what the pool hands main (the parity suite's comparison).
-pub fn shadow() -> bool {
-    *SHADOW
+/// Whether a test core also hands main what the pool pushes to pages.
+pub fn echo() -> bool {
+    *ECHO
 }
 
 /// The number of the last desktop push this process made, 0 before the first.

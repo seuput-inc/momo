@@ -1,22 +1,11 @@
 /**
- * One subagent's transcript, drawn by the main transcript's own components:
- * MessageBubble turns (markdown, thinking, tool cards), the compact work card
- * (`ProcessGroup`) or full per-message detail by the same `transcriptDetail`
- * switch, read groups, the editorial transcript styles and its scroll
- * behaviour (follows the live edge, "jump to latest" when the reader leaves
- * it). It is the body of the side panel's Subagent view and of the transcript
- * sheet, and of the missing-folder sheet's read-only view of a stored session
- * (`live` false, no owning tab: the runtime has no parent).
- *
- * The tool cards and work card read their stores through the nearest session
- * runtime, so the view mounts them in a runtime of its own: the owning tab's
- * (RPC, subagent roster, settings) with the tools, messages and session
- * stores replaced by private ones that hold only this subagent's calls. The
- * owning tab's own run, goal and streaming text never bleed into the cards.
+ * Subagent transcript renderer using the main chat's MessageBubble, ProcessGroup, and
+ * ReadGroupCard components inside private tools/messages/session stores so owning-tab
+ * streams never bleed into the subagent view.
  */
 
 import { FileWarning, RefreshCw } from "lucide-react";
-import { memo, type ReactNode, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, type ReactNode, useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { StoreApi } from "zustand/vanilla";
 import type { AgentMessage } from "../../../shared/rpc-types";
 import { errorDetail } from "../../lib/error-detail";
@@ -53,13 +42,12 @@ import { Banner, Button, EmptyState, JumpToLatest, SkeletonRows } from "../commo
 import { ToolImage } from "../tools/media/ToolImage";
 import { ToolResultMedia } from "../tools/media/ToolMedia";
 import { ReadGroupCard } from "../tools/renderers/ReadGroupCard";
+import { toggleSetItem } from "./panel-hooks";
 import { useStickToBottom } from "./use-stick-to-bottom";
 import type { SubagentTranscriptState } from "./use-subagent-transcript";
 
-/** The main transcript's attached-picture size (MessageBubble's InlineImage). */
 const PICTURE_CLASS = "max-h-48 max-w-64 rounded-(--sc-radius-md) border border-(--sc-line) object-contain";
 const NO_KEYS: ReadonlySet<string> = new Set();
-/** The first read's placeholder: the shape of a few transcript lines. */
 const LOADING_WIDTHS = [62, 88, 74, 45, 80, 58] as const;
 
 interface PrivateStores {
@@ -73,11 +61,6 @@ function hydrate(stores: PrivateStores, messages: AgentMessage[], live: boolean)
 	stores.messages.setState({ messages });
 }
 
-/**
- * The owning tab's runtime with this subagent's own tools, messages and session
- * stores. The tools store reads a call's result from the transcript, so a card
- * pairs with its result the way a reloaded main session does.
- */
 function useSubagentRuntime(messages: AgentMessage[], live: boolean): SessionRuntime {
 	const parent = useSessionRuntime();
 	const fallbackTabId = useRuntimeTabId();
@@ -88,14 +71,12 @@ function useSubagentRuntime(messages: AgentMessage[], live: boolean): SessionRun
 			messages: createMessagesStore(),
 			session: createSessionStore(),
 		};
-		// Tool paths and media resolve against the owning session's working directory.
 		const cwd = (parent?.stores.get("session") as StoreApi<SessionStore> | undefined)?.getState().cwd;
 		if (cwd) created.session.setState({ cwd });
-		// Hydrated before the first render so no card paints without its result.
 		hydrate(created, messages, live);
 		return created;
 	});
-	const hydrated = useRef<{ messages: AgentMessage[]; live: boolean }>({ messages, live });
+	const hydrated = useRef({ messages, live });
 	useLayoutEffect(() => {
 		if (hydrated.current.messages === messages && hydrated.current.live === live) return;
 		hydrated.current = { messages, live };
@@ -110,10 +91,6 @@ function useSubagentRuntime(messages: AgentMessage[], live: boolean): SessionRun
 	}, [parent, fallbackTabId, command, stores]);
 }
 
-/**
- * What a collapsed work card hides: the pictures and the audio/video its tool
- * calls produced or read. Open, the cards show them themselves.
- */
 function SubagentToolMedia({
 	row,
 	results,
@@ -156,7 +133,6 @@ function SubagentToolMedia({
 	) : null;
 }
 
-/** Each call's own result, by the key its tool card uses (repeated ids pair by occurrence). */
 function pairResults(
 	messages: readonly AgentMessage[],
 ): Map<string, { call: Record<string, unknown>; result: AgentMessage }> {
@@ -183,7 +159,6 @@ export const SubagentTranscript = memo(function SubagentTranscript({
 	live,
 	transcript,
 }: {
-	/** The reader is following a run still going: its last work card is live, a settled one is final. */
 	live: boolean;
 	transcript: SubagentTranscriptState;
 }) {
@@ -194,7 +169,6 @@ export const SubagentTranscript = memo(function SubagentTranscript({
 	const [expanded, setExpanded] = useState<ReadonlySet<string>>(NO_KEYS);
 	const stick = useStickToBottom();
 
-	// Rebuilt rows that did not change keep their object, so the memoized row components skip them.
 	const built = useRef<ReadonlyMap<string, HistoryRow>>(new Map());
 	const { rows, keys } = useMemo(() => {
 		const rowsNow = buildHistoryRows(withoutBareNoReply(messages), detail, NO_KEYS);
@@ -204,26 +178,19 @@ export const SubagentTranscript = memo(function SubagentTranscript({
 		built.current = new Map(reused.map((row, index) => [rowKeys[index] ?? "", row]));
 		return { rows: reused, keys: rowKeys };
 	}, [messages, detail]);
+
 	const results = useMemo(() => pairResults(messages), [messages]);
-	// A subagent's transcript has no streaming reply: only its finalized messages.
 	const { liveTail, lastWorkRow } = liveWorkTail(rows, live, false);
 	const currentWork = liveTail ? lastWorkRow : rows.findLastIndex(row => row.kind === "process");
-	// The agent's run is one turn: a failure it went on past is a note, not the end of its work (`TurnScope`).
 	const turnsRef = useRef<ReadonlyMap<HistoryRow, WorkTurnRow>>(new Map());
 	const turnOfRow = useMemo(() => {
 		turnsRef.current = workTurns(rows, live, turnsRef.current);
 		return turnsRef.current;
 	}, [rows, live]);
 
-	const setProcessExpanded = useMemo(
-		() => (key: string, open: boolean) =>
-			setExpanded(current => {
-				if (current.has(key) === open) return current;
-				const next = new Set(current);
-				if (open) next.add(key);
-				else next.delete(key);
-				return next;
-			}),
+	const setProcessExpanded = useCallback(
+		(key: string, open: boolean) =>
+			setExpanded(current => (current.has(key) === open ? current : toggleSetItem(new Set(current), key))),
 		[],
 	);
 
@@ -261,7 +228,6 @@ export const SubagentTranscript = memo(function SubagentTranscript({
 									title={t("subagent.transcriptFailed")}
 								/>
 							) : (
-								/* Rows from the last good page stay on screen under the failure. */
 								<div className="px-(--sc-editorial-inset) pb-2">
 									<Banner live title={t("subagent.transcriptFailed")} variant="warning">
 										<span className="font-mono text-sc-xs select-text">{errorDetail(error)}</span>
@@ -301,7 +267,7 @@ export const SubagentTranscript = memo(function SubagentTranscript({
 												turn={turnOfRow.get(row)?.turn}
 												endsTurn={turnOfRow.get(row)?.last ?? true}
 											/>
-											{expanded.has(key) ? null : <SubagentToolMedia results={results} row={row} />}
+											{!expanded.has(key) && <SubagentToolMedia results={results} row={row} />}
 										</>
 									) : null}
 								</div>

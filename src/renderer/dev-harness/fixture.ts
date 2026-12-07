@@ -19,6 +19,8 @@ import { cardTurnMessages } from "./fixture-card";
 import {
 	CHAT_WAVE_VISUAL_FILE,
 	CHAT_WAVE_VISUAL_HTML,
+	chatGalleryMessages,
+	chatKoFilesMessages,
 	chatWaveBCardMessages,
 	chatWaveBSubagentMessages,
 	chatWaveCPolishMessages,
@@ -632,26 +634,32 @@ export function entriesFor(tabId: string): Entry[] {
 			? chatWaveCRailMessages(NOW - 30 * MINUTE)
 			: chatwave === "wavec-polish"
 				? chatWaveCPolishMessages(NOW - 12 * MINUTE)
-				: [
-						...entriesFixture(tabId).map(entry => entry.message),
-						...(params.has("stress") ? stressMessages(NOW - 20 * MINUTE) : []),
-						...(card || chatwave === "stream"
-							? cardTurnMessages(
-									card === "live" ? Date.now() - 50_000 : NOW - 30 * MINUTE,
-									card === "fail" || card === "cmd" || card === "one" || card === "live" ? card : "pass",
-								)
-							: []),
-						...(chatwave === "waveb-cards"
-							? chatWaveBCardMessages(NOW - 5 * MINUTE)
-							: chatwave === "waveb-subagents"
-								? chatWaveBSubagentMessages(NOW - 5 * MINUTE)
-								: chatwave
-									? chatWaveMessages(NOW - 5 * MINUTE)
-									: []),
-						...(params.has("mail") ? mailMessages(NOW - 10 * MINUTE) : []),
-						// The live wait (`&children=wait`) is the turn running now: its clock reads from real time, not the fixture's day.
-						...(BOARD_BUSY ? boardTurnMessages(CHILDREN_WAIT ? Date.now() - 3 * MINUTE : NOW - 8 * MINUTE) : []),
-					];
+				: chatwave === "ko-files"
+					? chatKoFilesMessages(NOW - 3 * MINUTE)
+					: [
+							...entriesFixture(tabId).map(entry => entry.message),
+							...(params.has("stress") ? stressMessages(NOW - 20 * MINUTE) : []),
+							...(card || chatwave === "stream"
+								? cardTurnMessages(
+										card === "live" ? Date.now() - 50_000 : NOW - 30 * MINUTE,
+										card === "fail" || card === "cmd" || card === "one" || card === "live" ? card : "pass",
+									)
+								: []),
+							...(chatwave === "waveb-cards"
+								? chatWaveBCardMessages(NOW - 5 * MINUTE)
+								: chatwave === "waveb-subagents"
+									? chatWaveBSubagentMessages(NOW - 5 * MINUTE)
+									: chatwave === "gallery"
+										? chatGalleryMessages(NOW - 5 * MINUTE)
+										: chatwave
+											? chatWaveMessages(NOW - 5 * MINUTE)
+											: []),
+							...(params.has("mail") ? mailMessages(NOW - 10 * MINUTE) : []),
+							// The live wait (`&children=wait`) is the turn running now: its clock reads from real time, not the fixture's day.
+							...(BOARD_BUSY
+								? boardTurnMessages(CHILDREN_WAIT ? Date.now() - 3 * MINUTE : NOW - 8 * MINUTE)
+								: []),
+						];
 	return all.map((message, index) => ({
 		type: "message",
 		id: `${tabId}-entry-${index + 1}`,

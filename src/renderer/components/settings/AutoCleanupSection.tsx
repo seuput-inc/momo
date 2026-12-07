@@ -8,7 +8,7 @@
  * The first run after the update only previews: its list shows here, and only once this section showed it does the
  * runner start deleting (`cleanupPreviewSeen`). A deletion is real; nothing is saved (`disk/cleanup-runner.ts`).
  */
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
 	AUTO_CLEANUP_MAX_DAYS,
 	AUTO_CLEANUP_MIN_DAYS,
@@ -21,13 +21,17 @@ import {
 } from "../../../shared/auto-cleanup";
 import { basename, formatBytes } from "../../lib/format";
 import { useT } from "../../lib/i18n";
-import { isImeKeyEvent } from "../../lib/ime";
 import { useTimeAgo } from "../../lib/now-tick";
 import { toastError } from "../../stores/toast";
-import { Badge, Button, Input, Select, StatusDot } from "../common";
-import { SettingsAdvanced, SettingsRow, SettingsSwitchRow } from "./SettingsLayout";
-
-type Translate = ReturnType<typeof useT>;
+import { Badge, Button, StatusDot } from "../common";
+import {
+	SettingsAdvanced,
+	SettingsNumberRow,
+	SettingsRow,
+	SettingsSelectRow,
+	SettingsSwitchRow,
+} from "./SettingsLayout";
+import { type Translate, useAsyncAction } from "./shared";
 
 /** How often the section reads the report again while it is open. */
 const REFRESH_MS = 15_000;
@@ -56,17 +60,8 @@ function RuleRows({
 	prefix: string;
 }) {
 	const t = useT();
-	const daysId = useId();
-	const [draft, setDraft] = useState<string | null>(null);
 	const toggle = (key: AutoCleanupRuleKey, enabled: boolean) =>
 		onChange({ ...rules, [key]: { ...rules[key], enabled } });
-	const commitDays = () => {
-		const typed = draft === null || draft.trim() === "" ? Number.NaN : Number(draft);
-		setDraft(null);
-		if (!Number.isFinite(typed)) return;
-		const afterDays = Math.min(AUTO_CLEANUP_MAX_DAYS, Math.max(AUTO_CLEANUP_MIN_DAYS, Math.round(typed)));
-		if (afterDays !== rules.inactive.afterDays) onChange({ ...rules, inactive: { ...rules.inactive, afterDays } });
-	};
 	const row = (key: AutoCleanupRuleKey, description: string, badge?: string) => (
 		<SettingsSwitchRow
 			badge={
@@ -93,26 +88,16 @@ function RuleRows({
 			{row("inactive", t("autoCleanup.rule.inactiveDesc", { count: rules.inactive.afterDays }))}
 			{rules.inactive.enabled && (
 				<div className="py-1" data-auto-cleanup-inactive-days>
-					<SettingsRow
-						control={
-							<Input
-								disabled={disabled}
-								id={daysId}
-								max={AUTO_CLEANUP_MAX_DAYS}
-								min={AUTO_CLEANUP_MIN_DAYS}
-								onBlur={commitDays}
-								onChange={event => setDraft(event.target.value)}
-								onKeyDown={event => {
-									if (isImeKeyEvent(event)) return;
-									if (event.key === "Enter") event.currentTarget.blur();
-								}}
-								step={1}
-								type="number"
-								value={draft ?? String(rules.inactive.afterDays)}
-							/>
-						}
-						htmlFor={daysId}
+					<SettingsNumberRow
+						controlSize="md"
+						disabled={disabled}
+						inputClassName=""
+						inputProps={{ step: 1 }}
 						label={t("autoCleanup.rule.inactiveFor")}
+						max={AUTO_CLEANUP_MAX_DAYS}
+						min={AUTO_CLEANUP_MIN_DAYS}
+						onCommit={afterDays => onChange({ ...rules, inactive: { ...rules.inactive, afterDays } })}
+						value={rules.inactive.afterDays}
 					/>
 				</div>
 			)}
@@ -161,30 +146,22 @@ function ProjectRow({
 	disabled: boolean;
 }) {
 	const t = useT();
-	const id = useId();
 	const mode = policy?.mode ?? "global";
 	return (
-		<SettingsRow
-			control={
-				<Select
-					disabled={disabled}
-					id={id}
-					onChange={event => {
-						const next = event.target.value;
-						if (next === "global") onChange(null);
-						else if (next === "off") onChange({ mode: "off" });
-						else onChange({ mode: "custom", rules: policy?.mode === "custom" ? policy.rules : rules });
-					}}
-					options={[
-						{ value: "global", label: t("autoCleanup.project.global") },
-						{ value: "off", label: t("autoCleanup.project.off") },
-						{ value: "custom", label: t("autoCleanup.project.custom") },
-					]}
-					value={mode}
-				/>
-			}
-			htmlFor={id}
+		<SettingsSelectRow
+			disabled={disabled}
 			label={project.name}
+			onValueChange={next => {
+				if (next === "global") onChange(null);
+				else if (next === "off") onChange({ mode: "off" });
+				else onChange({ mode: "custom", rules: policy?.mode === "custom" ? policy.rules : rules });
+			}}
+			options={[
+				{ value: "global", label: t("autoCleanup.project.global") },
+				{ value: "off", label: t("autoCleanup.project.off") },
+				{ value: "custom", label: t("autoCleanup.project.custom") },
+			]}
+			value={mode}
 		>
 			{policy?.mode === "custom" && (
 				<div className="pl-4" data-auto-cleanup-project-rules={project.path}>
@@ -196,14 +173,15 @@ function ProjectRow({
 					/>
 				</div>
 			)}
-		</SettingsRow>
+		</SettingsSelectRow>
 	);
 }
 
 export function AutoCleanupSection() {
 	const t = useT();
 	const [report, setReport] = useState<AutoCleanupReport | null>(null);
-	const [busy, setBusy] = useState(false);
+	const action = useAsyncAction();
+	const busy = action.busy;
 	const seen = useRef<string | null>(null);
 	const read = useCallback(async () => {
 		if (!window.omp?.sessions?.use) return;
@@ -217,16 +195,12 @@ export function AutoCleanupSection() {
 		const timer = setInterval(() => void read(), REFRESH_MS);
 		return () => clearInterval(timer);
 	}, [read]);
-	const act = async (action: Parameters<typeof window.omp.sessions.act>[0]) => {
-		setBusy(true);
-		const result = await window.omp.sessions.act(action).catch((error: unknown) => ({
-			kind: "failed" as const,
-			message: String(error),
-		}));
-		setBusy(false);
-		if (result.kind === "autoCleanup") setReport(result.report);
-		else if (result.kind === "failed") toastError({ title: t("autoCleanup.failed"), error: result.message });
-	};
+	const act = (req: Parameters<typeof window.omp.sessions.act>[0]) =>
+		action.run(async () => {
+			const result = await window.omp.sessions.act(req);
+			if (result.kind === "autoCleanup") setReport(result.report);
+			else if (result.kind === "failed") toastError({ title: t("autoCleanup.failed"), error: result.message });
+		}, t("autoCleanup.failed"));
 	// The preview shown is the preview seen: from the next run on, the rules delete.
 	const preview = report?.previewPending ?? null;
 	useEffect(() => {
@@ -287,24 +261,18 @@ export function AutoCleanupSection() {
 				</p>
 				<SettingsAdvanced label={t("autoCleanup.advanced")}>
 					<p className="text-sc-md text-(--sc-text-muted)">{t("autoCleanup.advancedDesc")}</p>
-					<SettingsSwitchRow
-						checked={report.rules.automationRuns.enabled}
-						description={t("autoCleanup.rule.automationRunsDesc")}
-						disabled={busy}
-						id="auto-cleanup-automationRuns"
-						label={t("autoCleanup.rule.automationRuns")}
-						onCheckedChange={enabled => setRules({ ...report.rules, automationRuns: { enabled } })}
-						tipOnly
-					/>
-					<SettingsSwitchRow
-						checked={report.rules.orchestrationWorkers.enabled}
-						description={t("autoCleanup.rule.orchestrationWorkersDesc")}
-						disabled={busy}
-						id="auto-cleanup-orchestrationWorkers"
-						label={t("autoCleanup.rule.orchestrationWorkers")}
-						onCheckedChange={enabled => setRules({ ...report.rules, orchestrationWorkers: { enabled } })}
-						tipOnly
-					/>
+					{(["automationRuns", "orchestrationWorkers"] as const).map(key => (
+						<SettingsSwitchRow
+							checked={report.rules[key].enabled}
+							description={t(`autoCleanup.rule.${key}Desc`)}
+							disabled={busy}
+							id={`auto-cleanup-${key}`}
+							key={key}
+							label={t(`autoCleanup.rule.${key}`)}
+							onCheckedChange={enabled => setRules({ ...report.rules, [key]: { enabled } })}
+							tipOnly
+						/>
+					))}
 					<SettingsSwitchRow
 						checked={report.rules.keepWhen === "any-local-files"}
 						description={t("autoCleanup.keepIgnoredDesc")}

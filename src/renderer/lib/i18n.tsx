@@ -1,4 +1,14 @@
-import { createContext, type ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import {
+	createContext,
+	type ReactNode,
+	useCallback,
+	useContext,
+	useEffect,
+	useLayoutEffect,
+	useMemo,
+	useRef,
+	useState,
+} from "react";
 import { fillText } from "../../shared/fill-text";
 import { isUiLanguage, type UiLanguage, uiLanguageFromLocale } from "../../shared/ui-language";
 import { loadChunk } from "./chunk-load";
@@ -114,6 +124,12 @@ export function I18nProvider({ children }: { children: ReactNode }) {
 	const [ownLang, setLangState] = useState<Lang>(ownLanguage);
 	const [override, setOverride] = useState<Lang | null>(languageOverride);
 	const lang = override ?? ownLang;
+
+	// The page says the language it shows (`<html lang="en">` in the HTML until here), so `:root:lang(ko)` rules
+	// (Hangul leading and word-boundary wrapping, components.css) apply, and assistive tech and fonts pick it too.
+	useLayoutEffect(() => {
+		document.documentElement.lang = lang;
+	}, [lang]);
 
 	useEffect(() => {
 		overrideListeners.add(setOverride);

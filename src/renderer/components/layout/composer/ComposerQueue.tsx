@@ -89,7 +89,10 @@ const QueueRow = memo(function QueueRow({
 				)}
 			</div>
 
-			<span className="flex shrink-0 items-center gap-0.5 [--hit-gap-x:2px] [--hit-gap-y:20px]">
+			<span
+				className="flex shrink-0 items-center gap-0.5 [--hit-gap-x:2px] [--hit-gap-y:20px]"
+				data-queue-row-actions
+			>
 				{steerNow && (
 					<Tooltip content={t("composerQueue.steerNowTip", { chord: formatShortcut("⌘↵") })} describe={false}>
 						<IconButton

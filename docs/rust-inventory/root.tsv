@@ -257,7 +257,6 @@ src/main/editable-context-menu.test.ts	tooling	-	Vitest suite: editableContextMe
 src/main/editable-context-menu.ts	port	4	editableContextMenuTemplate builds Electron menu roles, spellchecker suggestions and copy-image actions from context-menu parameters for the text-field context menu (a popup; the app menu is tauri-shell/src/app_menu.rs).
 src/main/editor.ts	mixed	1	editor.prepare/finish own the temporary draft, contents, readback and cleanup. Main resolves the user's editor and awaits its exit outside the core's kill-on-exit process tree; a core restart must not end a GUI editor or expire a long edit.
 src/main/emoji-stock.test.ts	tooling	-	Vitest suite: ships stock's shortcode table byte for byte.
-src/main/event-batcher.ts	port	2	SidecarManager.#dispatchFrame flushes the current batch before a settling event or response is emitted; a separate timer RPC would permit replay after the snapshot. Move with the ordered sidecar event producer and beforeResponse listeners (§1.3a,c).
 src/main/extension-reload.test.ts	tooling	-	Vitest suite: mergeApplyPlans.
 src/main/extension-reload.ts	port	1	§1.3(a,b,c), hub batch: host-services.ts consumes the decision and changes tab.extensionPending before returning its apply count. sidecar-pool.ts and ext-update/updater.ts use the same merge. No independent I/O; move with hosted tab state.
 src/main/extension-specs.test.ts	tooling	-	Vitest suite: isPinnedNpmSpec.
@@ -265,7 +264,7 @@ src/main/external-url.test.ts	tooling	-	Vitest exercises the Rust page-link allo
 src/main/fenced-fs.ts	port	1	fs proxies Node promise filesystem methods through fencedEffect so a stopped serial-chain step cannot issue later operations.
 src/main/fixtures/a2ui-spec-cases.json	exception	-	A2UI v1.0 specification test cases (Apache-2.0, Google LLC) used by bridge-a2ui-stock.test.ts.
 src/main/frame-bookkeeping.test.ts	tooling	-	Vitest suite: withoutFrameBookkeeping.
-src/main/frame-bookkeeping.ts	port	1	SidecarManager.#onFrame and slimSubagentFrame strip fields before forwarding the frame in the same dispatch. withoutRequestBookkeeping is also the bridge transcript rule; the adapter has no independent I/O.
+src/main/frame-bookkeeping.ts	port	1	The core strips page frames (pool/page.rs, without_frame_bookkeeping); main still strips what its own listeners and the link read (SidecarManager.#onEvents/#dispatchFrame, slimSubagentFrame in link-events.ts) in the same dispatch. withoutRequestBookkeeping is also the bridge transcript rule; the adapter has no independent I/O.
 src/main/gh-guard-launchers.test.ts	tooling	-	Vitest suite: the gh guard's launchers on Windows.
 src/main/gh-guard-stock.test.ts	tooling	-	Vitest suite: serves a finished attempt's log from the cache, by attempt, and slows a watch to a minute.
 src/main/gh-guard.test.ts	tooling	-	Vitest suite: what a gh command costs.
@@ -321,8 +320,6 @@ src/main/memory-sampler.ts	mixed	1	Production memory, process rows, idle-tree fa
 src/main/memory-watch.test.ts	tooling	-	Checks that the watch makes release decisions from the live tabs after sampling, delegates hibernation policy to Rust hibernateEvaluate/hibernateMark and ignores failed process snapshots.
 src/main/memory-watch.ts	mixed	3	memory.reading/watchProcesses, memory.hibernate* and procs.pressureRecord run in core. memory-watch delegates eviction policy to memory.hibernateEvaluate/Mark (falling back to TS IdleRelease only when core is unavailable) and moves with the pool (§1.3a,c).
 src/main/menu-actions.test.ts	tooling	-	Vitest suite: menu actions (tauri-shell/src/app_menu.rs against MenuAction and NATIVE_CHORDS).
-src/main/message-update-slim.test.ts	tooling	-	Vitest suite: slimMessageUpdate.
-src/main/message-update-slim.ts	port	1	§1.3a,b,c: SidecarPool, the link encoder and subagent frame shaping synchronously strip repeated content using state for this turn. No I/O unit; move with the producer and its ordered sinks, not another round trip per event.
 src/main/model-role-contracts.test.ts	tooling	-	Vitest suite: role groups.
 src/main/model-roles-stock-coverage.test.ts	tooling	-	Vitest suite: lists each installed role with stock's metadata, or hides it with a reason.
 src/main/model-setup-metering.test.ts	tooling	-	Vitest suite: sees OpenRouter chat models, so the metering checks are not vacuous.
@@ -439,12 +436,12 @@ src/main/sidecar-factory.test.ts	tooling	-	Vitest suite: localSidecarFactory.
 src/main/sidecar-factory.ts	port	3	The pool spawn callback and paired host need a SidecarManager immediately to attach gates, overlay and frame listeners before start. Installed-omp, settings and builtin pack inputs come from the services injected into the factory; the actual lane is native.
 src/main/sidecar-os-shutdown.test.ts	tooling	-	Vitest suite: omp ended by the Windows session.
 src/main/sidecar-pool.test.ts	tooling	-	Vitest suite: SidecarPool session kind.
-src/main/sidecar-pool.ts	mixed	3	The core owns pool membership, Stop waiter tokens and their deadline (C1). Main holds the live sidecar handles and windows the core asks for, forwards each sidecar event as it is emitted, and runs the one-tick setImmediate before a restart so its own listeners have read the turn's last events (§1.3a,c).
+src/main/sidecar-pool.ts	mixed	3	The core owns pool membership, Stop waiter tokens and their deadline (C1) and, since C5, every page push of a tab's stream: routed lanes' events, answers and frames go lane → hub → pool/page.rs (one ~30 Hz drain per lane, per-window slimming, subagent batches, the autopilot overlay, picture lift in web/router.rs) before main sees them; the restart/extension `immediate` tick runs in the core. Main holds the live sidecar handles and windows the core asks for, feeds laneless tabs' (RemoteSidecar, fakes) events in (`pageEvents`, `pageSubagent`, `pageForward`, `pageStatus`, `pageFlush`) and reads only the projection for modelWait, run events, session summaries and host services (§1.3a,c).
 src/main/sidecar-run-state.test.ts	tooling	-	Vitest suite: a retry saga across a reading.
 src/main/sidecar-run-state.ts	port	3	LocalHostServices updates the hosted run in its events/settle listener and compares runBusy before leaving that delivery. Hosted resume facts and restartOnNewOmp read it immediately; the local pool's own tracker is native pool/run.rs.
 src/main/sidecar-types.ts	port	3	RemoteSidecar and HostedTabView emit VIEW_ENDED_EVENT; the pool and LocalHostServices detach the matching view during delivery. Other exports are types for those handles; there is no process implementation to port separately.
 src/main/sidecar.test.ts	tooling	-	Vitest suite: SidecarManager.
-src/main/sidecar.ts	mixed	3	The native lane owns spawn/stdio/exit. SidecarPool's spawn/facts/dispose callbacks read the live manager immediately, including that spawn's exit promise. Main flushes listeners before a command response and resolves inputs from live settings and bridge handles. Main forwards native pre-dispatch rejection codes to callers.
+src/main/sidecar.ts	mixed	3	The native lane owns spawn/stdio/exit and, for main's routed lanes, the event drain (C5: lane → pool/page.rs, one `sidecar.events` batch per drain tick to main, pages sent first). SidecarPool's spawn/facts/dispose callbacks read the live manager immediately, including that spawn's exit promise. Main emits each drained batch to its listeners before a command response and resolves inputs from live settings and bridge handles. Main forwards native pre-dispatch rejection codes to callers.
 src/main/sign-in-callback.test.ts	tooling	-	Replays a synthetic loopback callback through the core; no provider or credentials.
 src/main/sign-in-callback.ts	mixed	1	remotebytes.signInReplay fetches the host callback and bounds the page. Host open_url, the device relay and local cancellation still use loopbackCallback synchronously; move the parser with those callers (§1.3a,d).
 src/main/slow-steps.test.ts	tooling	-	Vitest suite: slow steps.
@@ -468,8 +465,6 @@ src/main/stock-helper-memory.test.ts	tooling	-	Vitest suite: memory.promptFacts.
 src/main/stock-helper-sessions.test.ts	tooling	-	Vitest suite: stock helper first-prompt fill.
 src/main/stock-helper.test.ts	tooling	-	Vitest suite: StockHelper request timeout.
 src/main/stock-helper.ts	mixed	2	Stock lanes, worker scheduling, install stamp paths and recycling are in core/src/stock. Main still gets the installed omp and login PATH, strips inherited control variables and synchronously refuses requests while omp is unavailable.
-src/main/subagent-frames.test.ts	tooling	-	Vitest suite: createSubagentFrameBatcher.
-src/main/subagent-frames.ts	port	1	SidecarPool flushes pending subagent frames before an agent batch, response or detach; the paired link also uses slimSubagentFrame. Moving its timer alone would not preserve this same-dispatch flush.
 src/main/supply-chain.test.ts	tooling	-	Vitest suite: supply chain.
 src/main/system-languages.test.ts	tooling	-	Vitest suite: system languages.
 src/main/system-languages.ts	port	4	preview/host.sessionsOf sets the partition's UA, Accept-Language and dictionary before returning it. Startup seeds the default session too; move with session creation and its UA/dictionary snapshot.
@@ -485,10 +480,13 @@ src/main/tab-spawn-reopen.test.ts	tooling	-	Vitest suite: Reopen Closed Tab of C
 src/main/tab-spawn.test.ts	tooling	-	Vitest suite: spawnTabForWindow refusal contracts.
 src/main/tab-spawn.ts	mixed	3	fs.stat checks the recorded folder before and after a disk-care restore. The same-tick sessionOwner/attachViewer pair and hosted view handles stay with the local and paired pool callers.
 src/main/test-bridge-probe.ts	tooling	-	runBridgeProbe and runStock prepare isolated bridge fixtures against installed stock omp.
+src/main/test-bun.test.ts	tooling	-	Tests Bun executable resolution for test runners.
+src/main/test-bun.ts	tooling	-	Resolves the Bun binary path for Vitest helpers.
 src/main/test-codex-picker.ts	tooling	-	Builds synthetic account fixtures for picker tests.
 src/main/test-fake-judge.ts	tooling	-	fakeJudge records judge requests and returns test-controlled answers.
 src/main/test-fake-omp.ts	tooling	-	writeFakeOmp/writeFakeBin create platform-specific test launchers tied to the test runner's lifetime.
 src/main/test-fixtures/schedule-cli.mjs	tooling	-	Provider CLI fixture for headless schedule runs.
+src/main/test-folders.test.ts	tooling	-	Tests removeWhenFree retry behavior for transient filesystem locks.
 src/main/test-folders.ts	tooling	-	removeWhenFree retries test-folder cleanup after transient filesystem locks.
 src/main/test-full-disk.ts	tooling	-	withFullDisk injects partial writes and ENOSPC for disk-full tests.
 src/main/test-hold-open.ts	tooling	-	holdOpen launches a child to keep a file open for lock-contention tests.

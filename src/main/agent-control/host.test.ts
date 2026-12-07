@@ -1163,7 +1163,8 @@ describe("AgentControlRuntime", () => {
 			const opened = await runtime.run(win, "main0001", T.open, { model, message: "Draw the layout" });
 			expect(opened.isError, opened.text).toBe(false);
 			expect(spawned.at(-1)?.workerRoute).toEqual({
-				...(model && { role: model }),
+				// An open that names no model asks for the worker pool; an empty one runs on this parent.
+				role: model ?? "worker",
 				slot: 0,
 				parent: {
 					accountId: "chat-account",
@@ -2114,7 +2115,7 @@ describe("AgentControlRuntime", () => {
 		expect(commands.some(entry => entry.command.type === "worktree_create")).toBe(false);
 		expect(spawned[0]).toEqual({
 			role: "worker",
-			workerRoute: { slot: 0 },
+			workerRoute: { role: "worker", slot: 0 },
 			cwd: "C:\\wt\\gui-agent-x",
 			device: "dev-1",
 			worktree: { name: "part-a", branch: "omp/agent/part-a", baseCwd: "C:\\work", path: "C:\\wt\\gui-agent-x" },

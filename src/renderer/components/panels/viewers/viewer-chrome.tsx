@@ -1,18 +1,28 @@
 /**
- * Shared chrome for the Files drawer viewers: the loading / error / too-large
- * states every view must end in, the truncation note with Load more, the
- * per-view toolbar and its fit-relative zoom controls, and the channel a view
- * uses to tell the header the file's size and type.
+ * Shared chrome for the Files drawer viewers: loading / error / too-large
+ * states, truncation note, per-view toolbar and fit-relative zoom controls,
+ * shared sticky data table, binary file frame, and file-info reporting.
  */
 import { AppWindow, ExternalLink as ExternalLinkIcon, ZoomIn, ZoomOut } from "lucide-react";
-import { createContext, type ReactNode, useContext, useEffect } from "react";
+import {
+	type ComponentProps,
+	createContext,
+	type HTMLAttributes,
+	type ReactNode,
+	type RefObject,
+	useContext,
+	useEffect,
+	useRef,
+	useState,
+} from "react";
 import type { InlineFailure } from "../../../lib/error-detail";
-import { formatBytes } from "../../../lib/format";
+import { cx, formatBytes } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
 import { useFocusedTabDevice, useHostView } from "../../../stores/remote";
 import { toastError } from "../../../stores/toast";
-import { Button, Card, IconButton, InlineNotice, Skeleton } from "../../common";
+import { Banner, Button, Card, IconButton, InlineNotice, Skeleton } from "../../common";
 import { PathLink } from "../../tools/media/PathLink";
+import { useBinaryFile } from "./use-file-read";
 
 export interface FileInfo {
 	size: number;
@@ -30,11 +40,45 @@ export function useReportFileInfo(size: number | null, mime?: string): void {
 	}, [report, size, mime]);
 }
 
+/** Reports size/MIME from any viewer read state (`ready`, `tooLarge`, or `binary`). */
+export function useReportStateInfo(state: { status: string; size?: number; mime?: string }): void {
+	const sized = state.status === "ready" || state.status === "tooLarge" || state.status === "binary";
+	useReportFileInfo(sized && state.size !== undefined ? state.size : null, sized ? state.mime : undefined);
+}
+
+/** Tracks an element's content width (0 until measured). */
+export function useContentWidth(ref: RefObject<HTMLElement | null>): number {
+	const [width, setWidth] = useState(0);
+	useEffect(() => {
+		const element = ref.current;
+		if (!element || typeof ResizeObserver === "undefined") return;
+		const observer = new ResizeObserver(entries => {
+			const next = entries[0]?.contentRect.width;
+			if (next) setWidth(next);
+		});
+		observer.observe(element);
+		return () => observer.disconnect();
+	}, [ref]);
+	return width;
+}
+
+/** Zoom levels relative to fitting the panel width (PDF pages, Word pages). */
+export const ZOOM_STEPS = [0.5, 0.75, 1, 1.25, 1.5, 2, 3] as const;
+export const ZOOM_FIT_INDEX = ZOOM_STEPS.indexOf(1);
+
+/** Fit-relative zoom state + scroll container width measurement. */
+export function useFitZoom(naturalWidth: number, gutter = 0) {
+	const scrollRef = useRef<HTMLDivElement>(null);
+	const [zoomIndex, setZoomIndex] = useState<number>(ZOOM_FIT_INDEX);
+	const width = useContentWidth(scrollRef);
+	const fitScale = naturalWidth > 0 && width > gutter * 2 ? (width - gutter * 2) / naturalWidth : 1;
+	return { scrollRef, zoomIndex, setZoomIndex, scale: fitScale * (ZOOM_STEPS[zoomIndex] ?? 1) };
+}
+
 const VIEWER_SKELETON_WIDTHS = [48, 72, 64, 36, 80, 58, 44, 68, 52, 76] as const;
 
 export function ViewerLoading() {
 	const t = useT();
-	// The shape of a file: code lines as flat bars, so the text lands where they were.
 	return (
 		<div aria-label={t("filesPanel.reading")} className="flex flex-col gap-2 p-4" role="status">
 			{VIEWER_SKELETON_WIDTHS.map((width, index) => (
@@ -44,16 +88,32 @@ export function ViewerLoading() {
 	);
 }
 
-export function ViewerFailure({ failure }: { failure: InlineFailure }) {
-	return <InlineNotice className="p-4" detail={failure.cause} live title={failure.message} tone="danger" />;
+export function ViewerFailure({ failure, className = "p-4" }: { failure: InlineFailure; className?: string }) {
+	return <InlineNotice className={className} detail={failure.cause} live title={failure.message} tone="danger" />;
 }
 
-/**
- * A file this view can't show: too large, or a format with no in-app viewer. On a paired host's tab
- * the file is on the host and this computer's default app can't reach it, so no open action is
- * offered: "too large" there means over the link's one-frame read cap (FS_BINARY_REMOTE_MAX_BYTES),
- * so it could not be fetched either, and a local copy of any other file would not save back.
- */
+export function ViewerEmpty({ children, dataAttr }: { children: ReactNode; dataAttr?: string }) {
+	return (
+		<p className="p-4 text-sc-sm text-(--sc-text-muted)" {...(dataAttr ? { [dataAttr]: "" } : undefined)}>
+			{children}
+		</p>
+	);
+}
+
+/** Renders the shared loading / error / too-large fallback for a viewer state, or `null` when ready. */
+export function viewerStatusFallback(
+	state: { status: string; failure?: InlineFailure; size?: number },
+	path?: string,
+): ReactNode {
+	if (state.status === "loading" || state.status === "idle") return <ViewerLoading />;
+	if (state.status === "error" && state.failure) return <ViewerFailure failure={state.failure} />;
+	if (state.status === "tooLarge" && path !== undefined && state.size !== undefined) {
+		return <ViewerTooLarge path={path} size={state.size} />;
+	}
+	return null;
+}
+
+/** A file this view can't show (too large or unsupported format); omits local-open on paired host tabs. */
 export function ViewerFallbackCard({ path, title, detail }: { path: string; title: string; detail?: ReactNode }) {
 	const t = useT();
 	const remote = useFocusedTabDevice() !== undefined;
@@ -91,14 +151,19 @@ export function ViewerTooLarge({ path, size }: { path: string; size: number }) {
 	);
 }
 
+/** Whole-file binary read and its end states (loading / error / too-large); `children` gets the bytes. */
+export function BinaryFileFrame(p: {
+	path: string;
+	tabId: string | undefined;
+	children: (data: Uint8Array) => ReactNode;
+}) {
+	const state = useBinaryFile(p.path, p.tabId);
+	useReportStateInfo(state);
+	return state.status === "ready" ? p.children(state.data) : viewerStatusFallback(state, p.path);
+}
+
 /** Shown under a text view read as a prefix; offers the rest up to main's cap. */
-export function TruncatedNote({
-	shownBytes,
-	size,
-	canLoadMore,
-	loadingMore,
-	onLoadMore,
-}: {
+export function TruncatedNote(p: {
 	shownBytes: number;
 	size: number;
 	canLoadMore: boolean;
@@ -111,9 +176,9 @@ export function TruncatedNote({
 			className="flex flex-wrap items-center gap-2 border-t border-(--sc-line) px-3 py-2 text-sc-xs text-(--sc-text-muted)"
 			data-truncated-note
 		>
-			<span>{t("fileViewer.truncated", { shown: formatBytes(shownBytes), size: formatBytes(size) })}</span>
-			{canLoadMore && (
-				<Button loading={loadingMore} onClick={onLoadMore} size="sm" variant="ghost">
+			<span>{t("fileViewer.truncated", { shown: formatBytes(p.shownBytes), size: formatBytes(p.size) })}</span>
+			{p.canLoadMore && (
+				<Button loading={p.loadingMore} onClick={p.onLoadMore} size="sm" variant="ghost">
 					{t("fileViewer.loadMore")}
 				</Button>
 			)}
@@ -122,27 +187,114 @@ export function TruncatedNote({
 }
 
 /** One row of view controls above the content (mode switch, wrap, zoom). */
-export function ViewerToolbar({ children, label }: { children: ReactNode; label: string }) {
+export function ViewerToolbar(p: { children: ReactNode; label?: string; className?: string }) {
+	const t = useT();
 	return (
 		<div
-			aria-label={label}
-			className="flex min-h-(--sc-control-md) shrink-0 flex-wrap items-center gap-1 border-b border-(--sc-line) px-2 py-1"
+			aria-label={p.label ?? t("fileViewer.toolbar")}
+			className={cx(
+				"flex min-h-(--sc-control-md) shrink-0 flex-wrap items-center gap-1 border-b border-(--sc-line) px-2 py-1",
+				p.className,
+			)}
 			role="toolbar"
 		>
-			{children}
+			{p.children}
 		</div>
 	);
 }
 
-/** Zoom levels relative to fitting the panel width (PDF pages, Word pages). */
-export const ZOOM_STEPS = [0.5, 0.75, 1, 1.25, 1.5, 2, 3] as const;
-export const ZOOM_FIT_INDEX = ZOOM_STEPS.indexOf(1);
+/** Padded banner slot above an editor's body (conflicts, trust prompts, kernel notices). */
+export function EditorBanner({
+	wrapperProps,
+	...props
+}: ComponentProps<typeof Banner> & { wrapperProps?: HTMLAttributes<HTMLDivElement> }) {
+	return (
+		<div {...wrapperProps} className={cx("shrink-0 px-3 pt-2", wrapperProps?.className)}>
+			<Banner {...props} />
+		</div>
+	);
+}
 
-/**
- * Shows a page or picture of this computer's tab in its Preview as a visual (Orca's workspace document preview):
- * scripts run there, confined to the file's folder with no network (the agent's `gui_visualize` session). A paired
- * host's tab has no such button: its files are on the host.
- */
+interface DataTableProps<Row> {
+	columns: number;
+	rows: readonly Row[];
+	header: (col: number) => string;
+	cellText: (row: Row, col: number) => string | undefined;
+	cellNumeric?: (row: Row, col: number) => boolean;
+	/** Surface fill class for sticky headers and row numbers, supplied by the caller. */
+	stickyBg: string;
+	bordered?: boolean;
+	mono?: boolean;
+	dataAttr: "data-sheet-grid" | "data-table-view";
+	clippedNote?: string | null;
+}
+
+/** Sticky header + row-number table shared by spreadsheet and CSV/TSV previews. */
+export function DataTable<Row>(p: DataTableProps<Row>) {
+	const colHeader = cx(
+		"border-b border-(--sc-line) px-2 py-1",
+		p.bordered
+			? "border-l text-center font-normal text-(--sc-text-muted)"
+			: "text-left font-semibold whitespace-nowrap text-(--sc-text)",
+		p.stickyBg,
+	);
+	const rowHeader = cx(
+		"sticky left-0 border-b border-(--sc-line) px-2 py-0.5 text-right font-normal text-(--sc-text-muted)",
+		p.bordered && "tabular-nums",
+		p.stickyBg,
+	);
+	return (
+		<>
+			<table
+				className={cx("min-w-full border-separate border-spacing-0 text-sc-sm", p.mono && "font-mono")}
+				{...{ [p.dataAttr]: "" }}
+			>
+				<thead className="sticky top-0 z-(--sc-z-sticky)">
+					<tr>
+						<th className={cx("sticky left-0 border-b border-(--sc-line) px-2 py-1", p.stickyBg)} />
+						{Array.from({ length: p.columns }, (_, c) => (
+							<th className={colHeader} key={c} scope="col">
+								{p.header(c)}
+							</th>
+						))}
+					</tr>
+				</thead>
+				<tbody>
+					{p.rows.map((row, r) => (
+						<tr key={r}>
+							<th className={rowHeader} scope="row">
+								{r + 1}
+							</th>
+							{Array.from({ length: p.columns }, (_, c) => {
+								const text = p.cellText(row, c);
+								return (
+									<td
+										className={cx(
+											"max-w-96 truncate border-b border-(--sc-line) px-2 py-0.5 whitespace-pre text-(--sc-text)",
+											p.bordered && "border-l",
+											p.cellNumeric?.(row, c) && "text-right tabular-nums",
+										)}
+										key={c}
+										title={text}
+									>
+										{text ?? ""}
+									</td>
+								);
+							})}
+						</tr>
+					))}
+				</tbody>
+			</table>
+			{p.clippedNote && (
+				<p className="px-3 py-2 text-sc-xs text-(--sc-text-muted)" data-table-clipped>
+					{p.clippedNote}
+				</p>
+			)}
+		</>
+	);
+}
+
+/** Shows a page or SVG of this computer's tab in its Preview; hidden on paired host tabs. */
 export function OpenInPreviewButton({ path, tabId }: { path: string; tabId: string | undefined }) {
 	const t = useT();
 	const device = useFocusedTabDevice();
@@ -164,7 +316,6 @@ export function OpenInPreviewButton({ path, tabId }: { path: string; tabId: stri
 /** Zoom out, the current percentage (click: back to fit), zoom in. */
 export function ZoomControls({ index, onChange }: { index: number; onChange: (index: number) => void }) {
 	const t = useT();
-	const zoom = ZOOM_STEPS[index] ?? 1;
 	return (
 		<>
 			<IconButton
@@ -181,7 +332,7 @@ export function ZoomControls({ index, onChange }: { index: number; onChange: (in
 				size="sm"
 				variant="ghost"
 			>
-				{`${Math.round(zoom * 100)}%`}
+				{`${Math.round((ZOOM_STEPS[index] ?? 1) * 100)}%`}
 			</Button>
 			<IconButton
 				disabled={index === ZOOM_STEPS.length - 1}

@@ -1,17 +1,22 @@
 import { Pencil, Trash2 } from "lucide-react";
 import { useEffect, useId, useState } from "react";
 import { MAX_COMMAND_LABEL, MAX_COMMAND_TEXT, type TerminalCommand } from "../../../shared/terminal-commands";
+import { basename } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { useTerminalCommandsStore } from "../../stores/terminal-commands";
 import { toastError } from "../../stores/toast";
 import { Button, Checkbox, EmptyState, IconButton, Input, ListRow, Modal, TextArea } from "../common";
 
-const NEW_DRAFT = { label: "", command: "", everywhere: false };
+interface CommandDraft {
+	id?: string;
+	label: string;
+	command: string;
+	everywhere: boolean;
+}
 
-/**
- * The saved terminal commands (Orca's quick commands, `TerminalQuickCommandDialog.tsx`): each with its project folder or
- * every project, edited and deleted here, saved with a label and the text a terminal runs.
- */
+const emptyDraft = (folder: string | undefined): CommandDraft => ({ label: "", command: "", everywhere: !folder });
+
+/** Saved terminal quick-commands manager (Orca `TerminalQuickCommandDialog.tsx`). */
 export function TerminalCommandsDialog({
 	open,
 	onClose,
@@ -19,16 +24,18 @@ export function TerminalCommandsDialog({
 }: {
 	open: boolean;
 	onClose: () => void;
-	/** The tab's folder a new command belongs to; absent (the quick terminal): every project. */
 	folder: string | undefined;
 }) {
 	const t = useT();
 	const formId = useId();
 	const commands = useTerminalCommandsStore(state => state.commands);
-	const [draft, setDraft] = useState<{ id?: string; label: string; command: string; everywhere: boolean }>(NEW_DRAFT);
+	const [draft, setDraft] = useState<CommandDraft>(() => emptyDraft(folder));
+	const patch = (next: Partial<CommandDraft>) => setDraft(current => ({ ...current, ...next }));
+
 	useEffect(() => {
-		if (open) setDraft({ ...NEW_DRAFT, everywhere: !folder });
+		if (open) setDraft(emptyDraft(folder));
 	}, [open, folder]);
+
 	const save = async (next: TerminalCommand[]) => {
 		try {
 			await useTerminalCommandsStore.getState().save(next);
@@ -36,6 +43,7 @@ export function TerminalCommandsDialog({
 			toastError({ title: t("panel.terminal.commands.saveFailed"), error });
 		}
 	};
+
 	const submit = async () => {
 		const label = draft.label.trim();
 		const command = draft.command.trimEnd();
@@ -47,8 +55,9 @@ export function TerminalCommandsDialog({
 			...(!draft.everywhere && folder ? { folder } : {}),
 		};
 		await save(draft.id ? commands.map(item => (item.id === draft.id ? saved : item)) : [...commands, saved]);
-		setDraft({ ...NEW_DRAFT, everywhere: !folder });
+		setDraft(emptyDraft(folder));
 	};
+
 	return (
 		<Modal
 			footer={
@@ -62,7 +71,7 @@ export function TerminalCommandsDialog({
 						type="submit"
 						variant="primary"
 					>
-						{draft.id ? t("panel.terminal.commands.update") : t("panel.terminal.commands.add")}
+						{t(draft.id ? "panel.terminal.commands.update" : "panel.terminal.commands.add")}
 					</Button>
 				</>
 			}
@@ -104,9 +113,7 @@ export function TerminalCommandsDialog({
 										</>
 									}
 									description={item.command}
-									meta={
-										item.folder ? item.folder.split(/[\\/]/).at(-1) : t("panel.terminal.commands.everywhere")
-									}
+									meta={item.folder ? basename(item.folder) : t("panel.terminal.commands.everywhere")}
 									size="sm"
 									title={item.label}
 								/>
@@ -125,7 +132,7 @@ export function TerminalCommandsDialog({
 					<Input
 						label={t("panel.terminal.commands.label")}
 						maxLength={MAX_COMMAND_LABEL}
-						onChange={event => setDraft(current => ({ ...current, label: event.target.value }))}
+						onChange={event => patch({ label: event.target.value })}
 						placeholder={t("panel.terminal.commands.labelExample")}
 						value={draft.label}
 					/>
@@ -134,7 +141,7 @@ export function TerminalCommandsDialog({
 						label={t("panel.terminal.commands.command")}
 						maxLength={MAX_COMMAND_TEXT}
 						mono
-						onChange={event => setDraft(current => ({ ...current, command: event.target.value }))}
+						onChange={event => patch({ command: event.target.value })}
 						placeholder="bun run dev"
 						rows={2}
 						value={draft.command}
@@ -143,7 +150,7 @@ export function TerminalCommandsDialog({
 						<Checkbox
 							checked={draft.everywhere || !folder}
 							disabled={!folder}
-							onChange={event => setDraft(current => ({ ...current, everywhere: event.target.checked }))}
+							onChange={event => patch({ everywhere: event.target.checked })}
 						/>
 						{t("panel.terminal.commands.everywhereLabel")}
 					</label>

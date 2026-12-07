@@ -1,4 +1,4 @@
-import { Ban, ExternalLink, Play, RefreshCw, RotateCcw, ScrollText } from "lucide-react";
+import { Ban, Play, RotateCcw, ScrollText } from "lucide-react";
 import { useState } from "react";
 import type { GithubRunDetail } from "../../../../shared/github";
 import { githubConclusionPassed } from "../../../../shared/github-checks";
@@ -6,36 +6,20 @@ import { formatTimeAgo } from "../../../lib/format";
 import { github, useGithubLoad } from "../../../lib/github";
 import { githubEventLabel } from "../../../lib/github-state";
 import { useT } from "../../../lib/i18n";
-import { openExternal } from "../../../lib/open-external";
-import {
-	AsyncSection,
-	Button,
-	Card,
-	ConfirmDialog,
-	CopyButton,
-	IconButton,
-	Input,
-	ListRow,
-	MasterDetail,
-	Modal,
-	Select,
-} from "../../common";
-import { type GithubSectionProps, GithubToolbar, NeedsRepo, pausedNotice, RunState, useGithubMutation } from "./shared";
+import { Card, ConfirmDialog, CopyButton, Input, Select } from "../../common";
+import { ActionButton, AsyncMasterDetail, DetailArticle, FormModal, LoadSection, RefreshButton } from "../shared";
+import { type GithubSectionProps, GithubToolbar, NeedsRepo, RunState, useGithubMutation } from "./shared";
 
 type RunAction = { kind: "rerun"; failedOnly: boolean } | { kind: "cancel" };
+const NOTE_TONE = { failure: "text-(--sc-danger)", warning: "text-(--sc-warning)", notice: "text-(--sc-text-muted)" };
 
-export function RunDetail({
-	run,
-	target,
-	onChanged,
-	embedded,
-}: {
+export function RunDetail(p: {
 	run: GithubRunDetail;
 	target: GithubSectionProps["target"];
 	onChanged: () => void;
-	/** Inside another surface (a PR's check): no page padding, a smaller title. */
 	embedded?: boolean;
 }) {
+	const { run, target, onChanged, embedded } = p;
 	const t = useT();
 	const { busy, run: mutate } = useGithubMutation();
 	const [confirm, setConfirm] = useState<RunAction | null>(null);
@@ -53,74 +37,72 @@ export function RunDetail({
 				action.kind === "cancel"
 					? github({ ...target, op: "run_cancel", id: run.id })
 					: github({ ...target, op: "run_rerun", id: run.id, failedOnly: action.failedOnly }),
-			t("github.actionFailed"),
-			t(action.kind === "cancel" ? "github.runs.cancelled" : "github.runs.rerunStarted"),
-		).then(ok => {
-			setConfirm(null);
-			if (ok) onChanged();
-		});
+			{
+				success: t(action.kind === "cancel" ? "github.runs.cancelled" : "github.runs.rerunStarted"),
+				onSuccess: onChanged,
+				onFinally: () => setConfirm(null),
+			},
+		);
+	const isCancel = confirm?.kind === "cancel";
+	const confirmLabel = t(
+		isCancel ? "github.runs.cancel" : confirm?.failedOnly ? "github.runs.rerunFailed" : "github.runs.rerunAll",
+	);
 	return (
-		<article
-			className={embedded ? "flex flex-col gap-3" : "flex flex-col gap-4 px-6 py-5 min-[1280px]:px-10"}
-			data-github-run={run.id}
-		>
-			<header className="flex flex-col gap-2">
-				<h3 className="flex items-center gap-2 text-sc-lg font-semibold text-(--sc-text)">
-					<RunState conclusion={run.conclusion} status={run.status} />
-					<span className="min-w-0">{run.title || run.workflow}</span>
-				</h3>
-				<div className="flex flex-wrap items-center gap-2 text-sc-xs text-(--sc-text-muted)">
+		<DetailArticle
+			actions={
+				<>
+					{done && (
+						<ActionButton
+							icon={<RotateCcw />}
+							loading={busy === "rerun"}
+							onClick={() => setConfirm({ kind: "rerun", failedOnly: false })}
+						>
+							{t("github.runs.rerunAll")}
+						</ActionButton>
+					)}
+					{failed && (
+						<ActionButton icon={<RotateCcw />} onClick={() => setConfirm({ kind: "rerun", failedOnly: true })}>
+							{t("github.runs.rerunFailed")}
+						</ActionButton>
+					)}
+					{!done && (
+						<ActionButton
+							icon={<Ban />}
+							loading={busy === "cancel"}
+							onClick={() => setConfirm({ kind: "cancel" })}
+						>
+							{t("github.runs.cancel")}
+						</ActionButton>
+					)}
+					<ActionButton icon={<ScrollText />} onClick={() => setLog({ failedOnly: false })} variant="ghost">
+						{t("github.runs.log")}
+					</ActionButton>
+					{failed && (
+						<ActionButton icon={<ScrollText />} onClick={() => setLog({ failedOnly: true })} variant="ghost">
+							{t("github.runs.failedLog")}
+						</ActionButton>
+					)}
+				</>
+			}
+			attrs={{ "data-github-run": run.id }}
+			embedded={embedded}
+			externalUrl={run.url}
+			meta={
+				<>
 					<span>{run.workflow}</span>
 					<span className="font-mono">{run.branch}</span>
 					<span data-github-run-event>{githubEventLabel(t, run.event)}</span>
 					<span>{formatTimeAgo(run.createdAt)}</span>
-				</div>
-				<div className="flex flex-wrap gap-2">
-					{done && (
-						<Button
-							icon={<RotateCcw />}
-							loading={busy === "rerun"}
-							onClick={() => setConfirm({ kind: "rerun", failedOnly: false })}
-							size="sm"
-							variant="secondary"
-						>
-							{t("github.runs.rerunAll")}
-						</Button>
-					)}
-					{failed && (
-						<Button
-							icon={<RotateCcw />}
-							onClick={() => setConfirm({ kind: "rerun", failedOnly: true })}
-							size="sm"
-							variant="secondary"
-						>
-							{t("github.runs.rerunFailed")}
-						</Button>
-					)}
-					{!done && (
-						<Button
-							icon={<Ban />}
-							loading={busy === "cancel"}
-							onClick={() => setConfirm({ kind: "cancel" })}
-							size="sm"
-							variant="secondary"
-						>
-							{t("github.runs.cancel")}
-						</Button>
-					)}
-					<Button icon={<ScrollText />} onClick={() => setLog({ failedOnly: false })} size="sm" variant="ghost">
-						{t("github.runs.log")}
-					</Button>
-					{failed && (
-						<Button icon={<ScrollText />} onClick={() => setLog({ failedOnly: true })} size="sm" variant="ghost">
-							{t("github.runs.failedLog")}
-						</Button>
-					)}
-					<Button icon={<ExternalLink />} onClick={() => openExternal(run.url)} size="sm" variant="ghost">
-						{t("github.openOnGithub")}
-					</Button>
-				</div>
-			</header>
+				</>
+			}
+			title={
+				<>
+					<RunState conclusion={run.conclusion} status={run.status} />
+					<span className="min-w-0">{run.title || run.workflow}</span>
+				</>
+			}
+			titleClassName="flex items-center gap-2"
+		>
 			<section aria-label={t("github.runs.jobs")}>
 				<h4 className="mb-2 text-sc-sm font-semibold text-(--sc-text)">{t("github.runs.jobs")}</h4>
 				{run.jobs.length === 0 ? (
@@ -139,33 +121,25 @@ export function RunDetail({
 										className="ml-6 flex flex-col gap-1"
 										data-github-annotations
 									>
-										{(job.annotations ?? []).map((note, at) => (
-											<li className="text-sc-xs" key={`${at}:${note.path}:${note.line}`}>
-												<span
-													className={
-														note.level === "failure"
-															? "text-(--sc-danger)"
-															: note.level === "warning"
-																? "text-(--sc-warning)"
-																: "text-(--sc-text-muted)"
-													}
-												>
-													{t(
-														`github.runs.annotation.${note.level === "failure" || note.level === "warning" ? note.level : "notice"}`,
+										{(job.annotations ?? []).map((note, at) => {
+											const level =
+												note.level === "failure" || note.level === "warning" ? note.level : "notice";
+											return (
+												<li className="text-sc-xs" key={`${at}:${note.path}:${note.line}`}>
+													<span className={NOTE_TONE[level]}>{t(`github.runs.annotation.${level}`)}</span>
+													{note.path && (
+														<span className="ml-1.5 font-mono text-(--sc-text-muted)">
+															{note.path}
+															{note.line ? `:${note.line}` : ""}
+														</span>
 													)}
-												</span>
-												{note.path && (
-													<span className="ml-1.5 font-mono text-(--sc-text-muted)">
-														{note.path}
-														{note.line ? `:${note.line}` : ""}
-													</span>
-												)}
-												<div className="whitespace-pre-wrap text-(--sc-text-secondary)">
-													{note.title ? `${note.title}: ` : ""}
-													{note.message}
-												</div>
-											</li>
-										))}
+													<div className="whitespace-pre-wrap text-(--sc-text-secondary)">
+														{note.title ? `${note.title}: ` : ""}
+														{note.message}
+													</div>
+												</li>
+											);
+										})}
 									</ul>
 								)}
 							</li>
@@ -175,12 +149,7 @@ export function RunDetail({
 			</section>
 			{log && (
 				<section aria-label={t(log.failedOnly ? "github.runs.failedLog" : "github.runs.log")}>
-					<AsyncSection
-						error={logLoad.error}
-						loading={logLoad.loading}
-						notice={pausedNotice(logLoad.pausedUntil)}
-						onRetry={logLoad.reload}
-					>
+					<LoadSection hasData={false} load={logLoad} loading={logLoad.loading}>
 						{logLoad.data && (
 							<>
 								{logLoad.data.truncated && (
@@ -201,29 +170,21 @@ export function RunDetail({
 								</Card>
 							</>
 						)}
-					</AsyncSection>
+					</LoadSection>
 				</section>
 			)}
 			<ConfirmDialog
 				busy={busy !== null}
-				confirmLabel={t(
-					confirm?.kind === "cancel"
-						? "github.runs.cancel"
-						: confirm?.failedOnly
-							? "github.runs.rerunFailed"
-							: "github.runs.rerunAll",
-				)}
-				consequence={t(confirm?.kind === "cancel" ? "github.runs.cancelConfirm" : "github.runs.rerunConfirm", {
+				confirmLabel={confirmLabel}
+				consequence={t(isCancel ? "github.runs.cancelConfirm" : "github.runs.rerunConfirm", {
 					name: run.title || run.workflow,
 				})}
 				onCancel={() => setConfirm(null)}
-				onConfirm={() => {
-					if (confirm) act(confirm);
-				}}
+				onConfirm={() => confirm && act(confirm)}
 				open={confirm !== null}
-				title={t(confirm?.kind === "cancel" ? "github.runs.cancelTitle" : "github.runs.rerunTitle")}
+				title={t(isCancel ? "github.runs.cancelTitle" : "github.runs.rerunTitle")}
 			/>
-		</article>
+		</DetailArticle>
 	);
 }
 
@@ -245,25 +206,23 @@ export function GithubActions({ target, repoName, targetKey }: GithubSectionProp
 	);
 	if (!repoName) return <NeedsRepo />;
 	const chosen = workflows.data?.find(entry => String(entry.id) === workflow);
-	const rows = runs.data ?? [];
 	return (
 		<>
 			<GithubToolbar>
 				<Select
 					aria-label={t("github.runs.workflow")}
 					controlSize="sm"
-					onChange={event => setWorkflow(event.target.value)}
+					onChange={e => setWorkflow(e.target.value)}
 					options={[
 						{ value: "", label: t("github.runs.allWorkflows") },
 						...(workflows.data ?? []).map(entry => ({ value: String(entry.id), label: entry.name })),
 					]}
 					value={workflow}
 				/>
-				<Button
+				<ActionButton
 					disabled={chosen?.state !== "active"}
 					icon={<Play />}
 					onClick={() => setDispatching(true)}
-					size="sm"
 					title={
 						!chosen
 							? t("github.runs.pickWorkflow")
@@ -271,14 +230,11 @@ export function GithubActions({ target, repoName, targetKey }: GithubSectionProp
 								? t("github.runs.workflowOff")
 								: undefined
 					}
-					variant="secondary"
 				>
 					{t("github.runs.dispatch")}
-				</Button>
-				<IconButton
+				</ActionButton>
+				<RefreshButton
 					className="ml-auto"
-					icon={<RefreshCw />}
-					label={t("common.refresh")}
 					loading={runs.loading}
 					onClick={() => {
 						runs.reload();
@@ -286,126 +242,73 @@ export function GithubActions({ target, repoName, targetKey }: GithubSectionProp
 					}}
 				/>
 			</GithubToolbar>
-			<MasterDetail
-				detail={
-					selected === null ? null : (
-						<AsyncSection
-							error={detail.error}
-							hasData={detail.data !== null}
-							loading={detail.loading && !detail.data}
-							notice={pausedNotice(detail.pausedUntil)}
-							onRetry={detail.reload}
-						>
-							{detail.data && (
-								<RunDetail
-									key={detail.data.id}
-									onChanged={() => {
-										runs.reload();
-										detail.reload();
-									}}
-									run={detail.data}
-									target={target}
-								/>
-							)}
-						</AsyncSection>
-					)
-				}
+			<AsyncMasterDetail
+				detail={detail}
+				emptyLabel={t("github.runs.empty")}
+				keyOf={item => item.id}
 				label={t("github.runs.list")}
-				list={
-					<AsyncSection
-						emptyLabel={t("github.runs.empty")}
-						empty={rows.length === 0}
-						error={runs.error}
-						hasData={rows.length > 0}
-						loading={runs.loading && !runs.data}
-						notice={pausedNotice(runs.pausedUntil)}
-						onRetry={runs.reload}
-					>
-						<ul className="flex flex-col gap-0.5">
-							{rows.map(item => (
-								<li key={item.id}>
-									<ListRow
-										leading={<RunState conclusion={item.conclusion} status={item.status} />}
-										onClick={() => setSelected(item.id)}
-										secondary={
-											<>
-												<span className="min-w-0 truncate">{item.workflow}</span>
-												<span className="min-w-0 flex-1 truncate font-mono">{item.branch}</span>
-												<span className="shrink-0">{formatTimeAgo(item.createdAt)}</span>
-											</>
-										}
-										selected={item.id === selected}
-										size="sm"
-										title={item.title || item.workflow}
-									/>
-								</li>
-							))}
-						</ul>
-					</AsyncSection>
-				}
-				onBack={() => setSelected(null)}
-				open={selected !== null}
+				list={runs}
+				onSelect={setSelected}
+				renderDetail={(data, reloadBoth) => (
+					<RunDetail key={data.id} onChanged={reloadBoth} run={data} target={target} />
+				)}
+				rowOf={item => ({
+					leading: <RunState conclusion={item.conclusion} status={item.status} />,
+					title: item.title || item.workflow,
+					secondary: (
+						<>
+							<span className="min-w-0 truncate">{item.workflow}</span>
+							<span className="min-w-0 flex-1 truncate font-mono">{item.branch}</span>
+							<span className="shrink-0">{formatTimeAgo(item.createdAt)}</span>
+						</>
+					),
+				})}
+				rows={runs.data ?? []}
+				selected={selected}
 			/>
-			<Modal
-				footer={
-					<>
-						<Button onClick={() => setDispatching(false)} variant="secondary">
-							{t("common.cancel")}
-						</Button>
-						<Button
-							disabled={!chosen}
-							form="github-dispatch"
-							loading={busy === "dispatch"}
-							type="submit"
-							variant="primary"
-						>
-							{t("github.runs.dispatchConfirm")}
-						</Button>
-					</>
-				}
+			<FormModal
+				busy={busy === "dispatch"}
+				formId="github-dispatch"
 				onClose={() => setDispatching(false)}
+				onSubmit={() => {
+					if (!chosen) return;
+					const branch = ref.trim();
+					void run(
+						"dispatch",
+						() =>
+							github({
+								...target,
+								op: "workflow_dispatch",
+								workflow: String(chosen.id),
+								...(branch ? { ref: branch } : {}),
+							}),
+						{
+							success: t("github.runs.dispatched"),
+							onSuccess: () => {
+								setDispatching(false);
+								runs.reload();
+							},
+						},
+					);
+				}}
 				open={dispatching && chosen !== undefined}
 				size="sm"
+				submitDisabled={!chosen}
+				submitLabel={t("github.runs.dispatchConfirm")}
 				title={t("github.runs.dispatchTitle", { name: chosen?.name ?? "" })}
 			>
-				<form
-					className="flex flex-col gap-3"
-					id="github-dispatch"
-					onSubmit={event => {
-						event.preventDefault();
-						if (!chosen) return;
-						const branch = ref.trim();
-						void run(
-							"dispatch",
-							() =>
-								github({
-									...target,
-									op: "workflow_dispatch",
-									workflow: String(chosen.id),
-									...(branch ? { ref: branch } : {}),
-								}),
-							t("github.actionFailed"),
-							t("github.runs.dispatched"),
-						).then(ok => {
-							if (!ok) return;
-							setDispatching(false);
-							runs.reload();
-						});
-					}}
-				>
-					<p className="text-sc-sm text-(--sc-text-muted)">
-						{t("github.runs.dispatchHint", { path: chosen?.path ?? "" })}
-					</p>
-					<Input
-						autoFocus
-						hint={t("github.runs.refHint")}
-						label={t("github.runs.ref")}
-						mono
-						onChange={event => setRef(event.target.value)}
-						value={ref}
-					/>
-				</form>
-			</Modal>
+				<p className="text-sc-sm text-(--sc-text-muted)">
+					{t("github.runs.dispatchHint", { path: chosen?.path ?? "" })}
+				</p>
+				<Input
+					autoFocus
+					hint={t("github.runs.refHint")}
+					label={t("github.runs.ref")}
+					mono
+					onChange={e => setRef(e.target.value)}
+					value={ref}
+				/>
+			</FormModal>
 		</>
 	);
 }

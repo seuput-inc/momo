@@ -1,13 +1,19 @@
 // A write under the real ~/.omp, ~/.pi, ~/.config/omp or Momo's userData fails the test.
 import "./scripts/vitest-real-home-guard";
+import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeEach, expect } from "vitest";
 import { watchBlockedThread, watchedTest } from "./scripts/vitest-block-watch";
 import { exitWhenParentGone } from "./scripts/vitest-orphan-guard";
 import { SESSION_OWNED_ENV } from "./src/main/omp-launch";
+import { ensureBunOnPath } from "./src/main/test-bun";
 import { loadLocale } from "./src/renderer/lib/i18n";
 import { dropGitSelectors } from "./src/shared/git-env";
+
+// Worker shells may omit `~/.bun/bin` from PATH (exposing only `bunx` or installing Bun in its default directory).
+// Ensure `bun` is on PATH when installed so `#!/usr/bin/env bun` launchers (stock `omp`, fake bins) and bun spawns work.
+ensureBunOnPath();
 
 // Each worker too: a leaked GIT_DIR or its kin would send a test's temp-repo git to another repository
 // (src/shared/git-env.ts).
@@ -15,6 +21,13 @@ dropGitSelectors();
 
 // Fixture checkouts must not contend with the real check that already owns this test worker's slot.
 process.env.MOMO_HEAVY_DIR = join(tmpdir(), `worktree-test-pool-${process.pid}-${process.env.VITEST_WORKER_ID ?? 0}`);
+
+// Native processes are outside the Node fs guard. A directly launched core takes MOMO_USER_DATA;
+// CoreProcess also redirects the OS profile fallbacks for cores started before a profile is configured.
+// claimRunTemp() in vitest.config.ts owns this folder and removes it when the run ends.
+const coreHome = mkdtempSync(join(tmpdir(), "momo-core-home-"));
+process.env.MOMO_TEST_CORE_HOME = coreHome;
+process.env.MOMO_USER_DATA = join(coreHome, "profile");
 
 // Nor the real home's Momo folders: a worktree a test makes goes to `<this>/momo/workspaces`, a bot to `<this>/.momo/bots`
 // (src/main/momo-paths.ts), never the person's. A test that names its own home sets it again.
@@ -33,6 +46,7 @@ for (const key of SESSION_OWNED_ENV) delete process.env[key];
 // DEFAULT_IDLE_GRACE_MS); on Windows a stock test's cleanup then cannot remove that folder (EBUSY). The broker inherits
 // omp's environment, and with no grace it ends as soon as the test's omp does.
 process.env.OMP_DAEMON_IDLE_GRACE_MS = "0";
+process.env.OMP_DAEMON_IDLE_EXIT_GRACE_MS = "0";
 
 // A worker whose run was killed ends itself instead of running on as an orphan (scripts/vitest-orphan-guard.ts).
 exitWhenParentGone();

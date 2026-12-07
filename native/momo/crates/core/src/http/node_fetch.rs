@@ -201,6 +201,13 @@ async fn get_with(
                 Failure::Broken
             }
         })?;
+    let retry_after = parts
+        .headers
+        .get(hyper::header::RETRY_AFTER)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
     let body = tokio::task::spawn_blocking(move || {
         decode(&parts.headers, body.to_bytes(), BODY_MAX, deadline)
     })
@@ -210,6 +217,7 @@ async fn get_with(
     Ok(Response {
         status,
         body: body.to_vec(),
+        retry_after,
     })
 }
 

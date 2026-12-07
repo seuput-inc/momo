@@ -5,7 +5,6 @@
  * on a paired host follows the host's own setting, as General's scope line says once (SettingsPage).
  */
 
-import { useEffect, useId, useState } from "react";
 import {
 	isReplyLanguagePref,
 	parseReplyLanguagePref,
@@ -14,11 +13,9 @@ import {
 	type ReplyLanguageChoice,
 	type ReplyLanguagePref,
 } from "../../../shared/reply-language";
-import { saveGuiPreference } from "../../lib/display-preferences";
 import { useLang, useT } from "../../lib/i18n";
-import { toastError } from "../../stores/toast";
-import { Select } from "../common";
-import { SettingsRow } from "./SettingsLayout";
+import { SettingsSelectRow } from "./SettingsLayout";
+import { useAsyncRead, usePreference } from "./shared";
 
 /** Locale key suffix per curated choice (`settings.gui.replyLanguage.<suffix>`). */
 const CHOICE_KEYS: Record<ReplyLanguageChoice, string> = {
@@ -46,61 +43,33 @@ function deviceLanguageLabel(tag: string, lang: string): string {
 export function ReplyLanguageRow() {
 	const t = useT();
 	const { lang } = useLang();
-	const id = useId();
-	const [pref, setPref] = useState<ReplyLanguagePref | null>(null);
-	const [deviceTag, setDeviceTag] = useState<string | null>(null);
-
-	useEffect(() => {
-		let live = true;
-		window.omp.prefs
-			.get(REPLY_LANGUAGE_PREF)
-			.then(stored => {
-				if (live) setPref(parseReplyLanguagePref(stored));
-			})
-			.catch((error: unknown) => {
-				if (!live) return;
-				setPref("auto");
-				toastError({ title: t("settings.gui.replyLanguageLoadFailed"), error });
-			});
-		window.omp.system
-			.info()
-			.then(info => {
-				if (live) setDeviceTag(info.deviceLanguage);
-			})
-			// The automatic option leaves the detected name out.
-			.catch(() => {});
-		return () => {
-			live = false;
-		};
-	}, [t]);
-
+	const [pref, setPref] = usePreference<ReplyLanguagePref, null>(REPLY_LANGUAGE_PREF, {
+		initial: null,
+		parse: parseReplyLanguagePref,
+		fallback: "auto",
+		loadErrorTitle: t("settings.gui.replyLanguageLoadFailed"),
+	});
+	const deviceTag = useAsyncRead(async () => (await window.omp.system.info()).deviceLanguage);
 	const device = deviceTag ? deviceLanguageLabel(deviceTag, lang) : null;
 
 	return (
-		<SettingsRow
-			control={
-				<Select
-					disabled={pref === null}
-					id={id}
-					onChange={event => {
-						const next = event.target.value;
-						if (isReplyLanguagePref(next)) void saveGuiPreference(REPLY_LANGUAGE_PREF, next, () => setPref(next));
-					}}
-					options={[
-						{ value: "auto", label: [t("settings.gui.replyLanguage.auto"), device].filter(Boolean).join(" · ") },
-						...REPLY_LANGUAGE_CHOICES.map(value => ({
-							value,
-							label: t(`settings.gui.replyLanguage.${CHOICE_KEYS[value]}`),
-						})),
-						{ value: "off", label: t("settings.gui.replyLanguage.off") },
-					]}
-					value={pref ?? "auto"}
-				/>
-			}
+		<SettingsSelectRow
 			description={t("settings.gui.replyLanguageDesc")}
-			htmlFor={id}
+			disabled={pref === null}
 			id="setting-gui-replyLanguage"
 			label={t("settings.gui.replyLanguage")}
+			onValueChange={next => {
+				if (isReplyLanguagePref(next)) setPref(next);
+			}}
+			options={[
+				{ value: "auto", label: [t("settings.gui.replyLanguage.auto"), device].filter(Boolean).join(" · ") },
+				...REPLY_LANGUAGE_CHOICES.map(value => ({
+					value,
+					label: t(`settings.gui.replyLanguage.${CHOICE_KEYS[value]}`),
+				})),
+				{ value: "off", label: t("settings.gui.replyLanguage.off") },
+			]}
+			value={pref ?? "auto"}
 		/>
 	);
 }
