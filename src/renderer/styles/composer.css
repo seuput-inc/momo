@@ -1047,10 +1047,12 @@ html[data-shell="phone"] [data-composer-region] {
 	padding-bottom: calc(var(--sc-space-1) + var(--safe-b));
 }
 
-/* Any touch screen widens the toolbar's and the queue rows' icon buttons past the 32 px floor (mobile.css). They stand
-   before the phone's rules, which weigh the same and take the toolbar's to 44 px by coming later (#118). */
+/* Any touch screen sizes the toolbar's icon buttons as 40 px squares (matching the 44 px hit area under 4 px gap and
+   keeping Send circular on a tablet) and widens queue row actions past the 32 px floor (mobile.css). They stand before
+   the phone's rules, which weigh the same and take the toolbar's to 44 px by coming later (#118, #119). */
 html[data-input="touch"] .omp-composer-toolbar [data-icon-button] {
 	min-inline-size: 40px;
+	min-block-size: 40px;
 }
 
 html[data-input="touch"] .composer-queue-entry [data-icon-button] {
