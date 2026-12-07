@@ -104,7 +104,8 @@ if (shots)
 				await shot(page, "52-ko-desktop-board");
 				await captureEditor(page, "desktop");
 
-				const strip = phone.locator("[data-work-chip]");
+				// Before #48 a strip with its own panel; now the rail's one line, whose sheet holds the work (#121).
+				const strip = phone.locator(before ? "[data-work-chip]" : "[data-rail-open-sheet]");
 				await expect(strip).toHaveAttribute("aria-expanded", "false");
 				if (before) {
 					await expect(strip).toContainText(active);
@@ -118,16 +119,28 @@ if (shots)
 				}
 				await shot(phone, "52-ko-phone390-strip-collapsed");
 				await strip.tap();
-				const panel = phone.locator("[data-work-strip-panel]");
-				await panel.locator('[data-board-summary="plan"]').tap();
-				const openPlan = panel.locator('[data-board-section="plan"]');
-				await expect(openPlan).toContainText("4/10");
-				const first = openPlan.locator("[data-todo-status]").first();
-				await expect(first).toContainText(firstBoardTask);
-				await expect(first).toBeInViewport({ ratio: 1 });
-				await shot(phone, "52-ko-phone390-strip-expanded");
-				await strip.tap();
-				await expect(panel).toBeHidden();
+				if (before) {
+					const panel = phone.locator("[data-work-strip-panel]");
+					await panel.locator('[data-board-summary="plan"]').tap();
+					const openPlan = panel.locator('[data-board-section="plan"]');
+					await expect(openPlan).toContainText("4/10");
+					const first = openPlan.locator("[data-todo-status]").first();
+					await expect(first).toContainText(firstBoardTask);
+					await expect(first).toBeInViewport({ ratio: 1 });
+					await shot(phone, "52-ko-phone390-strip-expanded");
+					await strip.tap();
+					await expect(panel).toBeHidden();
+				} else {
+					// The sheet's Work view is the one list of the todos: the board beside it draws no plan zone.
+					const sheet = phone.locator('[data-sheet-kind="work-rail"]');
+					const todos = sheet.locator('[data-panel-section="todos"]');
+					await expect(todos).toContainText("4/10");
+					await expect(todos.locator('[data-todo-state="active"]').first()).toContainText(active);
+					await expect(sheet.locator('[data-board-section="plan"]')).toHaveCount(0);
+					await shot(phone, "52-ko-phone390-strip-expanded");
+					await sheet.locator("[data-dialog-close]").first().tap();
+					await expect(sheet).toBeHidden();
+				}
 				await captureEditor(phone, "phone390");
 			});
 		} finally {
