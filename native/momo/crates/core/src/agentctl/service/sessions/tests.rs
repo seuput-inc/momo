@@ -401,7 +401,7 @@ async fn orchestration_roles_are_allocated_once_per_child_before_spawn() {
         json!({"role":"design","slot":0}),
         json!({"role":"design","slot":1}),
         json!({"role":"review","slot":0}),
-        json!({"slot":0}),
+        json!({"role":"worker","slot":0}),
     ]
     .map(|r| r.to_string());
     expected.sort();
@@ -410,6 +410,57 @@ async fn orchestration_roles_are_allocated_once_per_child_before_spawn() {
         !names(&asked, "command")
             .iter()
             .any(|args| args["command"]["type"] == "get_model_roles")
+    );
+    control.host.port().close();
+}
+
+#[tokio::test]
+async fn an_open_without_a_model_spreads_over_the_worker_pool_round_robin() {
+    // Settings › Orchestration's worker pool is [A, B, C]: three opens that name no model take slots 0, 1 and 2 of the
+    // worker role (main picks pool[slot % len], `workerSelection`), never the caller's model three times. An explicit
+    // `worker` shares the same rotation; a `design` open has its own.
+    let (control, asked) = rig(79_314, vec![tab("a", "/s/a.jsonl")], json!({}), {
+        let spawned = Mutex::new(0);
+        move |method, args| match method {
+            "spawn" => {
+                let mut n = spawned.lock().unwrap();
+                *n += 1;
+                Ok(json!({ "tabId": format!("c{n}") }))
+            }
+            other => main_of(other, args),
+        }
+    });
+    for one in [
+        json!({ "message": "one" }),
+        json!({ "message": "two", "model": "" }),
+        json!({ "message": "three", "throwaway": true }),
+        json!({ "message": "four", "model": "Worker" }),
+        json!({ "message": "five", "model": "design" }),
+        json!({ "message": "six", "model": "design" }),
+    ] {
+        let outcome = control.run("a", "momo_session_open", one, None).await;
+        assert!(!outcome.is_error, "{}", outcome.text);
+    }
+    let routes: Vec<Value> = names(&asked, "spawn")
+        .into_iter()
+        .map(|args| args["request"]["workerRoute"].clone())
+        .collect();
+    assert_eq!(
+        routes,
+        vec![
+            json!({"role":"worker","slot":0}),
+            json!({"role":"worker","slot":1}),
+            json!({"role":"worker","slot":2}),
+            json!({"role":"worker","slot":3}),
+            json!({"role":"design","slot":0}),
+            json!({"role":"design","slot":1}),
+        ]
+    );
+    // The pool's model reaches the child through its spawn, not a `set_model` to the caller's or any named model.
+    assert!(
+        !names(&asked, "command")
+            .iter()
+            .any(|args| args["command"]["type"] == "set_model")
     );
     control.host.port().close();
 }
