@@ -536,10 +536,10 @@ const LIT_MARKERS = ["litHtmlVersions", "litElementVersions", "reactiveElementVe
 // 5.2 work surface redesign (#47 #48: default-open right panel width hook, composer 32px WorkRail for bot & project
 // sessions, mobile rail trigger, shared use-repository hook; WorkRailSheet, WorkSummaryPanel and BotInspectorHome stay
 // lazy) + v0.9.0 polish (#49 #50 #51 #52 #55: bot tab names, reorder persistence, NO_REPLY across backends, Fable 5.2
-// polish, remote host session list sync) + v0.10.0 additions (#57 #68 #70 #71 #72 #73 #74 #75 #76 #79: multi-host
-// resources popover, stripTabsOf, TurnMeta model/thinking/tokens, mobile WorkRail, live 2-line bot items):
-// measured 2,322,755 on CI run 47746293950 (+9,300 bytes); allow +80 bytes.
-const WEB_FIRST_SCREEN_JS_BYTES = 2_322_835;
+// polish, remote host session list sync) + v0.10.0 additions (#57 #68 #70 #71 #72 #73 #74 #75 #76 #79 #81-#92:
+// multi-host resources popover, stripTabsOf, TurnMeta model/thinking/tokens, mobile WorkRail, live 2-line bot items,
+// lightbox strip & chat polish): measured 2,325,061 (+2,306 bytes after dev merge); allow +80 bytes.
+const WEB_FIRST_SCREEN_JS_BYTES = 2_325_141;
 
 // Bun's `builtinModules` also lists its own modules and stand-ins (`bun:*`, `ws`, `undici`), which the Node that
 // runs main (shipped beside the shell) does not have: a bundle importing `ws` at runtime must fail here, not pass
@@ -562,10 +562,10 @@ if (external.size > 0) {
 	process.exit(1);
 }
 
-// out/preload/shell.js (CEF) and tauri.js (Tauri) are classic scripts the host injects into every page before its own
-// scripts: no module syntax (no import, no require, no exports) and wrapped, so none of their names joins the page's
-// global scope, and no shared chunk next to them.
-for (const name of ["shell", "tauri"]) {
+// out/preload/tauri.js is a classic script the Tauri host injects into every page before its own
+// scripts: no module syntax (no import, no require, no exports) and wrapped, so none of its names joins the page's
+// global scope, and no shared chunk next to it.
+for (const name of ["tauri"]) {
 	const preload = await fs.readFile(fileURLToPath(new URL(`../out/preload/${name}.js`, import.meta.url)), "utf8");
 	const preloadImports = new Bun.Transpiler({ loader: "js" }).scanImports(preload).map(entry => entry.path);
 	const preloadProblems = [
