@@ -1,23 +1,8 @@
 /**
- * A pull request's conversation in the PR Center detail, one GraphQL read (`pr_conversation`): comments, reviews and
- * review threads with the timeline's events between them in time order (Orca `discuss-item/conversation-tab-*.tsx`).
- * A review thread shows the code it sits on (the diff hunk's last lines, Orca `CommentCodeContext.tsx`), takes a reply
- * inside it (Orca `conversation/reply.ts`) and is resolved or reopened (Orca `resolve-review-thread.ts`); a resolved
- * thread is folded. Every comment and review takes reactions (Orca `CommentReactions.tsx`). Private image attachments
- * show through the signed URLs GitHub rendered for them (Orca `body-image-urls.ts`). The box at the end comments,
- * approves or asks for changes, with Preview, @mentions and pasted images (`MarkdownComposer`).
+ * Pull request conversation: comments, reviews, review threads (with diff context, inline reply and resolve),
+ * timeline events, emoji reactions, and review composer.
  */
-import {
-	CheckCircle2,
-	GitCommit,
-	MessageSquare,
-	RefreshCw,
-	SmilePlus,
-	Sparkles,
-	Tag,
-	UserRound,
-	XCircle,
-} from "lucide-react";
+import { CheckCircle2, GitCommit, MessageSquare, SmilePlus, Sparkles, Tag, UserRound, XCircle } from "lucide-react";
 import { type ReactNode, useRef, useState } from "react";
 import {
 	GITHUB_REACTIONS,
@@ -37,11 +22,9 @@ import { uploadGithubImage, useGithubImages } from "../../../lib/github-image";
 import { useT } from "../../../lib/i18n";
 import { MarkdownRenderer } from "../../../lib/markdown";
 import { usePrCenterStore } from "../../../stores/pr-center";
-import { toast, toastError } from "../../../stores/toast";
 import {
 	Badge,
 	type BadgeVariant,
-	Button,
 	Card,
 	Chip,
 	Collapse,
@@ -54,6 +37,7 @@ import {
 	Skeleton,
 	TimeAgo,
 } from "../../common";
+import { ActionButton, RefreshButton, rpcOk, useAction } from "../shared";
 import { handToPrCheckout } from "./PrActions";
 import { useAssignable } from "./PrPeople";
 
@@ -67,103 +51,74 @@ const REACTION_GLYPH: Record<GithubReactionContent, string> = {
 	ROCKET: "🚀",
 	EYES: "👀",
 };
-
-const REVIEW_STATE_TONE: Record<string, BadgeVariant> = {
-	APPROVED: "success",
-	CHANGES_REQUESTED: "error",
+const REVIEW_STATE_TONE: Record<string, BadgeVariant> = { APPROVED: "success", CHANGES_REQUESTED: "error" };
+const CONTEXT_LINES = 6;
+const EVENT_ICON: Partial<Record<GithubTimelineEvent["kind"], ReactNode>> = {
+	commit: <GitCommit aria-hidden />,
+	labeled: <Tag aria-hidden />,
+	unlabeled: <Tag aria-hidden />,
+	assigned: <UserRound aria-hidden />,
+	unassigned: <UserRound aria-hidden />,
+	review_requested: <UserRound aria-hidden />,
 };
 
-/** The lines of a thread's code shown above it, at most. */
-const CONTEXT_LINES = 6;
-
-/**
- * The last `keep` lines of a diff hunk under a header whose starts are moved past the lines left out, so the gutter
- * numbers stay true (Orca `pr-comment-code-context.ts`).
- */
+/** Last `keep` lines of a diff hunk with adjusted header starts so gutter numbers stay accurate. */
 export function hunkTail(hunk: string, keep = CONTEXT_LINES): string {
 	const [header, ...lines] = hunk.split("\n");
 	const found = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(header ?? "");
 	if (!found || lines.length <= keep) return hunk;
 	const dropped = lines.slice(0, lines.length - keep);
 	const tail = lines.slice(lines.length - keep);
-	const old = Number(found[1]) + dropped.filter(line => !line.startsWith("+")).length;
-	const added = Number(found[2]) + dropped.filter(line => !line.startsWith("-")).length;
-	const count = (sign: string) => tail.filter(line => !line.startsWith(sign)).length;
+	const old = Number(found[1]) + dropped.filter(l => !l.startsWith("+")).length;
+	const added = Number(found[2]) + dropped.filter(l => !l.startsWith("-")).length;
+	const count = (sign: string) => tail.filter(l => !l.startsWith(sign)).length;
 	return [`@@ -${old},${count("+")} +${added},${count("-")} @@`, ...tail].join("\n");
 }
 
-/** The conversation's items in time order: comments, reviews, threads (at their first comment) and events. */
 type Item =
 	| { kind: "comment"; at: string; comment: GithubThreadComment }
 	| { kind: "review"; at: string; review: GithubPrConversation["reviews"][number] }
 	| { kind: "thread"; at: string; thread: GithubReviewThread }
 	| { kind: "event"; at: string; event: GithubTimelineEvent };
 
-function items(conversation: GithubPrConversation): Item[] {
+function items(c: GithubPrConversation): Item[] {
 	return [
-		...conversation.comments.map(comment => ({ kind: "comment" as const, at: comment.createdAt, comment })),
-		...conversation.reviews.map(review => ({ kind: "review" as const, at: review.createdAt, review })),
-		...conversation.threads.map(thread => ({
-			kind: "thread" as const,
-			at: thread.comments[0]?.createdAt ?? "",
-			thread,
-		})),
-		...conversation.timeline.map(event => ({ kind: "event" as const, at: event.createdAt, event })),
+		...c.comments.map(comment => ({ kind: "comment" as const, at: comment.createdAt, comment })),
+		...c.reviews.map(review => ({ kind: "review" as const, at: review.createdAt, review })),
+		...c.threads.map(thread => ({ kind: "thread" as const, at: thread.comments[0]?.createdAt ?? "", thread })),
+		...c.timeline.map(event => ({ kind: "event" as const, at: event.createdAt, event })),
 	].sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
 }
 
-/** A body's Markdown with its private attachments shown. */
-function Body({ body, images }: { body: string; images?: GithubImageMap }) {
-	const shown = useGithubImages(body, images);
-	return body.trim() ? (
-		<div className="text-sc-sm">
-			<MarkdownRenderer content={shown} />
-		</div>
-	) : null;
-}
-
-function Reactions({
-	subjectId,
-	reactions,
-	onChanged,
-}: {
-	subjectId: string;
-	reactions: readonly GithubReactionCount[];
-	onChanged: () => void;
-}) {
+function Reactions(p: { subjectId: string; reactions: readonly GithubReactionCount[]; onChanged: () => void }) {
 	const t = useT();
 	const anchor = useRef<HTMLButtonElement>(null);
 	const [picking, setPicking] = useState(false);
-	const [busy, setBusy] = useState(false);
-	const react = async (content: GithubReactionContent, add: boolean) => {
+	const { busy, run } = useAction<"react">();
+	const react = (content: GithubReactionContent, add: boolean) => {
 		setPicking(false);
-		setBusy(true);
-		try {
-			await github({ op: "reaction", subjectId, content, add });
-		} catch (error) {
-			toastError({ title: t("prCenter.reactions.failed"), error });
-		} finally {
-			setBusy(false);
-			onChanged();
-		}
+		void run("react", () => github({ op: "reaction", subjectId: p.subjectId, content, add }), {
+			errorTitle: t("prCenter.reactions.failed"),
+			onFinally: p.onChanged,
+		});
 	};
 	return (
 		<div className="flex flex-wrap items-center gap-1" data-pr-reactions>
-			{reactions.map(reaction => (
+			{p.reactions.map(r => (
 				<Chip
-					disabled={busy}
-					key={reaction.content}
-					onPressedChange={pressed => void react(reaction.content, pressed)}
-					pressed={reaction.viewerHasReacted}
-					tooltip={t(`prCenter.reactions.${reaction.content}`)}
+					disabled={busy !== null}
+					key={r.content}
+					onPressedChange={pressed => react(r.content, pressed)}
+					pressed={r.viewerHasReacted}
+					tooltip={t(`prCenter.reactions.${r.content}`)}
 				>
-					<span aria-hidden>{REACTION_GLYPH[reaction.content]}</span>
-					<span className="sr-only">{t(`prCenter.reactions.${reaction.content}`)}</span>
-					<span className="tabular-nums">{reaction.count}</span>
+					<span aria-hidden>{REACTION_GLYPH[r.content]}</span>
+					<span className="sr-only">{t(`prCenter.reactions.${r.content}`)}</span>
+					<span className="tabular-nums">{r.count}</span>
 				</Chip>
 			))}
 			<IconButton
-				disabled={busy}
+				disabled={busy !== null}
 				icon={<SmilePlus />}
 				label={t("prCenter.reactions.add")}
 				onClick={() => setPicking(true)}
@@ -182,9 +137,7 @@ function Reactions({
 							icon={<span aria-hidden>{REACTION_GLYPH[content]}</span>}
 							key={content}
 							label={t(`prCenter.reactions.${content}`)}
-							onClick={() =>
-								void react(content, !reactions.some(r => r.content === content && r.viewerHasReacted))
-							}
+							onClick={() => react(content, !p.reactions.some(r => r.content === content && r.viewerHasReacted))}
 							size="sm"
 						/>
 					))}
@@ -194,16 +147,7 @@ function Reactions({
 	);
 }
 
-function CommentBody({
-	author,
-	createdAt,
-	badge,
-	body,
-	images,
-	subjectId,
-	reactions,
-	onChanged,
-}: {
+function CommentBody(p: {
 	author: string;
 	createdAt: string;
 	badge?: ReactNode;
@@ -213,63 +157,50 @@ function CommentBody({
 	reactions: readonly GithubReactionCount[];
 	onChanged: () => void;
 }) {
+	const shown = useGithubImages(p.body, p.images);
 	return (
 		<div className="flex flex-col gap-1">
 			<div className="flex flex-wrap items-center gap-2 text-sc-xs text-(--sc-text-muted)">
-				<span className="text-(--sc-text-secondary)">@{author}</span>
-				{badge}
-				<TimeAgo className="ml-auto" iso={createdAt} />
+				<span className="text-(--sc-text-secondary)">@{p.author}</span>
+				{p.badge}
+				<TimeAgo className="ml-auto" iso={p.createdAt} />
 			</div>
-			<Body body={body} images={images} />
-			{subjectId && <Reactions onChanged={onChanged} reactions={reactions} subjectId={subjectId} />}
+			{p.body.trim() && (
+				<div className="text-sc-sm">
+					<MarkdownRenderer content={shown} />
+				</div>
+			)}
+			{p.subjectId && <Reactions onChanged={p.onChanged} reactions={p.reactions} subjectId={p.subjectId} />}
 		</div>
 	);
 }
 
-function Thread({
-	thread,
-	number,
-	mentions,
-	open: prOpen,
-	onChanged,
-}: {
+function Thread(p: {
 	thread: GithubReviewThread;
 	number: number;
 	mentions: readonly string[];
 	open: boolean;
 	onChanged: () => void;
 }) {
+	const { thread, number, mentions, open: prOpen, onChanged } = p;
 	const t = useT();
 	const [shown, setShown] = useState(!thread.isResolved);
 	const [replying, setReplying] = useState(false);
 	const [text, setText] = useState("");
-	const [busy, setBusy] = useState<"reply" | "resolve" | null>(null);
+	const { busy, run } = useAction<"reply" | "resolve">();
 	const first = thread.comments[0];
-	const reply = async () => {
-		if (!first?.databaseId || !text.trim()) return;
-		setBusy("reply");
-		try {
-			await github({ op: "thread_reply", number, commentId: first.databaseId, body: text });
-			setText("");
-			setReplying(false);
-			toast({ variant: "success", message: t("prCenter.thread.replied") });
-		} catch (error) {
-			toastError({ title: t("prCenter.thread.replyFailed"), error });
-		} finally {
-			setBusy(null);
-			onChanged();
-		}
-	};
-	const resolve = async () => {
-		setBusy("resolve");
-		try {
-			await github({ op: "thread_resolve", threadId: thread.id, resolved: !thread.isResolved });
-		} catch (error) {
-			toastError({ title: t("prCenter.thread.resolveFailed"), error });
-		} finally {
-			setBusy(null);
-			onChanged();
-		}
+	const reply = () => {
+		const commentId = first?.databaseId;
+		if (!commentId || !text.trim()) return;
+		void run("reply", () => github({ op: "thread_reply", number, commentId, body: text }), {
+			errorTitle: t("prCenter.thread.replyFailed"),
+			success: t("prCenter.thread.replied"),
+			onSuccess: () => {
+				setText("");
+				setReplying(false);
+			},
+			onFinally: onChanged,
+		});
 	};
 	return (
 		<Card className="flex flex-col" data-pr-thread={thread.id} padding="none">
@@ -297,16 +228,16 @@ function Thread({
 							<DiffView diff={hunkTail(thread.diffHunk)} filePath={thread.path} />
 						</div>
 					)}
-					{thread.comments.map(comment => (
+					{thread.comments.map(c => (
 						<CommentBody
-							author={comment.author}
-							body={comment.body}
-							createdAt={comment.createdAt}
-							images={comment.images}
-							key={comment.id}
+							author={c.author}
+							body={c.body}
+							createdAt={c.createdAt}
+							images={c.images}
+							key={c.id}
 							onChanged={onChanged}
-							reactions={comment.reactions}
-							subjectId={comment.id}
+							reactions={c.reactions}
+							subjectId={c.id}
 						/>
 					))}
 					{prOpen && (
@@ -318,39 +249,48 @@ function Thread({
 										mentions={mentions}
 										onChange={setText}
 										onImage={file => uploadGithubImage(file)}
-										onSubmit={() => void reply()}
+										onSubmit={reply}
 										placeholder={t("prCenter.thread.replyLabel")}
 										rows={2}
 										value={text}
 									/>
 									<div className="flex justify-end gap-2">
-										<Button onClick={() => setReplying(false)} size="sm" variant="ghost">
+										<ActionButton onClick={() => setReplying(false)} variant="ghost">
 											{t("common.cancel")}
-										</Button>
-										<Button
+										</ActionButton>
+										<ActionButton
 											disabled={!text.trim() || !first?.databaseId}
 											loading={busy === "reply"}
-											onClick={() => void reply()}
-											size="sm"
+											onClick={reply}
 											variant="primary"
 										>
 											{t("prCenter.thread.reply")}
-										</Button>
+										</ActionButton>
 									</div>
 								</div>
 							) : (
-								<LinkButton onClick={() => setReplying(true)}>{t("prCenter.thread.reply")}</LinkButton>
-							)}
-							{!replying && (
-								<Button
-									className="ml-auto"
-									loading={busy === "resolve"}
-									onClick={() => void resolve()}
-									size="sm"
-									variant="ghost"
-								>
-									{t(thread.isResolved ? "prCenter.thread.unresolve" : "prCenter.thread.resolve")}
-								</Button>
+								<>
+									<LinkButton onClick={() => setReplying(true)}>{t("prCenter.thread.reply")}</LinkButton>
+									<ActionButton
+										className="ml-auto"
+										loading={busy === "resolve"}
+										onClick={() =>
+											void run(
+												"resolve",
+												() =>
+													github({
+														op: "thread_resolve",
+														threadId: thread.id,
+														resolved: !thread.isResolved,
+													}),
+												{ errorTitle: t("prCenter.thread.resolveFailed"), onFinally: onChanged },
+											)
+										}
+										variant="ghost"
+									>
+										{t(thread.isResolved ? "prCenter.thread.unresolve" : "prCenter.thread.resolve")}
+									</ActionButton>
+								</>
 							)}
 						</div>
 					)}
@@ -360,63 +300,33 @@ function Thread({
 	);
 }
 
-const EVENT_ICON: Partial<Record<GithubTimelineEvent["kind"], ReactNode>> = {
-	commit: <GitCommit aria-hidden />,
-	labeled: <Tag aria-hidden />,
-	unlabeled: <Tag aria-hidden />,
-	assigned: <UserRound aria-hidden />,
-	unassigned: <UserRound aria-hidden />,
-	review_requested: <UserRound aria-hidden />,
-};
-
-function EventRow({ event }: { event: GithubTimelineEvent }) {
-	const t = useT();
-	return (
-		<li
-			className="flex items-center gap-2 px-1 text-sc-xs text-(--sc-text-muted) [&>svg]:size-(--sc-icon-sm) [&>svg]:shrink-0"
-			data-pr-event={event.kind}
-		>
-			{EVENT_ICON[event.kind] ?? <MessageSquare aria-hidden />}
-			<span className="min-w-0 truncate">
-				{t(`prCenter.timeline.${event.kind}`, { actor: event.actor, subject: event.subject ?? "" })}
-			</span>
-			{event.sha && <span className="font-mono">{event.sha}</span>}
-			<TimeAgo className="ml-auto shrink-0" iso={event.createdAt} />
-		</li>
-	);
-}
-
-/**
- * What reviewers asked for, for an agent (Orca `pr-comments-resolution-prompt.ts:70-126`): the comments and reviews
- * with words, and every comment of a thread still unresolved, with its file and line; an approval with no words or a
- * resolved thread asks for nothing.
- */
+/** Worded comments, reviews, and unresolved thread comments formatted for agent handoff. */
 export function reviewFeedback(conversation: GithubPrConversation): RpcPrComments["entries"] {
+	const base = ({
+		author,
+		body,
+		createdAt,
+		url,
+	}: {
+		author: string;
+		body: string;
+		createdAt: string;
+		url: string;
+	}) => ({
+		author,
+		body,
+		createdAt,
+		url,
+	});
 	return [
-		...conversation.comments.map(c => ({
-			kind: "comment" as const,
-			author: c.author,
-			body: c.body,
-			createdAt: c.createdAt,
-			url: c.url,
-		})),
-		...conversation.reviews.map(r => ({
-			kind: "review" as const,
-			author: r.author,
-			body: r.body,
-			createdAt: r.createdAt,
-			url: r.url,
-			state: r.state,
-		})),
+		...conversation.comments.map(c => ({ kind: "comment" as const, ...base(c) })),
+		...conversation.reviews.map(r => ({ kind: "review" as const, ...base(r), state: r.state })),
 		...conversation.threads
 			.filter(thread => !thread.isResolved)
 			.flatMap(thread =>
 				thread.comments.map(c => ({
 					kind: "inline" as const,
-					author: c.author,
-					body: c.body,
-					createdAt: c.createdAt,
-					url: c.url,
+					...base(c),
 					path: thread.path,
 					...(thread.line ? { line: thread.line } : {}),
 				})),
@@ -424,45 +334,35 @@ export function reviewFeedback(conversation: GithubPrConversation): RpcPrComment
 	].filter(entry => entry.body.trim());
 }
 
-/** Conversation and review form for the selected PR; `load` is the detail's `pr_conversation` read. */
+type ReviewAction = "comment" | "approve" | "request_changes";
+
 export function PrConversation({ detail, load }: { detail: RpcPrDetail; load: GithubLoad<GithubPrConversation> }) {
 	const t = useT();
 	const mentions = useAssignable();
 	const number = detail.number;
 	const [text, setText] = useState("");
-	const [busy, setBusy] = useState<string | null>(null);
+	const { busy, run } = useAction<ReviewAction | "agent">();
 	const conversation = load.data;
 	const open = !detail.state || detail.state === "OPEN";
 
-	const submit = async (event: "comment" | "approve" | "request_changes") => {
-		setBusy(event);
+	const submit = (event: ReviewAction) => {
 		const command: RpcCommand =
 			event === "comment"
 				? { type: "pr_comment", number, body: text }
 				: { type: "pr_review", number, event, body: text };
-		try {
-			const response = await window.omp.rpc.command(command);
-			if (!response.success) throw response;
-			setText("");
-			toast({ variant: "success", message: t(`prCenter.review.done.${event}`) });
-			load.reload();
-			if (event !== "comment") void usePrCenterStore.getState().reloadSelected();
-		} catch (error) {
-			toastError({ title: t("prCenter.review.failed"), error });
-		} finally {
-			setBusy(null);
-		}
+		void run(event, async () => rpcOk(await window.omp.rpc.command(command)), {
+			errorTitle: t("prCenter.review.failed"),
+			success: t(`prCenter.review.done.${event}`),
+			onSuccess: () => {
+				setText("");
+				load.reload();
+				if (event !== "comment") void usePrCenterStore.getState().reloadSelected();
+			},
+		});
 	};
 
 	const list = conversation ? items(conversation) : [];
 	const feedback = conversation ? reviewFeedback(conversation) : [];
-	const askAgent = async () => {
-		setBusy("agent");
-		await handToPrCheckout(number, cwd =>
-			addressCommentsPrompt({ number, title: detail.title, url: detail.url, comments: feedback, cwd }),
-		);
-		setBusy(null);
-	};
 	return (
 		<section aria-label={t("prCenter.section.conversation")} className="flex flex-col gap-2">
 			<div className="flex items-center gap-2">
@@ -471,30 +371,38 @@ export function PrConversation({ detail, load }: { detail: RpcPrDetail; load: Gi
 					{conversation &&
 						` (${conversation.comments.length + conversation.reviews.length + conversation.threads.length})`}
 				</h3>
-				<Button
+				<ActionButton
 					className="ml-auto"
 					disabled={busy !== null || feedback.length === 0}
 					icon={<Sparkles />}
 					loading={busy === "agent"}
-					onClick={() => void askAgent()}
-					size="sm"
+					onClick={() =>
+						void run(
+							"agent",
+							() =>
+								handToPrCheckout(number, cwd =>
+									addressCommentsPrompt({
+										number,
+										title: detail.title,
+										url: detail.url,
+										comments: feedback,
+										cwd,
+									}),
+								),
+							{ errorTitle: t("prCenter.review.failed") },
+						)
+					}
 					variant="ghost"
 				>
 					{t("fixWithAgent.addressComments")}
-				</Button>
-				<IconButton
-					icon={<RefreshCw />}
-					label={t("common.refresh")}
-					loading={load.loading}
-					onClick={load.reload}
-					size="sm"
-				/>
+				</ActionButton>
+				<RefreshButton loading={load.loading} onClick={load.reload} size="sm" />
 			</div>
 			{load.error && <InlineNotice detail={load.error} live title={t("prCenter.review.loadFailed")} tone="danger" />}
 			{!conversation && !load.error ? (
 				<div aria-label={t("prCenter.loading")} className="flex flex-col gap-2" role="status">
-					{[0, 1].map(index => (
-						<Card aria-hidden className="flex flex-col gap-2" key={index} padding="sm">
+					{[0, 1].map(i => (
+						<Card aria-hidden className="flex flex-col gap-2" key={i} padding="sm">
 							<Skeleton className="h-3 w-32" />
 							<Skeleton className="h-3 w-[80%]" />
 						</Card>
@@ -506,8 +414,24 @@ export function PrConversation({ detail, load }: { detail: RpcPrDetail; load: Gi
 				<ul className="flex flex-col gap-2">
 					{list.map((item, index) => {
 						const key = `${item.kind}:${item.at}:${index}`;
-						if (item.kind === "event") return <EventRow event={item.event} key={key} />;
-						if (item.kind === "thread") {
+						if (item.kind === "event") {
+							const ev = item.event;
+							return (
+								<li
+									className="flex items-center gap-2 px-1 text-sc-xs text-(--sc-text-muted) [&>svg]:size-(--sc-icon-sm) [&>svg]:shrink-0"
+									data-pr-event={ev.kind}
+									key={key}
+								>
+									{EVENT_ICON[ev.kind] ?? <MessageSquare aria-hidden />}
+									<span className="min-w-0 truncate">
+										{t(`prCenter.timeline.${ev.kind}`, { actor: ev.actor, subject: ev.subject ?? "" })}
+									</span>
+									{ev.sha && <span className="font-mono">{ev.sha}</span>}
+									<TimeAgo className="ml-auto shrink-0" iso={ev.createdAt} />
+								</li>
+							);
+						}
+						if (item.kind === "thread")
 							return (
 								<li key={key}>
 									<Thread
@@ -519,7 +443,6 @@ export function PrConversation({ detail, load }: { detail: RpcPrDetail; load: Gi
 									/>
 								</li>
 							);
-						}
 						const entry = item.kind === "comment" ? item.comment : item.review;
 						const state = item.kind === "review" ? item.review.state : null;
 						return (
@@ -554,42 +477,30 @@ export function PrConversation({ detail, load }: { detail: RpcPrDetail; load: Gi
 						mentions={mentions}
 						onChange={setText}
 						onImage={file => uploadGithubImage(file)}
-						onSubmit={() => text.trim() && void submit("comment")}
+						onSubmit={() => text.trim() && submit("comment")}
 						placeholder={t("prCenter.review.placeholder")}
 						rows={3}
 						value={text}
 					/>
 					<div className="flex flex-wrap justify-end gap-2">
-						<Button
-							disabled={busy !== null || !text.trim()}
-							icon={<MessageSquare />}
-							loading={busy === "comment"}
-							onClick={() => void submit("comment")}
-							size="sm"
-							variant="secondary"
-						>
-							{t("prCenter.review.comment")}
-						</Button>
-						<Button
-							disabled={busy !== null || !text.trim()}
-							icon={<XCircle />}
-							loading={busy === "request_changes"}
-							onClick={() => void submit("request_changes")}
-							size="sm"
-							variant="secondary"
-						>
-							{t("prCenter.review.requestChanges")}
-						</Button>
-						<Button
-							disabled={busy !== null}
-							icon={<CheckCircle2 />}
-							loading={busy === "approve"}
-							onClick={() => void submit("approve")}
-							size="sm"
-							variant="primary"
-						>
-							{t("prCenter.review.approve")}
-						</Button>
+						{(
+							[
+								["comment", "comment", <MessageSquare key="c" />, true, "secondary"],
+								["request_changes", "requestChanges", <XCircle key="x" />, true, "secondary"],
+								["approve", "approve", <CheckCircle2 key="a" />, false, "primary"],
+							] as const
+						).map(([action, labelKey, icon, needsText, variant]) => (
+							<ActionButton
+								disabled={busy !== null || (needsText && !text.trim())}
+								icon={icon}
+								key={action}
+								loading={busy === action}
+								onClick={() => submit(action)}
+								variant={variant}
+							>
+								{t(`prCenter.review.${labelKey}`)}
+							</ActionButton>
+						))}
 					</div>
 				</div>
 			)}

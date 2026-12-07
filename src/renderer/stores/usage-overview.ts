@@ -163,6 +163,7 @@ interface UsageOverviewState extends UsagePrefs {
 }
 
 let latestRead = 0;
+let inFlightAutoRefresh: { device: string | undefined; promise: Promise<void> } | null = null;
 
 function initial(): Pick<
 	UsageOverviewState,
@@ -203,24 +204,37 @@ export const useUsageOverviewStore = create<UsageOverviewState>((set, get) => ({
 	},
 	autoRefresh: async () => {
 		const device = get().device;
+		if (inFlightAutoRefresh && inFlightAutoRefresh.device === device) {
+			return inFlightAutoRefresh.promise;
+		}
 		const api = usageApi(device);
 		if (!api?.refresh) return get().load();
 		const read = ++latestRead;
-		try {
-			const overview = await api.refresh({ sort: get().sort, exclude: get().hidden });
-			if (get().device !== device) return;
-			if (read !== latestRead) {
-				// A newer read (a new order, the window coming back) started while the core was reading and may have
-				// answered from the book before this read landed in it: read the book again, in the current order.
-				await get().load();
-				return;
+		const entry: { device: string | undefined; promise: Promise<void> } = {
+			device,
+			promise: Promise.resolve(),
+		};
+		entry.promise = (async () => {
+			try {
+				const overview = await api.refresh?.({ sort: get().sort, exclude: get().hidden });
+				if (!overview || get().device !== device) return;
+				if (read !== latestRead) {
+					// A newer read (a new order, the window coming back) started while the core was reading and may have
+					// answered from the book before this read landed in it: read the book again, in the current order.
+					await get().load();
+					return;
+				}
+				set({ overview, live: true, error: null });
+				if (device === undefined) rememberOverview(overview);
+			} catch {
+				// An older host without the core's reader: the plain read still answers.
+				if (read === latestRead) await get().load();
+			} finally {
+				if (inFlightAutoRefresh === entry) inFlightAutoRefresh = null;
 			}
-			set({ overview, live: true, error: null });
-			if (device === undefined) rememberOverview(overview);
-		} catch {
-			// An older host without the core's reader: the plain read still answers.
-			if (read === latestRead) await get().load();
-		}
+		})();
+		inFlightAutoRefresh = entry;
+		return entry.promise;
 	},
 	refresh: async readTab => {
 		if (get().refreshing) return;
@@ -282,6 +296,7 @@ export const useUsageOverviewStore = create<UsageOverviewState>((set, get) => ({
 	},
 	reset: () => {
 		latestRead++;
+		inFlightAutoRefresh = null;
 		clearTimeout(snapshotTimer);
 		set({ ...initial(), overview: null });
 	},
