@@ -2,7 +2,7 @@
  * Single registered account row/card for `Settings › Accounts` (Orca-inspired 1:N layout).
  */
 
-import { LogIn, RefreshCw, ShieldCheck, Trash2 } from "lucide-react";
+import { LogIn, RefreshCw, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { accountDisplayIdentity, type RegisteredAccount } from "../../../../shared/accounts";
 import type { UsageEntry } from "../../../../shared/usage-overview";
@@ -100,12 +100,6 @@ export function AccountCard({
 						)}
 						<Badge variant={status.variant}>{status.label}</Badge>
 						{account.enabled && usage && <AccountUsageLimits accountId={account.id} scope={usage} />}
-						{account.storage.kind !== "encrypted_secret" && account.storage.isolated && (
-							<Badge variant="default">
-								<ShieldCheck aria-hidden className="mr-0.5 inline size-(--sc-icon-sm)" />
-								{t("accounts.badge.isolated")}
-							</Badge>
-						)}
 					</div>
 					<p className="mt-0.5 truncate text-sc-xs text-(--sc-text-muted)" title={subtitleParts.join(" · ")}>
 						{subtitleParts.join(" · ")}
