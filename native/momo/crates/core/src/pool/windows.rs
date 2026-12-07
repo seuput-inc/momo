@@ -398,7 +398,9 @@ impl Ctx {
                                     || handle.compatible_with_account(entry.account_id.as_deref()))
                         })
                         .or_else(|| serde_json::from_value(spawned["resumeHandle"].clone()).ok());
+                    entry.bot_chat_id = spawned["botChatId"].as_str().map(str::to_owned);
                 });
+                self.name_lane(&tab, spawned["lane"].as_str().map(str::to_owned));
                 at
             }
         };
@@ -559,6 +561,7 @@ impl Ctx {
         self.ensure_started(tab).await?;
         let first = self.with(|pool| {
             let entry = pool.entry_mut(tab)?;
+            entry.page.wired(win);
             match &mut entry.full {
                 Some(wins) => {
                     if !wins.contains(&win) {
@@ -573,19 +576,27 @@ impl Ctx {
             }
         });
         if let Some(first) = first {
-            self.push(&json!({"k": "wireFull", "tab": tab, "win": win, "first": first}));
+            // The first window shows the tab: its omp may suggest again. Main keeps the windows for a new core's seed.
+            self.push(&json!({"k": "shown", "tab": tab, "win": win, "first": first}));
         }
         Ok(())
     }
 
     /// Stop forwarding the tab's full channel to window `win`; the last window takes the listeners off.
     pub(super) fn unwire_full(&self, tab: &str, win: i64) {
+        if !self.with(|pool| pool.entry(tab).is_some_and(|entry| entry.wired_in(win))) {
+            return;
+        }
+        // Already received while shown: delivered, as when each was sent alone.
+        self.page_flush_subagents(tab);
         let last = self.with(|pool| {
             let entry = pool.entry_mut(tab)?;
             let wins = entry.full.as_mut()?;
             if !wins.contains(&win) {
                 return None;
             }
+            entry.page.unwired(win);
+            let wins = entry.full.as_mut()?;
             if wins.len() == 1 {
                 entry.full = None;
                 Some(true)
@@ -595,7 +606,7 @@ impl Ctx {
             }
         });
         if let Some(last) = last {
-            self.push(&json!({"k": "unwireFull", "tab": tab, "win": win, "last": last}));
+            self.push(&json!({"k": "unshown", "tab": tab, "win": win, "last": last}));
         }
     }
 

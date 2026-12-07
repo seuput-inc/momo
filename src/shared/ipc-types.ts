@@ -174,7 +174,7 @@ export const IPC_EVENTS = {
 	SIGN_IN_ENDED: "sign-in:ended",
 	/** This computer's stand-in for a paired host tab's sign-in callback started, could not, or ended */
 	SIGN_IN_RELAY: "sign-in:relay",
-	/** Subagent frames, in order, as one batch per presentation frame (main/subagent-frames.ts) */
+	/** Subagent frames, in order, as one batch per presentation frame (the core's pool/page.rs) */
 	SUBAGENT_FRAMES: "subagent:frames",
 	/** Available commands updated */
 	COMMANDS_UPDATE: "commands:update",

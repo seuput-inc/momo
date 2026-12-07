@@ -58,6 +58,8 @@ export interface BotChatSpawn {
 export interface SidecarLike extends Pick<EventEmitter, "on" | "off" | "once" | "emit" | "removeAllListeners"> {
 	/** Saved ownership for display and deletion. Never passed to bot launch or MCP authorization. */
 	restoredBotId?: string;
+	/** The tab's lane in the core (a `SidecarManager`'s): the core sends its pages what the lane carries. None: main feeds the core. */
+	laneId?: string;
 	readonly status: SidecarStatus;
 	readonly statusPayload: SidecarStatusPayload;
 	readonly cwd: string;
