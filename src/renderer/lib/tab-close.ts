@@ -115,6 +115,48 @@ export function closeSessionTab(tabId: string): TabCloseOutcome {
 }
 
 /**
+ * Whether closing `tab` would end or drop something still going on in it: a live or starting run, a turn waiting on an
+ * answer, the connection or a scheduled retry, a worktree checkout, unsent review notes, or the Files editor's unsaved
+ * edits. A new session nobody wrote to has no sidebar row to find it again by, so it never counts: it closes as before.
+ */
+export function tabKeepsWorking(tab: SessionTab, live: LiveTabRuntime): boolean {
+	if (tab.unstarted && !tabNeedsCloseConfirm(tab, live)) return false;
+	return (
+		tabNeedsCloseConfirm(tab, live) ||
+		tab.awaitingInput !== undefined ||
+		tab.awaitingConnection === true ||
+		tab.resuming === true ||
+		tab.scheduledRetry !== undefined ||
+		tab.worktree !== undefined ||
+		unsentNotes(tab).length > 0 ||
+		tabOwnsUnsavedEdits(tab.id)
+	);
+}
+
+/** What the strip's × did: `"hidden"` = the tab left the strip and its session keeps running. */
+export type StripTabDismissOutcome = TabCloseOutcome | "hidden";
+
+/**
+ * The top strip's ×: it only takes the tab out of this window's strip. It never stops, closes or deletes a session
+ * that is still at work, and asks nothing: such a tab is hidden (`hideTabFromStrip`) and keeps running, and its sidebar
+ * row brings it back. An idle tab closes as before (its session stays in the sidebar), with no confirmation.
+ * Stopping a run or deleting a session is the sidebar's and the session's own controls' job.
+ */
+export async function dismissStripTab(tabId: string): Promise<StripTabDismissOutcome> {
+	const { tabs, activeTabId } = useTabsStore.getState();
+	const target = tabs.find(tab => tab.id === tabId);
+	if (!target) return "nothing";
+	const session = useSessionStore.getState();
+	const live: LiveTabRuntime = { activeTabId, streaming: session.isStreaming, compacting: session.isCompacting };
+	if (target.ghost || !tabKeepsWorking(target, live)) {
+		if (!target.ghost && tabs.filter(tab => !tab.ghost).length < 2) return "nothing";
+		return performTabClose(target);
+	}
+	useUiStore.getState().cancelCloseTab();
+	return (await useTabsStore.getState().hideTabFromStrip(tabId)) ? "hidden" : "nothing";
+}
+
+/**
  * "Close other tabs": focus `keepId`, then close every other tab that can go
  * without asking. A live run or a worktree checkout needs its own decision, so
  * those tabs stay open; returns how many stayed.
