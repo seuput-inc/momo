@@ -61,8 +61,13 @@ export const FallbackConfigSchema = z.object({
 });
 export type FallbackConfig = z.infer<typeof FallbackConfigSchema>;
 
+export const ROTATION_STRATEGIES = ["quota", "even"] as const;
+export const RotationStrategySchema = z.enum(ROTATION_STRATEGIES);
+export type RotationStrategy = z.infer<typeof RotationStrategySchema>;
+
 export const OrchestrationConfigSchema = z.object({
 	rotateOnUsageLimit: z.optional(z.boolean()),
+	rotationStrategy: z.optional(RotationStrategySchema),
 	defaultCoordinator: z.optional(z.nullable(AccountModelRefSchema)),
 	worker: z.optional(z.nullable(AccountModelRefSchema)),
 	review: z.optional(z.nullable(AccountModelRefSchema)),
