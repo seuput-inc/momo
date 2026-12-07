@@ -89,6 +89,7 @@ import { ReasoningRow } from "./reasoning/ReasoningRow";
 import { StreamingText } from "./StreamingText";
 import { FoldedReminders } from "./TodoReminderNote";
 import { TurnEndAnnouncer } from "./TurnEndAnnouncer";
+import { type TurnUsage, turnUsageRows } from "./turn-usage";
 import { ChatJumpPill } from "./viewport/ChatJumpPill";
 import { ConversationNavigator, useConversationRailWake } from "./viewport/ConversationNavigator";
 import { type ContentAnchor, contentAnchor } from "./viewport/content-anchor";
@@ -291,6 +292,12 @@ function SessionTranscript() {
 	const repeatedClocks = useMemo(() => repeatedClockRows(historyRows), [historyRows]);
 	const goalOfRow = useMemo(() => turnGoals(historyRows), [historyRows]);
 	const latestResponse = useMemo(() => latestResponseRow(historyRows, isStreaming), [historyRows, isStreaming]);
+	// Each finished turn's model and tokens, under its last reply.
+	const turnUsageRef = useRef<ReadonlyMap<HistoryRow, TurnUsage>>(new Map());
+	const turnUsage = useMemo(() => {
+		turnUsageRef.current = turnUsageRows(displayMessages, historyRows, isStreaming, turnUsageRef.current);
+		return turnUsageRef.current;
+	}, [displayMessages, historyRows, isStreaming]);
 
 	// The assistant message exists as an empty shell from message_start until
 	// the first delta — only real content swaps the status row for the
@@ -1361,6 +1368,7 @@ function SessionTranscript() {
 														message={row.message}
 														reaction={row.reaction}
 														runningIndicator="dot"
+														turnUsage={turnUsage.get(row)}
 													/>
 													{row.repeats && <FoldedReminders repeats={row.repeats} />}
 												</>

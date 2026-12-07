@@ -1425,6 +1425,50 @@ html[data-input="touch"] .omp-message-actions-tray {
 	white-space: nowrap;
 }
 
+/* A finished turn's model and tokens (chat/rows/TurnMeta.tsx): the reply's last line, above its action row. Plain
+   subtle text, never a pill or a fill; its two parts stay whole and the tokens take a second line where one is short. */
+.omp-turn-meta {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--sc-space-0-5) var(--sc-space-3);
+	margin-top: var(--sc-space-2);
+	color: var(--sc-text-subtle);
+	font-size: var(--sc-font-xs);
+	font-variant-numeric: tabular-nums;
+	line-height: var(--sc-leading-snug);
+	user-select: none;
+}
+
+.omp-turn-meta-model {
+	display: flex;
+	min-width: 0;
+	max-width: 100%;
+}
+
+.omp-turn-meta-tokens,
+.omp-turn-meta-tokens > span {
+	display: flex;
+	flex-shrink: 0;
+	align-items: center;
+	white-space: nowrap;
+}
+
+.omp-turn-meta-tokens {
+	gap: var(--sc-space-2);
+	font-family: var(--sc-font-mono);
+}
+
+.omp-turn-meta-tokens > span {
+	gap: var(--sc-space-0-5);
+}
+
+.omp-turn-meta svg {
+	width: var(--sc-icon-glyph-fill);
+	height: var(--sc-icon-glyph-fill);
+	flex-shrink: 0;
+}
+
 /* The buttons, and a clock that repeats the message before it (MessageBubble `clockRepeats`), show on hover, on focus
    and, under a finger, on a tap (sticky :hover); a new minute's clock always shows on a reply. */
 .omp-transcript-editorial .omp-message-actions {

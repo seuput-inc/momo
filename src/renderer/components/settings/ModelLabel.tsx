@@ -4,8 +4,21 @@
  */
 
 import { cx } from "../../lib/format";
+import { useModelStore } from "../../stores/model";
 import { ProviderMark } from "./providers/ProviderMark";
-import type { CompactModelLabel } from "./providers/provider-marks";
+import { type CompactModelLabel, compactModelLabel } from "./providers/provider-marks";
+
+/**
+ * The label of a model a transcript message names by id (`provider` may be empty there): the catalog's name for it
+ * ("Claude Opus 5.5" reads "Opus 5.5" beside its mark), else the id as recorded, for a model no longer offered.
+ */
+export function useModelLabel(provider: string, id: string): CompactModelLabel {
+	const name = useModelStore(
+		state =>
+			state.availableModels.find(model => model.id === id && (provider === "" || model.provider === provider))?.name,
+	);
+	return compactModelLabel({ provider, id, ...(name ? { name } : {}) });
+}
 
 export function ModelLabel({
 	provider,

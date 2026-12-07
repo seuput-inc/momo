@@ -2,8 +2,7 @@ import { ArrowDown, ArrowUp, Clock, DollarSign, Zap } from "lucide-react";
 import { useDisplayPreference } from "../../lib/display-preferences";
 import { cx, formatDuration, formatTokens, uiLocale } from "../../lib/format";
 import { useT } from "../../lib/i18n";
-import { ModelLabel } from "../settings/ModelLabel";
-import { compactModelLabel } from "../settings/providers/provider-marks";
+import { ModelLabel, useModelLabel } from "../settings/ModelLabel";
 
 /** Below this the rate is nonsense (cached/instant responses yield absurd tok/s). */
 const MIN_DURATION_MS = 100;
@@ -98,6 +97,10 @@ export function UsageRow({ message }: { message: UsageSource }) {
 	// Honors the shared `display.showTokenUsage` setting (schema default off) —
 	// previously the GUI ignored it and always rendered usage.
 	const showTokenUsage = useDisplayPreference("showTokenUsage");
+	const label = useModelLabel(
+		typeof message.provider === "string" ? message.provider : "",
+		typeof message.model === "string" ? message.model : "",
+	);
 	if (!showTokenUsage) return null;
 	if (message.role !== "assistant") return null;
 	const usage = readUsage(message);
@@ -152,7 +155,7 @@ export function UsageRow({ message }: { message: UsageSource }) {
 			<div className="flex items-center gap-x-3 overflow-hidden whitespace-nowrap [&_svg]:size-(--sc-icon-sm) [&_svg]:shrink-0">
 				{model && (
 					<span className="flex min-w-0" data-usage-segment="model">
-						<ModelLabel provider={provider} label={compactModelLabel({ provider, id: model })} />
+						<ModelLabel provider={provider} label={label} />
 					</span>
 				)}
 				<span className={cx(SEGMENT, DROP.input)} data-usage-segment="input">
