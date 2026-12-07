@@ -12,6 +12,7 @@ import {
 	A2UI_ANSWER_FIELD,
 	A2UI_CATALOG_ID,
 	a2uiMarkerForm,
+	a2uiSurfaceMarker,
 } from "../../../../../resources/gui-bridge/modes/a2ui-contracts";
 import type { AgentMessage, ExtensionUIResponse } from "../../../../shared/rpc-types";
 import { I18nProvider, translate } from "../../../lib/i18n";
@@ -208,5 +209,66 @@ describe("A2uiCard answers", () => {
 		expect(card.querySelector("[data-a2ui-sent]")?.textContent).toBe(translate("a2ui.sent", { action: "submit" }));
 		expect(send(card)?.hasAttribute("data-a2ui-pressed")).toBe(true);
 		expect((card.querySelector("input") as HTMLInputElement | null)?.value).toBe("Ann");
+	});
+
+	it("renders non-OMP MCP momo_a2ui calls, matches surface: fallback markers, and parses text-only answers", async () => {
+		const mcpCall: AgentMessage = {
+			role: "assistant",
+			content: [
+				{ type: "toolCall", id: "mcp_call_9", name: "mcp__momo__momo_a2ui", arguments: { messages: MESSAGES } },
+			],
+			timestamp: 1,
+		};
+		respond = vi.fn(async () => {});
+		Object.assign(window, { omp: { ui: { respondExtensionUi: respond } } });
+		await act(async () => {
+			useMessagesStore.setState({ messages: [mcpCall] });
+			useToolsStore.getState().hydrateMessages([mcpCall], { turnIsLive: true });
+			useExtensionUiStore.getState().pushRequest({
+				type: "extension_ui_request",
+				method: "form",
+				id: "form-surface-1",
+				html: a2uiMarkerForm(a2uiSurfaceMarker("contact")),
+			});
+		});
+		const container = document.createElement("div");
+		document.body.appendChild(container);
+		root = createRoot(container as unknown as Element);
+		await act(async () =>
+			root?.render(
+				<I18nProvider>
+					<A2uiCard live toolCallId="mcp_call_9" />
+				</I18nProvider>,
+			),
+		);
+		expect(container.querySelector("[data-a2ui-live]")).not.toBeNull();
+		await type(container.querySelector("input"), "Mina");
+		await click(send(container));
+		expect(respond).toHaveBeenCalledTimes(1);
+		const [response] = respond.mock.calls[0] ?? [];
+		if (!response || !("data" in response)) throw new Error("no data answer");
+		expect(response.id).toBe("form-surface-1");
+		const actionJson = String(response.data[A2UI_ANSWER_FIELD]);
+		expect(JSON.parse(actionJson)).toMatchObject({ name: "submit", surfaceId: "contact", context: { name: "Mina" } });
+
+		// Text-only MCP toolResult (no `details`) renders sent confirmation and pressed check mark
+		const textOnlyResult: AgentMessage = {
+			role: "toolResult",
+			toolCallId: "mcp_call_9",
+			toolName: "mcp__momo__momo_a2ui",
+			isError: false,
+			content: [
+				{ type: "text", text: `The person pressed send (action "submit") on surface contact.\n${actionJson}` },
+			],
+			timestamp: 2,
+		};
+		await act(async () => {
+			useMessagesStore.setState({ messages: [mcpCall, textOnlyResult] });
+			useToolsStore.getState().hydrateMessages([mcpCall, textOnlyResult], { turnIsLive: false });
+		});
+		expect(container.querySelector("[data-a2ui-sent]")?.textContent).toBe(
+			translate("a2ui.sent", { action: "submit" }),
+		);
+		expect(send(container)?.hasAttribute("data-a2ui-pressed")).toBe(true);
 	});
 });
