@@ -1269,8 +1269,11 @@ html[data-input="touch"] [data-context-size] > [data-setting-info] {
 	white-space: nowrap;
 }
 
+/* A phone's line stands over a whole 1 px rule in the stronger line tone: the 0.5 px device hairline at 8 % read as
+   no rule at all between the summary and the field on the owner's phone (#72). */
 .omp-work-rail[data-phone] {
 	height: 30px;
+	border-bottom: 1px solid var(--sc-line-strong);
 }
 
 /* Under a finger every part is a whole 36 px target of its own (its neighbours sit flush, so no part reaches past
@@ -1376,7 +1379,7 @@ button.omp-work-rail-part:focus-visible,
 /* A narrow rail (a split pane, a small window beside the session list) drops whole parts, least urgent first: the
    counts that only open the panel go before the two actions (Reply, Merge) and the sentence. */
 @container omp-work-rail (width < 520px) {
-	.omp-work-rail-part:is([data-rail-part="routines"], [data-rail-part="items"], [data-rail-part="agents"], [data-rail-part="port"]) {
+	.omp-work-rail:not([data-phone]) > .omp-work-rail-part:is([data-rail-part="routines"], [data-rail-part="items"], [data-rail-part="agents"], [data-rail-part="port"]) {
 		display: none;
 	}
 	.omp-work-rail-branch {
@@ -1385,31 +1388,51 @@ button.omp-work-rail-part:focus-visible,
 }
 
 @container omp-work-rail (width < 400px) {
-	.omp-work-rail-part:is([data-rail-part="merge-ready"], [data-rail-part="branch"]) {
+	.omp-work-rail:not([data-phone]) > .omp-work-rail-part:is([data-rail-part="merge-ready"], [data-rail-part="branch"]) {
 		display: none;
 	}
 }
 
 @container omp-work-rail (width < 300px) {
-	.omp-work-rail-part:is([data-rail-part="running"], [data-rail-part="checks"]) {
+	.omp-work-rail:not([data-phone]) > .omp-work-rail-part:is([data-rail-part="running"], [data-rail-part="checks"]) {
 		display: none;
 	}
 }
 
-/* A phone's rail is one tap target that opens the work sheet; its parts sit unparted, the chevron at its end. */
+/* A phone's rail is one tap target that opens the work sheet; its facts are parted by middle dots (no hairline
+   between them), the sentence clips before the chevron at its end, and every part stays whatever the width. */
 .omp-work-rail-line {
 	display: flex;
 	flex: 1 1 0;
 	align-items: stretch;
+	gap: var(--sc-space-1-5);
 	min-width: 0;
+	overflow: hidden;
+	padding-inline-start: var(--sc-space-3);
 	color: inherit;
 	text-align: start;
 	border-start-start-radius: inherit;
 }
 
 .omp-work-rail[data-phone] .omp-work-rail-part {
-	padding: 0 0 0 var(--sc-space-3);
+	padding: 0;
 	border-inline-end: 0;
+}
+
+/* The facts pack from the start, one after another: the part that gives way only clips, it takes no spare room. */
+.omp-work-rail[data-phone] .omp-work-rail-part--flex {
+	flex: 0 1 auto;
+}
+
+.omp-work-rail[data-phone] .omp-work-rail-branch {
+	flex: 0 1 auto;
+	min-width: 0;
+	max-width: none;
+}
+
+.omp-work-rail[data-phone] .omp-work-rail-part + .omp-work-rail-part::before {
+	color: var(--sc-text-subtle);
+	content: "·";
 }
 
 /* The phone's work sheet (WorkRailSheet.tsx, sheet C2): the panel's own surface pulled up, every control at least
