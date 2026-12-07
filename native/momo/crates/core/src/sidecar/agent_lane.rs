@@ -1607,6 +1607,43 @@ impl TurnGenState {
 const WORKER_CONTRACT_KEY: &str = "workerContract";
 const PENDING: &str = "pending";
 
+/// The person's own sections of a non-OMP chat's standing instructions: what omp's bridge puts in every system prompt
+/// for Settings › General's conversation language and profile, rendered by main from the same words
+/// (`replyLanguageInstruction`, `userProfileInstruction`). Each is a whole section or absent (off, unset, English).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct PersonSections {
+    pub reply_language: Option<String>,
+    pub user_profile: Option<String>,
+}
+
+impl PersonSections {
+    /// Longer than any section main renders; a bigger value is not one.
+    const MAX_SECTION: usize = 4096;
+
+    fn section(value: Option<&Value>, key: &str) -> Result<Option<String>, Fault> {
+        match value {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(text)) if text.trim().is_empty() => Ok(None),
+            Some(Value::String(text)) if text.len() <= Self::MAX_SECTION => Ok(Some(text.clone())),
+            Some(_) => Err(Fault::new(
+                "invalid_params",
+                format!(
+                    "`{key}` needs a section of at most {} bytes, or null",
+                    Self::MAX_SECTION
+                ),
+            )),
+        }
+    }
+
+    /// `{replyLanguage, userProfile}` of `sidecar.open` or `standing_sections_set`.
+    pub(super) fn from_command(value: &Value) -> Result<Self, Fault> {
+        Ok(Self {
+            reply_language: Self::section(value.get("replyLanguage"), "replyLanguage")?,
+            user_profile: Self::section(value.get("userProfile"), "userProfile")?,
+        })
+    }
+}
+
 /// Per-lane multi-backend state held alongside the legacy OMP fields.
 pub(super) struct AgentBackend {
     mail_notes: Vec<crate::agent::journal::SessionMail>,
@@ -1638,6 +1675,9 @@ pub(super) struct AgentBackend {
     pub agent_dir: Option<PathBuf>,
     /// Momo's `prefs.json`, where `tools.approvalMode` of non-OMP tabs persists (`paths::APPROVAL_MODE_PREF`).
     pub approval_prefs: Option<PathBuf>,
+    /// Settings › General's conversation language and profile as main renders them for omp's bridge
+    /// (`<reply-language>`, `<user-profile>`): at the lane's open and again on change (`standing_sections_set`).
+    pub person_sections: PersonSections,
     /// Approval cards open for the active session, by card id: the backend holds each action
     /// until the person's answer reaches it (`answer_approval`) or the card is withdrawn and the
     /// action declined (`withdraw_approvals`).
@@ -1763,6 +1803,7 @@ impl AgentBackend {
             approval_policy_shared: Arc::new(StdMutex::new((ApprovalMode::Ask, true))),
             agent_dir: None,
             approval_prefs: None,
+            person_sections: PersonSections::default(),
             approvals: HashMap::new(),
             turn_state: Arc::new(StdMutex::new(TurnGenState::default())),
             start_epoch: Arc::new(crate::control::session::Epoch::new(0)),
@@ -3101,7 +3142,9 @@ impl AgentBackend {
             ));
         }
         match command {
-            "get_queue" | "queue_remove" | "queue_clear" => self.queue_command(parsed, &req_id),
+            "get_queue" | "queue_remove" | "queue_clear" | "queue_edit" | "dequeue" => {
+                self.queue_command(parsed, &req_id)
+            }
             "queue_move" => {
                 if parsed["toLane"] != "steering" {
                     return Err(Fault::new(
@@ -4574,6 +4617,15 @@ impl AgentBackend {
             "set_goal" => {
                 self.handle_set_goal(parsed, &req_id, tab, cwd, seq, generation, now_ms, inbox)
             }
+            "standing_sections_set" => {
+                self.person_sections = PersonSections::from_command(parsed)?;
+                Ok(DispatchOutcome::Immediate(json!({
+                    "id": req_id,
+                    "type": "response",
+                    "command": "standing_sections_set",
+                    "success": true,
+                })))
+            }
             "get_session_stats" => Ok(DispatchOutcome::Immediate(json!({
                 "id": req_id,
                 "type": "response",
@@ -5245,6 +5297,15 @@ impl AgentBackend {
                 .as_deref()
                 .filter(|_| !self.is_omp() && super::bot_rules::takes_instructions(self.backend))
                 .map(super::browser_rules::current_section),
+            // omp's bridge adds these to its own system prompt (`modes/reply-language.ts`, `modes/user-profile.ts`).
+            self.person_sections
+                .reply_language
+                .clone()
+                .filter(|_| !self.is_omp() && super::bot_rules::takes_instructions(self.backend)),
+            self.person_sections
+                .user_profile
+                .clone()
+                .filter(|_| !self.is_omp() && super::bot_rules::takes_instructions(self.backend)),
             self.autopilot
                 .as_ref()
                 .filter(|_| super::bot_rules::takes_instructions(self.backend))
@@ -6822,6 +6883,80 @@ mod tests {
             )
             .expect("a worker is marked");
         assert!(matches!(marked, DispatchOutcome::Immediate(ref r) if r["success"] == true));
+    }
+
+    /// Settings › General's conversation language and profile reach a non-OMP chat's standing instructions as main
+    /// renders them (`standing_sections_set`), follow a change, and leave with it; omp's bridge adds its own.
+    #[test]
+    fn a_non_omp_chat_follows_the_reply_language_and_profile_sections() {
+        let command = |value: Value| {
+            let mut command = json!({ "type": "standing_sections_set" });
+            command
+                .as_object_mut()
+                .unwrap()
+                .extend(value.as_object().unwrap().clone());
+            command
+        };
+        let language =
+            "<reply-language>\nBy default, write your replies in Korean.\n</reply-language>";
+        let profile = "<user-profile>\nAddress the user as \"Jin\".\n</user-profile>";
+        for (backend, steered) in [
+            (
+                BackendId::ProviderCli(crate::agent::ProviderCliKind::ClaudeCode),
+                true,
+            ),
+            (
+                BackendId::ProviderCli(crate::agent::ProviderCliKind::Codex),
+                true,
+            ),
+            (
+                BackendId::ProviderCli(crate::agent::ProviderCliKind::Antigravity),
+                true,
+            ),
+            (BackendId::DirectApi(DirectApiProvider::Anthropic), true),
+            (BackendId::Omp, false),
+        ] {
+            let mut lane = AgentBackend::new(backend, None, None, None);
+            let (inbox, _rx) = mpsc::unbounded_channel();
+            let mut none = None;
+            let mut set = |lane: &mut AgentBackend, value: Value, seq: u64| {
+                lane.dispatch_command(
+                    &command(value).to_string(),
+                    "tab",
+                    "/repo",
+                    seq,
+                    1,
+                    0,
+                    inbox.clone(),
+                    &mut none,
+                )
+            };
+            assert!(matches!(
+                set(&mut lane, json!({ "replyLanguage": language, "userProfile": profile }), 1),
+                Ok(DispatchOutcome::Immediate(ref r)) if r["success"] == true
+            ));
+            let text = lane.standing_instructions().unwrap_or_default();
+            assert_eq!(text.contains(language), steered, "{backend:?}");
+            assert_eq!(text.contains(profile), steered, "{backend:?}");
+            // Off or unset: the section leaves with the next turn.
+            set(
+                &mut lane,
+                json!({ "replyLanguage": null, "userProfile": profile }),
+                2,
+            )
+            .unwrap();
+            let text = lane.standing_instructions().unwrap_or_default();
+            assert!(!text.contains("<reply-language>"), "{backend:?}");
+            assert_eq!(text.contains(profile), steered, "{backend:?}");
+            let refused =
+                set(&mut lane, json!({ "replyLanguage": 3 }), 3).expect_err("not a section");
+            assert_eq!(refused.code, "invalid_params");
+            assert_eq!(
+                lane.person_sections.user_profile.as_deref(),
+                Some(profile),
+                "a refusal keeps them"
+            );
+        }
     }
 
     /// A turn's end as the lane hears it (`Lane::on_agent_event`).

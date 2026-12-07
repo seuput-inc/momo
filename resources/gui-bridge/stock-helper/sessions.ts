@@ -3,6 +3,7 @@ import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { loadOmpModule } from "../omp-package";
 import { PROMPT_ORIGIN_ENTRY } from "../prompt-origin-contracts";
 import { NO_TEXT_PROMPT } from "../session-list-contracts";
+import { type PinsStock, setSessionPinned } from "../session-pins-core";
 import { mapImagePayloads } from "./image-payloads";
 import { assertSafeSessionForDelete, canonicalLocalPath, resolveSessionPathWithinRoot } from "./session-path";
 
@@ -257,6 +258,26 @@ async function withFirstPrompts(rows: StockSessionInfo[]): Promise<StockSessionI
 	return rows;
 }
 
+async function helperPinsStock(): Promise<PinsStock> {
+	const [pins, atomic, utils] = await Promise.all([
+		loadOmpModule<Pick<PinsStock, "loadPinnedSessionIds">>(
+			"pi-coding-agent/session/session-pins",
+			"loadPinnedSessionIds",
+		),
+		loadOmpModule<Pick<PinsStock, "replaceFileAtomically">>(
+			"pi-coding-agent/utils/atomic-file",
+			"replaceFileAtomically",
+		),
+		loadOmpModule<Pick<PinsStock, "getAgentDir" | "withFileLock">>("pi-utils", "getAgentDir", "withFileLock"),
+	]);
+	return {
+		loadPinnedSessionIds: pins.loadPinnedSessionIds,
+		replaceFileAtomically: atomic.replaceFileAtomically,
+		getAgentDir: utils.getAgentDir,
+		withFileLock: utils.withFileLock,
+	};
+}
+
 /** The placeholder never crosses the wire: a row whose prompt could not be read has no first message. */
 function withoutPlaceholder(rows: StockSessionInfo[]): StockSessionInfo[] {
 	for (const row of rows) if (row.firstMessage === NO_MESSAGES) row.firstMessage = "";
@@ -291,6 +312,14 @@ export const methods: Record<string, (params: unknown) => Promise<unknown>> = {
 			}
 			return null;
 		});
+	},
+	// omp's pins file for a tab with no omp session (a chat on another backend): the bridge's own write, with the
+	// installed omp's lock and atomic replace (`session-pins.ts`).
+	"sessions.setPinned": async params => {
+		const record = (params ?? {}) as { sessionId?: unknown; pinned?: unknown };
+		const sessionId = typeof record.sessionId === "string" ? record.sessionId.trim() : "";
+		if (!sessionId) throw new Error("Session id cannot be empty");
+		return { pinned: await setSessionPinned(sessionId, record.pinned === true, undefined, helperPinsStock) };
 	},
 	"sessions.list": async params => {
 		const { sessionsRoot } = paths(params);
