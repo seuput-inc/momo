@@ -8,6 +8,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex};
+use std::time::Duration;
 
 use serde_json::Value;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -48,6 +49,14 @@ fn claude_user_message(prompt: &str, attachments: &[crate::agent::TurnAttachment
 
 const EVENT_CHANNEL_CAPACITY: usize = 256;
 const CLAUDE_ENV_REMOVE: &[&str] = &["CLAUDECODE"];
+/// Default idle bound when waiting for Claude Code stream-json output with no tool executing.
+/// With `--include-partial-messages`, active thinking/text emits frequent deltas; 5 minutes of
+/// total silence indicates a stalled network/OAuth/CLI connection rather than live generation.
+const DEFAULT_STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
+/// Default idle bound while a Claude Code tool call (e.g. Bash build/tests) is actively running.
+const DEFAULT_TOOL_IDLE_TIMEOUT: Duration = Duration::from_secs(900);
+/// Bounded wait for `claude` to exit after stdout reaches EOF so a hung teardown cannot freeze a turn.
+const DEFAULT_POST_EOF_EXIT_GRACE: Duration = Duration::from_secs(10);
 
 /// Maps Momo [`ApprovalMode`] onto Claude Code `--permission-mode` values.
 pub const fn claude_permission_mode(mode: ApprovalMode) -> &'static str {
@@ -247,7 +256,22 @@ async fn pump_claude_stream_inner<R: AsyncBufRead + Unpin>(
     let mut synced_resume_id: Option<String> = None;
     loop {
         line.clear();
-        let read = reader.read_line(&mut line).await?;
+        let idle_bound = if parser.has_active_tool_calls() {
+            runtime.tool_idle_timeout
+        } else {
+            runtime.stream_idle_timeout
+        };
+        let read = match tokio::time::timeout(idle_bound, reader.read_line(&mut line)).await {
+            Ok(res) => res?,
+            Err(_) => {
+                return Err(AgentError::Timeout {
+                    operation: format!(
+                        "claude CLI stream idle for {}s without output",
+                        idle_bound.as_secs()
+                    ),
+                });
+            }
+        };
         if read == 0 {
             break;
         }
@@ -324,6 +348,9 @@ struct ClaudeSessionRuntime {
     approval_mode: StdMutex<ApprovalMode>,
     /// R8 P1-6: Prior conversation history handed off on fresh thread after account switch.
     pending_handoff_history: StdMutex<Vec<crate::agent::types::HistoryMessage>>,
+    stream_idle_timeout: Duration,
+    tool_idle_timeout: Duration,
+    post_eof_exit_grace: Duration,
 }
 
 impl ClaudeSessionRuntime {
@@ -426,6 +453,9 @@ pub struct ClaudeCliAdapter {
     discovery_env: Option<DiscoveryEnv>,
     journal_store: Option<Arc<JournalStore>>,
     sessions: Arc<StdMutex<HashMap<u64, Arc<ClaudeSessionRuntime>>>>,
+    stream_idle_timeout: Duration,
+    tool_idle_timeout: Duration,
+    post_eof_exit_grace: Duration,
 }
 
 impl Default for ClaudeCliAdapter {
@@ -441,6 +471,9 @@ impl ClaudeCliAdapter {
             discovery_env: None,
             journal_store: None,
             sessions: Arc::new(StdMutex::new(HashMap::new())),
+            stream_idle_timeout: DEFAULT_STREAM_IDLE_TIMEOUT,
+            tool_idle_timeout: DEFAULT_TOOL_IDLE_TIMEOUT,
+            post_eof_exit_grace: DEFAULT_POST_EOF_EXIT_GRACE,
         }
     }
 
@@ -448,25 +481,34 @@ impl ClaudeCliAdapter {
     pub fn with_binary(binary: impl Into<PathBuf>) -> Self {
         Self {
             binary_override: Some(binary.into()),
-            discovery_env: None,
-            journal_store: None,
-            sessions: Arc::new(StdMutex::new(HashMap::new())),
+            ..Self::new()
         }
     }
 
     /// Uses a custom [`DiscoveryEnv`] instead of reading the host environment.
     pub fn with_discovery_env(env: DiscoveryEnv) -> Self {
         Self {
-            binary_override: None,
             discovery_env: Some(env),
-            journal_store: None,
-            sessions: Arc::new(StdMutex::new(HashMap::new())),
+            ..Self::new()
         }
     }
 
     /// Persists CLI session transcripts in `store` so restored sessions hydrate prior history.
     pub fn with_journal_store(mut self, store: Arc<JournalStore>) -> Self {
         self.journal_store = Some(store);
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_stream_timeouts(
+        mut self,
+        stream_idle: Duration,
+        tool_idle: Duration,
+        post_eof_grace: Duration,
+    ) -> Self {
+        self.stream_idle_timeout = stream_idle;
+        self.tool_idle_timeout = tool_idle;
+        self.post_eof_exit_grace = post_eof_grace;
         self
     }
 
@@ -537,6 +579,9 @@ impl AgentAdapter for ClaudeCliAdapter {
         let backend = self.id();
         let caps = self.capabilities();
         let sessions = Arc::clone(&self.sessions);
+        let stream_idle_timeout = self.stream_idle_timeout;
+        let tool_idle_timeout = self.tool_idle_timeout;
+        let post_eof_exit_grace = self.post_eof_exit_grace;
         // An ephemeral session (`SessionSpec::ephemeral`) leaves no journal of Momo's behind.
         let journal_store = self.journal_store.clone().filter(|_| !spec.ephemeral);
         Box::pin(async move {
@@ -602,6 +647,9 @@ impl AgentAdapter for ClaudeCliAdapter {
                 active_turn_task: StdMutex::new(None),
                 approval_mode: StdMutex::new(initial_mode),
                 pending_handoff_history: StdMutex::new(handoff_history),
+                stream_idle_timeout,
+                tool_idle_timeout,
+                post_eof_exit_grace,
             });
             let mut session = AgentSession::new_tagged(session_id, backend, caps, rx);
             if let Some(handle) = initial_resume {
@@ -659,6 +707,31 @@ impl AgentAdapter for ClaudeCliAdapter {
                     instructions.as_ref().map(InstructionsFile::path),
                 );
                 let effective_env = resolve_effective_cli_env(backend, &runtime.spec)?;
+                // Serialize OAuth token refresh per account BEFORE spawning `claude` so parallel
+                // workers and the usage poller never race on the single-use rotating `refresh_token`.
+                if !effective_env.contains_key("ANTHROPIC_API_KEY")
+                    && let Some(config_dir) = effective_env
+                        .get("CLAUDE_CONFIG_DIR")
+                        .filter(|d| !d.is_empty())
+                {
+                    let user_data = crate::accounts::shared_registry().user_data().to_path_buf();
+                    if let Err(_code) = crate::usage::active::claude_oauth::preflight_for_cli(
+                        Some(Path::new(config_dir)),
+                        &user_data,
+                    )
+                    .await
+                    {
+                        if let Some(account_id) = runtime.spec.account_id.as_deref() {
+                            crate::accounts::shared_registry().record_sign_in(account_id, false);
+                        }
+                        return Err(AgentError::Provider {
+                            status: Some(401),
+                            message: "Claude Code sign-in expired. Please sign in again."
+                                .to_owned(),
+                            retryable: false,
+                        });
+                    }
+                }
                 let mut cmd = build_tokio_command(
                     &cmd_spec,
                     Some(&runtime.spec.cwd),
@@ -738,6 +811,8 @@ impl AgentAdapter for ClaudeCliAdapter {
                 let reader = BufReader::new(stdout);
                 let tx = runtime_bg.event_tx.clone();
                 let mut stream_interrupted = false;
+                let mut stream_timed_out = false;
+                let mut stream_errored = false;
                 let mut saw_turn_finished = false;
 
                 tokio::select! {
@@ -762,11 +837,20 @@ impl AgentAdapter for ClaudeCliAdapter {
                                 saw_turn_finished = finished;
                             }
                             Err(error) => {
+                                stream_errored = true;
+                                let is_timeout = matches!(error, AgentError::Timeout { .. });
+                                if is_timeout {
+                                    stream_timed_out = true;
+                                }
                                 let _ = tx
                                     .send((
                                         my_gen,
                                         AgentEvent::Error {
-                                            code: error.code().to_owned(),
+                                            code: if is_timeout {
+                                                "stream_timeout".to_owned()
+                                            } else {
+                                                error.code().to_owned()
+                                            },
                                             message: error.to_string(),
                                             retryable: error.is_retryable(),
                                         },
@@ -780,14 +864,76 @@ impl AgentAdapter for ClaudeCliAdapter {
                     }
                 }
 
-                let (interrupted, exit_status, stderr_tail) = finish_cli_child(
-                    &mut child,
-                    &mut process_tree,
-                    stderr_task,
-                    &mut cancel_rx,
-                    stream_interrupted,
-                )
-                .await;
+                // If stdout timed out, terminate the hung process tree immediately; if stdout hit EOF
+                // normally, bound `child.wait()` so a hung teardown cannot block turn completion forever.
+                let (interrupted, exit_status, stderr_tail) =
+                    if stream_interrupted || stream_timed_out {
+                        let (_, status, tail) = finish_cli_child(
+                            &mut child,
+                            &mut process_tree,
+                            stderr_task,
+                            &mut cancel_rx,
+                            true,
+                        )
+                        .await;
+                        (stream_interrupted, status, tail)
+                    } else {
+                        let grace = runtime_bg.post_eof_exit_grace;
+                        let mut post_eof_timed_out = false;
+                        let (waited_interrupted, waited_status) = tokio::select! {
+                            status = child.wait() => (false, status.ok()),
+                            _ = &mut cancel_rx => {
+                                process_tree.terminate_and_wait(&mut child).await;
+                                (true, None)
+                            }
+                            _ = tokio::time::sleep(grace) => {
+                                post_eof_timed_out = true;
+                                process_tree.terminate_and_wait(&mut child).await;
+                                (false, None)
+                            }
+                        };
+                        if !waited_interrupted && !post_eof_timed_out {
+                            process_tree.mark_reaped();
+                        }
+                        let mut stderr_task = stderr_task;
+                        let tail = match tokio::time::timeout(
+                            super::detect::STDERR_POST_EXIT_DRAIN,
+                            &mut stderr_task,
+                        )
+                        .await
+                        {
+                            Ok(Ok(tail)) => tail,
+                            _ => {
+                                stderr_task.abort();
+                                String::new()
+                            }
+                        };
+                        if post_eof_timed_out && !saw_turn_finished && !stream_errored {
+                            stream_errored = true;
+                            let detail = if tail.is_empty() {
+                                format!(
+                                    "claude CLI closed stdout and did not exit within {}s",
+                                    grace.as_secs()
+                                )
+                            } else {
+                                format!(
+                                    "claude CLI closed stdout and did not exit within {}s: {tail}",
+                                    grace.as_secs()
+                                )
+                            };
+                            let _ = tx
+                                .send((
+                                    my_gen,
+                                    AgentEvent::Error {
+                                        code: "stream_disconnected".to_owned(),
+                                        message: detail,
+                                        retryable: true,
+                                    },
+                                ))
+                                .await;
+                        }
+                        (waited_interrupted, waited_status, tail)
+                    };
                 drop(live_cli);
 
                 if let Some(handle) = parser.resume_handle()
@@ -856,6 +1002,46 @@ impl AgentAdapter for ClaudeCliAdapter {
                         }
                         let _ = tx.send((my_gen, ev)).await;
                     }
+                } else if !saw_turn_finished {
+                    // Never leave a turn hanging if stdout closed cleanly (exit 0 / EOF) or timed
+                    // out without Claude Code emitting a terminal `result` event.
+                    if !stream_errored {
+                        let detail = if stderr_tail.is_empty() {
+                            "claude CLI stream closed before completing the turn".to_owned()
+                        } else {
+                            format!(
+                                "claude CLI stream closed before completing the turn: {stderr_tail}"
+                            )
+                        };
+                        let _ = tx
+                            .send((
+                                my_gen,
+                                AgentEvent::Error {
+                                    code: "stream_disconnected".to_owned(),
+                                    message: detail,
+                                    retryable: true,
+                                },
+                            ))
+                            .await;
+                    }
+                    let ev = AgentEvent::TurnFinished {
+                        turn_id: input.turn_id,
+                        reason: TurnFinishReason::Error,
+                        resume_handle: runtime_bg.current_resume_handle().map(Box::new),
+                    };
+                    if let Err(error) = runtime_bg.observe_event(&ev, my_gen) {
+                        let _ = tx
+                            .send((
+                                my_gen,
+                                AgentEvent::Error {
+                                    code: error.code().to_owned(),
+                                    message: error.to_string(),
+                                    retryable: false,
+                                },
+                            ))
+                            .await;
+                    }
+                    let _ = tx.send((my_gen, ev)).await;
                 }
                 runtime_bg.active_cancel.finish(turn_gen);
             });
@@ -1916,6 +2102,9 @@ mod tests {
             active_turn_task: StdMutex::new(None),
             approval_mode: StdMutex::new(ApprovalMode::Ask),
             pending_handoff_history: StdMutex::new(Vec::new()),
+            stream_idle_timeout: DEFAULT_STREAM_IDLE_TIMEOUT,
+            tool_idle_timeout: DEFAULT_TOOL_IDLE_TIMEOUT,
+            post_eof_exit_grace: DEFAULT_POST_EOF_EXIT_GRACE,
         });
 
         let runtime_bg = Arc::clone(&runtime);
@@ -2105,6 +2294,130 @@ mod tests {
             !alive,
             "mid-turn Claude child {child_pid} must be terminated on downgrade"
         );
+        adapter.stop(&mut session).await.unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn premature_eof_without_result_emits_disconnect_error_and_turn_finished() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("fake-claude-drop.sh");
+        // Emits init + partial text, then exits 0 WITHOUT a terminal `result` frame.
+        std::fs::write(
+            &bin,
+            concat!(
+                "#!/bin/sh\n",
+                "cat >/dev/null\n",
+                "echo '{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"cl-drop-1\"}'\n",
+                "echo '{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"partial\"}}}'\n",
+                "exit 0\n"
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let adapter = ClaudeCliAdapter::with_binary(bin);
+        let mut session = adapter
+            .start(SessionSpec::new("tab-claude-drop", dir.path()))
+            .await
+            .unwrap();
+        let mut rx = session.take_events().unwrap();
+        adapter
+            .send_turn(&session, TurnInput::text("hello"))
+            .await
+            .unwrap();
+
+        let mut saw_disconnect = false;
+        let mut finish_reason = None;
+        while let Some(ev) = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+            .await
+            .expect("turn must finish instead of hanging on premature EOF")
+        {
+            if let AgentEvent::Error {
+                code, retryable, ..
+            } = &ev
+                && code == "stream_disconnected"
+            {
+                saw_disconnect = *retryable;
+            }
+            if let AgentEvent::TurnFinished { reason, .. } = ev {
+                finish_reason = Some(reason);
+                break;
+            }
+        }
+        assert!(
+            saw_disconnect,
+            "expected retryable stream_disconnected error"
+        );
+        assert_eq!(finish_reason, Some(TurnFinishReason::Error));
+        adapter.stop(&mut session).await.unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stalled_claude_stream_times_out_kills_child_and_finishes_turn() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("stalled.pid");
+        let bin = dir.path().join("fake-claude-stall.sh");
+        std::fs::write(
+            &bin,
+            format!(
+                "#!/bin/sh\necho $$ > \"{}\"\nexec sleep 30\n",
+                pid_file.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let adapter = ClaudeCliAdapter::with_binary(bin).with_stream_timeouts(
+            Duration::from_millis(200),
+            Duration::from_millis(500),
+            Duration::from_millis(200),
+        );
+        let mut session = adapter
+            .start(SessionSpec::new("tab-claude-stall", dir.path()))
+            .await
+            .unwrap();
+        let mut rx = session.take_events().unwrap();
+        adapter
+            .send_turn(&session, TurnInput::text("hello"))
+            .await
+            .unwrap();
+
+        let mut saw_timeout = false;
+        let mut finish_reason = None;
+        while let Some(ev) = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+            .await
+            .expect("stalled stream must time out instead of hanging")
+        {
+            if let AgentEvent::Error {
+                code, retryable, ..
+            } = &ev
+                && code == "stream_timeout"
+            {
+                saw_timeout = *retryable;
+            }
+            if let AgentEvent::TurnFinished { reason, .. } = ev {
+                finish_reason = Some(reason);
+                break;
+            }
+        }
+        assert!(saw_timeout, "expected retryable stream_timeout error");
+        assert_eq!(finish_reason, Some(TurnFinishReason::Error));
+
+        // Confirm the stalled child process was actually terminated.
+        if let Ok(pid_str) = std::fs::read_to_string(&pid_file)
+            && let Ok(pid) = pid_str.trim().parse::<i32>()
+        {
+            let alive = std::process::Command::new("kill")
+                .args(["-0", &pid.to_string()])
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false);
+            assert!(!alive, "stalled claude child {pid} must be terminated");
+        }
         adapter.stop(&mut session).await.unwrap();
     }
 }

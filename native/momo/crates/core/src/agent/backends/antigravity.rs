@@ -3171,27 +3171,45 @@ pub(crate) struct EphemeralAntigravityAuth {
 impl Drop for EphemeralAntigravityAuth {
     fn drop(&mut self) {
         let mut active = ACTIVE_LOGINS.lock().unwrap_or_else(|e| e.into_inner());
-        let Some((count, _)) = active.get_mut(&self.auth_path) else {
+        let Some((count, original)) = active.get_mut(&self.auth_path) else {
             return;
         };
+        let safe =
+            crate::accounts::verify_no_symlink_escape(self.registry.user_data(), &self.auth_path)
+                .is_ok();
+        // Flush any refreshed token back to the vault on every lease release (not only the final
+        // one) so a long-lived `agy acp` session never loses a rotation performed alongside a
+        // usage read.
+        if safe
+            && let Some(text) = crate::accounts::store::read_agy_token(&self.auth_path)
+            && text != *original
+            && self
+                .registry
+                .save_agy_refresh(&self.account, original, &text)
+                .is_ok()
+        {
+            *original = text;
+        }
         *count -= 1;
         if *count > 0 {
             return;
         }
-        let Some((_, original)) = active.remove(&self.auth_path) else {
-            return;
-        };
-        if crate::accounts::verify_no_symlink_escape(self.registry.user_data(), &self.auth_path)
-            .is_ok()
-        {
-            if let Some(text) = crate::accounts::store::read_agy_token(&self.auth_path) {
-                let _ = self
-                    .registry
-                    .save_agy_refresh(&self.account, &original, &text);
-            }
+        active.remove(&self.auth_path);
+        if safe {
             let _ = std::fs::remove_file(&self.auth_path);
         }
     }
+}
+
+/// Whether another live session or probe currently holds the materialized credential lease for
+/// this isolated Antigravity account (`ANTIGRAVITY_GEMINI_DIR`).
+pub(crate) fn has_active_antigravity_lease(env: &BTreeMap<String, String>) -> bool {
+    let Some(root) = env.get("ANTIGRAVITY_GEMINI_DIR") else {
+        return false;
+    };
+    let path = PathBuf::from(root).join(crate::accounts::store::AGY_TOKEN);
+    let active = ACTIVE_LOGINS.lock().unwrap_or_else(|e| e.into_inner());
+    active.get(&path).is_some_and(|(count, _)| *count > 0)
 }
 
 pub(crate) fn materialize_antigravity_auth(
