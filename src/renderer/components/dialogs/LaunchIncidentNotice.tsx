@@ -1,11 +1,4 @@
-/**
- * After a freeze or a crash loop (main-thread hang marker, or safe mode after launches that kept failing), the first
- * window offers to report it: one toast with "Report…", which opens the feedback dialog with the record as its
- * captured error. Main leaves the incident in prefs (`LAUNCH_INCIDENT_PREF`) at launch; the window that reads it
- * clears it, so it is offered once. Never on a paired phone's page (the incident is the host's), and not while
- * machine setup or first-run setup holds the window. Renders nothing.
- * Orca: renderer/src/components/crash-report/CrashReportDialog.tsx:63 (one startup prompt, then dismissed).
- */
+/** Offers to report a prior-launch freeze or crash loop once via a toast. */
 
 import { useEffect, useRef } from "react";
 import { LAUNCH_INCIDENT_PREF, parseLaunchIncident } from "../../../shared/launch-incident";
@@ -16,7 +9,6 @@ import { useUiStore } from "../../stores/ui";
 import { webRuntime } from "../../web/runtime";
 import { useFirstRunActive } from "../onboarding/FirstRunSlot";
 
-/** Long enough to read and reach for the button after a launch. */
 const NOTICE_MS = 30_000;
 
 export function LaunchIncidentNotice() {
@@ -42,9 +34,7 @@ export function LaunchIncidentNotice() {
 					run: () => useUiStore.getState().openFeedback({ title, error: incident.detail }),
 				},
 			});
-		})().catch(() => {
-			// A failed read offers nothing; the record stays in gui-runtime.jsonl and the diagnostics.
-		});
+		})().catch(() => {});
 	}, [firstRunActive, takeover, t]);
 
 	return null;

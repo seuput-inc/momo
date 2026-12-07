@@ -1,66 +1,20 @@
 /** The connector access requests of one chat, above its composer (`SessionQuestionsCard`): one card, paged. */
 import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp, ExternalLink, Inbox, ShieldQuestion } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo } from "react";
 import { createPortal } from "react-dom";
 import { useQuestionInbox } from "../../hooks/use-question-inbox";
 import { useT } from "../../lib/i18n";
 import { openExternal } from "../../lib/open-external";
 import { selectInlineQuestion, useInlineQuestionsUi } from "../../stores/inline-questions";
-import { toast, toastError } from "../../stores/toast";
+import { toast } from "../../stores/toast";
 import { useUiStore } from "../../stores/ui";
 import { Badge, Button, IconButton, StatusDot, Tabs } from "../common";
+import { useBusyAction } from "./picker-shell";
 import { PromptCard } from "./prompt/PromptCard";
 import type { SessionInlineQuestionRow } from "./SessionQuestionsCard";
 
-type AccessRow = SessionInlineQuestionRow;
-
-function InlineQuestionTabs({
-	rows,
-	activeKey,
-	onSelect,
-}: {
-	rows: readonly SessionInlineQuestionRow[];
-	activeKey: string;
-	onSelect: (key: string) => void;
-}) {
-	const t = useT();
-	const tabs = useMemo(
-		() =>
-			rows.map(row => {
-				const label = row.title || t("workBoard.question");
-				return {
-					id: row.key,
-					label,
-					tooltip: label,
-					attrs: { "data-inline-question-tab": row.key },
-				};
-			}),
-		[rows, t],
-	);
-	if (rows.length <= 1) return null;
-	return (
-		<div className="mb-2.5" data-inline-question-tabs>
-			<Tabs
-				activeId={activeKey}
-				ariaLabel={t("inbox.inline.tabsLabel")}
-				compact
-				onChange={id => onSelect(id)}
-				tabs={tabs}
-				variant="segmented"
-			/>
-		</div>
-	);
-}
-
-function InlineAccessQuestion({
-	row,
-	rows,
-	activeIndex,
-	totalInboxCount,
-	onSelect,
-	onCollapse,
-}: {
-	row: AccessRow;
+function InlineAccessQuestion(p: {
+	row: SessionInlineQuestionRow;
 	rows: readonly SessionInlineQuestionRow[];
 	activeIndex: number;
 	totalInboxCount: number;
@@ -68,71 +22,33 @@ function InlineAccessQuestion({
 	onCollapse: () => void;
 }) {
 	const t = useT();
-	const [busy, setBusy] = useState(false);
+	const { busy, run } = useBusyAction();
+	const { row, rows, activeIndex } = p;
 	const service = t(`bots.connectors.service.${row.service}`);
-	const otherChatsCount = Math.max(0, totalInboxCount - rows.length);
-
-	const answer = (allow: boolean) => {
-		setBusy(true);
-		void window.omp.schedules
-			.command({ action: "answerAsker", id: row.scheduleId, person: row.person.person, allow })
-			.then(
-				() => {
-					setBusy(false);
-					if (allow)
-						toast({ variant: "success", message: t("bots.needs.accessAllowed", { name: row.person.name }) });
-				},
-				(error: unknown) => {
-					setBusy(false);
-					toastError({ title: t("bots.needs.accessFailed"), error });
-				},
-			);
-	};
-
-	const headerAside = (
-		<div className="flex shrink-0 items-center gap-1">
-			<Badge size="xs" variant="muted">
-				{row.asker}
-			</Badge>
-			{rows.length > 1 && (
-				<span
-					className="inline-flex items-center gap-0.5 text-sc-xs tabular-nums text-(--sc-text-muted)"
-					data-inline-question-pager
-				>
-					<IconButton
-						data-inline-question-prev
-						disabled={activeIndex <= 0}
-						icon={<ChevronLeft />}
-						label={t("inbox.inline.previous")}
-						onClick={() => {
-							const prev = rows[activeIndex - 1];
-							if (prev) onSelect(prev.key);
-						}}
-						size="sm"
-					/>
-					<span className="px-0.5">{t("inbox.inline.count", { index: activeIndex + 1, total: rows.length })}</span>
-					<IconButton
-						data-inline-question-next
-						disabled={activeIndex >= rows.length - 1}
-						icon={<ChevronRight />}
-						label={t("inbox.inline.next")}
-						onClick={() => {
-							const next = rows[activeIndex + 1];
-							if (next) onSelect(next.key);
-						}}
-						size="sm"
-					/>
-				</span>
-			)}
-			<IconButton
-				data-inline-question-collapse
-				icon={<ChevronDown />}
-				label={t("inbox.inline.collapse")}
-				onClick={onCollapse}
-				size="sm"
-			/>
-		</div>
+	const otherChatsCount = Math.max(0, p.totalInboxCount - rows.length);
+	const tabs = useMemo(
+		() =>
+			rows.map(item => {
+				const label = item.title || t("workBoard.question");
+				return { id: item.key, label, tooltip: label, attrs: { "data-inline-question-tab": item.key } };
+			}),
+		[rows, t],
 	);
+
+	const answer = (allow: boolean) =>
+		void run(t("bots.needs.accessFailed"), async () => {
+			await window.omp.schedules.command({
+				action: "answerAsker",
+				id: row.scheduleId,
+				person: row.person.person,
+				allow,
+			});
+			if (allow) toast({ variant: "success", message: t("bots.needs.accessAllowed", { name: row.person.name }) });
+		});
+	const stepTo = (offset: number) => {
+		const target = rows[activeIndex + offset];
+		if (target) p.onSelect(target.key);
+	};
 
 	return (
 		<PromptCard
@@ -148,7 +64,7 @@ function InlineAccessQuestion({
 							size="sm"
 							variant="ghost"
 						>
-							{t("inbox.inline.openInbox", { count: totalInboxCount })}
+							{t("inbox.inline.openInbox", { count: p.totalInboxCount })}
 						</Button>
 					)}
 					{row.person.link && (
@@ -180,15 +96,65 @@ function InlineAccessQuestion({
 					</Button>
 				</div>
 			}
-			headerAside={headerAside}
+			headerAside={
+				<div className="flex shrink-0 items-center gap-1">
+					<Badge size="xs" variant="muted">
+						{row.asker}
+					</Badge>
+					{rows.length > 1 && (
+						<span
+							className="inline-flex items-center gap-0.5 text-sc-xs tabular-nums text-(--sc-text-muted)"
+							data-inline-question-pager
+						>
+							<IconButton
+								data-inline-question-prev
+								disabled={activeIndex <= 0}
+								icon={<ChevronLeft />}
+								label={t("inbox.inline.previous")}
+								onClick={() => stepTo(-1)}
+								size="sm"
+							/>
+							<span className="px-0.5">
+								{t("inbox.inline.count", { index: activeIndex + 1, total: rows.length })}
+							</span>
+							<IconButton
+								data-inline-question-next
+								disabled={activeIndex >= rows.length - 1}
+								icon={<ChevronRight />}
+								label={t("inbox.inline.next")}
+								onClick={() => stepTo(1)}
+								size="sm"
+							/>
+						</span>
+					)}
+					<IconButton
+						data-inline-question-collapse
+						icon={<ChevronDown />}
+						label={t("inbox.inline.collapse")}
+						onClick={p.onCollapse}
+						size="sm"
+					/>
+				</div>
+			}
 			icon={ShieldQuestion}
 			iconClassName="text-(--sc-attention)"
 			label={row.title}
-			onCancel={onCollapse}
+			onCancel={p.onCollapse}
 			regionLabel={t("inbox.inline.region", { title: row.title })}
 			sessionQuestion={row.key}
 		>
-			<InlineQuestionTabs activeKey={row.key} onSelect={onSelect} rows={rows} />
+			{rows.length > 1 && (
+				<div className="mb-2.5" data-inline-question-tabs>
+					<Tabs
+						activeId={row.key}
+						ariaLabel={t("inbox.inline.tabsLabel")}
+						compact
+						onChange={p.onSelect}
+						tabs={tabs}
+						variant="segmented"
+					/>
+				</div>
+			)}
 			{row.detail && <p className="whitespace-pre-wrap text-sc-sm text-(--sc-text-secondary)">{row.detail}</p>}
 		</PromptCard>
 	);
@@ -265,15 +231,12 @@ export function SessionQuestionsCardBody({
 		);
 	}
 
-	const onSelect = (key: string) => selectInlineQuestion(tabId, key);
-	const onCollapse = () => setCollapsed(true);
-
 	return (
 		<InlineAccessQuestion
 			activeIndex={activeIndex}
 			key={active.key}
-			onCollapse={onCollapse}
-			onSelect={onSelect}
+			onCollapse={() => setCollapsed(true)}
+			onSelect={key => selectInlineQuestion(tabId, key)}
 			row={active}
 			rows={rows}
 			totalInboxCount={totalInboxCount}
