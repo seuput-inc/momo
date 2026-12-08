@@ -1,24 +1,22 @@
 /**
- * The side panel's Home for a bot chat (#47, the 5.2 work surface, sheet A1; host-authoritative #140):
- * the bot's operations, in body type and two-line rows, under five sections parted by one hairline each
+ * The side panel's Home for a bot chat (#47, the 5.2 work surface, sheet A1; host-authoritative #140; unified #158):
+ * the bot's operations, in body type and two-line rows, under four sections parted by one hairline each
  * (`PanelSection`), with one white button on the screen at most (the first quick reply of the first question):
  *
  * - Needs you (N): its items waiting on the owner's answer, the question in full, the item under it, its quick replies
  *   and Reply yourself (the item opened in place, Orca's `BotItemPane`); left out while nothing waits. The question's
  *   line opens the item too. An answer goes through the core's `items` command (`sendComment`).
- * - Workers (N): the host-authoritative worker list (`botHome` / `bot.workers`), identical on local and paired peers;
- *   each row shows the item-resolved title, state and branch, with Open (↗), Stop (■) routed through `stopWorker`,
- *   and Merge for finished workers with a branch.
- * - Items: open items (in progress first, then waiting/planned), followed by the three latest done items and a
- *   foldable scrollable list of earlier done items (#76). In-progress items render in two lines (#79) from the single
- *   host-authoritative live snapshot (`useBotHome`: tool/detail, plan progress or model, elapsed clock), with no
- *   local-only tab/review store scraping.
+ * - Items (`할일목록` in Korean): open items (in progress first, then waiting/planned), any active unlinked worker
+ *   sessions that are not tied to an item (linked workers live solely inside their item row and are never duplicated),
+ *   followed by the three latest done items and a foldable scrollable list of earlier done items (#76). In-progress
+ *   items render in two lines (#79) from the single host-authoritative live snapshot (`useBotHome`: tool/detail, plan
+ *   progress or model, elapsed clock) with integrated Open (↗), Stop (■) and Merge actions.
  * - Routines (N): host-authoritative routines (`botHome.routines`, falling back to `useSchedulesOf` on legacy hosts),
  *   with Schedules ↗ when local.
  * - Identity: SOUL.md and MEMORY.md, opened in the bot's Settings.
  *
  * In the phone's work sheet (`sheet`, sheet C2) Items, Routines and Identity are one 44 px line each (its name, its
- * summary, a chevron) that opens its rows in place, so Needs you and Workers stay in the first screen.
+ * summary, a chevron) that opens its rows in place, so Needs you stays in the first screen.
  *
  * An item opened from any of them (a row, the chat's item chip, the question inbox's Open in chat) takes the list's
  * place (`ItemInspector`, Back returns).
@@ -60,7 +58,7 @@ import { oneLine } from "../layout/work-board/opened-children";
 import { useModelLabel } from "../settings/ModelLabel";
 import { compactModelText, modelRefOf } from "../settings/providers/provider-marks";
 import { automationName, botAutomations, useSchedulesOf } from "./bot-automations";
-import { useBusy, useShowMore } from "./bot-kit";
+import { useBusy } from "./bot-kit";
 import { botPageKey, openBotFile } from "./bot-page";
 import { canOpenWorker, openBotWorker, stopBotWorker, workerDisplayTitle } from "./bot-workers";
 import { ItemInspector } from "./items/ItemInspector";
@@ -387,7 +385,10 @@ function WorkerRow({
 	const compactModel = model.id ? compactModelText(label) : null;
 	const merge = useWorkerMerge(worker, title);
 	return (
-		<li className="flex min-h-11 min-w-0 items-center gap-1" data-bot-worker={worker.state}>
+		<li
+			className="flex min-h-11 min-w-0 items-center gap-1 rounded-(--sc-radius-sm) px-2 py-1 hover:bg-(--sc-hover)"
+			data-bot-worker={worker.state}
+		>
 			<span className="mr-1.5 flex w-3.5 shrink-0 justify-center text-sc-sm">
 				{working ? (
 					<WorkingArc state="turn" />
@@ -417,23 +418,88 @@ function WorkerRow({
 	);
 }
 
+function itemSessionRefs(item: ListedItem): readonly string[] {
+	return "events" in item
+		? item.links.filter(link => link.kind === "session").map(link => link.ref)
+		: item.sessionLinks;
+}
+
+function workerMatchesItem(worker: BotWorker, item: ListedItem): boolean {
+	if (worker.itemId === item.id) return true;
+	const refs = itemSessionRefs(item);
+	return (
+		refs.length > 0 && (refs.includes(worker.session) || (worker.tabId !== undefined && refs.includes(worker.tabId)))
+	);
+}
+
 /** The worker a bot item's link names: matching host-resolved `itemId`, session ref, or host tab id. */
 function itemWorker(item: ListedItem, workers: readonly BotWorker[]): BotWorker | undefined {
-	const refs =
-		"events" in item ? item.links.filter(link => link.kind === "session").map(link => link.ref) : item.sessionLinks;
-	const linked = workers.filter(
-		worker =>
-			worker.state !== "closed" &&
-			(worker.itemId === item.id ||
-				(refs.length > 0 &&
-					(refs.includes(worker.session) || (worker.tabId !== undefined && refs.includes(worker.tabId))))),
-	);
+	const linked = workers.filter(worker => worker.state !== "closed" && workerMatchesItem(worker, item));
 	return linked.findLast(worker => worker.state === "working") ?? linked.at(-1);
 }
 
-/** What a call works on, after its tool: "Bash · cargo test". */
-const callLine = (line: Pick<ItemLiveLine, "tool" | "detail"> | undefined) =>
-	line?.tool ? oneLine(line.detail ? `${line.tool} · ${line.detail}` : line.tool) : null;
+const GENERIC_PATH_ROOTS = new Set(["users", "home", "tmp", "var", "private", "opt", "etc"]);
+
+function shortenPathToken(token: string): string | null {
+	if (token.includes("://")) return null;
+	const match = /^([("'[`<]*)(.*?)([)"'\]`>,;]*)$/.exec(token);
+	if (!match) return null;
+	const [, lead, core, trail] = match;
+	const hasTraversal = core.startsWith("../") || core.startsWith("..\\");
+	const hasHome = core.startsWith("~/") || core.startsWith("~\\");
+	const hasDrive = /^[A-Za-z]:[/\\]/.test(core);
+	const hasAbs = core.startsWith("/") && core.indexOf("/", 1) !== -1;
+	const rawParts = core.split(/[/\\]+/).filter(Boolean);
+	if (!hasTraversal && !hasHome && !hasDrive && !hasAbs && rawParts.length < 4) return null;
+	const parts = rawParts.filter(part => part !== "." && part !== "..");
+	if (parts.length === 0) return null;
+	if (/^[A-Za-z]:$/.test(parts[0] ?? "")) parts.shift();
+	if (parts.length > 2 && (parts[0]?.toLowerCase() === "users" || parts[0]?.toLowerCase() === "home")) {
+		parts.splice(0, 2);
+	}
+	if (parts.length === 0) return null;
+	const leaf = parts[parts.length - 1];
+	const parent = parts.length >= 2 ? parts[parts.length - 2] : undefined;
+	const short = parent && !GENERIC_PATH_ROOTS.has(parent.toLowerCase()) ? `${parent}/${leaf}` : leaf;
+	return `${lead}${short}${trail}`;
+}
+
+function shortenPathsInText(text: string): string {
+	const tokens = text.split(/\s+/);
+	let changed = false;
+	const out = tokens.map(token => {
+		const shortened = shortenPathToken(token);
+		if (shortened !== null) {
+			changed = true;
+			return shortened;
+		}
+		return token;
+	});
+	return changed ? out.join(" ") : text;
+}
+
+/** What a call works on, after its tool: "Bash · cargo test", shortening embedded `../` or absolute paths (#158). */
+function callLine(line: Pick<ItemLiveLine, "tool" | "detail"> | undefined): string | null {
+	if (!line?.tool) return null;
+	let tool = line.tool.trim();
+	let detail = line.detail?.trim() || undefined;
+	const spaceAt = tool.search(/\s+/);
+	if (spaceAt !== -1) {
+		const head = tool.slice(0, spaceAt);
+		const tail = tool.slice(spaceAt).trim();
+		const shortenedTail = shortenPathToken(tail);
+		if (shortenedTail !== null) {
+			tool = head;
+			detail ??= shortenedTail;
+		} else {
+			tool = shortenPathsInText(tool);
+		}
+	} else {
+		tool = shortenPathToken(tool) ?? tool;
+	}
+	const cleanDetail = detail ? shortenPathsInText(detail) : undefined;
+	return oneLine(cleanDetail ? `${tool} · ${cleanDetail}` : tool);
+}
 
 /** A running clock from `since` ("3m 14s"), on the one tick every live clock shares. */
 function Elapsed({ since }: { since: number }) {
@@ -540,7 +606,11 @@ function WorkingItemRow({
 							)}
 							{quick && worker && (
 								<span
-									className="pointer-events-none relative z-(--sc-z-raised) -mr-1.5 flex items-center gap-0.5 opacity-0 transition-opacity duration-(--sc-duration-fast) [grid-area:1/1] group-hover/row:pointer-events-auto group-hover/row:opacity-100 group-has-[:focus-visible]/row:pointer-events-auto group-has-[:focus-visible]/row:opacity-100"
+									className={cx(
+										"relative z-(--sc-z-raised) -mr-1.5 flex items-center gap-0.5 [grid-area:1/1]",
+										since !== undefined &&
+											"pointer-events-none opacity-0 transition-opacity duration-(--sc-duration-fast) group-hover/row:pointer-events-auto group-hover/row:opacity-100 group-has-[:focus-visible]/row:pointer-events-auto group-has-[:focus-visible]/row:opacity-100",
+									)}
 									data-inspector-item-actions
 								>
 									<WorkerActions bot={bot} online={online} worker={worker} />
@@ -566,43 +636,6 @@ function WorkingItemRow({
 				</span>
 			</span>
 		</li>
-	);
-}
-
-function Workers({ bot, allWorkers, online }: { bot: Bot; allWorkers: readonly BotWorker[]; online: boolean }) {
-	const t = useT();
-	const workers = useMemo(() => {
-		const active = [...allWorkers].reverse().filter(worker => worker.state !== "closed");
-		const rank = (worker: BotWorker) => (worker.state === "working" ? 0 : worker.state === "idle" ? 1 : 2);
-		return active.sort((a, b) => rank(a) - rank(b));
-	}, [allWorkers]);
-	// Fallback lookup only for workers that didn't already carry host-resolved item metadata (legacy hosts/tests).
-	const unresolved = useMemo(() => workers.filter(w => w.itemNumber === undefined), [workers]);
-	const itemTitle = useWorkerItemTitles(bot, unresolved);
-	const { shown, more } = useShowMore(workers, 5, "-ml-2");
-	if (workers.length === 0) return null;
-	const running = workers.filter(worker => worker.state === "working").length;
-	const done = workers.filter(worker => worker.state === "idle").length;
-	return (
-		<PanelSection
-			end={t("bots.inspector.workersSummary", { running, done })}
-			figure={workers.length}
-			label={t("bots.workers.title")}
-			name="workers"
-		>
-			<ul className="flex flex-col" data-bot-workers>
-				{shown.map(worker => (
-					<WorkerRow
-						bot={bot}
-						itemTitle={itemTitle(worker)}
-						key={worker.session}
-						online={online}
-						worker={worker}
-					/>
-				))}
-			</ul>
-			{more}
-		</PanelSection>
 	);
 }
 
@@ -774,6 +807,21 @@ export function BotInspectorHome({
 	const refreshKey = `${epoch ?? ""}:${itemRev}:${(bot.workers ?? []).map(w => `${w.session}:${w.state}`).join(",")}`;
 	const home = useBotHome(bot, { online, active: !opened, hasRunningWork, refreshKey });
 
+	// Active workers not linked to any known item render inside the unified Items section so nothing is lost
+	// while linked workers live solely inside their item row (never duplicated, #158).
+	const unlinkedWorkers = useMemo(() => {
+		const active = [...home.workers].reverse().filter(worker => worker.state !== "closed");
+		const knownItems = [...items, ...done.rows];
+		const unlinked = active.filter(worker => !knownItems.some(item => workerMatchesItem(worker, item)));
+		const rank = (worker: BotWorker) => (worker.state === "working" ? 0 : worker.state === "idle" ? 1 : 2);
+		return unlinked.sort((a, b) => rank(a) - rank(b));
+	}, [done.rows, home.workers, items]);
+	const unresolvedUnlinked = useMemo(
+		() => unlinkedWorkers.filter(worker => worker.itemNumber === undefined),
+		[unlinkedWorkers],
+	);
+	const unlinkedTitle = useWorkerItemTitles(bot, unresolvedUnlinked);
+
 	const recentDone = done.rows.slice(0, RECENT_DONE);
 	const earlierDone = done.rows.slice(RECENT_DONE);
 	const order = [...needs, ...rest, ...recentDone, ...(earlier ? earlierDone : [])].map(item =>
@@ -800,7 +848,12 @@ export function BotInspectorHome({
 	const itemRow = (item: ListedItem) => {
 		const closed = item.status === "done";
 		const openHere = () => openItem(owner, itemPlace(bot.id, bot.device, item.id));
-		if (item.status === "working")
+		const linkedWorker = closed ? undefined : itemWorker(item, home.workers);
+		if (
+			item.status === "working" ||
+			linkedWorker?.state === "working" ||
+			(linkedWorker?.state === "idle" && Boolean(linkedWorker.branch))
+		)
 			return (
 				<WorkingItemRow
 					actions={!sheet}
@@ -810,7 +863,7 @@ export function BotInspectorHome({
 					line={home.liveByItem.get(item.id)}
 					onOpen={openHere}
 					online={online}
-					worker={itemWorker(item, home.workers)}
+					worker={linkedWorker}
 				/>
 			);
 		return (
@@ -836,13 +889,22 @@ export function BotInspectorHome({
 			</li>
 		);
 	};
-	const hasRows = rest.length > 0 || recentDone.length > 0;
-	// In progress, then waiting, all of them; under them the three latest done, the earlier ones behind one line.
+	const hasRows = rest.length > 0 || unlinkedWorkers.length > 0 || recentDone.length > 0;
+	// In progress, then waiting, plus any active unlinked workers; under them the three latest done, earlier behind one line.
 	const itemRows = hasRows ? (
 		<>
-			{rest.length > 0 && (
+			{(rest.length > 0 || unlinkedWorkers.length > 0) && (
 				<ul className="-mx-2 flex flex-col" data-inspector-items>
 					{rest.map(itemRow)}
+					{unlinkedWorkers.map(worker => (
+						<WorkerRow
+							bot={bot}
+							itemTitle={unlinkedTitle(worker)}
+							key={worker.session}
+							online={online}
+							worker={worker}
+						/>
+					))}
 				</ul>
 			)}
 			{recentDone.length > 0 && (
@@ -895,7 +957,6 @@ export function BotInspectorHome({
 					</ul>
 				</PanelSection>
 			)}
-			<Workers allWorkers={home.workers} bot={bot} online={online} />
 			{sheetWork}
 			<HomeSection
 				icon={<ListTodo aria-hidden />}
@@ -904,7 +965,7 @@ export function BotInspectorHome({
 				sheet={sheet && hasRows}
 				summary={
 					<span data-inspector-done>
-						{rest.length} · {t("bots.inspector.itemsDone")} {doneCount}
+						{rest.length + unlinkedWorkers.length} · {t("bots.inspector.itemsDone")} {doneCount}
 					</span>
 				}
 			>
