@@ -1,6 +1,6 @@
 /**
  * What Momo does for memory's quality once the server is up, with ai-memory's own write paths and nothing else. The
- * work is the core's (`native/momo/crates/core/src/upkeep/engine.rs`):
+ * work is the core's (`native/momo/crates/services/src/upkeep/engine.rs`):
  *
  * 1. **Repair, once per launch**: ambiguous names renamed, session pages filed under protocol text get their task's
  *    name, and the handoffs a child session left are discarded. Idempotent, so a launch with nothing to repair does two reads.

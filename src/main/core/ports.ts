@@ -1,5 +1,5 @@
 /**
- * Main's side of a port (`crates/core/src/ports.rs`): how a subsystem that moved into momo-core reaches what main
+ * Main's side of a port (`crates/base/src/ports.rs`): how a subsystem that moved into momo-core reaches what main
  * still owns. The core asks with the event `port` and main answers with `ports.answer`; main's state, what the
  * TypeScript read synchronously, is a snapshot main pushes the moment it observes a change (`push()`) and also hands
  * with every answer, so a step in the core that resumes after an ask reads main as it was when main answered.

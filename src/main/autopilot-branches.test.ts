@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { coreGit } from "./local/git/exec";
 import { gitSync, initRepo } from "./local/git/test-repos";
 
-// The branch reads are the core's (`crates/core/src/autopilot/branches.rs`: `autopilot.branchEntries`,
+// The branch reads are the core's (`crates/autopilot/src/autopilot/branches.rs`: `autopilot.branchEntries`,
 // `autopilot.branchInfo`); the rules over them (what a run may take, the picker's order) are pinned there against the
 // tables captured from the TypeScript they replaced.
 interface Entry {

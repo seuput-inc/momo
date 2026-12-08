@@ -55,7 +55,7 @@ export function createGithubAuthService(
 }
 
 export function registerGithubAuthIpc(service: GithubAuthService): void {
-	// `github-auth:*` channels route directly from tauri-shell to momo-core (`crates/core/src/gh/auth.rs`).
+	// `github-auth:*` channels route directly from tauri-shell to momo-core (`crates/base/src/gh/auth.rs`).
 	const port = new CorePort({
 		refresh: ({ force }: { force?: boolean }) => service.refresh(force === true),
 		startLogin: ({ scopes }: { scopes?: string | null }) =>

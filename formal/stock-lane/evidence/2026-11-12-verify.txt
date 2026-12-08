@@ -35,7 +35,7 @@ covered  AStartAskedBeforeAStopStartsNothing (by a-start-asked-before-a-stop-sta
 11 of 11 mutations detected
 ok    stock-lane: mutations
 ok    stock-lane: @code tags resolve
-      changed since sync: native/momo/crates/core/src/stock/mod.rs
+      changed since sync: native/momo/crates/services/src/stock/mod.rs
 DRIFT  stock-lane: drift - DRIFT: 1 covered item(s) changed since c609c6c45e; check the model still describes them, then re-stamp
 
 DRIFT  stock-lane: 3 of 4 ok, 1 drift

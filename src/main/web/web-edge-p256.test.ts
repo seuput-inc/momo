@@ -5,7 +5,7 @@
  * TypeScript server used before the core served the page, accepts them and refuses a tampered nonce, a tampered
  * signature, another key, a DER signature and a wrong length.
  *
- * The signatures are also kept in `native/momo/crates/core/src/web/testdata/browser-p256.json`, which the core's Rust
+ * The signatures are also kept in `native/momo/crates/remote/src/web/testdata/browser-p256.json`, which the core's Rust
  * verifier (`web/proof_browsers.rs`) accepts and refuses alike; `MOMO_WEB_P256=write` makes the file anew from the
  * installed browsers. A browser that is not installed (`bunx playwright install chromium webkit`) skips its cases.
  * This runs in the node project because the e2e project's global setup needs the built app, which a WebCrypto check does not.
@@ -18,7 +18,7 @@ import { type Browser, chromium, webkit } from "playwright-core";
 import { afterAll, describe, expect, it } from "vitest";
 
 const HERE = dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1"));
-const FIXTURE = join(resolve(HERE, "../../../native/momo/crates/core/src/web/testdata"), "browser-p256.json");
+const FIXTURE = join(resolve(HERE, "../../../native/momo/crates/remote/src/web/testdata"), "browser-p256.json");
 const WRITE = process.env.MOMO_WEB_P256 === "write";
 const NONCES = 16;
 // Playwright lists the browsers it started in a registry folder under the real home; the home-write guard

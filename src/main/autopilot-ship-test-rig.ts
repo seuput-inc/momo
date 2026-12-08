@@ -16,7 +16,7 @@ import { gitSync, initRepoWithRemote } from "./local/git/test-repos";
 import { prepareWorktree } from "./local/git/worktree-seed";
 
 /**
- * The ShipRunner and the land check are the core's (`crates/core/src/autopilot/{ship,land_check}.rs`); these are their
+ * The ShipRunner and the land check are the core's (`crates/autopilot/src/autopilot/{ship,land_check}.rs`); these are their
  * typed clients for the parity suites, over the stateless wire the core serves for them (`autopilot.ship.*`,
  * `autopilot.landCheck`). A ship queue lives in the core, so each call that read a queue's state synchronously is a call.
  */

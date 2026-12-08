@@ -14,6 +14,7 @@
 //! GitHub's JSON: a field is whatever came, `??`, `||` and `${…}` as JavaScript spells them, `null` read through as a
 //! `TypeError` in V8's words.
 
+pub(crate) use crate::aimemory::value::encode_uri_component;
 use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
@@ -1078,19 +1079,6 @@ fn entries(value: &Value) -> Vec<(String, &Value)> {
 fn utf16_prefix(text: &str, units: usize) -> String {
     let head: Vec<u16> = text.encode_utf16().take(units).collect();
     String::from_utf16_lossy(&head)
-}
-
-/// `encodeURIComponent`.
-pub(crate) fn encode_uri_component(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for byte in text.bytes() {
-        if byte.is_ascii_alphanumeric() || b"-_.!~*'()".contains(&byte) {
-            out.push(byte as char);
-        } else {
-            out.push_str(&format!("%{byte:02X}"));
-        }
-    }
-    out
 }
 
 /// GitHub's conclusions of a finished Actions run a wait may want (`GITHUB_RUN_CONCLUSIONS` in

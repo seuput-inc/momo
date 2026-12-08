@@ -4,7 +4,7 @@
  * plans in the omp process and removes after the session's teardown
  * (`InteractiveMode.shutdown`, interactive-mode.ts 6817-6826); a GUI tab's omp
  * is already gone by then, so main runs these steps itself. The gits and their
- * rules run in the core process (`native/momo/crates/core/src/git/worktree.rs`);
+ * rules run in the core process (`native/momo/crates/base/src/git/worktree.rs`);
  * main keeps the repository lock and passes the owner's policy with the snapshot request.
  *
  * Removal also passes the core's guard on real paths: only a

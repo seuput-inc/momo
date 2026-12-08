@@ -3,7 +3,7 @@
  * (`status --json`: this machine's addresses, the other nodes) and who an address belongs to (`whois`). Works
  * whether or not Mobile web is on; never changes Tailscale. The caches (a status for 3 s, a successful whois for a
  * minute, one read shared by callers that ask together), the address test and the CLI runs are the core process's
- * (`native/momo/crates/core/src/remote/tailnet.rs`); this file is its typed client. What stays here is the one
+ * (`native/momo/crates/remote/src/remote/tailnet.rs`); this file is its typed client. What stays here is the one
  * thing only main knows: where the Tailscale CLI is. The core asks (`remote.ask` `locate`) the first time it needs
  * it, and again while it finds none; main answers how to run it, as `cli.ts` hands it over with every request.
  */

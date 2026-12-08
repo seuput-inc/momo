@@ -28,7 +28,7 @@ export function registerSshToolsIpc(): void {
 	});
 	shared = tools;
 	// `ssh-tools:command`, `ssh-tools:agent` and `ssh-tools:prompts` route directly from tauri-shell to momo-core
-	// (`crates/core/src/ssh/mod.rs`).
+	// (`crates/services/src/ssh/mod.rs`).
 	const port = new CorePort({
 		command: ({ request, hasRequest }: { request?: unknown; hasRequest?: boolean }) =>
 			tools.command(hasRequest ? request : undefined),

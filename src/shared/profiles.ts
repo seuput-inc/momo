@@ -2,7 +2,7 @@
  * Local profiles: separate data spaces on this computer, each owning its own projects (and with them those projects'
  * sessions, worktrees and keyed sidebar entries). Not the display profile (`userProfile`: how the agent addresses the
  * person), which stays one per computer. The core owns the files, the rules and the staged project transfer
- * (`native/momo/crates/core/src/profiles`); this is the page's contract with it.
+ * (`native/momo/crates/base/src/profiles`); this is the page's contract with it.
  *
  * `PROFILES_COMMAND` is served by the core for this computer's own windows only: a paired page is refused by its
  * policy (`boundary`) and again by the core. `PROFILES_CHANGED` tells every window after a change, so none keeps

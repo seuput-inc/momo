@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ServeSecretStore } from "./serve-secret";
 
-// The secret is made and kept by the core (crates/core/src/web/store.rs `serve_secret`): these cases run against the
+// The secret is made and kept by the core (crates/remote/src/web/store.rs `serve_secret`): these cases run against the
 // real process, so the first read is a request (`ready()`), then `get()` is synchronous.
 let dir: string;
 beforeEach(() => {

@@ -1,5 +1,5 @@
 /**
- * The link the core runs (`crates/core/src/remote/link.rs`) against the link every released TypeScript build runs
+ * The link the core runs (`crates/remote/src/remote/link.rs`) against the link every released TypeScript build runs
  * (`test-legacy-peer.ts`), over a real loopback socket, both ways: a computer on an older release talks to this one's
  * core. The core's end is `remote.testLink` (keys the test chose, no handshake); main holds it as `Link`.
  */

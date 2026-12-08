@@ -122,7 +122,7 @@ export async function cancelTake(command: Parameters<LocalHandler>[0]): Promise<
 	return transcriptionTargets()?.cancel(id) ?? { cancelled: false };
 }
 
-/** A conversation link's hover card: the core reads the page (crates/core/src/web_peek.rs) on this tab's computer. */
+/** A conversation link's hover card: the core reads the page (crates/base/src/web_peek.rs) on this tab's computer. */
 export async function webPeek(command: Parameters<LocalHandler>[0]): Promise<RpcWebPeek | null> {
 	return (await core().call<RpcWebPeek | null>("webPeek.get", { url: String(command.url) }, { timeoutMs: 10_000 }))
 		.result;

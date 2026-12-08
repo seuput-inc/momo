@@ -1,7 +1,7 @@
 /**
  * `worktree_create` / `worktree_remove` (port of fork rpc-worktree.ts). The gits and their rules (base and branch
  * checks, `worktree add` and its branch rollback, the checks before a removal, the removal) run in the core process
- * (`native/momo/crates/core/src/git/worktree.rs`). A worktree goes to `~/momo/workspaces/<repo>/<name>`
+ * (`native/momo/crates/base/src/git/worktree.rs`). A worktree goes to `~/momo/workspaces/<repo>/<name>`
  * (`momoWorkspacesRoot`; the core picks `<repo>`, or `<repo>-<hash7>` when another repository holds that name), so
  * no omp is asked and a tab on any backend makes one; main holds the repository lock while the core selects a free
  * name and creates the checkout. Collisions suffix `-2..-100` on the folder and on generated branch names. Removal

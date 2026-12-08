@@ -2,7 +2,7 @@
  * Agents › GitHub (C94–C99) over the user's `gh` CLI: issues, Actions,
  * releases, notifications and repositories, plus a GitHub Enterprise host and
  * another repository than the tab's checkout. Contract: `src/shared/github.ts`.
- * The operations run in the core process (`native/momo/crates/core/src/gh/center.rs`,
+ * The operations run in the core process (`native/momo/crates/base/src/gh/center.rs`,
  * `gh.github`); main keeps the check of what the page sent (`parseGithubRequest`)
  * and spells a clone's destination and its folder with node's `path`.
  * Failures carry gh_missing / gh_unauthenticated / not_a_repo / no_github_remote

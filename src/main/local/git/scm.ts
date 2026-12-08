@@ -2,7 +2,7 @@
  * Source control for the Changes panel: stage, commit, push/pull/fetch,
  * stash, branches and history over the git CLI on the session checkout.
  * Each command's gits run in the core process as one request (`git.*`,
- * native/momo/crates/core/src/git/scm.rs); this file is its typed client.
+ * native/momo/crates/base/src/git/scm.rs); this file is its typed client.
  * What stays here: the checkout root and the repository lock around every
  * mutation, the check of what the page sent (names, shas, an empty
  * message, a reset mode), the removal of the untracked files a discard names
