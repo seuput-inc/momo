@@ -958,8 +958,9 @@ jobs:
     needs: prepare
     if: needs.prepare.outputs.release == 'true' && needs.prepare.outputs.ci_verified != 'true'
     runs-on: ${{ matrix.os }}
-    # Split clippy/unit/integration legs on Linux, Windows and macOS arm64 finish in ~2-7 min; 25 min catches regressions early.
-    timeout-minutes: 25
+    # Split clippy/unit/integration legs mostly finish in ~2-7 min, but the macOS arm64
+    # unit leg took ~24-26 min in the v0.13.0 run; 45 min until that leg is cut back down.
+    timeout-minutes: 45
     permissions:
       contents: read
       actions: read # the failure report reads this run's jobs
