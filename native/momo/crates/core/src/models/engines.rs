@@ -254,7 +254,7 @@ mod tests {
         let serving = tokio::spawn(async move {
             for _ in 0..2 {
                 let (mut socket, _) = listener.accept().await.unwrap();
-                crate::http::tests::read_request(&mut socket).await;
+                crate::http::test_support::read_request(&mut socket).await;
                 let reply = b"HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n6\r\n{\"data\r\n5\r\n\":[]}\r\n0\r\n\r\n";
                 socket.write_all(reply).await.unwrap();
             }

@@ -487,7 +487,7 @@ pub async fn audit_cycle(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::git::run::tests::git;
+    use crate::git::run::test_support::git;
     use serde_json::{Value, json};
 
     fn map(value: &Value) -> BTreeMap<String, String> {

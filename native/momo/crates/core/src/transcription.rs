@@ -320,7 +320,7 @@ mod tests {
         let kept = seen.clone();
         tokio::spawn(async move {
             let (mut socket, _) = listener.accept().await.unwrap();
-            let request = http::tests::read_request(&mut socket).await;
+            let request = http::test_support::read_request(&mut socket).await;
             kept.lock().unwrap().extend_from_slice(&request);
             let answer = format!(
                 "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",

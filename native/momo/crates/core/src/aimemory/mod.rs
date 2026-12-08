@@ -280,7 +280,7 @@ pub(crate) mod tests {
 
     use super::*;
     use crate::fs::disk::make_temp_dir;
-    use crate::http::tests::read_request;
+    use crate::http::test_support::read_request;
 
     /// A table of `captured.json`: what the TypeScript client sent and answered for the same scenarios before it was
     /// deleted (commit `c609c6c4`, `fetch` scripted per scenario).

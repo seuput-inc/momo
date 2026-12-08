@@ -9,7 +9,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream, ReadHal
 use tokio::net::TcpListener;
 
 use super::net::resume_at;
-use crate::http::tests::read_request;
+use crate::http::test_support::read_request;
 use crate::server::Registry;
 
 #[test]
