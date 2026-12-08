@@ -24,6 +24,7 @@ import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { writeFileAtomicSync } from "../src/main/atomic-file";
 import { cargoEnv, cargoPath, rustcPath } from "./cargo";
+import { releaseStripEnv, stripMachO } from "./mac-strip";
 
 export const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 export const NATIVE_DIR = path.join(REPO_ROOT, "native", "momo");
@@ -60,6 +61,7 @@ export function sourceFiles(root = REPO_ROOT): string[] {
 	const files = [
 		"scripts/build-native.ts",
 		"scripts/cargo.ts",
+		"scripts/mac-strip.ts",
 		"scripts/worker-budget.ts",
 		"resources/gui-bridge/wsl/probe-tools.sh",
 		"resources/gui-bridge/modes/a2ui-catalog.json",
@@ -208,7 +210,7 @@ export function buildNative(options: { quiet?: boolean } = {}): string {
 	const started = Date.now();
 	const run = spawnSync(cargo, ["build", "--locked", "--release", "--workspace"], {
 		cwd: NATIVE_DIR,
-		env: { ...cargoEnv(cargo), CARGO_BUILD_DEP_INFO_BASEDIR: NATIVE_DIR },
+		env: { ...cargoEnv(cargo), ...releaseStripEnv(), CARGO_BUILD_DEP_INFO_BASEDIR: NATIVE_DIR },
 		stdio: options.quiet ? ["ignore", "ignore", "pipe"] : "inherit",
 		encoding: "utf8",
 	});
@@ -224,15 +226,16 @@ export function buildNative(options: { quiet?: boolean } = {}): string {
 		const file = binaryFile(name);
 		const built = path.join(NATIVE_DIR, "target", "release", file);
 		if (!fs.existsSync(built)) throw new BuildError(`${built} was not produced.`);
-		const bytes = fs.readFileSync(built);
-		binaries[file] = createHash("sha256").update(bytes).digest("hex");
 		const staged = path.join(target, file);
-		// Same bytes already staged: leave the file alone, so a run in another process keeps executing it.
-		if (fs.existsSync(staged) && sha256(staged) === binaries[file]) continue;
 		const temp = path.join(target, `${file}.tmp-${process.pid}`);
 		try {
-			fs.writeFileSync(temp, bytes, { mode: 0o755 });
+			fs.copyFileSync(built, temp);
 			fs.chmodSync(temp, 0o755);
+			// macOS: cargo links unstripped (releaseStripEnv); Apple's strip runs on this copy, never on cargo's output.
+			stripMachO(temp);
+			binaries[file] = sha256(temp);
+			// Same bytes already staged: leave the file alone, so a run in another process keeps executing it.
+			if (fs.existsSync(staged) && sha256(staged) === binaries[file]) continue;
 			fs.renameSync(temp, staged);
 		} finally {
 			fs.rmSync(temp, { force: true });
