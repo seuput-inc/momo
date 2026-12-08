@@ -202,12 +202,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: node 1/3
-            args: --project=node --shard=1/3
-          - name: node 2/3
-            args: --project=node --shard=2/3
-          - name: node 3/3
-            args: --project=node --shard=3/3
+          - name: node 1/4
+            args: --project=node --shard=1/4
+          - name: node 2/4
+            args: --project=node --shard=2/4
+          - name: node 3/4
+            args: --project=node --shard=3/4
+          - name: node 4/4
+            args: --project=node --shard=4/4
           - name: renderer 1/2
             args: --project=renderer --shard=1/2
           - name: renderer 2/2
@@ -221,14 +223,13 @@ jobs:
       - uses: ./.github/actions/install
         with:
           native: ${{ startsWith(matrix.args, '--project=renderer') && 'false' || 'true' }}
-          native-profile: test
       - uses: ./.github/actions/install-omp
       - run: bunx vitest run ${{ matrix.args }}
       # The work card's verdict over 254 real cards and its generated invariants, by name, even when the run above
       # failed elsewhere: a red here is a card that changed colour or a check that changed its word
       # (src/renderer/components/chat/work/work-verdict-replay.test.tsx; `-u` only after reviewing each moved card).
       - name: Work card verdict over real journals
-        if: ${{ !cancelled() && matrix.name == 'node 1/3' }}
+        if: ${{ !cancelled() && matrix.name == 'node 1/4' }}
         run: bunx vitest run src/renderer/components/chat/work/work-verdict-replay.test.tsx src/renderer/components/chat/work/work-verdict.property.test.ts scripts/work-verdict-corpus.test.ts
       - if: failure()
         run: bash scripts/ci-failure.sh
@@ -279,7 +280,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(format('[{0}{1}]', '{"os":"ubuntu-latest","name":"linux","checks":"all"}', (github.event_name == 'push' || inputs.batch) && ',{"os":"windows-latest","name":"windows clippy","checks":"clippy"},{"os":"windows-latest","name":"windows unit","checks":"unit"},{"os":"windows-latest","name":"windows integration","checks":"integration"}' || '')) }}
+        include: ${{ fromJSON(format('[{0}{1}]', '{"os":"ubuntu-latest","name":"linux clippy","checks":"clippy"},{"os":"ubuntu-latest","name":"linux unit","checks":"unit"},{"os":"ubuntu-latest","name":"linux integration","checks":"integration"}', (github.event_name == 'push' || inputs.batch) && ',{"os":"windows-latest","name":"windows clippy","checks":"clippy"},{"os":"windows-latest","name":"windows unit","checks":"unit"},{"os":"windows-latest","name":"windows integration","checks":"integration"}' || '')) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/native-check
@@ -311,12 +312,11 @@ jobs:
       - name: Put bun's cache on the workspace volume
         shell: bash
         run: echo "BUN_INSTALL_CACHE_DIR=$RUNNER_TEMP/bun-cache" >> "$GITHUB_ENV"
-      # The fast test profile, as win-platform's install below: the shards restore exactly this build.
+      # The unified release profile (`momo-core` at opt-level=0, deps at opt-level="s"): win-platform and release.yml's `win` restore this exact build.
       - uses: ./.github/actions/install
         with:
           electron: "false"
           native: "true"
-          native-profile: test
       - run: bun scripts/check-build-paths.ts
       - if: failure()
         shell: bash
@@ -326,22 +326,21 @@ jobs:
 
   # release.yml's `win` pre-flight half: the tests outside src/renderer on
   # Windows (paths, PATH lookup, cmd.exe shims, spawn, named pipes, file modes),
-  # in three shards as release.yml's `win-platform`.
+  # in five shards as release.yml's `win-platform`.
   # Pushes to main and batch runs: a pull request runs Linux alone.
   win-platform:
-    name: win-platform (${{ matrix.shard }}/3)
+    name: win-platform (${{ matrix.shard }}/5)
     needs: [gate, win-native-bin]
     if: "!cancelled() && needs.win-native-bin.result == 'success' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && !startsWith(github.event.head_commit.message, 'release: v')) || (github.event_name == 'workflow_dispatch' && (inputs.win_platform || inputs.batch)))"
     runs-on: windows-latest
-    # During a runner image rollout a shard can miss the producer cache and spend 17 min building before Vitest.
-    timeout-minutes: 40
+    timeout-minutes: 25
     permissions:
       contents: read
       actions: read # the failure report reads this run's jobs
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
+        shard: [1, 2, 3, 4, 5]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
@@ -352,23 +351,21 @@ jobs:
         shell: bash
         run: echo "BUN_INSTALL_CACHE_DIR=$RUNNER_TEMP/bun-cache" >> "$GITHUB_ENV"
       - uses: ./.github/actions/install
-        with:
-          native-profile: test
       # Vitest starts the files that took longest last time first (its results cache): without it the
       # git-heavy files (disk care, autopilot) could start last and leave one worker alone at the end.
       - name: Restore vitest's file durations
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: node_modules/.vite/vitest
-          key: vitest-results-win-${{ matrix.shard }}-${{ github.run_id }}
-          restore-keys: vitest-results-win-${{ matrix.shard }}-
-      - run: bun run test:platform --shard=${{ matrix.shard }}/3
+          key: vitest-results-win-5-${{ matrix.shard }}-${{ github.run_id }}
+          restore-keys: vitest-results-win-5-${{ matrix.shard }}-
+      - run: bun run test:platform --shard=${{ matrix.shard }}/5
       - name: Save vitest's file durations
         if: ${{ !cancelled() && hashFiles('node_modules/.vite/vitest/**/results.json') != '' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: node_modules/.vite/vitest
-          key: vitest-results-win-${{ matrix.shard }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: vitest-results-win-5-${{ matrix.shard }}-${{ github.run_id }}-${{ github.run_attempt }}
       - if: failure()
         shell: bash
         run: bash scripts/ci-failure.sh
@@ -616,7 +613,6 @@ jobs:
       - uses: ./.github/actions/install
         with:
           native: "true"
-          native-profile: test
           builder: "true"
       # The Tauri host (system WebView) and the pinned Node: the packaged app and every e2e launch them (the tauri-shell
       # action: a cached build). Built with test-automation: Playwright attaches to WebView2's DevTools port, which only
