@@ -92,12 +92,10 @@ vi.mock("../../bots/bot-automations", () => ({ botAutomations: () => [], useSche
 const actions = vi.hoisted(() => ({
 	revealBotPanel: vi.fn(),
 	showBotItemInPanel: vi.fn(),
-	sendComment: vi.fn(),
 	handToTab: vi.fn(),
 }));
 vi.mock("../../../hooks/use-chat-inspector", () => ({ revealBotPanel: actions.revealBotPanel }));
 vi.mock("../../bots/items/item-place", () => ({ showBotItemInPanel: actions.showBotItemInPanel }));
-vi.mock("../../bots/items/item-store", () => ({ sendComment: actions.sendComment }));
 vi.mock("../../../lib/composer-handoff", () => ({ handToTab: actions.handToTab }));
 
 const { createRoot } = await import("react-dom/client");
@@ -255,17 +253,19 @@ describe("WorkRail: one fact, one place", () => {
 			],
 		};
 		bots.items = [
+			{ id: "i1", number: 1, title: "CI cache", status: "needs_you" },
+			{ id: "i2", number: 2, title: "Release notes", status: "working" },
+			// A question has its own bar above the composer (BotQuestionsDock): the rail neither counts nor lists it.
 			{
-				id: "i1",
-				number: 1,
-				title: "CI cache",
+				id: "i3",
+				number: 3,
+				title: "Cache scope",
 				status: "needs_you",
 				question: { id: 7, text: "Share the cache across branches?", options: ["Share", "Split"] },
 			},
-			{ id: "i2", number: 2, title: "Release notes", status: "working" },
 		];
 		await mount();
-		expect(part("needs")?.textContent).toBe("Needs you 1Share the cache across branches?");
+		expect(part("needs")?.textContent).toBe("Needs you 1CI cache");
 		// A mark and a figure each; the words are the part's name.
 		expect(part("running")?.textContent).toBe("1");
 		expect(part("running")?.getAttribute("aria-label")).toBe("Running 1");
@@ -285,10 +285,7 @@ describe("WorkRail: one fact, one place", () => {
 		expect(actions.handToTab.mock.calls[1]?.[1].text).toContain("#2 Release notes");
 		expect(actions.handToTab.mock.calls[1]?.[1].text).not.toContain("Session cleanup");
 		await act(async () => part("reply")?.click());
-		const options = [...document.querySelectorAll("[data-menu-item]")].map(item => item.textContent);
-		expect(options).toEqual(["Share", "Split", "Reply yourself"]);
-		await act(async () => (document.querySelectorAll("[data-menu-item]")[0] as unknown as HTMLElement).click());
-		expect(actions.sendComment).toHaveBeenCalledWith(expect.objectContaining({ id: "i1" }), "Share", 7);
+		expect(actions.showBotItemInPanel).toHaveBeenCalledWith(expect.objectContaining({ id: "momo" }), "i1");
 		await act(async () => part("items")?.click());
 		expect(actions.revealBotPanel).toHaveBeenCalledOnce();
 	});
@@ -414,13 +411,17 @@ describe("WorkRail on a phone: one dense line that opens the sheet (#72)", () =>
 		expect(line()).toBe("Workers 3·Before starting, reset to devItems 1");
 	});
 
-	it("leads with the question while one waits, the workers a count after it", async () => {
+	it("leads with an item waiting on the owner, the workers a count after it; a question stays in its own bar", async () => {
 		asPhone();
 		bots.bot = { id: "momo", name: "Momo", workers: WORKERS };
+		bots.items = [{ ...ASK, question: undefined }, OPEN];
+		await mount();
+		expect(line()).toBe("Needs you 1·CI cacheWorkers 3");
+		expect(part("items")).toBeNull();
+		await act(async () => root.unmount());
 		bots.items = [ASK, OPEN];
 		await mount();
-		expect(line()).toBe("Needs you 1·Share the cache across branches?Workers 3");
-		expect(part("items")).toBeNull();
+		expect(line()).toBe("Workers 3·Before starting, reset to devItems 1");
 	});
 
 	it("says what waits to merge once no worker runs, and the items alone without workers", async () => {
