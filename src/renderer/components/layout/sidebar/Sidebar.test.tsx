@@ -4371,6 +4371,9 @@ describe("Sidebar device sections", () => {
 			);
 			expect(selected()).toEqual([nested()?.querySelector("button")]);
 			await fire(container.querySelector('[data-bot-fold="ada"]'), "onClick");
+			// A folded bot draws no worker: the worker is back in its project, never drawn nowhere (#163).
+			expect(nested()).toBeNull();
+			expect(project(worker)).not.toBeNull();
 			expect(selected()).toEqual([botButton]);
 			await fire(container.querySelector('[data-bot-fold="ada"]'), "onClick");
 			expect(selected()).toEqual([nested()?.querySelector("button")]);
