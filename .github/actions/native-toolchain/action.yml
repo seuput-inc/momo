@@ -36,12 +36,12 @@ runs:
         toolchain: ${{ steps.pin.outputs.channel }}
         components: ${{ inputs.components }}
 
-    # Swatinem/rust-cache hashes member Cargo.tomls and Cargo.lock, not the workspace root Cargo.toml where
-    # `[profile.release]` lives. Including both root manifests in `prefix-key` (which applies even when `shared-key`
-    # is set, unlike `key`) ensures a profile change invalidates stale target caches instead of restoring them forever.
+    # Swatinem/rust-cache hashes member Cargo.tomls and Cargo.lock, not the workspace root Cargo.toml or `.cargo/config.toml`
+    # where `[profile.*]` and rustflags live. Including all three in `prefix-key` (which applies even when `shared-key`
+    # is set, unlike `key`) ensures profile or flag changes invalidate stale target caches instead of restoring them forever.
     - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       with:
-        prefix-key: v0-rust-${{ hashFiles('native/momo/Cargo.toml', 'native/momo/crates/tauri-shell/Cargo.toml') }}
+        prefix-key: v0-rust-${{ hashFiles('native/momo/Cargo.toml', 'native/momo/.cargo/config.toml', 'native/momo/crates/tauri-shell/Cargo.toml') }}
         workspaces: ${{ inputs.workspaces }}
         shared-key: ${{ inputs.shared-key }}
         cache-on-failure: true

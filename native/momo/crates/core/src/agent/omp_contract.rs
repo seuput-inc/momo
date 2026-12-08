@@ -476,6 +476,8 @@ fn translate_message_end(obj: &Map<String, Value>) -> OmpFrameTranslation {
         cache_write_tokens: value_as_u64(usage_obj.get("cacheWrite")),
         reasoning_tokens: value_as_u64(usage_obj.get("reasoning")),
         cost_usd,
+        context_tokens: None,
+        context_window: None,
     };
     if usage.is_empty() {
         OmpFrameTranslation::Ignored
@@ -783,6 +785,8 @@ mod tests {
                     cache_write_tokens: 0,
                     reasoning_tokens: 0,
                     cost_usd: Some(0.004),
+                    context_tokens: None,
+                    context_window: None,
                 },
             }])
         );

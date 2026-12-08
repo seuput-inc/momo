@@ -100,6 +100,38 @@ impl LiveWorkerInfo {
     }
 }
 
+/// One live background task (async bash/tool job, running/event-waiting schedule, or active bot-home shell command)
+/// surfaced in `botHome.backgroundTasks` (#159).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct BackgroundTaskInfo {
+    pub id: String,
+    pub title: String,
+    /// `"terminal"`, `"schedule"`, or `"task"`.
+    pub kind: &'static str,
+    /// Epoch milliseconds when the task started, if known.
+    pub started_at_ms: Option<u64>,
+}
+
+impl BackgroundTaskInfo {
+    pub(crate) fn to_json(&self) -> Value {
+        let mut obj = serde_json::Map::new();
+        obj.insert("id".into(), json!(self.id));
+        obj.insert("title".into(), json!(self.title));
+        obj.insert("kind".into(), json!(self.kind));
+        if let Some(started_at_ms) = self.started_at_ms {
+            obj.insert("startedAtMs".into(), json!(started_at_ms));
+        }
+        Value::Object(obj)
+    }
+}
+
+fn is_shell_tool(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "bash" | "run_command" | "shell" | "execute_command" | "exec_command"
+    )
+}
+
 fn active_turn_phase(raw: &str) -> Option<String> {
     match raw {
         "starting" | "thinking" | "responding" | "tool_running" | "awaiting_approval"
@@ -317,6 +349,113 @@ impl AgentControl {
         self.live_worker_info(tab)
             .await
             .to_item_json(item, None, false)
+    }
+
+    /// Live background tasks running in a bot home or worker tab (#159):
+    /// 1) Running async jobs from `get_jobs` (`bash` -> `"terminal"`, others -> `"task"`).
+    /// 2) Active shell/command tool running on a bot home tab (not already listed by `get_jobs`).
+    /// 3) Fallback `"task"` entry when the tab is `settling` (turn ended, background work still running).
+    pub(crate) async fn tab_background_tasks(
+        &self,
+        tab: &ControlTab,
+        is_bot_home: bool,
+    ) -> Vec<BackgroundTaskInfo> {
+        if tab.hidden || !tab.status.is_up() {
+            return Vec::new();
+        }
+        let lane_snap = if tab.device.is_none()
+            && let Some(lane_tab) = tab.lane_tab.as_deref()
+        {
+            crate::sidecar::lane_live_snapshot(lane_tab).await
+        } else {
+            None
+        };
+        let mut tasks = Vec::new();
+        let supports_jobs = tab
+            .backend
+            .is_none_or(|b| b == crate::agent::BackendId::Omp)
+            && !lane_snap.as_ref().is_some_and(|snap| snap.non_omp);
+        if supports_jobs
+            && let Some(data) = self.state_data(tab, json!({ "type": "get_jobs" })).await
+            && let Some(rows) = data.get("rows").and_then(Value::as_array)
+        {
+            for row in rows {
+                let Some(job) = row.get("job") else {
+                    continue;
+                };
+                if job.get("status").and_then(Value::as_str) != Some("running") {
+                    continue;
+                }
+                let Some(job_id) = job
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .map(trim)
+                    .filter(|s| !s.is_empty())
+                else {
+                    continue;
+                };
+                let label = job
+                    .get("label")
+                    .and_then(Value::as_str)
+                    .map(|s| one_line(s, 80))
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| job_id.to_owned());
+                let kind = match job.get("type").and_then(Value::as_str) {
+                    Some("bash") => "terminal",
+                    _ => "task",
+                };
+                let started_at_ms = job
+                    .get("startTime")
+                    .and_then(|v| {
+                        v.as_u64().or_else(|| {
+                            v.as_f64()
+                                .filter(|n| n.is_finite() && *n > 0.0)
+                                .map(|n| n.round() as u64)
+                        })
+                    })
+                    .filter(|ms| *ms > 0);
+                tasks.push(BackgroundTaskInfo {
+                    id: format!("job:{}:{job_id}", tab.tab_id),
+                    title: label,
+                    kind,
+                    started_at_ms,
+                });
+            }
+        }
+        if is_bot_home
+            && tab.busy
+            && let Some(snap) = &lane_snap
+            && let Some((name, args)) = &snap.tool
+            && is_shell_tool(name)
+        {
+            let (tool, detail) = tool_activity_label(name, args, None);
+            let title = one_line(detail.as_deref().unwrap_or(tool.as_str()), 80);
+            if !title.is_empty() && !tasks.iter().any(|t| t.title == title) {
+                let started_at_ms = tab
+                    .busy_since
+                    .filter(|s| s.is_finite() && *s > 0.0)
+                    .map(|s| s.round() as u64);
+                tasks.push(BackgroundTaskInfo {
+                    id: format!("cmd:{}", tab.tab_id),
+                    title,
+                    kind: "terminal",
+                    started_at_ms,
+                });
+            }
+        }
+        if tab.settling && tasks.is_empty() {
+            let started_at_ms = tab
+                .busy_since
+                .filter(|s| s.is_finite() && *s > 0.0)
+                .map(|s| s.round() as u64);
+            tasks.push(BackgroundTaskInfo {
+                id: format!("settling:{}", tab.tab_id),
+                title: one_line(tab.name(), 80),
+                kind: "task",
+                started_at_ms,
+            });
+        }
+        tasks
     }
 
     /// `#stateLine`.

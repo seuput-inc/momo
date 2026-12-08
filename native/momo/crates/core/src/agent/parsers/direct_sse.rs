@@ -317,13 +317,21 @@ impl DirectSseParser {
             }
         }
         if let Some(usage_obj) = obj.get("usageMetadata").and_then(Value::as_object) {
+            let input_tokens = value_as_u64(usage_obj.get("promptTokenCount"));
+            let output_tokens = value_as_u64(usage_obj.get("candidatesTokenCount"));
+            let cache_read_tokens = value_as_u64(usage_obj.get("cachedContentTokenCount"));
+            let ctx = input_tokens
+                .max(cache_read_tokens)
+                .saturating_add(output_tokens);
             let usage = TokenUsage {
-                input_tokens: value_as_u64(usage_obj.get("promptTokenCount")),
-                output_tokens: value_as_u64(usage_obj.get("candidatesTokenCount")),
-                cache_read_tokens: value_as_u64(usage_obj.get("cachedContentTokenCount")),
+                input_tokens,
+                output_tokens,
+                cache_read_tokens,
                 cache_write_tokens: 0,
                 reasoning_tokens: value_as_u64(usage_obj.get("thoughtsTokenCount")),
                 cost_usd: None,
+                context_tokens: (ctx > 0).then_some(ctx),
+                context_window: None,
             };
             if !usage.is_empty() {
                 events.push(AgentEvent::Usage { usage });
@@ -444,6 +452,15 @@ impl DirectSseParser {
                     }
                     if delta_usage.cache_write_tokens > 0 {
                         self.pending_usage.cache_write_tokens = delta_usage.cache_write_tokens;
+                    }
+                    let ctx = self
+                        .pending_usage
+                        .input_tokens
+                        .saturating_add(self.pending_usage.cache_read_tokens)
+                        .saturating_add(self.pending_usage.cache_write_tokens)
+                        .saturating_add(self.pending_usage.output_tokens);
+                    if ctx > 0 {
+                        self.pending_usage.context_tokens = Some(ctx);
                     }
                     if !self.pending_usage.is_empty() {
                         events.push(AgentEvent::Usage {
@@ -804,6 +821,9 @@ fn parse_openai_usage(usage: &Map<String, Value>) -> TokenUsage {
             .and_then(|details| details.get("reasoning_tokens")),
     );
     let cost_usd = usage.get("cost").and_then(Value::as_f64);
+    let ctx = input_tokens
+        .max(cache_read_tokens)
+        .saturating_add(output_tokens);
     TokenUsage {
         input_tokens,
         output_tokens,
@@ -811,6 +831,8 @@ fn parse_openai_usage(usage: &Map<String, Value>) -> TokenUsage {
         cache_write_tokens: 0,
         reasoning_tokens,
         cost_usd,
+        context_tokens: (ctx > 0).then_some(ctx),
+        context_window: None,
     }
 }
 
@@ -890,6 +912,8 @@ mod tests {
                     cache_write_tokens: 0,
                     reasoning_tokens: 0,
                     cost_usd: None,
+                    context_tokens: Some(133),
+                    context_window: None,
                 },
             }
         );
@@ -969,6 +993,8 @@ mod tests {
                     cache_write_tokens: 0,
                     reasoning_tokens: 15,
                     cost_usd: None,
+                    context_tokens: Some(270),
+                    context_window: None,
                 },
             }
         );

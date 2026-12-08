@@ -8,7 +8,9 @@
  * Write the rows again: `MOMO_LINK_EVENTS_CAPTURE=write bunx vitest run --project=node
  * src/main/remote/link-events.test.ts src/main/remote/link-slim.test.ts src/main/frame-bookkeeping.test.ts
  * src/main/remote/link-events-stock.test.ts
- * src/main/remote/link-traffic-report.test.ts`.
+ * src/main/remote/link-traffic-report.test.ts`. The `sender`, `readEncoder` and `readDecoder` rows and the
+ * `encodedReadKey` calls came from TypeScript deleted in R-H (the host's tab events and read chains are
+ * `remote/host_tabs.rs`): writing the rows again drops them, so keep the files' earlier rows of those kinds.
  */
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -86,57 +88,6 @@ export function captureModule<T extends object>(module: T): T {
 				};
 			};
 		}
-		wrapped.createLinkEventSender = (options: { slim: object; send: (name: string, arg: unknown) => boolean }) => {
-			const target = row("sender", options.slim);
-			let current: Op | null = null;
-			const sender = methods(
-				(original.createLinkEventSender as Fn)({
-					slim: options.slim,
-					send: (name: string, arg: unknown) => {
-						const ok = options.send(name, arg);
-						// A send outside any call is the batch timer's.
-						const op = current ?? { op: "timer" };
-						if (!current) target.ops.push(op);
-						op.sends ??= [];
-						op.sends.push({ name, arg: JSON.stringify(arg), ok });
-						return ok;
-					},
-				}),
-			);
-			const during =
-				(op: "events" | "subagentFrame" | "flush" | "dispose") =>
-				(arg?: unknown): void => {
-					current = { op, ...(arg === undefined ? {} : { in: json(arg) }) };
-					target.ops.push(current);
-					try {
-						(sender[op] as Fn)(arg);
-					} finally {
-						current = null;
-					}
-				};
-			return {
-				events: during("events"),
-				subagentFrame: during("subagentFrame"),
-				flush: during("flush"),
-				dispose: during("dispose"),
-			};
-		};
-		wrapped.createReadEncoder = (shifts = false, fields = false) => {
-			const target = row("readEncoder", { shifts, fields });
-			const encode = (original.createReadEncoder as Fn)(shifts, fields) as Fn;
-			return (status: unknown, fresh: boolean) => {
-				const entry: Op = { op: "call", in: json(status), fresh };
-				const out = encode(status, fresh);
-				const id = typeof out === "object" && out !== null && "~read" in out ? String(out["~read"]) : "";
-				target.epoch ??= id.slice(0, id.lastIndexOf("."));
-				entry.out = text(out);
-				target.ops.push(entry);
-				return out;
-			};
-		};
-		wrapped.createReadDecoder = () =>
-			recorded(row("readDecoder"), "call", (original.createReadDecoder as Fn)() as Fn);
-		pure("encodedReadKey");
 	}
 	if ("createMessageUpdateSlimmer" in module) {
 		wrapped.createMessageUpdateSlimmer = () =>

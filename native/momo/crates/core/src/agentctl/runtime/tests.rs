@@ -1375,19 +1375,12 @@ async fn a_look_around_with_no_known_backend_or_enabled_account_never_opens_a_ta
 #[tokio::test]
 async fn a_look_around_on_a_backend_that_cannot_hold_it_to_reading_is_refused_before_anything_is_sent()
  {
-    for (port, backend, named) in [
-        (
-            7_491,
-            json!({ "kind": "provider_cli", "provider": "claude_code" }),
-            "Claude Code",
-        ),
-        // A direct API's tool loop holds the scope, but takes no wake-up mail and has no `momo_bot`.
-        (
-            7_497,
-            json!({ "kind": "direct_api", "provider": "anthropic" }),
-            "Anthropic API",
-        ),
-    ] {
+    // Antigravity keeps one ACP session's policy; omp, a direct API, Claude Code and Codex hold a turn to reading.
+    for (port, backend, named) in [(
+        7_491,
+        json!({ "kind": "provider_cli", "provider": "antigravity" }),
+        "Antigravity",
+    )] {
         let (dir, file) = look_bots(Some(backend));
         let (control, runtime, told) = rig(
             port,

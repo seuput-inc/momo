@@ -4614,3 +4614,74 @@ describe("background agent worker strip visibility", () => {
 		expect(useTabsStore.getState().tabs.map(tab => tab.id)).toEqual(["t0", "w0"]);
 	});
 });
+
+describe("agent-opened tabs with no opener (#162)", () => {
+	it("keeps a paired device's joined views of a host's bot workers off the strip until the person shows one", async () => {
+		// A Windows window viewing the Mac mini's bot: its home chat runs on the host, and an agent there reached the
+		// bot's workers (held in the host's own window) through `join` views here. A view nests under nobody, so it
+		// carries no opener; only main's `agentOpened` says an agent, not the person, opened it.
+		const home: IpcTabInfo = {
+			tabId: "bot-home",
+			cwd: "/Users/m/bots/momo",
+			status: "ready",
+			kind: "chat",
+			device: "mac-mini",
+			botChatId: "momo",
+			active: true,
+			visible: true,
+		};
+		const views: IpcTabInfo[] = ["agent-d4ac7752", "agent-1d0e9493", "agent-fc84b667"].map(name => ({
+			tabId: `view-${name}`,
+			cwd: `/Users/m/momo/workspaces/momo/${name}`,
+			status: "running",
+			kind: "agent",
+			device: "mac-mini",
+			sessionPath: `/Users/m/.omp/sessions/${name}.jsonl`,
+			agentOpened: true,
+			active: false,
+			visible: false,
+		}));
+		omp.tabs.list.mockResolvedValueOnce([home, ...views]);
+		await useTabsStore.getState().reconcileTabs();
+
+		const stripIds = () => stripTabsOf(useTabsStore.getState()).map(tab => tab.id);
+		expect(stripIds()).toEqual(["bot-home"]);
+
+		// A status push that does not repeat the flag never puts one back on the strip.
+		const { agentOpened: _flag, ...push } = views[0] as IpcTabInfo;
+		useTabsStore.getState().applyTabStatus({ ...push, status: "ready", title: "Fix the tab strip" });
+		expect(stripIds()).toEqual(["bot-home"]);
+		// A view first heard of by a status push (a spawn reply racing the list) stays off it too.
+		useTabsStore.getState().applyTabStatus({
+			tabId: "view-agent-f71d169a",
+			cwd: "/Users/m/momo/workspaces/momo/agent-f71d169a",
+			status: "starting",
+			kind: "agent",
+			device: "mac-mini",
+			agentOpened: true,
+		});
+		expect(stripIds()).toEqual(["bot-home"]);
+
+		// The person's explicit open reveals that one only.
+		await useTabsStore.getState().switchTab("view-agent-fc84b667");
+		await useTabsStore.getState().switchTab("bot-home");
+		expect(stripIds()).toEqual(["bot-home", "view-agent-fc84b667"]);
+	});
+
+	it("keeps the person's own tab without an opener on the strip", async () => {
+		omp.tabs.list.mockResolvedValueOnce([
+			{ tabId: "mine", cwd: "/w", status: "ready", kind: "agent", device: "mac-mini", active: true, visible: true },
+			{
+				tabId: "other",
+				cwd: "/w",
+				status: "ready",
+				kind: "agent",
+				device: "mac-mini",
+				active: false,
+				visible: false,
+			},
+		]);
+		await useTabsStore.getState().reconcileTabs();
+		expect(stripTabsOf(useTabsStore.getState()).map(tab => tab.id)).toEqual(["mine", "other"]);
+	});
+});

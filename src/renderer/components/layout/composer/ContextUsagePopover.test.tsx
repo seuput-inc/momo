@@ -609,4 +609,66 @@ describe("ContextUsagePopover", () => {
 		});
 		expect(compact).toHaveBeenCalledTimes(1);
 	});
+
+	it("renders context breakdown cleanly on non-OMP backends and hides unsupported compact/handoff actions", async () => {
+		thresholdsKnown = true;
+		useModelStore.setState({
+			nativeBackend: true,
+			model: { id: "gemini-4-neon", name: "Gemini 4 Neon", provider: "google", contextWindow: 1_000_000 },
+		});
+		getContextReport.mockResolvedValueOnce({
+			type: "response",
+			command: "get_context_report",
+			success: true,
+			data: {
+				model: "gemini-4-neon",
+				contextWindow: 1_000_000,
+				breakdown: {
+					anchored: true,
+					contextWindow: 1_000_000,
+					usedTokens: 19_457,
+					systemPromptTokens: 10_400,
+					systemToolsTokens: 8_300,
+					systemContextTokens: 357,
+					instructionFilesTokens: 0,
+					skillsTokens: 0,
+					messagesTokens: 400,
+				},
+			} satisfies RpcContextReportResult,
+		});
+		useMessagesStore.setState({
+			messages: [
+				{
+					role: "assistant",
+					content: [{ type: "text", text: "Done" }],
+					usage: { input: 2_361, output: 39, cacheRead: 17_057, cacheWrite: 0 },
+				},
+			],
+		});
+		useSessionStore.setState({
+			contextUsage: { contextWindow: 1_000_000, percent: 1.9457, tokens: 19_457 },
+			sessionId: "agy-session-1",
+			status: "ready",
+		});
+
+		await mount();
+		await act(async () => {
+			(container.querySelector("button") as unknown as HTMLButtonElement).click();
+			await Promise.resolve();
+		});
+		await act(() => vi.dynamicImportSettled());
+
+		const dialog = document.querySelector("#omp-context-usage-popover");
+		expect(dialog?.textContent).toContain("Context usage 2%");
+		expect(dialog?.textContent).toContain("~19.5k / 1.0M");
+		expect(dialog?.textContent).not.toContain(translate("contextUsage.unavailable"));
+		expect(dialog?.textContent).toContain(translate("contextUsage.category.system"));
+		expect(dialog?.textContent).toContain(translate("contextUsage.category.tools"));
+		expect(dialog?.textContent).toContain(translate("contextUsage.category.messages"));
+		// Non-OMP backends do not query OMP compaction thresholds or expose broken compact/handoff actions.
+		expect(getCompactionPoints).not.toHaveBeenCalled();
+		expect(buttonNamed(translate("contextUsage.compact"))).toBeUndefined();
+		expect(buttonNamed(translate("contextUsage.handoff"))).toBeUndefined();
+		expect(buttonNamed(translate("contextUsage.fullReport"))).toBeDefined();
+	});
 });

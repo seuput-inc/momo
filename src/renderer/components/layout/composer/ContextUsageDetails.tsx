@@ -7,6 +7,7 @@ import { cx, formatTokens } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
 import { openHandoffDialog } from "../../../stores/fork-handoff";
 import { useMessagesStore } from "../../../stores/messages";
+import { useModelStore } from "../../../stores/model";
 import { useSessionStore } from "../../../stores/session";
 import { toastError } from "../../../stores/toast";
 import { useUiStore } from "../../../stores/ui";
@@ -55,6 +56,7 @@ export default function ContextUsageDetails({
 	const reading = hasReading ? approximateTokens(usedTokens) : formatTokens(null);
 	const compacting = useSessionStore(state => state.isCompacting);
 	const sidecarReady = useSessionStore(state => state.status === "ready");
+	const nativeBackend = useModelStore(state => state.nativeBackend);
 	const lastRequest = useMessagesStore(
 		state =>
 			state.liveMessages.findLast(message => message.role === "assistant" && !!message.usage) ??
@@ -167,7 +169,7 @@ export default function ContextUsageDetails({
 							{t("common.retry")}
 						</Button>
 					</div>
-				) : (
+				) : categories.length > 0 ? (
 					<div className={cx("mt-3", sheet ? "space-y-2" : "space-y-1.5")}>
 						{categories.map(category => {
 							const share =
@@ -196,7 +198,7 @@ export default function ContextUsageDetails({
 							);
 						})}
 					</div>
-				)}
+				) : null}
 				{usage && (
 					<div className="mt-3 border-t border-(--sc-line) pt-2 text-sc-xs">
 						<p className="mb-1 font-medium text-(--sc-text-secondary)">{t("contextUsage.lastRequest")}</p>
@@ -240,30 +242,34 @@ export default function ContextUsageDetails({
 				}
 				data-context-actions={sheet ? "sheet" : "popover"}
 			>
-				<Button
-					className={sheet ? "min-h-(--sc-row-action) w-full justify-start" : undefined}
-					disabled={compacting || !sidecarReady}
-					icon={<Minimize2 aria-hidden className="text-(--sc-text-muted)" />}
-					loading={compacting}
-					onClick={() => void compactNow()}
-					size="sm"
-					variant="ghost"
-				>
-					{t("contextUsage.compact")}
-				</Button>
-				<Button
-					className={sheet ? "min-h-(--sc-row-action) w-full justify-start" : undefined}
-					disabled={compacting || !sidecarReady}
-					icon={<GitFork aria-hidden className="text-(--sc-text-muted)" />}
-					onClick={() => {
-						dismiss();
-						openHandoffDialog();
-					}}
-					size="sm"
-					variant="ghost"
-				>
-					{t("contextUsage.handoff")}
-				</Button>
+				{!nativeBackend && (
+					<>
+						<Button
+							className={sheet ? "min-h-(--sc-row-action) w-full justify-start" : undefined}
+							disabled={compacting || !sidecarReady}
+							icon={<Minimize2 aria-hidden className="text-(--sc-text-muted)" />}
+							loading={compacting}
+							onClick={() => void compactNow()}
+							size="sm"
+							variant="ghost"
+						>
+							{t("contextUsage.compact")}
+						</Button>
+						<Button
+							className={sheet ? "min-h-(--sc-row-action) w-full justify-start" : undefined}
+							disabled={compacting || !sidecarReady}
+							icon={<GitFork aria-hidden className="text-(--sc-text-muted)" />}
+							onClick={() => {
+								dismiss();
+								openHandoffDialog();
+							}}
+							size="sm"
+							variant="ghost"
+						>
+							{t("contextUsage.handoff")}
+						</Button>
+					</>
+				)}
 				<Button
 					className={cx("w-full justify-start", sheet && "min-h-(--sc-row-action)")}
 					icon={<BarChart3 aria-hidden className="text-(--sc-text-muted)" />}

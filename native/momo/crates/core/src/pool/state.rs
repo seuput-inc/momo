@@ -71,6 +71,10 @@ pub(super) struct Entry {
     pub opened_by: Option<String>,
     pub opened_by_session: Option<String>,
     pub opened_by_device: Option<String>,
+    /// An agent or a rule opened the tab, not the person (`momo_session_open`, a join made to reach a session held
+    /// elsewhere, a relaunch's or a link's automatic reopen): it stays off the top tab strip until the person shows it,
+    /// even when it has no opener to nest under.
+    pub agent_opened: bool,
     pub former: Option<(String, Vec<String>)>,
     pub session_file: Option<String>,
     /// A Home open can be travelling to the host while its CLI names this conversation.
@@ -167,6 +171,7 @@ impl Entry {
             opened_by: None,
             opened_by_session: None,
             opened_by_device: None,
+            agent_opened: false,
             former: None,
             session_file: None,
             provisional_file: None,
@@ -730,6 +735,9 @@ impl Pool {
         }
         if let Some(device) = &entry.opened_by_device {
             payload.insert("openedByDevice".into(), Value::from(device.clone()));
+        }
+        if entry.agent_opened {
+            payload.insert("agentOpened".into(), Value::Bool(true));
         }
         if let Some(worktree) = &entry.worktree {
             payload.insert("worktree".into(), worktree.clone());
