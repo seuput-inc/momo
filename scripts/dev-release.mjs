@@ -31,6 +31,7 @@ export function requestOnce(dir, sha, dispatch) {
 }
 
 // A successful workflow with skipped checks is not a verified batch. A dispatch on the same SHA is not its dev push.
+// A lost push run is re-made by a push that changes a file ci.yml's paths-ignore keeps: an empty commit starts no run.
 export function admission(
 	{ main, dev, tag, run, jobs, liveVersion, publicTag, changes, exceptional = false },
 	windows,
