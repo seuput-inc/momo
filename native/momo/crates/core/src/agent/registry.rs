@@ -910,29 +910,38 @@ mod tests {
         );
 
         let look = RequiredCapabilities::none().with(HarnessCapability::ReadOnlyLookAround);
-        let gap = reg.preflight(claude, &look).unwrap_err();
-        // Only omp holds every tool call of a turn to its scope (the Direct API holds a lane turn, not a mail wake).
-        assert_eq!(gap.supported_by, vec![BackendId::Omp]);
+        // A Look around runs where the turn's tools can be held to reading: omp, a direct API, Claude Code and Codex
+        // (`holds_turn_scope`); Antigravity keeps one ACP session's policy.
+        assert!(reg.preflight(claude, &look).is_ok());
+        let gap = reg
+            .preflight(BackendId::ProviderCli(ProviderCliKind::Antigravity), &look)
+            .unwrap_err();
+        assert!(gap.supported_by.contains(&BackendId::Omp));
+        assert!(gap.supported_by.contains(&claude));
+        assert!(
+            !gap.supported_by
+                .contains(&BackendId::ProviderCli(ProviderCliKind::Antigravity))
+        );
     }
 
     #[test]
-    fn live_instruction_updates_reach_omp_antigravity_and_direct_apis() {
+    fn live_instruction_updates_reach_every_backend_with_an_instruction_channel() {
         use crate::agent::types::HarnessCapability::LiveInstructionUpdate;
         assert!(BackendId::Omp.supports(LiveInstructionUpdate));
         assert!(BackendId::DirectApi(DirectApiProvider::Anthropic).supports(LiveInstructionUpdate));
-        assert!(
-            BackendId::ProviderCli(ProviderCliKind::Antigravity).supports(LiveInstructionUpdate)
-        );
         for cli in [
             ProviderCliKind::ClaudeCode,
             ProviderCliKind::Codex,
-            ProviderCliKind::GenericPty,
+            ProviderCliKind::Antigravity,
         ] {
             assert!(
-                !BackendId::ProviderCli(cli).supports(LiveInstructionUpdate),
+                BackendId::ProviderCli(cli).supports(LiveInstructionUpdate),
                 "{cli}"
             );
         }
+        assert!(
+            !BackendId::ProviderCli(ProviderCliKind::GenericPty).supports(LiveInstructionUpdate)
+        );
         assert!(
             BackendId::ProviderCli(ProviderCliKind::GenericPty)
                 .supports(crate::agent::types::HarnessCapability::PtyWorker)

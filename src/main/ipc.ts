@@ -955,34 +955,39 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 	// executor (set once at startup); unknown tools fail with stock's wording.
 	// The control calls being carried out, by device and call id.
 	const runningControlCalls = new Set<string>();
-	sidecarPool.hostToolExecutor = (sidecar, request, tab) => {
-		const reply = (text: string, isError: boolean) =>
-			sidecar.sendSideChannel({
-				type: "host_tool_result",
-				id: request.id,
-				result: textToolResult(text),
-				...(isError ? { isError: true } : {}),
-			});
-		if (request.toolName === TERMINAL_READ_TOOL) {
+	/**
+	 * The GUI tools (`gui_terminal_read`, `gui_visualize`) for `tab`: omp's `host_tool_call` and a non-OMP tab's call
+	 * (its MCP `tools/call` or a direct API's tool loop, through the core's `guiTool`) run the same code. Undefined for
+	 * any other tool.
+	 */
+	const runGuiHostTool = (
+		sidecar: SidecarLike,
+		tab: { tabId: string; win: ClientWindow },
+		toolName: string,
+		args: Record<string, unknown>,
+	): Promise<{ text: string; isError: boolean }> | undefined => {
+		if (toolName === TERMINAL_READ_TOOL) {
 			const target = {
 				tabId: tab.tabId,
 				webContentsId: tab.win.webContents.id,
 				cwd: sidecar.cwd,
 				device: sidecar.device,
 			};
-			void readTabTerminals(remoteDevices, target, request.arguments).then(
-				text => reply(text ?? "The user has no terminal open in this tab's Terminal panel.", false),
-				error =>
-					reply(`Couldn't read the terminals: ${error instanceof Error ? error.message : String(error)}`, true),
+			return readTabTerminals(remoteDevices, target, args).then(
+				text => ({ text: text ?? "The user has no terminal open in this tab's Terminal panel.", isError: false }),
+				error => ({
+					text: `Couldn't read the terminals: ${error instanceof Error ? error.message : String(error)}`,
+					isError: true,
+				}),
 			);
-			return;
 		}
-		if (request.toolName === VISUALIZE_TOOL) {
+		if (toolName === VISUALIZE_TOOL) {
 			// The files a visual shows are on this computer; a paired host's tab has its own folder there.
-			if (sidecar.device) {
-				reply("gui_visualize shows visuals only for tabs on the user's own computer.", true);
-				return;
-			}
+			if (sidecar.device)
+				return Promise.resolve({
+					text: "gui_visualize shows visuals only for tabs on the user's own computer.",
+					isError: true,
+				});
 			const context = {
 				tabId: tab.tabId,
 				cwd: sidecar.cwd,
@@ -1001,7 +1006,21 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 					rpc: sidecar.rpcClient,
 				}),
 			};
-			void runVisualizeTool(context, request.arguments).then(result => reply(result.text, result.isError));
+			return runVisualizeTool(context, args);
+		}
+		return undefined;
+	};
+	sidecarPool.hostToolExecutor = (sidecar, request, tab) => {
+		const reply = (text: string, isError: boolean) =>
+			sidecar.sendSideChannel({
+				type: "host_tool_result",
+				id: request.id,
+				result: textToolResult(text),
+				...(isError ? { isError: true } : {}),
+			});
+		const gui = runGuiHostTool(sidecar, tab, request.toolName, request.arguments);
+		if (gui) {
+			void gui.then(result => reply(result.text, result.isError));
 			return;
 		}
 		if (isAgentControlTool(request.toolName)) {
@@ -2627,6 +2646,16 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		botsShared: change => remoteDevices.hostBotsChanged(change),
 		// One of this computer's bots answered a paired device's group: handed to that device's link.
 		botsRoomPostTo: (device, post) => remoteDevices.hostBotsRoomPost(device, post),
+		// A non-OMP tab's GUI tool call: the core checked the tab and its turn scope; it runs as omp's call runs.
+		guiTool: (tabId, tool, args) => {
+			const sidecar = sidecarPool.sidecarOf(tabId);
+			const win = sidecarPool.windowOfTab(tabId);
+			if (!sidecar || !win) return Promise.resolve({ text: "This tab is no longer open.", isError: true });
+			return (
+				runGuiHostTool(sidecar, { tabId, win }, tool, args) ??
+				Promise.resolve({ text: `Host tool "${tool}" is not registered`, isError: true })
+			);
+		},
 		// One reply through a bot's connector: the credential main holds for that post only (connectors.rs).
 		connectorCredential: async (service, account) => {
 			if (service === "slack") {
