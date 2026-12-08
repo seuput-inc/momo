@@ -1051,7 +1051,7 @@ mod tests {
         );
         let served = tokio::spawn(async move {
             let (mut socket, _) = listener.accept().await.unwrap();
-            let request = crate::http::tests::read_request(&mut socket).await;
+            let request = crate::http::test_support::read_request(&mut socket).await;
             let answer = format!(
                 "HTTP/1.1 {status} X\r\n{extra}content-length: 0\r\nconnection: close\r\n\r\n"
             );

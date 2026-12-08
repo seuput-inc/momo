@@ -15,7 +15,7 @@ use crate::aimemory::client::{
     Server, ambiguous_project, classify_http_error,
 };
 use crate::fs::disk::make_temp_dir;
-use crate::http::tests::read_request;
+use crate::http::test_support::read_request;
 use crate::server::{Fault, Registry};
 
 use super::{SkippedKey, remember_skipped};

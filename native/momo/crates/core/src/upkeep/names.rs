@@ -140,7 +140,7 @@ mod tests {
 
     use super::*;
     use crate::aimemory::client::Server;
-    use crate::http::tests::read_request;
+    use crate::http::test_support::read_request;
 
     async fn mock_server(
         handler: impl Fn(&str, &str, &Value) -> (u16, Value) + Send + Sync + 'static,

@@ -19,7 +19,9 @@ pub(crate) mod conn;
 mod endpoint;
 mod events;
 mod frame;
-pub(crate) mod js;
+pub use momo_base::control::js;
+#[cfg(test)]
+mod js_tests;
 mod link;
 mod listen;
 pub(crate) mod requests;
