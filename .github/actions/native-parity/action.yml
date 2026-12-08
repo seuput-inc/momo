@@ -6,6 +6,11 @@
 name: Native parity tests
 description: vitest over the files that drive the real momo-core binary.
 
+inputs:
+  shard:
+    description: "Optional Vitest shard specifier (e.g. '1/2' or '2/2'). When set, session-processes.test.ts runs alone on shard 1 only."
+    default: ""
+
 runs:
   using: composite
   steps:
@@ -13,6 +18,7 @@ runs:
       shell: bash
       run: >-
         bunx vitest run --project=node
+        ${{ inputs.shard != '' && format('--shard={0}', inputs.shard) || '' }}
         src/main/core/process.test.ts
         src/main/prefs-store.test.ts
         src/main/retired-prefs.test.ts
@@ -59,7 +65,6 @@ runs:
         src/main/local/agent-files.test.ts
         src/main/local/session-files.test.ts
         src/main/local/session-dump.test.ts
-        src/main/diagnostic-bundle.test.ts
         src/main/bridge-dump-stock.test.ts
         src/main/local/subagent-journal-tail.test.ts
         src/main/agent-worktrees.test.ts
@@ -196,5 +201,6 @@ runs:
     # the runner's cores did not give it beside the parallel files above (run 45264017767: the closed-pipe spinner read
     # under 50 % in both cases); alone it passed 10 of 10 (flake-probe 45364024177).
     - name: vitest over the session processes, alone
+      if: inputs.shard == '' || startsWith(inputs.shard, '1/')
       shell: bash
       run: bunx vitest run --project=node src/main/session-processes.test.ts

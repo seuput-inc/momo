@@ -59,34 +59,39 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
 
-  # The vitest files that drive the real momo-core binary, on macOS, as release.yml's `mac-native`.
+  # The vitest files that drive the real momo-core binary, on macOS, sharded across two runners
+  # sharing the unified release `momo-bin` cache, as release.yml's `mac-native`.
   mac-native:
+    name: mac-native (${{ matrix.shard }}/2)
     runs-on: macos-latest
-    # 45, not 25: on a staged-binary cache miss the install step builds native/momo first, 20 min of it on the hub
-    # batch's 45263226632 (23 Nov 2026), which left under 3 min for the parity tests (10 ran out on 17 Nov before that).
-    timeout-minutes: 45
+    timeout-minutes: 25
     permissions:
       contents: read
       actions: read # the failure report reads this run's jobs
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.4.4
-      # Stages .cache/momo-bin (built on a cache miss), which the tests' core process runs.
+      # Stages .cache/momo-bin (unified release profile), which the tests' core process runs.
       - uses: ./.github/actions/install
-        with:
-          native-profile: test
       # session-index.test.ts reads stock omp's session storage.
       - uses: ./.github/actions/install-omp
       - uses: ./.github/actions/native-parity
+        with:
+          shard: ${{ matrix.shard }}/2
       - if: failure()
         run: bash scripts/ci-failure.sh
         env:
           GH_TOKEN: ${{ github.token }}
 
-  # release.yml's `native` on macOS arm64 (Linux and Windows run in ci.yml): split into parallel clippy, unit and
-  # integration/doc legs (matching release.yml), plus the message box layout test of crates/shell on integration.
+  # release.yml's `native` on macOS arm64 (Linux and Windows run in ci.yml): split into parallel clippy (tests),
+  # clippy (targets), unit and integration/doc legs (matching release.yml), plus the message box layout test of
+  # crates/shell on integration (with its own rust-cache).
   native:
     name: native (${{ matrix.name }})
     runs-on: macos-latest
@@ -98,8 +103,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: macos arm64 clippy
-            checks: clippy
+          - name: macos arm64 clippy (tests)
+            checks: clippy-lib-test
+          - name: macos arm64 clippy (targets)
+            checks: clippy-targets
           - name: macos arm64 unit
             checks: unit
           - name: macos arm64 integration
@@ -109,6 +116,13 @@ jobs:
       - uses: ./.github/actions/native-check
         with:
           checks: ${{ matrix.checks }}
+      # Cache crates/shell dependencies separately so mac_alert never recompiles them cold on every run.
+      - if: ${{ !cancelled() && matrix.checks == 'integration' }}
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: native/momo/crates/shell
+          shared-key: shell-mac-alert-debug0
+          cache-on-failure: true
       # The macOS message box laid out by AppKit itself (crates/shell, a workspace of its own, built without CEF): a long
       # text scrolls in a fixed-size box and the buttons stay on the screen (tests/mac_alert.rs, the W01 review's blocker 3).
       - name: Test the message box layout
