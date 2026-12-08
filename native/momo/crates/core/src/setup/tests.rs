@@ -11,7 +11,7 @@ use tokio::net::TcpListener;
 use super::archives::{
     self, Pages, Platform, gh_archive_file, node_archive_file, parse_shasums, pick_node_lts,
 };
-use crate::http::tests::read_request;
+use crate::http::test_support::read_request;
 use crate::server::Registry;
 
 // ---- the pure rules (captured.json includes cases from the TypeScript implementation)

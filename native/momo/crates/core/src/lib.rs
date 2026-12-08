@@ -12,48 +12,31 @@ pub mod browsers;
 pub mod browsing;
 pub mod care;
 pub mod clients;
-pub mod clock;
 pub mod control;
 mod diagnostic_bundle;
-pub mod disk;
 pub mod draft_pictures;
 pub mod emulator;
 pub mod ext;
-mod forge;
-pub mod fs;
-pub mod gh;
-pub mod git;
-mod glab;
-mod http;
 pub mod hub;
 pub mod ipc;
-mod json;
-pub mod keepawake;
 mod logs;
+mod low_space;
 pub mod mcp_hub;
 pub mod memory;
 mod memsync;
 pub mod models;
-pub mod notebook;
 pub mod notify_focus;
 pub mod omp;
 pub mod owner;
 pub mod pages;
-pub mod paths;
 pub mod pool;
-pub mod ports;
 pub mod prefs;
 pub mod procs;
-pub mod profiles;
-mod proxy;
-pub mod redact;
 pub mod remote;
 pub mod remotebytes;
-pub mod repo_images;
 mod restart;
 pub mod resume;
 pub mod routines;
-mod run;
 pub mod schedules;
 pub mod server;
 pub mod sessions;
@@ -63,10 +46,6 @@ pub mod ssh;
 mod stats;
 pub mod stock;
 pub mod supervise;
-mod sys;
-pub mod tailscale;
-mod termhistory;
-mod trackers;
 mod transcription;
 // shortcut: the contract the units T2.2-T2.5 fill is unused until they land; drop this allow with the last of them.
 mod app_update;
@@ -76,37 +55,20 @@ mod turn_edits;
 mod update_feed;
 pub mod upkeep;
 pub mod usage;
-#[cfg(windows)]
-mod user_app;
-mod visuals;
 pub mod vms;
 pub mod web;
-mod web_peek;
-#[cfg(windows)]
-mod windows_executable;
-pub mod wire;
 pub mod wsl_copy;
-mod yaml;
 
 pub use server::{registry, serve, serve_as};
 
-/// The SHA-256 of `bytes` as lowercase hex: a file's content version (`fs.readText`, `fs.mutate` `write`) and a
-/// worktree hook's approval id (`git/seed.rs`).
-pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
-    use sha2::Digest as _;
-    hex(&sha2::Sha256::digest(bytes))
-}
-
-/// Lowercase hex of a digest, as node's `digest('hex')` writes it (RustCrypto's 0.11 digests have no `LowerHex`).
-pub(crate) fn hex(bytes: &[u8]) -> String {
-    use std::fmt::Write as _;
-    bytes
-        .iter()
-        .fold(String::with_capacity(bytes.len() * 2), |mut out, byte| {
-            let _ = write!(out, "{byte:02x}");
-            out
-        })
-}
+// The lower layer (`crates/base`), under the names these modules had when they were part of this crate.
+pub use momo_base::{
+    clock, disk, forge, fs, gh, git, glab, hex, http, json, keepawake, notebook, paths, ports,
+    profiles, proxy, redact, repo_images, run, sha256_hex, sys, tailscale, termhistory, trackers,
+    visuals, web_peek, wire, yaml,
+};
+#[cfg(windows)]
+pub use momo_base::{user_app, windows_executable};
 
 #[cfg(windows)]
 pub use sys::{

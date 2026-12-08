@@ -1333,6 +1333,47 @@ dependencies = [
 ]
 
 [[package]]
+name = "momo-base"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "brotli",
+ "encoding_rs",
+ "flate2",
+ "futures-util",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "icu_casemap",
+ "icu_collator",
+ "icu_locale_core",
+ "icu_normalizer",
+ "icu_properties",
+ "image",
+ "libc",
+ "momo-checks",
+ "momo-sysproxy",
+ "notify",
+ "percent-encoding",
+ "rcgen",
+ "rustix",
+ "rustls",
+ "rustls-platform-verifier",
+ "same-file",
+ "serde",
+ "serde_json",
+ "sha2",
+ "subtle",
+ "tempfile",
+ "time",
+ "tokio",
+ "tokio-rustls",
+ "url",
+ "webpki-roots",
+ "yaml-edit",
+]
+
+[[package]]
 name = "momo-checks"
 version = "0.1.0"
 dependencies = [
@@ -1374,6 +1415,7 @@ dependencies = [
  "icu_properties",
  "image",
  "libc",
+ "momo-base",
  "momo-checks",
  "momo-sysproxy",
  "notify",
