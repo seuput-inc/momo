@@ -1,12 +1,12 @@
 //! The Node host (`out/main/index.js` under the pinned Node), all of what the shell does for it in one place (H final,
-//! docs/rust-node-removal.md §3): its launch inputs, the host socket and its token, the spawn, the watch, the stop and
-//! the loss. The rest of the shell reaches Node only through this module, `host` (the wire) and the handlers
-//! `main.rs` passes in, so the last H-final unit deletes this module and its four calls rather than lines spread
-//! through startup and exit.
+//! docs/rust-node-removal.md §3): its launch inputs, the host socket and its token, main's core-owner socket
+//! (`core_owner`, `facts.coreOwner`), the spawn, the watch, the stop and the loss. The rest of the shell reaches Node
+//! only through this module, `host` (the wire) and the handlers `main.rs` passes in, so the last H-final unit deletes
+//! this module and its calls rather than lines spread through startup and exit.
 //!
 //! The order is the one the shell had: the entry is checked before Tauri builds (a missing main bundle is a startup
-//! error, not a window), the host socket is bound before `setup` (so its name never changes after the facts are
-//! sent), and Node is spawned last in `setup`, after every native service it may ask for exists.
+//! error, not a window), the host and core-owner sockets are bound before `setup` (so their names never change after
+//! the facts are sent), and Node is spawned last in `setup`, after every native service it may ask for exists.
 
 use crate::{host, lifecycle, log};
 use serde_json::{Value, json};
@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+mod core_owner;
 // The Node child: its stdin pipe, its exit watch and its stop. Kept at its path for formal/shell-exit-receipt.
 #[path = "../../shell/src/node.rs"]
 mod process;
@@ -26,6 +27,7 @@ pub(crate) struct Launch {
     socket: String,
     token: String,
     listener: conn::Listener,
+    core_owner: String,
 }
 
 /// The host socket's name for this process: a named pipe on Windows, a socket file on macOS.
@@ -49,8 +51,8 @@ fn new_token() -> Result<String, String> {
 }
 
 impl Launch {
-    /// Node's entry (`MOMO_APP_ENTRY`, else `<app>/out/main/index.js`) and program, a fresh token and the bound
-    /// host socket. Fails when the entry is missing.
+    /// Node's entry (`MOMO_APP_ENTRY`, else `<app>/out/main/index.js`) and program, a fresh token, the bound host
+    /// socket and the served core-owner socket. Fails when the entry is missing or a socket cannot be bound.
     pub(crate) fn prepare(
         app_dir: &Path,
         packaged: bool,
@@ -66,26 +68,23 @@ impl Launch {
         let token = new_token()?;
         let socket = host_socket(user_data, instance_name, std::process::id());
         let listener = conn::Listener::bind(&socket)?;
+        let core_owner = core_owner::bind(user_data, instance_name, token.clone())?;
         Ok(Self {
             program,
             entry,
             socket,
             token,
             listener,
+            core_owner,
         })
     }
 
-    /// The host token, which main's core-owner connection also opens with (PROTOCOL.md › 12a).
-    pub(crate) fn token(&self) -> &str {
-        &self.token
-    }
-
-    /// Serves the host socket with `facts` and `handlers`, then starts Node with `args` and watches it: its end is
-    /// `gone("exited")`, its connection's end `gone("closed")` (`handlers.closed`).
+    /// Serves the host socket with `facts` (plus `coreOwner`) and `handlers`, then starts Node with `args` and watches
+    /// it: its end is `gone("exited")`, its connection's end `gone("closed")` (`handlers.closed`).
     pub(crate) fn start(
         self,
         args: &[String],
-        facts: Value,
+        mut facts: Value,
         handlers: host::Handlers,
     ) -> std::io::Result<()> {
         let Self {
@@ -94,7 +93,9 @@ impl Launch {
             socket,
             token,
             listener,
+            core_owner,
         } = self;
+        facts["coreOwner"] = Value::String(core_owner);
         host::serve(listener, token.clone(), facts, handlers);
         process::spawn(&program, &entry, args, &socket, &token)?;
         process::watch(|code| gone("exited", code));
@@ -106,6 +107,12 @@ impl Launch {
 /// stdin and kills it at the deadline.
 pub(crate) fn stop(grace: Duration) {
     process::stop(grace);
+}
+
+/// Ends every core main started and waits until they and what they run are gone (the quit's last step, or a forced
+/// end). Main's core-owner connection ending does the same.
+pub(crate) fn end_cores() {
+    core_owner::end_all();
 }
 
 /// Node is gone: `via` says how the shell learned it (`exited`: its process ended, `closed`: its connection did). The
