@@ -6,9 +6,10 @@
 //! (`wc.event`, `win.state`, `ipc.send`, …) leaves through `emit`/`emit_bin`, and every request to Node (`request`,
 //! `request_blocking`, `cancel_request`) and every cancel Node sends (`on_cancel`, `forget_cancel`) goes through the
 //! entries below, with `Call` the one request type. `emit`/`emit_bin` write to an `EventSink`, `EventSink::HOST`
-//! (`host::event`/`host::event_bin`) unless `set_event_sink` installed another before the first event, so the last
-//! H-final unit swaps that one sink for the native one and deletes this module's Node side rather than lines spread
-//! through startup, the services and exit.
+//! (`host::event`/`host::event_bin`) unless `set_event_sink` installed another before the first event; the requests
+//! and cancels go through a `RequestSink`, `RequestSink::HOST` (`host::request`, …) unless `set_request_sink`
+//! installed another before the first of them. So the last H-final unit swaps those two sinks for native ones and
+//! deletes this module's Node side rather than lines spread through startup, the services and exit.
 //!
 //! The order is the one the shell had: the entry is checked before Tauri builds (a missing main bundle is a startup
 //! error, not a window), the host and core-owner sockets are bound before `setup` (so their names never change after
@@ -170,40 +171,99 @@ pub(crate) fn emit_bin(name: &str, data: Value, bin: &[u8]) {
     (event_sink().event_bin)(name, data, bin);
 }
 
-/// A request to Node (`host::request`); `callback` runs once with its answer, at once with `gone` before Node
-/// connected (id 0 then). Returns the id `cancel_request` takes.
+/// A request's answer handler: runs once with Node's answer (or `gone`), the binary payload after it when there is one.
+pub(crate) type Answer = Box<dyn FnOnce(Result<Value, WireError>, Option<Vec<u8>>) + Send>;
+
+/// Where `request`/`request_blocking`/`cancel_request` go and where `on_cancel`/`forget_cancel` keep Node's cancels:
+/// Node's host socket (`HOST`) until the native responder replaces it, the `EventSink` pattern for requests. Plain
+/// function pointers (the closures boxed once, as `host` stores them anyway), so a request keeps the wire, ids, order
+/// and cancel semantics the direct `host::*` calls had.
+#[derive(Clone, Copy)]
+pub(crate) struct RequestSink {
+    /// What the sink is, for the log line and tests (`host` for Node's).
+    pub(crate) name: &'static str,
+    pub(crate) request: fn(&str, Value, Option<&[u8]>, Answer) -> u64,
+    pub(crate) request_blocking: fn(&str, Value, Duration) -> Result<Value, WireError>,
+    pub(crate) cancel_request: fn(u64),
+    pub(crate) on_cancel: fn(u64, Box<dyn FnOnce() + Send>),
+    pub(crate) forget_cancel: fn(u64),
+}
+
+fn host_request(method: &str, params: Value, bin: Option<&[u8]>, answer: Answer) -> u64 {
+    host::request(method, params, bin, answer)
+}
+
+fn host_on_cancel(id: u64, f: Box<dyn FnOnce() + Send>) {
+    host::on_cancel(id, f);
+}
+
+impl RequestSink {
+    /// Node's host socket: `host::request`/`request_blocking`/`cancel_request`/`on_cancel`/`forget_cancel`, which
+    /// answer `gone` (id 0) before Node connected.
+    pub(crate) const HOST: Self = Self {
+        name: "host",
+        request: host_request,
+        request_blocking: host::request_blocking,
+        cancel_request: host::cancel_request,
+        on_cancel: host_on_cancel,
+        forget_cancel: host::forget_cancel,
+    };
+}
+
+static REQUEST_SINK: OnceLock<RequestSink> = OnceLock::new();
+
+/// Installs the sink every later request and cancel goes through. Once only, and only before the first of them (which
+/// fixes `RequestSink::HOST`): otherwise it is handed back unchanged.
+#[allow(dead_code)] // The native responder's seam: the last H-final unit is its first caller.
+pub(crate) fn set_request_sink(sink: RequestSink) -> Result<(), RequestSink> {
+    REQUEST_SINK.set(sink)?;
+    log::log("node_host.requestSink", json!({"sink": sink.name}));
+    Ok(())
+}
+
+/// The installed request sink, `RequestSink::HOST` when none was.
+fn request_sink() -> &'static RequestSink {
+    request_sink_in(&REQUEST_SINK)
+}
+
+fn request_sink_in(cell: &OnceLock<RequestSink>) -> &RequestSink {
+    cell.get_or_init(|| RequestSink::HOST)
+}
+
+/// A request to Node through the installed `RequestSink`; `callback` runs once with its answer, at once with `gone`
+/// before Node connected (id 0 then). Returns the id `cancel_request` takes.
 pub(crate) fn request(
     method: &str,
     params: Value,
     bin: Option<&[u8]>,
     callback: impl FnOnce(Result<Value, WireError>, Option<Vec<u8>>) + Send + 'static,
 ) -> u64 {
-    host::request(method, params, bin, callback)
+    (request_sink().request)(method, params, bin, Box::new(callback))
 }
 
-/// Stops waiting for request `id` and tells Node to cancel it (`host::cancel_request`).
+/// Stops waiting for request `id` and tells Node to cancel it.
 pub(crate) fn cancel_request(id: u64) {
-    host::cancel_request(id);
+    (request_sink().cancel_request)(id);
 }
 
-/// A request to Node answered on this thread within `timeout`, else `Err(timeout)` and cancelled
-/// (`host::request_blocking`). Never from the host reader thread.
+/// A request to Node answered on this thread within `timeout`, else `Err(timeout)` and cancelled. Never from the host
+/// reader thread.
 pub(crate) fn request_blocking(
     method: &str,
     params: Value,
     timeout: Duration,
 ) -> Result<Value, WireError> {
-    host::request_blocking(method, params, timeout)
+    (request_sink().request_blocking)(method, params, timeout)
 }
 
-/// Runs `f` when Node cancels its request `id` (`host::on_cancel`).
+/// Runs `f` when Node cancels its request `id`.
 pub(crate) fn on_cancel(id: u64, f: impl FnOnce() + Send + 'static) {
-    host::on_cancel(id, f);
+    (request_sink().on_cancel)(id, Box::new(f));
 }
 
-/// Drops the cancel handler of Node's request `id` once it is answered (`host::forget_cancel`).
+/// Drops the cancel handler of Node's request `id` once it is answered.
 pub(crate) fn forget_cancel(id: u64) {
-    host::forget_cancel(id);
+    (request_sink().forget_cancel)(id);
 }
 
 /// Ends Node: waits `grace` for an accepted exit (stdin kept open while the exit receipt is pending), else closes its
@@ -306,6 +366,130 @@ mod tests {
                     Some(vec![0, 255, 7])
                 ),
                 ("win.state".to_string(), json!({"winId": 1}), None),
+            ]
+        );
+    }
+
+    /// What a request sink was asked, in order.
+    #[derive(Debug, PartialEq)]
+    enum Asked {
+        Request(String, Value, Option<Vec<u8>>),
+        Blocking(String, Value, Duration),
+        Cancel(u64),
+        OnCancel(u64),
+        Forget(u64),
+    }
+
+    thread_local! {
+        static ASKED: RefCell<Vec<Asked>> = const { RefCell::new(Vec::new()) };
+    }
+
+    fn ask(asked: Asked) {
+        ASKED.with(|a| a.borrow_mut().push(asked));
+    }
+
+    fn fake_request(method: &str, params: Value, bin: Option<&[u8]>, answer: Answer) -> u64 {
+        ask(Asked::Request(
+            method.into(),
+            params,
+            bin.map(<[u8]>::to_vec),
+        ));
+        answer(Ok(json!({"answered": method})), Some(vec![9]));
+        7
+    }
+
+    fn fake_request_blocking(
+        method: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> Result<Value, WireError> {
+        ask(Asked::Blocking(method.into(), params, timeout));
+        Err(WireError::new("timeout", "not answered"))
+    }
+
+    fn fake_on_cancel(id: u64, f: Box<dyn FnOnce() + Send>) {
+        ask(Asked::OnCancel(id));
+        f();
+    }
+
+    const RESPONDER: RequestSink = RequestSink {
+        name: "responder",
+        request: fake_request,
+        request_blocking: fake_request_blocking,
+        cancel_request: |id| ask(Asked::Cancel(id)),
+        on_cancel: fake_on_cancel,
+        forget_cancel: |id| ask(Asked::Forget(id)),
+    };
+
+    #[test]
+    fn without_an_installed_request_sink_requests_go_to_nodes_host() {
+        let cell = OnceLock::new();
+        let sink = request_sink_in(&cell);
+        assert_eq!(sink.name, "host");
+        assert!(std::ptr::fn_addr_eq(
+            sink.request_blocking,
+            host::request_blocking as fn(&str, Value, Duration) -> Result<Value, WireError>
+        ));
+        assert!(std::ptr::fn_addr_eq(
+            sink.cancel_request,
+            host::cancel_request as fn(u64)
+        ));
+        assert!(std::ptr::fn_addr_eq(
+            sink.forget_cancel,
+            host::forget_cancel as fn(u64)
+        ));
+        // The first request fixed the sink: a later one is refused and handed back.
+        assert_eq!(cell.set(RESPONDER).unwrap_err().name, "responder");
+        assert_eq!(request_sink_in(&cell).name, "host");
+    }
+
+    #[test]
+    fn an_installed_request_sink_gets_every_request_and_cancel_unchanged_and_in_order() {
+        let cell = OnceLock::new();
+        assert!(cell.set(RESPONDER).is_ok());
+        let sink = request_sink_in(&cell);
+        assert_eq!(sink.name, "responder");
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        let id = (sink.request)(
+            "app.quitHook",
+            json!({"phase": "before"}),
+            Some(&[1, 2]),
+            Box::new(move |result, bin| {
+                let _ = tx.send((result.map_err(|e| e.code), bin));
+            }),
+        );
+        assert_eq!(id, 7);
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            (Ok(json!({"answered": "app.quitHook"})), Some(vec![9]))
+        );
+        let blocking = (sink.request_blocking)("tray.update", json!({}), Duration::from_secs(3));
+        assert_eq!(blocking.unwrap_err().code, "timeout");
+        (sink.cancel_request)(id);
+        let (cancelled, ran) = std::sync::mpsc::channel();
+        (sink.on_cancel)(
+            11,
+            Box::new(move || {
+                let _ = cancelled.send(());
+            }),
+        );
+        assert!(ran.try_recv().is_ok());
+        (sink.forget_cancel)(11);
+
+        let asked = ASKED.with(|a| a.take());
+        assert_eq!(
+            asked,
+            vec![
+                Asked::Request(
+                    "app.quitHook".into(),
+                    json!({"phase": "before"}),
+                    Some(vec![1, 2])
+                ),
+                Asked::Blocking("tray.update".into(), json!({}), Duration::from_secs(3)),
+                Asked::Cancel(7),
+                Asked::OnCancel(11),
+                Asked::Forget(11),
             ]
         );
     }
