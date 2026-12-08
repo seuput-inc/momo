@@ -5,12 +5,6 @@
 pub mod accounts;
 pub mod agent;
 pub mod agentctl;
-pub mod aimemory;
-mod archive;
-pub mod autopilot;
-pub mod browsers;
-pub mod browsing;
-pub mod care;
 pub mod clients;
 pub mod control;
 mod diagnostic_bundle;
@@ -19,21 +13,16 @@ pub mod emulator;
 pub mod ext;
 pub mod hub;
 pub mod ipc;
-mod logs;
 mod low_space;
 pub mod mcp_hub;
 pub mod memory;
-mod memsync;
 pub mod models;
 pub mod notify_focus;
 pub mod omp;
 pub mod owner;
-pub mod pages;
 pub mod pool;
 pub mod prefs;
 pub mod procs;
-pub mod remote;
-pub mod remotebytes;
 mod restart;
 pub mod resume;
 pub mod routines;
@@ -42,21 +31,14 @@ pub mod server;
 pub mod sessions;
 pub mod setup;
 pub mod sidecar;
-pub mod ssh;
 mod stats;
-pub mod stock;
-pub mod supervise;
-mod transcription;
 // shortcut: the contract the units T2.2-T2.5 fill is unused until they land; drop this allow with the last of them.
 mod app_update;
 #[allow(dead_code)]
 mod tools;
 mod turn_edits;
 mod update_feed;
-pub mod upkeep;
 pub mod usage;
-pub mod vms;
-pub mod web;
 pub mod wsl_copy;
 
 pub use server::{registry, serve, serve_as};
@@ -69,6 +51,18 @@ pub use momo_base::{
 };
 #[cfg(windows)]
 pub use momo_base::{user_app, windows_executable};
+
+// The remote devices and the web edge (`crates/remote`), Autopilot (`crates/autopilot`) and the subsystems that stand
+// on those alone (`crates/services`), under the same names.
+pub use momo_autopilot::autopilot;
+pub use momo_remote::{pages, remote, remotebytes, web};
+pub use momo_services::{
+    aimemory, archive, browsers, browsing, care, logs, memsync, ssh, stock, supervise,
+    transcription, upkeep, vms,
+};
+
+#[cfg(test)]
+mod web_store_wire_tests;
 
 #[cfg(windows)]
 pub use sys::{

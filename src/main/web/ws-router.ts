@@ -1,5 +1,5 @@
 /**
- * Main's side of the paired pages' router. The sockets are the core's (`native/momo/crates/core/src/web/router.rs`,
+ * Main's side of the paired pages' router. The sockets are the core's (`native/momo/crates/remote/src/web/router.rs`,
  * native-rust ledger 8c): there each connection is rate limited, its frames parsed, its pushes numbered, batched every
  * 75 ms with a reply's streaming deltas merged and dropped while the page reports itself hidden, and each call is
  * checked against the channel policy (ipc-policy.ts), the web-only channels and the device's grants. What stays here

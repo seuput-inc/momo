@@ -2,7 +2,7 @@
  * Settings › Projects & launch › Ephemeral VMs: local recipes (commands the person configures on this computer, or
  * approves from a project's `.momo/vm-recipes.json`) and the VMs they own, with create, stop, resume, destroy and each
  * one's failure. Momo connects no cloud provider: the cost line says so beside the list. Recipes, the ledger, the trust
- * check and the runner are the core's (`native/momo/crates/core/src/vms`); this page only asks. Lazy (Settings is not
+ * check and the runner are the core's (`native/momo/crates/services/src/vms`); this page only asks. Lazy (Settings is not
  * the first screen) and absent on a paired page, which has no VM channel.
  */
 import { FileCode2, FolderInput, Plus, ShieldAlert } from "lucide-react";

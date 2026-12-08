@@ -7,7 +7,7 @@ import { coreGit } from "./local/git/exec";
 import { gitSync, initRepoWithRemote } from "./local/git/test-repos";
 
 /**
- * The audit is the core's (`crates/core/src/autopilot/audit.rs`); these are its typed clients for the parity suites, over
+ * The audit is the core's (`crates/autopilot/src/autopilot/audit.rs`); these are its typed clients for the parity suites, over
  * the requests the core serves for them (`autopilot.snapshot`, `autopilot.audit`).
  */
 export interface AuditSnapshot {

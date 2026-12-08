@@ -1,6 +1,6 @@
 /**
  * Memory shared between a person's paired computers (C8): the typed client of the core's memory sync
- * (`native/momo/crates/core/src/memsync`), which runs a device's rounds with each host (pages, then session
+ * (`native/momo/crates/services/src/memsync`), which runs a device's rounds with each host (pages, then session
  * conclusions, each pulled then pushed; every five minutes while a host is connected and whenever its link comes
  * up), keeps the cursors and agreement pairs in `<userData>/ai-memory/sync.json`, answers a device's
  * `host.memory.*` requests from this computer's server, and computes the page hashes older computers compare.

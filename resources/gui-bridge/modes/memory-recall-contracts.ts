@@ -7,7 +7,7 @@
 
 /**
  * Spawn env: the path of a small JSON file `{url, dataDir}` the core's memory service keeps current while memory is on
- * (`native/momo/crates/core/src/aimemory/service`). A file, not the values themselves: a tab's omp
+ * (`native/momo/crates/services/src/aimemory/service`). A file, not the values themselves: a tab's omp
  * starts before memory's setup pass has learned the data dir (it runs after the first tab), and the switch may change
  * while the omp runs; the bridge reads the file at each prompt.
  */

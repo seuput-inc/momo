@@ -4,7 +4,7 @@
  * `momo` here, then this computer's own capture of that repository made `momo` with the canonical
  * key `momo`, and every read of the first (pages, sessions, the sync's own listing) failed.
  *
- * The repair is the core's (`native/momo/crates/core/src/upkeep/names.rs`): a rename by id of a project no
+ * The repair is the core's (`native/momo/crates/services/src/upkeep/names.rs`): a rename by id of a project no
  * checkout ever captured into, to `<name>-unclaimed` (`-2`, … when taken). This file is its client.
  */
 import type { AiMemoryProject, AiMemoryProjectRef } from "../../shared/ai-memory";

@@ -4,7 +4,7 @@ import { seededDevice } from "./test-web-devices";
 import { StoresChannel } from "./web-stores-client";
 
 // The copy's rules for the core's snapshots, over synthetic events: no core process. The core side is
-// crates/core/src/web/store.rs; devices-store.test.ts and blocks-store.test.ts run both together.
+// crates/remote/src/web/store.rs; devices-store.test.ts and blocks-store.test.ts run both together.
 const named = (name: string): WebDevice => seededDevice({ deviceId: name, name }).record;
 const snapshot = (names: string[], version: number, ack = 0) => ({ list: names.map(named), version, ack });
 const told = (names: string[], version: number, ack = 0, notify = false) => ({

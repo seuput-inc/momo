@@ -1,5 +1,5 @@
 /**
- * Computer sharing's devices instance in the core (`crates/core/src/remote/devices/`), as main holds it: the device
+ * Computer sharing's devices instance in the core (`crates/remote/src/remote/devices/`), as main holds it: the device
  * and host records, Tailscale's side, the host's listener and gate, and each known host's reconnecting client run
  * there. Main mirrors what the core tells (`remote.devices.state`) for its synchronous readers and answers what only
  * it can say (`policy`: Mobile web's allowed accounts and blocks; `admit`: the person's approval; `tailnet`: a test

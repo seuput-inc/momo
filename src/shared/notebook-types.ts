@@ -1,6 +1,6 @@
 /**
  * `notebook:request` (unit 5, F03): the Files panel's notebook view runs its cells in a Jupyter kernel the core owns
- * (`crates/core/src/notebook`). One kernel per open notebook view; the view starts it, sends one cell at a time,
+ * (`crates/base/src/notebook`). One kernel per open notebook view; the view starts it, sends one cell at a time,
  * long-polls its frames, interrupts it and stops it when it closes.
  */
 

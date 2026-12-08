@@ -1,6 +1,6 @@
 /**
  * Test support: a `web-devices.json` written by hand, for a test that needs paired devices before the core opens the
- * folder. Pairing is the web edge's (`crates/core/src/web/server.rs`), so no TypeScript code makes a device; the
+ * folder. Pairing is the web edge's (`crates/remote/src/web/server.rs`), so no TypeScript code makes a device; the
  * file's format is the contract between that and these tests.
  */
 import { createHash, randomBytes } from "node:crypto";

@@ -20,6 +20,13 @@ workspace = true
 [dependencies]
 # The lower layer: its modules are re-exported here under their old names (`lib.rs`).
 momo-base = { path = "../base" }
+# The remote devices and the web edge, re-exported the same way (`lib.rs`); the hooks they ask for are set in
+# `server::registry`.
+momo-remote = { path = "../remote" }
+# Autopilot's runs, re-exported the same way.
+momo-autopilot = { path = "../autopilot" }
+# ai-memory, memory care, the stock helper, SSH, VMs and the rest of `crates/services`, re-exported the same way.
+momo-services = { path = "../services" }
 momo-checks = { path = "../checks" }
 # Items commit a batch and its per-chat notices together. Use the same SQLite on both supported OSes.
 rusqlite = { version = "=0.41.1", default-features = false, features = ["bundled"] }
@@ -28,8 +35,6 @@ momo-sysproxy = { path = "../sysproxy" }
 # Diagnostic bundles use stock's stored/deflated ZIP entries and publish a completed file without clobbering Downloads.
 zip = { version = "=9.5.1", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 tempfile = "3"
-# Repository thumbnails decode bounded raster inputs and normalize them to small PNGs; no SVG or default codecs.
-image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg", "webp", "ico"] }
 # The process's base: requests run concurrently (a slow listing never holds a small read behind it). Only the
 # features used: `process` and `time` run git with its timeout, `macros` joins and races a git's pipes, its exit
 # and its kill, `net` is the control socket (a Unix socket, a Windows named pipe), and `fs` reads bounded repository artwork off the hub.
@@ -43,13 +48,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value", "float_roundtrip", "preserve_order"] }
 # MIME headers and snippets use the same charset labels as TextDecoder.
 encoding_rs = "0.8"
-# Listings sort as the page's `Intl.Collator(locale, { numeric: true })` does: ICU's collation, same algorithm and data.
-icu_collator = "2"
-# The folder picker's filter lowercases as `toLocaleLowerCase()` does (Turkish, Azeri and Lithuanian rules included).
-icu_casemap = "2"
-icu_locale_core = "2"
 # A shared checkout's claimed paths compare with git's listing in NFC, as `String.prototype.normalize` did
-# (`git/checkout.rs`); already linked through `icu_collator`.
+# (`git/checkout.rs`).
 icu_normalizer = "2"
 # Memory upkeep reads `\p{L}`, `\p{N}` and `\p{Script=…}` as JavaScript's regexes do (`upkeep/`); already linked through `icu_collator`.
 icu_properties = "2"
@@ -69,18 +69,12 @@ http-body-util = "0.1"
 # the system store on Linux) plus `NODE_EXTRA_CA_CERTS`, as Node's `fetch` honoured that variable.
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
-rustls-platform-verifier = "0.7"
 # SHA-256, added once for the whole workspace (ledger 7b): the staged ai-memory binary is trusted only by the hash its
 # build recorded, the extension root is compared by its files' hashes and an overlay is named by its content's; the
 # memory sync's page hashes (7e) are the same function. RustCrypto's pure Rust implementation, no C build;
 # 0.11 with the remote link's HKDF (one RustCrypto generation).
 sha2 = "0.11"
-# The remote link (`remote/`; native-rust ledger R1-R3), as `remote/crypto.ts` and `wire.ts` spelled it with
-# node:crypto and node:zlib, one RustCrypto generation: X25519 static and ephemeral keys, the HKDF-SHA256 key
-# schedule, the SHA-256 transcript, AES-256-GCM frames under a counter nonce (no `getrandom`: keys come from the
-# handshake, random bytes from `sys::random`). base64url for the raw keys.
-x25519-dalek = { version = "3", default-features = false, features = ["static_secrets", "zeroize"] }
-hkdf = "0.13"
+# The accounts' secrets (`accounts/secrets.rs`): AES-256-GCM, the remote link's RustCrypto generation (`crates/remote`).
 aes-gcm = { version = "0.11", default-features = false, features = ["aes", "alloc"] }
 base64 = "0.23"
 # Raw deflate with a preset dictionary (the link's context, `deflateRawSync({dictionary})`): `set_dictionary` needs a
@@ -89,18 +83,11 @@ base64 = "0.23"
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 # The provider CLIs' packages (agent/cli_manager): unpacked entry by entry, links and escaping paths refused.
 tar = { version = "0.4", default-features = false }
-# The web edge (`web/`; 8a): constant-time compares of the serve secret and a device secret's hash, the P-256 device
-# proof (`ieee-p1363` over SHA-256), brotli at quality 9 for a file without a built `.br`, and the WebSocket with
-# permessage-deflate and context takeover both ways, as `ws` negotiates it (yawc is the one maintained crate found
-# that does; MPL-2.0, file-level).
+# Constant-time compares of a secret (the web edge's own are `crates/remote`'s).
 subtle = "2"
-# `ecdh` is Web Push's key agreement (RFC 8291), `ecdsa` signs its VAPID token (`web/push.rs`).
-p256 = { version = "0.14", default-features = false, features = ["ecdh", "ecdsa", "std"] }
-brotli = { version = "9", default-features = false, features = ["std"] }
+# Slack's Socket Mode WebSocket (`routines/runtime/slack.rs`), with permessage-deflate as the web edge's.
 yawc = { version = "0.5", default-features = false, features = ["zlib"] }
-# The WebSocket handshake is answered here, byte for byte as `ws` answers it (yawc's own answer differs: it puts
-# `client_max_window_bits=9` where `ws` says nothing), so the `Sec-WebSocket-Accept` digest is computed here
-# and yawc only frames the upgraded stream; `futures-util` is its `Sink` for sending.
+# The extension seeds' SHA-1 (`ext/seeds.rs`).
 sha1 = "0.11"
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 # Live logs watch only the directory, including inotify on Linux. macOS also uses FSEvents for the sessions tree.
@@ -108,26 +95,18 @@ notify = { version = "8", default-features = false, features = ["macos_fsevent"]
 # The agent's models.yml is edited in place (`models/file`): a lossless tree keeps every comment and the layout of
 # what an edit does not touch, as the `yaml` package's Document did. No base64 (`binary` tags are never written).
 yaml-edit = { version = "=0.3.6", default-features = false }
-# A GET made as main's Node `fetch` made it (`http/node_fetch.rs`): Node's bundled roots are Mozilla's list, which
-# webpki-roots carries from the same source; a proxy URL's credentials are percent-decoded as `decodeURIComponent`.
-webpki-roots = "1"
-percent-encoding = "2"
 
 [target.'cfg(unix)'.dependencies]
 # errno values for node's error codes (`ENOENT: no such file or directory, stat '…'`), and the SIGTERM that asks a
 # git past its timeout or its output cap to end (`sys.rs`).
 libc = "0.2"
-# Restore inside an opened directory without following links made by a worktree hook.
-rustix = { version = "1", features = ["fs"] }
-
-[target.'cfg(windows)'.dependencies]
-# A rename's "is the target the source itself" (a case-only rename) needs the file's identity, which std keeps
-# unstable on Windows (`windows_by_handle`).
-same-file = "1"
 
 [dev-dependencies]
 # The test hooks and helpers of the lower layer this crate's own tests use.
 momo-base = { path = "../base", features = ["test-support"] }
+momo-remote = { path = "../remote", features = ["test-support"] }
+momo-autopilot = { path = "../autopilot", features = ["test-support"] }
+momo-services = { path = "../services", features = ["test-support"] }
 # `test-util`: the control socket's waits and timeouts are tested on a paused clock, as the TypeScript's were on fake timers.
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "io-util", "sync", "test-util"] }
 # Certificates for the HTTPS stand-ins of `http.rs`' tests, made per run (a short validity: macOS refuses a server

@@ -1,6 +1,6 @@
 /**
  * Mobile web's brain on this computer: the switch, the Tailscale it needs, and the page's address (design §4.2).
- * The state machine is the core process's (`native/momo/crates/core/src/tailscale/service.rs`: phases, the poll
+ * The state machine is the core process's (`native/momo/crates/base/src/tailscale/service.rs`: phases, the poll
  * tick's reading of `tailscale status` and `serve status`, enable, disable, install, sign-in, publish, confirm and
  * unpublish, the block retry, Funnel stopping the server); this file is its typed client.
  *

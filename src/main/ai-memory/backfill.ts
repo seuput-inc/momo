@@ -1,7 +1,7 @@
 /**
  * Session conclusions for the turns that ended before the server captured them (it keeps a turn's last reply only from
  * 19 Oct 2026 21:49 UTC on), read back from omp's own journals. The pass is the core's
- * (`native/momo/crates/core/src/care/backfill.rs`): which journals, which project each belongs to, which turns the
+ * (`native/momo/crates/services/src/care/backfill.rs`): which journals, which project each belongs to, which turns the
  * server already captured itself, what is written under this computer's device id (`backfill:<session>:<message ms>`,
  * so sync carries each copy to the paired computers exactly once), and the state (`memo.backfill`) that records the
  * journals a pass finished, keyed by the database id the server reports. The stock worker reads a journal

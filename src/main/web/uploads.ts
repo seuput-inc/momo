@@ -1,6 +1,6 @@
 /**
  * `POST /upload`: a file from the phone (a photo, an attachment) lands on the host so an agent can read it.
- * The store lives in the core (`crates/core/src/web/uploads.rs`), shared with the web server there: it keeps the
+ * The store lives in the core (`crates/remote/src/web/uploads.rs`), shared with the web server there: it keeps the
  * file at `<userData>/web-uploads/<deviceId>/<uuid>/<name>` (dirs 0700, files 0600), at most 25 MiB each and
  * 200 MiB per device in any 24 hours, and deletes it 24 hours after arriving. This is the typed client the rest of
  * main calls: a paired computer's attachment (`store`), a picture a call names (`take`, read and deleted at

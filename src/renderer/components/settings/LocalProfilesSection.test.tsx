@@ -1,6 +1,6 @@
 /**
  * Settings › General › Local profiles: add, rename, switch and delete (asked first, for good), and a list that
- * follows another window's change. The profile rules themselves are the core's (`crates/core/src/profiles/tests.rs`).
+ * follows another window's change. The profile rules themselves are the core's (`crates/base/src/profiles/tests.rs`).
  */
 
 import { parseHTML } from "linkedom";

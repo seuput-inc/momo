@@ -6696,8 +6696,8 @@ New task and worktree code adapted from the same Orca commit, with changes:
 
 - src/main/local/git/setup-draft.ts, from src/shared/workspace-setup/setup-script-import*.ts and
   setup-script-package-manager-suggestion.ts (a setup-hook draft from another tool's config)
-- native/momo/crates/core/src/git/sparse.rs and the sparse and parallel checkout of
-  native/momo/crates/core/src/git/worktree.rs, from src/main/git/worktrees/creation/
+- native/momo/crates/base/src/git/sparse.rs and the sparse and parallel checkout of
+  native/momo/crates/base/src/git/worktree.rs, from src/main/git/worktrees/creation/
   worktree-sparse-add.ts and checkout-workers-git-args.ts
 - src/renderer/stores/new-tasks.ts and src/renderer/components/layout/sidebar/NewTaskRows.tsx, from
   src/renderer/src/components/worktree-creation/worktree-setup-steps.ts, worktree-creation-clock.ts and
@@ -6753,7 +6753,7 @@ Dictation transcription target code adapted from the same Orca commit (d75eb51c)
 
 - src/shared/transcription-target.ts (the endpoint URL rules and the same-endpoint key rule), from
   src/shared/speech/openai-compatible-endpoint.ts
-- src/main/transcription-target.ts and native/momo/crates/core/src/transcription.rs (one saved
+- src/main/transcription-target.ts and native/momo/crates/services/src/transcription.rs (one saved
   OpenAI-compatible service, its key in the OS keystore, the take sent by the core with a deadline
   and a cancel), from src/main/speech/cloud-transcription-target.ts
 - src/renderer/components/settings/TranscriptionTargetRow.tsx (a settings row in place of a dialog),
@@ -6844,7 +6844,7 @@ Notebook code adapted from Orca (https://github.com/stablyai/orca,
 commit d75eb51c0c1a4f66ce5be4c6287d2d9cc27b878f), Copyright (c) 2026 Lovecast Inc., with changes
 (license text: LICENSES/MIT-orca.txt):
 
-- native/momo/crates/core/src/notebook/bridge.py and mod.rs, src/main/notebook.ts and src/renderer/
+- native/momo/crates/base/src/notebook/bridge.py and mod.rs, src/main/notebook.ts and src/renderer/
   components/panels/viewers/notebook-kernel.ts, notebook-document.ts and NotebookEditor.tsx, from
   resources/notebook/kernel-bridge.py, src/main/notebook/notebook-kernel.ts and src/renderer/src/
   components/editor/notebook/kernel/ (IpynbKernelToolbar.tsx, ipynb-kernel-session.ts,
@@ -6965,13 +6965,13 @@ Git host and submodule code adapted from Orca (https://github.com/stablyai/orca,
 commit d75eb51c0c1a4f66ce5be4c6287d2d9cc27b878f), Copyright (c) 2026 Lovecast Inc., re-implemented in
 Rust and Momo's components with changes (license text: LICENSES/MIT-orca.txt):
 
-- native/momo/crates/core/src/forge/ (pull requests on GitLab, Gitea, Bitbucket and Azure DevOps), from
+- native/momo/crates/base/src/forge/ (pull requests on GitLab, Gitea, Bitbucket and Azure DevOps), from
   src/main/source-control/forge-provider.ts, forge-provider-detection.ts, forge-review-mappers.ts,
   hosted-review-api-request.ts, src/main/gitea/client.ts, repository-ref.ts, pull-request-mappers.ts,
   src/main/bitbucket/client.ts, repository-ref.ts, pull-request-mappers.ts, bitbucket-auth-config.ts,
   src/main/azure-devops/client.ts, azure-devops-api-request.ts, repository-ref.ts and
   pull-request-mappers.ts
-- native/momo/crates/core/src/git/submodule.rs, src/renderer/components/panels/scm/ChangeTree.tsx (its
+- native/momo/crates/base/src/git/submodule.rs, src/renderer/components/panels/scm/ChangeTree.tsx (its
   submodule rows) and src/renderer/components/panels/scm/submodules.tsx, from
   src/main/git/source-control/submodules/submodule-diff.ts, submodule-gitlink-oid.ts,
   submodule-status.ts, submodule-paths.ts and src/renderer/src/components/right-sidebar/source-control/
@@ -7163,7 +7163,7 @@ Worktree setup code adapted from Orca (https://github.com/stablyai/orca,
 commit d75eb51c0c1a4f66ce5be4c6287d2d9cc27b878f), Copyright (c) 2026 Lovecast Inc., with changes
 (license text: LICENSES/MIT-orca.txt):
 
-- the setup hook approval of native/momo/crates/core/src/git/seed.rs and
+- the setup hook approval of native/momo/crates/base/src/git/seed.rs and
   src/main/local/git/worktree-seed.ts, from src/main/workspace-hooks/created-worktree-setup-trust.ts and
   src/renderer/src/components/sidebar/workspace-creation/hook-trust/OrcaYamlTrustDialog.tsx (a setup
   script runs only while its SHA-256 matches an approved one; a differing one asks first)
@@ -7196,11 +7196,11 @@ Storage and resource code adapted from Orca (https://github.com/stablyai/orca), 
 Inc., commit d75eb51c0c1a4f66ce5be4c6287d2d9cc27b878f, with changes (Momo's Rust core and session tags, Momo's
 kit and stores, English and Korean strings). Paths after "from" are Orca's at that commit:
 
-- native/momo/crates/core/src/disk/space.rs (scan budgets, top-level compaction, the per-worktree and per-repo
+- native/momo/crates/base/src/disk/space.rs (scan budgets, top-level compaction, the per-worktree and per-repo
   rows, WSL measured by du), from src/shared/workspace-disk-space/workspace-space-scan-budget.ts,
   workspace-space-compaction.ts, workspace-space-types.ts and src/main/workspaces/space-analysis/
   workspace-space-local-scan.ts, workspace-space-analysis.ts and workspace-space-worktree-row.ts
-- native/momo/crates/core/src/disk/history_usage.rs, from src/main/codex/history/disk-usage/
+- native/momo/crates/base/src/disk/history_usage.rs, from src/main/codex/history/disk-usage/
   codex-history-disk-usage.ts and codex-history-disk-usage-worker-entry.ts
 - native/momo/crates/core/src/procs/workspaces.rs and native/momo/crates/core/src/memory/series.rs (memory
   per workspace and chat, the app's own processes, the history ring), from src/main/memory/collector.ts,
@@ -7213,11 +7213,11 @@ kit and stores, English and Korean strings). Paths after "from" are Orca's at th
   and resources/pty/ResourcePtyRow.tsx and use-resource-pty-actions.ts (PTY identity and confirmation); the
   summary's memory bar (this computer's RAM split by owner, from resource-usage-popover-summary.tsx), the name
   sort and going to a chat's tab or a terminal (resource-usage-popover-body.tsx).
-- native/momo/crates/core/src/disk/cleanup.rs (the protections by Orca's names, the evaluation, the scan's
+- native/momo/crates/base/src/disk/cleanup.rs (the protections by Orca's names, the evaluation, the scan's
   git evidence and its concurrency), from src/shared/workspace-cleanup/workspace-cleanup.ts,
   workspace-cleanup-evaluation.ts and src/main/ipc/workspace-cleanup/workspace-cleanup-scan.ts and
   workspace-cleanup-git-evidence.ts
-- native/momo/crates/core/src/git/prune_guard.rs, from src/main/git/worktrees/removal/worktree-prune-guard.ts
+- native/momo/crates/base/src/git/prune_guard.rs, from src/main/git/worktrees/removal/worktree-prune-guard.ts
 - native/momo/crates/core/src/procs/leftovers.rs and the pool's sleepWorkspace (native/momo/crates/core/src/
   pool/later.rs), from src/renderer/src/components/status-bar/resources/popover/
   resource-usage-kill-dialog.tsx, src/main/runtime/terminal/stop/project-terminal-stop.ts and
@@ -7227,16 +7227,16 @@ kit and stores, English and Korean strings). Paths after "from" are Orca's at th
 - src/shared/cleanup-blocker-sets.ts (which protections block a manual delete and which need a second
   confirm), from src/shared/workspace-cleanup/workspace-cleanup.ts and src/renderer/src/store/slices/
   workspace-cleanup/workspace-cleanup-removal-targets.ts
-- native/momo/crates/core/src/disk/removal.rs (a workspace's real removal, a merged branch with it), from
+- native/momo/crates/base/src/disk/removal.rs (a workspace's real removal, a merged branch with it), from
   src/main/runtime/workspaces/removal/* and src/main/workspaces/cleanup/workspace-cleanup-removal-step.ts
-- native/momo/crates/core/src/disk/rules.rs and src/shared/auto-cleanup.ts (the rules, a project's override,
+- native/momo/crates/base/src/disk/rules.rs and src/shared/auto-cleanup.ts (the rules, a project's override,
   the evaluation and the run history), from src/shared/workspace-cleanup/workspace-cleanup-policy.ts,
   workspace-cleanup-evaluation.ts, workspace-cleanup-run.ts and src/main/workspaces/cleanup/
   workspace-cleanup-run-history.ts
 - src/main/disk/cleanup-runner.ts, from src/main/workspaces/cleanup/workspace-cleanup-runner.ts
-- native/momo/crates/core/src/termhistory.rs (the sweep of a gone session's terminal history), from
+- native/momo/crates/base/src/termhistory.rs (the sweep of a gone session's terminal history), from
   src/main/pty/history/terminal-history-gc.ts and terminal-history-session-folder-gc.ts
-- native/momo/crates/core/src/disk/temp_sweep.rs, from src/main/ipc/runtime-transfers/
+- native/momo/crates/base/src/disk/temp_sweep.rs, from src/main/ipc/runtime-transfers/
   runtime-upload-temp-sweep.ts and src/main/plugins/installation/plugin-git-temp-sweep.ts
 - src/renderer/components/settings/AutoCleanupSection.tsx, from src/renderer/src/components/settings/
   workspace-cleanup/workspace-cleanup-automatic-section.tsx, workspace-cleanup-rule-rows.tsx and
@@ -7287,7 +7287,7 @@ Copyright (c) 2026 Lovecast Inc., with changes:
   bot-memory-history.ts, bot-memory-ops.ts, bot-memory-tidy-up-apply.ts, bot-memory-tidy-up-draft.ts,
   bot-memory-ops-pilot.ts and bot-memory-readd-guard.ts (a bot's memory journal, its tidy-up applied by
   code and the guard against tidied lines coming back)
-- native/momo/crates/core/src/redact.rs, from src/shared/crash-reporting/crash-report-redaction.ts
+- native/momo/crates/base/src/redact.rs, from src/shared/crash-reporting/crash-report-redaction.ts
   (redactSecretLike, as a scanner)
 - lastTurn and typedWords in resources/gui-bridge/modes/bots-core.ts, from src/shared/bots/bot-memory-source.ts
   and src/main/bots/bot-memory-ops-pilot.ts
@@ -7330,7 +7330,7 @@ Notification and visual effects code adapted from Orca (https://github.com/stabl
 commit d75eb51c0c1a4f66ce5be4c6287d2d9cc27b878f), Copyright (c) 2026 Lovecast Inc., with changes
 (license text: LICENSES/MIT-orca.txt):
 
-- native/momo/crates/core/src/notify_focus.rs and the WNF read in native/momo/crates/core/src/sys.rs,
+- native/momo/crates/core/src/notify_focus.rs and the WNF read in native/momo/crates/base/src/sys.rs,
   from src/main/notifications/notification-focus-state.ts, macos-focus-state.ts and
   windows-focus-state.ts (no app sound while the OS's Focus holds banners back)
 - the sound file of src/renderer/lib/notification-sound.ts, from src/main/ipc/notifications/
@@ -23498,7 +23498,7 @@ authors as stated in the repository listed above.
 
 Momo native binaries: statically linked Rust crates
 
-Cargo.lock SHA-256: 653b674ddac5726053e9907e78273c0155aac15c49a872b8c6f0c5825197df2f
+Cargo.lock SHA-256: 03aa0b473e1580ea48d9e7eebb5578c2c7ac09877f69b6194935b4eb7add754c
 
 The binaries Momo builds from its own Rust source in native/momo (shipped under momo-bin/) link the
 crates below. Set: normal dependencies of every workspace crate for aarch64-apple-darwin and

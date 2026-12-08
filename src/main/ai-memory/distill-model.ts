@@ -1,7 +1,7 @@
 /**
  * The one model call the upkeep makes: `omp -p` on the cheap role, no tools, no session, no extensions (so ai-memory's
  * own extension does not record the call), a system prompt of our own and the digest on stdin. The core runs it
- * (`native/momo/crates/core/src/upkeep/model.rs`: the arguments, the empty folder of its own, the 180 s limit, the
+ * (`native/momo/crates/services/src/upkeep/model.rs`: the arguments, the empty folder of its own, the 180 s limit, the
  * reading of omp's event lines); this file hands it how omp starts.
  */
 import { core } from "../core/process";

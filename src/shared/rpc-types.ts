@@ -696,7 +696,7 @@ export type RpcCommand =
 	// Agents › GitHub › GitLab over glab (src/main/local/git/gitlab.ts; contract src/shared/gitlab.ts).
 	| { id?: string; type: "gitlab"; request: GitlabRequest }
 	// What a web page says about itself, for a conversation link's hover card (core `webPeek.get`,
-	// native/momo/crates/core/src/web_peek.rs: https only, public addresses only, 5 s, 256 KiB).
+	// native/momo/crates/base/src/web_peek.rs: https only, public addresses only, 5 s, 256 KiB).
 	| { id?: string; type: "web_peek"; url: string }
 	// Source control in the Changes panel (src/main/local/git/scm.ts): plain git
 	// mutations on the session checkout; git_commit_message runs stock

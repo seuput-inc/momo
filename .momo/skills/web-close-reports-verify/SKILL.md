@@ -1,6 +1,6 @@
 ---
 name: web-close-reports-verify
-description: "Checks that a paired web page's Files-edit reports are kept per live connection and that no agent close releases a tab a settled live page holds unsaved edits in. Use when changing native/momo/crates/core/src/web/file_edits.rs, receive / dispatch / file_edit_report / finish / unless_dirty in native/momo/crates/core/src/web/router.rs, release_entry in native/momo/crates/core/src/pool/windows.rs, native/momo/crates/core/src/agentctl/rules/tab_close.rs, src/renderer/web/FileEditReporter.tsx, close_tab in native/momo/crates/core/src/agentctl/service/sessions/stop.rs, closeWindowTab in src/main/tab-release.ts or src/main/web/file-edit-reports.ts; or when asked whether a phone's unsaved edit can be lost to an agent's close."
+description: "Checks that a paired web page's Files-edit reports are kept per live connection and that no agent close releases a tab a settled live page holds unsaved edits in. Use when changing native/momo/crates/remote/src/web/file_edits.rs, receive / dispatch / file_edit_report / finish / unless_dirty in native/momo/crates/remote/src/web/router.rs, release_entry in native/momo/crates/core/src/pool/windows.rs, native/momo/crates/core/src/agentctl/rules/tab_close.rs, src/renderer/web/FileEditReporter.tsx, close_tab in native/momo/crates/core/src/agentctl/service/sessions/stop.rs, closeWindowTab in src/main/tab-release.ts or src/main/web/file-edit-reports.ts; or when asked whether a phone's unsaved edit can be lost to an agent's close."
 ---
 
 # Web close reports verification

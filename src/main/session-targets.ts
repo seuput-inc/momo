@@ -1,7 +1,7 @@
 /**
  * What this computer's sessions work in (`shared/session-target.ts`), for every view of them: this computer's
  * windows and phone pages through IPC, a paired computer through `sessions.targets`/`sessions.artwork` on the link.
- * The git, the journal reads and the image lookups are the core's (`crates/core/src/repo_images`): it answers a
+ * The git, the journal reads and the image lookups are the core's (`crates/base/src/repo_images`): it answers a
  * list from git and its image cache only, and looks images up, bounded and cached, only when asked by root.
  */
 import * as path from "node:path";

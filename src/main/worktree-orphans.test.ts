@@ -21,7 +21,7 @@ import {
 
 installOrphansRig();
 
-// classifyOrphan moved to the core process with its cases (native/momo/crates/core/src/git/orphans.rs).
+// classifyOrphan moved to the core process with its cases (native/momo/crates/base/src/git/orphans.rs).
 
 describe("listOrphanWorktrees", () => {
 	it(
