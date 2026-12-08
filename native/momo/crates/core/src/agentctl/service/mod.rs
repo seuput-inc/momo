@@ -1684,11 +1684,6 @@ pub const TAB_GONE: &str = "This session's tab is gone.";
 
 static INSTANCES: LazyLock<Mutex<HashMap<u64, AgentControl>>> = LazyLock::new(Default::default);
 
-/// Tests that leave a revoked worker in [`INSTANCES`] hold this, and so do tests that need no worker to be stopping:
-/// [`stopping_worker_tags`] reads every instance in the process, so the two would otherwise race.
-#[cfg(test)]
-pub(crate) static STOPPING_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
 /// Resolves the actual running local conversation. The provider never supplies the lane or conversation.
 pub(crate) fn native_host(
     lane: &str,
