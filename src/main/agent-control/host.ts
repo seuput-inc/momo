@@ -105,7 +105,7 @@ import type { ControlTabInfo, SidecarPool, TabActivity } from "../sidecar-pool";
 import type { SidecarLike } from "../sidecar-types";
 import { nextSnowflake } from "../snowflake";
 import { stockHelperRequest } from "../stock-helper";
-import { recordTurnStop } from "../turn-stop-log";
+import { dispatchedCommand, recordTurnStop } from "../turn-stop-log";
 import { type ClientWindow, isWebWindow } from "../web/client-window";
 import type { FileEditReports, FileEditTarget } from "../web/file-edit-reports";
 import type { UploadStore } from "../web/uploads";
@@ -777,8 +777,10 @@ export class AgentControlRuntime {
 								() => undefined,
 							);
 						} else if (holder && started) {
-							recordTurnStop({ command: "abort", tab: holder, by: "schedule", surface: "routine-stop" });
-							void this.#hostCommand(holder, { type: "abort" }).catch(() => undefined);
+							void this.#hostCommand(holder, {
+								type: "abort",
+								origin: { schedule: "routine-stop" },
+							}).catch(() => undefined);
 						}
 					},
 					() => resolve({ code: SUPERVISOR_STOPPED_CODE }),
@@ -2205,7 +2207,10 @@ export class AgentControlRuntime {
 					sidecar.backend &&
 					sidecar.backend.kind !== "omp"))
 		) {
-			return sidecar.rpcClient.command(command, timeoutMs);
+			return sidecar.rpcClient.command(
+				dispatchedCommand(command, { tab: tabId, session: this.#deps.pool.sessionFileOf(tabId) }),
+				timeoutMs,
+			);
 		}
 		if (!win || !sidecar) return { type: "response", success: false, error: "That session is gone." } as RpcResponse;
 		return this.#deps.dispatch(win, sidecar, tabId, command, timeoutMs).catch(
