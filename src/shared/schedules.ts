@@ -409,7 +409,7 @@ export interface ConnectorAsker {
 export type SchedulesRequest =
 	| { action: "get" }
 	| { action: "save"; id?: string; draft: ScheduleDraft }
-	| { action: "delete"; id: string }
+	| { action: "delete"; id: string; callerSession?: string }
 	| { action: "setEnabled"; id: string; enabled: boolean }
 	| { action: "setPaused"; paused: boolean }
 	| { action: "runNow"; id: string }

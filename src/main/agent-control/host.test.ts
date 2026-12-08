@@ -59,6 +59,8 @@ const SHORT_WAITS: NonNullable<AgentControlHostDeps["tuning"]> = {
 	autoCloseWaitMs: 1_000,
 	turnStartWaitMs: 100,
 	readyPollMs: 20,
+	// Fixed high room so tests never queue by the runner's RAM, core count, or transient memory pressure.
+	workerBudget: 1_000,
 };
 
 function window(id = 1): ClientWindow & { sent: [string, unknown][] } {
@@ -3134,7 +3136,14 @@ describe("a session's own wake-up", () => {
 		await expect(stopped.done).resolves.toEqual({ code: 130 });
 		await vi.waitFor(
 			() =>
-				expect(rig.commands.some(entry => entry.tabId === "main0001" && entry.command.type === "abort")).toBe(true),
+				expect(
+					rig.commands.some(
+						entry =>
+							entry.tabId === "main0001" &&
+							entry.command.type === "abort" &&
+							entry.command.origin?.schedule === "routine-stop",
+					),
+				).toBe(true),
 			{ timeout: 5_000 },
 		);
 	});

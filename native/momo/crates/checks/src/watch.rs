@@ -692,7 +692,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn unix_process_group_sigstop_and_sigcont_work_cleanly() {
-        let mut cmd = std::process::Command::new("sleep");
+        let mut cmd = crate::sys::child_command("sleep");
         cmd.arg("30");
         crate::sys::child_defaults(&mut cmd, true);
         let mut child = cmd.spawn().unwrap();

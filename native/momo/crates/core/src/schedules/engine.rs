@@ -1559,7 +1559,11 @@ impl Engine {
             }
             Some("delete") => {
                 let at = named(self)?;
-                self.delete(at);
+                let caller_session = request
+                    .get("callerSession")
+                    .and_then(Value::as_str)
+                    .filter(|_| origin.is_none());
+                self.delete_inner(at, caller_session);
             }
             Some("setEnabled") => {
                 let at = named(self)?;
@@ -3240,10 +3244,38 @@ impl Engine {
         }
     }
 
+    /// The session an active wake run of `at` is currently running in, if any.
+    fn active_wake_session(&self, at: usize) -> Option<&str> {
+        let id = id_of(&self.schedules[at]);
+        let active = self.active.get(id)?;
+        active.run.as_deref()?;
+        if let Some(key) = active.thread.as_deref() {
+            return self
+                .threads
+                .get(id)?
+                .iter()
+                .find(|row| text(row, "key") == Some(key))
+                .and_then(|row| text(row, "session"));
+        }
+        text(&self.schedules[at], "wakeSession").filter(|session| !session.is_empty())
+    }
+
     /// A schedule and its finished runs go; a running one is stopped and its record ends as it ends.
     fn delete(&mut self, at: usize) {
+        self.delete_inner(at, None);
+    }
+
+    /// Like `delete`, except when `caller_session` matches the schedule's currently active wake session: the schedule
+    /// is removed without emitting `Out::Stop`, so the agent's own wake turn finishes cleanly and `ended` settles the
+    /// run record afterwards.
+    fn delete_inner(&mut self, at: usize, caller_session: Option<&str>) {
         let id = id_of(&self.schedules[at]).to_owned();
-        self.stop_schedule(&id);
+        let self_cancel = caller_session
+            .filter(|caller| !caller.is_empty())
+            .is_some_and(|caller| self.active_wake_session(at) == Some(caller));
+        if !self_cancel {
+            self.stop_schedule(&id);
+        }
         self.schedules.remove(at);
         let gone = |run: &Object| {
             text(run, "scheduleId") == Some(&id) && text(run, "status") != Some("running")

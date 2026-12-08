@@ -95,24 +95,28 @@ export interface StopSite {
 export function dispatchedCommand(command: RpcCommand, site: StopSite): RpcCommand {
 	if (!isStopCommand(command)) return command;
 	const { origin } = command;
+	// Only host-issued Stops (no IPC channel, no remote peer) may carry a schedule origin.
+	const scheduled = !site.peer && !site.channel && Boolean(origin?.schedule);
 	const by: TurnStopBy = site.peer
 		? "desktop-device"
-		: origin?.agentControl
-			? "agent-control"
-			: site.webDevice
-				? "web-device"
-				: "window";
+		: scheduled
+			? "schedule"
+			: origin?.agentControl
+				? "agent-control"
+				: site.webDevice
+					? "web-device"
+					: "window";
 	recordTurnStop({
 		command: command.type,
 		tab: site.tab,
 		session: site.session,
 		by,
-		surface: origin?.surface,
-		window: site.peer ? undefined : site.window,
-		device: site.peer ?? site.webDevice,
+		surface: scheduled ? origin?.schedule : origin?.surface,
+		window: site.peer || scheduled ? undefined : site.window,
+		device: scheduled ? undefined : (site.peer ?? site.webDevice),
 		caller: origin?.agentControl,
 		host: site.host,
-		channel: origin?.surface || origin?.agentControl ? undefined : site.channel,
+		channel: origin?.surface || origin?.agentControl || scheduled ? undefined : site.channel,
 	});
 	if (site.host || origin === undefined) return command;
 	const { origin: _origin, ...rest } = command;
