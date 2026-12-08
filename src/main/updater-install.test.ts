@@ -15,6 +15,7 @@ import { receiptFixture } from "./app-update-test-rig";
 import { type BackgroundWork, NO_BACKGROUND_WORK } from "./background-work";
 import { MAIN_TEXT, type MainTextKey } from "./i18n-text";
 import type { UpdateReceipt } from "./shell-host/shell-calls";
+import { prepareShellPolicyFixture } from "./shell-policy-test-rig";
 import type * as UpdateRelease from "./update-release";
 import type { PlatformRelease } from "./update-release";
 
@@ -25,6 +26,7 @@ const mocks = vi.hoisted(() => {
 		appEvents: new Map<string, Array<(...args: unknown[]) => void>>(),
 		sent: [] as UpdateStatus[],
 		runtimeLog: [] as Array<{ message: string; details: Record<string, unknown> }>,
+		logWaiters: new Set<() => void>(),
 		userData: { dir: "" },
 		windowVisible: true,
 		/** `powerMonitor.getSystemIdleTimeAsync()` (the shim's form of `getSystemIdleTime()`): seconds since anyone gave the computer input. */
@@ -103,7 +105,10 @@ vi.mock("./i18n", () => ({
 	mainT: (key: MainTextKey) => MAIN_TEXT[key].en,
 }));
 vi.mock("./runtime-log", () => ({
-	writeRuntimeLog: (report: { message: string; details: Record<string, unknown> }) => mocks.runtimeLog.push(report),
+	writeRuntimeLog: (report: { message: string; details: Record<string, unknown> }) => {
+		mocks.runtimeLog.push(report);
+		for (const wake of mocks.logWaiters) wake();
+	},
 }));
 vi.mock("./update-auth", () => ({
 	clearUpdateToken: async () => {},
@@ -136,12 +141,60 @@ function releaseOf(version: string, notes = ""): PlatformRelease {
 	};
 }
 
+/** Real timers captured before fake timers install, to nudge transient Windows fs retries without `vi.waitFor`'s 1 s cap. */
+const realSetInterval = globalThis.setInterval;
+const realClearInterval = globalThis.clearInterval;
+
+/**
+ * Waits deterministically on `subscribe` until `ready()` holds. Avoids `vi.waitFor`'s 1 s default timeout (which
+ * loaded Windows CI fs passes can exceed) and avoids advancing fake timers on every poll when no retry is waiting.
+ */
+async function waitForEvent(
+	ready: () => boolean,
+	subscribe: (wake: () => void) => () => void,
+	nudgeFakeMs = 0,
+): Promise<void> {
+	if (ready()) return;
+	const { promise, resolve } = Promise.withResolvers<void>();
+	const off = subscribe(() => {
+		if (ready()) resolve();
+	});
+	const nudge =
+		nudgeFakeMs > 0
+			? realSetInterval(() => {
+					if (vi.isFakeTimers()) vi.advanceTimersByTime(nudgeFakeMs);
+					if (ready()) resolve();
+				}, 50)
+			: undefined;
+	try {
+		if (ready()) return;
+		await promise;
+	} finally {
+		if (nudge !== undefined) realClearInterval(nudge);
+		off();
+	}
+}
+
+const waitForLog = (ready: () => boolean) =>
+	waitForEvent(
+		ready,
+		wake => {
+			mocks.logWaiters.add(wake);
+			return () => mocks.logWaiters.delete(wake);
+		},
+		15,
+	);
+
 /** A check (the person's) that finds `version`; the download that follows is done when this settles. */
 async function check(found: string | Error | "nothing", notes = ""): Promise<unknown> {
 	if (found instanceof Error) mocks.lookupRelease.mockRejectedValueOnce(found);
 	else mocks.lookupRelease.mockResolvedValueOnce(releaseOf(found === "nothing" ? "0.44.0" : found, notes));
 	const status = await updater.checkForUpdate();
-	await vi.waitFor(() => expect(mocks.sent.at(-1)?.state).not.toBe("downloading"));
+	await waitForEvent(
+		() => updater.updateStatus().state !== "downloading",
+		wake => updater.onUpdateStatus(() => wake()),
+		25,
+	);
 	return status;
 }
 
@@ -153,11 +206,12 @@ function restartAndInstall(): Promise<unknown> {
 /** How many times the setup was started for a restart. */
 const restarts = () => mocks.restartWithSetup.mock.calls.length;
 
-beforeAll(() => {
+beforeAll(async () => {
+	await prepareShellPolicyFixture();
 	// Windows' install path (NSIS, `automatic`) on any host that runs the suite.
 	mocks.userData.dir = fs.mkdtempSync(path.join(os.tmpdir(), "omp-updater-install-"));
 	process.env.LOCALAPPDATA = mocks.userData.dir;
-});
+}, 180_000);
 
 afterAll(() => {
 	fs.rmSync(mocks.userData.dir, { recursive: true, force: true });
@@ -172,6 +226,7 @@ beforeEach(async () => {
 	mocks.appEvents.clear();
 	mocks.sent.length = 0;
 	mocks.runtimeLog.length = 0;
+	mocks.logWaiters.clear();
 	for (const mock of [mocks.lookupRelease, mocks.downloadInstaller, mocks.restartWithSetup, mocks.installSetupAtExit])
 		mock.mockReset();
 	mocks.downloadInstaller.mockImplementation(async () => {});
@@ -215,7 +270,7 @@ afterEach(async () => {
 	vi.useRealTimers();
 	// A cache pass a test left running holds the cache's lock, and the next test's pass would skip as "locked".
 	const lock = path.join(mocks.userData.dir, "momo-updater", "momo-updater.lock");
-	await vi.waitFor(() => expect(fs.existsSync(lock)).toBe(false));
+	await vi.waitFor(() => expect(fs.existsSync(lock)).toBe(false), { timeout: 10_000 });
 });
 
 const SUBAGENTS: BackgroundWork = {
@@ -596,13 +651,14 @@ describe("the setup cache once this version started", () => {
 		leave("0.44.0");
 		await updater.noteAppStarted();
 		// The pass logs once it ended: every file it removes is gone by then.
-		await vi.waitFor(() =>
-			expect(mocks.runtimeLog).toContainEqual(
-				expect.objectContaining({
-					message: "download",
-					details: expect.objectContaining({ event: "cache-pruned", files: 3 }),
-				}),
-			),
+		await waitForLog(() =>
+			mocks.runtimeLog.some(report => report.message === "download" && report.details.event === "cache-pruned"),
+		);
+		expect(mocks.runtimeLog).toContainEqual(
+			expect.objectContaining({
+				message: "download",
+				details: expect.objectContaining({ event: "cache-pruned", files: 3 }),
+			}),
 		);
 		expect(fs.existsSync(setup())).toBe(false);
 		expect(fs.existsSync(`${setup()}.version`)).toBe(false);
@@ -626,17 +682,17 @@ describe("the setup cache once this version started", () => {
 		try {
 			const pruned = () => mocks.runtimeLog.filter(report => report.details.event === "cache-pruned");
 			await updater.noteAppStarted();
-			await vi.waitFor(() => expect(pruned()).toHaveLength(1));
+			await waitForLog(() => pruned().length === 1);
 			// The setup stays with its marker, so a later pass still knows it is the installed one.
 			expect(pruned()[0]?.details).toMatchObject({ kept: 1, reason: expect.stringContaining("EBUSY") });
 			expect(fs.existsSync(setup())).toBe(true);
 			expect(fs.existsSync(`${setup()}.version`)).toBe(true);
 			// Still held at the first retry; the second removes it.
 			await vi.advanceTimersByTimeAsync(updater.PRUNE_RETRY_MS[0]);
-			await vi.waitFor(() => expect(pruned()).toHaveLength(2));
+			await waitForLog(() => pruned().length === 2);
 			expect(pruned()[1]?.details).toMatchObject({ retry: 1, kept: 1 });
 			await vi.advanceTimersByTimeAsync(updater.PRUNE_RETRY_MS[1]);
-			await vi.waitFor(() => expect(pruned()).toHaveLength(3));
+			await waitForLog(() => pruned().length === 3);
 			expect(pruned()[2]?.details).toMatchObject({ retry: 2, files: 2 });
 			expect(pruned()[2]?.details).not.toHaveProperty("kept");
 			expect(fs.existsSync(setup())).toBe(false);
@@ -662,10 +718,10 @@ describe("the setup cache once this version started", () => {
 		try {
 			const pruned = () => mocks.runtimeLog.filter(report => report.details.event === "cache-pruned");
 			await updater.noteAppStarted();
-			await vi.waitFor(() => expect(pruned()).toHaveLength(1));
+			await waitForLog(() => pruned().length === 1);
 			for (const [index, delay] of updater.PRUNE_RETRY_MS.entries()) {
 				await vi.advanceTimersByTimeAsync(delay);
-				await vi.waitFor(() => expect(pruned()).toHaveLength(index + 2));
+				await waitForLog(() => pruned().length === index + 2);
 			}
 			await vi.advanceTimersByTimeAsync(60 * 60_000);
 			expect(pruned()).toHaveLength(updater.PRUNE_RETRY_MS.length + 1);
@@ -700,7 +756,7 @@ describe("the setup cache once this version started", () => {
 			};
 			const waiting = await fresh();
 			await waiting.noteAppStarted();
-			await vi.waitFor(() => expect(pruned()).toHaveLength(1));
+			await waitForLog(() => pruned().length === 1);
 			const withRetry = vi.getTimerCount();
 			quit();
 			expect(vi.getTimerCount()).toBe(withRetry - 1);
@@ -712,7 +768,7 @@ describe("the setup cache once this version started", () => {
 			const started = running.noteAppStarted();
 			quit();
 			await started;
-			await vi.waitFor(() => expect(pruned()).toHaveLength(1));
+			await waitForLog(() => pruned().length === 1);
 			expect(vi.getTimerCount()).toBe(timers);
 			await vi.advanceTimersByTimeAsync(updater.PRUNE_RETRY_MS[0] * 2);
 			expect(pruned()).toHaveLength(1);
@@ -724,7 +780,8 @@ describe("the setup cache once this version started", () => {
 	it("keeps a newer setup still to install", async () => {
 		leave("0.45.0");
 		await updater.noteAppStarted();
-		await vi.waitFor(() => expect(fs.existsSync(path.join(root(), "installer.exe"))).toBe(false));
+		await waitForLog(() => mocks.runtimeLog.some(report => report.details.event === "cache-pruned"));
+		expect(fs.existsSync(path.join(root(), "installer.exe"))).toBe(false);
 		expect(fs.readFileSync(setup(), "utf8")).toBe("0.45.0 setup");
 		expect(fs.readFileSync(`${setup()}.version`, "utf8")).toBe("0.45.0");
 	});
