@@ -7,6 +7,7 @@
 //! payloads and persisting [`ResumeHandle`] across `sidecar.sleep` / `sidecar.wake`.
 
 pub(super) mod autopilot;
+mod context;
 mod mail;
 mod queue;
 pub(super) mod stall;
@@ -317,6 +318,9 @@ pub(super) struct AgentTranscriptBridge {
     clock_ms: u64,
     /// The last error the running turn reported: a turn that fails between steps ends with it.
     turn_error: Option<String>,
+    /// Normalized usage JSON (`{ input, output, cacheRead, cacheWrite, cost? }`) of the latest step in the
+    /// running turn, attached to finalized assistant messages for `UsageRow` and `ContextUsageDetails`.
+    step_usage: Option<Value>,
     /// Prompts recorded (`record_user_message`) but not yet sent as frames. Provider CLIs and the
     /// direct API never echo the person's message, so the bridge sends it itself, as stock omp does,
     /// before anything of the turn it belongs to: a renderer that never hears it commits the reply at
@@ -350,6 +354,31 @@ impl AgentTranscriptBridge {
         self.tool_names.clear();
         self.turn_messages.clear();
         self.turn_error = None;
+        self.step_usage = None;
+    }
+
+    /// Records normalized usage JSON for the current or just-closed assistant step so finalized
+    /// assistant messages carry `usage` for `UsageRow` and `ContextUsageDetails`.
+    pub(super) fn record_step_usage(&mut self, usage: Value) {
+        self.step_usage = Some(usage.clone());
+        if !self.assistant_started
+            && let Some(last) = self
+                .turn_messages
+                .iter_mut()
+                .rev()
+                .find(|message| message["role"] == "assistant")
+        {
+            last["usage"] = usage.clone();
+            let entry_id = last["entryId"].clone();
+            if let Some(entry) = self
+                .history
+                .iter_mut()
+                .find(|entry| entry["entryId"] == entry_id)
+            {
+                entry["usage"] = usage;
+                self.version += 1;
+            }
+        }
     }
 
     /// A new conversation in the same tab (⌘N): nothing of the old one stays, neither its history (handed to the next
@@ -891,6 +920,7 @@ impl AgentTranscriptBridge {
         self.thinking.clear();
         self.thinking_index = None;
         self.text_index = None;
+        self.step_usage = None;
         message
     }
 
@@ -1039,6 +1069,9 @@ impl AgentTranscriptBridge {
         }
         if let Some(reason) = stop_reason {
             msg["stopReason"] = json!(reason);
+            if let Some(usage) = &self.step_usage {
+                msg["usage"] = usage.clone();
+            }
         }
         msg
     }
@@ -1894,6 +1927,8 @@ pub(super) struct AgentBackend {
     /// Cumulative tokens and USD observed on this session (`get_session_stats`).
     pub(super) session_tokens: u64,
     pub(super) session_cost_usd: f64,
+    /// Per-session context usage, runtime context window, and cumulative token breakdown (`context.rs`).
+    context_usage: context::ContextUsageTracker,
     /// Frames a command produced besides its answer (the approval cards a Stop closed): the lane sends them right
     /// after the command ([`Self::take_outbox`]).
     outbox: Vec<Value>,
@@ -1988,6 +2023,7 @@ impl AgentBackend {
             goal: None,
             session_tokens: 0,
             session_cost_usd: 0.0,
+            context_usage: context::ContextUsageTracker::default(),
             outbox: Vec::new(),
         }
     }
@@ -2649,11 +2685,125 @@ impl AgentBackend {
         }
         if let Some(d) = &descriptor {
             obj.insert("reasoning".to_owned(), json!(d.reasoning));
-            if let Some(cw) = d.context_window {
-                obj.insert("contextWindow".to_owned(), json!(cw));
-            }
+        }
+        if let Some(cw) = self.resolve_context_window_for(
+            account_id,
+            backend,
+            model_id,
+            sub_provider,
+            descriptor.as_ref(),
+        ) {
+            obj.insert("contextWindow".to_owned(), json!(cw));
         }
         Value::Object(obj)
+    }
+
+    /// Resolves the active model's context window (tokens):
+    /// 1. Runtime-reported `contextWindow` from the backend (Claude `modelUsage`, Codex `modelContextWindow`).
+    /// 2. The active account's model descriptor `context_window`.
+    /// 3. Any other enabled account's catalog row for the same model id.
+    /// 4. Well-known model family fallback (`context::known_context_window`).
+    fn resolve_context_window_for(
+        &self,
+        account_id: Option<&str>,
+        backend: BackendId,
+        model_id: &str,
+        sub_provider: Option<&str>,
+        descriptor: Option<&crate::accounts::AccountModelDescriptor>,
+    ) -> Option<u64> {
+        if let Some(cw) = self.context_usage.runtime_context_window() {
+            return Some(cw);
+        }
+        if let Some(cw) = descriptor.and_then(|d| d.context_window).filter(|&w| w > 0) {
+            return Some(cw);
+        }
+        let lookup_id = descriptor.map_or(model_id, |d| d.id.as_str());
+        if let Some(cw) = self
+            .accounts()
+            .list()
+            .ok()
+            .into_iter()
+            .flat_map(|r| r.accounts)
+            .filter(|a| a.enabled && Some(a.id.as_str()) != account_id)
+            .find_map(|a| {
+                a.cached_models.into_iter().find_map(|m| {
+                    (m.answers_to(lookup_id) || m.answers_to(model_id))
+                        .then_some(m.context_window)
+                        .flatten()
+                        .filter(|&w| w > 0)
+                })
+            })
+        {
+            return Some(cw);
+        }
+        let provider = sub_provider.or_else(|| descriptor.map(|d| d.provider.as_str()));
+        context::known_context_window(backend, provider, lookup_id)
+            .or_else(|| context::known_context_window(backend, provider, model_id))
+    }
+
+    /// Records a [`TokenUsage`] reading into both session totals and the context tracker.
+    pub(super) fn record_usage(&mut self, usage: &crate::agent::types::TokenUsage) {
+        self.session_tokens = self
+            .session_tokens
+            .saturating_add(autopilot::total_tokens(usage));
+        if let Some(cost) = usage.cost_usd
+            && cost.is_finite()
+            && cost > 0.0
+        {
+            self.session_cost_usd += cost;
+        }
+        self.context_usage.observe(self.backend, usage);
+        if let Some(msg_usage) = self.context_usage.last_message_usage_json(self.backend) {
+            self.transcript.record_step_usage(msg_usage);
+        }
+    }
+
+    /// Computes the live context snapshot for `get_state`, `get_context_report`, `get_context_inspect`,
+    /// `get_context_entry`, and `get_session_stats`.
+    fn context_snapshot(&self) -> context::ContextSnapshot {
+        let model_id = self
+            .model
+            .as_deref()
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+            .or_else(|| {
+                self.transcript
+                    .model
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|m| !m.is_empty())
+            })
+            .unwrap_or("");
+        let descriptor = if model_id.is_empty() {
+            None
+        } else {
+            self.descriptor(
+                self.account_id.as_deref(),
+                model_id,
+                self.sub_provider.as_deref(),
+            )
+        };
+        let context_window = if model_id.is_empty() {
+            self.context_usage.runtime_context_window().unwrap_or(0)
+        } else {
+            self.resolve_context_window_for(
+                self.account_id.as_deref(),
+                self.backend,
+                model_id,
+                self.sub_provider.as_deref(),
+                descriptor.as_ref(),
+            )
+            .unwrap_or(0)
+        };
+        let sections = self.standing_instruction_sections();
+        context::build_context_snapshot(
+            self.backend,
+            model_id.to_owned(),
+            context_window,
+            &self.context_usage,
+            &sections,
+            &self.transcript.history,
+        )
     }
 
     /// Atomically applies a new `(account_id, backend, model_id, sub_provider)` selection.
@@ -2681,6 +2831,9 @@ impl AgentBackend {
         let same_account_and_backend =
             self.account_id.as_deref() == Some(account_id.as_str()) && self.backend == backend;
         if same_account_and_backend {
+            if self.model.as_deref() != Some(model_id.as_str()) {
+                self.context_usage.clear_runtime_context_window();
+            }
             self.model = Some(model_id);
             self.sub_provider = sub_provider;
             if !isolated_env.is_empty() {
@@ -2700,6 +2853,7 @@ impl AgentBackend {
         self.account_id = Some(account_id);
         self.backend = backend;
         self.model = Some(model_id);
+        self.context_usage.on_backend_switched();
         self.sub_provider = sub_provider;
         self.isolated_env = isolated_env;
         self.direct_api = match backend {
@@ -2844,15 +2998,7 @@ impl AgentBackend {
     ) -> Vec<Value> {
         let mut frames = self.sync_turn_observer();
         if let AgentEvent::Usage { usage } = event {
-            self.session_tokens = self
-                .session_tokens
-                .saturating_add(autopilot::total_tokens(usage));
-            if let Some(cost) = usage.cost_usd
-                && cost.is_finite()
-                && cost > 0.0
-            {
-                self.session_cost_usd += cost;
-            }
+            self.record_usage(usage);
         }
         if let Some(ap) = self.autopilot.as_mut() {
             if matches!(event, AgentEvent::TurnStarted { .. })
@@ -3600,6 +3746,7 @@ impl AgentBackend {
                 let closed = self.sync_turn_observer();
                 self.outbox.extend(closed);
                 let speed_state = self.speed_state();
+                let context_snapshot = self.context_snapshot();
                 let mut data = json!({
                         "sessionId": self.resume_handle.as_ref().map(|h| h.native_id.as_str()).unwrap_or(tab),
                         "sessionFile": self.resume_handle.as_ref().map(|h| h.native_id.as_str()),
@@ -3623,6 +3770,7 @@ impl AgentBackend {
                         "capabilities": self.active.as_ref().map(|a| &a.capabilities),
                         "isStreaming": self.is_streaming(),
                         "model": self.structured_model_info(),
+                        "contextUsage": context_snapshot.context_usage_json(),
                         "fastModeSupported": speed_state["fastModeSupported"],
                         "ultrafastSupported": speed_state["ultrafastSupported"],
                         "fastModeEnabled": speed_state["fastModeEnabled"],
@@ -3950,6 +4098,9 @@ impl AgentBackend {
                     });
                     return Ok(DispatchOutcome::Deferred);
                 } else {
+                    if self.model.as_deref() != Some(model_id.as_str()) {
+                        self.context_usage.clear_runtime_context_window();
+                    }
                     self.model = Some(model_id);
                     // Item 7: Read `subProvider` explicitly (never falling back to `provider` such as
                     // `"open_router"`!) and allow `subProvider: null` / `""` to CLEAR `self.sub_provider`.
@@ -5107,16 +5258,114 @@ impl AgentBackend {
                     "success": true,
                 })))
             }
-            "get_session_stats" => Ok(DispatchOutcome::Immediate(json!({
-                "id": req_id,
-                "type": "response",
-                "command": "get_session_stats",
-                "success": true,
-                "data": {
-                    "tokens": { "total": self.session_tokens },
+            "get_context_report" => {
+                let snapshot = self.context_snapshot();
+                Ok(DispatchOutcome::Immediate(json!({
+                    "id": req_id,
+                    "type": "response",
+                    "command": "get_context_report",
+                    "success": true,
+                    "data": snapshot.report_json(),
+                })))
+            }
+            "get_context_inspect" => {
+                let with_entries = parsed
+                    .get("entries")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+                let snapshot = self.context_snapshot();
+                Ok(DispatchOutcome::Immediate(json!({
+                    "id": req_id,
+                    "type": "response",
+                    "command": "get_context_inspect",
+                    "success": true,
+                    "data": snapshot.inspect_json(with_entries),
+                })))
+            }
+            "get_context_entry" => {
+                let entry_id = parsed
+                    .get("entryId")
+                    .or_else(|| parsed.get("id"))
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        Fault::new("invalid_params", "get_context_entry requires `entryId`")
+                    })?;
+                let snapshot = self.context_snapshot();
+                let preview = snapshot.entry_preview_json(entry_id).ok_or_else(|| {
+                    Fault::new(
+                        "not_found",
+                        format!("context_entry: {entry_id} is no longer in the context"),
+                    )
+                })?;
+                Ok(DispatchOutcome::Immediate(json!({
+                    "id": req_id,
+                    "type": "response",
+                    "command": "get_context_entry",
+                    "success": true,
+                    "data": preview,
+                })))
+            }
+            "get_session_stats" => {
+                let snapshot = self.context_snapshot();
+                let cumulative = self.context_usage.cumulative();
+                let mut user_messages: usize = 0;
+                let mut assistant_messages: usize = 0;
+                let mut tool_calls: usize = 0;
+                let mut tool_results: usize = 0;
+                for msg in &self.transcript.history {
+                    match msg.get("role").and_then(Value::as_str) {
+                        Some("user") => user_messages += 1,
+                        Some("assistant") => {
+                            assistant_messages += 1;
+                            if let Some(blocks) = msg.get("content").and_then(Value::as_array) {
+                                tool_calls += blocks
+                                    .iter()
+                                    .filter(|b| {
+                                        b.get("type").and_then(Value::as_str) == Some("toolCall")
+                                    })
+                                    .count();
+                            }
+                        }
+                        Some("toolResult") => tool_results += 1,
+                        _ => {}
+                    }
+                }
+                let session_id = self
+                    .resume_handle
+                    .as_ref()
+                    .map(|h| h.native_id.as_str())
+                    .unwrap_or(tab);
+                let mut data = json!({
+                    "sessionId": session_id,
+                    "sessionFile": self.resume_handle.as_ref().map(|h| h.native_id.as_str()),
+                    "userMessages": user_messages,
+                    "assistantMessages": assistant_messages,
+                    "toolCalls": tool_calls,
+                    "toolResults": tool_results,
+                    "totalMessages": self.transcript.history.len(),
+                    "tokens": {
+                        "input": cumulative.input_tokens,
+                        "output": cumulative.output_tokens,
+                        "reasoning": cumulative.reasoning_tokens,
+                        "cacheRead": cumulative.cache_read_tokens,
+                        "cacheWrite": cumulative.cache_write_tokens,
+                        "total": self.session_tokens,
+                    },
+                    "premiumRequests": 0,
                     "cost": self.session_cost_usd,
-                },
-            }))),
+                });
+                if let Some(usage) = snapshot.context_usage_json() {
+                    data["contextUsage"] = usage;
+                }
+                Ok(DispatchOutcome::Immediate(json!({
+                    "id": req_id,
+                    "type": "response",
+                    "command": "get_session_stats",
+                    "success": true,
+                    "data": data,
+                })))
+            }
             other => Err(Fault::new(
                 "unsupported_backend_command",
                 format!(
@@ -5758,45 +6007,95 @@ impl AgentBackend {
             .map(|ap| ap.complete_cycle(finalized, goal))
     }
 
+    /// Structured list of standing instruction sections sent through the backend's instruction channel.
+    fn standing_instruction_sections(&self) -> Vec<context::InstructionSection> {
+        let backend = crate::agent::backend_display_name(self.backend);
+        let mut sections = Vec::new();
+        if self.bot.is_none()
+            && self.control_env.contains_key("MOMO_CLI_COMMAND")
+            && super::bot_rules::takes_instructions(self.backend)
+        {
+            sections.push(context::InstructionSection {
+                label: "Momo CLI tools",
+                category: "systemContext",
+                text: super::bot_rules::discovery_tools().to_owned(),
+            });
+        }
+        if let Some(bot) = self.bot.as_ref() {
+            sections.push(context::InstructionSection {
+                label: "Bot instructions",
+                category: "systemPrompt",
+                text: super::bot_rules::instructions(bot, backend),
+            });
+        }
+        if self.worker && super::bot_rules::takes_instructions(self.backend) {
+            sections.push(context::InstructionSection {
+                label: "Worker contract",
+                category: "systemPrompt",
+                text: super::bot_rules::worker_contract().to_owned(),
+            });
+        }
+        // omp's bridge writes its own `<browser>` section; another backend gets Settings' default browser here,
+        // from the `prefs.json` main hands every such lane (none: no Momo settings to follow, tests).
+        if let Some(prefs) = self
+            .approval_prefs
+            .as_deref()
+            .filter(|_| !self.is_omp() && super::bot_rules::takes_instructions(self.backend))
+        {
+            sections.push(context::InstructionSection {
+                label: "Default browser",
+                category: "systemContext",
+                text: super::browser_rules::current_section(prefs),
+            });
+        }
+        // omp's bridge adds these to its own system prompt (`modes/reply-language.ts`, `modes/user-profile.ts`).
+        if !self.is_omp() && super::bot_rules::takes_instructions(self.backend) {
+            if let Some(lang) = self.person_sections.reply_language.clone() {
+                sections.push(context::InstructionSection {
+                    label: "Reply language",
+                    category: "systemContext",
+                    text: lang,
+                });
+            }
+            if let Some(profile) = self.person_sections.user_profile.clone() {
+                sections.push(context::InstructionSection {
+                    label: "User profile",
+                    category: "systemContext",
+                    text: profile,
+                });
+            }
+        }
+        if super::bot_rules::takes_instructions(self.backend)
+            && let Some(text) = self
+                .autopilot
+                .as_ref()
+                .and_then(autopilot::NativeAutopilot::standing_instructions)
+        {
+            sections.push(context::InstructionSection {
+                label: "Autopilot instructions",
+                category: "systemContext",
+                text,
+            });
+        }
+        sections
+    }
+
     /// What a turn gets through the backend's instruction channel: a bot chat's section, the worker contract of a
     /// chat another session's agent opened, and Settings' default browser (`browser_rules.rs`). A backend without the channel (generic PTY) gets neither here: a bot chat
     /// there is refused at `prompt`, and a worker's contract goes ahead of its first prompt (`prompt_text`).
     fn standing_instructions(&self) -> Option<String> {
-        let backend = crate::agent::backend_display_name(self.backend);
-        let parts: Vec<String> = [
-            (self.bot.is_none()
-                && self.control_env.contains_key("MOMO_CLI_COMMAND")
-                && super::bot_rules::takes_instructions(self.backend))
-            .then(|| super::bot_rules::discovery_tools().to_owned()),
-            self.bot
-                .as_ref()
-                .map(|bot| super::bot_rules::instructions(bot, backend)),
-            (self.worker && super::bot_rules::takes_instructions(self.backend))
-                .then(|| super::bot_rules::worker_contract().to_owned()),
-            // omp's bridge writes its own `<browser>` section; another backend gets Settings' default browser here,
-            // from the `prefs.json` main hands every such lane (none: no Momo settings to follow, tests).
-            self.approval_prefs
-                .as_deref()
-                .filter(|_| !self.is_omp() && super::bot_rules::takes_instructions(self.backend))
-                .map(super::browser_rules::current_section),
-            // omp's bridge adds these to its own system prompt (`modes/reply-language.ts`, `modes/user-profile.ts`).
-            self.person_sections
-                .reply_language
-                .clone()
-                .filter(|_| !self.is_omp() && super::bot_rules::takes_instructions(self.backend)),
-            self.person_sections
-                .user_profile
-                .clone()
-                .filter(|_| !self.is_omp() && super::bot_rules::takes_instructions(self.backend)),
-            self.autopilot
-                .as_ref()
-                .filter(|_| super::bot_rules::takes_instructions(self.backend))
-                .and_then(autopilot::NativeAutopilot::standing_instructions),
-        ]
-        .into_iter()
-        .flatten()
-        .collect();
-        (!parts.is_empty()).then(|| parts.join("\n\n"))
+        let sections = self.standing_instruction_sections();
+        if sections.is_empty() {
+            None
+        } else {
+            Some(
+                sections
+                    .into_iter()
+                    .map(|section| section.text)
+                    .collect::<Vec<_>>()
+                    .join("\n\n"),
+            )
+        }
     }
 
     /// `new_session` (⌘N) on a tab of another backend: the conversation starts over in the same folder, on the same
@@ -5838,6 +6137,7 @@ impl AgentBackend {
         self.goal = None;
         self.session_tokens = 0;
         self.session_cost_usd = 0.0;
+        self.context_usage.clear();
         Ok(())
     }
 
@@ -12653,5 +12953,346 @@ the task"
                 snap.model
             );
         }
+    }
+
+    #[test]
+    fn non_omp_context_report_inspect_entry_and_state_work_across_all_four_backends() {
+        use crate::agent::types::{DirectApiProvider, ProviderCliKind, TokenUsage};
+
+        let dispatch = |lane: &mut AgentBackend, payload: Value| -> Value {
+            let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+            let mut reply = None;
+            let raw = payload.to_string();
+            match lane
+                .dispatch_command(&raw, "tab-ctx", "/repo", 1, 1, 10_000, tx, &mut reply)
+                .unwrap_or_else(|e| panic!("command {payload} failed: {e:?}"))
+            {
+                DispatchOutcome::Immediate(v) => v,
+                DispatchOutcome::Deferred => panic!("expected immediate response for {payload}"),
+            }
+        };
+
+        // 1) Antigravity (Gemini 4 Neon): before any usage, window is resolved (1M) without claiming 0%.
+        let mut agy = AgentBackend::new(
+            BackendId::ProviderCli(ProviderCliKind::Antigravity),
+            Some("gemini-4-neon".into()),
+            None,
+            None,
+        );
+        let initial_state = dispatch(&mut agy, json!({"type": "get_state", "id": "s0"}));
+        assert_eq!(initial_state["data"]["model"]["contextWindow"], 1_000_000);
+        assert!(initial_state["data"]["contextUsage"].is_null());
+        let initial_report = dispatch(&mut agy, json!({"type": "get_context_report", "id": "r0"}));
+        assert_eq!(initial_report["success"], true);
+        assert_eq!(initial_report["data"]["contextWindow"], 1_000_000);
+        assert!(initial_report["data"].get("breakdown").is_none());
+
+        // Add standing instructions + a real turn with tool call & multi-step Antigravity usage.
+        agy.person_sections.reply_language =
+            Some("<reply-language>한국어로 답하세요.</reply-language>".into());
+        agy.transcript.record_user_message(
+            "tab-ctx",
+            "컨텍스트 사용량 확인해줘",
+            &[],
+            Some(1),
+            1_000,
+        );
+        agy.translate_current(
+            &AgentEvent::TurnStarted {
+                turn_id: Some("t1".into()),
+                model: Some("gemini-4-neon".into()),
+                resume_handle: None,
+            },
+            "tab-ctx",
+            1_010,
+        );
+        agy.translate_current(
+            &AgentEvent::ToolCallStarted {
+                call_id: "c1".into(),
+                name: "read_file".into(),
+                arguments: Some(Box::new(json!({"path": "/repo/src/main.rs"}))),
+            },
+            "tab-ctx",
+            1_020,
+        );
+        agy.translate_current(
+            &AgentEvent::ToolCallFinished {
+                call_id: "c1".into(),
+                name: Some("read_file".into()),
+                output: Some("fn main() {}\n".into()),
+                is_error: false,
+            },
+            "tab-ctx",
+            1_030,
+        );
+        agy.translate_current(
+            &AgentEvent::TextDelta {
+                text: "확인 완료했습니다.".into(),
+                block_index: Some(0),
+            },
+            "tab-ctx",
+            1_040,
+        );
+        agy.translate_current(
+            &AgentEvent::Usage {
+                usage: TokenUsage {
+                    input_tokens: 23_524,
+                    output_tokens: 445,
+                    cache_read_tokens: 33_769,
+                    cache_write_tokens: 0,
+                    reasoning_tokens: 281,
+                    cost_usd: None,
+                    context_tokens: Some(19_457),
+                    context_window: None,
+                },
+            },
+            "tab-ctx",
+            1_050,
+        );
+        let ended = agy.translate_current(
+            &AgentEvent::TurnFinished {
+                turn_id: Some("t1".into()),
+                reason: TurnFinishReason::Completed,
+                resume_handle: None,
+            },
+            "tab-ctx",
+            1_060,
+        );
+        // Finalized assistant message carries normalized `usage` for `ContextUsageDetails` ("최근 요청").
+        let agent_end = ended
+            .iter()
+            .find(|f| f["type"] == "agent_end")
+            .expect("agent_end frame");
+        let last_assistant = agent_end["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .rev()
+            .find(|m| m["role"] == "assistant")
+            .expect("assistant message");
+        assert_eq!(last_assistant["usage"]["input"], 23_524);
+        assert_eq!(last_assistant["usage"]["cacheRead"], 33_769);
+        assert_eq!(last_assistant["usage"]["output"], 445);
+
+        // `get_state.contextUsage` uses the single-call anchored occupancy (19,457), not the 3-step sum (57k).
+        let state = dispatch(&mut agy, json!({"type": "get_state", "id": "s1"}));
+        assert_eq!(state["data"]["contextUsage"]["tokens"], 19_457);
+        assert_eq!(state["data"]["contextUsage"]["contextWindow"], 1_000_000);
+        let pct = state["data"]["contextUsage"]["percent"].as_f64().unwrap();
+        assert!((pct - 1.9457).abs() < 0.01, "unexpected percent {pct}");
+
+        // `get_context_report` matches OMP breakdown schema and sums exactly to usedTokens.
+        let report = dispatch(&mut agy, json!({"type": "get_context_report", "id": "r1"}));
+        assert_eq!(report["success"], true);
+        let bd = &report["data"]["breakdown"];
+        assert_eq!(bd["anchored"], true);
+        assert_eq!(bd["contextWindow"], 1_000_000);
+        assert_eq!(bd["usedTokens"], 19_457);
+        let bd_sum = bd["systemPromptTokens"].as_u64().unwrap()
+            + bd["systemToolsTokens"].as_u64().unwrap()
+            + bd["systemContextTokens"].as_u64().unwrap()
+            + bd["instructionFilesTokens"].as_u64().unwrap()
+            + bd["skillsTokens"].as_u64().unwrap()
+            + bd["messagesTokens"].as_u64().unwrap();
+        assert_eq!(bd_sum, 19_457);
+        assert!(bd["systemPromptTokens"].as_u64().unwrap() > 0);
+        assert!(bd["systemToolsTokens"].as_u64().unwrap() > 0);
+        assert!(bd["messagesTokens"].as_u64().unwrap() > 0);
+
+        // `get_context_inspect` with entries=false returns category totals and empty entries.
+        let inspect_summary = dispatch(
+            &mut agy,
+            json!({"type": "get_context_inspect", "id": "i0", "entries": false}),
+        );
+        assert_eq!(inspect_summary["data"]["usedTokens"], 19_457);
+        assert_eq!(
+            inspect_summary["data"]["entries"].as_array().unwrap().len(),
+            0
+        );
+
+        // `get_context_inspect` with entries=true returns prompt, tool, and message entries.
+        let inspect_full = dispatch(
+            &mut agy,
+            json!({"type": "get_context_inspect", "id": "i1", "entries": true}),
+        );
+        let entries = inspect_full["data"]["entries"].as_array().unwrap();
+        assert!(entries.iter().any(|e| e["category"] == "systemPrompt"));
+        assert!(entries.iter().any(|e| e["category"] == "builtinTools"));
+        assert!(entries.iter().any(|e| e["role"] == "user"));
+        assert!(entries.iter().any(|e| e["role"] == "toolResult"));
+        assert!(entries.iter().any(|e| e["role"] == "assistant"));
+
+        // `get_context_entry` returns full preview text for a valid entry id, and rejects unknown ids.
+        let user_entry_id = entries.iter().find(|e| e["role"] == "user").unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let entry = dispatch(
+            &mut agy,
+            json!({"type": "get_context_entry", "id": "e1", "entryId": user_entry_id}),
+        );
+        assert_eq!(entry["success"], true);
+        assert!(
+            entry["data"]["text"]
+                .as_str()
+                .unwrap()
+                .contains("컨텍스트 사용량 확인해줘")
+        );
+        assert_eq!(entry["data"]["truncated"], false);
+
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut reply = None;
+        let missing = agy.dispatch_command(
+            &json!({"type": "get_context_entry", "id": "e2", "entryId": "msg:999:0"}).to_string(),
+            "tab-ctx",
+            "/repo",
+            1,
+            1,
+            10_000,
+            tx,
+            &mut reply,
+        );
+        assert_eq!(missing.unwrap_err().code, "not_found");
+
+        // `get_session_stats` populates the full SessionStats shape needed by SessionInsights.
+        let stats = dispatch(&mut agy, json!({"type": "get_session_stats", "id": "st1"}));
+        assert_eq!(stats["data"]["sessionId"], "tab-ctx");
+        assert_eq!(stats["data"]["userMessages"], 1);
+        assert_eq!(stats["data"]["toolCalls"], 1);
+        assert_eq!(stats["data"]["toolResults"], 1);
+        assert_eq!(stats["data"]["contextUsage"]["tokens"], 19_457);
+
+        // 2) Claude Code: runtime `context_window` from `modelUsage` + multi-step `context_tokens`.
+        let mut claude = AgentBackend::new(
+            BackendId::ProviderCli(ProviderCliKind::ClaudeCode),
+            Some("claude-haiku-5-5".into()),
+            None,
+            None,
+        );
+        claude.record_usage(&TokenUsage {
+            input_tokens: 4,
+            output_tokens: 207,
+            cache_read_tokens: 35_895,
+            cache_write_tokens: 14_341,
+            reasoning_tokens: 86,
+            cost_usd: Some(0.0033),
+            context_tokens: Some(26_382),
+            context_window: Some(1_000_000),
+        });
+        let claude_state = dispatch(&mut claude, json!({"type": "get_state", "id": "cs1"}));
+        assert_eq!(claude_state["data"]["contextUsage"]["tokens"], 26_382);
+        assert_eq!(
+            claude_state["data"]["contextUsage"]["contextWindow"],
+            1_000_000
+        );
+        let claude_report = dispatch(
+            &mut claude,
+            json!({"type": "get_context_report", "id": "cr1"}),
+        );
+        assert_eq!(claude_report["data"]["breakdown"]["usedTokens"], 26_382);
+        assert_eq!(claude_report["data"]["breakdown"]["anchored"], true);
+
+        // 3) Codex: `input_tokens` already includes `cache_read_tokens` (must not double-count),
+        //    and runtime `modelContextWindow` overrides fallback.
+        let mut codex = AgentBackend::new(
+            BackendId::ProviderCli(ProviderCliKind::Codex),
+            Some("gpt-5.4".into()),
+            None,
+            None,
+        );
+        codex.record_usage(&TokenUsage {
+            input_tokens: 12_000,
+            output_tokens: 300,
+            cache_read_tokens: 8_000,
+            cache_write_tokens: 0,
+            reasoning_tokens: 100,
+            cost_usd: None,
+            context_tokens: None,
+            context_window: Some(258_400),
+        });
+        let codex_state = dispatch(&mut codex, json!({"type": "get_state", "id": "xs1"}));
+        assert_eq!(codex_state["data"]["contextUsage"]["tokens"], 12_300);
+        assert_eq!(
+            codex_state["data"]["contextUsage"]["contextWindow"],
+            258_400
+        );
+        let msg_usage = codex
+            .context_usage
+            .last_message_usage_json(BackendId::ProviderCli(ProviderCliKind::Codex))
+            .expect("codex message usage");
+        // Uncached input = 12_000 - 8_000 = 4_000, so input + cacheRead = 12_000 (4000 + 8000).
+        assert_eq!(msg_usage["input"], 4_000);
+        assert_eq!(msg_usage["cacheRead"], 8_000);
+
+        // 4) Direct API: Anthropic (known 200k) and custom OpenAI-compatible (unknown window = 0).
+        let mut direct_anth = AgentBackend::new(
+            BackendId::DirectApi(DirectApiProvider::Anthropic),
+            Some("claude-sonnet-4-5".into()),
+            None,
+            None,
+        );
+        direct_anth.record_usage(&TokenUsage {
+            input_tokens: 800,
+            output_tokens: 200,
+            cache_read_tokens: 4_000,
+            cache_write_tokens: 500,
+            reasoning_tokens: 0,
+            cost_usd: Some(0.01),
+            context_tokens: Some(5_500),
+            context_window: None,
+        });
+        let da_state = dispatch(&mut direct_anth, json!({"type": "get_state", "id": "ds1"}));
+        assert_eq!(da_state["data"]["contextUsage"]["tokens"], 5_500);
+        assert_eq!(da_state["data"]["contextUsage"]["contextWindow"], 200_000);
+
+        let mut direct_custom = AgentBackend::new(
+            BackendId::DirectApi(DirectApiProvider::OpenAiCompatible),
+            Some("my-local-model".into()),
+            None,
+            None,
+        );
+        direct_custom.record_usage(&TokenUsage {
+            input_tokens: 1_500,
+            output_tokens: 100,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+            reasoning_tokens: 0,
+            cost_usd: None,
+            context_tokens: Some(1_600),
+            context_window: None,
+        });
+        let dc_state = dispatch(
+            &mut direct_custom,
+            json!({"type": "get_state", "id": "dc1"}),
+        );
+        assert_eq!(dc_state["data"]["contextUsage"]["tokens"], 1_600);
+        assert_eq!(dc_state["data"]["contextUsage"]["contextWindow"], 0);
+        assert_eq!(dc_state["data"]["contextUsage"]["percent"], 0.0);
+
+        // 5) `new_session` clears context usage back to empty.
+        agy.begin_new_session().unwrap();
+        let after_new = dispatch(&mut agy, json!({"type": "get_state", "id": "s2"}));
+        // Only standing instruction (`reply_language`) remains, unanchored.
+        let report_new = dispatch(&mut agy, json!({"type": "get_context_report", "id": "r2"}));
+        assert_eq!(report_new["data"]["breakdown"]["anchored"], false);
+        assert!(
+            after_new["data"]["contextUsage"]["tokens"]
+                .as_u64()
+                .unwrap()
+                < 100,
+            "new_session should reset prior 19k anchored usage: {after_new}"
+        );
+    }
+
+    #[test]
+    fn context_entry_preview_truncates_at_32k_chars() {
+        let long_text = "가".repeat(context::PREVIEW_MAX_CHARS + 50);
+        let preview = context::cap_preview(&long_text);
+        assert_eq!(preview["truncated"], true);
+        assert_eq!(preview["totalChars"], context::PREVIEW_MAX_CHARS + 50);
+        assert_eq!(
+            preview["text"].as_str().unwrap().chars().count(),
+            context::PREVIEW_MAX_CHARS
+        );
     }
 }

@@ -833,6 +833,8 @@ pub struct AntigravityStreamParser {
     /// Usage of this turn's completed `agent_response` steps, each counted once: agy's `result.usage` adds up
     /// every turn of a resumed conversation.
     turn_usage: TokenUsage,
+    /// Context occupancy (`input + cache_read + cache_write + output`) of the latest single `agent_response` step.
+    last_step_context_tokens: Option<u64>,
     usage_steps: HashSet<u64>,
     /// Whether this turn streamed any answer text; a result whose answer came without deltas shows its `response`.
     saw_text: bool,
@@ -865,6 +867,7 @@ impl AntigravityStreamParser {
         self.started_tools.clear();
         self.finished_tools.clear();
         self.turn_usage = TokenUsage::default();
+        self.last_step_context_tokens = None;
         self.usage_steps.clear();
         self.saw_text = false;
     }
@@ -1025,7 +1028,16 @@ impl AntigravityStreamParser {
             return;
         };
         if self.usage_steps.insert(index) {
-            add_usage(&mut self.turn_usage, &parse_antigravity_usage(usage));
+            let parsed = parse_antigravity_usage(usage);
+            let ctx = parsed
+                .input_tokens
+                .saturating_add(parsed.cache_read_tokens)
+                .saturating_add(parsed.cache_write_tokens)
+                .saturating_add(parsed.output_tokens);
+            if ctx > 0 {
+                self.last_step_context_tokens = Some(ctx);
+            }
+            add_usage(&mut self.turn_usage, &parsed);
         }
     }
 
@@ -1039,7 +1051,10 @@ impl AntigravityStreamParser {
             normalized.insert("delta".to_owned(), Value::from(response));
             self.handle_stream_event("text_delta", &normalized, events);
         }
-        let usage = std::mem::take(&mut self.turn_usage);
+        let mut usage = std::mem::take(&mut self.turn_usage);
+        if let Some(ctx) = self.last_step_context_tokens.take() {
+            usage.context_tokens = Some(ctx);
+        }
         if !usage.is_empty() {
             events.push(AgentEvent::Usage { usage });
         }
@@ -1609,17 +1624,25 @@ fn classify_approval_kind(kind_hint: Option<&str>, tool_name: Option<&str>) -> A
 }
 
 fn parse_antigravity_usage(obj: &Map<String, Value>) -> TokenUsage {
+    let input_tokens = value_as_u64(obj.get("input_tokens").or_else(|| obj.get("inputTokens")));
+    let output_tokens = value_as_u64(obj.get("output_tokens").or_else(|| obj.get("outputTokens")));
+    let cache_read_tokens = value_as_u64(
+        obj.get("cache_read_tokens")
+            .or_else(|| obj.get("cacheReadTokens")),
+    );
+    let cache_write_tokens = value_as_u64(
+        obj.get("cache_write_tokens")
+            .or_else(|| obj.get("cacheWriteTokens")),
+    );
+    let ctx = input_tokens
+        .saturating_add(cache_read_tokens)
+        .saturating_add(cache_write_tokens)
+        .saturating_add(output_tokens);
     TokenUsage {
-        input_tokens: value_as_u64(obj.get("input_tokens").or_else(|| obj.get("inputTokens"))),
-        output_tokens: value_as_u64(obj.get("output_tokens").or_else(|| obj.get("outputTokens"))),
-        cache_read_tokens: value_as_u64(
-            obj.get("cache_read_tokens")
-                .or_else(|| obj.get("cacheReadTokens")),
-        ),
-        cache_write_tokens: value_as_u64(
-            obj.get("cache_write_tokens")
-                .or_else(|| obj.get("cacheWriteTokens")),
-        ),
+        input_tokens,
+        output_tokens,
+        cache_read_tokens,
+        cache_write_tokens,
         // agy reports reasoning as `thinking_tokens`.
         reasoning_tokens: value_as_u64(
             obj.get("reasoning_tokens")
@@ -1630,6 +1653,13 @@ fn parse_antigravity_usage(obj: &Map<String, Value>) -> TokenUsage {
             .get("cost_usd")
             .or_else(|| obj.get("costUsd"))
             .and_then(Value::as_f64),
+        context_tokens: (ctx > 0).then_some(ctx),
+        context_window: obj
+            .get("context_window")
+            .or_else(|| obj.get("contextWindow"))
+            .or_else(|| obj.get("max_context_tokens"))
+            .and_then(Value::as_u64)
+            .filter(|&cw| cw > 0),
     }
 }
 
@@ -1643,6 +1673,9 @@ fn add_usage(total: &mut TokenUsage, step: &TokenUsage) {
         (Some(a), Some(b)) => Some(a + b),
         (a, b) => a.or(b),
     };
+    if step.context_window.is_some() {
+        total.context_window = step.context_window;
+    }
 }
 
 fn map_antigravity_finish_reason(reason: Option<&str>) -> TurnFinishReason {
@@ -5086,6 +5119,8 @@ mod tests {
                 cache_write_tokens: 0,
                 reasoning_tokens: 48,
                 cost_usd: None,
+                context_tokens: Some(19_728),
+                context_window: None,
             }]
         );
         // The resumed turn's user_input and system_message steps show nothing.
@@ -5107,6 +5142,8 @@ mod tests {
                 cache_write_tokens: 0,
                 reasoning_tokens: 281,
                 cost_usd: None,
+                context_tokens: Some(19_457),
+                context_window: None,
             }]
         );
     }
