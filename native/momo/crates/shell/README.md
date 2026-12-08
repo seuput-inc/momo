@@ -39,7 +39,7 @@ Run unpackaged, against a checkout that has `bun run build` output (`out/`):
 MOMO_APP_DIR=<repo> resources/momo-shell/win32-x64/momo-shell.exe --user-data-dir=<temp dir>
 ```
 
-Environment: `MOMO_APP_DIR` (the folder holding `out/main/index.js`; else found by walking up from the exe),
+Environment: `MOMO_APP_DIR` (the folder holding `out/preload/tauri.js`; else found by walking up from the exe),
 `MOMO_APP_ENTRY` (an absolute main script instead of `<appDir>/out/main/index.js`: the e2e harness runs pinned
 snapshots), `MOMO_NODE` (node binary; else `node` on PATH; packaged `<resources>/node/node(.exe)`),
 `MOMO_TEST_USER_DATA_DIR` (user-data folder when no `--user-data-dir`), `MOMO_TEST_NODE_INSPECT=1` (Node with

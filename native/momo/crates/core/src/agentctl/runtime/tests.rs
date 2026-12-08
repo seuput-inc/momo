@@ -1903,3 +1903,89 @@ async fn a_worker_told_stalled_that_ends_its_turn_silently_still_wakes_its_opene
     assert_eq!(fallback.len(), 1, "{mails:?}");
     control.host.port().close();
 }
+
+/// #167: a worker silent for half an hour while a tool call still runs (a long `cargo test`) is not told to its opener;
+/// once nothing runs and it still shows nothing, it is, once.
+#[tokio::test]
+async fn a_silent_worker_whose_build_still_runs_is_not_told_but_a_zombie_is() {
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    const MIN: u64 = 60_000;
+    let t0: u64 = 1_800_000_000_000;
+    let clock_ms = Arc::new(AtomicU64::new(t0));
+    let read = clock_ms.clone();
+    let clock: crate::agentctl::journal::Clock =
+        Arc::new(move || read.load(Ordering::Relaxed) as f64);
+    let mut kid = tab("kid", "/s/kid.jsonl");
+    kid["busy"] = json!(true);
+    kid["autoClosable"] = json!(true);
+    kid["busySince"] = json!(t0 as f64);
+    let mut st = state(vec![tab("boss", "/s/boss.jsonl"), kid]);
+    st["parents"] = json!({ "kid": { "callerTabId": "boss" } });
+    let (port, lines) = port_for(7_452, st);
+    let building = Arc::new(AtomicBool::new(true));
+    let tool = building.clone();
+    let told = play_main(port.clone(), lines, move |method, args| match method {
+        "mail" => Ok(json!({ "duplicate": false })),
+        "command" if args["command"]["type"] == "get_state" => Ok(json!({
+            "success": true,
+            "data": if tool.load(Ordering::Relaxed) {
+                json!({ "isStreaming": true, "activeTool": { "name": "bash", "arguments": { "command": "cargo test" } } })
+            } else {
+                json!({ "isStreaming": true })
+            },
+        })),
+        other => Err(format!("no {other}")),
+    });
+    let control = AgentControl::new(
+        port,
+        Caps::default(),
+        &Files::default(),
+        Tuning::default(),
+        clock,
+    )
+    .unwrap();
+    let runtime = start(
+        control.clone(),
+        7_452,
+        RuntimeConfig {
+            sweep_ms: 0,
+            ..RuntimeConfig::default()
+        },
+    );
+    let mut busy = activity(ActivityKind::Busy, "kid", None);
+    busy.parent = Some("boss".to_owned());
+    runtime.activity(busy);
+
+    let at = |minutes: u64| clock_ms.store(t0 + minutes * MIN, Ordering::Relaxed);
+    let mails = || {
+        told_of(&told, "mail")
+            .into_iter()
+            .filter(|mail| {
+                mail["content"]
+                    .as_str()
+                    .unwrap_or("")
+                    .contains("no activity for")
+            })
+            .count()
+    };
+    at(31);
+    let _ = control.auto_close("boss").await;
+    settle().await;
+    assert_eq!(mails(), 0, "a running build is no stall");
+    at(50);
+    let _ = control.auto_close("boss").await;
+    settle().await;
+    assert_eq!(mails(), 0, "a running build is no stall");
+
+    // The tool call is gone, yet no step came: a zombie.
+    building.store(false, Ordering::Relaxed);
+    at(60);
+    let _ = control.auto_close("boss").await;
+    settle().await;
+    assert_eq!(mails(), 1);
+    at(70);
+    let _ = control.auto_close("boss").await;
+    settle().await;
+    assert_eq!(mails(), 1, "told once");
+    control.host.port().close();
+}
