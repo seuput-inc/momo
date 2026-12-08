@@ -551,6 +551,72 @@ async fn schedule_creates_after_a_card_lists_and_changes_only_the_agent_s_own() 
 }
 
 #[tokio::test]
+async fn schedule_cancel_passes_caller_session_only_for_local_wake_schedules() {
+    let mut state = family();
+    state["scheduleDevices"] = json!([""]);
+    let mut wake = scheduled(
+        "sch_wake",
+        "[agent] self wake",
+        json!({ "kind": "interval", "minutes": 5 }),
+    );
+    wake["wakeSession"] = json!("/s/boss.jsonl");
+    let fresh = scheduled(
+        "sch_fresh",
+        "[agent] fresh run",
+        json!({ "kind": "interval", "minutes": 5 }),
+    );
+    let rows = json!([wake, fresh]);
+    let (control, asked) = rig(
+        state,
+        Caps::default(),
+        main_of(move |method, _| {
+            (method == "schedules.command")
+                .then(|| json!({ "schedules": rows, "runs": [], "nextRuns": {} }))
+        }),
+    );
+
+    let (text, is_error) = run(
+        &control,
+        "momo_schedule",
+        json!({ "action": "cancel", "id": "sch_wake" }),
+    )
+    .await;
+    assert!(!is_error, "{text}");
+    let wake_delete = asked
+        .lock()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|(m, a)| m == "schedules.command" && a["request"]["action"] == "delete")
+        .map(|(_, a)| a["request"].clone())
+        .expect("wake delete request");
+    assert_eq!(
+        wake_delete,
+        json!({ "action": "delete", "id": "sch_wake", "callerSession": "/s/boss.jsonl" })
+    );
+
+    let (text, is_error) = run(
+        &control,
+        "momo_schedule",
+        json!({ "action": "cancel", "id": "sch_fresh" }),
+    )
+    .await;
+    assert!(!is_error, "{text}");
+    let fresh_delete = asked
+        .lock()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|(m, a)| m == "schedules.command" && a["request"]["action"] == "delete")
+        .map(|(_, a)| a["request"].clone())
+        .expect("fresh delete request");
+    assert_eq!(
+        fresh_delete,
+        json!({ "action": "delete", "id": "sch_fresh" })
+    );
+}
+
+#[tokio::test]
 async fn schedule_says_so_without_a_service_and_needs_one_start() {
     let (control, _) = rig(family(), Caps::default(), main_of(|_, _| None));
     let (text, _) = run(&control, "momo_schedule", json!({ "action": "list" })).await;

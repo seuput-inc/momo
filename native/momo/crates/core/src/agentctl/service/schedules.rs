@@ -153,8 +153,17 @@ impl ScheduleSource<'_> {
     }
 
     pub async fn remove(&self, id: &str) -> R<()> {
-        self.command(json!({ "action": "delete", "id": id }))
-            .await?;
+        self.remove_for(id, None).await
+    }
+
+    /// Removes `id`. When `caller_session` is set, the schedule engine skips aborting the active run if it is a wake
+    /// running inside that same session (preventing a routine turn from self-aborting on `momo_schedule cancel`).
+    pub async fn remove_for(&self, id: &str, caller_session: Option<&str>) -> R<()> {
+        let mut request = json!({ "action": "delete", "id": id });
+        if let Some(session) = caller_session.filter(|session| !session.is_empty()) {
+            request["callerSession"] = json!(session);
+        }
+        self.command(request).await?;
         Ok(())
     }
 
