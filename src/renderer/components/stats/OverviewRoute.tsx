@@ -14,25 +14,34 @@ import {
 	useChartThemeKey,
 	withAlpha,
 } from "../../lib/chart";
-import { SectionLabel } from "../common";
 import "../../lib/chart";
 import type { AgentTypeRow, OverviewData } from "../../../shared/stats-types";
 import { useStats } from "../../hooks/use-stats";
 import { formatUsd, uiLocale } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { DailyActivitySection } from "./DailyActivity";
-import { ChartBox, MetricCard, MetricGrid, RouteFrame, type StatColumn, type StatsRange, StatTable } from "./shared";
+import {
+	ChartBox,
+	MetricCard,
+	MetricGrid,
+	RouteFrame,
+	SERIES_LINE,
+	type StatColumn,
+	type StatsRange,
+	StatsTitle,
+	StatTable,
+	totalTokens,
+} from "./shared";
 
 export function OverviewRoute({ range }: { range: StatsRange }) {
 	const t = useT();
 	const themeKey = useChartThemeKey();
 	const locale = uiLocale();
-	const params = useMemo(() => ({ range }), [range]);
-	const { data, isLoading, error, serverDown, refetch } = useStats<OverviewData>("/api/stats/overview", params);
+	const query = useStats<OverviewData>("/api/stats/overview", { range });
+	const { data } = query;
 
-	const stats = data;
-	const overall = stats?.overall;
-	const series = stats?.timeSeries ?? [];
+	const overall = data?.overall;
+	const series = data?.timeSeries ?? [];
 
 	// biome-ignore lint/correctness/useExhaustiveDependencies: themeKey repaints the series colors on a theme switch.
 	const activityChart = useMemo(() => {
@@ -49,18 +58,14 @@ export function OverviewRoute({ range }: { range: StatsRange }) {
 					borderColor: theme.accent,
 					backgroundColor: withAlpha(theme.accent, 0.13),
 					fill: true,
-					tension: 0.3,
-					pointRadius: 0,
-					borderWidth: 1.5,
+					...SERIES_LINE,
 				},
 				{
 					label: t("stats.col.errors"),
 					data: series.map(point => point.errors),
 					borderColor: theme.error,
 					backgroundColor: "transparent",
-					tension: 0.3,
-					pointRadius: 0,
-					borderWidth: 1.5,
+					...SERIES_LINE,
 				},
 			],
 		};
@@ -76,29 +81,14 @@ export function OverviewRoute({ range }: { range: StatsRange }) {
 				render: row => <span className="font-medium text-(--sc-text)">{row.agentType}</span>,
 			},
 			{ key: "requests", label: t("stats.col.requests"), align: "right", render: row => compact(row.totalRequests) },
-			{
-				key: "tokens",
-				label: t("stats.col.tokens"),
-				align: "right",
-				render: row =>
-					compact(
-						row.totalInputTokens + row.totalOutputTokens + row.totalCacheReadTokens + row.totalCacheWriteTokens,
-					),
-			},
+			{ key: "tokens", label: t("stats.col.tokens"), align: "right", render: row => compact(totalTokens(row)) },
 			{ key: "cost", label: t("stats.col.cost"), align: "right", render: row => formatUsd(row.totalCost) },
 		],
 		[t],
 	);
 
 	return (
-		<RouteFrame
-			hasData={data !== null}
-			empty={!overall || overall.totalRequests === 0}
-			error={error}
-			serverDown={serverDown}
-			loading={isLoading}
-			onRetry={refetch}
-		>
+		<RouteFrame empty={!overall || overall.totalRequests === 0} query={query}>
 			{overall && (
 				<>
 					<MetricGrid>
@@ -111,12 +101,7 @@ export function OverviewRoute({ range }: { range: StatsRange }) {
 						<MetricCard
 							label={t("stats.col.tokens")}
 							sub={t("stats.overview.outputSub", { count: compact(overall.totalOutputTokens) })}
-							value={compact(
-								overall.totalInputTokens +
-									overall.totalOutputTokens +
-									overall.totalCacheReadTokens +
-									overall.totalCacheWriteTokens,
-							)}
+							value={compact(totalTokens(overall))}
 						/>
 						<MetricCard label={t("stats.col.cost")} value={formatUsd(overall.totalCost)} />
 						<MetricCard
@@ -138,17 +123,12 @@ export function OverviewRoute({ range }: { range: StatsRange }) {
 
 					<DailyActivitySection />
 
-					<SectionLabel className="mt-8 mb-3 first:mt-0" size="title">
-						{t("stats.overview.activity")}
-					</SectionLabel>
-					<ChartBox height={240}>
+					<ChartBox height={240} title={t("stats.overview.activity")}>
 						<Line data={activityChart} options={chartOptions} />
 					</ChartBox>
 
-					<SectionLabel className="mt-8 mb-3 first:mt-0" size="title">
-						{t("stats.overview.byAgentType")}
-					</SectionLabel>
-					<StatTable columns={agentColumns} keyFor={row => row.agentType} rows={stats?.byAgentType ?? []} />
+					<StatsTitle>{t("stats.overview.byAgentType")}</StatsTitle>
+					<StatTable columns={agentColumns} keyFor={row => row.agentType} rows={data?.byAgentType ?? []} />
 				</>
 			)}
 		</RouteFrame>

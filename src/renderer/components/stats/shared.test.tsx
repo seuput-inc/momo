@@ -42,7 +42,7 @@ describe("RouteFrame", () => {
 		await act(async () => {
 			root.render(
 				<I18nProvider>
-					<RouteFrame error={error} loading={false} onRetry={() => {}}>
+					<RouteFrame query={{ data: null, error, isLoading: false, serverDown: false, refetch: () => {} }}>
 						<p>rows</p>
 					</RouteFrame>
 				</I18nProvider>,

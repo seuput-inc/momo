@@ -78,7 +78,7 @@ momo-shell(.exe)          the shell; also every CEF helper (same exe, `--type=�
 |---|---|
 | `PROTOCOL.md` | the host protocol (method table by NodeShim, deviations in §14) |
 | `src/lib.rs` + `src/{wire,range,startup,facts,frame,color,conn,chunks,…}.rs`, `src/migrate/`, `src/sys/` | `shell_core`: everything CEF-free, with the Rust tests; `src/sys/` is the one place raw Win32 lives (`unsafe` allowed there, each block with `// SAFETY:`), `src/sys_mac/` the macOS twin |
-| `src/main.rs`, `lifecycle.rs`, `node.rs`, `host.rs`, `dispatch.rs` | startup, exit, Node process, the socket and its handshake, routing |
+| `src/node.rs`, `host.rs`, `log.rs` | not in `shell_core`: `tauri-shell` includes them by path (the Node child under `node_host.rs`, the host socket and its handshake, the log) |
 | `src/app.rs` | CEF `App`: command line, custom schemes, browser- and renderer-process handlers |
 | `src/window.rs`, `view.rs`, `wc.rs`, `cdp.rs`, `wcframe.rs`, `session.rs` | windows, Preview views, pages and their events, DevTools protocol, offscreen frames, request contexts |
 | `src/scheme.rs`, `ipc.rs`, `protocol.rs` | `app://momo` (files, range requests, `/__ipc/`, `/__shell/`), the page ⇄ Node relay, schemes served by Node |

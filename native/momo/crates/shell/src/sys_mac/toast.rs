@@ -216,6 +216,20 @@ pub fn permission(request: bool, reply: impl Fn(Option<bool>) + Send + Sync + 's
     }
 }
 
+/// Removes the notification from the screen and the notification centre; an unknown id is not an error.
+pub fn close(id: u64) {
+    if !bundled() {
+        return;
+    }
+    let ids = NSArray::from_retained_slice(&[ns(&id.to_string())]);
+    let center = center();
+    // SAFETY: both messages take an NSArray of identifier strings.
+    unsafe {
+        let _: () = msg_send![&*center, removeDeliveredNotificationsWithIdentifiers: &*ids];
+        let _: () = msg_send![&*center, removePendingNotificationRequestsWithIdentifiers: &*ids];
+    }
+}
+
 #[cfg(test)]
 mod permission_tests {
     use super::*;
@@ -239,19 +253,5 @@ mod permission_tests {
                 None
             ]
         );
-    }
-}
-
-/// Removes the notification from the screen and the notification centre; an unknown id is not an error.
-pub fn close(id: u64) {
-    if !bundled() {
-        return;
-    }
-    let ids = NSArray::from_retained_slice(&[ns(&id.to_string())]);
-    let center = center();
-    // SAFETY: both messages take an NSArray of identifier strings.
-    unsafe {
-        let _: () = msg_send![&*center, removeDeliveredNotificationsWithIdentifiers: &*ids];
-        let _: () = msg_send![&*center, removePendingNotificationRequestsWithIdentifiers: &*ids];
     }
 }
