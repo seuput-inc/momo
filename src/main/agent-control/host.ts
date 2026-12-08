@@ -390,6 +390,8 @@ export interface AgentControlHostDeps {
 	botsRoomPostTo?: (device: string, post: unknown) => boolean;
 	/** One reply through a bot's connector: what main holds for that post (`connectorCredential`, connectors.rs). */
 	connectorCredential?: (service: string, account: string) => Promise<unknown>;
+	/** A non-OMP tab's GUI tool call (`gui_terminal_read`, `gui_visualize`), checked by the core: run as omp's is (ipc.ts). */
+	guiTool?: AgentControlHost["guiTool"];
 	/** Where the bytes of the attachments an outbox entry still owes are kept, by content; absent: in memory only. */
 	attachmentsDir?: string | null;
 	/** This computer's upload folder (`web/uploads.ts`): where a file sent to a session on this computer lands. */
@@ -1981,6 +1983,10 @@ export class AgentControlRuntime {
 			connectorCredential: (service, account) => {
 				if (!deps.connectorCredential) throw new Error("A bot's connectors are not available here.");
 				return deps.connectorCredential(service, account);
+			},
+			guiTool: (tabId, tool, args) => {
+				if (!deps.guiTool) throw new Error("The GUI tools are not available here.");
+				return deps.guiTool(tabId, tool, args);
 			},
 			setOpener: (tabId, openerTabId) => {
 				// As a session the bot's chat opened, or one the call journal names after its opener was lost: its reports
