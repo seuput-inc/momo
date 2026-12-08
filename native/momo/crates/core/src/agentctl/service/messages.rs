@@ -691,6 +691,25 @@ impl AgentControl {
             self.mailbox.seed(&target.tab_id, marks.dispatch.max(owed));
         }
         let dispatch = own_child.then(|| self.mailbox.dispatch(&target.tab_id));
+        // The turn it ended before this dispatch is not this dispatch's ending: a pass that runs before the new turn
+        // shows (a CLI backend takes seconds to start) must not spend the dispatch's fallback wakeup on it (#168).
+        if dispatch.is_some() {
+            let turn = self
+                .host
+                .state()
+                .tabs
+                .iter()
+                .find(|now| now.tab_id == target.tab_id)
+                .unwrap_or(target)
+                .last_run
+                .as_ref()
+                .and_then(|run| run.id);
+            let mut mem = self.mem();
+            match turn {
+                Some(turn) => mem.dispatch_turn.insert(target.tab_id.clone(), turn),
+                None => mem.dispatch_turn.remove(&target.tab_id),
+            };
+        }
         // Every message names itself, so the receiver's journal can tell main it arrived.
         let request_id = match &args.request_id {
             Some(id) => Some(id.clone()),
