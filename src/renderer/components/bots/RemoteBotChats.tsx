@@ -3,10 +3,11 @@
  * sessions in the bot's folder, which the host's own section leaves out of its projects, as this computer's bot chats
  * leave its projects. Each opens as a tab of the host; the home chat first, the newest after.
  */
-import { Fragment } from "react";
+import { Fragment, useMemo } from "react";
 import type { Bot } from "../../../shared/bots";
 import type { SessionInfo } from "../../../shared/ipc-types";
 import { findSessionTab, sameSessionPath, sessionPathOptionsForPlatform } from "../../../shared/session-path-match";
+import { profileScopedSessions } from "../../../shared/sidebar-projects";
 import { useSessionList } from "../../hooks/use-session-list";
 import { useT } from "../../lib/i18n";
 import { sessionDisplayTitle } from "../../lib/session-title";
@@ -17,7 +18,7 @@ import { ListRow, TimeAgo } from "../common";
 import type { RowSelectionOf } from "../layout/sidebar/row-selection";
 import { BotHomeRow } from "./BotHomeRow";
 import { openBotChat } from "./bot-launch";
-import { remoteBotTree } from "./bot-view";
+import { botTree, botTreeFacts } from "./bot-view";
 
 export function RemoteBotChats({
 	bot,
@@ -31,10 +32,17 @@ export function RemoteBotChats({
 	const t = useT();
 	const host = useHostView(bot.device);
 	const online = host?.state === "online";
-	const pathOptions = sessionPathOptionsForPlatform(host?.platform);
+	const platform = host?.platform;
+	const pathOptions = useMemo(() => sessionPathOptionsForPlatform(platform), [platform]);
 	const { sessions } = useSessionList("global", bot.device, { read: online });
 	const tabs = useTabsStore(s => s.tabs);
-	const { chats, children } = remoteBotTree(bot, sessions, useProjectList(bot.device, online), pathOptions);
+	const projects = useProjectList(bot.device, online);
+	// The host section's own rows and rule (`SidebarDevices` projects these with `sidebarBotProjection`), so a worker
+	// drawn here is the one that section left out of its project, and none is drawn nowhere.
+	const { chats, children } = useMemo(
+		() => botTree(bot, profileScopedSessions(sessions, projects), botTreeFacts(projects), pathOptions),
+		[bot, sessions, projects, pathOptions],
+	);
 	const home = chats.find(row => sameSessionPath(row.path, bot.home, pathOptions));
 	const render = (session: SessionInfo) => {
 		const tab = findSessionTab(tabs, session.path, bot.device, pathOptions);

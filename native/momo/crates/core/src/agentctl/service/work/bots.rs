@@ -1893,46 +1893,59 @@ impl AgentControl {
         target: &ControlTab,
         text: &str,
     ) -> R<String> {
-        let assignment = self.bot_moves.write().await;
-        let bot = self.bot_named(&bot.id)?;
-        let Some(home) = bot.home.as_deref() else {
-            return fail(format!(
-                "The bot {} has no home chat yet: open a session in {} first.",
-                bot.name, bot.folder
-            ));
-        };
-        if bot.paused {
-            return fail(format!("The bot {} is paused", bot.name));
-        }
-        if target.device.is_none() && target.session_path.as_deref() == Some(home) {
-            return fail("A bot's home chat cannot be handed to it.");
-        }
-        let holder = |state: &super::super::host::HostState| {
-            state
-                .tabs
-                .iter()
-                .find(|tab| tab.session_path.as_deref() == Some(home) && tab.device.is_none())
-                .cloned()
-        };
-        let home_tab = match holder(&self.host.state()) {
-            Some(tab) => tab,
-            None => {
-                self.host.reach(home).await?;
-                match self
-                    .host
-                    .wait_for(Some(self.tuning.close_wait_ms.max(5_000)), holder)
-                    .await
-                {
-                    Some(tab) => tab,
-                    None => {
-                        return fail(format!(
-                            "The home chat of the bot {} did not open.",
-                            bot.name
-                        ));
-                    }
-                }
+        // The home chat may need to be opened first (a network wait on a paired host or a slow window): that wait
+        // runs without the bot lock, so other bots' Homes and lifecycle calls are not held behind it. The bot and its
+        // home are checked again under the lock once it returns.
+        let mut reached = false;
+        let (assignment, bot, home_tab) = loop {
+            let assignment = self.bot_moves.write().await;
+            let bot = self.bot_named(&bot.id)?;
+            let Some(home) = bot.home.clone() else {
+                return fail(format!(
+                    "The bot {} has no home chat yet: open a session in {} first.",
+                    bot.name, bot.folder
+                ));
+            };
+            if bot.paused {
+                return fail(format!("The bot {} is paused", bot.name));
+            }
+            if target.device.is_none() && target.session_path.as_deref() == Some(home.as_str()) {
+                return fail("A bot's home chat cannot be handed to it.");
+            }
+            let holder = |state: &super::super::host::HostState| {
+                state
+                    .tabs
+                    .iter()
+                    .find(|tab| {
+                        tab.session_path.as_deref() == Some(home.as_str()) && tab.device.is_none()
+                    })
+                    .cloned()
+            };
+            if let Some(tab) = holder(&self.host.state()) {
+                break (assignment, bot, tab);
+            }
+            if reached {
+                return fail(format!(
+                    "The home chat of the bot {} did not open.",
+                    bot.name
+                ));
+            }
+            drop(assignment);
+            reached = true;
+            self.host.reach(&home).await?;
+            if self
+                .host
+                .wait_for(Some(self.tuning.close_wait_ms.max(5_000)), holder)
+                .await
+                .is_none()
+            {
+                return fail(format!(
+                    "The home chat of the bot {} did not open.",
+                    bot.name
+                ));
             }
         };
+        let home = bot.home.as_deref().unwrap_or_default();
         let state = self.host.state();
         let Some(target) = state.tabs.iter().find(|tab| {
             tab.tab_id == target.tab_id
