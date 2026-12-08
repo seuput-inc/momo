@@ -506,6 +506,7 @@ impl AgentControl {
             super::super::types::WorkerRoute {
                 role: Some(role.to_owned()),
                 slot,
+                nature: args.message.as_deref().and_then(task_nature),
             }
         });
         let mut pinned = None;
@@ -1696,6 +1697,145 @@ fn orchestration_role(model: &str) -> Option<&'static str> {
     ]
     .into_iter()
     .find(|role| role.eq_ignore_ascii_case(model))
+}
+
+/// What kind of work a brief asks for, as a soft hint for the role pool's model pick (`WorkerRoute.nature`, main's
+/// `worker-distribution.ts`): `complex` for core, architecture, Rust, refactors, concurrency and root causes, `light`
+/// for UI, copy, docs and lookups; none when neither side has more cues. English cues match whole words (a stem of five
+/// letters or more also its longer forms), Korean ones anywhere.
+fn task_nature(message: &str) -> Option<&'static str> {
+    const COMPLEX_EN: &[&str] = &[
+        "rust",
+        "refactor",
+        "architecture",
+        "architectural",
+        "core",
+        "concurrency",
+        "race",
+        "deadlock",
+        "migration",
+        "migrate",
+        "algorithm",
+        "performance",
+        "native",
+        "crate",
+        "protocol",
+        "security",
+        "invariant",
+        "redesign",
+        "rewrite",
+    ];
+    const COMPLEX_KO: &[&str] = &[
+        "리팩토링",
+        "리팩터",
+        "아키텍처",
+        "코어",
+        "동시성",
+        "교착",
+        "마이그레이션",
+        "알고리즘",
+        "성능",
+        "프로토콜",
+        "보안",
+        "근본",
+        "재설계",
+        "설계",
+    ];
+    const LIGHT_EN: &[&str] = &[
+        "ui",
+        "css",
+        "style",
+        "styling",
+        "copy",
+        "wording",
+        "typo",
+        "docs",
+        "readme",
+        "translate",
+        "translation",
+        "lookup",
+        "look",
+        "find",
+        "search",
+        "rename",
+        "label",
+        "icon",
+        "color",
+        "colour",
+        "button",
+        "tooltip",
+        "summary",
+        "summarize",
+        "list",
+    ];
+    const LIGHT_KO: &[&str] = &[
+        "문구",
+        "오타",
+        "문서",
+        "번역",
+        "조회",
+        "검색",
+        "레이블",
+        "라벨",
+        "아이콘",
+        "색상",
+        "버튼",
+        "스타일",
+        "툴팁",
+        "요약",
+        "화면",
+    ];
+    let lower = message.to_lowercase();
+    let words: Vec<&str> = lower
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .collect();
+    let english = |terms: &[&str]| {
+        terms
+            .iter()
+            .filter(|term| {
+                words
+                    .iter()
+                    .any(|word| word == *term || (term.len() >= 5 && word.starts_with(*term)))
+            })
+            .count()
+    };
+    let korean = |terms: &[&str]| terms.iter().filter(|term| lower.contains(*term)).count();
+    let complex = english(COMPLEX_EN) + korean(COMPLEX_KO);
+    let light = english(LIGHT_EN) + korean(LIGHT_KO);
+    match complex.cmp(&light) {
+        std::cmp::Ordering::Greater => Some("complex"),
+        std::cmp::Ordering::Less => Some("light"),
+        std::cmp::Ordering::Equal => None,
+    }
+}
+
+#[cfg(test)]
+mod task_nature_tests {
+    use super::task_nature;
+
+    #[test]
+    fn a_brief_reads_as_complex_light_or_neither() {
+        assert_eq!(
+            task_nature("Refactor the Rust core's concurrency in sessions/open.rs"),
+            Some("complex")
+        );
+        assert_eq!(
+            task_nature("코어 아키텍처를 리팩토링해주세요"),
+            Some("complex")
+        );
+        assert_eq!(
+            task_nature("Fix the typo in the button label CSS"),
+            Some("light")
+        );
+        assert_eq!(
+            task_nature("설정 화면 버튼 문구를 바꿔주세요"),
+            Some("light")
+        );
+        assert_eq!(task_nature("Hello there"), None);
+        // Whole words only: "build" holds no "ui", "guide" none either.
+        assert_eq!(task_nature("build the guide"), None);
+    }
 }
 
 /// Whether Settings › Orchestration gives the worker role a model pool (its model or an alternate); an empty one
