@@ -31,7 +31,7 @@ inputs:
     description: "'false' for a job that takes Electron but neither tests nor packages Momo's own Rust. Empty: as `electron`."
     default: ""
   native-profile:
-    description: "'test' for a job that only runs tests against Momo's native binaries (no packaging): the cargo release profile without LTO, 16 codegen units and opt-level 1. 'release' (default): the shipped profile."
+    description: "'test' for a job that only runs tests against Momo's native binaries (no packaging): opt-level 0, no LTO, no strip, 16 codegen units. 'release' (default): the shipped profile."
     default: "release"
 
 runs:
@@ -114,10 +114,10 @@ runs:
         path: ${{ runner.temp }}/electron-cache
         key: ${{ steps.electron-cache.outputs.cache-primary-key }}
 
-    # A test job never ships the bytes, so it builds the same sources without LTO, in 16 units and at opt-level 1
-    # (faster than `opt-level = "s"` on `momo-core`). CARGO_PROFILE_* is part of the fingerprint below
-    # (scripts/build-native.ts) and of rust-cache's key, so the two profiles never share a cache entry and
-    # `--check` still holds the staged binaries to this job's own settings.
+    # A test job never ships the bytes, so it builds the same sources with opt-level 0, no LTO, no strip, debug 0,
+    # and 16 codegen units (opt-level 1 cost ~3.7x more CPU and took 8m 37s on Windows in run 47983026333).
+    # CARGO_PROFILE_* is part of the fingerprint below (scripts/build-native.ts) and of rust-cache's key, so the two
+    # profiles never share a cache entry and `--check` still holds the staged binaries to this job's own settings.
     - name: The fast native profile for a test-only job
       if: (inputs.native || inputs.electron) == 'true' && inputs.native-profile == 'test'
       shell: bash
@@ -125,7 +125,9 @@ runs:
         {
           echo "CARGO_PROFILE_RELEASE_LTO=off"
           echo "CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16"
-          echo "CARGO_PROFILE_RELEASE_OPT_LEVEL=1"
+          echo "CARGO_PROFILE_RELEASE_OPT_LEVEL=0"
+          echo "CARGO_PROFILE_RELEASE_STRIP=none"
+          echo "CARGO_PROFILE_RELEASE_DEBUG=0"
         } >> "$GITHUB_ENV"
 
     - name: Fingerprint the native release build inputs
@@ -144,22 +146,22 @@ runs:
         path: .cache/momo-bin
         key: momo-bin-${{ runner.os }}-${{ runner.arch }}-${{ steps.native-inputs.outputs.digest }}
 
-    # Vitest also runs the shell policy fixture. Its sources are not inputs to the shipped core binaries.
+    # Vitest also runs the shell policy fixture (packaging jobs pass electron=false and never run Vitest).
     - name: Restore the shell policy test binary
       id: policy-cache
-      if: (inputs.native || inputs.electron) == 'true'
+      if: inputs.electron == 'true' && (inputs.native || inputs.electron) == 'true'
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ runner.temp }}/shell-policy-bin
         key: shell-policy-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/momo/rust-toolchain.toml', 'native/momo/crates/tauri-shell/tests/policy/*.*', 'native/momo/crates/tauri-shell/src/**/*.rs', 'native/momo/crates/shell/src/**/*.rs', 'src/shared/app-compatibility.json') }}
 
-    - if: (inputs.native || inputs.electron) == 'true' && (steps.native-cache.outputs.cache-hit != 'true' || steps.policy-cache.outputs.cache-hit != 'true')
+    - if: (inputs.native || inputs.electron) == 'true' && (steps.native-cache.outputs.cache-hit != 'true' || (inputs.electron == 'true' && steps.policy-cache.outputs.cache-hit != 'true'))
       uses: ./.github/actions/native-toolchain
       with:
         shared-key: native-bin
 
     - name: Prepare the shell policy fixture for Vitest
-      if: (inputs.native || inputs.electron) == 'true'
+      if: inputs.electron == 'true' && (inputs.native || inputs.electron) == 'true'
       shell: bash
       working-directory: native/momo/crates/tauri-shell/tests/policy
       env:
