@@ -51,6 +51,7 @@ function sourceFiles(): Map<string, string> {
 		"native/momo/crates/core/src/owner.rs",
 		"native/momo/crates/core/src/ipc/channels.json",
 		"native/momo/Cargo.toml",
+		"native/momo/.cargo/config.toml",
 		"resources/brand/tray.png",
 		"resources/brand/tray@2x.png",
 		"resources/brand/trayTemplate.png",

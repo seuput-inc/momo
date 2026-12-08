@@ -6,7 +6,7 @@ import type { Bot, BotsRequest, BotsState, Item } from "../../../shared/bots";
 import { parseItemsV2Reply, projectLegacyItemsV2 } from "../../../shared/items-v2";
 import { useChatInspector } from "../../hooks/use-chat-inspector";
 import { useCurrentSessionTitle } from "../../hooks/use-current-session-title";
-import { I18nProvider } from "../../lib/i18n";
+import { I18nProvider, loadLocale, setLanguageOverride } from "../../lib/i18n";
 import { TabRuntimeProvider } from "../../lib/tab-runtime-provider";
 import { ensureBots, resetBotsForTest, useBotsStore } from "../../stores/bots";
 import { resetSessionListFeeds, sessionListFeed } from "../../stores/session-list";
@@ -362,7 +362,7 @@ function Shell() {
 }
 
 describe("the bot Home's operations", () => {
-	it("answers a question from its quick reply without opening it, and lists workers with what each can do", async () => {
+	it("answers a question from its quick reply without opening it, and lists unlinked workers inside Items with no duplicate Workers section", async () => {
 		const withWorkers: Bot = {
 			...bot,
 			workers: [
@@ -399,17 +399,17 @@ describe("the bot Home's operations", () => {
 		);
 		// The list stays: a quick reply never opens the item.
 		expect(useItemsUi.getState().open[panelItemsOwner(bot)] ?? null).toBeNull();
-		// Running first, then finished; a running one stops, a finished one with a branch merges.
-		const workers = [...doc.querySelectorAll("[data-bot-worker]")];
+		// No duplicate Workers section: unlinked active workers sit inside Items, running first then finished.
+		expect(doc.querySelector('[data-panel-section="workers"]')).toBeNull();
+		const workers = [...doc.querySelectorAll('[data-panel-section="items"] [data-bot-worker]')];
 		expect(workers.map(row => row.getAttribute("data-bot-worker"))).toEqual(["working", "idle"]);
 		expect(workers[0]?.querySelector('button[aria-label="Stop"]')).not.toBeNull();
 		expect(workers[0]?.textContent).not.toContain("Merge");
 		expect(workers[1]?.textContent).toContain("Merge");
 		expect(workers[1]?.textContent).toContain("agent-done");
-		expect(doc.querySelector('[data-panel-section="workers"]')?.textContent).toContain("1 running · 1 done");
 	});
 
-	it("names a worker by the item it works on, and one no item names by its session's title (#71)", async () => {
+	it("shows a linked worker only once inside its item row and renders unlinked workers by their session title (#71, #158)", async () => {
 		const withWorkers: Bot = {
 			...bot,
 			workers: [
@@ -435,6 +435,7 @@ describe("the bot Home's operations", () => {
 			title: "Tidy the changelog",
 			links: [{ kind: "session", ref: "/s/run.jsonl" }],
 		});
+		useBotsStore.setState({ state: { bots: [withWorkers], items: [linkedItem] } });
 		window.omp.bots.itemsV2 = async (_device, request) =>
 			projectLegacyItemsV2(request, { version: "fixture.1", state: { bots: [withWorkers], items: [linkedItem] } });
 		await act(async () =>
@@ -445,10 +446,13 @@ describe("the bot Home's operations", () => {
 			),
 		);
 		await act(async () => {});
-		const titles = [...globalThis.document.querySelectorAll("[data-bot-worker]")].map(
+		// No separate Workers section; linked item renders once in Items, unlinked worker renders once as a worker row.
+		expect(globalThis.document.querySelector('[data-panel-section="workers"]')).toBeNull();
+		expect(globalThis.document.querySelectorAll('[data-inspector-open-item="work-2"]')).toHaveLength(1);
+		const unlinkedTitles = [...globalThis.document.querySelectorAll("[data-bot-worker]")].map(
 			row => row.querySelector("span.font-medium")?.textContent,
 		);
-		expect(titles).toEqual(["#2 Tidy the changelog", "Plain worker"]);
+		expect(unlinkedTitles).toEqual(["Plain worker"]);
 		expect(globalThis.document.body.textContent).not.toContain("Before starting, reset to dev");
 	});
 
@@ -483,7 +487,7 @@ describe("the bot Home's operations", () => {
 		);
 	});
 
-	it("excludes closed past workers from the Workers section and hides the section when none remain active", async () => {
+	it("excludes closed past workers from the unified Items list and never renders a Workers section", async () => {
 		const withClosedWorkers: Bot = {
 			...bot,
 			workers: [
@@ -531,11 +535,10 @@ describe("the bot Home's operations", () => {
 			),
 		);
 		const doc = globalThis.document;
-		const rows = [...doc.querySelectorAll("[data-bot-worker]")];
+		expect(doc.querySelector('[data-panel-section="workers"]')).toBeNull();
+		const rows = [...doc.querySelectorAll('[data-panel-section="items"] [data-bot-worker]')];
 		expect(rows.map(row => row.getAttribute("data-bot-worker"))).toEqual(["working", "idle"]);
-		expect(doc.querySelector('[data-panel-section="workers"] h3 + span')?.textContent).toBe("2");
-		expect(doc.querySelector('[data-panel-section="workers"]')?.textContent).toContain("1 running · 1 done");
-		expect(doc.querySelector('[data-panel-section="workers"]')?.textContent).not.toContain("Old merged task");
+		expect(doc.querySelector('[data-panel-section="items"]')?.textContent).not.toContain("Old merged task");
 
 		const onlyClosed: Bot = {
 			...bot,
@@ -558,6 +561,7 @@ describe("the bot Home's operations", () => {
 			),
 		);
 		expect(doc.querySelector('[data-panel-section="workers"]')).toBeNull();
+		expect(doc.querySelectorAll("[data-bot-worker]")).toHaveLength(0);
 	});
 
 	it("folds Items to one line in the phone's sheet, a tap opening its rows, and keeps Identity one line", async () => {
@@ -801,7 +805,7 @@ describe("the bot Home's items in progress (#79)", () => {
 		},
 	);
 
-	it("renders the exact same Workers, Items, Routines and Identity on local and remote hosts and routes remote Open and Stop cleanly (#140)", async () => {
+	it("renders the exact same unified Items, Routines and Identity on local and remote hosts and routes remote Open and Stop cleanly (#140, #158)", async () => {
 		useBotsStore.setState({ hostLive: () => true });
 		const hostWorkers = [
 			{
@@ -875,7 +879,6 @@ describe("the bot Home's items in progress (#79)", () => {
 				sections: [...doc.querySelectorAll("[data-inspector-bot] > [data-panel-section]")].map(s =>
 					s.getAttribute("data-panel-section"),
 				),
-				workersHeader: doc.querySelector('[data-panel-section="workers"]')?.textContent,
 				workerStates: [...doc.querySelectorAll("[data-bot-worker]")].map(r => r.getAttribute("data-bot-worker")),
 				workerTitles: [...doc.querySelectorAll("[data-bot-worker]")].map(
 					r => r.querySelector("span.font-medium")?.textContent,
@@ -896,22 +899,22 @@ describe("the bot Home's items in progress (#79)", () => {
 		root = createRoot(globalThis.document.body);
 		const remoteView = await capture("paired-host");
 
-		// Local and remote render the exact same sections, workers, items, live activity and routines.
-		expect(remoteView.sections).toEqual(["workers", "items", "routines", "identity"]);
+		// Local and remote render the exact same unified sections (no duplicate Workers section), items, live activity and routines.
+		expect(remoteView.sections).toEqual(["items", "routines", "identity"]);
 		expect(remoteView).toEqual(localView);
-		expect(remoteView.workerStates).toEqual(["working", "idle"]);
-		expect(remoteView.workerTitles).toEqual(["#2 Tidy the changelog", "#7 Finish release notes"]);
-		const expectedModel = compactModelText(compactModelLabel({ provider: "anthropic", id: "claude-opus-5-5" }));
-		expect(remoteView.workerSubs).toEqual([`Bash · cargo test · ${expectedModel} · agent-run`, "Idle · agent-done"]);
+		// Linked running worker lives solely in its item row; only the unlinked finished worker appears as a worker row.
+		expect(remoteView.workerStates).toEqual(["idle"]);
+		expect(remoteView.workerTitles).toEqual(["#7 Finish release notes"]);
+		expect(remoteView.workerSubs).toEqual(["Idle · agent-done"]);
 		expect(remoteView.itemActivity).toBe("Bash · cargo test");
 		expect(remoteView.itemSide).toBe("2/3");
 		expect(remoteView.routines).toEqual(["Look around"]);
 
-		// Remote Open (↗) opens the worker session on the paired host instead of switching to a local tab id.
+		// Remote Open (↗) on the linked item row opens the worker session on the paired host instead of switching to a local tab id.
 		const openSpy = vi.spyOn(useTabsStore.getState(), "openTab").mockResolvedValue("remote-view-1");
 		const switchSpy = vi.spyOn(useTabsStore.getState(), "switchTab").mockResolvedValue();
 		try {
-			await click('[data-bot-worker="working"] button[aria-label="Open"]');
+			await click(`[data-inspector-open-item="${linked.id}"] button[aria-label="Open"]`);
 			expect(switchSpy).not.toHaveBeenCalled();
 			expect(openSpy).toHaveBeenCalledWith({
 				cwd: "/w/run",
@@ -924,8 +927,8 @@ describe("the bot Home's items in progress (#79)", () => {
 			switchSpy.mockRestore();
 		}
 
-		// Remote Stop (■) routes through the single host-authoritative `stopWorker` command.
-		await click('[data-bot-worker="working"] button[aria-label="Stop"]');
+		// Remote Stop (■) on the linked item row routes through the single host-authoritative `stopWorker` command.
+		await click(`[data-inspector-open-item="${linked.id}"] button[aria-label="Stop"]`);
 		expect(command).toHaveBeenCalledWith({
 			action: "stopWorker",
 			id: bot.id,
@@ -973,11 +976,65 @@ describe("the bot Home's items in progress (#79)", () => {
 			const expectedModel = compactModelText(compactModelLabel({ provider: "anthropic", id: "claude-opus-5-5" }));
 			expect(row(linked.id)?.querySelector("[data-inspector-item-activity]")?.textContent).toBe("Thinking…");
 			expect(row(linked.id)?.querySelector("[data-inspector-item-side]")?.textContent).toBe(expectedModel);
-			expect(
-				globalThis.document.querySelector('[data-bot-worker="working"] [data-bot-worker-sub]')?.textContent,
-			).toBe(`Thinking… · ${expectedModel} · agent-run`);
+			expect(globalThis.document.querySelector('[data-panel-section="workers"]')).toBeNull();
+			expect(globalThis.document.querySelectorAll("[data-bot-worker]")).toHaveLength(0);
 		},
 	);
+
+	it("shortens repeated ../ and home prefixes in tool activity and labels the section 할일목록 in Korean (#158)", async () => {
+		useBotsStore.setState({ hostLive: () => true });
+		const longPathWorker = {
+			...runner,
+			state: "working" as const,
+			itemId: linked.id,
+			itemNumber: linked.number,
+			itemTitle: linked.title,
+			live: {
+				tool: "File ../../../../../../Users/choejinseo/momo/workspaces/momo/agent-7bd3cf64/src/renderer/components/bots/BotInspectorHome.tsx",
+				model: "anthropic/claude-opus-5-5",
+				elapsed: 45_000,
+			},
+		};
+		window.omp.bots.itemsV2 = async (_host, request) => {
+			if (request.action !== "botHome") throw new Error(`unexpected ${request.action}`);
+			return parseItemsV2Reply(request, {
+				protocol: 2,
+				bot: bot.id,
+				workers: [longPathWorker],
+				live: [
+					{
+						item: linked.id,
+						session: runner.session,
+						tool: longPathWorker.live.tool,
+						model: longPathWorker.live.model,
+						elapsed: longPathWorker.live.elapsed,
+					},
+				],
+				routines: [],
+				identity: { specialty: null, soulExists: true, memoryExists: true },
+			});
+		};
+		await loadLocale("ko");
+		setLanguageOverride("ko");
+		try {
+			useBotsStore.setState({ state: { bots: [{ ...bot, workers: [longPathWorker] }], items: [linked] } });
+			await act(async () =>
+				root.render(
+					<I18nProvider>
+						<BotInspectorHome bot={{ ...bot, workers: [longPathWorker] }} />
+					</I18nProvider>,
+				),
+			);
+			const doc = globalThis.document;
+			expect(doc.querySelector('[data-panel-section="items"] h3')?.textContent).toBe("할일목록");
+			expect(doc.querySelector('[data-panel-section="workers"]')).toBeNull();
+			expect(
+				doc.querySelector(`[data-inspector-open-item="${linked.id}"] [data-inspector-item-activity]`)?.textContent,
+			).toBe("File · bots/BotInspectorHome.tsx");
+		} finally {
+			await act(async () => setLanguageOverride(null));
+		}
+	});
 
 	it("counts from the item's last move and says Working… while no worker is linked, and offers no worker action", async () => {
 		const row = await show(bot, [working]);
@@ -1096,6 +1153,66 @@ describe("the bot chat's item chip", () => {
 		expect(useUiStore.getState()).toMatchObject({ panelVisible: true, panelTab: "bot-home" });
 		expect(useItemsUi.getState().open[panelItemsOwner(bot)]).toBe(itemPlace(bot.id, undefined, "ask-3"));
 	});
+
+	it.each([
+		["local", undefined],
+		["paired remote", "mac-studio"],
+	] as const)(
+		"shows running background tasks from botHome (%s) with spinner and elapsed time, and hides the section when empty",
+		async (_where, device) => {
+			vi.useFakeTimers();
+			vi.setSystemTime(new Date("2026-12-08T06:00:00Z"));
+			const now = Date.now();
+			let tasks = [
+				{ id: "job:bot1:push", title: "git push origin dev", kind: "terminal" as const, startedAtMs: now - 45_000 },
+				{ id: "schedule:gh", title: "GitHub Actions 감시", kind: "schedule" as const, startedAtMs: now - 130_000 },
+			];
+			window.omp.bots.itemsV2 = async (host, request) => {
+				expect(host).toBe(device ?? null);
+				if (request.action !== "botHome") throw new Error(`unexpected ${request.action}`);
+				return parseItemsV2Reply(request, {
+					protocol: 2,
+					bot: bot.id,
+					workers: [],
+					live: [],
+					routines: [],
+					backgroundTasks: tasks,
+					identity: { specialty: "Ships releases", soulExists: true, memoryExists: true },
+				});
+			};
+			await act(async () => {
+				useItemsUi.setState({ open: {} });
+				useBotsStore.setState({
+					state: { bots: [{ ...bot, device }], items: [] },
+					hostLive: () => true,
+				});
+				root.render(
+					<I18nProvider>
+						<BotInspectorHome bot={{ ...bot, device }} />
+					</I18nProvider>,
+				);
+			});
+			await act(async () => vi.advanceTimersByTimeAsync(0));
+			const section = document.querySelector('[data-panel-section="background"]');
+			expect(section).not.toBeNull();
+			expect(section?.textContent).toContain("Background");
+			expect(section?.textContent).toContain("2");
+			const rows = [...document.querySelectorAll("[data-inspector-background-task]")];
+			expect(rows).toHaveLength(2);
+			expect(rows[0].textContent).toContain("git push origin dev");
+			expect(rows[0].querySelector("[data-inspector-background-elapsed]")?.textContent).toBe("45s");
+			expect(rows[0].getAttribute("data-inspector-background-kind")).toBe("terminal");
+			expect(rows[1].textContent).toContain("GitHub Actions 감시");
+			expect(rows[1].querySelector("[data-inspector-background-elapsed]")?.textContent).toBe("2m 10s");
+			expect(rows[1].getAttribute("data-inspector-background-kind")).toBe("schedule");
+
+			// Once background tasks finish, the next poll hides the entire section.
+			tasks = [];
+			await act(async () => vi.advanceTimersByTimeAsync(2_500));
+			expect(document.querySelector('[data-panel-section="background"]')).toBeNull();
+			vi.useRealTimers();
+		},
+	);
 });
 
 function HomeTitle() {
