@@ -812,6 +812,52 @@ describe("useRpcEvents context usage sync", () => {
 			expect(session.getState().sidecarError).toBeNull();
 		});
 
+		/** A tab whose rows are a snapshot's guess ("Updating…"), as a relaunch or a re-opened session paints them. */
+		function seedSnapshotRows(tabId: string) {
+			const messages = sessionRuntimeStore<MessagesStore>(tabId, "messages")!;
+			messages.setState({
+				messages: [{ role: "user", content: "Last known row", timestamp: 1, entryId: "e1" } as AgentMessage],
+				restoredAt: 1,
+			});
+			return messages;
+		}
+
+		it("still reads a paired host's transcript when its boot check is lost, so “Updating…” never stays", async () => {
+			const { emitTabStatus, commandForTab } = installTabRoutedMockOmp();
+			seedReadyTab("t-lost-check");
+			await mount(<RpcEventsProbe heartbeatMs={60_000} />);
+			await flush();
+			await flush();
+			// The host's omp came back (a restart, a re-attach): its rows are the guess until its `ready` reads them.
+			const messages = seedSnapshotRows("t-lost-check");
+			let failures = 1;
+			failGetState(commandForTab, () => failures-- > 0);
+			emitTabStatus({ status: "ready", cwd: "/alpha" }, "t-lost-check");
+			await flush();
+			await flush();
+			expect(commandForTab.mock.calls.some(([, command]) => command.type === "get_transcript_page")).toBe(true);
+			expect(messages.getState().restoredAt).toBeNull();
+		});
+
+		it("asks again for rows still waiting on a read that never landed once the tab answers its probe", async () => {
+			const { emitTabStatus, commandForTab } = installTabRoutedMockOmp();
+			seedReadyTab("t-stuck-rows");
+			await mount(<RpcEventsProbe heartbeatMs={25} />);
+			emitTabStatus({ status: "ready", cwd: "/alpha" }, "t-stuck-rows");
+			await flush();
+			await flush();
+			// The hydration landed, then the rows went back to a guess with no read left to replace them (a read the
+			// lost link took, superseded by a restart that was never asked again).
+			const messages = seedSnapshotRows("t-stuck-rows");
+			const pagesBefore = commandForTab.mock.calls.filter(([, c]) => c.type === "get_transcript_page").length;
+			await elapse(30);
+			await flush();
+			expect(commandForTab.mock.calls.filter(([, c]) => c.type === "get_transcript_page").length).toBeGreaterThan(
+				pagesBefore,
+			);
+			expect(messages.getState().restoredAt).toBeNull();
+		});
+
 		it("does not let a late failed boot check override a newer live frame", async () => {
 			const { emitTabStatus, emitTabBatch, commandForTab } = installTabRoutedMockOmp();
 			const session = seedReadyTab("t-boot-frame");
