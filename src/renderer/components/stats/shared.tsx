@@ -4,12 +4,15 @@
  * table, a chart container, and section headings.
  */
 
-import type { ReactNode } from "react";
+import { type ReactNode, useMemo } from "react";
+import { baseChartOptions, chartColors, withAlpha } from "../../lib/chart";
 import { inlineFailure } from "../../lib/error-detail";
-import { cx } from "../../lib/format";
+import { cx, uiLocale } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { isImeKeyEvent } from "../../lib/ime";
-import { AsyncSection, Card, SettingInfo } from "../common";
+import { AsyncSection, Card, SectionLabel, SettingInfo } from "../common";
+import { ModelLabel } from "../settings/ModelLabel";
+import { compactModelLabels } from "../settings/providers/provider-marks";
 
 export const STATS_RANGES = ["1h", "24h", "7d", "30d", "90d", "all"] as const;
 export type StatsRange = (typeof STATS_RANGES)[number];
@@ -32,25 +35,21 @@ export function stopReasonLabel(
 	return Object.hasOwn(STOP_REASON_KEY, reason) ? t(STOP_REASON_KEY[reason]) : reason;
 }
 
-export function RouteFrame({
-	loading,
-	hasData = false,
-	error,
-	serverDown = false,
-	empty,
-	onRetry,
-	children,
-}: {
-	loading: boolean;
-	hasData?: boolean;
+type Translate = ReturnType<typeof useT>;
+
+/** One stats read as `useStats` returns it: what a section's frame shows its states from. */
+export interface StatsQuery {
+	data: unknown;
+	isLoading: boolean;
 	error: string | null;
 	/** `error` is main's localized sentence for a stats server that isn't answering. */
-	serverDown?: boolean;
-	empty?: boolean;
-	onRetry: () => void;
-	children: ReactNode;
-}) {
+	serverDown: boolean;
+	refetch: () => void;
+}
+
+export function RouteFrame({ query, empty, children }: { query: StatsQuery; empty?: boolean; children: ReactNode }) {
 	const t = useT();
+	const { data, isLoading: loading, error, serverDown, refetch: onRetry } = query;
 	return (
 		<AsyncSection
 			empty={empty}
@@ -60,7 +59,7 @@ export function RouteFrame({
 			errorDescription={
 				serverDown && error ? <span className="text-sc-sm text-(--sc-text-muted)">{error}</span> : undefined
 			}
-			hasData={hasData}
+			hasData={data !== null}
 			loading={loading}
 			loadingLabel={t("stats.loading")}
 			onRetry={onRetry}
@@ -219,13 +218,136 @@ export function StatTable<T>({
 	);
 }
 
-/** Bordered chart container; `height` is the canvas height in px (charts need a fixed box). */
-export function ChartBox({ height = 260, children }: { height?: number; children: ReactNode }) {
+/** A section heading of a stats page. */
+export function StatsTitle({ children }: { children: ReactNode }) {
 	return (
-		<Card padding="lg">
-			<div className="relative w-full" style={{ height }}>
-				{children}
-			</div>
-		</Card>
+		<SectionLabel className="mt-8 mb-3 first:mt-0" size="title">
+			{children}
+		</SectionLabel>
 	);
+}
+
+/** Bordered chart container under its heading; `height` is the canvas height in px (charts need a fixed box). */
+export function ChartBox({ title, height = 260, children }: { title: string; height?: number; children: ReactNode }) {
+	return (
+		<>
+			<StatsTitle>{title}</StatsTitle>
+			<Card padding="lg">
+				<div className="relative w-full" style={{ height }}>
+					{children}
+				</div>
+			</Card>
+		</>
+	);
+}
+
+/** The line style every stats series draws with. */
+export const SERIES_LINE = { tension: 0.3, pointRadius: 0, borderWidth: 1.5 } as const;
+
+/** A one-series bar chart of ranked rows, each bar in its own series color. */
+export function rankedBars<T>(label: string, rows: T[], name: (row: T) => string, value: (row: T) => number) {
+	const colors = chartColors();
+	return {
+		labels: rows.map(name),
+		datasets: [
+			{
+				label,
+				data: rows.map(value),
+				backgroundColor: rows.map((_, index) => withAlpha(colors[index % colors.length], 0.6)),
+				borderColor: rows.map((_, index) => colors[index % colors.length]),
+				borderWidth: 1,
+			},
+		],
+	};
+}
+
+/** The base chart options with the y axis's ticks written by `format`, both axes stacked when `stacked`. */
+export function yTickOptions(format: (value: number) => string, stacked = false) {
+	const base = baseChartOptions();
+	const stack = stacked ? { stacked } : {};
+	return {
+		...base,
+		scales: {
+			x: { ...base.scales.x, ...stack },
+			y: {
+				...base.scales.y,
+				...stack,
+				ticks: { ...base.scales.y.ticks, callback: (value: number | string) => format(Number(value)) },
+			},
+		},
+	};
+}
+
+/** Input, output and cache tokens of a stats row together. */
+export function totalTokens(row: {
+	totalInputTokens: number;
+	totalOutputTokens: number;
+	totalCacheReadTokens: number;
+	totalCacheWriteTokens: number;
+}): number {
+	return row.totalInputTokens + row.totalOutputTokens + row.totalCacheReadTokens + row.totalCacheWriteTokens;
+}
+
+/** A stats time as the tables show it: month, day and time of day (with seconds when `seconds`). */
+export function statTime(timestamp: number, seconds = false): string {
+	return new Date(timestamp).toLocaleString(uiLocale(), {
+		month: "short",
+		day: "numeric",
+		hour: "2-digit",
+		minute: "2-digit",
+		...(seconds ? { second: "2-digit" as const } : {}),
+	});
+}
+
+/** The When column: a row's time, muted. */
+export function whenColumn<T extends { timestamp: number }>(t: Translate, seconds = false): StatColumn<T> {
+	return {
+		key: "time",
+		label: t("stats.col.when"),
+		render: row => (
+			<span className="whitespace-nowrap text-(--sc-text-muted)">{statTime(row.timestamp, seconds)}</span>
+		),
+	};
+}
+
+type ModelRow = { provider: string; model: string };
+
+/** The rows' models' compact labels, keyed `provider/model`. */
+export function useModelLabels(rows: readonly ModelRow[] | undefined) {
+	return useMemo(
+		() => compactModelLabels((rows ?? []).map(row => ({ provider: row.provider, id: row.model }))),
+		[rows],
+	);
+}
+
+/** The Model column: a row's model by its compact label, its provider under it. */
+export function modelColumn<T extends ModelRow>(
+	t: Translate,
+	labels: ReturnType<typeof useModelLabels>,
+	strong = false,
+): StatColumn<T> {
+	return {
+		key: "model",
+		label: t("stats.col.model"),
+		render: row => (
+			<span title={`${row.provider}/${row.model}`}>
+				<ModelLabel
+					className={cx(strong && "font-medium", "whitespace-nowrap text-(--sc-text)")}
+					provider={row.provider}
+					label={labels.get(`${row.provider}/${row.model}`) ?? { name: row.model }}
+				/>
+				<span className="block text-sc-2xs text-(--sc-text-subtle)">{row.provider}</span>
+			</span>
+		),
+	};
+}
+
+/** The tokens-per-second column. */
+export function speedColumn<T extends { avgTokensPerSecond: number | null }>(t: Translate): StatColumn<T> {
+	return {
+		key: "speed",
+		label: t("stats.col.tps"),
+		align: "right",
+		render: row => (row.avgTokensPerSecond !== null ? Math.round(row.avgTokensPerSecond) : "—"),
+	};
 }
