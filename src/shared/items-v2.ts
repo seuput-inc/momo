@@ -353,6 +353,16 @@ const reply = {
 				own: z.nullable(z.enum(["lookAround", "tidy"])),
 			}),
 		),
+		backgroundTasks: z.optional(
+			z.array(
+				z.strictObject({
+					id: key,
+					title: text,
+					kind: z.enum(["terminal", "schedule", "task"]),
+					startedAtMs: z.optional(nat),
+				}),
+			),
+		),
 		identity: z.strictObject({
 			specialty: z.optional(z.nullable(text)),
 			soulExists: z.boolean(),
@@ -533,6 +543,7 @@ export function projectLegacyItemsV2<R extends ItemsV2Request>(r: R, raw: unknow
 			workers,
 			live: [],
 			routines: [],
+			backgroundTasks: [],
 			identity: { specialty: found.specialty ?? null, soulExists: false, memoryExists: false },
 		};
 	} else if (r.action === "itemsPage") {

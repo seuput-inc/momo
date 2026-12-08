@@ -42,6 +42,8 @@ pub(super) struct Acquire {
     pub device: Option<String>,
     pub task: Option<String>,
     pub opener: Option<String>,
+    /// An agent or a rule opens the tab, not the person (`Entry::agent_opened`).
+    pub agent_opened: bool,
     pub former_ids: Option<Vec<String>>,
     pub backend: Option<crate::agent::BackendId>,
     pub account_id: Option<String>,
@@ -416,6 +418,8 @@ impl Ctx {
             entry.title = args.title.filter(|title| !title.is_empty()).map(Some);
             entry.title_source = saved_title.map(|(_, source)| source);
             entry.task = args.task.filter(|task| !task.is_empty());
+            // Never cleared by a later acquire: the person shows the tab, which no acquire of a rule undoes.
+            entry.agent_opened |= args.agent_opened;
             if let (Some(ids), Some(path)) = (args.former_ids, &args.session_path)
                 && !path.is_empty()
             {
@@ -423,7 +427,8 @@ impl Ctx {
             }
             (entry.seq, entry.session_file.is_none(), bound)
         });
-        if bound {
+        // Main keeps who opened it, and that an agent did, for a new core's seed (`opener` item).
+        if bound || args.agent_opened {
             self.push_opener(&tab);
         }
         let outcome = self

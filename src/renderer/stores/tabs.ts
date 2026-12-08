@@ -162,6 +162,11 @@ export interface SessionTab {
 	/** That opener's session file, which finds it again after a relaunch gave every tab a new id. */
 	openedBySession?: string;
 	openedByDevice?: string;
+	/**
+	 * An agent or a rule opened the tab, not the person (main's `agentOpened`): a join's view of a session held elsewhere
+	 * has no opener, yet it is an agent's background tab all the same.
+	 */
+	agentOpened?: true;
 	/** How its last finished turn ended (main's `lastRun`); what tells a finished opened session from a merely open one. */
 	lastRun?: IpcTabRunOutcome;
 	/** Main-owned transcript identity, available even before session_info_update. */
@@ -218,9 +223,13 @@ export interface SessionTab {
 	ghost?: true;
 }
 
-/** Whether `tab` was opened by another agent/session (`openedBy` or `openedBySession`). */
-export function isAgentOpenedTab(tab: Pick<SessionTab, "openedBy" | "openedBySession">): boolean {
-	return Boolean(tab.openedBy || tab.openedBySession);
+/**
+ * Whether `tab` was opened by another agent/session or by a rule, not the person: it has an opener (`openedBy` /
+ * `openedBySession`), or main says an agent or a rule opened it (`agentOpened`: a join's view, a woken or revived
+ * session, a paired host's kept tab adopted on link-up), which no opener says (#162).
+ */
+export function isAgentOpenedTab(tab: Pick<SessionTab, "openedBy" | "openedBySession" | "agentOpened">): boolean {
+	return Boolean(tab.openedBy || tab.openedBySession || tab.agentOpened);
 }
 
 /**
@@ -228,7 +237,7 @@ export function isAgentOpenedTab(tab: Pick<SessionTab, "openedBy" | "openedBySes
  * agent-opened background workers stay hidden until explicitly activated, focused, or split.
  */
 export function isStripTab(
-	tab: Pick<SessionTab, "id" | "openedBy" | "openedBySession" | "stripVisible" | "stripHidden">,
+	tab: Pick<SessionTab, "id" | "openedBy" | "openedBySession" | "agentOpened" | "stripVisible" | "stripHidden">,
 	state: Pick<TabsStore, "activeTabId" | "split">,
 ): boolean {
 	if (tab.id === state.activeTabId) return true;
@@ -605,6 +614,8 @@ function projectSessionTab(
 		openedBy: info.openedBy ?? previous?.openedBy,
 		openedBySession: info.openedBySession ?? previous?.openedBySession,
 		openedByDevice: info.openedBySession !== undefined ? info.openedByDevice : previous?.openedByDevice,
+		// Main never takes it back: once an agent's, the tab stays off the strip until the person shows it.
+		...(info.agentOpened === true || previous?.agentOpened ? { agentOpened: true as const } : {}),
 		lastRun: sessionChanged || info.status === "running" ? undefined : (info.lastRun ?? previous?.lastRun),
 		sessionPath: info.sessionPath === undefined ? previous?.sessionPath : (info.sessionPath ?? undefined),
 		sessionId: info.sessionId ?? (sessionChanged ? undefined : previous?.sessionId),

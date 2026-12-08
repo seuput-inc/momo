@@ -20,6 +20,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::time::{Instant, MissedTickBehavior, sleep_until};
 
 use super::codec::{self, FrameDecoder, Incoming, Opener, Outgoing, Sealer};
+use super::host_tabs::{self, HostTabs, TabCommand};
 use super::traffic::{Direction, LinkTraffic};
 use crate::server::Events;
 
@@ -273,6 +274,7 @@ impl Conn {
             check: None,
             check_replies: Vec::new(),
             last_received: Instant::now(),
+            host_tabs: HostTabs::default(),
         };
         tokio::spawn(task.run(writer, receiver));
     }
@@ -314,6 +316,8 @@ pub enum Command {
     },
     Close,
     Destroy(Reason),
+    /// A host link's tab events (`host_tabs.rs`), encoded and sent here in order with `Send`.
+    HostTab(TabCommand),
 }
 
 /// Reads a delivered frame (its `t`, its JSON) before main; true when the core took it.
@@ -411,6 +415,8 @@ struct Task {
     /// Who waits on the check under way, beside main's `remote.checked`.
     check_replies: Vec<oneshot::Sender<bool>>,
     last_received: Instant,
+    /// What a host sends its device's tabs: their encoders, senders and batch timers.
+    host_tabs: HostTabs,
 }
 
 impl Task {
@@ -436,6 +442,7 @@ impl Task {
                 break 'link reason;
             }
             let far = Instant::now() + Duration::from_secs(86_400);
+            let batch = self.host_tabs.deadline();
             tokio::select! {
                 read = self.reader.reader.read(&mut chunk), if !self.reader.ended => match read {
                     Ok(0) | Err(_) => {
@@ -488,6 +495,16 @@ impl Task {
                         }
                     }
                     Some(Command::Destroy(reason)) => break 'link reason,
+                    Some(Command::HostTab(command)) => {
+                        let mut out = Vec::new();
+                        self.host_tabs.command(command, Instant::now(), &mut |json| out.push(json));
+                        self.send_host(frames.as_ref(), traffic.as_mut(), out);
+                    }
+                },
+                () = sleep_until(batch.unwrap_or(far)), if batch.is_some() => {
+                    let mut out = Vec::new();
+                    self.host_tabs.due(Instant::now(), &mut |json| out.push(json));
+                    self.send_host(frames.as_ref(), traffic.as_mut(), out);
                 },
                 _ = ping.tick(), if self.listening => {
                     if self.last_received.elapsed() >= Duration::from_millis(self.liveness.dead_ms) {
@@ -588,6 +605,41 @@ impl Task {
     }
 
     /// A frame's wire bytes for main's count, while tapped (`bytes` 0: nothing was sent).
+    /// Frames `host_tabs` made, sent as main's are; a tap (and the harnesses' echo) hears each with its JSON, since
+    /// main never had it.
+    fn send_host(
+        &mut self,
+        frames: Option<&mpsc::UnboundedSender<Vec<u8>>>,
+        mut traffic: Option<&mut LinkTraffic>,
+        out: Vec<Vec<u8>>,
+    ) {
+        for json in out {
+            if self.closing.is_some() {
+                return;
+            }
+            let bytes = send(&mut self.sender, frames, traffic.as_deref_mut(), &json);
+            if host_tabs::echoes() {
+                self.events.send_bin(
+                    "remote.hostSent",
+                    &LinkRef {
+                        link: self.id,
+                        bytes: Some(bytes),
+                    },
+                    json.clone(),
+                );
+            }
+            if self.tap && bytes > 0 {
+                let wire = Wire {
+                    link: self.id,
+                    tx: true,
+                    bytes,
+                    t: None,
+                };
+                self.events.send_bin("remote.wire", &wire, json);
+            }
+        }
+    }
+
     fn wire(&self, tx: bool, bytes: usize, t: Option<&'static str>) {
         if self.tap && (bytes > 0 || !tx) {
             self.events.send(

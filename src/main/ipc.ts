@@ -3272,7 +3272,8 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 					anyWindowViews: process.env.MOMO_TEST_VIEWER_WINDOWS === "1",
 				},
 				win,
-				payload,
+				// The person's own open from a window: never an agent's background tab.
+				payload?.background ? { ...payload, background: undefined } : payload,
 			);
 		},
 		// Release a tab's sidecar. The window falls back to its initial no-tab
