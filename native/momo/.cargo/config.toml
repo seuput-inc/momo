@@ -1,0 +1,6 @@
+# Omit unwind tables for statically nounwind functions on POSIX (macOS/Linux).
+# Panicking functions, `#[should_panic]` tests, and `catch_unwind` still retain full unwind tables, while
+# `momo-core`'s macOS `__eh_frame` section drops from ~28.8 MB to ~8.2 MB — well under Apple `ld`'s 16 MB
+# compact-unwind limit (eliminating `ld: __eh_frame section too large` and reducing linker memory pressure).
+[target.'cfg(not(windows))']
+rustflags = ["-C", "force-unwind-tables=no"]

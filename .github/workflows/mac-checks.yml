@@ -85,22 +85,34 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
 
-  # release.yml's `native` on macOS arm64 (Linux and Windows run in ci.yml): clippy and `cargo test` over native/momo,
-  # then the message box layout test of crates/shell.
+  # release.yml's `native` on macOS arm64 (Linux and Windows run in ci.yml): split into parallel clippy, unit and
+  # integration/doc legs (matching release.yml), plus the message box layout test of crates/shell on integration.
   native:
-    name: native (macos arm64)
+    name: native (${{ matrix.name }})
     runs-on: macos-latest
-    timeout-minutes: 45
+    timeout-minutes: 25
     permissions:
       contents: read
       actions: read # the failure report reads this run's jobs
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macos arm64 clippy
+            checks: clippy
+          - name: macos arm64 unit
+            checks: unit
+          - name: macos arm64 integration
+            checks: integration
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/native-check
+        with:
+          checks: ${{ matrix.checks }}
       # The macOS message box laid out by AppKit itself (crates/shell, a workspace of its own, built without CEF): a long
       # text scrolls in a fixed-size box and the buttons stay on the screen (tests/mac_alert.rs, the W01 review's blocker 3).
       - name: Test the message box layout
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.checks == 'integration' }}
         shell: bash
         run: cargo test --locked --manifest-path native/momo/crates/shell/Cargo.toml --no-default-features --test mac_alert
       - if: failure()
