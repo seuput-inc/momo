@@ -2229,6 +2229,12 @@ export interface IpcTabInfo {
 	openedBySession?: string;
 	/** Device owning the opener's file, not the device running this tab. */
 	openedByDevice?: string;
+	/**
+	 * An agent or a rule opened the tab, not the person: `momo_session_open`, a view joined to reach a session another
+	 * tab holds (which nests under nobody), a woken or relaunch-revived session, a paired host's kept tab adopted on
+	 * link-up. It stays off the top tab strip until the person shows it, like a tab with an opener.
+	 */
+	agentOpened?: boolean;
 	/** How the tab's last finished run ended; absent while a run is in flight or before the first one ends. */
 	lastRun?: IpcTabRunOutcome;
 	/** Paired host deviceId the tab's omp runs on; absent = this device. */
@@ -2346,6 +2352,11 @@ export interface IpcSpawnTabPayload {
 	 * session in it (the Restore a `folder-missing` refusal offers).
 	 */
 	restoreSaved?: true;
+	/**
+	 * An agent or a rule opens the tab, not the person (`IpcTabInfo.agentOpened`): it stays off the top tab strip until
+	 * the person shows it. Main's own opens set it; a renderer's spawn never does.
+	 */
+	background?: true;
 }
 
 /** A worktree disk care saved before removing it (`SavedWorktree`), as a `folder-missing` refusal names it. */
