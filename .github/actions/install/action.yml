@@ -30,13 +30,19 @@ inputs:
   native:
     description: "'false' for a job that takes Electron but neither tests nor packages Momo's own Rust. Empty: as `electron`."
     default: ""
+  packages:
+    description: "'false' when packages/Electron were already installed earlier in the job and only native binaries should be restored/checked."
+    default: "true"
+  policy:
+    description: "'true' to also build/cache the Vitest shell-policy fixture when `electron` is 'false' (e.g. a single-producer bins job). Empty: as `electron`."
+    default: ""
 
 runs:
   using: composite
   steps:
     - name: Electron versions from bun.lock
       id: ver
-      if: inputs.electron == 'true' || inputs.builder == 'true'
+      if: inputs.packages == 'true' && (inputs.electron == 'true' || inputs.builder == 'true')
       shell: bash
       env:
         CACHE_ROOT: ${{ runner.temp }}
@@ -63,14 +69,14 @@ runs:
 
     - name: Restore Electron's download cache
       id: electron-cache
-      if: inputs.electron == 'true'
+      if: inputs.packages == 'true' && inputs.electron == 'true'
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ runner.temp }}/electron-cache
         key: electron-${{ runner.os }}-${{ runner.arch }}-${{ steps.ver.outputs.electron }}
 
     - name: Restore electron-builder's download cache
-      if: inputs.builder == 'true'
+      if: inputs.packages == 'true' && inputs.builder == 'true'
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ runner.temp }}/electron-builder-cache
@@ -78,6 +84,7 @@ runs:
         restore-keys: electron-builder-${{ runner.os }}-${{ runner.arch }}-
 
     - name: Install packages
+      if: inputs.packages == 'true'
       shell: bash
       env:
         # The binary is fetched below, from the cache when it is there: a flaky download must not fail this step.
@@ -88,7 +95,7 @@ runs:
     # without an error no binary is left (Node 26). Under bun it unzips; a no-op once installed.
     # Tests import electron, whose index.js throws without the binary.
     - name: Ensure the Electron binary
-      if: inputs.electron == 'true'
+      if: inputs.packages == 'true' && inputs.electron == 'true'
       shell: bash
       env:
         # Logs the cache hit or the download, so a run's log says which one it was.
@@ -105,7 +112,7 @@ runs:
         fi
 
     - name: Save Electron's download cache
-      if: inputs.electron == 'true' && steps.electron-cache.outputs.cache-hit != 'true'
+      if: inputs.packages == 'true' && inputs.electron == 'true' && steps.electron-cache.outputs.cache-hit != 'true'
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ runner.temp }}/electron-cache
@@ -132,22 +139,23 @@ runs:
         path: .cache/momo-bin
         key: momo-bin-${{ runner.os }}-${{ runner.arch }}-${{ steps.native-inputs.outputs.digest }}
 
-    # Vitest also runs the shell policy fixture (packaging jobs pass electron=false and never run Vitest).
+    # Vitest also runs the shell policy fixture (packaging jobs pass electron=false and never run Vitest;
+    # single-producer bins jobs may pass policy=true to warm this cache for Vitest consumers).
     - name: Restore the shell policy test binary
       id: policy-cache
-      if: inputs.electron == 'true' && (inputs.native || inputs.electron) == 'true'
-      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      if: (inputs.policy || inputs.electron) == 'true' && (inputs.native || inputs.electron) == 'true'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ runner.temp }}/shell-policy-bin
         key: shell-policy-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/momo/rust-toolchain.toml', 'native/momo/crates/tauri-shell/tests/policy/*.*', 'native/momo/crates/tauri-shell/src/**/*.rs', 'native/momo/crates/shell/src/**/*.rs', 'src/shared/app-compatibility.json') }}
 
-    - if: (inputs.native || inputs.electron) == 'true' && (steps.native-cache.outputs.cache-hit != 'true' || (inputs.electron == 'true' && steps.policy-cache.outputs.cache-hit != 'true'))
+    - if: (inputs.native || inputs.electron) == 'true' && (steps.native-cache.outputs.cache-hit != 'true' || ((inputs.policy || inputs.electron) == 'true' && steps.policy-cache.outputs.cache-hit != 'true'))
       uses: ./.github/actions/native-toolchain
       with:
         shared-key: native-bin
 
     - name: Prepare the shell policy fixture for Vitest
-      if: inputs.electron == 'true' && (inputs.native || inputs.electron) == 'true'
+      if: (inputs.policy || inputs.electron) == 'true' && (inputs.native || inputs.electron) == 'true'
       shell: bash
       working-directory: native/momo/crates/tauri-shell/tests/policy
       env:
@@ -164,6 +172,13 @@ runs:
         fi
         test -x "$dest"
         echo "MOMO_TEST_SHELL_POLICY=$dest" >> "$GITHUB_ENV"
+
+    - name: Save the shell policy test binary cache
+      if: (inputs.policy || inputs.electron) == 'true' && (inputs.native || inputs.electron) == 'true' && steps.policy-cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/shell-policy-bin
+        key: ${{ steps.policy-cache.outputs.cache-primary-key }}
 
     - name: Build Momo's native binaries
       if: (inputs.native || inputs.electron) == 'true' && steps.native-cache.outputs.cache-hit != 'true'

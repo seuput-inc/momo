@@ -28,6 +28,7 @@ mod migrate_watch;
 mod native_chrome;
 mod native_services;
 mod network;
+mod node_host;
 mod notification_popup;
 mod notify_triage;
 mod page_push;
@@ -232,8 +233,6 @@ fn serve_core_owner(mut listener: conn::Listener, token: String) {
 }
 #[path = "../../shell/src/log.rs"]
 pub mod log;
-#[path = "../../shell/src/node.rs"]
-pub mod node;
 pub mod lifecycle {
     pub static EXITING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 }
@@ -1747,7 +1746,7 @@ fn dispatch_ui(call: host::Call) {
             quit.terminate();
             drop(quit);
             call.ok(json!({}));
-            // The writer remains alive during node::stop, so Node receives this receipt before teardown.
+            // The writer remains alive during node_host::stop, so Node receives this receipt before teardown.
             exit_after_preview(code, setup);
             return;
         }
@@ -1853,22 +1852,9 @@ fn end_on_signal(why: &'static str) {
     let groups = shell_preview::kill_process_groups();
     log::log("signal.forced", json!({"why":why,"previewGroups":groups}));
     core_owner().end_all();
-    node::stop(Duration::from_secs(2));
+    node_host::stop(Duration::from_secs(2));
     log::log("exit", json!({"code":1}));
     std::process::exit(1);
-}
-/// Node is gone: `via` says how the shell learned it (`exited`: its process ended, `closed`: its connection did).
-fn node_gone(via: &str, code: Option<i32>) {
-    sessions::protocol::disconnected();
-    runtime().quit.lock().expect("quit chain").terminate();
-    let quitting = lifecycle::EXITING.swap(true, Ordering::SeqCst);
-    log::log(
-        "node.gone",
-        json!({"via":via,"code":code,"quitting":quitting}),
-    );
-    if !quitting {
-        exit_after_preview(code.filter(|c| *c != 0).unwrap_or(1), None);
-    }
 }
 async fn profile_ipc(
     webview: tauri::Webview,
@@ -2372,11 +2358,9 @@ fn run() -> Result<i32, Box<dyn std::error::Error>> {
     if dev_renderer.is_none() && !renderer.join("index.html").is_file() {
         return Err("React renderer is missing".into());
     }
-    // The Node host's own launch inputs, read only for its spawn; they leave with `node::spawn`.
-    let entry = node::entry_script(&app_dir);
-    if !entry.is_file() {
-        return Err("Node main is missing".into());
-    }
+    // The Node host: its entry (a startup error when missing), program, token and bound host socket (node_host.rs).
+    let node =
+        node_host::Launch::prepare(&app_dir, packaged, &resources, &user_data, &instance_name)?;
     if let Some(origin) = &dev_renderer {
         registry::allow_dev_origin(origin);
     }
@@ -2408,16 +2392,6 @@ fn run() -> Result<i32, Box<dyn std::error::Error>> {
     // Do not advertise CEF/Chromium versions for WKWebView. The shim can diagnose the actual engine.
     facts["versions"] = json!({"shell":env!("CARGO_PKG_VERSION"),"tauri":tauri::VERSION,"webview":tauri::webview_version()?});
     facts["nativeIpc"] = ipc_router::native_facts();
-    let mut token_bytes = [0u8; 32];
-    getrandom::fill(&mut token_bytes).map_err(|e| format!("OS entropy: {e}"))?;
-    let token: String = token_bytes.iter().map(|b| format!("{b:02x}")).collect();
-    #[cfg(windows)]
-    let socket = format!("{instance_name}-host-{}", std::process::id());
-    #[cfg(not(windows))]
-    let socket = startup::host_socket_path(&user_data, std::process::id())
-        .display()
-        .to_string();
-    let listener = conn::Listener::bind(&socket)?;
     #[cfg(windows)]
     let core_socket = format!("{instance_name}-core-{}", std::process::id());
     #[cfg(not(windows))]
@@ -2428,11 +2402,10 @@ fn run() -> Result<i32, Box<dyn std::error::Error>> {
     )
     .display()
     .to_string();
-    serve_core_owner(conn::Listener::bind(&core_socket)?, token.clone());
+    serve_core_owner(conn::Listener::bind(&core_socket)?, node.token().to_owned());
     #[cfg(windows)]
     warm_core_binary(&resources, packaged);
     facts["coreOwner"] = Value::String(core_socket);
-    let program = node::node_program(packaged, &resources);
     let profile = profile::Profile::open(&user_data).map_err(std::io::Error::other)?;
     let gateway = Arc::new(preview_protocol::Gateway::new());
     let media_origin = tauri::async_runtime::block_on(gateway.reserve_app_media("app"))
@@ -2572,18 +2545,15 @@ fn run() -> Result<i32, Box<dyn std::error::Error>> {
             *runtime().instance_thread.lock().expect("instance thread") = Some(instance_thread);
             page_watch::run();
             notification_popup::window::install();
-            host::serve(
-                listener,
-                token.clone(),
+            node.start(
+                &args,
                 facts,
                 host::Handlers {
                     request: dispatch,
                     event: node_event,
-                    closed: || node_gone("closed", None),
+                    closed: || node_host::gone("closed", None),
                 },
-            );
-            node::spawn(&program, &entry, &args, &socket, &token)?;
-            node::watch(|code| node_gone("exited", code));
+            )?;
             #[cfg(unix)]
             termination::watch(quit_on_signal, end_on_signal);
             Ok(())
@@ -2607,7 +2577,7 @@ fn run() -> Result<i32, Box<dyn std::error::Error>> {
                 "toast.released",
                 json!({"held": shell_core::sys::toast::release_all()}),
             );
-            node::stop(Duration::from_secs(5));
+            node_host::stop(Duration::from_secs(5));
         }
         #[cfg(target_os = "macos")]
         RunEvent::Opened { urls } => urls.iter().for_each(entry::opened_url),

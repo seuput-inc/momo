@@ -8,8 +8,16 @@ import { useStatsList } from "../../hooks/use-stats";
 import { compact } from "../../lib/chart";
 import { formatUsd } from "../../lib/format";
 import { useT } from "../../lib/i18n";
-import { ProgressBar, SectionLabel } from "../common";
-import { RouteFrame, type StatColumn, type StatsRange, StatTable } from "./shared";
+import { ProgressBar } from "../common";
+import {
+	RouteFrame,
+	type StatColumn,
+	type StatsRange,
+	StatsTitle,
+	StatTable,
+	speedColumn,
+	totalTokens,
+} from "./shared";
 
 /**
  * A stats folder made readable. Stock writes either a path (`/private-tmp/`)
@@ -26,13 +34,10 @@ export function projectLabel(folder: string): string {
 }
 export function ProjectsRoute({ range }: { range: StatsRange }) {
 	const t = useT();
-	const params = useMemo(() => ({ range }), [range]);
-	const { data, isLoading, error, serverDown, refetch } = useStatsList<FolderRow>("/api/stats/folders", params);
+	const query = useStatsList<FolderRow>("/api/stats/folders", { range });
+	const { data } = query;
 
-	const rows = useMemo(() => {
-		const list = data ?? [];
-		return [...list].sort((a, b) => b.totalCost - a.totalCost);
-	}, [data]);
+	const rows = useMemo(() => [...(data ?? [])].sort((a, b) => b.totalCost - a.totalCost), [data]);
 
 	const totalCost = rows.reduce((sum, row) => sum + row.totalCost, 0);
 
@@ -51,15 +56,7 @@ export function ProjectsRoute({ range }: { range: StatsRange }) {
 					),
 			},
 			{ key: "requests", label: t("stats.col.requests"), align: "right", render: row => compact(row.totalRequests) },
-			{
-				key: "tokens",
-				label: t("stats.col.tokens"),
-				align: "right",
-				render: row =>
-					compact(
-						row.totalInputTokens + row.totalOutputTokens + row.totalCacheReadTokens + row.totalCacheWriteTokens,
-					),
-			},
+			{ key: "tokens", label: t("stats.col.tokens"), align: "right", render: row => compact(totalTokens(row)) },
 			{ key: "cost", label: t("stats.col.cost"), align: "right", render: row => formatUsd(row.totalCost) },
 			{
 				key: "share",
@@ -76,28 +73,14 @@ export function ProjectsRoute({ range }: { range: StatsRange }) {
 					);
 				},
 			},
-			{
-				key: "speed",
-				label: t("stats.col.tps"),
-				align: "right",
-				render: row => (row.avgTokensPerSecond !== null ? Math.round(row.avgTokensPerSecond) : "—"),
-			},
+			speedColumn(t),
 		],
 		[totalCost, t],
 	);
 
 	return (
-		<RouteFrame
-			hasData={data !== null}
-			empty={rows.length === 0}
-			error={error}
-			serverDown={serverDown}
-			loading={isLoading}
-			onRetry={refetch}
-		>
-			<SectionLabel className="mt-8 mb-3 first:mt-0" size="title">
-				{t("stats.projects.sectionTitle", { count: rows.length })}
-			</SectionLabel>
+		<RouteFrame empty={rows.length === 0} query={query}>
+			<StatsTitle>{t("stats.projects.sectionTitle", { count: rows.length })}</StatsTitle>
 			<StatTable columns={columns} keyFor={row => row.folder} rows={rows} />
 		</RouteFrame>
 	);
