@@ -1155,21 +1155,37 @@ describe("a link that dropped or went silent", () => {
 });
 
 describe("the host's traffic line", () => {
-	/** A connected client whose host writes its traffic line every `TRAFFIC_MS`, with what the host wrote to `remote-link`. */
+	/** A connected client whose host writes its traffic line every `TRAFFIC_MS` on the manual clock. */
 	const TRAFFIC_MS = 300;
 	async function connectedLink() {
-		const { lines, log } = linkLog();
+		const { lines, log: record } = linkLog();
+		const trafficWaiters = new Set<() => void>();
+		const log: typeof record = (message, details) => {
+			record(message, details);
+			if (message === "traffic") for (const wake of trafficWaiters) wake();
+		};
 		const rig = await startHost(await side(), 0, [LOOPBACK], log, { trafficMs: TRAFFIC_MS });
 		const { a, hosts, paired } = await connectedClient(rig);
+		await fakeLinkClock();
 		const remote = client(a, paired, hosts);
 		remote.connect();
 		await untilState(remote, "online");
 		lines.length = 0;
-		return { lines, remote, deviceId: a.identity.deviceId };
+		const waitTraffic = async () => {
+			if (lines.some(line => line.message === "traffic")) return;
+			const { promise, resolve } = Promise.withResolvers<void>();
+			trafficWaiters.add(resolve);
+			try {
+				await promise;
+			} finally {
+				trafficWaiters.delete(resolve);
+			}
+		};
+		return { lines, remote, deviceId: a.identity.deviceId, waitTraffic };
 	}
 
 	it("says once a window what a busy link sent and received, by kind, with no payload", async () => {
-		const { lines, remote, deviceId } = await connectedLink();
+		const { lines, remote, deviceId, waitTraffic } = await connectedLink();
 		const pad = "x".repeat(300_000);
 		const pushed = Promise.withResolvers<unknown>();
 		remote.on("event", (event, data) => {
@@ -1178,7 +1194,12 @@ describe("the host's traffic line", () => {
 		await remote.request("push", { pad });
 		// The device said it reads deflated frames: the host's event crosses deflated and arrives whole.
 		expect(await pushed.promise).toEqual({ pad });
-		// The request and its event may fall in one window or two: what the lines say together is checked.
+		// Advance the manual clock once both request and deflated event are recorded in the same window:
+		// on a wall-clock interval, a split put the ~400 B deflated event alone in a second window below
+		// `TRAFFIC_LOG_MIN_BYTES`, so no second traffic line was ever emitted.
+		const heard = waitTraffic();
+		await advanceCoreTimers(TRAFFIC_MS);
+		await heard;
 		const traffic = () =>
 			lines
 				.filter(line => line.message === "traffic")
@@ -1193,7 +1214,7 @@ describe("the host's traffic line", () => {
 				details => JSON.parse(String(details.top)) as Array<{ kind: string; frames: number; bytes: number }>,
 			);
 		const bytesOf = (kind: string) => rows().reduce((sum, row) => sum + (row.kind === kind ? row.bytes : 0), 0);
-		await vi.waitFor(() => expect(bytesOf("tx evt pushed")).toBeGreaterThan(0), { timeout: 5_000 });
+		expect(bytesOf("tx evt pushed")).toBeGreaterThan(0);
 
 		for (const details of traffic()) expect(details).toMatchObject({ deviceId, ms: expect.any(Number) });
 		expect(bytesOf("rx req push")).toBeGreaterThan(300_000);
