@@ -49,6 +49,7 @@ const coreState = vi.hoisted(() => {
 			}
 			return Promise.resolve({ result: answers.has(method) ? answers.get(method) : {} });
 		}),
+		push: vi.fn((_method: string, _params?: Record<string, unknown>, _bin?: Uint8Array) => {}),
 		emit(event: string, data: unknown, bin: Uint8Array | null = null, generation = 1) {
 			for (const listener of listeners.get(event) ?? []) {
 				listener(data, bin, generation);
@@ -59,6 +60,7 @@ const coreState = vi.hoisted(() => {
 			openResolvers.length = 0;
 			answers.clear();
 			mockCore.call.mockClear();
+			mockCore.push.mockClear();
 		},
 	};
 	return { mockCore, calls, openResolvers, answers, real };
@@ -2244,7 +2246,15 @@ describe("a tab on another backend's native session from its lane's resume handl
 		const device = (id = "device-x") => {
 			const events: Array<{ event: string; data: unknown }> = [];
 			const peer = { deviceId: id, name: id, staticPub: "pub", nodeId: `n-${id}`, login: null, pairedAt: 0 };
-			const conn = { peer, emit: (event: string, data: unknown) => void events.push({ event, data }), close() {} };
+			const conn = {
+				peer,
+				emit: (event: string, data: unknown) => void events.push({ event, data }),
+				tabEvent: (_tab: number, rtab: string, name: string, arg: unknown) =>
+					void events.push({ event: "tab.event", data: { rtab, name, arg } }),
+				flushTab() {},
+				dropTab() {},
+				close() {},
+			};
 			const sessions = () =>
 				events
 					.map(entry => entry.data as { name?: string; arg?: unknown })
