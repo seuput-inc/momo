@@ -161,3 +161,48 @@ function isStringRecord(value: unknown): value is Record<string, string> {
 		Object.values(value).every(item => typeof item === "string")
 	);
 }
+
+/** An on-disk MCP server entry as `inputToServerConfig` writes it (stock's `MCPServerConfig`, stdio/http/sse). */
+export type McpServerEntry =
+	| { type: "stdio"; command: string; args?: string[]; env?: Record<string, string>; timeout?: number }
+	| { type: "http" | "sse"; url: string; headers?: Record<string, string>; timeout?: number };
+
+function stringList(value: unknown): string[] | undefined {
+	return Array.isArray(value) && value.every(item => typeof item === "string") ? value : undefined;
+}
+
+function stringRecord(value: unknown): Record<string, string> | undefined {
+	if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
+	const entries = Object.entries(value);
+	return entries.every(([, item]) => typeof item === "string") ? Object.fromEntries(entries) : undefined;
+}
+
+/**
+ * The GUI wizard's config form (`RpcMcpServerInput`) as the on-disk entry: one mapping for the live bridge's `mcp_add`
+ * and the stock helper's (a tab on another backend, `stock-helper/mcp.ts`).
+ */
+export function inputToServerConfig(raw: unknown): McpServerEntry {
+	const input = typeof raw === "object" && raw !== null ? (raw as Record<string, unknown>) : {};
+	const text = (key: string) => (typeof input[key] === "string" ? (input[key] as string) : "");
+	const timeout = typeof input.timeoutMs === "number" ? { timeout: input.timeoutMs } : {};
+	switch (input.transport) {
+		case "stdio": {
+			const args = stringList(input.args);
+			const env = stringRecord(input.env);
+			return {
+				type: "stdio",
+				command: text("command"),
+				...(args ? { args } : {}),
+				...(env ? { env } : {}),
+				...timeout,
+			};
+		}
+		case "http":
+		case "sse": {
+			const headers = stringRecord(input.headers);
+			return { type: input.transport, url: text("url"), ...(headers ? { headers } : {}), ...timeout };
+		}
+		default:
+			throw new Error(`Unsupported transport: ${String(input.transport)}`);
+	}
+}

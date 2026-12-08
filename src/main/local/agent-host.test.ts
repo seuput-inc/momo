@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { RpcCommand, RpcResponse } from "../../shared/rpc-types";
+import { onMcpChange } from "../mcp-live";
 import { setTranscriptionTargets } from "../transcription-target";
 import { type AgentHostContext, agentHostCommand, registeredProviders } from "./agent-host";
 
@@ -115,5 +116,99 @@ describe("agentHostCommand on a tab with no omp", () => {
 		);
 		expect(response).toMatchObject({ success: true, data: { cancelled: true } });
 		expect(cancel).toHaveBeenCalledWith("r1");
+	});
+});
+
+/**
+ * MCP on a tab with no omp (#177): an agent in an Antigravity, Claude Code, Codex or direct-API chat installs a remote
+ * server and signs in to it. Its lane runs no omp, so these used to be refused as omp-only.
+ */
+describe("agentHostCommand's MCP changes on a tab with no omp", () => {
+	afterEach(() => onMcpChange(undefined));
+
+	function helper(answers: Record<string, unknown>) {
+		const { ctx } = hostCtx();
+		const stock = vi.fn(
+			async (method: string, _params: Record<string, unknown>, _options?: { timeoutMs?: number }) => {
+				if (!Object.hasOwn(answers, method)) throw new Error(`unexpected ${method}`);
+				return answers[method] as never;
+			},
+		);
+		ctx.stock = stock;
+		const changes: unknown[] = [];
+		onMcpChange(change => changes.push(change));
+		return { ctx, stock, changes };
+	}
+
+	it("adds a server through an omp tab in its folder, else with stock's writer in the helper", async () => {
+		const tab = ompTab();
+		const add = {
+			id: "5",
+			type: "mcp_add",
+			name: "mobbin",
+			scope: "user",
+			config: { transport: "http", url: "https://api.mobbin.com/mcp" },
+		} as unknown as RpcCommand;
+		expect((await agentHostCommand(add, hostCtx(tab).ctx))?.data).toBe("from omp");
+
+		const server = { name: "mobbin", enabled: true, authState: "required" };
+		const { ctx, stock, changes } = helper({ "mcp.add": { added: true, server } });
+		expect(await agentHostCommand(add, ctx)).toMatchObject({ success: true, data: { added: true, server } });
+		expect(stock).toHaveBeenCalledWith("mcp.add", {
+			cwd: "/repo",
+			name: "mobbin",
+			scope: "user",
+			config: { transport: "http", url: "https://api.mobbin.com/mcp" },
+		});
+		// Every live omp session picks the new server up.
+		expect(changes).toEqual([{ names: ["mobbin"] }]);
+	});
+
+	it("signs in with the helper even beside an omp tab, for long enough, and tells live sessions once it is done", async () => {
+		const tab = ompTab();
+		const { ctx, stock, changes } = helper({ "mcp.signIn": { ok: true } });
+		ctx.ompTab = () => tab as never;
+		const response = await agentHostCommand({ id: "6", type: "mcp_reauth", name: "mobbin" } as RpcCommand, ctx);
+		expect(response).toMatchObject({ success: true, data: { ok: true } });
+		expect(tab.command).not.toHaveBeenCalled();
+		const [method, params, options] = stock.mock.calls[0];
+		expect([method, params]).toEqual(["mcp.signIn", { cwd: "/repo", name: "mobbin" }]);
+		expect(options?.timeoutMs).toBeGreaterThan(5 * 60_000);
+		expect(changes).toEqual([{ names: ["mobbin"] }]);
+	});
+
+	it("answers a second sign-in with oauth_busy, a cancelled one without a change, and passes a cancel on", async () => {
+		const busy = helper({ "mcp.signIn": { busy: "mobbin" } });
+		expect(
+			await agentHostCommand({ id: "7", type: "mcp_reauth", name: "other" } as RpcCommand, busy.ctx),
+		).toMatchObject({ success: false, code: "oauth_busy" });
+		onMcpChange(undefined);
+
+		const cancelled = helper({
+			"mcp.signIn": { ok: false, error: "cancelled" },
+			"mcp.signInCancel": { cancelled: true },
+		});
+		expect(
+			await agentHostCommand({ id: "8", type: "mcp_reauth", name: "mobbin" } as RpcCommand, cancelled.ctx),
+		).toMatchObject({ success: true, data: { ok: false, error: "cancelled" } });
+		expect(cancelled.changes).toEqual([]);
+		expect(
+			await agentHostCommand({ id: "9", type: "mcp_reauth_cancel", name: "mobbin" } as RpcCommand, cancelled.ctx),
+		).toMatchObject({ success: true, data: { cancelled: true } });
+		expect(cancelled.stock).toHaveBeenLastCalledWith("mcp.signInCancel", { name: "mobbin" });
+
+		expect(
+			await agentHostCommand({ id: "10", type: "mcp_reauth", name: " " } as RpcCommand, cancelled.ctx),
+		).toMatchObject({ success: false, code: "invalid_params" });
+	});
+
+	it("tests a server live in the helper", async () => {
+		const { ctx, stock } = helper({ "mcp.test": { ok: true, toolNames: ["search_screens"], toolCount: 1 } });
+		const response = await agentHostCommand({ id: "11", type: "mcp_test", name: "mobbin" } as RpcCommand, ctx);
+		expect(response).toMatchObject({ success: true, data: { ok: true, toolCount: 1 } });
+		expect(stock.mock.calls[0].slice(0, 2)).toEqual([
+			"mcp.test",
+			{ cwd: "/repo", name: "mobbin", config: undefined },
+		]);
 	});
 });
