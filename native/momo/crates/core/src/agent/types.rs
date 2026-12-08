@@ -1064,6 +1064,14 @@ pub struct TokenUsage {
     pub reasoning_tokens: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cost_usd: Option<f64>,
+    /// Context occupancy (prompt + output tokens) of the latest single model call when known.
+    /// Differs from cumulative turn totals on multi-step turns (tool loops).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_tokens: Option<u64>,
+    /// Model context window reported directly by the backend runtime (e.g. Claude `modelUsage.contextWindow`,
+    /// Codex `modelContextWindow`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_window: Option<u64>,
 }
 
 impl TokenUsage {
@@ -1075,6 +1083,8 @@ impl TokenUsage {
             && self.cache_write_tokens == 0
             && self.reasoning_tokens == 0
             && self.cost_usd.is_none()
+            && self.context_tokens.is_none()
+            && self.context_window.is_none()
     }
 }
 
@@ -1698,6 +1708,8 @@ mod tests {
                     cache_write_tokens: 5,
                     reasoning_tokens: 12,
                     cost_usd: Some(0.0025),
+                    context_tokens: None,
+                    context_window: None,
                 },
             },
             AgentEvent::TurnFinished {

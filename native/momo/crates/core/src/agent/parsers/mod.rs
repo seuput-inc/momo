@@ -57,6 +57,8 @@ pub(crate) fn parse_anthropic_usage(usage: &Map<String, Value>) -> TokenUsage {
         cache_write_tokens: value_as_u64(usage.get("cache_creation_input_tokens")),
         reasoning_tokens: 0,
         cost_usd: None,
+        context_tokens: None,
+        context_window: None,
     }
 }
 

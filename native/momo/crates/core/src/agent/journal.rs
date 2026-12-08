@@ -1408,6 +1408,12 @@ pub fn accumulate_usage(total: &mut TokenUsage, delta: &TokenUsage) {
     if let Some(cost) = delta.cost_usd {
         total.cost_usd = Some(total.cost_usd.unwrap_or(0.0) + cost);
     }
+    if delta.context_tokens.is_some() {
+        total.context_tokens = delta.context_tokens;
+    }
+    if delta.context_window.is_some() {
+        total.context_window = delta.context_window;
+    }
 }
 
 pub(crate) fn now_unix_ms() -> u64 {
@@ -2591,6 +2597,7 @@ mod tests {
                         cache_write_tokens: 10,
                         reasoning_tokens: 5,
                         cost_usd: Some(0.003),
+                        ..Default::default()
                     },
                 },
             )
