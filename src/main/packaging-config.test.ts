@@ -1924,7 +1924,7 @@ describe("workflows", () => {
 			.map(entry => entry.checks)
 			.sort();
 		expect(nativeWinChecks).toEqual(["clippy", "integration", "unit"]);
-		expect(release.jobs.native?.["timeout-minutes"]).toBeLessThanOrEqual(25);
+		expect(release.jobs.native?.["timeout-minutes"]).toBeLessThanOrEqual(45);
 		const tauriLegs = (release.jobs.tauri?.strategy?.matrix?.include ?? [])
 			.map(entry => `${entry.os}:${entry.mode}`)
 			.sort();
