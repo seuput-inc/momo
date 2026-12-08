@@ -423,13 +423,9 @@ impl Task {
     async fn run(mut self, writer: OwnedWriteHalf, mut commands: mpsc::UnboundedReceiver<Command>) {
         let (frames, writer) = spawn_writer(writer);
         let mut traffic = self.traffic.as_ref().map(|_| LinkTraffic::new());
-        let mut traffic_since = Instant::now();
+        let mut traffic_since = crate::clock::now_ms();
         let every = self.traffic.as_ref().map(|options| options.every);
-        let mut traffic_tick = every.map(|every| {
-            let mut tick = tokio::time::interval_at(Instant::now() + every, every);
-            tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
-            tick
-        });
+        let mut traffic_sleep = every.map(traffic_sleep_for);
         let ping_every = Duration::from_millis(self.liveness.ping_ms.max(1));
         let mut ping = tokio::time::interval_at(Instant::now() + ping_every, ping_every);
         ping.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -517,10 +513,11 @@ impl Task {
                 },
                 () = sleep_until(self.check.unwrap_or(far)), if self.check.is_some() => break 'link Reason::Dead,
                 () = sleep_until(self.closing.unwrap_or(far)), if self.closing.is_some() => break 'link Reason::Local,
-                () = maybe_tick(&mut traffic_tick) => {
+                () = maybe_sleep(&mut traffic_sleep), if traffic_sleep.is_some() => {
                     if let Some(traffic) = traffic.as_mut() {
                         self.flush_traffic(traffic, &mut traffic_since);
                     }
+                    traffic_sleep = every.map(traffic_sleep_for);
                 },
             }
         };
@@ -654,10 +651,10 @@ impl Task {
         }
     }
 
-    fn flush_traffic(&self, traffic: &mut LinkTraffic, since: &mut Instant) {
+    fn flush_traffic(&self, traffic: &mut LinkTraffic, since: &mut u64) {
         let window = traffic.take();
-        let now = Instant::now();
-        let ms = now.duration_since(*since).as_millis() as u64;
+        let now = crate::clock::now_ms();
+        let ms = now.saturating_sub(*since);
         *since = now;
         if let Some(details) = super::traffic::details(&window, ms) {
             self.events.send(
@@ -671,11 +668,15 @@ impl Task {
     }
 }
 
-async fn maybe_tick(tick: &mut Option<tokio::time::Interval>) {
-    match tick {
-        Some(tick) => {
-            tick.tick().await;
-        }
+type TrafficSleep = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>;
+
+fn traffic_sleep_for(every: Duration) -> TrafficSleep {
+    Box::pin(crate::clock::sleep(every))
+}
+
+async fn maybe_sleep(sleep: &mut Option<TrafficSleep>) {
+    match sleep {
+        Some(sleep) => sleep.as_mut().await,
         None => std::future::pending().await,
     }
 }
