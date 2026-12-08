@@ -370,8 +370,15 @@ describe("removeWorktree", () => {
 		await initRepo(outside);
 		const pool = process.env.MOMO_HEAVY_DIR;
 		if (!pool) throw new Error("The test needs an isolated heavy pool");
-		const env = { ...process.env };
+		// Checkout admission uses `Pool::light` (`<MOMO_HEAVY_DIR>/light`, `cores()` slots) so heavy builds do not
+		// hold checkouts; saturate that light pool here to test waiting while keeping the repository lock free.
+		const env: NodeJS.ProcessEnv = {
+			...process.env,
+			MOMO_HEAVY_DIR: path.join(pool, "light"),
+			MOMO_HEAVY_MIN_FREE_GB: "0",
+		};
 		delete env.MOMO_HEAVY_HELD;
+		delete env.MOMO_HEAVY_SLOTS;
 		const holder = spawn(nativeBinPath("momo"), ["heavy", "hold", "--all"], { env, stdio: "pipe" });
 		const exited = once(holder, "exit");
 		try {
