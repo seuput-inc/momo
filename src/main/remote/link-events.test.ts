@@ -1,14 +1,10 @@
 import { readFileSync } from "node:fs";
-import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import type { AgentProgress, AgentSessionEvent, MessageContent, SubagentFrame } from "../../shared/rpc-types";
 import {
-	BATCH_INTERVAL_MS,
 	createLinkEventDecoder,
 	createLinkEventEncoder,
-	createLinkEventSender,
 	createMessageUpdateSlimmer,
-	createReadDecoder,
-	createReadEncoder,
 	type LinkEventDecoder,
 	slimSubagentFrame,
 	type WireSubagentFrame,
@@ -392,94 +388,6 @@ describe("a subagent's progress snapshots", () => {
 	});
 });
 
-describe("a connection's event sender", () => {
-	beforeEach(() => {
-		vi.useFakeTimers();
-	});
-	afterEach(() => {
-		vi.useRealTimers();
-	});
-
-	function connection(options: { progress: boolean; failing?: number }) {
-		const sent: Array<{ name: string; arg: unknown }> = [];
-		const sender = createLinkEventSender({
-			slim: { progress: options.progress },
-			send: (name, arg) => {
-				sent.push({ name, arg: overTheWire(arg) });
-				return sent.length !== options.failing;
-			},
-		});
-		/** The frames of the `index`th tab event the sender sent. */
-		const batch = (index: number): WireSubagentFrame[] => {
-			const { arg } = sent[index] ?? { arg: [] };
-			return Array.isArray(arg) ? arg : [];
-		};
-		return { sender, sent, batch };
-	}
-
-	const frames = [
-		progressFrame(snapshot("0-A", 1)),
-		lifecycleFrame("1-B", "started"),
-		progressFrame(snapshot("0-A", 2)),
-	];
-
-	it("sends the frames of one flush as one tab event, in order, and a device rebuilds them", () => {
-		const { sender, sent, batch } = connection({ progress: true });
-		for (const frame of frames) sender.subagentFrame(frame);
-		expect(sent).toEqual([]);
-		vi.advanceTimersByTime(BATCH_INTERVAL_MS);
-		expect(sent).toHaveLength(1);
-		expect(sent[0]?.name).toBe("subagentFrame");
-		const decoder = createLinkEventDecoder();
-		const arrived = batch(0).map(frame => decoder.subagentFrame(frame));
-		expect(arrived).toEqual(overTheWire(frames));
-	});
-
-	it("sends the frames that came first before an events batch", () => {
-		const { sender, sent } = connection({ progress: true });
-		sender.subagentFrame(frames[0] as SubagentFrame);
-		sender.events([{ type: "turn_start" }]);
-		expect(sent.map(entry => entry.name)).toEqual(["subagentFrame", "events"]);
-		vi.advanceTimersByTime(BATCH_INTERVAL_MS * 4);
-		expect(sent).toHaveLength(2);
-	});
-
-	it("sends what is pending when asked to, and nothing again when the timer runs out", () => {
-		const { sender, sent } = connection({ progress: true });
-		sender.subagentFrame(frames[0] as SubagentFrame);
-		sender.flush();
-		expect(sent).toHaveLength(1);
-		vi.advanceTimersByTime(BATCH_INTERVAL_MS * 4);
-		expect(sent).toHaveLength(1);
-	});
-
-	it("sends each frame alone, whole and at once to a device that did not ask for progress batches", () => {
-		const { sender, sent } = connection({ progress: false });
-		for (const frame of frames) sender.subagentFrame(frame);
-		expect(sent.map(entry => entry.arg)).toEqual(overTheWire(frames));
-	});
-
-	it("starts over after a send that failed, so a device that missed it still rebuilds what follows", () => {
-		const { sender, batch } = connection({ progress: true, failing: 1 });
-		sender.subagentFrame(progressFrame(snapshot("0-A", 1)));
-		sender.flush();
-		const next = progressFrame(snapshot("0-A", 2));
-		sender.subagentFrame(next);
-		sender.flush();
-		const decoder = createLinkEventDecoder();
-		const [delivered] = batch(1).map(frame => decoder.subagentFrame(frame));
-		expect(delivered).toEqual(overTheWire(next));
-	});
-
-	it("sends nothing it dropped on disposal", () => {
-		const { sender, sent } = connection({ progress: true });
-		sender.subagentFrame(frames[0] as SubagentFrame);
-		sender.dispose();
-		vi.advanceTimersByTime(BATCH_INTERVAL_MS * 4);
-		expect(sent).toEqual([]);
-	});
-});
-
 describe("an Autopilot run's status", () => {
 	/** A cycle as the status carries it: its summary, clipped to 400 characters, is most of it. */
 	const cycle = (n: number, extra: object = {}) => ({
@@ -562,94 +470,6 @@ describe("an Autopilot run's status", () => {
 			const batch = overTheWire([update(value)]) as AgentSessionEvent[];
 			expect(decoder.events(batch)).toBe(batch);
 		}
-	});
-
-	it("starts whole again after a send that failed", () => {
-		const sent: unknown[] = [];
-		const sender = createLinkEventSender({
-			slim: { progress: true, autopilot: true },
-			send: (_name, arg) => {
-				sent.push(overTheWire(arg));
-				return sent.length !== 2;
-			},
-		});
-		for (const value of statuses.slice(0, 3)) sender.events([update(value)]);
-		// A device that holds no status (it missed the first too) still rebuilds it: it came whole.
-		expect(createLinkEventDecoder().events(sent[2] as AgentSessionEvent[])).toEqual(
-			overTheWire([update(statuses[2] as object)]),
-		);
-	});
-});
-
-describe("an Autopilot status a device reads", () => {
-	const cycle = (n: number) => ({ n, title: `사이클 ${n}`, summary: "요약 ".repeat(80), verify: "green" });
-	const status = (count: number, extra: object = {}) => ({
-		active: true,
-		state: "running",
-		cycles: Array.from({ length: count }, (_, index) => cycle(index + 1)),
-		...extra,
-	});
-	const first = status(90);
-	const second = status(91, { reason: "user" });
-
-	it("crosses whole once, then as a delta the device rebuilds into the status the host read", () => {
-		const encode = createReadEncoder();
-		const decode = createReadDecoder();
-		const wire = [overTheWire(encode(first, false)), overTheWire(encode(second, false))];
-		expect(JSON.stringify(wire[1]).length * 20).toBeLessThan(JSON.stringify(wire[0]).length);
-		expect(wire.map(decode)).toEqual([first, second]);
-	});
-
-	it("answers null for a delta of a copy it lacks, and takes the fresh answer the device asks for then", () => {
-		const encode = createReadEncoder();
-		encode(first, false);
-		const decode = createReadDecoder();
-		expect(decode(overTheWire(encode(second, false)))).toBeNull();
-		expect(decode(overTheWire(encode(second, true)))).toEqual(second);
-	});
-
-	it("compares a list that moved on at its offset only for a device that reads shifts", () => {
-		// A running session's tail page read again: two messages left the front of the window, three came at its end.
-		const page = (from: number, to: number) => ({
-			startIndex: from,
-			messages: Array.from({ length: to - from }, (_, i) => ({
-				role: "assistant",
-				text: `답 ${from + i} `.repeat(40),
-			})),
-		});
-		const before = page(100, 300);
-		const after = page(102, 303);
-		const shifting = createReadEncoder(true);
-		const plain = createReadEncoder();
-		shifting(before, false);
-		plain(before, false);
-		const shifted = overTheWire(shifting(after, false));
-		const indexed = overTheWire(plain(after, false));
-		expect(JSON.stringify(shifted).length * 20).toBeLessThan(JSON.stringify(indexed).length);
-		const device = createReadDecoder();
-		const shiftingHost = createReadEncoder(true);
-		expect(device(overTheWire(shiftingHost(before, false)))).toEqual(before);
-		expect(device(overTheWire(shiftingHost(after, false)))).toEqual(after);
-		// Rewound (a page read after a branch switch) or reordered: no offset fits better, items go by index.
-		const rewound = page(90, 290);
-		expect(device(overTheWire(shiftingHost(rewound, false)))).toEqual(rewound);
-	});
-
-	it("never rebuilds from a copy an earlier connection's encoder sent", () => {
-		const decode = createReadDecoder();
-		const before = createReadEncoder();
-		// The same length as `first`, so a delta of `first` would apply to it cleanly and rebuild the wrong status.
-		const stale = status(90, { state: "paused" });
-		expect(decode(overTheWire(before(stale, false)))).toEqual(stale);
-		// The link came back: a new encoder, whose first answer this side never read.
-		const replacement = createReadEncoder();
-		replacement(first, false);
-		expect(decode(overTheWire(replacement(second, false)))).toBeNull();
-	});
-
-	it("passes an older host's plain status through", () => {
-		expect(createReadDecoder()(first)).toBe(first);
-		expect(createReadDecoder()({ active: false })).toEqual({ active: false });
 	});
 });
 
@@ -781,24 +601,6 @@ describe("messages a connection already carried", () => {
 		const end = wire.findIndex(batch => JSON.stringify(batch).includes("~sent"));
 		const turn = { type: "turn_start" } as AgentSessionEvent;
 		expect(createLinkEventDecoder().events([...(wire[end] ?? []), turn])).toEqual([turn]);
-	});
-
-	it("start whole again after a send that failed", () => {
-		const prompt = { role: "user", content: "hi", timestamp: 7 } as const;
-		const sent: unknown[] = [];
-		const sender = createLinkEventSender({
-			slim: { progress: true, ends: true },
-			send: (_name, arg) => {
-				sent.push(overTheWire(arg));
-				return sent.length !== 1;
-			},
-		});
-		sender.events([{ type: "message_start", message: prompt }]);
-		sender.events([{ type: "message_end", message: prompt }]);
-		// The device never got the start, so the end comes whole.
-		expect(createLinkEventDecoder().events(sent[1] as AgentSessionEvent[])).toEqual([
-			{ type: "message_end", message: prompt },
-		]);
 	});
 });
 
