@@ -56,6 +56,16 @@ export interface HostConnection {
 	readonly slim?: LinkSlim;
 	/** Push `{t:"evt"}`; throws when the event exceeds the frame cap. */
 	emit(event: string, data: unknown): void;
+	/**
+	 * One event of hosted tab `tab` (main's number for it, never reused), in order with every other frame on the link:
+	 * the core encodes it for what the device reads, splits a batch past the frame cap and drops a repeated
+	 * `commandsUpdate` (`remote/host_tabs.rs`).
+	 */
+	tabEvent(tab: number, rtab: string, name: string, arg: unknown): void;
+	/** A response the tab's omp is about to give: the subagent frames held back for a batch leave first. */
+	flushTab(tab: number): void;
+	/** The hosted tab left this connection (or ended): what the link holds back for it is not sent. */
+	dropTab(tab: number): void;
 	close(): void;
 }
 
@@ -103,6 +113,18 @@ function slimNames(slim: LinkSlim): string {
 	return names.map(key => SLIM_LOG_NAMES[key]).join(",") || "none";
 }
 
+/** `HostConnection.tabEvent` on a link the core holds: the core encodes and sends it (`remote/host_tabs.rs`). */
+export function linkTabEvent(link: Link, tab: number, rtab: string, name: string, arg: unknown): void {
+	if (link.closed) return;
+	const json = arg === undefined ? undefined : Buffer.from(JSON.stringify(arg));
+	core().push("remote.host.tabEvent", { link: link.id, tab, rtab, name }, json);
+}
+
+/** `HostConnection.flushTab` and `dropTab` on a link the core holds. */
+export function linkTabPush(link: Link, method: "remote.host.tabFlush" | "remote.host.dropTab", tab: number): void {
+	if (!link.closed) core().push(method, { link: link.id, tab });
+}
+
 class PeerConnection implements HostConnection {
 	readonly link: Link;
 	readonly legacyEpoch = randomUUID();
@@ -122,6 +144,18 @@ class PeerConnection implements HostConnection {
 
 	emit(event: string, data: unknown): void {
 		this.link.send({ t: "evt", event, data });
+	}
+
+	tabEvent(tab: number, rtab: string, name: string, arg: unknown): void {
+		linkTabEvent(this.link, tab, rtab, name, arg);
+	}
+
+	flushTab(tab: number): void {
+		linkTabPush(this.link, "remote.host.tabFlush", tab);
+	}
+
+	dropTab(tab: number): void {
+		linkTabPush(this.link, "remote.host.dropTab", tab);
 	}
 
 	close(): void {

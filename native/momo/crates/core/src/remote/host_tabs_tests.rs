@@ -1,0 +1,358 @@
+//! The host's tab events on a link (was `host-services.test.ts`' cases "tab events past the link's frame cap", "an
+//! Autopilot status on the link" and the `commandsUpdate` repeat), and the read chains' keys.
+
+use serde_json::{Map, Value, json};
+use tokio::time::{Duration, Instant};
+
+use super::super::codec::MAX_FRAME_BYTES;
+use super::super::events::decoder::Decoder;
+use super::super::events::delta::ReadDecoder;
+use super::*;
+
+/// A link whose device's hello asked for `slim`.
+fn link(slim: Value) -> HostTabs {
+    let mut tabs = HostTabs::default();
+    tabs.command(TabCommand::Slim(slim), Instant::now(), &mut |_| {
+        panic!("the hello sends nothing")
+    });
+    tabs
+}
+
+fn slim_progress(autopilot: bool) -> Value {
+    json!({"events": true, "progress": true, "autopilot": autopilot})
+}
+
+fn event(tab: u64, name: &str, arg: Option<&Value>) -> TabCommand {
+    TabCommand::Event {
+        tab,
+        rtab: "t1".into(),
+        name: name.into(),
+        arg: arg.map(|arg| serde_json::to_vec(arg).unwrap()),
+    }
+}
+
+/// Runs `command` at `now`; the frames it sent, parsed.
+fn run(tabs: &mut HostTabs, command: TabCommand, now: Instant) -> Vec<Value> {
+    let mut sent = Vec::new();
+    tabs.command(command, now, &mut |json| sent.push(json));
+    sent.iter()
+        .map(|json| serde_json::from_slice(json).unwrap())
+        .collect()
+}
+
+/// The tab events' `{name, arg}` of `frames`.
+fn tab_events(frames: &[Value]) -> Vec<(String, Option<Value>)> {
+    frames
+        .iter()
+        .map(|frame| {
+            assert_eq!(frame["t"], "evt");
+            assert_eq!(frame["event"], "tab.event");
+            assert_eq!(frame["data"]["rtab"], "t1");
+            let name = frame["data"]["name"].as_str().unwrap().to_owned();
+            (name, frame["data"].get("arg").cloned())
+        })
+        .collect()
+}
+
+fn progress_frame(id: &str, step: u64, bytes: usize) -> Value {
+    json!({
+        "type": "subagent_progress",
+        "payload": {
+            "index": 0,
+            "agent": "explore",
+            "agentSource": "bundled",
+            "task": "task",
+            "progress": {
+                "index": 0,
+                "id": id,
+                "agent": "explore",
+                "agentSource": "bundled",
+                "status": "running",
+                "task": "task",
+                "recentTools": [],
+                "recentOutput": [step.to_string().repeat(bytes)],
+                "toolCount": step,
+                "requests": step,
+                "tokens": step,
+                "cost": 0,
+                "durationMs": step,
+            },
+        },
+    })
+}
+
+/// What the device's tab delivers for the `subagentFrame` tab events of `frames`, in order.
+fn delivered(frames: &[Value]) -> Vec<Value> {
+    let mut decoder = Decoder::new();
+    let mut out = Vec::new();
+    for (name, arg) in tab_events(frames) {
+        if name != "subagentFrame" {
+            continue;
+        }
+        for frame in arg.unwrap().as_array().unwrap() {
+            if let Some(decoded) = decoder.subagent_frame(frame) {
+                out.push(decoded.into_owned());
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn sends_whole_tab_events_in_the_envelope_main_sent_to_a_device_that_reads_no_slim_ones() {
+    let mut tabs = link(json!({"events": false}));
+    let now = Instant::now();
+    let batch = json!([{"type": "agent_start"}]);
+    let mut sent = Vec::new();
+    tabs.command(event(1, "events", Some(&batch)), now, &mut |json| {
+        sent.push(json)
+    });
+    tabs.command(event(1, "viewEnded", None), now, &mut |json| {
+        sent.push(json)
+    });
+    tabs.command(event(1, "cutOff", Some(&Value::Null)), now, &mut |json| {
+        sent.push(json)
+    });
+    let text: Vec<String> = sent
+        .into_iter()
+        .map(|json| String::from_utf8(json).unwrap())
+        .collect();
+    assert_eq!(
+        text,
+        [
+            r#"{"t":"evt","event":"tab.event","data":{"rtab":"t1","name":"events","arg":[{"type":"agent_start"}]}}"#,
+            r#"{"t":"evt","event":"tab.event","data":{"rtab":"t1","name":"viewEnded"}}"#,
+            r#"{"t":"evt","event":"tab.event","data":{"rtab":"t1","name":"cutOff","arg":null}}"#,
+        ]
+    );
+}
+
+#[test]
+fn sends_an_autopilot_status_as_a_delta_after_the_first_to_a_device_that_asked_which_rebuilds_both()
+{
+    let status = |cycles: usize| {
+        let cycles: Vec<Value> = (0..cycles)
+            .map(|n| json!({"n": n, "summary": "요약 ".repeat(100)}))
+            .collect();
+        json!([{"type": "autopilot_update", "status": {"active": true, "state": "running", "cycles": cycles}}])
+    };
+    let now = Instant::now();
+    let mut asked = link(slim_progress(true));
+    let mut whole = link(slim_progress(false));
+    let (mut slim_sent, mut whole_sent) = (Vec::new(), Vec::new());
+    for cycles in [30, 31] {
+        slim_sent.extend(run(
+            &mut asked,
+            event(1, "events", Some(&status(cycles))),
+            now,
+        ));
+        whole_sent.extend(run(
+            &mut whole,
+            event(1, "events", Some(&status(cycles))),
+            now,
+        ));
+    }
+    let slim_batches: Vec<Value> = tab_events(&slim_sent)
+        .into_iter()
+        .map(|(_, arg)| arg.unwrap())
+        .collect();
+    assert!(slim_batches[1].to_string().len() < slim_batches[0].to_string().len() / 10);
+    let mut decoder = Decoder::new();
+    let rebuilt: Vec<Value> = slim_batches
+        .iter()
+        .map(|batch| Value::Array(decoder.events(batch.as_array().unwrap()).into_owned()))
+        .collect();
+    assert_eq!(rebuilt, [status(30), status(31)]);
+    let whole_batches: Vec<Value> = tab_events(&whole_sent)
+        .into_iter()
+        .map(|(_, arg)| arg.unwrap())
+        .collect();
+    assert_eq!(whole_batches, [status(30), status(31)]);
+}
+
+#[test]
+fn sends_a_flush_of_subagent_frames_past_the_frame_cap_as_several_tab_events_in_order_which_the_device_rebuilds()
+ {
+    let mut tabs = link(slim_progress(false));
+    let now = Instant::now();
+    let raw: Vec<Value> = (1..=12)
+        .map(|step| progress_frame("sa-1", step, 2_000_000))
+        .collect();
+    for frame in &raw {
+        assert!(run(&mut tabs, event(1, "subagentFrame", Some(frame)), now).is_empty());
+    }
+    let sent = run(&mut tabs, TabCommand::Flush { tab: 1 }, now);
+    assert!(sent.len() > 1);
+    assert_eq!(delivered(&sent), raw);
+}
+
+#[test]
+fn starts_the_next_snapshot_of_a_subagent_over_whole_after_one_frame_was_too_large_to_send() {
+    let mut tabs = link(slim_progress(false));
+    let now = Instant::now();
+    let huge = progress_frame("sa-1", 1, MAX_FRAME_BYTES + 1);
+    let next = progress_frame("sa-1", 2, 1_000);
+    let mut sent = Vec::new();
+    for frame in [&huge, &next] {
+        sent.extend(run(&mut tabs, event(1, "subagentFrame", Some(frame)), now));
+        sent.extend(run(&mut tabs, TabCommand::Flush { tab: 1 }, now));
+    }
+    assert_eq!(delivered(&sent), [next]);
+}
+
+#[test]
+fn holds_subagent_frames_for_one_batch_and_sends_them_before_any_other_tab_event() {
+    let mut tabs = link(slim_progress(false));
+    let start = Instant::now();
+    let frame = progress_frame("sa-1", 1, 10);
+    assert!(run(&mut tabs, event(1, "subagentFrame", Some(&frame)), start).is_empty());
+    assert_eq!(tabs.deadline(), Some(start + BATCH_INTERVAL));
+    let sent = run(
+        &mut tabs,
+        event(1, "status", Some(&json!({"status": "ready"}))),
+        start,
+    );
+    let names: Vec<String> = tab_events(&sent)
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect();
+    assert_eq!(names, ["subagentFrame", "status"]);
+    // The timer of the batch that left does nothing.
+    let mut late = Vec::new();
+    tabs.due(start + Duration::from_secs(1), &mut |json| late.push(json));
+    assert!(late.is_empty());
+
+    assert!(
+        run(
+            &mut tabs,
+            event(1, "subagentFrame", Some(&progress_frame("sa-1", 2, 10))),
+            start
+        )
+        .is_empty()
+    );
+    let mut early = Vec::new();
+    tabs.due(
+        start + BATCH_INTERVAL - Duration::from_millis(1),
+        &mut |json| early.push(json),
+    );
+    assert!(early.is_empty());
+    let mut due = Vec::new();
+    tabs.due(start + BATCH_INTERVAL, &mut |json| due.push(json));
+    assert_eq!(due.len(), 1);
+    assert_eq!(tabs.deadline(), None);
+}
+
+#[test]
+fn a_dropped_tab_sends_nothing_it_held_back_and_a_new_one_starts_its_snapshots_whole() {
+    let mut tabs = link(slim_progress(false));
+    let now = Instant::now();
+    let first = progress_frame("sa-1", 1, 1_000);
+    run(&mut tabs, event(1, "subagentFrame", Some(&first)), now);
+    assert!(run(&mut tabs, TabCommand::Drop { tab: 1 }, now).is_empty());
+    assert_eq!(tabs.deadline(), None);
+    assert!(run(&mut tabs, TabCommand::Flush { tab: 1 }, now).is_empty());
+    let next = progress_frame("sa-1", 2, 1_000);
+    run(&mut tabs, event(2, "subagentFrame", Some(&next)), now);
+    let sent = run(&mut tabs, TabCommand::Flush { tab: 2 }, now);
+    assert_eq!(delivered(&sent), [next]);
+}
+
+#[test]
+fn sends_a_commands_update_that_repeats_the_list_the_connection_last_got_no_further() {
+    let list = |n: usize| -> Value {
+        (0..n)
+            .map(|i| json!({"name": format!("skill:{i}"), "source": "skill"}))
+            .collect()
+    };
+    let now = Instant::now();
+    let mut x = link(json!({"events": false}));
+    let mut updates = 0;
+    for n in [3, 3, 4] {
+        updates += run(&mut x, event(1, "commandsUpdate", Some(&list(n))), now).len();
+    }
+    assert_eq!(updates, 2);
+    // The device comes back on another connection: the list goes again.
+    let mut y = link(json!({"events": false}));
+    assert_eq!(
+        run(&mut y, event(1, "commandsUpdate", Some(&list(4))), now).len(),
+        1
+    );
+}
+
+fn slim_reads(extra: &[(&str, bool)]) -> Map<String, Value> {
+    let mut slim = Map::new();
+    for key in ["events", "progress", "autopilot", "autopilotReads"] {
+        slim.insert(key.into(), Value::Bool(true));
+    }
+    for (key, on) in extra {
+        slim.insert((*key).into(), Value::Bool(*on));
+    }
+    slim
+}
+
+#[test]
+fn keeps_a_tabs_read_chain_while_the_device_reads_the_same_way_and_starts_it_over_when_it_reads_another()
+ {
+    let status = |cycles: usize| json!({"active": true, "cycles": (0..cycles).collect::<Vec<_>>()});
+    let command = json!({"type": "get_autopilot"});
+    let slim = slim_reads(&[]);
+    let mut decode = ReadDecoder::default();
+    let first = encode_read(901, &slim, &command, Some(&status(30)), false).unwrap();
+    assert!(first.get("status").is_some());
+    let again = encode_read(901, &slim, &command, Some(&status(31)), false).unwrap();
+    assert!(again.get("delta").is_some());
+    assert_eq!(decode.decode(&first), Some(status(30)));
+    assert_eq!(decode.decode(&again), Some(status(31)));
+    let fresh = encode_read(901, &slim, &command, Some(&status(32)), true).unwrap();
+    assert_eq!(fresh.get("status"), Some(&status(32)));
+    let other = encode_read(
+        901,
+        &slim_reads(&[("rosterReads", true)]),
+        &command,
+        Some(&status(33)),
+        false,
+    );
+    assert_eq!(other.unwrap().get("status"), Some(&status(33)));
+    forget_reads(901);
+    let after = encode_read(
+        901,
+        &slim_reads(&[("rosterReads", true)]),
+        &command,
+        Some(&status(34)),
+        false,
+    );
+    assert_eq!(after.unwrap().get("status"), Some(&status(34)));
+    forget_reads(901);
+}
+
+#[test]
+fn leaves_an_answer_as_it_is_with_no_chain_no_capability_or_an_unchanged_tail() {
+    let slim = slim_reads(&[("listReads", true)]);
+    let tail = json!({"type": "get_transcript_page", "fromEnd": true, "limit": 200});
+    assert_eq!(
+        encode_read(
+            902,
+            &slim,
+            &json!({"type": "prompt"}),
+            Some(&json!({})),
+            false
+        ),
+        None
+    );
+    assert_eq!(
+        encode_read(
+            902,
+            &slim_reads(&[]),
+            &tail,
+            Some(&json!({"messages": []})),
+            false
+        ),
+        None
+    );
+    assert_eq!(
+        encode_read(902, &slim, &tail, Some(&json!({"unchanged": true})), false),
+        None
+    );
+    assert!(encode_read(902, &slim, &tail, Some(&json!({"messages": []})), false).is_some());
+    forget_reads(902);
+}

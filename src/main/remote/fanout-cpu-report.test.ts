@@ -30,7 +30,7 @@ import type { WebDevice } from "../web/devices-store";
 import { WebWindows } from "../web/web-client-window";
 import type { WsRouter } from "../web/ws-router";
 import { TestRouterHost } from "../web/ws-router-test-rig";
-import type { HostConnection } from "./host-server";
+import { type HostConnection, linkTabEvent, linkTabPush } from "./host-server";
 import { LocalHostServices } from "./host-services";
 import { linkSlimFixture } from "./link-slim-fixture";
 import type { PeerInfo } from "./peers-store";
@@ -237,6 +237,17 @@ class Connection implements HostConnection {
 	}
 	emit(event: string, data: unknown): void {
 		this.link.send({ t: "evt", event, data });
+	}
+	tabEvent(tab: number, rtab: string, name: string, arg: unknown): void {
+		linkTabEvent(this.link, tab, rtab, name, arg);
+		// The core encodes tab events for the device (`remote/host_tabs.rs`): the sink keeps what main handed it.
+		if (this.link instanceof SinkLink) this.link.sink.add(JSON.stringify({ tab, rtab, name, arg }));
+	}
+	flushTab(tab: number): void {
+		linkTabPush(this.link, "remote.host.tabFlush", tab);
+	}
+	dropTab(tab: number): void {
+		linkTabPush(this.link, "remote.host.dropTab", tab);
 	}
 	close(): void {}
 }

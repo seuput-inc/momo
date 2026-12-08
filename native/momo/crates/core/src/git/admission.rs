@@ -66,7 +66,9 @@ impl Permit {
     ) -> Result<Self, Fault> {
         read::blocking(move || {
             let env = |key: &str| std::env::var(key).ok();
-            let mut pool = Pool::machine(&env).map_err(refused)?;
+            // A checkout is short disk work, not a build: it waits on critical memory and the disk, never behind
+            // the heavy slot a build holds under a memory warning.
+            let mut pool = Pool::light(&env).map_err(refused)?;
             let cwd = paths[0].display().to_string();
             pool.volumes = Volumes::for_targets(paths, writes);
             let owner = Owner {

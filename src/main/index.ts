@@ -1244,6 +1244,12 @@ const appStartup = app.whenReady().then(async () => {
 		for (const tab of sidecarPool.allSidecars()) if (!tab.device) tab.syncAccountRotation();
 		devices.hostAccountRotationChanged();
 	});
+	// The load a worker pick spreads over a role pool: this computer's running worker tabs (not coordinators).
+	accountsBridge.setActiveWorkerSource(() =>
+		(sidecarPool?.allSidecars() ?? []).filter(
+			tab => !tab.device && tab.processAlive && tab.accountId && tab.orchestrationRole !== "defaultCoordinator",
+		),
+	);
 	// What picks a new tab's backend: the factory's, and the control tools' pre-flight check of a worker's backend.
 	const backendSelection = {
 		hasRegisteredAccounts: () => accountsBridge.hasEnabledAccounts(),
