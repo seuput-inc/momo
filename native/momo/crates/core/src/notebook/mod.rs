@@ -235,6 +235,31 @@ struct StartParams {
     path_env: String,
 }
 
+/// Retries a spawn briefly while the OS reports `ExecutableFileBusy` (`ETXTBSY`): on Linux, an
+/// executable briefly held open for writing by another process (for example a freshly created
+/// virtualenv or a concurrent fork inheriting a writable descriptor until `exec`) can fail once
+/// and succeed moments later.
+fn retry_busy<T>(mut spawn: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
+    const ATTEMPTS: u32 = 5;
+    let mut delay = Duration::from_millis(10);
+    for attempt in 1..=ATTEMPTS {
+        match spawn() {
+            Err(error)
+                if error.kind() == std::io::ErrorKind::ExecutableFileBusy && attempt < ATTEMPTS =>
+            {
+                std::thread::sleep(delay);
+                delay *= 2;
+            }
+            result => return result,
+        }
+    }
+    unreachable!()
+}
+
+fn spawn_retrying_busy(command: &mut Command) -> std::io::Result<tokio::process::Child> {
+    retry_busy(|| command.spawn())
+}
+
 fn start(params: StartParams) -> Result<Value, Fault> {
     let notebook = PathBuf::from(&params.path);
     let root = PathBuf::from(&params.root);
@@ -280,8 +305,7 @@ fn start(params: StartParams) -> Result<Value, Fault> {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         command.creation_flags(CREATE_NO_WINDOW);
     }
-    let mut child = command
-        .spawn()
+    let mut child = spawn_retrying_busy(&mut command)
         .map_err(|error| Fault::new("notebook_spawn", format!("{}: {error}", python.display())))?;
     let (Some(mut stdin), Some(stdout), Some(mut stderr)) =
         (child.stdin.take(), child.stdout.take(), child.stderr.take())

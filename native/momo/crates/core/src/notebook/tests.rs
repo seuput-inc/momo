@@ -107,11 +107,32 @@ fn ready_and_missing_set_the_state_and_outputs_wait_for_the_view() {
     assert!(inner.lost);
 }
 
+/// Writes an executable script without opening its inode for writing in this process: another
+/// test forking at the same time cannot inherit a writable descriptor and make Linux `execve`
+/// fail with `ETXTBSY`.
+#[cfg(unix)]
+fn write_script(dir: &Path, name: &str, script: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    let pending = dir.join(format!("{name}.tmp"));
+    let status = std::process::Command::new("/bin/sh")
+        .args(["-c", r#"printf '%s' "$1" > "$0""#])
+        .arg(&pending)
+        .arg(script)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let file = std::fs::File::open(&pending).unwrap();
+    file.set_permissions(std::fs::Permissions::from_mode(0o755))
+        .unwrap();
+    file.sync_all().unwrap();
+    drop(file);
+    std::fs::rename(pending, dir.join(name)).unwrap();
+}
+
 /// A stand-in for Python: it ignores the bridge it is handed and speaks the bridge's protocol. The core runs it with
 /// `PATH` set to its own folder alone (the kernel gets main's PATH), so it uses the shell's builtins only.
 #[cfg(unix)]
 fn fake_python(dir: &Path) {
-    use std::os::unix::fs::PermissionsExt;
     let script = r#"#!/bin/sh
 echo '{"type":"ready","python":"fake"}'
 while IFS= read -r line; do
@@ -126,9 +147,7 @@ while IFS= read -r line; do
   esac
 done
 "#;
-    let file = dir.join("python3");
-    std::fs::write(&file, script).unwrap();
-    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+    write_script(dir, "python3", script);
 }
 
 /// Polls until `done` holds, for at most 20 s. A poll that finds frames answers at once without waiting, so each
@@ -280,14 +299,11 @@ fn one_poll_answers_at_most_its_bytes_and_acknowledges_only_what_it_answered() {
 /// A stand-in for Python that writes its pid, says ready and then reads nothing, so only a kill ends it.
 #[cfg(unix)]
 fn deaf_python(dir: &Path, pid_file: &Path) {
-    use std::os::unix::fs::PermissionsExt;
     let script = format!(
         "#!/bin/sh\necho $$ > '{}'\necho '{{\"type\":\"ready\"}}'\ntrap '' TERM\nwhile true; do sleep 1; done\n",
         pid_file.display()
     );
-    let file = dir.join("python3");
-    std::fs::write(&file, script).unwrap();
-    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+    write_script(dir, "python3", &script);
 }
 
 #[cfg(unix)]
@@ -651,4 +667,38 @@ async fn a_python_without_ipykernel_is_missing() {
     assert!(found, "the bare Python was never said to lack ipykernel");
     stop_owner(owner);
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn retry_busy_retries_transient_executable_file_busy_and_stops_on_other_errors() {
+    let mut attempts = 0u32;
+    let value = retry_busy(|| {
+        attempts += 1;
+        if attempts < 3 {
+            Err(std::io::Error::from(std::io::ErrorKind::ExecutableFileBusy))
+        } else {
+            Ok(42)
+        }
+    })
+    .unwrap();
+    assert_eq!(value, 42);
+    assert_eq!(attempts, 3);
+
+    let mut other_attempts = 0u32;
+    let err = retry_busy::<()>(|| {
+        other_attempts += 1;
+        Err(std::io::Error::from(std::io::ErrorKind::NotFound))
+    })
+    .unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
+    assert_eq!(other_attempts, 1);
+
+    let mut exhausted = 0u32;
+    let err = retry_busy::<()>(|| {
+        exhausted += 1;
+        Err(std::io::Error::from(std::io::ErrorKind::ExecutableFileBusy))
+    })
+    .unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::ExecutableFileBusy);
+    assert_eq!(exhausted, 5);
 }
