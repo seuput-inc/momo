@@ -119,7 +119,12 @@ impl<Q: Waiting> HostQueue<Q> {
 
     /// The next open the budget admits, fairly: lanes in turn, each lane's oldest first; a lane whose oldest does not
     /// fit (a coding worker while only light room is left) lets the next lane's go.
+    #[cfg(test)]
     fn pop(&mut self, budget: &HostWorkerBudget) -> Option<Q> {
+        self.pop_with(|_| *budget)
+    }
+
+    fn pop_with(&mut self, mut budget_of: impl FnMut(&Q) -> HostWorkerBudget) -> Option<Q> {
         for _ in 0..self.turn.len() {
             let lane = self.turn.pop_front()?;
             let Some(queue) = self.lanes.get_mut(&lane) else {
@@ -127,7 +132,7 @@ impl<Q: Waiting> HostQueue<Q> {
             };
             if queue
                 .front()
-                .is_some_and(|next| budget.admits(next.light()))
+                .is_some_and(|next| budget_of(next).admits(next.light()))
             {
                 let next = queue.pop_front();
                 if queue.is_empty() {
@@ -185,6 +190,38 @@ thread_local! {
 #[cfg(test)]
 pub(crate) fn set_test_budget(budget: Option<HostWorkerBudget>) {
     TEST_BUDGET.with(|cell| cell.set(budget));
+}
+
+/// Drops any queued opens and held wakes owned by a closing `AgentControl`, so a closed instance never lingers in the
+/// process-wide queue.
+pub(crate) fn clear_for(control: &AgentControl) {
+    let mut guard = lock(&QUEUE);
+    let queue = &mut *guard;
+    for items in queue.lanes.values_mut() {
+        items.retain(|queued| !std::sync::Arc::ptr_eq(&queued.control.0, &control.0));
+    }
+    queue.lanes.retain(|_, items| !items.is_empty());
+    queue.turn.retain(|lane| queue.lanes.contains_key(lane));
+    queue
+        .wakes
+        .retain(|_, wake| !std::sync::Arc::ptr_eq(&wake.control.0, &control.0));
+    queue
+        .wake_turn
+        .retain(|session| queue.wakes.contains_key(session));
+}
+
+fn budget_with_override(base: HostWorkerBudget, override_code: Option<usize>) -> HostWorkerBudget {
+    match override_code {
+        Some(code) => HostWorkerBudget {
+            active: base.active,
+            code,
+            light: code.saturating_add((code / 2).max(1)),
+            pressure: MemoryPressure::Normal,
+            available_bytes: base.available_bytes,
+            total_bytes: base.total_bytes,
+        },
+        None => base,
+    }
 }
 
 /// The host's budget now: the computer's memory and every worker running on it.
@@ -254,6 +291,10 @@ pub(in crate::agentctl::service) enum Admission {
 }
 
 impl AgentControl {
+    pub(in crate::agentctl::service) fn host_budget(&self) -> HostWorkerBudget {
+        budget_with_override(host_budget(), self.tuning.worker_budget)
+    }
+
     /// Takes a budget slot for each session of an open from `caller`, or queues it in its bot's lane. A paired host's
     /// session runs on that computer and is not this one's to budget. Once anything waits, a new open queues behind
     /// it, so no lane jumps the line.
@@ -284,7 +325,7 @@ impl AgentControl {
                         "{label} is already queued ({at} in its bot's line): Momo starts it when a worker slot frees."
                     ));
                 }
-                let budget = host_budget();
+                let budget = self.host_budget();
                 let light = light(open);
                 if queue.waiting() == 0 && budget.admits(light) {
                     return Admission::Now {
@@ -319,7 +360,7 @@ impl AgentControl {
     /// Successors whose predecessors are done, per bot chat (`session`): one mail now when the host has a slot free
     /// and its memory is not pressed, else held until it has.
     pub(in crate::agentctl::service) async fn wake_ready(&self, session: &str, items: Vec<String>) {
-        let budget = host_budget();
+        let budget = self.host_budget();
         let now = {
             let mut queue = lock(&QUEUE);
             let free = budget.free() > 0
@@ -485,20 +526,36 @@ fn ensure_draining(queue: &mut HostQueue<Queued>) {
 /// at a time. Ends when nothing waits.
 async fn drain() {
     loop {
-        let budget = host_budget();
+        let base = host_budget();
         let (opens, wakes) = {
             let mut queue = lock(&QUEUE);
             let mut opens = Vec::new();
-            let mut room = budget;
-            while let Some(next) = queue.pop(&room) {
+            let mut admitted = 0usize;
+            while let Some(next) = queue.pop_with(|queued| {
+                let mut budget = budget_with_override(base, queued.control.tuning.worker_budget);
+                budget.active = budget.active.saturating_add(admitted);
+                budget
+            }) {
                 opens.push(next);
-                room.active += 1;
+                admitted += 1;
             }
             let mut wakes = Vec::new();
-            if queue.waiting() == 0 && budget.pressure == MemoryPressure::Normal {
-                for _ in 0..budget.free() {
-                    let Some(wake) = queue.pop_wake() else { break };
-                    wakes.push(wake);
+            if queue.waiting() == 0 {
+                let mut wake_count = 0usize;
+                while let Some(front_session) = queue.wake_turn.front() {
+                    let Some(wake) = queue.wakes.get(front_session) else {
+                        queue.wake_turn.pop_front();
+                        continue;
+                    };
+                    let mut budget = budget_with_override(base, wake.control.tuning.worker_budget);
+                    budget.active = budget.active.saturating_add(admitted + wake_count);
+                    if budget.pressure != MemoryPressure::Normal || budget.free() == 0 {
+                        break;
+                    }
+                    if let Some(wake) = queue.pop_wake() {
+                        wakes.push(wake);
+                        wake_count += 1;
+                    }
                 }
             }
             if opens.is_empty()
@@ -523,8 +580,9 @@ async fn drain() {
         }
         for wake in wakes {
             tokio::spawn(async move {
+                let budget = wake.control.host_budget();
                 wake.control
-                    .mail_ready(&wake.session, &wake.items, &host_budget())
+                    .mail_ready(&wake.session, &wake.items, &budget)
                     .await;
             });
         }
@@ -651,5 +709,24 @@ mod tests {
             render_host_line(&budget(3, 6, 9), 2, 1, 4),
             "active workers 3/6 (all bots), 2 queued · RAM normal (8/16 GB free) · heavy slots 1/4"
         );
+    }
+
+    #[test]
+    fn worker_budget_override_replaces_capacity_and_pressure_while_preserving_active() {
+        let pressed = HostWorkerBudget {
+            active: 2,
+            code: 2,
+            light: 2,
+            pressure: MemoryPressure::Critical,
+            available_bytes: 1 << 30,
+            total_bytes: 16 << 30,
+        };
+        assert_eq!(budget_with_override(pressed, None), pressed);
+        let overridden = budget_with_override(pressed, Some(10));
+        assert_eq!(overridden.active, 2);
+        assert_eq!(overridden.code, 10);
+        assert_eq!(overridden.light, 15);
+        assert_eq!(overridden.pressure, MemoryPressure::Normal);
+        assert!(overridden.admits(false));
     }
 }
