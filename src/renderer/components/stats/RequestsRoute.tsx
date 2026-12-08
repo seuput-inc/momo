@@ -12,11 +12,20 @@ import { inlineFailure } from "../../lib/error-detail";
 import { formatUsd, uiLocale } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { useFocusedTabDevice } from "../../stores/remote";
-import { Badge, Button, Card, ErrorDetail, SectionLabel, Sheet, Spinner } from "../common";
-import { ModelLabel } from "../settings/ModelLabel";
-import { compactModelLabel, compactModelLabels, compactModelText } from "../settings/providers/provider-marks";
+import { Badge, Button, Card, ErrorDetail, Sheet, Spinner } from "../common";
+import { compactModelLabel, compactModelText } from "../settings/providers/provider-marks";
 import { projectLabel } from "./ProjectsRoute";
-import { RouteFrame, type StatColumn, type StatsRange, StatTable, stopReasonLabel } from "./shared";
+import {
+	modelColumn,
+	RouteFrame,
+	type StatColumn,
+	type StatsRange,
+	StatsTitle,
+	StatTable,
+	stopReasonLabel,
+	useModelLabels,
+	whenColumn,
+} from "./shared";
 
 const PAGE_SIZE = 25;
 /** Request detail sheet; keeps the last row mounted while the sheet animates closed. */
@@ -97,9 +106,7 @@ function RequestDetailBody({ row }: { row: RequestRow }) {
 					{row.errorMessage}
 				</div>
 			)}
-			<SectionLabel className="mt-8 mb-3 first:mt-0" size="title">
-				{t("stats.requests.payload")}
-			</SectionLabel>
+			<StatsTitle>{t("stats.requests.payload")}</StatsTitle>
 			{loading ? (
 				<div className="flex items-center gap-2 py-4">
 					<Spinner size="sm" />
@@ -129,48 +136,22 @@ export function RequestsRoute({ range }: { range: StatsRange }) {
 	const [cursors, setCursors] = useState<(string | null)[]>([null]);
 	const page = cursors.length - 1;
 	const cursor = cursors[page];
-	const params = useMemo(() => ({ range, limit: String(PAGE_SIZE), ...(cursor ? { cursor } : {}) }), [range, cursor]);
-	const { data, isLoading, error, serverDown, refetch } = useStats<RequestPage>("/api/stats/requests", params);
+	const query = useStats<RequestPage>("/api/stats/requests", {
+		range,
+		limit: String(PAGE_SIZE),
+		...(cursor ? { cursor } : {}),
+	});
+	const { data, isLoading } = query;
 	const [selected, setSelected] = useState<RequestRow | null>(null);
 
 	const rows = data?.rows ?? [];
-	const labels = useMemo(
-		() => compactModelLabels(rows.map(row => ({ provider: row.provider, id: row.model }))),
-		[rows],
-	);
+	const labels = useModelLabels(rows);
 	const pages = Math.max(1, Math.ceil((data?.total ?? 0) / PAGE_SIZE));
 
 	const columns: StatColumn<RequestRow>[] = useMemo(
 		() => [
-			{
-				key: "time",
-				label: t("stats.col.when"),
-				render: row => (
-					<span className="whitespace-nowrap text-(--sc-text-muted)">
-						{new Date(row.timestamp).toLocaleString(uiLocale(), {
-							month: "short",
-							day: "numeric",
-							hour: "2-digit",
-							minute: "2-digit",
-							second: "2-digit",
-						})}
-					</span>
-				),
-			},
-			{
-				key: "model",
-				label: t("stats.col.model"),
-				render: row => (
-					<span title={`${row.provider}/${row.model}`}>
-						<ModelLabel
-							className="whitespace-nowrap text-(--sc-text)"
-							provider={row.provider}
-							label={labels.get(`${row.provider}/${row.model}`) ?? { name: row.model }}
-						/>
-						<span className="block text-sc-2xs text-(--sc-text-subtle)">{row.provider}</span>
-					</span>
-				),
-			},
+			whenColumn(t, true),
+			modelColumn(t, labels),
 			{
 				key: "status",
 				label: t("stats.col.status"),
@@ -204,17 +185,10 @@ export function RequestsRoute({ range }: { range: StatsRange }) {
 	);
 
 	return (
-		<RouteFrame
-			hasData={data !== null}
-			empty={rows.length === 0}
-			error={error}
-			serverDown={serverDown}
-			loading={isLoading}
-			onRetry={refetch}
-		>
-			<SectionLabel className="mt-8 mb-3 first:mt-0" size="title">
+		<RouteFrame empty={rows.length === 0} query={query}>
+			<StatsTitle>
 				{t("stats.requests.sectionTitle", { count: (data?.total ?? 0).toLocaleString(uiLocale()) })}
-			</SectionLabel>
+			</StatsTitle>
 			<StatTable
 				columns={columns}
 				keyFor={row => `${row.id ?? row.entryId}-${row.timestamp}`}

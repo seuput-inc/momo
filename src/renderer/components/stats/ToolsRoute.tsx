@@ -5,22 +5,29 @@
 
 import { useMemo } from "react";
 import { Bar } from "react-chartjs-2";
-import { baseChartOptions, chartColors, compact, useChartThemeKey, withAlpha } from "../../lib/chart";
+import { baseChartOptions, compact, useChartThemeKey } from "../../lib/chart";
 import "../../lib/chart";
 import type { ToolRow, ToolsData } from "../../../shared/stats-types";
 import { useStats } from "../../hooks/use-stats";
-import { formatUsd, uiLocale } from "../../lib/format";
+import { formatUsd } from "../../lib/format";
 import { useT } from "../../lib/i18n";
-import { Badge, SectionLabel } from "../common";
-import { ChartBox, RouteFrame, type StatColumn, type StatsRange, StatTable } from "./shared";
+import { Badge } from "../common";
+import {
+	ChartBox,
+	RouteFrame,
+	rankedBars,
+	type StatColumn,
+	type StatsRange,
+	StatsTitle,
+	StatTable,
+	statTime,
+} from "./shared";
 
 export function ToolsRoute({ range }: { range: StatsRange }) {
 	const t = useT();
 	const themeKey = useChartThemeKey();
-	const params = useMemo(() => ({ range }), [range]);
-	const { data, isLoading, error, serverDown, refetch } = useStats<ToolsData>("/api/stats/tools", params);
-
-	const stats = data;
+	const query = useStats<ToolsData>("/api/stats/tools", { range });
+	const { data: stats } = query;
 
 	const columns: StatColumn<ToolRow>[] = useMemo(
 		() => [
@@ -59,15 +66,7 @@ export function ToolsRoute({ range }: { range: StatsRange }) {
 				key: "last",
 				label: t("stats.tools.col.last"),
 				align: "right",
-				render: row =>
-					row.lastUsed > 0
-						? new Date(row.lastUsed).toLocaleString(uiLocale(), {
-								month: "short",
-								day: "numeric",
-								hour: "2-digit",
-								minute: "2-digit",
-							})
-						: t("stats.tools.never"),
+				render: row => (row.lastUsed > 0 ? statTime(row.lastUsed) : t("stats.tools.never")),
 			},
 		],
 		[t],
@@ -75,22 +74,16 @@ export function ToolsRoute({ range }: { range: StatsRange }) {
 
 	const byTool = useMemo(() => [...(stats?.byTool ?? [])].sort((a, b) => b.calls - a.calls), [stats]);
 	// biome-ignore lint/correctness/useExhaustiveDependencies: themeKey repaints the series colors on a theme switch.
-	const barChart = useMemo(() => {
-		const colors = chartColors();
-		const top = byTool.slice(0, 12);
-		return {
-			labels: top.map(row => row.tool),
-			datasets: [
-				{
-					label: t("stats.tools.col.calls"),
-					data: top.map(row => row.calls),
-					backgroundColor: top.map((_, index) => withAlpha(colors[index % colors.length], 0.6)),
-					borderColor: top.map((_, index) => colors[index % colors.length]),
-					borderWidth: 1,
-				},
-			],
-		};
-	}, [byTool, t, themeKey]);
+	const barChart = useMemo(
+		() =>
+			rankedBars(
+				t("stats.tools.col.calls"),
+				byTool.slice(0, 12),
+				row => row.tool,
+				row => row.calls,
+			),
+		[byTool, t, themeKey],
+	);
 
 	// biome-ignore lint/correctness/useExhaustiveDependencies: themeKey re-reads the axis tokens on a theme switch.
 	const barOptions = useMemo(() => {
@@ -111,23 +104,11 @@ export function ToolsRoute({ range }: { range: StatsRange }) {
 	}, [themeKey]);
 
 	return (
-		<RouteFrame
-			hasData={data !== null}
-			empty={byTool.length === 0}
-			error={error}
-			serverDown={serverDown}
-			loading={isLoading}
-			onRetry={refetch}
-		>
-			<SectionLabel className="mt-8 mb-3 first:mt-0" size="title">
-				{t("stats.tools.callVolume")}
-			</SectionLabel>
-			<ChartBox height={Math.max(180, byTool.slice(0, 12).length * 26)}>
+		<RouteFrame empty={byTool.length === 0} query={query}>
+			<ChartBox height={Math.max(180, byTool.slice(0, 12).length * 26)} title={t("stats.tools.callVolume")}>
 				<Bar data={barChart} options={barOptions} />
 			</ChartBox>
-			<SectionLabel className="mt-8 mb-3 first:mt-0" size="title">
-				{t("stats.tools.allTools")}
-			</SectionLabel>
+			<StatsTitle>{t("stats.tools.allTools")}</StatsTitle>
 			<StatTable columns={columns} keyFor={row => row.tool} rows={byTool} />
 		</RouteFrame>
 	);
