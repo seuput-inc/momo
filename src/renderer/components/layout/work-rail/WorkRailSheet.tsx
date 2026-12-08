@@ -92,7 +92,7 @@ export default function WorkRailSheet({
 			    first link (the question) reads as a selection nobody made. Tab still enters at the first control. */}
 			<div className="flex min-h-0 flex-col" data-dialog-nofocus="">
 				{bot ? (
-					<BotInspectorHome bot={bot} sheet sheetHead={meters} sheetWork={board} />
+					<BotInspectorHome bot={bot} onQuestion={onClose} sheet sheetHead={meters} sheetWork={board} />
 				) : (
 					// One scroller for the three: the Work view keeps its whole height under the board's opened zones.
 					<div className="min-h-0 overflow-y-auto overscroll-contain" data-work-sheet-scroll="">
