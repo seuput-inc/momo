@@ -3134,7 +3134,14 @@ describe("a session's own wake-up", () => {
 		await expect(stopped.done).resolves.toEqual({ code: 130 });
 		await vi.waitFor(
 			() =>
-				expect(rig.commands.some(entry => entry.tabId === "main0001" && entry.command.type === "abort")).toBe(true),
+				expect(
+					rig.commands.some(
+						entry =>
+							entry.tabId === "main0001" &&
+							entry.command.type === "abort" &&
+							entry.command.origin?.schedule === "routine-stop",
+					),
+				).toBe(true),
 			{ timeout: 5_000 },
 		);
 	});
