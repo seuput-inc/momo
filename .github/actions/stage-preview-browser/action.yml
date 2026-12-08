@@ -1,35 +1,33 @@
 # Stage the pinned, vendor-signed Brave runtime Preview browses with (resources/preview-browser.json).
-# On macOS, downloading the DMG, attaching it with hdiutil, copying via ditto, and extracting brotli credits takes
-# ~60 s per job; caching the verified staging folder keyed by the pin and script cuts that to ~12-15 s while
-# `--check` still verifies codesign (--deep --strict, TeamIdentifier), the full vendor tree SHA-256, notices and
-# runtime.json on every hit. On Windows staging already takes ~10 s directly, so it runs uncached.
+# Caching the verified staging folder keyed by the pin and script cuts ~60 s on macOS and ~10 s on Windows while
+# `--check` still verifies the vendor signature (codesign --deep --strict + TeamIdentifier on macOS, Authenticode on
+# Windows), the full vendor tree SHA-256, notices and runtime.json on every hit.
 name: Stage Preview browser
 description: Restore or stage the pinned Brave runtime and verify its vendor signature and provenance.
 
 runs:
   using: composite
   steps:
-    - name: Restore cached Preview browser (macOS)
+    - name: Restore cached Preview browser
       id: preview-cache
-      if: runner.os == 'macOS'
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: resources/preview-browser
         key: preview-browser-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('resources/preview-browser.json', 'scripts/stage-preview-browser.ts') }}
 
     - name: Stage the Preview browser
-      if: runner.os != 'macOS' || steps.preview-cache.outputs.cache-hit != 'true'
+      if: steps.preview-cache.outputs.cache-hit != 'true'
       shell: bash
       run: bun scripts/stage-preview-browser.ts
 
-    - name: Save cached Preview browser (macOS)
-      if: runner.os == 'macOS' && steps.preview-cache.outputs.cache-hit != 'true'
+    - name: Save cached Preview browser
+      if: steps.preview-cache.outputs.cache-hit != 'true'
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: resources/preview-browser
         key: ${{ steps.preview-cache.outputs.cache-primary-key }}
 
-    - name: Verify cached Preview browser (macOS)
-      if: runner.os == 'macOS' && steps.preview-cache.outputs.cache-hit == 'true'
+    - name: Verify cached Preview browser
+      if: steps.preview-cache.outputs.cache-hit == 'true'
       shell: bash
       run: bun scripts/stage-preview-browser.ts --check
