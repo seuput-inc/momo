@@ -1245,17 +1245,26 @@ it("names an unindexed Home in the title bar and opens it directly from the Bots
 			),
 		);
 		expect(document.querySelector("h1")?.textContent).toBe("Home chat");
-		await click('[data-bots-page-row="maple"]');
-		for (const [group, text] of [
-			["botOffers", "Maple"],
-			["botRequests", "Maple"],
-		]) {
-			const button = [...document.querySelectorAll(`[data-bot-card="${group}"] button`)].find(b =>
-				b.textContent?.includes(text),
-			);
-			expect(button).toBeDefined();
-			await act(async () => (button as HTMLButtonElement).click());
-		}
+		const openFromEverySurface = async () => {
+			await click('[data-bots-page-row="maple"]');
+			for (const [group, text] of [
+				["botOffers", "Maple"],
+				["botRequests", "Maple"],
+			]) {
+				const button = [...document.querySelectorAll(`[data-bot-card="${group}"] button`)].find(b =>
+					b.textContent?.includes(text),
+				);
+				expect(button).toBeDefined();
+				await act(async () => (button as HTMLButtonElement).click());
+			}
+		};
+		// The Home already open in a tab is focused at once, with no open round trip (#160).
+		await openFromEverySurface();
+		expect(open).not.toHaveBeenCalled();
+		expect(useTabsStore.getState().activeTabId).toBe(botTab.id);
+		// With no tab holding it, each surface opens the Home directly by the bot's id.
+		await act(async () => useTabsStore.setState({ activeTabId: plainTab.id, tabs: [plainTab] }));
+		await openFromEverySurface();
 		expect(open).toHaveBeenCalledTimes(3);
 		expect(open).toHaveBeenCalledWith({ cwd: bot.folder, localBot: bot.id, botHome: { id: bot.id, rotate: false } });
 	} finally {
