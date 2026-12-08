@@ -18,13 +18,17 @@ all = { level = "deny", priority = -1 }
 [profile.dev]
 # Panic file:line locations come from `Location::caller()`, not DWARF; disabling debuginfo keeps dev/test
 # builds fast and avoids multi-GB target bloat and macOS linker pressure.
+# Cargo's default `codegen-units = 256` on dev splits 508k-line `momo-core` into 256 LLVM modules and pushes
+# 7 GiB macOS arm64 runners into 17-min swap thrashing; 16 matches release (where `momo-core` compiles in ~75s).
 debug = 0
+codegen-units = 16
 
 [profile.dev.package."*"]
 # Optimize third-party dependencies once (cached by Swatinem/rust-cache) while keeping workspace crates at
-# opt-level = 0: speeds up the 3,575 momo-core unit tests on macOS/Windows without slowing workspace compiles.
+# opt-level = 0: opt-level = 1 gives fast test execution while cutting cold dep compile time ~40% vs opt-level = 2
+# (which cost 3m29s on macOS and 5m18s on Windows in run 48089197518).
 # `profile.test` inherits from `profile.dev`, so clippy/dev/test share the same compiled dependency rlibs.
-opt-level = 2
+opt-level = 1
 
 [profile.release]
 # Cross-crate LTO (`fat` or `thin` with 16 CGUs) blows past the 7 GiB RAM of hosted macOS arm64 runners on the

@@ -71,7 +71,7 @@ function makeRun(overrides: Record<string, unknown> = {}) {
 }
 
 describe("release-ci-verify", () => {
-	it("expands actual job name templates in ci.yml and mac-checks.yml to all 17 required job names", () => {
+	it("expands actual job name templates in ci.yml and mac-checks.yml to all 24 required job names", () => {
 		const ci = parse(fs.readFileSync(path.join(ROOT, ".github/workflows/ci.yml"), "utf8")) as {
 			jobs: Record<
 				string,
@@ -83,7 +83,10 @@ describe("release-ci-verify", () => {
 			>;
 		};
 		const macChecks = parse(fs.readFileSync(path.join(ROOT, ".github/workflows/mac-checks.yml"), "utf8")) as {
-			jobs: Record<string, { name?: string; strategy?: { matrix?: { include?: Array<{ name: string }> } } }>;
+			jobs: Record<
+				string,
+				{ name?: string; strategy?: { matrix?: { shard?: number[]; include?: Array<{ name: string }> } } }
+			>;
 		};
 
 		const derived: string[] = [];
@@ -92,7 +95,7 @@ describe("release-ci-verify", () => {
 		expect(ci.jobs.static).toBeDefined();
 		derived.push(expandJobDisplayName(ci.jobs.static?.name, "static"));
 
-		// 2-6. check matrix (uses actual `name:` template from ci.yml)
+		// 2-7. check matrix (uses actual `name:` template from ci.yml: 4 node + 2 renderer shards)
 		const checkMatrix = ci.jobs.check?.strategy?.matrix?.include;
 		expect(Array.isArray(checkMatrix)).toBe(true);
 		expect(ci.jobs.check?.name).toBeDefined();
@@ -100,36 +103,49 @@ describe("release-ci-verify", () => {
 			derived.push(expandJobDisplayName(ci.jobs.check?.name, "check", { name: item.name }));
 		}
 
-		// 7-9. win-platform shards (uses actual `name:` template from ci.yml)
+		// 8-12. win-platform shards (uses actual `name:` template from ci.yml: 5 shards)
 		const shards = ci.jobs["win-platform"]?.strategy?.matrix?.shard ?? [];
-		expect(shards.length).toBeGreaterThan(0);
+		expect(shards).toEqual([1, 2, 3, 4, 5]);
 		expect(ci.jobs["win-platform"]?.name).toBeDefined();
 		for (const shard of shards) {
 			derived.push(expandJobDisplayName(ci.jobs["win-platform"]?.name, "win-platform", { shard }));
 		}
 
-		// 10-13. native linux + split windows legs (extracts actual matrix objects & expands `name:` template from ci.yml)
+		// 13-18. native split linux + windows legs (extracts actual matrix objects & expands `name:` template from ci.yml)
 		const nativeLegsExpr = String(ci.jobs.native?.strategy?.matrix?.include ?? "");
 		expect(ci.jobs.native?.name).toBeDefined();
 		const nativeNames = [...nativeLegsExpr.matchAll(/"name":"([^"]+)"/g)].map(match => match[1] ?? "");
-		expect(nativeNames.sort()).toEqual(["linux", "windows clippy", "windows integration", "windows unit"]);
+		expect(nativeNames.sort()).toEqual([
+			"linux clippy",
+			"linux integration",
+			"linux unit",
+			"windows clippy",
+			"windows integration",
+			"windows unit",
+		]);
 		for (const name of nativeNames) {
 			derived.push(expandJobDisplayName(ci.jobs.native?.name, "native", { name }));
 		}
 
-		// 14-17. mac caller job prefix + mac-checks.yml split native + mac-native job display names
+		// 19-24. mac caller job prefix + mac-checks.yml split native (4 legs) + sharded mac-native (2 shards)
 		expect(ci.jobs.mac?.uses).toBe("./.github/workflows/mac-checks.yml");
 		const macCallerName = expandJobDisplayName(ci.jobs.mac?.name, "mac");
 		const macNativeMatrix = macChecks.jobs.native?.strategy?.matrix?.include ?? [];
-		expect(macNativeMatrix.length).toBe(3);
+		expect(macNativeMatrix.length).toBe(4);
 		for (const item of macNativeMatrix) {
 			derived.push(
 				`${macCallerName} / ${expandJobDisplayName(macChecks.jobs.native?.name, "native", { name: item.name })}`,
 			);
 		}
-		derived.push(`${macCallerName} / ${expandJobDisplayName(macChecks.jobs["mac-native"]?.name, "mac-native")}`);
+		const macParityShards = macChecks.jobs["mac-native"]?.strategy?.matrix?.shard ?? [];
+		expect(macParityShards).toEqual([1, 2]);
+		for (const shard of macParityShards) {
+			derived.push(
+				`${macCallerName} / ${expandJobDisplayName(macChecks.jobs["mac-native"]?.name, "mac-native", { shard })}`,
+			);
+		}
 
-		expect(REQUIRED_CI_JOBS).toHaveLength(17);
+		expect(REQUIRED_CI_JOBS).toHaveLength(24);
 		expect([...REQUIRED_CI_JOBS].sort()).toEqual([...derived].sort());
 	});
 
