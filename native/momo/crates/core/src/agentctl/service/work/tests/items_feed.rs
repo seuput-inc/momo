@@ -1232,3 +1232,197 @@ async fn bot_home_reads_live_state_directly_from_live_core_lane_without_main_rpc
     // No main `command` RPC was even needed for the non-OMP local lane.
     assert!(!asked.lock().unwrap().iter().any(|(m, _)| m == "command"));
 }
+
+#[tokio::test]
+async fn bot_home_surfaces_live_background_jobs_and_watch_schedules_identically_locally_and_for_peers()
+ {
+    let root = Scratch::new();
+    let bot_dir = root.0.join("bot-bg");
+    std::fs::create_dir_all(&bot_dir).unwrap();
+    let bot_folder = bot_dir.to_string_lossy().into_owned();
+
+    let mut world = bot_world("demo");
+    // Bot home tab (index 1, tabId "bot1", session "/s/bot.jsonl") is IDLE (turn finished!)
+    // yet has a running background bash job (`git push origin dev`) and a completed job (ignored).
+    world["tabs"][1]["status"] = json!("ready");
+    world["tabs"][1]["busy"] = json!(false);
+    // Worker tab (index 3, tabId "work1", session "/s/work.jsonl") is also IDLE,
+    // yet has a running background task (`cargo build --release`).
+    world["tabs"][3]["status"] = json!("ready");
+    world["tabs"][3]["busy"] = json!(false);
+
+    let (host, _) = rig(
+        world,
+        Caps::default(),
+        main_of(move |method, args| match method {
+            "command" if args["command"]["type"] == "get_jobs" => {
+                let tab_id = args["tabId"].as_str().unwrap_or("");
+                if tab_id == "bot1" {
+                    Some(json!({
+                        "success": true,
+                        "data": {
+                            "rows": [
+                                {
+                                    "kind": "job",
+                                    "depth": 0,
+                                    "cancellable": true,
+                                    "job": {
+                                        "id": "bg-push",
+                                        "type": "bash",
+                                        "status": "running",
+                                        "label": "git push origin dev",
+                                        "startTime": 1_765_000_010_000_u64
+                                    }
+                                },
+                                {
+                                    "kind": "job",
+                                    "depth": 0,
+                                    "cancellable": true,
+                                    "job": {
+                                        "id": "bg-done",
+                                        "type": "bash",
+                                        "status": "completed",
+                                        "label": "npm test",
+                                        "startTime": 1_765_000_000_000_u64
+                                    }
+                                }
+                            ]
+                        }
+                    }))
+                } else if tab_id == "work1" {
+                    Some(json!({
+                        "success": true,
+                        "data": {
+                            "rows": [
+                                {
+                                    "kind": "job",
+                                    "depth": 0,
+                                    "cancellable": true,
+                                    "job": {
+                                        "id": "bg-task",
+                                        "type": "task",
+                                        "status": "running",
+                                        "label": "Verify release build",
+                                        "startTime": 1_765_000_020_000_u64
+                                    }
+                                }
+                            ]
+                        }
+                    }))
+                } else {
+                    Some(json!({"success": true, "data": {"rows": []}}))
+                }
+            }
+            "schedules.command" if args["request"]["action"] == "get" => Some(json!({
+                "paused": false,
+                "schedules": [
+                    {
+                        "id": "sched-poll",
+                        "createdAt": "2026-12-01T00:00:00Z",
+                        "name": "15분 CI 폴링",
+                        "prompt": "Check CI status",
+                        "cwd": bot_folder,
+                        "frequency": { "kind": "interval", "minutes": 15 },
+                        "enabled": true
+                    },
+                    {
+                        "id": "sched-gh-watch",
+                        "createdAt": "2026-12-08T05:00:00Z",
+                        "name": "GitHub Actions 감시",
+                        "prompt": "Watch release workflow",
+                        "cwd": bot_folder,
+                        "frequency": {
+                            "kind": "event",
+                            "event": {
+                                "source": "github",
+                                "repo": "seuput-inc/momo",
+                                "events": ["workflow_run"],
+                                "run": { "id": 12345 }
+                            },
+                            "by": "2026-12-08T08:00:00Z"
+                        },
+                        "enabled": true
+                    },
+                    {
+                        "id": "sched-idle-interval",
+                        "createdAt": "2026-12-01T00:00:00Z",
+                        "name": "Look around",
+                        "prompt": "Look",
+                        "cwd": bot_folder,
+                        "frequency": { "kind": "interval", "minutes": 240 },
+                        "enabled": true
+                    },
+                    {
+                        "id": "sched-slack-connector",
+                        "createdAt": "2026-12-01T00:00:00Z",
+                        "name": "Slack mentions",
+                        "prompt": "Reply",
+                        "cwd": bot_folder,
+                        "frequency": {
+                            "kind": "event",
+                            "event": { "source": "slack", "account": "acc1", "from": [] }
+                        },
+                        "enabled": true
+                    }
+                ],
+                "runs": [
+                    {
+                        "id": "run-poll-1",
+                        "scheduleId": "sched-poll",
+                        "trigger": "schedule",
+                        "startedAt": "2026-12-08T05:10:00Z",
+                        "status": "running"
+                    }
+                ],
+                "nextRuns": {}
+            })),
+            _ => None,
+        }),
+    );
+
+    own_rows(&host, &root, "Background task visibility");
+    host.bots().change("b", |bot| {
+        bot.folder = bot_dir.to_string_lossy().into_owned();
+        bot.home = Some("/s/bot.jsonl".into());
+        bot.workers.push(crate::agentctl::journal::bots::BotWorker {
+            session: "/s/work.jsonl".into(),
+            device: None,
+            origin: Some(crate::agentctl::journal::bots::WorkerOrigin::Opened),
+            opened_by_session: Some("/s/bot.jsonl".into()),
+            title: "Release worker".into(),
+            cwd: "/w".into(),
+            branch: Some("momo/agent/release".into()),
+            since: "2026-12-08T05:00:00Z".into(),
+        });
+    });
+
+    let query = json!({"protocol": 2, "action": "botHome", "bot": "b"});
+    let mut local_query = query.clone();
+    local_query["device"] = Value::Null;
+    let local = host.items_query(local_query).await.unwrap();
+    let peer = host.items_answer_from(&query).await.unwrap();
+    assert_eq!(local, peer);
+
+    let bg = local["backgroundTasks"].as_array().unwrap();
+    assert_eq!(bg.len(), 4);
+    // Ordered: terminal -> task -> schedule (oldest first within each kind)
+    assert_eq!(bg[0]["id"], "job:bot1:bg-push");
+    assert_eq!(bg[0]["title"], "git push origin dev");
+    assert_eq!(bg[0]["kind"], "terminal");
+    assert_eq!(bg[0]["startedAtMs"], 1_765_000_010_000_u64);
+
+    assert_eq!(bg[1]["id"], "job:work1:bg-task");
+    assert_eq!(bg[1]["title"], "Verify release build");
+    assert_eq!(bg[1]["kind"], "task");
+    assert_eq!(bg[1]["startedAtMs"], 1_765_000_020_000_u64);
+
+    assert_eq!(bg[2]["id"], "schedule:sched-gh-watch");
+    assert_eq!(bg[2]["title"], "GitHub Actions 감시");
+    assert_eq!(bg[2]["kind"], "schedule");
+    assert!(bg[2]["startedAtMs"].as_u64().is_some());
+
+    assert_eq!(bg[3]["id"], "schedule:sched-poll");
+    assert_eq!(bg[3]["title"], "15분 CI 폴링");
+    assert_eq!(bg[3]["kind"], "schedule");
+    assert!(bg[3]["startedAtMs"].as_u64().is_some());
+}
