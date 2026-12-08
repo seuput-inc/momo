@@ -1,8 +1,9 @@
 //! The Node host (`out/main/index.js` under the pinned Node), all of what the shell does for it in one place (H final,
 //! docs/rust-node-removal.md §3): its launch inputs, the host socket and its token, main's core-owner socket
-//! (`core_owner`, `facts.coreOwner`), the spawn, the watch, the stop and the loss. The rest of the shell reaches Node
-//! only through this module, `host` (the wire) and the handlers `main.rs` passes in, so the last H-final unit deletes
-//! this module and its calls rather than lines spread through startup and exit.
+//! (`core_owner`, `facts.coreOwner`), Node's request and event handlers (`wire`), the spawn, the watch, the stop, the
+//! loss and the signal's `app.quitAsked`. The cores themselves are `crate::cores`, apart from Node. The rest of the
+//! shell reaches Node only through this module and `host` events it sends, so the last H-final unit deletes this
+//! module and its calls rather than lines spread through startup and exit.
 //!
 //! The order is the one the shell had: the entry is checked before Tauri builds (a missing main bundle is a startup
 //! error, not a window), the host and core-owner sockets are bound before `setup` (so their names never change after
@@ -16,6 +17,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 mod core_owner;
+mod wire;
 // The Node child: its stdin pipe, its exit watch and its stop. Kept at its path for formal/shell-exit-receipt.
 #[path = "../../shell/src/node.rs"]
 mod process;
@@ -79,14 +81,9 @@ impl Launch {
         })
     }
 
-    /// Serves the host socket with `facts` (plus `coreOwner`) and `handlers`, then starts Node with `args` and watches
-    /// it: its end is `gone("exited")`, its connection's end `gone("closed")` (`handlers.closed`).
-    pub(crate) fn start(
-        self,
-        args: &[String],
-        mut facts: Value,
-        handlers: host::Handlers,
-    ) -> std::io::Result<()> {
+    /// Serves the host socket with `facts` (plus `coreOwner`) and Node's handlers (`wire`), then starts Node with `args`
+    /// and watches it: its end is `gone("exited")`, its connection's end `gone("closed")`.
+    pub(crate) fn start(self, args: &[String], mut facts: Value) -> std::io::Result<()> {
         let Self {
             program,
             entry,
@@ -96,7 +93,16 @@ impl Launch {
             core_owner,
         } = self;
         facts["coreOwner"] = Value::String(core_owner);
-        host::serve(listener, token.clone(), facts, handlers);
+        host::serve(
+            listener,
+            token.clone(),
+            facts,
+            host::Handlers {
+                request: wire::request,
+                event: wire::event,
+                closed: || gone("closed", None),
+            },
+        );
         process::spawn(&program, &entry, args, &socket, &token)?;
         process::watch(|code| gone("exited", code));
         Ok(())
@@ -109,10 +115,14 @@ pub(crate) fn stop(grace: Duration) {
     process::stop(grace);
 }
 
-/// Ends every core main started and waits until they and what they run are gone (the quit's last step, or a forced
-/// end). Main's core-owner connection ending does the same.
-pub(crate) fn end_cores() {
-    core_owner::end_all();
+/// Tells Node a termination signal asked for the quit (`app.quitAsked`, approved, `signal` as its asker), so it logs
+/// the asker before the quit chain runs.
+#[cfg(unix)]
+pub(crate) fn signal_quit_asked(signal: &'static str) {
+    host::event(
+        "app.quitAsked",
+        json!({"asker": "signal", "ask": {"detail": signal}, "approved": true}),
+    );
 }
 
 /// Node is gone: `via` says how the shell learned it (`exited`: its process ended, `closed`: its connection did). The
