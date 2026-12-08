@@ -1,4 +1,4 @@
-use crate::host::Call;
+use crate::node_host::Call;
 
 #[path = "../../shell/src/clipboard.rs"]
 pub mod clipboard;

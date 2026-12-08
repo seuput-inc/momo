@@ -2,9 +2,13 @@
 //! docs/rust-node-removal.md §3): its launch inputs, the host socket and its token, main's core-owner socket
 //! (`core_owner`, `facts.coreOwner`), Node's request and event handlers (`wire`), the spawn, the watch, the stop, the
 //! loss and the signal's `app.quitAsked`. The cores themselves are `crate::cores`, apart from Node. The rest of the
-//! shell reaches Node only through this module: every event the native services send Node (`wc.event`, `win.state`,
-//! `ipc.send`, …) leaves through `emit`/`emit_bin`, the one exit to `host::event`, so the last H-final unit deletes
-//! this module and its calls rather than lines spread through startup, the services and exit.
+//! shell reaches Node only through this module, never `crate::host` itself: every event the native services send Node
+//! (`wc.event`, `win.state`, `ipc.send`, …) leaves through `emit`/`emit_bin`, and every request to Node (`request`,
+//! `request_blocking`, `cancel_request`) and every cancel Node sends (`on_cancel`, `forget_cancel`) goes through the
+//! entries below, with `Call` the one request type. `emit`/`emit_bin` write to an `EventSink`, `EventSink::HOST`
+//! (`host::event`/`host::event_bin`) unless `set_event_sink` installed another before the first event, so the last
+//! H-final unit swaps that one sink for the native one and deletes this module's Node side rather than lines spread
+//! through startup, the services and exit.
 //!
 //! The order is the one the shell had: the entry is checked before Tauri builds (a missing main bundle is a startup
 //! error, not a window), the host and core-owner sockets are bound before `setup` (so their names never change after
@@ -13,7 +17,9 @@
 use crate::{host, lifecycle, log};
 use serde_json::{Value, json};
 use shell_core::conn;
+use shell_core::wire::WireError;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
@@ -22,6 +28,9 @@ mod wire;
 // The Node child: its stdin pipe, its exit watch and its stop. Kept at its path for formal/shell-exit-receipt.
 #[path = "../../shell/src/node.rs"]
 mod process;
+
+/// A request from Node, answered exactly once (`host::Call`).
+pub(crate) use crate::host::Call;
 
 /// What the shell needs to start Node, read and bound before Tauri builds. `start` consumes it.
 pub(crate) struct Launch {
@@ -110,14 +119,91 @@ impl Launch {
     }
 }
 
-/// Sends Node an event (no answer): the shell's one exit to `host::event`. Dropped before Node connected.
-pub(crate) fn emit(name: &str, data: Value) {
-    host::event(name, data);
+/// Where `emit`/`emit_bin` write: Node's host socket (`HOST`) until the native one replaces it. Plain function
+/// pointers, so an event costs what the direct `host::event` call did and keeps its order (one thread's events reach
+/// the sink in the order they were emitted; the sink keeps that order on the wire).
+#[derive(Clone, Copy)]
+pub(crate) struct EventSink {
+    /// What the sink is, for the log line and tests (`host` for Node's).
+    pub(crate) name: &'static str,
+    pub(crate) event: fn(&str, Value),
+    pub(crate) event_bin: fn(&str, Value, &[u8]),
 }
 
-/// `emit` with a binary payload after the JSON (`host::event_bin`, e.g. `net.chunk`).
+impl EventSink {
+    /// Node's host socket: `host::event`/`host::event_bin`, which drop the event before Node connected.
+    pub(crate) const HOST: Self = Self {
+        name: "host",
+        event: host::event,
+        event_bin: host::event_bin,
+    };
+}
+
+static EVENT_SINK: OnceLock<EventSink> = OnceLock::new();
+
+/// Installs the sink every later `emit`/`emit_bin` writes to. Once only, and only before the first event (which fixes
+/// `EventSink::HOST`): otherwise it is handed back unchanged.
+#[allow(dead_code)] // The native sink's seam: the last H-final unit is its first caller.
+pub(crate) fn set_event_sink(sink: EventSink) -> Result<(), EventSink> {
+    EVENT_SINK.set(sink)?;
+    log::log("node_host.eventSink", json!({"sink": sink.name}));
+    Ok(())
+}
+
+/// The installed sink, `EventSink::HOST` when none was.
+fn event_sink() -> &'static EventSink {
+    sink_in(&EVENT_SINK)
+}
+
+fn sink_in(cell: &OnceLock<EventSink>) -> &EventSink {
+    cell.get_or_init(|| EventSink::HOST)
+}
+
+/// Sends Node an event (no answer): the shell's one event exit, through the installed `EventSink`. Node's host sink
+/// drops it before Node connected.
+pub(crate) fn emit(name: &str, data: Value) {
+    (event_sink().event)(name, data);
+}
+
+/// `emit` with a binary payload after the JSON (e.g. `net.chunk`).
 pub(crate) fn emit_bin(name: &str, data: Value, bin: &[u8]) {
-    host::event_bin(name, data, bin);
+    (event_sink().event_bin)(name, data, bin);
+}
+
+/// A request to Node (`host::request`); `callback` runs once with its answer, at once with `gone` before Node
+/// connected (id 0 then). Returns the id `cancel_request` takes.
+pub(crate) fn request(
+    method: &str,
+    params: Value,
+    bin: Option<&[u8]>,
+    callback: impl FnOnce(Result<Value, WireError>, Option<Vec<u8>>) + Send + 'static,
+) -> u64 {
+    host::request(method, params, bin, callback)
+}
+
+/// Stops waiting for request `id` and tells Node to cancel it (`host::cancel_request`).
+pub(crate) fn cancel_request(id: u64) {
+    host::cancel_request(id);
+}
+
+/// A request to Node answered on this thread within `timeout`, else `Err(timeout)` and cancelled
+/// (`host::request_blocking`). Never from the host reader thread.
+pub(crate) fn request_blocking(
+    method: &str,
+    params: Value,
+    timeout: Duration,
+) -> Result<Value, WireError> {
+    host::request_blocking(method, params, timeout)
+}
+
+/// Runs `f` when Node cancels its request `id` (`host::on_cancel`).
+pub(crate) fn on_cancel(id: u64, f: impl FnOnce() + Send + 'static) {
+    host::on_cancel(id, f);
+}
+
+/// Drops the cancel handler of Node's request `id` once it is answered (`host::forget_cancel`).
+pub(crate) fn forget_cancel(id: u64) {
+    host::forget_cancel(id);
 }
 
 /// Ends Node: waits `grace` for an accepted exit (stdin kept open while the exit receipt is pending), else closes its
@@ -164,6 +250,65 @@ fn failure_code(code: Option<i32>) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::RefCell;
+
+    /// One event a sink got: its name, JSON and binary payload.
+    type Seen = (String, Value, Option<Vec<u8>>);
+
+    thread_local! {
+        static SEEN: RefCell<Vec<Seen>> = const { RefCell::new(Vec::new()) };
+    }
+
+    fn record(name: &str, data: Value) {
+        SEEN.with(|s| s.borrow_mut().push((name.into(), data, None)));
+    }
+
+    fn record_bin(name: &str, data: Value, bin: &[u8]) {
+        SEEN.with(|s| s.borrow_mut().push((name.into(), data, Some(bin.to_vec()))));
+    }
+
+    const RECORDER: EventSink = EventSink {
+        name: "recorder",
+        event: record,
+        event_bin: record_bin,
+    };
+
+    #[test]
+    fn without_an_installed_sink_events_go_to_nodes_host() {
+        let cell = OnceLock::new();
+        assert_eq!(sink_in(&cell).name, "host");
+        // The first event fixed the sink: a later one is refused and handed back.
+        assert_eq!(cell.set(RECORDER).unwrap_err().name, "recorder");
+        assert_eq!(sink_in(&cell).name, "host");
+    }
+
+    #[test]
+    fn an_installed_sink_gets_every_event_unchanged_and_in_order() {
+        let cell = OnceLock::new();
+        assert!(cell.set(RECORDER).is_ok());
+        let sink = sink_in(&cell);
+        assert_eq!(sink.name, "recorder");
+        (sink.event)("wc.event", json!({"wcId": 3, "name": "focus", "args": []}));
+        (sink.event_bin)("net.chunk", json!({"reqId": "r1"}), &[0, 255, 7]);
+        (sink.event)("win.state", json!({"winId": 1}));
+        let seen = SEEN.with(|s| s.take());
+        assert_eq!(
+            seen,
+            vec![
+                (
+                    "wc.event".to_string(),
+                    json!({"wcId": 3, "name": "focus", "args": []}),
+                    None
+                ),
+                (
+                    "net.chunk".to_string(),
+                    json!({"reqId": "r1"}),
+                    Some(vec![0, 255, 7])
+                ),
+                ("win.state".to_string(), json!({"winId": 1}), None),
+            ]
+        );
+    }
 
     #[test]
     fn an_unasked_end_of_node_is_a_failure() {

@@ -4,7 +4,7 @@ mod log_tail;
 mod reader;
 mod recent;
 
-use crate::host::Call;
+use crate::node_host::Call;
 use reader::Selection;
 use serde_json::Value;
 use std::path::Path;

@@ -8,7 +8,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 
-use crate::host;
+use crate::node_host;
 
 #[path = "protocol_credit.rs"]
 mod credit;
@@ -109,7 +109,7 @@ struct PendingRequest(u64);
 impl Drop for PendingRequest {
     fn drop(&mut self) {
         if self.0 != 0 {
-            host::cancel_request(self.0);
+            node_host::cancel_request(self.0);
         }
     }
 }
@@ -272,7 +272,7 @@ pub async fn open(request: Request) -> Result<Response, String> {
         "url":request.url,"method":request.method,"headers":request.headers,"hasBody":has_body,
         "window":{"bytes":credit::WINDOW_BYTES,"chunks":credit::WINDOW_CHUNKS,"chunkBytes":credit::CHUNK_BYTES}});
     let (tx, rx) = oneshot::channel();
-    let request_id = host::request(
+    let request_id = node_host::request(
         "protocol.request",
         params,
         has_body.then_some(request.body.as_slice()),

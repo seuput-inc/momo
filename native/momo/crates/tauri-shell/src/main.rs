@@ -675,7 +675,7 @@ fn node_prevents_navigation(wc: u64, url: &tauri::Url) -> bool {
     } else {
         url.to_string()
     };
-    let answer = host::request_blocking(
+    let answer = node_host::request_blocking(
         "wc.navigate",
         json!({"wcId":wc,"kind":"will-navigate","url":shown,"isMainFrame":true,"isSameDocument":false,"isRedirect":false}),
         Duration::from_secs(2),
@@ -1286,7 +1286,7 @@ fn load_app(wc: u64, window: &WebviewWindow, url: &str) -> Result<(), WireError>
         )
         .map_err(failed)
 }
-fn wc_op(call: host::Call) {
+fn wc_op(call: node_host::Call) {
     let Some(call) = defer_app_load(call) else {
         return;
     };
@@ -1355,7 +1355,7 @@ fn wc_apply(params: &Value) -> Result<Option<Later>, WireError> {
     }
     Ok(None)
 }
-fn dispatch_ui(call: host::Call) {
+fn dispatch_ui(call: node_host::Call) {
     let Some(call) = network::dispatch(call) else {
         return;
     };
@@ -1852,7 +1852,7 @@ async fn omp_ipc(
             let started = std::time::Instant::now();
             let answer = tauri::async_runtime::spawn_blocking(move || {
                 let mut answer =
-                    host::request_blocking("ipc.invoke", params, Duration::from_secs(180));
+                    node_host::request_blocking("ipc.invoke", params, Duration::from_secs(180));
                 core_pages::fence(&mut answer);
                 answer
             })
@@ -2262,7 +2262,7 @@ fn run() -> Result<i32, Box<dyn std::error::Error>> {
     Ok(code)
 }
 
-fn defer_app_load(call: host::Call) -> Option<host::Call> {
+fn defer_app_load(call: node_host::Call) -> Option<node_host::Call> {
     if call.params["op"].as_str() != Some("loadURL") {
         return Some(call);
     }
@@ -2300,7 +2300,7 @@ fn defer_app_load(call: host::Call) -> Option<host::Call> {
     };
     let id = call.id();
     let (cancel, mut cancelled) = tokio::sync::oneshot::channel();
-    host::on_cancel(id, move || {
+    node_host::on_cancel(id, move || {
         let _ = cancel.send(());
     });
     tauri::async_runtime::spawn(async move {
@@ -2311,21 +2311,21 @@ fn defer_app_load(call: host::Call) -> Option<host::Call> {
             }
             tokio::select! {
                 _=&mut cancelled=>{
-                    host::forget_cancel(id);call.err("cancelled","app navigation cancelled before native attachment");return;
+                    node_host::forget_cancel(id);call.err("cancelled","app navigation cancelled before native attachment");return;
                 }
                 changed=ready.changed()=>{
-                    if changed.is_err(){host::forget_cancel(id);call.err("gone","app initialization ended");return;}
+                    if changed.is_err(){node_host::forget_cancel(id);call.err("gone","app initialization ended");return;}
                 }
             }
         };
         if let Err(error) = result {
-            host::forget_cancel(id);
+            node_host::forget_cancel(id);
             call.err("preload", error);
             return;
         }
         if let Err(error) = runtime().app.run_on_main_thread(move || {
             let cancelled = cancelled.try_recv().is_ok();
-            host::forget_cancel(id);
+            node_host::forget_cancel(id);
             if cancelled {
                 call.err("cancelled", "app navigation cancelled before admission");
                 return;
@@ -2341,7 +2341,7 @@ fn defer_app_load(call: host::Call) -> Option<host::Call> {
             }
             wc_op(call);
         }) {
-            host::forget_cancel(id);
+            node_host::forget_cancel(id);
             log::log(
                 "app.attach.dispatch_failed",
                 json!({"error":error.to_string()}),
@@ -2359,7 +2359,7 @@ fn detach_app_window(window: &WebviewWindow) -> Result<(), WireError> {
     sessions::detach_app(&webview).map_err(failed)
 }
 
-fn destroy_app(wc: u64, call: Option<host::Call>) {
+fn destroy_app(wc: u64, call: Option<node_host::Call>) {
     let selected = (|| {
         let mut registry = runtime().registry.lock().expect("registry");
         let page = registry

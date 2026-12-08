@@ -2,7 +2,7 @@
 //! (`app.quitHook`); this decides which step runs next, sends each committing step once and drops answers that
 //! are no longer current. No lock is held while a step is sent or answered.
 
-use crate::{host, log};
+use crate::{log, node_host};
 use serde_json::{Value, json};
 use shell_core::wire::WireError;
 use std::sync::Mutex;
@@ -290,7 +290,7 @@ fn send(chain: &'static Mutex<Chain>, hook: Option<Hook>) {
     if hook.step == Step::Teardown {
         crate::tray::remove();
     }
-    host::request("app.quitHook", hook.params(), None, move |result, _| {
+    node_host::request("app.quitHook", hook.params(), None, move |result, _| {
         let next = chain.lock().expect("quit chain").answer(ticket, result);
         send(chain, next);
     });
