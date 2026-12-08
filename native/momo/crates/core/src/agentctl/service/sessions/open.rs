@@ -238,6 +238,20 @@ impl AgentControl {
         })
     }
 
+    /// Whether `caller` is still bot `id`'s own chat on this computer: the bot still owns the caller's folder, and
+    /// the caller's tab is still open there on the session it asked from. Checked under `bot_moves`.
+    fn bot_caller_holds(&self, caller: &ControlTab, id: &str) -> bool {
+        self.bots()
+            .of_folder(&caller.cwd)
+            .is_some_and(|bot| bot.id == id)
+            && self.host.state().tabs.iter().any(|tab| {
+                tab.tab_id == caller.tab_id
+                    && tab.device.is_none()
+                    && tab.session_path == caller.session_path
+                    && tab.cwd == caller.cwd
+            })
+    }
+
     /// What `opened` (the caller's set of tabs it opened) gains: a tab, or a reservation for one still starting.
     fn opened_add(&self, caller_tab_id: &str, id: &str) {
         let mut mem = self.mem();
@@ -554,19 +568,9 @@ impl AgentControl {
                 return fail("This worker host has not confirmed item fencing support.");
             }
         }
-        let assignment = if let Some(id) = &owner {
+        let mut assignment = if let Some(id) = &owner {
             let guard = self.bot_moves.write().await;
-            if self
-                .bots()
-                .of_folder(&caller.cwd)
-                .is_none_or(|bot| &bot.id != id)
-                || !self.host.state().tabs.iter().any(|tab| {
-                    tab.tab_id == caller.tab_id
-                        && tab.device.is_none()
-                        && tab.session_path == caller.session_path
-                        && tab.cwd == caller.cwd
-                })
-            {
+            if !self.bot_caller_holds(caller, id) {
                 self.opened_delete(&caller.tab_id, reservation);
                 return fail("The bot chat that asked to open this worker changed or was deleted.");
             }
@@ -613,7 +617,14 @@ impl AgentControl {
             if let Some(item) = retiring
                 && let Some(stop) = self.stop_revoked_worker(&item)
             {
+                // The retired worker's stop can take a while: other bots' Homes do not wait behind it.
+                drop(assignment.take());
                 stop.wait().await;
+                let guard = self.bot_moves.write().await;
+                if !self.item_assigner(caller, bot) {
+                    return fail("The assigning bot chat changed.");
+                }
+                assignment = Some(guard);
             }
             let reserved = {
                 let mut store = self.items();
@@ -780,13 +791,10 @@ impl AgentControl {
         } else {
             None
         };
-        // A paired spawn waits on the network. Recheck the assigning chat under the bot lock after it returns.
-        let assignment = if paired_item {
-            drop(assignment);
-            None
-        } else {
-            assignment
-        };
+        // A spawn waits on a window, a worktree or the network, for minutes at worst: it runs without the bot lock,
+        // so every other bot's Home (`open_home_chat`) and paired `homeChat` keeps answering. The assigning chat is
+        // checked again under the lock once it returns.
+        drop(assignment);
         let spawned = self
             .host
             .spawn(
@@ -869,63 +877,79 @@ impl AgentControl {
                 "The worker host did not confirm the reserved open; no first message was sent.",
             );
         }
-        let assignment = if paired_item {
-            let guard = self.bot_moves.write().await;
-            if !owner
-                .as_deref()
-                .is_some_and(|bot| self.item_assigner(caller, bot))
-            {
-                return fail("The assigning bot chat changed during the paired open.");
-            }
-            Some(guard)
-        } else {
-            assignment
-        };
         let worktree = spawned.worktree.clone();
+        // The spawn ran without the bot lock: the bot may have been moved or deleted, or its chat closed, meanwhile.
+        // An item's open keeps its own answer; any other worker no longer owned goes the way a failed set-up does.
         let bot_spawn = match owner.as_deref() {
-            Some(id) => Some((
-                id,
-                self.record_bot_spawn(
-                    id,
-                    caller,
-                    &tab_id,
-                    target
-                        .as_ref()
-                        .and_then(Option::as_ref)
-                        .map(|host| host.id.as_str()),
-                    worktree
-                        .as_ref()
-                        .map(|tree| tree.path.as_str())
-                        .or(args.folder.as_deref())
-                        .unwrap_or(&caller.cwd),
-                )?,
-            )),
-            None => None,
+            Some(id) => {
+                let assignment = self.bot_moves.write().await;
+                let owned = if opening_item.is_some() {
+                    if !self.item_assigner(caller, id) {
+                        return fail(if paired_item {
+                            "The assigning bot chat changed during the paired open."
+                        } else {
+                            "The assigning bot chat changed during the open."
+                        });
+                    }
+                    true
+                } else {
+                    self.bot_caller_holds(caller, id)
+                };
+                let recorded = if owned {
+                    Some((
+                        id,
+                        self.record_bot_spawn(
+                            id,
+                            caller,
+                            &tab_id,
+                            target
+                                .as_ref()
+                                .and_then(Option::as_ref)
+                                .map(|host| host.id.as_str()),
+                            worktree
+                                .as_ref()
+                                .map(|tree| tree.path.as_str())
+                                .or(args.folder.as_deref())
+                                .unwrap_or(&caller.cwd),
+                        )?,
+                    ))
+                } else {
+                    None
+                };
+                drop(assignment);
+                recorded.map(Some).ok_or(())
+            }
+            None => Ok(None),
         };
-        drop(assignment);
-        // A session joined where it is open stays whoever's it was: never "opened by you".
-        if joined.is_none() {
-            self.opened_add(&caller.tab_id, &tab_id);
-        }
-        if let Some(key) = crate::agentctl::service::call_key()
-            && let Some(mut journal) = self.calls()
-            && let Err(error) = journal.note(&key, &tab_id)
-        {
-            eprintln!("[call-journal] opened tab not noted: {error}");
-        }
-        let set_up = self
-            .set_up(
-                caller,
-                args,
-                &tab_id,
-                &spawned.worktree,
-                spawned.prepared.as_deref(),
-                session_path.is_some(),
-                joined.as_deref(),
-                tag,
-                bot_spawn,
-            )
-            .await;
+        let set_up = match bot_spawn {
+            Ok(bot_spawn) => {
+                // A session joined where it is open stays whoever's it was: never "opened by you".
+                if joined.is_none() {
+                    self.opened_add(&caller.tab_id, &tab_id);
+                }
+                if let Some(key) = crate::agentctl::service::call_key()
+                    && let Some(mut journal) = self.calls()
+                    && let Err(error) = journal.note(&key, &tab_id)
+                {
+                    eprintln!("[call-journal] opened tab not noted: {error}");
+                }
+                self.set_up(
+                    caller,
+                    args,
+                    &tab_id,
+                    &spawned.worktree,
+                    spawned.prepared.as_deref(),
+                    session_path.is_some(),
+                    joined.as_deref(),
+                    tag,
+                    bot_spawn,
+                )
+                .await
+            }
+            Err(()) => Err(Fail::Tool(
+                "The bot chat that asked to open this worker changed or was deleted while it opened.".into(),
+            )),
+        };
         let error = match set_up {
             Ok(result) => return Ok(result),
             Err(error) => error,
