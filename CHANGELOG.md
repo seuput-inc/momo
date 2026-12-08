@@ -8,7 +8,7 @@
 - **워커 스마트 자동 분배**: 오케스트레이션 워커 풀이 모델별 한도 여유, 실행 중인 워커 수, 작업 성격을 함께 따져 워커를 나눠 배정하며, 한도 순환 모드에서 역할 풀 모델이 다시 차례대로 돌아갑니다.
 - **봇 홈 개선**: 실행 중인 백그라운드 터미널·감시 작업을 실시간으로 보여 주고, 중복된 `워커` 섹션을 `할일목록` 하나로 합쳤으며, 루틴이 없으면 숨기고 정체성(`SOUL.md`·`MEMORY`)을 한 줄로 줄였습니다. 도구 활동의 파일 경로도 짧게 표시합니다.
 - **원격 · 세션 안정성**: 원격 봇 세션이 열리지 않거나 `momo_session_open`이 3분간 멈추던 문제, Windows 원격 세션이 `갱신하는 중…`에서 멈추던 문제, 기기마다 사이드바 세션 목록이 다르거나 실행 중 세션이 빠지던 문제, 열지 않은 봇 워커 탭이 상단 탭바에 생기던 문제를 고쳤습니다. 이미 열린 봇 홈은 바로 포커스됩니다.
-- **기타**: 루틴 턴 안에서 `momo_schedule cancel`이 자기 턴을 중단하던 문제와 중복 중단 로그를 고쳤고, 원격 호스트 서비스의 탭 이벤트·읽기 응답을 Rust 코어로 옮겼으며, 릴리즈 파이프라인을 10분 이내로 줄였습니다.
+- **기타**: 워커가 `momo_report done` 없이 유휴 상태로 끝날 때 오프너 알림이 누락되던 문제(`#168`), 루틴 턴 안에서 `momo_schedule cancel`이 자기 턴을 중단하던 문제와 중복 중단 로그를 고쳤고, 원격 호스트 서비스의 탭 이벤트·읽기 응답을 Rust 코어로 옮겼으며, 릴리즈 파이프라인을 10분 이내로 줄였습니다.
 
 <!-- en -->
 
@@ -18,7 +18,7 @@ Non-OMP backends now get the context usage view, host tools and a bot's Look aro
 - **Smart worker distribution**: The orchestration worker pool weighs each model's quota headroom, its running workers and the task's nature when it assigns a worker, and role pool models take turns again in quota rotation.
 - **Bot home**: Live background terminals and watches show at the bottom, the duplicate `Workers` section is folded into one items list, empty Routines hide, Identity (`SOUL.md`, `MEMORY`) fits on one line, and tool activity shows shorter file paths.
 - **Remote and session reliability**: Remote bot sessions open again and `momo_session_open` no longer blocks for three minutes; a Windows remote session no longer stays on `Updating…`; the sidebar shows the same sessions on every device and never drops a running one; bot worker tabs nobody opened stay off the top strip; an open bot Home is focused at once.
-- **Also**: `momo_schedule cancel` inside a routine turn no longer aborts that turn and logs one stop, the remote host's tab events and read answers moved into the Rust core, and the release pipeline runs in under ten minutes.
+- **Also**: Every silent idle turn end of a worker without `momo_report done` now notifies its opener (`#168`); `momo_schedule cancel` inside a routine turn no longer aborts that turn and logs one stop, the remote host's tab events and read answers moved into the Rust core, and the release pipeline runs in under ten minutes.
 
 ## [0.12.0] - 2026-12-08
 
