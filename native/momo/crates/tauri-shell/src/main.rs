@@ -77,58 +77,6 @@ use native_services::{power, screen, system};
 // These are the existing engine-independent Node wire, child lifetime and log authorities.
 #[path = "../../shell/src/host.rs"]
 pub mod host;
-// The owner of the momo-core processes main asks for (the same file `momo-core --own` runs; its stdio server
-// is that binary's only).
-#[allow(dead_code)]
-#[path = "../../core/src/owner.rs"]
-mod owner;
-
-/// Main's connection to the core owner, while one is open: where the owner's events go.
-static CORE_OWNER_FRAMES: std::sync::Mutex<Option<owner::Frames>> = std::sync::Mutex::new(None);
-
-/// Spawns the cores main asks for, holds their stdio and reports their end to main (`core.*` events). Each core's page
-/// pushes go into the windows' outboxes (`core_pages`), in its stdout's order.
-fn core_owner() -> &'static std::sync::Arc<owner::Owner> {
-    static OWNER: std::sync::LazyLock<std::sync::Arc<owner::Owner>> =
-        std::sync::LazyLock::new(|| {
-            owner::Owner::with_pages(
-                std::sync::Arc::new(|event: &str, data: Value| {
-                    if matches!(event, "core.started" | "core.startFailed" | "core.ended") {
-                        log::log(event, data.clone());
-                    }
-                    if matches!(event, "core.started" | "core.startFailed") {
-                        return;
-                    }
-                    if event == "core.ended"
-                        && let Some(generation) = data["generation"].as_u64()
-                    {
-                        core_ipc::ended(generation);
-                    }
-                    let frames = CORE_OWNER_FRAMES
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    if let Some(frames) = frames.as_ref() {
-                        let _ = frames.send(Some(owner::event(event, data)));
-                    }
-                }),
-                Some(std::sync::Arc::new(|page: owner::PageEvent| match page {
-                    owner::PageEvent::Push(push) => core_pages::push(
-                        push.generation,
-                        push.win,
-                        &push.ch,
-                        push.pushed,
-                        &push.data,
-                    ),
-                    owner::PageEvent::Ended { generation } => {
-                        core_ipc::ended(generation);
-                        core_pages::ended(generation);
-                    }
-                })),
-            )
-        });
-    &OWNER
-}
-
 /// On Windows, start OS page-in and Defender on-access scanning of the freshly unpacked `momo-core.exe` in
 /// parallel with Tauri and Node boot, before main's first `core.start` arrives.
 #[cfg(windows)]
@@ -147,90 +95,6 @@ fn warm_core_binary(resources: &Path, packaged: bool) {
     });
 }
 
-/// Serves main's core-owner connection (PROTOCOL.md › 12a): its first line is the host token, then owner requests, one
-/// JSON object per line. Main sends them from a worker thread, which a main thread blocked in a hub wait cannot hold
-/// back. Intercepts `core.start` to hand each core's `MOMO_CLIENTS` endpoint to `core_ipc` without modifying
-/// `owner.rs`. The connection's end (main exited) ends every core.
-fn serve_core_owner_lines(input: impl std::io::BufRead, frames: &owner::Frames) {
-    let owner = core_owner();
-    for line in input.lines() {
-        let Ok(line) = line else { break };
-        let Ok(request) = serde_json::from_str::<Value>(line.trim_end()) else {
-            eprintln!("momo core owner: skipped a line that is not a request");
-            continue;
-        };
-        let id = request["id"].clone();
-        let method = request["method"].as_str().unwrap_or_default();
-        let params = &request["params"];
-        let start_info = if method == "core.start" {
-            let generation = params["generation"].as_u64();
-            let address = params["env"]["MOMO_CLIENTS"].as_str().map(str::to_owned);
-            let token = params["env"]["MOMO_CLIENTS_TOKEN"]
-                .as_str()
-                .map(str::to_owned);
-            if let Some(generation) = generation {
-                core_ipc::starting(generation);
-            }
-            generation.map(|g| (g, address, token))
-        } else {
-            None
-        };
-        let answer = frames.clone();
-        let reply: owner::Reply = Box::new(move |result| {
-            let ok = result.is_ok();
-            let _ = answer.send(Some(match result {
-                Ok(value) => json!({"id": id, "ok": true, "result": value}),
-                Err((code, message)) => {
-                    json!({"id": id, "ok": false, "error": {"code": code, "message": message}})
-                }
-            }));
-            if let Some((generation, address, token)) = start_info {
-                match (ok, address, token) {
-                    (true, Some(address), Some(token)) => {
-                        core_ipc::started(generation, address, token);
-                    }
-                    _ => core_ipc::ended(generation),
-                }
-            }
-        });
-        if !owner.handle(method, params, reply) {
-            let _ = frames.send(Some(json!({
-                "id": request["id"],
-                "ok": false,
-                "error": {"code": "unsupported", "message": format!("unknown method {method}")},
-            })));
-        }
-    }
-}
-
-fn serve_core_owner(mut listener: conn::Listener, token: String) {
-    std::thread::spawn(move || {
-        loop {
-            let Ok(conn) = listener.accept() else { return };
-            let Ok(out) = conn.try_clone() else { continue };
-            let mut input = std::io::BufReader::new(conn);
-            let mut first = String::new();
-            if std::io::BufRead::read_line(&mut input, &mut first).is_err()
-                || first.trim_end() != token
-            {
-                continue;
-            }
-            let (frames, writer) = owner::writer(out);
-            let set = |value| {
-                *CORE_OWNER_FRAMES
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner) = value;
-            };
-            set(Some(frames.clone()));
-            serve_core_owner_lines(input, &frames);
-            set(None);
-            core_ipc::reset();
-            core_owner().end_all();
-            let _ = frames.send(None);
-            let _ = writer.join();
-        }
-    });
-}
 #[path = "../../shell/src/log.rs"]
 pub mod log;
 pub mod lifecycle {
@@ -1818,7 +1682,7 @@ fn exit_after_preview(code: i32, _setup: Option<PathBuf>) {
             }
         };
         // The cores' stdin closes with this process; ending them here waits until they and what they run are gone.
-        let _ = tauri::async_runtime::spawn_blocking(|| core_owner().end_all()).await;
+        let _ = tauri::async_runtime::spawn_blocking(node_host::end_cores).await;
         #[cfg(windows)]
         if code == 0
             && let Some(file) = _setup
@@ -1851,7 +1715,7 @@ fn quit_on_signal(signal: &'static str) {
 fn end_on_signal(why: &'static str) {
     let groups = shell_preview::kill_process_groups();
     log::log("signal.forced", json!({"why":why,"previewGroups":groups}));
-    core_owner().end_all();
+    node_host::end_cores();
     node_host::stop(Duration::from_secs(2));
     log::log("exit", json!({"code":1}));
     std::process::exit(1);
@@ -2358,7 +2222,8 @@ fn run() -> Result<i32, Box<dyn std::error::Error>> {
     if dev_renderer.is_none() && !renderer.join("index.html").is_file() {
         return Err("React renderer is missing".into());
     }
-    // The Node host: its entry (a startup error when missing), program, token and bound host socket (node_host.rs).
+    // The Node host: its entry (a startup error when missing), program, token, bound host socket and served core-owner
+    // socket (node_host.rs).
     let node =
         node_host::Launch::prepare(&app_dir, packaged, &resources, &user_data, &instance_name)?;
     if let Some(origin) = &dev_renderer {
@@ -2393,19 +2258,7 @@ fn run() -> Result<i32, Box<dyn std::error::Error>> {
     facts["versions"] = json!({"shell":env!("CARGO_PKG_VERSION"),"tauri":tauri::VERSION,"webview":tauri::webview_version()?});
     facts["nativeIpc"] = ipc_router::native_facts();
     #[cfg(windows)]
-    let core_socket = format!("{instance_name}-core-{}", std::process::id());
-    #[cfg(not(windows))]
-    let core_socket = startup::unix_socket_path(
-        &user_data,
-        &std::env::temp_dir(),
-        &format!("core-{}", std::process::id()),
-    )
-    .display()
-    .to_string();
-    serve_core_owner(conn::Listener::bind(&core_socket)?, node.token().to_owned());
-    #[cfg(windows)]
     warm_core_binary(&resources, packaged);
-    facts["coreOwner"] = Value::String(core_socket);
     let profile = profile::Profile::open(&user_data).map_err(std::io::Error::other)?;
     let gateway = Arc::new(preview_protocol::Gateway::new());
     let media_origin = tauri::async_runtime::block_on(gateway.reserve_app_media("app"))
