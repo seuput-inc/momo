@@ -7,6 +7,7 @@ import type { ItemsV2Request } from "../../../shared/items-v2";
 import type { Schedule, SchedulesState } from "../../../shared/schedules";
 import { I18nProvider, loadLocale, setLanguageOverride } from "../../lib/i18n";
 import { TabRuntimeProvider } from "../../lib/tab-runtime-provider";
+import { useBotQuestionsUi } from "../../stores/bot-questions";
 import { useBotsStore } from "../../stores/bots";
 import type { useExtensionUiStore } from "../../stores/extension-ui";
 import { useInlineQuestionsUi } from "../../stores/inline-questions";
@@ -255,6 +256,7 @@ afterEach(async () => {
 		inboxReceipts: [],
 		inboxSending: false,
 	});
+	useBotQuestionsUi.setState({ openByTab: {}, focusByTab: {} });
 	useInlineQuestionsUi.setState({
 		selectedByTab: {},
 		collapsedByTab: {},
@@ -292,13 +294,14 @@ function chatTab(id = TAB_ID, sessionPath = SESSION_PATH) {
 	return { id, cwd: bot.folder, kind: "agent" as const, sessionPath, status: "ready" as const, unreadDone: false };
 }
 
-describe("SessionQuestionsCard: connector access requests above the composer, bot item questions in the side panel", () => {
-	it("keeps a bot item question out of the composer dock while the question inbox and its badge still list it", async () => {
+describe("SessionQuestionsCard: connector access requests and a bot chat's questions above the composer", () => {
+	it("folds a bot chat's questions into one line above the composer while the question inbox and its badge still list them", async () => {
 		const q1 = makeItem("q1", 1, {
 			title: "Release window",
-			question: { id: 21, text: "When should we deploy?", options: ["Morning", "Afternoon"], recommended: 0 },
+			question: { id: 21, text: "When should we deploy?\n\nThe freeze starts Friday.", options: ["Morning"] },
 		});
-		setupHost({ bots: [bot], items: [q1] });
+		const q2 = makeItem("q2", 2);
+		setupHost({ bots: [bot], items: [q1, q2] });
 		useTabsStore.setState({ activeTabId: TAB_ID, tabs: [chatTab()] });
 
 		await mountTree(
@@ -314,10 +317,78 @@ describe("SessionQuestionsCard: connector access requests above the composer, bo
 			</>,
 		);
 
-		expect(document.querySelector(".omp-ask-dock")?.childElementCount).toBe(0);
+		const bar = document.querySelector(".omp-ask-dock [data-bot-questions-bar]");
+		expect(bar?.textContent).toBe("Needs you 2When should we deploy?");
+		expect(document.querySelector("[data-bot-question-card]")).toBeNull();
 		expect(document.querySelector("[data-session-question]")).toBeNull();
-		expect(document.querySelector("[data-badge]")?.textContent).toBe("1");
-		expect(document.querySelectorAll("[data-question-inbox] [data-question-row='item']")).toHaveLength(1);
+		expect(document.querySelector("[data-badge]")?.textContent).toBe("2");
+		expect(document.querySelectorAll("[data-question-inbox] [data-question-row='item']")).toHaveLength(2);
+	});
+
+	it("opens one question at a time in a card, its quick replies in full, and moves to the next after each answer", async () => {
+		const long =
+			"Ship the release on Friday morning after the staging soak finishes, and hold the changelog until the owner reads it";
+		const q1 = makeItem("q1", 1, {
+			title: "Release window",
+			question: { id: 21, text: "When should we deploy?", options: [long, "Wait for Monday"], recommended: 0 },
+		});
+		const q2 = makeItem("q2", 2, {
+			title: "Cache scope",
+			question: { id: 22, text: "Share the cache across branches?", options: ["Share", "Split"] },
+		});
+		const host = setupHost({ bots: [bot], items: [q1, q2] });
+		useTabsStore.setState({ activeTabId: TAB_ID, tabs: [chatTab()] });
+		await mountTree(
+			<TabRuntimeProvider tabId={TAB_ID}>
+				<AskDockSlot />
+				<SessionQuestionsCard tabId={TAB_ID} />
+			</TabRuntimeProvider>,
+		);
+
+		await click(document.querySelector("[data-bot-questions-bar]"));
+		const card = () => document.querySelector("[data-bot-question-card]");
+		expect(card()?.getAttribute("data-bot-question-card")).toBe("q1");
+		expect(document.querySelector("[data-bot-questions-bar]")).toBeNull();
+		expect(card()?.querySelector("[data-bot-question-item]")?.textContent).toBe("#1 Release window");
+		expect(card()?.querySelector("[data-bot-question-text]")?.textContent).toBe("When should we deploy?");
+		expect(card()?.querySelector("[data-bot-question-pager]")?.textContent).toBe("1 / 2");
+		// Every quick reply says its whole words: no cut, no ellipsis; the recommended one is marked.
+		const choice = card()?.querySelector(`[data-choice="${long}"]`);
+		expect(choice?.textContent).toBe(`1${long}Recommended`);
+		expect(card()?.querySelector("[data-bot-question-choices] .truncate")).toBeNull();
+		expect(choice?.querySelector("[data-bot-question-recommended]")).not.toBeNull();
+
+		// The stepper moves between the questions, Close folds the card back to its line.
+		await click(document.querySelector("[data-bot-question-next]"));
+		expect(card()?.getAttribute("data-bot-question-card")).toBe("q2");
+		await click(document.querySelector("[data-bot-question-prev]"));
+		expect(card()?.getAttribute("data-bot-question-card")).toBe("q1");
+		await click(document.querySelector("[data-bot-question-close]"));
+		expect(card()).toBeNull();
+		expect(document.querySelector("[data-bot-questions-bar]")).not.toBeNull();
+
+		// A quick reply answers through the core and the card moves on to the next question.
+		await click(document.querySelector("[data-bot-questions-bar]"));
+		await click(card()?.querySelector('[data-choice="Wait for Monday"]') ?? null);
+		expect(host.answered).toEqual([expect.objectContaining({ id: "q1", text: "Wait for Monday", question: 21 })]);
+		expect(card()?.getAttribute("data-bot-question-card")).toBe("q2");
+		expect(document.querySelector("[data-bot-question-pager]")).toBeNull();
+
+		// Reply yourself opens a box in place; its answer is the last, and the dock empties.
+		await click(card()?.querySelector("[data-bot-question-reply]") ?? null);
+		const box = card()?.querySelector("[data-bot-question-write] textarea") as HTMLTextAreaElement | null;
+		expect(box).not.toBeNull();
+		await act(async () => {
+			const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
+			setter?.call(box, "Split, per release branch");
+			box?.dispatchEvent(new Event("input", { bubbles: true }));
+		});
+		await flush();
+		await click(card()?.querySelector("[data-bot-question-send-text]") ?? null);
+		expect(host.answered.at(-1)).toEqual(
+			expect.objectContaining({ id: "q2", text: "Split, per release branch", question: 22 }),
+		);
+		expect(document.querySelector("[data-bot-questions]")).toBeNull();
 	});
 
 	it("opens a bot item question from the inbox's Open in chat in the side panel on that item, not the dock", async () => {

@@ -204,3 +204,170 @@ describe("one projection of a computer's sidebar for every viewer (#163)", () =>
 		}
 	});
 });
+
+/**
+ * #179: the MacBook's `seuoffice` is a removed project, and its bot 유유 runs two workers there (`heldOnHost`, opened
+ * by the bot's Home). The Windows desktop had 유유's Home open in a tab: that tab made a row of the Home, the workers
+ * nested under it, and the removed project dropped them, though the Bots section (유유 folded) drew them nowhere: the
+ * MacBook's section read "no sessions yet" there while the Mac mini, with no such tab, listed both.
+ */
+describe("a removed project's running bot workers on every viewer (#179)", () => {
+	const REMOVED = `${HOME}/Desktop/GitHub/seuoffice`;
+	// The Home as a native session: its file is its id, the workers name it by that.
+	const HOME_ID = "a82b4cb7-69ab-4e91-a71e-fd86576ddcea";
+	const workers = ["w1", "w2"].map(id =>
+		info(`momo-journal:claude_code:cli-claude_code-${id}`, REMOVED, {
+			title: `seuoffice ${id}`,
+			messageCount: 0,
+			firstMessage: "",
+			status: "unknown",
+			ownerStatus: "running",
+		}),
+	);
+	const homeRow = info(HOME_ID, BOT_FOLDER, { id: HOME_ID, modified: "2026-12-08T06:00:00.000Z" });
+
+	const bot = (device?: string): Bot => ({
+		...yuyu(device),
+		home: HOME_ID,
+		sessions: [],
+		workers: workers.map(row => ({
+			session: row.path,
+			openedBySession: HOME_ID,
+			cwd: REMOVED,
+			title: row.title ?? "",
+			state: "working" as const,
+			branch: null,
+			since: row.created,
+		})),
+	});
+
+	type Viewer179 = "desktop" | "mac-mini" | "macbook";
+
+	/**
+	 * What one viewer draws of the MacBook: `homeTab` puts 유유's Home in a tab of the viewer's; `homeListed` has the
+	 * host's index list the Home (else only a tab makes a row of it).
+	 */
+	function draw179(
+		viewer: Viewer179,
+		{ homeTab, homeListed, view }: { homeTab: boolean; homeListed: boolean; view: BotChatsView },
+	) {
+		const remote = viewer !== "macbook";
+		const options = remote ? sessionPathOptionsForPlatform("darwin") : undefined;
+		const host = bot(remote ? HOST : undefined);
+		const sessions: SessionInfo[] = [...(homeListed ? [homeRow] : []), ...workers].map(row => ({
+			...row,
+			openedBySession: row === homeRow ? null : HOME_ID,
+			...(row === homeRow ? {} : { heldOnHost: true as const }),
+			...(remote ? { device: HOST } : {}),
+		}));
+		const tabs: RowTab[] = homeTab
+			? [
+					{
+						id: "t-home",
+						sessionPath: HOME_ID,
+						sessionId: HOME_ID,
+						cwd: BOT_FOLDER,
+						kind: "agent",
+						title: "Home",
+						status: "ready",
+						seenAt: homeRow.created,
+						...(remote ? { device: HOST } : {}),
+					},
+				]
+			: [];
+		const owners = botRowOwners([host], options);
+		const facts: SidebarFacts = {
+			ownerCatalog: true,
+			sessions,
+			tabs,
+			usedThere: new Set(),
+			closed: new Set(),
+			botWorkers: new Set(workers.map(row => row.path)),
+			botRows: owners,
+			botsRoot: BOTS_ROOT,
+			projects: [],
+			removed: [REMOVED],
+			folder: () => ({ gone: false }),
+			workspace: null,
+			titleOf: row => sessionDisplayTitle(row, ""),
+			hasContent: sessionHasContent,
+			runOf: () => null,
+			archived: new Set(),
+			nested: new Set(),
+			order: { pinnedSessions: [], pinnedGroups: [], groupOrder: [], sessionOrder: () => undefined },
+			query: "",
+			nameOf: key => key,
+			...(options ? { pathOptions: options } : {}),
+		};
+		const rows = sidebarRows(facts);
+		const projection = sidebarBotProjection<RowGroup, SessionInfo>({
+			groups: rows.groups,
+			owners,
+			bots: [host],
+			rows: remote ? sessions : rows.sessions,
+			facts: projectFacts,
+			...(options ? { options } : {}),
+			query: "",
+			view,
+		});
+		const projects = projection.groups.map(group => ({
+			project: group.cwd,
+			sessions: group.sessions.map(row => row.path),
+		}));
+		const underBot = botChatsDrawn(host, view, "")
+			? [...(projection.trees.get("yuyu")?.children.values() ?? [])].flat().map(row => row.path)
+			: [];
+		return { projects, underBot };
+	}
+
+	const FOLDED: BotChatsView = { folded: false, open: [] };
+	const OPEN: BotChatsView = { folded: false, open: ["yuyu"] };
+	const paths = workers.map(row => row.path);
+
+	it.each([
+		["Case 1: the desktop with 유유's Home open", "desktop", true],
+		["Case 2: the Mac mini without it", "mac-mini", false],
+		["Case 3: the MacBook itself with it open", "macbook", true],
+		["Case 3: the MacBook itself without it", "macbook", false],
+		["the Mac mini with it open", "mac-mini", true],
+		["the desktop without it", "desktop", false],
+	] as const)("%s lists seuoffice with both running workers while 유유 is folded", (_, viewer, homeTab) => {
+		for (const homeListed of [false, true])
+			expect(draw179(viewer, { homeTab, homeListed, view: FOLDED })).toEqual({
+				projects: [{ project: REMOVED, sessions: paths }],
+				underBot: [],
+			});
+	});
+
+	it("draws the same sidebar on every viewer, Home tab or not", () => {
+		for (const homeListed of [false, true])
+			for (const view of [FOLDED, OPEN]) {
+				const reference = draw179("mac-mini", { homeTab: false, homeListed, view });
+				for (const viewer of ["desktop", "mac-mini", "macbook"] as const)
+					for (const homeTab of [false, true]) {
+						// Without a listed Home, only the MacBook's own rows know a tab's Home: it may draw them under it.
+						if (!homeListed && view === OPEN && viewer === "macbook" && homeTab) continue;
+						expect(draw179(viewer, { homeTab, homeListed, view })).toEqual(reference);
+					}
+			}
+	});
+
+	it("Case 4: under the unfolded 유유 the workers list once, under its Home, and leave seuoffice", () => {
+		for (const viewer of ["desktop", "mac-mini", "macbook"] as const)
+			for (const homeTab of [false, true]) {
+				const shape = draw179(viewer, { homeTab, homeListed: true, view: OPEN });
+				expect(shape).toEqual({ projects: [], underBot: paths });
+			}
+	});
+
+	it("never draws a running worker nowhere, nor twice", () => {
+		for (const viewer of ["desktop", "mac-mini", "macbook"] as const)
+			for (const homeTab of [false, true])
+				for (const homeListed of [false, true])
+					for (const view of [FOLDED, OPEN]) {
+						const shape = draw179(viewer, { homeTab, homeListed, view });
+						const drawnPaths = [...shape.projects.flatMap(group => group.sessions), ...shape.underBot];
+						for (const path of paths) expect(drawnPaths.filter(entry => entry === path)).toHaveLength(1);
+					}
+	});
+});
