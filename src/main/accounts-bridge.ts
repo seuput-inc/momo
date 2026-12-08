@@ -1123,26 +1123,11 @@ export class AccountsCoreBridge {
 		if (pool.length) {
 			const now = Date.now();
 			const healthy = pool.filter(c => !this.#isExhausted(c.accountId, c.modelId, c.subProvider, now));
-			if (healthy.length === 1) {
-				return this.#rotateSiblingSelection(healthy[0], true);
-			}
-			if (healthy.length > 1) {
-				if (this.#rotationMode === "quota") {
-					const anyMeasured = healthy.some(
-						c => this.#quotaRank(c.accountId, c.modelId, c.subProvider, now).band < 2,
-					);
-					if (anyMeasured) {
-						const ranked = [...healthy].sort((a, b) => {
-							const ra = this.#quotaRank(a.accountId, a.modelId, a.subProvider, now);
-							const rb = this.#quotaRank(b.accountId, b.modelId, b.subProvider, now);
-							if (ra.band !== rb.band) return ra.band - rb.band;
-							if (rb.score !== ra.score) return rb.score - ra.score;
-							return rb.headroom - ra.headroom;
-						});
-						return ranked[0];
-					}
-				}
-				return healthy[slot % healthy.length];
+			if (healthy.length) {
+				// Models in the role pool share work round-robin by slot; quota/drain rotation only picks among
+				// sibling accounts of the chosen entry's backend, so one model's headroom never starves the others.
+				const chosen = healthy[slot % healthy.length];
+				return this.#rotateSiblingSelection(chosen, true);
 			}
 			// All explicit pool entries are exhausted: try a healthy sibling of the slotted entry's backend.
 			return this.#rotateSiblingSelection(pool[slot % pool.length], true);
