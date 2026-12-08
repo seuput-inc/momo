@@ -4,43 +4,59 @@
  *
  * Queries GitHub Actions REST API for completed, successful `ci.yml` runs on the exact
  * `GITHUB_SHA` from `push` or `workflow_dispatch` events in the same repository, and
- * verifies that a single run completed with zero failed/cancelled/incomplete jobs and
- * all 12 required verification jobs succeeded (never skipped/neutral).
+ * verifies that either:
+ *   1. A single `ci.yml` run (e.g. `batch=true mac=true` dispatch) completed with zero
+ *      failed/cancelled/incomplete jobs and all required core + macOS verification jobs succeeded, OR
+ *   2. A `ci.yml` run completed cleanly with all required Linux + Windows jobs (`REQUIRED_CORE_CI_JOBS`)
+ *      AND a completed, successful `mac-main.yml` push run on the exact same SHA completed cleanly with
+ *      all required macOS jobs (`REQUIRED_MAC_CI_JOBS`) — matching how pushes to `main` split macOS into
+ *      `mac-main.yml`.
  *
  * A release commit (`release: vX.Y.Z`) is never that run's commit: it is pushed on top of the commit the landing
  * gate checked. So when the exact SHA has no such run, the commit's single parent may stand in for it, only when
  * the commit changes nothing the tests read except the release facts (`releaseOnlyParent`): its diff names
  * `package.json` and/or `CHANGELOG.md` alone, and `package.json` parses to the parent's object but for the
- * top-level `version` string. The parent's run must then pass the same 12-job check.
+ * top-level `version` string. The parent's run(s) must then pass the same full verification.
  *
  * Only a clean answer may move on to another run or to the parent: the API answered, its payloads were well formed
  * and complete, and no run qualified (none listed, or a listed run's jobs fall short). Any git or JSON error,
  * non-200 HTTP response, network error, malformed payload or pagination truncation is no answer at all: it fails
  * closed (`false`) at once, never masked by another candidate or the parent, without failing `prepare`, so
- * `release.yml` safely falls back to running all 12 verification jobs.
+ * `release.yml` safely falls back to running all verification jobs.
  */
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import { fileURLToPath } from "node:url";
 
-export const REQUIRED_CI_JOBS = Object.freeze([
+export const REQUIRED_CORE_CI_JOBS = Object.freeze([
 	"static",
-	"check (node 1/2)",
-	"check (node 2/2)",
+	"check (node 1/3)",
+	"check (node 2/3)",
+	"check (node 3/3)",
 	"check (renderer 1/2)",
 	"check (renderer 2/2)",
 	"win-platform (1/3)",
 	"win-platform (2/3)",
 	"win-platform (3/3)",
 	"native (linux)",
-	"native (windows)",
-	"mac / native (macos arm64)",
+	"native (windows clippy)",
+	"native (windows unit)",
+	"native (windows integration)",
+]);
+
+export const REQUIRED_MAC_CI_JOBS = Object.freeze([
+	"mac / native (macos arm64 clippy)",
+	"mac / native (macos arm64 unit)",
+	"mac / native (macos arm64 integration)",
 	"mac / mac-native",
 ]);
+
+export const REQUIRED_CI_JOBS = Object.freeze([...REQUIRED_CORE_CI_JOBS, ...REQUIRED_MAC_CI_JOBS]);
 
 export const ALLOWED_RUN_EVENTS = Object.freeze(["push", "workflow_dispatch"]);
 
 export const CI_WORKFLOW_PATH = ".github/workflows/ci.yml";
+export const MAC_MAIN_WORKFLOW_PATH = ".github/workflows/mac-main.yml";
 
 export const ALLOWED_OPTIONAL_JOB_CONCLUSIONS = Object.freeze(["success", "skipped", "neutral"]);
 
@@ -86,16 +102,25 @@ function malformedRun(run) {
 }
 
 /**
- * Check a runs response and pick its candidate `ci.yml` runs (newest first, up to `maxCandidates`).
+ * Check a runs response and pick its candidate workflow runs (newest first, up to `maxCandidates`).
  *
  * `ok: false` is no answer (bad structure, a malformed entry, or a page that does not hold every run `total_count`
  * counts): the caller fails closed instead of reading it as "no run", or acting on the runs it happened to see.
  *
  * @param {unknown} runsPayload
- * @param {{ sha: string; repository: string; maxCandidates?: number }} options
+ * @param {{ sha: string; repository: string; maxCandidates?: number; workflowPath?: string; allowedEvents?: readonly string[] }} options
  * @returns {{ ok: true; runs: Array<{ id: number; created_at: string }> } | { ok: false; reason: string }}
  */
-export function selectCandidateRuns(runsPayload, { sha, repository, maxCandidates = DEFAULT_MAX_CANDIDATES }) {
+export function selectCandidateRuns(
+	runsPayload,
+	{
+		sha,
+		repository,
+		maxCandidates = DEFAULT_MAX_CANDIDATES,
+		workflowPath = CI_WORKFLOW_PATH,
+		allowedEvents = ALLOWED_RUN_EVENTS,
+	},
+) {
 	if (!SHA_RE.test(sha ?? "") || !REPO_RE.test(repository ?? "")) {
 		return { ok: false, reason: "invalid sha or repository" };
 	}
@@ -119,11 +144,11 @@ export function selectCandidateRuns(runsPayload, { sha, repository, maxCandidate
 	const expectedRepo = repository.toLowerCase();
 	const qualifying = runs.filter(
 		run =>
-			run.path === CI_WORKFLOW_PATH &&
+			run.path === workflowPath &&
 			run.head_sha === sha &&
 			run.status === "completed" &&
 			run.conclusion === "success" &&
-			ALLOWED_RUN_EVENTS.includes(run.event) &&
+			allowedEvents.includes(run.event) &&
 			run.repository.full_name.toLowerCase() === expectedRepo &&
 			run.head_repository?.full_name.toLowerCase() === expectedRepo,
 	);
@@ -141,17 +166,18 @@ export function selectCandidateRuns(runsPayload, { sha, repository, maxCandidate
 }
 
 /**
- * Verify that a single `ci.yml` run's jobs response is complete (no pagination truncation),
+ * Verify that a single workflow run's jobs response is complete (no pagination truncation),
  * every job completed with an explicitly allowed conclusion (`success`, `skipped`, or `neutral`),
- * and all 12 required jobs completed with `conclusion === "success"`.
+ * and all `requiredJobs` completed with `conclusion === "success"`.
  *
  * `malformed: true` marks a payload that is no answer (bad structure, truncated or mismatched list): the caller fails
  * closed on it instead of trying another run. Without it, the run answered and does not qualify.
  *
  * @param {unknown} jobsPayload
+ * @param {readonly string[]} [requiredJobs]
  * @returns {{ ok: true } | { ok: false; reason: string; malformed?: true }}
  */
-export function verifyRunJobs(jobsPayload) {
+export function verifyRunJobs(jobsPayload, requiredJobs = REQUIRED_CI_JOBS) {
 	if (!jobsPayload || typeof jobsPayload !== "object") {
 		return { ok: false, malformed: true, reason: "invalid jobs payload" };
 	}
@@ -197,7 +223,7 @@ export function verifyRunJobs(jobsPayload) {
 		byName.set(job.name, list);
 	}
 
-	for (const required of REQUIRED_CI_JOBS) {
+	for (const required of requiredJobs) {
 		const entries = byName.get(required);
 		if (!entries || entries.length === 0) {
 			return { ok: false, reason: `missing required job "${required}"` };
@@ -212,8 +238,54 @@ export function verifyRunJobs(jobsPayload) {
 }
 
 /**
- * Query GitHub Actions REST API to check if an exact-SHA green `ci.yml` run already
- * verified all 12 required jobs. Strictly fail-closed: never throws.
+ * Query GitHub Actions REST API for a green `mac-main.yml` push run on `sha` satisfying `REQUIRED_MAC_CI_JOBS`.
+ * Strictly fail-closed: `noQualifyingRun` is set only when every API call answered cleanly.
+ *
+ * @param {{
+ *   repository: string;
+ *   sha: string;
+ *   headers: Record<string, string>;
+ *   fetchImpl: typeof fetch;
+ *   apiBase: string;
+ *   maxCandidates: number;
+ * }} options
+ * @returns {Promise<{ verified: true; runId: number } | { verified: false; reason: string; noQualifyingRun?: true }>}
+ */
+async function verifyMacMainForSha({ repository, sha, headers, fetchImpl, apiBase, maxCandidates }) {
+	const runsUrl = `${apiBase}/repos/${repository}/actions/workflows/mac-main.yml/runs?head_sha=${encodeURIComponent(sha)}&status=completed&per_page=20`;
+	const runsRes = await fetchImpl(runsUrl, { headers, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
+	if (runsRes.status !== 200) {
+		return { verified: false, reason: `mac-main.yml runs API returned HTTP ${runsRes.status}` };
+	}
+	const selected = selectCandidateRuns(await runsRes.json(), {
+		sha,
+		repository,
+		maxCandidates,
+		workflowPath: MAC_MAIN_WORKFLOW_PATH,
+		allowedEvents: ["push"],
+	});
+	if (!selected.ok) return { verified: false, reason: `mac-main.yml runs API: ${selected.reason}` };
+	if (selected.runs.length === 0) {
+		return { verified: false, noQualifyingRun: true, reason: "no qualifying green mac-main.yml runs for this SHA" };
+	}
+	let lastReason = "no mac-main.yml candidate run satisfied all required macOS jobs";
+	for (const run of selected.runs) {
+		const jobsUrl = `${apiBase}/repos/${repository}/actions/runs/${run.id}/jobs?per_page=${MAX_JOBS_PER_PAGE}`;
+		const jobsRes = await fetchImpl(jobsUrl, { headers, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
+		if (jobsRes.status !== 200) {
+			return { verified: false, reason: `jobs API for mac-main.yml run ${run.id} returned HTTP ${jobsRes.status}` };
+		}
+		const verdict = verifyRunJobs(await jobsRes.json(), REQUIRED_MAC_CI_JOBS);
+		if (verdict.ok) return { verified: true, runId: run.id };
+		if (verdict.malformed) return { verified: false, reason: `mac-main.yml run ${run.id}: ${verdict.reason}` };
+		lastReason = `mac-main.yml run ${run.id}: ${verdict.reason}`;
+	}
+	return { verified: false, noQualifyingRun: true, reason: lastReason };
+}
+
+/**
+ * Query GitHub Actions REST API to check if an exact-SHA green `ci.yml` run (or a green `ci.yml` + `mac-main.yml`
+ * push pair on the same SHA) already verified all required jobs. Strictly fail-closed: never throws.
  *
  * `noQualifyingRun: true` is set only when every request answered cleanly and no run qualified; every other
  * `verified: false` (input, HTTP, network, JSON, payload shape, truncation) is an error the caller must not look past.
@@ -226,7 +298,7 @@ export function verifyRunJobs(jobsPayload) {
  *   apiBase?: string;
  *   maxCandidates?: number;
  * }} options
- * @returns {Promise<{ verified: true; runId: number; reason: string } | { verified: false; reason: string; noQualifyingRun?: true }>}
+ * @returns {Promise<{ verified: true; runId: number; macRunId?: number; reason: string } | { verified: false; reason: string; noQualifyingRun?: true }>}
  */
 export async function verifyCiForSha({
 	repository,
@@ -267,6 +339,8 @@ export async function verifyCiForSha({
 		}
 
 		let lastReason = "no candidate run satisfied all required jobs";
+		/** @type {number | null} */
+		let coreOnlyRunId = null;
 		for (const run of candidates) {
 			const jobsUrl = `${apiBase}/repos/${repository}/actions/runs/${run.id}/jobs?per_page=${MAX_JOBS_PER_PAGE}`;
 			const jobsRes = await fetchImpl(jobsUrl, { headers, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
@@ -274,7 +348,7 @@ export async function verifyCiForSha({
 				return { verified: false, reason: `jobs API for run ${run.id} returned HTTP ${jobsRes.status}` };
 			}
 			const jobsPayload = await jobsRes.json();
-			const verdict = verifyRunJobs(jobsPayload);
+			const verdict = verifyRunJobs(jobsPayload, REQUIRED_CI_JOBS);
 			if (verdict.ok) {
 				return {
 					verified: true,
@@ -283,7 +357,26 @@ export async function verifyCiForSha({
 				};
 			}
 			if (verdict.malformed) return { verified: false, reason: `run ${run.id}: ${verdict.reason}` };
+			if (coreOnlyRunId === null && verifyRunJobs(jobsPayload, REQUIRED_CORE_CI_JOBS).ok) {
+				coreOnlyRunId = run.id;
+			}
 			lastReason = `run ${run.id}: ${verdict.reason}`;
+		}
+
+		// Pushes to `main` run Linux+Windows checks in `ci.yml` and macOS checks in `mac-main.yml`.
+		// When a clean `ci.yml` run verified all Linux+Windows jobs, accept a matching clean `mac-main.yml` run on the same SHA.
+		if (coreOnlyRunId !== null) {
+			const mac = await verifyMacMainForSha({ repository, sha, headers, fetchImpl, apiBase, maxCandidates });
+			if (mac.verified) {
+				return {
+					verified: true,
+					runId: coreOnlyRunId,
+					macRunId: mac.runId,
+					reason: `verified ${REQUIRED_CORE_CI_JOBS.length} core jobs in ci.yml run ${coreOnlyRunId} and ${REQUIRED_MAC_CI_JOBS.length} macOS jobs in mac-main.yml run ${mac.runId}`,
+				};
+			}
+			if (!mac.noQualifyingRun) return { verified: false, reason: mac.reason };
+			lastReason = `${lastReason}; ${mac.reason}`;
 		}
 
 		return { verified: false, noQualifyingRun: true, reason: lastReason };
