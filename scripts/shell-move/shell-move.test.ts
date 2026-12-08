@@ -272,7 +272,7 @@ describe("win-update-real.ps1", () => {
 		// Process, hosts, DNS cache, and cert removal (including late-created cert fallback and post-delete verification).
 		expect(finallyBody).toContain("$cleanupErrors = @()");
 		expect(finallyBody).toContain("Stop-Process -Id $proc.Id -Force -ErrorAction Stop");
-		expect(finallyBody).toContain("@($load) + @($setup, $setupProc, $again, $feed)");
+		expect(finallyBody).toContain("@($load) + @($setup, $setupProc, $feed)");
 		// Verify Stop-Installed actually terminated installed processes and records survivors in $cleanupErrors.
 		expect(finallyBody).toMatch(
 			/try \{\s*Stop-Installed[\s\S]*Stop-Process -Id \$proc\.Id -Force -ErrorAction Stop[\s\S]*installed app processes still running after Stop-Installed/,
@@ -292,6 +292,87 @@ describe("win-update-real.ps1", () => {
 		expect(tryBody).not.toContain("RESULT: ok");
 		expect(finallyBody).not.toContain("RESULT: ok");
 		expect(script.trimEnd().endsWith("Say 'RESULT: ok'")).toBe(true);
+	});
+
+	it("checks the SpiderBanner cleanup in one install by seeding the folder an earlier setup leaves", () => {
+		const script = read("scripts/shell-move/win-update-real.ps1");
+		const nsis = read("resources/installer.nsh");
+		// installer.nsh reads the record and removes the folder only under $TEMP\ns holding nothing but SpiderBanner.dll.
+		expect(nsis).toContain('!insertmacro ompReadText "$ompUserData\\setup-banner-dir.txt"');
+		// biome-ignore lint/suspicious/noTemplateCurlyInString: NSIS script syntax, matched as written
+		expect(nsis).toContain('${andIf} $R3 == "$TEMP\\ns"');
+		// biome-ignore lint/suspicious/noTemplateCurlyInString: NSIS script syntax, matched as written
+		expect(nsis).toContain('${andIf} ${FileExists} "$R7\\SpiderBanner.dll"');
+		// Seeded before the one setup starts, in GetTempPath's spelling (NSIS's $TEMP), without a trailing newline (FileRead
+		// keeps it).
+		expect(script).toMatch(
+			/\$seededBanner = Join-Path \(\[System\.IO\.Path\]::GetTempPath\(\)\.TrimEnd\('\\'\)\) \('ns\{0\}\.tmp'[\s\S]*'SpiderBanner\.dll'[\s\S]*\[System\.IO\.File\]::WriteAllText\(\$bannerRecord, \$seededBanner\)[\s\S]*\$setup = Start-Process -FilePath \$package -ArgumentList \$updaterArgs/,
+		);
+		// One install only, then: the seeded folder is gone, the setup recorded its own, and that one is removable next time.
+		expect(script.match(/Start-Process -FilePath \$package/g)).toHaveLength(1);
+		expect(script).toContain("Check (-not (Test-Path -LiteralPath $seededBanner))");
+		expect(script).toContain("Check ($first -and $first -ne $seededBanner)");
+		expect(script).toContain("'Open', 'ReadWrite', 'None'");
+		expect(script).toContain("$firstItems.Count -eq 1 -and $bannerFree");
+	});
+
+	it("polls instead of sleeping a fixed 5 s after the setup and after the update", () => {
+		const script = read("scripts/shell-move/win-update-real.ps1");
+		expect(script).not.toMatch(/Start-Sleep -Seconds 5\b/);
+		expect(script).toMatch(/function Wait-Until\(\[scriptblock\] \$Done, \[int\] \$Seconds = 5\)/);
+		expect(script).toMatch(
+			/Wait-Until \{ -not @\(Get-Process -Name 'momo-windows-setup', 'WerFault', 'WerFaultSecure'/,
+		);
+		expect(script).toMatch(/Wait-Until \{[^\n]*'Momo\.exe'[^\n]*'node\.exe'/);
+	});
+});
+
+describe("mac-update-gate.sh", () => {
+	const script = () => read("scripts/shell-move/mac-update-gate.sh");
+
+	it("keeps every cleanup off a GitHub-hosted runner only", () => {
+		const gate = script();
+		expect(gate).toContain(
+			// biome-ignore lint/suspicious/noTemplateCurlyInString: shell syntax, matched as written
+			'throwaway_runner() { [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ] && [ "${MOMO_GATE_FULL_CLEANUP:-0}" != 1 ]; }',
+		);
+		const finish = gate.slice(gate.indexOf("finish() {"), gate.indexOf("trap finish EXIT"));
+		expect(finish).toMatch(/if throwaway_runner; then [^\n]*\n\s*else [^\n]*stop_app "\$APP"/);
+		expect(finish).toMatch(
+			/elif \[ "\$CERT_TRUSTED" = 1 \]; then[\s\S]*remove-trusted-cert[\s\S]*delete-certificate/,
+		);
+		// /etc/hosts and the keychains are put back everywhere.
+		expect(finish).toMatch(/if \[ "\$HOSTS_MAPPED" = 1 \]; then/);
+		expect(finish).toContain('[ "$KEYCHAIN_SWAPPED" = 0 ] || restore');
+	});
+
+	it("mounts without the checksum pass, compiles window-id once and keeps both screenshots", () => {
+		const gate = script();
+		expect(gate).toContain("hdiutil attach -nobrowse -readonly -noautoopen -noverify");
+		expect(gate).toContain('swiftc -O -o "$W/window-id" "$HERE/window-id.swift"');
+		// The interpreter stays the fallback; the shot never waits inside $(…).
+		expect(gate).toContain('limit 120 swift "$HERE/window-id.swift"');
+		expect(gate).toMatch(/shot\(\) \{\n[^\n]*\n\s*window_id_ready\n/);
+		expect(gate).toContain("shot 01-candidate-$CANDIDATE_VERSION.png");
+		expect(gate).toContain("shot 02-updated-$NEXT_VERSION.png");
+	});
+
+	it("takes the candidate's checks from the action's single mount, and checks it itself without them", () => {
+		const gate = script();
+		const action = read(".github/actions/mac-update-candidate/action.yml");
+		expect(action).toContain('echo "NEXT_VERIFIED_REQUIREMENT=$REQUIREMENT" >> "$GITHUB_ENV"');
+		expect(action).toContain("hdiutil attach -readonly -nobrowse -noautoopen -noverify");
+		expect(action.match(/hdiutil attach/g)).toHaveLength(1);
+		// The candidate is deep-verified in the action; the starting release on the copy the gate installs.
+		expect(action).toContain('[[ "$dmg" != "$NEXT_DMG" ]] || codesign --verify --deep --strict "$APP"');
+		expect(gate).toContain('codesign --verify --deep --strict "$APP"; check $? "the installed candidate');
+		expect(gate).toMatch(
+			/if \[ -n "\$\{NEXT_VERIFIED_REQUIREMENT:-\}" \]; then[\s\S]*else\n\s*copy_app "\$NEXT_DMG" "\$W\/next\.app"/,
+		);
+	});
+
+	it("starts the feed as root first when sudo needs no password", () => {
+		expect(script()).toContain("if sudo -n true 2>/dev/null && { FEED_AS_ROOT=1; start_gate_feed sudo -n; }; then");
 	});
 });
 

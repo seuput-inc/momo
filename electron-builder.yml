@@ -35,6 +35,8 @@ dmg:
   icon: icon.icns
   background: resources/dmg-background.tiff
   artifactName: momo-${version}-${arch}.${ext}
+  # LZFSE (macOS 10.11+; Momo needs macOS 14): smaller and faster to build and to mount than the default zlib UDZO.
+  format: ULFO
   contents:
     - x: 130
       y: 220
