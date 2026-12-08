@@ -564,7 +564,7 @@ describe("the bot Home's operations", () => {
 		expect(doc.querySelectorAll("[data-bot-worker]")).toHaveLength(0);
 	});
 
-	it("folds Items and Identity to one line each in the phone's sheet, a tap opening its rows", async () => {
+	it("folds Items to one line in the phone's sheet, a tap opening its rows, and keeps Identity one line", async () => {
 		await act(async () =>
 			root.render(
 				<I18nProvider>
@@ -578,12 +578,40 @@ describe("the bot Home's operations", () => {
 		expect(doc.querySelector("[data-inspector-needs]")).not.toBeNull();
 		expect(fold("items")?.getAttribute("data-sheet-fold")).toBe("closed");
 		expect(doc.querySelector("[data-inspector-items]")).toBeNull();
-		expect(doc.querySelector("[data-bot-identity]")).toBeNull();
 		await click('[data-panel-section="items"] button[aria-expanded]');
 		expect(fold("items")?.getAttribute("data-sheet-fold")).toBe("open");
 		expect(doc.querySelector("[data-inspector-items]")).not.toBeNull();
-		await click('[data-panel-section="identity"] button[aria-expanded]');
-		expect(doc.querySelector('[data-bot-identity="soul"]')).not.toBeNull();
+		// Identity has nothing to fold: SOUL.md and MEMORY sit on its one line.
+		expect(fold("identity")?.querySelector("button[aria-expanded]")).toBeNull();
+		expect(doc.querySelector('[data-bot-identity="soul"] button')).not.toBeNull();
+	});
+
+	it("leaves Routines out while the bot has none, and draws Identity as one line of SOUL.md and MEMORY (#164)", async () => {
+		vi.mocked(window.omp.schedules.command).mockResolvedValue({
+			paused: false,
+			runs: [],
+			nextRuns: {},
+			schedules: [],
+		});
+		await act(async () =>
+			root.render(
+				<I18nProvider>
+					<BotInspectorHome bot={bot} />
+				</I18nProvider>,
+			),
+		);
+		const doc = globalThis.document;
+		expect(doc.querySelector('[data-panel-section="routines"]')).toBeNull();
+		const identity = doc.querySelector('[data-panel-section="identity"]');
+		// One line: the section's name and the two files, nothing under it.
+		expect(identity?.children.length).toBe(1);
+		expect([...(identity?.querySelectorAll("[data-bot-identity] button") ?? [])].map(b => b.textContent)).toEqual([
+			"SOUL.md",
+			"MEMORY",
+		]);
+		await click('[data-bot-identity="memory"] button');
+		expect(useBotPage.getState()).toMatchObject({ tab: "settings", filePage: "memory" });
+		useBotPage.setState({ filePage: null });
 	});
 
 	it("draws the sheet's own parts in place: the head over the sections, the chat's work over the folded lines (#121)", async () => {
@@ -1125,6 +1153,66 @@ describe("the bot chat's item chip", () => {
 		expect(useUiStore.getState()).toMatchObject({ panelVisible: true, panelTab: "bot-home" });
 		expect(useItemsUi.getState().open[panelItemsOwner(bot)]).toBe(itemPlace(bot.id, undefined, "ask-3"));
 	});
+
+	it.each([
+		["local", undefined],
+		["paired remote", "mac-studio"],
+	] as const)(
+		"shows running background tasks from botHome (%s) with spinner and elapsed time, and hides the section when empty",
+		async (_where, device) => {
+			vi.useFakeTimers();
+			vi.setSystemTime(new Date("2026-12-08T06:00:00Z"));
+			const now = Date.now();
+			let tasks = [
+				{ id: "job:bot1:push", title: "git push origin dev", kind: "terminal" as const, startedAtMs: now - 45_000 },
+				{ id: "schedule:gh", title: "GitHub Actions 감시", kind: "schedule" as const, startedAtMs: now - 130_000 },
+			];
+			window.omp.bots.itemsV2 = async (host, request) => {
+				expect(host).toBe(device ?? null);
+				if (request.action !== "botHome") throw new Error(`unexpected ${request.action}`);
+				return parseItemsV2Reply(request, {
+					protocol: 2,
+					bot: bot.id,
+					workers: [],
+					live: [],
+					routines: [],
+					backgroundTasks: tasks,
+					identity: { specialty: "Ships releases", soulExists: true, memoryExists: true },
+				});
+			};
+			await act(async () => {
+				useItemsUi.setState({ open: {} });
+				useBotsStore.setState({
+					state: { bots: [{ ...bot, device }], items: [] },
+					hostLive: () => true,
+				});
+				root.render(
+					<I18nProvider>
+						<BotInspectorHome bot={{ ...bot, device }} />
+					</I18nProvider>,
+				);
+			});
+			await act(async () => vi.advanceTimersByTimeAsync(0));
+			const section = document.querySelector('[data-panel-section="background"]');
+			expect(section).not.toBeNull();
+			expect(section?.textContent).toContain("Background");
+			expect(section?.textContent).toContain("2");
+			const rows = [...document.querySelectorAll("[data-inspector-background-task]")];
+			expect(rows).toHaveLength(2);
+			expect(rows[0].textContent).toContain("git push origin dev");
+			expect(rows[0].querySelector("[data-inspector-background-elapsed]")?.textContent).toBe("45s");
+			expect(rows[0].getAttribute("data-inspector-background-kind")).toBe("terminal");
+			expect(rows[1].textContent).toContain("GitHub Actions 감시");
+			expect(rows[1].querySelector("[data-inspector-background-elapsed]")?.textContent).toBe("2m 10s");
+			expect(rows[1].getAttribute("data-inspector-background-kind")).toBe("schedule");
+
+			// Once background tasks finish, the next poll hides the entire section.
+			tasks = [];
+			await act(async () => vi.advanceTimersByTimeAsync(2_500));
+			expect(document.querySelector('[data-panel-section="background"]')).toBeNull();
+			vi.useRealTimers();
+		},
+	);
 });
 
 function HomeTitle() {

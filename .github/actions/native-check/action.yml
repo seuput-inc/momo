@@ -7,7 +7,7 @@ description: cargo fmt (Linux), clippy with warnings denied and the workspace's 
 
 inputs:
   checks:
-    description: "Which checks to run: 'all' (default), 'clippy' (fmt+clippy), 'unit' (cargo test --lib), or 'integration' (cargo test --bins --tests and --doc)."
+    description: "Which checks to run: 'all' (default), 'clippy' (fmt+clippy), 'unit' (cargo test --lib), or 'integration' (cargo test --bins --test '*' and --doc)."
     default: "all"
 
 runs:
@@ -30,10 +30,12 @@ runs:
           fi
         } >> "$GITHUB_ENV"
 
+    # Separate clippy (rmeta-only) from test (rlib) caches: clippy finishes first and otherwise overwrites the shared
+    # key with rmeta-only artifacts, forcing unit/integration legs to recompile ~100 dependency crates every run.
     - id: toolchain
       uses: ./.github/actions/native-toolchain
       with:
-        shared-key: native-check-debug0
+        shared-key: ${{ inputs.checks == 'clippy' && 'native-check-clippy-debug0' || 'native-check-test-debug0' }}
 
     - name: cargo fmt
       if: runner.os == 'Linux' && (inputs.checks == 'all' || inputs.checks == 'clippy')
@@ -78,11 +80,14 @@ runs:
       working-directory: native/momo
       run: cargo test --locked --workspace --lib
 
+    # Use `--test '*'` (integration tests in `tests/*.rs` only), NEVER `--tests`!
+    # In Cargo, `--tests` includes `lib` unit tests (`momo-core`'s 3,575 unit tests), which duplicates the `unit` leg
+    # and launches two `momo-core` rustc processes in parallel (>15 GiB RAM on 7 GiB macOS -> 45 min swap timeout).
     - name: cargo test (bins and integration)
       if: ${{ !cancelled() && steps.toolchain.outcome == 'success' && inputs.checks == 'integration' }}
       shell: bash
       working-directory: native/momo
-      run: cargo test --locked --workspace --bins --tests
+      run: cargo test --locked --workspace --bins --test '*'
 
     - name: cargo test (doc)
       if: ${{ !cancelled() && steps.toolchain.outcome == 'success' && inputs.checks == 'integration' }}

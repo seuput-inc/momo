@@ -7,7 +7,10 @@ import { parse } from "yaml";
 import {
 	ALLOWED_OPTIONAL_JOB_CONCLUSIONS,
 	CI_WORKFLOW_PATH,
+	MAC_MAIN_WORKFLOW_PATH,
 	REQUIRED_CI_JOBS,
+	REQUIRED_CORE_CI_JOBS,
+	REQUIRED_MAC_CI_JOBS,
 	releaseOnlyParent,
 	selectCandidateRuns,
 	verifyCiForSha,
@@ -68,7 +71,7 @@ function makeRun(overrides: Record<string, unknown> = {}) {
 }
 
 describe("release-ci-verify", () => {
-	it("expands actual job name templates in ci.yml and mac-checks.yml to all 12 required job names", () => {
+	it("expands actual job name templates in ci.yml and mac-checks.yml to all 17 required job names", () => {
 		const ci = parse(fs.readFileSync(path.join(ROOT, ".github/workflows/ci.yml"), "utf8")) as {
 			jobs: Record<
 				string,
@@ -80,7 +83,7 @@ describe("release-ci-verify", () => {
 			>;
 		};
 		const macChecks = parse(fs.readFileSync(path.join(ROOT, ".github/workflows/mac-checks.yml"), "utf8")) as {
-			jobs: Record<string, { name?: string }>;
+			jobs: Record<string, { name?: string; strategy?: { matrix?: { include?: Array<{ name: string }> } } }>;
 		};
 
 		const derived: string[] = [];
@@ -89,7 +92,7 @@ describe("release-ci-verify", () => {
 		expect(ci.jobs.static).toBeDefined();
 		derived.push(expandJobDisplayName(ci.jobs.static?.name, "static"));
 
-		// 2-5. check matrix (uses actual `name:` template from ci.yml)
+		// 2-6. check matrix (uses actual `name:` template from ci.yml)
 		const checkMatrix = ci.jobs.check?.strategy?.matrix?.include;
 		expect(Array.isArray(checkMatrix)).toBe(true);
 		expect(ci.jobs.check?.name).toBeDefined();
@@ -97,7 +100,7 @@ describe("release-ci-verify", () => {
 			derived.push(expandJobDisplayName(ci.jobs.check?.name, "check", { name: item.name }));
 		}
 
-		// 6-8. win-platform shards (uses actual `name:` template from ci.yml)
+		// 7-9. win-platform shards (uses actual `name:` template from ci.yml)
 		const shards = ci.jobs["win-platform"]?.strategy?.matrix?.shard ?? [];
 		expect(shards.length).toBeGreaterThan(0);
 		expect(ci.jobs["win-platform"]?.name).toBeDefined();
@@ -105,22 +108,28 @@ describe("release-ci-verify", () => {
 			derived.push(expandJobDisplayName(ci.jobs["win-platform"]?.name, "win-platform", { shard }));
 		}
 
-		// 9-10. native linux + windows (extracts actual matrix objects & expands `name:` template from ci.yml)
+		// 10-13. native linux + split windows legs (extracts actual matrix objects & expands `name:` template from ci.yml)
 		const nativeLegsExpr = String(ci.jobs.native?.strategy?.matrix?.include ?? "");
 		expect(ci.jobs.native?.name).toBeDefined();
 		const nativeNames = [...nativeLegsExpr.matchAll(/"name":"([^"]+)"/g)].map(match => match[1] ?? "");
-		expect(nativeNames.sort()).toEqual(["linux", "windows"]);
+		expect(nativeNames.sort()).toEqual(["linux", "windows clippy", "windows integration", "windows unit"]);
 		for (const name of nativeNames) {
 			derived.push(expandJobDisplayName(ci.jobs.native?.name, "native", { name }));
 		}
 
-		// 11-12. mac caller job prefix + mac-checks.yml job display names
+		// 14-17. mac caller job prefix + mac-checks.yml split native + mac-native job display names
 		expect(ci.jobs.mac?.uses).toBe("./.github/workflows/mac-checks.yml");
 		const macCallerName = expandJobDisplayName(ci.jobs.mac?.name, "mac");
-		derived.push(`${macCallerName} / ${expandJobDisplayName(macChecks.jobs.native?.name, "native")}`);
+		const macNativeMatrix = macChecks.jobs.native?.strategy?.matrix?.include ?? [];
+		expect(macNativeMatrix.length).toBe(3);
+		for (const item of macNativeMatrix) {
+			derived.push(
+				`${macCallerName} / ${expandJobDisplayName(macChecks.jobs.native?.name, "native", { name: item.name })}`,
+			);
+		}
 		derived.push(`${macCallerName} / ${expandJobDisplayName(macChecks.jobs["mac-native"]?.name, "mac-native")}`);
 
-		expect(REQUIRED_CI_JOBS).toHaveLength(12);
+		expect(REQUIRED_CI_JOBS).toHaveLength(17);
 		expect([...REQUIRED_CI_JOBS].sort()).toEqual([...derived].sort());
 	});
 
@@ -238,7 +247,7 @@ describe("release-ci-verify", () => {
 
 		it("fails closed when a required job is skipped or neutral", () => {
 			for (const conclusion of ["skipped", "neutral"]) {
-				const verdict = verifyRunJobs(makeGreenJobs([{ name: "mac / native (macos arm64)", conclusion }]));
+				const verdict = verifyRunJobs(makeGreenJobs([{ name: "mac / native (macos arm64 unit)", conclusion }]));
 				expect(verdict.ok, conclusion).toBe(false);
 			}
 		});
@@ -320,7 +329,89 @@ describe("release-ci-verify", () => {
 	});
 
 	describe("verifyCiForSha", () => {
-		it("verifies an exact-SHA green run and falls through partial runs to find a full 12-job run", async () => {
+		it("verifies a main push via paired green ci.yml (core) + mac-main.yml (macOS) runs on the exact SHA", async () => {
+			const calls: string[] = [];
+			const coreJobs = REQUIRED_CORE_CI_JOBS.map(name => ({ name, status: "completed", conclusion: "success" }));
+			const macJobs = REQUIRED_MAC_CI_JOBS.map(name => ({ name, status: "completed", conclusion: "success" }));
+			const fakeFetch = (async (url: string) => {
+				calls.push(url);
+				if (url.includes("/actions/workflows/ci.yml/runs")) {
+					return new Response(
+						JSON.stringify({
+							total_count: 1,
+							workflow_runs: [makeRun({ id: 902, event: "push" })],
+						}),
+						{ status: 200 },
+					);
+				}
+				if (url.includes("/actions/runs/902/jobs")) {
+					return new Response(JSON.stringify({ total_count: coreJobs.length, jobs: coreJobs }), { status: 200 });
+				}
+				if (url.includes("/actions/workflows/mac-main.yml/runs")) {
+					return new Response(
+						JSON.stringify({
+							total_count: 1,
+							workflow_runs: [makeRun({ id: 903, path: MAC_MAIN_WORKFLOW_PATH, event: "push" })],
+						}),
+						{ status: 200 },
+					);
+				}
+				if (url.includes("/actions/runs/903/jobs")) {
+					return new Response(JSON.stringify({ total_count: macJobs.length, jobs: macJobs }), { status: 200 });
+				}
+				return new Response("not found", { status: 404 });
+			}) as typeof fetch;
+
+			const res = await verifyCiForSha({ repository: REPO, sha: SHA, token: "tok", fetchImpl: fakeFetch });
+			expect(res).toMatchObject({ verified: true, runId: 902, macRunId: 903 });
+			expect(calls.some(url => url.includes("/actions/workflows/mac-main.yml/runs"))).toBe(true);
+		});
+
+		it("fails closed when mac-main.yml returns an API error or missing macOS job after core ci.yml passed", async () => {
+			const coreJobs = REQUIRED_CORE_CI_JOBS.map(name => ({ name, status: "completed", conclusion: "success" }));
+			const errFetch = (async (url: string) => {
+				if (url.includes("/actions/workflows/ci.yml/runs")) {
+					return new Response(
+						JSON.stringify({ total_count: 1, workflow_runs: [makeRun({ id: 902, event: "push" })] }),
+						{
+							status: 200,
+						},
+					);
+				}
+				if (url.includes("/actions/runs/902/jobs")) {
+					return new Response(JSON.stringify({ total_count: coreJobs.length, jobs: coreJobs }), { status: 200 });
+				}
+				if (url.includes("/actions/workflows/mac-main.yml/runs")) {
+					return new Response("unavailable", { status: 503 });
+				}
+				return new Response("not found", { status: 404 });
+			}) as typeof fetch;
+			const errRes = await verifyCiForSha({ repository: REPO, sha: SHA, token: "tok", fetchImpl: errFetch });
+			expect(errRes.verified).toBe(false);
+			expect(errRes).not.toHaveProperty("noQualifyingRun");
+
+			const missingMacFetch = (async (url: string) => {
+				if (url.includes("/actions/workflows/ci.yml/runs")) {
+					return new Response(
+						JSON.stringify({ total_count: 1, workflow_runs: [makeRun({ id: 902, event: "push" })] }),
+						{
+							status: 200,
+						},
+					);
+				}
+				if (url.includes("/actions/runs/902/jobs")) {
+					return new Response(JSON.stringify({ total_count: coreJobs.length, jobs: coreJobs }), { status: 200 });
+				}
+				if (url.includes("/actions/workflows/mac-main.yml/runs")) {
+					return new Response(JSON.stringify({ total_count: 0, workflow_runs: [] }), { status: 200 });
+				}
+				return new Response("not found", { status: 404 });
+			}) as typeof fetch;
+			const missRes = await verifyCiForSha({ repository: REPO, sha: SHA, token: "tok", fetchImpl: missingMacFetch });
+			expect(missRes).toMatchObject({ verified: false, noQualifyingRun: true });
+		});
+
+		it("verifies an exact-SHA green run and falls through partial runs to find a full run", async () => {
 			const calls: string[] = [];
 			const fakeFetch = (async (url: string) => {
 				calls.push(url);
@@ -608,6 +699,9 @@ describe("release-ci-verify", () => {
 			const ids = new Map(green.map((sha, at) => [sha, 500 + at]));
 			const fetchImpl = (async (url: string) => {
 				calls.push(url);
+				if (url.includes("/actions/workflows/mac-main.yml/runs")) {
+					return new Response(JSON.stringify({ total_count: 0, workflow_runs: [] }), { status: 200 });
+				}
 				const runs = /head_sha=([0-9a-f]{40})/.exec(url);
 				if (runs?.[1]) {
 					const id = ids.get(runs[1]);
@@ -740,7 +834,7 @@ describe("release-ci-verify", () => {
 				expect(res.verified, `missing ${required}`).toBe(false);
 			}
 			for (const conclusion of ["skipped", "failure", "cancelled", "neutral"]) {
-				const jobs = makeGreenJobs([{ name: "mac / native (macos arm64)", conclusion }]);
+				const jobs = makeGreenJobs([{ name: "mac / native (macos arm64 unit)", conclusion }]);
 				const { fetchImpl } = api([r.parent], { [r.parent]: jobs });
 				const res = await verifyReleaseCi({ repository: REPO, sha: r.sha, token: "tok", fetchImpl, git: r.git });
 				expect(res.verified, `mac native ${conclusion}`).toBe(false);
