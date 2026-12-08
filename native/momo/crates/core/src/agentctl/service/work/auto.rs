@@ -416,7 +416,18 @@ impl AgentControl {
         {
             return Ok(false);
         }
-        let dispatch_key = dispatch.clone().unwrap_or_default();
+        // Told once per ended turn, not once per dispatch (#168): a dispatch whose turn ended silently, was told, and
+        // ran again (an aside, a woken retry) ends silently again and is told again. A turn that ended before the
+        // opener handed this dispatch is an earlier dispatch's ending: its new turn has not shown yet.
+        let turn = tab.last_run.as_ref().and_then(|run| run.id);
+        if turn.is_some() && self.mem().dispatch_turn.get(&tab.tab_id).copied() == turn {
+            return Ok(false);
+        }
+        let dispatch_key = format!(
+            "{}#{}",
+            dispatch.as_deref().unwrap_or_default(),
+            turn.map(|turn| turn.to_string()).unwrap_or_default()
+        );
         if self.mem().auto_done_for.get(&tab.tab_id) == Some(&dispatch_key) {
             return Ok(false);
         }
