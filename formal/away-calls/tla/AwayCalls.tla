@@ -136,7 +136,7 @@ BReply(m) ==
     /\ UNCHANGED <<link, delivered, inflight, aJournal, runs, toldKept, hub, sleeps, crashes>>
 
 \* @code src/main/remote/host-services.ts:1979-1991 A away past the notice: B takes only a call no connection was handed
-\* @code native/momo/crates/core/src/remote/kept_calls.rs:91-119 a successful keep commits the outbox before B tells the session
+\* @code native/momo/crates/remote/src/remote/kept_calls.rs:91-119 a successful keep commits the outbox before B tells the session
 TakeOver(c) ==
     /\ UseTakeover /\ link = "down" /\ pending[c] = "waiting"
     /\ TakeDelivered \/ ~delivered[c]

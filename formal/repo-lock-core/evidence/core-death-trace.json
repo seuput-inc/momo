@@ -65,7 +65,7 @@
     {
       "step": 5,
       "action": "Spawn",
-      "code": "native/momo/crates/core/src/git/run.rs:130-133",
+      "code": "native/momo/crates/base/src/git/run.rs:130-133",
       "changed": {
         "gits": "0 -> 1",
         "spawnedAfterStop": "FALSE -> TRUE",
@@ -239,7 +239,7 @@
         "endCol": 118
       },
       "code": [
-        "native/momo/crates/core/src/git/run.rs:130-133"
+        "native/momo/crates/base/src/git/run.rs:130-133"
       ],
       "changed": {
         "gits": {

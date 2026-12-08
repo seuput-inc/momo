@@ -2,7 +2,7 @@
  * Autopilot's coordinator, main process side. Autopilot is a stock Goal with a marker: the bridge keeps the cycle ledger
  * in the session journal and enforces the protocol inside the agent (modes/autopilot.ts); the run's state machine (start,
  * stop, each cycle's end with the children, the git audit and the ShipRunner, the nudge, the quota wait, the restart
- * resume, the release run, the summary) is the core's (`native/momo/crates/core/src/autopilot/`; docs/rust-remaining-
+ * resume, the release run, the summary) is the core's (`native/momo/crates/autopilot/src/autopilot/`; docs/rust-remaining-
  * units.md §2.4, units 9m and 9n). This class is its typed client:
  *
  * - it keeps the public methods its callers use (`ipc.ts`, the pool, the sidecar factory, TurnResume, the control tools)
@@ -91,7 +91,7 @@ export interface AutopilotNotice {
 
 /**
  * The core's clock runs its own timers, so the durations a parity suite cannot wait out are `tuning` (all in ms; the
- * core's own defaults when absent): see `Tuning` in `crates/core/src/autopilot/mod.rs`.
+ * core's own defaults when absent): see `Tuning` in `crates/autopilot/src/autopilot/mod.rs`.
  */
 export interface AutopilotTuning {
 	releasePollMs?: number;

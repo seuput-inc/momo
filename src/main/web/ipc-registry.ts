@@ -37,7 +37,7 @@ export interface IpcCaller {
 	readonly scheduleReservationId?: string;
 }
 
-/** Envelope forwarded by `momo-core`'s `IpcPort` (`crates/core/src/ipc/port.rs`). */
+/** Envelope forwarded by `momo-core`'s `IpcPort` (`crates/base/src/ipc/port.rs`). */
 export interface CoreIpcPortCall {
 	args?: unknown[];
 	caller?: {

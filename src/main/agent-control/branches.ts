@@ -3,7 +3,7 @@
  * child session worked on beside the parent's checkout (`momo/agent/<slug>`, an older `omp/agent/<slug>`, made by `worktree_create`).
  *
  * Local only (the git here runs on this computer). Its git runs in the core process
- * (`native/momo/crates/core/src/git/branches.rs`): where a branch lands and whether it landed, its facts and diff,
+ * (`native/momo/crates/base/src/git/branches.rs`): where a branch lands and whether it landed, its facts and diff,
  * the merge prediction, the checks before a merge (`merge_problem`), the diff cut to its budget (`bound_diff`, which
  * the compare's judge shares), the merge's git steps and the removals, each one request through `coreGit`. What stays
  * here: the merge hooks around the merge and the `prepare` around a discard. Nothing here pushes work: the one push is

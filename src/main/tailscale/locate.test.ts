@@ -1,7 +1,7 @@
 /**
  * The lookup against the real core process, over files this test makes. Its cases with a made-up machine (the Mac's
  * fixed places, bundle ids, wrappers and links of every shape) moved to the core with the lookup
- * (`native/momo/crates/core/src/tailscale/locate.rs`, rows captured from the TypeScript). A Mac's rules are only
+ * (`native/momo/crates/base/src/tailscale/locate.rs`, rows captured from the TypeScript). A Mac's rules are only
  * asked with the override here: without it they would find the Tailscale of the machine that runs the test.
  */
 import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";

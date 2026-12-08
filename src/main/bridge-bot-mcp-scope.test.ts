@@ -57,7 +57,7 @@ describe("a bot chat's host MCP scope", () => {
 		}
 		// The names are the ones Momo mounts: the memory root's entry and the computer-use pack's.
 		const root = path.join(__dirname, "../..");
-		const memory = readFileSync(path.join(root, "native/momo/crates/core/src/aimemory/service/root.rs"), "utf8");
+		const memory = readFileSync(path.join(root, "native/momo/crates/services/src/aimemory/service/root.rs"), "utf8");
 		const desktop = JSON.parse(
 			readFileSync(path.join(root, "resources/momo-builtin/agent-desktop/.mcp.json"), "utf8"),
 		) as {

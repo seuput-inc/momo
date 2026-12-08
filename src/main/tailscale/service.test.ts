@@ -921,7 +921,7 @@ function setupItem(phase: SetupItemState["phase"], partial: Partial<SetupItemSta
 }
 
 describe("Tailscale's code never resets serve or runs Funnel", () => {
-	const core = join(__dirname, "../../../native/momo/crates/core/src/tailscale");
+	const core = join(__dirname, "../../../native/momo/crates/base/src/tailscale");
 	const sources: Array<[name: string, file: string]> = [
 		...readdirSync(__dirname)
 			.filter(name => name.endsWith(".ts") && !name.endsWith(".test.ts") && !name.startsWith("test-"))

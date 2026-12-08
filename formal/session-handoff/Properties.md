@@ -21,7 +21,7 @@ The definitions are the lines between the `\* FROZEN PROPERTIES` and `\* END FRO
 - Kind: invariant
 - Statement: `NoCommitAfterAbort == toldAborted => ~bTarget`
 - Meaning: once B has answered `aborted` for the id, no commit of it lands. `toldAborted` is set when B produces that answer, even if the link then loses it.
-- Source: `native/momo/crates/core/src/remote/handoff.rs` module doc ("a commit that was still on its way can never land after the sender took the session back") and `abort` ("no part or commit of this id may land after that").
+- Source: `native/momo/crates/remote/src/remote/handoff.rs` module doc ("a commit that was still on its way can never land after the sender took the session back") and `abort` ("no part or commit of this id may land after that").
 - Level: protocol
 - Config: `MC.cfg`, `MC_large.cfg`, `MC_live.cfg`, `MC_back.cfg`, `MC_timeout.cfg`; must fail in `MC_bug_no_fence.cfg`
 - Result: not run

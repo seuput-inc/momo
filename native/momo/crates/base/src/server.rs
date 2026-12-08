@@ -1,5 +1,4 @@
-//! The types of methods and dispatch (the dispatch itself, `serve`, and the table of methods are `momo-core`'s
-//! `server`). A handler is an async function from a request's params (and its `bin` tail) to a result or
+//! Methods and dispatch (the table of methods is `momo-core`'s `server::registry`). A handler is an async function from a request's params (and its `bin` tail) to a result or
 //! a coded error. Requests run concurrently and are answered in completion order; when input ends the server cancels
 //! the ones in flight and waits for them. A `{"cancel": id}` frame stops the request `id` where its handler looks
 //! (every git it runs, `Scope`), and a request answers only once every process it started has ended. What a request
@@ -7,15 +6,18 @@
 
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::io;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::value::RawValue;
+use tokio::io::{AsyncRead, AsyncWrite, BufReader};
 use tokio::sync::{mpsc, watch};
+use tokio::task::JoinSet;
 
-use crate::wire::Frame;
+use crate::wire::{self, Frame, Incoming};
 
 /// The wire's version, announced in `ready`.
 pub const PROTOCOL: u32 = 1;
@@ -228,11 +230,25 @@ pub struct PushCall {
 
 pub type PushHandler = fn(PushCall);
 
+/// A future a connection's end awaits.
+pub type Closing<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// What the subsystems close when a connection's input ends (`serve_as`), given the connection's events: `first` once,
+/// as the requests in flight are cancelled, answering what to await after they all ended; `again` as each of them
+/// ends (one may have bound a listener as the input ended).
+#[derive(Clone, Copy)]
+pub struct Ending {
+    pub first: for<'a> fn(&'a Events) -> Closing<'a, Closing<'a, ()>>,
+    pub again: for<'a> fn(&'a Events) -> Closing<'a, ()>,
+}
+
 /// Method name → handler.
 #[derive(Default)]
 pub struct Registry {
     methods: HashMap<&'static str, Handler>,
     pushes: HashMap<&'static str, PushHandler>,
+    ending: Option<Ending>,
+    owner: Option<fn(Events)>,
 }
 
 impl Registry {
@@ -253,4 +269,205 @@ impl Registry {
     pub fn push(&self, name: &str) -> Option<PushHandler> {
         self.pushes.get(name).copied()
     }
+
+    /// What a connection's end closes (`momo-core`'s `server::registry` names every subsystem's, in its order).
+    pub fn set_ending(&mut self, ending: Ending) {
+        self.ending = Some(ending);
+    }
+
+    /// Where the core's owner's connection goes (`Peer::Owner`: the page pushes, `pages::attach`).
+    pub fn set_owner(&mut self, attach: fn(Events)) {
+        self.owner = Some(attach);
+    }
+}
+
+#[derive(Serialize)]
+struct Ready {
+    version: &'static str,
+    protocol: u32,
+}
+
+/// The cancel flag of each request in flight, by id.
+type InFlight = Arc<Mutex<HashMap<u64, Arc<watch::Sender<bool>>>>>;
+
+fn in_flight(
+    requests: &InFlight,
+) -> std::sync::MutexGuard<'_, HashMap<u64, Arc<watch::Sender<bool>>>> {
+    requests
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Serves requests from `input`, answering on `output`, until `input` ends. Announces `ready` first. Main's connection
+/// (stdio today) is where `store.saveFailed` and `store.saved` go. What the subsystems close when the input ends is the
+/// registry's (`Registry::set_ending`).
+pub async fn serve<R, W>(input: R, output: W, registry: Registry) -> io::Result<()>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin + Send + 'static,
+{
+    serve_as(input, output, registry, Peer::Main).await
+}
+
+/// Who is on the other end of a connection: main's (where the process-wide sinks, `disk::saves`, report: the latest
+/// connection of main's, never another client's), the core's owner (its stdio when main speaks elsewhere: the page
+/// pushes go there, `Registry::set_owner`), or another client.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Peer {
+    Main,
+    Owner,
+    Other,
+}
+
+/// `serve` for `peer`.
+pub async fn serve_as<R, W>(input: R, output: W, registry: Registry, peer: Peer) -> io::Result<()>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin + Send + 'static,
+{
+    let registry = Arc::new(registry);
+    let (frames, writer) = wire::spawn_writer(output);
+    let ready = Ready {
+        version: env!("CARGO_PKG_VERSION"),
+        protocol: PROTOCOL,
+    };
+    let _ = frames.send(Frame::event("ready", &ready));
+    let events = Events::new(&frames);
+    match peer {
+        Peer::Main => crate::disk::saves::attach(events),
+        Peer::Owner => {
+            if let Some(attach) = registry.owner {
+                attach(events);
+            }
+        }
+        Peer::Other => {}
+    }
+    let mut reader = BufReader::new(input);
+    let mut line = Vec::new();
+    let mut tasks = JoinSet::new();
+    let requests: InFlight = Arc::default();
+    let read_result = loop {
+        match wire::read_request(&mut reader, &mut line).await {
+            Ok(None) => break Ok(()),
+            Err(error) => break Err(error),
+            Ok(Some(Incoming::Skipped(reason))) => {
+                eprintln!("momo-core: skipped a frame: {reason}")
+            }
+            // A request that already answered (or never came) has nothing to stop.
+            Ok(Some(Incoming::Cancel(id))) => {
+                if let Some(cancel) = in_flight(&requests).get(&id) {
+                    cancel.send_replace(true);
+                }
+            }
+            Ok(Some(Incoming::Push(push))) => match registry.push(push.method.as_str()) {
+                Some(handler) => handler(PushCall {
+                    params: push.params,
+                    bin: push.bin,
+                    events: Events::new(&frames),
+                }),
+                None => eprintln!("momo-core: skipped an unknown push {:?}", push.method),
+            },
+            Ok(Some(Incoming::Request(request))) => {
+                let frames = frames.clone();
+                let requests = Arc::clone(&requests);
+                // Registered before the next frame is read, so a cancel that follows always finds it.
+                let cancel = Arc::new(watch::channel(false).0);
+                in_flight(&requests).insert(request.id, Arc::clone(&cancel));
+                let events = Events::new(&frames);
+                let id = request.id;
+                // The handler is called here, before the next line is read: what it does before its first await
+                // (an `ipc.call` taking its place in its caller's lane) happens in the order the lines came.
+                let page_call = request.method == "ipc.call";
+                let started = begin(&registry, request, cancel, events);
+                tasks.spawn(async move {
+                    let outcome = finish(started).await;
+                    let pushed = page_call.then(crate::hub::pushed);
+                    let frame = match outcome {
+                        Ok(reply) => Frame::result(id, &reply.result, reply.bin, pushed),
+                        Err(fault) => Frame::error(id, &fault.code, &fault.message, pushed),
+                    };
+                    in_flight(&requests).remove(&id);
+                    let _ = frames.send(frame);
+                });
+            }
+        }
+        while tasks.try_join_next().is_some() {}
+    };
+    for cancel in in_flight(&requests).values() {
+        cancel.send_replace(true);
+    }
+    // Listeners outlive their starting request, but not the input. Check again as each in-flight request ends,
+    // including one that was still binding a listener when EOF arrived.
+    let ending = Events::new(&frames);
+    let close = registry.ending;
+    let last = match close {
+        Some(close) => Some((close.first)(&ending).await),
+        None => None,
+    };
+    while tasks.join_next().await.is_some() {
+        if let Some(close) = close {
+            (close.again)(&ending).await;
+        }
+    }
+    if let Some(last) = last {
+        last.await;
+    }
+    drop(frames);
+    let written = writer.await.map_err(io::Error::other)?;
+    read_result.and(written)
+}
+
+/// A request whose handler was called: its answer to come, and the receiver that ends once its last scope is gone.
+struct Started {
+    answer: Result<Answer, Fault>,
+    ended: mpsc::Receiver<()>,
+}
+
+fn begin(
+    registry: &Registry,
+    request: wire::Request,
+    cancel: Arc<watch::Sender<bool>>,
+    events: Events,
+) -> Started {
+    let (alive, ended) = mpsc::channel(1);
+    let Some(handler) = registry.get(&request.method) else {
+        return Started {
+            answer: Err(Fault::new(
+                "unknown_method",
+                format!("Unknown method \"{}\"", request.method),
+            )),
+            ended,
+        };
+    };
+    let call = Call {
+        params: request.params,
+        bin: request.bin,
+        scope: Scope::new(cancel, alive),
+        events,
+    };
+    // A panic in the handler's synchronous part fails this request, as one in its future does, not the connection.
+    let answer = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| handler(call)))
+        .map_err(|_| Fault::new("internal", "The request's handler panicked"));
+    Started { answer, ended }
+}
+
+async fn finish(started: Started) -> Result<Reply, Fault> {
+    let Started { answer, mut ended } = started;
+    let outcome = match answer {
+        // Its own task, so a panic fails this request instead of the connection.
+        Ok(future) => match tokio::spawn(future).await {
+            Ok(outcome) => outcome,
+            Err(error) if error.is_panic() => {
+                Err(Fault::new("internal", "The request's handler panicked"))
+            }
+            Err(_) => Err(Fault::new(
+                "internal",
+                "The request's handler was cancelled",
+            )),
+        },
+        Err(fault) => Err(fault),
+    };
+    // Nothing is ever sent: `recv` ends once the last scope (a process's supervisor) is gone.
+    let _ = ended.recv().await;
+    outcome
 }

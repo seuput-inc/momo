@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { loginBlockId, nodeBlockId, WebBlocks } from "./blocks-store";
 
-// The blocks are the core's (crates/core/src/web/store.rs): these cases run against the real process.
+// The blocks are the core's (crates/remote/src/web/store.rs): these cases run against the real process.
 let dir: string;
 const opened: WebBlocks[] = [];
 

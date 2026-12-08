@@ -1168,7 +1168,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		startupMark: (call: CoreIpcPortCall) => markStartupFromRenderer(call.args?.[0]),
 	});
 
-	// `log:snapshot` routes directly from tauri-shell to momo-core (`crates/core/src/logs/mod.rs`).
+	// `log:snapshot` routes directly from tauri-shell to momo-core (`crates/services/src/logs/mod.rs`).
 
 	/** Composer modes with no stock event: the other windows that show the tab re-read them (`noteModeChanged`). */
 	const MODE_TOGGLE_COMMANDS: Record<string, true> = {
@@ -3182,7 +3182,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 	// ========================================================================
 
 	// The calling window's open `worktree.onStart` / `worktree.onExit` questions route directly from tauri-shell to
-	// momo-core (`crates/core/src/git/project.rs`).
+	// momo-core (`crates/base/src/git/project.rs`).
 	bindCorePort("git.worktreePromptsIpcPort", {
 		promptsGet: (call: CoreIpcPortCall) => {
 			const win = callerFromPort(call).win;
@@ -3196,7 +3196,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		},
 	});
 
-	// `project-origin:get` routes directly from tauri-shell to momo-core (`crates/core/src/git/project.rs`).
+	// `project-origin:get` routes directly from tauri-shell to momo-core (`crates/base/src/git/project.rs`).
 
 	/**
 	 * The person looks at the window's shown tabs: a focused, unminimized desktop window, or a paired page in the
@@ -3628,7 +3628,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			}
 		},
 	});
-	// `web-push:test` routes directly from tauri-shell to momo-core (`crates/core/src/web/ipc.rs`).
+	// `web-push:test` routes directly from tauri-shell to momo-core (`crates/remote/src/web/ipc.rs`).
 	bindCorePort("web.pushIpcPort", {
 		testPush: async (call: CoreIpcPortCall): Promise<IpcPushTestResult> => {
 			const caller = callerFromPort(call);
@@ -4210,7 +4210,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 
 	// `models:config-open` routes through `models.ipcPort` above.
 
-	// `profiles:command` is the core's (crates/core/src/profiles/ipc.rs); main answers what only it knows.
+	// `profiles:command` is the core's (crates/base/src/profiles/ipc.rs); main answers what only it knows.
 	bindCorePort("profiles.ipcPort", {
 		// Before a project moves to another profile: whether a session of it (its folder, a subfolder, a worktree of
 		// it) is working here, and the worktree folders that go with it.
@@ -4237,7 +4237,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		},
 	});
 
-	// `vms:command` is the core's (crates/core/src/vms/ipc.rs): every change, including a step finishing in the
+	// `vms:command` is the core's (crates/services/src/vms/ipc.rs): every change, including a step finishing in the
 	// background, is told to every desktop window, so none keeps acting on what it read before.
 	bindCorePort("vms.ipcPort", {
 		vmsChanged: async (call: CoreIpcPortCall) => {
@@ -4279,7 +4279,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 
 	// All 13 workspace filesystem channels (including binary `Uint8Array` channels `fs:read-binary`, `fs:save-copy`,
 	// `fs:upload-to-host`), `image:to-model` and `notebook:request` route directly from tauri-shell to momo-core
-	// (`crates/core/src/fs/ipc.rs`).
+	// (`crates/base/src/fs/ipc.rs`).
 	bindCorePort("fs.ipcPort", {
 		notebook: async (call: CoreIpcPortCall): Promise<NotebookResult> => {
 			const caller = callerFromPort(call);
@@ -4367,7 +4367,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			return result;
 		},
 		// The editor's formatter (#77 unit 11): this computer's tabs only; the core decides whether the repository's
-		// command may run and bounds it (workspace-format.ts, crates/core/src/fs/format.rs).
+		// command may run and bounds it (workspace-format.ts, crates/base/src/fs/format.rs).
 		format: async (call: CoreIpcPortCall): Promise<IpcFsFormatResult> => {
 			const caller = callerFromPort(call);
 			const payload = call.args?.[0] as { request?: unknown; tabId?: string } | undefined;
@@ -4586,7 +4586,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 
 	// ========================================================================
 	// Remote devices — this computer as a host, and the hosts it is paired with.
-	// `remote:*` channels route directly from tauri-shell to momo-core (`crates/core/src/remote/mod.rs`).
+	// `remote:*` channels route directly from tauri-shell to momo-core (`crates/remote/src/remote/mod.rs`).
 	// ========================================================================
 	const tailnetWatchers = new Set<number>();
 	interface RemotePortCall {

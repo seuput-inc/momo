@@ -1,7 +1,7 @@
 /**
  * This computer's Linear and Jira connections (contract `src/shared/trackers.ts`): the accounts in
  * `<userData>/trackers.json` (no secret in it), each token in `<userData>/trackers/<id>.bin` (`secret-files.ts`). The
- * requests themselves run in the core (`trackers.request`, `native/momo/crates/core/src/trackers`), which gets each
+ * requests themselves run in the core (`trackers.request`, `native/momo/crates/base/src/trackers`), which gets each
  * account's ready `authorization` header per request and keeps nothing of it.
  *
  * Main keeps the accounts because the keystore is main's (native-rust › Ledger: safeStorage stays with the credential

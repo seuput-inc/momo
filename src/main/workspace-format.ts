@@ -2,7 +2,7 @@
  * `fs:format` (#77 unit 11, F05), forwarded here by the core's fs port: the Files editor's formatter. Main only
  * resolves the file in the calling tab's folder (`resolveWithin`, as `fs:mutate` does) and hands the core the
  * environment it runs programs in; whether the repository's command may run, the run itself and every bound on it
- * (timeout, output caps, links, paths outside the folder) are the core's (`crates/core/src/fs/format.rs`). The
+ * (timeout, output caps, links, paths outside the folder) are the core's (`crates/base/src/fs/format.rs`). The
  * answer is text for the editor; nothing here writes the file, so a failed or slow formatter changes nothing.
  */
 import path from "node:path";

@@ -601,6 +601,7 @@ async fn authenticated_connection_ends(revoke: impl FnOnce(Arc<super::session::E
 /// order they were made, ids and numbers as JavaScript spelled them).
 #[tokio::test]
 async fn a_connection_gets_what_the_typescript_server_wrote() {
+    let _no_stopping_worker = crate::agentctl::service::STOPPING_TEST_LOCK.lock().await;
     let rows = captured("lines");
     assert_eq!(rows.len(), 120);
     let dir = make_temp_dir("momo-core-lines-").unwrap();

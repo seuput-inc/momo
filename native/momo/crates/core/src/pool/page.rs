@@ -32,7 +32,7 @@ use serde_json::{Map, Value, json};
 
 use super::drain::{Batch, EventDrain};
 use super::state::Ctx;
-use crate::remote::events::slim::{SharedBatch, Slimmer, without_frame_bookkeeping};
+use crate::remote::events::slim::{SharedBatch, Slimmer, main_copy, without_frame_bookkeeping};
 use crate::server::Events;
 
 /// The frame tables (were `sidecar.ts`' `FRAME_EVENTS` and the pool's `FORWARDED_TAB_EVENTS`), handed in by main at
@@ -294,33 +294,6 @@ fn emit_batch(lane: &str, batch: Vec<Value>) {
         data["pooled"] = json!(true);
     }
     events.send_bin("sidecar.events", &data, text);
-}
-
-/// What main reads of a batch (`full`: the whole stream, else no `message_update` or `tool_execution_update`): a
-/// `message_update` slimmed by `main`, which starts over whenever main missed an update.
-pub(crate) fn main_copy(full: bool, main: &mut Slimmer, batch: &[Value]) -> Vec<Value> {
-    let mut missed = false;
-    let mut out = Vec::with_capacity(batch.len());
-    for event in batch {
-        match event["type"].as_str() {
-            Some("message_update" | "tool_execution_update") if !full => missed = true,
-            Some("message_update") => out.push(
-                main.slim(std::slice::from_ref(event))
-                    .first()
-                    .cloned()
-                    .unwrap_or_else(|| event.clone()),
-            ),
-            Some("message_end" | "agent_end") => {
-                main.reset();
-                out.push(event.clone());
-            }
-            _ => out.push(event.clone()),
-        }
-    }
-    if missed {
-        main.reset();
-    }
-    out
 }
 
 /// Main reads the whole stream of a tab a paired device views (its link's encoder) or that it asked it of.

@@ -1,6 +1,6 @@
 /**
  * The host protocol's frames (native/momo/crates/shell/PROTOCOL.md §0), the core's wire
- * (`native/momo/crates/core/src/wire.rs`): one JSON object per line, UTF-8; a frame whose JSON carries
+ * (`native/momo/crates/base/src/wire.rs`): one JSON object per line, UTF-8; a frame whose JSON carries
  * `"bin": n` is followed by exactly `n` raw bytes after its newline, which belong to it.
  */
 

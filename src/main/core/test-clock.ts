@@ -1,7 +1,7 @@
 /**
  * Test-only: fake main's timers and the core's together. What moved into the core (R5: computer sharing's reconnect
  * backoff, tailnet poll and scan, the host's slow-rebind line, keep-awake's quiet period) waits on the core's clock
- * (`crates/core/src/clock.rs`), which `vi.useFakeTimers` cannot reach: these turn it manual at main's fake time and
+ * (`crates/base/src/clock.rs`), which `vi.useFakeTimers` cannot reach: these turn it manual at main's fake time and
  * move both by the same step, the core first, so a test reads as it did when the code ran in main.
  */
 import { vi } from "vitest";

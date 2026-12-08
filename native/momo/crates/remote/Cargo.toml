@@ -1,0 +1,72 @@
+[package]
+name = "momo-remote"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# The core's (`momo-core`) remote devices and web edge: the link to paired computers (`remote`), the bytes a device
+# keeps and carries for its hosts (`remotebytes`), the phone page's server (`web`) and the one sender of pushes to pages
+# (`pages`). Split out of `momo-core` so its `rustc --test` holds less of the core at once (6.5 GiB on the 7 GB macOS
+# arm64 runner). Its modules keep their `crate::` paths; `momo-core` re-exports them under the same names and installs
+# what they ask of the layer above (`hooks`).
+
+[lib]
+name = "momo_remote"
+path = "src/lib.rs"
+
+[features]
+# The test hooks and helpers `momo-core`'s own unit tests use (its dev-dependency turns this on). Off in every build
+# that ships.
+test-support = []
+
+[lints]
+workspace = true
+
+[dependencies]
+# The lower layer: the wire and the server's types, the hub's frame, files, git, Tailscale (`lib.rs`).
+momo-base = { path = "../base" }
+tempfile = "3"
+tokio = { version = "1", features = ["rt-multi-thread", "io-std", "io-util", "sync", "process", "time", "macros", "net", "fs", "signal"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value", "float_roundtrip", "preserve_order"] }
+url = "2"
+# The web server (8a) and the remote link's HTTP: hyper's HTTP/1 connection, hyper-util's adapter from tokio's sockets
+# to hyper's I/O traits, http-body-util to build and collect a body under a bound.
+hyper = { version = "1", default-features = false, features = ["client", "server", "http1"] }
+hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
+http-body-util = "0.1"
+sha2 = "0.11"
+# The remote link (`remote/`; native-rust ledger R1-R3), as `remote/crypto.ts` and `wire.ts` spelled it with
+# node:crypto and node:zlib, one RustCrypto generation: X25519 static and ephemeral keys, the HKDF-SHA256 key
+# schedule, the SHA-256 transcript, AES-256-GCM frames under a counter nonce (no `getrandom`: keys come from the
+# handshake, random bytes from `sys::random`). base64url for the raw keys.
+x25519-dalek = { version = "3", default-features = false, features = ["static_secrets", "zeroize"] }
+hkdf = "0.13"
+aes-gcm = { version = "0.11", default-features = false, features = ["aes", "alloc"] }
+base64 = "0.23"
+# Raw deflate with a preset dictionary (the link's context, `deflateRawSync({dictionary})`): `set_dictionary` needs a
+# zlib backend, which miniz_oxide is not; zlib-rs is zlib in Rust (no C toolchain), and yawc's permessage-deflate
+# shares it.
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
+# The web edge (`web/`; 8a): constant-time compares of the serve secret and a device secret's hash, the P-256 device
+# proof (`ieee-p1363` over SHA-256), brotli at quality 9 for a file without a built `.br`, and the WebSocket with
+# permessage-deflate and context takeover both ways, as `ws` negotiates it (yawc is the one maintained crate found
+# that does; MPL-2.0, file-level).
+subtle = "2"
+# `ecdh` is Web Push's key agreement (RFC 8291), `ecdsa` signs its VAPID token (`web/push.rs`).
+p256 = { version = "0.14", default-features = false, features = ["ecdh", "ecdsa", "std"] }
+brotli = { version = "9", default-features = false, features = ["std"] }
+yawc = { version = "0.5", default-features = false, features = ["zlib"] }
+# The WebSocket handshake is answered here, byte for byte as `ws` answers it (yawc's own answer differs: it puts
+# `client_max_window_bits=9` where `ws` says nothing), so the `Sec-WebSocket-Accept` digest is computed here
+# and yawc only frames the upgraded stream; `futures-util` is its `Sink` for sending.
+sha1 = "0.11"
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+
+[dev-dependencies]
+# The test hooks and helpers of the lower layer this crate's own tests use.
+momo-base = { path = "../base", features = ["test-support"] }
+# `test-util`: waits and timeouts are tested on a paused clock.
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "io-util", "sync", "test-util"] }

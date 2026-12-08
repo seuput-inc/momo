@@ -32,7 +32,7 @@ export interface TerminalSnapshot {
 	busy?: boolean;
 }
 /**
- * What a restart keeps of one side-panel terminal (`crates/core/src/termhistory.rs`): its tab's session file, its
+ * What a restart keeps of one side-panel terminal (`crates/base/src/termhistory.rs`): its tab's session file, its
  * order among the tab's terminals, the folder its shell was in, the shell, how it ended, and the tail of its output.
  */
 export interface TerminalCheckpoint {

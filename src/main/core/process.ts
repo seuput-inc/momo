@@ -15,7 +15,7 @@
  * The processes a core starts (git) end with it, so a repository lock's next holder never runs beside a git of a dead
  * core: on POSIX the core leads its own process group and, once it is gone, its owner kills what is left of the group
  * and says so only when none of it exists (`core.gone`); on Windows the core keeps its children in a job object that
- * kills them as its last handle closes (`crates/core/src/sys.rs`). What waited settles only on `core.gone`.
+ * kills them as its last handle closes (`crates/base/src/sys.rs`). What waited settles only on `core.gone`.
  */
 import { randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -397,7 +397,7 @@ export class CoreProcess {
 	report: ((step: CoreLossStep, details: Record<string, string | number | boolean>) => void) | null = null;
 	/**
 	 * The file in which a worktree removal on Windows writes down an empty folder some process still held
-	 * (`MOMO_LEFT_BEHIND`, `crates/core/src/git/left_behind.rs`; `index.ts` sets `<userData>/left-behind-worktrees.json`
+	 * (`MOMO_LEFT_BEHIND`, `crates/base/src/git/left_behind.rs`; `index.ts` sets `<userData>/left-behind-worktrees.json`
 	 * before the first start). Unset, the core leaves nothing behind and such a removal keeps git's failure.
 	 */
 	leftBehindFile: string | null = null;
