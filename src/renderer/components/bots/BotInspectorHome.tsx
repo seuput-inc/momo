@@ -13,9 +13,10 @@
  *   progress or model, elapsed clock) with integrated Open (↗), Stop (■) and Merge actions.
  * - Routines (N): host-authoritative routines (`botHome.routines`, falling back to `useSchedulesOf` on legacy hosts),
  *   with Schedules ↗ when local.
- * - Identity: SOUL.md and MEMORY.md, opened in the bot's Settings.
+ *   Left out while the bot has none (#164).
+ * - Identity: one line, SOUL.md and MEMORY side by side, each opened in the bot's Settings (#164).
  *
- * In the phone's work sheet (`sheet`, sheet C2) Items, Routines and Identity are one 44 px line each (its name, its
+ * In the phone's work sheet (`sheet`, sheet C2) Items and Routines are one 44 px line each (its name, its
  * summary, a chevron) that opens its rows in place, so Needs you stays in the first screen.
  *
  * An item opened from any of them (a row, the chat's item chip, the question inbox's Open in chat) takes the list's
@@ -41,7 +42,12 @@ import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { type Bot, type BotWorker, itemsNeedingYou } from "../../../shared/bots";
 import { activityAt } from "../../../shared/item-activity";
 import type { ItemsV2Request, ListedItem } from "../../../shared/items-v2";
-import { type BotHomeIdentity, type BotHomeRoutine, useBotHome } from "../../hooks/use-bot-home";
+import {
+	type BotHomeBackgroundTask,
+	type BotHomeIdentity,
+	type BotHomeRoutine,
+	useBotHome,
+} from "../../hooks/use-bot-home";
 import { useWorkerItemTitles } from "../../hooks/use-item-links";
 import type { ItemLiveLine } from "../../hooks/use-items-live";
 import { handToTab } from "../../lib/composer-handoff";
@@ -639,6 +645,45 @@ function WorkingItemRow({
 	);
 }
 
+function BackgroundElapsed({ since }: { since: number }) {
+	const now = useNowTick(true);
+	return <span data-inspector-background-elapsed>{formatElapsed(Math.max(0, now - since))}</span>;
+}
+
+/**
+ * Live background tasks (async terminals, background tasks, running/watching schedules) from `botHome` (#159).
+ * Hidden completely when nothing is running in the background.
+ */
+function BackgroundTasks({ tasks }: { tasks: readonly BotHomeBackgroundTask[] }) {
+	const t = useT();
+	if (tasks.length === 0) return null;
+	return (
+		<PanelSection figure={tasks.length} label={t("bots.inspector.background")} name="background">
+			<ul className="-mx-2 flex flex-col" data-inspector-background>
+				{tasks.map(task => (
+					<li
+						className="flex min-h-7 min-w-0 items-center gap-2 rounded-(--sc-radius-sm) px-2 py-1"
+						data-inspector-background-kind={task.kind}
+						data-inspector-background-task={task.id}
+						key={task.id}
+					>
+						<span className="flex w-3.5 shrink-0 items-center justify-center text-sc-sm">
+							<WorkingArc state="background" />
+						</span>
+						<span className="min-w-0 flex-1 truncate text-sc-sm text-(--sc-text)" title={task.title}>
+							{task.title}
+						</span>
+						{task.startedAtMs !== undefined && (
+							<span className="shrink-0 text-sc-xs text-(--sc-text-subtle) tabular-nums">
+								<BackgroundElapsed since={task.startedAtMs} />
+							</span>
+						)}
+					</li>
+				))}
+			</ul>
+		</PanelSection>
+	);
+}
 function Routines({ bot, routines, sheet }: { bot: Bot; routines: readonly BotHomeRoutine[] | null; sheet: boolean }) {
 	const t = useT();
 	// Fall back to `useSchedulesOf` only when host-authoritative `botHome.routines` is not yet available (legacy hosts).
@@ -693,8 +738,8 @@ function Routines({ bot, routines, sheet }: { bot: Bot; routines: readonly BotHo
 			))}
 		</ul>
 	);
-	// Nothing to open: a bot without routines says so in the Home's own section on a wide window only.
-	if (sheet && !list) return null;
+	// Like Workers, the section is left out while the bot has no routines (#164).
+	if (!list) return null;
 	const next = rows.find(row => row.state === "scheduled" && row.next)?.next;
 	return (
 		<HomeSection
@@ -718,49 +763,42 @@ function Routines({ bot, routines, sheet }: { bot: Bot; routines: readonly BotHo
 	);
 }
 
-function Identity({ bot, identity, sheet }: { bot: Bot; identity: BotHomeIdentity | null; sheet: boolean }) {
+/**
+ * Identity in one line (#164): the section's name, then SOUL.md and MEMORY side by side, each opening its file in the
+ * bot's Settings. The same line on a wide window and in the phone's sheet: there is nothing more to fold away.
+ */
+function Identity({ bot, identity }: { bot: Bot; identity: BotHomeIdentity | null }) {
 	const t = useT();
 	const specialty = identity?.specialty ?? bot.specialty ?? undefined;
 	const files = [
-		{
-			file: "soul" as const,
-			name: "SOUL.md",
-			detail: t("bots.inspector.soul"),
-			tooltip: specialty,
-			icon: <FileText aria-hidden />,
-		},
-		{
-			file: "memory" as const,
-			name: "MEMORY",
-			detail: t("bots.inspector.memory"),
-			tooltip: undefined,
-			icon: <Brain aria-hidden />,
-		},
+		{ file: "soul" as const, name: "SOUL.md", tooltip: specialty ?? t("bots.inspector.soul"), icon: <FileText /> },
+		{ file: "memory" as const, name: "MEMORY", tooltip: t("bots.inspector.memory"), icon: <Brain /> },
 	];
 	return (
-		<HomeSection
-			icon={<Brain aria-hidden />}
+		<PanelSection
+			className="pb-2"
+			end={
+				<span className="-me-2 flex items-center gap-0.5">
+					{files.map(entry => (
+						<span className="flex" data-bot-identity={entry.file} key={entry.file}>
+							<Button
+								icon={entry.icon}
+								onClick={() => openBotFile(bot.id, entry.file, bot.device)}
+								size="sm"
+								title={entry.tooltip}
+								variant="ghost"
+							>
+								<span className="font-mono">{entry.name}</span>
+							</Button>
+						</span>
+					))}
+				</span>
+			}
 			label={t("bots.inspector.identity")}
 			name="identity"
-			sheet={sheet}
-			summary="SOUL · MEMORY"
 		>
-			<ul className="-mx-2 flex flex-col">
-				{files.map(entry => (
-					<li key={entry.file}>
-						<ListRow
-							leading={entry.icon}
-							meta={<span className="text-sc-xs text-(--sc-text-subtle)">{entry.detail}</span>}
-							onClick={() => openBotFile(bot.id, entry.file, bot.device)}
-							rowProps={{ "data-bot-identity": entry.file }}
-							size="sm"
-							title={<span className="font-mono">{entry.name}</span>}
-							tooltip={entry.tooltip}
-						/>
-					</li>
-				))}
-			</ul>
-		</HomeSection>
+			{null}
+		</PanelSection>
 	);
 }
 
@@ -979,8 +1017,9 @@ export function BotInspectorHome({
 						/>
 					))}
 			</HomeSection>
+			<BackgroundTasks tasks={home.backgroundTasks} />
 			<Routines bot={bot} routines={home.routines} sheet={sheet} />
-			<Identity bot={bot} identity={home.identity} sheet={sheet} />
+			<Identity bot={bot} identity={home.identity} />
 		</div>
 	);
 }
