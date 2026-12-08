@@ -50,6 +50,7 @@ if (import.meta.main) {
 	for (const [platform, pattern] of [
 		["linux", /^check \(/],
 		["win32", /^win-platform \(/],
+		["darwin", /^(?:mac \/ )?mac-native(?:\s+\(|$)/],
 	] as const) {
 		const measured = new Map<string, number>();
 		for (const job of jobs.filter(entry => pattern.test(entry.name))) {
