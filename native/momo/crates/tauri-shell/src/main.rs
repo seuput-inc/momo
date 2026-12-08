@@ -2347,27 +2347,20 @@ fn run() -> Result<i32, Box<dyn std::error::Error>> {
     } else {
         exe_dir.join("resources")
     };
-    let packaged = packaged_resources.join("app/out/main/index.js").is_file();
-    let app_dir = if packaged {
-        packaged_resources.join("app")
-    } else {
-        std::env::var_os("MOMO_APP_DIR")
-            .map(PathBuf::from)
-            .or_else(|| startup::find_app_dir(exe_dir, |p| p.is_file()))
-            .ok_or("set MOMO_APP_DIR to the actual Node app directory")?
-    };
-    let resources = if packaged {
-        packaged_resources
-    } else {
-        app_dir.join("resources")
-    };
-    let entry = node::entry_script(&app_dir);
-    let build = entry
-        .parent()
-        .and_then(Path::parent)
-        .ok_or("invalid Node entry")?;
+    // The shell finds the app by its own pages, never by Node's main bundle (H final): see `startup::layout`.
+    let startup::Layout {
+        packaged,
+        app_dir,
+        resources,
+        build,
+    } = startup::layout(
+        exe_dir,
+        &packaged_resources,
+        startup::LayoutEnv::from_env(),
+        |p| p.is_file(),
+    )?;
     let renderer = build.join("renderer");
-    let preload = std::fs::read_to_string(build.join("preload/tauri.js"))?;
+    let preload = std::fs::read_to_string(startup::preload_script(&build))?;
     // `bun run dev` (scripts/dev.ts): the page comes from Vite's dev server, which main loads by this variable (window.ts).
     // Only a checkout's run honors it; a packaged app never trusts a page outside its own origin.
     let dev_renderer = match std::env::var("ELECTRON_RENDERER_URL") {
@@ -2376,8 +2369,13 @@ fn run() -> Result<i32, Box<dyn std::error::Error>> {
         })?),
         _ => None,
     };
-    if !entry.is_file() || (dev_renderer.is_none() && !renderer.join("index.html").is_file()) {
-        return Err("actual Node main or React renderer is missing".into());
+    if dev_renderer.is_none() && !renderer.join("index.html").is_file() {
+        return Err("React renderer is missing".into());
+    }
+    // The Node host's own launch inputs, read only for its spawn; they leave with `node::spawn`.
+    let entry = node::entry_script(&app_dir);
+    if !entry.is_file() {
+        return Err("Node main is missing".into());
     }
     if let Some(origin) = &dev_renderer {
         registry::allow_dev_origin(origin);
