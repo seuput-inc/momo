@@ -37,10 +37,19 @@ export function isOrchestrationRole(value: unknown): value is OrchestrationRoleK
 	return ORCHESTRATION_ROLES.some(role => role === value);
 }
 
+/**
+ * What kind of work a fresh delegation carries, read by core from its brief (`open.rs` `task_nature`): `complex` (core,
+ * architecture, Rust, refactors, concurrency) leans toward a strong model of the role's pool, `light` (UI, copy, docs,
+ * lookups) toward a light one. A soft preference only: quota headroom and running load decide first.
+ */
+export const WORKER_TASK_NATURES = ["complex", "light"] as const;
+export type WorkerTaskNature = (typeof WORKER_TASK_NATURES)[number];
+
 /** A fresh delegation's slot is allocated once by core, also used for its capability preflight. */
 export const WorkerRouteSchema = z.object({
 	role: z.optional(z.enum(ORCHESTRATION_ROLES)),
 	slot: z.int().check(z.minimum(0)),
+	nature: z.optional(z.enum(WORKER_TASK_NATURES)),
 	parent: z.optional(
 		z.object({
 			backend: BackendIdSchema,

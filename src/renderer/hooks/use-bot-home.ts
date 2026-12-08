@@ -19,6 +19,7 @@ const CLOCK_SLACK_MS = 3_000;
 
 export type BotHomeReply = ItemsV2Reply<{ protocol: 2; action: "botHome"; bot: string }>;
 export type BotHomeRoutine = BotHomeReply["routines"][number];
+export type BotHomeBackgroundTask = NonNullable<BotHomeReply["backgroundTasks"]>[number];
 export type BotHomeIdentity = BotHomeReply["identity"];
 
 export interface BotHomeModel {
@@ -26,11 +27,13 @@ export interface BotHomeModel {
 	liveByItem: ReadonlyMap<string, ItemLiveLine>;
 	/** Null while not yet read from a current host (or on a legacy host), letting `Routines` use `useSchedulesOf`. */
 	routines: readonly BotHomeRoutine[] | null;
+	backgroundTasks: readonly BotHomeBackgroundTask[];
 	identity: BotHomeIdentity | null;
 	authoritative: boolean;
 }
 
 const NO_LIVE: ReadonlyMap<string, ItemLiveLine> = new Map();
+const NO_BACKGROUND: readonly BotHomeBackgroundTask[] = [];
 
 function stabilizeSince(previous: number | undefined, elapsed: number | undefined, now: number): number | undefined {
 	if (elapsed === undefined) return undefined;
@@ -64,6 +67,7 @@ interface SnapshotState {
 	workers: readonly BotWorker[] | null;
 	liveByItem: ReadonlyMap<string, ItemLiveLine>;
 	routines: readonly BotHomeRoutine[] | null;
+	backgroundTasks: readonly BotHomeBackgroundTask[];
 	identity: BotHomeIdentity | null;
 	authoritative: boolean;
 }
@@ -106,11 +110,15 @@ export function useBotHome(
 					workers: reply.workers,
 					liveByItem: buildLiveMap(reply.live, prev?.key === key ? prev.liveByItem : NO_LIVE, now),
 					routines: reply.legacy ? null : reply.routines,
+					backgroundTasks: reply.backgroundTasks ?? NO_BACKGROUND,
 					identity: reply.identity,
 					authoritative: !reply.legacy,
 				}));
 				const runningNow =
-					hasRunningWork || reply.workers.some(w => w.state === "working") || reply.live.length > 0;
+					hasRunningWork ||
+					reply.workers.some(w => w.state === "working") ||
+					reply.live.length > 0 ||
+					(reply.backgroundTasks?.length ?? 0) > 0;
 				if (!reply.legacy && runningNow) schedule(LIVE_REVIEW_MS);
 			} catch {
 				// Older paired host (or test mock) without `botHome`: fall back to `itemsLive` when work is running.
@@ -129,6 +137,7 @@ export function useBotHome(
 							workers: null,
 							liveByItem: buildLiveMap(liveReply.live, prev?.key === key ? prev.liveByItem : NO_LIVE, now),
 							routines: null,
+							backgroundTasks: NO_BACKGROUND,
 							identity: null,
 							authoritative: false,
 						}));
@@ -161,6 +170,7 @@ export function useBotHome(
 			workers: current?.workers ?? bot.workers ?? [],
 			liveByItem: current?.liveByItem ?? NO_LIVE,
 			routines: current?.routines ?? null,
+			backgroundTasks: current?.backgroundTasks ?? NO_BACKGROUND,
 			identity: current?.identity ?? null,
 			authoritative: current?.authoritative ?? false,
 		};

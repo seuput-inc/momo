@@ -238,6 +238,7 @@ fn dispatch(ctx: Ctx, method: &str, p: P) -> Outcome {
                 device: p.os("device"),
                 task: p.os("task"),
                 opener: p.os("opener"),
+                agent_opened: p.b("agentOpened"),
                 former_ids: p.has("formerIds").then(|| p.strings("formerIds")),
                 backend: p
                     .has("backend")

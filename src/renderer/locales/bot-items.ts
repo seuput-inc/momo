@@ -328,7 +328,7 @@ export const botItemsKo: Record<string, string> = {
 	"hotkeys.row.botItemBack": "봇 항목: 목록으로",
 	"hotkeys.row.botItemPrevious": "봇 항목: 이전 항목",
 	"hotkeys.row.botItemNext": "봇 항목: 다음 항목",
-	"bots.pane.items": "항목",
+	"bots.pane.items": "할일목록",
 	"bots.add.group": "새 그룹",
 
 	"bots.items.status.planned": "예정",
@@ -402,7 +402,7 @@ export const botItemsKo: Record<string, string> = {
 	"bots.items.batch.legacyUnknown": "컴퓨터에서 변경 결과를 확인하지 못했어요. 다시 시도하기 전에 항목을 확인하세요.",
 	"bots.items.batch.notSent": "변경 요청을 보내지 않았어요.",
 	"bots.items.batch.refused": "컴퓨터에서 변경 요청을 거절했어요. 항목의 현재 상태를 확인하세요.",
-	"bots.items.view.back": "항목",
+	"bots.items.view.back": "할일목록",
 	"bots.items.view.place": "{index} / {total}",
 	"bots.items.view.previous": "이전 항목",
 	"bots.items.view.next": "다음 항목",
