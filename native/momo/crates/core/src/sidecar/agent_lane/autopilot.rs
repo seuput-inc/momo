@@ -2472,6 +2472,7 @@ mod tests {
                         cache_write_tokens: 0,
                         reasoning_tokens: 0,
                         cost_usd: Some(0.02),
+                        ..Default::default()
                     },
                 },
                 turn_gen,

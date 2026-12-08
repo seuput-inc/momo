@@ -1244,6 +1244,12 @@ const appStartup = app.whenReady().then(async () => {
 		for (const tab of sidecarPool.allSidecars()) if (!tab.device) tab.syncAccountRotation();
 		devices.hostAccountRotationChanged();
 	});
+	// The load a worker pick spreads over a role pool: this computer's running worker tabs (not coordinators).
+	accountsBridge.setActiveWorkerSource(() =>
+		(sidecarPool?.allSidecars() ?? []).filter(
+			tab => !tab.device && tab.processAlive && tab.accountId && tab.orchestrationRole !== "defaultCoordinator",
+		),
+	);
 	// What picks a new tab's backend: the factory's, and the control tools' pre-flight check of a worker's backend.
 	const backendSelection = {
 		hasRegisteredAccounts: () => accountsBridge.hasEnabledAccounts(),
@@ -2473,7 +2479,9 @@ const appStartup = app.whenReady().then(async () => {
 					false,
 					tab.title,
 					deviceId,
-					undefined,
+					// Opened by this rule, not the person: off the top tab strip until shown. The host cannot say whether
+					// an agent opened the lost tab, and an agent's worker must never land on the strip by itself (#162).
+					{ background: true },
 					[tab.rtab, ...tab.formerRtabs],
 				);
 				return sidecar ? tabId : null;
@@ -2889,7 +2897,8 @@ const appStartup = app.whenReady().then(async () => {
 				false,
 				undefined,
 				undefined,
-				undefined,
+				// Revived by the relaunch, not opened by the person: off the top tab strip until shown (#162).
+				{ background: true },
 				undefined,
 				marker.backend,
 				marker.resumeHandle,

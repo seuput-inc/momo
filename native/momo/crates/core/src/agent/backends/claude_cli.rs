@@ -65,6 +65,23 @@ const DEFAULT_BACKGROUND_IDLE_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 /// [`DEFAULT_BACKGROUND_IDLE_TIMEOUT`] (a warning: the reply stands).
 pub(crate) const BACKGROUND_WAIT_WARNING: &str = "background_wait_warning";
 
+/// Claude Code's own tools a turn held to reading never runs (`--disallowedTools`): every one that writes a file, runs a
+/// command or starts a sub-agent (which would run its own).
+const SCOPED_REFUSED_TOOLS: [&str; 9] = [
+    "Bash",
+    "BashOutput",
+    "KillShell",
+    "Edit",
+    "MultiEdit",
+    "Write",
+    "NotebookEdit",
+    "Task",
+    "Agent",
+];
+
+/// Every tool of Momo's MCP server (`--mcp-config`'s `momo`), allowed without a prompt in a turn held to reading.
+const MOMO_MCP_TOOLS: &str = "mcp__momo";
+
 /// Maps Momo [`ApprovalMode`] onto Claude Code `--permission-mode` values.
 pub const fn claude_permission_mode(mode: ApprovalMode) -> &'static str {
     match mode {
@@ -184,8 +201,29 @@ pub fn build_claude_command(
         }
     }
 
+    // A turn the host held to reading (a bot's Look around, `agent/permission_scope.rs`): Claude Code's own tools that
+    // write, run or start an agent are refused, no MCP server loads but Momo's (whose calls the core's control boundary
+    // holds to the scope), and nothing else is run without a prompt that `-p` never shows.
+    let scoped = turn.is_some_and(|turn| turn.permission_scope.is_some());
+    if scoped {
+        args.push(format!(
+            "--disallowedTools={}",
+            SCOPED_REFUSED_TOOLS.join(",")
+        ));
+        args.push(format!("--allowedTools={MOMO_MCP_TOOLS}"));
+        if !spec.disable_tools {
+            args.push("--strict-mcp-config".to_owned());
+        }
+    }
     args.push("--permission-mode".to_owned());
-    args.push(claude_permission_mode(spec.approval_mode).to_owned());
+    args.push(
+        if scoped {
+            claude_permission_mode(ApprovalMode::Ask)
+        } else {
+            claude_permission_mode(spec.approval_mode)
+        }
+        .to_owned(),
+    );
     // A one-off session (`SessionSpec::ephemeral`: automatic titles, prompt suggestions): nothing in Claude Code's
     // own session history.
     if spec.ephemeral {
@@ -446,6 +484,51 @@ impl Drop for TurnEndGuard {
     }
 }
 
+/// The instructions a conversation holds and the ones the turn in flight carries (`ClaudeSessionRuntime::instructions`).
+#[derive(Default)]
+struct Instructions {
+    held: StdMutex<Option<String>>,
+    carried: StdMutex<Option<String>>,
+}
+
+impl Instructions {
+    /// The message a turn bringing `text` sends: on a resumed conversation that holds others, `text` goes ahead of
+    /// `prompt`. Either way `text` is the conversation's once the turn is delivered.
+    fn message(&self, text: Option<&str>, resumed: bool, prompt: String) -> String {
+        let Some(text) = text else {
+            return prompt;
+        };
+        *self
+            .carried
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(text.to_owned());
+        let held = self
+            .held
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        if resumed && held.as_deref() != Some(text) {
+            format!("{text}\n\n{prompt}")
+        } else {
+            prompt
+        }
+    }
+
+    fn settle(&self, delivered: bool) {
+        let carried = self
+            .carried
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
+        if let Some(text) = carried.filter(|_| delivered) {
+            *self
+                .held
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(text);
+        }
+    }
+}
+
 struct ClaudeSessionRuntime {
     spec: SessionSpec,
     binary: PathBuf,
@@ -460,6 +543,10 @@ struct ClaudeSessionRuntime {
     approval_mode: StdMutex<ApprovalMode>,
     /// R8 P1-6: Prior conversation history handed off on fresh thread after account switch.
     pending_handoff_history: StdMutex<Vec<crate::agent::types::HistoryMessage>>,
+    /// The standing instructions the conversation holds: the ones its first turn appended, or ones a delivered turn
+    /// carried ahead of its message. A `--resume`d conversation answers from its first ones, so changed ones (a bot's
+    /// edited rules, its MEMORY.md) ride the next turn's message, as on Codex (`bot_rules.rs`).
+    instructions: Instructions,
     stream_idle_timeout: Duration,
     tool_idle_timeout: Duration,
     background_idle_timeout: Duration,
@@ -537,6 +624,9 @@ impl ClaudeSessionRuntime {
 
     /// Records one event of the turn of generation `turn_gen` (a replaced turn's records nothing).
     fn observe_event(&self, event: &AgentEvent, turn_gen: Option<u64>) -> Result<(), AgentError> {
+        if let AgentEvent::TurnFinished { reason, .. } = event {
+            self.instructions.settle(reason.delivered());
+        }
         self.transcript
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -768,6 +858,7 @@ impl AgentAdapter for ClaudeCliAdapter {
                 active_turn_task: StdMutex::new(None),
                 approval_mode: StdMutex::new(initial_mode),
                 pending_handoff_history: StdMutex::new(handoff_history),
+                instructions: Instructions::default(),
                 stream_idle_timeout,
                 tool_idle_timeout,
                 background_idle_timeout,
@@ -892,6 +983,11 @@ impl AgentAdapter for ClaudeCliAdapter {
                 );
                 let effective_prompt =
                     crate::agent::types::format_history_handoff_prompt(&handoff, &input.prompt);
+                let effective_prompt = runtime.instructions.message(
+                    claude_instructions(&runtime.spec, Some(&input)),
+                    resume_id.is_some(),
+                    effective_prompt,
+                );
                 if let Some(mut stdin) = child.stdin.take() {
                     let effective_prompt = if input.attachments.is_empty() {
                         effective_prompt
@@ -1390,6 +1486,90 @@ mod tests {
             }
         }
     }
+    /// A turn held to reading (a bot's Look around) refuses every writing or running tool, loads no MCP server but
+    /// Momo's and prompts for nothing, whatever the session's own mode; the next turn is the session's again.
+    #[test]
+    fn a_turn_held_to_reading_refuses_writing_tools_and_other_mcp_servers() {
+        let mut spec = SessionSpec::new("s", "/repo");
+        spec.approval_mode = ApprovalMode::FullAccess;
+        let mut turn = TurnInput::text("look");
+        turn.permission_scope = Some(crate::agent::TurnPermissionScope::ReadOnlyLookAround);
+        let args =
+            build_claude_command("claude".into(), &spec, Some(&turn), None, false, None).args;
+        let refused = args
+            .iter()
+            .find_map(|arg| arg.strip_prefix("--disallowedTools="))
+            .unwrap();
+        for tool in [
+            "Bash",
+            "Edit",
+            "MultiEdit",
+            "Write",
+            "NotebookEdit",
+            "Task",
+            "Agent",
+        ] {
+            assert!(refused.split(',').any(|named| named == tool), "{tool}");
+        }
+        assert!(args.iter().any(|arg| arg == "--allowedTools=mcp__momo"));
+        assert!(args.iter().any(|arg| arg == "--strict-mcp-config"));
+        assert!(
+            args.windows(2)
+                .any(|p| p == ["--permission-mode", "default"])
+        );
+        assert!(!args.iter().any(|arg| arg == "bypassPermissions"));
+        let plain = build_claude_command(
+            "claude".into(),
+            &spec,
+            Some(&TurnInput::text("fix")),
+            None,
+            false,
+            None,
+        )
+        .args;
+        assert!(
+            plain
+                .windows(2)
+                .any(|p| p == ["--permission-mode", "bypassPermissions"])
+        );
+        assert!(!plain.iter().any(|arg| arg.starts_with("--disallowedTools")));
+        assert!(!plain.iter().any(|arg| arg == "--strict-mcp-config"));
+    }
+
+    /// A resumed conversation answers from its first instructions: changed ones ride ahead of the next message until a
+    /// turn carrying them is delivered, and unchanged ones never repeat.
+    #[test]
+    fn changed_instructions_ride_the_next_message_of_a_resumed_conversation() {
+        let instructions = Instructions::default();
+        // A new conversation takes them through `--append-system-prompt-file` alone.
+        assert_eq!(
+            instructions.message(Some("rules v1"), false, "hi".into()),
+            "hi"
+        );
+        instructions.settle(true);
+        assert_eq!(
+            instructions.message(Some("rules v1"), true, "again".into()),
+            "again"
+        );
+        instructions.settle(true);
+        assert_eq!(
+            instructions.message(Some("rules v2"), true, "next".into()),
+            "rules v2\n\nnext"
+        );
+        // Not delivered: the next turn carries them again.
+        instructions.settle(false);
+        assert_eq!(
+            instructions.message(Some("rules v2"), true, "retry".into()),
+            "rules v2\n\nretry"
+        );
+        instructions.settle(true);
+        assert_eq!(
+            instructions.message(Some("rules v2"), true, "later".into()),
+            "later"
+        );
+        assert_eq!(instructions.message(None, true, "plain".into()), "plain");
+    }
+
     #[test]
     fn builds_exact_claude_stream_json_argv_with_resume_model_and_permissions() {
         let mut spec = SessionSpec::new("tab-claude", "/repo");
@@ -2263,6 +2443,7 @@ mod tests {
             active_turn_task: StdMutex::new(None),
             approval_mode: StdMutex::new(ApprovalMode::Ask),
             pending_handoff_history: StdMutex::new(Vec::new()),
+            instructions: Instructions::default(),
             stream_idle_timeout: DEFAULT_STREAM_IDLE_TIMEOUT,
             tool_idle_timeout: DEFAULT_TOOL_IDLE_TIMEOUT,
             background_idle_timeout: DEFAULT_BACKGROUND_IDLE_TIMEOUT,

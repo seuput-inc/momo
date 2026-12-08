@@ -1351,12 +1351,128 @@ fn subject_from_changes(value: &Value) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// Formats one tool call as `(tool_name, short_subject)` for `botHome` / `itemsLive` rows (#109, #140).
+fn is_generic_path_root(segment: &str) -> bool {
+    matches!(
+        segment.to_ascii_lowercase().as_str(),
+        "users" | "home" | "tmp" | "var" | "private" | "opt" | "etc"
+    )
+}
+
+fn is_windows_drive(segment: &str) -> bool {
+    let bytes = segment.as_bytes();
+    bytes.len() == 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
+}
+
+fn shorten_path_token(token: &str) -> Option<String> {
+    if token.contains("://") {
+        return None;
+    }
+    let lead_len = token
+        .bytes()
+        .take_while(|b| matches!(b, b'(' | b'"' | b'\'' | b'[' | b'`' | b'<'))
+        .count();
+    let tail_slice = &token[lead_len..];
+    let trail_len = tail_slice
+        .bytes()
+        .rev()
+        .take_while(|b| matches!(b, b')' | b'"' | b'\'' | b']' | b'`' | b'>' | b',' | b';'))
+        .count();
+    let core_end = tail_slice.len().saturating_sub(trail_len);
+    let lead = &token[..lead_len];
+    let core = &tail_slice[..core_end];
+    let trail = &tail_slice[core_end..];
+
+    let has_traversal = core.starts_with("../") || core.starts_with("..\\");
+    let has_home = core.starts_with("~/") || core.starts_with("~\\");
+    let has_drive = core.len() >= 3
+        && core.as_bytes()[0].is_ascii_alphabetic()
+        && core.as_bytes()[1] == b':'
+        && matches!(core.as_bytes()[2], b'/' | b'\\');
+    let has_abs = core.starts_with('/') && core[1..].contains('/');
+    let raw_parts: Vec<&str> = core
+        .split(['/', '\\'])
+        .filter(|part| !part.is_empty())
+        .collect();
+    if !has_traversal && !has_home && !has_drive && !has_abs && raw_parts.len() < 4 {
+        return None;
+    }
+
+    let mut parts: Vec<&str> = raw_parts
+        .into_iter()
+        .filter(|part| *part != "." && *part != "..")
+        .collect();
+    if parts.is_empty() {
+        return None;
+    }
+    if parts.first().is_some_and(|part| is_windows_drive(part)) {
+        parts.remove(0);
+    }
+    if parts.len() > 2
+        && parts.first().is_some_and(|part| {
+            part.eq_ignore_ascii_case("users") || part.eq_ignore_ascii_case("home")
+        })
+    {
+        parts.drain(0..2);
+    }
+    let leaf = *parts.last()?;
+    let short = if parts.len() >= 2 {
+        let parent = parts[parts.len() - 2];
+        if is_generic_path_root(parent) {
+            leaf.to_owned()
+        } else {
+            format!("{parent}/{leaf}")
+        }
+    } else {
+        leaf.to_owned()
+    };
+    Some(format!("{lead}{short}{trail}"))
+}
+
+fn shorten_paths_in_text(text: &str) -> String {
+    let mut changed = false;
+    let out: Vec<String> = text
+        .split_whitespace()
+        .map(|token| match shorten_path_token(token) {
+            Some(short) => {
+                changed = true;
+                short
+            }
+            None => token.to_owned(),
+        })
+        .collect();
+    if changed {
+        out.join(" ")
+    } else {
+        text.to_owned()
+    }
+}
+
+fn split_tool_name_path(name: &str) -> (String, Option<String>) {
+    let trimmed = trim(name);
+    if let Some(space_at) = trimmed.find(char::is_whitespace) {
+        let head = &trimmed[..space_at];
+        let tail = trim(&trimmed[space_at..]);
+        if !tail.is_empty()
+            && !tail.contains(char::is_whitespace)
+            && let Some(short) = shorten_path_token(tail)
+        {
+            return (head.to_owned(), Some(short));
+        }
+        return (shorten_paths_in_text(trimmed), None);
+    }
+    if let Some(short) = shorten_path_token(trimmed) {
+        return (short, None);
+    }
+    (trimmed.to_owned(), None)
+}
+
+/// Formats one tool call as `(tool_name, short_subject)` for `botHome` / `itemsLive` rows (#109, #140, #158).
 pub fn tool_activity_label(
     name: &str,
     arguments: &Value,
     intent: Option<&str>,
 ) -> (String, Option<String>) {
+    let (clean_name, name_detail) = split_tool_name_path(name);
     let subject = intent
         .map(trim)
         .filter(|intent| !intent.is_empty())
@@ -1367,7 +1483,9 @@ pub fn tool_activity_label(
                 if let Some(text) = raw.as_str() {
                     let value = trim(text);
                     let value = if is_path_subject_key(key) {
-                        value.rsplit(['/', '\\']).find(|part| !part.is_empty())?
+                        value
+                            .rsplit(['/', '\\'])
+                            .find(|part| !part.is_empty() && *part != "." && *part != "..")?
                     } else {
                         value.lines().map(trim).find(|line| !line.is_empty())?
                     };
@@ -1382,8 +1500,9 @@ pub fn tool_activity_label(
             })
         })
         .or_else(|| arguments.get("changes").and_then(subject_from_changes))
-        .map(|subject| one_line(&subject, 80));
-    (name.to_owned(), subject)
+        .or(name_detail)
+        .map(|subject| one_line(&shorten_paths_in_text(&subject), 80));
+    (clean_name, subject)
 }
 
 /// What a running worker does now, for its item's row on the bot Home (#109): the newest tool call of its running turn
@@ -1726,3 +1845,60 @@ pub fn elsewhere(holder: Option<String>, work: Option<StoredWork>) -> OpenElsewh
 use head as _;
 /// Re-export so the cut helper reads the same everywhere a family needs it.
 pub use js::head as head_text;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tool_activity_label_shortens_traversal_and_home_paths() {
+        assert_eq!(
+            tool_activity_label(
+                "File ../../../../../../Users/choejinseo/momo/workspaces/momo/agent-7bd3cf64/src/renderer/components/bots/BotInspectorHome.tsx",
+                &json!({}),
+                None,
+            ),
+            ("File".into(), Some("bots/BotInspectorHome.tsx".into()))
+        );
+        assert_eq!(
+            tool_activity_label(
+                "File ../../../../../../Users/choejinseo/momo/workspaces/momo/agent-7bd3cf64/src/renderer/components/bots/BotInspectorHome.tsx",
+                &json!({"Path": "/Users/choejinseo/momo/workspaces/momo/agent-7bd3cf64/src/renderer/components/bots/BotInspectorHome.tsx"}),
+                None,
+            ),
+            ("File".into(), Some("BotInspectorHome.tsx".into()))
+        );
+        assert_eq!(
+            tool_activity_label(
+                "Bash",
+                &json!({"command": "cat /Users/choejinseo/momo/workspaces/momo/README.md"}),
+                None,
+            ),
+            ("Bash".into(), Some("cat momo/README.md".into()))
+        );
+        assert_eq!(
+            tool_activity_label(
+                "read_file",
+                &json!({}),
+                Some("Reading ../../../../../../Users/alice/notes.md"),
+            ),
+            ("read_file".into(), Some("Reading notes.md".into()))
+        );
+        // Short relative paths and URLs stay untouched.
+        assert_eq!(
+            tool_activity_label("Bash", &json!({"command": "bun test src/renderer"}), None),
+            ("Bash".into(), Some("bun test src/renderer".into()))
+        );
+        assert_eq!(
+            tool_activity_label(
+                "web_fetch",
+                &json!({"url": "https://github.com/seuput-inc/momo/issues/158"}),
+                None,
+            ),
+            (
+                "web_fetch".into(),
+                Some("https://github.com/seuput-inc/momo/issues/158".into())
+            )
+        );
+    }
+}

@@ -3313,12 +3313,12 @@ async fn look_around_is_on_for_a_new_bot_every_four_hours_on_weekdays_and_follow
 }
 
 #[tokio::test]
-async fn a_codex_bot_cannot_arm_or_enable_a_read_only_look_around() {
+async fn an_antigravity_bot_cannot_arm_or_enable_a_read_only_look_around() {
     let root = Scratch::new();
     let (control, asked, id) = ada(&root, Mails::default(), |_, _| None).await;
     control.bots().change(&id, |bot| {
         bot.backend = Some(crate::agent::BackendId::ProviderCli(
-            crate::agent::ProviderCliKind::Codex,
+            crate::agent::ProviderCliKind::Antigravity,
         ));
         bot.home = Some("native-thread".into());
     });
@@ -6257,4 +6257,96 @@ async fn a_new_dispatch_s_silent_turn_end_wakes_the_opener_even_after_a_pass_saw
     assert_eq!(told.len(), 2, "{told:?}");
     assert!(told[1].contains("dispatch=\"d2\""), "{}", told[1]);
     assert!(told[1].contains("Answer of d2"), "{}", told[1]);
+}
+
+/// A non-OMP tab's GUI tools (`gui_tools.rs`): listed whatever the control tools' switch says, run through main's
+/// `guiTool` for the calling tab alone, refused for a tab that no longer holds the session and under a Look around.
+#[tokio::test]
+async fn a_non_omp_tab_runs_the_gui_tools_through_main_for_its_own_tab_alone() {
+    let lane = json!({ "kind": "provider_cli", "provider": "claude_code" });
+    let (control, asked) = rig(
+        json!({
+            "enabled": false,
+            "tabs": [tab("cc", json!({ "sessionPath": "native-cc", "laneTab": "lane-cc", "backend": lane }))],
+        }),
+        Caps::default(),
+        |method, args| match method {
+            "guiTool" => {
+                Ok(json!({ "text": format!("read {}", args["args"]["lines"]), "isError": false }))
+            }
+            _ => Ok(Value::Null),
+        },
+    );
+    let schema = |name: &str| crate::agent::ToolSchema {
+        name: name.to_owned(),
+        description: name.to_owned(),
+        input_schema: json!({ "type": "object" }),
+    };
+    let _ = control
+        .gui_tools
+        .set(vec![schema("gui_terminal_read"), schema("gui_visualize")]);
+    assert_eq!(control.gui_tools().len(), 2);
+    let ran = control
+        .gui_tool(
+            "cc",
+            "native-cc",
+            "gui_terminal_read",
+            json!({ "lines": 5 }),
+        )
+        .await;
+    assert_eq!((ran.text.as_str(), ran.is_error), ("read 5", false));
+    let sent = asked
+        .lock()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|(m, _)| m == "guiTool")
+        .cloned()
+        .unwrap()
+        .1;
+    assert_eq!(
+        sent,
+        json!({ "tabId": "cc", "tool": "gui_terminal_read", "args": { "lines": 5 } })
+    );
+    // Another session's name, or a tool that is none of them, runs nothing.
+    let asks = || {
+        asked
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(m, _)| m == "guiTool")
+            .count()
+    };
+    assert!(
+        control
+            .gui_tool("cc", "native-other", "gui_terminal_read", json!({}))
+            .await
+            .is_error
+    );
+    assert!(
+        control
+            .gui_tool("cc", "native-cc", "momo_sessions", json!({}))
+            .await
+            .is_error
+    );
+    assert_eq!(asks(), 1);
+    // Under a Look around the scope decides, as omp's guard and a direct API's loop do: neither tool only reads files.
+    control.scope_turn(
+        "native-cc",
+        crate::agentctl::service::turn_scope::ScopedTurn {
+            scope: crate::agent::TurnPermissionScope::ReadOnlyLookAround,
+            bot: "bot-1".into(),
+            run: "run-1".into(),
+            token: "0123456789abcdef".into(),
+        },
+    );
+    let refused = control
+        .gui_tool("cc", "native-cc", "gui_visualize", json!({}))
+        .await;
+    assert!(
+        refused.is_error && refused.text.contains("read_only_look_around"),
+        "{}",
+        refused.text
+    );
+    assert_eq!(asks(), 1);
 }

@@ -1382,7 +1382,7 @@ describe("AgentControlRuntime", () => {
 		expect(start?.tabId).toBe("main0001");
 		expect(start?.command).toEqual({ type: "set_autopilot", action: "start", preset: "local" });
 		expect(start?.timeoutMs).toBeGreaterThanOrEqual(960_000);
-		expect(spawned[0]).toEqual({ device: "dev1", sessionPath: "/h/sessions/run.jsonl" });
+		expect(spawned[0]).toEqual({ device: "dev1", sessionPath: "/h/sessions/run.jsonl", background: true });
 		expect(started.text).toContain("new00003");
 		expect(runtime.parentOf("new00003")).toEqual({ callerTabId: "main0001" });
 		expect(openers).toHaveBeenCalledWith("new00003", "main0001");
@@ -2047,7 +2047,8 @@ describe("AgentControlRuntime", () => {
 				message: "clean up the child sessions",
 			});
 			expect(sent.isError, sent.text).toBe(false);
-			expect(spawned).toEqual([{ sessionPath: "/far/s-main.jsonl", device: "dev-1" }]);
+			// A view nests under nobody, yet an agent opened it: off the person's top tab strip (#162).
+			expect(spawned).toEqual([{ sessionPath: "/far/s-main.jsonl", device: "dev-1", background: true }]);
 			const prompt = commands.find(entry => entry.command.type === "prompt");
 			expect(prompt?.tabId).toBe("view0004");
 			expect(JSON.stringify(prompt?.command)).toContain("clean up the child sessions");
@@ -2064,7 +2065,8 @@ describe("AgentControlRuntime", () => {
 			const opened = await runtime.run(win, "main0001", T.open, { reopen: "s-main" });
 			expect(opened.isError, opened.text).toBe(false);
 			expect(opened.text).toContain("view0004");
-			expect(spawned).toEqual([{ sessionPath: "/far/s-main.jsonl", device: "dev-1" }]);
+			// A view nests under nobody, yet an agent opened it: off the person's top tab strip (#162).
+			expect(spawned).toEqual([{ sessionPath: "/far/s-main.jsonl", device: "dev-1", background: true }]);
 			expect(openers).not.toHaveBeenCalled();
 			const mine = (await runtime.run(win, "main0001", T.list, { scope: "app", mine: true })).text;
 			expect(mine).toMatch(/^0 sessions/);
@@ -2087,7 +2089,7 @@ describe("AgentControlRuntime", () => {
 			};
 			const sent = await runtime.run(win, "main0001", T.send, { session: "hosted", message: "hello" });
 			expect(sent.isError, sent.text).toBe(false);
-			expect(spawned).toEqual([{ sessionPath: "/s/hosted.jsonl" }]);
+			expect(spawned).toEqual([{ sessionPath: "/s/hosted.jsonl", background: true }]);
 			expect(commands.find(entry => entry.command.type === "prompt")?.tabId).toBe("view0005");
 			expect(openers).not.toHaveBeenCalled();
 		});
@@ -2121,6 +2123,7 @@ describe("AgentControlRuntime", () => {
 			cwd: "C:\\wt\\gui-agent-x",
 			device: "dev-1",
 			worktree: { name: "part-a", branch: "omp/agent/part-a", baseCwd: "C:\\work", path: "C:\\wt\\gui-agent-x" },
+			background: true,
 		});
 	});
 
@@ -3172,7 +3175,8 @@ describe("a session's own wake-up", () => {
 		const file = await sessionFile();
 		const none = setup({ outsideWindow: true });
 		await none.runtime.wakeSession(wakeable(file), "run-2");
-		expect(none.spawned).toEqual([{ sessionPath: file }]);
+		// Woken by its schedule, not opened by the person: off the top tab strip until shown (#162).
+		expect(none.spawned).toEqual([{ sessionPath: file, background: true }]);
 		// No tab to send to yet: the outbox holds the mail until the opened tab answers.
 		expect(mails(none.commands)).toEqual([]);
 
@@ -3199,7 +3203,7 @@ describe("a session's own wake-up", () => {
 			wakeResume: async id => (id === session ? handle : null),
 		};
 		await rig.runtime.wakeSession(wakeable(session), "closed-native");
-		expect(rig.spawned).toEqual([{ sessionPath: session, backend, resumeHandle: handle }]);
+		expect(rig.spawned).toEqual([{ sessionPath: session, backend, resumeHandle: handle, background: true }]);
 		await expect(rig.runtime.wakeSession(wakeable("missing-native"), "missing-native")).rejects.toThrow(
 			"session to wake is gone",
 		);

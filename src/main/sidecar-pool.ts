@@ -302,6 +302,8 @@ interface TabHandle {
 	openedBy: string | null;
 	openedBySession: string | null;
 	openedByDevice: string | null;
+	/** An agent or a rule opened the tab, not the person (the core's `agentOpened`), kept like `openedBy`. */
+	agentOpened: boolean;
 	/** The windows the core wired the tab's full channel to (its `shown` items), kept only to seed a new core. */
 	shownIn: Set<number>;
 	/** Paired devices that view this tab through their own tab on this host, by the id the core knows them by. */
@@ -552,6 +554,7 @@ export class SidecarPool {
 				openedBy: handle.openedBy,
 				openedBySession: handle.openedBySession,
 				openedByDevice: handle.openedByDevice,
+				...(handle.agentOpened ? { agentOpened: true } : {}),
 				full: [...handle.shownIn],
 				views: [...handle.views.keys()],
 				lane: handle.sidecar.laneId ?? null,
@@ -637,6 +640,7 @@ export class SidecarPool {
 					handle.openedBy = (item.openedBy as string | null) ?? null;
 					handle.openedBySession = (item.openedBySession as string | null) ?? null;
 					handle.openedByDevice = (item.openedByDevice as string | null) ?? null;
+					handle.agentOpened = item.agentOpened === true;
 				}
 				return;
 			}
@@ -1340,6 +1344,7 @@ export class SidecarPool {
 			openedBy: null,
 			openedBySession: null,
 			openedByDevice: null,
+			agentOpened: false,
 			shownIn: new Set(),
 			views: new Map(),
 		};
@@ -1390,7 +1395,14 @@ export class SidecarPool {
 		deferStart = false,
 		title?: string,
 		device?: string,
-		agent?: { task?: string; opener?: string; role?: OrchestrationRoleKey; workerRoute?: WorkerRoute },
+		agent?: {
+			task?: string;
+			opener?: string;
+			role?: OrchestrationRoleKey;
+			workerRoute?: WorkerRoute;
+			/** An agent or a rule opens it, not the person: it stays off the top tab strip until shown (`agentOpened`). */
+			background?: boolean;
+		},
 		formerIds?: string[],
 		backend?: IpcAgentBackendId,
 		resumeHandle?: unknown,
@@ -1407,6 +1419,7 @@ export class SidecarPool {
 			device,
 			task: agent?.task,
 			opener: agent?.opener,
+			...(agent?.background ? { agentOpened: true } : {}),
 			...(agent?.workerRoute ? { workerRoute: agent.workerRoute } : {}),
 			...(agent?.role ? { role: agent.role } : {}),
 			formerIds,

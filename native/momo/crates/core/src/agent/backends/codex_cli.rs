@@ -232,10 +232,17 @@ pub fn build_codex_exec_command(
     is_windows: bool,
     instructions: Option<&InstructionsProfile>,
 ) -> Result<CliCommandSpec, AgentError> {
-    let policy =
-        codex_exec_policy_args(spec.approval_mode).ok_or_else(|| AgentError::InvalidSpec {
-            message: "Codex Ask runs through codex app-server, not codex exec".to_owned(),
-        })?;
+    // A turn the host held to reading (a bot's Look around, `agent/permission_scope.rs`) runs in the read-only sandbox,
+    // never asking, with none of the account's own MCP servers: only Momo's, whose calls the core holds to the scope.
+    let scoped = turn.permission_scope.is_some();
+    let mode = if scoped {
+        ApprovalMode::ReadOnly
+    } else {
+        spec.approval_mode
+    };
+    let policy = codex_exec_policy_args(mode).ok_or_else(|| AgentError::InvalidSpec {
+        message: "Codex Ask runs through codex app-server, not codex exec".to_owned(),
+    })?;
     let effective_resume = resume_id
         .filter(|id| !id.is_empty())
         .or_else(|| spec.resume.as_ref().map(|handle| handle.native_id.as_str()))
@@ -261,6 +268,18 @@ pub fn build_codex_exec_command(
     if let Some(tier) = spec.effective_speed(Some(turn)).openai_service_tier() {
         args.push("-c".to_owned());
         args.push(format!("service_tier={}", toml_basic_string(tier)));
+    }
+    if scoped && !spec.disable_tools {
+        let servers = match codex_home(&spec.env) {
+            Some(home) => super::codex_config::configured_mcp_servers(&home)
+                .map_err(|message| AgentError::InvalidSpec { message })?,
+            None => Default::default(),
+        };
+        let mut servers = servers;
+        servers.remove("momo");
+        if let Some(off) = super::codex_config::mcp_servers_off_override(&servers) {
+            args.extend(["-c".to_owned(), off]);
+        }
     }
     if spec.disable_tools {
         // A session whose model may use no tool (`SessionSpec::disable_tools`: automatic titles, prompt suggestions)
@@ -2851,6 +2870,14 @@ impl AgentAdapter for CodexCliAdapter {
                 let effective_prompt =
                     crate::agent::types::format_history_handoff_prompt(&handoff, &input.prompt);
                 if transport_mode == CodexTransportMode::AppServer {
+                    // The thread keeps the policy it was opened with: a turn held to reading never runs on it.
+                    if input.permission_scope.is_some() {
+                        runtime.restore_handoff(handoff);
+                        return Err(AgentError::UnsupportedCapability {
+                            backend,
+                            capability: "read_only_look_around".to_owned(),
+                        });
+                    }
                     let Some(thread_id) = runtime.thread_id() else {
                         runtime.restore_handoff(handoff);
                         return Err(AgentError::SessionNotReady {
@@ -2910,6 +2937,29 @@ impl AgentAdapter for CodexCliAdapter {
                     runtime.is_windows,
                     instructions.as_ref(),
                 )?;
+                // `exec resume` answers from the instructions its thread started with: changed ones (a bot's edited
+                // rules, its MEMORY.md) go ahead of this turn's message, as on `app-server`, and are the thread's once
+                // the turn is delivered (`observe_event`).
+                let effective_prompt = match input
+                    .system_prompt
+                    .as_deref()
+                    .filter(|text| !text.is_empty())
+                {
+                    Some(text) => {
+                        runtime.stage_inline_instructions(Some(text.to_owned()));
+                        let held = runtime
+                            .thread_instructions
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner())
+                            .clone();
+                        if resume_id.is_some() && held.as_deref() != Some(text) {
+                            format!("{text}\n\n{effective_prompt}")
+                        } else {
+                            effective_prompt
+                        }
+                    }
+                    None => effective_prompt,
+                };
                 let images = exec_images(&mut cmd_spec, &effective_prompt, &input.attachments)
                     .map_err(|err| AgentError::SpawnFailed {
                         message: format!("preparing Codex image files: {err}"),
@@ -3610,6 +3660,59 @@ mod tests {
             None,
         )
         .map(|built| built.args)
+    }
+
+    /// A turn held to reading (a bot's Look around) runs `codex exec` in the read-only sandbox with every MCP server the
+    /// account's config.toml declares off, whatever the session's mode; the next turn runs in the session's own mode.
+    #[test]
+    fn a_turn_held_to_reading_runs_read_only_without_the_account_s_mcp_servers() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::write(
+            home.path().join("config.toml"),
+            "[mcp_servers.alpha]\ncommand = \"node\"\n[mcp_servers.momo]\ncommand = \"momo\"\n",
+        )
+        .unwrap();
+        let mut spec = SessionSpec::new("tab-codex", "/repo");
+        spec.approval_mode = ApprovalMode::FullAccess;
+        spec.env.insert(
+            "CODEX_HOME".to_owned(),
+            home.path().to_string_lossy().into_owned(),
+        );
+        let mut turn = TurnInput::text("look");
+        turn.permission_scope = Some(crate::agent::TurnPermissionScope::ReadOnlyLookAround);
+        let args =
+            build_codex_exec_command(PathBuf::from("codex"), &spec, &turn, None, false, None)
+                .unwrap()
+                .args;
+        assert!(
+            args.windows(2).any(|p| p == ["--sandbox", "read-only"]),
+            "{args:?}"
+        );
+        assert!(
+            !args.iter().any(|arg| arg.contains("dangerously")),
+            "{args:?}"
+        );
+        assert!(
+            args.windows(2)
+                .any(|p| p == ["-c", r#"mcp_servers={"alpha"={enabled=false}}"#]),
+            "{args:?}"
+        );
+        let plain = build_codex_exec_command(
+            PathBuf::from("codex"),
+            &spec,
+            &TurnInput::text("fix"),
+            None,
+            false,
+            None,
+        )
+        .unwrap()
+        .args;
+        assert!(
+            plain
+                .iter()
+                .any(|arg| arg == "--dangerously-bypass-approvals-and-sandbox")
+        );
+        assert!(!plain.iter().any(|arg| arg.starts_with("mcp_servers=")));
     }
 
     /// An automatic title's throwaway session runs in a scratch folder that is no Git repository: Codex skips its

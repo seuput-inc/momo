@@ -412,6 +412,9 @@ async fn sanitize(
                 descriptor.insert("openedByDevice".into(), Value::from(device));
             }
         }
+        if candidate.get("agentOpened") == Some(&Value::Bool(true)) {
+            descriptor.insert("agentOpened".into(), Value::Bool(true));
+        }
         let former: Vec<Value> = candidate
             .get("formerIds")
             .and_then(Value::as_array)

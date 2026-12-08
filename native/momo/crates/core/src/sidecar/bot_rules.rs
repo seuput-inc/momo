@@ -8,11 +8,13 @@
 //! - Claude Code: `--append-system-prompt-file` of the turn's invocation (never the text on the command line, which
 //!   a Windows `claude.cmd` shim cut at its first line break), which Claude keeps from a conversation's first turn
 //!   only: a `--resume`d (or `--fork-session`ed) conversation answered from its first instructions when a later call
-//!   appended others, so a change takes effect in the chat's next conversation;
+//!   appended others, so changed ones (the bot's edited rules, its MEMORY.md) also go ahead of the next turn's message
+//!   and are the conversation's once that turn is delivered (`claude_cli.rs` `Instructions`);
 //! - Codex CLI (`codex exec`, 0.172): `developer_instructions` in a per-turn profile file (`exec -p`), which Codex
 //!   keeps in the thread as a developer message, never a user one; like Claude Code, an `exec resume`d thread
-//!   answered from its first instructions when a later call gave others. Its `app-server` transport (Ask), whose
-//!   thread opens with the session before any turn, refuses a turn that brings instructions;
+//!   answered from its first instructions when a later call gave others, so changed ones go ahead of the next turn's
+//!   message too. Its `app-server` transport (Ask) opens a thread with them before its first turn and hands a resumed
+//!   thread changed ones the same way (`instruct_app_server_thread`);
 //! - Antigravity: ACP session metadata on open and resume; changing the section reopens the same conversation.
 //! - A generic PTY has no standing instruction channel.
 //!
@@ -428,9 +430,9 @@ pub(super) fn takes_instructions(backend: BackendId) -> bool {
 }
 
 /// How a changed bot section reaches a chat on `backend` (`agent_control_bot`'s `instructions`): `applied_live` when
-/// its next turn carries it (omp and a direct API build it into every turn; a conversation not started yet takes it
-/// with its first), `pending_next_session` when the conversation keeps the instructions it started with (Claude Code,
-/// Codex CLI) until the chat's next conversation.
+/// its next turn carries it (omp and a direct API build it into every turn; Claude Code and Codex CLI send changed ones
+/// ahead of the next turn's message; a conversation not started yet takes it with its first), `pending_next_session`
+/// where the conversation keeps the instructions it started with until the chat's next conversation.
 pub(super) fn adoption(backend: BackendId, fresh_conversation: bool) -> &'static str {
     if fresh_conversation
         || backend.supports(crate::agent::HarnessCapability::LiveInstructionUpdate)
@@ -450,7 +452,7 @@ pub(super) fn refusal(backend: &str) -> String {
 
 /// The instructions a turn of this chat gets through its backend's instruction channel: the section, what this
 /// backend lacks and the loaded MEMORY.md (Orca's memory index in the bot preamble). Read as they are at each turn, so
-/// a direct API's next request carries a changed MEMORY.md; Claude Code keeps its conversation's first ones.
+/// a direct API's next request carries a changed MEMORY.md, and Claude Code and Codex CLI the next turn's message.
 pub(super) fn instructions(bot: &BotRules, backend: &str) -> String {
     let words = section_text();
     format!(
