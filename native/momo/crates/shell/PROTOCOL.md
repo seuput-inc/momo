@@ -504,7 +504,8 @@ Made asynchronous (cannot be mirrored; each call site changed, see `src/main/she
 What the Rust shell does differently from this table or from Electron. README.md › Deviations has the user-visible list.
 
 - **Startup**: `hello`'s answer carries `facts` (also `rendererRoot`, the folder served as `app://momo/`:
-  `<dirname(main script)>/../renderer`, where the main script is `MOMO_APP_ENTRY` or `<appDir>/out/main/index.js`).
+  `<appDir>/out/renderer`, or `<dirname(MOMO_APP_ENTRY)>/../renderer` for a pinned snapshot; the app folder is found by
+  `out/preload/tauri.js`, never by the main bundle, `startup::layout`).
   `app.init` is answered `{}` after CEF initialised; `app.ready` follows `on_context_initialized`. Node's argv after the
   executable is the shell's own argv after it. `MOMO_APP_ENTRY`, `MOMO_APP_DIR`, `MOMO_NODE`,
   `MOMO_TEST_USER_DATA_DIR`, `MOMO_TEST_NODE_INSPECT` are the shell's environment seams.

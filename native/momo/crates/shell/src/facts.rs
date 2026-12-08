@@ -14,9 +14,9 @@ pub const CHROME_VERSION: &str = "156.0.8078.88";
 pub struct Launch {
     pub user_data: PathBuf,
     pub exe: PathBuf,
-    /// The folder holding `out/main/index.js` and `package.json`.
+    /// The folder holding `out/` and `package.json` (`startup::layout`).
     pub app_dir: PathBuf,
-    /// Where `app://momo/` is served from: `<main script's folder>/../renderer`.
+    /// Where `app://momo/` is served from: `<build>/renderer` (`startup::Layout::build`).
     pub renderer_root: PathBuf,
     pub packaged: bool,
     /// `process.resourcesPath`.
