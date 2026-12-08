@@ -282,21 +282,29 @@ impl CodexStreamParser {
                 }
             }
             "thread/tokenUsage/updated" => {
-                let usage_obj = params_obj.and_then(|map| {
-                    map.get("tokenUsage")
-                        .and_then(Value::as_object)
-                        .and_then(|token_usage| {
-                            token_usage
-                                .get("last")
-                                .or_else(|| token_usage.get("total"))
-                                .and_then(Value::as_object)
+                let token_usage = params_obj
+                    .and_then(|map| map.get("tokenUsage"))
+                    .and_then(Value::as_object);
+                let usage_obj = token_usage
+                    .and_then(|tu| {
+                        tu.get("last")
+                            .or_else(|| tu.get("total"))
+                            .and_then(Value::as_object)
+                    })
+                    .or_else(|| {
+                        params_obj.and_then(|map| map.get("usage").and_then(Value::as_object))
+                    });
+                if let Some(mut usage) = usage_obj.map(parse_codex_usage) {
+                    usage.context_window = token_usage
+                        .and_then(|tu| {
+                            tu.get("modelContextWindow")
+                                .or_else(|| tu.get("model_context_window"))
+                                .and_then(Value::as_u64)
                         })
-                        .or_else(|| map.get("usage").and_then(Value::as_object))
-                });
-                if let Some(usage) = usage_obj.map(parse_codex_usage)
-                    && !usage.is_empty()
-                {
-                    events.push(AgentEvent::Usage { usage });
+                        .filter(|&cw| cw > 0);
+                    if !usage.is_empty() {
+                        events.push(AgentEvent::Usage { usage });
+                    }
                 }
             }
             "error" => {
@@ -772,29 +780,44 @@ fn codex_tool_output(item: &Map<String, Value>) -> Option<String> {
 }
 
 fn parse_codex_usage(usage: &Map<String, Value>) -> TokenUsage {
+    let input_tokens = value_as_u64(
+        usage
+            .get("input_tokens")
+            .or_else(|| usage.get("inputTokens")),
+    );
+    let output_tokens = value_as_u64(
+        usage
+            .get("output_tokens")
+            .or_else(|| usage.get("outputTokens")),
+    );
+    let cache_read_tokens = value_as_u64(
+        usage
+            .get("cached_input_tokens")
+            .or_else(|| usage.get("cachedInputTokens")),
+    );
+    let reasoning_tokens = value_as_u64(
+        usage
+            .get("reasoning_output_tokens")
+            .or_else(|| usage.get("reasoningOutputTokens")),
+    );
+    let ctx = input_tokens
+        .max(cache_read_tokens)
+        .saturating_add(output_tokens);
     TokenUsage {
-        input_tokens: value_as_u64(
-            usage
-                .get("input_tokens")
-                .or_else(|| usage.get("inputTokens")),
-        ),
-        output_tokens: value_as_u64(
-            usage
-                .get("output_tokens")
-                .or_else(|| usage.get("outputTokens")),
-        ),
-        cache_read_tokens: value_as_u64(
-            usage
-                .get("cached_input_tokens")
-                .or_else(|| usage.get("cachedInputTokens")),
-        ),
+        input_tokens,
+        output_tokens,
+        cache_read_tokens,
         cache_write_tokens: 0,
-        reasoning_tokens: value_as_u64(
-            usage
-                .get("reasoning_output_tokens")
-                .or_else(|| usage.get("reasoningOutputTokens")),
-        ),
+        reasoning_tokens,
         cost_usd: None,
+        context_tokens: (ctx > 0).then_some(ctx),
+        context_window: usage
+            .get("modelContextWindow")
+            .or_else(|| usage.get("model_context_window"))
+            .or_else(|| usage.get("contextWindow"))
+            .or_else(|| usage.get("context_window"))
+            .and_then(Value::as_u64)
+            .filter(|&cw| cw > 0),
     }
 }
 
