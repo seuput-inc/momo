@@ -7251,8 +7251,11 @@ mod tests {
 
     const TOKEN: &str = "0123456789abcdef0123";
 
-    fn scope_command(backend: &mut AgentBackend, command: Value) -> Result<Value, Fault> {
-        let (inbox, _rx) = mpsc::unbounded_channel();
+    fn scope_command(
+        backend: &mut AgentBackend,
+        inbox: mpsc::UnboundedSender<super::super::lane::Msg>,
+        command: Value,
+    ) -> Result<Value, Fault> {
         let mut none = None;
         let mut command = command;
         command["type"] = json!("agent_turn_scope");
@@ -7293,11 +7296,15 @@ mod tests {
         reg.register(Arc::clone(&adapter) as Arc<dyn AgentAdapter>);
         backend.registry = Some(Arc::new(reg));
         // A token the lane never held reads as released, with no end.
-        let unknown =
-            scope_command(&mut backend, json!({ "action": "clear", "token": TOKEN })).unwrap();
+        let unknown = scope_command(
+            &mut backend,
+            inbox.clone(),
+            json!({ "action": "clear", "token": TOKEN }),
+        )
+        .unwrap();
         assert_eq!(unknown["data"], json!({ "released": true }));
 
-        let started = scope_command(&mut backend, look_start(TOKEN)).unwrap();
+        let started = scope_command(&mut backend, inbox.clone(), look_start(TOKEN)).unwrap();
         assert_eq!(started["data"]["scope"], "read_only_look_around");
         // The wake-up's own turn took the scope.
         let super::super::lane::Msg::AgentCommandDone { .. } = rx.recv().await.unwrap() else {
@@ -7309,18 +7316,26 @@ mod tests {
         );
         assert!(adapter.turns.lock().unwrap()[0].contains("Look around: read, then suggest."));
         // While it runs: held, a second Look around is refused, and a stop of another token touches nothing.
-        let held =
-            scope_command(&mut backend, json!({ "action": "clear", "token": TOKEN })).unwrap();
+        let held = scope_command(
+            &mut backend,
+            inbox.clone(),
+            json!({ "action": "clear", "token": TOKEN }),
+        )
+        .unwrap();
         assert_eq!(held["data"], json!({ "released": false }));
         let other = "fedcba9876543210fedc";
         assert_eq!(
-            scope_command(&mut backend, look_start(other))
+            scope_command(&mut backend, inbox.clone(), look_start(other))
                 .unwrap_err()
                 .code,
             "busy"
         );
-        let missed =
-            scope_command(&mut backend, json!({ "action": "stop", "token": other })).unwrap();
+        let missed = scope_command(
+            &mut backend,
+            inbox.clone(),
+            json!({ "action": "stop", "token": other }),
+        )
+        .unwrap();
         assert_eq!(missed["data"], json!({ "stopped": false }));
         // Its turn ends: released, with how it ended; the owner's next turn runs unscoped.
         backend.settle_turn(&AgentEvent::TurnFinished {
@@ -7335,8 +7350,12 @@ mod tests {
             .streaming
             .store(false, Ordering::Relaxed);
         backend.turn_state.lock().unwrap().active_turn_in_flight = false;
-        let ended =
-            scope_command(&mut backend, json!({ "action": "clear", "token": TOKEN })).unwrap();
+        let ended = scope_command(
+            &mut backend,
+            inbox.clone(),
+            json!({ "action": "clear", "token": TOKEN }),
+        )
+        .unwrap();
         assert_eq!(
             ended["data"],
             json!({ "released": true, "end": { "status": "ended", "stopReason": "stop" } })
@@ -7344,9 +7363,13 @@ mod tests {
         owner_says(&mut backend, &adapter, &inbox, &mut rx, "Now fix it").await;
         assert_eq!(adapter.scopes.lock().unwrap().last(), Some(&None));
         assert_eq!(
-            scope_command(&mut backend, json!({ "action": "start", "scope": "anything", "bot": "b1", "token": TOKEN, "content": "x", "details": {} }))
-                .unwrap_err()
-                .code,
+            scope_command(
+                &mut backend,
+                inbox.clone(),
+                json!({ "action": "start", "scope": "anything", "bot": "b1", "token": TOKEN, "content": "x", "details": {} }),
+            )
+            .unwrap_err()
+            .code,
             "invalid_params"
         );
     }
@@ -7355,31 +7378,39 @@ mod tests {
     async fn a_stopped_look_around_reads_as_stopped_and_a_busy_chat_refuses_one() {
         let journals = tempfile::tempdir().unwrap();
         let adapter = Arc::new(MockDirectAdapter::new(DirectApiProvider::Anthropic));
-        let (mut backend, _inbox, mut rx) = started_lane(&adapter, None).await;
+        let (mut backend, inbox, mut rx) = started_lane(&adapter, None).await;
         let mut reg = AdapterRegistry::with_local_tools_in(journals.path());
         reg.register(Arc::clone(&adapter) as Arc<dyn AgentAdapter>);
         backend.registry = Some(Arc::new(reg));
         backend.turn_state.lock().unwrap().active_turn_in_flight = true;
         assert_eq!(
-            scope_command(&mut backend, look_start(TOKEN))
+            scope_command(&mut backend, inbox.clone(), look_start(TOKEN))
                 .unwrap_err()
                 .code,
             "busy"
         );
         assert!(backend.turn_scope.is_none());
         backend.turn_state.lock().unwrap().active_turn_in_flight = false;
-        scope_command(&mut backend, look_start(TOKEN)).unwrap();
+        scope_command(&mut backend, inbox.clone(), look_start(TOKEN)).unwrap();
         let _ = rx.recv().await;
-        let stopped =
-            scope_command(&mut backend, json!({ "action": "stop", "token": TOKEN })).unwrap();
+        let stopped = scope_command(
+            &mut backend,
+            inbox.clone(),
+            json!({ "action": "stop", "token": TOKEN }),
+        )
+        .unwrap();
         assert_eq!(stopped["data"], json!({ "stopped": true }));
         backend.settle_turn(&AgentEvent::TurnFinished {
             turn_id: None,
             reason: TurnFinishReason::Interrupted,
             resume_handle: None,
         });
-        let ended =
-            scope_command(&mut backend, json!({ "action": "clear", "token": TOKEN })).unwrap();
+        let ended = scope_command(
+            &mut backend,
+            inbox.clone(),
+            json!({ "action": "clear", "token": TOKEN }),
+        )
+        .unwrap();
         assert_eq!(
             ended["data"],
             json!({ "released": true, "end": { "status": "stopped" } })
@@ -7397,7 +7428,8 @@ mod tests {
         ] {
             let mut backend = AgentBackend::new(BackendId::ProviderCli(cli), None, None, None);
             backend.approval_mode = approval;
-            let refused = scope_command(&mut backend, look_start(TOKEN)).unwrap_err();
+            let (inbox, _rx) = mpsc::unbounded_channel();
+            let refused = scope_command(&mut backend, inbox, look_start(TOKEN)).unwrap_err();
             assert_eq!(refused.code, "unsupported_capability", "{cli}");
             assert!(backend.turn_scope.is_none());
         }
