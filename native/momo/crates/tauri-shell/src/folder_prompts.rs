@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use serde_json::json;
 
-use crate::host::Call;
+use crate::node_host::Call;
 
 /// The app's bundle id: the one TCC names as responsible for what Momo and its children read.
 const BUNDLE_ID: &str = "com.seuput.momo";

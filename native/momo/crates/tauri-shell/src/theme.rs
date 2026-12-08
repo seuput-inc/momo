@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use shell_core::desk_state::{ThemeSource, effective_theme};
 use tauri::Manager;
 
-use crate::host::Call;
+use crate::node_host::Call;
 use crate::system;
 
 #[derive(Default)]

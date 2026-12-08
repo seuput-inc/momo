@@ -19,7 +19,7 @@ use std::sync::{LazyLock, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
 use tauri::WebviewWindow;
 
-use crate::host;
+use crate::node_host;
 use crate::{log, quit_chain, runtime, window_state};
 
 /// A crash reload this soon after the last one is a crash loop: the dialog is offered instead.
@@ -506,7 +506,7 @@ fn restart_stuck(wc: u64, token: u64) {
     );
     if notify {
         tauri::async_runtime::spawn_blocking(|| {
-            if let Err(error) = host::request_blocking(
+            if let Err(error) = node_host::request_blocking(
                 "window.notice",
                 json!({"kind": "hang"}),
                 Duration::from_secs(10),
@@ -623,7 +623,7 @@ fn ask_restart(
 ) {
     let win = with(wc, |record| record.win);
     tauri::async_runtime::spawn_blocking(move || {
-        let text = match host::request_blocking(
+        let text = match node_host::request_blocking(
             "window.notice",
             json!({"kind": kind, "reason": reason}),
             Duration::from_secs(10),

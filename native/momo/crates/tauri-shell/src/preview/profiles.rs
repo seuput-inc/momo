@@ -19,7 +19,7 @@ use shell_preview::profiles::{Extension, Profile, Review, Store, partition, prof
 use shell_preview::{Browser, LaunchConfig};
 
 use super::{NavigationGate, Pages, close, close_each, devtools_first, initialize};
-use crate::{host, runtime};
+use crate::{node_host, runtime};
 
 struct Running {
     browser: Arc<Browser>,
@@ -265,13 +265,13 @@ fn list() -> Result<Value, WireError> {
     })
 }
 
-fn param(call: &host::Call, key: &str) -> Result<String, WireError> {
+fn param(call: &node_host::Call, key: &str) -> Result<String, WireError> {
     call.str(key)
         .ok_or_else(|| WireError::new("invalid", format!("{key} is required")))
 }
 
 /// Answers one `previewProfile.*` call from main. Runs on the Preview queue.
-pub(super) async fn handle(pages: &Arc<Pages>, call: host::Call) {
+pub(super) async fn handle(pages: &Arc<Pages>, call: node_host::Call) {
     let result = answer(pages, &call).await;
     match result {
         Ok(value) => call.ok(value),
@@ -279,7 +279,7 @@ pub(super) async fn handle(pages: &Arc<Pages>, call: host::Call) {
     }
 }
 
-async fn answer(pages: &Arc<Pages>, call: &host::Call) -> Result<Value, WireError> {
+async fn answer(pages: &Arc<Pages>, call: &node_host::Call) -> Result<Value, WireError> {
     match call.method.as_str() {
         "previewProfile.list" => list(),
         "previewProfile.create" => {

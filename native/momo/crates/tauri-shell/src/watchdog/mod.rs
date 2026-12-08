@@ -3,7 +3,7 @@ mod engine;
 mod marker;
 mod sample;
 
-use crate::{host::Call, lifecycle::EXITING};
+use crate::{lifecycle::EXITING, node_host::Call};
 use engine::Engine;
 use serde::Deserialize;
 use serde_json::Value;
