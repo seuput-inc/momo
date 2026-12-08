@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex, MutexGuard};
 use std::time::Duration;
 
-use crate::{host, log, profile_file};
+use crate::{log, profile_file};
 
 const DEFAULT_WIDTH: f64 = 1400.0;
 const DEFAULT_HEIGHT: f64 = 900.0;
@@ -181,10 +181,10 @@ fn report(file: &Path, outcome: Outcome) {
     let named = json!({"file": file.to_string_lossy()});
     match outcome {
         Outcome::Written { waited: false } => {}
-        Outcome::Written { waited: true } => host::event("store.saved", named),
+        Outcome::Written { waited: true } => crate::node_host::emit("store.saved", named),
         Outcome::Full { first: false } => {}
         Outcome::Full { first: true } => {
-            host::event("store.saveFailed", named);
+            crate::node_host::emit("store.saveFailed", named);
             std::thread::spawn(retry);
         }
         Outcome::Failed { waited, error } => {
@@ -193,7 +193,7 @@ fn report(file: &Path, outcome: Outcome) {
                 json!({"file": file.to_string_lossy(), "error": error}),
             );
             if waited {
-                host::event("store.saved", named);
+                crate::node_host::emit("store.saved", named);
             }
         }
     }

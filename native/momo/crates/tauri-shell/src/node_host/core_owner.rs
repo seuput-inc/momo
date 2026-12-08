@@ -1,8 +1,8 @@
 //! Main's core-owner connection (PROTOCOL.md › 12a), the Node-only half of the cores: the socket main connects to
 //! (`facts.coreOwner`), its token check, the owner requests read from it and the `core.*` events written back
-//! (`FRAMES`). The owner itself (`crate::cores`, linking `crates/core/src/owner.rs`) spawns the cores and holds their
-//! stdio, apart from Node; `core.start` here hands each core's `MOMO_CLIENTS` endpoint to `core_ipc`. `node_host` binds
-//! and serves the socket and puts its name in the facts.
+//! (`FRAMES`). A thin adapter: each request goes to `crate::cores` (`cores::handle`, whose `core.start` is
+//! `cores::start`), which spawns the cores, holds their stdio and hands each core's `MOMO_CLIENTS` endpoint to
+//! `core_ipc`, apart from Node. `node_host` binds and serves the socket and puts its name in the facts.
 
 use crate::core_ipc;
 use crate::cores::{self, owner};
@@ -25,10 +25,10 @@ fn forward(event: &str, data: Value) {
 
 /// Serves main's core-owner connection (PROTOCOL.md › 12a): its first line is the host token, then owner requests, one
 /// JSON object per line. Main sends them from a worker thread, which a main thread blocked in a hub wait cannot hold
-/// back. Intercepts `core.start` to hand each core's `MOMO_CLIENTS` endpoint to `core_ipc` without modifying
-/// `owner.rs`. The connection's end (main exited) ends every core.
+/// back. Each request goes to `cores::handle` (`core.start` to `cores::start`, which hands the core's `MOMO_CLIENTS`
+/// endpoint to `core_ipc`); this only parses lines and writes answers. The connection's end (main exited) ends every
+/// core.
 fn serve_lines(input: impl std::io::BufRead, frames: &owner::Frames) {
-    let owner = cores::owner();
     for line in input.lines() {
         let Ok(line) = line else { break };
         let Ok(request) = serde_json::from_str::<Value>(line.trim_end()) else {
@@ -38,38 +38,16 @@ fn serve_lines(input: impl std::io::BufRead, frames: &owner::Frames) {
         let id = request["id"].clone();
         let method = request["method"].as_str().unwrap_or_default();
         let params = &request["params"];
-        let start_info = if method == "core.start" {
-            let generation = params["generation"].as_u64();
-            let address = params["env"]["MOMO_CLIENTS"].as_str().map(str::to_owned);
-            let token = params["env"]["MOMO_CLIENTS_TOKEN"]
-                .as_str()
-                .map(str::to_owned);
-            if let Some(generation) = generation {
-                core_ipc::starting(generation);
-            }
-            generation.map(|g| (g, address, token))
-        } else {
-            None
-        };
         let answer = frames.clone();
         let reply: owner::Reply = Box::new(move |result| {
-            let ok = result.is_ok();
             let _ = answer.send(Some(match result {
                 Ok(value) => json!({"id": id, "ok": true, "result": value}),
                 Err((code, message)) => {
                     json!({"id": id, "ok": false, "error": {"code": code, "message": message}})
                 }
             }));
-            if let Some((generation, address, token)) = start_info {
-                match (ok, address, token) {
-                    (true, Some(address), Some(token)) => {
-                        core_ipc::started(generation, address, token);
-                    }
-                    _ => core_ipc::ended(generation),
-                }
-            }
         });
-        if !owner.handle(method, params, reply) {
+        if !cores::handle(method, params, reply) {
             let _ = frames.send(Some(json!({
                 "id": request["id"],
                 "ok": false,

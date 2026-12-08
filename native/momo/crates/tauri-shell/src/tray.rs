@@ -472,7 +472,7 @@ fn show(answer: &Value, test: Option<(String, Call)>) {
     match chosen.and_then(|id| choice(&id, &update)) {
         Some(Choice::Toggle) => toggle(),
         Some(Choice::Update(action)) => {
-            host::event("tray.runUpdate", json!({"action":action.name()}));
+            crate::node_host::emit("tray.runUpdate", json!({"action":action.name()}));
         }
         Some(Choice::Quit) => quit_chain::ask("tray"),
         None => {}

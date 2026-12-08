@@ -189,7 +189,7 @@ fn gpu_process_gone(mut details: Value) {
             .expect("launch protection")
             .apply("crash", &crash);
     }
-    host::event("app.childProcessGone", details);
+    node_host::emit("app.childProcessGone", details);
 }
 fn failed(error: impl std::fmt::Display) -> WireError {
     WireError::new("failed", error.to_string())
@@ -212,10 +212,10 @@ fn number(value: &Value, key: &str) -> Result<u64, WireError> {
         .ok_or_else(|| WireError::new("invalid", format!("invalid {key}")))
 }
 fn wc_event(wc: u64, name: &str, args: Value) {
-    host::event("wc.event", json!({"wcId":wc,"name":name,"args":args}));
+    node_host::emit("wc.event", json!({"wcId":wc,"name":name,"args":args}));
 }
 fn win_event(win: u64, name: &str) {
-    host::event("win.event", json!({"winId":win,"name":name,"args":[]}));
+    node_host::emit("win.event", json!({"winId":win,"name":name,"args":[]}));
 }
 fn window_for_wc(wc: u64) -> Result<WebviewWindow, WireError> {
     let label = runtime()
@@ -264,7 +264,7 @@ fn wc_state(wc: u64) {
         {
             state["userAgent"] = json!(agent);
         }
-        host::event("wc.state", state);
+        node_host::emit("wc.state", state);
     }
 }
 fn win_state(window: &WebviewWindow, win: u64) -> Result<Value, WireError> {
@@ -297,7 +297,7 @@ fn win_state(window: &WebviewWindow, win: u64) -> Result<Value, WireError> {
     if !maximized && !minimized && !fullscreen {
         state["normalBounds"] = bounds;
     }
-    host::event("win.state", state.clone());
+    node_host::emit("win.state", state.clone());
     Ok(state)
 }
 fn profile_bootstrap(url: &str) -> bool {
@@ -711,7 +711,7 @@ fn close_record(wc: u64) {
     app_window::closed(wc);
     if let Some(page) = page {
         if let Some(win) = page.identity.win {
-            host::event(
+            node_host::emit(
                 "win.state",
                 json!({"winId":win,"visible":false,"focused":false}),
             );
@@ -1418,7 +1418,7 @@ fn dispatch_ui(call: host::Call) {
                 return;
             }
             call.ok(json!({}));
-            host::event("app.ready", json!({}));
+            node_host::emit("app.ready", json!({}));
             return;
         }
         #[cfg(target_os = "macos")]
@@ -1846,7 +1846,7 @@ async fn omp_ipc(
             let params =
                 json!({"wcId":identity.wc,"frameUrl":url.as_str(),"channel":channel,"args":args});
             if kind == "send" {
-                host::event("ipc.send", params);
+                node_host::emit("ipc.send", params);
                 return Ok(json!({}));
             }
             let started = std::time::Instant::now();
