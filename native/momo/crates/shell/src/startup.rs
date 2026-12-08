@@ -118,16 +118,99 @@ pub fn mac_bundle_paths(exe: &Path) -> Option<(PathBuf, PathBuf)> {
     Some((bundle.to_path_buf(), helper))
 }
 
-/// The folder holding `out/main/index.js`, found by walking up from `start`.
+/// The page script the shell injects into every app page, relative to an app folder. The shell recognises an app
+/// folder by this file, its own, never by Node's main bundle (`out/main/index.js`), so that bundle can leave the
+/// package without changing how the shell finds its pages (Phase F, H final).
+pub fn preload_script(build: &Path) -> PathBuf {
+    build.join("preload").join("tauri.js")
+}
+
+/// The folder holding `out/preload/tauri.js`, found by walking up from `start`.
 pub fn find_app_dir(start: &Path, exists: impl Fn(&Path) -> bool) -> Option<PathBuf> {
     let mut dir = Some(start);
     while let Some(d) = dir {
-        if exists(&d.join("out").join("main").join("index.js")) {
+        if exists(&preload_script(&d.join("out"))) {
             return Some(d.to_path_buf());
         }
         dir = d.parent();
     }
     None
+}
+
+/// The launch's environment seams that move the app (`MOMO_APP_DIR`, `MOMO_APP_ENTRY`); empty values count as unset.
+#[derive(Default)]
+pub struct LayoutEnv {
+    pub app_dir: Option<PathBuf>,
+    /// An absolute Node main script: the e2e harness runs pinned snapshots (`<snapshot>/main/index.js`), whose pages
+    /// are that snapshot's.
+    pub app_entry: Option<PathBuf>,
+}
+
+impl LayoutEnv {
+    pub fn from_env() -> Self {
+        let read = |name: &str| {
+            std::env::var_os(name)
+                .filter(|value| !value.is_empty())
+                .map(PathBuf::from)
+        };
+        Self {
+            app_dir: read("MOMO_APP_DIR"),
+            app_entry: read("MOMO_APP_ENTRY"),
+        }
+    }
+}
+
+/// Where the app the shell hosts lives.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Layout {
+    /// A packaged app: `<resources>/app/out/preload/tauri.js` exists beside the executable.
+    pub packaged: bool,
+    /// The folder holding `package.json` and `out/` (`app.getAppPath()`).
+    pub app_dir: PathBuf,
+    /// `process.resourcesPath`: the package's resources, a checkout's `resources/`.
+    pub resources: PathBuf,
+    /// The built pages: `renderer/` (served as `app://momo/`) and `preload/tauri.js`.
+    pub build: PathBuf,
+}
+
+/// The app's layout from the executable's folder, decided by the shell's own page assets only. Node's main bundle
+/// plays no part: the Node host reads its own entry (`node::entry_script`) and is the only thing that needs it.
+pub fn layout(
+    exe_dir: &Path,
+    packaged_resources: &Path,
+    env: LayoutEnv,
+    exists: impl Fn(&Path) -> bool,
+) -> Result<Layout, String> {
+    let packaged_app = packaged_resources.join("app");
+    let packaged = exists(&preload_script(&packaged_app.join("out")));
+    let app_dir = if packaged {
+        packaged_app
+    } else {
+        env.app_dir
+            .or_else(|| find_app_dir(exe_dir, &exists))
+            .ok_or(
+                "set MOMO_APP_DIR to the app directory (the folder holding out/preload/tauri.js)",
+            )?
+    };
+    let resources = if packaged {
+        packaged_resources.to_path_buf()
+    } else {
+        app_dir.join("resources")
+    };
+    let build = match env.app_entry {
+        Some(entry) => entry
+            .parent()
+            .and_then(Path::parent)
+            .map(Path::to_path_buf)
+            .ok_or("MOMO_APP_ENTRY has no build folder (<build>/main/index.js)")?,
+        None => app_dir.join("out"),
+    };
+    Ok(Layout {
+        packaged,
+        app_dir,
+        resources,
+        build,
+    })
 }
 
 /// A Chromium switch among the shell's arguments: its name without the dashes (`remote-debugging-port`), and its value.
@@ -349,13 +432,109 @@ mod tests {
     }
 
     #[test]
-    fn the_app_dir_is_the_nearest_folder_above_holding_the_main_script() {
-        let exists = |p: &Path| p == Path::new("/repo/out/main/index.js");
+    fn the_app_dir_is_the_nearest_folder_above_holding_the_preload_script() {
+        let exists = |p: &Path| p == Path::new("/repo/out/preload/tauri.js");
         assert_eq!(
             find_app_dir(Path::new("/repo/resources/momo-shell/win32-x64"), exists),
             Some(PathBuf::from("/repo"))
         );
         assert_eq!(find_app_dir(Path::new("/elsewhere/bin"), exists), None);
+        // Node's main bundle alone is no app folder.
+        let main_only = |p: &Path| p == Path::new("/repo/out/main/index.js");
+        assert_eq!(find_app_dir(Path::new("/repo/bin"), main_only), None);
+    }
+
+    #[test]
+    fn a_package_is_recognised_by_its_pages_without_the_node_main_bundle() {
+        let exists = |p: &Path| p == Path::new("/App/Resources/app/out/preload/tauri.js");
+        let layout = layout(
+            Path::new("/App/MacOS"),
+            Path::new("/App/Resources"),
+            LayoutEnv {
+                app_dir: Some(PathBuf::from("/ignored")),
+                app_entry: None,
+            },
+            exists,
+        )
+        .unwrap();
+        assert_eq!(
+            layout,
+            Layout {
+                packaged: true,
+                app_dir: PathBuf::from("/App/Resources/app"),
+                resources: PathBuf::from("/App/Resources"),
+                build: PathBuf::from("/App/Resources/app/out"),
+            }
+        );
+        // A package holding only the main bundle is not recognised as one.
+        let main_only = |p: &Path| p == Path::new("/App/Resources/app/out/main/index.js");
+        assert!(
+            layout_of_checkout(main_only).is_err(),
+            "a main bundle alone neither packages nor locates the app"
+        );
+    }
+
+    fn layout_of_checkout(exists: impl Fn(&Path) -> bool) -> Result<Layout, String> {
+        layout(
+            Path::new("/App/MacOS"),
+            Path::new("/App/Resources"),
+            LayoutEnv::default(),
+            exists,
+        )
+    }
+
+    #[test]
+    fn a_checkout_is_found_from_the_env_or_by_walking_up() {
+        let walked = layout(
+            Path::new("/repo/native/momo/target/debug"),
+            Path::new("/repo/native/momo/target/debug/resources"),
+            LayoutEnv::default(),
+            |p: &Path| p == Path::new("/repo/out/preload/tauri.js"),
+        )
+        .unwrap();
+        assert_eq!(
+            walked,
+            Layout {
+                packaged: false,
+                app_dir: PathBuf::from("/repo"),
+                resources: PathBuf::from("/repo/resources"),
+                build: PathBuf::from("/repo/out"),
+            }
+        );
+        let named = layout(
+            Path::new("/bin"),
+            Path::new("/bin/resources"),
+            LayoutEnv {
+                app_dir: Some(PathBuf::from("/checkout")),
+                app_entry: None,
+            },
+            |_: &Path| false,
+        )
+        .unwrap();
+        assert_eq!(named.app_dir, PathBuf::from("/checkout"));
+        assert_eq!(named.build, PathBuf::from("/checkout/out"));
+        assert!(layout_of_checkout(|_: &Path| false).is_err());
+    }
+
+    #[test]
+    fn a_pinned_entry_serves_its_own_snapshot_pages() {
+        let pinned = layout(
+            Path::new("/bin"),
+            Path::new("/bin/resources"),
+            LayoutEnv {
+                app_dir: Some(PathBuf::from("/repo")),
+                app_entry: Some(PathBuf::from(
+                    "/repo/.cache/out-snapshots/abc/main/index.js",
+                )),
+            },
+            |_: &Path| false,
+        )
+        .unwrap();
+        assert_eq!(pinned.app_dir, PathBuf::from("/repo"));
+        assert_eq!(
+            pinned.build,
+            PathBuf::from("/repo/.cache/out-snapshots/abc")
+        );
     }
 
     #[test]
