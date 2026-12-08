@@ -2404,7 +2404,8 @@ impl Ctx {
         let item = self.with(|pool| {
             pool.entry(tab).map(|entry| {
                 json!({"k": "opener", "tab": tab, "openedBy": entry.opened_by,
-                       "openedBySession": entry.opened_by_session, "openedByDevice": entry.opened_by_device})
+                       "openedBySession": entry.opened_by_session, "openedByDevice": entry.opened_by_device,
+                       "agentOpened": entry.agent_opened})
             })
         });
         if let Some(item) = item {
@@ -2895,6 +2896,7 @@ impl Ctx {
                             device: device.map(str::to_string),
                             task: None,
                             opener: None,
+                            agent_opened: tab["agentOpened"].as_bool() == Some(true),
                             former_ids: None,
                             backend: tab.get("backend").filter(|v| !v.is_null()).and_then(|v| {
                                 serde_json::from_value::<crate::agent::BackendId>(v.clone()).ok()
@@ -3105,6 +3107,7 @@ impl Ctx {
                 entry.opened_by = tab["openedBy"].as_str().map(str::to_string);
                 entry.opened_by_session = tab["openedBySession"].as_str().map(str::to_string);
                 entry.opened_by_device = tab["openedByDevice"].as_str().map(str::to_string);
+                entry.agent_opened = tab["agentOpened"].as_bool() == Some(true);
                 // The file the tab held: it owns it again (F-OWN), as at its acquire. Tabs come in acquisition order.
                 if let Some(file) = tab["sessionFile"].as_str().filter(|file| !file.is_empty()) {
                     entry.session_file = Some(file.to_string());

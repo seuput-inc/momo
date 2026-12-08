@@ -2479,7 +2479,9 @@ const appStartup = app.whenReady().then(async () => {
 					false,
 					tab.title,
 					deviceId,
-					undefined,
+					// Opened by this rule, not the person: off the top tab strip until shown. The host cannot say whether
+					// an agent opened the lost tab, and an agent's worker must never land on the strip by itself (#162).
+					{ background: true },
 					[tab.rtab, ...tab.formerRtabs],
 				);
 				return sidecar ? tabId : null;
@@ -2895,7 +2897,8 @@ const appStartup = app.whenReady().then(async () => {
 				false,
 				undefined,
 				undefined,
-				undefined,
+				// Revived by the relaunch, not opened by the person: off the top tab strip until shown (#162).
+				{ background: true },
 				undefined,
 				marker.backend,
 				marker.resumeHandle,

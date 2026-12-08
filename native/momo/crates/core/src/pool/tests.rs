@@ -732,6 +732,66 @@ async fn acquiring_a_child_saves_its_qualified_opener_in_the_first_layout() {
 }
 
 #[tokio::test]
+async fn an_agent_opened_tab_without_an_opener_says_so_across_relaunch_and_reseed() {
+    // #162: a join's view of a session held elsewhere nests under nobody, yet an agent opened it: the window must
+    // hear so (`agentOpened`), or its top tab strip shows a tab the person never opened.
+    let mut main = Main::start(opts()).await;
+    main.acquire("mine", 1, Some("/s/mine.jsonl"), false).await;
+    main.call(
+        "acquire",
+        json!({"cwd": "/work", "win": 1, "tab": "view", "device": "mac-mini",
+               "sessionPath": "/s/agent-d4ac7752.jsonl", "agentOpened": true}),
+    )
+    .await;
+    let tabs = main.call("tabsForWindow", json!({"win": 1})).await;
+    assert!(tabs[0].get("agentOpened").is_none(), "the person's own tab");
+    assert_eq!(tabs[1]["agentOpened"], true);
+    assert!(tabs[1].get("openedBy").is_none());
+    assert!(tabs[1].get("openedBySession").is_none());
+    // Main keeps it for a new core's seed.
+    assert!(
+        main.items.iter().any(|item| item["k"] == "opener"
+            && item["tab"] == "view"
+            && item["agentOpened"] == true)
+    );
+    // The saved layout keeps it, and a relaunch's restore brings it back off the strip.
+    let saved = main.call("tabLayoutForWindow", json!({"win": 1})).await;
+    assert!(saved["tabs"][0].get("agentOpened").is_none());
+    assert_eq!(saved["tabs"][1]["agentOpened"], true);
+    let mut relaunched = Main::start(opts()).await;
+    let mut snowflake = 0;
+    relaunched.answer = Box::new(move |q, item| {
+        if q == "snowflake" {
+            snowflake += 1;
+            return json!(format!("t{snowflake}"));
+        }
+        default_answer(q, item)
+    });
+    relaunched
+        .call("restoreLayout", json!({"win": 1, "layout": saved}))
+        .await;
+    let tabs = relaunched.call("tabsForWindow", json!({"win": 1})).await;
+    assert!(tabs[0].get("agentOpened").is_none());
+    assert_eq!(tabs[1]["agentOpened"], true);
+    // A new core seeded from main's handles keeps it too.
+    let mut seeded = Main::start(opts()).await;
+    seeded
+        .call(
+            "seed",
+            json!({"tabs": [
+                {"tab": "mine", "win": 1, "device": null, "hosted": false, "kind": "agent", "status": "ready",
+                 "full": [1], "views": [], "sessionFile": "/s/mine.jsonl"},
+                {"tab": "view", "win": 1, "device": "mac-mini", "hosted": false, "kind": "agent", "status": "ready",
+                 "full": [], "views": [], "sessionFile": "/s/agent-d4ac7752.jsonl", "agentOpened": true},
+            ]}),
+        )
+        .await;
+    let tabs = seeded.call("tabsForWindow", json!({"win": 1})).await;
+    assert!(tabs[0].get("agentOpened").is_none());
+    assert_eq!(tabs[1]["agentOpened"], true);
+}
+
+#[tokio::test]
 async fn an_agent_s_answer_claims_the_ask_and_no_other_answer_lands_until_it_is_released() {
     let mut main = Main::start(opts()).await;
     main.acquire("a", 1, None, false).await;
