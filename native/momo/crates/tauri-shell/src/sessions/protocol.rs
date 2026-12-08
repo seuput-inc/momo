@@ -167,7 +167,7 @@ impl Drop for Chunk {
             .expect("protocol credit")
             .consumed(bytes, 1)
             .expect("each native chunk consumed once");
-        host::event(
+        crate::node_host::emit(
             "protocol.ack",
             json!({"streamId":self.id,"bytes":bytes,"chunks":1}),
         );
@@ -194,7 +194,7 @@ impl Drop for Body {
     fn drop(&mut self) {
         let active = STREAMS.lock().expect("protocol streams").remove(&self.id);
         if active.is_some() && !self.ended.swap(true, Ordering::AcqRel) {
-            host::event("protocol.cancel", json!({"streamId":self.id}));
+            crate::node_host::emit("protocol.cancel", json!({"streamId":self.id}));
         }
     }
 }
@@ -287,7 +287,7 @@ pub async fn open(request: Request) -> Result<Response, String> {
                         .expect("protocol streams")
                         .contains_key(&stream_id)
                 {
-                    host::event("protocol.cancel", json!({"streamId":stream_id}));
+                    crate::node_host::emit("protocol.cancel", json!({"streamId":stream_id}));
                 }
                 response
             });
@@ -350,7 +350,7 @@ pub fn event(name: &str, params: &Value, bytes: Option<Vec<u8>>) -> bool {
             let stream = streams.remove(&id).expect("admitted protocol stream");
             stream.ended.store(true, Ordering::Release);
             *stream.error.lock().expect("protocol error") = Some(error.into());
-            host::event("protocol.cancel", json!({"streamId":id}));
+            crate::node_host::emit("protocol.cancel", json!({"streamId":id}));
         }
     }
     true

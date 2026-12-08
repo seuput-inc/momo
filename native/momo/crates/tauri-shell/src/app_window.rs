@@ -451,7 +451,7 @@ fn runtime_log(wc: u64, source: &str, message: &str, details: Option<Value>) {
     if let Some(details) = details {
         entry["details"] = details;
     }
-    host::event("window.log", json!({"wcId": wc, "entry": entry}));
+    crate::node_host::emit("window.log", json!({"wcId": wc, "entry": entry}));
 }
 
 /// The page's preload, or the shell's setup of the page, failed (`preload-error`): its line names the preload.
@@ -462,7 +462,7 @@ pub fn preload_failed(wc: u64, path: &str, error: &Value) {
         entry["stack"] = stack.clone();
     }
     entry["url"] = json!(path);
-    host::event("window.log", json!({"wcId": wc, "entry": entry}));
+    crate::node_host::emit("window.log", json!({"wcId": wc, "entry": entry}));
 }
 
 /// page_watch: the page stopped answering. Its restart is due after the grace, unless it answers first.
@@ -666,7 +666,7 @@ fn restart(asker: &str) {
     log::log("relaunch.stored", json!({"args": args, "asker": asker}));
     *runtime().relaunch.lock().expect("relaunch") = Some(args);
     // Node logs who asked and freezes its state before the chain's first step reaches it on the same stream.
-    host::event(
+    crate::node_host::emit(
         "app.quitAsked",
         json!({"asker": asker, "ask": {"relaunch": true}, "approved": true}),
     );
