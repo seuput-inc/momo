@@ -170,20 +170,7 @@ pub fn outside_caller(hello: &Frame, connection: u64, home: &str) -> Caller {
     }
 }
 
-/// Whether `given` is the token, in time that does not depend on where they differ.
-pub(crate) fn token_matches(given: Option<String>, expected: &str) -> bool {
-    let Some(given) = given else {
-        return false;
-    };
-    if given.len() != expected.len() {
-        return false;
-    }
-    given
-        .bytes()
-        .zip(expected.bytes())
-        .fold(0u8, |differing, (a, b)| differing | (a ^ b))
-        == 0
-}
+pub(crate) use momo_base::control::token_matches;
 
 /// How a connection's reading ends.
 enum End {

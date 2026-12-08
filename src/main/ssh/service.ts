@@ -4,7 +4,7 @@
  * watch of the server's listening ports; C152 a dropped forward reconnects with a growing delay until the grace time
  * runs out ("Reconnect now" skips the wait); C149 the ssh-agent and key state.
  *
- * Every ssh itself runs in the core process (`./client.ts`, `native/momo/crates/core/src/ssh`): what a host, a
+ * Every ssh itself runs in the core process (`./client.ts`, `native/momo/crates/services/src/ssh`): what a host, a
  * user, a key path and a port may be and the arguments they become, Momo's own known_hosts on every hop, the
  * questions ssh asks, and why an ssh ended. It ends with the app as every process of the core does.
  */

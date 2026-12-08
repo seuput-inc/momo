@@ -134,7 +134,7 @@ export function pluginPanels(contributions: readonly PluginUiContribution[]): Pl
  * The policy every editor frame starts with, ahead of the plugin's page (a later policy can only narrow it): inline
  * script and style only, pictures and fonts from `data:`/`blob:`, no network, no forms, no nested frames, no base URL.
  * The desktop shell and the paired page's server send it as {@link PLUGIN_FRAME_URL}'s header with `sandbox
- * allow-scripts` added (`PLUGIN_FRAME_POLICY` in `tauri-shell/src/assets.rs` and `core/src/web/assets.rs`, whose
+ * allow-scripts` added (`PLUGIN_FRAME_POLICY` in `tauri-shell/src/assets.rs` and `remote/src/web/assets.rs`, whose
  * tests hold them to this string).
  */
 export const PLUGIN_FRAME_CSP =

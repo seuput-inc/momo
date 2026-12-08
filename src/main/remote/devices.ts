@@ -1,7 +1,7 @@
 /**
  * Remote devices in the main process: both roles of this computer, over Tailscale only. The records, Tailscale's
  * side, the host's listener, rebind and gate, each known host's reconnecting client and the host's keep-awake run in
- * the core's devices instance (`crates/core/src/remote/devices/`, `sharing.ts` is its client); main mirrors its state
+ * the core's devices instance (`crates/remote/src/remote/devices/`, `sharing.ts` is its client); main mirrors its state
  * for the synchronous readers here and keeps what only it can say or do.
  *
  * Host (B): when prefs `remote.hostEnabled` is on, the core listens on this computer's tailnet addresses and lets in
@@ -10,7 +10,7 @@
  *
  * Client (A): the computers of the tailnet are probed while a view watches them; Connect pins one and keeps a
  * RemoteClient to it, which the core reconnects at its node's current tailnet address. Tabs on a host are the core's
- * (`crates/core/src/remote/devices/tabs.rs`), opened through `createSidecar` (the pool's factory calls it for a tab
+ * (`crates/remote/src/remote/devices/tabs.rs`), opened through `createSidecar` (the pool's factory calls it for a tab
  * with a `device`) with main's client `CoreRemoteTab`: the core routes each client's `tab.event`s to its tabs, makes
  * its link state their status, defers the closes it could not carry and feeds the pool. A host's `sessions.changed`,
  * and every link coming online, make the renderer refetch the session lists.

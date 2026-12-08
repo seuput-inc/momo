@@ -1,6 +1,6 @@
 /**
  * `/blob/<token>`: Range answers, per-device tokens, expiry, and never rendering active content inline, run against the
- * real core process (the store lives in `crates/core/src/web/blobs.rs`).
+ * real core process (the store lives in `crates/remote/src/web/blobs.rs`).
  *
  * Differences from the TypeScript suite, each forced by the move: the web server that serves `/blob/` is the core's,
  * so a node server here relays each request to the core method `web.blobs.serve` (the whole answer: status, headers,

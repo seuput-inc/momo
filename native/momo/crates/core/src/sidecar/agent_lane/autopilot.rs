@@ -2179,7 +2179,7 @@ mod tests {
         };
         use crate::autopilot::coordinator::{
             CommandParams, Coordinator, Source,
-            tests::{open_test_coordinator, test_git_runner_json},
+            test_support::{open_test_coordinator, test_git_runner_json},
         };
         use crate::git::{repo_at, sh};
         use crate::ports::apply_answer;

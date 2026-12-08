@@ -1,7 +1,7 @@
 /**
  * PR Center commands over the `gh` CLI (port of fork rpc-pr.ts). gh's runs and their rules (the checkout's GitHub
  * repository, the list, a PR's detail and one file's diff, create, merge, review, comment, the conversation, edit and
- * PR drafts) run in the core process (`native/momo/crates/core/src/gh`); this is their typed client, which keeps
+ * PR drafts) run in the core process (`native/momo/crates/base/src/gh`); this is their typed client, which keeps
  * the checks of what the page sent that come before the repository is read (a PR number, the text a review or comment
  * needs, and its trim), the resolved stock omp launch environment, the checkout through the bridge, and
  * the timeouts. Failures map to typed codes: gh_missing / gh_unauthenticated / not_a_repo / no_github_remote /

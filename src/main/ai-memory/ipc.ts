@@ -1,7 +1,7 @@
 /**
  * Desktop OS-action port handlers for `window.omp.aiMemory` (`open-web`, `copy-web-password`, `reveal-data`).
  *
- * All 26 `ai-memory:*` channels route directly from `tauri-shell` to `momo-core` (`crates/core/src/aimemory/ipc.rs`):
+ * All 26 `ai-memory:*` channels route directly from `tauri-shell` to `momo-core` (`crates/services/src/aimemory/ipc.rs`):
  * 23 run directly against the local ai-memory service/server in Rust, and these 3 desktop OS actions forward over
  * `aimemory.osIpcPort` to Node's shell/clipboard host dependencies.
  */

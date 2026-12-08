@@ -477,7 +477,7 @@ async function resolveInitialCwd(): Promise<string> {
 // HTTPS_PROXY → ALL_PROXY). A Finder-launched app has no shell env, so a
 // proxy-only network (codex's chatgpt.com backend behind a firewall) would
 // silently hang every provider request. Resolution order per spawn, the core's
-// (`proxy.resolve`, crates/core/src/proxy.rs): explicit GUI pref → inherited env
+// (`proxy.resolve`, crates/base/src/proxy.rs): explicit GUI pref → inherited env
 // (terminal launch) → the system proxy (PAC included), bounded.
 
 /** How long the tabs of one core loss that have no omp are gathered before the one notification counts them. */
@@ -1391,7 +1391,7 @@ const appStartup = app.whenReady().then(async () => {
 		defaultWorkspace: () => sidebarWorkspace,
 		worktreeBindings: () => sidecarPool.worktreeBindings(),
 		scratchSessions: folder => sessionScratch.sessionsOf(folder),
-		// Which listed projects another local profile owns (the core's profile files, crates/core/src/profiles).
+		// Which listed projects another local profile owns (the core's profile files, crates/base/src/profiles).
 		profileView: async (paths, worktrees) =>
 			(
 				await core().call<{ foreign: string[] }>("profiles.view", {

@@ -77,10 +77,10 @@ Audit of all **7,182** git-tracked files at `24cba6ff6`:
 | Update Error Codes | `ERR_OMPDESK_*` | `ERR_MOMO_*` | 12 / 4 | `src/main/update-release.ts`, `core/src/update_feed/mod.rs`, `src/main/update-*.test.ts` |
 | OS Deep-Link Scheme | `omp://` (OS-registered only) | `momo://` | ~82 / ~20 *(of 117 total; keep 35 `omp://*.md` doc links!)* | `scripts/mac-bundle-info.cjs` (`CFBundleURLSchemes: ["momo"]`), `electron-builder.win.yml` (`protocols: [{name: "Momo", schemes: ["momo"]}]`), `scripts/after-pack.cjs`, `.github/workflows/{release.yml,mac-checks.yml}`, `shell/src/startup.rs:15`, `tauri-shell/src/entry.rs` |
 | Internal App Origin | `app://ompdesk/` | `app://momo/` | 93 / 24 | `shell/src/{facts.rs,ipc.rs,scheme.rs,transition.rs,migrate/local_storage.rs}`, `tauri-shell/src/{main.rs,assets.rs,registry.rs,profile.rs,page_push.rs,app_window.rs}`, `src/main/shell-host/*`, `src/preload/shell.ts`, `e2e/fixture/shell-launch.ts`, `scripts/shell-drag-check.ts` |
-| Media Streaming Scheme | `omp-media:` | `momo-media:` *(must move in lockstep with CSP)* | 110 / 34 | `tauri-shell/tauri.conf.json` (CSP), `src/renderer/index.html` (CSP), `tauri-shell/src/{assets.rs,preview/media.rs,preview_protocol/*}`, `core/src/web/blobs.rs`, `shell/src/{netmap.rs,protocol.rs,range.rs}`, `src/main/{media-stream.ts,index.ts,ipc.ts,web/*}`, `src/renderer/components/{panels/viewers/*,tools/media/*}`, `src/shared/ipc-types.ts` |
+| Media Streaming Scheme | `omp-media:` | `momo-media:` *(must move in lockstep with CSP)* | 110 / 34 | `tauri-shell/tauri.conf.json` (CSP), `src/renderer/index.html` (CSP), `tauri-shell/src/{assets.rs,preview/media.rs,preview_protocol/*}`, `remote/src/web/blobs.rs`, `shell/src/{netmap.rs,protocol.rs,range.rs}`, `src/main/{media-stream.ts,index.ts,ipc.ts,web/*}`, `src/renderer/components/{panels/viewers/*,tools/media/*}`, `src/shared/ipc-types.ts` |
 | Internal HTTP Header / Drag MIME | `X-Ompdesk-Import`, `application/x-ompdesk-file` | `X-Momo-Import`, `application/x-momo-file` | 4 / 3 | `shell/src/scheme.rs`, `src/preload/shell.ts`, `src/renderer/lib/file-drag.ts` |
-| Mobile Web Cookie | `__Host-ompdesk` / `ompdesk` | `__Host-momo` / `momo` | 403 / 6 *(394 in `web/matrix.json`)* | `core/src/web/{auth.rs,matrix.json,server.rs}`, `src/main/web/cookie.ts` (and tests) |
-| WebSocket Subprotocol | `ompdesk.v1` | `momo.v1` | 30 / 10 | `core/src/web/*`, `src/shared/web-protocol.ts`, `src/renderer/web/*`, `e2e/web-*.e2e.ts` |
+| Mobile Web Cookie | `__Host-ompdesk` / `ompdesk` | `__Host-momo` / `momo` | 403 / 6 *(394 in `web/matrix.json`)* | `remote/src/web/{auth.rs,matrix.json,server.rs}`, `src/main/web/cookie.ts` (and tests) |
+| WebSocket Subprotocol | `ompdesk.v1` | `momo.v1` | 30 / 10 | `remote/src/web/*`, `src/shared/web-protocol.ts`, `src/renderer/web/*`, `e2e/web-*.e2e.ts` |
 | PWA IndexedDB & SW Caches | `ompdesk-device`, `omp-shell-*`, `omp-assets-*` | `momo-device`, `momo-shell-*`, `momo-assets-*` | 21 / 5 | `src/renderer/web/device-key.ts` (`DB_NAME`), `src/renderer/web/sw-core.ts` (`CACHE_PREFIX`, `RUNTIME_PREFIX`), `sw-core.test.ts`, `sw-update.test.ts` |
 | Diagnostic Bundle Filename | `ompdesk-diagnostics.txt` | `momo-diagnostics.txt` | 14 / 10 | `core/src/diagnostics/*`, `src/main/diagnostics*.ts`, tests & docs |
 
@@ -153,7 +153,7 @@ High-volume golden test fixtures under `native/momo/crates/core/src/` contain th
 | Core hub/clients pipe/socket | `\\.\pipe\ompdesk-{hub,clients}-<rand>` / `tmpdir/ompdesk-{hub,clients}-*` / worker `ompdesk-core-owner` | `\\.\pipe\momo-{hub,clients}-<rand>` / `tmpdir/momo-{hub,clients}-*` / `momo-core-owner` | 20 / 5 | `src/main/core/process.ts`, `core/src/{run.rs,owner.rs,clients.rs,hub/mod.rs}` |
 | Control socket/pipe | `\\.\pipe\ompdesk-<rand>` / `tmpdir/ompdesk-<uid>-<tag>/control.sock` | `\\.\pipe\momo-<rand>` / `tmpdir/momo-<uid>-<tag>/control.sock` | 8 / 5 | `src/main/control-socket/endpoint.ts`, `core/src/control/listen.rs` |
 | HTTP User-Agents | `ompdesk-updater`, `ompdesk-setup` | `momo-updater`, `momo-setup` | 6 / 4 | `core/src/update_feed/net.rs`, `core/src/setup/net.rs` |
-| VAPID Push Subject | `https://github.com/seuput-inc/ompdesk` | `https://github.com/seuput-inc/momo` | 2 / 2 | `core/src/web/push.rs:45`, `src/main/web/vapid-store.test.ts` |
+| VAPID Push Subject | `https://github.com/seuput-inc/ompdesk` | `https://github.com/seuput-inc/momo` | 2 / 2 | `remote/src/web/push.rs:45`, `src/main/web/vapid-store.test.ts` |
 | Legacy migration modules | `legacy_user_data.rs` (`seucode` → `ompdesk`), `src/main/legacy-user-data.test.ts` | **DELETE** (zero legacy migration) | 18 / 5 | Delete `tauri-shell/src/legacy_user_data.rs` + its call in `tauri-shell/src/main.rs` + `src/main/legacy-user-data.test.ts` |
 
 #### Environment Variables: All 142 `OMPDESK_*` → `MOMO_*` (1,040 Occurrences / 207 Files)
@@ -217,7 +217,7 @@ Every `OMPDESK_*` variable and constant renames directly to `MOMO_*`:
 - **Canonical runtime sources that MUST all point to `seuput-inc/momo`**:
   1. `src/shared/product-repo.ts` (`PRODUCT_REPO = "seuput-inc/momo"`) — single TS source of truth for updater, feedback dialog, docs links.
   2. `native/momo/crates/core/src/tools/omp/compat.rs:20` (`DEFAULT_REPO` — `omp-compat` branch fetch URL).
-  3. `native/momo/crates/core/src/web/push.rs:45` (VAPID `sub` URL).
+  3. `native/momo/crates/remote/src/web/push.rs:45` (VAPID `sub` URL).
   4. `native/momo/crates/tauri-shell/src/app_menu.rs:23` (Help / repository URL).
   5. `native/momo/crates/shell/src/launcher.rs:14` (`pub const REPO: &str = "seuput-inc/momo";` — fixes stale `SeuPut0705/ompdesk`!).
   6. `package.json`, `electron-builder.yml`, `electron-builder.win.yml`, `README.md`, `README.ko.md`, `SECURITY.md`, `AGENTS.md`, `.github/ISSUE_TEMPLATE/config.yml`, `.ai-memory.toml` (`project = "momo"`), `resources/gui-bridge/modes/{a2ui-catalog.json,a2ui-contracts.ts}`, `scripts/dev-release.mjs`.

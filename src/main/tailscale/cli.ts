@@ -1,6 +1,6 @@
 /**
  * The `tailscale` CLI, as main asks for it. Running it, reading what it prints and the rules of publishing with
- * `serve` are the core process's (`native/momo/crates/core/src/tailscale/`); this file is their typed client.
+ * `serve` are the core process's (`native/momo/crates/base/src/tailscale/`); this file is their typed client.
  * Main decides how the CLI runs and hands that over with every request: the binary a lookup found, main's whole
  * environment with the located CLI's own variables over it, a 10 s ceiling and a 4 MiB cap. Decisions are only ever
  * made from `--json` output; the human text is shown to the user and searched for a `login.tailscale.com` link,

@@ -1,6 +1,6 @@
 /**
  * `get_nested_repos`: the repositories inside a folder that is not one itself, from one bounded walk in the core
- * process (`native/momo/crates/core/src/git/nested.rs`). The Changes panel gives each a section, and the same list
+ * process (`native/momo/crates/base/src/git/nested.rs`). The Changes panel gives each a section, and the same list
  * adds them to the sidebar (FR40, FB45).
  */
 import type { RpcNestedRepos } from "../../../shared/rpc-types";

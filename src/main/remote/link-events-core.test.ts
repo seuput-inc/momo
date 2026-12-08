@@ -1,5 +1,5 @@
 /**
- * The link's event encoding in the real momo-core binary (native-rust ledger R4, `crates/core/src/remote/events/`)
+ * The link's event encoding in the real momo-core binary (native-rust ledger R4, `crates/remote/src/remote/events/`)
  * against the TypeScript in `link-events.ts`: every call the TypeScript tests made (`link-events.test.ts`,
  * `link-slim.test.ts` (captured as `message-update-slim`; `subagent-frames` holds the deleted batcher's rows), `frame-bookkeeping.test.ts`, the installed omp's run of
  * `link-events-stock.test.ts` and the traffic rig's streams of `link-traffic-report.test.ts`, captured by

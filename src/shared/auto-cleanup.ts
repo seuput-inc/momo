@@ -1,7 +1,7 @@
 /**
  * Automatic workspace cleanup (after Orca's workspace cleanup policy and run report, stablyai/orca
  * `src/shared/workspace-cleanup/workspace-cleanup-{policy,evaluation,run}.ts` at d75eb51c, MIT; re-implemented): the
- * rules, a project's override, and what each run did. The core decides (`crates/core/src/disk/rules.rs`), main runs
+ * rules, a project's override, and what each run did. The core decides (`crates/base/src/disk/rules.rs`), main runs
  * it on its schedule (`src/main/disk/cleanup-runner.ts`), Settings › This computer shows it. Dependency-free.
  *
  * A removal is a real deletion: nothing is saved or archived on the way (the owner's rule, 1 Dec 2026). A merged

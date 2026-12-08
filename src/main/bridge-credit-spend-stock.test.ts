@@ -481,7 +481,7 @@ function runProbe(fake: string, scenario: Scenario, home?: string): Promise<Prob
 
 /** A scheduled run's and a PR draft's own arguments (schedules.ts `ompRunLauncher`, local/git/pr.ts). */
 const PRINT_RUN = ["--no-session", "--tools=", "--no-lsp", "--no-extensions", "--no-skills", "--no-rules"];
-/** The core's for memory's upkeep and curation (native/momo/crates/core/src/upkeep/model.rs `run_smol`). */
+/** The core's for memory's upkeep and curation (native/momo/crates/services/src/upkeep/model.rs `run_smol`). */
 const UPKEEP_RUN = [
 	"--mode",
 	"json",

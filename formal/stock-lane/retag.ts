@@ -3,7 +3,7 @@
 // file: bun formal/stock-lane/retag.ts
 import * as fs from "node:fs";
 
-const CODE = "native/momo/crates/core/src/stock/mod.rs";
+const CODE = "native/momo/crates/services/src/stock/mod.rs";
 const SPEC = "formal/stock-lane/tla/StockLane.tla";
 const code = fs.readFileSync(CODE, "utf8").split("\n");
 

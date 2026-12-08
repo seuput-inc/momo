@@ -1,6 +1,6 @@
 /**
  * `/blob/<token>`: what a page fetches instead of receiving it in a WebSocket frame (a file the viewer shows,
- * a recording a player streams, a download). The store lives in the core (`crates/core/src/web/blobs.rs`, which
+ * a recording a player streams, a download). The store lives in the core (`crates/remote/src/web/blobs.rs`, which
  * has the rules: one device per token, 30 minutes idle, 64 a device, `Range`, attachments for active content) and
  * is served by the web server there. This is its client. A URL is handed back at once: main mints the token (24 random
  * bytes, base64url) and registers it with an ordered push, before the page can learn the URL from a frame that is

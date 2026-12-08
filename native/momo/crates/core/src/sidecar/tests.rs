@@ -980,6 +980,7 @@ pub(crate) async fn with_sleeping_item_worker(
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 #[tokio::test]
 async fn revoked_item_lane_ends_its_worker_and_child_only_for_the_matching_generation() {
+    let _stopping_worker = crate::agentctl::service::STOPPING_TEST_LOCK.lock().await;
     use crate::agentctl::journal::items::{ItemRecord, Items};
     let mut rig = Rig::new("item-tree", "item-tree").await;
     let file = rig.dir.join("items.json");

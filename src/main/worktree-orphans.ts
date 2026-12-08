@@ -10,7 +10,7 @@
  * `git worktree remove` deletes ignored files without asking, so one holding ignored files no other copy has stays
  * (the core's `removal_risk`); nothing is saved first. The caller's `prepare` (`guardBeforeRemove`) may keep it too.
  *
- * The core (`native/momo/crates/core/src/git/orphans.rs`) discovers repositories under both worktree folders, selects
+ * The core (`native/momo/crates/base/src/git/orphans.rs`) discovers repositories under both worktree folders, selects
  * candidates, reads their state and runs the removal's git steps. Main resolves both folders (`momoWorktreeRoots`) on
  * fenced files during candidate selection, and owns the live open folders, repository lock, removal claim, `prepare`,
  * removable states and refusals. No omp is asked.

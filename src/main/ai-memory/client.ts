@@ -1,5 +1,5 @@
 /**
- * Access to the local ai-memory server, asked through the core process (`native/momo/crates/core/src/aimemory`):
+ * Access to the local ai-memory server, asked through the core process (`native/momo/crates/services/src/aimemory`):
  * each method here is one `aimemory.*` request, and the core does the HTTP (`/healthz`, the `/api/v1` REST reads, the
  * `/admin/*` routes, MCP `tools/call` on `/mcp`) and turns the server's JSON into these shapes. Main hands it what it
  * knows about the server with every request: its URL and ai-memory's data folder. The bearer token is the root token

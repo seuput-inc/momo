@@ -1,5 +1,5 @@
 /**
- * Owner-only JSON files of remote-device state are the core's to write (`crates/core/src/remote/store.rs`); main
+ * Owner-only JSON files of remote-device state are the core's to write (`crates/remote/src/remote/store.rs`); main
  * reads the few it keeps (the run charges) with `readJson`. A save of its own goes through `AtomicSaver`
  * (`atomic-file.ts`), never a throwing write from an event.
  */

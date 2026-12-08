@@ -8,7 +8,7 @@ import { pushSettingsOf, sanitizeGrants, type WebDevice, WebDevices } from "./de
 import { seededDevice, writeWebDevices } from "./test-web-devices";
 import { loadVapid } from "./vapid-store";
 
-// The devices are the core's (crates/core/src/web/store.rs): these cases run against the real process. A device is
+// The devices are the core's (crates/remote/src/web/store.rs): these cases run against the real process. A device is
 // paired by the web edge, which the Rust tests cover (cookie check, expiry, every permission on a new device),
 // so a case here that needed one starts from a file the edge's format fills (`seededDevice`).
 let dir: string;

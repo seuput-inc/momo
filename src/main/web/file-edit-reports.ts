@@ -1,6 +1,6 @@
 /**
  * What paired web pages' live connections last reported about unsaved edits in their Files editors, as main reads
- * it. The store is the core's web router (`crates/core/src/web/file_edits.rs`, C2): it records a connection's report
+ * it. The store is the core's web router (`crates/remote/src/web/file_edits.rs`, C2): it records a connection's report
  * in the frame's own run and forgets it in the step that ends the connection, so an ended connection's word never
  * counts again, and an agent's release checks it in the core step that removes the tab (`releaseTab`'s
  * `unlessDirty`). The page reports on every change and on every (re)connect (`FileEditReporter`).

@@ -2,7 +2,7 @@
  * The client side (A) of remote devices, as main holds it. `probeHost` asks an address whether an Momo host
  * answers there and lets this device in; `connectFirst` runs the handshake once with a host this device never
  * connected to and pins its key. A `RemoteClient` per known host mirrors the core's reconnecting client
- * (`crates/core/src/remote/devices/client.rs`: the dial, the handshake, the 1 s → 30 s backoff, wake and the
+ * (`crates/remote/src/remote/devices/client.rs`: the dial, the handshake, the 1 s → 30 s backoff, wake and the
  * refused-retry window). The core numbers every request on the link, keeps its deadline and matches its answer
  * (`remote.client.send`), telling it as `remote.client.answer` on the stream the link's events take: a reply's answer
  * before the frames behind it, a link's end after its `offline`. It hands each `tab.event` to the device's tab in the

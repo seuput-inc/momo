@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fixtureAiMemory } from "../../../e2e/fixture/fake-ai-memory-install";
-import captured from "../../../native/momo/crates/core/src/memsync/recall-corpus.json";
+import captured from "../../../native/momo/crates/services/src/memsync/recall-corpus.json";
 import { core } from "../core/process";
 import * as stock from "../stock-helper";
 import { RM_TEMP } from "../test-fake-omp";

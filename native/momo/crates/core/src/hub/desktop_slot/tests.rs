@@ -10,7 +10,7 @@ impl Slot {
             "leaseMs": 100, "revokeTimeoutMs": 10, "retryMs": 5, "checkpoint": checkpoint
         }))
         .unwrap();
-        (KIND.open)(id, &opts, Out { id })?;
+        (KIND.open)(id, &opts, Out::of(id))?;
         Ok(Self(id))
     }
 

@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 
 // Keep the stock harness and the VM recipe runner on the same isolation boundary.
 export const guiEnvNames = readFileSync(
-	new URL("../native/momo/crates/core/src/vms/gui-env.txt", import.meta.url),
+	new URL("../native/momo/crates/services/src/vms/gui-env.txt", import.meta.url),
 	"utf8",
 )
 	.trim()

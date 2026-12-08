@@ -8,7 +8,7 @@ one entry below. Nothing here is a general Electron emulation: a method the app 
 
 ## 0. Wire
 
-The core's wire (`crates/core/src/wire.rs`), over the named pipe / unix socket the shell hands Node in
+The core's wire (`crates/base/src/wire.rs`), over the named pipe / unix socket the shell hands Node in
 `MOMO_SHELL_SOCKET`:
 
 - one JSON object per line, UTF-8, `\n` (a trailing `\r` is tolerated on read);
@@ -468,7 +468,7 @@ ends it. Main speaks to the core over its own connection (`MOMO_CLIENTS`), never
 | `core.gone` (event) | shell→Node | `{generation, empty}` | what is left of its process group was killed and is gone (`empty`), or 3 s passed |
 
 The core's stdout carries its desktop page pushes after its first line (C4): `{"event":"page.push","data":{win, ch,
-pushed},"bin":n}` then the push's argument as n bytes of JSON (the core's wire frame, `crates/core/src/wire.rs`).
+pushed},"bin":n}` then the push's argument as n bytes of JSON (the core's wire frame, `crates/base/src/wire.rs`).
 `win` is the window's webContents id, `ch` the `IPC_EVENTS` channel, `pushed` the push's number: 1, 2, 3 … per core
 generation, desktop pushes only (a paired page's push goes to the core's router and takes no number). The shell puts
 each into that id's current app document's outbox exactly as `wc.send` (a push for no live document is dropped) and
