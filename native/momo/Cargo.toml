@@ -15,10 +15,29 @@ unsafe_code = "deny"
 [workspace.lints.clippy]
 all = { level = "deny", priority = -1 }
 
+[profile.dev]
+# Panic file:line locations come from `Location::caller()`, not DWARF; disabling debuginfo keeps dev/test
+# builds fast and avoids multi-GB target bloat and macOS linker pressure.
+debug = 0
+
+[profile.dev.package."*"]
+# Optimize third-party dependencies once (cached by Swatinem/rust-cache) while keeping workspace crates at
+# opt-level = 0: speeds up the 3,575 momo-core unit tests on macOS/Windows without slowing workspace compiles.
+# `profile.test` inherits from `profile.dev`, so clippy/dev/test share the same compiled dependency rlibs.
+opt-level = 2
+
 [profile.release]
 # Cross-crate LTO (`fat` or `thin` with 16 CGUs) blows past the 7 GiB RAM of hosted macOS arm64 runners on the
-# ~400k-line `momo-core` crate, thrashing swap for 21.5 min in v0.9.0 (run 47689522532) vs ~3 min without LTO.
-# `opt-level = "s"` + `strip = true` still optimizes every crate (including all of `momo-core`) and strips symbols.
+# ~500k-line `momo-core` crate, thrashing swap for 21.5 min in v0.9.0 (run 47689522532).
+# Keep all third-party dependencies (rusqlite, ring, flate2, brotli, serde_json, icu_*, tokio, hyper, image)
+# and small workspace crates optimized at `opt-level = "s"` with symbols stripped.
 lto = false
 strip = true
 opt-level = "s"
+
+[profile.release.package.momo-core]
+# `momo-core` is ~508k lines of I/O orchestration glue; LLVM size-optimization (`opt-level = "s"`) on it alone
+# took 16m 49s on hosted macOS arm64 (7 GiB RAM swap) and 10m 32s on Windows in run 47983026333, pushing the
+# release critical path to 25 min. Keeping `momo-core` at `opt-level = 0` while all CPU-bound dependencies stay
+# at `opt-level = "s"` cuts cold compile CPU by ~3.7x (~2-3 min on CI runners).
+opt-level = 0

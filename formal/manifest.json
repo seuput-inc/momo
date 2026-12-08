@@ -132,7 +132,7 @@
 				"native/momo/crates/core/src/remote/devices/client.rs#dropped",
 				"src/main/remote/wire.ts:161-166",
 				"src/main/core/process.ts#FrameReader.push",
-				"native/momo/crates/core/src/remote/link.rs:526-588",
+				"native/momo/crates/core/src/remote/link.rs:543-605",
 				"src/main/remote/devices.ts#hostSessions",
 				"src/main/remote/devices.ts#listHostSessions",
 				"src/main/remote/devices.ts#hostSessionsStale",
