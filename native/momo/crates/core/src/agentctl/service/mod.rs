@@ -20,6 +20,7 @@
 pub mod a2ui;
 pub mod attach;
 pub mod fail;
+mod gui_tools;
 pub mod host;
 pub mod js;
 pub mod messages;
@@ -52,6 +53,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use self::fail::{Fail, R, fail, outcome_of};
+pub(crate) use self::gui_tools::{available_gui_tools, gui_host, run_caller_gui_tool};
 use self::host::{Caps, Deadline, Host, HostState};
 use self::text::{call_intent, mutates, saved_id_of_path, stored_title};
 use self::tuning::Tuning;
@@ -237,6 +239,8 @@ impl Drop for Blocked<'_> {
 /// The service's shared state; reach it through `AgentControl`, which derefs to it.
 pub struct Inner {
     native_tools: std::sync::OnceLock<Vec<crate::agent::ToolSchema>>,
+    /// The GUI tools main runs for a tab (`gui_tools.rs`).
+    gui_tools: std::sync::OnceLock<Vec<crate::agent::ToolSchema>>,
     pub host: Host,
     pub tuning: Tuning,
     pub clock: Clock,
@@ -423,6 +427,7 @@ impl AgentControl {
             Mailbox::with_coalesce(deliver, Duration::from_millis(tuning.mail_coalesce_ms));
         let control = AgentControl(Arc::new(Inner {
             native_tools: Default::default(),
+            gui_tools: Default::default(),
             host,
             tuning,
             fates: Mutex::new(SessionFates::with_clock(files.fates.clone(), clock.clone())),
@@ -1688,12 +1693,15 @@ pub(crate) fn native_host(
     native_lane(lane, backend, Some(session)).map(|(control, tab)| (control, tab.tab_id))
 }
 
-/// MCP discovery can run while the provider is opening the session, before it has a conversation id.
+/// MCP discovery can run while the provider is opening the session, before it has a conversation id: the control
+/// tools while their switch is on, and the GUI tools always (`gui_tools.rs`).
 pub(crate) fn available_host_tools() -> Vec<crate::agent::ToolSchema> {
-    lock(&INSTANCES)
+    let mut tools = lock(&INSTANCES)
         .values()
         .find(|ctl| ctl.host.state().enabled && !ctl.native_tools().is_empty())
-        .map_or_else(Vec::new, |ctl| ctl.native_tools().to_vec())
+        .map_or_else(Vec::new, |ctl| ctl.native_tools().to_vec());
+    tools.extend(available_gui_tools());
+    tools
 }
 
 pub(crate) fn native_lane(
@@ -1805,6 +1813,8 @@ pub(crate) fn test_unregister(port: u64) {
 struct OpenParams {
     #[serde(default, rename = "hostTools")]
     host_tools: Vec<crate::agent::ToolSchema>,
+    #[serde(default, rename = "guiTools")]
+    gui_tools: Vec<crate::agent::ToolSchema>,
     port: u64,
     state: Box<serde_json::value::RawValue>,
     #[serde(default)]
@@ -1843,6 +1853,7 @@ async fn open(call: Call) -> Result<Reply, Fault> {
         host_tools.push(a2ui::a2ui_tool_schema());
     }
     let _ = control.native_tools.set(host_tools);
+    let _ = control.gui_tools.set(params.gui_tools);
     control.tell_quiet_folders();
     if let Some(config) = params.runtime {
         let invalidate = || -> Box<dyn Fn() + Send + Sync> {

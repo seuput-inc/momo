@@ -230,10 +230,30 @@ export function quietBotHome(bot: Bot): ItemsV2Reply<{ protocol: 2; action: "bot
 			workers: bot.workers ?? [],
 			live: [],
 			routines: [],
+			backgroundTasks: [],
 			identity: { specialty: bot.specialty ?? null, soulExists: true, memoryExists: true },
 		};
 	}
-	const ko = new URLSearchParams(location.search).get("lang") === "ko";
+	const params = new URLSearchParams(location.search);
+	const ko = params.get("lang") === "ko";
+	const now = Date.now();
+	const backgroundTasks =
+		params.get("bg") === "2"
+			? [
+					{
+						id: "job:bot1:push",
+						title: "git push origin dev",
+						kind: "terminal" as const,
+						startedAtMs: now - 45_000,
+					},
+					{
+						id: "schedule:gh-actions",
+						title: ko ? "GitHub Actions 감시" : "GitHub Actions watch",
+						kind: "schedule" as const,
+						startedAtMs: now - 130_000,
+					},
+				]
+			: [];
 	const live42 = {
 		tool: "Bash",
 		detail: "cargo test -p momo-core",
@@ -273,6 +293,7 @@ export function quietBotHome(bot: Bot): ItemsV2Reply<{ protocol: 2; action: "bot
 				own: "tidy",
 			},
 		],
+		backgroundTasks,
 		identity: {
 			specialty: bot.specialty ?? "Ships Momo updates and checks builds.",
 			soulExists: true,

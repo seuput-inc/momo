@@ -1241,12 +1241,22 @@ impl AccountRegistry {
             }
         }
         // Only a built-in list is completed: a server catalog is the account's list as it is now, and a model it
-        // left out (retired, hidden) never comes back from an older copy.
-        if builtin
-            && acct.backend == BackendId::ProviderCli(ProviderCliKind::ClaudeCode)
+        // left out (retired, hidden) never comes back from an older copy. A server catalog row that omitted
+        // `contextWindow` still backfills it from the copy without changing membership.
+        if acct.backend == BackendId::ProviderCli(ProviderCliKind::ClaudeCode)
             && let Some(cache) = self.claude_cache_models(acct, version.as_deref())
         {
-            models = super::models::complete_claude_catalog(models, &cache);
+            if builtin {
+                models = super::models::complete_claude_catalog(models, &cache);
+            } else {
+                for m in &mut models {
+                    if m.context_window.is_none()
+                        && let Some(extra) = cache.models.iter().find(|c| m.answers_to(&c.id))
+                    {
+                        m.context_window = extra.context_window;
+                    }
+                }
+            }
         }
         self.filter_omp_catalog(&acct.storage_spec, &mut models);
         acct.cached_models = models;

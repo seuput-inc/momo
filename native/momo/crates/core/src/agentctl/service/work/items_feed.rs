@@ -1,7 +1,7 @@
 //! Protocol 2 reads are scoped to exactly one host. Neither the local store nor this host's
 //! version chain contains a paired host's rows.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::Path;
 
@@ -9,8 +9,11 @@ use serde_json::{Value, json};
 
 use super::super::fail::{Fail, R, fail};
 use super::super::host::HostState;
-use super::super::js::trim;
-use super::super::types::{ControlTab, DeviceState, Schedule, SchedulesState};
+use super::super::js::{one_line, trim};
+use super::super::state::BackgroundTaskInfo;
+use super::super::types::{
+    ControlTab, DeviceState, Schedule, ScheduleEvent, ScheduleFrequency, SchedulesState,
+};
 use super::super::util::join;
 use super::super::{AgentControl, lock};
 use super::bots::{
@@ -428,6 +431,70 @@ fn is_bot_schedule(bot: &BotRecord, schedule: &Schedule) -> bool {
     })
 }
 
+fn is_watch_event(event: &ScheduleEvent, has_deadline: bool) -> bool {
+    if has_deadline {
+        return true;
+    }
+    match event {
+        ScheduleEvent::Github { run, ask, .. } => run.is_some() || ask.is_none(),
+        ScheduleEvent::Git { .. } | ScheduleEvent::Files { .. } => true,
+        ScheduleEvent::Webhook { .. }
+        | ScheduleEvent::Session { .. }
+        | ScheduleEvent::Email { .. }
+        | ScheduleEvent::Calendar { .. }
+        | ScheduleEvent::Slack { .. }
+        | ScheduleEvent::Linear { .. }
+        | ScheduleEvent::Google { .. } => false,
+    }
+}
+
+/// Active running or event-waiting watch schedules for this bot (#159).
+fn bot_home_background_schedules(
+    bot: &BotRecord,
+    schedules: &SchedulesState,
+) -> Vec<BackgroundTaskInfo> {
+    let mut out = Vec::new();
+    for schedule in schedules
+        .schedules
+        .iter()
+        .filter(|schedule| is_bot_schedule(bot, schedule))
+    {
+        let last = schedules
+            .runs
+            .iter()
+            .find(|run| run.schedule_id == schedule.id);
+        let running = last.is_some_and(|run| run.status == "running");
+        let watching = !running
+            && schedule.draft.enabled
+            && !schedules.paused
+            && matches!(
+                &schedule.draft.frequency,
+                ScheduleFrequency::Event { event, by } if is_watch_event(event, by.is_some())
+            );
+        if !running && !watching {
+            continue;
+        }
+        let title = one_line(&schedule.draft.name, 80);
+        if title.is_empty() {
+            continue;
+        }
+        let started_at_ms = if running {
+            last.and_then(|run| parse_iso(&run.started_at))
+        } else {
+            parse_iso(&schedule.created_at)
+        }
+        .filter(|ms| ms.is_finite() && *ms > 0.0)
+        .map(|ms| ms.round() as u64);
+        out.push(BackgroundTaskInfo {
+            id: format!("schedule:{}", schedule.id),
+            title,
+            kind: "schedule",
+            started_at_ms,
+        });
+    }
+    out
+}
+
 fn bot_home_routines(bot: &BotRecord, schedules: &SchedulesState) -> Vec<Value> {
     let mut rows: Vec<(usize, u8, Option<f64>, Value)> = schedules
         .schedules
@@ -586,6 +653,42 @@ impl AgentControl {
         }
         let tab_list: Vec<ControlTab> = busy_tabs.into_values().collect();
 
+        // Collect live tabs belonging to this bot (home/chat tabs + active workers + working items)
+        // for background job inspection, including idle tabs that may still have background jobs running (#159).
+        let mut bg_tabs: HashMap<String, (ControlTab, bool)> = HashMap::new();
+        for tab in &state.tabs {
+            if tab.device.is_none()
+                && !tab.hidden
+                && tab.status.is_up()
+                && (tab.bot_chat_id.as_deref() == Some(bot.id.as_str())
+                    || tab
+                        .session_path
+                        .as_deref()
+                        .is_some_and(|path| bot.has_session(path)))
+            {
+                bg_tabs
+                    .entry(tab.tab_id.clone())
+                    .or_insert_with(|| (tab.clone(), true));
+            }
+        }
+        for worker in kept_workers {
+            if let Some(tab) =
+                worker_tab(worker, &state.tabs).filter(|tab| !tab.hidden && tab.status.is_up())
+            {
+                bg_tabs
+                    .entry(tab.tab_id.clone())
+                    .or_insert_with(|| (tab.clone(), false));
+            }
+        }
+        for (_, _, tab) in &working_items {
+            if !tab.hidden && tab.status.is_up() {
+                bg_tabs
+                    .entry(tab.tab_id.clone())
+                    .or_insert_with(|| (tab.clone(), false));
+            }
+        }
+        let bg_tab_list: Vec<(ControlTab, bool)> = bg_tabs.into_values().collect();
+
         let fetch_live = async {
             let mut info_by_tab = HashMap::new();
             for batch in tab_list.chunks(LIVE_BATCH) {
@@ -606,6 +709,23 @@ impl AgentControl {
             info_by_tab
         };
 
+        let fetch_background = async {
+            let mut tasks = Vec::new();
+            for batch in bg_tab_list.chunks(LIVE_BATCH) {
+                let results = join::all(
+                    batch
+                        .iter()
+                        .map(|(tab, is_home)| join::boxed(self.tab_background_tasks(tab, *is_home)))
+                        .collect(),
+                )
+                .await;
+                for batch_tasks in results {
+                    tasks.extend(batch_tasks);
+                }
+            }
+            tasks
+        };
+
         let fetch_schedules = async {
             match self.schedule_source(None) {
                 Some(source) => source.state().await.ok(),
@@ -613,7 +733,8 @@ impl AgentControl {
             }
         };
 
-        let (info_by_tab, schedules_state) = tokio::join!(fetch_live, fetch_schedules);
+        let (info_by_tab, mut bg_list, schedules_state) =
+            tokio::join!(fetch_live, fetch_background, fetch_schedules);
 
         for row in &mut workers_json {
             if let Some(tab_id) = row.get("tabId").and_then(Value::as_str)
@@ -637,6 +758,30 @@ impl AgentControl {
             .map(|schedules| bot_home_routines(&bot, schedules))
             .unwrap_or_default();
 
+        if let Some(schedules) = schedules_state.as_ref() {
+            bg_list.extend(bot_home_background_schedules(&bot, schedules));
+        }
+        let mut seen_bg = HashSet::new();
+        bg_list.retain(|task| seen_bg.insert(task.id.clone()));
+        bg_list.sort_by(|a, b| {
+            let rank = |kind: &str| match kind {
+                "terminal" => 0u8,
+                "task" => 1,
+                _ => 2,
+            };
+            rank(a.kind)
+                .cmp(&rank(b.kind))
+                .then_with(|| match (a.started_at_ms, b.started_at_ms) {
+                    (Some(x), Some(y)) => x.cmp(&y),
+                    (Some(_), None) => std::cmp::Ordering::Less,
+                    (None, Some(_)) => std::cmp::Ordering::Greater,
+                    (None, None) => std::cmp::Ordering::Equal,
+                })
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        let background_tasks: Vec<Value> =
+            bg_list.iter().map(BackgroundTaskInfo::to_json).collect();
+
         let folder = Path::new(&bot.folder);
         let identity = json!({
             "specialty": specialty(folder),
@@ -650,6 +795,7 @@ impl AgentControl {
             "workers": workers_json,
             "live": live,
             "routines": routines,
+            "backgroundTasks": background_tasks,
             "identity": identity,
         }))
     }

@@ -156,30 +156,33 @@ impl BackendId {
             HarnessCapability::Steer => caps.mid_turn_steer,
             HarnessCapability::InteractiveApproval => caps.tool_approvals,
             // omp's bridge builds the bot section into every turn's prompt and a direct API sends `system` with
-            // every request; Claude Code and Codex CLI keep a conversation's first instructions
-            // (`sidecar/bot_rules.rs`). Antigravity resumes with changed ACP metadata.
+            // every request; Claude Code and Codex CLI keep a conversation's first instructions, so changed ones ride
+            // the next turn's message (`sidecar/bot_rules.rs`). Antigravity resumes with changed ACP metadata.
             HarnessCapability::LiveInstructionUpdate => {
-                matches!(
-                    self,
-                    Self::Omp
-                        | Self::DirectApi(_)
-                        | Self::ProviderCli(ProviderCliKind::Antigravity)
-                )
+                !matches!(self, Self::ProviderCli(ProviderCliKind::GenericPty))
             }
-            // A whole Look around: the scope and its wake-up taken in one step by omp's bridge (`turn-scope.ts` guard,
-            // `agent-control.ts` delivery) and the bot's `momo_bot suggest`. A direct API's tool loop holds the scope
-            // (`holds_turn_scope`) but takes no wake-up mail and has no `momo_bot`; a provider CLI runs its tools.
-            HarnessCapability::ReadOnlyLookAround => matches!(self, Self::Omp),
+            // A whole Look around: the scope and its wake-up taken in one step (omp's bridge, `turn-scope.ts`; another
+            // backend's lane, `sidecar/agent_lane/turn_scope.rs`), held at the backend's tool boundary
+            // (`holds_turn_scope`), and the bot's `momo_bot suggest` through the core's control boundary.
+            HarnessCapability::ReadOnlyLookAround => self.holds_turn_scope(),
             HarnessCapability::PtyWorker => {
                 matches!(self, Self::ProviderCli(ProviderCliKind::GenericPty))
             }
         }
     }
 
-    /// Whether a turn of this backend can be held to a host-issued [`TurnPermissionScope`] at its tool boundary (omp's
-    /// bridge guard, a direct API's own tool loop): the half of [`HarnessCapability::ReadOnlyLookAround`] a lane checks.
+    /// Whether a turn of this backend can be held to a host-issued [`TurnPermissionScope`] at its tool boundary: omp's
+    /// bridge guard, a direct API's own tool loop, Claude Code's per-turn invocation (`--permission-mode default` with
+    /// every writing or running tool refused and no MCP server but Momo's), Codex's per-turn `codex exec` (read-only
+    /// sandbox, the account's MCP servers off; its `app-server` transport, Ask, refuses it in the lane). Antigravity
+    /// keeps one ACP session's policy and a generic PTY has no tool boundary.
     pub const fn holds_turn_scope(self) -> bool {
-        matches!(self, Self::Omp | Self::DirectApi(_))
+        matches!(
+            self,
+            Self::Omp
+                | Self::DirectApi(_)
+                | Self::ProviderCli(ProviderCliKind::ClaudeCode | ProviderCliKind::Codex)
+        )
     }
 
     /// Returns the coarse backend family.
@@ -1064,6 +1067,14 @@ pub struct TokenUsage {
     pub reasoning_tokens: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cost_usd: Option<f64>,
+    /// Context occupancy (prompt + output tokens) of the latest single model call when known.
+    /// Differs from cumulative turn totals on multi-step turns (tool loops).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_tokens: Option<u64>,
+    /// Model context window reported directly by the backend runtime (e.g. Claude `modelUsage.contextWindow`,
+    /// Codex `modelContextWindow`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_window: Option<u64>,
 }
 
 impl TokenUsage {
@@ -1075,6 +1086,8 @@ impl TokenUsage {
             && self.cache_write_tokens == 0
             && self.reasoning_tokens == 0
             && self.cost_usd.is_none()
+            && self.context_tokens.is_none()
+            && self.context_window.is_none()
     }
 }
 
@@ -1698,6 +1711,8 @@ mod tests {
                     cache_write_tokens: 5,
                     reasoning_tokens: 12,
                     cost_usd: Some(0.0025),
+                    context_tokens: None,
+                    context_window: None,
                 },
             },
             AgentEvent::TurnFinished {
