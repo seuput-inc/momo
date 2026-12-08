@@ -9,9 +9,8 @@ import type { FrustrationData, FrustrationModelRow } from "../../../shared/stats
 import { useStats } from "../../hooks/use-stats";
 import { formatPercent, formatTokens } from "../../lib/format";
 import { useT } from "../../lib/i18n";
-import { SectionLabel } from "../common";
 import { compactModelLabels, compactModelText, modelRefOf } from "../settings/providers/provider-marks";
-import { MetricCard, MetricGrid, RouteFrame, type StatColumn, type StatsRange, StatTable } from "./shared";
+import { MetricCard, MetricGrid, RouteFrame, type StatColumn, type StatsRange, StatsTitle, StatTable } from "./shared";
 
 function rate(part: number, whole: number): string {
 	return whole > 0 ? formatPercent((part / whole) * 100) : "—";
@@ -19,8 +18,8 @@ function rate(part: number, whole: number): string {
 
 export function FrustrationRoute({ range }: { range: StatsRange }) {
 	const t = useT();
-	const params = useMemo(() => ({ range }), [range]);
-	const { data, isLoading, error, serverDown, refetch } = useStats<FrustrationData>("/api/stats/frustration", params);
+	const query = useStats<FrustrationData>("/api/stats/frustration", { range });
+	const { data } = query;
 
 	const overall = data?.overall;
 	const rows = useMemo(() => [...(data?.byModel ?? [])].sort((a, b) => b.messages - a.messages), [data]);
@@ -82,14 +81,7 @@ export function FrustrationRoute({ range }: { range: StatsRange }) {
 	);
 
 	return (
-		<RouteFrame
-			hasData={data !== null}
-			empty={!overall || overall.messages === 0}
-			error={error}
-			serverDown={serverDown}
-			loading={isLoading}
-			onRetry={refetch}
-		>
+		<RouteFrame empty={!overall || overall.messages === 0} query={query}>
 			{overall && (
 				<>
 					<MetricGrid>
@@ -117,9 +109,7 @@ export function FrustrationRoute({ range }: { range: StatsRange }) {
 							messages: formatTokens(overall.messages),
 						})}
 					</p>
-					<SectionLabel className="mt-8 mb-3 first:mt-0" size="title">
-						{t("stats.frustration.byModel")}
-					</SectionLabel>
+					<StatsTitle>{t("stats.frustration.byModel")}</StatsTitle>
 					<StatTable columns={columns} keyFor={row => row.key} rows={rows} />
 				</>
 			)}
