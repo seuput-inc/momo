@@ -1,27 +1,3 @@
-import {
-	activeTabCommand,
-	focusedSessionRuntime,
-	sessionRuntime,
-	sessionRuntimeStore,
-	withSessionRuntime,
-} from "../stores/session-runtime-context";
-import { createTabRpc, type TabRpc } from "./tab-rpc";
-
-/**
- * Declarative command registry: maps every known slash command to a typed
- * UI affordance so the GUI can present them as first-class menu actions
- * instead of injecting "/command" text into the composer.
- *
- * Affordance kinds:
- * - `action`      — fire an RPC command or store action immediately
- * - `toggle`      — boolean state toggle with live on/off status
- * - `picker`      — open a picker dialog (model, thinking level)
- * - `window`      — open a dedicated window (usage, providers, settings)
- * - `submenu`     — expand into subcommands (mcp, marketplace, security…)
- * - `prompt`      — send the command text as a prompt (text-mode fallback)
- * - `unavailable` — non-text command lacking a native GUI affordance
- */
-
 import { OUTPUT_STYLE_IDS } from "../../../resources/gui-bridge/modes/output-style-contracts";
 import { nativeDeleteTargetOf } from "../../shared/native-session";
 import type { AvailableCommand, CopyTarget, RpcResponse } from "../../shared/rpc-types";
@@ -35,6 +11,13 @@ import { useModelStore } from "../stores/model";
 import { useOutputStyleStore } from "../stores/output-style";
 import { refreshPluginUi } from "../stores/plugin-ui";
 import { type SessionStore, useSessionStore } from "../stores/session";
+import {
+	activeTabCommand,
+	focusedSessionRuntime,
+	sessionRuntime,
+	sessionRuntimeStore,
+	withSessionRuntime,
+} from "../stores/session-runtime-context";
 import { useSettingsStore } from "../stores/settings";
 import { askSidebar } from "../stores/sidebar-request";
 import { useTabsStore } from "../stores/tabs";
@@ -63,6 +46,7 @@ import {
 } from "./plugin-activation";
 import { runInTerminal } from "./run-in-terminal";
 import { closeActiveTab, closeOtherTabs } from "./tab-close";
+import { createTabRpc, type TabRpc } from "./tab-rpc";
 import { copyTodosToClipboard, dumpTranscriptToClipboard, exportTodos, importTodosFromFile } from "./transcript-copy";
 import { focusWorkBoard } from "./work-board-focus";
 import {
@@ -71,6 +55,21 @@ import {
 	pickFocusedTabDirectory,
 	selectFocusedTabProject,
 } from "./workspace-dirs";
+
+/**
+ * Declarative command registry: maps every known slash command to a typed
+ * UI affordance so the GUI can present them as first-class menu actions
+ * instead of injecting "/command" text into the composer.
+ *
+ * Affordance kinds:
+ * - `action`      — fire an RPC command or store action immediately
+ * - `toggle`      — boolean state toggle with live on/off status
+ * - `picker`      — open a picker dialog (model, thinking level)
+ * - `window`      — open a dedicated window (usage, providers, settings)
+ * - `submenu`     — expand into subcommands (mcp, marketplace, security…)
+ * - `prompt`      — send the command text as a prompt (text-mode fallback)
+ * - `unavailable` — non-text command lacking a native GUI affordance
+ */
 
 /**
  * `action` and `prompt` carry `argUsage` when the command needs user text
@@ -211,6 +210,12 @@ const p = (text: string, argUsage?: string): CommandAffordance => ({ kind: "prom
 const keyOf = (name: string): string =>
 	name.replace(/-(\w)/g, (_hyphen, ch: string) => ch.toUpperCase()).replace(/ /g, ".");
 
+/** RPC client bound to the focused tab runtime, falling back to `window.omp.rpc`. */
+const focusedRpc = (): TabRpc => {
+	const runtime = focusedSessionRuntime();
+	return runtime ? createTabRpc(runtime.command) : window.omp.rpc;
+};
+
 /**
  * Runtime toggle applier (mirrors SettingsWindow's apply* pattern): toast on
  * RPC failure, otherwise apply the returned state to the owning store so the
@@ -261,6 +266,15 @@ export async function restartSidecarFromGui(): Promise<void> {
 	}
 }
 
+type EntryMeta = {
+	label?: string;
+	/** `null` omits the description; `undefined` defaults to `t("cmd.<key>.desc")`. */
+	description?: string | null;
+	aliases?: string[];
+	shortcut?: string;
+	guard?: CommandGuard;
+};
+
 export function buildCommandMenu(ctx: CommandRegistryContext): CommandMenuItem[] {
 	const { t } = ctx;
 	const runtime = focusedSessionRuntime();
@@ -269,6 +283,7 @@ export function buildCommandMenu(ctx: CommandRegistryContext): CommandMenuItem[]
 		: typeof window === "undefined"
 			? createTabRpc(activeTabCommand)
 			: window.omp.rpc;
+	const ui = () => useUiStore.getState();
 	const items: CommandMenuItem[] = [];
 	/** Every name the menu claims: item names plus their aliases. */
 	const claimed = new Set<string>();
@@ -283,27 +298,72 @@ export function buildCommandMenu(ctx: CommandRegistryContext): CommandMenuItem[]
 	/** The chord that fires a remappable action now (the user's remap first); none when unbound. */
 	const kbd = (id: KeymapActionId) => actionKbd(id, ctx.keymapOverrides) || undefined;
 
+	const entry = (name: string, category: CommandCategory, affordance: CommandAffordance, meta?: EntryMeta) => {
+		const stem = `cmd.${keyOf(name)}`;
+		add({
+			name,
+			label: meta?.label ?? t(stem),
+			...(meta?.description === null ? {} : { description: meta?.description ?? t(`${stem}.desc`) }),
+			category,
+			...(meta?.aliases ? { aliases: meta.aliases } : {}),
+			...(meta?.shortcut ? { shortcut: meta.shortcut } : {}),
+			affordance,
+			...(meta?.guard ? { guard: meta.guard } : {}),
+		});
+	};
+	const win = (name: string, category: CommandCategory, open: () => void, meta?: EntryMeta) =>
+		entry(name, category, { kind: "window", open }, meta);
+	const act = (
+		name: string,
+		category: CommandCategory,
+		run: (args?: string) => unknown,
+		meta?: EntryMeta & { argUsage?: string },
+	) => entry(name, category, { kind: "action", run, ...(meta?.argUsage ? { argUsage: meta.argUsage } : {}) }, meta);
+	const pick = (name: string, category: CommandCategory, open: () => void, meta?: EntryMeta) =>
+		entry(name, category, { kind: "picker", open }, meta);
+	const submenu = (name: string, category: CommandCategory, subItems: CommandMenuItem[], meta?: EntryMeta) =>
+		entry(name, category, { kind: "submenu", items: subItems }, meta);
+	const tog = (
+		name: string,
+		category: CommandCategory,
+		get: () => boolean,
+		set: (enabled: boolean) => unknown,
+		meta?: EntryMeta,
+	) => entry(name, category, { kind: "toggle", get, set }, meta);
+
 	/** Helper to build a submenu item; the label resolves through the ctx translator. */
-	const sub = (name: string, text: string, argUsage?: string): CommandMenuItem => ({
+	const sub = (name: string, text: string, argUsage?: string, guard?: CommandGuard): CommandMenuItem => ({
 		name,
 		label: t(`cmd.${keyOf(name)}`),
 		category: "extensions",
 		affordance: p(text, argUsage),
+		...(guard ? { guard } : {}),
 	});
 
 	/** Helper to build a submenu item executing a native action (RPC/store) instead of prompt text. */
-	const subAction = (name: string, run: (args?: string) => unknown): CommandMenuItem => ({
+	const subAction = (
+		name: string,
+		run: (args?: string) => unknown,
+		opts?: { category?: CommandCategory; guard?: CommandGuard },
+	): CommandMenuItem => ({
 		name,
 		label: t(`cmd.${keyOf(name)}`),
-		category: "extensions",
+		category: opts?.category ?? "extensions",
 		affordance: { kind: "action", run },
+		...(opts?.guard ? { guard: opts.guard } : {}),
 	});
 
 	/** Helper to build a submenu item opening a native surface (panel/tab/dialog). */
-	const subWindow = (name: string, open: () => void): CommandMenuItem => ({
+	const subWindow = (
+		name: string,
+		open: () => void,
+		opts?: { desc?: boolean; category?: CommandCategory; typedAsPrompt?: boolean },
+	): CommandMenuItem => ({
 		name,
 		label: t(`cmd.${keyOf(name)}`),
-		category: "extensions",
+		...(opts?.desc ? { description: t(`cmd.${keyOf(name)}.desc`) } : {}),
+		category: opts?.category ?? "extensions",
+		...(opts?.typedAsPrompt ? { typedAsPrompt: true } : {}),
 		affordance: { kind: "window", open },
 	});
 
@@ -324,7 +384,14 @@ export function buildCommandMenu(ctx: CommandRegistryContext): CommandMenuItem[]
 		toast({ variant: "success", message });
 	};
 
-	const restartSidecar = restartSidecarFromGui;
+	/** Block session/workspace mutations while streaming or compacting with a consistent toast. */
+	const isBusy = (): boolean => {
+		const { isStreaming, isCompacting } = useSessionStore.getState();
+		if (!isStreaming && !isCompacting) return false;
+		toast({ variant: "warning", message: t("sessionSwitch.busyBlocked") });
+		return true;
+	};
+	const whenIdle = <T>(fn: () => T): T | undefined => (isBusy() ? undefined : fn());
 
 	/** /advisor on|off — set_setting live-applies advisor.enabled and reports activation state. */
 	const setAdvisor = async (enabled: boolean): Promise<void> => {
@@ -335,7 +402,7 @@ export function buildCommandMenu(ctx: CommandRegistryContext): CommandMenuItem[]
 			toast({
 				variant: "info",
 				message: t("advisor.noModel"),
-				action: { label: t("modelSetup.open"), run: () => useUiStore.getState().openModelSetup() },
+				action: { label: t("modelSetup.open"), run: () => ui().openModelSetup() },
 				durationMs: 10_000,
 			});
 			return;
@@ -493,893 +560,336 @@ export function buildCommandMenu(ctx: CommandRegistryContext): CommandMenuItem[]
 	// ═══════════════════════════════════════════════════════════════════
 	// SESSION
 	// ═══════════════════════════════════════════════════════════════════
-	// /new and /clear replace the session server-side and would silently abort
-	// an in-flight run — block while busy, same guard as the menu/deep-link
-	// paths and the WorkspaceDialog actions.
-	const newSessionGuarded = (): Promise<unknown> | undefined => {
-		const { isStreaming, isCompacting } = useSessionStore.getState();
-		if (isStreaming || isCompacting) {
-			toast({ variant: "warning", message: t("sessionSwitch.busyBlocked") });
-			return undefined;
-		}
-		return ctx.rpc.newSession();
-	};
-	// /clear drops context in place (clear_context RPC) — the server refuses
-	// while streaming; guard client-side with the same busy toast.
-	const clearContextGuarded = (): Promise<boolean> | undefined => {
-		const { isStreaming, isCompacting } = useSessionStore.getState();
-		if (isStreaming || isCompacting) {
-			toast({ variant: "warning", message: t("sessionSwitch.busyBlocked") });
-			return undefined;
-		}
-		return clearSessionContext();
-	};
-	// /fresh rotates provider stream state (fresh RPC) — same busy boundary as
-	// /clear, so it gets the same client-side guard.
-	const freshGuarded = (): Promise<void> | undefined => {
-		const { isStreaming, isCompacting } = useSessionStore.getState();
-		if (isStreaming || isCompacting) {
-			toast({ variant: "warning", message: t("sessionSwitch.busyBlocked") });
-			return undefined;
-		}
-		return freshProviderStateFromGui();
-	};
-	add({
-		name: "new",
-		label: t("cmd.new"),
-		description: t("cmd.new.desc"),
-		category: "session",
+	// /new, /clear and /fresh replace/rotate session state server-side and would
+	// silently abort an in-flight run — guard client-side with the busy toast.
+	act("new", "session", () => whenIdle(() => ctx.rpc.newSession()), {
 		shortcut: "⌘N",
-		affordance: { kind: "action", run: () => newSessionGuarded() },
 		// Replacing the session mid-run would abort it; idle it's harmless.
 		guard: ctx.isStreaming ? "destructive" : undefined,
 	});
-	add({
-		name: "new-tab",
-		label: t("cmd.newTab"),
-		description: t("cmd.newTab.desc"),
-		category: "session",
-		shortcut: kbd("tab.new"),
-		affordance: { kind: "action", run: () => useTabsStore.getState().openTab() },
-	});
-	add({
-		name: "new-chat-tab",
-		label: t("cmd.newChatTab"),
-		description: t("cmd.newChatTab.desc"),
-		category: "session",
+	act("new-tab", "session", () => useTabsStore.getState().openTab(), { shortcut: kbd("tab.new") });
+	act("new-chat-tab", "session", () => useTabsStore.getState().openTab({ kind: "chat" }), {
 		shortcut: kbd("tab.newChat"),
-		affordance: { kind: "action", run: () => useTabsStore.getState().openTab({ kind: "chat" }) },
 	});
-	add({
-		name: "new-worktree-tab",
+	win("new-worktree-tab", "session", () => ui().openWorktreeDialog(), {
 		label: t("hotkeys.row.tabNewWorktree"),
-		category: "session",
+		description: null,
 		shortcut: kbd("tab.newWorktree"),
-		affordance: { kind: "window", open: () => useUiStore.getState().openWorktreeDialog() },
 	});
-	add({
-		name: "close-tab",
+	// A live run arms the tab chip's inline confirm instead of closing.
+	act("close-tab", "session", () => closeActiveTab(), {
 		label: t("hotkeys.row.tabClose"),
-		category: "session",
+		description: null,
 		shortcut: kbd("tab.close"),
-		// A live run arms the tab chip's inline confirm instead of closing.
-		affordance: { kind: "action", run: () => closeActiveTab() },
 	});
-	add({
-		name: "reopen-tab",
+	act("reopen-tab", "session", () => useTabsStore.getState().reopenClosedTab(), {
 		label: t("hotkeys.row.tabReopen"),
-		category: "session",
+		description: null,
 		shortcut: kbd("tab.reopen"),
-		affordance: { kind: "action", run: () => useTabsStore.getState().reopenClosedTab() },
 	});
-	add({
-		name: "quick-open",
+	pick("quick-open", "session", () => ui().openQuickOpen(), {
 		label: t("quickOpen.title"),
 		description: t("quickOpen.placeholder"),
-		category: "session",
 		shortcut: kbd("quickOpen"),
-		affordance: { kind: "picker", open: () => useUiStore.getState().openQuickOpen() },
 	});
-	add({
-		name: "search-files",
+	act("search-files", "session", () => ui().openFilesSearch(), {
 		label: t("filesPanel.contentSearch.toggle"),
 		description: t("filesPanel.contentSearch.hint"),
-		category: "session",
 		shortcut: kbd("files.search"),
-		affordance: { kind: "action", run: () => useUiStore.getState().openFilesSearch() },
 	});
-	add({
-		name: "close-other-tabs",
-		label: t("tabs.menu.closeOthers"),
-		category: "session",
-		affordance: {
-			kind: "action",
-			run: async () => {
-				const keep = useTabsStore.getState().activeTabId;
-				if (!keep) return;
-				const kept = await closeOtherTabs(keep);
-				if (kept > 0) toast({ variant: "info", message: t("tabs.closeOthersKept", { count: kept }) });
-			},
+	act(
+		"close-other-tabs",
+		"session",
+		async () => {
+			const keep = useTabsStore.getState().activeTabId;
+			if (!keep) return;
+			const kept = await closeOtherTabs(keep);
+			if (kept > 0) toast({ variant: "info", message: t("tabs.closeOthersKept", { count: kept }) });
 		},
-	});
-	add({
-		name: "clear",
-		label: t("cmd.clear"),
-		description: t("cmd.clear.desc"),
-		category: "session",
-		affordance: { kind: "action", run: () => clearContextGuarded() },
-		guard: "destructive",
-	});
-	add({
-		name: "resume",
-		label: t("cmd.resume"),
-		description: t("cmd.resume.desc"),
-		category: "session",
-		shortcut: kbd("sessions.search"),
-		affordance: { kind: "picker", open: ctx.openSessionPicker },
-	});
-	add({
-		name: "import",
-		label: t("cmd.import"),
-		description: t("cmd.import.desc"),
-		category: "session",
-		affordance: { kind: "window", open: () => ctx.openImportDialog() },
-	});
-	add({
-		name: "session",
-		label: t("cmd.session"),
-		description: t("cmd.session.desc"),
-		category: "session",
-		affordance: {
-			kind: "submenu",
-			items: [
-				{
-					name: "session info",
-					label: t("cmd.session.info"),
-					category: "extensions",
-					affordance: { kind: "window", open: () => ctx.openInsights("stats", "session") },
-				},
-				// /session delete + /session pin stay forwarded — need dedicated RPC (P1).
-				{ ...sub("session delete", "/session delete"), guard: "destructive" },
-				sub("session pin", "/session pin ", "[account]"),
-			],
-		},
-	});
-	add({
-		name: "rename",
-		label: t("cmd.rename"),
-		description: t("cmd.rename.desc"),
-		category: "session",
-		affordance: ctx.fixedTitle
+		{ label: t("tabs.menu.closeOthers"), description: null },
+	);
+	act("clear", "session", () => whenIdle(() => clearSessionContext()), { guard: "destructive" });
+	pick("resume", "session", ctx.openSessionPicker, { shortcut: kbd("sessions.search") });
+	win("import", "session", () => ctx.openImportDialog());
+	submenu("session", "session", [
+		subWindow("session info", () => ctx.openInsights("stats", "session")),
+		// /session delete + /session pin stay forwarded — need dedicated RPC (P1).
+		sub("session delete", "/session delete", undefined, "destructive"),
+		sub("session pin", "/session pin ", "[account]"),
+	]);
+	entry(
+		"rename",
+		"session",
+		ctx.fixedTitle
 			? { kind: "unavailable", reason: t("bots.chats.fixedTitle") }
 			: { kind: "picker", open: ctx.openRenameDialog },
-	});
-	add({
-		name: "handoff",
-		label: t("cmd.handoff"),
-		description: t("cmd.handoff.desc"),
-		category: "session",
-		affordance: { kind: "picker", open: ctx.openHandoffDialog },
-	});
-	add({
-		name: "export",
-		label: t("cmd.export"),
-		description: t("cmd.export.desc"),
-		category: "session",
-		affordance: { kind: "action", run: () => exportSessionHtml() },
-	});
-	add({
-		name: "share",
-		label: t("cmd.share"),
-		description: t("cmd.share.desc"),
-		category: "session",
-		affordance: { kind: "window", open: () => useUiStore.getState().openShareSession() },
-	});
-	add({
-		name: "dump",
-		label: t("cmd.dump"),
-		description: t("cmd.dump.desc"),
-		category: "session",
-		affordance: { kind: "action", run: () => dumpTranscriptToClipboard() },
-	});
-	add({
-		name: "branch",
-		label: t("cmd.branch"),
-		description: t("cmd.branch.desc"),
-		category: "session",
-		affordance: { kind: "picker", open: ctx.openBranchPicker },
-	});
-	add({
-		name: "fork",
-		label: t("cmd.fork"),
-		description: t("cmd.fork.desc"),
-		category: "session",
-		affordance: { kind: "action", run: () => ctx.forkSession() },
-	});
-	add({
-		name: "tree",
-		label: t("cmd.tree"),
-		description: t("cmd.tree.desc"),
-		category: "session",
-		affordance: { kind: "window", open: ctx.openSessionTree },
-	});
-	add({
-		name: "delete",
+	);
+	pick("handoff", "session", ctx.openHandoffDialog);
+	act("export", "session", () => exportSessionHtml());
+	win("share", "session", () => ui().openShareSession());
+	act("dump", "session", () => dumpTranscriptToClipboard());
+	pick("branch", "session", ctx.openBranchPicker);
+	act("fork", "session", () => ctx.forkSession());
+	win("tree", "session", ctx.openSessionTree);
+	act("delete", "session", deleteSessionFromGui, {
 		aliases: ["drop"],
-		label: t("cmd.delete"),
 		description: t("cmd.drop.desc"),
-		category: "session",
-		affordance: { kind: "action", run: deleteSessionFromGui },
 		guard: "destructive",
 	});
-	add({
-		name: "close",
-		label: t("cmd.close"),
-		description: t("cmd.close.desc"),
-		category: "session",
-		affordance: { kind: "action", run: () => window.close() },
-		guard: "destructive",
-	});
-	add({
-		name: "restart",
-		label: t("cmd.restart"),
-		description: t("cmd.restart.desc"),
-		category: "other",
-		affordance: { kind: "action", run: restartSidecar },
-		guard: "destructive",
-	});
-	add({
-		// `window.close()` used to hide behind this name, which left every other
-		// window (and its running agents) open while reporting the app as quit.
-		name: "quit",
-		aliases: ["exit"],
-		label: t("cmd.quit"),
-		description: t("cmd.quit.desc"),
-		category: "other",
-		affordance: { kind: "action", run: () => window.omp.app.quit() },
-		guard: "destructive",
-	});
-	add({
-		name: "retry",
-		label: t("cmd.retry"),
-		description: t("cmd.retry.desc"),
-		category: "session",
-		shortcut: kbd("retry"),
-		affordance: { kind: "action", run: () => ctx.retryTurn() },
-		guard: "turn",
-	});
-	add({
-		name: "resend",
-		label: t("cmd.resend"),
-		description: t("cmd.resend.desc"),
-		category: "session",
-		affordance: { kind: "action", run: () => ctx.retryLastTurn() },
-		guard: "turn",
-	});
-	// /queue focuses the composer prefilled with the yield-queue shorthand
-	// ("-> ") via the same omp:fill-composer channel the starter cards and the
-	// session-tree draft restore use — the composer submits the queue over RPC.
-	add({
-		name: "queue",
-		label: t("cmd.queue"),
-		description: t("cmd.queue.desc"),
-		category: "session",
-		affordance: { kind: "action", run: () => prefillQueueShorthand() },
-	});
-	add({
-		name: "dequeue",
-		label: t("hotkeys.row.dequeue"),
-		category: "session",
-		shortcut: kbd("dequeue"),
-		affordance: {
-			kind: "action",
-			run: () => restoreQueuedMessages(() => toast({ variant: "info", message: t("input.dequeueEmpty") })),
-		},
-	});
+	act("close", "session", () => window.close(), { guard: "destructive" });
+	act("restart", "other", restartSidecarFromGui, { guard: "destructive" });
+	// `window.close()` used to hide behind this name, which left every other
+	// window (and its running agents) open while reporting the app as quit.
+	act("quit", "other", () => window.omp.app.quit(), { aliases: ["exit"], guard: "destructive" });
+	act("retry", "session", () => ctx.retryTurn(), { shortcut: kbd("retry"), guard: "turn" });
+	act("resend", "session", () => ctx.retryLastTurn(), { guard: "turn" });
+	// /queue focuses the composer prefilled with the yield-queue shorthand ("-> ").
+	act("queue", "session", () => prefillQueueShorthand());
+	act(
+		"dequeue",
+		"session",
+		() => restoreQueuedMessages(() => toast({ variant: "info", message: t("input.dequeueEmpty") })),
+		{ label: t("hotkeys.row.dequeue"), description: null, shortcut: kbd("dequeue") },
+	);
 	// The composer's own actions, which had chords or buttons but no palette row. Stop is the toolbar's Stop (Esc);
 	// History, Expand and Attach are answered by the focused composer (`lib/composer-actions.ts`).
-	add({
-		name: "stop",
-		label: t("cmd.stop"),
-		description: t("cmd.stop.desc"),
-		category: "session",
-		shortcut: "Esc",
-		affordance: { kind: "action", run: () => abortActiveTurn(undefined, undefined, "palette") },
-	});
-	add({
-		name: "history",
-		label: t("cmd.history"),
-		description: t("cmd.history.desc"),
-		category: "session",
-		shortcut: "⌃R",
-		affordance: { kind: "action", run: () => requestComposerAction("history") },
-	});
-	add({
-		name: "expand",
-		label: t("cmd.expand"),
-		description: t("cmd.expand.desc"),
-		category: "session",
-		shortcut: "⌃G",
-		affordance: { kind: "action", run: () => requestComposerAction("expand") },
-	});
-	add({
-		name: "attach",
-		label: t("cmd.attach"),
-		description: t("cmd.attach.desc"),
-		category: "session",
-		affordance: { kind: "action", run: () => requestComposerAction("attach") },
-	});
+	act("stop", "session", () => abortActiveTurn(undefined, undefined, "palette"), { shortcut: "Esc" });
+	act("history", "session", () => requestComposerAction("history"), { shortcut: "⌃R" });
+	act("expand", "session", () => requestComposerAction("expand"), { shortcut: "⌃G" });
+	act("attach", "session", () => requestComposerAction("attach"));
 
 	// ═══════════════════════════════════════════════════════════════════
 	// MODEL
 	// ═══════════════════════════════════════════════════════════════════
-	add({
-		name: "model",
-		label: t("cmd.model"),
-		description: t("cmd.model.desc"),
-		category: "model",
-		aliases: ["models"],
-		shortcut: kbd("model.select"),
-		affordance: { kind: "picker", open: ctx.openModelPicker },
-	});
-	add({
-		name: "switch",
-		label: t("cmd.switch"),
-		description: t("cmd.switch.desc"),
-		category: "model",
-		affordance: { kind: "picker", open: ctx.openModelPicker },
-	});
-	add({
-		name: "model cycle",
-		label: t("cmd.model.cycle"),
-		description: t("cmd.model.cycle.desc"),
-		category: "model",
-		shortcut: kbd("model.cycleForward"),
-		affordance: { kind: "action", run: () => ctx.rpc.cycleModel() },
-	});
-	add({
-		name: "thinking cycle",
-		label: t("cmd.thinking.cycle"),
-		description: t("cmd.thinking.cycle.desc"),
-		category: "model",
-		shortcut: kbd("thinking.cycle"),
-		affordance: { kind: "action", run: () => ctx.rpc.cycleThinkingLevel() },
-	});
-	add({
-		name: "fast",
-		label: t("cmd.fast"),
-		description: t("cmd.fast.desc"),
-		category: "model",
-		affordance: {
-			kind: "toggle",
-			get: () => ctx.fastModeEnabled,
-			set: e =>
-				runSessionCommand(ctx.rpc.setFastMode(e), "Fast mode", data => {
-					const d = data as { enabled?: boolean; active?: boolean } | undefined;
-					useModelStore.setState({ fastModeEnabled: d?.enabled ?? e, fastModeActive: d?.active ?? false });
-				}),
-		},
-	});
-	add({
-		name: "slow",
-		label: t("cmd.slow"),
-		description: t("cmd.slow.desc"),
-		category: "model",
-		affordance: {
-			kind: "toggle",
-			get: () => useModelStore.getState().slowModeEnabled,
-			set: e =>
-				runSessionCommand(boundRpc.setSlowMode(e), t("cmd.slow"), data => {
-					const d = data as { enabled?: boolean } | undefined;
-					useModelStore.setState({ slowModeEnabled: d?.enabled ?? e });
-				}),
-		},
-	});
-	add({
-		name: "prewalk",
-		label: t("cmd.prewalk"),
-		description: t("cmd.prewalk.desc"),
-		category: "model",
-		affordance: {
-			kind: "toggle",
-			get: () => ctx.prewalkArmed,
-			set: e =>
-				runSessionCommand(ctx.rpc.setPrewalk(e), t("cmd.prewalk"), data => {
-					const d = data as { enabled?: boolean } | undefined;
-					useSessionStore.setState({ prewalkArmed: d?.enabled ?? e });
-				}),
-		},
-	});
-	add({
-		name: "advisor",
-		label: t("cmd.advisor"),
-		description: t("cmd.advisor.desc"),
-		category: "model",
-		affordance: {
-			kind: "submenu",
-			items: [
-				subAction("advisor on", () => setAdvisor(true)),
-				subAction("advisor off", () => setAdvisor(false)),
-				// Text reports stay forwarded until a structured RPC exists (contract).
-				sub("advisor status", "/advisor status"),
-				sub("advisor dump", "/advisor dump"),
-			],
-		},
-	});
-	add({
-		name: "model-roles",
-		label: t("cmd.modelRoles"),
-		description: t("cmd.modelRoles.desc"),
-		category: "model",
-		affordance: { kind: "window", open: () => ctx.openSettings("models:roles") },
-	});
-	add({
-		name: "model-compare",
-		label: t("cmd.modelCompare"),
-		description: t("cmd.modelCompare.desc"),
-		category: "model",
-		aliases: ["compare"],
-		affordance: { kind: "window", open: () => ctx.openSettings("models:compare") },
-	});
-	add({
-		name: "benchmark",
-		label: t("cmd.benchmark"),
-		description: t("cmd.benchmark.desc"),
-		category: "model",
-		aliases: ["bench", "performance"],
-		affordance: { kind: "window", open: ctx.openBenchmark },
-	});
+	pick("model", "model", ctx.openModelPicker, { aliases: ["models"], shortcut: kbd("model.select") });
+	pick("switch", "model", ctx.openModelPicker);
+	act("model cycle", "model", () => ctx.rpc.cycleModel(), { shortcut: kbd("model.cycleForward") });
+	act("thinking cycle", "model", () => ctx.rpc.cycleThinkingLevel(), { shortcut: kbd("thinking.cycle") });
+	tog(
+		"fast",
+		"model",
+		() => ctx.fastModeEnabled,
+		e =>
+			runSessionCommand(ctx.rpc.setFastMode(e), "Fast mode", data => {
+				const d = data as { enabled?: boolean; active?: boolean } | undefined;
+				useModelStore.setState({ fastModeEnabled: d?.enabled ?? e, fastModeActive: d?.active ?? false });
+			}),
+	);
+	tog(
+		"slow",
+		"model",
+		() => useModelStore.getState().slowModeEnabled,
+		e =>
+			runSessionCommand(boundRpc.setSlowMode(e), t("cmd.slow"), data => {
+				const d = data as { enabled?: boolean } | undefined;
+				useModelStore.setState({ slowModeEnabled: d?.enabled ?? e });
+			}),
+	);
+	tog(
+		"prewalk",
+		"model",
+		() => ctx.prewalkArmed,
+		e =>
+			runSessionCommand(ctx.rpc.setPrewalk(e), t("cmd.prewalk"), data => {
+				const d = data as { enabled?: boolean } | undefined;
+				useSessionStore.setState({ prewalkArmed: d?.enabled ?? e });
+			}),
+	);
+	submenu("advisor", "model", [
+		subAction("advisor on", () => setAdvisor(true)),
+		subAction("advisor off", () => setAdvisor(false)),
+		// Text reports stay forwarded until a structured RPC exists (contract).
+		sub("advisor status", "/advisor status"),
+		sub("advisor dump", "/advisor dump"),
+	]);
+	win("model-roles", "model", () => ctx.openSettings("models:roles"));
+	win("model-compare", "model", () => ctx.openSettings("models:compare"), { aliases: ["compare"] });
+	win("benchmark", "model", ctx.openBenchmark, { aliases: ["bench", "performance"] });
 
 	// ═══════════════════════════════════════════════════════════════════
 	// CONTEXT
 	// ═══════════════════════════════════════════════════════════════════
-	add({
-		name: "compact",
-		label: t("cmd.compact"),
-		description: t("cmd.compact.desc"),
-		category: "context",
-		affordance: {
-			kind: "action",
-			run: async () => {
-				const {
-					response: res,
-					cancelled,
-					skipped,
-				} = await runManualMaintenance("compact", () => ctx.rpc.compact());
-				if (skipped) return;
-				if (cancelled) {
-					toast({ variant: "info", message: t("command.compactCancelled") });
-					return;
-				}
-				if (!res.success) throw new Error(res.error);
-				await ctx.hydrateSession();
-				toast({ variant: "success", message: t("command.compactedTitle") });
-			},
+	act(
+		"compact",
+		"context",
+		async () => {
+			const { response: res, cancelled, skipped } = await runManualMaintenance("compact", () => ctx.rpc.compact());
+			if (skipped) return;
+			if (cancelled) {
+				toast({ variant: "info", message: t("command.compactCancelled") });
+				return;
+			}
+			if (!res.success) throw new Error(res.error);
+			await ctx.hydrateSession();
+			toast({ variant: "success", message: t("command.compactedTitle") });
 		},
-		guard: "destructive",
-	});
-	add({
-		name: "shake",
-		label: t("cmd.shake"),
-		description: t("cmd.shake.desc"),
-		category: "context",
-		affordance: {
-			kind: "submenu",
-			items: [
-				{
-					name: "shake elide",
-					label: t("cmd.shake.elide"),
-					category: "extensions",
-					affordance: { kind: "action", run: () => shakeContextFromGui("elide") },
-					guard: "destructive",
-				},
-				{
-					name: "shake images",
-					label: t("cmd.shake.images"),
-					category: "extensions",
-					affordance: { kind: "action", run: () => shakeContextFromGui("images") },
-					guard: "destructive",
-				},
-				{
-					name: "shake thinking",
-					label: t("cmd.shake.thinking"),
-					category: "extensions",
-					affordance: { kind: "action", run: () => shakeContextFromGui("thinking") },
-					guard: "destructive",
-				},
-			],
-		},
-	});
-	add({
-		name: "context",
-		label: t("cmd.context"),
-		description: t("cmd.context.desc"),
-		category: "insights",
-		affordance: { kind: "window", open: () => ctx.openInsights("stats", "session") },
-	});
-	add({
-		name: "auto-compact",
-		label: t("cmd.autoCompact"),
-		description: t("cmd.autoCompact.desc"),
-		category: "context",
-		affordance: {
-			kind: "toggle",
-			get: () => ctx.autoCompaction,
-			set: e =>
-				runSessionCommand(ctx.rpc.setAutoCompaction(e), "Auto-compaction", data =>
-					useSettingsStore
-						.getState()
-						.update({ autoCompaction: (data as { enabled?: boolean } | undefined)?.enabled ?? e }),
-				),
-		},
-	});
-	add({
-		name: "auto-retry",
-		label: t("cmd.autoRetry"),
-		description: t("cmd.autoRetry.desc"),
-		category: "context",
-		affordance: {
-			kind: "toggle",
-			get: () => ctx.autoRetry,
-			set: e =>
-				runSessionCommand(ctx.rpc.setAutoRetry(e), "Auto-retry", data =>
-					useSettingsStore
-						.getState()
-						.update({ autoRetry: (data as { enabled?: boolean } | undefined)?.enabled ?? e }),
-				),
-		},
-	});
-	add({
-		name: "fresh",
-		label: t("cmd.fresh"),
-		description: t("cmd.fresh.desc"),
-		category: "context",
-		affordance: { kind: "action", run: () => freshGuarded() },
-		guard: "destructive",
-	});
+		{ guard: "destructive" },
+	);
+	submenu(
+		"shake",
+		"context",
+		(["elide", "images", "thinking"] as const).map(mode =>
+			subAction(`shake ${mode}`, () => shakeContextFromGui(mode), { guard: "destructive" }),
+		),
+	);
+	win("context", "insights", () => ctx.openInsights("stats", "session"));
+	tog(
+		"auto-compact",
+		"context",
+		() => ctx.autoCompaction,
+		e =>
+			runSessionCommand(ctx.rpc.setAutoCompaction(e), "Auto-compaction", data =>
+				useSettingsStore
+					.getState()
+					.update({ autoCompaction: (data as { enabled?: boolean } | undefined)?.enabled ?? e }),
+			),
+	);
+	tog(
+		"auto-retry",
+		"context",
+		() => ctx.autoRetry,
+		e =>
+			runSessionCommand(ctx.rpc.setAutoRetry(e), "Auto-retry", data =>
+				useSettingsStore
+					.getState()
+					.update({ autoRetry: (data as { enabled?: boolean } | undefined)?.enabled ?? e }),
+			),
+	);
+	act("fresh", "context", () => whenIdle(() => freshProviderStateFromGui()), { guard: "destructive" });
 
 	// ═══════════════════════════════════════════════════════════════════
 	// TOOLS
 	// ═══════════════════════════════════════════════════════════════════
-	add({
-		name: "tools",
-		label: t("cmd.tools"),
-		description: t("cmd.tools.desc"),
-		category: "tools",
-		affordance: { kind: "window", open: () => useUiStore.getState().openActiveTools() },
-	});
-	add({
-		name: "computer",
-		label: t("cmd.computer"),
-		description: t("cmd.computer.desc"),
-		category: "tools",
-		affordance: {
-			kind: "submenu",
-			items: [
-				// Same set_setting mutation the SettingsWindow computer.enabled toggle uses.
-				subAction("computer on", () => writeSetting("computer.enabled", true, t("computer.on"))),
-				subAction("computer off", () => writeSetting("computer.enabled", false, t("computer.off"))),
-				subAction("computer status", async () => {
-					const value = await readSetting("computer.enabled");
-					toast({
-						variant: "info",
-						title: t("cmd.computer"),
-						message: t(value === true ? "computer.on" : "computer.off"),
-					});
-				}),
-			],
-		},
-	});
-	add({
-		name: "browser",
-		label: t("cmd.browser"),
-		description: t("cmd.browser.desc"),
-		category: "tools",
-		affordance: {
-			kind: "submenu",
-			// Same set_setting mutation the SettingsWindow browser.headless toggle uses.
-			items: [
-				subAction("browser headless", () => writeSetting("browser.headless", true, t("browser.headlessOn"))),
-				subAction("browser visible", () => writeSetting("browser.headless", false, t("browser.visibleOn"))),
-			],
-		},
-	});
-	add({
-		name: "force",
-		label: t("cmd.force"),
-		description: t("cmd.force.desc"),
-		category: "tools",
-		affordance: { kind: "picker", open: () => useUiStore.getState().openForceTool() },
-	});
-	add({
-		name: "todo",
-		label: t("cmd.todo"),
-		description: t("cmd.todo.desc"),
-		category: "tools",
-		affordance: {
-			kind: "submenu",
-			items: [
-				subAction("todo edit", () => {
-					// The dock card self-hides with no todos — say so instead of no-oping.
-					const hasTodos = useTodoStore.getState().phases.some(phase => phase.tasks.length > 0);
-					if (!hasTodos) {
-						toast({ variant: "info", message: translate("todoPanel.empty") });
-						return;
-					}
-					// A finished list has left the dock; editing it is an explicit ask to bring it back.
-					useTodoStore.getState().revealClosed();
-					ctx.focusDockCard("todo");
-				}),
-				subAction("todo copy", () => copyTodosToClipboard()),
-				subAction("todo export", () => exportTodos()),
-				subAction("todo import", () => importTodosFromFile()),
-			],
-		},
-	});
+	win("tools", "tools", () => ui().openActiveTools());
+	submenu("computer", "tools", [
+		// Same set_setting mutation the SettingsWindow computer.enabled toggle uses.
+		subAction("computer on", () => writeSetting("computer.enabled", true, t("computer.on"))),
+		subAction("computer off", () => writeSetting("computer.enabled", false, t("computer.off"))),
+		subAction("computer status", async () => {
+			const value = await readSetting("computer.enabled");
+			toast({
+				variant: "info",
+				title: t("cmd.computer"),
+				message: t(value === true ? "computer.on" : "computer.off"),
+			});
+		}),
+	]);
+	// Same set_setting mutation the SettingsWindow browser.headless toggle uses.
+	submenu("browser", "tools", [
+		subAction("browser headless", () => writeSetting("browser.headless", true, t("browser.headlessOn"))),
+		subAction("browser visible", () => writeSetting("browser.headless", false, t("browser.visibleOn"))),
+	]);
+	pick("force", "tools", () => ui().openForceTool());
+	submenu("todo", "tools", [
+		subAction("todo edit", () => {
+			// The dock card self-hides with no todos — say so instead of no-oping.
+			const hasTodos = useTodoStore.getState().phases.some(phase => phase.tasks.length > 0);
+			if (!hasTodos) {
+				toast({ variant: "info", message: translate("todoPanel.empty") });
+				return;
+			}
+			// A finished list has left the dock; editing it is an explicit ask to bring it back.
+			useTodoStore.getState().revealClosed();
+			ctx.focusDockCard("todo");
+		}),
+		subAction("todo copy", () => copyTodosToClipboard()),
+		subAction("todo export", () => exportTodos()),
+		subAction("todo import", () => importTodosFromFile()),
+	]);
 
 	// ═══════════════════════════════════════════════════════════════════
 	// PROVIDERS
 	// ═══════════════════════════════════════════════════════════════════
-	add({
-		name: "providers",
-		label: t("cmd.providers"),
-		description: t("cmd.providers.desc"),
-		category: "providers",
-		aliases: ["setup"],
-		affordance: { kind: "window", open: ctx.openProviders },
-	});
-	add({
-		name: "add-provider",
-		label: t("cmd.addProvider"),
-		description: t("cmd.addProvider.desc"),
-		category: "providers",
-		aliases: ["provider-config", "custom-provider"],
-		affordance: { kind: "window", open: ctx.openProviderConfig },
-	});
-	add({
-		name: "usage",
-		label: t("cmd.usage"),
-		description: t("cmd.usage.desc"),
-		category: "insights",
-		affordance: { kind: "window", open: () => ctx.openInsights("usage") },
-	});
-	add({
-		name: "login",
-		label: t("cmd.openLogin"),
-		description: t("cmd.openLogin.desc"),
-		category: "providers",
-		affordance: { kind: "window", open: ctx.openProviders },
-	});
-	add({
-		name: "logout",
-		label: t("cmd.openLogout"),
-		description: t("cmd.openLogout.desc"),
-		category: "providers",
-		affordance: { kind: "window", open: ctx.openProviders },
-	});
+	win("providers", "providers", ctx.openProviders, { aliases: ["setup"] });
+	win("add-provider", "providers", ctx.openProviderConfig, { aliases: ["provider-config", "custom-provider"] });
+	win("usage", "insights", () => ctx.openInsights("usage"));
+	win("login", "providers", ctx.openProviders, { label: t("cmd.openLogin"), description: t("cmd.openLogin.desc") });
+	win("logout", "providers", ctx.openProviders, { label: t("cmd.openLogout"), description: t("cmd.openLogout.desc") });
 
 	// ═══════════════════════════════════════════════════════════════════
 	// EXTENSIONS
 	// ═══════════════════════════════════════════════════════════════════
-	add({
-		name: "skills",
-		label: t("cmd.skills"),
-		description: t("cmd.skills.desc"),
-		category: "extensions",
-		affordance: { kind: "window", open: () => ctx.openSettings("tools:skills") },
-	});
-	add({
-		name: "hooks",
-		label: t("cmd.hooks"),
-		description: t("cmd.hooks.desc"),
-		category: "extensions",
-		affordance: { kind: "window", open: () => ctx.openSettings("tools:hooks") },
-	});
-	add({
-		name: "commands",
-		label: t("cmd.commands"),
-		description: t("cmd.commands.desc"),
-		category: "extensions",
-		affordance: { kind: "window", open: () => ctx.openSettings("tools:commands") },
-	});
-	add({
-		name: "mcp",
-		label: t("cmd.mcp"),
-		description: t("cmd.mcp.desc"),
-		category: "extensions",
-		affordance: {
-			kind: "submenu",
-			items: [
-				{
-					name: "mcp panel",
-					label: t("cmd.mcp.panel"),
-					description: t("cmd.mcp.panel.desc"),
-					category: "extensions",
-					affordance: { kind: "window", open: () => ctx.openSettings("tools:mcp") },
-				},
-				{
-					name: "mcp list",
-					label: t("cmd.mcp.list"),
-					description: t("cmd.mcp.list.desc"),
-					category: "extensions",
-					typedAsPrompt: true,
-					affordance: { kind: "window", open: () => ctx.openSettings("tools:mcp") },
-				},
-				// add/test are covered natively by the MCP tab (wizard + cards); reauth with a name signs in from here.
-				subWindow("mcp add", () => ctx.openSettings("tools:mcp")),
-				subAction("mcp remove", args => runMcpAction("remove", args)),
-				subWindow("mcp test", () => ctx.openSettings("tools:mcp")),
-				subAction("mcp enable", args => runMcpAction("enable", args)),
-				subAction("mcp disable", args => runMcpAction("disable", args)),
-				subAction("mcp reauth", args => runMcpReauth(args)),
-				sub("mcp unauth", "/mcp unauth ", "<name>"),
-				subAction("mcp reconnect", args => runMcpAction("reconnect", args)),
-				subAction("mcp reload", () => runMcpReload()),
-				sub("mcp resources", "/mcp resources"),
-				sub("mcp prompts", "/mcp prompts"),
-				sub("mcp notifications", "/mcp notifications"),
-				sub("mcp help", "/mcp help"),
-			],
-		},
-	});
-	add({
-		name: "marketplace",
-		label: t("cmd.marketplace"),
-		description: t("cmd.marketplace.desc"),
-		category: "extensions",
-		affordance: {
-			kind: "submenu",
-			items: [
-				{
-					name: "marketplace panel",
-					label: t("cmd.marketplace.panel"),
-					description: t("cmd.marketplace.panel.desc"),
-					category: "extensions",
-					affordance: { kind: "window", open: () => ctx.openSettings("tools:marketplaces") },
-				},
-				{
-					name: "marketplace list",
-					label: t("cmd.marketplace.list"),
-					description: t("cmd.marketplace.list.desc"),
-					category: "extensions",
-					affordance: { kind: "window", open: () => ctx.openSettings("tools:marketplaces") },
-				},
-				subAction("marketplace add", args => runMarketplaceAction("add", args)),
-				subAction("marketplace remove", args => runMarketplaceAction("remove", args)),
-				subAction("marketplace update", args => runMarketplaceAction("update", args)),
-				subWindow("marketplace discover", () => ctx.openSettings("tools:marketplaces")),
-				subWindow("marketplace install", () => ctx.openSettings("tools:marketplaces")),
-				subAction("marketplace uninstall", args => runMarketplaceAction("uninstall", args)),
-				{
-					name: "marketplace installed",
-					label: t("cmd.marketplace.installed"),
-					description: t("cmd.marketplace.installed.desc"),
-					category: "extensions",
-					affordance: { kind: "window", open: () => ctx.openSettings("tools:plugins") },
-				},
-				subAction("marketplace upgrade", args => runMarketplaceAction("upgrade", args)),
-				sub("marketplace help", "/marketplace help"),
-			],
-		},
-	});
-	add({
-		name: "plugins",
-		label: t("cmd.plugins"),
-		description: t("cmd.plugins.desc"),
-		category: "extensions",
-		affordance: {
-			kind: "submenu",
-			items: [
-				{
-					name: "plugins panel",
-					label: t("cmd.plugins.panel"),
-					description: t("cmd.plugins.panel.desc"),
-					category: "extensions",
-					affordance: { kind: "window", open: () => ctx.openSettings("tools:plugins") },
-				},
-				sub("plugins list", "/plugins list"),
-				subAction("plugins enable", args => runPluginEnabled(true, args)),
-				subAction("plugins disable", args => runPluginEnabled(false, args)),
-			],
-		},
-	});
-	add({
-		name: "reload-plugins",
-		label: t("cmd.reloadPlugins"),
-		description: t("cmd.reloadPlugins.desc"),
-		category: "extensions",
-		affordance: { kind: "action", run: () => reloadPluginsFromGui(ctx.hydrateSession) },
-	});
-	add({
-		name: "memory",
-		label: t("cmd.memory"),
-		description: t("cmd.memory.desc"),
-		category: "extensions",
-		// The Memory page (Settings › Memory); stock's `/memory` subcommands (they mutate stock's own backends) are not offered.
-		affordance: { kind: "window", open: () => ctx.openSettings("memory") },
-	});
-	add({
-		name: "security",
-		label: t("cmd.security"),
-		description: t("cmd.security.desc"),
-		category: "extensions",
-		affordance: {
-			kind: "submenu",
-			items: [
-				sub("security plan", "/security plan"),
-				sub("security scan", "/security scan"),
-				sub("security status", "/security status"),
-				sub("security cancel", "/security cancel"),
-				sub("security scans", "/security scans"),
-				sub("security show", "/security show ", "<id>"),
-				sub("security import", "/security import ", "<path>"),
-				sub("security export", "/security export"),
-				sub("security validate", "/security validate ", "<id>"),
-				sub("security compare", "/security compare"),
-				sub("security disposition", "/security disposition"),
-			],
-		},
-	});
-	add({
-		name: "templates",
-		label: t("cmd.templates"),
-		description: t("cmd.templates.desc"),
-		category: "extensions",
-		aliases: ["prompt-templates"],
-		affordance: { kind: "window", open: () => ctx.openSettings("tools:templates") },
-	});
-	add({
-		name: "ssh",
-		label: t("cmd.ssh"),
-		description: t("cmd.ssh.desc"),
-		category: "extensions",
-		affordance: {
-			kind: "submenu",
-			items: [
-				// The native page owns host selection, validation, and confirmation.
-				subWindow("ssh list", () => ctx.openSettings("connections:ssh")),
-				subWindow("ssh add", () => ctx.openSettings("connections:ssh")),
-				subWindow("ssh remove", () => ctx.openSettings("connections:ssh")),
-				sub("ssh help", "/ssh help"),
-			],
-		},
-	});
+	win("skills", "extensions", () => ctx.openSettings("tools:skills"));
+	win("hooks", "extensions", () => ctx.openSettings("tools:hooks"));
+	win("commands", "extensions", () => ctx.openSettings("tools:commands"));
+	submenu("mcp", "extensions", [
+		subWindow("mcp panel", () => ctx.openSettings("tools:mcp"), { desc: true }),
+		subWindow("mcp list", () => ctx.openSettings("tools:mcp"), { desc: true, typedAsPrompt: true }),
+		// add/test are covered natively by the MCP tab (wizard + cards); reauth with a name signs in from here.
+		subWindow("mcp add", () => ctx.openSettings("tools:mcp")),
+		subAction("mcp remove", args => runMcpAction("remove", args)),
+		subWindow("mcp test", () => ctx.openSettings("tools:mcp")),
+		subAction("mcp enable", args => runMcpAction("enable", args)),
+		subAction("mcp disable", args => runMcpAction("disable", args)),
+		subAction("mcp reauth", args => runMcpReauth(args)),
+		sub("mcp unauth", "/mcp unauth ", "<name>"),
+		subAction("mcp reconnect", args => runMcpAction("reconnect", args)),
+		subAction("mcp reload", () => runMcpReload()),
+		sub("mcp resources", "/mcp resources"),
+		sub("mcp prompts", "/mcp prompts"),
+		sub("mcp notifications", "/mcp notifications"),
+		sub("mcp help", "/mcp help"),
+	]);
+	submenu("marketplace", "extensions", [
+		subWindow("marketplace panel", () => ctx.openSettings("tools:marketplaces"), { desc: true }),
+		subWindow("marketplace list", () => ctx.openSettings("tools:marketplaces"), { desc: true }),
+		subAction("marketplace add", args => runMarketplaceAction("add", args)),
+		subAction("marketplace remove", args => runMarketplaceAction("remove", args)),
+		subAction("marketplace update", args => runMarketplaceAction("update", args)),
+		subWindow("marketplace discover", () => ctx.openSettings("tools:marketplaces")),
+		subWindow("marketplace install", () => ctx.openSettings("tools:marketplaces")),
+		subAction("marketplace uninstall", args => runMarketplaceAction("uninstall", args)),
+		subWindow("marketplace installed", () => ctx.openSettings("tools:plugins"), { desc: true }),
+		subAction("marketplace upgrade", args => runMarketplaceAction("upgrade", args)),
+		sub("marketplace help", "/marketplace help"),
+	]);
+	submenu("plugins", "extensions", [
+		subWindow("plugins panel", () => ctx.openSettings("tools:plugins"), { desc: true }),
+		sub("plugins list", "/plugins list"),
+		subAction("plugins enable", args => runPluginEnabled(true, args)),
+		subAction("plugins disable", args => runPluginEnabled(false, args)),
+	]);
+	act("reload-plugins", "extensions", () => reloadPluginsFromGui(ctx.hydrateSession));
+	// The Memory page (Settings › Memory); stock's `/memory` subcommands (they mutate stock's own backends) are not offered.
+	win("memory", "extensions", () => ctx.openSettings("memory"));
+	submenu(
+		"security",
+		"extensions",
+		(
+			[
+				["plan"],
+				["scan"],
+				["status"],
+				["cancel"],
+				["scans"],
+				["show", "<id>"],
+				["import", "<path>"],
+				["export"],
+				["validate", "<id>"],
+				["compare"],
+				["disposition"],
+			] as const
+		).map(([verb, argUsage]) => sub(`security ${verb}`, `/security ${verb}${argUsage ? " " : ""}`, argUsage)),
+	);
+	win("templates", "extensions", () => ctx.openSettings("tools:templates"), { aliases: ["prompt-templates"] });
+	submenu("ssh", "extensions", [
+		// The native page owns host selection, validation, and confirmation.
+		subWindow("ssh list", () => ctx.openSettings("connections:ssh")),
+		subWindow("ssh add", () => ctx.openSettings("connections:ssh")),
+		subWindow("ssh remove", () => ctx.openSettings("connections:ssh")),
+		sub("ssh help", "/ssh help"),
+	]);
 
 	// ═══════════════════════════════════════════════════════════════════
 	// MODES
 	// ═══════════════════════════════════════════════════════════════════
-	add({
-		name: "goal",
-		label: t("cmd.goal"),
-		description: t("cmd.goal.desc"),
-		category: "modes",
-		affordance: { kind: "window", open: () => ctx.openModes("goal") },
-	});
-	add({
-		name: "autopilot",
-		label: t("cmd.autopilot"),
-		description: t("cmd.autopilot.desc"),
-		category: "modes",
-		affordance: { kind: "window", open: () => ctx.openModes("autopilot") },
-	});
+	win("goal", "modes", () => ctx.openModes("goal"));
+	win("autopilot", "modes", () => ctx.openModes("autopilot"));
 	// The Modes window is the native form of TUI /modes; without this row the
 	// sidecar-advertised command merges in as a dead "TUI-only" entry.
-	add({
-		name: "modes",
-		label: t("cmd.modes"),
-		description: t("cmd.modes.desc"),
-		category: "modes",
-		affordance: { kind: "window", open: () => ctx.openModes() },
-	});
+	win("modes", "modes", () => ctx.openModes());
 	// Run settings is the Run chip's popover: Mode, Thinking, Tool approval, Delegation, Fast mode, Advanced.
-	add({
-		name: "run",
-		label: t("cmd.run"),
-		description: t("cmd.run.desc"),
-		category: "modes",
-		aliases: ["run-settings", "approval", "delegation"],
-		affordance: { kind: "window", open: () => ctx.openModes() },
-	});
+	win("run", "modes", () => ctx.openModes(), { aliases: ["run-settings", "approval", "delegation"] });
 
 	// ═══════════════════════════════════════════════════════════════════
 	// WORKSPACE
@@ -1388,440 +898,192 @@ export function buildCommandMenu(ctx: CommandRegistryContext): CommandMenuItem[]
 	// roots and confirms removals inline); /add-dir and /move go straight to
 	// the native directory picker + RPC, with the same client-side busy guard
 	// as /new and /clear (the server also refuses with the "busy" code).
-	const workspaceMutationBusy = (): boolean => {
-		const { isStreaming, isCompacting } = useSessionStore.getState();
-		if (isStreaming || isCompacting) {
-			toast({ variant: "warning", message: t("sessionSwitch.busyBlocked") });
-			return true;
-		}
-		return false;
-	};
-	const pickAndAdd = async (): Promise<void> => {
-		if (workspaceMutationBusy()) return;
+	const pickDirAnd = async (apply: (path: string) => Promise<unknown>): Promise<void> => {
+		if (isBusy()) return;
 		const path = await pickFocusedTabDirectory();
-		if (path) await addWorkspaceDirectory(path);
+		if (path) await apply(path);
 	};
-	const pickAndMove = async (): Promise<void> => {
-		if (workspaceMutationBusy()) return;
-		const path = await pickFocusedTabDirectory();
-		if (path) await moveSessionTo(path);
-	};
-	add({
-		name: "move",
-		label: t("cmd.move"),
-		description: t("cmd.move.desc"),
-		category: "workspace",
-		affordance: { kind: "picker", open: () => void pickAndMove() },
-	});
-	add({
-		name: "add-dir",
-		label: t("cmd.addDir"),
-		description: t("cmd.addDir.desc"),
-		category: "workspace",
-		affordance: { kind: "picker", open: () => void pickAndAdd() },
-	});
-	add({
-		name: "remove-dir",
-		label: t("cmd.removeDir"),
-		description: t("cmd.removeDir.desc"),
-		category: "workspace",
-		affordance: { kind: "window", open: () => ctx.openSettings("workspace") },
-	});
-	const openProjectBusy = (): boolean => {
-		if (!useSessionStore.getState().isStreaming) return false;
-		toast({ variant: "warning", message: t("sessionSwitch.busyBlocked") });
-		return true;
-	};
-	add({
-		name: "switch-project",
-		label: t("titlebar.switchProject"),
-		description: t("cmd.switchProject.desc"),
-		category: "workspace",
-		affordance: { kind: "picker", open: () => useUiStore.getState().openProjectPicker() },
-	});
-	add({
-		name: "open-project",
-		label: t("sidebar.project.open"),
-		category: "workspace",
-		affordance: {
-			kind: "picker",
-			open: () => {
-				if (openProjectBusy()) return;
-				void selectFocusedTabProject().catch(error =>
-					toastError({ title: t("titlebar.openProjectFailed"), error }),
-				);
-			},
+	pick("move", "workspace", () => void pickDirAnd(moveSessionTo));
+	pick("add-dir", "workspace", () => void pickDirAnd(addWorkspaceDirectory));
+	win("remove-dir", "workspace", () => ctx.openSettings("workspace"));
+	pick("switch-project", "workspace", () => ui().openProjectPicker(), { label: t("titlebar.switchProject") });
+	pick(
+		"open-project",
+		"workspace",
+		() => {
+			if (useSessionStore.getState().isStreaming) {
+				toast({ variant: "warning", message: t("sessionSwitch.busyBlocked") });
+				return;
+			}
+			void selectFocusedTabProject().catch(error => toastError({ title: t("titlebar.openProjectFailed"), error }));
 		},
-	});
-	add({
-		name: "dirs",
-		label: t("cmd.dirs"),
-		description: t("cmd.dirs.desc"),
-		category: "workspace",
-		affordance: { kind: "window", open: () => ctx.openSettings("workspace") },
-	});
-	add({
-		name: "git",
-		label: t("cmd.git"),
-		description: t("cmd.git.desc"),
-		category: "panel",
-		shortcut: kbd("panel.diff"),
-		affordance: { kind: "window", open: () => useUiStore.getState().setPanelTab("diff") },
-	});
+		{ label: t("sidebar.project.open"), description: null },
+	);
+	win("dirs", "workspace", () => ctx.openSettings("workspace"));
+	win("git", "panel", () => ui().setPanelTab("diff"), { shortcut: kbd("panel.diff") });
 	for (const view of ["terminal", "preview", "files"] as const) {
-		add({
-			name: view,
+		win(view, "panel", () => ui().setPanelTab(view), {
 			label: t(`panel.tabs.${view}`),
 			description: t("panel.title"),
-			category: "panel",
 			shortcut: kbd(`panel.${view}`),
-			affordance: { kind: "window", open: () => useUiStore.getState().setPanelTab(view) },
 		});
 	}
-	add({
-		name: "new-terminal",
+	act("new-terminal", "panel", () => ui().newTerminal(), {
 		label: t("hotkeys.row.terminalNew"),
 		description: t("panel.title"),
-		category: "panel",
 		shortcut: kbd("terminal.new"),
-		affordance: { kind: "action", run: () => useUiStore.getState().newTerminal() },
 	});
-	add({
-		name: "quick-terminal",
+	act("quick-terminal", "panel", () => ui().setQuickTerminalOpen(true), {
 		label: t("hotkeys.row.terminalQuick"),
 		description: t("quickTerminal.desc"),
-		category: "panel",
 		shortcut: kbd("terminal.quick"),
-		affordance: { kind: "action", run: () => useUiStore.getState().setQuickTerminalOpen(true) },
 	});
 	// Saved terminal commands (Orca's quick commands, FT37) the palette passes: its tab's folder's and every project's,
 	// each run in that tab's terminal as `runInTerminal` does.
 	const saved = ctx.terminalCommands;
 	if (saved)
 		for (const command of saved.commands)
-			add({
-				name: `terminal-command-${command.id}`,
-				label: t("panel.terminal.commands.run", { name: command.label }),
-				description: command.command,
-				category: "panel",
-				affordance: {
-					kind: "action",
-					run: () =>
-						void runInTerminal(saved.tabId, command.command).catch(error =>
-							toastError({ title: t("panel.terminal.failed"), error }),
-						),
-				},
-			});
+			act(
+				`terminal-command-${command.id}`,
+				"panel",
+				() =>
+					void runInTerminal(saved.tabId, command.command).catch(error =>
+						toastError({ title: t("panel.terminal.failed"), error }),
+					),
+				{ label: t("panel.terminal.commands.run", { name: command.label }), description: command.command },
+			);
 	// The session views that open as sheets (`jobs` and `tree` are their own commands above and below).
 	for (const [name, view] of [
 		["logs", "logs"],
 		["work-tree", "work"],
 	] as const) {
-		add({
-			name,
+		win(name, "panel", () => ui().openViewSheet(view), {
 			label: t(`viewSheet.${view}`),
 			description: t(`viewSheet.${view}.desc`),
-			category: "panel",
-			affordance: { kind: "window", open: () => useUiStore.getState().openViewSheet(view) },
 		});
 	}
-	add({
-		name: "toggle-panel",
+	act("toggle-panel", "panel", () => ui().togglePanel(), {
 		label: t("hotkeys.row.panel"),
-		category: "panel",
+		description: null,
 		shortcut: kbd("panel.toggle"),
-		affordance: { kind: "action", run: () => useUiStore.getState().togglePanel() },
 	});
 
 	// ═══════════════════════════════════════════════════════════════════
 	// VIEW
 	// ═══════════════════════════════════════════════════════════════════
-	add({
-		name: "theme",
-		label: t("cmd.theme"),
-		description: t("cmd.theme.desc"),
-		category: "settings",
-		affordance: { kind: "picker", open: ctx.openThemePicker },
-	});
-	add({
-		name: "toggle-sidebar",
+	pick("theme", "settings", ctx.openThemePicker);
+	act("toggle-sidebar", "settings", () => ui().toggleSidebar(), {
 		label: t("hotkeys.row.sidebar"),
-		category: "settings",
+		description: null,
 		shortcut: kbd("sidebar.toggle"),
-		affordance: { kind: "action", run: () => useUiStore.getState().toggleSidebar() },
 	});
-	add({
-		name: "reveal-current",
+	act("reveal-current", "settings", () => askSidebar("reveal-current"), {
 		label: t("sidebar.revealCurrent"),
-		category: "settings",
-		affordance: { kind: "action", run: () => askSidebar("reveal-current") },
+		description: null,
 	});
-	add({
-		name: "fold-projects",
+	act("fold-projects", "settings", () => askSidebar("fold-projects"), {
 		label: t("sidebar.foldAll.collapse"),
-		category: "settings",
-		affordance: { kind: "action", run: () => askSidebar("fold-projects") },
+		description: null,
 	});
-	add({
-		name: "unfold-projects",
+	act("unfold-projects", "settings", () => askSidebar("unfold-projects"), {
 		label: t("sidebar.foldAll.expand"),
-		category: "settings",
-		affordance: { kind: "action", run: () => askSidebar("unfold-projects") },
+		description: null,
 	});
-	add({
-		name: "clone-repository",
+	act("clone-repository", "workspace", () => askSidebar("clone"), {
 		label: t("sidebar.project.clone"),
-		category: "workspace",
-		affordance: { kind: "action", run: () => askSidebar("clone") },
+		description: null,
 	});
-	add({
-		name: "toggle-thinking-blocks",
-		label: t("hotkeys.row.thinkingToggle"),
-		category: "settings",
-		shortcut: kbd("thinking.toggle"),
-		affordance: {
-			kind: "action",
-			run: () => setDisplayPreference("hideThinkingBlock", !readDisplayPreference("hideThinkingBlock")),
-		},
-	});
-	add({
-		name: "focus-work-board",
+	act(
+		"toggle-thinking-blocks",
+		"settings",
+		() => setDisplayPreference("hideThinkingBlock", !readDisplayPreference("hideThinkingBlock")),
+		{ label: t("hotkeys.row.thinkingToggle"), description: null, shortcut: kbd("thinking.toggle") },
+	);
+	act("focus-work-board", "settings", () => void focusWorkBoard(), {
 		label: t("hotkeys.row.workBoard"),
-		category: "settings",
+		description: null,
 		shortcut: kbd("board.focus"),
-		affordance: { kind: "action", run: () => void focusWorkBoard() },
 	});
-	add({
-		name: "expand-tools",
+	act("expand-tools", "settings", () => ui().toggleToolsExpandAll(), {
 		label: t("hotkeys.row.expandTools"),
-		category: "settings",
+		description: null,
 		shortcut: kbd("tools.expand"),
-		affordance: { kind: "action", run: () => useUiStore.getState().toggleToolsExpandAll() },
 	});
-	add({
-		name: "settings",
-		label: t("cmd.settings"),
-		description: t("cmd.settings.desc"),
-		category: "settings",
-		shortcut: kbd("settings"),
-		affordance: { kind: "window", open: () => ctx.openSettings() },
-	});
-	add({
-		name: "output-style",
-		label: t("cmd.outputStyle"),
-		description: t("cmd.outputStyle.desc"),
-		category: "settings",
-		aliases: ["style"],
-		affordance: {
-			kind: "submenu",
-			items: OUTPUT_STYLE_IDS.map(style => ({
-				...subAction(`output-style ${style}`, () => useOutputStyleStore.getState().setStyle(style)),
-				category: "settings" as const,
-			})),
-		},
-	});
-	add({
-		name: "autoclear",
-		label: t("cmd.autoclear"),
-		description: t("cmd.autoclear.desc"),
-		category: "settings",
-		affordance: {
-			kind: "submenu",
-			items: [
-				{ ...subAction("autoclear on", args => setIdleCompaction(true, args)), category: "settings" as const },
-				{ ...subAction("autoclear off", () => setIdleCompaction(false)), category: "settings" as const },
-				{
-					...subWindow("autoclear settings", () => ctx.openSettings("agent:setting-compaction.idleEnabled")),
-					category: "settings" as const,
-				},
-			],
-		},
-	});
-	add({
-		name: "websearch",
-		label: t("cmd.websearch"),
-		description: t("cmd.websearch.desc"),
-		category: "settings",
-		affordance: { kind: "window", open: () => ctx.openSettings("models:setting-providers.webSearch") },
-	});
-	add({
-		name: "connect",
-		label: t("cmd.connect"),
-		description: t("cmd.connect.desc"),
-		category: "settings",
-		affordance: { kind: "window", open: () => ctx.openSettings("connections:remote") },
-	});
-	add({
-		name: "doctor",
-		label: t("cmd.doctor"),
-		description: t("cmd.doctor.desc"),
-		category: "settings",
-		affordance: { kind: "window", open: () => ctx.openSettings("updates:setting-machine-setup") },
-	});
-	add({
-		name: "stats",
-		label: t("cmd.stats"),
-		description: t("cmd.stats.desc"),
-		category: "insights",
-		affordance: { kind: "window", open: () => ctx.openInsights("stats", "all") },
-	});
-	add({
-		name: "feedback",
-		label: t("cmd.feedback"),
-		description: t("cmd.feedback.desc"),
-		category: "help",
-		affordance: { kind: "window", open: ctx.openFeedback },
-	});
-	add({
-		name: "jobs",
-		label: t("cmd.jobs"),
-		description: t("cmd.jobs.desc"),
-		category: "panel",
-		affordance: { kind: "window", open: () => useUiStore.getState().openJobs() },
-	});
-	add({
-		name: "changelog",
-		label: t("cmd.changelog"),
-		description: t("cmd.changelog.desc"),
-		category: "help",
-		affordance: { kind: "window", open: () => useUiStore.getState().openChangelog() },
-	});
-	add({
-		name: "check-updates",
-		label: t("cmd.checkUpdates"),
-		description: t("cmd.checkUpdates.desc"),
-		category: "help",
-		affordance: { kind: "action", run: () => checkForUpdatesInPlace() },
-	});
-	add({
-		name: "copy",
-		label: t("cmd.copy"),
-		description: t("cmd.copy.desc"),
-		category: "session",
-		affordance: { kind: "action", run: args => copyFromChat(args) },
-	});
-	add({
-		name: "hotkeys",
-		label: t("cmd.hotkeys"),
-		description: t("cmd.hotkeys.desc"),
-		category: "help",
-		shortcut: kbd("hotkeys"),
-		affordance: { kind: "window", open: () => ctx.openSettings("keyboard") },
-	});
-	add({
-		name: "extensions",
-		label: t("cmd.extensions"),
-		description: t("cmd.extensions.desc"),
-		category: "settings",
-		aliases: ["status"],
-		affordance: { kind: "window", open: () => ctx.openSettings("tools:skills") },
-	});
-	add({
-		name: "agents",
-		label: t("cmd.agents"),
-		description: t("cmd.agents.desc"),
-		category: "agents",
-		affordance: { kind: "window", open: () => ctx.openAgents("definitions") },
-	});
-	add({
-		name: "hub",
-		label: t("cmd.hub"),
-		description: t("cmd.hub.desc"),
-		category: "agents",
-		shortcut: kbd("agents.hub"),
-		affordance: { kind: "window", open: () => ctx.openAgents("live") },
-	});
-	add({
-		name: "prs",
+	win("settings", "settings", () => ctx.openSettings(), { shortcut: kbd("settings") });
+	submenu(
+		"output-style",
+		"settings",
+		OUTPUT_STYLE_IDS.map(style =>
+			subAction(`output-style ${style}`, () => useOutputStyleStore.getState().setStyle(style), {
+				category: "settings",
+			}),
+		),
+		{ aliases: ["style"] },
+	);
+	submenu("autoclear", "settings", [
+		subAction("autoclear on", args => setIdleCompaction(true, args), { category: "settings" }),
+		subAction("autoclear off", () => setIdleCompaction(false), { category: "settings" }),
+		subWindow("autoclear settings", () => ctx.openSettings("agent:setting-compaction.idleEnabled"), {
+			category: "settings",
+		}),
+	]);
+	win("websearch", "settings", () => ctx.openSettings("models:setting-providers.webSearch"));
+	win("connect", "settings", () => ctx.openSettings("connections:remote"));
+	win("doctor", "settings", () => ctx.openSettings("updates:setting-machine-setup"));
+	win("stats", "insights", () => ctx.openInsights("stats", "all"));
+	win("feedback", "help", ctx.openFeedback);
+	win("jobs", "panel", () => ui().openJobs());
+	win("changelog", "help", () => ui().openChangelog());
+	act("check-updates", "help", () => checkForUpdatesInPlace());
+	act("copy", "session", args => copyFromChat(args));
+	win("hotkeys", "help", () => ctx.openSettings("keyboard"), { shortcut: kbd("hotkeys") });
+	win("extensions", "settings", () => ctx.openSettings("tools:skills"), { aliases: ["status"] });
+	win("agents", "agents", () => ctx.openAgents("definitions"));
+	win("hub", "agents", () => ctx.openAgents("live"), { shortcut: kbd("agents.hub") });
+	win("prs", "agents", () => ctx.openAgents("prs"), {
 		label: t("cmd.prCenter"),
 		description: t("cmd.prCenter.desc"),
-		category: "agents",
 		shortcut: kbd("pr.center"),
-		affordance: { kind: "window", open: () => ctx.openAgents("prs") },
 	});
-	add({
-		name: "github",
-		label: t("cmd.github"),
-		description: t("cmd.github.desc"),
-		category: "agents",
-		affordance: { kind: "window", open: () => ctx.openAgents("github") },
-	});
+	win("github", "agents", () => ctx.openAgents("github"));
 
 	// ═══════════════════════════════════════════════════════════════════
 	// NATIVE INTERACTIVE SURFACES
 	// ═══════════════════════════════════════════════════════════════════
-	add({
-		name: "btw",
-		label: t("cmd.btw"),
-		description: t("cmd.btw.desc"),
-		category: "session",
-		affordance: {
-			kind: "action",
-			argUsage: "<question>",
-			run: question => {
-				const trimmed = question?.trim();
-				if (!trimmed) {
-					toast({ variant: "info", message: translate("btw.usage") });
-					return;
-				}
-				useUiStore.getState().openBtw(trimmed);
-			},
+	act(
+		"btw",
+		"session",
+		question => {
+			const trimmed = question?.trim();
+			if (!trimmed) {
+				toast({ variant: "info", message: translate("btw.usage") });
+				return;
+			}
+			ui().openBtw(trimmed);
 		},
-	});
-	add({
-		name: "tan",
-		label: t("cmd.tan"),
-		description: t("cmd.tan.desc"),
-		category: "agents",
-		affordance: { kind: "action", argUsage: "<work>", run: work => dispatchTan(work) },
-	});
-	add({
-		name: "omfg",
-		label: t("cmd.omfg"),
-		description: t("cmd.omfg.desc"),
-		category: "other",
-		affordance: { kind: "action", argUsage: "<complaint>", run: complaint => forgeTtsrRule(complaint) },
-	});
-	add({
-		name: "debug",
-		label: t("cmd.debug"),
-		description: t("cmd.debug.desc"),
-		category: "other",
-		affordance: { kind: "window", open: () => useUiStore.getState().openDebug() },
-	});
-	add({
-		name: "live",
-		label: t("cmd.live"),
-		description: t("cmd.live.desc"),
-		category: "other",
-		affordance: { kind: "window", open: () => useUiStore.getState().openLive() },
-	});
-	add({
-		name: "open",
-		label: t("cmd.open"),
-		description: t("cmd.open.desc"),
-		category: "session",
-		affordance: {
-			kind: "action",
-			// Stock `/open [link]` (builtin-collaboration.ts) opens the newest
-			// http(s) link of an assistant message; stock's extractor runs in the bridge.
-			run: async args => {
-				const arg = args?.trim().toLowerCase() ?? "";
-				if (arg && arg !== "link" && arg !== "url") {
-					toast({ variant: "info", message: translate("cmd.open.usage") });
-					return;
-				}
-				const response = await boundRpc.getLastLink();
-				if (!response.success) throw new Error(response.error);
-				const href = (response.data as { href?: string | null } | undefined)?.href;
-				if (!href) {
-					toast({ variant: "info", message: translate("cmd.open.none") });
-					return;
-				}
-				await window.omp.system.openExternal(href);
-				toast({ variant: "info", message: translate("cmd.open.opening", { href }) });
-			},
-		},
+		{ argUsage: "<question>" },
+	);
+	act("tan", "agents", work => dispatchTan(work), { argUsage: "<work>" });
+	act("omfg", "other", complaint => forgeTtsrRule(complaint), { argUsage: "<complaint>" });
+	win("debug", "other", () => ui().openDebug());
+	win("live", "other", () => ui().openLive());
+	// Stock `/open [link]` (builtin-collaboration.ts) opens the newest
+	// http(s) link of an assistant message; stock's extractor runs in the bridge.
+	act("open", "session", async args => {
+		const arg = args?.trim().toLowerCase() ?? "";
+		if (arg && arg !== "link" && arg !== "url") {
+			toast({ variant: "info", message: translate("cmd.open.usage") });
+			return;
+		}
+		const response = await boundRpc.getLastLink();
+		if (!response.success) throw new Error(response.error);
+		const href = (response.data as { href?: string | null } | undefined)?.href;
+		if (!href) {
+			toast({ variant: "info", message: translate("cmd.open.none") });
+			return;
+		}
+		await window.omp.system.openExternal(href);
+		toast({ variant: "info", message: translate("cmd.open.opening", { href }) });
 	});
 	// Stock serves these only in its terminal UI (a `handleTui` without `handle`),
 	// so RPC would hand the text to the model. Say where they run instead.
@@ -1831,63 +1093,43 @@ export function buildCommandMenu(ctx: CommandRegistryContext): CommandMenuItem[]
 		["leave", "unavailable.collab"],
 		["record", "unavailable.record"],
 	] as const) {
-		add({
-			name,
-			label: `/${name}`,
-			description: t(`cmd.${name}.desc`),
-			category: "other",
-			affordance: { kind: "unavailable", reason: t(reason) },
-		});
+		entry(name, "other", { kind: "unavailable", reason: t(reason) }, { label: `/${name}` });
 	}
 	// Stock's `/cleanse` board needs its TUI; `omp cleanse [request] [flags]` runs the same pipeline
 	// (stock `commands/cleanse.ts`) in the tab's own terminal, in the tab's folder (C164).
-	add({
-		name: "cleanse",
-		label: "/cleanse",
-		description: t("cmd.cleanse.desc"),
-		category: "other",
-		affordance: {
-			kind: "action",
-			run: async args => {
-				const tabs = useTabsStore.getState();
-				const tabId = focusedSessionRuntime()?.tabId ?? tabs.activeTabId;
-				const tab = tabs.tabs.find(entry => entry.id === tabId);
-				if (!tab) return;
-				const request = args?.trim();
-				await runInTerminal(tab.id, request ? `omp cleanse ${request}` : "omp cleanse");
-			},
+	act(
+		"cleanse",
+		"other",
+		async args => {
+			const tabs = useTabsStore.getState();
+			const tabId = focusedSessionRuntime()?.tabId ?? tabs.activeTabId;
+			const tab = tabs.tabs.find(entry => entry.id === tabId);
+			if (!tab) return;
+			const request = args?.trim();
+			await runInTerminal(tab.id, request ? `omp cleanse ${request}` : "omp cleanse");
 		},
-	});
-	add({
-		name: "pause",
-		label: t("cmd.pause"),
-		description: t("cmd.pause.desc"),
-		category: "agents",
-		affordance: {
-			kind: "toggle",
-			get: () => useSessionStore.getState().agentsPaused,
-			set: async enabled => {
-				await runSessionCommand(boundRpc.setAgentsPaused(enabled), t("cmd.pause"), data => {
-					const state = data as { paused: boolean; pausedAt?: number };
-					useSessionStore.setState({ agentsPaused: state.paused, agentsPausedAt: state.pausedAt ?? null });
-				});
-			},
+		{ label: "/cleanse" },
+	);
+	tog(
+		"pause",
+		"agents",
+		() => useSessionStore.getState().agentsPaused,
+		async enabled => {
+			await runSessionCommand(boundRpc.setAgentsPaused(enabled), t("cmd.pause"), data => {
+				const state = data as { paused: boolean; pausedAt?: number };
+				useSessionStore.setState({ agentsPaused: state.paused, agentsPausedAt: state.pausedAt ?? null });
+			});
 		},
-	});
-	add({
-		name: "guided-goal",
-		label: t("cmd.guidedGoal"),
-		description: t("cmd.guidedGoal.desc"),
-		category: "modes",
-		affordance: {
-			kind: "action",
-			run: async initial => {
-				const response = await boundRpc.guidedGoal(initial);
-				if (!response.success) throw new Error(response.error);
-			},
+	);
+	act(
+		"guided-goal",
+		"modes",
+		async initial => {
+			const response = await boundRpc.guidedGoal(initial);
+			if (!response.success) throw new Error(response.error);
 		},
-		guard: "turn",
-	});
+		{ guard: "turn" },
+	);
 
 	// Merge sidecar-advertised commands not already covered. A name claimed by
 	// a native item — as its name OR one of its aliases — is dropped: `/models`
@@ -1896,22 +1138,15 @@ export function buildCommandMenu(ctx: CommandRegistryContext): CommandMenuItem[]
 		if (claimed.has(cmd.name)) continue;
 		// Keep terminal-only commands visible as disabled rows. The palette is
 		// the GUI's command index; hiding a command makes its client limitation opaque.
-		if (cmd.textModeExecutable === false) {
-			add({
-				name: cmd.name,
-				label: `/${cmd.name}`,
-				description: cmd.description,
-				category: "other",
-				affordance: { kind: "unavailable", reason: t("palette.tuiOnly") },
-			});
-			continue;
-		}
 		add({
 			name: cmd.name,
 			label: `/${cmd.name}`,
 			description: cmd.description,
 			category: "other",
-			affordance: p(`/${cmd.name}${cmd.input?.hint ? " " : ""}`, cmd.input?.hint),
+			affordance:
+				cmd.textModeExecutable === false
+					? { kind: "unavailable", reason: t("palette.tuiOnly") }
+					: p(`/${cmd.name}${cmd.input?.hint ? " " : ""}`, cmd.input?.hint),
 		});
 	}
 
@@ -1945,12 +1180,10 @@ export function commandArgPrefill(item: CommandMenuItem): string | null {
 /** /shake elide|images|thinking: confirm, then drop context via shake_context RPC;
  *  the toast carries the agent's removed summary. */
 async function shakeContextFromGui(mode: "elide" | "images" | "thinking"): Promise<void> {
-	const runtime = focusedSessionRuntime();
-	const rpc = runtime ? createTabRpc(runtime.command) : window.omp.rpc;
 	const confirmKey =
 		mode === "images" ? "shake.confirmImages" : mode === "thinking" ? "shake.confirmThinking" : "shake.confirmElide";
 	if (!window.confirm(translate(confirmKey))) return;
-	const response = await rpc.shakeContext(mode);
+	const response = await focusedRpc().shakeContext(mode);
 	if (!response.success) {
 		toastError({ title: translate("cmd.shake"), error: response });
 		return;
@@ -1962,9 +1195,7 @@ async function shakeContextFromGui(mode: "elide" | "images" | "thinking"): Promi
 /** /fresh: rotate provider stream state via the fresh RPC; the server's busy
  *  refusal (mid-stream) rides a warning toast instead of failing hard. */
 async function freshProviderStateFromGui(): Promise<void> {
-	const runtime = focusedSessionRuntime();
-	const rpc = runtime ? createTabRpc(runtime.command) : window.omp.rpc;
-	const response = await rpc.fresh();
+	const response = await focusedRpc().fresh();
 	if (!response.success) {
 		toastError({ title: translate("cmd.fresh"), error: response, variant: "warning" });
 		return;
@@ -1975,9 +1206,7 @@ async function freshProviderStateFromGui(): Promise<void> {
 /** /reload-plugins: reload plugin state via the reload_plugins RPC, toast the
  *  post-reload counts, and rehydrate so the extensions inventory refreshes. */
 async function reloadPluginsFromGui(hydrate: () => Promise<void>): Promise<void> {
-	const runtime = focusedSessionRuntime();
-	const rpc = runtime ? createTabRpc(runtime.command) : window.omp.rpc;
-	const response = await rpc.reloadPlugins();
+	const response = await focusedRpc().reloadPlugins();
 	if (!response.success) {
 		toastError({ title: translate("cmd.reloadPlugins"), error: response });
 		return;
@@ -1998,8 +1227,6 @@ async function reloadPluginsFromGui(hydrate: () => Promise<void>): Promise<void>
 }
 
 async function copyFromChat(args?: string): Promise<void> {
-	const runtime = focusedSessionRuntime();
-	const rpc = runtime ? createTabRpc(runtime.command) : window.omp.rpc;
 	const kind = args?.trim().toLowerCase();
 	if (!kind) {
 		useUiStore.getState().openCopySelector();
@@ -2009,7 +1236,7 @@ async function copyFromChat(args?: string): Promise<void> {
 		toast({ variant: "info", message: translate("copySelector.usage") });
 		return;
 	}
-	const response = await rpc.getCopyTargets();
+	const response = await focusedRpc().getCopyTargets();
 	if (!response.success) throw new Error(response.error);
 	const targets = (response.data as { targets?: CopyTarget[] } | undefined)?.targets ?? [];
 	let target: CopyTarget | undefined;
@@ -2037,13 +1264,12 @@ async function copyFromChat(args?: string): Promise<void> {
 
 async function dispatchTan(work?: string): Promise<void> {
 	const runtime = focusedSessionRuntime();
-	const rpc = runtime ? createTabRpc(runtime.command) : window.omp.rpc;
 	const trimmed = work?.trim();
 	if (!trimmed) {
 		toast({ variant: "info", message: translate("tan.usage") });
 		return;
 	}
-	const response = await rpc.tan(trimmed);
+	const response = await focusedRpc().tan(trimmed);
 	if (!response.success) throw new Error(response.error);
 	const data = response.data as { jobId?: string } | undefined;
 	toast({ variant: "success", message: translate("tan.dispatched", { id: data?.jobId ?? "" }) });
@@ -2052,14 +1278,12 @@ async function dispatchTan(work?: string): Promise<void> {
 }
 
 async function forgeTtsrRule(complaint?: string): Promise<void> {
-	const runtime = focusedSessionRuntime();
-	const rpc = runtime ? createTabRpc(runtime.command) : window.omp.rpc;
 	const trimmed = complaint?.trim();
 	if (!trimmed) {
 		toast({ variant: "info", message: translate("omfg.usage") });
 		return;
 	}
-	const response = await rpc.omfg(trimmed);
+	const response = await focusedRpc().omfg(trimmed);
 	if (!response.success) throw new Error(response.error);
 	const data = response.data as { state?: "saved" | "rejected" | "aborted"; savedPath?: string } | undefined;
 	if (data?.state === "saved") {
@@ -2112,8 +1336,7 @@ export async function deleteSessionFromGui(): Promise<void> {
 
 export async function forkSessionFromGui(): Promise<void> {
 	const runtime = focusedSessionRuntime();
-	const rpc = runtime ? createTabRpc(runtime.command) : window.omp.rpc;
-	const response = await rpc.fork();
+	const response = await focusedRpc().fork();
 	if (!response.success) throw new Error(response.error);
 	const data = response.data as { cancelled?: boolean } | undefined;
 	if (data?.cancelled) {
@@ -2210,7 +1433,7 @@ export function buildCurrentCommandMenu(availableCommands: AvailableCommand[]): 
 			},
 			{
 				t: translate,
-				rpc: runtime ? createTabRpc(runtime.command) : window.omp.rpc,
+				rpc: focusedRpc(),
 				hydrateSession: () => (runtime ? hydrateTabSession(runtime.tabId) : hydrateSession()),
 			},
 		),
