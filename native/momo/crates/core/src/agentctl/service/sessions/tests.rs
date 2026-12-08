@@ -2204,3 +2204,74 @@ fn a_path_key_is_one_folder_however_it_is_written() {
     // A Unix path keeps its case.
     assert_ne!(path_key("/Repo"), path_key("/repo"));
 }
+
+#[tokio::test]
+async fn a_bot_workers_spawn_does_not_hold_the_bot_lock_other_homes_wait_on() {
+    use crate::agentctl::journal::bots::BotRecord;
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("bot");
+    std::fs::create_dir_all(&folder).unwrap();
+    let folder = folder.to_str().unwrap().to_owned();
+    let mut caller = tab("a", "/s/a_1.jsonl");
+    caller["cwd"] = json!(folder);
+    let files = Files {
+        bots: Some(dir.path().join("bots.json")),
+        ..Files::default()
+    };
+    let (control, asked) = rig_files(
+        7_391,
+        state_of(vec![caller], json!({})),
+        Caps::default(),
+        &files,
+        |method, args, _| match method {
+            // Main is still making the worker (a window, a worktree, a slow host): it never answers here.
+            "spawn" => Err(NO_ANSWER.to_owned()),
+            other => main_of(other, args),
+        },
+    );
+    let other = dir.path().join("bea");
+    std::fs::create_dir_all(&other).unwrap();
+    for (id, name, folder) in [
+        ("ada", "Ada", folder.clone()),
+        ("bea", "Bea", other.to_str().unwrap().to_owned()),
+    ] {
+        control.bots().add(BotRecord {
+            id: id.into(),
+            name: name.into(),
+            folder,
+            ..BotRecord::default()
+        });
+    }
+    let opening = {
+        let control = control.clone();
+        tokio::spawn(async move {
+            control
+                .run(
+                    "a",
+                    "momo_session_open",
+                    json!({ "message": "Title: work\nbody", "folder": "/w" }),
+                    None,
+                )
+                .await
+        })
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while names(&asked, "spawn").is_empty() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the open never reached its spawn"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    // While the spawn waits, the bot lock is free: Homes (local and a paired `homeChat`) answer at once.
+    assert!(control.bot_moves.try_read().is_ok());
+    let home = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        control.open_home_chat("bea", false),
+    )
+    .await;
+    assert!(home.is_ok(), "open_home_chat waited behind a bot's spawn");
+    assert!(!opening.is_finished());
+    opening.abort();
+    control.host.port().close();
+}

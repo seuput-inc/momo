@@ -97,7 +97,6 @@ import {
 	type SessionInfoUpdateFrame,
 	type SessionPortProcess,
 	type SidecarStatusPayload,
-	type SubagentFrame,
 } from "../../shared/rpc-types";
 import type { SchedulesState } from "../../shared/schedules";
 import {
@@ -294,15 +293,13 @@ import {
 	SharedArtifactRead,
 } from "./item-work";
 import { KEPT_CALL_PREFIX, type KeptCall, KeptCalls } from "./kept-calls";
-import { createLinkEventSender, createReadEncoder, encodedReadKey, type LinkEventSender } from "./link-events";
 import { DuplicateReservation, machineModelNotStarted, type PeerQuota, type QuotaReservation } from "./peer-quota";
 import type { PeerInfo } from "./peers-store";
 import { HostPortDials } from "./port-tunnels";
 import { PreviewRelayTunnels } from "./preview-relay-tunnels";
-import type { TabHolder } from "./protocol";
+import type { LinkSlim, TabHolder } from "./protocol";
 import { commandUsesModel, isHostOnlyCommand } from "./quota-commands";
 import { readJson } from "./secure-file";
-import { FrameTooLargeError } from "./wire";
 
 /** How long a disconnected device's tabs keep running, waiting for it to come back. */
 export const HOST_TAB_GRACE_MS = 10 * 60_000;
@@ -353,6 +350,11 @@ function coreRequestKey(value: unknown): string | undefined {
 
 /** Session-index changes come in bursts while an agent writes; one push per burst. */
 const SESSIONS_CHANGED_DEBOUNCE_MS = 300;
+/**
+ * The last of the hosted tabs' numbers on the links (`HostTab.linkTab`): one sequence for every `LocalHostServices` in
+ * the process, started at the clock so a main started again never names a tab the core still holds read chains for.
+ */
+let lastLinkTab = Date.now() * 1000;
 let nextUploadOwner = 0;
 /** The tabs a session opened on paired devices change in bursts (a spawn, its status, its title): one push per burst. */
 export const REMOTE_OPENED_DEBOUNCE_MS = 250;
@@ -663,17 +665,11 @@ interface HostTab extends RunTracking {
 	answered: Map<string, string>;
 	/** Asks an agent's answer holds while its attachments go in (`TargetAnswer`), by request id. */
 	askClaims: Map<string, number>;
-	/** What the connection last got of `events`/`subagentFrame`, when its device asked for slim ones. */
-	linkEvents?: { conn: HostConnection; sender: LinkEventSender };
 	/**
-	 * Answers to a device that reads them as deltas (`encodedReadKey`): one encoder per read, kept across the device's
-	 * reconnects while it reads the same way (`slim`, as JSON). Its first read after a drop is then a delta of the copy
-	 * it kept, not the whole status again (about 1 MB of settings, Autopilot and transcript reads a reconnect, 25 a day
-	 * on a link on 22 Oct 2026); a device that lost the copy asks `fresh`.
+	 * The tab's number on the links (`remote/host_tabs.rs`), never reused: its event encoders and batches per
+	 * connection, and its read chains, kept across the device's reconnects while it reads the same way.
 	 */
-	reads?: { slim: string; encoders: Map<string, (status: unknown, fresh: boolean) => unknown> };
-	/** The last `commandsUpdate` list a connection got (JSON): stock repeats an unchanged list, which goes no further. */
-	sentCommands?: { conn: HostConnection; json: string };
+	linkTab: number;
 	/** The session's id, name and automatic title beside a typed name, as its omp last reported them (this computer's sidebar row). */
 	sessionId?: string;
 	title?: string;
@@ -810,7 +806,7 @@ const CommandParams = z.object({
 	// Up to the longest window the GUI itself gives a command (a login waits on
 	// the browser, a bash or a PR checkout runs long): every command a device sends fits.
 	timeoutMs: z.number().int().positive().max(MAX_RPC_COMMAND_TIMEOUT_MS).optional(),
-	/** A read the device asks again: its answer goes whole (`encodedReadKey`). */
+	/** A read the device asks again: its answer goes whole (`remote/host_tabs.rs` `encode_read`). */
 	fresh: z.boolean().optional(),
 });
 const SideChannelParams = z.object({ rtab: Rtab, frame: z.object({}).passthrough() });
@@ -3046,6 +3042,7 @@ export class LocalHostServices implements HostServices {
 	 * loses its work, its resume marker or the person working in it at this computer to the timer.
 	 */
 	#startGrace(tab: HostTab): void {
+		tab.conn?.dropTab(tab.linkTab);
 		tab.conn = null;
 		clearTimeout(tab.botTimer);
 		this.#syncHostWait(tab);
@@ -3297,7 +3294,10 @@ export class LocalHostServices implements HostServices {
 		if (existing) {
 			clearTimeout(existing.graceTimer);
 			existing.graceTimer = undefined;
-			if (existing.conn !== conn) existing.keptHanded = undefined;
+			if (existing.conn !== conn) {
+				existing.keptHanded = undefined;
+				existing.conn?.dropTab(existing.linkTab);
+			}
 			existing.conn = conn;
 			this.#observeBot(existing);
 			// Back: what the omp asks from now on is the device's again, and its kept calls go to this connection.
@@ -3791,6 +3791,7 @@ export class LocalHostServices implements HostServices {
 			...(sessionPath && !view ? { catalogStarted: true as const } : {}),
 			sessionFile: sessionPath,
 			formerRtabs: [],
+			linkTab: ++lastLinkTab,
 			graceTimer: undefined,
 			// The tab it views may be mid-turn as the device joins it: its events so far reached nobody here.
 			run: view?.sidecar instanceof HostedTabView ? runFromReading(view.sidecar.runReading()) : idleRun(),
@@ -3947,7 +3948,7 @@ export class LocalHostServices implements HostServices {
 			}
 		}
 		// A response the omp is about to give can follow frames held back for a batch: they leave first, as in the pool.
-		sidecar.on("beforeResponse", () => tab.linkEvents?.sender.flush());
+		sidecar.on("beforeResponse", () => tab.conn?.flushTab(tab.linkTab));
 	}
 
 	/**
@@ -4192,51 +4193,9 @@ export class LocalHostServices implements HostServices {
 		};
 	}
 
+	/** One tab event to the tab's connection, which the core encodes for what its device reads (`remote/host_tabs.rs`). */
 	#emit(tab: HostTab, name: TabEventName, arg: unknown): void {
-		const { conn } = tab;
-		if (!conn) return;
-		if (name === "commandsUpdate" && !this.#newCommands(tab, conn, arg)) return;
-		if (!conn.slim?.events) {
-			this.#send(tab, conn, name, arg);
-			return;
-		}
-		const { sender } = this.#sender(tab, conn);
-		if (name === "events") sender.events(arg as AgentSessionEvent[]);
-		else if (name === "subagentFrame") sender.subagentFrame(arg as SubagentFrame);
-		else {
-			// The subagent frames held back for a batch came first and leave first.
-			sender.flush();
-			this.#send(tab, conn, name, arg);
-		}
-	}
-
-	/**
-	 * Whether a `commandsUpdate` says something the connection has not heard: stock sends the whole list at start and
-	 * again on every change of command metadata, often the same list (about 100 KB), and the device replaces its list
-	 * with each, so a repeat changes nothing there.
-	 */
-	#newCommands(tab: HostTab, conn: HostConnection, commands: unknown): boolean {
-		const json = JSON.stringify(commands);
-		if (tab.sentCommands?.conn === conn && tab.sentCommands.json === json) return false;
-		tab.sentCommands = { conn, json };
-		return true;
-	}
-
-	/** One tab event on `conn`; false when some of it did not go out. A tab whose device has another connection by now sends nothing. */
-	#send(tab: HostTab, conn: HostConnection, name: TabEventName, arg: unknown): boolean {
-		return tab.conn !== conn || sendTabEvent(conn, tab.rtab, name, arg);
-	}
-
-	/** How `events` and `subagentFrame` reach a device that asked for slim ones (`link-events.ts`); one sender per tab and connection. */
-	#sender(tab: HostTab, conn: HostConnection): NonNullable<HostTab["linkEvents"]> {
-		if (tab.linkEvents?.conn === conn) return tab.linkEvents;
-		tab.linkEvents?.sender.dispose();
-		const sender = createLinkEventSender({
-			slim: conn.slim ?? {},
-			send: (name, arg) => this.#send(tab, conn, name, arg),
-		});
-		tab.linkEvents = { conn, sender };
-		return tab.linkEvents;
+		tab.conn?.tabEvent(tab.linkTab, tab.rtab, name, arg);
 	}
 
 	async #command(
@@ -4433,17 +4392,14 @@ export class LocalHostServices implements HostServices {
 			if (command.type === "browser_relay_stop") this.#relays.forget(this.#key(tab.peerId, tab.rtab));
 			if (response.success && command.type === "browser_relay_start")
 				this.#relays.remember(this.#key(tab.peerId, tab.rtab), response.data);
-			if (response.success) {
-				const read = encodedReadKey(command as { type: string });
-				if (read) return this.#encodedRead(tab, read, response, params.fresh);
-			}
 			// A login or logout rewrote this machine's credential store: every tab
 			// running here re-reads it — this machine's own and every device's.
 			if (response.success && (command.type === "login" || command.type === "logout")) {
 				for (const other of this.#tabs.values()) other.sidecar.syncImageGeneration();
 				for (const local of this.#deps.localTabs.allSidecars()) if (!local.device) local.syncImageGeneration();
 			}
-			return response;
+			const slim = tab.conn?.slim;
+			return slim?.autopilotReads ? await this.#encodedRead(tab, slim, command, response, params.fresh) : response;
 		} catch (error) {
 			if (!keepPending || !(error instanceof RpcTimeoutError)) keepPending = false;
 			signInError = error instanceof Error ? error.message : String(error);
@@ -4457,27 +4413,34 @@ export class LocalHostServices implements HostServices {
 		}
 	}
 
-	/** An answer as the asking connection reads it: a delta against its last one of that read when it asked for that. */
-	#encodedRead(
+	/**
+	 * An answer as the asking connection reads it: a delta against its last one of that read when it asked for that
+	 * (`remote/host_tabs.rs` `encode_read`). Every chained read needs `autopilotReads`, which the hello's other read
+	 * capabilities require. One encoder per read, kept across the device's reconnects while it reads the same way: its
+	 * first read after a drop is a delta of the copy it kept, not the whole status again (about 1 MB of settings,
+	 * Autopilot and transcript reads a reconnect, 25 a day on a link on 22 Oct 2026); a device that lost it asks `fresh`.
+	 */
+	async #encodedRead(
 		tab: HostTab,
-		read: NonNullable<ReturnType<typeof encodedReadKey>>,
+		slim: LinkSlim,
+		command: RpcCommand,
 		response: RpcResponse,
 		fresh: boolean | undefined,
-	): RpcResponse {
-		const { conn } = tab;
-		if (!conn?.slim?.[read.needs] || !response.success) return response;
-		// A tail read of an unchanged transcript (`ifVersion`) names no page: the chain stays on the last page sent, so
-		// the next page that changed is still a delta of it.
+	): Promise<RpcResponse> {
+		if (!response.success) return response;
+		// The fields a read's chain is keyed by; a prompt's attachments never cross.
+		const { type, allCycles, fromEnd, cursor, limit, forceRefresh, compact, paths } = command as Record<
+			string,
+			unknown
+		>;
+		const read = { type, allCycles, fromEnd, cursor, limit, forceRefresh, compact, paths };
 		const data = response.data;
-		if (typeof data === "object" && data !== null && "unchanged" in data && data.unchanged === true) return response;
-		const slim = JSON.stringify(conn.slim);
-		if (tab.reads?.slim !== slim) tab.reads = { slim, encoders: new Map() };
-		let encode = tab.reads.encoders.get(read.key);
-		if (!encode) {
-			encode = createReadEncoder(conn.slim.shiftedReads, read.needs === "rosterReads" || read.needs === "jobsReads");
-			tab.reads.encoders.set(read.key, encode);
-		}
-		return { ...response, data: encode(response.data, fresh === true) };
+		const { result } = await core().call<{ data?: unknown }>(
+			"remote.host.read",
+			{ tab: tab.linkTab, slim, command: read, fresh: fresh === true },
+			data === undefined ? {} : { bin: Buffer.from(JSON.stringify(data)) },
+		);
+		return "data" in result ? { ...response, data: result.data } : response;
 	}
 
 	/** The tab's omp answers a command, except Autopilot's, which this computer's coordinator answers. */
@@ -4919,6 +4882,8 @@ export class LocalHostServices implements HostServices {
 		clearTimeout(tab.graceTimer);
 		clearTimeout(tab.botTimer);
 		clearTimeout(tab.hostWaitTimer);
+		tab.conn?.dropTab(tab.linkTab);
+		core().push("remote.host.forgetTab", { tab: tab.linkTab });
 		tab.conn = null;
 		this.#keepClosedNative(tab);
 		// The windows here that show it close their tab first, quietly, while its omp still runs.
@@ -5094,30 +5059,6 @@ async function tabListensOn(tab: HostTab, port: number): Promise<boolean> {
 	const response = await tab.sidecar.rpcClient?.command({ type: "get_session_ports" }).catch(() => null);
 	const processes = response?.success && Array.isArray(response.data) ? (response.data as SessionPortProcess[]) : [];
 	return processes.some(process => process.ports.includes(port));
-}
-
-/**
- * Push a tab event; false when some of it did not go out. An `events` batch (or, for a device that asked for
- * `slimProgress`, a flush of subagent frames) over the frame cap goes as several frames, in order: an older device gets
- * every `message_update` whole, so a burst of a long reply (an omp catching up, a fast provider) passed 16 MiB in one
- * 32 ms batch, and dropping it lost the turn's `agent_end` with it (the device's tab never left "running"). The
- * halves leave in order, so a decoder that rebuilds from deltas sees the items in the order they were encoded.
- */
-function sendTabEvent(conn: HostConnection, rtab: string, name: TabEventName, arg: unknown): boolean {
-	try {
-		conn.emit(TAB_EVENT, { rtab, name, arg } satisfies TabEventMessage);
-		return true;
-	} catch (error) {
-		const splittable = name === "events" || name === "subagentFrame";
-		if (error instanceof FrameTooLargeError && splittable && Array.isArray(arg) && arg.length > 1) {
-			const half = Math.ceil(arg.length / 2);
-			const first = sendTabEvent(conn, rtab, name, arg.slice(0, half));
-			const second = sendTabEvent(conn, rtab, name, arg.slice(half));
-			return first && second;
-		}
-		console.warn(`[remote-host] dropped ${TAB_EVENT}: ${error instanceof Error ? error.message : String(error)}`);
-		return false;
-	}
 }
 
 /** The bridge result without the live client: the capabilities probe runs here. */

@@ -4371,7 +4371,11 @@ describe("Sidebar device sections", () => {
 			);
 			expect(selected()).toEqual([nested()?.querySelector("button")]);
 			await fire(container.querySelector('[data-bot-fold="ada"]'), "onClick");
-			expect(selected()).toEqual([botButton]);
+			// A folded bot draws no worker: the worker is back in its project, never drawn nowhere, and that row is the
+			// current one (#163).
+			expect(nested()).toBeNull();
+			expect(project(worker)).not.toBeNull();
+			expect(selected()[0]).toBe(project(worker)?.querySelector("button"));
 			await fire(container.querySelector('[data-bot-fold="ada"]'), "onClick");
 			expect(selected()).toEqual([nested()?.querySelector("button")]);
 			const filter = container.querySelector("[data-sidebar-filter]");
@@ -4901,7 +4905,8 @@ describe("Sidebar device sections", () => {
 			],
 			activeTabId: "t-bot",
 		});
-		// The host resolves Home against its current record, even when this window already owns it.
+		// The Home this window already owns is focused at once, with no host `openBotChat` round trip (#160); were the
+		// host asked anyway, it would answer "owned", which must never reach the person.
 		omp.tabs.openBotChat.mockResolvedValue({ tabId: null, refusal: "owned", ownerTabId: "t-bot" });
 		await mount(<Sidebar />);
 
@@ -4916,7 +4921,7 @@ describe("Sidebar device sections", () => {
 		await fire(botRow, "onClick");
 		expect(useUiStore.getState().destination).toBe("session");
 		expect(useTabsStore.getState().activeTabId).toBe("t-bot");
-		expect(omp.tabs.openBotChat).toHaveBeenLastCalledWith("ada", null, "home");
+		expect(omp.tabs.openBotChat).not.toHaveBeenCalled();
 		expect(omp.tabs.spawn).not.toHaveBeenCalled();
 		expect(useToastStore.getState().toasts).toEqual([]);
 
@@ -4929,7 +4934,7 @@ describe("Sidebar device sections", () => {
 		await fire(botRow, "onClick");
 		expect(useUiStore.getState().destination).toBe("session");
 		expect(useTabsStore.getState().activeTabId).toBe("t-bot");
-		expect(omp.tabs.openBotChat).toHaveBeenLastCalledWith("ada", null, "home");
+		expect(omp.tabs.openBotChat).not.toHaveBeenCalled();
 		expect(omp.tabs.spawn).not.toHaveBeenCalled();
 		expect(useToastStore.getState().toasts).toEqual([]);
 	});

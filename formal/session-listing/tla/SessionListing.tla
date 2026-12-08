@@ -435,7 +435,7 @@ HostEvent(d, i) ==
 \* after that loop: the reply's frame resolves the read's promise (HostReplyArrive), the frames behind it in that chunk
 \* run (HostEvent: a delta of the held version applies), and only then the read continues (HostReplyResume). The model lets any
 \* number of events run between the two (a superset of the frames of one drain).
-\* @code native/momo/crates/core/src/remote/link.rs:526-588 drain: the core opens a link's frames in order and hands each to main as one event, through the one writer (a frame the router takes is not handed on)
+\* @code native/momo/crates/core/src/remote/link.rs:543-605 drain: the core opens a link's frames in order and hands each to main as one event, through the one writer (a frame the router takes is not handed on)
 \* @code src/main/core/process.ts:179-216 FrameReader.push delivers every frame of a chunk before any promise continues.
 \* @code src/main/remote/wire.ts:161-166 Link.deliver: a link's message reaches its listener in the same synchronous call
 \* @code native/momo/crates/core/src/remote/devices/client.rs:938-986 Client::route: the reply's res answers main's call inside the drain (remote.client.answer on the same writer), before the frames behind it

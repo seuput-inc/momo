@@ -466,6 +466,9 @@ pub struct WorkerRoute {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub role: Option<String>,
     pub slot: u32,
+    /// The brief's kind of work (`complex` | `light`), a soft preference of the pool pick.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub nature: Option<&'static str>,
 }
 
 /// What `host.spawn` is asked for.

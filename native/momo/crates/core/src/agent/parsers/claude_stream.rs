@@ -45,6 +45,10 @@ pub struct ClaudeStreamParser {
     /// Reset timestamp (Unix ms) observed on a `rate_limit_event` in the current turn, carried
     /// onto subsequent `rate_limit_error` / `result` errors so rotation records the exact cooldown.
     last_rate_limit_resets_at_ms: Option<u64>,
+    /// Prompt token count (`input + cache_read + cache_write`) of the latest `message_start` in this turn.
+    last_step_prompt_tokens: Option<u64>,
+    /// Context occupancy (`prompt + output`) of the latest single model call in this turn.
+    last_step_context_tokens: Option<u64>,
 }
 
 impl ClaudeStreamParser {
@@ -95,6 +99,8 @@ impl ClaudeStreamParser {
         self.streamed_thinking_in_msg = false;
         self.last_message_id = None;
         self.last_rate_limit_resets_at_ms = None;
+        self.last_step_prompt_tokens = None;
+        self.last_step_context_tokens = None;
     }
 
     /// Parses one NDJSON line from Claude Code stdout into zero or more normalized events.
@@ -257,7 +263,17 @@ impl ClaudeStreamParser {
                     .and_then(|msg| msg.get("usage"))
                     .and_then(Value::as_object)
                 {
-                    let usage = parse_anthropic_usage(usage_obj);
+                    let mut usage = parse_anthropic_usage(usage_obj);
+                    let prompt = usage
+                        .input_tokens
+                        .saturating_add(usage.cache_read_tokens)
+                        .saturating_add(usage.cache_write_tokens);
+                    if prompt > 0 {
+                        self.last_step_prompt_tokens = Some(prompt);
+                        let ctx = prompt.saturating_add(usage.output_tokens);
+                        self.last_step_context_tokens = Some(ctx);
+                        usage.context_tokens = Some(ctx);
+                    }
                     if !usage.is_empty() {
                         events.push(AgentEvent::Usage { usage });
                     }
@@ -341,7 +357,22 @@ impl ClaudeStreamParser {
                     self.last_stop_reason = Some(map_anthropic_stop_reason(Some(reason)));
                 }
                 if let Some(usage_obj) = event.get("usage").and_then(Value::as_object) {
-                    let usage = parse_anthropic_usage(usage_obj);
+                    let mut usage = parse_anthropic_usage(usage_obj);
+                    let prompt = usage
+                        .input_tokens
+                        .saturating_add(usage.cache_read_tokens)
+                        .saturating_add(usage.cache_write_tokens);
+                    let base = if prompt > 0 {
+                        self.last_step_prompt_tokens = Some(prompt);
+                        Some(prompt)
+                    } else {
+                        self.last_step_prompt_tokens
+                    };
+                    if let Some(prompt_tokens) = base {
+                        let ctx = prompt_tokens.saturating_add(usage.output_tokens);
+                        self.last_step_context_tokens = Some(ctx);
+                        usage.context_tokens = Some(ctx);
+                    }
                     if !usage.is_empty() {
                         events.push(AgentEvent::Usage { usage });
                     }
@@ -544,14 +575,49 @@ impl ClaudeStreamParser {
     }
 
     fn handle_result(&mut self, obj: &Map<String, Value>, events: &mut Vec<AgentEvent>) {
-        let mut usage = obj
-            .get("usage")
-            .and_then(Value::as_object)
-            .map(parse_anthropic_usage)
-            .unwrap_or_default();
+        let usage_obj = obj.get("usage").and_then(Value::as_object);
+        let mut usage = usage_obj.map(parse_anthropic_usage).unwrap_or_default();
         if let Some(cost) = obj.get("total_cost_usd").and_then(Value::as_f64) {
             usage.cost_usd = Some(cost);
         }
+        // Claude Code `result.usage` sums across all steps (`iterations`) in a multi-step turn;
+        // prefer the last single iteration (or last streamed step) for context window occupancy.
+        let last_iter_ctx = usage_obj
+            .and_then(|u| u.get("iterations"))
+            .and_then(Value::as_array)
+            .and_then(|iters| {
+                iters.iter().rev().find_map(|iter| {
+                    let map = iter.as_object()?;
+                    let step = parse_anthropic_usage(map);
+                    let ctx = step
+                        .input_tokens
+                        .saturating_add(step.cache_read_tokens)
+                        .saturating_add(step.cache_write_tokens)
+                        .saturating_add(step.output_tokens);
+                    (ctx > 0).then_some(ctx)
+                })
+            });
+        let result_ctx = usage
+            .input_tokens
+            .saturating_add(usage.cache_read_tokens)
+            .saturating_add(usage.cache_write_tokens)
+            .saturating_add(usage.output_tokens);
+        usage.context_tokens = last_iter_ctx
+            .or(self.last_step_context_tokens)
+            .or_else(|| (result_ctx > 0).then_some(result_ctx));
+        // Claude Code reports the active model's exact contextWindow in `modelUsage` / `model_usage_since_last_result`.
+        usage.context_window = ["model_usage_since_last_result", "modelUsage"]
+            .into_iter()
+            .find_map(|key| obj.get(key).and_then(Value::as_object))
+            .and_then(|models| {
+                models.values().find_map(|entry| {
+                    entry
+                        .get("contextWindow")
+                        .or_else(|| entry.get("context_window"))
+                        .and_then(Value::as_u64)
+                        .filter(|&cw| cw > 0)
+                })
+            });
         if !usage.is_empty() {
             events.push(AgentEvent::Usage { usage });
         }

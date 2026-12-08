@@ -1626,22 +1626,39 @@ describe("workflows", () => {
 
 	it("smokes the packaged releases and runs the fixed Windows app set alone for an exact dev release candidate", () => {
 		const release = parse(workflows.find(entry => entry.name === "release.yml")?.text ?? "") as ReleaseWorkflow;
-		// Playwright cannot drive WKWebView: both packaged apps run the native WebDriver smoke, on a copy whose host is built
-		// with the test-automation feature, after the shipped app proved it has no WebDriver server.
-		for (const job of ["mac", "win"]) {
-			const steps = release.jobs[job]?.steps ?? [];
-			const packaged = steps.findIndex(step => step.name === "Verify bundle" || step.name === "Verify package");
-			const proof = steps.findIndex(step => step.run?.includes("bun scripts/tauri-release-automation-check.ts\n"));
-			const testHost = steps.findIndex(
-				step => step.uses === "./.github/actions/tauri-shell" && step.with?.["test-automation"] === "true",
-			);
-			const smoke = steps.findIndex(step => step.run?.includes("bun scripts/tauri-native-smoke.ts"));
-			expect(packaged, job).toBeGreaterThan(-1);
-			expect(proof, job).toBeGreaterThan(packaged);
-			expect(testHost, job).toBeGreaterThan(proof);
-			expect(smoke, job).toBeGreaterThan(testHost);
-			expect(steps[smoke]?.run, job).toContain("--expect-automation");
-		}
+		// Playwright cannot drive WKWebView: both packaged apps prove they have no WebDriver server right after
+		// packaging/verification, then run the native WebDriver smoke on a copy whose host is built with
+		// `test-automation` (macOS splits `mac-smoke` after `mac` so `release-update-mac` runs in parallel).
+		const macSteps = release.jobs.mac?.steps ?? [];
+		const macVerify = macSteps.findIndex(step => step.name === "Verify bundle");
+		const macProof = macSteps.findIndex(step =>
+			step.run?.includes("bun scripts/tauri-release-automation-check.ts\n"),
+		);
+		expect(macVerify, "mac").toBeGreaterThan(-1);
+		expect(macProof, "mac").toBeGreaterThan(macVerify);
+		const macSmokeSteps = release.jobs["mac-smoke"]?.steps ?? [];
+		const macTestHost = macSmokeSteps.findIndex(
+			step => step.uses === "./.github/actions/tauri-shell" && step.with?.["test-automation"] === "true",
+		);
+		const macSmoke = macSmokeSteps.findIndex(step => step.run?.includes("bun scripts/tauri-native-smoke.ts"));
+		expect(macTestHost, "mac-smoke").toBeGreaterThan(-1);
+		expect(macSmoke, "mac-smoke").toBeGreaterThan(macTestHost);
+		expect(macSmokeSteps[macSmoke]?.run, "mac-smoke").toContain("--expect-automation");
+
+		const winSteps = release.jobs.win?.steps ?? [];
+		const winVerify = winSteps.findIndex(step => step.name === "Verify package");
+		const winProof = winSteps.findIndex(step =>
+			step.run?.includes("bun scripts/tauri-release-automation-check.ts\n"),
+		);
+		const winTestHost = winSteps.findIndex(
+			step => step.uses === "./.github/actions/tauri-shell" && step.with?.["test-automation"] === "true",
+		);
+		const winSmoke = winSteps.findIndex(step => step.run?.includes("bun scripts/tauri-native-smoke.ts"));
+		expect(winVerify, "win").toBeGreaterThan(-1);
+		expect(winProof, "win").toBeGreaterThan(winVerify);
+		expect(winTestHost, "win").toBeGreaterThan(winProof);
+		expect(winSmoke, "win").toBeGreaterThan(winTestHost);
+		expect(winSteps[winSmoke]?.run, "win").toContain("--expect-automation");
 		expect(fs.existsSync(path.join(PACKAGE_ROOT, "scripts/omp-update-lock-check.ts"))).toBe(true);
 
 		const ci = parse(workflows.find(entry => entry.name === "ci.yml")?.text ?? "") as {
@@ -1777,12 +1794,18 @@ describe("workflows", () => {
 		expect(profileRun).toContain('if [ "${RUNNER_OS:-}" != "Windows" ]; then');
 		expect(profileRun).toContain("CARGO_PROFILE_DEV_SPLIT_DEBUGINFO=off");
 		expect(profileRun).toContain("CARGO_PROFILE_TEST_SPLIT_DEBUGINFO=off");
-		expect(steps[toolchainIdx]?.with?.["shared-key"]).toBe("native-check-debug0");
+		// Separate clippy (rmeta-only) and test (rlib) caches so clippy never poisons test dependency caches.
+		const sharedKey = String(steps[toolchainIdx]?.with?.["shared-key"] ?? "");
+		expect(sharedKey).toContain("native-check-clippy-debug0");
+		expect(sharedKey).toContain("native-check-test-debug0");
 		// Full fmt, clippy, and workspace test coverage remains intact.
 		const runs = steps.map(step => step.run ?? "");
 		expect(runs).toContain("cargo fmt --all --check");
 		expect(runs).toContain("cargo clippy --locked --workspace --all-targets -- -D warnings");
 		expect(runs).toContain("cargo test --locked --workspace");
+		// Integration leg must use `--test '*'` (never `--tests`, which compiles & reruns momo-core's 3,575 lib unit tests).
+		expect(runs).toContain("cargo test --locked --workspace --bins --test '*'");
+		expect(runs).not.toContain("cargo test --locked --workspace --bins --tests");
 		// macOS (7 GB) builds momo-core's unit tests alone before each full command, so its two largest rustc never
 		// run together; on Linux and Windows the full commands run as they are.
 		const macFirst = [
@@ -1800,6 +1823,23 @@ describe("workflows", () => {
 			expect((steps[at + 1] as { if?: string }).if).not.toContain("runner.os");
 		}
 
+		// Regression guards on Cargo profiles and POSIX unwind-tables config (prevent 20-45 min CI/release blowups):
+		const cargoToml = fs.readFileSync(path.join(PACKAGE_ROOT, "native/momo/Cargo.toml"), "utf8");
+		expect(cargoToml).toMatch(/^\[profile\.dev\]\s[\s\S]*?^debug = 0$/m);
+		expect(cargoToml).toMatch(/^\[profile\.dev\.package\."\*"]\s[\s\S]*?^opt-level = 2$/m);
+		expect(cargoToml).toMatch(/^\[profile\.release\]\s[\s\S]*?^lto = false$/m);
+		expect(cargoToml).toMatch(/^\[profile\.release\]\s[\s\S]*?^strip = true$/m);
+		expect(cargoToml).toMatch(/^\[profile\.release\]\s[\s\S]*?^opt-level = "s"$/m);
+		expect(cargoToml).toMatch(/^\[profile\.release\.package\.momo-core\]\s[\s\S]*?^opt-level = 0$/m);
+		const cargoConfig = fs.readFileSync(path.join(PACKAGE_ROOT, "native/momo/.cargo/config.toml"), "utf8");
+		expect(cargoConfig).toContain("force-unwind-tables=no");
+
+		// Test-only native profile in install/action.yml uses opt-level=0 and strip=none (opt-level=1 took 8m37s on Win).
+		const installActionText = actions.find(entry => entry.name === "actions/install")?.text ?? "";
+		expect(installActionText).toContain("CARGO_PROFILE_RELEASE_OPT_LEVEL=0");
+		expect(installActionText).toContain("CARGO_PROFILE_RELEASE_STRIP=none");
+		expect(installActionText).not.toContain("CARGO_PROFILE_RELEASE_OPT_LEVEL=1");
+
 		const nativeToolchainText = actions.find(entry => entry.name === "actions/native-toolchain")?.text ?? "";
 		const nativeToolchain = parse(nativeToolchainText) as {
 			inputs?: Record<string, unknown>;
@@ -1810,8 +1850,9 @@ describe("workflows", () => {
 		expect(rustCache?.with?.["cache-on-failure"]).toBe(true);
 		// biome-ignore lint/suspicious/noTemplateCurlyInString: GitHub Actions expression matched as written
 		expect(rustCache?.with?.["shared-key"]).toBe("${{ inputs.shared-key }}");
-		// Root Cargo.toml profile edits must invalidate Swatinem/rust-cache via prefix-key (which applies even with shared-key).
+		// Root Cargo.toml and .cargo/config.toml edits must invalidate Swatinem/rust-cache via prefix-key.
 		expect(String(rustCache?.with?.["prefix-key"] ?? "")).toContain("native/momo/Cargo.toml");
+		expect(String(rustCache?.with?.["prefix-key"] ?? "")).toContain("native/momo/.cargo/config.toml");
 		expect(String(rustCache?.with?.["prefix-key"] ?? "")).toContain("native/momo/crates/tauri-shell/Cargo.toml");
 
 		// tauri-shell derives its cache key from build-tauri.ts --source-sha256 (immune to tauri-build's generated gen/).
@@ -1819,11 +1860,15 @@ describe("workflows", () => {
 		expect(tauriShellText).toContain("bun scripts/build-tauri.ts --source-sha256");
 		expect(tauriShellText).not.toContain("hashFiles(");
 
-		// release.yml splits macOS arm64 native checks across clippy, unit, and integration legs (all required by publish).
+		// release.yml splits both macOS arm64 and Windows native checks across clippy, unit, and integration legs,
+		// passes electron=false on packaging jobs (mac, win), runs 3 node shards, and keeps timeouts tight.
 		const release = parse(workflows.find(entry => entry.name === "release.yml")?.text ?? "") as {
 			jobs: Record<
 				string,
 				{
+					"timeout-minutes"?: number;
+					needs?: string | string[];
+					steps?: Array<{ uses?: string; with?: Record<string, unknown> }>;
 					strategy?: {
 						matrix?: {
 							include?: Array<{ os?: string; name?: string; checks?: string; test_automation?: string }>;
@@ -1837,6 +1882,23 @@ describe("workflows", () => {
 			.map(entry => entry.checks)
 			.sort();
 		expect(nativeMacChecks).toEqual(["clippy", "integration", "unit"]);
+		const nativeWinChecks = (release.jobs.native?.strategy?.matrix?.include ?? [])
+			.filter(entry => entry.os === "windows-latest")
+			.map(entry => entry.checks)
+			.sort();
+		expect(nativeWinChecks).toEqual(["clippy", "integration", "unit"]);
+		expect(release.jobs.native?.["timeout-minutes"]).toBeLessThanOrEqual(25);
+		for (const pkgJob of ["mac", "win"] as const) {
+			const installStep = release.jobs[pkgJob]?.steps?.find(step => step.uses === "./.github/actions/install");
+			expect(installStep?.with?.electron, pkgJob).toBe("false");
+			expect(installStep?.with?.native, pkgJob).toBe("true");
+			expect(release.jobs[pkgJob]?.["timeout-minutes"], pkgJob).toBeLessThanOrEqual(30);
+		}
+		expect(release.jobs["mac-smoke"]?.needs).toEqual(["prepare", "mac"]);
+		const releaseNodeShards = (release.jobs.check?.strategy?.matrix?.include ?? []).filter(entry =>
+			entry.name?.startsWith("node "),
+		);
+		expect(releaseNodeShards).toHaveLength(3);
 		const binsLegs = (release.jobs.bins?.strategy?.matrix?.include ?? []).map(
 			entry => `${entry.os}:${entry.test_automation}`,
 		);
@@ -1847,17 +1909,24 @@ describe("workflows", () => {
 			"windows-latest:true",
 		]);
 
-		// mac-checks.yml delegates cleanly to native-check without forcing CARGO_INCREMENTAL=1.
+		// mac-checks.yml splits native checks across clippy, unit, and integration without forcing CARGO_INCREMENTAL=1.
 		const macChecks = parse(workflows.find(entry => entry.name === "mac-checks.yml")?.text ?? "") as {
 			jobs: Record<
 				string,
-				{ env?: Record<string, string>; steps?: { uses?: string; with?: Record<string, unknown> }[] }
+				{
+					env?: Record<string, string>;
+					strategy?: { matrix?: { include?: Array<{ checks?: string }> } };
+					steps?: { uses?: string; with?: Record<string, unknown> }[];
+				}
 			>;
 		};
 		expect(macChecks.jobs.native?.env).toBeUndefined();
+		const macChecksLegs = (macChecks.jobs.native?.strategy?.matrix?.include ?? []).map(entry => entry.checks).sort();
+		expect(macChecksLegs).toEqual(["clippy", "integration", "unit"]);
 		const nativeStep = macChecks.jobs.native?.steps?.find(step => step.uses === "./.github/actions/native-check");
 		expect(nativeStep).toBeDefined();
-		expect(nativeStep?.with).toBeUndefined();
+		// biome-ignore lint/suspicious/noTemplateCurlyInString: GitHub Actions expression matched as written
+		expect(nativeStep?.with?.checks).toBe("${{ matrix.checks }}");
 	});
 
 	it("deduplicates only the 5 CI-verified job groups in release.yml with a strictly fail-closed publish gate", () => {
@@ -1889,7 +1958,16 @@ describe("workflows", () => {
 		expect(metaRun).toContain('echo "ci_verified_via=" >> "$GITHUB_OUTPUT"');
 
 		const deduped = ["static", "check", "win-platform", "native", "mac-native"] as const;
-		const alwaysRun = ["build", "tauri", "mac", "win", "release-update-mac", "win-update-real", "prune"] as const;
+		const alwaysRun = [
+			"build",
+			"tauri",
+			"mac",
+			"mac-smoke",
+			"win",
+			"release-update-mac",
+			"win-update-real",
+			"prune",
+		] as const;
 		for (const job of deduped) {
 			expect(release.jobs[job]?.if, job).toContain("needs.prepare.outputs.ci_verified != 'true'");
 		}
@@ -2014,6 +2092,7 @@ describe("workflows", () => {
 				build: "success",
 				tauri: "success",
 				mac: "success",
+				"mac-smoke": "success",
 				win: "success",
 				static: "success",
 				check: "success",
@@ -2077,7 +2156,7 @@ describe("workflows", () => {
 		expect(evalPublishIf(base({ prepareResult: "failure" }))).toBe(false);
 
 		// Core jobs cannot be skipped or failed even when ci_verified is true:
-		for (const coreJob of ["build", "tauri", "mac", "win"]) {
+		for (const coreJob of ["build", "tauri", "mac", "mac-smoke", "win"]) {
 			for (const bad of ["failure", "cancelled", "skipped"]) {
 				expect(
 					evalPublishIf(

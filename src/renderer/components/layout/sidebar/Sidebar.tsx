@@ -39,7 +39,7 @@ import {
 import { localClosedOpeners, reviewUnmerged } from "../../../../shared/agent-control";
 import { SIDEBAR_WIDTH } from "../../../../shared/boot-shell-geometry";
 import { botRowOwners } from "../../../../shared/bot-row-owners";
-import { itemsNeedingYou } from "../../../../shared/bots";
+import { type Bot as BotRecord, itemsNeedingYou } from "../../../../shared/bots";
 import { ipcErrorCode } from "../../../../shared/ipc-error-codes";
 import { type HostView, type SessionInfo, THIS_COMPUTER_PATH_TAB } from "../../../../shared/ipc-types";
 import {
@@ -135,13 +135,15 @@ import { isOwnedLocalBotTab, openBotChat, openBotDialog } from "../../bots/bot-l
 import { botPageKey } from "../../bots/bot-page";
 import {
 	type BotChatFacts,
+	type BotTreeFacts,
+	botChatsDrawn,
 	botFacts,
 	botMatches,
-	botWorkerChildren,
+	botTree,
+	botTreeFacts,
 	botWorkRuns,
-	remoteBotTree,
-	withoutBotFolders,
-	withoutBotWorkers,
+	sidebarBotProjection,
+	sidebarListedBots,
 } from "../../bots/bot-view";
 import {
 	anchorFromEvent,
@@ -834,7 +836,7 @@ export function Sidebar({
 	const goneFolders = useMemo(() => new Set(projectList.gone ?? []), [projectList.gone]);
 	const localBots = useMemo(() => bots.filter(bot => !bot.device), [bots]);
 	const sidebarBots = useMemo(
-		() => (botsShown ? localBots.filter(bot => !bot.paused || !hidePausedBots || query) : []),
+		() => sidebarListedBots(localBots, { shown: botsShown, hidePaused: hidePausedBots, query }),
 		[botsShown, localBots, hidePausedBots, query],
 	);
 	// Every bot of this computer keeps its chats out of the projects and Chats while the Bots section shows, paused or
@@ -1022,32 +1024,43 @@ export function Sidebar({
 		[projectName, groupAliases],
 	);
 	const allGroups = useMemo(() => rows.allGroups.map(named), [rows, named]);
-	// The bots the Bots section lists: their saved workers nest under their chats there.
+	// The bots the Bots section lists.
 	const botFolders = useMemo(() => new Set(sidebarBots.map(bot => bot.folder)), [sidebarBots]);
-	const botTree = useMemo(() => {
-		const children = new Map<string, SidebarSession[]>();
-		const nested = new Set<string>();
-		if (!botFolders.size || !localBots.some(bot => bot.workers?.length)) return { children, nested };
-		const available = new Map(
-			rows.allGroups.flatMap(group => [...group.sessions, ...group.folded].map(row => [row.path, row] as const)),
-		);
-		for (const bot of localBots) {
-			if (!botFolders.has(bot.folder)) continue;
-			const groups = botMatches(bot, query) ? rows.allGroups : rows.groups;
-			const chats = groups.find(group => sameSessionPath(group.cwd, bot.folder))?.sessions ?? [];
-			for (const [parent, workers] of botWorkerChildren(bot, chats, available, sessionParents)) {
-				children.set(parent, workers);
-				for (const worker of workers) nested.add(worker.path);
-			}
-		}
-		return { children, nested };
-	}, [rows, localBots, botFolders, query, sessionParents]);
-	const groups = useMemo(
-		() =>
-			// A bot's folder on this computer is no project: its chats list under the bot in the Bots section.
-			withoutBotWorkers(withoutBotFolders(rows.groups, botRows, projectList.botsRoot), botTree.nested).map(named),
-		[rows, named, botRows, botTree, projectList.botsRoot],
+	// This computer's projects and its bots' trees by the one projection a paired device's section of it uses
+	// (`sidebarBotProjection`): a bot's folder is no project (its chats list under the bot in the Bots section), and a
+	// worker leaves its project only while the Bots section draws it under its bot's chat.
+	const localBotFacts = useMemo<BotTreeFacts>(
+		() => ({
+			archived: archivedSessions,
+			...(projectList.gone ? { gone: projectList.gone } : {}),
+			...(projectList.botsRoot ? { botsRoot: projectList.botsRoot } : {}),
+			sessionParents,
+		}),
+		[archivedSessions, projectList.gone, projectList.botsRoot, sessionParents],
 	);
+	const botProjection = useMemo(
+		() =>
+			sidebarBotProjection({
+				groups: rows.groups,
+				owners: botRows,
+				bots: sidebarBots,
+				rows: rows.sessions,
+				facts: localBotFacts,
+				query,
+				view: { folded: botsFolded, open: openBots },
+			}),
+		[rows, botRows, sidebarBots, localBotFacts, query, botsFolded, openBots],
+	);
+	/** A bot of this computer's tree: the projection's, else (a bot the section does not list) one holding no worker. */
+	const localBotTree = useCallback(
+		(bot: BotRecord) =>
+			botProjection.trees.get(bot.id) ?? {
+				...botTree(bot, rows.sessions, localBotFacts, undefined, query),
+				children: new Map<string, SidebarSession[]>(),
+			},
+		[botProjection, rows, localBotFacts, query],
+	);
+	const groups = useMemo(() => botProjection.groups.map(named), [botProjection, named]);
 	const projectDropped = useSidebarListMotion(
 		localMotionRef,
 		groups.map(group => group.cwd),
@@ -1619,17 +1632,22 @@ export function Sidebar({
 		const byName = botMatches(owner, query);
 		if (home && (byName || homeTitle.toLocaleLowerCase().includes(query.toLocaleLowerCase()))) return owner;
 		if (owner.device && !byName) return;
+		// The same tree the Bots section draws (`sidebarBotProjection`, `RemoteBotChats`): a worker counts as nested only
+		// while that section draws it under its bot's chat.
+		const drawn = botChatsDrawn(owner, { folded: botsFolded, open: openBots }, query);
 		const tree = remoteDevice
-			? remoteBotTree(owner, remoteSessions, remoteProjects, sessionPathOptionsForPlatform(remotePlatform))
-			: botTree;
-		const chats =
-			"chats" in tree
-				? tree.chats
-				: (byName ? rows.allGroups : rows.groups).find(group => sameSessionPath(group.cwd, owner.folder))?.sessions;
+			? botTree(
+					owner,
+					profileScopedSessions(remoteSessions, remoteProjects),
+					botTreeFacts(remoteProjects),
+					sessionPathOptionsForPlatform(remotePlatform),
+					query,
+				)
+			: localBotTree(owner);
+		const children = drawn ? tree.children : new Map<string, readonly { path: string }[]>();
+		const chats = tree.chats;
 		if (!byName && !chats?.length) return;
-		const nested = chats?.some(
-			chat => chat.path === file || tree.children.get(chat.path)?.some(row => row.path === file),
-		);
+		const nested = chats?.some(chat => chat.path === file || children.get(chat.path)?.some(row => row.path === file));
 		if (nested) return !query && !openBots.includes(owner.id) ? owner : undefined;
 		// An unlisted chat still has its bot. A worker without a listed opener stays in its project.
 		return chatBot;
@@ -1641,12 +1659,12 @@ export function Sidebar({
 		remoteSessions,
 		remoteProjects,
 		remotePlatform,
-		botTree,
-		rows,
+		localBotTree,
 		homeTitle,
 		home,
 		file,
 		openBots,
+		botsFolded,
 		chatBot,
 	]);
 	const selectionOf = useRowSelection(activeTabId, sessionShown, currentBot !== undefined);
@@ -2456,7 +2474,7 @@ export function Sidebar({
 				? []
 				: [
 						...(familyChildrenOf.get(session.path) ?? [])
-							.filter(child => !botTree.nested.has(child.path))
+							.filter(child => !botProjection.nested.has(child.path))
 							.map(child => familyChildFor(child)),
 						...(remoteChildrenOf.get(session.path) ?? []).map(child => remoteFamilyChildFor(child)),
 					];
@@ -2956,14 +2974,12 @@ export function Sidebar({
 	// (the host's sessions in its folder, which the host's section leaves out of its projects) under its row.
 	const botEntries: SidebarBotEntry[] = botsShown
 		? bots.flatMap(bot => {
-				const chatsOf = (groups: typeof rows.groups) =>
-					bot.device ? [] : (groups.find(group => sameSessionPath(group.cwd, bot.folder))?.sessions ?? []);
-				const all = chatsOf(rows.allGroups);
+				// This computer's bot reads the projection's tree (Home first, then the newest, as a paired host's bot does).
+				const tree = bot.device ? undefined : localBotTree(bot);
+				const all = tree?.all ?? [];
 				const byName = !query || botMatches(bot, query);
 				const showHome = byName || homeTitle.toLocaleLowerCase().includes(query.toLocaleLowerCase());
-				const shown = (byName ? all : chatsOf(rows.groups)).toSorted(
-					(a, b) => Number(botRows.isHome(b.path)) - Number(botRows.isHome(a.path)),
-				);
+				const shown = tree?.chats ?? [];
 				const homeMissing = showHome && !shown.some(session => botRows.isHome(session.path));
 				if (!showHome && (bot.device || shown.length === 0)) return [];
 				const chats: BotChatFacts[] = all.map(session => {
@@ -3005,9 +3021,9 @@ export function Sidebar({
 								{shown.map(session => (
 									<Fragment key={session.sessionRef ?? session.path}>
 										{renderSessionRow(session, true)}
-										{botTree.children.has(session.path) && (
+										{tree?.children.has(session.path) && (
 											<div className="pl-3" data-bot-worker-rows={session.path}>
-												{botTree.children.get(session.path)?.map(worker => renderSessionRow(worker, true))}
+												{tree.children.get(session.path)?.map(worker => renderSessionRow(worker, true))}
 											</div>
 										)}
 									</Fragment>

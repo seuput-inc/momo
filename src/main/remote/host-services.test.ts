@@ -56,14 +56,11 @@ import type { ModelSetupRequest, ModelSetupStatus } from "../../shared/model-set
 import type { OmpUpdateState } from "../../shared/omp-update";
 import { MAX_RPC_COMMAND_TIMEOUT_MS, timeoutForCommand } from "../../shared/rpc-client";
 import {
-	type AgentProgress,
-	type AgentSessionEvent,
 	MODEL_NOT_STARTED,
 	modelNotStarted,
 	type RpcCommand,
 	type RpcResponse,
 	type SidecarStatus,
-	type SubagentFrame,
 } from "../../shared/rpc-types";
 import type { ScheduleCreated, ScheduleDraft, SchedulesRequest, SchedulesState } from "../../shared/schedules";
 import { applySummaryChange, type SummaryDelta, type VersionedSummaries } from "../../shared/session-summary";
@@ -132,7 +129,6 @@ import {
 import type { HostedTabView } from "./hosted-view";
 import { ItemChallenge } from "./item-work";
 import { KeptCalls } from "./kept-calls";
-import { createLinkEventDecoder, createReadDecoder, type WireSubagentFrame } from "./link-events";
 import { linkSlimFixture } from "./link-slim-fixture";
 import { PeerQuota } from "./peer-quota";
 import type { PeerInfo } from "./peers-store";
@@ -253,10 +249,36 @@ class FakeConnection implements HostConnection {
 	emit(event: string, data: unknown): void {
 		this.events.push({ event, data });
 	}
+	/** As a device that reads whole events gets it: the core's encoding is `remote/host_tabs.rs`' (and its tests'). */
+	tabEvent(_tab: number, rtab: string, name: string, arg: unknown): void {
+		this.emit("tab.event", { rtab, name, arg });
+	}
+	flushTab(): void {}
+	dropTab(): void {}
 	close(): void {}
 	tabEvents(): TabEventMessage[] {
 		return this.events.filter(entry => entry.event === "tab.event").map(entry => entry.data as TabEventMessage);
 	}
+}
+
+/** A device's read decoder: the core's (`remote/events/delta.rs` `ReadDecoder`), as the device's tab runs it since R-D. */
+async function coreReadDecoder(): Promise<(wire: unknown) => Promise<unknown>> {
+	const { result } = await core().call<{ stream: number }>("remote.events.open", { kind: "readDecoder" });
+	return async wire => {
+		const { result: decoded } = await core().call<{ out: string | null }>("remote.events.call", {
+			stream: result.stream,
+			op: "call",
+			in: wire,
+		});
+		return decoded.out === null ? undefined : JSON.parse(decoded.out);
+	};
+}
+
+/** Each of `wires` through `decode`, one after another: a chain rebuilds only in order. */
+async function decodeEach(decode: (wire: unknown) => Promise<unknown>, wires: unknown[]): Promise<unknown[]> {
+	const out: unknown[] = [];
+	for (const wire of wires) out.push(await decode(wire));
+	return out;
 }
 
 function peer(deviceId: string): PeerInfo {
@@ -7312,166 +7334,6 @@ describe("LocalHostServices host.memory.conclusions.*: session conclusions share
 	});
 });
 
-describe("LocalHostServices tab events past the link's frame cap", () => {
-	const CAP = 20_000;
-
-	/** A device's connection that asked for slim events and progress, and whose link refuses a frame over `CAP`. */
-	class CappedConnection extends FakeConnection {
-		readonly slim = {
-			events: true,
-			progress: true,
-			autopilot: false,
-			ends: false,
-			readGroups: false,
-			toolResults: false,
-			endFields: false,
-			autopilotReads: false,
-			listReads: false,
-			shiftedReads: false,
-			settingsReads: false,
-			rosterReads: false,
-			jobsReads: false,
-			toolOutputs: false,
-			toolArgs: false,
-			deflate: false,
-			deflateContext: false,
-			sessionLists: false,
-		};
-		override emit(event: string, data: unknown): void {
-			if (JSON.stringify(data).length > CAP) throw new FrameTooLargeError(JSON.stringify(data).length);
-			super.emit(event, data);
-		}
-	}
-
-	const progressFrame = (id: string, step: number, bytes: number): SubagentFrame => {
-		const progress = {
-			index: 0,
-			id,
-			agent: "explore",
-			agentSource: "bundled",
-			status: "running",
-			task: "task",
-			recentTools: [],
-			recentOutput: [`${step}`.repeat(bytes)],
-			toolCount: step,
-			requests: step,
-			tokens: step,
-			cost: 0,
-			durationMs: step,
-		} satisfies AgentProgress;
-		return {
-			type: "subagent_progress",
-			payload: { index: 0, agent: "explore", agentSource: "bundled", task: "task", progress },
-		};
-	};
-
-	async function connected() {
-		const context = setup();
-		const x = new CappedConnection(peer("device-x"));
-		await context.services.call(x.peer, "tab.open", { rtab: "t1", cwd: workDir, fresh: true }, x);
-		await context.services.call(x.peer, "tab.start", { rtab: "t1" }, x);
-		const sidecar = context.sidecars[0];
-		if (!sidecar) throw new Error("no sidecar");
-		sidecar.setStatus("ready");
-		return { ...context, x, sidecar };
-	}
-
-	/** What the device's sidecar delivers for the host's `subagentFrame` tab events, in order. */
-	function delivered(x: FakeConnection): SubagentFrame[] {
-		const decoder = createLinkEventDecoder();
-		const out: SubagentFrame[] = [];
-		for (const event of x.tabEvents()) {
-			if (event.name !== "subagentFrame") continue;
-			const wire = JSON.parse(JSON.stringify(event.arg)) as WireSubagentFrame[];
-			for (const frame of wire) {
-				const decoded = decoder.subagentFrame(frame);
-				if (decoded) out.push(decoded);
-			}
-		}
-		return out;
-	}
-
-	it("sends a flush of subagent frames that passes the cap as several tab events, in order, and the device rebuilds them", async () => {
-		const { x, sidecar } = await connected();
-		const raw = Array.from({ length: 40 }, (_, step) => progressFrame("sa-1", step + 1, 1_000));
-		for (const frame of raw) sidecar.emit("subagentFrame", frame);
-		sidecar.emit("beforeResponse");
-
-		const sent = x.tabEvents().filter(event => event.name === "subagentFrame");
-		expect(sent.length).toBeGreaterThan(1);
-		expect(delivered(x)).toEqual(JSON.parse(JSON.stringify(raw)));
-	});
-
-	it("starts the next snapshot of a subagent over whole after one frame was too large to send", async () => {
-		const { x, sidecar } = await connected();
-		const huge = progressFrame("sa-1", 1, CAP * 2);
-		const next = progressFrame("sa-1", 2, 1_000);
-		sidecar.emit("subagentFrame", huge);
-		sidecar.emit("beforeResponse");
-		sidecar.emit("subagentFrame", next);
-		sidecar.emit("beforeResponse");
-
-		expect(delivered(x)).toEqual(JSON.parse(JSON.stringify([next])));
-	});
-});
-
-describe("LocalHostServices an Autopilot status on the link", () => {
-	const status = (cycles: number) => ({
-		active: true,
-		state: "running",
-		cycles: Array.from({ length: cycles }, (_, n) => ({ n, summary: "요약 ".repeat(100) })),
-	});
-	const update = (cycles: number) => ({ type: "autopilot_update", status: status(cycles) }) as AgentSessionEvent;
-
-	async function connected(slimAutopilot: boolean) {
-		const context = setup();
-		const x = Object.assign(new FakeConnection(peer("device-x")), {
-			slim: {
-				events: true,
-				progress: true,
-				autopilot: slimAutopilot,
-				ends: false,
-				readGroups: false,
-				toolResults: false,
-				endFields: false,
-				autopilotReads: false,
-				listReads: false,
-				shiftedReads: false,
-				settingsReads: false,
-				rosterReads: false,
-				jobsReads: false,
-				toolOutputs: false,
-				toolArgs: false,
-				deflate: false,
-				deflateContext: false,
-				sessionLists: false,
-			},
-		});
-		await context.services.call(x.peer, "tab.open", { rtab: "t1", cwd: workDir, fresh: true }, x);
-		await context.services.call(x.peer, "tab.start", { rtab: "t1" }, x);
-		const sidecar = context.sidecars[0];
-		if (!sidecar) throw new Error("no sidecar");
-		sidecar.setStatus("ready");
-		for (const cycles of [30, 31]) sidecar.emit("events", [update(cycles)]);
-		const sent = x.tabEvents().filter(event => event.name === "events");
-		return sent.map(event => JSON.parse(JSON.stringify(event.arg)) as AgentSessionEvent[]);
-	}
-
-	it("goes as a delta after the first to a device that asked, which rebuilds both", async () => {
-		const sent = await connected(true);
-		expect(JSON.stringify(sent[1]).length).toBeLessThan(JSON.stringify(sent[0]).length / 10);
-		const decoder = createLinkEventDecoder();
-		expect(sent.map(batch => decoder.events(batch))).toEqual(
-			JSON.parse(JSON.stringify([[update(30)], [update(31)]])),
-		);
-	});
-
-	it("goes whole to a device that did not ask", async () => {
-		const sent = await connected(false);
-		expect(sent).toEqual(JSON.parse(JSON.stringify([[update(30)], [update(31)]])));
-	});
-});
-
 describe("LocalHostServices a get_autopilot answer on the link", () => {
 	const status = (cycles: number) => ({
 		active: true,
@@ -7534,12 +7396,13 @@ describe("LocalHostServices a get_autopilot answer on the link", () => {
 		const size = (answer: RpcResponse | undefined) => JSON.stringify(answer).length;
 		expect(size(answers[1])).toBeGreaterThan(size(answers[0]) - 100);
 		expect(size(answers[2]) * 10).toBeLessThan(size(answers[0]));
-		const decode = createReadDecoder();
-		expect(answers.map(answer => decode(answer.success ? answer.data : null))).toEqual([
-			status(30),
-			status(31),
-			status(32),
-		]);
+		const decode = await coreReadDecoder();
+		expect(
+			await decodeEach(
+				decode,
+				answers.map(answer => (answer.success ? answer.data : null)),
+			),
+		).toEqual([status(30), status(31), status(32)]);
 	});
 
 	it("goes whole to a device that did not ask", async () => {
@@ -7590,18 +7453,20 @@ describe("LocalHostServices a get_autopilot answer on the link", () => {
 			)) as RpcResponse;
 			return JSON.parse(JSON.stringify(answer)) as RpcResponse;
 		};
-		const decode = createReadDecoder();
+		const decode = await coreReadDecoder();
 		const first = await ask(Object.assign(new FakeConnection(peer("device-x")), { slim }));
 		const again = await ask(Object.assign(new FakeConnection(peer("device-x")), { slim }));
 		expect(JSON.stringify(again).length * 10).toBeLessThan(JSON.stringify(first).length);
-		expect([first, again].map(answer => decode(answer.success ? answer.data : null))).toEqual([
-			status(30),
-			status(31),
-		]);
+		expect(
+			await decodeEach(
+				decode,
+				[first, again].map(answer => (answer.success ? answer.data : null)),
+			),
+		).toEqual([status(30), status(31)]);
 		const other = await ask(
 			Object.assign(new FakeConnection(peer("device-x")), { slim: { ...slim, rosterReads: true } }),
 		);
-		expect(decode(other.success ? other.data : null)).toEqual(status(32));
+		expect(await decode(other.success ? other.data : null)).toEqual(status(32));
 		expect(JSON.stringify(other).length).toBeGreaterThan(JSON.stringify(first).length - 100);
 	});
 });
@@ -7743,13 +7608,13 @@ describe("LocalHostServices the reads a device repeats on every hydration", () =
 		answers.push(await ask({ type: "get_available_commands" }), await ask(tail));
 		expect(size(answers[2] as RpcResponse) * 10).toBeLessThan(size(answers[0] as RpcResponse));
 		expect(size(answers[3] as RpcResponse) * 10).toBeLessThan(size(answers[1] as RpcResponse));
-		const lists = createReadDecoder();
-		const pages = createReadDecoder();
-		expect([lists(data(answers[0] as RpcResponse)), lists(data(answers[2] as RpcResponse))]).toEqual([
+		const lists = await coreReadDecoder();
+		const pages = await coreReadDecoder();
+		expect([await lists(data(answers[0] as RpcResponse)), await lists(data(answers[2] as RpcResponse))]).toEqual([
 			commands(40),
 			commands(41),
 		]);
-		expect([pages(data(answers[1] as RpcResponse)), pages(data(answers[3] as RpcResponse))]).toEqual([
+		expect([await pages(data(answers[1] as RpcResponse)), await pages(data(answers[3] as RpcResponse))]).toEqual([
 			page(40),
 			page(41),
 		]);
@@ -7774,9 +7639,9 @@ describe("LocalHostServices the reads a device repeats on every hydration", () =
 				success: true,
 				data: moving(from++),
 			});
-			const decode = createReadDecoder();
+			const decode = await coreReadDecoder();
 			const answers = [await ask(tail), await ask(tail)];
-			expect(answers.map(answer => decode(data(answer)))).toEqual([moving(0), moving(1)]);
+			expect(await decodeEach(decode, answers.map(data))).toEqual([moving(0), moving(1)]);
 			return size(answers[1] as RpcResponse);
 		};
 		const shifted = await second(true);
@@ -7798,12 +7663,15 @@ describe("LocalHostServices the reads a device repeats on every hydration", () =
 			success: true,
 			data: command.type === "get_providers" ? catalog() : { roles: [command.type], paths: command },
 		});
-		const decode = createReadDecoder();
+		const decode = await coreReadDecoder();
 		const first = await ask({ type: "get_providers" });
 		generation = 2;
 		const second = await ask({ type: "get_providers" });
 		expect(size(second) * 10).toBeLessThan(size(first));
-		expect([decode(data(first)), decode(data(second))]).toEqual([{ ...catalog(), generation: 1 }, catalog()]);
+		expect([await decode(data(first)), await decode(data(second))]).toEqual([
+			{ ...catalog(), generation: 1 },
+			catalog(),
+		]);
 		// A forced refresh is its own chain: its first answer goes whole.
 		expect(data(await ask({ type: "get_providers", forceRefresh: true }))).toMatchObject({
 			"~read": expect.any(String),
@@ -7829,13 +7697,13 @@ describe("LocalHostServices the reads a device repeats on every hydration", () =
 			success: true,
 			data: roster(),
 		});
-		const decode = createReadDecoder();
+		const decode = await coreReadDecoder();
 		const first = await ask({ type: "get_subagents" });
 		tick++;
 		const second = await ask({ type: "get_subagents" });
 		expect(size(second) * 10).toBeLessThan(size(first));
-		decode(data(first));
-		expect(decode(data(second))).toEqual(roster());
+		await decode(data(first));
+		expect(await decode(data(second))).toEqual(roster());
 		x.slim.rosterReads = false;
 		expect(data(await ask({ type: "get_subagents" }))).toEqual(roster());
 	});
@@ -7865,13 +7733,13 @@ describe("LocalHostServices the reads a device repeats on every hydration", () =
 			success: true,
 			data: jobs(),
 		});
-		const decode = createReadDecoder();
+		const decode = await coreReadDecoder();
 		const first = await ask({ type: "get_jobs" });
 		tick++;
 		const second = await ask({ type: "get_jobs" });
 		expect(size(second) * 4).toBeLessThan(size(first));
-		decode(data(first));
-		expect(decode(data(second))).toEqual(jobs());
+		await decode(data(first));
+		expect(await decode(data(second))).toEqual(jobs());
 		x.slim.jobsReads = false;
 		expect(data(await ask({ type: "get_jobs" }))).toEqual(jobs());
 	});
@@ -7888,21 +7756,6 @@ describe("LocalHostServices the reads a device repeats on every hydration", () =
 		expect(data(await ask({ type: "get_available_commands" }))).toEqual(commands(40));
 		expect(data(await ask({ type: "get_available_commands" }))).toEqual(commands(40));
 		expect(data(await ask({ type: "get_transcript_page", fromEnd: true, limit: 200 }))).toEqual(page(40));
-	});
-
-	it("sends a commandsUpdate that repeats the list the connection last got no further", async () => {
-		const { services, x, sidecar } = await connected(false);
-		const updates = () => x.tabEvents().filter(event => event.name === "commandsUpdate");
-		sidecar.emit("commandsUpdate", commands(3).commands);
-		sidecar.emit("commandsUpdate", commands(3).commands);
-		expect(updates()).toHaveLength(1);
-		sidecar.emit("commandsUpdate", commands(4).commands);
-		expect(updates()).toHaveLength(2);
-		// The device comes back on another connection: the list goes again.
-		const y = Object.assign(new FakeConnection(peer("device-x")), { slim: x.slim });
-		await services.call(y.peer, "tab.open", { rtab: "t1", cwd: workDir }, y);
-		sidecar.emit("commandsUpdate", commands(4).commands);
-		expect(y.tabEvents().filter(event => event.name === "commandsUpdate")).toHaveLength(1);
 	});
 });
 

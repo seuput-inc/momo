@@ -13,12 +13,13 @@ import {
 	botFacts,
 	botMatches,
 	botOrderKey,
+	botTree,
+	botTreeFacts,
 	botWorkerChildren,
 	botWorkRuns,
 	freeBotName,
 	itemWorkerDone,
 	keepUnshownOrder,
-	remoteBotTree,
 	reorderBots,
 	sortBots,
 	withoutBotFolders,
@@ -304,7 +305,7 @@ describe("a paired host's bot's chats", () => {
 		});
 		const other = row("C:\\Users\\Kim\\.omp\\agent\\sessions\\work.jsonl", "C:\\code\\app");
 		const options = { windows: true };
-		const { chats } = remoteBotTree(ada, [other, loose, drift, home], projects, options);
+		const { chats } = botTree(ada, [other, loose, drift, home], botTreeFacts(projects), options);
 		// The home chat first, then the newest.
 		expect(chats.map(chat => chat.path)).toEqual([home.path, loose.path, drift.path]);
 		const owners = botRowOwners([ada], options);
