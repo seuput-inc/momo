@@ -13,7 +13,7 @@ import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { type MockInstance, vi } from "vitest";
 import type { AgentSessionEvent, SubagentFrame } from "../../shared/rpc-types";
-import { type CoreCallOptions, CoreProcess } from "../core/process";
+import { type CoreCallOptions, CoreProcess, core } from "../core/process";
 import type { MachineServices } from "../machine-services";
 import type { OmpResolution } from "../omp-runtime";
 import { SessionSummaries } from "../session-summaries";
@@ -120,6 +120,9 @@ function earlierHello(hello: object, device: DeviceKind): object {
 	return device === "older" ? older : { ...older, slimEvents };
 }
 
+/** Recorders listening: the core tells each frame it sends itself (`remote.hostSent`) while one is. */
+let echoing = 0;
+
 /** Counts every message a Link sends, split the way the report reads it. */
 export class LinkRecorder {
 	readonly links = new Map<string, Row>();
@@ -128,6 +131,7 @@ export class LinkRecorder {
 	#spy: MockInstance | null = null;
 	#helloSpy: MockInstance | null = null;
 	#deliverSpy: MockInstance | null = null;
+	#echo: (() => void) | null = null;
 
 	/** The hello goes out as the build `device` sent it; the host answers with the frames that build can read. */
 	start(device: DeviceKind = "current"): void {
@@ -136,6 +140,11 @@ export class LinkRecorder {
 		this.#spy.mockImplementation(function (this: Link, sent: object) {
 			record(sent);
 			return sendOriginal.call(this, sent);
+		});
+		// A host's tab events leave from its core (`remote/host_tabs.rs`): counted as the core sent them.
+		if (echoing++ === 0) core().push("remote.host.echo", { on: true });
+		this.#echo = core().on("remote.hostSent", (_data, bin) => {
+			if (bin) record(JSON.parse(Buffer.from(bin.buffer, bin.byteOffset, bin.byteLength).toString("utf8")));
 		});
 		// The device's requests leave from its core (the core numbers them): counted as the host's main gets them.
 		this.#deliverSpy = vi.spyOn(Link.prototype, "deliver");
@@ -171,6 +180,11 @@ export class LinkRecorder {
 		this.#helloSpy = null;
 		this.#deliverSpy?.mockRestore();
 		this.#deliverSpy = null;
+		if (this.#echo) {
+			this.#echo();
+			this.#echo = null;
+			if (--echoing === 0) core().push("remote.host.echo", { on: false });
+		}
 	}
 
 	reset(): void {
