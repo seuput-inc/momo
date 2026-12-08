@@ -265,10 +265,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: node 1/2
-            args: --project=node --shard=1/2
-          - name: node 2/2
-            args: --project=node --shard=2/2
+          - name: node 1/3
+            args: --project=node --shard=1/3
+          - name: node 2/3
+            args: --project=node --shard=2/3
+          - name: node 3/3
+            args: --project=node --shard=3/3
           - name: renderer 1/2
             args: --project=renderer --shard=1/2
           - name: renderer 2/2
@@ -407,15 +409,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
 
-  # Package, verify the bundle, then launch the build packaging just made: the packaged Tauri app on the fake omp
-  # (scripts/tauri-native-smoke.ts; Playwright cannot drive WKWebView).
+  # Package, verify the bundle, prove the shipped app has no WebDriver server, and upload `momo-mac` so
+  # `release-update-mac` and `mac-smoke` can run in parallel immediately afterward.
   mac:
     needs: prepare
     if: needs.prepare.outputs.release == 'true'
     runs-on: macos-latest
-    # Cold native inputs took 31 min on the candidate runner before packaging, signing and smoke checks; the Tauri hosts
-    # and the memory binary now come from `bins` (built beside this job's momo-core build), so a cold run is about 40.
-    timeout-minutes: 60
+    # Tauri hosts and memory binary come from `bins`; momo-core builds without LTO/opt-s in ~2-3 min cold.
+    timeout-minutes: 30
     permissions:
       contents: read
       actions: read # lists this run's artifacts and jobs while `build` runs; the failure report reads the jobs
@@ -426,11 +427,12 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.4.4
-      # The shared install fetches Electron from a cache, and puts electron-builder's downloads in one for
-      # Package below. bun runs lifecycle scripts with the `node` on PATH; where electron's extract-zip exits
-      # mid-unzip without an error no binary is left, so the install unzips under bun.
+      # The packaged app runs the Tauri host (no Electron binary or Vitest shell-policy fixture needed);
+      # `builder: "true"` keeps electron-builder's DMG downloads cached and `native: "true"` stages momo-bin.
       - uses: ./.github/actions/install
         with:
+          electron: "false"
+          native: "true"
           builder: "true"
       # The pinned, signed Brave runtime Preview browses with (resources/preview-browser.json); packaging verifies it.
       - uses: ./.github/actions/stage-preview-browser
@@ -598,11 +600,9 @@ jobs:
           PBBIN="$PB/$(jq -er .binary "$PB/runtime.json")"
           test -f "$PBBIN"
           codesign --verify --strict --verbose=2 "$PBBIN"
-      - uses: ./.github/actions/install-omp
-      # Playwright cannot drive WKWebView. The app that ships is copied out of its DMG and never changed: first it proves
-      # it has no WebDriver server (scripts/tauri-release-automation-check.ts), then a second copy whose host is swapped
-      # for the same source built with the test-automation feature is driven through the native WebDriver (the Node test
-      # inspector, a test profile and a port): bridge, new tab, a prompt round trip on the fake omp, settings, a clean quit.
+      # Playwright cannot drive WKWebView. The app that ships is copied out of its DMG and never changed: prove it has
+      # no WebDriver server right here before publishing `momo-mac`, then `mac-smoke` runs the test-automation WebDriver
+      # smoke in parallel with `release-update-mac` so the macOS critical path finishes ~1 min sooner.
       - name: Extract the shipped app from the DMG
         run: |
           set -euo pipefail
@@ -625,8 +625,73 @@ jobs:
           export MOMO_TAURI_TEST_NODE="$RELEASE_APP/Contents/Resources/node/node"
           export MOMO_E2E_OUT="$RELEASE_APP/Contents/Resources/app/out"
           bun scripts/tauri-release-automation-check.ts
-      # The host of the test copy: the staged build again, with the test-automation feature (it replaces the release host
-      # staged above, which packaging has already taken).
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tauri-smoke-macos
+          path: ${{ runner.temp }}/tauri-smoke/
+          if-no-files-found: ignore
+          retention-days: 3
+      - name: Stage assets
+        run: |
+          set -euo pipefail
+          mkdir release
+          cp "dist/momo-$V-arm64.dmg" release/momo-mac-arm64.dmg
+          if [ "$LEGACY_UPDATE_FEED" = "true" ]; then
+            cp dist/latest-mac.yml release/
+            sed -n 's/^ *- url: //p' dist/latest-mac.yml | while IFS= read -r name; do cp "dist/$name" release/; done
+            test -f "release/momo-$V-arm64-mac.zip"
+          fi
+          ls -l release
+      # The GitHub Release keeps these files; the run artifact only carries
+      # them to `publish` (a dry run keeps them a week to download).
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: momo-mac
+          path: release/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: ${{ inputs.dry_run == true && 7 || 1 }}
+      - if: failure()
+        run: bash scripts/ci-failure.sh
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  # Smoke the packaged macOS Tauri app with the test-automation host in parallel with `release-update-mac`
+  # so `release-update-mac` starts right after `mac` uploads `momo-mac` (~1 min off the critical path).
+  mac-smoke:
+    needs: [prepare, mac]
+    if: needs.prepare.outputs.release == 'true'
+    runs-on: macos-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.4
+      - uses: ./.github/actions/install
+        with:
+          electron: "false"
+          native: "false"
+      - uses: ./.github/actions/install-omp
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: momo-mac
+          path: ${{ runner.temp }}/mac-smoke-dmg
+      - name: Extract the shipped app from the DMG
+        run: |
+          set -euo pipefail
+          MNT=$(mktemp -d)
+          hdiutil attach -nobrowse -readonly -mountpoint "$MNT" "$RUNNER_TEMP/mac-smoke-dmg/momo-mac-arm64.dmg"
+          trap 'hdiutil detach "$MNT" -quiet || true' EXIT
+          mkdir -p "$RUNNER_TEMP/release-app"
+          ditto "$MNT/Momo.app" "$RUNNER_TEMP/release-app/Momo.app"
+          hdiutil detach "$MNT" -quiet
+          trap - EXIT
+          echo "RELEASE_APP=$RUNNER_TEMP/release-app/Momo.app" >> "$GITHUB_ENV"
       - name: Wait for test-automation Tauri shell cache from bins
         env:
           GH_TOKEN: ${{ github.token }}
@@ -660,26 +725,6 @@ jobs:
           path: ${{ runner.temp }}/tauri-smoke/
           if-no-files-found: ignore
           retention-days: 3
-      - name: Stage assets
-        run: |
-          set -euo pipefail
-          mkdir release
-          cp "dist/momo-$V-arm64.dmg" release/momo-mac-arm64.dmg
-          if [ "$LEGACY_UPDATE_FEED" = "true" ]; then
-            cp dist/latest-mac.yml release/
-            sed -n 's/^ *- url: //p' dist/latest-mac.yml | while IFS= read -r name; do cp "dist/$name" release/; done
-            test -f "release/momo-$V-arm64-mac.zip"
-          fi
-          ls -l release
-      # The GitHub Release keeps these files; the run artifact only carries
-      # them to `publish` (a dry run keeps them a week to download).
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: momo-mac
-          path: release/
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: ${{ inputs.dry_run == true && 7 || 1 }}
       - if: failure()
         run: bash scripts/ci-failure.sh
         env:
@@ -700,8 +745,8 @@ jobs:
     needs: prepare
     if: needs.prepare.outputs.release == 'true' && needs.prepare.outputs.ci_verified != 'true'
     runs-on: windows-latest
-    # As in ci.yml, a shard on a new runner image builds the native binaries before Vitest.
-    timeout-minutes: 40
+    # With native-profile=test at opt-level=0, cold build + Vitest finishes in ~6-7 min; 25 min keeps cold-dep headroom.
+    timeout-minutes: 25
     permissions:
       contents: read
       actions: read # the failure report reads this run's jobs
@@ -858,9 +903,8 @@ jobs:
     needs: prepare
     if: needs.prepare.outputs.release == 'true' && needs.prepare.outputs.ci_verified != 'true'
     runs-on: ${{ matrix.os }}
-    # 45, as mac-checks.yml's `native`: on macOS the same native-check took 30.5 min in CI run 46825549544 (clippy 6.5,
-    # test build 18, tests 3.6) and ran out at 30 in release runs 46837350073 and 46843950610 (v0.5.0).
-    timeout-minutes: 45
+    # Split clippy/unit/integration legs on both Windows and macOS arm64 finish in ~3-7 min; 25 min catches regressions early.
+    timeout-minutes: 25
     permissions:
       contents: read
       actions: read # the failure report reads this run's jobs
@@ -871,11 +915,17 @@ jobs:
           - os: ubuntu-latest
             name: linux
             checks: all
+          # Split Windows and macOS arm64 into parallel clippy, unit tests and integration/doc tests so no single
+          # leg exceeds 10 min (in run 47983026333 serial `native (windows)` took 13m 10s).
           - os: windows-latest
-            name: windows
-            checks: all
-          # Split macOS arm64 (7 GB RAM, 3 cores) into parallel clippy, unit tests and integration/doc tests:
-          # clippy (7.1 min) + integration (4.0 min) no longer sit serially on the unit-test critical path (~15.5 min vs 26.9 min).
+            name: windows clippy
+            checks: clippy
+          - os: windows-latest
+            name: windows unit
+            checks: unit
+          - os: windows-latest
+            name: windows integration
+            checks: integration
           - os: macos-latest
             name: macos arm64 clippy
             checks: clippy
@@ -903,8 +953,7 @@ jobs:
     needs: prepare
     if: needs.prepare.outputs.release == 'true' && needs.prepare.outputs.ci_verified != 'true'
     runs-on: macos-latest
-    # 45, not 25: on a staged-binary cache miss the install step builds native/momo first (mac-checks.yml's mac-native).
-    timeout-minutes: 45
+    timeout-minutes: 25
     permissions:
       contents: read
       actions: read # the failure report reads this run's jobs
@@ -934,8 +983,8 @@ jobs:
     needs: prepare
     if: needs.prepare.outputs.release == 'true'
     runs-on: windows-latest
-    # 60, not 40: a cold memory binary build alone took 22 min in v0.141.3's 45278857420, and the job ran out in its post steps.
-    timeout-minutes: 60
+    # Tauri hosts and memory binary come from `bins`; momo-core builds at opt-level=0 in ~2.5 min cold.
+    timeout-minutes: 30
     permissions:
       contents: read
       actions: read # lists this run's artifacts and jobs while `build` runs; the failure report reads the jobs
@@ -954,10 +1003,12 @@ jobs:
       - name: Put bun's cache on the workspace volume
         shell: bash
         run: echo "BUN_INSTALL_CACHE_DIR=$RUNNER_TEMP/bun-cache" >> "$GITHUB_ENV"
-      # The Electron binary is needed here (gpu-fallback and sidecar tests import electron, whose
-      # index.js throws without it): the shared install fetches it from a cache.
+      # The packaged app runs the Tauri host (no Electron binary or Vitest shell-policy fixture needed);
+      # `builder: "true"` keeps electron-builder's NSIS downloads cached and `native: "true"` stages momo-bin.
       - uses: ./.github/actions/install
         with:
+          electron: "false"
+          native: "true"
           builder: "true"
       # The pinned, signed Brave runtime Preview browses with (resources/preview-browser.json); packaging verifies it.
       - uses: ./.github/actions/stage-preview-browser
@@ -1179,7 +1230,7 @@ jobs:
   # run and green for a release-only parent's; the prior-release update gates must succeed whenever a prior
   # GitHub Release exists, and may only be skipped on Momo's bootstrap release (v0.1.0, before any prior release).
   publish:
-    needs: [prepare, build, static, check, readers, mac, win-platform, native, tauri, mac-native, win, release-update-mac, win-update-real]
+    needs: [prepare, build, static, check, readers, mac, mac-smoke, win-platform, native, tauri, mac-native, win, release-update-mac, win-update-real]
     if: >-
       always() &&
       !cancelled() &&
@@ -1188,6 +1239,7 @@ jobs:
       needs.build.result == 'success' &&
       needs.tauri.result == 'success' &&
       needs.mac.result == 'success' &&
+      needs.mac-smoke.result == 'success' &&
       needs.win.result == 'success' &&
       (
         (needs.prepare.outputs.ci_verified == 'true' && ((needs.prepare.outputs.ci_verified_via == 'exact' && needs.readers.result == 'skipped') || (needs.prepare.outputs.ci_verified_via == 'parent' && needs.readers.result == 'success')) && needs.static.result == 'skipped' && needs.check.result == 'skipped' && needs.win-platform.result == 'skipped' && needs.native.result == 'skipped' && needs.mac-native.result == 'skipped') ||
