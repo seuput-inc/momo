@@ -238,6 +238,20 @@ impl AgentControl {
         })
     }
 
+    /// Whether `caller` is still bot `id`'s own chat on this computer: the bot still owns the caller's folder, and
+    /// the caller's tab is still open there on the session it asked from. Checked under `bot_moves`.
+    fn bot_caller_holds(&self, caller: &ControlTab, id: &str) -> bool {
+        self.bots()
+            .of_folder(&caller.cwd)
+            .is_some_and(|bot| bot.id == id)
+            && self.host.state().tabs.iter().any(|tab| {
+                tab.tab_id == caller.tab_id
+                    && tab.device.is_none()
+                    && tab.session_path == caller.session_path
+                    && tab.cwd == caller.cwd
+            })
+    }
+
     /// What `opened` (the caller's set of tabs it opened) gains: a tab, or a reservation for one still starting.
     fn opened_add(&self, caller_tab_id: &str, id: &str) {
         let mut mem = self.mem();
@@ -492,6 +506,7 @@ impl AgentControl {
             super::super::types::WorkerRoute {
                 role: Some(role.to_owned()),
                 slot,
+                nature: args.message.as_deref().and_then(task_nature),
             }
         });
         let mut pinned = None;
@@ -554,19 +569,9 @@ impl AgentControl {
                 return fail("This worker host has not confirmed item fencing support.");
             }
         }
-        let assignment = if let Some(id) = &owner {
+        let mut assignment = if let Some(id) = &owner {
             let guard = self.bot_moves.write().await;
-            if self
-                .bots()
-                .of_folder(&caller.cwd)
-                .is_none_or(|bot| &bot.id != id)
-                || !self.host.state().tabs.iter().any(|tab| {
-                    tab.tab_id == caller.tab_id
-                        && tab.device.is_none()
-                        && tab.session_path == caller.session_path
-                        && tab.cwd == caller.cwd
-                })
-            {
+            if !self.bot_caller_holds(caller, id) {
                 self.opened_delete(&caller.tab_id, reservation);
                 return fail("The bot chat that asked to open this worker changed or was deleted.");
             }
@@ -613,7 +618,14 @@ impl AgentControl {
             if let Some(item) = retiring
                 && let Some(stop) = self.stop_revoked_worker(&item)
             {
+                // The retired worker's stop can take a while: other bots' Homes do not wait behind it.
+                drop(assignment.take());
                 stop.wait().await;
+                let guard = self.bot_moves.write().await;
+                if !self.item_assigner(caller, bot) {
+                    return fail("The assigning bot chat changed.");
+                }
+                assignment = Some(guard);
             }
             let reserved = {
                 let mut store = self.items();
@@ -780,13 +792,10 @@ impl AgentControl {
         } else {
             None
         };
-        // A paired spawn waits on the network. Recheck the assigning chat under the bot lock after it returns.
-        let assignment = if paired_item {
-            drop(assignment);
-            None
-        } else {
-            assignment
-        };
+        // A spawn waits on a window, a worktree or the network, for minutes at worst: it runs without the bot lock,
+        // so every other bot's Home (`open_home_chat`) and paired `homeChat` keeps answering. The assigning chat is
+        // checked again under the lock once it returns.
+        drop(assignment);
         let spawned = self
             .host
             .spawn(
@@ -869,63 +878,79 @@ impl AgentControl {
                 "The worker host did not confirm the reserved open; no first message was sent.",
             );
         }
-        let assignment = if paired_item {
-            let guard = self.bot_moves.write().await;
-            if !owner
-                .as_deref()
-                .is_some_and(|bot| self.item_assigner(caller, bot))
-            {
-                return fail("The assigning bot chat changed during the paired open.");
-            }
-            Some(guard)
-        } else {
-            assignment
-        };
         let worktree = spawned.worktree.clone();
+        // The spawn ran without the bot lock: the bot may have been moved or deleted, or its chat closed, meanwhile.
+        // An item's open keeps its own answer; any other worker no longer owned goes the way a failed set-up does.
         let bot_spawn = match owner.as_deref() {
-            Some(id) => Some((
-                id,
-                self.record_bot_spawn(
-                    id,
-                    caller,
-                    &tab_id,
-                    target
-                        .as_ref()
-                        .and_then(Option::as_ref)
-                        .map(|host| host.id.as_str()),
-                    worktree
-                        .as_ref()
-                        .map(|tree| tree.path.as_str())
-                        .or(args.folder.as_deref())
-                        .unwrap_or(&caller.cwd),
-                )?,
-            )),
-            None => None,
+            Some(id) => {
+                let assignment = self.bot_moves.write().await;
+                let owned = if opening_item.is_some() {
+                    if !self.item_assigner(caller, id) {
+                        return fail(if paired_item {
+                            "The assigning bot chat changed during the paired open."
+                        } else {
+                            "The assigning bot chat changed during the open."
+                        });
+                    }
+                    true
+                } else {
+                    self.bot_caller_holds(caller, id)
+                };
+                let recorded = if owned {
+                    Some((
+                        id,
+                        self.record_bot_spawn(
+                            id,
+                            caller,
+                            &tab_id,
+                            target
+                                .as_ref()
+                                .and_then(Option::as_ref)
+                                .map(|host| host.id.as_str()),
+                            worktree
+                                .as_ref()
+                                .map(|tree| tree.path.as_str())
+                                .or(args.folder.as_deref())
+                                .unwrap_or(&caller.cwd),
+                        )?,
+                    ))
+                } else {
+                    None
+                };
+                drop(assignment);
+                recorded.map(Some).ok_or(())
+            }
+            None => Ok(None),
         };
-        drop(assignment);
-        // A session joined where it is open stays whoever's it was: never "opened by you".
-        if joined.is_none() {
-            self.opened_add(&caller.tab_id, &tab_id);
-        }
-        if let Some(key) = crate::agentctl::service::call_key()
-            && let Some(mut journal) = self.calls()
-            && let Err(error) = journal.note(&key, &tab_id)
-        {
-            eprintln!("[call-journal] opened tab not noted: {error}");
-        }
-        let set_up = self
-            .set_up(
-                caller,
-                args,
-                &tab_id,
-                &spawned.worktree,
-                spawned.prepared.as_deref(),
-                session_path.is_some(),
-                joined.as_deref(),
-                tag,
-                bot_spawn,
-            )
-            .await;
+        let set_up = match bot_spawn {
+            Ok(bot_spawn) => {
+                // A session joined where it is open stays whoever's it was: never "opened by you".
+                if joined.is_none() {
+                    self.opened_add(&caller.tab_id, &tab_id);
+                }
+                if let Some(key) = crate::agentctl::service::call_key()
+                    && let Some(mut journal) = self.calls()
+                    && let Err(error) = journal.note(&key, &tab_id)
+                {
+                    eprintln!("[call-journal] opened tab not noted: {error}");
+                }
+                self.set_up(
+                    caller,
+                    args,
+                    &tab_id,
+                    &spawned.worktree,
+                    spawned.prepared.as_deref(),
+                    session_path.is_some(),
+                    joined.as_deref(),
+                    tag,
+                    bot_spawn,
+                )
+                .await
+            }
+            Err(()) => Err(Fail::Tool(
+                "The bot chat that asked to open this worker changed or was deleted while it opened.".into(),
+            )),
+        };
         let error = match set_up {
             Ok(result) => return Ok(result),
             Err(error) => error,
@@ -1672,6 +1697,145 @@ fn orchestration_role(model: &str) -> Option<&'static str> {
     ]
     .into_iter()
     .find(|role| role.eq_ignore_ascii_case(model))
+}
+
+/// What kind of work a brief asks for, as a soft hint for the role pool's model pick (`WorkerRoute.nature`, main's
+/// `worker-distribution.ts`): `complex` for core, architecture, Rust, refactors, concurrency and root causes, `light`
+/// for UI, copy, docs and lookups; none when neither side has more cues. English cues match whole words (a stem of five
+/// letters or more also its longer forms), Korean ones anywhere.
+fn task_nature(message: &str) -> Option<&'static str> {
+    const COMPLEX_EN: &[&str] = &[
+        "rust",
+        "refactor",
+        "architecture",
+        "architectural",
+        "core",
+        "concurrency",
+        "race",
+        "deadlock",
+        "migration",
+        "migrate",
+        "algorithm",
+        "performance",
+        "native",
+        "crate",
+        "protocol",
+        "security",
+        "invariant",
+        "redesign",
+        "rewrite",
+    ];
+    const COMPLEX_KO: &[&str] = &[
+        "리팩토링",
+        "리팩터",
+        "아키텍처",
+        "코어",
+        "동시성",
+        "교착",
+        "마이그레이션",
+        "알고리즘",
+        "성능",
+        "프로토콜",
+        "보안",
+        "근본",
+        "재설계",
+        "설계",
+    ];
+    const LIGHT_EN: &[&str] = &[
+        "ui",
+        "css",
+        "style",
+        "styling",
+        "copy",
+        "wording",
+        "typo",
+        "docs",
+        "readme",
+        "translate",
+        "translation",
+        "lookup",
+        "look",
+        "find",
+        "search",
+        "rename",
+        "label",
+        "icon",
+        "color",
+        "colour",
+        "button",
+        "tooltip",
+        "summary",
+        "summarize",
+        "list",
+    ];
+    const LIGHT_KO: &[&str] = &[
+        "문구",
+        "오타",
+        "문서",
+        "번역",
+        "조회",
+        "검색",
+        "레이블",
+        "라벨",
+        "아이콘",
+        "색상",
+        "버튼",
+        "스타일",
+        "툴팁",
+        "요약",
+        "화면",
+    ];
+    let lower = message.to_lowercase();
+    let words: Vec<&str> = lower
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .collect();
+    let english = |terms: &[&str]| {
+        terms
+            .iter()
+            .filter(|term| {
+                words
+                    .iter()
+                    .any(|word| word == *term || (term.len() >= 5 && word.starts_with(*term)))
+            })
+            .count()
+    };
+    let korean = |terms: &[&str]| terms.iter().filter(|term| lower.contains(*term)).count();
+    let complex = english(COMPLEX_EN) + korean(COMPLEX_KO);
+    let light = english(LIGHT_EN) + korean(LIGHT_KO);
+    match complex.cmp(&light) {
+        std::cmp::Ordering::Greater => Some("complex"),
+        std::cmp::Ordering::Less => Some("light"),
+        std::cmp::Ordering::Equal => None,
+    }
+}
+
+#[cfg(test)]
+mod task_nature_tests {
+    use super::task_nature;
+
+    #[test]
+    fn a_brief_reads_as_complex_light_or_neither() {
+        assert_eq!(
+            task_nature("Refactor the Rust core's concurrency in sessions/open.rs"),
+            Some("complex")
+        );
+        assert_eq!(
+            task_nature("코어 아키텍처를 리팩토링해주세요"),
+            Some("complex")
+        );
+        assert_eq!(
+            task_nature("Fix the typo in the button label CSS"),
+            Some("light")
+        );
+        assert_eq!(
+            task_nature("설정 화면 버튼 문구를 바꿔주세요"),
+            Some("light")
+        );
+        assert_eq!(task_nature("Hello there"), None);
+        // Whole words only: "build" holds no "ui", "guide" none either.
+        assert_eq!(task_nature("build the guide"), None);
+    }
 }
 
 /// Whether Settings › Orchestration gives the worker role a model pool (its model or an alternate); an empty one

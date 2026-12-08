@@ -42,6 +42,7 @@ import {
 } from "../shared/orchestration";
 import type { UsageEntry, UsageOverview, UsageWindowInfo } from "../shared/usage-overview";
 import type { ResolvedAccountSelection } from "./tab-account-selection";
+import { type CandidateFacts, candidateScore, modelTier, routeNature } from "./worker-distribution";
 
 export type UsageRotationDecision =
 	| { action: "stay" }
@@ -105,6 +106,13 @@ export function classifyFallbackTrigger(code?: string, message?: string): Fallba
 	return undefined;
 }
 
+/** How long a worker pick counts as load before its tab is running (a tab that never started stops counting). */
+const PENDING_WORKER_MS = 2 * 60 * 1000;
+/** How long one open's route keeps its pick (the core's pre-flight, then the launch). */
+const ROUTE_PICK_MS = 2 * 60 * 1000;
+/** Scores closer than this are a tie, which the slot's turn breaks. */
+const SCORE_EPSILON = 1e-6;
+
 const TRANSIENT_ERROR_PATTERN =
 	/rate[_ -]?limit|\b429\b|too many requests|\b50[0234]\b|service unavailable|temporarily unavailable|bad gateway|gateway timeout|timed?\s*out|econnreset|econnrefused|etimedout|enotfound|connection reset|connection refused|network is unreachable|keychain/;
 
@@ -156,6 +164,15 @@ export class AccountsCoreBridge {
 	#evenLastUsed = new Map<string, number>();
 	#evenCounter = 0;
 	#offs: Array<() => void> = [];
+	/** Workers running here now (`setActiveWorkerSource`): the load `workerSelection` spreads over a role pool. */
+	#activeWorkers?: () => Iterable<{ accountId?: string }>;
+	/**
+	 * Picks not yet running: per account group, the live count when the batch began and when each pick was made, so a
+	 * burst of opens spreads before their tabs exist and is not counted twice once they do.
+	 */
+	#pendingWorkers = new Map<string, { baseline: number; at: number[] }>();
+	/** A route's pick, so the core's pre-flight and the launch of one open land on the same model. */
+	#routePicks = new Map<string, { at: number; key: string }>();
 
 	constructor(userDataDir: string, options?: { momoRolesFile?: string }) {
 		this.#userDataDir = userDataDir;
@@ -227,6 +244,11 @@ export class AccountsCoreBridge {
 
 	setOnRotationStrategyChanged(fn: (mode: AccountRotationMode) => void): void {
 		this.#onRotationStrategyChanged = fn;
+	}
+
+	/** The live worker tabs of this computer (account each runs on), read on each worker pick. */
+	setActiveWorkerSource(fn: () => Iterable<{ accountId?: string }>): void {
+		this.#activeWorkers = fn;
 	}
 
 	setRotationMode(mode: AccountRotationMode): void {
@@ -915,6 +937,72 @@ export class AccountsCoreBridge {
 		return { band: isHot ? 1 : 0, score, headroom: Math.max(0, 1 - maxUsed) };
 	}
 
+	/** The usable accounts that answer for the same provider and endpoint as `account` (its rotation group). */
+	#siblingsOf(account: RegisteredAccount): RegisteredAccount[] {
+		return this.#accounts.filter(
+			other =>
+				this.#isUsable(other.id) &&
+				ipcBackendsEqual(other.backend, account.backend) &&
+				(other.customBaseUrl ?? null) === (account.customBaseUrl ?? null),
+		);
+	}
+
+	#groupKey(account: RegisteredAccount): string {
+		return `${backendKey(account.backend)}|${account.customBaseUrl ?? ""}`;
+	}
+
+	/** Workers on each account group: the live ones, or the batch's baseline plus its picks while those have not started. */
+	#groupLoads(now: number): Map<string, number> {
+		const live = new Map<string, number>();
+		for (const worker of this.#activeWorkers?.() ?? []) {
+			const account = worker.accountId ? this.getAccount(worker.accountId) : undefined;
+			if (!account) continue;
+			const key = this.#groupKey(account);
+			live.set(key, (live.get(key) ?? 0) + 1);
+		}
+		const loads = new Map(live);
+		for (const [key, pending] of this.#pendingWorkers) {
+			pending.at = pending.at.filter(at => now - at < PENDING_WORKER_MS);
+			const running = live.get(key) ?? 0;
+			if (!pending.at.length || running >= pending.baseline + pending.at.length) {
+				this.#pendingWorkers.delete(key);
+				continue;
+			}
+			loads.set(key, pending.baseline + pending.at.length);
+		}
+		return loads;
+	}
+
+	#notePendingWorker(key: string, loads: Map<string, number>, now: number): void {
+		const pending = this.#pendingWorkers.get(key);
+		if (pending) pending.at.push(now);
+		else this.#pendingWorkers.set(key, { baseline: loads.get(key) ?? 0, at: [now] });
+	}
+
+	/** What `workerSelection` weighs for one pool model: its group's best headroom, heat, load and free accounts. */
+	#candidateFacts(candidate: ResolvedAccountSelection, loads: Map<string, number>, now: number): CandidateFacts {
+		const account = this.getAccount(candidate.accountId);
+		const group = account ? this.#siblingsOf(account) : [];
+		const available = group.filter(
+			other => !this.#isExhausted(other.id, candidate.modelId, candidate.subProvider, now),
+		);
+		let headroom: number | undefined;
+		let hot = true;
+		for (const other of available) {
+			const rank = this.#quotaRank(other.id, candidate.modelId, candidate.subProvider, now);
+			if (rank.band === 2) continue;
+			headroom = Math.max(headroom ?? 0, rank.headroom);
+			if (rank.band === 0) hot = false;
+		}
+		return {
+			headroom,
+			hot: headroom !== undefined && hot,
+			load: account ? (loads.get(this.#groupKey(account)) ?? 0) : 0,
+			capacity: Math.max(1, available.length),
+			tier: modelTier(candidate.modelId, candidate.effort),
+		};
+	}
+
 	/**
 	 * Spreads new session and worker assignments across healthy sibling accounts of the same
 	 * backend and endpoint according to the active rotation mode (`quota` or `drain`), automatically
@@ -923,12 +1011,7 @@ export class AccountsCoreBridge {
 	#rotateSiblingSelection(base: ResolvedAccountSelection, recordAssignment: boolean): ResolvedAccountSelection {
 		const origAccount = this.getAccount(base.accountId);
 		if (!origAccount) return base;
-		const siblings = this.#accounts.filter(
-			account =>
-				this.#isUsable(account.id) &&
-				ipcBackendsEqual(account.backend, base.backend) &&
-				(account.customBaseUrl ?? null) === (origAccount.customBaseUrl ?? null),
-		);
+		const siblings = this.#siblingsOf(origAccount);
 		if (siblings.length <= 1) return base;
 		const now = Date.now();
 		const available = siblings.filter(account => !this.#isExhausted(account.id, base.modelId, base.subProvider, now));
@@ -1101,7 +1184,7 @@ export class AccountsCoreBridge {
 	 * Roles without an explicit model inherit the composer's saved coordinator.
 	 */
 	resolveRoleSelection(role: OrchestrationRoleKey): ResolvedAccountSelection | undefined {
-		return this.workerSelection({ role, slot: 0 });
+		return this.#workerSelection({ role, slot: 0 }, false);
 	}
 
 	#resolveRefs(refs: AccountModelRef[]): ResolvedAccountSelection[] {
@@ -1118,34 +1201,63 @@ export class AccountsCoreBridge {
 		);
 	}
 
-	workerSelection({ role, slot, parent }: WorkerRoute): ResolvedAccountSelection | undefined {
+	/**
+	 * The account and model a fresh worker of `route` runs on. A role pool is scored model by model
+	 * (`worker-distribution.ts`): normalized quota headroom of the model's accounts, minus the workers already running or
+	 * just assigned there, with the task's nature as a soft preference; exhausted and cooled-down models are out, and
+	 * a tie goes round robin by slot. The chosen model's sibling accounts then rotate by the rotation mode. The core's
+	 * pre-flight and the launch of one open ask with the same route and get the same model.
+	 */
+	workerSelection(route: WorkerRoute): ResolvedAccountSelection | undefined {
+		return this.#workerSelection(route, true);
+	}
+
+	#workerSelection(
+		{ role, slot, parent, nature }: WorkerRoute,
+		record: boolean,
+	): ResolvedAccountSelection | undefined {
 		const pool = role ? this.#rolePool(role) : [];
 		if (pool.length) {
 			const now = Date.now();
-			const healthy = pool.filter(c => !this.#isExhausted(c.accountId, c.modelId, c.subProvider, now));
+			// A model is out once every account of its group is spent or cooling down for it; one spent account of
+			// several only hands the worker to a sibling (the rotation below).
+			const healthy = pool.filter(c => {
+				const account = this.getAccount(c.accountId);
+				const group = account ? this.#siblingsOf(account) : [];
+				return [c.accountId, ...group.map(other => other.id)].some(
+					id => !this.#isExhausted(id, c.modelId, c.subProvider, now),
+				);
+			});
 			if (healthy.length === 1) {
-				return this.#rotateSiblingSelection(healthy[0], true);
+				return this.#rotateSiblingSelection(healthy[0], record);
 			}
 			if (healthy.length > 1) {
-				if (this.#rotationMode === "quota") {
-					const anyMeasured = healthy.some(
-						c => this.#quotaRank(c.accountId, c.modelId, c.subProvider, now).band < 2,
-					);
-					if (anyMeasured) {
-						const ranked = [...healthy].sort((a, b) => {
-							const ra = this.#quotaRank(a.accountId, a.modelId, a.subProvider, now);
-							const rb = this.#quotaRank(b.accountId, b.modelId, b.subProvider, now);
-							if (ra.band !== rb.band) return ra.band - rb.band;
-							if (rb.score !== ra.score) return rb.score - ra.score;
-							return rb.headroom - ra.headroom;
-						});
-						return ranked[0];
-					}
+				const keyOf = (c: ResolvedAccountSelection) =>
+					`${c.accountId}\u0000${c.modelId}\u0000${c.subProvider ?? ""}`;
+				const routeKey = `${role}:${slot}`;
+				for (const [key, pick] of this.#routePicks)
+					if (now - pick.at >= ROUTE_PICK_MS) this.#routePicks.delete(key);
+				const remembered = this.#routePicks.get(routeKey);
+				const again = remembered && healthy.find(c => keyOf(c) === remembered.key);
+				if (again) return this.#rotateSiblingSelection(again, false);
+				const loads = this.#groupLoads(now);
+				const wanted = routeNature(role, nature);
+				const scored = healthy.map((candidate, index) => ({
+					candidate,
+					score: candidateScore(this.#candidateFacts(candidate, loads, now), wanted),
+					turn: (index - (slot % healthy.length) + healthy.length) % healthy.length,
+				}));
+				scored.sort((a, b) => (Math.abs(b.score - a.score) > SCORE_EPSILON ? b.score - a.score : a.turn - b.turn));
+				const chosen = scored[0].candidate;
+				if (record) {
+					this.#routePicks.set(routeKey, { at: now, key: keyOf(chosen) });
+					const account = this.getAccount(chosen.accountId);
+					if (account) this.#notePendingWorker(this.#groupKey(account), loads, now);
 				}
-				return healthy[slot % healthy.length];
+				return this.#rotateSiblingSelection(chosen, record);
 			}
 			// All explicit pool entries are exhausted: try a healthy sibling of the slotted entry's backend.
-			return this.#rotateSiblingSelection(pool[slot % pool.length], true);
+			return this.#rotateSiblingSelection(pool[slot % pool.length], record);
 		}
 		if (parent) {
 			const backendAccounts = this.#accounts.filter(a => a.enabled && ipcBackendsEqual(a.backend, parent.backend));

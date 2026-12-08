@@ -232,6 +232,14 @@ export function openBotHome(
 export const isOwnedLocalBotTab = (tab: Pick<SessionTab, "status" | "shared"> | undefined): boolean =>
 	tab !== undefined && tab.status !== "asleep" && !tab.shared;
 
+/** The bot's home chat as last known here (`bot` itself, else the listed bot of that id on that device). */
+function knownBotHome(bot: Pick<Bot, "id" | "device"> & Partial<Pick<Bot, "home">>): string | null {
+	if (bot.home) return bot.home;
+	return (
+		useBotsStore.getState().state.bots.find(entry => entry.id === bot.id && entry.device === bot.device)?.home ?? null
+	);
+}
+
 /** Resolves a path alias (case/separator/`/private` symlink) back to the exact registered path on `bot`. */
 function registeredBotSession(
 	bot: Pick<Bot, "id" | "device"> & Partial<Pick<Bot, "chatHome" | "home" | "sessions">>,
@@ -273,7 +281,10 @@ export async function openBotChat(
 	const tabs = useTabsStore.getState();
 	const localBot = !bot.device && !webRuntime();
 	const pathOptions = sessionPathOptionsForDevice(bot.device);
-	const held = session ? findSessionTab(tabs.tabs, session, bot.device, pathOptions) : undefined;
+	// The home chat already open in a tab is focused at once: no round trip to its host's `homeChat` first.
+	const home = session === null && !rotate ? knownBotHome(bot) : null;
+	const wanted = session ?? home;
+	const held = wanted ? findSessionTab(tabs.tabs, wanted, bot.device, pathOptions) : undefined;
 	let tabId: string | null = held && (!localBot || isOwnedLocalBotTab(held)) ? held.id : null;
 	if (tabId) {
 		await focusSessionTab(tabId);

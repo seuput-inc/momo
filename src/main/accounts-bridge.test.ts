@@ -2427,4 +2427,263 @@ describe("AccountsCoreBridge new-session & worker rotation (quota / drain / Anti
 		// Claude worker uses Claude/GPT pool (10% used on ag_1) -> stays on ag_1!
 		expect(agBridge.workerSelection({ role: "worker", slot: 0 })?.accountId).toBe("ag_1");
 	});
+	it("round-robins distinct role-pool models by slot in quota mode while quota-rotating each model's sibling accounts", () => {
+		const bridge = new AccountsCoreBridge(makeTempDir());
+		const opus = { modelId: "claude-opus-5-5" };
+		const gemini = { modelId: "gemini-4-neon" };
+		const cl1 = sampleAccount("cl_1", claudeBackend, opus);
+		const cl2 = sampleAccount("cl_2", claudeBackend, opus);
+		const ag1 = sampleAccount("ag_1", agyBackend, gemini);
+		const ag2 = sampleAccount("ag_2", agyBackend, gemini);
+		bridge.applySnapshotForTest(
+			{ accounts: [cl1, cl2, ag1, ag2], revision: 1 },
+			{
+				revision: 1,
+				config: {
+					...emptyOrchestrationConfig(),
+					rotationStrategy: "quota",
+					defaultCoordinator: { accountId: cl1.id, ...opus },
+					worker: { accountId: cl1.id, ...opus },
+					roleAlternates: { worker: [{ accountId: ag1.id, ...gemini }] },
+				},
+			},
+		);
+		const now = Date.now();
+		const mkEntry = (id: string, backend: typeof claudeBackend | typeof agyBackend, used: number) => ({
+			key: id,
+			accountId: id,
+			accountLabel: id,
+			backend,
+			provider: backend.provider,
+			state: { state: "ok" as const },
+			fetchedAtMs: now,
+			windows: [
+				{
+					id: "7d",
+					kind: "weekly" as const,
+					label: "",
+					used,
+					resetsAtMs: now + 5 * DAY,
+					durationMs: 7 * DAY,
+					status: "ok" as const,
+				},
+			],
+		});
+		// Gemini has more headroom than Opus on every account, which used to make quota mode pick Gemini forever.
+		bridge.applyUsageSnapshotForTest({
+			accountCount: 4,
+			generatedAtMs: now,
+			sort: { key: "usage", order: "desc" },
+			entries: [
+				mkEntry("cl_1", claudeBackend, 0.8),
+				mkEntry("cl_2", claudeBackend, 0.5),
+				mkEntry("ag_1", agyBackend, 0.3),
+				mkEntry("ag_2", agyBackend, 0.05),
+			],
+		});
+		const picks = [0, 1, 2, 3].map(slot => bridge.workerSelection({ role: "worker", slot }));
+		expect(picks.map(pick => pick?.modelId)).toEqual([opus.modelId, gemini.modelId, opus.modelId, gemini.modelId]);
+		// Within each model, quota rotation moves to the sibling account with the most headroom.
+		expect(picks.map(pick => pick?.accountId)).toEqual(["cl_2", "ag_2", "cl_2", "ag_2"]);
+	});
+});
+
+describe("AccountsCoreBridge worker pool distribution (headroom, running load, task nature)", () => {
+	const HOUR = 60 * 60 * 1000;
+	const DAY = 24 * HOUR;
+	const claudeBackend = { kind: "provider_cli" as const, provider: "claude_code" as const };
+	const agyBackend = { kind: "provider_cli" as const, provider: "antigravity" as const };
+	type Window = { kind: "five_hour" | "weekly"; used: number; resetsInMs: number };
+	const entry = (account: RegisteredAccount, windows: Window[], now: number) => ({
+		key: account.id,
+		accountId: account.id,
+		accountLabel: account.id,
+		backend: account.backend,
+		provider: account.backend.kind === "provider_cli" ? account.backend.provider : "omp",
+		state: { state: "ok" as const },
+		fetchedAtMs: now,
+		windows: windows.map(w => ({
+			id: `${w.kind}`,
+			kind: w.kind,
+			label: "",
+			used: w.used,
+			resetsAtMs: now + w.resetsInMs,
+			durationMs: w.kind === "five_hour" ? 5 * HOUR : 7 * DAY,
+			status: w.used >= 1 ? ("exhausted" as const) : ("ok" as const),
+		})),
+	});
+	const setup = (
+		accounts: RegisteredAccount[],
+		pool: Array<{ accountId: string; modelId: string }>,
+		usage: Array<[RegisteredAccount, Window[]]>,
+		rotationStrategy: "quota" | "drain" = "quota",
+	) => {
+		const bridge = new AccountsCoreBridge(makeTempDir());
+		bridge.applySnapshotForTest(
+			{ accounts, revision: 1 },
+			{
+				revision: 1,
+				config: { ...withRoleModels(emptyOrchestrationConfig(), "worker", pool), rotationStrategy },
+			},
+		);
+		const now = Date.now();
+		const apply = (rows: Array<[RegisteredAccount, Window[]]>) =>
+			bridge.applyUsageSnapshotForTest({
+				accountCount: rows.length,
+				generatedAtMs: now,
+				sort: { key: "usage", order: "desc" },
+				entries: rows.map(([account, windows]) => entry(account, windows, now)),
+			});
+		apply(usage);
+		return { bridge, apply };
+	};
+	const claude = sampleAccount("claude", claudeBackend, { modelId: "claude-opus-5-5" });
+	const agy = sampleAccount("agy", agyBackend, { modelId: "gemini-4-neon" });
+	const pool = [
+		{ accountId: claude.id, modelId: "claude-opus-5-5" },
+		{ accountId: agy.id, modelId: "gemini-4-neon" },
+	];
+	// Both roomy: Claude's week resets in 6 days, Antigravity's 5h window in 1 hour. Measured by the time to reset
+	// (the old drain score), Antigravity outranked Claude for every worker.
+	const roomy: Array<[RegisteredAccount, Window[]]> = [
+		[
+			claude,
+			[
+				{ kind: "five_hour", used: 0.2, resetsInMs: 4 * HOUR },
+				{ kind: "weekly", used: 0.2, resetsInMs: 6 * DAY },
+			],
+		],
+		[agy, [{ kind: "five_hour", used: 0.2, resetsInMs: HOUR }]],
+	];
+
+	it("(a) spreads a burst over two roomy providers with different reset periods, and away from running load", () => {
+		const { bridge } = setup([claude, agy], pool, roomy);
+		const picks = [0, 1, 2, 3].map(slot => bridge.workerSelection({ role: "worker", slot })?.accountId);
+		expect(picks.filter(id => id === claude.id)).toHaveLength(2);
+		expect(picks.filter(id => id === agy.id)).toHaveLength(2);
+		// The core's pre-flight and the launch of one open ask with the same route: the same model both times.
+		expect(bridge.workerSelection({ role: "worker", slot: 1 })?.accountId).toBe(picks[1]);
+
+		// Both roomy, Claude's turn at slot 0, but Claude already runs two workers: the next one goes to Antigravity.
+		const busy = setup([claude, agy], pool, roomy).bridge;
+		busy.setActiveWorkerSource(() => [{ accountId: claude.id }, { accountId: claude.id }]);
+		expect(busy.workerSelection({ role: "worker", slot: 0 })?.accountId).toBe(agy.id);
+		// Once Claude's finish (and the pick above is running), Claude is first again.
+		busy.setActiveWorkerSource(() => [{ accountId: agy.id }]);
+		expect(busy.workerSelection({ role: "worker", slot: 1 })?.accountId).toBe(claude.id);
+		// Roomier than "roomy" earns nothing more: 90% left does not outrank 60% left with the turn on the latter.
+		const capped = setup([claude, agy], pool, [
+			[claude, [{ kind: "weekly", used: 0.4, resetsInMs: 6 * DAY }]],
+			[agy, [{ kind: "five_hour", used: 0.1, resetsInMs: HOUR }]],
+		]).bridge;
+		expect(capped.workerSelection({ role: "worker", slot: 0 })?.accountId).toBe(claude.id);
+		// Under "roomy" the difference counts: Claude at 20% left yields to Antigravity even on its turn.
+		const short = setup([claude, agy], pool, [
+			[claude, [{ kind: "weekly", used: 0.8, resetsInMs: 6 * DAY }]],
+			[agy, [{ kind: "five_hour", used: 0.1, resetsInMs: HOUR }]],
+		]).bridge;
+		expect(short.workerSelection({ role: "worker", slot: 0 })?.accountId).toBe(agy.id);
+	});
+
+	it("(b) moves to the other roomy model when one runs low or is exhausted", () => {
+		const { bridge, apply } = setup([claude, agy], pool, [
+			[
+				claude,
+				[
+					{ kind: "five_hour", used: 0.9, resetsInMs: 2 * HOUR },
+					{ kind: "weekly", used: 0.3, resetsInMs: 6 * DAY },
+				],
+			],
+			[agy, [{ kind: "five_hour", used: 0.3, resetsInMs: 3 * HOUR }]],
+		]);
+		// Claude's 5h window is hot (90%): every worker of the burst goes to Antigravity, even as its load grows.
+		expect([0, 1, 2].map(slot => bridge.workerSelection({ role: "worker", slot })?.accountId)).toEqual([
+			agy.id,
+			agy.id,
+			agy.id,
+		]);
+		// Claude exhausted: it is out whatever the load elsewhere.
+		bridge.setActiveWorkerSource(() => Array.from({ length: 6 }, () => ({ accountId: agy.id })));
+		apply([
+			[claude, [{ kind: "five_hour", used: 1, resetsInMs: 2 * HOUR }]],
+			[agy, [{ kind: "five_hour", used: 0.3, resetsInMs: 3 * HOUR }]],
+		]);
+		expect(bridge.workerSelection({ role: "worker", slot: 3 })?.accountId).toBe(agy.id);
+		// Antigravity runs low and Claude recovers: the next worker switches to Claude.
+		bridge.setActiveWorkerSource(() => []);
+		apply([
+			[claude, [{ kind: "weekly", used: 0.4, resetsInMs: 5 * DAY }]],
+			[agy, [{ kind: "five_hour", used: 0.95, resetsInMs: 3 * HOUR }]],
+		]);
+		expect(bridge.workerSelection({ role: "worker", slot: 4 })?.accountId).toBe(claude.id);
+	});
+
+	it("(c) leans toward the model that suits the task while it has room, and falls back when it is short", () => {
+		const flash = sampleAccount("flash", agyBackend, { modelId: "gemini-3-flash" });
+		const naturePool = [
+			{ accountId: claude.id, modelId: "claude-opus-5-5" },
+			{ accountId: flash.id, modelId: "gemini-3-flash" },
+		];
+		const even: Array<[RegisteredAccount, Window[]]> = [
+			[claude, [{ kind: "weekly", used: 0.2, resetsInMs: 6 * DAY }]],
+			[flash, [{ kind: "five_hour", used: 0.2, resetsInMs: HOUR }]],
+		];
+		// Equal room: the slot's turn would pick the second model; a complex task goes to Opus, a light one to Flash.
+		expect(
+			setup([claude, flash], naturePool, even).bridge.workerSelection({ role: "worker", slot: 1, nature: "complex" })
+				?.accountId,
+		).toBe(claude.id);
+		expect(
+			setup([claude, flash], naturePool, even).bridge.workerSelection({ role: "worker", slot: 0, nature: "light" })
+				?.accountId,
+		).toBe(flash.id);
+		// Without a nature the Fast helper role leans light.
+		const helper = setup([claude, flash], [], even).bridge;
+		helper.applySnapshotForTest(
+			{ accounts: [claude, flash], revision: 2 },
+			{ revision: 2, config: withRoleModels(emptyOrchestrationConfig(), "fastHelper", naturePool) },
+		);
+		expect(helper.workerSelection({ role: "fastHelper", slot: 0 })?.accountId).toBe(flash.id);
+		// The preference never beats real headroom: Opus is hot, the complex task goes to Flash.
+		const hot = setup([claude, flash], naturePool, [
+			[claude, [{ kind: "five_hour", used: 0.9, resetsInMs: 2 * HOUR }]],
+			[flash, [{ kind: "five_hour", used: 0.3, resetsInMs: HOUR }]],
+		]).bridge;
+		expect(hot.workerSelection({ role: "worker", slot: 0, nature: "complex" })?.accountId).toBe(flash.id);
+		// Nor running load: Opus roomy but busy with three workers, the complex task goes to Flash.
+		const busy = setup([claude, flash], naturePool, even).bridge;
+		busy.setActiveWorkerSource(() => Array.from({ length: 3 }, () => ({ accountId: claude.id })));
+		expect(busy.workerSelection({ role: "worker", slot: 0, nature: "complex" })?.accountId).toBe(flash.id);
+	});
+
+	it("(d) rotates the chosen model's sibling accounts by quota or drain", () => {
+		const low = sampleAccount("claude_low", claudeBackend, { modelId: "claude-opus-5-5" });
+		const high = sampleAccount("claude_high", claudeBackend, { modelId: "claude-opus-5-5" });
+		const siblingPool = [
+			{ accountId: low.id, modelId: "claude-opus-5-5" },
+			{ accountId: agy.id, modelId: "gemini-4-neon" },
+		];
+		const usage: Array<[RegisteredAccount, Window[]]> = [
+			[low, [{ kind: "weekly", used: 0.7, resetsInMs: 5 * DAY }]],
+			[high, [{ kind: "weekly", used: 0.1, resetsInMs: 5 * DAY }]],
+			[agy, [{ kind: "five_hour", used: 0.7, resetsInMs: 3 * HOUR }]],
+		];
+		// Claude's best account has 90% left (Antigravity 30%), so Claude is chosen; quota rotation hands it the roomier sibling.
+		const quota = setup([low, high, agy], siblingPool, usage, "quota").bridge;
+		expect(quota.workerSelection({ role: "worker", slot: 0 })).toMatchObject({
+			accountId: high.id,
+			modelId: "claude-opus-5-5",
+		});
+		// Drain keeps the configured account while it has quota left.
+		const drain = setup([low, high, agy], siblingPool, usage, "drain").bridge;
+		expect(drain.workerSelection({ role: "worker", slot: 0 })?.accountId).toBe(low.id);
+		// Drain moves to the sibling once the configured account is spent.
+		const spent = setup(
+			[low, high, agy],
+			siblingPool,
+			[[low, [{ kind: "weekly", used: 1, resetsInMs: 5 * DAY }]], ...usage.slice(1)],
+			"drain",
+		).bridge;
+		expect(spent.workerSelection({ role: "worker", slot: 0 })?.accountId).toBe(high.id);
+	});
 });
