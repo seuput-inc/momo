@@ -56,7 +56,7 @@ export type RefusalCode = (typeof REFUSAL_CODES)[number];
  * older) parses a reference strictly, so it gets those messages whole.
  *
  * `slimAutopilotReads` (only ever sent with `slimAutopilot`): the device also rebuilds a `get_autopilot` answer sent as
- * a numbered delta against an earlier answer of this connection (`createReadEncoder`), and asks again with
+ * a numbered delta against an earlier answer of this connection (`remote/host_tabs.rs` `encode_read`), and asks again with
  * `fresh` when it holds no such answer. A device without it (v0.58.0 and older) gets the whole status.
  *
  * `slimToolResults` (only ever sent with `slimEnds`): the device also rebuilds a tool result's `message_start` sent
@@ -64,7 +64,7 @@ export type RefusalCode = (typeof REFUSAL_CODES)[number];
  * and `details` in both. A device without it (v0.54.0 and older) gets every tool result twice.
  *
  * `slimListReads` (only ever sent with `slimAutopilotReads`): the device also rebuilds a `get_available_commands`
- * answer and a `get_transcript_page` read from the end (`encodedReadKey`) sent as numbered deltas the same way. A
+ * answer and a `get_transcript_page` read from the end (`encoded_read_key`) sent as numbered deltas the same way. A
  * device without it (v0.59.1 and older) gets them whole.
  *
  * `slimShiftedReads` (only ever sent with `slimListReads`): such a delta's list may also be compared at an offset
