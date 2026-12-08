@@ -342,7 +342,14 @@ function peer(deviceId: string): PeerInfo {
 }
 
 function connection(of: PeerInfo): HostConnection {
-	return { peer: of, emit: () => {}, close: () => {} } as unknown as HostConnection;
+	return {
+		peer: of,
+		emit: () => {},
+		tabEvent: () => {},
+		flushTab: () => {},
+		dropTab: () => {},
+		close: () => {},
+	};
 }
 
 function hostServices(pool: SidecarPool, create: LocalSidecarFactory): LocalHostServices {
