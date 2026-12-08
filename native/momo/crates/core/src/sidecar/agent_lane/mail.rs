@@ -68,6 +68,21 @@ impl AgentBackend {
     pub(in crate::sidecar) fn restore_mail(&mut self) -> Result<(), Fault> {
         let (store, journal) = self.mail_store()?;
         let saved = store.catalog_history(&journal).map_err(fault)?;
+        if self.session_tokens == 0 && !saved.usage_records.is_empty() {
+            for usage in &saved.usage_records {
+                self.record_usage(usage);
+            }
+            if let Some(msg_usage) = self.context_usage.last_message_usage_json(self.backend)
+                && let Some(last) = self
+                    .transcript
+                    .history
+                    .iter_mut()
+                    .rev()
+                    .find(|m| m["role"] == "assistant" && m.get("usage").is_none())
+            {
+                last["usage"] = msg_usage;
+            }
+        }
         self.mail_notes.clear();
         let mut reports: Vec<_> = saved.mail.values().collect();
         reports.sort_by_key(|m| m.timestamp);

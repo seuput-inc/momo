@@ -59,8 +59,9 @@ export function ContextUsagePopover({ variant = "ring" }: { variant?: "ring" | "
 	const sessionId = useSessionStore(state => state.sessionId);
 	const sidecarReady = useSessionStore(state => state.status) === "ready";
 	const model = useModelStore(state => state.model);
+	const nativeBackend = useModelStore(state => state.nativeBackend);
 	const modelSelector = model ? `${model.provider}/${model.id}` : null;
-	const points = useCompactionPoints(sidecarReady, modelSelector);
+	const points = useCompactionPoints(sidecarReady && !nativeBackend, modelSelector);
 	/** Stock's resolved auto-compaction trigger for this model, in tokens; absent while auto-compaction is off. */
 	const compactAt = modelSelector ? points?.bySelector.get(modelSelector)?.tokens : undefined;
 	const [open, setOpen] = useState(false);
