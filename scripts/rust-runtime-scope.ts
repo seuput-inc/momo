@@ -102,7 +102,8 @@ if (inventory) {
 			seen.add(path);
 		}
 	}
-	for (const path of expected) if (!seen.has(path)) issues.push(`unclassified: ${path}`);
+	for (const path of expected)
+		if (!seen.has(path)) issues.push(`unclassified: ${path} (give it a row in a ${dir}/*.tsv)`);
 	if (issues.length) throw new Error(issues.join("\n"));
 	if (remaining) console.log(["path\tstatus\treason", ...pending.sort()].join("\n"));
 	else console.log(`${seen.size} paths classified exactly once; ${pending.length} paths with host logic to move`);
