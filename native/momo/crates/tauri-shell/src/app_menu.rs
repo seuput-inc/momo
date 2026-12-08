@@ -7,8 +7,8 @@
 //! before the page sees the key, so a duplicate would fire while the person's remap of the same action stayed dead.
 //! The menu's own chords are `NATIVE_CHORDS` (src/shared/hotkeys.ts), which the keymap reads as reserved.
 
-use crate::host::Call;
 use crate::labels::{Lang, text};
+use crate::node_host::Call;
 use crate::{entry, log, quit_chain, runtime, tray};
 use serde_json::json;
 use shell_core::menu_model::{Hit, Item, Kind};

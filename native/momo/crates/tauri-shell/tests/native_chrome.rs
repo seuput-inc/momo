@@ -6,6 +6,10 @@ mod host;
 mod log;
 #[path = "../src/native_chrome.rs"]
 mod native_chrome;
+// The shell reaches Node's `Call` through `node_host`; here it is the host's own.
+mod node_host {
+    pub(crate) use crate::host::Call;
+}
 
 use std::io::{BufReader, Write};
 use std::sync::{LazyLock, Mutex, OnceLock, mpsc};
