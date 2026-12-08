@@ -146,6 +146,10 @@ impl Ctx {
                         descriptor.insert("openedByDevice".into(), Value::from(device.clone()));
                     }
                 }
+                // A relaunch brings it back off the strip as it was: an agent's tab is not the person's by restarting.
+                if entry.agent_opened {
+                    descriptor.insert("agentOpened".into(), Value::Bool(true));
+                }
                 // This launch's id joins the ones before it: an agent given any of them still reaches the session.
                 if entry
                     .session_file
