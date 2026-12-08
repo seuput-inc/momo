@@ -567,6 +567,38 @@ pub(crate) async fn item_worker_gone(tag: &str) -> bool {
     .is_ok_and(|rows| !rows.iter().any(|row| row.tag.as_deref() == Some(tag)))
 }
 
+/// A process that carries a session's tag: its id, executable's file name and arguments. The arguments can hold
+/// secrets: read them, never answer or log them.
+pub(crate) struct TaggedProcess {
+    pub pid: u32,
+    pub name: String,
+    pub args: Vec<String>,
+}
+
+/// The processes that carry `tag` now (its omp and everything it started); none when the scan fails.
+pub(crate) async fn tagged_processes(tag: &str) -> Vec<TaggedProcess> {
+    if check_tag(tag).is_err() {
+        return Vec::new();
+    }
+    let rows = scan(
+        SESSION_TAG_ENV,
+        2_000,
+        Scope::detached(),
+        HashSet::from([tag.to_owned()]),
+        false,
+    )
+    .await
+    .unwrap_or_default();
+    rows.into_iter()
+        .filter(|row| row.tag.as_deref() == Some(tag))
+        .map(|row| TaggedProcess {
+            pid: row.pid,
+            name: row.name,
+            args: row.args,
+        })
+        .collect()
+}
+
 /// A closed tab may leave a tool outside its provider's process group. Confirm its own tag, too.
 pub(crate) async fn finish_closed_worker(tag: &str) -> bool {
     if !stop_worker_groups(tag).await {

@@ -20,7 +20,9 @@ import { BaseSequencer, type TestSpecification } from "vitest/node";
 import { deal } from "./shard-deal";
 import costs from "./vitest-shard-costs.json";
 
-const MEASURED: Readonly<Record<string, number>> = process.platform === "win32" ? costs.win32 : costs.linux;
+const COSTS_BY_PLATFORM: Record<string, Readonly<Record<string, number>> | undefined> = costs;
+const MEASURED: Readonly<Record<string, number>> =
+	COSTS_BY_PLATFORM[process.platform] ?? (process.platform === "win32" ? costs.win32 : costs.linux);
 /** What a file under the costs file's floor (2 s) is taken to run: the mean of those files on the runner. */
 const UNMEASURED_SECONDS = 0.3;
 /** A worker's time for a file before its first test (its process, setup files, imports): the run's total over its files. */

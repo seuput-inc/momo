@@ -30,25 +30,32 @@ import { fileURLToPath } from "node:url";
 
 export const REQUIRED_CORE_CI_JOBS = Object.freeze([
 	"static",
-	"check (node 1/3)",
-	"check (node 2/3)",
-	"check (node 3/3)",
+	"check (node 1/4)",
+	"check (node 2/4)",
+	"check (node 3/4)",
+	"check (node 4/4)",
 	"check (renderer 1/2)",
 	"check (renderer 2/2)",
-	"win-platform (1/3)",
-	"win-platform (2/3)",
-	"win-platform (3/3)",
-	"native (linux)",
+	"win-platform (1/5)",
+	"win-platform (2/5)",
+	"win-platform (3/5)",
+	"win-platform (4/5)",
+	"win-platform (5/5)",
+	"native (linux clippy)",
+	"native (linux unit)",
+	"native (linux integration)",
 	"native (windows clippy)",
 	"native (windows unit)",
 	"native (windows integration)",
 ]);
 
 export const REQUIRED_MAC_CI_JOBS = Object.freeze([
-	"mac / native (macos arm64 clippy)",
+	"mac / native (macos arm64 clippy (tests))",
+	"mac / native (macos arm64 clippy (targets))",
 	"mac / native (macos arm64 unit)",
 	"mac / native (macos arm64 integration)",
-	"mac / mac-native",
+	"mac / mac-native (1/2)",
+	"mac / mac-native (2/2)",
 ]);
 
 export const REQUIRED_CI_JOBS = Object.freeze([...REQUIRED_CORE_CI_JOBS, ...REQUIRED_MAC_CI_JOBS]);

@@ -159,7 +159,7 @@ fn todo_progress(phases: &[super::types::TodoPhase]) -> Option<String> {
 }
 
 impl AgentControl {
-    async fn state_data(&self, tab: &ControlTab, command: Value) -> Option<Value> {
+    pub(super) async fn state_data(&self, tab: &ControlTab, command: Value) -> Option<Value> {
         let response = self
             .host
             .command(

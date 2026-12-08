@@ -1798,10 +1798,12 @@ describe("workflows", () => {
 		const sharedKey = String(steps[toolchainIdx]?.with?.["shared-key"] ?? "");
 		expect(sharedKey).toContain("native-check-clippy-debug0");
 		expect(sharedKey).toContain("native-check-test-debug0");
-		// Full fmt, clippy, and workspace test coverage remains intact.
+		// Full fmt, clippy (single + split macOS legs), and workspace test coverage remains intact.
 		const runs = steps.map(step => step.run ?? "");
 		expect(runs).toContain("cargo fmt --all --check");
 		expect(runs).toContain("cargo clippy --locked --workspace --all-targets -- -D warnings");
+		expect(runs).toContain("cargo clippy --locked --workspace --lib --profile test -- -D warnings");
+		expect(runs).toContain("cargo clippy --locked --workspace --lib --bins --test '*' -- -D warnings");
 		expect(runs).toContain("cargo test --locked --workspace");
 		// Integration leg must use `--test '*'` (never `--tests`, which compiles & reruns momo-core's 3,575 lib unit tests).
 		expect(runs).toContain("cargo test --locked --workspace --bins --test '*'");
@@ -1823,22 +1825,43 @@ describe("workflows", () => {
 			expect((steps[at + 1] as { if?: string }).if).not.toContain("runner.os");
 		}
 
-		// Regression guards on Cargo profiles and POSIX unwind-tables config (prevent 20-45 min CI/release blowups):
+		// Regression guards on Cargo profiles and POSIX unwind-tables config (prevent 15-45 min CI/release blowups):
 		const cargoToml = fs.readFileSync(path.join(PACKAGE_ROOT, "native/momo/Cargo.toml"), "utf8");
 		expect(cargoToml).toMatch(/^\[profile\.dev\]\s[\s\S]*?^debug = 0$/m);
-		expect(cargoToml).toMatch(/^\[profile\.dev\.package\."\*"]\s[\s\S]*?^opt-level = 2$/m);
+		expect(cargoToml).toMatch(/^\[profile\.dev\]\s[\s\S]*?^codegen-units = 16$/m);
+		expect(cargoToml).toMatch(/^\[profile\.dev\.package\."\*"]\s[\s\S]*?^opt-level = 1$/m);
 		expect(cargoToml).toMatch(/^\[profile\.release\]\s[\s\S]*?^lto = false$/m);
 		expect(cargoToml).toMatch(/^\[profile\.release\]\s[\s\S]*?^strip = true$/m);
 		expect(cargoToml).toMatch(/^\[profile\.release\]\s[\s\S]*?^opt-level = "s"$/m);
 		expect(cargoToml).toMatch(/^\[profile\.release\.package\.momo-core\]\s[\s\S]*?^opt-level = 0$/m);
 		const cargoConfig = fs.readFileSync(path.join(PACKAGE_ROOT, "native/momo/.cargo/config.toml"), "utf8");
 		expect(cargoConfig).toContain("force-unwind-tables=no");
+		for (const crate of ["tauri-shell", "shell-preview"] as const) {
+			const toml = fs.readFileSync(path.join(PACKAGE_ROOT, `native/momo/crates/${crate}/Cargo.toml`), "utf8");
+			expect(toml, crate).toMatch(/^\[profile\.dev\]\s[\s\S]*?^debug = 0$/m);
+		}
 
-		// Test-only native profile in install/action.yml uses opt-level=0 and strip=none (opt-level=1 took 8m37s on Win).
+		// Every job shares the unified release profile in native/momo/Cargo.toml (momo-core opt-level=0, deps opt-level="s"):
+		// overriding all deps to opt-level=0 took 9m33s on macOS vs 1m56s and poisoned shared-key native-bin.
 		const installActionText = actions.find(entry => entry.name === "actions/install")?.text ?? "";
-		expect(installActionText).toContain("CARGO_PROFILE_RELEASE_OPT_LEVEL=0");
-		expect(installActionText).toContain("CARGO_PROFILE_RELEASE_STRIP=none");
-		expect(installActionText).not.toContain("CARGO_PROFILE_RELEASE_OPT_LEVEL=1");
+		const installAction = parse(installActionText) as {
+			inputs?: Record<string, unknown>;
+			runs: { steps: { run?: string }[] };
+		};
+		expect(installAction.inputs).not.toHaveProperty("native-profile");
+		const installRuns = installAction.runs.steps.map(step => step.run ?? "").join("\n");
+		expect(installRuns).not.toContain("CARGO_PROFILE_RELEASE_OPT_LEVEL=");
+		expect(installRuns).not.toContain("CARGO_PROFILE_RELEASE_STRIP=");
+
+		// native-parity supports sharding and runs session-processes.test.ts once on shard 1 only.
+		const nativeParityText = actions.find(entry => entry.name === "actions/native-parity")?.text ?? "";
+		const nativeParity = parse(nativeParityText) as {
+			inputs?: Record<string, unknown>;
+			runs: { steps: { name?: string; if?: string; run?: string }[] };
+		};
+		expect(nativeParity.inputs).toHaveProperty("shard");
+		const aloneStep = nativeParity.runs.steps.find(step => step.run?.includes("session-processes.test.ts"));
+		expect(aloneStep?.if).toContain("startsWith(inputs.shard, '1/')");
 
 		const nativeToolchainText = actions.find(entry => entry.name === "actions/native-toolchain")?.text ?? "";
 		const nativeToolchain = parse(nativeToolchainText) as {
@@ -1850,44 +1873,73 @@ describe("workflows", () => {
 		expect(rustCache?.with?.["cache-on-failure"]).toBe(true);
 		// biome-ignore lint/suspicious/noTemplateCurlyInString: GitHub Actions expression matched as written
 		expect(rustCache?.with?.["shared-key"]).toBe("${{ inputs.shared-key }}");
-		// Root Cargo.toml and .cargo/config.toml edits must invalidate Swatinem/rust-cache via prefix-key.
+		// Root Cargo.toml, .cargo/config.toml and tauri/preview Cargo.tomls invalidate Swatinem/rust-cache via prefix-key.
 		expect(String(rustCache?.with?.["prefix-key"] ?? "")).toContain("native/momo/Cargo.toml");
 		expect(String(rustCache?.with?.["prefix-key"] ?? "")).toContain("native/momo/.cargo/config.toml");
 		expect(String(rustCache?.with?.["prefix-key"] ?? "")).toContain("native/momo/crates/tauri-shell/Cargo.toml");
+		expect(String(rustCache?.with?.["prefix-key"] ?? "")).toContain("native/momo/crates/shell-preview/Cargo.toml");
 
 		// tauri-shell derives its cache key from build-tauri.ts --source-sha256 (immune to tauri-build's generated gen/).
 		const tauriShellText = actions.find(entry => entry.name === "actions/tauri-shell")?.text ?? "";
 		expect(tauriShellText).toContain("bun scripts/build-tauri.ts --source-sha256");
 		expect(tauriShellText).not.toContain("hashFiles(");
 
-		// release.yml splits both macOS arm64 and Windows native checks across clippy, unit, and integration legs,
-		// passes electron=false on packaging jobs (mac, win), runs 3 node shards, and keeps timeouts tight.
+		// release.yml splits Linux, Windows and macOS arm64 native checks across parallel legs, splits tauri into
+		// parallel test + clippy legs per OS with Playwright Chromium caching, shards node (4), win-platform (5),
+		// and mac-native (2), passes electron=false on packaging jobs, and keeps timeouts tight.
 		const release = parse(workflows.find(entry => entry.name === "release.yml")?.text ?? "") as {
 			jobs: Record<
 				string,
 				{
 					"timeout-minutes"?: number;
 					needs?: string | string[];
-					steps?: Array<{ uses?: string; with?: Record<string, unknown> }>;
+					steps?: Array<{ name?: string; uses?: string; run?: string; with?: Record<string, unknown> }>;
 					strategy?: {
 						matrix?: {
-							include?: Array<{ os?: string; name?: string; checks?: string; test_automation?: string }>;
+							shard?: number[];
+							include?: Array<{
+								os?: string;
+								name?: string;
+								checks?: string;
+								mode?: string;
+								test_automation?: string;
+							}>;
 						};
 					};
 				}
 			>;
 		};
+		const nativeLinuxChecks = (release.jobs.native?.strategy?.matrix?.include ?? [])
+			.filter(entry => entry.os === "ubuntu-latest")
+			.map(entry => entry.checks)
+			.sort();
+		expect(nativeLinuxChecks).toEqual(["clippy", "integration", "unit"]);
 		const nativeMacChecks = (release.jobs.native?.strategy?.matrix?.include ?? [])
 			.filter(entry => entry.os === "macos-latest")
 			.map(entry => entry.checks)
 			.sort();
-		expect(nativeMacChecks).toEqual(["clippy", "integration", "unit"]);
+		expect(nativeMacChecks).toEqual(["clippy-lib-test", "clippy-targets", "integration", "unit"]);
 		const nativeWinChecks = (release.jobs.native?.strategy?.matrix?.include ?? [])
 			.filter(entry => entry.os === "windows-latest")
 			.map(entry => entry.checks)
 			.sort();
 		expect(nativeWinChecks).toEqual(["clippy", "integration", "unit"]);
 		expect(release.jobs.native?.["timeout-minutes"]).toBeLessThanOrEqual(25);
+		const tauriLegs = (release.jobs.tauri?.strategy?.matrix?.include ?? [])
+			.map(entry => `${entry.os}:${entry.mode}`)
+			.sort();
+		expect(tauriLegs).toEqual([
+			"macos-latest:clippy",
+			"macos-latest:test",
+			"windows-latest:clippy",
+			"windows-latest:test",
+		]);
+		expect(release.jobs.tauri?.["timeout-minutes"]).toBeLessThanOrEqual(25);
+		expect(
+			release.jobs.tauri?.steps?.some(
+				step => step.uses?.startsWith("actions/cache@") && String(step.with?.key ?? "").startsWith("pw-chromium-"),
+			),
+		).toBe(true);
 		for (const pkgJob of ["mac", "win"] as const) {
 			const installStep = release.jobs[pkgJob]?.steps?.find(step => step.uses === "./.github/actions/install");
 			expect(installStep?.with?.electron, pkgJob).toBe("false");
@@ -1898,7 +1950,9 @@ describe("workflows", () => {
 		const releaseNodeShards = (release.jobs.check?.strategy?.matrix?.include ?? []).filter(entry =>
 			entry.name?.startsWith("node "),
 		);
-		expect(releaseNodeShards).toHaveLength(3);
+		expect(releaseNodeShards).toHaveLength(4);
+		expect(release.jobs["win-platform"]?.strategy?.matrix?.shard).toEqual([1, 2, 3, 4, 5]);
+		expect(release.jobs["mac-native"]?.strategy?.matrix?.shard).toEqual([1, 2]);
 		const binsLegs = (release.jobs.bins?.strategy?.matrix?.include ?? []).map(
 			entry => `${entry.os}:${entry.test_automation}`,
 		);
@@ -1909,20 +1963,22 @@ describe("workflows", () => {
 			"windows-latest:true",
 		]);
 
-		// mac-checks.yml splits native checks across clippy, unit, and integration without forcing CARGO_INCREMENTAL=1.
+		// mac-checks.yml splits native checks across clippy (tests), clippy (targets), unit, and integration,
+		// and shards mac-native across 2 runners.
 		const macChecks = parse(workflows.find(entry => entry.name === "mac-checks.yml")?.text ?? "") as {
 			jobs: Record<
 				string,
 				{
 					env?: Record<string, string>;
-					strategy?: { matrix?: { include?: Array<{ checks?: string }> } };
+					strategy?: { matrix?: { shard?: number[]; include?: Array<{ checks?: string }> } };
 					steps?: { uses?: string; with?: Record<string, unknown> }[];
 				}
 			>;
 		};
 		expect(macChecks.jobs.native?.env).toBeUndefined();
 		const macChecksLegs = (macChecks.jobs.native?.strategy?.matrix?.include ?? []).map(entry => entry.checks).sort();
-		expect(macChecksLegs).toEqual(["clippy", "integration", "unit"]);
+		expect(macChecksLegs).toEqual(["clippy-lib-test", "clippy-targets", "integration", "unit"]);
+		expect(macChecks.jobs["mac-native"]?.strategy?.matrix?.shard).toEqual([1, 2]);
 		const nativeStep = macChecks.jobs.native?.steps?.find(step => step.uses === "./.github/actions/native-check");
 		expect(nativeStep).toBeDefined();
 		// biome-ignore lint/suspicious/noTemplateCurlyInString: GitHub Actions expression matched as written
