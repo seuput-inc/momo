@@ -1,5 +1,5 @@
 //! Start the NSIS setup on the shell's worker. Defender can spend seconds inside CreateProcessW.
-use crate::{host::Call, quit_chain, runtime};
+use crate::{node_host::Call, quit_chain, runtime};
 use serde_json::Value;
 use std::io;
 use std::os::windows::{ffi::OsStrExt, process::CommandExt};

@@ -1,7 +1,7 @@
 //! Native desktop chrome uses the same OS backends and host protocol as the CEF shell, without its window registry.
 //! The application menu and the tray are the shell's own (app_menu.rs, tray.rs); Node asks only for popups.
 
-use crate::host::Call;
+use crate::node_host::Call;
 
 #[path = "../../shell/src/dialog.rs"]
 pub mod dialog;
