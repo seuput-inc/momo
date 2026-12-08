@@ -1854,7 +1854,9 @@ async fn open(call: Call) -> Result<Reply, Fault> {
     let id = params.port;
     tokio::spawn(async move {
         port.until_closed().await;
-        lock(&INSTANCES).remove(&id);
+        if let Some(control) = lock(&INSTANCES).remove(&id) {
+            sessions::queue::clear_for(&control);
+        }
     });
     Reply::json(&())
 }
@@ -1866,10 +1868,10 @@ struct PortParams {
 
 async fn close(call: Call) -> Result<Reply, Fault> {
     let params: PortParams = call.params()?;
-    if let Ok(control) = instance(params.port) {
+    if let Some(control) = lock(&INSTANCES).remove(&params.port) {
         control.host.port().close();
+        sessions::queue::clear_for(&control);
     }
-    lock(&INSTANCES).remove(&params.port);
     Reply::json(&())
 }
 

@@ -584,6 +584,8 @@ const SHORT_WAITS: Tuning = {
 	turnStartWaitMs: 100,
 	personTurnWaitMs: 300,
 	readyPollMs: 20,
+	// Fixed high room so tests never queue by the runner's RAM, core count, or transient memory pressure.
+	workerBudget: 1_000,
 };
 
 function control(host: FakeHost, tuning: Tuning = {}) {
@@ -1122,6 +1124,17 @@ describe("momo_session_open", () => {
 		for (const index of [10, 11, 12])
 			expect((await service.run("main0001", T.open, { message: `part ${index}` })).isError).toBe(false);
 		expect(host.tabsById.size - 1).toBe(13);
+	});
+
+	it("queues opens past the configured host worker budget", async () => {
+		const host = new FakeHost({ tabId: "main0001" });
+		const service = control(host, { workerBudget: 2 });
+		const result = await service.run("main0001", T.open, {
+			sessions: [{ message: "part 0" }, { message: "part 1" }, { message: "part 2" }],
+		});
+		expect(result.isError).toBe(false);
+		expect(result.text).toContain("Queued");
+		expect(result.text).toContain("2/2 worker slots in use on this computer");
 	});
 
 	it("refuses to open or send while the caller is stopping", async () => {
