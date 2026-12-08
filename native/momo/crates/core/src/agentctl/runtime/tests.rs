@@ -1822,3 +1822,91 @@ async fn a_worker_without_a_step_for_half_an_hour_is_told_to_its_opener_once() {
     assert!(control.mem().stepped_at.is_empty());
     control.host.port().close();
 }
+
+/// Repro (#168): a worker told stalled to its opener, whose turn then ends without `momo_report`, still wakes its
+/// opener once with the fallback mail.
+#[tokio::test]
+async fn a_worker_told_stalled_that_ends_its_turn_silently_still_wakes_its_opener() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    const MIN: u64 = 60_000;
+    let t0: u64 = 1_800_000_000_000;
+    let clock_ms = Arc::new(AtomicU64::new(t0));
+    let read = clock_ms.clone();
+    let clock: crate::agentctl::journal::Clock =
+        Arc::new(move || read.load(Ordering::Relaxed) as f64);
+    let mut kid = tab("kid", "/s/kid.jsonl");
+    kid["title"] = json!("#157 worker");
+    kid["busy"] = json!(true);
+    kid["autoClosable"] = json!(true);
+    kid["busySince"] = json!(t0 as f64);
+    let mut st = state(vec![tab("boss", "/s/boss.jsonl"), kid.clone()]);
+    st["parents"] = json!({ "kid": { "callerTabId": "boss" } });
+    let (port, lines) = port_for(7_451, st.clone());
+    let told = play_main(port.clone(), lines, |method, args| match method {
+        "mail" => Ok(json!({ "duplicate": false })),
+        "command" => match args["command"]["type"].as_str() {
+            Some("get_state") => Ok(json!({
+                "success": true,
+                "data": { "isStreaming": false, "isSettled": true, "queuedMessageCount": 0 }
+            })),
+            Some("get_last_assistant_text") => Ok(json!({
+                "success": true,
+                "data": { "text": "Committed the fix." }
+            })),
+            _ => Err("no command".to_owned()),
+        },
+        "landing" => Ok(json!({ "hasWork": true, "landed": false, "clean": true })),
+        other => Err(format!("no {other}")),
+    });
+    let control = AgentControl::new(
+        port,
+        Caps::default(),
+        &Files::default(),
+        Tuning::default(),
+        clock,
+    )
+    .unwrap();
+    let runtime = start(
+        control.clone(),
+        7_451,
+        RuntimeConfig {
+            sweep_ms: 0,
+            ..RuntimeConfig::default()
+        },
+    );
+    control.mailbox.seed("kid", 1);
+    let mut busy = activity(ActivityKind::Busy, "kid", None);
+    busy.parent = Some("boss".to_owned());
+    runtime.activity(busy);
+
+    clock_ms.store(t0 + 31 * MIN, Ordering::Relaxed);
+    let _ = control.auto_close("boss").await;
+    settle().await;
+    assert_eq!(told_of(&told, "mail").len(), 1, "the stall is told");
+
+    // Its turn ends without a report.
+    clock_ms.store(t0 + 40 * MIN, Ordering::Relaxed);
+    kid["busy"] = json!(false);
+    kid["lastRun"] = json!({ "id": 1, "stopReason": "stop" });
+    st["tabs"][1] = kid;
+    crate::ports::apply_state(control.host.port(), 1, &st.to_string()).unwrap();
+    let mut idle = activity(ActivityKind::Idle, "kid", Some(("stop", None)));
+    idle.parent = Some("boss".to_owned());
+    runtime.activity(idle);
+    let _ = control.auto_close("boss").await;
+    settle().await;
+    let _ = control.auto_close("boss").await;
+    settle().await;
+    let mails = told_of(&told, "mail");
+    let fallback: Vec<&Value> = mails
+        .iter()
+        .filter(|m| {
+            m["content"]
+                .as_str()
+                .unwrap_or("")
+                .contains("ended its turn without calling momo_report")
+        })
+        .collect();
+    assert_eq!(fallback.len(), 1, "{mails:?}");
+    control.host.port().close();
+}

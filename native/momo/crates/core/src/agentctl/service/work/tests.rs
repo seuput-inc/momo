@@ -6184,3 +6184,77 @@ async fn child_that_reported_terminal_or_decision_kind_gets_no_duplicate_fallbac
         .collect();
     assert_eq!(fallback.len(), 1, "{fallback:?}");
 }
+
+/// #168: the opener hands an idle child its next dispatch and ends its own turn; a pass that runs before the child's
+/// turn shows (a CLI backend like Antigravity takes seconds to start) must not spend that dispatch's one fallback
+/// wakeup on the previous turn's ending. The dispatch's own turn ending without `momo_report` wakes the opener.
+#[tokio::test]
+async fn a_new_dispatch_s_silent_turn_end_wakes_the_opener_even_after_a_pass_saw_the_previous_turn()
+{
+    let answer = Arc::new(Mutex::new("Answer of d1.".to_owned()));
+    let text = answer.clone();
+    let (control, asked) = rig(
+        silent_family(json!({})),
+        Caps::default(),
+        main_of(move |method, args| match method {
+            "command" if args["tabId"] == "kid00001" => match args["command"]["type"].as_str() {
+                Some("get_state") => Some(json!({
+                    "success": true,
+                    "data": { "isStreaming": false, "isSettled": true, "queuedMessageCount": 0 }
+                })),
+                Some("get_last_assistant_text") => Some(json!({
+                    "success": true,
+                    "data": { "text": text.lock().unwrap().clone() }
+                })),
+                Some("prompt") => Some(json!({ "success": true })),
+                _ => None,
+            },
+            "landing" => Some(json!({ "hasWork": true, "landed": false, "clean": true })),
+            "branchFacts" => Some(facts("omp/agent/kid", 0)),
+            "mail" => Some(json!(true)),
+            _ => None,
+        }),
+    );
+    control.mailbox.seed("kid00001", 1);
+    let fallbacks = |asked: &Asked| -> Vec<String> {
+        mails_to(asked, "main0001")
+            .into_iter()
+            .filter_map(|m| m["content"].as_str().map(str::to_owned))
+            .filter(|c| c.contains("ended its turn without calling momo_report"))
+            .collect()
+    };
+
+    // d1's turn ended silently: told once.
+    control.auto_close("main0001").await.unwrap();
+    assert_eq!(fallbacks(&asked).len(), 1);
+
+    // The opener hands it d2; its turn has not shown yet.
+    let (sent, is_error) = run(
+        &control,
+        "momo_session_send",
+        json!({ "session": "kid00001", "message": "Next: finish and report." }),
+    )
+    .await;
+    assert!(!is_error, "{sent}");
+    assert_eq!(control.mailbox.current("kid00001").as_deref(), Some("d2"));
+    control.auto_close("main0001").await.unwrap();
+    assert_eq!(
+        fallbacks(&asked).len(),
+        1,
+        "d1's ended turn is no d2 ending: {:?}",
+        fallbacks(&asked)
+    );
+
+    // d2's turn ran and ended without a report: the opener hears of it once.
+    *answer.lock().unwrap() = "Answer of d2, waiting for a background task.".to_owned();
+    let mut next = silent_family(json!({}));
+    next["tabs"][1]["lastRun"] = json!({ "id": 2, "stopReason": "stop" });
+    next["tabs"][1]["closeTurn"] = json!({ "pool": 1, "entry": 1, "turn": 2 });
+    crate::ports::apply_state(control.host.port(), 1, &next.to_string()).unwrap();
+    control.auto_close("main0001").await.unwrap();
+    control.auto_close("main0001").await.unwrap();
+    let told = fallbacks(&asked);
+    assert_eq!(told.len(), 2, "{told:?}");
+    assert!(told[1].contains("dispatch=\"d2\""), "{}", told[1]);
+    assert!(told[1].contains("Answer of d2"), "{}", told[1]);
+}
