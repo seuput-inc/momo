@@ -27,7 +27,7 @@ use tauri::webview::{DownloadEvent, PermissionResponse};
 use tauri::{Manager, Webview, WebviewWindowBuilder, Wry};
 use tokio::sync::oneshot;
 
-use crate::host::{self, Call};
+use crate::node_host::{self, Call};
 pub use policy::canonical;
 use policy::{Command, Policy, Registry, Storage};
 
@@ -150,7 +150,7 @@ pub fn configure_app<'a, M: Manager<Wry>>(
             return true;
         }
         if let DownloadEvent::Requested { url, destination } = event {
-            host::event("session.download", json!({"partition":partition,"wcId":wc_id,
+            crate::node_host::emit("session.download", json!({"partition":partition,"wcId":wc_id,
                 "url":url.as_str(),"filename":destination.file_name().map(|v|v.to_string_lossy()).unwrap_or_default(),
                 "mimeType":"","totalBytes":-1}));
         }
@@ -286,7 +286,7 @@ pub fn dispatch(call: Call) -> Option<Call> {
         return Some(call);
     }
     let (tx, rx) = oneshot::channel();
-    host::on_cancel(call.id(), move || {
+    node_host::on_cancel(call.id(), move || {
         let _ = tx.send(());
     });
     dispatch_with_cancel(call, rx)
@@ -305,12 +305,12 @@ pub fn dispatch_with_cancel(call: Call, cancelled: oneshot::Receiver<()>) -> Opt
             if let Err(error) = queue.send(Command::Request(call, cancelled))
                 && let Command::Request(call, _) = error.0
             {
-                host::forget_cancel(call.id());
+                node_host::forget_cancel(call.id());
                 call.err("failed", "session command queue closed");
             }
         }
         Err(error) => {
-            host::forget_cancel(call.id());
+            node_host::forget_cancel(call.id());
             call.err("failed", error);
         }
     }
@@ -355,7 +355,7 @@ async fn drain(partition: String, mut receiver: tokio::sync::mpsc::UnboundedRece
                 if cancelled.try_recv().is_ok() {
                     result = Err(cancelled_error());
                 }
-                host::forget_cancel(call.id());
+                node_host::forget_cancel(call.id());
                 match result {
                     Ok(value) => call.ok(value),
                     Err(error) => call.err(error.code, error.message),
