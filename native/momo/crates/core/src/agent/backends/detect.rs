@@ -2557,3 +2557,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "detect_spawn_tests.rs"]
+mod spawn_tests;

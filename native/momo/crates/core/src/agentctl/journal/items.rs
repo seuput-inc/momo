@@ -593,45 +593,4 @@ impl Items {
     }
 }
 
-/// Epoch ms of an ISO time (`YYYY-MM-DD[THH:MM[:SS[.mmm]]][Z|±HH:MM]`; no zone reads as UTC); None when it is none.
-pub fn parse_iso(text: &str) -> Option<f64> {
-    let text = text.trim().trim_end_matches('Z');
-    let (date, time) = text.split_once('T').unwrap_or((text, "00:00:00"));
-    // A zone after the time: `+09:00` is nine hours ahead of UTC.
-    let (time, offset_ms) = match time.find(['+', '-']) {
-        Some(at) => {
-            let zone = &time[at + 1..];
-            let (hours, minutes) = zone.split_once(':').unwrap_or((zone, "0"));
-            let size =
-                hours.parse::<f64>().ok()? * 3_600_000.0 + minutes.parse::<f64>().ok()? * 60_000.0;
-            let ahead = time.as_bytes()[at] == b'+';
-            (&time[..at], if ahead { size } else { -size })
-        }
-        None => (time, 0.0),
-    };
-    let mut parts = date.split('-');
-    let year: i64 = parts.next()?.parse().ok()?;
-    let month: i64 = parts.next()?.parse().ok()?;
-    let day: i64 = parts.next()?.parse().ok()?;
-    if parts.next().is_some() || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
-        return None;
-    }
-    let mut clock = time.split(':');
-    let hours: f64 = clock.next()?.parse().ok()?;
-    let minutes: f64 = clock.next().unwrap_or("0").parse().ok()?;
-    let seconds: f64 = clock.next().unwrap_or("0").parse().ok()?;
-    if clock.next().is_some() || hours >= 24.0 || minutes >= 60.0 || seconds >= 61.0 {
-        return None;
-    }
-    // Howard Hinnant's `days_from_civil`.
-    let y = if month <= 2 { year - 1 } else { year };
-    let era = y.div_euclid(400);
-    let year_of_era = y - era * 400;
-    let day_of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
-    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
-    let days = era * 146_097 + day_of_era - 719_468;
-    Some(
-        days as f64 * 86_400_000.0 + (hours * 3_600.0 + minutes * 60.0 + seconds) * 1_000.0
-            - offset_ms,
-    )
-}
+pub use momo_base::clock::parse_iso;

@@ -57,7 +57,7 @@ async fn settle_expiry_at_the_journal_prevents_a_late_push() {
         "push".into(),
         0,
     );
-    let runner = crate::git::run::tests::runner();
+    let runner = crate::git::run::test_support::runner();
     let git = json!({"bin":runner.bin,"args":runner.args,"env":runner.env,
         "timeoutMs":runner.timeout_ms,"maxBytes":runner.max_bytes});
 
@@ -185,7 +185,7 @@ pub(crate) async fn open_test_coordinator(
 }
 
 pub(crate) fn test_git_runner_json() -> String {
-    let runner = crate::git::run::tests::runner();
+    let runner = crate::git::run::test_support::runner();
     json!({
         "bin": runner.bin,
         "args": runner.args,

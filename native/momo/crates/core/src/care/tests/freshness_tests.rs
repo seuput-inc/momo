@@ -107,7 +107,7 @@ fn repo() -> &'static Repo {
 
 /// Main's git rules, as `gitRunner` hands them.
 fn runner() -> Value {
-    let runner = crate::git::run::tests::runner();
+    let runner = crate::git::run::test_support::runner();
     json!({
         "bin": runner.bin, "args": runner.args, "env": runner.env, "timeoutMs": runner.timeout_ms,
         "maxBytes": runner.max_bytes,

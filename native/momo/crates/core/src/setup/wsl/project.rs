@@ -5,7 +5,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use super::{Distribution, Scope, admissible, guid, inventory, no_input};
+use super::{Distribution, RegisteredV2, Scope, admissible, guid, inventory, no_input};
 use crate::prefs;
 use crate::server::{Fault, Registry, Reply};
 

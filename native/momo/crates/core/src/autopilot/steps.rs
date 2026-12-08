@@ -357,7 +357,7 @@ mod tests {
     #[tokio::test]
     async fn a_stalled_step_s_child_has_exited_when_the_stall_is_reported() {
         use crate::git::run::Git;
-        use crate::run::tests::shell;
+        use crate::run::test_support::shell;
         let marker = marker("stalled-step");
         let (on_stall, seen) = reporting(&marker);
         let steps = Steps::new("c", Duration::from_secs(30), Some(on_stall));
@@ -381,7 +381,7 @@ mod tests {
     #[tokio::test]
     async fn a_step_nested_in_a_stalled_one_ends_with_it() {
         use crate::git::run::Git;
-        use crate::run::tests::shell;
+        use crate::run::test_support::shell;
         let marker = marker("nested-step");
         let (on_stall, seen) = reporting(&marker);
         let outer = Steps::new("outer", Duration::from_secs(30), Some(on_stall));
@@ -409,7 +409,7 @@ mod tests {
     #[tokio::test]
     async fn a_step_whose_caller_was_stopped_ends_its_child_before_the_next_starts() {
         use crate::git::run::Git;
-        use crate::run::tests::shell;
+        use crate::run::test_support::shell;
         let marker = marker("caller-stopped");
         let steps = Arc::new(Steps::new("c", Duration::from_secs(30), None));
         let script = hung_git(&marker);

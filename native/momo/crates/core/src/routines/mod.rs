@@ -17,7 +17,9 @@ mod imap;
 pub(crate) mod ipc;
 pub(crate) mod runtime;
 pub(crate) mod slack_mirror;
-pub(crate) mod text;
+pub use momo_base::routines::text;
+#[cfg(test)]
+mod text_tests;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
