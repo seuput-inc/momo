@@ -558,6 +558,23 @@ export function sidebarRows(facts: SidebarFacts): SidebarRows {
 	for (const path of runParent.keys()) rootOf.delete(path);
 	for (const session of code)
 		if (botChatFolder(facts.botRows, session.path) !== undefined) rootOf.delete(session.path);
+	// A bot's chat is no row of any project (a viewer draws it only in the Bots section, `withoutBotFolders`), so a
+	// session it opened outside the bot's folder never nests under it here: it is a row of its own project, which the
+	// Bots section takes only while it draws it (`sidebarBotProjection`). Whether the viewer knows that chat (a tab on
+	// the bot's Home makes a row of it before the index lists it) never moves the worker, nor drops it from a removed
+	// project it is running in (#179: the bot's Home open on one viewer emptied the host's section there).
+	const byPath = new Map(code.map(session => [session.path, session]));
+	for (const [child, root] of rootOf) {
+		const opener = byPath.get(root);
+		const session = byPath.get(child);
+		if (
+			session !== undefined &&
+			botFolderOf(facts.botRows, session, facts.botsRoot) === undefined &&
+			(botChatFolder(facts.botRows, root) !== undefined ||
+				(opener !== undefined && botFolderOf(facts.botRows, opener, facts.botsRoot) !== undefined))
+		)
+			rootOf.delete(child);
+	}
 
 	// git spells a main checkout its own way (macOS /var → /private/var), the sessions keep the folder as typed: a
 	// project key that IS a session's folder under another spelling is that folder.
@@ -673,7 +690,6 @@ export function sidebarRows(facts: SidebarFacts): SidebarRows {
 		if (!draft.members.includes(member)) draft.members.push(member);
 		return draft;
 	};
-	const byPath = new Map(code.map(session => [session.path, session]));
 	for (const session of code) {
 		if (foldedRoot.has(session.path) || finished(session)) continue;
 		const key = groupOf(session);
@@ -681,8 +697,11 @@ export function sidebarRows(facts: SidebarFacts): SidebarRows {
 		const root = rootOf.get(session.path);
 		const opener = root === undefined ? undefined : byPath.get(root);
 		if (opener !== undefined && groupOf(opener) === key) continue;
-		// A removed project takes its sessions with it, unless a tab holds one that no opener's row lists.
-		if (removed.has(key) && (root !== undefined || !held(session))) continue;
+		// A removed project takes its sessions with it, unless a tab holds one that no drawn opener's row lists: an
+		// opener in a removed project of its own that nothing holds is no row either, so its held child stays in view.
+		const listedUnderOpener =
+			opener !== undefined && (!removed.has(groupOf(opener)) || held(opener)) && !finished(opener);
+		if (removed.has(key) && (listedUnderOpener || !held(session))) continue;
 		draftOf(key, session.cwd).sessions.push(session);
 	}
 	for (const session of code) {

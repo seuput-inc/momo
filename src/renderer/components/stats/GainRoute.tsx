@@ -5,27 +5,21 @@
 
 import { useMemo, useState } from "react";
 import { Bar } from "react-chartjs-2";
-import { baseChartOptions, chartTheme, compact, useChartThemeKey, withAlpha } from "../../lib/chart";
+import { chartTheme, compact, useChartThemeKey, withAlpha } from "../../lib/chart";
 import "../../lib/chart";
 import type { GainData } from "../../../shared/stats-types";
 import { useStats } from "../../hooks/use-stats";
 import { formatPercent } from "../../lib/format";
 import { useT } from "../../lib/i18n";
-import { Card, SectionLabel, Select } from "../common";
-import { ChartBox, MetricCard, MetricGrid, RouteFrame, type StatsRange } from "./shared";
+import { Card, Select } from "../common";
+import { ChartBox, MetricCard, MetricGrid, RouteFrame, type StatsRange, StatsTitle, yTickOptions } from "./shared";
 
 export function GainRoute({ range }: { range: StatsRange }) {
 	const t = useT();
 	const themeKey = useChartThemeKey();
 	const [project, setProject] = useState<string>("");
-	const params = useMemo<Record<string, string>>(() => {
-		const next: Record<string, string> = { range };
-		if (project) next.project = project;
-		return next;
-	}, [range, project]);
-	const { data, isLoading, error, serverDown, refetch } = useStats<GainData>("/api/stats/gain", params);
-
-	const stats = data;
+	const query = useStats<GainData>("/api/stats/gain", project ? { range, project } : { range });
+	const { data: stats } = query;
 	const overall = stats?.overall;
 	const sourceEntries = Object.entries(stats?.bySource ?? {}).filter(([, totals]) => totals.hits > 0);
 	const projectOptions = useMemo(
@@ -56,29 +50,12 @@ export function GainRoute({ range }: { range: StatsRange }) {
 
 	// biome-ignore lint/correctness/useExhaustiveDependencies: themeKey re-reads the axis tokens on a theme switch.
 	const barOptions = useMemo(() => {
-		const base = baseChartOptions();
-		return {
-			...base,
-			plugins: { ...base.plugins, legend: { display: false } },
-			scales: {
-				...base.scales,
-				y: {
-					...base.scales.y,
-					ticks: { ...base.scales.y.ticks, callback: (value: number | string) => compact(Number(value)) },
-				},
-			},
-		};
+		const options = yTickOptions(compact);
+		return { ...options, plugins: { ...options.plugins, legend: { display: false } } };
 	}, [themeKey]);
 
 	return (
-		<RouteFrame
-			hasData={data !== null}
-			empty={!overall || overall.savedTokens === 0}
-			error={error}
-			serverDown={serverDown}
-			loading={isLoading}
-			onRetry={refetch}
-		>
+		<RouteFrame empty={!overall || overall.savedTokens === 0} query={query}>
 			{overall && (
 				<>
 					<div className="mb-4 max-w-xs">
@@ -96,17 +73,10 @@ export function GainRoute({ range }: { range: StatsRange }) {
 						<MetricCard label={t("stats.gain.reduction")} value={formatPercent(overall.reductionPercent, 0)} />
 						<MetricCard label={t("stats.gain.bytesSaved")} value={compact(overall.savedBytes)} />
 					</MetricGrid>
-					<SectionLabel className="mt-8 mb-3 first:mt-0" size="title">
-						{t("stats.gain.daily")}
-					</SectionLabel>
-					<ChartBox height={260}>
+					<ChartBox height={260} title={t("stats.gain.daily")}>
 						<Bar data={chart} options={barOptions} />
 					</ChartBox>
-					{sourceEntries.length > 0 && (
-						<SectionLabel className="mt-8 mb-3 first:mt-0" size="title">
-							{t("stats.gain.bySource")}
-						</SectionLabel>
-					)}
+					{sourceEntries.length > 0 && <StatsTitle>{t("stats.gain.bySource")}</StatsTitle>}
 					{sourceEntries.map(([source, totals]) => (
 						<Card className="mb-1.5 flex items-center gap-3 text-sc-xs" key={source} padding="sm">
 							<span className="font-mono font-medium text-(--sc-text)">{source}</span>
