@@ -28,6 +28,13 @@ const NO_HINT = "429 usage limit reached for this account";
 const HOUR = 3_600_000;
 
 const TAB = "t1";
+/**
+ * Six-hourly look cadence for tests that advance the full 88.9-hour weekly wait without testing the 10-minute look
+ * interval itself (15 looks instead of 533 per world, which exceeded 5 s on loaded Linux CI runners). The 10-minute
+ * cadence is covered by "a limit that lifts before its time" and "looks every ten minutes after a relaunch too".
+ */
+const LONG_WAIT_LOOK_MS = 6 * HOUR;
+const activeWorlds: Array<{ dispose(): void }> = [];
 
 /**
  * Vitest's clock moves `ms` and every rule that woke has finished: what the core did after main's last answer (a
@@ -93,6 +100,8 @@ function world(patch: Partial<ResumeFact> = {}, options: WorldOptions = {}) {
 	/** Every `setScheduledRetry` the resume made, in order (`undefined`: cleared). */
 	const shown: Array<IpcScheduledRetry | undefined> = [];
 	const logs: Array<[string, ResumeLogDetails]> = [];
+	let disposed = false;
+	const timers = new Set<() => void>();
 	const sidecar = Object.assign(new EventEmitter(), {
 		status: "ready",
 		statusPayload: { status: "ready" },
@@ -147,8 +156,17 @@ function world(patch: Partial<ResumeFact> = {}, options: WorldOptions = {}) {
 			delays: SCHEDULED_RETRY_DELAYS_MS,
 			...(options.limitLookMs === undefined ? {} : { limitLookMs: options.limitLookMs }),
 			schedule: (run, ms) => {
-				const timer = setTimeout(run, ms);
-				return () => clearTimeout(timer);
+				if (disposed) return () => {};
+				const timer = setTimeout(() => {
+					timers.delete(cancel);
+					if (!disposed) run();
+				}, ms);
+				const cancel = () => {
+					timers.delete(cancel);
+					clearTimeout(timer);
+				};
+				timers.add(cancel);
+				return cancel;
 			},
 		},
 		limitHeldElsewhere: () => options.autopilot === true,
@@ -174,7 +192,14 @@ function world(patch: Partial<ResumeFact> = {}, options: WorldOptions = {}) {
 		set({ running: false, lastRun: { stopReason: "error", errorMessage } });
 		await advance(0);
 	};
-	return {
+	/** The process exits: no timers of this instance fire after this. */
+	const dispose = () => {
+		disposed = true;
+		state.frozen = true;
+		for (const cancel of [...timers]) cancel();
+		timers.clear();
+	};
+	const created = {
 		resume,
 		state,
 		commands,
@@ -183,6 +208,7 @@ function world(patch: Partial<ResumeFact> = {}, options: WorldOptions = {}) {
 		set,
 		start,
 		end,
+		dispose,
 		sent: (type: string) => commands.filter(command => command.type === type).length,
 		/** A turn of the tab runs and ends in `errorMessage`. */
 		fail: async (errorMessage: string) => {
@@ -191,6 +217,8 @@ function world(patch: Partial<ResumeFact> = {}, options: WorldOptions = {}) {
 		},
 		markers: () => state.markers.map(marker => marker.reason),
 	};
+	activeWorlds.push(created);
+	return created;
 }
 
 beforeEach(() => {
@@ -200,6 +228,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+	for (const w of activeWorlds.splice(0)) w.dispose();
 	vi.useRealTimers();
 });
 
@@ -208,7 +237,7 @@ describe("a turn stock gave up on at a provider limit", () => {
 		["this computer's own tab", {}],
 		["a tab this computer hosts for a paired device", { peer: "desktop" }],
 	])("is tried again by itself when the limit is expected gone, on %s", async (_name, patch) => {
-		const w = world(patch);
+		const w = world(patch, { limitLookMs: LONG_WAIT_LOOK_MS });
 		const failedAt = Date.now();
 		await w.fail(WEEKLY_LIMIT);
 		// Shown as a wait with its time, the moment the turn ended: no click booked it.
@@ -242,7 +271,7 @@ describe("a turn stock gave up on at a provider limit", () => {
 	});
 
 	it("writes one runtime-log line for the wait and one for the try, so a turn that sat can be explained afterwards", async () => {
-		const w = world({ peer: "desktop" });
+		const w = world({ peer: "desktop" }, { limitLookMs: LONG_WAIT_LOOK_MS });
 		await w.fail(WEEKLY_LIMIT);
 		await advance(WEEKLY_LIMIT_MS);
 		expect(w.logs.filter(([message]) => message === "limit")).toEqual([
@@ -476,7 +505,7 @@ describe("a limit wait is called off as a scheduled retry is", () => {
 
 describe("a limit wait across a relaunch", () => {
 	it("is in the marker file while it holds, for a hosted tab with its device, and leaves it once the turn runs again", async () => {
-		const w = world({ peer: "desktop" });
+		const w = world({ peer: "desktop" }, { limitLookMs: LONG_WAIT_LOOK_MS });
 		await w.fail(WEEKLY_LIMIT);
 		expect(w.state.markers).toEqual([
 			expect.objectContaining({
@@ -494,14 +523,14 @@ describe("a limit wait across a relaunch", () => {
 
 	it("holds through a clean relaunch until the reset the last process recorded, and retries only then", async () => {
 		// Re-review W2-2: the process that armed the wait wrote its time in the marker; the next one never retries early.
-		const first = world();
+		const first = world({}, { limitLookMs: LONG_WAIT_LOOK_MS });
 		await first.fail(WEEKLY_LIMIT);
 		const [marker] = first.state.markers;
 		expect(marker).toMatchObject({ reason: "limit", until: Date.now() + WEEKLY_LIMIT_MS });
-		// The first process quits (a quit underway sends nothing more).
-		first.state.frozen = true;
+		// The first process quits: its timers end with it and it sends nothing more.
+		first.dispose();
 		await advance(HOUR);
-		const w = world({}, { marker: { ...(marker as ResumeMarker), tab: "old" } });
+		const w = world({}, { marker: { ...(marker as ResumeMarker), tab: "old" }, limitLookMs: LONG_WAIT_LOOK_MS });
 		await advance(0);
 		expect(w.sent("retry")).toBe(0);
 		expect(w.shown.at(-1)).toMatchObject({ at: (marker as ResumeMarker).until, limit: true });
