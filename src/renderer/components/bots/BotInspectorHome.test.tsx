@@ -8,6 +8,7 @@ import { useChatInspector } from "../../hooks/use-chat-inspector";
 import { useCurrentSessionTitle } from "../../hooks/use-current-session-title";
 import { I18nProvider, loadLocale, setLanguageOverride } from "../../lib/i18n";
 import { TabRuntimeProvider } from "../../lib/tab-runtime-provider";
+import { useBotQuestionsUi } from "../../stores/bot-questions";
 import { ensureBots, resetBotsForTest, useBotsStore } from "../../stores/bots";
 import { resetSessionListFeeds, sessionListFeed } from "../../stores/session-list";
 import { type SessionTab, useTabsStore } from "../../stores/tabs";
@@ -207,11 +208,9 @@ describe("the side panel's bot Home", () => {
 		expect(document.querySelector("[data-inspector-done]")).toBeNull();
 		expect(document.querySelector("[data-bot-automation] [data-list-row-title]")?.textContent).toBe(title);
 		expect(document.querySelector("[data-bot-automations]")?.textContent).not.toContain("Ask Maple in chat");
-		// The screen's one white button: the first quick reply of the first question.
-		const primary = [...document.querySelectorAll("[data-inspector-quick-replies] button")].filter(button =>
-			/accent/.test(button.getAttribute("class") ?? ""),
-		);
-		expect(primary.map(button => button.textContent)).toEqual(["Today"]);
+		// Needs you folds each question to one line: no quick replies or Reply yourself spread in the panel.
+		expect(document.querySelectorAll("[data-inspector-needs] li")).toHaveLength(1);
+		expect(document.querySelector("[data-inspector-needs] [data-choice]")).toBeNull();
 	});
 
 	it("orders items in progress, waiting, then done: every open one, the three latest done, the earlier ones folded into a list that scrolls in itself (#76)", async () => {
@@ -325,7 +324,9 @@ describe("the side panel's bot Home", () => {
 		expect(doc.querySelector("[data-inspector-done-more]")).toBeNull();
 	});
 
-	it("lists the bot's questions under Needs you, opens one in place with its quick replies, and answers through the core", async () => {
+	it("lists the bot's questions under Needs you one line each and opens one over the chat's composer", async () => {
+		const marked = item("mark-4", 4, { title: "Check the logs", status: "needs_you" });
+		useBotsStore.setState({ state: { bots: [bot], items: [asking, working, marked] } });
 		await act(async () =>
 			root.render(
 				<I18nProvider>
@@ -334,24 +335,23 @@ describe("the side panel's bot Home", () => {
 			),
 		);
 		const doc = globalThis.document;
-		const needs = doc.querySelector("[data-inspector-needs]");
-		expect(needs?.textContent).toContain("#3 Pick the release window");
-		expect(needs?.textContent).toContain("When should the release go out?");
+		const rows = [...doc.querySelectorAll("[data-inspector-needs] [data-inspector-needs-you]")];
+		// The number and the question's first line, nothing else.
+		expect(rows.map(row => row.textContent)).toEqual(["#3 When should the release go out?", "#4 Check the logs"]);
 		expect(doc.querySelector('[data-inspector-needs] [data-inspector-needs-you="work-2"]')).toBeNull();
 		expect(doc.querySelector('[data-inspector-items] [data-inspector-open-item="work-2"]')).not.toBeNull();
 
+		// A question opens its card over the composer of the chat the panel follows; the list stays.
 		await click('[data-inspector-needs-you="ask-3"] button');
-		expect(useItemsUi.getState().open[panelItemsOwner(bot)]).toBe(itemPlace(bot.id, undefined, "ask-3"));
-		expect(doc.querySelector('[data-inspector-item="ask-3"] [data-bot-item-page="ask-3"]')).not.toBeNull();
-		expect(doc.querySelector("[data-bot-item-question='31']")?.textContent).toContain("Today");
+		expect(useBotQuestionsUi.getState().openByTab[botTab.id]).toBe("ask-3");
+		expect(useItemsUi.getState().open[panelItemsOwner(bot)] ?? null).toBeNull();
+		expect(command).not.toHaveBeenCalledWith(expect.objectContaining({ action: "item" }));
 
-		await click('[data-bot-item-question="31"] [data-choice="Today"]');
-		expect(command).toHaveBeenCalledWith(
-			expect.objectContaining({ action: "item", id: "ask-3", answer: { text: "Today", question: 31 } }),
-		);
-
+		// An item marked Needs you without a question opens in place.
+		await click('[data-inspector-needs-you="mark-4"] button');
+		expect(useItemsUi.getState().open[panelItemsOwner(bot)]).toBe(itemPlace(bot.id, undefined, "mark-4"));
+		expect(doc.querySelector('[data-inspector-item="mark-4"]')).not.toBeNull();
 		await click("[data-bot-item-back]");
-		expect(useItemsUi.getState().open[panelItemsOwner(bot)]).toBeNull();
 		expect(doc.querySelector("[data-inspector-needs]")).not.toBeNull();
 	});
 });
@@ -362,7 +362,7 @@ function Shell() {
 }
 
 describe("the bot Home's operations", () => {
-	it("answers a question from its quick reply without opening it, and lists unlinked workers inside Items with no duplicate Workers section", async () => {
+	it("lists unlinked workers inside Items with no duplicate Workers section", async () => {
 		const withWorkers: Bot = {
 			...bot,
 			workers: [
@@ -393,12 +393,6 @@ describe("the bot Home's operations", () => {
 			),
 		);
 		const doc = globalThis.document;
-		await click('[data-inspector-quick-replies] [data-choice="Tomorrow"]');
-		expect(command).toHaveBeenCalledWith(
-			expect.objectContaining({ action: "item", id: "ask-3", answer: { text: "Tomorrow", question: 31 } }),
-		);
-		// The list stays: a quick reply never opens the item.
-		expect(useItemsUi.getState().open[panelItemsOwner(bot)] ?? null).toBeNull();
 		// No duplicate Workers section: unlinked active workers sit inside Items, running first then finished.
 		expect(doc.querySelector('[data-panel-section="workers"]')).toBeNull();
 		const workers = [...doc.querySelectorAll('[data-panel-section="items"] [data-bot-worker]')];

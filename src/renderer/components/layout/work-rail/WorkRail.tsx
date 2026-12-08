@@ -4,19 +4,20 @@
  * island row, 0 px. While the panel is closed or hidden (a narrow window, a split pane, a phone), the same facts fold
  * into the composer's own first line, inside its border: 32 px (30 px on a phone) over one hairline.
  *
- * The rail shows only while there is work to act on or watch (#73), else nothing, 0 px: a bot's chat with a question,
- * a worker at work, a branch to merge or an item in progress (`BotRailModel.empty`; planned items and routines alone
- * do not raise it); a session with an open todo, changes, a running or failed check, a port or an agent
+ * The rail shows only while there is work to act on or watch (#73), else nothing, 0 px: a bot's chat with an item
+ * waiting on the owner, a worker at work, a branch to merge or an item in progress (`BotRailModel.empty`; planned
+ * items and routines alone do not raise it); a session with an open todo, changes, a running or failed check, a port or an agent
  * (`sessionRailActive`; a clean branch's name alone does not). The panel's own button still opens the panel or sheet.
  *
- * - A bot's chat (B1): `● Needs you N  question | Reply | ◌ N | ⑂ N | Merge | ☰ N | ↻ N`: the workers at work, the
+ * - A bot's chat (B1): `● Needs you N  item | Reply | ◌ N | ⑂ N | Merge | ☰ N | ↻ N`: the workers at work, the
  *   branches to merge, the open items and the routines are a mark and a figure each, their words the part's name and
- *   tooltip. Reply (the first question's quick replies, or Reply yourself) and Merge (the merge asked in the bot's own message
+ *   tooltip. Its Needs you counts the items waiting without a question (a question has its own bar above the composer,
+ *   `BotQuestionsDock`). Reply (the item opened in the panel) and Merge (the merge asked in the bot's own message
  *   box, as the panel's Merge does) act from the rail in one click; every other part opens the panel on the bot's Home.
  * - A project session (B2): `branch ↑N | ◌ N/M current todo | +A −D | ✓ N/M | ● :port | Agents N`, each part opening
  *   the panel's view that holds it (Work, Changes, Checks, Preview) or the sidebar's agents.
  * - A phone (C1): one summary line over a full 1 px hairline, its facts parted by middle dots and never left blank (a
- *   bot's `● Needs you N · question · Workers N`, else `◌ Workers N · the item or title of the newest one at work ·
+ *   bot's `● Needs you N · item · Workers N`, else `◌ Workers N · the item or title of the newest one at work ·
  *   Items M`; a session's `branch ↑N · ◌ Todos N/M · +A −D · Agents N`, the branch alone giving way), ending in a
  *   chevron. The whole line is one way in (#121, the owner's phone: the chevron used to open the board as a second
  *   card over the line while the line opened a sheet): a tap or a swipe up opens the one bottom sheet
@@ -74,10 +75,9 @@ import { useTodoStore } from "../../../stores/todo";
 import { type InspectorTab, useUiStore } from "../../../stores/ui";
 import { useWorkBoardStore } from "../../../stores/work-board";
 import { botAutomations, useSchedulesOf } from "../../bots/bot-automations";
-import { isClosed, questionLine } from "../../bots/items/item-model";
+import { isClosed } from "../../bots/items/item-model";
 import { showBotItemInPanel } from "../../bots/items/item-place";
-import { sendComment } from "../../bots/items/item-store";
-import { ContextMenu, type ContextMenuAnchor, PanelErrorBoundary, StatusDot, WorkingArc } from "../../common";
+import { PanelErrorBoundary, StatusDot, WorkingArc } from "../../common";
 import { type Repository, repositoryDiff, useRepository } from "../../panels/use-repository";
 import { devServers } from "../work-board/session-board";
 import { useRecentChecks } from "../work-board/use-turn-check";
@@ -289,7 +289,10 @@ function BotRail({ bot, phone, tabId }: { bot: Bot; phone: boolean; tabId: strin
 	const schedules = useSchedulesOf(bot.device);
 	const routines = botAutomations(bot, schedules).length;
 	const model = useMemo(() => {
-		const open = items.filter(item => !item.closedAt && !isClosed(item.status));
+		const listed = items.filter(item => !item.closedAt && !isClosed(item.status));
+		// A question folds into its own bar above the composer (`BotQuestionsDock`): one fact, one place.
+		const asking = new Set(itemsNeedingYou(listed, null, Date.now()).filter(item => item.question));
+		const open = listed.filter(item => !asking.has(item));
 		const needs = itemsNeedingYou(open, null, Date.now());
 		const working = open.filter(item => item.status === "working").length;
 		return botRailModel({ open, needs, workers: bot.workers ?? [], routines, working });
@@ -297,19 +300,11 @@ function BotRail({ bot, phone, tabId }: { bot: Bot; phone: boolean; tabId: strin
 	// The workers the rail names: the merges it asks for and, on a phone, the one at work.
 	const named = useMemo(() => (model.lead ? [...model.mergeable, model.lead] : model.mergeable), [model]);
 	const itemTitle = useWorkerItemTitles(bot, named);
-	const [menu, setMenu] = useState<ContextMenuAnchor | null>(null);
 	const first = model.needs[0];
 	if (model.empty) return null;
 	const home = () => revealBotPanel(bot);
-	const question = first?.question;
-	const reply = (event: MouseEvent<HTMLButtonElement>) => {
-		if (!first) return;
-		if (!question || question.options.length === 0) {
-			showBotItemInPanel(bot, first.id);
-			return;
-		}
-		const box = event.currentTarget.getBoundingClientRect();
-		setMenu({ x: box.left, y: box.top });
+	const reply = () => {
+		if (first) showBotItemInPanel(bot, first.id);
 	};
 	const mergeable = model.mergeable[0];
 	const merge = () => {
@@ -330,7 +325,7 @@ function BotRail({ bot, phone, tabId }: { bot: Bot; phone: boolean; tabId: strin
 						<StatusDot decorative tone="attention" />
 						<b>{t("workRail.needs", { count: model.needs.length })}</b>
 						{dot}
-						{first && <span className="omp-work-rail-quiet">{questionLine(question?.text ?? first.title)}</span>}
+						{first && <span className="omp-work-rail-quiet">{first.title}</span>}
 					</Part>
 				)}
 				{model.workers > 0 && (
@@ -374,7 +369,7 @@ function BotRail({ bot, phone, tabId }: { bot: Bot; phone: boolean; tabId: strin
 					<Part flex label={t("workRail.openPanel")} name="needs" onClick={home} phone={false}>
 						<StatusDot decorative tone="attention" />
 						<b>{t("workRail.needs", { count: model.needs.length })}</b>
-						<span className="omp-work-rail-quiet">{questionLine(question?.text ?? first.title)}</span>
+						<span className="omp-work-rail-quiet">{first.title}</span>
 					</Part>
 					<Part act name="reply" onClick={reply} phone={false}>
 						{t("workRail.reply")}
@@ -429,28 +424,6 @@ function BotRail({ bot, phone, tabId }: { bot: Bot; phone: boolean; tabId: strin
 				</Part>
 			)}
 			<span aria-hidden className="omp-work-rail-fill" />
-			{menu && first && question && (
-				<ContextMenu
-					ariaLabel={t("workRail.replyMenu", { question: questionLine(question.text) })}
-					items={[
-						...question.options.map(option => ({
-							id: `option:${option}`,
-							label: option,
-							onSelect: () => sendComment(first, option, question.id),
-						})),
-						{
-							id: "reply-yourself",
-							label: t("bots.inspector.reply"),
-							separatorBefore: true,
-							onSelect: () => showBotItemInPanel(bot, first.id),
-						},
-					]}
-					onClose={() => setMenu(null)}
-					side="above"
-					x={menu.x}
-					y={menu.y}
-				/>
-			)}
 		</RailFrame>
 	);
 }
