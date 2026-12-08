@@ -144,7 +144,6 @@ static EVENT_SINK: OnceLock<EventSink> = OnceLock::new();
 
 /// Installs the sink every later `emit`/`emit_bin` writes to. Once only, and only before the first event (which fixes
 /// `EventSink::HOST`): otherwise it is handed back unchanged.
-#[allow(dead_code)] // The native sink's seam: the last H-final unit is its first caller.
 pub(crate) fn set_event_sink(sink: EventSink) -> Result<(), EventSink> {
     EVENT_SINK.set(sink)?;
     log::log("node_host.eventSink", json!({"sink": sink.name}));
@@ -214,7 +213,6 @@ static REQUEST_SINK: OnceLock<RequestSink> = OnceLock::new();
 
 /// Installs the sink every later request and cancel goes through. Once only, and only before the first of them (which
 /// fixes `RequestSink::HOST`): otherwise it is handed back unchanged.
-#[allow(dead_code)] // The native responder's seam: the last H-final unit is its first caller.
 pub(crate) fn set_request_sink(sink: RequestSink) -> Result<(), RequestSink> {
     REQUEST_SINK.set(sink)?;
     log::log("node_host.requestSink", json!({"sink": sink.name}));
