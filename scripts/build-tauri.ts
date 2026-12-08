@@ -4,6 +4,7 @@ import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import compatibility from "../src/shared/app-compatibility.json";
 import { cargoEnv, cargoPath, rustcPath } from "./cargo";
+import { releaseStripEnv, stripMachO } from "./mac-strip";
 
 export const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 export const TAURI_DIR = path.join(REPO_ROOT, "native/momo/crates/tauri-shell");
@@ -52,6 +53,7 @@ function sourceFiles(): Map<string, string> {
 		"native/momo/crates/core/src/ipc/channels.json",
 		"native/momo/Cargo.toml",
 		"native/momo/.cargo/config.toml",
+		"scripts/mac-strip.ts",
 		"resources/brand/tray.png",
 		"resources/brand/tray@2x.png",
 		"resources/brand/trayTemplate.png",
@@ -141,6 +143,7 @@ export async function buildTauri(testAutomation = false): Promise<string> {
 	const env = {
 		...cargoEnv(cargo),
 		CARGO_TARGET_DIR: targetDir,
+		...releaseStripEnv(),
 		...(process.platform === "darwin" ? { MACOSX_DEPLOYMENT_TARGET: compatibility.minimumMacOS } : {}),
 	};
 	const features = testAutomation ? [TEST_AUTOMATION] : [];
@@ -166,6 +169,8 @@ export async function buildTauri(testAutomation = false): Promise<string> {
 		const output = path.join(target, destination);
 		fs.copyFileSync(built, output);
 		fs.chmodSync(output, 0o755);
+		// macOS: cargo links unstripped (releaseStripEnv); Apple's strip runs on the staged copy.
+		stripMachO(output);
 		files[destination] = sha256(output);
 	}
 	const version = Bun.spawnSync([rustcPath(cargo), "--version"], { env });
