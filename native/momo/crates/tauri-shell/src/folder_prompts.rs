@@ -162,7 +162,7 @@ fn start(state: &mut State) {
         for line in BufReader::new(stdout).lines() {
             let Ok(line) = line else { break };
             if let Some(prompt) = parse(&line).filter(is_momo_folder_prompt) {
-                crate::node_host::emit(
+                crate::native_sink::emit(
                     "system.folderPrompt",
                     json!({ "service": prompt.service, "responsible": prompt.responsible }),
                 );

@@ -10,6 +10,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use shell_core::netmap::{self, Credentials, FetchParams, LoginAnswer, Redirect};
 
+use crate::native_sink;
 use crate::node_host::{self, Call};
 use session::ProxyMode;
 
@@ -213,7 +214,7 @@ impl Transfer {
             return;
         }
         for chunk in bytes.chunks(MAX_CHUNK) {
-            crate::node_host::emit_bin("net.chunk", json!({"reqId": self.params.req_id}), chunk);
+            crate::native_sink::emit_bin("net.chunk", json!({"reqId": self.params.req_id}), chunk);
         }
     }
 
@@ -236,7 +237,7 @@ impl Transfer {
                     Some(error) => json!({"reqId": self.params.req_id, "error": error}),
                     None => json!({"reqId": self.params.req_id}),
                 };
-                crate::node_host::emit("net.end", data);
+                crate::native_sink::emit("net.end", data);
             }
         }
         let login = state.login.take();
@@ -276,7 +277,7 @@ impl Transfer {
             answer(LoginAnswer::Cancel);
         }
         let transfer = Arc::downgrade(self);
-        node_host::request(
+        native_sink::request(
             "net.login",
             netmap::login_params(self.params.req_id, &challenge),
             None,

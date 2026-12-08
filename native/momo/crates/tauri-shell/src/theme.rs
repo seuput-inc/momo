@@ -110,7 +110,7 @@ pub fn refresh() {
         }
     });
     if let Some(now) = changed {
-        crate::node_host::emit("theme.changed", now);
+        crate::native_sink::emit("theme.changed", now);
     }
 }
 

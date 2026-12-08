@@ -150,7 +150,7 @@ pub fn configure_app<'a, M: Manager<Wry>>(
             return true;
         }
         if let DownloadEvent::Requested { url, destination } = event {
-            crate::node_host::emit("session.download", json!({"partition":partition,"wcId":wc_id,
+            crate::native_sink::emit("session.download", json!({"partition":partition,"wcId":wc_id,
                 "url":url.as_str(),"filename":destination.file_name().map(|v|v.to_string_lossy()).unwrap_or_default(),
                 "mimeType":"","totalBytes":-1}));
         }

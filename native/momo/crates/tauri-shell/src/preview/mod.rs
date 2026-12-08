@@ -22,7 +22,7 @@ pub(crate) use profiles::profile_browser;
 
 use crate::preview_surface as native;
 use crate::{
-    node_host,
+    native_sink, node_host,
     registry::{Identity, Kind},
     runtime, wc_event, wc_state,
 };
@@ -171,7 +171,7 @@ impl NavigationHandler for NavigationGate {
                     continue;
                 }
                 let (send, receive) = oneshot::channel();
-                node_host::request(
+                native_sink::request(
                     "wc.navigate",
                     json!({"wcId":route.wc,"kind":kind,"url":url,
                     "isMainFrame":main,"isSameDocument":false,"isRedirect":kind=="will-redirect"}),
@@ -214,7 +214,7 @@ impl NavigationHandler for NavigationGate {
                 .cloned()?;
             pages.current(route.wc).ok()?;
             let (send, receive) = oneshot::channel();
-            node_host::request(
+            native_sink::request(
                 "wc.login",
                 json!({"wcId":route.wc,"url":challenge.url,"origin":challenge.origin,
                     "scheme":challenge.scheme,"realm":challenge.realm}),
@@ -1196,7 +1196,7 @@ async fn execute(
                         .ok_or_else(|| WireError::new("invalid", "invalid frame rate"))?
                         as u32;
                     entry.document.lock().expect("Preview document").fps = fps;
-                    crate::node_host::emit("wc.state", json!({"wcId":wc,"frameRate":fps}));
+                    crate::native_sink::emit("wc.state", json!({"wcId":wc,"frameRate":fps}));
                     json!({})
                 }
                 "startPainting" | "stopPainting" | "invalidate" => {
@@ -1233,7 +1233,7 @@ async fn execute(
                         if let Some(ack) = ack {
                             schedule_frame_ack(&entry, ack);
                         }
-                        crate::node_host::emit(
+                        crate::native_sink::emit(
                             "wc.paint",
                             json!({"wcId":wc,"width":width,"height":height,"scale":scale}),
                         );
@@ -1578,7 +1578,7 @@ async fn register(
             ),
         });
     }
-    crate::node_host::emit(
+    crate::native_sink::emit(
         "wc.state",
         json!({"wcId":wc,"nativeScaleFactor":viewport.device_scale_factor}),
     );
@@ -1858,7 +1858,7 @@ async fn offscreen_operation(pages: &Pages, wc: u64, params: &Value) -> Result<V
                 entry.document.lock().expect("Preview document").viewport = previous;
                 return Err(wire(error));
             }
-            crate::node_host::emit(
+            crate::native_sink::emit(
                 "wc.state",
                 json!({"wcId":wc,"nativeScaleFactor":viewport.device_scale_factor}),
             );
@@ -1932,7 +1932,7 @@ fn offscreen_state(wc: u64, viewport: Viewport) {
         .and_then(|page| page.identity.win);
     if let Some(win) = win {
         let bounds = json!({"x":0,"y":0,"width":viewport.width,"height":viewport.height});
-        crate::node_host::emit(
+        crate::native_sink::emit(
             "win.state",
             json!({"winId":win,"bounds":bounds,"normalBounds":bounds,"contentBounds":bounds,
             "visible":false,"focused":false,"minimized":false,"maximized":false,"fullscreen":false}),
@@ -2167,7 +2167,7 @@ async fn observe(
                             .lock()
                             .expect("Preview routes")
                             .retain(|_, child| child.debugger.as_deref() != Some(session));
-                        crate::node_host::emit(
+                        crate::native_sink::emit(
                             "wc.cdp.detached",
                             json!({"wcId":route.wc,"reason":"target closed"}),
                         );
@@ -2264,7 +2264,7 @@ async fn observe(
             if let Some(nested) = nested {
                 message["sessionId"] = json!(nested);
             }
-            crate::node_host::emit("wc.cdp.message", message);
+            crate::native_sink::emit("wc.cdp.message", message);
             continue;
         }
         if event.method == "Target.targetCrashed" {
@@ -2282,7 +2282,7 @@ async fn observe(
         if event.method == "Page.downloadWillBegin" {
             // Chromium has refused it already (`Browser.setDownloadBehavior` deny); the page's own session names it,
             // as Electron's `will-download` named the page, so the panel can offer the address to the system browser.
-            crate::node_host::emit(
+            crate::native_sink::emit(
                 "session.download",
                 json!({"partition":entry.partition,"wcId":route.wc,"url":event.params["url"],
                     "filename":event.params["suggestedFilename"],"mimeType":"","totalBytes":-1}),
@@ -2484,7 +2484,7 @@ async fn observe(
                                 _ => {}
                             }
                         }
-                        crate::node_host::emit(
+                        crate::native_sink::emit(
                             "wc.paint",
                             json!({"wcId":route.wc,"width":width,"height":height,"scale":scale}),
                         );
@@ -2595,7 +2595,7 @@ fn update_page(entry: &Entry, wc: u64, update: events::Update) {
             if same_document {
                 wc_event(wc, "did-navigate-in-page", json!([url, true]));
             } else {
-                crate::node_host::emit("wc.state", json!({"wcId":wc,"crashed":false}));
+                crate::native_sink::emit("wc.state", json!({"wcId":wc,"crashed":false}));
                 wc_event(wc, "did-navigate", json!([url]));
                 if restored {
                     stop_loading(wc);
@@ -2654,7 +2654,7 @@ fn update_page(entry: &Entry, wc: u64, update: events::Update) {
             if let Some(page) = runtime().registry.lock().expect("registry").page_mut(wc) {
                 page.loading = false;
             }
-            crate::node_host::emit(
+            crate::native_sink::emit(
                 "wc.state",
                 json!({"wcId":wc,"loading":false,"crashed":true}),
             );
@@ -2665,7 +2665,7 @@ fn update_page(entry: &Entry, wc: u64, update: events::Update) {
             frame_name,
             user_gesture,
         } => {
-            node_host::request(
+            native_sink::request(
                 "wc.windowOpen",
                 json!({"wcId":wc,"url":url,"frameName":frame_name,
                 "disposition":if user_gesture{"foreground-tab"}else{"new-popup"},"features":""}),
@@ -2677,7 +2677,7 @@ fn update_page(entry: &Entry, wc: u64, update: events::Update) {
             let mut document = entry.document.lock().expect("Preview document");
             if document.debugger.as_deref() == Some(&session_id) {
                 document.debugger = None;
-                crate::node_host::emit(
+                crate::native_sink::emit(
                     "wc.cdp.detached",
                     json!({"wcId":wc,"reason":"target closed"}),
                 );
@@ -2772,7 +2772,7 @@ async fn refresh_state(entry: &Entry, wc: u64) {
             history["currentIndex"].as_u64(),
             history["entries"].as_array(),
         ) {
-            crate::node_host::emit(
+            crate::native_sink::emit(
                 "wc.state",
                 json!({"wcId":wc,"canGoBack":index>0,"canGoForward":index+1<entries.len() as u64}),
             );
