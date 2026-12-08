@@ -44,7 +44,7 @@ function sha256(file: string): string {
 function sourceFiles(): Map<string, string> {
 	const files = new Map<string, string>();
 	// Outside the crates: the toolchain, the core's owner (one file the host links from the core crate, `#[path]` in
-	// tauri-shell main.rs), the core IPC channel manifest (`include_str!` in ipc_router.rs), the core workspace's
+	// tauri-shell src/cores.rs), the core IPC channel manifest (`include_str!` in ipc_router.rs), the core workspace's
 	// manifest (it gives `crates/sysproxy`, one of its members, its edition and lints), and the tray's pictures that
 	// tauri-shell/src/tray.rs embeds.
 	for (const file of [
