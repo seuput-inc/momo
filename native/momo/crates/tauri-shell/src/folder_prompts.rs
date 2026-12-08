@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use serde_json::json;
 
-use crate::host::{self, Call};
+use crate::node_host::Call;
 
 /// The app's bundle id: the one TCC names as responsible for what Momo and its children read.
 const BUNDLE_ID: &str = "com.seuput.momo";
@@ -162,7 +162,7 @@ fn start(state: &mut State) {
         for line in BufReader::new(stdout).lines() {
             let Ok(line) = line else { break };
             if let Some(prompt) = parse(&line).filter(is_momo_folder_prompt) {
-                host::event(
+                crate::node_host::emit(
                     "system.folderPrompt",
                     json!({ "service": prompt.service, "responsible": prompt.responsible }),
                 );

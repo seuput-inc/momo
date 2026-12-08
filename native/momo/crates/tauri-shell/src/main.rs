@@ -28,6 +28,7 @@ mod mac_drag;
 mod migrate_watch;
 mod native_chrome;
 mod native_services;
+mod native_sink;
 mod network;
 mod node_host;
 mod notification_popup;
@@ -189,7 +190,7 @@ fn gpu_process_gone(mut details: Value) {
             .expect("launch protection")
             .apply("crash", &crash);
     }
-    host::event("app.childProcessGone", details);
+    node_host::emit("app.childProcessGone", details);
 }
 fn failed(error: impl std::fmt::Display) -> WireError {
     WireError::new("failed", error.to_string())
@@ -212,10 +213,10 @@ fn number(value: &Value, key: &str) -> Result<u64, WireError> {
         .ok_or_else(|| WireError::new("invalid", format!("invalid {key}")))
 }
 fn wc_event(wc: u64, name: &str, args: Value) {
-    host::event("wc.event", json!({"wcId":wc,"name":name,"args":args}));
+    node_host::emit("wc.event", json!({"wcId":wc,"name":name,"args":args}));
 }
 fn win_event(win: u64, name: &str) {
-    host::event("win.event", json!({"winId":win,"name":name,"args":[]}));
+    node_host::emit("win.event", json!({"winId":win,"name":name,"args":[]}));
 }
 fn window_for_wc(wc: u64) -> Result<WebviewWindow, WireError> {
     let label = runtime()
@@ -264,7 +265,7 @@ fn wc_state(wc: u64) {
         {
             state["userAgent"] = json!(agent);
         }
-        host::event("wc.state", state);
+        node_host::emit("wc.state", state);
     }
 }
 fn win_state(window: &WebviewWindow, win: u64) -> Result<Value, WireError> {
@@ -297,7 +298,7 @@ fn win_state(window: &WebviewWindow, win: u64) -> Result<Value, WireError> {
     if !maximized && !minimized && !fullscreen {
         state["normalBounds"] = bounds;
     }
-    host::event("win.state", state.clone());
+    node_host::emit("win.state", state.clone());
     Ok(state)
 }
 fn profile_bootstrap(url: &str) -> bool {
@@ -675,7 +676,7 @@ fn node_prevents_navigation(wc: u64, url: &tauri::Url) -> bool {
     } else {
         url.to_string()
     };
-    let answer = host::request_blocking(
+    let answer = node_host::request_blocking(
         "wc.navigate",
         json!({"wcId":wc,"kind":"will-navigate","url":shown,"isMainFrame":true,"isSameDocument":false,"isRedirect":false}),
         Duration::from_secs(2),
@@ -711,7 +712,7 @@ fn close_record(wc: u64) {
     app_window::closed(wc);
     if let Some(page) = page {
         if let Some(win) = page.identity.win {
-            host::event(
+            node_host::emit(
                 "win.state",
                 json!({"winId":win,"visible":false,"focused":false}),
             );
@@ -1286,7 +1287,7 @@ fn load_app(wc: u64, window: &WebviewWindow, url: &str) -> Result<(), WireError>
         )
         .map_err(failed)
 }
-fn wc_op(call: host::Call) {
+fn wc_op(call: node_host::Call) {
     let Some(call) = defer_app_load(call) else {
         return;
     };
@@ -1355,7 +1356,7 @@ fn wc_apply(params: &Value) -> Result<Option<Later>, WireError> {
     }
     Ok(None)
 }
-fn dispatch_ui(call: host::Call) {
+fn dispatch_ui(call: node_host::Call) {
     let Some(call) = network::dispatch(call) else {
         return;
     };
@@ -1418,7 +1419,7 @@ fn dispatch_ui(call: host::Call) {
                 return;
             }
             call.ok(json!({}));
-            host::event("app.ready", json!({}));
+            node_host::emit("app.ready", json!({}));
             return;
         }
         #[cfg(target_os = "macos")]
@@ -1846,13 +1847,13 @@ async fn omp_ipc(
             let params =
                 json!({"wcId":identity.wc,"frameUrl":url.as_str(),"channel":channel,"args":args});
             if kind == "send" {
-                host::event("ipc.send", params);
+                node_host::emit("ipc.send", params);
                 return Ok(json!({}));
             }
             let started = std::time::Instant::now();
             let answer = tauri::async_runtime::spawn_blocking(move || {
                 let mut answer =
-                    host::request_blocking("ipc.invoke", params, Duration::from_secs(180));
+                    node_host::request_blocking("ipc.invoke", params, Duration::from_secs(180));
                 core_pages::fence(&mut answer);
                 answer
             })
@@ -1995,6 +1996,9 @@ fn run() -> Result<i32, Box<dyn std::error::Error>> {
         }
     };
     open_start_log()?;
+    // The native router is every request's and event's sink from here on (`native_sink.rs`): its own methods in Rust,
+    // the rest to Node's host unchanged. Before any event or request, so it is the one the shell keeps.
+    native_sink::install();
     let exe_dir = exe.parent().ok_or("executable has no parent")?;
     let packaged_resources = if cfg!(target_os = "macos") {
         exe_dir.join("../Resources")
@@ -2262,7 +2266,7 @@ fn run() -> Result<i32, Box<dyn std::error::Error>> {
     Ok(code)
 }
 
-fn defer_app_load(call: host::Call) -> Option<host::Call> {
+fn defer_app_load(call: node_host::Call) -> Option<node_host::Call> {
     if call.params["op"].as_str() != Some("loadURL") {
         return Some(call);
     }
@@ -2300,7 +2304,7 @@ fn defer_app_load(call: host::Call) -> Option<host::Call> {
     };
     let id = call.id();
     let (cancel, mut cancelled) = tokio::sync::oneshot::channel();
-    host::on_cancel(id, move || {
+    node_host::on_cancel(id, move || {
         let _ = cancel.send(());
     });
     tauri::async_runtime::spawn(async move {
@@ -2311,21 +2315,21 @@ fn defer_app_load(call: host::Call) -> Option<host::Call> {
             }
             tokio::select! {
                 _=&mut cancelled=>{
-                    host::forget_cancel(id);call.err("cancelled","app navigation cancelled before native attachment");return;
+                    node_host::forget_cancel(id);call.err("cancelled","app navigation cancelled before native attachment");return;
                 }
                 changed=ready.changed()=>{
-                    if changed.is_err(){host::forget_cancel(id);call.err("gone","app initialization ended");return;}
+                    if changed.is_err(){node_host::forget_cancel(id);call.err("gone","app initialization ended");return;}
                 }
             }
         };
         if let Err(error) = result {
-            host::forget_cancel(id);
+            node_host::forget_cancel(id);
             call.err("preload", error);
             return;
         }
         if let Err(error) = runtime().app.run_on_main_thread(move || {
             let cancelled = cancelled.try_recv().is_ok();
-            host::forget_cancel(id);
+            node_host::forget_cancel(id);
             if cancelled {
                 call.err("cancelled", "app navigation cancelled before admission");
                 return;
@@ -2341,7 +2345,7 @@ fn defer_app_load(call: host::Call) -> Option<host::Call> {
             }
             wc_op(call);
         }) {
-            host::forget_cancel(id);
+            node_host::forget_cancel(id);
             log::log(
                 "app.attach.dispatch_failed",
                 json!({"error":error.to_string()}),
@@ -2359,7 +2363,7 @@ fn detach_app_window(window: &WebviewWindow) -> Result<(), WireError> {
     sessions::detach_app(&webview).map_err(failed)
 }
 
-fn destroy_app(wc: u64, call: Option<host::Call>) {
+fn destroy_app(wc: u64, call: Option<node_host::Call>) {
     let selected = (|| {
         let mut registry = runtime().registry.lock().expect("registry");
         let page = registry
