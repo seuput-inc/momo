@@ -10,9 +10,77 @@
 //! `mailbox/questions/question-reconcile.ts`), re-implemented over Momo's tab facts. Stock omp detects the stalls
 //! and runs the retries (`auto_retry_start`, `session/turn-recovery.ts`); this only says so to the opener.
 //!
+//! A silence is no stall while the child still works (#167): a tool call that runs (a long `cargo test` in the
+//! foreground), a background job, a build or test process of its session (`cargo`, `rustc`, `vitest`, …), or a heavy
+//! slot it holds or waits for. The pass looks for such work only once a silence reached `stall_note_ms`
+//! (`ChildWatch::stall_due`), and again at most every `WORK_RECHECK_MS` while it lasts; only a child with none of it
+//! is told as stalled.
+//!
 //! Pure: `ChildWatch::step` takes the facts one auto-close pass read and answers what to tell now.
 
 use std::collections::HashSet;
+
+/// While a silent child was last seen working, how long that answer stands before the pass looks again.
+pub const WORK_RECHECK_MS: f64 = 5.0 * 60_000.0;
+
+/// Build and test programs, by their executable's file name: one of them running in a child's session is work.
+const BUILD_OR_TEST: &[&str] = &[
+    "cargo",
+    "rustc",
+    "rustdoc",
+    "clippy-driver",
+    "cargo-clippy",
+    "cargo-nextest",
+    "cargo-test",
+    "vitest",
+    "jest",
+    "mocha",
+    "playwright",
+    "tsc",
+    "tsgo",
+    "pytest",
+    "go",
+    "gradle",
+    "gradlew",
+    "mvn",
+    "make",
+    "cmake",
+    "ninja",
+    "xcodebuild",
+    "swift-build",
+    "swift-test",
+];
+
+/// Runtimes a build or test program runs under (`node …/vitest.mjs`): their arguments name the program.
+const RUNTIMES: &[&str] = &[
+    "node", "bun", "deno", "npx", "pnpm", "npm", "yarn", "python", "python3", "uv",
+];
+
+/// The build or test program a process of a child's session runs, by its executable's file name and its first
+/// arguments (`node node_modules/.bin/vitest run`); None for anything else (its omp, a shell, a language server).
+pub fn build_or_test(name: &str, args: &[String]) -> Option<String> {
+    fn stem(path: &str) -> String {
+        let base = path.rsplit(['/', '\\']).next().unwrap_or(path);
+        let base = base.to_ascii_lowercase();
+        [".exe", ".cmd", ".mjs", ".cjs", ".js", ".py"]
+            .iter()
+            .find_map(|ext| base.strip_suffix(ext).map(str::to_owned))
+            .unwrap_or(base)
+    }
+    let known = |word: &str| BUILD_OR_TEST.contains(&word).then(|| word.to_owned());
+    let name = stem(name);
+    if let Some(found) = known(&name) {
+        return Some(found);
+    }
+    if !RUNTIMES.contains(&name.as_str()) {
+        return None;
+    }
+    args.iter()
+        .take(4)
+        .filter(|arg| !arg.starts_with('-'))
+        .map(|arg| stem(arg))
+        .find_map(|word| known(&word))
+}
 
 /// What a child does as one pass sees it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -57,6 +125,10 @@ pub struct WatchFacts {
     /// How long its running turn has shown no step (no tool call started or ended, no reply written; its start counts
     /// as one), when known.
     pub quiet_ms: Option<f64>,
+    /// What a look during a silence past `stall_note_ms` found it still doing (a running tool, a background job, a
+    /// build or test process, a heavy slot held or waited for); None when nothing, or not looked
+    /// (`ChildWatch::stall_due`).
+    pub working: Option<String>,
     pub now: f64,
     pub failure_settle_ms: f64,
     pub background_note_ms: f64,
@@ -104,9 +176,36 @@ pub struct ChildWatch {
     pub question: Option<String>,
     /// The opener ran a turn since the question reached it.
     pub opener_ran: bool,
+    /// The silence (its start) a look last found the child still working in, and when.
+    pub working_seen: Option<(i64, f64)>,
 }
 
 impl ChildWatch {
+    /// The start of the silence its running turn is in, once it lasted `stall_note_ms`; None while it moves, waits on
+    /// its opener's answer, or is not running.
+    fn silence(facts: &WatchFacts) -> Option<i64> {
+        let quiet = facts.quiet_ms?;
+        (facts.phase == Phase::Running
+            && facts.question.is_none()
+            && facts.stall_note_ms > 0.0
+            && quiet >= facts.stall_note_ms)
+            .then_some((facts.now - quiet) as i64)
+    }
+
+    /// A look in this silence found it working less than `WORK_RECHECK_MS` ago.
+    fn seen_working(&self, start: i64, now: f64) -> bool {
+        self.working_seen
+            .is_some_and(|(seen, at)| seen == start && now - at < WORK_RECHECK_MS)
+    }
+
+    /// A stall would be told now unless it still works: the pass looks for its work (`WatchFacts::working`) first.
+    pub fn stall_due(&self, facts: &WatchFacts) -> bool {
+        Self::silence(facts).is_some_and(|start| {
+            !self.told.contains(&format!("turn:stall:{start}"))
+                && !self.seen_working(start, facts.now)
+        })
+    }
+
     pub fn step(&mut self, facts: &WatchFacts) -> Vec<Tell> {
         let mut out = Vec::new();
         if facts.phase == Phase::Running && self.phase != Phase::Running {
@@ -185,19 +284,19 @@ impl ChildWatch {
         }
 
         // A turn with no step for `stall_note_ms` is told once per silence: a step after it starts a new one. A child
-        // waiting on its opener's answer is not stalled; that wait is told as unanswered.
-        if facts.phase == Phase::Running
-            && facts.question.is_none()
-            && facts.stall_note_ms > 0.0
-            && let Some(quiet) = facts.quiet_ms
-            && quiet >= facts.stall_note_ms
-            && self
-                .told
-                .insert(format!("turn:stall:{}", (facts.now - quiet) as i64))
-        {
-            out.push(Tell::Stalled {
-                minutes: (quiet / 60_000.0).floor() as u64,
-            });
+        // waiting on its opener's answer is not stalled; that wait is told as unanswered. Nor is one that still works
+        // (a running tool, a build or test, a heavy slot): only a child that shows nothing and runs nothing is.
+        if let Some(start) = Self::silence(facts) {
+            if facts.working.is_some() {
+                self.working_seen = Some((start, facts.now));
+            } else if !self.seen_working(start, facts.now)
+                && let Some(quiet) = facts.quiet_ms
+                && self.told.insert(format!("turn:stall:{start}"))
+            {
+                out.push(Tell::Stalled {
+                    minutes: (quiet / 60_000.0).floor() as u64,
+                });
+            }
         }
 
         if facts.question != self.question {

@@ -989,6 +989,97 @@ mod child_watch {
         );
     }
 
+    /// #167: a silent turn that still runs a build or test (or holds or waits for a heavy slot) is no stall; one that
+    /// shows nothing and runs nothing is told. The pass looks for work only when a stall is due, and a found work stands
+    /// for `WORK_RECHECK_MS` before the next look.
+    #[test]
+    fn a_silent_turn_that_still_builds_or_tests_is_no_stall_but_a_zombie_is() {
+        use super::super::child_watch::WORK_RECHECK_MS;
+        const MIN: f64 = 60_000.0;
+        let running = |now: f64, quiet: f64, working: Option<&str>| WatchFacts {
+            phase: Phase::Running,
+            quiet_ms: Some(quiet),
+            stall_note_ms: 30.0 * MIN,
+            working: working.map(str::to_owned),
+            ..facts(now)
+        };
+        let mut watch = ChildWatch::default();
+        // Not yet half an hour: no look is due.
+        assert!(!watch.stall_due(&running(29.0 * MIN, 29.0 * MIN, None)));
+        // Half an hour quiet while `cargo test` runs: looked, found working, nothing told.
+        let building = running(31.0 * MIN, 31.0 * MIN, Some("cargo running"));
+        assert!(watch.stall_due(&building));
+        assert!(watch.step(&building).is_empty());
+        // The answer stands for a while: no new look, and no tell from a pass that did not look.
+        let later = running(33.0 * MIN, 33.0 * MIN, None);
+        assert!(!watch.stall_due(&later));
+        assert!(watch.step(&later).is_empty());
+        // A heavy slot it waits for counts too.
+        let next = 31.0 * MIN + WORK_RECHECK_MS;
+        let waiting = running(next, next, Some("waiting for a heavy slot"));
+        assert!(watch.stall_due(&waiting));
+        assert!(watch.step(&waiting).is_empty());
+        // The build ended and nothing runs, still no step: a zombie, told once.
+        let gone = next + WORK_RECHECK_MS;
+        let zombie = running(gone, gone, None);
+        assert!(watch.stall_due(&zombie));
+        assert_eq!(
+            watch.step(&zombie),
+            vec![Tell::Stalled {
+                minutes: (gone / MIN) as u64
+            }]
+        );
+        assert!(!watch.stall_due(&running(gone + MIN, gone + MIN, None)));
+        assert!(
+            watch
+                .step(&running(gone + MIN, gone + MIN, None))
+                .is_empty()
+        );
+
+        // A child that never ran anything during its silence is told at once.
+        let mut watch = ChildWatch::default();
+        assert_eq!(
+            watch.step(&running(31.0 * MIN, 31.0 * MIN, None)),
+            vec![Tell::Stalled { minutes: 31 }]
+        );
+    }
+
+    #[test]
+    fn build_and_test_programs_are_known_by_name_or_by_what_their_runtime_runs() {
+        use super::super::child_watch::build_or_test;
+        let args = |list: &[&str]| list.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
+        assert_eq!(build_or_test("cargo", &[]), Some("cargo".into()));
+        assert_eq!(build_or_test("rustc", &[]), Some("rustc".into()));
+        assert_eq!(build_or_test("cargo.exe", &[]), Some("cargo".into()));
+        assert_eq!(
+            build_or_test("clippy-driver", &[]),
+            Some("clippy-driver".into())
+        );
+        assert_eq!(
+            build_or_test(
+                "node",
+                &args(&["node", "/w/node_modules/vitest/vitest.mjs", "run"])
+            ),
+            Some("vitest".into())
+        );
+        assert_eq!(
+            build_or_test("node.exe", &args(&["C:\\w\\node_modules\\.bin\\jest.js"])),
+            Some("jest".into())
+        );
+        // Its omp, a shell, a language server or a runtime running something else: no build or test.
+        assert_eq!(build_or_test("omp", &[]), None);
+        assert_eq!(build_or_test("zsh", &args(&["-c", "cargo test"])), None);
+        assert_eq!(build_or_test("rust-analyzer", &[]), None);
+        assert_eq!(
+            build_or_test("node", &args(&["node", "/w/server.js"])),
+            None
+        );
+        assert_eq!(
+            build_or_test("bun", &args(&["bun", "--smol", "omp.js"])),
+            None
+        );
+    }
+
     #[test]
     fn a_failed_turn_nothing_retries_is_told_once_after_it_held() {
         let mut watch = ChildWatch::default();
