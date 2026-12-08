@@ -211,7 +211,10 @@ impl AgentControl {
             }
             match args.action.as_str() {
                 "cancel" => {
-                    source.remove(&row.id).await?;
+                    let caller_session = (row.wakes && device.is_none() && caller.device.is_none())
+                        .then_some(caller.session_path.as_deref())
+                        .flatten();
+                    source.remove_for(&row.id, caller_session).await?;
                     return Ok(format!("Cancelled “{}” {where_}.", row.name));
                 }
                 "pause" | "resume" => {

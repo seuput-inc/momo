@@ -2366,3 +2366,189 @@ fn a_launch_stamps_every_unstamped_look_around_of_a_bot_and_nothing_else() {
             .is_empty()
     );
 }
+
+#[test]
+fn self_cancelling_a_running_wake_skips_stop_and_settles_cleanly_while_external_cancels_stop() {
+    let wake_draft = |session: &str| {
+        serde_json::json!({
+            "name": "[agent] Poll",
+            "prompt": "Check status",
+            "cwd": "/work",
+            "frequency": { "kind": "interval", "minutes": 5 },
+            "model": null,
+            "autoApprove": false,
+            "enabled": true,
+            "wakeSession": session,
+        })
+    };
+    let start_wake = |engine: &mut Engine, draft: &serde_json::Value, at: i64| {
+        let id = engine.create(draft, None, at).unwrap();
+        engine.outs.clear();
+        assert!(matches!(
+            engine.command(
+                &serde_json::json!({ "action": "runNow", "id": id }),
+                None,
+                None,
+                at + 1
+            ),
+            Ok(Commanded::Done)
+        ));
+        let run = engine
+            .outs
+            .iter()
+            .find_map(|out| match out {
+                Out::Prepare { run, .. } => Some(run.clone()),
+                _ => None,
+            })
+            .expect("prepare emitted");
+        engine.outs.clear();
+        engine.prepared(&run, None, at + 2);
+        engine.started(&run, at + 3);
+        engine.outs.clear();
+        (id, run)
+    };
+    let has_stop = |outs: &[Out], run: &str| {
+        outs.iter()
+            .any(|out| matches!(out, Out::Stop { run: stopped } if stopped == run))
+    };
+
+    // 1. Self-cancel: callerSession matches wakeSession → no Out::Stop, schedule removed, and `ended` settles cleanly.
+    let mut engine = engine(std::sync::Arc::default());
+    engine.load(None, 0);
+    let (id, run) = start_wake(&mut engine, &wake_draft("/s/self.jsonl"), 1_000);
+    assert!(matches!(
+        engine.command(
+            &serde_json::json!({ "action": "delete", "id": id, "callerSession": "/s/self.jsonl" }),
+            None,
+            None,
+            1_010,
+        ),
+        Ok(Commanded::Done)
+    ));
+    assert!(
+        !has_stop(&engine.outs, &run),
+        "self-cancel must not emit Out::Stop"
+    );
+    assert_eq!(engine.state()["schedules"], serde_json::json!([]));
+    assert_eq!(engine.state()["runs"][0]["status"], "running");
+    // Once the wake turn finishes normally, the run settles as succeeded with no leak.
+    engine.outs.clear();
+    engine.ended(&run, Some(0), None, 1_020);
+    assert!(
+        engine
+            .outs
+            .iter()
+            .any(|out| matches!(out, Out::RemovePrompt { run: r } if r == &run))
+    );
+    assert_eq!(engine.state()["runs"][0]["status"], "succeeded");
+    assert_eq!(engine.state()["runs"][0]["exitCode"], 0);
+    assert!(engine.state()["runs"][0]["endedAt"].is_string());
+    // A second `ended` is a no-op (active entry was removed).
+    engine.outs.clear();
+    engine.ended(&run, Some(0), None, 1_030);
+    assert!(engine.outs.is_empty());
+
+    // 2. Self-cancel before `started` arrives: `started` must not fire a delayed Out::Stop either.
+    let id_early = engine
+        .create(&wake_draft("/s/early.jsonl"), None, 2_000)
+        .unwrap();
+    engine.outs.clear();
+    assert!(matches!(
+        engine.command(
+            &serde_json::json!({ "action": "runNow", "id": id_early }),
+            None,
+            None,
+            2_001,
+        ),
+        Ok(Commanded::Done)
+    ));
+    let run_early = engine
+        .outs
+        .iter()
+        .find_map(|out| match out {
+            Out::Prepare { run, .. } => Some(run.clone()),
+            _ => None,
+        })
+        .unwrap();
+    engine.outs.clear();
+    engine.prepared(&run_early, None, 2_002);
+    engine.outs.clear();
+    assert!(matches!(
+        engine.command(
+            &serde_json::json!({ "action": "delete", "id": id_early, "callerSession": "/s/early.jsonl" }),
+            None,
+            None,
+            2_003,
+        ),
+        Ok(Commanded::Done)
+    ));
+    assert!(!has_stop(&engine.outs, &run_early));
+    engine.outs.clear();
+    engine.started(&run_early, 2_004);
+    assert!(!has_stop(&engine.outs, &run_early));
+    engine.ended(&run_early, Some(0), None, 2_005);
+
+    // 3. External cancel (UI: no callerSession) → emits Out::Stop.
+    let (id_ui, run_ui) = start_wake(&mut engine, &wake_draft("/s/ui.jsonl"), 3_000);
+    assert!(matches!(
+        engine.command(
+            &serde_json::json!({ "action": "delete", "id": id_ui }),
+            None,
+            None,
+            3_010,
+        ),
+        Ok(Commanded::Done)
+    ));
+    assert!(has_stop(&engine.outs, &run_ui));
+    engine.ended(&run_ui, Some(130), None, 3_020);
+
+    // 4. External cancel (another session) → emits Out::Stop.
+    let (id_other, run_other) = start_wake(&mut engine, &wake_draft("/s/target.jsonl"), 4_000);
+    assert!(matches!(
+        engine.command(
+            &serde_json::json!({ "action": "delete", "id": id_other, "callerSession": "/s/other.jsonl" }),
+            None,
+            None,
+            4_010,
+        ),
+        Ok(Commanded::Done)
+    ));
+    assert!(has_stop(&engine.outs, &run_other));
+    engine.ended(&run_other, Some(130), None, 4_020);
+
+    // 5. External cancel from a paired device (origin set) → ignores callerSession and emits Out::Stop.
+    let (id_peer, run_peer) = start_wake(&mut engine, &wake_draft("/s/peer.jsonl"), 5_000);
+    assert!(matches!(
+        engine.command(
+            &serde_json::json!({ "action": "delete", "id": id_peer, "callerSession": "/s/peer.jsonl" }),
+            Some("dev-a"),
+            None,
+            5_010,
+        ),
+        Ok(Commanded::Done)
+    ));
+    assert!(has_stop(&engine.outs, &run_peer));
+    engine.ended(&run_peer, Some(130), None, 5_020);
+
+    // 6. Fresh-run schedule (no wakeSession) cancelled with callerSession → still emits Out::Stop.
+    let fresh = serde_json::json!({
+        "name": "[agent] Fresh",
+        "prompt": "Do work",
+        "cwd": "/work",
+        "frequency": { "kind": "interval", "minutes": 5 },
+        "model": null,
+        "autoApprove": false,
+        "enabled": true,
+    });
+    let (id_fresh, run_fresh) = start_wake(&mut engine, &fresh, 6_000);
+    assert!(matches!(
+        engine.command(
+            &serde_json::json!({ "action": "delete", "id": id_fresh, "callerSession": "/s/self.jsonl" }),
+            None,
+            None,
+            6_010,
+        ),
+        Ok(Commanded::Done)
+    ));
+    assert!(has_stop(&engine.outs, &run_fresh));
+}

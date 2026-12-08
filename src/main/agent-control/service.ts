@@ -698,7 +698,8 @@ export type Tuning = Partial<
 		| "mailCoalesceMs"
 		| "failureSettleMs"
 		| "backgroundNoteMs"
-		| "stallNoteMs",
+		| "stallNoteMs"
+		| "workerBudget",
 		number
 	>
 >;
