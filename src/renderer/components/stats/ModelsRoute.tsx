@@ -4,24 +4,26 @@
 
 import { useCallback, useMemo } from "react";
 import { Bar, Line } from "react-chartjs-2";
-import {
-	baseChartOptions,
-	bucketLabels,
-	chartColors,
-	compact,
-	formatMs,
-	useChartThemeKey,
-	withAlpha,
-} from "../../lib/chart";
-import { SectionLabel } from "../common";
+import { baseChartOptions, bucketLabels, chartColors, compact, formatMs, useChartThemeKey } from "../../lib/chart";
 import "../../lib/chart";
 import type { ModelRow, ModelsData } from "../../../shared/stats-types";
 import { useStats } from "../../hooks/use-stats";
 import { formatUsd, uiLocale } from "../../lib/format";
 import { useT } from "../../lib/i18n";
-import { ModelLabel } from "../settings/ModelLabel";
-import { compactModelLabels, compactModelText } from "../settings/providers/provider-marks";
-import { ChartBox, RouteFrame, type StatColumn, type StatsRange, StatTable } from "./shared";
+import { compactModelText } from "../settings/providers/provider-marks";
+import {
+	ChartBox,
+	modelColumn,
+	RouteFrame,
+	rankedBars,
+	SERIES_LINE,
+	type StatColumn,
+	type StatsRange,
+	StatsTitle,
+	StatTable,
+	speedColumn,
+	useModelLabels,
+} from "./shared";
 
 const tokenCountFormatter = new Intl.NumberFormat("en-US");
 
@@ -29,34 +31,16 @@ export function ModelsRoute({ range }: { range: StatsRange }) {
 	const t = useT();
 	const themeKey = useChartThemeKey();
 	const locale = uiLocale();
-	const params = useMemo(() => ({ range }), [range]);
-	const { data, isLoading, error, serverDown, refetch } = useStats<ModelsData>("/api/stats/model-dashboard", params);
-
-	const stats = data;
-	const labels = useMemo(
-		() => compactModelLabels((stats?.byModel ?? []).map(row => ({ provider: row.provider, id: row.model }))),
-		[stats],
-	);
+	const query = useStats<ModelsData>("/api/stats/model-dashboard", { range });
+	const { data: stats } = query;
+	const labels = useModelLabels(stats?.byModel);
 	const modelText = useCallback(
 		(row: ModelRow) => compactModelText(labels.get(`${row.provider}/${row.model}`) ?? { name: row.model }),
 		[labels],
 	);
 	const columns: StatColumn<ModelRow>[] = useMemo(
 		() => [
-			{
-				key: "model",
-				label: t("stats.col.model"),
-				render: row => (
-					<span title={`${row.provider}/${row.model}`}>
-						<ModelLabel
-							className="font-medium whitespace-nowrap text-(--sc-text)"
-							provider={row.provider}
-							label={labels.get(`${row.provider}/${row.model}`) ?? { name: row.model }}
-						/>
-						<span className="block text-sc-2xs text-(--sc-text-subtle)">{row.provider}</span>
-					</span>
-				),
-			},
+			modelColumn(t, labels, true),
 			{ key: "requests", label: t("stats.col.requests"), align: "right", render: row => compact(row.totalRequests) },
 			{
 				key: "errors",
@@ -101,12 +85,7 @@ export function ModelsRoute({ range }: { range: StatsRange }) {
 			},
 			{ key: "cost", label: t("stats.col.cost"), align: "right", render: row => formatUsd(row.totalCost) },
 			{ key: "ttft", label: t("stats.col.ttft"), align: "right", render: row => formatMs(row.avgTtft) },
-			{
-				key: "speed",
-				label: t("stats.col.tps"),
-				align: "right",
-				render: row => (row.avgTokensPerSecond !== null ? Math.round(row.avgTokensPerSecond) : "—"),
-			},
+			speedColumn(t),
 		],
 		[t, labels],
 	);
@@ -116,22 +95,16 @@ export function ModelsRoute({ range }: { range: StatsRange }) {
 		[stats],
 	);
 	// biome-ignore lint/correctness/useExhaustiveDependencies: themeKey repaints the series colors on a theme switch.
-	const usageChart = useMemo(() => {
-		const colors = chartColors();
-		const top = byModel.slice(0, 10);
-		return {
-			labels: top.map(row => modelText(row)),
-			datasets: [
-				{
-					label: t("stats.col.requests"),
-					data: top.map(row => row.totalRequests),
-					backgroundColor: top.map((_, index) => withAlpha(colors[index % colors.length], 0.6)),
-					borderColor: top.map((_, index) => colors[index % colors.length]),
-					borderWidth: 1,
-				},
-			],
-		};
-	}, [byModel, t, themeKey, modelText]);
+	const usageChart = useMemo(
+		() =>
+			rankedBars(
+				t("stats.col.requests"),
+				byModel.slice(0, 10),
+				row => modelText(row),
+				row => row.totalRequests,
+			),
+		[byModel, t, themeKey, modelText],
+	);
 
 	// biome-ignore lint/correctness/useExhaustiveDependencies: themeKey repaints the series colors on a theme switch.
 	const perfChart = useMemo(() => {
@@ -149,9 +122,7 @@ export function ModelsRoute({ range }: { range: StatsRange }) {
 				}),
 				borderColor: colors[index % colors.length],
 				backgroundColor: "transparent",
-				tension: 0.3,
-				pointRadius: 0,
-				borderWidth: 1.5,
+				...SERIES_LINE,
 				spanGaps: true,
 			})),
 		};
@@ -164,35 +135,20 @@ export function ModelsRoute({ range }: { range: StatsRange }) {
 	}, [themeKey]);
 
 	return (
-		<RouteFrame
-			hasData={data !== null}
-			empty={byModel.length === 0}
-			error={error}
-			serverDown={serverDown}
-			loading={isLoading}
-			onRetry={refetch}
-		>
+		<RouteFrame empty={byModel.length === 0} query={query}>
 			<div className="grid gap-3 xl:grid-cols-2">
 				<div>
-					<SectionLabel className="mt-8 mb-3 first:mt-0" size="title">
-						{t("stats.models.requestsByModel")}
-					</SectionLabel>
-					<ChartBox height={230}>
+					<ChartBox height={230} title={t("stats.models.requestsByModel")}>
 						<Bar data={usageChart} options={usageOptions} />
 					</ChartBox>
 				</div>
 				<div>
-					<SectionLabel className="mt-8 mb-3 first:mt-0" size="title">
-						{t("stats.models.throughput")}
-					</SectionLabel>
-					<ChartBox height={230}>
+					<ChartBox height={230} title={t("stats.models.throughput")}>
 						<Line data={perfChart} options={perfOptions} />
 					</ChartBox>
 				</div>
 			</div>
-			<SectionLabel className="mt-8 mb-3 first:mt-0" size="title">
-				{t("stats.models.allModels")}
-			</SectionLabel>
+			<StatsTitle>{t("stats.models.allModels")}</StatsTitle>
 			<StatTable columns={columns} keyFor={row => `${row.provider}/${row.model}`} rows={byModel} />
 		</RouteFrame>
 	);

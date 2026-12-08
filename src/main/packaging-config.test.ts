@@ -1626,9 +1626,9 @@ describe("workflows", () => {
 
 	it("smokes the packaged releases and runs the fixed Windows app set alone for an exact dev release candidate", () => {
 		const release = parse(workflows.find(entry => entry.name === "release.yml")?.text ?? "") as ReleaseWorkflow;
-		// Playwright cannot drive WKWebView: both packaged apps prove they have no WebDriver server right after
-		// packaging/verification, then run the native WebDriver smoke on a copy whose host is built with
-		// `test-automation` (macOS splits `mac-smoke` after `mac` so `release-update-mac` runs in parallel).
+		// Playwright cannot drive WKWebView or WebView2: both packaged apps prove they have no WebDriver server right
+		// after packaging/verification, then split `mac-smoke` and `win-smoke` after `mac`/`win` so the update gates
+		// (`release-update-mac`, `win-update-real`) run in parallel with the test-automation WebDriver smoke.
 		const macSteps = release.jobs.mac?.steps ?? [];
 		const macVerify = macSteps.findIndex(step => step.name === "Verify bundle");
 		const macProof = macSteps.findIndex(step =>
@@ -1636,6 +1636,11 @@ describe("workflows", () => {
 		);
 		expect(macVerify, "mac").toBeGreaterThan(-1);
 		expect(macProof, "mac").toBeGreaterThan(macVerify);
+		// Single DMG mount in `mac`: Verify bundle attaches once and extracts RELEASE_APP before detaching.
+		const macHdiutilAttaches = macSteps.flatMap(step => (step.run ?? "").match(/^\s*hdiutil attach\b/gm) ?? []);
+		expect(macHdiutilAttaches).toHaveLength(1);
+		expect(macSteps[macVerify]?.run).toContain("RELEASE_APP=");
+		expect(macSteps.some(step => step.run?.includes("bun scripts/tauri-native-smoke.ts"))).toBe(false);
 		const macSmokeSteps = release.jobs["mac-smoke"]?.steps ?? [];
 		const macTestHost = macSmokeSteps.findIndex(
 			step => step.uses === "./.github/actions/tauri-shell" && step.with?.["test-automation"] === "true",
@@ -1650,15 +1655,19 @@ describe("workflows", () => {
 		const winProof = winSteps.findIndex(step =>
 			step.run?.includes("bun scripts/tauri-release-automation-check.ts\n"),
 		);
-		const winTestHost = winSteps.findIndex(
-			step => step.uses === "./.github/actions/tauri-shell" && step.with?.["test-automation"] === "true",
-		);
-		const winSmoke = winSteps.findIndex(step => step.run?.includes("bun scripts/tauri-native-smoke.ts"));
 		expect(winVerify, "win").toBeGreaterThan(-1);
 		expect(winProof, "win").toBeGreaterThan(winVerify);
-		expect(winTestHost, "win").toBeGreaterThan(winProof);
-		expect(winSmoke, "win").toBeGreaterThan(winTestHost);
-		expect(winSteps[winSmoke]?.run, "win").toContain("--expect-automation");
+		expect(winSteps.some(step => step.run?.includes("bun scripts/tauri-native-smoke.ts"))).toBe(false);
+		const winSmokeSteps = release.jobs["win-smoke"]?.steps ?? [];
+		const winSilentInstall = winSmokeSteps.findIndex(step => step.run?.includes("momo-windows-setup.exe"));
+		const winTestHost = winSmokeSteps.findIndex(
+			step => step.uses === "./.github/actions/tauri-shell" && step.with?.["test-automation"] === "true",
+		);
+		const winSmoke = winSmokeSteps.findIndex(step => step.run?.includes("bun scripts/tauri-native-smoke.ts"));
+		expect(winSilentInstall, "win-smoke").toBeGreaterThan(-1);
+		expect(winTestHost, "win-smoke").toBeGreaterThan(winSilentInstall);
+		expect(winSmoke, "win-smoke").toBeGreaterThan(winTestHost);
+		expect(winSmokeSteps[winSmoke]?.run, "win-smoke").toContain("--expect-automation");
 		expect(fs.existsSync(path.join(PACKAGE_ROOT, "scripts/omp-update-lock-check.ts"))).toBe(true);
 
 		const ci = parse(workflows.find(entry => entry.name === "ci.yml")?.text ?? "") as {
@@ -1808,6 +1817,28 @@ describe("workflows", () => {
 		// Integration leg must use `--test '*'` (never `--tests`, which compiles & reruns momo-core's 3,575 lib unit tests).
 		expect(runs).toContain("cargo test --locked --workspace --bins --test '*'");
 		expect(runs).not.toContain("cargo test --locked --workspace --bins --tests");
+		// Unit sharding support: deterministic sorted round-robin with Windows-safe batched `--exact` invocations.
+		const nativeCheckInputs = (nativeCheck as { inputs?: Record<string, unknown> }).inputs;
+		expect(nativeCheckInputs).toHaveProperty("shard");
+		const shardedUnitRun = steps.find(step => step.name?.startsWith("cargo test (unit shard"))?.run ?? "";
+		expect(shardedUnitRun).toContain("--message-format=json-render-diagnostics");
+		expect(shardedUnitRun).toContain("--list");
+		expect(shardedUnitRun).toContain("--exact");
+		expect(shardedUnitRun).toContain("MAX_BATCH_CHARS");
+
+		// Preview browser staging caches and verifies with `--check` on both macOS and Windows.
+		const previewActionText = actions.find(entry => entry.name === "actions/stage-preview-browser")?.text ?? "";
+		const previewAction = parse(previewActionText) as {
+			runs: { steps: { name?: string; if?: string; uses?: string; run?: string }[] };
+		};
+		const previewRestore = previewAction.runs.steps.find(step => step.uses?.startsWith("actions/cache/restore@"));
+		const previewSave = previewAction.runs.steps.find(step => step.uses?.startsWith("actions/cache/save@"));
+		const previewCheck = previewAction.runs.steps.find(step =>
+			step.run?.includes("stage-preview-browser.ts --check"),
+		);
+		expect(previewRestore?.if).toBeUndefined();
+		expect(previewSave?.if).not.toContain("runner.os");
+		expect(previewCheck?.if).not.toContain("runner.os");
 		// macOS (7 GB) builds momo-core's unit tests alone before each full command, so its two largest rustc never
 		// run together; on Linux and Windows the full commands run as they are.
 		const macFirst = [
@@ -1884,23 +1915,35 @@ describe("workflows", () => {
 		expect(tauriShellText).toContain("bun scripts/build-tauri.ts --source-sha256");
 		expect(tauriShellText).not.toContain("hashFiles(");
 
-		// release.yml splits Linux, Windows and macOS arm64 native checks across parallel legs, splits tauri into
-		// parallel test + clippy legs per OS with Playwright Chromium caching, shards node (4), win-platform (5),
-		// and mac-native (2), passes electron=false on packaging jobs, and keeps timeouts tight.
+		// release.yml splits Linux, Windows (including 2-shard unit) and macOS arm64 native checks across parallel
+		// legs, keeps Wave-1 macOS jobs <= 8, centralizes `momo-bin` in one producer per OS (`bins-linux`, `bins-mac`,
+		// `bins-win (windows, core)`), defers packaging `momo-bin` restore behind pre-staging, splits `mac-smoke` and
+		// `win-smoke` after packaging, and cancels duplicate in-flight `mac-main.yml` runs in `prepare`.
 		const release = parse(workflows.find(entry => entry.name === "release.yml")?.text ?? "") as {
 			jobs: Record<
 				string,
 				{
+					name?: string;
+					"runs-on"?: string;
 					"timeout-minutes"?: number;
 					needs?: string | string[];
-					steps?: Array<{ name?: string; uses?: string; run?: string; with?: Record<string, unknown> }>;
+					permissions?: Record<string, string>;
+					steps?: Array<{
+						name?: string;
+						if?: string;
+						uses?: string;
+						run?: string;
+						with?: Record<string, unknown>;
+					}>;
 					strategy?: {
 						matrix?: {
 							shard?: number[];
 							include?: Array<{
 								os?: string;
 								name?: string;
+								kind?: string;
 								checks?: string;
+								shard?: string;
 								mode?: string;
 								test_automation?: string;
 							}>;
@@ -1919,11 +1962,15 @@ describe("workflows", () => {
 			.map(entry => entry.checks)
 			.sort();
 		expect(nativeMacChecks).toEqual(["clippy-lib-test", "clippy-targets", "integration", "unit"]);
-		const nativeWinChecks = (release.jobs.native?.strategy?.matrix?.include ?? [])
-			.filter(entry => entry.os === "windows-latest")
-			.map(entry => entry.checks)
-			.sort();
-		expect(nativeWinChecks).toEqual(["clippy", "integration", "unit"]);
+		const nativeWinEntries = (release.jobs.native?.strategy?.matrix?.include ?? []).filter(
+			entry => entry.os === "windows-latest",
+		);
+		expect(nativeWinEntries.map(entry => `${entry.checks}${entry.shard ? `:${entry.shard}` : ""}`).sort()).toEqual([
+			"clippy",
+			"integration",
+			"unit:1/2",
+			"unit:2/2",
+		]);
 		expect(release.jobs.native?.["timeout-minutes"]).toBeLessThanOrEqual(25);
 		const tauriLegs = (release.jobs.tauri?.strategy?.matrix?.include ?? [])
 			.map(entry => `${entry.os}:${entry.mode}`)
@@ -1940,28 +1987,148 @@ describe("workflows", () => {
 				step => step.uses?.startsWith("actions/cache@") && String(step.with?.key ?? "").startsWith("pw-chromium-"),
 			),
 		).toBe(true);
-		for (const pkgJob of ["mac", "win"] as const) {
-			const installStep = release.jobs[pkgJob]?.steps?.find(step => step.uses === "./.github/actions/install");
-			expect(installStep?.with?.electron, pkgJob).toBe("false");
-			expect(installStep?.with?.native, pkgJob).toBe("true");
+
+		// Packaging jobs defer `momo-bin` until after pre-staging (`stage-preview-browser`, `build:memory`,
+		// `build:agent-desktop`, `ci-fetch-out.sh`) and wait on their OS's single `momo-bin` producer first.
+		for (const [pkgJob, producerName] of [
+			["mac", "bins-mac"],
+			["win", "bins-win (windows, core)"],
+		] as const) {
+			const steps = release.jobs[pkgJob]?.steps ?? [];
+			const installSteps = steps
+				.map((step, index) => ({ step, index }))
+				.filter(({ step }) => step.uses === "./.github/actions/install");
+			expect(installSteps, pkgJob).toHaveLength(2);
+			expect(installSteps[0]?.step.with?.electron, pkgJob).toBe("false");
+			expect(installSteps[0]?.step.with?.native, pkgJob).toBe("false");
+			expect(installSteps[1]?.step.with?.packages, pkgJob).toBe("false");
+			expect(installSteps[1]?.step.with?.electron, pkgJob).toBe("false");
+			expect(installSteps[1]?.step.with?.native, pkgJob).toBe("true");
+			const waitIdx = steps.findIndex(step => step.run?.includes(`scripts/ci-wait-job.sh "${producerName}"`));
+			const previewIdx = steps.findIndex(step => step.uses === "./.github/actions/stage-preview-browser");
+			const fetchOutIdx = steps.findIndex(step => step.run?.includes("scripts/ci-fetch-out.sh"));
+			const packIdx = steps.findIndex(step => step.name === "Package");
+			expect(waitIdx, pkgJob).toBeGreaterThan(previewIdx);
+			expect(waitIdx, pkgJob).toBeGreaterThan(fetchOutIdx);
+			expect(installSteps[1]?.index, pkgJob).toBe(waitIdx + 1);
+			expect(packIdx, pkgJob).toBeGreaterThan(installSteps[1]?.index ?? -1);
 			expect(release.jobs[pkgJob]?.["timeout-minutes"], pkgJob).toBeLessThanOrEqual(30);
 		}
 		expect(release.jobs["mac-smoke"]?.needs).toEqual(["prepare", "mac"]);
+		expect(release.jobs["win-smoke"]?.needs).toEqual(["prepare", "win"]);
 		const releaseNodeShards = (release.jobs.check?.strategy?.matrix?.include ?? []).filter(entry =>
 			entry.name?.startsWith("node "),
 		);
 		expect(releaseNodeShards).toHaveLength(4);
 		expect(release.jobs["win-platform"]?.strategy?.matrix?.shard).toEqual([1, 2, 3, 4, 5]);
 		expect(release.jobs["mac-native"]?.strategy?.matrix?.shard).toEqual([1, 2]);
-		const binsLegs = (release.jobs.bins?.strategy?.matrix?.include ?? []).map(
-			entry => `${entry.os}:${entry.test_automation}`,
+		expect(release.jobs["mac-native"]?.needs).toEqual(["prepare", "bins-mac"]);
+		expect(release.jobs["bins-mac-test"]?.needs).toEqual(["prepare", "bins-mac"]);
+
+		// Single `momo-bin` producer per OS: `bins-linux`, `bins-mac`, `bins-win (windows, core)` are the only Wave-1
+		// jobs that invoke `install` with `native` enabled directly; every consumer waits on its OS producer via
+		// `ci-wait-job.sh` (with `packages: "false"`) or `needs: [prepare, bins-mac]` before restoring `momo-bin`.
+		const directWave1NativeProducers = Object.entries(release.jobs)
+			.filter(([, job]) => {
+				const needs = typeof job.needs === "string" ? [job.needs] : (job.needs ?? []);
+				if (needs.some(dep => dep !== "prepare")) return false;
+				return (job.steps ?? []).some(step => {
+					if (step.uses !== "./.github/actions/install") return false;
+					if (step.with?.packages === "false") return false;
+					const native = step.with?.native;
+					const electron = step.with?.electron;
+					if (native === "false") return false;
+					if (native === undefined && electron === "false") return false;
+					return true;
+				});
+			})
+			.map(([id]) => id)
+			.sort();
+		expect(directWave1NativeProducers).toEqual(["bins-linux", "bins-mac", "bins-win"]);
+		expect(release.jobs["bins-linux"]?.["runs-on"]).toBe("ubuntu-latest");
+		expect(release.jobs["bins-mac"]?.["runs-on"]).toBe("macos-latest");
+		const binsWinLegs = (release.jobs["bins-win"]?.strategy?.matrix?.include ?? []).map(
+			entry => `${entry.kind}:${entry.name}`,
 		);
-		expect(binsLegs.sort()).toEqual([
-			"macos-latest:false",
-			"macos-latest:true",
-			"windows-latest:false",
-			"windows-latest:true",
+		expect(binsWinLegs.sort()).toEqual([
+			"core:windows, core",
+			"tauri:windows, release",
+			"tauri:windows, test-automation",
 		]);
+		for (const [consumer, producer] of [
+			["check", "bins-linux"],
+			["readers", "bins-linux"],
+			["win-platform", "bins-win (windows, core)"],
+		] as const) {
+			const steps = release.jobs[consumer]?.steps ?? [];
+			const waitIdx = steps.findIndex(step => step.run?.includes(`scripts/ci-wait-job.sh "${producer}"`));
+			const firstInstall = steps.findIndex(step => step.uses === "./.github/actions/install");
+			const secondInstall = steps.findIndex(
+				(step, idx) => idx > firstInstall && step.uses === "./.github/actions/install",
+			);
+			expect(firstInstall, consumer).toBeGreaterThan(-1);
+			expect(steps[firstInstall]?.with?.native, consumer).toBe("false");
+			expect(waitIdx, consumer).toBeGreaterThan(firstInstall);
+			expect(secondInstall, consumer).toBe(waitIdx + 1);
+			expect(steps[secondInstall]?.with?.packages, consumer).toBe("false");
+			expect(steps[secondInstall]?.with?.native, consumer).toBe("true");
+		}
+
+		// Every `ci-wait-job.sh "<name>"` target in release.yml must match an actual job display name in release.yml.
+		const releaseJobNames = new Set<string>();
+		for (const [id, job] of Object.entries(release.jobs)) {
+			const include = job.strategy?.matrix?.include;
+			const shards = job.strategy?.matrix?.shard;
+			if (Array.isArray(include) && include.length > 0) {
+				for (const item of include) {
+					const rendered = (job.name ?? id).replace(/\$\{\{\s*matrix\.([A-Za-z0-9_]+)\s*\}\}/g, (_, k: string) =>
+						String((item as Record<string, unknown>)[k] ?? ""),
+					);
+					releaseJobNames.add(rendered);
+				}
+			} else if (Array.isArray(shards) && shards.length > 0) {
+				for (const shard of shards) {
+					releaseJobNames.add((job.name ?? id).replace(/\$\{\{\s*matrix\.shard\s*\}\}/g, String(shard)));
+				}
+			} else {
+				releaseJobNames.add(job.name ?? id);
+			}
+		}
+		for (const [id, job] of Object.entries(release.jobs)) {
+			for (const step of job.steps ?? []) {
+				for (const [, target] of (step.run ?? "").matchAll(/scripts\/ci-wait-job\.sh\s+"([^"]+)"/g)) {
+					expect(releaseJobNames.has(target ?? ""), `${id} waits on unknown job "${target}"`).toBe(true);
+				}
+			}
+		}
+
+		// macOS Wave-1 burst cap: at most 8 macOS jobs may start directly after `prepare` (avoids MacCloud's 300 s
+		// >8-runner backoff seen in run 48110341272).
+		let macWave1Count = 0;
+		for (const job of Object.values(release.jobs)) {
+			const needs = typeof job.needs === "string" ? [job.needs] : (job.needs ?? []);
+			const isWave1 = needs.length === 0 || needs.every(dep => dep === "prepare");
+			if (!isWave1) continue;
+			const runsOn = String(job["runs-on"] ?? "");
+			if (runsOn.startsWith("macos")) {
+				const shards = job.strategy?.matrix?.shard;
+				const include = job.strategy?.matrix?.include;
+				macWave1Count += Array.isArray(shards) ? shards.length : Array.isArray(include) ? include.length : 1;
+			} else if (runsOn.includes("matrix.os") && Array.isArray(job.strategy?.matrix?.include)) {
+				macWave1Count += job.strategy.matrix.include.filter(entry =>
+					String(entry.os ?? "").startsWith("macos"),
+				).length;
+			}
+		}
+		expect(macWave1Count).toBeLessThanOrEqual(8);
+
+		// `prepare` cancels duplicate active `mac-main.yml` runs so macOS runners stay free for `release.yml`.
+		expect(release.jobs.prepare?.permissions?.actions).toBe("write");
+		const cancelMacMainStep = release.jobs.prepare?.steps?.find(
+			step => step.name === "Cancel duplicate mac-main runs",
+		);
+		expect(cancelMacMainStep?.run).toContain("actions/workflows/mac-main.yml/runs");
+		expect(cancelMacMainStep?.run).toContain("/cancel");
 
 		// mac-checks.yml splits native checks across clippy (tests), clippy (targets), unit, and integration,
 		// and shards mac-native across 2 runners.
@@ -2020,6 +2187,7 @@ describe("workflows", () => {
 			"mac",
 			"mac-smoke",
 			"win",
+			"win-smoke",
 			"release-update-mac",
 			"win-update-real",
 			"prune",
@@ -2150,6 +2318,7 @@ describe("workflows", () => {
 				mac: "success",
 				"mac-smoke": "success",
 				win: "success",
+				"win-smoke": "success",
 				static: "success",
 				check: "success",
 				"win-platform": "success",
@@ -2212,7 +2381,7 @@ describe("workflows", () => {
 		expect(evalPublishIf(base({ prepareResult: "failure" }))).toBe(false);
 
 		// Core jobs cannot be skipped or failed even when ci_verified is true:
-		for (const coreJob of ["build", "tauri", "mac", "mac-smoke", "win"]) {
+		for (const coreJob of ["build", "tauri", "mac", "mac-smoke", "win", "win-smoke"]) {
 			for (const bad of ["failure", "cancelled", "skipped"]) {
 				expect(
 					evalPublishIf(

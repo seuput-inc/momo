@@ -1,11 +1,11 @@
 /**
  * The side panel's Home for a bot chat (#47, the 5.2 work surface, sheet A1; host-authoritative #140; unified #158):
  * the bot's operations, in body type and two-line rows, under four sections parted by one hairline each
- * (`PanelSection`), with one white button on the screen at most (the first quick reply of the first question):
+ * (`PanelSection`):
  *
- * - Needs you (N): its items waiting on the owner's answer, the question in full, the item under it, its quick replies
- *   and Reply yourself (the item opened in place, Orca's `BotItemPane`); left out while nothing waits. The question's
- *   line opens the item too. An answer goes through the core's `items` command (`sendComment`).
+ * - Needs you (N): its items waiting on the owner's answer, one line each (dot, number, the question's first line);
+ *   left out while nothing waits. A question opens its card over the chat's composer (`BotQuestionsDock`, one question
+ *   at a time, its quick replies in full and Reply yourself); an item without one opens in place.
  * - Items (`할일목록` in Korean): open items (in progress first, then waiting/planned), any active unlinked worker
  *   sessions that are not tied to an item (linked workers live solely inside their item row and are never duplicated),
  *   followed by the three latest done items and a foldable scrollable list of earlier done items (#76). In-progress
@@ -35,7 +35,6 @@ import {
 	ListChecks,
 	ListTodo,
 	Repeat,
-	Reply,
 	Square,
 } from "lucide-react";
 import { type ReactNode, useEffect, useMemo, useState } from "react";
@@ -54,6 +53,7 @@ import { handToTab } from "../../lib/composer-handoff";
 import { cx, formatClock, formatElapsed } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { useNowTick } from "../../lib/now-tick";
+import { openBotQuestion } from "../../stores/bot-questions";
 import { itemCounts, itemEpoch, listedBotItems, useBotsStore } from "../../stores/bots";
 import { cachedItemQuery, queryItems } from "../../stores/item-query";
 import { useRuntimeTabId } from "../../stores/session-runtime-context";
@@ -71,7 +71,7 @@ import { ItemInspector } from "./items/ItemInspector";
 import { ItemStatusIcon, itemLive } from "./items/ItemStatusIcon";
 import { isClosed, questionLine } from "./items/item-model";
 import { itemPlace, panelItemsOwner, parseItemPlace } from "./items/item-place";
-import { openItem, sendComment, useItemsUi } from "./items/item-store";
+import { openItem, useItemsUi } from "./items/item-store";
 
 /** Done rows the Items section shows before the fold. */
 const RECENT_DONE = 3;
@@ -136,52 +136,37 @@ function useDoneItems(
 	}, [listed, read, source]);
 }
 
-/** One question waiting on the owner: the question, its item, its quick replies (`primary`: the screen's one white). */
-function NeedRow({ bot, item, primary }: { bot: Bot; item: ListedItem; primary: boolean }) {
+/**
+ * One item waiting on the owner, one line (the owner's ask, 9 Dec 2026: questions fold): the attention dot, its number
+ * and its question's first line. A question opens its card over the chat's composer (`BotQuestionsDock`), one at a
+ * time; an item marked Needs you without a question opens in place.
+ */
+function NeedRow({ bot, item, onQuestion }: { bot: Bot; item: ListedItem; onQuestion?: () => void }) {
 	const t = useT();
-	const owner = panelItemsOwner(bot);
-	const openHere = () => openItem(owner, itemPlace(bot.id, bot.device, item.id));
+	const tabId = useBotChatTab();
 	const question = item.question;
-	const options = question?.options ?? [];
+	const line = (question && questionLine(question.text)) || item.title;
+	const open = () => {
+		if (question && tabId) {
+			openBotQuestion(tabId, item.id);
+			onQuestion?.();
+		} else openItem(panelItemsOwner(bot), itemPlace(bot.id, bot.device, item.id));
+	};
 	return (
-		<li className="border-l border-(--sc-attention) py-px pl-3" data-inspector-needs-you={item.id}>
-			<LinkButton
-				className="block w-full text-left text-sc-md leading-normal font-medium text-(--sc-text)"
-				onClick={openHere}
-				tone="inherit"
-			>
-				{question ? questionLine(question.text) : item.title}
-			</LinkButton>
-			<p className="mt-1 flex min-w-0 items-center gap-1.5 text-sc-xs text-(--sc-text-muted)">
-				<StatusDot decorative tone="attention" />
-				<span className="truncate">{t("bots.inspector.asked", { number: item.number, title: item.title })}</span>
-			</p>
-			{question && (
-				<div className="mt-2.5 flex flex-wrap items-center gap-1.5" data-inspector-quick-replies>
-					{options.map((option, index) => (
-						<Button
-							className="max-w-full min-w-0"
-							data-choice={option}
-							key={option}
-							onClick={() => sendComment(item, option, question.id)}
-							size="sm"
-							variant={primary && index === 0 ? "primary" : "secondary"}
-						>
-							<span className="truncate">{option}</span>
-						</Button>
-					))}
-					<Button
-						className="-mr-1.5 ml-auto text-(--sc-text-muted)"
-						data-inspector-reply=""
-						icon={<Reply />}
-						onClick={openHere}
-						size="sm"
-						variant="ghost"
-					>
-						{t("bots.inspector.reply")}
-					</Button>
-				</div>
-			)}
+		<li data-inspector-needs-you={item.id}>
+			<ListRow
+				leading={<StatusDot decorative tone="attention" />}
+				meta={<ChevronRight aria-hidden className="size-(--sc-icon-sm) text-(--sc-text-subtle)" />}
+				onClick={open}
+				size="sm"
+				title={
+					<>
+						<span className="tabular-nums text-(--sc-text-subtle)">#{item.number}</span> {line}
+					</>
+				}
+				titleText={`#${item.number} ${line}`}
+				tooltip={t("bots.inspector.asked", { number: item.number, title: item.title })}
+			/>
 		</li>
 	);
 }
@@ -807,9 +792,12 @@ export function BotInspectorHome({
 	sheet = false,
 	sheetHead,
 	sheetWork,
+	onQuestion,
 }: {
 	bot: Bot;
 	sheet?: boolean;
+	/** After a Needs you row opened its question over the composer (the phone's sheet steps aside). */
+	onQuestion?: () => void;
 	/** The phone sheet's first line over the sections (the usage meters); an opened item's page draws none. */
 	sheetHead?: ReactNode;
 	/** The phone sheet's own rows of the chat's work (the board's zones), under Workers and over the folded lines. */
@@ -977,8 +965,6 @@ export function BotInspectorHome({
 		</>
 	) : null;
 	const doneCount = done.complete ? done.rows.length : "—";
-	// The screen's one white button: the first quick reply of the first question.
-	const firstAsking = needs.find(item => (item.question?.options.length ?? 0) > 0)?.id;
 	return (
 		<div
 			className="flex min-w-0 flex-col overflow-auto pb-3"
@@ -988,9 +974,9 @@ export function BotInspectorHome({
 			{sheetHead}
 			{needs.length > 0 && (
 				<PanelSection figure={needs.length} label={t("bots.needs.title")} name="needs">
-					<ul className="flex flex-col gap-3.5" data-inspector-needs>
+					<ul className="-mx-2 flex flex-col" data-inspector-needs>
 						{needs.map(item => (
-							<NeedRow bot={bot} item={item} key={item.id} primary={item.id === firstAsking} />
+							<NeedRow bot={bot} item={item} key={item.id} onQuestion={onQuestion} />
 						))}
 					</ul>
 				</PanelSection>

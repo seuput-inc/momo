@@ -58,7 +58,7 @@
 				"src/main/shell-host/client.ts#dispatch",
 				"src/main/shell-host/client.ts#answer",
 				"native/momo/crates/shell/src/dispatch.rs:19-25",
-				"native/momo/crates/tauri-shell/src/main.rs:1738-1750",
+				"native/momo/crates/tauri-shell/src/main.rs:1450-1462",
 				"native/momo/crates/shell/src/dispatch.rs:55-62",
 				"native/momo/crates/shell/src/host.rs#spawn_writer",
 				"native/momo/crates/shell/src/host.rs#read_loop",

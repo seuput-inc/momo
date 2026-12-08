@@ -71,7 +71,7 @@ function makeRun(overrides: Record<string, unknown> = {}) {
 }
 
 describe("release-ci-verify", () => {
-	it("expands actual job name templates in ci.yml and mac-checks.yml to all 24 required job names", () => {
+	it("expands actual job name templates in ci.yml and mac-checks.yml to all 25 required job names", () => {
 		const ci = parse(fs.readFileSync(path.join(ROOT, ".github/workflows/ci.yml"), "utf8")) as {
 			jobs: Record<
 				string,
@@ -121,7 +121,8 @@ describe("release-ci-verify", () => {
 			"linux unit",
 			"windows clippy",
 			"windows integration",
-			"windows unit",
+			"windows unit 1/2",
+			"windows unit 2/2",
 		]);
 		for (const name of nativeNames) {
 			derived.push(expandJobDisplayName(ci.jobs.native?.name, "native", { name }));
@@ -145,7 +146,7 @@ describe("release-ci-verify", () => {
 			);
 		}
 
-		expect(REQUIRED_CI_JOBS).toHaveLength(24);
+		expect(REQUIRED_CI_JOBS).toHaveLength(25);
 		expect([...REQUIRED_CI_JOBS].sort()).toEqual([...derived].sort());
 	});
 

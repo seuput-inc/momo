@@ -13,6 +13,7 @@ mod chrome_document;
 mod chrome_hit;
 mod core_ipc;
 mod core_pages;
+mod cores;
 mod diagnostic_bundle_name;
 mod entry;
 mod evaluate;
@@ -28,6 +29,7 @@ mod migrate_watch;
 mod native_chrome;
 mod native_services;
 mod network;
+mod node_host;
 mod notification_popup;
 mod notify_triage;
 mod page_push;
@@ -76,58 +78,6 @@ use native_services::{power, screen, system};
 // These are the existing engine-independent Node wire, child lifetime and log authorities.
 #[path = "../../shell/src/host.rs"]
 pub mod host;
-// The owner of the momo-core processes main asks for (the same file `momo-core --own` runs; its stdio server
-// is that binary's only).
-#[allow(dead_code)]
-#[path = "../../core/src/owner.rs"]
-mod owner;
-
-/// Main's connection to the core owner, while one is open: where the owner's events go.
-static CORE_OWNER_FRAMES: std::sync::Mutex<Option<owner::Frames>> = std::sync::Mutex::new(None);
-
-/// Spawns the cores main asks for, holds their stdio and reports their end to main (`core.*` events). Each core's page
-/// pushes go into the windows' outboxes (`core_pages`), in its stdout's order.
-fn core_owner() -> &'static std::sync::Arc<owner::Owner> {
-    static OWNER: std::sync::LazyLock<std::sync::Arc<owner::Owner>> =
-        std::sync::LazyLock::new(|| {
-            owner::Owner::with_pages(
-                std::sync::Arc::new(|event: &str, data: Value| {
-                    if matches!(event, "core.started" | "core.startFailed" | "core.ended") {
-                        log::log(event, data.clone());
-                    }
-                    if matches!(event, "core.started" | "core.startFailed") {
-                        return;
-                    }
-                    if event == "core.ended"
-                        && let Some(generation) = data["generation"].as_u64()
-                    {
-                        core_ipc::ended(generation);
-                    }
-                    let frames = CORE_OWNER_FRAMES
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    if let Some(frames) = frames.as_ref() {
-                        let _ = frames.send(Some(owner::event(event, data)));
-                    }
-                }),
-                Some(std::sync::Arc::new(|page: owner::PageEvent| match page {
-                    owner::PageEvent::Push(push) => core_pages::push(
-                        push.generation,
-                        push.win,
-                        &push.ch,
-                        push.pushed,
-                        &push.data,
-                    ),
-                    owner::PageEvent::Ended { generation } => {
-                        core_ipc::ended(generation);
-                        core_pages::ended(generation);
-                    }
-                })),
-            )
-        });
-    &OWNER
-}
-
 /// On Windows, start OS page-in and Defender on-access scanning of the freshly unpacked `momo-core.exe` in
 /// parallel with Tauri and Node boot, before main's first `core.start` arrives.
 #[cfg(windows)]
@@ -146,94 +96,8 @@ fn warm_core_binary(resources: &Path, packaged: bool) {
     });
 }
 
-/// Serves main's core-owner connection (PROTOCOL.md › 12a): its first line is the host token, then owner requests, one
-/// JSON object per line. Main sends them from a worker thread, which a main thread blocked in a hub wait cannot hold
-/// back. Intercepts `core.start` to hand each core's `MOMO_CLIENTS` endpoint to `core_ipc` without modifying
-/// `owner.rs`. The connection's end (main exited) ends every core.
-fn serve_core_owner_lines(input: impl std::io::BufRead, frames: &owner::Frames) {
-    let owner = core_owner();
-    for line in input.lines() {
-        let Ok(line) = line else { break };
-        let Ok(request) = serde_json::from_str::<Value>(line.trim_end()) else {
-            eprintln!("momo core owner: skipped a line that is not a request");
-            continue;
-        };
-        let id = request["id"].clone();
-        let method = request["method"].as_str().unwrap_or_default();
-        let params = &request["params"];
-        let start_info = if method == "core.start" {
-            let generation = params["generation"].as_u64();
-            let address = params["env"]["MOMO_CLIENTS"].as_str().map(str::to_owned);
-            let token = params["env"]["MOMO_CLIENTS_TOKEN"]
-                .as_str()
-                .map(str::to_owned);
-            if let Some(generation) = generation {
-                core_ipc::starting(generation);
-            }
-            generation.map(|g| (g, address, token))
-        } else {
-            None
-        };
-        let answer = frames.clone();
-        let reply: owner::Reply = Box::new(move |result| {
-            let ok = result.is_ok();
-            let _ = answer.send(Some(match result {
-                Ok(value) => json!({"id": id, "ok": true, "result": value}),
-                Err((code, message)) => {
-                    json!({"id": id, "ok": false, "error": {"code": code, "message": message}})
-                }
-            }));
-            if let Some((generation, address, token)) = start_info {
-                match (ok, address, token) {
-                    (true, Some(address), Some(token)) => {
-                        core_ipc::started(generation, address, token);
-                    }
-                    _ => core_ipc::ended(generation),
-                }
-            }
-        });
-        if !owner.handle(method, params, reply) {
-            let _ = frames.send(Some(json!({
-                "id": request["id"],
-                "ok": false,
-                "error": {"code": "unsupported", "message": format!("unknown method {method}")},
-            })));
-        }
-    }
-}
-
-fn serve_core_owner(mut listener: conn::Listener, token: String) {
-    std::thread::spawn(move || {
-        loop {
-            let Ok(conn) = listener.accept() else { return };
-            let Ok(out) = conn.try_clone() else { continue };
-            let mut input = std::io::BufReader::new(conn);
-            let mut first = String::new();
-            if std::io::BufRead::read_line(&mut input, &mut first).is_err()
-                || first.trim_end() != token
-            {
-                continue;
-            }
-            let (frames, writer) = owner::writer(out);
-            let set = |value| {
-                *CORE_OWNER_FRAMES
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner) = value;
-            };
-            set(Some(frames.clone()));
-            serve_core_owner_lines(input, &frames);
-            set(None);
-            core_ipc::reset();
-            core_owner().end_all();
-            let _ = frames.send(None);
-            let _ = writer.join();
-        }
-    });
-}
 #[path = "../../shell/src/log.rs"]
 pub mod log;
-#[path = "../../shell/src/node.rs"]
-pub mod node;
 pub mod lifecycle {
     pub static EXITING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 }
@@ -1491,159 +1355,6 @@ fn wc_apply(params: &Value) -> Result<Option<Later>, WireError> {
     }
     Ok(None)
 }
-fn dispatch(call: host::Call) {
-    if call.method == "app.quit" {
-        match quit_chain::parse(&call.params) {
-            Ok(admission) => {
-                call.ok(Value::Null);
-                quit_chain::admit(&runtime().quit, admission);
-            }
-            Err(error) => call.err("invalid", error),
-        }
-        return;
-    }
-    // The socket reader dispatches in order. The receipt follows the file write, not its scheduling.
-    if call.method == "app.startLaunchProtection" {
-        if LAUNCH.get().is_some() {
-            call.err("invalid", "launch protection already started");
-            return;
-        }
-        let (launch, result) = launch_protection::LaunchProtection::start(
-            &runtime().user_data,
-            wall_clock_ms(),
-            call.params["primary"] == true
-                && ((runtime().packaged && std::env::var("MOMO_HEADLESS").as_deref() != Ok("1"))
-                    || std::env::var("MOMO_LAUNCH_GUARD").as_deref() == Ok("1")),
-            call.params["enableGpu"] == true,
-            call.params["disableGpu"] == true,
-        );
-        let _ = LAUNCH.set(Mutex::new(launch));
-        call.ok(result);
-        return;
-    }
-    if call.method == "app.launchEvent" {
-        let Some(launch) = LAUNCH.get() else {
-            call.err("invalid", "launch protection not started");
-            return;
-        };
-        let mut launch = launch.lock().expect("launch protection");
-        let result = match call.params["op"].as_str() {
-            Some("identity") => launch.apply(
-                "identity",
-                &json!({"devices":gpu::info()["info"]["gpuDevice"]}),
-            ),
-            Some(op @ ("stable" | "healthy")) => launch.apply(op, &Value::Null),
-            _ => {
-                call.err("invalid", "unknown launch signal");
-                return;
-            }
-        };
-        call.ok(result);
-        return;
-    }
-    if call.method == "app.admitNotification" {
-        let plan = runtime()
-            .notify_triage
-            .lock()
-            .expect("notification triage")
-            .admit(&call.params, notification_popup::window::muted());
-        match plan {
-            Some(plan) => call.ok(plan),
-            None => call.err("invalid", "invalid notification admission"),
-        }
-        return;
-    }
-    if call.method == "app.watchdog" {
-        native_services::watchdog::handle(call, &runtime().user_data);
-        return;
-    }
-    if call.method == "app.consumeHangReports" {
-        tauri::async_runtime::spawn_blocking(move || {
-            call.ok(native_services::watchdog::consume_reports(
-                &runtime().user_data,
-            ))
-        });
-        return;
-    }
-    if call.method == "app.previousRunEnd" {
-        let Some(pid) = call.params["ownPid"]
-            .as_u64()
-            .and_then(|n| u32::try_from(n).ok())
-        else {
-            return call.err("invalid", "expected Node's process id");
-        };
-        tauri::async_runtime::spawn_blocking(move || {
-            call.ok(native_services::diagnostic_logs::previous_run_end(
-                &runtime().feedback_profile,
-                pid,
-            ))
-        });
-        return;
-    }
-    let Some(call) = update_commands::dispatch(call) else {
-        return;
-    };
-    if call.method == "app.diagnosticBundleFileName" {
-        match diagnostic_bundle_name::file_name(&call.params) {
-            Ok(name) => call.ok(Value::String(name)),
-            Err(error) => call.err("invalid", error.to_string()),
-        }
-        return;
-    }
-    if call.method == "app.diagnosticLog" {
-        native_services::diagnostic_logs::handle(call, &runtime().user_data);
-        return;
-    }
-    if call.method == "ipc.routes" {
-        match ipc_router::hand_over(&call.params, &runtime().user_data) {
-            Ok(()) => call.ok(json!({})),
-            Err(message) => call.err("invalid", message),
-        }
-        return;
-    }
-    if call.method == "ipc.call" {
-        let reply_err = |call: host::Call, error: Value| {
-            let code = error["code"].as_str().unwrap_or("failed").to_owned();
-            let message = error["message"].as_str().unwrap_or_default().to_owned();
-            call.err(&code, message);
-        };
-        // Register core-owned calls synchronously on the host socket receive thread so sequential
-        // paired-page `ipc.call` mutations on the same `connId` preserve strict wire arrival order;
-        // offload only waiting for the answer (or running a native handler) to `spawn_blocking`.
-        match ipc_router::start_from_main(&call.params) {
-            Ok(ipc_router::StartedMainCall::Core(pending)) => {
-                tauri::async_runtime::spawn_blocking(move || match pending.wait() {
-                    Ok(answer) => call.ok(ipc_router::wrap_answer(answer)),
-                    Err(error) => reply_err(call, error),
-                });
-            }
-            Ok(ipc_router::StartedMainCall::Native {
-                handler,
-                caller,
-                channel,
-            }) => {
-                tauri::async_runtime::spawn_blocking(move || {
-                    match ipc_router::run(
-                        handler,
-                        &ipc_context(),
-                        &caller,
-                        &channel,
-                        &call.params["args"],
-                    ) {
-                        Ok(value) => call.ok(json!({ "value": value })),
-                        Err(error) => reply_err(call, error),
-                    }
-                });
-            }
-            Err(error) => reply_err(call, error),
-        }
-        return;
-    }
-    let app = runtime().app.clone();
-    if let Err(error) = app.run_on_main_thread(move || dispatch_ui(call)) {
-        log::log("dispatch.failed", json!({"error":error.to_string()}));
-    }
-}
 fn dispatch_ui(call: host::Call) {
     let Some(call) = network::dispatch(call) else {
         return;
@@ -1747,7 +1458,7 @@ fn dispatch_ui(call: host::Call) {
             quit.terminate();
             drop(quit);
             call.ok(json!({}));
-            // The writer remains alive during node::stop, so Node receives this receipt before teardown.
+            // The writer remains alive during node_host::stop, so Node receives this receipt before teardown.
             exit_after_preview(code, setup);
             return;
         }
@@ -1765,47 +1476,6 @@ fn dispatch_ui(call: host::Call) {
         Err(error) => call.err(&error.code, error.message),
     }
 }
-fn node_event(name: &str, data: Value, bin: Option<Vec<u8>>) {
-    if sessions::protocol::event(name, &data, bin) {
-        return;
-    }
-    match name {
-        "net.cancel" => network::cancel(data),
-        "app.relaunch" => {
-            let args = if data["args"].is_null() {
-                std::env::args().skip(1).collect()
-            } else {
-                match serde_json::from_value::<Vec<String>>(data["args"].clone()) {
-                    Ok(args) => args,
-                    Err(error) => {
-                        log::log("relaunch.invalid", json!({"error":error.to_string()}));
-                        return;
-                    }
-                }
-            };
-            log::log("relaunch.stored", json!({"args":args}));
-            *runtime().relaunch.lock().expect("relaunch") = Some(args);
-        }
-        "wc.send" => page_push::wc_send(&data),
-        "diskFull.state" => {
-            ipc_router::set_disk_full(&data);
-            page_push::disk_full_state(data);
-        }
-        "app.closeToTray" => last_close::prefs_pushed(&data),
-        "app.language" => match data["language"].as_str().and_then(labels::Lang::parse) {
-            Some(lang) => {
-                tray::set_language(lang);
-                ui::run(move || app_menu::install(lang));
-            }
-            None => log::log("app.language_invalid", json!({"data":data})),
-        },
-        "session.ready" => {
-            entry::ready();
-            tray::create();
-        }
-        _ => log::log("event.unsupported", json!({"name":name})),
-    }
-}
 fn exit_after_preview(code: i32, _setup: Option<PathBuf>) {
     tauri::async_runtime::spawn(async move {
         let settled =
@@ -1819,7 +1489,7 @@ fn exit_after_preview(code: i32, _setup: Option<PathBuf>) {
             }
         };
         // The cores' stdin closes with this process; ending them here waits until they and what they run are gone.
-        let _ = tauri::async_runtime::spawn_blocking(|| core_owner().end_all()).await;
+        let _ = tauri::async_runtime::spawn_blocking(cores::end_all).await;
         #[cfg(windows)]
         if code == 0
             && let Some(file) = _setup
@@ -1840,10 +1510,7 @@ fn exit_after_preview(code: i32, _setup: Option<PathBuf>) {
 #[cfg(unix)]
 fn quit_on_signal(signal: &'static str) {
     log::log("signal.quit", json!({"signal":signal}));
-    host::event(
-        "app.quitAsked",
-        json!({"asker": "signal", "ask": {"detail": signal}, "approved": true}),
-    );
+    node_host::signal_quit_asked(signal);
     quit_chain::admit(&runtime().quit, quit_chain::Admission::Approved);
 }
 /// The orderly quit did not end the process in time, or a second signal came: Preview's browsers, the cores and Node
@@ -1852,23 +1519,10 @@ fn quit_on_signal(signal: &'static str) {
 fn end_on_signal(why: &'static str) {
     let groups = shell_preview::kill_process_groups();
     log::log("signal.forced", json!({"why":why,"previewGroups":groups}));
-    core_owner().end_all();
-    node::stop(Duration::from_secs(2));
+    cores::end_all();
+    node_host::stop(Duration::from_secs(2));
     log::log("exit", json!({"code":1}));
     std::process::exit(1);
-}
-/// Node is gone: `via` says how the shell learned it (`exited`: its process ended, `closed`: its connection did).
-fn node_gone(via: &str, code: Option<i32>) {
-    sessions::protocol::disconnected();
-    runtime().quit.lock().expect("quit chain").terminate();
-    let quitting = lifecycle::EXITING.swap(true, Ordering::SeqCst);
-    log::log(
-        "node.gone",
-        json!({"via":via,"code":code,"quitting":quitting}),
-    );
-    if !quitting {
-        exit_after_preview(code.filter(|c| *c != 0).unwrap_or(1), None);
-    }
 }
 async fn profile_ipc(
     webview: tauri::Webview,
@@ -2372,11 +2026,10 @@ fn run() -> Result<i32, Box<dyn std::error::Error>> {
     if dev_renderer.is_none() && !renderer.join("index.html").is_file() {
         return Err("React renderer is missing".into());
     }
-    // The Node host's own launch inputs, read only for its spawn; they leave with `node::spawn`.
-    let entry = node::entry_script(&app_dir);
-    if !entry.is_file() {
-        return Err("Node main is missing".into());
-    }
+    // The Node host: its entry (a startup error when missing), program, token, bound host socket and served core-owner
+    // socket (node_host.rs); its request and event handlers are node_host/wire.rs.
+    let node =
+        node_host::Launch::prepare(&app_dir, packaged, &resources, &user_data, &instance_name)?;
     if let Some(origin) = &dev_renderer {
         registry::allow_dev_origin(origin);
     }
@@ -2408,31 +2061,8 @@ fn run() -> Result<i32, Box<dyn std::error::Error>> {
     // Do not advertise CEF/Chromium versions for WKWebView. The shim can diagnose the actual engine.
     facts["versions"] = json!({"shell":env!("CARGO_PKG_VERSION"),"tauri":tauri::VERSION,"webview":tauri::webview_version()?});
     facts["nativeIpc"] = ipc_router::native_facts();
-    let mut token_bytes = [0u8; 32];
-    getrandom::fill(&mut token_bytes).map_err(|e| format!("OS entropy: {e}"))?;
-    let token: String = token_bytes.iter().map(|b| format!("{b:02x}")).collect();
-    #[cfg(windows)]
-    let socket = format!("{instance_name}-host-{}", std::process::id());
-    #[cfg(not(windows))]
-    let socket = startup::host_socket_path(&user_data, std::process::id())
-        .display()
-        .to_string();
-    let listener = conn::Listener::bind(&socket)?;
-    #[cfg(windows)]
-    let core_socket = format!("{instance_name}-core-{}", std::process::id());
-    #[cfg(not(windows))]
-    let core_socket = startup::unix_socket_path(
-        &user_data,
-        &std::env::temp_dir(),
-        &format!("core-{}", std::process::id()),
-    )
-    .display()
-    .to_string();
-    serve_core_owner(conn::Listener::bind(&core_socket)?, token.clone());
     #[cfg(windows)]
     warm_core_binary(&resources, packaged);
-    facts["coreOwner"] = Value::String(core_socket);
-    let program = node::node_program(packaged, &resources);
     let profile = profile::Profile::open(&user_data).map_err(std::io::Error::other)?;
     let gateway = Arc::new(preview_protocol::Gateway::new());
     let media_origin = tauri::async_runtime::block_on(gateway.reserve_app_media("app"))
@@ -2572,18 +2202,7 @@ fn run() -> Result<i32, Box<dyn std::error::Error>> {
             *runtime().instance_thread.lock().expect("instance thread") = Some(instance_thread);
             page_watch::run();
             notification_popup::window::install();
-            host::serve(
-                listener,
-                token.clone(),
-                facts,
-                host::Handlers {
-                    request: dispatch,
-                    event: node_event,
-                    closed: || node_gone("closed", None),
-                },
-            );
-            node::spawn(&program, &entry, &args, &socket, &token)?;
-            node::watch(|code| node_gone("exited", code));
+            node.start(&args, facts)?;
             #[cfg(unix)]
             termination::watch(quit_on_signal, end_on_signal);
             Ok(())
@@ -2607,7 +2226,7 @@ fn run() -> Result<i32, Box<dyn std::error::Error>> {
                 "toast.released",
                 json!({"held": shell_core::sys::toast::release_all()}),
             );
-            node::stop(Duration::from_secs(5));
+            node_host::stop(Duration::from_secs(5));
         }
         #[cfg(target_os = "macos")]
         RunEvent::Opened { urls } => urls.iter().for_each(entry::opened_url),

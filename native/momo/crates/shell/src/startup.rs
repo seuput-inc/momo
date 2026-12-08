@@ -174,7 +174,7 @@ pub struct Layout {
 }
 
 /// The app's layout from the executable's folder, decided by the shell's own page assets only. Node's main bundle
-/// plays no part: the Node host reads its own entry (`node::entry_script`) and is the only thing that needs it.
+/// plays no part: the Node host reads its own entry (`tauri-shell` `node_host::Launch::prepare`) and is the only thing that needs it.
 pub fn layout(
     exe_dir: &Path,
     packaged_resources: &Path,

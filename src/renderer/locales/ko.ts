@@ -5638,7 +5638,6 @@ export const ko: Record<string, string> = {
 	"workRail.label": "지금 하는 일",
 	"workRail.needs": "확인 {count}",
 	"workRail.reply": "응답",
-	"workRail.replyMenu": "답하기: {question}",
 	"workRail.running": "실행 {count}",
 	"workRail.mergeReady": "병합 대기 {count}",
 	"workRail.merge": "병합",

@@ -33,6 +33,7 @@ import {
 	GUI_THINKING_DEFAULTS,
 } from "../thinking-default-core";
 import type { HelperMethods } from "./dispatch";
+import { mcpAuthStates } from "./mcp";
 
 const MAX_SKILL_DETAIL_BYTES = 256_000;
 
@@ -102,7 +103,7 @@ interface McpConfigModule {
 	loadAllMCPConfigs(
 		cwd: string,
 		options: { enableProjectConfig: boolean; filterExa: boolean },
-	): Promise<{ configs: Record<string, { type?: string }> }>;
+	): Promise<{ configs: Record<string, Record<string, unknown> & { type?: string }> }>;
 }
 interface SecurityStore {
 	readonly repositoryRoot: string;
@@ -378,7 +379,9 @@ async function contextFiles(params: unknown) {
 
 /**
  * The MCP servers a session in `cwd` would load, user and project ones, enabled or not. None is connected: no omp
- * session runs them for this tab.
+ * session runs them for this tab. Each enabled one says whether it needs a sign-in (`stock-helper/mcp.ts`
+ * `mcpAuthStates`: a stored credential, an Authorization header, declared OAuth, or a 401 to an anonymous request),
+ * so the row offers its Sign in here too.
  */
 async function mcpServers(params: unknown) {
 	const cwd = cwdOf(params);
@@ -386,7 +389,7 @@ async function mcpServers(params: unknown) {
 		loadOmpModule<DiscoveryModule>("pi-coding-agent/discovery", "loadCapability"),
 		loadOmpModule<McpConfigModule>("pi-coding-agent/mcp/config", "loadAllMCPConfigs"),
 	]);
-	return withSettings(cwd, async () => {
+	const { servers, configs } = await withSettings(cwd, async () => {
 		const [all, active] = await Promise.all([
 			discovery.loadCapability<McpServerItem>("mcps", { cwd, includeDisabled: true }),
 			mcpConfig.loadAllMCPConfigs(cwd, { enableProjectConfig: true, filterExa: false }),
@@ -411,8 +414,18 @@ async function mcpServers(params: unknown) {
 				...(item.url ? { url: withoutCredentials(item.url) } : {}),
 			});
 		}
-		return { servers: servers.sort((a, b) => a.name.localeCompare(b.name)) };
+		return { servers, configs: active.configs };
 	});
+	// Outside the settings binding: an anonymous request may take a moment and binds nothing.
+	const auth = await mcpAuthStates(new Map(Object.entries(configs))).catch(() => undefined);
+	return {
+		servers: servers
+			.map(server => {
+				const state = server.enabled ? auth?.get(server.name) : undefined;
+				return state ? { ...server, ...state } : server;
+			})
+			.sort((a, b) => a.name.localeCompare(b.name)),
+	};
 }
 
 /** A server or marketplace URL without the user and password it may carry. */
