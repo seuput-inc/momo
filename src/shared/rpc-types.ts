@@ -51,6 +51,8 @@ export type StopSurface =
 export interface StopOrigin {
 	surface?: StopSurface;
 	agentControl?: string;
+	/** A routine's wake stop (`ScheduleService`, agent-control `wakeSession`), e.g. `"routine-stop"`. */
+	schedule?: string;
 }
 
 export type RpcCommand =

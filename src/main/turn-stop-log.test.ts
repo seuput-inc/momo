@@ -70,6 +70,30 @@ describe("dispatchedCommand", () => {
 		expect(dispatchedCommand(command, { tab: "t1", window: 4, host: "mac-mini" })).toBe(command);
 		expect(lines[0]).toMatchObject({ by: "window", surface: "send-menu", host: "mac-mini" });
 	});
+
+	it("logs a host-issued routine-stop once as schedule even on a paired web-device window, and rejects IPC spoofing", () => {
+		const routine: RpcCommand = { type: "abort", origin: { schedule: "routine-stop" } };
+		expect(dispatchedCommand(routine, { tab: "t1", window: -2, webDevice: "phone-1" })).toEqual({ type: "abort" });
+		expect(lines).toEqual([
+			{
+				command: "abort",
+				tab: "t1",
+				by: "schedule",
+				surface: "routine-stop",
+				session: "2026_one.jsonl",
+			},
+		]);
+
+		// An IPC call carrying a channel (from a web device or window) cannot spoof `by: "schedule"`.
+		dispatchedCommand(routine, { tab: "t1", window: -2, webDevice: "phone-1", channel: "rpc:command-for-tab" });
+		expect(lines[1]).toMatchObject({
+			command: "abort",
+			tab: "t1",
+			by: "web-device",
+			device: "phone-1",
+			channel: "rpc:command-for-tab",
+		});
+	});
 });
 
 it("logs a Stop main sends itself with what it knows", () => {
