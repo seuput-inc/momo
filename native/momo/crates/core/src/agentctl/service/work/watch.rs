@@ -9,8 +9,8 @@ use super::super::host::Deadline;
 use super::super::js::{cut, one_line};
 use super::super::messages::utc_minutes;
 use super::super::text::{is_agent_card, label, saved_id_of_path};
-use super::super::types::{ControlTab, ReleasedSession, TabStatus};
-use crate::agentctl::rules::child_watch::{Armed, Phase, Tell, WatchFacts};
+use super::super::types::{ControlTab, ReleasedSession, SessionStateInfo, TabStatus};
+use crate::agentctl::rules::child_watch::{Armed, Phase, Tell, WatchFacts, build_or_test};
 use crate::agentctl::rules::mail::{Mail, MailKind, delivery_for, mail_details, mail_text};
 
 /// The longest error or answer a note quotes.
@@ -95,7 +95,7 @@ impl AgentControl {
                 .reduce(f64::max)
                 .map(|last| now - last)
         });
-        let facts = WatchFacts {
+        let mut facts = WatchFacts {
             phase: match (tab.busy, tab.settling) {
                 (true, true) => Phase::Settling,
                 (true, false) => Phase::Running,
@@ -123,7 +123,17 @@ impl AgentControl {
             failure_settle_ms: self.tuning.failure_settle_ms as f64,
             background_note_ms: self.tuning.background_note_ms as f64,
             stall_note_ms: self.tuning.stall_note_ms as f64,
+            working: None,
         };
+        // A silence long enough to tell: first see whether it still works (#167).
+        let due = self
+            .mem()
+            .watched
+            .get(&tab.tab_id)
+            .is_none_or(|watch| watch.stall_due(&facts));
+        if due {
+            facts.working = self.ongoing_work(tab).await;
+        }
         let tells = self
             .mem()
             .watched
@@ -268,6 +278,73 @@ impl AgentControl {
         if kind == MailKind::Blocked {
             self.host.review_changed(&caller.tab_id);
             self.arrive(&caller.tab_id);
+        }
+    }
+
+    /// What a silent child still works on, if anything (#167): a tool call that runs or a compaction (`get_state`, or
+    /// the lane's live phase), a background job (`get_jobs`), a build or test process of its session, or a heavy slot
+    /// it holds or waits for. Cheapest first; the process and slot looks only for a tab of this computer.
+    async fn ongoing_work(&self, tab: &ControlTab) -> Option<String> {
+        if !tab.status.is_up() {
+            return None;
+        }
+        if let Some(tool) = self.running_tool(tab).await {
+            return Some(tool);
+        }
+        if let Some(job) = self.running_jobs(tab).await.into_iter().next() {
+            return Some(format!("background job {job}"));
+        }
+        if tab.device.is_some() {
+            return None;
+        }
+        let tag = tab.process_tag.clone()?;
+        let processes = crate::procs::tagged_processes(&tag).await;
+        if let Some(program) = processes
+            .iter()
+            .find_map(|process| build_or_test(&process.name, &process.args))
+        {
+            return Some(format!("{program} running"));
+        }
+        let pids: std::collections::HashSet<u32> =
+            processes.iter().map(|process| process.pid).collect();
+        tokio::task::spawn_blocking(move || heavy_slot_of(&tag, &pids))
+            .await
+            .ok()
+            .flatten()
+    }
+
+    /// The tool call or compaction its turn runs now: the lane's live phase for a lane of this computer, else
+    /// `get_state`'s `activeTool` and `turnState.phase`.
+    async fn running_tool(&self, tab: &ControlTab) -> Option<String> {
+        if tab.device.is_none()
+            && let Some(lane_tab) = tab.lane_tab.as_deref()
+            && let Some(snap) = crate::sidecar::lane_live_snapshot(lane_tab).await
+        {
+            match snap.phase.as_deref() {
+                Some("tool_running") => {
+                    let name = snap
+                        .tool
+                        .as_ref()
+                        .map_or("a tool", |(name, _)| name.as_str());
+                    return Some(format!("tool {name} running"));
+                }
+                Some("compacting") => return Some("compacting".to_owned()),
+                _ if snap.non_omp => return None,
+                _ => {}
+            }
+        }
+        let state: SessionStateInfo = serde_json::from_value(
+            self.state_data(tab, json!({ "type": "get_state", "brief": true }))
+                .await?,
+        )
+        .ok()?;
+        if let Some(tool) = state.active_tool.filter(|tool| !tool.name.is_empty()) {
+            return Some(format!("tool {} running", tool.name));
+        }
+        match state.turn_state.and_then(|turn| turn.phase).as_deref() {
+            Some("tool_running") => Some("a tool running".to_owned()),
+            Some("compacting") => Some("compacting".to_owned()),
+            _ => state.is_compacting.then(|| "compacting".to_owned()),
         }
     }
 
@@ -441,4 +518,27 @@ impl AgentControl {
                 .await;
         }))
     }
+}
+
+/// A heavy slot the session tagged `tag` (whose processes are `pids`) holds or waits for, from this computer's pool.
+fn heavy_slot_of(tag: &str, pids: &std::collections::HashSet<u32>) -> Option<String> {
+    let status = momo_checks::heavy::Pool::machine(&|key| std::env::var(key).ok())
+        .ok()?
+        .status();
+    if let Some(owner) = status
+        .slots
+        .iter()
+        .filter_map(|slot| slot.owner.as_ref())
+        .find(|owner| owner.session.as_deref() == Some(tag) || pids.contains(&owner.pid))
+    {
+        return Some(format!(
+            "heavy slot held ({})",
+            one_line(&owner.command, 80)
+        ));
+    }
+    status
+        .queue
+        .iter()
+        .any(|pid| pids.contains(pid))
+        .then(|| "waiting for a heavy slot".to_owned())
 }
