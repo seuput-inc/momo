@@ -274,7 +274,7 @@ pub fn installer_finished(receipt: Receipt) {
 /// A quit a person asked for from the app menu, the tray or the last window's close (`asker`): Node logs who asked
 /// (`logQuitAsked`) before the chain's first step reaches it on the same stream; then the chain asks as for ⌘Q.
 pub fn ask(asker: &str) {
-    host::event(
+    crate::node_host::emit(
         "app.quitAsked",
         json!({"asker":asker,"ask":{},"approved":false}),
     );

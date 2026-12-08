@@ -213,7 +213,7 @@ impl Transfer {
             return;
         }
         for chunk in bytes.chunks(MAX_CHUNK) {
-            host::event_bin("net.chunk", json!({"reqId": self.params.req_id}), chunk);
+            crate::node_host::emit_bin("net.chunk", json!({"reqId": self.params.req_id}), chunk);
         }
     }
 
@@ -236,7 +236,7 @@ impl Transfer {
                     Some(error) => json!({"reqId": self.params.req_id, "error": error}),
                     None => json!({"reqId": self.params.req_id}),
                 };
-                host::event("net.end", data);
+                crate::node_host::emit("net.end", data);
             }
         }
         let login = state.login.take();

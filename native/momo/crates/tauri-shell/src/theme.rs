@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use shell_core::desk_state::{ThemeSource, effective_theme};
 use tauri::Manager;
 
-use crate::host::{self, Call};
+use crate::host::Call;
 use crate::system;
 
 #[derive(Default)]
@@ -110,7 +110,7 @@ pub fn refresh() {
         }
     });
     if let Some(now) = changed {
-        host::event("theme.changed", now);
+        crate::node_host::emit("theme.changed", now);
     }
 }
 
