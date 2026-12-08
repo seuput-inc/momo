@@ -280,12 +280,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(format('[{0}{1}]', '{"os":"ubuntu-latest","name":"linux clippy","checks":"clippy"},{"os":"ubuntu-latest","name":"linux unit","checks":"unit"},{"os":"ubuntu-latest","name":"linux integration","checks":"integration"}', (github.event_name == 'push' || inputs.batch) && ',{"os":"windows-latest","name":"windows clippy","checks":"clippy"},{"os":"windows-latest","name":"windows unit","checks":"unit"},{"os":"windows-latest","name":"windows integration","checks":"integration"}' || '')) }}
+        include: ${{ fromJSON(format('[{0}{1}]', '{"os":"ubuntu-latest","name":"linux clippy","checks":"clippy"},{"os":"ubuntu-latest","name":"linux unit","checks":"unit"},{"os":"ubuntu-latest","name":"linux integration","checks":"integration"}', (github.event_name == 'push' || inputs.batch) && ',{"os":"windows-latest","name":"windows clippy","checks":"clippy"},{"os":"windows-latest","name":"windows unit 1/2","checks":"unit","shard":"1/2"},{"os":"windows-latest","name":"windows unit 2/2","checks":"unit","shard":"2/2"},{"os":"windows-latest","name":"windows integration","checks":"integration"}' || '')) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/native-check
         with:
           checks: ${{ matrix.checks }}
+          shard: ${{ matrix.shard }}
       - if: failure()
         shell: bash
         run: bash scripts/ci-failure.sh

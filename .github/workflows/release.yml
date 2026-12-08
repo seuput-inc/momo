@@ -15,17 +15,19 @@
 # one (Linux, macOS arm64, Windows). This is the whole release gate (what
 # `bun run gate` runs locally), all of it starting right after `prepare`:
 # `build` builds the app bundle (`out/`) once and uploads it; `static` runs
-# types, biome and the surface policy; `check` runs vitest as four jobs (the
-# node and renderer projects in two shards each); `win-platform` runs the
-# tests outside src/renderer on Windows in three shards; `native` checks
-# Momo's own Rust (fmt, clippy, `cargo test`) on Linux, Windows and macOS
-# arm64 and `mac-native` runs the vitest files that drive its real binary on
-# macOS; `win` and `mac` install meanwhile (`bins` builds their Tauri hosts
-# and memory binary beside them, into the caches they restore),
-# wait for build's out/ in this run's artifacts, package it and launch the
-# result (the packaged Tauri app, driven through its native WebDriver by scripts/tauri-native-smoke.ts).
-# Installed copies then update into this run's artifacts: the previous stable Mac release and the last Windows Electron release.
-# `publish` waits for both update gates. The full Playwright suite is not part of a release
+# types, biome and the surface policy; `check` runs vitest as six jobs (the
+# node project in four shards and renderer in two); `win-platform` runs the
+# tests outside src/renderer on Windows in five shards; `native` checks
+# Momo's own Rust (fmt, clippy, `cargo test`, with Windows unit sharded 1/2 & 2/2)
+# on Linux, Windows and macOS arm64; single-producer `bins-linux`, `bins-mac` and
+# `bins-win` warm `momo-bin` once per OS (zero cache contention) and `bins-win` /
+# Wave-2 `bins-mac-test` warm the Tauri hosts while keeping the Wave-1 macOS burst
+# at <= 8 runners; `mac-native` runs the parity vitest after `bins-mac`; `win` and
+# `mac` finish pre-staging before consuming `momo-bin`, package `out/`, verify the
+# bundle and upload `momo-mac`/`momo-win`; `mac-smoke` and `win-smoke` then run the
+# packaged Tauri WebDriver smoke in parallel with the prior-release update gates
+# (`release-update-mac` and `win-update-real`).
+# `publish` waits for both smoke jobs and both update gates. The full Playwright suite is not part of a release
 # (e2e-nightly.yml runs it informationally). A failed job writes its first error
 # lines to its job summary at once (scripts/ci-failure.sh). After a flaky
 # failure, rerun only the failed jobs: `gh run rerun <id> --failed`.
@@ -81,7 +83,7 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: read
-      actions: read # the failure report reads this run's jobs
+      actions: write # cancels duplicate active mac-main.yml runs so macOS runners stay free for release.yml; failure report reads jobs
     outputs:
       version: ${{ steps.meta.outputs.version }}
       tag: ${{ steps.meta.outputs.tag }}
@@ -178,6 +180,26 @@ jobs:
           path: notes/notes.md
           if-no-files-found: error
           retention-days: 1
+      # A push to main triggers mac-main.yml (8 macOS jobs) alongside release.yml on non-`release: v*` commits or
+      # manual dispatches (e.g. run 48110324855 colliding with 48110341272). Cancel active duplicate mac-main.yml runs
+      # so release.yml does not contend for macOS runners. Strictly fail-open: an API hiccup never blocks a release.
+      - name: Cancel duplicate mac-main runs
+        if: steps.meta.outputs.release == 'true' && (steps.meta.outputs.ci_verified != 'true' || (inputs.dry_run != true && github.ref == 'refs/heads/main'))
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRY_RUN: ${{ inputs.dry_run == true }}
+        run: |
+          set -euo pipefail
+          for status in queued in_progress waiting requested pending; do
+            ids=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/mac-main.yml/runs?status=$status&per_page=20" 2>/dev/null \
+              | jq -r --arg sha "$GITHUB_SHA" --arg ref "$GITHUB_REF" --arg dry "$DRY_RUN" \
+                '.workflow_runs[]? | select((.head_sha == $sha) or ($dry != "true" and $ref == "refs/heads/main")) | .id' \
+              2>/dev/null || true)
+            for id in $ids; do
+              echo "::notice::Cancelling duplicate mac-main.yml run $id (status=$status) to keep macOS runners free for release.yml."
+              gh api --method POST "repos/$GITHUB_REPOSITORY/actions/runs/$id/cancel" >/dev/null 2>&1 || true
+            done
+          done
       - if: failure()
         run: bash scripts/ci-failure.sh
         env:
@@ -282,12 +304,23 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.4.4
-      # Tests import electron, whose index.js throws without the binary; the shared install fetches it
-      # (cached by electron's version, one retry on a download miss).
+      # Tests import electron, whose index.js throws without the binary; install packages + Electron first while
+      # `bins-linux` warms the shared Linux `momo-bin` + `shell-policy` caches once (no 4x duplicate compile).
       - uses: ./.github/actions/install
         with:
-          native: ${{ startsWith(matrix.args, '--project=renderer') && 'false' || 'true' }}
+          native: "false"
       - uses: ./.github/actions/install-omp
+      - name: Wait for Linux momo-bin cache from bins-linux
+        if: startsWith(matrix.args, '--project=node')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/ci-wait-job.sh "bins-linux" 600
+      - if: startsWith(matrix.args, '--project=node')
+        uses: ./.github/actions/install
+        with:
+          packages: "false"
+          electron: "true"
+          native: "true"
       - run: bunx vitest run ${{ matrix.args }}
       - if: failure()
         run: bash scripts/ci-failure.sh
@@ -313,7 +346,18 @@ jobs:
         with:
           bun-version: 1.4.4
       - uses: ./.github/actions/install
+        with:
+          native: "false"
       - uses: ./.github/actions/install-omp
+      - name: Wait for Linux momo-bin cache from bins-linux
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/ci-wait-job.sh "bins-linux" 600
+      - uses: ./.github/actions/install
+        with:
+          packages: "false"
+          electron: "true"
+          native: "true"
       - name: Tests that read package.json or CHANGELOG.md
         run: |
           set -euo pipefail
@@ -328,15 +372,92 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
 
-  # The native inputs of `mac` and `win` besides Momo's own binaries, built on each OS in parallel so both Tauri
-  # hosts (release and test-automation) and the memory binary are cached in ~2.5-3 min before `mac` and `win` reach
-  # their tauri-shell steps. Each action saves its cache right after a build; `mac` and `win` briefly wait if their
-  # sibling `bins` job is still finishing, then restore and `--check` the cache (or build as fallback on a miss).
-  bins:
-    name: bins (${{ matrix.name }})
+  # Single Linux producer for `momo-bin` and the Vitest `shell-policy` fixture so all 4 `check (node)` shards
+  # (and `readers` on parent-verified releases) restore a verified cache instead of compiling 4x in parallel.
+  bins-linux:
+    needs: prepare
+    if: needs.prepare.outputs.release == 'true' && (needs.prepare.outputs.ci_verified != 'true' || needs.prepare.outputs.ci_verified_via == 'parent')
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      actions: read # the failure report reads this run's jobs
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.4
+      - uses: ./.github/actions/install
+        with:
+          electron: "false"
+          native: "true"
+          policy: "true"
+      - if: failure()
+        run: bash scripts/ci-failure.sh
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  # Single macOS producer for `momo-bin` (+ `shell-policy` when `mac-native` runs): keeps Wave-1 macOS jobs <= 8
+  # (`bins-mac`, `mac`, `tauri` x2, `native` x4) so MacCloud never hits the 300 s >8 burst backoff, and eliminates
+  # 3x duplicate `momo-core` compiles across `mac` and `mac-native (1/2, 2/2)`.
+  bins-mac:
     needs: prepare
     if: needs.prepare.outputs.release == 'true'
-    runs-on: ${{ matrix.os }}
+    runs-on: macos-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read # the failure report reads this run's jobs
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.4
+      - uses: ./.github/actions/install
+        with:
+          electron: "false"
+          native: "true"
+          policy: ${{ needs.prepare.outputs.ci_verified != 'true' && 'true' || 'false' }}
+      - if: failure()
+        run: bash scripts/ci-failure.sh
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  # Wave-2 macOS producer for the `test-automation` Tauri host (`mac-smoke`'s only consumer): runs after `bins-mac`
+  # releases its Wave-1 macOS runner so Wave 1 stays <= 8 while finishing before `mac` uploads `momo-mac`.
+  bins-mac-test:
+    needs: [prepare, bins-mac]
+    if: needs.prepare.outputs.release == 'true'
+    runs-on: macos-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read # the failure report reads this run's jobs
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.4
+      - uses: ./.github/actions/install
+        with:
+          electron: "false"
+          native: "false"
+      - uses: ./.github/actions/tauri-shell
+        with:
+          test-automation: "true"
+      - if: failure()
+        run: bash scripts/ci-failure.sh
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  # Single Windows producers for `momo-bin` (+ `shell-policy`), the release Tauri host + memory binary, and the
+  # test-automation Tauri host, running in parallel on Windows so `win`, `win-platform (1..5)` and `win-smoke`
+  # never compile duplicate copies or fight over `actions/cache`.
+  bins-win:
+    name: bins-win (${{ matrix.name }})
+    needs: prepare
+    if: needs.prepare.outputs.release == 'true'
+    runs-on: windows-latest
     timeout-minutes: 45
     permissions:
       contents: read
@@ -345,20 +466,16 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-latest
-            name: macos arm64, release
+          - name: windows, core
+            kind: core
             test_automation: "false"
-            memory: true
-          - os: macos-latest
-            name: macos arm64, test-automation
-            test_automation: "true"
             memory: false
-          - os: windows-latest
-            name: windows, release
+          - name: windows, release
+            kind: tauri
             test_automation: "false"
             memory: true
-          - os: windows-latest
-            name: windows, test-automation
+          - name: windows, test-automation
+            kind: tauri
             test_automation: "true"
             memory: false
     steps:
@@ -367,17 +484,18 @@ jobs:
         with:
           bun-version: 1.4.4
       - name: Put bun's cache on the workspace volume
-        if: runner.os == 'Windows'
         shell: bash
         run: echo "BUN_INSTALL_CACHE_DIR=$RUNNER_TEMP/bun-cache" >> "$GITHUB_ENV"
       - uses: ./.github/actions/install
         with:
           electron: "false"
-          native: "false"
-      - uses: ./.github/actions/tauri-shell
+          native: ${{ matrix.kind == 'core' && 'true' || 'false' }}
+          policy: ${{ matrix.kind == 'core' && needs.prepare.outputs.ci_verified != 'true' && 'true' || 'false' }}
+      - if: matrix.kind == 'tauri'
+        uses: ./.github/actions/tauri-shell
         with:
           test-automation: ${{ matrix.test_automation }}
-      # The same key and build as the memory steps of `mac` and `win` (checked on the release leg only).
+      # The same key and build as the memory step of `win` (checked on the release leg only).
       - id: memory-cache
         if: matrix.memory
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -427,11 +545,12 @@ jobs:
         with:
           bun-version: 1.4.4
       # The packaged app runs the Tauri host (no Electron binary or Vitest shell-policy fixture needed);
-      # `builder: "true"` keeps electron-builder's DMG downloads cached and `native: "true"` stages momo-bin.
+      # `builder: "true"` keeps electron-builder's DMG downloads cached. `native: "false"` defers `momo-bin`
+      # until after pre-staging and `tauri-shell`, hiding the wait behind `bins-mac` (the single macOS producer).
       - uses: ./.github/actions/install
         with:
           electron: "false"
-          native: "true"
+          native: "false"
           builder: "true"
       # The pinned, signed Brave runtime Preview browses with (resources/preview-browser.json); packaging verifies it.
       - uses: ./.github/actions/stage-preview-browser
@@ -474,6 +593,9 @@ jobs:
       # package without it; mac.sign signs both binaries with the app.
       - name: Unpack the pinned agent-desktop
         run: bun run build:agent-desktop
+      # The release Tauri host (system WebView), rollback launcher and pinned Node: built/restored right here in
+      # parallel with `build` (out/) and `bins-mac` (momo-bin) because `mac` is its sole consumer on macOS.
+      - uses: ./.github/actions/tauri-shell
       # Package build's out/ (the same bytes `win` uses), not
       # a second build: `needs: build` would start this job only after build's
       # run is over, and `bun run package:mac` would build again (a downloaded
@@ -482,13 +604,16 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash scripts/ci-fetch-out.sh
-      # The Tauri host (system WebView), rollback launcher and pinned Node: wait briefly if `bins` is still saving its
-      # cache (0 s when `install` built momo-bin; ~20-30 s when warm), then restore and `--check` without recompiling.
-      - name: Wait for release Tauri shell cache from bins
+      # Wait for the single macOS `momo-bin` producer (`bins-mac`), then restore & `--check` without recompiling.
+      - name: Wait for macOS momo-bin cache from bins-mac
         env:
           GH_TOKEN: ${{ github.token }}
-        run: bash scripts/ci-wait-job.sh "bins (macos arm64, release)"
-      - uses: ./.github/actions/tauri-shell
+        run: bash scripts/ci-wait-job.sh "bins-mac" 600
+      - uses: ./.github/actions/install
+        with:
+          packages: "false"
+          electron: "false"
+          native: "true"
       # The legacy feed also needs the ZIP (and the latest-mac.yml listing it).
       # A release must be signed with the pinned certificate: an ad-hoc
       # fallback would make macOS ask every user for its privacy permissions
@@ -599,17 +724,10 @@ jobs:
           PBBIN="$PB/$(jq -er .binary "$PB/runtime.json")"
           test -f "$PBBIN"
           codesign --verify --strict --verbose=2 "$PBBIN"
-      # Playwright cannot drive WKWebView. The app that ships is copied out of its DMG and never changed: prove it has
-      # no WebDriver server right here before publishing `momo-mac`, then `mac-smoke` runs the test-automation WebDriver
-      # smoke in parallel with `release-update-mac` so the macOS critical path finishes ~1 min sooner.
-      - name: Extract the shipped app from the DMG
-        run: |
-          set -euo pipefail
-          MNT=$(mktemp -d)
-          hdiutil attach -nobrowse -readonly -mountpoint "$MNT" "dist/momo-$V-arm64.dmg"
-          trap 'hdiutil detach "$MNT" -quiet || true' EXIT
+          # Reuse this single DMG mount to copy Momo.app out for the release-automation check (saves a second ~20 s
+          # `hdiutil attach`). The copied app is never changed before proving it has no WebDriver server below.
           mkdir -p "$RUNNER_TEMP/release-app"
-          ditto "$MNT/Momo.app" "$RUNNER_TEMP/release-app/Momo.app"
+          ditto "$APP" "$RUNNER_TEMP/release-app/Momo.app"
           hdiutil detach "$MNT" -quiet
           trap - EXIT
           echo "RELEASE_APP=$RUNNER_TEMP/release-app/Momo.app" >> "$GITHUB_ENV"
@@ -691,10 +809,10 @@ jobs:
           hdiutil detach "$MNT" -quiet
           trap - EXIT
           echo "RELEASE_APP=$RUNNER_TEMP/release-app/Momo.app" >> "$GITHUB_ENV"
-      - name: Wait for test-automation Tauri shell cache from bins
+      - name: Wait for test-automation Tauri shell cache from bins-mac-test
         env:
           GH_TOKEN: ${{ github.token }}
-        run: bash scripts/ci-wait-job.sh "bins (macos arm64, test-automation)"
+        run: bash scripts/ci-wait-job.sh "bins-mac-test" 600
       - uses: ./.github/actions/tauri-shell
         with:
           test-automation: "true"
@@ -764,6 +882,18 @@ jobs:
         shell: bash
         run: echo "BUN_INSTALL_CACHE_DIR=$RUNNER_TEMP/bun-cache" >> "$GITHUB_ENV"
       - uses: ./.github/actions/install
+        with:
+          native: "false"
+      - name: Wait for Windows momo-bin cache from bins-win
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/ci-wait-job.sh "bins-win (windows, core)" 600
+      - uses: ./.github/actions/install
+        with:
+          packages: "false"
+          electron: "true"
+          native: "true"
       # Vitest starts the files that took longest last time first (its results cache): without it the
       # git-heavy files (disk care, autopilot) could start last and leave one worker alone at the end.
       - name: Restore vitest's file durations
@@ -980,8 +1110,13 @@ jobs:
             name: windows clippy
             checks: clippy
           - os: windows-latest
-            name: windows unit
+            name: windows unit 1/2
             checks: unit
+            shard: "1/2"
+          - os: windows-latest
+            name: windows unit 2/2
+            checks: unit
+            shard: "2/2"
           - os: windows-latest
             name: windows integration
             checks: integration
@@ -1002,6 +1137,7 @@ jobs:
       - uses: ./.github/actions/native-check
         with:
           checks: ${{ matrix.checks }}
+          shard: ${{ matrix.shard }}
       - if: failure()
         shell: bash
         run: bash scripts/ci-failure.sh
@@ -1010,10 +1146,11 @@ jobs:
 
   # The vitest files that drive the real momo-core binary, on macOS, where
   # no other job runs vitest (.github/actions/native-parity), sharded across two
-  # runners sharing the unified release `momo-bin` cache, as mac-checks.yml's `mac-native`.
+  # runners in Wave 2 right after `bins-mac` warms the unified release `momo-bin`
+  # and `shell-policy` caches (keeps Wave-1 macOS burst <= 8 and eliminates 3x builds).
   mac-native:
     name: mac-native (${{ matrix.shard }}/2)
-    needs: prepare
+    needs: [prepare, bins-mac]
     if: needs.prepare.outputs.release == 'true' && needs.prepare.outputs.ci_verified != 'true'
     runs-on: macos-latest
     timeout-minutes: 25
@@ -1071,11 +1208,13 @@ jobs:
         shell: bash
         run: echo "BUN_INSTALL_CACHE_DIR=$RUNNER_TEMP/bun-cache" >> "$GITHUB_ENV"
       # The packaged app runs the Tauri host (no Electron binary or Vitest shell-policy fixture needed);
-      # `builder: "true"` keeps electron-builder's NSIS downloads cached and `native: "true"` stages momo-bin.
+      # `builder: "true"` keeps electron-builder's NSIS downloads cached. `native: "false"` defers `momo-bin`
+      # until after pre-staging (`stage-preview-browser`, `memory`, `agent-desktop`, `ci-fetch-out`) to hide
+      # the wait behind `bins-win (windows, core)`.
       - uses: ./.github/actions/install
         with:
           electron: "false"
-          native: "true"
+          native: "false"
           builder: "true"
       # The pinned, signed Brave runtime Preview browses with (resources/preview-browser.json); packaging verifies it.
       - uses: ./.github/actions/stage-preview-browser
@@ -1113,13 +1252,24 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash scripts/ci-fetch-out.sh
-      # The Tauri host (system WebView) and pinned Node: wait briefly if `bins` is still saving its cache,
-      # then restore and `--check` without recompiling.
-      - name: Wait for release Tauri shell cache from bins
+      # Wait for the single Windows `momo-bin` producer (`bins-win (windows, core)`), then restore & `--check`.
+      - name: Wait for Windows momo-bin cache from bins-win
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        run: bash scripts/ci-wait-job.sh "bins (windows, release)"
+        run: bash scripts/ci-wait-job.sh "bins-win (windows, core)" 600
+      - uses: ./.github/actions/install
+        with:
+          packages: "false"
+          electron: "false"
+          native: "true"
+      # The Tauri host (system WebView) and pinned Node: wait briefly if `bins-win` is still saving its cache,
+      # then restore and `--check` without recompiling.
+      - name: Wait for release Tauri shell cache from bins-win
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/ci-wait-job.sh "bins-win (windows, release)" 600
       - uses: ./.github/actions/tauri-shell
       # The NSIS payload is a 7z that electron-builder packs at -mx=9 whatever
       # `compression:` says (`normal` and `maximum` are both 9); that single
@@ -1171,10 +1321,9 @@ jobs:
           # Momo's own Rust (native/momo): the CLI runs.
           dist/win-unpacked/resources/momo-bin/momo.exe help | grep -F "Exit codes"
           dist/win-unpacked/resources/momo-bin/momo-core.exe < /dev/null | grep -F '"event":"ready"'
-      # Playwright cannot drive WebView2 either. The packaged win-unpacked app is never changed: first it proves it has no
-      # WebDriver server (scripts/tauri-release-automation-check.ts), then a copy whose Momo.exe is the same source built
-      # with the test-automation feature is driven through the native WebDriver on the fake omp (bridge, new tab, a
-      # prompt round trip, settings, a clean quit).
+      # Playwright cannot drive WebView2 either. The packaged win-unpacked app is never changed: prove it has no
+      # WebDriver server right here before uploading `momo-win`, then `win-smoke` runs the test-automation WebDriver
+      # smoke in parallel with `win-update-real` so `win-update-real` starts ~26 s sooner.
       - name: Prove the shipped app has no WebDriver server
         shell: bash
         run: |
@@ -1187,30 +1336,6 @@ jobs:
           export MOMO_TAURI_TEST_NODE="$APP/resources/node/node.exe"
           export MOMO_E2E_OUT="$APP/resources/app/out"
           bun scripts/tauri-release-automation-check.ts
-      # The host of the test copy: the staged build again, with the test-automation feature (it replaces the release host
-      # staged above, which packaging has already taken).
-      - name: Wait for test-automation Tauri shell cache from bins
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: bash scripts/ci-wait-job.sh "bins (windows, test-automation)"
-      - uses: ./.github/actions/tauri-shell
-        with:
-          test-automation: "true"
-      - name: Smoke the packaged Tauri app with a test host
-        shell: bash
-        run: |
-          set -euo pipefail
-          cp -R dist/win-unpacked "$RUNNER_TEMP/test-app"
-          cp resources/momo-tauri/win32-x64/momo-shell.exe "$RUNNER_TEMP/test-app/Momo.exe"
-          APP=$(cygpath -m "$RUNNER_TEMP/test-app")
-          mkdir -p "$RUNNER_TEMP/tauri-smoke"
-          export MOMO_TAURI_TEST_BINARY="$APP/Momo.exe"
-          export MOMO_TAURI_TEST_OUTPUT=$(cygpath -m "$RUNNER_TEMP/tauri-smoke")
-          export MOMO_TAURI_TEST_NODE="$APP/resources/node/node.exe"
-          export MOMO_E2E_OUT="$APP/resources/app/out"
-          bun scripts/tauri-release-automation-check.ts --expect-automation "$MOMO_TAURI_TEST_BINARY"
-          bun scripts/tauri-native-smoke.ts
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -1237,6 +1362,79 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: ${{ inputs.dry_run == true && 7 || 1 }}
+      - if: failure()
+        shell: bash
+        run: bash scripts/ci-failure.sh
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  # Smoke the packaged Windows Tauri app with the test-automation host in parallel with `win-update-real`
+  # so `win-update-real` starts right after `win` uploads `momo-win` (~26 s off the Windows critical path).
+  win-smoke:
+    needs: [prepare, win]
+    if: needs.prepare.outputs.release == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.4
+      - name: Put bun's cache on the workspace volume
+        shell: bash
+        run: echo "BUN_INSTALL_CACHE_DIR=$RUNNER_TEMP/bun-cache" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/install
+        with:
+          electron: "false"
+          native: "false"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: momo-win
+          path: ${{ runner.temp }}/win-smoke-setup
+      - name: Install the shipped setup silently for smoke
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $setup = Join-Path $env:RUNNER_TEMP 'win-smoke-setup\momo-windows-setup.exe'
+          $proc = Start-Process -FilePath $setup -ArgumentList '/S' -Wait -PassThru
+          if ($proc.ExitCode -ne 0) { throw "momo-windows-setup.exe /S exited with $($proc.ExitCode)" }
+          $installDir = Join-Path $env:LOCALAPPDATA 'Programs\momo'
+          if (-not (Test-Path -LiteralPath (Join-Path $installDir 'Momo.exe'))) {
+            throw "Silent install did not produce $installDir\Momo.exe"
+          }
+          "INSTALLED_APP=$installDir" >> $env:GITHUB_ENV
+      - name: Wait for test-automation Tauri shell cache from bins-win
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/ci-wait-job.sh "bins-win (windows, test-automation)" 600
+      - uses: ./.github/actions/tauri-shell
+        with:
+          test-automation: "true"
+      - name: Smoke the packaged Tauri app with a test host
+        shell: bash
+        run: |
+          set -euo pipefail
+          cp -R "$(cygpath -u "$INSTALLED_APP")" "$RUNNER_TEMP/test-app"
+          cp resources/momo-tauri/win32-x64/momo-shell.exe "$RUNNER_TEMP/test-app/Momo.exe"
+          APP=$(cygpath -m "$RUNNER_TEMP/test-app")
+          mkdir -p "$RUNNER_TEMP/tauri-smoke"
+          export MOMO_TAURI_TEST_BINARY="$APP/Momo.exe"
+          export MOMO_TAURI_TEST_OUTPUT=$(cygpath -m "$RUNNER_TEMP/tauri-smoke")
+          export MOMO_TAURI_TEST_NODE="$APP/resources/node/node.exe"
+          export MOMO_E2E_OUT="$APP/resources/app/out"
+          bun scripts/tauri-release-automation-check.ts --expect-automation "$MOMO_TAURI_TEST_BINARY"
+          bun scripts/tauri-native-smoke.ts
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tauri-smoke-windows
+          path: ${{ runner.temp }}/tauri-smoke/
+          if-no-files-found: ignore
+          retention-days: 3
       - if: failure()
         shell: bash
         run: bash scripts/ci-failure.sh
@@ -1297,7 +1495,7 @@ jobs:
   # run and green for a release-only parent's; the prior-release update gates must succeed whenever a prior
   # GitHub Release exists, and may only be skipped on Momo's bootstrap release (v0.1.0, before any prior release).
   publish:
-    needs: [prepare, build, static, check, readers, mac, mac-smoke, win-platform, native, tauri, mac-native, win, release-update-mac, win-update-real]
+    needs: [prepare, build, static, check, readers, mac, mac-smoke, win-platform, native, tauri, mac-native, win, win-smoke, release-update-mac, win-update-real]
     if: >-
       always() &&
       !cancelled() &&
@@ -1308,6 +1506,7 @@ jobs:
       needs.mac.result == 'success' &&
       needs.mac-smoke.result == 'success' &&
       needs.win.result == 'success' &&
+      needs.win-smoke.result == 'success' &&
       (
         (needs.prepare.outputs.ci_verified == 'true' && ((needs.prepare.outputs.ci_verified_via == 'exact' && needs.readers.result == 'skipped') || (needs.prepare.outputs.ci_verified_via == 'parent' && needs.readers.result == 'success')) && needs.static.result == 'skipped' && needs.check.result == 'skipped' && needs.win-platform.result == 'skipped' && needs.native.result == 'skipped' && needs.mac-native.result == 'skipped') ||
         (needs.readers.result == 'skipped' && needs.static.result == 'success' && needs.check.result == 'success' && needs.win-platform.result == 'success' && needs.native.result == 'success' && needs.mac-native.result == 'success')
