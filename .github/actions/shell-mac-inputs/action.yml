@@ -26,6 +26,8 @@ runs:
   steps:
       - uses: ./.github/actions/install
         with:
+          electron: ${{ inputs.runtime == 'tauri' && 'false' || 'true' }}
+          native: "true"
           builder: ${{ inputs.builder }}
       - if: inputs.runtime == 'tauri'
         uses: ./.github/actions/tauri-shell

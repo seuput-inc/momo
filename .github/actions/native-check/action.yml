@@ -7,7 +7,7 @@ description: cargo fmt (Linux), clippy with warnings denied and the workspace's 
 
 inputs:
   checks:
-    description: "Which checks to run: 'all' (default), 'clippy' (fmt+clippy), 'unit' (cargo test --lib), or 'integration' (cargo test --bins --test '*' and --doc)."
+    description: "Which checks to run: 'all' (default), 'clippy' (fmt+clippy), 'clippy-lib-test' (clippy --lib --profile test), 'clippy-targets' (clippy --lib --bins --test '*'), 'unit' (cargo test --lib), or 'integration' (cargo test --bins --test '*' and --doc)."
     default: "all"
 
 runs:
@@ -35,7 +35,7 @@ runs:
     - id: toolchain
       uses: ./.github/actions/native-toolchain
       with:
-        shared-key: ${{ inputs.checks == 'clippy' && 'native-check-clippy-debug0' || 'native-check-test-debug0' }}
+        shared-key: ${{ startsWith(inputs.checks, 'clippy') && 'native-check-clippy-debug0' || 'native-check-test-debug0' }}
 
     - name: cargo fmt
       if: runner.os == 'Linux' && (inputs.checks == 'all' || inputs.checks == 'clippy')
@@ -61,6 +61,21 @@ runs:
       shell: bash
       working-directory: native/momo
       run: cargo clippy --locked --workspace --all-targets -- -D warnings
+
+    # Parallel macOS clippy legs: splitting `--lib --profile test` (~5m25s on 7 GiB macOS) and `--lib --bins --test '*'`
+    # (~1m56s) across two runners eliminates the serial ~9m clippy bottleneck while keeping 100% of `--all-targets` lint
+    # coverage and avoiding concurrent `momo-core` clippy-driver RAM overlap.
+    - name: cargo clippy (lib unit tests)
+      if: ${{ !cancelled() && steps.toolchain.outcome == 'success' && inputs.checks == 'clippy-lib-test' }}
+      shell: bash
+      working-directory: native/momo
+      run: cargo clippy --locked --workspace --lib --profile test -- -D warnings
+
+    - name: cargo clippy (lib, bins and integration)
+      if: ${{ !cancelled() && steps.toolchain.outcome == 'success' && inputs.checks == 'clippy-targets' }}
+      shell: bash
+      working-directory: native/momo
+      run: cargo clippy --locked --workspace --lib --bins --test '*' -- -D warnings
 
     - name: cargo test, unit tests built first (macOS)
       if: ${{ !cancelled() && steps.toolchain.outcome == 'success' && inputs.checks == 'all' && runner.os == 'macOS' }}
