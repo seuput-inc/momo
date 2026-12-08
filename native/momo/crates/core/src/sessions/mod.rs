@@ -21,11 +21,13 @@ mod journal_wait;
 pub(crate) mod kinds;
 mod pace;
 mod raw;
-mod rules;
+pub use momo_base::sessions::rules;
+#[cfg(test)]
+mod rules_tests;
 mod search;
 pub(crate) use search::open_checked;
 mod snippet;
-pub(crate) mod source;
+pub use momo_base::sessions::source;
 mod title;
 mod watch;
 

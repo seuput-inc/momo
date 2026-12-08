@@ -18,6 +18,8 @@ path = "src/main.rs"
 workspace = true
 
 [dependencies]
+# The lower layer: its modules are re-exported here under their old names (`lib.rs`).
+momo-base = { path = "../base" }
 momo-checks = { path = "../checks" }
 # Items commit a batch and its per-chat notices together. Use the same SQLite on both supported OSes.
 rusqlite = { version = "=0.41.1", default-features = false, features = ["bundled"] }
@@ -124,6 +126,8 @@ rustix = { version = "1", features = ["fs"] }
 same-file = "1"
 
 [dev-dependencies]
+# The test hooks and helpers of the lower layer this crate's own tests use.
+momo-base = { path = "../base", features = ["test-support"] }
 # `test-util`: the control socket's waits and timeouts are tested on a paused clock, as the TypeScript's were on fake timers.
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "io-util", "sync", "test-util"] }
 # Certificates for the HTTPS stand-ins of `http.rs`' tests, made per run (a short validity: macOS refuses a server
