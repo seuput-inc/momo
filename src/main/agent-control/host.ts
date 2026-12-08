@@ -793,7 +793,7 @@ export class AgentControlRuntime {
 	async #openThreadChat(cwd: string): Promise<string> {
 		const win = this.#deps.outsideWindow?.();
 		if (!win) throw new Error("No window to open the Slack thread's chat in.");
-		const result = await this.#deps.spawnTab(win, { cwd });
+		const result = await this.#deps.spawnTab(win, { cwd, background: true });
 		if (!result?.tabId) throw new Error("The Slack thread's chat could not be started.");
 		this.#windows.set(result.tabId, win);
 		// Its omp's first answer names the session file it writes (a starting tab is waited for, not refused).
@@ -822,12 +822,12 @@ export class AgentControlRuntime {
 		if (tab) return tab.tabId;
 		const win = this.#deps.outsideWindow?.();
 		if (!win) throw new Error("No window to open the session in.");
-		let payload: IpcSpawnTabPayload = { sessionPath };
+		let payload: IpcSpawnTabPayload = { sessionPath, background: true };
 		if (isNativeSessionId(sessionPath)) {
 			const handle = await this.#deps.sessions?.wakeResume?.(sessionPath);
 			if (!handle || !nativeCliResume(handle.backend, handle, sessionPath))
 				throw new Error(`The session to wake is gone (${sessionPath})`);
-			payload = { sessionPath, backend: handle.backend, resumeHandle: handle };
+			payload = { sessionPath, backend: handle.backend, resumeHandle: handle, background: true };
 		}
 		const opened = await this.#deps.spawnTab(win, payload);
 		if (!opened?.tabId && !opened?.ownerTabId) throw new Error("Could not open the session to wake.");
@@ -1321,6 +1321,9 @@ export class AgentControlRuntime {
 				...(request.task ? { task: request.task } : {}),
 				...(workerRoute ? { workerRoute, role: workerRoute.role ?? "worker" } : {}),
 				...(request.backend ? { backend: request.backend } : {}),
+				// An agent opens it, so it stays off the person's top tab strip until shown (`show`, a click), even a
+				// join's view of a session held elsewhere, which nests under nobody (#162).
+				background: true,
 			},
 			request.join || request.tag || outside ? undefined : callerTabId,
 			reservedTabId,
@@ -1463,7 +1466,7 @@ export class AgentControlRuntime {
 						throw new Error(
 							`The run started on ${host}, but its session file is unknown, so it cannot be shown here.`,
 						);
-					const shown = await deps.spawnTab(win, { device, sessionPath: started.sessionPath });
+					const shown = await deps.spawnTab(win, { device, sessionPath: started.sessionPath, background: true });
 					if (!shown?.tabId)
 						throw new Error(`The run started on ${host}, but its session could not be opened here.`);
 					tabId = shown.tabId;

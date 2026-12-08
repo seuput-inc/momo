@@ -341,8 +341,14 @@ async function spawn(
 		false,
 		undefined,
 		device,
-		task || opener || role
-			? { task, opener, role, ...(!sessionPath && payload.workerRoute ? { workerRoute: payload.workerRoute } : {}) }
+		task || opener || role || payload.background
+			? {
+					task,
+					opener,
+					role,
+					...(!sessionPath && payload.workerRoute ? { workerRoute: payload.workerRoute } : {}),
+					...(payload.background ? { background: true } : {}),
+				}
 			: undefined,
 		undefined,
 		backend,
