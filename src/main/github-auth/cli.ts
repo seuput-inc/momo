@@ -1,6 +1,6 @@
 /**
  * The GitHub CLI and git facts the in-app sign-in needs, read and changed in the core process
- * (`native/momo/crates/core/src/gh/auth.rs`): `gh auth status` (active account, the other signed-in ones), gh's
+ * (`native/momo/crates/base/src/gh/auth.rs`): `gh auth status` (active account, the other signed-in ones), gh's
  * version, git's global identity, the identity filled from the account, sign-out, the switch to another account and
  * the star. Each is one request carrying gh's and git's runners (`ghRunner`, `null` for a tool not found), whose runs
  * the core makes as `ghText` made them (30 s each, every exit code answered); a failure rejects with gh's or git's

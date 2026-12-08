@@ -1,5 +1,5 @@
 /**
- * Test-only: the paired-device lists as the core keeps them (`crates/core/src/remote/store.rs`), read and changed by
+ * Test-only: the paired-device lists as the core keeps them (`crates/remote/src/remote/store.rs`), read and changed by
  * the methods `remote.store.*`. A test that checks what devices.ts left in `remote-peers.json` or `remote-hosts.json`
  * reads it through here, or writes it as it wants the core to find it.
  */

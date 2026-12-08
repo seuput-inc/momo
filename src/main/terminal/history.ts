@@ -4,7 +4,7 @@
  * the worker for the terminals that changed (`terminal.checkpoints`, held there until one changes, so an idle terminal
  * costs nothing) at most every `CHECKPOINT_MS` and once more at quit; the worker hands its folders and end states to
  * the core's reader of its output, which writes each history file from the scrollback it keeps
- * (`crates/core/src/stock/scrollback.rs`, `termhistory.rs`). The first request of a tab's terminals after a launch
+ * (`crates/services/src/stock/scrollback.rs`, `termhistory.rs`). The first request of a tab's terminals after a launch
  * asks the core for that session's saved terminals and has the worker bring them back (`terminal.restore`): the old
  * output, a dimmed line, a new shell in the saved folder. A terminal the person closes, or that goes with its closed
  * tab, loses its file in the same reader; a quit keeps them all.

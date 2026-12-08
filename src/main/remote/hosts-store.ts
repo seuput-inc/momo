@@ -1,6 +1,6 @@
 /**
  * A host this device connected to (A side), as `<userData>/remote-hosts.json` holds it: pinned to its Tailscale node
- * and its static key from the first connection. The file is the core's (`crates/core/src/remote/store.rs`, which keeps
+ * and its static key from the first connection. The file is the core's (`crates/remote/src/remote/store.rs`, which keeps
  * at most 8 addresses, most recently working first).
  */
 

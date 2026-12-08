@@ -3,7 +3,7 @@
  * `.momo/vm-recipes.json`) that create, stop, resume and destroy a VM. Momo connects no cloud provider and needs no
  * account for one; what a recipe's commands start, and what that costs, is the person's own tooling. The core owns the
  * recipes, the ledger of owned VMs, the trust check, the runner and its generation fence
- * (`native/momo/crates/core/src/vms`); this is the page's contract with it.
+ * (`native/momo/crates/services/src/vms`); this is the page's contract with it.
  *
  * `VMS_COMMAND` is served by the core for this computer's own windows only: a paired page is refused by its policy
  * (`boundary`) and again by the core, as is a caller main acts for. `VMS_CHANGED` tells every desktop window after

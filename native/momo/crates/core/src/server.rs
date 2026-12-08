@@ -9,11 +9,8 @@ use std::io;
 use std::sync::{Arc, LazyLock, Mutex};
 
 use serde::Serialize;
-use tokio::io::{AsyncRead, AsyncWrite, BufReader};
-use tokio::sync::{Semaphore, mpsc, watch};
-use tokio::task::JoinSet;
-
-use crate::wire::{self, Frame, Incoming};
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::sync::Semaphore;
 
 pub use momo_base::server::*;
 
@@ -24,6 +21,12 @@ pub fn registry() -> Registry {
         crate::agent::registry::default_profile_journal_dir,
     );
     crate::git::project::set_spawn_env(|| Box::pin(crate::tools::ipc::spawn_env_map(false)));
+    crate::hub::install();
+    momo_remote::hooks::install(momo_remote::hooks::Hooks {
+        feed_remote: crate::pool::feed_remote_hook,
+        main_reads_whole: crate::pool::main_reads_whole,
+        clear_deleted: crate::sessions::deleted::clear,
+    });
     registry.add("core.echo", |call| Box::pin(echo(call)));
     crate::accounts::register(&mut registry);
     crate::agent::ipc::register(&mut registry);
@@ -94,25 +97,8 @@ pub fn registry() -> Registry {
     registry
 }
 
-#[derive(Serialize)]
-struct Ready {
-    version: &'static str,
-    protocol: u32,
-}
-
-/// The cancel flag of each request in flight, by id.
-type InFlight = Arc<Mutex<HashMap<u64, Arc<watch::Sender<bool>>>>>;
-
-fn in_flight(
-    requests: &InFlight,
-) -> std::sync::MutexGuard<'_, HashMap<u64, Arc<watch::Sender<bool>>>> {
-    requests
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
-/// Serves requests from `input`, answering on `output`, until `input` ends. Announces `ready` first. Main's connection
-/// (stdio today) is where `store.saveFailed` and `store.saved` go.
+/// Serves requests from `input`, answering on `output`, until `input` ends ([`momo_base::server::serve`]): main's
+/// connection, with what every subsystem of the core closes when it ends.
 pub async fn serve<R, W>(input: R, output: W, registry: Registry) -> io::Result<()>
 where
     R: AsyncRead + Unpin,
@@ -121,172 +107,54 @@ where
     serve_as(input, output, registry, Peer::Main).await
 }
 
-/// Who is on the other end of a connection: main's (where the process-wide sinks, `disk::saves`, report: the latest
-/// connection of main's, never another client's), the core's owner (its stdio when main speaks elsewhere: the page
-/// pushes go there, `pages.rs`), or another client.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Peer {
-    Main,
-    Owner,
-    Other,
-}
-
-/// `serve` for `peer`.
-pub async fn serve_as<R, W>(input: R, output: W, registry: Registry, peer: Peer) -> io::Result<()>
+/// `serve` for `peer` ([`momo_base::server::serve_as`]); the core's owner's connection gets the page pushes.
+pub async fn serve_as<R, W>(
+    input: R,
+    output: W,
+    mut registry: Registry,
+    peer: Peer,
+) -> io::Result<()>
 where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin + Send + 'static,
 {
-    let registry = Arc::new(registry);
-    let (frames, writer) = wire::spawn_writer(output);
-    let ready = Ready {
-        version: env!("CARGO_PKG_VERSION"),
-        protocol: PROTOCOL,
-    };
-    let _ = frames.send(Frame::event("ready", &ready));
-    let events = Events::new(&frames);
-    match peer {
-        Peer::Main => crate::disk::saves::attach(events),
-        Peer::Owner => crate::pages::attach(events),
-        Peer::Other => {}
-    }
-    let mut reader = BufReader::new(input);
-    let mut line = Vec::new();
-    let mut tasks = JoinSet::new();
-    let requests: InFlight = Arc::default();
-    let read_result = loop {
-        match wire::read_request(&mut reader, &mut line).await {
-            Ok(None) => break Ok(()),
-            Err(error) => break Err(error),
-            Ok(Some(Incoming::Skipped(reason))) => {
-                eprintln!("momo-core: skipped a frame: {reason}")
-            }
-            // A request that already answered (or never came) has nothing to stop.
-            Ok(Some(Incoming::Cancel(id))) => {
-                if let Some(cancel) = in_flight(&requests).get(&id) {
-                    cancel.send_replace(true);
-                }
-            }
-            Ok(Some(Incoming::Push(push))) => match registry.push(push.method.as_str()) {
-                Some(handler) => handler(PushCall {
-                    params: push.params,
-                    bin: push.bin,
-                    events: Events::new(&frames),
-                }),
-                None => eprintln!("momo-core: skipped an unknown push {:?}", push.method),
-            },
-            Ok(Some(Incoming::Request(request))) => {
-                let frames = frames.clone();
-                let requests = Arc::clone(&requests);
-                // Registered before the next frame is read, so a cancel that follows always finds it.
-                let cancel = Arc::new(watch::channel(false).0);
-                in_flight(&requests).insert(request.id, Arc::clone(&cancel));
-                let events = Events::new(&frames);
-                let id = request.id;
-                // The handler is called here, before the next line is read: what it does before its first await
-                // (an `ipc.call` taking its place in its caller's lane) happens in the order the lines came.
-                let page_call = request.method == "ipc.call";
-                let started = begin(&registry, request, cancel, events);
-                tasks.spawn(async move {
-                    let outcome = finish(started).await;
-                    let pushed = page_call.then(crate::pages::pushed);
-                    let frame = match outcome {
-                        Ok(reply) => Frame::result(id, &reply.result, reply.bin, pushed),
-                        Err(fault) => Frame::error(id, &fault.code, &fault.message, pushed),
-                    };
-                    in_flight(&requests).remove(&id);
-                    let _ = frames.send(frame);
-                });
-            }
-        }
-        while tasks.try_join_next().is_some() {}
-    };
-    for cancel in in_flight(&requests).values() {
-        cancel.send_replace(true);
-    }
-    // Listeners outlive their starting request, but not the input. Check again as each in-flight request ends,
-    // including one that was still binding a listener when EOF arrived.
-    let ending = Events::new(&frames);
-    crate::git::admission::close_all(&ending);
-    crate::logs::close_all(&ending);
-    let mcp_hub_closed = crate::mcp_hub::close_all(&ending);
-    crate::control::close_all(&ending).await;
-    crate::ssh::close_all(&ending);
-    crate::schedules::close_all(&ending).await;
-    crate::aimemory::service::close_all(&ending);
-    crate::stats::close_all(&ending).await;
-    crate::stock::close_all(&ending).await;
-    crate::sidecar::close_all(&ending).await;
-    crate::ports::close_all(&ending);
-    while tasks.join_next().await.is_some() {
-        crate::control::close_all(&ending).await;
-        crate::ssh::close_all(&ending);
-        crate::schedules::close_all(&ending).await;
-        crate::aimemory::service::close_all(&ending);
-        crate::stock::close_all(&ending).await;
-        crate::sidecar::close_all(&ending).await;
-        crate::ports::close_all(&ending);
-    }
-    mcp_hub_closed.await;
-    crate::web::store::flush_all().await;
-    drop(frames);
-    let written = writer.await.map_err(io::Error::other)?;
-    read_result.and(written)
+    registry.set_owner(crate::pages::attach);
+    registry.set_ending(Ending {
+        first: |events| Box::pin(close_first(events)),
+        again: |events| Box::pin(close_again(events)),
+    });
+    momo_base::server::serve_as(input, output, registry, peer).await
 }
 
-/// A request whose handler was called: its answer to come, and the receiver that ends once its last scope is gone.
-struct Started {
-    answer: Result<Answer, Fault>,
-    ended: mpsc::Receiver<()>,
+/// What every subsystem closes once a connection's input ended (listeners outlive their starting request, not the
+/// input); answers what the end awaits after every request ended.
+async fn close_first(ending: &Events) -> Closing<'_, ()> {
+    crate::git::admission::close_all(ending);
+    crate::logs::close_all(ending);
+    let mcp_hub_closed = crate::mcp_hub::close_all(ending);
+    crate::control::close_all(ending).await;
+    crate::ssh::close_all(ending);
+    crate::schedules::close_all(ending).await;
+    crate::aimemory::service::close_all(ending);
+    crate::stats::close_all(ending).await;
+    crate::stock::close_all(ending).await;
+    crate::sidecar::close_all(ending).await;
+    crate::ports::close_all(ending);
+    Box::pin(async move {
+        mcp_hub_closed.await;
+        crate::web::store::flush_all().await;
+    })
 }
 
-fn begin(
-    registry: &Registry,
-    request: wire::Request,
-    cancel: Arc<watch::Sender<bool>>,
-    events: Events,
-) -> Started {
-    let (alive, ended) = mpsc::channel(1);
-    let Some(handler) = registry.get(&request.method) else {
-        return Started {
-            answer: Err(Fault::new(
-                "unknown_method",
-                format!("Unknown method \"{}\"", request.method),
-            )),
-            ended,
-        };
-    };
-    let call = Call {
-        params: request.params,
-        bin: request.bin,
-        scope: Scope::new(cancel, alive),
-        events,
-    };
-    // A panic in the handler's synchronous part fails this request, as one in its future does, not the connection.
-    let answer = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| handler(call)))
-        .map_err(|_| Fault::new("internal", "The request's handler panicked"));
-    Started { answer, ended }
-}
-
-async fn finish(started: Started) -> Result<Reply, Fault> {
-    let Started { answer, mut ended } = started;
-    let outcome = match answer {
-        // Its own task, so a panic fails this request instead of the connection.
-        Ok(future) => match tokio::spawn(future).await {
-            Ok(outcome) => outcome,
-            Err(error) if error.is_panic() => {
-                Err(Fault::new("internal", "The request's handler panicked"))
-            }
-            Err(_) => Err(Fault::new(
-                "internal",
-                "The request's handler was cancelled",
-            )),
-        },
-        Err(fault) => Err(fault),
-    };
-    // Nothing is ever sent: `recv` ends once the last scope (a process's supervisor) is gone.
-    let _ = ended.recv().await;
-    outcome
+/// Checked again as each request in flight ends, including one that was still binding a listener when the input ended.
+async fn close_again(ending: &Events) {
+    crate::control::close_all(ending).await;
+    crate::ssh::close_all(ending);
+    crate::schedules::close_all(ending).await;
+    crate::aimemory::service::close_all(ending);
+    crate::stock::close_all(ending).await;
+    crate::sidecar::close_all(ending).await;
+    crate::ports::close_all(ending);
 }
 
 #[derive(serde::Deserialize)]
@@ -347,7 +215,7 @@ async fn echo(call: Call) -> Result<Reply, Fault> {
 mod tests {
     use super::*;
     use tokio::io::{
-        AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, DuplexStream, ReadHalf, WriteHalf,
+        AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, DuplexStream, ReadHalf, WriteHalf,
     };
 
     type Lines = tokio::io::BufReader<ReadHalf<DuplexStream>>;

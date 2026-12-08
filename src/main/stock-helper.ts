@@ -1,7 +1,7 @@
 /**
  * Main-side stock operations without a tab (session scans, model validation, terminals, extension updates) run in Bun
  * workers on the user's omp (`resources/gui-bridge/stock-helper/host.ts`). The core process starts and supervises them
- * (`native/momo/crates/core/src/stock`): which worker a method runs in, each request's timeout and withdrawal, the
+ * (`native/momo/crates/services/src/stock`): which worker a method runs in, each request's timeout and withdrawal, the
  * stock worker that hung, the extensions worker's idle exit, the worker that outlived a reinstall of omp. This file
  * is its client: the request, and how a worker starts when the core asks (omp is resolved only then).
  */

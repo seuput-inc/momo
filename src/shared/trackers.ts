@@ -3,7 +3,7 @@
  * (`src/main/linear/**`, `src/main/jira/**`). Each computer keeps its own connections: an account in
  * `<userData>/trackers.json` (no secret in it), its token encrypted by the OS keystore beside it
  * (`src/main/tracker-accounts.ts`). A token goes one way: typed in the connect sheet, sent to main once, handed to the
- * core per request (`trackers.request`, `native/momo/crates/core/src/trackers`), never read back by a window, an
+ * core per request (`trackers.request`, `native/momo/crates/base/src/trackers`), never read back by a window, an
  * agent or a log. A paired phone reads the host's lists; the token stays on the host.
  */
 

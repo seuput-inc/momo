@@ -1,6 +1,6 @@
 /**
  * Disk use of folders measured again every run without reading every file again. The walk runs in the core process
- * (`native/momo/crates/core/src/disk/sizes.rs`): what each directory held directly is kept with the directory's
+ * (`native/momo/crates/base/src/disk/sizes.rs`): what each directory held directly is kept with the directory's
  * mtime and inode in `file`, and reused while both are unchanged and the mtime is more than 2 s older than the
  * reading that saw it (git's racy rule). A directory's mtime moves whenever an entry is added, removed or renamed in
  * it; only a file rewritten in place keeps its folder's mtime, so core does a full walk at least weekly.

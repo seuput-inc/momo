@@ -1,6 +1,6 @@
 /**
  * Agents › GitHub › GitLab: merge requests over the GitLab CLI (`glab`) of the focused tab's machine (core
- * `native/momo/crates/core/src/glab`, main `src/main/local/git/gitlab.ts`). `project` names `host/group/project`;
+ * `native/momo/crates/base/src/glab`, main `src/main/local/git/gitlab.ts`). `project` names `host/group/project`;
  * without it the checkout's own project. A failure carries `glab_missing`, `glab_unauthenticated`, `gitlab_forbidden`,
  * `gitlab_not_found`, `gitlab_rate_limited`, `gitlab_no_project`, `gitlab_untrusted_host` or `gitlab_failed`.
  */

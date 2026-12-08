@@ -2,7 +2,7 @@
  * Keep-awake policy for the host role: while the option is on and a paired
  * device is connected, or a host tab is still running a turn, this computer
  * must not sleep. The policy itself lives in the core
- * (`crates/core/src/keepawake.rs`): the blocker is wanted at once and let go
+ * (`crates/base/src/keepawake.rs`): the blocker is wanted at once and let go
  * after a quiet period, so a device that drops and reconnects does not flap
  * it; turning the option off lets it go immediately. This is its client, which
  * owns what must stay here: the blocker. No Electron imports — the caller

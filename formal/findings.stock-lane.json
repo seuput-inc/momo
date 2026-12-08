@@ -163,7 +163,7 @@
 		"bun <tools-dir>/scripts/verify-all.ts formal --only stock-lane"
 	],
 	"next_steps": [
-		"After editing native/momo/crates/core/src/stock/mod.rs: bun formal/stock-lane/retag.ts, rerun, restamp.",
+		"After editing native/momo/crates/services/src/stock/mod.rs: bun formal/stock-lane/retag.ts, rerun, restamp.",
 		"3 requests with 3 workers and 3 starts did not finish in 10 minutes: not checked."
 	]
 }

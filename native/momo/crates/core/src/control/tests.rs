@@ -611,6 +611,7 @@ async fn a_connection_gets_what_the_typescript_server_wrote() {
     for row in &rows {
         let name = row["name"].as_str().unwrap();
         let mut main = Main::new(Tuning::default());
+        let _no_stopping_worker = conn::IgnoreStopping::new(&main.link);
         for (session, state) in [
             ("t1", SessionState::Idle),
             ("t2", SessionState::Blocked),

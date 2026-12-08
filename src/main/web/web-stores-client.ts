@@ -1,5 +1,5 @@
 /**
- * Main's side of the core's web stores for one `userData` (`native/momo/crates/core/src/web/store.rs`): the
+ * Main's side of the core's web stores for one `userData` (`native/momo/crates/remote/src/web/store.rs`): the
  * paired devices (`web-devices.json`) and the blocks (`web-blocked.json`) live in the core, which the web edge reads
  * and changes too. Main keeps a copy for the callers that read in the same tick (`WebDevices.get`, the
  * computer-sharing gate's `WebBlocks.check`), changes it at once when it makes a change, and sends the change to the

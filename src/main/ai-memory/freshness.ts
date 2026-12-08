@@ -1,8 +1,8 @@
 /**
  * Decisions, gotchas and procedures that name repo files or code symbols the repo no longer has. The page is checked
  * against the project's main checkout (resolved from its sessions' cwds, the default branch read with read-only git,
- * never the working tree, never a fetch). The check is the core's (`native/momo/crates/core/src/care/freshness.rs`,
- * which runs the git of `crates/core/src/git/freshness.rs` in process with the git rules this file hands it): the names
+ * never the working tree, never a fetch). The check is the core's (`native/momo/crates/services/src/care/freshness.rs`,
+ * which runs the git of `crates/base/src/git/freshness.rs` in process with the git rules this file hands it): the names
  * a page holds, the checkout, what git says of each name, which pages retire or are flagged. Every named item is
  * `exists`, `deleted` (git history deleted it), `moved` (history renamed it and the new name exists) or `unknown`
  * (history never held it: an external name, an example, a file of an unmerged branch).

@@ -1333,6 +1333,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "momo-autopilot"
+version = "0.1.0"
+dependencies = [
+ "momo-base",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "momo-base"
 version = "0.1.0"
 dependencies = [
@@ -1400,33 +1412,25 @@ version = "0.1.0"
 dependencies = [
  "aes-gcm",
  "base64 0.23.1",
- "brotli",
  "encoding_rs",
  "flate2",
  "futures-util",
- "hkdf",
  "http-body-util",
  "hyper",
  "hyper-util",
- "icu_casemap",
- "icu_collator",
- "icu_locale_core",
  "icu_normalizer",
  "icu_properties",
- "image",
  "libc",
+ "momo-autopilot",
  "momo-base",
  "momo-checks",
+ "momo-remote",
+ "momo-services",
  "momo-sysproxy",
  "notify",
- "p256",
- "percent-encoding",
  "rcgen",
  "rusqlite",
- "rustix",
  "rustls",
- "rustls-platform-verifier",
- "same-file",
  "serde",
  "serde_json",
  "sha1 0.11.0",
@@ -1438,11 +1442,56 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "url",
- "webpki-roots",
- "x25519-dalek",
  "yaml-edit",
  "yawc",
  "zip",
+]
+
+[[package]]
+name = "momo-remote"
+version = "0.1.0"
+dependencies = [
+ "aes-gcm",
+ "base64 0.23.1",
+ "brotli",
+ "flate2",
+ "futures-util",
+ "hkdf",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "momo-base",
+ "p256",
+ "serde",
+ "serde_json",
+ "sha1 0.11.0",
+ "sha2",
+ "subtle",
+ "tempfile",
+ "tokio",
+ "url",
+ "x25519-dalek",
+ "yawc",
+]
+
+[[package]]
+name = "momo-services"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "http-body-util",
+ "icu_normalizer",
+ "icu_properties",
+ "libc",
+ "momo-base",
+ "momo-remote",
+ "notify",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "tokio",
+ "url",
 ]
 
 [[package]]

@@ -9,6 +9,7 @@
 //! `phys_footprint` (`sys::footprint`), as the memory watch does; elsewhere the scan's resident bytes (Windows: the
 //! working set). Each read adds a point to the series (`memory/series.rs`) and answers the points kept.
 
+pub use crate::stock::pty_registry::PtyUse;
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use serde::{Deserialize, Serialize};
@@ -157,29 +158,6 @@ pub struct Group {
     bytes: u64,
     cpu_percent: Option<f64>,
     workspaces: Vec<usize>,
-}
-
-#[derive(Debug, Clone, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PtyUse {
-    pub(crate) id: String,
-    pub(crate) incarnation: String,
-    owner: String,
-    session: Option<String>,
-    pid: u32,
-    title: String,
-    shell: String,
-    cwd: String,
-    workspace: Option<String>,
-    owner_label: Option<String>,
-    #[serde(default)]
-    bytes: u64,
-    #[serde(default)]
-    cpu_percent: Option<f64>,
-    #[serde(default)]
-    attached: bool,
-    #[serde(default)]
-    process_count: usize,
 }
 
 pub(super) fn register(registry: &mut Registry) {

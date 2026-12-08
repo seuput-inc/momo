@@ -5,7 +5,7 @@
  * calls for a paired device's tabs with the same confinement and caps. Never throws (`listDirectories` aside): every
  * failure is an `ok: false` result with a stable code.
  *
- * The disk work runs in the core process (`native/momo/crates/core/src/fs`, methods `fs.*`). What stays here: each
+ * The disk work runs in the core process (`native/momo/crates/base/src/fs`, methods `fs.*`). What stays here: each
  * call's argument checks and its path resolution with node's `path` rules (`resolveWithin`, which other modules call
  * synchronously; the core only ever gets absolute paths main produced), and the trash, which needs Electron.
  */

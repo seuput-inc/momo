@@ -1,6 +1,6 @@
 # Correspondence: StockLane.tla ↔ code
 
-All code is `native/momo/crates/core/src/stock/mod.rs`. A lane is one task (`Lane::start`) that takes one message at a time from its inbox, so each lane action is atomic: nothing of the lane's state is shared with another task.
+All code is `native/momo/crates/services/src/stock/mod.rs`. A lane is one task (`Lane::start`) that takes one message at a time from its inbox, so each lane action is atomic: nothing of the lane's state is shared with another task.
 
 | Model | Code | Atomic because |
 |---|---|---|

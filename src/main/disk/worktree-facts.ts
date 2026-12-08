@@ -1,7 +1,7 @@
 /**
  * What disk care reads of one worktree before it touches it: its files split by what git and the project say about
  * them, when anyone last changed anything in it, whether a git operation is half done, its HEAD, and which running
- * processes sit inside it. Read-only. The reads run in the core process (`native/momo/crates/core/src/disk/facts.rs`
+ * processes sit inside it. Read-only. The reads run in the core process (`native/momo/crates/base/src/disk/facts.rs`
  * and `regenerable.rs`, the rule table of what a project makes again). Main supplies its profile and filesystem roots,
  * checks whether a process folder is inside a worktree, and reads the central redactor.
  */
