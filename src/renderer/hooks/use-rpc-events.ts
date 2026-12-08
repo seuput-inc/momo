@@ -388,6 +388,11 @@ function goalPatchFromEvent(
 /** Failed liveness probes in a row, with no frame between them, before a tab's omp is called unresponsive. */
 const WEDGE_PROBES = 2;
 
+/** The tab's rows are still the snapshot's guess: the live read that replaces them has not landed. */
+function awaitsLiveRows(tabId: string): boolean {
+	return sessionRuntimeStore<MessagesStore>(tabId, "messages")?.getState().restoredAt != null;
+}
+
 /**
  * Subscribes to batched RPC events from the sidecar and dispatches
  * them to the appropriate stores. Call once in App.tsx.
@@ -846,6 +851,11 @@ export function useRpcEvents(heartbeatMs = 15_000): void {
 							missedProbes.delete(probeTabId);
 							session.getState().clearSidecarError();
 							if (res.data != null) applyUsageSnapshot(res.data as RpcSessionState, probeTabId);
+							// The tab answers, yet its rows are still the snapshot's guess ("Updating…"): the read that was to
+							// replace them never landed (its boot check or hydration was lost with a paired host's link, or
+							// superseded by a restart and never asked again). Ask now; one under way is joined. Without this
+							// the hint stayed until the app was restarted (the owner's Windows PC, 8 Dec 2026).
+							if (runtime && awaitsLiveRows(probeTabId)) void attachTabSession(probeTabId);
 						})
 						.catch(missed)
 						.finally(() => probing.delete(probeTabId));
@@ -931,12 +941,21 @@ export function useRpcEvents(heartbeatMs = 15_000): void {
 						!disposed &&
 						(runtime ? sessionRuntime(statusTabId) === runtime : focusedSessionRuntime() === focusedAtStart);
 					const sentAt = performance.now();
+					// A check that failed (a paired host's link dropped or answered late) still owes the tab its read: without
+					// it the rows a snapshot seeded kept "Updating…" until the app was restarted (the owner's Windows PC,
+					// 8 Dec 2026). The hydration lands either way (a failed read ends the hint, or shows Retry over an empty
+					// pane), and the heartbeat asks again while the rows stay a guess.
+					let switched = false;
+					const readAfterFailedCheck = () => {
+						if (runtime) void (switched ? hydrateTabSession(statusTabId) : attachTabSession(statusTabId));
+					};
 					try {
 						// A window opened "in new window" for a specific session
 						// switches to it BEFORE hydrating, so the first transcript
 						// it pulls is the target session, not the fresh empty one.
 						const pending = isFocused() ? await window.omp.sessions.consumePendingOpen() : null;
 						if (pending) {
+							switched = true;
 							const sw = await command({ type: "switch_session", sessionPath: pending });
 							if (!sw.success) toastError({ title: translate("events.sessionOpenFailed"), error: sw });
 						}
@@ -944,6 +963,7 @@ export function useRpcEvents(heartbeatMs = 15_000): void {
 						if (!isCurrent()) return;
 						if (!res.success) {
 							missedProbe(statusTabId, sentAt);
+							readAfterFailedCheck();
 						} else {
 							missedProbes.delete(statusTabId);
 							withSessionRuntime(statusTabId, () => useSessionStore.getState().clearSidecarError());
@@ -971,6 +991,7 @@ export function useRpcEvents(heartbeatMs = 15_000): void {
 					} catch {
 						if (!isCurrent()) return;
 						missedProbe(statusTabId, sentAt);
+						readAfterFailedCheck();
 					}
 				})();
 			}
