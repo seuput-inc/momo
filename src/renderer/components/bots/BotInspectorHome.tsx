@@ -15,9 +15,10 @@
  *   local-only tab/review store scraping.
  * - Routines (N): host-authoritative routines (`botHome.routines`, falling back to `useSchedulesOf` on legacy hosts),
  *   with Schedules ↗ when local.
- * - Identity: SOUL.md and MEMORY.md, opened in the bot's Settings.
+ *   Left out while the bot has none (#164).
+ * - Identity: one line, SOUL.md and MEMORY side by side, each opened in the bot's Settings (#164).
  *
- * In the phone's work sheet (`sheet`, sheet C2) Items, Routines and Identity are one 44 px line each (its name, its
+ * In the phone's work sheet (`sheet`, sheet C2) Items and Routines are one 44 px line each (its name, its
  * summary, a chevron) that opens its rows in place, so Needs you and Workers stay in the first screen.
  *
  * An item opened from any of them (a row, the chat's item chip, the question inbox's Open in chat) takes the list's
@@ -660,8 +661,8 @@ function Routines({ bot, routines, sheet }: { bot: Bot; routines: readonly BotHo
 			))}
 		</ul>
 	);
-	// Nothing to open: a bot without routines says so in the Home's own section on a wide window only.
-	if (sheet && !list) return null;
+	// Like Workers, the section is left out while the bot has no routines (#164).
+	if (!list) return null;
 	const next = rows.find(row => row.state === "scheduled" && row.next)?.next;
 	return (
 		<HomeSection
@@ -685,49 +686,42 @@ function Routines({ bot, routines, sheet }: { bot: Bot; routines: readonly BotHo
 	);
 }
 
-function Identity({ bot, identity, sheet }: { bot: Bot; identity: BotHomeIdentity | null; sheet: boolean }) {
+/**
+ * Identity in one line (#164): the section's name, then SOUL.md and MEMORY side by side, each opening its file in the
+ * bot's Settings. The same line on a wide window and in the phone's sheet: there is nothing more to fold away.
+ */
+function Identity({ bot, identity }: { bot: Bot; identity: BotHomeIdentity | null }) {
 	const t = useT();
 	const specialty = identity?.specialty ?? bot.specialty ?? undefined;
 	const files = [
-		{
-			file: "soul" as const,
-			name: "SOUL.md",
-			detail: t("bots.inspector.soul"),
-			tooltip: specialty,
-			icon: <FileText aria-hidden />,
-		},
-		{
-			file: "memory" as const,
-			name: "MEMORY",
-			detail: t("bots.inspector.memory"),
-			tooltip: undefined,
-			icon: <Brain aria-hidden />,
-		},
+		{ file: "soul" as const, name: "SOUL.md", tooltip: specialty ?? t("bots.inspector.soul"), icon: <FileText /> },
+		{ file: "memory" as const, name: "MEMORY", tooltip: t("bots.inspector.memory"), icon: <Brain /> },
 	];
 	return (
-		<HomeSection
-			icon={<Brain aria-hidden />}
+		<PanelSection
+			className="pb-2"
+			end={
+				<span className="-me-2 flex items-center gap-0.5">
+					{files.map(entry => (
+						<span className="flex" data-bot-identity={entry.file} key={entry.file}>
+							<Button
+								icon={entry.icon}
+								onClick={() => openBotFile(bot.id, entry.file, bot.device)}
+								size="sm"
+								title={entry.tooltip}
+								variant="ghost"
+							>
+								<span className="font-mono">{entry.name}</span>
+							</Button>
+						</span>
+					))}
+				</span>
+			}
 			label={t("bots.inspector.identity")}
 			name="identity"
-			sheet={sheet}
-			summary="SOUL · MEMORY"
 		>
-			<ul className="-mx-2 flex flex-col">
-				{files.map(entry => (
-					<li key={entry.file}>
-						<ListRow
-							leading={entry.icon}
-							meta={<span className="text-sc-xs text-(--sc-text-subtle)">{entry.detail}</span>}
-							onClick={() => openBotFile(bot.id, entry.file, bot.device)}
-							rowProps={{ "data-bot-identity": entry.file }}
-							size="sm"
-							title={<span className="font-mono">{entry.name}</span>}
-							tooltip={entry.tooltip}
-						/>
-					</li>
-				))}
-			</ul>
-		</HomeSection>
+			{null}
+		</PanelSection>
 	);
 }
 
@@ -919,7 +913,7 @@ export function BotInspectorHome({
 					))}
 			</HomeSection>
 			<Routines bot={bot} routines={home.routines} sheet={sheet} />
-			<Identity bot={bot} identity={home.identity} sheet={sheet} />
+			<Identity bot={bot} identity={home.identity} />
 		</div>
 	);
 }
