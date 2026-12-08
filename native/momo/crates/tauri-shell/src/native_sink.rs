@@ -11,13 +11,14 @@
 //! event with a native handler in `ROUTES` is answered or consumed in Rust; every other one falls through to
 //! `RequestSink::HOST`/`EventSink::HOST` unchanged, so Node keeps its wire, ids, order and cancel semantics. `ROUTES`
 //! is empty: every outbound method (`app.quitHook`, `tray.update`, `ipc.invoke`, …) and event (`wc.event`,
-//! `win.state`, …) still needs Node's state, so moving one here is a later unit's port with its own equivalence test,
-//! not a wiring change.
+//! `win.state`, …) still needs Node's state (the `node_owned` ledger below names it for each), so moving one here is a
+//! later unit's port with its own equivalence test, not a wiring change.
 //!
 //! Natively answered requests get ids with `NATIVE_ID` set, which Node's host never hands out (its ids count up from
 //! 1, 0 meaning `gone`): `cancel_request` drops those (the native handler already answered or owns its cancel) and
-//! passes every other id, 0 included, to the host as before. The cancels Node sends of its own requests
-//! (`node_host::on_cancel`/`forget_cancel`, through `requests()`) are not methods and always stay with the host.
+//! passes every other id, 0 included, to the host as before. The cancels Node sends of its own requests are not
+//! outbound at all: `node_host::on_cancel`/`forget_cancel` keep them in `host` directly, never through this module, so
+//! nothing here is Node's side of the wire.
 
 use crate::log;
 use serde_json::{Value, json};
@@ -70,8 +71,7 @@ pub(crate) fn emit_bin(name: &str, data: Value, bin: &[u8]) {
 /// A request's answer handler: runs once with the answer (or `gone`), the binary payload after it when there is one.
 pub(crate) type Answer = Box<dyn FnOnce(Result<Value, WireError>, Option<Vec<u8>>) + Send>;
 
-/// Where `request`/`request_blocking`/`cancel_request` go and where `node_host::on_cancel`/`forget_cancel` keep Node's
-/// cancels: the `EventSink` pattern for requests. Plain function pointers (the closures boxed once, as `host` stores
+/// Where `request`/`request_blocking`/`cancel_request` go: the `EventSink` pattern for requests. Plain function pointers (the closures boxed once, as `host` stores
 /// them anyway), so a request keeps the wire, ids, order and cancel semantics the direct `host::*` calls had.
 #[derive(Clone, Copy)]
 pub(crate) struct RequestSink {
@@ -80,8 +80,6 @@ pub(crate) struct RequestSink {
     pub(crate) request: fn(&str, Value, Option<&[u8]>, Answer) -> u64,
     pub(crate) request_blocking: fn(&str, Value, Duration) -> Result<Value, WireError>,
     pub(crate) cancel_request: fn(u64),
-    pub(crate) on_cancel: fn(u64, Box<dyn FnOnce() + Send>),
-    pub(crate) forget_cancel: fn(u64),
 }
 
 static REQUEST_SINK: OnceLock<RequestSink> = OnceLock::new();
@@ -94,8 +92,8 @@ fn set_request_sink(sink: RequestSink) -> Result<(), RequestSink> {
     Ok(())
 }
 
-/// The installed request sink, `RequestSink::HOST` when none was. `node_host::on_cancel`/`forget_cancel` go through it.
-pub(crate) fn requests() -> &'static RequestSink {
+/// The installed request sink, `RequestSink::HOST` when none was.
+fn requests() -> &'static RequestSink {
     request_sink_in(&REQUEST_SINK)
 }
 
@@ -258,14 +256,12 @@ fn routed_event_bin(name: &str, data: Value, bin: &[u8]) {
     route_event_in(&ROUTES, &EventSink::HOST, name, data, Some(bin));
 }
 
-/// The router as a request sink: `ROUTES`' methods in Rust, the rest (and Node's own cancels) through the host.
+/// The router as a request sink: `ROUTES`' methods in Rust, the rest through the host.
 const REQUESTS: RequestSink = RequestSink {
     name: "native",
     request: routed_request,
     request_blocking: routed_request_blocking,
     cancel_request: routed_cancel_request,
-    on_cancel: RequestSink::HOST.on_cancel,
-    forget_cancel: RequestSink::HOST.forget_cancel,
 };
 
 /// The router as an event sink: `ROUTES`' events in Rust, the rest to the host.
@@ -344,8 +340,6 @@ mod tests {
         request: host_request,
         request_blocking: host_blocking,
         cancel_request: |id| see(Seen::HostCancel(id)),
-        on_cancel: |_, _| {},
-        forget_cancel: |_| {},
     };
 
     const HOST_EVENTS: EventSink = EventSink {
@@ -523,15 +517,6 @@ mod tests {
         assert!(ROUTES.events.is_empty());
         assert_eq!(REQUESTS.name, "native");
         assert_eq!(EVENTS.name, "native");
-        // Node's own cancels are not methods: they stay the host's exactly.
-        assert!(std::ptr::fn_addr_eq(
-            REQUESTS.on_cancel,
-            RequestSink::HOST.on_cancel
-        ));
-        assert!(std::ptr::fn_addr_eq(
-            REQUESTS.forget_cancel,
-            RequestSink::HOST.forget_cancel
-        ));
     }
 
     #[test]
@@ -614,8 +599,6 @@ mod sink_tests {
         Request(String, Value, Option<Vec<u8>>),
         Blocking(String, Value, Duration),
         Cancel(u64),
-        OnCancel(u64),
-        Forget(u64),
     }
 
     thread_local! {
@@ -645,18 +628,11 @@ mod sink_tests {
         Err(WireError::new("timeout", "not answered"))
     }
 
-    fn fake_on_cancel(id: u64, f: Box<dyn FnOnce() + Send>) {
-        ask(Asked::OnCancel(id));
-        f();
-    }
-
     const RESPONDER: RequestSink = RequestSink {
         name: "responder",
         request: fake_request,
         request_blocking: fake_request_blocking,
         cancel_request: |id| ask(Asked::Cancel(id)),
-        on_cancel: fake_on_cancel,
-        forget_cancel: |id| ask(Asked::Forget(id)),
     };
 
     #[test]
@@ -671,10 +647,6 @@ mod sink_tests {
         assert!(std::ptr::fn_addr_eq(
             sink.cancel_request,
             RequestSink::HOST.cancel_request
-        ));
-        assert!(std::ptr::fn_addr_eq(
-            sink.forget_cancel,
-            RequestSink::HOST.forget_cancel
         ));
         // The first request fixed the sink: a later one is refused and handed back.
         assert_eq!(cell.set(RESPONDER).unwrap_err().name, "responder");
@@ -705,15 +677,6 @@ mod sink_tests {
         let blocking = (sink.request_blocking)("tray.update", json!({}), Duration::from_secs(3));
         assert_eq!(blocking.unwrap_err().code, "timeout");
         (sink.cancel_request)(id);
-        let (cancelled, ran) = std::sync::mpsc::channel();
-        (sink.on_cancel)(
-            11,
-            Box::new(move || {
-                let _ = cancelled.send(());
-            }),
-        );
-        assert!(ran.try_recv().is_ok());
-        (sink.forget_cancel)(11);
 
         let asked = ASKED.with(|a| a.take());
         assert_eq!(
@@ -726,9 +689,287 @@ mod sink_tests {
                 ),
                 Asked::Blocking("tray.update".into(), json!({}), Duration::from_secs(3)),
                 Asked::Cancel(7),
-                Asked::OnCancel(11),
-                Asked::Forget(11),
             ]
         );
+    }
+}
+
+/// The first step of Rust owning the state behind the bus: every outbound method and event the shell sends, with the
+/// Node state its handler reads (the `client.handle`/`client.on` in `src/main/shell-host/electron/*`). None of them is
+/// stateless on Node's side, so `ROUTES` stays empty until the state named here is owned in Rust first; the test below
+/// keeps this ledger exactly the set the shell's sources send, so a new outbound name or a port into `ROUTES` has to
+/// say what it needs.
+#[cfg(test)]
+mod node_owned {
+    use super::ROUTES;
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::path::Path;
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+    enum Kind {
+        Request,
+        Event,
+    }
+    use Kind::{Event, Request};
+
+    /// (name, kind, the Node state its handler reads).
+    const LEDGER: &[(&str, Kind, &str)] = &[
+        (
+            "app.quitHook",
+            Request,
+            "app.ts: the quit hooks (before-quit/will-quit listeners, session flush)",
+        ),
+        (
+            "ipc.invoke",
+            Request,
+            "ipc-main.ts: main's ipcMain.handle registry",
+        ),
+        (
+            "ipc.sendSync",
+            Request,
+            "ipc-main.ts: main's ipcMain sendSync listeners",
+        ),
+        (
+            "net.login",
+            Request,
+            "net.ts: the ClientRequest by reqId and its login listeners",
+        ),
+        (
+            "protocol.request",
+            Request,
+            "session.ts: the protocol.handle registry per partition",
+        ),
+        (
+            "session.openPath",
+            Request,
+            "window.ts: the window records and the session index",
+        ),
+        (
+            "session.spawnWindow",
+            Request,
+            "index.ts: the sidecar pool behind spawnWindow",
+        ),
+        (
+            "tray.update",
+            Request,
+            "the updater's status and when a check last found nothing",
+        ),
+        (
+            "wc.login",
+            Request,
+            "web-contents.ts: the WebContents' login listeners",
+        ),
+        (
+            "wc.navigate",
+            Request,
+            "web-contents.ts: the WebContents' will-navigate/will-redirect listeners",
+        ),
+        (
+            "wc.windowOpen",
+            Request,
+            "web-contents.ts: the WebContents' window-open handler",
+        ),
+        (
+            "window.notice",
+            Request,
+            "window.ts: main's UI language, quitRisk's tab counts and its Notification",
+        ),
+        (
+            "app.childProcessGone",
+            Event,
+            "app.ts: child-process-gone listeners and the launch decision",
+        ),
+        (
+            "app.closeToTrayNoticeShown",
+            Event,
+            "the settings store's close-to-tray prefs",
+        ),
+        (
+            "app.quitAsked",
+            Event,
+            "app-quit.ts: who asked for the quit (approveQuit/logQuitAsked)",
+        ),
+        (
+            "app.ready",
+            Event,
+            "app.ts: whenReady and the startup marks",
+        ),
+        (
+            "ipc.send",
+            Event,
+            "ipc-main.ts: main's ipcMain.on listeners",
+        ),
+        (
+            "net.chunk",
+            Event,
+            "net.ts: the ClientRequest's response stream by reqId",
+        ),
+        (
+            "net.end",
+            Event,
+            "net.ts: the ClientRequest's response stream by reqId",
+        ),
+        (
+            "protocol.ack",
+            Event,
+            "session.ts: the protocol stream controllers by streamId",
+        ),
+        (
+            "protocol.cancel",
+            Event,
+            "session.ts: the protocol stream controllers by streamId",
+        ),
+        (
+            "session.download",
+            Event,
+            "session.ts: will-download listeners and their DownloadItems",
+        ),
+        (
+            "store.saveFailed",
+            Event,
+            "disk-full.ts and core-saves.ts: the waiting saves",
+        ),
+        (
+            "store.saved",
+            Event,
+            "disk-full.ts and core-saves.ts: the waiting saves",
+        ),
+        ("system.folderPrompt", Event, "the folder prompt's listener"),
+        (
+            "theme.changed",
+            Event,
+            "desktop.ts: the nativeTheme mirror and its listeners",
+        ),
+        (
+            "tray.runUpdate",
+            Event,
+            "the updater (check, download, install)",
+        ),
+        (
+            "wc.cdp.detached",
+            Event,
+            "web-contents.ts: the WebContents' debugger",
+        ),
+        (
+            "wc.cdp.message",
+            Event,
+            "web-contents.ts: the WebContents' debugger",
+        ),
+        (
+            "wc.event",
+            Event,
+            "web-contents.ts: the WebContents mirror and its listeners",
+        ),
+        (
+            "wc.paint",
+            Event,
+            "web-contents.ts: the offscreen WebContents' paint listeners",
+        ),
+        ("wc.state", Event, "web-contents.ts: the WebContents mirror"),
+        (
+            "win.event",
+            Event,
+            "browser-window.ts: the BrowserWindow mirror and its listeners",
+        ),
+        (
+            "win.state",
+            Event,
+            "browser-window.ts: the BrowserWindow mirror",
+        ),
+        (
+            "window.log",
+            Event,
+            "window.ts: the window record's cwd and the runtime log writer",
+        ),
+    ];
+
+    /// The calls that send a name, and what they send.
+    const SENDERS: &[(&str, Kind)] = &[
+        ("native_sink::emit(", Event),
+        ("native_sink::emit_bin(", Event),
+        ("native_sink::request(", Request),
+        ("native_sink::request_blocking(", Request),
+        // entry.rs's one wrapper of `request_blocking` (its method is the wrapper's argument).
+        ("ask_node(", Request),
+    ];
+
+    fn sources(dir: &Path, out: &mut Vec<(String, String)>) {
+        for entry in std::fs::read_dir(dir).expect("src") {
+            let path = entry.expect("src entry").path();
+            if path.is_dir() {
+                sources(&path, out);
+            } else if path.extension().is_some_and(|e| e == "rs")
+                && !path.ends_with("native_sink.rs")
+            {
+                let text = std::fs::read_to_string(&path).expect("source");
+                out.push((path.display().to_string(), text));
+            }
+        }
+    }
+
+    /// Every name the sources send, with its kind; and the call sites whose name is not a literal.
+    fn sent() -> (BTreeSet<(String, Kind)>, Vec<String>) {
+        let mut files = Vec::new();
+        sources(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+            &mut files,
+        );
+        let mut names = BTreeSet::new();
+        let mut dynamic = Vec::new();
+        for (path, text) in &files {
+            for (sender, kind) in SENDERS {
+                for (at, _) in text.match_indices(sender) {
+                    let rest = text[at + sender.len()..].trim_start();
+                    match rest.strip_prefix('"').and_then(|r| r.split_once('"')) {
+                        Some((name, _)) => {
+                            names.insert((name.to_owned(), *kind));
+                        }
+                        None => dynamic.push(format!(
+                            "{path}: {sender}{}",
+                            rest.split(',').next().unwrap_or_default()
+                        )),
+                    }
+                }
+            }
+        }
+        (names, dynamic)
+    }
+
+    #[test]
+    fn the_ledger_is_exactly_what_the_shell_sends() {
+        let (sent, dynamic) = sent();
+        let ledger: BTreeSet<(String, Kind)> = LEDGER
+            .iter()
+            .map(|(name, kind, _)| (name.to_string(), *kind))
+            .collect();
+        assert_eq!(ledger.len(), LEDGER.len(), "a name is in the ledger twice");
+        let unlisted: Vec<_> = sent.difference(&ledger).collect();
+        let stale: Vec<_> = ledger.difference(&sent).collect();
+        assert!(
+            unlisted.is_empty(),
+            "sent but not in the ledger: {unlisted:?}"
+        );
+        assert!(stale.is_empty(), "in the ledger but never sent: {stale:?}");
+        // The only non-literal names are entry.rs's wrapper passing its own argument on (covered by `ask_node(`).
+        assert!(
+            dynamic.len() == 2 && dynamic.iter().all(|site| site.contains("entry.rs")),
+            "an outbound name the ledger cannot see: {dynamic:?}"
+        );
+    }
+
+    #[test]
+    fn every_ledger_entry_names_its_node_state_and_none_is_routed_natively() {
+        let mut kinds = BTreeMap::new();
+        for (name, kind, reads) in LEDGER {
+            assert!(!reads.is_empty(), "{name} does not say what it reads");
+            kinds.insert(*name, *kind);
+            // A ported name leaves the ledger: Node's state it read is then Rust's.
+            assert!(
+                ROUTES.request(name).is_none() && ROUTES.event(name).is_none(),
+                "{name} is routed natively but still in the ledger"
+            );
+        }
+        assert_eq!(kinds.values().filter(|k| **k == Request).count(), 12);
+        assert_eq!(kinds.values().filter(|k| **k == Event).count(), 23);
     }
 }

@@ -7,7 +7,8 @@
 //! `native_sink::emit`/`emit_bin` and every request (`native_sink::request`, `request_blocking`, `cancel_request`)
 //! through its installed `RequestSink`, whose fallback is `EventSink::HOST`/`RequestSink::HOST` here (`host::event`,
 //! `host::request`, …). What stays here is Node's side only: the cancels Node sends of its own requests (`on_cancel`,
-//! `forget_cancel`), `Call` (the one request type) and the launch. So the last H-final unit deletes this module and the
+//! `forget_cancel`, straight to `host`: they are inbound, so `native_sink` has no part in them), `Call` (the one request
+//! type) and the launch. So the last H-final unit deletes this module and the
 //! router's fallback, not a line in the callers.
 //!
 //! The order is the one the shell had: the entry is checked before Tauri builds (a missing main bundle is a startup
@@ -132,31 +133,25 @@ fn host_request(method: &str, params: Value, bin: Option<&[u8]>, answer: Answer)
     host::request(method, params, bin, answer)
 }
 
-fn host_on_cancel(id: u64, f: Box<dyn FnOnce() + Send>) {
-    host::on_cancel(id, f);
-}
-
 impl RequestSink {
-    /// Node's host socket: `host::request`/`request_blocking`/`cancel_request`/`on_cancel`/`forget_cancel`, which
-    /// answer `gone` (id 0) before Node connected. The router's fallback for every method it does not answer.
+    /// Node's host socket: `host::request`/`request_blocking`/`cancel_request`, which answer `gone` (id 0) before Node
+    /// connected. The router's fallback for every method it does not answer.
     pub(crate) const HOST: Self = Self {
         name: "host",
         request: host_request,
         request_blocking: host::request_blocking,
         cancel_request: host::cancel_request,
-        on_cancel: host_on_cancel,
-        forget_cancel: host::forget_cancel,
     };
 }
 
-/// Runs `f` when Node cancels its request `id` (through the installed `RequestSink`, whose `on_cancel` is the host's).
+/// Runs `f` when Node cancels its request `id`. Node's own cancel is inbound: it never goes through `native_sink`.
 pub(crate) fn on_cancel(id: u64, f: impl FnOnce() + Send + 'static) {
-    (native_sink::requests().on_cancel)(id, Box::new(f));
+    host::on_cancel(id, f);
 }
 
 /// Drops the cancel handler of Node's request `id` once it is answered.
 pub(crate) fn forget_cancel(id: u64) {
-    (native_sink::requests().forget_cancel)(id);
+    host::forget_cancel(id);
 }
 
 /// Ends Node: waits `grace` for an accepted exit (stdin kept open while the exit receipt is pending), else closes its
@@ -217,10 +212,6 @@ mod tests {
         assert!(std::ptr::fn_addr_eq(
             sink.cancel_request,
             host::cancel_request as fn(u64)
-        ));
-        assert!(std::ptr::fn_addr_eq(
-            sink.forget_cancel,
-            host::forget_cancel as fn(u64)
         ));
     }
 
