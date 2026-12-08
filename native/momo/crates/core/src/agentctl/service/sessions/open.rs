@@ -917,7 +917,7 @@ impl AgentControl {
                     None
                 };
                 drop(assignment);
-                recorded.ok_or(())
+                recorded.map(Some).ok_or(())
             }
             None => Ok(None),
         };
