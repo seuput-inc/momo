@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.12.0] - 2026-12-08
+
+계정 자동 순환을 상시 켜고 한도 소진 시 모든 백엔드에서 다른 계정으로 넘겨 턴을 이어가며, 봇 워커를 이 컴퓨터 자원에 맞춰 자동 배정하고, 비OMP CLI 세션이 응답 없이 멈춰 있던 문제를 근본 수정했습니다.
+
+- **계정 자동 순환 · 한도 소진 시 턴 재개**: 계정 순환이 항상 켜지며 설정에서 `한도 순환`(기본)과 `소진 순환` 두 방식 중 고를 수 있습니다. 한 계정의 한도가 소진되면 Claude Code·Codex·Antigravity·Direct API 등 모든 백엔드에서 다른 계정으로 자동 전환해 끊긴 턴을 이어갑니다. 수동 계정 선택 바는 제거했습니다.
+- **봇 · 워커 자동 스케줄링과 자원 보호**: 이 컴퓨터의 워커 예산을 넘는 세션 열기는 공정 큐에서 기다렸다가 자리가 나면 스스로 시작하고, 완료 알림을 묶어 전달하며 호스트 요약을 봇에 보여 줍니다. RAM 기준 무거운 작업 슬롯 제한, cargo 빌드 자동 직렬화, 메모리 워치독, 끝난 워커 회수로 메모리 부족을 막습니다. 봇 홈을 로컬·원격 공통으로 중앙화했고, 페어링된 봇끼리의 메시징(`bot:이름@기기`)과 빈 `오류` 배너를 고쳤습니다.
+- **비OMP 세션 안정성**: Claude Code가 백그라운드 작업 뒤 다시 답할 때 탭이 영원히 실행 중으로 남던 좀비 세션을 고치고, 잃어버리거나 멈춘 턴을 끝내는 정체 워치독과 30분간 진척 없는 워커를 여는 쪽에 알리는 기능을 추가했습니다. 비OMP 탭에도 호스트 명령, 답변 언어·프로필, 승인, 사이드 메시지(aside)를 지원합니다.
+- **기타**: 페어링된 기기의 탭을 모두 Rust 코어에서 실행하도록 이관(R-D 컷오버)했고, A2UI 카탈로그에 Badge·Progress·Stat·Table·Code·Callout을 추가했습니다. 탭 바의 ×가 진행 중 작업을 숨기거나 삭제된 세션이 남거나 한 세션이 탭 두 개로 열리던 문제를 고쳤습니다.
+
+<!-- en -->
+
+Account rotation is now always on and moves an exhausted turn to another account on every backend, bot workers are scheduled automatically to fit this computer's resources, and non-OMP CLI sessions no longer hang as zombies.
+
+- **Automatic account rotation & turn resume on exhausted quota**: Rotation is always on, with two modes in Settings: `quota` (default) and `drain`. When an account runs out, Claude Code, Codex, Antigravity and direct API tabs switch to another account and resume the cut-off turn. The manual account picker bar is gone.
+- **Automatic worker scheduling & resource guard**: A session opened beyond this computer's worker budget waits in a fair queue and starts by itself when a slot frees; completion wakes are batched and bots see a host digest. A RAM-based heavy slot cap, automatic cargo serialization, a memory watchdog and hibernation of finished workers prevent out-of-memory stalls. Bot home is centralized across local and paired computers, and messaging a paired bot (`bot:name@device`) and the empty `Error` banner are fixed.
+- **Non-OMP session reliability**: A Claude Code tab no longer stays running forever after a reply that follows a background task; a stall watchdog ends lost or stalled turns, and an opener hears when its worker shows no step for 30 minutes. Non-OMP tabs now get host commands, reply language and profile, approvals and asides.
+- **Also**: Every paired device tab now runs in the Rust core (R-D cutover), and the A2UI catalog gains Badge, Progress, Stat, Table, Code and Callout. The tab strip's × no longer hides live work, deleted sessions leave the strip, and a session opens in one tab only.
+
 ## [0.11.0] - 2026-12-07
 
 전 제공자의 사용량 새로고침과 로그인 안정성을 근본적으로 끌어올리고, 비OMP Autopilot·오케스트레이션 역할 풀 자동 분산·Rust 단일 이벤트 드레인·모바일 통합 작업 시트와 20라운드 채팅 UI 정밀 개선을 반영했습니다.
