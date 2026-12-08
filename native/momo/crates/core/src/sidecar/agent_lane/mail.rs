@@ -308,7 +308,7 @@ impl AgentBackend {
             return;
         }
         let message = mail.message();
-        self.transcript.commit_entry(message.clone());
+        self.transcript.show_between_turns(message.clone());
         if emit {
             self.outbox
                 .push(json!({"type":"message_start","message":message}));

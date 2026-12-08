@@ -327,6 +327,10 @@ pub(super) struct AgentTranscriptBridge {
     /// before anything of the turn it belongs to: a renderer that never hears it commits the reply at
     /// `agent_end` above its still-waiting local echo. Kept across [`Self::reset`].
     pending_users: Vec<PendingPrompt>,
+    /// `entryId`s of rows shown while the running turn worked (worker mail that arrived mid-turn): the turn's later
+    /// steps go into `history` above them, as the live `agent_end` commit places them, so a reload never reads the
+    /// running turn's work and its `NO_REPLY` as the next mail's turn. Only the running turn's: cleared with it.
+    mid_turn_rows: Vec<String>,
     /// Prompts sent as frames during the running turn: the head of its `agent_end` commit (already in
     /// `history`, never committed twice). Only the running turn's: taken when it ends.
     turn_users: Vec<Value>,
@@ -339,6 +343,7 @@ impl AgentTranscriptBridge {
     pub(super) fn reset(&mut self) {
         self.turn_active = false;
         self.turn_users.clear();
+        self.mid_turn_rows.clear();
         self.assistant_started = false;
         self.message_id.clear();
         self.assistant_entry_id.clear();
@@ -440,9 +445,20 @@ impl AgentTranscriptBridge {
         self.version += 1;
     }
 
+    /// A row that is no turn's message (worker mail) goes into `history` as it arrives. While a turn runs, that turn's
+    /// later steps stay above it ([`Self::push_turn_message`]).
+    pub(super) fn show_between_turns(&mut self, entry: Value) {
+        if self.turn_active
+            && let Some(id) = entry["entryId"].as_str()
+        {
+            self.mid_turn_rows.push(id.to_owned());
+        }
+        self.commit_entry(entry);
+    }
+
     /// An ended step or tool result of the running turn: it goes into `history` now, under the turn's prompts and the
-    /// turn's earlier messages, above any prompt recorded for a later turn while it runs (a reload reads each reply
-    /// under the prompt that started it).
+    /// turn's earlier messages, above any prompt recorded for a later turn while it runs and any row shown meanwhile
+    /// (a reload reads each reply under the prompt that started it, and a mail under the work done before it came).
     fn push_turn_message(&mut self, message: Value) {
         let at = self
             .history
@@ -451,6 +467,9 @@ impl AgentTranscriptBridge {
                 self.pending_users
                     .iter()
                     .any(|prompt| prompt.message["entryId"] == entry["entryId"])
+                    || entry["entryId"]
+                        .as_str()
+                        .is_some_and(|id| self.mid_turn_rows.iter().any(|row| row == id))
             })
             .unwrap_or(self.history.len());
         self.history.insert(at, message.clone());
@@ -8935,6 +8954,88 @@ the task"
                 )
             })
             .collect()
+    }
+
+    /// The owner's report (9 Dec 2026, a bot chat on Antigravity): worker mail woke the chat again and again
+    /// (`momo-mail`, tools, `NO_REPLY`), and a report arrived while the previous wake still ran. The mail row went
+    /// into the transcript the moment it arrived, so the running turn's later steps landed under it: a reload read
+    /// the earlier wake's work and its `NO_REPLY` as the later mail's turn. A row shown during a turn stays under
+    /// that turn's work, where the live commit put it, and above the turn it wakes.
+    #[test]
+    fn mail_shown_while_a_wake_runs_stays_under_that_wakes_work() {
+        let backend = BackendId::ProviderCli(crate::agent::ProviderCliKind::Antigravity);
+        let mut bridge = AgentTranscriptBridge::default();
+        let mail = |key: &str, ts: u64| {
+            json!({"role": "custom", "customType": "momo.mail", "display": true, "entryId": key,
+                "content": [{"type": "text", "text": key}], "timestamp": ts})
+        };
+        bridge.show_between_turns(mail("momo-mail:a", 900));
+        let mut frames = Vec::new();
+        for event in [
+            AgentEvent::ToolCallStarted {
+                call_id: "c1".to_owned(),
+                name: "momo_session_read".to_owned(),
+                arguments: Some(Box::new(json!({}))),
+            },
+            AgentEvent::ToolCallFinished {
+                call_id: "c1".to_owned(),
+                name: Some("momo_session_read".to_owned()),
+                output: Some("ok".to_owned()),
+                is_error: false,
+            },
+        ] {
+            frames.extend(bridge.translate(backend, &event, 1, "agy-1", 1_000));
+        }
+        // The next report arrives while the first wake still works.
+        bridge.show_between_turns(mail("momo-mail:b", 1_500));
+        for event in [
+            AgentEvent::TextDelta {
+                text: "NO_REPLY".to_owned(),
+                block_index: Some(0),
+            },
+            AgentEvent::TurnFinished {
+                turn_id: Some("momo-mail:a".to_owned()),
+                reason: TurnFinishReason::Completed,
+                resume_handle: None,
+            },
+        ] {
+            frames.extend(bridge.translate(backend, &event, 1, "agy-1", 2_000));
+        }
+        for event in [
+            AgentEvent::TextDelta {
+                text: "R3 done".to_owned(),
+                block_index: Some(0),
+            },
+            AgentEvent::TurnFinished {
+                turn_id: Some("momo-mail:b".to_owned()),
+                reason: TurnFinishReason::Completed,
+                resume_handle: None,
+            },
+        ] {
+            frames.extend(bridge.translate(backend, &event, 2, "agy-1", 3_000));
+        }
+        let outline: Vec<String> = bridge
+            .all_messages()
+            .iter()
+            .map(|m| {
+                let text = m["content"][0]["text"].as_str().unwrap_or_default();
+                let call = m["content"][0]["name"].as_str().unwrap_or_default();
+                format!("{}:{text}{call}", m["role"].as_str().unwrap())
+            })
+            .collect();
+        assert_eq!(
+            outline,
+            vec![
+                "custom:momo-mail:a",
+                "assistant:momo_session_read",
+                "toolResult:ok",
+                "assistant:NO_REPLY",
+                "custom:momo-mail:b",
+                "assistant:R3 done",
+            ]
+        );
+        // The next turn's steps are not held under a row of an ended turn.
+        assert!(bridge.mid_turn_rows.is_empty());
     }
 
     /// The owner's report (3 Dec 2026): on an Antigravity tab the reply showed above "안녕". The bridge never sent the
