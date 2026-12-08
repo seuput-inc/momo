@@ -1,5 +1,5 @@
 /**
- * The typed client of the core's ssh methods (`native/momo/crates/core/src/ssh`): the rules of a saved host and
+ * The typed client of the core's ssh methods (`native/momo/crates/services/src/ssh`): the rules of a saved host and
  * its arguments, the config every run reads, the questions an ssh asks (`SSH_ASKPASS`) and every ssh, ssh-keygen and
  * ssh-add process run there. This side hands each request how to run, as `exec.ts` does for git and gh: the three
  * programs, the whole environment, the home folder and Momo's own ssh folder, read when the request is made.

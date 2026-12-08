@@ -1,4 +1,4 @@
-//! Frames between Node and the shell, the core's wire (`crates/core/src/wire.rs`) read synchronously: one JSON object
+//! Frames between Node and the shell, the core's wire (`crates/base/src/wire.rs`) read synchronously: one JSON object
 //! per line, UTF-8; a frame whose JSON carries `"bin": n` is followed by exactly `n` raw bytes that belong to it.
 //! Both sides send requests (`{id, method, params}`, ids per direction), answers (`{id, ok: true, result}` or
 //! `{id, ok: false, error: {code, message}}`) and events (`{event, data}`).

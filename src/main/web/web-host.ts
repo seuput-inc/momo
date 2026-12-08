@@ -407,7 +407,7 @@ export class WebHost {
 
 	/**
 	 * `mobile-web:devices-*`, `mobile-web:blocks-*`, and `mobile-web:pairing-respond` route directly from tauri-shell
-	 * to momo-core (`crates/core/src/web/ipc.rs`, `web.hostIpcPort`).
+	 * to momo-core (`crates/remote/src/web/ipc.rs`, `web.hostIpcPort`).
 	 */
 	#register(): void {
 		interface PortCall {

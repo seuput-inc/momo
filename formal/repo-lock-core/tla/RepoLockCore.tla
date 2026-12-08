@@ -87,39 +87,39 @@ CoreReadsCancel ==
     /\ cancelled' = (cancelled \/ (registered /\ ~answered))
     /\ UNCHANGED <<step, req, toMain, registered, handler, gits, alive, answered, coreUp, nextHolder, spawnedAfterStop, timedOut, scratch, disk, diskCalls>>
 
-\* @code native/momo/crates/core/src/run.rs:121-123 a git (or gh) starts only while its request is not cancelled
+\* @code native/momo/crates/base/src/run.rs:121-123 a git (or gh) starts only while its request is not cancelled
 Spawn ==
     /\ coreUp /\ handler = "running" /\ ~cancelled /\ gits < MaxGits /\ alive < Par
     /\ gits' = gits + 1 /\ alive' = alive + 1
     /\ spawnedAfterStop' = (spawnedAfterStop \/ step = "stopped")
     /\ UNCHANGED <<step, req, toCore, toMain, registered, cancelled, handler, answered, coreUp, nextHolder, timedOut, scratch, disk, diskCalls>>
 
-\* @code native/momo/crates/core/src/run.rs:277-297 supervise: the git (or gh) exits (by itself, or ended after a cancel or its timeout)
+\* @code native/momo/crates/base/src/run.rs:277-297 supervise: the git (or gh) exits (by itself, or ended after a cancel or its timeout)
 GitExits ==
     /\ alive > 0
     /\ alive' = alive - 1
     /\ UNCHANGED <<step, req, toCore, toMain, registered, cancelled, handler, gits, answered, coreUp, nextHolder, spawnedAfterStop, timedOut, scratch, disk, diskCalls>>
 
-\* @code native/momo/crates/core/src/git/branches.rs:200-206 Scratch::new: the request makes its scratch object store (whether or not it was cancelled)
+\* @code native/momo/crates/base/src/git/branches.rs:200-206 Scratch::new: the request makes its scratch object store (whether or not it was cancelled)
 MakeScratch ==
     /\ coreUp /\ handler = "running" /\ scratch = "none"
     /\ scratch' = "made"
     /\ UNCHANGED <<step, req, toCore, toMain, registered, cancelled, handler, gits, alive, answered, coreUp, nextHolder, spawnedAfterStop, timedOut, disk, diskCalls>>
 
-\* @code native/momo/crates/core/src/git/branches.rs:213-217 Scratch's drop removes it when the function that made it returns, inside the handler
+\* @code native/momo/crates/base/src/git/branches.rs:213-217 Scratch's drop removes it when the function that made it returns, inside the handler
 DropScratch ==
     /\ coreUp /\ handler = "running" /\ scratch = "made"
     /\ scratch' = "gone"
     /\ UNCHANGED <<step, req, toCore, toMain, registered, cancelled, handler, gits, alive, answered, coreUp, nextHolder, spawnedAfterStop, timedOut, disk, diskCalls>>
 
-\* @code native/momo/crates/core/src/disk/tree.rs:16-23 live: every file system call of disk care's requests first asks whether its request was cancelled
-\* @code native/momo/crates/core/src/disk/saved_records.rs:108-129 change: take the record writer, check cancellation, then replace saved.json through the fenced atomic write
+\* @code native/momo/crates/base/src/disk/tree.rs:16-23 live: every file system call of disk care's requests first asks whether its request was cancelled
+\* @code native/momo/crates/base/src/disk/saved_records.rs:108-129 change: take the record writer, check cancellation, then replace saved.json through the fenced atomic write
 DiskStarts ==
     /\ coreUp /\ handler = "running" /\ ~cancelled /\ disk = 0 /\ diskCalls < MaxDisk
     /\ disk' = 1 /\ diskCalls' = diskCalls + 1
     /\ UNCHANGED <<step, req, toCore, toMain, registered, cancelled, handler, gits, alive, answered, coreUp, nextHolder, spawnedAfterStop, timedOut, scratch>>
 
-\* @code native/momo/crates/core/src/git/read.rs:64-70 blocking: the call returns on its worker, which held a clone of the request's scope
+\* @code native/momo/crates/base/src/git/read.rs:64-70 blocking: the call returns on its worker, which held a clone of the request's scope
 DiskEnds ==
     /\ disk = 1
     /\ disk' = 0

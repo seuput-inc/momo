@@ -154,7 +154,7 @@ fn ctx_of(id: u64) -> Option<Ctx> {
     POOLS.with(|pools| pools.borrow().get(&id).cloned())
 }
 
-pub(crate) use page::{lane_ended, lane_event, main_copy, route, routed};
+pub(crate) use page::{lane_ended, lane_event, route, routed};
 
 /// A device's tab whose omp runs on a paired host feeds its pool from the core itself (R-D,
 /// `remote/devices/tabs.rs`), on the hub thread, each event after the last one's rules ran.
@@ -174,6 +174,17 @@ pub(crate) async fn feed_remote(
             fault.code, fault.message
         );
     }
+}
+
+/// [`feed_remote`] as `momo-remote`'s hook (`server::registry`).
+pub(crate) fn feed_remote_hook<'a>(
+    pool: u64,
+    tab: &'a str,
+    event: &'a str,
+    payload: &'a Value,
+    from_link: bool,
+) -> std::pin::Pin<Box<dyn Future<Output = ()> + 'a>> {
+    Box::pin(feed_remote(pool, tab, event, payload, from_link))
 }
 
 /// Whether main reads the tab's whole stream (a paired device views it, or main asked for it); a tab the pool does not

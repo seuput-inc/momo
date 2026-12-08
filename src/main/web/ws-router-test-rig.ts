@@ -1,5 +1,5 @@
 /**
- * The core's page router without its edge (`web.router.test.*` in `native/momo/crates/core/src/web/router.rs`),
+ * The core's page router without its edge (`web.router.test.*` in `native/momo/crates/remote/src/web/router.rs`),
  * for main's tests: a `WsRouter` whose core side runs on the clock and, by default, the batch and heartbeat timers the
  * test drives, its devices' grants set here, and each page socket's frames read back as the page would get them.
  * Every call answers after the frames it caused, so a test reads them once it awaited the call.

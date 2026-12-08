@@ -1,6 +1,6 @@
 /**
  * One Web Push message to one subscription: the core signs it with the host's VAPID key, encrypts it for the
- * subscription (RFC 8291) and POSTs it (`crates/core/src/web/push.rs`), behind an injectable transport so tests put a
+ * subscription (RFC 8291) and POSTs it (`crates/remote/src/web/push.rs`), behind an injectable transport so tests put a
  * fake push service where the network would be. A send that got no answer, or a push service fault or rate limit
  * (5xx, 429; the core marks it `retry`), is tried once more after 2 s unless a newer push with the same tag went out
  * meanwhile; a 404/410 means the browser dropped the subscription (the caller forgets it); any other failure is logged

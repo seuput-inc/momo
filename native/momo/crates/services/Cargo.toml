@@ -1,0 +1,53 @@
+[package]
+name = "momo-services"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# Subsystems of the core (`momo-core`) that stand on the lower layers alone: the ai-memory client and service
+# (`aimemory`), memory care, upkeep and sync (`care`, `upkeep`, `memsync`), the stock helper (`stock`), SSH, the VMs
+# and the supervisor (`ssh`, `vms`, `supervise`), the browsers' lists (`browsers`, `browsing`), live logs, transcription
+# and archives. Split out of `momo-core` so its `rustc --test` holds less of the core at once (6.5 GiB on the 7 GB
+# macOS arm64 runner); `momo-core` re-exports every module under the same name.
+
+[lib]
+name = "momo_services"
+path = "src/lib.rs"
+
+[features]
+# The test hooks and helpers `momo-core`'s own unit tests use (its dev-dependency turns this on). Off in every build
+# that ships.
+test-support = ["momo-base/test-support"]
+
+[lints]
+workspace = true
+
+[dependencies]
+# The lower layers: the wire and the server's types, files, git and the shared runner (`momo-base`); the link's JSON
+# scanner the scrollback reads with (`momo-remote`).
+momo-base = { path = "../base" }
+momo-remote = { path = "../remote" }
+tempfile = "3"
+tokio = { version = "1", features = ["rt-multi-thread", "io-std", "io-util", "sync", "process", "time", "macros", "net", "fs", "signal"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value", "float_roundtrip", "preserve_order"] }
+# Memory upkeep reads `\p{L}`, `\p{N}` and `\p{Script=…}` as JavaScript's regexes do (`upkeep/`), and compares in NFC.
+icu_normalizer = "2"
+icu_properties = "2"
+url = "2"
+http-body-util = "0.1"
+sha2 = "0.11"
+base64 = "0.23"
+# Live logs watch only the directory, including inotify on Linux. macOS also uses FSEvents.
+notify = { version = "8", default-features = false, features = ["macos_fsevent"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+# The test hooks and helpers of the lower layers this crate's own tests use.
+momo-base = { path = "../base", features = ["test-support"] }
+momo-remote = { path = "../remote", features = ["test-support"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "io-util", "sync", "test-util"] }

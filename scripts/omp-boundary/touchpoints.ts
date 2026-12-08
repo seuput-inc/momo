@@ -214,8 +214,8 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 		summary:
 			"On Windows a worktree removal outlasts what stock leaves holding the folder as its working folder (omp 18's project broker for 3 s; omp 19's per-user daemon, started by the first session's omp, for as long as any omp is connected): an empty folder git already dropped is written down and removed by disk care later.",
 		files: [
-			"native/momo/crates/core/src/git/worktree.rs",
-			"native/momo/crates/core/src/git/left_behind.rs",
+			"native/momo/crates/base/src/git/worktree.rs",
+			"native/momo/crates/base/src/git/left_behind.rs",
 			"src/main/worktree-orphans.ts",
 		],
 		stock: [
@@ -1930,7 +1930,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"src/main/stock-helper.ts",
 			"resources/gui-bridge/stock-helper/host.ts",
 			"resources/gui-bridge/stock-helper/dispatch.ts",
-			"native/momo/crates/core/src/stock/mod.rs",
+			"native/momo/crates/services/src/stock/mod.rs",
 		],
 		stock: [
 			"OMP_PACKAGE_ROOT",
@@ -2388,7 +2388,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 		summary:
 			"Session JSONL files: title slot, session header and message, model_change, custom and title_change entries; Momo's own legacy `kind:chat` is not stock.",
 		files: [
-			"native/momo/crates/core/src/sessions/rules.rs",
+			"native/momo/crates/base/src/sessions/rules.rs",
 			"native/momo/crates/core/src/wsl_copy/wire.rs",
 			"native/momo/crates/core/src/sidecar/lane.rs",
 			"native/momo/crates/core/src/agent/ipc.rs",
@@ -2411,7 +2411,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 		contract: "internal",
 		summary:
 			"Fixed session discovery: `<project>/<session>.jsonl` and subagents up to three path segments, hidden lock and staging files excluded.",
-		files: ["native/momo/crates/core/src/sessions/rules.rs", "native/momo/crates/core/src/sessions/watch.rs"],
+		files: ["native/momo/crates/base/src/sessions/rules.rs", "native/momo/crates/core/src/sessions/watch.rs"],
 		stock: ["session directory layout depth", "hidden lock and staging files"],
 		tests: ["native/momo/crates/core/src/sessions/captured.json"],
 	},
@@ -2744,7 +2744,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 		},
 		summary:
 			"Copy of stock glab's non-interactive environment (`utils/gitlab.ts` `GLAB_SPEC`) and of `assertGitlabHostTrustedForEnvToken`, whose glab config hosts are read from `glab auth status`.",
-		files: ["src/main/local/git/exec.ts", "native/momo/crates/core/src/glab/mod.rs"],
+		files: ["src/main/local/git/exec.ts", "native/momo/crates/base/src/glab/mod.rs"],
 		stock: ["@oh-my-pi/pi-coding-agent/utils/gitlab", "@oh-my-pi/pi-coding-agent/tools/glab-mr"],
 		tests: [],
 	},

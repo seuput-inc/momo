@@ -2,7 +2,7 @@
  * Settings › Projects & launch › Ephemeral VMs: the local-only cost line, recipes and the VMs they own with the steps
  * each allows, a project recipe that cannot run until its shown commands are approved, a destroy that is asked first
  * and names the VM it destroys, and a list that follows the core's push. The lifecycle, the fence and the trust check
- * themselves are the core's (`crates/core/src/vms/tests.rs`).
+ * themselves are the core's (`crates/services/src/vms/tests.rs`).
  */
 
 import { parseHTML } from "linkedom";

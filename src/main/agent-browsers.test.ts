@@ -1,7 +1,7 @@
 /**
  * Which Chromium browsers this computer has, over a temp HOME with fake bundles; the status snapshot and its
  * automatic choice; and the extension install. Every case runs through the core process
- * (`native/momo/crates/core/src/browsers/`): omp is a stand-in executable the core runs.
+ * (`native/momo/crates/services/src/browsers/`): omp is a stand-in executable the core runs.
  */
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";

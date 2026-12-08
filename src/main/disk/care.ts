@@ -4,7 +4,7 @@
  *
  * 1. Build output and dependencies of idle worktrees: a linked worktree (no open tab on any device) that no one
  *    changed for `DISK_CARE_ARTIFACT_IDLE_DAYS` and no running process works in loses every ignored entry its project
- *    makes again (the core's rule table, `crates/core/src/disk/regenerable.rs`). This is most of `~/.omp/wt`, and of
+ *    makes again (the core's rule table, `crates/base/src/disk/regenerable.rs`). This is most of `~/.omp/wt`, and of
  *    the worktrees agents make with a plain `git worktree add` anywhere else: every linked worktree git lists for a
  *    repository this computer knows (the sidebar's projects, the repositories of the `gui-` folders) is read, wherever
  *    its folder is. The main checkout is never touched.

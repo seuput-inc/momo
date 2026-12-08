@@ -170,20 +170,7 @@ pub fn outside_caller(hello: &Frame, connection: u64, home: &str) -> Caller {
     }
 }
 
-/// Whether `given` is the token, in time that does not depend on where they differ.
-pub(crate) fn token_matches(given: Option<String>, expected: &str) -> bool {
-    let Some(given) = given else {
-        return false;
-    };
-    if given.len() != expected.len() {
-        return false;
-    }
-    given
-        .bytes()
-        .zip(expected.bytes())
-        .fold(0u8, |differing, (a, b)| differing | (a ^ b))
-        == 0
-}
+pub(crate) use momo_base::control::token_matches;
 
 /// How a connection's reading ends.
 enum End {
@@ -383,7 +370,7 @@ impl Conn {
         let tags = self.peer_tags.clone();
         let mut request = Box::pin(async move {
             let result = async {
-                let stopping = crate::agentctl::service::stopping_worker_tags();
+                let stopping = stopping_worker_tags(&link);
                 if !stopping.is_empty() {
                     let tags = tags
                         .get_or_init(|| async { crate::procs::peer_tags(pid?).await })
@@ -609,6 +596,51 @@ pub async fn turn_away<R, W>(
     }
 }
 
+/// The tags of workers being stopped anywhere in this process, which no request may come from.
+fn stopping_worker_tags(link: &Arc<Link>) -> std::collections::HashSet<String> {
+    #[cfg(test)]
+    if IGNORES_STOPPING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .any(|held| Arc::ptr_eq(held, link))
+    {
+        return Default::default();
+    }
+    let _ = link;
+    crate::agentctl::service::stopping_worker_tags()
+}
+
+/// Links whose test needs no worker to be stopping. Other tests leave revoked workers registered process-wide, which
+/// would refuse a peer whose tags a test connection cannot report.
+#[cfg(test)]
+static IGNORES_STOPPING: std::sync::Mutex<Vec<Arc<Link>>> = std::sync::Mutex::new(Vec::new());
+
+/// While held, requests on `link` skip the process-wide stopping-worker check.
+#[cfg(test)]
+pub(crate) struct IgnoreStopping(Arc<Link>);
+
+#[cfg(test)]
+impl IgnoreStopping {
+    pub(crate) fn new(link: &Arc<Link>) -> IgnoreStopping {
+        IGNORES_STOPPING
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(Arc::clone(link));
+        IgnoreStopping(Arc::clone(link))
+    }
+}
+
+#[cfg(test)]
+impl Drop for IgnoreStopping {
+    fn drop(&mut self) {
+        IGNORES_STOPPING
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retain(|held| !Arc::ptr_eq(held, &self.0));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -685,6 +717,7 @@ mod tests {
         };
         let (mut client, reader) = tokio::io::duplex(64 * 1024);
         let (_shutdown, closed) = watch::channel(false);
+        let _no_stopping_worker = IgnoreStopping::new(&serving.link);
         let served = tokio::spawn(serve(serving, 1, reader, tokio::io::sink(), closed, None));
         let mut lines =
             String::from("{\"id\":1,\"method\":\"hello\",\"token\":\"token\",\"protocol\":1}\n");

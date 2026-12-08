@@ -1,0 +1,37 @@
+[package]
+name = "momo-autopilot"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# The core's (`momo-core`) Autopilot runs: start, cycle, ship, land check, audit and release. Split out of `momo-core`
+# so its `rustc --test` holds less of the core at once (6.5 GiB on the 7 GB macOS arm64 runner). It stands on
+# `momo-base` alone; `momo-core` re-exports it under the same name.
+
+[lib]
+name = "momo_autopilot"
+path = "src/lib.rs"
+
+[features]
+# The coordinator `momo-core`'s own unit tests open (its dev-dependency turns this on). Off in every build that ships.
+test-support = ["momo-base/test-support"]
+
+[lints]
+workspace = true
+
+[dependencies]
+# The lower layer: the server's types, files, git and the shared runner (`lib.rs`).
+momo-base = { path = "../base" }
+tokio = { version = "1", features = ["rt-multi-thread", "io-std", "io-util", "sync", "process", "time", "macros", "net", "fs", "signal"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value", "float_roundtrip", "preserve_order"] }
+sha2 = "0.11"
+
+[dev-dependencies]
+# The test hooks and helpers of the lower layer this crate's own tests use.
+momo-base = { path = "../base", features = ["test-support"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "io-util", "sync", "test-util"] }
+tempfile = "3"
+

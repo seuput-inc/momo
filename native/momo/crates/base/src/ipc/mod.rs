@@ -5,7 +5,7 @@ pub mod port;
 
 use std::path::PathBuf;
 use std::pin::Pin;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use std::sync::LazyLock;
 
 use serde::Deserialize;
@@ -52,6 +52,7 @@ pub type BinOutcome = Result<(Option<Value>, Option<Vec<u8>>), Fault>;
 /// Same as [`Handled`], with an optional raw `bin` tail carried beside the JSON reply (never base64 on the core wire).
 pub type HandledBin = Pin<Box<dyn Future<Output = BinOutcome> + Send>>;
 
-/// Serializes this crate's tests that share the IPC handlers' process-wide state.
-#[cfg(test)]
+/// Serializes the tests that share the IPC handlers' process-wide state (this crate's, and `momo-remote`'s through
+/// `test-support`).
+#[cfg(any(test, feature = "test-support"))]
 pub static TEST_LOCK: LazyLock<tokio::sync::Mutex<()>> = LazyLock::new(Default::default);

@@ -4,7 +4,7 @@
  *
  * 1. `.worktreeinclude` at the main checkout's root (the cross-tool convention Orca and others read): one path or
  *    glob per line, copied from the main checkout only when git ignores it there. The whole seed is one request to
- *    the core process (`git.worktreeSeed`, `native/momo/crates/core/src/git/seed.rs`, which holds its rules):
+ *    the core process (`git.worktreeSeed`, `native/momo/crates/base/src/git/seed.rs`, which holds its rules):
  *    held to the repository-lock step it is made in, so a stopped step cancels it.
  * 2. `.momo/worktree-setup` (`.momo/worktree-setup.cmd` on Windows), only when that file exists in the new
  *    worktree or the main checkout (the core looks: `git.worktreeHook`): run in the worktree under the setup

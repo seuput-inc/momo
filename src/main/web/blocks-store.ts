@@ -1,6 +1,6 @@
 /**
  * Devices the user blocked: `<userData>/web-blocked.json` (mode 0600), kept by the core
- * (`native/momo/crates/core/src/web/store.rs`) where the web edge checks every visitor against it. A device
+ * (`native/momo/crates/remote/src/web/store.rs`) where the web edge checks every visitor against it. A device
  * connects on its own the first time it opens the page, so forgetting its record would let the next visit make a
  * new one; a block is what keeps it out. It keys on the device's Tailscale node (`tailscale whois`' stable ID),
  * never on the login, since one login has many devices. Serve may give no node identity (whois missing or failing):

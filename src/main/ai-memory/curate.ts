@@ -3,7 +3,7 @@
  * Recall answered a pairing question from a page that still said "enter the 8-digit pairing code" beside the newer
  * one that removed it, and the model read both. Nothing is deleted: the loser goes through `AiMemoryClient.retirePage`
  * (expired, synced, restorable), and a pinned page is never touched. The run is the core's
- * (`native/momo/crates/core/src/care/curate.rs`):
+ * (`native/momo/crates/services/src/care/curate.rs`):
  *
  * 1. Every durable page (decisions, _rules, gotchas, procedures, preferences, profile) of every project, with its body.
  * 2. Candidate pairs, cheaply: the same project, or a project and its workspace's `_global`; weighted term cosine over

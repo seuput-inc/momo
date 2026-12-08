@@ -128,11 +128,11 @@
 				"src/main/remote/client.ts#told",
 				"src/main/remote/client.ts#answered",
 				"src/main/remote/client.ts#onMessage",
-				"native/momo/crates/core/src/remote/devices/client.rs#route",
-				"native/momo/crates/core/src/remote/devices/client.rs#dropped",
+				"native/momo/crates/remote/src/remote/devices/client.rs#route",
+				"native/momo/crates/remote/src/remote/devices/client.rs#dropped",
 				"src/main/remote/wire.ts:161-166",
 				"src/main/core/process.ts#FrameReader.push",
-				"native/momo/crates/core/src/remote/link.rs:543-605",
+				"native/momo/crates/remote/src/remote/link.rs:543-605",
 				"src/main/remote/devices.ts#hostSessions",
 				"src/main/remote/devices.ts#listHostSessions",
 				"src/main/remote/devices.ts#hostSessionsStale",
@@ -157,14 +157,14 @@
 			"matrix": "matrix.json",
 			"mutations": "mutations.json",
 			"covers": [
-				"native/momo/crates/core/src/web/file_edits.rs",
+				"native/momo/crates/remote/src/web/file_edits.rs",
 				"native/momo/crates/core/src/agentctl/rules/tab_close.rs",
 				"src/renderer/web/FileEditReporter.tsx",
-				"native/momo/crates/core/src/web/router.rs#finish",
-				"native/momo/crates/core/src/web/router.rs#receive",
-				"native/momo/crates/core/src/web/router.rs#dispatch",
-				"native/momo/crates/core/src/web/router.rs#file_edit_report",
-				"native/momo/crates/core/src/web/router.rs#unless_dirty",
+				"native/momo/crates/remote/src/web/router.rs#finish",
+				"native/momo/crates/remote/src/web/router.rs#receive",
+				"native/momo/crates/remote/src/web/router.rs#dispatch",
+				"native/momo/crates/remote/src/web/router.rs#file_edit_report",
+				"native/momo/crates/remote/src/web/router.rs#unless_dirty",
 				"native/momo/crates/core/src/pool/windows.rs#release_entry",
 				"native/momo/crates/core/src/agentctl/service/sessions/stop.rs#close_tab",
 				"src/main/tab-release.ts#closeWindowTab",
@@ -227,13 +227,13 @@
 				"native/momo/crates/core/src/clients.rs",
 				"src/main/serial-chain.ts",
 				"native/momo/crates/core/src/server.rs",
-				"native/momo/crates/core/src/run.rs",
-				"native/momo/crates/core/src/sys.rs",
+				"native/momo/crates/base/src/run.rs",
+				"native/momo/crates/base/src/sys.rs",
 				"native/momo/crates/core/src/main.rs",
-				"native/momo/crates/core/src/git/branches.rs:194-217",
-				"native/momo/crates/core/src/disk/tree.rs#live",
-				"native/momo/crates/core/src/disk/saved_records.rs#change",
-				"native/momo/crates/core/src/git/read.rs#blocking"
+				"native/momo/crates/base/src/git/branches.rs:194-217",
+				"native/momo/crates/base/src/disk/tree.rs#live",
+				"native/momo/crates/base/src/disk/saved_records.rs#change",
+				"native/momo/crates/base/src/git/read.rs#blocking"
 			],
 			"syncCommit": "668a27eeb5c3b5dad5077c1ef1d74c0ad1c911c4",
 			"verifySkill": ".momo/skills/repo-lock-core-verify/SKILL.md"
@@ -262,7 +262,7 @@
 			"matrix": "matrix.json",
 			"mutations": "mutations.json",
 			"covers": [
-				"native/momo/crates/core/src/stock/mod.rs"
+				"native/momo/crates/services/src/stock/mod.rs"
 			],
 			"syncCommit": "abc106eacae6ff1553decb6db9a74add55ba5ea2",
 			"verifySkill": ".momo/skills/stock-lane-verify/SKILL.md"
@@ -295,9 +295,9 @@
 			"covers": [
 				"src/main/remote/host-services.ts",
 				"src/main/remote/kept-calls.ts",
-				"native/momo/crates/core/src/remote/kept_calls.rs",
-				"native/momo/crates/core/src/disk/tree.rs#write_atomic_if",
-				"native/momo/crates/core/src/disk/tree.rs#write_atomic_with_retries",
+				"native/momo/crates/remote/src/remote/kept_calls.rs",
+				"native/momo/crates/base/src/disk/tree.rs#write_atomic_if",
+				"native/momo/crates/base/src/disk/tree.rs#write_atomic_with_retries",
 				"src/main/ipc.ts:638-657"
 			],
 			"syncCommit": "2e392233c260a59a92dc597957ed08ea32630ae4"
@@ -362,7 +362,7 @@
 				"src/main/session-mutations.ts#settleHandOff",
 				"src/main/session-mutations.ts#finishHandOff",
 				"src/main/session-mutations.ts#reconcileHandOffs",
-				"native/momo/crates/core/src/remote/handoff.rs",
+				"native/momo/crates/remote/src/remote/handoff.rs",
 				"native/momo/crates/core/src/sessions/deleted.rs"
 			],
 			"syncCommit": "8101704afaef5d721b2007215805d53b9b0132a9"

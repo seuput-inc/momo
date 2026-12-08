@@ -1,6 +1,6 @@
 /**
  * Memory's own upkeep beyond learning (upkeep.ts): units that tidy what is stored, run by themselves, quietly. The work
- * is the core's (`native/momo/crates/core/src/care/`: `engine.rs` the schedule, the state file, the recording client
+ * is the core's (`native/momo/crates/services/src/care/`: `engine.rs` the schedule, the state file, the recording client
  * and the undo; `units.rs` the three units; `backfill.rs`, `curate.rs`, `judge.rs`, `freshness.rs` what they do):
  *
  * - once after every Momo update (the version in `care.json` differs), every unit runs again from the start;
