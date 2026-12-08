@@ -13,6 +13,10 @@
  * - by any omp tab, else main or the stock helper, for what is this computer's and needs no session: stock's speech
  *   models (else the person's speech service), omp's session pins, a take's cancel and a link's hover card;
  * - by the tab's own lane for the approval mode it enforces (`tools.approvalMode`), read and written.
+ * - MCP changes (add, test, sign in) by an omp tab in its folder, else by the stock helper with stock's own modules
+ *   (`stock-helper/mcp.ts`); a sign-in always by the helper, which opens the authorize page in this computer's
+ *   browser and takes the loopback callback, since no omp of this tab presents it. Every live omp session then
+ *   follows (`noteMcpChange`).
  * With omp not installed, a folder read is refused with `omp_unavailable` (not answered as "nothing here"), and the
  * update check says omp is not installed. A change needs a live omp to make it and is refused with `omp_required`.
  * Runs on the computer the tab runs on, so a paired device's view of a host's tab is answered by the host.
@@ -29,10 +33,11 @@ import type {
 	RpcWorkspaceDirectoriesResult,
 } from "../../shared/rpc-types";
 import { clearAgentWorktrees, listAgentWorktrees } from "../agent-worktrees";
+import { noteMcpChange } from "../mcp-live";
 import type { RpcClient } from "../rpc-client";
 import { autopilotBranchStatus } from "./autopilot";
 import { cancelTake, ompFact, ompLaunch, SPEECH_COMMANDS, speechWithoutOmp, webPeek } from "./misc";
-import type { OmpRuntime } from "./types";
+import { LocalCommandError, type OmpRuntime } from "./types";
 
 export interface AgentHostContext {
 	lane(command: RpcCommand, timeoutMs?: number): Promise<RpcResponse>;
@@ -43,7 +48,7 @@ export interface AgentHostContext {
 	/** This computer's omp, or null when none is installed. */
 	omp(): Promise<OmpRuntime | null>;
 	/** This computer's stock helper (`stockHelperRequest`): rejects with `omp_unavailable` while omp is missing. */
-	stock<T>(method: string, params: Record<string, unknown>): Promise<T>;
+	stock<T>(method: string, params: Record<string, unknown>, options?: { timeoutMs?: number }): Promise<T>;
 	/** Momo's core (`core().call`), its `result`. */
 	core<T>(method: string, params: Record<string, unknown>): Promise<T>;
 }
@@ -72,6 +77,44 @@ async function accountCatalog(ctx: AgentHostContext): Promise<ProvidersResult> {
 	return registeredProviders(await ctx.core("accounts.list", {}));
 }
 
+/** Stock's sign-in waits on the person up to 5 minutes (`runMcpOAuthFlow`); the helper's answer comes after it. */
+const MCP_SIGN_IN_TIMEOUT_MS = 6 * 60_000;
+/** The helper's live test bounds itself at 30 s. */
+const MCP_TEST_TIMEOUT_MS = 40_000;
+
+function mcpName(command: RpcCommand): string {
+	const name = (command as Record<string, unknown>).name;
+	if (typeof name !== "string" || !name.trim())
+		throw new LocalCommandError("MCP server name must be a non-empty string", "invalid_params");
+	return name;
+}
+
+/** `mcp_add` without an omp tab: stock's writer into the folder's or the user's mcp.json. */
+const mcpAdd: Answer = async (command, ctx) => {
+	const name = mcpName(command);
+	const { scope, config } = command as Record<string, unknown>;
+	const result = await ctx.stock("mcp.add", { cwd: ctx.cwd, name, scope, config });
+	noteMcpChange({ names: [name] });
+	return result;
+};
+
+/** `mcp_reauth` for this tab: stock's sign-in in the helper, the same answers as the bridge's (`oauth_busy`). */
+const mcpSignIn: Answer = async (command, ctx) => {
+	const name = mcpName(command);
+	const result = await ctx.stock<{ busy?: string; ok?: boolean; error?: string }>(
+		"mcp.signIn",
+		{ cwd: ctx.cwd, name },
+		{ timeoutMs: MCP_SIGN_IN_TIMEOUT_MS },
+	);
+	if (typeof result.busy === "string")
+		throw new LocalCommandError(
+			`MCP OAuth reauthorization already in progress for "${result.busy}". Complete or cancel it before starting another.`,
+			"oauth_busy",
+		);
+	if (result.ok === true) noteMcpChange({ names: [name] });
+	return result;
+};
+
 const ROUTES: Record<string, Route> = {
 	autopilot_branch_status: { own: true, answer: autopilotBranchStatus },
 	get_settings_schema: { answer: fromDisk("folder.settingsSchema") },
@@ -84,6 +127,18 @@ const ROUTES: Record<string, Route> = {
 	get_hooks: { answer: fromDisk("folder.hooks") },
 	get_context_files: { answer: fromDisk("folder.contextFiles") },
 	get_mcp_servers: { answer: fromDisk("folder.mcpServers") },
+	mcp_add: { answer: mcpAdd },
+	mcp_test: {
+		answer: (command, ctx) => {
+			const { name, config } = command as Record<string, unknown>;
+			return ctx.stock("mcp.test", { cwd: ctx.cwd, name, config }, { timeoutMs: MCP_TEST_TIMEOUT_MS });
+		},
+	},
+	mcp_reauth: { own: true, answer: mcpSignIn },
+	mcp_reauth_cancel: {
+		own: true,
+		answer: (command, ctx) => ctx.stock("mcp.signInCancel", { name: mcpName(command) }),
+	},
 	// The roles a session resolves from its models; with no session there are none to show.
 	get_model_roles: { answer: async () => ({ roles: [] }) },
 	get_model_role_metadata: { answer: async () => ({ roles: [] }) },

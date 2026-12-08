@@ -13,6 +13,7 @@ import { createDispatcher, type HelperMethods } from "./dispatch";
 import { methods as folder } from "./folder";
 import { UNQUEUED_METHODS as HISTORY_UNQUEUED, methods as history } from "./history";
 import { methods as images } from "./images";
+import { UNQUEUED_METHODS as MCP_UNQUEUED, methods as mcp } from "./mcp";
 import { methods as memory } from "./memory";
 import { methods as models } from "./models";
 import { methods as search } from "./search";
@@ -34,6 +35,7 @@ const methods: HelperMethods = terminalWorker
 				...history,
 				...memory,
 				...folder,
+				...mcp,
 			};
 const input = createInterface({ input: process.stdin });
 if (terminalWorker) process.on("exit", disposeTerminals);
@@ -46,6 +48,10 @@ input.on(
 	createDispatcher(
 		methods,
 		line => process.stdout.write(`${line}\n`),
-		terminalWorker ? true : worker === "extensions" ? false : { ...SESSIONS_UNQUEUED, ...HISTORY_UNQUEUED },
+		terminalWorker
+			? true
+			: worker === "extensions"
+				? false
+				: { ...SESSIONS_UNQUEUED, ...HISTORY_UNQUEUED, ...MCP_UNQUEUED },
 	),
 );
