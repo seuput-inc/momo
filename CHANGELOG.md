@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.13.0] - 2026-12-09
+
+비OMP 백엔드에서도 컨텍스트 사용량·호스트 도구·봇 둘러보기를 쓸 수 있게 되었고, 워커가 계정 한도 여유와 실행 부하를 따져 모델에 자동 분배되며, 원격 봇 세션 열기와 사이드바·탭바의 세션 표시 문제를 근본 수정했습니다.
+
+- **비OMP 백엔드 지원 확대**: Claude Code·Codex 등 비OMP 탭에서도 컨텍스트 사용량 팝오버와 세부 내역(`get_context_inspect`·`get_context_report`)을 볼 수 있고, 호스트 내장 도구(`terminal_read`·`visualize`)와 봇의 읽기 전용 둘러보기가 동작합니다.
+- **워커 스마트 자동 분배**: 오케스트레이션 워커 풀이 모델별 한도 여유, 실행 중인 워커 수, 작업 성격을 함께 따져 워커를 나눠 배정하며, 한도 순환 모드에서 역할 풀 모델이 다시 차례대로 돌아갑니다.
+- **봇 홈 개선**: 실행 중인 백그라운드 터미널·감시 작업을 실시간으로 보여 주고, 중복된 `워커` 섹션을 `할일목록` 하나로 합쳤으며, 루틴이 없으면 숨기고 정체성(`SOUL.md`·`MEMORY`)을 한 줄로 줄였습니다. 도구 활동의 파일 경로도 짧게 표시합니다.
+- **원격 · 세션 안정성**: 원격 봇 세션이 열리지 않거나 `momo_session_open`이 3분간 멈추던 문제, Windows 원격 세션이 `갱신하는 중…`에서 멈추던 문제, 기기마다 사이드바 세션 목록이 다르거나 실행 중 세션이 빠지던 문제, 열지 않은 봇 워커 탭이 상단 탭바에 생기던 문제를 고쳤습니다. 이미 열린 봇 홈은 바로 포커스됩니다.
+- **기타**: 워커가 `momo_report done` 없이 유휴 상태로 끝날 때 오프너 알림이 누락되던 문제(`#168`), 루틴 턴 안에서 `momo_schedule cancel`이 자기 턴을 중단하던 문제와 중복 중단 로그를 고쳤고, 원격 호스트 서비스의 탭 이벤트·읽기 응답을 Rust 코어로 옮겼으며, 릴리즈 파이프라인을 10분 이내로 줄였습니다.
+
+<!-- en -->
+
+Non-OMP backends now get the context usage view, host tools and a bot's Look around, workers are spread across models by quota headroom and running load, and opening remote bot sessions and the sidebar and tab strip session views are fixed at the root.
+
+- **Wider non-OMP support**: Claude Code, Codex and other non-OMP tabs show the context usage popover and its breakdown (`get_context_inspect`, `get_context_report`), and run the host tools (`terminal_read`, `visualize`) and a bot's read-only Look around.
+- **Smart worker distribution**: The orchestration worker pool weighs each model's quota headroom, its running workers and the task's nature when it assigns a worker, and role pool models take turns again in quota rotation.
+- **Bot home**: Live background terminals and watches show at the bottom, the duplicate `Workers` section is folded into one items list, empty Routines hide, Identity (`SOUL.md`, `MEMORY`) fits on one line, and tool activity shows shorter file paths.
+- **Remote and session reliability**: Remote bot sessions open again and `momo_session_open` no longer blocks for three minutes; a Windows remote session no longer stays on `Updating…`; the sidebar shows the same sessions on every device and never drops a running one; bot worker tabs nobody opened stay off the top strip; an open bot Home is focused at once.
+- **Also**: Every silent idle turn end of a worker without `momo_report done` now notifies its opener (`#168`); `momo_schedule cancel` inside a routine turn no longer aborts that turn and logs one stop, the remote host's tab events and read answers moved into the Rust core, and the release pipeline runs in under ten minutes.
+
 ## [0.12.0] - 2026-12-08
 
 계정 자동 순환을 상시 켜고 한도 소진 시 모든 백엔드에서 다른 계정으로 넘겨 턴을 이어가며, 봇 워커를 이 컴퓨터 자원에 맞춰 자동 배정하고, 비OMP CLI 세션이 응답 없이 멈춰 있던 문제를 근본 수정했습니다.

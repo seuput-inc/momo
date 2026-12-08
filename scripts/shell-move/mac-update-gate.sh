@@ -7,6 +7,8 @@
 #   NEXT_VERSION   the version NEXT_DMG carries (the feed's tag is v<NEXT_VERSION>)
 #   OUT            the evidence folder the job uploads
 #   FEED_SCRIPT    feed.ts (default: beside this script)
+#   NEXT_VERIFIED_REQUIREMENT  set by .github/actions/mac-update-candidate, which already mounted NEXT_DMG and checked its
+#                  signature, pinned requirement and version: the gate then does not mount and copy it a second time
 # The candidate is copied out of its DMG into /Applications as shipped (not re-signed: stageBundleFromDmg verifies the
 # next build's signature and bundle id, and the keychain item trusts the release's designated requirement), opened with
 # `open` like a person does, and left alone. Its network is the Tauri shell's native one (NSURLSession), which ignores
@@ -59,22 +61,39 @@ feed_paths() { jq -rR 'fromjson? | select(.path) | "\(.method) \(.path)"' "$W/fe
 copy_app() {
   local mount="$W/mnt-$(basename "$2")" copied
   mkdir -p "$mount"
-  hdiutil attach -nobrowse -readonly -noautoopen -mountpoint "$mount" "$1" >/dev/null || return 1
+  # -noverify: the DMG's checksum pass reads every byte before the mount; the signature checks below are what count.
+  hdiutil attach -nobrowse -readonly -noautoopen -noverify -mountpoint "$mount" "$1" >/dev/null || return 1
   ditto "$mount/Momo.app" "$2"; copied=$?
   hdiutil detach "$mount" >/dev/null || hdiutil detach -force "$mount" >/dev/null
   return "$copied"
 }
 # The window as the window server shows it (a published app has no page to photograph through); the whole display when
 # Momo lists no window.
+# window-id.swift is compiled once, in the background from the start (`swift <file>` compiled it on every shot, 17 s);
+# the interpreter is the fallback when the compile failed.
+WINDOW_ID_BIN=; WINDOW_ID_BUILD=
+build_window_id() {
+  (limit 180 swiftc -O -o "$W/window-id" "$HERE/window-id.swift" >"$W/window-id.build.log" 2>&1) &
+  WINDOW_ID_BUILD=$!
+}
+# Runs in the script's own shell (not inside $(…), whose subshell can neither wait for the build nor keep its result).
+window_id_ready() {
+  [ -n "$WINDOW_ID_BUILD" ] || return 0
+  wait "$WINDOW_ID_BUILD" 2>/dev/null && [ -x "$W/window-id" ] && WINDOW_ID_BIN=$W/window-id
+  [ -n "$WINDOW_ID_BIN" ] || evidence "swiftc window-id.swift failed ($(tail -n 3 "$W/window-id.build.log" 2>/dev/null | cut -c1-200 | tr '\n' '|')); using the interpreter"
+  WINDOW_ID_BUILD=
+}
+window_id() { if [ -n "$WINDOW_ID_BIN" ]; then limit 60 "$WINDOW_ID_BIN"; else limit 120 swift "$HERE/window-id.swift"; fi; }
 shot() {
   local file=$OUT/$1 id args=(-x) rc
-  id=$(limit 120 swift "$HERE/window-id.swift" 2>/dev/null | tail -1)
+  window_id_ready
+  id=$(window_id 2>/dev/null | tail -1)
   case "$id" in ''|0|*[!0-9]*) id= ;; esac
   [ -z "$id" ] || args=(-x -o -l "$id")
   limit 60 screencapture "${args[@]}" "$file" 2>"$W/screencapture.err"; rc=$?
   evidence "screenshot $1: window ${id:-none (whole display)}, screencapture exit $rc, $(stat -f %z "$file" 2>/dev/null || echo 0) bytes $(head -c 200 "$W/screencapture.err" | tr '\n' ' ')"
 }
-# $@ is the command prefix: `env` (the runner's user) or `sudo -n` (binding 127.0.0.1:443 may need root).
+# $@ is the command prefix: `sudo -n` (binding 127.0.0.1:443 needs root on the runners) or `env` (the runner's user).
 start_gate_feed() {
   local n=0
   (cd "$REPO" && exec "$@" "$BUN" "$FEED_SCRIPT" --setup "$NEXT_DMG" --platform mac --version "$NEXT_VERSION" --cert-dir "$W/cert" --port 443 --hostname 127.0.0.1 >"$W/feed.log" 2>"$W/feed.err") &
@@ -108,14 +127,21 @@ collect() {
 }
 # Every step is bounded and named: run 44549296246 printed its evidence and then hung here until the job's 60 minutes (most
 # likely `security remove-trusted-cert`, which can wait on an authorization prompt nobody answers on a runner).
+# A GitHub-hosted runner is a fresh VM thrown away after the job: the app's stop (about 12 s) and the certificate's
+# removal (`remove-trusted-cert` sat out its whole 30 s bound) change nothing anyone sees again, so they are skipped there.
+# A self-hosted runner (RUNNER_ENVIRONMENT self-hosted) or MOMO_GATE_FULL_CLEANUP=1 keeps every cleanup step.
+throwaway_runner() { [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ] && [ "${MOMO_GATE_FULL_CLEANUP:-0}" != 1 ]; }
 finish() {
   trap - EXIT
   collect
-  echo "cleanup: stopping the app"; stop_app "$APP" >/dev/null 2>&1
+  if throwaway_runner; then echo "cleanup: a throwaway GitHub-hosted runner; the app keeps running"
+  else echo "cleanup: stopping the app"; stop_app "$APP" >/dev/null 2>&1; fi
   app_launch_env unsetenv MOMO_OMP
   echo "cleanup: stopping the feed"; stop_gate_feed
   if [ "$HOSTS_MAPPED" = 1 ]; then echo "cleanup: /etc/hosts"; limit 30 sudo -n sed -i '' "/$HOSTS_MARK\$/d" /etc/hosts; flush_dns; fi
-  if [ "$CERT_TRUSTED" = 1 ]; then
+  if [ "$CERT_TRUSTED" = 1 ] && throwaway_runner; then
+    echo "cleanup: the feed's certificate stays in the throwaway runner's System keychain (the /etc/hosts line that pointed api.github.com at it is gone)"
+  elif [ "$CERT_TRUSTED" = 1 ]; then
     echo "cleanup: the feed's certificate"
     limit 30 sudo -n security remove-trusted-cert -d "$CERT" >/dev/null 2>&1 || echo "cleanup: remove-trusted-cert did not finish (a throwaway runner keeps it)"
     limit 30 sudo -n security delete-certificate -Z "$(/usr/bin/openssl x509 -in "$CERT" -noout -fingerprint -sha1 | sed 's/.*=//; s/://g')" /Library/Keychains/System.keychain >/dev/null 2>&1
@@ -134,10 +160,16 @@ trap 'FAILED=1; FAILURES="${FAILURES:+$FAILURES; }interrupted"; exit 1' INT TERM
 step "the candidate, installed in /Applications as shipped"
 BUN=$(command -v bun) || fatal "bun is on the PATH (the feed and the fake omp run on it)"
 [ -f "$CANDIDATE_DMG" ] && [ -f "$NEXT_DMG" ] && [ -f "$FEED_SCRIPT" ] || fatal "CANDIDATE_DMG, NEXT_DMG and FEED_SCRIPT are files"
-copy_app "$NEXT_DMG" "$W/next.app" || fatal "the next build's DMG holds Momo.app"
-[ "$(bundle_version "$W/next.app")" = "$NEXT_VERSION" ] || fatal "the next build's DMG is $NEXT_VERSION (it is $(bundle_version "$W/next.app")): the feed would offer a version the staged bundle contradicts"
-evidence "next build: $NEXT_VERSION, $(stat -f %z "$NEXT_DMG") bytes, requirement $(codesign -d -r- "$W/next.app" 2>&1 | sed -n 's/^designated => //p')"
-rm -rf "$W/next.app"
+build_window_id
+if [ -n "${NEXT_VERIFIED_REQUIREMENT:-}" ]; then
+  # mac-update-candidate mounted this DMG once and checked its signature, requirement and version ($NEXT_VERSION).
+  evidence "next build: $NEXT_VERSION, $(stat -f %z "$NEXT_DMG") bytes, requirement $NEXT_VERIFIED_REQUIREMENT (verified by the caller's single mount)"
+else
+  copy_app "$NEXT_DMG" "$W/next.app" || fatal "the next build's DMG holds Momo.app"
+  [ "$(bundle_version "$W/next.app")" = "$NEXT_VERSION" ] || fatal "the next build's DMG is $NEXT_VERSION (it is $(bundle_version "$W/next.app")): the feed would offer a version the staged bundle contradicts"
+  evidence "next build: $NEXT_VERSION, $(stat -f %z "$NEXT_DMG") bytes, requirement $(codesign -d -r- "$W/next.app" 2>&1 | sed -n 's/^designated => //p')"
+  rm -rf "$W/next.app"
+fi
 stop_app "$APP" >/dev/null 2>&1; rm -rf "$APP" "$APP.previous" "$APP.updating"
 copy_app "$CANDIDATE_DMG" "$APP" || fatal "the candidate's DMG holds Momo.app and it copies into /Applications"
 CANDIDATE_VERSION=$(bundle_version "$APP")
@@ -170,12 +202,14 @@ check 0 "the fake omp is installed and answers --version ($("$FAKE_OMP" --versio
 app_launch_env setenv MOMO_OMP "$FAKE_OMP"
 
 step "the stand-in api.github.com: feed.ts on 127.0.0.1:443, /etc/hosts, a system-trusted certificate"
-if start_gate_feed env; then
-  evidence "the feed runs as $(id -un)"
+# The runner's user could not bind 443 (every run fell back to sudo after a failed try): root first when sudo needs no
+# password, the runner's user otherwise or when root's start fails.
+if sudo -n true 2>/dev/null && { FEED_AS_ROOT=1; start_gate_feed sudo -n; }; then
+  evidence "the feed runs as root (sudo -n)"
 else
-  evidence "the feed could not bind 127.0.0.1:443 as $(id -un): $(tail -n 3 "$W/feed.err" 2>/dev/null | cut -c1-200 | tr '\n' '|'); starting it with sudo"
-  FEED_AS_ROOT=1
-  start_gate_feed sudo -n || { evidence "feed output: $(tail -n 6 "$W/feed.err" "$W/feed.log" 2>&1 | cut -c1-200 | tr '\n' '|')"; fatal "the stand-in feed listens on 127.0.0.1:443"; }
+  [ "$FEED_AS_ROOT" = 0 ] || { evidence "the feed did not start as root: $(tail -n 3 "$W/feed.err" 2>/dev/null | cut -c1-200 | tr '\n' '|'); starting it as $(id -un)"; stop_gate_feed; FEED_AS_ROOT=0; }
+  start_gate_feed env || { evidence "feed output: $(tail -n 6 "$W/feed.err" "$W/feed.log" 2>&1 | cut -c1-200 | tr '\n' '|')"; fatal "the stand-in feed listens on 127.0.0.1:443"; }
+  evidence "the feed runs as $(id -un)"
 fi
 check 0 "the stand-in feed listens on 127.0.0.1:443 and offers v$NEXT_VERSION ($(head -1 "$W/feed.log" | cut -c1-160))"
 evidence "feed certificate: $(/usr/bin/openssl x509 -in "$CERT" -noout -subject -enddate 2>&1 | tr '\n' ' ') extensions: $(/usr/bin/openssl x509 -in "$CERT" -noout -text 2>/dev/null | grep -A1 -E 'Subject Alternative Name|Extended Key Usage' | grep -v -e '^--' | tr -s ' ' | tr '\n' ' ')"

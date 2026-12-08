@@ -82,6 +82,11 @@ function Save-Screen([string] $Name) {
 		Evidence "${Name}: $($bounds.Width)x$($bounds.Height)"
 	} catch { Say "note: no screenshot $Name ($($_.Exception.Message))" }
 }
+# Polls $Done every 250 ms for at most $Seconds and returns as soon as it holds (the fixed waits it replaces always slept).
+function Wait-Until([scriptblock] $Done, [int] $Seconds = 5) {
+	$until = (Get-Date).AddSeconds($Seconds)
+	while (-not (& $Done) -and (Get-Date) -lt $until) { Start-Sleep -Milliseconds 250 }
+}
 function Watch-ErrorWindows {
 	$windows = Get-ErrorWindows
 	if ($windows.Count -and -not $script:errorSeen) {
@@ -170,7 +175,6 @@ function Quote-WinArg([string] $Value) {
 $t0 = Get-Date
 $setup = $null
 $setupProc = $null
-$again = $null
 $setupExit = $null
 $feed = $null
 $load = @()
@@ -221,6 +225,16 @@ try {
 		$package = Join-Path $pending 'momo-windows-setup.exe'
 		Copy-Item -LiteralPath $NewSetup -Destination $package -Force
 		$updaterArgs = @('--updated', '--force-run', "--package-file=$package")
+		# The pinned banner plugin keeps each setup's %TEMP%\ns*.tmp, and the next setup removes exactly the folder recorded
+		# in userData (installer.nsh ompPinBanner). Rather than a second 300 MB install to see that, the record is seeded with
+		# what an earlier setup leaves (a %TEMP%\ns<random>.tmp holding only SpiderBanner.dll, in GetTempPath's spelling as
+		# NSIS's $TEMP): this one update must remove it and record its own folder in its place.
+		$bannerRecord = Join-Path $userData 'setup-banner-dir.txt'
+		$seededBanner = Join-Path ([System.IO.Path]::GetTempPath().TrimEnd('\')) ('ns{0}.tmp' -f [Guid]::NewGuid().ToString('N').Substring(0, 8))
+		New-Item -ItemType Directory -Force -Path $seededBanner | Out-Null
+		[System.IO.File]::WriteAllBytes((Join-Path $seededBanner 'SpiderBanner.dll'), [byte[]](0x4D, 0x5A))
+		[System.IO.File]::WriteAllText($bannerRecord, $seededBanner)
+		Evidence "banner folder an earlier setup left, seeded in setup-banner-dir.txt: '$seededBanner'"
 		Evidence "setup command: $package $($updaterArgs -join ' ')"
 		Add-Snapshot 'before'
 		$t0 = Get-Date
@@ -297,7 +311,9 @@ try {
 	}
 
 	# ---- whether a crash of the setup shows the person anything ---------------------------------------------------------------
-	Start-Sleep -Seconds 5
+	# A crashing process starts WerFault before it ends, so with no setup and no WerFault left nothing more can appear; a
+	# WerFault that is there gets up to 5 s to show its window.
+	Wait-Until { -not @(Get-Process -Name 'momo-windows-setup', 'WerFault', 'WerFaultSecure' -ErrorAction SilentlyContinue).Count }
 	Watch-ErrorWindows
 	$errorWindows = Get-ErrorWindows
 	Evidence "error windows on screen now: $(if ($errorWindows.Count) { $errorWindows -join '; ' } else { 'none' }); seen while the setup ran: $(if ($script:errorSeen) { $script:errorSeen } else { 'none' })"
@@ -334,8 +350,9 @@ try {
 		for ($i = 0; $i -lt 30 -and -not (Test-Log $updateLog '"event":"result"'); $i++) { Start-Sleep -Seconds 2 }
 	}
 	Add-Snapshot 'after'
-	Start-Sleep -Seconds 5
-	Add-Snapshot 'after +5 s'
+	# Up to 5 s for the installed app's Momo.exe and node.exe the checks below look for; at once when both run.
+	Wait-Until { $names = @(Get-Snapshot | Where-Object { $_.path -like "$installDir*" } | ForEach-Object { $_.name }); ($names -contains 'Momo.exe') -and ($names -contains 'node.exe') }
+	Add-Snapshot 'after settled'
 
 	Write-Facts 'after' | Out-Null
 	$entry = Get-Entry
@@ -362,20 +379,19 @@ try {
 	Check ($runningApp.Count -gt 0) 'Momo.exe of the install is running after the update'
 	if ($Mode -eq 'installer') {
 		Check ($setupExit -eq 0) 'the setup exited 0'
-		# The pinned banner plugin keeps this setup's %TEMP%\ns*.tmp; the next setup removes exactly the folder recorded in
-		# userData (installer.nsh ompPinBanner). A second run of the same setup, as the next update would, must take it away.
-		$record = Join-Path $userData 'setup-banner-dir.txt'
-		$first = if (Test-Path -LiteralPath $record) { (Get-Content -Raw -LiteralPath $record).Trim() } else { '' }
-		Evidence "banner folder recorded by the update: '$first' ($(@(Get-ChildItem -LiteralPath $first -Force -ErrorAction SilentlyContinue | ForEach-Object Name) -join ', '))"
+		# The banner contract in one update (see the seeding above): the folder an earlier setup left is gone, this setup
+		# recorded its own, and that one is what the next setup removes (under %TEMP%\ns, only SpiderBanner.dll, which no
+		# process holds once this setup ended).
+		$first = if (Test-Path -LiteralPath $bannerRecord) { (Get-Content -Raw -LiteralPath $bannerRecord).Trim() } else { '' }
+		$firstItems = @(if ($first) { Get-ChildItem -LiteralPath $first -Force -ErrorAction SilentlyContinue | ForEach-Object Name })
+		Evidence "banner folder recorded by the update: '$first' ($($firstItems -join ', '))"
+		Check (-not (Test-Path -LiteralPath $seededBanner)) "the update removed the banner folder recorded by the setup before it"
+		Check ($first -and $first -ne $seededBanner) 'the update recorded its own banner folder'
 		Check ($first -and (Test-Path -LiteralPath (Join-Path $first 'SpiderBanner.dll'))) 'the update recorded its banner folder, which holds SpiderBanner.dll'
-		$again = Start-Process -FilePath $package -ArgumentList $updaterArgs -PassThru
-		$null = $again.Handle
-		if (-not $again.WaitForExit(600000)) { Stop-Process -Id $again.Id -Force -ErrorAction SilentlyContinue }
-		$second = if (Test-Path -LiteralPath $record) { (Get-Content -Raw -LiteralPath $record).Trim() } else { '' }
-		Evidence "a second run of the setup exited $($again.ExitCode) and recorded '$second'"
-		Check ($again.ExitCode -eq 0) 'a second run of the setup exited 0'
-		Check ($second -and $second -ne $first) 'the second run recorded its own banner folder'
-		Check (-not (Test-Path -LiteralPath $first)) "the second run removed the first run's banner folder"
+		$tempNs = Join-Path ([System.IO.Path]::GetTempPath().TrimEnd('\')) 'ns'
+		$bannerFree = $false
+		if ($first) { try { ([System.IO.File]::Open((Join-Path $first 'SpiderBanner.dll'), 'Open', 'ReadWrite', 'None')).Dispose(); $bannerFree = $true } catch { Evidence "SpiderBanner.dll is held: $($_.Exception.Message)" } }
+		Check ($first.StartsWith($tempNs, [System.StringComparison]::OrdinalIgnoreCase) -and $firstItems.Count -eq 1 -and $bannerFree) "the recorded folder is one the next setup removes: under %TEMP%\ns, only SpiderBanner.dll, and no process holds it"
 	}
 	else {
 		$rows = Get-UpdateRows
@@ -408,7 +424,7 @@ try {
 	$bodySucceeded = $true
 } finally {
 	$cleanupErrors = @()
-	foreach ($proc in @($load) + @($setup, $setupProc, $again, $feed)) {
+	foreach ($proc in @($load) + @($setup, $setupProc, $feed)) {
 		if ($proc) {
 			try {
 				if (-not $proc.HasExited) { Stop-Process -Id $proc.Id -Force -ErrorAction Stop }
