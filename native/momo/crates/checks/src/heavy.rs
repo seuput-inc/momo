@@ -589,6 +589,8 @@ impl Volumes {
 
 pub struct Pool {
     adaptive: bool,
+    /// The folder whose `admission-off` marker turns admission off: `dir`, or the machine pool's for `Pool::light`.
+    switch: PathBuf,
     pub dir: PathBuf,
     pub size: usize,
     pub volumes: Volumes,
@@ -776,11 +778,23 @@ impl Pool {
         Ok(pool)
     }
 
+    /// Light, short disk work (a `git worktree add`) kept apart from the heavy slots: its own queue and slots beside
+    /// the machine pool, so a build holding the one slot a memory warning leaves does not hold a checkout for
+    /// minutes. It still waits on critical memory, growing swap and the disk floor, and the machine pool's
+    /// `admission-off` switch still turns it off.
+    pub fn light(env: &dyn Fn(&str) -> Option<String>) -> io::Result<Self> {
+        let heavy = pool_dir(env);
+        let mut pool = Self::new(heavy.join("light"), cores())?;
+        pool.switch = heavy;
+        Ok(pool)
+    }
+
     pub fn new(dir: PathBuf, size: usize) -> io::Result<Pool> {
         fs::create_dir_all(dir.join("queue"))?;
         let cwd = std::env::current_dir().unwrap_or_else(|_| std::env::temp_dir());
         Ok(Pool {
             adaptive: false,
+            switch: dir.clone(),
             dir,
             size: size.max(1),
             volumes: Volumes::of_work(&cwd, &[], &|k| std::env::var(k).ok()),
@@ -788,7 +802,7 @@ impl Pool {
     }
 
     pub fn admission_limited(&self) -> io::Result<bool> {
-        match fs::symlink_metadata(self.dir.join("admission-off")) {
+        match fs::symlink_metadata(self.switch.join("admission-off")) {
             Ok(m) if m.is_file() => Ok(false),
             Ok(_) => Err(io::Error::other("admission-off is not a regular file")),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(true),
@@ -801,7 +815,7 @@ impl Pool {
         if limited == self.admission_limited()? {
             return Ok(());
         }
-        let marker = self.dir.join("admission-off");
+        let marker = self.switch.join("admission-off");
         if limited {
             fs::remove_file(marker)
         } else {
@@ -1930,6 +1944,66 @@ mod tests {
         drop((first, second));
         critical.store(true, Ordering::Relaxed);
         assert_eq!(pool.status().size, 0);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn light_work_is_not_held_behind_a_build_on_a_memory_warning() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let (dir, mut heavy) = temp_pool(4);
+        heavy.adaptive = true;
+        let critical = Arc::new(AtomicBool::new(false));
+        let flag = critical.clone();
+        let warn: PressureProbe = Arc::new(move |_| {
+            Ok(Pressure {
+                jobs: 4,
+                available_bytes: 20 * GIB,
+                total_bytes: 32 * GIB,
+                cpu: Cpu::default(),
+                warning: true,
+                critical: flag.load(Ordering::Relaxed),
+                swap: 0,
+            })
+        });
+        heavy.volumes.pressure = warn.clone();
+        let build = heavy
+            .acquire(1, owner("rustc"), |_| panic!("the build fits on warn"))
+            .unwrap();
+        let blocked = heavy.acquire_unless(1, owner("other build"), false, |_| {}, &|| true);
+        assert!(blocked.is_err(), "a warning leaves the heavy pool one slot");
+
+        let root = dir.display().to_string();
+        let env = move |key: &str| (key == DIR_ENV).then(|| root.clone());
+        let mut light = Pool::light(&env).unwrap();
+        assert_eq!(light.dir, dir.join("light"));
+        light.volumes = synthetic_pool(&light.dir, 1).volumes;
+        light.volumes.pressure = warn;
+        let started = Instant::now();
+        let checkout = light
+            .acquire(1, owner("git.worktreeAdmit"), |w| {
+                panic!("a checkout waited behind the build: {:?}", w.pressure)
+            })
+            .unwrap();
+        assert!(started.elapsed() < Duration::from_secs(5));
+        drop(checkout);
+
+        // Critical memory still holds a checkout.
+        critical.store(true, Ordering::Relaxed);
+        let reason = std::cell::Cell::new(None);
+        let held = light.acquire_unless(
+            1,
+            owner("git.worktreeAdmit"),
+            false,
+            |w| reason.set(w.pressure),
+            &|| reason.get().is_some(),
+        );
+        assert!(held.is_err());
+        assert_eq!(reason.get(), Some(WaitReason::CriticalMemory));
+
+        // The machine pool's switch turns light admission off too.
+        heavy.set_admission_limited(false).unwrap();
+        assert!(!light.admission_limited().unwrap());
+        drop(build);
         fs::remove_dir_all(dir).unwrap();
     }
 
