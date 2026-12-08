@@ -2,8 +2,9 @@
 //! docs/rust-node-removal.md §3): the `owner.rs` link (`crates/core/src/owner.rs`, the same file `momo-core --own`
 //! runs), the one owner that spawns the cores and holds their stdio, and the end of every core. A core's `core.*` events
 //! are logged, its end reaches `core_ipc`, and its page pushes go into the windows' outboxes (`core_pages`). Whoever
-//! asks for the cores (today main over `node_host::core_owner`) hears their events through `forward_events`; the rest of
-//! the shell only ends them (`end_all`). Deleting `node_host` leaves this module whole.
+//! asks for the cores (today main over `node_host::core_owner`) hears their events through `forward_events` and sends its
+//! requests through `handle`, whose `core.start` is `start`, a Rust call that needs no Node; the rest of the shell only
+//! ends them (`end_all`). Deleting `node_host` leaves this module whole.
 
 use crate::{core_ipc, core_pages, log};
 use serde_json::Value;
@@ -56,6 +57,41 @@ pub(crate) fn owner() -> &'static Arc<owner::Owner> {
         )
     });
     &OWNER
+}
+
+/// Runs one owner request (`core.*`, PROTOCOL.md › 12a); `reply` gets its answer. `core.start` goes through `start`.
+/// False when the owner does not know `method` (`reply` is then dropped unanswered).
+pub(crate) fn handle(method: &str, params: &Value, reply: owner::Reply) -> bool {
+    if method == "core.start" {
+        return start(params, reply);
+    }
+    owner().handle(method, params, reply)
+}
+
+/// Starts a core (`core.start`'s `params`: its `generation`, program, args and `env`) from Rust, with or without Node.
+/// `core_ipc` hears the generation as starting before the owner spawns it; once `reply` has the owner's answer, a
+/// started core with a `MOMO_CLIENTS` endpoint and `MOMO_CLIENTS_TOKEN` is `core_ipc::started`, anything else
+/// `core_ipc::ended`. False when the owner does not take `core.start` (`reply` is then dropped unanswered).
+pub(crate) fn start(params: &Value, reply: owner::Reply) -> bool {
+    let generation = params["generation"].as_u64();
+    let address = params["env"]["MOMO_CLIENTS"].as_str().map(str::to_owned);
+    let token = params["env"]["MOMO_CLIENTS_TOKEN"]
+        .as_str()
+        .map(str::to_owned);
+    if let Some(generation) = generation {
+        core_ipc::starting(generation);
+    }
+    let reply: owner::Reply = Box::new(move |result| {
+        let ok = result.is_ok();
+        reply(result);
+        if let Some(generation) = generation {
+            match (ok, address, token) {
+                (true, Some(address), Some(token)) => core_ipc::started(generation, address, token),
+                _ => core_ipc::ended(generation),
+            }
+        }
+    });
+    owner().handle("core.start", params, reply)
 }
 
 /// Ends every core and waits until they and what they run are gone (the quit's last step, or a forced end).

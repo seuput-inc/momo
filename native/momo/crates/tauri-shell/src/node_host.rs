@@ -2,8 +2,9 @@
 //! docs/rust-node-removal.md §3): its launch inputs, the host socket and its token, main's core-owner socket
 //! (`core_owner`, `facts.coreOwner`), Node's request and event handlers (`wire`), the spawn, the watch, the stop, the
 //! loss and the signal's `app.quitAsked`. The cores themselves are `crate::cores`, apart from Node. The rest of the
-//! shell reaches Node only through this module and `host` events it sends, so the last H-final unit deletes this
-//! module and its calls rather than lines spread through startup and exit.
+//! shell reaches Node only through this module: every event the native services send Node (`wc.event`, `win.state`,
+//! `ipc.send`, …) leaves through `emit`/`emit_bin`, the one exit to `host::event`, so the last H-final unit deletes
+//! this module and its calls rather than lines spread through startup, the services and exit.
 //!
 //! The order is the one the shell had: the entry is checked before Tauri builds (a missing main bundle is a startup
 //! error, not a window), the host and core-owner sockets are bound before `setup` (so their names never change after
@@ -109,6 +110,16 @@ impl Launch {
     }
 }
 
+/// Sends Node an event (no answer): the shell's one exit to `host::event`. Dropped before Node connected.
+pub(crate) fn emit(name: &str, data: Value) {
+    host::event(name, data);
+}
+
+/// `emit` with a binary payload after the JSON (`host::event_bin`, e.g. `net.chunk`).
+pub(crate) fn emit_bin(name: &str, data: Value, bin: &[u8]) {
+    host::event_bin(name, data, bin);
+}
+
 /// Ends Node: waits `grace` for an accepted exit (stdin kept open while the exit receipt is pending), else closes its
 /// stdin and kills it at the deadline.
 pub(crate) fn stop(grace: Duration) {
@@ -119,7 +130,7 @@ pub(crate) fn stop(grace: Duration) {
 /// the asker before the quit chain runs.
 #[cfg(unix)]
 pub(crate) fn signal_quit_asked(signal: &'static str) {
-    host::event(
+    emit(
         "app.quitAsked",
         json!({"asker": "signal", "ask": {"detail": signal}, "approved": true}),
     );
