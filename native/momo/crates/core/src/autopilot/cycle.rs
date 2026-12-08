@@ -2084,7 +2084,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_checkout_is_present_and_a_missing_or_non_repository_folder_is_gone() {
-        use crate::git::run::tests::git;
+        use crate::git::run::test_support::git;
         let dir = crate::fs::disk::make_temp_dir("momo-probe-test-").unwrap();
         let root = dir.to_string_lossy().into_owned();
         assert_eq!(
@@ -2115,7 +2115,7 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn a_folder_that_cannot_be_looked_at_is_unknown_never_gone() {
-        use crate::git::run::tests::git;
+        use crate::git::run::test_support::git;
         use std::os::unix::fs::PermissionsExt;
         let dir = crate::fs::disk::make_temp_dir("momo-probe-locked-").unwrap();
         let locked = dir.join("locked");
