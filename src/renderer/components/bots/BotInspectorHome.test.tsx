@@ -564,7 +564,7 @@ describe("the bot Home's operations", () => {
 		expect(doc.querySelectorAll("[data-bot-worker]")).toHaveLength(0);
 	});
 
-	it("folds Items and Identity to one line each in the phone's sheet, a tap opening its rows", async () => {
+	it("folds Items to one line in the phone's sheet, a tap opening its rows, and keeps Identity one line", async () => {
 		await act(async () =>
 			root.render(
 				<I18nProvider>
@@ -578,12 +578,40 @@ describe("the bot Home's operations", () => {
 		expect(doc.querySelector("[data-inspector-needs]")).not.toBeNull();
 		expect(fold("items")?.getAttribute("data-sheet-fold")).toBe("closed");
 		expect(doc.querySelector("[data-inspector-items]")).toBeNull();
-		expect(doc.querySelector("[data-bot-identity]")).toBeNull();
 		await click('[data-panel-section="items"] button[aria-expanded]');
 		expect(fold("items")?.getAttribute("data-sheet-fold")).toBe("open");
 		expect(doc.querySelector("[data-inspector-items]")).not.toBeNull();
-		await click('[data-panel-section="identity"] button[aria-expanded]');
-		expect(doc.querySelector('[data-bot-identity="soul"]')).not.toBeNull();
+		// Identity has nothing to fold: SOUL.md and MEMORY sit on its one line.
+		expect(fold("identity")?.querySelector("button[aria-expanded]")).toBeNull();
+		expect(doc.querySelector('[data-bot-identity="soul"] button')).not.toBeNull();
+	});
+
+	it("leaves Routines out while the bot has none, and draws Identity as one line of SOUL.md and MEMORY (#164)", async () => {
+		vi.mocked(window.omp.schedules.command).mockResolvedValue({
+			paused: false,
+			runs: [],
+			nextRuns: {},
+			schedules: [],
+		});
+		await act(async () =>
+			root.render(
+				<I18nProvider>
+					<BotInspectorHome bot={bot} />
+				</I18nProvider>,
+			),
+		);
+		const doc = globalThis.document;
+		expect(doc.querySelector('[data-panel-section="routines"]')).toBeNull();
+		const identity = doc.querySelector('[data-panel-section="identity"]');
+		// One line: the section's name and the two files, nothing under it.
+		expect(identity?.children.length).toBe(1);
+		expect([...(identity?.querySelectorAll("[data-bot-identity] button") ?? [])].map(b => b.textContent)).toEqual([
+			"SOUL.md",
+			"MEMORY",
+		]);
+		await click('[data-bot-identity="memory"] button');
+		expect(useBotPage.getState()).toMatchObject({ tab: "settings", filePage: "memory" });
+		useBotPage.setState({ filePage: null });
 	});
 
 	it("draws the sheet's own parts in place: the head over the sections, the chat's work over the folded lines (#121)", async () => {
