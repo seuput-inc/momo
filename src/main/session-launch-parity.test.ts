@@ -312,6 +312,17 @@ async function crash(omp: FakeOmp | undefined): Promise<void> {
 
 type Open = { session: string } | "new" | "default";
 
+/** Dynamic per-spawn resource budget env keys computed from live RAM/pressure (`agentctl/resources.rs`). */
+const DYNAMIC_JOB_LIMIT_KEYS = [
+	"CARGO_BUILD_JOBS",
+	"CMAKE_BUILD_PARALLEL_LEVEL",
+	"RUST_TEST_THREADS",
+	"CARGO_PROFILE_DEV_CODEGEN_UNITS",
+	"CARGO_PROFILE_TEST_CODEGEN_UNITS",
+	"RAYON_NUM_THREADS",
+	"NEXTEST_TEST_THREADS",
+] as const;
+
 /** How a launch opens its session, and the rest of it with what may differ per process taken out. */
 function launchOf(omp: FakeOmp): {
 	open: Open;
@@ -329,6 +340,17 @@ function launchOf(omp: FakeOmp): {
 		open = "new";
 	}
 	const { MOMO_BRIDGE: _bridge, MOMO_PROMPT_ORIGIN: origin, ...env } = omp.env;
+	// `agentctl/resources.rs` samples live available RAM and pressure at each spawn, so consecutive launches can get
+	// slightly different `--max-old-space-size=<mb>` or worker job counts. Normalize only the live numbers while still
+	// asserting every launch path receives the same keys and flags.
+	if (typeof env.NODE_OPTIONS === "string") {
+		env.NODE_OPTIONS = env.NODE_OPTIONS.replace(/--max-old-space-size=\d+/g, "--max-old-space-size=<mb>");
+	}
+	for (const key of DYNAMIC_JOB_LIMIT_KEYS) {
+		if (typeof env[key] === "string" && /^\d+$/.test(env[key])) {
+			env[key] = "<jobs>";
+		}
+	}
 	return { open, args, env, ...(origin ? { origin } : {}) };
 }
 
