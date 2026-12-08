@@ -256,6 +256,27 @@ function upsertCommittedMessages(
 	return next;
 }
 
+/**
+ * Rows the host committed outside any run and delivered live (worker mail a non-stock lane shows as it arrives): no
+ * `agent_end` names them, so the run that ends commits them where they came, before it or (arrived while it ran) after
+ * it, instead of dropping them with its delivered live rows. Dropped, they left consecutive mail wakes with no row
+ * between them until a reload (the owner's bot chat, 9 Dec 2026).
+ */
+function shownBetweenRuns(
+	live: readonly AgentMessage[],
+	committed: readonly AgentMessage[],
+): { before: AgentMessage[]; after: AgentMessage[] } {
+	const ids = new Set(committed.flatMap(message => (message.entryId ? [message.entryId] : [])));
+	const shown = live.filter(message => message.role === "custom" && message.entryId && !ids.has(message.entryId));
+	if (shown.length === 0) return { before: [], after: [] };
+	const starts = committed.flatMap(message => (typeof message.timestamp === "number" ? [message.timestamp] : []));
+	const runStart = starts.length > 0 ? Math.min(...starts) : Number.POSITIVE_INFINITY;
+	return {
+		before: shown.filter(message => typeof message.timestamp !== "number" || message.timestamp <= runStart),
+		after: shown.filter(message => typeof message.timestamp === "number" && message.timestamp > runStart),
+	};
+}
+
 /** Preserve only committed rows appended after a transcript request began. */
 export function mergeFetchedTranscript(
 	fetched: AgentMessage[],
@@ -438,8 +459,11 @@ export const createMessagesStore = () =>
 					case "agent_end":
 						if (event.messages) {
 							const committed = withViewerOrigins(event.messages, liveMessages);
+							const shown = shownBetweenRuns(liveMessages, committed);
+							messages = upsertCommittedMessages(messages, shown.before, inserted);
 							const before = messages.length;
 							messages = upsertCommittedMessages(messages, committed, inserted);
+							messages = upsertCommittedMessages(messages, shown.after, inserted);
 							// The run's prompt goes above its reply even when the host never delivered it.
 							const prompt =
 								runPrompt !== null &&
