@@ -11,7 +11,7 @@
 //! `remote.client.*`, `remote.connectFirst`. Pushes on a link: `remote.send`, `remote.deflate`, `remote.listen`,
 //! `remote.tap`, `remote.check`, `remote.close`, `remote.destroy`. Events: `remote.message`, `remote.checked`,
 //! `remote.closed`, `remote.traffic`, `remote.ask` (`policy`, `admit`, `open`, `tailnet`, `locate`), `remote.log`. The event
-//! encoding's methods are `events`'.
+//! encoding's methods are `events`'; a host link's tab events and read answers are `host_tabs`'.
 
 pub mod address;
 pub mod codec;
@@ -22,6 +22,7 @@ pub mod events;
 mod handoff;
 mod handshake;
 mod host;
+mod host_tabs;
 pub mod identity;
 mod kept_calls;
 mod link;
@@ -170,6 +171,40 @@ pub fn register(registry: &mut Registry) {
         );
     });
     registry.add_push("remote.close", |push| on_link(&push, Command::Close));
+    host_tabs::register(registry);
+    registry.add_push("remote.host.tabEvent", |mut push| {
+        let Some(TabEventParams { tab, rtab, name }) = params(&push) else {
+            return;
+        };
+        let arg = push.bin.take();
+        on_link(
+            &push,
+            Command::HostTab(host_tabs::TabCommand::Event {
+                tab,
+                rtab,
+                name,
+                arg,
+            }),
+        );
+    });
+    registry.add_push("remote.host.tabFlush", |push| {
+        if let Some(TabParams { tab }) = params(&push) {
+            on_link(
+                &push,
+                Command::HostTab(host_tabs::TabCommand::Flush { tab }),
+            );
+        }
+    });
+    registry.add_push("remote.host.dropTab", |push| {
+        if let Some(TabParams { tab }) = params(&push) {
+            on_link(&push, Command::HostTab(host_tabs::TabCommand::Drop { tab }));
+        }
+    });
+    registry.add_push("remote.host.forgetTab", |push| {
+        if let Some(TabParams { tab }) = params(&push) {
+            host_tabs::forget_reads(tab);
+        }
+    });
     registry.add_push("remote.destroy", |push| {
         let reason = params::<Map<String, Value>>(&push)
             .and_then(|p| p.get("reason").and_then(Value::as_str).map(Reason::parse))
@@ -190,6 +225,18 @@ pub fn register(registry: &mut Registry) {
             Reply::json(&Value::Null)
         })
     });
+}
+
+#[derive(Deserialize)]
+struct TabEventParams {
+    tab: u64,
+    rtab: String,
+    name: String,
+}
+
+#[derive(Deserialize)]
+struct TabParams {
+    tab: u64,
 }
 
 #[derive(Deserialize)]

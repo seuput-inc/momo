@@ -386,6 +386,10 @@ impl HostSide for Asks {
         let hello = host_hello::parse(hello)?;
         // Registered before main hears of the link, so what it sends as it takes the connection waits for the link.
         let (handle, queue) = super::link::channel();
+        // What the device reads, before any tab event main sends it.
+        if let Ok(slim) = serde_json::to_value(&hello.slim) {
+            handle.command(Command::HostTab(super::host_tabs::TabCommand::Slim(slim)));
+        }
         super::state().links.insert(self.link, handle);
         *self.queue.lock().unwrap_or_else(|p| p.into_inner()) = Some(queue);
         let answer = super::ask(

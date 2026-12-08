@@ -58,9 +58,9 @@ function watch(): void {
 	process.on(CORE_EXITED, () => {
 		for (const link of [...links.values()]) link.finish("closed");
 	});
-	process.on("remote.wire", data => {
+	process.on("remote.wire", (data, bin) => {
 		const { link, tx, bytes, t } = data as LinkEvent & { tx: boolean; bytes: number; t?: string };
-		links.get(link)?.wire(tx, bytes, t);
+		links.get(link)?.wire(tx, bytes, t, bin);
 	});
 }
 
@@ -165,9 +165,18 @@ export class Link {
 		this.#listener(message as WireMessage);
 	}
 
-	/** The core's count of one frame while counted: a message this side sent, or a ping or pong of the link's own. */
-	wire(tx: boolean, bytes: number, t?: string): void {
-		const message = t !== undefined ? { t } : tx ? this.#sentQueue.shift() : undefined;
+	/**
+	 * The core's count of one frame while counted: a message this side sent, a ping or pong of the link's own, or one
+	 * the core sent itself (`sent`: a host's tab event, `remote/host_tabs.rs`).
+	 */
+	wire(tx: boolean, bytes: number, t?: string, sent?: Uint8Array | null): void {
+		const message = sent
+			? (JSON.parse(Buffer.from(sent.buffer, sent.byteOffset, sent.byteLength).toString("utf8")) as object)
+			: t !== undefined
+				? { t }
+				: tx
+					? this.#sentQueue.shift()
+					: undefined;
 		if (message) this.#traffic?.(tx ? "tx" : "rx", message, bytes);
 	}
 
