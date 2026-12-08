@@ -2171,7 +2171,7 @@ export class SidecarManager extends EventEmitter {
 					resolution => (resolution.ok ? resolution.runtime : null),
 					() => null,
 				),
-			stock: (method, params) => stockHelperRequest(method, params),
+			stock: (method, params, options) => stockHelperRequest(method, params, options),
 			core: async (method, params) => (await core().call(method, params)).result as never,
 		};
 	}
