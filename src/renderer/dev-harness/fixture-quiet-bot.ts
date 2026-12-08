@@ -5,10 +5,12 @@ import type { ItemsV2Reply } from "../../shared/items-v2";
 
 export const quietScenario = typeof location !== "undefined" ? new URLSearchParams(location.search).get("quiet") : null;
 export const isBotItemsScenario = quietScenario === "bot-items" || quietScenario === "bot-items-remote";
+/** `?quiet=bot-ask`, and `?quiet=bot-asks`: the same chat with three questions waiting, long quick replies among them. */
+const isBotAskScenario = quietScenario === "bot-ask" || quietScenario === "bot-asks";
 
 export function quietBots(home: string, dockWorkers = false): Bot[] {
 	return quietScenario === "bot" ||
-		quietScenario === "bot-ask" ||
+		isBotAskScenario ||
 		isBotItemsScenario ||
 		quietScenario === "peer-request" ||
 		dockWorkers
@@ -305,10 +307,66 @@ export function quietBotHome(bot: Bot): ItemsV2Reply<{ protocol: 2; action: "bot
 /** `?quiet=bot-ask`: the bot asked the owner on item #3 from its home chat (the chip in the transcript, Needs you in the panel). */
 export function quietItems(bot: string, session: string): Item[] {
 	if (isBotItemsScenario) return sortedItems(bot, session);
-	if (quietScenario !== "bot-ask") return [];
+	if (!isBotAskScenario) return [];
 	const at = "2026-11-27T00:00:00Z";
 	const ko = new URLSearchParams(location.search).get("lang") === "ko";
 	const asked = ko ? "릴리스를 언제 배포할까요?" : "When should the release go out?";
+	const more: Item[] =
+		quietScenario === "bot-asks"
+			? [
+					{
+						bot,
+						id: "ask-5",
+						number: 5,
+						session,
+						title: ko ? "캐시 범위" : "Cache scope",
+						status: "needs_you",
+						question: {
+							id: 51,
+							text: ko
+								? "CI 캐시를 브랜치끼리 공유할까요?\n\n공유하면 빌드가 빨라지지만 오래된 산출물이 섞일 수 있어요."
+								: "Share the CI cache across branches?\n\nSharing speeds builds up but can mix in stale artifacts.",
+							options: ko
+								? [
+										"브랜치마다 캐시를 따로 두고, main에서만 매일 밤 새로 만들어 공유 캐시로 내려받게 하기",
+										"모든 브랜치가 하나의 캐시를 공유하되, lockfile 해시가 바뀌면 그 브랜치 캐시만 새로 만들기",
+										"캐시 끄기",
+									]
+								: [
+										"Keep one cache per branch, and rebuild a shared one from main every night for branches to pull",
+										"Share one cache across every branch, rebuilding a branch's own only when its lockfile hash changes",
+										"Turn the cache off",
+									],
+							recommended: 1,
+						},
+						links: [],
+						events: [{ id: 51, at, actor: "bot", kind: "asked", text: "cache" }],
+						createdAt: at,
+						updatedAt: at,
+						version: 2,
+					},
+					{
+						bot,
+						id: "ask-6",
+						number: 6,
+						session,
+						title: ko ? "변경 기록 문체" : "Changelog voice",
+						status: "needs_you",
+						question: {
+							id: 61,
+							text: ko ? "변경 기록을 어떤 문체로 쓸까요?" : "Which voice should the changelog use?",
+							options: ko
+								? ["사용자 관점 요약", "개발자용 상세 목록"]
+								: ["User-facing summary", "Developer detail list"],
+						},
+						links: [],
+						events: [{ id: 61, at, actor: "bot", kind: "asked", text: "voice" }],
+						createdAt: at,
+						updatedAt: at,
+						version: 2,
+					},
+				]
+			: [];
 	return [
 		{
 			bot,
@@ -342,6 +400,7 @@ export function quietItems(bot: string, session: string): Item[] {
 			updatedAt: at,
 			version: 1,
 		},
+		...more,
 	];
 }
 
@@ -393,7 +452,7 @@ function askMessages(base: number): Record<string, unknown>[] {
 }
 
 export function quietMessages(base: number): Record<string, unknown>[] {
-	if (quietScenario === "bot-ask") return askMessages(base);
+	if (isBotAskScenario) return askMessages(base);
 	const answer = (text: string) => ({
 		role: "assistant",
 		content: [{ type: "text", text }],

@@ -1500,16 +1500,6 @@ html[data-input="touch"] [data-sheet-kind="work-rail"] [data-icon-button]:not([d
 	min-block-size: 40px;
 }
 
-[data-sheet-kind="work-rail"] [data-inspector-quick-replies] > button {
-	border-radius: var(--sc-radius-md);
-	padding-inline: var(--sc-space-3-5, 14px);
-	font-size: var(--sc-font-md);
-}
-
-[data-sheet-kind="work-rail"] [data-inspector-quick-replies] > button[data-choice] {
-	flex: 1 1 0;
-}
-
 /* A section folded to one line parts from the next by a hairline that starts at its text, as a settings list does. */
 [data-sheet-kind="work-rail"] [data-sheet-fold] + [data-sheet-fold] {
 	border-top-color: var(--sc-line);
