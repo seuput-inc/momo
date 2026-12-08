@@ -2427,6 +2427,65 @@ describe("AccountsCoreBridge new-session & worker rotation (quota / drain / Anti
 		// Claude worker uses Claude/GPT pool (10% used on ag_1) -> stays on ag_1!
 		expect(agBridge.workerSelection({ role: "worker", slot: 0 })?.accountId).toBe("ag_1");
 	});
+	it("round-robins distinct role-pool models by slot in quota mode while quota-rotating each model's sibling accounts", () => {
+		const bridge = new AccountsCoreBridge(makeTempDir());
+		const opus = { modelId: "claude-opus-5-5" };
+		const gemini = { modelId: "gemini-4-neon" };
+		const cl1 = sampleAccount("cl_1", claudeBackend, opus);
+		const cl2 = sampleAccount("cl_2", claudeBackend, opus);
+		const ag1 = sampleAccount("ag_1", agyBackend, gemini);
+		const ag2 = sampleAccount("ag_2", agyBackend, gemini);
+		bridge.applySnapshotForTest(
+			{ accounts: [cl1, cl2, ag1, ag2], revision: 1 },
+			{
+				revision: 1,
+				config: {
+					...emptyOrchestrationConfig(),
+					rotationStrategy: "quota",
+					defaultCoordinator: { accountId: cl1.id, ...opus },
+					worker: { accountId: cl1.id, ...opus },
+					roleAlternates: { worker: [{ accountId: ag1.id, ...gemini }] },
+				},
+			},
+		);
+		const now = Date.now();
+		const mkEntry = (id: string, backend: typeof claudeBackend | typeof agyBackend, used: number) => ({
+			key: id,
+			accountId: id,
+			accountLabel: id,
+			backend,
+			provider: backend.provider,
+			state: { state: "ok" as const },
+			fetchedAtMs: now,
+			windows: [
+				{
+					id: "7d",
+					kind: "weekly" as const,
+					label: "",
+					used,
+					resetsAtMs: now + 5 * DAY,
+					durationMs: 7 * DAY,
+					status: "ok" as const,
+				},
+			],
+		});
+		// Gemini has more headroom than Opus on every account, which used to make quota mode pick Gemini forever.
+		bridge.applyUsageSnapshotForTest({
+			accountCount: 4,
+			generatedAtMs: now,
+			sort: { key: "usage", order: "desc" },
+			entries: [
+				mkEntry("cl_1", claudeBackend, 0.8),
+				mkEntry("cl_2", claudeBackend, 0.5),
+				mkEntry("ag_1", agyBackend, 0.3),
+				mkEntry("ag_2", agyBackend, 0.05),
+			],
+		});
+		const picks = [0, 1, 2, 3].map(slot => bridge.workerSelection({ role: "worker", slot }));
+		expect(picks.map(pick => pick?.modelId)).toEqual([opus.modelId, gemini.modelId, opus.modelId, gemini.modelId]);
+		// Within each model, quota rotation moves to the sibling account with the most headroom.
+		expect(picks.map(pick => pick?.accountId)).toEqual(["cl_2", "ag_2", "cl_2", "ag_2"]);
+	});
 });
 
 describe("AccountsCoreBridge worker pool distribution (headroom, running load, task nature)", () => {
@@ -2505,17 +2564,25 @@ describe("AccountsCoreBridge worker pool distribution (headroom, running load, t
 		// The core's pre-flight and the launch of one open ask with the same route: the same model both times.
 		expect(bridge.workerSelection({ role: "worker", slot: 1 })?.accountId).toBe(picks[1]);
 
-		// Antigravity has a little more room but already runs two workers: the next one goes to Claude.
-		const busy = setup([claude, agy], pool, [
-			[claude, [{ kind: "weekly", used: 0.2, resetsInMs: 6 * DAY }]],
+		// Both roomy, Claude's turn at slot 0, but Claude already runs two workers: the next one goes to Antigravity.
+		const busy = setup([claude, agy], pool, roomy).bridge;
+		busy.setActiveWorkerSource(() => [{ accountId: claude.id }, { accountId: claude.id }]);
+		expect(busy.workerSelection({ role: "worker", slot: 0 })?.accountId).toBe(agy.id);
+		// Once Claude's finish (and the pick above is running), Claude is first again.
+		busy.setActiveWorkerSource(() => [{ accountId: agy.id }]);
+		expect(busy.workerSelection({ role: "worker", slot: 1 })?.accountId).toBe(claude.id);
+		// Roomier than "roomy" earns nothing more: 90% left does not outrank 60% left with the turn on the latter.
+		const capped = setup([claude, agy], pool, [
+			[claude, [{ kind: "weekly", used: 0.4, resetsInMs: 6 * DAY }]],
 			[agy, [{ kind: "five_hour", used: 0.1, resetsInMs: HOUR }]],
 		]).bridge;
-		expect(busy.workerSelection({ role: "worker", slot: 0 })?.accountId).toBe(agy.id);
-		busy.setActiveWorkerSource(() => [{ accountId: agy.id }, { accountId: agy.id }]);
-		expect(busy.workerSelection({ role: "worker", slot: 1 })?.accountId).toBe(claude.id);
-		// Once those finish, the roomier provider is first again (the earlier pick started and is counted as running).
-		busy.setActiveWorkerSource(() => [{ accountId: agy.id }]);
-		expect(busy.workerSelection({ role: "worker", slot: 2 })?.accountId).toBe(agy.id);
+		expect(capped.workerSelection({ role: "worker", slot: 0 })?.accountId).toBe(claude.id);
+		// Under "roomy" the difference counts: Claude at 20% left yields to Antigravity even on its turn.
+		const short = setup([claude, agy], pool, [
+			[claude, [{ kind: "weekly", used: 0.8, resetsInMs: 6 * DAY }]],
+			[agy, [{ kind: "five_hour", used: 0.1, resetsInMs: HOUR }]],
+		]).bridge;
+		expect(short.workerSelection({ role: "worker", slot: 0 })?.accountId).toBe(agy.id);
 	});
 
 	it("(b) moves to the other roomy model when one runs low or is exhausted", () => {
@@ -2599,9 +2666,9 @@ describe("AccountsCoreBridge worker pool distribution (headroom, running load, t
 		const usage: Array<[RegisteredAccount, Window[]]> = [
 			[low, [{ kind: "weekly", used: 0.7, resetsInMs: 5 * DAY }]],
 			[high, [{ kind: "weekly", used: 0.1, resetsInMs: 5 * DAY }]],
-			[agy, [{ kind: "five_hour", used: 0.5, resetsInMs: 3 * HOUR }]],
+			[agy, [{ kind: "five_hour", used: 0.7, resetsInMs: 3 * HOUR }]],
 		];
-		// Claude's best account has 90% left, so Claude is chosen; quota rotation hands it the roomier sibling.
+		// Claude's best account has 90% left (Antigravity 30%), so Claude is chosen; quota rotation hands it the roomier sibling.
 		const quota = setup([low, high, agy], siblingPool, usage, "quota").bridge;
 		expect(quota.workerSelection({ role: "worker", slot: 0 })).toMatchObject({
 			accountId: high.id,

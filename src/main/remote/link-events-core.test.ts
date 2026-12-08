@@ -4,8 +4,8 @@
  * `link-slim.test.ts` (captured as `message-update-slim`; `subagent-frames` holds the deleted batcher's rows), `frame-bookkeeping.test.ts`, the installed omp's run of
  * `link-events-stock.test.ts` and the traffic rig's streams of `link-traffic-report.test.ts`, captured by
  * `link-events-capture.ts`) is made again on the core, which must answer the very JSON text the TypeScript gave and
- * send the very tab events. `MOMO_LINK_EVENTS_COST=1` also prints what the TypeScript sender costs per event on the
- * rig's streamed replies (450, 900 and 1 800 tokens), beside the Rust test `remote::events::tests::cost`.
+ * send the very tab events. The host's sender and read chains are the core's alone since R-H (`remote/host_tabs.rs`):
+ * their rows are replayed on the core only.
  */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -17,11 +17,7 @@ import { withoutFrameBookkeeping } from "../frame-bookkeeping";
 import {
 	createLinkEventDecoder,
 	createLinkEventEncoder,
-	createLinkEventSender,
 	createMessageUpdateSlimmer,
-	createReadDecoder,
-	createReadEncoder,
-	encodedReadKey,
 	slimMessageUpdate,
 	slimSubagentFrame,
 	type WireSubagentFrame,
@@ -36,6 +32,9 @@ const FILES = [
 	"link-events-stock",
 	"link-traffic-report",
 ];
+
+/** Rows whose TypeScript is gone: the second suite still replays them on the core. */
+const CORE_ONLY: ReadonlySet<string> = new Set(["sender", "readEncoder", "readDecoder"]);
 
 const rowsOf = (name: string): Row[] =>
 	(JSON.parse(gunzipSync(readFileSync(join(CAPTURED_DIR, `${name}.json.gz`))).toString("utf8")) as { rows: Row[] })
@@ -53,27 +52,10 @@ function typeScript(row: Row): Answer[] {
 	const text = (value: unknown): string | null => JSON.stringify(value) ?? null;
 	const answers: Answer[] = [];
 	const options = (row.options ?? {}) as Record<string, boolean>;
-	let sends: Answer["sends"] = [];
-	let oks: boolean[] = [];
 	const encoder = row.kind === "encoder" ? createLinkEventEncoder(options) : null;
 	const decoder = row.kind === "decoder" ? createLinkEventDecoder() : null;
 	const slimmer = row.kind === "slimmer" ? createMessageUpdateSlimmer() : null;
-	const readEncoder = row.kind === "readEncoder" ? createReadEncoder(options.shifts, options.fields) : null;
-	const readDecoder = row.kind === "readDecoder" ? createReadDecoder() : null;
-	const sender =
-		row.kind === "sender"
-			? createLinkEventSender({
-					slim: options,
-					send: (name, arg) => {
-						sends.push({ name, arg: JSON.stringify(arg) });
-						return oks.shift() ?? true;
-					},
-				})
-			: null;
-	let epoch: string | undefined;
 	for (const op of row.ops) {
-		sends = [];
-		oks = (op.sends ?? []).map(send => send.ok);
 		const input = op.in;
 		let out: string | null = null;
 		if (encoder)
@@ -85,24 +67,11 @@ function typeScript(row: Row): Answer[] {
 				op.op === "events" ? decoder.events(input as Event[]) : decoder.subagentFrame(input as WireSubagentFrame),
 			);
 		else if (slimmer) out = text(slimmer(input as Event[]));
-		else if (readDecoder) out = text(readDecoder(input));
-		else if (readEncoder) {
-			// Each encoder numbers its answers under its own random epoch; the capture's stands for it.
-			const answer = text(readEncoder(input, op.fresh === true)) ?? "";
-			epoch ??= /"~read":"([^"]+)\.\d+"/.exec(answer)?.[1];
-			out = epoch && row.epoch ? answer.replaceAll(`"${epoch}.`, `"${row.epoch}.`) : answer;
-		} else if (sender) {
-			if (op.op === "events") sender.events(input as Event[]);
-			else if (op.op === "subagentFrame") sender.subagentFrame(input as SubagentFrame);
-			// The batch timer runs the flush it armed.
-			else if (op.op === "flush" || op.op === "timer") sender.flush();
-			else sender.dispose();
-		} else if (op.op === "slimMessageUpdate")
+		else if (op.op === "slimMessageUpdate")
 			out = text(slimMessageUpdate(input as Extract<Event, { type: "message_update" }>));
 		else if (op.op === "slimSubagentFrame") out = text(slimSubagentFrame(input as SubagentFrame));
 		else if (op.op === "withoutFrameBookkeeping") out = text(withoutFrameBookkeeping(input as object));
-		else if (op.op === "encodedReadKey") out = text(encodedReadKey(input as { type: string }));
-		answers.push({ out, sends });
+		answers.push({ out, sends: [] });
 	}
 	return answers;
 }
@@ -111,8 +80,11 @@ describe("the captured rows", () => {
 	it.each(FILES)("are what %s's TypeScript gives today, so the core is held to the encoding in use", name => {
 		const differences: string[] = [];
 		for (const row of rowsOf(name)) {
+			// The host's sender and read chains have only the core's copy since R-H (`remote/host_tabs.rs`).
+			if (CORE_ONLY.has(row.kind)) continue;
 			for (const [index, answer] of typeScript(row).entries()) {
 				const op = row.ops[index];
+				if (op?.op === "encodedReadKey") continue;
 				const sends = (op?.sends ?? []).map(({ name: event, arg }) => ({ name: event, arg }));
 				if (answer.out !== (op?.out ?? null) || JSON.stringify(answer.sends) !== JSON.stringify(sends))
 					differences.push(`${row.test} [${row.kind}] op ${index} ${op?.op}`);
@@ -155,39 +127,4 @@ describe("the core's link event encoding", () => {
 		},
 		300_000,
 	);
-});
-
-describe.skipIf(process.env.MOMO_LINK_EVENTS_COST !== "1")("what the TypeScript sender costs", () => {
-	it("per event of the rig's streamed replies", () => {
-		const rows = rowsOf("link-traffic-report");
-		for (const tokens of ["150 thinking + 300", "300 thinking + 600", "600 thinking + 1200"]) {
-			const row = rows.find(entry => entry.kind === "sender" && entry.test.includes(tokens));
-			if (!row) continue;
-			const events = row.ops.reduce(
-				(sum, op) =>
-					sum + (op.op === "events" && Array.isArray(op.in) ? op.in.length : op.op === "subagentFrame" ? 1 : 0),
-				0,
-			);
-			const rounds = Number(process.env.MOMO_EVENTS_COST_ROUNDS) || 20;
-			const run = (send: (name: string, arg: unknown) => boolean): number => {
-				const started = performance.now();
-				for (let round = 0; round < rounds; round++) {
-					const sender = createLinkEventSender({ slim: row.options as object, send });
-					for (const op of row.ops) {
-						if (op.op === "events") sender.events(op.in as AgentSessionEvent[]);
-						else if (op.op === "subagentFrame") sender.subagentFrame(op.in as SubagentFrame);
-						else if (op.op === "flush" || op.op === "timer") sender.flush();
-						else sender.dispose();
-					}
-					sender.dispose();
-				}
-				return ((performance.now() - started) * 1000) / (rounds * events);
-			};
-			const encoding = run(() => true);
-			const withText = run((_name, arg) => JSON.stringify(arg).length > 0);
-			console.log(
-				`${tokens} text tokens: ${events} events, ${encoding.toFixed(2)} µs an event encoding, ${withText.toFixed(2)} µs with JSON text`,
-			);
-		}
-	});
 });

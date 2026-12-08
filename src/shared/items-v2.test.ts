@@ -151,4 +151,48 @@ describe("previous host item projection", () => {
 		const reply = projectLegacyItemsV2(detail, old([item(1)]));
 		expect(() => parseItemsV2Reply({ ...detail, id: 2 }, reply)).toThrow();
 	});
+	it("parses botHome backgroundTasks and defaults legacy projections to an empty array", () => {
+		const request = { protocol: 2, action: "botHome", bot: bot.id } as const;
+		const parsed = parseItemsV2Reply(request, {
+			protocol: 2,
+			bot: bot.id,
+			workers: [],
+			live: [],
+			routines: [],
+			backgroundTasks: [
+				{ id: "job:bot1:push", title: "git push origin dev", kind: "terminal", startedAtMs: 1_765_000_010_000 },
+				{ id: "schedule:gh", title: "GitHub Actions 감시", kind: "schedule" },
+			],
+			identity: { specialty: null, soulExists: true, memoryExists: false },
+		});
+		expect(parsed.backgroundTasks).toEqual([
+			{ id: "job:bot1:push", title: "git push origin dev", kind: "terminal", startedAtMs: 1_765_000_010_000 },
+			{ id: "schedule:gh", title: "GitHub Actions 감시", kind: "schedule" },
+		]);
+		// Older paired host without backgroundTasks still parses cleanly.
+		const withoutBg = parseItemsV2Reply(request, {
+			protocol: 2,
+			bot: bot.id,
+			workers: [],
+			live: [],
+			routines: [],
+			identity: { specialty: null, soulExists: false, memoryExists: false },
+		});
+		expect(withoutBg.backgroundTasks).toBeUndefined();
+		// Invalid kind is rejected.
+		expect(() =>
+			parseItemsV2Reply(request, {
+				protocol: 2,
+				bot: bot.id,
+				workers: [],
+				live: [],
+				routines: [],
+				backgroundTasks: [{ id: "x", title: "x", kind: "invalid" }],
+				identity: { specialty: null, soulExists: false, memoryExists: false },
+			}),
+		).toThrow();
+		// Legacy host projection returns an empty array.
+		const legacy = projectLegacyItemsV2(request, old([item(1)]));
+		expect(legacy.backgroundTasks).toEqual([]);
+	});
 });

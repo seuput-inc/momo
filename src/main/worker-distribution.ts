@@ -1,11 +1,17 @@
 /**
  * The scoring rules of a worker's model pick across a role pool (`AccountsCoreBridge.workerSelection`): quota headroom
- * normalized to 0..1 (no reset-period divisor, so a 5h provider and a 7d one compare on what they have left), minus the
+ * normalized to 0..1 and capped at "roomy" (no reset-period divisor, so a 5h provider and a 7d one compare on what they
+ * have left), minus the
  * running load on the model's accounts, with the task's nature as a soft preference. Pure: the bridge measures and
  * calls these.
  */
 import type { OrchestrationRoleKey, WorkerTaskNature } from "../shared/orchestration";
 
+/**
+ * Room at or above this is simply roomy: two models both past it share work by load and turn (#161: Gemini at 95% left
+ * must not take every worker from Opus at 50%), and only a model running lower falls behind.
+ */
+export const ROOMY_HEADROOM = 0.5;
 /** What a model's accounts have left when no reading exists yet: neither preferred nor avoided. */
 export const UNKNOWN_HEADROOM = 0.5;
 /** The score one running worker takes from its model's accounts (divided over the accounts that share it). */
@@ -58,7 +64,7 @@ export interface CandidateFacts {
 export function candidateScore(facts: CandidateFacts, nature: WorkerTaskNature | undefined): number {
 	const headroom = facts.headroom ?? UNKNOWN_HEADROOM;
 	const perAccount = facts.load / Math.max(1, facts.capacity);
-	let score = headroom - LOAD_PENALTY * perAccount - (facts.hot ? HOT_PENALTY : 0);
+	let score = Math.min(headroom, ROOMY_HEADROOM) - LOAD_PENALTY * perAccount - (facts.hot ? HOT_PENALTY : 0);
 	const roomy = !facts.hot && headroom >= PREFERENCE_MIN_HEADROOM && perAccount < PREFERENCE_MAX_LOAD;
 	const affinity = natureAffinity(nature, facts.tier);
 	// A preferred model short on quota or busy gets no pull; a disfavored one is never pushed further down than that.
