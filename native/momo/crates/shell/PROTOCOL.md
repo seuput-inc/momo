@@ -336,13 +336,13 @@ when no item has that label; any other run answers `unsupported`.
 | `clipboard.readText` | Node | `{}` | `{text}` |
 | `clipboard.writeText` | Node | `{text}` | `{}` |
 | `clipboard.writePassword` | Node | `{text}` | `{}` after writing. The shell expires this copy after 60 s only if it still owns that revision. No text is read back. |
-| `shell.openExternal` | Node | `{url}` | `{}`; failure → `error.code "failed"` |
-| `shell.openPageExternal` | Node | `{url}` | Like `shell.openExternal` for page links. Refused schemes and malformed mail drafts succeed without opening anything. |
+| `shell.openExternal` | Node | `{url}` | `{}` once the system's handler took the URL (the default browser, the mail app, a settings pane); no `url` → `error.code "invalid"`; a URL the handler refuses, or one `shell_args::validate_external_url` refuses (no valid scheme, a double quote, a control character) → `error.code "failed"`, logged as `shell.open_external_failed`. Tauri: `tauri-shell/src/native_services/shellops.rs` hands it on the UI thread to `external_open::open`, the one opener every external URL goes through (also the page's `system:open-external`, answered in the shell, and the shell's own links); a `test-automation` build with `MOMO_TEST_OPEN_EXTERNAL` set appends the URL to that file as a JSON line instead of opening it |
+| `shell.openPageExternal` | Node | `{url}` | Like `shell.openExternal` for a link a page supplied, through the same `external_open::open`, but only `http:`, `https:` and a non-empty `mailto:` draft with no whitespace, control character or BOM open (`shell_args::page_external_url`, the same rule as the page's `system:open-external`). Anything else, a missing `url` included, answers `{}` without opening anything |
 | `shell.openPath` | Node | `{path}` | `{error: string}` ("" on success), as Electron |
 | `shell.showItemInFolder` | Node | `{path}` | `{}` |
 | `shell.trashItem` | Node | `{path}` | `{}`; failure → `error.code "failed"` |
 | `shell.beep` | Node | `{}` | `{}` |
-| `notification.show` | Node | `{id, title, body, icon?, silent?, urgency?, timeoutType?, tab?}` | `{}` (Windows toast keyed on the AppUserModelID; macOS `UNUserNotificationCenter`). `tab`: a banner about that tab, kept until clicked, closed or failed |
+| `notification.show` | Node | `{id, title, body, icon?, silent?, urgency?, timeoutType?, tab?}` | `{}`. Tauri: a card in the shell's popup (`tauri-shell/src/notification_popup/`), or the OS banner (Windows toast keyed on the AppUserModelID; macOS `UNUserNotificationCenter`) when Windows refuses notifications, the popup's window cannot be made or its page is not up within 3 s; muted from the popup's gear → only a `close` event with `reason: "muted"`. `tab`: a banner about that tab, kept until clicked, closed or failed |
 | `notification.close` | Node | `{id}` | `{}` |
 | `notification.closeTab` | Node | `{tab}` | `{}`: closes every banner still up about `tab` (the person looked at it); each one's `close` event follows |
 | `notification.event` (event) | shell→Node | `{id, name: "show"\|"click"\|"close"\|"failed", reason?}` | |

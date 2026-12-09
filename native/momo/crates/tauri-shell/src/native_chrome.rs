@@ -3,11 +3,11 @@
 
 use crate::node_host::Call;
 
-#[path = "../../shell/src/dialog.rs"]
+#[path = "native_chrome/dialog.rs"]
 pub mod dialog;
-#[path = "../../shell/src/menu.rs"]
+#[path = "native_chrome/menu.rs"]
 pub mod menu;
-#[path = "../../shell/src/notification.rs"]
+#[path = "native_chrome/notification.rs"]
 pub mod notification;
 
 pub fn dispatch(call: Call) -> Option<Call> {

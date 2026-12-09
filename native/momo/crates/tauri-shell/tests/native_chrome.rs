@@ -1,8 +1,8 @@
 #![allow(dead_code)]
 
-#[path = "../../shell/src/host.rs"]
+#[path = "../src/host.rs"]
 mod host;
-#[path = "../../shell/src/log.rs"]
+#[path = "../src/log.rs"]
 mod log;
 #[path = "../src/native_chrome.rs"]
 mod native_chrome;
