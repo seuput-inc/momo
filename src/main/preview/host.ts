@@ -474,9 +474,17 @@ export function coreBrowsingHistory(userData: string): BrowsingHistory {
  * Every web page a tab commits goes into `history` (address suggestions, recent sites), never a visual's.
  * Returns what the agent's `gui_visualize` reads and waits on.
  */
+/**
+ * A `preview:command` as the core hands it on (`browsing.rs` `ipc_command`): a `newTab` in a profile carries the
+ * profile's `PreviewProfileRef`, which the core looked up in the shell's list, in place of the id.
+ */
+export type PreviewHostRequest =
+	| Exclude<PreviewRequest, { action: "newTab" }>
+	| { action: "newTab"; url?: string; profile?: PreviewProfileRef };
+
 /** Handlers for the 9 preview host/stream/profile channels, bound to `momo-core` via `preview.hostIpcPort`. */
 export interface PreviewHostHandlers {
-	command(caller: IpcCaller, request: PreviewRequest): Promise<PreviewState>;
+	command(caller: IpcCaller, request: PreviewHostRequest): Promise<PreviewState>;
 	savePdf(caller: IpcCaller): Promise<string | null>;
 	page(caller: IpcCaller, raw: unknown): Promise<unknown>;
 	streamPoll(caller: IpcCaller, raw: unknown): Promise<PreviewStreamPoll>;
@@ -486,7 +494,8 @@ export interface PreviewHostHandlers {
 	streamPdf(caller: IpcCaller): Promise<{ name: string; base64: string }>;
 	/**
 	 * `preview:profiles`: opt-in persistent profiles and their extensions. The core (`browsing.rs` `ipc_profiles`) has
-	 * already refused every caller but this computer's own app window and checked the request.
+	 * already refused every caller but this computer's own app window and checked the request (a `pickExtension`'s
+	 * profile against the shell's list).
 	 */
 	profiles(caller: IpcCaller, request: PreviewProfilesRequest): Promise<unknown>;
 }
@@ -1330,12 +1339,6 @@ export function registerPreviewHost(
 		return profileHost;
 	};
 	const listProfiles = async (): Promise<PreviewProfile[]> => (await shellProfiles().list()).profiles;
-	/** The profile `id` a tab may open in; the core held its caller to the profile policy (`browsing.rs` `ipc_command`). */
-	const profileRef = async (id: string): Promise<PreviewProfileRef> => {
-		const found = (await listProfiles()).find(profile => profile.id === id && !profile.deleting);
-		if (!found) throw new Error("Unknown Preview profile");
-		return { id: found.id, name: found.name };
-	};
 	/** `preview:profiles`, its caller and request checked by the core (`browsing.rs` `ipc_profiles`). */
 	const profiles = async (caller: IpcCaller, request: PreviewProfilesRequest): Promise<unknown> => {
 		const shell = shellProfiles();
@@ -1356,7 +1359,6 @@ export function registerPreviewHost(
 				return listProfiles();
 			}
 			case "pickExtension": {
-				await profileRef(request.profile);
 				const win = caller.browserWindow;
 				if (!win) throw new Error("Persistent Preview profiles are only for this computer's own Momo window");
 				const picked = await dialog.showOpenDialog(win, { properties: ["openDirectory"] });
@@ -1406,7 +1408,7 @@ export function registerPreviewHost(
 			tunnel: tabId => tunnel?.(viewer, tabId) ?? null,
 		};
 	};
-	const command = async (caller: IpcCaller, request: PreviewRequest): Promise<PreviewState> => {
+	const command = async (caller: IpcCaller, request: PreviewHostRequest): Promise<PreviewState> => {
 		const owner = previewOwner(caller);
 		const { sender } = owner;
 		let host = hosts.get(sender.id);
@@ -1550,11 +1552,7 @@ export function registerPreviewHost(
 			if (current.pages.length >= PREVIEW_TAB_LIMIT) throw new Error("Too many preview tabs");
 			const url = request.url === undefined ? null : allowed(current, request.url);
 			if (request.url !== undefined && !url) throw new Error("Preview URL unavailable");
-			const profile = request.profile === undefined ? null : await profileRef(request.profile);
-			// The preview may have closed, or another tab taken the last place, while the profile was looked up.
-			if (hosts.get(sender.id) !== current) throw new Error("Preview closed");
-			if (current.pages.length >= PREVIEW_TAB_LIMIT) throw new Error("Too many preview tabs");
-			const opened = openPage(current, "web", true, profile);
+			const opened = openPage(current, "web", true, request.profile ?? null);
 			if (url) loadInto(current, opened, url);
 		} else if (request.action === "selectTab" || request.action === "closeTab") {
 			const target = current.pages.find(candidate => candidate.id === request.id);
