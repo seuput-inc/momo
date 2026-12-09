@@ -126,7 +126,10 @@ describe("a bot chat's host MCP scope", () => {
 		expect(parseHostMcpSeed("{nope")).toEqual([]);
 		// The name the core sets (`BOT_HOST_MCP_ENV` of service/work/bots.rs).
 		const root = path.join(__dirname, "../..");
-		const core = readFileSync(path.join(root, "native/momo/crates/agentctl/src/agentctl/service/work/bots.rs"), "utf8");
+		const core = readFileSync(
+			path.join(root, "native/momo/crates/agentctl/src/agentctl/service/work/bots.rs"),
+			"utf8",
+		);
 		expect(/pub(?:\(crate\))? const BOT_HOST_MCP_ENV: &str = "([^"]+)";/.exec(core)?.[1]).toBe(BOT_HOST_MCP_ENV);
 	});
 
