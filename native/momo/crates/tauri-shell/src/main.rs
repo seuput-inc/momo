@@ -2598,3 +2598,10 @@ mod geometry_sync_tests {
         );
     }
 }
+
+// `core/src/owner.rs` (linked by `cores.rs`) takes its poison-tolerant locks from `momo_base::relock`; the shell links
+// that one file the same way rather than build all of `momo-base`.
+extern crate self as momo_base;
+#[allow(dead_code)]
+#[path = "../../base/src/relock.rs"]
+mod relock;
