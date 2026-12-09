@@ -115,14 +115,6 @@ export const ModelSetupRequestSchema: z.ZodType<ModelSetupRequest> = z.object({
 
 const Source = z.object({ title: z.string(), url: z.string().url() });
 
-/** A stored plan (prefs) or a repaired research reply. */
-export const ModelSetupPlanSchema: z.ZodType<ModelSetupPlan> = z.object({
-	assignments: z.array(z.object({ role: z.string(), model: z.string(), reason: z.string() })),
-	advisor: z.object({ enable: z.boolean(), reason: z.string() }),
-	sources: z.array(Source),
-	notes: z.string().optional(),
-});
-
 /**
  * Pref of the machine the research runs on: the model the person picked beside "Find more evidence" (absent: the
  * default role's). It lives on that machine, so its own window, its phone page and a paired computer viewing it

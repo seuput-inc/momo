@@ -7,17 +7,14 @@
 import type { DesktopSlotState } from "../../resources/gui-bridge/desktop-slot-contracts";
 import type { McpOffReason } from "../../resources/gui-bridge/extensions/mcp-contracts";
 import type { SkippedPreferred } from "../../resources/gui-bridge/model-role-contracts";
-import type { TitleRegenerateResult } from "../../resources/gui-bridge/modes/auto-title-contracts";
 import type { AutopilotAction, AutopilotStatus } from "../../resources/gui-bridge/modes/autopilot-contracts";
 import type { BotContext } from "../../resources/gui-bridge/modes/bots-contracts";
 import type { CheckoutPeers } from "../../resources/gui-bridge/modes/checkout-peers-contracts";
 import type { DelegationMode } from "../../resources/gui-bridge/modes/delegation-contracts";
 import type {
-	InlineCompletion,
 	NextPromptChild,
 	NextPromptConfigFrame,
 	NextPromptRefreshReason,
-	NextPromptState,
 	NextPromptUpdate,
 } from "../../resources/gui-bridge/modes/next-prompt-contracts";
 import type { TodoDriftState } from "../../resources/gui-bridge/todo-drift-contracts";
@@ -1122,29 +1119,10 @@ export interface RpcGetQueueResult {
 	followUp: RpcQueuedMessage[];
 }
 
-/** queue_move result: the entry's lane and final visible index. */
-export interface RpcQueueMoveResult {
-	lane: "steering" | "followUp";
-	index: number;
-}
-
 /** One queued message stock handed back: its chip text and attached images. */
 export interface RpcRestoredQueuedMessage {
 	text: string;
 	images?: ImageContent[];
-}
-
-/** Stock `remove_queued_message` result. */
-export interface RpcRemoveQueuedMessageResult {
-	removed: boolean;
-	images?: ImageContent[];
-	/** The removal happened, but the images exceeded the transport limit. */
-	imagesDropped?: true;
-}
-
-/** Stock `promote_queued_message` result. */
-export interface RpcPromoteQueuedMessageResult {
-	promoted: boolean;
 }
 
 /** Stock `abort_and_restore_queue` result: the withdrawn user input, oldest first. */
@@ -1960,12 +1938,6 @@ export interface RpcGoalState {
 	timeLimitSeconds?: number | null;
 	mode?: string;
 }
-/** `get_next_prompt` response data. */
-export type RpcNextPromptState = NextPromptState;
-/** `complete_inline` response data. */
-export type RpcInlineCompletion = InlineCompletion;
-/** `regenerate_session_title` response data: the new title (already saved), or why there is none. */
-export type RpcTitleRegeneration = TitleRegenerateResult;
 
 // ============================================================================
 // Ready Frame
@@ -2812,17 +2784,6 @@ export interface AvailableCommand {
 	allowArgs?: boolean;
 	/** False for builtins that require a native GUI/TUI surface. */
 	textModeExecutable?: boolean;
-}
-
-// ============================================================================
-// Login Providers
-// ============================================================================
-
-export interface LoginProvider {
-	id: string;
-	name: string;
-	available: boolean;
-	authenticated: boolean;
 }
 
 // ============================================================================

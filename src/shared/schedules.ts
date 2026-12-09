@@ -227,9 +227,6 @@ export const EMAIL_POLL_MINUTES = 2;
 export const CALENDAR_POLL_MINUTES = 5;
 export const CALENDAR_LEAD_MINUTES_MIN = 1;
 export const CALENDAR_LEAD_MINUTES_MAX = 1440;
-export const CALENDAR_LEAD_MINUTES_DEFAULT = 10;
-
-export type ScheduleEventSource = ScheduleEvent["source"];
 
 export interface ScheduleDraft {
 	name: string;
