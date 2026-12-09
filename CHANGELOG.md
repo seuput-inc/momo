@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.13.2] - 2026-12-10
+
+Mobbin 같은 원격 OAuth MCP 서버에 로그인한 뒤에도 `disconnected, 0 tools`로 남던 문제와 macOS에서 로그인 셸의 `PATH`가 뒤로 밀리던 문제를 고쳤고, 사이드바·봇 목록 동기화와 Claude Code 워커 재개 오류를 바로잡았습니다.
+
+- **원격 MCP 로그인**: OAuth 원격 MCP(Mobbin 등)에 로그인하면 이미 열린 Claude Code·Codex·Antigravity 채팅에도 바로 연결되고 토큰이 자동으로 갱신되며, 목록이 실제 연결 상태를 보여 줍니다.
+- **macOS `PATH` 순서**: GUI 앱에서 시작한 세션에서 `launchd`의 `/usr/bin`이 로그인 셸(`mise`·Homebrew)의 경로보다 앞에 오던 문제를 고쳤습니다.
+- **사이드바 · 봇 목록**: 삭제된 워커 워크트리(`agent-*`)가 사이드바 최상위 폴더로 남던 문제와, 다른 기기나 CLI에서 만든 봇이 이 컴퓨터의 사이드바에 바로 나타나지 않던 문제를 고쳤습니다.
+- **Claude Code 워커 재개**: 앱을 다시 시작한 뒤 재개한 Claude Code 워커가 이전 턴의 답을 돌려주고 작업을 하지 않던 문제를 고쳤습니다.
+- **기타**: Windows Rust 테스트 샤드의 중복 빌드를 없앴고, 네이티브(Rust) 전환을 이어 가며 코드를 줄였습니다.
+
+<!-- en -->
+
+Remote OAuth MCP servers such as Mobbin no longer stay `disconnected, 0 tools` after sign-in, the login shell's `PATH` no longer falls behind launchd's on macOS, and sidebar and bot list sync and Claude Code worker resume are fixed.
+
+- **Remote MCP sign-in**: Signing in to a remote OAuth MCP server (Mobbin and others) reaches Claude Code, Codex and Antigravity chats that are already open, tokens refresh on their own, and the list shows real connections.
+- **macOS `PATH` order**: Sessions started from the app no longer put launchd's `/usr/bin` ahead of the login shell's paths (`mise`, Homebrew).
+- **Sidebar and bot list**: A deleted worker worktree (`agent-*`) no longer stays as a top-level sidebar folder, and a bot made on another device or from the CLI shows in this computer's sidebar right away.
+- **Claude Code worker resume**: A Claude Code worker resumed after an app restart no longer returns the previous turn's answer without doing the work.
+- **Also**: Windows Rust test shards no longer build twice, and the move to native Rust continues with less code.
+
 ## [0.13.1] - 2026-12-09
 
 Claude Code·Codex·Antigravity·Direct API 탭에서도 Mobbin 같은 원격 OAuth MCP 서버를 추가·로그인해 쓸 수 있게 되었고, 봇 채팅의 질문을 채팅 위 카드에서 하나씩 답할 수 있으며, 워커 정체 알림 오탐과 기기 간 사이드바 세션 불일치를 근본 수정했습니다.
