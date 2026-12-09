@@ -85,21 +85,3 @@ pub(super) fn shown(r: &Record, version: Option<u64>) -> serde_json::Value {
         "session": if r.kind == Kind::Url { "web" } else { "visual" },
     })
 }
-
-/// What `visual.open` answers: the record, the version it shows and whether that version is new.
-pub(super) fn opened(
-    record: &Record,
-    added: bool,
-) -> Result<crate::server::Reply, crate::server::Fault> {
-    #[derive(Serialize)]
-    struct Opened<'a> {
-        record: Summary<'a>,
-        version: u64,
-        added: bool,
-    }
-    crate::server::Reply::json(&Opened {
-        record: summary(record),
-        version: latest(record),
-        added,
-    })
-}

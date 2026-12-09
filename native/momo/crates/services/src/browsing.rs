@@ -93,7 +93,7 @@ fn host_port_args(args: &[Value]) -> Result<Vec<Value>, Fault> {
 }
 
 /// Direct core IPC `preview:open-file`: the arguments are checked here; main finds the tab's own computer and folder
-/// and opens the file as a visual (its tabs' visuals live there).
+/// and opens the file as a visual through `visual.tool`'s `open` (`momo_base::visuals`), the agent's own path.
 pub fn ipc_open_file(ctx: IpcContext, args: Vec<Value>) -> Handled {
     match open_file_args(&args) {
         Ok(args) => PREVIEW_PORT.ask_void("openFile", ctx, args),
