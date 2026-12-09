@@ -10,12 +10,15 @@
  * - the paired-host snapshot, every computer's session summaries (what each row shows of a session's run and its
  *   subagents, whole: `loadHostedSessions`) and the shown session lists;
  * - each visible tab's opened sessions (`agent_control_review`): main's pushes of that list were lost with the socket,
- *   and a phone holds no tab of those sessions, so the list is all its board and strip have of them.
+ *   and a phone holds no tab of those sessions, so the list is all its board and strip have of them;
+ * - the bots and items feeds (`reloadBotFeeds`, #183): a bot made or changed here by a paired device or the CLI is
+ *   known to this page only by a push. Best effort: each feed retries a failed read itself, so it never fails a pass.
  *
  * Imported dynamically by web-boot.ts once the app has loaded (it reads the stores).
  */
 import { recoverTabSession } from "../hooks/session-hydration";
 import { useAgentReviewStore } from "../stores/agent-review";
+import { reloadBotFeeds } from "../stores/bots";
 import { loadHostedSessions } from "../stores/hosted-sessions";
 import { loadRemoteState } from "../stores/remote";
 import { refreshHeldSessionLists } from "../stores/session-list";
@@ -37,6 +40,7 @@ export async function resyncPage(options?: { strict?: boolean }): Promise<boolea
 		if (status !== "ready" && status !== "running") return [];
 		return [recoverTabSession(tabId, options?.strict ? "all" : "core")];
 	});
+	reloadBotFeeds();
 	const before = captureTabExtensionUiRequests();
 	const [open, shown, sessionReads, reads] = await Promise.all([
 		window.omp.ui.openRequests(),

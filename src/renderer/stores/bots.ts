@@ -328,11 +328,14 @@ export function ensureBots(): void {
 	const offLink = webRuntime()?.onConnectionState(state => {
 		if (state === "open") for (const device of [null, ...hosts.keys()]) load(device, false);
 	});
-	// Coming back to the window reads again every feed no read has reached yet, without waiting out a retry.
+	// Coming back to the window reads again every feed no read has reached yet, without waiting out a retry, and this
+	// computer's own feed from its version (#183): a change made elsewhere (a paired device's `host.bots.command`, the
+	// `momo` CLI, an agent's `momo_bot`) reaches this window only as a push, and a lost push (a dropped feed
+	// registration in main) would otherwise keep its bot out of the list until the next change.
 	const wake = () => {
 		if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
 		for (const device of [null, ...hosts.keys()])
-			if (!sources.get(device)?.ready && (device === null || hosts.get(device)?.online)) load(device, false);
+			if (device === null || (!sources.get(device)?.ready && hosts.get(device)?.online)) load(device, false);
 	};
 	const listen = typeof window.addEventListener === "function" && typeof document !== "undefined";
 	if (listen) {
@@ -351,6 +354,16 @@ export function ensureBots(): void {
 	};
 	discover();
 	load(null, true);
+}
+
+/**
+ * Pushes were lost (the shell's push stream reset, a resumed link): every feed is read again from its version (#183).
+ * Only the window that made a change reads its result itself; every other change reaches the lists as a push, so
+ * after a gap a bot made on this computer by a paired device or the CLI would otherwise stay missing here.
+ */
+export function reloadBotFeeds(): void {
+	if (!stop) return;
+	for (const device of [null, ...hosts.keys()]) if (device === null || hosts.get(device)?.online) load(device, false);
 }
 
 /** A bot may have edited its soul without an item change. */
