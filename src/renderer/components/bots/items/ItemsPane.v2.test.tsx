@@ -294,3 +294,97 @@ it("watches the question's card where it lands once the history arrives, so Repl
 	expect(watched.at(-1)).toBe(card);
 	expect(document.querySelector("[data-bot-item-reply-jump]")).toBeNull();
 });
+
+it("deduplicates items already closed in itemsPage against a stale itemsFeed and forces a reseed (#233)", async () => {
+	const local = { ...bot };
+	const make = (number: number, status: Item["status"]): Item => ({
+		...item,
+		id: `item-${number}`,
+		number,
+		title: `Task ${number}`,
+		status,
+		closedAt: status === "done" ? at : undefined,
+		events: [{ id: 1, actor: "bot", kind: "made", at }],
+	});
+	const staleOpen = [make(131, "working"), make(142, "planned"), make(143, "planned")];
+	const closedArchive = [make(143, "done"), make(142, "done"), make(131, "done")];
+	let releaseReseed: (() => void) | null = null;
+	const feedRequests: Array<{ since?: string }> = [];
+	let feedCalls = 0;
+
+	const read = vi.fn(async (_device: string | null, request: ItemsV2Request) => {
+		if (request.action === "itemsFeed") {
+			feedRequests.push({ since: request.since });
+			feedCalls++;
+			if (feedCalls === 1) {
+				const seed = projectLegacyItemsV2(request, {
+					version: "host.10",
+					state: { bots: [local], items: staleOpen },
+				});
+				if (seed.kind !== "seed") throw new Error("Expected seed");
+				return {
+					...seed,
+					counts: { [local.id]: { openCount: 3, closedTotal: 3, archiveRevision: 10 } },
+				};
+			}
+			if (request.since !== undefined) {
+				return {
+					protocol: 2 as const,
+					kind: "delta" as const,
+					base: request.since,
+					version: request.since,
+					set: [],
+					remove: [],
+					counts: {},
+				};
+			}
+			await new Promise<void>(resolve => {
+				releaseReseed = resolve;
+			});
+			return projectLegacyItemsV2(request, {
+				version: "host.20",
+				state: { bots: [local], items: closedArchive },
+			});
+		}
+		if (request.action === "itemsPage") {
+			return projectLegacyItemsV2(request, {
+				version: "host.20",
+				state: { bots: [local], items: closedArchive },
+			});
+		}
+		return projectLegacyItemsV2(request, {
+			version: "host.20",
+			state: { bots: [local], items: closedArchive },
+		});
+	});
+	Reflect.set(window, "omp", {
+		bots: {
+			itemsV2: read,
+			itemChange: async () => ({}),
+			onItemsV2Changed: () => () => {},
+		},
+	});
+	await act(async () => ensureBots());
+	await act(async () =>
+		root.render(
+			<I18nProvider>
+				<ItemsPane bots={[local]} owner={local.id} group={false} />
+			</I18nProvider>,
+		),
+	);
+
+	// Expand Closed group and verify #131/#142/#143 only render once in Closed and never in open groups.
+	await vi.waitFor(() => expect(releaseReseed).not.toBeNull());
+	await click('[data-bot-items-group="closed"] [aria-expanded]');
+	expect(document.querySelector('[data-bot-items-group="working"]')).toBeNull();
+	expect(document.querySelector('[data-bot-items-group="planned"]')).toBeNull();
+	const closedNumbers = [...document.querySelectorAll('[data-bot-items-group="closed"] [data-bot-item]')].map(node =>
+		Number(node.getAttribute("data-bot-item")),
+	);
+	expect(closedNumbers.sort((a, b) => a - b)).toEqual([131, 142, 143]);
+	expect(document.querySelectorAll("[data-bot-item]")).toHaveLength(3);
+
+	await act(async () => releaseReseed?.());
+	await vi.waitFor(() => expect(useBotsStore.getState().state.items).toHaveLength(0));
+	expect(feedRequests.at(-1)).toEqual({ since: undefined });
+});

@@ -37,7 +37,7 @@ import {
 	Repeat,
 	Square,
 } from "lucide-react";
-import { type ReactNode, useEffect, useMemo, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { type Bot, type BotWorker, itemsNeedingYou } from "../../../shared/bots";
 import { activityAt } from "../../../shared/item-activity";
 import type { ItemsV2Request, ListedItem } from "../../../shared/items-v2";
@@ -54,7 +54,7 @@ import { cx, formatClock, formatElapsed } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { useNowTick } from "../../lib/now-tick";
 import { openBotQuestion } from "../../stores/bot-questions";
-import { itemCounts, itemEpoch, listedBotItems, useBotsStore } from "../../stores/bots";
+import { itemCounts, itemEpoch, listedBotItems, syncBotFeed, useBotsStore } from "../../stores/bots";
 import { cachedItemQuery, queryItems } from "../../stores/item-query";
 import { useRuntimeTabId } from "../../stores/session-runtime-context";
 import { useTabsStore } from "../../stores/tabs";
@@ -87,18 +87,26 @@ function workingFirst(items: readonly ListedItem[]): ListedItem[] {
  * `closedTotal` groups done and canceled, so the rows come from the versioned archive, page by page (the newest page
  * shows at once); a list without an archive (`listed`) is sorted here the way the archive orders its own.
  */
+const NO_CLOSED_IDS: ReadonlySet<string> = new Set();
+
 function useDoneItems(
 	bot: Bot,
 	online: boolean,
 	listed: readonly ListedItem[],
 	source: string | null,
-): { rows: readonly ListedItem[]; complete: boolean } {
-	const [read, setRead] = useState<{ source: string; rows: ListedItem[]; complete: boolean }>();
+): { rows: readonly ListedItem[]; closedIds: ReadonlySet<string>; complete: boolean } {
+	const [read, setRead] = useState<{
+		source: string;
+		rows: ListedItem[];
+		closedIds: ReadonlySet<string>;
+		complete: boolean;
+	}>();
 	const { id, device } = bot;
 	useEffect(() => {
 		if (source === null) return;
 		let active = true;
 		const rows: ListedItem[] = [];
+		const closedIds = new Set<string>();
 		async function walk(source: string) {
 			let request: Extract<ItemsV2Request, { action: "itemsPage" }> = { protocol: 2, action: "itemsPage", id };
 			while (active) {
@@ -112,8 +120,12 @@ function useDoneItems(
 					(page.next.at > before.at || (page.next.at === before.at && page.next.number >= before.number))
 				)
 					return;
-				for (const row of page.closed) if (row.status === "done") rows.push(device ? { ...row, device } : row);
-				setRead({ source, rows: [...rows], complete: !page.next });
+				for (const row of page.closed) {
+					if (closedIds.has(row.id)) continue;
+					closedIds.add(row.id);
+					if (row.status === "done") rows.push(device ? { ...row, device } : row);
+				}
+				setRead({ source, rows: [...rows], closedIds: new Set(closedIds), complete: !page.next });
 				if (!page.next) return;
 				request = { ...request, before: page.next };
 			}
@@ -125,14 +137,17 @@ function useDoneItems(
 	}, [device, id, online, source]);
 	return useMemo(() => {
 		if (source !== null)
-			return read?.source === source ? { rows: read.rows, complete: read.complete } : { rows: [], complete: false };
+			return read?.source === source
+				? { rows: read.rows, closedIds: read.closedIds, complete: read.complete }
+				: { rows: [], closedIds: NO_CLOSED_IDS, complete: false };
 		const now = Date.now();
 		const rows = listed
 			.filter(item => item.status === "done")
 			.map(item => ({ item, at: activityAt(item, now) }))
 			.sort((a, b) => b.at - a.at || b.item.number - a.item.number)
 			.map(entry => entry.item);
-		return { rows, complete: true };
+		const closedIds = new Set(listed.filter(item => isClosed(item.status)).map(item => item.id));
+		return { rows, closedIds, complete: true };
 	}, [listed, read, source]);
 }
 
@@ -812,16 +827,28 @@ export function BotInspectorHome({
 	const counts = useBotsStore(() => itemCounts(bot.device, bot.id));
 	const itemRev = useBotsStore(s => s.itemRevision(bot.device, bot.id));
 	const online = useBotsStore(s => s.hostLive(bot.device));
-	const open = items.filter(item => !item.closedAt && !isClosed(item.status));
-	const needs = itemsNeedingYou(open, null, Date.now());
-	const rest = workingFirst(open.filter(item => !needs.includes(item)));
 	const done = useDoneItems(
 		bot,
 		online,
 		items,
 		counts?.closedTotal ? JSON.stringify([bot.device, bot.id, epoch, counts.archiveRevision]) : null,
 	);
+	const closedIds = done.closedIds;
+	const staleOpenIds = useMemo(
+		() =>
+			items.filter(item => !item.closedAt && !isClosed(item.status) && closedIds.has(item.id)).map(item => item.id),
+		[closedIds, items],
+	);
+	const open = items.filter(item => !item.closedAt && !isClosed(item.status) && !closedIds.has(item.id));
+	const needs = itemsNeedingYou(open, null, Date.now());
+	const rest = workingFirst(open.filter(item => !needs.includes(item)));
 	const [earlier, setEarlier] = useState(false);
+
+	// Re-read this host's feed when Bot Home opens so a dropped push never leaves stale open items behind (#233).
+	useEffect(() => {
+		void bot.id;
+		syncBotFeed(bot.device ?? null, false);
+	}, [bot.device, bot.id]);
 
 	const hasRunningWork =
 		(bot.workers ?? []).some(worker => worker.state === "working") ||
@@ -832,6 +859,36 @@ export function BotInspectorHome({
 		);
 	const refreshKey = `${epoch ?? ""}:${itemRev}:${(bot.workers ?? []).map(w => `${w.session}:${w.state}`).join(",")}`;
 	const home = useBotHome(bot, { online, active: !opened, hasRunningWork, refreshKey });
+
+	// If live `botHome` or `itemsPage` contradicts `itemsFeed` (closed items still listed open, or active live items
+	// absent from the open feed), force a full authoritative seed once for that mismatch (#233).
+	const lastFeedHeal = useRef<string | null>(null);
+	const feedMismatchKey = useMemo(() => {
+		const missing: string[] = [];
+		if (home.authoritative) {
+			const openIds = new Set(items.map(item => item.id));
+			for (const itemId of home.liveByItem.keys()) {
+				if (!openIds.has(itemId) && !closedIds.has(itemId)) missing.push(itemId);
+			}
+			for (const worker of home.workers) {
+				if (
+					worker.state === "working" &&
+					worker.itemId &&
+					!openIds.has(worker.itemId) &&
+					!closedIds.has(worker.itemId)
+				)
+					missing.push(worker.itemId);
+			}
+		}
+		if (staleOpenIds.length === 0 && missing.length === 0) return null;
+		const uniqueMissing = [...new Set(missing)].sort();
+		return JSON.stringify([bot.device ?? null, bot.id, itemRev, staleOpenIds, uniqueMissing]);
+	}, [bot.device, bot.id, closedIds, home.authoritative, home.liveByItem, home.workers, itemRev, items, staleOpenIds]);
+	useEffect(() => {
+		if (!feedMismatchKey || lastFeedHeal.current === feedMismatchKey) return;
+		lastFeedHeal.current = feedMismatchKey;
+		syncBotFeed(bot.device ?? null, true);
+	}, [bot.device, feedMismatchKey]);
 
 	// Active workers not linked to any known item render inside the unified Items section so nothing is lost
 	// while linked workers live solely inside their item row (never duplicated, #158).

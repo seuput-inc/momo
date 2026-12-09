@@ -20,6 +20,7 @@ import { useChatInspector } from "../../hooks/use-chat-inspector";
 import { useOverlayPresence } from "../../hooks/use-overlay-presence";
 import { usePanelFollowsWidth, usePanelRoom } from "../../hooks/use-panel-follows-width";
 import { useCompactShell, useDrawerMode, useShellMode } from "../../hooks/use-shell-mode";
+import { useBotsAvailable } from "../../lib/bots-source";
 import { lazyChunk } from "../../lib/chunk-load";
 import { activeComposerInput } from "../../lib/composer-focus";
 import { loadDeferredChunk } from "../../lib/deferred-chunk";
@@ -28,6 +29,7 @@ import { whenIdle } from "../../lib/idle";
 import { actionShortcut } from "../../lib/keymap";
 import { settingsDeviceSwitching } from "../../lib/settings-device";
 import { markChromePlatform, syncWindowControls } from "../../lib/window-chrome";
+import { ensureBots } from "../../stores/bots";
 import { useSessionStore } from "../../stores/session";
 import { useTabsStore } from "../../stores/tabs";
 import { type PageDestination, setSidebarDrawerMode, useUiStore } from "../../stores/ui";
@@ -387,6 +389,11 @@ export function AppShell({ desktopChrome }: { desktopChrome: boolean }) {
 	const drawer = useDrawerMode();
 	const compact = useCompactShell();
 	useChatInspector(compact);
+	// Start the bot item feeds even in phone drawer mode where `Sidebar` is unmounted until opened (#233).
+	const botsAvailable = useBotsAvailable();
+	useEffect(() => {
+		if (botsAvailable) ensureBots();
+	}, [botsAvailable]);
 	const drawerReady = useDrawerSidebarSync(drawer);
 	const Sidebar = useSidebar();
 	const SidebarRail = useSidebarRail();
