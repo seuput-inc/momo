@@ -18,7 +18,6 @@ pub mod netproxy;
 pub mod notify_spec;
 pub mod range;
 pub mod shell_args;
-pub mod shell_env;
 pub mod spell;
 pub mod startup;
 pub mod tray_image;

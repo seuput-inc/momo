@@ -194,6 +194,8 @@ struct FakeMain {
 }
 
 impl Main for FakeMain {
+    crate::tools::test_env!();
+
     fn push(&self, item: Value) {
         self.items.borrow_mut().push(item);
     }

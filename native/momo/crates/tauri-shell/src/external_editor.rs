@@ -4,7 +4,7 @@
 //! takes the editor (or the draft) with it.
 //!
 //! The answer never throws: `{ok, unavailable, text, error?, code?}` as main's handler returned it. No editor anywhere
-//! (`shell_core::shell_env::editor_command`: the process's variables, `notepad` on Windows, the login shell's) is
+//! (`momo_shellenv::editor_command`: the process's variables, `notepad` on Windows, the login shell's) is
 //! `unavailable` with `editor_unset`; a non-zero exit keeps the draft (`text: null`); a spawn or read failure is `ok:
 //! false` with its message.
 
@@ -13,8 +13,8 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 
+use momo_shellenv as shell_env;
 use serde_json::{Value, json};
-use shell_core::shell_env;
 
 const PREFIX: &str = "omp-editor-";
 const DRAFT: &str = "draft.md";
@@ -76,29 +76,14 @@ fn managed_bin_dirs(tools: &Path, windows: bool) -> Vec<PathBuf> {
     }
 }
 
-/// `base` plus every existing folder of `dirs` it lacks (case- and trailing-separator-insensitive on Windows), as
-/// `mergePathLists` adds them.
+/// `base` plus every existing folder of `dirs` it lacks, as `mergePathLists` adds them.
 fn append_missing(base: &str, dirs: &[PathBuf], windows: bool) -> String {
-    let separator = if windows { ';' } else { ':' };
-    let key = |entry: &str| {
-        if windows {
-            entry.trim_end_matches(['\\', '/']).to_lowercase()
-        } else {
-            entry.to_owned()
-        }
-    };
-    let mut entries: Vec<String> = base
-        .split(separator)
-        .filter(|entry| !entry.is_empty())
-        .map(str::to_owned)
+    let existing: Vec<&str> = dirs
+        .iter()
+        .filter(|dir| dir.exists())
+        .filter_map(|dir| dir.to_str())
         .collect();
-    for dir in dirs.iter().filter(|dir| dir.exists()) {
-        let Some(dir) = dir.to_str() else { continue };
-        if !entries.iter().any(|entry| key(entry) == key(dir)) {
-            entries.push(dir.to_owned());
-        }
-    }
-    entries.join(&separator.to_string())
+    shell_env::merge_path_lists(base, &existing, windows)
 }
 
 /// The editor on `file`. POSIX: the command split on spaces (as main split it), the draft its last argument. Windows:
