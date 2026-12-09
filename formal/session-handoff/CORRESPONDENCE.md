@@ -9,7 +9,7 @@ Sync commit: 9e6706aaa948e11f0848764449ebc46f12711921 plus the uncommitted F1/F2
 | `AGotCommit(r)` | `session-mutations.ts:322-342`: landed → `finishHandOff` settles the tombstone (`deleted.rs:223-245`); an error → `settleHandOff` | `settleHandoff` runs synchronously in the turn the answer arrives |
 | `AGotAbort(r)` | `session-mutations.ts:256-264`: `moved` → `finishHandOff`; `aborted` → the entry goes | same |
 | `AFinish` | `session-mutations.ts:222-232`: stock deletes A's copy | the `await removeStored` |
-| `AReconcile` | `session-mutations.ts:364-374` `reconcileHandOffs`, from `index.ts:2052-2061` on each link-up; skips ids being settled (`settling`) | one ask per pending transfer |
+| `AReconcile` | `session-mutations.ts:463-474` `reconcileHandOffs`, from `ipc.ts:1137-1141` on each link-up; skips ids being settled (`settling`) | one ask per pending transfer |
 | `ATimeout` | `HANDOFF_TIMEOUT_MS` (`session-mutations.ts:197-204`) firing while the link stays up; only with `TimeoutKeepsLink`. A failed abort schedules the retry (`session-mutations.ts:239-255`, `RetryAbort`): `aAsk` is set, and `AReconcile` is the timer's `reconcileHandOffs` | environment |
 | `BPut` | `host-services.ts:1521-1524` → `handoff.rs:226-283` `put` | the core's global lock |
 | `BCommit` | `host-services.ts:1525-1539` → `handoff.rs:452-518` `commit` up to the `committing` save, with `resolve` (`:394-424`, `ResolveClears`: a target in place clears B's tombstone, `ClearOnResolve`) for a `committing` record | the lock, held through the steps below |
