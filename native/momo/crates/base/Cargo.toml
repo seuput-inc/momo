@@ -87,8 +87,6 @@ flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 subtle = "2"
 brotli = { version = "9", default-features = false, features = ["std"] }
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
-# Live logs watch only the directory, including inotify on Linux. macOS also uses FSEvents for the sessions tree.
-notify = { version = "8", default-features = false, features = ["macos_fsevent"] }
 # The agent's models.yml is edited in place (`models/file`): a lossless tree keeps every comment and the layout of
 # what an edit does not touch, as the `yaml` package's Document did. No base64 (`binary` tags are never written).
 yaml-edit = { version = "=0.3.6", default-features = false }
@@ -103,6 +101,10 @@ percent-encoding = "2"
 libc = "0.2"
 # Restore inside an opened directory without following links made by a worktree hook.
 rustix = { version = "1", features = ["fs"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# The sessions tree's FSEvents watch (`sessions/source.rs`, macOS only); other systems read it without this crate.
+notify = { version = "8", default-features = false, features = ["macos_fsevent"] }
 
 [target.'cfg(windows)'.dependencies]
 # A rename's "is the target the source itself" (a case-only rename) needs the file's identity, which std keeps

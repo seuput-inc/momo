@@ -15,7 +15,7 @@
 //! error, not a window), the host and core-owner sockets are bound before `setup` (so their names never change after
 //! the facts are sent), and Node is spawned last in `setup`, after every native service it may ask for exists.
 
-use crate::native_sink::{self, Answer, EventSink, RequestSink};
+use crate::native_sink::{Answer, EventSink, RequestSink};
 use crate::{host, lifecycle, log};
 use serde_json::{Value, json};
 use shell_core::conn;
@@ -164,7 +164,7 @@ pub(crate) fn stop(grace: Duration) {
 /// the asker before the quit chain runs.
 #[cfg(unix)]
 pub(crate) fn signal_quit_asked(signal: &'static str) {
-    native_sink::emit(
+    crate::native_sink::emit(
         "app.quitAsked",
         json!({"asker": "signal", "ask": {"detail": signal}, "approved": true}),
     );
