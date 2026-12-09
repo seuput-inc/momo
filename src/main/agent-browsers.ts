@@ -4,7 +4,7 @@
  * browsers in their standard install places, for which the row can install the omp Browser Relay extension (stock's
  * `omp browser-relay install` writes it; Chrome forbids installing it for the user).
  *
- * The core owns the status snapshot and automatic choice. Main supplies the login-shell PATH.
+ * The core owns the status snapshot and automatic choice and reads its own spawn PATH for the ego-browser lookup.
  */
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -21,15 +21,16 @@ import { spawnPath } from "./spawn-env";
 
 let egoRequest: Promise<string | null> | null = null;
 
-async function egoSearch(home: string) {
-	return { pathEnv: await spawnPath(), home, cwd: process.cwd() };
+/** Where ego-browser is looked for besides the core's spawn PATH, which the core reads at the search. */
+function egoSearch(home: string) {
+	return { home, cwd: process.cwd() };
 }
 
 async function lookupEgo(): Promise<string | null> {
 	const host = core();
 	const cached = (await host.call<string | null>("browsers.cachedEgo", {})).result;
 	if (cached !== null) return cached;
-	return (await host.call<string | null>("browsers.resolveEgo", await egoSearch(homedir()))).result;
+	return (await host.call<string | null>("browsers.resolveEgo", egoSearch(homedir()))).result;
 }
 
 /** Concurrent callers share the same lookup. A miss or error leaves the next caller free to retry. */
@@ -102,7 +103,7 @@ async function readStatus(refresh: boolean): Promise<BrowserStatusRead> {
 		if (cached) return cached;
 	}
 	const places = systemBrowserPlaces();
-	const ego = await egoSearch(places.home).catch(() => null);
+	const ego = egoSearch(places.home);
 	return (
 		await host.call<BrowserStatusRead>("browsers.status", {
 			nativeHostBrowsers,

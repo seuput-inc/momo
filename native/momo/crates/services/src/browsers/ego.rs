@@ -11,7 +11,9 @@ static FOUND: OnceLock<PathBuf> = OnceLock::new();
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Search {
-    path_env: String,
+    /// The PATH to search; absent: the core's spawn PATH (`run::spawn_env_base`), read at the search.
+    #[serde(default)]
+    path_env: Option<String>,
     home: PathBuf,
     cwd: PathBuf,
 }
@@ -59,8 +61,8 @@ fn executable(path: &Path) -> bool {
 fn find(search: Search) -> Option<PathBuf> {
     let separator = if cfg!(windows) { ';' } else { ':' };
     let local = search.home.join(".local").join("bin");
-    let dirs = search
-        .path_env
+    let path_env = search.path_env.unwrap_or_default();
+    let dirs = path_env
         .split(separator)
         .filter(|d| !d.is_empty())
         .map(Path::new)
@@ -84,10 +86,15 @@ fn find(search: Search) -> Option<PathBuf> {
 
 pub(super) async fn resolve(search: Option<Search>) -> Result<Option<&'static PathBuf>, Fault> {
     if FOUND.get().is_none()
-        && let Some(search) = search
-        && let Some(path) = super::blocking(move || find(search)).await?
+        && let Some(mut search) = search
     {
-        let _ = FOUND.set(path);
+        if search.path_env.is_none() {
+            let mut env = momo_base::run::spawn_env_base().await;
+            search.path_env = Some(env.remove("PATH").unwrap_or_default());
+        }
+        if let Some(path) = super::blocking(move || find(search)).await? {
+            let _ = FOUND.set(path);
+        }
     }
     Ok(FOUND.get())
 }
@@ -100,7 +107,7 @@ pub fn installed_now(home: Option<PathBuf>) -> Option<PathBuf> {
         return Some(found.clone());
     }
     let search = Search {
-        path_env: std::env::var("PATH").unwrap_or_default(),
+        path_env: Some(std::env::var("PATH").unwrap_or_default()),
         home: home?,
         cwd: std::env::current_dir().unwrap_or_default(),
     };
