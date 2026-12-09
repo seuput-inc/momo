@@ -3,6 +3,7 @@
 //! renderer's static files; `/ws` upgrades to the page's WebSocket. Answers carry the same status, headers (in the
 //! same order) and body as the TypeScript's (`matrix.json` pins them).
 
+use momo_base::relock::Relock;
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicU16, Ordering};
@@ -388,7 +389,7 @@ impl Edge {
 
     /// Change the address the server answers to (Tailscale reported a name, serve moved to another port).
     pub fn configure(&self, change: Change) {
-        let mut policy = self.inner.policy.lock().unwrap_or_else(|e| e.into_inner());
+        let mut policy = self.inner.policy.relock();
         if let Some(host) = change.host {
             policy.host = host;
         }
@@ -449,8 +450,7 @@ impl Edge {
         }
         drop(listener);
         self.inner.deps.router.close_all(1001, "server stopping");
-        let mut sockets =
-            std::mem::take(&mut *self.inner.sockets.lock().unwrap_or_else(|e| e.into_inner()));
+        let mut sockets = std::mem::take(&mut *self.inner.sockets.relock());
         // A close handshake needs a moment; a peer that does not answer is cut off.
         let _ = tokio::time::timeout(CLOSE_GRACE, async {
             while sockets.join_next().await.is_some() {}
@@ -468,11 +468,7 @@ impl Edge {
     }
 
     fn policy(&self) -> Policy {
-        self.inner
-            .policy
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
+        self.inner.policy.relock().clone()
     }
 
     /// The policy as it stands for this request: main's, while main holds the published address and the settings.
@@ -575,19 +571,14 @@ impl Edge {
     /// whois for a tailnet address, reused for a minute; a failed answer is not kept.
     async fn peer(&self, address: &str) -> Option<Peer> {
         let now = self.now();
-        if let Some((peer, at)) = self
-            .inner
-            .peers
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(address)
+        if let Some((peer, at)) = self.inner.peers.relock().get(address)
             && now - at < PEER_CACHE_MS
         {
             return Some(peer.clone());
         }
         let peer = self.inner.deps.whois.peer(address).await;
         if let Some(peer) = &peer {
-            let mut peers = self.inner.peers.lock().unwrap_or_else(|e| e.into_inner());
+            let mut peers = self.inner.peers.relock();
             if peers.len() >= PEER_CACHE_MAX {
                 peers.clear();
             }
@@ -1488,7 +1479,7 @@ impl Edge {
             .await;
         let edge = self.clone();
         let extensions = accepted.extensions.clone();
-        let mut sockets = self.inner.sockets.lock().unwrap_or_else(|e| e.into_inner());
+        let mut sockets = self.inner.sockets.relock();
         sockets.spawn(async move {
             let Ok(upgraded) = hyper::upgrade::on(&mut request).await else {
                 if let Some(connection) = connection {

@@ -140,6 +140,25 @@ impl PendingCall {
         }
         outcome
     }
+
+    /// `wait`, giving up after `timeout` with a `timeout` refusal (the call itself still runs).
+    pub(crate) fn wait_for(self, timeout: Duration) -> Result<Option<Value>, Value> {
+        let (after, outcome) = self
+            .wait
+            .recv_timeout(timeout)
+            .map_err(|error| match error {
+                mpsc::RecvTimeoutError::Timeout => {
+                    json!({"code": "timeout", "message": "momo-core did not answer in time"})
+                }
+                mpsc::RecvTimeoutError::Disconnected => core_exited("momo-core ended"),
+            })?;
+        if self.desktop
+            && let Some(after) = after
+        {
+            crate::core_pages::wait(after);
+        }
+        outcome
+    }
 }
 
 struct OrderTail {

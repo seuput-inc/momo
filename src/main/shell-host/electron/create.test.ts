@@ -6,8 +6,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
-import { NsisUpdater } from "electron-updater";
-import { ElectronAppAdapter } from "electron-updater/out/ElectronAppAdapter";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { IpcRegistry } from "../../web/ipc-registry";
 import { InputMapper } from "../../web/preview-input";
@@ -74,8 +72,7 @@ const FACTS: HostFacts = {
 		},
 	],
 	primaryDisplayId: 1,
-	theme: { dark: true, highContrast: false, inverted: false },
-	system: { reducedMotion: false, onBattery: false, online: true },
+	system: { onBattery: false, online: true },
 	versions: { chrome: "156.0.1", cef: "156.0.26", shell: "0.1.0" },
 	safeStorage: { unavailable: "test" },
 	nativeIpc: [],
@@ -116,9 +113,9 @@ function fakeShell(shell: ShellClient) {
 		"clipboard.readText",
 		"clipboard.writeText",
 		"clipboard.writePassword",
-		"net.fetch",
 		"shell.openPath",
 		"theme.setSource",
+		"theme.facts",
 		"power.idleTime",
 		"power.desktopAway",
 		"notification.show",
@@ -133,7 +130,7 @@ function fakeShell(shell: ShellClient) {
 			return answer instanceof Answered ? answer : (answer ?? {});
 		});
 	}
-	for (const name of ["app.relaunch", "wc.send", "protocol.chunk", "protocol.end", "net.cancel"]) {
+	for (const name of ["app.relaunch", "wc.send", "protocol.chunk", "protocol.end"]) {
 		shell.on(name, (data: Record<string, unknown>, bin) => events.push({ name, data, bin }));
 	}
 	return {
@@ -168,7 +165,6 @@ async function boot(facts: HostFacts = FACTS): Promise<void> {
 
 async function ready(): Promise<void> {
 	await settle();
-	await shell.event("app.ready");
 	await electron.app.whenReady();
 	await settle();
 }
@@ -224,8 +220,10 @@ describe("app", () => {
 		expect(fake.callsOf("app.init")[0]?.params.disableHardwareAcceleration).toBe(true);
 	});
 
-	it("sends one app.init after main's top level, with its switches, schemes and flags; ready follows the shell's event", async () => {
+	it("sends one app.init after main's top level, with its switches, schemes and flags; ready follows its answer", async () => {
 		const { app, protocol } = electron;
+		const answered = Promise.withResolvers<Record<string, never>>();
+		fake.answers.set("app.init", () => answered.promise);
 		app.setAppUserModelId("com.example.app");
 		app.disableHardwareAcceleration();
 		app.commandLine.appendSwitch("disable-renderer-backgrounding");
@@ -247,33 +245,27 @@ describe("app", () => {
 		expect(init[0].params.switches).toContainEqual(["disable-renderer-backgrounding", null]);
 		expect(whenReady).toBe(false);
 		expect(app.isReady()).toBe(false);
-		await shell.event("app.ready");
+		answered.resolve({});
 		await app.whenReady();
 		expect(app.isReady()).toBe(true);
 		expect(() => protocol.registerSchemesAsPrivileged([])).toThrow(/before app is ready/);
 	});
 
-	it("holds requests that need CEF until app.ready, in order, and sends app.* at once", async () => {
+	it("holds requests for windows until app.init is answered, in order, and sends app.* at once", async () => {
+		const answered = Promise.withResolvers<Record<string, never>>();
+		fake.answers.set("app.init", () => answered.promise);
 		const win = new electron.BrowserWindow({ width: 100, height: 100 });
 		void electron.app.getGPUInfo("basic");
 		await settle();
 		expect(fake.callsOf("app.getGPUInfo")).toHaveLength(1);
 		expect(fake.callsOf("win.create")).toHaveLength(0);
 		win.show();
-		await shell.event("app.ready");
+		answered.resolve({});
 		await settle();
 		expect(fake.calls.map(call => call.method).filter(method => method.startsWith("win."))).toEqual([
 			"win.create",
 			"win.op",
 		]);
-	});
-
-	it("delivers a child process's end as Electron's child-process-gone", async () => {
-		const seen: unknown[] = [];
-		electron.app.on("child-process-gone", (_event, details) => seen.push(details));
-		await shell.event("app.childProcessGone", { type: "GPU", reason: "crashed" });
-		await settle();
-		expect(seen).toEqual([{ type: "GPU", reason: "crashed" }]);
 	});
 
 	it("keeps Node alive until the shell accepts the requested relaunch and exit", async () => {
@@ -339,12 +331,31 @@ describe("the quit hooks the shell calls", () => {
 		expect(await hook("before")).toBe(true);
 	});
 
+	it("tells main the shell asked before any step's work, before-quit's own included", async () => {
+		const order: string[] = [];
+		electron.app.on("before-quit", () => order.push("before-quit"));
+		electron.app.setQuitEffects({
+			asked: (before, approved) => order.push(`asked:${String(before)}:${String(approved)}`),
+			confirm: async () => true,
+			finalize: async () => {
+				order.push("finalize");
+			},
+			teardown: () => {},
+			settle: async () => 0,
+		});
+		expect(await hook("before", { asked: { approved: false } })).toBe(true);
+		expect(await hook("before")).toBe(true);
+		expect(await hook("finalize", { asked: { approved: true } })).toBeNull();
+		expect(order).toEqual(["asked:true:false", "before-quit", "before-quit", "asked:false:true", "finalize"]);
+	});
+
 	it("runs main's effects: confirm, finalize, teardown (named for an update) and settle's code", async () => {
 		expect(await hook("confirm")).toBe(true);
 		expect(await hook("settle")).toBe(0);
 		const order: string[] = [];
 		const finalized = Promise.withResolvers<void>();
 		electron.app.setQuitEffects({
+			asked: () => {},
 			confirm: async () => false,
 			finalize: () => {
 				order.push("finalize");
@@ -464,32 +475,6 @@ describe("the quit hooks the shell calls", () => {
 		electron.app.exit(0);
 		await settle();
 		expect(exited).toEqual([0]);
-	});
-
-	// electron-updater installs a downloaded update on the app's `quit`, code 0 only (BaseUpdater.addQuitHandler).
-	it.each([
-		["a settled quit's exit", () => hook("exit", { code: 0 }), 1],
-		["a forced exit(0)", async () => electron.app.exit(0), 1],
-		["an exit with a failure code", () => hook("exit", { code: 1 }), 0],
-	])("a downloaded update installs on %s (installs: %j)", async (_name, end, installs) => {
-		const updater = new NsisUpdater(
-			{ provider: "generic", url: "https://updates.invalid/" },
-			new ElectronAppAdapter(electron.app as never),
-		);
-		const doInstall = vi.fn(() => true);
-		Object.assign(updater, {
-			doInstall,
-			autoInstallOnAppQuit: true,
-			downloadedUpdateHelper: {
-				file: "C:/tmp/Momo-Setup.exe",
-				downloadedFileInfo: { isAdminRightsRequired: false },
-			},
-		});
-		(updater as unknown as { addQuitHandler(): void }).addQuitHandler();
-		await end();
-		await settle();
-		expect(doInstall).toHaveBeenCalledTimes(installs);
-		if (installs) expect(doInstall).toHaveBeenCalledWith(expect.objectContaining({ isSilent: true }));
 	});
 });
 
@@ -1408,147 +1393,6 @@ describe("net", () => {
 		await ready();
 	});
 
-	it("fetches through the shell: the head answers, the body streams, request bin goes along", async () => {
-		fake.answers.set("net.fetch", (params, bin) => {
-			setImmediate(() => {
-				void shell.event("net.chunk", { reqId: params.reqId }, Buffer.from(`echo:${bin?.toString() ?? ""}:`));
-				void shell.event("net.chunk", { reqId: params.reqId }, Buffer.from("tail"));
-				void shell.event("net.end", { reqId: params.reqId });
-			});
-			return {
-				status: 201,
-				statusText: "Created",
-				url: "https://api.example/x",
-				redirected: false,
-				headers: [["content-type", "text/plain"]],
-			};
-		});
-		const response = await electron.net.fetch("https://api.example/x", {
-			method: "POST",
-			body: "hello",
-			headers: { a: "b" },
-		});
-		expect(response.status).toBe(201);
-		expect(response.url).toBe("https://api.example/x");
-		expect(await response.text()).toBe("echo:hello:tail");
-		const call = fake.callsOf("net.fetch")[0];
-		expect(call.params).toMatchObject({
-			url: "https://api.example/x",
-			method: "POST",
-			hasBody: true,
-			redirect: "follow",
-		});
-		expect(call.params.headers).toContainEqual(["a", "b"]);
-	});
-
-	it("rejects with a TypeError for a network failure and cancels a stream the caller aborts", async () => {
-		fake.answers.set("net.fetch", params => {
-			if (params.url === "https://down/") throw new Error("net::ERR_CONNECTION_REFUSED");
-			return { status: 200, statusText: "OK", url: String(params.url), redirected: false, headers: [] };
-		});
-		await expect(electron.net.fetch("https://down/")).rejects.toThrow(/ERR_CONNECTION_REFUSED/);
-		const controller = new AbortController();
-		const response = await electron.net.fetch("https://slow/", { signal: controller.signal });
-		const reading = response.text();
-		controller.abort();
-		await expect(reading).rejects.toBeDefined();
-		await settle();
-		expect(fake.eventsOf("net.cancel")).toHaveLength(1);
-	});
-
-	it("net.request gives the response as a stream, and reports a manual redirect", async () => {
-		fake.answers.set("net.fetch", params => {
-			if (params.url === "https://cdn/start")
-				return {
-					status: 302,
-					statusText: "Found",
-					url: String(params.url),
-					redirected: false,
-					headers: [["location", "https://cdn/final"]],
-				};
-			setImmediate(() => {
-				void shell.event("net.chunk", { reqId: params.reqId }, Buffer.from("file"));
-				void shell.event("net.end", { reqId: params.reqId });
-			});
-			return {
-				status: 200,
-				statusText: "OK",
-				url: String(params.url),
-				redirected: false,
-				headers: [["Content-Length", "4"]],
-			};
-		});
-		const redirected = await new Promise<string>(resolve => {
-			const request = electron.net.request({ url: "https://cdn/start", redirect: "manual" });
-			request.on("redirect", (_status: number, _method: string, url: string) => resolve(url));
-			request.end();
-		});
-		expect(redirected).toBe("https://cdn/final");
-		const body = await new Promise<{ status: number; headers: Record<string, unknown>; text: string }>(
-			(resolve, reject) => {
-				const request = electron.net.request({
-					protocol: "https:",
-					hostname: "cdn",
-					path: "/f",
-					method: "GET",
-					headers: { Accept: "*/*" },
-				});
-				request.on(
-					"response",
-					(response: NodeJS.ReadableStream & { statusCode: number; headers: Record<string, unknown> }) => {
-						const chunks: Buffer[] = [];
-						response.on("data", (chunk: Buffer) => chunks.push(chunk));
-						response.on("end", () =>
-							resolve({
-								status: response.statusCode,
-								headers: response.headers,
-								text: Buffer.concat(chunks).toString(),
-							}),
-						);
-					},
-				);
-				request.on("error", reject);
-				request.end();
-			},
-		);
-		expect(body).toEqual({ status: 200, headers: { "content-length": "4" }, text: "file" });
-		expect(fake.callsOf("net.fetch").at(-1)?.params.url).toBe("https://cdn/f");
-	});
-
-	it("net.request carries the session's partition and answers a challenge through its login listener", async () => {
-		const challenge = { isProxy: true, scheme: "basic", host: "proxy.corp", port: 3128, realm: "corp" };
-		const answers: unknown[] = [];
-		fake.answers.set("net.fetch", async params => {
-			answers.push(await shell.call("net.login", { reqId: params.reqId, ...challenge }));
-			setImmediate(() => void shell.event("net.end", { reqId: params.reqId }));
-			return { status: 200, statusText: "OK", url: String(params.url), redirected: false, headers: [] };
-		});
-		const run = (options: Record<string, unknown>, onLogin?: (...args: unknown[]) => void) =>
-			new Promise<void>((resolve, reject) => {
-				const request = electron.net.request({ url: "https://cdn/f", ...options });
-				if (onLogin) request.on("login", onLogin);
-				request.on("response", (response: NodeJS.ReadableStream) => {
-					response.on("data", () => undefined);
-					response.on("end", resolve);
-				});
-				request.on("error", reject);
-				request.end();
-			});
-		const updaterSession = electron.session.fromPartition("electron-updater", { cache: false });
-		await run({ session: updaterSession }, (info, callback) => {
-			expect(info).toEqual(challenge);
-			(callback as (username?: string, password?: string) => void)("user", "secret");
-		});
-		await run({}, (_info, callback) => (callback as () => void)());
-		await run({});
-		expect(answers).toEqual([{ username: "user", password: "secret" }, { cancel: true }, { cancel: true }]);
-		expect(fake.callsOf("net.fetch").map(call => call.params.partition)).toEqual([
-			"electron-updater",
-			undefined,
-			undefined,
-		]);
-	});
-
 	it("answers isOnline from the facts and net.online, and resolves hosts through the shell", async () => {
 		expect(electron.net.isOnline()).toBe(true);
 		await shell.event("net.online", { online: false });
@@ -1687,7 +1531,7 @@ describe("menus, dialogs and the small modules", () => {
 		expect(closed).toEqual(["Allow?", "Again?"]);
 	});
 
-	it("mirrors screen, theme and power state from the facts and the shell's pushes", async () => {
+	it("mirrors screen and power state from the facts and the shell's pushes, and asks for the theme", async () => {
 		const { screen, nativeTheme, powerMonitor, systemPreferences, powerSaveBlocker } = electron;
 		expect(screen.getPrimaryDisplay()).toMatchObject({
 			id: 1,
@@ -1705,13 +1549,21 @@ describe("menus, dialogs and the small modules", () => {
 		});
 		await settle();
 		expect(added).toEqual([3]);
-		expect(nativeTheme.shouldUseDarkColors).toBe(true);
-		const updated: boolean[] = [];
-		nativeTheme.on("updated", () => updated.push(nativeTheme.shouldUseDarkColors));
-		await shell.event("theme.changed", { dark: false, highContrast: false, inverted: false, reducedMotion: true });
-		await settle();
-		expect(updated).toEqual([false]);
-		expect(systemPreferences.getAnimationSettings().prefersReducedMotion).toBe(true);
+		// The theme is the shell's: never mirrored, asked for (`theme.facts`) when main needs it.
+		expect(() => nativeTheme.shouldUseDarkColors).toThrow(/shouldUseDarkColorsAsync/);
+		expect(() => systemPreferences.getAnimationSettings()).toThrow(/getAnimationSettingsAsync/);
+		fake.answers.set("theme.facts", () => ({
+			dark: false,
+			highContrast: false,
+			inverted: false,
+			reducedMotion: true,
+		}));
+		const asks = nativeTheme as unknown as { shouldUseDarkColorsAsync(): Promise<boolean> };
+		expect(await asks.shouldUseDarkColorsAsync()).toBe(false);
+		const animation = systemPreferences as unknown as {
+			getAnimationSettingsAsync(): Promise<{ prefersReducedMotion: boolean }>;
+		};
+		expect((await animation.getAnimationSettingsAsync()).prefersReducedMotion).toBe(true);
 		fake.answers.set("theme.setSource", () => ({ dark: true, highContrast: false, inverted: false }));
 		nativeTheme.themeSource = "dark";
 		expect(nativeTheme.themeSource).toBe("dark");
@@ -1748,33 +1600,6 @@ describe("menus, dialogs and the small modules", () => {
 		const id = powerSaveBlocker.start("prevent-app-suspension");
 		expect(powerSaveBlocker.isStarted(id)).toBe(true);
 		powerSaveBlocker.stop(id);
-	});
-
-	it("answers shouldUseDarkColors from the OS's own scheme the moment the source goes back to system", async () => {
-		const { nativeTheme } = electron;
-		const os = { dark: true, highContrast: false, inverted: false };
-		const answerWith = (effective: boolean, system?: typeof os) =>
-			fake.answers.set("theme.setSource", () => ({ ...os, dark: effective, ...(system ? { system } : {}) }));
-		const updated: boolean[] = [];
-		nativeTheme.on("updated", () => updated.push(nativeTheme.shouldUseDarkColors));
-		expect(nativeTheme.shouldUseDarkColors).toBe(true);
-
-		answerWith(false, os);
-		nativeTheme.themeSource = "light";
-		expect(nativeTheme.shouldUseDarkColors).toBe(false);
-		await settle();
-		nativeTheme.themeSource = "system";
-		expect(nativeTheme.shouldUseDarkColors).toBe(true);
-		expect(updated).toEqual([false, true]);
-
-		// The OS moves while a source forces light: the shell names it in `system`, the effective facts do not move.
-		answerWith(false, os);
-		nativeTheme.themeSource = "light";
-		await settle();
-		await shell.event("theme.changed", { ...os, dark: false, system: { ...os, dark: false } });
-		await settle();
-		nativeTheme.themeSource = "system";
-		expect(nativeTheme.shouldUseDarkColors).toBe(false);
 	});
 
 	it("shows a notification and routes its click back", async () => {

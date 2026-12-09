@@ -1,5 +1,5 @@
-//! The shell's outbound bus (H final, docs/rust-node-removal.md §3): every event a native service sends (`emit`,
-//! `emit_bin`: `wc.event`, `win.state`, `ipc.send`, `net.chunk`, …) and every request it makes (`request`,
+//! The shell's outbound bus (H final, docs/rust-node-removal.md §3): every event a native service sends (`emit`:
+//! `wc.event`, `win.state`, `ipc.send`, …) and every request it makes (`request`,
 //! `request_blocking`, `cancel_request`: `app.quitHook`, `ipc.invoke`, …) leaves through this module,
 //! never through `node_host` or `crate::host`. They write to the installed `EventSink`/`RequestSink` (plain function
 //! pointers in a once-only `OnceLock`, so a call costs what the direct `host::*` call did and keeps its wire, ids and
@@ -34,19 +34,19 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
 
-/// Where `emit`/`emit_bin` write. Plain function pointers, so an event keeps its order (one thread's events reach the
-/// sink in the order they were emitted; the sink keeps that order on the wire).
+/// Where `emit` writes: JSON events only (the binary form went with `net.chunk`, H final's twenty-second unit, and its
+/// sink slot with the twenty-third). Plain function pointers, so an event keeps its order (one thread's
+/// events reach the sink in the order they were emitted; the sink keeps that order on the wire).
 #[derive(Clone, Copy)]
 pub(crate) struct EventSink {
     /// What the sink is, for the log line and tests (`host` for Node's, `native` for the router).
     pub(crate) name: &'static str,
     pub(crate) event: fn(&str, Value),
-    pub(crate) event_bin: fn(&str, Value, &[u8]),
 }
 
 static EVENT_SINK: OnceLock<EventSink> = OnceLock::new();
 
-/// Installs the sink every later `emit`/`emit_bin` writes to. Once only, and only before the first event (which fixes
+/// Installs the sink every later `emit` writes to. Once only, and only before the first event (which fixes
 /// `EventSink::HOST`): otherwise it is handed back unchanged.
 fn set_event_sink(sink: EventSink) -> Result<(), EventSink> {
     EVENT_SINK.set(sink)?;
@@ -67,11 +67,6 @@ fn sink_in(cell: &OnceLock<EventSink>) -> &EventSink {
 /// it before Node connected.
 pub(crate) fn emit(name: &str, data: Value) {
     (event_sink().event)(name, data);
-}
-
-/// `emit` with a binary payload after the JSON (e.g. `net.chunk`).
-pub(crate) fn emit_bin(name: &str, data: Value, bin: &[u8]) {
-    (event_sink().event_bin)(name, data, bin);
 }
 
 /// A request's answer handler: runs once with the answer (or `gone`), the binary payload after it when there is one.
@@ -152,7 +147,7 @@ pub(crate) enum RequestRoute {
 pub(crate) enum EventRoute {
     /// Consumed in Rust; never reaches the fallback sink.
     Handled,
-    /// Not owned natively for this event; the router forwards `(data, bin)` to the fallback sink unchanged.
+    /// Not owned natively for this event; the router forwards `data` to the fallback sink unchanged.
     #[cfg_attr(
         not(test),
         expect(
@@ -167,8 +162,8 @@ pub(crate) enum EventRoute {
 /// `Fallback` so the router passes the call on to the host unchanged.
 pub(crate) type NativeRequest = fn(Value, Option<&[u8]>, Answer) -> RequestRoute;
 /// A native event handler: consumes the event in place of Node (`Handled`) or hands `data` back in `Fallback` so the
-/// router forwards the event (and any binary tail) to the host unchanged.
-pub(crate) type NativeEvent = fn(Value, Option<&[u8]>) -> EventRoute;
+/// router forwards the event to the host unchanged.
+pub(crate) type NativeEvent = fn(Value) -> EventRoute;
 
 /// The methods and events the shell handles itself, by name.
 pub(crate) struct Routes {
@@ -292,7 +287,7 @@ pub(crate) const CLOSE_TO_TRAY_NOTICE_PREF: &str = "closeToTrayNoticeShown";
 /// `serveCloseToTray`): the core stores it (`prefs.update` on `<userData>/prefs.json`) and tells main's open prefs
 /// copies `changed`, so main's next read sees it. `last_close.rs` already holds it as shown. The write's answer is
 /// waited for off the caller's (UI) thread and only logged.
-fn native_close_to_tray_notice_shown(_data: Value, _bin: Option<&[u8]>) -> EventRoute {
+fn native_close_to_tray_notice_shown(_data: Value) -> EventRoute {
     set_pref_true(CLOSE_TO_TRAY_NOTICE_PREF);
     EventRoute::Handled
 }
@@ -328,7 +323,7 @@ static FOLDER_NOTICE_SHOWN: AtomicBool = AtomicBool::new(false);
 /// one notice (`folderAccess.title`/`.body`, in the shell's UI language) whose click opens Full Disk Access. A dialog
 /// the stopping watch still read changes nothing. The line main wrote to `gui-runtime.jsonl` (`background-task`,
 /// `mac-folder-prompt`) is the shell log's `folder_prompts.notice` now.
-fn native_folder_prompt(data: Value, _bin: Option<&[u8]>) -> EventRoute {
+fn native_folder_prompt(data: Value) -> EventRoute {
     folder_prompt_once(&FOLDER_NOTICE_SHOWN, &data);
     EventRoute::Handled
 }
@@ -378,7 +373,7 @@ fn native_tray_update(_params: Value, _bin: Option<&[u8]>, answer: Answer) -> Re
 /// Native `tray.runUpdate {action}` (was main's `serveTray` `runUpdate`: `checkForUpdate()`, `downloadUpdate()` or
 /// `applyUpdate()`): the core's updater owner runs it (`appUpdate.run`); another action is ignored, as main ignored it.
 /// Its answer is waited for off the caller's (UI) thread and only logged.
-fn native_tray_run_update(data: Value, _bin: Option<&[u8]>) -> EventRoute {
+fn native_tray_run_update(data: Value) -> EventRoute {
     if let Some(action @ ("check" | "download" | "install")) = data["action"].as_str() {
         let started = call_core("appUpdate.run", json!({"action": action}));
         std::thread::spawn(move || {
@@ -386,6 +381,149 @@ fn native_tray_run_update(data: Value, _bin: Option<&[u8]>) -> EventRoute {
         });
     }
     EventRoute::Handled
+}
+
+/// How long a GPU fallback's relaunch waits for its log lines before it ends the app anyway.
+const RELAUNCH_LOG_WAIT: Duration = Duration::from_secs(5);
+
+/// Native `app.childProcessGone {type, reason, exitCode, serviceName?, name?, launchDecision?}` (was main's
+/// `child-process-gone` listener in `src/main/index.ts` and `applyLaunchDecision`, `src/main/gpu-fallback.ts`): the
+/// core writes main's `child-process` line to `gui-runtime.jsonl` (`logs.runtime`), then the launch guard's line
+/// (`launchDecision.log`, the marker and history already written by `launch_protection`); a decision to relaunch
+/// writes the run's end line (`app-quit`, `Exiting with code 0`, which main's `app.exit(0)` wrote through its `quit`
+/// listener) and relaunches the shell as main's `app.relaunch(); app.exit(0)` did (`crate::relaunch_now`), once the
+/// lines are written (at most `RELAUNCH_LOG_WAIT`). The lines are sent on the caller's thread, in that order, and
+/// waited for off it.
+fn native_child_process_gone(data: Value) -> EventRoute {
+    let decision = &data["launchDecision"];
+    let relaunch = decision["relaunch"] == true;
+    let mut reports = vec![child_process_report(&data)];
+    if decision["log"].is_object() {
+        reports.push(decision["log"].clone());
+    }
+    if relaunch {
+        reports.push(json!({
+            "source": "app-quit",
+            "message": "Exiting with code 0",
+            "details": {"end": true, "code": 0},
+        }));
+    }
+    let written: Vec<_> = reports
+        .into_iter()
+        .map(|report| write_runtime_log(runtime_log_context(), report))
+        .collect();
+    let relaunch = relaunch.then(relauncher);
+    std::thread::spawn(move || {
+        for started in written {
+            if let Err(error) = started.and_then(|call| call.wait_for(RELAUNCH_LOG_WAIT)) {
+                log::log(
+                    "native_sink.core_failed",
+                    json!({"method": "logs.runtime", "error": error}),
+                );
+            }
+        }
+        if let Some(relaunch) = relaunch {
+            relaunch();
+        }
+    });
+    EventRoute::Handled
+}
+
+/// Main's `child-process` line for an `app.childProcessGone`'s details.
+fn child_process_report(details: &Value) -> Value {
+    let text = |key: &str| match &details[key] {
+        Value::String(text) => text.clone(),
+        Value::Null => "undefined".to_owned(),
+        other => other.to_string(),
+    };
+    let mut fields = serde_json::Map::new();
+    fields.insert("type".into(), details["type"].clone());
+    fields.insert("reason".into(), details["reason"].clone());
+    if let Some(code) = details.get("exitCode") {
+        fields.insert("exitCode".into(), code.clone());
+    }
+    fields.insert("serviceName".into(), details["serviceName"].clone());
+    fields.insert("name".into(), details["name"].clone());
+    json!({
+        "source": "child-process",
+        "message": format!("{} process exited: {}", text("type"), text("reason")),
+        "details": fields,
+    })
+}
+
+/// Native `window.log {wcId, entry}` (was `serveWindows`' listener and `WindowManager`'s writer, `src/main/window.ts`):
+/// the line about an app window's page (`app_window.rs`), written by the core (`logs.runtime`) with the context main
+/// gave it, the window's id and the cwd Node last told the shell (`window.cwd`, `app_window::cwd`; none before it did,
+/// as main wrote none for a window it had no record of). Sent on the caller's thread; its answer is waited for off it
+/// and only logged.
+fn native_window_log(data: Value) -> EventRoute {
+    let Some(wc) = data["wcId"].as_u64() else {
+        log::log("native_sink.window_log_invalid", json!({"data": data}));
+        return EventRoute::Handled;
+    };
+    let mut context = runtime_log_context();
+    context["windowId"] = json!(wc);
+    if let Some(cwd) = crate::app_window::cwd(wc) {
+        context["cwd"] = json!(cwd);
+    }
+    let written = write_runtime_log(context, data["entry"].clone());
+    std::thread::spawn(move || {
+        let _ = wait_core("logs.runtime", written);
+    });
+    EventRoute::Handled
+}
+
+/// A `gui-runtime.jsonl` line of the shell's own (`quit_chain`'s asker), with main's context: sent on the caller's
+/// thread, so it is written before anything the caller sends Node after it; its answer is waited for off it and only
+/// logged.
+pub(crate) fn write_runtime_line(report: Value) {
+    let written = write_runtime_log(runtime_log_context(), report);
+    std::thread::spawn(move || {
+        let _ = wait_core("logs.runtime", written);
+    });
+}
+
+/// One `gui-runtime.jsonl` line through the core's `logs.runtime`, sent on the caller's thread, with `context` (main's
+/// `RuntimeLogContext`: [`runtime_log_context`], with a window's id and cwd for a line about its page).
+fn write_runtime_log(context: Value, report: Value) -> Result<crate::core_ipc::PendingCall, Value> {
+    let Some(file) = runtime_log_path() else {
+        return Err(json!({"code": "unavailable", "message": "the runtime log path is not set"}));
+    };
+    call_core(
+        "logs.runtime",
+        json!({"file": file, "context": context, "report": report}),
+    )
+}
+
+/// main's `RuntimeLogContext` for the shell: the app's version, Node's name of the platform and the shell's pid.
+fn runtime_log_context() -> Value {
+    #[cfg(test)]
+    let version = "0.0.0-test".to_owned();
+    #[cfg(not(test))]
+    let version = crate::ipc_router::app_version(&crate::runtime().app_package);
+    let platform = match std::env::consts::OS {
+        "macos" => "darwin",
+        "windows" => "win32",
+        other => other,
+    };
+    json!({"appVersion": version, "platform": platform, "pid": std::process::id()})
+}
+
+/// What relaunches the app: `crate::relaunch_now`, or in a test the caller thread's `TEST_RELAUNCH`.
+fn relauncher() -> Box<dyn FnOnce() + Send> {
+    #[cfg(test)]
+    if let Some(seen) = TEST_RELAUNCH.with(|cell| cell.borrow().clone()) {
+        return Box::new(move || {
+            let _ = seen.send(());
+        });
+    }
+    Box::new(crate::relaunch_now)
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_RELAUNCH: std::cell::RefCell<Option<mpsc::Sender<()>>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 /// One of the core's own methods on the shell's core connection (`core_ipc::call_method`), sent on the caller's
@@ -450,12 +588,14 @@ const ROUTES: Routes = Routes {
         ("tray.update", native_tray_update),
     ],
     events: &[
+        ("app.childProcessGone", native_child_process_gone),
         (
             "app.closeToTrayNoticeShown",
             native_close_to_tray_notice_shown,
         ),
         ("system.folderPrompt", native_folder_prompt),
         ("tray.runUpdate", native_tray_run_update),
+        ("window.log", native_window_log),
     ],
 };
 
@@ -517,24 +657,15 @@ fn route_cancel_in(fallback: &RequestSink, id: u64) {
     }
 }
 
-fn route_event_in(
-    routes: &Routes,
-    fallback: &EventSink,
-    name: &str,
-    data: Value,
-    bin: Option<&[u8]>,
-) {
+fn route_event_in(routes: &Routes, fallback: &EventSink, name: &str, data: Value) {
     let data = match routes.event(name) {
-        Some(handler) => match handler(data, bin) {
+        Some(handler) => match handler(data) {
             EventRoute::Handled => return,
             EventRoute::Fallback(data) => data,
         },
         None => data,
     };
-    match bin {
-        None => (fallback.event)(name, data),
-        Some(bin) => (fallback.event_bin)(name, data, bin),
-    }
+    (fallback.event)(name, data);
 }
 
 fn routed_request(method: &str, params: Value, bin: Option<&[u8]>, answer: Answer) -> u64 {
@@ -554,11 +685,7 @@ fn routed_cancel_request(id: u64) {
 }
 
 fn routed_event(name: &str, data: Value) {
-    route_event_in(&ROUTES, &EventSink::HOST, name, data, None);
-}
-
-fn routed_event_bin(name: &str, data: Value, bin: &[u8]) {
-    route_event_in(&ROUTES, &EventSink::HOST, name, data, Some(bin));
+    route_event_in(&ROUTES, &EventSink::HOST, name, data);
 }
 
 /// The router as a request sink: `ROUTES`' methods in Rust, the rest through the host.
@@ -573,7 +700,6 @@ const REQUESTS: RequestSink = RequestSink {
 const EVENTS: EventSink = EventSink {
     name: "native",
     event: routed_event,
-    event_bin: routed_event_bin,
 };
 
 /// Installs the router as the request and event sink, with `runtime_log` (the profile's `gui-runtime.jsonl`) for the
@@ -606,9 +732,9 @@ mod tests {
         HostRequest(String, Value, Option<Vec<u8>>),
         HostBlocking(String, Value),
         HostCancel(u64),
-        HostEvent(String, Value, Option<Vec<u8>>),
+        HostEvent(String, Value),
         NativeRequest(Value, Option<Vec<u8>>),
-        NativeEvent(Value, Option<Vec<u8>>),
+        NativeEvent(Value),
     }
 
     thread_local! {
@@ -635,11 +761,7 @@ mod tests {
     }
 
     fn host_event(name: &str, data: Value) {
-        see(Seen::HostEvent(name.into(), data, None));
-    }
-
-    fn host_event_bin(name: &str, data: Value, bin: &[u8]) {
-        see(Seen::HostEvent(name.into(), data, Some(bin.to_vec())));
+        see(Seen::HostEvent(name.into(), data));
     }
 
     const HOST_REQUESTS: RequestSink = RequestSink {
@@ -652,7 +774,6 @@ mod tests {
     const HOST_EVENTS: EventSink = EventSink {
         name: "host",
         event: host_event,
-        event_bin: host_event_bin,
     };
 
     fn native_ping(params: Value, bin: Option<&[u8]>, answer: Answer) -> RequestRoute {
@@ -674,14 +795,14 @@ mod tests {
         RequestRoute::Handled
     }
 
-    fn native_tick(data: Value, bin: Option<&[u8]>) -> EventRoute {
-        see(Seen::NativeEvent(data, bin.map(<[u8]>::to_vec)));
+    fn native_tick(data: Value) -> EventRoute {
+        see(Seen::NativeEvent(data));
         EventRoute::Handled
     }
 
-    fn native_partial_tick(data: Value, bin: Option<&[u8]>) -> EventRoute {
+    fn native_partial_tick(data: Value) -> EventRoute {
         if data["native"] == true {
-            see(Seen::NativeEvent(data, bin.map(<[u8]>::to_vec)));
+            see(Seen::NativeEvent(data));
             EventRoute::Handled
         } else {
             EventRoute::Fallback(data)
@@ -809,47 +930,17 @@ mod tests {
 
     #[test]
     fn native_events_stay_in_rust_and_the_rest_reach_the_host_in_order() {
-        route_event_in(
-            &TEST_ROUTES,
-            &HOST_EVENTS,
-            "wc.event",
-            json!({"wcId": 3}),
-            None,
-        );
-        route_event_in(&TEST_ROUTES, &HOST_EVENTS, "native.tick", json!(1), None);
-        route_event_in(
-            &TEST_ROUTES,
-            &HOST_EVENTS,
-            "net.chunk",
-            json!({"reqId": "r"}),
-            Some(&[0, 255]),
-        );
-        route_event_in(
-            &TEST_ROUTES,
-            &HOST_EVENTS,
-            "native.tick",
-            json!(2),
-            Some(&[9]),
-        );
-        route_event_in(
-            &TEST_ROUTES,
-            &HOST_EVENTS,
-            "win.state",
-            json!({"winId": 1}),
-            None,
-        );
+        route_event_in(&TEST_ROUTES, &HOST_EVENTS, "wc.event", json!({"wcId": 3}));
+        route_event_in(&TEST_ROUTES, &HOST_EVENTS, "native.tick", json!(1));
+        route_event_in(&TEST_ROUTES, &HOST_EVENTS, "native.tick", json!(2));
+        route_event_in(&TEST_ROUTES, &HOST_EVENTS, "win.state", json!({"winId": 1}));
         assert_eq!(
             take(),
             vec![
-                Seen::HostEvent("wc.event".into(), json!({"wcId": 3}), None),
-                Seen::NativeEvent(json!(1), None),
-                Seen::HostEvent(
-                    "net.chunk".into(),
-                    json!({"reqId": "r"}),
-                    Some(vec![0, 255])
-                ),
-                Seen::NativeEvent(json!(2), Some(vec![9])),
-                Seen::HostEvent("win.state".into(), json!({"winId": 1}), None),
+                Seen::HostEvent("wc.event".into(), json!({"wcId": 3})),
+                Seen::NativeEvent(json!(1)),
+                Seen::NativeEvent(json!(2)),
+                Seen::HostEvent("win.state".into(), json!({"winId": 1})),
             ]
         );
     }
@@ -859,7 +950,9 @@ mod tests {
         assert_eq!(ROUTES.requests.len(), 2);
         assert!(ROUTES.request("window.notice").is_some());
         assert!(ROUTES.request("tray.update").is_some());
-        assert_eq!(ROUTES.events.len(), 3);
+        assert_eq!(ROUTES.events.len(), 5);
+        assert!(ROUTES.event("app.childProcessGone").is_some());
+        assert!(ROUTES.event("window.log").is_some());
         assert!(ROUTES.event("app.closeToTrayNoticeShown").is_some());
         assert!(ROUTES.event("system.folderPrompt").is_some());
         assert!(ROUTES.event("tray.runUpdate").is_some());
@@ -1031,39 +1124,25 @@ mod tests {
     }
 
     #[test]
-    fn partial_native_event_can_fall_back_to_host_preserving_binary_payload() {
+    fn partial_native_event_can_fall_back_to_host_unchanged() {
         let _ = take();
         route_event_in(
             &TEST_ROUTES,
             &HOST_EVENTS,
             "native.partial",
             json!({"native": true}),
-            None,
         );
         route_event_in(
             &TEST_ROUTES,
             &HOST_EVENTS,
             "native.partial",
             json!({"native": false}),
-            None,
-        );
-        route_event_in(
-            &TEST_ROUTES,
-            &HOST_EVENTS,
-            "native.partial",
-            json!({"native": false, "bin": true}),
-            Some(&[7, 8]),
         );
         assert_eq!(
             take(),
             vec![
-                Seen::NativeEvent(json!({"native": true}), None),
-                Seen::HostEvent("native.partial".into(), json!({"native": false}), None),
-                Seen::HostEvent(
-                    "native.partial".into(),
-                    json!({"native": false, "bin": true}),
-                    Some(vec![7, 8]),
-                ),
+                Seen::NativeEvent(json!({"native": true})),
+                Seen::HostEvent("native.partial".into(), json!({"native": false})),
             ]
         );
     }
@@ -1366,6 +1445,186 @@ mod tests {
         assert!(take().is_empty());
     }
 
+    /// Runs `f` with this thread's relaunches counted on the returned receiver (disconnected once every relaunch the
+    /// handlers took has run or was dropped).
+    fn with_test_relaunch<R>(f: impl FnOnce() -> R) -> (R, mpsc::Receiver<()>) {
+        let (tx, rx) = mpsc::channel();
+        TEST_RELAUNCH.with(|cell| *cell.borrow_mut() = Some(tx));
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                TEST_RELAUNCH.with(|cell| *cell.borrow_mut() = None);
+            }
+        }
+        let reset = Reset;
+        let out = f();
+        drop(reset);
+        (out, rx)
+    }
+
+    #[test]
+    fn child_process_gone_is_logged_by_the_core_and_relaunches_without_node() {
+        let _ = take();
+        let log = "/profile/logs/gui-runtime.jsonl";
+        let guard = |message: &str| json!({"source": "gpu-fallback", "message": message, "details": {"reason": "crashed"}});
+        let (((), calls), relaunched) = with_test_relaunch(|| {
+            with_test_runtime_log_path(Some(log), || {
+                with_test_core(
+                    None,
+                    |_, _| Ok(Value::Null),
+                    || {
+                        // A crash the guard settles: its line, no relaunch.
+                        route_event_in(
+                            &ROUTES,
+                            &HOST_EVENTS,
+                            "app.childProcessGone",
+                            json!({"reason": "crashed", "exitCode": -1, "type": "GPU", "launchDecision": {"log": guard("settled")}}),
+                        );
+                        // The guard relaunches: its line, the run's end line, then the relaunch.
+                        route_event_in(
+                            &ROUTES,
+                            &HOST_EVENTS,
+                            "app.childProcessGone",
+                            json!({"reason": "oom", "exitCode": null, "type": "GPU", "launchDecision": {"relaunch": true, "log": guard("relaunching")}}),
+                        );
+                        // No guard (`launchDecision` null) and a helper with a name: main's line alone.
+                        route_event_in(
+                            &ROUTES,
+                            &HOST_EVENTS,
+                            "app.childProcessGone",
+                            json!({"type": "Utility", "reason": "clean-exit", "name": "Audio", "launchDecision": null}),
+                        );
+                    },
+                )
+            })
+        });
+        let write = |report: Value| {
+            (
+                "logs.runtime".to_owned(),
+                json!({"file": log, "context": runtime_log_context(), "report": report}),
+            )
+        };
+        // main's `child-process-gone` listener's line, then `applyLaunchDecision`'s, then `app.exit(0)`'s end line.
+        assert_eq!(
+            calls,
+            vec![
+                write(json!({
+                    "source": "child-process",
+                    "message": "GPU process exited: crashed",
+                    "details": {"type": "GPU", "reason": "crashed", "exitCode": -1, "serviceName": null, "name": null},
+                })),
+                write(guard("settled")),
+                write(json!({
+                    "source": "child-process",
+                    "message": "GPU process exited: oom",
+                    "details": {"type": "GPU", "reason": "oom", "exitCode": null, "serviceName": null, "name": null},
+                })),
+                write(guard("relaunching")),
+                write(
+                    json!({"source": "app-quit", "message": "Exiting with code 0", "details": {"end": true, "code": 0}})
+                ),
+                write(json!({
+                    "source": "child-process",
+                    "message": "Utility process exited: clean-exit",
+                    "details": {"type": "Utility", "reason": "clean-exit", "serviceName": null, "name": "Audio"},
+                })),
+            ]
+        );
+        // One relaunch, after its lines were written.
+        assert_eq!(relaunched.recv(), Ok(()));
+        assert!(relaunched.recv().is_err());
+        assert!(take().is_empty());
+        assert_eq!(runtime_log_context()["pid"], json!(std::process::id()));
+    }
+
+    #[test]
+    fn window_log_is_written_by_the_core_with_the_windows_id_and_cwd() {
+        let _ = take();
+        let log = "/profile/logs/gui-runtime.jsonl";
+        // Ids no other test uses: the cwds are the process's.
+        crate::app_window::set_cwd(90_001, "/work/old".into());
+        crate::app_window::set_cwd(90_001, "/work/project".into());
+        let entry = json!({"source": "renderer-unresponsive", "message": "Renderer stopped responding", "url": "app://momo/index.html?slot=1"});
+        let ((), calls) = with_test_runtime_log_path(Some(log), || {
+            with_test_core(
+                None,
+                |_, _| Ok(Value::Null),
+                || {
+                    for wc in [90_001, 90_002] {
+                        route_event_in(
+                            &ROUTES,
+                            &HOST_EVENTS,
+                            "window.log",
+                            json!({"wcId": wc, "entry": entry}),
+                        );
+                    }
+                    // Not a window's line: nothing is written.
+                    route_event_in(&ROUTES, &HOST_EVENTS, "window.log", json!({"entry": entry}));
+                },
+            )
+        });
+        let context = |wc: u64, cwd: Option<&str>| {
+            let mut context = runtime_log_context();
+            context["windowId"] = json!(wc);
+            if let Some(cwd) = cwd {
+                context["cwd"] = json!(cwd);
+            }
+            context
+        };
+        // main's `writeRuntimeLog(entry, {windowId, cwd: record?.cwd})`: the last cwd told, none for a window never told.
+        assert_eq!(
+            calls,
+            vec![
+                (
+                    "logs.runtime".to_owned(),
+                    json!({"file": log, "context": context(90_001, Some("/work/project")), "report": entry}),
+                ),
+                (
+                    "logs.runtime".to_owned(),
+                    json!({"file": log, "context": context(90_002, None), "report": entry}),
+                ),
+            ]
+        );
+        assert!(take().is_empty());
+        crate::app_window::closed(90_001);
+        assert_eq!(crate::app_window::cwd(90_001), None);
+    }
+
+    #[test]
+    fn a_relaunch_the_core_cannot_log_still_happens() {
+        let _ = take();
+        let ((), relaunched) = with_test_relaunch(|| {
+            with_test_runtime_log_path(None, || {
+                route_event_in(
+                    &ROUTES,
+                    &HOST_EVENTS,
+                    "app.childProcessGone",
+                    json!({"type": "GPU", "reason": "crashed", "launchDecision": {"relaunch": true, "log": {"source": "gpu-fallback", "message": "m"}}}),
+                );
+            });
+            with_test_runtime_log_path(Some("/p/logs/gui-runtime.jsonl"), || {
+                with_test_core(
+                    None,
+                    |_, _| {
+                        Err(json!({"code": "core_exited", "message": "momo-core is not running"}))
+                    },
+                    || {
+                        route_event_in(
+                            &ROUTES,
+                            &HOST_EVENTS,
+                            "app.childProcessGone",
+                            json!({"type": "GPU", "reason": "crashed", "launchDecision": {"relaunch": true, "log": {"source": "gpu-fallback", "message": "m"}}}),
+                        );
+                    },
+                )
+            });
+        });
+        assert_eq!(relaunched.recv(), Ok(()));
+        assert_eq!(relaunched.recv(), Ok(()));
+        assert!(relaunched.recv().is_err());
+        assert!(take().is_empty());
+    }
+
     #[test]
     fn tray_run_update_is_run_by_the_cores_updater_not_node() {
         let _ = take();
@@ -1379,10 +1638,9 @@ mod tests {
                         &HOST_EVENTS,
                         "tray.runUpdate",
                         json!({"action": action}),
-                        None,
                     );
                 }
-                route_event_in(&ROUTES, &HOST_EVENTS, "tray.runUpdate", json!({}), None);
+                route_event_in(&ROUTES, &HOST_EVENTS, "tray.runUpdate", json!({}));
             },
         );
         // serveTray's `runUpdate` ran only these three; the core maps each to main's call (app_update `tray_run`).
@@ -1409,7 +1667,6 @@ mod tests {
                     &HOST_EVENTS,
                     "app.closeToTrayNoticeShown",
                     json!({}),
-                    None,
                 );
             },
         );
@@ -1431,7 +1688,6 @@ mod tests {
                     &HOST_EVENTS,
                     "app.closeToTrayNoticeShown",
                     json!({}),
-                    None,
                 );
             },
         );
@@ -1508,7 +1764,6 @@ mod tests {
                             &HOST_EVENTS,
                             "system.folderPrompt",
                             json!({"service": "kTCCServiceSystemPolicyDesktopFolder", "responsible": "com.seuput.momo"}),
-                            None,
                         );
                     }
                 },
@@ -1534,25 +1789,20 @@ mod sink_tests {
     use super::*;
     use std::cell::RefCell;
 
-    /// One event a sink got: its name, JSON and binary payload.
-    type Seen = (String, Value, Option<Vec<u8>>);
+    /// One event a sink got: its name and JSON.
+    type Seen = (String, Value);
 
     thread_local! {
         static SEEN: RefCell<Vec<Seen>> = const { RefCell::new(Vec::new()) };
     }
 
     fn record(name: &str, data: Value) {
-        SEEN.with(|s| s.borrow_mut().push((name.into(), data, None)));
-    }
-
-    fn record_bin(name: &str, data: Value, bin: &[u8]) {
-        SEEN.with(|s| s.borrow_mut().push((name.into(), data, Some(bin.to_vec()))));
+        SEEN.with(|s| s.borrow_mut().push((name.into(), data)));
     }
 
     const RECORDER: EventSink = EventSink {
         name: "recorder",
         event: record,
-        event_bin: record_bin,
     };
 
     #[test]
@@ -1571,7 +1821,6 @@ mod sink_tests {
         let sink = sink_in(&cell);
         assert_eq!(sink.name, "recorder");
         (sink.event)("wc.event", json!({"wcId": 3, "name": "focus", "args": []}));
-        (sink.event_bin)("net.chunk", json!({"reqId": "r1"}), &[0, 255, 7]);
         (sink.event)("win.state", json!({"winId": 1}));
         let seen = SEEN.with(|s| s.take());
         assert_eq!(
@@ -1580,14 +1829,8 @@ mod sink_tests {
                 (
                     "wc.event".to_string(),
                     json!({"wcId": 3, "name": "focus", "args": []}),
-                    None
                 ),
-                (
-                    "net.chunk".to_string(),
-                    json!({"reqId": "r1"}),
-                    Some(vec![0, 255, 7])
-                ),
-                ("win.state".to_string(), json!({"winId": 1}), None),
+                ("win.state".to_string(), json!({"winId": 1})),
             ]
         );
     }
@@ -1741,28 +1984,16 @@ mod node_owned {
             "ipc-main.ts: main's ipcMain sendSync listeners",
         ),
         (
-            "net.login",
-            Request,
-            All,
-            "net.ts: the ClientRequest by reqId and its login listeners",
-        ),
-        (
             "protocol.request",
             Request,
             All,
             "session.ts: the protocol.handle registry per partition",
         ),
         (
-            "session.openPath",
-            Request,
-            All,
-            "window.ts: the window records and the session index",
-        ),
-        (
             "session.spawnWindow",
             Request,
             All,
-            "index.ts: the sidecar pool behind spawnWindow",
+            "index.ts: the sidecar pool and saved layouts behind spawnWindow (the folder's window is matched by entry.rs)",
         ),
         (
             "wc.login",
@@ -1783,40 +2014,10 @@ mod node_owned {
             "web-contents.ts: the WebContents' window-open handler",
         ),
         (
-            "app.childProcessGone",
-            Event,
-            All,
-            "app.ts: child-process-gone listeners and the launch decision",
-        ),
-        (
-            "app.quitAsked",
-            Event,
-            All,
-            "app-quit.ts: who asked for the quit (approveQuit/logQuitAsked)",
-        ),
-        (
-            "app.ready",
-            Event,
-            All,
-            "app.ts: whenReady and the startup marks",
-        ),
-        (
             "ipc.send",
             Event,
             All,
             "ipc-main.ts: main's ipcMain.on listeners",
-        ),
-        (
-            "net.chunk",
-            Event,
-            All,
-            "net.ts: the ClientRequest's response stream by reqId",
-        ),
-        (
-            "net.end",
-            Event,
-            All,
-            "net.ts: the ClientRequest's response stream by reqId",
         ),
         (
             "protocol.ack",
@@ -1835,12 +2036,6 @@ mod node_owned {
             Event,
             All,
             "session.ts: will-download listeners and their DownloadItems",
-        ),
-        (
-            "theme.changed",
-            Event,
-            All,
-            "desktop.ts: the nativeTheme mirror and its listeners",
         ),
         (
             "wc.cdp.detached",
@@ -1884,12 +2079,6 @@ mod node_owned {
             All,
             "browser-window.ts: the BrowserWindow mirror",
         ),
-        (
-            "window.log",
-            Event,
-            All,
-            "window.ts: the window record's cwd and the runtime log writer",
-        ),
     ];
 
     /// The names the shell still sends that never reach Node: handled whole in `ROUTES` (each port's equivalence tests
@@ -1897,15 +2086,16 @@ mod node_owned {
     const NATIVE: &[(&str, Kind)] = &[
         ("window.notice", Request),
         ("tray.update", Request),
+        ("app.childProcessGone", Event),
         ("app.closeToTrayNoticeShown", Event),
         ("system.folderPrompt", Event),
         ("tray.runUpdate", Event),
+        ("window.log", Event),
     ];
 
     /// The calls that send a name, and what they send.
     const SENDERS: &[(&str, Kind)] = &[
         ("native_sink::emit(", Event),
-        ("native_sink::emit_bin(", Event),
         ("native_sink::request(", Request),
         ("native_sink::request_blocking(", Request),
         // entry.rs's one wrapper of `request_blocking` (its method is the wrapper's argument).
@@ -2010,8 +2200,8 @@ mod node_owned {
                 }
             }
         }
-        assert_eq!(kinds.values().filter(|k| **k == Request).count(), 10);
-        assert_eq!(kinds.values().filter(|k| **k == Event).count(), 18);
+        assert_eq!(kinds.values().filter(|k| **k == Request).count(), 8);
+        assert_eq!(kinds.values().filter(|k| **k == Event).count(), 11);
         assert_eq!(partial, 0);
         for (name, kind) in NATIVE {
             let routed = match kind {

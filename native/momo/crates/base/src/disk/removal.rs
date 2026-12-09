@@ -466,11 +466,12 @@ pub static AFTER_JUDGING: std::sync::Mutex<Vec<(String, Write)>> =
     std::sync::Mutex::new(Vec::new());
 
 #[cfg(test)]
+use crate::relock::Relock;
+
+#[cfg(test)]
 fn after_judging(path: &str) {
     let due: Vec<Write> = {
-        let mut hooks = AFTER_JUDGING
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut hooks = AFTER_JUDGING.relock();
         let (due, rest) = std::mem::take(&mut *hooks)
             .into_iter()
             .partition::<Vec<_>, _>(|(at, _)| at == path);

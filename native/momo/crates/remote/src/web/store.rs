@@ -25,10 +25,11 @@
 //! (the snapshot a client starts from, and where it sends its events from); `web.devices.flush` `{userData}`
 //! answers once every earlier write is on disk; `web.secret` `{userData}` → `{secret}`.
 
+use momo_base::relock::Relock;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard, mpsc};
+use std::sync::{Arc, LazyLock, Mutex, mpsc};
 use std::thread::JoinHandle;
 
 use serde::de::DeserializeOwned;
@@ -49,12 +50,6 @@ pub const DEVICES_FILE: &str = "web-devices.json";
 pub const BLOCKS_FILE: &str = "web-blocked.json";
 pub const SECRET_FILE: &str = "web-serve-secret.json";
 const FILE_MODE: u32 = 0o600;
-
-fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-}
 
 /// `JSON.stringify(value, null, "\t") + "\n"`, which `writeSecureJson` wrote.
 fn document_text(document: &Value) -> String {
@@ -83,12 +78,12 @@ struct Hub {
 
 impl Hub {
     fn attach(&self, user_data: &str, events: &Events) {
-        *locked(&self.sink) = Some((user_data.to_owned(), events.clone()));
+        *self.sink.relock() = Some((user_data.to_owned(), events.clone()));
     }
 
     /// Sends `data` with `userData` added; nothing while main has not opened these stores.
     fn tell(&self, event: &str, mut data: Value) {
-        if let Some((user_data, events)) = &*locked(&self.sink) {
+        if let Some((user_data, events)) = &*self.sink.relock() {
             if let Some(object) = data.as_object_mut() {
                 object.insert("userData".into(), user_data.clone().into());
             }
@@ -154,7 +149,7 @@ impl Writer {
     /// Queues `text` as the newest content; its number. Called under the store's lock, so numbers follow changes.
     fn submit(&self, text: String) -> u64 {
         let number = self.submitted.fetch_add(1, Ordering::SeqCst) + 1;
-        if let Some(queue) = &*locked(&self.queue) {
+        if let Some(queue) = &*self.queue.relock() {
             let _ = queue.send((number, text));
         }
         number
@@ -179,8 +174,8 @@ impl Writer {
 impl Drop for Writer {
     /// What is queued is written before the writer thread ends.
     fn drop(&mut self) {
-        locked(&self.queue).take();
-        if let Some(thread) = locked(&self.thread).take() {
+        self.queue.relock().take();
+        if let Some(thread) = self.thread.relock().take() {
             let _ = thread.join();
         }
     }
@@ -259,7 +254,7 @@ impl FileDevices {
     /// every observer sees the changes in the order they were made. A push of main (`seq`) is always answered with
     /// the list, even when it changed nothing, because the answer carries the `ack` main waits for.
     fn apply<T>(&self, seq: Option<u64>, op: impl FnOnce(&mut Book) -> (T, Effect)) -> T {
-        let mut state = locked(&self.state);
+        let mut state = self.state.relock();
         let state = &mut *state;
         let (out, effect) = op(&mut state.book);
         if let Some(seq) = seq {
@@ -288,7 +283,7 @@ impl FileDevices {
     }
 
     fn snapshot(&self) -> Snapshot {
-        let state = locked(&self.state);
+        let state = self.state.relock();
         Snapshot {
             list: state.book.records(),
             version: state.lane.version,
@@ -298,7 +293,7 @@ impl FileDevices {
 
     /// Resolves once every change made before this call is on disk.
     pub async fn flush(&self) -> Result<(), Fault> {
-        let upto = locked(&self.state).lane.saved;
+        let upto = self.state.relock().lane.saved;
         self.writer.flush(upto).await
     }
 
@@ -307,7 +302,7 @@ impl FileDevices {
     }
 
     pub fn get(&self, device_id: &str) -> Option<Device> {
-        locked(&self.state).book.get(device_id).cloned()
+        self.state.relock().book.get(device_id).cloned()
     }
 
     /// A device cannot be revoked between quota admission and publishing its committed usage to main.
@@ -387,7 +382,7 @@ impl FileBlocks {
 
     /// A push of main: `op`, then the file and the list, as `FileDevices::apply`.
     fn apply<T>(&self, seq: u64, op: impl FnOnce(&mut BlockBook) -> (T, bool)) -> T {
-        let mut state = locked(&self.state);
+        let mut state = self.state.relock();
         let state = &mut *state;
         let (out, changed) = op(&mut state.book);
         state.lane.ack = state.lane.ack.max(seq);
@@ -407,7 +402,7 @@ impl FileBlocks {
     }
 
     fn snapshot(&self) -> Snapshot {
-        let state = locked(&self.state);
+        let state = self.state.relock();
         Snapshot {
             list: state.book.records(),
             version: state.lane.version,
@@ -416,18 +411,18 @@ impl FileBlocks {
     }
 
     pub async fn flush(&self) -> Result<(), Fault> {
-        let upto = locked(&self.state).lane.saved;
+        let upto = self.state.relock().lane.saved;
         self.writer.flush(upto).await
     }
 }
 
 impl Blocks for FileBlocks {
     fn active(&self) -> bool {
-        locked(&self.state).book.active()
+        self.state.relock().book.active()
     }
 
     fn check(&self, node_id: Option<&str>, login: Option<&str>) -> Option<Verdict> {
-        locked(&self.state).book.check(node_id, login)
+        self.state.relock().book.check(node_id, login)
     }
 }
 
@@ -456,7 +451,7 @@ static STORES: LazyLock<Mutex<HashMap<PathBuf, Arc<Stores>>>> = LazyLock::new(De
 /// one file would write over the first's changes.
 pub fn stores(user_data: &Path) -> Arc<Stores> {
     let key = std::path::absolute(user_data).unwrap_or_else(|_| user_data.to_path_buf());
-    let mut all = locked(&STORES);
+    let mut all = STORES.relock();
     Arc::clone(
         all.entry(key)
             .or_insert_with_key(|dir| Arc::new(Stores::load(dir))),
@@ -466,7 +461,7 @@ pub fn stores(user_data: &Path) -> Arc<Stores> {
 /// Waits for every store's writes to reach the disk. `serve` calls it when its input ended: a push is applied the
 /// moment it is read, but its write is another thread's, and the process ends right after.
 pub async fn flush_all() {
-    let all: Vec<Arc<Stores>> = locked(&STORES).values().cloned().collect();
+    let all: Vec<Arc<Stores>> = STORES.relock().values().cloned().collect();
     for stores in all {
         // A failed write was reported by its writer.
         let _ = stores.devices.flush().await;
@@ -479,7 +474,7 @@ pub async fn flush_all() {
 /// so two first calls never make two secrets.
 pub fn serve_secret(user_data: &Path) -> Result<String, Fault> {
     static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
-    let _one = locked(&ONE_AT_A_TIME);
+    let _one = ONE_AT_A_TIME.relock();
     let file = user_data.join(SECRET_FILE);
     let stored = read_document(&file);
     if stored.get("v").and_then(Value::as_f64) == Some(1.0)
@@ -603,7 +598,7 @@ async fn open(call: Call) -> Result<Reply, Fault> {
     let dir = PathBuf::from(&params.user_data);
     let stores = tokio::task::spawn_blocking(move || stores(&dir))
         .await
-        .map_err(|error| Fault::new("internal", error.to_string()))?;
+        .map_err(Fault::internal)?;
     stores.hub.attach(&params.user_data, &call.events);
     Reply::json(&json!({
         "devices": stores.devices.snapshot(),
@@ -616,7 +611,7 @@ async fn flush(call: Call) -> Result<Reply, Fault> {
     let dir = PathBuf::from(params.user_data);
     let stores = tokio::task::spawn_blocking(move || stores(&dir))
         .await
-        .map_err(|error| Fault::new("internal", error.to_string()))?;
+        .map_err(Fault::internal)?;
     stores.devices.flush().await?;
     stores.blocks.flush().await?;
     Reply::json(&json!({}))
@@ -626,7 +621,7 @@ async fn secret(call: Call) -> Result<Reply, Fault> {
     let params: Of = call.params()?;
     let secret = tokio::task::spawn_blocking(move || serve_secret(Path::new(&params.user_data)))
         .await
-        .map_err(|error| Fault::new("internal", error.to_string()))??;
+        .map_err(Fault::internal)??;
     Reply::json(&json!({ "secret": secret }))
 }
 

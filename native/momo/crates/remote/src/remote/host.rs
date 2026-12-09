@@ -7,6 +7,7 @@
 #[path = "host_hello.rs"]
 mod host_hello;
 
+use momo_base::relock::Relock;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -305,7 +306,7 @@ async fn connection(stream: tokio::net::TcpStream, link: u64, config: Arc<Config
         }
         match end {
             HostEnd::Linked { mut conn, opened } => {
-                let queued = side.queue.lock().unwrap_or_else(|p| p.into_inner()).take();
+                let queued = side.queue.relock().take();
                 match (state.hosts.get_mut(&config.host), queued) {
                     (Some(entry), Some(queued)) => {
                         entry.links.insert(link);
@@ -332,13 +333,7 @@ async fn connection(stream: tokio::net::TcpStream, link: u64, config: Arc<Config
             HostEnd::Dropped => Ok(None),
         }
     };
-    let ran = matches!(to_close, Ok(None))
-        && side
-            .queue
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .is_none()
-        && opened;
+    let ran = matches!(to_close, Ok(None)) && side.queue.relock().is_none() && opened;
     if opened && !ran {
         super::forget_link(link);
         super::link_ended(link, Reason::Closed);
@@ -391,7 +386,7 @@ impl HostSide for Asks {
             handle.command(Command::HostTab(super::host_tabs::TabCommand::Slim(slim)));
         }
         super::state().links.insert(self.link, handle);
-        *self.queue.lock().unwrap_or_else(|p| p.into_inner()) = Some(queue);
+        *self.queue.relock() = Some(queue);
         let answer = super::ask(
             &self.events,
             "open",
@@ -409,7 +404,7 @@ impl HostSide for Asks {
             answer.and_then(|mut value| value.as_object_mut()?.remove("hello"))
         else {
             super::forget_link(self.link);
-            *self.queue.lock().unwrap_or_else(|p| p.into_inner()) = None;
+            *self.queue.relock() = None;
             return None;
         };
         self.opened.store(true, Ordering::SeqCst);

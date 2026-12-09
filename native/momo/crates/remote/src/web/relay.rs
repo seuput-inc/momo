@@ -10,6 +10,7 @@
 //! "unavailable"`. `web.deviceConnected {host, device: {id, name, tailscaleLogin}}`, `web.unpairedAuth {host,
 //! address}`.
 
+use momo_base::relock::Relock;
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 
@@ -34,9 +35,7 @@ struct State {
 static STATE: LazyLock<Mutex<State>> = LazyLock::new(Mutex::default);
 
 fn state() -> MutexGuard<'static, State> {
-    STATE
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+    STATE.relock()
 }
 
 /// One started host's way to main: its events and main's number for it.

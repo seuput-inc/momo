@@ -17,6 +17,7 @@
 //!
 //! The last analysis is kept in `<userData>/disk-care/space.json` (`disk.spaceSnapshot`) so the panel paints at once.
 
+use crate::relock::Relock;
 use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::io;
@@ -256,7 +257,7 @@ impl Budget {
 
     /// Takes `charge` more, or refuses past the retained-bytes limit.
     fn take(&self, charge: u64) -> Result<(), Stop> {
-        let mut retained = self.retained.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut retained = self.retained.relock();
         let next = retained.saturating_add(charge);
         if next > self.limits.max_retained_bytes {
             return Err(Stop::Capacity(self.limits));
@@ -266,13 +267,13 @@ impl Budget {
     }
 
     fn release(&self, charge: u64) {
-        let mut retained = self.retained.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut retained = self.retained.relock();
         *retained = retained.saturating_sub(charge);
     }
 
     #[cfg(test)]
     fn held(&self) -> u64 {
-        *self.retained.lock().unwrap_or_else(PoisonError::into_inner)
+        *self.retained.relock()
     }
 }
 
@@ -335,12 +336,7 @@ type Seen = Mutex<HashSet<(u64, u64)>>;
 /// Bytes of one entry that is no folder: a hard link counts once per worktree. None: it cannot be read.
 fn file_bytes(path: &Path, seen: &Seen) -> Option<u64> {
     let entry = slot(|| lstat(path))?;
-    if entry.links > 1
-        && !seen
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert((entry.dev, entry.ino))
-    {
+    if entry.links > 1 && !seen.relock().insert((entry.dev, entry.ino)) {
         return Some(0);
     }
     Some(entry.bytes)
@@ -470,7 +466,7 @@ fn walk(root: &Path, limits: Limits, scope: &Scope) -> Result<Scanned, Stop> {
                             (item, skipped)
                         })
                     });
-                    results.lock().unwrap_or_else(PoisonError::into_inner)[index] = Some(outcome);
+                    results.relock()[index] = Some(outcome);
                 }
             });
         }
@@ -891,8 +887,7 @@ pub(super) async fn scan(call: Call) -> Result<Reply, Fault> {
         history,
     };
     if let Some(file) = params.snapshot.filter(|file| !file.is_empty()) {
-        let bytes =
-            serde_json::to_vec(&snapshot).map_err(|e| Fault::new("internal", e.to_string()))?;
+        let bytes = serde_json::to_vec(&snapshot).map_err(Fault::internal)?;
         let scope = call.scope.clone();
         blocking(move || write_atomic(Path::new(&file), &bytes, 0o600, 0o700, &scope)).await??;
     }

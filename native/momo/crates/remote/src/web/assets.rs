@@ -3,6 +3,7 @@
 //! the build's own `.br` beside the file (quality 11, `scripts/precompress-plugin.ts`) when it is not older than the
 //! file, else compressed here once at quality 9 (11 is too slow for a request) and kept in memory.
 
+use momo_base::relock::Relock;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -165,13 +166,7 @@ impl CompressedCache {
             .duration_since(SystemTime::UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos());
         let key = format!("{}:{}:{since_epoch}", file.path.display(), file.size);
-        if let Some(hit) = self
-            .state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .0
-            .get(&key)
-        {
+        if let Some(hit) = self.state.relock().0.get(&key) {
             return Ok(hit.clone());
         }
         let built = resolve_file(base, &format!("{relative}.br"))
@@ -192,7 +187,7 @@ impl CompressedCache {
             }
         };
         let packed = Bytes::from(packed);
-        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut state = self.state.relock();
         if state.1 + packed.len() <= COMPRESSED_CACHE_MAX_BYTES {
             state.1 += packed.len();
             state.0.insert(key, packed.clone());

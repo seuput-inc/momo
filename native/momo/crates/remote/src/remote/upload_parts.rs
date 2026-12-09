@@ -1,4 +1,5 @@
 //! Paired attachments stay in RAM until the last ordered part goes to the ordinary upload store.
+use momo_base::relock::Relock;
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex, MutexGuard};
 use std::time::Duration;
@@ -31,7 +32,7 @@ struct Waiting {
 static WAITING: LazyLock<Mutex<HashMap<Key, Waiting>>> = LazyLock::new(Mutex::default);
 
 fn waiting() -> MutexGuard<'static, HashMap<Key, Waiting>> {
-    WAITING.lock().unwrap_or_else(|e| e.into_inner())
+    WAITING.relock()
 }
 
 #[derive(Deserialize)]
@@ -122,7 +123,7 @@ pub(super) fn receive(mut call: Call) -> Answer {
             _ => Some(
                 tokio::task::spawn_blocking(move || parts.chunks.concat())
                     .await
-                    .map_err(|e| Fault::new("internal", e.to_string()))?,
+                    .map_err(Fault::internal)?,
             ),
         };
         uploads::store(call)

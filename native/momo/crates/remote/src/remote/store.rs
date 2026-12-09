@@ -24,10 +24,11 @@
 //! `deviceId` (or, for hosts, an `addresses` array) is an error where JavaScript used `undefined` as the key or
 //! threw a TypeError.
 
+use momo_base::relock::Relock;
 use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard, mpsc};
+use std::sync::{Arc, LazyLock, Mutex, mpsc};
 
 use serde::Deserialize;
 use serde_json::{Map, Value};
@@ -90,16 +91,11 @@ pub struct Store {
 
 static STORES: LazyLock<Mutex<HashMap<PathBuf, Arc<Mutex<Store>>>>> = LazyLock::new(Mutex::default);
 
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
 /// The store of `kind` under `user_data`, shared by every caller in the process and read on first use.
 pub fn open(user_data: &Path, kind: Kind) -> Arc<Mutex<Store>> {
     let file = user_data.join(kind.file());
-    lock(&STORES)
+    STORES
+        .relock()
         .entry(file.clone())
         .or_insert_with(|| Arc::new(Mutex::new(Store::new(file, kind))))
         .clone()
@@ -457,7 +453,7 @@ impl Store {
     }
 
     pub(super) fn flush(&mut self) -> io::Result<()> {
-        if self.changes <= *lock(&self.written) {
+        if self.changes <= *self.written.relock() {
             return Ok(());
         }
         let (count, text) = self.render();
@@ -548,7 +544,7 @@ impl Store {
 /// Writes `text`, rendered at change count `count`, unless a content rendered later is already written. Every write
 /// of `file` goes through here under `written`'s lock, so the file only moves forward.
 fn persist(file: &Path, written: &Mutex<u64>, count: u64, text: &str) -> io::Result<()> {
-    let mut last = lock(written);
+    let mut last = written.relock();
     if count <= *last {
         return Ok(());
     }
@@ -561,7 +557,7 @@ fn persist(file: &Path, written: &Mutex<u64>, count: u64, text: &str) -> io::Res
 /// Queues the public quota projection for the store's writer. A later projection supersedes an earlier one.
 /// Admission and refunds never read these queued bytes; their receipts and counts are already committed.
 pub fn save_later(store: &Arc<Mutex<Store>>) {
-    let mut guard = lock(store);
+    let mut guard = store.relock();
     if guard.later.is_none() {
         let (kick, kicked) = mpsc::channel::<()>();
         let weak = Arc::downgrade(store);
@@ -572,7 +568,7 @@ pub fn save_later(store: &Arc<Mutex<Store>>) {
                     return;
                 };
                 let (count, text, file, written) = {
-                    let mut store = lock(&store);
+                    let mut store = store.relock();
                     let (count, text) = store.render();
                     (count, text, store.file.clone(), Arc::clone(&store.written))
                 };
@@ -590,9 +586,9 @@ pub fn save_later(store: &Arc<Mutex<Store>>) {
 
 /// Writes every store's changes not on disk yet, in the caller's thread: the core's exit, after main closed stdin.
 pub fn flush() {
-    let stores: Vec<_> = lock(&STORES).values().cloned().collect();
+    let stores: Vec<_> = STORES.relock().values().cloned().collect();
     for store in stores {
-        let mut store = lock(&store);
+        let mut store = store.relock();
         if let Err(error) = store.flush() {
             eprintln!("momo-core: couldn't save {}: {error}", store.file.display());
         }
@@ -633,8 +629,8 @@ fn entry_or_null(entry: Option<Map<String, Value>>) -> Value {
 
 fn run(params: Params, method: Method) -> Result<Value, Fault> {
     let shared = open(&params.user_data, params.kind);
-    let mut store = lock(&shared);
-    let io = |error: io::Error| Fault::new("io", error.to_string());
+    let mut store = shared.relock();
+    let io = |error: io::Error| Fault::io(error);
     Ok(match method {
         Method::List => Value::Array(store.list().into_iter().map(Value::Object).collect()),
         Method::Get => entry_or_null(store.get(&need(params.device_id, "deviceId")?)),
@@ -678,7 +674,7 @@ async fn call(call: Call, method: Method) -> Result<Reply, Fault> {
     let params: Params = call.params()?;
     let answer = tokio::task::spawn_blocking(move || run(params, method))
         .await
-        .map_err(|error| Fault::new("internal", error.to_string()))??;
+        .map_err(Fault::internal)??;
     Reply::json(&answer)
 }
 
@@ -838,16 +834,16 @@ mod tests {
         let entry = serde_json::json!({
             "deviceId": "a", "name": "A", "staticPub": "A".repeat(43), "nodeId": null, "login": null, "pairedAt": 1
         });
-        lock(&first).put(object(&entry)).unwrap();
-        assert_eq!(lock(&second).list().len(), 1);
+        first.relock().put(object(&entry)).unwrap();
+        assert_eq!(second.relock().list().len(), 1);
         std::fs::remove_file(dir.join("remote-peers.json")).unwrap();
         assert_eq!(
-            lock(&second).list().len(),
+            second.relock().list().len(),
             1,
             "memory is kept until reloaded"
         );
-        lock(&second).reload();
-        assert!(lock(&first).list().is_empty());
+        second.relock().reload();
+        assert!(first.relock().list().is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

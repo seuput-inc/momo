@@ -75,9 +75,12 @@ for (const scheme of ["light", "dark"] as const) {
 				.poll(async () => (await first.evaluate(() => window.omp.sidecar.getStatus())).status, { timeout: 60_000 })
 				.toBe("ready");
 			expect(
-				await app.evaluate(({ nativeTheme }) => ({
+				await app.evaluate(async ({ nativeTheme }) => ({
 					source: nativeTheme.themeSource,
-					dark: nativeTheme.shouldUseDarkColors,
+					// The shim mirrors no theme: it asks the shell (`theme.facts`, desktop.ts).
+					dark: await (
+						nativeTheme as unknown as { shouldUseDarkColorsAsync(): Promise<boolean> }
+					).shouldUseDarkColorsAsync(),
 				})),
 			).toEqual({ source: scheme, dark: scheme === "dark" });
 			await expect.poll(() => surfaces(first).then(s => s.theme)).toBe(scheme);
@@ -118,7 +121,10 @@ for (const scheme of ["light", "dark"] as const) {
 			await expect.poll(() => surfaces(second).then(s => s.theme)).toBe(other);
 			await settings.locator('[data-theme-mode="system"]').click();
 			await expect.poll(() => app.evaluate(({ nativeTheme }) => nativeTheme.themeSource)).toBe("system");
-			const osScheme = (await app.evaluate(({ nativeTheme }) => nativeTheme.shouldUseDarkColors)) ? "dark" : "light";
+			const osDark = await app.evaluate(({ nativeTheme }) =>
+				(nativeTheme as unknown as { shouldUseDarkColorsAsync(): Promise<boolean> }).shouldUseDarkColorsAsync(),
+			);
+			const osScheme = osDark ? "dark" : "light";
 			await expect.poll(() => surfaces(second).then(s => s.theme)).toBe(osScheme);
 			// A set follows the OS between its halves: the half for the OS scheme shows.
 			await settings.locator('[data-theme-set="gruvbox"]').click();

@@ -3,17 +3,16 @@
  * The window itself is the shell's (`tauri-shell/src/app_window.rs`): where it opens and its saved geometry, its
  * chrome and Mica backdrop, its slot, how it first shows, its run progress, what closing the last one does
  * (`last_close.rs`) and what happens when its page crashes or stops answering, with the notice and the restart dialogs'
- * text (native_sink.rs). Main writes the runtime log line about a window's page with its cwd here (`serveWindows`).
+ * text (native_sink.rs), and the runtime log line about a window's page, with the cwd main tells it here
+ * (`publishWindowCwd`).
  */
 
 import { join } from "node:path";
 import { BrowserWindow, Menu, shell } from "electron";
 import type { SessionKind } from "../shared/ipc-types";
-import { approveQuit, logQuitAsked } from "./app-quit";
 import { editableContextMenuTemplate } from "./editable-context-menu";
 import { editLabels } from "./i18n";
-import { writeRuntimeLog } from "./runtime-log";
-import { serveWindows } from "./shell-host/electron/index";
+import { publishWindowCwd } from "./shell-host/electron/index";
 import type { WindowPresence } from "./shell-host/shell-calls";
 import type { ClientWindow } from "./web/client-window";
 
@@ -57,13 +56,6 @@ export class WindowManager {
 		return () => this.#windowClosedListeners.delete(listener);
 	}
 
-	constructor() {
-		serveWindows({
-			log: (wcId, entry) => writeRuntimeLog(entry, { windowId: wcId, cwd: this.#records.get(wcId)?.cwd }),
-			quitAsked: (asker, ask, approved) => (approved ? approveQuit(asker, ask) : logQuitAsked(asker, ask)),
-		});
-	}
-
 	createWindow(opts: { cwd: string; page?: "board" }): BrowserWindow {
 		const cwd = opts.cwd;
 		// The shell places, sizes and draws the window, and shows it as `presence` says at its first paint, or 500 ms
@@ -91,6 +83,7 @@ export class WindowManager {
 
 		const record: WindowRecord = { win, id: win.webContents.id, cwd };
 		this.#records.set(record.id, record);
+		publishWindowCwd(record.id, cwd);
 
 		// MOMO_STYLEGUIDE=1 opens the internal design style guide instead of the app; `page` a destination page.
 		const hash = process.env.MOMO_STYLEGUIDE === "1" ? "/styleguide" : opts.page ? `/${opts.page}` : undefined;
@@ -142,7 +135,9 @@ export class WindowManager {
 	/** Update a window's project dir (called when its sidecar switches project). */
 	setRecordCwd(win: ClientWindow, cwd: string): void {
 		const record = this.#records.get(win.webContents.id);
-		if (record) record.cwd = cwd;
+		if (!record) return;
+		record.cwd = cwd;
+		publishWindowCwd(record.id, cwd);
 	}
 
 	getMainWindow(): BrowserWindow | null {

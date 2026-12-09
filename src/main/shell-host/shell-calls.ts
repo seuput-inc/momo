@@ -50,6 +50,7 @@ interface AsyncForms {
 		on(event: "desktop-away", listener: (away: boolean | undefined) => void): unknown;
 	};
 	systemPreferences: {
+		getAnimationSettingsAsync(): Promise<{ prefersReducedMotion: boolean }>;
 		isTrustedAccessibilityClientAsync(prompt: boolean): Promise<boolean>;
 		getMediaAccessStatusAsync(mediaType: string): Promise<string>;
 		nativeMacPermission(permission: string, request: boolean): Promise<boolean | null>;
@@ -105,6 +106,11 @@ export function defaultSessionCachePath(): string | null {
 /** `clipboard.readText()`. */
 export function readClipboardText(): Promise<string> {
 	return shim().clipboard.readTextAsync();
+}
+
+/** `systemPreferences.getAnimationSettings().prefersReducedMotion`: the shell's read of the OS (`theme.facts`). */
+export async function prefersReducedMotion(): Promise<boolean> {
+	return (await shim().systemPreferences.getAnimationSettingsAsync()).prefersReducedMotion;
 }
 
 /** `powerMonitor.getSystemIdleTime()`, in seconds; a failure of any kind is a rejection, never a throw. */

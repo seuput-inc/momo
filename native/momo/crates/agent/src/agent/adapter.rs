@@ -205,6 +205,20 @@ impl AgentSession {
         self.resume_handle = Some(handle);
     }
 
+    /// The session ended: no process runs for it any more.
+    pub fn mark_stopped(&mut self) {
+        self.pid = None;
+        self.state = SessionLifecycleState::Stopped;
+    }
+
+    /// The session sleeps on `handle`, which it hands back.
+    pub fn mark_hibernated(&mut self, handle: ResumeHandle) -> ResumeHandle {
+        self.pid = None;
+        self.state = SessionLifecycleState::Hibernated;
+        self.resume_handle = Some(handle.clone());
+        handle
+    }
+
     /// Transfers ownership of the normalized event receiver to the lane's pump task.
     pub fn take_events(&mut self) -> Option<AgentEventStream> {
         self.events.take()
@@ -384,6 +398,25 @@ pub trait AgentAdapter: Send + Sync {
     fn stop<'a>(&'a self, session: &'a mut AgentSession) -> BoxFuture<'a, Result<(), AgentError>>;
 }
 
+/// [`AgentAdapter::resume`] for a backend that resumes by starting `spec` on `handle`, once `handle` is its own.
+pub fn resume_by_start<A: AgentAdapter + ?Sized>(
+    adapter: &A,
+    handle: ResumeHandle,
+    mut spec: SessionSpec,
+) -> BoxFuture<'_, Result<AgentSession, AgentError>> {
+    let expected = adapter.id();
+    if handle.backend != expected {
+        return Box::pin(async move {
+            Err(AgentError::InvalidResumeHandle {
+                expected,
+                found: handle.backend,
+            })
+        });
+    }
+    spec.resume = Some(handle);
+    adapter.start(spec)
+}
+
 /// What a backend knows of its running turn ([`AgentAdapter::turn_liveness`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TurnLiveness {
@@ -465,10 +498,7 @@ mod tests {
             Box::pin(async move {
                 let (tx, rx) = mpsc::channel(8);
                 let _ = tx
-                    .send(AgentEvent::SessionStateChanged {
-                        state: SessionLifecycleState::Ready,
-                        detail: None,
-                    })
+                    .send(AgentEvent::state(SessionLifecycleState::Ready))
                     .await;
                 Ok(AgentSession::new(
                     spec.session_id,
@@ -522,10 +552,7 @@ mod tests {
         assert!(session.take_events().is_none());
         assert_eq!(
             rx.recv().await,
-            Some(AgentEvent::SessionStateChanged {
-                state: SessionLifecycleState::Ready,
-                detail: None,
-            })
+            Some(AgentEvent::state(SessionLifecycleState::Ready))
         );
 
         let steer_err = adapter

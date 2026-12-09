@@ -166,8 +166,7 @@ pub fn write_archive(
             worktree: worktree.to_owned(),
             files: source.clone(),
         };
-        let mut text = serde_json::to_string_pretty(&manifest)
-            .map_err(|error| Fault::new("internal", error.to_string()))?;
+        let mut text = serde_json::to_string_pretty(&manifest).map_err(Fault::internal)?;
         text.push('\n');
         write_private(&Path::new(dir).join("manifest.json"), text.as_bytes())
     })();

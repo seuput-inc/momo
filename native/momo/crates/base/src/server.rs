@@ -4,6 +4,7 @@
 //! (every git it runs, `Scope`), and a request answers only once every process it started has ended. What a request
 //! leaves running on purpose (a watch) reports through `Events` and ends with the process.
 
+use crate::relock::Relock;
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::io;
@@ -40,6 +41,21 @@ impl Fault {
     /// What a request stopped by its `cancel` frame answers.
     pub fn cancelled() -> Fault {
         Fault::new("cancelled", "The request was cancelled")
+    }
+
+    /// `internal` with `error`'s words (as `.map_err(Fault::internal)`).
+    pub fn internal(error: impl ToString) -> Fault {
+        Fault::new("internal", error.to_string())
+    }
+
+    /// `invalid_params` with `error`'s words.
+    pub fn invalid_params(error: impl ToString) -> Fault {
+        Fault::new("invalid_params", error.to_string())
+    }
+
+    /// `io` with `error`'s words.
+    pub fn io(error: impl ToString) -> Fault {
+        Fault::new("io", error.to_string())
     }
 }
 
@@ -186,8 +202,7 @@ pub struct Call {
 impl Call {
     /// The params as `T`; a mismatch is `invalid_params`.
     pub fn params<T: DeserializeOwned>(&self) -> Result<T, Fault> {
-        serde_json::from_str(self.params.get())
-            .map_err(|error| Fault::new("invalid_params", error.to_string()))
+        serde_json::from_str(self.params.get()).map_err(Fault::invalid_params)
     }
 }
 
@@ -199,8 +214,7 @@ pub struct Reply {
 
 impl Reply {
     pub fn json<T: Serialize>(value: &T) -> Result<Reply, Fault> {
-        let result = serde_json::value::to_raw_value(value)
-            .map_err(|error| Fault::new("internal", error.to_string()))?;
+        let result = serde_json::value::to_raw_value(value).map_err(Fault::internal)?;
         Ok(Reply { result, bin: None })
     }
 
@@ -301,9 +315,7 @@ type InFlight = Arc<Mutex<HashMap<u64, Arc<watch::Sender<bool>>>>>;
 fn in_flight(
     requests: &InFlight,
 ) -> std::sync::MutexGuard<'_, HashMap<u64, Arc<watch::Sender<bool>>>> {
-    requests
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+    requests.relock()
 }
 
 /// Serves requests from `input`, answering on `output`, until `input` ends. Announces `ready` first. Main's connection

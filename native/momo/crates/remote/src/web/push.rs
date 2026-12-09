@@ -14,6 +14,7 @@
 //!
 //! The private key never leaves this process: main asks for the public key and the core signs.
 
+use momo_base::relock::Relock;
 use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -146,7 +147,7 @@ fn user_file(user_data: &Path) -> PathBuf {
 static OPEN: LazyLock<Mutex<HashMap<PathBuf, Arc<Vapid>>>> = LazyLock::new(Mutex::default);
 
 fn open() -> MutexGuard<'static, HashMap<PathBuf, Arc<Vapid>>> {
-    OPEN.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    OPEN.relock()
 }
 
 /// The pair `load_vapid` last loaded for `user_data`, with no file read and nothing made: the edge's `/api/push`
@@ -446,16 +447,15 @@ pub(super) async fn initialize(user_data: PathBuf) -> Result<(Arc<Vapid>, bool),
     tokio::task::spawn_blocking(move || {
         // Two starts of an empty profile must not publish different keys.
         static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
-        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
-        let (vapid, created) =
-            load_vapid(&user_data).map_err(|error| Fault::new("io", error.to_string()))?;
+        let _one = ONE_AT_A_TIME.relock();
+        let (vapid, created) = load_vapid(&user_data).map_err(Fault::io)?;
         if created {
             super::store::FileDevices::open(&user_data).drop_push_subscriptions();
         }
         Ok((vapid, created))
     })
     .await
-    .map_err(|error| Fault::new("internal", error.to_string()))?
+    .map_err(Fault::internal)?
 }
 
 async fn vapid(call: Call) -> Result<Reply, Fault> {

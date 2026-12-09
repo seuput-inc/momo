@@ -65,9 +65,9 @@ momo-shell(.exe)          the shell; also every CEF helper (same exe, `--type=โ€
    `app.secondInstance` with only the selected URL, directory or focus request.
 4. Electron's `file://` Local Storage is exported once (`migrate/local_storage.rs`, read from a copy of the LevelDB);
    the injected preload copies it into the `app://momo` origin before any page script and the shell marks it done.
-5. Facts (paths, locale, displays, theme, `safeStorage` key) are read from the OS and answer `hello`; Node is started
-   with `MOMO_SHELL_SOCKET` and `MOMO_SHELL_TOKEN`; `app.init` (switches, schemes) starts CEF; `app.ready`
-   follows `on_context_initialized`.
+5. Facts (paths, locale, displays, `safeStorage` key) are read from the OS and answer `hello`; Node is started
+   with `MOMO_SHELL_SOCKET` and `MOMO_SHELL_TOKEN`; `app.init` (switches, schemes) starts CEF and its answer
+   is Node's `ready`.
 6. `app.exit {code}`: windows close without asking, CEF shuts down, the shell exits with the code (a pending
    `app.relaunch` starts the exe again after the instance pipe is free). Node dying unexpectedly: the shell logs it and
    exits 1.
@@ -122,7 +122,7 @@ file name).
 - **macOS launcher**: the bundle's `Contents/MacOS/Momo` is `momo-launcher`, which execs `momo-shell` and, for the
   first launch of a version an update installed, restores the last Electron release if the new app never writes
   `app-started.json` (PROTOCOL.md ยง14 has the rules and the `swap.log` lines). `last-electron.json` names that release.
-- **Native chrome**: progress on the taskbar button (Windows) or the Dock icon (macOS) and a dark or light title bar that follows `nativeTheme.themeSource`; behind an authenticating proxy `net.request` can answer the login, and macOS follows the system proxy.
+- **Native chrome**: progress on the taskbar button (Windows) or the Dock icon (macOS) and a dark or light title bar that follows `nativeTheme.themeSource`.
 - **Diagnostics**: `MOMO_SHELL_TRACE=1` logs each host request; a Rust panic writes `%TEMP%/momo-shell-panic.log`.
 - **Dialogs** run on a thread of their own so their modal loop does not block CEF's UI thread; macOS `messageBox` is
   an app-modal alert, not a sheet.

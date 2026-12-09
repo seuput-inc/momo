@@ -1487,6 +1487,14 @@ pub enum AgentError {
 }
 
 impl AgentEvent {
+    /// The session moved to `state`, with nothing more to say about it.
+    pub fn state(state: SessionLifecycleState) -> AgentEvent {
+        AgentEvent::SessionStateChanged {
+            state,
+            detail: None,
+        }
+    }
+
     /// The error event that reports `error`, which retrying the turn does not mend.
     pub fn failed(error: &AgentError) -> AgentEvent {
         AgentEvent::Error {

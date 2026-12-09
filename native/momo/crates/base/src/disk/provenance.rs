@@ -9,6 +9,7 @@
 //! token, so it is nobody's.
 
 use crate::handle;
+use crate::relock::Relock;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -60,17 +61,14 @@ fn write_ledger(file: &Path, entries: &[Entry]) -> Result<(), Fault> {
         std::fs::create_dir_all(parent)
             .map_err(|error| super::tree::fault(&error, "mkdir", parent))?;
     }
-    let bytes =
-        serde_json::to_vec_pretty(entries).map_err(|error| Fault::new("io", error.to_string()))?;
+    let bytes = serde_json::to_vec_pretty(entries).map_err(Fault::io)?;
     write_atomic(file, &bytes, 0o600, 0o700, &Scope::detached()).map(|_| ())
 }
 
 /// Read, change and write the ledger under one lock.
 fn update(file: &Path, change: impl FnOnce(&mut Vec<Entry>)) -> Result<(), Fault> {
     static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _held = LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _held = LOCK.relock();
     let mut entries = read_ledger(file)?;
     change(&mut entries);
     // A worktree whose git dir is gone is gone: its entry can never match again.
@@ -83,7 +81,7 @@ fn update(file: &Path, change: impl FnOnce(&mut Vec<Entry>)) -> Result<(), Fault
 
 fn token() -> Result<String, Fault> {
     let mut raw = [0u8; 16];
-    crate::sys::random(&mut raw).map_err(|error| Fault::new("io", error.to_string()))?;
+    crate::sys::random(&mut raw).map_err(Fault::io)?;
     Ok(crate::hex(&raw))
 }
 

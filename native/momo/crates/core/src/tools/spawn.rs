@@ -9,6 +9,7 @@
 //! npm writes beside a shim is a POSIX shell script it cannot start. `platform` is the opts' `"darwin"` or `"win32"`;
 //! an owner is the `CliOwner` JSON `ext.binaryFacts` answers (`{method, …}`).
 
+use momo_base::relock::RelockRw;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::Stdio;
@@ -235,21 +236,16 @@ static BASE: std::sync::RwLock<Option<Base>> = std::sync::RwLock::new(None);
 
 /// Main's base, from the instance's opts; a launch before any (a test) resolves against the core's own directory.
 pub(crate) fn set_base(base: Base) {
-    *BASE
-        .write()
-        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(base);
+    *BASE.rewrite() = Some(base);
 }
 
 fn base() -> Base {
-    BASE.read()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .clone()
-        .unwrap_or_else(|| Base {
-            cwd: std::env::current_dir()
-                .map(|dir| dir.to_string_lossy().into_owned())
-                .unwrap_or_default(),
-            drives: BTreeMap::new(),
-        })
+    BASE.reread().clone().unwrap_or_else(|| Base {
+        cwd: std::env::current_dir()
+            .map(|dir| dir.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+        drives: BTreeMap::new(),
+    })
 }
 
 /// The drive letter of a Windows path (`d:` → `D:`), if it starts with one.

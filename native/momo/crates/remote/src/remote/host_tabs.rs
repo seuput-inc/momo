@@ -11,6 +11,7 @@
 //! `remote.host.read` {tab, slim, command, fresh} with the answer's data as JSON in `bin` → {data} when it crosses
 //! encoded, {} when it goes as it is. `tab` is main's number for one hosted tab (`HostTab`), never reused.
 
+use momo_base::relock::Relock;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, Mutex};
@@ -229,9 +230,7 @@ struct Reads {
 static READS: LazyLock<Mutex<HashMap<u64, Reads>>> = LazyLock::new(Mutex::default);
 
 fn reads() -> std::sync::MutexGuard<'static, HashMap<u64, Reads>> {
-    READS
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+    READS.relock()
 }
 
 /// A new encoder's own id: a device keeps its copies across a reconnect, and a new encoder must never name one.
@@ -315,7 +314,7 @@ fn answer_read(call: &Call) -> Result<Reply, Fault> {
         .as_deref()
         .map(serde_json::from_slice::<Value>)
         .transpose()
-        .map_err(|error| Fault::new("invalid_params", error.to_string()))?;
+        .map_err(Fault::invalid_params)?;
     let encoded = encode_read(
         params.tab,
         &params.slim,
@@ -327,8 +326,7 @@ fn answer_read(call: &Call) -> Result<Reply, Fault> {
         Some(encoded) => format!(r#"{{"data":{}}}"#, js::stringify(&encoded)),
         None => "{}".into(),
     };
-    let result =
-        RawValue::from_string(text).map_err(|error| Fault::new("internal", error.to_string()))?;
+    let result = RawValue::from_string(text).map_err(Fault::internal)?;
     Ok(Reply { result, bin: None })
 }
 

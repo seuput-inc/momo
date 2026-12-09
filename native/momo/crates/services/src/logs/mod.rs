@@ -1,11 +1,14 @@
-//! One nonrecursive directory watch per Logs feed. Its worker owns the file cursors, ring and batch sequence.
+//! One nonrecursive directory watch per Logs feed. Its worker owns the file cursors, ring and batch sequence. And the
+//! core's writer of `gui-runtime.jsonl` lines (`logs.runtime`, `runtime.rs`).
 
 mod checkpoint;
+pub mod runtime;
 mod tail;
 
+use momo_base::relock::Relock;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError, mpsc};
+use std::sync::{LazyLock, Mutex, MutexGuard, mpsc};
 use std::time::{Duration, Instant};
 
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
@@ -39,12 +42,12 @@ struct Feed {
 
 fn feeds() -> MutexGuard<'static, HashMap<u64, Feed>> {
     static FEEDS: LazyLock<Mutex<HashMap<u64, Feed>>> = LazyLock::new(Default::default);
-    FEEDS.lock().unwrap_or_else(PoisonError::into_inner)
+    FEEDS.relock()
 }
 
 fn active_watcher() -> MutexGuard<'static, Option<u64>> {
     static ACTIVE: LazyLock<Mutex<Option<u64>>> = LazyLock::new(Default::default);
-    ACTIVE.lock().unwrap_or_else(PoisonError::into_inner)
+    ACTIVE.relock()
 }
 
 #[derive(Deserialize)]
@@ -84,6 +87,7 @@ fn closed() -> Fault {
 }
 
 pub fn register(registry: &mut Registry) {
+    runtime::register(registry);
     registry.add("logs.start", |call| ask(|reply| start(call, reply)));
     registry.add("logs.snapshot", |call| {
         ask(|reply| {
@@ -122,6 +126,8 @@ pub fn register(registry: &mut Registry) {
 }
 
 pub fn close_all(events: &Events) {
+    // The counts of the runtime log's folded lines are not lost when the connection that wrote them ends.
+    runtime::flush_all();
     let mut feeds = feeds();
     feeds.retain(|_, feed| {
         if feed.owner.reaches_another(events) {
@@ -247,10 +253,7 @@ fn run(
                     let _ = tx.send(Reply::json(&snapshot));
                 }
                 SnapshotReply::Value(tx) => {
-                    let _ = tx.send(
-                        serde_json::to_value(&snapshot)
-                            .map_err(|error| Fault::new("internal", error.to_string())),
-                    );
+                    let _ = tx.send(serde_json::to_value(&snapshot).map_err(Fault::internal));
                 }
             }
         }
@@ -311,10 +314,7 @@ fn run(
                 snapshots.push(SnapshotReply::Value(reply))
             }
             Ok(Input::SnapshotValue(reply)) => {
-                let _ = reply.send(
-                    serde_json::to_value(tail.snapshot())
-                        .map_err(|error| Fault::new("internal", error.to_string())),
-                );
+                let _ = reply.send(serde_json::to_value(tail.snapshot()).map_err(Fault::internal));
             }
             Ok(Input::Close(reply)) => {
                 drop(source);

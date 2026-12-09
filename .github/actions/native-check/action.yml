@@ -10,7 +10,7 @@ inputs:
     description: "Which checks to run: 'all' (default), 'clippy' (fmt+clippy), 'clippy-lib-test' (clippy --lib --profile test), 'clippy-targets' (clippy --lib --bins --test '*'), 'unit' (cargo test --lib), or 'integration' (cargo test --bins --test '*' and --doc)."
     default: "all"
   shard:
-    description: "Optional unit-test shard specifier '<index>/<total>' (e.g. '1/2' or '2/2') when `checks` is 'unit': compiles workspace --lib test binaries once and partitions sorted unit tests deterministically round-robin across shards."
+    description: "Optional unit-test shard specifier '<index>/<total>' (e.g. '1/2' or '2/2') when `checks` is 'unit': compiles workspace --lib test binaries once, then runs each binary directly with its sorted round-robin share of the tests (unit-shard.mjs)."
     default: ""
 
 runs:
@@ -104,120 +104,11 @@ runs:
       working-directory: native/momo
       env:
         SHARD_SPEC: ${{ inputs.shard }}
-      run: |
-        set -euo pipefail
-        node - <<'NODE'
-        const { spawnSync } = require("node:child_process");
-
-        const spec = process.env.SHARD_SPEC ?? "";
-        const match = /^([1-9]\d*)\/([1-9]\d*)$/.exec(spec);
-        if (!match) {
-          console.error(`Invalid native-check shard specifier: ${JSON.stringify(spec)}`);
-          process.exit(1);
-        }
-        const shard = Number(match[1]);
-        const total = Number(match[2]);
-        if (shard > total) {
-          console.error(`Invalid native-check shard ${shard}/${total}`);
-          process.exit(1);
-        }
-
-        const build = spawnSync(
-          "cargo",
-          ["test", "--locked", "--workspace", "--lib", "--no-run", "--message-format=json-render-diagnostics"],
-          { encoding: "utf8", maxBuffer: 64 << 20, stdio: ["ignore", "pipe", "inherit"] },
-        );
-        if (build.error) throw build.error;
-        if (build.status !== 0) process.exit(build.status ?? 1);
-
-        const seen = new Set();
-        const targets = [];
-        for (const line of build.stdout.split(/\r?\n/)) {
-          if (!line.trim()) continue;
-          const msg = JSON.parse(line);
-          if (
-            msg.reason === "compiler-artifact" &&
-            msg.profile?.test === true &&
-            typeof msg.executable === "string" &&
-            typeof msg.manifest_path === "string" &&
-            !seen.has(msg.executable)
-          ) {
-            seen.add(msg.executable);
-            targets.push({
-              name: String(msg.target?.name ?? msg.manifest_path),
-              manifestPath: msg.manifest_path,
-              executable: msg.executable,
-            });
-          }
-        }
-        targets.sort((a, b) => a.manifestPath.localeCompare(b.manifestPath) || a.name.localeCompare(b.name));
-        if (targets.length === 0) {
-          console.error("No workspace --lib test binaries discovered by cargo test --no-run");
-          process.exit(1);
-        }
-
-        // Stay well under Windows CreateProcessW's 32,767-char command-line limit while keeping batch count small.
-        const MAX_BATCH_CHARS = 18_000;
-        let discoveredTotal = 0;
-        let shardTotal = 0;
-        let failed = false;
-
-        for (const target of targets) {
-          const listed = spawnSync(target.executable, ["--list", "--format", "terse"], {
-            encoding: "utf8",
-            maxBuffer: 64 << 20,
-          });
-          if (listed.error) throw listed.error;
-          if (listed.status !== 0) {
-            if (listed.stderr) process.stderr.write(listed.stderr);
-            process.exit(listed.status ?? 1);
-          }
-          const tests = listed.stdout
-            .split(/\r?\n/)
-            .filter(line => line.endsWith(": test"))
-            .map(line => line.slice(0, -": test".length))
-            .sort();
-          discoveredTotal += tests.length;
-          const mine = tests.filter((_, idx) => idx % total === shard - 1);
-          shardTotal += mine.length;
-          if (mine.length === 0) continue;
-
-          const batches = [];
-          let current = [];
-          let chars = 0;
-          for (const name of mine) {
-            const cost = name.length + 3;
-            if (current.length > 0 && chars + cost > MAX_BATCH_CHARS) {
-              batches.push(current);
-              current = [];
-              chars = 0;
-            }
-            current.push(name);
-            chars += cost;
-          }
-          if (current.length > 0) batches.push(current);
-
-          console.log(
-            `[native-check] shard ${shard}/${total}: ${target.name} running ${mine.length}/${tests.length} unit tests in ${batches.length} batch(es)`,
-          );
-          for (const batch of batches) {
-            const run = spawnSync(
-              "cargo",
-              ["test", "--locked", "--manifest-path", target.manifestPath, "--lib", "--", "--exact", ...batch],
-              { stdio: "inherit" },
-            );
-            if (run.error) throw run.error;
-            if (run.status !== 0) failed = true;
-          }
-        }
-
-        if (discoveredTotal === 0) {
-          console.error("Zero unit tests discovered across workspace --lib binaries");
-          process.exit(1);
-        }
-        console.log(`[native-check] shard ${shard}/${total}: completed ${shardTotal}/${discoveredTotal} workspace unit tests`);
-        if (failed) process.exit(1);
-        NODE
+        UNIT_SHARD_SCRIPT: ${{ github.action_path }}/unit-shard.mjs
+      # Builds the workspace --lib test binaries once and runs this shard's tests from those executables directly
+      # (never another `cargo test -p`/`--manifest-path`, whose per-package feature set rebuilt each crate: ~10.5 min
+      # per Windows shard in run 48234635067). It fails when a workspace lib crate has no test binary.
+      run: node "$UNIT_SHARD_SCRIPT" "$SHARD_SPEC"
 
     # Use `--test '*'` (integration tests in `tests/*.rs` only), NEVER `--tests`!
     # In Cargo, `--tests` includes `lib` unit tests (`momo-core`'s 3,575 unit tests), which duplicates the `unit` leg
