@@ -15,7 +15,6 @@ const START = /(^|[^.\w#])(spawn|spawnSync|execFile|execFileSync|exec|execSync|f
 
 /** The starts that pass no `windowsHide`, as `file: first argument`, each with why it opens no console window. */
 const WINDOWLESS: Record<string, string> = {
-	"src/main/shell-env.ts: shell": "the login shell's environment, macOS and Linux only",
 	'src/main/power/lid-awake-runtime.ts: "/usr/bin/caffeinate"': "macOS only",
 };
 

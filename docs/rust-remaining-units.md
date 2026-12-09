@@ -265,7 +265,7 @@ Stays until the core no longer has to repair itself (4c) or until 9a:
 | `cli-tools/detect.ts` | 295 | `classifyInstall`, `writableTarget`, `cmdShimTarget`, `packageVersion` (4c) |
 | `cli-tools/plans.ts`, `catalog.ts` | 333 | `ownerCheckCommand`, `ownerUpdateCommand`, `parseLatest`, `bunView` (4c) |
 | `omp-runtime.ts` | 445 | `resolveOmp`, `systemOmp` and the pure parts they call (4c) |
-| `spawn.ts`, `shell-env.ts` | 272 | PATH lookup and the login shell's environment (4c) |
+| `spawn.ts` (`shell-env.ts` deleted: the core's `tools.spawnEnv`, H final 32) | 272 | PATH lookup and the login shell's environment (4c) |
 | `ext-update/mcp-owner.ts`, `mcp-plans.ts`, `update-scheduler.ts` | 425 | 4c's kept rules and the scheduler |
 
 That repair path is 4,880 lines.

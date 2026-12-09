@@ -11,7 +11,7 @@ import { CorePort } from "./core/ports";
 import { core } from "./core/process";
 import type { OmpRuntime } from "./local/types";
 import { ompPackageRoot, ompPathEnv } from "./omp-runtime";
-import { spawnPath } from "./shell-env";
+import { spawnPath } from "./spawn-env";
 
 /** Used only when the installed omp's catalog cannot be read. */
 export const FALLBACK_BOOT_MODEL = "anthropic/claude-sonnet-4-5";

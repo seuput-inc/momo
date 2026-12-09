@@ -129,7 +129,6 @@ describe.skipIf(bun === null)("omp update through the tools instance with a real
 				cwd: root,
 			},
 			asks: {
-				refreshPath: async () => {},
 				ompResolution: async () =>
 					(await resolveOmpAmong([ownOmp], env.PATH ?? "")) ?? { ok: false, error: "omp was not found" },
 				ompReady: () => {},

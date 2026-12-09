@@ -55,6 +55,33 @@ async fn on_hub<T: Send + 'static>(
 /// The spawn environment (`tools/env.rs`: the core's variables, the managed tools, the login shell's), optionally
 /// with Momo's resolved proxy for networked children. Without an open `tools` instance: no managed tools and no proxy.
 pub(crate) async fn spawn_env_map(with_proxy: bool) -> std::collections::BTreeMap<String, String> {
+    env_map(if with_proxy { Proxy::Momo } else { Proxy::None }).await
+}
+
+/// [`spawn_env_map`] without Momo's proxy, the login shell's proxy variables with `include_shell_proxy` (a spawn that
+/// applies Momo's proxy policy itself: `shellSpawnEnv(platform, true)`).
+pub(crate) async fn base_env_map(
+    include_shell_proxy: bool,
+) -> std::collections::BTreeMap<String, String> {
+    env_map(if include_shell_proxy {
+        Proxy::Shell
+    } else {
+        Proxy::None
+    })
+    .await
+}
+
+/// Which proxy a spawn environment carries.
+#[derive(Clone, Copy)]
+enum Proxy {
+    None,
+    /// The login shell's proxy variables (rc-file exports).
+    Shell,
+    /// Momo's resolved proxy (`Tools::spawn_env`).
+    Momo,
+}
+
+async fn env_map(proxy: Proxy) -> std::collections::BTreeMap<String, String> {
     let (tx, rx) = oneshot::channel();
     hub::post(move || {
         let Some(tools) = active_instance() else {
@@ -62,10 +89,10 @@ pub(crate) async fn spawn_env_map(with_proxy: bool) -> std::collections::BTreeMa
             return;
         };
         hub::spawn(async move {
-            let env = if with_proxy {
-                tools.spawn_env(true).await
-            } else {
-                tools.base_env(false).await
+            let env = match proxy {
+                Proxy::None => tools.base_env(false).await,
+                Proxy::Shell => tools.base_env(true).await,
+                Proxy::Momo => tools.spawn_env(true).await,
             };
             let _ = tx.send(env.ok());
         });
@@ -87,7 +114,7 @@ pub(crate) async fn spawn_env_map(with_proxy: bool) -> std::collections::BTreeMa
         platform: platform.to_owned(),
         cwd: None,
     };
-    super::env::spawn_env(place, false, false).await
+    super::env::spawn_env(place, false, matches!(proxy, Proxy::Shell)).await
 }
 
 /// The spawn `PATH` ([`spawn_env_map`]), falling back to `std::env::var("PATH")`.

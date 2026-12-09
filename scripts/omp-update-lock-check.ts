@@ -346,8 +346,6 @@ async function check(root: string): Promise<void> {
 			},
 			asks: {
 				env: () => ({ ...process.env }),
-				// The registry's PATH has no throwaway Bun in it.
-				refreshPath: async () => {},
 				ompResolution: () => resolveOmp(),
 				ompReady: () => {},
 				firstTab: async () => {},

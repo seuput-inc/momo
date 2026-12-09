@@ -223,7 +223,6 @@ impl Main for FakeMain {
                 self.released.set(self.released.get() + 1);
                 Ok(Value::Null)
             }
-            "refreshPath" => Ok(Value::Null),
             _ => Err(crate::server::Fault::new("no_answer", q.to_owned())),
         };
         Box::pin(async move { answer })

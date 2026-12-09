@@ -26,7 +26,6 @@ import ompTested from "../shared/omp-tested.json";
 import { core } from "./core/process";
 import type { OmpRuntime } from "./local/types";
 import { bunInstallDir } from "./setup/paths";
-import { spawnPath } from "./shell-env";
 import {
 	executableName,
 	findOnPath,
@@ -36,6 +35,7 @@ import {
 	spawnArgs,
 	spawnCommand,
 } from "./spawn";
+import { spawnPath } from "./spawn-env";
 
 /**
  * Oldest omp whose RPC surface and bridge-extension internals this GUI is written

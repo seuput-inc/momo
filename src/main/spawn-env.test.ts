@@ -1,19 +1,20 @@
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
-import { homedir } from "node:os";
 import * as path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { AutoTitleSettings } from "../../resources/gui-bridge/modes/auto-title-contracts";
 import type { AgentBrowser } from "../../resources/gui-bridge/modes/default-browser-contracts";
 import type { DelegationMode } from "../../resources/gui-bridge/modes/delegation-contracts";
 import type { NextPromptSettings } from "../../resources/gui-bridge/modes/next-prompt-contracts";
 import type { UserProfile } from "../../resources/gui-bridge/modes/user-profile-contracts";
 import type { AccountRotationMode } from "../shared/account-rotation";
+import { stopCore } from "./core/process";
+import { nativeBinPath } from "./native-bin";
 import { ompBunDefaults } from "./omp-runtime";
 import { SessionProcesses } from "./session-processes";
 import { SessionScratch } from "./session-scratch";
-import { mergeSpawnPath, resetLoginShellEnvCache, resolveLoginShellEnv, shellSpawnEnv, spawnPath } from "./shell-env";
 import { SidecarManager } from "./sidecar";
+import { shellSpawnEnv, spawnPath } from "./spawn-env";
 import { ANSWERS_COMMANDS, RM_TEMP, writeFakeOmp } from "./test-fake-omp";
 import { testOmpAccount } from "./test-omp-account";
 
@@ -22,14 +23,15 @@ const testOmpAccountId = await testOmpAccount();
 beforeEach(() => testOmpAccount().then(() => undefined));
 
 /**
- * shell-env contract: GUI-spawned processes must see the user's login-shell
+ * Spawn-env contract: GUI-spawned processes must see the user's login-shell
  * environment (PATH for bare-name MCP/CLI tools, rc-exported provider API
- * keys, $VISUAL/$EDITOR), never block a spawn on probe failure, never let
- * rc noise corrupt extraction, and never override an explicitly exported
- * launch env. The probe caches at module scope; resetLoginShellEnvCache
- * re-arms it so each test controls SHELL/HOME. Env is poked directly
- * (save/restore in afterEach) instead of vi.stubEnv so the file passes
- * under both vitest and `bun test`, whose vi-compat lacks stubEnv.
+ * keys), never block a spawn on probe failure, and never override an
+ * explicitly exported launch env. The core computes it (`tools.spawnEnv`,
+ * `momo-shellenv`; the probe's parsing, the merge order and the Windows and
+ * fallback rules are its Rust tests): the core is started again on the
+ * test's SHELL/PATH, as it inherits main's environment at each start. Env is
+ * poked directly (save/restore in afterEach) instead of vi.stubEnv so the
+ * file passes under both vitest and `bun test`, whose vi-compat lacks stubEnv.
  */
 
 const savedEnv = new Map<string, string | undefined>();
@@ -43,9 +45,6 @@ function deleteEnv(key: string): void {
 	if (!savedEnv.has(key)) savedEnv.set(key, process.env[key]);
 	delete process.env[key];
 }
-
-/** Login-shell probing is POSIX-only by design; Windows behavior is pinned by the `win32`-injected tests below. */
-const itProbes = it.skipIf(process.platform === "win32");
 
 async function writeFakeShell(dir: string, body: string): Promise<string> {
 	const fakeShell = path.join(dir, "fake-shell");
@@ -68,10 +67,6 @@ function envDumpBody(entries: Record<string, string>, noisy: boolean): string {
 	].join("\n");
 }
 
-beforeEach(() => {
-	resetLoginShellEnvCache();
-});
-
 afterEach(() => {
 	for (const [key, value] of savedEnv) {
 		if (value === undefined) delete process.env[key];
@@ -80,42 +75,8 @@ afterEach(() => {
 	savedEnv.clear();
 });
 
-describe("resolveLoginShellEnv", () => {
-	itProbes("extracts the env dump between markers even when the rc file prints noise", async () => {
-		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-shell-env-"));
-		try {
-			const fakeShell = await writeFakeShell(
-				tempDir,
-				envDumpBody({ PATH: "/probed/bin:/usr/bin", PROBED_ONLY_KEY: "k1" }, true),
-			);
-			setEnv("SHELL", fakeShell);
-			const result = await resolveLoginShellEnv();
-			expect(result.path).toBe("/probed/bin:/usr/bin");
-			expect(result.env.PROBED_ONLY_KEY).toBe("k1");
-		} finally {
-			await fs.rm(tempDir, { recursive: true, force: true });
-		}
-	});
-
-	it("degrades to empty fields when the shell probe fails", async () => {
-		setEnv("SHELL", path.join(os.tmpdir(), "omp-no-such-shell"));
-		await expect(resolveLoginShellEnv()).resolves.toEqual({ env: {}, path: null });
-	});
-
-	it("never runs the login shell on Windows", async () => {
-		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-shell-env-"));
-		try {
-			setEnv("SHELL", await writeFakeShell(tempDir, envDumpBody({ PATH: "/probed/bin" }, false)));
-			await expect(resolveLoginShellEnv("win32")).resolves.toEqual({ env: {}, path: null });
-		} finally {
-			await fs.rm(tempDir, RM_TEMP);
-		}
-	});
-});
-
-describe("mergeSpawnPath", () => {
+describe.skipIf(process.platform === "win32")("the core's spawn env for main's spawns", () => {
 	const home = "/Users/me";
-	const launchd = ["/usr/bin", "/bin", "/usr/sbin", "/sbin"];
 	const login = [
 		`${home}/.local/share/mise/shims`,
 		`${home}/.local/bin`,
@@ -127,207 +88,77 @@ describe("mergeSpawnPath", () => {
 		"/usr/sbin",
 		"/sbin",
 	];
-	const shims = [`${home}/.cache/momo/shims`, `${home}/.local/share/antigravity-cli/bin`];
+	const managed = "/Users/me/Library/Application Support/momo/tools/node/bin";
+	let tempDir = "";
+	const saved: Record<string, string | undefined> = {};
+	const launch: Record<string, string | null> = {
+		SHELL: null,
+		// #189: a Finder-launched app inherits launchd's PATH; ahead of the login shell's, /usr/bin/python3 (Apple's
+		// 3.9) and /usr/bin/openssl (LibreSSL) shadowed the person's mise and Homebrew installs in every session.
+		PATH: ["/usr/bin", "/bin", "/usr/sbin", "/sbin", managed].join(":"),
+		LAUNCH_WINS_KEY: "from-launch",
+		HTTP_PROXY: "http://launch.invalid:8082",
+		SHELL_ONLY_API_KEY: null,
+		HTTPS_PROXY: null,
+		https_proxy: null,
+	};
 
-	it("keeps Momo's shims first, the login shell's order next, and launchd's defaults last, each once", () => {
-		const merged = mergeSpawnPath([...shims, ...launchd], login, "darwin");
-		expect(merged).toEqual([...shims, ...login]);
-		const at = (entry: string) => merged.indexOf(entry);
-		expect(at(`${home}/.local/share/mise/shims`)).toBeLessThan(at(`${home}/.local/bin`));
-		expect(at(`${home}/.local/bin`)).toBeLessThan(at("/opt/homebrew/bin"));
-		expect(at("/opt/homebrew/bin")).toBeLessThan(at("/usr/bin"));
-		expect(new Set(merged).size).toBe(merged.length);
-	});
-
-	it("keeps launchd's defaults the shell lacks, after its entries, and drops a duplicate's later copy", () => {
-		expect(mergeSpawnPath(["/a", "/usr/bin/", "/sbin", "/a"], ["/b", "/a", "/usr/bin"], "darwin")).toEqual([
-			"/a",
-			"/b",
-			"/usr/bin",
-			"/usr/bin/",
-			"/sbin",
-		]);
-	});
-
-	it("keeps a terminal launch's own order ahead of the shell's", () => {
-		const terminal = ["/custom/bin", "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"];
-		expect(mergeSpawnPath(terminal, login, "darwin")).toEqual([
-			"/custom/bin",
-			"/opt/homebrew/bin",
-			"/usr/local/bin",
-			`${home}/.local/share/mise/shims`,
-			`${home}/.local/bin`,
-			"/opt/homebrew/sbin",
-			"/usr/bin",
-			"/bin",
-			"/usr/sbin",
-			"/sbin",
-		]);
-	});
-
-	it("leaves the inherited PATH first on Windows", () => {
-		expect(mergeSpawnPath(["C:\\Windows", "/usr/bin"], ["C:\\Users\\me\\.bun\\bin", "/usr/bin"], "win32")).toEqual([
-			"C:\\Windows",
-			"/usr/bin",
-			"C:\\Users\\me\\.bun\\bin",
-		]);
-	});
-});
-
-describe("spawnPath", () => {
-	itProbes("puts the app's inherited entries first, then the probed shell PATH, then launchd's defaults", async () => {
-		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-shell-env-"));
-		try {
-			const fakeShell = await writeFakeShell(tempDir, envDumpBody({ PATH: "/probed/bin:/usr/bin" }, false));
-			setEnv("SHELL", fakeShell);
-			setEnv("PATH", "/inherited/bin:/usr/bin");
-			expect(await spawnPath()).toBe("/inherited/bin:/probed/bin:/usr/bin");
-		} finally {
-			await fs.rm(tempDir, { recursive: true, force: true });
+	beforeAll(async () => {
+		tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-spawn-env-"));
+		launch.SHELL = await writeFakeShell(
+			tempDir,
+			envDumpBody(
+				{
+					PATH: login.join(":"),
+					SHELL_ONLY_API_KEY: "from-rc",
+					LAUNCH_WINS_KEY: "from-rc",
+					HTTPS_PROXY: "http://rc.invalid:8080",
+					http_proxy: "http://rc.invalid:8081",
+					PWD: "/rc/pwd/must/not/leak",
+				},
+				true,
+			),
+		);
+		// The core inherits main's environment at its start: it starts again on this one (its binary staged first).
+		nativeBinPath("momo-core");
+		await stopCore();
+		for (const [key, value] of Object.entries(launch)) {
+			saved[key] = process.env[key];
+			if (value === null) delete process.env[key];
+			else process.env[key] = value;
 		}
 	});
 
-	// #189: a Finder-launched app inherits launchd's PATH; ahead of the login shell's, /usr/bin/python3 (Apple's
-	// 3.9) and /usr/bin/openssl (LibreSSL) shadowed the person's mise and Homebrew installs in every session.
-	itProbes("puts a GUI launch's launchd PATH behind the login shell's, Momo's own folders first", async () => {
-		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-shell-env-launchd-"));
-		const home = "/Users/me";
-		const login = [
-			`${home}/.local/share/mise/shims`,
-			`${home}/.local/bin`,
-			"/opt/homebrew/bin",
-			"/opt/homebrew/sbin",
-			"/usr/local/bin",
-			"/usr/bin",
-			"/bin",
-			"/usr/sbin",
-			"/sbin",
-		];
-		const managed = "/Users/me/Library/Application Support/momo/tools/node/bin";
-		try {
-			setEnv("SHELL", await writeFakeShell(tempDir, envDumpBody({ PATH: login.join(":") }, false)));
-			setEnv("PATH", ["/usr/bin", "/bin", "/usr/sbin", "/sbin", managed].join(":"));
-			expect((await spawnPath()).split(":")).toEqual([managed, ...login]);
-		} finally {
-			await fs.rm(tempDir, RM_TEMP);
+	afterAll(async () => {
+		for (const [key, value] of Object.entries(saved)) {
+			if (value === undefined) delete process.env[key];
+			else process.env[key] = value;
 		}
+		await stopCore();
+		await fs.rm(tempDir, RM_TEMP);
 	});
 
-	it("falls back to existing well-known user bin dirs when the probe fails", async () => {
-		// homedir() differs across runners: node honors the stubbed $HOME
-		// (%USERPROFILE% on Windows) while Bun's compat resolves the real home.
-		// Stub first, then anchor the assertion on the same homedir() the module
-		// calls, and mkdir -p whichever it returns (a no-op when it exists).
-		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-shell-env-home-"));
-		setEnv("SHELL", path.join(os.tmpdir(), "omp-no-such-shell"));
-		setEnv("HOME", tempDir);
-		setEnv("USERPROFILE", tempDir);
-		setEnv("PATH", "/usr/bin");
-		const homeBin = path.join(homedir(), ".local", "bin");
-		await fs.mkdir(homeBin, { recursive: true });
-		try {
-			const entries = (await spawnPath()).split(path.delimiter);
-			expect(entries).toContain(homeBin);
-			if (process.platform === "win32") expect(entries[0]).toBe("/usr/bin");
-			// The fallback's user dirs beat launchd's defaults, as the probed PATH does.
-			else expect(entries.indexOf(homeBin)).toBeLessThan(entries.indexOf("/usr/bin"));
-		} finally {
-			await fs.rm(tempDir, RM_TEMP);
-		}
+	it("puts a GUI launch's launchd PATH behind the login shell's, Momo's own folders first", async () => {
+		expect((await spawnPath()).split(":")).toEqual([managed, ...login]);
 	});
 
-	itProbes("takes the newest nvm node by version number, not by text, when the probe fails", async () => {
-		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-shell-env-nvm-"));
-		setEnv("SHELL", path.join(os.tmpdir(), "omp-no-such-shell"));
-		setEnv("HOME", tempDir);
-		setEnv("PATH", "/usr/bin");
+	it("overlays shell-only keys (rc-exported API keys) but never keys the launch env defines", async () => {
+		const overlay = await shellSpawnEnv();
+		expect(overlay.SHELL_ONLY_API_KEY).toBe("from-rc");
+		expect(overlay.LAUNCH_WINS_KEY).toBeUndefined();
+		expect(overlay.HTTPS_PROXY).toBeUndefined();
+		expect(overlay.PWD).toBeUndefined();
+		expect(overlay.PATH).toBe(await spawnPath());
+		// Only a spawn applying Momo's proxy policy takes the shell's proxy, and only one the launch lacks in both cases.
+		const proxied = await shellSpawnEnv(true);
+		expect(proxied.HTTPS_PROXY).toBe("http://rc.invalid:8080");
+		expect(proxied.http_proxy).toBeUndefined();
+		// What main's own environment defines stays main's, even when the core's copy of it is older.
+		process.env.SHELL_ONLY_API_KEY = "set-in-main-later";
 		try {
-			// Bun's compat ignores the stubbed $HOME; never write into a real ~/.nvm.
-			if (homedir() !== tempDir) return;
-			const nvm = path.join(tempDir, ".nvm", "versions", "node");
-			for (const version of ["v9.11.2", "v18.17.0", "v18.9.1", "v10.1.0"]) {
-				await fs.mkdir(path.join(nvm, version, "bin"), { recursive: true });
-			}
-			const entries = (await spawnPath()).split(path.delimiter);
-			expect(entries.filter(entry => entry.startsWith(nvm))).toEqual([path.join(nvm, "v18.17.0", "bin")]);
+			expect((await shellSpawnEnv()).SHELL_ONLY_API_KEY).toBeUndefined();
 		} finally {
-			await fs.rm(tempDir, RM_TEMP);
-		}
-	});
-
-	it("appends the Windows per-user tool dirs, never a probed shell PATH, on Windows", async () => {
-		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-shell-env-win-"));
-		setEnv("SHELL", await writeFakeShell(tempDir, envDumpBody({ PATH: "/probed/bin" }, false)));
-		setEnv("HOME", tempDir);
-		setEnv("USERPROFILE", tempDir);
-		setEnv("LOCALAPPDATA", path.join(tempDir, "Local"));
-		setEnv("APPDATA", path.join(tempDir, "Roaming"));
-		setEnv("PATH", ["/inherited/bin", "/usr/bin"].join(path.delimiter));
-		const bunBin = path.join(homedir(), ".bun", "bin");
-		const npmBin = path.join(tempDir, "Roaming", "npm");
-		await fs.mkdir(bunBin, { recursive: true });
-		await fs.mkdir(npmBin, { recursive: true });
-		try {
-			const entries = (await spawnPath("win32")).split(path.delimiter);
-			expect(entries.slice(0, 2)).toEqual(["/inherited/bin", "/usr/bin"]);
-			expect(entries).toContain(bunBin);
-			expect(entries).toContain(npmBin);
-			// Missing dirs stay off the PATH.
-			expect(entries).not.toContain(path.join(tempDir, "Local", "Programs", "bun"));
-			expect(entries).not.toContain("/probed/bin");
-		} finally {
-			await fs.rm(tempDir, RM_TEMP);
-		}
-	});
-});
-
-describe("shellSpawnEnv", () => {
-	itProbes("overlays shell-only keys (rc-exported API keys) but never keys the launch env defines", async () => {
-		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-shell-env-"));
-		try {
-			const fakeShell = await writeFakeShell(
-				tempDir,
-				envDumpBody(
-					{
-						PATH: "/probed/bin",
-						SHELL_ONLY_API_KEY: "from-rc",
-						LAUNCH_WINS_KEY: "from-rc",
-						HTTPS_PROXY: "http://rc.invalid:8080",
-						http_proxy: "http://rc.invalid:8081",
-						PWD: "/rc/pwd/must/not/leak",
-					},
-					false,
-				),
-			);
-			setEnv("SHELL", fakeShell);
-			deleteEnv("SHELL_ONLY_API_KEY");
-			deleteEnv("HTTPS_PROXY");
-			deleteEnv("https_proxy");
-			setEnv("HTTP_PROXY", "http://launch.invalid:8082");
-			setEnv("LAUNCH_WINS_KEY", "from-launch");
-			expect((await shellSpawnEnv()).HTTPS_PROXY).toBeUndefined();
-			const overlay = await shellSpawnEnv(process.platform, true);
-			expect(overlay.SHELL_ONLY_API_KEY).toBe("from-rc");
-			expect(overlay.LAUNCH_WINS_KEY).toBeUndefined();
-			expect(overlay.HTTPS_PROXY).toBe("http://rc.invalid:8080");
-			expect(overlay.http_proxy).toBeUndefined();
-			expect(overlay.PWD).toBeUndefined();
-			expect(overlay.PATH.split(path.delimiter)).toContain("/probed/bin");
-		} finally {
-			await fs.rm(tempDir, RM_TEMP);
-		}
-	});
-
-	it("overlays only the merged PATH on Windows", async () => {
-		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-shell-env-"));
-		try {
-			setEnv("SHELL", await writeFakeShell(tempDir, envDumpBody({ SHELL_ONLY_API_KEY: "from-rc" }, false)));
-			deleteEnv("SHELL_ONLY_API_KEY");
-			const overlay = await shellSpawnEnv("win32");
-			expect(Object.keys(overlay)).toEqual(["PATH"]);
-			expect(overlay.PATH).toBe(await spawnPath("win32"));
-		} finally {
-			await fs.rm(tempDir, RM_TEMP);
+			delete process.env.SHELL_ONLY_API_KEY;
 		}
 	});
 });

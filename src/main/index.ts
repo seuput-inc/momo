@@ -244,7 +244,6 @@ import { SessionSummaries, type SummarySource } from "./session-summaries";
 import { SettleWatch } from "./settle-watch";
 import { applyManagedToolEnv, bunInstallDir, managedToolsDir, refreshPath, setupPlatform } from "./setup/paths";
 import { findBun } from "./setup/supervisor";
-import { shellSpawnEnv, spawnPath } from "./shell-env";
 import {
 	admitNotification,
 	appIconPath,
@@ -289,6 +288,7 @@ import { FORWARDED_TAB_EVENT_KEYS, SidecarPool } from "./sidecar-pool";
 import type { BotLaunch } from "./sidecar-types";
 import { installSlowSteps, loopMaxMs } from "./slow-steps";
 import { nextSnowflake } from "./snowflake";
+import { shellSpawnEnv, spawnPath } from "./spawn-env";
 import { wakeSshTools } from "./ssh/ipc";
 import { markStartup } from "./startup-timing";
 import { StatsServerManager } from "./stats-server";
@@ -2086,7 +2086,6 @@ const appStartup = app.whenReady().then(async () => {
 					: {},
 		},
 		asks: {
-			refreshPath: () => refreshPath(platform, toolsDir),
 			ompResolution: installedOmpForProfile,
 			ompReady: () => {
 				markStartup("omp-ready");
