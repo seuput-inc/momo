@@ -132,7 +132,8 @@ pub(crate) fn request_blocking(
 pub(crate) enum RequestRoute {
     /// Answered (or taken over) in Rust; the router hands back a `NATIVE_ID` id.
     Handled,
-    /// Not owned natively for this payload; the router forwards `(params, answer)` to the fallback sink unchanged.
+    /// Not owned natively for this payload; the router forwards `(params, answer)`, with the `bin` it kept, to the
+    /// fallback sink unchanged.
     #[cfg_attr(
         not(test),
         expect(
@@ -159,8 +160,10 @@ pub(crate) enum EventRoute {
 }
 
 /// A native method: either answers `answer` exactly once and returns `Handled`, or hands `(params, answer)` back in
-/// `Fallback` so the router passes the call on to the host unchanged.
-pub(crate) type NativeRequest = fn(Value, Option<&[u8]>, Answer) -> RequestRoute;
+/// `Fallback` so the router passes the call on to the host unchanged. It never sees the request's binary body: no
+/// native handler reads one, so the router keeps `bin` itself and hands it to the fallback sink with the call
+/// (H final's twenty-sixth unit).
+pub(crate) type NativeRequest = fn(Value, Answer) -> RequestRoute;
 /// A native event handler: consumes the event in place of Node (`Handled`) or hands `data` back in `Fallback` so the
 /// router forwards the event to the host unchanged.
 pub(crate) type NativeEvent = fn(Value) -> EventRoute;
@@ -214,7 +217,7 @@ fn runtime_log_path() -> Option<String> {
 ///   `{working, total}` (main's `quitRisk()`: the core pool's `pool.quitRisk`, read off the caller's thread), buttons
 ///   `[restart.now, restart.later]`. Without an answer from the core no tab can be running (they all live in it), so
 ///   the counts are 0 of 0, as main's were before its pool existed.
-fn native_window_notice(params: Value, _bin: Option<&[u8]>, answer: Answer) -> RequestRoute {
+fn native_window_notice(params: Value, answer: Answer) -> RequestRoute {
     let lang = crate::tray::language();
     match params["kind"].as_str() {
         Some("hang") => {
@@ -344,7 +347,7 @@ fn folder_prompt_once(shown: &AtomicBool, data: &Value) {
 /// Native `tray.update` (was main's `serveTray` `update`: `{status: updateStatus(), notAvailableAt}`): the core's
 /// updater owner answers (`appUpdate.tray`, idle while main has not opened it), off the caller's thread. A core that
 /// cannot answer fails the request as an unanswered Node did, so the tray logs it and offers a check.
-fn native_tray_update(_params: Value, _bin: Option<&[u8]>, answer: Answer) -> RequestRoute {
+fn native_tray_update(_params: Value, answer: Answer) -> RequestRoute {
     let started = call_core("appUpdate.tray", json!({}));
     std::thread::spawn(move || {
         let outcome = started.and_then(crate::core_ipc::PendingCall::wait);
@@ -609,7 +612,7 @@ fn route_request_in(
     let Some(handler) = routes.request(method) else {
         return (fallback.request)(method, params, bin, answer);
     };
-    match handler(params, bin, answer) {
+    match handler(params, answer) {
         RequestRoute::Handled => native_id(),
         RequestRoute::Fallback(params, answer) => (fallback.request)(method, params, bin, answer),
     }
@@ -629,7 +632,7 @@ fn route_request_blocking_in(
     let answer: Answer = Box::new(move |result| {
         let _ = tx.send(result);
     });
-    match handler(params, None, answer) {
+    match handler(params, answer) {
         RequestRoute::Handled => rx.recv_timeout(timeout).unwrap_or_else(|_| {
             Err(WireError::new(
                 "timeout",
@@ -724,7 +727,7 @@ mod tests {
         HostBlocking(String, Value),
         HostCancel(u64),
         HostEvent(String, Value),
-        NativeRequest(Value, Option<Vec<u8>>),
+        NativeRequest(Value),
         NativeEvent(Value),
     }
 
@@ -767,21 +770,21 @@ mod tests {
         event: host_event,
     };
 
-    fn native_ping(params: Value, bin: Option<&[u8]>, answer: Answer) -> RequestRoute {
-        see(Seen::NativeRequest(params.clone(), bin.map(<[u8]>::to_vec)));
+    fn native_ping(params: Value, answer: Answer) -> RequestRoute {
+        see(Seen::NativeRequest(params.clone()));
         answer(Ok(json!({"pong": params})));
         RequestRoute::Handled
     }
 
-    fn native_partial_ping(params: Value, bin: Option<&[u8]>, answer: Answer) -> RequestRoute {
+    fn native_partial_ping(params: Value, answer: Answer) -> RequestRoute {
         if params["native"] == true {
-            native_ping(params, bin, answer)
+            native_ping(params, answer)
         } else {
             RequestRoute::Fallback(params, answer)
         }
     }
 
-    fn native_never_answers(_: Value, _: Option<&[u8]>, answer: Answer) -> RequestRoute {
+    fn native_never_answers(_: Value, answer: Answer) -> RequestRoute {
         drop(answer);
         RequestRoute::Handled
     }
@@ -855,10 +858,7 @@ mod tests {
         assert_eq!(blocking.unwrap(), json!({"pong": 2}));
         assert_eq!(
             take(),
-            vec![
-                Seen::NativeRequest(json!(1), Some(vec![2])),
-                Seen::NativeRequest(json!(2), None),
-            ]
+            vec![Seen::NativeRequest(json!(1)), Seen::NativeRequest(json!(2)),]
         );
     }
 
@@ -1100,7 +1100,7 @@ mod tests {
         assert_eq!(
             take(),
             vec![
-                Seen::NativeRequest(json!({"native": true}), None),
+                Seen::NativeRequest(json!({"native": true})),
                 Seen::HostRequest(
                     "native.partialPing".into(),
                     json!({"native": false}),

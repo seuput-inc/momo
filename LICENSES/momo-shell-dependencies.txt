@@ -1,6 +1,6 @@
 Momo's CEF shell: statically linked Rust crates
 
-Cargo.lock SHA-256: aa5a6f97b29d22dee9c15f708bfeb7379bab4dc390daefe97fee78fd60d4f9cb
+Cargo.lock SHA-256: cde248acca65ce9887e9cfd3187df5ccf5e8de1ce61526517df0e2e980a2ba17
 
 The shell Momo builds from its own Rust source in native/momo/crates/shell (Momo.exe / the app's
 executable and its helper processes) links the crates below, among them the `cef` binding to the Chromium
