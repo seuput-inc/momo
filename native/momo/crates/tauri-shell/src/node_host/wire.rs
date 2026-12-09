@@ -5,8 +5,8 @@
 
 use crate::{
     LAUNCH, app_menu, diagnostic_bundle_name, entry, gpu, host, ipc_context, ipc_router, labels,
-    last_close, launch_protection, log, native_services, network, notification_popup, page_push,
-    quit_chain, runtime, sessions, tray, ui, update_commands, wall_clock_ms,
+    launch_protection, log, native_services, network, notification_popup, page_push, quit_chain,
+    runtime, sessions, tray, ui, update_commands, wall_clock_ms,
 };
 use serde_json::{Value, json};
 use std::sync::Mutex;
@@ -193,7 +193,6 @@ pub(super) fn event(name: &str, data: Value, bin: Option<Vec<u8>>) {
             ipc_router::set_disk_full(&data);
             page_push::disk_full_state(data);
         }
-        "app.closeToTray" => last_close::prefs_pushed(&data),
         "app.language" => match data["language"].as_str().and_then(labels::Lang::parse) {
             Some(lang) => {
                 tray::set_language(lang);
