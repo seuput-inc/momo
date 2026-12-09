@@ -85,13 +85,22 @@ const fireBeforeQuit = () => {
 };
 
 describe("who asked to quit, in gui-runtime.jsonl", () => {
-	it("a quit the shell asks for (the tray's Quit, the last window) is logged with its asker once", () => {
-		quit.logQuitAsked("tray");
+	it("a quit main names (the update's restart) is logged with its asker once", () => {
+		quit.logQuitAsked("update", { relaunch: true, detail: "auto" });
 		expect(electron.quit).not.toHaveBeenCalled();
 		expect(electron.log).toHaveBeenCalledTimes(1);
 		expect(electron.log).toHaveBeenCalledWith(
-			expect.objectContaining({ source: "app-quit", message: "Quit asked by the tray menu's Quit" }),
+			expect.objectContaining({ source: "app-quit", message: "Relaunch asked by the update's restart (auto)" }),
 		);
+		fireBeforeQuit();
+		expect(electron.log).toHaveBeenCalledTimes(1);
+	});
+
+	it("a quit the shell asked for and logged itself (the tray's Quit, the last window) writes no shell asker", () => {
+		effects.asked(true, false);
+		fireBeforeQuit();
+		expect(electron.log).not.toHaveBeenCalled();
+		expect(quit.quitApproved()).toBe(false);
 		fireBeforeQuit();
 		expect(electron.log).toHaveBeenCalledTimes(1);
 	});
@@ -120,18 +129,19 @@ describe("the quit's freeze", () => {
 		expect(seenFrozen).toEqual([true]);
 	});
 
-	it("a restart prompt the shell approved itself is logged and frozen, and main asks the shell for no second quit", () => {
-		quit.approveQuit("crash-recovery", { relaunch: true });
+	it("a restart prompt or a signal the shell approved itself freezes before before-quit, and main logs and asks nothing", () => {
+		effects.asked(true, true);
 		expect(quit.quitApproved()).toBe(true);
 		expect(electron.quit).not.toHaveBeenCalled();
-		expect(electron.log).toHaveBeenCalledWith(
-			expect.objectContaining({
-				message: "Relaunch asked by the window crash prompt",
-				details: { asker: "crash-recovery", relaunch: true },
-			}),
-		);
 		fireBeforeQuit();
-		expect(electron.log).toHaveBeenCalledTimes(1);
+		expect(electron.log).not.toHaveBeenCalled();
+	});
+
+	it("an approval told on a later step freezes without counting as a before-quit's ask", () => {
+		effects.asked(false, true);
+		expect(quit.quitApproved()).toBe(true);
+		fireBeforeQuit();
+		expect(electron.log).not.toHaveBeenCalled();
 	});
 
 	it("the shell's confirm freezes only when the person quits anyway", async () => {

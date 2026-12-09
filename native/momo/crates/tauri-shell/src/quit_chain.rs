@@ -1,6 +1,9 @@
 //! The order of an approved quit. Node asks (`app.quit`) and runs each step's prompts, listeners and effects
 //! (`app.quitHook`); this decides which step runs next, sends each committing step once and drops answers that
-//! are no longer current. No lock is held while a step is sent or answered.
+//! are no longer current. No lock is held while a step is sent or answered. A quit the shell asks for itself (the
+//! app menu, the tray, the last window, a restart dialog, a signal) is written to `gui-runtime.jsonl` here, with who
+//! asked, and the chain's next step tells Node it was asked (`asked`), so main logs no second asker and freezes for an
+//! approved one.
 
 use crate::{log, native_sink};
 use serde_json::{Value, json};
@@ -67,6 +70,8 @@ pub struct Hook {
     update: bool,
     code: Option<i32>,
     ticket: u64,
+    /// The shell asked for this quit (`approved`: without a confirmation) since the last step was sent.
+    asked: Option<bool>,
 }
 
 impl Hook {
@@ -74,6 +79,9 @@ impl Hook {
         let mut params = json!({"step":self.step.name(),"update":self.update});
         if let Some(code) = self.code {
             params["code"] = json!(code);
+        }
+        if let Some(approved) = self.asked {
+            params["asked"] = json!({"approved":approved});
         }
         params
     }
@@ -121,9 +129,21 @@ pub struct Chain {
     /// The one step whose answer is current.
     running: Option<(u64, Step)>,
     tickets: u64,
+    /// An ask of the shell's own not yet told to Node: the next step sent carries it (`Hook::asked`).
+    asked: Option<bool>,
 }
 
 impl Chain {
+    /// A quit the shell asked for itself: as [`Chain::admit`], and the next step sent tells Node, approved when any
+    /// ask since the last step was. A step already running hands it to the one after it.
+    pub fn admit_asked(&mut self, admission: Admission) -> Option<Hook> {
+        if self.stage != Stage::Ended {
+            let approved = admission == Admission::Approved;
+            self.asked = Some(self.asked.unwrap_or(false) || approved);
+        }
+        self.admit(admission)
+    }
+
     pub fn admit(&mut self, admission: Admission) -> Option<Hook> {
         if self.stage == Stage::Ended {
             log::log(
@@ -255,6 +275,7 @@ impl Chain {
             update: self.stage == Stage::TornDown { update: true },
             code,
             ticket: self.tickets,
+            asked: self.asked.take(),
         }
     }
 }
@@ -271,14 +292,46 @@ pub fn installer_finished(receipt: Receipt) {
     send(chain, hook);
 }
 
-/// A quit a person asked for from the app menu, the tray or the last window's close (`asker`): Node logs who asked
-/// (`logQuitAsked`) before the chain's first step reaches it on the same stream; then the chain asks as for ⌘Q.
+/// A quit a person asked for from the app menu, the tray or the last window's close (`asker`): logged, then the chain
+/// asks as for ⌘Q.
 pub fn ask(asker: &str) {
-    crate::native_sink::emit(
-        "app.quitAsked",
-        json!({"asker":asker,"ask":{},"approved":false}),
-    );
-    admit(&crate::runtime().quit, Admission::Ask);
+    asked(asker, &json!({}), Admission::Ask);
+}
+
+/// A quit the shell starts itself (`asker`; `ask`: main's `QuitAsk`, `{relaunch?, detail?}`): who asked is written to
+/// `gui-runtime.jsonl` (main's `app-quit` line, which main wrote on `app.quitAsked`) before the chain's step is sent,
+/// and that step tells Node (`asked`): an approved one (a restart dialog's "Restart now", a signal) freezes main's state
+/// before its listeners run, and its `before-quit` writes no `shell` asker.
+pub fn asked(asker: &str, ask: &Value, admission: Admission) {
+    native_sink::write_runtime_line(asked_report(asker, ask));
+    let chain = &crate::runtime().quit;
+    let hook = chain.lock().expect("quit chain").admit_asked(admission);
+    send(chain, hook);
+}
+
+/// Main's `quitAskedReport` (`src/main/quit-log.ts`) for the askers the shell has.
+fn asked_report(asker: &str, ask: &Value) -> Value {
+    let who = match asker {
+        "app-menu" => "the app menu's Quit",
+        "tray" => "the tray menu's Quit",
+        "last-window" => "closing the last window",
+        "restart-prompt" => "the restart prompt",
+        "crash-recovery" => "the window crash prompt",
+        "signal" => "a signal",
+        other => other,
+    };
+    let relaunch = ask["relaunch"] == true;
+    let detail = ask["detail"].as_str().filter(|detail| !detail.is_empty());
+    let what = if relaunch { "Relaunch" } else { "Quit" };
+    let mut details = json!({"asker":asker,"relaunch":relaunch});
+    let message = match detail {
+        Some(detail) => {
+            details["detail"] = json!(detail);
+            format!("{what} asked by {who} ({detail})")
+        }
+        None => format!("{what} asked by {who}"),
+    };
+    json!({"source":"app-quit","message":message,"details":details})
 }
 
 fn send(chain: &'static Mutex<Chain>, hook: Option<Hook>) {
@@ -568,6 +621,74 @@ mod tests {
                 .installer_receipt(Receipt::Started { pid: 1 })
                 .is_none()
         );
+    }
+
+    #[test]
+    fn the_shells_ask_reaches_node_on_the_next_step_once() {
+        let mut chain = Chain::default();
+        let before = chain.admit_asked(Admission::Ask).expect("a quit starts");
+        assert_eq!(
+            before.params(),
+            json!({"step":"before","update":false,"asked":{"approved":false}})
+        );
+        let confirm = chain
+            .answer(before.ticket, Ok(json!(true)))
+            .expect("the confirmation follows");
+        assert_eq!(confirm.params(), json!({"step":"confirm","update":false}));
+    }
+
+    #[test]
+    fn an_approved_ask_while_a_step_runs_is_told_on_the_step_after_it() {
+        let mut chain = Chain::default();
+        let before = chain.admit_asked(Admission::Ask).expect("a quit starts");
+        assert!(
+            chain.admit_asked(Admission::Approved).is_none(),
+            "it joins the running step"
+        );
+        let finalize = chain
+            .answer(before.ticket, Ok(json!(true)))
+            .expect("the approved quit goes on");
+        assert_eq!(
+            finalize.params(),
+            json!({"step":"finalize","update":false,"asked":{"approved":true}})
+        );
+        let mut plain = Chain::default();
+        let hook = plain.admit(Admission::Approved).expect("a quit starts");
+        assert_eq!(hook.params(), json!({"step":"before","update":false}));
+    }
+
+    #[test]
+    fn an_ended_quit_keeps_no_ask() {
+        let mut chain = Chain::default();
+        chain.terminate();
+        assert!(chain.admit_asked(Admission::Approved).is_none());
+        assert_eq!(chain.asked, None);
+    }
+
+    #[test]
+    fn the_asked_line_is_mains() {
+        assert_eq!(
+            asked_report("tray", &json!({})),
+            json!({"source":"app-quit","message":"Quit asked by the tray menu's Quit","details":{"asker":"tray","relaunch":false}})
+        );
+        assert_eq!(
+            asked_report("crash-recovery", &json!({"relaunch":true})),
+            json!({"source":"app-quit","message":"Relaunch asked by the window crash prompt","details":{"asker":"crash-recovery","relaunch":true}})
+        );
+        assert_eq!(
+            asked_report("signal", &json!({"detail":"SIGTERM"})),
+            json!({"source":"app-quit","message":"Quit asked by a signal (SIGTERM)","details":{"asker":"signal","relaunch":false,"detail":"SIGTERM"}})
+        );
+        for (asker, who) in [
+            ("app-menu", "the app menu's Quit"),
+            ("last-window", "closing the last window"),
+            ("restart-prompt", "the restart prompt"),
+        ] {
+            assert_eq!(
+                asked_report(asker, &json!({}))["message"],
+                json!(format!("Quit asked by {who}"))
+            );
+        }
     }
 
     #[test]

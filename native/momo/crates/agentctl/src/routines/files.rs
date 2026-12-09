@@ -19,7 +19,7 @@ use crate::fs::disk::{self, Kind};
 use crate::server::Fault;
 
 /// `Object.prototype`'s own names, which `in` finds in every object.
-const PROTOTYPE_NAMES: [&str; 12] = [
+pub(super) const PROTOTYPE_NAMES: [&str; 12] = [
     "constructor",
     "__defineGetter__",
     "__defineSetter__",

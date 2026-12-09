@@ -1,8 +1,8 @@
 /**
  * `app`: Electron's lifecycle over the host protocol (PROTOCOL.md §2). Everything main does before `whenReady`
  * (switches, privileged schemes, "no hardware acceleration") is collected and sent as `app.init` on the first
- * macrotask after main's top-level code ran; the shell answers, starts CEF and sends `app.ready`. The shell orders
- * quit hooks; this shim runs the corresponding Electron listeners and main-process effects.
+ * macrotask after main's top-level code ran; its answer is `ready` (the shell takes windows once `app.init` ran). The
+ * shell orders quit hooks; this shim runs the corresponding Electron listeners and main-process effects.
  */
 import { EventEmitter } from "node:events";
 import { readFileSync } from "node:fs";
@@ -20,18 +20,27 @@ export interface AppDeps {
 	closeWindows(): Promise<boolean>;
 	/** Ends the process; tests replace it. */
 	exitProcess?(code: number): void;
+	/** The shell answered `app.init`: the requests held for it go now, before `ready` is emitted. */
+	initAnswered(): void;
 }
 
 export interface QuitEffects {
+	/**
+	 * The shell asked for this quit itself (the app menu, the tray, the last window, a restart dialog, a signal) and
+	 * logged who did; `before`: the step is `before-quit`'s; `approved`: no confirmation follows.
+	 */
+	asked(before: boolean, approved: boolean): void;
 	confirm(): Promise<boolean>;
 	finalize(): Promise<void>;
 	teardown(update: boolean): void;
 	settle(): Promise<0 | 1>;
 }
 
-type QuitHook =
-	| { step: "before" | "confirm" | "finalize" | "teardown" | "close" | "will" | "settle"; update: boolean }
-	| { step: "exit"; update: boolean; code: number };
+/** `asked`: the shell asked for the quit itself since its last step (`quit_chain.rs`). */
+type QuitHook = { update: boolean; asked?: { approved: boolean } } & (
+	| { step: "before" | "confirm" | "finalize" | "teardown" | "close" | "will" | "settle" }
+	| { step: "exit"; code: number }
+);
 
 class CommandLine {
 	readonly #switches = new Map<string, string | null>();
@@ -127,15 +136,7 @@ export class App extends EventEmitter {
 
 	#serve(): void {
 		const { client } = this.#host;
-		client.on("app.ready", () => {
-			this.#ready = true;
-			this.emit("ready");
-			for (const waiter of this.#readyWaiters.splice(0)) waiter();
-		});
 		client.handle("app.quitHook", (hook: QuitHook) => this.#quitHook(hook));
-		client.on("app.childProcessGone", ({ launchDecision, ...details }: { launchDecision?: LaunchDecision }) => {
-			this.emit("child-process-gone", makeEvent({ launchDecision }), details);
-		});
 	}
 
 	startLaunchProtection(primary: boolean): Promise<LaunchStart> {
@@ -173,7 +174,12 @@ export class App extends EventEmitter {
 			});
 		} catch (error) {
 			this.#host.warn(`app.init failed: ${error instanceof Error ? error.message : String(error)}`);
+			return;
 		}
+		this.#deps.initAnswered();
+		this.#ready = true;
+		this.emit("ready");
+		for (const waiter of this.#readyWaiters.splice(0)) waiter();
 	}
 
 	// --- identity and paths ---
@@ -331,6 +337,7 @@ export class App extends EventEmitter {
 	}
 
 	async #quitHook(hook: QuitHook): Promise<boolean | number | null> {
+		if (hook.asked) this.#quitEffects?.asked(hook.step === "before", hook.asked.approved);
 		switch (hook.step) {
 			case "before":
 				return emitPreventable(this, "before-quit");

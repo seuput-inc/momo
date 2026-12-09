@@ -1,6 +1,8 @@
-//! One nonrecursive directory watch per Logs feed. Its worker owns the file cursors, ring and batch sequence.
+//! One nonrecursive directory watch per Logs feed. Its worker owns the file cursors, ring and batch sequence. And the
+//! core's writer of `gui-runtime.jsonl` lines (`logs.runtime`, `runtime.rs`).
 
 mod checkpoint;
+pub mod runtime;
 mod tail;
 
 use momo_base::relock::Relock;
@@ -85,6 +87,7 @@ fn closed() -> Fault {
 }
 
 pub fn register(registry: &mut Registry) {
+    runtime::register(registry);
     registry.add("logs.start", |call| ask(|reply| start(call, reply)));
     registry.add("logs.snapshot", |call| {
         ask(|reply| {
@@ -123,6 +126,8 @@ pub fn register(registry: &mut Registry) {
 }
 
 pub fn close_all(events: &Events) {
+    // The counts of the runtime log's folded lines are not lost when the connection that wrote them ends.
+    runtime::flush_all();
     let mut feeds = feeds();
     feeds.retain(|_, feed| {
         if feed.owner.reaches_another(events) {

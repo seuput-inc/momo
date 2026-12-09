@@ -151,9 +151,9 @@ AFinish ==
     /\ aFile' = FALSE /\ aPc' = "idle"
     /\ UNCHANGED <<aState, aSaved, aAsk, link, toB, toA, bVars, toldAborted, faults>>
 
-\* @code src/main/session-mutations.ts:364-374 reconcileHandOffs: every pending transfer not being settled now asks B again
-\* @code src/main/index.ts:2052-2061 run each time B's link comes up
-\* @code native/momo/crates/agentctl/src/sessions/deleted.rs:247-257 pending_handoffs
+\* @code src/main/session-mutations.ts:463-474 reconcileHandOffs: every pending transfer not being settled now asks B again
+\* @code src/main/ipc.ts:1137-1141 run each time B's link comes up
+\* @code native/momo/crates/agentctl/src/sessions/deleted.rs:316-325 pending_handoffs
 AReconcile ==
     /\ aAsk /\ link = "up"
     /\ aAsk' = FALSE
@@ -271,7 +271,7 @@ LinkDrop ==
     /\ \E kept \in SUBSET toB : toB' = kept
     /\ UNCHANGED <<aState, aFile, aSaved, aAsk, bVars, toldAborted>>
 
-\* @code src/main/index.ts:2052-2061 B's link comes up: reconcileHandOffs is due
+\* @code src/main/ipc.ts:1137-1141 B's link comes up: reconcileHandOffs is due
 LinkUp ==
     /\ link = "down"
     /\ link' = "up" /\ aAsk' = TRUE

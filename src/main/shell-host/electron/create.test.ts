@@ -74,8 +74,7 @@ const FACTS: HostFacts = {
 		},
 	],
 	primaryDisplayId: 1,
-	theme: { dark: true, highContrast: false, inverted: false },
-	system: { reducedMotion: false, onBattery: false, online: true },
+	system: { onBattery: false, online: true },
 	versions: { chrome: "156.0.1", cef: "156.0.26", shell: "0.1.0" },
 	safeStorage: { unavailable: "test" },
 	nativeIpc: [],
@@ -119,6 +118,7 @@ function fakeShell(shell: ShellClient) {
 		"net.fetch",
 		"shell.openPath",
 		"theme.setSource",
+		"theme.facts",
 		"power.idleTime",
 		"power.desktopAway",
 		"notification.show",
@@ -168,7 +168,6 @@ async function boot(facts: HostFacts = FACTS): Promise<void> {
 
 async function ready(): Promise<void> {
 	await settle();
-	await shell.event("app.ready");
 	await electron.app.whenReady();
 	await settle();
 }
@@ -224,8 +223,10 @@ describe("app", () => {
 		expect(fake.callsOf("app.init")[0]?.params.disableHardwareAcceleration).toBe(true);
 	});
 
-	it("sends one app.init after main's top level, with its switches, schemes and flags; ready follows the shell's event", async () => {
+	it("sends one app.init after main's top level, with its switches, schemes and flags; ready follows its answer", async () => {
 		const { app, protocol } = electron;
+		const answered = Promise.withResolvers<Record<string, never>>();
+		fake.answers.set("app.init", () => answered.promise);
 		app.setAppUserModelId("com.example.app");
 		app.disableHardwareAcceleration();
 		app.commandLine.appendSwitch("disable-renderer-backgrounding");
@@ -247,33 +248,27 @@ describe("app", () => {
 		expect(init[0].params.switches).toContainEqual(["disable-renderer-backgrounding", null]);
 		expect(whenReady).toBe(false);
 		expect(app.isReady()).toBe(false);
-		await shell.event("app.ready");
+		answered.resolve({});
 		await app.whenReady();
 		expect(app.isReady()).toBe(true);
 		expect(() => protocol.registerSchemesAsPrivileged([])).toThrow(/before app is ready/);
 	});
 
-	it("holds requests that need CEF until app.ready, in order, and sends app.* at once", async () => {
+	it("holds requests for windows until app.init is answered, in order, and sends app.* at once", async () => {
+		const answered = Promise.withResolvers<Record<string, never>>();
+		fake.answers.set("app.init", () => answered.promise);
 		const win = new electron.BrowserWindow({ width: 100, height: 100 });
 		void electron.app.getGPUInfo("basic");
 		await settle();
 		expect(fake.callsOf("app.getGPUInfo")).toHaveLength(1);
 		expect(fake.callsOf("win.create")).toHaveLength(0);
 		win.show();
-		await shell.event("app.ready");
+		answered.resolve({});
 		await settle();
 		expect(fake.calls.map(call => call.method).filter(method => method.startsWith("win."))).toEqual([
 			"win.create",
 			"win.op",
 		]);
-	});
-
-	it("delivers a child process's end as Electron's child-process-gone", async () => {
-		const seen: unknown[] = [];
-		electron.app.on("child-process-gone", (_event, details) => seen.push(details));
-		await shell.event("app.childProcessGone", { type: "GPU", reason: "crashed" });
-		await settle();
-		expect(seen).toEqual([{ type: "GPU", reason: "crashed" }]);
 	});
 
 	it("keeps Node alive until the shell accepts the requested relaunch and exit", async () => {
@@ -339,12 +334,31 @@ describe("the quit hooks the shell calls", () => {
 		expect(await hook("before")).toBe(true);
 	});
 
+	it("tells main the shell asked before any step's work, before-quit's own included", async () => {
+		const order: string[] = [];
+		electron.app.on("before-quit", () => order.push("before-quit"));
+		electron.app.setQuitEffects({
+			asked: (before, approved) => order.push(`asked:${String(before)}:${String(approved)}`),
+			confirm: async () => true,
+			finalize: async () => {
+				order.push("finalize");
+			},
+			teardown: () => {},
+			settle: async () => 0,
+		});
+		expect(await hook("before", { asked: { approved: false } })).toBe(true);
+		expect(await hook("before")).toBe(true);
+		expect(await hook("finalize", { asked: { approved: true } })).toBeNull();
+		expect(order).toEqual(["asked:true:false", "before-quit", "before-quit", "asked:false:true", "finalize"]);
+	});
+
 	it("runs main's effects: confirm, finalize, teardown (named for an update) and settle's code", async () => {
 		expect(await hook("confirm")).toBe(true);
 		expect(await hook("settle")).toBe(0);
 		const order: string[] = [];
 		const finalized = Promise.withResolvers<void>();
 		electron.app.setQuitEffects({
+			asked: () => {},
 			confirm: async () => false,
 			finalize: () => {
 				order.push("finalize");
@@ -1687,7 +1701,7 @@ describe("menus, dialogs and the small modules", () => {
 		expect(closed).toEqual(["Allow?", "Again?"]);
 	});
 
-	it("mirrors screen, theme and power state from the facts and the shell's pushes", async () => {
+	it("mirrors screen and power state from the facts and the shell's pushes, and asks for the theme", async () => {
 		const { screen, nativeTheme, powerMonitor, systemPreferences, powerSaveBlocker } = electron;
 		expect(screen.getPrimaryDisplay()).toMatchObject({
 			id: 1,
@@ -1705,13 +1719,21 @@ describe("menus, dialogs and the small modules", () => {
 		});
 		await settle();
 		expect(added).toEqual([3]);
-		expect(nativeTheme.shouldUseDarkColors).toBe(true);
-		const updated: boolean[] = [];
-		nativeTheme.on("updated", () => updated.push(nativeTheme.shouldUseDarkColors));
-		await shell.event("theme.changed", { dark: false, highContrast: false, inverted: false, reducedMotion: true });
-		await settle();
-		expect(updated).toEqual([false]);
-		expect(systemPreferences.getAnimationSettings().prefersReducedMotion).toBe(true);
+		// The theme is the shell's: never mirrored, asked for (`theme.facts`) when main needs it.
+		expect(() => nativeTheme.shouldUseDarkColors).toThrow(/shouldUseDarkColorsAsync/);
+		expect(() => systemPreferences.getAnimationSettings()).toThrow(/getAnimationSettingsAsync/);
+		fake.answers.set("theme.facts", () => ({
+			dark: false,
+			highContrast: false,
+			inverted: false,
+			reducedMotion: true,
+		}));
+		const asks = nativeTheme as unknown as { shouldUseDarkColorsAsync(): Promise<boolean> };
+		expect(await asks.shouldUseDarkColorsAsync()).toBe(false);
+		const animation = systemPreferences as unknown as {
+			getAnimationSettingsAsync(): Promise<{ prefersReducedMotion: boolean }>;
+		};
+		expect((await animation.getAnimationSettingsAsync()).prefersReducedMotion).toBe(true);
 		fake.answers.set("theme.setSource", () => ({ dark: true, highContrast: false, inverted: false }));
 		nativeTheme.themeSource = "dark";
 		expect(nativeTheme.themeSource).toBe("dark");
@@ -1748,33 +1770,6 @@ describe("menus, dialogs and the small modules", () => {
 		const id = powerSaveBlocker.start("prevent-app-suspension");
 		expect(powerSaveBlocker.isStarted(id)).toBe(true);
 		powerSaveBlocker.stop(id);
-	});
-
-	it("answers shouldUseDarkColors from the OS's own scheme the moment the source goes back to system", async () => {
-		const { nativeTheme } = electron;
-		const os = { dark: true, highContrast: false, inverted: false };
-		const answerWith = (effective: boolean, system?: typeof os) =>
-			fake.answers.set("theme.setSource", () => ({ ...os, dark: effective, ...(system ? { system } : {}) }));
-		const updated: boolean[] = [];
-		nativeTheme.on("updated", () => updated.push(nativeTheme.shouldUseDarkColors));
-		expect(nativeTheme.shouldUseDarkColors).toBe(true);
-
-		answerWith(false, os);
-		nativeTheme.themeSource = "light";
-		expect(nativeTheme.shouldUseDarkColors).toBe(false);
-		await settle();
-		nativeTheme.themeSource = "system";
-		expect(nativeTheme.shouldUseDarkColors).toBe(true);
-		expect(updated).toEqual([false, true]);
-
-		// The OS moves while a source forces light: the shell names it in `system`, the effective facts do not move.
-		answerWith(false, os);
-		nativeTheme.themeSource = "light";
-		await settle();
-		await shell.event("theme.changed", { ...os, dark: false, system: { ...os, dark: false } });
-		await settle();
-		nativeTheme.themeSource = "system";
-		expect(nativeTheme.shouldUseDarkColors).toBe(false);
 	});
 
 	it("shows a notification and routes its click back", async () => {

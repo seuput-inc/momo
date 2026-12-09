@@ -1,7 +1,8 @@
 //! The app's entry points (docs/rust-node-removal.md, W2): a second launch, macOS `open-url`/`open-file` and the Dock's
 //! `activate`, the window shortcut, and the `momo://` links they carry; and the windows the app menu and the tray act on
-//! (W3). The shell decides which window shows; a window it does not have it asks Node for (`session.spawnWindow`,
-//! `session.openPath`), which owns the windows' tabs and cwds.
+//! (W3). The shell decides which window shows, a folder's included: it resolves the path and finds the window on it from
+//! the cwds Node tells it (`window.cwd`, `app_window::cwd`). A window it does not have it asks Node for
+//! (`session.spawnWindow`), which owns the windows' tabs.
 
 use crate::{log, native_sink, page_push, registry::Identity, runtime};
 use serde_json::{Value, json};
@@ -22,13 +23,13 @@ const NODE_WAIT: Duration = Duration::from_secs(60);
 #[derive(Clone, Debug, PartialEq)]
 pub enum Open {
     Link(String),
-    /// A folder to show: the window already on it, else a new one there (Node resolves and matches it).
+    /// A folder to show: the window already on it, else a new one there ([`resolve_absolute`], [`window_on`]).
     Path(String),
     /// A second launch with nothing to open: the target window comes forward.
     Show,
     /// A Dock click or the shortcut with no window left.
     Spawn,
-    /// New Window: a window in this window's project.
+    /// New Window: a window in this window's project (its cwd as Node told it, else none).
     Window(u64),
     /// A menu item for a page with no window left: a new window's page gets `{action}` once it is up.
     Menu(Value),
@@ -229,6 +230,14 @@ fn toggle() {
 
 /// The live app windows, oldest first (Node's `getAllWindows`; the first is its `getMainWindow`).
 pub fn app_windows() -> Vec<(u64, tauri::WebviewWindow)> {
+    app_pages()
+        .into_iter()
+        .filter_map(|(win, wc)| Some((win, crate::window_for_wc(wc).ok()?)))
+        .collect()
+}
+
+/// Each app window and its page's webContents id, by window id: the order the windows were made in.
+fn app_pages() -> Vec<(u64, u64)> {
     let mut pages: Vec<(u64, u64)> = runtime()
         .registry
         .lock()
@@ -238,9 +247,6 @@ pub fn app_windows() -> Vec<(u64, tauri::WebviewWindow)> {
         .collect();
     pages.sort_unstable();
     pages
-        .into_iter()
-        .filter_map(|(win, wc)| Some((win, crate::window_for_wc(wc).ok()?)))
-        .collect()
 }
 
 /// What a menu or a launch acts on (Node's `getTargetWindow`): the focused app window, else the first.
@@ -326,10 +332,81 @@ fn ask_node(method: &str, params: Value) -> Value {
     })
 }
 
-/// A new window from Node: in window `from`'s project, else with no cwd (the saved layout, or the app's workspace).
-fn spawn_window(from: Option<u64>) -> Option<u64> {
-    let params = from.map_or_else(|| json!({}), |from| json!({"from":from}));
+/// A new window from Node: at `cwd`, else with none (the saved layout, or the app's workspace).
+fn spawn_window(cwd: Option<String>) -> Option<u64> {
+    let params = cwd.map_or_else(|| json!({}), |cwd| json!({"cwd":cwd}));
     ask_node("session.spawnWindow", params)["win"].as_u64()
+}
+
+/// The cwd Node last told for window `win` (`window.cwd`): New Window opens beside it in that project.
+fn window_cwd(
+    pages: &[(u64, u64)],
+    win: u64,
+    cwd_of: impl Fn(u64) -> Option<String>,
+) -> Option<String> {
+    let (_, wc) = pages.iter().find(|(w, _)| *w == win)?;
+    cwd_of(*wc)
+}
+
+/// The first window (in the order they were made) whose cwd is `cwd`, as main's `openPath` found it among
+/// `getAllWindows()` by `recordFor(win).cwd === target`.
+fn window_on(
+    pages: &[(u64, u64)],
+    cwd: &str,
+    cwd_of: impl Fn(u64) -> Option<String>,
+) -> Option<u64> {
+    pages
+        .iter()
+        .find(|(_, wc)| cwd_of(*wc).as_deref() == Some(cwd))
+        .map(|(win, _)| *win)
+}
+
+/// Node's `isAbsolute(path) ? resolve(path) : null` for the platform (`path.win32` when `windows`): the segments
+/// normalized lexically (`.` dropped, `..` up to the root, repeated and trailing separators gone), never touching the
+/// disk. A relative path resolves against the launcher's cwd, which is never the workspace the person pointed at, so it
+/// is refused. On Windows a rooted path without a drive (`\work`) takes `current_drive`, as Node took the process's;
+/// a UNC root missing its share (`\\server`), which Node read as a rooted `\server`, is refused.
+fn resolve_absolute(path: &str, windows: bool, current_drive: Option<&str>) -> Option<String> {
+    fn segments<'a>(rest: impl Iterator<Item = &'a str>) -> Vec<&'a str> {
+        let mut kept = Vec::new();
+        for segment in rest {
+            match segment {
+                "" | "." => {}
+                ".." => {
+                    kept.pop();
+                }
+                name => kept.push(name),
+            }
+        }
+        kept
+    }
+    if !windows {
+        return path
+            .starts_with('/')
+            .then(|| format!("/{}", segments(path.split('/')).join("/")));
+    }
+    let separator = |c: char| c == '/' || c == '\\';
+    let mut chars = path.chars();
+    let (root, rest) = match (chars.next(), chars.next(), chars.next()) {
+        (Some(a), Some(b), _) if separator(a) && separator(b) => {
+            // UNC: `\\server\share` is the root and must name both.
+            let mut parts = path[2..].split(separator);
+            let (server, share) = (parts.next()?, parts.next()?);
+            if server.is_empty() || share.is_empty() {
+                return None;
+            }
+            (format!("\\\\{server}\\{share}"), parts.collect::<Vec<_>>())
+        }
+        (Some(drive), Some(':'), Some(sep)) if drive.is_ascii_alphabetic() && separator(sep) => {
+            (path[..2].to_owned(), path[3..].split(separator).collect())
+        }
+        (Some(sep), _, _) if separator(sep) => (
+            current_drive?.to_owned(),
+            path[1..].split(separator).collect(),
+        ),
+        _ => return None,
+    };
+    Some(format!("{root}\\{}", segments(rest.into_iter()).join("\\")))
 }
 
 /// One open, on the queue's thread.
@@ -352,9 +429,21 @@ fn run(open: Open) {
             });
         }
         Open::Path(path) => {
-            if let Some(win) = ask_node("session.openPath", json!({"path":path}))["focus"].as_u64()
-            {
-                on_ui(move || reveal(win));
+            let drive = cfg!(windows)
+                .then(|| std::env::current_dir().ok())
+                .flatten()
+                .and_then(|dir| dir.to_str().and_then(|d| d.get(..2)).map(str::to_owned));
+            let Some(target) = resolve_absolute(&path, cfg!(windows), drive.as_deref()) else {
+                log::log("entry.path_refused", json!({"path":path}));
+                return;
+            };
+            match window_on(&app_pages(), &target, crate::app_window::cwd) {
+                Some(win) => {
+                    on_ui(move || reveal(win));
+                }
+                None => {
+                    spawn_window(Some(target));
+                }
             }
         }
         Open::Show => {
@@ -368,7 +457,7 @@ fn run(open: Open) {
             spawn_window(None);
         }
         Open::Window(from) => {
-            spawn_window(Some(from));
+            spawn_window(window_cwd(&app_pages(), from, crate::app_window::cwd));
         }
         Open::Menu(payload) => {
             if let Some(win) = spawn_window(None) {
@@ -489,6 +578,77 @@ mod tests {
             Some(json!({"action":"new-session"}))
         );
         assert_eq!(Link::Show.payload(), None);
+    }
+
+    #[test]
+    fn a_folder_resolves_as_node_path_resolve_did() {
+        // `path.posix.resolve` / `path.win32.resolve` of an absolute path; a relative one is refused (main's `openPath`).
+        for (path, expected) in [
+            ("/work", Some("/work")),
+            ("/work/", Some("/work")),
+            ("//work//a/./b/../c/", Some("/work/a/c")),
+            ("/../..", Some("/")),
+            ("/", Some("/")),
+            ("/a b/c", Some("/a b/c")),
+            ("work", None),
+            ("./work", None),
+            ("", None),
+            ("C:\\work", None),
+        ] {
+            assert_eq!(
+                resolve_absolute(path, false, None).as_deref(),
+                expected,
+                "{path}"
+            );
+        }
+        for (path, expected) in [
+            ("C:/work", Some(r"C:\work")),
+            ("c:\\work\\", Some(r"c:\work")),
+            ("C:\\work\\.\\a\\..\\b//c", Some(r"C:\work\b\c")),
+            ("C:\\", Some(r"C:\")),
+            ("C:\\..\\..", Some(r"C:\")),
+            ("\\\\server\\share\\a\\..\\b", Some(r"\\server\share\b")),
+            ("//server/share", Some(r"\\server\share\")),
+            ("\\\\server\\share\\..", Some(r"\\server\share\")),
+            ("\\work\\a", Some(r"D:\work\a")),
+            ("\\\\server", None),
+            ("\\\\\\share", None),
+            ("C:work", None),
+            ("C:", None),
+            ("work", None),
+            ("", None),
+        ] {
+            assert_eq!(
+                resolve_absolute(path, true, Some("D:")).as_deref(),
+                expected,
+                "{path}"
+            );
+        }
+        // Rooted without a drive and no drive known: refused rather than guessed.
+        assert_eq!(resolve_absolute("\\work", true, None), None);
+    }
+
+    #[test]
+    fn a_folder_finds_the_first_window_on_it_and_new_window_its_project() {
+        let cwds: HashMap<u64, String> = [
+            (11, "/work".to_owned()),
+            (12, "/other".to_owned()),
+            (13, "/work".to_owned()),
+        ]
+        .into();
+        let cwd_of = |wc: u64| cwds.get(&wc).cloned();
+        // (win, wc) by window id, as `app_pages` lists them; wc 14 has not been told its cwd yet.
+        let pages = [(1, 11), (2, 12), (3, 13), (4, 14)];
+        assert_eq!(window_on(&pages, "/work", cwd_of), Some(1));
+        assert_eq!(window_on(&pages, "/other", cwd_of), Some(2));
+        assert_eq!(window_on(&pages[2..], "/work", cwd_of), Some(3));
+        assert_eq!(window_on(&pages, "/work/", cwd_of), None);
+        assert_eq!(window_on(&pages, "/elsewhere", cwd_of), None);
+        assert_eq!(window_on(&[], "/work", cwd_of), None);
+        assert_eq!(window_cwd(&pages, 2, cwd_of).as_deref(), Some("/other"));
+        // A window with no cwd told, or one gone: New Window opens as with no window chosen.
+        assert_eq!(window_cwd(&pages, 4, cwd_of), None);
+        assert_eq!(window_cwd(&pages, 9, cwd_of), None);
     }
 
     #[test]

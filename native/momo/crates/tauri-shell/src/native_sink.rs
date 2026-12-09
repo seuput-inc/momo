@@ -388,6 +388,149 @@ fn native_tray_run_update(data: Value, _bin: Option<&[u8]>) -> EventRoute {
     EventRoute::Handled
 }
 
+/// How long a GPU fallback's relaunch waits for its log lines before it ends the app anyway.
+const RELAUNCH_LOG_WAIT: Duration = Duration::from_secs(5);
+
+/// Native `app.childProcessGone {type, reason, exitCode, serviceName?, name?, launchDecision?}` (was main's
+/// `child-process-gone` listener in `src/main/index.ts` and `applyLaunchDecision`, `src/main/gpu-fallback.ts`): the
+/// core writes main's `child-process` line to `gui-runtime.jsonl` (`logs.runtime`), then the launch guard's line
+/// (`launchDecision.log`, the marker and history already written by `launch_protection`); a decision to relaunch
+/// writes the run's end line (`app-quit`, `Exiting with code 0`, which main's `app.exit(0)` wrote through its `quit`
+/// listener) and relaunches the shell as main's `app.relaunch(); app.exit(0)` did (`crate::relaunch_now`), once the
+/// lines are written (at most `RELAUNCH_LOG_WAIT`). The lines are sent on the caller's thread, in that order, and
+/// waited for off it.
+fn native_child_process_gone(data: Value, _bin: Option<&[u8]>) -> EventRoute {
+    let decision = &data["launchDecision"];
+    let relaunch = decision["relaunch"] == true;
+    let mut reports = vec![child_process_report(&data)];
+    if decision["log"].is_object() {
+        reports.push(decision["log"].clone());
+    }
+    if relaunch {
+        reports.push(json!({
+            "source": "app-quit",
+            "message": "Exiting with code 0",
+            "details": {"end": true, "code": 0},
+        }));
+    }
+    let written: Vec<_> = reports
+        .into_iter()
+        .map(|report| write_runtime_log(runtime_log_context(), report))
+        .collect();
+    let relaunch = relaunch.then(relauncher);
+    std::thread::spawn(move || {
+        for started in written {
+            if let Err(error) = started.and_then(|call| call.wait_for(RELAUNCH_LOG_WAIT)) {
+                log::log(
+                    "native_sink.core_failed",
+                    json!({"method": "logs.runtime", "error": error}),
+                );
+            }
+        }
+        if let Some(relaunch) = relaunch {
+            relaunch();
+        }
+    });
+    EventRoute::Handled
+}
+
+/// Main's `child-process` line for an `app.childProcessGone`'s details.
+fn child_process_report(details: &Value) -> Value {
+    let text = |key: &str| match &details[key] {
+        Value::String(text) => text.clone(),
+        Value::Null => "undefined".to_owned(),
+        other => other.to_string(),
+    };
+    let mut fields = serde_json::Map::new();
+    fields.insert("type".into(), details["type"].clone());
+    fields.insert("reason".into(), details["reason"].clone());
+    if let Some(code) = details.get("exitCode") {
+        fields.insert("exitCode".into(), code.clone());
+    }
+    fields.insert("serviceName".into(), details["serviceName"].clone());
+    fields.insert("name".into(), details["name"].clone());
+    json!({
+        "source": "child-process",
+        "message": format!("{} process exited: {}", text("type"), text("reason")),
+        "details": fields,
+    })
+}
+
+/// Native `window.log {wcId, entry}` (was `serveWindows`' listener and `WindowManager`'s writer, `src/main/window.ts`):
+/// the line about an app window's page (`app_window.rs`), written by the core (`logs.runtime`) with the context main
+/// gave it, the window's id and the cwd Node last told the shell (`window.cwd`, `app_window::cwd`; none before it did,
+/// as main wrote none for a window it had no record of). Sent on the caller's thread; its answer is waited for off it
+/// and only logged.
+fn native_window_log(data: Value, _bin: Option<&[u8]>) -> EventRoute {
+    let Some(wc) = data["wcId"].as_u64() else {
+        log::log("native_sink.window_log_invalid", json!({"data": data}));
+        return EventRoute::Handled;
+    };
+    let mut context = runtime_log_context();
+    context["windowId"] = json!(wc);
+    if let Some(cwd) = crate::app_window::cwd(wc) {
+        context["cwd"] = json!(cwd);
+    }
+    let written = write_runtime_log(context, data["entry"].clone());
+    std::thread::spawn(move || {
+        let _ = wait_core("logs.runtime", written);
+    });
+    EventRoute::Handled
+}
+
+/// A `gui-runtime.jsonl` line of the shell's own (`quit_chain`'s asker), with main's context: sent on the caller's
+/// thread, so it is written before anything the caller sends Node after it; its answer is waited for off it and only
+/// logged.
+pub(crate) fn write_runtime_line(report: Value) {
+    let written = write_runtime_log(runtime_log_context(), report);
+    std::thread::spawn(move || {
+        let _ = wait_core("logs.runtime", written);
+    });
+}
+
+/// One `gui-runtime.jsonl` line through the core's `logs.runtime`, sent on the caller's thread, with `context` (main's
+/// `RuntimeLogContext`: [`runtime_log_context`], with a window's id and cwd for a line about its page).
+fn write_runtime_log(context: Value, report: Value) -> Result<crate::core_ipc::PendingCall, Value> {
+    let Some(file) = runtime_log_path() else {
+        return Err(json!({"code": "unavailable", "message": "the runtime log path is not set"}));
+    };
+    call_core(
+        "logs.runtime",
+        json!({"file": file, "context": context, "report": report}),
+    )
+}
+
+/// main's `RuntimeLogContext` for the shell: the app's version, Node's name of the platform and the shell's pid.
+fn runtime_log_context() -> Value {
+    #[cfg(test)]
+    let version = "0.0.0-test".to_owned();
+    #[cfg(not(test))]
+    let version = crate::ipc_router::app_version(&crate::runtime().app_package);
+    let platform = match std::env::consts::OS {
+        "macos" => "darwin",
+        "windows" => "win32",
+        other => other,
+    };
+    json!({"appVersion": version, "platform": platform, "pid": std::process::id()})
+}
+
+/// What relaunches the app: `crate::relaunch_now`, or in a test the caller thread's `TEST_RELAUNCH`.
+fn relauncher() -> Box<dyn FnOnce() + Send> {
+    #[cfg(test)]
+    if let Some(seen) = TEST_RELAUNCH.with(|cell| cell.borrow().clone()) {
+        return Box::new(move || {
+            let _ = seen.send(());
+        });
+    }
+    Box::new(crate::relaunch_now)
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_RELAUNCH: std::cell::RefCell<Option<mpsc::Sender<()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 /// One of the core's own methods on the shell's core connection (`core_ipc::call_method`), sent on the caller's
 /// thread so it keeps its place among the shell's core calls.
 fn call_core(method: &'static str, params: Value) -> Result<crate::core_ipc::PendingCall, Value> {
@@ -450,12 +593,14 @@ const ROUTES: Routes = Routes {
         ("tray.update", native_tray_update),
     ],
     events: &[
+        ("app.childProcessGone", native_child_process_gone),
         (
             "app.closeToTrayNoticeShown",
             native_close_to_tray_notice_shown,
         ),
         ("system.folderPrompt", native_folder_prompt),
         ("tray.runUpdate", native_tray_run_update),
+        ("window.log", native_window_log),
     ],
 };
 
@@ -859,7 +1004,9 @@ mod tests {
         assert_eq!(ROUTES.requests.len(), 2);
         assert!(ROUTES.request("window.notice").is_some());
         assert!(ROUTES.request("tray.update").is_some());
-        assert_eq!(ROUTES.events.len(), 3);
+        assert_eq!(ROUTES.events.len(), 5);
+        assert!(ROUTES.event("app.childProcessGone").is_some());
+        assert!(ROUTES.event("window.log").is_some());
         assert!(ROUTES.event("app.closeToTrayNoticeShown").is_some());
         assert!(ROUTES.event("system.folderPrompt").is_some());
         assert!(ROUTES.event("tray.runUpdate").is_some());
@@ -1366,6 +1513,198 @@ mod tests {
         assert!(take().is_empty());
     }
 
+    /// Runs `f` with this thread's relaunches counted on the returned receiver (disconnected once every relaunch the
+    /// handlers took has run or was dropped).
+    fn with_test_relaunch<R>(f: impl FnOnce() -> R) -> (R, mpsc::Receiver<()>) {
+        let (tx, rx) = mpsc::channel();
+        TEST_RELAUNCH.with(|cell| *cell.borrow_mut() = Some(tx));
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                TEST_RELAUNCH.with(|cell| *cell.borrow_mut() = None);
+            }
+        }
+        let reset = Reset;
+        let out = f();
+        drop(reset);
+        (out, rx)
+    }
+
+    #[test]
+    fn child_process_gone_is_logged_by_the_core_and_relaunches_without_node() {
+        let _ = take();
+        let log = "/profile/logs/gui-runtime.jsonl";
+        let guard = |message: &str| json!({"source": "gpu-fallback", "message": message, "details": {"reason": "crashed"}});
+        let (((), calls), relaunched) = with_test_relaunch(|| {
+            with_test_runtime_log_path(Some(log), || {
+                with_test_core(
+                    None,
+                    |_, _| Ok(Value::Null),
+                    || {
+                        // A crash the guard settles: its line, no relaunch.
+                        route_event_in(
+                            &ROUTES,
+                            &HOST_EVENTS,
+                            "app.childProcessGone",
+                            json!({"reason": "crashed", "exitCode": -1, "type": "GPU", "launchDecision": {"log": guard("settled")}}),
+                            None,
+                        );
+                        // The guard relaunches: its line, the run's end line, then the relaunch.
+                        route_event_in(
+                            &ROUTES,
+                            &HOST_EVENTS,
+                            "app.childProcessGone",
+                            json!({"reason": "oom", "exitCode": null, "type": "GPU", "launchDecision": {"relaunch": true, "log": guard("relaunching")}}),
+                            None,
+                        );
+                        // No guard (`launchDecision` null) and a helper with a name: main's line alone.
+                        route_event_in(
+                            &ROUTES,
+                            &HOST_EVENTS,
+                            "app.childProcessGone",
+                            json!({"type": "Utility", "reason": "clean-exit", "name": "Audio", "launchDecision": null}),
+                            None,
+                        );
+                    },
+                )
+            })
+        });
+        let write = |report: Value| {
+            (
+                "logs.runtime".to_owned(),
+                json!({"file": log, "context": runtime_log_context(), "report": report}),
+            )
+        };
+        // main's `child-process-gone` listener's line, then `applyLaunchDecision`'s, then `app.exit(0)`'s end line.
+        assert_eq!(
+            calls,
+            vec![
+                write(json!({
+                    "source": "child-process",
+                    "message": "GPU process exited: crashed",
+                    "details": {"type": "GPU", "reason": "crashed", "exitCode": -1, "serviceName": null, "name": null},
+                })),
+                write(guard("settled")),
+                write(json!({
+                    "source": "child-process",
+                    "message": "GPU process exited: oom",
+                    "details": {"type": "GPU", "reason": "oom", "exitCode": null, "serviceName": null, "name": null},
+                })),
+                write(guard("relaunching")),
+                write(
+                    json!({"source": "app-quit", "message": "Exiting with code 0", "details": {"end": true, "code": 0}})
+                ),
+                write(json!({
+                    "source": "child-process",
+                    "message": "Utility process exited: clean-exit",
+                    "details": {"type": "Utility", "reason": "clean-exit", "serviceName": null, "name": "Audio"},
+                })),
+            ]
+        );
+        // One relaunch, after its lines were written.
+        assert_eq!(relaunched.recv(), Ok(()));
+        assert!(relaunched.recv().is_err());
+        assert!(take().is_empty());
+        assert_eq!(runtime_log_context()["pid"], json!(std::process::id()));
+    }
+
+    #[test]
+    fn window_log_is_written_by_the_core_with_the_windows_id_and_cwd() {
+        let _ = take();
+        let log = "/profile/logs/gui-runtime.jsonl";
+        // Ids no other test uses: the cwds are the process's.
+        crate::app_window::set_cwd(90_001, "/work/old".into());
+        crate::app_window::set_cwd(90_001, "/work/project".into());
+        let entry = json!({"source": "renderer-unresponsive", "message": "Renderer stopped responding", "url": "app://momo/index.html?slot=1"});
+        let ((), calls) = with_test_runtime_log_path(Some(log), || {
+            with_test_core(
+                None,
+                |_, _| Ok(Value::Null),
+                || {
+                    for wc in [90_001, 90_002] {
+                        route_event_in(
+                            &ROUTES,
+                            &HOST_EVENTS,
+                            "window.log",
+                            json!({"wcId": wc, "entry": entry}),
+                            None,
+                        );
+                    }
+                    // Not a window's line: nothing is written.
+                    route_event_in(
+                        &ROUTES,
+                        &HOST_EVENTS,
+                        "window.log",
+                        json!({"entry": entry}),
+                        None,
+                    );
+                },
+            )
+        });
+        let context = |wc: u64, cwd: Option<&str>| {
+            let mut context = runtime_log_context();
+            context["windowId"] = json!(wc);
+            if let Some(cwd) = cwd {
+                context["cwd"] = json!(cwd);
+            }
+            context
+        };
+        // main's `writeRuntimeLog(entry, {windowId, cwd: record?.cwd})`: the last cwd told, none for a window never told.
+        assert_eq!(
+            calls,
+            vec![
+                (
+                    "logs.runtime".to_owned(),
+                    json!({"file": log, "context": context(90_001, Some("/work/project")), "report": entry}),
+                ),
+                (
+                    "logs.runtime".to_owned(),
+                    json!({"file": log, "context": context(90_002, None), "report": entry}),
+                ),
+            ]
+        );
+        assert!(take().is_empty());
+        crate::app_window::closed(90_001);
+        assert_eq!(crate::app_window::cwd(90_001), None);
+    }
+
+    #[test]
+    fn a_relaunch_the_core_cannot_log_still_happens() {
+        let _ = take();
+        let ((), relaunched) = with_test_relaunch(|| {
+            with_test_runtime_log_path(None, || {
+                route_event_in(
+                    &ROUTES,
+                    &HOST_EVENTS,
+                    "app.childProcessGone",
+                    json!({"type": "GPU", "reason": "crashed", "launchDecision": {"relaunch": true, "log": {"source": "gpu-fallback", "message": "m"}}}),
+                    None,
+                );
+            });
+            with_test_runtime_log_path(Some("/p/logs/gui-runtime.jsonl"), || {
+                with_test_core(
+                    None,
+                    |_, _| {
+                        Err(json!({"code": "core_exited", "message": "momo-core is not running"}))
+                    },
+                    || {
+                        route_event_in(
+                            &ROUTES,
+                            &HOST_EVENTS,
+                            "app.childProcessGone",
+                            json!({"type": "GPU", "reason": "crashed", "launchDecision": {"relaunch": true, "log": {"source": "gpu-fallback", "message": "m"}}}),
+                            None,
+                        );
+                    },
+                )
+            });
+        });
+        assert_eq!(relaunched.recv(), Ok(()));
+        assert_eq!(relaunched.recv(), Ok(()));
+        assert!(relaunched.recv().is_err());
+        assert!(take().is_empty());
+    }
+
     #[test]
     fn tray_run_update_is_run_by_the_cores_updater_not_node() {
         let _ = take();
@@ -1753,16 +2092,10 @@ mod node_owned {
             "session.ts: the protocol.handle registry per partition",
         ),
         (
-            "session.openPath",
-            Request,
-            All,
-            "window.ts: the window records and the session index",
-        ),
-        (
             "session.spawnWindow",
             Request,
             All,
-            "index.ts: the sidecar pool behind spawnWindow",
+            "index.ts: the sidecar pool and saved layouts behind spawnWindow (the folder's window is matched by entry.rs)",
         ),
         (
             "wc.login",
@@ -1781,24 +2114,6 @@ mod node_owned {
             Request,
             All,
             "web-contents.ts: the WebContents' window-open handler",
-        ),
-        (
-            "app.childProcessGone",
-            Event,
-            All,
-            "app.ts: child-process-gone listeners and the launch decision",
-        ),
-        (
-            "app.quitAsked",
-            Event,
-            All,
-            "app-quit.ts: who asked for the quit (approveQuit/logQuitAsked)",
-        ),
-        (
-            "app.ready",
-            Event,
-            All,
-            "app.ts: whenReady and the startup marks",
         ),
         (
             "ipc.send",
@@ -1835,12 +2150,6 @@ mod node_owned {
             Event,
             All,
             "session.ts: will-download listeners and their DownloadItems",
-        ),
-        (
-            "theme.changed",
-            Event,
-            All,
-            "desktop.ts: the nativeTheme mirror and its listeners",
         ),
         (
             "wc.cdp.detached",
@@ -1884,12 +2193,6 @@ mod node_owned {
             All,
             "browser-window.ts: the BrowserWindow mirror",
         ),
-        (
-            "window.log",
-            Event,
-            All,
-            "window.ts: the window record's cwd and the runtime log writer",
-        ),
     ];
 
     /// The names the shell still sends that never reach Node: handled whole in `ROUTES` (each port's equivalence tests
@@ -1897,9 +2200,11 @@ mod node_owned {
     const NATIVE: &[(&str, Kind)] = &[
         ("window.notice", Request),
         ("tray.update", Request),
+        ("app.childProcessGone", Event),
         ("app.closeToTrayNoticeShown", Event),
         ("system.folderPrompt", Event),
         ("tray.runUpdate", Event),
+        ("window.log", Event),
     ];
 
     /// The calls that send a name, and what they send.
@@ -2010,8 +2315,8 @@ mod node_owned {
                 }
             }
         }
-        assert_eq!(kinds.values().filter(|k| **k == Request).count(), 10);
-        assert_eq!(kinds.values().filter(|k| **k == Event).count(), 18);
+        assert_eq!(kinds.values().filter(|k| **k == Request).count(), 9);
+        assert_eq!(kinds.values().filter(|k| **k == Event).count(), 13);
         assert_eq!(partial, 0);
         for (name, kind) in NATIVE {
             let routed = match kind {

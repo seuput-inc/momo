@@ -179,6 +179,8 @@ fn wall_clock_ms() -> i64 {
     (time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000) as i64
 }
 
+/// WebView2's GPU process ended (`process_failed.rs`): the launch guard decides (`launch_protection`), and
+/// `native_sink`'s `app.childProcessGone` logs both and relaunches when the guard says so.
 #[cfg(windows)]
 fn gpu_process_gone(mut details: Value) {
     if let Some(launch) = LAUNCH.get() {
@@ -1418,8 +1420,8 @@ fn dispatch_ui(call: node_host::Call) {
                 call.err("invalid", error);
                 return;
             }
+            // Its answer is Node's `ready` (`app.ts`): the shell is ready for windows once `app.init` ran.
             call.ok(json!({}));
-            native_sink::emit("app.ready", json!({}));
             return;
         }
         #[cfg(target_os = "macos")]
@@ -1477,6 +1479,19 @@ fn dispatch_ui(call: node_host::Call) {
         Err(error) => call.err(&error.code, error.message),
     }
 }
+/// The GPU fallback's relaunch (`native_sink`'s `app.childProcessGone`; main's `app.relaunch(); app.exit(0)` before):
+/// the shell starts again with its own arguments once it ended, and ends now with code 0 without asking (no quit
+/// hooks), as Node's `app.exit` did. An exit already under way keeps its course and only gains the relaunch.
+fn relaunch_now() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    log::log("relaunch.stored", json!({"args":args,"by":"gpu-fallback"}));
+    *runtime().relaunch.lock().expect("relaunch") = Some(args);
+    if lifecycle::EXITING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    runtime().quit.lock().expect("quit chain").terminate();
+    exit_after_preview(0, None);
+}
 fn exit_after_preview(code: i32, _setup: Option<PathBuf>) {
     tauri::async_runtime::spawn(async move {
         let settled =
@@ -1507,12 +1522,15 @@ fn exit_after_preview(code: i32, _setup: Option<PathBuf>) {
         runtime().app.exit(code);
     });
 }
-/// A termination signal asks for the quit an approved Quit starts (`termination.rs`); Node logs `signal` as its asker.
+/// A termination signal asks for the quit an approved Quit starts (`termination.rs`), logged with `signal` as its asker.
 #[cfg(unix)]
 fn quit_on_signal(signal: &'static str) {
     log::log("signal.quit", json!({"signal":signal}));
-    node_host::signal_quit_asked(signal);
-    quit_chain::admit(&runtime().quit, quit_chain::Admission::Approved);
+    quit_chain::asked(
+        "signal",
+        &json!({"detail":signal}),
+        quit_chain::Admission::Approved,
+    );
 }
 /// The orderly quit did not end the process in time, or a second signal came: Preview's browsers, the cores and Node
 /// end here, before the process does.

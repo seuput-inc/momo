@@ -61,8 +61,7 @@ export interface HostFacts {
 	locale: { appLocale: string; systemLocale: string; preferredLanguages: string[] };
 	displays: DisplayFact[];
 	primaryDisplayId: number;
-	theme: { dark: boolean; highContrast: boolean; inverted: boolean };
-	system: { reducedMotion: boolean; onBattery: boolean; online: boolean };
+	system: { onBattery: boolean; online: boolean };
 	versions: { chrome: string; cef: string; shell: string };
 	safeStorage: SafeStorageFact;
 	/** The page channels the shell serves itself (`crates/tauri-shell/src/ipc_router.json`). */

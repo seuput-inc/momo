@@ -6,7 +6,7 @@
 import { execFile } from "node:child_process";
 import { existsSync, mkdirSync } from "node:fs";
 import { homedir, release } from "node:os";
-import { basename, isAbsolute, join, resolve, sep } from "node:path";
+import { basename, join, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 import {
 	app,
@@ -23,7 +23,6 @@ import {
 	safeStorage,
 	session,
 	shell,
-	systemPreferences,
 } from "electron";
 import {
 	AUTO_TITLE_EVOLVE_PREF,
@@ -172,7 +171,7 @@ import { DraftPictures } from "./draft-pictures";
 import { EMPTY_APPLY_PLAN } from "./extension-reload";
 import { createGithubAuthService, registerGithubAuthIpc } from "./github-auth/ipc";
 import type { GithubAuthService } from "./github-auth/service";
-import { applyLaunchDecision, type LaunchDecision, softwareCompositing } from "./gpu-fallback";
+import { applyLaunchDecision, softwareCompositing } from "./gpu-fallback";
 import { installHangWatchdog, markMainStep } from "./hang-watchdog";
 import { getMainLanguage, mainT } from "./i18n";
 import { canGiveBack } from "./idle-release";
@@ -271,6 +270,7 @@ import {
 	desktopAway,
 	nativeMacPermission,
 	onDesktopAwayChange,
+	prefersReducedMotion,
 	safeStorageUnavailableReason,
 	screenRecordingGranted,
 	updateHost,
@@ -601,20 +601,6 @@ function installMainRuntimeLogging(): void {
 		});
 	}
 	installMainFailureLogging(process, report => writeRuntimeLog(report));
-	app.on("child-process-gone", (event: Electron.Event & { launchDecision?: LaunchDecision }, details) => {
-		writeRuntimeLog({
-			source: "child-process",
-			message: `${details.type} process exited: ${details.reason}`,
-			details: {
-				type: details.type,
-				reason: details.reason,
-				exitCode: details.exitCode,
-				serviceName: details.serviceName ?? null,
-				name: details.name ?? null,
-			},
-		});
-		applyLaunchDecision(event.launchDecision ?? null);
-	});
 }
 
 /**
@@ -798,20 +784,6 @@ async function spawnWindow(
 		return null;
 	}
 	return win;
-}
-
-/**
- * The shell's `session.openPath` (a folder opened on the app, a second launch in a folder): the window already showing
- * this workspace, or a new one there. A relative path resolves against the launcher's cwd, which is never the
- * workspace the person pointed at, so it is refused rather than guessed.
- */
-async function openPath(path: string): Promise<{ focus: number } | { spawned: number } | null> {
-	if (!isAbsolute(path)) return null;
-	const target = resolve(path);
-	const shown = windowManager.getAllWindows().find(win => windowManager.recordFor(win)?.cwd === target);
-	if (shown) return { focus: shown.id };
-	const win = await spawnWindow(target);
-	return win ? { spawned: win.id } : null;
 }
 
 const appStartup = app.whenReady().then(async () => {
@@ -2274,10 +2246,7 @@ const appStartup = app.whenReady().then(async () => {
 		},
 		display: async () => ({
 			rendering: (await softwareCompositing()) ? "software" : "hardware",
-			reducedMotion:
-				typeof systemPreferences.getAnimationSettings === "function"
-					? systemPreferences.getAnimationSettings().prefersReducedMotion
-					: null,
+			reducedMotion: await prefersReducedMotion().catch(() => null),
 		}),
 		cutOffCallers,
 	};
@@ -3454,16 +3423,9 @@ const appStartup = app.whenReady().then(async () => {
 	// item reads and drives the core's updater itself (native_sink.rs `tray.update`, `tray.runUpdate`).
 	publishLanguage(getMainLanguage());
 	// The shell's entry points (a second launch, a link, a folder, the Dock, the window shortcut) ask for the windows
-	// it does not have; what reached it before now runs after, in order (tauri-shell/src/entry.rs).
-	serveSessions({
-		spawnWindow: async (cwd, from) => {
-			// New Window (the app menu): in the project of the window it was chosen over.
-			const beside = windowManager.getAllWindows().find(win => win.id === from);
-			const project = cwd ?? (beside ? windowManager.recordFor(beside)?.cwd : undefined);
-			return (await spawnWindow(project))?.id ?? null;
-		},
-		openPath,
-	});
+	// it does not have; what reached it before now runs after, in order (tauri-shell/src/entry.rs). The shell finds the
+	// window already on a folder and New Window's project from the cwds main tells it (`publishWindowCwd`).
+	serveSessions({ spawnWindow: async cwd => (await spawnWindow(cwd))?.id ?? null });
 	setupUpdater({
 		// The local pool and preferences are read on the updater's hub thread.
 		busy: () => hostServices.resumeFacts().some(fact => fact.running || fact.awaitingUi),
