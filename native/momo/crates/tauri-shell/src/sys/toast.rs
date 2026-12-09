@@ -26,7 +26,7 @@ use windows_sys::Win32::UI::Shell::{
     QUNS_ACCEPTS_NOTIFICATIONS, SHQueryUserNotificationState,
 };
 
-use shell_core::notify_spec::{ToastSpec, dismissal_reason};
+use crate::notify_spec::{ToastSpec, dismissal_reason};
 use shell_core::sys::comthread;
 
 /// Where a toast's events go: `(id, "click" | "close" | "failed", reason)`. Called from any thread.

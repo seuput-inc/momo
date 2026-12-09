@@ -39,6 +39,7 @@ impl ToastSpec {
         })
     }
 
+    #[cfg(any(windows, test))]
     /// The `ToastGeneric` document. `urgency` and `timeoutType` are Linux-only in Electron and are ignored, as there.
     pub fn xml(&self) -> String {
         let mut doc = String::from("<toast><visual><binding template=\"ToastGeneric\">");
@@ -61,7 +62,8 @@ impl ToastSpec {
     }
 }
 
-pub fn escape_xml(text: &str) -> String {
+#[cfg(any(windows, test))]
+fn escape_xml(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
         match c {
@@ -78,8 +80,9 @@ pub fn escape_xml(text: &str) -> String {
     out
 }
 
+#[cfg(any(windows, test))]
 /// A path as the `src` of a toast image: `C:\a b\i.png` → `file:///C:/a%20b/i.png`. Things that already are URLs stay.
-pub fn file_uri(path: &str) -> String {
+fn file_uri(path: &str) -> String {
     let lower = path.to_ascii_lowercase();
     if lower.starts_with("file:")
         || lower.starts_with("http:")
@@ -120,6 +123,7 @@ pub fn file_uri(path: &str) -> String {
     out
 }
 
+#[cfg(any(windows, test))]
 /// `ToastDismissalReason` as the `close` event's `reason`.
 pub fn dismissal_reason(code: i32) -> &'static str {
     match code {

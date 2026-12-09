@@ -22,8 +22,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 
-use shell_core::accelerator::Mods;
-use shell_core::menu_model::{
+use crate::accelerator::Mods;
+use crate::menu_model::{
     Binding, Entry, Hit, Item, ItemEntry, Kind, Mark, collect_bindings, escape_mnemonics,
     find_binding,
 };

@@ -8,10 +8,10 @@
 //! The menu's own chords are `NATIVE_CHORDS` (src/shared/hotkeys.ts), which the keymap reads as reserved.
 
 use crate::labels::{Lang, text};
+use crate::menu_model::{Hit, Item, Kind};
 use crate::node_host::Call;
 use crate::{entry, log, quit_chain, runtime, tray};
 use serde_json::json;
-use shell_core::menu_model::{Hit, Item, Kind};
 use std::cell::RefCell;
 
 #[cfg(windows)]
@@ -330,7 +330,7 @@ pub(super) fn popup(
     let win = id.win.ok_or_else(|| crate::failed("no app window"))?;
     let mut choices = Vec::new();
     let items = build(tray::language(), template(false), &mut choices);
-    let popup = shell_core::menu_model::build_popup(&items, false);
+    let popup = crate::menu_model::build_popup(&items, false);
     let chosen = platform::popup(
         window.hwnd().map_err(crate::failed)?.0 as isize,
         &popup.entries,

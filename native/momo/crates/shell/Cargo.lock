@@ -414,7 +414,6 @@ dependencies = [
  "cbc",
  "getrandom 0.4.3",
  "jpeg-encoder",
- "momo-sysproxy",
  "objc2",
  "objc2-foundation",
  "pbkdf2",
@@ -425,13 +424,6 @@ dependencies = [
  "sha1",
  "sha2",
  "windows",
- "windows-sys",
-]
-
-[[package]]
-name = "momo-sysproxy"
-version = "0.1.0"
-dependencies = [
  "windows-sys",
 ]
 
