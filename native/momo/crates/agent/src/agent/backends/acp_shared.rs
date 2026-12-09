@@ -56,6 +56,10 @@ static NEXT_ACP_LEASE_ID: AtomicU64 = AtomicU64::new(1);
 pub struct AcpServerCaps {
     pub image_prompts: bool,
     pub system_prompt_append: bool,
+    /// `mcpCapabilities.http` / `.sse`: the remote MCP transports the agent connects to (agy 1.5.27: http only).
+    /// ACP lets a client send only the server kinds the agent declared.
+    pub mcp_http: bool,
+    pub mcp_sse: bool,
 }
 
 /// Pool identity for a shared `agy acp` process.
@@ -634,6 +638,10 @@ impl AcpSharedServer {
                         == Some(&Value::Bool(true)),
                     system_prompt_append: result
                         .pointer("/agentCapabilities/_meta/antigravity/systemPrompt/append")
+                        == Some(&Value::Bool(true)),
+                    mcp_http: result.pointer("/agentCapabilities/mcpCapabilities/http")
+                        == Some(&Value::Bool(true)),
+                    mcp_sse: result.pointer("/agentCapabilities/mcpCapabilities/sse")
                         == Some(&Value::Bool(true)),
                 };
                 let _ = self.init_tx.send(AcpInitState::Ready(caps));

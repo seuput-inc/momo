@@ -2399,6 +2399,16 @@ pub fn host_worker_load() -> usize {
     workers.len() + sessions::queue::inflight()
 }
 
+/// The host MCP scope of the bot whose folder `cwd` is (`BotRecord::host_mcp`: `None` = every server), or `None` outside
+/// every bot's folder: a non-OMP chat of a bot gets only the person's omp MCP servers its owner allows
+/// (`agent::user_mcp`), as an omp chat does (`MOMO_BOT_HOST_MCP`).
+pub fn bot_host_mcp(cwd: &str) -> Option<Option<Vec<String>>> {
+    let controls: Vec<_> = lock(&INSTANCES).values().cloned().collect();
+    controls
+        .iter()
+        .find_map(|ctl| ctl.bots().of_folder(cwd).map(|bot| bot.host_mcp.clone()))
+}
+
 pub fn revoked_native_session(lane: &str, session: Option<&str>) -> bool {
     let controls: Vec<_> = lock(&INSTANCES).values().cloned().collect();
     controls.iter().any(|ctl| {
