@@ -57,24 +57,17 @@ export function onPairedPagePush(
 	client.on("page.push", listener);
 }
 
-/** What the shell asks main about an app window (`tauri-shell/src/app_window.rs`). */
-export type WindowNotice = "hang" | "resources" | "crash";
-
 /**
- * The shell's app windows: a `gui-runtime.jsonl` line about a window's page, the stuck-page notice or a restart
- * dialog's text, who asked for a quit the shell starts (a restart dialog's approved one, the app menu's or the tray's
- * ask), and the window geometry file waiting for disk space.
+ * The shell's app windows: a `gui-runtime.jsonl` line about a window's page, who asked for a quit the shell starts (a
+ * restart dialog's approved one, the app menu's or the tray's ask), and the window geometry file waiting for disk
+ * space. The stuck-page notice and the restart dialogs' text are the shell's own (`window.notice`, native_sink.rs).
  */
 export function serveWindows(windows: {
 	log(wcId: number, entry: RuntimeLogReport): void;
-	notice(kind: WindowNotice, reason?: string): unknown;
 	quitAsked(asker: QuitAsker, ask: QuitAsk, approved: boolean): void;
 	saves(file: string, waiting: boolean): void;
 }): void {
 	client.on("window.log", ({ wcId, entry }: { wcId: number; entry: RuntimeLogReport }) => windows.log(wcId, entry));
-	client.handle("window.notice", ({ kind, reason }: { kind: WindowNotice; reason?: string | null }) =>
-		windows.notice(kind, reason ?? undefined),
-	);
 	client.on("app.quitAsked", ({ asker, ask, approved }: { asker: QuitAsker; ask: QuitAsk; approved: boolean }) =>
 		windows.quitAsked(asker, ask, approved),
 	);
@@ -126,13 +119,9 @@ export function serveTray(tray: {
 /**
  * Settings › General › Window's close-to-tray prefs as stored, which the shell's last-window close reads
  * (`tauri-shell/src/last_close.rs`): pushed now (`app.closeToTray`) and on every call of the returned function, never
- * asked for on a close. The shell's one-time tray notice is recorded through `noticeShown`.
+ * asked for on a close. The shell records its one-time tray notice in the core's prefs itself (native_sink.rs).
  */
-export function serveCloseToTray(prefs: {
-	read(): { closeToTray: unknown; noticeShown: unknown };
-	noticeShown(): void;
-}): () => void {
-	client.on("app.closeToTrayNoticeShown", () => prefs.noticeShown());
+export function serveCloseToTray(prefs: { read(): { closeToTray: unknown; noticeShown: unknown } }): () => void {
 	const publish = (): void => void client.event("app.closeToTray", prefs.read());
 	publish();
 	return publish;
@@ -151,16 +140,13 @@ export function closeTabBanners(tabId: string): void {
 }
 
 /**
- * Each folder dialog macOS shows on Momo's account (the shell's `system.watchFolderPrompts`, tauri-shell
- * folder_prompts.rs) reaches `onPrompt`; the returned function stops the watch.
+ * Starts the shell's watch of the folder dialogs macOS shows on Momo's account (`system.watchFolderPrompts`, tauri-shell
+ * folder_prompts.rs). The shell itself shows the one Full Disk Access notice at the first, records it and stops the
+ * watch (native_sink.rs); the returned function stops it sooner.
  */
-export function watchFolderPrompts(onPrompt: (prompt: { service: string; responsible: string }) => void): () => void {
-	const unlisten = client.on("system.folderPrompt", onPrompt);
+export function watchFolderPrompts(): () => void {
 	client.call("system.watchFolderPrompts").catch(() => undefined);
-	return () => {
-		unlisten();
-		client.call("system.unwatchFolderPrompts").catch(() => undefined);
-	};
+	return () => void client.call("system.unwatchFolderPrompts").catch(() => undefined);
 }
 
 export const updateHost: UpdateHost = {

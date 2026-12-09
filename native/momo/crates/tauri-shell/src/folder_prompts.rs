@@ -2,9 +2,10 @@
 //! runs) reads a protected folder, because TCC names Momo as the responsible app; a person who works in those folders
 //! sees the dialog again and again. The system log says when such a dialog is shown (was `src/main/mac-tcc-watch.ts`;
 //! Orca M87, approach after Orca, MIT, stablyai/orca `src/main/macos-permissions/macos-tcc-prompt-watch.ts`,
-//! re-implemented). `system.watchFolderPrompts` starts reading it and each dialog on Momo's account reaches Node as
-//! the event `system.folderPrompt {service, responsible}`; `system.unwatchFolderPrompts` stops. Main shows the one Full
-//! Disk Access notice (once ever, pref `folderAccessNoticeShown`) and then stops the watch. Nothing off macOS.
+//! re-implemented). `system.watchFolderPrompts` starts reading it (main asks while the pref `folderAccessNoticeShown`
+//! is not set) and each dialog on Momo's account is sent as `system.folderPrompt {service, responsible}`, which the
+//! shell handles itself (`native_sink.rs`): the one Full Disk Access notice, once ever, then the watch stops;
+//! `system.unwatchFolderPrompts` stops it sooner. Nothing off macOS.
 //!
 //! `log stream` ignores its parent's death, so it runs under a small shell that ends it when its stdin closes: the app
 //! quitting or crashing ends the watch. A watch that ends by itself is started again once.
@@ -121,20 +122,25 @@ pub fn handle(call: Call) {
             call.ok(json!({}));
         }
         "system.unwatchFolderPrompts" => {
-            let mut state = state();
-            state.stopped = true;
-            state.run += 1;
-            if let Some(mut child) = state.child.take() {
-                drop(child.stdin.take());
-                let _ = child.kill();
-                std::thread::spawn(move || {
-                    let _ = child.wait();
-                });
-            }
-            drop(state);
+            stop();
             call.ok(json!({}));
         }
         _ => call.unsupported(),
+    }
+}
+
+/// Stops the watch (`system.unwatchFolderPrompts`, and the notice's handler after the first dialog). Any thread, the
+/// watch's reader included: a reader of a stopped run changes nothing when its log ends.
+pub(crate) fn stop() {
+    let mut state = state();
+    state.stopped = true;
+    state.run += 1;
+    if let Some(mut child) = state.child.take() {
+        drop(child.stdin.take());
+        let _ = child.kill();
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
     }
 }
 
