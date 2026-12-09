@@ -726,7 +726,9 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 				streamDialog: (call: CoreIpcPortCall) => handlers.streamDialog(callerFromPort(call), call.args?.[0]),
 				streamCopy: (call: CoreIpcPortCall) => handlers.streamCopy(callerFromPort(call)),
 				streamPdf: (call: CoreIpcPortCall) => handlers.streamPdf(callerFromPort(call)),
-				profiles: (call: CoreIpcPortCall) => handlers.profiles(callerFromPort(call), call.args?.[0]),
+				// The core refused every caller but this computer's own window and checked the request (`ipc_profiles`).
+				profiles: (call: CoreIpcPortCall) =>
+					handlers.profiles(callerFromPort(call), call.args?.[0] as Parameters<typeof handlers.profiles>[1]),
 			}),
 		(senderId, tabId) => {
 			const win = BrowserWindow.getAllWindows().find(window => window.webContents.id === senderId);

@@ -36,8 +36,8 @@ import {
 import {
 	type PreviewProfile,
 	type PreviewProfileRef,
+	type PreviewProfilesRequest,
 	type PreviewProfilesResults,
-	parsePreviewProfilesRequest,
 	previewProfilePartition,
 } from "../../shared/preview-profiles";
 import { core } from "../core/process";
@@ -480,15 +480,18 @@ export interface PreviewHostHandlers {
 	streamDialog(caller: IpcCaller, raw: unknown): void;
 	streamCopy(caller: IpcCaller): Promise<string>;
 	streamPdf(caller: IpcCaller): Promise<{ name: string; base64: string }>;
-	/** `preview:profiles`: opt-in persistent profiles and their extensions, for this computer's own app window only. */
-	profiles(caller: IpcCaller, raw: unknown): Promise<unknown>;
+	/**
+	 * `preview:profiles`: opt-in persistent profiles and their extensions. The core (`browsing.rs` `ipc_profiles`) has
+	 * already refused every caller but this computer's own app window and checked the request.
+	 */
+	profiles(caller: IpcCaller, request: PreviewProfilesRequest): Promise<unknown>;
 }
 
 /**
- * The one host policy for everything that reaches a persistent profile's sign-ins or extensions (making, deleting or
- * listing profiles, adding or revoking an extension, opening a tab in a profile): the caller must be this computer's own
- * Momo window. A paired phone or web page (a `connId`, no native window), another device's call and anything without
- * the window's own renderer as its sender are refused.
+ * The host policy for opening a tab in a persistent profile (`preview:command` `newTab`): the caller must be this
+ * computer's own Momo window. A paired phone or web page (a `connId`, no native window), another device's call and
+ * anything without the window's own renderer as its sender are refused. `preview:profiles` (making, deleting or listing
+ * profiles, adding or revoking an extension) is refused the same way by the core (`browsing.rs` `ipc_profiles`).
  */
 export function previewProfileRefusal(caller: IpcCaller): string | null {
 	const win = caller.browserWindow;
@@ -1343,12 +1346,8 @@ export function registerPreviewHost(
 		if (!found) throw new Error("Unknown Preview profile");
 		return { id: found.id, name: found.name };
 	};
-	/** `preview:profiles`, under the one host policy (`previewProfileRefusal`). */
-	const profiles = async (caller: IpcCaller, raw: unknown): Promise<unknown> => {
-		const refusal = previewProfileRefusal(caller);
-		if (refusal) throw new Error(refusal);
-		const request = parsePreviewProfilesRequest(raw);
-		if (!request) throw new Error("Invalid Preview profiles request");
+	/** `preview:profiles`, its caller and request checked by the core (`browsing.rs` `ipc_profiles`). */
+	const profiles = async (caller: IpcCaller, request: PreviewProfilesRequest): Promise<unknown> => {
 		const shell = shellProfiles();
 		const known = async (id: string) => {
 			if (!(await listProfiles()).some(profile => profile.id === id && !profile.deleting))
@@ -1585,7 +1584,7 @@ export function registerPreviewHost(
 			if (request.action === "openVisual" && !(await visuals.addToTab(request.tabId, request.visualId)))
 				throw new Error("Unknown visual");
 			await current.sessions.ready;
-			const own = visuals.forTab(request.tabId);
+			const own = await visuals.forTab(request.tabId);
 			if (request.action === "restoreVisuals") {
 				for (const [index, id] of own.entries()) showVisual(current, id, undefined, request.show && index === 0);
 			} else {
