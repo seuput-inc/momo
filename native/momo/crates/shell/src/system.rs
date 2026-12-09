@@ -1,6 +1,6 @@
-//! `system.*` (permission queries) and the hidden message window that feeds `power.event`, `theme.changed`,
-//! `screen.changed`, `shortcut.fired` and `net.online` (PROTOCOL.md §9); the network poll also tells
-//! `power.desktopAway` changes.
+//! `system.*` (permission queries) and the hidden message window that feeds `power.event`, `screen.changed`,
+//! `shortcut.fired` and `net.online` (PROTOCOL.md §9); the network poll also tells `power.desktopAway` changes. The
+//! theme is not pushed: Node asks `theme.facts` when it needs it.
 
 use std::time::Duration;
 
@@ -25,7 +25,6 @@ pub use native::{displays, idle_seconds, on_battery, online, reduced_motion, the
 /// Creates the hidden message window and starts the network poll. Call once on the UI thread, from
 /// `on_context_initialized`. Events go to Node through `host::event`, which drops them until Node connected.
 pub fn init() {
-    crate::theme::init();
     crate::screen::init();
     crate::power::init();
     if let Err(error) = native::init(on_message) {
@@ -64,11 +63,7 @@ fn on_message(msg: Msg) {
         Msg::Suspend | Msg::Resume | Msg::PowerStatus | Msg::Lock | Msg::Unlock | Msg::Shutdown => {
             crate::power::message(msg)
         }
-        Msg::SettingChange => {
-            crate::theme::refresh();
-            crate::screen::refresh();
-        }
-        Msg::DisplayChange => crate::screen::refresh(),
+        Msg::SettingChange | Msg::DisplayChange => crate::screen::refresh(),
         Msg::Hotkey(id) => crate::shortcut::fired(id),
     }
 }

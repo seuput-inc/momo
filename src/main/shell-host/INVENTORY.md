@@ -19,11 +19,10 @@ frames; `electron/*.ts` has the shim. `electron-log` is a dependency nothing imp
 | `dialog` | `showMessageBox`, `showOpenDialog`, `showSaveDialog` (with and without an owner window) |
 | `clipboard`, `shell` | `writeText`; `openExternal`, `openPath`, `showItemInFolder`, `trashItem` |
 | `Notification` | `new`, `show`, `close`, `on("click"/"close")` |
-| `screen`, `nativeTheme`, `powerMonitor`, `powerSaveBlocker` | `getPrimaryDisplay`, `getAllDisplays`; `shouldUseDarkColors`, `themeSource`; `on("suspend"/"resume"/"unlock-screen"/"on-ac"/"on-battery")`, `isOnBatteryPower`; `start`, `stop` |
+| `screen`, `nativeTheme`, `powerMonitor`, `powerSaveBlocker` | `getPrimaryDisplay`, `getAllDisplays`; `themeSource`; `on("suspend"/"resume"/"unlock-screen"/"on-ac"/"on-battery")`, `isOnBatteryPower`; `start`, `stop` |
 | `net` | `fetch`, `request` (`redirect: "manual"`, `setHeader`, `on("redirect"/"response"/"error")`, `abort`), `isOnline`, `resolveHost` |
 | `nativeImage` | `createFromPath`, `createFromDataURL`; `addRepresentation`, `setTemplateImage` |
 | `safeStorage` | `isEncryptionAvailable`, `encryptString`, `decryptString` |
-| `systemPreferences` | `getAnimationSettings` |
 | `autoUpdater` (native) | `on`, `emit` only; nothing in main listens since electron-updater left the app (U1, 25 Nov 2026) |
 | `electron-store` | `app.getPath("userData")`, `app.getVersion()`, `ipcMain.on("electron-store-get-data")`, `shell.openPath` |
 | `electron-updater` | none since U1 (25 Nov 2026): the core reads the release and downloads the installer (`updateFeed.fetch`, `updateFeed.download`); the shell starts the Windows setup (U2). `net.request` (and its `login`) has no caller left in main |
@@ -35,6 +34,7 @@ frames; `electron/*.ts` has the shim. `electron-log` is a dependency nothing imp
 |---|---|---|
 | `clipboard.readText()` | the clipboard is the shell's; a socket round trip is asynchronous | the shim's `readText()` throws; `shell-host/shell-calls.ts` `readClipboardText()` asks. Callers: `index.ts` (`readClipboard` of the Memory password copy, whose check now awaits) and `ipc.ts` (`gui_clipboard_read`, whose tool result now settles on the answer) |
 | `powerMonitor.getSystemIdleTime()` | same | throws; `systemIdleSeconds()` is read just before each auto-install look (`updater.ts` `tickAutoInstall`), and the scheduler's synchronous facts hold that last value: never ahead of the moment of decision, so a person who just touched the computer is not taken for idle (it can only be older) |
+| `nativeTheme.shouldUseDarkColors`, `systemPreferences.getAnimationSettings()` | the theme is the shell's and nothing pushes it since `theme.changed` left (H final's nineteenth unit) | throw; `shouldUseDarkColorsAsync()` / `getAnimationSettingsAsync()` ask `theme.facts`. Callers: the diagnostics' Reduce motion line (`index.ts`, `prefersReducedMotion()`, unknown when the shell does not answer) and `e2e/window-theme.e2e.ts` |
 | `systemPreferences.isTrustedAccessibilityClient`, `getMediaAccessStatus` | same (macOS) | throw; `accessibilityTrusted()` / `screenRecordingGranted()`; `MacPermissionDeps` accept a promise |
 | `NativeImage#resize/toPNG/toJPEG` on a captured or painted page | no bitmap codec in main; the shell holds the pixels | `capturePage` returns PNG bytes that remember how to be captured again at another scale (`fitImage()` in `shell-host/image.ts`: `Page.captureScreenshot` `clip.scale`); a paint is a frame the shell encodes on request (`encodeImage()`, `wc.frame`). `preview/host.ts` (`paintImage`, region capture, the Preview check) and `web/preview-stream.ts` (`PaintImage.jpeg()` is asynchronous; `PageStream` encodes one frame at a time, drops a frame whose page navigated meanwhile, and parks one whose poll left) |
 | `session.setPermissionRequestHandler(fn)` | a function cannot cross the socket | probed once with every permission: deny-all becomes the shell's `setPermissions deny-all` policy; a handler that grants anything throws |
