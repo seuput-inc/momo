@@ -1756,16 +1756,7 @@ impl DirectSessionRuntime {
                 UNANSWERED_TOOL_RESULT
             };
             if let Err(error) = self.close_unanswered_tool_calls(text) {
-                let _ = tx
-                    .send((
-                        turn_gen,
-                        AgentEvent::Error {
-                            code: error.code().to_owned(),
-                            message: error.to_string(),
-                            retryable: false,
-                        },
-                    ))
-                    .await;
+                let _ = tx.send((turn_gen, AgentEvent::failed(&error))).await;
             }
         }
         if let AgentEvent::TurnFinished { reason, .. } = &event
@@ -1774,16 +1765,7 @@ impl DirectSessionRuntime {
                 recovered: false,
             })
         {
-            let _ = tx
-                .send((
-                    turn_gen,
-                    AgentEvent::Error {
-                        code: error.code().to_owned(),
-                        message: error.to_string(),
-                        retryable: false,
-                    },
-                ))
-                .await;
+            let _ = tx.send((turn_gen, AgentEvent::failed(&error))).await;
         }
         let _ = tx.send((turn_gen, event)).await;
     }

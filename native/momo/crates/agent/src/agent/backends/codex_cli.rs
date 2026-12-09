@@ -1076,13 +1076,7 @@ pub async fn pump_codex_stream<R: AsyncBufRead + Unpin>(
                 }
             }
             Err(error) => {
-                let _ = tx
-                    .send(AgentEvent::Error {
-                        code: error.code().to_owned(),
-                        message: error.to_string(),
-                        retryable: false,
-                    })
-                    .await;
+                let _ = tx.send(AgentEvent::failed(&error)).await;
             }
         }
     }
@@ -1462,16 +1456,7 @@ async fn pump_codex_stream_inner<R: AsyncBufRead + Unpin>(
                 saw_turn_finished = true;
             }
             if let Err(error) = runtime.observe_event(&event, event_gen) {
-                let _ = tx
-                    .send((
-                        event_gen,
-                        AgentEvent::Error {
-                            code: error.code().to_owned(),
-                            message: error.to_string(),
-                            retryable: false,
-                        },
-                    ))
-                    .await;
+                let _ = tx.send((event_gen, AgentEvent::failed(&error))).await;
             }
             if tx.send((event_gen, event)).await.is_err() {
                 return Ok((parser.resume_handle(), saw_turn_finished));
@@ -1484,16 +1469,7 @@ async fn pump_codex_stream_inner<R: AsyncBufRead + Unpin>(
                 {
                     synced_resume_id = Some(handle.native_id.clone());
                     if let Err(error) = runtime.set_resume_handle(handle) {
-                        let _ = tx
-                            .send((
-                                None,
-                                AgentEvent::Error {
-                                    code: error.code().to_owned(),
-                                    message: error.to_string(),
-                                    retryable: false,
-                                },
-                            ))
-                            .await;
+                        let _ = tx.send((None, AgentEvent::failed(&error))).await;
                     }
                 }
                 for event in events {
@@ -1502,16 +1478,7 @@ async fn pump_codex_stream_inner<R: AsyncBufRead + Unpin>(
                     }
                     let event_gen = turn_gen_for(&line, &event);
                     if let Err(error) = runtime.observe_event(&event, event_gen) {
-                        let _ = tx
-                            .send((
-                                event_gen,
-                                AgentEvent::Error {
-                                    code: error.code().to_owned(),
-                                    message: error.to_string(),
-                                    retryable: false,
-                                },
-                            ))
-                            .await;
+                        let _ = tx.send((event_gen, AgentEvent::failed(&error))).await;
                     }
                     if tx.send((event_gen, event)).await.is_err() {
                         return Ok((parser.resume_handle(), saw_turn_finished));
@@ -1519,11 +1486,7 @@ async fn pump_codex_stream_inner<R: AsyncBufRead + Unpin>(
                 }
             }
             Err(error) => {
-                let err_event = AgentEvent::Error {
-                    code: error.code().to_owned(),
-                    message: error.to_string(),
-                    retryable: false,
-                };
+                let err_event = AgentEvent::failed(&error);
                 let event_gen = turn_gen_for(&line, &err_event);
                 let _ = tx.send((event_gen, err_event)).await;
             }
@@ -1920,14 +1883,7 @@ impl CodexSessionRuntime {
             if let Err(error) = self.observe_event(&ev, aborted_gen) {
                 let _ = self
                     .event_tx
-                    .send((
-                        aborted_gen,
-                        AgentEvent::Error {
-                            code: error.code().to_owned(),
-                            message: error.to_string(),
-                            retryable: false,
-                        },
-                    ))
+                    .send((aborted_gen, AgentEvent::failed(&error)))
                     .await;
             }
             let _ = self.event_tx.send((aborted_gen, ev)).await;
@@ -2423,16 +2379,7 @@ fn attach_app_server_lease(runtime: &Arc<CodexSessionRuntime>, lease: Arc<CodexS
                                 .map(Box::new);
                         }
                         if let Err(error) = runtime_bg.observe_event(&event, event_gen) {
-                            let _ = tx_bg
-                                .send((
-                                    event_gen,
-                                    AgentEvent::Error {
-                                        code: error.code().to_owned(),
-                                        message: error.to_string(),
-                                        retryable: false,
-                                    },
-                                ))
-                                .await;
+                            let _ = tx_bg.send((event_gen, AgentEvent::failed(&error))).await;
                         }
                         if tx_bg.send((event_gen, event)).await.is_err() {
                             return;
@@ -2445,32 +2392,15 @@ fn attach_app_server_lease(runtime: &Arc<CodexSessionRuntime>, lease: Arc<CodexS
                             {
                                 synced_resume_id = Some(handle.native_id.clone());
                                 if let Err(error) = runtime_bg.set_resume_handle(handle) {
-                                    let _ = tx_bg
-                                        .send((
-                                            None,
-                                            AgentEvent::Error {
-                                                code: error.code().to_owned(),
-                                                message: error.to_string(),
-                                                retryable: false,
-                                            },
-                                        ))
-                                        .await;
+                                    let _ = tx_bg.send((None, AgentEvent::failed(&error))).await;
                                 }
                             }
                             for event in events {
                                 let event_gen =
                                     runtime_bg.resolve_app_server_turn_gen(&line, &event);
                                 if let Err(error) = runtime_bg.observe_event(&event, event_gen) {
-                                    let _ = tx_bg
-                                        .send((
-                                            event_gen,
-                                            AgentEvent::Error {
-                                                code: error.code().to_owned(),
-                                                message: error.to_string(),
-                                                retryable: false,
-                                            },
-                                        ))
-                                        .await;
+                                    let _ =
+                                        tx_bg.send((event_gen, AgentEvent::failed(&error))).await;
                                 }
                                 if tx_bg.send((event_gen, event)).await.is_err() {
                                     return;
@@ -2478,11 +2408,7 @@ fn attach_app_server_lease(runtime: &Arc<CodexSessionRuntime>, lease: Arc<CodexS
                             }
                         }
                         Err(error) => {
-                            let err_event = AgentEvent::Error {
-                                code: error.code().to_owned(),
-                                message: error.to_string(),
-                                retryable: false,
-                            };
+                            let err_event = AgentEvent::failed(&error);
                             let event_gen =
                                 runtime_bg.resolve_app_server_turn_gen(&line, &err_event);
                             let _ = tx_bg.send((event_gen, err_event)).await;
@@ -2495,16 +2421,7 @@ fn attach_app_server_lease(runtime: &Arc<CodexSessionRuntime>, lease: Arc<CodexS
                     if let Some(handle) = parser.resume_handle()
                         && let Err(error) = runtime_bg.set_resume_handle(handle)
                     {
-                        let _ = tx_bg
-                            .send((
-                                exit_gen,
-                                AgentEvent::Error {
-                                    code: error.code().to_owned(),
-                                    message: error.to_string(),
-                                    retryable: false,
-                                },
-                            ))
-                            .await;
+                        let _ = tx_bg.send((exit_gen, AgentEvent::failed(&error))).await;
                     }
                     if let Some(event) = exit_event {
                         let _ = tx_bg.send((exit_gen, event)).await;
@@ -2516,16 +2433,7 @@ fn attach_app_server_lease(runtime: &Arc<CodexSessionRuntime>, lease: Arc<CodexS
                             resume_handle: runtime_bg.current_resume_handle().map(Box::new),
                         };
                         if let Err(error) = runtime_bg.observe_event(&ev, aborted_gen) {
-                            let _ = tx_bg
-                                .send((
-                                    aborted_gen,
-                                    AgentEvent::Error {
-                                        code: error.code().to_owned(),
-                                        message: error.to_string(),
-                                        retryable: false,
-                                    },
-                                ))
-                                .await;
+                            let _ = tx_bg.send((aborted_gen, AgentEvent::failed(&error))).await;
                         }
                         let _ = tx_bg.send((aborted_gen, ev)).await;
                     }
@@ -2983,11 +2891,7 @@ impl AgentAdapter for CodexCliAdapter {
                                         let _ = tx
                                             .send((
                                                 my_gen,
-                                                AgentEvent::Error {
-                                                    code: error.code().to_owned(),
-                                                    message: error.to_string(),
-                                                    retryable: false,
-                                                },
+                                                AgentEvent::failed(&error),
                                             ))
                                             .await;
                                     }
@@ -3027,16 +2931,7 @@ impl AgentAdapter for CodexCliAdapter {
                     if let Some(handle) = parser.resume_handle()
                         && let Err(error) = runtime_bg.set_resume_handle(handle)
                     {
-                        let _ = tx
-                            .send((
-                                my_gen,
-                                AgentEvent::Error {
-                                    code: error.code().to_owned(),
-                                    message: error.to_string(),
-                                    retryable: false,
-                                },
-                            ))
-                            .await;
+                        let _ = tx.send((my_gen, AgentEvent::failed(&error))).await;
                     }
                     if interrupted {
                         let ev = AgentEvent::TurnFinished {
@@ -3045,16 +2940,7 @@ impl AgentAdapter for CodexCliAdapter {
                             resume_handle: runtime_bg.current_resume_handle().map(Box::new),
                         };
                         if let Err(error) = runtime_bg.observe_event(&ev, my_gen) {
-                            let _ = tx
-                                .send((
-                                    my_gen,
-                                    AgentEvent::Error {
-                                        code: error.code().to_owned(),
-                                        message: error.to_string(),
-                                        retryable: false,
-                                    },
-                                ))
-                                .await;
+                            let _ = tx.send((my_gen, AgentEvent::failed(&error))).await;
                         }
                         let _ = tx.send((my_gen, ev)).await;
                     } else if let Some(status) = exit_status
@@ -3073,16 +2959,7 @@ impl AgentAdapter for CodexCliAdapter {
                                 resume_handle: runtime_bg.current_resume_handle().map(Box::new),
                             };
                             if let Err(error) = runtime_bg.observe_event(&ev, my_gen) {
-                                let _ = tx
-                                    .send((
-                                        my_gen,
-                                        AgentEvent::Error {
-                                            code: error.code().to_owned(),
-                                            message: error.to_string(),
-                                            retryable: false,
-                                        },
-                                    ))
-                                    .await;
+                                let _ = tx.send((my_gen, AgentEvent::failed(&error))).await;
                             }
                             let _ = tx.send((my_gen, ev)).await;
                         }
