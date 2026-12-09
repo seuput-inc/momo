@@ -79,6 +79,10 @@ struct Catalog {
     tabs: HashMap<String, Vec<String>>,
 }
 static CATALOG: Mutex<Option<Catalog>> = Mutex::new(None);
+/// Held by every test that goes through `CATALOG`: one catalog for the process, so a test working on another `dir`
+/// would load its own in between.
+#[cfg(test)]
+static CATALOG_TESTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 /// The last `visual.open` in line: each open waits for the one before it to end (main's former `VisualStore.#opening`
 /// queue). Taken in the handler's synchronous part, which the server runs in the order the requests came.
 static OPEN_TAIL: Mutex<Option<tokio::sync::oneshot::Receiver<()>>> = Mutex::new(None);
@@ -146,12 +150,11 @@ async fn with_catalog<T: Send + 'static>(
     .map_err(Fault::internal)?
 }
 
+/// What an open shows, as the agent gave it: `target` (a file path, relative to the working directory, or an http(s)
+/// address) or inline HTML (the request's `bin` tail), exactly one of them.
 #[derive(Deserialize)]
-#[serde(tag = "kind", rename_all = "lowercase")]
-enum Input {
-    File { raw: String, path: PathBuf },
-    Inline,
-    Url { url: String, host: String },
+struct Input {
+    target: Option<String>,
 }
 
 struct Page {
@@ -164,6 +167,8 @@ struct Page {
 }
 
 impl Input {
+    /// Tells the kinds apart and reads the page: inline HTML up to `MAX_HTML`, a web address `previewUrl` accepts
+    /// (http(s), no user name or password; its WHATWG spelling), else a file resolved against `cwd` as `path.resolve`.
     async fn prepare(self, cwd: &str, bin: Option<Vec<u8>>) -> Result<Page, Fault> {
         let mut page = Page {
             kind: Kind::Inline,
@@ -173,17 +178,38 @@ impl Input {
             label: String::new(),
             content: None,
         };
-        match self {
-            Self::Inline => {
-                let bytes = bin.ok_or_else(|| Fault::new("visual", "Missing inline HTML"))?;
-                if bytes.len() > 2 * 1024 * 1024 {
+        // An empty target or html counts as none, as main's `Boolean(input.target)` did.
+        let target = self.target.filter(|raw| !raw.is_empty());
+        match (target, bin.filter(|bytes| !bytes.is_empty())) {
+            (None, Some(bytes)) => {
+                if bytes.len() > super::MAX_HTML {
                     return Err(Fault::new("visual", "html is larger than 2 MB"));
                 }
                 page.content = Some(bytes);
                 page.label = "Visual".into();
             }
-            Self::File { raw, path } => {
-                let (target, root, entry, bytes) = super::source(cwd, &raw, &path).await?;
+            (Some(raw), None) if web(&raw) => {
+                let url = url::Url::parse(&raw)
+                    .ok()
+                    .filter(|url| url.username().is_empty() && url.password().is_none())
+                    .ok_or_else(|| {
+                        Fault::new(
+                            "visual",
+                            format!("Not a web address the preview opens: {raw}"),
+                        )
+                    })?;
+                page.kind = Kind::Url;
+                page.label = match (url.host_str(), url.port()) {
+                    (Some(host), Some(port)) => format!("{host}:{port}"),
+                    (host, None) => host.unwrap_or_default().to_owned(),
+                    (None, Some(_)) => String::new(),
+                };
+                page.target = url.into();
+            }
+            (Some(raw), None) => {
+                let path = crate::git::read::resolve(cwd, &raw);
+                let (target, root, entry, bytes) =
+                    super::source(cwd, &raw, Path::new(&path)).await?;
                 page.kind = Kind::File;
                 page.label = target
                     .file_name()
@@ -195,14 +221,18 @@ impl Input {
                 page.entry = entry;
                 page.content = Some(bytes);
             }
-            Self::Url { url, host } => {
-                page.kind = Kind::Url;
-                page.target = url;
-                page.label = host;
-            }
+            _ => return Err(Fault::new("visual", "Give either target or html")),
         }
         Ok(page)
     }
+}
+
+/// An http(s) address rather than a file path (`/^https?:\/\//i`).
+fn web(raw: &str) -> bool {
+    ["http://", "https://"].iter().any(|scheme| {
+        raw.get(..scheme.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(scheme))
+    })
 }
 
 #[derive(Deserialize)]
@@ -536,55 +566,56 @@ fn remove_if_exists(result: std::io::Result<()>, path: &Path) -> Result<(), Faul
     }
 }
 
+/// An `omp-visual:` request as the visual session got it: `url` its address, `bytes` whether to answer the body too.
 #[derive(Deserialize)]
 struct FileQuery {
     dir: PathBuf,
-    id: String,
-    version: Option<u64>,
-    relative: String,
+    url: String,
     bytes: bool,
 }
 
 async fn file(p: FileQuery) -> Result<Reply, Fault> {
-    let selected = with_catalog(p.dir, move |catalog| {
-        let Some(r) = catalog
-            .records
-            .iter()
-            .find(|r| r.id == p.id && r.kind != Kind::Url)
-        else {
-            return Ok(None);
-        };
-        let location = if p.relative == r.entry {
-            let Some(v) = r
-                .versions
-                .iter()
-                .find(|v| Some(v.version) == p.version && !v.file.is_empty())
-            else {
-                return Ok(None);
-            };
-            super::Location::Snapshot {
-                dir: catalog.dir.clone(),
-                id: p.id,
-                file: v.file.clone(),
-            }
-        } else if r.kind == Kind::File {
-            super::Location::Asset {
-                root: r.root.clone(),
-                relative: p.relative,
-            }
-        } else {
-            return Ok(None);
-        };
-        Ok(Some(super::Request {
-            entry: PathBuf::from(&r.entry),
-            location,
-        }))
-    })
-    .await?;
-    match selected {
-        Some(selected) => super::file(selected, p.bytes).await,
-        None => Reply::json(&None::<()>),
-    }
+    let selected = match super::named(&p.url) {
+        Some((id, version, relative)) => {
+            with_catalog(p.dir, move |catalog| {
+                let Some(r) = catalog
+                    .records
+                    .iter()
+                    .find(|r| r.id == id && r.kind != Kind::Url)
+                else {
+                    return Ok(None);
+                };
+                let location = if relative == r.entry {
+                    let Some(v) = r
+                        .versions
+                        .iter()
+                        .find(|v| Some(v.version) == version && !v.file.is_empty())
+                    else {
+                        return Ok(None);
+                    };
+                    super::Location::Snapshot {
+                        dir: catalog.dir.clone(),
+                        id,
+                        file: v.file.clone(),
+                    }
+                } else if r.kind == Kind::File {
+                    super::Location::Asset {
+                        root: r.root.clone(),
+                        relative,
+                    }
+                } else {
+                    return Ok(None);
+                };
+                Ok(Some(super::Request {
+                    entry: PathBuf::from(&r.entry),
+                    location,
+                }))
+            })
+            .await?
+        }
+        None => None,
+    };
+    super::file(selected, p.bytes).await
 }
 
 pub fn register(registry: &mut Registry) {
@@ -624,6 +655,7 @@ pub fn register(registry: &mut Registry) {
     #[derive(Deserialize)]
     struct Request {
         dir: PathBuf,
+        #[serde(flatten)]
         input: Input,
         #[serde(flatten)]
         open: Open,
@@ -699,6 +731,7 @@ mod ipc_tests {
 
     #[tokio::test]
     async fn ipc_visuals_returns_empty_and_persisted_summaries() {
+        let _catalog = CATALOG_TESTS.lock().await;
         let user_data = tempfile::tempdir().unwrap();
         let ctx = || IpcContext {
             caller: Caller {

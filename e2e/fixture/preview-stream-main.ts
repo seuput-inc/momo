@@ -154,8 +154,7 @@ async function main() {
 	const ipc = new IpcRegistry({ handle: () => {}, on: () => {} });
 	const visuals = {
 		parse: parseVisualUrl,
-		view: () => null,
-		url: () => null,
+		show: async () => null,
 		serve: async () => new Response("", { status: 404 }),
 		list: async () => [],
 		forTab: async () => [],

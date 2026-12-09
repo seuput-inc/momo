@@ -12,6 +12,51 @@ use crate::fs::{disk, error::NodeError};
 use crate::server::{Fault, Reply};
 
 const MAX_FILE: u64 = 5 * 1024 * 1024;
+/// The most bytes of inline HTML a `gui_visualize` open takes.
+const MAX_HTML: usize = 2 * 1024 * 1024;
+
+/// The policy on every `omp-visual:` response. A visual's page loads only from its own origin (the entry and the assets
+/// `Request::resolve` allows) and from `data:`/`blob:`, so it cannot send what it reads to another site by `fetch`,
+/// `sendBeacon`, `<a ping>`, a WebSocket, an image, a stylesheet, a prefetch, a form or a frame. `default-src 'none'` is
+/// stricter than `'self'`: every allowed kind is named below. Inline script and style stay (agent-written pages are one
+/// file) and so does `unsafe-eval`, which adds nothing to what inline script can do. What CSP does not cover
+/// (navigation, popups, WebRTC) the visual session in main/preview/host.ts refuses.
+const CSP: &str = concat!(
+    "default-src 'none'; ",
+    "script-src 'self' 'unsafe-inline' 'unsafe-eval' blob:; ",
+    "style-src 'self' 'unsafe-inline'; ",
+    "img-src 'self' data: blob:; ",
+    "media-src 'self' data: blob:; ",
+    "font-src 'self' data:; ",
+    "connect-src 'self' data: blob:; ",
+    "worker-src 'self' blob:; ",
+    "frame-src 'none'; ",
+    "object-src 'none'; ",
+    "base-uri 'self'; ",
+    "form-action 'none'",
+);
+
+/// What an `omp-visual://v<N>-<id>/<path>` address names: the visual, its version (none past `u64`) and the path,
+/// percent-decoded without its leading slashes (WHATWG parsing, as main's `new URL` and `decodeURIComponent` did). None
+/// for another scheme, a host of another shape or a path that does not decode to UTF-8.
+fn named(address: &str) -> Option<(String, Option<u64>, String)> {
+    let url = url::Url::parse(address).ok()?;
+    if url.scheme() != "omp-visual" {
+        return None;
+    }
+    let (version, id) = url.host_str()?.strip_prefix('v')?.split_once('-')?;
+    if version.is_empty() || !version.bytes().all(|b| b.is_ascii_digit()) || !store::valid_id(id) {
+        return None;
+    }
+    let path = percent_encoding::percent_decode_str(url.path())
+        .decode_utf8()
+        .ok()?;
+    Some((
+        id.to_owned(),
+        version.parse().ok(),
+        path.trim_start_matches('/').to_owned(),
+    ))
+}
 
 fn mime(path: &Path, asset: bool) -> Option<&'static str> {
     let ext = path.extension()?.to_str()?;
@@ -172,16 +217,87 @@ impl Request {
     }
 }
 
-async fn file(p: Request, bytes: bool) -> Result<Reply, Fault> {
-    let Some((file, kind)) = p.resolve().await else {
-        return Reply::json(&None::<()>);
+/// The response to an `omp-visual:` request, which main passes on as it is: status, headers (`CSP` on every one) and,
+/// when `bytes`, the body as the `bin` tail. 200 with the file `resolve` allows and its type, else 404.
+async fn file(p: Option<Request>, bytes: bool) -> Result<Reply, Fault> {
+    let resolved = match p {
+        Some(p) => p.resolve().await,
+        None => None,
     };
-    let reply = Reply::json(&json!({"file": file, "type": kind}))?;
-    if !bytes {
-        return Ok(reply);
+    let body = match (&resolved, bytes) {
+        (Some((file, _)), true) => tokio::fs::read(file).await.ok(),
+        _ => None,
+    };
+    let found = resolved.filter(|_| !bytes || body.is_some());
+    let content_type = match &found {
+        Some((_, kind)) if kind.starts_with("text/") => format!("{kind}; charset=utf-8"),
+        Some((_, kind)) => (*kind).to_owned(),
+        None => "text/plain; charset=utf-8".to_owned(),
+    };
+    let reply = Reply::json(&json!({
+        "status": if found.is_some() { 200 } else { 404 },
+        "headers": {
+            "Content-Security-Policy": CSP,
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+            "Content-Type": content_type,
+        },
+        "file": found.as_ref().map(|(file, _)| file),
+        "type": found.as_ref().map(|(_, kind)| kind),
+    }))?;
+    Ok(match (bytes, body) {
+        (false, _) => reply,
+        (true, Some(body)) => reply.with_bin(body),
+        (true, None) => reply.with_bin(b"Not found".to_vec()),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn named_reads_a_visual_address_as_new_url_and_decode_uri_component_did() {
+        let id = "0123456789abcdef";
+        assert_eq!(
+            named(&format!("omp-visual://v3-{id}//site/a%20b.css?x#y")),
+            Some((id.into(), Some(3), "site/a b.css".into()))
+        );
+        assert_eq!(
+            named(&format!("omp-visual://v1-{id}/a/../b.html")),
+            Some((id.into(), Some(1), "b.html".into()))
+        );
+        assert_eq!(
+            named(&format!("omp-visual://v99999999999999999999-{id}/x")),
+            Some((id.into(), None, "x".into()))
+        );
+        for refused in [
+            format!("https://v1-{id}/x"),
+            format!("omp-visual://v-{id}/x"),
+            format!("omp-visual://v1-{}/x", &id[1..]),
+            "omp-visual://v1-0123456789ABCDEF/x".into(),
+            format!("omp-visual://v1-{id}/%FF"),
+            "not a url".into(),
+        ] {
+            assert_eq!(named(&refused), None, "{refused}");
+        }
     }
-    match tokio::fs::read(file).await {
-        Ok(bytes) => Ok(reply.with_bin(bytes)),
-        Err(_) => Reply::json(&None::<()>),
+
+    #[tokio::test]
+    async fn every_response_carries_the_policy_and_a_miss_is_a_404_body() {
+        let missing = file(None, true).await.unwrap();
+        assert_eq!(missing.bin.as_deref(), Some(&b"Not found"[..]));
+        let result: serde_json::Value = serde_json::from_str(missing.result.get()).unwrap();
+        assert_eq!(result["status"], 404);
+        assert_eq!(result["file"], serde_json::Value::Null);
+        assert_eq!(result["headers"]["Content-Security-Policy"], CSP);
+        assert_eq!(result["headers"]["Cache-Control"], "no-store");
+        assert_eq!(result["headers"]["X-Content-Type-Options"], "nosniff");
+        assert_eq!(
+            result["headers"]["Content-Type"],
+            "text/plain; charset=utf-8"
+        );
+        assert!(file(None, false).await.unwrap().bin.is_none());
+        assert!(!CSP.contains("http") && !CSP.contains('*'));
     }
 }
