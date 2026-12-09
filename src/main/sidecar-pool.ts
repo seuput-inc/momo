@@ -1864,9 +1864,9 @@ export class SidecarPool {
 	}
 
 	/**
-	 * An automatic close releases only the same idle entry and turn. A close that must refuse a busy tab goes through
-	 * the core's `tab:close` (`ipc_release_tab`); an agent's close of a paired page's tab through `tabs.agentClose`,
-	 * which keeps a tab the page names dirty.
+	 * Main's own release of a tab no window asked to close: `releaseTabWhenExited` (Autopilot's `release`, worktree
+	 * finalize) and a dormant Bots tab (`bot-chat-tab.ts`). `expectedTurn` releases only that same idle entry and turn.
+	 * A window's close goes through the core's `tab:close`, an agent's through `tabs.agentClose`.
 	 */
 	releaseTab(tabId: string, expectedTurn?: AutoCloseTurn): boolean {
 		return this.#call<boolean>("releaseTab", { tab: tabId, expectedTurn });

@@ -1,6 +1,6 @@
 //! `dialog.*` on Windows: a TaskDialog for the message box (custom buttons, verification checkbox, the icon by type)
 //! and the common item dialogs (IFileOpenDialog / IFileSaveDialog) for files and folders. Everything here runs on the
-//! thread that calls it and is modal: call it from CEF's UI thread.
+//! thread that calls it and is modal: call it from the UI thread.
 
 use std::ffi::c_void;
 use std::path::Path;
