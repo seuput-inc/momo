@@ -24,7 +24,6 @@ import { type BrowserPlaces, findChromiumBrowsers, installRelayExtension, resolv
 import * as coreProcess from "./core/process";
 import type { OmpRuntime } from "./local/types";
 import { nativeBinPath } from "./native-bin";
-import * as shellEnv from "./spawn-env";
 import { OMP_COMMAND, stockSource } from "./test-bridge-probe";
 
 const { CoreProcess } = coreProcess;
@@ -106,10 +105,17 @@ describe("ego-browser executable discovery", () => {
 		}
 	});
 
-	it("shares the pending lookup and asks for the shell PATH only on a cache miss", async () => {
+	it.skipIf(win)("shares the pending lookup and searches the core's spawn PATH only on a cache miss", async () => {
+		// The core's spawn PATH is its own (main's at its start) and a login shell's that holds only `root`.
+		const saved = { PATH: process.env.PATH, SHELL: process.env.SHELL };
+		const shell = join(root, "fake-shell");
+		writeFileSync(shell, `#!/bin/sh\nexec /usr/bin/env -i PATH=${root} /bin/sh -c "$2"\n`, { mode: 0o755 });
+		process.env.PATH = root;
+		process.env.SHELL = shell;
+		// The core starts at its first call, with the environment main has then.
 		const host = new CoreProcess({ binary: () => nativeBinPath("momo-core"), log: () => {} });
 		const client = vi.spyOn(coreProcess, "core").mockReturnValue(host);
-		const path = vi.spyOn(shellEnv, "spawnPath").mockResolvedValue(root);
+		const call = vi.spyOn(host, "call");
 		try {
 			const expected = join(root, firstName);
 			file(expected);
@@ -118,9 +124,10 @@ describe("ego-browser executable discovery", () => {
 			expect(await pending).toBe(expected);
 			rmSync(expected);
 			expect(await resolveEgoBrowser()).toBe(expected);
-			expect(path).toHaveBeenCalledTimes(1);
+			expect(call.mock.calls.filter(([method]) => method === "browsers.resolveEgo")).toHaveLength(1);
 		} finally {
-			path.mockRestore();
+			process.env.PATH = saved.PATH;
+			process.env.SHELL = saved.SHELL;
 			client.mockRestore();
 			await host.stop();
 		}

@@ -1,11 +1,16 @@
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { stopCore } from "../../core/process";
+import { nativeBinPath } from "../../native-bin";
 import { resolveBin } from "./exec";
 
 const made: string[] = [];
+// The core binary is staged (which runs bun) before a case points PATH where no bun is.
+beforeAll(() => {
+	nativeBinPath("momo-core");
+});
 const savedEnv = { PATH: process.env.PATH, SHELL: process.env.SHELL };
 afterEach(async () => {
 	delete process.env.MOMO_TEST_BREW_DIRS;

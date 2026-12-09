@@ -3,14 +3,11 @@
  * variables (`spawnEnv`): the core lays them over its spawn environment, so a git, gh, glab or precheck call asks it
  * nothing first. */
 import { existsSync } from "node:fs";
-import { delimiter, join } from "node:path";
-import { withoutTestEnv } from "../../../../resources/gui-bridge/session-child-env";
+import { join } from "node:path";
 import { withoutGitSelectors } from "../../../shared/git-env";
 import { type CoreAnswer, core } from "../../core/process";
 import { ChainBusyError, currentStepSignal, SerialChain, trackEffect } from "../../serial-chain";
 import { appleDeveloperDir } from "../../setup/apple-git";
-import { findOnPath } from "../../spawn";
-import { shellSpawnEnv, spawnPath } from "../../spawn-env";
 import { LocalCommandError } from "../types";
 
 /** Timeout for a `git`/`gh` call that names none; commands' answer budgets count in it. */
@@ -22,34 +19,23 @@ const KILL_GRACE_MS = 2_000;
 
 const binCache = new Map<string, Promise<string | null>>();
 
-// The spawn PATH is read on every lookup, never kept here: setup changes it while the app runs (the core appends
-// the managed tools dirs and drops its login-shell probe after an install), and a copy taken at the first git call
-// hid a freshly installed gh until relaunch. spawnPath asks the core, which keeps the probe.
-
-// Homebrew's prefixes are looked in too when its bin dir is not on the login-shell PATH (a shell that never
-// runs `brew shellenv`, a PATH an rc file rebuilds): a gh or git installed by brew is still the user's.
-
 /**
- * Where a brew-installed tool is looked for: Homebrew's bin dirs (Apple Silicon, Intel). `MOMO_TEST_BREW_DIRS` (a
- * PATH-style list, empty for none) replaces them so a test launch is not answered by the developer's own Homebrew.
+ * Absolute path to `git`/`gh`/`glab`, or null when not installed: the core looks along its spawn PATH, read at each
+ * lookup (setup adds the managed tools dirs while the app runs), then in Homebrew's bin dirs on macOS, where a shell
+ * that never runs `brew shellenv` leaves a brew-installed gh or git (`tools.findBin`, `MOMO_TEST_BREW_DIRS` replacing
+ * them in a test launch). A hit is kept for the launch; a miss is looked up again next call (the user may install it).
  */
-function brewBinDirs(): readonly string[] {
-	const override = process.env.MOMO_TEST_BREW_DIRS;
-	return override === undefined ? ["/opt/homebrew/bin", "/usr/local/bin"] : override.split(delimiter).filter(Boolean);
-}
-
-/** Absolute path to `git`/`gh`/`glab`, or null when not installed. */
 export function resolveBin(name: "git" | "gh" | "glab"): Promise<string | null> {
 	let pending = binCache.get(name);
 	if (!pending) {
-		const platform = process.platform;
 		// `<name>.exe`, then the bare name, on Windows.
-		const names = platform === "win32" ? [`${name}.exe`, name] : [name];
-		pending = spawnPath().then(pathEnv =>
-			findOnPath(names, pathEnv, platform, platform === "darwin" ? brewBinDirs().map(dir => join(dir, name)) : []),
-		);
+		const names = process.platform === "win32" ? [`${name}.exe`, name] : [name];
+		pending = core()
+			.call<string | null>("tools.findBin", { names, brew: true })
+			.then(({ result }) => result)
+			// A core that cannot answer (the quit) finds nothing; the miss is looked up again.
+			.catch(() => null);
 		binCache.set(name, pending);
-		// A missing binary is re-probed next call (the user may install it).
 		void pending.then(bin => {
 			if (!bin && binCache.get(name) === pending) binCache.delete(name);
 		});
@@ -87,7 +73,8 @@ async function gitBin(): Promise<string | null> {
 // its own variables; the login shell's PATH; no optional git locks (a read-only `git status` must not take
 // `.git/index.lock` to refresh the index: the agent's own git would fail on it); no host test switch. A runner gets it
 // from the core (`spawnEnv`, `run.rs` `over_spawn_env`) with what main set since the core started over it
-// (`envSinceStart`); the GitHub sign-in's terminal, which the stock helper starts, reads it here (`runnerEnv`).
+// (`envSinceStart`); the GitHub sign-in's terminal, which the stock helper starts, asks the core for the whole of it
+// (`tools.spawnEnvOver` with `ownEnv`).
 const SPAWN_OWN_ENV = { GIT_OPTIONAL_LOCKS: "0" };
 
 /**
@@ -135,18 +122,6 @@ function spawnEnvRunner(bin: string, args: string[], extra: Record<string, strin
 		maxBytes: DEFAULT_MAX_BYTES,
 		spawnEnv: true,
 	};
-}
-
-/** The spawn environment with `extra` over it, as the plain strings a request carries. */
-export async function runnerEnv(extra: Record<string, string>): Promise<Record<string, string>> {
-	const merged = {
-		...withoutGitSelectors({ ...process.env, ...(await shellSpawnEnv()) }),
-		...SPAWN_OWN_ENV,
-		...extra,
-	};
-	const env: Record<string, string> = {};
-	for (const [name, value] of Object.entries(merged)) if (value !== undefined) env[name] = value;
-	return withoutTestEnv(env);
 }
 
 async function availableGitRunner(): Promise<CoreRunner | null> {
