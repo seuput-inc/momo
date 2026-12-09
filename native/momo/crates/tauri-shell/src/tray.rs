@@ -11,11 +11,11 @@
 use crate::entry::{self, Open};
 use crate::ipc_router::Caller;
 use crate::labels::{Lang, fill, text};
+use crate::menu_model::{self, Item, Kind};
 use crate::native_sink;
 use crate::node_host::Call;
 use crate::{log, quit_chain, ui};
 use serde_json::{Value, json};
-use shell_core::menu_model::{self, Item, Kind};
 use shell_core::tray_image;
 use std::cell::RefCell;
 use std::collections::HashMap;

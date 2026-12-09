@@ -14,9 +14,9 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::Instant;
 
+use crate::notify_spec::ToastSpec;
 use base64::Engine;
 use serde_json::{Value, json};
-use shell_core::notify_spec::ToastSpec;
 use tauri::webview::NewWindowResponse;
 use tauri::{WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 

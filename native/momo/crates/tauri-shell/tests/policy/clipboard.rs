@@ -1,7 +1,7 @@
 use serde_json::Value;
 use std::collections::VecDeque;
 
-#[path = "../../../shell/src/clipboard_password.rs"]
+#[path = "../../src/clipboard_password.rs"]
 mod clipboard_password;
 use clipboard_password::PasswordCopy;
 
