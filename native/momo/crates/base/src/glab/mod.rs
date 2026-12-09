@@ -199,8 +199,9 @@ pub struct Glab {
 }
 
 impl Glab {
-    pub fn new(runner: Runner, scope: Scope, cwd: String) -> Glab {
-        let exec = Exec::new(runner, scope, "glab");
+    /// A `spawnEnv` runner's whole environment is read first: its tokens are kept out of what glab prints.
+    pub async fn new(runner: Runner, scope: Scope, cwd: String) -> Glab {
+        let exec = Exec::new(runner.resolved().await, scope, "glab");
         let secrets: Vec<String> = TOKEN_VARIABLES
             .iter()
             .filter_map(|name| exec.env_any_case(name))
@@ -627,7 +628,7 @@ pub fn register(registry: &mut Registry) {
     handle!(registry, "glab.request", |call| async move {
         let Params { glab, cwd, request } = call.params()?;
         let runner = glab.ok_or_else(|| Fault::new("glab_missing", MISSING))?;
-        let glab = Glab::new(runner, call.scope, cwd);
+        let glab = Glab::new(runner, call.scope, cwd).await;
         command(&glab, &request).await.map_err(|fault| Fault {
             message: glab.scrub(fault.message),
             code: fault.code,

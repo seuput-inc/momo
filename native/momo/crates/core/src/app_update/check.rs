@@ -79,7 +79,8 @@ impl App {
             return Ok((Some(token), Some("env")));
         }
         let runner = self.out.ask_later("ghRunner", &Value::Null).await?;
-        if let Ok(mut runner) = serde_json::from_value::<Runner>(runner) {
+        if let Ok(runner) = serde_json::from_value::<Runner>(runner) {
+            let mut runner = runner.resolved().await;
             if let Some(token) = ["GH_TOKEN", "GITHUB_TOKEN"]
                 .into_iter()
                 .find_map(|key| runner.env.get(key).and_then(|s| usable(s)))
@@ -88,7 +89,7 @@ impl App {
             }
             runner.max_bytes = 1024 * 1024;
             runner.timeout_ms = 5000;
-            let gh = Gh::new(Some(runner), Scope::detached());
+            let gh = Gh::new(Some(runner), Scope::detached()).await;
             let cwd = std::env::current_dir().unwrap_or_default();
             if let Ok(output) = gh
                 .call(

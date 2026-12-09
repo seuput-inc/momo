@@ -450,10 +450,10 @@ struct Runs {
 }
 
 impl Runs {
-    fn new(tools: Tools, scope: crate::server::Scope) -> Runs {
+    async fn new(tools: Tools, scope: crate::server::Scope) -> Runs {
         Runs {
-            gh: Gh::new(tools.gh, scope.clone()),
-            git: Gh::new(tools.git, scope),
+            gh: Gh::new(tools.gh, scope.clone()).await,
+            git: Gh::new(tools.git, scope).await,
             cwd: tools.cwd,
         }
     }
@@ -478,19 +478,19 @@ impl Runs {
 
 pub fn register(registry: &mut Registry) {
     handle!(registry, "gh.authCheck", |call| async move {
-        let runs = Runs::new(call.params()?, call.scope);
+        let runs = Runs::new(call.params()?, call.scope).await;
         let outcome = check(runs.tool(&runs.gh).as_ref(), runs.tool(&runs.git).as_ref()).await;
         runs.answer(outcome)
     });
     handle!(registry, "gh.authIdentity", |call| async move {
-        let runs = Runs::new(call.params()?, call.scope);
+        let runs = Runs::new(call.params()?, call.scope).await;
         let outcome =
             fill_identity(runs.tool(&runs.gh).as_ref(), runs.tool(&runs.git).as_ref()).await;
         runs.answer(outcome)
     });
     handle!(registry, "gh.authLogout", |call| async move {
         let LoginParams { tools, login } = call.params()?;
-        let runs = Runs::new(tools, call.scope);
+        let runs = Runs::new(tools, call.scope).await;
         let outcome = match runs.gh() {
             Ok(gh) => logout(&gh, login.as_deref()).await,
             Err(fault) => Err(fault),
@@ -499,7 +499,7 @@ pub fn register(registry: &mut Registry) {
     });
     handle!(registry, "gh.authSwitch", |call| async move {
         let LoginParams { tools, login } = call.params()?;
-        let runs = Runs::new(tools, call.scope);
+        let runs = Runs::new(tools, call.scope).await;
         let outcome = match runs.gh() {
             Ok(gh) => switch(&gh, login.as_deref().unwrap_or_default()).await,
             Err(fault) => Err(fault),
@@ -512,7 +512,7 @@ pub fn register(registry: &mut Registry) {
             repo,
             star: set,
         } = call.params()?;
-        let runs = Runs::new(tools, call.scope);
+        let runs = Runs::new(tools, call.scope).await;
         let outcome = match runs.gh() {
             Ok(gh) => star(&gh, &repo, set).await,
             Err(fault) => Err(fault),
@@ -791,8 +791,8 @@ mod tests {
 
     /// gh's failure text can quote a token from its environment, on stderr or stdout; the answered fault never does,
     /// whichever runner's environment held it.
-    #[test]
-    fn a_fault_carries_no_token_of_either_environment() {
+    #[tokio::test]
+    async fn a_fault_carries_no_token_of_either_environment() {
         const TOKEN: &str = "ghp_Z9y8Z9y8Z9y8Z9y8Z9y8Z9y8Z9y8Z9y8Z9y8";
         let runner = |name: &str| Runner {
             bin: "gh".into(),
@@ -800,7 +800,7 @@ mod tests {
             env: BTreeMap::from([(name.to_owned(), TOKEN.to_owned())]),
             timeout_ms: 1_000,
             max_bytes: 1_024,
-            spawn_env: false,
+            ..Default::default()
         };
         for (gh, git) in [
             (Some(runner("GH_TOKEN")), None),
@@ -813,7 +813,8 @@ mod tests {
                     cwd: "/".into(),
                 },
                 Scope::detached(),
-            );
+            )
+            .await;
             let stdout = TextOutput {
                 code: 1,
                 stdout: format!("token {TOKEN}"),

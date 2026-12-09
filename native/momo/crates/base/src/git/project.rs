@@ -268,7 +268,7 @@ pub async fn default_git_runner() -> Option<Runner> {
         env,
         timeout_ms: 60_000,
         max_bytes: 8 * 1024 * 1024,
-        spawn_env: false,
+        ..Default::default()
     })
 }
 

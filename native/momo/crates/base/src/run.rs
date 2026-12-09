@@ -1,9 +1,10 @@
 //! Running one child process: a git (`git`) or a gh (`gh`). Main decides how every one runs (`gitRunner` and
 //! `ghRunner` in `src/main/local/git/exec.ts`): the binary, the arguments before the command's own, the whole
 //! environment (the ambient repository selectors already dropped, `PATH` the login shell's, `GIT_OPTIONAL_LOCKS=0`), the
-//! timeout and the output cap. A git runner (`spawnEnv`) hands over only its own variables: the core lays them over its
-//! spawn environment ([`set_spawn_env`], the `tools` hub's: managed tools, the login shell's exports and PATH) once per
-//! request, as main's `spawnEnv` did. A command names only what `execBin`'s callers named: a longer timeout, another cap,
+//! timeout and the output cap. A `spawnEnv` runner (git, gh, glab, a schedule's precheck shell) hands over only its own
+//! variables: the core lays them over its spawn environment ([`set_spawn_env`], the `tools` hub's: managed tools, the
+//! login shell's exports and PATH) once per request, as main's `runnerEnv` did, with the tool's defaults
+//! (`envDefaults`) and dropped variables (`envUnset`). A command names only what `execBin`'s callers named: a longer timeout, another cap,
 //! variables over the environment, bytes on stdin (`Opts`). This side spawns and supervises as `execBin` did: no shell,
 //! stdin closed unless the command gives input (`patch-id`), stdout kept up to the cap (the process is then asked to
 //! end), stderr up to 64 KiB, and a process past its timeout asked to end and killed 2 s later. A cancelled request
@@ -33,7 +34,7 @@ pub const KILL_GRACE: Duration = Duration::from_secs(2);
 const STDERR_KEPT: usize = 64 * 1024;
 
 /// How a process runs, as main hands it over with every request.
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Runner {
     pub bin: String,
@@ -42,9 +43,15 @@ pub struct Runner {
     pub timeout_ms: u64,
     pub max_bytes: usize,
     /// `env` is the runner's own variables only: the process runs over the core's spawn environment
-    /// ([`over_spawn_env`]), so main never asks for it per call (`gitRunner`).
+    /// ([`over_spawn_env`]), so main never asks for it per call (`gitRunner`, `ghRunner`, `glabRunner`, `shellRunner`).
     #[serde(default)]
     pub spawn_env: bool,
+    /// A `spawnEnv` runner's variables the spawn environment keeps when it has them (gh's `GH_TELEMETRY`).
+    #[serde(default)]
+    pub env_defaults: BTreeMap<String, String>,
+    /// Variables a `spawnEnv` runner's process never gets (glab's `LC_ALL`).
+    #[serde(default)]
+    pub env_unset: Vec<String>,
 }
 
 /// Where a `spawnEnv` runner's environment comes from: `momo-core` installs its `tools` hub's spawn environment at
@@ -159,7 +166,7 @@ impl Exec {
             return &self.runner.env;
         }
         self.resolved
-            .get_or_init(|| over_spawn_env(&self.runner.env))
+            .get_or_init(|| self.runner.spawn_environment())
             .await
     }
 
@@ -354,10 +361,21 @@ impl Runner {
     /// The runner with its whole environment: a `spawnEnv` runner's own variables over the spawn environment.
     pub async fn resolved(mut self) -> Runner {
         if self.spawn_env {
-            self.env = over_spawn_env(&self.env).await;
+            self.env = self.spawn_environment().await;
             self.spawn_env = false;
         }
         self
+    }
+
+    /// `env` over the spawn environment ([`over_spawn_env`]), then `envDefaults` where it has none and `envUnset`
+    /// dropped.
+    async fn spawn_environment(&self) -> BTreeMap<String, String> {
+        let mut env = over_spawn_env(&self.env).await;
+        for (key, value) in &self.env_defaults {
+            env.entry(key.clone()).or_insert_with(|| value.clone());
+        }
+        env.retain(|key, _| !self.env_unset.contains(key));
+        env
     }
 
     pub fn apply_environment(env: &BTreeMap<String, String>, command: &mut Command) {
@@ -508,7 +526,7 @@ pub mod test_support {
             env: BTreeMap::new(),
             timeout_ms,
             max_bytes,
-            spawn_env: false,
+            ..Default::default()
         }
     }
 }
@@ -560,7 +578,7 @@ pub mod tests {
             env: BTreeMap::new(),
             timeout_ms: 1_000,
             max_bytes: 1024,
-            spawn_env: false,
+            ..Default::default()
         };
         let fault = exec(runner, Scope::detached())
             .run(&cwd, &["--version"], Opts::default())
@@ -644,7 +662,7 @@ pub mod tests {
             env: BTreeMap::new(),
             timeout_ms: 100,
             max_bytes: 1024,
-            spawn_env: false,
+            ..Default::default()
         };
         let fault = Exec::new(runner, Scope::detached(), "gh")
             .run("/", &["30"], Opts::default())
@@ -743,6 +761,34 @@ pub mod tests {
         assert!(!resolved.env.contains_key("MOMO_TEST_SWITCH"));
     }
 
+    /// gh's and glab's rules over the spawn environment: a default only where no source set the variable (gh's
+    /// `GH_TELEMETRY ??= "false"`), an unset variable gone whichever source set it (glab's `LC_ALL`).
+    #[tokio::test]
+    async fn a_spawn_env_runner_s_defaults_and_unset_variables_apply_over_every_source() {
+        let mut runner = Runner {
+            spawn_env: true,
+            ..Runner::default()
+        };
+        runner.env.insert("LC_ALL".into(), "C".into());
+        runner.env.insert("OWN".into(), "runner".into());
+        runner.env_defaults.insert("OWN".into(), "default".into());
+        runner
+            .env_defaults
+            .insert("CARGO_PKG_NAME".into(), "default".into());
+        runner
+            .env_defaults
+            .insert("UNSET_ELSEWHERE".into(), "false".into());
+        runner.env_unset.push("LC_ALL".into());
+        runner.env_unset.push("CARGO_PKG_VERSION".into());
+        let resolved = runner.resolved().await;
+        let get = |name: &str| resolved.env.get(name).map(String::as_str);
+        assert_eq!(get("OWN"), Some("runner"));
+        assert_eq!(get("CARGO_PKG_NAME"), Some("momo-base"));
+        assert_eq!(get("UNSET_ELSEWHERE"), Some("false"));
+        assert_eq!(get("LC_ALL"), None);
+        assert_eq!(get("CARGO_PKG_VERSION"), None);
+    }
+
     // Unix only: Rust's own program lookup on Windows refuses a missing program with no OS code (`UNKNOWN`).
     #[cfg(unix)]
     #[tokio::test]
@@ -753,7 +799,7 @@ pub mod tests {
             env: std::env::vars().collect(),
             timeout_ms: 60_000,
             max_bytes: 1024,
-            spawn_env: false,
+            ..Default::default()
         };
         let cwd = std::env::temp_dir().to_string_lossy().into_owned();
         let fault = exec(runner, Scope::detached())
