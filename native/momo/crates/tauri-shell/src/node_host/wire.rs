@@ -5,8 +5,8 @@
 
 use crate::{
     LAUNCH, app_menu, app_window, diagnostic_bundle_name, entry, gpu, host, ipc_context,
-    ipc_router, labels, launch_protection, log, native_services, network, notification_popup,
-    page_push, quit_chain, runtime, sessions, tray, ui, update_commands, wall_clock_ms,
+    ipc_router, labels, launch_protection, log, native_services, notification_popup, page_push,
+    quit_chain, runtime, sessions, tray, ui, update_commands, wall_clock_ms,
 };
 use serde_json::{Value, json};
 use std::sync::Mutex;
@@ -172,7 +172,6 @@ pub(super) fn event(name: &str, data: Value, bin: Option<Vec<u8>>) {
         return;
     }
     match name {
-        "net.cancel" => network::cancel(data),
         "app.relaunch" => {
             let args = if data["args"].is_null() {
                 std::env::args().skip(1).collect()

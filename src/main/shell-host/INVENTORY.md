@@ -20,12 +20,12 @@ frames; `electron/*.ts` has the shim. `electron-log` is a dependency nothing imp
 | `clipboard`, `shell` | `writeText`; `openExternal`, `openPath`, `showItemInFolder`, `trashItem` |
 | `Notification` | `new`, `show`, `close`, `on("click"/"close")` |
 | `screen`, `nativeTheme`, `powerMonitor`, `powerSaveBlocker` | `getPrimaryDisplay`, `getAllDisplays`; `themeSource`; `on("suspend"/"resume"/"unlock-screen"/"on-ac"/"on-battery")`, `isOnBatteryPower`; `start`, `stop` |
-| `net` | `fetch`, `request` (`redirect: "manual"`, `setHeader`, `on("redirect"/"response"/"error")`, `abort`), `isOnline`, `resolveHost` |
+| `net` | `isOnline`, `resolveHost` (`fetch` and `request` left the shim with the shell's HTTP transport, H final's twenty-second unit) |
 | `nativeImage` | `createFromPath`, `createFromDataURL`; `addRepresentation`, `setTemplateImage` |
 | `safeStorage` | `isEncryptionAvailable`, `encryptString`, `decryptString` |
 | `autoUpdater` (native) | `on`, `emit` only; nothing in main listens since electron-updater left the app (U1, 25 Nov 2026) |
 | `electron-store` | `app.getPath("userData")`, `app.getVersion()`, `ipcMain.on("electron-store-get-data")`, `shell.openPath` |
-| `electron-updater` | none since U1 (25 Nov 2026): the core reads the release and downloads the installer (`updateFeed.fetch`, `updateFeed.download`); the shell starts the Windows setup (U2). `net.request` (and its `login`) has no caller left in main |
+| `electron-updater` | none since U1 (25 Nov 2026): the core reads the release and downloads the installer (`updateFeed.fetch`, `updateFeed.download`); the shell starts the Windows setup (U2). `net.request` (and its `login`) had no caller left in main and is deleted, with `net.fetch` (H final's twenty-second unit) |
 | `process` | `resourcesPath` (defined by the shim from the facts), `versions.chrome` (CEF's), `versions.shell`, `versions.cef` |
 
 ## Made different, and what each call site does now

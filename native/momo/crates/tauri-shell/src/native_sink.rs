@@ -1,5 +1,5 @@
-//! The shell's outbound bus (H final, docs/rust-node-removal.md §3): every event a native service sends (`emit`,
-//! `emit_bin`: `wc.event`, `win.state`, `ipc.send`, `net.chunk`, …) and every request it makes (`request`,
+//! The shell's outbound bus (H final, docs/rust-node-removal.md §3): every event a native service sends (`emit`:
+//! `wc.event`, `win.state`, `ipc.send`, …) and every request it makes (`request`,
 //! `request_blocking`, `cancel_request`: `app.quitHook`, `ipc.invoke`, …) leaves through this module,
 //! never through `node_host` or `crate::host`. They write to the installed `EventSink`/`RequestSink` (plain function
 //! pointers in a once-only `OnceLock`, so a call costs what the direct `host::*` call did and keeps its wire, ids and
@@ -34,8 +34,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
 
-/// Where `emit`/`emit_bin` write. Plain function pointers, so an event keeps its order (one thread's events reach the
-/// sink in the order they were emitted; the sink keeps that order on the wire).
+/// Where `emit` writes (`event_bin` is the binary form a sink keeps for its fallback; no native service sends one since
+/// `net.chunk` left, H final's twenty-second unit). Plain function pointers, so an event keeps its order (one thread's
+/// events reach the sink in the order they were emitted; the sink keeps that order on the wire).
 #[derive(Clone, Copy)]
 pub(crate) struct EventSink {
     /// What the sink is, for the log line and tests (`host` for Node's, `native` for the router).
@@ -46,7 +47,7 @@ pub(crate) struct EventSink {
 
 static EVENT_SINK: OnceLock<EventSink> = OnceLock::new();
 
-/// Installs the sink every later `emit`/`emit_bin` writes to. Once only, and only before the first event (which fixes
+/// Installs the sink every later `emit` writes to. Once only, and only before the first event (which fixes
 /// `EventSink::HOST`): otherwise it is handed back unchanged.
 fn set_event_sink(sink: EventSink) -> Result<(), EventSink> {
     EVENT_SINK.set(sink)?;
@@ -67,11 +68,6 @@ fn sink_in(cell: &OnceLock<EventSink>) -> &EventSink {
 /// it before Node connected.
 pub(crate) fn emit(name: &str, data: Value) {
     (event_sink().event)(name, data);
-}
-
-/// `emit` with a binary payload after the JSON (e.g. `net.chunk`).
-pub(crate) fn emit_bin(name: &str, data: Value, bin: &[u8]) {
-    (event_sink().event_bin)(name, data, bin);
 }
 
 /// A request's answer handler: runs once with the answer (or `gone`), the binary payload after it when there is one.
@@ -2080,12 +2076,6 @@ mod node_owned {
             "ipc-main.ts: main's ipcMain sendSync listeners",
         ),
         (
-            "net.login",
-            Request,
-            All,
-            "net.ts: the ClientRequest by reqId and its login listeners",
-        ),
-        (
             "protocol.request",
             Request,
             All,
@@ -2120,18 +2110,6 @@ mod node_owned {
             Event,
             All,
             "ipc-main.ts: main's ipcMain.on listeners",
-        ),
-        (
-            "net.chunk",
-            Event,
-            All,
-            "net.ts: the ClientRequest's response stream by reqId",
-        ),
-        (
-            "net.end",
-            Event,
-            All,
-            "net.ts: the ClientRequest's response stream by reqId",
         ),
         (
             "protocol.ack",
@@ -2210,7 +2188,6 @@ mod node_owned {
     /// The calls that send a name, and what they send.
     const SENDERS: &[(&str, Kind)] = &[
         ("native_sink::emit(", Event),
-        ("native_sink::emit_bin(", Event),
         ("native_sink::request(", Request),
         ("native_sink::request_blocking(", Request),
         // entry.rs's one wrapper of `request_blocking` (its method is the wrapper's argument).
@@ -2315,8 +2292,8 @@ mod node_owned {
                 }
             }
         }
-        assert_eq!(kinds.values().filter(|k| **k == Request).count(), 9);
-        assert_eq!(kinds.values().filter(|k| **k == Event).count(), 13);
+        assert_eq!(kinds.values().filter(|k| **k == Request).count(), 8);
+        assert_eq!(kinds.values().filter(|k| **k == Event).count(), 11);
         assert_eq!(partial, 0);
         for (name, kind) in NATIVE {
             let routed = match kind {

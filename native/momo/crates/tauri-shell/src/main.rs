@@ -2183,7 +2183,7 @@ fn run() -> Result<i32, Box<dyn std::error::Error>> {
             system::init();
             shortcut::register();
             sessions::init(runtime().user_data.clone()).map_err(std::io::Error::other)?;
-            // `net.*` reads the same canonical partitions: their cookies (on a worker, never this UI thread) and policy.
+            // The partitions' cookies (cleared on a worker, never this UI thread) and `net.resolveHost`'s policy.
             network::session::install_cookie_authority(std::sync::Arc::new(
                 sessions::cookies::Authority::new(std::thread::current().id()),
             ))
@@ -2598,3 +2598,10 @@ mod geometry_sync_tests {
         );
     }
 }
+
+// `core/src/owner.rs` (linked by `cores.rs`) takes its poison-tolerant locks from `momo_base::relock`; the shell links
+// that one file the same way rather than build all of `momo-base`.
+extern crate self as momo_base;
+#[allow(dead_code)]
+#[path = "../../base/src/relock.rs"]
+mod relock;

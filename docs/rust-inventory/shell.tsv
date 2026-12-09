@@ -16,7 +16,7 @@ src/main/shell-host/electron/ipc-main.ts	port	serveIpc routes native window even
 src/main/shell-host/electron/lifetime-force.test.ts	exception	Window and web contents lifecycle parity scenarios.
 src/main/shell-host/electron/menu.ts	mixed	Node builds the text-field context menu's popup and keeps its click handlers; Rust shows it (menu.popup). The app menu and the tray are tauri-shell/src/app_menu.rs and tray.rs (W3). Move the popup with the context menu's owner.
 src/main/shell-host/electron/native-image.ts	mixed	Rust captures or encodes live frames; Node still reads image files, sniffs formats, and holds icon representations. The two screenshot tests decode outside the app.
-src/main/shell-host/electron/net.ts	native-client	Adapts request, response streams and cancellation for Node consumers. Retire with these consumers rather than translating the same streams twice.
+src/main/shell-host/electron/net.ts	native-client	Mirrors `net.isOnline()` and forwards `net.resolveHost` for main; its request streams left with the shell's HTTP transport (H final twenty-second unit). Retire with these consumers.
 src/main/shell-host/electron/safe-storage.test.ts	exception	Protects compatibility with saved ciphertext; keep synthetic fixtures when moving the consumer.
 src/main/shell-host/electron/safe-storage.ts	port	Move storage with the callers that read it synchronously. Preserve existing credentials and avoid platform prompts during compatibility tests.
 src/main/shell-host/electron/session.ts	mixed	Protocol, partition, download and permission callbacks are Node-owned; Tauri owns the WebView. Move callback registrations with the corresponding handlers.
