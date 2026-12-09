@@ -42,6 +42,11 @@ pub struct ClaudeStreamParser {
     /// The `TurnFinished` of a `result` that came while background tasks ran: sent with the next `result`'s place, or
     /// by the reader when the stream ends without one ([`Self::take_held_finish`]).
     held_finish: Option<AgentEvent>,
+    /// A background task's notice came while no turn ran. On a `--resume` after the process that ran the task ended
+    /// (Momo restarted), Claude Code answers that notice first with a `result` of no model turn (`num_turns: 0`), then
+    /// takes the prompt in the same process and ends it with its own `result`
+    /// (Claude Code 2.1.340, `agent/backends/fixtures/claude/resume_after_stopped_task.ndjson`).
+    notified: bool,
     /// Reset timestamp (Unix ms) observed on a `rate_limit_event` in the current turn, carried
     /// onto subsequent `rate_limit_error` / `result` errors so rotation records the exact cooldown.
     last_rate_limit_resets_at_ms: Option<u64>,
@@ -165,6 +170,7 @@ impl ClaudeStreamParser {
             return;
         }
         self.turn_open = true;
+        self.notified = false;
         self.current_turn_id = turn_id.clone();
         events.push(AgentEvent::TurnStarted {
             turn_id,
@@ -233,6 +239,7 @@ impl ClaudeStreamParser {
                 if let Some(id) = non_empty_str(obj, "task_id") {
                     self.background_tasks.remove(id);
                 }
+                self.notified |= !self.turn_open;
             }
             _ => {}
         }
@@ -652,6 +659,14 @@ impl ClaudeStreamParser {
             }
         };
 
+        // The `result` of a background task's notice that ran no model turn is not the prompt's: the prompt's reply and
+        // its own `result` follow in the same process. Ended here, the turn would close before the reply, whose run the
+        // lane then refuses, and the turn's end would tell the previous turn's answer as this prompt's.
+        let notice_only = std::mem::take(&mut self.notified)
+            && !is_error
+            && !self.turn_open
+            && obj.get("num_turns").and_then(Value::as_u64) == Some(0);
+
         let turn_id = self.current_turn_id.take();
         let resume_handle = self.resume_handle().map(Box::new);
         let finished = AgentEvent::TurnFinished {
@@ -659,6 +674,12 @@ impl ClaudeStreamParser {
             reason,
             resume_handle,
         };
+        if notice_only {
+            // Still ended by the reader if the stream closes before the prompt's `result` ([`Self::take_held_finish`]).
+            self.held_finish.get_or_insert(finished);
+            self.reset_turn();
+            return;
+        }
         // Claude Code replies again once its background tasks end: the turn goes on until that reply's `result`.
         self.held_finish = None;
         if self.background_tasks.is_empty() {
@@ -912,6 +933,65 @@ mod tests {
         );
         assert!(!parser.holds_finish());
         assert!(!parser.has_background_tasks());
+    }
+
+    /// Claude Code 2.1.340, captured: a `--resume` of a conversation whose background shell the previous process left
+    /// running (Momo restarted). Claude Code tells the stopped task's notice, ends it with a `result` of no model turn,
+    /// then takes the new prompt in the same process. The turn ends once, at the prompt's own `result`: ended at the
+    /// first, the reply was refused by the lane and the turn's end told the previous turn's answer as the new one's.
+    #[test]
+    fn a_resumed_conversation_s_stopped_task_notice_does_not_end_the_prompt_s_turn() {
+        let capture = include_str!("../backends/fixtures/claude/resume_after_stopped_task.ndjson");
+        let mut parser = ClaudeStreamParser::new();
+        let mut seen = Vec::new();
+        let lines: Vec<&str> = capture.lines().collect();
+        for (index, line) in lines.iter().enumerate() {
+            for event in parser.parse_line(line).unwrap() {
+                match event {
+                    AgentEvent::TurnFinished { reason, .. } => {
+                        seen.push((index, format!("{reason:?}")))
+                    }
+                    AgentEvent::TextDelta { text, .. } => seen.push((index, text)),
+                    _ => {}
+                }
+            }
+        }
+        assert_eq!(
+            seen,
+            vec![
+                (lines.len() - 2, "second-answer".to_owned()),
+                (
+                    lines.len() - 1,
+                    format!("{:?}", TurnFinishReason::Completed)
+                ),
+            ]
+        );
+        assert!(!parser.holds_finish());
+
+        // A stream that closes after the notice's `result` still ends the turn, once.
+        let mut parser = ClaudeStreamParser::new();
+        for line in &lines[..3] {
+            assert!(
+                !parser
+                    .parse_line(line)
+                    .unwrap()
+                    .iter()
+                    .any(|e| matches!(e, AgentEvent::TurnFinished { .. }))
+            );
+        }
+        assert!(parser.take_held_finish().is_some());
+        assert!(parser.take_held_finish().is_none());
+
+        // A prompt that runs no model turn without a notice before it (a local command) still ends at its `result`.
+        let mut parser = ClaudeStreamParser::new();
+        let events = parser
+            .parse_line(r#"{"type":"result","subtype":"success","is_error":false,"num_turns":0,"result":""}"#)
+            .unwrap();
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, AgentEvent::TurnFinished { .. }))
+        );
     }
 
     /// A stream that ends while a background task still runs hands its held finish to the reader, once.

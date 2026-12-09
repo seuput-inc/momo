@@ -1062,6 +1062,9 @@ pub struct TranscriptEnding {
     pub reported_done: bool,
     /// A prompt the person typed (neither an agent's wrapped message nor stock's synthetic one).
     pub person_prompted: bool,
+    /// Whether an assistant message (a word or a call) came after the last message it was handed, an agent's included.
+    /// A turn that ended without one never took that message: `last` is an earlier message's answer.
+    pub replied: bool,
 }
 
 /// `momo_report {kind: "done"}` to the opener: as the tool itself (including MCP-prefixed names used by
@@ -1102,17 +1105,20 @@ pub fn transcript_ending(messages: &[AgentMessage]) -> TranscriptEnding {
     let mut turn_start = 0;
     let mut command_done = false;
     let mut refused: HashSet<&str> = HashSet::new();
+    let mut replied = true;
     for (index, message) in messages.iter().enumerate() {
         match message.role.as_str() {
             "user" => {
-                if message.synthetic == Some(true)
-                    || message.attribution.as_deref() == Some("agent")
-                {
+                if message.synthetic == Some(true) {
                     continue;
                 }
                 let text = content_text(message.content.as_ref());
                 let text = trim(&text);
                 if text.is_empty() {
+                    continue;
+                }
+                replied = false;
+                if message.attribution.as_deref() == Some("agent") {
                     continue;
                 }
                 // New work: a done report before it no longer speaks for what the session does now.
@@ -1124,6 +1130,7 @@ pub fn transcript_ending(messages: &[AgentMessage]) -> TranscriptEnding {
                 }
             }
             "assistant" => {
+                replied = true;
                 let text = content_text(message.content.as_ref());
                 let text = trim(&text);
                 last = (!text.is_empty()).then(|| text.to_owned());
@@ -1170,6 +1177,7 @@ pub fn transcript_ending(messages: &[AgentMessage]) -> TranscriptEnding {
         stop_reason: stop_reason.filter(|reason| !reason.is_empty()),
         reported_done: command_done || reports.iter().any(|id| !refused.contains(*id)),
         person_prompted,
+        replied,
     }
 }
 
