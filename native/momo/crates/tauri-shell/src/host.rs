@@ -8,9 +8,9 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
+use crate::conn::{Conn, Listener};
+use crate::wire::{self, Incoming, WireError};
 use serde_json::{Value, json};
-use shell_core::conn::{Conn, Listener};
-use shell_core::wire::{self, Incoming, WireError};
 
 use crate::log::log;
 

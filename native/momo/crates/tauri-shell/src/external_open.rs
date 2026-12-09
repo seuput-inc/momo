@@ -3,8 +3,8 @@
 //! test build can record them instead of opening anything (`automation::record_external`); `system:open-external` is
 //! the page's way in ([`page_link`]).
 
+use crate::shell_args::page_external_url;
 use serde_json::{Value, json};
-use shell_core::shell_args::page_external_url;
 
 /// Opens `url` with the system's handler. UI thread.
 pub(crate) fn open(url: &str) -> Result<(), String> {

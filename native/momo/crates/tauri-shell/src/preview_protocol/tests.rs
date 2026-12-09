@@ -192,7 +192,7 @@ async fn real_node_gateway_loopback_and_credit() {
     let consumer = sessions::protocol::install_gateway_consumer().unwrap();
     gateway.activate(consumer).await.unwrap();
 
-    let listener = shell_core::conn::Listener::bind(&socket).unwrap();
+    let listener = crate::conn::Listener::bind(&socket).unwrap();
     #[cfg(unix)]
     {
         scratch_guard.socket = Some(PathBuf::from(&socket));

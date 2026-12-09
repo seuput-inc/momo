@@ -1,10 +1,8 @@
-//! `menu.*` (PROTOCOL.md §7): native popup menus and the application menu's accelerators. The platform code is
+//! `menu.popup` (PROTOCOL.md §7): native popup menus (the application menu is `app_menu.rs`'). The platform code is
 //! `crate::sys::menu` (Win32) or `crate::sys_mac::menu` (AppKit); the template walking is
 //! `crate::menu_model`. Everything here runs on the UI thread.
 
-use std::cell::Cell;
-
-use crate::menu_model::{self, Hit, Item};
+use crate::menu_model::{self, Item};
 use serde_json::{Value, json};
 
 use crate::host::{self, Call};
@@ -15,15 +13,9 @@ use crate::sys::menu as platform;
 #[cfg(target_os = "macos")]
 use crate::sys_mac::menu as platform;
 
-thread_local! {
-    /// The `menuId` the application menu was installed with (Node's `Menu.setApplicationMenu`).
-    static APPLICATION_MENU: Cell<u64> = const { Cell::new(0) };
-}
-
 pub fn handle(call: Call) {
     match call.method.as_str() {
         "menu.popup" => popup_request(call),
-        "menu.setApplication" => set_application_request(call),
         _ => call.unsupported(),
     }
 }
@@ -93,36 +85,4 @@ pub fn run_popup(
         || event("will-close"),
     )?;
     Ok(chosen.and_then(|cmd| popup.id_of(cmd)).map(String::from))
-}
-
-fn set_application_request(call: Call) {
-    let Some(menu_id) = menu_id(&call) else {
-        return call.err("invalid", "menu.setApplication needs a menuId");
-    };
-    let template = call.params.get("template").unwrap_or(&Value::Null);
-    let items = if template.is_null() {
-        None
-    } else {
-        match menu_model::parse_template(template) {
-            Ok(items) => Some(items),
-            Err(message) => return call.err("invalid", format!("menu.setApplication: {message}")),
-        }
-    };
-    ui::post(move || {
-        APPLICATION_MENU.with(|m| m.set(if items.is_some() { menu_id } else { 0 }));
-        match platform::set_application(items.as_deref(), application_hit) {
-            Ok(()) => call.ok(json!({})),
-            Err(message) => call.err("failed", format!("menu.setApplication: {message}")),
-        }
-    });
-}
-
-/// An accelerator (Windows) or a menu click (macOS) of the application menu. UI thread.
-fn application_hit(hit: Hit) {
-    let menu_id = APPLICATION_MENU.with(Cell::get);
-    let mut data = json!({ "menuId": menu_id, "itemId": hit.id });
-    if let Some(checked) = hit.checked {
-        data["checked"] = json!(checked);
-    }
-    host::event("menu.click", data);
 }

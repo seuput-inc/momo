@@ -42,9 +42,6 @@ pbkdf2 = { version = "0.13", default-features = false, features = ["hmac"] }
 sha1 = "0.11"
 aes = "0.9"
 cbc = { version = "0.2", features = ["alloc"] }
-# wc.frame: the latest painted frame of an offscreen page as JPEG or PNG.
-jpeg-encoder = "0.7"
-png = "0.18"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [

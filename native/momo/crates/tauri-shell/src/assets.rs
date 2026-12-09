@@ -1,4 +1,4 @@
-use shell_core::range::{ParsedRange, parse_range};
+use crate::range::{ParsedRange, parse_range};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Component, Path, PathBuf};

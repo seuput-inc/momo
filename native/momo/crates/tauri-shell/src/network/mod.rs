@@ -5,8 +5,8 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use crate::netmap;
 use serde_json::Value;
-use shell_core::netmap;
 
 use crate::node_host::{self, Call};
 

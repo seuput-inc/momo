@@ -3,7 +3,7 @@
 //! Both sides send requests (`{id, method, params}`, ids per direction), answers (`{id, ok: true, result}` or
 //! `{id, ok: false, error: {code, message}}`) and events (`{event, data}`).
 
-use std::io::{self, BufRead, Write};
+use std::io::{self, BufRead};
 
 use serde_json::{Map, Value, json};
 
@@ -192,11 +192,6 @@ pub fn cancel(id: u64) -> Vec<u8> {
 /// `bin` (Node's `protocol.chunk`).
 pub fn event(name: &str, data: Value) -> Vec<u8> {
     encode(json!({ "event": name, "data": data }), None)
-}
-
-pub fn write_all<W: Write>(writer: &mut W, frame: &[u8]) -> io::Result<()> {
-    writer.write_all(frame)?;
-    writer.flush()
 }
 
 #[cfg(test)]

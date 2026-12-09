@@ -19,7 +19,7 @@ pub fn handle(call: Call) {
             if call.method == "shell.openPageExternal"
                 && !call.params["url"]
                     .as_str()
-                    .is_some_and(shell_core::shell_args::page_external_url)
+                    .is_some_and(crate::shell_args::page_external_url)
             {
                 call.ok(json!({}));
                 return;

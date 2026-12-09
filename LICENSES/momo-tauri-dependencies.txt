@@ -1,6 +1,6 @@
 Momo's Tauri shell: statically linked Rust crates
 
-Cargo.lock SHA-256: 062bab93cbee169d87d2fa806e67ddbd99a4ead4aab5a87b06a819bedd424c08
+Cargo.lock SHA-256: 0547900f7d9287c0ba8b7472aa7c68f072cb60cd4565de50be81730ba6897d7f
 
 The Tauri 2 shell and rollback launcher Momo builds from native/momo/crates/tauri-shell link the
 crates below. The OS supplies WKWebView or WebView2; no CEF runtime is part of this shell.

@@ -301,8 +301,13 @@ impl Keep {
     }
 }
 
+/// The shell takes backslashes; the app hands over `C:/x/y` as often as `C:\x\y`.
+fn windows_path(path: &str) -> String {
+    path.replace('/', "\\")
+}
+
 fn folder_item(path: &str) -> Option<IShellItem> {
-    let wide_path = wide(&crate::shell_args::windows_path(path));
+    let wide_path = wide(&windows_path(path));
     // SAFETY: a NUL-terminated path that outlives the call; no bind context.
     unsafe {
         SHCreateItemFromParsingName::<_, _, IShellItem>(
@@ -314,7 +319,7 @@ fn folder_item(path: &str) -> Option<IShellItem> {
 }
 
 fn is_dir(path: &str) -> bool {
-    Path::new(&crate::shell_args::windows_path(path)).is_dir()
+    Path::new(&windows_path(path)).is_dir()
 }
 
 /// The settings both kinds share: title, button label, file types, start folder and name, hidden files, recents.

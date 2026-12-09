@@ -1,9 +1,9 @@
 use super::{Entry, NativeTask, Pages};
+use crate::wire::WireError;
 use crate::{preview_surface as native, registry::Kind, runtime};
 use native::{
     Bounds, Consumer, FrameDisposition, FramePublisher, Surface, SurfaceError, SurfaceKey,
 };
-use shell_core::wire::WireError;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex, Weak};
