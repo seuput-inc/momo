@@ -1,0 +1,17 @@
+[package]
+name = "momo-shellenv"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# The login shell's environment for the programs Momo starts (the `$SHELL -ilc` probe, the spawn PATH's order, the
+# overlay of the shell's variables). One copy linked by the core (the tools' installs, checks and detection) and by the
+# shells (the external editor); std only.
+[lib]
+name = "momo_shellenv"
+path = "src/lib.rs"
+
+[lints]
+workspace = true

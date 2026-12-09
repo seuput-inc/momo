@@ -1484,6 +1484,7 @@ dependencies = [
  "momo-checks",
  "momo-remote",
  "momo-services",
+ "momo-shellenv",
  "momo-sysproxy",
  "serde",
  "serde_json",
@@ -1544,6 +1545,10 @@ dependencies = [
  "tokio",
  "url",
 ]
+
+[[package]]
+name = "momo-shellenv"
+version = "0.1.0"
 
 [[package]]
 name = "momo-sysproxy"

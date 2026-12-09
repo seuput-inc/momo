@@ -71,6 +71,8 @@ struct World {
 }
 
 impl Main for World {
+    crate::tools::test_env!();
+
     fn push(&self, item: Value) {
         if item["k"] == "ompUpdated" {
             self.calls

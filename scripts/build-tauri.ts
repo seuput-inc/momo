@@ -45,7 +45,7 @@ function sourceFiles(): Map<string, string> {
 	const files = new Map<string, string>();
 	// Outside the crates: the toolchain, the core's owner (one file the host links from the core crate, `#[path]` in
 	// tauri-shell src/cores.rs), the core IPC channel manifest (`include_str!` in ipc_router.rs), the core workspace's
-	// manifest (it gives `crates/sysproxy`, one of its members, its edition and lints), and the tray's pictures that
+	// manifest (it gives `crates/sysproxy` and `crates/shellenv`, its members, their edition and lints), and the tray's pictures that
 	// tauri-shell/src/tray.rs embeds.
 	for (const file of [
 		"native/momo/rust-toolchain.toml",
@@ -62,7 +62,7 @@ function sourceFiles(): Map<string, string> {
 		files.set(file, sha256(path.join(REPO_ROOT, file)));
 	for (const root of [
 		TAURI_DIR,
-		...["../shell", "../shell-preview", "../sysproxy"].map(dir => path.join(TAURI_DIR, dir)),
+		...["../shell", "../shell-preview", "../sysproxy", "../shellenv"].map(dir => path.join(TAURI_DIR, dir)),
 	]) {
 		for (const name of filesUnder(root).sort()) {
 			const file = path.join(root, name);

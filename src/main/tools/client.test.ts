@@ -30,7 +30,6 @@ afterAll(() => {
 });
 
 const asks = {
-	env: () => ({}),
 	refreshPath: async () => {},
 	ompResolution: async () => ({
 		ok: false as const,
@@ -100,7 +99,7 @@ describe("ToolsClient against the real core", () => {
 			vi.useRealTimers();
 		}
 	}, 120_000);
-	it("passes shell settings and the configured proxy through the core to a registered CLI login", async () => {
+	it("passes the core's own environment and the configured proxy to a registered CLI login", async () => {
 		await stopCore();
 		const profile = mkdtempSync(join(tmpdir(), "momo-login-env-"));
 		const seen = join(profile, "verified");
@@ -125,23 +124,19 @@ describe("ToolsClient against the real core", () => {
 		vi.stubEnv("HOME", profile);
 		vi.stubEnv("USERPROFILE", profile);
 		vi.stubEnv("CODEX_HOME", join(profile, "host-codex"));
+		// The core computes the spawn environment from its own (main's) variables: an rc file's proxy loses to the
+		// preference, the person's key never reaches a login. No login shell is probed (`false` answers nothing).
+		vi.stubEnv("JAVA_HOME", "/fixture/jdk");
+		vi.stubEnv("HTTPS_PROXY", "http://rc.invalid:8000");
+		vi.stubEnv("NO_PROXY", ".internal.invalid");
+		vi.stubEnv("OPENAI_API_KEY", "fixture");
+		vi.stubEnv("SHELL", "/usr/bin/false");
 		const rpc = core();
 		const previous = rpc.userDataDir;
 		rpc.userDataDir = profile;
 		const client = new ToolsClient({
 			opts: { ...opts, userData: profile },
-			asks: {
-				...asks,
-				env: (_detect, includeProxy) =>
-					includeProxy
-						? {
-								JAVA_HOME: "/fixture/jdk",
-								HTTPS_PROXY: "http://rc.invalid:8000",
-								NO_PROXY: ".internal.invalid",
-								OPENAI_API_KEY: "fixture",
-							}
-						: {},
-			},
+			asks,
 			onState: () => {},
 		});
 		try {
