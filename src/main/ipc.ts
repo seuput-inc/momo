@@ -26,7 +26,6 @@ import {
 } from "../../resources/gui-bridge/prompt-origin-contracts";
 import { ACCOUNTS_CHANGED, ipcBackendsEqual } from "../shared/account-channels";
 import { ACCOUNT_ROTATION_PREF, isAccountRotationMode } from "../shared/account-rotation";
-import { parseIpcAgentBackendId } from "../shared/agent-backend-channels";
 import {
 	AGENT_CLOSED_CHILDREN_PREF,
 	AGENT_CONTROL_PREF,
@@ -313,7 +312,7 @@ import {
 	statWorkspacePath,
 } from "./workspace-fs";
 import { searchWorkspace } from "./workspace-search";
-import type { WorktreeLifecycle, WorktreePrompts } from "./worktree-lifecycle";
+import { readLiveLifecycleSettings, type WorktreeLifecycle, type WorktreePrompts } from "./worktree-lifecycle";
 import { createWslProjectIpc } from "./wsl-project-ipc";
 
 /** The caller `momo_app` hands a handler: the calling session's window, no native browser window. */
@@ -3274,26 +3273,36 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 				payload?.background ? { ...payload, background: undefined } : payload,
 			);
 		},
-		// Release a tab's sidecar. The window falls back to its initial no-tab
-		// state when its last tab closes (welcome screen; handlers tolerate null).
-		// A tab owning a `worktree.onStart` worktree first re-reads `worktree.onExit`
-		// from its live session (stock reads it at shutdown); the pool's release
-		// then hands the exit to worktree-lifecycle.ts.
-		close: async (call: CoreIpcPortCall) => {
+		// `tab:close` is the core pool's (`crates/core/src/ipc/tabs.rs`): a viewer window's close and every refusal end
+		// there, and so does the release. The owner's close asks here first for what only main holds: a tab owning a
+		// `worktree.onStart` worktree re-reads `worktree.onExit` from its live session (stock reads it at shutdown; the
+		// pool's release then hands the exit to worktree-lifecycle.ts), and a paired host closes its own tab first (an
+		// automatic close's turn, or `rejectIfBusy`'s idle close: then `"hostClosed"`, the mirror's busy state no longer
+		// refuses). False refuses the close.
+		prepareClose: async (call: CoreIpcPortCall): Promise<boolean | "hostClosed"> => {
+			const win = callerFromPort(call).win;
+			const { tabId, expectedTurn, rejectIfBusy } = (call.args?.[0] ?? {}) as Partial<IpcCloseTabPayload>;
+			const pool = deps.sidecarPool;
+			const sidecar = win && typeof tabId === "string" ? pool.sidecarForTab(win, tabId) : null;
+			if (!win || !sidecar || typeof tabId !== "string") return false;
+			if (!pool.isHostedView(tabId)) {
+				await deps.worktreeLifecycle.refreshExitPolicy(tabId, () => readLiveLifecycleSettings(sidecar));
+			}
+			if (expectedTurn !== undefined) {
+				if (!sidecar.closeHostTurn) return true;
+				if (!pool.canReleaseTab(tabId, expectedTurn)) return false;
+				if (!(await sidecar.closeHostTurn(expectedTurn.host ?? null))) return false;
+				return pool.sidecarForTab(win, tabId) === sidecar;
+			}
+			if (rejectIfBusy !== true || !sidecar.closeHostIfIdle) return true;
+			if (!(await sidecar.closeHostIfIdle())) return false;
+			return pool.sidecarForTab(win, tabId) === sidecar && "hostClosed";
+		},
+		// The pool released the window's tab: its terminals go with it (opened under the closing window's id).
+		closed: (call: CoreIpcPortCall) => {
 			const caller = callerFromPort(call);
-			const payload = call.args?.[0] as IpcCloseTabPayload;
-			const win = caller.win;
-			if (!win || typeof payload?.tabId !== "string") return false;
-			return closeWindowTab(
-				tabRelease,
-				win,
-				payload.tabId,
-				caller.sender.id,
-				undefined,
-				payload.expectedTurn,
-				undefined,
-				payload.rejectIfBusy === true,
-			);
+			const tabId = (call.args?.[0] as { tabId?: unknown } | undefined)?.tabId;
+			if (typeof tabId === "string") closeTabTerminals(caller.sender.id, tabId);
 		},
 		// A window's answer to an agent's close it was asked to make (`AgentControlViewEvent.closeId`).
 		agentCloseAnswer: (call: CoreIpcPortCall) => {
@@ -3311,13 +3320,13 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 				: [];
 			lookedAt(callerFromPort(call), tabIds);
 		},
-		setBackend: (call: CoreIpcPortCall) => {
-			const caller = callerFromPort(call);
+		// `tab:set-backend` is checked by the core pool (`crates/core/src/ipc/tabs.rs`): the payload, a tab the window does
+		// not show, a no-op, a turn in flight. Only a real switch comes here: the sidecar's history snapshot, the pool's
+		// switch that reopens it, and the wait for it to settle (or the rollback).
+		switchSidecar: (call: CoreIpcPortCall) => {
+			const win = callerFromPort(call).win;
 			const payload = call.args?.[0] as IpcSetTabBackendPayload;
-			const win = caller.win;
-			const backend = parseIpcAgentBackendId(payload?.backend);
-			if (!win || typeof payload?.tabId !== "string" || !backend) return false;
-			return applyTabBackend(win, payload.tabId, backend, deps.sidecarPool);
+			return win ? applyTabBackend(win, payload.tabId, payload.backend, deps.sidecarPool) : false;
 		},
 		setSelection: (call: CoreIpcPortCall) => {
 			const caller = callerFromPort(call);

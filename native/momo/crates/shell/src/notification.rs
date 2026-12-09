@@ -3,39 +3,26 @@
 //! Electron's `Notification` does, so the caller's `failed` listener sees it. The toast's own events (`click`,
 //! `close`, `failed`) follow from the OS's threads through `emit`.
 //!
-//! A shell may draw notifications itself (`set_popup`: the Tauri shell's popup, docs/design/custom-notifications.md);
-//! one it does not take goes to the OS banner. Either way Node hears the same events.
+//! Every notification goes to the Tauri shell's popup (`notification_popup/window.rs`,
+//! docs/design/custom-notifications.md), which routes it to its cards or to the OS banner itself. Either way Node hears
+//! the same events.
 //!
-//! A banner shown about a tab (`show`'s `tab`) is kept until it is clicked, closed or failed; `closeTab` closes every
-//! one still up about that tab once the person looks at it (was `src/main/tab-attention.ts`).
+//! A notification shown about a tab (`show`'s `tab`) is kept until it is clicked, closed or failed; `closeTab` closes
+//! every one still up about that tab once the person looks at it (was `src/main/tab-attention.ts`).
 
-use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::sync::{Mutex, MutexGuard};
 
 use serde_json::{Value, json};
 use shell_core::notify_spec::ToastSpec;
 
 use crate::host::{self, Call};
-use crate::log::log;
+use crate::notification_popup::window as popup;
 use crate::ui;
 
 #[cfg(windows)]
 use shell_core::sys::toast as native;
 #[cfg(target_os = "macos")]
 use shell_core::sys_mac::toast as native;
-
-/// A destination the shell draws itself. Both run on the UI thread.
-pub struct Popup {
-    /// Takes the notification (`true`), or leaves it to the OS banner.
-    pub show: fn(&ToastSpec) -> bool,
-    /// Removes notification `id` if it holds it (`true`).
-    pub close: fn(u64) -> bool,
-}
-
-static POPUP: OnceLock<Popup> = OnceLock::new();
-
-pub fn set_popup(popup: Popup) {
-    let _ = POPUP.set(popup);
-}
 
 /// The banners still up about a tab, as (tab, notification id), oldest first.
 static BANNERS: Mutex<Vec<(String, u64)>> = Mutex::new(Vec::new());
@@ -72,23 +59,9 @@ pub fn emit(id: u64, name: &'static str, reason: Option<String>) {
     host::event("notification.event", data);
 }
 
-/// Shows `spec` as the OS banner and tells Node how that went. UI thread.
-pub fn banner(spec: &ToastSpec) {
-    match native::show(spec, emit) {
-        Ok(()) => emit(spec.id, "show", None),
-        Err(why) => {
-            log(
-                "notification.failed",
-                json!({ "id": spec.id, "error": why }),
-            );
-            emit(spec.id, "failed", Some(why));
-        }
-    }
-}
-
 /// Takes notification `id` down wherever it shows. UI thread.
 fn close_any(id: u64) {
-    if !POPUP.get().is_some_and(|popup| (popup.close)(id)) {
+    if !popup::close(id) {
         native::close(id);
     }
 }
@@ -105,11 +78,8 @@ pub fn handle(call: Call) {
                 if let Some(tab) = tab {
                     banners().push((tab, spec.id));
                 }
-                let taken = POPUP.get().is_some_and(|popup| (popup.show)(&spec));
+                popup::show(&spec);
                 call.ok(json!({}));
-                if !taken {
-                    banner(&spec);
-                }
             });
         }
         "notification.close" => {

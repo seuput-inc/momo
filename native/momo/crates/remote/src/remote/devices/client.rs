@@ -27,6 +27,7 @@ use super::super::handshake::{self, Expected, Failure};
 use super::super::identity::Identity;
 use super::super::link::{self as wire, Command, Conn, LinkOptions, Liveness, Reason};
 use super::super::store::Store;
+use super::section_order::{CHANGED as ORDER_CHANGED, Exchanger};
 use super::tab::LinkError;
 use crate::clock;
 use crate::server::{Events, Scope};
@@ -174,6 +175,9 @@ pub struct Client {
     /// The pinned record's file (`remote-hosts.json`): read on every attempt, told the working address and name.
     store: Option<Arc<Mutex<Store>>>,
     addresses: Box<dyn Addresses>,
+    /// A devices instance's: the sidebar order is exchanged with the host as the link comes up and when the host
+    /// says it changed (`section_order.rs`).
+    exchange: Option<Exchanger>,
     inner: Mutex<Inner>,
     me: Weak<Client>,
 }
@@ -188,6 +192,7 @@ pub struct ClientOptions {
     pub liveness: Liveness,
     pub store: Option<Arc<Mutex<Store>>>,
     pub addresses: Box<dyn Addresses>,
+    pub exchange: Option<Exchanger>,
 }
 
 impl Client {
@@ -207,6 +212,7 @@ impl Client {
             liveness: options.liveness,
             store: options.store,
             addresses: options.addresses,
+            exchange: options.exchange,
             inner: Mutex::new(Inner {
                 host: options.host,
                 name: options.name,
@@ -622,6 +628,9 @@ impl Client {
             weak.upgrade()
                 .is_some_and(|client| client.route(id, kind, json))
         })));
+        if let Some(exchange) = &self.exchange {
+            exchange(&self.device_id);
+        }
     }
 
     fn dropped(&self, link: u64, reason: Reason) {
@@ -967,9 +976,16 @@ impl Client {
                     #[serde(borrow)]
                     event: std::borrow::Cow<'a, str>,
                 }
-                let tab =
-                    serde_json::from_slice::<Head>(json).is_ok_and(|head| head.event == TAB_EVENT);
-                if !tab {
+                let Ok(head) = serde_json::from_slice::<Head>(json) else {
+                    return false;
+                };
+                if head.event == ORDER_CHANGED
+                    && let Some(exchange) = &self.exchange
+                {
+                    exchange(&self.device_id);
+                    return true;
+                }
+                if head.event != TAB_EVENT {
                     return false;
                 }
                 if let Ok(frame) = serde_json::from_slice::<Value>(json) {
@@ -1154,6 +1170,7 @@ mod tests {
             liveness: Liveness::default(),
             store: None,
             addresses: Box::new(Held(Arc::clone(&release))),
+            exchange: None,
         });
         clock::set_manual(10_000);
         client.connect();
@@ -1217,6 +1234,7 @@ mod tests {
             liveness: Liveness::default(),
             store: None,
             addresses: Box::new(Held(Arc::new(Notify::new()))),
+            exchange: None,
         });
         let (link, commands) = wire::Link::detached();
         client.inner().state = LinkState::Online;
@@ -1538,6 +1556,7 @@ mod tests {
             liveness: Liveness::default(),
             store: None,
             addresses: Box::new(Held(Arc::clone(&release))),
+            exchange: None,
         });
         clock::set_manual(10_000);
         client.connect();
