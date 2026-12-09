@@ -3,9 +3,11 @@
 //! `tab:seen-since-run`, `tab:reorder` (axis 1, #190) and `tab:get-all` (#198) read and change only what the core's
 //! pool owns, so the core answers them itself. `tab:set-view`, `tab:set-active` and `tab:get-session-owner` (#204)
 //! are the pool's too: main is asked only what it alone knows, after the pool answered (`lookedAt`: whether the window
-//! is looked at, then its banners and summaries; `hostedHolds`: whether a paired device's tab here runs the file). The
-//! rest still ask main over `tabs.ipcPort`: each needs a handle only main holds (a sidecar, a bot chat, an agent's
-//! close).
+//! is looked at, then its banners and summaries; `hostedHolds`: whether a paired device's tab here runs the file).
+//! `tab:set-backend` and `tab:close` (#208) are judged by the pool too; main is asked only for its sidecar's part (the
+//! switch itself: `switchSidecar`; before a release, the `worktree.onExit` re-read and a paired host's close:
+//! `prepareClose`; after it, the tab's terminals: `closed`). The rest still ask main over `tabs.ipcPort`: each needs a
+//! handle only main holds (a sidecar, a bot chat, an agent's close).
 
 use serde_json::{Value, json};
 
@@ -23,8 +25,58 @@ pub(super) fn ipc_agent_close_answer(ctx: IpcContext, args: Vec<Value>) -> Handl
     PORT.ask_void("agentCloseAnswer", ctx, args)
 }
 
+/// `{tabId, expectedTurn?, rejectIfBusy?}`: false without a window or a tab id. A viewer window only leaves another
+/// window's tab (never on an automatic close's `expectedTurn`, which is the owner's alone). The owner's close asks main
+/// to prepare it (`prepareClose`: false refuses; `"hostClosed"` when a paired host already closed its idle tab, so the
+/// mirror's busy state no longer refuses), then the pool releases it, and main closes its terminals (`closed`).
 pub(super) fn ipc_close(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    PORT.ask_value("close", ctx, args)
+    Box::pin(async move {
+        let payload = args.first().cloned().unwrap_or(Value::Null);
+        let (Some(win), Some(tab)) = (
+            ctx.caller.window,
+            payload
+                .get("tabId")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+        ) else {
+            return Ok(Some(Value::Bool(false)));
+        };
+        let expected = payload.get("expectedTurn").cloned();
+        let reject_if_busy = payload.get("rejectIfBusy") == Some(&Value::Bool(true));
+        match crate::pool::ipc_close_plan(None, win, tab.clone(), expected.clone()).await? {
+            crate::pool::TabClose::Refused => return Ok(Some(Value::Bool(false))),
+            crate::pool::TabClose::Left => return Ok(Some(Value::Bool(true))),
+            crate::pool::TabClose::Release => {}
+        }
+        let mut ask = json!({"tabId": tab});
+        if let Some(expected) = &expected {
+            ask["expectedTurn"] = expected.clone();
+        }
+        if reject_if_busy {
+            ask["rejectIfBusy"] = Value::Bool(true);
+        }
+        let prepared = PORT
+            .ask_value("prepareClose", ctx.clone(), vec![ask])
+            .await?;
+        let reject_if_busy = match prepared.as_ref() {
+            Some(Value::Bool(true)) => reject_if_busy,
+            Some(Value::String(answer)) if answer == "hostClosed" => false,
+            _ => return Ok(Some(Value::Bool(false))),
+        };
+        let released =
+            crate::pool::ipc_release_tab(None, tab.clone(), expected, reject_if_busy).await?;
+        if released
+            && let Err(fault) = PORT
+                .ask_void("closed", ctx, vec![json!({"tabId": tab})])
+                .await
+        {
+            eprintln!(
+                "momo-core: tab released but main did not close its terminals: {} {}",
+                fault.code, fault.message
+            );
+        }
+        Ok(Some(Value::Bool(released)))
+    })
 }
 
 /// The caller window's tabs in acquisition order (boot reconciliation), each row with its `botChatId`: none without a
@@ -110,8 +162,34 @@ pub(super) fn ipc_set_active(ctx: IpcContext, args: Vec<Value>) -> Handled {
     })
 }
 
+/// `{tabId, backend}`: false without a window, a tab id or a backend the core knows. The pool refuses a tab the window
+/// does not show (false), finds nothing to change (true) or a turn or switch in flight (`busy`); only a real switch asks
+/// main (`switchSidecar`), which snapshots the history, has the pool reopen the tab's sidecar and waits for it to settle.
 pub(super) fn ipc_set_backend(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    PORT.ask_value("setBackend", ctx, args)
+    Box::pin(async move {
+        let payload = args.first().cloned().unwrap_or(Value::Null);
+        let tab = payload
+            .get("tabId")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let backend = payload
+            .get("backend")
+            .cloned()
+            .and_then(|value| serde_json::from_value::<crate::agent::BackendId>(value).ok());
+        let (Some(win), Some(tab), Some(backend)) = (ctx.caller.window, tab, backend) else {
+            return Ok(Some(Value::Bool(false)));
+        };
+        if let Some(answer) = crate::pool::ipc_backend_plan(None, win, tab.clone(), backend).await?
+        {
+            return Ok(Some(Value::Bool(answer)));
+        }
+        PORT.ask_value(
+            "switchSidecar",
+            ctx,
+            vec![json!({"tabId": tab, "backend": backend})],
+        )
+        .await
+    })
 }
 
 /// `{focusedTabId, visibleTabIds, split?, rememberedSplits?}`: false without a window or a focused id and a visible list,
@@ -252,36 +330,22 @@ mod tests {
         apply_answer(&port, parsed["data"]["ask"].as_u64().unwrap(), Ok("null"));
         assert_eq!(close_answer.await.unwrap().unwrap(), None);
 
-        for (method, call, reply_json, expected) in [
-            (
-                "close",
-                tokio::spawn(ipc_close(
-                    ctx(Some(2), None),
-                    vec![json!({"tabId": "tab-1"})],
-                )),
-                "true",
-                json!(true),
-            ),
-            (
-                "openBotChat",
-                tokio::spawn(ipc_open_bot_chat(
-                    ctx(Some(2), None),
-                    vec![json!({"botId": "bot-1", "sessionPath": null})],
-                )),
-                r#"{"tabId":"tab-bot"}"#,
-                json!({"tabId": "tab-bot"}),
-            ),
-        ] {
-            let frame = frames.recv().await.unwrap();
-            let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
-            assert_eq!(parsed["data"]["method"], method);
-            apply_answer(
-                &port,
-                parsed["data"]["ask"].as_u64().unwrap(),
-                Ok(reply_json),
-            );
-            assert_eq!(call.await.unwrap().unwrap(), Some(expected));
-        }
+        let bot_chat = tokio::spawn(ipc_open_bot_chat(
+            ctx(Some(2), None),
+            vec![json!({"botId": "bot-1", "sessionPath": null})],
+        ));
+        let frame = frames.recv().await.unwrap();
+        let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
+        assert_eq!(parsed["data"]["method"], "openBotChat");
+        apply_answer(
+            &port,
+            parsed["data"]["ask"].as_u64().unwrap(),
+            Ok(r#"{"tabId":"tab-bot"}"#),
+        );
+        assert_eq!(
+            bot_chat.await.unwrap().unwrap(),
+            Some(json!({"tabId": "tab-bot"}))
+        );
 
         PORT.replace(None);
     }
@@ -361,6 +425,48 @@ mod tests {
             // No port: a `lookedAt` ask would fault, and a refused view never makes one.
             assert_eq!(
                 ipc_set_view(caller, vec![call]).await.unwrap(),
+                Some(Value::Bool(false))
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_backend_switch_or_close_the_pool_refuses_is_false_and_main_never_hears() {
+        let _guard = crate::ipc::TEST_LOCK.lock().await;
+        // No port: any ask of main would fault, and none of these makes one.
+        PORT.replace(None);
+        let omp = json!({"kind": "omp"});
+        for (caller, call) in [
+            (
+                ctx(None, Some("conn-b")),
+                json!({"tabId": "tabs-rs-a", "backend": omp}),
+            ),
+            (ctx(Some(2), None), json!({"backend": omp})),
+            (
+                ctx(Some(2), None),
+                json!({"tabId": "tabs-rs-a", "backend": {"kind": "nope"}}),
+            ),
+            (
+                ctx(Some(2), None),
+                json!({"tabId": "tabs-rs-unknown", "backend": omp}),
+            ),
+        ] {
+            assert_eq!(
+                ipc_set_backend(caller, vec![call]).await.unwrap(),
+                Some(Value::Bool(false))
+            );
+        }
+        for (caller, call) in [
+            (ctx(None, Some("conn-c")), json!({"tabId": "tabs-rs-a"})),
+            (ctx(Some(2), None), json!({})),
+            (ctx(Some(2), None), json!({"tabId": "tabs-rs-unknown"})),
+            (
+                ctx(Some(2), None),
+                json!({"tabId": "tabs-rs-unknown", "expectedTurn": null, "rejectIfBusy": true}),
+            ),
+        ] {
+            assert_eq!(
+                ipc_close(caller, vec![call]).await.unwrap(),
                 Some(Value::Bool(false))
             );
         }
