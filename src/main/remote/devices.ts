@@ -4,9 +4,9 @@
  * the core's devices instance (`crates/remote/src/remote/devices/`, `sharing.ts` is its client); main mirrors its state
  * for the synchronous readers here and keeps what only it can say or do.
  *
- * Host (B): when prefs `remote.hostEnabled` is on, the core listens on this computer's tailnet addresses and lets in
- * the devices Tailscale vouches for (an allowed login, a node Mobile web's blocks do not hold, approved first when
- * "approve new devices" is on); `RemoteHost` here serves each device link's requests through `LocalHostServices`.
+ * Host (B): when pref `remote.hostEnabled` (stored by the core) is on, the core listens on this computer's tailnet
+ * addresses and lets in the devices Tailscale vouches for (an allowed login, a node Mobile web's blocks do not hold,
+ * approved first when "approve new devices" is on); `RemoteHost` here serves each device link's requests through `LocalHostServices`.
  *
  * Client (A): the computers of the tailnet are probed while a view watches them; Connect pins one and keeps a
  * RemoteClient to it, which the core reconnects at its node's current tailnet address. Tabs on a host are the core's
@@ -78,7 +78,6 @@ import {
 	BOTS_EVENT,
 	BOTS_ROOM_EVENT,
 	BotsRoomPostSchema,
-	DEVICE_ORDER_CHANGED,
 	DEVICE_RENAME_EVENT,
 	HOST_NAME_EVENT,
 	ITEMS_CHANGE_METHOD,
@@ -150,7 +149,6 @@ const PeerLimitsPayload = z.object({
 	limits: z.object({ requestsPerDay: Limit, tokensPerDay: Limit }),
 });
 
-const HOST_ENABLED_KEY = "remote.hostEnabled";
 /** The one "approve new devices" switch, shared with Mobile web (`MOBILE_WEB_PREFS.confirmNewDevices`, written there). */
 const CONFIRM_KEY = "mobileWeb.confirmNewDevices";
 
@@ -336,7 +334,7 @@ export class RemoteDevices {
 			return;
 		}
 		if (this.#disposed) return;
-		if (this.#deps.prefs.get(HOST_ENABLED_KEY) === true) void this.#startHost();
+		if (sharing.snapshot.hostEnabled) void this.#startHost();
 		for (const host of sharing.snapshot.hosts) this.#link(host.deviceId);
 		sharing.start().catch(failed);
 	}
@@ -377,6 +375,11 @@ export class RemoteDevices {
 		return this.#peerList().find(peer => peer.deviceId === deviceId);
 	}
 
+	/** Sharing is on: pref `remote.hostEnabled`, kept by the core (`remote.devices.setHost`) and told in its state. */
+	#hostEnabled(): boolean {
+		return this.#snapshot()?.hostEnabled === true;
+	}
+
 	state(): RemoteState {
 		const host = this.#host;
 		const versions = new Map((host?.connections() ?? []).map(peer => [peer.deviceId, peer.appVersion]));
@@ -387,7 +390,7 @@ export class RemoteDevices {
 		return {
 			tailnet: this.#snapshot()?.phase ?? "not-running",
 			host: {
-				enabled: this.#deps.prefs.get(HOST_ENABLED_KEY) === true,
+				enabled: this.#hostEnabled(),
 				name: this.deviceName(),
 				port: host?.port ?? null,
 				addresses: host?.addresses() ?? [],
@@ -448,7 +451,7 @@ export class RemoteDevices {
 		const blocks = this.#deps.blocks();
 		return (
 			!!pinned &&
-			this.#deps.prefs.get(HOST_ENABLED_KEY) === true &&
+			this.#hostEnabled() &&
 			blocks !== null &&
 			!!peer.nodeId &&
 			!!peer.login &&
@@ -487,18 +490,11 @@ export class RemoteDevices {
 		return () => this.#hostProjects.delete(listener);
 	}
 
+	/** The core stores pref `remote.hostEnabled` as its host starts or stops (`remote.devices.setHost`). */
 	async setHostEnabled(enabled: boolean): Promise<RemoteState> {
-		this.#deps.prefs.set(HOST_ENABLED_KEY, enabled === true);
 		if (enabled === true) await this.#startHost();
 		else await this.#stopHost();
 		return this.#broadcastState();
-	}
-
-	/** The core exchanges sidebar order ranks with host `id` and spreads what changed (`devices/section_order.rs`). */
-	#exchangeDeviceOrder(id: string): void {
-		this.#core
-			?.exchangeOrder(id)
-			.catch(error => console.warn("[remote] could not exchange the sidebar device order", error));
 	}
 
 	/** General's keep-awake switch changed: the host's blocker follows it at once. */
@@ -645,7 +641,7 @@ export class RemoteDevices {
 	 * for the device to reconnect. Null while hosting is off or the device is no longer known.
 	 */
 	reviveHostTab(deviceId: string, marker: ResumeMarker): string | null {
-		if (this.#deps.prefs.get(HOST_ENABLED_KEY) !== true) return null;
+		if (!this.#hostEnabled()) return null;
 		const peer = this.#peer(deviceId);
 		return peer ? this.#deps.services.reviveTab(peer, marker) : null;
 	}
@@ -1032,18 +1028,6 @@ export class RemoteDevices {
 				appVersion: this.#deps.appVersion,
 				hello: this.#deps.machineInfo,
 				logLink: this.#deps.logLink,
-				exchangeDeviceOrder: async (peer, ranks) => {
-					const authorized = () => {
-						const allowed = this.#deps.allowedUsers();
-						if (!this.allowsPeer(peer.deviceId) || (allowed.length && !allowedLogin(allowed, peer.login)))
-							throw codedError("remote_blocked", "This device may not exchange sidebar order");
-						return true;
-					};
-					authorized();
-					const rows = await sharing.mergeOrder(peer.deviceId, ranks);
-					authorized();
-					return rows;
-				},
 				renameSelf: (name, by) => {
 					console.info(`[remote] ${by.name} (${by.deviceId}) renamed this computer to "${name}"`);
 					return this.#renameSelf(name);
@@ -1066,7 +1050,9 @@ export class RemoteDevices {
 		const host = this.#host;
 		this.#host = null;
 		this.#deps.services.disposeAll();
-		await host?.stop();
+		// Stopped through the core either way, which stores that sharing is off.
+		if (host) await host.stop();
+		else await (await this.#sharing).setHost(false);
 	}
 
 	/** A link to a known host (`paired`: its record as Connect just wrote it, else the core's last word). */
@@ -1126,7 +1112,6 @@ export class RemoteDevices {
 			if (link.itemsFeedRequested) for (const listener of this.#itemsListeners) listener(deviceId, true);
 			void this.#readBots(deviceId, link);
 			if (this.#legacyBotsDemand) void this.#readLegacy(deviceId, link).catch(() => {});
-			this.#exchangeDeviceOrder(deviceId);
 			void this.#readSummaries(deviceId, link);
 			void this.#readRemoteOpened(link);
 			void this.#readWebLink(link);
@@ -1151,10 +1136,6 @@ export class RemoteDevices {
 						)
 						.catch(() => {});
 				}
-				return;
-			}
-			if (event === DEVICE_ORDER_CHANGED) {
-				this.#exchangeDeviceOrder(deviceId);
 				return;
 			}
 			if (event === BOTS_ROOM_EVENT) {

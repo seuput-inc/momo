@@ -230,8 +230,7 @@ fn open(url: &'static str) {
     });
 }
 
-/// `notification::banner` whose events go through this module's `emit`, so a banner's click opens what it should too.
-/// UI thread.
+/// The OS banner, its events through this module's `emit`, so a banner's click opens what it should too. UI thread.
 fn banner(spec: &ToastSpec) {
     #[cfg(windows)]
     use shell_core::sys::toast as native;
@@ -257,7 +256,7 @@ fn mute_path() -> PathBuf {
     crate::runtime().user_data.join("notification-mute.json")
 }
 
-/// `notification::Popup` for this shell, and the mute a previous run left.
+/// The mute a previous run left.
 pub fn install() {
     if let Some(until) = std::fs::read_to_string(mute_path())
         .ok()
@@ -266,7 +265,6 @@ pub fn install() {
     {
         MUTE_UNTIL.store(until, Ordering::Relaxed);
     }
-    notification::set_popup(notification::Popup { show, close });
 }
 
 /// Whether the gear's mute holds now (also read by `app.admitNotification`). Any thread.
@@ -314,9 +312,9 @@ fn gate() -> Result<(), String> {
     Ok(())
 }
 
-/// Takes `spec`: the popup's, or the OS banner through this module's `banner`, so every show and failure passes
-/// `emit`.
-fn show(spec: &ToastSpec) -> bool {
+/// `notification.show`: the popup's, or the OS banner through this module's `banner`, so every show and failure
+/// passes `emit`. UI thread.
+pub(crate) fn show(spec: &ToastSpec) {
     let (route, reason) = super::route(host(), muted(), gate);
     log(
         "notification.route",
@@ -325,11 +323,11 @@ fn show(spec: &ToastSpec) -> bool {
     match route {
         Route::Banner => {
             banner(spec);
-            return true;
+            return;
         }
         Route::Muted => {
             emit(spec.id, "close", Some("muted".to_owned()));
-            return true;
+            return;
         }
         Route::Popup | Route::Hidden => {}
     }
@@ -337,7 +335,7 @@ fn show(spec: &ToastSpec) -> bool {
     if let Err(error) = ensure_window() {
         log("notification.popup.failed", json!({"error": error}));
         banner(spec);
-        return true;
+        return;
     }
     if with(|state| state.ready) {
         admit(spec);
@@ -345,11 +343,10 @@ fn show(spec: &ToastSpec) -> bool {
         with(|state| state.early.push((spec.clone(), Instant::now())));
         ui::post_delayed(READY_MS as i64 + 50, give_up_waiting);
     }
-    true
 }
 
 /// Removes notification `id` if the popup holds it.
-fn close(id: u64) -> bool {
+pub(crate) fn close(id: u64) -> bool {
     let (removed, waited) = with(|state| {
         let before = state.early.len();
         state.early.retain(|(spec, _)| spec.id != id);
