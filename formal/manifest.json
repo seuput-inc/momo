@@ -63,7 +63,7 @@
 				"native/momo/crates/tauri-shell/src/host.rs#spawn_writer",
 				"native/momo/crates/tauri-shell/src/host.rs#read_loop",
 				"native/momo/crates/shell/src/lifecycle.rs:64-107",
-				"native/momo/crates/shell/src/node.rs#stop",
+				"native/momo/crates/tauri-shell/src/node_host/process.rs#stop",
 				"native/momo/crates/shell/src/main.rs:343-362",
 				"native/momo/crates/shell/src/main.rs#finish_exit"
 			],

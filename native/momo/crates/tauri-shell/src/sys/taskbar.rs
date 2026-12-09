@@ -9,7 +9,7 @@ use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows_sys::core::{GUID, HRESULT};
 
-use crate::native_ui::{PROGRESS_TOTAL, Progress};
+use shell_core::native_ui::{PROGRESS_TOTAL, Progress};
 
 const CLSID_TASKBAR_LIST: GUID = GUID::from_u128(0x56FDF344_FD6D_11D0_958A_006097C9A090);
 const IID_ITASKBAR_LIST3: GUID = GUID::from_u128(0xEA1AFB91_9E28_4B86_90E9_9E9F8A5EEFAF);
@@ -52,7 +52,7 @@ fn list() -> Option<*mut Object> {
     if !cached.is_null() {
         return Some(cached);
     }
-    super::comthread::init();
+    shell_core::sys::comthread::init();
     let mut raw: *mut c_void = null_mut();
     // SAFETY: CoCreateInstance with static GUIDs and a valid out pointer; COM is initialized on this thread.
     let hr = unsafe {

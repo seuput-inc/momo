@@ -849,7 +849,7 @@ const appStartup = app.whenReady().then(async () => {
 			const corePid = core().pid;
 			return {
 				main: process.pid,
-				// Under the window's shell main is its child (`MOMO_SHELL_SOCKET`, crates/shell/src/node.rs).
+				// Under the window's shell main is its child (`MOMO_SHELL_SOCKET`, crates/tauri-shell/src/node_host/process.rs).
 				...(process.env.MOMO_SHELL_SOCKET ? { host: process.ppid } : {}),
 				...(corePid === null ? {} : { core: corePid }),
 			};
@@ -2927,7 +2927,7 @@ const appStartup = app.whenReady().then(async () => {
 				const corePid = core().pid;
 				return [
 					{ pid: process.pid, role: "main" },
-					// Under the window's shell main is its child (`MOMO_SHELL_SOCKET`, crates/shell/src/node.rs).
+					// Under the window's shell main is its child (`MOMO_SHELL_SOCKET`, crates/tauri-shell/src/node_host/process.rs).
 					...(process.env.MOMO_SHELL_SOCKET ? [{ pid: process.ppid, role: "host" }] : []),
 					...(corePid === null ? [] : [{ pid: corePid, role: "core" }]),
 				];
