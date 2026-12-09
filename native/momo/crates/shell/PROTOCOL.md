@@ -66,7 +66,7 @@ pushed event.
   locale: { appLocale, systemLocale, preferredLanguages: string[] },
   displays: Display[], primaryDisplayId: number,
   system: { onBattery: boolean, online: boolean },
-  versions: { chrome: string, cef: string, shell: string },
+  versions: { shell: string, tauri: string, webview: string }, // the host's (tauri-shell main.rs), no Chromium version
   safeStorage: { kind: "win-v10", key: base64(32 bytes) }
              | { kind: "mac-v10-lazy" }                      // macOS: no key at launch, see §11
              | { unavailable: string }                      // why (logged by the shim, never silent)
@@ -98,7 +98,7 @@ Display = { id, label, bounds: Rect, workArea: Rect, scaleFactor, rotation: 0|90
 | `window.cwd` (event) | Node→shell | `{wcId, cwd}` | Tauri: the folder an app window works in (main's window record), when the window is made and on each change; the shell's `window.log` lines carry it. |
 | `app.setDockIcon` | Node | `{}` + `bin` PNG | macOS `app.dock.setIcon`. |
 | `app.setAppUserModelId` | Node | `{id}` | Windows AppUserModelID (also in `app.init`). |
-| `app.getGPUInfo` | Node | `{kind: "basic"\|"complete"}` | `{info: {gpuDevice: [{vendorId, deviceId, active, driverVendor?, driverVersion?, deviceString?}]}, features: Record<string,string>}`. `features` is Electron's `getGPUFeatureStatus()` (`gpu_compositing` is `"enabled"`, `"disabled_software"`, …); the shim serves the sync `getGPUFeatureStatus()` from the last answer. Resolves once the GPU process reported (CEF `GetGPUInfo`/the `chrome://gpu` feature status), never earlier. |
+| `app.getGPUInfo` | Node | `{kind: "basic"\|"complete"}` | `{info: {gpuDevice: [{vendorId, deviceId, active, driverVendor?, driverVersion?, deviceString?}]}, features: Record<string,string>}`. `features` is Electron's `getGPUFeatureStatus()` (`gpu_compositing` is `"enabled"`, `"disabled_software"`, …); the shim serves the sync `getGPUFeatureStatus()` from the last answer. The Tauri host answers from `gpu.rs`: `gpuDevice` lists the Windows adapters (empty on macOS), `features` carries `gpu_compositing`, `webgl` and `rasterization`. |
 | `app.startLaunchProtection` | Node | `{primary, enableGpu, disableGpu}` (booleans) | Tauri: `{guard, safeMode, software, stableAfterMs, logs}` after the selected profile's history/marker writes are attempted. Called once, before `app.init`. |
 | `app.launchEvent` | Node | `{op: "identity"\|"healthy"\|"stable"}` | Tauri: `null` or `{log}` after recording the GPU or launch stability. |
 | `app.previousRunEnd` | Node | `{ownPid: number}` | Tauri: the previous run's unclean-end report or `null`. Reads only this profile's runtime log. |
@@ -139,13 +139,13 @@ shell's own resolution of the same switch/env is authoritative and equal in ever
 
 | Method | Asks | Params | Result / notes |
 |---|---|---|---|
-| `win.create` | Node | `{winId, wcId, options}` | `{state: WinState}` — see options below. For `webPreferences.offscreen: true` there is no OS window: a windowless CEF browser (`wc.paint` events, `wc.frame`) and `state.visible` stays false. |
+| `win.create` | Node | `{winId, wcId, options}` | `{state: WinState}` — see options below. For `webPreferences.offscreen: true` there is no OS window: a windowless page of the Preview's Chromium (`tauri-shell/src/preview/`; `wc.paint` events, `wc.frame`) and `state.visible` stays false. |
 | `win.op` | Node | `{winId, op, args}` | `{}` unless noted; the ops below. |
 | `win.state` (event) | shell→Node | `WinState` + `{winId}` | pushed after every change; the shim answers `getBounds()`, `isMaximized()`, … synchronously from it. |
 | `win.event` (event) | shell→Node | `{winId, name, args?}` | `show`, `hide`, `focus`, `blur`, `minimize`, `maximize`, `unmaximize`, `restore`, `enter-full-screen`, `leave-full-screen`, `resize`, `move`, `ready-to-show`, `unresponsive`, `responsive`, `closed`. `focus`/`blur`/`closed` come *after* the `win.state` that shows their effect. |
 
 `WinState = {bounds: Rect, normalBounds: Rect, contentBounds: Rect, visible, focused, minimized, maximized, fullscreen, title, opacity}`
-(`bounds` is the outer rect, `contentBounds` the web area; `minimized` etc. as Chromium reports them).
+(`bounds` is the outer rect, `contentBounds` the web area; `minimized` etc. as the native window reports them).
 
 `win.create` `options` — the `BrowserWindowConstructorOptions` main uses:
 `x, y, width, height, minWidth, minHeight, show, useContentSize, enableLargerThanScreen, autoHideMenuBar,
@@ -153,9 +153,9 @@ icon` (an absolute file path), `backgroundColor`, `transparent`,
 `titleBarStyle: "hidden"|"hiddenInset"`, `trafficLightPosition {x, y}`,
 `titleBarOverlay {color, symbolColor, height}`, `backgroundMaterial: "mica"`,
 `webPreferences {offscreen, backgroundThrottling, spellcheck, session: <partition name>, sandbox, contextIsolation,
-nodeIntegration, webSecurity, navigateOnDragDrop}` (the sandbox/isolation fields are information: a CEF page never
-has Node). The shim drops `webPreferences.preload`; the shell injects `out/preload/shell.js` itself into every
-page of the **app session** (never into a Preview partition). The window loads nothing until `wc.op loadURL`.
+nodeIntegration, webSecurity, navigateOnDragDrop}` (the sandbox/isolation fields are information: no page has
+Node). The shim drops `webPreferences.preload`; the shell injects `out/preload/tauri.js` itself into every app page
+(never into a Preview page). The window loads nothing until `wc.op loadURL`.
 Chrome as in the contract: frameless; Windows draws the caption buttons (138 × 48 px popup, `titleBarOverlay`
 colours), macOS hidden-inset traffic lights at `trafficLightPosition`.
 For a restored app window, `restoreBounds: true` tells the Tauri host to keep the requested rectangle if its
@@ -173,9 +173,8 @@ notice), and otherwise ask the quit chain with asker `last-window`; the window t
 `{}`). Node is not asked.
 
 `win.op` ops (`args` object):
-`show`, `showInactive`, `hide`, `close` (Electron's `close()`: Tauri closes it as the person's close does, above; CEF:
-`{force: true}`, Node already ran the `close` listeners and the window closes without `win.closeRequested`; the shell
-then emits `win.event closed`), `destroy`, `focus`, `blur`,
+`show`, `showInactive`, `hide`, `close` (Electron's `close()`: the window closes as the person's close does, above),
+`destroy`, `focus`, `blur`,
 `minimize`, `maximize`, `unmaximize`, `restore`, `setFullScreen {on}`, `setBounds {bounds}`, `setSize {width,height}`,
 `setContentSize {width,height}`, `setPosition {x,y}`, `center`, `setMinimumSize {width,height}`, `setMaximumSize`,
 `setOpacity {value}`, `setIgnoreMouseEvents {ignore, forward?}`, `setSkipTaskbar {skip}`, `setFocusable {focusable}`,
@@ -194,14 +193,14 @@ then emits `win.event closed`), `destroy`, `focus`, `blur`,
 | `wc.state` (event) | shell→Node | `{wcId, url, title, loading, canGoBack, canGoForward, zoomFactor, nativeScaleFactor?, audioMuted, devtoolsOpened, crashed, userAgent, frameRate?}` | pushed on every change; `getURL()`, `isLoading()`, `getTitle()`, `navigationHistory.canGoBack()`, `getZoomFactor()`, `getUserAgent()` are answered from it. `nativeScaleFactor` is native pixels per window DIP before page zoom; Preview publishes the actual viewport value after creation and resize for wheel input conversion. |
 | `wc.event` | shell→Node | `{wcId, name, args}` | Electron's webContents events, in Electron's argument shapes (below). Delivered after the `wc.state` that shows their effect. |
 | `wc.windowOpen` | shell→Node | `{wcId, url, frameName, disposition, features, referrer?}` | `{action: "deny"}` — `setWindowOpenHandler`; the app only ever denies (it opens the Preview tab or the system browser itself), so the shell treats anything but `deny` as deny. The shell waits for the answer (2 s, then denies). |
-| `wc.navigate` | shell→Node | `{wcId, kind: "will-navigate"\|"will-frame-navigate"\|"will-redirect", url, isMainFrame, isSameDocument, isRedirect}` | `{prevent: boolean}` — emitted only for pages whose Node side registered a listener for that kind (`wc.op watchEvents`, below), so a page nobody watches never blocks. The shell holds the navigation (CEF `OnBeforeBrowse`) for the answer (2 s, then **prevents**). |
-| `wc.cdp.attach` | Node | `{wcId}` | `{}` — Electron `debugger.attach`: a DevTools session of the debugger's own on the page; `wc.cdp.message` carries its events. |
+| `wc.navigate` | shell→Node | `{wcId, kind: "will-navigate"\|"will-frame-navigate"\|"will-redirect", url, isMainFrame, isSameDocument, isRedirect}` | `{prevent: boolean}` — emitted only for pages whose Node side registered a listener for that kind (`wc.op watchEvents`, below), so a page nobody watches never blocks. The shell holds the navigation for the answer (an app page in Tauri's `on_navigation`, a Preview page's document request paused at `Fetch.requestPaused`): 2 s, then **prevents**. |
+| `wc.cdp.attach` | Node | `{wcId}` | `{}` — Preview pages only (an app page is no CDP target). Electron `debugger.attach`: a DevTools session of the debugger's own on the page; `wc.cdp.message` carries its events. |
 | `wc.cdp.detach` | Node | `{wcId}` | `{}` — its session ends, and with it what it set on the page (emulation, interception, scripts, auto-attach). |
-| `wc.cdp.send` | Node | `{wcId, method, params?, sessionId?, debugger?: true}` | `{result}`; protocol error → `error.code "cdp"`. Without `debugger` it goes to the page's own session and works with or without `attach` (the shell registers its DevTools observer on first use); the shim builds `capturePage`, `printToPDF`, `sendInputEvent`, `insertText` and `executeJavaScriptInIsolatedWorld` on it. With `debugger` (the shim's `debugger.sendCommand`) it goes to the debugger's own session, or to `sessionId`, one under it. |
+| `wc.cdp.send` | Node | `{wcId, method, params?, sessionId?, debugger?: true}` | `{result}`; protocol error → `error.code "cdp"`. Without `debugger` it goes to the page's own session and works with or without `attach`; the shim builds `capturePage`, `printToPDF`, `sendInputEvent`, `insertText` and `executeJavaScriptInIsolatedWorld` on it. With `debugger` (the shim's `debugger.sendCommand`) it goes to the debugger's own session, or to `sessionId`, one under it. |
 | `wc.cdp.message` (event) | shell→Node | `{wcId, method, params, sessionId?}` | the debugger's session's events (no `sessionId`) and those of the sessions under it; only while attached. The page's own session's events never come here. |
 | `wc.cdp.detached` (event) | shell→Node | `{wcId, reason}` | the page went away or DevTools took the page. |
-| `wc.frame` | Node | `{wcId, format: "jpeg"\|"png", quality?: 0..100, width?: number}` | `{width, height}` + `bin` = the page's **latest painted frame** encoded (offscreen browsers only), scaled to `width` DIP-independent pixels when given, never larger than the source. Encode only what is sent. |
-| `wc.paint` (event) | shell→Node | `{wcId, width, height, scale}` | an offscreen browser painted (dirty rect dropped; the full frame is `wc.frame`). |
+| `wc.frame` | Node | `{wcId, format: "jpeg"\|"png", quality?: 0..100, width?: number}` | `{width, height}` + `bin` = the page's **latest painted frame** encoded (offscreen Preview pages only), scaled to `width` DIP-independent pixels when given, never larger than the source. Encode only what is sent. |
+| `wc.paint` (event) | shell→Node | `{wcId, width, height, scale}` | an offscreen Preview page painted (dirty rect dropped; the full frame is `wc.frame`). |
 
 The DevTools commands the shim itself sends through `wc.cdp.send` (so the shell must pass them to the page's DevTools agent
 unchanged): `Page.getFrameTree`, `Page.createIsolatedWorld`, `Runtime.evaluate` (`contextId`, `awaitPromise`,
@@ -217,9 +216,9 @@ instead of resizing a bitmap), `Page.printToPDF` (`transferMode: "ReturnAsBase64
 `openDevTools {mode?}`, `closeDevTools`, `undo`, `redo`, `cut`, `copy`, `paste`, `pasteAndMatchStyle`, `selectAll`,
 `delete`, `replaceMisspelling {text}`, `copyImageAt {x, y}`, `setWebRTCIPHandlingPolicy {policy}`,
 `setFrameRate {fps}`, `invalidate`, `startPainting`, `stopPainting`, `focus`, `setAudioMuted {muted}`,
-`setBackgroundThrottling {allowed}`, `ignoreBeforeUnload`, `close` (destroys the page), `watchEvents {names}`,
-`forcefullyCrashRenderer` (CEF shell: ends the page's content process; `render-process-gone` `{reason: "killed"}`
-follows). The Tauri host has no such op: it ends a stuck app page itself (`app_window.rs`, `page_watch`).
+`setBackgroundThrottling {allowed}`, `ignoreBeforeUnload`, `close` (destroys the page), `watchEvents {names}`.
+There is no `forcefullyCrashRenderer`: the host ends a stuck app page's content process itself (`app_window.rs`,
+`page_watch::end_stuck`) and `render-process-gone` `{reason: "killed"}` follows.
 
 `wc.event` names and `args` (all the page-level events the app listens to):
 
@@ -236,7 +235,7 @@ follows). The Tauri host has no such op: it ends a stuck app page itself (`app_w
 | `context-menu` | `[{x, y, isEditable, selectionText, misspelledWord, dictionarySuggestions: string[], mediaType: "none"\|"image"\|…, linkURL, srcURL, editFlags: {canUndo, canRedo, canCut, canCopy, canPaste, canSelectAll}}]` — optional (see below). |
 | `input-event` | `[{type: "mouseUp"\|"keyUp"}]` — a trusted pointer or key release on the page: a person's, or browser-process input sent through the DevTools protocol (`sendInputEvent`), as Electron's; never a script's `dispatchEvent` |
 | `will-prevent-unload` | `[]` — an offscreen page's beforeunload prompt; the Preview's listener always prevents it (the page unloads): the shim then sends `wc.op ignoreBeforeUnload`. Optional. |
-| `preload-error` | `[preloadPath, {message, stack}]` — the shell's injected `shell.js` threw |
+| `preload-error` | `[preloadPath, {message, stack}]` — the shell's injected `tauri.js` threw (also: the profile import or the page's native session failed) |
 | `destroyed` | `[]` — last event of a page |
 
 Optional events are switched on per page with `wc.op watchEvents {names: string[]}` (Node → shell, sent when the
@@ -251,27 +250,28 @@ spreads `args[0]` into the event).
 
 | Method | Asks | Params | Result |
 |---|---|---|---|
-| `view.create` | Node | `{viewId, wcId, webPreferences: {session: <partition name>, sandbox, contextIsolation, nodeIntegration, webSecurity, navigateOnDragDrop, inspect?: <wcId>}}` | `{}` — a CEF browser in a Views `BrowserView` with the partition's request context; not attached anywhere yet. The Tauri host's Preview reads `inspect` (that live Preview page's id, same partition): the view shows Chromium's DevTools for that page (`Target.openDevTools`), one per page; when the frontend ends by itself the inspected page gets `wc.event` `devtools-closed` `[{devtools: <this wcId>}]` |
+| `view.create` | Node | `{viewId, wcId, webPreferences: {session: <partition name>, sandbox, contextIsolation, nodeIntegration, webSecurity, navigateOnDragDrop, inspect?: <wcId>}}` | `{}` — a page of the Preview's Chromium in the partition's BrowserContext (`tauri-shell/src/preview/`), painted by a native surface (`preview_surface/`) once attached; not attached anywhere yet; the `app` partition is refused. `inspect` (that live Preview page's id, same partition): the view shows Chromium's DevTools for that page (`Target.openDevTools`), one per page; when the frontend ends by itself the inspected page gets `wc.event` `devtools-closed` `[{devtools: <this wcId>}]` |
 | `view.op` | Node | `{viewId, op, args}` | ops: `attach {winId}` (`win.contentView.addChildView`), `detach {winId}` (`removeChildView`), `setBounds {bounds}` (window-content DIP), `setVisible {visible}`, `setBackgroundColor {color}`. A destroyed window's views are destroyed with it. |
 
 `wc.op`/`wc.cdp.*`/`wc.event` serve a view's page by its `wcId`. `view.op destroy` / `wc.op close` destroys it.
 
 ## 6. `session.*` and `protocol.*`
 
-A partition is CEF request context: `app` = the app session (`session.defaultSession`; shares `<userData>/shell-webview`
-with the page), a name without `persist:` is in memory only, `persist:<name>` is `<userData>/shell-webview/Partitions/<name>`.
+A partition's name picks its storage (`tauri-shell/src/sessions/policy.rs`): `app` = the app session
+(`session.defaultSession`, the app WebView's store `<userData>/tauri-webview`); `persist:<name>` a system WebView store
+of its own (`<userData>/tauri-webview/Partitions/<sha256(name)>`); `preview-profile-<id>` a persistent Preview profile
+(§6a); any other name an in-memory BrowserContext of the Preview's Chromium (`<userData>/preview-browser`), disposed
+with it.
 
 | Method | Asks | Params | Result |
 |---|---|---|---|
-| `session.create` | Node | `{partition, cache?: boolean}` | `{userAgent, acceptLanguages, spellCheckerLanguages: string[], availableSpellCheckerLanguages: string[], cachePath: string \| null}` — idempotent; the shim mirrors these for `getUserAgent()`, `getSpellCheckerLanguages()`, `availableSpellCheckerLanguages` and `getCachePath()`. `cachePath` is the folder of the partition's HTTP cache on disk (`app`: the shell's own `<userData>/shell-webview/Default/Cache`; `persist:<n>`: that partition's cache folder; an in-memory partition: `null`); disk care measures it and `session.op clearCache` must empty it, for `app` too |
+| `session.create` | Node | `{partition, cache?: boolean}` | `{userAgent, acceptLanguages, spellCheckerLanguages: string[], availableSpellCheckerLanguages: string[], cachePath: string \| null}` — idempotent; the shim mirrors these for `getUserAgent()`, `getSpellCheckerLanguages()`, `availableSpellCheckerLanguages` and `getCachePath()`. `cachePath` is the folder of the partition's HTTP cache on disk for disk care to measure; the Tauri host answers `null` for every partition (no system WebView names its cache folder), and `session.op clearCache` still empties the cache, for `app` too |
 | `session.op` | Node | `{partition, op, args}` | `setProxy {mode: "direct"\|"system"\|"fixed_servers"\|"pac_script", proxyRules?, pacScript?, proxyBypassRules?}`, `clearCache`, `clearStorageData`, `setUserAgent {userAgent, acceptLanguages?}`, `setSpellCheckerLanguages {languages}`, `addWordToSpellCheckerDictionary {word}`, `setPermissions {mode: "deny-all"\|"default"}` (the Preview denies every permission request **and** check; no round trip), `setDownloads {mode: "deny"\|"default"}` (denied: the shell cancels, and tells Node with `session.download`), `registerPreload {id, source}` (below), `handleScheme {scheme}`, `unhandleScheme {scheme}` |
 | `session.download` (event) | shell→Node | `{partition, wcId, url, filename, mimeType, totalBytes}` | a cancelled download (`setDownloads deny`): the shim emits the partition's `will-download` with the page's `webContents` |
 
-`registerPreload {id, source}`: the shell runs `source` (a classic script) in every frame's main world of that
-partition before page scripts. It runs with one extra global function, `__momoSendSync(channel, payload)`, a
-synchronous page → Node call answered by `ipc.sendSync` below (the Preview's alert/confirm/prompt shim,
-`src/main/web/preview-dialog.ts`, uses it instead of Electron's `ipcRenderer.sendSync`). No other global exists in
-such a script.
+`registerPreload {id, source}`: the shell runs `source` (a classic script) in every frame's main world of that Preview
+partition before page scripts (`Page.addScriptToEvaluateOnNewDocument`, `sessions/preview.rs`); main registers none
+today. A Preview page's alert/confirm/prompt are answered over CDP, not by a script (§14, `ipc.sendSync`).
 
 | Method | Asks | Params | Result |
 |---|---|---|---|
@@ -514,7 +514,7 @@ Made asynchronous (cannot be mirrored; each call site changed, see `src/main/she
 
 ## 14. Shell deviations (ShellCrate records here)
 
-What the Rust shell does differently from this table or from Electron. README.md › Deviations has the user-visible list.
+What the Rust shell does differently from this table or from Electron. `../tauri-shell/README.md` describes the runtime around them.
 
 - **Startup**: `hello`'s answer carries `facts` (also `rendererRoot`, the folder served as `app://momo/`:
   `<appDir>/out/renderer`, or `<dirname(MOMO_APP_ENTRY)>/../renderer` for a pinned snapshot; the app folder is found by
@@ -525,38 +525,37 @@ What the Rust shell does differently from this table or from Electron. README.md
 - **Ids**: Node's `winId`/`wcId`/`viewId` are used as sent; the shell's own counters only serve a create that omits them.
 - **`app.exit`**: the shell records the exit before answering. Windows close without asking Node; browsers that have not closed after 4 s do not hold the quit. Node's stdin stays open while its accepted exit finishes, so stdin EOF cannot overtake the receipt.
   Node dying unexpectedly still makes the shell exit 1 after logging it on stderr.
-- **Second launch** of the same user-data folder: it hands its argv and cwd to the running shell (`conn.rs`: a named
-  pipe, a unix socket on macOS: `$TMPDIR/momo-<16 hex of SHA-256(userData)>-shell.sock`, `/tmp/…` when TMPDIR is long,
+- **Second launch** of the same user-data folder: it hands its argv and cwd to the running shell (`tauri-shell/src/conn.rs`:
+  a named pipe, `sys/pipe.rs`, on Windows; a unix socket on macOS: `$TMPDIR/momo-<16 hex of SHA-256(userData)>-shell.sock`, `/tmp/…` when TMPDIR is long,
   0600; the host socket Node gets is `…-host-<pid>.sock` beside it) and the shell opens it itself (`entry.rs`); Node hears
   no event.
-- **`wc.navigate`**: for main-frame navigations Node did not start itself. A click on a `file:` link is reported by the
-  injected preload (`POST /__shell/will-navigate`) and the request is sent without waiting for the answer: Blink refuses
-  that navigation before the browser process sees it, so it is always blocked.
-  `isSameDocument` is always false. As in Electron, a reload, a back/forward step or a fragment change of the shown
-  document is not asked about (`transition.rs`): the main script prevents every navigation it is asked about that it did
-  not start, which would cancel a DevTools reload.
-- **`wc.event`**: `did-navigate` carries status 200 / "OK" (CEF gives none there); `did-start-navigation` is per frame,
-  with `frameProcessId`/`frameRoutingId` 0; `will-prevent-unload` is
-  not produced (the before-unload dialog is accepted without asking).
-- **`input-event`** comes from the page: once a page watches it, the shell enables `Runtime` and `Page` on the page's
-  DevTools session and registers a script in an isolated world of its own (`momo-input`) that reports each trusted
-  `pointerup`/`keyup` through a binding only that world has (`input_watch.rs`); the binding's calls never reach a
-  debugger, and a debugger's detach arms the page again. A release on an out-of-process frame is not seen.
+- **`wc.navigate`**: for navigations Node did not start itself. An app page asks from Tauri's `on_navigation`
+  (`main.rs` `node_prevents_navigation`); the host's own loads (`loadURL`, reload, back, forward), a fragment-only move,
+  `about:blank` and the plugin frame are not asked about: the main script prevents every navigation it is asked about
+  that it did not start. A Preview page asks `will-navigate`/`will-frame-navigate` from its paused document request
+  (`preview/mod.rs` `NavigationGate`). `isSameDocument` is always false.
+- **`wc.event`**: `did-navigate` carries the URL alone (neither the system WebView nor the Preview's CDP gives a status
+  there); an app page's `did-start-navigation` has no `frameProcessId`/`frameRoutingId` and a Preview page sends none;
+  `will-prevent-unload` is not produced (a `beforeunload` dialog is let through).
+- **`input-event`** comes from the host's own input, not from the page: a Preview page reports `mouseUp`/`keyUp` after
+  the host dispatched a mouse release or key up to it (`wc.cdp.send` `Input.*`, or the native surface's input,
+  `preview/mod.rs`); a script's `dispatchEvent` never counts.
 - **`wc.windowOpen`** is sent but not waited for: the popup is always cancelled.
-- **`wc.op`**: `setBackgroundThrottling` and `ignoreBeforeUnload` are accepted and do nothing; `copyImageAt` copies through
-  the page's clipboard API; `executeJavaScript` is CDP `Runtime.evaluate` (by value, promises awaited).
-- **`wc.cdp.send`**: every call times out after 60 s with `timeout`. The debugger's session is a flat session the shell
+- **`wc.op`**: `setBackgroundThrottling`, `ignoreBeforeUnload` and `copyImageAt` answer `unsupported`;
+  `executeJavaScript` is the engine's own evaluation, outside the page's CSP (`evaluate.rs`: `callAsyncJavaScript` on
+  macOS, DevTools `Runtime.evaluate` on Windows; a Preview page's is CDP `Runtime.evaluate`), by value, promises awaited.
+- **`wc.cdp.send`**: every call times out after 30 s with `timeout` (`shell_preview` `COMMAND_TIMEOUT`; `Page.navigate`
+  waits for its commit or failure instead). The debugger's session is a flat session the shell
   attaches to the page's own target (`Target.getTargetInfo`, `Target.attachToTarget {flatten: true}`) on the page's
   DevTools channel; commands sent before it exists wait for it, and `wc.cdp.detach` is `Target.detachFromTarget`.
   A detach, the session's end, or a session that could not be opened fails the debugger's waiting and in-flight
   commands at once (`gone`, "target closed while handling command", as Electron's debugger rejects them) and leaves
-  the page unattached, so a new `wc.cdp.attach` makes a new session. When the page's DevTools agent detaches (CEF
-  delivers none of the pending answers then), every pending command fails the same way, an attached debugger hears
-  `wc.cdp.detached`, and a page that watches `input-event` arms it again.
+  the page unattached, so a new `wc.cdp.attach` makes a new session. When the page's target detaches
+  (`Target.detachedFromTarget`), an attached debugger hears `wc.cdp.detached {reason: "target closed"}`.
 - **Edit `wc.op`s** (`undo`, `redo`, `cut`, `copy`, `paste`, `pasteAndMatchStyle`, `selectAll`, `delete`) sent to a
-  window's own page act on the page of that window that last took keyboard focus (it took the OS focus, or a key it
-  left unhandled came from it), as Electron's menu roles act on the focused webContents: a Preview view the person
-  typed in.
+  window's own page act on the Preview view that holds that window's native focus (`preview/surface.rs` `edit_owner`),
+  as Electron's menu roles act on the focused webContents: a `rawKeyDown` with the edit command to its focused frame.
+  With no such view the app page answers `unsupported`; the app menu's edit items are native menu roles.
 - **`wc.frame`**: `width` scales by area averaging, never up.
 - **`win.op`**: `setMenuBarVisibility`, `setAutoHideMenuBar`, `setBackgroundMaterial` (Mica is set at creation) are
   accepted and do nothing. `setProgressBar {value, mode?}`: Windows shows it through `ITaskbarList3` (`value` 0..1
@@ -566,35 +565,25 @@ What the Rust shell does differently from this table or from Electron. README.md
   `win.state.focused` stays false.
 - **macOS focus**: `setFocusable(false)` has no window flag there; the shell keeps it per window (the window never reports
   `focused`, `show` does not activate it) and `showInactive` shows the window and hands key status back at once (never
-  `NSApp activate`). A created window's size is set again when Views made it 1 px off the requested one (UNVERIFIED on a Mac).
-- **`view.*`**: a view is hidden until its first `setVisible`/`setBounds` with a non-empty size; an empty `setBounds` only
-  hides the view (a zero-sized browser view is a fatal check in Chromium).
-- **`session.*`**: `setProxy` writes Chromium's `proxy` preference. The system proxy a spawn takes is not the shell's: the
-  core reads it (`proxy.resolve`, `crates/sysproxy`). `setSpellCheckerLanguages {languages}` normalises the codes (`en_US` to `en-US`; a language without
-  a dictionary falls back to its bare or first regional one, else is dropped) and writes Chromium's `spellcheck.dictionaries`
-  (and `browser.enable_spellchecking`) on the partition's context; `addWordToSpellCheckerDictionary {word}` adds to the
-  profile's custom dictionary through a page of that partition and answers `failed` when it has none yet. Chromium
-  downloads a language's dictionary on first use (needs network) or uses the OS spellchecker where it has the language.
-  `session.create` reports `spellCheckerLanguages` (what was set; for `app` the preference's value), the fixed
-  `availableSpellCheckerLanguages` list of Chromium's dictionary codes and `cachePath` (`app`:
-  `<userData>/shell-webview/Default/Cache`; `persist:<n>`: `<userData>/shell-webview/Partitions/<n>/Cache`, inferred;
-  in-memory: `null`). `clearCache`/`clearStorageData` on `app` run DevTools `Network.clearBrowserCache` (plus
-  `clearBrowserCookies`) on the first app page, never touching Local Storage, and clear the global context directly only
-  when no page exists. They do nothing for an in-memory partition (clearing a Chrome-style in-memory context ends the
-  process). Creating the Preview's two in-memory contexts logs Chromium's non-fatal `NOTREACHED hit. Observers can only be
-  added once!` on stderr.
-- **Answers that are not ready at `open`** (`ipc.invoke` through `scheme.rs`, `protocol.request`): the pending response is
-  stored before the request leaves, and `shell_core::handshake` orders the reply against `ResourceHandler::Open`: a reply
-  that arrives before `open` returns is handled by `open` itself (`handle_request = true`, no callback), one after it
-  calls `Continue`. (Before this the reply could be overwritten by `open`'s own placeholder: an empty body, seen on macOS as
-  `Unexpected end of JSON input` in the page.) The page script rejects an empty answer as `shell answered nothing for
-  <channel>`.
-- **`enableLargerThanScreen`** (window option): the window delegate's maximum size is lifted to 16384 so Windows' own clamp
-  to the display (`WM_GETMINMAXINFO`) does not apply; macOS is not handled (UNVERIFIED whether Views clamps there).
-- **`protocol.request`**: request headers are one `[name, value]` pair per value; a failed head fails the request with
-  `ERR_FAILED`.
-- **`ipc.sendSync`** is sent from a `prompt()` the Preview preload's `__momoSendSync` makes (message starting with NUL +
-  `omp-sync:`); it is answered when Node answers, and the page waits in the dialog meanwhile, not the UI thread.
+  `NSApp activate`).
+- **`view.*`**: an empty `setBounds` hides the view's native surface and stops its painting (`preview/view.rs`).
+- **`session.*`**: `setProxy` applies to a Preview partition's BrowserContext only; an `app` or `persist:` store answers an
+  error. The system proxy a spawn takes is not the shell's: the core reads it (`proxy.resolve`, `crates/sysproxy`).
+  `setSpellCheckerLanguages {languages}` keeps the normalised codes (`spell::normalize`: `en_US` to `en-US`; a language
+  without a dictionary falls back to its bare or first regional one, else is dropped) for `session.create` to report,
+  but no system WebView has a per-view language setter, so the call answers an error; `addWordToSpellCheckerDictionary`
+  is `NSSpellChecker learnWord` on macOS and an error on Windows; a Preview partition refuses both (CDP has no
+  spellchecker API). `clearCache`/`clearStorageData` on `app` or `persist:` clear the WebView store's HTTP cache (and its
+  cookies for `clearStorageData`), on a Preview partition `Network.clearBrowserCache` per context; a
+  `preview-profile-` partition refuses them (§6a).
+- **`protocol.request`**: one streamed relay (`sessions/protocol.rs`) that waits up to 30 s for Node's head; an app page
+  reaches it through the WebView's scheme handler, a Preview page through the private HTTP gateway (`preview_protocol/`).
+  Request headers are one `[name, value]` pair per value; a failed head fails the request with `ERR_FAILED`.
+- **`enableLargerThanScreen`** (window option) is ignored, as the app window's other geometry options are (§3).
+- **`ipc.sendSync`** carries a Preview page's own `alert`/`confirm`/`prompt`/`beforeunload` (`preview/dialogs.rs`):
+  `Page.javascriptDialogOpening` on the session that owns the dialog sends it (channel `preview-web:dialog`) and Node's
+  answer is `Page.handleJavaScriptDialog`; the page waits in the dialog meanwhile, not the UI thread. A failed, lost or
+  75 s unanswered request dismisses the dialog.
 - **Page transport**: `Uint8Array` crosses as `{"$bin": "<base64>"}` in `ipc.invoke`/`ipc.send` args, `wc.send` args and
   `{value}` of an invoke answer; the shim decodes and encodes it.
 - **`dialog.*`**: Windows dialogs run on a thread of their own (their modal loop does not block the UI thread); a
@@ -611,8 +600,9 @@ What the Rust shell does differently from this table or from Electron. README.md
   page's own renderer is `wc.event render-process-gone`. macOS (WKWebView) has no such event and reports nothing.
 - **`win.event`** `unresponsive`/`responsive` is sent for a window's main page in addition to its `wc.event`; views and
   Preview pages produce only the `wc.event`.
-- **`wc.event preload-error`** `[preloadPath, {message, stack}]` is produced for `shell.js` throwing in an app page, via
-  `POST /__shell/preload-error`; a throw in a Preview partition's preload (`app.rs`) is not reported.
+- **`wc.event preload-error`** `[preloadPath, {message, stack}]` is produced for `tauri.js` throwing in an app page (its
+  `preloadError` native call through `omp_ipc`), and for a failed profile import or native session; a throw in a
+  Preview partition's preload is not reported.
 - **`net.resolveHost`**: `cacheUsage: "disallowed"` (or `"disabled"`) resolves with the OS resolver (`getaddrinfo`) on a worker thread, bypassing any host cache (the OS resolver's cache still applies, and it answers `net::ERR_NAME_NOT_RESOLVED` after at most 15 s; `staleAllowed` behaves as `allowed`).
 - **Application menu accelerators** (the shell's own menu, `app_menu.rs`): Windows matches typed keys with a message
   hook on the UI thread (`sys/menu.rs`), since the frameless windows show no menu bar; macOS uses the main menu's key

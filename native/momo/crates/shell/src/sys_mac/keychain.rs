@@ -92,7 +92,7 @@ pub fn key_json(_user_data: &Path) -> Value {
 
 /// The one-shot mode: `args` (the process's arguments without the executable) is `["--keychain-key", "<userData>"]` →
 /// prints `key_json` as one JSON line on stdout and answers `Some(0)`; anything else answers `None` and the shell
-/// starts as usual. Runs before CEF, logging, the single-instance listener and Node.
+/// starts as usual. Runs before any window, logging, the single-instance listener and Node.
 pub fn cli(args: &[String]) -> Option<i32> {
     match args {
         [flag, user_data] if flag == "--keychain-key" => {
