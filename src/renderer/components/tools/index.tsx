@@ -657,8 +657,10 @@ export function getToolHeader(name: string, args: Record<string, unknown>): Tool
 		const paths = name === "edit" || name === "apply_patch" ? editArgumentPaths(args) : [];
 		const path = paths[0] ?? argLine(args, ["path", "file", "file_path"]);
 		if (path && !hasUriScheme(path)) {
-			header.path = clipCardText(path);
-			header.target = header.path;
+			// The path stays whole: the row clips it on screen and keeps all of it in its tooltip, and the files a
+			// turn changed or showed open by it. Only the plain-text target is cut to the card's length.
+			header.path = path;
+			header.target = clipCardText(path);
 			if (paths.length > 1) header.moreFiles = paths.length - 1;
 			return header;
 		}
