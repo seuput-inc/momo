@@ -11,7 +11,6 @@ import type { PreviewProfileHost } from "../shell-host/shell-calls";
 import { type PreviewHostHandlers, type PreviewRelayTunnel, registerPreviewHost } from "./host";
 import { AwakeClock, PreviewMemorySaver, setPreviewMemorySaver } from "./memory-saver";
 import { type CapturedImage, PREVIEW_CHECK_BEHIND_MS } from "./preview-check";
-import { parseVisualUrl } from "./visual-navigation";
 import type { VisualPages } from "./visuals";
 
 type VisualHandler = (request: { url: string }) => Promise<Response>;
@@ -246,12 +245,11 @@ function register(serve = vi.fn(async () => new Response("served")), remote?: { 
 	// one web visual.
 	const file = (id: string) => id === VISUAL || id === OTHER;
 	const visuals = {
-		parse: parseVisualUrl,
 		show: async (id: string, version = 2) =>
 			file(id)
-				? { view: { id, version }, url: `${VISUAL_SCHEME}://v${version}-${id}/index.html` }
+				? { view: { id, version }, url: `${VISUAL_SCHEME}://v${version}-${id}/index.html`, session: "visual" }
 				: id === WEB_VISUAL
-					? { view: { id, version: 1 }, url: WEB_URL }
+					? { view: { id, version: 1 }, url: WEB_URL, session: "web" }
 					: null,
 		serve,
 		list: async () => [],
@@ -620,7 +618,7 @@ describe("preview host", () => {
 
 	it("keeps each web page a tab committed in this computer's history, never a visual's", async () => {
 		const add = vi.fn(async () => true);
-		const visuals = { parse: parseVisualUrl, show: async () => null, list: async () => [] };
+		const visuals = { show: async () => null, list: async () => [] };
 		registerPreviewHost(
 			handlers => {
 				electron.preview = handlers;
@@ -1395,8 +1393,8 @@ describe("persistent Preview profiles", () => {
 
 	function registerWith(host: PreviewProfileHost) {
 		const visuals = {
-			parse: parseVisualUrl,
-			show: async (id: string) => (id === WEB_VISUAL ? { view: { id, version: 1 }, url: WEB_URL } : null),
+			show: async (id: string) =>
+				id === WEB_VISUAL ? { view: { id, version: 1 }, url: WEB_URL, session: "web" } : null,
 			forTab: async () => [WEB_VISUAL],
 			addToTab: async () => true,
 		};

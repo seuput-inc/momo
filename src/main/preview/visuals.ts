@@ -13,62 +13,16 @@
  * and never outside it.
  */
 
-import { z } from "zod";
 import type { PreviewProblem, PreviewVisualRecord, PreviewVisualView } from "../../shared/preview";
 import type { HostToolDefinition } from "../../shared/rpc-types";
+import definition from "../../shared/visualize-tool.json";
 import { core } from "../core/process";
 import { type PreviewCheckOutcome, type PreviewImage, type PreviewVerdict, previewHint } from "./preview-check";
-import { parseVisualUrl } from "./visual-navigation";
 
 export const VISUALIZE_TOOL = "gui_visualize";
-const CHOICE_DEFAULT_SECONDS = 120;
-const CHOICE_MAX_SECONDS = 600;
 
-export const VISUALIZE_DEFINITION: HostToolDefinition = {
-	name: VISUALIZE_TOOL,
-	label: "Visualize",
-	description:
-		"Show the user a page, SVG or image in Momo's Preview panel beside the chat.\n" +
-		"Show the user a page, SVG or image you made, or a web page, in Momo's Preview panel beside the chat, and keep each change as a version they can flip through. " +
-		"open: show `target` (a .html/.svg/image file inside the working directory, or an http(s) URL) or `html` (a complete HTML document you write); opening the same file, URL or visual id again adds a version. " +
-		"The user can comment on elements or regions of the page and tweak its CSS variables; that feedback arrives as their next message. " +
-		"check: the shown page's title and console errors. choose: wait for the user to click an element with a data-choice attribute in the page and return its value (use it to let them pick between options you drew). close: remove a visual.",
-	parameters: {
-		type: "object",
-		properties: {
-			action: { type: "string", enum: ["open", "check", "choose", "close"] },
-			target: { type: "string", description: "open: file path (relative to the working directory) or http(s) URL." },
-			html: { type: "string", description: "open: a complete HTML document instead of target." },
-			label: { type: "string", description: "open: tab title; default the file name or page title." },
-			visual: { type: "string", description: "Visual id from an earlier open (required for check, choose, close)." },
-			timeout_seconds: {
-				type: "integer",
-				minimum: 10,
-				maximum: CHOICE_MAX_SECONDS,
-				description: `choose: how long to wait; default ${CHOICE_DEFAULT_SECONDS}.`,
-			},
-		},
-		required: ["action"],
-		additionalProperties: false,
-	},
-};
-
-const argsSchema = z.discriminatedUnion("action", [
-	z.object({
-		action: z.literal("open"),
-		target: z.string().trim().min(1).max(4096).optional(),
-		html: z.string().min(1).optional(),
-		label: z.string().trim().min(1).max(120).optional(),
-		visual: z.string().optional(),
-	}),
-	z.object({ action: z.literal("check"), visual: z.string() }),
-	z.object({
-		action: z.literal("choose"),
-		visual: z.string(),
-		timeout_seconds: z.number().int().min(10).max(CHOICE_MAX_SECONDS).optional(),
-	}),
-	z.object({ action: z.literal("close"), visual: z.string() }),
-]);
+/** The tool's schema, which the core checks calls against (`crates/base/src/visuals/store/tool.rs`). */
+export const VISUALIZE_DEFINITION: HostToolDefinition = definition;
 
 interface OpenInput {
 	target?: string;
@@ -83,10 +37,11 @@ interface OpenResult {
 	added: boolean;
 }
 
-/** A visual's view at one version and the address its page loads (`visual.show`). */
+/** A visual's view at one version, the address its page loads and the preview session it loads in (`visual.show`). */
 export interface VisualShown {
 	view: PreviewVisualView;
 	url: string;
+	session: "web" | "visual";
 }
 
 interface VisualFile {
@@ -145,11 +100,6 @@ export class VisualStore {
 		return (await this.#call<VisualShown | null>("visual.show", { id, version: version ?? null })).result;
 	}
 
-	/** Which visual and version an `omp-visual:` address names, or null. */
-	parse(url: string): { id: string; version: number } | null {
-		return parseVisualUrl(url);
-	}
-
 	/** The file an `omp-visual:` request reads, or null (unknown visual, outside its folder, missing). */
 	async resolve(url: string): Promise<VisualFile | null> {
 		const { file, type } = (await this.#call<VisualResponse>("visual.file", { url, bytes: false })).result;
@@ -178,7 +128,28 @@ export class VisualStore {
 		return (await this.#call<OpenResult>("visual.open", params, html === undefined ? undefined : Buffer.from(html)))
 			.result;
 	}
+
+	/** One step of a `gui_visualize` call (`visual.tool`): the agent's text, or what to look at first. */
+	async tool(tabId: string, cwd: string, args: Record<string, unknown>, seen?: VisualSeen): Promise<VisualizeStep> {
+		return (await this.#call<VisualizeStep>("visual.tool", { tab: tabId, cwd, args, seen })).result;
+	}
 }
+
+/** What the core answers a `gui_visualize` step: the agent's text and what main does with it, or where to look. */
+type VisualizeStep =
+	| {
+			text: string;
+			isError: boolean;
+			reveal?: string;
+			/** The version to run the Preview check on; its hint follows the text. */
+			check?: { visual: string; version: number };
+			close?: string;
+	  }
+	| { inspect: string }
+	| { choose: string; timeoutMs: number };
+
+/** What main saw where a step asked it to look. */
+type VisualSeen = { page: ReturnType<VisualPages["inspect"]> } | { choice: VisualChoice };
 
 /** The user's `data-choice` pick, or why there is none. */
 export type VisualChoice = { value: string; text: string } | "none" | "timeout" | "closed" | "agent";
@@ -219,64 +190,27 @@ export interface VisualizeContext {
 	check?(visualId: string, version: number): Promise<PreviewCheckOutcome | null>;
 }
 
-/** Run one `gui_visualize` call: the text the agent reads, and whether it failed. */
+/**
+ * Run one `gui_visualize` call: the text the agent reads, and whether it failed. The core checks the arguments, opens
+ * and closes visuals and words every answer; main does what needs a window and tells the core what it saw.
+ */
 export async function runVisualizeTool(
 	context: VisualizeContext,
 	args: Record<string, unknown>,
 ): Promise<{ text: string; isError: boolean }> {
-	const parsed = argsSchema.safeParse(args);
-	if (!parsed.success) return { text: `Invalid gui_visualize arguments: ${parsed.error.message}`, isError: true };
-	const request = parsed.data;
+	const step = (seen?: VisualSeen) => context.store.tool(context.tabId, context.cwd, args, seen);
 	try {
-		if (request.action === "open") {
-			const { record, version, added } = await context.store.open(context.tabId, context.cwd, request);
-			context.reveal(record.id);
-			const versionText = record.kind === "url" ? "" : `, version ${version}${added ? "" : " (unchanged)"}`;
-			const problem = (await context.check?.(record.id, version)) ?? null;
-			return {
-				text:
-					`Showing "${record.label}" in the user's Preview panel (visual ${record.id}${versionText}). ` +
-					"The user may comment on it; their comments come as a message." +
-					(problem ? `\n${previewHint(problem)}` : ""),
-				isError: false,
-			};
-		}
-		if (!(await context.store.forTab(context.tabId)).includes(request.visual))
-			return { text: `No visual ${request.visual} in this tab`, isError: true };
-		if (request.action === "close") {
-			await context.store.removeFromTab(context.tabId, request.visual);
-			context.pages.close(request.visual);
-			return { text: `Closed visual ${request.visual}.`, isError: false };
-		}
-		if (request.action === "check") {
-			const page = context.pages.inspect(request.visual);
-			if (!page)
-				return {
-					text: "The visual is not on screen now (its tab or the Preview panel is closed).",
-					isError: false,
-				};
-			const problems = page.problems.length
-				? page.problems
-						.map(
-							problem =>
-								`- ${problem.level}: ${problem.message}${problem.source ? ` (${problem.source}:${problem.line})` : ""}`,
-						)
-						.join("\n")
-				: "No console errors or warnings.";
-			return {
-				text: `Title: ${page.title || "(none)"}\nAddress: ${page.url}${page.loading ? "\nStill loading." : ""}\n${problems}`,
-				isError: false,
-			};
-		}
-		const timeoutMs = (request.timeout_seconds ?? CHOICE_DEFAULT_SECONDS) * 1000;
-		const choice = await context.pages.choose(request.visual, timeoutMs);
-		if (choice === "none")
-			return { text: "The visual is not on screen, so the user cannot choose now.", isError: true };
-		if (choice === "agent")
-			return { text: "Your browser tool is driving that page; choices count only from the user.", isError: true };
-		if (choice === "timeout") return { text: "The user did not choose in time.", isError: false };
-		if (choice === "closed") return { text: "The visual was closed before the user chose.", isError: false };
-		return { text: `The user chose "${choice.value}"${choice.text ? ` (${choice.text})` : ""}.`, isError: false };
+		let answer = await step();
+		if ("inspect" in answer) answer = await step({ page: context.pages.inspect(answer.inspect) });
+		else if ("choose" in answer)
+			answer = await step({ choice: await context.pages.choose(answer.choose, answer.timeoutMs) });
+		if (!("text" in answer)) throw new Error("gui_visualize: the core asked to look twice");
+		if (answer.reveal) context.reveal(answer.reveal);
+		if (answer.close) context.pages.close(answer.close);
+		const problem = answer.check
+			? ((await context.check?.(answer.check.visual, answer.check.version)) ?? null)
+			: null;
+		return { text: problem ? `${answer.text}\n${previewHint(problem)}` : answer.text, isError: answer.isError };
 	} catch (error) {
 		return { text: error instanceof Error ? error.message : String(error), isError: true };
 	}

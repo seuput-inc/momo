@@ -3,6 +3,7 @@
 mod display;
 #[cfg(test)]
 mod tests;
+mod tool;
 use crate::handle;
 use std::collections::HashMap;
 use std::fs;
@@ -267,12 +268,14 @@ fn snapshot_folder(dir: &Path, id: &str) -> Result<PathBuf, Fault> {
 }
 
 impl Catalog {
-    fn open(
+    /// Adds `page` as a new visual or a new version of the tab's matching one, first in the records: whether the
+    /// version it shows is new.
+    fn add(
         &mut self,
         p: Open,
         page: Page,
         save: impl FnOnce(&Path, &[u8]) -> Result<bool, Fault>,
-    ) -> Result<Reply, Fault> {
+    ) -> Result<bool, Fault> {
         let tab_ids = self.tabs.get(&p.tab).cloned().unwrap_or_default();
         let own = || {
             tab_ids
@@ -438,7 +441,7 @@ impl Catalog {
         if !shown.contains(&self.records[0].id) {
             shown.push(self.records[0].id.clone());
         }
-        display::opened(&self.records[0], added)
+        Ok(added)
     }
 
     /// The visuals `tab` shows, oldest first.
@@ -690,21 +693,104 @@ pub fn register(registry: &mut Registry) {
     registry.add("visual.open", |call| {
         // Opens run one at a time in the order they came, reading the file included: a second open of the same
         // target finds the first's visual in the tab and adds a version to it instead of a visual of its own.
-        let (before, _turn) = open_turn();
+        let turn = open_turn();
         Box::pin(async move {
-            if let Some(before) = before {
-                let _ = before.await;
-            }
             let p: Request = call.params()?;
-            let page = p.input.prepare(&p.open.cwd, call.bin).await?;
-            with_catalog(p.dir, move |c| {
-                c.open(p.open, page, |file, bytes| {
-                    write_kept(file, bytes, None, 0o777)
+            open_in_turn(turn, p.dir, p.input, p.open, call.bin, display::opened).await
+        })
+    });
+    /// One step of a `gui_visualize` call (`runVisualizeTool`): `args` as the agent gave them and, once main looked
+    /// where a step asked, what it `seen`.
+    #[derive(Deserialize)]
+    struct ToolCall {
+        dir: PathBuf,
+        tab: String,
+        cwd: String,
+        args: serde_json::Value,
+        seen: Option<tool::Seen>,
+    }
+    registry.add("visual.tool", |call| {
+        let parsed = call.params::<ToolCall>().map(|p| {
+            let action = tool::Action::parse(&p.args);
+            (p, action)
+        });
+        // An open takes its place in the line of opens here, in the order the calls came.
+        let turn = matches!(parsed, Ok((_, Ok(tool::Action::Open { .. })))).then(open_turn);
+        Box::pin(async move {
+            let (p, action) = parsed?;
+            let action = match action {
+                Ok(action) => action,
+                Err(reason) => return Reply::json(&tool::invalid(&reason)),
+            };
+            if let Some(seen) = p.seen {
+                return Reply::json(&tool::seen(seen));
+            }
+            let tool::Action::Open {
+                target,
+                html,
+                label,
+                visual,
+            } = action
+            else {
+                let id = action.visual().unwrap_or_default().to_owned();
+                let tab = p.tab;
+                return with_catalog(p.dir, move |c| {
+                    Reply::json(&if !c.shown(&tab).contains(&id) {
+                        tool::not_in_tab(&id)
+                    } else if let tool::Action::Close(_) = action {
+                        c.hide(&tab, &id);
+                        tool::closed(&id)
+                    } else {
+                        tool::look(&action).unwrap_or_default()
+                    })
                 })
-            })
+                .await;
+            };
+            let open = Open {
+                cwd: p.cwd,
+                label,
+                visual,
+                tab: p.tab,
+            };
+            let answer = |r: &Record, added| Reply::json(&tool::opened(r, added));
+            let turn = turn.unwrap_or_else(open_turn);
+            open_in_turn(
+                turn,
+                p.dir,
+                Input { target },
+                open,
+                html.map(String::into_bytes),
+                answer,
+            )
             .await
         })
     });
+}
+
+/// Runs one open in its `turn` (`open_turn`, taken when the request came): waits for the open before it, reads the page
+/// and adds it to the catalog; `answer` words the record it shows and whether its version is new.
+async fn open_in_turn(
+    (before, _turn): (
+        Option<tokio::sync::oneshot::Receiver<()>>,
+        tokio::sync::oneshot::Sender<()>,
+    ),
+    dir: PathBuf,
+    input: Input,
+    open: Open,
+    bin: Option<Vec<u8>>,
+    answer: fn(&Record, bool) -> Result<Reply, Fault>,
+) -> Result<Reply, Fault> {
+    if let Some(before) = before {
+        let _ = before.await;
+    }
+    let page = input.prepare(&open.cwd, bin).await?;
+    with_catalog(dir, move |c| {
+        let added = c.add(open, page, |file, bytes| {
+            write_kept(file, bytes, None, 0o777)
+        })?;
+        answer(&c.records[0], added)
+    })
+    .await
 }
 
 /// Direct core IPC `preview:visuals`: lists `PreviewVisualRecord[]` from `<userData>/visuals`, matching
