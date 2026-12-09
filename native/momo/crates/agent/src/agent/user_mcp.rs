@@ -570,6 +570,13 @@ fn profile_of(agent_dir: &Path) -> String {
     }
 }
 
+/// Whether `table` has a column named `column`; false when the table is missing or the schema can't be read.
+fn has_column(db: &Connection, table: &str, column: &str) -> bool {
+    db.prepare("SELECT 1 FROM pragma_table_info(?1) WHERE name = ?2")
+        .and_then(|mut query| query.exists([table, column]))
+        .unwrap_or(false)
+}
+
 enum Lookup {
     Found {
         access: String,
@@ -616,10 +623,17 @@ impl CredentialStore {
         let Some(db) = self.connection() else {
             return Lookup::Missing;
         };
-        let Ok(mut query) = db.prepare(
-            "SELECT data, salt FROM auth_credentials WHERE provider = ?1 AND credential_type = 'oauth' \
-             AND disabled_cause IS NULL ORDER BY id DESC LIMIT 1",
-        ) else {
+        // omp releases differ on `salt`: some seal `data` and name the salt there, others (19.2.0 among them) have
+        // no such column and store `data` in the clear. Without the column every row reads as unsealed.
+        let salt = if has_column(db, "auth_credentials", "salt") {
+            "salt"
+        } else {
+            "NULL"
+        };
+        let Ok(mut query) = db.prepare(&format!(
+            "SELECT data, {salt} FROM auth_credentials WHERE provider = ?1 AND credential_type = 'oauth' \
+             AND disabled_cause IS NULL ORDER BY id DESC LIMIT 1"
+        )) else {
             return Lookup::Missing;
         };
         for id in ids {
@@ -921,6 +935,42 @@ pub(crate) mod tests {
         assert_eq!(
             profile_of(&root.path().join(".omp").join("agent")),
             "default"
+        );
+    }
+
+    /// omp 19.2.0's `auth_credentials` has no `salt` column: its rows still sign the server in, unsealed.
+    #[test]
+    fn reads_a_credential_from_an_agent_db_without_a_salt_column() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join("mcp.json"),
+            json!({"mcpServers": {"mobbin": {"type": "http", "url": MOBBIN}}}).to_string(),
+        )
+        .unwrap();
+        let db = Connection::open(dir.path().join("agent.db")).unwrap();
+        db.execute_batch(
+            "CREATE TABLE auth_credentials (id INTEGER PRIMARY KEY AUTOINCREMENT, provider TEXT NOT NULL, \
+             credential_type TEXT NOT NULL, data TEXT NOT NULL, disabled_cause TEXT DEFAULT NULL, \
+             identity_key TEXT DEFAULT NULL, created_at INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL DEFAULT 0)",
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO auth_credentials (provider, credential_type, data) VALUES (?1, 'oauth', ?2)",
+            rusqlite::params![
+                format!("mcp_oauth:profile:default:{MOBBIN}"),
+                json!({"access": TOKEN, "refresh": "r", "expires": FAR}).to_string()
+            ],
+        )
+        .unwrap();
+        drop(db);
+        let mcp = load_mobbin(dir.path());
+        assert!(mcp.skipped.is_empty(), "{mcp:?}");
+        assert_eq!(
+            server(&mcp, "mobbin"),
+            &UserMcpTransport::Http {
+                url: MOBBIN.into(),
+                headers: BTreeMap::from([("Authorization".into(), format!("Bearer {TOKEN}"))]),
+            }
         );
     }
 
