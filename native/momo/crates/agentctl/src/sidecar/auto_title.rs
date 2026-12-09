@@ -1142,6 +1142,9 @@ mod lane_tests {
 
     #[tokio::test]
     async fn a_provider_cli_session_is_named_once_after_its_first_turn_and_keeps_the_name() {
+        // The journal names the session through `momo_agent::hooks::catalog_prompt_title`, which this crate answers
+        // only once its hooks are installed (as `lib.rs` does in the app); a test run alone or in a shard has not.
+        crate::agent_hooks::install();
         let profile = tempfile::tempdir().unwrap();
         let cli = TitleCli::new(Reply::Answer("\"로그인 오류 수정\"\n"));
         let first = "로그인 비밀번호 에러 메시지 버그 수정해줘";
