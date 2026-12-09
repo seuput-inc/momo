@@ -6657,6 +6657,13 @@ export const en: Record<string, string> = {
 	"mcp.reason.alsoIn": "Taken from {tool}'s config",
 	"mcp.signin.required": "Sign-in needed",
 	"mcp.signin.expired": "Sign-in expired",
+	"mcp.session.out": "Not given to this {backend} session: {reason}",
+	"mcp.session.reason.not_allowed": "this bot's owner hasn't allowed it",
+	"mcp.session.reason.credential_sealed":
+		"its sign-in is locked in omp's credential vault, which only an omp session opens",
+	"mcp.session.reason.command_value": "a value of it runs a command, which only omp runs",
+	"mcp.session.reason.invalid": "its config has no command or URL",
+	"mcp.session.reason.unsupported": "this backend can't reach it (its transport, working folder or name)",
 	"mcp.action.signIn": "Sign in",
 	"mcp.action.turnOn": "Turn on",
 	"mcp.action.adopt": "Use in omp",

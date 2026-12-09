@@ -213,6 +213,8 @@ export const QUOTA_FREE_COMMAND_TYPES = [
 	"get_next_prompt",
 	"get_omp_update",
 	"get_orphan_worktrees",
+	// A tab on another backend: which of the person's MCP servers its backend gets, read from disk; no model.
+	"get_session_mcp",
 	"get_saved_worktrees",
 	"get_plugin_detail",
 	// Plugin UI contributions (local/plugin-ui.ts): the bridge's manifest read and the core's consent record, no model.

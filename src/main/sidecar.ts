@@ -45,10 +45,12 @@ import { mainT } from "./i18n";
 import { localHandlerFor, localResponse, runLocalCommand } from "./local";
 import { type AgentHostContext, agentHostCommand } from "./local/agent-host";
 import { workspaceGit } from "./local/git";
+import { keepMcpSignInsFresh } from "./local/mcp-token-keeper";
 import { promptHistoryWithoutOmp, switchAccountForModel } from "./local/settings";
 import { type BridgeClient, type LocalCommandContext, LocalCommandError, type OmpRuntime } from "./local/types";
 import { nativeBinPath } from "./native-bin";
 import { parseNativeSessionOwner } from "./native-session-delete";
+import { ompAvailability } from "./omp-availability";
 import {
 	type BuiltinLaunch,
 	type OmpLaunch,
@@ -927,6 +929,8 @@ export class SidecarManager extends EventEmitter {
 	#desktopProcess: (DesktopSlotProcess & { owner: number }) | null = null;
 	/** The running omp's bridge; null while none runs. */
 	#bridge: BridgeRelay | null = null;
+	/** Releases the hold that keeps this tab's MCP sign-ins fresh while it runs on another backend. */
+	#mcpSignIns: (() => void) | null = null;
 	/** The spawned process is a tab on another backend (`executionHost: "agent"`): no bridge, the core's lane answers. */
 	#agentLane = false;
 	/** What the lane of a tab on another backend was last told of prompt suggestions (null: an OMP lane). */
@@ -1851,6 +1855,8 @@ export class SidecarManager extends EventEmitter {
 		this.#rpcClient = null;
 		this.#bridge?.close();
 		this.#bridge = null;
+		this.#mcpSignIns?.();
+		this.#mcpSignIns = null;
 	}
 
 	// ---- What the lane says -------------------------------------------------------------------------------------
@@ -2091,6 +2097,14 @@ export class SidecarManager extends EventEmitter {
 				? null
 				: new BridgeRelay(this.#tab, () => ++this.#seq, generation, event.spawnId, event.wrapped);
 		this.#bridge = relay;
+		// Another backend's tab gets the person's MCP servers with their stored tokens, which no omp refreshes for it.
+		// Without omp there is no sign-in to keep, and nothing may reach the stock helper.
+		if (event.executionHost === "agent")
+			this.#mcpSignIns = keepMcpSignInsFresh(this.cwd, cwd =>
+				ompAvailability() === "missing"
+					? Promise.resolve()
+					: stockHelperRequest("mcp.refresh", { cwd }, { timeoutMs: 60_000 }),
+			);
 		const client: RpcClient = new RpcClient({
 			send: (command, timeoutMs, signal) => this.#command(command, timeoutMs, signal),
 			local: (command, timeoutMs) => {
