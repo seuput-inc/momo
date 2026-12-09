@@ -55,6 +55,6 @@ externals in `electron.vite.config.ts` (and the `electron`/`original-fs`/`node:o
 option of `window.ts`; `process.getSystemVersion()`/`process.versions.electron` reads; `Electron.*` sync NativeImage
 handling in `preview-stream.ts`.
 
-W2 (the entry points moved to `tauri-shell/src/entry.rs`): `deep-link.ts`; `app.on("activate" | "open-url" | "open-file")`,
-`app.onSecondInstance` and `app.setAsDefaultProtocolClient` (the installer and the bundle register `momo://`);
+W2 (the entry points moved to `tauri-shell/src/entry.rs`): `deep-link.ts`; `app.on("activate" | "open-url" | "open-file")`
+and `app.onSecondInstance`; main's own `momo://` registration (the installer and the bundle register the scheme);
 `globalShortcut` (the shell registers the window shortcut itself).
