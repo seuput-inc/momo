@@ -25,12 +25,7 @@ async fn enospc_at_v21_prunes_only_after_the_latest_history_lands() {
                 cwd: "project".into(),
                 label: Some("한글".into()),
                 visual: None,
-                tab_ids: catalog
-                    .records
-                    .first()
-                    .map(|r| vec![r.id.clone()])
-                    .unwrap_or_default(),
-                tab_limit: 8,
+                tab: "tab".into(),
             };
             let page = Page {
                 kind: Kind::Inline,
@@ -76,4 +71,76 @@ async fn enospc_at_v21_prunes_only_after_the_latest_history_lands() {
     assert_eq!(fs::read(folder.join("v21.html")).unwrap(), [21]);
     assert_eq!(fs::read(folder.join("v22.html")).unwrap(), [22]);
     fs::remove_dir_all(dir).unwrap();
+}
+
+fn inline(n: u8) -> Page {
+    Page {
+        kind: Kind::Inline,
+        target: String::new(),
+        root: PathBuf::new(),
+        entry: "index.html".into(),
+        label: "Visual".into(),
+        content: Some(vec![n]),
+    }
+}
+
+fn opened_id(reply: &Reply) -> String {
+    let value: serde_json::Value = serde_json::from_str(reply.result.get()).unwrap();
+    value["item"]["record"]["id"].as_str().unwrap().to_owned()
+}
+
+#[test]
+fn each_tab_keeps_its_own_visuals_and_no_more_than_the_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut catalog = Catalog {
+        dir: dir.path().to_path_buf(),
+        records: Vec::new(),
+        tabs: HashMap::new(),
+    };
+    let open = |catalog: &mut Catalog, tab: &str, label: &str, visual: Option<String>, n: u8| {
+        let p = Open {
+            cwd: "project".into(),
+            label: Some(label.into()),
+            visual,
+            tab: tab.into(),
+        };
+        catalog.open(p, inline(n), |file, bytes| {
+            write_atomic_if(file, bytes, None, 0o777, &|| true)
+        })
+    };
+    let chart = opened_id(&open(&mut catalog, "a", "Chart", None, 1).unwrap());
+    assert_eq!(catalog.shown("a"), std::slice::from_ref(&chart));
+    assert!(catalog.shown("b").is_empty());
+    // Another tab's same label is a visual of its own; a version goes only to the tab's own.
+    let other = opened_id(&open(&mut catalog, "b", "Chart", None, 1).unwrap());
+    assert_ne!(other, chart);
+    let fault = open(&mut catalog, "b", "Other", Some(chart.clone()), 2)
+        .err()
+        .unwrap();
+    assert_eq!(fault.message, format!("No visual {chart} in this tab"));
+    // "All visuals" adds one to a tab; an unknown id is refused.
+    assert!(catalog.show("b".into(), chart.clone()));
+    assert!(!catalog.show("b".into(), "0000000000000000".into()));
+    assert_eq!(catalog.shown("b"), [other.clone(), chart.clone()]);
+    assert_eq!(
+        opened_id(&open(&mut catalog, "b", "Chart", Some(chart.clone()), 2).unwrap()),
+        chart
+    );
+    catalog.hide("b", &other);
+    assert_eq!(catalog.shown("b"), std::slice::from_ref(&chart));
+    catalog.hide("b", &chart);
+    assert!(!catalog.tabs.contains_key("b"));
+    // A tab opens at most `TAB_VISUALS`; "All visuals" drops the tab's oldest instead.
+    for n in 1..TAB_VISUALS {
+        open(&mut catalog, "a", &format!("more {n}"), None, n as u8).unwrap();
+    }
+    let fault = open(&mut catalog, "a", "one too many", None, 9)
+        .err()
+        .unwrap();
+    assert!(fault.message.contains("already shows 8 visuals"));
+    assert!(catalog.show("a".into(), other.clone()));
+    let shown = catalog.shown("a");
+    assert_eq!(shown.len(), TAB_VISUALS);
+    assert!(!shown.contains(&chart));
+    assert_eq!(shown.last(), Some(&other));
 }

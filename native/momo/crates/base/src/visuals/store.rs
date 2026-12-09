@@ -1,8 +1,10 @@
-//! The existing history.json and v<N> files. Tab membership comes from the window host.
+//! The existing history.json and v<N> files, and which visuals each tab shows (this launch only: a new launch knows
+//! the visuals but no tab shows them until one is opened again).
 mod display;
 #[cfg(test)]
 mod tests;
 use crate::handle;
+use std::collections::HashMap;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -20,6 +22,8 @@ use crate::server::{Fault, Registry, Reply};
 
 const MAX_VERSIONS: usize = 20;
 const MAX_RECORDS: usize = 100;
+/// Visuals one tab keeps open at once.
+const TAB_VISUALS: usize = 8;
 
 #[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -71,6 +75,8 @@ pub(super) fn valid_id(id: &str) -> bool {
 struct Catalog {
     dir: PathBuf,
     records: Vec<Record>,
+    /// The visuals each tab shows, oldest first (main's `VisualStore.forTab`).
+    tabs: HashMap<String, Vec<String>>,
 }
 static CATALOG: Mutex<Option<Catalog>> = Mutex::new(None);
 
@@ -109,7 +115,11 @@ async fn with_catalog<T: Send + 'static>(
             Err(e) if e.kind() == ErrorKind::NotFound => Vec::new(),
             Err(e) => return Err(fault(&e, "read", &file)),
         };
-        let catalog = slot.insert(Catalog { dir, records });
+        let catalog = slot.insert(Catalog {
+            dir,
+            records,
+            tabs: HashMap::new(),
+        });
         if durable {
             catalog.prune();
         }
@@ -184,8 +194,8 @@ struct Open {
     cwd: String,
     label: Option<String>,
     visual: Option<String>,
-    tab_ids: Vec<String>,
-    tab_limit: usize,
+    /// The tab it opens in: its own visuals are the ones a new version may go to.
+    tab: String,
 }
 
 fn snapshot_folder(dir: &Path, id: &str) -> Result<PathBuf, Fault> {
@@ -216,8 +226,9 @@ impl Catalog {
         page: Page,
         save: impl FnOnce(&Path, &[u8]) -> Result<bool, Fault>,
     ) -> Result<Reply, Fault> {
+        let tab_ids = self.tabs.get(&p.tab).cloned().unwrap_or_default();
         let own = || {
-            p.tab_ids
+            tab_ids
                 .iter()
                 .filter_map(|id| self.records.iter().position(|r| r.id == *id))
         };
@@ -254,13 +265,10 @@ impl Catalog {
             if let Some(id) = p.visual {
                 return Err(Fault::new("visual", format!("No visual {id} in this tab")));
             }
-            if own().count() >= p.tab_limit {
+            if own().count() >= TAB_VISUALS {
                 return Err(Fault::new(
                     "visual",
-                    format!(
-                        "This tab already shows {} visuals; close one first",
-                        p.tab_limit
-                    ),
+                    format!("This tab already shows {TAB_VISUALS} visuals; close one first"),
                 ));
             }
             let mut bytes = [0; 8];
@@ -376,7 +384,43 @@ impl Catalog {
         if save(&self.dir.join("history.json"), &bytes)? {
             self.prune();
         }
+        for ids in self.tabs.values_mut() {
+            ids.retain(|id| !evicted.iter().any(|r| r.id == *id));
+        }
+        let shown = self.tabs.entry(p.tab).or_default();
+        if !shown.contains(&self.records[0].id) {
+            shown.push(self.records[0].id.clone());
+        }
         display::opened(&self.records[0], added, &evicted)
+    }
+
+    /// The visuals `tab` shows, oldest first.
+    fn shown(&self, tab: &str) -> Vec<String> {
+        self.tabs.get(tab).cloned().unwrap_or_default()
+    }
+
+    /// Show visual `id` from "All visuals" in `tab` too (its oldest goes past `TAB_VISUALS`); false when no visual is
+    /// `id`.
+    fn show(&mut self, tab: String, id: String) -> bool {
+        if !self.records.iter().any(|r| r.id == id) {
+            return false;
+        }
+        let ids = self.tabs.entry(tab).or_default();
+        if !ids.contains(&id) {
+            ids.push(id);
+            let surplus = ids.len().saturating_sub(TAB_VISUALS);
+            ids.drain(..surplus);
+        }
+        true
+    }
+
+    fn hide(&mut self, tab: &str, id: &str) {
+        if let Some(ids) = self.tabs.get_mut(tab) {
+            ids.retain(|shown| shown != id);
+            if ids.is_empty() {
+                self.tabs.remove(tab);
+            }
+        }
     }
 }
 
@@ -547,6 +591,33 @@ pub fn register(registry: &mut Registry) {
         #[serde(flatten)]
         open: Open,
     }
+    /// Which visuals a tab shows: `list` its ids, `add` one from "All visuals" (false when unknown), `remove` one.
+    #[derive(Deserialize)]
+    #[serde(tag = "action", rename_all = "lowercase")]
+    enum TabAction {
+        List,
+        Add { id: String },
+        Remove { id: String },
+    }
+    #[derive(Deserialize)]
+    struct TabRequest {
+        dir: PathBuf,
+        tab: String,
+        #[serde(flatten)]
+        action: TabAction,
+    }
+    handle!(registry, "visual.tab", |call| async move {
+        let p: TabRequest = call.params()?;
+        with_catalog(p.dir, move |c| match p.action {
+            TabAction::List => Reply::json(&c.shown(&p.tab)),
+            TabAction::Add { id } => Reply::json(&c.show(p.tab, id)),
+            TabAction::Remove { id } => {
+                c.hide(&p.tab, &id);
+                Reply::json(&None::<()>)
+            }
+        })
+        .await
+    });
     handle!(registry, "visual.open", |call| async move {
         let p: Request = call.params()?;
         let page = p.input.prepare(&p.open.cwd, call.bin).await?;

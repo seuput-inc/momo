@@ -1,8 +1,12 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { checkCompilerInputs, REPO_ROOT, readBuildRecord, sourceFiles, sourceSha256, stagedDir } from "./build-native";
+
+afterEach(() => {
+	vi.unstubAllEnvs();
+});
 
 it("resolves the staging directory under the checkout cache", () => {
 	expect(stagedDir()).toBe(path.join(REPO_ROOT, ".cache", "momo-bin", `${process.platform}-${process.arch}`));
@@ -59,6 +63,21 @@ it("reuses the native release build for integration-test and shell changes, not 
 	} finally {
 		fs.rmSync(root, { recursive: true, force: true });
 	}
+});
+
+it("keys the build on the runner's OS image, not on which weekly build of it the runner got", () => {
+	vi.stubEnv("ImageOS", "macos15");
+	vi.stubEnv("ImageVersion", "20261201.0001");
+	const before = sourceSha256();
+	vi.stubEnv("ImageVersion", "20261208.0042");
+	expect(sourceSha256()).toBe(before);
+	vi.stubEnv("ImageVersion", undefined);
+	expect(sourceSha256()).toBe(before);
+	vi.stubEnv("ImageOS", "macos26");
+	expect(sourceSha256()).not.toBe(before);
+	vi.stubEnv("ImageOS", "macos15");
+	vi.stubEnv("MACOSX_DEPLOYMENT_TARGET", "99.0");
+	expect(sourceSha256()).not.toBe(before);
 });
 
 it("refuses a link in the built-in skills, which would embed a file from elsewhere", () => {
