@@ -277,17 +277,21 @@ export const SCHEDULES_EVENT = "host.schedules.changed";
  * device's core passes it on (`devices/notices.rs`).
  */
 export const MODELS_CHANGED_EVENT = "host.models.changed";
-/** The host's sidebar project list changed (data: SidebarProjectsState); sent to every connected device. */
+/**
+ * The host's sidebar project list changed (data: SidebarProjectsState); sent to every connected device. A device's core
+ * passes it on (`devices/notices.rs`) and its main checks it with `SidebarProjectsStateSchema`.
+ */
 export const PROJECTS_EVENT = "host.projects.changed";
 /**
  * What paired devices list of the host's bots changed (data: SharedBotsDelta on the version the device holds; a device
- * on another version reads `host.bots.list` again); sent to every connected device. An older device drops it.
+ * on another version reads `host.bots.list` again); sent to every connected device. An older device drops it. A
+ * device's core checks its shape (`devices/notices.rs`).
  */
 export const BOTS_EVENT = "host.bots.changed";
 export const ITEMS_V2_METHOD = "host.bots.itemsV2";
 export const ITEMS_CHANGE_METHOD = "host.bots.itemsChange";
+/** The host's item feed changed (data: exactly `{ protocol: 2 }`, checked by a device's core, `devices/notices.rs`). */
 export const ITEMS_V2_CHANGED = "host.bots.itemsV2Changed";
-export const ItemsV2Changed = z.strictObject({ protocol: z.literal(2) });
 /**
  * One of the host's bots posted in a group of the device it is sent to (data: BotsRoomPost): the device asked it
  * (`host.bots.command` `roomAsk`) and holds the room. Sent to that device only; an older device drops it.
@@ -380,14 +384,14 @@ export const MOBILE_WEB_LINK_METHOD = "host.mobileWeb.link";
  * started it and to every device with a tab on the run's session, so its person hears of it like of the host's own.
  */
 export const AUTOPILOT_NOTICE_EVENT = "host.autopilotNotice";
-export const AutopilotNoticeEvent = z.object({
-	kind: z.enum(["completion", "error"]),
-	title: z.string().max(200),
-	body: z.string().max(2000),
-	/** The run's session on the host, so the device can name the tab that shows it. */
-	sessionPath: z.string().max(4096).optional(),
-});
-export type AutopilotNoticeEvent = z.infer<typeof AutopilotNoticeEvent>;
+export interface AutopilotNoticeEvent {
+	kind: "completion" | "error";
+	/** At most 200 UTF-16 units; the body at most 2000 (a device's core checks both, `devices/notices.rs`). */
+	title: string;
+	body: string;
+	/** The run's session on the host (at most 4096), so the device can name the tab that shows it. */
+	sessionPath?: string;
+}
 /*
  * A device names itself (`peer.name`, `{name}`) or renames its host (`host.rename`, `{name}`) on the link, and a host
  * tells its devices its new name (event `host.name`, `{name}`) or asks one to rename itself (event `device.rename`,
@@ -982,16 +986,6 @@ export const SharedBotsSchema = z.looseObject({
 		items: z.array(z.looseObject({ id: z.string() })),
 	}),
 });
-/** The `host.bots.changed` event: what changed from the version `base`. */
-export const SharedBotsDeltaSchema = z.looseObject({
-	base: z.string().min(1),
-	version: z.string().min(1),
-	set: z.looseObject({
-		bots: z.array(z.looseObject({ id: z.string() })),
-		items: z.array(z.looseObject({ id: z.string() })),
-	}),
-	remove: z.looseObject({ bots: z.array(z.string()), items: z.array(z.string()) }),
-});
 /** The `host.bots.roomPost` event: a post of the host's bot `bot` in the device's group `room`, kept once by `id`. */
 export const BotsRoomPostSchema = z.object({
 	room: z.string().min(1).max(200),
@@ -1348,7 +1342,7 @@ export function decodeBinaryRead(raw: unknown, method = "host.fs.readBinary"): I
  * delete under this host. `sessions.deleted {paths}` answers, for the session paths a device's tabs on this host hold
  * (`SessionsDeletedParams`), which of them are deleted (the tombstones, `deleted-sessions.ts`), so a device that was
  * off the link at the delete learns it as its link comes up. An older host answers `unsupported` and sends no push;
- * an older device drops the event name.
+ * an older device drops the event name. A device's core checks the push (`devices/notices.rs`).
  */
 export const SESSIONS_DELETED_EVENT = "host.sessionsDeleted";
 export const SESSIONS_DELETED_METHOD = "sessions.deleted";

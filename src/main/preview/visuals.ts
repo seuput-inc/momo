@@ -50,8 +50,8 @@ export class VisualStore {
 		this.#dir = dir;
 	}
 
-	async #call<T>(method: string, params: Record<string, unknown>, bin?: Buffer) {
-		return core().call<T>(method, { dir: this.#dir, ...params }, bin ? { bin } : undefined);
+	#call<T>(method: string, params: Record<string, unknown>) {
+		return core().call<T>(method, { dir: this.#dir, ...params });
 	}
 
 	async #tab<T>(tabId: string, action: { action: "list" } | { action: "add"; id: string }): Promise<T> {
