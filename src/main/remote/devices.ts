@@ -54,12 +54,7 @@ import type { WorkerRoute } from "../../shared/orchestration";
 import type { SchedulesState } from "../../shared/schedules";
 import type { VersionedSessionList } from "../../shared/session-list-delta";
 import { sessionPathOptionsForPlatform } from "../../shared/session-path-match";
-import {
-	applySummaryChange,
-	type SummariesChanged,
-	type SummaryDelta,
-	type VersionedSummaries,
-} from "../../shared/session-summary";
+import { applySummaryChange, type SummariesChanged, type VersionedSummaries } from "../../shared/session-summary";
 import {
 	type IpcSidebarProjects,
 	SIDEBAR_PROJECTS_STATE,
@@ -84,8 +79,6 @@ import {
 	KEPT_TABS_METHOD,
 	KeptTab,
 	KeptTabsReply,
-	MODEL_WAIT_EVENT,
-	MODELS_CHANGED_EVENT,
 	OMP_UPDATE_EVENT,
 	OmpUpdateStateSchema,
 	PORT_TUNNEL_EVENT,
@@ -95,7 +88,6 @@ import {
 	PreviewRelayEvent,
 	SCHEDULES_EVENT,
 	SchedulesStateSchema,
-	SESSION_LINKS_EVENT,
 	SESSIONS_CHANGED_EVENT,
 	SESSIONS_DELETED_EVENT,
 	SESSIONS_DELETED_MAX_PATHS,
@@ -104,10 +96,6 @@ import {
 	SharedBotsDeltaSchema,
 	SharedBotsSchema,
 	SidebarProjectsStateSchema,
-	SUMMARIES_EVENT,
-	SUMMARIES_METHOD,
-	SummaryDeltaSchema,
-	VersionedSummariesSchema,
 } from "./app-protocol";
 import { HELLO_CAPABILITIES, RemoteClient, RemoteError, type WakeTrigger } from "./client";
 import { CoreRemoteTab, type RemoteTabLogStep } from "./core-remote-tab";
@@ -129,7 +117,6 @@ export const IMAGE_BLOB_CACHE_BYTES = 256 * 1024 * 1024;
 /** What it keeps of their transcripts: a few weeks of a heavy user's subagents without their pictures. */
 export const TRANSCRIPT_CACHE_BYTES = 128 * 1024 * 1024;
 
-const ModelWaitCountsSchema = z.object({ counts: z.record(z.string(), z.number().int().nonnegative()) });
 /** Usage counters reach the Settings view at most this often. */
 const QUOTA_BROADCAST_MS = 1_000;
 const Limit = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional();
@@ -1074,7 +1061,10 @@ export class RemoteDevices {
 				this.#deps.modelWait?.setHostCounts(deviceId, undefined);
 				if (link.summaries) {
 					link.summaries = undefined;
-					this.#broadcastSummaries(deviceId, OFFLINE_SUMMARIES);
+					this.#deps.broadcast(IPC_EVENTS.SESSION_SUMMARIES_CHANGED, {
+						device: deviceId,
+						change: OFFLINE_SUMMARIES,
+					} satisfies SummariesChanged);
 				}
 			}
 			this.#broadcastState();
@@ -1086,13 +1076,41 @@ export class RemoteDevices {
 			if (link.itemsFeedRequested) for (const listener of this.#itemsListeners) listener(deviceId, true);
 			void this.#readBots(deviceId, link);
 			if (this.#legacyBotsDemand) void this.#readLegacy(deviceId, link).catch(() => {});
-			void this.#readSummaries(deviceId, link);
 			// Its session list went stale while it was away (or never loaded).
 			link.sessions.stale();
 			for (const listener of this.#hostOnline) listener(deviceId);
 		});
 		client.on("view", () => {
 			if (this.#links.get(deviceId) === link) this.#broadcastState();
+		});
+		// What the core checked of the host's notices (`devices/notices.rs`), each passed on here.
+		client.on("notice", notice => {
+			if (this.#links.get(deviceId) !== link) return;
+			switch (notice.kind) {
+				case "modelWait":
+					// The host's own count (its account); none from an older host leaves this computer's view.
+					this.#deps.modelWait?.setHostCounts(deviceId, notice.data.counts);
+					return;
+				case "models":
+					// The windows read the focused tab's catalog and the open list again, which is that host's when a tab of it is focused.
+					this.#deps.broadcast(IPC_EVENTS.MODELS_CONFIG_CHANGED, undefined);
+					return;
+				case "sessionLinks":
+					this.#deps.broadcast(IPC_EVENTS.SESSION_LINKS_CHANGED, {
+						device: deviceId,
+					} satisfies IpcSessionLinksChanged);
+					return;
+				case "summaries": {
+					// The core tells only a change that applies here: the whole set, or a delta on the version held.
+					const next = applySummaryChange(link.summaries ?? null, notice.data);
+					if (!next || client.state !== "online") return;
+					link.summaries = next;
+					this.#deps.broadcast(IPC_EVENTS.SESSION_SUMMARIES_CHANGED, {
+						device: deviceId,
+						change: notice.data,
+					} satisfies SummariesChanged);
+				}
+			}
 		});
 		client.on("event", (event, data) => {
 			if (event === "host.item.check") {
@@ -1151,12 +1169,6 @@ export class RemoteDevices {
 				if (this.#links.get(deviceId) === link && client.state === "online") link.sessions.hostChanged(data);
 				return;
 			}
-			if (event === MODEL_WAIT_EVENT) {
-				// The host's own count (its account); a malformed one, or none from an older host, leaves this computer's view.
-				const counts = ModelWaitCountsSchema.safeParse(data);
-				if (counts.success) this.#deps.modelWait?.setHostCounts(deviceId, counts.data.counts);
-				return;
-			}
 			if (event === OMP_UPDATE_EVENT) {
 				const state = OmpUpdateStateSchema.safeParse(data);
 				if (state.success) {
@@ -1171,30 +1183,6 @@ export class RemoteDevices {
 					const update: IpcHostSchedules = { device: deviceId, state: state.data };
 					this.#deps.broadcast(IPC_EVENTS.HOST_SCHEDULES_STATE, update);
 				}
-				return;
-			}
-			if (event === MODELS_CHANGED_EVENT) {
-				// No data: the windows read the focused tab's catalog and the open list again, which is that host's when a tab of it is focused.
-				this.#deps.broadcast(IPC_EVENTS.MODELS_CONFIG_CHANGED, undefined);
-				return;
-			}
-			if (event === SESSION_LINKS_EVENT) {
-				this.#deps.broadcast(IPC_EVENTS.SESSION_LINKS_CHANGED, {
-					device: deviceId,
-				} satisfies IpcSessionLinksChanged);
-				return;
-			}
-			if (event === SUMMARIES_EVENT) {
-				const delta = SummaryDeltaSchema.safeParse(data);
-				if (!delta.success || link.client.state !== "online") return;
-				const next = applySummaryChange(link.summaries ?? null, delta.data as SummaryDelta);
-				// A change made on a version this computer does not hold: it missed one, so it reads the whole set.
-				if (!next) {
-					void this.#readSummaries(deviceId, link);
-					return;
-				}
-				link.summaries = next;
-				this.#broadcastSummaries(deviceId, delta.data as SummaryDelta);
 				return;
 			}
 			if (event === SESSIONS_DELETED_EVENT) {
@@ -1338,27 +1326,6 @@ export class RemoteDevices {
 		} finally {
 			if (this.#mirrorWrites.get(deviceId) === next) this.#mirrorWrites.delete(deviceId);
 		}
-	}
-
-	/**
-	 * The host's session summaries, whole: as the link comes up and whenever a change did not apply on the copy here. A
-	 * host that does not know the method (an older Momo) sends none, and its section shows no live state.
-	 */
-	async #readSummaries(deviceId: string, link: HostLink): Promise<void> {
-		try {
-			const read = VersionedSummariesSchema.safeParse(await link.client.request<unknown>(SUMMARIES_METHOD, {}));
-			if (!read.success || link.client.state !== "online") return;
-			const next = applySummaryChange(link.summaries ?? null, read.data as VersionedSummaries);
-			if (!next || next === link.summaries) return;
-			link.summaries = next;
-			this.#broadcastSummaries(deviceId, next);
-		} catch {
-			// unsupported, or the link dropped again: the next push or link-up says it.
-		}
-	}
-
-	#broadcastSummaries(device: string, change: SummaryDelta | VersionedSummaries): void {
-		this.#deps.broadcast(IPC_EVENTS.SESSION_SUMMARIES_CHANGED, { device, change } satisfies SummariesChanged);
 	}
 
 	/** A paired host's session summaries as this computer holds them; null while offline or from an older host. */

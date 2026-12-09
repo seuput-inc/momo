@@ -266,14 +266,15 @@ export const OMP_UPDATE_EVENT = "host.ompUpdate.changed";
 /**
  * The sessions waiting on each provider on the host changed (data: `{ counts: { [provider]: number } }`); sent to every
  * connected device. A tab a device views says "n sessions wait together" from it: it is the host's account. An older
- * host never sends it and an older device drops the name.
+ * host never sends it and an older device drops the name. A device's core checks it (`devices/notices.rs`).
  */
 export const MODEL_WAIT_EVENT = "host.modelWait.changed";
 /** The host's scheduled runs changed (data: SchedulesState); sent to every connected device. */
 export const SCHEDULES_EVENT = "host.schedules.changed";
 /**
  * The host's models.yml was changed by the host itself (a local inference engine came or went; no data); sent to every
- * connected device, whose open provider list and model picker of that host read again. An older device drops it.
+ * connected device, whose open provider list and model picker of that host read again. An older device drops it. A
+ * device's core passes it on (`devices/notices.rs`).
  */
 export const MODELS_CHANGED_EVENT = "host.models.changed";
 /** The host's sidebar project list changed (data: SidebarProjectsState); sent to every connected device. */
@@ -292,7 +293,10 @@ export const ItemsV2Changed = z.strictObject({ protocol: z.literal(2) });
  * (`host.bots.command` `roomAsk`) and holds the room. Sent to that device only; an older device drops it.
  */
 export const BOTS_ROOM_EVENT = "host.bots.roomPost";
-/** A session's links on the host changed (no data); sent to every connected device, whose rows read them again. */
+/**
+ * A session's links on the host changed (no data); sent to every connected device, whose rows read them again. A
+ * device's core passes it on (`devices/notices.rs`).
+ */
 export const SESSION_LINKS_EVENT = "host.sessionLinks.changed";
 /**
  * Agent browsing's tunnel (`host.previewRelay.*` above). The params are strict: nothing a device sends names an address,
@@ -350,42 +354,10 @@ export type PortTunnelEvent = z.infer<typeof PortTunnelEvent>;
 /**
  * This computer's session summaries changed (data: a `SummaryDelta`), sent to every connected device; `sessions.summaries
  * {}` answers the whole set (a device reads it as its link comes up and whenever a change does not apply on its copy).
+ * A device's core checks both (`SessionSummary` as it crosses the link) and keeps the version (`devices/notices.rs`).
  */
 export const SUMMARIES_EVENT = "host.summaries";
 export const SUMMARIES_METHOD = "sessions.summaries";
-const SummaryAgentSchema = z
-	.object({ id: z.string().min(1), index: z.number(), agent: z.string(), status: z.string(), startedAt: z.number() })
-	.passthrough();
-const SessionSummarySchema = z
-	.object({
-		sessionPath: z.string().min(1),
-		tabId: z.string().min(1),
-		cwd: z.string(),
-		kind: z.enum(["agent", "chat"]),
-		status: z.enum(["asleep", "starting", "ready", "running", "exited", "error", "restarting", "waiting"]),
-		title: z.string().optional(),
-		autoTitle: z.string().optional(),
-		ask: z.enum(["input", "approval"]).optional(),
-		requests: z
-			.array(
-				z.object({
-					id: z.string().min(1).max(512),
-					kind: z.enum(["input", "approval"]),
-					label: z.string().max(240),
-					askedAt: z.number().int().nonnegative(),
-				}),
-			)
-			.optional(),
-		agents: z.array(SummaryAgentSchema),
-	})
-	.passthrough();
-export const VersionedSummariesSchema = z.object({ version: z.string(), sessions: z.array(SessionSummarySchema) });
-export const SummaryDeltaSchema = z.object({
-	base: z.string(),
-	version: z.string(),
-	set: z.array(SessionSummarySchema),
-	remove: z.array(z.string()),
-});
 /**
  * The tabs this computer's windows hold on a paired device that a session of this computer opened changed (data:
  * `{ tabs: RemoteOpenedTab[] }`), sent to every connected device, so its section of this computer nests each under its

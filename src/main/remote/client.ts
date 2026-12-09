@@ -6,11 +6,13 @@
  * refused-retry window). The core numbers every request on the link, keeps its deadline and matches its answer
  * (`remote.client.send`), telling it as `remote.client.answer` on the stream the link's events take: a reply's answer
  * before the frames behind it, a link's end after its `offline`. It hands each `tab.event` to the device's tab in the
- * core (`tabs.rs`), and keeps what the host tells of itself (`host_view.rs`: its opened tabs and Mobile web address),
- * told here with the state. Main hears the link's other events here.
+ * core (`tabs.rs`), keeps what the host tells of itself (`host_view.rs`: its opened tabs and Mobile web address),
+ * told here with the state, and checks the notices main only passes on and the host's session summaries (`notices.rs`),
+ * told here as `notice`. Main hears the link's other events here.
  */
 import { EventEmitter } from "node:events";
 import type { RemoteOpenedTab } from "../../shared/ipc-types";
+import type { SummaryDelta, VersionedSummaries } from "../../shared/session-summary";
 import { CORE_EXITED, core } from "../core/process";
 import { openAgain } from "../core/reopen";
 import type { HostHello } from "./host-server";
@@ -204,6 +206,16 @@ interface ClientTold {
 	webUrl: string | null;
 }
 
+/**
+ * A host's notice the core checked (`remote.client.notice`, `devices/notices.rs`): its model-wait counts, a change of its
+ * session links or its models.yml, or a change of its session summaries that applies on the copy main holds.
+ */
+export type HostNotice =
+	| { kind: "modelWait"; data: { counts: Record<string, number> } }
+	| { kind: "sessionLinks"; data: null }
+	| { kind: "models"; data: null }
+	| { kind: "summaries"; data: SummaryDelta | VersionedSummaries };
+
 const clients = new Map<number, RemoteClient>();
 let routed = false;
 /** Main's requests, numbered across clients and cores, so an answer from a core that ended finds none. */
@@ -217,6 +229,10 @@ function route(): void {
 	process.on("remote.client.answer", data =>
 		clients.get((data as ClientAnswer).client)?.answered(data as ClientAnswer),
 	);
+	process.on("remote.client.notice", data => {
+		const { client, ...notice } = data as HostNotice & { client: number };
+		clients.get(client)?.noticed(notice as HostNotice);
+	});
 	process.on("remote.client.log", data => {
 		const { client, event, details } = data as {
 			client: number;
@@ -439,9 +455,11 @@ export class RemoteClient {
 	on(event: "event", fn: (event: string, data: unknown) => void): void;
 	/** While online, the host told a change of `remoteOpened` or `webUrl`. */
 	on(event: "view", fn: () => void): void;
+	/** A notice of the host's the core checked. */
+	on(event: "notice", fn: (notice: HostNotice) => void): void;
 	on(
-		event: "state" | "event" | "view",
-		fn: ((state: LinkState) => void) | ((event: string, data: unknown) => void),
+		event: "state" | "event" | "view" | "notice",
+		fn: ((state: LinkState) => void) | ((event: string, data: unknown) => void) | ((notice: HostNotice) => void),
 	): void {
 		this.#emitter.on(event, fn);
 	}
@@ -476,6 +494,11 @@ export class RemoteClient {
 		const moved = told.state !== this.#state;
 		this.#setState(told.state);
 		if (viewed && !moved && told.state === "online") this.#emitter.emit("view");
+	}
+
+	/** A notice of the host's the core checked, in its place among the link's events. */
+	noticed(notice: HostNotice): void {
+		if (!this.#closed) this.#emitter.emit("notice", notice);
 	}
 
 	/** A transition the core logged for this link. */
