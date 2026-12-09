@@ -473,3 +473,197 @@ describe("a bot made on this computer by a paired device or the CLI (#183)", () 
 		expect(f.itemsV2).not.toHaveBeenCalled();
 	});
 });
+
+describe("stale completed items never stick open across reconnects, missed pushes or drift (#233)", () => {
+	afterEach(() => vi.useRealTimers());
+
+	it("re-reads an online paired host on window focus even after its feed was ready, clearing completed items", async () => {
+		const f = fixture();
+		const target = new EventTarget();
+		const omp = (window as unknown as { omp: unknown }).omp;
+		vi.stubGlobal("window", Object.assign(target, { omp }));
+		vi.stubGlobal("document", Object.assign(new EventTarget(), { visibilityState: "visible" }));
+		const staleWorking = { ...row(198), status: "working" as const };
+		const stalePlanned = { ...row(203), status: "planned" as const };
+		const freshWorking = { ...row(232), status: "working" as const };
+		let hostClosedStale = false;
+		f.itemsV2.mockImplementation(async (device, request) => {
+			if (!device) return { ...seed([]), remote: [{ device: "macmini", name: "Mac mini", online: true }] };
+			if (!hostClosedStale) return seed([staleWorking, stalePlanned], "mini.1");
+			if (request.action === "itemsFeed" && request.since === "mini.1") {
+				return {
+					protocol: 2,
+					kind: "delta",
+					base: "mini.1",
+					version: "mini.5",
+					set: [freshWorking],
+					remove: [staleWorking.id, stalePlanned.id],
+					counts: { b: { openCount: 1, closedTotal: 2, archiveRevision: 5 } },
+				};
+			}
+			return seed([freshWorking], "mini.5");
+		});
+		const { useRemoteStore } = await import("./remote");
+		useRemoteStore.setState({
+			state: { hosts: [{ deviceId: "macmini", name: "Mac mini", state: "online" }] },
+		} as never);
+		const { ensureBots, listedBotItems, useBotsStore } = await import("./bots");
+		ensureBots();
+		await vi.waitFor(() =>
+			expect(listedBotItems(useBotsStore.getState().state, "macmini", "b").map(r => r.number)).toEqual([198, 203]),
+		);
+		expect(useBotsStore.getState().hostLive("macmini")).toBe(true);
+
+		// Items 198 & 203 complete on Mac mini while pushes are dropped; returning to the window catches up.
+		hostClosedStale = true;
+		target.dispatchEvent(new Event("focus"));
+		await vi.waitFor(() =>
+			expect(listedBotItems(useBotsStore.getState().state, "macmini", "b").map(r => r.number)).toEqual([232]),
+		);
+	});
+
+	it("forces a full seed on mobile web reconnect and resync, clearing pre-restart working/planned rows", async () => {
+		const f = fixture();
+		const stale = [
+			{ ...row(198), status: "working" as const },
+			{ ...row(199), status: "working" as const },
+			{ ...row(203), status: "planned" as const },
+		];
+		const fresh = [{ ...row(232), status: "working" as const }];
+		let onConn: ((state: "open" | "reconnecting") => void) | undefined;
+		const { setWebRuntime } = await import("../web/runtime");
+		setWebRuntime({
+			onConnectionState: (listener: (state: "open" | "reconnecting") => void) => {
+				onConn = listener;
+				return () => {};
+			},
+		} as never);
+		try {
+			f.itemsV2
+				.mockResolvedValueOnce(seed(stale, "run-old.50"))
+				.mockResolvedValueOnce(seed(fresh, "run-new.1"))
+				.mockResolvedValueOnce(seed([], "run-new.2"));
+			const { ensureBots, listedBotItems, reloadBotFeeds, useBotsStore } = await import("./bots");
+			ensureBots();
+			await vi.waitFor(() =>
+				expect(listedBotItems(useBotsStore.getState().state, undefined, "b").map(r => r.number)).toEqual([
+					198, 199, 203,
+				]),
+			);
+
+			onConn?.("open");
+			await vi.waitFor(() =>
+				expect(listedBotItems(useBotsStore.getState().state, undefined, "b").map(r => r.number)).toEqual([232]),
+			);
+			expect(f.itemsV2.mock.calls[1]).toEqual([null, { protocol: 2, action: "itemsFeed" }]);
+
+			reloadBotFeeds();
+			await vi.waitFor(() => expect(listedBotItems(useBotsStore.getState().state, undefined, "b")).toHaveLength(0));
+			expect(f.itemsV2.mock.calls[2]).toEqual([null, { protocol: 2, action: "itemsFeed" }]);
+		} finally {
+			setWebRuntime(null as never);
+		}
+	});
+
+	it("detects openCount drift in a delta and immediately fetches a clean full seed", async () => {
+		const f = fixture();
+		const staleWorking = { ...row(198), status: "working" as const };
+		const stalePlanned = { ...row(203), status: "planned" as const };
+		const freshWorking = { ...row(232), status: "working" as const };
+		f.itemsV2
+			.mockResolvedValueOnce(seed([staleWorking, stalePlanned], "desk.1"))
+			// Simulated drifted delta: adds #232 and reports openCount: 1, but missed removing #198/#203.
+			.mockResolvedValueOnce({
+				protocol: 2,
+				kind: "delta",
+				base: "desk.1",
+				version: "desk.2",
+				set: [freshWorking],
+				remove: [],
+				counts: { b: { openCount: 1, closedTotal: 2, archiveRevision: 2 } },
+			})
+			// Automatic recovery full seed returns only the authoritative open row #232.
+			.mockResolvedValueOnce({
+				...seed([freshWorking], "desk.2"),
+				counts: { b: { openCount: 1, closedTotal: 2, archiveRevision: 2 } },
+			});
+		const { ensureBots, listedBotItems, useBotsStore } = await import("./bots");
+		const published: number[][] = [];
+		useBotsStore.subscribe(s => {
+			published.push(listedBotItems(s.state, undefined, "b").map(r => r.number));
+		});
+		ensureBots();
+		await vi.waitFor(() =>
+			expect(listedBotItems(useBotsStore.getState().state, undefined, "b").map(r => r.number)).toEqual([198, 203]),
+		);
+
+		f.change(null);
+		await vi.waitFor(() =>
+			expect(listedBotItems(useBotsStore.getState().state, undefined, "b").map(r => r.number)).toEqual([232]),
+		);
+		expect(f.itemsV2.mock.lastCall).toEqual([null, { protocol: 2, action: "itemsFeed" }]);
+		// Never published the drifted intermediate combination [198, 203, 232].
+		expect(published).not.toContainEqual([198, 203, 232]);
+	});
+
+	it("keeps a forced seed as a seed when interrupted mid-flight or retried after failure", async () => {
+		vi.useFakeTimers();
+		const f = fixture();
+		const inFlight = Promise.withResolvers<Feed>();
+		f.itemsV2
+			.mockResolvedValueOnce(seed([row(198)], "desk.1"))
+			.mockReturnValueOnce(inFlight.promise)
+			.mockRejectedValueOnce(new Error("transient"))
+			.mockResolvedValueOnce(seed([row(232)], "desk.3"));
+		const { ensureBots, listedBotItems, useBotsStore } = await import("./bots");
+		ensureBots();
+		await vi.advanceTimersByTimeAsync(0);
+		expect(listedBotItems(useBotsStore.getState().state, undefined, "b").map(r => r.number)).toEqual([198]);
+
+		// Start a forced reseed, then interrupt it with a non-reseed push while in flight.
+		f.change(null, true);
+		f.change(null, false);
+		inFlight.resolve(seed([row(200)], "desk.2"));
+		await vi.advanceTimersByTimeAsync(0);
+		// Retry after failure must also keep `since` omitted (full seed).
+		await vi.advanceTimersByTimeAsync(500);
+		expect(listedBotItems(useBotsStore.getState().state, undefined, "b").map(r => r.number)).toEqual([232]);
+		expect(f.itemsV2.mock.calls.slice(1)).toEqual([
+			[null, { protocol: 2, action: "itemsFeed" }],
+			[null, { protocol: 2, action: "itemsFeed" }],
+			[null, { protocol: 2, action: "itemsFeed" }],
+		]);
+	});
+
+	it("forces a full seed when a paired host returns online and never marks an offline mirror as hostLive", async () => {
+		const f = fixture();
+		let online = false;
+		const stale = { ...row(198), status: "working" as const };
+		const fresh = { ...row(232), status: "working" as const };
+		f.itemsV2.mockImplementation(async device => {
+			if (!device) return { ...seed([]), remote: [{ device: "macmini", name: "Mac mini", online }] };
+			return online ? seed([fresh], "mini-new.1") : seed([stale], "mini-old.1");
+		});
+		const { useRemoteStore } = await import("./remote");
+		useRemoteStore.setState({
+			state: { hosts: [{ deviceId: "macmini", name: "Mac mini", state: "offline" }] },
+		} as never);
+		const { ensureBots, listedBotItems, useBotsStore } = await import("./bots");
+		ensureBots();
+		await vi.waitFor(() =>
+			expect(listedBotItems(useBotsStore.getState().state, "macmini", "b").map(r => r.number)).toEqual([198]),
+		);
+		expect(useBotsStore.getState().hostLive("macmini")).toBe(false);
+
+		online = true;
+		useRemoteStore.setState({
+			state: { hosts: [{ deviceId: "macmini", name: "Mac mini", state: "online" }] },
+		} as never);
+		await vi.waitFor(() =>
+			expect(listedBotItems(useBotsStore.getState().state, "macmini", "b").map(r => r.number)).toEqual([232]),
+		);
+		expect(useBotsStore.getState().hostLive("macmini")).toBe(true);
+		const peerCalls = f.itemsV2.mock.calls.filter(([device]) => device === "macmini");
+		expect(peerCalls.at(-1)).toEqual(["macmini", { protocol: 2, action: "itemsFeed" }]);
+	});
+});
