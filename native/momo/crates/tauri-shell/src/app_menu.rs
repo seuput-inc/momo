@@ -412,11 +412,7 @@ fn perform(action: Action) {
 }
 
 fn open_documentation() {
-    #[cfg(windows)]
-    use shell_core::sys::shellops::open_external;
-    #[cfg(target_os = "macos")]
-    use shell_core::sys_mac::shellops::open_external;
-    if let Err(error) = open_external(DOCUMENTATION) {
+    if let Err(error) = crate::external_open::open(DOCUMENTATION) {
         log::log("shell.open_external_failed", json!({"error":error}));
     }
 }

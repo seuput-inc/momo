@@ -4,9 +4,9 @@
  * the core's devices instance (`crates/remote/src/remote/devices/`, `sharing.ts` is its client); main mirrors its state
  * for the synchronous readers here and keeps what only it can say or do.
  *
- * Host (B): when prefs `remote.hostEnabled` is on, the core listens on this computer's tailnet addresses and lets in
- * the devices Tailscale vouches for (an allowed login, a node Mobile web's blocks do not hold, approved first when
- * "approve new devices" is on); `RemoteHost` here serves each device link's requests through `LocalHostServices`.
+ * Host (B): when pref `remote.hostEnabled` (stored by the core) is on, the core listens on this computer's tailnet
+ * addresses and lets in the devices Tailscale vouches for (an allowed login, a node Mobile web's blocks do not hold,
+ * approved first when "approve new devices" is on); `RemoteHost` here serves each device link's requests through `LocalHostServices`.
  *
  * Client (A): the computers of the tailnet are probed while a view watches them; Connect pins one and keeps a
  * RemoteClient to it, which the core reconnects at its node's current tailnet address. Tabs on a host are the core's
@@ -78,10 +78,7 @@ import {
 	BOTS_EVENT,
 	BOTS_ROOM_EVENT,
 	BotsRoomPostSchema,
-	DEVICE_ORDER_CHANGED,
-	DEVICE_ORDER_EXCHANGE,
 	DEVICE_RENAME_EVENT,
-	DeviceNameSchema,
 	HOST_NAME_EVENT,
 	ITEMS_CHANGE_METHOD,
 	ITEMS_V2_CHANGED,
@@ -95,7 +92,6 @@ import {
 	MODEL_WAIT_EVENT,
 	MODELS_CHANGED_EVENT,
 	MobileWebLinkReply,
-	NAME_METHODS,
 	NameParams,
 	OMP_UPDATE_EVENT,
 	OmpUpdateStateSchema,
@@ -145,7 +141,6 @@ export const IMAGE_BLOB_CACHE_BYTES = 256 * 1024 * 1024;
 export const TRANSCRIPT_CACHE_BYTES = 128 * 1024 * 1024;
 
 const ModelWaitCountsSchema = z.object({ counts: z.record(z.string(), z.number().int().nonnegative()) });
-const RenamePayload = z.object({ deviceId: z.string().min(1), name: z.string() });
 /** Usage counters reach the Settings view at most this often. */
 const QUOTA_BROADCAST_MS = 1_000;
 const Limit = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional();
@@ -154,14 +149,8 @@ const PeerLimitsPayload = z.object({
 	limits: z.object({ requestsPerDay: Limit, tokensPerDay: Limit }),
 });
 
-const HOST_ENABLED_KEY = "remote.hostEnabled";
-const DEVICE_NAME_KEY = "remote.deviceName";
 /** The one "approve new devices" switch, shared with Mobile web (`MOBILE_WEB_PREFS.confirmNewDevices`, written there). */
 const CONFIRM_KEY = "mobileWeb.confirmNewDevices";
-/** When code-paired hosts were matched to tailnet nodes (epoch ms); unset = not yet. */
-const MIGRATED_KEY = "remote.tailnetMigratedAt";
-/** Names of code-paired hosts that were not found on the tailnet and were forgotten (until the user read it). */
-const FORGOTTEN_KEY = "remote.forgottenHosts";
 
 /** A refusal (or this side's verdict) as the error code the renderer localizes. */
 function remoteErrorCode(code: string): IpcErrorCode {
@@ -176,7 +165,6 @@ export interface RemoteDevicesDeps {
 	identity: Identity;
 	appVersion: string;
 	prefs: { get(key: string): unknown; set(key: string, value: unknown): void };
-	deviceOrderStore: RemoteDevicesDeps["prefs"];
 	/** Send to every window. */
 	broadcast: (channel: string, data: unknown) => void;
 	/** Host role services (this machine's sidecars, sessions, files). */
@@ -281,8 +269,6 @@ export class RemoteDevices {
 	readonly #keepAwake: KeepAwakePolicy;
 	readonly #unwatchRunning: () => void;
 	#quotaTimer: NodeJS.Timeout | undefined;
-	/** The device name the core was told last. */
-	#toldName: string;
 	readonly #hostOnline = new Set<(deviceId: string) => void>();
 	readonly #autopilotNotices = new Set<(hostId: string, notice: AutopilotNoticeEvent) => void>();
 	readonly #hostProjects = new Set<(hostId: string, state: SidebarProjectsState) => void>();
@@ -291,19 +277,16 @@ export class RemoteDevices {
 	constructor(deps: RemoteDevicesDeps) {
 		this.#deps = deps;
 		this.#identity = deps.identity;
-		const folds = deps.prefs.get("sidebarFolds");
 		this.#keepAwake = new KeepAwakePolicy({
 			blocker: deps.powerSaveBlocker,
 			onChange: () => this.#broadcastState(),
 		});
-		this.#toldName = this.deviceName();
 		this.#sharing = SharingCore.open({
 			identity: deps.identity,
 			userData: deps.userData,
-			orderStore: deps.deviceOrderStore,
-			legacyOrder: folds && typeof folds === "object" && "deviceOrder" in folds ? folds.deviceOrder : undefined,
 			appVersion: deps.appVersion,
-			name: this.#toldName,
+			prefsFile: path.join(deps.userData, "prefs.json"),
+			hostName: localHostName(),
 			tailnet: deps.tailnet,
 			policy: who => ({
 				allowedUsers: deps.allowedUsers(),
@@ -317,7 +300,6 @@ export class RemoteDevices {
 			traffic: deps.logLink !== undefined,
 			keepAwake: () => this.#keepAwake.policyId(),
 			keepAwakeEnabled: this.#keepAwakeEnabled(),
-			migratedAt: typeof deps.prefs.get(MIGRATED_KEY) === "number" ? (deps.prefs.get(MIGRATED_KEY) as number) : null,
 			...(deps.log ? { log: deps.log } : {}),
 			onState: () => this.#told(),
 			onComputers: computers => this.#deps.broadcast(IPC_EVENTS.REMOTE_TAILNET, computers),
@@ -352,7 +334,7 @@ export class RemoteDevices {
 			return;
 		}
 		if (this.#disposed) return;
-		if (this.#deps.prefs.get(HOST_ENABLED_KEY) === true) void this.#startHost();
+		if (sharing.snapshot.hostEnabled) void this.#startHost();
 		for (const host of sharing.snapshot.hosts) this.#link(host.deviceId);
 		sharing.start().catch(failed);
 	}
@@ -369,24 +351,15 @@ export class RemoteDevices {
 		return this.#deps.prefs.get(KEEP_AWAKE_WORKING_PREF) !== false;
 	}
 
-	/** The core told what changed: the windows are told, a new tailnet name is passed on. */
+	/** The core told what changed: the windows are told. */
 	#told(): void {
-		const name = this.deviceName();
-		if (this.#core && name !== this.#toldName) {
-			this.#toldName = name;
-			this.#core?.configure({ name });
-		}
 		this.#broadcastState();
 	}
 
-	/** Code-paired hosts were matched to nodes once: remembered, and the ones not found named once. */
+	/** Code-paired hosts were matched to nodes once: remembered (the core keeps the ones not found, named once). */
 	#migrated(migration: { at: number; forgotten: string[]; removed: string[] }): void {
 		for (const deviceId of migration.removed) this.#unlink(deviceId);
-		this.#deps.prefs.set(MIGRATED_KEY, migration.at);
-		if (migration.forgotten.length > 0) {
-			this.#deps.prefs.set(FORGOTTEN_KEY, migration.forgotten);
-			this.#deps.log?.("migration", { forgotten: migration.forgotten.length });
-		}
+		if (migration.forgotten.length > 0) this.#deps.log?.("migration", { forgotten: migration.forgotten.length });
 	}
 
 	#snapshot(): SharingSnapshot | null {
@@ -402,18 +375,22 @@ export class RemoteDevices {
 		return this.#peerList().find(peer => peer.deviceId === deviceId);
 	}
 
+	/** Sharing is on: pref `remote.hostEnabled`, kept by the core (`remote.devices.setHost`) and told in its state. */
+	#hostEnabled(): boolean {
+		return this.#snapshot()?.hostEnabled === true;
+	}
+
 	state(): RemoteState {
 		const host = this.#host;
 		const versions = new Map((host?.connections() ?? []).map(peer => [peer.deviceId, peer.appVersion]));
 		const online = new Set(versions.keys());
 		const using = new Set([...online, ...this.#deps.services.runningPeers()]);
 		const peers = this.#peerList();
-		const forgotten = this.#deps.prefs.get(FORGOTTEN_KEY);
 		const hosts = this.#snapshot()?.hosts ?? [];
 		return {
 			tailnet: this.#snapshot()?.phase ?? "not-running",
 			host: {
-				enabled: this.#deps.prefs.get(HOST_ENABLED_KEY) === true,
+				enabled: this.#hostEnabled(),
 				name: this.deviceName(),
 				port: host?.port ?? null,
 				addresses: host?.addresses() ?? [],
@@ -437,15 +414,24 @@ export class RemoteDevices {
 			},
 			...(this.#core ? { deviceSectionOrder: this.#core.snapshot.deviceSectionOrder } : {}),
 			hosts: hosts.map(paired => this.#hostView(paired.deviceId) ?? toHostView(paired.deviceId, paired.name)),
-			forgotten: Array.isArray(forgotten) ? forgotten.filter(name => typeof name === "string") : [],
+			forgotten: this.#snapshot()?.forgotten ?? [],
 			appVersion: this.#deps.appVersion,
 		};
 	}
 
+	/** This computer's one device name, as the core keeps it (`devices/naming.rs`); its host name until the core opens. */
 	deviceName(): string {
-		const stored = this.#deps.prefs.get(DEVICE_NAME_KEY);
-		if (typeof stored === "string" && stored.trim()) return stored;
-		return this.#snapshot()?.tailnetName ?? hostname().replace(/\.local$/i, "");
+		return this.#snapshot()?.name || localHostName();
+	}
+
+	/** The core's devices instance once open (`remote.devices.*` takes it as `devices`). */
+	async coreInstance(): Promise<number> {
+		return (await this.#sharing).opened();
+	}
+
+	/** A host or a device that uses this computer renamed it: the core stores and announces the name. */
+	async #renameSelf(name: string): Promise<void> {
+		await (await this.#sharing).setName(name);
 	}
 
 	/** This computer's Momo device id (what the computers it shares with know it by). */
@@ -465,7 +451,7 @@ export class RemoteDevices {
 		const blocks = this.#deps.blocks();
 		return (
 			!!pinned &&
-			this.#deps.prefs.get(HOST_ENABLED_KEY) === true &&
+			this.#hostEnabled() &&
 			blocks !== null &&
 			!!peer.nodeId &&
 			!!peer.login &&
@@ -504,75 +490,11 @@ export class RemoteDevices {
 		return () => this.#hostProjects.delete(listener);
 	}
 
+	/** The core stores pref `remote.hostEnabled` as its host starts or stops (`remote.devices.setHost`). */
 	async setHostEnabled(enabled: boolean): Promise<RemoteState> {
-		this.#deps.prefs.set(HOST_ENABLED_KEY, enabled === true);
 		if (enabled === true) await this.#startHost();
 		else await this.#stopHost();
 		return this.#broadcastState();
-	}
-
-	async setDeviceSectionOrder(order: unknown): Promise<void> {
-		const sharing = await this.#sharing;
-		if (await sharing.editOrder("set", order)) this.#deviceOrderChanged();
-	}
-
-	#deviceOrderChanged(except?: string): void {
-		this.#host?.deviceOrderChanged(except);
-		for (const [id, link] of this.#links) {
-			if (id !== except && link.client.state === "online") void this.#exchangeDeviceOrder(id, link);
-		}
-	}
-
-	async #exchangeDeviceOrder(id: string, link: HostLink): Promise<void> {
-		try {
-			const sharing = await this.#sharing;
-			const reply = await link.client.request(DEVICE_ORDER_EXCHANGE, sharing.orderRows);
-			const current = () => this.#links.get(id) === link && link.client.state === "online";
-			if (await sharing.editOrder("merge", reply, current)) this.#deviceOrderChanged(id);
-		} catch (error) {
-			// An older host does not exchange ranks; a dropped link exchanges on reconnect.
-			if (!(error instanceof RemoteError)) console.warn("[remote] could not apply the sidebar device order", error);
-		}
-	}
-
-	/**
-	 * This computer's one device name: saved, announced to every device connected to it (`host.name`) and
-	 * to every host it is connected to (`peer.name`). Offline ones learn it from the next hello.
-	 */
-	setDeviceName(name: unknown): RemoteState {
-		const parsed = DeviceNameSchema.safeParse(name);
-		if (!parsed.success) throw codedError("invalid_name", "Invalid device name");
-		const next = parsed.data;
-		if (next !== this.deviceName()) {
-			this.#deps.prefs.set(DEVICE_NAME_KEY, next);
-			this.#toldName = next;
-			this.#core?.configure({ name: next });
-			this.#host?.announceName();
-			for (const link of this.#links.values()) {
-				if (link.client.state === "online") {
-					link.client.request(NAME_METHODS.peerName, { name: next }).catch(() => {});
-				}
-			}
-		}
-		return this.#broadcastState();
-	}
-
-	/** Rename a known host: it sets its own name (`host.rename`) and announces it back. */
-	async renameHost(payload: unknown): Promise<RemoteState> {
-		const { deviceId, name } = parseRename(payload);
-		await this.request(deviceId, NAME_METHODS.hostRename, { name });
-		this.#links.get(deviceId)?.client.hostRenamed(name);
-		return this.#broadcastState();
-	}
-
-	/** Rename a device that uses this computer: it is asked to rename itself, so it must be connected. */
-	renamePeer(payload: unknown): RemoteState {
-		const { deviceId, name } = parseRename(payload);
-		if (!this.#peer(deviceId)) throw codedError("remote_unknown_device", "Unknown device");
-		if (!this.#host?.askPeerRename(deviceId, name)) {
-			throw codedError("remote_offline", "The device must be connected to rename it");
-		}
-		return this.state();
 	}
 
 	/** General's keep-awake switch changed: the host's blocker follows it at once. */
@@ -663,11 +585,6 @@ export class RemoteDevices {
 		return this.state();
 	}
 
-	dismissForgotten(): RemoteState {
-		this.#deps.prefs.set(FORGOTTEN_KEY, []);
-		return this.#broadcastState();
-	}
-
 	async removeHost(deviceId: unknown): Promise<RemoteState> {
 		if (typeof deviceId !== "string") throw codedError("remote_unknown_device", "Unknown device");
 		this.#unlink(deviceId);
@@ -724,7 +641,7 @@ export class RemoteDevices {
 	 * for the device to reconnect. Null while hosting is off or the device is no longer known.
 	 */
 	reviveHostTab(deviceId: string, marker: ResumeMarker): string | null {
-		if (this.#deps.prefs.get(HOST_ENABLED_KEY) !== true) return null;
+		if (!this.#hostEnabled()) return null;
 		const peer = this.#peer(deviceId);
 		return peer ? this.#deps.services.reviveTab(peer, marker) : null;
 	}
@@ -1111,20 +1028,9 @@ export class RemoteDevices {
 				appVersion: this.#deps.appVersion,
 				hello: this.#deps.machineInfo,
 				logLink: this.#deps.logLink,
-				exchangeDeviceOrder: async (peer, ranks) => {
-					const authorized = () => {
-						const allowed = this.#deps.allowedUsers();
-						if (!this.allowsPeer(peer.deviceId) || (allowed.length && !allowedLogin(allowed, peer.login)))
-							throw codedError("remote_blocked", "This device may not exchange sidebar order");
-						return true;
-					};
-					if (await sharing.editOrder("merge", ranks, authorized)) this.#deviceOrderChanged(peer.deviceId);
-					authorized();
-					return sharing.orderRows;
-				},
 				renameSelf: (name, by) => {
 					console.info(`[remote] ${by.name} (${by.deviceId}) renamed this computer to "${name}"`);
-					this.setDeviceName(name);
+					return this.#renameSelf(name);
 				},
 			});
 			for (const event of ["peersChanged", "connectionsChanged"] as const) {
@@ -1144,7 +1050,9 @@ export class RemoteDevices {
 		const host = this.#host;
 		this.#host = null;
 		this.#deps.services.disposeAll();
-		await host?.stop();
+		// Stopped through the core either way, which stores that sharing is off.
+		if (host) await host.stop();
+		else await (await this.#sharing).setHost(false);
 	}
 
 	/** A link to a known host (`paired`: its record as Connect just wrote it, else the core's last word). */
@@ -1204,7 +1112,6 @@ export class RemoteDevices {
 			if (link.itemsFeedRequested) for (const listener of this.#itemsListeners) listener(deviceId, true);
 			void this.#readBots(deviceId, link);
 			if (this.#legacyBotsDemand) void this.#readLegacy(deviceId, link).catch(() => {});
-			void this.#exchangeDeviceOrder(deviceId, link);
 			void this.#readSummaries(deviceId, link);
 			void this.#readRemoteOpened(link);
 			void this.#readWebLink(link);
@@ -1229,10 +1136,6 @@ export class RemoteDevices {
 						)
 						.catch(() => {});
 				}
-				return;
-			}
-			if (event === DEVICE_ORDER_CHANGED) {
-				void this.#exchangeDeviceOrder(deviceId, link);
 				return;
 			}
 			if (event === BOTS_ROOM_EVENT) {
@@ -1351,7 +1254,9 @@ export class RemoteDevices {
 				if (!named.success) return;
 				if (event === DEVICE_RENAME_EVENT) {
 					console.info(`[remote] ${client.host.name} renamed this computer to "${named.data.name}"`);
-					this.setDeviceName(named.data.name);
+					this.#renameSelf(named.data.name).catch(error =>
+						console.warn("[remote] could not rename this computer", error),
+					);
 					return;
 				}
 				client.hostRenamed(named.data.name);
@@ -1572,14 +1477,11 @@ export class RemoteDevices {
 	}
 }
 
-function toHostView(deviceId: string, name: string, state: HostView["state"] = "offline"): HostView {
-	return { deviceId, name, state };
+/** The computer's host name without `.local`: its device name while it has neither a stored nor a tailnet one. */
+function localHostName(): string {
+	return hostname().replace(/\.local$/i, "");
 }
 
-function parseRename(payload: unknown): { deviceId: string; name: string } {
-	const parsed = RenamePayload.safeParse(payload);
-	if (!parsed.success) throw codedError("remote_unknown_device", "Invalid rename");
-	const name = DeviceNameSchema.safeParse(parsed.data.name);
-	if (!name.success) throw codedError("invalid_name", "Invalid device name");
-	return { deviceId: parsed.data.deviceId, name: name.data };
+function toHostView(deviceId: string, name: string, state: HostView["state"] = "offline"): HostView {
+	return { deviceId, name, state };
 }

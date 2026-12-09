@@ -191,6 +191,11 @@ fn handler(channel: &str) -> Option<Handler> {
         "session:consume-pending" => |_, _, _| Ok(Value::Null),
         "system:desktop-away" => |_, _, _| Ok(desktop_away()),
         "system:notify-settings" => |_, _, _| open_notify_settings(),
+        "system:notify-test" => {
+            |_, _, _| Ok(crate::notification_popup::window::notify_test().into())
+        }
+        // A link on a page, in the default browser (external_open.rs).
+        "system:open-external" => |_, _, args| crate::external_open::page_link(args),
         "system:save-dialog" => |_, caller, args| page_dialogs::save_dialog(caller, args),
         "system:open-dialog" => |_, caller, args| page_dialogs::open_dialog(caller, args),
         "system:save-image" => |_, caller, args| page_dialogs::save_image(caller, args),
@@ -245,20 +250,9 @@ fn notify_settings_panes() -> &'static [&'static str] {
 }
 
 fn open_first_external(panes: &[&str]) {
-    #[cfg(target_os = "macos")]
-    for pane in panes {
-        if shell_core::sys_mac::shellops::open_external(pane).is_ok() {
-            return;
-        }
-    }
-    #[cfg(windows)]
-    for pane in panes {
-        if shell_core::sys::shellops::open_external(pane).is_ok() {
-            return;
-        }
-    }
-    #[cfg(not(any(target_os = "macos", windows)))]
-    let _ = panes;
+    let _ = panes
+        .iter()
+        .find(|pane| crate::external_open::open(pane).is_ok());
 }
 
 fn parse_disk_full_files(data: &Value) -> Option<Vec<String>> {

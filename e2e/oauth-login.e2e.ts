@@ -20,7 +20,14 @@ import { expect, type Page, test } from "@playwright/test";
 import { type ElectronApplication, _electron as electron } from "playwright";
 import { en } from "../src/renderer/locales/en";
 import { ko } from "../src/renderer/locales/ko";
-import { appLaunchOptions, exitApp, pressShortcutUntilVisible, readRecords, variants } from "./harness";
+import {
+	appLaunchOptions,
+	exitApp,
+	pressShortcutUntilVisible,
+	readRecords,
+	variants,
+	watchExternalOpens,
+} from "./harness";
 
 test.describe.configure({ mode: "parallel" });
 
@@ -41,6 +48,8 @@ interface Launched {
 	errors: string[];
 	root: string;
 	reopen: () => Promise<ElectronApplication>;
+	/** The URLs the first launch handed the default browser (recorded by the test host: a test never opens one). */
+	opened: () => Promise<string[]>;
 }
 
 async function launch(language: Language, theme: "light" | "dark", firstRun = false): Promise<Launched> {
@@ -90,17 +99,13 @@ globalThis.__loginFixtureGuard = true;
 	const reopen = async () => {
 		const app = await electron.launch(options);
 		if (firstRun) expect(await app.evaluate(() => Reflect.get(globalThis, "__loginFixtureGuard"))).toBe(true);
-		await app.evaluate(({ BrowserWindow, shell }) => {
+		await app.evaluate(({ BrowserWindow }) => {
 			BrowserWindow.getAllWindows()[0]?.setContentSize(1180, 860);
-			const opened: string[] = [];
-			Object.assign(globalThis, { openedUrls: opened });
-			shell.openExternal = async (url: string) => {
-				opened.push(url);
-			};
 		});
 		return app;
 	};
 	const app = await reopen();
+	const opened = await watchExternalOpens(app);
 	const page = await app.firstWindow();
 	const errors: string[] = [];
 	page.on("pageerror", error => errors.push(error.message));
@@ -108,7 +113,7 @@ globalThis.__loginFixtureGuard = true;
 	await expect
 		.poll(async () => (await page.evaluate(() => window.omp.sidecar.getStatus())).status, { timeout: 90_000 })
 		.toBe("ready");
-	return { app, page, record, errors, root, reopen };
+	return { app, page, record, errors, root, reopen, opened };
 }
 
 /** Settings › Models with the Anthropic row in view; returns the row. */
@@ -148,7 +153,7 @@ async function finishInBrowser(launchUrl: string, query: Record<string, string>)
 for (const first of ["subscription", "key"] as const) {
 	test(`Claude accounts survive relaunch: ${first} first`, async () => {
 		test.setTimeout(120_000);
-		const { app, page, record, root, reopen } = await launch("ko", "light", true);
+		const { app, page, record, root, reopen, opened } = await launch("ko", "light", true);
 		let running: ElectronApplication | null = app;
 		const settings = page.locator("[data-settings-page]");
 		const firstRun = page.locator('[data-first-run-step="connect"]');
@@ -156,7 +161,7 @@ for (const first of ["subscription", "key"] as const) {
 		const keyId = "anthropic-api-key";
 		const loginIds = async () =>
 			(await readRecords(record)).filter(row => row.type === "login").map(row => row.providerId);
-		const opened = () => app.evaluate(() => (Reflect.get(globalThis, "openedUrls") as string[]).length);
+		const openedCount = async () => (await opened()).length;
 		const saved = (view: Page) =>
 			view.evaluate(async () =>
 				(await window.omp.models.listProviders()).providers.map(({ id, api, baseUrl, hasApiKey, models }) => ({
@@ -196,13 +201,13 @@ for (const first of ["subscription", "key"] as const) {
 				await chooser.getByRole("button", { name: tr("ko", "common.cancel"), exact: true }).click();
 				await expect(enter).toBeVisible();
 				expect(await loginIds()).toHaveLength(subscriptions);
-				expect(await opened()).toBe(subscriptions);
+				expect(await openedCount()).toBe(subscriptions);
 				await enter.click();
 				if (method === "subscription") {
 					await subscription.click();
 					subscriptions++;
-					await expect.poll(opened).toBe(subscriptions);
-					const url = await app.evaluate(() => (Reflect.get(globalThis, "openedUrls") as string[])[0]);
+					await expect.poll(openedCount).toBe(subscriptions);
+					const [url] = await opened();
 					expect(await finishInBrowser(url ?? "", { code: "abc" })).toBe(200);
 					await expect(page.locator("[data-login-progress]")).toHaveCount(0);
 				} else {
@@ -234,7 +239,7 @@ for (const first of ["subscription", "key"] as const) {
 						await model.getByRole("button", { name: tr("ko", "setup.model.use"), exact: true }).click();
 					}
 					expect(await loginIds()).toHaveLength(subscriptions);
-					expect(await opened()).toBe(subscriptions);
+					expect(await openedCount()).toBe(subscriptions);
 				}
 			}
 			await expect(settings.locator('[data-provider-row="anthropic"]')).toBeVisible();
@@ -273,7 +278,7 @@ for (const [language, theme] of variants([
 ] as const)) {
 	test(`${language === "en" && theme === "light" ? "@smoke " : ""}browser sign-in finishes through the callback; the code paste stays a fallback (${language} ${theme})`, async () => {
 		test.setTimeout(120_000);
-		const { app, page, record, errors, root } = await launch(language, theme);
+		const { app, page, record, errors, root, opened } = await launch(language, theme);
 		const shot = (name: string) =>
 			page.screenshot({
 				animations: "disabled",
@@ -300,11 +305,11 @@ for (const [language, theme] of variants([
 			await shot("2-fallback-open");
 
 			// The browser opens by itself, once, with no click; the button stays to reopen it.
-			await expect.poll(() => app.evaluate(() => Reflect.get(globalThis, "openedUrls"))).toHaveLength(1);
+			await expect.poll(opened).toHaveLength(1);
 			await expect(
 				anthropic.getByRole("button", { name: tr(language, "providerList.login.openBrowser") }),
 			).toBeVisible();
-			const [launchUrl] = (await app.evaluate(() => Reflect.get(globalThis, "openedUrls"))) as string[];
+			const [launchUrl] = await opened();
 			expect(launchUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/launch$/);
 			expect(await finishInBrowser(launchUrl ?? "", { code: "abc" })).toBe(200);
 
@@ -342,10 +347,10 @@ async function reloadMidSignIn(page: Page): Promise<void> {
 
 test("a reload mid-sign-in leaves no chat card and the panel shows the sign-in again, through to connected", async () => {
 	test.setTimeout(120_000);
-	const { app, page, record, errors, root } = await launch("en", "light");
+	const { app, page, record, errors, root, opened } = await launch("en", "light");
 	try {
 		await startSignIn(page, "en");
-		await expect.poll(() => app.evaluate(() => Reflect.get(globalThis, "openedUrls"))).toHaveLength(1);
+		await expect.poll(opened).toHaveLength(1);
 		await page.keyboard.press("Escape");
 		await reloadMidSignIn(page);
 		await expect(page.locator("[data-prompt-card]")).toHaveCount(0);
@@ -361,10 +366,10 @@ test("a reload mid-sign-in leaves no chat card and the panel shows the sign-in a
 
 		// The browser half still reaches the callback server of the login that survived the reload.
 		// The sign-in already opened the browser once by itself; the button reopens the same page.
-		await expect.poll(() => app.evaluate(() => Reflect.get(globalThis, "openedUrls"))).toHaveLength(1);
+		await expect.poll(opened).toHaveLength(1);
 		await anthropic.getByRole("button", { name: en["providerList.login.openBrowser"] }).click();
-		await expect.poll(() => app.evaluate(() => Reflect.get(globalThis, "openedUrls"))).toHaveLength(2);
-		const launchUrl = ((await app.evaluate(() => Reflect.get(globalThis, "openedUrls"))) as string[]).at(-1);
+		await expect.poll(opened).toHaveLength(2);
+		const launchUrl = (await opened()).at(-1);
 		expect(await finishInBrowser(launchUrl ?? "", { code: "abc" })).toBe(200);
 
 		await expect(page.getByText(tr("en", "providers.loginSuccess", { provider: "Claude" }))).toBeVisible();
