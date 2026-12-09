@@ -1750,13 +1750,7 @@ pub async fn pump_antigravity_stream<R: AsyncBufRead + Unpin>(
                 }
             }
             Err(error) => {
-                let _ = tx
-                    .send(AgentEvent::Error {
-                        code: error.code().to_owned(),
-                        message: error.to_string(),
-                        retryable: false,
-                    })
-                    .await;
+                let _ = tx.send(AgentEvent::failed(&error)).await;
             }
         }
     }
@@ -1770,16 +1764,7 @@ async fn send_tagged(
     event: AgentEvent,
 ) -> bool {
     if let Err(error) = runtime.observe_event(&event, my_gen) {
-        let _ = tx
-            .send((
-                my_gen,
-                AgentEvent::Error {
-                    code: error.code().to_owned(),
-                    message: error.to_string(),
-                    retryable: false,
-                },
-            ))
-            .await;
+        let _ = tx.send((my_gen, AgentEvent::failed(&error))).await;
     }
     tx.send((my_gen, event)).await.is_ok()
 }

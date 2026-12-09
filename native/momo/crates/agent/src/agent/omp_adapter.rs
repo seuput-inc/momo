@@ -120,13 +120,7 @@ pub async fn pump_omp_stream<R: AsyncBufRead + Unpin>(
             }
             Ok(OmpFrameTranslation::Passthrough(_) | OmpFrameTranslation::Ignored) => {}
             Err(error) => {
-                let _ = tx
-                    .send(AgentEvent::Error {
-                        code: error.code().to_owned(),
-                        message: error.to_string(),
-                        retryable: false,
-                    })
-                    .await;
+                let _ = tx.send(AgentEvent::failed(&error)).await;
             }
         }
     }

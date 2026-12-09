@@ -359,13 +359,7 @@ pub async fn pump_claude_stream<R: AsyncBufRead + Unpin>(
                 }
             }
             Err(error) => {
-                let _ = tx
-                    .send(AgentEvent::Error {
-                        code: error.code().to_owned(),
-                        message: error.to_string(),
-                        retryable: false,
-                    })
-                    .await;
+                let _ = tx.send(AgentEvent::failed(&error)).await;
             }
         }
     }
@@ -388,16 +382,7 @@ async fn forward_claude_event(
     event: AgentEvent,
 ) -> bool {
     if let Err(error) = runtime.observe_event(&event, my_gen) {
-        let _ = tx
-            .send((
-                my_gen,
-                AgentEvent::Error {
-                    code: error.code().to_owned(),
-                    message: error.to_string(),
-                    retryable: false,
-                },
-            ))
-            .await;
+        let _ = tx.send((my_gen, AgentEvent::failed(&error))).await;
     }
     tx.send((my_gen, event)).await.is_ok()
 }
@@ -475,16 +460,7 @@ async fn pump_claude_stream_inner<R: AsyncBufRead + Unpin>(
                 {
                     synced_resume_id = Some(handle.native_id.clone());
                     if let Err(error) = runtime.set_resume_handle(handle) {
-                        let _ = tx
-                            .send((
-                                my_gen,
-                                AgentEvent::Error {
-                                    code: error.code().to_owned(),
-                                    message: error.to_string(),
-                                    retryable: false,
-                                },
-                            ))
-                            .await;
+                        let _ = tx.send((my_gen, AgentEvent::failed(&error))).await;
                     }
                 }
                 for event in events {
@@ -501,16 +477,7 @@ async fn pump_claude_stream_inner<R: AsyncBufRead + Unpin>(
                 }
             }
             Err(error) => {
-                let _ = tx
-                    .send((
-                        my_gen,
-                        AgentEvent::Error {
-                            code: error.code().to_owned(),
-                            message: error.to_string(),
-                            retryable: false,
-                        },
-                    ))
-                    .await;
+                let _ = tx.send((my_gen, AgentEvent::failed(&error))).await;
             }
         }
     }
@@ -1094,11 +1061,7 @@ impl AgentAdapter for ClaudeCliAdapter {
                                     let _ = tx
                                         .send((
                                             my_gen,
-                                            AgentEvent::Error {
-                                                code: error.code().to_owned(),
-                                                message: error.to_string(),
-                                                retryable: false,
-                                            },
+                                            AgentEvent::failed(&error),
                                         ))
                                         .await;
                                 }
@@ -1208,16 +1171,7 @@ impl AgentAdapter for ClaudeCliAdapter {
                 if let Some(handle) = parser.resume_handle()
                     && let Err(error) = runtime_bg.set_resume_handle(handle)
                 {
-                    let _ = tx
-                        .send((
-                            my_gen,
-                            AgentEvent::Error {
-                                code: error.code().to_owned(),
-                                message: error.to_string(),
-                                retryable: false,
-                            },
-                        ))
-                        .await;
+                    let _ = tx.send((my_gen, AgentEvent::failed(&error))).await;
                 }
                 if interrupted {
                     let ev = AgentEvent::TurnFinished {
@@ -1226,16 +1180,7 @@ impl AgentAdapter for ClaudeCliAdapter {
                         resume_handle: runtime_bg.current_resume_handle().map(Box::new),
                     };
                     if let Err(error) = runtime_bg.observe_event(&ev, my_gen) {
-                        let _ = tx
-                            .send((
-                                my_gen,
-                                AgentEvent::Error {
-                                    code: error.code().to_owned(),
-                                    message: error.to_string(),
-                                    retryable: false,
-                                },
-                            ))
-                            .await;
+                        let _ = tx.send((my_gen, AgentEvent::failed(&error))).await;
                     }
                     let _ = tx.send((my_gen, ev)).await;
                 } else if let Some(status) = exit_status
@@ -1258,16 +1203,7 @@ impl AgentAdapter for ClaudeCliAdapter {
                             resume_handle: runtime_bg.current_resume_handle().map(Box::new),
                         };
                         if let Err(error) = runtime_bg.observe_event(&ev, my_gen) {
-                            let _ = tx
-                                .send((
-                                    my_gen,
-                                    AgentEvent::Error {
-                                        code: error.code().to_owned(),
-                                        message: error.to_string(),
-                                        retryable: false,
-                                    },
-                                ))
-                                .await;
+                            let _ = tx.send((my_gen, AgentEvent::failed(&error))).await;
                         }
                         let _ = tx.send((my_gen, ev)).await;
                     }
@@ -1299,16 +1235,7 @@ impl AgentAdapter for ClaudeCliAdapter {
                         resume_handle: runtime_bg.current_resume_handle().map(Box::new),
                     };
                     if let Err(error) = runtime_bg.observe_event(&ev, my_gen) {
-                        let _ = tx
-                            .send((
-                                my_gen,
-                                AgentEvent::Error {
-                                    code: error.code().to_owned(),
-                                    message: error.to_string(),
-                                    retryable: false,
-                                },
-                            ))
-                            .await;
+                        let _ = tx.send((my_gen, AgentEvent::failed(&error))).await;
                     }
                     let _ = tx.send((my_gen, ev)).await;
                 }
