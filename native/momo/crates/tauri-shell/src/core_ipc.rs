@@ -865,11 +865,14 @@ fn unpack_bin_refs(value: &mut Value, bin: &[u8]) -> Result<(), Value> {
     Ok(())
 }
 
-/// An event the core sends on the shell's connection: `prefs.changed` of the shell's `prefs.watch` (`last_close`).
-/// Any other is the core's to send elsewhere and dropped here.
+/// An event the core sends on the shell's connection: `prefs.changed` of the shell's `prefs.watch` (`last_close`), and
+/// `pages.broadcast` to every desktop window (`page_push`; the connection is the one that sent `ipc.start`). Any other
+/// is the core's to send elsewhere and dropped here.
 fn deliver_event(frame: &Value) {
-    if frame["event"] == "prefs.changed" {
-        crate::last_close::prefs_changed(&frame["data"]);
+    match frame["event"].as_str() {
+        Some("prefs.changed") => crate::last_close::prefs_changed(&frame["data"]),
+        Some("pages.broadcast") => crate::page_push::core_broadcast(&frame["data"]),
+        _ => {}
     }
 }
 
