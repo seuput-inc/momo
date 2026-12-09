@@ -49,6 +49,7 @@ mod quit_chain;
 mod registry;
 mod runtime_inputs;
 mod sessions;
+mod system_info;
 #[cfg(unix)]
 mod termination;
 mod theme;
@@ -156,6 +157,7 @@ struct Runtime {
     packaged: bool,
     feedback_profile: PathBuf,
     app_package: PathBuf,
+    system_info: system_info::Fixed,
     renderer: PathBuf,
     user_agent: Mutex<Option<String>>,
     relaunch: Mutex<Option<Vec<String>>>,
@@ -1606,6 +1608,7 @@ fn ipc_context() -> ipc_router::Context<'static> {
     ipc_router::Context {
         feedback_profile: &runtime().feedback_profile,
         app_package: &runtime().app_package,
+        system_info: &runtime().system_info,
     }
 }
 
@@ -2085,6 +2088,7 @@ fn run() -> Result<i32, Box<dyn std::error::Error>> {
     // Do not advertise CEF/Chromium versions for WKWebView. The shim can diagnose the actual engine.
     facts["versions"] = json!({"shell":env!("CARGO_PKG_VERSION"),"tauri":tauri::VERSION,"webview":tauri::webview_version()?});
     facts["nativeIpc"] = ipc_router::native_facts();
+    let system_info = system_info::Fixed::from_facts(&facts, packaged);
     #[cfg(windows)]
     warm_core_binary(&resources, packaged);
     let profile = profile::Profile::open(&user_data).map_err(std::io::Error::other)?;
@@ -2173,6 +2177,7 @@ fn run() -> Result<i32, Box<dyn std::error::Error>> {
                     packaged,
                     feedback_profile,
                     app_package,
+                    system_info,
                     renderer,
                     user_agent: Mutex::new(None),
                     relaunch: Mutex::new(None),
