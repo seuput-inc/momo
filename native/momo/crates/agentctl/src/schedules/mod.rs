@@ -920,114 +920,102 @@ async fn closed(call: Call) -> Result<Reply, Fault> {
 
 pub fn register(registry: &mut Registry) {
     mirror::register(registry);
-    registry.add("schedules.open", |call| {
-        Box::pin(async move { open(&call) })
-    });
+    momo_base::handle!(
+        registry,
+        "schedules.open",
+        |call| async move { open(&call) }
+    );
     registry.add("schedules.command", |call| Box::pin(command(call)));
-    registry.add("schedules.create", |call| {
-        Box::pin(async move { create(&call) })
-    });
-    registry.add("schedules.webhook", |call| {
-        Box::pin(async move {
-            let (service, now, params): (_, _, WebhookParams) = asked(&call)?;
-            let body = base64::engine::general_purpose::STANDARD
-                .decode(params.body.as_bytes())
-                .map_err(|_| Fault::new("invalid_params", "A webhook body is base64"))?;
-            let hook = HookCall {
-                bearer: params.bearer,
-                headers: params.headers,
-                body,
-                secret: params.secret,
-            };
-            let (answer, waiting) =
-                service.with(|engine| match engine.webhook(&params.id, &hook, now) {
-                    Hooked::Answer(verdict) => (verdict, None),
-                    Hooked::Asked(ask) => ("fired", Some(service.wait_for(ask))),
-                });
-            if let Some(waiting) = waiting {
-                match waiting
-                    .await
-                    .map_err(|_| Fault::new("schedules_closed", "The schedules closed"))?
-                {
-                    Err(fault) if fault.code == "quota_duplicate" => {
-                        return Reply::json(&"duplicate");
-                    }
-                    result => result?,
+    momo_base::handle!(
+        registry,
+        "schedules.create",
+        |call| async move { create(&call) }
+    );
+    momo_base::handle!(registry, "schedules.webhook", |call| async move {
+        let (service, now, params): (_, _, WebhookParams) = asked(&call)?;
+        let body = base64::engine::general_purpose::STANDARD
+            .decode(params.body.as_bytes())
+            .map_err(|_| Fault::new("invalid_params", "A webhook body is base64"))?;
+        let hook = HookCall {
+            bearer: params.bearer,
+            headers: params.headers,
+            body,
+            secret: params.secret,
+        };
+        let (answer, waiting) =
+            service.with(|engine| match engine.webhook(&params.id, &hook, now) {
+                Hooked::Answer(verdict) => (verdict, None),
+                Hooked::Asked(ask) => ("fired", Some(service.wait_for(ask))),
+            });
+        if let Some(waiting) = waiting {
+            match waiting
+                .await
+                .map_err(|_| Fault::new("schedules_closed", "The schedules closed"))?
+            {
+                Err(fault) if fault.code == "quota_duplicate" => {
+                    return Reply::json(&"duplicate");
                 }
+                result => result?,
             }
-            Reply::json(&answer)
-        })
+        }
+        Reply::json(&answer)
     });
-    registry.add("schedules.prune", |call| {
-        Box::pin(async move {
-            let (service, now, params): (_, _, PruneParams) = asked(&call)?;
-            service.with(|engine| engine.prune(params.at as i64, now));
-            Reply::json(&())
-        })
+    momo_base::handle!(registry, "schedules.prune", |call| async move {
+        let (service, now, params): (_, _, PruneParams) = asked(&call)?;
+        service.with(|engine| engine.prune(params.at as i64, now));
+        Reply::json(&())
     });
     // The computer woke from sleep (main's `powerMonitor` `resume`): timed starts wait for the settle, and a bot's
     // Slack socket waiting to reconnect goes at once.
-    registry.add("schedules.resumed", |call| {
-        Box::pin(async move {
-            let (service, now, _): (_, _, Value) = asked(&call)?;
-            service.with(|engine| engine.resumed(now));
-            crate::routines::runtime::wake_sockets();
-            Reply::json(&())
-        })
+    momo_base::handle!(registry, "schedules.resumed", |call| async move {
+        let (service, now, _): (_, _, Value) = asked(&call)?;
+        service.with(|engine| engine.resumed(now));
+        crate::routines::runtime::wake_sockets();
+        Reply::json(&())
     });
-    registry.add("schedules.tick", |call| {
-        Box::pin(async move {
-            let (service, now, _): (_, _, Value) = asked(&call)?;
-            service.with(|engine| engine.tick(now));
-            Reply::json(&())
-        })
+    momo_base::handle!(registry, "schedules.tick", |call| async move {
+        let (service, now, _): (_, _, Value) = asked(&call)?;
+        service.with(|engine| engine.tick(now));
+        Reply::json(&())
     });
-    registry.add("schedules.remembered", |call| {
-        Box::pin(async move {
-            let (service, now, params): (_, _, RememberedParams) = asked(&call)?;
-            let outcome = service.with(|engine| {
-                engine.remembered(params.ask, params.accepted, params.refused.as_deref(), now)
-            });
-            if let Some(waiting) = service.waits.relock().remove(&params.ask) {
-                let _ = waiting.send(outcome);
+    momo_base::handle!(registry, "schedules.remembered", |call| async move {
+        let (service, now, params): (_, _, RememberedParams) = asked(&call)?;
+        let outcome = service.with(|engine| {
+            engine.remembered(params.ask, params.accepted, params.refused.as_deref(), now)
+        });
+        if let Some(waiting) = service.waits.relock().remove(&params.ask) {
+            let _ = waiting.send(outcome);
+        }
+        Reply::json(&())
+    });
+    momo_base::handle!(registry, "schedules.reserved", |call| async move {
+        reserved(&call)
+    });
+    momo_base::handle!(registry, "schedules.started", |call| async move {
+        let (service, now, params): (_, _, RunParams) = asked(&call)?;
+        service.with(|engine| engine.started(&params.run, now));
+        Reply::json(&())
+    });
+    momo_base::handle!(registry, "schedules.ended", |call| async move {
+        let (service, now, params): (_, _, EndedParams) = asked(&call)?;
+        service.with(|engine| {
+            if let Some(usage) = params.usage {
+                engine.usage(&params.run, usage);
             }
-            Reply::json(&())
-        })
-    });
-    registry.add("schedules.reserved", |call| {
-        Box::pin(async move { reserved(&call) })
-    });
-    registry.add("schedules.started", |call| {
-        Box::pin(async move {
-            let (service, now, params): (_, _, RunParams) = asked(&call)?;
-            service.with(|engine| engine.started(&params.run, now));
-            Reply::json(&())
-        })
-    });
-    registry.add("schedules.ended", |call| {
-        Box::pin(async move {
-            let (service, now, params): (_, _, EndedParams) = asked(&call)?;
-            service.with(|engine| {
-                if let Some(usage) = params.usage {
-                    engine.usage(&params.run, usage);
-                }
-                engine.run_facts(&params.run, params.session, params.worktree);
-                engine.ended(&params.run, params.code, params.error, now)
-            });
-            Reply::json(&())
-        })
+            engine.run_facts(&params.run, params.session, params.worktree);
+            engine.ended(&params.run, params.code, params.error, now)
+        });
+        Reply::json(&())
     });
     registry.add("schedules.log", |call| Box::pin(async move { log(&call) }));
-    registry.add("schedules.close", |call| {
-        Box::pin(async move {
-            let at: At = call.params()?;
-            // Closing twice, or after the core's input ended, has nothing left to close.
-            let service = SERVICES.relock().remove(&at.service);
-            if let Some(service) = service {
-                service.close(at.now).await;
-            }
-            Reply::json(&())
-        })
+    momo_base::handle!(registry, "schedules.close", |call| async move {
+        let at: At = call.params()?;
+        // Closing twice, or after the core's input ended, has nothing left to close.
+        let service = SERVICES.relock().remove(&at.service);
+        if let Some(service) = service {
+            service.close(at.now).await;
+        }
+        Reply::json(&())
     });
     registry.add("schedules.closed", |call| Box::pin(closed(call)));
     triggers::register(registry);

@@ -414,42 +414,38 @@ pub(super) fn register(registry: &mut Registry) {
             Reply::json(&())
         })
     });
-    registry.add("schedules.routineAnswer", |call| {
-        Box::pin(async move {
-            let (service, _, reply): (_, _, Answered) = super::asked(&call)?;
+    momo_base::handle!(registry, "schedules.routineAnswer", |call| async move {
+        let (service, _, reply): (_, _, Answered) = super::asked(&call)?;
+        let mut triggers = service.triggers.relock();
+        if let Some(live) = triggers
+            .as_mut()
+            .and_then(|t| t.live.get_mut(&reply.token.id))
+            && live.generation == reply.token.generation
+            && live.ask == reply.ask
+            && let Some(tx) = live.answer.take()
+        {
+            let _ = tx.send(match reply.error {
+                Some(error) => Err(Fault::new("routine_host", error)),
+                None => Ok(reply.value.unwrap_or(Value::Null)),
+            });
+        }
+        Reply::json(&())
+    });
+    momo_base::handle!(registry, "schedules.routineActivity", |call| async move {
+        let (service, now, notice): (_, _, Notice) = super::asked(&call)?;
+        service.with(|engine| {
             let mut triggers = service.triggers.relock();
             if let Some(live) = triggers
                 .as_mut()
-                .and_then(|t| t.live.get_mut(&reply.token.id))
-                && live.generation == reply.token.generation
-                && live.ask == reply.ask
-                && let Some(tx) = live.answer.take()
+                .and_then(|t| t.live.get_mut(&notice.token.id))
+                && live.generation == notice.token.generation
+                && let Source::Session(session) = &mut live.source
+                && let Some(line) =
+                    session.notice(notice.activity, notice.tab, live.wake.as_deref())
             {
-                let _ = tx.send(match reply.error {
-                    Some(error) => Err(Fault::new("routine_host", error)),
-                    None => Ok(reply.value.unwrap_or(Value::Null)),
-                });
+                engine.fire(&notice.token.id, &line, now);
             }
-            Reply::json(&())
-        })
-    });
-    registry.add("schedules.routineActivity", |call| {
-        Box::pin(async move {
-            let (service, now, notice): (_, _, Notice) = super::asked(&call)?;
-            service.with(|engine| {
-                let mut triggers = service.triggers.relock();
-                if let Some(live) = triggers
-                    .as_mut()
-                    .and_then(|t| t.live.get_mut(&notice.token.id))
-                    && live.generation == notice.token.generation
-                    && let Source::Session(session) = &mut live.source
-                    && let Some(line) =
-                        session.notice(notice.activity, notice.tab, live.wake.as_deref())
-                {
-                    engine.fire(&notice.token.id, &line, now);
-                }
-            });
-            Reply::json(&())
-        })
+        });
+        Reply::json(&())
     });
 }

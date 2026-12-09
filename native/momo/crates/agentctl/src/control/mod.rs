@@ -224,12 +224,10 @@ pub fn ipc_start_failure(_ctx: IpcContext, _args: Vec<serde_json::Value>) -> Han
 }
 
 pub fn register(registry: &mut Registry) {
-    registry.add("control.setFailure", |call| {
-        Box::pin(async move {
-            let SetFailureParams { failure } = call.params()?;
-            *START_FAILURE.relock() = failure;
-            Reply::json(&serde_json::Value::Null)
-        })
+    momo_base::handle!(registry, "control.setFailure", |call| async move {
+        let SetFailureParams { failure } = call.params()?;
+        *START_FAILURE.relock() = failure;
+        Reply::json(&serde_json::Value::Null)
     });
     registry.add("control.installCli", |call| {
         Box::pin(cli_install::install(call))

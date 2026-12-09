@@ -128,11 +128,10 @@ struct PersistedHistoryRequest {
 }
 
 fn rpc_persisted_history(call: Call) -> Answer {
-    let request: PersistedHistoryRequest = match call.params::<Option<PersistedHistoryRequest>>() {
-        Ok(req) => req.unwrap_or_default(),
-        Err(fault) => return Box::pin(async move { Err(fault) }),
-    };
     Box::pin(async move {
+        let request: PersistedHistoryRequest = call
+            .params::<Option<PersistedHistoryRequest>>()?
+            .unwrap_or_default();
         let registry = Arc::clone(shared_service().registry());
         let messages = tokio::task::spawn_blocking(move || {
             if let Some(handle) = request
@@ -250,22 +249,20 @@ fn rpc_list_backends(_call: Call) -> Answer {
 }
 
 fn rpc_detect_backends(call: Call) -> Answer {
-    let request: DetectBackendsRequest = match call.params::<Option<DetectBackendsRequest>>() {
-        Ok(req) => req.unwrap_or_default(),
-        Err(fault) => return Box::pin(async move { Err(fault) }),
-    };
     Box::pin(async move {
+        let request: DetectBackendsRequest = call
+            .params::<Option<DetectBackendsRequest>>()?
+            .unwrap_or_default();
         let response = shared_service().detect_backends_with(&request).await;
         Reply::json(&response)
     })
 }
 
 fn rpc_resolve_backend(call: Call) -> Answer {
-    let request: ResolveBackendRequest = match call.params::<Option<ResolveBackendRequest>>() {
-        Ok(req) => req.unwrap_or_default(),
-        Err(fault) => return Box::pin(async move { Err(fault) }),
-    };
     Box::pin(async move {
+        let request: ResolveBackendRequest = call
+            .params::<Option<ResolveBackendRequest>>()?
+            .unwrap_or_default();
         let response = shared_service()
             .resolve_backend(&request)
             .await
@@ -275,12 +272,8 @@ fn rpc_resolve_backend(call: Call) -> Answer {
 }
 
 fn rpc_health_check(call: Call) -> Answer {
-    let arg: HealthCheckArg = match call.params() {
-        Ok(arg) => arg,
-        Err(fault) => return Box::pin(async move { Err(fault) }),
-    };
-    let backend = arg.into_backend();
     Box::pin(async move {
+        let backend = call.params::<HealthCheckArg>()?.into_backend();
         let response = shared_service()
             .health_check(backend)
             .await

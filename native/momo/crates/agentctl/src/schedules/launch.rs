@@ -266,17 +266,17 @@ struct StopParams {
 }
 
 pub fn register(registry: &mut Registry) {
-    registry.add("schedules.launch", |call| {
-        Box::pin(async move { launch(&call) })
+    momo_base::handle!(
+        registry,
+        "schedules.launch",
+        |call| async move { launch(&call) }
+    );
+    momo_base::handle!(registry, "schedules.launchAgent", |call| async move {
+        super::agent_run::launch(&call).await
     });
-    registry.add("schedules.launchAgent", |call| {
-        Box::pin(async move { super::agent_run::launch(&call).await })
-    });
-    registry.add("schedules.launchStop", |call| {
-        Box::pin(async move {
-            let StopParams { run } = call.params()?;
-            // The supervisor ends omp's tree as its stdin closes; a run that ended already has none.
-            Reply::json(&(RUNS.relock().remove(&run).is_some() || super::agent_run::stop(&run)))
-        })
+    momo_base::handle!(registry, "schedules.launchStop", |call| async move {
+        let StopParams { run } = call.params()?;
+        // The supervisor ends omp's tree as its stdin closes; a run that ended already has none.
+        Reply::json(&(RUNS.relock().remove(&run).is_some() || super::agent_run::stop(&run)))
     });
 }

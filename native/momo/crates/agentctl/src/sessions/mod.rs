@@ -75,12 +75,16 @@ static INDEXES: LazyLock<Mutex<HashMap<String, Index>>> = LazyLock::new(Default:
 pub fn register(registry: &mut Registry) {
     ipc::register(registry);
     catalog::register(registry);
-    registry.add("sessions.watch", |call| {
-        Box::pin(async move { watch(&call) })
-    });
-    registry.add("sessions.close", |call| {
-        Box::pin(async move { close(&call) })
-    });
+    momo_base::handle!(
+        registry,
+        "sessions.watch",
+        |call| async move { watch(&call) }
+    );
+    momo_base::handle!(
+        registry,
+        "sessions.close",
+        |call| async move { close(&call) }
+    );
     registry.add("sessions.enrich", |call| Box::pin(enrich::listed(call)));
     registry.add("sessions.journalTail", |call| {
         Box::pin(journal::read_tail(call))

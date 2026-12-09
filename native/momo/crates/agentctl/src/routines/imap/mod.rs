@@ -94,11 +94,9 @@ struct Read {
 }
 
 pub(super) fn register(registry: &mut Registry) {
-    registry.add("routines.readMailbox", |call| {
-        Box::pin(async move {
-            let Read { account, cursor } = call.params()?;
-            Reply::json(&read_mailbox(&account, cursor, &call.scope).await?)
-        })
+    momo_base::handle!(registry, "routines.readMailbox", |call| async move {
+        let Read { account, cursor } = call.params()?;
+        Reply::json(&read_mailbox(&account, cursor, &call.scope).await?)
     });
 }
 
