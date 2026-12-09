@@ -52,7 +52,12 @@ regex = "1"
 rustix = { version = "1", features = ["fs"] }
 libc = "0.2"
 objc2 = { version = "0.6", features = ["exception"] }
-objc2-foundation = { version = "0.3.2", features = ["block2", "NSStream"] }
+# Only the classes the macOS sources name (the default turns on every Foundation class).
+objc2-foundation = { version = "0.3.2", default-features = false, features = [
+  "std", "block2", "objc2-core-foundation", "NSArray", "NSAttributedString", "NSBundle", "NSData", "NSDictionary", "NSEnumerator",
+  "NSError", "NSFileManager", "NSGeometry", "NSObject", "NSPathUtilities", "NSProcessInfo", "NSRange", "NSStream",
+  "NSString", "NSURL", "NSURLRequest", "NSURLResponse", "NSUUID", "NSUserDefaults", "NSValue",
+] }
 block2 = "0.6"
 objc2-web-kit = { version = "0.3.2", default-features = false, features = [
   "std", "WKURLSchemeHandler", "WKURLSchemeTask", "WKWebView", "WKWebViewConfiguration",
@@ -60,9 +65,9 @@ objc2-web-kit = { version = "0.3.2", default-features = false, features = [
 ] }
 objc2-app-kit = { version = "0.3.2", default-features = false, features = [
   "std", "block2", "objc2-core-foundation", "NSAccessibility", "NSAccessibilityConstants",
-  "NSAccessibilityElement", "NSAccessibilityProtocols", "NSApplication", "NSBitmapImageRep", "NSColor",
-  "NSCell", "NSControl", "NSEvent", "NSGraphics", "NSGraphicsContext", "NSImage", "NSImageRep",
-  "NSImageView", "NSResponder", "NSScreen", "NSTextInputClient", "NSTextInputContext",
+  "NSAccessibilityElement", "NSAccessibilityProtocols", "NSBitmapImageRep", "NSColor",
+  "NSControl", "NSEvent", "NSGraphics", "NSGraphicsContext", "NSImage", "NSImageRep",
+  "NSImageView", "NSResponder", "NSTextInputClient", "NSTextInputContext",
   "NSTrackingArea", "NSView", "NSWindow",
 ] }
 
