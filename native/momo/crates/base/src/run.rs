@@ -811,33 +811,34 @@ pub mod tests {
     }
 
     /// A `spawnEnv` runner hands over only its own variables: the process runs over the spawn environment (here, with
-    /// no source installed, this process's own: cargo's `CARGO_PKG_NAME`), its own over it, test switches dropped.
+    /// no source installed, this process's own: `HOME`), its own over it, test switches dropped. Not cargo's
+    /// `CARGO_PKG_NAME`: a sharded CI run starts the test binary itself, without cargo's variables.
     #[cfg(unix)]
     #[tokio::test]
     async fn a_spawn_env_runner_runs_over_the_spawn_environment() {
         let mut runner = shell(10_000, 1024);
         runner.spawn_env = true;
         runner.env.insert("MINE".into(), "runner".into());
-        runner.env.insert("CARGO_PKG_NAME".into(), "own".into());
+        runner.env.insert("HOME".into(), "own".into());
         runner.env.insert("MOMO_TEST_SWITCH".into(), "on".into());
         let exec = exec(runner.clone(), Scope::detached());
         assert_eq!(exec.env("PATH"), None);
         let output = exec
             .run(
                 "/",
-                &["echo \"$MINE-$CARGO_PKG_NAME-${MOMO_TEST_SWITCH:-none}-${PATH:+path}\""],
+                &["echo \"$MINE-$HOME-${MOMO_TEST_SWITCH:-none}-${PATH:+path}\""],
                 Opts::default(),
             )
             .await
             .unwrap();
         assert_eq!(output.text(), "runner-own-none-path\n");
         assert!(exec.env("PATH").is_some());
-        runner.env.remove("CARGO_PKG_NAME");
+        runner.env.remove("HOME");
         let resolved = runner.resolved().await;
         assert!(!resolved.spawn_env);
         assert_eq!(
-            resolved.env.get("CARGO_PKG_NAME").map(String::as_str),
-            Some("momo-base")
+            resolved.env.get("HOME"),
+            Some(&std::env::var("HOME").expect("a Unix test process has HOME"))
         );
         assert!(!resolved.env.contains_key("MOMO_TEST_SWITCH"));
     }
@@ -846,6 +847,15 @@ pub mod tests {
     /// `GH_TELEMETRY ??= "false"`), an unset variable gone whichever source set it (glab's `LC_ALL`).
     #[tokio::test]
     async fn a_spawn_env_runner_s_defaults_and_unset_variables_apply_over_every_source() {
+        // Variables this process has on every OS (as it spells them: `Path` on Windows), not cargo's `CARGO_PKG_*`:
+        // a sharded CI run starts the test binary itself, without cargo's variables.
+        let process_var = |name: &str| {
+            std::env::vars()
+                .find(|(key, _)| key.eq_ignore_ascii_case(name))
+                .unwrap_or_else(|| panic!("the test process has {name}"))
+        };
+        let (ambient, ambient_value) = process_var("PATH");
+        let (gone, _) = process_var(if cfg!(windows) { "SystemRoot" } else { "HOME" });
         let mut runner = Runner {
             spawn_env: true,
             ..Runner::default()
@@ -855,19 +865,19 @@ pub mod tests {
         runner.env_defaults.insert("OWN".into(), "default".into());
         runner
             .env_defaults
-            .insert("CARGO_PKG_NAME".into(), "default".into());
+            .insert(ambient.clone(), "default".into());
         runner
             .env_defaults
             .insert("UNSET_ELSEWHERE".into(), "false".into());
         runner.env_unset.push("LC_ALL".into());
-        runner.env_unset.push("CARGO_PKG_VERSION".into());
+        runner.env_unset.push(gone.clone());
         let resolved = runner.resolved().await;
         let get = |name: &str| resolved.env.get(name).map(String::as_str);
         assert_eq!(get("OWN"), Some("runner"));
-        assert_eq!(get("CARGO_PKG_NAME"), Some("momo-base"));
+        assert_eq!(get(&ambient), Some(ambient_value.as_str()));
         assert_eq!(get("UNSET_ELSEWHERE"), Some("false"));
         assert_eq!(get("LC_ALL"), None);
-        assert_eq!(get("CARGO_PKG_VERSION"), None);
+        assert_eq!(get(&gone), None);
     }
 
     // Unix only: Rust's own program lookup on Windows refuses a missing program with no OS code (`UNKNOWN`).
