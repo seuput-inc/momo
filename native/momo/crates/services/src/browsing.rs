@@ -17,7 +17,7 @@ use serde_json::Value;
 
 use crate::disk::saves::{waiting_content, write_kept};
 use crate::ipc::port::IpcPort;
-use crate::ipc::{Handled, IpcContext};
+use crate::ipc::{Caller, Handled, IpcContext};
 use crate::server::{Call, Fault, Registry, Reply};
 
 static PREVIEW_PORT: IpcPort = IpcPort::new(
@@ -110,8 +110,34 @@ pub fn ipc_host_port(ctx: IpcContext, args: Vec<Value>) -> Handled {
     }
 }
 
-/// Direct core IPC `preview:command`.
+/// The one host policy for a persistent profile's sign-ins and extensions: only this computer's own app window uses
+/// them. A paired phone or web page (a connection or device id), a caller without a window and a main-delegated caller
+/// without a native one are refused (`preview:profiles`, and `preview:command` `newTab` in a profile).
+fn profile_refusal(caller: &Caller) -> Option<Fault> {
+    (caller.window.is_none()
+        || caller.conn_id.is_some()
+        || caller.device_id.is_some()
+        || caller.native_window == Some(false))
+    .then(|| {
+        Fault::new(
+            "forbidden",
+            "Persistent Preview profiles are only for this computer's own Momo window",
+        )
+    })
+}
+
+/// Direct core IPC `preview:command`. A `newTab` that names a profile opens in its sign-ins, so its caller is held to
+/// the profile policy here and main never sees the request.
 pub fn ipc_command(ctx: IpcContext, args: Vec<Value>) -> Handled {
+    let request = args.first();
+    let in_profile = request
+        .and_then(|r| r.get("action"))
+        .and_then(Value::as_str)
+        == Some("newTab")
+        && request.is_some_and(|r| r.get("profile").is_some());
+    if in_profile && let Some(fault) = profile_refusal(&ctx.caller) {
+        return Box::pin(async move { Err(fault) });
+    }
     PREVIEW_HOST_PORT.ask_value("command", ctx, args)
 }
 
@@ -189,24 +215,12 @@ fn profiles_request(raw: Option<&Value>) -> Option<Value> {
         .then_some(checked)
 }
 
-/// Direct core IPC `preview:profiles`: opt-in persistent Preview profiles and their extensions. The one host policy
-/// for a profile's sign-ins and extensions: only this computer's own app window manages them, so a paired phone or
-/// web page (a connection or device id), a caller without a window and a main-delegated caller without a native one
-/// are refused here (`IPC_POLICY` already makes it a `boundary`), and a malformed request never reaches main. Main
-/// gets the checked request alone and answers with the shell's profiles.
+/// Direct core IPC `preview:profiles`: opt-in persistent Preview profiles and their extensions. Only this computer's
+/// own app window manages them (`profile_refusal`; `IPC_POLICY` already makes it a `boundary`), and a malformed
+/// request never reaches main. Main gets the checked request alone and answers with the shell's profiles.
 pub fn ipc_profiles(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    let caller = &ctx.caller;
-    if caller.window.is_none()
-        || caller.conn_id.is_some()
-        || caller.device_id.is_some()
-        || caller.native_window == Some(false)
-    {
-        return Box::pin(async {
-            Err(Fault::new(
-                "forbidden",
-                "Persistent Preview profiles are only for this computer's own Momo window",
-            ))
-        });
+    if let Some(fault) = profile_refusal(&ctx.caller) {
+        return Box::pin(async move { Err(fault) });
     }
     match profiles_request(args.first()) {
         Some(request) => PREVIEW_HOST_PORT.ask_value("profiles", ctx, vec![request]),
@@ -996,7 +1010,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn profiles_refuse_paired_callers_and_malformed_requests_before_main() {
+    async fn profiles_and_profile_tabs_refuse_paired_callers_and_malformed_requests_before_main() {
         use std::sync::Arc;
 
         use serde_json::json;
@@ -1033,11 +1047,19 @@ mod tests {
             caller(None, None, None, None),
             caller(Some(5), None, None, Some(false)),
         ] {
-            let fault = ipc_profiles(refused, vec![json!({"action": "list"})])
+            let fault = ipc_profiles(refused.clone(), vec![json!({"action": "list"})])
                 .await
                 .unwrap_err();
             assert_eq!(fault.code, "forbidden");
             assert!(fault.message.contains("this computer's own Momo window"));
+            // Nor does a tab of theirs open in a profile (`preview:command` `newTab`).
+            let fault = ipc_command(
+                refused,
+                vec![json!({"action": "newTab", "profile": "0123456789abcdef0123456789abcdef"})],
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(fault.code, "forbidden");
         }
         let fault = ipc_profiles(
             caller(Some(5), None, None, None),
@@ -1064,6 +1086,26 @@ mod tests {
         );
         apply_answer(&port, parsed["data"]["ask"].as_u64().unwrap(), Ok("[]"));
         assert_eq!(listed.await.unwrap().unwrap(), Some(json!([])));
+
+        // A paired page's tab without a profile, and the own window's profile tab, reach main.
+        for (who, request) in [
+            (
+                caller(None, Some("9"), None, None),
+                json!({"action": "newTab"}),
+            ),
+            (
+                caller(Some(5), None, None, None),
+                json!({"action": "newTab", "profile": "0123456789abcdef0123456789abcdef"}),
+            ),
+        ] {
+            let asked = tokio::spawn(ipc_command(who, vec![request.clone()]));
+            let frame = frames.recv().await.unwrap();
+            let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
+            assert_eq!(parsed["data"]["method"], "command");
+            assert_eq!(parsed["data"]["args"]["args"], json!([request]));
+            apply_answer(&port, parsed["data"]["ask"].as_u64().unwrap(), Ok("{}"));
+            assert_eq!(asked.await.unwrap().unwrap(), Some(json!({})));
+        }
 
         PREVIEW_HOST_PORT.replace(None);
     }

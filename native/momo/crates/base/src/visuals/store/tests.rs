@@ -86,7 +86,7 @@ fn inline(n: u8) -> Page {
 
 fn opened_id(reply: &Reply) -> String {
     let value: serde_json::Value = serde_json::from_str(reply.result.get()).unwrap();
-    value["item"]["record"]["id"].as_str().unwrap().to_owned()
+    value["record"]["id"].as_str().unwrap().to_owned()
 }
 
 #[test]
@@ -143,4 +143,66 @@ fn each_tab_keeps_its_own_visuals_and_no_more_than_the_limit() {
     assert_eq!(shown.len(), TAB_VISUALS);
     assert!(!shown.contains(&chart));
     assert_eq!(shown.last(), Some(&other));
+}
+
+#[test]
+fn shows_a_kept_version_or_the_latest_with_its_encoded_page_address() {
+    let mut record = Record {
+        id: "0123456789abcdef".into(),
+        label: "Chart".into(),
+        kind: Kind::File,
+        target: "/p/site/a b.html".into(),
+        cwd: "/p".into(),
+        root: PathBuf::from("/p"),
+        entry: "site/a b#?.html".into(),
+        created_at: 1,
+        updated_at: 2,
+        versions: [1, 2, 3]
+            .map(|n| Version {
+                version: n,
+                created_at: n * 10,
+                file: format!("v{n}.html"),
+                hash: n.to_string(),
+            })
+            .into(),
+        retired: Vec::new(),
+    };
+    let shown = display::shown(&record, Some(2));
+    assert_eq!(shown["view"]["version"], 2);
+    assert_eq!(
+        shown["url"],
+        "omp-visual://v2-0123456789abcdef/site/a%20b%23%3F.html"
+    );
+    assert_eq!(
+        shown["view"]["versions"][0],
+        serde_json::json!({"version": 1, "createdAt": 10})
+    );
+    // A version no longer kept shows the latest.
+    assert_eq!(display::shown(&record, Some(99))["view"]["version"], 3);
+    assert_eq!(display::shown(&record, None)["view"]["label"], "Chart");
+    // A web visual loads its own address and has no version menu.
+    record.kind = Kind::Url;
+    record.target = "https://example.com/a".into();
+    let web = display::shown(&record, None);
+    assert_eq!(web["url"], "https://example.com/a");
+    assert_eq!(web["view"]["versions"], serde_json::json!([]));
+}
+
+#[tokio::test]
+async fn opens_take_their_turn_in_the_order_they_came() {
+    let (first, first_done) = open_turn();
+    let (second, second_done) = open_turn();
+    let (third, _third_done) = open_turn();
+    let mut second = second.unwrap();
+    let mut third = third.unwrap();
+    drop(first);
+    assert!(second.try_recv().is_err(), "the second waits for the first");
+    drop(first_done);
+    assert!(second.await.is_err(), "the first ended (a dropped sender)");
+    assert!(
+        third.try_recv().is_err(),
+        "the third still waits for the second"
+    );
+    drop(second_done);
+    assert!(third.await.is_err());
 }
