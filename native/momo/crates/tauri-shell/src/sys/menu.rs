@@ -22,8 +22,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 
-use crate::accelerator::Mods;
-use crate::menu_model::{
+use shell_core::accelerator::Mods;
+use shell_core::menu_model::{
     Binding, Entry, Hit, Item, ItemEntry, Kind, Mark, collect_bindings, escape_mnemonics,
     find_binding,
 };
@@ -363,22 +363,6 @@ fn fire(vk: u16, held: Mods, repeat: bool) -> Option<Option<Hit>> {
             })),
         }
     })
-}
-
-/// A key the page did not take, which CEF hands the shell as an event instead of a window message (a key sent through the
-/// DevTools protocol, as the e2e harness does, never passes the message hook): fires the application menu's accelerator
-/// for it, like the hook does for a typed key. True when the key was an accelerator.
-pub fn accelerator_for_event(vk: u16, held: Mods) -> bool {
-    if popup_open() {
-        return false;
-    }
-    let Some(hit) = fire(vk, held, false) else {
-        return false;
-    };
-    if let (Some(hit), Some(on_hit)) = (hit, ON_HIT.with(Cell::get)) {
-        on_hit(hit);
-    }
-    true
 }
 
 unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {

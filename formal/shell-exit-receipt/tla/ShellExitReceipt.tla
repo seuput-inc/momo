@@ -58,7 +58,7 @@ NodeExit ==
 
 \* @code native/momo/crates/shell/src/main.rs:344-346 BootExit calls finish_exit.
 \* @code native/momo/crates/shell/src/main.rs:362-368 The CEF return calls the same finalizer, which stops Node.
-\* @code native/momo/crates/shell/src/node.rs:122-139 Accepted exit holds stdin during the wait.
+\* @code native/momo/crates/tauri-shell/src/node_host/process.rs:122-139 Accepted exit holds stdin during the wait.
 BeginStop ==
   /\ s.accepted /\ s.phase = "requested" /\ s.result = "none"
   /\ s' = [s EXCEPT !.phase = "stopping",
@@ -74,7 +74,7 @@ UnexpectedDeath ==
   /\ s.node = "alive" /\ s.result = "none"
   /\ s' = [s EXCEPT !.node = "ended", !.result = IF s.accepted THEN "none" ELSE "failure"]
 
-\* @code native/momo/crates/shell/src/node.rs:132-146 A grace timeout kills and waits for Node.
+\* @code native/momo/crates/tauri-shell/src/node_host/process.rs:132-146 A grace timeout kills and waits for Node.
 TimeoutKill ==
   /\ s.phase = "stopping" /\ s.node = "alive" /\ s.result = "none"
   /\ s' = [s EXCEPT !.node = "ended"]

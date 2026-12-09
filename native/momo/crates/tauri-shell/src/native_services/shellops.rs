@@ -9,9 +9,9 @@ use crate::log::log;
 use crate::ui;
 
 #[cfg(windows)]
-use shell_core::sys::shellops as native;
+use crate::sys::shellops as native;
 #[cfg(target_os = "macos")]
-use shell_core::sys_mac::shellops as native;
+use crate::sys_mac::shellops as native;
 
 pub fn handle(call: Call) {
     match call.method.as_str() {

@@ -531,7 +531,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn an_unreadable_notification_setting_does_not_refuse_the_popup() {
-        use shell_core::sys::toast::{NotificationSetting, setting_allows_popup};
+        use crate::sys::toast::{NotificationSetting, setting_allows_popup};
         assert_eq!(
             setting_allows_popup(Ok(NotificationSetting::Enabled)),
             Ok(())
