@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PREVIEW_TAB_LIMIT, type PreviewRequest, VISUAL_SCHEME } from "../../shared/preview";
 import type { PreviewProfile } from "../../shared/preview-profiles";
 import type { PreviewProfileHost } from "../shell-host/shell-calls";
-import { type PreviewHostHandlers, type PreviewRelayTunnel, previewProfileRefusal, registerPreviewHost } from "./host";
+import { type PreviewHostHandlers, type PreviewRelayTunnel, registerPreviewHost } from "./host";
 import { AwakeClock, PreviewMemorySaver, setPreviewMemorySaver } from "./memory-saver";
 import { type CapturedImage, PREVIEW_CHECK_BEHIND_MS } from "./preview-check";
 import { parseVisualUrl } from "./visual-navigation";
@@ -247,10 +247,12 @@ function register(serve = vi.fn(async () => new Response("served")), remote?: { 
 	const file = (id: string) => id === VISUAL || id === OTHER;
 	const visuals = {
 		parse: parseVisualUrl,
-		view: (id: string, version?: number) =>
-			file(id) ? { version: version ?? 2 } : id === WEB_VISUAL ? { version: 1 } : null,
-		url: (id: string, version = 2) =>
-			file(id) ? `${VISUAL_SCHEME}://v${version}-${id}/index.html` : id === WEB_VISUAL ? WEB_URL : null,
+		show: async (id: string, version = 2) =>
+			file(id)
+				? { view: { id, version }, url: `${VISUAL_SCHEME}://v${version}-${id}/index.html` }
+				: id === WEB_VISUAL
+					? { view: { id, version: 1 }, url: WEB_URL }
+					: null,
 		serve,
 		list: async () => [],
 		forTab: async () => [VISUAL, OTHER, WEB_VISUAL],
@@ -618,7 +620,7 @@ describe("preview host", () => {
 
 	it("keeps each web page a tab committed in this computer's history, never a visual's", async () => {
 		const add = vi.fn(async () => true);
-		const visuals = { parse: parseVisualUrl, view: () => null, url: () => null, list: async () => [] };
+		const visuals = { parse: parseVisualUrl, show: async () => null, list: async () => [] };
 		registerPreviewHost(
 			handlers => {
 				electron.preview = handlers;
@@ -1394,8 +1396,7 @@ describe("persistent Preview profiles", () => {
 	function registerWith(host: PreviewProfileHost) {
 		const visuals = {
 			parse: parseVisualUrl,
-			view: (id: string) => (id === WEB_VISUAL ? { version: 1 } : null),
-			url: (id: string) => (id === WEB_VISUAL ? WEB_URL : null),
+			show: async (id: string) => (id === WEB_VISUAL ? { view: { id, version: 1 }, url: WEB_URL } : null),
 			forTab: async () => [WEB_VISUAL],
 			addToTab: async () => true,
 		};
@@ -1466,19 +1467,14 @@ describe("persistent Preview profiles", () => {
 		expect(other.pages()).toHaveLength(0);
 	});
 
-	it("refuses paired devices and web pages: no profile, extension or profile tab for them", async () => {
+	it("never opens a paired viewer's tab in a profile", async () => {
 		const { host, calls } = shell();
 		const preview = registerWith(host);
 		const win = new FakeWindow();
+		// The core refuses every caller but this computer's own window for `preview:profiles` and a profile's `newTab`
+		// (`browsing.rs` `profile_refusal`); a viewer's page, offscreen and without a window, cannot hold a profile anyway.
 		const viewer = { win, browserWindow: null, sender: { id: 99, once: () => {} }, connId: "c1" } as never;
-		const relayed = { win, browserWindow: win, sender: win.webContents, connId: "c1" } as never;
-		const foreign = { win, browserWindow: win, sender: new FakeContents() } as never;
-		// `preview:profiles` itself is refused for them by the core (`browsing.rs` `ipc_profiles`).
-		for (const caller of [viewer, relayed, foreign]) {
-			expect(previewProfileRefusal(caller)).toMatch("this computer's own Momo window");
-			await expect(preview.command(caller, { action: "newTab", profile: WORK })).rejects.toThrow();
-		}
-		expect(previewProfileRefusal(desktop(win))).toBeNull();
+		await expect(preview.command(viewer, { action: "newTab", profile: WORK })).rejects.toThrow();
 		// A paired viewer's tab never opens in a profile either.
 		await expect(
 			preview.command({ win: null, browserWindow: null, sender: { id: 98 }, connId: "c2" } as never, {

@@ -79,6 +79,23 @@ struct Catalog {
     tabs: HashMap<String, Vec<String>>,
 }
 static CATALOG: Mutex<Option<Catalog>> = Mutex::new(None);
+/// The last `visual.open` in line: each open waits for the one before it to end (main's former `VisualStore.#opening`
+/// queue). Taken in the handler's synchronous part, which the server runs in the order the requests came.
+static OPEN_TAIL: Mutex<Option<tokio::sync::oneshot::Receiver<()>>> = Mutex::new(None);
+
+/// A place at the end of the line of opens: wait on the returned receiver, hold the sender until the open ends
+/// (dropping it, even by a cancelled open, lets the next one go).
+fn open_turn() -> (
+    Option<tokio::sync::oneshot::Receiver<()>>,
+    tokio::sync::oneshot::Sender<()>,
+) {
+    let (done, next) = tokio::sync::oneshot::channel();
+    let before = OPEN_TAIL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .replace(next);
+    (before, done)
+}
 
 async fn with_catalog<T: Send + 'static>(
     dir: PathBuf,
@@ -391,7 +408,7 @@ impl Catalog {
         if !shown.contains(&self.records[0].id) {
             shown.push(self.records[0].id.clone());
         }
-        display::opened(&self.records[0], added, &evicted)
+        display::opened(&self.records[0], added)
     }
 
     /// The visuals `tab` shows, oldest first.
@@ -580,7 +597,27 @@ pub fn register(registry: &mut Registry) {
     }
     handle!(registry, "visual.history", |call| async move {
         with_catalog(call.params::<Directory>()?.dir, |c| {
-            Reply::json(&display::History(&c.records))
+            Reply::json(&display::Summaries(&c.records))
+        })
+        .await
+    });
+    /// The view and page address of a visual's `version` (latest when absent or not kept), or null when no visual is
+    /// `id`.
+    #[derive(Deserialize)]
+    struct Show {
+        dir: PathBuf,
+        id: String,
+        version: Option<u64>,
+    }
+    handle!(registry, "visual.show", |call| async move {
+        let p: Show = call.params()?;
+        with_catalog(p.dir, move |c| {
+            Reply::json(
+                &c.records
+                    .iter()
+                    .find(|r| r.id == p.id)
+                    .map(|r| display::shown(r, p.version)),
+            )
         })
         .await
     });
@@ -618,15 +655,23 @@ pub fn register(registry: &mut Registry) {
         })
         .await
     });
-    handle!(registry, "visual.open", |call| async move {
-        let p: Request = call.params()?;
-        let page = p.input.prepare(&p.open.cwd, call.bin).await?;
-        with_catalog(p.dir, move |c| {
-            c.open(p.open, page, |file, bytes| {
-                write_kept(file, bytes, None, 0o777)
+    registry.add("visual.open", |call| {
+        // Opens run one at a time in the order they came, reading the file included: a second open of the same
+        // target finds the first's visual in the tab and adds a version to it instead of a visual of its own.
+        let (before, _turn) = open_turn();
+        Box::pin(async move {
+            if let Some(before) = before {
+                let _ = before.await;
+            }
+            let p: Request = call.params()?;
+            let page = p.input.prepare(&p.open.cwd, call.bin).await?;
+            with_catalog(p.dir, move |c| {
+                c.open(p.open, page, |file, bytes| {
+                    write_kept(file, bytes, None, 0o777)
+                })
             })
+            .await
         })
-        .await
     });
 }
 
