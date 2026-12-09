@@ -1,0 +1,173 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import { parse } from "yaml";
+import {
+	HEAVY_FIRST_CRATES,
+	invocationBatches,
+	MAX_BATCH_CHARS,
+	orderPlans,
+} from "../.github/actions/native-check/unit-shard.mjs";
+
+const ROOT = join(import.meta.dirname, "..");
+
+interface WorkflowStep {
+	name?: string;
+	if?: string;
+	uses?: string;
+	run?: string;
+	with?: Record<string, unknown>;
+	env?: Record<string, unknown>;
+}
+
+interface WorkflowJob {
+	name?: string;
+	"runs-on"?: string;
+	needs?: string | string[];
+	steps?: WorkflowStep[];
+	strategy?: {
+		matrix?: {
+			shard?: number[];
+			include?: Array<Record<string, unknown>>;
+		};
+	};
+}
+
+interface ReleaseWorkflow {
+	jobs: Record<string, WorkflowJob>;
+}
+
+interface CompositeAction {
+	runs: {
+		steps: WorkflowStep[];
+	};
+}
+
+const releaseWorkflow = parse(readFileSync(join(ROOT, ".github/workflows/release.yml"), "utf8")) as ReleaseWorkflow;
+const nativeCheckAction = parse(
+	readFileSync(join(ROOT, ".github/actions/native-check/action.yml"), "utf8"),
+) as CompositeAction;
+
+describe("release.yml macOS critical path guards (#202)", () => {
+	it("drains cancelled mac-main.yml runs in prepare before Wave 1 dispatches macOS runners", () => {
+		const step = releaseWorkflow.jobs.prepare?.steps?.find(item => item.name === "Cancel duplicate mac-main runs");
+		expect(step).toBeDefined();
+		const run = step?.run ?? "";
+		expect(run).toContain("actions/workflows/mac-main.yml/runs");
+		expect(run).toContain("/cancel");
+		// Wait in a bounded, fail-open loop until cancelled mac-main runs report completed so their
+		// shutting-down runners do not collide with Wave 1's 8 macOS jobs and trigger MacCloud's 300 s backoff.
+		expect(run).toContain("cancelled_ids");
+		expect(run).toContain("deadline=");
+		expect(run).toContain(".status");
+		expect(run).toContain('"completed"');
+	});
+
+	it("runs build:agent-desktop after momo-bin is restored on both mac and win so ensureNative never cold-compiles momo-core", () => {
+		for (const [jobName, producerName] of [
+			["mac", "bins-mac"],
+			["win", "bins-win (windows, core)"],
+		] as const) {
+			const steps = releaseWorkflow.jobs[jobName]?.steps ?? [];
+			const waitIdx = steps.findIndex(step => step.run?.includes(`scripts/ci-wait-job.sh "${producerName}"`));
+			const nativeRestoreIdx = steps.findIndex(
+				step =>
+					step.uses === "./.github/actions/install" &&
+					step.with?.packages === "false" &&
+					step.with?.native === "true",
+			);
+			const agentDesktopIdx = steps.findIndex(step => step.run === "bun run build:agent-desktop");
+			const packageIdx = steps.findIndex(step => step.name === "Package");
+
+			expect(waitIdx, `${jobName}: wait step`).toBeGreaterThan(-1);
+			expect(nativeRestoreIdx, `${jobName}: native restore`).toBe(waitIdx + 1);
+			expect(agentDesktopIdx, `${jobName}: agent-desktop after native restore`).toBeGreaterThan(nativeRestoreIdx);
+			expect(agentDesktopIdx, `${jobName}: agent-desktop before Package`).toBeLessThan(packageIdx);
+		}
+	});
+
+	it("keeps Wave-1 macOS burst <= 8 and parallelizes post-packaging macOS gates", () => {
+		let macWave1 = 0;
+		for (const job of Object.values(releaseWorkflow.jobs)) {
+			const needs = typeof job.needs === "string" ? [job.needs] : (job.needs ?? []);
+			const isWave1 = needs.length === 0 || needs.every(dep => dep === "prepare");
+			if (!isWave1) continue;
+			const runsOn = String(job["runs-on"] ?? "");
+			if (runsOn.startsWith("macos")) {
+				const shards = job.strategy?.matrix?.shard;
+				const include = job.strategy?.matrix?.include;
+				macWave1 += Array.isArray(shards) ? shards.length : Array.isArray(include) ? include.length : 1;
+			} else if (runsOn.includes("matrix.os") && Array.isArray(job.strategy?.matrix?.include)) {
+				macWave1 += job.strategy.matrix.include.filter(entry => String(entry.os ?? "").startsWith("macos")).length;
+			}
+		}
+		expect(macWave1).toBeLessThanOrEqual(8);
+		expect(releaseWorkflow.jobs["mac-smoke"]?.needs).toEqual(["prepare", "mac"]);
+		expect(releaseWorkflow.jobs["release-update-mac"]?.needs).toEqual(["prepare", "mac"]);
+	});
+});
+
+describe("native-check parallel unit binary execution (#202)", () => {
+	it("runs unsharded cargo test (unit) through unit-shard.mjs 1/1 instead of serial cargo test --lib", () => {
+		const unitStep = nativeCheckAction.runs.steps.find(step => step.name === "cargo test (unit)");
+		expect(unitStep).toBeDefined();
+		expect(unitStep?.if).toContain("inputs.checks == 'unit'");
+		expect(unitStep?.if).toContain("inputs.shard == ''");
+		expect(unitStep?.run).toBe('node "$UNIT_SHARD_SCRIPT" "1/1"');
+		expect(String(unitStep?.env?.UNIT_SHARD_SCRIPT)).toBe(
+			// biome-ignore lint/suspicious/noTemplateCurlyInString: GitHub Actions expression matched literally
+			"${{ github.action_path }}/unit-shard.mjs",
+		);
+	});
+
+	it("executes full-suite binaries without --exact batches when total === 1 and batches with --exact when sharded", () => {
+		expect(invocationBatches([], 1)).toEqual([]);
+		expect(invocationBatches(["a::one", "b::two"], 1)).toEqual([[]]);
+
+		const sharded = invocationBatches(["a::one", "b::two"], 2);
+		expect(sharded).toEqual([["--exact", "a::one", "b::two"]]);
+
+		const many = Array.from(
+			{ length: 1000 },
+			(_, i) => `crate::module::tests::case_${String(i).padStart(4, "0")}_${"x".repeat(30)}`,
+		);
+		const batches = invocationBatches(many, 2);
+		expect(batches.length).toBeGreaterThan(1);
+		for (const batch of batches) {
+			expect(batch[0]).toBe("--exact");
+			const payload = batch.slice(1);
+			expect(payload.reduce((sum, name) => sum + name.length + 3, 0)).toBeLessThanOrEqual(MAX_BATCH_CHARS);
+		}
+		expect(batches.flatMap(batch => batch.slice(1))).toEqual(many);
+	});
+
+	it("orders HEAVY_FIRST_CRATES first (LPT), then by descending test count without mutating input", () => {
+		const makePlan = (name: string, count: number, manifestPath = `/w/crates/${name}/Cargo.toml`) => ({
+			target: { name, manifestPath },
+			tests: Array.from({ length: count }, (_, i) => `t${i}`),
+		});
+		const input = [
+			makePlan("momo_agent", 615),
+			makePlan("momo_autopilot", 40),
+			makePlan("momo_base", 564),
+			makePlan("momo_core", 585),
+			makePlan("momo_agentctl", 1138),
+			makePlan("momo_shellenv", 8),
+			makePlan("momo_checks", 79),
+		];
+		const snapshot = input.map(plan => plan.target.name);
+		const ordered = orderPlans(input);
+
+		expect(input.map(plan => plan.target.name)).toEqual(snapshot);
+		expect(HEAVY_FIRST_CRATES).toEqual(["momo_agentctl", "momo_base"]);
+		expect(ordered.map(plan => plan.target.name)).toEqual([
+			"momo_agentctl",
+			"momo_base",
+			"momo_agent",
+			"momo_core",
+			"momo_checks",
+			"momo_autopilot",
+			"momo_shellenv",
+		]);
+	});
+});

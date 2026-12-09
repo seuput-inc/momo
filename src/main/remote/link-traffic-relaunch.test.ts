@@ -298,9 +298,9 @@ async function hours() {
 		}),
 	);
 	await phase("device relaunch", async () => {
-		const { userData, prefs, fake } = device;
+		const { userData, fake } = device;
 		await device.devices.dispose();
-		device = await first.rig.computer("Laptop", fake, { userData, prefs });
+		device = await first.rig.computer("Laptop", fake, { userData });
 		device.devices.start();
 		const reopened = workDirs.map((dir, index) =>
 			startSidecar(device, first.hostId, `r${index + 1}`, dir, files[index]),

@@ -713,7 +713,7 @@ const ROUTES: Routes = Routes {
 const NATIVE_ID: u64 = 1 << 63;
 static NEXT_NATIVE_ID: AtomicU64 = AtomicU64::new(1);
 
-fn native_id() -> u64 {
+pub(crate) fn native_id() -> u64 {
     NATIVE_ID | NEXT_NATIVE_ID.fetch_add(1, Ordering::Relaxed)
 }
 

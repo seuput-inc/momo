@@ -1,5 +1,6 @@
 //! `shell.*` (PROTOCOL.md §8): hand a URL or a path to the system, reveal an item in the file manager, move an item
-//! to the trash, beep. `openPath` never fails as a request: Electron answers its error as text.
+//! to the trash, beep. `openPath` never fails as a request: Electron answers its error as text. A URL goes through the
+//! Tauri shell's `external_open::open`, which a test build records instead of opening.
 
 use serde_json::json;
 
@@ -27,7 +28,7 @@ pub fn handle(call: Call) {
                 call.err("invalid", "shell.openExternal needs a url");
                 return;
             };
-            ui::run(move || match native::open_external(&url) {
+            ui::run(move || match crate::external_open::open(&url) {
                 Ok(()) => call.ok(json!({})),
                 Err(why) => {
                     log("shell.open_external_failed", json!({ "error": why }));
