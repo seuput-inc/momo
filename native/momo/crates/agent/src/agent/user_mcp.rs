@@ -124,6 +124,23 @@ pub enum UserMcpSkip {
     Unsupported,
 }
 
+impl UserMcpSkip {
+    /// The stable code a listing shows (`get_session_mcp`, `extensions.mcp_servers`).
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::Reserved => "reserved",
+            Self::Disabled => "disabled",
+            Self::NotAllowed => "not_allowed",
+            Self::SignInNeeded => "sign_in_needed",
+            Self::SignInExpired => "sign_in_expired",
+            Self::CredentialSealed => "credential_sealed",
+            Self::CommandValue => "command_value",
+            Self::Invalid => "invalid",
+            Self::Unsupported => "unsupported",
+        }
+    }
+}
+
 /// The servers a session gets and the ones left out (by name, never with a value).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct UserMcp {
@@ -165,6 +182,77 @@ impl UserMcp {
     pub fn is_empty(&self) -> bool {
         self.servers.is_empty()
     }
+
+    /// Leaves out what `backend` does not hand its agent, as each backend's launch does: Claude Code and Antigravity
+    /// take no stdio server with its own working folder, Codex no SSE server and no name outside `[A-Za-z0-9_-]`,
+    /// Antigravity no SSE server (agy declares `mcpCapabilities.http` only), and every other backend none.
+    pub fn keep_reachable(&mut self, backend: crate::agent::types::BackendId) {
+        use crate::agent::types::{BackendId, ProviderCliKind};
+        self.retain(|server| match (backend, &server.transport) {
+            (
+                BackendId::ProviderCli(ProviderCliKind::ClaudeCode | ProviderCliKind::Antigravity),
+                UserMcpTransport::Stdio { cwd: Some(_), .. },
+            ) => false,
+            (BackendId::ProviderCli(ProviderCliKind::ClaudeCode), _) => true,
+            (BackendId::ProviderCli(ProviderCliKind::Antigravity), transport) => {
+                !matches!(transport, UserMcpTransport::Sse { .. })
+            }
+            (BackendId::ProviderCli(ProviderCliKind::Codex), transport) => {
+                crate::agent::backends::codex_cli::codex_server_name(&server.name)
+                    && !matches!(transport, UserMcpTransport::Sse { .. })
+            }
+            _ => false,
+        });
+    }
+
+    /// SHA-256 over every server the session gets, with its resolved values (a signed-in server's bearer token
+    /// too), never the values themselves. A backend whose process or thread holds the servers it was opened with
+    /// (Antigravity's `agy acp`, Codex's `app-server`) compares it before each turn and reopens on a difference: a
+    /// server added, signed in to or refreshed since then reaches the session at its next turn, with no restart
+    /// (Mobbin, #186: a sign-in made from an open Antigravity chat never reached it).
+    pub fn fingerprint(&self) -> String {
+        use std::fmt::Write as _;
+        let mut text = String::new();
+        let mut field = |value: &str| {
+            let _ = write!(text, "{}:{value};", value.len());
+        };
+        for server in &self.servers {
+            field(&server.name);
+            field(server.transport.kind());
+            match &server.transport {
+                UserMcpTransport::Stdio {
+                    command,
+                    args,
+                    env,
+                    cwd,
+                } => {
+                    field(command);
+                    args.iter().for_each(|arg| field(arg));
+                    field("env");
+                    env.iter().for_each(|(k, v)| {
+                        field(k);
+                        field(v);
+                    });
+                    field(cwd.as_deref().unwrap_or("\u{0}"));
+                }
+                UserMcpTransport::Http { url, headers }
+                | UserMcpTransport::Sse { url, headers } => {
+                    field(url);
+                    headers.iter().for_each(|(k, v)| {
+                        field(k);
+                        field(v);
+                    });
+                }
+            }
+            field("\u{1}");
+        }
+        crate::sha256_hex(text.as_bytes())
+    }
+}
+
+/// [`UserMcp::fingerprint`] of what `spec`'s session gets now ([`UserMcp::for_session`]).
+pub fn session_fingerprint(spec: &SessionSpec) -> String {
+    UserMcp::for_session(spec).fingerprint()
 }
 
 fn now_ms() -> i64 {
@@ -852,6 +940,166 @@ pub(crate) mod tests {
         spec.ephemeral = false;
         spec.disable_tools = true;
         assert!(UserMcp::for_session(&spec).is_empty());
+    }
+
+    /// #186 (a): the credential row exactly as stock's sign-in (`reauthorizeMcpServer`, omp 19.4.1) writes it — the key
+    /// `mcp_oauth:profile:default:<url>`, `credential_type` `oauth`, no salt, `data` with the DCR client and the token
+    /// endpoint beside the token (`stock-helper-mcp-stock.test.ts` checks the live row has this shape) — signs the
+    /// server in for every backend: Antigravity's ACP `mcpServers` (`headers` as name/value pairs), Claude Code's
+    /// `--mcp-config` (`headers` as a map), Codex's `app-server` thread config (`http_headers`) and `codex exec`
+    /// (`env_http_headers` naming a variable that holds it).
+    #[test]
+    fn a_credential_row_as_stock_writes_it_signs_in_every_backend() {
+        use crate::agent::backends::acp_shared::AcpServerCaps;
+        let dir = agent_dir(
+            &json!({"mcpServers": {"mobbin": {"type": "http", "url": MOBBIN}}}),
+            &[(
+                &format!("mcp_oauth:profile:default:{MOBBIN}"),
+                json!({
+                    "access": TOKEN,
+                    "refresh": "refresh-1",
+                    "expires": FAR,
+                    "tokenUrl": "https://auth.example/auth/v1/oauth/token",
+                    "clientId": "client-1",
+                    "resource": MOBBIN,
+                    "authorizationUrl": "https://auth.example/auth/v1/oauth/authorize",
+                    "scope": "openid",
+                }),
+                None,
+            )],
+        );
+        let spec = hosted_spec(dir.path());
+        let bearer = format!("Bearer {TOKEN}");
+
+        let mcp = UserMcp::for_session(&spec);
+        assert!(mcp.skipped.is_empty(), "{mcp:?}");
+        let acp = crate::agent::backends::antigravity::acp_user_mcp_servers(
+            &mcp,
+            AcpServerCaps {
+                mcp_http: true,
+                ..AcpServerCaps::default()
+            },
+        );
+        assert_eq!(
+            acp,
+            vec![
+                json!({"type": "http", "name": "mobbin", "url": MOBBIN, "headers": [{"name": "Authorization", "value": bearer}]})
+            ]
+        );
+
+        let claude = crate::agent::backends::claude_cli::claude_user_mcp_servers(&mcp);
+        assert_eq!(
+            claude["mobbin"],
+            json!({"type": "http", "url": MOBBIN, "headers": {"Authorization": bearer}})
+        );
+
+        let mut frame = json!({"method": "thread/start", "params": {}});
+        crate::agent::backends::codex_cli::inject_momo_mcp_thread_config(&mut frame, &spec);
+        assert_eq!(
+            frame["params"]["config"]["mcp_servers"]["mobbin"],
+            json!({"url": MOBBIN, "http_headers": {"Authorization": bearer}})
+        );
+        let (args, vars) = crate::agent::backends::codex_cli::codex_exec_user_mcp(
+            &spec,
+            &crate::agent::TurnInput::text("t"),
+            &BTreeMap::new(),
+        );
+        let setting = args
+            .iter()
+            .find(|arg| arg.starts_with("mcp_servers.mobbin="))
+            .unwrap();
+        assert!(!setting.contains(TOKEN), "{setting}");
+        assert!(vars.values().any(|value| value == &bearer), "{vars:?}");
+    }
+
+    /// #186: what a backend whose process holds its servers compares before each turn. A sign-in (a token where an
+    /// expired one was) or a refreshed token changes it, and nothing else does; it never holds a value.
+    #[test]
+    fn the_fingerprint_follows_a_sign_in_and_a_refresh_and_hides_the_token() {
+        let row = |access: &str, expires: i64| {
+            (
+                format!("mcp_oauth:profile:default:{MOBBIN}"),
+                json!({"access": access, "refresh": "r", "expires": expires}),
+            )
+        };
+        let config = json!({"mcpServers": {"mobbin": {"type": "http", "url": MOBBIN}}});
+        let load = |rows: &[(String, Value)]| {
+            let rows: Vec<(&str, Value, Option<&str>)> = rows
+                .iter()
+                .map(|(provider, data)| (provider.as_str(), data.clone(), None))
+                .collect();
+            let dir = agent_dir(&config, &rows);
+            load_mobbin(dir.path())
+        };
+        let expired = load(&[row("old", 1_000)]);
+        assert!(expired.servers.is_empty());
+        let signed_in = load(&[row(TOKEN, FAR)]);
+        let again = load(&[row(TOKEN, FAR)]);
+        let refreshed = load(&[row("rotated-token", FAR)]);
+        assert_ne!(expired.fingerprint(), signed_in.fingerprint());
+        assert_eq!(signed_in.fingerprint(), again.fingerprint());
+        assert_ne!(signed_in.fingerprint(), refreshed.fingerprint());
+        assert!(!signed_in.fingerprint().contains(TOKEN));
+        assert_eq!(
+            UserMcp::default().fingerprint(),
+            UserMcp::default().fingerprint()
+        );
+    }
+
+    /// `get_session_mcp`: what each backend hands its agent, the rest with a reason.
+    #[test]
+    fn each_backend_keeps_what_it_reaches() {
+        use crate::agent::types::{BackendId, DirectApiProvider, ProviderCliKind};
+        let dir = agent_dir(
+            &json!({"mcpServers": {
+                "plain": {"command": "x"},
+                "foldered": {"command": "x", "cwd": "/srv"},
+                "remote": {"type": "http", "url": "https://r.example/mcp"},
+                "stream": {"type": "sse", "url": "https://s.example/sse"},
+                "dotted.name": {"type": "http", "url": "https://d.example/mcp"},
+            }}),
+            &[],
+        );
+        let kept = |backend| {
+            let mut mcp = load_mobbin(dir.path());
+            mcp.keep_reachable(backend);
+            let mut names: Vec<String> = mcp.servers.into_iter().map(|s| s.name).collect();
+            names.sort();
+            let unsupported = mcp
+                .skipped
+                .iter()
+                .filter(|(_, reason)| *reason == UserMcpSkip::Unsupported)
+                .count();
+            (names, unsupported)
+        };
+        assert_eq!(
+            kept(BackendId::ProviderCli(ProviderCliKind::ClaudeCode)),
+            (
+                vec![
+                    "dotted.name".into(),
+                    "plain".into(),
+                    "remote".into(),
+                    "stream".into()
+                ],
+                1
+            )
+        );
+        assert_eq!(
+            kept(BackendId::ProviderCli(ProviderCliKind::Antigravity)),
+            (
+                vec!["dotted.name".into(), "plain".into(), "remote".into()],
+                2
+            )
+        );
+        assert_eq!(
+            kept(BackendId::ProviderCli(ProviderCliKind::Codex)),
+            (vec!["foldered".into(), "plain".into(), "remote".into()], 2)
+        );
+        assert_eq!(
+            kept(BackendId::DirectApi(DirectApiProvider::Anthropic)),
+            (Vec::<String>::new(), 5)
+        );
+        assert_eq!(UserMcpSkip::SignInExpired.code(), "sign_in_expired");
     }
 
     #[test]
