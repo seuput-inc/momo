@@ -18,6 +18,11 @@ use crate::agent::types::{
     SessionLifecycleState, TurnFinishReason,
 };
 
+/// Claude Code's tool that sets its own wake-up (`/loop` pacing), and the delay bounds it clamps to.
+const SCHEDULE_WAKEUP_TOOL: &str = "ScheduleWakeup";
+const WAKEUP_MIN_SECS: u64 = 60;
+const WAKEUP_MAX_SECS: u64 = 3600;
+
 /// Stateful line-by-line parser for Claude Code `stream-json` stdout.
 #[derive(Debug, Default)]
 pub struct ClaudeStreamParser {
@@ -47,6 +52,15 @@ pub struct ClaudeStreamParser {
     /// takes the prompt in the same process and ends it with its own `result`
     /// (Claude Code 2.1.340, `agent/backends/fixtures/claude/resume_after_stopped_task.ndjson`).
     notified: bool,
+    /// The wake-up Claude Code's `ScheduleWakeup` set and that has not fired yet: how long after it was set. Claude Code
+    /// keeps its process, silent, until then and takes the wake-up's prompt in the same process, ending it with another
+    /// `result` (Claude Code 2.1.340, `agent/backends/fixtures/claude/schedule_wakeup.ndjson`). Like a background task,
+    /// it holds the turn's end.
+    pending_wakeup: Option<std::time::Duration>,
+    /// What the reader has not taken yet of [`Self::pending_wakeup`]'s changes ([`Self::take_wakeup_change`]).
+    wakeup_change: Option<Option<std::time::Duration>>,
+    /// The delay each `ScheduleWakeup` call asked for (`None`: `stop`), applied once its `tool_result` says it took.
+    wakeup_calls: HashMap<String, Option<std::time::Duration>>,
     /// Reset timestamp (Unix ms) observed on a `rate_limit_event` in the current turn, carried
     /// onto subsequent `rate_limit_error` / `result` errors so rotation records the exact cooldown.
     last_rate_limit_resets_at_ms: Option<u64>,
@@ -79,6 +93,22 @@ impl ClaudeStreamParser {
     /// Whether Claude Code reports a background task still running (its own `background_tasks_changed`).
     pub fn has_background_tasks(&self) -> bool {
         !self.background_tasks.is_empty()
+    }
+
+    /// Whether a `ScheduleWakeup` wake-up is set and has not fired: Claude Code waits for it in the same process.
+    pub fn has_pending_wakeup(&self) -> bool {
+        self.pending_wakeup.is_some()
+    }
+
+    /// The last change of the pending wake-up since the reader asked: `Some(Some(delay))` one was set `delay` from now,
+    /// `Some(None)` it fired or was cancelled.
+    pub fn take_wakeup_change(&mut self) -> Option<Option<std::time::Duration>> {
+        self.wakeup_change.take()
+    }
+
+    fn set_pending_wakeup(&mut self, delay: Option<std::time::Duration>) {
+        self.pending_wakeup = delay;
+        self.wakeup_change = Some(delay);
     }
 
     /// Whether a `result` came while background tasks ran and its `TurnFinished` waits for Claude Code's reply to them.
@@ -155,6 +185,13 @@ impl ClaudeStreamParser {
                 }
             }
             Some("result") => self.handle_result(obj, &mut events),
+            // A `ScheduleWakeup` wake-up fired: Claude Code runs its prompt now, in this process.
+            Some("command_lifecycle")
+                if non_empty_str(obj, "state") == Some("started")
+                    && non_empty_str(obj, "wakeup_source").is_some() =>
+            {
+                self.set_pending_wakeup(None);
+            }
             _ => {}
         }
         Ok(events)
@@ -483,6 +520,12 @@ impl ClaudeStreamParser {
                             self.tool_names.insert(call_id.clone(), tool_name.clone());
                             self.started_tool_ids.insert(call_id.clone());
                             self.running_tool_ids.insert(call_id.clone());
+                            if tool_name == SCHEDULE_WAKEUP_TOOL {
+                                self.wakeup_calls.insert(
+                                    call_id.clone(),
+                                    Self::requested_wakeup(part.get("input")),
+                                );
+                            }
                             // The whole block, once: a call whose block streamed (`content_block_start`) was
                             // announced without arguments, and this report says it is complete and runs now.
                             if self.whole_tool_ids.insert(call_id.clone()) {
@@ -529,6 +572,18 @@ impl ClaudeStreamParser {
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
             let output = part.get("content").and_then(extract_text_content);
+            if let Some(requested) = self.wakeup_calls.remove(tool_use_id)
+                && !is_error
+            {
+                // Claude Code rounds the wake-up to a whole minute and says when: "… (in 87s)".
+                let delay = requested.map(|asked| {
+                    output
+                        .as_deref()
+                        .and_then(Self::scheduled_in)
+                        .unwrap_or(asked)
+                });
+                self.set_pending_wakeup(delay);
+            }
             let name = self.tool_names.get(tool_use_id).cloned();
             self.running_tool_ids.remove(tool_use_id);
             events.push(AgentEvent::ToolCallFinished {
@@ -680,14 +735,44 @@ impl ClaudeStreamParser {
             self.reset_turn();
             return;
         }
-        // Claude Code replies again once its background tasks end: the turn goes on until that reply's `result`.
+        // Claude Code replies again once its background tasks end, or runs its wake-up's prompt when that fires: the
+        // turn goes on until that reply's `result`.
         self.held_finish = None;
-        if self.background_tasks.is_empty() {
+        if self.background_tasks.is_empty() && self.pending_wakeup.is_none() {
             events.push(finished);
         } else {
             self.held_finish = Some(finished);
         }
         self.reset_turn();
+    }
+
+    /// The delay a `ScheduleWakeup` call asks for, as Claude Code clamps it (`None`: `stop: true` cancels).
+    fn requested_wakeup(input: Option<&Value>) -> Option<std::time::Duration> {
+        let input = input.and_then(Value::as_object);
+        if input
+            .and_then(|input| input.get("stop"))
+            .and_then(Value::as_bool)
+            == Some(true)
+        {
+            return None;
+        }
+        let seconds = input
+            .and_then(|input| input.get("delaySeconds"))
+            .and_then(Value::as_f64)
+            .filter(|seconds| seconds.is_finite())
+            .unwrap_or(WAKEUP_MAX_SECS as f64)
+            .clamp(WAKEUP_MIN_SECS as f64, WAKEUP_MAX_SECS as f64);
+        Some(std::time::Duration::from_secs_f64(seconds))
+    }
+
+    /// The `(in 87s)` of a `ScheduleWakeup` result: when Claude Code will wake.
+    fn scheduled_in(output: &str) -> Option<std::time::Duration> {
+        let (_, rest) = output.split_once("(in ")?;
+        let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+        if !rest[digits.len()..].starts_with("s)") {
+            return None;
+        }
+        digits.parse().ok().map(std::time::Duration::from_secs)
     }
 
     fn extract_reset_ms(obj: &Map<String, Value>) -> Option<u64> {
@@ -991,6 +1076,111 @@ mod tests {
             events
                 .iter()
                 .any(|e| matches!(e, AgentEvent::TurnFinished { .. }))
+        );
+    }
+
+    /// Claude Code 2.1.340, captured: `ScheduleWakeup` (60 s), the reply "scheduled" and its `result`, then the wake-up
+    /// fires in the same process (`command_lifecycle` started) and its prompt is answered with a second `result`. The
+    /// turn ends once, after that reply; until the wake-up fires it is pending and its delay is the one Claude Code said.
+    #[test]
+    fn a_scheduled_wakeup_holds_the_turn_until_its_prompt_is_answered() {
+        let capture = include_str!("../backends/fixtures/claude/schedule_wakeup.ndjson");
+        let mut parser = ClaudeStreamParser::new();
+        let mut finishes = 0;
+        let mut results = 0;
+        let mut changes = Vec::new();
+        for line in capture.lines() {
+            let events = parser.parse_line(line).unwrap();
+            if let Some(change) = parser.take_wakeup_change() {
+                changes.push(change);
+            }
+            finishes += events
+                .iter()
+                .filter(|event| matches!(event, AgentEvent::TurnFinished { .. }))
+                .count();
+            if line.contains(r#""type":"result""#) {
+                results += 1;
+                if results == 1 {
+                    assert_eq!(finishes, 0, "the first result waits for the wake-up");
+                    assert!(parser.holds_finish());
+                    assert!(parser.has_pending_wakeup());
+                }
+            }
+        }
+        assert_eq!(results, 2);
+        assert_eq!(finishes, 1);
+        assert_eq!(
+            changes,
+            vec![Some(std::time::Duration::from_secs(60)), None],
+            "set to Claude Code's own delay, then fired"
+        );
+        assert!(!parser.holds_finish());
+        assert!(!parser.has_pending_wakeup());
+    }
+
+    /// A `ScheduleWakeup` the tool refused sets nothing; `stop: true` cancels the pending one; a result without its
+    /// "(in Ns)" falls back to the asked delay clamped to Claude Code's 60..=3600 s.
+    #[test]
+    fn a_wakeup_is_set_only_by_a_call_that_took_and_stop_cancels_it() {
+        use std::time::Duration;
+        let call = |id: &str, input: &str| {
+            format!(
+                r#"{{"type":"assistant","message":{{"id":"m-{id}","role":"assistant","content":[{{"type":"tool_use","id":"{id}","name":"ScheduleWakeup","input":{input}}}]}}}}"#
+            )
+        };
+        let result = |id: &str, text: &str, is_error: bool| {
+            format!(
+                r#"{{"type":"user","message":{{"role":"user","content":[{{"type":"tool_result","tool_use_id":"{id}","content":"{text}","is_error":{is_error}}}]}}}}"#
+            )
+        };
+        let mut parser = ClaudeStreamParser::new();
+        parser
+            .parse_line(&call("w1", r#"{"delaySeconds":1817}"#))
+            .unwrap();
+        parser.parse_line(&result("w1", "refused", true)).unwrap();
+        assert!(!parser.has_pending_wakeup());
+        assert_eq!(parser.take_wakeup_change(), None);
+
+        parser
+            .parse_line(&call("w2", r#"{"delaySeconds":99999}"#))
+            .unwrap();
+        parser
+            .parse_line(&result("w2", "Next wakeup scheduled", false))
+            .unwrap();
+        assert_eq!(
+            parser.take_wakeup_change(),
+            Some(Some(Duration::from_secs(3600)))
+        );
+
+        parser
+            .parse_line(&call("w3", r#"{"delaySeconds":1817}"#))
+            .unwrap();
+        parser
+            .parse_line(&result(
+                "w3",
+                "Next wakeup scheduled for 07:01:00 (in 1817s).",
+                false,
+            ))
+            .unwrap();
+        assert_eq!(
+            parser.take_wakeup_change(),
+            Some(Some(Duration::from_secs(1817)))
+        );
+
+        parser.parse_line(&call("w4", r#"{"stop":true}"#)).unwrap();
+        parser.parse_line(&result("w4", "stopped", false)).unwrap();
+        assert_eq!(parser.take_wakeup_change(), Some(None));
+        assert!(!parser.has_pending_wakeup());
+        let finished = parser
+            .parse_line(
+                r#"{"type":"result","subtype":"success","is_error":false,"session_id":"s"}"#,
+            )
+            .unwrap();
+        assert!(
+            finished
+                .iter()
+                .any(|event| matches!(event, AgentEvent::TurnFinished { .. })),
+            "nothing pending: the result ends the turn"
         );
     }
 
