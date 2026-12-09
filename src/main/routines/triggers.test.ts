@@ -7,7 +7,7 @@ import { firedDetail } from "./test-fired";
 
 // Source captions as observed before deleting the TypeScript drivers.
 const capture = JSON.parse(
-	readFileSync(join(__dirname, "../../../native/momo/crates/core/src/routines/runtime/captured.json"), "utf8"),
+	readFileSync(join(__dirname, "../../../native/momo/crates/agentctl/src/routines/runtime/captured.json"), "utf8"),
 ) as { fires: [string, string][] };
 const sessionLines = capture.fires.filter(([id]) => id === "r4").map(([, line]) => line);
 

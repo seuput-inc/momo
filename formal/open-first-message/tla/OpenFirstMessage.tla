@@ -42,14 +42,14 @@ Init ==
     /\ up = TRUE /\ open = "idle" /\ omp = 1 /\ kept = NoEntry
     /\ held = 0 /\ journaled = 0 /\ quits = 0
 
-\* @code native/momo/crates/core/src/agentctl/service/sessions/open.rs:634-637 the child is ready: its setup and first message are kept before any goes out
+\* @code native/momo/crates/agentctl/src/agentctl/service/sessions/open.rs:634-637 the child is ready: its setup and first message are kept before any goes out
 Begin ==
     /\ up /\ open = "idle"
     /\ open' = "sending"
     /\ kept' = IF Keep THEN [at |-> None, there |-> TRUE] ELSE kept
     /\ UNCHANGED <<up, omp, held, journaled, quits>>
 
-\* @code native/momo/crates/core/src/agentctl/service/sessions/open.rs:665-692 the first message goes to the child's omp; the entry records that omp
+\* @code native/momo/crates/agentctl/src/agentctl/service/sessions/open.rs:665-692 the first message goes to the child's omp; the entry records that omp
 Send ==
     /\ up /\ open = "sending"
     /\ open' = "done"
@@ -76,7 +76,7 @@ Relaunch ==
     /\ up' = TRUE /\ omp' = omp + 1
     /\ UNCHANGED <<open, kept, held, journaled, quits>>
 
-\* @code native/momo/crates/core/src/agentctl/journal/send_outbox.rs:473-521 the sweep: settled once journaled; skipped by the omp that holds it; else handed (setup first)
+\* @code native/momo/crates/agentctl/src/agentctl/journal/send_outbox.rs:473-521 the sweep: settled once journaled; skipped by the omp that holds it; else handed (setup first)
 Sweep ==
     /\ up /\ kept.there /\ open # "sending"
     /\ IF journaled > 0

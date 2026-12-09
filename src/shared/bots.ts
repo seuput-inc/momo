@@ -5,7 +5,7 @@
  * them, its home chat the one the registry names. `SOUL.md` in the folder says who it is (the bot writes it on its first run); `MEMORY.md`
  * there is what it remembers. Items are what a bot works on for its owner and what it needs from them; a group is
  * bots the owner put together, talking with the owner in the group's room. The core's agent control holds all of it
- * (`native/momo/crates/core/src/agentctl`); this file is the contract main, the renderer and the tests share.
+ * (`native/momo/crates/agentctl/src/agentctl`); this file is the contract main, the renderer and the tests share.
  *
  * Dependency-free (types aside).
  */

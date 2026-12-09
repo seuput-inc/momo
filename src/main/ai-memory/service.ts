@@ -3,7 +3,7 @@
  * Momo spawns an app-owned extension root. Memory and learning are always on (the user's decision of 29 Oct 2026):
  * there is no off switch, and only Momo's own build ever runs, as Momo's own service.
  *
- * This is the typed client of the core's memory service (`native/momo/crates/core/src/aimemory/service`), which
+ * This is the typed client of the core's memory service (`native/momo/crates/services/src/aimemory/service`), which
  * runs the passes (stage, `setup`, the generated extension root, the service unit, the health poll and its heal, the
  * retries, purge, the terminal omp's wiring, the suppression overlay and the recall file). What stays here is what
  * only main has:

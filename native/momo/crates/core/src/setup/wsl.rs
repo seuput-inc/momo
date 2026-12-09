@@ -8,7 +8,11 @@ use tokio::process::Command;
 
 use crate::server::{Call, Fault, Registry, Reply, Scope};
 
-pub(crate) mod project;
+pub mod project;
+
+#[cfg(any(windows, test))]
+pub use momo_base::setup::wsl::package_version;
+pub use momo_base::setup::wsl::{Distribution, Inventory, guid, triplet};
 
 const PROBE: &str = include_str!("../../../../../../resources/gui-bridge/wsl/probe-tools.sh");
 const MINIMUM: &str = include_str!("../../../../../../src/shared/omp-minimum.json");
@@ -21,85 +25,6 @@ struct Empty {}
 #[serde(deny_unknown_fields)]
 struct Target {
     id: String,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct Distribution {
-    pub(crate) id: String,
-    pub(crate) name: String,
-    pub(crate) version: u32,
-    pub(crate) is_default: bool,
-}
-
-#[cfg(any(windows, test))]
-impl Distribution {
-    pub(crate) fn registered(
-        mut id: String,
-        name: String,
-        version: u32,
-        default: Option<&str>,
-    ) -> std::io::Result<Self> {
-        if !guid(&id)
-            || name.trim().is_empty()
-            || name.chars().any(char::is_control)
-            || !matches!(version, 1 | 2)
-        {
-            return Err(std::io::Error::other("Invalid WSL registration"));
-        }
-        id.make_ascii_lowercase();
-        Ok(Self {
-            is_default: default.is_some_and(|d| d.eq_ignore_ascii_case(&id)),
-            id,
-            name,
-            version,
-        })
-    }
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct Inventory {
-    pub(crate) app_version: Option<String>,
-    pub(crate) distributions: Vec<Distribution>,
-}
-
-pub(crate) fn guid(id: &str) -> bool {
-    id.len() == 38
-        && id.bytes().enumerate().all(|(i, byte)| match i {
-            0 => byte == b'{',
-            37 => byte == b'}',
-            9 | 14 | 19 | 24 => byte == b'-',
-            _ => byte.is_ascii_hexdigit(),
-        })
-}
-
-fn number(part: &str) -> Option<u32> {
-    if part.is_empty()
-        || !part.bytes().all(|b| b.is_ascii_digit())
-        || (part.len() > 1 && part.starts_with('0'))
-    {
-        return None;
-    }
-    part.parse().ok()
-}
-
-fn triplet(version: &str) -> Option<[u32; 3]> {
-    let mut p = version.split('.');
-    let core = [number(p.next()?)?, number(p.next()?)?, number(p.next()?)?];
-    p.next().is_none().then_some(core)
-}
-
-#[cfg(any(windows, test))]
-pub(crate) fn package_version(s: &str) -> Option<[u32; 4]> {
-    let (core, revision) = if s.bytes().filter(|b| *b == b'.').count() == 3 {
-        let (core, rev) = s.rsplit_once('.')?;
-        (core, number(rev)?)
-    } else {
-        (s, 0)
-    };
-    let [a, b, c] = triplet(core)?;
-    Some([a, b, c, revision])
 }
 
 fn unavailable() -> Fault {
@@ -122,7 +47,12 @@ async fn inventory(scope: &Scope) -> Result<Inventory, Fault> {
     }
 }
 
-impl Inventory {
+/// `Inventory` lives in momo-base next to the Windows reader; the fault-bearing lookup stays with the handlers.
+pub(crate) trait RegisteredV2 {
+    fn registered_v2(&mut self, id: &str) -> Result<Distribution, Fault>;
+}
+
+impl RegisteredV2 for Inventory {
     fn registered_v2(&mut self, id: &str) -> Result<Distribution, Fault> {
         match self
             .distributions
@@ -287,7 +217,7 @@ async fn probe(id: &str, scope: &Scope, system: &std::path::Path) -> Result<Pref
     }
 }
 
-pub(crate) async fn admissible(id: &str, scope: &Scope) -> Result<Distribution, Fault> {
+pub async fn admissible(id: &str, scope: &Scope) -> Result<Distribution, Fault> {
     let distro = inventory(scope).await?.registered_v2(id)?;
     if !probe(&distro.id, scope, &system_directory()?).await?.ready {
         return Err(Fault::new("wsl_not_ready", "The guest tools are not ready"));

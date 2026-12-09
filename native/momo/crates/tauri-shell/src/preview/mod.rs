@@ -22,7 +22,7 @@ pub(crate) use profiles::profile_browser;
 
 use crate::preview_surface as native;
 use crate::{
-    host,
+    native_sink, node_host,
     registry::{Identity, Kind},
     runtime, wc_event, wc_state,
 };
@@ -171,7 +171,7 @@ impl NavigationHandler for NavigationGate {
                     continue;
                 }
                 let (send, receive) = oneshot::channel();
-                host::request(
+                native_sink::request(
                     "wc.navigate",
                     json!({"wcId":route.wc,"kind":kind,"url":url,
                     "isMainFrame":main,"isSameDocument":false,"isRedirect":kind=="will-redirect"}),
@@ -214,7 +214,7 @@ impl NavigationHandler for NavigationGate {
                 .cloned()?;
             pages.current(route.wc).ok()?;
             let (send, receive) = oneshot::channel();
-            host::request(
+            native_sink::request(
                 "wc.login",
                 json!({"wcId":route.wc,"url":challenge.url,"origin":challenge.origin,
                     "scheme":challenge.scheme,"realm":challenge.realm}),
@@ -263,22 +263,22 @@ enum Message {
         done: oneshot::Sender<Result<(), WireError>>,
     },
     /// A `previewProfile.*` call: on this queue, so no page of a profile is made while it is deleted.
-    Profile(host::Call),
+    Profile(node_host::Call),
     /// A persistent profile's page closed: its browser ends when no page of it is left (checked on this queue, so a
     /// page being made for it is never cut off).
     ProfileIdle(String),
 }
 struct Queued {
-    call: host::Call,
+    call: node_host::Call,
     cancelled: oneshot::Receiver<()>,
     identity: Option<Identity>,
     script: Option<ScriptDocument>,
 }
-struct PendingEvaluation(Option<host::Call>);
+struct PendingEvaluation(Option<node_host::Call>);
 impl Drop for PendingEvaluation {
     fn drop(&mut self) {
         if let Some(call) = self.0.take() {
-            host::forget_cancel(call.id());
+            node_host::forget_cancel(call.id());
             call.err("cancelled", "Preview evaluation ended before its reply");
         }
     }
@@ -290,7 +290,7 @@ struct ScriptDocument {
     context: Arc<str>,
 }
 impl ScriptDocument {
-    fn capture(pages: &Pages, call: &host::Call) -> Option<Self> {
+    fn capture(pages: &Pages, call: &node_host::Call) -> Option<Self> {
         if call.method != "wc.op" || call.params["op"].as_str() != Some("executeJavaScript") {
             return None;
         }
@@ -378,7 +378,7 @@ impl Service {
             joined: Mutex::new(Some(joined)),
         }
     }
-    pub fn submit(&self, call: host::Call) {
+    pub fn submit(&self, call: node_host::Call) {
         let id = call.id();
         if call.method == "wc.op"
             && let (Some(wc), Some(op @ ("loadURL" | "stop"))) =
@@ -387,7 +387,7 @@ impl Service {
             log_navigation("preview.navigation.queued", wc, op, None);
         }
         let (cancel, cancelled) = oneshot::channel();
-        host::on_cancel(id, move || {
+        node_host::on_cancel(id, move || {
             let _ = cancel.send(());
         });
         let identity = request_identity(&call);
@@ -398,14 +398,14 @@ impl Service {
             identity,
             script,
         })) {
-            host::forget_cancel(id);
+            node_host::forget_cancel(id);
             if let Message::Node(queued) = error.0 {
                 queued.call.err("gone", "Preview service stopped");
             }
         }
     }
     /// Queues one `previewProfile.*` call from main.
-    fn profile(&self, call: host::Call) {
+    fn profile(&self, call: node_host::Call) {
         if let Err(error) = self.send.send(Message::Profile(call))
             && let Message::Profile(call) = error.0
         {
@@ -517,7 +517,7 @@ async fn serve(
         };
         let id = call.id();
         if cancelled.try_recv().is_ok() {
-            host::forget_cancel(id);
+            node_host::forget_cancel(id);
             if matches!(call.method.as_str(), "view.create" | "win.create")
                 && let Some(wc) = call.params["wcId"].as_u64()
             {
@@ -552,7 +552,7 @@ async fn serve(
                         Arc::clone(&runtime().gateway),
                     ) {
                         call.err("failed", error.clone());
-                        host::forget_cancel(id);
+                        node_host::forget_cancel(id);
                         failure = Some(error);
                         break;
                     }
@@ -567,7 +567,7 @@ async fn serve(
                         .command("Target.setDiscoverTargets", json!({"discover":true}), None)
                         .await
                     {
-                        host::forget_cancel(id);
+                        node_host::forget_cancel(id);
                         failure = Some(format!(
                             "target discovery: {}: {}",
                             error.code, error.message
@@ -577,7 +577,7 @@ async fn serve(
                     }
                 }
                 Err(error) => {
-                    host::forget_cancel(id);
+                    node_host::forget_cancel(id);
                     if matches!(call.method.as_str(), "view.create" | "win.create")
                         && let Some(wc) = call.params["wcId"].as_u64()
                     {
@@ -589,7 +589,7 @@ async fn serve(
             }
         }
         if cancelled.try_recv().is_ok() {
-            host::forget_cancel(id);
+            node_host::forget_cancel(id);
             if matches!(call.method.as_str(), "view.create" | "win.create")
                 && let Some(wc) = call.params["wcId"].as_u64()
             {
@@ -602,11 +602,11 @@ async fn serve(
             let app = runtime().app.clone();
             if let Err(error) = app.run_on_main_thread(move || {
                 if let Some(call) = crate::sessions::dispatch_with_cancel(call, cancelled) {
-                    host::forget_cancel(call.id());
+                    node_host::forget_cancel(call.id());
                     call.unsupported();
                 }
             }) {
-                host::forget_cancel(id);
+                node_host::forget_cancel(id);
                 crate::log::log(
                     "preview.session.dispatch",
                     json!({"error":error.to_string()}),
@@ -647,7 +647,7 @@ async fn serve(
             }
             Message::Native(_) | Message::ProfileIdle(_) => continue,
         };
-        host::forget_cancel(call.id());
+        node_host::forget_cancel(call.id());
         if matches!(call.method.as_str(), "view.create" | "win.create")
             && let Some(wc) = call.params["wcId"].as_u64()
         {
@@ -786,8 +786,8 @@ impl Evaluation {
     }
 }
 
-async fn answer_call(pages: &Pages, call: host::Call, result: Result<Answer, WireError>) {
-    host::forget_cancel(call.id());
+async fn answer_call(pages: &Pages, call: node_host::Call, result: Result<Answer, WireError>) {
+    node_host::forget_cancel(call.id());
     match result {
         Ok(Answer::Json(value)) => call.ok(value),
         Ok(Answer::Binary(value, bytes, page, ack)) => {
@@ -1196,7 +1196,7 @@ async fn execute(
                         .ok_or_else(|| WireError::new("invalid", "invalid frame rate"))?
                         as u32;
                     entry.document.lock().expect("Preview document").fps = fps;
-                    host::event("wc.state", json!({"wcId":wc,"frameRate":fps}));
+                    crate::native_sink::emit("wc.state", json!({"wcId":wc,"frameRate":fps}));
                     json!({})
                 }
                 "startPainting" | "stopPainting" | "invalidate" => {
@@ -1233,7 +1233,7 @@ async fn execute(
                         if let Some(ack) = ack {
                             schedule_frame_ack(&entry, ack);
                         }
-                        host::event(
+                        crate::native_sink::emit(
                             "wc.paint",
                             json!({"wcId":wc,"width":width,"height":height,"scale":scale}),
                         );
@@ -1578,7 +1578,7 @@ async fn register(
             ),
         });
     }
-    host::event(
+    crate::native_sink::emit(
         "wc.state",
         json!({"wcId":wc,"nativeScaleFactor":viewport.device_scale_factor}),
     );
@@ -1858,7 +1858,7 @@ async fn offscreen_operation(pages: &Pages, wc: u64, params: &Value) -> Result<V
                 entry.document.lock().expect("Preview document").viewport = previous;
                 return Err(wire(error));
             }
-            host::event(
+            crate::native_sink::emit(
                 "wc.state",
                 json!({"wcId":wc,"nativeScaleFactor":viewport.device_scale_factor}),
             );
@@ -1932,7 +1932,7 @@ fn offscreen_state(wc: u64, viewport: Viewport) {
         .and_then(|page| page.identity.win);
     if let Some(win) = win {
         let bounds = json!({"x":0,"y":0,"width":viewport.width,"height":viewport.height});
-        host::event(
+        crate::native_sink::emit(
             "win.state",
             json!({"winId":win,"bounds":bounds,"normalBounds":bounds,"contentBounds":bounds,
             "visible":false,"focused":false,"minimized":false,"maximized":false,"fullscreen":false}),
@@ -2167,7 +2167,7 @@ async fn observe(
                             .lock()
                             .expect("Preview routes")
                             .retain(|_, child| child.debugger.as_deref() != Some(session));
-                        host::event(
+                        crate::native_sink::emit(
                             "wc.cdp.detached",
                             json!({"wcId":route.wc,"reason":"target closed"}),
                         );
@@ -2264,7 +2264,7 @@ async fn observe(
             if let Some(nested) = nested {
                 message["sessionId"] = json!(nested);
             }
-            host::event("wc.cdp.message", message);
+            crate::native_sink::emit("wc.cdp.message", message);
             continue;
         }
         if event.method == "Target.targetCrashed" {
@@ -2282,7 +2282,7 @@ async fn observe(
         if event.method == "Page.downloadWillBegin" {
             // Chromium has refused it already (`Browser.setDownloadBehavior` deny); the page's own session names it,
             // as Electron's `will-download` named the page, so the panel can offer the address to the system browser.
-            host::event(
+            crate::native_sink::emit(
                 "session.download",
                 json!({"partition":entry.partition,"wcId":route.wc,"url":event.params["url"],
                     "filename":event.params["suggestedFilename"],"mimeType":"","totalBytes":-1}),
@@ -2484,7 +2484,7 @@ async fn observe(
                                 _ => {}
                             }
                         }
-                        host::event(
+                        crate::native_sink::emit(
                             "wc.paint",
                             json!({"wcId":route.wc,"width":width,"height":height,"scale":scale}),
                         );
@@ -2595,7 +2595,7 @@ fn update_page(entry: &Entry, wc: u64, update: events::Update) {
             if same_document {
                 wc_event(wc, "did-navigate-in-page", json!([url, true]));
             } else {
-                host::event("wc.state", json!({"wcId":wc,"crashed":false}));
+                crate::native_sink::emit("wc.state", json!({"wcId":wc,"crashed":false}));
                 wc_event(wc, "did-navigate", json!([url]));
                 if restored {
                     stop_loading(wc);
@@ -2654,7 +2654,7 @@ fn update_page(entry: &Entry, wc: u64, update: events::Update) {
             if let Some(page) = runtime().registry.lock().expect("registry").page_mut(wc) {
                 page.loading = false;
             }
-            host::event(
+            crate::native_sink::emit(
                 "wc.state",
                 json!({"wcId":wc,"loading":false,"crashed":true}),
             );
@@ -2665,7 +2665,7 @@ fn update_page(entry: &Entry, wc: u64, update: events::Update) {
             frame_name,
             user_gesture,
         } => {
-            host::request(
+            native_sink::request(
                 "wc.windowOpen",
                 json!({"wcId":wc,"url":url,"frameName":frame_name,
                 "disposition":if user_gesture{"foreground-tab"}else{"new-popup"},"features":""}),
@@ -2677,7 +2677,7 @@ fn update_page(entry: &Entry, wc: u64, update: events::Update) {
             let mut document = entry.document.lock().expect("Preview document");
             if document.debugger.as_deref() == Some(&session_id) {
                 document.debugger = None;
-                host::event(
+                crate::native_sink::emit(
                     "wc.cdp.detached",
                     json!({"wcId":wc,"reason":"target closed"}),
                 );
@@ -2772,7 +2772,7 @@ async fn refresh_state(entry: &Entry, wc: u64) {
             history["currentIndex"].as_u64(),
             history["entries"].as_array(),
         ) {
-            host::event(
+            crate::native_sink::emit(
                 "wc.state",
                 json!({"wcId":wc,"canGoBack":index>0,"canGoForward":index+1<entries.len() as u64}),
             );
@@ -2827,7 +2827,7 @@ fn document_bound(method: &str, params: &Value) -> bool {
         _ => false,
     }
 }
-fn request_identity(call: &host::Call) -> Option<Identity> {
+fn request_identity(call: &node_host::Call) -> Option<Identity> {
     let registry = runtime().registry.lock().expect("registry");
     let page = match call.method.as_str() {
         "view.op" => registry.by_view(call.params["viewId"].as_u64()?),
@@ -2836,7 +2836,7 @@ fn request_identity(call: &host::Call) -> Option<Identity> {
     }?;
     Some(page.identity)
 }
-pub fn dispatch(call: host::Call) -> Option<host::Call> {
+pub fn dispatch(call: node_host::Call) -> Option<node_host::Call> {
     if call.method.starts_with("previewProfile.") {
         runtime().preview.profile(call);
         return None;

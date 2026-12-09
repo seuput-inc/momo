@@ -2,7 +2,7 @@
  * The sidebar header's options, where Orca's header puts its Workspace options (sidebar/chrome/
  * sidebar-header-actions.tsx:117; items in worktree-list/controls/workspace-options-menu-items.tsx:151-163 Sort by and
  * :191 Hide sleeping): how every session list sorts and whether a project's sleeping rows fold under its "N sleeping"
- * line. Kept in the `sidebar` prefs (`crates/core/src/prefs/sidebar.rs`); every computer's lists this view shows
+ * line. Kept in the `sidebar` prefs (`crates/agent/src/prefs/sidebar.rs`); every computer's lists this view shows
  * follow them.
  */
 import { Moon, SlidersHorizontal } from "lucide-react";

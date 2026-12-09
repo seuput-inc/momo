@@ -1,6 +1,6 @@
 /**
  * Main's client of a device's tab whose omp runs on a paired host. The tab itself is the core's
- * (`native/momo/crates/core/src/remote/devices/tabs.rs` over `tab.rs`' `RemoteTab`; docs/rust-node-removal.md
+ * (`native/momo/crates/remote/src/remote/devices/tabs.rs` over `tab.rs`' `RemoteTab`; docs/rust-node-removal.md
  * "Design: the remote link moves into the core", R-D): the core sends its `tab.*` requests on the host's link, matches
  * their answers, routes the host's `tab.event` frames to it, keeps its link state (bring-up, re-attach, the omp it
  * shows, the close fences, the replies queued for a link that is down, the closes deferred per host), keeps what this

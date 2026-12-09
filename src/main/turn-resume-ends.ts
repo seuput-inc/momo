@@ -1,7 +1,7 @@
 /**
  * When a tab's held work ends: its connection wait, its reachability probe, its scheduled retry, and a continuation on
  * its way. One table: each row is something that ends a hold, each column a place the resume looks at a hold. The core
- * asks the table at every one of those places (`native/momo/crates/core/src/resume/ends.rs`) and decides there only
+ * asks the table at every one of those places (`native/momo/crates/agent/src/resume/ends.rs`) and decides there only
  * what the end does (which rows and timers go). The model mirrors it name for name
  * (`formal/turn-resume/tla/TurnResume.tla`): row `x` is `End_x`, check `y` is `Ends_y`, built from exactly the rows listed
  * for it; `turn-resume-ends.test.ts` fails on any difference. A row the model keeps constant (a closed tab, the quit, a
@@ -11,7 +11,7 @@
  * both languages read; what a row means is the core's `applies`, and its Rust test fails on a row the table names and
  * the rule does not know.
  */
-import table from "../../native/momo/crates/core/src/resume/hold-ends.json";
+import table from "../../native/momo/crates/agent/src/resume/hold-ends.json";
 
 /** Where the resume looks at a hold, with the model action that looks. */
 export const HOLD_CHECKS = table.checks;

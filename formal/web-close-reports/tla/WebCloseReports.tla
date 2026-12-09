@@ -26,9 +26,9 @@ SplitDispatch == FALSE
 \* asks the pool to release), so a report can land between them.
 SplitRelease == FALSE
 
-\* @code native/momo/crates/core/src/web/file_edits.rs:52-56 report: one connection's entry
+\* @code native/momo/crates/remote/src/web/file_edits.rs:52-56 report: one connection's entry
 Write(s, c, v) == [s EXCEPT ![c] = v]
-\* @code native/momo/crates/core/src/web/file_edits.rs:59-61 forget: one connection's entry
+\* @code native/momo/crates/remote/src/web/file_edits.rs:59-61 forget: one connection's entry
 Forget(s, c) == [s EXCEPT ![c] = Absent]
 
 VARIABLES
@@ -80,14 +80,14 @@ Init ==
     /\ refused = FALSE
 
 \* What the router's store says about a tab of the window.
-\* @code native/momo/crates/core/src/web/file_edits.rs:63-76 edits
+\* @code native/momo/crates/remote/src/web/file_edits.rs:63-76 edits
 Edits(t) ==
     LET reported == {c \in ConnIds : store[c] # Absent}
     IN IF \E c \in reported : store[c] = t THEN "dirty"
        ELSE IF reported # {} THEN "clean"
        ELSE "unreported"
 
-\* @code native/momo/crates/core/src/agentctl/rules/tab_close.rs:57-67 tab_close_step (looked/userTouched, and the in-use check, are outside this model)
+\* @code native/momo/crates/agentctl/src/agentctl/rules/tab_close.rs:57-67 tab_close_step (looked/userTouched, and the in-use check, are outside this model)
 CloseStep(t) == IF Edits(t) = "dirty" THEN "keep" ELSE "release"
 
 \* A page whose current connection is live, greeted and has nothing in flight: main has its word.
@@ -114,7 +114,7 @@ Edit(p, v) ==
     /\ UNCHANGED <<conn, live, greeted, handoff, store, deciding, passed, released, bad, late, refused>>
 
 \* A fresh socket: the router serves a new connection (a new random id) for the page.
-\* @code native/momo/crates/core/src/web/router.rs:787-828 attach_conn
+\* @code native/momo/crates/remote/src/web/router.rs:787-828 attach_conn
 Connect(p) ==
     /\ conn[p] < MaxConn
     /\ conn[p] = 0 \/ Current(p) \notin live
@@ -133,7 +133,7 @@ Greet(p) ==
     /\ UNCHANGED <<edit, conn, live, handoff, store, deciding, passed, released, edits, bad, late, refused>>
 
 \* The socket ends (closed, timed out, retired, revoked): the router's finish ends it and forgets its report, under one lock.
-\* @code native/momo/crates/core/src/web/router.rs:892-931 finish: the connection leaves, its report is forgotten
+\* @code native/momo/crates/remote/src/web/router.rs:892-931 finish: the connection leaves, its report is forgotten
 Drop(c) ==
     /\ c \in live
     /\ live' = live \ {c}
@@ -141,9 +141,9 @@ Drop(c) ==
     /\ UNCHANGED <<edit, conn, greeted, q, handoff, deciding, passed, released, edits, bad, late, refused>>
 
 \* A report frame reaches the router: an ended connection refuses it; a live one records it in the same run.
-\* @code native/momo/crates/core/src/web/router.rs:1118-1127 receive refuses an ended connection
-\* @code native/momo/crates/core/src/web/router.rs:1249-1333 dispatch authorizes, then answers FILE_EDIT_REPORT itself
-\* @code native/momo/crates/core/src/web/router.rs:1339-1358 file_edit_report: parse, record, answer
+\* @code native/momo/crates/remote/src/web/router.rs:1118-1127 receive refuses an ended connection
+\* @code native/momo/crates/remote/src/web/router.rs:1249-1333 dispatch authorizes, then answers FILE_EDIT_REPORT itself
+\* @code native/momo/crates/remote/src/web/router.rs:1339-1358 file_edit_report: parse, record, answer
 Deliver(c) ==
     /\ q[c] # <<>>
     /\ q' = [q EXCEPT ![c] = Tail(@)]
@@ -163,7 +163,7 @@ Handle(c) ==
     /\ UNCHANGED <<edit, conn, live, greeted, q, deciding, passed, released, edits, bad, late, refused>>
 
 \* An agent's close reads the tab (its `webEdits` from the store) and decides.
-\* @code native/momo/crates/core/src/agentctl/service/sessions/stop.rs:211-245 close_tab: snapshot, tab_close_step, keep or start the release
+\* @code native/momo/crates/agentctl/src/agentctl/service/sessions/stop.rs:211-245 close_tab: snapshot, tab_close_step, keep or start the release
 CloseDecide(t) ==
     /\ t \notin released \cup deciding
     /\ IF CloseStep(t) = "release"
@@ -179,7 +179,7 @@ CloseDecide(t) ==
 \* @code src/main/tab-release.ts:30-64 refreshExitPolicy, the page's word before closeHostTurn, releaseTab with the guard
 \* @code src/main/agent-control/host.ts:1240-1247 release: the guard names the page's router and device
 \* @code native/momo/crates/core/src/pool/windows.rs:421-453 release_entry: removal inside unless_dirty
-\* @code native/momo/crates/core/src/web/router.rs:652-671 unless_dirty: check and removal under the router's lock
+\* @code native/momo/crates/remote/src/web/router.rs:652-671 unless_dirty: check and removal under the router's lock
 CloseRelease(t) ==
     /\ t \in deciding
     /\ deciding' = deciding \ {t}

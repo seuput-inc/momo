@@ -1,5 +1,5 @@
 /**
- * A remote link as main holds it: the core (`crates/core/src/remote/link.rs`) owns the socket, the 4-byte framing,
+ * A remote link as main holds it: the core (`crates/remote/src/remote/link.rs`) owns the socket, the 4-byte framing,
  * AES-256-GCM sealing under the counter nonce, the deflate context, ping/pong and the dead timer; main sends and
  * receives each message as JSON by the link's number (`remote.send` and the other pushes, events `remote.message`,
  * `remote.checked`, `remote.closed`). Pushes keep the order they were sent in, so the sealing counter and both copies

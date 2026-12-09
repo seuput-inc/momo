@@ -273,7 +273,7 @@ export const IPC_POLICY: Record<IpcChannel, ChannelPolicy> = {
 	[C.SPAWN_TAB]: { dir: "invoke", permission: "workspace", mode: "pass" },
 	[C.OPEN_BOT_CHAT]: { dir: "invoke", permission: "workspace", mode: "boundary" },
 	[C.CLOSE_TAB]: { dir: "invoke", permission: "workspace", mode: "pass" },
-	// The core's web router keeps each connection's report (`crates/core/src/web/file_edits.rs`); only a paired page
+	// The core's web router keeps each connection's report (`crates/remote/src/web/file_edits.rs`); only a paired page
 	// reports (a desktop window closes its own tabs and guards its own edits).
 	[C.FILE_EDIT_REPORT]: { dir: "invoke", permission: "workspace", mode: "core" },
 	[C.AGENT_CLOSE_ANSWER]: { dir: "invoke", permission: "workspace", mode: "pass" },

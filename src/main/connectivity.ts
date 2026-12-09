@@ -23,7 +23,7 @@ import { core, isCoreShutdown, isHubGivenUp } from "./core/process";
  * that never arrived) asks again every {@link REPROBE_INTERVAL_MS} and goes
  * online the moment it answers, whatever the link flag says.
  *
- * The state machine lives in the core (`native/momo/crates/core/src/resume/connectivity.rs`, hub kind
+ * The state machine lives in the core (`native/momo/crates/agent/src/resume/connectivity.rs`, hub kind
  * `connectivity`); this class is its client. What stays here is what main owns: `net.isOnline()` and the clock (read
  * and sent with each call that needs them), the probe (a promise of main's, asked), the timers (main's, they call back)
  * and the `changed` hook. The shell resolves the proxy or destination without its DNS cache; the core opens the sockets.

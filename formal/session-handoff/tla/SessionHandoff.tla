@@ -108,7 +108,7 @@ ResolveClears == bTomb' = IF ClearOnResolve THEN FALSE ELSE bTomb
 
 \* ---- A ----------------------------------------------------------------------
 \* @code src/main/session-mutations.ts:301-320 the transfer recorded pending, then its parts cross
-\* @code native/momo/crates/core/src/sessions/deleted.rs:201-221 begin_handoff saved before anything crosses
+\* @code native/momo/crates/agentctl/src/sessions/deleted.rs:201-221 begin_handoff saved before anything crosses
 ABegin ==
     /\ aState = "none" /\ aPc = "idle" /\ link = "up"
     /\ aState' = "pending"
@@ -127,7 +127,7 @@ AGotPut(r) ==
     /\ UNCHANGED <<aFile, aSaved, aAsk, link, bVars, toldAborted, faults>>
 
 \* @code src/main/session-mutations.ts:322-342 the commit answered: landed settles the tombstone; an error asks B who owns it
-\* @code native/momo/crates/core/src/sessions/deleted.rs:223-245 settle_handoff names B's path
+\* @code native/momo/crates/agentctl/src/sessions/deleted.rs:223-245 settle_handoff names B's path
 AGotCommit(r) ==
     /\ aPc = "commit" /\ <<"commit", r>> \in toA
     /\ toA' = toA \ {<<"commit", r>>}
@@ -136,7 +136,7 @@ AGotCommit(r) ==
     /\ UNCHANGED <<aFile, aSaved, aAsk, link, bVars, toldAborted, faults>>
 
 \* @code src/main/session-mutations.ts:256-264 B's answer to the abort: moved settles to B; only aborted gives the session back
-\* @code native/momo/crates/core/src/sessions/deleted.rs:223-245 settle_handoff: `to` kept, or the entry removed
+\* @code native/momo/crates/agentctl/src/sessions/deleted.rs:223-245 settle_handoff: `to` kept, or the entry removed
 AGotAbort(r) ==
     /\ aPc = "abort" /\ <<"abort", r>> \in toA
     /\ toA' = toA \ {<<"abort", r>>}
@@ -153,7 +153,7 @@ AFinish ==
 
 \* @code src/main/session-mutations.ts:364-374 reconcileHandOffs: every pending transfer not being settled now asks B again
 \* @code src/main/index.ts:2052-2061 run each time B's link comes up
-\* @code native/momo/crates/core/src/sessions/deleted.rs:247-257 pending_handoffs
+\* @code native/momo/crates/agentctl/src/sessions/deleted.rs:247-257 pending_handoffs
 AReconcile ==
     /\ aAsk /\ link = "up"
     /\ aAsk' = FALSE
@@ -175,7 +175,7 @@ ATimeout ==
 
 \* ---- B ----------------------------------------------------------------------
 \* @code src/main/remote/host-services.ts:1521-1524 sessions.handoff.put reaches the core
-\* @code native/momo/crates/core/src/remote/handoff.rs:226-283 put: aborted refused, the first part records `staged`, a part after the commit answers as received
+\* @code native/momo/crates/remote/src/remote/handoff.rs:226-283 put: aborted refused, the first part records `staged`, a part after the commit answers as received
 BPut ==
     /\ bPc = "idle" /\ "put" \in toB
     /\ Consume("put")
@@ -187,8 +187,8 @@ BPut ==
     /\ UNCHANGED <<aVars, link, bPc, bArt, bTarget, bTomb, toldAborted>>
 
 \* @code src/main/remote/host-services.ts:1525-1539 sessions.handoff.commit reaches the core
-\* @code native/momo/crates/core/src/remote/handoff.rs:452-518 commit under the lock: aborted refused, done answers landed, committing resolved first, then `committing` saved
-\* @code native/momo/crates/core/src/remote/handoff.rs:394-424 resolve: a target in place clears B's tombstone of it and is done, else unwound to staged
+\* @code native/momo/crates/remote/src/remote/handoff.rs:452-518 commit under the lock: aborted refused, done answers landed, committing resolved first, then `committing` saved
+\* @code native/momo/crates/remote/src/remote/handoff.rs:394-424 resolve: a target in place clears B's tombstone of it and is done, else unwound to staged
 BCommit ==
     /\ bPc = "idle" /\ "commit" \in toB
     /\ Consume("commit")
@@ -207,19 +207,19 @@ BCommit ==
     /\ IF bRec = "committing" /\ bTarget THEN ResolveClears ELSE UNCHANGED bTomb
     /\ UNCHANGED <<aVars, link, bTarget, toldAborted>>
 
-\* @code native/momo/crates/core/src/remote/handoff.rs:519-525 temp journal written, artifacts moved beside the target
+\* @code native/momo/crates/remote/src/remote/handoff.rs:519-525 temp journal written, artifacts moved beside the target
 BMove ==
     /\ bPc = "rec"
     /\ bPc' = "art" /\ bArt' = TRUE
     /\ UNCHANGED <<aVars, link, toB, toA, bRec, bJournal, bTarget, bTomb, toldAborted, faults>>
 
-\* @code native/momo/crates/core/src/remote/handoff.rs:526 the journal renamed into place last
+\* @code native/momo/crates/remote/src/remote/handoff.rs:526 the journal renamed into place last
 BRename ==
     /\ bPc = "art"
     /\ bPc' = "renamed" /\ bTarget' = TRUE
     /\ UNCHANGED <<aVars, link, toB, toA, bRec, bJournal, bArt, bTomb, toldAborted, faults>>
 
-\* @code native/momo/crates/core/src/remote/handoff.rs:528-532 a landing step failed: resolved (unwound to staged), the commit answers an error
+\* @code native/momo/crates/remote/src/remote/handoff.rs:528-532 a landing step failed: resolved (unwound to staged), the commit answers an error
 BLandFail ==
     /\ bPc \in {"rec", "art"} /\ faults < MaxFaults
     /\ faults' = faults + 1
@@ -227,14 +227,14 @@ BLandFail ==
     /\ Answer(<<"commit", "err">>)
     /\ UNCHANGED <<aVars, link, toB, bJournal, bTarget, bTomb, toldAborted>>
 
-\* @code native/momo/crates/core/src/remote/handoff.rs:533-534 B forgets its own tombstone at the target
-\* @code native/momo/crates/core/src/sessions/deleted.rs:343-348 clear
+\* @code native/momo/crates/remote/src/remote/handoff.rs:533-534 B forgets its own tombstone at the target
+\* @code native/momo/crates/agentctl/src/sessions/deleted.rs:343-348 clear
 BClear ==
     /\ bPc = "renamed"
     /\ bPc' = "cleared" /\ bTomb' = FALSE
     /\ UNCHANGED <<aVars, link, toB, toA, bRec, bJournal, bArt, bTarget, toldAborted, faults>>
 
-\* @code native/momo/crates/core/src/remote/handoff.rs:535-544 `done` saved (a failed save leaves `committing`), staging removed, landed answered
+\* @code native/momo/crates/remote/src/remote/handoff.rs:535-544 `done` saved (a failed save leaves `committing`), staging removed, landed answered
 BDone ==
     /\ bPc = "cleared"
     /\ bPc' = "idle"
@@ -244,7 +244,7 @@ BDone ==
     /\ UNCHANGED <<aVars, link, toB, bArt, bTarget, bTomb, toldAborted, faults>>
 
 \* @code src/main/remote/host-services.ts:1540-1541 sessions.handoff.abort reaches the core
-\* @code native/momo/crates/core/src/remote/handoff.rs:547-583 abort: done or a committing whose target is a file (resolve) answers moved; anything else is saved aborted before the answer
+\* @code native/momo/crates/remote/src/remote/handoff.rs:547-583 abort: done or a committing whose target is a file (resolve) answers moved; anything else is saved aborted before the answer
 BAbort ==
     /\ bPc = "idle" /\ "abort" \in toB
     /\ Consume("abort")
@@ -277,7 +277,7 @@ LinkUp ==
     /\ link' = "up" /\ aAsk' = TRUE
     /\ UNCHANGED <<aState, aFile, aSaved, aPc, toB, toA, bVars, toldAborted, faults>>
 
-\* @code native/momo/crates/core/src/sessions/deleted.rs:112-157 A restarts: the store is read back from disk; the running hand-over is gone
+\* @code native/momo/crates/agentctl/src/sessions/deleted.rs:112-157 A restarts: the store is read back from disk; the running hand-over is gone
 ACrash ==
     /\ faults < MaxFaults
     /\ faults' = faults + 1
@@ -286,7 +286,7 @@ ACrash ==
     /\ aState' = IF aState = "pending" /\ ~aSaved THEN "lost" ELSE aState
     /\ UNCHANGED <<aFile, aSaved, bVars, toldAborted>>
 
-\* @code native/momo/crates/core/src/remote/handoff.rs:73-88 B restarts: the record is read back; a commit stops between its steps
+\* @code native/momo/crates/remote/src/remote/handoff.rs:73-88 B restarts: the record is read back; a commit stops between its steps
 BCrash ==
     /\ faults < MaxFaults
     /\ faults' = faults + 1

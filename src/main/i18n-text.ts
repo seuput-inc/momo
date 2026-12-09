@@ -31,7 +31,7 @@ export const MAIN_TEXT = {
 		en: "Momo couldn't save {what}; it will retry.",
 		ko: "디스크가 가득 차서 {what} 저장에 실패했어요. 자동으로 다시 시도할게요.",
 	},
-	// A preference file that no longer parsed, moved aside by the core (crates/core/src/prefs `recover`).
+	// A preference file that no longer parsed, moved aside by the core (crates/agent/src/prefs `recover`).
 	// The first automatic cleanup run after the update only previews (disk/cleanup-runner.ts): said once per launch.
 	"autoCleanup.preview.title": { en: "Automatic cleanup is waiting for you", ko: "자동 정리가 확인을 기다려요" },
 	"autoCleanup.preview.body": {
@@ -83,12 +83,9 @@ export const MAIN_TEXT = {
 		en: "It has waited {days} day(s) (checks usually take under an hour), so this computer stays on omp {installed}. Update now in Settings › Updates & about installs it anyway.",
 		ko: "{days}일째 기다리고 있어서(보통 한 시간 안에 끝나요) 이 컴퓨터는 omp {installed} 판을 그대로 써요. 설정 › 업데이트 및 정보에서 지금 업데이트를 누르면 바로 설치돼요.",
 	},
-	// A window whose page stopped answering a second time within the hour and was started again (window.ts).
-	"rendererHang.title": { en: "Momo's window stopped responding again", ko: "Momo 창이 또 멈췄어요" },
-	"rendererHang.body": {
-		en: "Its page was started again by itself, with its tabs and sessions. Nothing was lost.",
-		ko: "창의 화면을 자동으로 다시 띄웠어요. 탭과 세션은 그대로예요.",
-	},
+	// A window whose page stopped answering a second time within the hour and was started again (the shell's, `native_labels.json`).
+	"rendererHang.title": NATIVE_LABELS["rendererHang.title"],
+	"rendererHang.body": NATIVE_LABELS["rendererHang.body"],
 	// Tabs a lost core took that have no omp again minutes later (sidecar.ts `onRecoveryStuck`): one notice per loss.
 	"recovery.stuckTitle": { en: "Sessions did not come back", ko: "세션이 다시 열리지 않았어요" },
 	"recovery.stuckBody": {
@@ -116,16 +113,11 @@ export const MAIN_TEXT = {
 	},
 	"menu.addToDictionary": { en: "Add to dictionary", ko: "사전에 추가" },
 	"menu.copyImage": { en: "Copy Image", ko: "이미지 복사" },
-	"crash.body": {
-		en: "This window crashed repeatedly and can't recover on its own. The failure is in the runtime log ({logPath}). Restarting may help; send the log via Help → Send Feedback so we can fix it.",
-		ko: "이 창이 반복해서 충돌해 스스로 복구할 수 없어요. 실패 내용은 런타임 로그({logPath})에 있어요. 재시작하면 해결될 수 있어요. 도움말 → 피드백 보내기로 로그를 보내 주시면 수정에 도움이 돼요.",
-	},
-	"crash.bodyMemory": {
-		en: "This window ran out of memory and keeps failing. Close other apps or sessions to free memory, then restart Momo. Details are in the runtime log ({logPath}).",
-		ko: "이 창이 메모리가 부족해 계속 실패하고 있어요. 다른 앱이나 세션을 닫아 메모리를 확보한 뒤 Momo를 다시 시작하세요. 자세한 내용은 런타임 로그({logPath})에 있어요.",
-	},
-	"crash.close": { en: "Close", ko: "닫기" },
-	"crash.title": { en: "Momo window crashed", ko: "Momo 창이 충돌했어요" },
+	// The repeated-crash dialog (the shell's, `native_labels.json`).
+	"crash.body": NATIVE_LABELS["crash.body"],
+	"crash.bodyMemory": NATIVE_LABELS["crash.bodyMemory"],
+	"crash.close": NATIVE_LABELS["crash.close"],
+	"crash.title": NATIVE_LABELS["crash.title"],
 	// The text-field context menu's edit items have the app menu's words (the shell's, `native_labels.json`).
 	"menu.undo": NATIVE_LABELS["menu.undo"],
 	"menu.redo": NATIVE_LABELS["menu.redo"],
@@ -379,7 +371,7 @@ export const MAIN_TEXT = {
 		ko: "Momo 실행 중에 설치 파일이 교체되어 이 창에서 더 이상 안정적으로 불러올 수 없어요. 세션 {total}개 중 {working}개가 아직 실행 중이에요.",
 	},
 	"restart.later": { en: "Later", ko: "나중에" },
-	"restart.now": { en: "Restart now", ko: "지금 재시작" },
+	"restart.now": NATIVE_LABELS["restart.now"],
 	"restart.title": { en: "Restart to finish updating", ko: "업데이트를 마치려면 재시작하세요" },
 	// Batched completion notifications (notification-batch.ts): "3 tasks finished · 1 needs you".
 	"batch.finished.one": { en: "{count} task finished", ko: "작업 {count}개 완료" },

@@ -8,7 +8,7 @@ import { listProcesses, type ProcessRow, readMemory, watchProcesses } from "./me
 import { DIES_WITH_TEST } from "./test-fake-omp";
 
 // parseMacSysctl, windowsReading and parsePs moved to the core process with their cases
-// (native/momo/crates/core/src/memory/mod.rs); the cases below read this computer through it.
+// (native/momo/crates/agent/src/memory/mod.rs); the cases below read this computer through it.
 
 describe("the core's reading of this computer", () => {
 	it("reports the RAM the OS reports, and no more available than there is", async () => {

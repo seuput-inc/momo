@@ -1,7 +1,7 @@
 /**
  * `notebook:request` (unit 5, F03), forwarded here by the core's fs port: the notebook is resolved for the calling
  * tab and its kernel kept to the page and tab that started it (`<sender>:<tabId>`), then the core runs it
- * (`notebook.*`, `crates/core/src/notebook`). A kernel goes with its view (the view stops it), with its page (the page's
+ * (`notebook.*`, `crates/base/src/notebook`). A kernel goes with its view (the view stops it), with its page (the page's
  * `destroyed`) and with its tab (`onTabReleased`). A paired host's tab runs no kernel here.
  */
 import path from "node:path";

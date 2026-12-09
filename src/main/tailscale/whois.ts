@@ -1,6 +1,6 @@
 /**
  * `tailscale whois --json <tailnet IP>`: which node and user an address belongs to, in the shape the core process
- * answers (`native/momo/crates/core/src/tailscale/whois.rs` reads the output). Serve puts the client's tailnet
+ * answers (`native/momo/crates/base/src/tailscale/whois.rs` reads the output). Serve puts the client's tailnet
  * address in `X-Forwarded-For`; whois names its node (a device name for the desktop notice) and gives the node's
  * stable ID (what a block keys on) and the login behind it (cross-checked against `Tailscale-User-Login`).
  */

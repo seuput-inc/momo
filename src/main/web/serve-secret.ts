@@ -1,7 +1,7 @@
 /**
  * The per-install secret path of `tailscale serve`'s target (`http://127.0.0.1:<port>/<secret>`), kept in
  * `<userData>/web-serve-secret.json` (mode 0600, written atomically) by the core
- * (`native/momo/crates/core/src/web/store.rs` `serve_secret`).
+ * (`native/momo/crates/remote/src/web/store.rs` `serve_secret`).
  *
  * Serve is the only thing that sets `Tailscale-User-Login`, but a local process can write the same header on the
  * loopback port. Only traffic that came through serve carries the secret prefix (serve joins the target's path to

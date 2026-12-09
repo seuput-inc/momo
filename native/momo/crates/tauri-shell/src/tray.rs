@@ -8,9 +8,10 @@
 //! The pages' run progress (`progress:set`) is gathered the same way for the Dock badge and the taskbar.
 
 use crate::entry::{self, Open};
-use crate::host::{self, Call};
 use crate::ipc_router::Caller;
 use crate::labels::{Lang, fill, text};
+use crate::native_sink;
+use crate::node_host::Call;
 use crate::{log, quit_chain, ui};
 use serde_json::{Value, json};
 use shell_core::menu_model::{self, Item, Kind};
@@ -423,8 +424,8 @@ fn choice(id: &str, update: &UpdateItem) -> Option<Choice> {
 /// inspector's click on the item it names, in place of the person's.
 fn open(test: Option<(String, Call)>) {
     std::thread::spawn(move || {
-        let answer =
-            host::request_blocking("tray.update", json!({}), NODE_WAIT).unwrap_or_else(|error| {
+        let answer = native_sink::request_blocking("tray.update", json!({}), NODE_WAIT)
+            .unwrap_or_else(|error| {
                 log::log(
                     "tray.update_unanswered",
                     json!({"code":error.code,"error":error.message}),
@@ -472,7 +473,7 @@ fn show(answer: &Value, test: Option<(String, Call)>) {
     match chosen.and_then(|id| choice(&id, &update)) {
         Some(Choice::Toggle) => toggle(),
         Some(Choice::Update(action)) => {
-            host::event("tray.runUpdate", json!({"action":action.name()}));
+            crate::native_sink::emit("tray.runUpdate", json!({"action":action.name()}));
         }
         Some(Choice::Quit) => quit_chain::ask("tray"),
         None => {}

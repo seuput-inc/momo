@@ -120,12 +120,12 @@ describe("ApprovalCard under Ask and remember", () => {
 
 /**
  * A CLI tab's held approval (Codex Ask on `app-server`): the core's lane raises it as this card, built by
- * `open_approval` in `native/momo/crates/core/src/sidecar/agent_lane.rs`, whose test reads the same fixture.
+ * `open_approval` in `native/momo/crates/agentctl/src/sidecar/agent_lane.rs`, whose test reads the same fixture.
  */
 const CLI_CARD = JSON.parse(
 	readFileSync(
 		fileURLToPath(
-			new URL("../../../../../native/momo/crates/core/src/sidecar/tests/agent-approval-card.json", import.meta.url),
+			new URL("../../../../../native/momo/crates/agentctl/src/sidecar/tests/agent-approval-card.json", import.meta.url),
 		),
 		"utf8",
 	),

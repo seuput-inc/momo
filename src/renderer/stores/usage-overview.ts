@@ -1,6 +1,6 @@
 /**
  * The registered accounts' usage as the core's usage book answers it (`usage:overview`,
- * `crates/core/src/usage`): one read shared by the status bar strip, the usage popover, the phone's sidebar block
+ * `crates/agent/src/usage`): one read shared by the status bar strip, the usage popover, the phone's sidebar block
  * and Insights › Usage. The popover's mode (Detailed / Compact), order and the accounts whose usage the person turned
  * off are remembered per device (pref `usagePopover`, mirrored in localStorage for the first frame); the last overview
  * paints at once from the snapshot cache and the live read replaces it in place (no-loading-screens).

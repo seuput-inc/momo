@@ -1,7 +1,7 @@
 /**
  * Momo control tools (contract `src/shared/agent-control.ts`, definitions `tools.ts`): the TypeScript side of the
  * service. The rules, the tool bodies, the journals and the timers live in the Rust core
- * (`native/momo/crates/core/src/agentctl/service`, and `runtime` for what the host did over the service's own
+ * (`native/momo/crates/agentctl/src/agentctl/service`, and `runtime` for what the host did over the service's own
  * state); this file is what stays: `AgentControlHost`, main's seam to the app (the sidecar pool, the RPC dispatcher,
  * the tab spawn path, the windows' notifications and views, the cards), and `AgentControl`, the typed client that
  * opens one service in the core over a `CorePort`.

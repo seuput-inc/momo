@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import attribution from "../../native/momo/crates/core/src/procs/console-attribution.json";
+import attribution from "../../native/momo/crates/agent/src/procs/console-attribution.json";
 import {
 	CONSOLE_LINES_PER_HOUR,
 	CONSOLE_RECENT_MS,

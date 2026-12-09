@@ -22,7 +22,7 @@ The risk is in orders: a session reopened while the core is still ending its clo
 
 ## Not in the model
 
-- The core's `procs.end` itself (which processes carry a tag, the polite step, `keepArg`, `own`): tested on real processes in `crates/core/src/procs/mod.rs` and `session-processes.test.ts`.
+- The core's `procs.end` itself (which processes carry a tag, the polite step, `keepArg`, `own`): tested on real processes in `crates/agent/src/procs/mod.rs` and `session-processes.test.ts`.
 - Hosted tabs' delayed sweep (`hostedGraceMs`, `hostedHeld`): the same shape as `Sweep` taken later, with "held now" in place of the keep set; pinned by "gives a hosted session's device the host tab's grace to come back".
 - A tab whose session file is not known at its first spawn (it never takes a tag over; its tag is ended at the next launch).
 - The file's write (`writeFileAtomicDeferred`): the model reads the file as the registry's entries. A crash between a new tag and its write leaves processes with a tag no file names: never ended, never wrongly ended.

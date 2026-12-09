@@ -1101,7 +1101,7 @@ export const ScheduleCreatedSchema: z.ZodType<ScheduleCreated> = z.object({
 const ProjectPath = z.string().min(1).max(4096);
 const ProjectOrder = z.array(ProjectPath);
 
-/** A layout change a device sends; the host's core checks it again as it applies it (`crates/core/src/prefs/sidebar.rs`). */
+/** A layout change a device sends; the host's core checks it again as it applies it (`crates/agent/src/prefs/sidebar.rs`). */
 const SidebarLayoutChangeSchema = z.discriminatedUnion("op", [
 	z.object({ op: z.literal("set-group-pinned"), cwd: ProjectPath, pinned: z.boolean() }),
 	z.object({ op: z.literal("set-session-pinned"), path: ProjectPath, pinned: z.boolean() }),

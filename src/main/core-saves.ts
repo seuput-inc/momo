@@ -1,6 +1,6 @@
 /**
  * The core's stores keep their change in memory and, when the disk is full, try the save again by themselves
- * (`crates/core/src/disk/saves.rs`). Each file that waits is told here as `store.saveFailed {file}` and `store.saved
+ * (`crates/base/src/disk/saves.rs`). Each file that waits is told here as `store.saveFailed {file}` and `store.saved
  * {file}`, and joins the one disk-full notice (`disk-full.ts`). A core that ends takes its retries with it, so what it
  * reported is cleared.
  */

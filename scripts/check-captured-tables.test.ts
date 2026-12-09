@@ -2,7 +2,7 @@ import * as fs from "node:fs";
 import { describe, expect, it } from "vitest";
 import { tableMismatches } from "./check-captured-tables";
 
-const META = "native/momo/crates/core/src/agentctl/app/captured/meta.json";
+const META = "native/momo/crates/agentctl/src/agentctl/app/captured/meta.json";
 
 describe("momo_app's Rust tables against captured/meta.json", () => {
 	it("agree in this checkout", () => {

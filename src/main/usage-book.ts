@@ -1,5 +1,5 @@
 /**
- * Hands each tab's stock usage read to the core's usage book (`crates/core/src/usage`, `usage.ingestStock`), the one
+ * Hands each tab's stock usage read to the core's usage book (`crates/agent/src/usage`, `usage.ingestStock`), the one
  * owner of what the status bar strip, the usage popover and Insights › Usage show. Only a tab running under a
  * registered account reaches it, and the core keeps only an enabled OMP account's (Account-First, #58). A read that
  * failed marks the account's last refresh as failed until the next one lands (`usage.recordFailure`).

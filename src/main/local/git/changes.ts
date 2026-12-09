@@ -1,6 +1,6 @@
 /**
  * `get_git_status`, `get_git_changes`, `get_git_fingerprint`, `get_git_diff`, the checkout root and the main checkout:
- * the read side of git runs in the core process (`native/momo/crates/core/src/git`, methods `git.*`), and these are
+ * the read side of git runs in the core process (`native/momo/crates/base/src/git`, methods `git.*`), and these are
  * its typed client. `coreGit` (`exec.ts`) holds each read to its repository-lock step.
  */
 import type {

@@ -1,6 +1,6 @@
 /**
  * A memory server for the sync's tests: a test's in-memory store answers the routes the core's client asks when it
- * syncs (`native/momo/crates/core/src/memsync` through `aimemory/ops.rs`), so the sync runs in the real core
+ * syncs (`native/momo/crates/services/src/memsync` through `aimemory/ops.rs`), so the sync runs in the real core
  * against the store the test drives. The store's interface is what the sync read and wrote when it ran in main.
  */
 import type { AiMemoryPageRef, AiMemoryProject, AiMemoryProjectRef } from "../../shared/ai-memory";

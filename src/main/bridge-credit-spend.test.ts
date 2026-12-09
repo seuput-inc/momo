@@ -272,7 +272,7 @@ describe("the switch and the refusal", () => {
 		// The rows the core's copy of the limit rules is held to (its test and src/shared/quota-reset.test.ts read them).
 		const captured = JSON.parse(
 			readFileSync(
-				new URL("../../native/momo/crates/core/src/resume/classifiers-captured.json", import.meta.url),
+				new URL("../../native/momo/crates/agent/src/resume/classifiers-captured.json", import.meta.url),
 				"utf8",
 			),
 		) as Array<{ message?: string; limit: boolean }>;

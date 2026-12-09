@@ -45,7 +45,8 @@ export const REQUIRED_CORE_CI_JOBS = Object.freeze([
 	"native (linux unit)",
 	"native (linux integration)",
 	"native (windows clippy)",
-	"native (windows unit)",
+	"native (windows unit 1/2)",
+	"native (windows unit 2/2)",
 	"native (windows integration)",
 ]);
 

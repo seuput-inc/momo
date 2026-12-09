@@ -1,6 +1,6 @@
 /**
  * Test-only: records what the link's event encoding gives for every call a test makes, as rows the Rust port
- * (`native/momo/crates/core/src/remote/events/`) replays both in its own tests and through the real core binary
+ * (`native/momo/crates/remote/src/remote/events/`) replays both in its own tests and through the real core binary
  * (`link-events-core.test.ts`). A test file wraps the modules with `vi.mock(…, captureModule)` and writes its rows in
  * `afterAll(writeCaptured)`; both do nothing unless `MOMO_LINK_EVENTS_CAPTURE=write`, so the tests run on the
  * modules as they are.
@@ -19,7 +19,7 @@ import { expect } from "vitest";
 
 export const CAPTURING = process.env.MOMO_LINK_EVENTS_CAPTURE === "write";
 
-export const CAPTURED_DIR = join(__dirname, "../../../native/momo/crates/core/src/remote/events/captured");
+export const CAPTURED_DIR = join(__dirname, "../../../native/momo/crates/remote/src/remote/events/captured");
 
 /** One call: its input as JSON read back, and its output as `JSON.stringify` spelled it (null for `undefined`). */
 interface Op {

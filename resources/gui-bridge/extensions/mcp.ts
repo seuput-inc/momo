@@ -20,9 +20,9 @@ import type { BridgeEnv, BridgeMethod, BridgeMethods } from "../types";
 import { botMcpScope, botScopeRefusal, scopeAllows, scopeRefusal } from "./mcp-bot-scope";
 import { installMcpConfigRenameRetry } from "./mcp-config-rename";
 import type { McpSyncResult } from "./mcp-contracts";
-import { adoptedEntry, authStateOf, foreignUserChecks, offReasonOf } from "./mcp-core";
+import { adoptedEntry, authStateOf, foreignUserChecks, inputToServerConfig, offReasonOf } from "./mcp-core";
 import { OAUTH_PASTE_PROMPT } from "./oauth-contracts";
-import { errorMessage, optScope, optString, paramsOf, requireString } from "./shared";
+import { errorMessage, optScope, paramsOf, requireString } from "./shared";
 
 // Every write below that changes mcp.json is stock's; on Windows its rename is tried again while the file is held.
 installMcpConfigRenameRetry();
@@ -42,47 +42,6 @@ function withTimeout<T>(promise: Promise<T>, timeoutMs: number, message: string,
 		reject(new Error(message));
 	}, timeoutMs);
 	return Promise.race([promise, timeoutPromise]).finally(() => clearTimeout(timer));
-}
-
-function stringList(value: unknown): string[] | undefined {
-	return Array.isArray(value) && value.every(item => typeof item === "string") ? value : undefined;
-}
-
-function stringRecord(value: unknown): Record<string, string> | undefined {
-	if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
-	const entries = Object.entries(value);
-	return entries.every(([, item]) => typeof item === "string") ? Object.fromEntries(entries) : undefined;
-}
-
-/** Map the GUI wizard's config form (`RpcMcpServerInput`) onto the on-disk MCPServerConfig shape. */
-function inputToServerConfig(raw: unknown): MCPServerConfig {
-	const input = paramsOf(raw);
-	const timeout = typeof input.timeoutMs === "number" ? { timeout: input.timeoutMs } : {};
-	switch (input.transport) {
-		case "stdio": {
-			const args = stringList(input.args);
-			const env = stringRecord(input.env);
-			return {
-				type: "stdio",
-				command: optString(input, "command") ?? "",
-				...(args ? { args } : {}),
-				...(env ? { env } : {}),
-				...timeout,
-			};
-		}
-		case "http":
-		case "sse": {
-			const headers = stringRecord(input.headers);
-			return {
-				type: input.transport,
-				url: optString(input, "url") ?? "",
-				...(headers ? { headers } : {}),
-				...timeout,
-			};
-		}
-		default:
-			throw new Error(`Unsupported transport: ${String(input.transport)}`);
-	}
 }
 
 /**
@@ -711,7 +670,7 @@ export const methods: BridgeMethods = {
 				import("../omp/pi-utils"),
 			]);
 			const filePath = getMCPConfigPath(optScope(p) ?? "project", session.sessionManager.getCwd());
-			await addMCPServer(filePath, name, inputToServerConfig(p.config));
+			await addMCPServer(filePath, name, inputToServerConfig(p.config) as MCPServerConfig);
 			// A server that does not connect (needs a sign-in, offline) was still added: its row says why.
 			const warning = await reloadMcpServers(session);
 			const server = (await listMcpServers(session)).find(entry => entry.name === name);
@@ -741,7 +700,7 @@ export const methods: BridgeMethods = {
 					config = found;
 					probeName = name;
 				} else {
-					config = inputToServerConfig(p.config);
+					config = inputToServerConfig(p.config) as MCPServerConfig;
 					const { validateServerConfig } = await import("../omp/pi-coding-agent/mcp/config");
 					const errors = validateServerConfig("test", config);
 					if (errors.length > 0) return { ok: false, error: `Invalid server config: ${errors.join("; ")}` };

@@ -1,6 +1,6 @@
 /**
  * The dev harness's answers to `usage:overview` and `usage:history`, which the core serves in the app
- * (`native/momo/crates/core/src/usage`). Made-up figures only:
+ * (`native/momo/crates/agent/src/usage`). Made-up figures only:
  *
  * - `?usage=<fixture>` (blocked, credits, windows, …): that fixture's stock reports as the sign-ins of one registered
  *   OMP account, roughly as the core's book reads them, so the popover and Insights › Usage draw the same accounts
