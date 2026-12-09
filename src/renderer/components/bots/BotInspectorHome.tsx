@@ -6,9 +6,10 @@
  * - Needs you (N): its items waiting on the owner's answer, one line each (dot, number, the question's first line);
  *   left out while nothing waits. A question opens its card over the chat's composer (`BotQuestionsDock`, one question
  *   at a time, its quick replies in full and Reply yourself); an item without one opens in place.
- * - Items (`할일목록` in Korean): open items (in progress first, then waiting/planned), any active unlinked worker
+ * - Items (`할일목록` in Korean): open items by status, then by title (`homeItemOrder`, #234), any active unlinked worker
  *   sessions that are not tied to an item (linked workers live solely inside their item row and are never duplicated),
- *   followed by the three latest done items and a foldable scrollable list of earlier done items (#76). In-progress
+ *   followed by the three latest done items and a foldable scrollable list of earlier done items (#76), each of the
+ *   two by title. In-progress
  *   items render in two lines (#79) from the single host-authoritative live snapshot (`useBotHome`: tool/detail, plan
  *   progress or model, elapsed clock) with integrated Open (↗), Stop (■) and Merge actions.
  * - Routines (N): host-authoritative routines (`botHome.routines`, falling back to `useSchedulesOf` on legacy hosts),
@@ -64,6 +65,7 @@ import { oneLine } from "../layout/work-board/opened-children";
 import { useModelLabel } from "../settings/ModelLabel";
 import { compactModelText, modelRefOf } from "../settings/providers/provider-marks";
 import { automationName, botAutomations, useSchedulesOf } from "./bot-automations";
+import { homeItemOrder } from "./bot-home-order";
 import { useBusy } from "./bot-kit";
 import { botPageKey, openBotFile } from "./bot-page";
 import { canOpenWorker, openBotWorker, stopBotWorker, workerDisplayTitle } from "./bot-workers";
@@ -75,12 +77,6 @@ import { openItem, useItemsUi } from "./items/item-store";
 
 /** Done rows the Items section shows before the fold. */
 const RECENT_DONE = 3;
-
-/** In progress first, then the rest of the open items (planned, waiting) in the order the feed gives them. */
-function workingFirst(items: readonly ListedItem[]): ListedItem[] {
-	const rank = (item: ListedItem) => (item.status === "working" ? 0 : 1);
-	return [...items].sort((a, b) => rank(a) - rank(b));
-}
 
 /**
  * The bot's done items, most recent first, and whether every one is read. The open feed holds no closed row and its
@@ -841,7 +837,7 @@ export function BotInspectorHome({
 	);
 	const open = items.filter(item => !item.closedAt && !isClosed(item.status) && !closedIds.has(item.id));
 	const needs = itemsNeedingYou(open, null, Date.now());
-	const rest = workingFirst(open.filter(item => !needs.includes(item)));
+	const rest = homeItemOrder(open.filter(item => !needs.includes(item)));
 	const [earlier, setEarlier] = useState(false);
 
 	// Re-read this host's feed when Bot Home opens so a dropped push never leaves stale open items behind (#233).
@@ -905,8 +901,9 @@ export function BotInspectorHome({
 	);
 	const unlinkedTitle = useWorkerItemTitles(bot, unresolvedUnlinked);
 
-	const recentDone = done.rows.slice(0, RECENT_DONE);
-	const earlierDone = done.rows.slice(RECENT_DONE);
+	// Which done rows show before the fold is by recency (#76); each side of the fold reads by title (#234).
+	const recentDone = useMemo(() => homeItemOrder(done.rows.slice(0, RECENT_DONE)), [done.rows]);
+	const earlierDone = useMemo(() => homeItemOrder(done.rows.slice(RECENT_DONE)), [done.rows]);
 	const order = [...needs, ...rest, ...recentDone, ...(earlier ? earlierDone : [])].map(item =>
 		itemPlace(bot.id, bot.device, item.id),
 	);
@@ -973,7 +970,7 @@ export function BotInspectorHome({
 		);
 	};
 	const hasRows = rest.length > 0 || unlinkedWorkers.length > 0 || recentDone.length > 0;
-	// In progress, then waiting, plus any active unlinked workers; under them the three latest done, earlier behind one line.
+	// The open items by status and title, plus any active unlinked workers; under them the three latest done, earlier behind one line.
 	const itemRows = hasRows ? (
 		<>
 			{(rest.length > 0 || unlinkedWorkers.length > 0) && (
