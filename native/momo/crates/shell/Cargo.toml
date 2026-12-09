@@ -97,7 +97,8 @@ windows = { version = "0.62", features = [
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6.3"
-objc2-foundation = "0.3.2"
+# Only the classes the sources name (the default turns on every Foundation class).
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSDictionary", "NSEnumerator", "NSError", "NSFileManager", "NSGeometry", "NSString", "NSURL", "objc2-core-foundation"] }
 # Notification-centre observers are Objective-C blocks (sys_mac/desk.rs).
 block2 = "0.6"
 security-framework = "3"
