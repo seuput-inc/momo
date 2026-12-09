@@ -201,3 +201,31 @@ pub fn join(win: bool, parts: &[&str]) -> String {
 pub fn host_join(parts: &[&str]) -> String {
     join(cfg!(windows), parts)
 }
+
+/// node's `path.dirname` of `win32` (`win`) or `posix`.
+pub fn dirname(win: bool, path: &str) -> String {
+    let sep = |c: char| c == '/' || (win && c == '\\');
+    // The root a path keeps: `/`, `C:\`, `C:`.
+    let root = if win && path.len() >= 2 && path.as_bytes()[1] == b':' {
+        if path[2..].starts_with(sep) { 3 } else { 2 }
+    } else {
+        usize::from(path.starts_with(sep))
+    };
+    let rest = &path[root..];
+    let trimmed = rest.trim_end_matches(sep);
+    match trimmed.rfind(sep) {
+        Some(at) => {
+            let head = trimmed[..at].trim_end_matches(sep);
+            if head.is_empty() {
+                path[..root.max(1)].to_owned()
+            } else {
+                format!("{}{head}", &path[..root])
+            }
+        }
+        None if root > 0 => path[..root].to_owned(),
+        None => ".".to_owned(),
+    }
+}
+
+/// The separator of a PATH list on this computer (node's `path.delimiter`).
+pub const DELIMITER: char = if cfg!(windows) { ';' } else { ':' };
