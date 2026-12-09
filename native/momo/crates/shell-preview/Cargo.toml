@@ -15,7 +15,7 @@ unsafe_code = "deny"
 all = { level = "deny", priority = -1 }
 
 [dependencies]
-tokio = { version = "=1.54.1", features = ["rt-multi-thread", "macros", "process", "io-util", "sync", "time", "fs", "net"] }
+tokio = { version = "=1.54.1", features = ["rt", "macros", "process", "io-util", "sync", "time", "fs", "net"] }
 serde_json = { version = "=1.0.154", features = ["float_roundtrip"] }
 base64 = "=0.23.1"
 url = "=2.5.8"
