@@ -150,10 +150,22 @@ pub(crate) fn show_native(id: u64, title: String, body: String) {
         return;
     }
     ui::run(move || {
-        if !show(&spec) {
-            banner(&spec);
-        }
+        show(&spec);
     });
+}
+
+/// `system:notify-test`: Settings › General's test banner, in the shell's UI language, through the route every
+/// notification takes. Blocks its thread up to `TEST_WAIT_MS`.
+pub(crate) fn notify_test() -> &'static str {
+    let lang = tray::language();
+    let id = crate::native_sink::native_id();
+    super::notify_test(id, || {
+        show_native(
+            id,
+            text(lang, "push.test.title").to_owned(),
+            text(lang, "push.test.body").to_owned(),
+        );
+    })
 }
 
 /// What a shell-originated notification opens when clicked (`show_native_opening`), by id: dropped at its click, close
@@ -176,8 +188,10 @@ pub(crate) fn show_native_opening(id: u64, title: String, body: String, url: &'s
     show_native(id, title, body);
 }
 
-/// Notification `id`'s event for Node, after what the shell does itself: a click opens what it was shown to open.
+/// Notification `id`'s event for Node, after what the shell does itself: a click opens what it was shown to open, and
+/// a show or failure decides `banners_failing`.
 fn emit(id: u64, name: &'static str, reason: Option<String>) {
+    super::heard(id, name);
     if matches!(name, "click" | "close" | "failed") {
         let opened = {
             let mut opens = opens();
@@ -304,7 +318,8 @@ fn gate() -> Result<(), String> {
     Ok(())
 }
 
-/// Takes `spec` unless it belongs to the OS banner.
+/// Takes `spec`: the popup's, or the OS banner through this module's `banner`, so every show and failure passes
+/// `emit`.
 fn show(spec: &ToastSpec) -> bool {
     let (route, reason) = super::route(host(), muted(), gate);
     log(
@@ -312,7 +327,10 @@ fn show(spec: &ToastSpec) -> bool {
         json!({"id": spec.id, "route": route.name(), "reason": reason}),
     );
     match route {
-        Route::Banner => return false,
+        Route::Banner => {
+            banner(spec);
+            return true;
+        }
         Route::Muted => {
             emit(spec.id, "close", Some("muted".to_owned()));
             return true;
@@ -322,7 +340,8 @@ fn show(spec: &ToastSpec) -> bool {
     with(|state| state.hidden = route == Route::Hidden);
     if let Err(error) = ensure_window() {
         log("notification.popup.failed", json!({"error": error}));
-        return false;
+        banner(spec);
+        return true;
     }
     if with(|state| state.ready) {
         admit(spec);

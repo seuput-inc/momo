@@ -82,7 +82,6 @@ import type {
 	IpcModelSetupRunResult,
 	IpcNotifyPayload,
 	IpcNotifyResult,
-	IpcNotifyTestResult,
 	IpcOpenPathResult,
 	IpcPrefsChangedPayload,
 	IpcPrefsSetPayload,
@@ -263,7 +262,7 @@ import {
 	sessionPullRequest,
 	sessionTargets,
 } from "./session-targets";
-import { publishLanguage } from "./shell-host/electron/index";
+import { bannersFailing, publishLanguage } from "./shell-host/electron/index";
 import { previewProfileHost, readClipboardText } from "./shell-host/shell-calls";
 import type { SidebarProjects } from "./sidebar-projects";
 import type { SidecarPool } from "./sidecar-pool";
@@ -591,11 +590,6 @@ const liveNotifications = new Set<Notification>();
 const notifyBatchedWindows = new Set<number>();
 /** Options of a banner the shell closes once the person looks at its tab (`notification.closeTab`, notification.rs). */
 type TabBannerOptions = Electron.NotificationConstructorOptions & { tab?: string };
-/**
- * The system refused the last banner (Windows reports `failed`; macOS reports nothing, Electron has no read of its
- * permission): the next notify answers `blocked`, and the window says so once.
- */
-let bannersFailing = false;
 
 /**
  * One OS notification; one about a tab switches to it on click. A lone banner about a tab is the shell's to close once
@@ -607,12 +601,6 @@ function showNotification(windowId: number, notice: ShownNotice, info?: ShownInf
 	const options: TabBannerOptions = { title: notice.title, body: notice.body };
 	if (win && tabId && !info?.summary) options.tab = tabId;
 	const notification = new Notification(options);
-	notification.on("failed", () => {
-		bannersFailing = true;
-	});
-	notification.on("show", () => {
-		bannersFailing = false;
-	});
 	if (win && tabId) {
 		// Held until clicked or dismissed: a collected Notification drops its click.
 		liveNotifications.add(notification);
@@ -3508,7 +3496,8 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 				if (typeof payload?.tabId === "string" && deps.notifyMuted?.(payload.tabId)) return "muted";
 				// No banner can show at all; the window says so once and plays its sound.
 				if (!Notification.isSupported()) return "blocked";
-				const failing = bannersFailing;
+				// The system refused the last banner (the shell's `app.bannersFailing`): the window says so once.
+				const failing = await bannersFailing();
 				// A quiet bot turn or a repeat another window already reported: nothing shows, and nothing sounds.
 				if (!(await notifyHandler(caller, payload))) return "dropped";
 				if (failing) return "blocked";
@@ -3538,29 +3527,6 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			if (!("path" in local)) return local;
 			shell.showItemInFolder(local.path);
 			return { ok: true };
-		},
-		// Settings › General's test banner. Windows reports a refused banner (`failed`); macOS reports nothing and Electron
-		// cannot read its permission there, so no word within the wait reads as shown and the page points at the settings.
-		notifyTest: (): IpcNotifyTestResult | Promise<IpcNotifyTestResult> => {
-			if (!Notification.isSupported()) return "unsupported";
-			const notification = new Notification({ title: mainT("push.test.title"), body: mainT("push.test.body") });
-			const { promise, resolve } = Promise.withResolvers<IpcNotifyTestResult>();
-			// Held until it answers: a collected Notification drops its events.
-			liveNotifications.add(notification);
-			const timer = setTimeout(() => resolve("shown"), 1500);
-			notification.once("show", () => {
-				bannersFailing = false;
-				resolve("shown");
-			});
-			notification.once("failed", () => {
-				bannersFailing = true;
-				resolve("failed");
-			});
-			notification.show();
-			return promise.finally(() => {
-				clearTimeout(timer);
-				liveNotifications.delete(notification);
-			});
 		},
 	});
 	// `web-push:test` routes directly from tauri-shell to momo-core (`crates/remote/src/web/ipc.rs`).
