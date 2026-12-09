@@ -472,6 +472,12 @@ counts it admitted either way; the end of the core's stdout ends its generation,
 answer waiting on it (12). `momo-core --own` writes each as its event `core.page {generation, win, ch, pushed,
 data}` instead. Other stdout frames are skipped.
 
+A push to every desktop window goes on the shell's `client: "shell"` connection instead (the one that sent
+`ipc.start`): the event `pages.broadcast {channel, data}` (`momo_base::ipc::pages`), which the shell puts into every
+live app document's outbox as `wc.send` would, `data` its one argument (`tauri-shell/src/page_push.rs`
+`core_broadcast`; a channel outside `CORE_BROADCASTS`, today `vms:changed`, is dropped). It takes no push number: no
+main answer waits on it.
+
 The shell ends every core it holds before it exits.
 
 ## 13. Values the shim mirrors (sync getters)

@@ -49,7 +49,6 @@ import {
 	DEFAULT_BROWSER_PREF,
 	isDefaultBrowserPref,
 } from "../shared/default-browser";
-import { VMS_CHANGED } from "../shared/ephemeral-vms";
 import { codedError, type IpcErrorCode, ipcErrorCode } from "../shared/ipc-error-codes";
 import type {
 	CleanupScan,
@@ -4229,13 +4228,8 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		},
 	});
 
-	// `vms:command` is the core's (crates/services/src/vms/ipc.rs): every change, including a step finishing in the
-	// background, is told to every desktop window, so none keeps acting on what it read before.
-	bindCorePort("vms.ipcPort", {
-		vmsChanged: async (call: CoreIpcPortCall) => {
-			broadcast(windowManager, VMS_CHANGED, call.args?.[0] ?? null);
-		},
-	});
+	// `vms:command` and its `vms:changed` to every desktop window are the core's and the shell's
+	// (crates/services/src/vms/ipc.rs, tauri-shell page_push.rs `core_broadcast`).
 
 	// Workspace filesystem — node:fs against the tab's cwd (src/main/workspace-fs.ts);
 	// works without a live sidecar session and never throws (renderer reads

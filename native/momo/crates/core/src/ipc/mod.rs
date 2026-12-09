@@ -1250,6 +1250,8 @@ fn start(call: &Call) -> Result<Reply, Fault> {
     channels.sort_by_key(|served| served.channel);
     let mut guard = state();
     guard.table = Some(table);
+    // The connection that started the IPC is the shell's: the core's pushes to every desktop window go on it.
+    momo_base::ipc::pages::attach(call.events.clone());
     if let Some(dir) = params
         .user_data
         .filter(|p| !p.is_empty())
@@ -1452,6 +1454,58 @@ mod tests {
                 )
             })
             .collect()
+    }
+
+    /// The core's push to every desktop window goes on the connection that sent `ipc.start` (the shell's): a local VM
+    /// recipe saved by a window is told as `pages.broadcast {channel: "vms:changed"}` with the state the call answered.
+    #[tokio::test]
+    async fn a_vm_change_is_broadcast_on_the_shells_connection() {
+        let _guard = TEST_LOCK.lock().await;
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+
+        let user_data = tempfile::tempdir().unwrap();
+        let (client, server_io) = tokio::io::duplex(1 << 16);
+        let (server_read, server_write) = tokio::io::split(server_io);
+        let server = tokio::spawn(crate::serve(server_read, server_write, crate::registry()));
+        let (client_read, mut client_write) = tokio::io::split(client);
+        let mut lines = tokio::io::BufReader::new(client_read);
+
+        let desktop =
+            serde_json::json!({"key": "w1", "window": 1, "connId": null, "deviceId": null});
+        let recipe =
+            serde_json::json!({"name": "Stub VM", "create": "create-vm", "destroy": "destroy-vm"});
+        let frames = [
+            serde_json::json!({"id": 1, "method": "ipc.start", "params": {"policy": Value::Object(test_policy()), "userData": user_data.path().to_string_lossy()}}),
+            serde_json::json!({"id": 2, "method": "ipc.call", "params": {"caller": desktop, "channel": "vms:command", "dir": "invoke", "args": [{"action": "saveRecipe", "recipe": recipe}]}}),
+        ];
+        for frame in frames {
+            client_write
+                .write_all(format!("{frame}\n").as_bytes())
+                .await
+                .unwrap();
+        }
+        client_write.shutdown().await.unwrap();
+
+        let (mut answers, mut broadcasts) = (HashMap::new(), Vec::new());
+        let mut line = String::new();
+        while lines.read_line(&mut line).await.unwrap() > 0 {
+            let frame: Value = serde_json::from_str(&line).unwrap();
+            if let Some(id) = frame.get("id").and_then(Value::as_u64) {
+                answers.insert(id, frame);
+            } else if frame["event"] == "pages.broadcast" {
+                broadcasts.push(frame["data"].clone());
+            }
+            line.clear();
+        }
+        server.await.unwrap().unwrap();
+
+        assert_eq!(answers[&2]["ok"], true, "{}", answers[&2]);
+        let state = &answers[&2]["result"]["value"]["state"];
+        assert_eq!(state["recipes"][0]["name"], "Stub VM");
+        assert_eq!(
+            broadcasts,
+            [serde_json::json!({"channel": "vms:changed", "data": state})]
+        );
     }
 
     #[test]
