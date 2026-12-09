@@ -9,14 +9,7 @@ import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { codedError, ipcErrorCode } from "../../shared/ipc-error-codes";
 import { core } from "../core/process";
-import {
-	DEVICE_ORDER_CHANGED,
-	DEVICE_ORDER_EXCHANGE,
-	DEVICE_RENAME_EVENT,
-	HOST_NAME_EVENT,
-	NAME_METHODS,
-	NameParams,
-} from "./app-protocol";
+import { DEVICE_ORDER_CHANGED, DEVICE_ORDER_EXCHANGE, NAME_METHODS, NameParams } from "./app-protocol";
 import { type CoreAsk, onCoreAsk } from "./core-asks";
 import type { PeerInfo } from "./peers-store";
 import { type LinkSlim, SLIM_LOG_NAMES, type TabHolder, tabHolderOf, WireCancel, WireRequest } from "./protocol";
@@ -95,7 +88,7 @@ export interface RemoteHostOptions {
 	 * A device asked to rename this computer (`host.rename`). Applies and announces the name, or throws a coded
 	 * error the device shows.
 	 */
-	renameSelf?: (name: string, by: PeerInfo) => void;
+	renameSelf?: (name: string, by: PeerInfo) => Promise<void>;
 	exchangeDeviceOrder?: (peer: PeerInfo, ranks: unknown) => unknown;
 	/**
 	 * A device's connection opened or closed (`open`, `closed` with why and how long), or moved a lot in the last
@@ -372,7 +365,7 @@ export class RemoteHost {
 				this.#emitter.emit("peersChanged");
 			} else {
 				if (!this.#opts.renameSelf) throw codedError("invalid_name", "Renaming is not supported");
-				this.#opts.renameSelf(name, conn.peer);
+				await this.#opts.renameSelf(name, conn.peer);
 			}
 			reply = { t: "res", id, ok: true, result: null };
 		} catch (error) {
@@ -381,24 +374,11 @@ export class RemoteHost {
 		conn.link.send(reply);
 	}
 
-	/** Tell every connected device this computer's current name (`host.name`). */
-	announceName(): void {
-		const name = this.#opts.name();
-		for (const conn of this.#connections) conn.emit(HOST_NAME_EVENT, { name });
-	}
-
 	/** Invalidate only. A fresh, authorized exchange supplies the ranks. */
 	deviceOrderChanged(except?: string): void {
 		for (const conn of this.#connections) {
 			if (conn.peer.deviceId !== except) conn.emit(DEVICE_ORDER_CHANGED, null);
 		}
-	}
-
-	/** Ask a connected device to rename itself (`device.rename`); false while it is not connected. */
-	askPeerRename(deviceId: string, name: string): boolean {
-		const conns = [...this.#connections].filter(conn => conn.peer.deviceId === deviceId);
-		for (const conn of conns) conn.emit(DEVICE_RENAME_EVENT, { name });
-		return conns.length > 0;
 	}
 
 	async #serve(conn: PeerConnection, id: number, method: string, params: unknown, requestId: string): Promise<void> {
