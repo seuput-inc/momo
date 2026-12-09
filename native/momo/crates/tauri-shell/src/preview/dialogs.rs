@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 use tokio::sync::oneshot;
 
-use crate::node_host;
+use crate::native_sink;
 
 /// The channel Node's `ipcMain.on` handler for a streamed page answers (`DIALOG_CHANNEL` in `web/preview-dialog.ts`).
 pub(super) const CHANNEL: &str = "preview-web:dialog";
@@ -183,7 +183,7 @@ impl Backend for Live {
         question: Value,
     ) -> (u64, oneshot::Receiver<Option<Value>>) {
         let (send, receive) = oneshot::channel();
-        let id = node_host::request(
+        let id = native_sink::request(
             "ipc.sendSync",
             json!({"wcId":wc,"frameUrl":frame_url,"channel":CHANNEL,"args":[question]}),
             None,
@@ -195,7 +195,7 @@ impl Backend for Live {
     }
 
     fn cancel(&self, id: u64) {
-        node_host::cancel_request(id);
+        native_sink::cancel_request(id);
     }
 
     fn handle(

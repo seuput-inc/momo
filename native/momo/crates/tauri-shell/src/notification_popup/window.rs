@@ -10,6 +10,7 @@
 use std::cell::RefCell;
 use std::io::Write;
 use std::path::PathBuf;
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Instant;
 
@@ -57,6 +58,103 @@ thread_local! {
 
 /// When the gear's mute ends (ms since the epoch), 0 for none.
 static MUTE_UNTIL: AtomicI64 = AtomicI64::new(0);
+
+/// How `facts["appIcon"]` shapes a shell-originated notification (`desktop.ts` `Notification.show` parity).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum NotifyIconPolicy {
+    /// Quiet/headless mode (`notifications == "off"`): suppress notifications completely.
+    Off,
+    /// Windows (`notifications == "appIcon"`): attach `appIcon.path` as the toast icon.
+    AppIcon(String),
+    /// macOS (`notifications == "systemIcon"`): rely on the bundle's own icon (`icon: None`).
+    SystemIcon,
+}
+
+impl NotifyIconPolicy {
+    pub(crate) fn from_fact(app_icon: &Value) -> Self {
+        match app_icon["notifications"].as_str() {
+            Some("off") => Self::Off,
+            Some("appIcon") => app_icon["path"]
+                .as_str()
+                .map(|path| Self::AppIcon(path.to_owned()))
+                .unwrap_or(Self::SystemIcon),
+            _ => Self::SystemIcon,
+        }
+    }
+}
+
+static APP_ICON_POLICY: OnceLock<NotifyIconPolicy> = OnceLock::new();
+
+/// Records `facts["appIcon"]` once at startup so native notifications match Node's `Notification` shim.
+pub(crate) fn set_app_icon(app_icon: &Value) {
+    let _ = APP_ICON_POLICY.set(NotifyIconPolicy::from_fact(app_icon));
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_POLICY: RefCell<Option<NotifyIconPolicy>> = const { RefCell::new(None) };
+    static TEST_SHOWN: RefCell<Option<Vec<ToastSpec>>> = const { RefCell::new(None) };
+}
+
+/// Captures `show_native` calls on the current thread during a test, optionally overriding `NotifyIconPolicy`.
+#[cfg(test)]
+pub(crate) fn with_test_capture<R>(
+    policy: Option<NotifyIconPolicy>,
+    work: impl FnOnce() -> R,
+) -> (R, Vec<ToastSpec>) {
+    let prev_policy = TEST_POLICY.with(|cell| cell.replace(policy));
+    let prev_shown = TEST_SHOWN.with(|cell| cell.replace(Some(Vec::new())));
+    let result = work();
+    let shown = TEST_SHOWN
+        .with(|cell| cell.replace(prev_shown))
+        .unwrap_or_default();
+    TEST_POLICY.with(|cell| cell.replace(prev_policy));
+    (result, shown)
+}
+
+fn current_policy() -> NotifyIconPolicy {
+    #[cfg(test)]
+    if let Some(policy) = TEST_POLICY.with(|cell| cell.borrow().clone()) {
+        return policy;
+    }
+    APP_ICON_POLICY
+        .get()
+        .cloned()
+        .unwrap_or(NotifyIconPolicy::SystemIcon)
+}
+
+/// Shows a shell-originated notification through the same popup/banner path as `notification.show`, respecting
+/// `facts["appIcon"].notifications` (`"off"` is a no-op, `"appIcon"` attaches the app icon path).
+pub(crate) fn show_native(id: u64, title: String, body: String) {
+    let icon = match current_policy() {
+        NotifyIconPolicy::Off => return,
+        NotifyIconPolicy::AppIcon(path) => Some(path),
+        NotifyIconPolicy::SystemIcon => None,
+    };
+    let spec = ToastSpec {
+        id,
+        title,
+        body,
+        icon,
+        silent: false,
+    };
+    #[cfg(test)]
+    if TEST_SHOWN.with(|cell| {
+        if let Some(list) = cell.borrow_mut().as_mut() {
+            list.push(spec.clone());
+            true
+        } else {
+            false
+        }
+    }) {
+        return;
+    }
+    ui::run(move || {
+        if !show(&spec) {
+            notification::banner(&spec);
+        }
+    });
+}
 
 fn with<R>(work: impl FnOnce(&mut State) -> R) -> R {
     STATE.with(|state| work(&mut state.borrow_mut()))

@@ -181,10 +181,10 @@ fn report(file: &Path, outcome: Outcome) {
     let named = json!({"file": file.to_string_lossy()});
     match outcome {
         Outcome::Written { waited: false } => {}
-        Outcome::Written { waited: true } => crate::node_host::emit("store.saved", named),
+        Outcome::Written { waited: true } => crate::native_sink::emit("store.saved", named),
         Outcome::Full { first: false } => {}
         Outcome::Full { first: true } => {
-            crate::node_host::emit("store.saveFailed", named);
+            crate::native_sink::emit("store.saveFailed", named);
             std::thread::spawn(retry);
         }
         Outcome::Failed { waited, error } => {
@@ -193,7 +193,7 @@ fn report(file: &Path, outcome: Outcome) {
                 json!({"file": file.to_string_lossy(), "error": error}),
             );
             if waited {
-                crate::node_host::emit("store.saved", named);
+                crate::native_sink::emit("store.saved", named);
             }
         }
     }

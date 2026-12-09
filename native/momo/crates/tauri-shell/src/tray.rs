@@ -10,7 +10,8 @@
 use crate::entry::{self, Open};
 use crate::ipc_router::Caller;
 use crate::labels::{Lang, fill, text};
-use crate::node_host::{self, Call};
+use crate::native_sink;
+use crate::node_host::Call;
 use crate::{log, quit_chain, ui};
 use serde_json::{Value, json};
 use shell_core::menu_model::{self, Item, Kind};
@@ -423,7 +424,7 @@ fn choice(id: &str, update: &UpdateItem) -> Option<Choice> {
 /// inspector's click on the item it names, in place of the person's.
 fn open(test: Option<(String, Call)>) {
     std::thread::spawn(move || {
-        let answer = node_host::request_blocking("tray.update", json!({}), NODE_WAIT)
+        let answer = native_sink::request_blocking("tray.update", json!({}), NODE_WAIT)
             .unwrap_or_else(|error| {
                 log::log(
                     "tray.update_unanswered",
@@ -472,7 +473,7 @@ fn show(answer: &Value, test: Option<(String, Call)>) {
     match chosen.and_then(|id| choice(&id, &update)) {
         Some(Choice::Toggle) => toggle(),
         Some(Choice::Update(action)) => {
-            crate::node_host::emit("tray.runUpdate", json!({"action":action.name()}));
+            crate::native_sink::emit("tray.runUpdate", json!({"action":action.name()}));
         }
         Some(Choice::Quit) => quit_chain::ask("tray"),
         None => {}

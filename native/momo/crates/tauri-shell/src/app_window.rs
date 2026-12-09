@@ -19,7 +19,7 @@ use std::sync::{LazyLock, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
 use tauri::WebviewWindow;
 
-use crate::node_host;
+use crate::native_sink;
 use crate::{log, quit_chain, runtime, window_state};
 
 /// A crash reload this soon after the last one is a crash loop: the dialog is offered instead.
@@ -451,7 +451,7 @@ fn runtime_log(wc: u64, source: &str, message: &str, details: Option<Value>) {
     if let Some(details) = details {
         entry["details"] = details;
     }
-    crate::node_host::emit("window.log", json!({"wcId": wc, "entry": entry}));
+    crate::native_sink::emit("window.log", json!({"wcId": wc, "entry": entry}));
 }
 
 /// The page's preload, or the shell's setup of the page, failed (`preload-error`): its line names the preload.
@@ -462,7 +462,7 @@ pub fn preload_failed(wc: u64, path: &str, error: &Value) {
         entry["stack"] = stack.clone();
     }
     entry["url"] = json!(path);
-    crate::node_host::emit("window.log", json!({"wcId": wc, "entry": entry}));
+    crate::native_sink::emit("window.log", json!({"wcId": wc, "entry": entry}));
 }
 
 /// page_watch: the page stopped answering. Its restart is due after the grace, unless it answers first.
@@ -506,7 +506,7 @@ fn restart_stuck(wc: u64, token: u64) {
     );
     if notify {
         tauri::async_runtime::spawn_blocking(|| {
-            if let Err(error) = node_host::request_blocking(
+            if let Err(error) = native_sink::request_blocking(
                 "window.notice",
                 json!({"kind": "hang"}),
                 Duration::from_secs(10),
@@ -623,7 +623,7 @@ fn ask_restart(
 ) {
     let win = with(wc, |record| record.win);
     tauri::async_runtime::spawn_blocking(move || {
-        let text = match node_host::request_blocking(
+        let text = match native_sink::request_blocking(
             "window.notice",
             json!({"kind": kind, "reason": reason}),
             Duration::from_secs(10),
@@ -666,7 +666,7 @@ fn restart(asker: &str) {
     log::log("relaunch.stored", json!({"args": args, "asker": asker}));
     *runtime().relaunch.lock().expect("relaunch") = Some(args);
     // Node logs who asked and freezes its state before the chain's first step reaches it on the same stream.
-    crate::node_host::emit(
+    crate::native_sink::emit(
         "app.quitAsked",
         json!({"asker": asker, "ask": {"relaunch": true}, "approved": true}),
     );

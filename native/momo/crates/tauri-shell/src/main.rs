@@ -190,7 +190,7 @@ fn gpu_process_gone(mut details: Value) {
             .expect("launch protection")
             .apply("crash", &crash);
     }
-    node_host::emit("app.childProcessGone", details);
+    native_sink::emit("app.childProcessGone", details);
 }
 fn failed(error: impl std::fmt::Display) -> WireError {
     WireError::new("failed", error.to_string())
@@ -213,10 +213,10 @@ fn number(value: &Value, key: &str) -> Result<u64, WireError> {
         .ok_or_else(|| WireError::new("invalid", format!("invalid {key}")))
 }
 fn wc_event(wc: u64, name: &str, args: Value) {
-    node_host::emit("wc.event", json!({"wcId":wc,"name":name,"args":args}));
+    native_sink::emit("wc.event", json!({"wcId":wc,"name":name,"args":args}));
 }
 fn win_event(win: u64, name: &str) {
-    node_host::emit("win.event", json!({"winId":win,"name":name,"args":[]}));
+    native_sink::emit("win.event", json!({"winId":win,"name":name,"args":[]}));
 }
 fn window_for_wc(wc: u64) -> Result<WebviewWindow, WireError> {
     let label = runtime()
@@ -265,7 +265,7 @@ fn wc_state(wc: u64) {
         {
             state["userAgent"] = json!(agent);
         }
-        node_host::emit("wc.state", state);
+        native_sink::emit("wc.state", state);
     }
 }
 fn win_state(window: &WebviewWindow, win: u64) -> Result<Value, WireError> {
@@ -298,7 +298,7 @@ fn win_state(window: &WebviewWindow, win: u64) -> Result<Value, WireError> {
     if !maximized && !minimized && !fullscreen {
         state["normalBounds"] = bounds;
     }
-    node_host::emit("win.state", state.clone());
+    native_sink::emit("win.state", state.clone());
     Ok(state)
 }
 fn profile_bootstrap(url: &str) -> bool {
@@ -676,7 +676,7 @@ fn node_prevents_navigation(wc: u64, url: &tauri::Url) -> bool {
     } else {
         url.to_string()
     };
-    let answer = node_host::request_blocking(
+    let answer = native_sink::request_blocking(
         "wc.navigate",
         json!({"wcId":wc,"kind":"will-navigate","url":shown,"isMainFrame":true,"isSameDocument":false,"isRedirect":false}),
         Duration::from_secs(2),
@@ -712,7 +712,7 @@ fn close_record(wc: u64) {
     app_window::closed(wc);
     if let Some(page) = page {
         if let Some(win) = page.identity.win {
-            node_host::emit(
+            native_sink::emit(
                 "win.state",
                 json!({"winId":win,"visible":false,"focused":false}),
             );
@@ -1419,7 +1419,7 @@ fn dispatch_ui(call: node_host::Call) {
                 return;
             }
             call.ok(json!({}));
-            node_host::emit("app.ready", json!({}));
+            native_sink::emit("app.ready", json!({}));
             return;
         }
         #[cfg(target_os = "macos")]
@@ -1847,13 +1847,13 @@ async fn omp_ipc(
             let params =
                 json!({"wcId":identity.wc,"frameUrl":url.as_str(),"channel":channel,"args":args});
             if kind == "send" {
-                node_host::emit("ipc.send", params);
+                native_sink::emit("ipc.send", params);
                 return Ok(json!({}));
             }
             let started = std::time::Instant::now();
             let answer = tauri::async_runtime::spawn_blocking(move || {
                 let mut answer =
-                    node_host::request_blocking("ipc.invoke", params, Duration::from_secs(180));
+                    native_sink::request_blocking("ipc.invoke", params, Duration::from_secs(180));
                 core_pages::fence(&mut answer);
                 answer
             })
@@ -1998,6 +1998,7 @@ fn run() -> Result<i32, Box<dyn std::error::Error>> {
     open_start_log()?;
     // The native router is every request's and event's sink from here on (`native_sink.rs`): its own methods in Rust,
     // the rest to Node's host unchanged. Before any event or request, so it is the one the shell keeps.
+    native_sink::set_runtime_log_path(feedback_profile.join("logs").join("gui-runtime.jsonl"));
     native_sink::install();
     let exe_dir = exe.parent().ok_or("executable has no parent")?;
     let packaged_resources = if cfg!(target_os = "macos") {
@@ -2056,6 +2057,7 @@ fn run() -> Result<i32, Box<dyn std::error::Error>> {
     };
     let mut facts = facts::collect(&launch, &mut log::log);
     last_close::set_icon(facts["appIcon"]["path"].as_str());
+    notification_popup::window::set_app_icon(&facts["appIcon"]);
     #[cfg(target_os = "macos")]
     let downloads = PathBuf::from(
         facts["paths"]["downloads"]

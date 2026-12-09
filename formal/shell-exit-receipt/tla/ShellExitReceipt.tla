@@ -37,7 +37,7 @@ ReadRelaunch ==
   /\ s.queue # <<>> /\ Head(s.queue) = "relaunch" /\ s.result = "none"
   /\ s' = [s EXCEPT !.queue = Tail(@), !.relaunchSet = TRUE]
 
-\* @code native/momo/crates/tauri-shell/src/main.rs:1450-1462 Tauri records exit and closes quit admission before answering Node.
+\* @code native/momo/crates/tauri-shell/src/main.rs:1451-1463 Tauri records exit and closes quit admission before answering Node.
 \* @code native/momo/crates/shell/src/dispatch.rs:19-25 The exit is accepted before its answer is queued.
 \* @code native/momo/crates/shell/src/lifecycle.rs:69-91 Records the code and EXITING before posting shutdown.
 AcceptExit ==
