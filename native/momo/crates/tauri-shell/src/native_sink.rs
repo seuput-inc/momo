@@ -8,11 +8,11 @@
 //! `HOST` values and the fallback below, not a line in the callers.
 //!
 //! The installed sinks are the native router (`install`, at startup before the first event or request). A method or
-//! event with a native handler in `ROUTES` is answered or consumed in Rust; every other one falls through to
-//! `RequestSink::HOST`/`EventSink::HOST` unchanged, so Node keeps its wire, ids, order and cancel semantics. `ROUTES`
-//! is empty: every outbound method (`app.quitHook`, `tray.update`, `ipc.invoke`, …) and event (`wc.event`,
-//! `win.state`, …) still needs Node's state (the `node_owned` ledger below names it for each), so moving one here is a
-//! later unit's port with its own equivalence test, not a wiring change.
+//! event with a native handler in `ROUTES` is answered or consumed in Rust — or, for a partially ported method, returns
+//! `RequestRoute::Fallback` for payloads that still need Node's state (`window.notice` handles `{kind: "hang"}` in Rust
+//! and falls back `resources`/`crash`); every other one falls through to `RequestSink::HOST`/`EventSink::HOST`
+//! unchanged, so Node keeps its wire, ids, order and cancel semantics. The `node_owned` ledger below names the Node
+//! state each outbound name still reads (full or partial), so every port here has its own equivalence test.
 //!
 //! Natively answered requests get ids with `NATIVE_ID` set, which Node's host never hands out (its ids count up from
 //! 1, 0 meaning `gone`): `cancel_request` drops those (the native handler already answered or owns its cancel) and
@@ -127,8 +127,17 @@ pub(crate) fn request_blocking(
     (requests().request_blocking)(method, params, timeout)
 }
 
-/// A native method: answers `answer` exactly once, the binary payload after the JSON when there is one.
-pub(crate) type NativeRequest = fn(Value, Option<&[u8]>, Answer);
+/// What a native request handler decides for a call.
+pub(crate) enum RequestRoute {
+    /// Answered (or taken over) in Rust; the router hands back a `NATIVE_ID` id.
+    Handled,
+    /// Not owned natively for this payload; the router forwards `(params, answer)` to the fallback sink unchanged.
+    Fallback(Value, Answer),
+}
+
+/// A native method: either answers `answer` exactly once and returns `Handled`, or hands `(params, answer)` back in
+/// `Fallback` so the router passes the call on to the host unchanged.
+pub(crate) type NativeRequest = fn(Value, Option<&[u8]>, Answer) -> RequestRoute;
 /// A native event handler: consumes the event in place of Node.
 pub(crate) type NativeEvent = fn(Value, Option<&[u8]>);
 
@@ -154,9 +163,24 @@ impl Routes {
     }
 }
 
-/// Nothing is native yet: everything goes to Node's host.
+/// Native `window.notice` handler: `{kind: "hang"}` shows the stuck-page notification in Rust using the shell's UI
+/// language (`tray::language()`) and `native_labels.json`, answering `null` as `src/main/window.ts` does. `resources`
+/// and `crash` still read Node's `quitRisk` / `runtimeLogPath` and fall back to the host unchanged.
+fn native_window_notice(params: Value, _bin: Option<&[u8]>, answer: Answer) -> RequestRoute {
+    if params["kind"].as_str() != Some("hang") {
+        return RequestRoute::Fallback(params, answer);
+    }
+    let lang = crate::tray::language();
+    let title = crate::labels::text(lang, "rendererHang.title").to_owned();
+    let body = crate::labels::text(lang, "rendererHang.body").to_owned();
+    crate::notification_popup::window::show_native(native_id(), title, body);
+    answer(Ok(Value::Null), None);
+    RequestRoute::Handled
+}
+
+/// Outbound methods and events handled (fully or partially) in Rust.
 const ROUTES: Routes = Routes {
-    requests: &[],
+    requests: &[("window.notice", native_window_notice)],
     events: &[],
 };
 
@@ -176,13 +200,12 @@ fn route_request_in(
     bin: Option<&[u8]>,
     answer: Answer,
 ) -> u64 {
-    match routes.request(method) {
-        Some(handler) => {
-            let id = native_id();
-            handler(params, bin, answer);
-            id
-        }
-        None => (fallback.request)(method, params, bin, answer),
+    let Some(handler) = routes.request(method) else {
+        return (fallback.request)(method, params, bin, answer);
+    };
+    match handler(params, bin, answer) {
+        RequestRoute::Handled => native_id(),
+        RequestRoute::Fallback(params, answer) => (fallback.request)(method, params, bin, answer),
     }
 }
 
@@ -197,19 +220,20 @@ fn route_request_blocking_in(
         return (fallback.request_blocking)(method, params, timeout);
     };
     let (tx, rx) = mpsc::channel();
-    handler(
-        params,
-        None,
-        Box::new(move |result, _| {
-            let _ = tx.send(result);
+    let answer: Answer = Box::new(move |result, _| {
+        let _ = tx.send(result);
+    });
+    match handler(params, None, answer) {
+        RequestRoute::Handled => rx.recv_timeout(timeout).unwrap_or_else(|_| {
+            Err(WireError::new(
+                "timeout",
+                format!("{method} was not answered"),
+            ))
         }),
-    );
-    rx.recv_timeout(timeout).unwrap_or_else(|_| {
-        Err(WireError::new(
-            "timeout",
-            format!("{method} was not answered"),
-        ))
-    })
+        RequestRoute::Fallback(params, _answer) => {
+            (fallback.request_blocking)(method, params, timeout)
+        }
+    }
 }
 
 fn route_cancel_in(fallback: &RequestSink, id: u64) {
@@ -348,13 +372,15 @@ mod tests {
         event_bin: host_event_bin,
     };
 
-    fn native_ping(params: Value, bin: Option<&[u8]>, answer: Answer) {
+    fn native_ping(params: Value, bin: Option<&[u8]>, answer: Answer) -> RequestRoute {
         see(Seen::NativeRequest(params.clone(), bin.map(<[u8]>::to_vec)));
         answer(Ok(json!({"pong": params})), Some(vec![4]));
+        RequestRoute::Handled
     }
 
-    fn native_never_answers(_: Value, _: Option<&[u8]>, answer: Answer) {
+    fn native_never_answers(_: Value, _: Option<&[u8]>, answer: Answer) -> RequestRoute {
         drop(answer);
+        RequestRoute::Handled
     }
 
     fn native_tick(data: Value, bin: Option<&[u8]>) {
@@ -512,11 +538,165 @@ mod tests {
     }
 
     #[test]
-    fn the_installed_router_routes_nothing_natively_yet() {
-        assert!(ROUTES.requests.is_empty());
+    fn the_installed_router_routes_window_notice_natively() {
+        assert_eq!(ROUTES.requests.len(), 1);
+        assert!(ROUTES.request("window.notice").is_some());
         assert!(ROUTES.events.is_empty());
         assert_eq!(REQUESTS.name, "native");
         assert_eq!(EVENTS.name, "native");
+    }
+
+    #[test]
+    fn window_notice_hang_is_handled_natively_in_english_and_korean() {
+        use crate::labels::Lang;
+        use crate::notification_popup::window::{NotifyIconPolicy, with_test_capture};
+
+        let _ = take();
+        for (lang, expected_title, expected_body) in [
+            (
+                Lang::En,
+                "Momo's window stopped responding again",
+                "Its page was started again by itself, with its tabs and sessions. Nothing was lost.",
+            ),
+            (
+                Lang::Ko,
+                "Momo 창이 또 멈췄어요",
+                "창의 화면을 자동으로 다시 띄웠어요. 탭과 세션은 그대로예요.",
+            ),
+        ] {
+            crate::tray::set_language(lang);
+            let ((async_id, async_answer, blocking), shown) =
+                with_test_capture(Some(NotifyIconPolicy::SystemIcon), || {
+                    let (tx, rx) = mpsc::channel();
+                    let id = route_request_in(
+                        &ROUTES,
+                        &HOST_REQUESTS,
+                        "window.notice",
+                        json!({"kind": "hang"}),
+                        None,
+                        Box::new(move |result, bin| {
+                            let _ = tx.send((result.map_err(|e| e.code), bin));
+                        }),
+                    );
+                    let blocking = route_request_blocking_in(
+                        &ROUTES,
+                        &HOST_REQUESTS,
+                        "window.notice",
+                        json!({"kind": "hang"}),
+                        Duration::from_secs(1),
+                    );
+                    (id, rx.try_recv().unwrap(), blocking)
+                });
+            assert_ne!(async_id & NATIVE_ID, 0);
+            assert_eq!(async_answer, (Ok(Value::Null), None));
+            assert_eq!(blocking.unwrap(), Value::Null);
+            // Never reached HOST.
+            assert!(take().is_empty());
+            assert_eq!(shown.len(), 2);
+            for spec in shown {
+                assert_ne!(spec.id & NATIVE_ID, 0);
+                assert_eq!(spec.title, expected_title);
+                assert_eq!(spec.body, expected_body);
+                assert_eq!(spec.icon, None);
+                assert!(!spec.silent);
+            }
+        }
+        crate::tray::set_language(Lang::En);
+    }
+
+    #[test]
+    fn window_notice_hang_respects_app_icon_notification_policy() {
+        use crate::notification_popup::window::{NotifyIconPolicy, with_test_capture};
+
+        let _ = take();
+        assert_eq!(
+            NotifyIconPolicy::from_fact(&json!({"notifications": "off", "path": "/a.png"})),
+            NotifyIconPolicy::Off
+        );
+        assert_eq!(
+            NotifyIconPolicy::from_fact(&json!({"notifications": "appIcon", "path": "/a.png"})),
+            NotifyIconPolicy::AppIcon("/a.png".to_owned())
+        );
+        assert_eq!(
+            NotifyIconPolicy::from_fact(&json!({"notifications": "systemIcon", "path": "/a.png"})),
+            NotifyIconPolicy::SystemIcon
+        );
+
+        let (result, shown_off) = with_test_capture(Some(NotifyIconPolicy::Off), || {
+            route_request_blocking_in(
+                &ROUTES,
+                &HOST_REQUESTS,
+                "window.notice",
+                json!({"kind": "hang"}),
+                Duration::from_secs(1),
+            )
+        });
+        assert_eq!(result.unwrap(), Value::Null);
+        assert!(shown_off.is_empty());
+
+        let (result, shown_icon) = with_test_capture(
+            Some(NotifyIconPolicy::AppIcon("/app-icon.png".into())),
+            || {
+                route_request_blocking_in(
+                    &ROUTES,
+                    &HOST_REQUESTS,
+                    "window.notice",
+                    json!({"kind": "hang"}),
+                    Duration::from_secs(1),
+                )
+            },
+        );
+        assert_eq!(result.unwrap(), Value::Null);
+        assert_eq!(shown_icon.len(), 1);
+        assert_eq!(shown_icon[0].icon.as_deref(), Some("/app-icon.png"));
+        assert!(take().is_empty());
+    }
+
+    #[test]
+    fn window_notice_resources_and_crash_fall_back_to_host() {
+        use crate::notification_popup::window::{NotifyIconPolicy, with_test_capture};
+
+        let _ = take();
+        let ((res_id, res_answer, crash_blocking), shown) =
+            with_test_capture(Some(NotifyIconPolicy::SystemIcon), || {
+                let (tx, rx) = mpsc::channel();
+                let id = route_request_in(
+                    &ROUTES,
+                    &HOST_REQUESTS,
+                    "window.notice",
+                    json!({"kind": "resources", "reason": null}),
+                    None,
+                    Box::new(move |result, _| {
+                        let _ = tx.send(result.map_err(|e| e.code));
+                    }),
+                );
+                let crash = route_request_blocking_in(
+                    &ROUTES,
+                    &HOST_REQUESTS,
+                    "window.notice",
+                    json!({"kind": "crash", "reason": "oom"}),
+                    Duration::from_secs(1),
+                );
+                (id, rx.try_recv().unwrap(), crash)
+            });
+        assert_eq!(res_id, 5);
+        assert_eq!(res_answer, Ok(json!({"from": "host"})));
+        assert_eq!(crash_blocking.unwrap(), json!({"from": "host"}));
+        assert!(shown.is_empty());
+        assert_eq!(
+            take(),
+            vec![
+                Seen::HostRequest(
+                    "window.notice".into(),
+                    json!({"kind": "resources", "reason": null}),
+                    None,
+                ),
+                Seen::HostBlocking(
+                    "window.notice".into(),
+                    json!({"kind": "crash", "reason": "oom"}),
+                ),
+            ]
+        );
     }
 
     #[test]
@@ -694,11 +874,11 @@ mod sink_tests {
     }
 }
 
-/// The first step of Rust owning the state behind the bus: every outbound method and event the shell sends, with the
-/// Node state its handler reads (the `client.handle`/`client.on` in `src/main/shell-host/electron/*`). None of them is
-/// stateless on Node's side, so `ROUTES` stays empty until the state named here is owned in Rust first; the test below
-/// keeps this ledger exactly the set the shell's sources send, so a new outbound name or a port into `ROUTES` has to
-/// say what it needs.
+/// The ledger of outbound methods and events whose handling still depends on Node state (the `client.handle`/
+/// `client.on` in `src/main/shell-host/electron/*`). Each entry is either `All` (every call falls through to Node) or
+/// `Partial` (some payloads are routed natively in `ROUTES`, while the rest fall back to Node for the state named here).
+/// The test below keeps this ledger equal to the set the shell's sources send (minus any fully ported names), so every
+/// new outbound name or port into `ROUTES` has to declare its state explicitly.
 #[cfg(test)]
 mod node_owned {
     use super::ROUTES;
@@ -712,173 +892,225 @@ mod node_owned {
     }
     use Kind::{Event, Request};
 
-    /// (name, kind, the Node state its handler reads).
-    const LEDGER: &[(&str, Kind, &str)] = &[
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Scope {
+        /// Every call of this name still goes to Node.
+        All,
+        /// Some payloads are handled natively in `ROUTES`; the rest still fall back to Node.
+        Partial,
+    }
+    use Scope::{All, Partial};
+
+    /// (name, kind, scope, the Node state its handler still reads).
+    const LEDGER: &[(&str, Kind, Scope, &str)] = &[
         (
             "app.quitHook",
             Request,
+            All,
             "app.ts: the quit hooks (before-quit/will-quit listeners, session flush)",
         ),
         (
             "ipc.invoke",
             Request,
+            All,
             "ipc-main.ts: main's ipcMain.handle registry",
         ),
         (
             "ipc.sendSync",
             Request,
+            All,
             "ipc-main.ts: main's ipcMain sendSync listeners",
         ),
         (
             "net.login",
             Request,
+            All,
             "net.ts: the ClientRequest by reqId and its login listeners",
         ),
         (
             "protocol.request",
             Request,
+            All,
             "session.ts: the protocol.handle registry per partition",
         ),
         (
             "session.openPath",
             Request,
+            All,
             "window.ts: the window records and the session index",
         ),
         (
             "session.spawnWindow",
             Request,
+            All,
             "index.ts: the sidecar pool behind spawnWindow",
         ),
         (
             "tray.update",
             Request,
+            All,
             "the updater's status and when a check last found nothing",
         ),
         (
             "wc.login",
             Request,
+            All,
             "web-contents.ts: the WebContents' login listeners",
         ),
         (
             "wc.navigate",
             Request,
+            All,
             "web-contents.ts: the WebContents' will-navigate/will-redirect listeners",
         ),
         (
             "wc.windowOpen",
             Request,
+            All,
             "web-contents.ts: the WebContents' window-open handler",
         ),
         (
             "window.notice",
             Request,
-            "window.ts: main's UI language, quitRisk's tab counts and its Notification",
+            Partial,
+            "window.ts: resources/crash dialog text (quitRisk's tab counts, runtimeLogPath); hang is native in ROUTES",
         ),
         (
             "app.childProcessGone",
             Event,
+            All,
             "app.ts: child-process-gone listeners and the launch decision",
         ),
         (
             "app.closeToTrayNoticeShown",
             Event,
+            All,
             "the settings store's close-to-tray prefs",
         ),
         (
             "app.quitAsked",
             Event,
+            All,
             "app-quit.ts: who asked for the quit (approveQuit/logQuitAsked)",
         ),
         (
             "app.ready",
             Event,
+            All,
             "app.ts: whenReady and the startup marks",
         ),
         (
             "ipc.send",
             Event,
+            All,
             "ipc-main.ts: main's ipcMain.on listeners",
         ),
         (
             "net.chunk",
             Event,
+            All,
             "net.ts: the ClientRequest's response stream by reqId",
         ),
         (
             "net.end",
             Event,
+            All,
             "net.ts: the ClientRequest's response stream by reqId",
         ),
         (
             "protocol.ack",
             Event,
+            All,
             "session.ts: the protocol stream controllers by streamId",
         ),
         (
             "protocol.cancel",
             Event,
+            All,
             "session.ts: the protocol stream controllers by streamId",
         ),
         (
             "session.download",
             Event,
+            All,
             "session.ts: will-download listeners and their DownloadItems",
         ),
         (
             "store.saveFailed",
             Event,
+            All,
             "disk-full.ts and core-saves.ts: the waiting saves",
         ),
         (
             "store.saved",
             Event,
+            All,
             "disk-full.ts and core-saves.ts: the waiting saves",
         ),
-        ("system.folderPrompt", Event, "the folder prompt's listener"),
+        (
+            "system.folderPrompt",
+            Event,
+            All,
+            "the folder prompt's listener",
+        ),
         (
             "theme.changed",
             Event,
+            All,
             "desktop.ts: the nativeTheme mirror and its listeners",
         ),
         (
             "tray.runUpdate",
             Event,
+            All,
             "the updater (check, download, install)",
         ),
         (
             "wc.cdp.detached",
             Event,
+            All,
             "web-contents.ts: the WebContents' debugger",
         ),
         (
             "wc.cdp.message",
             Event,
+            All,
             "web-contents.ts: the WebContents' debugger",
         ),
         (
             "wc.event",
             Event,
+            All,
             "web-contents.ts: the WebContents mirror and its listeners",
         ),
         (
             "wc.paint",
             Event,
+            All,
             "web-contents.ts: the offscreen WebContents' paint listeners",
         ),
-        ("wc.state", Event, "web-contents.ts: the WebContents mirror"),
+        (
+            "wc.state",
+            Event,
+            All,
+            "web-contents.ts: the WebContents mirror",
+        ),
         (
             "win.event",
             Event,
+            All,
             "browser-window.ts: the BrowserWindow mirror and its listeners",
         ),
         (
             "win.state",
             Event,
+            All,
             "browser-window.ts: the BrowserWindow mirror",
         ),
         (
             "window.log",
             Event,
+            All,
             "window.ts: the window record's cwd and the runtime log writer",
         ),
     ];
@@ -940,7 +1172,7 @@ mod node_owned {
         let (sent, dynamic) = sent();
         let ledger: BTreeSet<(String, Kind)> = LEDGER
             .iter()
-            .map(|(name, kind, _)| (name.to_string(), *kind))
+            .map(|(name, kind, _, _)| (name.to_string(), *kind))
             .collect();
         assert_eq!(ledger.len(), LEDGER.len(), "a name is in the ledger twice");
         let unlisted: Vec<_> = sent.difference(&ledger).collect();
@@ -958,18 +1190,32 @@ mod node_owned {
     }
 
     #[test]
-    fn every_ledger_entry_names_its_node_state_and_none_is_routed_natively() {
+    fn every_ledger_entry_names_its_node_state_and_matches_routes() {
         let mut kinds = BTreeMap::new();
-        for (name, kind, reads) in LEDGER {
+        let mut partial = 0usize;
+        for (name, kind, scope, reads) in LEDGER {
             assert!(!reads.is_empty(), "{name} does not say what it reads");
             kinds.insert(*name, *kind);
-            // A ported name leaves the ledger: Node's state it read is then Rust's.
-            assert!(
-                ROUTES.request(name).is_none() && ROUTES.event(name).is_none(),
-                "{name} is routed natively but still in the ledger"
-            );
+            let routed = match kind {
+                Request => ROUTES.request(name).is_some(),
+                Event => ROUTES.event(name).is_some(),
+            };
+            match scope {
+                All => assert!(
+                    !routed,
+                    "{name} is routed natively but marked Scope::All in the ledger"
+                ),
+                Partial => {
+                    partial += 1;
+                    assert!(
+                        routed,
+                        "{name} is marked Scope::Partial in the ledger but not routed in ROUTES"
+                    );
+                }
+            }
         }
         assert_eq!(kinds.values().filter(|k| **k == Request).count(), 12);
         assert_eq!(kinds.values().filter(|k| **k == Event).count(), 23);
+        assert_eq!(partial, 1);
     }
 }

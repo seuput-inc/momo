@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import NATIVE_LABELS from "../../native/momo/crates/tauri-shell/src/native_labels.json";
 import { fillText } from "../shared/fill-text";
 import { MAIN_TEXT, type MainTextKey } from "./i18n-text";
 
@@ -20,5 +21,12 @@ describe("main's English counts of one", () => {
 		const text = fillText(MAIN_TEXT["quit.workingBody"].en, { working: 2, total: 3, windows: 2 });
 		expect(text).toContain("3 sessions");
 		expect(text).toContain("2 windows");
+	});
+});
+
+describe("shell-shared notice strings", () => {
+	it("shares rendererHang.* directly from native_labels.json", () => {
+		expect(MAIN_TEXT["rendererHang.title"]).toBe(NATIVE_LABELS["rendererHang.title"]);
+		expect(MAIN_TEXT["rendererHang.body"]).toBe(NATIVE_LABELS["rendererHang.body"]);
 	});
 });
