@@ -1,5 +1,5 @@
 //! Direct core IPC handlers for all host system, app-quit/remove, and resources channels
-//! (10 channels, H(c), routed `tauri-shell -> momo-core`).
+//! (9 channels, H(c), routed `tauri-shell -> momo-core`).
 
 use serde_json::Value;
 
@@ -29,10 +29,6 @@ pub fn ipc_app_quit(ctx: IpcContext, args: Vec<Value>) -> Handled {
 
 pub fn ipc_app_remove(ctx: IpcContext, args: Vec<Value>) -> Handled {
     PORT.ask_value("removeFromComputer", ctx, args)
-}
-
-pub fn ipc_system_open_external(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    PORT.ask_void("openExternal", ctx, args)
 }
 
 pub fn ipc_system_open_path(ctx: IpcContext, args: Vec<Value>) -> Handled {
@@ -129,20 +125,6 @@ mod tests {
         assert_eq!(parsed["data"]["args"]["caller"]["connId"], "conn-q");
         apply_answer(&port, parsed["data"]["ask"].as_u64().unwrap(), Ok("null"));
         assert_eq!(quit.await.unwrap().unwrap(), None);
-
-        let open_ext = tokio::spawn(ipc_system_open_external(
-            ctx(Some(1), None),
-            vec![json!("https://example.com")],
-        ));
-        let frame = frames.recv().await.unwrap();
-        let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
-        assert_eq!(parsed["data"]["method"], "openExternal");
-        assert_eq!(
-            parsed["data"]["args"]["args"],
-            json!(["https://example.com"])
-        );
-        apply_answer(&port, parsed["data"]["ask"].as_u64().unwrap(), Ok("null"));
-        assert_eq!(open_ext.await.unwrap().unwrap(), None);
 
         let notify = tokio::spawn(ipc_system_notify(
             ctx(Some(1), None),

@@ -188,6 +188,28 @@ export async function launchApp(options: LaunchOptions): Promise<ElectronApplica
 }
 
 /**
+ * The URLs the app hands the system's handler (the default browser, the mail app) from now on, oldest first. The test
+ * host records them instead of opening anything (`MOMO_TEST_OPEN_EXTERNAL`, which `launchShell` sets; tauri-shell
+ * `automation.rs`), whoever asked: a page's link (`system:open-external`) or main's `shell.openExternal`.
+ */
+export async function watchExternalOpens(app: ElectronApplication): Promise<() => Promise<string[]>> {
+	const file = await app.evaluate(() => process.env.MOMO_TEST_OPEN_EXTERNAL);
+	if (!file) throw new Error("watchExternalOpens: the app was not started with MOMO_TEST_OPEN_EXTERNAL (launchShell)");
+	const read = async (): Promise<string[]> => {
+		const text = await readFile(file, "utf8").catch((error: NodeJS.ErrnoException) => {
+			if (error.code === "ENOENT") return "";
+			throw error;
+		});
+		return text
+			.split("\n")
+			.filter(Boolean)
+			.map(line => JSON.parse(line) as string);
+	};
+	const before = (await read()).length;
+	return async () => (await read()).slice(before);
+}
+
+/**
  * The system clipboard's text, read in main. Electron's `clipboard.readText()` is synchronous; the shell cannot answer
  * one (main asks it over a socket), so the shim's module has `readTextAsync()` for it.
  */

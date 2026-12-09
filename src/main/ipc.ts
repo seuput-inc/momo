@@ -324,7 +324,6 @@ function agentCaller(win: ClientWindow): IpcCaller {
 export interface IpcDeps {
 	/** The backend a fresh worker tab would start on (`freshWorkerBackend`), for the control tools' pre-flight check. */
 	workerBackend?: (route?: WorkerRoute) => IpcAgentBackendId | undefined;
-	openPageExternal(url: string): Promise<void>;
 	/** "Remove Momo from this computer": asks the running-work guard, removes the launchers, starts the app's removal. */
 	removeFromComputer(): Promise<IpcRemoveFromComputerResult | null>;
 	admitNotification: AdmitNotification;
@@ -3445,8 +3444,8 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		lastTurn: tabId => ({ cwd: sidecarPool.sidecarOf(tabId)?.cwd, reply: lastReplies.get(tabId) }),
 	});
 
-	// All system, editor, and app-quit/remove channels route directly from tauri-shell to momo-core
-	// (`crates/agent/src/procs/ipc.rs`).
+	// The system and app-quit/remove channels route directly from tauri-shell to momo-core
+	// (`crates/agent/src/procs/ipc.rs`); `system:open-external` is the shell's own (`tauri-shell/src/external_open.rs`).
 	bindCorePort("procs.systemIpcPort", {
 		// Renderer-initiated quit (the `quit` command). Straight to the guard, never
 		// `window.close()`: closing the focused window only hides the rest of the
@@ -3458,10 +3457,6 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			if (callerFromPort(call).connId)
 				throw new Error("Remove Momo from this computer runs on that computer's own window");
 			return deps.removeFromComputer();
-		},
-		openExternal: async (call: CoreIpcPortCall) => {
-			const url = call.args?.[0];
-			if (typeof url === "string") await deps.openPageExternal(url);
 		},
 		notify: async (call: CoreIpcPortCall) => {
 			const caller = callerFromPort(call);

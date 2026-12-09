@@ -4,7 +4,7 @@ import { _electron as electron } from "playwright";
 import { en } from "../src/renderer/locales/en";
 import type { RpcSessionState, RpcSkillsResult } from "../src/shared/rpc-types";
 import { guardProvider, keys, offered, profile, provider, ready, seedKeyModels, shared } from "./claude-key-fixture";
-import { exitApp, pressShortcutUntilVisible } from "./harness";
+import { exitApp, pressShortcutUntilVisible, watchExternalOpens } from "./harness";
 
 const keyProviders = ["anthropic-api-key", "anthropic-api-key-2"];
 
@@ -16,11 +16,7 @@ test("two Claude keys share the subscription heading, list their own models and 
 	const app = await electron.launch(options);
 	try {
 		expect(await app.evaluate(() => Reflect.get(globalThis, "__keyFixtureGuard"))).toBe(true);
-		await app.evaluate(({ shell }) => {
-			shell.openExternal = async url => {
-				Reflect.set(globalThis, "probeOpenedBilling", url);
-			};
-		});
+		const opened = await watchExternalOpens(app);
 		const page = await app.firstWindow();
 		await ready(page);
 		const settings = page.locator("[data-settings-page]");
@@ -40,9 +36,7 @@ test("two Claude keys share the subscription heading, list their own models and 
 		const list = settings.locator("[data-provider-list]");
 		await expect(list.getByText(en["providers.apiBalanceUnknown"]).first()).toBeVisible();
 		await list.getByRole("button", { name: en["providers.consoleBilling"] }).first().click();
-		await expect
-			.poll(() => app.evaluate(() => Reflect.get(globalThis, "probeOpenedBilling")))
-			.toBe("https://platform.claude.com/settings/billing");
+		await expect.poll(async () => (await opened()).at(-1)).toBe("https://platform.claude.com/settings/billing");
 		await list.screenshot({ path: test.info().outputPath("connected.png") });
 		const headings = await list
 			.locator(':scope > [data-provider-row^="anthropic"]')
