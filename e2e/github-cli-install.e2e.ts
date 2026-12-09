@@ -157,9 +157,8 @@ for (const language of variants(["en", "ko"] as const)) {
 		try {
 			const errors: string[] = [];
 			page.on("pageerror", error => errors.push(error.message));
-			await app.evaluate(({ BrowserWindow, shell }) => {
+			await app.evaluate(({ BrowserWindow }) => {
 				BrowserWindow.getAllWindows()[0]?.setContentSize(1180, 900);
-				shell.openExternal = async () => {};
 			});
 			await page.waitForFunction(() => window.omp?.rpc != null);
 

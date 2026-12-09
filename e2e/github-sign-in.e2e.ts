@@ -17,7 +17,7 @@ import { expect, test } from "@playwright/test";
 import { _electron as electron } from "playwright";
 import { seedFakeGh } from "../src/main/github-auth/test-fake-gh";
 import { fixtureGhDir } from "./fixture/fake-gh-install";
-import { exitApp, fixtureOmp, pressShortcutUntilVisible, variants } from "./harness";
+import { exitApp, fixtureOmp, pressShortcutUntilVisible, variants, watchExternalOpens } from "./harness";
 
 for (const [language, theme] of variants([
 	["en", "light"],
@@ -79,14 +79,10 @@ for (const [language, theme] of variants([
 		try {
 			const errors: string[] = [];
 			page.on("pageerror", error => errors.push(error.message));
-			await app.evaluate(({ BrowserWindow, shell }) => {
+			await app.evaluate(({ BrowserWindow }) => {
 				BrowserWindow.getAllWindows()[0]?.setContentSize(1180, 900);
-				const opened: string[] = [];
-				Object.assign(globalThis, { openedUrls: opened });
-				shell.openExternal = async (url: string) => {
-					opened.push(url);
-				};
 			});
+			const opened = await watchExternalOpens(app);
 			await page.waitForFunction(() => window.omp?.rpc != null);
 
 			// Settings › General holds the GitHub sign-in.
@@ -109,9 +105,7 @@ for (const [language, theme] of variants([
 
 			await card.getByTestId("github-open").click();
 			await expect(card).toHaveAttribute("data-github-phase", "signed-in", { timeout: 30_000 });
-			expect(await app.evaluate(() => Reflect.get(globalThis, "openedUrls"))).toEqual([
-				"https://github.com/login/device",
-			]);
+			expect(await opened()).toEqual(["https://github.com/login/device"]);
 			await expect(card.getByTestId("github-identity")).toContainText("The Octocat <octocat@example.com>");
 			const config = await fs.readFile(gitConfig, "utf8");
 			expect(config).toContain("name = The Octocat");

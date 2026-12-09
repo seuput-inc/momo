@@ -13,50 +13,16 @@
  * and never outside it.
  */
 
-import * as path from "node:path";
 import { z } from "zod";
-import {
-	type PreviewProblem,
-	type PreviewVisualRecord,
-	type PreviewVisualView,
-	previewUrl,
-	VISUAL_SCHEME,
-} from "../../shared/preview";
+import type { PreviewProblem, PreviewVisualRecord, PreviewVisualView } from "../../shared/preview";
 import type { HostToolDefinition } from "../../shared/rpc-types";
 import { core } from "../core/process";
 import { type PreviewCheckOutcome, type PreviewImage, type PreviewVerdict, previewHint } from "./preview-check";
 import { parseVisualUrl } from "./visual-navigation";
 
 export const VISUALIZE_TOOL = "gui_visualize";
-/** Visuals one tab keeps open at once. */
-const TAB_VISUALS = 8;
-const MAX_HTML_BYTES = 2 * 1024 * 1024;
 const CHOICE_DEFAULT_SECONDS = 120;
 const CHOICE_MAX_SECONDS = 600;
-
-/**
- * The policy on every `omp-visual:` response. A visual's page loads only from its own origin (the entry and
- * the assets `VisualStore.resolve` allows) and from `data:`/`blob:`, so it cannot send what it reads to
- * another site by `fetch`, `sendBeacon`, `<a ping>`, a WebSocket, an image, a stylesheet, a prefetch, a form
- * or a frame. `default-src 'none'` is stricter than `'self'`: every allowed kind is named below. Inline script
- * and style stay (agent-written pages are one file) and so does `unsafe-eval`, which adds nothing to what
- * inline script can do. What CSP does not cover (navigation, popups, WebRTC) the visual session in
- * main/preview/host.ts refuses.
- */
-const VISUAL_CSP = [
-	"default-src 'none'",
-	"script-src 'self' 'unsafe-inline' 'unsafe-eval' blob:",
-	"style-src 'self' 'unsafe-inline'",
-	"img-src 'self' data: blob:",
-	"media-src 'self' data: blob:",
-	"font-src 'self' data:",
-	"connect-src 'self' data: blob:",
-	"worker-src 'self' blob:",
-	"frame-src 'none'",
-	"object-src 'none'",
-	"base-uri 'self'",
-	"form-action 'none'",
-].join("; ");
 
 export const VISUALIZE_DEFINITION: HostToolDefinition = {
 	name: VISUALIZE_TOOL,
@@ -104,13 +70,6 @@ const argsSchema = z.discriminatedUnion("action", [
 	z.object({ action: z.literal("close"), visual: z.string() }),
 ]);
 
-interface CatalogItem {
-	record: PreviewVisualRecord;
-	entry: string;
-	latest: number;
-	versions: PreviewVisualView["versions"];
-}
-
 interface OpenInput {
 	target?: string;
 	html?: string;
@@ -124,92 +83,66 @@ interface OpenResult {
 	added: boolean;
 }
 
-class VisualError extends Error {}
+/** A visual's view at one version and the address its page loads (`visual.show`). */
+export interface VisualShown {
+	view: PreviewVisualView;
+	url: string;
+}
 
 interface VisualFile {
 	file: string;
 	type: string;
 }
 
-/** The visuals of this computer: records on disk, which tabs show which, and file serving for the scheme. */
+/** What the core answers an `omp-visual:` request (`visual.file`): the response main passes on, body in `bin`. */
+interface VisualResponse {
+	status: number;
+	headers: Record<string, string>;
+	file: string | null;
+	type: string | null;
+}
+
+/**
+ * The visuals of this computer and file serving for the scheme: a client of the core's catalog
+ * (`crates/base/src/visuals/store.rs`), which keeps the records on disk, which tabs show which, and runs opens one at a
+ * time.
+ */
 export class VisualStore {
 	readonly #dir: string;
-	#items: CatalogItem[] = [];
-	readonly #byTab = new Map<string, string[]>();
-	#loaded: Promise<void> | null = null;
-	#opening = Promise.resolve();
 
 	constructor(dir: string) {
 		this.#dir = dir;
 	}
 
-	#load(): Promise<void> {
-		this.#loaded ??= core()
-			.call<CatalogItem[]>("visual.history", { dir: this.#dir })
-			.then(({ result }) => {
-				this.#items = result;
-			})
-			.catch(error => {
-				this.#loaded = null;
-				throw error;
-			});
-		return this.#loaded;
-	}
-
-	#item(id: string): CatalogItem | undefined {
-		return this.#items.find(item => item.record.id === id);
+	async #call<T>(method: string, params: Record<string, unknown>, bin?: Buffer) {
+		return core().call<T>(method, { dir: this.#dir, ...params }, bin ? { bin } : undefined);
 	}
 
 	async list(): Promise<PreviewVisualRecord[]> {
-		await this.#load();
-		return this.#items.map(item => item.record);
+		return (await this.#call<PreviewVisualRecord[]>("visual.history", {})).result;
 	}
 
-	forTab(tabId: string): string[] {
-		return [...(this.#byTab.get(tabId) ?? [])];
+	async #tab<T>(tabId: string, action: { action: "list" } | { action: "add" | "remove"; id: string }): Promise<T> {
+		return (await this.#call<T>("visual.tab", { tab: tabId, ...action })).result;
 	}
 
-	/** Show a visual from "All visuals" in `tabId` too. */
-	async addToTab(tabId: string, id: string): Promise<boolean> {
-		await this.#load();
-		if (!this.#item(id)) return false;
-		const ids = this.#byTab.get(tabId) ?? [];
-		if (!ids.includes(id)) this.#byTab.set(tabId, [...ids, id].slice(-TAB_VISUALS));
-		return true;
+	/** The visuals `tabId` shows, oldest first. */
+	forTab(tabId: string): Promise<string[]> {
+		return this.#tab(tabId, { action: "list" });
 	}
 
-	removeFromTab(tabId: string, id: string): void {
-		this.#byTab.set(
-			tabId,
-			(this.#byTab.get(tabId) ?? []).filter(entry => entry !== id),
-		);
+	/** Show a visual from "All visuals" in `tabId` too: false when there is no such visual. */
+	addToTab(tabId: string, id: string): Promise<boolean> {
+		return this.#tab(tabId, { action: "add", id });
 	}
 
-	forgetTab(tabId: string): void {
-		this.#byTab.delete(tabId);
+	removeFromTab(tabId: string, id: string): Promise<void> {
+		return this.#tab(tabId, { action: "remove", id });
 	}
 
-	view(id: string, version?: number): PreviewVisualView | null {
-		const item = this.#item(id);
-		if (!item) return null;
-		return {
-			id,
-			label: item.record.label,
-			version: this.#shown(item, version),
-			versions: item.versions,
-		};
-	}
-
-	#shown(item: CatalogItem, version?: number): number {
-		return version && item.versions.some(v => v.version === version) ? version : item.latest;
-	}
-
-	/** The address a page loads for `version` (default latest). */
-	url(id: string, version?: number): string | null {
-		const item = this.#item(id);
-		if (!item) return null;
-		if (item.record.kind === "url") return item.record.target;
-		return `${VISUAL_SCHEME}://v${this.#shown(item, version)}-${id}/${item.entry.split("/").map(encodeURIComponent).join("/")}`;
+	/** The view of `version` (default, or when not kept, the latest) and the address its page loads; null when unknown. */
+	async show(id: string, version?: number): Promise<VisualShown | null> {
+		return (await this.#call<VisualShown | null>("visual.show", { id, version: version ?? null })).result;
 	}
 
 	/** Which visual and version an `omp-visual:` address names, or null. */
@@ -219,104 +152,31 @@ export class VisualStore {
 
 	/** The file an `omp-visual:` request reads, or null (unknown visual, outside its folder, missing). */
 	async resolve(url: string): Promise<VisualFile | null> {
-		return (await this.#file(url, false))?.result ?? null;
+		const { file, type } = (await this.#call<VisualResponse>("visual.file", { url, bytes: false })).result;
+		return file && type ? { file, type } : null;
 	}
 
-	async #file(url: string, bytes: boolean) {
-		await this.#load();
-		const named = this.parse(url);
-		if (!named) return null;
-		let relative: string;
-		try {
-			relative = decodeURIComponent(new URL(url).pathname).replace(/^\/+/, "");
-		} catch {
-			return null;
-		}
-		return core().call<VisualFile | null>("visual.file", {
-			dir: this.#dir,
-			id: named.id,
-			version: Number.isSafeInteger(named.version) ? named.version : null,
-			relative,
-			bytes,
-		});
-	}
-
-	/** The response for an `omp-visual:` request: the file `resolve` allows, or 404; both limited to the page's own origin. */
+	/**
+	 * The response for an `omp-visual:` request as the core makes it (`visual.file`: the file `resolve` allows or 404,
+	 * both limited to the page's own origin). Without the core there is no page: an empty 404.
+	 */
 	async serve(url: string): Promise<Response> {
-		const served = await this.#file(url, true).catch(() => null);
-		const headers = {
-			"Content-Security-Policy": VISUAL_CSP,
-			"Cache-Control": "no-store",
-			"X-Content-Type-Options": "nosniff",
-		};
-		if (!served?.result || !(served.bin?.buffer instanceof ArrayBuffer)) {
-			return new Response("Not found", {
-				status: 404,
-				headers: { ...headers, "Content-Type": "text/plain; charset=utf-8" },
-			});
-		}
-		const mime = served.result.type;
-		const type = mime.startsWith("text/") ? `${mime}; charset=utf-8` : mime;
-		return new Response(served.bin.buffer, { headers: { ...headers, "Content-Type": type } });
+		const served = await this.#call<VisualResponse>("visual.file", { url, bytes: true }).catch(() => null);
+		if (!served) return new Response(null, { status: 404 });
+		const body = served.bin?.buffer instanceof ArrayBuffer ? served.bin.buffer : null;
+		return new Response(body, { status: served.result.status, headers: served.result.headers });
 	}
 
-	/** `open`: a new visual or a new version of the tab's matching one. */
-	open(tabId: string, cwd: string, input: OpenInput): Promise<OpenResult> {
-		const opened = this.#opening.then(() => this.#open(tabId, cwd, input));
-		this.#opening = opened.then(
-			() => {},
-			() => {},
-		);
-		return opened;
-	}
-
-	async #open(tabId: string, cwd: string, input: OpenInput): Promise<OpenResult> {
-		await this.#load();
-		if (Boolean(input.target) === Boolean(input.html)) throw new VisualError("Give either target or html");
-		let source:
-			| { kind: "inline" }
-			| { kind: "url"; url: string; host: string }
-			| { kind: "file"; raw: string; path: string };
-		let bin: Buffer | undefined;
-		const raw = input.target ?? "";
-		if (input.html !== undefined) {
-			if (Buffer.byteLength(input.html) > MAX_HTML_BYTES) throw new VisualError("html is larger than 2 MB");
-			source = { kind: "inline" };
-			bin = Buffer.from(input.html);
-		} else if (/^https?:\/\//i.test(raw)) {
-			const url = previewUrl(raw);
-			if (!url) throw new VisualError(`Not a web address the preview opens: ${raw}`);
-			source = { kind: "url", url, host: new URL(url).host };
-		} else {
-			source = { kind: "file", raw, path: path.resolve(cwd, raw) };
-		}
-		const tabIds = this.#byTab.get(tabId) ?? [];
-		const { result } = await core()
-			.call<{ item: CatalogItem; added: boolean; evicted: string[] }>(
-				"visual.open",
-				{
-					dir: this.#dir,
-					cwd,
-					label: input.label,
-					visual: input.visual,
-					tabIds,
-					tabLimit: TAB_VISUALS,
-					input: source,
-				},
-				{ bin },
-			)
-			.catch(error => {
-				this.#loaded = null;
-				throw error;
-			});
-		const { item, added, evicted } = result;
-		const { record, latest: version } = item;
-		this.#items = [
-			item,
-			...this.#items.filter(old => old.record.id !== record.id && !evicted.includes(old.record.id)),
-		];
-		if (!tabIds.includes(record.id)) this.#byTab.set(tabId, [...(this.#byTab.get(tabId) ?? []), record.id]);
-		return { record, version, added };
+	/**
+	 * `open`: a new visual or a new version of the tab's matching one. The core tells `target` (a file or an http(s)
+	 * address) from `html` (sent as the bytes), refuses both or neither and holds the limits; it runs opens in the order
+	 * they come.
+	 */
+	async open(tabId: string, cwd: string, input: OpenInput): Promise<OpenResult> {
+		const { target, html, label, visual } = input;
+		const params = { cwd, label, visual, tab: tabId, target };
+		return (await this.#call<OpenResult>("visual.open", params, html === undefined ? undefined : Buffer.from(html)))
+			.result;
 	}
 }
 
@@ -381,10 +241,10 @@ export async function runVisualizeTool(
 				isError: false,
 			};
 		}
-		if (!context.store.forTab(context.tabId).includes(request.visual))
+		if (!(await context.store.forTab(context.tabId)).includes(request.visual))
 			return { text: `No visual ${request.visual} in this tab`, isError: true };
 		if (request.action === "close") {
-			context.store.removeFromTab(context.tabId, request.visual);
+			await context.store.removeFromTab(context.tabId, request.visual);
 			context.pages.close(request.visual);
 			return { text: `Closed visual ${request.visual}.`, isError: false };
 		}

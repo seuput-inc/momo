@@ -30,10 +30,14 @@ export interface SharingOptions {
 	identity: Identity;
 	userData: string;
 	appVersion: string;
-	orderStore?: { get(key: string): unknown; set(key: string, value: unknown): void };
-	legacyOrder?: unknown;
-	/** This computer's device name now; later ones through `configure`. */
-	name: string;
+	/**
+	 * Main's `prefs.json`: the core keeps this computer's name, the forgotten hosts and when code-paired hosts were
+	 * matched there (`devices/naming.rs`), and imports an older release's sidebar device order from it once
+	 * (`devices/section_order.rs`, which keeps the order in `sidebar-device-order.json`).
+	 */
+	prefsFile?: string;
+	/** The computer's host name without `.local`: its name while it has neither a stored nor a tailnet one. */
+	hostName: string;
 	tailnet: TailnetAccess;
 	/** Mobile web's allowed accounts and whether a node (or its login) is blocked; asked at each connection. */
 	policy: (who: { nodeId: string; login: string }) => { allowedUsers: readonly string[]; blocked: boolean };
@@ -53,8 +57,6 @@ export interface SharingOptions {
 	/** The host's keep-awake policy (keep-awake.ts), driven by the core; asked again for each instance opened. */
 	keepAwake?: () => Promise<number>;
 	keepAwakeEnabled?: boolean;
-	/** Pref `remote.tailnetMigratedAt`; null: code-paired hosts are matched on the first poll. */
-	migratedAt?: number | null;
 	/** A line in the runtime log (`source: "remote"`). */
 	log?: (event: string, details: Record<string, unknown>) => void;
 	/** What changed, each time the core tells it. */
@@ -72,6 +74,12 @@ export interface SharingSnapshot {
 	peers: PeerInfo[];
 	hosts: PairedHost[];
 	deviceSectionOrder: string[];
+	/** This computer's one device name. */
+	name: string;
+	/** Code-paired hosts the migration did not find, until the person read it. */
+	forgotten: string[];
+	/** Pref `remote.hostEnabled`: sharing is on (stored by `setHost`). */
+	hostEnabled: boolean;
 }
 
 const EMPTY: SharingSnapshot = {
@@ -81,6 +89,9 @@ const EMPTY: SharingSnapshot = {
 	peers: [],
 	hosts: [],
 	deviceSectionOrder: [],
+	name: "",
+	forgotten: [],
+	hostEnabled: false,
 };
 
 const instances = new Map<number, SharingCore>();
@@ -115,9 +126,6 @@ function route(): void {
 	process.on("remote.log", data => {
 		const { host, event, details } = data as { host: number; event: string; details: Record<string, unknown> };
 		instances.get(host)?.options.log?.(event, details);
-	});
-	onCoreAsk("saveOrder", ask => {
-		return instances.get(ask.devices as number)?.saveOrder(ask.ticket, ask.rows) ?? false;
 	});
 	onCoreAsk("tailnet", async ask => {
 		const sharing = instances.get(ask.devices as number);
@@ -156,12 +164,10 @@ interface Opened {
 interface OpenedAnswer {
 	devices: number;
 	state: { devices: number } & SharingSnapshot;
-	orderRows: unknown[];
 }
 
 /** What a devices instance was told since it opened: a core that opens it again is brought to the same. */
 interface Settings {
-	name: string;
 	loopback: boolean;
 	keepAwakeEnabled: boolean;
 	running?: boolean;
@@ -171,11 +177,6 @@ export class SharingCore {
 	readonly options: SharingOptions;
 	#id = 0;
 	#snapshot: SharingSnapshot = EMPTY;
-	#rows: unknown[] = [];
-	#rankTail: Promise<void> = Promise.resolve();
-	#unstoredOrder = false;
-	#orderTicket = 0;
-	#canSaveOrder: (() => boolean) | null = null;
 	/** The open instance; while the core that held it is replaced, the one the next core is giving. */
 	#opened: Promise<Opened>;
 	/** The instance as the core running now holds it; null while it is not open (before the first answer, or after a loss). */
@@ -186,19 +187,15 @@ export class SharingCore {
 	/** An attempt to open again is running (the next core may take a while to start). */
 	#reopening = false;
 	readonly #settings: Settings;
-	#migratedAt: number | null;
 	#started = false;
-	#hostEnabled = false;
 	readonly #watchers = new Set<number>();
 
 	private constructor(options: SharingOptions) {
 		this.options = options;
 		this.#settings = {
-			name: options.name,
 			loopback: options.loopback === true,
 			keepAwakeEnabled: options.keepAwakeEnabled === true,
 		};
-		this.#migratedAt = typeof options.migratedAt === "number" ? options.migratedAt : null;
 		this.#opened = this.#openInCore().then(opened => this.#adopt(opened));
 	}
 
@@ -206,11 +203,6 @@ export class SharingCore {
 		route();
 		const sharing = new SharingCore(options);
 		await sharing.#opened;
-		if (sharing.#unstoredOrder && Array.isArray(options.legacyOrder) && options.legacyOrder.length) {
-			await sharing.editOrder("migrate", options.legacyOrder).catch(error => {
-				console.warn("[remote] could not migrate the sidebar device order", error);
-			});
-		}
 		return sharing;
 	}
 
@@ -229,61 +221,14 @@ export class SharingCore {
 		return this.#snapshot;
 	}
 
-	get orderRows(): readonly unknown[] {
-		return this.#rows;
-	}
-
-	saveOrder(ticket: unknown, rows: unknown): boolean | string {
-		try {
-			if (ticket !== this.#orderTicket || !this.#canSaveOrder?.()) return false;
-			if (!this.options.orderStore || !Array.isArray(rows)) return false;
-			this.options.orderStore.set("rows", rows);
-			this.#rows = rows;
-			return true;
-		} catch (error) {
-			return error instanceof Error ? error.message : String(error);
-		}
-	}
-
-	editOrder(op: "set" | "merge" | "migrate", value: unknown, allowed?: () => boolean): Promise<boolean> {
-		const apply = async () => {
-			const opened = await this.#opened;
-			const current = () =>
-				!this.#disposed &&
-				this.#ready?.devices === opened.devices &&
-				core().generation === opened.generation &&
-				(!allowed || allowed());
-			if (!current()) return false;
-			const ticket = ++this.#orderTicket;
-			this.#canSaveOrder = current;
-			try {
-				const changed = await this.#callIn<boolean>(opened, "remote.devices.editOrder", {
-					ticket,
-					op,
-					value,
-				});
-				return changed && core().generation === opened.generation;
-			} finally {
-				this.#canSaveOrder = null;
-			}
-		};
-		const result = this.#rankTail.then(apply);
-		this.#rankTail = result.then(
-			() => {},
-			() => {},
-		);
-		return result;
-	}
-
 	/** A state event from the core. */
 	told(snapshot: SharingSnapshot): void {
 		this.#snapshot = snapshot;
 		this.options.onState?.(snapshot);
 	}
 
-	/** Code-paired hosts were matched once: a core that opens this again must not match them again. */
+	/** Code-paired hosts were matched once (the core stored when, so a core that opens this again does not again). */
 	migrated(migration: { at: number; forgotten: string[]; removed: string[] }): void {
-		this.#migratedAt = migration.at;
 		this.options.onMigrated?.(migration);
 	}
 
@@ -294,9 +239,9 @@ export class SharingCore {
 		const params = {
 			identity: options.identity.deviceId,
 			userData: options.userData,
-			orderRows: options.orderStore?.get("rows") ?? null,
 			appVersion: options.appVersion,
-			name: this.#settings.name,
+			...(options.prefsFile ? { prefsFile: options.prefsFile } : {}),
+			hostName: options.hostName,
 			loopback: this.#settings.loopback,
 			portSetting: process.env.MOMO_REMOTE_PORT,
 			traffic: options.traffic === true,
@@ -309,9 +254,7 @@ export class SharingCore {
 			...(options.trafficMs !== undefined ? { trafficMs: options.trafficMs } : {}),
 			...(tailnet !== undefined ? { tailnet } : {}),
 			...(keepAwake !== undefined ? { keepAwake } : {}),
-			...(this.#migratedAt !== null ? { migratedAt: this.#migratedAt } : {}),
 		};
-		this.#unstoredOrder = params.orderRows === null;
 		const { result, generation } = await core().call<OpenedAnswer>("remote.devices.open", params);
 		return { ...result, generation };
 	}
@@ -321,7 +264,6 @@ export class SharingCore {
 		const { devices: _id, ...snapshot } = answer.state;
 		this.#id = answer.devices;
 		this.#snapshot = snapshot;
-		this.#rows = answer.orderRows;
 		instances.set(this.#id, this);
 		this.#ready = { devices: answer.devices, generation: answer.generation };
 		return this.#ready;
@@ -378,7 +320,7 @@ export class SharingCore {
 		if (this.#settings.running !== undefined)
 			this.#pushIn(opened, "remote.devices.configure", { running: this.#settings.running });
 		if (this.#started) void this.#callIn(opened, "remote.devices.start").catch(failed("start"));
-		if (this.#hostEnabled)
+		if (this.#snapshot.hostEnabled)
 			void this.#callIn(opened, "remote.devices.setHost", { enabled: true }, 60_000).catch(failed("host"));
 		for (const watcher of this.#watchers) {
 			void this.#callIn<TailnetComputer[]>(opened, "remote.devices.watch", { watcher, on: true }, 120_000).then(
@@ -430,9 +372,8 @@ export class SharingCore {
 		return this.#call("remote.devices.poll", {}, 60_000);
 	}
 
-	/** Start or stop listening as a host; resolves once it listens (or tried) or stopped. */
+	/** Sharing on or off, stored by the core (pref `remote.hostEnabled`); resolves once it listens (or tried) or stopped. */
 	setHost(enabled: boolean): Promise<void> {
-		this.#hostEnabled = enabled;
 		return this.#call("remote.devices.setHost", { enabled }, 60_000);
 	}
 
@@ -464,6 +405,11 @@ export class SharingCore {
 
 	peerName(deviceId: string, name: string): Promise<PeerInfo | null> {
 		return this.#call("remote.devices.peerName", { deviceId, name });
+	}
+
+	/** This computer's name, stored and announced by the core (a host or a device that uses it renamed it). */
+	setName(name: string): Promise<void> {
+		return this.#call("remote.devices.setName", { arg: name });
 	}
 
 	configure(patch: Partial<Settings>): void {
