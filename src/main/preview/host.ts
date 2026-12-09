@@ -58,7 +58,7 @@ import { type PageFacts, pageProtection, previewMemorySaver } from "./memory-sav
 import { PAGE_WORLD, pageCall } from "./page-scripts";
 import { judgeImage, PREVIEW_CHECK_IMAGE_MAX, PREVIEW_CHECK_SETTLE_MS, withDeadline } from "./preview-check";
 import { localRelaySocket, type RelaySocket } from "./relay-socket";
-import { visualMayNavigate } from "./visual-navigation";
+import { parseVisualUrl, visualMayNavigate } from "./visual-navigation";
 import type { VisualPages, VisualShown, VisualStore } from "./visuals";
 
 /** Activity marks and console problems reach the panel at most this often. */
@@ -854,9 +854,8 @@ export function registerPreviewHost(
 		return page;
 	};
 	/** Show `shown` (a visual's version and address, `VisualStore.show`) in `page`, which must be of its session. */
-	const loadVisual = (host: PreviewHost, page: PreviewPage, { view, url }: VisualShown) => {
-		if (page.state.session !== (visuals.parse(url) ? "visual" : "web"))
-			throw new Error("Visual in the wrong session");
+	const loadVisual = (host: PreviewHost, page: PreviewPage, { view, url, session }: VisualShown) => {
+		if (page.state.session !== session) throw new Error("Visual in the wrong session");
 		page.visual = { id: view.id, version: view.version, view };
 		loadInto(host, page, url);
 	};
@@ -1118,7 +1117,7 @@ export function registerPreviewHost(
 			// A visual's page that leaves its own address (for an empty document) no longer shows it; a web visual
 			// browses on.
 			if (page.visual) {
-				const shown = visuals.parse(url);
+				const shown = parseVisualUrl(url);
 				if (shown?.id === page.visual.id) page.visual = { ...page.visual, version: shown.version };
 				else if (kind === "visual") page.visual = null;
 			}
@@ -1227,7 +1226,7 @@ export function registerPreviewHost(
 		const shownVisual = await visuals.show(visualId, version);
 		if (!shownVisual) return;
 		const wanted = shownVisual.view.version;
-		const kind = visuals.parse(shownVisual.url) ? "visual" : "web";
+		const kind = shownVisual.session;
 		// A persistent profile's page is never taken for a visual: the visual would see the profile's sign-ins.
 		const inSession = (page: PreviewPage) =>
 			page.state.session === kind &&

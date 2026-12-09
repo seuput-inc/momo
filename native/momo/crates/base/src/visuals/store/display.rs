@@ -45,7 +45,7 @@ fn summary(r: &Record) -> Summary<'_> {
     }
 }
 
-fn latest(r: &Record) -> u64 {
+pub(super) fn latest(r: &Record) -> u64 {
     r.versions.last().map_or(0, |v| v.version)
 }
 
@@ -57,8 +57,9 @@ impl Serialize for Summaries<'_> {
     }
 }
 
-/// `VisualStore.show`: the `PreviewVisualView` of `version` (latest when absent or not kept) and the address its page
-/// loads: a web visual's own address, else `omp-visual://v<N>-<id>/<entry>` with every entry segment encoded.
+/// `VisualStore.show`: the `PreviewVisualView` of `version` (latest when absent or not kept), the address its page
+/// loads (a web visual's own address, else `omp-visual://v<N>-<id>/<entry>` with every entry segment encoded) and the
+/// preview session that page belongs in: `web` for a web visual, else `visual`.
 pub(super) fn shown(r: &Record, version: Option<u64>) -> serde_json::Value {
     let version = version
         .filter(|&n| r.versions.iter().any(|v| v.version == n))
@@ -81,6 +82,7 @@ pub(super) fn shown(r: &Record, version: Option<u64>) -> serde_json::Value {
             "versions": Menu(if r.kind == Kind::Url { &[] } else { &r.versions }),
         },
         "url": url,
+        "session": if r.kind == Kind::Url { "web" } else { "visual" },
     })
 }
 

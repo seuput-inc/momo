@@ -60,7 +60,7 @@ describe("VisualStore", () => {
 		expect((await view(store, id, 1))?.version).toBe(1);
 		const v1 = await url(store, id, 1);
 		expect(v1).toBe(`omp-visual://v1-${id}/site/index.html`);
-		expect(store.parse(v1 ?? "")).toEqual({ id, version: 1 });
+		expect((await store.show(id, 1))?.session).toBe("visual");
 		const snapshot = await store.resolve(v1 ?? "");
 		expect(snapshot?.type).toBe("text/html");
 		expect(await fs.readFile(snapshot?.file ?? "", "utf8")).toBe("<title>One</title>");
@@ -162,7 +162,7 @@ describe("VisualStore", () => {
 		const next = await store.open("tab", project, { target: "https://example.com/b", visual: web.record.id });
 		expect(next.record.id).toBe(web.record.id);
 		expect(next.added).toBe(true);
-		expect(await url(store, web.record.id)).toBe("https://example.com/b");
+		expect(await store.show(web.record.id)).toMatchObject({ url: "https://example.com/b", session: "web" });
 		expect((await store.open("tab", project, { target: "https://example.com/b" })).record.id).toBe(web.record.id);
 		expect((await store.list()).length).toBe(2);
 	});
