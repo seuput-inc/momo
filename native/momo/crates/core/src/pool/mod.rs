@@ -804,14 +804,8 @@ fn dispatch(ctx: Ctx, method: &str, p: P) -> Outcome {
                     None => return Ok(Value::Bool(false)),
                 },
             };
-            let reject_if_busy = match p.0.get("rejectIfBusy") {
-                None | Some(Value::Null) => false,
-                Some(Value::Bool(value)) => *value,
-                Some(_) => return Ok(Value::Bool(false)),
-            };
             Ok(Value::from(
-                ctx.release_tab(&p.s("tab")?, expected, None, reject_if_busy)
-                    .await?,
+                ctx.release_tab(&p.s("tab")?, expected, None, false).await?,
             ))
         }),
         // What a paired page's live connections report of one of its tabs' Files edits (`FileEditReports.edits`).

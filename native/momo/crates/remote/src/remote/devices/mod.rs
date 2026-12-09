@@ -15,6 +15,7 @@ pub mod gate;
 pub mod host_call;
 pub mod host_view;
 pub mod naming;
+pub mod notices;
 mod order;
 pub mod routes;
 pub mod section_order;
