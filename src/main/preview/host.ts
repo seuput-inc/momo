@@ -25,7 +25,6 @@ import {
 	PREVIEW_TAB_LIMIT,
 	PREVIEW_VIEWPORTS,
 	type PreviewBounds,
-	type PreviewHistoryEntry,
 	type PreviewPageRequest,
 	type PreviewPageState,
 	type PreviewRequest,
@@ -442,23 +441,19 @@ const DEFAULT_STREAM_GEOMETRY = {
 	profile: streamProfile(390, 2),
 };
 
-/** This computer's Preview browsing history (core `browsing.rs`), kept outside the Preview's browser. */
+/**
+ * This computer's Preview browsing history (core `browsing.rs`), kept outside the Preview's browser. Main only records
+ * the addresses its pages commit; the page lists, removes and clears through `preview:history`, served by the core.
+ */
 export interface BrowsingHistory {
 	add(url: string, title: string): Promise<unknown>;
-	list(query: string, limit?: number): Promise<PreviewHistoryEntry[]>;
-	remove(url: string): Promise<unknown>;
-	clear(): Promise<unknown>;
 }
 
-/** The history in `<userData>/preview-history.json`, read and written by the core. */
+/** The history in `<userData>/preview-history.json`, written by the core. */
 export function coreBrowsingHistory(userData: string): BrowsingHistory {
-	const call = async <T>(method: string, params: Record<string, unknown>): Promise<T> =>
-		(await core().call<T>(method, { userData, ...params }, { timeoutMs: 10_000 })).result;
 	return {
-		add: (url, title) => call("previewHistory.add", { url, title }),
-		list: (query, limit) => call("previewHistory.list", { query, ...(limit ? { limit } : {}) }),
-		remove: url => call("previewHistory.remove", { url }),
-		clear: () => call("previewHistory.clear", {}),
+		add: async (url, title) =>
+			(await core().call("previewHistory.add", { userData, url, title }, { timeoutMs: 10_000 })).result,
 	};
 }
 
