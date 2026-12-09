@@ -1,6 +1,6 @@
 Momo native binaries: statically linked Rust crates
 
-Cargo.lock SHA-256: ea433d8abd4722019b585c2d7afb9ab66a1771cbabaf72a9b326ea40461be3dd
+Cargo.lock SHA-256: 83790aae937b814931ef80f793e8b2a0ffda7f95f55ddc3375ac2b82ad54d875
 
 The binaries Momo builds from its own Rust source in native/momo (shipped under momo-bin/) link the
 crates below. Set: normal dependencies of every workspace crate for aarch64-apple-darwin and
