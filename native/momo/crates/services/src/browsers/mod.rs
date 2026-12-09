@@ -14,6 +14,7 @@ mod status;
 
 pub use ego::installed_now as ego_installed_now;
 
+use momo_base::handle;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
@@ -248,11 +249,9 @@ async fn open(params: OpenParams, scope: Scope) -> Result<(), Fault> {
 
 pub fn register(registry: &mut Registry) {
     ego::register(registry);
-    registry.add("browsers.find", |call| {
-        Box::pin(async move {
-            let params: FindParams = call.params()?;
-            Reply::json(&blocking(move || find(params)).await?)
-        })
+    handle!(registry, "browsers.find", |call| async move {
+        let params: FindParams = call.params()?;
+        Reply::json(&blocking(move || find(params)).await?)
     });
     registry.add("browsers.status", |call| {
         Box::pin(async move { status::read(call.params()?).await })
@@ -260,10 +259,8 @@ pub fn register(registry: &mut Registry) {
     registry.add("browsers.installRelay", |call| {
         Box::pin(async move { Reply::json(&relay::install(call.params()?, call.scope).await?) })
     });
-    registry.add("browsers.openExtensions", |call| {
-        Box::pin(async move {
-            open(call.params()?, call.scope).await?;
-            Reply::json(&())
-        })
+    handle!(registry, "browsers.openExtensions", |call| async move {
+        open(call.params()?, call.scope).await?;
+        Reply::json(&())
     });
 }

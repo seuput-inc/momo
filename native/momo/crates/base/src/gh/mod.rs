@@ -25,6 +25,7 @@ mod pr;
 mod projects;
 mod review;
 
+use crate::handle;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -657,278 +658,249 @@ struct CenterParams {
 
 pub fn register(registry: &mut Registry) {
     auth::register(registry);
-    registry.add("gh.run", |call| {
-        Box::pin(async move {
-            let RunParams {
-                gh,
-                cwd,
-                args,
-                timeout_ms,
-                env,
-                background,
-            } = call.params()?;
-            let gh = Gh::paced(Some(gh), call.scope, background);
-            let args: Vec<&str> = args.iter().map(String::as_str).collect();
-            let env: Vec<(&str, &str)> =
-                env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
-            let opts = Opts {
-                timeout_ms,
-                env: &env,
-                ..Opts::default()
-            };
-            let outcome = gh.call(&cwd, &args, opts).await;
-            gh.answer(outcome.and_then(|stdout| Reply::json(&stdout)))
-        })
+    handle!(registry, "gh.run", |call| async move {
+        let RunParams {
+            gh,
+            cwd,
+            args,
+            timeout_ms,
+            env,
+            background,
+        } = call.params()?;
+        let gh = Gh::paced(Some(gh), call.scope, background);
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        let opts = Opts {
+            timeout_ms,
+            env: &env,
+            ..Opts::default()
+        };
+        let outcome = gh.call(&cwd, &args, opts).await;
+        gh.answer(outcome.and_then(|stdout| Reply::json(&stdout)))
     });
-    registry.add("gh.text", |call| {
-        Box::pin(async move {
-            let TextParams {
-                gh,
-                cwd,
-                args,
-                background,
-            } = call.params()?;
-            let gh = Gh::paced(Some(gh), call.scope, background);
-            let args: Vec<&str> = args.iter().map(String::as_str).collect();
-            let outcome = gh.text(&cwd, &args).await;
-            gh.answer(outcome.and_then(|output| Reply::json(&output)))
-        })
+    handle!(registry, "gh.text", |call| async move {
+        let TextParams {
+            gh,
+            cwd,
+            args,
+            background,
+        } = call.params()?;
+        let gh = Gh::paced(Some(gh), call.scope, background);
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let outcome = gh.text(&cwd, &args).await;
+        gh.answer(outcome.and_then(|output| Reply::json(&output)))
     });
-    registry.add("gh.repo", |call| {
-        Box::pin(async move {
-            let At { runners, cwd } = call.params()?;
-            let tools = Tools::new(runners, call.scope);
-            let outcome = match github_only(&tools, &cwd).await {
-                Ok(()) => pr::repo(&tools, &cwd).await,
-                Err(fault) => Err(fault),
-            };
-            tools.gh.answer(outcome.and_then(|repo| Reply::json(&repo)))
-        })
+    handle!(registry, "gh.repo", |call| async move {
+        let At { runners, cwd } = call.params()?;
+        let tools = Tools::new(runners, call.scope);
+        let outcome = match github_only(&tools, &cwd).await {
+            Ok(()) => pr::repo(&tools, &cwd).await,
+            Err(fault) => Err(fault),
+        };
+        tools.gh.answer(outcome.and_then(|repo| Reply::json(&repo)))
     });
-    registry.add("gh.prRepo", |call| {
-        Box::pin(async move {
-            let At { runners, cwd } = call.params()?;
-            let (glab, scope) = (runners.glab.clone(), call.scope.clone());
-            let tools = Tools::new(runners, call.scope);
-            let outcome = match forge_repo(&tools, &cwd, glab, &scope, true).await {
-                Ok(Some(repo)) => repo.availability().await,
-                Ok(None) => pr::availability(&tools, &cwd).await.and_then(to_value),
-                Err(fault) => Err(fault),
-            };
-            tools.gh.answer(outcome.and_then(|repo| Reply::json(&repo)))
-        })
+    handle!(registry, "gh.prRepo", |call| async move {
+        let At { runners, cwd } = call.params()?;
+        let (glab, scope) = (runners.glab.clone(), call.scope.clone());
+        let tools = Tools::new(runners, call.scope);
+        let outcome = match forge_repo(&tools, &cwd, glab, &scope, true).await {
+            Ok(Some(repo)) => repo.availability().await,
+            Ok(None) => pr::availability(&tools, &cwd).await.and_then(to_value),
+            Err(fault) => Err(fault),
+        };
+        tools.gh.answer(outcome.and_then(|repo| Reply::json(&repo)))
     });
-    registry.add("gh.prList", |call| {
-        Box::pin(async move {
-            let ListParams {
-                runners,
-                cwd,
-                state,
-                limit,
-                view,
-                filter,
-            } = call.params()?;
-            let (glab, scope) = (runners.glab.clone(), call.scope.clone());
-            let tools = Tools::new(runners, call.scope);
-            let outcome = match forge_repo(&tools, &cwd, glab, &scope, false).await {
-                Ok(Some(_)) if !matches!(view, pr::View::All) || filter.narrows_past_draft() => {
-                    Err(Fault::new(
-                        "pr_host_unsupported",
-                        "This host's list has no review, mine, author, label or assignee filter",
-                    ))
-                }
-                Ok(Some(repo)) => {
-                    let state = forge::ListState::of(state.as_deref());
-                    repo.list(state, limit, filter.draft_only()).await
-                }
-                Ok(None) => pr::list(&tools, &cwd, state.as_deref(), limit, view, &filter)
-                    .await
-                    .and_then(to_value),
-                Err(fault) => Err(fault),
-            };
-            tools.gh.answer(outcome.and_then(|rows| Reply::json(&rows)))
-        })
+    handle!(registry, "gh.prList", |call| async move {
+        let ListParams {
+            runners,
+            cwd,
+            state,
+            limit,
+            view,
+            filter,
+        } = call.params()?;
+        let (glab, scope) = (runners.glab.clone(), call.scope.clone());
+        let tools = Tools::new(runners, call.scope);
+        let outcome = match forge_repo(&tools, &cwd, glab, &scope, false).await {
+            Ok(Some(_)) if !matches!(view, pr::View::All) || filter.narrows_past_draft() => {
+                Err(Fault::new(
+                    "pr_host_unsupported",
+                    "This host's list has no review, mine, author, label or assignee filter",
+                ))
+            }
+            Ok(Some(repo)) => {
+                let state = forge::ListState::of(state.as_deref());
+                repo.list(state, limit, filter.draft_only()).await
+            }
+            Ok(None) => pr::list(&tools, &cwd, state.as_deref(), limit, view, &filter)
+                .await
+                .and_then(to_value),
+            Err(fault) => Err(fault),
+        };
+        tools.gh.answer(outcome.and_then(|rows| Reply::json(&rows)))
     });
-    registry.add("gh.prGet", |call| {
-        Box::pin(async move {
-            let Numbered {
-                runners,
-                cwd,
-                number,
-            } = call.params()?;
-            let (glab, scope) = (runners.glab.clone(), call.scope.clone());
-            let tools = Tools::new(runners, call.scope);
-            let outcome = match forge_repo(&tools, &cwd, glab, &scope, false).await {
-                Ok(Some(repo)) => match pr_number(number) {
-                    Some(number) => repo.detail(number).await,
-                    None => Err(Fault::new("pr_not_found", "Invalid PR number")),
-                },
-                Ok(None) => pr::detail(&tools, &cwd, number).await.and_then(to_value),
-                Err(fault) => Err(fault),
-            };
-            tools
-                .gh
-                .answer(outcome.and_then(|detail| Reply::json(&detail)))
-        })
+    handle!(registry, "gh.prGet", |call| async move {
+        let Numbered {
+            runners,
+            cwd,
+            number,
+        } = call.params()?;
+        let (glab, scope) = (runners.glab.clone(), call.scope.clone());
+        let tools = Tools::new(runners, call.scope);
+        let outcome = match forge_repo(&tools, &cwd, glab, &scope, false).await {
+            Ok(Some(repo)) => match pr_number(number) {
+                Some(number) => repo.detail(number).await,
+                None => Err(Fault::new("pr_not_found", "Invalid PR number")),
+            },
+            Ok(None) => pr::detail(&tools, &cwd, number).await.and_then(to_value),
+            Err(fault) => Err(fault),
+        };
+        tools
+            .gh
+            .answer(outcome.and_then(|detail| Reply::json(&detail)))
     });
-    registry.add("gh.prDiff", |call| {
-        Box::pin(async move {
-            let DiffParams {
-                runners,
-                cwd,
-                number,
-                path,
-            } = call.params()?;
-            let (glab, scope) = (runners.glab.clone(), call.scope.clone());
-            let tools = Tools::new(runners, call.scope);
-            let outcome = match forge_repo(&tools, &cwd, glab, &scope, false).await {
-                Ok(Some(repo)) => match pr_number(number) {
-                    Some(number) => repo.diff(number, &path).await,
-                    None => Err(Fault::new("pr_not_found", "Invalid PR number")),
-                },
-                Ok(None) => pr::diff(&tools, &cwd, number, &path)
-                    .await
-                    .and_then(to_value),
-                Err(fault) => Err(fault),
-            };
-            tools.gh.answer(outcome.and_then(|diff| Reply::json(&diff)))
-        })
+    handle!(registry, "gh.prDiff", |call| async move {
+        let DiffParams {
+            runners,
+            cwd,
+            number,
+            path,
+        } = call.params()?;
+        let (glab, scope) = (runners.glab.clone(), call.scope.clone());
+        let tools = Tools::new(runners, call.scope);
+        let outcome = match forge_repo(&tools, &cwd, glab, &scope, false).await {
+            Ok(Some(repo)) => match pr_number(number) {
+                Some(number) => repo.diff(number, &path).await,
+                None => Err(Fault::new("pr_not_found", "Invalid PR number")),
+            },
+            Ok(None) => pr::diff(&tools, &cwd, number, &path)
+                .await
+                .and_then(to_value),
+            Err(fault) => Err(fault),
+        };
+        tools.gh.answer(outcome.and_then(|diff| Reply::json(&diff)))
     });
     draft::register(registry);
-    registry.add("gh.prCreate", |call| {
-        Box::pin(async move {
-            let CreateParams {
-                runners,
-                cwd,
-                input,
-                timeout_ms,
-            } = call.params()?;
-            let tools = Tools::new(runners, call.scope);
-            let outcome = match github_only(&tools, &cwd).await {
-                Ok(()) => pr::create(&tools, &cwd, &input, timeout_ms).await,
-                Err(fault) => Err(fault),
-            };
-            tools
-                .gh
-                .answer(outcome.and_then(|created| Reply::json(&created)))
-        })
+    handle!(registry, "gh.prCreate", |call| async move {
+        let CreateParams {
+            runners,
+            cwd,
+            input,
+            timeout_ms,
+        } = call.params()?;
+        let tools = Tools::new(runners, call.scope);
+        let outcome = match github_only(&tools, &cwd).await {
+            Ok(()) => pr::create(&tools, &cwd, &input, timeout_ms).await,
+            Err(fault) => Err(fault),
+        };
+        tools
+            .gh
+            .answer(outcome.and_then(|created| Reply::json(&created)))
     });
-    registry.add("gh.prMerge", |call| {
-        Box::pin(async move {
-            let MergeParams {
-                runners,
-                cwd,
-                number,
-                method,
-                delete_branch,
-                timeout_ms,
-            } = call.params()?;
-            let tools = Tools::new(runners, call.scope);
-            let outcome = match github_only(&tools, &cwd).await {
-                Ok(()) => pr::merge(&tools, &cwd, number, method, delete_branch, timeout_ms).await,
-                Err(fault) => Err(fault),
-            };
-            tools
-                .gh
-                .answer(outcome.and_then(|merged| Reply::json(&merged)))
-        })
+    handle!(registry, "gh.prMerge", |call| async move {
+        let MergeParams {
+            runners,
+            cwd,
+            number,
+            method,
+            delete_branch,
+            timeout_ms,
+        } = call.params()?;
+        let tools = Tools::new(runners, call.scope);
+        let outcome = match github_only(&tools, &cwd).await {
+            Ok(()) => pr::merge(&tools, &cwd, number, method, delete_branch, timeout_ms).await,
+            Err(fault) => Err(fault),
+        };
+        tools
+            .gh
+            .answer(outcome.and_then(|merged| Reply::json(&merged)))
     });
-    registry.add("gh.prReview", |call| {
-        Box::pin(async move {
-            let ReviewParams {
-                runners,
-                cwd,
-                number,
-                event,
-                body,
-            } = call.params()?;
-            let tools = Tools::new(runners, call.scope);
-            let outcome = match github_only(&tools, &cwd).await {
-                Ok(()) => pr::review(&tools, &cwd, number, event, &body).await,
-                Err(fault) => Err(fault),
-            };
-            tools
-                .gh
-                .answer(outcome.and_then(|submitted| Reply::json(&submitted)))
-        })
+    handle!(registry, "gh.prReview", |call| async move {
+        let ReviewParams {
+            runners,
+            cwd,
+            number,
+            event,
+            body,
+        } = call.params()?;
+        let tools = Tools::new(runners, call.scope);
+        let outcome = match github_only(&tools, &cwd).await {
+            Ok(()) => pr::review(&tools, &cwd, number, event, &body).await,
+            Err(fault) => Err(fault),
+        };
+        tools
+            .gh
+            .answer(outcome.and_then(|submitted| Reply::json(&submitted)))
     });
-    registry.add("gh.prComment", |call| {
-        Box::pin(async move {
-            let CommentParams {
-                runners,
-                cwd,
-                number,
-                body,
-            } = call.params()?;
-            let tools = Tools::new(runners, call.scope);
-            let outcome = match github_only(&tools, &cwd).await {
-                Ok(()) => pr::comment(&tools, &cwd, number, &body).await,
-                Err(fault) => Err(fault),
-            };
-            tools
-                .gh
-                .answer(outcome.and_then(|submitted| Reply::json(&submitted)))
-        })
+    handle!(registry, "gh.prComment", |call| async move {
+        let CommentParams {
+            runners,
+            cwd,
+            number,
+            body,
+        } = call.params()?;
+        let tools = Tools::new(runners, call.scope);
+        let outcome = match github_only(&tools, &cwd).await {
+            Ok(()) => pr::comment(&tools, &cwd, number, &body).await,
+            Err(fault) => Err(fault),
+        };
+        tools
+            .gh
+            .answer(outcome.and_then(|submitted| Reply::json(&submitted)))
     });
-    registry.add("gh.prComments", |call| {
-        Box::pin(async move {
-            let CommentsParams {
-                runners,
-                cwd,
-                number,
-            } = call.params()?;
-            let tools = Tools::new(runners, call.scope);
-            let outcome = match github_only(&tools, &cwd).await {
-                Ok(()) => pr::comments(&tools, &cwd, number).await,
-                Err(fault) => Err(fault),
-            };
-            tools
-                .gh
-                .answer(outcome.and_then(|comments| Reply::json(&comments)))
-        })
+    handle!(registry, "gh.prComments", |call| async move {
+        let CommentsParams {
+            runners,
+            cwd,
+            number,
+        } = call.params()?;
+        let tools = Tools::new(runners, call.scope);
+        let outcome = match github_only(&tools, &cwd).await {
+            Ok(()) => pr::comments(&tools, &cwd, number).await,
+            Err(fault) => Err(fault),
+        };
+        tools
+            .gh
+            .answer(outcome.and_then(|comments| Reply::json(&comments)))
     });
-    registry.add("gh.prEdit", |call| {
-        Box::pin(async move {
-            let EditParams {
-                runners,
-                cwd,
-                number,
-                title,
-                body,
-                base,
-            } = call.params()?;
-            let tools = Tools::new(runners, call.scope);
-            let edit = pr::Edit {
-                title: title.as_deref(),
-                body: body.as_deref(),
-                base: base.as_deref(),
-            };
-            let outcome = match github_only(&tools, &cwd).await {
-                Ok(()) => pr::edit(&tools, &cwd, number, edit).await,
-                Err(fault) => Err(fault),
-            };
-            tools
-                .gh
-                .answer(outcome.and_then(|edited| Reply::json(&edited)))
-        })
+    handle!(registry, "gh.prEdit", |call| async move {
+        let EditParams {
+            runners,
+            cwd,
+            number,
+            title,
+            body,
+            base,
+        } = call.params()?;
+        let tools = Tools::new(runners, call.scope);
+        let edit = pr::Edit {
+            title: title.as_deref(),
+            body: body.as_deref(),
+            base: base.as_deref(),
+        };
+        let outcome = match github_only(&tools, &cwd).await {
+            Ok(()) => pr::edit(&tools, &cwd, number, edit).await,
+            Err(fault) => Err(fault),
+        };
+        tools
+            .gh
+            .answer(outcome.and_then(|edited| Reply::json(&edited)))
     });
-    registry.add("gh.github", |call| {
-        Box::pin(async move {
-            let CenterParams {
-                runners,
-                cwd,
-                request,
-                clone_timeout_ms,
-                log_timeout_ms,
-            } = call.params()?;
-            let tools = Tools::new(runners, call.scope);
-            let timeouts = center::Timeouts {
-                clone_ms: clone_timeout_ms,
-                log_ms: log_timeout_ms,
-            };
-            let outcome = center::command(&tools, &cwd, &request, timeouts).await;
-            tools.gh.answer(outcome)
-        })
+    handle!(registry, "gh.github", |call| async move {
+        let CenterParams {
+            runners,
+            cwd,
+            request,
+            clone_timeout_ms,
+            log_timeout_ms,
+        } = call.params()?;
+        let tools = Tools::new(runners, call.scope);
+        let timeouts = center::Timeouts {
+            clone_ms: clone_timeout_ms,
+            log_ms: log_timeout_ms,
+        };
+        let outcome = center::command(&tools, &cwd, &request, timeouts).await;
+        tools.gh.answer(outcome)
     });
 }
 

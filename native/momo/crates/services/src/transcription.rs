@@ -11,6 +11,7 @@
 //! (429), `unavailable` (5xx), `refused` (another status), `network`, `timeout`, `malformed` (no JSON `text`), `empty`
 //! (no words). No message holds the key: the service's own words are cut short and the key is masked in them.
 
+use momo_base::handle;
 use std::time::Duration;
 
 use http_body_util::{BodyExt, LengthLimitError, Limited};
@@ -288,18 +289,16 @@ async fn send(
 
 pub fn register(registry: &mut Registry) {
     registry.add("transcription.ipcPort", |call| PORT.open_call(call));
-    registry.add("transcription.send", |call| {
-        Box::pin(async move {
-            let ask: Send = call.params()?;
-            let audio = call.bin.as_deref().unwrap_or_default();
-            let timeout = Duration::from_millis(ask.timeout_ms).clamp(MIN_TIMEOUT, MAX_TIMEOUT);
-            let proxy = crate::trackers::proxy(&ask.proxy_pref).await;
-            let text = tokio::select! {
-                outcome = send(&ask, audio, timeout, proxy.as_deref()) => outcome?,
-                () = call.scope.on_cancel() => return Err(Fault::new("transcription_cancelled", "The transcription was cancelled")),
-            };
-            Reply::json(&serde_json::json!({ "text": text }))
-        })
+    handle!(registry, "transcription.send", |call| async move {
+        let ask: Send = call.params()?;
+        let audio = call.bin.as_deref().unwrap_or_default();
+        let timeout = Duration::from_millis(ask.timeout_ms).clamp(MIN_TIMEOUT, MAX_TIMEOUT);
+        let proxy = crate::trackers::proxy(&ask.proxy_pref).await;
+        let text = tokio::select! {
+            outcome = send(&ask, audio, timeout, proxy.as_deref()) => outcome?,
+            () = call.scope.on_cancel() => return Err(Fault::new("transcription_cancelled", "The transcription was cancelled")),
+        };
+        Reply::json(&serde_json::json!({ "text": text }))
     });
 }
 

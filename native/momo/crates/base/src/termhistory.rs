@@ -13,6 +13,7 @@
 //!
 //! Request: `terminalHistory.list` `{userData, session}` → `[record]` of that session, oldest terminal first.
 
+use crate::handle;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -251,16 +252,14 @@ struct ListParams {
 
 pub fn register(registry: &mut Registry) {
     registry.add("terminal.ipcPort", |call| TERMINAL_PORT.open_call(call));
-    registry.add("terminalHistory.sweep", |call| {
-        Box::pin(async move {
-            tokio::task::spawn_blocking(move || {
-                let params: SweepParams = call.params()?;
-                let dir = params.user_data.join(FOLDER);
-                Reply::json(&sweep(&dir, params.sessions.as_deref(), SystemTime::now()))
-            })
-            .await
-            .map_err(|_| Fault::new("internal", "The terminal history sweep panicked"))?
+    handle!(registry, "terminalHistory.sweep", |call| async move {
+        tokio::task::spawn_blocking(move || {
+            let params: SweepParams = call.params()?;
+            let dir = params.user_data.join(FOLDER);
+            Reply::json(&sweep(&dir, params.sessions.as_deref(), SystemTime::now()))
         })
+        .await
+        .map_err(|_| Fault::new("internal", "The terminal history sweep panicked"))?
     });
     registry.add("terminalHistory.list", |call| {
         // Files of up to 256 K each are read on the blocking pool, as `fs.*` does, never holding the core's requests.
