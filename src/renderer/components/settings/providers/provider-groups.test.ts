@@ -23,6 +23,10 @@ describe("provider names and groups", () => {
 		expect(shortProviderName({ id: "anthropic", name: "Anthropic (Claude Pro/Max)" })).toBe("Claude");
 		expect(shortProviderName({ id: "openai-codex", name: "ChatGPT Plus/Pro (Codex Subscription)" })).toBe("ChatGPT");
 		expect(shortProviderName({ id: "xai-oauth", name: "xAI Grok OAuth (SuperGrok or X Premium+)" })).toBe("Grok");
+		expect(shortProviderName({ id: "google-ai-ultra", name: "Sign in with Google (AI Ultra)" })).toBe("Gemini");
+		expect(providerLabel({ id: "google-ai-ultra", name: "Sign in with Google (AI Ultra)" })).toBe(
+			"Gemini (AI Ultra)",
+		);
 		expect(shortProviderName({ id: "google-gemini-cli", name: "Google Cloud Code Assist (Gemini CLI)" })).toBe(
 			"Gemini",
 		);
