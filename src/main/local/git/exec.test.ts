@@ -1,12 +1,17 @@
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
-import { stopCore } from "../../core/process";
+import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { core, stopCore } from "../../core/process";
+import { nativeBinPath } from "../../native-bin";
 import { repoRoot } from "./changes";
-import { developerGit, ghText, gitRunner, resolveBin, runnerEnv } from "./exec";
+import { developerGit, ghText, gitRunner, ownEnv, resolveBin } from "./exec";
 
 const made: string[] = [];
+// The core binary is staged (which runs bun) before a case points PATH where no bun is.
+beforeAll(() => {
+	nativeBinPath("momo-core");
+});
 const savedEnv = { PATH: process.env.PATH, SHELL: process.env.SHELL };
 afterEach(async () => {
 	delete process.env.DEVELOPER_DIR;
@@ -57,8 +62,11 @@ describe.skipIf(process.platform === "win32")("resolveBin", () => {
 	});
 });
 
-it("keeps host GitHub settings and control discovery and strips private test switches", async () => {
-	const env = await runnerEnv({ GH_CONFIG_DIR: "/host/gh", MOMO_CLI_COMMAND: "momo", MOMO_TEST_GIT: "private" });
+it("lays a process's own variables over the core's spawn environment, keeping host GitHub settings and control discovery and stripping private test switches", async () => {
+	const own = ownEnv({ GH_CONFIG_DIR: "/host/gh", MOMO_CLI_COMMAND: "momo", MOMO_TEST_GIT: "private" });
+	const env = (await core().call<Record<string, string>>("tools.spawnEnvOver", { env: own })).result;
+	expect(env.GIT_OPTIONAL_LOCKS).toBe("0");
+	expect(env.PATH).toBeTruthy();
 	expect(env.GH_CONFIG_DIR).toBe("/host/gh");
 	expect(env.MOMO_CLI_COMMAND).toBe("momo");
 	expect(env).not.toHaveProperty("MOMO_TEST_GIT");

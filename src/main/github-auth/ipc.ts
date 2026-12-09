@@ -8,7 +8,7 @@ import { homedir } from "node:os";
 import type { GithubAuthState } from "../../shared/github-auth";
 import { CorePort } from "../core/ports";
 import { core } from "../core/process";
-import { ghRunner, resolveBin, runnerEnv } from "../local/git/exec";
+import { ghRunner, ownEnv, resolveBin } from "../local/git/exec";
 import { appleDeveloperDir } from "../setup/apple-git";
 import { stockPtyLauncher } from "./pty";
 import { type GithubAuthDeps, GithubAuthService } from "./service";
@@ -26,13 +26,16 @@ async function usableGit(): Promise<string | null> {
 	return (await appleDeveloperDir(process.env, 5000)) === null ? null : git;
 }
 
-function loginEnv(): Promise<Record<string, string>> {
-	return runnerEnv({
+/** The whole environment of the sign-in's terminal, which the stock helper starts: the core's spawn environment with gh's
+ * sign-in variables over it (`tools.spawnEnvOver`; selectors and test switches dropped). */
+async function loginEnv(): Promise<Record<string, string>> {
+	const env = ownEnv({
 		TERM: "xterm-256color",
 		GH_NO_UPDATE_NOTIFIER: "1",
 		GH_BROWSER: NO_OP_BROWSER,
 		BROWSER: NO_OP_BROWSER,
 	});
+	return (await core().call<Record<string, string>>("tools.spawnEnvOver", { env })).result;
 }
 
 /** Machine setup's gh item, for a sign-in that finds gh missing (the core's `tools` instance, `tools/client.ts`). */
