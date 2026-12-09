@@ -928,14 +928,6 @@ const OWNED: &[Owned] = &[
         handler: crate::procs::ipc::ipc_system_notify,
     },
     Owned {
-        channel: "system:notify-test",
-        handler: crate::procs::ipc::ipc_system_notify_test,
-    },
-    Owned {
-        channel: "system:open-external",
-        handler: crate::procs::ipc::ipc_system_open_external,
-    },
-    Owned {
         channel: "system:open-path",
         handler: crate::procs::ipc::ipc_system_open_path,
     },

@@ -25,6 +25,10 @@ export const MAX_BATCH_CHARS = 18_000;
  * binary's slow, mostly-waiting tests (process spawns, timers) with another's. */
 export const DEFAULT_PARALLEL_BINARIES = 2;
 
+/** Slowest workspace lib crates launched first (LPT scheduling) so they overlap with every other crate instead of
+ * starting after smaller crates finish (e.g. `momo_base` starting 4th alphabetically behind `momo_agent` + `momo_autopilot`). */
+export const HEAVY_FIRST_CRATES = ["momo_agentctl", "momo_base"];
+
 export function parseShardSpec(spec) {
 	const match = /^([1-9]\d*)\/([1-9]\d*)$/.exec(spec ?? "");
 	if (!match) throw new Error(`Invalid native-check shard specifier: ${JSON.stringify(spec)}`);
@@ -114,6 +118,31 @@ export function batchNames(names, maxChars = MAX_BATCH_CHARS) {
 	return batches;
 }
 
+/** Build CLI argument lists for one binary: full-suite runs (`total === 1`) execute the binary directly with no filter
+ * arguments (100% identical to `cargo test --lib`, zero `--exact` batching overhead), while sharded runs batch `--exact`
+ * names under `maxChars`. */
+export function invocationBatches(names, total, maxChars = MAX_BATCH_CHARS) {
+	if (names.length === 0) return [];
+	if (total === 1) return [[]];
+	return batchNames(names, maxChars).map(batch => ["--exact", ...batch]);
+}
+
+/** Order test-binary plans heaviest-first (LPT) so `HEAVY_FIRST_CRATES` start at t=0, followed by remaining crates
+ * ordered by test count descending with deterministic manifest/name tie-breaking. Does not mutate the input array. */
+export function orderPlans(plans) {
+	const rank = name => {
+		const idx = HEAVY_FIRST_CRATES.indexOf(name);
+		return idx === -1 ? Number.POSITIVE_INFINITY : idx;
+	};
+	return [...plans].sort(
+		(a, b) =>
+			rank(a.target.name) - rank(b.target.name) ||
+			b.tests.length - a.tests.length ||
+			a.target.manifestPath.localeCompare(b.target.manifestPath) ||
+			a.target.name.localeCompare(b.target.name),
+	);
+}
+
 /** Runs `tasks` (async functions) with at most `limit` at once, in order of start. */
 export async function runPool(tasks, limit) {
 	const results = new Array(tasks.length);
@@ -194,20 +223,21 @@ async function main() {
 		const mine = selectShard(tests, shard, total);
 		discoveredTotal += tests.length;
 		shardTotal += mine.length;
-		if (mine.length > 0) plans.push({ target, tests, mine, batches: batchNames(mine) });
+		if (mine.length > 0) plans.push({ target, tests, mine, batches: invocationBatches(mine, total) });
 	}
 	if (discoveredTotal === 0) {
 		console.error("Zero unit tests discovered across workspace --lib binaries");
 		process.exit(1);
 	}
 
+	const orderedPlans = orderPlans(plans);
 	const results = await runPool(
-		plans.map(plan => async () => {
+		orderedPlans.map(plan => async () => {
 			const runStarted = Date.now();
 			let output = "";
 			let failed = false;
 			for (const batch of plan.batches) {
-				const run = await runBinary(plan.target, ["--exact", ...batch]);
+				const run = await runBinary(plan.target, batch);
 				output += run.output;
 				if (run.status !== 0) failed = true;
 			}

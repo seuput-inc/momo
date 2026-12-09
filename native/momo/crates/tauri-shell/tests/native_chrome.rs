@@ -10,6 +10,15 @@ mod native_chrome;
 mod node_host {
     pub(crate) use crate::host::Call;
 }
+// `notification.*` hands a well-formed request to the shell's popup; these requests are refused before it.
+mod notification_popup {
+    pub mod window {
+        pub fn show(_: &shell_core::notify_spec::ToastSpec) {}
+        pub fn close(_: u64) -> bool {
+            false
+        }
+    }
+}
 
 use std::io::{BufReader, Write};
 use std::sync::{LazyLock, Mutex, OnceLock, mpsc};

@@ -704,6 +704,9 @@ export async function launchShell(options: ShellLaunchOptions = {}): Promise<She
 	await seed.writeFixtureSettings(userData, env);
 	env.MOMO_TEST_MOMO_HOME = testMomoHome(env, userData);
 	env.MOMO_TEST_NODE_INSPECT = "1";
+	// The test host records every URL the app hands the system's handler instead of opening it (tauri-shell
+	// `automation.rs`): no test opens a browser, and a spec reads them through `watchExternalOpens` (harness.ts).
+	env.MOMO_TEST_OPEN_EXTERNAL = path.join(userData, "opened-external.jsonl");
 	// The person is at the computer (shell-calls.ts `desktopAway`) unless a spec says otherwise: a runner has no input
 	// and reads away, which would show the banners a focused window keeps quiet.
 	env.MOMO_TEST_DESKTOP_AWAY ??= "0";

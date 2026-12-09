@@ -59,7 +59,6 @@ import {
 	type IpcOpenExtensionRequest,
 	type IpcScheduledRetry,
 	type IpcSessionOwner,
-	type IpcSetTabViewPayload,
 	type IpcTabInfo,
 	type IpcTabRunOutcome,
 	type IpcTabWorktree,
@@ -1569,11 +1568,6 @@ export class SidecarPool {
 		return this.#later("stopSession", { tab });
 	}
 
-	/** Make `tabId` the window's active tab (moves full event forwarding). False when unknown/foreign. */
-	setActiveTab(win: ClientWindow, tabId: string): boolean {
-		return this.setTabView(win, tabId, [tabId]);
-	}
-
 	/** Switch `tabId`'s execution backend and persist it in the window's layout. */
 	/** `true` switched, `false` refused, `"unchanged"` a no-op (R11 P2-9: nothing to commit). */
 	setTabBackend(win: ClientWindow, tabId: string, backend: IpcAgentBackendId): boolean | "unchanged" {
@@ -1608,23 +1602,6 @@ export class SidecarPool {
 			...(selection.rollback ? { rollback: true } : {}),
 			...(selection.failover ? { failover: true } : {}),
 			...(selection.preserveResumeHandle ? { preserveResumeHandle: true } : {}),
-		});
-	}
-
-	/** Atomically focus one tab and wire full streams for up to four visible tabs. */
-	setTabView(
-		win: ClientWindow,
-		focusedTabId: string,
-		visibleTabIds: readonly string[],
-		split?: IpcSetTabViewPayload["split"],
-		rememberedSplits?: IpcSetTabViewPayload["rememberedSplits"],
-	): boolean {
-		return this.#call<boolean>("setTabView", {
-			win: this.#windowId(win),
-			focused: focusedTabId,
-			visible: visibleTabIds,
-			split,
-			remembered: rememberedSplits,
 		});
 	}
 
@@ -1740,7 +1717,7 @@ export class SidecarPool {
 						windowId: id,
 						asks,
 						tabs: tabs.map(({ control: { owner, ...control }, ...info }) => ({
-							...this.#withBotChatId(info),
+							...info,
 							...control,
 							sessionMoved: control.sessionMoved || this.#moves.has(info.tabId),
 							owner: owner === null ? null : (this.#windows.get(owner) ?? null),
@@ -2087,17 +2064,9 @@ export class SidecarPool {
 		this.#call("resnapshot", { win: this.#windowId(win) });
 	}
 
-	#withBotChatId<T extends { tabId: string }>(info: T): T {
-		const handle = this.#handles.get(info.tabId);
-		const botChatId = handle?.botChat?.botChatId ?? handle?.sidecar.restoredBotId;
-		return botChatId ? { ...info, botChatId } : info;
-	}
-
-	/** The window's tabs in acquisition order (GET_TABS boot reconciliation). */
+	/** The window's tabs in acquisition order, each with the `botChatId` the core's pool keeps (`tab_status`). */
 	tabsForWindow(win: ClientWindow): IpcTabInfo[] {
-		return this.#call<IpcTabInfo[]>("tabsForWindow", { win: this.#windowId(win) }).map(info =>
-			this.#withBotChatId(info),
-		);
+		return this.#call<IpcTabInfo[]>("tabsForWindow", { win: this.#windowId(win) });
 	}
 
 	/**
@@ -2434,7 +2403,7 @@ export class SidecarPool {
 		supportsHibernation: boolean;
 		resumeHandle?: unknown;
 	}> {
-		return this.#call<ReturnType<SidecarPool["memoryTabs"]>>("memoryTabs").map(info => this.#withBotChatId(info));
+		return this.#call<ReturnType<SidecarPool["memoryTabs"]>>("memoryTabs");
 	}
 
 	/**
