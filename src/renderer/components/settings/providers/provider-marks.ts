@@ -164,7 +164,7 @@ const BRAND_GROUPS: readonly (readonly [MarkId, string, readonly string[]])[] = 
 	["githubcopilot", "GitHub", ["github-copilot"]],
 	["gmicloud", "GMI Cloud", ["gmi-cloud"]],
 	["antigravity", "Google", ["antigravity-cli", "google-antigravity"]],
-	["gemini", "Google", ["google", "google-gemini-cli"]],
+	["gemini", "Google", ["google", "google-ai-ultra", "google-gemini-cli"]],
 	["vertexai", "Google", ["google-vertex"]],
 	["groq", "Groq", ["groq"]],
 	["huggingface", "Hugging Face", ["huggingface"]],
