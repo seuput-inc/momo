@@ -322,7 +322,9 @@ struct RunParams {
     resolved: Option<String>,
     /// The config the editor showed (and the person allowed).
     digest: String,
-    /// The environment main builds for the programs it runs (the login shell's `PATH`).
+    /// Main's own variables (`GIT_OPTIONAL_LOCKS`, what it set since the core started): [`run`] lays them over the
+    /// core's spawn environment (the login shell's exports and `PATH`), selectors and test switches dropped.
+    #[serde(default)]
     env: BTreeMap<String, String>,
     /// The editor's write cap: the most text that goes in or comes back.
     max_bytes: usize,
@@ -457,7 +459,8 @@ fn tail(text: &str) -> String {
 
 /// Formats the call's `bin` (the editor's text) and answers the formatted text as `bin`.
 pub(super) async fn run(call: Call) -> Result<Reply, Fault> {
-    let params: RunParams = call.params()?;
+    let mut params: RunParams = call.params()?;
+    params.env = crate::run::over_spawn_env(&params.env).await;
     let input = call.bin.unwrap_or_default();
     let (formatted, text) = format_text(params, input, call.scope, TIMEOUT_MS).await?;
     Ok(Reply::json(&formatted)?.with_bin(text))
@@ -495,7 +498,7 @@ async fn format_text(
         env: params.env.clone(),
         timeout_ms,
         max_bytes: params.max_bytes,
-        spawn_env: false,
+        ..Default::default()
     };
     let cwd = disk::spelled(&real);
     let ended = Exec::new(runner, scope, "format")

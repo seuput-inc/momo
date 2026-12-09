@@ -1,6 +1,7 @@
 /** Main resolves the git/gh launcher and environment. The core runs the processes; the active repository-lock
- * step tracks their final reply even if its caller has already timed out or stopped. A git runner carries only git's
- * own variables (`spawnEnv`): the core lays them over its spawn environment, so a git call asks it nothing first. */
+ * step tracks their final reply even if its caller has already timed out or stopped. Every runner carries only its own
+ * variables (`spawnEnv`): the core lays them over its spawn environment, so a git, gh, glab or precheck call asks it
+ * nothing first. */
 import { existsSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { withoutTestEnv } from "../../../../resources/gui-bridge/session-child-env";
@@ -84,9 +85,9 @@ async function gitBin(): Promise<string | null> {
 // What every spawn here gets: ambient repository selectors dropped (an Momo started from a hook or `git bisect run`), so
 // git works on the repository `cwd` is in, a selector the caller means (disk care's scratch GIT_INDEX_FILE) coming in
 // its own variables; the login shell's PATH; no optional git locks (a read-only `git status` must not take
-// `.git/index.lock` to refresh the index: the agent's own git would fail on it); no host test switch. A git runner gets
-// it from the core (`spawnEnv`, `run.rs` `over_spawn_env`) with what main set since the core started over it
-// (`envSinceStart`), the others read it here (`runnerEnv`).
+// `.git/index.lock` to refresh the index: the agent's own git would fail on it); no host test switch. A runner gets it
+// from the core (`spawnEnv`, `run.rs` `over_spawn_env`) with what main set since the core started over it
+// (`envSinceStart`); the GitHub sign-in's terminal, which the stock helper starts, reads it here (`runnerEnv`).
 const SPAWN_OWN_ENV = { GIT_OPTIONAL_LOCKS: "0" };
 
 /**
@@ -99,7 +100,8 @@ const GIT_ENV = { GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never", GIT_PAGER:
 
 /**
  * How a git or a gh runs, as the core process is told it: the core spawns `bin` with `args` first and exactly `env`,
- * or with `spawnEnv` `env` over its own spawn environment (ambient repository selectors and test switches dropped).
+ * or with `spawnEnv` `env` over its own spawn environment (ambient repository selectors and test switches dropped),
+ * then `envDefaults` where that environment has none and `envUnset` dropped.
  */
 export interface CoreRunner {
 	bin: string;
@@ -108,14 +110,31 @@ export interface CoreRunner {
 	timeoutMs: number;
 	maxBytes: number;
 	spawnEnv?: true;
+	envDefaults?: Record<string, string>;
+	envUnset?: string[];
 }
 
-/** What a `spawnEnv` runner carries of main's environment: what main set since the core started, selectors dropped. */
-function gitOwnEnv(): Record<string, string> {
+/**
+ * A `spawnEnv` runner's (or a formatter's) own variables, `extra` over them: what main set since the core started,
+ * selectors dropped, and no optional git locks.
+ */
+export function ownEnv(extra: Record<string, string> = {}): Record<string, string> {
 	const env: Record<string, string> = {};
 	for (const [name, value] of Object.entries(withoutGitSelectors(core().envSinceStart())))
 		if (value !== undefined) env[name] = value;
-	return env;
+	return { ...env, ...SPAWN_OWN_ENV, ...extra };
+}
+
+/** A runner of `bin` over the core's spawn environment with `extra` as its own variables. */
+function spawnEnvRunner(bin: string, args: string[], extra: Record<string, string>): CoreRunner {
+	return {
+		bin,
+		args,
+		env: ownEnv(extra),
+		timeoutMs: DEFAULT_TIMEOUT_MS,
+		maxBytes: DEFAULT_MAX_BYTES,
+		spawnEnv: true,
+	};
 }
 
 /** The spawn environment with `extra` over it, as the plain strings a request carries. */
@@ -132,15 +151,7 @@ export async function runnerEnv(extra: Record<string, string>): Promise<Record<s
 
 async function availableGitRunner(): Promise<CoreRunner | null> {
 	const bin = await gitBin();
-	if (!bin) return null;
-	return {
-		bin,
-		args: GIT_ARGS,
-		env: { ...gitOwnEnv(), ...SPAWN_OWN_ENV, ...GIT_ENV },
-		timeoutMs: DEFAULT_TIMEOUT_MS,
-		maxBytes: DEFAULT_MAX_BYTES,
-		spawnEnv: true,
-	};
+	return bin ? spawnEnvRunner(bin, GIT_ARGS, GIT_ENV) : null;
 }
 
 /** This process's git rules for a git the core runs (the PATH and environment can change between calls). */
@@ -156,11 +167,9 @@ export async function gitRunner(): Promise<CoreRunner> {
  */
 const GH_ENV = { GH_PROMPT_DISABLED: "1", GH_NO_UPDATE_NOTIFIER: "1", NO_COLOR: "1" };
 
-/** This process's rules for the gh (or, for the sign-in's git calls, the git) at `bin` that the core runs, read now. */
+/** This process's rules for the gh (or, for the sign-in's git calls, the git) at `bin` that the core runs. */
 export async function ghRunner(bin: string): Promise<CoreRunner> {
-	const env = await runnerEnv(GH_ENV);
-	env.GH_TELEMETRY ??= "false";
-	return { bin, args: [], env, timeoutMs: DEFAULT_TIMEOUT_MS, maxBytes: DEFAULT_MAX_BYTES };
+	return { ...spawnEnvRunner(bin, [], GH_ENV), envDefaults: { GH_TELEMETRY: "false" } };
 }
 
 /**
@@ -177,23 +186,23 @@ const GLAB_ENV = {
 	LC_MESSAGES: "C",
 };
 
-/** This process's rules for the glab at `bin` that the core runs (`glab.request`), read now. */
+/** This process's rules for the glab at `bin` that the core runs (`glab.request`): no `LC_ALL` from any source. */
 export async function glabRunner(bin: string): Promise<CoreRunner> {
-	const env = await runnerEnv(GLAB_ENV);
-	delete env.LC_ALL;
-	return { bin, args: [], env, timeoutMs: DEFAULT_TIMEOUT_MS, maxBytes: DEFAULT_MAX_BYTES };
+	return { ...spawnEnvRunner(bin, [], GLAB_ENV), envUnset: ["LC_ALL"] };
 }
 
 /**
  * How a schedule's precheck command runs in the core: the platform shell with the command as its one argument
- * (`/bin/sh -c`, `cmd.exe /d /s /c`), the login shell's PATH, ambient repository selectors dropped, read now.
+ * (`/bin/sh -c`, `cmd.exe /d /s /c`) over the core's spawn environment, read at each precheck.
  */
 export async function shellRunner(): Promise<CoreRunner> {
 	const windows = process.platform === "win32";
 	return {
-		bin: windows ? (process.env.ComSpec ?? "cmd.exe") : "/bin/sh",
-		args: windows ? ["/d", "/s", "/c"] : ["-c"],
-		env: await runnerEnv({}),
+		...spawnEnvRunner(
+			windows ? (process.env.ComSpec ?? "cmd.exe") : "/bin/sh",
+			windows ? ["/d", "/s", "/c"] : ["-c"],
+			{},
+		),
 		timeoutMs: 60_000,
 		maxBytes: 16 * 1024,
 	};

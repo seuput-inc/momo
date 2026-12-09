@@ -80,12 +80,17 @@ pub struct TextOutput {
 }
 
 impl Gh {
-    pub fn new(runner: Option<Runner>, scope: Scope) -> Gh {
-        Gh::paced(runner, scope, false)
+    pub async fn new(runner: Option<Runner>, scope: Scope) -> Gh {
+        Gh::paced(runner, scope, false).await
     }
 
-    /// `new` for a request that is not the person's own (`background: true`).
-    pub fn paced(runner: Option<Runner>, scope: Scope, background: bool) -> Gh {
+    /// `new` for a request that is not the person's own (`background: true`). A `spawnEnv` runner's whole environment
+    /// is read first: the tokens it holds are kept out of what gh prints, `GH_HOST` names the host.
+    pub async fn paced(runner: Option<Runner>, scope: Scope, background: bool) -> Gh {
+        let runner = match runner {
+            Some(runner) => Some(runner.resolved().await),
+            None => None,
+        };
         let secrets = runner
             .iter()
             .flat_map(|runner| &runner.env)
@@ -341,7 +346,7 @@ impl Tools {
             None => None,
         };
         Tools {
-            gh: Gh::paced(runners.gh, scope.clone(), runners.background),
+            gh: Gh::paced(runners.gh, scope.clone(), runners.background).await,
             env: forge::Env::of(git.as_ref()),
             git: git.map(|runner| Git::new(runner, scope)),
         }
@@ -689,7 +694,7 @@ pub fn register(registry: &mut Registry) {
             env,
             background,
         } = call.params()?;
-        let gh = Gh::paced(Some(gh), call.scope, background);
+        let gh = Gh::paced(Some(gh), call.scope, background).await;
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
         let opts = Opts {
@@ -707,7 +712,7 @@ pub fn register(registry: &mut Registry) {
             args,
             background,
         } = call.params()?;
-        let gh = Gh::paced(Some(gh), call.scope, background);
+        let gh = Gh::paced(Some(gh), call.scope, background).await;
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         let outcome = gh.text(&cwd, &args).await;
         gh.answer(outcome.and_then(|output| Reply::json(&output)))
@@ -855,17 +860,17 @@ mod tests {
     const TOKEN: &str = "ghp_Z9y8Z9y8Z9y8Z9y8Z9y8Z9y8Z9y8Z9y8Z9y8";
 
     /// A gh that is `/bin/sh -c` with a token in its environment, as main hands one over when the person exported it.
-    fn gh_with_token(timeout_ms: u64, max_bytes: usize) -> Gh {
+    async fn gh_with_token(timeout_ms: u64, max_bytes: usize) -> Gh {
         let mut runner = shell(timeout_ms, max_bytes);
         runner.env.insert("GH_TOKEN".into(), TOKEN.into());
         runner.env.insert("github_token".into(), TOKEN.into());
         runner.env.insert("PATH".into(), "/usr/bin:/bin".into());
-        Gh::new(Some(runner), Scope::detached())
+        Gh::new(Some(runner), Scope::detached()).await
     }
 
     #[tokio::test]
     async fn answers_gh_s_failures_as_the_typescript_threw_them() {
-        let gh = gh_with_token(10_000, 1024);
+        let gh = gh_with_token(10_000, 1024).await;
         let silent = gh.call("/", &["exit 3", "b", "c"], Opts::default()).await;
         assert_eq!(
             silent.unwrap_err().message,
@@ -876,6 +881,7 @@ mod tests {
             .await;
         assert_eq!(said.unwrap_err().message, "no such pr");
         let cut = Gh::new(Some(shell(10_000, 4)), Scope::detached())
+            .await
             .call("/", &["printf 0123456789"], Opts::default())
             .await;
         assert_eq!(
@@ -891,6 +897,7 @@ mod tests {
             (4, "out\n", "err\n")
         );
         let missing = Gh::new(None, Scope::detached())
+            .await
             .call("/", &["x"], Opts::default())
             .await;
         assert_eq!(missing.unwrap_err(), Fault::new("gh_missing", MISSING));
@@ -900,7 +907,7 @@ mod tests {
     /// core answers and nothing the core writes to its own stderr carries it.
     #[tokio::test]
     async fn a_failing_gh_reports_nothing_of_a_token_in_its_environment() {
-        let gh = gh_with_token(300, 8);
+        let gh = gh_with_token(300, 8).await;
         let failed = gh
             .call(
                 "/",
@@ -925,6 +932,7 @@ mod tests {
         runner.bin = "/no/such/gh".into();
         runner.env.insert("GH_TOKEN".into(), TOKEN.into());
         let spawn = Gh::new(Some(runner), Scope::detached())
+            .await
             .call("/", &["x"], Opts::default())
             .await
             .unwrap_err();
@@ -971,7 +979,7 @@ mod tests {
             runner.env.insert("GH_HOST".into(), host.into());
             runner
         };
-        let gh = Gh::new(Some(runner("gate.test")), Scope::detached());
+        let gh = Gh::new(Some(runner("gate.test")), Scope::detached()).await;
         let fault = gh
             .call("/", &["pr", "list"], Opts::default())
             .await
@@ -985,7 +993,7 @@ mod tests {
                 "gh: API rate limit exceeded for user ID 1. (HTTP 403) (GitHub paused until {until})"
             )
         );
-        let later = Gh::new(Some(runner("gate.test")), Scope::detached());
+        let later = Gh::new(Some(runner("gate.test")), Scope::detached()).await;
         let refused = later
             .call("/", &["repo", "view"], Opts::default())
             .await
@@ -998,9 +1006,9 @@ mod tests {
         );
         let _ = later.text("/", &["auth", "status"]).await.unwrap();
         let _ = later.call("/", &["run", "list"], Opts::default()).await;
-        let other = Gh::new(Some(runner("other-gate.test")), Scope::detached());
+        let other = Gh::new(Some(runner("other-gate.test")), Scope::detached()).await;
         let _ = other.call("/", &["issue", "list"], Opts::default()).await;
-        let github = Gh::new(Some(runner("")), Scope::detached());
+        let github = Gh::new(Some(runner("")), Scope::detached()).await;
         let _ = github
             .call(
                 "/",
@@ -1054,7 +1062,7 @@ mod tests {
         let marker = std::env::temp_dir().join(format!("momo-core-gh-body-{}", std::process::id()));
         let _ = std::fs::remove_file(&marker);
         let scope = Scope::detached();
-        let gh = Gh::new(Some(shell(60_000, 1024)), scope.clone());
+        let gh = Gh::new(Some(shell(60_000, 1024)), scope.clone()).await;
         let body = BodyFile::new("text").await.unwrap();
         let dir = PathBuf::from(body.path()).parent().unwrap().to_path_buf();
         let script = format!(

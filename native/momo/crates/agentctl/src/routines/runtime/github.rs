@@ -75,7 +75,7 @@ pub(super) async fn run(
             let result = match context.ask::<Tool>("github", None).await {
                 Ok(tool) => {
                     // A trigger's read is never the person's own: it waits behind the GitHub gate (`gh/gate.rs`).
-                    let gh = Gh::paced(tool.runner, scope.clone(), true);
+                    let gh = Gh::paced(tool.runner, scope.clone(), true).await;
                     github::read_with(
                         &GhApi {
                             gh: &gh,
@@ -235,7 +235,7 @@ async fn read_run(
         .ask::<Tool>("github", None)
         .await
         .map_err(|error| error.message)?;
-    let gh = Gh::paced(tool.runner, scope.clone(), true);
+    let gh = Gh::paced(tool.runner, scope.clone(), true).await;
     github::read_run_cached(
         &GhApi {
             gh: &gh,
