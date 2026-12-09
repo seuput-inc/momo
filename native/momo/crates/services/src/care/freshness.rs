@@ -552,17 +552,6 @@ struct Verdict {
     state: Value,
 }
 
-/// A runner is main's rules for one process; each git of the check is run with its own copy.
-fn copy_of(runner: &Runner) -> Runner {
-    Runner {
-        bin: runner.bin.clone(),
-        args: runner.args.clone(),
-        env: runner.env.clone(),
-        timeout_ms: runner.timeout_ms,
-        max_bytes: runner.max_bytes,
-    }
-}
-
 fn log_details(project: &ProjectRef, change: &Change) -> Value {
     json!({
         "action": change.action,
@@ -614,7 +603,7 @@ pub async fn check_freshness(
     let Some(runner) = git else {
         return Ok(report);
     };
-    let git = || Git::new(copy_of(runner), scope.clone());
+    let git = || Git::new(runner.clone(), scope.clone());
     // A git that fails is git not knowing: no checkout, nothing checked.
     let Some(facts) = git_freshness::checkout(&git(), &cwds, GIT_TIMEOUT_MS)
         .await

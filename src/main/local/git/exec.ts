@@ -1,5 +1,6 @@
 /** Main resolves the git/gh launcher and environment. The core runs the processes; the active repository-lock
- * step tracks their final reply even if its caller has already timed out or stopped. */
+ * step tracks their final reply even if its caller has already timed out or stopped. A git runner carries only git's
+ * own variables (`spawnEnv`): the core lays them over its spawn environment, so a git call asks it nothing first. */
 import { existsSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { withoutTestEnv } from "../../../../resources/gui-bridge/session-child-env";
@@ -80,13 +81,13 @@ async function gitBin(): Promise<string | null> {
 	return trampolineTarget;
 }
 
-/** What every spawn here gets: ambient repository selectors dropped, the login shell's PATH, no optional git locks. */
-async function spawnEnv(env: Record<string, string> | undefined): Promise<NodeJS.ProcessEnv> {
-	// A read-only `git status` must not take `.git/index.lock` to refresh the index: the agent's own git would fail on it.
-	// Ambient repository selectors (an Momo started from a hook or `git bisect run`) are dropped, so git works on the
-	// repository `cwd` is in; a selector the caller means (disk care's scratch GIT_INDEX_FILE) comes in `env`.
-	return { ...withoutGitSelectors({ ...process.env, ...(await shellSpawnEnv()) }), GIT_OPTIONAL_LOCKS: "0", ...env };
-}
+// What every spawn here gets: ambient repository selectors dropped (an Momo started from a hook or `git bisect run`), so
+// git works on the repository `cwd` is in, a selector the caller means (disk care's scratch GIT_INDEX_FILE) coming in
+// its own variables; the login shell's PATH; no optional git locks (a read-only `git status` must not take
+// `.git/index.lock` to refresh the index: the agent's own git would fail on it); no host test switch. A git runner gets
+// it from the core (`spawnEnv`, `run.rs` `over_spawn_env`) with what main set since the core started over it
+// (`envSinceStart`), the others read it here (`runnerEnv`).
+const SPAWN_OWN_ENV = { GIT_OPTIONAL_LOCKS: "0" };
 
 /**
  * Never page, never prompt for credentials from a headless GUI call; paths unquoted, no colour. Git Credential
@@ -96,19 +97,36 @@ async function spawnEnv(env: Record<string, string> | undefined): Promise<NodeJS
 const GIT_ARGS = ["-c", "core.quotepath=false", "-c", "color.ui=false"];
 const GIT_ENV = { GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never", GIT_PAGER: "cat", LC_ALL: "C" };
 
-/** How a git or a gh runs, as the core process is told it: the core spawns `bin` with `args` first and exactly `env`. */
+/**
+ * How a git or a gh runs, as the core process is told it: the core spawns `bin` with `args` first and exactly `env`,
+ * or with `spawnEnv` `env` over its own spawn environment (ambient repository selectors and test switches dropped).
+ */
 export interface CoreRunner {
 	bin: string;
 	args: string[];
 	env: Record<string, string>;
 	timeoutMs: number;
 	maxBytes: number;
+	spawnEnv?: true;
 }
 
-/** `spawnEnv` with `extra` over it, as the plain strings a request carries. */
-export async function runnerEnv(extra: Record<string, string>): Promise<Record<string, string>> {
+/** What a `spawnEnv` runner carries of main's environment: what main set since the core started, selectors dropped. */
+function gitOwnEnv(): Record<string, string> {
 	const env: Record<string, string> = {};
-	for (const [name, value] of Object.entries(await spawnEnv(extra))) if (value !== undefined) env[name] = value;
+	for (const [name, value] of Object.entries(withoutGitSelectors(core().envSinceStart())))
+		if (value !== undefined) env[name] = value;
+	return env;
+}
+
+/** The spawn environment with `extra` over it, as the plain strings a request carries. */
+export async function runnerEnv(extra: Record<string, string>): Promise<Record<string, string>> {
+	const merged = {
+		...withoutGitSelectors({ ...process.env, ...(await shellSpawnEnv()) }),
+		...SPAWN_OWN_ENV,
+		...extra,
+	};
+	const env: Record<string, string> = {};
+	for (const [name, value] of Object.entries(merged)) if (value !== undefined) env[name] = value;
 	return withoutTestEnv(env);
 }
 
@@ -118,9 +136,10 @@ async function availableGitRunner(): Promise<CoreRunner | null> {
 	return {
 		bin,
 		args: GIT_ARGS,
-		env: await runnerEnv(GIT_ENV),
+		env: { ...gitOwnEnv(), ...SPAWN_OWN_ENV, ...GIT_ENV },
 		timeoutMs: DEFAULT_TIMEOUT_MS,
 		maxBytes: DEFAULT_MAX_BYTES,
+		spawnEnv: true,
 	};
 }
 

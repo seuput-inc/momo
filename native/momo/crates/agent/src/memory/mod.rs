@@ -254,6 +254,7 @@ pub async fn program(
             .collect(),
         timeout_ms,
         max_bytes,
+        spawn_env: false,
     };
     let output = Exec::new(runner, scope, "memory")
         .run(".", args, Opts::default())

@@ -143,6 +143,8 @@ interface Running {
 	ready: PromiseWithResolvers<void>;
 	/** Resolves once its process group is gone (true) or still holds a process past the owner's bound (false). */
 	gone: PromiseWithResolvers<boolean>;
+	/** The environment it was started with (`envSinceStart`). */
+	env: Record<string, string | undefined>;
 }
 
 interface Pending {
@@ -461,6 +463,22 @@ export class CoreProcess {
 			this.#pageFence = { generation, pushed };
 	}
 
+	/**
+	 * What main's `process.env` holds now that the running core was not started with (a variable main set later, a test's
+	 * stub), `PATH` aside: a spawn the core lays over its own spawn environment (a `spawnEnv` git runner) carries it, so
+	 * main's own value still wins as it does for a spawn main makes, and the spawn PATH stays the core's. Empty while no
+	 * core runs: the next start takes main's environment as it is. Never starts one.
+	 */
+	envSinceStart(): Record<string, string> {
+		const started = this.#child?.env;
+		if (!started) return {};
+		const changed: Record<string, string> = {};
+		for (const [name, value] of Object.entries(process.env)) {
+			if (value !== undefined && started[name] !== value && name.toUpperCase() !== "PATH") changed[name] = value;
+		}
+		return changed;
+	}
+
 	/** The running core's generation: it changes with every start (0 while none runs); never starts one. */
 	get generation(): number {
 		return this.#child?.generation ?? 0;
@@ -702,6 +720,7 @@ export class CoreProcess {
 			ended: false,
 			ready,
 			gone: Promise.withResolvers<boolean>(),
+			env,
 		};
 		this.#child = core;
 		this.#cores.set(generation, core);

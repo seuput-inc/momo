@@ -1,7 +1,9 @@
 //! Running one child process: a git (`git`) or a gh (`gh`). Main decides how every one runs (`gitRunner` and
 //! `ghRunner` in `src/main/local/git/exec.ts`): the binary, the arguments before the command's own, the whole
 //! environment (the ambient repository selectors already dropped, `PATH` the login shell's, `GIT_OPTIONAL_LOCKS=0`), the
-//! timeout and the output cap. A command names only what `execBin`'s callers named: a longer timeout, another cap,
+//! timeout and the output cap. A git runner (`spawnEnv`) hands over only its own variables: the core lays them over its
+//! spawn environment ([`set_spawn_env`], the `tools` hub's: managed tools, the login shell's exports and PATH) once per
+//! request, as main's `spawnEnv` did. A command names only what `execBin`'s callers named: a longer timeout, another cap,
 //! variables over the environment, bytes on stdin (`Opts`). This side spawns and supervises as `execBin` did: no shell,
 //! stdin closed unless the command gives input (`patch-id`), stdout kept up to the cap (the process is then asked to
 //! end), stderr up to 64 KiB, and a process past its timeout asked to end and killed 2 s later. A cancelled request
@@ -11,14 +13,16 @@
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::future::Future;
+use std::pin::Pin;
 use std::process::Stdio;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use serde::Deserialize;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, ChildStdin, Command};
-use tokio::sync::Notify;
+use tokio::sync::{Notify, OnceCell};
 
 use crate::fs::error::uv_code;
 use crate::server::{Fault, Scope};
@@ -37,6 +41,64 @@ pub struct Runner {
     pub env: BTreeMap<String, String>,
     pub timeout_ms: u64,
     pub max_bytes: usize,
+    /// `env` is the runner's own variables only: the process runs over the core's spawn environment
+    /// ([`over_spawn_env`]), so main never asks for it per call (`gitRunner`).
+    #[serde(default)]
+    pub spawn_env: bool,
+}
+
+/// Where a `spawnEnv` runner's environment comes from: `momo-core` installs its `tools` hub's spawn environment at
+/// start (`server::registry`). Unset, this process's own variables.
+pub type SpawnEnv = fn() -> Pin<Box<dyn Future<Output = BTreeMap<String, String>> + Send>>;
+
+static SPAWN_ENV: OnceLock<SpawnEnv> = OnceLock::new();
+
+/// Installs the spawn environment's source (once; a later call keeps the first).
+pub fn set_spawn_env(source: SpawnEnv) {
+    let _ = SPAWN_ENV.set(source);
+}
+
+/// Git's variables that point a git at a repository other than the one its working folder is in
+/// (`src/shared/git-env.ts`): an ambient one (a hook's, `git bisect run`'s) never reaches a spawn.
+pub const GIT_SELECTOR_VARS: &[&str] = &[
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_COMMON_DIR",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_NAMESPACE",
+    "GIT_PREFIX",
+    "GIT_SUPER_PREFIX",
+];
+
+/// The spawn environment ([`set_spawn_env`]) without the ambient repository selectors.
+pub async fn spawn_env_base() -> BTreeMap<String, String> {
+    let env = match SPAWN_ENV.get() {
+        Some(source) => source().await,
+        None => std::env::vars().collect(),
+    };
+    env.into_iter()
+        .filter(|(key, _)| {
+            !GIT_SELECTOR_VARS
+                .iter()
+                .any(|selector| key.eq_ignore_ascii_case(selector))
+        })
+        .collect()
+}
+
+/// `own` over [`spawn_env_base`], a host's test switches (`MOMO_TEST_*`) dropped (`withoutTestEnv`).
+pub async fn over_spawn_env(own: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+    let mut env = spawn_env_base().await;
+    env.extend(own.iter().map(|(key, value)| (key.clone(), value.clone())));
+    env.retain(|key, _| !is_test_switch(key));
+    env
+}
+
+fn is_test_switch(key: &str) -> bool {
+    key.as_bytes()
+        .get(..10)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"MOMO_TEST_"))
 }
 
 /// What one process did: `code` 1 when a signal ended it, as node reports `null`.
@@ -77,6 +139,8 @@ pub struct Exec {
     runner: Runner,
     scope: Scope,
     tool: &'static str,
+    /// A `spawnEnv` runner's whole environment, read at its first process ([`Exec::resolve`]).
+    resolved: OnceCell<BTreeMap<String, String>>,
 }
 
 impl Exec {
@@ -85,17 +149,34 @@ impl Exec {
             runner,
             scope,
             tool,
+            resolved: OnceCell::new(),
         }
     }
 
-    /// A variable of the environment main handed over (the ambient repository selectors already dropped).
+    /// The environment the processes run with: a `spawnEnv` runner's laid over the spawn environment, read once.
+    pub async fn resolve(&self) -> &BTreeMap<String, String> {
+        if !self.runner.spawn_env {
+            return &self.runner.env;
+        }
+        self.resolved
+            .get_or_init(|| over_spawn_env(&self.runner.env))
+            .await
+    }
+
+    /// The environment as far as it is known: a `spawnEnv` runner's own variables until [`Exec::resolve`] read the rest.
+    fn known_env(&self) -> &BTreeMap<String, String> {
+        self.resolved.get().unwrap_or(&self.runner.env)
+    }
+
+    /// A variable of the environment (the ambient repository selectors already dropped); a `spawnEnv` runner's
+    /// spawn environment counts once [`Exec::resolve`] read it.
     pub fn env(&self, name: &str) -> Option<&str> {
-        self.runner.env.get(name).map(String::as_str)
+        self.known_env().get(name).map(String::as_str)
     }
 
     /// `env` by a name in any case, as the program reads it on Windows ([`env_any_case`]).
     pub fn env_any_case(&self, name: &str) -> Option<&str> {
-        env_any_case(&self.runner.env, name)
+        env_any_case(self.known_env(), name)
     }
 
     /// Answers whatever the exit code; fails only when the process could not run, ran past its timeout or the request
@@ -142,7 +223,7 @@ impl Exec {
             })
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        runner.environment(&mut command, opts.env);
+        environment_over(self.resolve().await, opts.env, &mut command);
         #[cfg(windows)]
         {
             // libuv's `windowsHide` with no inherited stdio: no console window for a console program.
@@ -248,21 +329,35 @@ pub fn env_any_case<'a>(env: &'a BTreeMap<String, String>, name: &str) -> Option
         .map(String::as_str)
 }
 
+/// `env` with `extra` over it, set as node's spawn sets it.
+fn environment_over(env: &BTreeMap<String, String>, extra: &[(&str, &str)], command: &mut Command) {
+    let merged;
+    let env = if extra.is_empty() {
+        env
+    } else {
+        let mut env = env.clone();
+        for (name, value) in extra {
+            env.insert((*name).to_owned(), (*value).to_owned());
+        }
+        merged = env;
+        &merged
+    };
+    Runner::apply_environment(env, command);
+}
+
 impl Runner {
     /// The environment main built with the command's own variables over it, set as node's spawn sets it.
     pub fn environment(&self, command: &mut Command, extra: &[(&str, &str)]) {
-        let merged;
-        let env = if extra.is_empty() {
-            &self.env
-        } else {
-            let mut env = self.env.clone();
-            for (name, value) in extra {
-                env.insert((*name).to_owned(), (*value).to_owned());
-            }
-            merged = env;
-            &merged
-        };
-        Self::apply_environment(env, command);
+        environment_over(&self.env, extra, command);
+    }
+
+    /// The runner with its whole environment: a `spawnEnv` runner's own variables over the spawn environment.
+    pub async fn resolved(mut self) -> Runner {
+        if self.spawn_env {
+            self.env = over_spawn_env(&self.env).await;
+            self.spawn_env = false;
+        }
+        self
     }
 
     pub fn apply_environment(env: &BTreeMap<String, String>, command: &mut Command) {
@@ -413,6 +508,7 @@ pub mod test_support {
             env: BTreeMap::new(),
             timeout_ms,
             max_bytes,
+            spawn_env: false,
         }
     }
 }
@@ -464,6 +560,7 @@ pub mod tests {
             env: BTreeMap::new(),
             timeout_ms: 1_000,
             max_bytes: 1024,
+            spawn_env: false,
         };
         let fault = exec(runner, Scope::detached())
             .run(&cwd, &["--version"], Opts::default())
@@ -547,6 +644,7 @@ pub mod tests {
             env: BTreeMap::new(),
             timeout_ms: 100,
             max_bytes: 1024,
+            spawn_env: false,
         };
         let fault = Exec::new(runner, Scope::detached(), "gh")
             .run("/", &["30"], Opts::default())
@@ -613,6 +711,38 @@ pub mod tests {
         assert!(!output.truncated);
     }
 
+    /// A `spawnEnv` runner hands over only its own variables: the process runs over the spawn environment (here, with
+    /// no source installed, this process's own: cargo's `CARGO_PKG_NAME`), its own over it, test switches dropped.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_spawn_env_runner_runs_over_the_spawn_environment() {
+        let mut runner = shell(10_000, 1024);
+        runner.spawn_env = true;
+        runner.env.insert("MINE".into(), "runner".into());
+        runner.env.insert("CARGO_PKG_NAME".into(), "own".into());
+        runner.env.insert("MOMO_TEST_SWITCH".into(), "on".into());
+        let exec = exec(runner.clone(), Scope::detached());
+        assert_eq!(exec.env("PATH"), None);
+        let output = exec
+            .run(
+                "/",
+                &["echo \"$MINE-$CARGO_PKG_NAME-${MOMO_TEST_SWITCH:-none}-${PATH:+path}\""],
+                Opts::default(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(output.text(), "runner-own-none-path\n");
+        assert!(exec.env("PATH").is_some());
+        runner.env.remove("CARGO_PKG_NAME");
+        let resolved = runner.resolved().await;
+        assert!(!resolved.spawn_env);
+        assert_eq!(
+            resolved.env.get("CARGO_PKG_NAME").map(String::as_str),
+            Some("momo-base")
+        );
+        assert!(!resolved.env.contains_key("MOMO_TEST_SWITCH"));
+    }
+
     // Unix only: Rust's own program lookup on Windows refuses a missing program with no OS code (`UNKNOWN`).
     #[cfg(unix)]
     #[tokio::test]
@@ -623,6 +753,7 @@ pub mod tests {
             env: std::env::vars().collect(),
             timeout_ms: 60_000,
             max_bytes: 1024,
+            spawn_env: false,
         };
         let cwd = std::env::temp_dir().to_string_lossy().into_owned();
         let fault = exec(runner, Scope::detached())

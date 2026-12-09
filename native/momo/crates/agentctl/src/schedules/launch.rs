@@ -106,6 +106,7 @@ fn launch(call: &Call) -> Result<Reply, Fault> {
         env,
         timeout_ms: 0,
         max_bytes: 0,
+        spawn_env: false,
     };
     let mut command = Command::new(&runner.bin);
     command

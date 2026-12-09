@@ -2,7 +2,7 @@
 //! core: the wire, the server's types and its serve loop, the hub's frame, processes, files and folders, git, disk
 //! care, gh and the other forges, trackers, profiles, notebooks, Tailscale, the system proxy. `momo-core` re-exports
 //! every module here under the same name (`crate::git::…` reads the same in both crates), registers their methods and
-//! installs what they ask of the layer above (`git::project::set_spawn_env`, `disk::history_usage::set_default_journals`,
+//! installs what they ask of the layer above (`run::set_spawn_env`, `disk::history_usage::set_default_journals`,
 //! `hub::set_kinds`; its `server::serve_as` sets `server::Registry::set_ending` and `set_owner`).
 
 pub mod clock;

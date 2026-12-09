@@ -122,12 +122,8 @@ export function createNotebookIpc(pool: Pick<SidecarPool, "onTabReleased">): Not
 							for (const each of [...owners]) if (each.startsWith(`${sender.id}:`)) stopOwner(each);
 						});
 					}
-					return ask("notebook.start", {
-						owner,
-						root: where.root,
-						path: where.path,
-						pathEnv: process.env.PATH ?? "",
-					});
+					// The core looks for Python on its spawn PATH (the login shell's, the registry's on Windows).
+					return ask("notebook.start", { owner, root: where.root, path: where.path });
 				}
 				case "execute":
 					return ask("notebook.execute", { owner, id: operation.id, run: operation.run, code: operation.code });

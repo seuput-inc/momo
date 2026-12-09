@@ -204,6 +204,7 @@ impl Research {
             env: params.env,
             timeout_ms: params.timeout_ms,
             max_bytes: STDERR_KEPT,
+            spawn_env: false,
         };
         // A `.cmd` omp (npm's shim on Windows) starts through cmd.exe, each argument escaped for it: the standard
         // library does both for a batch file.

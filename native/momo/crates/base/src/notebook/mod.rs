@@ -231,7 +231,8 @@ struct StartParams {
     root: String,
     /// The notebook, inside `root` (main resolved it).
     path: String,
-    /// Main's PATH, the person's shell's.
+    /// A PATH to look in and run with; none (main's): the core's spawn PATH, the person's shell's
+    /// (`run::spawn_env_base`).
     #[serde(default)]
     path_env: String,
 }
@@ -590,7 +591,16 @@ struct OwnerParams {
 
 pub fn register(registry: &mut Registry) {
     registry.add("notebook.start", |call| {
-        Box::pin(async move { Reply::json(&start(call.params()?)?) })
+        Box::pin(async move {
+            let mut params: StartParams = call.params()?;
+            if params.path_env.is_empty() {
+                params.path_env = crate::run::spawn_env_base()
+                    .await
+                    .remove("PATH")
+                    .unwrap_or_default();
+            }
+            Reply::json(&start(params)?)
+        })
     });
     registry.add("notebook.execute", |call| {
         Box::pin(async move { Reply::json(&execute(&call.params()?)?) })
