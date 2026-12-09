@@ -11,6 +11,10 @@
 //! Main's own spawns (the stock helper, autopilot, the tabs' omp, git and gh, the benchmark) read the same environment:
 //! `tools.spawnEnv {includeProxy?}` answers what it adds to or changes in the core's variables, `PATH` always
 //! (`src/main/spawn-env.ts` drops what main's `process.env` defines but `PATH`, as `shellSpawnEnv` did).
+//! `tools.spawnEnvOver {env}` answers the whole environment with `env` over it (`run::over_spawn_env`: selectors and
+//! test switches dropped), for a process main hands to another to start (the GitHub sign-in's terminal, was main's
+//! `runnerEnv`). `tools.findBin {names, brew?}` finds a tool on the spawn PATH, then in Homebrew's bin dirs (was main's
+//! `resolveBin` over `spawnPath`); main keeps a hit, never a miss.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -49,6 +53,68 @@ static REGISTRY: Mutex<(Option<Instant>, Option<String>)> = Mutex::new((None, No
 
 pub fn register(registry: &mut Registry) {
     registry.add("tools.spawnEnv", |call| Box::pin(spawn_env_method(call)));
+    registry.add("tools.spawnEnvOver", |call| {
+        Box::pin(spawn_env_over_method(call))
+    });
+    registry.add("tools.findBin", |call| Box::pin(find_bin_method(call)));
+}
+
+#[derive(Deserialize)]
+struct SpawnEnvOverAsk {
+    env: BTreeMap<String, String>,
+}
+
+/// `tools.spawnEnvOver {env}`: the whole spawn environment with `env` (a process's own variables) over it.
+async fn spawn_env_over_method(call: Call) -> Result<Reply, Fault> {
+    let ask: SpawnEnvOverAsk = call.params()?;
+    Reply::json(&crate::run::over_spawn_env(&ask.env).await)
+}
+
+#[derive(Deserialize)]
+struct FindBinAsk {
+    /// File names tried in each PATH directory in order (`gh.exe`, then `gh`, on Windows).
+    names: Vec<String>,
+    /// Homebrew's bin dirs too, after the PATH (macOS; `MOMO_TEST_BREW_DIRS` replaces them).
+    #[serde(default)]
+    brew: bool,
+}
+
+/// `tools.findBin {names, brew?}`: the first of `names` along the spawn PATH, then in Homebrew's bin dirs; null when
+/// none is there.
+async fn find_bin_method(call: Call) -> Result<Reply, Fault> {
+    let ask: FindBinAsk = call.params()?;
+    let path = super::ipc::spawn_path().await;
+    let brew = if ask.brew && cfg!(target_os = "macos") {
+        super::spawn::brew_bin_dirs()
+    } else {
+        Vec::new()
+    };
+    let found = off_hub(move || find_bin(&ask.names, &path, &brew)).await;
+    Reply::json(&found)
+}
+
+/// The first of `names` along `path`, then in the `brew` dirs.
+fn find_bin(names: &[String], path: &str, brew: &[String]) -> Option<String> {
+    let extra: Vec<String> = brew
+        .iter()
+        .flat_map(|dir| {
+            names
+                .iter()
+                .map(move |name| super::spawn::joined(dir, name))
+        })
+        .collect();
+    super::spawn::find_on_path(names, path, this_platform(), &extra)
+}
+
+/// This computer's platform as node names it.
+fn this_platform() -> &'static str {
+    if cfg!(windows) {
+        "win32"
+    } else if cfg!(target_os = "macos") {
+        "darwin"
+    } else {
+        "linux"
+    }
 }
 
 #[derive(Deserialize)]
@@ -341,6 +407,38 @@ mod tests {
         );
         assert_eq!(without_hidden_git("A;B", &BTreeMap::new()), "A;B");
         assert!(hidden_program_files(&BTreeMap::new()).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn find_bin_looks_along_the_path_then_in_the_brew_dirs() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let dir = |name: &str| {
+            let dir = root.path().join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            dir.to_string_lossy().into_owned()
+        };
+        let (first, second, brew) = (dir("first"), dir("second"), dir("brew"));
+        let tool = |dir: &str| {
+            let file = Path::new(dir).join("gh");
+            std::fs::write(&file, "#!/bin/sh\n").unwrap();
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+            file.to_string_lossy().into_owned()
+        };
+        let names = ["gh".to_owned()];
+        let path = format!("{first}:{second}");
+        let brew_dirs = [brew.clone()];
+        // A miss is a miss: nothing on the PATH, nothing in the brew dir.
+        assert_eq!(find_bin(&names, &path, &brew_dirs), None);
+        let in_brew = tool(&brew);
+        assert_eq!(find_bin(&names, &path, &brew_dirs), Some(in_brew));
+        assert_eq!(find_bin(&names, &path, &[]), None);
+        // The PATH answers before Homebrew, in its order.
+        let on_path = tool(&second);
+        assert_eq!(find_bin(&names, &path, &brew_dirs), Some(on_path));
+        let earlier = tool(&first);
+        assert_eq!(find_bin(&names, &path, &brew_dirs), Some(earlier));
     }
 
     #[test]

@@ -218,7 +218,7 @@ where
     ran.expect("the awaiting step outlives the work it waits for")
 }
 
-fn joined(dir: &str, name: &str) -> String {
+pub(crate) fn joined(dir: &str, name: &str) -> String {
     Path::new(dir).join(name).to_string_lossy().into_owned()
 }
 
