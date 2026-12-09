@@ -1420,3 +1420,121 @@ it("drops items already done in live itemsPage and reseeds when botHome/itemsPag
 	expect(document.querySelector("[data-bot-worker]")).toBeNull();
 	expect(feedRequests.at(-1)).toEqual({ since: undefined });
 });
+
+it("never renders the same item twice in open and done (and hides stale canceled items) while waiting for a forced reseed (#233)", async () => {
+	const stale131 = item("item-131", 131, { status: "working", title: "Task 131" });
+	const stale142 = item("item-142", 142, { status: "planned", title: "Task 142" });
+	const stale143 = item("item-143", 143, { status: "planned", title: "Task 143" });
+	const stale144 = item("item-144", 144, { status: "planned", title: "Canceled task 144" });
+	const done143 = { ...stale143, status: "done" as const, closedAt: AT };
+	const done142 = { ...stale142, status: "done" as const, closedAt: AT };
+	const done131 = { ...stale131, status: "done" as const, closedAt: AT };
+	const canceled144 = { ...stale144, status: "canceled" as const, closedAt: AT };
+
+	const summaryOf = (it: Item) => ({
+		id: it.id,
+		bot: bot.id,
+		number: it.number,
+		session: it.session,
+		title: it.title,
+		status: it.status,
+		version: 1,
+		createdAt: AT,
+		updatedAt: AT,
+		touched: 1,
+		askedAt: null,
+		sessionLinks: [],
+		lastEvent: 1,
+		othersLast: 1,
+	});
+
+	let releaseReseed: (() => void) | null = null;
+	const feedRequests: Array<{ since?: string }> = [];
+	let feedCalls = 0;
+	window.omp.bots.itemsV2 = async (_device, request) => {
+		if (request.action === "itemsFeed") {
+			feedRequests.push({ since: request.since });
+			feedCalls++;
+			if (feedCalls === 1) {
+				return parseItemsV2Reply(request, {
+					protocol: 2,
+					kind: "seed",
+					version: "host.10",
+					bots: [bot],
+					open: [stale131, stale142, stale143, stale144].map(summaryOf),
+					counts: { [bot.id]: { openCount: 4, closedTotal: 4, archiveRevision: 10 } },
+				});
+			}
+			if (request.since !== undefined) {
+				return parseItemsV2Reply(request, {
+					protocol: 2,
+					kind: "delta",
+					base: request.since,
+					version: request.since,
+					set: [],
+					remove: [],
+					counts: {},
+				});
+			}
+			// Hold the forced reseed until we assert the pre-reseed DOM has zero duplicates.
+			await new Promise<void>(resolve => {
+				releaseReseed = resolve;
+			});
+			return parseItemsV2Reply(request, {
+				protocol: 2,
+				kind: "seed",
+				version: "host.20",
+				bots: [bot],
+				open: [],
+				counts: { [bot.id]: { openCount: 0, closedTotal: 4, archiveRevision: 20 } },
+			});
+		}
+		if (request.action === "botHome") {
+			return parseItemsV2Reply(request, {
+				protocol: 2,
+				bot: bot.id,
+				workers: [],
+				live: [],
+				routines: [],
+				backgroundTasks: [],
+				identity: { specialty: null, soulExists: true, memoryExists: true },
+			});
+		}
+		if (request.action === "itemsPage") {
+			return projectLegacyItemsV2(request, {
+				version: "host.20",
+				state: { bots: [bot], items: [done143, done142, done131, canceled144] },
+			});
+		}
+		throw new Error(`unexpected ${request.action}`);
+	};
+
+	ensureBots();
+	await vi.waitFor(() => expect(useBotsStore.getState().live).toBe(true));
+
+	await act(async () =>
+		root.render(
+			<I18nProvider>
+				<BotInspectorHome bot={bot} />
+			</I18nProvider>,
+		),
+	);
+
+	// Even before the forced reseed completes, closed items from itemsPage never duplicate into the open list.
+	await vi.waitFor(() => {
+		expect(releaseReseed).not.toBeNull();
+		expect(document.querySelectorAll("[data-inspector-done-item]")).toHaveLength(3);
+	});
+	expect(document.querySelectorAll("[data-inspector-open-item]")).toHaveLength(0);
+	for (const id of ["item-131", "item-142", "item-143"]) {
+		expect(document.querySelector(`[data-inspector-open-item="${id}"]`)).toBeNull();
+		expect(document.querySelectorAll(`[data-inspector-done-item="${id}"]`)).toHaveLength(1);
+	}
+	// Canceled items are hidden from open too even though they are not rendered in the done list.
+	expect(document.querySelector('[data-inspector-open-item="item-144"]')).toBeNull();
+	expect(document.querySelector('[data-inspector-done-item="item-144"]')).toBeNull();
+
+	await act(async () => releaseReseed?.());
+	await vi.waitFor(() => expect(useBotsStore.getState().state.items).toHaveLength(0));
+	expect(feedRequests.at(-1)).toEqual({ since: undefined });
+});
