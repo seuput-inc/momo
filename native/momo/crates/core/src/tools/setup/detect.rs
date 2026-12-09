@@ -445,19 +445,14 @@ async fn detect_tailscale(
     }
 }
 
-/// `detectMachine`: every setup item, with main's spawn environment (`env` ask) and its PATH.
+/// `detectMachine`: every setup item, with the detection environment ([`Tools::detect_env`]) and its PATH.
 pub async fn machine(tools: &Rc<Tools>) -> Detection {
     let opts = &tools.opts;
     let platform = opts.platform.as_str();
     let win = platform == "win32";
     // `detectMachine` read main's own `process.env` with the spawn PATH, not the spawn environment: a test that hides
     // the machine's Git for Windows hides it from detection while its installers still get the real Program Files.
-    let mut env: BTreeMap<String, String> = tools
-        .ask("env", json!({ "detect": true }))
-        .await
-        .ok()
-        .and_then(|env| serde_json::from_value(env).ok())
-        .unwrap_or_default();
+    let mut env = tools.detect_env().await;
     let path_key = |key: &String| {
         if cfg!(windows) {
             key.eq_ignore_ascii_case("PATH")

@@ -16,7 +16,7 @@ pub(crate) mod desktop;
 pub(crate) mod download;
 pub(crate) mod launcher;
 pub(crate) mod net;
-mod registry_path;
+pub(crate) mod registry_path;
 pub(crate) mod runtime;
 #[cfg(test)]
 mod tests;

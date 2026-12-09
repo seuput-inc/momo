@@ -45,9 +45,11 @@
 //! TypeScript named it: `machine setup` for installs and detection, `update scheduler` for passes); and on a
 //! `manual` instance `timer {timer, ms}` / `clearTimer {timer}`.
 //!
-//! **Questions** to main ([`Main::ask`], answered later): `env` → main's spawn environment (`process.env` with the
-//! login shell's, [`Tools::spawn_env`] adds the proxy); `refreshPath` (main's PATH and login-shell cache after an
-//! install); `ompResolution {fresh}` (main's omp resolution, resolved again when `fresh`); `ompReady` (omp became
+//! **The spawn environment** is the core's own ([`env`]: its variables, the managed tools, the login shell's; main's
+//! `env` answer is gone), [`Tools::spawn_env`] adds the proxy.
+//!
+//! **Questions** to main ([`Main::ask`], answered later): `refreshPath` (main's PATH and login-shell cache after an
+//! install, for the spawns main still makes; the core refreshes its own first); `ompResolution {fresh}` (main's omp resolution, resolved again when `fresh`); `ompReady` (omp became
 //! usable: main restarts the tabs that failed for lack of it, the stats server); `firstTab` (answers once the first
 //! tab is ready or 30 s passed; setup's optional installs wait for it); `releaseHelpers` (main stops the stats server
 //! and the stock helper before omp is replaced); `resume {updated}` (and starts them again; the tabs restart on a new
@@ -76,6 +78,7 @@
 
 mod cli;
 mod clock;
+pub(crate) mod env;
 mod ext;
 pub(crate) mod ipc;
 pub(crate) mod omp;
@@ -207,7 +210,47 @@ fn system_root() -> String {
 pub trait Main {
     fn push(&self, item: Value);
     fn ask(&self, q: &str, payload: Value) -> LocalFuture<Result<Value, Fault>>;
+
+    /// The spawn environment ([`env::spawn_env`]), computed in the core; a test's stand-in answers its own.
+    fn env(
+        &self,
+        place: env::Place,
+        detect: bool,
+        include_proxy: bool,
+    ) -> LocalFuture<Result<Value, Fault>> {
+        Box::pin(async move { Ok(json!(env::spawn_env(place, detect, include_proxy).await)) })
+    }
+
+    /// After an install: the core's spawn environment reads the shell or the registry again ([`env::refresh`]).
+    fn refresh_env(&self, place: env::Place) -> LocalFuture<()> {
+        Box::pin(async move { env::refresh(&place).await })
+    }
 }
+
+/// A test stand-in's [`Main::env`] and [`Main::refresh_env`]: the environment is the stand-in's `env` answer (`ask`
+/// with `{detect, includeProxy}`), a refresh does nothing; never this machine's shell.
+#[cfg(test)]
+macro_rules! test_env {
+    () => {
+        fn env(
+            &self,
+            _: crate::tools::env::Place,
+            detect: bool,
+            include_proxy: bool,
+        ) -> crate::hub::LocalFuture<Result<serde_json::Value, crate::server::Fault>> {
+            self.ask(
+                "env",
+                serde_json::json!({"detect": detect, "includeProxy": include_proxy}),
+            )
+        }
+
+        fn refresh_env(&self, _: crate::tools::env::Place) -> crate::hub::LocalFuture<()> {
+            Box::pin(async {})
+        }
+    };
+}
+#[cfg(test)]
+pub(crate) use test_env;
 
 impl Main for Out {
     fn push(&self, item: Value) {
@@ -354,15 +397,43 @@ impl Tools {
         self.pref("toolsAutoUpdate") != Some(Value::Bool(false))
     }
 
-    /// Main's environment, with rc-file proxy exports only when the caller will apply Momo's proxy settings.
+    /// Where the spawn environment's managed tools live ([`env::Place`]).
+    pub fn place(&self) -> env::Place {
+        env::Place {
+            tools_dir: Some(self.opts.tools_dir.clone()),
+            platform: self.opts.platform.clone(),
+            cwd: self.opts.cwd.clone(),
+        }
+    }
+
+    /// The spawn environment ([`env::spawn_env`]): the core's variables with the managed tools and the login shell's,
+    /// rc-file proxy exports only when the caller will apply Momo's proxy settings.
     pub async fn base_env(&self, include_proxy: bool) -> Result<BTreeMap<String, String>, Fault> {
-        let base = self
-            .ask("env", json!({"includeProxy": include_proxy}))
-            .await?;
+        let base = self.main.env(self.place(), false, include_proxy).await?;
         serde_json::from_value(base).map_err(|error| Fault::new("tools_env", error.to_string()))
     }
 
-    /// The environment an install or a check runs with: main's (`env`) plus the proxy the core picks
+    /// What setup's detection reads: the core's variables with the managed tools and the spawn PATH only (Git for
+    /// Windows' roots, `LOCALAPPDATA`), as `detectMachine` read main's own `process.env`.
+    pub async fn detect_env(&self) -> BTreeMap<String, String> {
+        self.main
+            .env(self.place(), true, false)
+            .await
+            .ok()
+            .and_then(|env| serde_json::from_value(env).ok())
+            .unwrap_or_default()
+    }
+
+    /// After an install: the core's spawn environment reads the shell or the registry again, and main its own PATH and
+    /// login-shell cache (`refreshPath`) for the spawns it still makes.
+    pub async fn refresh_env(&self) {
+        let (_, _) = tokio::join!(
+            self.main.refresh_env(self.place()),
+            self.ask("refreshPath", json!({}))
+        );
+    }
+
+    /// The environment an install or a check runs with: [`Tools::base_env`] plus the proxy the core picks
     /// (`resolveProxyEnvForSpawn`); a late system lookup is logged as main logged it.
     pub async fn spawn_env(
         &self,

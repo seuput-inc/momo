@@ -36,6 +36,8 @@ momo-agentctl = { path = "../agentctl" }
 momo-checks = { path = "../checks" }
 # The system proxy a check, an update or a tab spawn goes through when no other is set (`proxy.rs`).
 momo-sysproxy = { path = "../sysproxy" }
+# The login shell's environment the tools' installs, checks and detection run with (`tools/env.rs`).
+momo-shellenv = { path = "../shellenv" }
 # Diagnostic bundles use stock's stored/deflated ZIP entries and publish a completed file without clobbering Downloads.
 zip = { version = "=9.5.1", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 tempfile = "3"

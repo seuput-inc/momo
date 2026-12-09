@@ -25,9 +25,9 @@
 //!   String>`: the newest verified archive release of gh, Node or agent-desktop;
 //! - [`installed_omp`]`(tools) -> Option<String>` and [`omp_present`]`(tools) -> bool`, read in the same tick.
 //!
-//! What only main has is asked: `env` (the spawn environment; the proxy is the core's), `ompResolution {fresh}`
-//! (main's omp resolution, refreshed after an install: `OmpResolution`), `refreshPath` (main's PATH after an
-//! install), `ompReady` (omp became usable), `firstTab`. `log` items carry the `setup` lines and, for an omp install of
+//! The spawn environment is the core's own ([`Tools::base_env`], `tools/env.rs`). What only main has is asked:
+//! `ompResolution {fresh}` (main's omp resolution, refreshed after an install: `OmpResolution`), `refreshPath` (main's
+//! PATH after an install; the core refreshes its own first, [`Tools::refresh_env`]), `ompReady` (omp became usable), `firstTab`. `log` items carry the `setup` lines and, for an omp install of
 //! setup's own, the `omp-update` lines with `path: "setup"`.
 
 mod detect;
@@ -1473,7 +1473,7 @@ async fn settle(tools: &Rc<Tools>, _ctx: &Ctx, id: &'static str, outcome: RunOut
 }
 
 async fn refresh_path(tools: &Tools) {
-    let _ = tools.ask("refreshPath", json!({})).await;
+    tools.refresh_env().await;
 }
 
 // ---- the calls ----------------------------------------------------------------------------------------------------

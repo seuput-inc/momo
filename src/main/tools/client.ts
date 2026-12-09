@@ -75,12 +75,9 @@ export type ToolsItem =
 /** What the core asks main, until the owners of these move into the core; each may answer with a promise. */
 export interface ToolsAsks {
 	/**
-	 * Main's spawn environment: `process.env` with the login shell's (the core adds the proxy). `detect`: what setup's
-	 * detection reads (Git for Windows' roots, `LOCALAPPDATA`), main's own `process.env` with the spawn PATH, as
-	 * `detectMachine` read it.
+	 * After an install: main's PATH and its login-shell cache again, for the spawns main still makes (the core computes
+	 * its own spawn environment and refreshes it itself, `crates/core/src/tools/env.rs`).
 	 */
-	env(detect: boolean, includeProxy: boolean): NodeJS.ProcessEnv | Promise<NodeJS.ProcessEnv>;
-	/** After an install: main's PATH and its login-shell cache again. */
 	refreshPath(): Promise<void>;
 	/**
 	 * Setup's detection of omp: main's resolution (`systemOmp()`), resolved again (`refreshSystemOmp()`) when `fresh`
@@ -116,8 +113,6 @@ export interface ToolsClientDeps {
 
 function answer(asks: ToolsAsks, q: string, item: HubItem): unknown {
 	switch (q) {
-		case "env":
-			return asks.env(item.detect === true, item.includeProxy === true);
 		case "refreshPath":
 			return asks.refreshPath();
 		case "ompResolution":

@@ -52,7 +52,8 @@ async fn on_hub<T: Send + 'static>(
         .map_err(|_| Fault::new("internal", "The hub thread ended before answering"))
 }
 
-/// The login-shell environment, optionally with Momo's resolved proxy for networked children.
+/// The spawn environment (`tools/env.rs`: the core's variables, the managed tools, the login shell's), optionally
+/// with Momo's resolved proxy for networked children. Without an open `tools` instance: no managed tools and no proxy.
 pub(crate) async fn spawn_env_map(with_proxy: bool) -> std::collections::BTreeMap<String, String> {
     let (tx, rx) = oneshot::channel();
     hub::post(move || {
@@ -74,10 +75,22 @@ pub(crate) async fn spawn_env_map(with_proxy: bool) -> std::collections::BTreeMa
     {
         return env;
     }
-    std::env::vars().collect()
+    let platform = if cfg!(windows) {
+        "win32"
+    } else if cfg!(target_os = "macos") {
+        "darwin"
+    } else {
+        "linux"
+    };
+    let place = super::env::Place {
+        tools_dir: None,
+        platform: platform.to_owned(),
+        cwd: None,
+    };
+    super::env::spawn_env(place, false, false).await
 }
 
-/// Main's login-shell `PATH` from the active `tools` hub instance (`env`), falling back to `std::env::var("PATH")`.
+/// The spawn `PATH` ([`spawn_env_map`]), falling back to `std::env::var("PATH")`.
 pub(crate) async fn spawn_path() -> String {
     let mut env = spawn_env_map(false).await;
     if let Some(path) = env.remove("PATH").or_else(|| env.remove("Path"))
@@ -316,6 +329,8 @@ mod tests {
     }
 
     impl Main for StubMain {
+        crate::tools::test_env!();
+
         fn push(&self, _item: Value) {}
 
         fn ask(&self, q: &str, payload: Value) -> hub::LocalFuture<Result<Value, Fault>> {

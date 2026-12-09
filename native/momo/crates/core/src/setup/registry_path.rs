@@ -26,7 +26,47 @@ pub(super) fn register(registry: &mut Registry) {
 
 async fn registry_path(call: Call) -> Result<Reply, Fault> {
     let launch: Launch = call.params()?;
+    let outputs = read_paths(&launch, Some(&call.scope)).await;
+    Reply::json(&joined_parts(&outputs))
+}
+
+/// Both keys' values as one list of parts, `;` between them.
+fn joined_parts(outputs: &[Option<String>; 2]) -> Vec<Part<'_>> {
     let mut parts = Vec::new();
+    for value in outputs.iter().flatten() {
+        if !parts.is_empty() {
+            parts.push(Part::Text(";"));
+        }
+        path_parts(value, &mut parts);
+    }
+    parts
+}
+
+/// The registry's machine and user PATH with each `%NAME%` read from `env` (whatever its case; a name `env` lacks
+/// stays `%NAME%`), joined by `;` as main joined the parts; empty when reg.exe answers neither. The core's own spawn
+/// environment merges it after an install (`tools/env.rs`), as main's `refreshPath` merged it into `process.env`.
+pub(crate) async fn resolved(cwd: &str, env: &BTreeMap<String, String>) -> String {
+    let launch = Launch {
+        cwd: cwd.to_owned(),
+        env: env.clone(),
+    };
+    let lookup = |name: &str| {
+        env.iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.clone())
+    };
+    let outputs = read_paths(&launch, None).await;
+    joined_parts(&outputs)
+        .iter()
+        .map(|part| match part {
+            Part::Text(text) => (*text).to_owned(),
+            Part::Variable { name } => lookup(name).unwrap_or_else(|| format!("%{name}%")),
+        })
+        .collect()
+}
+
+/// The PATH values of the machine and the user key, each `None` when its query failed or held none.
+async fn read_paths(launch: &Launch, scope: Option<&Scope>) -> [Option<String>; 2] {
     #[cfg(windows)]
     let resolved = {
         let env = |key: &str| {
@@ -42,7 +82,7 @@ async fn registry_path(call: Call) -> Result<Reply, Fault> {
             env("NoDefaultCurrentDirectoryInExePath").is_none(),
             &["reg.exe", "reg.exe.com", "reg.exe.exe"],
         ) else {
-            return Reply::json(&parts);
+            return [None, None];
         };
         bin
     };
@@ -51,24 +91,22 @@ async fn registry_path(call: Call) -> Result<Reply, Fault> {
     #[cfg(not(windows))]
     let bin = Path::new("reg.exe");
     let (machine, user) = tokio::join!(
-        query(bin, MACHINE, &launch, &call.scope),
-        query(bin, USER, &launch, &call.scope)
+        query(bin, MACHINE, launch, scope),
+        query(bin, USER, launch, scope)
     );
-    for output in [machine.as_deref(), user.as_deref()].into_iter().flatten() {
-        if let Some(value) = path_value(output) {
-            if !parts.is_empty() {
-                parts.push(Part::Text(";"));
-            }
-            path_parts(value, &mut parts);
-        }
-    }
-    Reply::json(&parts)
+    [machine, user].map(|output| output.as_deref().and_then(path_value).map(str::to_owned))
 }
 
-async fn query(bin: &Path, key: &str, launch: &Launch, scope: &Scope) -> Option<String> {
-    if scope.cancelled() {
+async fn query(bin: &Path, key: &str, launch: &Launch, scope: Option<&Scope>) -> Option<String> {
+    if scope.is_some_and(Scope::cancelled) {
         return None;
     }
+    let cancelled = async {
+        match scope {
+            Some(scope) => scope.on_cancel().await,
+            None => std::future::pending().await,
+        }
+    };
     let mut cmd = Command::new(bin);
     cmd.args(["query", key, "/v", "Path"])
         .current_dir(&launch.cwd)
@@ -93,7 +131,7 @@ async fn query(bin: &Path, key: &str, launch: &Launch, scope: &Scope) -> Option<
     let result = tokio::select! {
         result = read => result.ok(),
         () = tokio::time::sleep(Duration::from_secs(10)) => None,
-        () = scope.on_cancel() => None,
+        () = cancelled => None,
     };
     match result {
         Some((status, out, _)) if status.success() => Some(match String::from_utf8(out) {
