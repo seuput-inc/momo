@@ -240,7 +240,7 @@ export async function renameSession(
 /** Only an omp session's file moves to another project or computer: a Provider CLI / Direct API session stays with its agent. */
 function requireMovableSession(sessionPath: string): void {
 	if (isNativeSessionId(sessionPath))
-		throw codedError("native_session_unsupported", "Only omp sessions move to another project or computer");
+		throw codedError("native_session_unsupported", "This session can't be moved to another project or computer");
 }
 
 /** Move a stored session no tab holds; returns its new path. */
