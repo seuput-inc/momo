@@ -3,13 +3,13 @@
  * request and event on them, served through `HostServices`. No Electron imports. The listener on this computer's
  * tailnet addresses, its rebind, the handshake, who may connect (`gate`) and which device a node holds (`bind`) are
  * the core's devices instance's (`crates/remote/src/remote/devices/`); main answers the device's hello (`open`), which
- * makes the link one of this host's connections.
+ * makes the link one of this host's connections. The core answers a device's order exchange, `peer.name` and
+ * `host.rename` on the link itself (`devices/routes.rs`); they never reach main.
  */
 import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { codedError, ipcErrorCode } from "../../shared/ipc-error-codes";
+import { ipcErrorCode } from "../../shared/ipc-error-codes";
 import { core } from "../core/process";
-import { NAME_METHODS, NameParams } from "./app-protocol";
 import { type CoreAsk, onCoreAsk } from "./core-asks";
 import type { PeerInfo } from "./peers-store";
 import { type LinkSlim, SLIM_LOG_NAMES, type TabHolder, tabHolderOf, WireCancel, WireRequest } from "./protocol";
@@ -85,11 +85,6 @@ export interface RemoteHostOptions {
 	appVersion: string;
 	hello: () => HostMachineInfo;
 	/**
-	 * A device asked to rename this computer (`host.rename`). Applies and announces the name, or throws a coded
-	 * error the device shows.
-	 */
-	renameSelf?: (name: string, by: PeerInfo) => Promise<void>;
-	/**
 	 * A device's connection opened or closed (`open`, `closed` with why and how long), or moved a lot in the last
 	 * minute (`traffic`: bytes and frames by kind, never a payload), for the runtime log (`remote-link`).
 	 */
@@ -120,18 +115,30 @@ export function linkTabPush(link: Link, method: "remote.host.tabFlush" | "remote
 class PeerConnection implements HostConnection {
 	readonly link: Link;
 	readonly legacyEpoch = randomUUID();
-	peer: PeerInfo;
+	readonly #sharing: SharingCore;
+	#peer: PeerInfo;
 	readonly slim: LinkSlim;
 	/** The device's Momo version, from its hello. */
 	readonly appVersion: string;
 	/** Requests still being answered, by id: a `cancel` frame or the link's end aborts them. */
 	readonly open = new Map<number, AbortController>();
 
-	constructor(link: Link, peer: PeerInfo, slim: LinkSlim, appVersion: string) {
+	constructor(sharing: SharingCore, link: Link, peer: PeerInfo, slim: LinkSlim, appVersion: string) {
+		this.#sharing = sharing;
 		this.link = link;
-		this.peer = peer;
+		this.#peer = peer;
 		this.appVersion = appVersion;
 		this.slim = slim;
+	}
+
+	/**
+	 * The device as its link opened, with the name it last gave itself: the core answers its `peer.name` on the link
+	 * (`devices/routes.rs`) and tells the record in its state.
+	 */
+	get peer(): PeerInfo {
+		const name = this.#sharing.snapshot.peers.find(peer => peer.deviceId === this.#peer.deviceId)?.name;
+		if (name && name !== this.#peer.name) this.#peer = { ...this.#peer, name };
+		return this.#peer;
 	}
 
 	emit(event: string, data: unknown): void {
@@ -300,7 +307,7 @@ export class RemoteHost {
 		// The core writes the same name and when it was seen into the record once it has this answer.
 		const current: PeerInfo = { ...ask.peer, name: hello.name, lastSeenAt: this.#now() };
 		const link = new Link(ask.link);
-		const conn = new PeerConnection(link, current, hello.slim, hello.appVersion);
+		const conn = new PeerConnection(this.#opts.sharing, link, current, hello.slim, hello.appVersion);
 		this.#linkDevices.set(ask.link, current.deviceId);
 		this.#connections.add(conn);
 		const openedAt = this.#now();
@@ -344,33 +351,7 @@ export class RemoteHost {
 		const request = WireRequest.safeParse(message);
 		if (!request.success) return;
 		const { id, method, params, epoch } = request.data;
-		if (method === NAME_METHODS.peerName || method === NAME_METHODS.hostRename) {
-			void this.#serveName(conn, id, method, params);
-			return;
-		}
 		void this.#serve(conn, id, method, params, `${epoch ?? conn.legacyEpoch}:${id}`);
-	}
-
-	/** The device names itself (`peer.name`), or renames this computer (`host.rename`). */
-	async #serveName(conn: PeerConnection, id: number, method: string, params: unknown): Promise<void> {
-		let reply: object;
-		try {
-			const parsed = NameParams.safeParse(params);
-			if (!parsed.success) throw codedError("invalid_name", "Invalid device name");
-			const { name } = parsed.data;
-			if (method === NAME_METHODS.peerName) {
-				const updated = await this.#opts.sharing.peerName(conn.peer.deviceId, name);
-				if (updated) conn.peer = updated;
-				this.#emitter.emit("peersChanged");
-			} else {
-				if (!this.#opts.renameSelf) throw codedError("invalid_name", "Renaming is not supported");
-				await this.#opts.renameSelf(name, conn.peer);
-			}
-			reply = { t: "res", id, ok: true, result: null };
-		} catch (error) {
-			reply = { t: "res", id, ok: false, error: errorPayload(error) };
-		}
-		conn.link.send(reply);
 	}
 
 	async #serve(conn: PeerConnection, id: number, method: string, params: unknown, requestId: string): Promise<void> {
