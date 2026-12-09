@@ -1941,6 +1941,7 @@ impl Ctx {
                 backend,
                 resume_handle,
                 session_path,
+                bot_chat_id,
             )) = self.with(|pool| {
                 let entry = pool.entry(tab)?;
                 let tab_facts = &facts[tab.as_str()];
@@ -1968,6 +1969,7 @@ impl Ctx {
                     entry.backend,
                     entry.resume_handle.clone(),
                     entry.session_file.clone(),
+                    entry.bot_chat_id.clone(),
                 ))
             })
             else {
@@ -1982,6 +1984,10 @@ impl Ctx {
             );
             if let Some(path) = session_path {
                 item.insert("sessionPath".into(), Value::from(path));
+            }
+            // The bot chat it belongs to (resource usage names its bot).
+            if let Some(id) = bot_chat_id {
+                item.insert("botChatId".into(), Value::from(id));
             }
             if let Some(pid) = facts[tab.as_str()].get("pid").filter(|pid| !pid.is_null()) {
                 item.insert("pid".into(), pid.clone());

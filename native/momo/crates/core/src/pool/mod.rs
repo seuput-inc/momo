@@ -244,6 +244,20 @@ pub(crate) async fn ipc_seen_since_run(id: Option<u64>) -> Result<Value, Fault> 
     .await
 }
 
+/// `tab:get-all` served by the core itself (was main's `tabsForWindow` over `tabs.ipcPort`): window `win`'s tabs in
+/// acquisition order, each row with its `botChatId`. No pool yet: none.
+pub(crate) async fn ipc_tabs_for_window(id: Option<u64>, win: i64) -> Result<Value, Fault> {
+    on_pool(id, move |ctx| {
+        Box::pin(async move {
+            match ctx {
+                Some(ctx) => Ok(Value::Array(ctx.tabs_for_window(win).await?)),
+                None => Ok(json!([])),
+            }
+        })
+    })
+    .await?
+}
+
 /// `tab:reorder` served by the core itself (was main's `reorderWindowTabs` over `tabs.ipcPort`): window `win`'s tabs
 /// in `order`, false unless it names exactly that window's tabs once each. The saved layout follows through main's
 /// `onWindowTabsChanged` hook, as before.
