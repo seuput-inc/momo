@@ -78,6 +78,8 @@ export interface SharingSnapshot {
 	name: string;
 	/** Code-paired hosts the migration did not find, until the person read it. */
 	forgotten: string[];
+	/** Pref `remote.hostEnabled`: sharing is on (stored by `setHost`). */
+	hostEnabled: boolean;
 }
 
 const EMPTY: SharingSnapshot = {
@@ -89,6 +91,7 @@ const EMPTY: SharingSnapshot = {
 	deviceSectionOrder: [],
 	name: "",
 	forgotten: [],
+	hostEnabled: false,
 };
 
 const instances = new Map<number, SharingCore>();
@@ -185,7 +188,6 @@ export class SharingCore {
 	#reopening = false;
 	readonly #settings: Settings;
 	#started = false;
-	#hostEnabled = false;
 	readonly #watchers = new Set<number>();
 
 	private constructor(options: SharingOptions) {
@@ -318,7 +320,7 @@ export class SharingCore {
 		if (this.#settings.running !== undefined)
 			this.#pushIn(opened, "remote.devices.configure", { running: this.#settings.running });
 		if (this.#started) void this.#callIn(opened, "remote.devices.start").catch(failed("start"));
-		if (this.#hostEnabled)
+		if (this.#snapshot.hostEnabled)
 			void this.#callIn(opened, "remote.devices.setHost", { enabled: true }, 60_000).catch(failed("host"));
 		for (const watcher of this.#watchers) {
 			void this.#callIn<TailnetComputer[]>(opened, "remote.devices.watch", { watcher, on: true }, 120_000).then(
@@ -370,9 +372,8 @@ export class SharingCore {
 		return this.#call("remote.devices.poll", {}, 60_000);
 	}
 
-	/** Start or stop listening as a host; resolves once it listens (or tried) or stopped. */
+	/** Sharing on or off, stored by the core (pref `remote.hostEnabled`); resolves once it listens (or tried) or stopped. */
 	setHost(enabled: boolean): Promise<void> {
-		this.#hostEnabled = enabled;
 		return this.#call("remote.devices.setHost", { enabled }, 60_000);
 	}
 
@@ -404,16 +405,6 @@ export class SharingCore {
 
 	peerName(deviceId: string, name: string): Promise<PeerInfo | null> {
 		return this.#call("remote.devices.peerName", { deviceId, name });
-	}
-
-	/** Device `from`'s sidebar order ranks over the host's exchange, merged and spread by the core; the ranks it holds after. */
-	mergeOrder(from: string, rows: unknown): Promise<unknown[]> {
-		return this.#call("remote.devices.mergeOrder", { from, rows });
-	}
-
-	/** Exchange sidebar order ranks with a host whose link came up or that said its order changed. */
-	exchangeOrder(host: string): Promise<void> {
-		return this.#call("remote.devices.exchangeOrder", { host }, 60_000);
 	}
 
 	/** This computer's name, stored and announced by the core (a host or a device that uses it renamed it). */

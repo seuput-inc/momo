@@ -1,7 +1,7 @@
 //! This computer's one device name and the hosts the migration forgot (was `RemoteDevices`' `deviceName`,
 //! `setDeviceName`, `renameHost`, `renamePeer` and `dismissForgotten` in `src/main/remote/devices.ts`, reached through
-//! main's `remote.ipcPort`). The instance keeps prefs `remote.deviceName`, `remote.forgottenHosts` and
-//! `remote.tailnetMigratedAt` (main's
+//! main's `remote.ipcPort`). The instance keeps prefs `remote.deviceName`, `remote.forgottenHosts`,
+//! `remote.tailnetMigratedAt` and `remote.hostEnabled` (main's
 //! `prefs.json`, through `hooks`) and tells both in its state; main shows what it is told.
 //!
 //! - The name is the stored one, else the computer's tailnet name, else its host name. A new one is stored, carried
@@ -31,6 +31,8 @@ const NAME_KEY: &str = "remote.deviceName";
 const FORGOTTEN_KEY: &str = "remote.forgottenHosts";
 /// Pref: when code-paired hosts were matched to tailnet nodes (epoch ms); unset = not yet.
 const MIGRATED_KEY: &str = "remote.tailnetMigratedAt";
+/// Pref: sharing is on (`remote.devices.setHost`, mod.rs).
+pub(super) const HOST_ENABLED_KEY: &str = "remote.hostEnabled";
 /// `MAX_DEVICE_NAME` (app-protocol.ts), in UTF-16 units.
 pub const MAX_DEVICE_NAME: usize = 64;
 /// Events and methods on a link (`HOST_NAME_EVENT`, `DEVICE_RENAME_EVENT`, `NAME_METHODS`).
@@ -73,16 +75,18 @@ fn parse_rename(payload: &Value) -> Result<(String, String), Fault> {
 impl Devices {
     /// Reads the stored name and the forgotten hosts at open.
     pub(super) fn read_prefs(&self) {
-        let (stored, forgotten, migrated_at) = match &self.prefs_file {
+        let (stored, forgotten, migrated_at, host_enabled) = match &self.prefs_file {
             Some(file) => (
                 crate::hooks::pref(file, NAME_KEY),
                 crate::hooks::pref(file, FORGOTTEN_KEY),
                 crate::hooks::pref(file, MIGRATED_KEY),
+                crate::hooks::pref(file, HOST_ENABLED_KEY),
             ),
-            None => (None, None, None),
+            None => (None, None, None, None),
         };
         {
             let mut inner = self.inner();
+            inner.host_enabled = host_enabled == Some(Value::Bool(true));
             inner.migrated_at = migrated_at.as_ref().and_then(Value::as_f64);
             inner.stored_name = stored.and_then(|stored| stored.as_str().map(str::to_owned));
             inner.forgotten = match forgotten {
@@ -96,7 +100,7 @@ impl Devices {
         self.renamed();
     }
 
-    fn set_pref(&self, key: &str, value: Value) -> Result<(), Fault> {
+    pub(super) fn set_pref(&self, key: &str, value: Value) -> Result<(), Fault> {
         match &self.prefs_file {
             Some(file) => crate::hooks::set_pref(file, key, value),
             None => Ok(()),
