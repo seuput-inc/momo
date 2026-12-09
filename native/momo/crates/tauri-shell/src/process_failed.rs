@@ -1,6 +1,6 @@
-//! A process of an app page's WebView2 ended (`ICoreWebView2::ProcessFailed`), told to Node as Electron tells it: the
-//! GPU process as `app.childProcessGone` (src/main/gpu-fallback.ts logs it; WebView2 restarts the GPU process and
-//! repaints by itself). The page's own renderer, its end and its hang, is page_watch's (`render-process-gone`,
+//! A process of an app page's WebView2 ended (`ICoreWebView2::ProcessFailed`), told as Electron tells it: the GPU
+//! process as `app.childProcessGone`, which `native_sink.rs` logs to `gui-runtime.jsonl` through the core and turns
+//! into the launch guard's relaunch (WebView2 restarts the GPU process and repaints by itself otherwise). The page's own renderer, its end and its hang, is page_watch's (`render-process-gone`,
 //! `unresponsive`): it knows whether the host ended it, and a second report here reloaded the page twice. Without the
 //! GPU report nothing of a GPU crash reached main's log (installer-check run 44616509774, open-work G12). macOS
 //! (WKWebView) has no such event: only the mapping and its tests build there.
@@ -39,8 +39,8 @@ mod windows {
     use webview2_com::ProcessFailedEventHandler;
     use windows_core::Interface;
 
-    /// Subscribes an app page's WebView2 to its `ProcessFailed` for the life of the WebView: the GPU process's end goes
-    /// to Node as `app.childProcessGone`, which names no page.
+    /// Subscribes an app page's WebView2 to its `ProcessFailed` for the life of the WebView: the GPU process's end is
+    /// `app.childProcessGone` (`native_sink.rs`), which names no page.
     pub fn watch(webview: &tauri::Webview) -> Result<(), String> {
         webview
             .with_webview(move |view| {

@@ -8,7 +8,7 @@ At no time can both computers run the session, and once the link stays up and bo
 
 - A records the transfer pending, then sends the parts (`src/main/session-mutations.ts:301-320`, `deleted.rs` `begin_handoff`).
 - A's answers: part, commit (`finishHandOff`), abort (`settleHandOff`), and A removing its copy (`session-mutations.ts:222-264, 308-342`).
-- A asks again on each link-up (`reconcileHandOffs`, `index.ts:2052-2061`), and once more after `HANDOFF_RETRY_MS` when an abort failed with the link up (`session-mutations.ts:239-255`).
+- A asks again on each link-up (`reconcileHandOffs`, `ipc.ts:1137-1141`), and once more after `HANDOFF_RETRY_MS` when an abort failed with the link up (`session-mutations.ts:239-255`).
 - B's put, commit and abort under one lock, with the commit split at its crash points: `committing` saved, temp written and artifacts moved, rename, own tombstone cleared, `done` (`remote/handoff.rs:226-283, 394-424, 452-583`); `resolve` clears B's own tombstone of a target in place.
 - Link drops (A's waiting request fails at once; requests B already received may still run), duplicated requests, a failed landing step, A and B restarting with their durable records.
 

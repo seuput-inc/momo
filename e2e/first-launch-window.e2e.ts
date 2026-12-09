@@ -373,9 +373,6 @@ async function withPackagedApp(
 				);
 			for (const win of BrowserWindow.getAllWindows()) watch(win);
 			app.on("browser-window-created", (_event, win) => watch(win));
-			app.on("child-process-gone", (_event, details) =>
-				gone.push(`${details.type}: ${details.reason} (${details.exitCode})`),
-			);
 		});
 		const page = await app.firstWindow({ timeout: 60_000 });
 		page.on("console", message => {
@@ -391,6 +388,13 @@ async function withPackagedApp(
 		await body({ app, page }, info);
 
 		expect(await app.evaluate(() => Reflect.get(globalThis, "__processesGone"))).toEqual([]);
+		// A helper's end (WebView2's GPU process) is the shell's `child-process` line in the runtime log, not a main event.
+		const runtimeLog = await fs.readFile(path.join(userData, "logs", "gui-runtime.jsonl"), "utf8").catch(() => "");
+		expect(
+			runtimeLog
+				.split("\n")
+				.filter(line => line.includes('"source":"child-process"') && !line.includes('"reason":"clean-exit"')),
+		).toEqual([]);
 		if (await app.evaluate(({ app }) => app.isPackaged)) {
 			// The packaged app's memory: the staged ai-memory.exe, ai-memory's own `setup` (its logon entry and its
 			// service host, which outlives the app by design) and Momo's extension root.
