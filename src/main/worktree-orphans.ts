@@ -275,28 +275,6 @@ export interface OrphanListing {
 	repos: { repo: string; worktrees: RpcOrphanWorktree[]; error?: string }[];
 }
 
-/** `listOrphanWorktrees` of each repository `orphanRepositories` finds (or already found: `found`). */
-export async function listAllOrphans(
-	deps: OrphanDeps,
-	found?: { root: string; repos: readonly string[] },
-): Promise<OrphanListing> {
-	const { root, repos } = found ?? (await orphanRepositories(deps));
-	const listed: OrphanListing["repos"] = [];
-	for (const repo of repos) {
-		listed.push(
-			await listOrphanWorktrees(repo, deps).then(
-				result => ({ repo, worktrees: result.worktrees }),
-				(error: unknown) => ({
-					repo,
-					worktrees: [],
-					error: error instanceof Error ? error.message : String(error),
-				}),
-			),
-		);
-	}
-	return { root, repos: listed };
-}
-
 /** What the core did with one folder a removal left behind (`left_behind.rs` `Swept`). */
 export type LeftBehindSwept =
 	| { outcome: "removed" | "gone" | "held" }

@@ -14,8 +14,6 @@ import type { PairingConfirmations } from "./pairing";
 import { loadVapid } from "./vapid-store";
 import type { WsRouter } from "./ws-router";
 
-export const WEB_SERVER_HOST = "127.0.0.1";
-
 export interface RequestPolicy {
 	/** The published name (`<machine>.<tailnet>.ts.net`), or `127.0.0.1` before serve is configured. */
 	host: string;

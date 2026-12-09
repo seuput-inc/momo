@@ -41,11 +41,6 @@ export function detectedDefaultAgentBackend(): IpcAgentBackendId | undefined {
 	return detectedDefaultBackend;
 }
 
-/** True once machine setup has reported its first backend detection snapshot. */
-export function backendDetectionSettled(): boolean {
-	return backendDetectionSettledFlag;
-}
-
 /**
  * Awaits the first machine-setup backend detection snapshot (bounded by `timeoutMs`) so an
  * unspecified first tab on a CLI-only machine picks the detected CLI backend instead of locking to OMP.

@@ -179,7 +179,7 @@ import {
 import type { LocalEngineDetectState } from "../../shared/local-engines";
 import type { ModelSetupStatus } from "../../shared/model-setup";
 import { OMP_UPDATE_FAILURE_REASONS, OMP_UPDATE_HOLD_REASONS, type OmpUpdateState } from "../../shared/omp-update";
-import { BLOCKING_UI_METHODS, type ExtensionUIRequest, type WorktreeWaitFrame } from "../../shared/rpc-types";
+import { BLOCKING_UI_METHODS, type ExtensionUIRequest } from "../../shared/rpc-types";
 import {
 	type ScheduleCreated,
 	type SchedulesRequest,
@@ -624,27 +624,6 @@ export const TabEventMessage = z
 	.refine(event => event.name === "viewEnded" || event.arg !== undefined);
 export type TabEventMessage = z.infer<typeof TabEventMessage>;
 
-export const TabWorktreeWaitArg: z.ZodType<WorktreeWaitFrame> = z.object({
-	requestId: z.string().min(1).max(100),
-	step: z.enum(["create", "prepare"]),
-	wait: z
-		.union([
-			z.object({
-				reason: z.enum([
-					"criticalMemory",
-					"growingSwap",
-					"hostLoad",
-					"unknownReservation",
-					"reservedVolume",
-					"slots",
-				]),
-			}),
-			z.object({ reason: z.literal("disk"), free: z.number().nonnegative(), need: z.number().nonnegative() }),
-			z.object({ reason: z.literal("queue"), ahead: z.number().int().nonnegative() }),
-		])
-		.nullable(),
-});
-
 export const HostCloseTurnSchema = z
 	.object({ omp: z.string().min(1), turn: z.number().int().nonnegative().safe() })
 	.strict();
@@ -730,13 +709,6 @@ export const TabResumeHandleArg = z
 	.object({ backend: z.object({ kind: z.string() }).passthrough(), nativeId: z.string().min(1) })
 	.passthrough()
 	.nullable();
-
-/** `session` event argument (SidecarSessionIdentity). */
-export const TabSessionArg = z.object({
-	sessionId: z.string().optional(),
-	sessionFile: z.string().optional(),
-	sessionName: z.string().optional(),
-});
 
 /**
  * `bridge` event argument. The live bridge client never crosses: the host
@@ -832,8 +804,6 @@ export type KeptTab = z.infer<typeof KeptTab>;
 
 export const KeptTabsReply = z.object({ tabs: z.array(z.unknown()) });
 
-/** RpcClient's default command timeout; the client waits this plus slack for `tab.command`. */
-export const HOST_COMMAND_TIMEOUT_MS = 8_000;
 /** Extra wait on top of a command's own timeout, covering the link round trip. */
 export const LINK_SLACK_MS = 5_000;
 

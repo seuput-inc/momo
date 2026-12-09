@@ -24,26 +24,10 @@ import { MAIL_KINDS } from "./mail";
 /** An attachment as the tool takes it (exactly one field): a file where the caller's omp runs, or one of its conversation's pictures. */
 export type Attachment = { path?: string; image?: number };
 
-export type ReportArgs = {
-	kind: (typeof MAIL_KINDS)[number];
-	text: string;
-	files?: string[];
-	checks?: { command: string; passed: boolean }[];
-	to?: string;
-	dispatch?: string;
-	id?: string;
-	attachments?: Attachment[];
-};
-
 /** `momo_session_result` waits at most this long by default, and never longer than the maximum. */
 export const RESULT_WAIT_DEFAULT_SECONDS = 600;
 export const RESULT_WAIT_MAX_SECONDS = 3600;
-/** A returned answer is cut to this many characters (the session keeps the whole of it). */
-export const RESULT_MAX_CHARS = 20_000;
-/** With several sessions in one `momo_session_result` call each answer is cut to this many characters. */
-export const RESULT_TABLE_ANSWER_CHARS = 1_500;
-/** `momo_session_read` returns at most this many characters and this many messages per page. */
-export const READ_MAX_CHARS = 16_000;
+/** `momo_session_read` returns this many messages per page by default, and never more than the maximum. */
 export const READ_DEFAULT_MESSAGES = 12;
 export const READ_MAX_MESSAGES = 40;
 /** A message another session receives is at most this long. */
@@ -1553,11 +1537,3 @@ export function looseArgs(tool: AgentControlToolName, raw: unknown): unknown {
 	const definition = AGENT_CONTROL_DEFINITIONS.find(entry => entry.name === tool);
 	return definition ? loosen(definition.parameters as LooseSchema, raw) : raw;
 }
-
-export type ListArgs = z.infer<(typeof ARGS)[typeof T.list]>;
-
-export type AnswerArgs = z.infer<(typeof ARGS)[typeof T.answer]>;
-
-export type ScheduleArgs = z.infer<(typeof ARGS)[typeof T.schedule]>;
-
-export type AutopilotArgs = z.infer<typeof autopilotArgs>;
