@@ -3,8 +3,9 @@
 //! Quit (the owner's decision of 29 Oct 2026). None in a test run (`MOMO_HEADLESS=1`).
 //!
 //! The hover text is the one thing the tray shows without a click, so it follows what each window's page pushes
-//! (`tray:state-push`), loudest first. The menu is built each time it opens: it reads the windows then and asks Node
-//! for the updater's status (`tray.update`), so it never shows a stale state and nothing replaces it while it is open.
+//! (`tray:state-push`), loudest first. The menu is built each time it opens: it reads the windows then and asks the
+//! core's updater for its status (`tray.update`, answered in `native_sink`), so it never shows a stale state and nothing
+//! replaces it while it is open; its update item runs through the same owner (`tray.runUpdate`).
 //! The pages' run progress (`progress:set`) is gathered the same way for the Dock badge and the taskbar.
 
 use crate::entry::{self, Open};
@@ -29,8 +30,8 @@ use shell_core::sys_mac::menu as platform;
 
 /// How long a finished check that found nothing keeps saying "up to date" before the item offers a check again.
 const UP_TO_DATE_MS: f64 = 30_000.0;
-/// How long the menu waits for Node's updater status; then it opens with the item offering a check.
-const NODE_WAIT: Duration = Duration::from_secs(2);
+/// How long the menu waits for the updater's status; then it opens with the item offering a check.
+const STATUS_WAIT: Duration = Duration::from_secs(2);
 
 /// `TrayState["status"]`, loudest first: an error, what a window needs from the person (a question, an approval, a
 /// waiting child), work going on, then idle.
@@ -310,7 +311,7 @@ fn show_target() {
     }
 }
 
-/// What clicking the update item does: the updater's check, download or install, in Node.
+/// What clicking the update item does: the updater's check, download or install, in the core's updater owner.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum UpdateAction {
     Check,
@@ -363,7 +364,7 @@ fn update_item(lang: Lang, status: &Value, up_to_date: bool) -> UpdateItem {
     UpdateItem { label, action }
 }
 
-/// Node's answer to `tray.update`: `{status, notAvailableAt}` (epoch ms of the last check that found nothing).
+/// The answer to `tray.update` (the core's `appUpdate.tray`): `{status, notAvailableAt}` (epoch ms of the last check that found nothing).
 fn update_of(answer: &Value, lang: Lang, now_ms: f64) -> UpdateItem {
     let up_to_date = answer["notAvailableAt"]
         .as_f64()
@@ -420,11 +421,11 @@ fn choice(id: &str, update: &UpdateItem) -> Option<Choice> {
     }
 }
 
-/// Opens the menu: Node's updater status first (off the UI thread), then the menu at the cursor. `test` is the test
+/// Opens the menu: the updater's status first (off the UI thread), then the menu at the cursor. `test` is the test
 /// inspector's click on the item it names, in place of the person's.
 fn open(test: Option<(String, Call)>) {
     std::thread::spawn(move || {
-        let answer = native_sink::request_blocking("tray.update", json!({}), NODE_WAIT)
+        let answer = native_sink::request_blocking("tray.update", json!({}), STATUS_WAIT)
             .unwrap_or_else(|error| {
                 log::log(
                     "tray.update_unanswered",
@@ -616,7 +617,7 @@ mod tests {
         let gone = update_of(&answer, Lang::En, 1_000.0 + 30_000.0);
         assert_eq!(gone.label, "Check for updates");
         assert_eq!(gone.action, Some(UpdateAction::Check));
-        // Node did not answer: the item offers a check.
+        // The core did not answer: the item offers a check.
         assert_eq!(
             update_of(&Value::Null, Lang::En, 0.0),
             update(json!({"state":"idle"}))

@@ -66,6 +66,9 @@ struct App {
     local_busy: Cell<bool>,
     local: RefCell<local::LocalBuild>,
     waiters: RefCell<Vec<oneshot::Sender<Value>>>,
+    /// When the status last published said no update is out (`now_ms`), else `None`: the tray's "up to date" item
+    /// (`appUpdate.tray`; was main's `notAvailableAt` beside `serveTray`).
+    not_available_at: Cell<Option<u64>>,
 }
 
 impl App {
@@ -87,6 +90,8 @@ impl App {
                 status["restartAt"] = at.into();
             }
         }
+        self.not_available_at
+            .set(not_available_since(&status, clock::now_ms()));
         *self.status.borrow_mut() = status.clone();
         let mut windows = self.windows.borrow().clone();
         windows.extend(crate::web::router::paired_windows());
@@ -279,6 +284,7 @@ fn open(id: u64, opts: &RawValue, out: Out) -> Result<(), Fault> {
         local_busy: Cell::default(),
         local: RefCell::new(local::LocalBuild::restore(local_snapshot)),
         waiters: RefCell::default(),
+        not_available_at: Cell::default(),
     });
     LIVE.with(|live| live.borrow_mut().insert(id, app.clone()));
     OWNER.send_replace(Some(id));
@@ -320,6 +326,7 @@ fn call(id: u64, method: &str, params: &RawValue) -> Outcome {
         })),
         "installMode" => Outcome::ok(&app.opts.mode),
         "status" => Outcome::ok(&app.status()),
+        "tray" => Outcome::ok(&tray_answer(app.status(), app.not_available_at.get())),
         "check" => app.check(p["manual"] != false),
         "joinCheck" => app.join_check(),
         "download" => app.download(true),
@@ -383,6 +390,61 @@ fn call(id: u64, method: &str, params: &RawValue) -> Outcome {
     }
 }
 
+/// A published status's "nothing to update" time: `now` for `not-available`, none for any other (main's listener set
+/// `notAvailableAt` the same way on every status).
+fn not_available_since(status: &Value, now: u64) -> Option<u64> {
+    (status["state"] == "not-available").then_some(now)
+}
+
+/// What the shell's tray menu reads as it opens (`tray.update`, tauri-shell `tray.rs` `update_of`).
+fn tray_answer(status: Value, not_available_at: Option<u64>) -> Value {
+    json!({"status": status, "notAvailableAt": not_available_at})
+}
+
+/// The owner's method for the tray item's `action` (main's `checkForUpdate()`, `downloadUpdate()`, `applyUpdate()`).
+fn tray_run(action: &str) -> Option<(&'static str, Value)> {
+    match action {
+        "check" => Some(("check", json!({"manual": true}))),
+        "download" => Some(("download", Value::Null)),
+        "install" => Some(("apply", json!({"device": false}))),
+        _ => None,
+    }
+}
+
+fn has_owner() -> bool {
+    OWNER.borrow().is_some()
+}
+
+/// The shell's tray (its `client: "shell"` connection; was main's `serveTray`): `appUpdate.tray {}` answers
+/// `{status, notAvailableAt}`, idle while main has not opened the owner yet, as main's status was; `appUpdate.run
+/// {action}` (`check`, `download` or `install`) runs the item's action, refused while no owner is open, as main's was.
+pub fn register(registry: &mut crate::server::Registry) {
+    registry.add("appUpdate.tray", |_| {
+        Box::pin(async move {
+            let answer = if has_owner() {
+                page_call("tray", Value::Null).await?
+            } else {
+                tray_answer(json!({"state": "idle"}), None)
+            };
+            crate::server::Reply::json(&answer)
+        })
+    });
+    registry.add("appUpdate.run", |call| {
+        let run = call.params::<Value>().and_then(|p| {
+            tray_run(p["action"].as_str().unwrap_or_default())
+                .ok_or_else(|| Fault::new("invalid_params", "unknown tray update action"))
+        });
+        Box::pin(async move {
+            let (method, params) = run?;
+            if !has_owner() {
+                return Err(Fault::new("closed", "App updater is not connected"));
+            }
+            page_call(method, params).await?;
+            crate::server::Reply::json(&Value::Null)
+        })
+    });
+}
+
 /// A window can ask during restore, before the host has supplied install mode and the confirmed-restart bridge.
 pub(crate) async fn page_call(method: &'static str, params: Value) -> Result<Value, Fault> {
     let mut owner = OWNER.subscribe();
@@ -405,4 +467,46 @@ pub(crate) async fn page_call(method: &'static str, params: Value) -> Result<Val
     });
     rx.await
         .map_err(|_| Fault::new("closed", "The update hub ended before answering"))?
+}
+
+#[cfg(test)]
+mod tray_tests {
+    use super::*;
+
+    #[test]
+    fn the_tray_reads_the_status_and_since_when_nothing_was_out() {
+        // index.ts: `notAvailableAt = status.state === "not-available" ? Date.now() : null` on every status.
+        assert_eq!(
+            not_available_since(&json!({"state": "not-available"}), 7),
+            Some(7)
+        );
+        for state in ["idle", "checking", "available", "downloaded", "error"] {
+            assert_eq!(not_available_since(&json!({"state": state}), 7), None);
+        }
+        // serveTray's `update`: `{status: updateStatus(), notAvailableAt}`.
+        assert_eq!(
+            tray_answer(
+                json!({"state": "not-available", "version": "1.0.0"}),
+                Some(1_000)
+            ),
+            json!({"status": {"state": "not-available", "version": "1.0.0"}, "notAvailableAt": 1_000})
+        );
+        assert_eq!(
+            tray_answer(json!({"state": "idle"}), None),
+            json!({"status": {"state": "idle"}, "notAvailableAt": null})
+        );
+    }
+
+    #[test]
+    fn a_tray_action_runs_what_main_ran_for_it() {
+        // serveTray's `runUpdate`: checkForUpdate() (manual), downloadUpdate(), applyUpdate("here"); anything else ignored.
+        assert_eq!(tray_run("check"), Some(("check", json!({"manual": true}))));
+        assert_eq!(tray_run("download"), Some(("download", Value::Null)));
+        assert_eq!(
+            tray_run("install"),
+            Some(("apply", json!({"device": false})))
+        );
+        assert_eq!(tray_run("apply"), None);
+        assert_eq!(tray_run(""), None);
+    }
 }

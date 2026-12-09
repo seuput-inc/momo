@@ -352,7 +352,7 @@ async function downloadAsset({ installer, info }: OfferedRelease, token: string 
 
 const statusListeners = new Set<(status: UpdateStatus) => void>();
 
-/** Main-process subscribers to every status change (the tray menu); returns the unsubscribe. */
+/** Main-process subscribers to every status change; returns the unsubscribe. */
 export function onUpdateStatus(listener: (status: UpdateStatus) => void): () => void {
 	statusListeners.add(listener);
 	return () => statusListeners.delete(listener);

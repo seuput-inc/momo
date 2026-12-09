@@ -1,6 +1,6 @@
 //! The shell's outbound bus (H final, docs/rust-node-removal.md §3): every event a native service sends (`emit`,
 //! `emit_bin`: `wc.event`, `win.state`, `ipc.send`, `net.chunk`, …) and every request it makes (`request`,
-//! `request_blocking`, `cancel_request`: `app.quitHook`, `tray.update`, `ipc.invoke`, …) leaves through this module,
+//! `request_blocking`, `cancel_request`: `app.quitHook`, `ipc.invoke`, …) leaves through this module,
 //! never through `node_host` or `crate::host`. They write to the installed `EventSink`/`RequestSink` (plain function
 //! pointers in a once-only `OnceLock`, so a call costs what the direct `host::*` call did and keeps its wire, ids and
 //! order), `EventSink::HOST`/`RequestSink::HOST` (Node's host socket, defined in `node_host`) unless `set_event_sink`/
@@ -13,7 +13,8 @@
 //! other one falls through to `RequestSink::HOST`/`EventSink::HOST` unchanged, so Node keeps its wire, ids, order and
 //! cancel semantics. Fully native now: `window.notice` (every kind; `resources` reads the tab counts from the core's
 //! pool, `pool.quitRisk`), `app.closeToTrayNoticeShown` (stored through the core's `prefs.update`, which tells
-//! main's prefs copies `changed`), both over the shell's own core connection (`core_ipc`), and `system.folderPrompt`
+//! main's prefs copies `changed`), `tray.update` and `tray.runUpdate` (the core's updater owner: `appUpdate.tray`,
+//! `appUpdate.run`), all over the shell's own core connection (`core_ipc`), and `system.folderPrompt`
 //! (the one Full Disk Access notice: the watch stops, `folderAccessNoticeShown` is stored the same way). The `node_owned` ledger
 //! below names the Node state each other outbound name still reads (full or partial), and the `NATIVE` list the names
 //! that no longer reach Node, so every port here has its own equivalence test.
@@ -351,6 +352,42 @@ fn folder_prompt_once(shown: &AtomicBool, data: &Value) {
     );
 }
 
+/// Native `tray.update` (was main's `serveTray` `update`: `{status: updateStatus(), notAvailableAt}`): the core's
+/// updater owner answers (`appUpdate.tray`, idle while main has not opened it), off the caller's thread. A core that
+/// cannot answer fails the request as an unanswered Node did, so the tray logs it and offers a check.
+fn native_tray_update(_params: Value, _bin: Option<&[u8]>, answer: Answer) -> RequestRoute {
+    let started = call_core("appUpdate.tray", json!({}));
+    std::thread::spawn(move || {
+        let outcome = started.and_then(crate::core_ipc::PendingCall::wait);
+        answer(
+            match outcome {
+                Ok(value) => Ok(value.unwrap_or(Value::Null)),
+                Err(error) => Err(WireError::new(
+                    error["code"].as_str().unwrap_or("failed"),
+                    error["message"]
+                        .as_str()
+                        .unwrap_or("momo-core did not answer"),
+                )),
+            },
+            None,
+        );
+    });
+    RequestRoute::Handled
+}
+
+/// Native `tray.runUpdate {action}` (was main's `serveTray` `runUpdate`: `checkForUpdate()`, `downloadUpdate()` or
+/// `applyUpdate()`): the core's updater owner runs it (`appUpdate.run`); another action is ignored, as main ignored it.
+/// Its answer is waited for off the caller's (UI) thread and only logged.
+fn native_tray_run_update(data: Value, _bin: Option<&[u8]>) -> EventRoute {
+    if let Some(action @ ("check" | "download" | "install")) = data["action"].as_str() {
+        let started = call_core("appUpdate.run", json!({"action": action}));
+        std::thread::spawn(move || {
+            let _ = wait_core("appUpdate.run", started);
+        });
+    }
+    EventRoute::Handled
+}
+
 /// One of the core's own methods on the shell's core connection (`core_ipc::call_method`), sent on the caller's
 /// thread so it keeps its place among the shell's core calls.
 fn call_core(method: &'static str, params: Value) -> Result<crate::core_ipc::PendingCall, Value> {
@@ -408,13 +445,17 @@ thread_local! {
 
 /// Outbound methods and events handled (fully or partially) in Rust.
 const ROUTES: Routes = Routes {
-    requests: &[("window.notice", native_window_notice)],
+    requests: &[
+        ("window.notice", native_window_notice),
+        ("tray.update", native_tray_update),
+    ],
     events: &[
         (
             "app.closeToTrayNoticeShown",
             native_close_to_tray_notice_shown,
         ),
         ("system.folderPrompt", native_folder_prompt),
+        ("tray.runUpdate", native_tray_run_update),
     ],
 };
 
@@ -815,11 +856,13 @@ mod tests {
 
     #[test]
     fn the_installed_router_routes_the_notices_natively() {
-        assert_eq!(ROUTES.requests.len(), 1);
+        assert_eq!(ROUTES.requests.len(), 2);
         assert!(ROUTES.request("window.notice").is_some());
-        assert_eq!(ROUTES.events.len(), 2);
+        assert!(ROUTES.request("tray.update").is_some());
+        assert_eq!(ROUTES.events.len(), 3);
         assert!(ROUTES.event("app.closeToTrayNoticeShown").is_some());
         assert!(ROUTES.event("system.folderPrompt").is_some());
+        assert!(ROUTES.event("tray.runUpdate").is_some());
         assert_eq!(REQUESTS.name, "native");
         assert_eq!(EVENTS.name, "native");
     }
@@ -1260,6 +1303,101 @@ mod tests {
     }
 
     #[test]
+    fn tray_update_is_answered_by_the_cores_updater_not_node() {
+        let _ = take();
+        let status = json!({"status": {"state": "not-available", "version": "1.0.0"}, "notAvailableAt": 1_000});
+        let answered = status.clone();
+        let ((id, answer, blocking), calls) = with_test_core(
+            None,
+            move |_, _| Ok(answered.clone()),
+            || {
+                let (tx, rx) = mpsc::channel();
+                let id = route_request_in(
+                    &ROUTES,
+                    &HOST_REQUESTS,
+                    "tray.update",
+                    json!({}),
+                    None,
+                    Box::new(move |result, bin| {
+                        let _ = tx.send((result.map_err(|e| e.code), bin));
+                    }),
+                );
+                let blocking = route_request_blocking_in(
+                    &ROUTES,
+                    &HOST_REQUESTS,
+                    "tray.update",
+                    json!({}),
+                    Duration::from_secs(5),
+                );
+                (
+                    id,
+                    rx.recv_timeout(Duration::from_secs(5)).unwrap(),
+                    blocking,
+                )
+            },
+        );
+        assert_ne!(id & NATIVE_ID, 0);
+        // The answer `tray.rs` `update_of` reads, as main's `serveTray` gave it.
+        assert_eq!(answer, (Ok(status.clone()), None));
+        assert_eq!(blocking.unwrap(), status);
+        assert_eq!(
+            calls,
+            vec![
+                ("appUpdate.tray".to_owned(), json!({})),
+                ("appUpdate.tray".to_owned(), json!({})),
+            ]
+        );
+        assert!(take().is_empty());
+        // No core: the request fails, as an unanswered Node's did (the tray logs it and offers a check).
+        let (blocking, _) = with_test_core(
+            None,
+            |_, _| Err(json!({"code": "core_exited", "message": "momo-core is not running"})),
+            || {
+                route_request_blocking_in(
+                    &ROUTES,
+                    &HOST_REQUESTS,
+                    "tray.update",
+                    json!({}),
+                    Duration::from_secs(5),
+                )
+            },
+        );
+        assert_eq!(blocking.unwrap_err().code, "core_exited");
+        assert!(take().is_empty());
+    }
+
+    #[test]
+    fn tray_run_update_is_run_by_the_cores_updater_not_node() {
+        let _ = take();
+        let ((), calls) = with_test_core(
+            None,
+            |_, _| Ok(Value::Null),
+            || {
+                for action in ["check", "download", "install", "apply", "nonsense"] {
+                    route_event_in(
+                        &ROUTES,
+                        &HOST_EVENTS,
+                        "tray.runUpdate",
+                        json!({"action": action}),
+                        None,
+                    );
+                }
+                route_event_in(&ROUTES, &HOST_EVENTS, "tray.runUpdate", json!({}), None);
+            },
+        );
+        // serveTray's `runUpdate` ran only these three; the core maps each to main's call (app_update `tray_run`).
+        assert_eq!(
+            calls,
+            vec![
+                ("appUpdate.run".to_owned(), json!({"action": "check"})),
+                ("appUpdate.run".to_owned(), json!({"action": "download"})),
+                ("appUpdate.run".to_owned(), json!({"action": "install"})),
+            ]
+        );
+        assert!(take().is_empty());
+    }
+
+    #[test]
     fn close_to_tray_notice_shown_is_stored_by_the_core_not_node() {
         let _ = take();
         let ((), calls) = with_test_core(
@@ -1627,12 +1765,6 @@ mod node_owned {
             "index.ts: the sidecar pool behind spawnWindow",
         ),
         (
-            "tray.update",
-            Request,
-            All,
-            "the updater's status and when a check last found nothing",
-        ),
-        (
             "wc.login",
             Request,
             All,
@@ -1711,12 +1843,6 @@ mod node_owned {
             "desktop.ts: the nativeTheme mirror and its listeners",
         ),
         (
-            "tray.runUpdate",
-            Event,
-            All,
-            "the updater (check, download, install)",
-        ),
-        (
             "wc.cdp.detached",
             Event,
             All,
@@ -1770,8 +1896,10 @@ mod node_owned {
     /// are above).
     const NATIVE: &[(&str, Kind)] = &[
         ("window.notice", Request),
+        ("tray.update", Request),
         ("app.closeToTrayNoticeShown", Event),
         ("system.folderPrompt", Event),
+        ("tray.runUpdate", Event),
     ];
 
     /// The calls that send a name, and what they send.
@@ -1882,8 +2010,8 @@ mod node_owned {
                 }
             }
         }
-        assert_eq!(kinds.values().filter(|k| **k == Request).count(), 11);
-        assert_eq!(kinds.values().filter(|k| **k == Event).count(), 19);
+        assert_eq!(kinds.values().filter(|k| **k == Request).count(), 10);
+        assert_eq!(kinds.values().filter(|k| **k == Event).count(), 18);
         assert_eq!(partial, 0);
         for (name, kind) in NATIVE {
             let routed = match kind {
