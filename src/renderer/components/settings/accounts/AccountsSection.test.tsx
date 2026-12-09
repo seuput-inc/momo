@@ -122,9 +122,7 @@ describe("AccountsSection", () => {
 					document.querySelector<HTMLButtonElement>(selector)!.click();
 				});
 			expect(document.body.textContent).toContain(lang === "ko" ? "맥미니에 계정 추가" : "Add an account on 맥미니");
-			await click('[data-wizard-category="provider_cli"]');
 			await click('[data-wizard-backend="codex"]');
-			await click("[data-wizard-submit-cli-fresh]");
 			await click("[data-wizard-open-auth-url]");
 			expect(openExternal).toHaveBeenCalledWith(url);
 			await act(async () => {
@@ -260,17 +258,114 @@ describe("AccountsSection", () => {
 		expect(document.body.querySelector('[data-add-account-step="category"]')).not.toBeNull();
 		expect(container?.querySelector("#settings-account-rotation [role=radiogroup]")).not.toBeNull();
 		expect(container?.querySelector("#settings-auto-limit-rotation")).toBeNull();
-		for (const kind of ["provider_cli", "direct_api", "omp"]) {
-			await act(async () => document.querySelector<HTMLButtonElement>(`[data-wizard-category="${kind}"]`)!.click());
-			const form = document.querySelector('[data-add-account-step="configure"]');
-			expect(form).not.toBeNull();
-			expect(Array.from(form!.querySelectorAll("input"), input => input.id)).toEqual(
-				kind === "direct_api" ? ["wizard-api-key", "wizard-api-url"] : [],
-			);
-			const back = Array.from(document.querySelectorAll("button")).find(button => button.textContent === "Back");
-			await act(async () => back!.click());
-		}
+		// The first step lists each CLI itself (one pick signs in), then Direct API and OMP.
+		expect(
+			Array.from(document.querySelectorAll("[data-wizard-backend]"), row => row.getAttribute("data-wizard-backend")),
+		).toEqual(["claude_code", "codex", "antigravity"]);
+		await act(async () => document.querySelector<HTMLButtonElement>('[data-wizard-category="direct_api"]')!.click());
+		const form = document.querySelector('[data-add-account-step="configure"]');
+		expect(Array.from(form!.querySelectorAll("input"), input => input.id)).toEqual([
+			"wizard-api-key",
+			"wizard-api-url",
+		]);
+		const back = Array.from(document.querySelectorAll("button")).find(button => button.textContent === "Back");
+		await act(async () => back!.click());
+		expect(document.querySelector('[data-add-account-step="category"]')).not.toBeNull();
 	});
+
+	it.each(["en", "ko"] as const)(
+		"adds a CLI or OMP account in one pick, with no isolation note or host import in %s",
+		async lang => {
+			await loadLocale(lang);
+			setLanguageOverride(lang);
+			const probeHost = vi.fn(async () => ({
+				clis: [
+					{
+						backend: { kind: "provider_cli" as const, provider: "claude_code" as const },
+						installed: true,
+						version: "2.0.0",
+						hasExistingHostLogin: true,
+					},
+				],
+				ompInstalled: true,
+				ompVersion: "18.7.0",
+			}));
+			const addCliStart = vi.fn(async () => ({ status: "pending", loginId: "login_1", authUrl: null }));
+			const addOmp = vi.fn(async () => ({
+				ok: true,
+				account: {
+					id: "acct_omp_new",
+					kind: "omp" as const,
+					backend: { kind: "omp" as const },
+					label: "OMP",
+					enabled: true,
+					identity: null,
+					storage: { kind: "omp_profile" as const, isolated: true },
+					customBaseUrl: null,
+					cachedModels: [],
+					status: { state: "ready" as const },
+					createdAtMs: 1,
+					updatedAtMs: 1,
+					lastVerifiedAtMs: 1,
+				},
+				error: null,
+			}));
+			Reflect.set(window, "omp", {
+				accounts: {
+					list: vi.fn(async () => ({ accounts: [], revision: 1 })),
+					probeHost,
+					addCliStart,
+					addCliCancel: vi.fn(async () => ({ ok: true })),
+					cliLoginStatus: vi.fn(async () => ({ status: "pending", loginId: "login_1" })),
+					addOmp,
+				},
+				orchestration: {
+					get: vi.fn(async () => ({ config: useOrchestrationStore.getState().config, revision: 1 })),
+				},
+			});
+			try {
+				await mount(<AccountsSection />);
+				await act(async () => {});
+				await act(async () => container!.querySelector<HTMLButtonElement>("[data-add-account-empty-cta]")!.click());
+				await act(async () => {});
+				const dialog = () => document.body.querySelector('[role="dialog"]')?.textContent ?? "";
+				for (const gone of [
+					"분리",
+					"isolat",
+					"Isolat",
+					"기존 CLI 로그인",
+					"existing",
+					"Existing",
+					"가져오기",
+					"Import",
+				]) {
+					expect(dialog()).not.toContain(gone);
+				}
+				expect(document.body.querySelector("[data-wizard-submit-cli-import]")).toBeNull();
+
+				await act(async () =>
+					document.querySelector<HTMLButtonElement>('[data-wizard-backend="claude_code"]')!.click(),
+				);
+				await act(async () => {});
+				expect(addCliStart).toHaveBeenCalledWith({
+					backend: { kind: "provider_cli", provider: "claude_code" },
+					label: "Claude Code",
+					mode: "fresh_login",
+				});
+				expect(document.body.querySelector('[data-add-account-step="pending"]')).not.toBeNull();
+				await act(async () => document.querySelector<HTMLButtonElement>("[data-wizard-cancel-pending]")!.click());
+				await act(async () => {});
+				expect(document.body.querySelector('[data-add-account-step="category"]')).not.toBeNull();
+
+				await act(async () => document.querySelector<HTMLButtonElement>('[data-wizard-category="omp"]')!.click());
+				await act(async () => {});
+				expect(addOmp).toHaveBeenCalledTimes(1);
+				expect(addOmp).toHaveBeenCalledWith({ label: "OMP", mode: "isolated" });
+			} finally {
+				await act(async () => setLanguageOverride(null));
+			}
+		},
+	);
 
 	it.each(["en", "ko"] as const)("shows connected account identities in %s", async lang => {
 		await loadLocale(lang);
@@ -472,14 +567,10 @@ describe("AccountsSection", () => {
 		await mount(<AccountsSection />);
 		await act(async () => {});
 
-		// Open Add Account modal -> choose Provider CLI -> click Fresh Login.
+		// Open Add Account modal -> picking a CLI starts its sign-in at once.
 		(container?.querySelector("[data-add-account-empty-cta]") as HTMLButtonElement | null)?.click();
 		await act(async () => {});
-		(document.body.querySelector('[data-wizard-category="provider_cli"]') as HTMLButtonElement | null)?.click();
-		await act(async () => {});
 		(document.body.querySelector('[data-wizard-backend="antigravity"]') as HTMLButtonElement).click();
-		await act(async () => {});
-		(document.body.querySelector("[data-wizard-submit-cli-fresh]") as HTMLButtonElement | null)?.click();
 		await act(async () => {});
 
 		expect(addCliStart).toHaveBeenCalledTimes(1);
@@ -633,10 +724,7 @@ describe("AccountsSection", () => {
 			(container?.querySelector("[data-add-account-empty-cta]") as HTMLButtonElement | null)?.click();
 		});
 		await act(async () => {
-			(document.body.querySelector('[data-wizard-category="provider_cli"]') as HTMLButtonElement | null)?.click();
-		});
-		await act(async () => {
-			(document.body.querySelector("[data-wizard-submit-cli-fresh]") as HTMLButtonElement | null)?.click();
+			(document.body.querySelector('[data-wizard-backend="claude_code"]') as HTMLButtonElement | null)?.click();
 		});
 		await act(async () => {});
 
@@ -783,10 +871,7 @@ describe("AccountsSection", () => {
 			(container?.querySelector("[data-add-account-empty-cta]") as HTMLButtonElement | null)?.click();
 		});
 		await act(async () => {
-			(document.body.querySelector('[data-wizard-category="provider_cli"]') as HTMLButtonElement | null)?.click();
-		});
-		await act(async () => {
-			(document.body.querySelector("[data-wizard-submit-cli-fresh]") as HTMLButtonElement | null)?.click();
+			(document.body.querySelector('[data-wizard-backend="claude_code"]') as HTMLButtonElement | null)?.click();
 		});
 		await act(async () => {});
 		expect(document.body.querySelector('[data-add-account-step="pending"]')).not.toBeNull();
@@ -798,7 +883,7 @@ describe("AccountsSection", () => {
 		await act(async () => {});
 		expect(addCliCancel).toHaveBeenCalledWith({ loginId: "login_stale_restart" });
 		expect(document.body.querySelector('[data-add-account-step="pending"]')).toBeNull();
-		expect(document.body.querySelector('[data-add-account-step="configure"]')).not.toBeNull();
+		expect(document.body.querySelector('[data-add-account-step="category"]')).not.toBeNull();
 	});
 
 	it("codex R8 P2-13: resets Renderer accounts and orchestration revisions to rev 0 when coreInstanceId changes after a Core restart", () => {
