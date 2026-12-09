@@ -20,7 +20,7 @@ use shell_core::notify_spec::ToastSpec;
 use tauri::webview::NewWindowResponse;
 use tauri::{WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
-use super::{Action, CARD_HEIGHT, Card, Host, Pointer, READY_MS, Route, Stack, WIDTH};
+use super::{Action, CARD_HEIGHT, Card, Host, Landing, Pointer, READY_MS, Route, Stack, WIDTH};
 use crate::labels::{Lang, fill, text};
 use crate::log::log;
 use crate::native_chrome::notification;
@@ -320,28 +320,26 @@ pub(crate) fn show(spec: &ToastSpec) {
         "notification.route",
         json!({"id": spec.id, "route": route.name(), "reason": reason}),
     );
-    match route {
-        Route::Banner => {
+    let landing = super::land(
+        route,
+        || {
+            with(|state| state.hidden = route == Route::Hidden);
+            ensure_window()
+        },
+        || with(|state| state.ready),
+    );
+    match landing {
+        Landing::Muted => emit(spec.id, "close", Some("muted".to_owned())),
+        Landing::Banner => banner(spec),
+        Landing::NoWindow(error) => {
+            log("notification.popup.failed", json!({"error": error}));
             banner(spec);
-            return;
         }
-        Route::Muted => {
-            emit(spec.id, "close", Some("muted".to_owned()));
-            return;
+        Landing::Card => admit(spec),
+        Landing::Wait => {
+            with(|state| state.early.push((spec.clone(), Instant::now())));
+            ui::post_delayed(READY_MS as i64 + 50, give_up_waiting);
         }
-        Route::Popup | Route::Hidden => {}
-    }
-    with(|state| state.hidden = route == Route::Hidden);
-    if let Err(error) = ensure_window() {
-        log("notification.popup.failed", json!({"error": error}));
-        banner(spec);
-        return;
-    }
-    if with(|state| state.ready) {
-        admit(spec);
-    } else {
-        with(|state| state.early.push((spec.clone(), Instant::now())));
-        ui::post_delayed(READY_MS as i64 + 50, give_up_waiting);
     }
 }
 
@@ -385,16 +383,15 @@ fn admit(spec: &ToastSpec) {
 /// The cards still waiting for a page that never got ready go to the OS banner.
 fn give_up_waiting() {
     let late = with(|state| {
-        if state.ready {
-            return Vec::new();
-        }
-        let (late, keep) = std::mem::take(&mut state.early)
-            .into_iter()
-            .partition::<Vec<_>, _>(|(_, at)| at.elapsed().as_millis() as u64 >= READY_MS);
+        let (late, keep) = super::overdue(
+            state.ready,
+            std::mem::take(&mut state.early),
+            Instant::now(),
+        );
         state.early = keep;
         late
     });
-    for (spec, _) in late {
+    for spec in late {
         log("notification.popup.not_ready", json!({"id": spec.id}));
         banner(&spec);
     }
