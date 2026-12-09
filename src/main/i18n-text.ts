@@ -366,13 +366,11 @@ export const MAIN_TEXT = {
 		ko: "{windows}개 창에서 세션 {total}개 중 {working}개가 아직 실행 중이에요. 종료하면 세션과 에이전트가 모두 중단돼요.",
 	},
 	"quit.workingTitle": { en: "Sessions are still running", ko: "아직 실행 중인 세션이 있어요" },
-	"restart.body": {
-		en: "Momo's installed files were replaced while it was running, so this window can no longer load them reliably. Still working: {working} of {total} session{totalPlural}.",
-		ko: "Momo 실행 중에 설치 파일이 교체되어 이 창에서 더 이상 안정적으로 불러올 수 없어요. 세션 {total}개 중 {working}개가 아직 실행 중이에요.",
-	},
-	"restart.later": { en: "Later", ko: "나중에" },
+	// The resource-change restart dialog's text: the shell builds it (`window.notice` `resources`, native_sink.rs).
+	"restart.body": NATIVE_LABELS["restart.body"],
+	"restart.later": NATIVE_LABELS["restart.later"],
 	"restart.now": NATIVE_LABELS["restart.now"],
-	"restart.title": { en: "Restart to finish updating", ko: "업데이트를 마치려면 재시작하세요" },
+	"restart.title": NATIVE_LABELS["restart.title"],
 	// Batched completion notifications (notification-batch.ts): "3 tasks finished · 1 needs you".
 	"batch.finished.one": { en: "{count} task finished", ko: "작업 {count}개 완료" },
 	"batch.finished.other": { en: "{count} tasks finished", ko: "작업 {count}개 완료" },

@@ -12,7 +12,7 @@
 //! keeps the policy of the mode it ran in before. Verified against Codex CLI
 //! [`CODEX_VERIFIED_VERSIONS`].
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
@@ -520,6 +520,108 @@ fn add_momo_mcp(args: &mut Vec<String>, spec: &SessionSpec) {
     }
 }
 
+/// Whether Codex takes `name` as an MCP server's name (its config accepts `^[A-Za-z0-9_-]+$` only).
+fn codex_server_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
+/// The person's omp servers (`agent::user_mcp`) Codex can reach: stdio and streamable HTTP under a name Codex takes.
+/// Codex has no SSE transport, and an `sse` server stays out.
+fn codex_user_mcp(spec: &SessionSpec) -> crate::agent::user_mcp::UserMcp {
+    use crate::agent::user_mcp::UserMcpTransport;
+    let mut mcp = crate::agent::user_mcp::UserMcp::for_session(spec);
+    mcp.retain(|server| {
+        codex_server_name(&server.name) && !matches!(server.transport, UserMcpTransport::Sse { .. })
+    });
+    mcp
+}
+
+/// The person's servers for one `codex exec` turn: `-c mcp_servers.<name>={…}` settings that hold no secret, and the
+/// variables the turn's process gets for them. A stdio server's `env` is forwarded by name (`env_vars`), a remote
+/// server's headers (a signed-in server's `Authorization: Bearer …`) by `env_http_headers` from
+/// `MOMO_MCP_TOKEN_<n>_<m>` (named so Codex's default shell environment policy, which drops `*TOKEN*`, keeps them
+/// from the commands the model runs). A stdio variable another server or the turn's own environment already sets to
+/// something else leaves its server out. None on a turn held to reading.
+pub fn codex_exec_user_mcp(
+    spec: &SessionSpec,
+    turn: &TurnInput,
+    env: &BTreeMap<String, String>,
+) -> (Vec<String>, BTreeMap<String, String>) {
+    use crate::agent::user_mcp::UserMcpTransport;
+    let mut args = Vec::new();
+    let mut vars = BTreeMap::new();
+    if turn.permission_scope.is_some() || spec.disable_tools {
+        return (args, vars);
+    }
+    let quoted =
+        |items: &mut dyn Iterator<Item = String>| -> String { items.collect::<Vec<_>>().join(",") };
+    for (n, server) in codex_user_mcp(spec).servers.iter().enumerate() {
+        let table = match &server.transport {
+            UserMcpTransport::Stdio {
+                command,
+                args: server_args,
+                env: server_env,
+                cwd,
+            } => {
+                let clash = server_env.iter().any(|(key, value)| {
+                    vars.get(key)
+                        .or_else(|| env.get(key))
+                        .cloned()
+                        .or_else(|| std::env::var(key).ok())
+                        .is_some_and(|set| &set != value)
+                });
+                if clash {
+                    continue;
+                }
+                vars.extend(server_env.clone());
+                let mut fields = vec![
+                    format!("command={}", toml_basic_string(command)),
+                    format!(
+                        "args=[{}]",
+                        quoted(&mut server_args.iter().map(|a| toml_basic_string(a)))
+                    ),
+                ];
+                if !server_env.is_empty() {
+                    fields.push(format!(
+                        "env_vars=[{}]",
+                        quoted(&mut server_env.keys().map(|k| toml_basic_string(k)))
+                    ));
+                }
+                if let Some(cwd) = cwd {
+                    fields.push(format!("cwd={}", toml_basic_string(cwd)));
+                }
+                fields.join(",")
+            }
+            UserMcpTransport::Http { url, headers } => {
+                let mut fields = vec![format!("url={}", toml_basic_string(url))];
+                if !headers.is_empty() {
+                    let mut named = Vec::new();
+                    for (m, (header, value)) in headers.iter().enumerate() {
+                        let var = format!("MOMO_MCP_TOKEN_{}_{}", n + 1, m + 1);
+                        named.push(format!(
+                            "{}={}",
+                            toml_basic_string(header),
+                            toml_basic_string(&var)
+                        ));
+                        vars.insert(var, value.clone());
+                    }
+                    fields.push(format!("env_http_headers={{{}}}", named.join(",")));
+                }
+                fields.join(",")
+            }
+            UserMcpTransport::Sse { .. } => continue,
+        };
+        args.extend([
+            "-c".to_owned(),
+            format!("mcp_servers.{}={{{table}}}", server.name),
+        ]);
+    }
+    (args, vars)
+}
+
 /// Builds the persistent `codex app-server` command spec.
 pub fn build_codex_app_server_command(
     binary: PathBuf,
@@ -661,23 +763,53 @@ impl AppServerThread<'_> {
 /// Injects per-thread `mcp_servers.momo` config (carrying this session's own `MOMO_SESSION_LEASE`,
 /// `MOMO_CONTROL_DIR`, and `MOMO_SOCKET`) into a `thread/start` or `thread/resume` frame so
 /// multiple hosted sessions sharing one `codex app-server` never share or leak session leases.
+///
+/// The person's omp servers (`codex_user_mcp`) ride the same per-thread config, with their values (a signed-in
+/// server's `Authorization: Bearer …` as `http_headers`): the frame goes over the app-server's stdin, never a command
+/// line, and a shared app-server's other threads never see them.
 fn inject_momo_mcp_thread_config(frame: &mut Value, spec: &SessionSpec) {
-    let Some(cli) = crate::agent::lease::mcp_cli(spec) else {
-        return;
-    };
-    let mut env_obj = serde_json::Map::new();
-    for key in [crate::agent::lease::ENV, "MOMO_CONTROL_DIR", "MOMO_SOCKET"] {
-        if let Some(val) = spec.env.get(key) {
-            env_obj.insert(key.to_owned(), Value::String(val.clone()));
-        }
+    use crate::agent::user_mcp::UserMcpTransport;
+    let mut servers = serde_json::Map::new();
+    for server in codex_user_mcp(spec).servers {
+        let entry = match server.transport {
+            UserMcpTransport::Stdio {
+                command,
+                args,
+                env,
+                cwd,
+            } => {
+                let mut entry = json!({"command": command, "args": args, "env": env});
+                if let Some(cwd) = cwd {
+                    entry["cwd"] = json!(cwd);
+                }
+                entry
+            }
+            UserMcpTransport::Http { url, headers } => json!({"url": url, "http_headers": headers}),
+            UserMcpTransport::Sse { .. } => continue,
+        };
+        servers.insert(server.name, entry);
     }
-    let momo_mcp = json!({
-        "command": cli,
-        "args": ["mcp"],
-        "tool_timeout_sec": 3600,
-        "startup_timeout_sec": 30,
-        "env": Value::Object(env_obj),
-    });
+    if let Some(cli) = crate::agent::lease::mcp_cli(spec) {
+        let mut env_obj = serde_json::Map::new();
+        for key in [crate::agent::lease::ENV, "MOMO_CONTROL_DIR", "MOMO_SOCKET"] {
+            if let Some(val) = spec.env.get(key) {
+                env_obj.insert(key.to_owned(), Value::String(val.clone()));
+            }
+        }
+        servers.insert(
+            "momo".to_owned(),
+            json!({
+                "command": cli,
+                "args": ["mcp"],
+                "tool_timeout_sec": 3600,
+                "startup_timeout_sec": 30,
+                "env": Value::Object(env_obj),
+            }),
+        );
+    }
+    if servers.is_empty() {
+        return;
+    }
     let Some(params) = frame.get_mut("params").and_then(Value::as_object_mut) else {
         return;
     };
@@ -689,7 +821,7 @@ fn inject_momo_mcp_thread_config(frame: &mut Value, spec: &SessionSpec) {
             .entry("mcp_servers".to_owned())
             .or_insert_with(|| Value::Object(serde_json::Map::new()));
         if let Some(mcp_obj) = mcp_servers.as_object_mut() {
-            mcp_obj.insert("momo".to_owned(), momo_mcp);
+            mcp_obj.extend(servers);
         }
     }
 }
@@ -2960,8 +3092,16 @@ impl AgentAdapter for CodexCliAdapter {
                     .map_err(|err| AgentError::SpawnFailed {
                         message: format!("preparing Codex image files: {err}"),
                     })?;
+                // The person's omp MCP servers: settings after `exec` (beside Momo's), their values in the process's
+                // environment, never on the command line.
+                let (user_mcp_args, user_mcp_env) =
+                    codex_exec_user_mcp(&runtime.spec, &input, &effective_env);
+                let at = cmd_spec.args.len().min(1);
+                cmd_spec.args.splice(at..at, user_mcp_args);
+                let mut turn_env = effective_env.clone();
+                turn_env.extend(user_mcp_env);
                 let mut cmd =
-                    build_tokio_command(&cmd_spec, Some(&runtime.spec.cwd), &effective_env, &[]);
+                    build_tokio_command(&cmd_spec, Some(&runtime.spec.cwd), &turn_env, &[]);
 
                 let (mut child, mut process_tree) = match spawn_cli_child(
                     &mut cmd,
@@ -3660,6 +3800,82 @@ mod tests {
 
     /// A turn held to reading (a bot's Look around) runs `codex exec` in the read-only sandbox with every MCP server the
     /// account's config.toml declares off, whatever the session's mode; the next turn runs in the session's own mode.
+    /// #180: the person's omp servers reach Codex beside Momo's own: per thread over the app-server's stdin with their
+    /// values (a signed-in Mobbin's `Authorization` header), and per `codex exec` turn as `-c` settings that name
+    /// variables the turn's process gets, so no token is on a command line. Codex has no SSE transport; a turn held to
+    /// reading gets none of them.
+    #[test]
+    fn the_person_s_omp_mcp_servers_reach_codex_without_a_token_on_the_command_line() {
+        use crate::agent::user_mcp::tests::{MOBBIN, TOKEN, hosted_spec, mobbin_dir};
+        let dir = mobbin_dir();
+        let spec = hosted_spec(dir.path());
+
+        let mut frame = json!({"method": "thread/start", "params": {"config": {"mcp_servers": {"mine": {"command": "x"}}}}});
+        inject_momo_mcp_thread_config(&mut frame, &spec);
+        let servers = frame["params"]["config"]["mcp_servers"]
+            .as_object()
+            .unwrap();
+        assert_eq!(
+            servers.keys().map(String::as_str).collect::<Vec<_>>(),
+            ["mine", "files", "mobbin", "public", "momo"]
+        );
+        assert_eq!(servers["momo"]["command"], "/momo tools/momo");
+        assert_eq!(
+            servers["momo"]["env"][crate::agent::lease::ENV],
+            "fixture-lease"
+        );
+        assert_eq!(
+            servers["files"]["args"],
+            json!(["-y", "server-files", "/tmp"])
+        );
+        assert_eq!(servers["mobbin"]["url"], MOBBIN);
+        assert_eq!(
+            servers["mobbin"]["http_headers"]["Authorization"],
+            format!("Bearer {TOKEN}")
+        );
+
+        let turn = TurnInput::text("design");
+        let (args, vars) = codex_exec_user_mcp(&spec, &turn, &BTreeMap::new());
+        let settings: Vec<&String> = args
+            .chunks(2)
+            .map(|pair| {
+                assert_eq!(pair[0], "-c");
+                &pair[1]
+            })
+            .collect();
+        assert_eq!(settings.len(), 3, "{settings:?}");
+        assert_eq!(
+            settings[0],
+            r#"mcp_servers.files={command="npx",args=["-y","server-files","/tmp"],env_vars=["API_KEY"]}"#
+        );
+        assert_eq!(
+            settings[1],
+            &format!(
+                r#"mcp_servers.mobbin={{url="{MOBBIN}",env_http_headers={{"Authorization"="MOMO_MCP_TOKEN_2_1"}}}}"#
+            )
+        );
+        assert_eq!(
+            settings[2],
+            r#"mcp_servers.public={url="https://public.example/mcp"}"#
+        );
+        assert!(!args.iter().any(|a| a.contains(TOKEN)));
+        assert_eq!(vars["MOMO_MCP_TOKEN_2_1"], format!("Bearer {TOKEN}"));
+        assert_eq!(vars["API_KEY"], "FILES_KEY");
+
+        // A variable the turn already sets to something else keeps that stdio server out.
+        let taken = BTreeMap::from([("API_KEY".to_owned(), "other".to_owned())]);
+        let (args, _) = codex_exec_user_mcp(&spec, &turn, &taken);
+        assert!(!args.iter().any(|a| a.starts_with("mcp_servers.files=")));
+
+        let mut scoped = turn.clone();
+        scoped.permission_scope = Some(crate::agent::TurnPermissionScope::ReadOnlyLookAround);
+        assert_eq!(
+            codex_exec_user_mcp(&spec, &scoped, &BTreeMap::new()),
+            (Vec::new(), BTreeMap::new())
+        );
+        assert!(!codex_server_name("beta.two") && codex_server_name("mobbin-2_x"));
+    }
+
     #[test]
     fn a_turn_held_to_reading_runs_read_only_without_the_account_s_mcp_servers() {
         let home = tempfile::tempdir().unwrap();

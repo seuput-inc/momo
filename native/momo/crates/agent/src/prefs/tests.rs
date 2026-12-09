@@ -4,7 +4,9 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use super::path::{Part, parse};
-use super::{delete, flush, get, read_key, remove_key, set, store, update, write_key};
+use super::{
+    delete, flush, get, read_key, remove_key, set, set_if_changed, store, update, write_key,
+};
 
 #[derive(Deserialize)]
 struct Vectors {
@@ -265,5 +267,36 @@ fn an_update_patches_the_value_it_read_and_answers_what_is_held() {
     assert_eq!(
         update(name, "missing", |current| current.cloned()).unwrap(),
         None
+    );
+}
+
+#[test]
+fn the_shells_update_stores_a_new_value_and_leaves_a_held_one_alone() {
+    let dir = temp();
+    let file = dir.path().join("prefs.json");
+    let name = file.to_str().unwrap();
+    // `app.closeToTrayNoticeShown` (tauri-shell native_sink.rs): unset, then stored `true` as main's `prefs.set` did.
+    assert_eq!(
+        set_if_changed(name, "closeToTrayNoticeShown", json!(true)).unwrap(),
+        Some(json!(true))
+    );
+    assert_eq!(
+        get(name, "closeToTrayNoticeShown").unwrap(),
+        Some(json!(true))
+    );
+    flush(Duration::from_secs(10));
+    let written = std::fs::read_to_string(&file).unwrap();
+    assert!(
+        written.contains("\"closeToTrayNoticeShown\": true"),
+        "{written}"
+    );
+    // Already held: answered, not changed.
+    assert_eq!(
+        set_if_changed(name, "closeToTrayNoticeShown", json!(true)).unwrap(),
+        Some(json!(true))
+    );
+    assert_eq!(
+        set_if_changed(name, "closeToTrayNoticeShown", json!(false)).unwrap(),
+        Some(json!(false))
     );
 }

@@ -9,11 +9,13 @@
 //!
 //! The installed sinks are the native router (`install`, at startup before the first event or request). A method or
 //! event with a native handler in `ROUTES` is answered or consumed in Rust — or, for a partially ported method or
-//! event, returns `RequestRoute::Fallback` / `EventRoute::Fallback` for payloads that still need Node's state
-//! (`window.notice` handles `{kind: "hang"}` and `{kind: "crash"}` in Rust and falls back `resources`); every other
-//! one falls through to `RequestSink::HOST`/`EventSink::HOST` unchanged, so Node keeps its wire, ids, order and
-//! cancel semantics. The `node_owned` ledger below names the Node state each outbound name still reads (full or
-//! partial), so every port here has its own equivalence test.
+//! event, returns `RequestRoute::Fallback` / `EventRoute::Fallback` for payloads that still need Node's state; every
+//! other one falls through to `RequestSink::HOST`/`EventSink::HOST` unchanged, so Node keeps its wire, ids, order and
+//! cancel semantics. Fully native now: `window.notice` (every kind; `resources` reads the tab counts from the core's
+//! pool, `pool.quitRisk`) and `app.closeToTrayNoticeShown` (stored through the core's `prefs.update`, which tells
+//! main's prefs copies `changed`), both over the shell's own core connection (`core_ipc`). The `node_owned` ledger
+//! below names the Node state each other outbound name still reads (full or partial), and the `NATIVE` list the names
+//! that no longer reach Node, so every port here has its own equivalence test.
 //!
 //! Natively answered requests get ids with `NATIVE_ID` set, which Node's host never hands out (its ids count up from
 //! 1, 0 meaning `gone`): `cancel_request` drops those (the native handler already answered or owns its cancel) and
@@ -134,21 +136,28 @@ pub(crate) enum RequestRoute {
     /// Answered (or taken over) in Rust; the router hands back a `NATIVE_ID` id.
     Handled,
     /// Not owned natively for this payload; the router forwards `(params, answer)` to the fallback sink unchanged.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "every routed method is fully native today; the next partial port returns it"
+        )
+    )]
     Fallback(Value, Answer),
 }
 
 /// What a native event handler decides for an event.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "constructed once ROUTES.events gets its first native handler"
-    )
-)]
 pub(crate) enum EventRoute {
     /// Consumed in Rust; never reaches the fallback sink.
     Handled,
     /// Not owned natively for this event; the router forwards `(data, bin)` to the fallback sink unchanged.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "every routed event is fully native today; the next partial port returns it"
+        )
+    )]
     Fallback(Value),
 }
 
@@ -182,12 +191,8 @@ impl Routes {
 }
 
 /// The profile's `gui-runtime.jsonl` path (`feedback_profile/logs/gui-runtime.jsonl`), matching Node's
-/// `runtimeLogPath()` (`src/main/runtime-log.ts`). Set once at startup before `install()`.
+/// `runtimeLogPath()` (`src/main/runtime-log.ts`). Set by `install()`, before the router takes its first request.
 static RUNTIME_LOG_PATH: OnceLock<String> = OnceLock::new();
-
-pub(crate) fn set_runtime_log_path(path: PathBuf) {
-    let _ = RUNTIME_LOG_PATH.set(path.to_string_lossy().into_owned());
-}
 
 #[cfg(test)]
 thread_local! {
@@ -203,28 +208,50 @@ fn runtime_log_path() -> Option<String> {
     RUNTIME_LOG_PATH.get().cloned()
 }
 
-/// Native `window.notice` handler:
-/// - `{kind: "hang"}` shows the stuck-page notification in Rust using the shell's UI language (`tray::language()`) and
-///   `native_labels.json`, answering `null` as `src/main/window.ts` does.
-/// - `{kind: "crash", reason?}` builds the repeated-crash dialog text (`crash.title`, `crash.bodyMemory` for `"oom"`
-///   else `crash.body` with `{logPath}`, buttons `[restart.now, crash.close]`) in Rust using `tray::language()`,
-///   `RUNTIME_LOG_PATH` and `native_labels.json`, matching `src/main/window.ts` 1-for-1.
-/// - `resources` still reads Node's `quitRisk` tab counts and falls back to the host unchanged.
+/// Native `window.notice` handler (was `src/main/window.ts` `#notice`), in the shell's UI language (`tray::language()`,
+/// the language Node publishes) from `native_labels.json`:
+/// - `{kind: "hang"}` shows the stuck-page notification and answers `null`.
+/// - `{kind: "crash", reason?}` answers the repeated-crash dialog's text: `crash.title`, `crash.bodyMemory` for
+///   `"oom"` else `crash.body` with `{logPath}`, buttons `[restart.now, crash.close]`.
+/// - `{kind: "resources"}` answers the resource-change restart dialog's text: `restart.title`, `restart.body` with
+///   `{working, total}` (main's `quitRisk()`: the core pool's `pool.quitRisk`, read off the caller's thread), buttons
+///   `[restart.now, restart.later]`. Without an answer from the core no tab can be running (they all live in it), so
+///   the counts are 0 of 0, as main's were before its pool existed.
 fn native_window_notice(params: Value, _bin: Option<&[u8]>, answer: Answer) -> RequestRoute {
+    let lang = crate::tray::language();
     match params["kind"].as_str() {
         Some("hang") => {
-            let lang = crate::tray::language();
             let title = crate::labels::text(lang, "rendererHang.title").to_owned();
             let body = crate::labels::text(lang, "rendererHang.body").to_owned();
             crate::notification_popup::window::show_native(native_id(), title, body);
             answer(Ok(Value::Null), None);
-            RequestRoute::Handled
         }
-        Some("crash") => {
+        Some("resources") => {
+            let risk = call_core("pool.quitRisk", json!({}));
+            std::thread::spawn(move || {
+                let risk = wait_core("pool.quitRisk", risk).unwrap_or_default();
+                let count = |key: &str| risk[key].as_u64().unwrap_or(0).to_string();
+                answer(
+                    Ok(restart_dialog(
+                        lang,
+                        &count("workingTabs"),
+                        &count("totalTabs"),
+                    )),
+                    None,
+                );
+            });
+        }
+        _ => {
             let Some(log_path) = runtime_log_path() else {
-                return RequestRoute::Fallback(params, answer);
+                answer(
+                    Err(WireError::new(
+                        "unavailable",
+                        "the runtime log path is not set",
+                    )),
+                    None,
+                );
+                return RequestRoute::Handled;
             };
-            let lang = crate::tray::language();
             let body_key = if params["reason"].as_str() == Some("oom") {
                 "crash.bodyMemory"
             } else {
@@ -239,16 +266,107 @@ fn native_window_notice(params: Value, _bin: Option<&[u8]>, answer: Answer) -> R
                 ],
             });
             answer(Ok(response), None);
-            RequestRoute::Handled
         }
-        _ => RequestRoute::Fallback(params, answer),
     }
+    RequestRoute::Handled
+}
+
+/// The resource-change restart dialog's text (`window.ts`'s `resources` notice).
+fn restart_dialog(lang: crate::labels::Lang, working: &str, total: &str) -> Value {
+    json!({
+        "message": crate::labels::text(lang, "restart.title"),
+        "detail": crate::labels::fill(lang, "restart.body", &[("working", working), ("total", total)]),
+        "buttons": [
+            crate::labels::text(lang, "restart.now"),
+            crate::labels::text(lang, "restart.later"),
+        ],
+    })
+}
+
+/// `closeToTrayNoticeShown` (`src/shared/desktop-prefs.ts` `CLOSE_TO_TRAY_NOTICE_PREF`).
+const CLOSE_TO_TRAY_NOTICE_PREF: &str = "closeToTrayNoticeShown";
+
+/// Native `app.closeToTrayNoticeShown` handler (was main's `prefs.set(CLOSE_TO_TRAY_NOTICE_PREF, true)`,
+/// `serveCloseToTray`): the core stores it (`prefs.update` on `<userData>/prefs.json`) and tells main's open prefs
+/// copies `changed`, so main's next read sees it. `last_close.rs` already holds it as shown. The write's answer is
+/// waited for off the caller's (UI) thread and only logged.
+fn native_close_to_tray_notice_shown(_data: Value, _bin: Option<&[u8]>) -> EventRoute {
+    let file = prefs_file();
+    let started = match &file {
+        Some(file) => call_core(
+            "prefs.update",
+            json!({"file": file, "key": CLOSE_TO_TRAY_NOTICE_PREF, "value": true}),
+        ),
+        None => Err(json!({"code": "core_exited", "message": "momo-core has not started"})),
+    };
+    std::thread::spawn(move || {
+        let _ = wait_core("prefs.update", started);
+    });
+    EventRoute::Handled
+}
+
+/// One of the core's own methods on the shell's core connection (`core_ipc::call_method`), sent on the caller's
+/// thread so it keeps its place among the shell's core calls.
+fn call_core(method: &'static str, params: Value) -> Result<crate::core_ipc::PendingCall, Value> {
+    #[cfg(test)]
+    if let Some(outcome) = TEST_CORE.with(|cell| {
+        cell.borrow_mut()
+            .as_mut()
+            .map(|core| (core.answer)(method, &params))
+    }) {
+        return outcome.map(|value| crate::core_ipc::PendingCall::answered(Ok(Some(value))));
+    }
+    crate::core_ipc::call_method(method, params)
+}
+
+/// `call_core`'s answer (blocks: never on the UI thread); a failure is logged and `None`.
+fn wait_core(method: &str, started: Result<crate::core_ipc::PendingCall, Value>) -> Option<Value> {
+    match started.and_then(crate::core_ipc::PendingCall::wait) {
+        Ok(value) => value,
+        Err(error) => {
+            log::log(
+                "native_sink.core_failed",
+                json!({"method": method, "error": error}),
+            );
+            None
+        }
+    }
+}
+
+/// `<userData>/prefs.json`, main's `prefsFile("prefs")`.
+fn prefs_file() -> Option<PathBuf> {
+    #[cfg(test)]
+    if let Some(file) =
+        TEST_CORE.with(|cell| cell.borrow().as_ref().map(|core| core.prefs_file.clone()))
+    {
+        return file;
+    }
+    crate::core_ipc::prefs_file()
+}
+
+/// A scripted core for this thread's tests: `call_core` answers through it instead of the core connection.
+#[cfg(test)]
+struct TestCore {
+    prefs_file: Option<PathBuf>,
+    answer: TestAnswer,
+}
+
+/// A scripted core method's answer: its `result`, or the refusal `call_core` hands back.
+#[cfg(test)]
+type TestAnswer = Box<dyn FnMut(&str, &Value) -> Result<Value, Value>>;
+
+#[cfg(test)]
+thread_local! {
+    static TEST_CORE: std::cell::RefCell<Option<TestCore>> = const { std::cell::RefCell::new(None) };
 }
 
 /// Outbound methods and events handled (fully or partially) in Rust.
 const ROUTES: Routes = Routes {
     requests: &[("window.notice", native_window_notice)],
-    events: &[],
+    events: &[(
+        "app.closeToTrayNoticeShown",
+        native_close_to_tray_notice_shown,
+    )],
 };
 
 /// The bit every natively answered request's id carries; Node's host ids never reach it.
@@ -368,9 +486,11 @@ const EVENTS: EventSink = EventSink {
     event_bin: routed_event_bin,
 };
 
-/// Installs the router as the request and event sink. Called once at startup, before any event or request; a sink
-/// already fixed (`HOST` after an early event) is kept and logged, which only means nothing is routed natively.
-pub(crate) fn install() {
+/// Installs the router as the request and event sink, with `runtime_log` (the profile's `gui-runtime.jsonl`) for the
+/// crash dialog. Called once at startup, before any event or request; a sink already fixed (`HOST` after an early
+/// event) is kept and logged, which only means nothing is routed natively.
+pub(crate) fn install(runtime_log: PathBuf) {
+    let _ = RUNTIME_LOG_PATH.set(runtime_log.to_string_lossy().into_owned());
     if let Err(kept) = set_request_sink(REQUESTS) {
         log::log(
             "native_sink.kept",
@@ -451,6 +571,14 @@ mod tests {
         RequestRoute::Handled
     }
 
+    fn native_partial_ping(params: Value, bin: Option<&[u8]>, answer: Answer) -> RequestRoute {
+        if params["native"] == true {
+            native_ping(params, bin, answer)
+        } else {
+            RequestRoute::Fallback(params, answer)
+        }
+    }
+
     fn native_never_answers(_: Value, _: Option<&[u8]>, answer: Answer) -> RequestRoute {
         drop(answer);
         RequestRoute::Handled
@@ -473,6 +601,7 @@ mod tests {
     const TEST_ROUTES: Routes = Routes {
         requests: &[
             ("native.ping", native_ping),
+            ("native.partialPing", native_partial_ping),
             ("native.silent", native_never_answers),
         ],
         events: &[
@@ -636,10 +765,11 @@ mod tests {
     }
 
     #[test]
-    fn the_installed_router_routes_window_notice_natively() {
+    fn the_installed_router_routes_window_notice_and_the_tray_notice_natively() {
         assert_eq!(ROUTES.requests.len(), 1);
         assert!(ROUTES.request("window.notice").is_some());
-        assert!(ROUTES.events.is_empty());
+        assert_eq!(ROUTES.events.len(), 1);
+        assert!(ROUTES.event("app.closeToTrayNoticeShown").is_some());
         assert_eq!(REQUESTS.name, "native");
         assert_eq!(EVENTS.name, "native");
     }
@@ -751,6 +881,60 @@ mod tests {
         assert_eq!(shown_icon.len(), 1);
         assert_eq!(shown_icon[0].icon.as_deref(), Some("/app-icon.png"));
         assert!(take().is_empty());
+    }
+
+    #[test]
+    fn a_partial_native_method_falls_back_to_the_host_for_the_payloads_it_leaves() {
+        let _ = take();
+        let (tx, rx) = mpsc::channel();
+        let native = route_request_in(
+            &TEST_ROUTES,
+            &HOST_REQUESTS,
+            "native.partialPing",
+            json!({"native": true}),
+            None,
+            Box::new(move |result, _| {
+                let _ = tx.send(result.map_err(|e| e.code));
+            }),
+        );
+        assert_ne!(native & NATIVE_ID, 0);
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            Ok(json!({"pong": {"native": true}}))
+        );
+        let (tx, rx) = mpsc::channel();
+        let host = route_request_in(
+            &TEST_ROUTES,
+            &HOST_REQUESTS,
+            "native.partialPing",
+            json!({"native": false}),
+            Some(&[7]),
+            Box::new(move |result, _| {
+                let _ = tx.send(result.map_err(|e| e.code));
+            }),
+        );
+        assert_eq!(host, 5);
+        assert_eq!(rx.try_recv().unwrap(), Ok(json!({"from": "host"})));
+        let blocking = route_request_blocking_in(
+            &TEST_ROUTES,
+            &HOST_REQUESTS,
+            "native.partialPing",
+            json!({"native": false}),
+            Duration::from_secs(1),
+        );
+        assert_eq!(blocking.unwrap(), json!({"from": "host"}));
+        assert_eq!(
+            take(),
+            vec![
+                Seen::NativeRequest(json!({"native": true}), None),
+                Seen::HostRequest(
+                    "native.partialPing".into(),
+                    json!({"native": false}),
+                    Some(vec![7])
+                ),
+                Seen::HostBlocking("native.partialPing".into(), json!({"native": false})),
+            ]
+        );
     }
 
     #[test]
@@ -872,7 +1056,7 @@ mod tests {
     }
 
     #[test]
-    fn window_notice_crash_falls_back_when_runtime_log_path_is_unset() {
+    fn window_notice_crash_without_a_runtime_log_path_is_refused_not_sent_to_node() {
         let _ = take();
         with_test_runtime_log_path(None, || {
             let crash = route_request_blocking_in(
@@ -882,25 +1066,81 @@ mod tests {
                 json!({"kind": "crash", "reason": "oom"}),
                 Duration::from_secs(1),
             );
-            assert_eq!(crash.unwrap(), json!({"from": "host"}));
-            assert_eq!(
-                take(),
-                vec![Seen::HostBlocking(
-                    "window.notice".into(),
-                    json!({"kind": "crash", "reason": "oom"}),
-                )]
-            );
+            assert_eq!(crash.unwrap_err().code, "unavailable");
+            assert!(take().is_empty());
         });
     }
 
-    #[test]
-    fn window_notice_resources_falls_back_to_host() {
-        use crate::notification_popup::window::{NotifyIconPolicy, with_test_capture};
+    /// Runs `f` with this thread's core scripted: `prefs_file` as `<userData>/prefs.json`, `answer` per core method.
+    /// Returns what `f` returned and the calls the core got, in order.
+    fn with_test_core<R>(
+        prefs_file: Option<&str>,
+        answer: impl FnMut(&str, &Value) -> Result<Value, Value> + 'static,
+        f: impl FnOnce() -> R,
+    ) -> (R, Vec<(String, Value)>) {
+        let calls = std::rc::Rc::new(RefCell::new(Vec::new()));
+        let seen = std::rc::Rc::clone(&calls);
+        let mut answer = answer;
+        TEST_CORE.with(|cell| {
+            *cell.borrow_mut() = Some(TestCore {
+                prefs_file: prefs_file.map(PathBuf::from),
+                answer: Box::new(move |method, params| {
+                    seen.borrow_mut().push((method.to_owned(), params.clone()));
+                    answer(method, params)
+                }),
+            });
+        });
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                TEST_CORE.with(|cell| *cell.borrow_mut() = None);
+            }
+        }
+        let reset = Reset;
+        let out = f();
+        drop(reset);
+        let calls = calls.borrow().clone();
+        (out, calls)
+    }
 
+    #[test]
+    fn window_notice_resources_reads_the_cores_pool_and_never_reaches_node() {
+        use crate::labels::Lang;
+
+        let _lang_guard = LANG_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let _ = take();
-        with_test_runtime_log_path(Some("/tmp/momo/logs/gui-runtime.jsonl"), || {
-            let ((res_id, res_answer, res_blocking), shown) =
-                with_test_capture(Some(NotifyIconPolicy::SystemIcon), || {
+        for (lang, risk, detail, buttons) in [
+            (
+                Lang::En,
+                json!({"workingTabs": 1, "totalTabs": 1, "workingWindows": 1}),
+                "Momo's installed files were replaced while it was running, so this window can no longer load them reliably. Still working: 1 of 1 session.",
+                json!(["Restart now", "Later"]),
+            ),
+            (
+                Lang::En,
+                json!({"workingTabs": 2, "totalTabs": 5, "workingWindows": 1}),
+                "Momo's installed files were replaced while it was running, so this window can no longer load them reliably. Still working: 2 of 5 sessions.",
+                json!(["Restart now", "Later"]),
+            ),
+            (
+                Lang::Ko,
+                json!({"workingTabs": 0, "totalTabs": 3, "workingWindows": 0}),
+                "Momo 실행 중에 설치 파일이 교체되어 이 창에서 더 이상 안정적으로 불러올 수 없어요. 세션 3개 중 0개가 아직 실행 중이에요.",
+                json!(["지금 재시작", "나중에"]),
+            ),
+        ] {
+            crate::tray::set_language(lang);
+            let title = if lang == Lang::En {
+                "Restart to finish updating"
+            } else {
+                "업데이트를 마치려면 재시작하세요"
+            };
+            let expected = json!({"message": title, "detail": detail, "buttons": buttons});
+            let answered = risk.clone();
+            let ((id, answer, blocking), calls) = with_test_core(
+                None,
+                move |_, _| Ok(answered.clone()),
+                || {
                     let (tx, rx) = mpsc::channel();
                     let id = route_request_in(
                         &ROUTES,
@@ -908,8 +1148,8 @@ mod tests {
                         "window.notice",
                         json!({"kind": "resources", "reason": null}),
                         None,
-                        Box::new(move |result, _| {
-                            let _ = tx.send(result.map_err(|e| e.code));
+                        Box::new(move |result, bin| {
+                            let _ = tx.send((result.map_err(|e| e.code), bin));
                         }),
                     );
                     let blocking = route_request_blocking_in(
@@ -917,49 +1157,98 @@ mod tests {
                         &HOST_REQUESTS,
                         "window.notice",
                         json!({"kind": "resources", "reason": null}),
-                        Duration::from_secs(1),
+                        Duration::from_secs(5),
                     );
-                    (id, rx.try_recv().unwrap(), blocking)
-                });
-            assert_eq!(res_id, 5);
-            assert_eq!(res_answer, Ok(json!({"from": "host"})));
-            assert_eq!(res_blocking.unwrap(), json!({"from": "host"}));
-            assert!(shown.is_empty());
+                    (
+                        id,
+                        rx.recv_timeout(Duration::from_secs(5)).unwrap(),
+                        blocking,
+                    )
+                },
+            );
+            assert_ne!(id & NATIVE_ID, 0);
+            assert_eq!(answer, (Ok(expected.clone()), None));
+            assert_eq!(blocking.unwrap(), expected);
             assert_eq!(
-                take(),
+                calls,
                 vec![
-                    Seen::HostRequest(
-                        "window.notice".into(),
-                        json!({"kind": "resources", "reason": null}),
-                        None,
-                    ),
-                    Seen::HostBlocking(
-                        "window.notice".into(),
-                        json!({"kind": "resources", "reason": null}),
-                    ),
+                    ("pool.quitRisk".to_owned(), json!({})),
+                    ("pool.quitRisk".to_owned(), json!({})),
                 ]
             );
-        });
+            assert!(take().is_empty());
+        }
+        crate::tray::set_language(Lang::En);
     }
 
     #[test]
-    fn close_to_tray_notice_shown_falls_through_to_host_for_prefs_store_sync() {
+    fn window_notice_resources_without_the_core_counts_no_tabs() {
+        let _lang_guard = LANG_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        crate::tray::set_language(crate::labels::Lang::En);
         let _ = take();
-        route_event_in(
-            &ROUTES,
-            &HOST_EVENTS,
-            "app.closeToTrayNoticeShown",
-            json!({}),
+        let (blocking, calls) = with_test_core(
             None,
+            |_, _| Err(json!({"code": "core_exited", "message": "momo-core is not running"})),
+            || {
+                route_request_blocking_in(
+                    &ROUTES,
+                    &HOST_REQUESTS,
+                    "window.notice",
+                    json!({"kind": "resources"}),
+                    Duration::from_secs(5),
+                )
+            },
+        );
+        assert!(
+            blocking.unwrap()["detail"]
+                .as_str()
+                .unwrap()
+                .ends_with("Still working: 0 of 0 sessions.")
+        );
+        assert_eq!(calls.len(), 1);
+        assert!(take().is_empty());
+    }
+
+    #[test]
+    fn close_to_tray_notice_shown_is_stored_by_the_core_not_node() {
+        let _ = take();
+        let ((), calls) = with_test_core(
+            Some("/profile/prefs.json"),
+            |_, _| Ok(json!({"value": true})),
+            || {
+                route_event_in(
+                    &ROUTES,
+                    &HOST_EVENTS,
+                    "app.closeToTrayNoticeShown",
+                    json!({}),
+                    None,
+                );
+            },
         );
         assert_eq!(
-            take(),
-            vec![Seen::HostEvent(
-                "app.closeToTrayNoticeShown".into(),
-                json!({}),
-                None,
+            calls,
+            vec![(
+                "prefs.update".to_owned(),
+                json!({"file": "/profile/prefs.json", "key": "closeToTrayNoticeShown", "value": true}),
             )]
         );
+        assert!(take().is_empty());
+        // Before `ipc.routes` named `<userData>` there is nothing to write to: the core is not asked, Node neither.
+        let ((), calls) = with_test_core(
+            None,
+            |_, _| Ok(Value::Null),
+            || {
+                route_event_in(
+                    &ROUTES,
+                    &HOST_EVENTS,
+                    "app.closeToTrayNoticeShown",
+                    json!({}),
+                    None,
+                );
+            },
+        );
+        assert!(calls.is_empty());
+        assert!(take().is_empty());
     }
 
     #[test]
@@ -1140,8 +1429,8 @@ mod sink_tests {
 /// The ledger of outbound methods and events whose handling still depends on Node state (the `client.handle`/
 /// `client.on` in `src/main/shell-host/electron/*`). Each entry is either `All` (every call falls through to Node) or
 /// `Partial` (some payloads are routed natively in `ROUTES`, while the rest fall back to Node for the state named here).
-/// The test below keeps this ledger equal to the set the shell's sources send (minus any fully ported names), so every
-/// new outbound name or port into `ROUTES` has to declare its state explicitly.
+/// The test below keeps this ledger plus `NATIVE` (the fully ported names) equal to the set the shell's sources send, so
+/// every new outbound name or port into `ROUTES` has to declare its state explicitly.
 #[cfg(test)]
 mod node_owned {
     use super::ROUTES;
@@ -1233,22 +1522,10 @@ mod node_owned {
             "web-contents.ts: the WebContents' window-open handler",
         ),
         (
-            "window.notice",
-            Request,
-            Partial,
-            "window.ts: resources dialog text (quitRisk's tab counts); hang and crash are native in ROUTES",
-        ),
-        (
             "app.childProcessGone",
             Event,
             All,
             "app.ts: child-process-gone listeners and the launch decision",
-        ),
-        (
-            "app.closeToTrayNoticeShown",
-            Event,
-            All,
-            "prefs-store.ts: writes closeToTrayNoticeShown to prefs.json via momo-core hub (no MOMO_CLIENTS prefs RPC yet; prefs:set IPC still forwards to Node)",
         ),
         (
             "app.quitAsked",
@@ -1378,6 +1655,13 @@ mod node_owned {
         ),
     ];
 
+    /// The names the shell still sends that never reach Node: handled whole in `ROUTES` (each port's equivalence tests
+    /// are above).
+    const NATIVE: &[(&str, Kind)] = &[
+        ("window.notice", Request),
+        ("app.closeToTrayNoticeShown", Event),
+    ];
+
     /// The calls that send a name, and what they send.
     const SENDERS: &[(&str, Kind)] = &[
         ("native_sink::emit(", Event),
@@ -1438,8 +1722,17 @@ mod node_owned {
             .map(|(name, kind, _, _)| (name.to_string(), *kind))
             .collect();
         assert_eq!(ledger.len(), LEDGER.len(), "a name is in the ledger twice");
-        let unlisted: Vec<_> = sent.difference(&ledger).collect();
-        let stale: Vec<_> = ledger.difference(&sent).collect();
+        let native: BTreeSet<(String, Kind)> = NATIVE
+            .iter()
+            .map(|(name, kind)| (name.to_string(), *kind))
+            .collect();
+        assert!(
+            ledger.is_disjoint(&native),
+            "a name is both Node-owned and native"
+        );
+        let known: BTreeSet<(String, Kind)> = ledger.union(&native).cloned().collect();
+        let unlisted: Vec<_> = sent.difference(&known).collect();
+        let stale: Vec<_> = known.difference(&sent).collect();
         assert!(
             unlisted.is_empty(),
             "sent but not in the ledger: {unlisted:?}"
@@ -1477,8 +1770,32 @@ mod node_owned {
                 }
             }
         }
-        assert_eq!(kinds.values().filter(|k| **k == Request).count(), 12);
-        assert_eq!(kinds.values().filter(|k| **k == Event).count(), 23);
-        assert_eq!(partial, 1);
+        assert_eq!(kinds.values().filter(|k| **k == Request).count(), 11);
+        assert_eq!(kinds.values().filter(|k| **k == Event).count(), 22);
+        assert_eq!(partial, 0);
+        for (name, kind) in NATIVE {
+            let routed = match kind {
+                Request => ROUTES.request(name).is_some(),
+                Event => ROUTES.event(name).is_some(),
+            };
+            assert!(routed, "{name} is listed native but not routed in ROUTES");
+        }
+        // Every route is a ledger `Partial` or a `NATIVE` name.
+        for (name, _) in ROUTES.requests {
+            assert!(
+                NATIVE.contains(&(name, Request))
+                    || LEDGER
+                        .iter()
+                        .any(|(n, k, sc, _)| n == name && *k == Request && *sc == Partial)
+            );
+        }
+        for (name, _) in ROUTES.events {
+            assert!(
+                NATIVE.contains(&(name, Event))
+                    || LEDGER
+                        .iter()
+                        .any(|(n, k, sc, _)| n == name && *k == Event && *sc == Partial)
+            );
+        }
     }
 }

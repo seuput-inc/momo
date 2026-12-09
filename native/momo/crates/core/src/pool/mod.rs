@@ -83,6 +83,54 @@ pub(crate) fn app_update_work() -> (bool, bool, bool) {
     })
 }
 
+/// `pool.quitRisk` on the shell's `client: "shell"` connection (`tauri-shell/src/native_sink.rs`, the resource-change
+/// restart dialog): what a quit right now would cost, as main's `quitRisk()` (`app-quit.ts`) reads it from
+/// `tabInventory` through `assessQuitRisk` (`quit-guard.ts`). Read on the hub thread, where the pools live.
+pub fn register(registry: &mut crate::server::Registry) {
+    registry.add("pool.quitRisk", |_| {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        crate::hub::post(move || {
+            let _ = tx.send(quit_risk());
+        });
+        Box::pin(async move {
+            let risk = rx
+                .await
+                .map_err(|_| Fault::new("internal", "The hub thread ended before answering"))?;
+            crate::server::Reply::json(&risk)
+        })
+    });
+}
+
+/// Every pool's `tabInventory` rows (hosted views left out, as `tab_inventory` leaves them), assessed.
+fn quit_risk() -> Value {
+    let mut facts = Vec::new();
+    POOLS.with(|pools| {
+        for ctx in pools.borrow().values() {
+            ctx.with(|pool| {
+                facts.extend(
+                    pool.entries
+                        .iter()
+                        .filter(|entry| !entry.hosted_view)
+                        .map(|entry| (entry.win_id, entry.busy())),
+                );
+            });
+        }
+    });
+    assess_quit_risk(&facts)
+}
+
+/// `assessQuitRisk` (`src/main/quit-guard.ts`) over `(windowId, inFlight)` facts: the working tabs, every tab, and the
+/// windows holding a working one.
+fn assess_quit_risk(facts: &[(i64, bool)]) -> Value {
+    let working: Vec<i64> = facts
+        .iter()
+        .filter(|(_, in_flight)| *in_flight)
+        .map(|(win, _)| *win)
+        .collect();
+    let windows: std::collections::HashSet<i64> = working.iter().copied().collect();
+    json!({"workingTabs": working.len(), "totalTabs": facts.len(), "workingWindows": windows.len()})
+}
+
 fn open(id: u64, opts: &RawValue, out: Out) -> Result<(), Fault> {
     let opts: Value = serde_json::from_str(opts.get()).unwrap_or(Value::Null);
     let pool = Pool {
