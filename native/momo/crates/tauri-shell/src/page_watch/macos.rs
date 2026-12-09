@@ -5,11 +5,11 @@
 //! running, told nobody, and the view never loaded again (measured 19 Nov 2026).
 #![allow(unsafe_code)]
 
+use crate::wire::WireError;
 use block2::RcBlock;
 use objc2::runtime::AnyObject;
 use objc2::{msg_send, sel};
 use objc2_foundation::NSString;
-use shell_core::wire::WireError;
 use std::panic::AssertUnwindSafe;
 use tauri::WebviewWindow;
 

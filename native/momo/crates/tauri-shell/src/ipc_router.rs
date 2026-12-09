@@ -687,10 +687,7 @@ mod tests {
     #[test]
     fn notify_settings_panes_are_valid_external_urls() {
         for pane in notify_settings_panes() {
-            assert_eq!(
-                shell_core::shell_args::validate_external_url(pane),
-                Ok(*pane)
-            );
+            assert_eq!(crate::shell_args::validate_external_url(pane), Ok(*pane));
         }
     }
 }

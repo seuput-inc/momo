@@ -1,6 +1,6 @@
 //! What is left of `net.*`'s pure parts (PROTOCOL.md §10) once `net.fetch`/`net.request` went (H final
 //! twenty-second unit): Chromium's `net::ERR_…` names for navigation failures, and `net.resolveHost`'s cache option,
-//! system lookup and endpoint JSON. No CEF in here, so `cargo test` covers it.
+//! system lookup and endpoint JSON. No engine in here, so `cargo test` covers it.
 
 use std::net::IpAddr;
 
@@ -22,7 +22,7 @@ pub fn error_code(name: &str) -> Option<i32> {
         .find_map(|(code, candidate)| (*candidate == name).then_some(*code))
 }
 
-/// `net.resolveHost`'s answer for the addresses CEF resolved; an entry that is not an IP address is left out.
+/// `net.resolveHost`'s answer for the addresses `resolve_system` found; an entry that is not an IP address is left out.
 pub fn endpoints_json(addresses: &[String]) -> Value {
     let endpoints: Vec<Value> = addresses
         .iter()
@@ -40,9 +40,9 @@ pub fn endpoints_json(addresses: &[String]) -> Value {
 /// Electron's `net.resolveHost` option `cacheUsage`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CacheUsage {
-    /// Chromium's host cache may answer (the default).
+    /// A cached answer may do (the default; `resolve_system` asks the OS each time).
     Allowed,
-    /// A stale entry may answer too. CEF's resolver cannot be asked for that, so it behaves as `Allowed`.
+    /// A stale entry may answer too. Accepted for Electron's sake: every lookup is `resolve_system`'s fresh one.
     StaleAllowed,
     /// A fresh lookup, never the cache.
     Disallowed,
