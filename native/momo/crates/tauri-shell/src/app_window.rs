@@ -42,19 +42,8 @@ fn mica_supported(windows_build: Option<u32>) -> bool {
 }
 
 #[cfg(windows)]
-#[allow(unsafe_code)]
 fn windows_build() -> Option<u32> {
-    use windows_sys::Win32::System::SystemInformation::OSVERSIONINFOW;
-    #[link(name = "ntdll")]
-    unsafe extern "system" {
-        fn RtlGetVersion(info: *mut OSVERSIONINFOW) -> i32;
-    }
-    // SAFETY: OSVERSIONINFOW is plain integers and a UTF-16 array, for which all zeros is a valid value.
-    let mut info: OSVERSIONINFOW = unsafe { std::mem::zeroed() };
-    info.dwOSVersionInfoSize = size_of::<OSVERSIONINFOW>() as u32;
-    // SAFETY: `info` is a live OSVERSIONINFOW with its size set, which the call only writes. Node's `os.release()`
-    // reads the same call (libuv's uv_os_uname).
-    (unsafe { RtlGetVersion(&raw mut info) } == 0).then_some(info.dwBuildNumber)
+    crate::system_info::windows_version().map(|(_, _, build)| build)
 }
 #[cfg(not(windows))]
 fn windows_build() -> Option<u32> {

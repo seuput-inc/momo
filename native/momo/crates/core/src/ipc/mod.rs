@@ -924,10 +924,6 @@ const OWNED: &[Owned] = &[
         handler: crate::stats::ipc::ipc_stats_fetch,
     },
     Owned {
-        channel: "system:info",
-        handler: crate::procs::ipc::ipc_system_info,
-    },
-    Owned {
         channel: "system:notify",
         handler: crate::procs::ipc::ipc_system_notify,
     },

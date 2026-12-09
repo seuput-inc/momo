@@ -178,7 +178,6 @@ import {
 import { AgentControlRuntime, CARD_TIMEOUT_MS } from "./agent-control/host";
 import type { AnswerStep } from "./agent-control/target-answer";
 import { quitApproved, requestQuit } from "./app-quit";
-import { appVersion } from "./app-update-host";
 import { Autopilot, type AutopilotCommand, type AutopilotNotice } from "./autopilot";
 import { routeHostAutopilotNotice } from "./autopilot-notice-route";
 import { localBotChatOpener } from "./bot-chat-tab";
@@ -268,14 +267,12 @@ import {
 import { publishLanguage } from "./shell-host/electron/index";
 import { previewProfileHost, readClipboardText } from "./shell-host/shell-calls";
 import type { SidebarProjects } from "./sidebar-projects";
-import { deviceLanguage } from "./sidecar-factory";
 import type { SidecarPool } from "./sidecar-pool";
 import type { BotLaunch, SidecarLike } from "./sidecar-types";
 import { shellSpawnEnv } from "./spawn-env";
 import { registerSshToolsIpc } from "./ssh/ipc";
 import { markStartupFromRenderer } from "./startup-timing";
 import { stockHelperRequest } from "./stock-helper";
-import { shellEngine } from "./system-version";
 import {
 	applyTabAccountSelection,
 	applyTabBackend,
@@ -3505,16 +3502,6 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 				throw new Error("Remove Momo from this computer runs on that computer's own window");
 			return deps.removeFromComputer();
 		},
-		systemInfo: () => ({
-			appVersion: appVersion(),
-			platform: process.platform,
-			arch: process.arch,
-			deviceLanguage: deviceLanguage() ?? null,
-			osRelease: os.release(),
-			electron: shellEngine(),
-			chrome: process.versions.chrome ?? "?",
-			node: process.versions.node ?? "?",
-		}),
 		openExternal: async (call: CoreIpcPortCall) => {
 			const url = call.args?.[0];
 			if (typeof url === "string") await deps.openPageExternal(url);
