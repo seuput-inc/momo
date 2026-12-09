@@ -43,7 +43,7 @@ fn send_bytes(bytes: Vec<u8>) {
 
 /// An event to Node (no answer). Dropped before Node connected.
 pub fn event(name: &str, data: Value) {
-    send_bytes(wire::event(name, data, None));
+    send_bytes(wire::event(name, data));
 }
 
 /// A request to Node; `callback` runs on the reader thread when the answer arrives.
