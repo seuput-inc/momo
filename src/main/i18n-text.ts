@@ -83,12 +83,9 @@ export const MAIN_TEXT = {
 		en: "It has waited {days} day(s) (checks usually take under an hour), so this computer stays on omp {installed}. Update now in Settings › Updates & about installs it anyway.",
 		ko: "{days}일째 기다리고 있어서(보통 한 시간 안에 끝나요) 이 컴퓨터는 omp {installed} 판을 그대로 써요. 설정 › 업데이트 및 정보에서 지금 업데이트를 누르면 바로 설치돼요.",
 	},
-	// A window whose page stopped answering a second time within the hour and was started again (window.ts).
-	"rendererHang.title": { en: "Momo's window stopped responding again", ko: "Momo 창이 또 멈췄어요" },
-	"rendererHang.body": {
-		en: "Its page was started again by itself, with its tabs and sessions. Nothing was lost.",
-		ko: "창의 화면을 자동으로 다시 띄웠어요. 탭과 세션은 그대로예요.",
-	},
+	// A window whose page stopped answering a second time within the hour and was started again (the shell's, `native_labels.json`).
+	"rendererHang.title": NATIVE_LABELS["rendererHang.title"],
+	"rendererHang.body": NATIVE_LABELS["rendererHang.body"],
 	// Tabs a lost core took that have no omp again minutes later (sidecar.ts `onRecoveryStuck`): one notice per loss.
 	"recovery.stuckTitle": { en: "Sessions did not come back", ko: "세션이 다시 열리지 않았어요" },
 	"recovery.stuckBody": {

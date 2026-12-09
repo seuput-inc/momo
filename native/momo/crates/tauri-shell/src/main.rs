@@ -2056,6 +2056,7 @@ fn run() -> Result<i32, Box<dyn std::error::Error>> {
     };
     let mut facts = facts::collect(&launch, &mut log::log);
     last_close::set_icon(facts["appIcon"]["path"].as_str());
+    notification_popup::window::set_app_icon(&facts["appIcon"]);
     #[cfg(target_os = "macos")]
     let downloads = PathBuf::from(
         facts["paths"]["downloads"]
