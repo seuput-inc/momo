@@ -760,8 +760,11 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			const target = deps.sidecarPool.tabTarget(caller.win, tabId);
 			const sidecar = target && !target.device ? deps.sidecarPool.sidecarOf(target.tabId) : null;
 			if (!target || !sidecar) throw new Error("Only a tab on this computer shows its files in the Preview");
-			const { record } = await visuals.open(target.tabId, sidecar.cwd, { target: file });
-			caller.win.webContents.send(PREVIEW_VISUAL, { tabId, visualId: record.id } satisfies PreviewVisualEvent);
+			// The agent's own `open` (`visual.tool`): the same checks, limits and line of opens; its `reveal` is the visual.
+			const step = await visuals.tool(target.tabId, sidecar.cwd, { action: "open", target: file });
+			const visualId = "text" in step && !step.isError ? step.reveal : undefined;
+			if (!visualId) throw new Error("text" in step ? step.text : "Invalid file");
+			caller.win.webContents.send(PREVIEW_VISUAL, { tabId, visualId } satisfies PreviewVisualEvent);
 		},
 		// A paired host tab's dev server in this window's Preview (Orca's paired server forwards, H105): a stand-in here
 		// whose connections the host dials only to a port the tab's own processes listen on (remote/port-tunnels.ts).

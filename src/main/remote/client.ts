@@ -6,9 +6,11 @@
  * refused-retry window). The core numbers every request on the link, keeps its deadline and matches its answer
  * (`remote.client.send`), telling it as `remote.client.answer` on the stream the link's events take: a reply's answer
  * before the frames behind it, a link's end after its `offline`. It hands each `tab.event` to the device's tab in the
- * core (`tabs.rs`). Main hears the link's other events here.
+ * core (`tabs.rs`), and keeps what the host tells of itself (`host_view.rs`: its opened tabs and Mobile web address),
+ * told here with the state. Main hears the link's other events here.
  */
 import { EventEmitter } from "node:events";
+import type { RemoteOpenedTab } from "../../shared/ipc-types";
 import { CORE_EXITED, core } from "../core/process";
 import { openAgain } from "../core/reopen";
 import type { HostHello } from "./host-server";
@@ -197,6 +199,9 @@ interface ClientTold {
 	hello: HostHello | null;
 	host: PairedHost;
 	link: number | null;
+	/** While online, what the host told of itself (`devices/host_view.rs`); null when it told none. */
+	remoteOpened: RemoteOpenedTab[] | null;
+	webUrl: string | null;
 }
 
 const clients = new Map<number, RemoteClient>();
@@ -240,6 +245,8 @@ export class RemoteClient {
 	#state: LinkState = "offline";
 	#hello: HostHello | null = null;
 	#error: string | null = null;
+	#remoteOpened: RemoteOpenedTab[] | null = null;
+	#webUrl: string | null = null;
 	#link: Link | null = null;
 	#closed = false;
 	/** `connect` was called: the core is reconnecting this link. */
@@ -269,6 +276,16 @@ export class RemoteClient {
 	/** Why the last attempt failed (`unreachable`, a refusal code, `key_mismatch`, `protocol`); null once online. */
 	get error(): string | null {
 		return this.#error;
+	}
+
+	/** The tabs the host's sessions opened on paired devices (one this computer holds marked `here`); null offline. */
+	get remoteOpened(): RemoteOpenedTab[] | null {
+		return this.#state === "online" ? this.#remoteOpened : null;
+	}
+
+	/** The host's Mobile web address; null offline, while it serves no phones, or from an older host. */
+	get webUrl(): string | null {
+		return this.#state === "online" ? this.#webUrl : null;
 	}
 
 	get host(): PairedHost {
@@ -420,7 +437,12 @@ export class RemoteClient {
 
 	on(event: "state", fn: (state: LinkState) => void): void;
 	on(event: "event", fn: (event: string, data: unknown) => void): void;
-	on(event: "state" | "event", fn: ((state: LinkState) => void) | ((event: string, data: unknown) => void)): void {
+	/** While online, the host told a change of `remoteOpened` or `webUrl`. */
+	on(event: "view", fn: () => void): void;
+	on(
+		event: "state" | "event" | "view",
+		fn: ((state: LinkState) => void) | ((event: string, data: unknown) => void),
+	): void {
 		this.#emitter.on(event, fn);
 	}
 
@@ -436,6 +458,12 @@ export class RemoteClient {
 		this.#host = { ...told.host, addresses: [...told.host.addresses] };
 		this.#hello = told.hello;
 		this.#error = told.error;
+		// Told again with every other change of the client: compared, so a host rename is no view change.
+		const viewed =
+			(told.webUrl ?? null) !== this.#webUrl ||
+			JSON.stringify(told.remoteOpened ?? null) !== JSON.stringify(this.#remoteOpened);
+		this.#remoteOpened = told.remoteOpened ?? null;
+		this.#webUrl = told.webUrl ?? null;
 		if (told.state === "online" && told.link !== null && this.#link?.id !== told.link) {
 			const link = new Link(told.link);
 			this.#link = link;
@@ -445,7 +473,9 @@ export class RemoteClient {
 			link.listen(message => this.#onMessage(message));
 		}
 		if (told.state !== "online") this.#dropLink(`${this.#host.name} went offline`);
+		const moved = told.state !== this.#state;
 		this.#setState(told.state);
+		if (viewed && !moved && told.state === "online") this.#emitter.emit("view");
 	}
 
 	/** A transition the core logged for this link. */

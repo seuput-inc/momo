@@ -35,7 +35,6 @@ import {
 	type IpcHostSchedules,
 	type IpcSessionLinksChanged,
 	type IpcSessionsChanged,
-	type RemoteOpenedTab,
 	type RemoteState,
 	type SessionInfo,
 	type TailnetComputer,
@@ -85,11 +84,8 @@ import {
 	KEPT_TABS_METHOD,
 	KeptTab,
 	KeptTabsReply,
-	MOBILE_WEB_LINK_EVENT,
-	MOBILE_WEB_LINK_METHOD,
 	MODEL_WAIT_EVENT,
 	MODELS_CHANGED_EVENT,
-	MobileWebLinkReply,
 	OMP_UPDATE_EVENT,
 	OmpUpdateStateSchema,
 	PORT_TUNNEL_EVENT,
@@ -97,10 +93,6 @@ import {
 	PREVIEW_RELAY_EVENT,
 	PROJECTS_EVENT,
 	PreviewRelayEvent,
-	REMOTE_OPENED_EVENT,
-	REMOTE_OPENED_METHOD,
-	RemoteOpenedReply,
-	RemoteOpenedTabSchema,
 	SCHEDULES_EVENT,
 	SchedulesStateSchema,
 	SESSION_LINKS_EVENT,
@@ -230,10 +222,6 @@ interface HostLink {
 	sessions: HostSessionList;
 	/** What the host built of its sessions' live state (`host.summaries`); unset while offline or from an older host. */
 	summaries?: VersionedSummaries;
-	/** The tabs the host's windows hold on a paired device that its sessions opened (`host.remoteOpened`). */
-	remoteOpened?: RemoteOpenedTab[];
-	/** The host's Mobile web address (`host.mobileWeb.link`); unset while offline, not serving, or from an older host. */
-	webUrl?: string;
 	/** Open agent-browsing tunnels to this host's tab relays, by rtab (`previewRelay`). */
 	relays: Map<string, LinkRelaySocket>;
 }
@@ -1088,8 +1076,6 @@ export class RemoteDevices {
 					link.summaries = undefined;
 					this.#broadcastSummaries(deviceId, OFFLINE_SUMMARIES);
 				}
-				link.remoteOpened = undefined;
-				link.webUrl = undefined;
 			}
 			this.#broadcastState();
 			// The host's bots stay listed from their last copy while it is away; the copy is read again as it comes back.
@@ -1101,11 +1087,12 @@ export class RemoteDevices {
 			void this.#readBots(deviceId, link);
 			if (this.#legacyBotsDemand) void this.#readLegacy(deviceId, link).catch(() => {});
 			void this.#readSummaries(deviceId, link);
-			void this.#readRemoteOpened(link);
-			void this.#readWebLink(link);
 			// Its session list went stale while it was away (or never loaded).
 			link.sessions.stale();
 			for (const listener of this.#hostOnline) listener(deviceId);
+		});
+		client.on("view", () => {
+			if (this.#links.get(deviceId) === link) this.#broadcastState();
 		});
 		client.on("event", (event, data) => {
 			if (event === "host.item.check") {
@@ -1213,14 +1200,6 @@ export class RemoteDevices {
 			if (event === SESSIONS_DELETED_EVENT) {
 				const reply = SessionsDeletedReply.safeParse(data);
 				if (reply.success) this.#sessionsDeleted(deviceId, reply.data.paths, reply.data.backend);
-				return;
-			}
-			if (event === REMOTE_OPENED_EVENT) {
-				this.#setRemoteOpened(link, data);
-				return;
-			}
-			if (event === MOBILE_WEB_LINK_EVENT) {
-				this.#setWebLink(link, data);
 				return;
 			}
 			if (event === PROJECTS_EVENT) {
@@ -1388,46 +1367,6 @@ export class RemoteDevices {
 		return link?.client.state === "online" ? (link.summaries ?? null) : null;
 	}
 
-	/** The tabs the host's sessions opened on paired devices, as the link comes up; an older host does not know the method. */
-	async #readRemoteOpened(link: HostLink): Promise<void> {
-		try {
-			this.#setRemoteOpened(link, await link.client.request<unknown>(REMOTE_OPENED_METHOD, {}));
-		} catch {
-			// unsupported, or the link dropped again: the next push or link-up says it.
-		}
-	}
-
-	/** One the host opened on this computer is marked `here`: it is one of the sessions this computer runs for it. */
-	#setRemoteOpened(link: HostLink, data: unknown): void {
-		const reply = RemoteOpenedReply.safeParse(data);
-		if (!reply.success || link.client.state !== "online") return;
-		link.remoteOpened = reply.data.tabs.flatMap(entry => {
-			const tab = RemoteOpenedTabSchema.safeParse(entry);
-			if (!tab.success) return [];
-			const { here: _here, ...facts } = tab.data as RemoteOpenedTab;
-			return [facts.device === this.deviceId ? { ...facts, here: true as const } : facts];
-		});
-		this.#broadcastState();
-	}
-
-	/** The host's Mobile web address as the link comes up; an older host does not know the method. */
-	async #readWebLink(link: HostLink): Promise<void> {
-		try {
-			this.#setWebLink(link, await link.client.request<unknown>(MOBILE_WEB_LINK_METHOD, {}));
-		} catch {
-			// unsupported, or the link dropped again: the next push or link-up says it.
-		}
-	}
-
-	#setWebLink(link: HostLink, data: unknown): void {
-		const reply = MobileWebLinkReply.safeParse(data);
-		if (!reply.success || link.client.state !== "online") return;
-		const url = reply.data.url ?? undefined;
-		if (url === link.webUrl) return;
-		link.webUrl = url;
-		this.#broadcastState();
-	}
-
 	#hostView(deviceId: string): HostView | null {
 		const link = this.#links.get(deviceId);
 		const client = link?.client;
@@ -1439,8 +1378,9 @@ export class RemoteDevices {
 			// Only while connected: the last hello says nothing of a host that may have updated since.
 			if (client.state === "online") view.appVersion = client.hello.appVersion;
 		}
-		if (client.state === "online" && link.remoteOpened) view.remoteOpened = link.remoteOpened;
-		if (client.state === "online" && link.webUrl) view.webUrl = link.webUrl;
+		// What the host told of itself on the link that is up, as the core's client holds it (`devices/host_view.rs`).
+		if (client.remoteOpened) view.remoteOpened = client.remoteOpened;
+		if (client.webUrl) view.webUrl = client.webUrl;
 		return view;
 	}
 

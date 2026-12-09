@@ -24,6 +24,7 @@ import { unsavedSessionKey } from "../shared/session-summary";
 import { answeringBot } from "./agent-control/target-answer";
 import { localBotChatOpener } from "./bot-chat-tab";
 import { hub } from "./core/hub";
+import { CorePort } from "./core/ports";
 import { core } from "./core/process";
 import { deletedSessions, initDeletedSessions } from "./deleted-sessions";
 import type { SidecarSessionIdentity, SidecarStartGate } from "./sidecar";
@@ -546,7 +547,7 @@ describe("local Bots tab acquisition", () => {
 
 		// Active turn -> rejected atomically, tab stays owned.
 		sidecar.emit("events", [{ type: "agent_start" }]);
-		expect(pool.releaseTab("busy-tab", undefined, undefined, true)).toBe(false);
+		expect(pool.releaseTab("busy-tab", undefined, true)).toBe(false);
 		expect(pool.sidecarOf("busy-tab")).toBe(sidecar);
 		expect(pool.sessionOwner("/home")?.tabId).toBe("busy-tab");
 
@@ -555,12 +556,12 @@ describe("local Bots tab acquisition", () => {
 			{ type: "agent_end", messages: [], isTerminal: true },
 			{ type: "auto_compaction_start" },
 		]);
-		expect(pool.releaseTab("busy-tab", undefined, undefined, true)).toBe(false);
+		expect(pool.releaseTab("busy-tab", undefined, true)).toBe(false);
 		expect(pool.sidecarOf("busy-tab")).toBe(sidecar);
 
 		// Once idle -> release succeeds.
 		sidecar.emit("events", [{ type: "auto_compaction_end" }]);
-		expect(pool.releaseTab("busy-tab", undefined, undefined, true)).toBe(true);
+		expect(pool.releaseTab("busy-tab", undefined, true)).toBe(true);
 		expect(pool.sidecarOf("busy-tab")).toBeNull();
 	});
 });
@@ -1398,6 +1399,9 @@ describe("SidecarPool tabs", () => {
 	});
 
 	it("keeps a paired page's tab while a live connection names it dirty, checked in the step that removes it", async () => {
+		// An agent's close (`tabs.agentClose`, the core's `ipc_release_tab`): main prepares it, the core checks the page.
+		const port = new CorePort({ prepareClose: () => true, closed: () => undefined });
+		await core().call("tabs.ipcPort", { port: port.id });
 		const { pool, sidecars } = fakePool();
 		const { win } = fakeWindow(1);
 		pool.acquire("/a", win, "t1");
@@ -1423,17 +1427,24 @@ describe("SidecarPool tabs", () => {
 			await host.sync();
 		};
 		const guard = { host: host.router.host, device: "phone" };
+		const agentClose = async () =>
+			(await core().call<boolean>("tabs.agentClose", { win: win.webContents.id, tab: "t1", unlessDirty: guard }))
+				.result;
 
-		await report("t1");
-		expect(pool.fileEdits(guard, "t1")).toBe("dirty");
-		expect(pool.releaseTab("t1", undefined, guard)).toBe(false);
-		expect(pool.size).toBe(1);
-		expect(sidecars[0]?.disposed).toBe(false);
+		try {
+			await report("t1");
+			expect(pool.fileEdits(guard, "t1")).toBe("dirty");
+			expect(await agentClose()).toBe(false);
+			expect(pool.size).toBe(1);
+			expect(sidecars[0]?.disposed).toBe(false);
 
-		await report(null);
-		expect(pool.releaseTab("t1", undefined, guard)).toBe(true);
-		expect(sidecars[0]?.disposed).toBe(true);
-		await page.dispose();
+			await report(null);
+			expect(await agentClose()).toBe(true);
+			expect(sidecars[0]?.disposed).toBe(true);
+		} finally {
+			await page.dispose();
+			port.close();
+		}
 	});
 
 	it("does not close a later turn that finished with the same reply", () => {
@@ -5428,7 +5439,7 @@ describe("the core's page sends (C4, C5: docs/rust-node-removal.md)", () => {
 		const first = pool.beginPendingStart("tab-pending");
 		expect(pool.tabFacts("tab-pending")?.busy).toBe(false);
 		expect(pool.sessionRunning("/s/pending.jsonl")).toBe(true);
-		expect(pool.releaseTab("tab-pending", undefined, undefined, true)).toBe(false);
+		expect(pool.releaseTab("tab-pending", undefined, true)).toBe(false);
 		expect(await pool.closeSessionTab("/s/pending.jsonl")).toBe(false);
 
 		// Sidecar starting -> ready while preparing must not wipe the preparing token.
@@ -5450,7 +5461,7 @@ describe("the core's page sends (C4, C5: docs/rust-node-removal.md)", () => {
 		expect(pool.tabFacts("tab-pending")?.busy).toBe(false);
 		first.cancel();
 		expect(pool.sessionRunning("/s/pending.jsonl")).toBe(true);
-		expect(pool.releaseTab("tab-pending", undefined, undefined, true)).toBe(false);
+		expect(pool.releaseTab("tab-pending", undefined, true)).toBe(false);
 		expect(await pool.closeSessionTab("/s/pending.jsonl")).toBe(false);
 		siblingPrep.cancel();
 		expect(pool.sessionRunning("/s/pending.jsonl")).toBe(false);
@@ -5469,11 +5480,11 @@ describe("the core's page sends (C4, C5: docs/rust-node-removal.md)", () => {
 		sidecar.emit("promptResult", { type: "prompt_result", id: "gui-m-unmatched", agentInvoked: false });
 		stillPreparing.cancel();
 		expect(pool.sessionRunning("/s/pending.jsonl")).toBe(true);
-		expect(pool.releaseTab("tab-pending", undefined, undefined, true)).toBe(false);
+		expect(pool.releaseTab("tab-pending", undefined, true)).toBe(false);
 
 		// Once A's matching prompt_result(agentInvoked=false) arrives, the tab becomes idle and closeable.
 		sidecar.emit("promptResult", { type: "prompt_result", id: "gui-m-101", agentInvoked: false });
 		expect(pool.sessionRunning("/s/pending.jsonl")).toBe(false);
-		expect(pool.releaseTab("tab-pending", undefined, undefined, true)).toBe(true);
+		expect(pool.releaseTab("tab-pending", undefined, true)).toBe(true);
 	});
 });
