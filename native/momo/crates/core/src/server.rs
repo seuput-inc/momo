@@ -32,6 +32,7 @@ pub fn registry() -> Registry {
     crate::agent::ipc::register(&mut registry);
     crate::agent::cli_manager::ipc::register(&mut registry);
     crate::aimemory::register(&mut registry);
+    crate::app_update::register(&mut registry);
     crate::archive::register(&mut registry);
     crate::browsers::register(&mut registry);
     crate::clock::register(&mut registry);
@@ -57,7 +58,6 @@ pub fn registry() -> Registry {
     crate::omp::register(&mut registry);
     crate::pool::register(&mut registry);
     crate::prefs::register(&mut registry);
-    crate::prefs_read::register(&mut registry);
     crate::profiles::ipc::register(&mut registry);
     crate::procs::register(&mut registry);
     crate::vms::ipc::register(&mut registry);

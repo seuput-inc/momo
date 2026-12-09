@@ -4,7 +4,6 @@
  * for the facts before any main code runs, so Electron's synchronous `app.getPath()` and friends work at module top
  * level, as they do there.
  */
-import type { UpdateStatus } from "../../../shared/ipc-types";
 import type { UiLanguage } from "../../../shared/ui-language";
 import { core } from "../../core/process";
 import type { DiagnosticBundleDeps } from "../../diagnostic-bundle";
@@ -98,30 +97,6 @@ export function serveSessions(sessions: {
 /** Main's UI language, which the shell's app menu and tray speak (`app.language`): at start and on every change. */
 export function publishLanguage(language: UiLanguage): void {
 	void client.event("app.language", { language });
-}
-
-/**
- * The shell's tray (`tauri-shell/src/tray.rs`): its menu asks for the updater's status as it opens, with when a check
- * last found nothing (epoch ms), and its update item runs the check, the download or the install here.
- */
-export function serveTray(tray: {
-	update(): { status: UpdateStatus; notAvailableAt: number | null };
-	runUpdate(action: "check" | "download" | "install"): void;
-}): void {
-	client.handle("tray.update", () => tray.update());
-	client.on("tray.runUpdate", ({ action }: { action?: unknown }) => {
-		if (action === "check" || action === "download" || action === "install") tray.runUpdate(action);
-	});
-}
-
-/**
- * Settings › General › Window's close-to-tray prefs as stored, which the shell's last-window close reads
- * (`tauri-shell/src/last_close.rs`): the shell reads them from the core when its core connection opens (`prefs.read`),
- * and each call of the returned function pushes a change (`app.closeToTray`), so a close never asks. The shell stores
- * its one-time tray notice through the core itself (`prefs.update`).
- */
-export function serveCloseToTray(read: () => { closeToTray: unknown; noticeShown: unknown }): () => void {
-	return (): void => void client.event("app.closeToTray", read());
 }
 
 export const diagnosticBundleFileName: DiagnosticBundleDeps["fileName"] = params =>
