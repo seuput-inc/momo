@@ -6,11 +6,17 @@
  * refused-retry window). The core numbers every request on the link, keeps its deadline and matches its answer
  * (`remote.client.send`), telling it as `remote.client.answer` on the stream the link's events take: a reply's answer
  * before the frames behind it, a link's end after its `offline`. It hands each `tab.event` to the device's tab in the
- * core (`tabs.rs`). Main hears the link's other events here.
+ * core (`tabs.rs`), keeps what the host tells of itself (`host_view.rs`: its opened tabs and Mobile web address),
+ * told here with the state, and checks the host's notices and session summaries (`notices.rs`), told here as `notice`.
+ * Main hears the link's other events here.
  */
 import { EventEmitter } from "node:events";
+import type { SharedBotsDelta } from "../../shared/bots";
+import type { RemoteOpenedTab } from "../../shared/ipc-types";
+import type { SummaryDelta, VersionedSummaries } from "../../shared/session-summary";
 import { CORE_EXITED, core } from "../core/process";
 import { openAgain } from "../core/reopen";
+import type { AutopilotNoticeEvent } from "./app-protocol";
 import type { HostHello } from "./host-server";
 import type { PairedHost } from "./hosts-store";
 import type { Identity } from "./identity";
@@ -197,7 +203,26 @@ interface ClientTold {
 	hello: HostHello | null;
 	host: PairedHost;
 	link: number | null;
+	/** While online, what the host told of itself (`devices/host_view.rs`); null when it told none. */
+	remoteOpened: RemoteOpenedTab[] | null;
+	webUrl: string | null;
 }
+
+/**
+ * A host's notice the core checked (`remote.client.notice`, `devices/notices.rs`): its model-wait counts, a change of its
+ * session links, its models.yml, its project list (as sent: main checks it), its bots or its item feed, sessions it
+ * deleted, an Autopilot run's notice, or a change of its session summaries that applies on the copy main holds.
+ */
+export type HostNotice =
+	| { kind: "modelWait"; data: { counts: Record<string, number> } }
+	| { kind: "sessionLinks"; data: null }
+	| { kind: "models"; data: null }
+	| { kind: "projects"; data: unknown }
+	| { kind: "sessionsDeleted"; data: { paths: string[]; backend?: unknown } }
+	| { kind: "autopilot"; data: AutopilotNoticeEvent }
+	| { kind: "bots"; data: SharedBotsDelta }
+	| { kind: "itemsV2"; data: null }
+	| { kind: "summaries"; data: SummaryDelta | VersionedSummaries };
 
 const clients = new Map<number, RemoteClient>();
 let routed = false;
@@ -212,6 +237,10 @@ function route(): void {
 	process.on("remote.client.answer", data =>
 		clients.get((data as ClientAnswer).client)?.answered(data as ClientAnswer),
 	);
+	process.on("remote.client.notice", data => {
+		const { client, ...notice } = data as HostNotice & { client: number };
+		clients.get(client)?.noticed(notice as HostNotice);
+	});
 	process.on("remote.client.log", data => {
 		const { client, event, details } = data as {
 			client: number;
@@ -240,6 +269,8 @@ export class RemoteClient {
 	#state: LinkState = "offline";
 	#hello: HostHello | null = null;
 	#error: string | null = null;
+	#remoteOpened: RemoteOpenedTab[] | null = null;
+	#webUrl: string | null = null;
 	#link: Link | null = null;
 	#closed = false;
 	/** `connect` was called: the core is reconnecting this link. */
@@ -271,6 +302,16 @@ export class RemoteClient {
 		return this.#error;
 	}
 
+	/** The tabs the host's sessions opened on paired devices (one this computer holds marked `here`); null offline. */
+	get remoteOpened(): RemoteOpenedTab[] | null {
+		return this.#state === "online" ? this.#remoteOpened : null;
+	}
+
+	/** The host's Mobile web address; null offline, while it serves no phones, or from an older host. */
+	get webUrl(): string | null {
+		return this.#state === "online" ? this.#webUrl : null;
+	}
+
 	get host(): PairedHost {
 		return { ...this.#host, addresses: [...this.#host.addresses] };
 	}
@@ -285,13 +326,6 @@ export class RemoteClient {
 			client => core().push(method, { client, ...params }),
 			() => undefined,
 		);
-	}
-
-	/** The host announced a new name (`host.name`): show and remember it. */
-	hostRenamed(name: string): void {
-		this.#host.name = name;
-		if (this.#hello) this.#hello = { ...this.#hello, name };
-		this.#push("remote.client.hostRenamed", { name });
 	}
 
 	/** Start (or keep) the link; while waiting out a backoff, retry now. */
@@ -427,7 +461,14 @@ export class RemoteClient {
 
 	on(event: "state", fn: (state: LinkState) => void): void;
 	on(event: "event", fn: (event: string, data: unknown) => void): void;
-	on(event: "state" | "event", fn: ((state: LinkState) => void) | ((event: string, data: unknown) => void)): void {
+	/** While online, the host told a change of `remoteOpened` or `webUrl`. */
+	on(event: "view", fn: () => void): void;
+	/** A notice of the host's the core checked. */
+	on(event: "notice", fn: (notice: HostNotice) => void): void;
+	on(
+		event: "state" | "event" | "view" | "notice",
+		fn: ((state: LinkState) => void) | ((event: string, data: unknown) => void) | ((notice: HostNotice) => void),
+	): void {
 		this.#emitter.on(event, fn);
 	}
 
@@ -443,6 +484,12 @@ export class RemoteClient {
 		this.#host = { ...told.host, addresses: [...told.host.addresses] };
 		this.#hello = told.hello;
 		this.#error = told.error;
+		// Told again with every other change of the client: compared, so a host rename is no view change.
+		const viewed =
+			(told.webUrl ?? null) !== this.#webUrl ||
+			JSON.stringify(told.remoteOpened ?? null) !== JSON.stringify(this.#remoteOpened);
+		this.#remoteOpened = told.remoteOpened ?? null;
+		this.#webUrl = told.webUrl ?? null;
 		if (told.state === "online" && told.link !== null && this.#link?.id !== told.link) {
 			const link = new Link(told.link);
 			this.#link = link;
@@ -452,7 +499,14 @@ export class RemoteClient {
 			link.listen(message => this.#onMessage(message));
 		}
 		if (told.state !== "online") this.#dropLink(`${this.#host.name} went offline`);
+		const moved = told.state !== this.#state;
 		this.#setState(told.state);
+		if (viewed && !moved && told.state === "online") this.#emitter.emit("view");
+	}
+
+	/** A notice of the host's the core checked, in its place among the link's events. */
+	noticed(notice: HostNotice): void {
+		if (!this.#closed) this.#emitter.emit("notice", notice);
 	}
 
 	/** A transition the core logged for this link. */

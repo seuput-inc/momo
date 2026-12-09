@@ -173,6 +173,39 @@ describe("ProviderPicker featured group", () => {
 		expect(featuredIds()).toEqual(["openai-codex", "openrouter", "xai-oauth"]);
 	});
 
+	it("offers Google AI Ultra's sign-in as Google's card, with the Gemini API key inside it (omp 19.4.10+)", async () => {
+		const login = fakeLogin();
+		const withGoogle = [
+			...stock,
+			row("google", "Gemini API key"),
+			row("google-ai-ultra", "Sign in with Google (AI Ultra)"),
+		];
+		await mount(withGoogle, login);
+		expect(featuredIds()).toEqual(["openai-codex", "anthropic", "google-ai-ultra", "openrouter", "xai-oauth"]);
+		const card = document.querySelector('[data-featured-provider="google-ai-ultra"]');
+		expect(card?.querySelector("button")?.textContent).toBe(
+			`Gemini (AI Ultra)${translate("providers.featured.subscription")}${translate("providers.featured.signIn")}`,
+		);
+		expect(card?.querySelector('[data-provider-mark="gemini"]')).not.toBeNull();
+		expect(card?.querySelectorAll("button").length).toBe(2);
+		// Neither Google login is repeated under Other providers.
+		expect(otherIds()).toEqual(["deepseek", "groq"]);
+		const click = (selector: string) =>
+			act(async () => (document.querySelector(selector) as unknown as HTMLButtonElement).click());
+		await click('[data-featured-provider="google-ai-ultra"] button');
+		await click('[data-featured-provider="google-ai-ultra"] button[data-provider-connect="google"]');
+		expect(login.start.mock.calls.map(call => call[0])).toEqual(["google-ai-ultra", "google"]);
+	});
+
+	it("keeps Google's card on an omp without the AI Ultra sign-in, as the Gemini API key alone", async () => {
+		await mount([...stock, row("google", "Google Gemini")], fakeLogin());
+		expect(featuredIds()).toEqual(["openai-codex", "anthropic", "google-ai-ultra", "openrouter", "xai-oauth"]);
+		const card = document.querySelector('[data-featured-provider="google-ai-ultra"]');
+		expect(card?.querySelectorAll("button").length).toBe(1);
+		expect(card?.querySelector("button")?.getAttribute("data-provider-connect")).toBe("google");
+		expect(card?.textContent).toContain(translate("providers.featured.apiKey"));
+	});
+
 	it("is a flat search result without the group while searching", async () => {
 		await mount(stock, fakeLogin());
 		const input = document.querySelector('input[type="search"]') as unknown as Record<string, unknown>;

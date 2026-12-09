@@ -29,10 +29,10 @@ The core's wire (`crates/base/src/wire.rs`), over the named pipe / unix socket t
   `view.create`: Electron's constructors return at once with `win.id` and `win.webContents.id` readable, so they
   cannot wait for an answer. The shell processes requests in arrival order, so an op sent right after a `create`
   finds its target; a request about an id the shell does not know answers `gone`.
-- Requests that need CEF (`win.*`, `wc.*`, `view.*`, `session.*`, `menu.*`, `tray.*`, `dialog.*`, `clipboard.*`,
-  `shell.*`, `notification.*`, `theme.*`, `power.*`, `shortcut.*`, `net.*`, `system.*`) are sent by the shim only
+- Requests that need the host's UI (`win.*`, `wc.*`, `view.*`, `session.*`, `menu.*`, `dialog.*`, `clipboard.*`,
+  `shell.*`, `notification.*`, `theme.*`, `power.*`, `net.*`, `system.*`) are sent by the shim only
   **after `app.init` is answered** (it holds earlier calls, in order); `hello` and `app.*` are never held. The shell therefore
-  never has to queue work for a CEF that is not up.
+  never has to queue work for a UI that is not up.
 - Rects are `{x, y, width, height}` in DIP (device independent pixels, Electron's unit); colours are CSS strings
   (`#rrggbb`, `#rrggbbaa`, `rgb(…)`).
 
@@ -85,13 +85,12 @@ Display = { id, label, bounds: Rect, workArea: Rect, scaleFactor, rotation: 0|90
 
 | Method | Asks | Params | Result / notes |
 |---|---|---|---|
-| `app.init` | Node | `{name, switches: [[name, value\|null]], schemes: Scheme[], disableHardwareAcceleration: boolean, appUserModelId?: string, activationPolicy?: "regular"\|"accessory"\|"prohibited", aboutPanel?: {applicationName?, iconPath?}}` | `{}` — sent once, on the first macrotask after main's top-level code ran (everything Electron's main does before `whenReady`). The shell answers once it applied them (CEF: initialised with these switches and schemes); the answer is Node's `ready` (`app.whenReady()` resolves, held requests go). |
-| `app.exit` | Node | `{code, setup?}` | `{}` after the shell accepts the exit and preceding `app.relaunch`. Node waits for this receipt before ending. The shell closes windows without asking, tears CEF down and exits with `code`; a pending relaunch starts after teardown. |
+| `app.init` | Node | `{name, switches: [[name, value\|null]], schemes: Scheme[], disableHardwareAcceleration: boolean, appUserModelId?: string, activationPolicy?: "regular"\|"accessory"\|"prohibited", aboutPanel?: {applicationName?, iconPath?}}` | `{}` — sent once, on the first macrotask after main's top-level code ran (everything Electron's main does before `whenReady`). The shell answers once it applied them; the answer is Node's `ready` (`app.whenReady()` resolves, held requests go). |
+| `app.exit` | Node | `{code, setup?}` | `{}` after the shell accepts the exit and preceding `app.relaunch`. Node waits for this receipt before ending. The shell closes windows without asking, tears its web views down and exits with `code`; a pending relaunch starts after teardown. |
 | `app.relaunch` (event) | Node | `{args: string[] \| null}` | After the shell exits, start `exe` again with `args`, or its own launch args when `null` (Electron's default). Last call wins. |
 | `app.focus` | Node | `{steal?: boolean}` | `{}` |
 | `app.hide` / `app.show` | Node | `{}` | macOS `NSApp hide/unhide`; no-op elsewhere. |
 | `app.setBadge` | Node | `{text}` | macOS Dock badge (`app.dock.setBadge`); no-op elsewhere. |
-| `app.setRunProgress` | Node | `{state: "working"\|"waiting"\|"idle"}` | CEF only. Tauri: the pages' `progress:set` reaches the shell itself (`tauri-shell/src/tray.rs`, one waiting window outranks one working), which sets the macOS Dock badge (● working, ! waiting) and Dock progress, Windows taskbar progress on every app window (0.5 working, 0.75 waiting, none idle; `app_window.rs`). |
 | `app.language` (event) | Node→shell | `{language: "en"\|"ko"}` | Tauri: main's UI language, at start (before `session.ready`) and on every change. The shell installs its app menu in it (`app_menu.rs`); the tray's menu uses it until a page reported its own, and the tray notice speaks it. |
 | `app.closeToTrayNoticeShown` (event) | shell (native) | `{}` | Tauri: the shell showed the one-time "keeps running in the tray" notice; answered in the shell (`native_sink.rs`), never sent to Node: the core's `prefs.update` stores `closeToTrayNoticeShown: true` and tells main's prefs copies `changed`. |
 | `window.notice` | shell (native) | `{kind: "hang"\|"resources"\|"crash"}` | Tauri: answered in the shell (`native_sink.rs`), never sent to Node. `hang` shows the stuck-page notification (`null`); `resources` and `crash` answer the restart dialog's `{message, detail, buttons: [restart, other]}` in the app's language, the first with the running and total tabs (the core's `pool.quitRisk`). |
@@ -99,17 +98,12 @@ Display = { id, label, bounds: Rect, workArea: Rect, scaleFactor, rotation: 0|90
 | `window.cwd` (event) | Node→shell | `{wcId, cwd}` | Tauri: the folder an app window works in (main's window record), when the window is made and on each change; the shell's `window.log` lines carry it. |
 | `app.setDockIcon` | Node | `{}` + `bin` PNG | macOS `app.dock.setIcon`. |
 | `app.setAppUserModelId` | Node | `{id}` | Windows AppUserModelID (also in `app.init`). |
-| `app.setAsDefaultProtocolClient` | Node | `{protocol}` | `{ok: boolean}` — CEF only; Node no longer asks (W2): `momo://` is registered once, by the Windows installer (`electron-builder.win.yml` `protocols`) and the macOS bundle's `CFBundleURLTypes`. The CEF shell registers its own exe: Windows `HKCU\Software\Classes\<protocol>` (`shell\open\command` = `"exe" "%1"`), macOS LaunchServices (`LSSetDefaultHandlerForURLScheme`). |
-| `app.showAboutPanel` | Node | `{}` | CEF only: macOS standard about panel using the init `aboutPanel` options; Windows: no-op. Tauri: the app menu's About items are AppKit's `about` role. |
 | `app.getGPUInfo` | Node | `{kind: "basic"\|"complete"}` | `{info: {gpuDevice: [{vendorId, deviceId, active, driverVendor?, driverVersion?, deviceString?}]}, features: Record<string,string>}`. `features` is Electron's `getGPUFeatureStatus()` (`gpu_compositing` is `"enabled"`, `"disabled_software"`, …); the shim serves the sync `getGPUFeatureStatus()` from the last answer. Resolves once the GPU process reported (CEF `GetGPUInfo`/the `chrome://gpu` feature status), never earlier. |
 | `app.startLaunchProtection` | Node | `{primary, enableGpu, disableGpu}` (booleans) | Tauri: `{guard, safeMode, software, stableAfterMs, logs}` after the selected profile's history/marker writes are attempted. Called once, before `app.init`. |
 | `app.launchEvent` | Node | `{op: "identity"\|"healthy"\|"stable"}` | Tauri: `null` or `{log}` after recording the GPU or launch stability. |
 | `app.previousRunEnd` | Node | `{ownPid: number}` | Tauri: the previous run's unclean-end report or `null`. Reads only this profile's runtime log. |
 | `app.consumeHangReports` | Node | `{}` | Tauri: zero to two log records from the previous main-thread hang. The primary instance consumes the marker before starting its new heartbeat. |
 | `app.diagnosticBundleFileName` | Node | `{title, localDate: [year, month, day], anonymized}` | Tauri returns the suggested `.zip` filename for the save dialog or Downloads. The month is 1-based. The title slug fits 40 UTF-16 code units without splitting a character. |
-| `app.secondInstance` (event) | shell→Node | `{kind:"url", url}` / `{kind:"path", path}` / `{kind:"focus"}` | CEF only. After skipping the executable, the first `momo://` URL wins; otherwise the first non-switch directory in the running shell’s cwd, else focus. A relative path is passed unchanged and ignored by main, not resolved in the second launch’s cwd. Tauri: the shell opens the same request itself (`tauri-shell/src/entry.rs`) and sends no event. |
-| `app.openUrl` (event) | shell→Node | `{url}` | CEF only: macOS `kAEGetURL` (and Windows protocol launches arrive as `secondInstance`). Tauri: the shell opens it itself; a `file:` URL is a folder or file (the window on it, else `session.spawnWindow {cwd}`). |
-| `app.openFile` (event) | shell→Node | `{path}` | CEF only: macOS `kAEOpenDocuments`. |
 | `session.spawnWindow` | shell→Node | `{cwd?}` | Tauri: `{win}` once Node made a window and its tab at `cwd` (with none, the saved layout, as a launch restores it), or `null` (a quit is approved, no tab could start). A Dock click with no window, the window shortcut, the tray or a menu item with none, an `momo://` link with none; New Window with the cwd `window.cwd` last told for the window it was chosen over; a folder (second launch, macOS open-file) no window's cwd is, resolved by the shell (`entry.rs` `resolve_absolute`, as `path.resolve`; a relative path is refused without asking). A folder some window's cwd is never reaches Node: the shell restores, shows and focuses that window. (`session.openPath` and `from` are gone, H final's twentieth unit.) |
 | `session.ready` (event) | Node→shell | `{}` | Tauri: Node's startup windows exist and it answers `session.*`. Links, folders and second launches that reached the shell before wait for it and then run one at a time, in order; a spawn asked before it is dropped. The tray appears now (never under `MOMO_HEADLESS=1`). |
 | `tray.update` | shell (native) | `{}` | Tauri: `{status: UpdateStatus, notAvailableAt: number\|null}` — asked each time the tray's menu opens (2 s; unanswered, the update item offers a check). `notAvailableAt`: epoch ms of the last check that found nothing (the item says "up to date" for 30 s after it). Answered in the shell (`native_sink.rs`), never sent to Node: the core's `appUpdate.tray` reads its updater owner (idle before main opened it). |
@@ -121,11 +115,21 @@ Display = { id, label, bounds: Rect, workArea: Rect, scaleFactor, rotation: 0|90
 | `app.updateReceipt` | Node | `{action}` or `{action:"record", mode:"nsis", trigger, version, local}` | `capture` remembers window presence before teardown. `record` writes the Windows install receipt and returns the helper log fields. `presence` reads a recent relaunch's presentation before restore. On the first loaded page `started` writes the start mark, consumes the prior receipt, and returns its log entries, local build outcome and held version. |
 | `app.openUpdateImage` | Node | `{file}` | macOS. Reveals the downloaded manual DMG in Finder and opens it. |
 | `app.quitHook` | shell→Node | `{step, update, code?, asked?: {approved}}` | `asked`: the shell asked for the quit itself since its last step (Tauri: Quit in the app menu `app-menu`, the tray `tray`, the last shown window's close `last-window`, a window's restart dialog answered "Restart now" `restart-prompt`/`crash-recovery`, a termination signal `signal`) and already wrote who asked to `gui-runtime.jsonl` (main's `app-quit` line, through the core's `logs.runtime`); Node takes it before the step's work: on `before` its `before-quit` writes no `shell` asker, and `approved: true` (no `confirm` follows) freezes main's state (`quitApproved`). One step at a time, each committing step (`finalize`, `teardown`) at most once; a stale answer is dropped. `before`/`confirm`/`close`/`will` answer a boolean (false vetoes; a later request resumes at `before`, never re-sending a committed step), `finalize`/`teardown`/`exit` `null`, `settle` 0 or 1 (the `exit` code). Any other answer stops the quit and is logged (`quit.fault`). |
-| `app.activate` (event) | shell→Node | `{hasVisibleWindows: boolean}` | CEF only: macOS Dock click. Tauri: the shell decides (`RunEvent::Reopen`): no window → `session.spawnWindow`, none visible → the focused or first window comes back, else nothing; nothing at all once a quit is approved. |
 | `app.childProcessGone` (event) | shell (native) | `{type, reason, exitCode, name?, serviceName?, launchDecision?}` | Never reaches Node on the Tauri shell: `native_sink.rs` writes main's `child-process` line and the guard's `{log}` through the core's `logs.runtime`, and a `relaunch` relaunches the shell. A WebView2 GPU failure can carry `{log, relaunch?}` after the guard writes the marker/history. Renderer crashes use `wc.event render-process-gone`. |
 
 `Scheme = {scheme, privileges: {standard?, secure?, bypassCSP?, allowServiceWorkers?, supportFetchAPI?, corsEnabled?, stream?, codeCache?}}`
 (Electron's `CustomScheme`). `app://momo` is the shell's own and is not registered here.
+
+Gone with the CEF shell (Node no longer asks them or hears them; the Tauri shell does the work itself):
+`app.setRunProgress` (the pages' `progress:set` reaches the shell, `tray.rs`, one waiting window outranking one working:
+the macOS Dock badge ● working / ! waiting and Dock progress, Windows taskbar progress on every app window, 0.5 working,
+0.75 waiting, none idle, `app_window.rs`), `app.setAsDefaultProtocolClient` (W2: `momo://` is registered once, by the
+Windows installer, `electron-builder.win.yml` `protocols`, and the macOS bundle's `CFBundleURLTypes`),
+`app.showAboutPanel` (the app menu's About items are AppKit's `about` role), the events `app.secondInstance`,
+`app.openUrl` and `app.openFile` (a second launch, a `momo://` link, a macOS open-file: `entry.rs` opens it, a `file:` URL
+as a folder or file, the window on it or else `session.spawnWindow {cwd}`), and `app.activate` (a Dock click is the shell's,
+`RunEvent::Reopen`: no window → `session.spawnWindow`, none visible → the focused or first window comes back, else nothing;
+nothing at all once a quit is approved).
 
 Not Node's to ask: single-instance (the shell enforces it before Node starts; `requestSingleInstanceLock()`
 answers `true` locally), the userData choice (`app.setPath("userData", dir)` only updates Node's table; the
@@ -137,7 +141,6 @@ shell's own resolution of the same switch/env is authoritative and equal in ever
 |---|---|---|---|
 | `win.create` | Node | `{winId, wcId, options}` | `{state: WinState}` — see options below. For `webPreferences.offscreen: true` there is no OS window: a windowless CEF browser (`wc.paint` events, `wc.frame`) and `state.visible` stays false. |
 | `win.op` | Node | `{winId, op, args}` | `{}` unless noted; the ops below. |
-| `win.closeRequested` | shell→Node | `{winId}` | CEF only (Tauri decides the close itself, `last_close.rs`; Node no longer answers this since W4, so the CEF shell closes the window). `{prevent: boolean}` — the person closed the window (caption button, Alt+F4, taskbar, ⌘W, `win.op close` is **not** this). The shim ran `close` listeners with `preventDefault`; the shell closes only when `prevent` is false, then emits `win.event closed`. No answer within 5 s counts as not prevented. |
 | `win.state` (event) | shell→Node | `WinState` + `{winId}` | pushed after every change; the shim answers `getBounds()`, `isMaximized()`, … synchronously from it. |
 | `win.event` (event) | shell→Node | `{winId, name, args?}` | `show`, `hide`, `focus`, `blur`, `minimize`, `maximize`, `unmaximize`, `restore`, `enter-full-screen`, `leave-full-screen`, `resize`, `move`, `ready-to-show`, `unresponsive`, `responsive`, `closed`. `focus`/`blur`/`closed` come *after* the `win.state` that shows their effect. |
 
@@ -301,8 +304,7 @@ path, a cookie or a password.
 ## 7. `menu.*`, `tray.*`
 
 `MenuItem = {id: string, label?, type?: "normal"\|"separator"\|"submenu"\|"checkbox"\|"radio", enabled?, visible?, checked?, accelerator?, sublabel?, toolTip?, role?, submenu?: MenuItem[]}`.
-The shim assigns every `id`; a click on an item with a JS `click` handler or a role it implements itself comes
-back as `menu.click`. Roles the shim implements by itself are expanded before sending (it sets the label default and
+The shim assigns every `id`; the item chosen in a popup comes back as `menu.popup`'s `itemId`. Roles the shim implements by itself are expanded before sending (it sets the label default and
 accelerator); `role` stays set only for those that need native handling: macOS `about`, `services`, `hide`,
 `hideOthers`, `unhide`, `front`, `zoom`, `quit`, `minimize`, `close` (and `appMenu`/`windowMenu` containers if used).
 On macOS, `undo`, `redo`, `cut`, `copy`, `paste` and `selectAll` without a custom click handler also keep their
@@ -310,21 +312,17 @@ role. AppKit sends the action to the first responder. A native edit does not pro
 
 Tauri: the application menu and the tray are the shell's own (`tauri-shell/src/app_menu.rs`, `tray.rs`; W3), built in
 main's UI language (`app.language`) and run by the shell. Node uses `menu.popup` only (the text-field context menu); the
-host answers `menu.setApplication` and `tray.*` `unsupported` and sends no `menu.click` or `tray.event`. Under the test
+host answers any other `menu.*` or `tray.*` (the CEF shell's `menu.setApplication`, `tray.create`, `tray.op`)
+`unsupported` and sends no `menu.click` or `tray.event`. Under the test
 inspector (`MOMO_TEST_NODE_INSPECT=1`) Node may ask `menu.testClick {menu: "app"\|"tray", label}`: the shell chooses
 the item with that label as a person's click does (the tray's menu after its `tray.update`), `{}` once found, `gone`
 when no item has that label; any other run answers `unsupported`.
 
 | Method | Asks | Params | Result |
 |---|---|---|---|
-| `menu.setApplication` | Node | `{menuId, template: MenuItem[] \| null}` | CEF only. `{}` — macOS menu bar; Windows: the window's menu bar is not shown (frameless), but accelerators of the items work while an app window has focus |
 | `menu.popup` | Node | `{menuId, template, winId, x?, y?}` | `{itemId: string \| null}` — answered when the menu closes; `null` for a dismissal. Also emits `menu.event` `will-show`/`will-close` |
-| `menu.click` (event) | shell→Node | `{menuId, itemId, checked?}` | CEF only: an item was chosen (application menu, accelerator, tray menu) |
-| `menu.event` (event) | shell→Node | `{menuId, name: "will-show"\|"will-close"}` | tray/popup menus |
+| `menu.event` (event) | shell→Node | `{menuId, name: "will-show"\|"will-close"}` | popup menus |
 | `menu.testClick` | Node | `{menu: "app"\|"tray", label}` | Tauri, test inspector only (above) |
-| `tray.create` | Node | `{trayId, images: [{scaleFactor, dataURL}], template: boolean, tooltip}` | CEF only. `{}` — the shell picks the closest representation to the display scale |
-| `tray.op` | Node | `{trayId, op, args}` | CEF only. `setToolTip {text}`, `setImage {images, template}`, `setContextMenu {menuId, template}` (right/left click shows it per platform convention), `destroy` |
-| `tray.event` (event) | shell→Node | `{trayId, name: "click"\|"right-click"\|"double-click"}` | CEF only. `click`: Windows left click and macOS click without a menu |
 
 ## 8. `dialog.*`, `clipboard.*`, `shell.*`, `notification.*`
 
@@ -336,18 +334,25 @@ when no item has that label; any other run answers `unsupported`.
 | `clipboard.readText` | Node | `{}` | `{text}` |
 | `clipboard.writeText` | Node | `{text}` | `{}` |
 | `clipboard.writePassword` | Node | `{text}` | `{}` after writing. The shell expires this copy after 60 s only if it still owns that revision. No text is read back. |
-| `shell.openExternal` | Node | `{url}` | `{}`; failure → `error.code "failed"` |
-| `shell.openPageExternal` | Node | `{url}` | Like `shell.openExternal` for page links. Refused schemes and malformed mail drafts succeed without opening anything. |
+| `shell.openExternal` | Node | `{url}` | `{}` once the system's handler took the URL (the default browser, the mail app, a settings pane); no `url` → `error.code "invalid"`; a URL the handler refuses, or one `shell_args::validate_external_url` refuses (no valid scheme, a double quote, a control character) → `error.code "failed"`, logged as `shell.open_external_failed`. Tauri: `tauri-shell/src/native_services/shellops.rs` hands it on the UI thread to `external_open::open`, the one opener every external URL goes through (also the page's `system:open-external`, answered in the shell, and the shell's own links); a `test-automation` build with `MOMO_TEST_OPEN_EXTERNAL` set appends the URL to that file as a JSON line instead of opening it |
+| `shell.openPageExternal` | Node | `{url}` | Like `shell.openExternal` for a link a page supplied, through the same `external_open::open`, but only `http:`, `https:` and a non-empty `mailto:` draft with no whitespace, control character or BOM open (`shell_args::page_external_url`, the same rule as the page's `system:open-external`). Anything else, a missing `url` included, answers `{}` without opening anything |
 | `shell.openPath` | Node | `{path}` | `{error: string}` ("" on success), as Electron |
 | `shell.showItemInFolder` | Node | `{path}` | `{}` |
 | `shell.trashItem` | Node | `{path}` | `{}`; failure → `error.code "failed"` |
 | `shell.beep` | Node | `{}` | `{}` |
-| `notification.show` | Node | `{id, title, body, icon?, silent?, urgency?, timeoutType?, tab?}` | `{}` (Windows toast keyed on the AppUserModelID; macOS `UNUserNotificationCenter`). `tab`: a banner about that tab, kept until clicked, closed or failed |
+| `notification.show` | Node | `{id, title, body, icon?, silent?, urgency?, timeoutType?, tab?}` | `{}`. Tauri: a card in the shell's popup (`tauri-shell/src/notification_popup/`), or the OS banner (Windows toast keyed on the AppUserModelID; macOS `UNUserNotificationCenter`) when Windows refuses notifications, the popup's window cannot be made or its page is not up within 3 s; muted from the popup's gear → only a `close` event with `reason: "muted"`. `tab`: a banner about that tab, kept until clicked, closed or failed |
 | `notification.close` | Node | `{id}` | `{}` |
 | `notification.closeTab` | Node | `{tab}` | `{}`: closes every banner still up about `tab` (the person looked at it); each one's `close` event follows |
 | `notification.event` (event) | shell→Node | `{id, name: "show"\|"click"\|"close"\|"failed", reason?}` | |
 
-## 9. `screen.*`, `theme.*`, `power.*`, `shortcut.*`
+Tauri files: `dialog.*` is `tauri-shell/src/native_chrome/dialog.rs` (the boxes' and dialogs' options read by
+`shell_core::dialog_spec`) over `shell_core`'s `sys/dialogs.rs` / `sys_mac/dialogs.rs`, the macOS alert's layout tested
+by `crates/shell/tests/mac_alert.rs`. `clipboard.*` is `tauri-shell/src/native_services/clipboard.rs` over the shell's
+own `tauri-shell/src/sys/clipboard.rs` / `sys_mac/clipboard.rs` (the password copy's expiry, `tauri-shell/src/clipboard_password.rs`).
+`shell.*` is `native_services/shellops.rs` over `tauri-shell/src/sys{,_mac}/shellops.rs`, `notification.*`
+`native_chrome/notification.rs` with the banners of `tauri-shell/src/sys{,_mac}/toast.rs`.
+
+## 9. `screen.*`, `theme.*`, `power.*`
 
 | Method | Asks | Params | Result |
 |---|---|---|---|
@@ -361,10 +366,17 @@ when no item has that label; any other run answers `unsupported`.
 | `power.desktopAway` (event) | shell→Node | `{away}` | each change, read every 3 s with `net.online`; the shim's `powerMonitor.desktopAway()` (`null` reads `undefined`) |
 | `power.blockerStart` | Node | `{id, type: "prevent-app-suspension"\|"prevent-display-sleep"}` | `{}` — `id` is Node's (Electron's `start()` returns it at once) |
 | `power.blockerStop` | Node | `{id}` | `{}` |
-| `shortcut.register` | Node | `{accelerator}` | `{registered: boolean}` — CEF only; Node no longer asks. Tauri registers the window shortcut (`CommandOrControl+Shift+O`, `window.toggle`) itself at start and toggles the windows (`entry.rs`). |
-| `shortcut.unregister` | Node | `{accelerator}` | `{}` — CEF only |
-| `shortcut.fired` (event) | shell→Node | `{accelerator}` | CEF only |
 | `net.online` (event) | shell→Node | `{online}` | mirrors `net.isOnline()` |
+
+No `shortcut.*`: the window shortcut (`CommandOrControl+Shift+O`, `window.toggle`) is the shell's own; `entry.rs`
+registers it at start (`shell_core::hotkey`, the hidden window's or Carbon's hotkey) and toggles the windows. Node
+registers no global shortcut.
+
+Tauri files: `theme.*` is `tauri-shell/src/theme.rs`, `power.*` `tauri-shell/src/native_services/power.rs` (the
+blockers' bookkeeping and the away rule; `shell_core::desk_state` keeps the blocker set), `screen.*`
+`native_services/screen.rs` (`screen.changed` from `shell_core::desk_state::displays_change`). Power and screen are fed by `native_services/system.rs`: the hidden message window on
+Windows, the system notification observers on macOS, over `shell_core`'s `sys/desk.rs` / `sys_mac/desk.rs` (displays,
+idle time, battery, cursor point, the OS power assertions).
 
 On macOS, `system.macPermission {permission, request}` queries or requests `microphone` or `notifications` in the signed host. Its reply is `{granted: true | false | null}`. Queries leave authorization unchanged. A null value requires checking System Settings.
 
@@ -408,7 +420,7 @@ in the other:
   (stdin closed, stderr ignored, 120 s limit because the keychain may show its prompt). The process answers **one JSON
   line on stdout** and exits 0: `{"kind":"mac-v10","password":"<base64 of the keychain item's password bytes>"}` or
   `{"unavailable":"<reason>"}` (item missing and not creatable, access denied, …); any other output, a non-zero exit or
-  a timeout is treated as unavailable with that reason. It must not start CEF, a window, or a second Node, and must
+  a timeout is treated as unavailable with that reason. It must not start a web view, a window, or a second Node, and must
   not take the single-instance lock. The item is "momo Safe Storage" (account "momo"); key = PBKDF2-HMAC-SHA1(password,
   salt `"saltysalt"`, 1003 iterations, 16 bytes); encrypt: `"v10" ‖ AES-128-CBC(PKCS7, IV = 16 × 0x20)`.
   The one-shot reads with keychain user interaction disabled: a read that **would show a dialog** answers exactly
@@ -511,10 +523,12 @@ What the Rust shell does differently from this table or from Electron. README.md
   executable is the shell's own argv after it. `MOMO_APP_ENTRY`, `MOMO_APP_DIR`, `MOMO_NODE`,
   `MOMO_TEST_USER_DATA_DIR`, `MOMO_TEST_NODE_INSPECT` are the shell's environment seams.
 - **Ids**: Node's `winId`/`wcId`/`viewId` are used as sent; the shell's own counters only serve a create that omits them.
-- **`app.exit`**: the shell records the exit before answering. Windows close without `win.closeRequested`; browsers that have not closed after 4 s do not hold the quit. Node's stdin stays open while its accepted exit finishes, so stdin EOF cannot overtake the receipt.
+- **`app.exit`**: the shell records the exit before answering. Windows close without asking Node; browsers that have not closed after 4 s do not hold the quit. Node's stdin stays open while its accepted exit finishes, so stdin EOF cannot overtake the receipt.
   Node dying unexpectedly still makes the shell exit 1 after logging it on stderr.
-- **`app.secondInstance`** is sent for a second launch of the same user-data folder (named pipe, unix socket on macOS: `$TMPDIR/momo-<16 hex of SHA-256(userData)>-shell.sock`, `/tmp/…` when TMPDIR is long, 0600; the host socket Node gets is `…-host-<pid>.sock` beside it); the Tauri shell opens it itself instead.
-  `app.openUrl`, `app.openFile`, `app.activate` are macOS only and unverified (CEF).
+- **Second launch** of the same user-data folder: it hands its argv and cwd to the running shell (`conn.rs`: a named
+  pipe, a unix socket on macOS: `$TMPDIR/momo-<16 hex of SHA-256(userData)>-shell.sock`, `/tmp/…` when TMPDIR is long,
+  0600; the host socket Node gets is `…-host-<pid>.sock` beside it) and the shell opens it itself (`entry.rs`); Node hears
+  no event.
 - **`wc.navigate`**: for main-frame navigations Node did not start itself. A click on a `file:` link is reported by the
   injected preload (`POST /__shell/will-navigate`) and the request is sent without waiting for the answer: Blink refuses
   that navigation before the browser process sees it, so it is always blocked.
@@ -553,7 +567,6 @@ What the Rust shell does differently from this table or from Electron. README.md
 - **macOS focus**: `setFocusable(false)` has no window flag there; the shell keeps it per window (the window never reports
   `focused`, `show` does not activate it) and `showInactive` shows the window and hands key status back at once (never
   `NSApp activate`). A created window's size is set again when Views made it 1 px off the requested one (UNVERIFIED on a Mac).
-- **`win.closeRequested`** (CEF only): no answer within 5 s closes the window.
 - **`view.*`**: a view is hidden until its first `setVisible`/`setBounds` with a non-empty size; an empty `setBounds` only
   hides the view (a zero-sized browser view is a fatal check in Chromium).
 - **`session.*`**: `setProxy` writes Chromium's `proxy` preference. The system proxy a spawn takes is not the shell's: the
@@ -584,44 +597,29 @@ What the Rust shell does differently from this table or from Electron. README.md
   `omp-sync:`); it is answered when Node answers, and the page waits in the dialog meanwhile, not the UI thread.
 - **Page transport**: `Uint8Array` crosses as `{"$bin": "<base64>"}` in `ipc.invoke`/`ipc.send` args, `wc.send` args and
   `{value}` of an invoke answer; the shim decodes and encodes it.
-- **`dialog.*`**: Windows dialogs run on a thread of their own (their modal loop does not block CEF's UI thread); a
+- **`dialog.*`**: Windows dialogs run on a thread of their own (their modal loop does not block the UI thread); a
   macOS `messageBox` is app-modal, not a sheet. A cancelled message box: Windows clicks the TaskDialog's IDCANCEL,
   macOS queues an `abortModal` on the main queue that acts only while that alert's own modal session is live, so a late
   cancel never ends the next alert. File dialogs are not cancelled.
 - **`notification.*`**: WinRT toasts keyed on the AppUserModelID; without a Start-menu shortcut carrying it a toast may
   not show, though `show` is still reported.
-- **`theme.setSource`** is a browser-wide colour scheme: `RequestContext::set_chrome_color_scheme` (SYSTEM/LIGHT/DARK) on the global
-  context and every partition's, in force before a page loads (a page's `<head>` script reads `prefers-color-scheme`
-  synchronously), plus CDP `Emulation.setEmulatedMedia` on each page as a second hold; it reaches
-  native chrome: Windows sets `DWMWA_USE_IMMERSIVE_DARK_MODE` on every window (when the source changes, on window creation
-  and on an OS theme change), macOS sets `NSApp.appearance` (UNVERIFIED).
-- **`app.childProcessGone`**: CEF has no callback for a helper process ending, so a thread polls the shell's children once
-  a second and reports a gone non-renderer, non-crashpad child. Windows: ToolHelp plus `--type=` from the command line, the
-  exit code from the process handle; reasons come from the NTSTATUS table in `shell_core::childproc::reason` (exit code 1 is
-  `killed`). macOS (UNVERIFIED): children from `proc_listpids(PROC_PPID_ONLY)`, `--type=` read once from `KERN_PROCARGS2`,
-  only for the GPU process and the long-lived utility services (network, audio, storage: other utilities finish
-  normally); each is followed by a kqueue (`EVFILT_PROC`, `NOTE_EXIT | NOTE_EXITSTATUS`) that hands over its wait status
-  without reaping it: exit 0 is `clean-exit`, another code `abnormal-exit`, SIGINT/SIGKILL/SIGTERM `killed`, any other
-  signal `crashed` (`exitCode` the code or the signal), so a GPU process that ends cleanly never triggers the software
-  relaunch. A helper that lives under a second, or ends before it could be watched, is missed, and nothing is reported
-  once the shell
-  is exiting (an app quit).
+- **`theme.setSource`** sets Tauri's theme on the app and on every app window (`theme.rs`: none under `system`, so a
+  window follows the OS by itself; `light`/`dark` force it), and a window made later opens in it, painted in the page's
+  own background for that scheme until its page paints.
+- **`app.childProcessGone`**: Windows only, from WebView2's `ProcessFailed` for the GPU process of an app page
+  (`tauri-shell/src/process_failed.rs`: WebView2's `COREWEBVIEW2_PROCESS_FAILED_REASON` as Electron's `reason`); the
+  page's own renderer is `wc.event render-process-gone`. macOS (WKWebView) has no such event and reports nothing.
 - **`win.event`** `unresponsive`/`responsive` is sent for a window's main page in addition to its `wc.event`; views and
   Preview pages produce only the `wc.event`.
 - **`wc.event preload-error`** `[preloadPath, {message, stack}]` is produced for `shell.js` throwing in an app page, via
   `POST /__shell/preload-error`; a throw in a Preview partition's preload (`app.rs`) is not reported.
 - **`net.resolveHost`**: `cacheUsage: "disallowed"` (or `"disabled"`) resolves with the OS resolver (`getaddrinfo`) on a worker thread, bypassing any host cache (the OS resolver's cache still applies, and it answers `net::ERR_NAME_NOT_RESOLVED` after at most 15 s; `staleAllowed` behaves as `allowed`).
-- **Application menu accelerators** are matched by a message hook for typed keys; a key sent through the DevTools protocol
-  (the e2e harness) reaches the shell as an unhandled key event and is matched there.
-- **`MOMO_TEST_SHELL_FAIL_START=1`** (test seam): the shell exits 1 right after CEF initialised, before `app.init` is
-  answered, so the installer's swap-back path can be exercised. The "app started" mark (`<userData>/app-started.json`) is
+- **Application menu accelerators** (the shell's own menu, `app_menu.rs`): Windows matches typed keys with a message
+  hook on the UI thread (`sys/menu.rs`), since the frameless windows show no menu bar; macOS uses the main menu's key
+  equivalents.
+- **`MOMO_TEST_SHELL_FAIL_START=1`** (test seam): the shell exits 1 right after its native start, before Node starts
+  (`native-initialized-before-node`), so the installer's swap-back path can be exercised. The "app started" mark (`<userData>/app-started.json`) is
   written by the app's main script, not by the shell.
-- **macOS helpers**: with the launcher layout the shell runs as `Contents/MacOS/momo-shell`, and CEF names its helpers
-  after the running executable (`momo-shell Helper (GPU).app`). The shell sets `CefSettings.main_bundle_path` to the .app
-  and `browser_subprocess_path` to `Contents/Frameworks/Momo Helper.app/Contents/MacOS/Momo Helper` (only when that
-  file exists; `startup::mac_bundle_paths`, logged as `cef.helper`). Whether CEF 156 then derives the `(GPU)`/`(Renderer)`/
-  `(Plugin)`/`(Alerts)` variants from that path rather than from the executable is not confirmed from its source:
-  UNVERIFIED until a macOS runner starts the GPU process with only the `Momo Helper*` apps in the bundle.
 - **macOS launcher** (`momo-launcher`, `launcher.rs`, `launcher_main.rs`): the bundle's `CFBundleExecutable`
   (`Contents/MacOS/Momo`); the shell is `Contents/MacOS/momo-shell`, which the launcher `exec`s with the same argv (the
   app's pid stays the shell's). Armed only when `<userData>/update-install.json` has `to` == the bundle's
@@ -642,5 +640,4 @@ What the Rust shell does differently from this table or from Electron. README.md
   `%TEMP%/momo-shell-panic.log`.
 - **`menu.popup`** answers `null` when another popup is open; popup choices never emit `menu.click`.
 - **macOS**: `facts.safeStorage` is `{kind: "mac-v10-lazy"}` (the key is fetched with `--keychain-key <userData>`, never at
-  launch); every CEF process runs with `--use-mock-keychain`; Cmd-Q sends `app.quitRequested`. All macOS code is
-  unverified on a Mac.
+  launch); Cmd-Q is the app menu's Quit (`app.quitHook` `asked: app-menu`).

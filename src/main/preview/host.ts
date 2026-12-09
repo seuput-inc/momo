@@ -30,14 +30,15 @@ import {
 	type PreviewRequest,
 	type PreviewState,
 	type PreviewStreamPoll,
+	type PreviewVisualView,
 	previewUrl,
 	VISUAL_SCHEME,
 } from "../../shared/preview";
 import {
 	type PreviewProfile,
 	type PreviewProfileRef,
+	type PreviewProfilesRequest,
 	type PreviewProfilesResults,
-	parsePreviewProfilesRequest,
 	previewProfilePartition,
 } from "../../shared/preview-profiles";
 import { core } from "../core/process";
@@ -57,8 +58,8 @@ import { type PageFacts, pageProtection, previewMemorySaver } from "./memory-sav
 import { PAGE_WORLD, pageCall } from "./page-scripts";
 import { judgeImage, PREVIEW_CHECK_IMAGE_MAX, PREVIEW_CHECK_SETTLE_MS, withDeadline } from "./preview-check";
 import { localRelaySocket, type RelaySocket } from "./relay-socket";
-import { visualMayNavigate } from "./visual-navigation";
-import type { VisualPages, VisualStore } from "./visuals";
+import { parseVisualUrl, visualMayNavigate } from "./visual-navigation";
+import type { VisualPages, VisualShown, VisualStore } from "./visuals";
 
 /** Activity marks and console problems reach the panel at most this often. */
 const AGENT_ACTIVITY_MS = 250;
@@ -238,8 +239,11 @@ interface PreviewPage {
 	state: PreviewPageState;
 	/** Zoom factor last given to the page (user zoom × frame fit). */
 	factor: number;
-	/** The agent's visual this page shows (`gui_visualize`) and its version. */
-	visual: { id: string; version: number } | null;
+	/**
+	 * The agent's visual this page shows (`gui_visualize`), its version and the core's view of it when it was shown
+	 * (`VisualStore.show`): its label and version menu.
+	 */
+	visual: { id: string; version: number; view: PreviewVisualView } | null;
 	/** When the user last released a mouse button or key on this page (epoch ms; the C143 gesture). */
 	lastInput: number;
 	/** A web viewer's frames, acknowledgements and dialogs; null for a view. */
@@ -480,21 +484,11 @@ export interface PreviewHostHandlers {
 	streamDialog(caller: IpcCaller, raw: unknown): void;
 	streamCopy(caller: IpcCaller): Promise<string>;
 	streamPdf(caller: IpcCaller): Promise<{ name: string; base64: string }>;
-	/** `preview:profiles`: opt-in persistent profiles and their extensions, for this computer's own app window only. */
-	profiles(caller: IpcCaller, raw: unknown): Promise<unknown>;
-}
-
-/**
- * The one host policy for everything that reaches a persistent profile's sign-ins or extensions (making, deleting or
- * listing profiles, adding or revoking an extension, opening a tab in a profile): the caller must be this computer's own
- * Momo window. A paired phone or web page (a `connId`, no native window), another device's call and anything without
- * the window's own renderer as its sender are refused.
- */
-export function previewProfileRefusal(caller: IpcCaller): string | null {
-	const win = caller.browserWindow;
-	if (caller.connId || !win || win.webContents !== caller.sender)
-		return "Persistent Preview profiles are only for this computer's own Momo window";
-	return null;
+	/**
+	 * `preview:profiles`: opt-in persistent profiles and their extensions. The core (`browsing.rs` `ipc_profiles`) has
+	 * already refused every caller but this computer's own app window and checked the request.
+	 */
+	profiles(caller: IpcCaller, request: PreviewProfilesRequest): Promise<unknown>;
 }
 
 export function registerPreviewHost(
@@ -514,7 +508,8 @@ export function registerPreviewHost(
 	const send = (host: PreviewHost) => {
 		if (!host.sender.isDestroyed()) host.sender.send(PREVIEW_STATE, windowState(host));
 	};
-	const visualView = (page: PreviewPage) => (page.visual ? visuals.view(page.visual.id, page.visual.version) : null);
+	const visualView = (page: PreviewPage): PreviewVisualView | null =>
+		page.visual ? { ...page.visual.view, version: page.visual.version } : null;
 	const publish = (host: PreviewHost, page: PreviewPage, patch: Partial<PreviewPageState> = {}) => {
 		const { contents } = page;
 		if (contents.isDestroyed()) return;
@@ -858,14 +853,10 @@ export function registerPreviewHost(
 		loadInto(host, page, freed.freed?.url ?? freed.state.url);
 		return page;
 	};
-	/** Show version `version` (default latest) of `visualId` in `page`, which must be of the visual's session. */
-	const loadVisual = (host: PreviewHost, page: PreviewPage, visualId: string, version?: number) => {
-		const view = visuals.view(visualId, version);
-		const url = view && visuals.url(visualId, view.version);
-		if (!view || !url) throw new Error("Unknown visual");
-		if (page.state.session !== (visuals.parse(url) ? "visual" : "web"))
-			throw new Error("Visual in the wrong session");
-		page.visual = { id: visualId, version: view.version };
+	/** Show `shown` (a visual's version and address, `VisualStore.show`) in `page`, which must be of its session. */
+	const loadVisual = (host: PreviewHost, page: PreviewPage, { view, url, session }: VisualShown) => {
+		if (page.state.session !== session) throw new Error("Visual in the wrong session");
+		page.visual = { id: view.id, version: view.version, view };
 		loadInto(host, page, url);
 	};
 	/**
@@ -1126,8 +1117,8 @@ export function registerPreviewHost(
 			// A visual's page that leaves its own address (for an empty document) no longer shows it; a web visual
 			// browses on.
 			if (page.visual) {
-				const shown = visuals.parse(url);
-				if (shown?.id === page.visual.id) page.visual = { id: shown.id, version: shown.version };
+				const shown = parseVisualUrl(url);
+				if (shown?.id === page.visual.id) page.visual = { ...page.visual, version: shown.version };
 				else if (kind === "visual") page.visual = null;
 			}
 			// Chromium keeps zoom per origin; the user's level follows the page across origins.
@@ -1231,11 +1222,11 @@ export function registerPreviewHost(
 	 * each such page has its own cookie jar (the native host gives every visual page its own browser context), and a
 	 * reused page would hand the old visual's cookies to the new one.
 	 */
-	function showVisual(host: PreviewHost, visualId: string, version: number | undefined, show: boolean): void {
-		const wanted = visuals.view(visualId, version)?.version;
-		const url = wanted === undefined ? null : visuals.url(visualId, wanted);
-		if (wanted === undefined || !url) return;
-		const kind = visuals.parse(url) ? "visual" : "web";
+	async function showVisual(host: PreviewHost, visualId: string, version: number | undefined, show: boolean) {
+		const shownVisual = await visuals.show(visualId, version);
+		if (!shownVisual) return;
+		const wanted = shownVisual.view.version;
+		const kind = shownVisual.session;
 		// A persistent profile's page is never taken for a visual: the visual would see the profile's sign-ins.
 		const inSession = (page: PreviewPage) =>
 			page.state.session === kind &&
@@ -1250,8 +1241,12 @@ export function registerPreviewHost(
 		else if (host.pages.length < PREVIEW_TAB_LIMIT) target = openPage(host, kind, false);
 		else if (show) target = inSession(host.active);
 		else return;
-		if (target.visual?.id !== visualId || target.visual.version !== wanted)
-			loadVisual(host, target, visualId, wanted);
+		if (target.visual?.id !== visualId || target.visual.version !== wanted) loadVisual(host, target, shownVisual);
+		else {
+			// Same version, kept page: a new label still shows.
+			target.visual = { ...target.visual, view: shownVisual.view };
+			publish(host, target);
+		}
 		if (show) select(host, target);
 	}
 	/** Run one page tool in Momo's isolated world: its result, or null once the page navigates away or closes. */
@@ -1335,25 +1330,15 @@ export function registerPreviewHost(
 		return profileHost;
 	};
 	const listProfiles = async (): Promise<PreviewProfile[]> => (await shellProfiles().list()).profiles;
-	/** The profile `id` a tab of `caller`'s may open in, under the one host policy. */
-	const profileRef = async (caller: IpcCaller, id: string): Promise<PreviewProfileRef> => {
-		const refusal = previewProfileRefusal(caller);
-		if (refusal) throw new Error(refusal);
+	/** The profile `id` a tab may open in; the core held its caller to the profile policy (`browsing.rs` `ipc_command`). */
+	const profileRef = async (id: string): Promise<PreviewProfileRef> => {
 		const found = (await listProfiles()).find(profile => profile.id === id && !profile.deleting);
 		if (!found) throw new Error("Unknown Preview profile");
 		return { id: found.id, name: found.name };
 	};
-	/** `preview:profiles`, under the one host policy (`previewProfileRefusal`). */
-	const profiles = async (caller: IpcCaller, raw: unknown): Promise<unknown> => {
-		const refusal = previewProfileRefusal(caller);
-		if (refusal) throw new Error(refusal);
-		const request = parsePreviewProfilesRequest(raw);
-		if (!request) throw new Error("Invalid Preview profiles request");
+	/** `preview:profiles`, its caller and request checked by the core (`browsing.rs` `ipc_profiles`). */
+	const profiles = async (caller: IpcCaller, request: PreviewProfilesRequest): Promise<unknown> => {
 		const shell = shellProfiles();
-		const known = async (id: string) => {
-			if (!(await listProfiles()).some(profile => profile.id === id && !profile.deleting))
-				throw new Error("Unknown Preview profile");
-		};
 		switch (request.action) {
 			case "list":
 				return listProfiles() satisfies Promise<PreviewProfilesResults["list"]>;
@@ -1371,7 +1356,7 @@ export function registerPreviewHost(
 				return listProfiles();
 			}
 			case "pickExtension": {
-				await known(request.profile);
+				await profileRef(request.profile);
 				const win = caller.browserWindow;
 				if (!win) throw new Error("Persistent Preview profiles are only for this computer's own Momo window");
 				const picked = await dialog.showOpenDialog(win, { properties: ["openDirectory"] });
@@ -1565,7 +1550,7 @@ export function registerPreviewHost(
 			if (current.pages.length >= PREVIEW_TAB_LIMIT) throw new Error("Too many preview tabs");
 			const url = request.url === undefined ? null : allowed(current, request.url);
 			if (request.url !== undefined && !url) throw new Error("Preview URL unavailable");
-			const profile = request.profile === undefined ? null : await profileRef(caller, request.profile);
+			const profile = request.profile === undefined ? null : await profileRef(request.profile);
 			// The preview may have closed, or another tab taken the last place, while the profile was looked up.
 			if (hosts.get(sender.id) !== current) throw new Error("Preview closed");
 			if (current.pages.length >= PREVIEW_TAB_LIMIT) throw new Error("Too many preview tabs");
@@ -1585,12 +1570,18 @@ export function registerPreviewHost(
 			if (request.action === "openVisual" && !(await visuals.addToTab(request.tabId, request.visualId)))
 				throw new Error("Unknown visual");
 			await current.sessions.ready;
-			const own = visuals.forTab(request.tabId);
+			const own = await visuals.forTab(request.tabId);
 			if (request.action === "restoreVisuals") {
-				for (const [index, id] of own.entries()) showVisual(current, id, undefined, request.show && index === 0);
+				for (const [index, id] of own.entries())
+					await showVisual(current, id, undefined, request.show && index === 0);
 			} else {
 				if (!own.includes(request.visualId)) throw new Error("Unknown visual");
-				showVisual(current, request.visualId, request.action === "showVisual" ? request.version : undefined, true);
+				await showVisual(
+					current,
+					request.visualId,
+					request.action === "showVisual" ? request.version : undefined,
+					true,
+				);
 			}
 		} else if (request.action === "layout") {
 			const dpr = Number.isFinite(request.dpr) ? Math.min(4, Math.max(0.5, request.dpr ?? 1)) : 1;

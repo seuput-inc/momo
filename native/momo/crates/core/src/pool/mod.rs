@@ -244,6 +244,20 @@ pub(crate) async fn ipc_seen_since_run(id: Option<u64>) -> Result<Value, Fault> 
     .await
 }
 
+/// `tab:get-all` served by the core itself (was main's `tabsForWindow` over `tabs.ipcPort`): window `win`'s tabs in
+/// acquisition order, each row with its `botChatId`. No pool yet: none.
+pub(crate) async fn ipc_tabs_for_window(id: Option<u64>, win: i64) -> Result<Value, Fault> {
+    on_pool(id, move |ctx| {
+        Box::pin(async move {
+            match ctx {
+                Some(ctx) => Ok(Value::Array(ctx.tabs_for_window(win).await?)),
+                None => Ok(json!([])),
+            }
+        })
+    })
+    .await?
+}
+
 /// `tab:reorder` served by the core itself (was main's `reorderWindowTabs` over `tabs.ipcPort`): window `win`'s tabs
 /// in `order`, false unless it names exactly that window's tabs once each. The saved layout follows through main's
 /// `onWindowTabsChanged` hook, as before.
@@ -258,6 +272,176 @@ pub(crate) async fn ipc_reorder_window_tabs(
                 Some(ctx) => ctx.reorder_window_tabs(win, &order).await,
                 None => Ok(false),
             }
+        })
+    })
+    .await?
+}
+
+/// `tab:set-view` / `tab:set-active` served by the core itself (was main's `setTabView` over `tabs.ipcPort`): window
+/// `win` focuses `focused` and wires full streams for `visible` (`split` and `remembered` as main sent them). False when
+/// the pool refuses it, or there is no pool yet.
+pub(crate) async fn ipc_set_tab_view(
+    id: Option<u64>,
+    win: i64,
+    focused: String,
+    visible: Vec<String>,
+    split: Value,
+    remembered: Option<Value>,
+) -> Result<bool, Fault> {
+    on_pool(id, move |ctx| {
+        Box::pin(async move {
+            match ctx {
+                Some(ctx) => {
+                    ctx.set_tab_view(win, &focused, &visible, &split, remembered.as_ref())
+                        .await
+                }
+                None => Ok(false),
+            }
+        })
+    })
+    .await?
+}
+
+/// `tab:get-session-owner`'s pool half (was main's `sessionOwner` over `tabs.ipcPort`): the tab and window of the pool
+/// that hold `path` (on `device`), else null.
+pub(crate) async fn ipc_session_owner(
+    id: Option<u64>,
+    path: String,
+    device: Option<String>,
+) -> Result<Value, Fault> {
+    on_pool(id, move |ctx| {
+        Box::pin(async move {
+            ctx.map_or(Value::Null, |ctx| {
+                ctx.session_owner(&path, device.as_deref())
+            })
+        })
+    })
+    .await
+}
+
+/// `tab:set-backend`'s pool half: whether switching `tab` of window `win` to `backend` is a refusal (`Some(false)`:
+/// not shown there), a no-op (`Some(true)`), or a real switch main's sidecar must make (`None`). A turn or switch in
+/// flight is a `busy` fault, a backend without an enabled account `no_account_for_backend`. No pool yet: a refusal.
+pub(crate) async fn ipc_backend_plan(
+    id: Option<u64>,
+    win: i64,
+    tab: String,
+    backend: crate::agent::BackendId,
+) -> Result<Option<bool>, Fault> {
+    on_pool(id, move |ctx| {
+        Box::pin(async move {
+            let Some(ctx) = ctx else {
+                return Ok(Some(false));
+            };
+            Ok(match ctx.backend_plan(win, &tab, backend)? {
+                api::BackendPlan::Refused => Some(false),
+                api::BackendPlan::Unchanged => Some(true),
+                api::BackendPlan::Switch { .. } => None,
+            })
+        })
+    })
+    .await?
+}
+
+/// How `tab:close` of `tab` from window `win` goes (`ipc_close_plan`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TabClose {
+    /// Not the window's tab (or, for an automatic close, not its owner's; or an `expectedTurn` the core cannot read).
+    Refused,
+    /// A viewer window left another window's tab: the tab and its sidecar stay for the others.
+    Left,
+    /// The owner closes it: main re-reads its exit policy, then the pool releases it.
+    Release,
+}
+
+/// `tab:close`'s first step: `expected_turn` (an automatic close's turn) is the owner's only, so a viewer never leaves
+/// on it; any other close from a viewer window only leaves the tab there. No pool yet: a refusal.
+pub(crate) async fn ipc_close_plan(
+    id: Option<u64>,
+    win: i64,
+    tab: String,
+    expected_turn: Option<Value>,
+) -> Result<TabClose, Fault> {
+    on_pool(id, move |ctx| {
+        Box::pin(async move {
+            let Some(ctx) = ctx else {
+                return Ok(TabClose::Refused);
+            };
+            let shown = ctx.with(|pool| {
+                pool.entry(&tab)
+                    .map(|entry| (entry.shown_in(win), entry.win_id))
+            });
+            let Some((true, owner)) = shown else {
+                return Ok(TabClose::Refused);
+            };
+            if let Some(expected) = expected_turn {
+                let owns = owner == win && AutoCloseTurn::parse(&expected).is_some();
+                return Ok(if owns {
+                    TabClose::Release
+                } else {
+                    TabClose::Refused
+                });
+            }
+            Ok(if ctx.detach_viewer(win, &tab).await? {
+                TabClose::Left
+            } else {
+                TabClose::Release
+            })
+        })
+    })
+    .await?
+}
+
+/// `tab:close`'s release (was main's `releaseTab` call): only the same idle entry and turn for an automatic close,
+/// refused atomically while a turn or compaction runs with `reject_if_busy`. `unless_dirty` (an agent's close of a
+/// paired page's tab): refused while a live connection of that page names the tab dirty, checked in the step that
+/// removes it; a guard the core cannot read keeps the tab. No pool yet: false.
+pub(crate) async fn ipc_release_tab(
+    id: Option<u64>,
+    tab: String,
+    expected_turn: Option<Value>,
+    unless_dirty: Option<Value>,
+    reject_if_busy: bool,
+) -> Result<bool, Fault> {
+    on_pool(id, move |ctx| {
+        Box::pin(async move {
+            let Some(ctx) = ctx else {
+                return Ok(false);
+            };
+            let expected = match expected_turn {
+                None => None,
+                Some(value) => match AutoCloseTurn::parse(&value) {
+                    Some(turn) => Some(turn),
+                    None => return Ok(false),
+                },
+            };
+            let guard = match unless_dirty {
+                None => None,
+                Some(value) => match FileEditGuard::parse(&value) {
+                    Some(guard) => Some(guard),
+                    None => return Ok(false),
+                },
+            };
+            ctx.release_tab(&tab, expected, guard.as_ref(), reject_if_busy)
+                .await
+        })
+    })
+    .await?
+}
+
+/// Window `win` hears that its tab `tab` was closed for it (an agent's close: the window did not ask), as it hears a
+/// tab whose session was deleted (`TAB_LIST_CHANGED` `closed`). No pool yet: nothing to tell.
+pub(crate) async fn ipc_announce_closed(
+    id: Option<u64>,
+    win: i64,
+    tab: String,
+) -> Result<(), Fault> {
+    on_pool(id, move |ctx| {
+        Box::pin(async move {
+            let Some(ctx) = ctx else {
+                return Ok(());
+            };
+            ctx.send_tab_list(win, Some(&[tab]), None).await
         })
     })
     .await?
@@ -620,22 +804,8 @@ fn dispatch(ctx: Ctx, method: &str, p: P) -> Outcome {
                     None => return Ok(Value::Bool(false)),
                 },
             };
-            // A guard main sent but the core cannot read keeps the tab: never a release it did not check.
-            let guard = match p.0.get("unlessDirty") {
-                None => None,
-                Some(value) => match FileEditGuard::parse(value) {
-                    Some(guard) => Some(guard),
-                    None => return Ok(Value::Bool(false)),
-                },
-            };
-            let reject_if_busy = match p.0.get("rejectIfBusy") {
-                None | Some(Value::Null) => false,
-                Some(Value::Bool(value)) => *value,
-                Some(_) => return Ok(Value::Bool(false)),
-            };
             Ok(Value::from(
-                ctx.release_tab(&p.s("tab")?, expected, guard.as_ref(), reject_if_busy)
-                    .await?,
+                ctx.release_tab(&p.s("tab")?, expected, None, false).await?,
             ))
         }),
         // What a paired page's live connections report of one of its tabs' Files edits (`FileEditReports.edits`).

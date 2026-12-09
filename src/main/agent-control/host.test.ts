@@ -160,7 +160,7 @@ function setup(
 		viewers?: Record<string, ClientWindow[]>;
 		/** Tabs a paired web page owns (its window id is negative). */
 		webTabs?: Partial<IpcTabInfo>[];
-		/** What happens while a release awaits (`closeWindowTab`'s exit-policy read), before it asks again. */
+		/** What happens while a release awaits (`prepareTabClose`'s exit-policy read), before the core asks again. */
 		duringRelease?: (fileEdits: FakeFileEdits) => void;
 		/** The tab holding each session file (`sessionOwner`). */
 		owners?: Record<string, string>;

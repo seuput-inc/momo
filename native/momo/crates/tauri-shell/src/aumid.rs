@@ -1,5 +1,5 @@
 //! Windows' AppUserModelID of this process: what the taskbar groups by and what a toast is attributed to
-//! (`shell_core::sys::toast`). A process without one gets no toast at all, and the popup's gate cannot read the
+//! (`crate::sys::toast`). A process without one gets no toast at all, and the popup's gate cannot read the
 //! notification setting either, so every notification was lost. The host takes the bundle identifier at start (the id
 //! the installer's Start-menu shortcut carries) and Node's when it names one (`app.init`'s `appUserModelId`,
 //! `app.setAppUserModelId`), before any window exists.
@@ -77,7 +77,7 @@ mod tests {
     fn app_init_s_id_is_the_one_a_toast_is_attributed_to() {
         set(DEFAULT);
         assert_eq!(
-            shell_core::sys::toast::app_user_model_id().as_deref(),
+            crate::sys::toast::app_user_model_id().as_deref(),
             Some(DEFAULT)
         );
         apply(
@@ -85,18 +85,18 @@ mod tests {
             "appUserModelId",
         );
         assert_eq!(
-            shell_core::sys::toast::app_user_model_id().as_deref(),
+            crate::sys::toast::app_user_model_id().as_deref(),
             Some("com.seuput.momo.test")
         );
         // An init that names none keeps the start's id: never an empty one.
         apply(&json!({"name": "momo"}), "appUserModelId");
         assert_eq!(
-            shell_core::sys::toast::app_user_model_id().as_deref(),
+            crate::sys::toast::app_user_model_id().as_deref(),
             Some("com.seuput.momo.test")
         );
         apply(&json!({"id": DEFAULT}), "id");
         assert_eq!(
-            shell_core::sys::toast::app_user_model_id().as_deref(),
+            crate::sys::toast::app_user_model_id().as_deref(),
             Some(DEFAULT)
         );
     }

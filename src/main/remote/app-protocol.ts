@@ -266,33 +266,41 @@ export const OMP_UPDATE_EVENT = "host.ompUpdate.changed";
 /**
  * The sessions waiting on each provider on the host changed (data: `{ counts: { [provider]: number } }`); sent to every
  * connected device. A tab a device views says "n sessions wait together" from it: it is the host's account. An older
- * host never sends it and an older device drops the name.
+ * host never sends it and an older device drops the name. A device's core checks it (`devices/notices.rs`).
  */
 export const MODEL_WAIT_EVENT = "host.modelWait.changed";
 /** The host's scheduled runs changed (data: SchedulesState); sent to every connected device. */
 export const SCHEDULES_EVENT = "host.schedules.changed";
 /**
  * The host's models.yml was changed by the host itself (a local inference engine came or went; no data); sent to every
- * connected device, whose open provider list and model picker of that host read again. An older device drops it.
+ * connected device, whose open provider list and model picker of that host read again. An older device drops it. A
+ * device's core passes it on (`devices/notices.rs`).
  */
 export const MODELS_CHANGED_EVENT = "host.models.changed";
-/** The host's sidebar project list changed (data: SidebarProjectsState); sent to every connected device. */
+/**
+ * The host's sidebar project list changed (data: SidebarProjectsState); sent to every connected device. A device's core
+ * passes it on (`devices/notices.rs`) and its main checks it with `SidebarProjectsStateSchema`.
+ */
 export const PROJECTS_EVENT = "host.projects.changed";
 /**
  * What paired devices list of the host's bots changed (data: SharedBotsDelta on the version the device holds; a device
- * on another version reads `host.bots.list` again); sent to every connected device. An older device drops it.
+ * on another version reads `host.bots.list` again); sent to every connected device. An older device drops it. A
+ * device's core checks its shape (`devices/notices.rs`).
  */
 export const BOTS_EVENT = "host.bots.changed";
 export const ITEMS_V2_METHOD = "host.bots.itemsV2";
 export const ITEMS_CHANGE_METHOD = "host.bots.itemsChange";
+/** The host's item feed changed (data: exactly `{ protocol: 2 }`, checked by a device's core, `devices/notices.rs`). */
 export const ITEMS_V2_CHANGED = "host.bots.itemsV2Changed";
-export const ItemsV2Changed = z.strictObject({ protocol: z.literal(2) });
 /**
  * One of the host's bots posted in a group of the device it is sent to (data: BotsRoomPost): the device asked it
  * (`host.bots.command` `roomAsk`) and holds the room. Sent to that device only; an older device drops it.
  */
 export const BOTS_ROOM_EVENT = "host.bots.roomPost";
-/** A session's links on the host changed (no data); sent to every connected device, whose rows read them again. */
+/**
+ * A session's links on the host changed (no data); sent to every connected device, whose rows read them again. A
+ * device's core passes it on (`devices/notices.rs`).
+ */
 export const SESSION_LINKS_EVENT = "host.sessionLinks.changed";
 /**
  * Agent browsing's tunnel (`host.previewRelay.*` above). The params are strict: nothing a device sends names an address,
@@ -350,91 +358,45 @@ export type PortTunnelEvent = z.infer<typeof PortTunnelEvent>;
 /**
  * This computer's session summaries changed (data: a `SummaryDelta`), sent to every connected device; `sessions.summaries
  * {}` answers the whole set (a device reads it as its link comes up and whenever a change does not apply on its copy).
+ * A device's core checks both (`SessionSummary` as it crosses the link) and keeps the version (`devices/notices.rs`).
  */
 export const SUMMARIES_EVENT = "host.summaries";
 export const SUMMARIES_METHOD = "sessions.summaries";
-const SummaryAgentSchema = z
-	.object({ id: z.string().min(1), index: z.number(), agent: z.string(), status: z.string(), startedAt: z.number() })
-	.passthrough();
-const SessionSummarySchema = z
-	.object({
-		sessionPath: z.string().min(1),
-		tabId: z.string().min(1),
-		cwd: z.string(),
-		kind: z.enum(["agent", "chat"]),
-		status: z.enum(["asleep", "starting", "ready", "running", "exited", "error", "restarting", "waiting"]),
-		title: z.string().optional(),
-		autoTitle: z.string().optional(),
-		ask: z.enum(["input", "approval"]).optional(),
-		requests: z
-			.array(
-				z.object({
-					id: z.string().min(1).max(512),
-					kind: z.enum(["input", "approval"]),
-					label: z.string().max(240),
-					askedAt: z.number().int().nonnegative(),
-				}),
-			)
-			.optional(),
-		agents: z.array(SummaryAgentSchema),
-	})
-	.passthrough();
-export const VersionedSummariesSchema = z.object({ version: z.string(), sessions: z.array(SessionSummarySchema) });
-export const SummaryDeltaSchema = z.object({
-	base: z.string(),
-	version: z.string(),
-	set: z.array(SessionSummarySchema),
-	remove: z.array(z.string()),
-});
 /**
  * The tabs this computer's windows hold on a paired device that a session of this computer opened changed (data:
- * {@link RemoteOpenedReply}), sent to every connected device, so its section of this computer nests each under its
+ * `{ tabs: RemoteOpenedTab[] }`), sent to every connected device, so its section of this computer nests each under its
  * opener as this computer's own window does. `sessions.remoteOpened {}` answers the same list. An older device drops
- * the name; an older host answers `unsupported`.
+ * the name; an older host answers `unsupported`. A device's core reads and checks it (`devices/host_view.rs`).
  */
 export const REMOTE_OPENED_EVENT = "host.remoteOpened";
 export const REMOTE_OPENED_METHOD = "sessions.remoteOpened";
-/** One `RemoteOpenedTab` as it crosses the link: the fields a family row needs, the rest kept as sent. */
-export const RemoteOpenedTabSchema = z
-	.object({
-		tabId: z.string().min(1),
-		device: z.string().min(1),
-		sessionPath: z.string().min(1),
-		cwd: z.string(),
-		kind: z.enum(["agent", "chat"]),
-		openedBySession: z.string().min(1),
-		status: z.string(),
-	})
-	.passthrough();
-export const RemoteOpenedReply = z.object({ tabs: z.array(z.unknown()) });
 /**
- * This computer's Mobile web address (data: {@link MobileWebLinkReply}): `https://<MagicDNS name>:<port>` while it serves
- * phones, else null. A paired device shows it to its own phone page, so a phone can go to this computer's page directly
- * (the address holds no secret: serve adds its path itself, and Tailscale identity still decides who gets in).
+ * This computer's Mobile web address (data: `{ url: string | null }`, read by a device's core in `devices/host_view.rs`):
+ * `https://<MagicDNS name>:<port>` while it serves phones, else null. A paired device shows it to its own phone page, so
+ * a phone can go to this computer's page directly (the address holds no secret: serve adds its path itself, and
+ * Tailscale identity still decides who gets in).
  * `host.mobileWeb.link {}` answers it as the link comes up; the event tells every connected device of a change.
  */
 export const MOBILE_WEB_LINK_EVENT = "host.mobileWeb.changed";
 export const MOBILE_WEB_LINK_METHOD = "host.mobileWeb.link";
-export const MobileWebLinkReply = z.object({ url: z.string().url().startsWith("https://").nullable() });
-/** This computer's device name changed (data: `{name}`); sent to every connected device. */
-export const HOST_NAME_EVENT = "host.name";
 /**
  * An Autopilot run of the host stopped, ended or released (data: {@link AutopilotNoticeEvent}): sent to the device that
  * started it and to every device with a tab on the run's session, so its person hears of it like of the host's own.
  */
 export const AUTOPILOT_NOTICE_EVENT = "host.autopilotNotice";
-export const AutopilotNoticeEvent = z.object({
-	kind: z.enum(["completion", "error"]),
-	title: z.string().max(200),
-	body: z.string().max(2000),
-	/** The run's session on the host, so the device can name the tab that shows it. */
-	sessionPath: z.string().max(4096).optional(),
-});
-export type AutopilotNoticeEvent = z.infer<typeof AutopilotNoticeEvent>;
-/** The host asks this connected device to rename itself (data: `{name}`). */
-export const DEVICE_RENAME_EVENT = "device.rename";
-/** Device-name requests the host serves itself: the device names itself, or renames the host. */
-export const NAME_METHODS = { peerName: "peer.name", hostRename: "host.rename" } as const;
+export interface AutopilotNoticeEvent {
+	kind: "completion" | "error";
+	/** At most 200 UTF-16 units; the body at most 2000 (a device's core checks both, `devices/notices.rs`). */
+	title: string;
+	body: string;
+	/** The run's session on the host (at most 4096), so the device can name the tab that shows it. */
+	sessionPath?: string;
+}
+/*
+ * A device names itself (`peer.name`, `{name}`) or renames its host (`host.rename`, `{name}`) on the link, and a host
+ * tells its devices its new name (event `host.name`, `{name}`) or asks one to rename itself (event `device.rename`,
+ * `{name}`): all four are sent and read by the cores (`devices/naming.rs`, `routes.rs`, `client.rs`), never by main.
+ */
 export const MAX_DEVICE_NAME = 64;
 /** Git the host runs for an agent of the device on the host's own checkouts (`host.git.*` above). */
 export const GIT_METHODS = {
@@ -454,7 +416,6 @@ export const WorktreeCreateReply = z
 	.passthrough();
 /** A device name on the link: trimmed, 1–64 characters. */
 export const DeviceNameSchema = z.string().trim().min(1).max(MAX_DEVICE_NAME);
-export const NameParams = z.object({ name: DeviceNameSchema });
 
 /** Memory sync (the core's `memsync`, ai-memory/sync.ts): the device drives both directions over its link to the host. */
 export const MEMORY_METHODS = {
@@ -1025,16 +986,6 @@ export const SharedBotsSchema = z.looseObject({
 		items: z.array(z.looseObject({ id: z.string() })),
 	}),
 });
-/** The `host.bots.changed` event: what changed from the version `base`. */
-export const SharedBotsDeltaSchema = z.looseObject({
-	base: z.string().min(1),
-	version: z.string().min(1),
-	set: z.looseObject({
-		bots: z.array(z.looseObject({ id: z.string() })),
-		items: z.array(z.looseObject({ id: z.string() })),
-	}),
-	remove: z.looseObject({ bots: z.array(z.string()), items: z.array(z.string()) }),
-});
 /** The `host.bots.roomPost` event: a post of the host's bot `bot` in the device's group `room`, kept once by `id`. */
 export const BotsRoomPostSchema = z.object({
 	room: z.string().min(1).max(200),
@@ -1391,7 +1342,7 @@ export function decodeBinaryRead(raw: unknown, method = "host.fs.readBinary"): I
  * delete under this host. `sessions.deleted {paths}` answers, for the session paths a device's tabs on this host hold
  * (`SessionsDeletedParams`), which of them are deleted (the tombstones, `deleted-sessions.ts`), so a device that was
  * off the link at the delete learns it as its link comes up. An older host answers `unsupported` and sends no push;
- * an older device drops the event name.
+ * an older device drops the event name. A device's core checks the push (`devices/notices.rs`).
  */
 export const SESSIONS_DELETED_EVENT = "host.sessionsDeleted";
 export const SESSIONS_DELETED_METHOD = "sessions.deleted";

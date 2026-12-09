@@ -1,3 +1,9 @@
+/**
+ * The window's synchronous view of `omp-visual:` addresses: Electron asks `will-frame-navigate`, `will-redirect` and
+ * `did-navigate` in the same tick, so these cannot wait for the core. The core reads the same addresses on its own
+ * (`named` in `crates/base/src/visuals.rs`, which serves them) and says which session a visual's page belongs in
+ * (`visual.show` `session`); nothing else in main parses them.
+ */
 import { VISUAL_SCHEME } from "../../shared/preview";
 
 /** Which visual and version an `omp-visual:` address names, or null. */

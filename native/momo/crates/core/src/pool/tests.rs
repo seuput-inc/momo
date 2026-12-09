@@ -149,6 +149,22 @@ impl Main {
         .await
     }
 
+    /// `tab:close`'s idle-only release (`ipc_release_tab` with `reject_if_busy`), served while it waits on the core.
+    async fn release_if_idle(&mut self, tab: &str) -> bool {
+        let task = tokio::spawn(crate::pool::ipc_release_tab(
+            Some(self.instance),
+            tab.to_string(),
+            None,
+            None,
+            true,
+        ));
+        while !task.is_finished() {
+            self.request("hub.sync", json!({})).await;
+            tokio::task::yield_now().await;
+        }
+        task.await.unwrap().unwrap()
+    }
+
     async fn acquire(&mut self, tab: &str, win: i64, session: Option<&str>, defer: bool) -> Value {
         self.call(
             "acquire",
@@ -1085,6 +1101,138 @@ async fn tab_reorder_from_a_window_reorders_its_tabs_in_the_core_and_main_saves_
     assert_eq!(
         ids(main.call("tabsForWindow", json!({"win": 2})).await),
         ["x"]
+    );
+}
+
+#[tokio::test]
+async fn tab_set_view_and_session_owner_are_answered_by_the_core_pool() {
+    let mut main = Main::start(opts()).await;
+    for (tab, win, session) in [("a", 1, Some("/s/a.jsonl")), ("b", 1, None), ("x", 2, None)] {
+        main.acquire(tab, win, session, true).await;
+    }
+    let instance = main.instance;
+    let view = move |focused: &str, visible: &[&str]| {
+        crate::pool::ipc_set_tab_view(
+            Some(instance),
+            1,
+            focused.to_string(),
+            visible.iter().map(|id| (*id).to_string()).collect(),
+            Value::Null,
+            None,
+        )
+    };
+    // Another window's tab, a focus outside the visible list, or nothing visible: refused, the window's focus kept.
+    for (focused, visible) in [("x", &["x"][..]), ("a", &["b"]), ("a", &[])] {
+        let refused = tokio::spawn(view(focused, visible));
+        while !refused.is_finished() {
+            main.request("hub.sync", json!({})).await;
+            tokio::task::yield_now().await;
+        }
+        assert!(!refused.await.unwrap().unwrap(), "{focused} {visible:?}");
+    }
+    let before = main.call("activeTabForWindow", json!({"win": 1})).await;
+    assert_ne!(before, "b");
+    let shown = tokio::spawn(view("b", &["b", "a"]));
+    while !shown.is_finished() {
+        main.request("hub.sync", json!({})).await;
+        tokio::task::yield_now().await;
+    }
+    assert!(shown.await.unwrap().unwrap());
+    // The same focus main's `activeTabForWindow` reads.
+    assert_eq!(
+        main.call("activeTabForWindow", json!({"win": 1})).await,
+        "b"
+    );
+    // A pool main never opened shows nothing.
+    assert!(
+        !crate::pool::ipc_set_tab_view(
+            Some(u64::MAX),
+            1,
+            "a".into(),
+            vec!["a".into()],
+            Value::Null,
+            None
+        )
+        .await
+        .unwrap()
+    );
+
+    // The file's owner is what main's `sessionOwner` reads; another device's same path is another file.
+    let owner = crate::pool::ipc_session_owner(Some(main.instance), "/s/a.jsonl".into(), None)
+        .await
+        .unwrap();
+    assert_eq!(owner, json!({"tabId": "a", "winId": 1}));
+    assert_eq!(
+        owner,
+        main.call("sessionOwner", json!({"path": "/s/a.jsonl"}))
+            .await
+    );
+    for (path, device) in [("/s/a.jsonl", Some("host")), ("/s/none.jsonl", None)] {
+        assert_eq!(
+            crate::pool::ipc_session_owner(
+                Some(main.instance),
+                path.into(),
+                device.map(str::to_owned)
+            )
+            .await
+            .unwrap(),
+            Value::Null
+        );
+    }
+    assert_eq!(
+        crate::pool::ipc_session_owner(Some(u64::MAX), "/s/a.jsonl".into(), None)
+            .await
+            .unwrap(),
+        Value::Null
+    );
+}
+
+#[tokio::test]
+async fn tab_get_all_reads_the_window_tabs_with_their_bot_chat_from_the_core() {
+    let mut main = Main::start(opts()).await;
+    main.answer = Box::new(|q, item| match q {
+        "spawn" if item["tab"] == "a" => json!({"status": "starting", "botChatId": "bot-1"}),
+        _ => default_answer(q, item),
+    });
+    for (tab, win) in [("a", 1), ("x", 2), ("b", 1)] {
+        main.acquire(tab, win, None, true).await;
+    }
+    let all = tokio::spawn(crate::pool::ipc_tabs_for_window(Some(main.instance), 1));
+    while !all.is_finished() {
+        main.request("hub.sync", json!({})).await;
+        tokio::task::yield_now().await;
+    }
+    let rows = all.await.unwrap().unwrap();
+    // The same rows main's `tabsForWindow` reads: acquisition order, the bot chat main named on its own tab only.
+    assert_eq!(rows, main.call("tabsForWindow", json!({"win": 1})).await);
+    let ids: Vec<&str> = rows
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["tabId"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["a", "b"]);
+    assert_eq!(rows[0]["botChatId"], "bot-1");
+    assert!(rows[1].get("botChatId").is_none());
+    // Idle release and resource usage read it on `memoryTabs` too.
+    let memory = main.call("memoryTabs", json!({})).await;
+    let bot_of = |tab: &str| {
+        memory
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["tabId"] == tab)
+            .map(|row| row.get("botChatId").cloned())
+            .unwrap()
+    };
+    assert_eq!(bot_of("a"), Some(json!("bot-1")));
+    assert_eq!(bot_of("x"), None);
+    // A pool main never opened has no tabs.
+    assert_eq!(
+        crate::pool::ipc_tabs_for_window(Some(u64::MAX), 1)
+            .await
+            .unwrap(),
+        json!([])
     );
 }
 
@@ -2496,21 +2644,17 @@ async fn release_tab_rejects_busy_turn_or_compaction_atomically_when_reject_if_b
     )
     .await;
 
-    // Active turn: releaseTab with rejectIfBusy=true refuses and keeps the tab alive.
+    // Active turn: an idle-only tab:close release refuses and keeps the tab alive.
     main.call(
         "feed",
         json!({"tab": "t-busy", "event": "events", "payload": [{"type": "agent_start"}]}),
     )
     .await;
-    assert_eq!(
-        main.call("releaseTab", json!({"tab": "t-busy", "rejectIfBusy": true}))
-            .await,
-        false
-    );
+    assert!(!main.release_if_idle("t-busy").await);
     let layout = main.call("tabLayoutForWindow", json!({"win": 1})).await;
     assert_eq!(layout["tabs"].as_array().map(Vec::len), Some(1));
 
-    // Active compaction (even after agent_end): releaseTab with rejectIfBusy=true still refuses.
+    // Active compaction (even after agent_end): an idle-only tab:close release still refuses.
     main.call(
         "feed",
         json!({"tab": "t-busy", "event": "events", "payload": [
@@ -2519,23 +2663,15 @@ async fn release_tab_rejects_busy_turn_or_compaction_atomically_when_reject_if_b
         ]}),
     )
     .await;
-    assert_eq!(
-        main.call("releaseTab", json!({"tab": "t-busy", "rejectIfBusy": true}))
-            .await,
-        false
-    );
+    assert!(!main.release_if_idle("t-busy").await);
 
-    // Once compaction ends and the tab is idle, releaseTab with rejectIfBusy=true succeeds.
+    // Once compaction ends and the tab is idle, an idle-only tab:close release succeeds.
     main.call(
         "feed",
         json!({"tab": "t-busy", "event": "events", "payload": [{"type": "auto_compaction_end"}]}),
     )
     .await;
-    assert_eq!(
-        main.call("releaseTab", json!({"tab": "t-busy", "rejectIfBusy": true}))
-            .await,
-        true
-    );
+    assert!(main.release_if_idle("t-busy").await);
     let layout = main.call("tabLayoutForWindow", json!({"win": 1})).await;
     assert!(layout.is_null());
 }
@@ -2623,14 +2759,7 @@ async fn pending_prompt_start_blocks_reject_if_busy_release_and_session_close_be
             .await,
         true
     );
-    assert_eq!(
-        main.call(
-            "releaseTab",
-            json!({"tab": "t-submit", "rejectIfBusy": true})
-        )
-        .await,
-        false
-    );
+    assert!(!main.release_if_idle("t-submit").await);
     // closeSessionTab must also respect pending_starts tokens during delete teardown (P1-2).
     main.call(
         "closeSessionTab",
@@ -2734,14 +2863,7 @@ async fn pending_prompt_start_blocks_reject_if_busy_release_and_session_close_be
         .await,
         false
     );
-    assert_eq!(
-        main.call(
-            "releaseTab",
-            json!({"tab": "t-submit", "rejectIfBusy": true})
-        )
-        .await,
-        false
-    );
+    assert!(!main.release_if_idle("t-submit").await);
 
     // Cancelling sibling_prep releases it so sessionRunning becomes false.
     assert_eq!(
@@ -2817,14 +2939,7 @@ async fn pending_prompt_start_blocks_reject_if_busy_release_and_session_close_be
             .await,
         true
     );
-    assert_eq!(
-        main.call(
-            "releaseTab",
-            json!({"tab": "t-submit", "rejectIfBusy": true})
-        )
-        .await,
-        false
-    );
+    assert!(!main.release_if_idle("t-submit").await);
     // Exact match for gui-m-10 clears dispatched_first while still preserving a preparing sibling.
     let sibling_still_preparing = main
         .call("pendingStart", json!({"tab": "t-submit", "active": true}))
@@ -2863,14 +2978,7 @@ async fn pending_prompt_start_blocks_reject_if_busy_release_and_session_close_be
             .await,
         false
     );
-    assert_eq!(
-        main.call(
-            "releaseTab",
-            json!({"tab": "t-submit", "rejectIfBusy": true})
-        )
-        .await,
-        true
-    );
+    assert!(main.release_if_idle("t-submit").await);
 }
 
 /// A held Provider CLI tab bound to the account its handle records as its owner keeps that thread; bound to another
@@ -3017,5 +3125,105 @@ fn the_quit_risk_counts_only_in_flight_tabs_and_the_windows_holding_them() {
     assert_eq!(
         assess_quit_risk(&[]),
         json!({"workingTabs": 0, "totalTabs": 0, "workingWindows": 0})
+    );
+}
+
+#[tokio::test]
+async fn tab_close_and_backend_plans_are_judged_by_the_core_pool() {
+    let mut main = Main::start(opts()).await;
+    main.acquire("a", 1, None, true).await;
+    main.acquire("b", 1, None, true).await;
+    main.call("attachViewer", json!({"win": 2, "tab": "a"}))
+        .await;
+    let instance = main.instance;
+    macro_rules! run {
+        ($future:expr) => {{
+            let task = tokio::spawn($future);
+            while !task.is_finished() {
+                main.request("hub.sync", json!({})).await;
+                tokio::task::yield_now().await;
+            }
+            task.await.unwrap().unwrap()
+        }};
+    }
+    let plan = |win: i64, tab: &str, expected: Option<Value>| {
+        crate::pool::ipc_close_plan(Some(instance), win, tab.to_string(), expected)
+    };
+    use crate::pool::TabClose;
+
+    // Another window's tab, an unknown tab, or an automatic close's turn from a viewer or unreadable: refused.
+    assert_eq!(run!(plan(2, "b", None)), TabClose::Refused);
+    assert_eq!(run!(plan(1, "nope", None)), TabClose::Refused);
+    let turn = json!({"pool": 0, "entry": 0, "turn": 0});
+    assert_eq!(run!(plan(2, "a", Some(turn.clone()))), TabClose::Refused);
+    assert_eq!(run!(plan(1, "a", Some(json!("x")))), TabClose::Refused);
+    // The owner's automatic close goes on to the release, which then checks the turn itself.
+    assert_eq!(run!(plan(1, "a", Some(turn.clone()))), TabClose::Release);
+    assert!(!run!(crate::pool::ipc_release_tab(
+        Some(instance),
+        "a".into(),
+        Some(turn),
+        None,
+        false
+    )));
+    // A viewer's close only leaves the tab there; the owner's releases it.
+    assert_eq!(run!(plan(2, "a", None)), TabClose::Left);
+    assert_eq!(
+        main.call("windowsShowingTab", json!({"tab": "a"})).await,
+        json!([1])
+    );
+    assert_eq!(run!(plan(1, "a", None)), TabClose::Release);
+    // An agent's close: a page guard the core cannot read keeps the tab; a page no router hosts has reported nothing.
+    assert!(!run!(crate::pool::ipc_release_tab(
+        Some(instance),
+        "a".into(),
+        None,
+        Some(json!({"host": "x"})),
+        false
+    )));
+    assert!(run!(crate::pool::ipc_release_tab(
+        Some(instance),
+        "a".into(),
+        None,
+        Some(json!({"host": u64::MAX, "device": "phone"})),
+        true
+    )));
+    assert_eq!(run!(plan(1, "a", None)), TabClose::Refused);
+
+    // A backend switch: refused for a tab the window does not show, a no-op on the backend it runs, else main's.
+    let omp = crate::agent::BackendId::Omp;
+    let codex: crate::agent::BackendId =
+        serde_json::from_value(json!({"kind": "provider_cli", "provider": "codex"})).unwrap();
+    let backend = |win: i64, tab: &str, backend| {
+        crate::pool::ipc_backend_plan(Some(instance), win, tab.to_string(), backend)
+    };
+    assert_eq!(run!(backend(2, "b", codex)), Some(false));
+    assert_eq!(run!(backend(1, "b", omp)), Some(true));
+    assert_eq!(run!(backend(1, "b", codex)), None);
+    assert!(
+        main.asked.iter().all(|(q, _)| q != "switchBackend"),
+        "a plan never switches"
+    );
+    // The window hears an agent's close; a pool main never opened has no window to tell.
+    run!(crate::pool::ipc_announce_closed(
+        Some(instance),
+        1,
+        "a".into()
+    ));
+    crate::pool::ipc_announce_closed(Some(u64::MAX), 1, "a".into())
+        .await
+        .unwrap();
+    // A pool main never opened refuses both.
+    assert_eq!(
+        crate::pool::ipc_close_plan(Some(u64::MAX), 1, "b".into(), None)
+            .await
+            .unwrap(),
+        TabClose::Refused
+    );
+    assert_eq!(
+        crate::pool::ipc_backend_plan(Some(u64::MAX), 1, "b".into(), codex)
+            .await
+            .unwrap(),
+        Some(false)
     );
 }

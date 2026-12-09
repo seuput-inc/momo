@@ -1,8 +1,11 @@
-//! The existing history.json and v<N> files. Tab membership comes from the window host.
+//! The existing history.json and v<N> files, and which visuals each tab shows (this launch only: a new launch knows
+//! the visuals but no tab shows them until one is opened again).
 mod display;
 #[cfg(test)]
 mod tests;
+mod tool;
 use crate::handle;
+use std::collections::HashMap;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -20,6 +23,8 @@ use crate::server::{Fault, Registry, Reply};
 
 const MAX_VERSIONS: usize = 20;
 const MAX_RECORDS: usize = 100;
+/// Visuals one tab keeps open at once.
+const TAB_VISUALS: usize = 8;
 
 #[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -71,8 +76,31 @@ pub(super) fn valid_id(id: &str) -> bool {
 struct Catalog {
     dir: PathBuf,
     records: Vec<Record>,
+    /// The visuals each tab shows, oldest first (main's `VisualStore.forTab`).
+    tabs: HashMap<String, Vec<String>>,
 }
 static CATALOG: Mutex<Option<Catalog>> = Mutex::new(None);
+/// Held by every test that goes through `CATALOG`: one catalog for the process, so a test working on another `dir`
+/// would load its own in between.
+#[cfg(test)]
+static CATALOG_TESTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+/// The last open in line: each open waits for the one before it to end (main's former `VisualStore.#opening`
+/// queue). Taken in the handler's synchronous part, which the server runs in the order the requests came.
+static OPEN_TAIL: Mutex<Option<tokio::sync::oneshot::Receiver<()>>> = Mutex::new(None);
+
+/// A place at the end of the line of opens: wait on the returned receiver, hold the sender until the open ends
+/// (dropping it, even by a cancelled open, lets the next one go).
+fn open_turn() -> (
+    Option<tokio::sync::oneshot::Receiver<()>>,
+    tokio::sync::oneshot::Sender<()>,
+) {
+    let (done, next) = tokio::sync::oneshot::channel();
+    let before = OPEN_TAIL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .replace(next);
+    (before, done)
+}
 
 async fn with_catalog<T: Send + 'static>(
     dir: PathBuf,
@@ -109,7 +137,11 @@ async fn with_catalog<T: Send + 'static>(
             Err(e) if e.kind() == ErrorKind::NotFound => Vec::new(),
             Err(e) => return Err(fault(&e, "read", &file)),
         };
-        let catalog = slot.insert(Catalog { dir, records });
+        let catalog = slot.insert(Catalog {
+            dir,
+            records,
+            tabs: HashMap::new(),
+        });
         if durable {
             catalog.prune();
         }
@@ -119,12 +151,15 @@ async fn with_catalog<T: Send + 'static>(
     .map_err(Fault::internal)?
 }
 
-#[derive(Deserialize)]
-#[serde(tag = "kind", rename_all = "lowercase")]
-enum Input {
-    File { raw: String, path: PathBuf },
-    Inline,
-    Url { url: String, host: String },
+/// A `gui_visualize` `open` as the agent gave it (`tool::Action::Open`): what it shows, `target` (a file path, relative
+/// to the working directory, or an http(s) address) or inline `html`, exactly one of them; the `label` to give it and
+/// the tab's `visual` it is a new version of.
+#[derive(Default)]
+pub(super) struct Input {
+    pub(super) target: Option<String>,
+    pub(super) html: Option<String>,
+    pub(super) label: Option<String>,
+    pub(super) visual: Option<String>,
 }
 
 struct Page {
@@ -137,7 +172,10 @@ struct Page {
 }
 
 impl Input {
-    async fn prepare(self, cwd: &str, bin: Option<Vec<u8>>) -> Result<Page, Fault> {
+    /// Tells the kinds apart and reads the page: inline HTML up to `MAX_HTML`, a web address `previewUrl` accepts
+    /// (http(s), no user name or password; its WHATWG spelling), else a file resolved against `cwd` as `path.resolve`.
+    /// Takes `target` and `html`; `label` and `visual` stay for the catalog.
+    async fn prepare(&mut self, cwd: &str) -> Result<Page, Fault> {
         let mut page = Page {
             kind: Kind::Inline,
             target: String::new(),
@@ -146,17 +184,39 @@ impl Input {
             label: String::new(),
             content: None,
         };
-        match self {
-            Self::Inline => {
-                let bytes = bin.ok_or_else(|| Fault::new("visual", "Missing inline HTML"))?;
-                if bytes.len() > 2 * 1024 * 1024 {
+        // An empty target or html counts as none, as main's `Boolean(input.target)` did.
+        let target = self.target.take().filter(|raw| !raw.is_empty());
+        let html = self.html.take().filter(|html| !html.is_empty());
+        match (target, html.map(String::into_bytes)) {
+            (None, Some(bytes)) => {
+                if bytes.len() > super::MAX_HTML {
                     return Err(Fault::new("visual", "html is larger than 2 MB"));
                 }
                 page.content = Some(bytes);
                 page.label = "Visual".into();
             }
-            Self::File { raw, path } => {
-                let (target, root, entry, bytes) = super::source(cwd, &raw, &path).await?;
+            (Some(raw), None) if web(&raw) => {
+                let url = url::Url::parse(&raw)
+                    .ok()
+                    .filter(|url| url.username().is_empty() && url.password().is_none())
+                    .ok_or_else(|| {
+                        Fault::new(
+                            "visual",
+                            format!("Not a web address the preview opens: {raw}"),
+                        )
+                    })?;
+                page.kind = Kind::Url;
+                page.label = match (url.host_str(), url.port()) {
+                    (Some(host), Some(port)) => format!("{host}:{port}"),
+                    (host, None) => host.unwrap_or_default().to_owned(),
+                    (None, Some(_)) => String::new(),
+                };
+                page.target = url.into();
+            }
+            (Some(raw), None) => {
+                let path = crate::git::read::resolve(cwd, &raw);
+                let (target, root, entry, bytes) =
+                    super::source(cwd, &raw, Path::new(&path)).await?;
                 page.kind = Kind::File;
                 page.label = target
                     .file_name()
@@ -168,24 +228,25 @@ impl Input {
                 page.entry = entry;
                 page.content = Some(bytes);
             }
-            Self::Url { url, host } => {
-                page.kind = Kind::Url;
-                page.target = url;
-                page.label = host;
-            }
+            _ => return Err(Fault::new("visual", "Give either target or html")),
         }
         Ok(page)
     }
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
+/// An http(s) address rather than a file path (`/^https?:\/\//i`).
+fn web(raw: &str) -> bool {
+    ["http://", "https://"].iter().any(|scheme| {
+        raw.get(..scheme.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(scheme))
+    })
+}
+
 struct Open {
     cwd: String,
-    label: Option<String>,
-    visual: Option<String>,
-    tab_ids: Vec<String>,
-    tab_limit: usize,
+    /// The tab it opens in: its own visuals are the ones a new version may go to.
+    tab: String,
+    input: Input,
 }
 
 fn snapshot_folder(dir: &Path, id: &str) -> Result<PathBuf, Fault> {
@@ -210,18 +271,22 @@ fn snapshot_folder(dir: &Path, id: &str) -> Result<PathBuf, Fault> {
 }
 
 impl Catalog {
-    fn open(
+    /// Adds `page` as a new visual or a new version of the tab's matching one, first in the records: whether the
+    /// version it shows is new.
+    fn add(
         &mut self,
         p: Open,
         page: Page,
         save: impl FnOnce(&Path, &[u8]) -> Result<bool, Fault>,
-    ) -> Result<Reply, Fault> {
+    ) -> Result<bool, Fault> {
+        let tab_ids = self.tabs.get(&p.tab).cloned().unwrap_or_default();
         let own = || {
-            p.tab_ids
+            tab_ids
                 .iter()
                 .filter_map(|id| self.records.iter().position(|r| r.id == *id))
         };
         let existing = p
+            .input
             .visual
             .as_ref()
             .and_then(|id| own().find(|&i| self.records[i].id == *id))
@@ -230,7 +295,7 @@ impl Catalog {
                     let r = &self.records[i];
                     r.kind == page.kind
                         && if page.kind == Kind::Inline {
-                            p.label.as_ref() == Some(&r.label)
+                            p.input.label.as_ref() == Some(&r.label)
                         } else {
                             r.target == page.target
                         }
@@ -251,16 +316,13 @@ impl Catalog {
             }
             Selected::Existing(i)
         } else {
-            if let Some(id) = p.visual {
+            if let Some(id) = p.input.visual {
                 return Err(Fault::new("visual", format!("No visual {id} in this tab")));
             }
-            if own().count() >= p.tab_limit {
+            if own().count() >= TAB_VISUALS {
                 return Err(Fault::new(
                     "visual",
-                    format!(
-                        "This tab already shows {} visuals; close one first",
-                        p.tab_limit
-                    ),
+                    format!("This tab already shows {TAB_VISUALS} visuals; close one first"),
                 ));
             }
             let mut bytes = [0; 8];
@@ -328,7 +390,7 @@ impl Catalog {
                 retired: Vec::new(),
             },
         };
-        if let Some(label) = p.label {
+        if let Some(label) = p.input.label {
             record.label = label;
         }
         if record.kind == Kind::File {
@@ -376,7 +438,43 @@ impl Catalog {
         if save(&self.dir.join("history.json"), &bytes)? {
             self.prune();
         }
-        display::opened(&self.records[0], added, &evicted)
+        for ids in self.tabs.values_mut() {
+            ids.retain(|id| !evicted.iter().any(|r| r.id == *id));
+        }
+        let shown = self.tabs.entry(p.tab).or_default();
+        if !shown.contains(&self.records[0].id) {
+            shown.push(self.records[0].id.clone());
+        }
+        Ok(added)
+    }
+
+    /// The visuals `tab` shows, oldest first.
+    fn shown(&self, tab: &str) -> Vec<String> {
+        self.tabs.get(tab).cloned().unwrap_or_default()
+    }
+
+    /// Show visual `id` from "All visuals" in `tab` too (its oldest goes past `TAB_VISUALS`); false when no visual is
+    /// `id`.
+    fn show(&mut self, tab: String, id: String) -> bool {
+        if !self.records.iter().any(|r| r.id == id) {
+            return false;
+        }
+        let ids = self.tabs.entry(tab).or_default();
+        if !ids.contains(&id) {
+            ids.push(id);
+            let surplus = ids.len().saturating_sub(TAB_VISUALS);
+            ids.drain(..surplus);
+        }
+        true
+    }
+
+    fn hide(&mut self, tab: &str, id: &str) {
+        if let Some(ids) = self.tabs.get_mut(tab) {
+            ids.retain(|shown| shown != id);
+            if ids.is_empty() {
+                self.tabs.remove(tab);
+            }
+        }
     }
 }
 
@@ -475,92 +573,183 @@ fn remove_if_exists(result: std::io::Result<()>, path: &Path) -> Result<(), Faul
     }
 }
 
+/// An `omp-visual:` request as the visual session got it: `url` its address.
 #[derive(Deserialize)]
 struct FileQuery {
     dir: PathBuf,
-    id: String,
-    version: Option<u64>,
-    relative: String,
-    bytes: bool,
+    url: String,
 }
 
 async fn file(p: FileQuery) -> Result<Reply, Fault> {
-    let selected = with_catalog(p.dir, move |catalog| {
-        let Some(r) = catalog
-            .records
-            .iter()
-            .find(|r| r.id == p.id && r.kind != Kind::Url)
-        else {
-            return Ok(None);
-        };
-        let location = if p.relative == r.entry {
-            let Some(v) = r
-                .versions
-                .iter()
-                .find(|v| Some(v.version) == p.version && !v.file.is_empty())
-            else {
-                return Ok(None);
-            };
-            super::Location::Snapshot {
-                dir: catalog.dir.clone(),
-                id: p.id,
-                file: v.file.clone(),
-            }
-        } else if r.kind == Kind::File {
-            super::Location::Asset {
-                root: r.root.clone(),
-                relative: p.relative,
-            }
-        } else {
-            return Ok(None);
-        };
-        Ok(Some(super::Request {
-            entry: PathBuf::from(&r.entry),
-            location,
-        }))
-    })
-    .await?;
-    match selected {
-        Some(selected) => super::file(selected, p.bytes).await,
-        None => Reply::json(&None::<()>),
-    }
+    let selected = match super::named(&p.url) {
+        Some((id, version, relative)) => {
+            with_catalog(p.dir, move |catalog| {
+                let Some(r) = catalog
+                    .records
+                    .iter()
+                    .find(|r| r.id == id && r.kind != Kind::Url)
+                else {
+                    return Ok(None);
+                };
+                let location = if relative == r.entry {
+                    let Some(v) = r
+                        .versions
+                        .iter()
+                        .find(|v| Some(v.version) == version && !v.file.is_empty())
+                    else {
+                        return Ok(None);
+                    };
+                    super::Location::Snapshot {
+                        dir: catalog.dir.clone(),
+                        id,
+                        file: v.file.clone(),
+                    }
+                } else if r.kind == Kind::File {
+                    super::Location::Asset {
+                        root: r.root.clone(),
+                        relative,
+                    }
+                } else {
+                    return Ok(None);
+                };
+                Ok(Some(super::Request {
+                    entry: PathBuf::from(&r.entry),
+                    location,
+                }))
+            })
+            .await?
+        }
+        None => None,
+    };
+    super::file(selected).await
 }
 
 pub fn register(registry: &mut Registry) {
     registry.add("visual.file", |call| {
         Box::pin(async move { file(call.params()?).await })
     });
+    /// The view and page address of a visual's `version` (latest when absent or not kept), or null when no visual is
+    /// `id`.
     #[derive(Deserialize)]
-    struct Directory {
+    struct Show {
         dir: PathBuf,
+        id: String,
+        version: Option<u64>,
     }
-    handle!(registry, "visual.history", |call| async move {
-        with_catalog(call.params::<Directory>()?.dir, |c| {
-            Reply::json(&display::History(&c.records))
+    handle!(registry, "visual.show", |call| async move {
+        let p: Show = call.params()?;
+        with_catalog(p.dir, move |c| {
+            Reply::json(
+                &c.records
+                    .iter()
+                    .find(|r| r.id == p.id)
+                    .map(|r| display::shown(r, p.version)),
+            )
         })
         .await
     });
+    /// Which visuals a tab shows: `list` its ids, `add` one from "All visuals" (false when unknown). The agent's
+    /// `close` (`visual.tool`) is what takes one away.
     #[derive(Deserialize)]
-    struct Request {
-        dir: PathBuf,
-        input: Input,
-        #[serde(flatten)]
-        open: Open,
+    #[serde(tag = "action", rename_all = "lowercase")]
+    enum TabAction {
+        List,
+        Add { id: String },
     }
-    handle!(registry, "visual.open", |call| async move {
-        let p: Request = call.params()?;
-        let page = p.input.prepare(&p.open.cwd, call.bin).await?;
-        with_catalog(p.dir, move |c| {
-            c.open(p.open, page, |file, bytes| {
-                write_kept(file, bytes, None, 0o777)
-            })
+    #[derive(Deserialize)]
+    struct TabRequest {
+        dir: PathBuf,
+        tab: String,
+        #[serde(flatten)]
+        action: TabAction,
+    }
+    handle!(registry, "visual.tab", |call| async move {
+        let p: TabRequest = call.params()?;
+        with_catalog(p.dir, move |c| match p.action {
+            TabAction::List => Reply::json(&c.shown(&p.tab)),
+            TabAction::Add { id } => Reply::json(&c.show(p.tab, id)),
         })
         .await
+    });
+    /// One step of a `gui_visualize` call (`runVisualizeTool`, and a person's "Open in Preview", `preview:open-file`,
+    /// as an `open` of the file): `args` as the agent gave them and, once main looked where a step asked, what it
+    /// `seen`.
+    #[derive(Deserialize)]
+    struct ToolCall {
+        dir: PathBuf,
+        tab: String,
+        cwd: String,
+        args: serde_json::Value,
+        seen: Option<tool::Seen>,
+    }
+    registry.add("visual.tool", |call| {
+        let parsed = call.params::<ToolCall>().map(|p| {
+            let action = tool::Action::parse(&p.args);
+            (p, action)
+        });
+        // Opens run one at a time in the order they came, reading the file included: a second open of the same target
+        // finds the first's visual in the tab and adds a version to it instead of a visual of its own. An open takes
+        // its place in that line here, in the order the calls came.
+        let turn = matches!(parsed, Ok((_, Ok(tool::Action::Open(_))))).then(open_turn);
+        Box::pin(async move {
+            let (p, action) = parsed?;
+            let action = match action {
+                Ok(action) => action,
+                Err(reason) => return Reply::json(&tool::invalid(&reason)),
+            };
+            if let Some(seen) = p.seen {
+                return Reply::json(&tool::seen(seen));
+            }
+            let tool::Action::Open(input) = action else {
+                let id = action.visual().unwrap_or_default().to_owned();
+                let tab = p.tab;
+                return with_catalog(p.dir, move |c| {
+                    Reply::json(&if !c.shown(&tab).contains(&id) {
+                        tool::not_in_tab(&id)
+                    } else if let tool::Action::Close(_) = action {
+                        c.hide(&tab, &id);
+                        tool::closed(&id)
+                    } else {
+                        tool::look(&action).unwrap_or_default()
+                    })
+                })
+                .await;
+            };
+            let open = Open {
+                cwd: p.cwd,
+                tab: p.tab,
+                input,
+            };
+            open_in_turn(turn.unwrap_or_else(open_turn), p.dir, open).await
+        })
     });
 }
 
-/// Direct core IPC `preview:visuals`: lists `PreviewVisualRecord[]` from `<userData>/visuals`, matching
-/// `VisualStore.list()`.
+/// Runs one open in its `turn` (`open_turn`, taken when the request came): waits for the open before it, reads the page
+/// and adds it to the catalog; the agent's text names the record it shows and whether its version is new.
+async fn open_in_turn(
+    (before, _turn): (
+        Option<tokio::sync::oneshot::Receiver<()>>,
+        tokio::sync::oneshot::Sender<()>,
+    ),
+    dir: PathBuf,
+    mut open: Open,
+) -> Result<Reply, Fault> {
+    if let Some(before) = before {
+        let _ = before.await;
+    }
+    let page = open.input.prepare(&open.cwd).await?;
+    with_catalog(dir, move |c| {
+        let added = c.add(open, page, |file, bytes| {
+            write_kept(file, bytes, None, 0o777)
+        })?;
+        Reply::json(&tool::opened(&c.records[0], added))
+    })
+    .await
+}
+
+/// Direct core IPC `preview:visuals`, the one way to list the visuals ("All visuals"): `PreviewVisualRecord[]` of
+/// `<userData>/visuals`, the folder main's `VisualStore` is made with.
 pub fn ipc_visuals(ctx: IpcContext, _args: Vec<serde_json::Value>) -> Handled {
     Box::pin(async move {
         let user_data = ctx
@@ -583,6 +772,7 @@ mod ipc_tests {
 
     #[tokio::test]
     async fn ipc_visuals_returns_empty_and_persisted_summaries() {
+        let _catalog = CATALOG_TESTS.lock().await;
         let user_data = tempfile::tempdir().unwrap();
         let ctx = || IpcContext {
             caller: Caller {

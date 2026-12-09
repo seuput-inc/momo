@@ -18,6 +18,7 @@ export const PROVIDER_SHORT_NAMES: Readonly<Record<string, string>> = {
 	anthropic: "Claude",
 	"openai-codex": "ChatGPT",
 	openrouter: "OpenRouter",
+	"google-ai-ultra": "Gemini",
 	"google-gemini-cli": "Gemini",
 	"xai-oauth": "Grok",
 };

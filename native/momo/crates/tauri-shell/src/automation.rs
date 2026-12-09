@@ -169,9 +169,33 @@ pub fn probe_edit_menu(app: tauri::AppHandle, profile: &Path) {
     });
 }
 
+/// `MOMO_TEST_OPEN_EXTERNAL=<file>` (e2e's `launchShell` sets it for every app it starts): each URL the shell would hand
+/// the system's handler is appended to that file as one JSON string per line instead, so no test opens a browser and a
+/// spec reads what the app opened (`e2e/harness.ts` `watchExternalOpens`).
+const OPEN_EXTERNAL_ENV: &str = "MOMO_TEST_OPEN_EXTERNAL";
+
+/// What `external_open::open` answers when the test asked to record: `None` opens for real.
+pub fn record_external(url: &str) -> Option<Result<(), String>> {
+    let file = std::env::var_os(OPEN_EXTERNAL_ENV)?;
+    Some(append_external(Path::new(&file), url))
+}
+
+/// The URL the system's handler would get (the same refusals), appended as one JSON line.
+fn append_external(file: &Path, url: &str) -> Result<(), String> {
+    use std::io::Write;
+    let url = crate::shell_args::validate_external_url(url)?;
+    let line = format!("{}\n", serde_json::Value::from(url));
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(file)
+        .and_then(|mut log| log.write_all(line.as_bytes()))
+        .map_err(|error| format!("could not record '{url}': {error}"))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{debug_port, forwarded, port};
+    use super::{append_external, debug_port, forwarded, port};
 
     #[test]
     fn only_the_fake_media_switches_without_a_value_reach_webview2() {
@@ -233,5 +257,18 @@ mod tests {
         for invalid in ["0", "80", "65536", "localhost:4445"] {
             assert!(port(Some(invalid), Some("1"), Some(&profile), &profile).is_err());
         }
+    }
+
+    #[test]
+    fn a_recorded_opening_is_one_json_line_and_refused_like_the_real_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("opened.jsonl");
+        append_external(&file, "https://example.com/a?b=\"c\"").unwrap_err();
+        append_external(&file, " https://example.com/a ").unwrap();
+        append_external(&file, "mailto:dev@example.com").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            "\"https://example.com/a\"\n\"mailto:dev@example.com\"\n"
+        );
     }
 }

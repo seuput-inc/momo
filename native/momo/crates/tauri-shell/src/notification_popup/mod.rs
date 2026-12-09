@@ -3,6 +3,9 @@
 //! takes, the stack, where the window goes, the mute, what the page may ask); `window.rs` holds the window and its page.
 
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, MutexGuard, mpsc};
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
@@ -83,6 +86,55 @@ pub fn route(
     }
 }
 
+/// Where `show` puts one notification once `route` picked its way.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Landing {
+    /// Muted from the gear: Node hears its `close` at once.
+    Muted,
+    /// The OS banner, as the route asked.
+    Banner,
+    /// The OS banner, because the popup's window could not be made (the error).
+    NoWindow(String),
+    /// A card on the popup's ready page.
+    Card,
+    /// A card waiting for the page, at most `READY_MS`.
+    Wait,
+}
+
+/// Where a notification goes after `route`: `window` makes the popup's window (asked only for a popup), `ready` reads
+/// whether its page is up (asked only once the window is there).
+pub fn land(
+    route: Route,
+    window: impl FnOnce() -> Result<(), String>,
+    ready: impl FnOnce() -> bool,
+) -> Landing {
+    match route {
+        Route::Muted => Landing::Muted,
+        Route::Banner => Landing::Banner,
+        Route::Popup | Route::Hidden => match window() {
+            Err(error) => Landing::NoWindow(error),
+            Ok(()) if ready() => Landing::Card,
+            Ok(()) => Landing::Wait,
+        },
+    }
+}
+
+/// The cards that waited `READY_MS` or longer for a page that is still not ready, in arrival order: they go to the OS
+/// banner. The rest keep waiting. A ready page takes none.
+pub fn overdue<T>(
+    ready: bool,
+    early: Vec<(T, Instant)>,
+    now: Instant,
+) -> (Vec<T>, Vec<(T, Instant)>) {
+    if ready {
+        return (Vec::new(), early);
+    }
+    let (late, keep) = early.into_iter().partition::<Vec<_>, _>(|(_, at)| {
+        now.saturating_duration_since(*at).as_millis() as u64 >= READY_MS
+    });
+    (late.into_iter().map(|(card, _)| card).collect(), keep)
+}
+
 /// The mute's end the page asked for, if it is one to keep: after `now` and at most `MUTE_MAX_MS` away.
 pub fn mute_until(now: i64, asked: i64) -> Option<i64> {
     (asked > now && asked - now <= MUTE_MAX_MS).then_some(asked)
@@ -95,6 +147,59 @@ pub fn read_mute(text: &str) -> Option<i64> {
 
 pub fn mute_file(until: i64) -> String {
     json!({ "until": until }).to_string()
+}
+
+/// The system refused the last banner (Windows reports `failed`; macOS reports nothing): main's next `system:notify`
+/// answers `blocked`, and the window says so once (`app.bannersFailing`). Every `show` and `failed` of a notification
+/// the shell shows sets it, whoever asked for it (was main's `bannersFailing`).
+static BANNERS_FAILING: AtomicBool = AtomicBool::new(false);
+/// Waits on one notification's first `show` or `failed` (`notify_test`), as (id, whether it failed).
+static WAITING: Mutex<Vec<(u64, mpsc::Sender<bool>)>> = Mutex::new(Vec::new());
+/// How long the test banner waits for word from the system: none reads as shown, since macOS reports no refusal.
+pub const TEST_WAIT_MS: u64 = 1_500;
+
+fn waiting() -> MutexGuard<'static, Vec<(u64, mpsc::Sender<bool>)>> {
+    WAITING
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Whether the last banner the system answered was refused. Any thread.
+pub fn banners_failing() -> bool {
+    BANNERS_FAILING.load(Ordering::Relaxed)
+}
+
+/// Notes notification `id`'s event `name` on its way to Node: a `show` or `failed` decides `banners_failing` and
+/// answers whoever waits on it.
+pub fn heard(id: u64, name: &str) {
+    let failed = match name {
+        "show" => false,
+        "failed" => true,
+        _ => return,
+    };
+    BANNERS_FAILING.store(failed, Ordering::Relaxed);
+    let waiter = {
+        let mut waiting = waiting();
+        let at = waiting.iter().position(|(shown, _)| *shown == id);
+        at.map(|at| waiting.remove(at).1)
+    };
+    if let Some(waiter) = waiter {
+        let _ = waiter.send(failed);
+    }
+}
+
+/// `system:notify-test`'s answer for notification `id`, which `show` puts up: `failed` when the system refuses it,
+/// `shown` on its show or on no word within `TEST_WAIT_MS` (Settings › General then points at the system's settings).
+/// Blocks its thread up to that wait.
+pub fn notify_test(id: u64, show: impl FnOnce()) -> &'static str {
+    let (answer, answered) = mpsc::channel();
+    waiting().push((id, answer));
+    show();
+    let failed = answered
+        .recv_timeout(Duration::from_millis(TEST_WAIT_MS))
+        .unwrap_or(false);
+    waiting().retain(|(shown, _)| *shown != id);
+    if failed { "failed" } else { "shown" }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -344,6 +449,25 @@ mod tests {
         Card::new(id, &format!("title {id}"), "body")
     }
 
+    #[test]
+    fn every_show_and_failure_decides_banners_failing_and_answers_the_test_banner() {
+        heard(1, "failed");
+        assert!(banners_failing());
+        heard(1, "click");
+        assert!(banners_failing(), "only show and failed decide");
+        heard(2, "show");
+        assert!(!banners_failing());
+
+        assert_eq!(notify_test(10, || heard(10, "failed")), "failed");
+        assert!(banners_failing());
+        assert_eq!(notify_test(11, || heard(11, "show")), "shown");
+        assert!(!banners_failing());
+        // Another notification's word is not the test banner's; no word within the wait reads as shown.
+        assert_eq!(notify_test(12, || heard(13, "failed")), "shown");
+        assert!(banners_failing());
+        assert!(waiting().is_empty());
+    }
+
     fn ids(stack: &Stack) -> Vec<u64> {
         stack.view()["cards"]
             .as_array()
@@ -367,12 +491,47 @@ mod tests {
         );
     }
 
+    /// `show`'s fallbacks to the OS banner: the route asked for it (no window is made), the popup's window could not
+    /// be made, or its page was not ready within `READY_MS`. A muted card makes no window either.
+    #[test]
+    fn show_falls_back_to_the_banner_without_a_window_or_a_ready_page() {
+        let no_window = || -> Result<(), String> { panic!("no window for this route") };
+        let unread = || -> bool { panic!("no page to read for this route") };
+        assert_eq!(land(Route::Banner, no_window, unread), Landing::Banner);
+        assert_eq!(land(Route::Muted, no_window, unread), Landing::Muted);
+        for route in [Route::Popup, Route::Hidden] {
+            assert_eq!(
+                land(route, || Err("no webview".into()), unread),
+                Landing::NoWindow("no webview".into())
+            );
+            assert_eq!(land(route, || Ok(()), || true), Landing::Card);
+            assert_eq!(land(route, || Ok(()), || false), Landing::Wait);
+        }
+
+        let start = Instant::now();
+        let waited = |ms| start + Duration::from_millis(ms);
+        let early = || vec![(1, start), (2, waited(1_000)), (3, waited(2_000))];
+        let (late, keep) = overdue(false, early(), waited(READY_MS + 1_000));
+        assert_eq!(
+            late,
+            [1, 2],
+            "cards that waited READY_MS go to the banner, oldest first"
+        );
+        assert_eq!(keep, [(3, waited(2_000))]);
+        let (late, keep) = overdue(false, early(), waited(READY_MS - 1));
+        assert!(late.is_empty());
+        assert_eq!(keep.len(), 3);
+        let (late, keep) = overdue(true, early(), waited(10 * READY_MS));
+        assert!(late.is_empty(), "a page that came up takes them all");
+        assert_eq!(keep, early());
+    }
+
     /// A notification setting Windows cannot read (no AppUserModelID, an id it has not met) used to send the card to
     /// a toast Windows then dropped without a word: the popup takes it; a setting the person turned off still refuses.
     #[cfg(windows)]
     #[test]
     fn an_unreadable_notification_setting_does_not_refuse_the_popup() {
-        use shell_core::sys::toast::{NotificationSetting, setting_allows_popup};
+        use crate::sys::toast::{NotificationSetting, setting_allows_popup};
         assert_eq!(
             setting_allows_popup(Ok(NotificationSetting::Enabled)),
             Ok(())

@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 
+mod accelerator;
 mod app_menu;
 mod app_window;
 mod assets;
@@ -11,6 +12,8 @@ mod boot_paint;
 mod chrome_document;
 #[cfg(any(windows, test))]
 mod chrome_hit;
+mod clipboard_password;
+mod conn;
 mod core_ipc;
 mod core_pages;
 mod cores;
@@ -18,7 +21,9 @@ mod diagnostic_bundle_name;
 mod entry;
 mod evaluate;
 mod external_editor;
+mod external_open;
 mod folder_prompts;
+mod frame;
 mod gpu;
 mod js_date;
 mod labels;
@@ -26,13 +31,17 @@ mod last_close;
 mod launch_protection;
 #[cfg(any(target_os = "macos", test))]
 mod mac_drag;
+mod menu_model;
 mod migrate_watch;
 mod native_chrome;
 mod native_services;
 mod native_sink;
+mod native_ui;
+mod netmap;
 mod network;
 mod node_host;
 mod notification_popup;
+mod notify_spec;
 mod notify_triage;
 mod page_push;
 mod page_watch;
@@ -46,14 +55,22 @@ mod process_failed;
 mod profile;
 mod profile_file;
 mod quit_chain;
+mod range;
 mod registry;
 mod runtime_inputs;
 mod sessions;
+mod shell_args;
+mod spell;
+#[cfg(windows)]
+mod sys;
+#[cfg(target_os = "macos")]
+mod sys_mac;
 mod system_info;
 #[cfg(unix)]
 mod termination;
 mod theme;
 mod tray;
+mod tray_image;
 mod ui;
 mod update_auth_files;
 mod update_commands;
@@ -75,11 +92,11 @@ mod window_control;
 mod window_state;
 #[cfg(windows)]
 mod windows_chrome;
+mod wire;
 use entry::shortcut;
 use native_services::diagnostic_logs::feedback_profile;
 use native_services::{power, screen, system};
 // These are the existing engine-independent Node wire, child lifetime and log authorities.
-#[path = "../../shell/src/host.rs"]
 pub mod host;
 /// On Windows, start OS page-in and Defender on-access scanning of the freshly unpacked `momo-core.exe` in
 /// parallel with Tauri and Node boot, before main's first `core.start` arrives.
@@ -99,16 +116,15 @@ fn warm_core_binary(resources: &Path, packaged: bool) {
     });
 }
 
-#[path = "../../shell/src/log.rs"]
 pub mod log;
 pub mod lifecycle {
     pub static EXITING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 }
 
+use crate::wire::WireError;
 use registry::{Identity, Registry, plugin_frame_url, trusted_url};
 use serde_json::{Value, json};
-use shell_core::wire::WireError;
-use shell_core::{conn, facts, startup};
+use shell_core::{facts, startup};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -1096,7 +1112,7 @@ fn webview_args() -> Result<Option<String>, String> {
 /// without activation, as PROTOCOL.md says; one that can takes the focus.
 #[cfg(windows)]
 fn show(window: &WebviewWindow) -> tauri::Result<()> {
-    if shell_core::sys::winops::is_focusable(window.hwnd()?.0 as isize) {
+    if crate::sys::winops::is_focusable(window.hwnd()?.0 as isize) {
         window.show()
     } else {
         window_activation::show_inactive(window, "show")
@@ -1438,8 +1454,8 @@ fn dispatch_ui(call: node_host::Call) {
             {
                 return call.err("invalid", "not a downloaded update image");
             }
-            let _ = shell_core::sys_mac::shellops::show_item_in_folder(file);
-            match shell_core::sys_mac::shellops::open_path(file) {
+            let _ = crate::sys_mac::shellops::show_item_in_folder(file);
+            match crate::sys_mac::shellops::open_path(file) {
                 Ok(()) => call.ok(Value::Null),
                 Err(error) => call.err("failed", error),
             }
@@ -1918,12 +1934,11 @@ fn log_start(argv: &[String], relaunched_by: Option<&str>) {
     #[cfg(target_os = "macos")]
     let (parent_pid, parent) = {
         let ppid = std::os::unix::process::parent_id();
-        let exe =
-            shell_core::sys_mac::childproc::arguments(ppid).and_then(|a| a.into_iter().next());
+        let exe = crate::sys_mac::childproc::arguments(ppid).and_then(|a| a.into_iter().next());
         (Some(ppid), exe)
     };
     #[cfg(windows)]
-    let (parent_pid, parent) = match shell_core::sys::childproc::parent_of(std::process::id()) {
+    let (parent_pid, parent) = match crate::sys::childproc::parent_of(std::process::id()) {
         Some((ppid, exe)) => (Some(ppid), exe),
         None => (None, None),
     };
@@ -2255,7 +2270,7 @@ fn run() -> Result<i32, Box<dyn std::error::Error>> {
             #[cfg(windows)]
             log::log(
                 "toast.released",
-                json!({"held": shell_core::sys::toast::release_all()}),
+                json!({"held": crate::sys::toast::release_all()}),
             );
             node_host::stop(Duration::from_secs(5));
         }

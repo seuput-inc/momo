@@ -30,8 +30,6 @@ harness = false
 # float_roundtrip: a number is read as its digits say, as the core's wire does (crates/core).
 serde_json = { version = "1", features = ["float_roundtrip"] }
 sha2 = "0.11"
-# The bypass globs of the Preview's proxy rules (`netproxy.rs`), one copy with the core's system proxy reader.
-momo-sysproxy = { path = "../sysproxy" }
 base64 = "0.23"
 # Electron's safeStorage key on Windows (OSCrypt v10 = AES-256-GCM).
 aes-gcm = "0.11"
@@ -44,9 +42,6 @@ pbkdf2 = { version = "0.13", default-features = false, features = ["hmac"] }
 sha1 = "0.11"
 aes = "0.9"
 cbc = { version = "0.2", features = ["alloc"] }
-# wc.frame: the latest painted frame of an offscreen page as JPEG or PNG.
-jpeg-encoder = "0.7"
-png = "0.18"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
@@ -56,20 +51,13 @@ windows-sys = { version = "0.61", features = [
 	"Win32_NetworkManagement_IpHelper",
 	"Win32_NetworkManagement_Ndis",
 	"Win32_Networking_WinSock",
-	"Win32_Graphics_Dwm",
 	"Win32_Graphics_Gdi",
-	"Win32_Media_Audio",
 	"Win32_Security",
 	"Win32_Security_Cryptography",
 	"Win32_Storage_FileSystem",
 	"Win32_System_Com",
-	"Win32_System_DataExchange",
-	"Win32_System_Diagnostics_Debug",
-	"Win32_System_Diagnostics_ToolHelp",
 	"Win32_System_IO",
 	"Win32_System_LibraryLoader",
-	"Win32_System_Memory",
-	"Win32_System_Ole",
 	"Win32_System_Pipes",
 	"Win32_System_Power",
 	"Win32_System_RemoteDesktop",
@@ -80,15 +68,11 @@ windows-sys = { version = "0.61", features = [
 	"Win32_UI_HiDpi",
 	"Win32_UI_Input_KeyboardAndMouse",
 	"Win32_UI_Shell",
-	"Win32_UI_Shell_Common",
 	"Win32_UI_WindowsAndMessaging",
 ] }
 
-# COM item dialogs, IFileOperation and the WinRT toast API (windows-sys has no COM or WinRT wrappers).
+# COM item dialogs (windows-sys has no COM wrappers).
 windows = { version = "0.62", features = [
-	"Data_Xml_Dom",
-	"Foundation",
-	"UI_Notifications",
 	"Win32_Foundation",
 	"Win32_System_Com",
 	"Win32_UI_Shell",

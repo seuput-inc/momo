@@ -387,7 +387,7 @@ pub async fn snapshot(partition: &str) -> Result<Snapshot, String> {
         user_agent,
         accept_languages: languages,
         spell_languages: Vec::new(),
-        available_spell_languages: shell_core::spell::AVAILABLE
+        available_spell_languages: crate::spell::AVAILABLE
             .iter()
             .map(|v| v.to_string())
             .collect(),

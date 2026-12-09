@@ -5,7 +5,13 @@ import * as path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { AGENT_CONTROL_REVIEW } from "../shared/agent-control";
 import { codedError } from "../shared/ipc-error-codes";
-import { IPC_COMMANDS, IPC_EVENTS, type IpcExtensionUiPayload, type IpcTabStatusPayload } from "../shared/ipc-types";
+import {
+	IPC_COMMANDS,
+	IPC_EVENTS,
+	type IpcExtensionUiPayload,
+	type IpcSetTabViewPayload,
+	type IpcTabStatusPayload,
+} from "../shared/ipc-types";
 import { createOmpApi } from "../shared/omp-api";
 import type {
 	ExtensionUIRequest,
@@ -17,6 +23,8 @@ import type {
 import { unsavedSessionKey } from "../shared/session-summary";
 import { answeringBot } from "./agent-control/target-answer";
 import { localBotChatOpener } from "./bot-chat-tab";
+import { hub } from "./core/hub";
+import { CorePort } from "./core/ports";
 import { core } from "./core/process";
 import { deletedSessions, initDeletedSessions } from "./deleted-sessions";
 import type { SidecarSessionIdentity, SidecarStartGate } from "./sidecar";
@@ -230,6 +238,34 @@ function fakePool(): { pool: SidecarPool; sidecars: FakeSidecar[] } {
 		return sidecar as unknown as SidecarLike;
 	});
 	return { pool, sidecars };
+}
+
+/**
+ * `tab:set-view` as the core serves it (`crates/core/src/ipc/tabs.rs`): window `win` focuses `focused` and wires full
+ * streams for `visible`. Main no longer has a method for it, so a test calls the pool's instance in the core directly.
+ */
+function setTabView(
+	pool: SidecarPool,
+	win: ClientWindow,
+	focused: string,
+	visible: readonly string[],
+	split?: IpcSetTabViewPayload["split"],
+	remembered?: IpcSetTabViewPayload["rememberedSplits"],
+): boolean {
+	return hub().call<boolean>(pool.coreInstance(), "setTabView", {
+		win: win.webContents.id,
+		focused,
+		visible,
+		split,
+		remembered,
+		now: Date.now(),
+		wt: pool.onWindowTabsChanged !== null,
+	});
+}
+
+/** `tab:set-active`: the window shows only `tabId`, focused. */
+function setActiveTab(pool: SidecarPool, win: ClientWindow, tabId: string): boolean {
+	return setTabView(pool, win, tabId, [tabId]);
 }
 
 function closeTurn(pool: SidecarPool, win: ClientWindow, tabId: string) {
@@ -502,32 +538,6 @@ describe("local Bots tab acquisition", () => {
 			fs.rmSync(base, { recursive: true, force: true });
 		}
 	});
-
-	it("rejects releaseTab atomically when rejectIfBusy is true while a turn or compaction is active", () => {
-		const { pool } = setup();
-		const win = fakeWindow(1).win;
-		pool.acquire("/bot", win, "busy-tab", "/home");
-		const sidecar = pool.sidecarOf("busy-tab") as unknown as FakeSidecar;
-
-		// Active turn -> rejected atomically, tab stays owned.
-		sidecar.emit("events", [{ type: "agent_start" }]);
-		expect(pool.releaseTab("busy-tab", undefined, undefined, true)).toBe(false);
-		expect(pool.sidecarOf("busy-tab")).toBe(sidecar);
-		expect(pool.sessionOwner("/home")?.tabId).toBe("busy-tab");
-
-		// Active compaction after turn end -> still rejected atomically.
-		sidecar.emit("events", [
-			{ type: "agent_end", messages: [], isTerminal: true },
-			{ type: "auto_compaction_start" },
-		]);
-		expect(pool.releaseTab("busy-tab", undefined, undefined, true)).toBe(false);
-		expect(pool.sidecarOf("busy-tab")).toBe(sidecar);
-
-		// Once idle -> release succeeds.
-		sidecar.emit("events", [{ type: "auto_compaction_end" }]);
-		expect(pool.releaseTab("busy-tab", undefined, undefined, true)).toBe(true);
-		expect(pool.sidecarOf("busy-tab")).toBeNull();
-	});
 });
 
 describe("SidecarPool session kind", () => {
@@ -764,7 +774,7 @@ describe("SidecarPool tabs", () => {
 		expect(fw.sentTo(IPC_EVENTS.EVENTS_BATCH)).toEqual([]);
 
 		// Shown, B's full channel carries them.
-		expect(pool.setActiveTab(fw.win, "tab-b")).toBe(true);
+		expect(setActiveTab(pool, fw.win, "tab-b")).toBe(true);
 		fw.sent.length = 0;
 		b?.emit("subagentFrame", started);
 		b?.emitEvents([update]);
@@ -961,7 +971,7 @@ describe("SidecarPool tabs", () => {
 		expect(a?.wired).toBe(1);
 		expect(b?.wired).toBe(0);
 
-		expect(pool.setActiveTab(fw.win, "tab-b")).toBe(true);
+		expect(setActiveTab(pool, fw.win, "tab-b")).toBe(true);
 		expect(a?.wired).toBe(0);
 		expect(b?.wired).toBe(1);
 
@@ -972,7 +982,7 @@ describe("SidecarPool tabs", () => {
 		expect(fw.sentTo(IPC_EVENTS.TAB_STATUS)).toHaveLength(2);
 
 		// Switching back re-arms A exactly once (one batch per emit, not two).
-		expect(pool.setActiveTab(fw.win, "tab-a")).toBe(true);
+		expect(setActiveTab(pool, fw.win, "tab-a")).toBe(true);
 		expect(a?.wired).toBe(1);
 		expect(b?.wired).toBe(0);
 		fw.sent.length = 0;
@@ -980,11 +990,11 @@ describe("SidecarPool tabs", () => {
 		expect(fw.sentTo(IPC_EVENTS.EVENTS_BATCH)).toHaveLength(1);
 
 		// Re-setting the already-active tab is a no-op.
-		expect(pool.setActiveTab(fw.win, "tab-a")).toBe(true);
+		expect(setActiveTab(pool, fw.win, "tab-a")).toBe(true);
 		expect(a?.wired).toBe(1);
 		// Foreign/unknown tabs are refused.
-		expect(pool.setActiveTab(fakeWindow(2).win, "tab-a")).toBe(false);
-		expect(pool.setActiveTab(fw.win, "nope")).toBe(false);
+		expect(setActiveTab(pool, fakeWindow(2).win, "tab-a")).toBe(false);
+		expect(setActiveTab(pool, fw.win, "nope")).toBe(false);
 	});
 
 	it("forwards exactly two visible sessions and persists their split geometry", () => {
@@ -996,7 +1006,7 @@ describe("SidecarPool tabs", () => {
 		const [a, b, c] = sidecars;
 
 		expect(
-			pool.setTabView(fw.win, "tab-b", ["tab-a", "tab-b"], {
+			setTabView(pool, fw.win, "tab-b", ["tab-a", "tab-b"], {
 				axis: "columns",
 				first: { tabId: "tab-a" },
 				second: { tabId: "tab-b" },
@@ -1027,7 +1037,7 @@ describe("SidecarPool tabs", () => {
 			second: { tabId: "1" },
 			ratio: 0.65,
 		});
-		expect(pool.setTabView(fw.win, "tab-b", ["tab-a", "tab-b", "tab-c", "tab-d", "tab-e"])).toBe(false);
+		expect(setTabView(pool, fw.win, "tab-b", ["tab-a", "tab-b", "tab-c", "tab-d", "tab-e"])).toBe(false);
 
 		expect(pool.releaseTab("tab-b")).toBe(true);
 		expect(pool.activeTabForWindow(fw.win)).toBe("tab-a");
@@ -1046,7 +1056,7 @@ describe("SidecarPool tabs", () => {
 			first: { axis: "rows" as const, ratio: 0.6, first: { tabId: "a" }, second: { tabId: "b" } },
 			second: { axis: "rows" as const, ratio: 0.4, first: { tabId: "c" }, second: { tabId: "d" } },
 		};
-		expect(pool.setTabView(fw.win, "c", ["a", "b", "c", "d"], split)).toBe(true);
+		expect(setTabView(pool, fw.win, "c", ["a", "b", "c", "d"], split)).toBe(true);
 		expect(sidecars.map(sidecar => sidecar.wired)).toEqual([1, 1, 1, 1, 0]);
 		const layout = pool.tabLayoutForWindow(fw.win);
 		expect(layout?.split).toEqual({
@@ -1067,7 +1077,7 @@ describe("SidecarPool tabs", () => {
 		for (const id of ["a", "b", "c", "d", "e"]) pool.acquire(`/${id}`, fw.win, id);
 		const ab = { axis: "columns" as const, ratio: 0.3, first: { tabId: "a" }, second: { tabId: "b" } };
 		const cd = { axis: "rows" as const, ratio: 0.6, first: { tabId: "c" }, second: { tabId: "d" } };
-		expect(pool.setTabView(fw.win, "e", ["e"], undefined, [ab, cd])).toBe(true);
+		expect(setTabView(pool, fw.win, "e", ["e"], undefined, [ab, cd])).toBe(true);
 		expect(pool.tabsForWindow(fw.win).flatMap(tab => (tab.rememberedSplit ? [tab.tabId] : []))).toEqual(["a", "c"]);
 		const layout = pool.tabLayoutForWindow(fw.win);
 		expect(layout?.splits).toEqual([
@@ -1085,15 +1095,15 @@ describe("SidecarPool tabs", () => {
 
 		// Another window knows nothing of them; a plain focus switch keeps them but never overlaps the screen.
 		expect(fakePool().pool.tabsForWindow(fakeWindow(3).win)).toEqual([]);
-		expect(pool.setActiveTab(fw.win, "c")).toBe(true);
+		expect(setActiveTab(pool, fw.win, "c")).toBe(true);
 		expect(pool.tabLayoutForWindow(fw.win)?.splits).toEqual([layout?.splits?.[0]]);
 		// Releasing a member dissolves its split; a list sent with the view replaces the stored one.
-		expect(pool.setTabView(fw.win, "e", ["e"], undefined, [cd])).toBe(true);
+		expect(setTabView(pool, fw.win, "e", ["e"], undefined, [cd])).toBe(true);
 		expect(pool.releaseTab("d")).toBe(true);
 		expect(pool.tabLayoutForWindow(fw.win)?.splits).toBeUndefined();
-		expect(pool.setTabView(fw.win, "e", ["e"], undefined, [ab])).toBe(true);
+		expect(setTabView(pool, fw.win, "e", ["e"], undefined, [ab])).toBe(true);
 		expect(pool.tabLayoutForWindow(fw.win)?.splits).toHaveLength(1);
-		expect(pool.setTabView(fw.win, "e", ["e"], undefined, [])).toBe(true);
+		expect(setTabView(pool, fw.win, "e", ["e"], undefined, [])).toBe(true);
 		expect(pool.tabLayoutForWindow(fw.win)?.splits).toBeUndefined();
 	});
 
@@ -1183,15 +1193,15 @@ describe("SidecarPool tabs", () => {
 		// Showing it spawns it, resuming the session its layout saved.
 		const [sleeping] = tabs;
 		fw.sent.length = 0;
-		expect(pool.setActiveTab(fw.win, sleeping!.tabId)).toBe(true);
+		expect(setActiveTab(pool, fw.win, sleeping!.tabId)).toBe(true);
 		expect(sidecars[0]?.restartArgs).toEqual([{ cwd: undefined, sessionPath: "/sessions/a.jsonl" }]);
 		expect(fw.sentTo(IPC_EVENTS.TAB_STATUS).map(entry => (entry.data as IpcTabStatusPayload).status)).toEqual([
 			"starting",
 		]);
 
 		// Hiding and re-showing it does not spawn a second process.
-		pool.setActiveTab(fw.win, tabs[1]!.tabId);
-		pool.setActiveTab(fw.win, sleeping!.tabId);
+		setActiveTab(pool, fw.win, tabs[1]!.tabId);
+		setActiveTab(pool, fw.win, sleeping!.tabId);
 		expect(sidecars[0]?.restartArgs).toHaveLength(1);
 	});
 
@@ -1276,7 +1286,7 @@ describe("SidecarPool tabs", () => {
 
 		pool.acquire("/a", fw.win, "tab-a", "/sessions/a.jsonl");
 		pool.acquire("/b", fw.win, "tab-b", undefined, "chat");
-		pool.setActiveTab(fw.win, "tab-b");
+		setActiveTab(pool, fw.win, "tab-b");
 		pool.noteSessionFile("tab-b", "/sessions/b.jsonl");
 		pool.adoptSessionCwd("tab-b", "/moved");
 
@@ -1363,6 +1373,9 @@ describe("SidecarPool tabs", () => {
 	});
 
 	it("keeps a paired page's tab while a live connection names it dirty, checked in the step that removes it", async () => {
+		// An agent's close (`tabs.agentClose`, the core's `ipc_release_tab`): main prepares it, the core checks the page.
+		const port = new CorePort({ prepareClose: () => true, closed: () => undefined });
+		await core().call("tabs.ipcPort", { port: port.id });
 		const { pool, sidecars } = fakePool();
 		const { win } = fakeWindow(1);
 		pool.acquire("/a", win, "t1");
@@ -1388,17 +1401,24 @@ describe("SidecarPool tabs", () => {
 			await host.sync();
 		};
 		const guard = { host: host.router.host, device: "phone" };
+		const agentClose = async () =>
+			(await core().call<boolean>("tabs.agentClose", { win: win.webContents.id, tab: "t1", unlessDirty: guard }))
+				.result;
 
-		await report("t1");
-		expect(pool.fileEdits(guard, "t1")).toBe("dirty");
-		expect(pool.releaseTab("t1", undefined, guard)).toBe(false);
-		expect(pool.size).toBe(1);
-		expect(sidecars[0]?.disposed).toBe(false);
+		try {
+			await report("t1");
+			expect(pool.fileEdits(guard, "t1")).toBe("dirty");
+			expect(await agentClose()).toBe(false);
+			expect(pool.size).toBe(1);
+			expect(sidecars[0]?.disposed).toBe(false);
 
-		await report(null);
-		expect(pool.releaseTab("t1", undefined, guard)).toBe(true);
-		expect(sidecars[0]?.disposed).toBe(true);
-		await page.dispose();
+			await report(null);
+			expect(await agentClose()).toBe(true);
+			expect(sidecars[0]?.disposed).toBe(true);
+		} finally {
+			await page.dispose();
+			port.close();
+		}
 	});
 
 	it("does not close a later turn that finished with the same reply", () => {
@@ -1668,7 +1688,7 @@ describe("SidecarPool tabs", () => {
 		const fw = fakeWindow(1);
 		pool.acquire("/a", fw.win, "tab-a");
 		pool.acquire("/b", fw.win, "tab-b");
-		expect(pool.setActiveTab(fw.win, "tab-b")).toBe(true);
+		expect(setActiveTab(pool, fw.win, "tab-b")).toBe(true);
 		// tab-a (registered first) is released first, while tab-b is still the window's active tab.
 		fw.close();
 		expect(sidecars.map(sidecar => sidecar.disposed)).toEqual([true, true]);
@@ -1797,7 +1817,7 @@ describe("SidecarPool releaseIdle (a quiet tab gives its omp back while memory i
 		pool.acquire("/b", fw.win, "tab-b", "/sessions/b.jsonl");
 		const [a, b] = sidecars;
 		for (const sidecar of [a, b]) sidecar?.emitStatus("ready");
-		pool.setActiveTab(fw.win, "tab-a");
+		setActiveTab(pool, fw.win, "tab-a");
 		return { pool, fw, a: a!, b: b! };
 	}
 	const quiet = (pool: SidecarPool) => Object.fromEntries(pool.memoryTabs().map(tab => [tab.tabId, tab.quiet]));
@@ -1811,7 +1831,7 @@ describe("SidecarPool releaseIdle (a quiet tab gives its omp back while memory i
 		expect(b.slept).toBe(1);
 		expect(pool.sidecarOf("tab-b")?.status).toBe("asleep");
 		const before = b.restartArgs.length;
-		pool.setActiveTab(fw.win, "tab-b");
+		setActiveTab(pool, fw.win, "tab-b");
 		expect(b.restartArgs.slice(before)).toEqual([{ cwd: undefined, sessionPath: "/sessions/b.jsonl" }]);
 	});
 
@@ -1851,7 +1871,7 @@ describe("SidecarPool releaseIdle (a quiet tab gives its omp back while memory i
 		// A new session nothing was written to yet: no file to start again from.
 		pool.acquire("/c", fw.win, "tab-c");
 		for (const sidecar of sidecars) sidecar.emitStatus("ready");
-		pool.setActiveTab(fw.win, "tab-a");
+		setActiveTab(pool, fw.win, "tab-a");
 		expect(await pool.releaseIdle("tab-c")).toBe(false);
 		expect(quiet(pool)["tab-b"]).toBe(true);
 		pool.setTabOpener("tab-b", "tab-a");
@@ -1878,7 +1898,7 @@ describe("SidecarPool releaseIdle for every backend (AgentAdapter::hibernate, E3
 		const a = pool.sidecarOf("tab-a") as unknown as FakeSidecar;
 		const b = pool.sidecarOf("tab-b") as unknown as FakeSidecar;
 		for (const sidecar of [a, b]) sidecar.emitStatus("ready");
-		pool.setActiveTab(fw.win, "tab-a");
+		setActiveTab(pool, fw.win, "tab-a");
 		return { pool, fw, b };
 	}
 	const SLEEPS: Array<[string, Backend]> = [
@@ -1899,7 +1919,7 @@ describe("SidecarPool releaseIdle for every backend (AgentAdapter::hibernate, E3
 			expect(b.slept).toBe(1);
 			expect(pool.sidecarOf("tab-b")?.status).toBe("asleep");
 			const before = b.restartArgs.length;
-			pool.setActiveTab(fw.win, "tab-b");
+			setActiveTab(pool, fw.win, "tab-b");
 			expect(b.restartArgs.slice(before)).toEqual([{ cwd: undefined, sessionPath: "/sessions/b.jsonl" }]);
 		});
 	}
@@ -1965,7 +1985,7 @@ describe("SidecarPool sleepWorkspace (the person's Sleep workspace)", () => {
 		pool.acquire("/w/ab", fw.win, "tab-other", "/sessions/other.jsonl");
 		for (const id of ["tab-shown", "tab-hidden", "tab-pty", "tab-other"])
 			(pool.sidecarOf(id) as unknown as FakeSidecar).emitStatus("ready");
-		pool.setActiveTab(fw.win, "tab-shown");
+		setActiveTab(pool, fw.win, "tab-shown");
 		const result = await pool.sleepWorkspace("/w/a");
 		expect(result.slept.map(tab => tab.tabId)).toEqual(["tab-hidden"]);
 		expect(Object.fromEntries(result.kept.map(tab => [tab.tabId, tab.reason]))).toEqual({
@@ -2619,7 +2639,7 @@ describe("SidecarPool session ownership (F-OWN)", () => {
 
 		// Showing the tab spawns it, and a spawn in flight counts as live: it is
 		// about to read the file.
-		expect(pool.setActiveTab(fw.win, owner.tabId)).toBe(true);
+		expect(setActiveTab(pool, fw.win, owner.tabId)).toBe(true);
 		expect(sidecar?.status).toBe("starting");
 		expect(pool.sessionOwnerIsLive("/sessions/s.jsonl")).toBe(true);
 
@@ -2958,7 +2978,7 @@ describe("SidecarPool request-origin routing (F-UI-ORIGIN)", () => {
 
 		// …the user switches to tab B, THEN the response arrives. It must go to
 		// A's sidecar — B never saw the request and would drop/misroute it.
-		expect(pool.setActiveTab(fw.win, "tab-b")).toBe(true);
+		expect(setActiveTab(pool, fw.win, "tab-b")).toBe(true);
 		const response = { type: "extension_ui_response", id: "req-1", confirmed: true };
 		expect(await pool.routeSideChannel("req-1", response)).toBe(true);
 		expect(a?.sentFrames).toEqual([response]);
@@ -4461,7 +4481,7 @@ describe("SidecarPool multi-viewer", () => {
 
 		// Each window has its own view: hiding the tab in the desktop keeps the phone's stream.
 		pool.acquire("/b", desktop.win, "tab-b");
-		expect(pool.setActiveTab(desktop.win, "tab-b")).toBe(true);
+		expect(setActiveTab(pool, desktop.win, "tab-b")).toBe(true);
 		desktop.sent.length = 0;
 		phone.sent.length = 0;
 		sidecar.emitAgentEvents(["agent_end"]);
@@ -4515,12 +4535,12 @@ describe("SidecarPool multi-viewer", () => {
 		expect(sidecar.shownCalls).toEqual([["windows", true]]);
 		// The desktop moves on; the phone still shows the tab.
 		pool.acquire("/b", desktop.win, "tab-b");
-		expect(pool.setActiveTab(desktop.win, "tab-b")).toBe(true);
+		expect(setActiveTab(pool, desktop.win, "tab-b")).toBe(true);
 		expect(sidecar.shownCalls).toEqual([["windows", true]]);
 		// The phone leaves too: nobody shows it.
 		expect(pool.detachViewer(phone.win, "tab-a")).toBe(true);
 		expect(sidecar.shownCalls.at(-1)).toEqual(["windows", false]);
-		expect(pool.setActiveTab(desktop.win, "tab-a")).toBe(true);
+		expect(setActiveTab(pool, desktop.win, "tab-a")).toBe(true);
 		expect(sidecar.shownCalls.at(-1)).toEqual(["windows", true]);
 	});
 
@@ -5389,11 +5409,11 @@ describe("the core's page sends (C4, C5: docs/rust-node-removal.md)", () => {
 			runningChanges++;
 		};
 
-		// Preparing token blocks releaseTab(rejectIfBusy), sessionRunning, and closeSessionTab while real busy() stays false.
+		// Preparing token blocks sessionRunning and closeSessionTab while real busy() stays false (the core's idle-only
+		// tab:close release reads the same guard: `pending_prompt_start_blocks_reject_if_busy_release_and_session_close_before_agent_start`).
 		const first = pool.beginPendingStart("tab-pending");
 		expect(pool.tabFacts("tab-pending")?.busy).toBe(false);
 		expect(pool.sessionRunning("/s/pending.jsonl")).toBe(true);
-		expect(pool.releaseTab("tab-pending", undefined, undefined, true)).toBe(false);
 		expect(await pool.closeSessionTab("/s/pending.jsonl")).toBe(false);
 
 		// Sidecar starting -> ready while preparing must not wipe the preparing token.
@@ -5415,7 +5435,6 @@ describe("the core's page sends (C4, C5: docs/rust-node-removal.md)", () => {
 		expect(pool.tabFacts("tab-pending")?.busy).toBe(false);
 		first.cancel();
 		expect(pool.sessionRunning("/s/pending.jsonl")).toBe(true);
-		expect(pool.releaseTab("tab-pending", undefined, undefined, true)).toBe(false);
 		expect(await pool.closeSessionTab("/s/pending.jsonl")).toBe(false);
 		siblingPrep.cancel();
 		expect(pool.sessionRunning("/s/pending.jsonl")).toBe(false);
@@ -5434,11 +5453,9 @@ describe("the core's page sends (C4, C5: docs/rust-node-removal.md)", () => {
 		sidecar.emit("promptResult", { type: "prompt_result", id: "gui-m-unmatched", agentInvoked: false });
 		stillPreparing.cancel();
 		expect(pool.sessionRunning("/s/pending.jsonl")).toBe(true);
-		expect(pool.releaseTab("tab-pending", undefined, undefined, true)).toBe(false);
 
 		// Once A's matching prompt_result(agentInvoked=false) arrives, the tab becomes idle and closeable.
 		sidecar.emit("promptResult", { type: "prompt_result", id: "gui-m-101", agentInvoked: false });
 		expect(pool.sessionRunning("/s/pending.jsonl")).toBe(false);
-		expect(pool.releaseTab("tab-pending", undefined, undefined, true)).toBe(true);
 	});
 });

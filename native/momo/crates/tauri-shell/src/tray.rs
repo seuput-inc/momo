@@ -11,12 +11,12 @@
 use crate::entry::{self, Open};
 use crate::ipc_router::Caller;
 use crate::labels::{Lang, fill, text};
+use crate::menu_model::{self, Item, Kind};
 use crate::native_sink;
 use crate::node_host::Call;
+use crate::tray_image;
 use crate::{log, quit_chain, ui};
 use serde_json::{Value, json};
-use shell_core::menu_model::{self, Item, Kind};
-use shell_core::tray_image;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex, Once};
@@ -24,9 +24,9 @@ use std::time::Duration;
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconAttributes, TrayIconEvent};
 
 #[cfg(windows)]
-use shell_core::sys::menu as platform;
+use crate::sys::menu as platform;
 #[cfg(target_os = "macos")]
-use shell_core::sys_mac::menu as platform;
+use crate::sys_mac::menu as platform;
 
 /// How long a finished check that found nothing keeps saying "up to date" before the item offers a check again.
 const UP_TO_DATE_MS: f64 = 30_000.0;

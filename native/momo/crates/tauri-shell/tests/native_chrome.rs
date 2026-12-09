@@ -1,23 +1,54 @@
 #![allow(dead_code)]
 
-#[path = "../../shell/src/host.rs"]
+#[path = "../src/accelerator.rs"]
+mod accelerator;
+#[path = "../src/clipboard_password.rs"]
+mod clipboard_password;
+#[path = "../src/conn.rs"]
+mod conn;
+#[path = "../src/host.rs"]
 mod host;
-#[path = "../../shell/src/log.rs"]
+#[path = "../src/log.rs"]
 mod log;
+#[path = "../src/menu_model.rs"]
+mod menu_model;
 #[path = "../src/native_chrome.rs"]
 mod native_chrome;
+#[path = "../src/native_ui.rs"]
+mod native_ui;
+#[path = "../src/notify_spec.rs"]
+mod notify_spec;
+#[path = "../src/shell_args.rs"]
+mod shell_args;
+#[cfg(windows)]
+#[path = "../src/sys.rs"]
+mod sys;
+#[cfg(target_os = "macos")]
+#[path = "../src/sys_mac.rs"]
+mod sys_mac;
+#[path = "../src/wire.rs"]
+mod wire;
 // The shell reaches Node's `Call` through `node_host`; here it is the host's own.
 mod node_host {
     pub(crate) use crate::host::Call;
+}
+// `notification.*` hands a well-formed request to the shell's popup; these requests are refused before it.
+mod notification_popup {
+    pub mod window {
+        pub fn show(_: &crate::notify_spec::ToastSpec) {}
+        pub fn close(_: u64) -> bool {
+            false
+        }
+    }
 }
 
 use std::io::{BufReader, Write};
 use std::sync::{LazyLock, Mutex, OnceLock, mpsc};
 use std::time::Duration;
 
+use conn::Listener;
 use serde_json::{Value, json};
-use shell_core::conn::{self, Listener};
-use shell_core::wire::{self, Incoming};
+use wire::Incoming;
 
 mod ui {
     use super::*;

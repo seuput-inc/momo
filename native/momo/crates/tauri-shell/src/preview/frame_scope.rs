@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
+use crate::wire::WireError;
 use serde_json::{Value, json};
-use shell_core::wire::WireError;
 use shell_preview::Browser;
 
 use super::{accessibility, input, target::Target, text_queries};

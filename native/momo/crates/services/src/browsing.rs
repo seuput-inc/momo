@@ -17,7 +17,7 @@ use serde_json::Value;
 
 use crate::disk::saves::{waiting_content, write_kept};
 use crate::ipc::port::IpcPort;
-use crate::ipc::{Handled, IpcContext};
+use crate::ipc::{Caller, Handled, IpcContext};
 use crate::server::{Call, Fault, Registry, Reply};
 
 static PREVIEW_PORT: IpcPort = IpcPort::new(
@@ -93,7 +93,7 @@ fn host_port_args(args: &[Value]) -> Result<Vec<Value>, Fault> {
 }
 
 /// Direct core IPC `preview:open-file`: the arguments are checked here; main finds the tab's own computer and folder
-/// and opens the file as a visual (its tabs' visuals live there).
+/// and opens the file as a visual through `visual.tool`'s `open` (`momo_base::visuals`), the agent's own path.
 pub fn ipc_open_file(ctx: IpcContext, args: Vec<Value>) -> Handled {
     match open_file_args(&args) {
         Ok(args) => PREVIEW_PORT.ask_void("openFile", ctx, args),
@@ -110,16 +110,127 @@ pub fn ipc_host_port(ctx: IpcContext, args: Vec<Value>) -> Handled {
     }
 }
 
-/// Direct core IPC `preview:command`.
+/// The one host policy for a persistent profile's sign-ins and extensions: only this computer's own app window uses
+/// them. A paired phone or web page (a connection or device id), a caller without a window and a main-delegated caller
+/// without a native one are refused (`preview:profiles`, and `preview:command` `newTab` in a profile).
+fn profile_refusal(caller: &Caller) -> Option<Fault> {
+    (caller.window.is_none()
+        || caller.conn_id.is_some()
+        || caller.device_id.is_some()
+        || caller.native_window == Some(false))
+    .then(|| {
+        Fault::new(
+            "forbidden",
+            "Persistent Preview profiles are only for this computer's own Momo window",
+        )
+    })
+}
+
+/// Direct core IPC `preview:command`. A `newTab` that names a profile opens in its sign-ins, so its caller is held to
+/// the profile policy here and main never sees the request.
 pub fn ipc_command(ctx: IpcContext, args: Vec<Value>) -> Handled {
+    let request = args.first();
+    let in_profile = request
+        .and_then(|r| r.get("action"))
+        .and_then(Value::as_str)
+        == Some("newTab")
+        && request.is_some_and(|r| r.get("profile").is_some());
+    if in_profile && let Some(fault) = profile_refusal(&ctx.caller) {
+        return Box::pin(async move { Err(fault) });
+    }
     PREVIEW_HOST_PORT.ask_value("command", ctx, args)
 }
 
-/// Direct core IPC `preview:profiles`: opt-in persistent Preview profiles and their extensions. `IPC_POLICY` makes it a
-/// `boundary` (a paired web device is refused before it gets here); main's host policy answers only this computer's
-/// own app window.
+/// The longest name a Preview profile may have, in characters (`PREVIEW_PROFILE_NAME_MAX`, the shell's `MAX_NAME`).
+const PROFILE_NAME_MAX: usize = 40;
+
+/// A profile id, extension key or review token: 32 lowercase hex (the shell's own ids), never a name or a path.
+fn profile_key(value: Option<&Value>) -> Option<&str> {
+    value?.as_str().filter(|key| {
+        key.len() == 32
+            && key
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    })
+}
+
+/// A name a profile may have: trimmed, 1 to `PROFILE_NAME_MAX` characters, no control characters.
+fn profile_name(value: Option<&Value>) -> Option<&str> {
+    let name = value?.as_str()?.trim();
+    (!name.is_empty()
+        && name.chars().count() <= PROFILE_NAME_MAX
+        && !name.chars().any(char::is_control))
+    .then_some(name)
+}
+
+/// The `PreviewProfilesRequest` (`src/shared/preview-profiles.ts`) `raw` names when it is exactly one well-formed
+/// request (its own keys and no others), rebuilt from the checked fields; else None.
+fn profiles_request(raw: Option<&Value>) -> Option<Value> {
+    use serde_json::json;
+
+    let request = raw?.as_object()?;
+    let field = |key: &str| request.get(key);
+    let (keys, checked): (&[&str], Value) = match request.get("action")?.as_str()? {
+        "list" => (&["action"], json!({"action": "list"})),
+        "create" => (
+            &["action", "name"],
+            json!({"action": "create", "name": profile_name(field("name"))?}),
+        ),
+        "delete" => (
+            &["action", "id"],
+            json!({"action": "delete", "id": profile_key(field("id"))?}),
+        ),
+        "pickExtension" => (
+            &["action", "profile"],
+            json!({"action": "pickExtension", "profile": profile_key(field("profile"))?}),
+        ),
+        "addExtension" => (
+            &["action", "consent", "profile", "token"],
+            json!({
+                "action": "addExtension",
+                "profile": profile_key(field("profile"))?,
+                "token": profile_key(field("token"))?,
+                "consent": field("consent")?.as_bool()?,
+            }),
+        ),
+        "discardExtension" => (
+            &["action", "profile", "token"],
+            json!({
+                "action": "discardExtension",
+                "profile": profile_key(field("profile"))?,
+                "token": profile_key(field("token"))?,
+            }),
+        ),
+        "revokeExtension" => (
+            &["action", "key", "profile"],
+            json!({
+                "action": "revokeExtension",
+                "profile": profile_key(field("profile"))?,
+                "key": profile_key(field("key"))?,
+            }),
+        ),
+        _ => return None,
+    };
+    (request.len() == keys.len() && keys.iter().all(|key| request.contains_key(*key)))
+        .then_some(checked)
+}
+
+/// Direct core IPC `preview:profiles`: opt-in persistent Preview profiles and their extensions. Only this computer's
+/// own app window manages them (`profile_refusal`; `IPC_POLICY` already makes it a `boundary`), and a malformed
+/// request never reaches main. Main gets the checked request alone and answers with the shell's profiles.
 pub fn ipc_profiles(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    PREVIEW_HOST_PORT.ask_value("profiles", ctx, args)
+    if let Some(fault) = profile_refusal(&ctx.caller) {
+        return Box::pin(async move { Err(fault) });
+    }
+    match profiles_request(args.first()) {
+        Some(request) => PREVIEW_HOST_PORT.ask_value("profiles", ctx, vec![request]),
+        None => Box::pin(async {
+            Err(Fault::new(
+                "invalid_params",
+                "Invalid Preview profiles request",
+            ))
+        }),
+    }
 }
 
 /// Direct core IPC `preview:save-pdf`.
@@ -842,6 +953,159 @@ mod tests {
             pdf.await.unwrap().unwrap(),
             Some(json!({"name": "page.pdf", "base64": "AA=="}))
         );
+
+        PREVIEW_HOST_PORT.replace(None);
+    }
+
+    #[test]
+    fn profiles_request_accepts_exactly_one_well_formed_request() {
+        use serde_json::json;
+
+        const ID: &str = "0123456789abcdef0123456789abcdef";
+        const TOKEN: &str = "fedcba9876543210fedcba9876543210";
+        let parse = |raw: Value| profiles_request(Some(&raw));
+        assert_eq!(
+            parse(json!({"action": "list"})),
+            Some(json!({"action": "list"}))
+        );
+        assert_eq!(
+            parse(json!({"action": "create", "name": "  업무  "})),
+            Some(json!({"action": "create", "name": "업무"}))
+        );
+        assert!(parse(json!({"action": "create", "name": "x".repeat(PROFILE_NAME_MAX)})).is_some());
+        assert_eq!(
+            parse(
+                json!({"action": "addExtension", "profile": ID, "token": TOKEN, "consent": true})
+            ),
+            Some(json!({"action": "addExtension", "profile": ID, "token": TOKEN, "consent": true}))
+        );
+        assert_eq!(
+            parse(json!({"action": "revokeExtension", "profile": ID, "key": TOKEN})),
+            Some(json!({"action": "revokeExtension", "profile": ID, "key": TOKEN}))
+        );
+        for bad in [
+            Value::Null,
+            json!("list"),
+            json!({"action": "list", "path": "/x"}),
+            json!({"action": "create", "name": ""}),
+            json!({"action": "create", "name": "   "}),
+            json!({"action": "create", "name": "x".repeat(PROFILE_NAME_MAX + 1)}),
+            json!({"action": "create", "name": "a\nb"}),
+            json!({"action": "create", "name": "a\u{0085}b"}),
+            json!({"action": "create", "name": 3}),
+            json!({"action": "delete", "id": "../x"}),
+            json!({"action": "delete", "id": ID.to_uppercase()}),
+            json!({"action": "delete", "id": format!("{ID}0")}),
+            json!({"action": "delete", "id": ID, "path": "C:\\"}),
+            json!({"action": "pickExtension", "profile": ID, "path": "C:\\ext"}),
+            json!({"action": "addExtension", "profile": ID, "token": TOKEN}),
+            json!({"action": "addExtension", "profile": ID, "token": TOKEN, "consent": "yes"}),
+            json!({"action": "discardExtension", "profile": ID}),
+            json!({"action": "revokeExtension", "profile": ID}),
+            json!({"action": "readCredentials", "profile": ID}),
+        ] {
+            assert_eq!(parse(bad.clone()), None, "{bad}");
+        }
+        assert_eq!(profiles_request(None), None);
+    }
+
+    #[tokio::test]
+    async fn profiles_and_profile_tabs_refuse_paired_callers_and_malformed_requests_before_main() {
+        use std::sync::Arc;
+
+        use serde_json::json;
+
+        use crate::ipc::Caller;
+        use crate::ports::{Port, apply_answer};
+        use crate::server::Events;
+
+        let _guard = crate::ipc::TEST_LOCK.lock().await;
+        let caller = |window: Option<i64>,
+                      conn: Option<&str>,
+                      device: Option<&str>,
+                      native: Option<bool>| {
+            IpcContext {
+                caller: Caller {
+                    key: "w5".into(),
+                    window,
+                    conn_id: conn.map(Into::into),
+                    device_id: device.map(Into::into),
+                    schedule_reservation_id: None,
+                    native_window: native,
+                },
+                user_data: None,
+            }
+        };
+        let (events, _tx, mut frames) = Events::capture();
+        let port = Port::open(&events, 93_103, Value::Null).unwrap();
+        PREVIEW_HOST_PORT.replace(Some(Arc::clone(&port)));
+
+        for refused in [
+            caller(Some(-2), Some("9"), Some("phone-1"), None),
+            caller(Some(5), Some("9"), None, None),
+            caller(Some(5), None, Some("phone-1"), None),
+            caller(None, None, None, None),
+            caller(Some(5), None, None, Some(false)),
+        ] {
+            let fault = ipc_profiles(refused.clone(), vec![json!({"action": "list"})])
+                .await
+                .unwrap_err();
+            assert_eq!(fault.code, "forbidden");
+            assert!(fault.message.contains("this computer's own Momo window"));
+            // Nor does a tab of theirs open in a profile (`preview:command` `newTab`).
+            let fault = ipc_command(
+                refused,
+                vec![json!({"action": "newTab", "profile": "0123456789abcdef0123456789abcdef"})],
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(fault.code, "forbidden");
+        }
+        let fault = ipc_profiles(
+            caller(Some(5), None, None, None),
+            vec![json!({"action": "delete", "id": "../x"})],
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(fault.code, "invalid_params");
+        assert!(frames.try_recv().is_err(), "nothing reached main");
+
+        let listed = tokio::spawn(ipc_profiles(
+            caller(Some(5), None, None, None),
+            vec![
+                json!({"action": "create", "name": " Work "}),
+                json!("extra"),
+            ],
+        ));
+        let frame = frames.recv().await.unwrap();
+        let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
+        assert_eq!(parsed["data"]["method"], "profiles");
+        assert_eq!(
+            parsed["data"]["args"]["args"],
+            json!([{"action": "create", "name": "Work"}])
+        );
+        apply_answer(&port, parsed["data"]["ask"].as_u64().unwrap(), Ok("[]"));
+        assert_eq!(listed.await.unwrap().unwrap(), Some(json!([])));
+
+        // A paired page's tab without a profile, and the own window's profile tab, reach main.
+        for (who, request) in [
+            (
+                caller(None, Some("9"), None, None),
+                json!({"action": "newTab"}),
+            ),
+            (
+                caller(Some(5), None, None, None),
+                json!({"action": "newTab", "profile": "0123456789abcdef0123456789abcdef"}),
+            ),
+        ] {
+            let asked = tokio::spawn(ipc_command(who, vec![request.clone()]));
+            let frame = frames.recv().await.unwrap();
+            let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
+            assert_eq!(parsed["data"]["method"], "command");
+            assert_eq!(parsed["data"]["args"]["args"], json!([request]));
+            apply_answer(&port, parsed["data"]["ask"].as_u64().unwrap(), Ok("{}"));
+            assert_eq!(asked.await.unwrap().unwrap(), Some(json!({})));
+        }
 
         PREVIEW_HOST_PORT.replace(None);
     }

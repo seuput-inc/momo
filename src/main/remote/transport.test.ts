@@ -16,6 +16,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { codedError } from "../../shared/ipc-error-codes";
 import { advanceCoreTimers, fakeCoreTimers, realCoreTimers } from "../core/test-clock";
+import { PrefsStore } from "../prefs-store";
 import { normalizeRuntimeErrorReport } from "../runtime-log-core";
 import type { TailscaleStatus } from "../tailscale/status";
 import {
@@ -179,15 +180,18 @@ async function startHost(
 	const gate = rigGate(() => opened);
 	const admit = { answer: true, asked: [] as TailnetVisitor[] };
 	const addresses = { hosts: bindHosts, hold: null as Promise<void> | null };
+	// Code-paired hosts were matched long ago: a code-paired device that never came over Tailscale is past its grace.
+	const prefsFile = join(b.dir, "prefs.json");
+	new PrefsStore(prefsFile).set("remote.tailnetMigratedAt", 0);
 	const sharing = await SharingCore.open({
 		identity: b.identity,
 		userData: b.dir,
 		appVersion: APP_VERSION,
-		name: "Studio",
+		hostName: "Studio",
 		loopback: true,
 		port,
 		traffic: logLink !== undefined,
-		migratedAt: 0,
+		prefsFile,
 		...rigTailscale(gate, addresses),
 		admit: async seen => {
 			admit.asked.push(seen);

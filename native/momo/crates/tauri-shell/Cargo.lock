@@ -2270,12 +2270,9 @@ dependencies = [
  "block2",
  "cbc",
  "getrandom 0.4.3",
- "jpeg-encoder",
- "momo-sysproxy",
  "objc2",
  "objc2-foundation",
  "pbkdf2",
- "png",
  "rusty-leveldb",
  "security-framework",
  "serde_json",
@@ -2301,13 +2298,6 @@ name = "momo-shellenv"
 version = "0.1.0"
 
 [[package]]
-name = "momo-sysproxy"
-version = "0.1.0"
-dependencies = [
- "windows-sys 0.61.2",
-]
-
-[[package]]
 name = "momo-tauri-shell"
 version = "0.1.0"
 dependencies = [
@@ -2318,6 +2308,7 @@ dependencies = [
  "httparse",
  "icu_normalizer",
  "icu_properties",
+ "jpeg-encoder",
  "libc",
  "momo-shell",
  "momo-shell-preview",
@@ -2326,6 +2317,7 @@ dependencies = [
  "objc2-app-kit",
  "objc2-foundation",
  "objc2-web-kit",
+ "png",
  "regex",
  "rustix",
  "serde",

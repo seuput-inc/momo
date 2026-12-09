@@ -9,7 +9,12 @@
 //! Main's callers send by `remote.client.send` and hear `remote.client.answer` on the writer the link's events take:
 //! a reply's answer is told in the drain, before the frames behind it (as main's `#onMessage` resolved it within one
 //! chunk, `formal/session-listing` A1/F7), and a link's end after its `offline`. Each `tab.event` goes to the
-//! device's tab in the core (`tabs.rs`); every other event goes to main as `remote.message`.
+//! device's tab in the core (`tabs.rs`), the host's names (`host.name`, `device.rename`) to the devices instance
+//! (`naming.rs`), the tabs its sessions opened on paired devices and its Mobile web address to the client's own view
+//! of it (`host_view.rs`, read again as the link comes up and told with its state), the host's notices (model waits,
+//! session links, models, projects, deleted sessions, Autopilot runs, bots and item-feed changes) and its session
+//! summaries are checked here and told as `remote.client.notice` (`notices.rs`; the summaries read whole as the link
+//! comes up and after a missed change); every other event goes to main as `remote.message`.
 
 use momo_base::relock::Relock;
 use std::collections::HashMap;
@@ -27,6 +32,11 @@ use super::super::handshake::{self, Expected, Failure};
 use super::super::identity::Identity;
 use super::super::link::{self as wire, Command, Conn, LinkOptions, Liveness, Reason};
 use super::super::store::Store;
+use super::Devices;
+use super::host_view::{HostView, Part};
+use super::naming::{DEVICE_RENAME_EVENT, HOST_NAME_EVENT};
+use super::notices::{self, Change, SUMMARIES_EVENT, SUMMARIES_METHOD, Summaries};
+use super::section_order::CHANGED as ORDER_CHANGED;
 use super::tab::LinkError;
 use crate::clock;
 use crate::server::{Events, Scope};
@@ -135,6 +145,10 @@ struct Inner {
     gate_probe: u64,
     online_at: Option<u64>,
     outage: Option<Outage>,
+    /// What the host told of itself on the link that is up (`host_view.rs`); emptied as it goes down.
+    view: HostView,
+    /// The version of the host's summaries main holds (`notices.rs`); emptied as the link goes down.
+    summaries: Summaries,
 }
 
 type Answer = Result<Value, LinkError>;
@@ -174,6 +188,9 @@ pub struct Client {
     /// The pinned record's file (`remote-hosts.json`): read on every attempt, told the working address and name.
     store: Option<Arc<Mutex<Store>>>,
     addresses: Box<dyn Addresses>,
+    /// The devices instance that holds this client: the sidebar order is exchanged with the host as the link comes up
+    /// and when the host says it changed (`section_order.rs`), and the host's names on the link are its (`naming.rs`).
+    devices: Option<Weak<Devices>>,
     inner: Mutex<Inner>,
     me: Weak<Client>,
 }
@@ -188,6 +205,7 @@ pub struct ClientOptions {
     pub liveness: Liveness,
     pub store: Option<Arc<Mutex<Store>>>,
     pub addresses: Box<dyn Addresses>,
+    pub devices: Option<Weak<Devices>>,
 }
 
 impl Client {
@@ -207,6 +225,7 @@ impl Client {
             liveness: options.liveness,
             store: options.store,
             addresses: options.addresses,
+            devices: options.devices,
             inner: Mutex::new(Inner {
                 host: options.host,
                 name: options.name,
@@ -226,6 +245,8 @@ impl Client {
                 gate_probe: GATE_PROBE_MIN_MS,
                 online_at: None,
                 outage: None,
+                view: HostView::default(),
+                summaries: Summaries::default(),
             }),
             me: me.clone(),
         })
@@ -239,6 +260,17 @@ impl Client {
         self.me.upgrade().expect("a client is held while it runs")
     }
 
+    fn devices(&self) -> Option<Arc<Devices>> {
+        self.devices.as_ref().and_then(Weak::upgrade)
+    }
+
+    /// The sidebar order is exchanged with the host (a devices instance's client).
+    fn exchange_order(&self) {
+        if let Some(devices) = self.devices() {
+            tokio::spawn(devices.exchange_order(self.device_id.clone()));
+        }
+    }
+
     fn log(&self, event: &str, details: Value) {
         self.events.send(
             "remote.client.log",
@@ -246,8 +278,10 @@ impl Client {
         );
     }
 
-    /// What main mirrors: the state, why the last attempt failed, the last hello, the record, and the link it holds.
+    /// What main mirrors: the state, why the last attempt failed, the last hello, the record, the link it holds, and
+    /// while online what the host told of itself (`remoteOpened`, `webUrl`; null when it told none).
     fn tell(&self, inner: &Inner) {
+        let online = inner.state == LinkState::Online;
         self.events.send(
             "remote.client.state",
             &json!({
@@ -256,7 +290,9 @@ impl Client {
                 "error": inner.error,
                 "hello": inner.hello,
                 "host": inner.host,
-                "link": if inner.state == LinkState::Online { inner.link.map(Value::from) } else { None },
+                "link": if online { inner.link.map(Value::from) } else { None },
+                "remoteOpened": if online { inner.view.remote_opened.clone() } else { None },
+                "webUrl": if online { inner.view.web_url.clone() } else { None },
             }),
         );
     }
@@ -266,6 +302,10 @@ impl Client {
             return;
         }
         inner.state = state;
+        if state != LinkState::Online {
+            inner.view = HostView::default();
+            inner.summaries = Summaries::default();
+        }
         self.tell(inner);
         self.tell_tabs(state);
     }
@@ -296,6 +336,11 @@ impl Client {
 
     pub fn state(&self) -> LinkState {
         self.inner().state
+    }
+
+    /// The host's name as its record says.
+    pub fn host_name(&self) -> String {
+        text(&self.inner().host, "name")
     }
 
     /// The device name the next hello carries.
@@ -622,6 +667,76 @@ impl Client {
             weak.upgrade()
                 .is_some_and(|client| client.route(id, kind, json))
         })));
+        self.exchange_order();
+        self.read_view(id);
+        self.read_summaries(id);
+    }
+
+    /// The host's summaries, whole (was `#readSummaries`): as link `link` comes up and after a change made on a version
+    /// main does not hold. An older host does not know the method, and its section shows no live state.
+    fn read_summaries(&self, link: u64) {
+        let client = self.this();
+        let read = client.request(SUMMARIES_METHOD, json!({}), None);
+        tokio::spawn(async move {
+            if let Ok(data) = read.await {
+                client.summarized(link, &data, false);
+            }
+        });
+    }
+
+    /// The host told link `link` its summaries (a push, or a whole read's answer): main hears what applies on its copy.
+    fn summarized(&self, link: u64, data: &Value, push: bool) {
+        let mut inner = self.inner();
+        if inner.link != Some(link) || inner.state != LinkState::Online {
+            return;
+        }
+        let change = if push {
+            inner.summaries.delta(data)
+        } else {
+            inner.summaries.whole(data)
+        };
+        match change {
+            Change::Tell(change) => self.tell_notice("summaries", change),
+            Change::ReadWhole => {
+                drop(inner);
+                self.read_summaries(link);
+            }
+            Change::Nothing => {}
+        }
+    }
+
+    /// One of the host's notices as main passes it on (`notices.rs`), on the writer the link's events take.
+    fn tell_notice(&self, kind: &str, data: Value) {
+        self.events.send(
+            "remote.client.notice",
+            &json!({"client": self.id, "kind": kind, "data": data}),
+        );
+    }
+
+    /// The host's view of itself as link `link` comes up (was `#readRemoteOpened`, `#readWebLink`); an older host does
+    /// not know the methods, and a link that dropped meanwhile is told again by the next one.
+    fn read_view(&self, link: u64) {
+        let client = self.this();
+        for part in [Part::RemoteOpened, Part::WebLink] {
+            let read = client.request(part.method(), json!({}), None);
+            let client = client.clone();
+            tokio::spawn(async move {
+                if let Ok(data) = read.await {
+                    client.viewed(link, part, &data);
+                }
+            });
+        }
+    }
+
+    /// The host told link `link` of itself (an event, or a read's answer): kept and told while that link is up.
+    fn viewed(&self, link: u64, part: Part, data: &Value) {
+        let mut inner = self.inner();
+        if inner.link != Some(link) || inner.state != LinkState::Online {
+            return;
+        }
+        if inner.view.take(part, data, &self.identity.device_id) {
+            self.tell(&inner);
+        }
     }
 
     fn dropped(&self, link: u64, reason: Reason) {
@@ -930,7 +1045,9 @@ impl Client {
         })
     }
 
-    /// A frame of link `link` before main: a `res` answers its request, a `tab.event` goes to its tab. False: main's.
+    /// A frame of link `link` before main: a `res` answers its request, a `tab.event` goes to its tab, the host's names
+    /// and order changes to the devices instance, its opened tabs and web address to the client's view, its notices and
+    /// summaries to main checked (`notices.rs`). False: main's.
     fn route(&self, link: u64, kind: &str, json: &[u8]) -> bool {
         match kind {
             "res" => {
@@ -967,9 +1084,42 @@ impl Client {
                     #[serde(borrow)]
                     event: std::borrow::Cow<'a, str>,
                 }
-                let tab =
-                    serde_json::from_slice::<Head>(json).is_ok_and(|head| head.event == TAB_EVENT);
-                if !tab {
+                let Ok(head) = serde_json::from_slice::<Head>(json) else {
+                    return false;
+                };
+                if head.event == ORDER_CHANGED && self.devices.is_some() {
+                    self.exchange_order();
+                    return true;
+                }
+                if head.event == HOST_NAME_EVENT || head.event == DEVICE_RENAME_EVENT {
+                    if let Some(devices) = self.devices()
+                        && let Ok(frame) = serde_json::from_slice::<Value>(json)
+                    {
+                        devices.host_named(self, &head.event, &frame["data"]);
+                    }
+                    return true;
+                }
+                if let Some(part) = Part::of_event(&head.event) {
+                    if let Ok(frame) = serde_json::from_slice::<Value>(json) {
+                        self.viewed(link, part, &frame["data"]);
+                    }
+                    return true;
+                }
+                if head.event == SUMMARIES_EVENT {
+                    if let Ok(frame) = serde_json::from_slice::<Value>(json) {
+                        self.summarized(link, &frame["data"], true);
+                    }
+                    return true;
+                }
+                if notices::NOTICES.contains(&&*head.event) {
+                    if let Ok(frame) = serde_json::from_slice::<Value>(json)
+                        && let Some((kind, data)) = notices::notice(&head.event, &frame["data"])
+                    {
+                        self.tell_notice(kind, data);
+                    }
+                    return true;
+                }
+                if head.event != TAB_EVENT {
                     return false;
                 }
                 if let Ok(frame) = serde_json::from_slice::<Value>(json) {
@@ -1154,6 +1304,7 @@ mod tests {
             liveness: Liveness::default(),
             store: None,
             addresses: Box::new(Held(Arc::clone(&release))),
+            devices: None,
         });
         clock::set_manual(10_000);
         client.connect();
@@ -1217,6 +1368,7 @@ mod tests {
             liveness: Liveness::default(),
             store: None,
             addresses: Box::new(Held(Arc::new(Notify::new()))),
+            devices: None,
         });
         let (link, commands) = wire::Link::detached();
         client.inner().state = LinkState::Online;
@@ -1418,8 +1570,109 @@ mod tests {
         let event = |name: &str| json!({"t": "evt", "event": name, "data": {}}).to_string();
         assert!(!client.route(1, "evt", event("host.sessions").as_bytes()));
         assert!(client.route(1, "evt", event(TAB_EVENT).as_bytes()));
+        // The host's names are the core's even outside a devices instance, where nothing takes them.
+        assert!(client.route(1, "evt", event(HOST_NAME_EVENT).as_bytes()));
+        assert!(client.route(1, "evt", event(DEVICE_RENAME_EVENT).as_bytes()));
         assert!(!client.route(1, "req", b"{}"));
         client.close();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn tells_main_the_hosts_notices_checked_and_a_summary_change_only_on_the_version_it_holds()
+     {
+        use super::super::notices::{MODEL_WAIT_EVENT, SESSION_LINKS_EVENT};
+        let (client, mut commands, dir, mut heard) = online_client_told("notices");
+        let event =
+            |name: &str, data: Value| json!({"t": "evt", "event": name, "data": data}).to_string();
+        let notices = |heard: &mut Told| -> Vec<Value> {
+            told_now(heard)
+                .into_iter()
+                .filter(|(name, _)| name == "remote.client.notice")
+                .map(|(_, data)| data)
+                .collect()
+        };
+        let counts = event(MODEL_WAIT_EVENT, json!({"counts": {"anthropic": 2}}));
+        assert!(client.route(1, "evt", counts.as_bytes()));
+        let bad = event(MODEL_WAIT_EVENT, json!({"counts": {"anthropic": -2}}));
+        assert!(
+            client.route(1, "evt", bad.as_bytes()),
+            "taken off the link, told nothing"
+        );
+        assert!(client.route(1, "evt", event(SESSION_LINKS_EVENT, json!({})).as_bytes()));
+        let told = notices(&mut heard);
+        assert_eq!(told.len(), 2, "{told:?}");
+        assert_eq!(told[0]["kind"], json!("modelWait"));
+        assert_eq!(told[0]["data"]["counts"]["anthropic"], json!(2));
+        assert_eq!(told[0]["client"], json!(client.id));
+        assert_eq!(told[1]["kind"], json!("sessionLinks"));
+
+        // A push before any set is held is read whole, and only the whole set is told.
+        let push = event(
+            SUMMARIES_EVENT,
+            json!({"base": "e.1", "version": "e.2", "set": [], "remove": []}),
+        );
+        assert!(client.route(1, "evt", push.as_bytes()));
+        let read = sent(&mut commands);
+        assert_eq!(read["method"], json!(SUMMARIES_METHOD));
+        assert!(notices(&mut heard).is_empty());
+        let whole = json!({"version": "e.2", "sessions": []});
+        let answer = json!({"t": "res", "id": read["id"], "ok": true, "result": whole});
+        assert!(client.route(1, "res", answer.to_string().as_bytes()));
+        for _ in 0..20 {
+            tokio::task::yield_now().await;
+        }
+        let told = notices(&mut heard);
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert_eq!(told[0]["data"], whole);
+        let next = event(
+            SUMMARIES_EVENT,
+            json!({"base": "e.2", "version": "e.3", "set": [], "remove": ["/a"]}),
+        );
+        assert!(client.route(1, "evt", next.as_bytes()));
+        assert_eq!(notices(&mut heard)[0]["data"]["version"], json!("e.3"));
+        // Another link's push changes nothing, and the version held goes with the link.
+        assert!(client.route(2, "evt", next.as_bytes()));
+        assert!(notices(&mut heard).is_empty());
+        client.close();
+        assert!(client.inner().summaries == Summaries::default());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn keeps_what_the_host_tells_of_itself_while_its_link_is_up() {
+        use super::super::host_view::{MOBILE_WEB_LINK_EVENT, REMOTE_OPENED_EVENT};
+        let (client, _commands, dir, mut heard) = online_client_told("view");
+        let me = client.identity.device_id.clone();
+        let event =
+            |name: &str, data: Value| json!({"t": "evt", "event": name, "data": data}).to_string();
+        let tab = json!({
+            "tabId": "t1", "device": me, "sessionPath": "/s.jsonl", "cwd": "/w", "kind": "agent",
+            "openedBySession": "/o.jsonl", "status": "idle",
+        });
+        let opened = event(REMOTE_OPENED_EVENT, json!({"tabs": [tab]}));
+        assert!(client.route(1, "evt", opened.as_bytes()));
+        let url = "https://studio.tail1234.ts.net:8443";
+        let web = event(MOBILE_WEB_LINK_EVENT, json!({"url": url}));
+        assert!(client.route(1, "evt", web.as_bytes()));
+        // Another link's word, and the same address again, tell nothing.
+        let stale = event(MOBILE_WEB_LINK_EVENT, json!({"url": null}));
+        assert!(client.route(2, "evt", stale.as_bytes()));
+        assert!(client.route(1, "evt", web.as_bytes()));
+        let states = told_now(&mut heard);
+        assert_eq!(states.len(), 2, "{states:?}");
+        let last = &states[1].1;
+        assert_eq!(last["remoteOpened"][0]["here"], json!(true));
+        assert_eq!(last["webUrl"], json!(url));
+        client.close();
+        let offline = told_now(&mut heard);
+        assert!(told(&offline[0], "offline"), "{offline:?}");
+        assert_eq!(offline[0].1["remoteOpened"], Value::Null);
+        assert_eq!(offline[0].1["webUrl"], Value::Null);
+        assert!(
+            client.inner().view.web_url.is_none(),
+            "emptied with the link"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1538,6 +1791,7 @@ mod tests {
             liveness: Liveness::default(),
             store: None,
             addresses: Box::new(Held(Arc::clone(&release))),
+            devices: None,
         });
         clock::set_manual(10_000);
         client.connect();

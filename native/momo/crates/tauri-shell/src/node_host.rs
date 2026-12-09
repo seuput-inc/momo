@@ -15,18 +15,17 @@
 //! error, not a window), the host and core-owner sockets are bound before `setup` (so their names never change after
 //! the facts are sent), and Node is spawned last in `setup`, after every native service it may ask for exists.
 
+use crate::conn;
 use crate::native_sink::{Answer, EventSink, RequestSink};
 use crate::{host, lifecycle, log};
 use serde_json::{Value, json};
-use shell_core::conn;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 mod core_owner;
 mod wire;
-// The Node child: its stdin pipe, its exit watch and its stop. Kept at its path for formal/shell-exit-receipt.
-#[path = "../../shell/src/node.rs"]
+// The Node child: its stdin pipe, its exit watch and its stop (formal/shell-exit-receipt).
 mod process;
 
 /// A request from Node, answered exactly once (`host::Call`).
@@ -196,7 +195,7 @@ mod tests {
         assert!(std::ptr::fn_addr_eq(
             sink.request_blocking,
             host::request_blocking
-                as fn(&str, Value, Duration) -> Result<Value, shell_core::wire::WireError>
+                as fn(&str, Value, Duration) -> Result<Value, crate::wire::WireError>
         ));
         assert!(std::ptr::fn_addr_eq(
             sink.cancel_request,
