@@ -28,6 +28,7 @@ pub mod stock_tail;
 pub mod tools;
 pub mod turn_state;
 pub mod types;
+pub mod user_mcp;
 
 pub use adapter::{
     AgentAdapter, AgentEventStream, AgentSession, BoxFuture, LivenessClock, TurnLiveness,
@@ -72,6 +73,6 @@ pub use types::{
     AgentCapabilities, AgentError, AgentEvent, ApprovalDecision, ApprovalKind, ApprovalMode,
     BackendId, BackendKind, CapabilityGap, CapabilityRequirements, DirectApiConfig,
     DirectApiProvider, DiscoverySource, HarnessCapability, InstallStatus, InstalledBackend,
-    McpEndpointSpec, ProviderCliKind, RequiredCapabilities, ResumeHandle, SessionLifecycleState,
-    SessionSpec, TokenUsage, TurnAttachment, TurnFinishReason, TurnInput, TurnPermissionScope,
+    ProviderCliKind, RequiredCapabilities, ResumeHandle, SessionLifecycleState, SessionSpec,
+    TokenUsage, TurnAttachment, TurnFinishReason, TurnInput, TurnPermissionScope,
 };

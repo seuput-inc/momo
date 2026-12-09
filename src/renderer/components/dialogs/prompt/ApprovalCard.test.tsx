@@ -125,7 +125,10 @@ describe("ApprovalCard under Ask and remember", () => {
 const CLI_CARD = JSON.parse(
 	readFileSync(
 		fileURLToPath(
-			new URL("../../../../../native/momo/crates/agentctl/src/sidecar/tests/agent-approval-card.json", import.meta.url),
+			new URL(
+				"../../../../../native/momo/crates/agentctl/src/sidecar/tests/agent-approval-card.json",
+				import.meta.url,
+			),
 		),
 		"utf8",
 	),

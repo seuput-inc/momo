@@ -5,7 +5,9 @@ import { fixture } from "./test-context";
 
 /** Captured from the deleted TS clip. Exercise its code-point limits through real native session notices. */
 const rows = (
-	JSON.parse(readFileSync(join(__dirname, "../../../native/momo/crates/agentctl/src/routines/captured.json"), "utf8")) as {
+	JSON.parse(
+		readFileSync(join(__dirname, "../../../native/momo/crates/agentctl/src/routines/captured.json"), "utf8"),
+	) as {
 		clip: [string, number, string][];
 	}
 ).clip;

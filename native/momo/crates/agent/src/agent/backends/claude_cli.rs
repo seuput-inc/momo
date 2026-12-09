@@ -139,6 +139,78 @@ impl InstructionsFile {
     }
 }
 
+/// The MCP servers the person installed in omp (`agent::user_mcp`) as the second file `--mcp-config` names, removed
+/// when dropped (after the turn's process ends). Never the command line: a signed-in server's bearer token would show
+/// in every process listing; the file is owner-only like [`InstructionsFile`].
+pub struct McpConfigFile(tempfile::NamedTempFile);
+
+/// The first line of every MCP config file Momo writes for Claude, which the stale-file sweep checks (valid JSON).
+const MCP_CONFIG_MARKER: &str = "{\"mcpServers\":";
+
+impl McpConfigFile {
+    /// The turn's file, or none: a turn held to reading gets no server but Momo's, and a session without the person's
+    /// servers gets no file.
+    pub fn for_turn(spec: &SessionSpec, turn: &TurnInput) -> std::io::Result<Option<Self>> {
+        if turn.permission_scope.is_some() {
+            return Ok(None);
+        }
+        let mcp = crate::agent::user_mcp::UserMcp::for_session(spec);
+        if mcp.is_empty() {
+            return Ok(None);
+        }
+        Self::write(&claude_user_mcp_servers(&mcp)).map(Some)
+    }
+
+    fn write(servers: &serde_json::Map<String, serde_json::Value>) -> std::io::Result<Self> {
+        use std::io::Write as _;
+        super::codex_cli::sweep_stale(
+            &std::env::temp_dir(),
+            "momo-mcp-",
+            ".json",
+            MCP_CONFIG_MARKER,
+        );
+        let mut file = tempfile::Builder::new()
+            .prefix("momo-mcp-")
+            .suffix(".json")
+            .rand_bytes(super::codex_cli::RANDOM_LEN)
+            .tempfile()?;
+        let body = serde_json::Value::Object(servers.clone()).to_string();
+        file.write_all(format!("{MCP_CONFIG_MARKER}\n{body}}}").as_bytes())?;
+        file.flush()?;
+        Ok(Self(file))
+    }
+
+    pub fn path(&self) -> &Path {
+        self.0.path()
+    }
+}
+
+/// Claude Code's `mcpServers` entries for the person's servers: stdio, `http` and `sse` with their headers (a
+/// signed-in server's `Authorization: Bearer …`). A stdio server that needs its own working folder, which Claude Code's
+/// config cannot state, stays out.
+pub fn claude_user_mcp_servers(
+    mcp: &crate::agent::user_mcp::UserMcp,
+) -> serde_json::Map<String, serde_json::Value> {
+    use crate::agent::user_mcp::UserMcpTransport;
+    let mut servers = serde_json::Map::new();
+    for server in &mcp.servers {
+        let entry = match &server.transport {
+            UserMcpTransport::Stdio { cwd: Some(_), .. } => continue,
+            UserMcpTransport::Stdio {
+                command, args, env, ..
+            } => serde_json::json!({"type": "stdio", "command": command, "args": args, "env": env}),
+            UserMcpTransport::Http { url, headers } => {
+                serde_json::json!({"type": "http", "url": url, "headers": headers})
+            }
+            UserMcpTransport::Sse { url, headers } => {
+                serde_json::json!({"type": "sse", "url": url, "headers": headers})
+            }
+        };
+        servers.insert(server.name.clone(), entry);
+    }
+    servers
+}
+
 /// Builds the exact `claude` CLI invocation spec for a print/stream-json turn or persistent stream; `instructions`
 /// is the file holding [`claude_instructions`].
 pub fn build_claude_command(
@@ -148,6 +220,7 @@ pub fn build_claude_command(
     resume_id: Option<&str>,
     is_windows: bool,
     instructions: Option<&Path>,
+    user_mcp: Option<&Path>,
 ) -> CliCommandSpec {
     let mut args = vec![
         "-p".to_owned(),
@@ -160,6 +233,15 @@ pub fn build_claude_command(
     if let Some(cli) = crate::agent::lease::mcp_cli(spec) {
         let config = serde_json::json!({"mcpServers":{"momo":{"command":cli,"args":["mcp"]}}});
         args.extend(["--mcp-config".to_owned(), config.to_string()]);
+    }
+    // The person's omp servers (`McpConfigFile`), never on a turn held to reading or a session without tools.
+    if let Some(file) = user_mcp
+        .filter(|_| !spec.disable_tools && turn.is_none_or(|turn| turn.permission_scope.is_none()))
+    {
+        args.extend([
+            "--mcp-config".to_owned(),
+            file.to_string_lossy().into_owned(),
+        ]);
     }
 
     if turn.is_none_or(|turn| !turn.attachments.is_empty()) {
@@ -916,6 +998,7 @@ impl AgentAdapter for ClaudeCliAdapter {
                     .transpose()?;
                 let mut turn_spec = runtime.spec.clone();
                 turn_spec.approval_mode = runtime.current_approval_mode();
+                let user_mcp = McpConfigFile::for_turn(&runtime.spec, &input)?;
                 let cmd_spec = build_claude_command(
                     runtime.binary.clone(),
                     &turn_spec,
@@ -923,6 +1006,7 @@ impl AgentAdapter for ClaudeCliAdapter {
                     resume_id.as_deref(),
                     runtime.is_windows,
                     instructions.as_ref().map(InstructionsFile::path),
+                    user_mcp.as_ref().map(McpConfigFile::path),
                 );
                 let effective_env = resolve_effective_cli_env(backend, &runtime.spec)?;
                 // Serialize OAuth token refresh per account BEFORE spawning `claude` so parallel
@@ -1005,7 +1089,7 @@ impl AgentAdapter for ClaudeCliAdapter {
                     message: "claude CLI child stdout pipe unavailable".to_owned(),
                 })?;
                 Ok::<_, AgentError>((
-                    instructions,
+                    (instructions, user_mcp),
                     child,
                     process_tree,
                     live_cli,
@@ -1040,7 +1124,7 @@ impl AgentAdapter for ClaudeCliAdapter {
                     turn_id,
                     armed: true,
                 };
-                // Held until the turn's process has ended, then removed.
+                // Held until the turn's process has ended, then removed (with the MCP config file).
                 let _instructions = instructions;
                 let mut parser = ClaudeStreamParser::new();
                 let reader = BufReader::new(stdout);
@@ -1464,7 +1548,8 @@ mod tests {
         for text in ["look", ""] {
             let mut turn = TurnInput::text(text);
             turn.attachments = crate::agent::attachments::pictures();
-            let cmd = build_claude_command("claude".into(), &spec, Some(&turn), None, false, None);
+            let cmd =
+                build_claude_command("claude".into(), &spec, Some(&turn), None, false, None, None);
             assert!(
                 cmd.args
                     .windows(2)
@@ -1488,6 +1573,84 @@ mod tests {
     }
     /// A turn held to reading (a bot's Look around) refuses every writing or running tool, loads no MCP server but
     /// Momo's and prompts for nothing, whatever the session's own mode; the next turn is the session's again.
+    /// #180: the person's omp servers (a stdio one, a signed-in Mobbin) reach Claude Code through an owner-only file
+    /// beside Momo's own inline `momo`, never the command line; a `momo` of the person's never replaces Momo's, and one
+    /// never signed in or expired is left out without failing the turn.
+    #[test]
+    fn the_person_s_omp_mcp_servers_ride_a_second_config_file_beside_momo_s() {
+        use crate::agent::user_mcp::tests::{MOBBIN, TOKEN, hosted_spec, mobbin_dir};
+        let dir = mobbin_dir();
+        let spec = hosted_spec(dir.path());
+        let turn = TurnInput::text("design");
+        let file = McpConfigFile::for_turn(&spec, &turn).unwrap().unwrap();
+        let text = std::fs::read_to_string(file.path()).unwrap();
+        assert!(text.starts_with(MCP_CONFIG_MARKER));
+        let config: Value = serde_json::from_str(&text).unwrap();
+        let servers = config["mcpServers"].as_object().unwrap();
+        assert_eq!(
+            servers.keys().map(String::as_str).collect::<Vec<_>>(),
+            ["files", "mobbin", "public"]
+        );
+        assert_eq!(servers["files"]["command"], "npx");
+        assert_eq!(servers["mobbin"]["type"], "http");
+        assert_eq!(servers["mobbin"]["url"], MOBBIN);
+        assert_eq!(
+            servers["mobbin"]["headers"]["Authorization"],
+            format!("Bearer {TOKEN}")
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(file.path()).unwrap().permissions().mode();
+            assert_eq!(mode & 0o077, 0, "owner-only: {mode:o}");
+        }
+
+        let args = build_claude_command(
+            "claude".into(),
+            &spec,
+            Some(&turn),
+            None,
+            false,
+            None,
+            Some(file.path()),
+        )
+        .args;
+        let configs: Vec<&String> = args
+            .windows(2)
+            .filter(|p| p[0] == "--mcp-config")
+            .map(|p| &p[1])
+            .collect();
+        assert_eq!(configs.len(), 2, "{args:?}");
+        let momo: Value = serde_json::from_str(configs[0]).unwrap();
+        assert_eq!(momo["mcpServers"]["momo"]["command"], "/momo tools/momo");
+        assert_eq!(configs[1], &file.path().to_string_lossy());
+        assert!(!args.iter().any(|a| a.contains(TOKEN)));
+
+        // A turn held to reading gets Momo's server only, and the strict config keeps the account's own out.
+        let mut scoped = turn.clone();
+        scoped.permission_scope = Some(crate::agent::TurnPermissionScope::ReadOnlyLookAround);
+        assert!(McpConfigFile::for_turn(&spec, &scoped).unwrap().is_none());
+        let args = build_claude_command(
+            "claude".into(),
+            &spec,
+            Some(&scoped),
+            None,
+            false,
+            None,
+            Some(file.path()),
+        )
+        .args;
+        assert_eq!(args.iter().filter(|a| *a == "--mcp-config").count(), 1);
+
+        // No source, or nothing configured: no file at all.
+        let mut bare = spec.clone();
+        bare.user_mcp = None;
+        assert!(McpConfigFile::for_turn(&bare, &turn).unwrap().is_none());
+        let path = file.path().to_path_buf();
+        drop(file);
+        assert!(!path.exists(), "removed after the turn");
+    }
+
     #[test]
     fn a_turn_held_to_reading_refuses_writing_tools_and_other_mcp_servers() {
         let mut spec = SessionSpec::new("s", "/repo");
@@ -1495,7 +1658,7 @@ mod tests {
         let mut turn = TurnInput::text("look");
         turn.permission_scope = Some(crate::agent::TurnPermissionScope::ReadOnlyLookAround);
         let args =
-            build_claude_command("claude".into(), &spec, Some(&turn), None, false, None).args;
+            build_claude_command("claude".into(), &spec, Some(&turn), None, false, None, None).args;
         let refused = args
             .iter()
             .find_map(|arg| arg.strip_prefix("--disallowedTools="))
@@ -1524,6 +1687,7 @@ mod tests {
             Some(&TurnInput::text("fix")),
             None,
             false,
+            None,
             None,
         )
         .args;
@@ -1588,6 +1752,7 @@ mod tests {
             Some("sess-999"),
             true,
             Some(Path::new("C:\\Temp\\momo-instructions-1.md")),
+            None,
         );
 
         assert!(cmd.use_cmd_shim);
@@ -1631,6 +1796,7 @@ mod tests {
             None,
             false,
             None,
+            None,
         )
         .args;
         let tail = &args[args.iter().position(|a| a == "--permission-mode").unwrap()..];
@@ -1658,6 +1824,7 @@ mod tests {
             None,
             false,
             None,
+            None,
         )
         .args;
         for flag in ["--no-session-persistence", "--tools", "--strict-mcp-config"] {
@@ -1670,7 +1837,7 @@ mod tests {
         let mut spec = SessionSpec::new("momo-suggest", "/tmp/momo-suggest-1");
         spec.approval_mode = ApprovalMode::ReadOnly;
         let build = |spec: &SessionSpec| {
-            build_claude_command(PathBuf::from("claude"), spec, None, None, false, None).args
+            build_claude_command(PathBuf::from("claude"), spec, None, None, false, None, None).args
         };
         let normal = build(&spec);
         assert!(
@@ -1689,8 +1856,15 @@ mod tests {
         assert!(args.iter().any(|arg| arg == "--strict-mcp-config"));
         assert!(args.iter().any(|arg| arg == "--no-session-persistence"));
         // On Windows an npm `claude.cmd` gets the empty list as `""`, not as nothing.
-        let windows =
-            build_claude_command(PathBuf::from("claude.cmd"), &spec, None, None, true, None);
+        let windows = build_claude_command(
+            PathBuf::from("claude.cmd"),
+            &spec,
+            None,
+            None,
+            true,
+            None,
+            None,
+        );
         assert!(windows.use_cmd_shim);
     }
 
@@ -1772,7 +1946,7 @@ mod tests {
     fn an_ephemeral_session_keeps_no_claude_code_transcript() {
         let mut spec = SessionSpec::new("momo-suggest", "/tmp/momo-suggest-1");
         let build = |spec: &SessionSpec| {
-            build_claude_command(PathBuf::from("claude"), spec, None, None, false, None).args
+            build_claude_command(PathBuf::from("claude"), spec, None, None, false, None, None).args
         };
         assert!(
             !build(&spec)
@@ -1806,6 +1980,7 @@ mod tests {
             None,
             false,
             None,
+            None,
         );
         assert_eq!(fast_flag(&cmd.args).as_deref(), Some("on"));
         // Standard on a Fast-capable model says so, so a fast mode Claude Code saved earlier never runs unseen.
@@ -1816,6 +1991,7 @@ mod tests {
             Some(&turn),
             None,
             false,
+            None,
             None,
         );
         assert_eq!(fast_flag(&cmd.args).as_deref(), Some("off"));
@@ -1828,6 +2004,7 @@ mod tests {
             None,
             false,
             None,
+            None,
         );
         assert_eq!(fast_flag(&cmd.args).as_deref(), Some("on"));
         // A model without Fast mode gets no flag at all (an older Claude Code would refuse an unknown one).
@@ -1839,6 +2016,7 @@ mod tests {
             Some(&turn),
             None,
             false,
+            None,
             None,
         );
         assert_eq!(fast_flag(&cmd.args), None);
@@ -1870,6 +2048,7 @@ mod tests {
             None,
             true,
             Some(file.path()),
+            None,
         );
         let at = cmd
             .args
