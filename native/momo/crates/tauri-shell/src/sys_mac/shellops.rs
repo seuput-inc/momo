@@ -8,7 +8,7 @@ use objc2::runtime::AnyObject;
 use objc2::{class, msg_send};
 use objc2_foundation::{NSError, NSFileManager, NSString, NSURL};
 
-use crate::shell_args::{validate_external_url, validate_path};
+use shell_core::shell_args::{validate_external_url, validate_path};
 
 #[link(name = "AppKit", kind = "framework")]
 unsafe extern "C" {

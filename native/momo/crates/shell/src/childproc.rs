@@ -1,8 +1,8 @@
 //! Electron's `app` event `child-process-gone`, for the helpers of the shell: CEF has no callback for the GPU or a utility
 //! process ending (only `RequestHandler::on_render_process_terminated`, which is `render-process-gone`), so the OS is
-//! watched (`sys::childproc` on Windows): the shell's child processes, their `--type=` and, when one is gone, its exit
-//! code. This file is the pure half: which child is worth watching, Electron's `type`/`reason` words, the event's data,
-//! and the bookkeeping of which child was seen.
+//! watched (`tauri-shell`'s `sys::childproc` on Windows): the shell's child processes, their `--type=` and, when one
+//! is gone, its exit code. This file is the pure half: which child is worth watching, Electron's `type`/`reason` words,
+//! the event's data, and the bookkeeping of which child was seen.
 
 use std::collections::HashMap;
 

@@ -6,6 +6,12 @@ mod host;
 mod log;
 #[path = "../src/native_chrome.rs"]
 mod native_chrome;
+#[cfg(windows)]
+#[path = "../src/sys.rs"]
+mod sys;
+#[cfg(target_os = "macos")]
+#[path = "../src/sys_mac.rs"]
+mod sys_mac;
 // The shell reaches Node's `Call` through `node_host`; here it is the host's own.
 mod node_host {
     pub(crate) use crate::host::Call;

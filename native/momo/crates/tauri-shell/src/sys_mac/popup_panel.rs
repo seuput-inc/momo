@@ -120,20 +120,6 @@ pub fn show_top_right(panel: isize, width: f64, height: f64, margin: f64) {
     }
 }
 
-/// The panel's height and its content view's, in points (a check of `show_top_right`).
-pub fn heights(panel: isize) -> (f64, f64) {
-    // SAFETY: frame getters of a live panel of ours and its content view.
-    unsafe {
-        let frame: NSRect = msg_send![panel as *mut AnyObject, frame];
-        let content: Option<Retained<AnyObject>> = msg_send![panel as *mut AnyObject, contentView];
-        let inner = content.map_or(0.0, |content| {
-            let rect: NSRect = msg_send![&*content, frame];
-            rect.size.height
-        });
-        (frame.size.height, inner)
-    }
-}
-
 pub fn hide(panel: isize) {
     // SAFETY: a live panel of ours.
     unsafe {

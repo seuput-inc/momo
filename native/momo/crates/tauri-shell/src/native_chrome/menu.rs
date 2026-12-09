@@ -1,5 +1,5 @@
 //! `menu.*` (PROTOCOL.md §7): native popup menus and the application menu's accelerators. The platform code is
-//! `shell_core::sys::menu` (Win32) or `shell_core::sys_mac::menu` (AppKit); the template walking is
+//! `crate::sys::menu` (Win32) or `crate::sys_mac::menu` (AppKit); the template walking is
 //! `shell_core::menu_model`. Everything here runs on the UI thread.
 
 use std::cell::Cell;
@@ -11,9 +11,9 @@ use crate::host::{self, Call};
 use crate::ui;
 
 #[cfg(windows)]
-use shell_core::sys::menu as platform;
+use crate::sys::menu as platform;
 #[cfg(target_os = "macos")]
-use shell_core::sys_mac::menu as platform;
+use crate::sys_mac::menu as platform;
 
 thread_local! {
     /// The `menuId` the application menu was installed with (Node's `Menu.setApplicationMenu`).

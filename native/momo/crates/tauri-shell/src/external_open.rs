@@ -13,9 +13,9 @@ pub(crate) fn open(url: &str) -> Result<(), String> {
         return recorded;
     }
     #[cfg(windows)]
-    use shell_core::sys::shellops::open_external;
+    use crate::sys::shellops::open_external;
     #[cfg(target_os = "macos")]
-    use shell_core::sys_mac::shellops::open_external;
+    use crate::sys_mac::shellops::open_external;
     #[cfg(not(any(windows, target_os = "macos")))]
     fn open_external(url: &str) -> Result<(), String> {
         Err(format!("no system handler opens '{url}' on this OS"))
