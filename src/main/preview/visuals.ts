@@ -13,47 +13,16 @@
  * and never outside it.
  */
 
-import * as path from "node:path";
 import { z } from "zod";
-import {
-	type PreviewProblem,
-	type PreviewVisualRecord,
-	type PreviewVisualView,
-	previewUrl,
-} from "../../shared/preview";
+import type { PreviewProblem, PreviewVisualRecord, PreviewVisualView } from "../../shared/preview";
 import type { HostToolDefinition } from "../../shared/rpc-types";
 import { core } from "../core/process";
 import { type PreviewCheckOutcome, type PreviewImage, type PreviewVerdict, previewHint } from "./preview-check";
 import { parseVisualUrl } from "./visual-navigation";
 
 export const VISUALIZE_TOOL = "gui_visualize";
-const MAX_HTML_BYTES = 2 * 1024 * 1024;
 const CHOICE_DEFAULT_SECONDS = 120;
 const CHOICE_MAX_SECONDS = 600;
-
-/**
- * The policy on every `omp-visual:` response. A visual's page loads only from its own origin (the entry and
- * the assets `VisualStore.resolve` allows) and from `data:`/`blob:`, so it cannot send what it reads to
- * another site by `fetch`, `sendBeacon`, `<a ping>`, a WebSocket, an image, a stylesheet, a prefetch, a form
- * or a frame. `default-src 'none'` is stricter than `'self'`: every allowed kind is named below. Inline script
- * and style stay (agent-written pages are one file) and so does `unsafe-eval`, which adds nothing to what
- * inline script can do. What CSP does not cover (navigation, popups, WebRTC) the visual session in
- * main/preview/host.ts refuses.
- */
-const VISUAL_CSP = [
-	"default-src 'none'",
-	"script-src 'self' 'unsafe-inline' 'unsafe-eval' blob:",
-	"style-src 'self' 'unsafe-inline'",
-	"img-src 'self' data: blob:",
-	"media-src 'self' data: blob:",
-	"font-src 'self' data:",
-	"connect-src 'self' data: blob:",
-	"worker-src 'self' blob:",
-	"frame-src 'none'",
-	"object-src 'none'",
-	"base-uri 'self'",
-	"form-action 'none'",
-].join("; ");
 
 export const VISUALIZE_DEFINITION: HostToolDefinition = {
 	name: VISUALIZE_TOOL,
@@ -120,11 +89,17 @@ export interface VisualShown {
 	url: string;
 }
 
-class VisualError extends Error {}
-
 interface VisualFile {
 	file: string;
 	type: string;
+}
+
+/** What the core answers an `omp-visual:` request (`visual.file`): the response main passes on, body in `bin`. */
+interface VisualResponse {
+	status: number;
+	headers: Record<string, string>;
+	file: string | null;
+	type: string | null;
 }
 
 /**
@@ -177,67 +152,31 @@ export class VisualStore {
 
 	/** The file an `omp-visual:` request reads, or null (unknown visual, outside its folder, missing). */
 	async resolve(url: string): Promise<VisualFile | null> {
-		return (await this.#file(url, false))?.result ?? null;
+		const { file, type } = (await this.#call<VisualResponse>("visual.file", { url, bytes: false })).result;
+		return file && type ? { file, type } : null;
 	}
 
-	async #file(url: string, bytes: boolean) {
-		const named = this.parse(url);
-		if (!named) return null;
-		let relative: string;
-		try {
-			relative = decodeURIComponent(new URL(url).pathname).replace(/^\/+/, "");
-		} catch {
-			return null;
-		}
-		return this.#call<VisualFile | null>("visual.file", {
-			id: named.id,
-			version: Number.isSafeInteger(named.version) ? named.version : null,
-			relative,
-			bytes,
-		});
-	}
-
-	/** The response for an `omp-visual:` request: the file `resolve` allows, or 404; both limited to the page's own origin. */
+	/**
+	 * The response for an `omp-visual:` request as the core makes it (`visual.file`: the file `resolve` allows or 404,
+	 * both limited to the page's own origin). Without the core there is no page: an empty 404.
+	 */
 	async serve(url: string): Promise<Response> {
-		const served = await this.#file(url, true).catch(() => null);
-		const headers = {
-			"Content-Security-Policy": VISUAL_CSP,
-			"Cache-Control": "no-store",
-			"X-Content-Type-Options": "nosniff",
-		};
-		if (!served?.result || !(served.bin?.buffer instanceof ArrayBuffer)) {
-			return new Response("Not found", {
-				status: 404,
-				headers: { ...headers, "Content-Type": "text/plain; charset=utf-8" },
-			});
-		}
-		const mime = served.result.type;
-		const type = mime.startsWith("text/") ? `${mime}; charset=utf-8` : mime;
-		return new Response(served.bin.buffer, { headers: { ...headers, "Content-Type": type } });
+		const served = await this.#call<VisualResponse>("visual.file", { url, bytes: true }).catch(() => null);
+		if (!served) return new Response(null, { status: 404 });
+		const body = served.bin?.buffer instanceof ArrayBuffer ? served.bin.buffer : null;
+		return new Response(body, { status: served.result.status, headers: served.result.headers });
 	}
 
-	/** `open`: a new visual or a new version of the tab's matching one (the core runs opens in the order they come). */
+	/**
+	 * `open`: a new visual or a new version of the tab's matching one. The core tells `target` (a file or an http(s)
+	 * address) from `html` (sent as the bytes), refuses both or neither and holds the limits; it runs opens in the order
+	 * they come.
+	 */
 	async open(tabId: string, cwd: string, input: OpenInput): Promise<OpenResult> {
-		if (Boolean(input.target) === Boolean(input.html)) throw new VisualError("Give either target or html");
-		let source:
-			| { kind: "inline" }
-			| { kind: "url"; url: string; host: string }
-			| { kind: "file"; raw: string; path: string };
-		let bin: Buffer | undefined;
-		const raw = input.target ?? "";
-		if (input.html !== undefined) {
-			if (Buffer.byteLength(input.html) > MAX_HTML_BYTES) throw new VisualError("html is larger than 2 MB");
-			source = { kind: "inline" };
-			bin = Buffer.from(input.html);
-		} else if (/^https?:\/\//i.test(raw)) {
-			const url = previewUrl(raw);
-			if (!url) throw new VisualError(`Not a web address the preview opens: ${raw}`);
-			source = { kind: "url", url, host: new URL(url).host };
-		} else {
-			source = { kind: "file", raw, path: path.resolve(cwd, raw) };
-		}
-		const params = { cwd, label: input.label, visual: input.visual, tab: tabId, input: source };
-		return (await this.#call<OpenResult>("visual.open", params, bin)).result;
+		const { target, html, label, visual } = input;
+		const params = { cwd, label, visual, tab: tabId, target };
+		return (await this.#call<OpenResult>("visual.open", params, html === undefined ? undefined : Buffer.from(html)))
+			.result;
 	}
 }
 

@@ -6,6 +6,7 @@ use std::sync::{
 
 #[tokio::test]
 async fn enospc_at_v21_prunes_only_after_the_latest_history_lands() {
+    let _catalog = CATALOG_TESTS.lock().await;
     let mut nonce = [0; 8];
     crate::sys::random(&mut nonce).unwrap();
     let dir = std::env::temp_dir().join(format!("omp-visual-retry-{}", crate::hex(&nonce)));
@@ -205,4 +206,77 @@ async fn opens_take_their_turn_in_the_order_they_came() {
     );
     drop(second_done);
     assert!(third.await.is_err());
+}
+
+#[tokio::test]
+async fn prepare_tells_target_from_html_and_holds_the_limits() {
+    let input = |target: Option<&str>| Input {
+        target: target.map(str::to_owned),
+    };
+    let message = |result: Result<Page, Fault>| result.err().map(|f| f.message);
+    let either = Some("Give either target or html".to_owned());
+    assert_eq!(message(input(None).prepare("/", None).await), either);
+    assert_eq!(
+        message(input(Some("")).prepare("/", Some(Vec::new())).await),
+        either
+    );
+    assert_eq!(
+        message(
+            input(Some("a.html"))
+                .prepare("/", Some(b"<p>".to_vec()))
+                .await
+        ),
+        either
+    );
+    assert_eq!(
+        message(
+            input(None)
+                .prepare("/", Some(vec![b' '; super::super::MAX_HTML + 1]))
+                .await
+        ),
+        Some("html is larger than 2 MB".to_owned())
+    );
+    let inline = input(None)
+        .prepare("/", Some(vec![b' '; super::super::MAX_HTML]))
+        .await
+        .unwrap();
+    assert!(inline.kind == Kind::Inline && inline.label == "Visual");
+
+    let web = input(Some("HTTPS://Example.com:443/a b"))
+        .prepare("/", None)
+        .await
+        .unwrap();
+    assert!(web.kind == Kind::Url && web.content.is_none());
+    assert_eq!(
+        (web.target.as_str(), web.label.as_str()),
+        ("https://example.com/a%20b", "example.com")
+    );
+    let port = input(Some("http://localhost:3000"))
+        .prepare("/", None)
+        .await
+        .unwrap();
+    assert_eq!(
+        (port.target.as_str(), port.label.as_str()),
+        ("http://localhost:3000/", "localhost:3000")
+    );
+    assert_eq!(
+        message(
+            input(Some("https://me:pw@example.com/"))
+                .prepare("/", None)
+                .await
+        ),
+        Some("Not a web address the preview opens: https://me:pw@example.com/".to_owned())
+    );
+
+    let project = tempfile::tempdir().unwrap();
+    let cwd = project.path().to_str().unwrap();
+    fs::create_dir(project.path().join("site")).unwrap();
+    fs::write(project.path().join("site/index.html"), "<p>").unwrap();
+    let file = input(Some("./site/../site/index.html"))
+        .prepare(cwd, None)
+        .await
+        .unwrap();
+    assert!(file.kind == Kind::File && file.label == "index.html");
+    assert_eq!(file.entry, "site/index.html");
+    assert_eq!(file.content.as_deref(), Some(&b"<p>"[..]));
 }
