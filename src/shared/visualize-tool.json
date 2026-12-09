@@ -1,0 +1,45 @@
+{
+	"name": "gui_visualize",
+	"label": "Visualize",
+	"description": "Show the user a page, SVG or image in Momo's Preview panel beside the chat.\nShow the user a page, SVG or image you made, or a web page, in Momo's Preview panel beside the chat, and keep each change as a version they can flip through. open: show `target` (a .html/.svg/image file inside the working directory, or an http(s) URL) or `html` (a complete HTML document you write); opening the same file, URL or visual id again adds a version. The user can comment on elements or regions of the page and tweak its CSS variables; that feedback arrives as their next message. check: the shown page's title and console errors. choose: wait for the user to click an element with a data-choice attribute in the page and return its value (use it to let them pick between options you drew). close: remove a visual.",
+	"parameters": {
+		"type": "object",
+		"properties": {
+			"action": {
+				"type": "string",
+				"enum": [
+					"open",
+					"check",
+					"choose",
+					"close"
+				]
+			},
+			"target": {
+				"type": "string",
+				"description": "open: file path (relative to the working directory) or http(s) URL."
+			},
+			"html": {
+				"type": "string",
+				"description": "open: a complete HTML document instead of target."
+			},
+			"label": {
+				"type": "string",
+				"description": "open: tab title; default the file name or page title."
+			},
+			"visual": {
+				"type": "string",
+				"description": "Visual id from an earlier open (required for check, choose, close)."
+			},
+			"timeout_seconds": {
+				"type": "integer",
+				"minimum": 10,
+				"maximum": 600,
+				"description": "choose: how long to wait; default 120."
+			}
+		},
+		"required": [
+			"action"
+		],
+		"additionalProperties": false
+	}
+}
