@@ -1,5 +1,8 @@
-//! Direct core IPC handlers for all 10 `tab:*` session-tab channels
-//! (H(c), routed `tauri-shell -> momo-core` over `tabs.ipcPort`).
+//! Direct core IPC handlers for all 10 `tab:*` session-tab channels (H(c), routed `tauri-shell -> momo-core`).
+//!
+//! `tab:seen-since-run` and `tab:reorder` read and change only what the core's pool owns, so the core answers them
+//! itself (axis 1, #190). The rest still ask main over `tabs.ipcPort`: each needs a handle only main holds (a sidecar,
+//! a window's focus, a bot chat, the hosted sessions' summaries).
 
 use serde_json::Value;
 
@@ -33,12 +36,28 @@ pub(super) fn ipc_open_bot_chat(ctx: IpcContext, args: Vec<Value>) -> Handled {
     PORT.ask_value("openBotChat", ctx, args)
 }
 
+/// `{tabIds}` from a window: false without a window or with anything but strings, else the pool's answer.
 pub(super) fn ipc_reorder(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    PORT.ask_value("reorder", ctx, args)
+    Box::pin(async move {
+        let order = args
+            .first()
+            .and_then(|payload| payload.get("tabIds"))
+            .and_then(Value::as_array)
+            .and_then(|ids| {
+                ids.iter()
+                    .map(|id| id.as_str().map(str::to_owned))
+                    .collect::<Option<Vec<_>>>()
+            });
+        let (Some(win), Some(order)) = (ctx.caller.window, order) else {
+            return Ok(Some(Value::Bool(false)));
+        };
+        let reordered = crate::pool::ipc_reorder_window_tabs(None, win, order).await?;
+        Ok(Some(Value::Bool(reordered)))
+    })
 }
 
-pub(super) fn ipc_seen_since_run(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    PORT.ask_value("seenSinceRun", ctx, args)
+pub(super) fn ipc_seen_since_run(_ctx: IpcContext, _args: Vec<Value>) -> Handled {
+    Box::pin(async move { Ok(Some(crate::pool::ipc_seen_since_run(None).await?)) })
 }
 
 pub(super) fn ipc_set_active(ctx: IpcContext, args: Vec<Value>) -> Handled {
@@ -163,21 +182,6 @@ mod tests {
                 tokio::spawn(ipc_set_view(
                     ctx(Some(-1), Some("conn-t")),
                     vec![json!({"focusedTabId": "tab-1", "visibleTabIds": ["tab-1"]})],
-                )),
-                "true",
-                json!(true),
-            ),
-            (
-                "seenSinceRun",
-                tokio::spawn(ipc_seen_since_run(ctx(Some(2), None), vec![])),
-                r#"["tab-1"]"#,
-                json!(["tab-1"]),
-            ),
-            (
-                "reorder",
-                tokio::spawn(ipc_reorder(
-                    ctx(Some(2), None),
-                    vec![json!({"tabIds": ["tab-2", "tab-1"]})],
                 )),
                 "true",
                 json!(true),

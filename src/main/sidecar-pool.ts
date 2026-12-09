@@ -1306,11 +1306,6 @@ export class SidecarPool {
 		this.#call("tabSeen", { tab: tabId });
 	}
 
-	/** The tabs the person looked at after their last run ended (a phone page restoring its done marks). */
-	seenSinceRun(): string[] {
-		return this.#call<string[]>("seenSinceRun");
-	}
-
 	/**
 	 * What an automatic update restart must wait for on this computer's tabs (app-auto-update.ts): a tab compacting its
 	 * context (a cut compaction does not resume).
@@ -2103,14 +2098,6 @@ export class SidecarPool {
 		return this.#call<IpcTabInfo[]>("tabsForWindow", { win: this.#windowId(win) }).map(info =>
 			this.#withBotChatId(info),
 		);
-	}
-
-	/**
-	 * Put one window's tabs in `order` (tab overview drag, ⌘1…⌘9 positions); other windows' tabs keep their slots.
-	 * False unless `order` names exactly the window's tabs once each. The saved layout follows.
-	 */
-	reorderWindowTabs(win: ClientWindow, order: readonly string[]): boolean {
-		return this.#call<boolean>("reorderWindowTabs", { win: this.#windowId(win), order });
 	}
 
 	/**
