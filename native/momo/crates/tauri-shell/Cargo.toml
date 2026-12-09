@@ -35,8 +35,6 @@ icu_properties = "2"
 # Tauri's own tray-icon: a second muda would define its Objective-C classes twice (fat LTO refuses to link that on macOS).
 tray-icon = "0.25"
 shell_preview = { package = "momo-shell-preview", path = "../shell-preview" }
-cookie_store = { version = "=0.22.1", default-features = false }
-psl = "=2.1.256"
 base64 = "=0.23.1"
 httparse = "=1.10.1"
 tempfile = "3"

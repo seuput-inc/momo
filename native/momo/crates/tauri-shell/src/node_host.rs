@@ -4,7 +4,7 @@
 //! loss, and the `HOST` sinks the native router falls back to. The cores themselves
 //! are `crate::cores`, apart from Node. The rest of the shell reaches Node only through `crate::native_sink`, never
 //! `crate::host` itself: every event the native services send (`wc.event`, `win.state`, `ipc.send`, …) leaves through
-//! `native_sink::emit`/`emit_bin` and every request (`native_sink::request`, `request_blocking`, `cancel_request`)
+//! `native_sink::emit` and every request (`native_sink::request`, `request_blocking`, `cancel_request`)
 //! through its installed `RequestSink`, whose fallback is `EventSink::HOST`/`RequestSink::HOST` here (`host::event`,
 //! `host::request`, …). What stays here is Node's side only: the cancels Node sends of its own requests (`on_cancel`,
 //! `forget_cancel`, straight to `host`: they are inbound, so `native_sink` has no part in them), `Call` (the one request

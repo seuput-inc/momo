@@ -2183,7 +2183,7 @@ fn run() -> Result<i32, Box<dyn std::error::Error>> {
             system::init();
             shortcut::register();
             sessions::init(runtime().user_data.clone()).map_err(std::io::Error::other)?;
-            // `net.*` reads the same canonical partitions: their cookies (on a worker, never this UI thread) and policy.
+            // The partitions' cookies (cleared on a worker, never this UI thread) and `net.resolveHost`'s policy.
             network::session::install_cookie_authority(std::sync::Arc::new(
                 sessions::cookies::Authority::new(std::thread::current().id()),
             ))
