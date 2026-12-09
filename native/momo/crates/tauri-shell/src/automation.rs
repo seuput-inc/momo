@@ -183,7 +183,7 @@ pub fn record_external(url: &str) -> Option<Result<(), String>> {
 /// The URL the system's handler would get (the same refusals), appended as one JSON line.
 fn append_external(file: &Path, url: &str) -> Result<(), String> {
     use std::io::Write;
-    let url = shell_core::shell_args::validate_external_url(url)?;
+    let url = crate::shell_args::validate_external_url(url)?;
     let line = format!("{}\n", serde_json::Value::from(url));
     std::fs::OpenOptions::new()
         .create(true)

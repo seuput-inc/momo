@@ -4,6 +4,8 @@
 mod accelerator;
 #[path = "../src/clipboard_password.rs"]
 mod clipboard_password;
+#[path = "../src/conn.rs"]
+mod conn;
 #[path = "../src/host.rs"]
 mod host;
 #[path = "../src/log.rs"]
@@ -16,12 +18,16 @@ mod native_chrome;
 mod native_ui;
 #[path = "../src/notify_spec.rs"]
 mod notify_spec;
+#[path = "../src/shell_args.rs"]
+mod shell_args;
 #[cfg(windows)]
 #[path = "../src/sys.rs"]
 mod sys;
 #[cfg(target_os = "macos")]
 #[path = "../src/sys_mac.rs"]
 mod sys_mac;
+#[path = "../src/wire.rs"]
+mod wire;
 // The shell reaches Node's `Call` through `node_host`; here it is the host's own.
 mod node_host {
     pub(crate) use crate::host::Call;
@@ -40,9 +46,9 @@ use std::io::{BufReader, Write};
 use std::sync::{LazyLock, Mutex, OnceLock, mpsc};
 use std::time::Duration;
 
+use conn::Listener;
 use serde_json::{Value, json};
-use shell_core::conn::{self, Listener};
-use shell_core::wire::{self, Incoming};
+use wire::Incoming;
 
 mod ui {
     use super::*;

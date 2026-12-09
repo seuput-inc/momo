@@ -16,7 +16,7 @@ mod notify_triage;
 #[path = "../../src/profile_file.rs"]
 mod profile_file;
 #[allow(dead_code)]
-#[path = "../../../shell/src/shell_args.rs"]
+#[path = "../../src/shell_args.rs"]
 mod shell_args;
 #[path = "../../src/update_auth_files.rs"]
 mod update_auth_files;

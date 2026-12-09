@@ -13,8 +13,8 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 
+use crate::wire::WireError;
 use serde_json::{Value, json};
-use shell_core::wire::WireError;
 use shell_preview::profiles::{Extension, Profile, Review, Store, partition, profile_of};
 use shell_preview::{Browser, LaunchConfig};
 

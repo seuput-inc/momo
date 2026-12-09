@@ -26,8 +26,8 @@
 //! nothing here is Node's side of the wire.
 
 use crate::log;
+use crate::wire::WireError;
 use serde_json::{Value, json};
-use shell_core::wire::WireError;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};

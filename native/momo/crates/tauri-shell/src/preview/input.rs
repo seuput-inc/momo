@@ -5,8 +5,9 @@ use crate::preview_surface::{
     EditCommand, Input, KeyKind, MouseButton, MouseKind, Rect, SurfaceKey, TextContent,
     TextInputState, TextRange, WheelUnit,
 };
+use crate::wire::WireError;
 use serde_json::{Value, json};
-use shell_core::{hotkey::Mods, wire::WireError};
+use shell_core::hotkey::Mods;
 
 fn invalid(message: &str) -> WireError {
     WireError::new("invalid", message)

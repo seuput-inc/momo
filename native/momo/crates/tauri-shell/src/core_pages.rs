@@ -2,9 +2,9 @@
 //! here in order. A push goes into its window's outbox exactly as main's `wc.send` does, and the push numbers admitted
 //! per core generation are the fence a main answer stamped with `after` waits on (PROTOCOL.md › 11, `ipc.invoke`).
 
+use crate::wire::{AfterPush, WireError};
 use crate::{log, page_push, runtime};
 use serde_json::{Value, json};
-use shell_core::wire::{AfterPush, WireError};
 use std::collections::HashMap;
 use std::sync::{Condvar, LazyLock, Mutex, PoisonError};
 
@@ -135,7 +135,7 @@ mod tests {
 
     #[test]
     fn stamped_main_answers_preserve_the_value_or_error_after_admission() {
-        use shell_core::wire::{Incoming, read_frame};
+        use crate::wire::{Incoming, read_frame};
         let generation = 733;
         let error = br#"{"id":1,"ok":false,"error":{"code":"busy","message":"tab busy","after":{"generation":733,"pushed":8}}}"#;
         let Some(Incoming::Answer {

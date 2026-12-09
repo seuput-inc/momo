@@ -7,13 +7,13 @@ use std::path::Path;
 
 /// A connected stream; `try_clone` gives the second handle one reader and one writer thread each need.
 #[cfg(windows)]
-pub type Conn = crate::sys::PipeConn;
+pub type Conn = shell_core::sys::PipeConn;
 #[cfg(unix)]
 pub type Conn = std::os::unix::net::UnixStream;
 
 pub struct Listener {
     #[cfg(windows)]
-    inner: crate::sys::PipeListener,
+    inner: shell_core::sys::PipeListener,
     #[cfg(unix)]
     inner: std::os::unix::net::UnixListener,
 }
@@ -24,7 +24,7 @@ impl Listener {
     #[cfg(windows)]
     pub fn bind(name: &str) -> io::Result<Self> {
         Ok(Self {
-            inner: crate::sys::PipeListener::bind(name, true)?,
+            inner: shell_core::sys::PipeListener::bind(name, true)?,
         })
     }
 
@@ -61,7 +61,7 @@ impl Listener {
 
 #[cfg(windows)]
 pub fn connect(name: &str) -> io::Result<Conn> {
-    crate::sys::pipe_connect(name)
+    shell_core::sys::pipe_connect(name)
 }
 
 /// The socket is the owner's alone (0600).

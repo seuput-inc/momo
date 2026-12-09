@@ -4,10 +4,10 @@
 //! `cores::start`), which spawns the cores, holds their stdio and hands each core's `MOMO_CLIENTS` endpoint to
 //! `core_ipc`, apart from Node. `node_host` binds and serves the socket and puts its name in the facts.
 
+use crate::conn;
 use crate::core_ipc;
 use crate::cores::{self, owner};
 use serde_json::{Value, json};
-use shell_core::conn;
 use std::path::Path;
 
 /// Main's connection to the core owner, while one is open: where the owner's events go.

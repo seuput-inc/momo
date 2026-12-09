@@ -1,5 +1,5 @@
+use crate::wire::WireError;
 use serde_json::Value;
-use shell_core::wire::WireError;
 
 /// Spatial fields of each `Input.*` command, in the CSS pixels its caller (Puppeteer, the phone, the agent) speaks.
 ///
