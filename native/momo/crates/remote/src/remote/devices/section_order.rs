@@ -13,7 +13,7 @@
 //!   the change came from is skipped.
 //! - **Exchanged on the links themselves.** A host link coming up, or its host saying its order changed, exchanges
 //!   ([`exchanger`], held by the link's client). A device's exchange on this computer's host never reaches main
-//!   ([`host_router`]): its device must still be a pinned peer whose node main's policy does not block and whose login
+//!   (the link's router, `routes.rs`, calls [`Devices::serve_exchange`]): its device must still be a pinned peer whose node main's policy does not block and whose login
 //!   the allowed list names (any login while the list is unset), checked before and after the merge
 //!   (`remote_blocked` otherwise).
 //!
@@ -26,12 +26,11 @@ use std::sync::Arc;
 use futures_util::future::BoxFuture;
 use momo_base::relock::Relock;
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::Value;
 
-use super::super::link::{Command, Router};
 use super::client::{Client, LinkState};
 use super::gate::allowed_login;
-use super::{Devices, host_ids, instance, instance_or_fault, order::Order, text};
+use super::{Devices, host_ids, instance_or_fault, order::Order, text};
 use crate::server::{Call, Fault, Registry, Reply};
 
 /// The order's file in userData (main's `prefsFile("sidebar-device-order")`).
@@ -39,8 +38,8 @@ pub(super) const ORDER_FILE: &str = "sidebar-device-order.json";
 const ROWS_KEY: &str = "rows";
 /// Pref (main's `prefs.json`): an older release's folds, whose `deviceOrder` is imported once.
 const LEGACY_KEY: &str = "sidebarFolds";
-/// A link's method and event (`DEVICE_ORDER_EXCHANGE`, `DEVICE_ORDER_CHANGED`, app-protocol.ts).
-const EXCHANGE: &str = "sidebar.deviceOrder.exchange";
+/// A link's method (answered through `routes.rs`) and event (`DEVICE_ORDER_EXCHANGE`, `DEVICE_ORDER_CHANGED`, app-protocol.ts).
+pub(super) const EXCHANGE: &str = "sidebar.deviceOrder.exchange";
 pub(super) const CHANGED: &str = "sidebar.deviceOrder.changed";
 
 #[derive(Clone, Copy)]
@@ -68,6 +67,14 @@ pub(super) fn stored(
         Order::new(device_id, rows.as_ref().unwrap_or(&Value::Null))?,
         legacy,
     ))
+}
+
+/// A device that may not exchange ranks with this computer.
+pub(super) fn refused() -> Fault {
+    Fault::new(
+        "remote_blocked",
+        "This device may not exchange sidebar order",
+    )
 }
 
 impl Devices {
@@ -109,7 +116,7 @@ impl Devices {
 
     /// The rows of the device on host link `link`, merged and spread to the others while the device may use this
     /// computer. The rows held after.
-    async fn serve_exchange(&self, link: u64, rows: &Value) -> Result<Value, Fault> {
+    pub(super) async fn serve_exchange(&self, link: u64, rows: &Value) -> Result<Value, Fault> {
         let from = self.exchanging(link).await?;
         if self.edit_order(Edit::Merge, rows).await? {
             self.spread_order(Some(&from));
@@ -121,12 +128,6 @@ impl Devices {
     /// The device on host link `link`, while it is a pinned peer main's policy lets in (was `allowsPeer` and the
     /// allowed list in the host's `exchangeDeviceOrder`, devices.ts).
     async fn exchanging(&self, link: u64) -> Result<String, Fault> {
-        let refused = || {
-            Fault::new(
-                "remote_blocked",
-                "This device may not exchange sidebar order",
-            )
-        };
         let device = self
             .inner()
             .host
@@ -214,60 +215,6 @@ pub(super) fn exchanger(devices: &Arc<Devices>) -> Exchanger {
     })
 }
 
-/// A request frame's method, read before the whole frame.
-#[derive(Deserialize)]
-struct Head<'a> {
-    #[serde(borrow)]
-    method: Option<std::borrow::Cow<'a, str>>,
-}
-
-#[derive(Deserialize)]
-struct Request {
-    id: u64,
-    #[serde(default)]
-    params: Value,
-}
-
-/// What host link `link` of instance `devices` reads before main: a device's [`EXCHANGE`], answered on the link.
-pub fn host_router(devices: u64, link: u64) -> Router {
-    Arc::new(move |kind, json| {
-        if kind != "req"
-            || serde_json::from_slice::<Head>(json)
-                .ok()
-                .and_then(|head| head.method)
-                .is_none_or(|method| method != EXCHANGE)
-        {
-            return false;
-        }
-        let Ok(request) = serde_json::from_slice::<Request>(json) else {
-            return false;
-        };
-        tokio::spawn(async move {
-            let answer = match instance(devices) {
-                Some(devices) => devices.serve_exchange(link, &request.params).await,
-                None => Err(Fault::new(
-                    "remote_blocked",
-                    "This device may not exchange sidebar order",
-                )),
-            };
-            let reply = match answer {
-                Ok(rows) => json!({"t": "res", "id": request.id, "ok": true, "result": rows}),
-                Err(fault) => json!({
-                    "t": "res",
-                    "id": request.id,
-                    "ok": false,
-                    "error": {"code": fault.code, "message": fault.message},
-                }),
-            };
-            let held = super::super::state().links.get(&link).cloned();
-            if let (Some(held), Ok(bytes)) = (held, serde_json::to_vec(&reply)) {
-                held.command(Command::Send(bytes));
-            }
-        });
-        true
-    })
-}
-
 #[derive(Deserialize)]
 struct SetParams {
     devices: u64,
@@ -330,20 +277,6 @@ mod tests {
                 .1,
             None
         );
-    }
-
-    #[test]
-    fn a_host_link_leaves_every_frame_but_an_order_exchange_to_main() {
-        let router = host_router(0, 0);
-        let frame = |kind: &str, method: &str| {
-            json!({"t": kind, "id": 1, "method": method, "event": method}).to_string()
-        };
-        assert!(!router("req", frame("req", "tab.open").as_bytes()));
-        assert!(!router("evt", frame("evt", EXCHANGE).as_bytes()));
-        assert!(!router(
-            "req",
-            br#"{"t":"req","method":"sidebar.deviceOrder.exchange"}"#
-        ));
     }
 
     #[test]
