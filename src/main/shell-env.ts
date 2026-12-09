@@ -159,14 +159,38 @@ function fallbackBinDirs(platform: NodeJS.Platform): string[] {
 }
 
 /**
- * Merge inherited PATH entries (explicit launch env wins order) with the
- * probed login-shell PATH, or the static fallback when probing failed.
+ * launchd's default PATH (`_PATH_STDPATH`): what a Finder-launched app inherits. These entries are the
+ * system's fallbacks, never a choice the person exported, so they never sit ahead of the login shell's
+ * entries (Homebrew, mise, ~/.local/bin): ahead, `/usr/bin/python3` and `/usr/bin/openssl` would shadow the
+ * person's own (#189).
  */
+const SYSTEM_DEFAULT_DIRS: ReadonlySet<string> = new Set(["/usr/bin", "/bin", "/usr/sbin", "/sbin"]);
+
+/**
+ * The spawn PATH from the inherited one and the login shell's (or the static fallback's), first entry
+ * winning on a duplicate. POSIX: the inherited entries the app or its launcher put there (Momo's own
+ * folders, a terminal launch's exports) first in their order, then the shell's in its order, then the
+ * inherited system defaults the shell lacks. Windows keeps the inherited PATH first: it is complete there,
+ * and the additions are only per-user tool folders.
+ */
+export function mergeSpawnPath(
+	inherited: readonly string[],
+	shell: readonly string[],
+	platform: NodeJS.Platform,
+): string[] {
+	const front =
+		platform === "win32"
+			? inherited
+			: inherited.filter(entry => !SYSTEM_DEFAULT_DIRS.has(entry.replace(/(?<=.)\/+$/, "")));
+	return [...new Set([...front, ...shell, ...inherited].filter(Boolean))];
+}
+
+/** The spawn PATH: the inherited PATH merged with the probed login-shell PATH, or the static fallback when probing failed. */
 export async function spawnPath(platform: NodeJS.Platform = process.platform): Promise<string> {
 	const inherited = (process.env.PATH ?? "").split(delimiter).filter(Boolean);
 	const probed = await resolveLoginShellEnv(platform);
 	const extra = probed.path !== null ? probed.path.split(delimiter).filter(Boolean) : fallbackBinDirs(platform);
-	return [...new Set([...inherited, ...extra])].join(delimiter);
+	return mergeSpawnPath(inherited, extra, platform).join(delimiter);
 }
 
 /**
