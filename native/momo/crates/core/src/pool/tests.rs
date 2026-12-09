@@ -1015,6 +1015,77 @@ async fn a_tab_seen_after_its_last_run_ended_is_named_and_one_that_ran_again_sin
     .await;
     call_at(&mut main, 3, "feed", run("b", end)).await;
     assert_eq!(main.call("seenSinceRun", json!({})).await, json!(["a"]));
+    // `tab:seen-since-run` reads the same pool in the core, with no call of main's.
+    assert_eq!(
+        crate::pool::ipc_seen_since_run(Some(main.instance))
+            .await
+            .unwrap(),
+        json!(["a"])
+    );
+}
+
+#[tokio::test]
+async fn tab_reorder_from_a_window_reorders_its_tabs_in_the_core_and_main_saves_the_layout() {
+    let mut main = Main::start(opts()).await;
+    for (tab, win) in [("a", 1), ("x", 2), ("b", 1), ("c", 1)] {
+        main.acquire(tab, win, None, true).await;
+    }
+    let ids = |rows: Value| -> Vec<String> {
+        rows.as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["tabId"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let order = |ids: &[&str]| ids.iter().map(|id| (*id).to_string()).collect::<Vec<_>>();
+    // An order naming another window's tab, missing one, or naming one twice is refused and changes nothing.
+    for refused in [&["c", "b", "x"][..], &["c", "b"], &["c", "b", "a", "a"]] {
+        let reordered =
+            crate::pool::ipc_reorder_window_tabs(Some(main.instance), 1, order(refused))
+                .await
+                .unwrap();
+        assert!(!reordered, "{refused:?}");
+    }
+    assert_eq!(
+        ids(main.call("tabsForWindow", json!({"win": 1})).await),
+        ["a", "b", "c"]
+    );
+    // A pool main never opened has no tabs to reorder.
+    assert!(
+        !crate::pool::ipc_reorder_window_tabs(Some(u64::MAX), 1, order(&["a"]))
+            .await
+            .unwrap()
+    );
+
+    // With main's layout hook installed, the core asks main to save the window's new layout after the move.
+    main.call("size", json!({"wt": true})).await;
+    let reorder = tokio::spawn(crate::pool::ipc_reorder_window_tabs(
+        Some(main.instance),
+        1,
+        order(&["c", "a", "b"]),
+    ));
+    while !reorder.is_finished() {
+        main.request("hub.sync", json!({})).await;
+        tokio::task::yield_now().await;
+    }
+    assert!(reorder.await.unwrap().unwrap());
+    let saved: Vec<&Value> = main
+        .asked
+        .iter()
+        .filter(|(q, _)| q == "onWindowTabsChanged")
+        .map(|(_, item)| item)
+        .collect();
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0]["win"], 1);
+    assert_eq!(
+        ids(main.call("tabsForWindow", json!({"win": 1})).await),
+        ["c", "a", "b"]
+    );
+    // The other window's tab keeps its slot.
+    assert_eq!(
+        ids(main.call("tabsForWindow", json!({"win": 2})).await),
+        ["x"]
+    );
 }
 
 /// What main heard of tab activity, by type, in order.
