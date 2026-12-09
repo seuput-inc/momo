@@ -1,6 +1,6 @@
 //! Where an installed vendor CLI lives and what owns it (`cli-tools/detect.ts`). The executable is found along the
 //! spawn PATH (the login shell's, like every tool Momo runs) and followed through its links and shims; the resolved
-//! path says which package manager put it there (`ext.binaryFacts`), so a tool is updated only through the install the
+//! path says which package manager put it there (`binary_facts`), so a tool is updated only through the install the
 //! user's own shell runs.
 
 use std::path::Path;

@@ -1634,13 +1634,6 @@ pub fn register(registry: &mut Registry) {
             }
         });
     });
-    registry.add_push("remote.client.name", |push| {
-        on_client(&push, |client, params| {
-            if let Some(name) = &params.name {
-                client.set_name(name);
-            }
-        });
-    });
 }
 
 #[cfg(test)]

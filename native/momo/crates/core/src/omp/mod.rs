@@ -135,9 +135,7 @@ pub fn register(registry: &mut Registry) {
 async fn blocking<T: Send + 'static>(
     work: impl FnOnce() -> T + Send + 'static,
 ) -> Result<T, Fault> {
-    tokio::task::spawn_blocking(work)
-        .await
-        .map_err(|_| Fault::new("internal", "The omp file's work panicked"))
+    crate::server::on_pool(work, "The omp file's work panicked").await
 }
 
 fn check_pid(pid: u32) -> Result<(), Fault> {

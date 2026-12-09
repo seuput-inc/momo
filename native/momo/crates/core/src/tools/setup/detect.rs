@@ -100,7 +100,7 @@ async fn probe_git_shell(root: &str, env: &BTreeMap<String, String>) -> Option<V
     git_shell_problem(ran.code, &output)
 }
 
-/// `versionOf`: `setup.toolVersion` of `bin`, as a presence at `bin`.
+/// `versionOf`: `runtime::tool_version_of` of `bin`, as a presence at `bin`.
 async fn version_of(bin: &str, env: &BTreeMap<String, String>) -> Presence {
     let cwd = std::env::current_dir()
         .map(|dir| dir.to_string_lossy().into_owned())

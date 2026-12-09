@@ -235,6 +235,29 @@ macro_rules! handle {
     };
 }
 
+/// Adds a method whose params name the git to run (`$git`, made the request's `Git`) and whose answer is `$answer`:
+/// `with_git!(registry, "x.y", Params { git, cwd } => read(&git, &cwd))`.
+#[macro_export]
+macro_rules! with_git {
+    ($registry:expr, $name:literal, $params:ident { $git:ident $(, $field:ident)* } => $answer:expr) => {
+        $crate::handle!($registry, $name, |call| async move {
+            let $params { $git $(, $field)* } = call.params()?;
+            let $git = $crate::git::run::Git::new($git, call.scope);
+            $crate::server::Reply::json(&$answer.await?)
+        })
+    };
+}
+
+/// `work` on tokio's blocking pool; a panic there is the fault `internal` with `panicked` as its message.
+pub async fn on_pool<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+    panicked: &'static str,
+) -> Result<T, Fault> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|_| Fault::new("internal", panicked))
+}
+
 /// The answer of a handler whose work was done in the handler's own call, which the read loop makes as the line is
 /// read. A handler written as `Box::pin(async move { … })` starts only when its task is first polled, and two such
 /// tasks start in either order: a call whose effect a later call of the same caller reads (a tab's busy edge, then

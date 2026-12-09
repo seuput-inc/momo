@@ -535,7 +535,7 @@ pub struct Report {
     pub errors: usize,
 }
 
-/// `git.freshnessCheckout`'s answer.
+/// What `git_freshness::checkout` answers.
 #[derive(Deserialize)]
 struct CheckoutFacts {
     checkout: String,
@@ -544,7 +544,7 @@ struct CheckoutFacts {
     roots: Vec<String>,
 }
 
-/// `git.freshnessVerdict`'s answer.
+/// What `git_freshness::verdict` answers.
 #[derive(Deserialize)]
 struct Verdict {
     action: String,
@@ -577,8 +577,8 @@ fn log_details(project: &ProjectRef, change: &Change) -> Value {
 
 /// Decisions, gotchas and procedures that name repo files or code symbols the repo no longer has. The page is checked
 /// against the project's main checkout (resolved from its sessions' folders, the default branch read with read-only
-/// git, never the working tree, never a fetch): `git.freshnessCheckout` finds the checkout, its ref and the ref's
-/// top-level folders, and `git.freshnessVerdict` judges one page; each verdict answers the check's state, which is
+/// git, never the working tree, never a fetch): `git_freshness::checkout` finds the checkout, its ref and the ref's
+/// top-level folders, and `git_freshness::verdict` judges one page; each verdict answers the check's state, which is
 /// handed unread to the next page's verdict, so a name is asked once per check and the pickaxe budget is the check's.
 /// A page whose names are all deleted (no moved, no existing, no never-seen path) is retired through the restorable
 /// `retirePage`; a page with some deleted or moved names is flagged `stale` once per page version; the rest stays. A
