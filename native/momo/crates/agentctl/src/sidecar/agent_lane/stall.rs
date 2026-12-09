@@ -14,7 +14,10 @@
 //! What counts as activity is every event the lane accepted for the turn and whatever the backend itself read
 //! (`TurnLiveness::quiet_ms`: a CLI's stream line that is no event, such as Claude Code's thinking-token counts). A
 //! turn waiting on the person (an open approval card) is never stalled. The backends' own bounds are shorter (Claude
-//! Code's reader: 5 min idle, 15 min in a tool, 30 min for a background task), so for them this is the last line.
+//! Code's reader: 5 min idle, 15 min in a tool), so for them this is the last line. A Claude Code turn waiting on a
+//! background task Claude Code still reports running, or on its `ScheduleWakeup`, is no stall: its reader looks again
+//! every 30 min and counts the reported task as a sign of life (`TurnLiveness::quiet_ms`), so the task is never ended
+//! for its silence (#232).
 
 use std::collections::HashSet;
 use std::time::Duration;
