@@ -41,6 +41,7 @@ use super::tailnet;
 use crate::clock;
 use crate::server::{Call, Events, Fault, PushCall, Registry, Reply};
 use client::{Addresses, Client, ClientOptions, Stored};
+use naming::HOST_ENABLED_KEY;
 
 /// Tailscale's side is read this often.
 pub const TAILNET_POLL_MS: u64 = 15_000;
@@ -101,6 +102,8 @@ struct Inner {
     loopback: bool,
     keep_awake_enabled: bool,
     running_tabs: bool,
+    /// Pref `remote.hostEnabled`: sharing is on (main starts its host from it at launch and after a core exit).
+    host_enabled: bool,
     migrated_at: Option<f64>,
     disposed: bool,
     phase: &'static str,
@@ -315,6 +318,7 @@ impl Devices {
                 "deviceSectionOrder": order,
                 "name": inner.name,
                 "forgotten": inner.forgotten,
+                "hostEnabled": inner.host_enabled,
         })
     }
 
@@ -1155,6 +1159,7 @@ async fn open(call: Call) -> Result<Reply, Fault> {
             loopback: params.loopback,
             keep_awake_enabled: params.keep_awake_enabled,
             running_tabs: false,
+            host_enabled: false,
             migrated_at: None,
             disposed: false,
             phase: "not-running",
@@ -1230,9 +1235,13 @@ struct SetHostParams {
     enabled: bool,
 }
 
+/// Sharing on or off (`remote:set-host-enabled`, after main made or dropped its host): pref `remote.hostEnabled` is
+/// stored first (a write that fails changes nothing), then the host listens or stops.
 async fn set_host(call: Call) -> Result<Reply, Fault> {
     let params: SetHostParams = call.params()?;
     let devices = instance_or_fault(params.devices)?;
+    devices.set_pref(HOST_ENABLED_KEY, Value::Bool(params.enabled))?;
+    devices.inner().host_enabled = params.enabled;
     if params.enabled {
         devices.start_host().await;
     } else {
@@ -1476,6 +1485,7 @@ async fn client_open(call: Call) -> Result<Reply, Fault> {
         liveness: params.liveness.unwrap_or_default(),
         store,
         addresses,
+        exchange: devices.as_ref().map(section_order::exchanger),
     });
     CLIENTS.relock().insert(client.id, Arc::clone(&client));
     if let Some(devices) = devices {

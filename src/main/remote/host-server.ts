@@ -9,7 +9,7 @@ import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { codedError, ipcErrorCode } from "../../shared/ipc-error-codes";
 import { core } from "../core/process";
-import { DEVICE_ORDER_EXCHANGE, NAME_METHODS, NameParams } from "./app-protocol";
+import { NAME_METHODS, NameParams } from "./app-protocol";
 import { type CoreAsk, onCoreAsk } from "./core-asks";
 import type { PeerInfo } from "./peers-store";
 import { type LinkSlim, SLIM_LOG_NAMES, type TabHolder, tabHolderOf, WireCancel, WireRequest } from "./protocol";
@@ -89,7 +89,6 @@ export interface RemoteHostOptions {
 	 * error the device shows.
 	 */
 	renameSelf?: (name: string, by: PeerInfo) => Promise<void>;
-	exchangeDeviceOrder?: (peer: PeerInfo, ranks: unknown) => unknown;
 	/**
 	 * A device's connection opened or closed (`open`, `closed` with why and how long), or moved a lot in the last
 	 * minute (`traffic`: bytes and frames by kind, never a payload), for the runtime log (`remote-link`).
@@ -379,10 +378,7 @@ export class RemoteHost {
 		const controller = new AbortController();
 		conn.open.set(id, controller);
 		try {
-			const result =
-				method === DEVICE_ORDER_EXCHANGE && this.#opts.exchangeDeviceOrder
-					? await this.#opts.exchangeDeviceOrder(conn.peer, params)
-					: await this.#opts.services.call(conn.peer, method, params, conn, controller.signal, requestId);
+			const result = await this.#opts.services.call(conn.peer, method, params, conn, controller.signal, requestId);
 			reply = { t: "res", id, ok: true, result };
 		} catch (error) {
 			reply = { t: "res", id, ok: false, error: errorPayload(error) };
