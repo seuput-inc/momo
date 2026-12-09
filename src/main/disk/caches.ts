@@ -4,8 +4,8 @@ import * as path from "node:path";
 import type { DiskCareActionKind, DiskPartId } from "../../shared/disk-care";
 import { coreHeld } from "../local/git/exec";
 import { bunInstallDir } from "../setup/paths";
-import { shellSpawnEnv } from "../shell-env";
 import { executableName, findOnPath, launcherNames } from "../spawn";
+import { shellSpawnEnv } from "../spawn-env";
 
 const TOOL_MS = 130_000;
 
@@ -88,7 +88,7 @@ export async function clearCache({ cache, dir }: LocatedCache, tools: CacheTools
 
 /** The tools as this computer has them. */
 export function systemCacheTools(platform: NodeJS.Platform = process.platform): CacheTools {
-	const env = async (): Promise<NodeJS.ProcessEnv> => ({ ...process.env, ...(await shellSpawnEnv(platform)) });
+	const env = async (): Promise<NodeJS.ProcessEnv> => ({ ...process.env, ...(await shellSpawnEnv()) });
 	return {
 		env,
 		find: async name => {

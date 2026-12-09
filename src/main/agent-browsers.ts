@@ -17,7 +17,7 @@ import {
 import { core } from "./core/process";
 import type { OmpRuntime } from "./local/types";
 import { ompRunEnv } from "./omp-runtime";
-import { spawnPath } from "./shell-env";
+import { spawnPath } from "./spawn-env";
 
 let egoRequest: Promise<string | null> | null = null;
 

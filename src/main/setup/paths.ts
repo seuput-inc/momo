@@ -8,7 +8,6 @@ import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { SetupPlatform } from "../../shared/setup";
 import { core } from "../core/process";
-import { resetLoginShellEnvCache } from "../shell-env";
 
 export type Exists = (file: string) => boolean;
 
@@ -141,11 +140,9 @@ export function findGitBash(env: NodeJS.ProcessEnv, exists: Exists = existsSync)
 type RegistryPathPart = string | { name: string };
 
 /**
- * Pick up PATH changes an installer just made, without an app restart. macOS:
- * drop the cached login-shell probe, so the next spawn re-reads the rc files
- * (Bun's script adds `~/.bun/bin` there). Windows: merge the registry's
- * machine and user PATH into this process's PATH (winget and Bun's script
- * write them there), then re-apply the managed tools.
+ * Windows: merge the registry's machine and user PATH into this process's PATH (winget and Bun's script write them
+ * there), then re-apply the managed tools, for the starts that inherit main's own environment. The spawn environment
+ * main asks the core for (`spawn-env.ts`) reads the registry and the login shell itself.
  */
 export async function refreshPath(platform: SetupPlatform, toolsDir: string): Promise<void> {
 	if (platform === "win32") {
@@ -160,8 +157,6 @@ export async function refreshPath(platform: SetupPlatform, toolsDir: string): Pr
 			.map(part => (typeof part === "string" ? part : (env.get(part.name.toLowerCase()) ?? `%${part.name}%`)))
 			.join("");
 		process.env.PATH = mergePathLists(process.env.PATH ?? "", [addition], platform);
-	} else {
-		resetLoginShellEnvCache();
 	}
 	applyManagedToolEnv(toolsDir, platform);
 }

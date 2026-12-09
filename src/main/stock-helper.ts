@@ -11,8 +11,8 @@ import { withoutControlEnv } from "./control-socket/env";
 import { CoreError, core } from "./core/process";
 import { OmpUnavailableError, ompAvailability, refuseWithoutOmp } from "./omp-availability";
 import { installedOmpForProfile, ompPackageRoot, ompPathEnv } from "./omp-runtime";
-import { shellSpawnEnv } from "./shell-env";
 import { tookStep } from "./slow-steps";
+import { shellSpawnEnv } from "./spawn-env";
 
 /** How long one request may wait (queued behind others included) before only that request fails. */
 const REQUEST_TIMEOUT_MS = 30_000;

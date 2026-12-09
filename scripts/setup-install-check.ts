@@ -21,13 +21,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { stopCore } from "../src/main/core/process";
 import { MIN_OMP_VERSION, refreshSystemOmp, resolveOmp, systemOmp, TESTED_OMP_VERSION } from "../src/main/omp-runtime";
-import {
-	applyManagedToolEnv,
-	bunInstallDir,
-	managedToolsDir,
-	refreshPath,
-	setupPlatform,
-} from "../src/main/setup/paths";
+import { applyManagedToolEnv, bunInstallDir, managedToolsDir, setupPlatform } from "../src/main/setup/paths";
 import type { SetupState } from "../src/shared/setup";
 import { isNewer } from "../src/shared/version";
 import { electronOutside } from "./electron-outside";
@@ -124,17 +118,6 @@ async function check(root: string): Promise<void> {
 			// Detection reads this process's env (Program Files hidden); installers themselves may need the real Program
 			// Files (PowerShell modules).
 			env: detect => (detect ? process.env : { ...process.env, ...realProgramFiles }),
-			// The registry's machine PATH (merged after each install) lists the runner's Git for Windows again.
-			refreshPath: async () => {
-				await refreshPath(platform, toolsDir);
-				const systemGit = Object.values(realProgramFiles)
-					.filter(Boolean)
-					.map(dir => join(dir, "Git").toLowerCase());
-				process.env.PATH = (process.env.PATH ?? "")
-					.split(";")
-					.filter(entry => !systemGit.some(dir => entry.toLowerCase().startsWith(dir)))
-					.join(";");
-			},
 			ompResolution: fresh => (fresh ? refreshSystemOmp() : systemOmp()),
 			ompReady: () => console.log("\n→ omp ready"),
 			firstTab: async () => {},

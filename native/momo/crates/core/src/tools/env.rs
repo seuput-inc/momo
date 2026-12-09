@@ -6,15 +6,22 @@
 //! exist (`managedToolEnv`, appended as main appended them to its own PATH; Git for Windows' `GIT_INSTALL_ROOT`), on
 //! Windows the registry's PATH once an install changed it, then the login shell's variables and the merged spawn PATH
 //! (`momo_shellenv`, #189's order). [`refresh`] after an install drops the kept shell probe (POSIX) or reads the
-//! registry's PATH again (Windows); main still refreshes its own for its own spawns (`refreshPath`).
+//! registry's PATH again (Windows).
+//!
+//! Main's own spawns (the stock helper, autopilot, the tabs' omp, git and gh, the benchmark) read the same environment:
+//! `tools.spawnEnv {includeProxy?}` answers what it adds to or changes in the core's variables, `PATH` always
+//! (`src/main/spawn-env.ts` drops what main's `process.env` defines but `PATH`, as `shellSpawnEnv` did).
 
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+use serde::Deserialize;
+
 use super::setup::paths::{managed_bin_dirs, managed_git_root};
 use super::spawn::off_hub;
+use crate::server::{Call, Fault, Registry, Reply};
 
 /// The core's own launch variables, which main's environment never held.
 const CORE_ONLY: [&str; 6] = [
@@ -33,6 +40,36 @@ const REGISTRY_EVERY: Duration = Duration::from_secs(60);
 /// Windows: when the registry's PATH was last read (the core's first ask counts as a read: its inherited PATH is fresh)
 /// and what it held.
 static REGISTRY: Mutex<(Option<Instant>, Option<String>)> = Mutex::new((None, None));
+
+pub fn register(registry: &mut Registry) {
+    registry.add("tools.spawnEnv", |call| Box::pin(spawn_env_method(call)));
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SpawnEnvAsk {
+    /// The login shell's proxy variables come too (a spawn applying Momo's proxy policy).
+    #[serde(default)]
+    include_proxy: bool,
+}
+
+/// `tools.spawnEnv {includeProxy?}`: the spawn environment ([`super::ipc::base_env_map`]) as what it adds to or changes
+/// in the core's own variables, `PATH` always.
+async fn spawn_env_method(call: Call) -> Result<Reply, Fault> {
+    let ask: SpawnEnvAsk = call.params()?;
+    let env = super::ipc::base_env_map(ask.include_proxy).await;
+    Reply::json(&changed(&process_env(), env))
+}
+
+/// The entries of `env` that `process` lacks or holds otherwise, and `PATH`.
+fn changed(
+    process: &BTreeMap<String, String>,
+    env: BTreeMap<String, String>,
+) -> BTreeMap<String, String> {
+    env.into_iter()
+        .filter(|(key, value)| key == "PATH" || process.get(key) != Some(value))
+        .collect()
+}
 
 /// Where the tools live and how this computer names its platform (`Opts`).
 #[derive(Clone)]
@@ -214,6 +251,31 @@ mod tests {
         let got = with_managed_tools(env, &place("win32", None), None, true, |_| true);
         assert_eq!(got["PATH"], "C:\\a");
         assert_eq!(got["GIT_INSTALL_ROOT"], "C:\\Git");
+    }
+
+    #[test]
+    fn main_gets_what_the_spawn_environment_adds_or_changes_and_the_path() {
+        let pairs = |list: &[(&str, &str)]| -> BTreeMap<String, String> {
+            list.iter()
+                .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+                .collect()
+        };
+        let process = pairs(&[("PATH", "/usr/bin"), ("LANG", "en"), ("HOME", "/h")]);
+        let env = pairs(&[
+            ("PATH", "/usr/bin"),
+            ("LANG", "en"),
+            ("HOME", "/h"),
+            ("API_KEY", "k"),
+            ("GIT_INSTALL_ROOT", "C:\\t\\git"),
+        ]);
+        assert_eq!(
+            changed(&process, env),
+            pairs(&[
+                ("API_KEY", "k"),
+                ("GIT_INSTALL_ROOT", "C:\\t\\git"),
+                ("PATH", "/usr/bin")
+            ])
+        );
     }
 
     #[test]

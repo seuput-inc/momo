@@ -422,8 +422,6 @@ src/main/session-targets.test.ts	tooling	-	Vitest suite: session targets.
 src/main/session-targets.ts	native-client	2	sessionTargets/sessionArtwork normalize paths and shape replies; projectMetadata.get/projectArtwork.get in core/src/repo_images/mod.rs own journal, Git and artwork lookup.
 src/main/settle-watch.test.ts	tooling	-	Vitest suite: settle watch.
 src/main/settle-watch.ts	port	2	SettleWatch arms a diagnostic timer and samples get_state when a tab remains settling.
-src/main/shell-env.test.ts	tooling	-	Vitest suite: resolveLoginShellEnv.
-src/main/shell-env.ts	port	2	resolveLoginShellEnv caches shell exports; shellSpawnEnv/spawnPath resolve the launch environment for GUI child processes.
 src/main/shell-policy-test-rig.ts	tooling	-	Vitest drives the Rust shell policies in a test-only process without starting a WebView.
 src/main/sidebar-layout.ts	port	1	SidebarProjects builds the sender's scope from current sessions and prefs, reorders only visible slots, writes the preference and republishes. This synchronous projection uses the page's chat classifier and performs no I/O.
 src/main/sidebar-projects.test.ts	tooling	-	Vitest suite: SidebarProjects.
@@ -447,6 +445,8 @@ src/main/slow-steps.test.ts	tooling	-	Vitest suite: slow steps.
 src/main/slow-steps.ts	port	2	SlowSteps measures slow IPC and hub calls and rate-limits repeated diagnostics.
 src/main/snowflake-stock.test.ts	tooling	-	Vitest suite: mints stock's ids, including clocks before the epoch and past the 42-bit field.
 src/main/snowflake.ts	port	1	nextSnowflake combines timestamp and sequence into a padded hexadecimal ID.
+src/main/spawn-env.test.ts	tooling	-	Vitest suite: the core's spawn env for main's spawns, SidecarManager spawn env.
+src/main/spawn-env.ts	native-client	2	Client of crates/core/src/tools/env.rs (tools.spawnEnv over momo-shellenv): shellSpawnEnv/spawnPath keep the core's overlay minus what main's process.env defines but PATH. Goes with the last spawn main makes.
 src/main/spawn-hidden.test.ts	tooling	-	Vitest suite: starts without a console window.
 src/main/spawn.test.ts	tooling	-	Vitest suite: Windows shims.
 src/main/spawn.ts	port	1	spawnCommand/spawnArgs choose platform launch behavior; findOnPath checks executable candidates.

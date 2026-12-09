@@ -7,7 +7,7 @@ import type { RpcOmpUpdateResult, RpcPluginDoctorResult, RpcWebPeek } from "../.
 import { clearAgentWorktrees, listAgentWorktrees, type OmpCliLaunch } from "../agent-worktrees";
 import { CoreError, core } from "../core/process";
 import { ompRunEnv, ompUpdateEnv } from "../omp-runtime";
-import { spawnPath } from "../shell-env";
+import { spawnPath } from "../spawn-env";
 import { TranscriptionError, transcriptionTargets } from "../transcription-target";
 import { type LocalCommandContext, LocalCommandError, type LocalHandler } from "./types";
 
