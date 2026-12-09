@@ -8,7 +8,6 @@
 mod agent_files;
 pub mod bot_package_pick;
 pub mod disk;
-mod editor;
 pub mod error;
 mod format;
 mod ignore;
@@ -54,8 +53,6 @@ pub fn register(registry: &mut Registry) {
         "fs.mutate" => |call| mutate::mutate(call),
         "fs.formatInspect" => |call| format::inspect(call),
         "fs.formatTrust" => |call| format::trust(call),
-        "editor.prepare" => |call| editor::prepare(call),
-        "editor.finish" => |call| editor::finish(call),
         "fs.saveCopy" => |call| save_copy::save(call.params()?),
         "fs.sidebarFolder" => |call| sidebar::folder(call.params()?),
     );

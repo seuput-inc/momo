@@ -255,7 +255,6 @@ src/main/draft-pictures.test.ts	tooling	-	Vitest suite: draft picture keep-folde
 src/main/draft-pictures.ts	native-client	2	Thin client for crates/core/src/draft_pictures.rs (draftPictures.put/read/remove/removeDevice; main calls removeDevice on device revocation). Page IPC (draft-pictures:put/read/remove) routes directly tauri-shell -> momo-core via H(c).
 src/main/editable-context-menu.test.ts	tooling	-	Vitest suite: editableContextMenuTemplate.
 src/main/editable-context-menu.ts	port	4	editableContextMenuTemplate builds Electron menu roles, spellchecker suggestions and copy-image actions from context-menu parameters for the text-field context menu (a popup; the app menu is tauri-shell/src/app_menu.rs).
-src/main/editor.ts	mixed	1	editor.prepare/finish own the temporary draft, contents, readback and cleanup. Main resolves the user's editor and awaits its exit outside the core's kill-on-exit process tree; a core restart must not end a GUI editor or expire a long edit.
 src/main/emoji-stock.test.ts	tooling	-	Vitest suite: ships stock's shortcode table byte for byte.
 src/main/extension-reload.test.ts	tooling	-	Vitest suite: mergeApplyPlans.
 src/main/extension-reload.ts	port	1	§1.3(a,b,c), hub batch: host-services.ts consumes the decision and changes tab.extensionPending before returning its apply count. sidecar-pool.ts and ext-update/updater.ts use the same merge. No independent I/O; move with hosted tab state.

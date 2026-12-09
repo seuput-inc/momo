@@ -1104,6 +1104,11 @@ pub(crate) fn prefs_file() -> Option<PathBuf> {
     GLOBAL.user_data().map(|dir| dir.join("prefs.json"))
 }
 
+/// `<userData>` once `ipc.routes` named it.
+pub(crate) fn user_data() -> Option<PathBuf> {
+    GLOBAL.user_data()
+}
+
 pub(crate) fn reserve_order(key: &str) -> OrderTicket {
     GLOBAL_ORDER.reserve(key)
 }

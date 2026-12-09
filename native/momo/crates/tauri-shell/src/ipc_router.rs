@@ -198,6 +198,8 @@ fn handler(channel: &str) -> Option<Handler> {
         }
         // Settings › Models' "Edit config": the core's models file in the system editor (native_sink.rs).
         "models:config-open" => |_, _, args| crate::native_sink::models_config_open(args),
+        // The composer's "Edit on computer": $VISUAL/$EDITOR on a draft file, run outside the core's process group.
+        "editor:open-external" => |_, _, args| Ok(crate::external_editor::open(args)),
         _ => return None,
     })
 }
