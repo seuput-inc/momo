@@ -4,15 +4,19 @@
  * when no Git for Windows is found, and `bun install -g @oh-my-pi/pi-coding-agent`
  * through the core's setup and supervisor, inside a throwaway
  * HOME/USERPROFILE and BUN_INSTALL. It then checks that omp is detected at or
- * above MIN_OMP_VERSION, and on Windows that the registry PATH refresh picked
- * up Bun and that stock omp's shell resolves to Git Bash, not cmd.exe. Only
- * the required items run; the temp dir is deleted afterwards.
+ * above MIN_OMP_VERSION, and on Windows that the core's spawn PATH picked up
+ * Bun from the registry and that stock omp's shell resolves to Git Bash, not
+ * cmd.exe. Only the required items run; the temp dir is deleted afterwards.
  *
  *   bun scripts/setup-install-check.ts                     # macOS or Windows
  *   bun scripts/setup-install-check.ts --hide-system-git   # Windows: ignore a preinstalled Git for Windows
  *
  * Bun reads the home directory once at startup, so the check itself runs in a
- * child started with the isolated environment. ci.yml's manual `install_check`
+ * child started with the isolated environment; the core it starts inherits it
+ * and computes setup's environment from it (`tools/env.rs`). `--hide-system-git`
+ * points Program Files at an empty folder and names the real ones to the core
+ * (`MOMO_TEST_HIDE_SYSTEM_GIT`): it drops their Git from the registry's PATH and
+ * hands installers the real folders back. ci.yml's manual `install_check`
  * job runs it on windows-latest.
  */
 import { spawnSync } from "node:child_process";
@@ -21,13 +25,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { stopCore } from "../src/main/core/process";
 import { MIN_OMP_VERSION, refreshSystemOmp, resolveOmp, systemOmp, TESTED_OMP_VERSION } from "../src/main/omp-runtime";
-import { applyManagedToolEnv, bunInstallDir, managedToolsDir, setupPlatform } from "../src/main/setup/paths";
+import { bunInstallDir, managedToolsDir, setupPlatform } from "../src/main/setup/paths";
+import { shellSpawnEnv, spawnPath } from "../src/main/spawn-env";
 import type { SetupState } from "../src/shared/setup";
 import { isNewer } from "../src/shared/version";
 import { electronOutside } from "./electron-outside";
 
 const ROOT_ENV = "MOMO_INSTALL_CHECK_ROOT";
-const PROGRAM_FILES_ENV = "MOMO_INSTALL_CHECK_PROGRAM_FILES";
+/** The core's switch (`tools/env.rs` `HIDE_SYSTEM_GIT`): the real Program Files folders, by variable name. */
+const HIDE_SYSTEM_GIT_ENV = "MOMO_TEST_HIDE_SYSTEM_GIT";
 
 const platform = setupPlatform();
 if (platform === "other") throw new Error("setup runs on macOS and Windows only");
@@ -62,7 +68,7 @@ function orchestrate(): number {
 			.filter(entry => !hideSystemGit || !/[\\/]Git[\\/]/i.test(entry))
 			.join(";");
 		if (hideSystemGit) {
-			env[PROGRAM_FILES_ENV] = JSON.stringify({
+			env[HIDE_SYSTEM_GIT_ENV] = JSON.stringify({
 				ProgramFiles: process.env.ProgramFiles,
 				"ProgramFiles(x86)": process.env["ProgramFiles(x86)"],
 			});
@@ -94,7 +100,6 @@ async function check(root: string): Promise<void> {
 	if (windows && !/[\\/]system32[\\/]?(;|$)/i.test(process.env.PATH ?? ""))
 		fail(`System32 is not on PATH: ${process.env.PATH}`);
 	const toolsDir = managedToolsDir(platform, process.env, home, join(root, "userData"));
-	const realProgramFiles: Record<string, string> = JSON.parse(process.env[PROGRAM_FILES_ENV] ?? "{}");
 	const states: SetupState[] = [];
 	const printed = new Map<string, number>();
 	electronOutside(join(root, "userData"), "0.0.0-install-check");
@@ -115,9 +120,6 @@ async function check(root: string): Promise<void> {
 			cwd: process.cwd(),
 		},
 		asks: {
-			// Detection reads this process's env (Program Files hidden); installers themselves may need the real Program
-			// Files (PowerShell modules).
-			env: detect => (detect ? process.env : { ...process.env, ...realProgramFiles }),
 			ompResolution: fresh => (fresh ? refreshSystemOmp() : systemOmp()),
 			ompReady: () => console.log("\n→ omp ready"),
 			firstTab: async () => {},
@@ -142,8 +144,6 @@ async function check(root: string): Promise<void> {
 	const started = performance.now();
 	await client.setupRetry("omp");
 	const state = client.state().setup;
-	client.close();
-	await stopCore();
 	console.log(`\nSetup finished in ${((performance.now() - started) / 1000).toFixed(1)} s`);
 	for (const item of state.items.filter(entry => entry.required)) {
 		const failure = item.failure ? ` ${JSON.stringify(item.failure)}` : "";
@@ -169,7 +169,6 @@ async function check(root: string): Promise<void> {
 		);
 	}
 
-	applyManagedToolEnv(toolsDir, platform);
 	const omp = await resolveOmp();
 	if (!omp.ok) fail(`omp resolution failed: ${omp.error}`);
 	if (!omp.runtime.bin.startsWith(home)) fail(`omp resolved outside the temp profile: ${omp.runtime.bin}`);
@@ -181,10 +180,11 @@ async function check(root: string): Promise<void> {
 
 	if (windows) {
 		const bunBin = join(bunInstallDir(process.env, home), "bin");
-		if (!(process.env.PATH ?? "").toLowerCase().includes(bunBin.toLowerCase())) {
-			fail(`PATH refresh did not pick up ${bunBin} from the registry`);
+		const spawnPathNow = await spawnPath();
+		if (!spawnPathNow.toLowerCase().includes(bunBin.toLowerCase())) {
+			fail(`the core's spawn PATH did not pick up ${bunBin} from the registry: ${spawnPathNow}`);
 		}
-		console.log(`✓ PATH refreshed from the registry: ${bunBin}`);
+		console.log(`✓ the core's spawn PATH has the registry's ${bunBin}`);
 		const procmgr = join(
 			bunInstallDir(process.env, home),
 			"install",
@@ -197,7 +197,10 @@ async function check(root: string): Promise<void> {
 		);
 		if (!existsSync(procmgr)) fail(`stock procmgr not found at ${procmgr}`);
 		const script = `import { resolveWindowsShell } from ${JSON.stringify(procmgr)};\nconsole.log(resolveWindowsShell(process.env));`;
-		const shell = spawnSync(process.execPath, ["-e", script], { encoding: "utf8", env: process.env }).stdout.trim();
+		// As main spawns omp: the core's spawn PATH and what it adds (the managed Git's GIT_INSTALL_ROOT) over this
+		// process's own variables, Program Files still hidden.
+		const env = { ...process.env, ...(await shellSpawnEnv()) };
+		const shell = spawnSync(process.execPath, ["-e", script], { encoding: "utf8", env }).stdout.trim();
 		console.log(`  stock omp's shell → ${shell}`);
 		if (!/bash\.exe$/i.test(shell)) fail(`omp's shell resolves to ${shell}, not Git Bash`);
 		if (hideSystemGit && !shell.toLowerCase().startsWith(toolsDir.toLowerCase())) {
@@ -205,6 +208,10 @@ async function check(root: string): Promise<void> {
 		}
 		console.log("✓ omp's shell is Git Bash");
 	}
+	// Closed last: the spawn environment above is the open tools instance's (managed tools, the registry read after
+	// the installs); a core started again would answer neither.
+	client.close();
+	await stopCore();
 	console.log("\n✓ install check passed");
 }
 

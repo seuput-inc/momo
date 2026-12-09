@@ -33,6 +33,12 @@ const CORE_ONLY: [&str; 6] = [
     "MOMO_LEFT_BEHIND",
 ];
 
+/// `scripts/setup-install-check.ts --hide-system-git` (Windows CI): the runner's real Program Files folders (a JSON
+/// object by variable name) while the check's own point at an empty folder, so detection finds no Git for Windows. The
+/// registry's PATH loses those folders' `Git` entries (main's `refreshPath` answer dropped them before), and installs
+/// and spawns get the real folders back (an installer's PowerShell finds its modules there).
+const HIDE_SYSTEM_GIT: &str = "MOMO_TEST_HIDE_SYSTEM_GIT";
+
 /// Windows: a PATH another installer put in the registry is read again at most this often (main read it when a window
 /// gained focus, at most once a minute); an install of setup's reads it at once.
 const REGISTRY_EVERY: Duration = Duration::from_secs(60);
@@ -162,7 +168,10 @@ fn compute(
     include_proxy: bool,
 ) -> BTreeMap<String, String> {
     let windows = cfg!(windows);
-    let mut env = with_managed_tools(process_env(), place, registry, windows, |dir| {
+    let process = process_env();
+    let hidden = hidden_program_files(&process);
+    let registry = registry.map(|path| without_hidden_git(path, &hidden));
+    let mut env = with_managed_tools(process, place, registry.as_deref(), windows, |dir| {
         Path::new(dir).exists()
     });
     let probed = momo_shellenv::login_shell_env();
@@ -173,8 +182,41 @@ fn compute(
     } else {
         let overlay = momo_shellenv::spawn_env_overlay(&env, &probed, include_proxy, windows);
         env.extend(overlay);
+        env.extend(hidden);
     }
     env
+}
+
+/// The real Program Files folders [`HIDE_SYSTEM_GIT`] names, the empty ones left out.
+fn hidden_program_files(env: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+    env.get(HIDE_SYSTEM_GIT)
+        .and_then(|json| serde_json::from_str::<BTreeMap<String, Option<String>>>(json).ok())
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|(name, dir)| Some((name, dir.filter(|dir| !dir.is_empty())?)))
+        .collect()
+}
+
+/// `path` (`;`-separated) without the entries inside a hidden folder's `Git`, compared as Windows does.
+fn without_hidden_git(path: &str, hidden: &BTreeMap<String, String>) -> String {
+    let roots: Vec<String> = hidden
+        .values()
+        .map(|dir| format!("{}\\git", dir.trim_end_matches(['\\', '/'])).to_lowercase())
+        .collect();
+    if roots.is_empty() {
+        return path.to_owned();
+    }
+    path.split(';')
+        .filter(|entry| {
+            let entry = entry.replace('/', "\\").to_lowercase();
+            !roots.iter().any(|root| {
+                entry
+                    .strip_prefix(root.as_str())
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('\\'))
+            })
+        })
+        .collect::<Vec<_>>()
+        .join(";")
 }
 
 /// `env` with the registry's PATH and the managed tools' existing bin folders appended to its PATH (`refreshPath`,
@@ -276,6 +318,29 @@ mod tests {
                 ("PATH", "/usr/bin")
             ])
         );
+    }
+
+    #[test]
+    fn a_hidden_system_git_leaves_the_registry_path() {
+        let process: BTreeMap<String, String> = [(
+            HIDE_SYSTEM_GIT.to_owned(),
+            r#"{"ProgramFiles":"C:\\Program Files\\","ProgramFiles(x86)":null}"#.to_owned(),
+        )]
+        .into();
+        let hidden = hidden_program_files(&process);
+        assert_eq!(
+            hidden,
+            [("ProgramFiles".to_owned(), "C:\\Program Files\\".to_owned())].into()
+        );
+        assert_eq!(
+            without_hidden_git(
+                "C:\\Windows;c:/program files/git/cmd;C:\\Program Files\\Git;C:\\Program Files\\GitHub CLI;D:\\bun",
+                &hidden
+            ),
+            "C:\\Windows;C:\\Program Files\\GitHub CLI;D:\\bun"
+        );
+        assert_eq!(without_hidden_git("A;B", &BTreeMap::new()), "A;B");
+        assert!(hidden_program_files(&BTreeMap::new()).is_empty());
     }
 
     #[test]

@@ -21,7 +21,7 @@ pub fn registry() -> Registry {
     crate::disk::history_usage::set_default_journals(
         crate::agent::registry::default_profile_journal_dir,
     );
-    crate::git::project::set_spawn_env(|| Box::pin(crate::tools::ipc::spawn_env_map(false)));
+    crate::run::set_spawn_env(|| Box::pin(crate::tools::ipc::spawn_env_map(false)));
     crate::hub::install();
     momo_remote::hooks::install(momo_remote::hooks::Hooks {
         feed_remote: crate::pool::feed_remote_hook,

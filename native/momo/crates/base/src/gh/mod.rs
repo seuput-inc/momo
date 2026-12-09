@@ -333,11 +333,17 @@ pub struct Tools {
 }
 
 impl Tools {
-    fn new(runners: Runners, scope: Scope) -> Tools {
+    /// The git runner's whole environment is read first (a `spawnEnv` runner's spawn environment): the other hosts'
+    /// sign-ins are often the login shell's exports.
+    async fn new(runners: Runners, scope: Scope) -> Tools {
+        let git = match runners.git {
+            Some(runner) => Some(runner.resolved().await),
+            None => None,
+        };
         Tools {
             gh: Gh::paced(runners.gh, scope.clone(), runners.background),
-            env: forge::Env::of(runners.git.as_ref()),
-            git: runners.git.map(|runner| Git::new(runner, scope)),
+            env: forge::Env::of(git.as_ref()),
+            git: git.map(|runner| Git::new(runner, scope)),
         }
     }
 
@@ -662,7 +668,7 @@ macro_rules! github_only {
         => |$tools:ident| $answer:expr) => {
         handle!($registry, $name, |call| async move {
             let $params { $runners, $cwd $(, $field)* } = call.params()?;
-            let $tools = Tools::new($runners, call.scope);
+            let $tools = Tools::new($runners, call.scope).await;
             let outcome = match github_only(&$tools, &$cwd).await {
                 Ok(()) => $answer.await,
                 Err(fault) => Err(fault),
@@ -710,7 +716,7 @@ pub fn register(registry: &mut Registry) {
     handle!(registry, "gh.prRepo", |call| async move {
         let At { runners, cwd } = call.params()?;
         let (glab, scope) = (runners.glab.clone(), call.scope.clone());
-        let tools = Tools::new(runners, call.scope);
+        let tools = Tools::new(runners, call.scope).await;
         let outcome = match forge_repo(&tools, &cwd, glab, &scope, true).await {
             Ok(Some(repo)) => repo.availability().await,
             Ok(None) => pr::availability(&tools, &cwd).await.and_then(to_value),
@@ -728,7 +734,7 @@ pub fn register(registry: &mut Registry) {
             filter,
         } = call.params()?;
         let (glab, scope) = (runners.glab.clone(), call.scope.clone());
-        let tools = Tools::new(runners, call.scope);
+        let tools = Tools::new(runners, call.scope).await;
         let outcome = match forge_repo(&tools, &cwd, glab, &scope, false).await {
             Ok(Some(_)) if !matches!(view, pr::View::All) || filter.narrows_past_draft() => {
                 Err(Fault::new(
@@ -754,7 +760,7 @@ pub fn register(registry: &mut Registry) {
             number,
         } = call.params()?;
         let (glab, scope) = (runners.glab.clone(), call.scope.clone());
-        let tools = Tools::new(runners, call.scope);
+        let tools = Tools::new(runners, call.scope).await;
         let outcome = match forge_repo(&tools, &cwd, glab, &scope, false).await {
             Ok(Some(repo)) => match pr_number(number) {
                 Some(number) => repo.detail(number).await,
@@ -775,7 +781,7 @@ pub fn register(registry: &mut Registry) {
             path,
         } = call.params()?;
         let (glab, scope) = (runners.glab.clone(), call.scope.clone());
-        let tools = Tools::new(runners, call.scope);
+        let tools = Tools::new(runners, call.scope).await;
         let outcome = match forge_repo(&tools, &cwd, glab, &scope, false).await {
             Ok(Some(repo)) => match pr_number(number) {
                 Some(number) => repo.diff(number, &path).await,
@@ -809,7 +815,7 @@ pub fn register(registry: &mut Registry) {
             body,
             base,
         } = call.params()?;
-        let tools = Tools::new(runners, call.scope);
+        let tools = Tools::new(runners, call.scope).await;
         let edit = pr::Edit {
             title: title.as_deref(),
             body: body.as_deref(),
@@ -831,7 +837,7 @@ pub fn register(registry: &mut Registry) {
             clone_timeout_ms,
             log_timeout_ms,
         } = call.params()?;
-        let tools = Tools::new(runners, call.scope);
+        let tools = Tools::new(runners, call.scope).await;
         let timeouts = center::Timeouts {
             clone_ms: clone_timeout_ms,
             log_ms: log_timeout_ms,
@@ -1118,7 +1124,8 @@ mod tests {
                     background: false,
                 },
                 scope.clone(),
-            );
+            )
+            .await;
             let cwd = checkout.to_str().unwrap();
             if let Some(repo) = forge_repo(&tools, cwd, Some(glab), &scope, true)
                 .await

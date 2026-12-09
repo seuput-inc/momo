@@ -49,7 +49,6 @@ pub fn register(registry: &mut Registry) {
     registry.add("setup.resolveTailscale", |call| {
         Box::pin(async move { resolve_tailscale_method(call).await })
     });
-    registry_path::register(registry);
     wsl::register(registry);
 }
 
@@ -89,6 +88,7 @@ pub(crate) async fn developer_dir(
             env,
             timeout_ms,
             max_bytes: runtime::EXEC_FILE_MAX_BUFFER as usize,
+            spawn_env: false,
         };
         let exec = Exec::new(runner, scope, "xcode_select");
         match exec.run(cwd, &["-p"], Opts::default()).await {
