@@ -2,12 +2,9 @@
 //! back-off for repeated failures, the pairing guard made of both, and the throttle that tells the desktop once about
 //! failed device authentications. Time is an argument (milliseconds), so a test steps it.
 
+use momo_base::relock::Relock;
 use std::collections::HashMap;
 use std::sync::Mutex;
-
-fn locked<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(|e| e.into_inner())
-}
 
 /// At most `max` hits per `window_ms` for each key.
 pub struct SlidingWindow {
@@ -27,7 +24,7 @@ impl SlidingWindow {
 
     /// Count one hit of `key`; false (and nothing counted) when the window is full.
     pub fn hit(&self, key: &str, now: i64) -> bool {
-        let mut hits = locked(&self.hits);
+        let mut hits = self.hits.relock();
         let mut recent = Self::recent(&hits, key, now, self.window_ms);
         if recent.len() >= self.max {
             return false;
@@ -44,7 +41,7 @@ impl SlidingWindow {
 
     /// Milliseconds until `key` may hit again (0 when it may now).
     pub fn retry_after_ms(&self, key: &str, now: i64) -> i64 {
-        let hits = locked(&self.hits);
+        let hits = self.hits.relock();
         let recent = Self::recent(&hits, key, now, self.window_ms);
         match recent.first() {
             Some(&oldest) if recent.len() >= self.max => oldest + self.window_ms - now,
@@ -82,13 +79,14 @@ impl FailureBackoff {
     }
 
     pub fn retry_after_ms(&self, key: &str, now: i64) -> i64 {
-        locked(&self.state)
+        self.state
+            .relock()
             .get(key)
             .map_or(0, |&(_, until)| (until - now).max(0))
     }
 
     pub fn fail(&self, key: &str, now: i64) {
-        let mut state = locked(&self.state);
+        let mut state = self.state.relock();
         let failures = state.get(key).map_or(0, |&(n, _)| n) + 1;
         // `2 ** (failures - 1)` in doubles: past 2^53 the cap decides anyway.
         let delay =
@@ -101,7 +99,7 @@ impl FailureBackoff {
     }
 
     pub fn succeed(&self, key: &str) {
-        locked(&self.state).remove(key);
+        self.state.relock().remove(key);
     }
 }
 
@@ -174,7 +172,7 @@ impl Default for UnpairedThrottle {
 
 impl UnpairedThrottle {
     pub fn record(&self, now: i64) -> bool {
-        let mut state = locked(&self.state);
+        let mut state = self.state.relock();
         let (times, muted_until) = &mut *state;
         times.push(now);
         times.retain(|&at| now - at < self.window_ms);

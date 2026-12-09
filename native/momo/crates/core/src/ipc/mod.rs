@@ -17,6 +17,7 @@
 //! The web permission check of a paired page's call stays in main's `ws-router.ts` until the web router moves (8c).
 
 pub use momo_base::ipc::{BinOutcome, Caller, Handled, HandledBin, IpcContext, port};
+use momo_base::relock::Relock;
 mod rpc;
 mod runtime;
 mod sidecar;
@@ -1166,9 +1167,7 @@ struct State {
 static STATE: LazyLock<Mutex<State>> = LazyLock::new(Mutex::default);
 
 fn state() -> MutexGuard<'static, State> {
-    STATE
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+    STATE.relock()
 }
 
 #[derive(Deserialize)]
@@ -1390,9 +1389,7 @@ async fn run_lane(key: String, mut queue: mpsc::UnboundedReceiver<Item>) {
 static RECORDS: LazyLock<Mutex<HashMap<String, Vec<Value>>>> = LazyLock::new(Mutex::default);
 
 fn records() -> MutexGuard<'static, HashMap<String, Vec<Value>>> {
-    RECORDS
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+    RECORDS.relock()
 }
 
 /// `test:ipc.record (value, holdMs)`: records `value` for the caller after holding `holdMs`, so a later call of the

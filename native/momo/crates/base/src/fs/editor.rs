@@ -63,7 +63,7 @@ impl Drop for Cleanup<'_> {
 
 pub(super) fn prepare(call: Call) -> Result<Reply, Fault> {
     let mut random = [0; 16];
-    crate::sys::random(&mut random).map_err(|e| Fault::new("io", e.to_string()))?;
+    crate::sys::random(&mut random).map_err(Fault::io)?;
     let token = crate::hex(&random);
     let dir = disk::make_temp_dir(PREFIX).map_err(|e| e.fault(Codes::None))?;
     let cleanup = Cleanup(&dir);

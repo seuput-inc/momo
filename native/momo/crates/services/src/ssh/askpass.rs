@@ -10,10 +10,11 @@
 //! of that process's own stderr before anything reads it (`rules::scrub`). A question nobody answers is cancelled
 //! after the time main sends; one whose helper or whose ssh ended is cancelled with it.
 
+use momo_base::relock::Relock;
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::io::{self, BufRead, Write};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
@@ -34,12 +35,6 @@ const LINE_LIMIT: u64 = 16_384;
 const QUESTION_UNITS: usize = 4000;
 /// How long an answered connection is kept for its helper to read the answer and leave.
 const LINGER: Duration = Duration::from_secs(2);
-
-fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-}
 
 /// What `main` looks at first: `Some(exit code)` when ssh ran this binary as its askpass helper (the two variables
 /// only `Askpass::grant` sets), with ssh's question as the one argument. It prints the answer for ssh and exits 0, or
@@ -138,7 +133,7 @@ impl Shared {
         question: &str,
     ) -> Option<(String, oneshot::Receiver<Option<String>>)> {
         let id = random_hex(8).ok()?;
-        let mut state = locked(&self.state);
+        let mut state = self.state.relock();
         if state.closed {
             return None;
         }
@@ -167,7 +162,7 @@ impl Shared {
 
     /// Takes the question `id` off the list; false when it already left (answered, or its process ended).
     fn withdraw(&self, id: &str) -> bool {
-        let mut state = locked(&self.state);
+        let mut state = self.state.relock();
         let Some(at) = state.waiting.iter().position(|entry| entry.prompt.id == id) else {
             return false;
         };
@@ -241,7 +236,7 @@ impl Askpass {
         display: Option<&str>,
     ) -> io::Result<(String, Vec<(String, String)>)> {
         let token = random_hex(24)?;
-        locked(&self.shared.state).granted.insert(
+        self.shared.state.relock().granted.insert(
             token.clone(),
             Granted {
                 server: server.to_owned(),
@@ -264,7 +259,7 @@ impl Askpass {
     /// The process of `token` ended: its questions are cancelled, and what it was answered is returned so that its
     /// stderr can be read without them.
     pub fn release(&self, token: &str) -> Vec<String> {
-        let mut state = locked(&self.shared.state);
+        let mut state = self.shared.state.relock();
         let secrets = state
             .granted
             .remove(token)
@@ -285,7 +280,7 @@ impl Askpass {
 
     /// The person's answer to the question `id` (`None` cancels it); an unknown or expired id does nothing.
     pub fn answer(&self, id: &str, value: Option<String>) {
-        let mut state = locked(&self.shared.state);
+        let mut state = self.shared.state.relock();
         let Some(at) = state.waiting.iter().position(|entry| entry.prompt.id == id) else {
             return;
         };
@@ -303,7 +298,9 @@ impl Askpass {
 
     /// The questions currently waiting for the person, in the order they were asked.
     pub fn prompts(&self) -> Vec<Prompt> {
-        locked(&self.shared.state)
+        self.shared
+            .state
+            .relock()
             .waiting
             .iter()
             .map(|entry| entry.prompt.clone())
@@ -312,7 +309,7 @@ impl Askpass {
 
     /// Cancels every waiting question and stops listening.
     pub fn close(&self) {
-        let mut state = locked(&self.shared.state);
+        let mut state = self.shared.state.relock();
         if state.closed {
             return;
         }

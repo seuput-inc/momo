@@ -22,6 +22,7 @@
 //! **Tabs without a lane** (a paired host's tab, a device's view) are fed by main (`feed page*`): their events come
 //! already batched by the link, so they leave at once, after the subagent frames buffered before them.
 
+use momo_base::relock::Relock;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::{LazyLock, Mutex};
@@ -98,27 +99,17 @@ thread_local! {
 
 /// Lane `lane` sends every event through the hub from now (main opened it with `route`).
 pub(crate) fn route(lane: &str) {
-    ROUTED
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .insert(lane.to_owned());
+    ROUTED.relock().insert(lane.to_owned());
 }
 
 /// Whether lane `lane`'s events go through the hub.
 pub(crate) fn routed(lane: &str) -> bool {
-    ROUTED
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .contains(lane)
+    ROUTED.relock().contains(lane)
 }
 
 /// Lane `lane` ended: nothing of it comes any more (its last events are queued on the hub ahead of this).
 pub(crate) fn lane_ended(lane: &str) {
-    if !ROUTED
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .remove(lane)
-    {
+    if !ROUTED.relock().remove(lane) {
         return;
     }
     let lane = lane.to_owned();
@@ -693,15 +684,7 @@ fn message_text(message: &Value) -> String {
     }
 }
 
-fn truthy(value: &Value) -> bool {
-    match value {
-        Value::Null => false,
-        Value::Bool(on) => *on,
-        Value::Number(number) => number.as_f64().is_some_and(|n| n != 0.0 && !n.is_nan()),
-        Value::String(text) => !text.is_empty(),
-        _ => true,
-    }
-}
+use momo_base::json::truthy;
 
 /// `sidecar-run-state.ts` `claudeRetryBlocked`: a failed Claude reply stock must not replay on its own.
 fn claude_retry_blocked(last: &Value) -> bool {

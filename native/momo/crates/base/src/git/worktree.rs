@@ -7,6 +7,7 @@
 //! omp is asked where; an older Momo's `~/.omp/wt/gui-<name>-<hash7>` ones are still removed like them. A refusal
 //! carries the code the TypeScript caller exposes.
 
+use crate::relock::Relock;
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hasher};
 use std::path::{Path, PathBuf};
@@ -176,8 +177,7 @@ async fn fetch_base(git: &Git, primary: &str, reference: &str) -> Result<BaseFet
         return Ok(report);
     };
     let slot = FETCHES
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .relock()
         .entry((primary.to_owned(), reference.to_owned()))
         .or_default()
         .clone();

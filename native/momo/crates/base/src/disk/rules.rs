@@ -17,6 +17,7 @@
 //! time, the preview gate and the newest `RUN_LIMIT` runs.
 
 use crate::handle;
+use crate::relock::Relock;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -619,8 +620,7 @@ fn write_state(file: &Path, state: &State) -> Result<(), Fault> {
         std::fs::create_dir_all(parent)
             .map_err(|error| super::tree::fault(&error, "mkdir", parent))?;
     }
-    let bytes =
-        serde_json::to_vec_pretty(state).map_err(|error| Fault::new("io", error.to_string()))?;
+    let bytes = serde_json::to_vec_pretty(state).map_err(Fault::io)?;
     write_atomic(file, &bytes, 0o600, 0o700, &Scope::detached()).map(|_| ())
 }
 
@@ -631,9 +631,7 @@ fn update<T>(
     change: impl FnOnce(&mut State) -> T,
 ) -> Result<(State, T), Fault> {
     static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _held = LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _held = LOCK.relock();
     let mut state = read_state(file, now)?;
     let answer = change(&mut state);
     // Never write what the next read would find corrupt (a run without an id).

@@ -1,5 +1,6 @@
 //! Shared `CorePort` slot for page IPC domains whose live service still runs in Node main.
 
+use crate::relock::Relock;
 use std::sync::{Arc, Mutex};
 
 use serde::Deserialize;
@@ -41,14 +42,11 @@ impl IpcPort {
     }
 
     pub fn is_connected(&self) -> bool {
-        self.slot
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .is_some()
+        self.slot.relock().is_some()
     }
 
     pub fn replace(&self, next: Option<Arc<Port<Value>>>) {
-        let mut guard = self.slot.lock().unwrap_or_else(|p| p.into_inner());
+        let mut guard = self.slot.relock();
         let prev = match next {
             Some(port) => guard.replace(port),
             None => guard.take(),
@@ -145,7 +143,7 @@ impl IpcPort {
         args: Vec<Value>,
         bin: Option<Vec<u8>>,
     ) -> Result<(Value, Option<Vec<u8>>), Fault> {
-        let port = self.slot.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        let port = self.slot.relock().clone();
         let Some(port) = port else {
             return Err(Fault::new(self.unavailable_code, self.unavailable_message));
         };

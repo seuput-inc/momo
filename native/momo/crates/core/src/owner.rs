@@ -17,11 +17,12 @@
 //! `with_pages` hands them on in order (`--own` as `core.page {generation, win, ch, pushed, data}` events), any other
 //! drains them unread.
 
+use momo_base::relock::Relock;
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -77,10 +78,6 @@ pub struct Owner {
     state: Mutex<State>,
 }
 
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
 impl Owner {
     /// An owner that drains its cores' stdout unread.
     pub fn new(sink: Sink) -> Arc<Owner> {
@@ -125,7 +122,7 @@ impl Owner {
                     return true;
                 };
                 let target = {
-                    let state = lock(&self.state);
+                    let state = self.state.relock();
                     if let Some(core) = state.cores.get(&generation).cloned() {
                         Some(core)
                     } else {
@@ -153,7 +150,7 @@ impl Owner {
     /// still ran 5 s later, so a core that stopped answering cannot outlive its owner with what it runs).
     pub fn end_all(&self) {
         let running: Vec<Arc<Core>> = {
-            let state = lock(&self.state);
+            let state = self.state.relock();
             for flag in state.starting.values() {
                 flag.store(true, Ordering::SeqCst);
             }
@@ -164,7 +161,7 @@ impl Owner {
         }
         loop {
             let busy = {
-                let state = lock(&self.state);
+                let state = self.state.relock();
                 !state.cores.is_empty() || !state.starting.is_empty()
             };
             if !busy {
@@ -187,7 +184,7 @@ impl Owner {
         reply: Reply,
     ) {
         {
-            let mut state = lock(&self.state);
+            let mut state = self.state.relock();
             if state.cores.contains_key(&generation) || state.starting.contains_key(&generation) {
                 drop(state);
                 reply(Err((
@@ -231,7 +228,7 @@ impl Owner {
                 Err(error) => {
                     let elapsed_ms =
                         u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-                    lock(&owner.state).starting.remove(&generation);
+                    owner.state.relock().starting.remove(&generation);
                     (owner.sink)(
                         "core.startFailed",
                         json!({"generation": generation, "error": error.to_string(), "elapsedMs": elapsed_ms}),
@@ -250,7 +247,7 @@ impl Owner {
             else {
                 let _ = child.kill();
                 let _ = child.wait();
-                lock(&owner.state).starting.remove(&generation);
+                owner.state.relock().starting.remove(&generation);
                 reply(Err(("failed".into(), "momo-core has no stdio".into())));
                 return;
             };
@@ -260,7 +257,7 @@ impl Owner {
                 stdin: Mutex::new(Some(stdin)),
             });
             let cancelled = {
-                let mut state = lock(&owner.state);
+                let mut state = owner.state.relock();
                 let cancelled = state
                     .starting
                     .get(&generation)
@@ -273,9 +270,9 @@ impl Owner {
             };
             if cancelled {
                 kill_tree(&core);
-                let _ = lock(&core.child).wait();
+                let _ = core.child.relock().wait();
                 let _ = group_gone(core.pid);
-                lock(&owner.state).starting.remove(&generation);
+                owner.state.relock().starting.remove(&generation);
                 reply(Err((
                     "cancelled".into(),
                     format!("generation {generation} was stopped before it started"),
@@ -328,7 +325,7 @@ impl Owner {
         let status = loop {
             // The guard is dropped before the sleep: held across it, this loop starved `stop`'s and `kill_tree`'s
             // lock of the child on Linux, so a stopped core was never killed.
-            let polled = lock(&core.child).try_wait();
+            let polled = core.child.relock().try_wait();
             match polled {
                 Ok(Some(status)) => break Some(status),
                 Ok(None) => thread::sleep(EXIT_POLL),
@@ -346,7 +343,7 @@ impl Owner {
             json!({"generation": generation, "code": code, "signal": signal.map(signal_name)}),
         );
         let empty = group_gone(core.pid);
-        lock(&self.state).cores.remove(&generation);
+        self.state.relock().cores.remove(&generation);
         (self.sink)(
             "core.gone",
             json!({"generation": generation, "empty": empty}),
@@ -356,13 +353,13 @@ impl Owner {
 
 /// Closes the core's stdin (it answers what it holds and exits) and kills its tree if it still runs 5 s later.
 fn stop(core: Arc<Core>) {
-    if lock(&core.stdin).take().is_none() {
+    if core.stdin.relock().take().is_none() {
         return;
     }
     thread::spawn(move || {
         let deadline = Instant::now() + STOP_KILL;
         while Instant::now() < deadline {
-            if !matches!(lock(&core.child).try_wait(), Ok(None)) {
+            if !matches!(core.child.relock().try_wait(), Ok(None)) {
                 return;
             }
             thread::sleep(EXIT_POLL);
@@ -383,7 +380,7 @@ fn kill_tree(core: &Core) {
     }
     #[cfg(not(unix))]
     {
-        let _ = lock(&core.child).kill();
+        let _ = core.child.relock().kill();
     }
 }
 
@@ -595,7 +592,7 @@ mod tests {
         let got = Arc::new(Mutex::new(Vec::new()));
         let seen = Arc::clone(&got);
         let pages: Pages = Arc::new(move |page: PageEvent| {
-            lock(&seen).push(match page {
+            seen.relock().push(match page {
                 PageEvent::Push(p) => (p.generation, p.win, p.ch, p.pushed, p.data),
                 PageEvent::Ended { generation } => (generation, 0, "ended".into(), 0, Vec::new()),
             });
@@ -603,7 +600,7 @@ mod tests {
         read_pages(&mut std::io::Cursor::new(out), 7, &pages);
         let pushed = |win, pushed| (7, win, "rpc:tab-status".to_owned(), pushed, data.to_vec());
         assert_eq!(
-            *lock(&got),
+            *got.relock(),
             [
                 pushed(4, 1),
                 pushed(9, 2),
@@ -617,7 +614,7 @@ mod tests {
         let events = Arc::new(Mutex::new(Vec::<(String, Value)>::new()));
         let seen = Arc::clone(&events);
         let owner = Owner::new(Arc::new(move |name, data| {
-            lock(&seen).push((name.to_owned(), data));
+            seen.relock().push((name.to_owned(), data));
         }));
         let (tx, rx) = std::sync::mpsc::channel();
         let handled = owner.handle(
@@ -634,7 +631,8 @@ mod tests {
         assert!(matches!(result, Err((ref code, _)) if code == "failed"));
         owner.end_all();
         assert!(
-            lock(&events)
+            events
+                .relock()
                 .iter()
                 .any(|(name, data)| name == "core.startFailed" && data["generation"] == 1)
         );

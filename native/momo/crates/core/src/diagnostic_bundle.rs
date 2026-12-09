@@ -74,7 +74,7 @@ async fn handle(call: Call) -> Result<Reply, Fault> {
         Reply::json(&file)
     })
     .await
-    .map_err(|e| Fault::new("internal", e.to_string()))?
+    .map_err(Fault::internal)?
 }
 
 fn failed(path: &Path, error: io::Error) -> Fault {

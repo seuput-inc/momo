@@ -5,12 +5,12 @@
 //! `models.claudeRoutePick {eligible, pinned?}` runs synchronously on the server read loop (`server::at_once`), so
 //! concurrent selections from main serialize in arrival order and reserve atomically before answering.
 
+use momo_base::relock::Relock;
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
 
 use serde::Deserialize;
 
-use super::locked;
 use crate::server::{Call, Fault, Registry, Reply, at_once};
 
 /// Dedicated numbered Claude API key provider ids (`anthropic-api-key`, `anthropic-api-key-2`, …), matching
@@ -82,7 +82,9 @@ impl Router {
 
 fn pick(call: &Call) -> Result<Reply, Fault> {
     let params: PickParams = call.params()?;
-    let provider = locked(&ROUTER).pick(&params.eligible, params.pinned.as_deref())?;
+    let provider = ROUTER
+        .relock()
+        .pick(&params.eligible, params.pinned.as_deref())?;
     Reply::json(&provider)
 }
 

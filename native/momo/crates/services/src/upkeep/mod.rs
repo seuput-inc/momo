@@ -119,8 +119,7 @@ pub async fn scheduled(
     events: &Events,
     repair: bool,
 ) -> Result<(), Fault> {
-    let mut params = Params::deserialize(settings)
-        .map_err(|error| Fault::new("invalid_params", error.to_string()))?;
+    let mut params = Params::deserialize(settings).map_err(Fault::invalid_params)?;
     params.server = Some(server);
     let upkeep = params.upkeep(events)?;
     if repair {

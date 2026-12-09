@@ -2,6 +2,7 @@
 //! main checkout, the checkout's own HEAD and the repository's image. `projectMetadata.get` answers from git and the
 //! image cache only, so a list never waits on the network; `projectArtwork.get` looks images up, bounded and cached.
 //! Only a small normalized raster crosses transports.
+use crate::relock::Relock;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -216,7 +217,7 @@ impl Service {
 
     /// The image cached for `root`: absent while it was never looked up or its entry expired.
     fn cached(&self, root: &Path) -> Option<Image> {
-        let cache = self.cache.lock().unwrap_or_else(|error| error.into_inner());
+        let cache = self.cache.relock();
         cache
             .images
             .get(root)
@@ -226,7 +227,7 @@ impl Service {
 
     async fn image(self: &Arc<Self>, root: PathBuf, runner: &Runner) -> Image {
         let mut waiting = {
-            let mut cache = self.cache.lock().unwrap_or_else(|error| error.into_inner());
+            let mut cache = self.cache.relock();
             if let Some(cached) = cache.images.get(&root)
                 && cached.until > Instant::now()
             {
@@ -255,10 +256,7 @@ impl Service {
                     .ok()
                     .flatten()
                     .map(Arc::new);
-                    let mut cache = service
-                        .cache
-                        .lock()
-                        .unwrap_or_else(|error| error.into_inner());
+                    let mut cache = service.cache.relock();
                     if cache.images.len() >= CACHE
                         && let Some(oldest) = cache
                             .images

@@ -21,6 +21,7 @@
 //! - **Surfaces** are read only through `surface`, which resolves the declaration again and answers only an approved
 //!   one, so a window holding a stale list can never load what was not consented.
 
+use momo_base::relock::Relock;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
@@ -477,9 +478,7 @@ impl Record {
 static RECORDS: LazyLock<Mutex<HashMap<PathBuf, Record>>> = LazyLock::new(Default::default);
 
 fn records() -> MutexGuard<'static, HashMap<PathBuf, Record>> {
-    RECORDS
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+    RECORDS.relock()
 }
 
 fn store_file(user_data: &str) -> Result<PathBuf, Fault> {
@@ -500,8 +499,7 @@ fn with_record<T>(file: &Path, work: impl FnOnce(&mut Record) -> (T, bool)) -> R
         .or_insert_with(|| Record::load(file));
     let (out, changed) = work(record);
     if changed {
-        let bytes = serde_json::to_vec_pretty(&*record)
-            .map_err(|error| Fault::new("internal", error.to_string()))?;
+        let bytes = serde_json::to_vec_pretty(&*record).map_err(Fault::internal)?;
         write_kept(file, &bytes, Some(0o600), 0o700)?;
     }
     Ok(out)
@@ -685,7 +683,7 @@ pub fn surface(file: &Path, plugins: &[Plugin], plugin: &str, id: &str) -> Resul
     let mut bytes = Vec::new();
     std::fs::File::open(&path)
         .and_then(|file| file.take(SURFACE_MAX_BYTES + 1).read_to_end(&mut bytes))
-        .map_err(|error| Fault::new("io", error.to_string()))?;
+        .map_err(Fault::io)?;
     if bytes.len() as u64 > SURFACE_MAX_BYTES {
         return Err(Fault::new(
             "invalid_contribution",

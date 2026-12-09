@@ -13,6 +13,7 @@
 //! - `ports.held {port}` answers once the port closed (`ports.close`, or the subsystem dropped it); a core that dies
 //!   fails it, which is how main learns its port is gone.
 
+use crate::relock::Relock;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
@@ -71,9 +72,7 @@ trait Sink: Send + Sync {
 static PORTS: LazyLock<Mutex<HashMap<u64, Arc<dyn Sink>>>> = LazyLock::new(Default::default);
 
 fn ports() -> MutexGuard<'static, HashMap<u64, Arc<dyn Sink>>> {
-    PORTS
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+    PORTS.relock()
 }
 
 struct Inner<S> {
@@ -132,8 +131,7 @@ impl<S: DeserializeOwned + Send + Sync + 'static> Port<S> {
 
     /// Opens a port from a request's raw state.
     pub fn open_raw(events: &Events, id: u64, state: &RawValue) -> Result<Arc<Port<S>>, Fault> {
-        let state = serde_json::from_str(state.get())
-            .map_err(|error| Fault::new("invalid_params", error.to_string()))?;
+        let state = serde_json::from_str(state.get()).map_err(Fault::invalid_params)?;
         Port::open(events, id, state)
     }
 
@@ -142,9 +140,7 @@ impl<S: DeserializeOwned + Send + Sync + 'static> Port<S> {
     }
 
     fn lock(&self) -> MutexGuard<'_, Inner<S>> {
-        self.inner
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        self.inner.relock()
     }
 
     /// Main's state as main last said it.
@@ -317,8 +313,7 @@ pub fn apply_state<S: DeserializeOwned + Send + Sync + 'static>(
     seq: u64,
     state: &str,
 ) -> Result<(), Fault> {
-    let state = RawValue::from_string(state.to_owned())
-        .map_err(|error| Fault::new("invalid_params", error.to_string()))?;
+    let state = RawValue::from_string(state.to_owned()).map_err(Fault::invalid_params)?;
     Sink::state(port, seq, &state)
 }
 
