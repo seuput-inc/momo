@@ -78,10 +78,6 @@ export async function readHistoryForSwitch(sidecar: {
 	return sidecar.snapshotHistoryForSwitch();
 }
 
-export function currentTabSelectionEpoch(tabId: string): number {
-	return tabSelectionEpochs.get(tabId) ?? 0;
-}
-
 export function currentCommittedSelectionVersion(tabId: string): number {
 	return tabCommittedSelectionVersions.get(tabId) ?? 0;
 }

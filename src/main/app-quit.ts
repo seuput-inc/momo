@@ -19,7 +19,7 @@ import {
 	type WindowTabFact,
 } from "./quit-guard";
 import { exitReport, type QuitAsk, type QuitAsker, quitAskedReport } from "./quit-log";
-import { QuitWatchdog, type QuitWatchdogReason } from "./quit-watchdog";
+import { QuitWatchdog } from "./quit-watchdog";
 import { writeRuntimeLog } from "./runtime-log";
 import type { RuntimeLogReport } from "./runtime-log-core";
 import type { App as ShellApp } from "./shell-host/electron/app";
@@ -55,11 +55,6 @@ const quitWatchdog = new QuitWatchdog({
 /** Run `hook` right before the watchdog force-exits, for work a `will-quit` handler would have done. */
 export function onQuitForcedExit(hook: () => void): void {
 	forcedExitHooks.push(hook);
-}
-
-/** The quit was cancelled after it committed (a failed install keeps the app running): stop the force exit. */
-export function disarmQuitWatchdog(reason?: QuitWatchdogReason): void {
-	quitWatchdog.disarm(reason);
 }
 
 /**

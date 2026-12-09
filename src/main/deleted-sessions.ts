@@ -7,8 +7,6 @@
 import type { IpcAgentBackendId } from "../shared/ipc-types";
 import { hub } from "./core/hub";
 
-export const MAX_TOMBSTONES = 2000;
-
 let current: string | null = null;
 let instanceId: number | null = null;
 
