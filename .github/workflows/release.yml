@@ -182,7 +182,9 @@ jobs:
           retention-days: 1
       # A push to main triggers mac-main.yml (8 macOS jobs) alongside release.yml on non-`release: v*` commits or
       # manual dispatches (e.g. run 48110324855 colliding with 48110341272). Cancel active duplicate mac-main.yml runs
-      # so release.yml does not contend for macOS runners. Strictly fail-open: an API hiccup never blocks a release.
+      # and wait briefly (bounded, fail-open) for them to reach `completed` before Wave 1 dispatches 8 macOS jobs:
+      # exiting right after POST /cancel left 5+ mac-main runners still shutting down for ~13 s in run 48348669944,
+      # pushing the concurrent macOS burst past MacCloud's limit and stalling `bins-mac` (+304 s) and `clippy (targets)` (+306 s).
       - name: Cancel duplicate mac-main runs
         if: steps.meta.outputs.release == 'true' && (steps.meta.outputs.ci_verified != 'true' || (inputs.dry_run != true && github.ref == 'refs/heads/main'))
         env:
@@ -190,6 +192,7 @@ jobs:
           DRY_RUN: ${{ inputs.dry_run == true }}
         run: |
           set -euo pipefail
+          cancelled_ids=()
           for status in queued in_progress waiting requested pending; do
             ids=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/mac-main.yml/runs?status=$status&per_page=20" 2>/dev/null \
               | jq -r --arg sha "$GITHUB_SHA" --arg ref "$GITHUB_REF" --arg dry "$DRY_RUN" \
@@ -198,8 +201,29 @@ jobs:
             for id in $ids; do
               echo "::notice::Cancelling duplicate mac-main.yml run $id (status=$status) to keep macOS runners free for release.yml."
               gh api --method POST "repos/$GITHUB_REPOSITORY/actions/runs/$id/cancel" >/dev/null 2>&1 || true
+              if [[ " ${cancelled_ids[*]:-} " != *" $id "* ]]; then
+                cancelled_ids+=("$id")
+              fi
             done
           done
+          if [ "${#cancelled_ids[@]}" -gt 0 ]; then
+            deadline=$((SECONDS + 45))
+            while (( SECONDS < deadline )); do
+              still_active=0
+              for id in "${cancelled_ids[@]}"; do
+                run_status=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id" --jq '.status' 2>/dev/null || true)
+                if [ -n "$run_status" ] && [ "$run_status" != "completed" ]; then
+                  still_active=1
+                  break
+                fi
+              done
+              if [ "$still_active" -eq 0 ]; then
+                echo "::notice::Cancelled mac-main.yml runs finished releasing macOS runners."
+                break
+              fi
+              sleep 3
+            done
+          fi
       - if: failure()
         run: bash scripts/ci-failure.sh
         env:
@@ -587,12 +611,6 @@ jobs:
       - if: steps.memory-cache.outputs.cache-hit == 'true'
         name: Check the cached memory binary
         run: bun run build:memory -- --check
-      # agent-desktop, the default computer-use engine, ships in the app at the release scripts/agent-desktop-pin.json
-      # pins: downloaded from its GitHub release, checked against the pinned SHA-256 and the archive's exact files,
-      # unpacked into the gitignored resources/agent-desktop-bin/ (about 4 MB, so no cache). after-pack fails the
-      # package without it; mac.sign signs both binaries with the app.
-      - name: Unpack the pinned agent-desktop
-        run: bun run build:agent-desktop
       # The release Tauri host (system WebView), rollback launcher and pinned Node: built/restored right here in
       # parallel with `build` (out/) and `bins-mac` (momo-bin) because `mac` is its sole consumer on macOS.
       - uses: ./.github/actions/tauri-shell
@@ -614,6 +632,14 @@ jobs:
           packages: "false"
           electron: "false"
           native: "true"
+      # agent-desktop, the default computer-use engine, ships in the app at the release scripts/agent-desktop-pin.json
+      # pins: downloaded through `momo-core`, checked against the pinned SHA-256 and the archive's exact files, and
+      # unpacked into the gitignored resources/agent-desktop-bin/ (about 4 MB, so no cache). Run AFTER `momo-bin` is
+      # restored above so `build-agent-desktop.ts`'s `ensureNative()` reuses it (~2 s) instead of compiling `momo-core`
+      # cold without rust-cache (188-258 s in runs 48348669944 and 48234635067). after-pack fails without it; mac.sign
+      # signs both binaries with the app.
+      - name: Unpack the pinned agent-desktop
+        run: bun run build:agent-desktop
       # The legacy feed also needs the ZIP (and the latest-mac.yml listing it).
       # A release must be signed with the pinned certificate: an ad-hoc
       # fallback would make macOS ask every user for its privacy permissions
@@ -1243,8 +1269,6 @@ jobs:
       - if: steps.memory-cache.outputs.cache-hit == 'true'
         name: Check the cached memory binary
         run: bun run build:memory -- --check
-      - name: Unpack the pinned agent-desktop
-        run: bun run build:agent-desktop
       # `build` uploads out/ about when this install ends; `needs: build`
       # would instead start this job only once the build job is done too.
       - name: Wait for out/ from the build job
@@ -1263,6 +1287,10 @@ jobs:
           packages: "false"
           electron: "false"
           native: "true"
+      # Run AFTER `momo-bin` is restored above so `build-agent-desktop.ts`'s `ensureNative()` reuses it (~3 s) instead
+      # of compiling `momo-core` cold without rust-cache (335 s in run 48348669944).
+      - name: Unpack the pinned agent-desktop
+        run: bun run build:agent-desktop
       # The Tauri host (system WebView) and pinned Node: wait briefly if `bins-win` is still saving its cache,
       # then restore and `--check` without recompiling.
       - name: Wait for release Tauri shell cache from bins-win

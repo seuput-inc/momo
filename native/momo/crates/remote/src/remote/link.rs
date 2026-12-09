@@ -267,7 +267,7 @@ impl Conn {
             },
             sender: Sender { sealer, outgoing },
             listening: options.listen,
-            router: None,
+            router: options.router,
             traffic: options.traffic,
             tap: false,
             closing: None,
@@ -291,6 +291,8 @@ pub struct LinkOptions {
     pub listen: bool,
     /// Count what crosses for the traffic line (the host's device links), flushed every `every`.
     pub traffic: Option<TrafficOptions>,
+    /// Frames the core reads itself from the first one on (a host link: a device's order exchange), as `Route`.
+    pub router: Option<Router>,
 }
 
 pub struct TrafficOptions {
