@@ -14,7 +14,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { expect, test } from "@playwright/test";
 import { en } from "../src/renderer/locales/en";
-import { exitApp, readRecords } from "./harness";
+import { exitApp, readRecords, watchExternalOpens } from "./harness";
 import {
 	connectHost,
 	freePort,
@@ -45,13 +45,7 @@ test("a host's browser sign-in comes back through this computer's loopback and c
 		host = await launchRemote(hostProfile);
 		client = await launchRemote(clientProfile);
 		const a = client.page;
-		await client.app.evaluate(({ shell }) => {
-			const opened: string[] = [];
-			Object.assign(globalThis, { openedUrls: opened });
-			shell.openExternal = async (url: string) => {
-				opened.push(url);
-			};
-		});
+		const opened = await watchExternalOpens(client.app);
 		const deviceId = await connectHost(host.page, a, "Host B");
 		await openHostFolder(a, deviceId, hostProfile.project);
 
@@ -76,9 +70,8 @@ test("a host's browser sign-in comes back through this computer's loopback and c
 
 		// "Sign in with browser" opens the provider's page in this computer's browser.
 		await panel.getByRole("button", { name: en["providerList.login.openBrowser"] }).click();
-		const app = client.app;
-		await expect.poll(() => app.evaluate(() => Reflect.get(globalThis, "openedUrls"))).toHaveLength(1);
-		const [authorize] = (await app.evaluate(() => Reflect.get(globalThis, "openedUrls"))) as string[];
+		await expect.poll(opened).toHaveLength(1);
+		const [authorize] = await opened();
 		expect(authorize).toMatch(/^https:\/\/claude\.ai\/oauth\/authorize/);
 		const authorization = new URL(authorize ?? "");
 		const redirect = new URL(authorization.searchParams.get("redirect_uri") ?? "");

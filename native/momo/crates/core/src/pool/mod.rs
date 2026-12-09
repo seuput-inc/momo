@@ -277,6 +277,48 @@ pub(crate) async fn ipc_reorder_window_tabs(
     .await?
 }
 
+/// `tab:set-view` / `tab:set-active` served by the core itself (was main's `setTabView` over `tabs.ipcPort`): window
+/// `win` focuses `focused` and wires full streams for `visible` (`split` and `remembered` as main sent them). False when
+/// the pool refuses it, or there is no pool yet.
+pub(crate) async fn ipc_set_tab_view(
+    id: Option<u64>,
+    win: i64,
+    focused: String,
+    visible: Vec<String>,
+    split: Value,
+    remembered: Option<Value>,
+) -> Result<bool, Fault> {
+    on_pool(id, move |ctx| {
+        Box::pin(async move {
+            match ctx {
+                Some(ctx) => {
+                    ctx.set_tab_view(win, &focused, &visible, &split, remembered.as_ref())
+                        .await
+                }
+                None => Ok(false),
+            }
+        })
+    })
+    .await?
+}
+
+/// `tab:get-session-owner`'s pool half (was main's `sessionOwner` over `tabs.ipcPort`): the tab and window of the pool
+/// that hold `path` (on `device`), else null.
+pub(crate) async fn ipc_session_owner(
+    id: Option<u64>,
+    path: String,
+    device: Option<String>,
+) -> Result<Value, Fault> {
+    on_pool(id, move |ctx| {
+        Box::pin(async move {
+            ctx.map_or(Value::Null, |ctx| {
+                ctx.session_owner(&path, device.as_deref())
+            })
+        })
+    })
+    .await
+}
+
 fn call(id: u64, method: &str, params: &RawValue) -> Outcome {
     let Some(ctx) = POOLS.with(|pools| pools.borrow().get(&id).cloned()) else {
         return Outcome::fault("no_instance", format!("No pool {id}"));

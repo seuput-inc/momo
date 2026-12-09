@@ -5,7 +5,7 @@ import * as path from "node:path";
 import { expect, type Page, test } from "@playwright/test";
 import type { ElectronApplication } from "playwright";
 import { writeLegacyIdentity } from "../src/main/remote/test-legacy-peer";
-import { exitApp, fixtureOmp, launchApp, readRecords, walkRemotePicker } from "./harness";
+import { exitApp, fixtureOmp, launchApp, readRecords, walkRemotePicker, watchExternalOpens } from "./harness";
 import {
 	availableHost,
 	freePort,
@@ -232,13 +232,7 @@ test("@smoke connects two computers over the tailnet with no code, runs a prompt
 		// A would stand in for B's callback on its own loopback; that port is taken
 		// here (`takenPort`), so A says so, and the redirect A's browser ends on is
 		// pasted back to B's omp.
-		await client.app.evaluate(({ shell }) => {
-			const opened: string[] = [];
-			Object.assign(globalThis, { openedUrls: opened });
-			shell.openExternal = async (url: string) => {
-				opened.push(url);
-			};
-		});
+		const opened = await watchExternalOpens(client.app);
 		// Providers to connect sit behind "Add a provider" once one (the fixture) is connected.
 		await settings.getByRole("button", { name: "Add a provider" }).click();
 		const anthropic = settings.locator("[data-login-panel]");
@@ -249,9 +243,7 @@ test("@smoke connects two computers over the tailnet with no code, runs a prompt
 			`Port ${takenPort} is in use on this computer, so the browser can't come back by itself.`,
 		);
 		await anthropic.getByRole("button", { name: "Sign in with browser" }).click();
-		await expect
-			.poll(() => client?.app.evaluate(() => Reflect.get(globalThis, "openedUrls")))
-			.toEqual([expect.stringMatching(/^https:\/\/claude\.ai\/oauth\/authorize\?/)]);
+		await expect.poll(opened).toEqual([expect.stringMatching(/^https:\/\/claude\.ai\/oauth\/authorize\?/)]);
 		const redirect = "http://localhost:54545/callback?code=abc&state=xyz";
 		// B's callback port is taken on A's loopback, so the code paste starts open.
 		await anthropic.getByLabel("Authorization code or redirect address").fill(redirect);

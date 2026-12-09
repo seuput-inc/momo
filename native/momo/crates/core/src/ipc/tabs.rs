@@ -1,10 +1,13 @@
 //! Direct core IPC handlers for all 10 `tab:*` session-tab channels (H(c), routed `tauri-shell -> momo-core`).
 //!
 //! `tab:seen-since-run`, `tab:reorder` (axis 1, #190) and `tab:get-all` (#198) read and change only what the core's
-//! pool owns, so the core answers them itself. The rest still ask main over `tabs.ipcPort`: each needs a handle only
-//! main holds (a sidecar, a window's focus, a bot chat, the hosted sessions' summaries).
+//! pool owns, so the core answers them itself. `tab:set-view`, `tab:set-active` and `tab:get-session-owner` (#204)
+//! are the pool's too: main is asked only what it alone knows, after the pool answered (`lookedAt`: whether the window
+//! is looked at, then its banners and summaries; `hostedHolds`: whether a paired device's tab here runs the file). The
+//! rest still ask main over `tabs.ipcPort`: each needs a handle only main holds (a sidecar, a bot chat, an agent's
+//! close).
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::ipc::port::IpcPort;
 use crate::ipc::{Handled, IpcContext};
@@ -35,8 +38,33 @@ pub(super) fn ipc_get_all(ctx: IpcContext, _args: Vec<Value>) -> Handled {
     })
 }
 
+/// `{sessionPath, device?}`: the pool's tab and window holding the file; on this computer, a paired device's tab here
+/// running it reads `{tabId: "", winId: 0, hosted: true}` (main's `hostedHolds`). Null otherwise.
 pub(super) fn ipc_get_session_owner(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    PORT.ask_value("getSessionOwner", ctx, args)
+    Box::pin(async move {
+        let payload = args.first().cloned().unwrap_or(Value::Null);
+        let Some(path) = payload.get("sessionPath").and_then(Value::as_str) else {
+            return Ok(Some(Value::Null));
+        };
+        let device = payload
+            .get("device")
+            .and_then(Value::as_str)
+            .filter(|device| !device.is_empty())
+            .map(str::to_owned);
+        let local = device.is_none();
+        let owner = crate::pool::ipc_session_owner(None, path.to_owned(), device).await?;
+        if !owner.is_null() || !local {
+            return Ok(Some(owner));
+        }
+        let held = PORT
+            .ask_value("hostedHolds", ctx, vec![json!({"sessionPath": path})])
+            .await?;
+        Ok(Some(if held == Some(Value::Bool(true)) {
+            json!({"tabId": "", "winId": 0, "hosted": true})
+        } else {
+            Value::Null
+        }))
+    })
 }
 
 pub(super) fn ipc_open_bot_chat(ctx: IpcContext, args: Vec<Value>) -> Handled {
@@ -67,16 +95,75 @@ pub(super) fn ipc_seen_since_run(_ctx: IpcContext, _args: Vec<Value>) -> Handled
     Box::pin(async move { Ok(Some(crate::pool::ipc_seen_since_run(None).await?)) })
 }
 
+/// `{tabId}`: the window shows only that tab, focused (`tab:set-view` with it alone).
 pub(super) fn ipc_set_active(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    PORT.ask_value("setActive", ctx, args)
+    Box::pin(async move {
+        let Some(tab) = args
+            .first()
+            .and_then(|payload| payload.get("tabId"))
+            .and_then(Value::as_str)
+        else {
+            return Ok(Some(Value::Bool(false)));
+        };
+        let tab = tab.to_owned();
+        set_view(ctx, tab.clone(), vec![tab], Value::Null, None).await
+    })
 }
 
 pub(super) fn ipc_set_backend(ctx: IpcContext, args: Vec<Value>) -> Handled {
     PORT.ask_value("setBackend", ctx, args)
 }
 
+/// `{focusedTabId, visibleTabIds, split?, rememberedSplits?}`: false without a window or a focused id and a visible list,
+/// else the pool's answer.
 pub(super) fn ipc_set_view(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    PORT.ask_value("setView", ctx, args)
+    Box::pin(async move {
+        let payload = args.first().cloned().unwrap_or(Value::Null);
+        let (Some(focused), Some(visible)) = (
+            payload.get("focusedTabId").and_then(Value::as_str),
+            payload.get("visibleTabIds").and_then(Value::as_array),
+        ) else {
+            return Ok(Some(Value::Bool(false)));
+        };
+        let visible = visible
+            .iter()
+            .filter_map(|id| id.as_str().map(str::to_owned))
+            .collect();
+        let split = payload.get("split").cloned().unwrap_or(Value::Null);
+        let remembered = payload
+            .get("rememberedSplits")
+            .filter(|value| !value.is_null())
+            .cloned();
+        set_view(ctx, focused.to_owned(), visible, split, remembered).await
+    })
+}
+
+/// The pool shows `visible` in the caller's window with `focused` focused; when it did, main hears which tabs the window
+/// shows now (`lookedAt`: a window the person looks at has seen them). Main's answer never undoes the view.
+async fn set_view(
+    ctx: IpcContext,
+    focused: String,
+    visible: Vec<String>,
+    split: Value,
+    remembered: Option<Value>,
+) -> Result<Option<Value>, crate::server::Fault> {
+    let Some(win) = ctx.caller.window else {
+        return Ok(Some(Value::Bool(false)));
+    };
+    let shown =
+        crate::pool::ipc_set_tab_view(None, win, focused, visible.clone(), split, remembered)
+            .await?;
+    if shown
+        && let Err(fault) = PORT
+            .ask_void("lookedAt", ctx, vec![json!({"tabIds": visible})])
+            .await
+    {
+        eprintln!(
+            "momo-core: tab view shown but main did not hear it was looked at: {} {}",
+            fault.code, fault.message
+        );
+    }
+    Ok(Some(Value::Bool(shown)))
 }
 
 pub(super) fn ipc_spawn(ctx: IpcContext, args: Vec<Value>) -> Handled {
@@ -128,14 +215,11 @@ mod tests {
         PORT.replace(None);
 
         assert_eq!(
-            ipc_get_session_owner(
-                ctx(Some(1), None),
-                vec![json!({"sessionPath": "/s/a.jsonl"})]
-            )
-            .await
-            .err()
-            .unwrap()
-            .code,
+            ipc_spawn(ctx(Some(1), None), vec![json!({"cwd": "/repo"})])
+                .await
+                .err()
+                .unwrap()
+                .code,
             "tabs_unavailable"
         );
 
@@ -179,33 +263,6 @@ mod tests {
                 json!(true),
             ),
             (
-                "setActive",
-                tokio::spawn(ipc_set_active(
-                    ctx(Some(2), None),
-                    vec![json!({"tabId": "tab-1"})],
-                )),
-                "true",
-                json!(true),
-            ),
-            (
-                "setView",
-                tokio::spawn(ipc_set_view(
-                    ctx(Some(-1), Some("conn-t")),
-                    vec![json!({"focusedTabId": "tab-1", "visibleTabIds": ["tab-1"]})],
-                )),
-                "true",
-                json!(true),
-            ),
-            (
-                "getSessionOwner",
-                tokio::spawn(ipc_get_session_owner(
-                    ctx(Some(2), None),
-                    vec![json!({"sessionPath": "/s/a.jsonl"})],
-                )),
-                "null",
-                Value::Null,
-            ),
-            (
                 "openBotChat",
                 tokio::spawn(ipc_open_bot_chat(
                     ctx(Some(2), None),
@@ -227,5 +284,85 @@ mod tests {
         }
 
         PORT.replace(None);
+    }
+
+    #[tokio::test]
+    async fn session_owner_asks_main_only_whether_a_hosted_tab_runs_a_file_no_tab_owns() {
+        let _guard = crate::ipc::TEST_LOCK.lock().await;
+        PORT.replace(None);
+        let (events, _tx, mut frames) = Events::capture();
+        let port = Port::open(&events, 93_202, Value::Null).unwrap();
+        PORT.replace(Some(Arc::clone(&port)));
+
+        // No sessionPath: null, main never asked.
+        assert_eq!(
+            ipc_get_session_owner(ctx(Some(2), None), vec![json!({})])
+                .await
+                .unwrap(),
+            Some(Value::Null)
+        );
+        // A paired host's file no tab here owns: null, main never asked (hosted tabs are this computer's only).
+        assert_eq!(
+            ipc_get_session_owner(
+                ctx(Some(2), None),
+                vec![json!({"sessionPath": "/s/tabs-rs-none.jsonl", "device": "dev-1"})]
+            )
+            .await
+            .unwrap(),
+            Some(Value::Null)
+        );
+        for (held, expected) in [
+            ("true", json!({"tabId": "", "winId": 0, "hosted": true})),
+            ("false", Value::Null),
+        ] {
+            let call = tokio::spawn(ipc_get_session_owner(
+                ctx(Some(2), None),
+                vec![json!({"sessionPath": "/s/tabs-rs-none.jsonl", "device": ""})],
+            ));
+            let frame = frames.recv().await.unwrap();
+            let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
+            assert_eq!(parsed["data"]["method"], "hostedHolds");
+            assert_eq!(
+                parsed["data"]["args"]["args"][0]["sessionPath"],
+                "/s/tabs-rs-none.jsonl"
+            );
+            apply_answer(&port, parsed["data"]["ask"].as_u64().unwrap(), Ok(held));
+            assert_eq!(call.await.unwrap().unwrap(), Some(expected));
+        }
+
+        PORT.replace(None);
+    }
+
+    #[tokio::test]
+    async fn a_view_the_pool_refuses_or_a_caller_without_a_window_is_false_and_main_never_hears() {
+        let _guard = crate::ipc::TEST_LOCK.lock().await;
+        PORT.replace(None);
+        for (caller, call) in [
+            (ctx(None, Some("conn-v")), json!({"tabId": "tabs-rs-a"})),
+            (ctx(Some(2), None), json!({})),
+            (ctx(Some(2), None), json!({"tabId": "tabs-rs-unknown"})),
+        ] {
+            assert_eq!(
+                ipc_set_active(caller, vec![call]).await.unwrap(),
+                Some(Value::Bool(false))
+            );
+        }
+        for (caller, call) in [
+            (
+                ctx(None, Some("conn-v")),
+                json!({"focusedTabId": "tabs-rs-a", "visibleTabIds": ["tabs-rs-a"]}),
+            ),
+            (ctx(Some(2), None), json!({"focusedTabId": "tabs-rs-a"})),
+            (
+                ctx(Some(2), None),
+                json!({"focusedTabId": "tabs-rs-unknown", "visibleTabIds": ["tabs-rs-unknown"]}),
+            ),
+        ] {
+            // No port: a `lookedAt` ask would fault, and a refused view never makes one.
+            assert_eq!(
+                ipc_set_view(caller, vec![call]).await.unwrap(),
+                Some(Value::Bool(false))
+            );
+        }
     }
 }

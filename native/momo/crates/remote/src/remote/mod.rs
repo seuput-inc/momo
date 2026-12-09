@@ -311,9 +311,11 @@ fn first_arg(args: Vec<Value>) -> Value {
     args.into_iter().next().unwrap_or(Value::Null)
 }
 
-pub fn ipc_set_device_section_order(ctx: IpcContext, args: Vec<Value>) -> Handled {
+/// `devices::section_order` stores the window's order on this core's instance and spreads it.
+pub fn ipc_set_device_section_order(_ctx: IpcContext, args: Vec<Value>) -> Handled {
     Box::pin(async move {
-        let _ = ask_ipc("setDeviceSectionOrder", ctx, args).await?;
+        let devices = devices::naming::sole()?;
+        devices.set_section_order(&first_arg(args)).await?;
         Ok(None)
     })
 }
@@ -639,7 +641,7 @@ mod ipc_tests {
     }
 
     #[tokio::test]
-    async fn ipc_remote_forwards_get_state_void_and_window_id_over_port() {
+    async fn ipc_remote_forwards_get_state_and_window_id_over_port() {
         let _guard = crate::ipc::TEST_LOCK.lock().await;
         if let Some(prev) = IPC_PORT.lock().unwrap().take() {
             prev.close();
@@ -666,18 +668,6 @@ mod ipc_tests {
             get_state.await.unwrap().unwrap(),
             Some(json!({"enabled": true}))
         );
-
-        let set_order = tokio::spawn(ipc_set_device_section_order(
-            ctx(Some(7)),
-            vec![json!(["a", "b"])],
-        ));
-        let frame = frames.recv().await.unwrap();
-        let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
-        assert_eq!(parsed["data"]["method"], "setDeviceSectionOrder");
-        assert_eq!(parsed["data"]["args"]["hasArg"], true);
-        assert_eq!(parsed["data"]["args"]["arg"], json!(["a", "b"]));
-        apply_answer(&port, parsed["data"]["ask"].as_u64().unwrap(), Ok("null"));
-        assert_eq!(set_order.await.unwrap().unwrap(), None);
 
         let watch = tokio::spawn(ipc_watch_tailnet(ctx(Some(-3)), vec![json!(true)]));
         let frame = frames.recv().await.unwrap();

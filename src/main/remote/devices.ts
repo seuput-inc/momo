@@ -79,7 +79,6 @@ import {
 	BOTS_ROOM_EVENT,
 	BotsRoomPostSchema,
 	DEVICE_ORDER_CHANGED,
-	DEVICE_ORDER_EXCHANGE,
 	DEVICE_RENAME_EVENT,
 	HOST_NAME_EVENT,
 	ITEMS_CHANGE_METHOD,
@@ -154,8 +153,6 @@ const PeerLimitsPayload = z.object({
 const HOST_ENABLED_KEY = "remote.hostEnabled";
 /** The one "approve new devices" switch, shared with Mobile web (`MOBILE_WEB_PREFS.confirmNewDevices`, written there). */
 const CONFIRM_KEY = "mobileWeb.confirmNewDevices";
-/** When code-paired hosts were matched to tailnet nodes (epoch ms); unset = not yet. */
-const MIGRATED_KEY = "remote.tailnetMigratedAt";
 
 /** A refusal (or this side's verdict) as the error code the renderer localizes. */
 function remoteErrorCode(code: string): IpcErrorCode {
@@ -170,7 +167,6 @@ export interface RemoteDevicesDeps {
 	identity: Identity;
 	appVersion: string;
 	prefs: { get(key: string): unknown; set(key: string, value: unknown): void };
-	deviceOrderStore: RemoteDevicesDeps["prefs"];
 	/** Send to every window. */
 	broadcast: (channel: string, data: unknown) => void;
 	/** Host role services (this machine's sidecars, sessions, files). */
@@ -283,7 +279,6 @@ export class RemoteDevices {
 	constructor(deps: RemoteDevicesDeps) {
 		this.#deps = deps;
 		this.#identity = deps.identity;
-		const folds = deps.prefs.get("sidebarFolds");
 		this.#keepAwake = new KeepAwakePolicy({
 			blocker: deps.powerSaveBlocker,
 			onChange: () => this.#broadcastState(),
@@ -291,8 +286,6 @@ export class RemoteDevices {
 		this.#sharing = SharingCore.open({
 			identity: deps.identity,
 			userData: deps.userData,
-			orderStore: deps.deviceOrderStore,
-			legacyOrder: folds && typeof folds === "object" && "deviceOrder" in folds ? folds.deviceOrder : undefined,
 			appVersion: deps.appVersion,
 			prefsFile: path.join(deps.userData, "prefs.json"),
 			hostName: localHostName(),
@@ -309,7 +302,6 @@ export class RemoteDevices {
 			traffic: deps.logLink !== undefined,
 			keepAwake: () => this.#keepAwake.policyId(),
 			keepAwakeEnabled: this.#keepAwakeEnabled(),
-			migratedAt: typeof deps.prefs.get(MIGRATED_KEY) === "number" ? (deps.prefs.get(MIGRATED_KEY) as number) : null,
 			...(deps.log ? { log: deps.log } : {}),
 			onState: () => this.#told(),
 			onComputers: computers => this.#deps.broadcast(IPC_EVENTS.REMOTE_TAILNET, computers),
@@ -369,7 +361,6 @@ export class RemoteDevices {
 	/** Code-paired hosts were matched to nodes once: remembered (the core keeps the ones not found, named once). */
 	#migrated(migration: { at: number; forgotten: string[]; removed: string[] }): void {
 		for (const deviceId of migration.removed) this.#unlink(deviceId);
-		this.#deps.prefs.set(MIGRATED_KEY, migration.at);
 		if (migration.forgotten.length > 0) this.#deps.log?.("migration", { forgotten: migration.forgotten.length });
 	}
 
@@ -503,28 +494,11 @@ export class RemoteDevices {
 		return this.#broadcastState();
 	}
 
-	async setDeviceSectionOrder(order: unknown): Promise<void> {
-		const sharing = await this.#sharing;
-		if (await sharing.editOrder("set", order)) this.#deviceOrderChanged();
-	}
-
-	#deviceOrderChanged(except?: string): void {
-		this.#host?.deviceOrderChanged(except);
-		for (const [id, link] of this.#links) {
-			if (id !== except && link.client.state === "online") void this.#exchangeDeviceOrder(id, link);
-		}
-	}
-
-	async #exchangeDeviceOrder(id: string, link: HostLink): Promise<void> {
-		try {
-			const sharing = await this.#sharing;
-			const reply = await link.client.request(DEVICE_ORDER_EXCHANGE, sharing.orderRows);
-			const current = () => this.#links.get(id) === link && link.client.state === "online";
-			if (await sharing.editOrder("merge", reply, current)) this.#deviceOrderChanged(id);
-		} catch (error) {
-			// An older host does not exchange ranks; a dropped link exchanges on reconnect.
-			if (!(error instanceof RemoteError)) console.warn("[remote] could not apply the sidebar device order", error);
-		}
+	/** The core exchanges sidebar order ranks with host `id` and spreads what changed (`devices/section_order.rs`). */
+	#exchangeDeviceOrder(id: string): void {
+		this.#core
+			?.exchangeOrder(id)
+			.catch(error => console.warn("[remote] could not exchange the sidebar device order", error));
 	}
 
 	/** General's keep-awake switch changed: the host's blocker follows it at once. */
@@ -1065,9 +1039,10 @@ export class RemoteDevices {
 							throw codedError("remote_blocked", "This device may not exchange sidebar order");
 						return true;
 					};
-					if (await sharing.editOrder("merge", ranks, authorized)) this.#deviceOrderChanged(peer.deviceId);
 					authorized();
-					return sharing.orderRows;
+					const rows = await sharing.mergeOrder(peer.deviceId, ranks);
+					authorized();
+					return rows;
 				},
 				renameSelf: (name, by) => {
 					console.info(`[remote] ${by.name} (${by.deviceId}) renamed this computer to "${name}"`);
@@ -1151,7 +1126,7 @@ export class RemoteDevices {
 			if (link.itemsFeedRequested) for (const listener of this.#itemsListeners) listener(deviceId, true);
 			void this.#readBots(deviceId, link);
 			if (this.#legacyBotsDemand) void this.#readLegacy(deviceId, link).catch(() => {});
-			void this.#exchangeDeviceOrder(deviceId, link);
+			this.#exchangeDeviceOrder(deviceId);
 			void this.#readSummaries(deviceId, link);
 			void this.#readRemoteOpened(link);
 			void this.#readWebLink(link);
@@ -1179,7 +1154,7 @@ export class RemoteDevices {
 				return;
 			}
 			if (event === DEVICE_ORDER_CHANGED) {
-				void this.#exchangeDeviceOrder(deviceId, link);
+				this.#exchangeDeviceOrder(deviceId);
 				return;
 			}
 			if (event === BOTS_ROOM_EVENT) {

@@ -16,7 +16,7 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { type ElectronApplication, expect, type Page, test } from "@playwright/test";
-import { capture, exitApp, launchApp, pressShortcutUntilVisible, variants } from "./harness";
+import { capture, exitApp, launchApp, pressShortcutUntilVisible, variants, watchExternalOpens } from "./harness";
 
 type Language = "en" | "ko";
 type Theme = "light" | "dark";
@@ -159,13 +159,7 @@ for (const [language, theme] of variants(RUNS)) {
 		test.setTimeout(120_000);
 		const { app, page, desktop, errors } = await launch(language, theme);
 		await countChimeNotes(page);
-		await app.evaluate(({ shell }) => {
-			const opened: string[] = [];
-			Reflect.set(globalThis, "__openedUrls", opened);
-			shell.openExternal = async (url: string) => {
-				opened.push(url);
-			};
-		});
+		const opened = await watchExternalOpens(app);
 		const awake = () =>
 			app.evaluate(({ powerSaveBlocker }) =>
 				Array.from({ length: 64 }, (_, id) => powerSaveBlocker.isStarted(id)).some(Boolean),
@@ -229,7 +223,7 @@ for (const [language, theme] of variants(RUNS)) {
 		if (!asideBox || !workspaceBox) throw new Error("expected the panel and workspace boxes");
 		// The panel takes the left edge beside the sidebar; the session workspace starts after it.
 		expect(asideBox.x).toBeLessThan(workspaceBox.x);
-		expect(await app.evaluate(() => Reflect.get(globalThis, "__openedUrls"))).toEqual([]);
+		expect(await opened()).toEqual([]);
 		await capture(page, `preview-left-${language}-${theme}`);
 		expect(errors).toEqual([]);
 	});

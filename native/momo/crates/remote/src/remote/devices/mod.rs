@@ -15,6 +15,7 @@ pub mod gate;
 pub mod host_call;
 pub mod naming;
 mod order;
+pub mod section_order;
 pub mod tab;
 pub mod tabs;
 
@@ -135,6 +136,8 @@ pub struct Devices {
     keep_awake: Option<u64>,
     peers: Arc<Mutex<Store>>,
     hosts: Arc<Mutex<Store>>,
+    /// `<userData>/sidebar-device-order.json`, where the order's ranks are kept (`section_order`).
+    order_file: String,
     order: Mutex<order::Order>,
     order_write: tokio::sync::Mutex<()>,
     /// The codes `isIpcErrorCode` knows (`IPC_ERROR_CODES`, ipc-error-codes.ts), handed in by main: a host's failure
@@ -483,10 +486,7 @@ impl Devices {
             removed.push(device);
         }
         let at = clock::now_ms();
-        self.inner().migrated_at = Some(at as f64);
-        if !forgotten.is_empty() {
-            self.forget_hosts(forgotten.clone());
-        }
+        self.migrated(at, forgotten.clone());
         self.events.send(
             "remote.devices.migrated",
             &json!({"devices": self.id, "at": at, "forgotten": forgotten, "removed": removed}),
@@ -1109,10 +1109,6 @@ struct OpenParams {
     keep_awake: Option<u64>,
     #[serde(default)]
     keep_awake_enabled: bool,
-    /// Pref `remote.tailnetMigratedAt`; absent: code-paired hosts are matched on the first poll.
-    migrated_at: Option<f64>,
-    #[serde(default)]
-    order_rows: Value,
     #[serde(default)]
     known_codes: Vec<String>,
 }
@@ -1121,7 +1117,16 @@ async fn open(call: Call) -> Result<Reply, Fault> {
     let params: OpenParams = call.params()?;
     let identity = super::identity(&params.identity)?;
     let id = super::next_id();
-    let order = order::Order::new(&identity.device_id, &params.order_rows)?;
+    let order_file = params
+        .user_data
+        .join(section_order::ORDER_FILE)
+        .to_string_lossy()
+        .into_owned();
+    let (order, legacy_order) = section_order::stored(
+        &identity.device_id,
+        &order_file,
+        params.prefs_file.as_deref(),
+    )?;
     let devices = Arc::new_cyclic(|me| Devices {
         id,
         events: call.events.clone(),
@@ -1139,6 +1144,7 @@ async fn open(call: Call) -> Result<Reply, Fault> {
         keep_awake: params.keep_awake,
         peers: store::open(&params.user_data, Kind::Peers),
         hosts: store::open(&params.user_data, Kind::Hosts),
+        order_file,
         order: Mutex::new(order),
         order_write: tokio::sync::Mutex::const_new(()),
         known_codes: Arc::new(params.known_codes.into_iter().collect()),
@@ -1149,7 +1155,7 @@ async fn open(call: Call) -> Result<Reply, Fault> {
             loopback: params.loopback,
             keep_awake_enabled: params.keep_awake_enabled,
             running_tabs: false,
-            migrated_at: params.migrated_at,
+            migrated_at: None,
             disposed: false,
             phase: "not-running",
             tailnet_name: None,
@@ -1168,10 +1174,11 @@ async fn open(call: Call) -> Result<Reply, Fault> {
         me: me.clone(),
     });
     devices.read_prefs();
+    if let Some(legacy) = legacy_order {
+        devices.import_order(&legacy).await;
+    }
     INSTANCES.relock().insert(id, Arc::clone(&devices));
-    Reply::json(
-        &json!({"devices": id, "state": devices.snapshot(), "orderRows": devices.order.relock().wire()}),
-    )
+    Reply::json(&json!({"devices": id, "state": devices.snapshot()}))
 }
 
 fn host_ids(hosts: &[Map<String, Value>]) -> Vec<String> {
@@ -1179,65 +1186,6 @@ fn host_ids(hosts: &[Map<String, Value>]) -> Vec<String> {
         .iter()
         .filter_map(|host| text(host, "deviceId"))
         .collect()
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-enum OrderEdit {
-    Set,
-    Merge,
-    Migrate,
-}
-
-#[derive(Deserialize)]
-struct OrderRequest {
-    devices: u64,
-    ticket: u64,
-    op: OrderEdit,
-    #[serde(default)]
-    value: Value,
-}
-
-async fn edit_order(call: Call) -> Result<Reply, Fault> {
-    let req: OrderRequest = call.params()?;
-    let devices = instance_or_fault(req.devices)?;
-    let _writer = devices.order_write.lock().await;
-    let mut next = devices.order.relock().clone();
-    let changed = match req.op {
-        OrderEdit::Merge => next.merge(&req.value),
-        op => {
-            let hosts = host_ids(&devices.hosts.relock().list());
-            match op {
-                OrderEdit::Set => next.set(&req.value, &hosts)?,
-                OrderEdit::Migrate => next.migrate(&req.value, &hosts),
-                OrderEdit::Merge => unreachable!(),
-            }
-        }
-    };
-    if !changed {
-        return Reply::json(&false);
-    }
-    let rows = next.wire();
-    // SafeStore owns both the published file and the newest value waiting for disk space.
-    // A failed set must not advance the visible clock or spread the rejected order.
-    let saved = super::ask(
-        &call.events,
-        "saveOrder",
-        json!({"devices": devices.id, "ticket": req.ticket, "rows": rows}),
-    )
-    .await;
-    if saved != Some(Value::Bool(true)) {
-        return Err(Fault::new(
-            "io",
-            saved
-                .as_ref()
-                .and_then(Value::as_str)
-                .unwrap_or("The sidebar device order could not be saved"),
-        ));
-    }
-    *devices.order.relock() = next;
-    devices.tell();
-    Reply::json(&true)
 }
 
 #[derive(Deserialize)]
@@ -1616,9 +1564,6 @@ async fn connect_first(call: Call) -> Result<Reply, Fault> {
 pub fn register(registry: &mut Registry) {
     tabs::register(registry);
     registry.add("remote.devices.open", |call| Box::pin(open(call)));
-    registry.add("remote.devices.editOrder", |call| {
-        Box::pin(edit_order(call))
-    });
     registry.add("remote.devices.start", |call| Box::pin(start(call)));
     registry.add("remote.devices.poll", |call| Box::pin(poll(call)));
     registry.add("remote.devices.setHost", |call| Box::pin(set_host(call)));
@@ -1631,6 +1576,7 @@ pub fn register(registry: &mut Registry) {
     });
     registry.add("remote.devices.peerName", |call| Box::pin(peer_name(call)));
     naming::register(registry);
+    section_order::register(registry);
     registry.add("remote.devices.dispose", |call| Box::pin(dispose(call)));
     registry.add_push("remote.devices.configure", configure);
     registry.add_push("remote.devices.wake", wake_push);
