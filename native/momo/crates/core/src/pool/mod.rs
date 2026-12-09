@@ -393,11 +393,14 @@ pub(crate) async fn ipc_close_plan(
 }
 
 /// `tab:close`'s release (was main's `releaseTab` call): only the same idle entry and turn for an automatic close,
-/// refused atomically while a turn or compaction runs with `reject_if_busy`. No pool yet: false.
+/// refused atomically while a turn or compaction runs with `reject_if_busy`. `unless_dirty` (an agent's close of a
+/// paired page's tab): refused while a live connection of that page names the tab dirty, checked in the step that
+/// removes it; a guard the core cannot read keeps the tab. No pool yet: false.
 pub(crate) async fn ipc_release_tab(
     id: Option<u64>,
     tab: String,
     expected_turn: Option<Value>,
+    unless_dirty: Option<Value>,
     reject_if_busy: bool,
 ) -> Result<bool, Fault> {
     on_pool(id, move |ctx| {
@@ -412,7 +415,33 @@ pub(crate) async fn ipc_release_tab(
                     None => return Ok(false),
                 },
             };
-            ctx.release_tab(&tab, expected, None, reject_if_busy).await
+            let guard = match unless_dirty {
+                None => None,
+                Some(value) => match FileEditGuard::parse(&value) {
+                    Some(guard) => Some(guard),
+                    None => return Ok(false),
+                },
+            };
+            ctx.release_tab(&tab, expected, guard.as_ref(), reject_if_busy)
+                .await
+        })
+    })
+    .await?
+}
+
+/// Window `win` hears that its tab `tab` was closed for it (an agent's close: the window did not ask), as it hears a
+/// tab whose session was deleted (`TAB_LIST_CHANGED` `closed`). No pool yet: nothing to tell.
+pub(crate) async fn ipc_announce_closed(
+    id: Option<u64>,
+    win: i64,
+    tab: String,
+) -> Result<(), Fault> {
+    on_pool(id, move |ctx| {
+        Box::pin(async move {
+            let Some(ctx) = ctx else {
+                return Ok(());
+            };
+            ctx.send_tab_list(win, Some(&[tab]), None).await
         })
     })
     .await?
