@@ -15,7 +15,7 @@ The core's wire (`crates/base/src/wire.rs`), over the named pipe / unix socket t
 - request `{"id": n, "method": "...", "params": {...}}`, answer `{"id": n, "ok": true, "result": ...}` or
   `{"id": n, "ok": false, "error": {"code": "...", "message": "..."}}`, event `{"event": "...", "data": {...}}`;
 - `"bin": n` on any frame (request, answer, event): exactly `n` raw bytes follow the newline and belong to that frame;
-- `{"cancel": id}`: the sender no longer waits for request `id` (a `net.fetch` aborted, a `protocol.request` the page
+- `{"cancel": id}`: the sender no longer waits for request `id` (a `protocol.request` the page
   dropped); the other side may stop work and need not answer;
 - **both sides send requests**; ids are per direction (the shell's ids and Node's ids are independent counters). One
   writer per side, so frames never interleave. A malformed line is logged and skipped.
@@ -378,18 +378,14 @@ stores `folderAccessNoticeShown: true` through the core's `prefs.update` and sto
 
 ## 10. `net.*` (Electron's `net`)
 
-Chromium's network stack through CEF's `CefURLRequest`, so the system proxy, PAC and certificate store are Electron's.
+What main still uses of Electron's `net`: `isOnline()` (the launch fact `system.online`, then the shell's `net.online`
+events) and `resolveHost`. `net.fetch`, `net.chunk`/`net.end`, `net.cancel` and `net.login` (and the shim's
+`net.fetch()`/`net.request`, with the shell's CFNetwork/WinHTTP transport behind them) are gone: nothing in main called
+them once the core read the release and downloaded the installer (U1); H final's twenty-second unit deleted them.
 
 | Method | Asks | Params | Result |
 |---|---|---|---|
-| `net.fetch` | Node | `{reqId, url, method, headers: [[k, v]], hasBody, redirect: "follow"\|"manual"\|"error", partition?, credentials?: "include"\|"omit"\|"same-origin", bypassCustomProtocolHandlers?: boolean}` + `bin` = the body when `hasBody` | `{status, statusText, url, redirected, headers: [[k, v]]}` once the head arrived; the body follows as events `net.chunk {reqId}` (`bin`) and `net.end {reqId, error?: string}`, shell → Node. `redirect: "manual"` answers the 3xx itself. A `{cancel: id}` frame (or `net.cancel {reqId}` event, Node → shell) aborts. Network failure before the head → `error.code "failed"`, `message` = Chromium's `net::ERR_…`. |
-| `net.chunk` / `net.end` (events) | shell→Node | | |
-| `net.cancel` (event) | Node | `{reqId}` | |
-| `net.login` | shell | `{reqId, isProxy, scheme, host, port, realm}` | `{username, password}` or `{cancel: true}`: an HTTP authentication challenge (server or proxy) of the `net.fetch` `reqId` in flight (CEF `GetAuthCredentials`; answered asynchronously, no timeout on the shell's side beyond the request's own end). The shim raises Electron's `login` on that `net.request` with `authInfo` `{isProxy, scheme, host, port, realm}` and a `callback(username?, password?)`; no listener, or `callback()` with nothing, answers `{cancel: true}` and the challenge's 401/407 is the response, as in Electron. A `net.fetch` made by `net.fetch()` (no `ClientRequest`) always gets `{cancel: true}` |
 | `net.resolveHost` | Node | `{host, cacheUsage?}` | `{endpoints: [{address, family: "ipv4"\|"ipv6"}]}` |
-
-`net.request` (the streaming `ClientRequest` API `updater.ts` and electron-updater use) is built by the shim on
-`net.fetch` (`redirect: "manual"` + `net.chunk`), with `response`, `redirect`, `error`, `abort` semantics.
 
 ## 11. safeStorage
 
@@ -605,8 +601,7 @@ What the Rust shell does differently from this table or from Electron. README.md
   Preview pages produce only the `wc.event`.
 - **`wc.event preload-error`** `[preloadPath, {message, stack}]` is produced for `shell.js` throwing in an app page, via
   `POST /__shell/preload-error`; a throw in a Preview partition's preload (`app.rs`) is not reported.
-- **`net.fetch`**: `credentials: "same-origin"` behaves as `include`; `resolveHost` with `cacheUsage: "disallowed"` (or `"disabled"`) resolves with the OS resolver (`getaddrinfo`) on a worker thread, bypassing Chromium's host cache (it ignores Chromium's own DNS configuration, the OS resolver's cache still applies, and it answers `net::ERR_NAME_NOT_RESOLVED` after at most 15 s; `staleAllowed` behaves as `allowed`); an HTTP 401/407 challenge of a `net.fetch` is asked of Node with `net.login` (CEF re-asks after wrong credentials); request headers
-  `Content-Length`, `Host`, `Connection`, `Transfer-Encoding` are not forwarded; a body is streamed without back-pressure.
+- **`net.resolveHost`**: `cacheUsage: "disallowed"` (or `"disabled"`) resolves with the OS resolver (`getaddrinfo`) on a worker thread, bypassing any host cache (the OS resolver's cache still applies, and it answers `net::ERR_NAME_NOT_RESOLVED` after at most 15 s; `staleAllowed` behaves as `allowed`).
 - **Application menu accelerators** are matched by a message hook for typed keys; a key sent through the DevTools protocol
   (the e2e harness) reaches the shell as an unhandled key event and is matched there.
 - **`MOMO_TEST_SHELL_FAIL_START=1`** (test seam): the shell exits 1 right after CEF initialised, before `app.init` is
