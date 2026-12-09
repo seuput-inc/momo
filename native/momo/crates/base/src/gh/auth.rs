@@ -16,6 +16,7 @@
 //! whether gh printed them on stderr or stdout.
 
 use crate::handle;
+use crate::relock::Relock;
 use std::sync::{Arc, LazyLock, Mutex};
 
 use serde::{Deserialize, Serialize};
@@ -521,11 +522,7 @@ pub fn register(registry: &mut Registry) {
     handle!(registry, "gh.authPort", |call| async move {
         let PortParams { port } = call.params()?;
         let opened = Port::open(&call.events, port, Value::Null)?;
-        if let Some(prev) = AUTH_PORT
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .replace(opened)
-        {
+        if let Some(prev) = AUTH_PORT.relock().replace(opened) {
             prev.close();
         }
         Reply::json(&())
@@ -540,7 +537,7 @@ struct PortParams {
 static AUTH_PORT: LazyLock<Mutex<Option<Arc<Port<Value>>>>> = LazyLock::new(Default::default);
 
 async fn ask_auth(method: &str, args: Value) -> Result<Option<Value>, Fault> {
-    let port = AUTH_PORT.lock().unwrap_or_else(|p| p.into_inner()).clone();
+    let port = AUTH_PORT.relock().clone();
     let Some(port) = port else {
         return Err(Fault::new(
             "github_auth_unavailable",

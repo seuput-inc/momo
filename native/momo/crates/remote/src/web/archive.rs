@@ -20,6 +20,7 @@
 //!
 //! One archive per `userData` per core process. Each host starts its copy after binding and joins it at stop.
 
+use momo_base::relock::Relock;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io;
@@ -242,9 +243,7 @@ static ARCHIVES: LazyLock<Mutex<HashMap<PathBuf, Arc<AssetArchive>>>> =
 
 /// The one archive of this `userData` in the process.
 pub(super) fn open(user_data: &Path) -> Arc<AssetArchive> {
-    let mut archives = ARCHIVES
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut archives = ARCHIVES.relock();
     Arc::clone(archives.entry(user_data.to_path_buf()).or_insert_with(|| {
         Arc::new(AssetArchive {
             dir: user_data.join(FOLDER),
@@ -256,9 +255,7 @@ pub(super) fn open(user_data: &Path) -> Arc<AssetArchive> {
 
 impl AssetArchive {
     fn roots_guard(&self) -> MutexGuard<'_, Vec<PathBuf>> {
-        self.roots
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        self.roots.relock()
     }
 
     /// Folders holding a replaced build's `assets/`, newest first: where a missing `/assets/` file is looked for.
@@ -269,11 +266,7 @@ impl AssetArchive {
     /// Reserve the copy's place before spawning it so tasks cannot reorder two hosts' writes.
     fn turn(&self) -> Turn {
         let (done, next) = watch::channel(());
-        let before = self
-            .last
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .replace(next);
+        let before = self.last.relock().replace(next);
         Turn { before, done }
     }
 

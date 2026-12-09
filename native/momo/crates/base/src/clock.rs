@@ -6,6 +6,7 @@
 //! manual sleep at once. The link's ping and dead timers are not on it (R2: those tests run on real time).
 
 use crate::handle;
+use crate::relock::Relock;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
@@ -33,9 +34,7 @@ struct Manual {
 static MANUAL: LazyLock<Mutex<Option<Manual>>> = LazyLock::new(Mutex::default);
 
 fn manual() -> MutexGuard<'static, Option<Manual>> {
-    MANUAL
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+    MANUAL.relock()
 }
 
 /// Holds the clock: whatever reads, sets or arms it waits until the guard drops.

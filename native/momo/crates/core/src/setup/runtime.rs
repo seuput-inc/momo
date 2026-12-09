@@ -220,9 +220,7 @@ pub(crate) async fn tool_version_of(
     env: &BTreeMap<String, String>,
     scope: &Scope,
 ) -> Result<Value, Fault> {
-    let reply = |answer: ToolVersion<'_>| {
-        serde_json::to_value(answer).map_err(|error| Fault::new("internal", error.to_string()))
-    };
+    let reply = |answer: ToolVersion<'_>| serde_json::to_value(answer).map_err(Fault::internal);
     let name = Path::new(bin).file_name().and_then(|n| n.to_str());
     let tools: &[&str] = if cfg!(windows) {
         &[

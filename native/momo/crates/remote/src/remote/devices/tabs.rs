@@ -23,6 +23,7 @@
 //! Push `remote.client.send {client, call, method, params, timeoutMs}`: a request of main's own over the client's
 //! link, answered by the event `remote.client.answer {client, call, answer: {result} | {error}}`.
 
+use momo_base::relock::Relock;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
@@ -111,7 +112,7 @@ static TABS: LazyLock<Mutex<Tabs>> = LazyLock::new(Mutex::default);
 
 /// Never held while a tab runs: a tab's sink takes it.
 fn tabs() -> MutexGuard<'static, Tabs> {
-    TABS.lock().unwrap_or_else(|p| p.into_inner())
+    TABS.relock()
 }
 
 fn closes_of(client: u64) -> Arc<PendingTabCloses> {
@@ -243,7 +244,7 @@ impl Sink for TabSink {
                 hub_forget(self.handle);
             }
             other => {
-                let me = self.me.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                let me = self.me.relock().clone();
                 let (feeds, name, arg, events) = feeds_of(other, &self.forward);
                 deliver(Delivery {
                     pool: self.pool,
@@ -766,20 +767,8 @@ async fn open(call: Call) -> Result<Reply, Fault> {
                 .get(&device)
                 .is_some_and(|listed| listed.contains(reference))
         })),
-        offline_message: Arc::new(move || {
-            offline
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .offline
-                .clone()
-        }),
-        unanswered_message: Arc::new(move || {
-            unanswered
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .unanswered
-                .clone()
-        }),
+        offline_message: Arc::new(move || offline.relock().offline.clone()),
+        unanswered_message: Arc::new(move || unanswered.relock().unanswered.clone()),
         keep_on_host: Arc::new(move || keep.load(Ordering::SeqCst)),
         max_command_timeout_ms: params.max_command_timeout_ms,
         known_codes: Arc::new(params.known_codes.into_iter().collect()),
@@ -793,8 +782,7 @@ async fn open(call: Call) -> Result<Reply, Fault> {
             port: sign_in.port,
             failure: Arc::new(move || {
                 failure
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
+                    .relock()
                     .sign_in_failure
                     .clone()
                     .unwrap_or_else(|| json!({"title": "", "message": ""}))
@@ -810,7 +798,7 @@ async fn open(call: Call) -> Result<Reply, Fault> {
         me: Mutex::new(Weak::new()),
     });
     let tab = RemoteTab::new(options, Arc::new(ClientLink(client.clone())), sink.clone());
-    *sink.me.lock().unwrap_or_else(|e| e.into_inner()) = Arc::downgrade(&tab);
+    *sink.me.relock() = Arc::downgrade(&tab);
     tabs().entries.insert(
         handle,
         Entry {
@@ -859,7 +847,7 @@ fn tab_params(call: &Call) -> Result<(TabParams, Arc<RemoteTab>), Fault> {
     if let Some(words) = &params.words
         && let Some(entry) = tabs().entries.get(&params.tab)
     {
-        *entry.words.lock().unwrap_or_else(|e| e.into_inner()) = words.clone();
+        *entry.words.relock() = words.clone();
     }
     Ok((params, tab))
 }

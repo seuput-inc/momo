@@ -6,6 +6,7 @@
 //! that here; this holds the socket, hands main each frame the relay sends (`remotebytes.relay`), and ends the socket
 //! when main says or the relay does. A frame past the link's cap would never cross it, so it ends the socket.
 
+use momo_base::relock::Relock;
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex, MutexGuard};
 
@@ -28,9 +29,7 @@ static SOCKETS: LazyLock<Mutex<HashMap<u64, mpsc::UnboundedSender<Command>>>> =
     LazyLock::new(Mutex::default);
 
 fn sockets() -> MutexGuard<'static, HashMap<u64, mpsc::UnboundedSender<Command>>> {
-    SOCKETS
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+    SOCKETS.relock()
 }
 
 fn unavailable() -> Fault {

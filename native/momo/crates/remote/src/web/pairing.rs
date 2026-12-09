@@ -1,6 +1,7 @@
 //! Desktop approvals shared by phone and computer pairing. Install, answer, list and drain run on
 //! the wire's read loop; only the visit waiting for its answer runs in a separate task.
 
+use momo_base::relock::Relock;
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -37,7 +38,7 @@ struct Pending {
 static PENDING: Mutex<Vec<Pending>> = Mutex::new(Vec::new());
 
 fn pending() -> MutexGuard<'static, Vec<Pending>> {
-    PENDING.lock().unwrap_or_else(|err| err.into_inner())
+    PENDING.relock()
 }
 
 fn take(host: u64, id: &str) -> Option<Pending> {

@@ -4,6 +4,7 @@
 //! (every git it runs, `Scope`), and a request answers only once every process it started has ended. What a request
 //! leaves running on purpose (a watch) reports through `Events` and ends with the process.
 
+use momo_base::relock::Relock;
 use std::collections::HashMap;
 use std::io;
 use std::sync::{Arc, LazyLock, Mutex};
@@ -177,9 +178,7 @@ struct EchoResult {
 fn gate(name: &str) -> Arc<Semaphore> {
     static GATES: LazyLock<Mutex<HashMap<String, Arc<Semaphore>>>> =
         LazyLock::new(Default::default);
-    let mut gates = GATES
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut gates = GATES.relock();
     Arc::clone(
         gates
             .entry(name.to_owned())
@@ -199,7 +198,7 @@ async fn echo(call: Call) -> Result<Reply, Fault> {
         let gate = gate(name);
         tokio::select! {
             permit = gate.acquire() => permit
-                .map_err(|error| Fault::new("internal", error.to_string()))?
+                .map_err(Fault::internal)?
                 .forget(),
             () = call.scope.on_cancel() => return Err(Fault::cancelled()),
         }

@@ -80,7 +80,7 @@ fn member<T: DeserializeOwned>(params: &Value, name: &str) -> Result<T, Fault> {
 }
 
 fn out<T: Serialize>(value: T) -> Result<Value, Fault> {
-    serde_json::to_value(value).map_err(|error| Fault::new("internal", error.to_string()))
+    serde_json::to_value(value).map_err(Fault::internal)
 }
 
 /// Answers the operation `op` (a method's name after `aimemory.`).

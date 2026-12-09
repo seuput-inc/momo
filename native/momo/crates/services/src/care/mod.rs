@@ -21,9 +21,6 @@ pub mod units;
 mod tests;
 
 use std::future::Future;
-use std::pin::Pin;
-use std::task::Poll;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Deserialize;
 use serde_json::{Map, Value};
@@ -59,20 +56,12 @@ pub struct Common {
 
 /// The clock of one request: a test's fixed `now`, else the system's.
 #[derive(Clone, Copy, Debug)]
-pub struct Clock(Option<f64>);
+pub struct Clock(pub Option<f64>);
 
 impl Clock {
-    pub fn new(fixed: Option<f64>) -> Clock {
-        Clock(fixed)
-    }
-
     /// `Date.now()`.
     pub fn now(self) -> f64 {
-        self.0.unwrap_or_else(|| {
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_or(0.0, |since| since.as_millis() as f64)
-        })
+        self.0.unwrap_or_else(|| momo_base::clock::wall_ms() as f64)
     }
 
     /// `new Date(Date.now()).toISOString()`.
@@ -116,7 +105,7 @@ impl Ctx {
             asker,
             store,
             facts,
-            clock: Clock::new(common.now),
+            clock: Clock(common.now),
             locale: common.locale,
             asks: common.asks,
         }
@@ -144,40 +133,9 @@ pub fn members(value: &Value) -> Option<&Map<String, Value>> {
     value.as_object()
 }
 
-/// JavaScript's truthiness of a JSON value.
-pub fn truthy(value: &Value) -> bool {
-    match value {
-        Value::Null => false,
-        Value::Bool(flag) => *flag,
-        Value::Number(number) => number.as_f64().is_some_and(|number| number != 0.0),
-        Value::String(text) => !text.is_empty(),
-        Value::Array(_) | Value::Object(_) => true,
-    }
-}
+pub use momo_base::json::truthy;
 
-/// Runs every future at once and answers their outputs in order (`Promise.all` of futures that never fail).
-pub async fn join_all<F: Future>(futures: Vec<F>) -> Vec<F::Output> {
-    let mut futures: Vec<Pin<Box<F>>> = futures.into_iter().map(Box::pin).collect();
-    let mut outputs: Vec<Option<F::Output>> = futures.iter().map(|_| None).collect();
-    std::future::poll_fn(|context| {
-        let mut pending = false;
-        for (future, output) in futures.iter_mut().zip(outputs.iter_mut()) {
-            if output.is_none() {
-                match future.as_mut().poll(context) {
-                    Poll::Ready(value) => *output = Some(value),
-                    Poll::Pending => pending = true,
-                }
-            }
-        }
-        if pending {
-            Poll::Pending
-        } else {
-            Poll::Ready(())
-        }
-    })
-    .await;
-    outputs.into_iter().flatten().collect()
-}
+pub use momo_base::run::join_all;
 
 /// `Date.parse(text)` for the ECMAScript date-time format (`YYYY[-MM[-DD]][THH:mm[:ss[.s…]]][Z|±HH:mm]`, a year of six
 /// digits with its sign), which is what ai-memory and `toISOString` write. A day up to 31 is taken in any month, as V8
@@ -336,7 +294,7 @@ pub async fn scheduled_tick(
     events: &Events,
     scope: Scope,
 ) -> Result<(), Fault> {
-    let invalid = |error: serde_json::Error| Fault::new("invalid_params", error.to_string());
+    let invalid = |error: serde_json::Error| Fault::invalid_params(error);
     let mut common = Common::deserialize(settings).map_err(invalid)?;
     common.server = server;
     let params = TickParams::deserialize(settings).map_err(invalid)?;
@@ -426,15 +384,12 @@ async fn unit_call(call: Call) -> Result<Reply, Fault> {
     let recording = engine::run_of(&params.service, params.run)
         .ok_or_else(|| Fault::new("memory_care", "the unit's run is over"))?;
     let arg = |index: usize| params.args.get(index).cloned().unwrap_or(Value::Null);
-    let at = || {
-        serde_json::from_value::<PageAt>(arg(0))
-            .map_err(|error| Fault::new("invalid_params", error.to_string()))
-    };
+    let at = || serde_json::from_value::<PageAt>(arg(0)).map_err(Fault::invalid_params);
     let answer = until_cancelled(&call, async {
         match params.op.as_str() {
             "retirePage" => {
-                let input: RetireInput = serde_json::from_value(arg(0))
-                    .map_err(|error| Fault::new("invalid_params", error.to_string()))?;
+                let input: RetireInput =
+                    serde_json::from_value(arg(0)).map_err(Fault::invalid_params)?;
                 Ok(json!(recording.retire_page(&at()?, &input).await?))
             }
             "feedback" => {

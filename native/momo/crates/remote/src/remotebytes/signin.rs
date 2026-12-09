@@ -11,6 +11,7 @@
 //! stock's own callback timeout. A port this computer already uses is reported, not shared. Nothing here logs the
 //! query (it carries the authorization code).
 
+use momo_base::relock::Relock;
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::time::Duration;
@@ -200,9 +201,7 @@ struct Relay {
 static RELAYS: LazyLock<Mutex<HashMap<u64, Arc<Relay>>>> = LazyLock::new(Mutex::default);
 
 fn relays() -> MutexGuard<'static, HashMap<u64, Arc<Relay>>> {
-    RELAYS
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+    RELAYS.relock()
 }
 
 impl Relay {
@@ -211,9 +210,7 @@ impl Relay {
     }
 
     fn holders(&self) -> MutexGuard<'_, usize> {
-        self.holders
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        self.holders.relock()
     }
 
     /// Stops listening; a callback on its way finishes (its page is the one the browser shows). Main hears the end
@@ -548,7 +545,7 @@ async fn handle(relay: &Relay, request: Request<Incoming>) -> Response<Full<Byte
         return answer(404, Some("text/plain; charset=utf-8"), "Not Found".into());
     };
     {
-        let mut busy = relay.busy.lock().unwrap_or_else(|p| p.into_inner());
+        let mut busy = relay.busy.relock();
         if *busy || relay.is_closed() {
             return answer(409, Some("text/plain; charset=utf-8"), String::new());
         }
@@ -574,7 +571,7 @@ async fn handle(relay: &Relay, request: Request<Incoming>) -> Response<Full<Byte
             answer(page.status, Some(&page.content_type), page.body)
         }
         other => {
-            *relay.busy.lock().unwrap_or_else(|p| p.into_inner()) = false;
+            *relay.busy.relock() = false;
             let words = other
                 .and_then(|forwarded| forwarded.failure)
                 .unwrap_or_default();

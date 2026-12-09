@@ -4,6 +4,7 @@
 //! never runs beside a create that is still provisioning. Output is kept bounded: only its tail is read for the
 //! `momo-vm-*:` lines and an error's last words.
 
+use momo_base::relock::Relock;
 use std::io::Read;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -201,7 +202,7 @@ impl Tail {
                     if read == 0 {
                         break;
                     }
-                    let mut kept = kept.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                    let mut kept = kept.relock();
                     kept.extend_from_slice(&buffer[..read]);
                     if kept.len() > OUTPUT_KEEP {
                         let cut = kept.len() - OUTPUT_KEEP;
@@ -220,10 +221,7 @@ impl Tail {
         while !self.done.load(Ordering::SeqCst) && since.elapsed() < OUTPUT_GRACE {
             thread::sleep(POLL);
         }
-        let kept = self
-            .kept
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let kept = self.kept.relock();
         String::from_utf8_lossy(&kept).into_owned()
     }
 }

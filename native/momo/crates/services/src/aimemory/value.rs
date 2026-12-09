@@ -2,7 +2,6 @@
 //! absent (`str`, `num`, `strings`, `record`, `rows` of `client.ts`). And the JavaScript spellings its requests used.
 
 use std::cmp::Ordering;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Number, Value};
 
@@ -109,10 +108,7 @@ pub use momo_base::clock::iso;
 
 /// `new Date().toISOString()`.
 pub fn iso_now() -> String {
-    let ms = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |since| since.as_millis());
-    iso(u64::try_from(ms).unwrap_or(u64::MAX))
+    iso(momo_base::clock::wall_ms())
 }
 
 /// `Math.log` as V8 computes it: fdlibm's `__ieee754_log`, operation for operation.
@@ -196,18 +192,7 @@ pub fn js_log(x: f64) -> f64 {
     }
 }
 
-/// `encodeURIComponent`.
-pub fn encode_uri_component(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for byte in text.bytes() {
-        if byte.is_ascii_alphanumeric() || b"-_.!~*'()".contains(&byte) {
-            out.push(byte as char);
-        } else {
-            out.push_str(&format!("%{byte:02X}"));
-        }
-    }
-    out
-}
+pub use momo_base::http::encode_uri_component;
 
 #[cfg(test)]
 mod tests {

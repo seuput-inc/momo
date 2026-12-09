@@ -381,7 +381,7 @@ async fn pass(
                 .collect::<Vec<_>>()
         })
         .await
-        .map_err(|error| Fault::new("internal", error.to_string()))?
+        .map_err(Fault::internal)?
     };
     report.journals = found.len();
     let mut todo: Vec<(Journal, u64)> = Vec::new();
@@ -408,7 +408,7 @@ async fn pass(
         let path = journal.path.clone();
         let header = tokio::task::spawn_blocking(move || read_header(&path))
             .await
-            .map_err(|error| Fault::new("internal", error.to_string()))??;
+            .map_err(Fault::internal)??;
         let Some(header) = header else {
             report.no_header += 1;
             continue;

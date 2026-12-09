@@ -19,6 +19,7 @@
 //! `{seq, frame?: {png, width, height, orientation}, packets?: [{key, pts, codec?, data}], reset?, error?}` or
 //! `{ended: {code, message}}`, after which the stream is gone.
 
+use momo_base::relock::Relock;
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -136,9 +137,7 @@ pub(super) struct Stream {
 }
 
 fn lock(state: &Mutex<State>) -> std::sync::MutexGuard<'_, State> {
-    state
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+    state.relock()
 }
 
 impl Stream {
@@ -404,9 +403,7 @@ pub(crate) fn registry() -> &'static Registry {
 
 impl Registry {
     fn streams(&self) -> std::sync::MutexGuard<'_, HashMap<u64, Arc<Stream>>> {
-        self.streams
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        self.streams.relock()
     }
 
     /// Starts `spec`'s stream for `owner`'s `view`, ending the one that view showed before, and `owner`'s oldest
@@ -462,10 +459,7 @@ impl Registry {
                 )),
             }
         };
-        *stream
-            .task
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(pump);
+        *stream.task.relock() = Some(pump);
         // A view shows one stream: an older start for it that raced this one (its video took longer to open) ends
         // for this one, and this one ends when a newer start already took the view. Then the caps (`admit`).
         let joined = {
@@ -587,11 +581,7 @@ fn too_many() -> Fault {
 async fn finish(stream: &Stream) {
     let _ = stream.stop.send(true);
     stream.end("emulator_stream_stopped", "The device stream was stopped");
-    let task = stream
-        .task
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .take();
+    let task = stream.task.relock().take();
     if let Some(task) = task {
         let _ = tokio::time::timeout(Duration::from_secs(10), task).await;
     }

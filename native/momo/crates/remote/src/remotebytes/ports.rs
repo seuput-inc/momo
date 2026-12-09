@@ -11,6 +11,7 @@
 //! Guards on the device: loopback only, and a connection whose first request does not name this loopback port as its
 //! Host (DNS rebinding: a web page in the person's browser naming its own domain) is answered 421 and never crosses.
 
+use momo_base::relock::Relock;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex, MutexGuard};
@@ -45,15 +46,11 @@ static LISTENERS: LazyLock<Mutex<HashMap<u64, watch::Sender<bool>>>> =
     LazyLock::new(Mutex::default);
 
 fn connections() -> MutexGuard<'static, HashMap<u64, mpsc::UnboundedSender<Command>>> {
-    CONNECTIONS
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+    CONNECTIONS.relock()
 }
 
 fn listeners() -> MutexGuard<'static, HashMap<u64, watch::Sender<bool>>> {
-    LISTENERS
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+    LISTENERS.relock()
 }
 
 fn unreachable_port() -> Fault {

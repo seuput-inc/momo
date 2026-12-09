@@ -34,6 +34,7 @@
 //! This is the hub's frame: its thread, its connections and `Kind`. The kinds it runs are `momo-core`'s (`set_kinds`),
 //! which also keeps the hub's own probe and desktop slot and its listener.
 
+use crate::relock::Relock;
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::pin::Pin;
@@ -74,13 +75,12 @@ impl Outcome {
 }
 
 pub fn to_value<T: Serialize>(value: &T) -> Result<Value, Fault> {
-    serde_json::to_value(value).map_err(|error| Fault::new("internal", error.to_string()))
+    serde_json::to_value(value).map_err(Fault::internal)
 }
 
 /// The params of a method as `T`; a mismatch is `invalid_params`.
 pub fn params<T: serde::de::DeserializeOwned>(params: &RawValue) -> Result<T, Fault> {
-    serde_json::from_str(params.get())
-        .map_err(|error| Fault::new("invalid_params", error.to_string()))
+    serde_json::from_str(params.get()).map_err(Fault::invalid_params)
 }
 
 /// One kind of instance: how it is opened, how its methods run and how it ends.
@@ -148,11 +148,7 @@ impl Wake for TaskWaker {
 
     fn wake_by_ref(self: &Arc<Self>) {
         let ready = &*READY;
-        ready
-            .ids
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .push_back(self.id);
+        ready.ids.relock().push_back(self.id);
         ready.notify.notify_one();
     }
 }
@@ -242,11 +238,7 @@ fn run(mut queue: mpsc::UnboundedReceiver<Job>) {
 /// Polls every ready task until none is: the microtasks of the job that just ran.
 fn drain() {
     loop {
-        let next = READY
-            .ids
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .pop_front();
+        let next = READY.ids.relock().pop_front();
         let Some(id) = next else { return };
         // Taken out while it is polled: polling may spawn or wake other tasks.
         let future =
