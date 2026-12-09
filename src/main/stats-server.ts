@@ -7,6 +7,11 @@ export interface StatsLaunch {
 	args: string[];
 	/** Overlaid on the inherited environment. */
 	env?: NodeJS.ProcessEnv;
+	/**
+	 * The omp the host reads: the core then starts it over its spawn environment with this omp's folders on PATH
+	 * (`omp_run_env`), `env` and what main set since the core started over it.
+	 */
+	omp?: string;
 }
 
 let nextId = 0;
@@ -26,8 +31,13 @@ export class StatsServerManager {
 		if (this.#stopping) return this.#stopping;
 		const client = core();
 		if (this.#opened && this.#opened.generation === client.generation) return this.#opened.promise;
-		const { command, args, env } = this.#launch;
-		const open = client.call("stats.start", { id: this.#id, command, args, env: { ...process.env, ...env } });
+		const { command, args, env, omp } = this.#launch;
+		const open = client.call(
+			"stats.start",
+			omp
+				? { id: this.#id, command, args, env: { ...client.envSinceStart(), ...env }, omp }
+				: { id: this.#id, command, args, env: { ...process.env, ...env } },
+		);
 		const generation = client.generation;
 		const promise = open.then(
 			() => {},

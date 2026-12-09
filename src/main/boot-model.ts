@@ -10,8 +10,7 @@ import { join } from "node:path";
 import { CorePort } from "./core/ports";
 import { core } from "./core/process";
 import type { OmpRuntime } from "./local/types";
-import { ompPackageRoot, ompPathEnv } from "./omp-runtime";
-import { spawnPath } from "./spawn-env";
+import { ompPackageRoot } from "./omp-runtime";
 
 /** Used only when the installed omp's catalog cannot be read. */
 export const FALLBACK_BOOT_MODEL = "anthropic/claude-sonnet-4-5";
@@ -39,15 +38,15 @@ function warnFallback(error: unknown): string {
 /** A catalog `provider/model` selector for booting `runtime` without credentials; never rejects. */
 export async function bootModelSelector(runtime: OmpRuntime, bridgeDir: string): Promise<string> {
 	const port = new CorePort({
-		// Only the first request for an install/version needs main's package lookup and current spawn environment.
-		launch: async () => {
+		// Only the first request for an install/version needs main's package lookup; the core lays these variables over
+		// its spawn environment with omp's folders on PATH (`models/boot.rs`).
+		launch: () => {
 			const packageRoot = ompPackageRoot(runtime.bin);
 			if (!packageRoot) throw new Error(`cannot locate the omp package behind ${runtime.bin}`);
-			const path = ompPathEnv(runtime.bin, await spawnPath());
 			return {
 				script: join(bridgeDir, "boot-model.ts"),
 				cwd: process.cwd(),
-				env: { ...process.env, PATH: path, OMP_PACKAGE_ROOT: packageRoot },
+				env: { ...core().envSinceStart(), OMP_PACKAGE_ROOT: packageRoot },
 			};
 		},
 		warn: warnFallback,
