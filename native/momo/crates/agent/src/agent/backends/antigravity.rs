@@ -26,7 +26,9 @@ use serde_json::{Map, Value, json};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt};
 use tokio::sync::{mpsc, oneshot};
 
-use super::acp_shared::{AcpLeaseEvent, AcpServerKey, AcpServerLease, AcpSharedServerPool};
+use super::acp_shared::{
+    AcpLeaseEvent, AcpServerCaps, AcpServerKey, AcpServerLease, AcpSharedServerPool,
+};
 use super::detect::{
     CliCommandSpec, DiscoveryEnv, TurnCancelSlot, build_tokio_command, detect_cli, detect_cli_in,
     resolve_effective_cli_env, spawn_managed_child,
@@ -248,15 +250,19 @@ pub fn acp_initialize_frame(id: u64) -> Value {
     })
 }
 
-/// Standing instructions are session-open metadata in agy, separate from prompt content.
+/// Standing instructions are session-open metadata in agy, separate from prompt content. `mcpServers` holds Momo's
+/// own server and the person's omp servers (`agent::user_mcp`) the agent can reach (`caps`), all over the ACP pipe.
 fn acp_open_frame(
     id: u64,
     method: &str,
     spec: &SessionSpec,
+    caps: AcpServerCaps,
     session_id: Option<&str>,
     system_prompt: Option<&str>,
 ) -> Value {
     let mut params = json!({ "cwd": spec.cwd, "mcpServers": [] });
+    let mut servers =
+        acp_user_mcp_servers(&crate::agent::user_mcp::UserMcp::for_session(spec), caps);
     if let Some(cli) = crate::agent::lease::mcp_cli(spec) {
         // ACP stdio servers get their own environment, independent of the provider's shell.
         let env: Vec<_> = [crate::agent::lease::ENV, "MOMO_CONTROL_DIR", "MOMO_SOCKET"]
@@ -267,8 +273,12 @@ fn acp_open_frame(
                     .map(|value| json!({"name":name,"value":value}))
             })
             .collect();
-        params["mcpServers"] = json!([{"name":"momo","command":cli,"args":["mcp"],"env":env}]);
+        servers.insert(
+            0,
+            json!({"name":"momo","command":cli,"args":["mcp"],"env":env}),
+        );
     }
+    params["mcpServers"] = Value::Array(servers);
     if let Some(session_id) = session_id {
         params["sessionId"] = json!(session_id);
     }
@@ -276,6 +286,36 @@ fn acp_open_frame(
         params["_meta"] = json!({ "antigravity": { "systemPrompt": { "append": prompt } } });
     }
     json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params })
+}
+
+/// ACP `McpServer` entries for the person's servers: stdio with `env` as name/value pairs, `http`/`sse` with
+/// `headers` as name/value pairs (a signed-in server's `Authorization: Bearer …`) when the agent declared that
+/// transport. A stdio server that needs its own working folder, which ACP cannot state, stays out.
+fn acp_user_mcp_servers(mcp: &crate::agent::user_mcp::UserMcp, caps: AcpServerCaps) -> Vec<Value> {
+    use crate::agent::user_mcp::UserMcpTransport;
+    let pairs = |map: &std::collections::BTreeMap<String, String>| -> Vec<Value> {
+        map.iter()
+            .map(|(name, value)| json!({"name": name, "value": value}))
+            .collect()
+    };
+    mcp.servers
+        .iter()
+        .filter_map(|server| match &server.transport {
+            UserMcpTransport::Stdio { cwd: Some(_), .. } => None,
+            UserMcpTransport::Stdio {
+                command, args, env, ..
+            } => Some(
+                json!({"name": server.name, "command": command, "args": args, "env": pairs(env)}),
+            ),
+            UserMcpTransport::Http { url, headers } if caps.mcp_http => Some(
+                json!({"type": "http", "name": server.name, "url": url, "headers": pairs(headers)}),
+            ),
+            UserMcpTransport::Sse { url, headers } if caps.mcp_sse => Some(
+                json!({"type": "sse", "name": server.name, "url": url, "headers": pairs(headers)}),
+            ),
+            UserMcpTransport::Http { .. } | UserMcpTransport::Sse { .. } => None,
+        })
+        .collect()
 }
 
 /// Builds the ACP `session/set_mode` request (`default`, `accept-edits`, `auto`, `plan`).
@@ -3130,6 +3170,7 @@ async fn ensure_acp_session(
                             lease.next_id(),
                             "session/resume",
                             &runtime.spec,
+                            caps,
                             Some(resume_id),
                             system_prompt,
                         ),
@@ -3147,6 +3188,7 @@ async fn ensure_acp_session(
                                     lease.next_id(),
                                     "session/load",
                                     &runtime.spec,
+                                    caps,
                                     Some(resume_id),
                                     system_prompt,
                                 ),
@@ -3185,6 +3227,7 @@ async fn ensure_acp_session(
                             lease.next_id(),
                             "session/new",
                             &runtime.spec,
+                            caps,
                             None,
                             system_prompt,
                         ),
@@ -4156,12 +4199,19 @@ mod tests {
             .insert(crate::agent::lease::ENV.into(), "fixture-lease".into());
         spec.env
             .insert("MOMO_CLI_COMMAND".into(), "/momo tools/momo".into());
-        let frame = acp_open_frame(1, "session/new", &spec, None, None);
+        let frame = acp_open_frame(
+            1,
+            "session/new",
+            &spec,
+            AcpServerCaps::default(),
+            None,
+            None,
+        );
         let server = &frame["params"]["mcpServers"][0];
         assert_eq!(server["command"], "/momo tools/momo");
         assert_eq!(server["args"], json!(["mcp"]));
         assert_eq!(server["env"][0]["value"], "fixture-lease");
-        let claude = build_claude_command("claude".into(), &spec, None, None, false, None);
+        let claude = build_claude_command("claude".into(), &spec, None, None, false, None, None);
         let config = claude
             .args
             .windows(2)
@@ -4202,6 +4252,62 @@ mod tests {
         }
     }
 
+    /// #180: Antigravity's ACP session opens with Momo's server first, then the person's omp servers the agent can
+    /// reach: stdio, and streamable HTTP with the stored sign-in as an `Authorization` header when it declared
+    /// `mcpCapabilities.http` (agy 1.5.27 does; it declares no SSE, so an `sse` server stays out).
+    #[test]
+    fn session_open_hands_agy_the_person_s_omp_mcp_servers_it_can_reach() {
+        use crate::agent::user_mcp::tests::{MOBBIN, TOKEN, hosted_spec, mobbin_dir};
+        let dir = mobbin_dir();
+        let spec = hosted_spec(dir.path());
+        let caps = AcpServerCaps {
+            mcp_http: true,
+            ..AcpServerCaps::default()
+        };
+        for method in ["session/new", "session/resume", "session/load"] {
+            let frame = acp_open_frame(1, method, &spec, caps, Some("s"), None);
+            let servers = frame["params"]["mcpServers"].as_array().unwrap();
+            let names: Vec<&str> = servers
+                .iter()
+                .map(|s| s["name"].as_str().unwrap())
+                .collect();
+            assert_eq!(names, ["momo", "files", "mobbin", "public"], "{method}");
+            assert_eq!(servers[0]["command"], "/momo tools/momo");
+            assert_eq!(servers[1]["command"], "npx");
+            assert_eq!(
+                servers[1]["env"],
+                json!([{"name": "API_KEY", "value": "FILES_KEY"}])
+            );
+            assert_eq!(servers[2]["type"], "http");
+            assert_eq!(servers[2]["url"], MOBBIN);
+            assert_eq!(
+                servers[2]["headers"],
+                json!([{"name": "Authorization", "value": format!("Bearer {TOKEN}")}])
+            );
+        }
+        // An agent that declared no remote transport gets the stdio ones only.
+        let frame = acp_open_frame(
+            1,
+            "session/new",
+            &spec,
+            AcpServerCaps::default(),
+            None,
+            None,
+        );
+        let names: Vec<&str> = frame["params"]["mcpServers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, ["momo", "files"]);
+        // A session that is not the host's own gets none of them.
+        let mut foreign = spec.clone();
+        foreign.hosted = false;
+        let frame = acp_open_frame(1, "session/new", &foreign, caps, None, None);
+        assert_eq!(frame["params"]["mcpServers"], json!([]));
+    }
+
     /// The argv agy (1.1.18 and later, verified with 1.5.20) accepts: a value-taking prompt flag never swallows
     /// the next flag, and no flag agy does not define.
     fn assert_agy_accepts(args: &[String]) {
@@ -4236,6 +4342,7 @@ mod tests {
                 1,
                 method,
                 &SessionSpec::new("test", "/repo"),
+                AcpServerCaps::default(),
                 session,
                 Some(rules),
             );

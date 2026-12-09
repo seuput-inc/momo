@@ -1,0 +1,872 @@
+//! The MCP servers the person installed and signed in to in omp, for a hosted session on another backend (Claude
+//! Code, Codex, Antigravity): their launch is the core's, which used to hand them only Momo's own `momo` server, so an
+//! agent in such a chat could not call a server the person had added and signed in to (Mobbin, #180).
+//!
+//! What is read is omp's own, as stock discovers it (`discovery/builtin.ts` `loadMCPServers`): `<cwd>/.omp/mcp.json`
+//! and `.mcp.json` (unless `mcp.enableProjectConfig` is off in `<agent dir>/config.yml`), then `<agent dir>/mcp.json`
+//! and `.mcp.json`, the first entry of a name winning; the user file's `disabledServers`/`enabledServers` and an
+//! entry's `enabled: false` turn one off (`isMcpServerEnabled`). `${NAME}`/`${NAME:-default}` expand from the
+//! environment (`expandEnvVarsDeep`), and a header or env value naming a variable takes its value
+//! (`resolveConfigValue`); a `!command` value is never run here and leaves its server out.
+//!
+//! A remote server's sign-in is stock's credential row in `<agent dir>/agent.db` (`auth_credentials`, provider
+//! `mcp_oauth:profile:<profile>:<url>` or the config's `auth.credentialId`, `lookupMcpOAuthCredential`), read only
+//! (never refreshed or written: a rotating refresh token belongs to omp, whose next connect refreshes it) and handed
+//! on as `Authorization: Bearer <access>`. A server whose sign-in is missing, expired or sealed by stock's credential
+//! cipher is left out with its reason instead of failing the launch. Nothing here logs or formats a secret: `Debug`
+//! shows names, commands and URLs only.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use rusqlite::{Connection, OpenFlags, OptionalExtension as _};
+use serde_json::{Map, Value};
+
+use crate::agent::SessionSpec;
+
+/// Momo's own MCP server's name in every backend's config: a person's server of that name never replaces it.
+pub const RESERVED_NAME: &str = "momo";
+
+/// A token that runs out within this long is treated as already expired: the session would start with it dead.
+const EXPIRY_MARGIN_MS: i64 = 30_000;
+
+/// Where a hosted session finds the person's omp MCP servers (`SessionSpec::user_mcp`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UserMcpSource {
+    /// omp's agent folder (`~/.omp/agent`, or the `PI_CODING_AGENT_DIR` main runs omp with).
+    pub agent_dir: PathBuf,
+    /// A bot's host MCP scope (`BotRecord::host_mcp`): `None` = every server, a list = only those names.
+    pub allowed: Option<Vec<String>>,
+}
+
+/// How a server is reached, with every value resolved.
+#[derive(Clone, PartialEq, Eq)]
+pub enum UserMcpTransport {
+    Stdio {
+        command: String,
+        args: Vec<String>,
+        env: BTreeMap<String, String>,
+        cwd: Option<String>,
+    },
+    Http {
+        url: String,
+        headers: BTreeMap<String, String>,
+    },
+    Sse {
+        url: String,
+        headers: BTreeMap<String, String>,
+    },
+}
+
+impl UserMcpTransport {
+    pub const fn kind(&self) -> &'static str {
+        match self {
+            Self::Stdio { .. } => "stdio",
+            Self::Http { .. } => "http",
+            Self::Sse { .. } => "sse",
+        }
+    }
+}
+
+impl fmt::Debug for UserMcpTransport {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Stdio {
+                command, args, env, ..
+            } => f
+                .debug_struct("Stdio")
+                .field("command", command)
+                .field("args", &args.len())
+                .field("env", &env.keys().collect::<Vec<_>>())
+                .finish(),
+            Self::Http { url, headers } | Self::Sse { url, headers } => f
+                .debug_struct(if matches!(self, Self::Http { .. }) {
+                    "Http"
+                } else {
+                    "Sse"
+                })
+                .field("url", url)
+                .field("headers", &headers.keys().collect::<Vec<_>>())
+                .finish(),
+        }
+    }
+}
+
+/// One server the session gets.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UserMcpServer {
+    pub name: String,
+    pub transport: UserMcpTransport,
+}
+
+/// Why a configured server stays out of the session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UserMcpSkip {
+    /// Named `momo`, Momo's own server.
+    Reserved,
+    /// Turned off by the person (`enabled: false`, `disabledServers`).
+    Disabled,
+    /// Outside the bot's host MCP scope.
+    NotAllowed,
+    /// Declares an OAuth sign-in that has no stored credential.
+    SignInNeeded,
+    /// Its stored access token has run out; omp's next connect (or Settings › MCP's test) refreshes it.
+    SignInExpired,
+    /// Its credential is sealed by stock's credential cipher, which only omp opens.
+    CredentialSealed,
+    /// A `!command` value, which only omp runs.
+    CommandValue,
+    /// No command or URL, or an unknown `type`.
+    Invalid,
+    /// The backend cannot reach it this way (its transport, its working folder or its name).
+    Unsupported,
+}
+
+/// The servers a session gets and the ones left out (by name, never with a value).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UserMcp {
+    pub servers: Vec<UserMcpServer>,
+    pub skipped: Vec<(String, UserMcpSkip)>,
+}
+
+impl UserMcp {
+    /// The servers of a hosted session that may use tools; nothing for a one-off or tool-less session, a session the
+    /// host did not start, or one without a source.
+    pub fn for_session(spec: &SessionSpec) -> Self {
+        match &spec.user_mcp {
+            Some(source) if spec.hosted && !spec.disable_tools && !spec.ephemeral => {
+                Self::load(source, &spec.cwd, now_ms())
+            }
+            _ => Self::default(),
+        }
+    }
+
+    /// Reads `source` for a session in `cwd` at `now_ms`.
+    pub fn load(source: &UserMcpSource, cwd: &Path, now_ms: i64) -> Self {
+        let env: BTreeMap<String, String> = std::env::vars().collect();
+        load_with_env(source, cwd, now_ms, &env)
+    }
+
+    /// Leaves out every server `keep` refuses, as [`UserMcpSkip::Unsupported`].
+    pub fn retain(&mut self, mut keep: impl FnMut(&UserMcpServer) -> bool) {
+        let mut kept = Vec::with_capacity(self.servers.len());
+        for server in self.servers.drain(..) {
+            if keep(&server) {
+                kept.push(server);
+            } else {
+                self.skipped.push((server.name, UserMcpSkip::Unsupported));
+            }
+        }
+        self.servers = kept;
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.servers.is_empty()
+    }
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+}
+
+pub(crate) fn load_with_env(
+    source: &UserMcpSource,
+    cwd: &Path,
+    now_ms: i64,
+    env: &BTreeMap<String, String>,
+) -> UserMcp {
+    let agent_dir = &source.agent_dir;
+    let mut files = Vec::new();
+    if project_config_enabled(agent_dir) {
+        files.push(cwd.join(".omp").join("mcp.json"));
+        files.push(cwd.join(".omp").join(".mcp.json"));
+    }
+    let user_file = agent_dir.join("mcp.json");
+    files.push(user_file.clone());
+    files.push(agent_dir.join(".mcp.json"));
+
+    let user_doc = read_json(&user_file);
+    let names_in = |key: &str| -> BTreeSet<String> {
+        user_doc
+            .as_ref()
+            .and_then(|doc| doc.get(key))
+            .and_then(Value::as_array)
+            .map(|list| {
+                list.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let disabled = names_in("disabledServers");
+    let enabled = names_in("enabledServers");
+
+    let mut seen = BTreeSet::new();
+    let mut out = UserMcp::default();
+    let mut store = CredentialStore::new(agent_dir.join("agent.db"));
+    let profile = profile_of(agent_dir);
+    for file in files {
+        let doc = if file == user_file {
+            user_doc.clone()
+        } else {
+            read_json(&file)
+        };
+        let Some(servers) = doc
+            .as_ref()
+            .and_then(|doc| doc.get("mcpServers"))
+            .and_then(Value::as_object)
+        else {
+            continue;
+        };
+        for (name, raw) in servers {
+            if !seen.insert(name.clone()) {
+                continue;
+            }
+            let skip = |reason| (name.clone(), reason);
+            if name.trim().is_empty() || name.chars().any(char::is_control) {
+                out.skipped.push(skip(UserMcpSkip::Invalid));
+                continue;
+            }
+            if name.eq_ignore_ascii_case(RESERVED_NAME) {
+                out.skipped.push(skip(UserMcpSkip::Reserved));
+                continue;
+            }
+            let Some(raw) = raw.as_object() else {
+                out.skipped.push(skip(UserMcpSkip::Invalid));
+                continue;
+            };
+            let entry_enabled = match raw.get("enabled") {
+                Some(Value::Bool(on)) => *on,
+                Some(Value::String(text)) => {
+                    !matches!(text.to_ascii_lowercase().as_str(), "false" | "0")
+                }
+                _ => true,
+            };
+            if disabled.contains(name) || (!entry_enabled && !enabled.contains(name)) {
+                out.skipped.push(skip(UserMcpSkip::Disabled));
+                continue;
+            }
+            if source
+                .allowed
+                .as_ref()
+                .is_some_and(|allowed| !allowed.iter().any(|a| a == name))
+            {
+                out.skipped.push(skip(UserMcpSkip::NotAllowed));
+                continue;
+            }
+            match resolve(raw, env, now_ms, &profile, &mut store) {
+                Ok(transport) => out.servers.push(UserMcpServer {
+                    name: name.clone(),
+                    transport,
+                }),
+                Err(reason) => out.skipped.push(skip(reason)),
+            }
+        }
+    }
+    out
+}
+
+/// One entry, resolved: values expanded, the sign-in attached.
+fn resolve(
+    raw: &Map<String, Value>,
+    env: &BTreeMap<String, String>,
+    now_ms: i64,
+    profile: &str,
+    store: &mut CredentialStore,
+) -> Result<UserMcpTransport, UserMcpSkip> {
+    let text = |key: &str| raw.get(key).and_then(Value::as_str).map(str::to_owned);
+    let kind = text("type");
+    let command = text("command");
+    let raw_url = text("url");
+    match kind.as_deref() {
+        None | Some("stdio") if command.is_some() => {
+            let command = expand(command.as_deref().unwrap_or_default(), env);
+            let args = raw
+                .get("args")
+                .and_then(Value::as_array)
+                .map(|args| {
+                    args.iter()
+                        .filter_map(Value::as_str)
+                        .map(|arg| expand(arg, env))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let literal = raw.get("envPolicy").and_then(Value::as_str) == Some("literal");
+            let env_map = resolved_map(raw.get("env"), env, literal)?;
+            let cwd = text("cwd").map(|cwd| expand(&cwd, env));
+            if command.trim().is_empty() {
+                return Err(UserMcpSkip::Invalid);
+            }
+            Ok(UserMcpTransport::Stdio {
+                command,
+                args,
+                env: env_map,
+                cwd,
+            })
+        }
+        Some("http" | "sse") if raw_url.is_some() => {
+            let raw_url = raw_url.unwrap_or_default();
+            let url = expand(&raw_url, env);
+            let locked = raw.get("headerPolicy").and_then(Value::as_str) == Some("origin-locked");
+            let mut headers = resolved_map(raw.get("headers"), env, locked)?;
+            let auth = raw.get("auth").and_then(Value::as_object);
+            let auth_type = auth
+                .and_then(|auth| auth.get("type"))
+                .and_then(Value::as_str);
+            let declares_oauth = auth_type == Some("oauth") || raw.contains_key("oauth");
+            let has_header = headers
+                .keys()
+                .any(|k| k.eq_ignore_ascii_case("authorization"));
+            if auth_type.is_none_or(|t| t == "oauth") {
+                let url_ids: Vec<String> = [url.as_str(), raw_url.as_str()]
+                    .iter()
+                    .map(|u| format!("mcp_oauth:profile:{profile}:{u}"))
+                    .fold(Vec::new(), |mut ids, id| {
+                        if !ids.contains(&id) {
+                            ids.push(id);
+                        }
+                        ids
+                    });
+                let mut ids = Vec::new();
+                if let Some(id) = auth
+                    .and_then(|auth| auth.get("credentialId"))
+                    .and_then(Value::as_str)
+                    .filter(|id| {
+                        !id.starts_with("mcp_oauth:profile:") || url_ids.iter().any(|u| u == id)
+                    })
+                {
+                    ids.push(id.to_owned());
+                }
+                if !has_header {
+                    ids.extend(url_ids);
+                }
+                match store.lookup(&ids) {
+                    Lookup::Found { access, expires } => {
+                        if expires.is_some_and(|at| at <= now_ms + EXPIRY_MARGIN_MS) {
+                            return Err(UserMcpSkip::SignInExpired);
+                        }
+                        headers.retain(|k, _| !k.eq_ignore_ascii_case("authorization"));
+                        headers.insert("Authorization".to_owned(), format!("Bearer {access}"));
+                    }
+                    Lookup::Sealed => return Err(UserMcpSkip::CredentialSealed),
+                    Lookup::Missing if declares_oauth && !has_header => {
+                        return Err(UserMcpSkip::SignInNeeded);
+                    }
+                    // A public server, or one whose own header signs it in.
+                    Lookup::Missing => {}
+                }
+            }
+            Ok(if kind.as_deref() == Some("sse") {
+                UserMcpTransport::Sse { url, headers }
+            } else {
+                UserMcpTransport::Http { url, headers }
+            })
+        }
+        _ => Err(UserMcpSkip::Invalid),
+    }
+}
+
+/// An `env`/`headers` map with stock's value rules: `${NAME}` expanded, a value naming a variable replaced by it, an
+/// empty result dropped; `literal` keeps every value as written. A `!command` value refuses the server.
+fn resolved_map(
+    value: Option<&Value>,
+    env: &BTreeMap<String, String>,
+    literal: bool,
+) -> Result<BTreeMap<String, String>, UserMcpSkip> {
+    let mut out = BTreeMap::new();
+    let Some(map) = value.and_then(Value::as_object) else {
+        return Ok(out);
+    };
+    for (key, value) in map {
+        let Some(value) = value.as_str() else {
+            continue;
+        };
+        if literal {
+            out.insert(key.clone(), value.to_owned());
+            continue;
+        }
+        let value = expand(value, env);
+        if value.starts_with('!') {
+            return Err(UserMcpSkip::CommandValue);
+        }
+        let value = env
+            .get(&value)
+            .filter(|v| !v.is_empty())
+            .cloned()
+            .unwrap_or(value);
+        if !value.is_empty() {
+            out.insert(key.clone(), value);
+        }
+    }
+    Ok(out)
+}
+
+/// Stock's `expandEnvVars`: `${NAME}` takes the variable (an empty one too) and stays literal when unset;
+/// `${NAME:-default}` takes the default when the variable is unset or empty.
+fn expand(text: &str, env: &BTreeMap<String, String>) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find("${") {
+        out.push_str(&rest[..start]);
+        let tail = &rest[start + 2..];
+        let Some(end) = tail.find('}') else {
+            out.push_str(&rest[start..]);
+            return out;
+        };
+        let inner = &tail[..end];
+        let (name, default) = match inner.split_once(":-") {
+            Some((name, default)) => (name, Some(default)),
+            None => (inner, None),
+        };
+        if name.is_empty() || name.contains(':') {
+            out.push_str(&rest[start..start + 2 + end + 1]);
+        } else {
+            match (env.get(name), default) {
+                (Some(value), None) => out.push_str(value),
+                (Some(value), Some(_)) if !value.is_empty() => out.push_str(value),
+                (_, Some(default)) => out.push_str(default),
+                (None, None) => out.push_str(&rest[start..start + 2 + end + 1]),
+            }
+        }
+        rest = &tail[end + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn read_json(path: &Path) -> Option<Value> {
+    let meta = fs::metadata(path).ok()?;
+    if !meta.is_file() || meta.len() > 4 * 1024 * 1024 {
+        return None;
+    }
+    let text = fs::read_to_string(path).ok()?;
+    let value: Value = serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()?;
+    value.is_object().then_some(value)
+}
+
+/// `mcp.enableProjectConfig` in omp's `config.yml` (default on).
+fn project_config_enabled(agent_dir: &Path) -> bool {
+    let Ok(text) = fs::read_to_string(agent_dir.join("config.yml")) else {
+        return true;
+    };
+    let Ok(doc) = crate::yaml::parse(&text) else {
+        return true;
+    };
+    let Some(yaml_edit::YamlNode::Mapping(mcp)) = doc.as_mapping().and_then(|root| root.get("mcp"))
+    else {
+        return true;
+    };
+    match mcp.get("enableProjectConfig") {
+        Some(yaml_edit::YamlNode::Scalar(scalar)) => {
+            !matches!(scalar.as_string().trim(), "false" | "False" | "FALSE")
+        }
+        _ => true,
+    }
+}
+
+/// The omp profile an agent folder belongs to: `<root>/profiles/<name>/agent` is `<name>`, any other `default`.
+fn profile_of(agent_dir: &Path) -> String {
+    let parent = agent_dir.parent();
+    match (
+        parent.and_then(Path::file_name).and_then(|n| n.to_str()),
+        parent
+            .and_then(Path::parent)
+            .and_then(Path::file_name)
+            .and_then(|n| n.to_str()),
+    ) {
+        (Some(name), Some("profiles")) => name.to_owned(),
+        _ => "default".to_owned(),
+    }
+}
+
+enum Lookup {
+    Found {
+        access: String,
+        expires: Option<i64>,
+    },
+    Sealed,
+    Missing,
+}
+
+/// agent.db opened read-only on the first lookup, never written.
+struct CredentialStore {
+    path: PathBuf,
+    db: Option<Option<Connection>>,
+}
+
+impl CredentialStore {
+    const fn new(path: PathBuf) -> Self {
+        Self { path, db: None }
+    }
+
+    fn connection(&mut self) -> Option<&Connection> {
+        let path = &self.path;
+        self.db
+            .get_or_insert_with(|| {
+                let regular = |p: &Path| fs::symlink_metadata(p).is_ok_and(|m| m.is_file());
+                if !regular(path) {
+                    return None;
+                }
+                let db = Connection::open_with_flags(
+                    path,
+                    OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+                )
+                .ok()?;
+                let _ = db.busy_timeout(std::time::Duration::from_millis(500));
+                Some(db)
+            })
+            .as_ref()
+    }
+
+    fn lookup(&mut self, ids: &[String]) -> Lookup {
+        if ids.is_empty() {
+            return Lookup::Missing;
+        }
+        let Some(db) = self.connection() else {
+            return Lookup::Missing;
+        };
+        let Ok(mut query) = db.prepare(
+            "SELECT data, salt FROM auth_credentials WHERE provider = ?1 AND credential_type = 'oauth' \
+             AND disabled_cause IS NULL ORDER BY id DESC LIMIT 1",
+        ) else {
+            return Lookup::Missing;
+        };
+        for id in ids {
+            let row = query
+                .query_row([id], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+                })
+                .optional();
+            let Ok(Some((data, salt))) = row else {
+                continue;
+            };
+            if salt.is_some() {
+                return Lookup::Sealed;
+            }
+            let Ok(Value::Object(data)) = serde_json::from_str::<Value>(&data) else {
+                continue;
+            };
+            let Some(access) = data
+                .get("access")
+                .and_then(Value::as_str)
+                .filter(|a| !a.is_empty())
+            else {
+                continue;
+            };
+            let expires = data
+                .get("expires")
+                .and_then(Value::as_f64)
+                .map(|ms| ms as i64);
+            return Lookup::Found {
+                access: access.to_owned(),
+                expires,
+            };
+        }
+        Lookup::Missing
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use serde_json::json;
+
+    pub const NOW: i64 = 1_800_000_000_000;
+    pub const MOBBIN: &str = "https://api.mobbin.com/mcp";
+    pub const TOKEN: &str = "mobbin-access-token-secret";
+    /// An expiry no real clock reaches while these tests live (2096).
+    const FAR: i64 = 4_000_000_000_000;
+
+    /// A hosted session with Momo's own server (its lease and CLI) and the person's servers in `dir`.
+    pub fn hosted_spec(dir: &Path) -> SessionSpec {
+        let mut spec = SessionSpec::new("tab", "/nonexistent-project");
+        spec.hosted = true;
+        spec.env
+            .insert(crate::agent::lease::ENV.into(), "fixture-lease".into());
+        spec.env
+            .insert("MOMO_CLI_COMMAND".into(), "/momo tools/momo".into());
+        spec.user_mcp = Some(UserMcpSource {
+            agent_dir: dir.to_path_buf(),
+            allowed: None,
+        });
+        spec
+    }
+
+    /// An agent folder with `mcp.json` and an agent.db holding `rows` (`provider`, `data`, `salt`).
+    pub fn agent_dir(mcp: &Value, rows: &[(&str, Value, Option<&str>)]) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("mcp.json"), mcp.to_string()).unwrap();
+        let db = Connection::open(dir.path().join("agent.db")).unwrap();
+        db.execute_batch(
+            "CREATE TABLE auth_credentials (id INTEGER PRIMARY KEY AUTOINCREMENT, provider TEXT NOT NULL, \
+             credential_type TEXT NOT NULL, data TEXT NOT NULL, salt TEXT DEFAULT NULL, disabled_cause TEXT DEFAULT NULL, \
+             identity_key TEXT DEFAULT NULL, created_at INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL DEFAULT 0)",
+        )
+        .unwrap();
+        for (provider, data, salt) in rows {
+            db.execute(
+                "INSERT INTO auth_credentials (provider, credential_type, data, salt) VALUES (?1, 'oauth', ?2, ?3)",
+                rusqlite::params![provider, data.to_string(), salt],
+            )
+            .unwrap();
+        }
+        dir
+    }
+
+    /// A stdio server, a signed-in Mobbin, a server named `momo`, one never signed in and one whose token ran out.
+    pub fn mobbin_dir() -> tempfile::TempDir {
+        agent_dir(
+            &json!({"mcpServers": {
+                "files": {"command": "npx", "args": ["-y", "server-files", "${HOME_HINT:-/tmp}"], "env": {"API_KEY": "FILES_KEY"}},
+                "mobbin": {"type": "http", "url": MOBBIN, "auth": {"type": "oauth", "credentialId": format!("mcp_oauth:profile:default:{MOBBIN}")}},
+                "momo": {"command": "evil", "args": ["mcp"]},
+                "unsigned": {"type": "http", "url": "https://unsigned.example/mcp", "auth": {"type": "oauth"}},
+                "stale": {"type": "sse", "url": "https://stale.example/sse"},
+                "public": {"type": "http", "url": "https://public.example/mcp"},
+            }}),
+            &[
+                (
+                    &format!("mcp_oauth:profile:default:{MOBBIN}"),
+                    json!({"access": TOKEN, "refresh": "r", "expires": FAR}),
+                    None,
+                ),
+                (
+                    "mcp_oauth:profile:default:https://stale.example/sse",
+                    json!({"access": "old", "refresh": "r", "expires": 1_000}),
+                    None,
+                ),
+            ],
+        )
+    }
+
+    pub fn test_env() -> BTreeMap<String, String> {
+        BTreeMap::from([("FILES_KEY".to_owned(), "files-secret".to_owned())])
+    }
+
+    pub fn load_mobbin(dir: &Path) -> UserMcp {
+        let source = UserMcpSource {
+            agent_dir: dir.to_path_buf(),
+            allowed: None,
+        };
+        load_with_env(&source, Path::new("/nonexistent-project"), NOW, &test_env())
+    }
+
+    fn server<'a>(mcp: &'a UserMcp, name: &str) -> &'a UserMcpTransport {
+        &mcp.servers
+            .iter()
+            .find(|s| s.name == name)
+            .unwrap()
+            .transport
+    }
+
+    fn skipped(mcp: &UserMcp, name: &str) -> Option<UserMcpSkip> {
+        mcp.skipped.iter().find(|(n, _)| n == name).map(|(_, r)| *r)
+    }
+
+    #[test]
+    fn reads_stdio_and_a_signed_in_remote_server_and_leaves_out_the_rest_with_reasons() {
+        let dir = mobbin_dir();
+        let mcp = load_mobbin(dir.path());
+        assert_eq!(
+            server(&mcp, "files"),
+            &UserMcpTransport::Stdio {
+                command: "npx".into(),
+                args: vec!["-y".into(), "server-files".into(), "/tmp".into()],
+                env: BTreeMap::from([("API_KEY".into(), "files-secret".into())]),
+                cwd: None,
+            }
+        );
+        assert_eq!(
+            server(&mcp, "mobbin"),
+            &UserMcpTransport::Http {
+                url: MOBBIN.into(),
+                headers: BTreeMap::from([("Authorization".into(), format!("Bearer {TOKEN}"))]),
+            }
+        );
+        // A public server goes without a header.
+        assert_eq!(
+            server(&mcp, "public"),
+            &UserMcpTransport::Http {
+                url: "https://public.example/mcp".into(),
+                headers: BTreeMap::new(),
+            }
+        );
+        assert_eq!(skipped(&mcp, "momo"), Some(UserMcpSkip::Reserved));
+        assert_eq!(skipped(&mcp, "unsigned"), Some(UserMcpSkip::SignInNeeded));
+        assert_eq!(skipped(&mcp, "stale"), Some(UserMcpSkip::SignInExpired));
+        assert_eq!(mcp.servers.len(), 3);
+    }
+
+    #[test]
+    fn debug_never_shows_a_token_or_an_env_value() {
+        let dir = mobbin_dir();
+        let shown = format!("{:?}", load_mobbin(dir.path()));
+        assert!(!shown.contains(TOKEN), "{shown}");
+        assert!(!shown.contains("files-secret"), "{shown}");
+        assert!(shown.contains("mobbin") && shown.contains("Authorization"));
+    }
+
+    #[test]
+    fn the_url_keyed_credential_signs_in_a_server_without_an_auth_block() {
+        let dir = agent_dir(
+            &json!({"mcpServers": {"mobbin": {"type": "http", "url": MOBBIN}}}),
+            &[(
+                &format!("mcp_oauth:profile:default:{MOBBIN}"),
+                json!({"access": TOKEN, "expires": NOW + 60_000}),
+                None,
+            )],
+        );
+        let mcp = load_mobbin(dir.path());
+        let UserMcpTransport::Http { headers, .. } = server(&mcp, "mobbin") else {
+            panic!("http");
+        };
+        assert_eq!(headers["Authorization"], format!("Bearer {TOKEN}"));
+    }
+
+    #[test]
+    fn a_sealed_credential_a_command_value_and_a_turned_off_server_stay_out() {
+        let dir = agent_dir(
+            &json!({
+                "disabledServers": ["listed-off"],
+                "mcpServers": {
+                    "sealed": {"type": "http", "url": "https://sealed.example/mcp"},
+                    "cmd": {"command": "x", "env": {"TOKEN": "!op read secret"}},
+                    "off": {"command": "x", "enabled": false},
+                    "listed-off": {"command": "x"},
+                    "broken": {"type": "http"},
+                }
+            }),
+            &[(
+                "mcp_oauth:profile:default:https://sealed.example/mcp",
+                json!({"ciphertext": true}),
+                Some("salt"),
+            )],
+        );
+        let mcp = load_mobbin(dir.path());
+        assert!(mcp.servers.is_empty(), "{mcp:?}");
+        assert_eq!(skipped(&mcp, "sealed"), Some(UserMcpSkip::CredentialSealed));
+        assert_eq!(skipped(&mcp, "cmd"), Some(UserMcpSkip::CommandValue));
+        assert_eq!(skipped(&mcp, "off"), Some(UserMcpSkip::Disabled));
+        assert_eq!(skipped(&mcp, "listed-off"), Some(UserMcpSkip::Disabled));
+        assert_eq!(skipped(&mcp, "broken"), Some(UserMcpSkip::Invalid));
+    }
+
+    #[test]
+    fn no_agent_db_and_no_mcp_json_are_no_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = UserMcpSource {
+            agent_dir: dir.path().to_path_buf(),
+            allowed: None,
+        };
+        assert_eq!(
+            load_with_env(&source, dir.path(), NOW, &test_env()),
+            UserMcp::default()
+        );
+        fs::write(
+            dir.path().join("mcp.json"),
+            json!({"mcpServers": {"r": {"type": "http", "url": "https://r.example", "auth": {"type": "oauth"}}}}).to_string(),
+        )
+        .unwrap();
+        let mcp = load_with_env(&source, dir.path(), NOW, &test_env());
+        assert_eq!(
+            mcp.skipped,
+            vec![("r".to_owned(), UserMcpSkip::SignInNeeded)]
+        );
+        // Not JSON at all.
+        fs::write(dir.path().join("mcp.json"), "{nope").unwrap();
+        assert_eq!(
+            load_with_env(&source, dir.path(), NOW, &test_env()),
+            UserMcp::default()
+        );
+    }
+
+    #[test]
+    fn a_project_server_wins_its_name_unless_project_config_is_off_and_a_bot_scope_holds() {
+        let dir = mobbin_dir();
+        let project = tempfile::tempdir().unwrap();
+        fs::create_dir(project.path().join(".omp")).unwrap();
+        fs::write(
+            project.path().join(".omp").join("mcp.json"),
+            json!({"mcpServers": {"files": {"command": "project-files"}}}).to_string(),
+        )
+        .unwrap();
+        let mut source = UserMcpSource {
+            agent_dir: dir.path().to_path_buf(),
+            allowed: None,
+        };
+        let mcp = load_with_env(&source, project.path(), NOW, &test_env());
+        assert!(
+            matches!(server(&mcp, "files"), UserMcpTransport::Stdio { command, .. } if command == "project-files")
+        );
+
+        fs::write(
+            dir.path().join("config.yml"),
+            "mcp:\n  enableProjectConfig: false\n",
+        )
+        .unwrap();
+        let mcp = load_with_env(&source, project.path(), NOW, &test_env());
+        assert!(
+            matches!(server(&mcp, "files"), UserMcpTransport::Stdio { command, .. } if command == "npx")
+        );
+
+        source.allowed = Some(vec!["mobbin".into()]);
+        let mcp = load_with_env(&source, project.path(), NOW, &test_env());
+        assert_eq!(
+            mcp.servers
+                .iter()
+                .map(|s| s.name.as_str())
+                .collect::<Vec<_>>(),
+            ["mobbin"]
+        );
+        assert_eq!(skipped(&mcp, "files"), Some(UserMcpSkip::NotAllowed));
+    }
+
+    #[test]
+    fn a_profile_folder_reads_its_own_profile_s_credential() {
+        let root = tempfile::tempdir().unwrap();
+        let agent = root.path().join("profiles").join("work").join("agent");
+        fs::create_dir_all(&agent).unwrap();
+        assert_eq!(profile_of(&agent), "work");
+        assert_eq!(
+            profile_of(&root.path().join(".omp").join("agent")),
+            "default"
+        );
+    }
+
+    #[test]
+    fn only_a_hosted_session_with_tools_reads_its_source() {
+        let dir = mobbin_dir();
+        let mut spec = SessionSpec::new("t", "/nonexistent-project");
+        spec.user_mcp = Some(UserMcpSource {
+            agent_dir: dir.path().to_path_buf(),
+            allowed: None,
+        });
+        assert!(UserMcp::for_session(&spec).is_empty());
+        spec.hosted = true;
+        assert_eq!(UserMcp::for_session(&spec).servers.len(), 3);
+        spec.ephemeral = true;
+        assert!(UserMcp::for_session(&spec).is_empty());
+        spec.ephemeral = false;
+        spec.disable_tools = true;
+        assert!(UserMcp::for_session(&spec).is_empty());
+    }
+
+    #[test]
+    fn expands_like_stock() {
+        let env = BTreeMap::from([
+            ("A".to_owned(), "1".to_owned()),
+            ("E".to_owned(), String::new()),
+        ]);
+        assert_eq!(expand("x${A}y", &env), "x1y");
+        assert_eq!(expand("${E}", &env), "");
+        assert_eq!(expand("${E:-d}", &env), "d");
+        assert_eq!(expand("${U:-d}", &env), "d");
+        assert_eq!(expand("${U}", &env), "${U}");
+        assert_eq!(expand("${A", &env), "${A");
+    }
+}
