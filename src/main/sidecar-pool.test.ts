@@ -538,32 +538,6 @@ describe("local Bots tab acquisition", () => {
 			fs.rmSync(base, { recursive: true, force: true });
 		}
 	});
-
-	it("rejects releaseTab atomically when rejectIfBusy is true while a turn or compaction is active", () => {
-		const { pool } = setup();
-		const win = fakeWindow(1).win;
-		pool.acquire("/bot", win, "busy-tab", "/home");
-		const sidecar = pool.sidecarOf("busy-tab") as unknown as FakeSidecar;
-
-		// Active turn -> rejected atomically, tab stays owned.
-		sidecar.emit("events", [{ type: "agent_start" }]);
-		expect(pool.releaseTab("busy-tab", undefined, true)).toBe(false);
-		expect(pool.sidecarOf("busy-tab")).toBe(sidecar);
-		expect(pool.sessionOwner("/home")?.tabId).toBe("busy-tab");
-
-		// Active compaction after turn end -> still rejected atomically.
-		sidecar.emit("events", [
-			{ type: "agent_end", messages: [], isTerminal: true },
-			{ type: "auto_compaction_start" },
-		]);
-		expect(pool.releaseTab("busy-tab", undefined, true)).toBe(false);
-		expect(pool.sidecarOf("busy-tab")).toBe(sidecar);
-
-		// Once idle -> release succeeds.
-		sidecar.emit("events", [{ type: "auto_compaction_end" }]);
-		expect(pool.releaseTab("busy-tab", undefined, true)).toBe(true);
-		expect(pool.sidecarOf("busy-tab")).toBeNull();
-	});
 });
 
 describe("SidecarPool session kind", () => {
@@ -5435,11 +5409,11 @@ describe("the core's page sends (C4, C5: docs/rust-node-removal.md)", () => {
 			runningChanges++;
 		};
 
-		// Preparing token blocks releaseTab(rejectIfBusy), sessionRunning, and closeSessionTab while real busy() stays false.
+		// Preparing token blocks sessionRunning and closeSessionTab while real busy() stays false (the core's idle-only
+		// tab:close release reads the same guard: `pending_prompt_start_blocks_reject_if_busy_release_and_session_close_before_agent_start`).
 		const first = pool.beginPendingStart("tab-pending");
 		expect(pool.tabFacts("tab-pending")?.busy).toBe(false);
 		expect(pool.sessionRunning("/s/pending.jsonl")).toBe(true);
-		expect(pool.releaseTab("tab-pending", undefined, true)).toBe(false);
 		expect(await pool.closeSessionTab("/s/pending.jsonl")).toBe(false);
 
 		// Sidecar starting -> ready while preparing must not wipe the preparing token.
@@ -5461,7 +5435,6 @@ describe("the core's page sends (C4, C5: docs/rust-node-removal.md)", () => {
 		expect(pool.tabFacts("tab-pending")?.busy).toBe(false);
 		first.cancel();
 		expect(pool.sessionRunning("/s/pending.jsonl")).toBe(true);
-		expect(pool.releaseTab("tab-pending", undefined, true)).toBe(false);
 		expect(await pool.closeSessionTab("/s/pending.jsonl")).toBe(false);
 		siblingPrep.cancel();
 		expect(pool.sessionRunning("/s/pending.jsonl")).toBe(false);
@@ -5480,11 +5453,9 @@ describe("the core's page sends (C4, C5: docs/rust-node-removal.md)", () => {
 		sidecar.emit("promptResult", { type: "prompt_result", id: "gui-m-unmatched", agentInvoked: false });
 		stillPreparing.cancel();
 		expect(pool.sessionRunning("/s/pending.jsonl")).toBe(true);
-		expect(pool.releaseTab("tab-pending", undefined, true)).toBe(false);
 
 		// Once A's matching prompt_result(agentInvoked=false) arrives, the tab becomes idle and closeable.
 		sidecar.emit("promptResult", { type: "prompt_result", id: "gui-m-101", agentInvoked: false });
 		expect(pool.sessionRunning("/s/pending.jsonl")).toBe(false);
-		expect(pool.releaseTab("tab-pending", undefined, true)).toBe(true);
 	});
 });
