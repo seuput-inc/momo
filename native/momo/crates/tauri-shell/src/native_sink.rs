@@ -413,7 +413,10 @@ fn native_child_process_gone(data: Value, _bin: Option<&[u8]>) -> EventRoute {
             "details": {"end": true, "code": 0},
         }));
     }
-    let written: Vec<_> = reports.into_iter().map(write_runtime_log).collect();
+    let written: Vec<_> = reports
+        .into_iter()
+        .map(|report| write_runtime_log(runtime_log_context(), report))
+        .collect();
     let relaunch = relaunch.then(relauncher);
     std::thread::spawn(move || {
         for started in written {
@@ -453,15 +456,37 @@ fn child_process_report(details: &Value) -> Value {
     })
 }
 
-/// One `gui-runtime.jsonl` line through the core's `logs.runtime`, sent on the caller's thread, with the context main
-/// wrote (this shell's version, platform and process id).
-fn write_runtime_log(report: Value) -> Result<crate::core_ipc::PendingCall, Value> {
+/// Native `window.log {wcId, entry}` (was `serveWindows`' listener and `WindowManager`'s writer, `src/main/window.ts`):
+/// the line about an app window's page (`app_window.rs`), written by the core (`logs.runtime`) with the context main
+/// gave it, the window's id and the cwd Node last told the shell (`window.cwd`, `app_window::cwd`; none before it did,
+/// as main wrote none for a window it had no record of). Sent on the caller's thread; its answer is waited for off it
+/// and only logged.
+fn native_window_log(data: Value, _bin: Option<&[u8]>) -> EventRoute {
+    let Some(wc) = data["wcId"].as_u64() else {
+        log::log("native_sink.window_log_invalid", json!({"data": data}));
+        return EventRoute::Handled;
+    };
+    let mut context = runtime_log_context();
+    context["windowId"] = json!(wc);
+    if let Some(cwd) = crate::app_window::cwd(wc) {
+        context["cwd"] = json!(cwd);
+    }
+    let written = write_runtime_log(context, data["entry"].clone());
+    std::thread::spawn(move || {
+        let _ = wait_core("logs.runtime", written);
+    });
+    EventRoute::Handled
+}
+
+/// One `gui-runtime.jsonl` line through the core's `logs.runtime`, sent on the caller's thread, with `context` (main's
+/// `RuntimeLogContext`: [`runtime_log_context`], with a window's id and cwd for a line about its page).
+fn write_runtime_log(context: Value, report: Value) -> Result<crate::core_ipc::PendingCall, Value> {
     let Some(file) = runtime_log_path() else {
         return Err(json!({"code": "unavailable", "message": "the runtime log path is not set"}));
     };
     call_core(
         "logs.runtime",
-        json!({"file": file, "context": runtime_log_context(), "report": report}),
+        json!({"file": file, "context": context, "report": report}),
     )
 }
 
@@ -565,6 +590,7 @@ const ROUTES: Routes = Routes {
         ),
         ("system.folderPrompt", native_folder_prompt),
         ("tray.runUpdate", native_tray_run_update),
+        ("window.log", native_window_log),
     ],
 };
 
@@ -968,8 +994,9 @@ mod tests {
         assert_eq!(ROUTES.requests.len(), 2);
         assert!(ROUTES.request("window.notice").is_some());
         assert!(ROUTES.request("tray.update").is_some());
-        assert_eq!(ROUTES.events.len(), 4);
+        assert_eq!(ROUTES.events.len(), 5);
         assert!(ROUTES.event("app.childProcessGone").is_some());
+        assert!(ROUTES.event("window.log").is_some());
         assert!(ROUTES.event("app.closeToTrayNoticeShown").is_some());
         assert!(ROUTES.event("system.folderPrompt").is_some());
         assert!(ROUTES.event("tray.runUpdate").is_some());
@@ -1572,6 +1599,66 @@ mod tests {
     }
 
     #[test]
+    fn window_log_is_written_by_the_core_with_the_windows_id_and_cwd() {
+        let _ = take();
+        let log = "/profile/logs/gui-runtime.jsonl";
+        // Ids no other test uses: the cwds are the process's.
+        crate::app_window::set_cwd(90_001, "/work/old".into());
+        crate::app_window::set_cwd(90_001, "/work/project".into());
+        let entry = json!({"source": "renderer-unresponsive", "message": "Renderer stopped responding", "url": "app://momo/index.html?slot=1"});
+        let ((), calls) = with_test_runtime_log_path(Some(log), || {
+            with_test_core(
+                None,
+                |_, _| Ok(Value::Null),
+                || {
+                    for wc in [90_001, 90_002] {
+                        route_event_in(
+                            &ROUTES,
+                            &HOST_EVENTS,
+                            "window.log",
+                            json!({"wcId": wc, "entry": entry}),
+                            None,
+                        );
+                    }
+                    // Not a window's line: nothing is written.
+                    route_event_in(
+                        &ROUTES,
+                        &HOST_EVENTS,
+                        "window.log",
+                        json!({"entry": entry}),
+                        None,
+                    );
+                },
+            )
+        });
+        let context = |wc: u64, cwd: Option<&str>| {
+            let mut context = runtime_log_context();
+            context["windowId"] = json!(wc);
+            if let Some(cwd) = cwd {
+                context["cwd"] = json!(cwd);
+            }
+            context
+        };
+        // main's `writeRuntimeLog(entry, {windowId, cwd: record?.cwd})`: the last cwd told, none for a window never told.
+        assert_eq!(
+            calls,
+            vec![
+                (
+                    "logs.runtime".to_owned(),
+                    json!({"file": log, "context": context(90_001, Some("/work/project")), "report": entry}),
+                ),
+                (
+                    "logs.runtime".to_owned(),
+                    json!({"file": log, "context": context(90_002, None), "report": entry}),
+                ),
+            ]
+        );
+        assert!(take().is_empty());
+        crate::app_window::closed(90_001);
+        assert_eq!(crate::app_window::cwd(90_001), None);
+    }
+
+    #[test]
     fn a_relaunch_the_core_cannot_log_still_happens() {
         let _ = take();
         let ((), relaunched) = with_test_relaunch(|| {
@@ -2031,12 +2118,6 @@ mod node_owned {
             "app-quit.ts: who asked for the quit (approveQuit/logQuitAsked)",
         ),
         (
-            "app.ready",
-            Event,
-            All,
-            "app.ts: whenReady and the startup marks",
-        ),
-        (
             "ipc.send",
             Event,
             All,
@@ -2120,12 +2201,6 @@ mod node_owned {
             All,
             "browser-window.ts: the BrowserWindow mirror",
         ),
-        (
-            "window.log",
-            Event,
-            All,
-            "window.ts: the window record's cwd and the runtime log writer",
-        ),
     ];
 
     /// The names the shell still sends that never reach Node: handled whole in `ROUTES` (each port's equivalence tests
@@ -2137,6 +2212,7 @@ mod node_owned {
         ("app.closeToTrayNoticeShown", Event),
         ("system.folderPrompt", Event),
         ("tray.runUpdate", Event),
+        ("window.log", Event),
     ];
 
     /// The calls that send a name, and what they send.
@@ -2248,7 +2324,7 @@ mod node_owned {
             }
         }
         assert_eq!(kinds.values().filter(|k| **k == Request).count(), 10);
-        assert_eq!(kinds.values().filter(|k| **k == Event).count(), 17);
+        assert_eq!(kinds.values().filter(|k| **k == Event).count(), 15);
         assert_eq!(partial, 0);
         for (name, kind) in NATIVE {
             let routed = match kind {
