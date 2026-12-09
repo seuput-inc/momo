@@ -4,9 +4,17 @@
 
 import type { z } from "zod";
 import type { BotContext } from "../../resources/gui-bridge/modes/bots-contracts";
-import type { Bot, BotsState, ItemChangeRequest, ItemChangeResult, ItemsV2Change, SharedBots } from "../shared/bots";
+import type {
+	Bot,
+	BotsState,
+	ItemChangeRequest,
+	ItemChangeResult,
+	ItemsV2Change,
+	SharedBots,
+	SharedBotsDelta,
+} from "../shared/bots";
 import type { ItemsV2Reply, ItemsV2Request } from "../shared/items-v2";
-import type { BotsRoomPostSchema, SharedBotsDeltaSchema, SharedBotsSchema } from "./remote/app-protocol";
+import type { BotsRoomPostSchema, SharedBotsSchema } from "./remote/app-protocol";
 import type { PeerItemCheck, PeerItemStep, PeerItemVerdict } from "./remote/item-work";
 
 /** What this computer heard of a paired host's bots: a copy or a change of it, its link up or down, or that it is gone. */
@@ -15,7 +23,7 @@ export interface HostBotsUpdate {
 	name?: string;
 	online?: boolean;
 	/** As the link carried it (`app-protocol.ts`); the core checks every row. */
-	change?: z.infer<typeof SharedBotsSchema> | z.infer<typeof SharedBotsDeltaSchema>;
+	change?: z.infer<typeof SharedBotsSchema> | SharedBotsDelta;
 	feed?: ItemsV2Reply<{ protocol: 2; action: "itemsFeed" }>;
 	forget?: true;
 }
