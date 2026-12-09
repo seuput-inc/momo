@@ -1,0 +1,15 @@
+export interface TestBinary {
+	name: string;
+	manifestPath: string;
+	executable: string;
+}
+export declare const MAX_BATCH_CHARS: number;
+export declare const DEFAULT_PARALLEL_BINARIES: number;
+export declare function parseShardSpec(spec: string | undefined): { shard: number; total: number };
+export declare function discoverTestBinaries(cargoJsonStdout: string): TestBinary[];
+export declare function workspaceLibManifests(metadataJson: string): string[];
+export declare function missingLibBinaries(libManifests: string[], targets: TestBinary[]): string[];
+export declare function parseTestList(stdout: string): string[];
+export declare function selectShard<T>(tests: T[], shard: number, total: number): T[];
+export declare function batchNames(names: string[], maxChars?: number): string[][];
+export declare function runPool<T>(tasks: (() => Promise<T>)[], limit: number): Promise<T[]>;
