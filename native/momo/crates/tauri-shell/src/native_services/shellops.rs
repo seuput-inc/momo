@@ -1,6 +1,6 @@
 //! `shell.*` (PROTOCOL.md §8): hand a URL or a path to the system, reveal an item in the file manager, move an item
-//! to the trash, beep. `openPath` never fails as a request: Electron answers its error as text. A URL goes through the
-//! Tauri shell's `external_open::open`, which a test build records instead of opening.
+//! to the trash, beep. `openPath` never fails as a request: Electron answers its error as text. A URL goes through
+//! `external_open::open`, which a test build records instead of opening.
 
 use serde_json::json;
 

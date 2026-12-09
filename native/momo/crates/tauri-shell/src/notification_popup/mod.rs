@@ -5,7 +5,7 @@
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, mpsc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
@@ -84,6 +84,55 @@ pub fn route(
             Err(why) => (Route::Banner, why),
         },
     }
+}
+
+/// Where `show` puts one notification once `route` picked its way.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Landing {
+    /// Muted from the gear: Node hears its `close` at once.
+    Muted,
+    /// The OS banner, as the route asked.
+    Banner,
+    /// The OS banner, because the popup's window could not be made (the error).
+    NoWindow(String),
+    /// A card on the popup's ready page.
+    Card,
+    /// A card waiting for the page, at most `READY_MS`.
+    Wait,
+}
+
+/// Where a notification goes after `route`: `window` makes the popup's window (asked only for a popup), `ready` reads
+/// whether its page is up (asked only once the window is there).
+pub fn land(
+    route: Route,
+    window: impl FnOnce() -> Result<(), String>,
+    ready: impl FnOnce() -> bool,
+) -> Landing {
+    match route {
+        Route::Muted => Landing::Muted,
+        Route::Banner => Landing::Banner,
+        Route::Popup | Route::Hidden => match window() {
+            Err(error) => Landing::NoWindow(error),
+            Ok(()) if ready() => Landing::Card,
+            Ok(()) => Landing::Wait,
+        },
+    }
+}
+
+/// The cards that waited `READY_MS` or longer for a page that is still not ready, in arrival order: they go to the OS
+/// banner. The rest keep waiting. A ready page takes none.
+pub fn overdue<T>(
+    ready: bool,
+    early: Vec<(T, Instant)>,
+    now: Instant,
+) -> (Vec<T>, Vec<(T, Instant)>) {
+    if ready {
+        return (Vec::new(), early);
+    }
+    let (late, keep) = early.into_iter().partition::<Vec<_>, _>(|(_, at)| {
+        now.saturating_duration_since(*at).as_millis() as u64 >= READY_MS
+    });
+    (late.into_iter().map(|(card, _)| card).collect(), keep)
 }
 
 /// The mute's end the page asked for, if it is one to keep: after `now` and at most `MUTE_MAX_MS` away.
@@ -440,6 +489,41 @@ mod tests {
             route(Host::Windows, false, || Err("Do Not Disturb is on".into())),
             (Route::Banner, "Do Not Disturb is on".to_string())
         );
+    }
+
+    /// `show`'s fallbacks to the OS banner: the route asked for it (no window is made), the popup's window could not
+    /// be made, or its page was not ready within `READY_MS`. A muted card makes no window either.
+    #[test]
+    fn show_falls_back_to_the_banner_without_a_window_or_a_ready_page() {
+        let no_window = || -> Result<(), String> { panic!("no window for this route") };
+        let unread = || -> bool { panic!("no page to read for this route") };
+        assert_eq!(land(Route::Banner, no_window, unread), Landing::Banner);
+        assert_eq!(land(Route::Muted, no_window, unread), Landing::Muted);
+        for route in [Route::Popup, Route::Hidden] {
+            assert_eq!(
+                land(route, || Err("no webview".into()), unread),
+                Landing::NoWindow("no webview".into())
+            );
+            assert_eq!(land(route, || Ok(()), || true), Landing::Card);
+            assert_eq!(land(route, || Ok(()), || false), Landing::Wait);
+        }
+
+        let start = Instant::now();
+        let waited = |ms| start + Duration::from_millis(ms);
+        let early = || vec![(1, start), (2, waited(1_000)), (3, waited(2_000))];
+        let (late, keep) = overdue(false, early(), waited(READY_MS + 1_000));
+        assert_eq!(
+            late,
+            [1, 2],
+            "cards that waited READY_MS go to the banner, oldest first"
+        );
+        assert_eq!(keep, [(3, waited(2_000))]);
+        let (late, keep) = overdue(false, early(), waited(READY_MS - 1));
+        assert!(late.is_empty());
+        assert_eq!(keep.len(), 3);
+        let (late, keep) = overdue(true, early(), waited(10 * READY_MS));
+        assert!(late.is_empty(), "a page that came up takes them all");
+        assert_eq!(keep, early());
     }
 
     /// A notification setting Windows cannot read (no AppUserModelID, an id it has not met) used to send the card to
