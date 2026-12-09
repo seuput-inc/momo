@@ -172,6 +172,20 @@ function Quote-WinArg([string] $Value) {
 	'"' + $escaped + '"'
 }
 
+# One %TEMP% has two spellings: the 8.3 one (`C:\Users\RUNNER~1\...`, what the TEMP variable holds on the runners and so
+# NSIS's $TEMP and the $PLUGINSDIR the setup records) and the long one (.NET's GetTempPath here). Paths under it are
+# compared in the long spelling, as installer.nsh ompPinBanner compares them; a path the system cannot resolve (gone)
+# stays as written.
+function Get-LongPath([string] $Path) {
+	if (-not $Path) { return $Path }
+	if (-not ('WinUpdateReal.LongPath' -as [type])) {
+		Add-Type -Namespace WinUpdateReal -Name LongPath -MemberDefinition '[DllImport("kernel32.dll", CharSet = CharSet.Unicode)] public static extern uint GetLongPathName(string shortPath, System.Text.StringBuilder longPath, uint size);'
+	}
+	$buffer = New-Object System.Text.StringBuilder 32768
+	$length = [WinUpdateReal.LongPath]::GetLongPathName($Path, $buffer, [uint32] $buffer.Capacity)
+	if ($length -gt 0 -and $length -lt $buffer.Capacity) { $buffer.ToString() } else { $Path }
+}
+
 $t0 = Get-Date
 $setup = $null
 $setupProc = $null
@@ -227,10 +241,12 @@ try {
 		$updaterArgs = @('--updated', '--force-run', "--package-file=$package")
 		# The pinned banner plugin keeps each setup's %TEMP%\ns*.tmp, and the next setup removes exactly the folder recorded
 		# in userData (installer.nsh ompPinBanner). Rather than a second 300 MB install to see that, the record is seeded with
-		# what an earlier setup leaves (a %TEMP%\ns<random>.tmp holding only SpiderBanner.dll, in GetTempPath's spelling as
-		# NSIS's $TEMP): this one update must remove it and record its own folder in its place.
+		# what an earlier setup leaves (a %TEMP%\ns<random>.tmp holding only SpiderBanner.dll), in %TEMP%'s long spelling:
+		# where NSIS's $TEMP is the 8.3 one (the runners' TEMP is C:\Users\RUNNER~1\...) the setup must still see it under
+		# $TEMP\ns (run 48214403867 refused it). This one update must remove it and record its own folder in its place.
 		$bannerRecord = Join-Path $userData 'setup-banner-dir.txt'
-		$seededBanner = Join-Path ([System.IO.Path]::GetTempPath().TrimEnd('\')) ('ns{0}.tmp' -f [Guid]::NewGuid().ToString('N').Substring(0, 8))
+		$tempLong = Get-LongPath ([System.IO.Path]::GetTempPath().TrimEnd('\'))
+		$seededBanner = Join-Path $tempLong ('ns{0}.tmp' -f [Guid]::NewGuid().ToString('N').Substring(0, 8))
 		New-Item -ItemType Directory -Force -Path $seededBanner | Out-Null
 		[System.IO.File]::WriteAllBytes((Join-Path $seededBanner 'SpiderBanner.dll'), [byte[]](0x4D, 0x5A))
 		[System.IO.File]::WriteAllText($bannerRecord, $seededBanner)
@@ -386,12 +402,14 @@ try {
 		$firstItems = @(if ($first) { Get-ChildItem -LiteralPath $first -Force -ErrorAction SilentlyContinue | ForEach-Object Name })
 		Evidence "banner folder recorded by the update: '$first' ($($firstItems -join ', '))"
 		Check (-not (Test-Path -LiteralPath $seededBanner)) "the update removed the banner folder recorded by the setup before it"
-		Check ($first -and $first -ne $seededBanner) 'the update recorded its own banner folder'
+		$firstLong = Get-LongPath $first
+		Check ($first -and $firstLong -ne $seededBanner) 'the update recorded its own banner folder'
 		Check ($first -and (Test-Path -LiteralPath (Join-Path $first 'SpiderBanner.dll'))) 'the update recorded its banner folder, which holds SpiderBanner.dll'
-		$tempNs = Join-Path ([System.IO.Path]::GetTempPath().TrimEnd('\')) 'ns'
+		# The record is $PLUGINSDIR in NSIS's spelling of %TEMP% (8.3 on the runners): compared in the long one.
+		$tempNs = Join-Path $tempLong 'ns'
 		$bannerFree = $false
 		if ($first) { try { ([System.IO.File]::Open((Join-Path $first 'SpiderBanner.dll'), 'Open', 'ReadWrite', 'None')).Dispose(); $bannerFree = $true } catch { Evidence "SpiderBanner.dll is held: $($_.Exception.Message)" } }
-		Check ($first.StartsWith($tempNs, [System.StringComparison]::OrdinalIgnoreCase) -and $firstItems.Count -eq 1 -and $bannerFree) "the recorded folder is one the next setup removes: under %TEMP%\ns, only SpiderBanner.dll, and no process holds it"
+		Check ($firstLong.StartsWith($tempNs, [System.StringComparison]::OrdinalIgnoreCase) -and $firstItems.Count -eq 1 -and $bannerFree) "the recorded folder is one the next setup removes: under %TEMP%\ns, only SpiderBanner.dll, and no process holds it"
 	}
 	else {
 		$rows = Get-UpdateRows
