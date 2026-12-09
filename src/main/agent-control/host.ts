@@ -435,10 +435,11 @@ export interface AgentControlHostDeps {
 	/** What paired web pages last reported about unsaved Files edits in their tabs (kept by the core's web router). */
 	fileEdits: Pick<FileEditReports, "edits" | "onReport" | "target">;
 	/**
-	 * Close a tab of `win` the way the window's own close does (ipc.ts `closeWindowTab`) and tell that window it is
-	 * gone. Only for a paired web page's window: a desktop window closes its own tab when asked (`AGENT_CONTROL_VIEW`).
-	 * `unlessDirty` names the page whose live reports are checked again after the release's awaits, and once more by
-	 * the core in the step that lets the tab go.
+	 * Close a tab of `win` the way the window's own `tab:close` does, in the core (`tabs.agentClose`,
+	 * `crates/core/src/ipc/tabs.rs`), and tell that window it is gone. A paired web page's window, or an unsaved
+	 * session's tab being deleted: a desktop window otherwise closes its own tab when asked (`AGENT_CONTROL_VIEW`).
+	 * `unlessDirty` names the page whose live reports keep the tab: before a paired host's close, and in the core's
+	 * step that lets the tab go. `stillUnsaved` is asked again after the exit-policy read.
 	 */
 	releaseTab: (
 		win: ClientWindow,

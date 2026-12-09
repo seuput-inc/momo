@@ -6,29 +6,28 @@
 //! is looked at, then its banners and summaries; `hostedHolds`: whether a paired device's tab here runs the file).
 //! `tab:set-backend` and `tab:close` (#208) are judged by the pool too; main is asked only for its sidecar's part (the
 //! switch itself: `switchSidecar`; before a release, the `worktree.onExit` re-read and a paired host's close:
-//! `prepareClose`; after it, the tab's terminals: `closed`). The rest still ask main over `tabs.ipcPort`: each needs a
-//! handle only main holds (a sidecar, a bot chat, an agent's close).
+//! `prepareClose`; after it, the tab's terminals: `closed`). Main's close of a tab for an agent (`tabs.agentClose`, #216)
+//! is the same close, with a paired page's unsaved Files edits guarding the release. The rest still ask main over
+//! `tabs.ipcPort`: each needs a handle only main holds (a sidecar, a bot chat, a window's answer to an agent's close).
 
 use serde_json::{Value, json};
 
 use crate::ipc::port::IpcPort;
-use crate::ipc::{Handled, IpcContext};
-use crate::server::Registry;
+use crate::ipc::{Caller, Handled, IpcContext};
+use crate::server::{Answer, Call, Registry, Reply};
 
 static PORT: IpcPort = IpcPort::new("tabs_unavailable", "Tab IPC service is not connected");
 
 pub(super) fn register(registry: &mut Registry) {
     registry.add("tabs.ipcPort", |call| PORT.open_call(call));
+    registry.add("tabs.agentClose", agent_close);
 }
 
 pub(super) fn ipc_agent_close_answer(ctx: IpcContext, args: Vec<Value>) -> Handled {
     PORT.ask_void("agentCloseAnswer", ctx, args)
 }
 
-/// `{tabId, expectedTurn?, rejectIfBusy?}`: false without a window or a tab id. A viewer window only leaves another
-/// window's tab (never on an automatic close's `expectedTurn`, which is the owner's alone). The owner's close asks main
-/// to prepare it (`prepareClose`: false refuses; `"hostClosed"` when a paired host already closed its idle tab, so the
-/// mirror's busy state no longer refuses), then the pool releases it, and main closes its terminals (`closed`).
+/// `{tabId, expectedTurn?, rejectIfBusy?}`: false without a window or a tab id, else the window's close (`close`).
 pub(super) fn ipc_close(ctx: IpcContext, args: Vec<Value>) -> Handled {
     Box::pin(async move {
         let payload = args.first().cloned().unwrap_or(Value::Null);
@@ -41,11 +40,91 @@ pub(super) fn ipc_close(ctx: IpcContext, args: Vec<Value>) -> Handled {
         ) else {
             return Ok(Some(Value::Bool(false)));
         };
-        let expected = payload.get("expectedTurn").cloned();
-        let reject_if_busy = payload.get("rejectIfBusy") == Some(&Value::Bool(true));
+        let close = Close {
+            expected: payload.get("expectedTurn").cloned(),
+            reject_if_busy: payload.get("rejectIfBusy") == Some(&Value::Bool(true)),
+            agent: None,
+        };
+        Ok(Some(Value::Bool(close.run(ctx, win, tab).await?)))
+    })
+}
+
+/// `tabs.agentClose` `{win, tab, unlessDirty?, expectedTurn?, check?}`: main closes window `win`'s tab for an agent
+/// (`AgentControlHostDeps.releaseTab`), the window's own close made for it, which the window then hears (`close`).
+fn agent_close(call: Call) -> Answer {
+    Box::pin(async move {
+        let params: Value = call.params()?;
+        let (Some(win), Some(tab)) = (
+            params.get("win").and_then(Value::as_i64),
+            params.get("tab").and_then(Value::as_str).map(str::to_owned),
+        ) else {
+            return Reply::json(&false);
+        };
+        let ctx = IpcContext {
+            caller: Caller {
+                key: format!("w{win}"),
+                window: Some(win),
+                conn_id: None,
+                device_id: None,
+                schedule_reservation_id: None,
+                native_window: None,
+            },
+            user_data: None,
+        };
+        let close = Close {
+            expected: params.get("expectedTurn").cloned(),
+            reject_if_busy: false,
+            agent: Some(AgentClose {
+                unless_dirty: params.get("unlessDirty").cloned(),
+                check: params.get("check").cloned(),
+            }),
+        };
+        Reply::json(&close.run(ctx, win, tab).await?)
+    })
+}
+
+/// One close of a window's tab: the window's own (`tab:close`) or an agent's made for it (`tabs.agentClose`).
+struct Close {
+    /// An automatic close's turn: the owner's alone, released only on that same idle turn.
+    expected: Option<Value>,
+    /// The person's guarded close: refused atomically while a turn or compaction runs.
+    reject_if_busy: bool,
+    agent: Option<AgentClose>,
+}
+
+/// What an agent's close adds: the window did not ask, so it hears the close (`announceClosed`).
+struct AgentClose {
+    /// The paired page whose live connections must not name the tab dirty (`FileEditTarget`): main's host close skips
+    /// a dirty tab, and the pool checks it again in the step that removes the tab.
+    unless_dirty: Option<Value>,
+    /// Main's handle on its own "still wanted" test after the exit-policy read (`prepareClose`), echoed back.
+    check: Option<Value>,
+}
+
+impl Close {
+    /// A viewer window only leaves another window's tab (never on `expected`, which is the owner's alone). The owner's
+    /// close asks main to prepare it (`prepareClose`: false refuses; `"hostClosed"` when a paired host already closed its
+    /// idle tab, so the mirror's busy state no longer refuses), then the pool releases it, and main closes its
+    /// terminals (`closed`).
+    async fn run(
+        self,
+        ctx: IpcContext,
+        win: i64,
+        tab: String,
+    ) -> Result<bool, crate::server::Fault> {
+        let Close {
+            expected,
+            reject_if_busy,
+            agent,
+        } = self;
         match crate::pool::ipc_close_plan(None, win, tab.clone(), expected.clone()).await? {
-            crate::pool::TabClose::Refused => return Ok(Some(Value::Bool(false))),
-            crate::pool::TabClose::Left => return Ok(Some(Value::Bool(true))),
+            crate::pool::TabClose::Refused => return Ok(false),
+            crate::pool::TabClose::Left => {
+                if agent.is_some() {
+                    crate::pool::ipc_announce_closed(None, win, tab).await?;
+                }
+                return Ok(true);
+            }
             crate::pool::TabClose::Release => {}
         }
         let mut ask = json!({"tabId": tab});
@@ -55,28 +134,41 @@ pub(super) fn ipc_close(ctx: IpcContext, args: Vec<Value>) -> Handled {
         if reject_if_busy {
             ask["rejectIfBusy"] = Value::Bool(true);
         }
+        let unless_dirty = agent.as_ref().and_then(|agent| agent.unless_dirty.clone());
+        if let Some(unless_dirty) = &unless_dirty {
+            ask["unlessDirty"] = unless_dirty.clone();
+        }
+        if let Some(check) = agent.as_ref().and_then(|agent| agent.check.clone()) {
+            ask["check"] = check;
+        }
         let prepared = PORT
             .ask_value("prepareClose", ctx.clone(), vec![ask])
             .await?;
         let reject_if_busy = match prepared.as_ref() {
             Some(Value::Bool(true)) => reject_if_busy,
             Some(Value::String(answer)) if answer == "hostClosed" => false,
-            _ => return Ok(Some(Value::Bool(false))),
+            _ => return Ok(false),
         };
         let released =
-            crate::pool::ipc_release_tab(None, tab.clone(), expected, reject_if_busy).await?;
-        if released
-            && let Err(fault) = PORT
-                .ask_void("closed", ctx, vec![json!({"tabId": tab})])
-                .await
+            crate::pool::ipc_release_tab(None, tab.clone(), expected, unless_dirty, reject_if_busy)
+                .await?;
+        if !released {
+            return Ok(false);
+        }
+        if let Err(fault) = PORT
+            .ask_void("closed", ctx, vec![json!({"tabId": tab})])
+            .await
         {
             eprintln!(
                 "momo-core: tab released but main did not close its terminals: {} {}",
                 fault.code, fault.message
             );
         }
-        Ok(Some(Value::Bool(released)))
-    })
+        if agent.is_some() {
+            crate::pool::ipc_announce_closed(None, win, tab).await?;
+        }
+        Ok(true)
+    }
 }
 
 /// The caller window's tabs in acquisition order (boot reconciliation), each row with its `botChatId`: none without a
@@ -455,6 +547,20 @@ mod tests {
                 ipc_set_backend(caller, vec![call]).await.unwrap(),
                 Some(Value::Bool(false))
             );
+        }
+        for call in [
+            json!({"tab": "tabs-rs-a"}),
+            json!({"win": 2}),
+            json!({"win": 2, "tab": "tabs-rs-unknown", "unlessDirty": {"host": 1, "device": "phone"}}),
+            json!({"win": 2, "tab": "tabs-rs-unknown", "expectedTurn": {"pool": 0, "entry": 0, "turn": 0}, "check": 1}),
+        ] {
+            let call = Call {
+                params: serde_json::value::to_raw_value(&call).unwrap(),
+                bin: None,
+                scope: crate::server::Scope::detached(),
+                events: Events::capture().0,
+            };
+            assert_eq!(agent_close(call).await.unwrap().result.get(), "false");
         }
         for (caller, call) in [
             (ctx(None, Some("conn-c")), json!({"tabId": "tabs-rs-a"})),
