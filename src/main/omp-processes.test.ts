@@ -309,7 +309,9 @@ describe.runIf(process.platform === "win32")("OmpProcesses on Windows", () => {
 
 			// The stop ends the stdin first: the one that listens ended by itself, the other only after the grace.
 			expect(await fs.readFile(marker, "utf8")).toBe("end");
-			expect(pids.map(pidAlive)).toEqual([false, false]);
+			// The tab's process is the `omp.cmd` shim; the bun under it that heard the end may still be on its way out
+			// when the shim's exit answers the stop (a loaded runner, release v0.13.2 `win-platform (1/5)`). Neither stays.
+			await vi.waitFor(() => expect(pids.map(pidAlive)).toEqual([false, false]), { timeout: 5_000 });
 			await vi.waitFor(async () => expect(await read(file)).toEqual({ omps: [] }));
 		} finally {
 			listening.dispose();

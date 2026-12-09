@@ -276,14 +276,17 @@ type Row = {
 /**
  * The credential rows stock wrote to `agent.db`, as `agent::user_mcp` (native/momo/crates/agent/src/agent/user_mcp.rs)
  * reads them: `provider = 'mcp_oauth:profile:<profile>:<url>'`, `credential_type = 'oauth'`, no `disabled_cause`, an
- * unsealed `data` (no `salt`) holding `access` and a numeric `expires`.
+ * unsealed `data` (no `salt`, or no `salt` column at all on omp 19.2.0) holding `access` and a numeric `expires`.
  */
 function credentialRows(home: string) {
 	const db = new DatabaseSync(path.join(home, "agent", "agent.db"), { readOnly: true });
 	try {
+		// omp 19.2.0's table has no `salt` column (its rows are never sealed); `user_mcp` reads it as NULL then too.
+		const hasSalt =
+			db.prepare("SELECT 1 FROM pragma_table_info('auth_credentials') WHERE name = 'salt'").get() !== undefined;
 		return db
 			.prepare(
-				"SELECT provider, credential_type AS type, data, salt, disabled_cause AS disabled FROM auth_credentials WHERE provider LIKE 'mcp_oauth:%' ORDER BY id",
+				`SELECT provider, credential_type AS type, data, ${hasSalt ? "salt" : "NULL AS salt"}, disabled_cause AS disabled FROM auth_credentials WHERE provider LIKE 'mcp_oauth:%' ORDER BY id`,
 			)
 			.all() as Array<{
 			provider: string;
