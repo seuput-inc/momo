@@ -36,7 +36,7 @@ async fn enospc_at_v21_prunes_only_after_the_latest_history_lands() {
                 label: "Visual".into(),
                 content: Some(vec![n]),
             };
-            catalog.open(p, page, |file, bytes| saves.write(file, bytes, None, 0o777))
+            catalog.add(p, page, |file, bytes| saves.write(file, bytes, None, 0o777))
         })
     };
     for n in 1..=20 {
@@ -85,11 +85,6 @@ fn inline(n: u8) -> Page {
     }
 }
 
-fn opened_id(reply: &Reply) -> String {
-    let value: serde_json::Value = serde_json::from_str(reply.result.get()).unwrap();
-    value["record"]["id"].as_str().unwrap().to_owned()
-}
-
 #[test]
 fn each_tab_keeps_its_own_visuals_and_no_more_than_the_limit() {
     let dir = tempfile::tempdir().unwrap();
@@ -105,15 +100,17 @@ fn each_tab_keeps_its_own_visuals_and_no_more_than_the_limit() {
             visual,
             tab: tab.into(),
         };
-        catalog.open(p, inline(n), |file, bytes| {
-            write_atomic_if(file, bytes, None, 0o777, &|| true)
-        })
+        catalog
+            .add(p, inline(n), |file, bytes| {
+                write_atomic_if(file, bytes, None, 0o777, &|| true)
+            })
+            .map(|_| catalog.records[0].id.clone())
     };
-    let chart = opened_id(&open(&mut catalog, "a", "Chart", None, 1).unwrap());
+    let chart = open(&mut catalog, "a", "Chart", None, 1).unwrap();
     assert_eq!(catalog.shown("a"), std::slice::from_ref(&chart));
     assert!(catalog.shown("b").is_empty());
     // Another tab's same label is a visual of its own; a version goes only to the tab's own.
-    let other = opened_id(&open(&mut catalog, "b", "Chart", None, 1).unwrap());
+    let other = open(&mut catalog, "b", "Chart", None, 1).unwrap();
     assert_ne!(other, chart);
     let fault = open(&mut catalog, "b", "Other", Some(chart.clone()), 2)
         .err()
@@ -124,7 +121,7 @@ fn each_tab_keeps_its_own_visuals_and_no_more_than_the_limit() {
     assert!(!catalog.show("b".into(), "0000000000000000".into()));
     assert_eq!(catalog.shown("b"), [other.clone(), chart.clone()]);
     assert_eq!(
-        opened_id(&open(&mut catalog, "b", "Chart", Some(chart.clone()), 2).unwrap()),
+        open(&mut catalog, "b", "Chart", Some(chart.clone()), 2).unwrap(),
         chart
     );
     catalog.hide("b", &other);
