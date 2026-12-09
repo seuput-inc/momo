@@ -144,6 +144,80 @@ function normalizeOmpModelId(
 	return { modelId, subProvider, modelSpec };
 }
 
+type SelectionSidecar = NonNullable<ReturnType<SidecarPool["sidecarForTab"]>>;
+
+/** The binding a switch starts from, restored as a whole when it fails. */
+interface PreviousSelection {
+	accountId: string | undefined;
+	backend: IpcAgentBackendId | undefined;
+	model: string | undefined;
+	subProvider: string | null;
+}
+
+function previousSelection(sidecar: SelectionSidecar): PreviousSelection {
+	return {
+		accountId: sidecar.accountId,
+		backend: sidecar.backend,
+		model: sidecar.model,
+		subProvider: sidecar.subProvider ?? null,
+	};
+}
+
+/**
+ * R10 P1-5 / R11 P1-6: The pool goes back to `prev`: a previous account without an explicit model to that account (no
+ * model), never to the empty state while the sidecar returns to it; a tab that had no account to the empty state.
+ */
+function restorePoolSelection(
+	sidecarPool: Pick<SidecarPool, "recordTabSelection">,
+	win: ClientWindow,
+	tabId: string,
+	prev: PreviousSelection,
+): void {
+	if (prev.accountId && prev.backend) {
+		const modelId = !prev.model
+			? null
+			: prev.backend.kind === "omp"
+				? normalizeOmpModelId(prev.model, prev.subProvider).modelId
+				: prev.model;
+		sidecarPool.recordTabSelection(win, tabId, {
+			accountId: prev.accountId,
+			backend: prev.backend,
+			modelId,
+			subProvider: prev.subProvider,
+			rollback: true,
+			preserveResumeHandle: true,
+		});
+	} else {
+		sidecarPool.recordTabSelection(win, tabId, {
+			accountId: null,
+			backend: prev.backend ?? null,
+			modelId: null,
+			subProvider: null,
+			rollback: true,
+		});
+	}
+}
+
+/** The sidecar goes back to `prev` with the history it was read with, or drops the failed `target` account. */
+function restoreSidecarSelection(
+	sidecar: SelectionSidecar,
+	prev: PreviousSelection,
+	history: Array<{ role: string; content: string }>,
+	target: string | undefined,
+): void {
+	if (prev.accountId && prev.backend) {
+		sidecar.applyAccountSelection?.({
+			accountId: prev.accountId,
+			backend: prev.backend,
+			model: prev.model ?? null,
+			subProvider: prev.subProvider,
+			...(history.length > 0 ? { initialHistory: history } : {}),
+		});
+	} else if (target) {
+		sidecar.invalidateAccount?.(target);
+	}
+}
+
 /**
  * Applies a Rust-validated `(tabId, accountId, backend, modelId, subProvider, isolatedEnv)`
  * selection onto the target window's tab in `SidecarPool`, enforcing window ownership,
@@ -269,60 +343,21 @@ async function applyTabAccountSelectionInner(
 	}
 
 	const wasNeedsAccount = sidecar.needsAccount === true;
-	const prevAccountId = sidecar.accountId;
-	const prevBackend = sidecar.backend;
-	const prevModel = sidecar.model;
-	const prevSubProvider = sidecar.subProvider ?? null;
+	const prev = previousSelection(sidecar);
+	const prevAccountId = prev.accountId;
 	const backendChanged = !ipcBackendsEqual(sidecar.backend, resolved.backend);
 	const accountChanged =
 		wasNeedsAccount || (sidecar.accountId !== undefined && sidecar.accountId !== resolved.accountId);
 
 	const win = caller.win;
+	// R7/R8 P1-1 & R10 P1-5: Never roll back once a newer selection epoch has started or committed.
 	const rollbackPool = () => {
-		// R7/R8 P1-1 & R10 P1-5: Never roll back if a newer selection epoch has already started/committed!
-		// When the tab previously had NO account/model (`wasNeedsAccount` or empty initial state),
-		// explicitly roll back to the empty/unset state instead of leaving the failed target account in pool!
-		if (!isCurrentEpoch()) return;
-		if (!sidecarPool.recordTabSelection) return;
-		// R11 P1-6: Same condition as `rollbackSidecar`: a previous account without an explicit model rolls back to
-		// that account (no model) in the pool too, never to the empty state while the sidecar returns to it.
-		if (prevAccountId && prevBackend) {
-			const restoreModelId = !prevModel
-				? null
-				: prevBackend.kind === "omp"
-					? normalizeOmpModelId(prevModel, prevSubProvider).modelId
-					: prevModel;
-			sidecarPool.recordTabSelection(win, request.tabId, {
-				accountId: prevAccountId,
-				backend: prevBackend,
-				modelId: restoreModelId,
-				subProvider: prevSubProvider,
-				rollback: true,
-				preserveResumeHandle: true,
-			});
-		} else {
-			sidecarPool.recordTabSelection(win, request.tabId, {
-				accountId: null,
-				backend: prevBackend ?? null,
-				modelId: null,
-				subProvider: null,
-				rollback: true,
-			});
+		if (isCurrentEpoch() && sidecarPool.recordTabSelection) {
+			restorePoolSelection({ recordTabSelection: sidecarPool.recordTabSelection }, win, request.tabId, prev);
 		}
 	};
 	const rollbackSidecar = (history: Array<{ role: string; content: string }>) => {
-		if (!isCurrentEpoch()) return;
-		if (prevAccountId && prevBackend) {
-			sidecar.applyAccountSelection?.({
-				accountId: prevAccountId,
-				backend: prevBackend,
-				model: prevModel ?? null,
-				subProvider: prevSubProvider,
-				...(history.length > 0 ? { initialHistory: history } : {}),
-			});
-		} else {
-			sidecar.invalidateAccount?.(resolved.accountId);
-		}
+		if (isCurrentEpoch()) restoreSidecarSelection(sidecar, prev, history, resolved.accountId);
 	};
 
 	// R10 P1-3: Never proceed with a reopening switch if snapshotting the live transcript fails or times out!
@@ -504,10 +539,7 @@ export function applyTabBackend(
 	return runTabSelectionSerialized(tabId, async (_epoch, isCurrentEpoch) => {
 		const sidecar = sidecarPool.sidecarForTab(win, tabId);
 		if (!sidecar) return false;
-		const prevAccountId = sidecar.accountId;
-		const prevBackend = sidecar.backend;
-		const prevModel = sidecar.model;
-		const prevSubProvider = sidecar.subProvider ?? null;
+		const prev = previousSelection(sidecar);
 		let initialHistory: Array<{ role: string; content: string }> = [];
 		// R12 P1-5: As in `applyTabAccountSelection`, an asleep tab is woken and read (the snapshot wakes it), or the
 		// switch is refused: its session is never switched away unread.
@@ -533,32 +565,8 @@ export function applyTabBackend(
 			const settled = await sidecar.waitForSwitchSettlement();
 			if (!settled.ok) {
 				if (isCurrentEpoch()) {
-					if (prevAccountId && prevBackend) {
-						sidecarPool.recordTabSelection(win, tabId, {
-							accountId: prevAccountId,
-							backend: prevBackend,
-							modelId: prevModel ?? null,
-							subProvider: prevSubProvider,
-							rollback: true,
-							preserveResumeHandle: true,
-						});
-						sidecar.applyAccountSelection?.({
-							accountId: prevAccountId,
-							backend: prevBackend,
-							model: prevModel ?? null,
-							subProvider: prevSubProvider,
-							...(initialHistory.length > 0 ? { initialHistory } : {}),
-						});
-					} else {
-						sidecarPool.recordTabSelection(win, tabId, {
-							accountId: null,
-							backend: prevBackend ?? null,
-							modelId: null,
-							subProvider: null,
-							rollback: true,
-						});
-						if (sidecar.accountId) sidecar.invalidateAccount?.(sidecar.accountId);
-					}
+					restorePoolSelection(sidecarPool, win, tabId, prev);
+					restoreSidecarSelection(sidecar, prev, initialHistory, sidecar.accountId);
 				}
 				return false;
 			}
