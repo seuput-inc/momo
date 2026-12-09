@@ -120,12 +120,11 @@ impl Launch {
 }
 
 impl EventSink {
-    /// Node's host socket: `host::event`/`host::event_bin`, which drop the event before Node connected. The router's
+    /// Node's host socket: `host::event`, which drops the event before Node connected. The router's
     /// fallback for every event it has no native handler for.
     pub(crate) const HOST: Self = Self {
         name: "host",
         event: host::event,
-        event_bin: host::event_bin,
     };
 }
 

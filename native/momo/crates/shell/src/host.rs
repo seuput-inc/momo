@@ -46,10 +46,6 @@ pub fn event(name: &str, data: Value) {
     send_bytes(wire::event(name, data, None));
 }
 
-pub fn event_bin(name: &str, data: Value, bin: &[u8]) {
-    send_bytes(wire::event(name, data, Some(bin)));
-}
-
 /// A request to Node; `callback` runs on the reader thread when the answer arrives.
 pub fn request(
     method: &str,
