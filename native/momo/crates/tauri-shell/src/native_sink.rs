@@ -2082,16 +2082,10 @@ mod node_owned {
             "session.ts: the protocol.handle registry per partition",
         ),
         (
-            "session.openPath",
-            Request,
-            All,
-            "window.ts: the window records and the session index",
-        ),
-        (
             "session.spawnWindow",
             Request,
             All,
-            "index.ts: the sidecar pool behind spawnWindow",
+            "index.ts: the sidecar pool and saved layouts behind spawnWindow (the folder's window is matched by entry.rs)",
         ),
         (
             "wc.login",
@@ -2317,7 +2311,7 @@ mod node_owned {
                 }
             }
         }
-        assert_eq!(kinds.values().filter(|k| **k == Request).count(), 10);
+        assert_eq!(kinds.values().filter(|k| **k == Request).count(), 9);
         assert_eq!(kinds.values().filter(|k| **k == Event).count(), 14);
         assert_eq!(partial, 0);
         for (name, kind) in NATIVE {
