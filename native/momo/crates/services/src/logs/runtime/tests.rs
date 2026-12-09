@@ -238,3 +238,16 @@ fn the_sources_are_mains() {
         .collect();
     assert_eq!(names, SOURCES);
 }
+
+#[test]
+fn a_paired_pages_negative_window_id_is_kept() {
+    let context: Context = serde_json::from_value(
+        json!({"appVersion": "1.2.3", "platform": "darwin", "pid": 42, "windowId": -3}),
+    )
+    .unwrap();
+    assert_eq!(context.window_id, Some(-3));
+    assert_eq!(
+        serde_json::to_value(&context).unwrap()["windowId"],
+        json!(-3)
+    );
+}

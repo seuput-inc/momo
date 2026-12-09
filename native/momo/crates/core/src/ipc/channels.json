@@ -261,7 +261,6 @@
 		"connectivity:report",
 		"fs:media-release",
 		"preview:stream-input",
-		"runtime:error-report",
 		"runtime:startup-mark"
 	]
 }

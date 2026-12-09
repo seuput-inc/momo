@@ -1,5 +1,7 @@
-//! Direct core IPC handlers for `runtime:error-report` and `runtime:startup-mark` sends
-//! (2 send channels, H(c), routed `tauri-shell -> momo-core` over `runtime.ipcPort`).
+//! Direct core IPC handler for the `runtime:startup-mark` send (H(c), routed `tauri-shell -> momo-core` over
+//! `runtime.ipcPort`). The mark stays main's (`src/main/startup-timing.ts`): its `sinceLaunchMs` is on main's clock,
+//! as every mark of a launch, and it moves main's hang-watchdog step. `runtime:error-report` is the shell's own
+//! (`tauri-shell/src/native_sink.rs`, `page_error_report`).
 
 use serde_json::Value;
 
@@ -14,10 +16,6 @@ static PORT: IpcPort = IpcPort::new(
 
 pub(super) fn register(registry: &mut Registry) {
     registry.add("runtime.ipcPort", |call| PORT.open_call(call));
-}
-
-pub(super) fn ipc_error_report(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    PORT.ask_void("errorReport", ctx, args)
 }
 
 pub(super) fn ipc_startup_mark(ctx: IpcContext, args: Vec<Value>) -> Handled {
@@ -53,12 +51,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn forwards_runtime_send_channels_over_port() {
+    async fn forwards_startup_mark_over_port() {
         let _guard = crate::ipc::TEST_LOCK.lock().await;
         PORT.replace(None);
 
         assert_eq!(
-            ipc_error_report(ctx(Some(1), None), vec![])
+            ipc_startup_mark(ctx(Some(1), None), vec![])
                 .await
                 .err()
                 .unwrap()
@@ -70,29 +68,15 @@ mod tests {
         let port = Port::open(&events, 93_203, Value::Null).unwrap();
         PORT.replace(Some(Arc::clone(&port)));
 
-        let report = tokio::spawn(ipc_error_report(
-            ctx(Some(5), None),
-            vec![json!({"source": "renderer", "message": "boom"})],
-        ));
-        let frame = frames.recv().await.unwrap();
-        let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
-        assert_eq!(parsed["data"]["method"], "errorReport");
-        assert_eq!(parsed["data"]["args"]["caller"]["window"], 5);
-        assert_eq!(
-            parsed["data"]["args"]["args"],
-            json!([{"source": "renderer", "message": "boom"}])
-        );
-        apply_answer(&port, parsed["data"]["ask"].as_u64().unwrap(), Ok("null"));
-        assert_eq!(report.await.unwrap().unwrap(), None);
-
         let mark = tokio::spawn(ipc_startup_mark(
             ctx(Some(-1), Some("conn-rt")),
-            vec![json!({"name": "first-paint", "ts": 123.4})],
+            vec![json!("renderer-mounted")],
         ));
         let frame = frames.recv().await.unwrap();
         let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
         assert_eq!(parsed["data"]["method"], "startupMark");
         assert_eq!(parsed["data"]["args"]["caller"]["connId"], "conn-rt");
+        assert_eq!(parsed["data"]["args"]["args"], json!(["renderer-mounted"]));
         apply_answer(&port, parsed["data"]["ask"].as_u64().unwrap(), Ok("null"));
         assert_eq!(mark.await.unwrap().unwrap(), None);
 
