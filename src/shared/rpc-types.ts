@@ -308,6 +308,8 @@ export type RpcCommand =
 	| { id?: string; type: "get_hooks" }
 	| { id?: string; type: "get_context_files" }
 	| { id?: string; type: "get_mcp_servers" }
+	/** A tab on another backend: the person's omp MCP servers as its backend gets them (`RpcSessionMcpResult`). */
+	| { id?: string; type: "get_session_mcp" }
 	| { id?: string; type: "get_gui_themes" }
 	| { id?: string; type: "get_plugins" }
 	| { id?: string; type: "get_marketplaces" }
@@ -1232,6 +1234,34 @@ export interface RpcMcpServerInfo {
 	offReason?: McpOffReason;
 	/** omp's own config declares it and another tool's user config does too (the copy `adopt` made, or by hand). */
 	alsoIn?: string;
+	/**
+	 * A tab on another backend (Claude Code, Codex CLI, Antigravity): whether that backend hands the server to its agent
+	 * (from its next turn on), else why not. `status` is then what a live test showed, not this session's connection.
+	 */
+	session?: RpcSessionMcpServer & { backend: string };
+}
+/** Why a tab on another backend leaves a server out (`agent::user_mcp` `UserMcpSkip::code`). */
+export type RpcSessionMcpSkip =
+	| "reserved"
+	| "disabled"
+	| "not_allowed"
+	| "sign_in_needed"
+	| "sign_in_expired"
+	| "credential_sealed"
+	| "command_value"
+	| "invalid"
+	| "unsupported";
+export interface RpcSessionMcpServer {
+	name: string;
+	/** The backend hands it to its agent. */
+	passed: boolean;
+	transport?: "stdio" | "http" | "sse";
+	reason?: RpcSessionMcpSkip;
+}
+export interface RpcSessionMcpResult {
+	/** The tab's backend (`claude_code`, `codex`, `antigravity`, …). */
+	backend: string;
+	servers: RpcSessionMcpServer[];
 }
 export interface RpcMcpServersResult {
 	servers: RpcMcpServerInfo[];

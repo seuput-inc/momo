@@ -15,8 +15,11 @@
  * - by the tab's own lane for the approval mode it enforces (`tools.approvalMode`), read and written.
  * - MCP changes (add, test, sign in) by an omp tab in its folder, else by the stock helper with stock's own modules
  *   (`stock-helper/mcp.ts`); a sign-in always by the helper, which opens the authorize page in this computer's
- *   browser and takes the loopback callback, since no omp of this tab presents it. Every live omp session then
- *   follows (`noteMcpChange`).
+ *   browser and takes the loopback callback, since no omp of this tab presents it, and tests the server at once.
+ *   Every live omp session then follows (`noteMcpChange`); a tab on another backend takes the change at its next
+ *   turn (its backend reads the servers at each launch, and Antigravity and Codex reopen on a change).
+ * - the MCP list with what the tab's own backend gets of it (`session`, the lane's `get_session_mcp`): whether each
+ *   server reaches its agent, else why not, so a listing never reads as the omp session's (#186).
  * With omp not installed, a folder read is refused with `omp_unavailable` (not answered as "nothing here"), and the
  * update check says omp is not installed. A change needs a live omp to make it and is refused with `omp_required`.
  * Runs on the computer the tab runs on, so a paired device's view of a host's tab is answered by the host.
@@ -28,8 +31,11 @@ import type {
 	ProvidersResult,
 	RpcAgentWorktreeList,
 	RpcCommand,
+	RpcMcpServerInfo,
+	RpcMcpServersResult,
 	RpcOmpUpdateResult,
 	RpcResponse,
+	RpcSessionMcpResult,
 	RpcWorkspaceDirectoriesResult,
 } from "../../shared/rpc-types";
 import { clearAgentWorktrees, listAgentWorktrees } from "../agent-worktrees";
@@ -81,6 +87,8 @@ async function accountCatalog(ctx: AgentHostContext): Promise<ProvidersResult> {
 const MCP_SIGN_IN_TIMEOUT_MS = 6 * 60_000;
 /** The helper's live test bounds itself at 30 s. */
 const MCP_TEST_TIMEOUT_MS = 40_000;
+/** The lane answers `get_session_mcp` from disk at once; a list never waits longer on it, and goes without it. */
+const SESSION_MCP_WAIT_MS = 3_000;
 
 function mcpName(command: RpcCommand): string {
 	const name = (command as Record<string, unknown>).name;
@@ -114,6 +122,21 @@ const mcpSignIn: Answer = async (command, ctx) => {
 	if (result.ok === true) noteMcpChange({ names: [name] });
 	return result;
 };
+
+/** Each listed server with what the tab's own backend gets of it (`session`). */
+export function withSessionMcp(listing: RpcMcpServersResult, own: RpcSessionMcpResult): RpcMcpServersResult {
+	// An answer of another shape (an older lane or helper) leaves the list as it is.
+	if (!Array.isArray(listing?.servers) || !Array.isArray(own?.servers) || typeof own.backend !== "string")
+		return listing;
+	const byName = new Map(own.servers.map(server => [server.name, server]));
+	return {
+		...listing,
+		servers: listing.servers.map((server): RpcMcpServerInfo => {
+			const session = byName.get(server.name);
+			return session ? { ...server, session: { ...session, backend: own.backend } } : server;
+		}),
+	};
+}
 
 const ROUTES: Record<string, Route> = {
 	autopilot_branch_status: { own: true, answer: autopilotBranchStatus },
@@ -309,6 +332,18 @@ export function agentHostCommand(
 				provenance: { ...host?.provenance, ...lane.provenance },
 			});
 		});
+	}
+	if (type === "get_mcp_servers") {
+		const tab = ctx.ompTab(true);
+		const listing = tab ? tab.command(command, timeoutMs) : settle(command, (route.answer as Answer)(command, ctx));
+		const own = ctx
+			.lane({ type: "get_session_mcp" }, Math.min(timeoutMs ?? SESSION_MCP_WAIT_MS, SESSION_MCP_WAIT_MS))
+			.catch(() => undefined);
+		return Promise.all([listing, own]).then(([list, lane]) =>
+			list.success && lane?.success && list.data && lane.data
+				? answered(command, withSessionMcp(list.data as RpcMcpServersResult, lane.data as RpcSessionMcpResult))
+				: list,
+		);
 	}
 	const tab = route.own ? null : ctx.ompTab(route.user !== true);
 	if (tab) return tab.command(command, timeoutMs);

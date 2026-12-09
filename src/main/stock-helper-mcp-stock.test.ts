@@ -18,6 +18,7 @@ import type { AddressInfo } from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
 import { createInterface } from "node:readline";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
 
 const realRoot = path.join(os.homedir(), ".bun", "install", "global", "node_modules", "@oh-my-pi", "pi-coding-agent");
@@ -54,8 +55,11 @@ function json(res: http.ServerResponse, status: number, value: unknown) {
 
 const base64url = (bytes: Buffer) => bytes.toString("base64url");
 
-/** A Mobbin-shaped resource server and a Supabase-shaped authorization server on another origin. */
-async function fakeMobbin() {
+/**
+ * A Mobbin-shaped resource server and a Supabase-shaped authorization server on another origin. A refreshed token
+ * lives `refreshedFor` seconds.
+ */
+async function fakeMobbin({ refreshedFor = 3600 }: { refreshedFor?: number } = {}) {
 	const log = {
 		registered: [] as Array<Record<string, unknown>>,
 		grants: [] as string[],
@@ -141,7 +145,7 @@ async function fakeMobbin() {
 				return json(res, 200, {
 					access_token: access,
 					token_type: "bearer",
-					expires_in: 3600,
+					expires_in: refreshedFor,
 					refresh_token: "refresh-1",
 				});
 			}
@@ -259,7 +263,39 @@ async function startWorker() {
 	return { ask, home, project, opened };
 }
 
-type Row = { name: string; authState?: string; authed?: boolean; enabled: boolean };
+type Row = {
+	name: string;
+	authState?: string;
+	authed?: boolean;
+	enabled: boolean;
+	status?: string;
+	toolCount?: number;
+	lastError?: string;
+};
+
+/**
+ * The credential rows stock wrote to `agent.db`, as `agent::user_mcp` (native/momo/crates/agent/src/agent/user_mcp.rs)
+ * reads them: `provider = 'mcp_oauth:profile:<profile>:<url>'`, `credential_type = 'oauth'`, no `disabled_cause`, an
+ * unsealed `data` (no `salt`) holding `access` and a numeric `expires`.
+ */
+function credentialRows(home: string) {
+	const db = new DatabaseSync(path.join(home, "agent", "agent.db"), { readOnly: true });
+	try {
+		return db
+			.prepare(
+				"SELECT provider, credential_type AS type, data, salt, disabled_cause AS disabled FROM auth_credentials WHERE provider LIKE 'mcp_oauth:%' ORDER BY id",
+			)
+			.all() as Array<{
+			provider: string;
+			type: string;
+			data: string;
+			salt: string | null;
+			disabled: string | null;
+		}>;
+	} finally {
+		db.close();
+	}
+}
 
 describe.skipIf(!existsSync(path.join(realRoot, "package.json")) || process.platform === "win32")(
 	"MCP without a session on the installed omp",
@@ -285,7 +321,13 @@ describe.skipIf(!existsSync(path.join(realRoot, "package.json")) || process.plat
 			});
 			expect(await ask("mcp.test", { cwd: project, name: "mobbin" })).toMatchObject({ ok: false });
 
-			expect(await ask("mcp.signIn", { cwd: project, name: "mobbin" })).toEqual({ ok: true });
+			// #186: the sign-in tests the server at once with the stored token (the first one expired at once, so stock's
+			// own handling refreshes it first), and says it connects with its tools.
+			expect(await ask("mcp.signIn", { cwd: project, name: "mobbin" })).toEqual({
+				ok: true,
+				connected: true,
+				toolCount: 1,
+			});
 			// The page went to the browser once, registered one public client with a loopback redirect, for the resource.
 			expect((await fs.readFile(opened, "utf8")).trim().split("\n")).toHaveLength(1);
 			expect(mobbin.log.registered).toHaveLength(1);
@@ -294,13 +336,35 @@ describe.skipIf(!existsSync(path.join(realRoot, "package.json")) || process.plat
 				/^http:\/\/(?:localhost|127\.0\.0\.1):\d+\//,
 			);
 			expect(mobbin.log.resources).toEqual([mobbin.url]);
-			expect(mobbin.log.grants).toEqual(["authorization_code"]);
+			expect(mobbin.log.grants).toEqual(["authorization_code", "refresh_token"]);
+			// The row a Claude Code, Codex or Antigravity tab's launch reads (`agent::user_mcp`), keyed and shaped as it
+			// looks it up; its Rust test (`a_credential_row_as_stock_writes_it_signs_in_every_backend`) holds the same row.
+			const rows = credentialRows(home);
+			expect(rows).toHaveLength(1);
+			expect(rows[0]).toMatchObject({
+				provider: `mcp_oauth:profile:default:${mobbin.url}`,
+				type: "oauth",
+				salt: null,
+				disabled: null,
+			});
+			const data = JSON.parse(rows[0].data) as Record<string, unknown>;
+			expect(data).toMatchObject({ access: "access-2", refresh: "refresh-1" });
+			expect(typeof data.expires).toBe("number");
+			expect(Object.keys(data).sort()).toEqual(
+				expect.arrayContaining(["access", "clientId", "expires", "refresh", "tokenUrl"]),
+			);
+			// The listing shows the live test's result, not `disconnected, 0 tools`.
+			const signedIn = await ask<{ servers: Row[] }>("folder.mcpServers", { cwd: project });
+			expect(signedIn.servers.find(row => row.name === "mobbin")).toMatchObject({
+				authState: "authorized",
+				status: "connected",
+				toolCount: 1,
+			});
 			// Stock keeps the credential by the server's url (agent.db): the config entry stays as it was added.
 			const saved = JSON.parse(await fs.readFile(path.join(home, "agent", "mcp.json"), "utf8"));
 			expect(saved.mcpServers.mobbin).toMatchObject({ type: "http", url: mobbin.url });
 
-			// The first token expired at once: the live test refreshes it, then lists the tools with the fresh one.
-			await new Promise(resolve => setTimeout(resolve, 1_200));
+			// The refreshed token is good for an hour: the live test uses it as it is.
 			const tested = await ask("mcp.test", { cwd: project, name: "mobbin" });
 			expect(tested).toEqual({ ok: true, toolNames: ["search_screens"], toolCount: 1 });
 			expect(mobbin.log.grants).toEqual(["authorization_code", "refresh_token"]);
@@ -311,7 +375,34 @@ describe.skipIf(!existsSync(path.join(realRoot, "package.json")) || process.plat
 			expect(after.servers.find(row => row.name === "mobbin")).toMatchObject({
 				authState: "authorized",
 				authed: true,
+				status: "connected",
+				toolCount: 1,
 			});
+			// Nothing runs out within five minutes: `mcp.refresh` leaves the token as it is.
+			expect(await ask("mcp.refresh", { cwd: project })).toEqual({ refreshed: [] });
+			expect(mobbin.log.grants).toEqual(["authorization_code", "refresh_token"]);
+		}, 120_000);
+
+		it("refreshes a sign-in that runs out soon for a tab no omp session refreshes it for (#186)", async () => {
+			// Every refreshed token lives a minute: inside `mcp.refresh`'s lead, so each pass refreshes it again.
+			const mobbin = await fakeMobbin({ refreshedFor: 60 });
+			const { ask, home, project } = await startWorker();
+			await ask("mcp.add", {
+				cwd: project,
+				name: "mobbin",
+				scope: "user",
+				config: { transport: "http", url: mobbin.url },
+			});
+			expect(await ask("mcp.signIn", { cwd: project, name: "mobbin" })).toMatchObject({ ok: true, connected: true });
+			const before = JSON.parse(credentialRows(home)[0].data) as { access: string; expires: number };
+
+			expect(await ask("mcp.refresh", { cwd: project })).toEqual({ refreshed: ["mobbin"] });
+			const after = JSON.parse(credentialRows(home)[0].data) as { access: string; expires: number };
+			expect(after.access).not.toBe(before.access);
+			expect(after.expires).toBeGreaterThanOrEqual(before.expires);
+			expect(mobbin.log.grants.filter(grant => grant === "refresh_token")).toHaveLength(2);
+			// Still one row under the same key: a launch finds the fresh token where it found the old one.
+			expect(credentialRows(home).map(row => row.provider)).toEqual([`mcp_oauth:profile:default:${mobbin.url}`]);
 		}, 120_000);
 
 		it("answers one sign-in at a time, ends one the GUI cancels, and refuses an unknown server", async () => {
