@@ -168,7 +168,7 @@ let stop: (() => void) | undefined;
 /** A failed read is tried again after this, doubling per failure in a row up to `RETRY_MAX_MS`. */
 const RETRY_FIRST_MS = 500;
 const RETRY_MAX_MS = 30_000;
-const retries = new Map<string | null, { timer?: ReturnType<typeof setTimeout>; failures: number }>();
+const retries = new Map<string | null, { timer?: ReturnType<typeof setTimeout>; failures: number; seed: boolean }>();
 
 /**
  * Reads a feed and, when the read fails, reads it again later (#139). A read refused at launch (the core's port not
@@ -179,21 +179,24 @@ const retries = new Map<string | null, { timer?: ReturnType<typeof setTimeout>; 
 function load(device: string | null, force: boolean): void {
 	void readFeed(device, force).then(
 		() => cancelRetry(device),
-		() => retryLater(device),
+		() => retryLater(device, force),
 	);
 }
 
-function retryLater(device: string | null): void {
+function retryLater(device: string | null, force = false): void {
 	// Only while subscribed, and a paired host's feed only while its link is up (its link coming up reads it).
 	if (!stop || (device !== null && !hosts.get(device)?.online)) return;
-	const retry = retries.get(device) ?? { failures: 0 };
+	const retry = retries.get(device) ?? { failures: 0, seed: false };
+	retry.seed ||= force;
 	retries.set(device, retry);
 	if (retry.timer) return;
 	const delay = Math.min(RETRY_MAX_MS, RETRY_FIRST_MS * 2 ** retry.failures);
 	retry.failures++;
 	retry.timer = setTimeout(() => {
 		retry.timer = undefined;
-		load(device, false);
+		const seed = retry.seed;
+		retry.seed = false;
+		load(device, seed);
 	}, delay);
 }
 
@@ -233,7 +236,10 @@ function readFeed(device: string | null, force: boolean): Promise<void> {
 						...(since && { since }),
 					});
 					if (reads.get(device) !== read) return;
-					if (read.again) continue;
+					if (read.again) {
+						if (!since) read.seed = true;
+						continue;
+					}
 					const previous = feed.version?.match(/^(.+)\.(\d+)$/);
 					const incoming = next.version.match(/^(.+)\.(\d+)$/);
 					// An offline mirror may still be behind the live feed that this window holds.
@@ -261,14 +267,18 @@ function readFeed(device: string | null, force: boolean): Promise<void> {
 						next.remove.length ||
 						Object.keys(next.counts).length
 					) {
-						const { structure, facts, inbox } = feed.delta(next, indexed, ++revision);
+						const { structure, facts, inbox, drift } = feed.delta(next, indexed, ++revision);
+						if (drift) {
+							read.again = read.seed = true;
+							continue;
+						}
 						if (structure) publish();
 						else {
 							if (facts || inbox) indexed = { ...indexed };
 							useBotsStore.setState({ state: indexed });
 						}
 					}
-					if (!feed.ready) {
+					if (!feed.ready && (device === null || hosts.get(device)?.online)) {
 						feed.ready = true;
 						useBotsStore.setState(device === null ? { live: true } : {});
 					}
@@ -292,16 +302,17 @@ function discover(notify = true) {
 	for (const peer of peers ?? [])
 		next.set(peer.deviceId, { device: peer.deviceId, name: peer.name, online: peer.state === "online" });
 	let changed = next.size !== hosts.size;
-	const fetch: string[] = [];
+	const fetch: [string, boolean][] = [];
 	for (const [device, h] of next) {
 		const old = hosts.get(device);
 		if (!old || h.online !== old.online || h.name !== old.name) changed = true;
 		const feed = source(device);
+		const cameOnline = Boolean(old && h.online && !old.online);
 		if (old && h.online !== old.online) {
 			feed.ready = false;
 			reads.delete(device);
 		}
-		if (!old || (h.online && !old.online) || (!feed.version && !reads.has(device))) fetch.push(device);
+		if (!old || cameOnline || (!feed.version && !reads.has(device))) fetch.push([device, cameOnline]);
 	}
 	for (const device of hosts.keys())
 		if (!next.has(device)) {
@@ -314,7 +325,7 @@ function discover(notify = true) {
 		cacheHosts([...hosts.values()]);
 		if (notify) publish();
 	}
-	for (const device of fetch) load(device, false);
+	for (const [device, reseed] of fetch) load(device, reseed);
 }
 
 export function ensureBots(): void {
@@ -326,16 +337,16 @@ export function ensureBots(): void {
 		if (next.state?.hosts !== prev.state?.hosts) discover();
 	});
 	const offLink = webRuntime()?.onConnectionState(state => {
-		if (state === "open") for (const device of [null, ...hosts.keys()]) load(device, false);
+		if (state === "open") for (const device of [null, ...hosts.keys()]) load(device, true);
 	});
-	// Coming back to the window reads again every feed no read has reached yet, without waiting out a retry, and this
-	// computer's own feed from its version (#183): a change made elsewhere (a paired device's `host.bots.command`, the
-	// `momo` CLI, an agent's `momo_bot`) reaches this window only as a push, and a lost push (a dropped feed
-	// registration in main) would otherwise keep its bot out of the list until the next change.
+	// Coming back to the window reads again every online feed (this computer's and every online paired host's) from its
+	// version (#183, #233): a change made elsewhere (a paired device's `host.bots.command`, the `momo` CLI, an agent's
+	// `momo_bot`, or a paired host whose push registration was dropped) reaches this window only as a push, and a lost
+	// push would otherwise freeze open items until restart.
 	const wake = () => {
 		if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
 		for (const device of [null, ...hosts.keys()])
-			if (device === null || (!sources.get(device)?.ready && hosts.get(device)?.online)) load(device, false);
+			if (device === null || hosts.get(device)?.online) load(device, false);
 	};
 	const listen = typeof window.addEventListener === "function" && typeof document !== "undefined";
 	if (listen) {
@@ -357,13 +368,19 @@ export function ensureBots(): void {
 }
 
 /**
- * Pushes were lost (the shell's push stream reset, a resumed link): every feed is read again from its version (#183).
- * Only the window that made a change reads its result itself; every other change reaches the lists as a push, so
- * after a gap a bot made on this computer by a paired device or the CLI would otherwise stay missing here.
+ * Pushes were lost (the shell's push stream reset, a resumed link): every online feed fetches a full authoritative
+ * seed (#183, #233). Only the window that made a change reads its result itself; every other change reaches the lists
+ * as a push, so after a gap a closed item could otherwise remain stuck open or a new bot stay missing.
  */
 export function reloadBotFeeds(): void {
 	if (!stop) return;
-	for (const device of [null, ...hosts.keys()]) if (device === null || hosts.get(device)?.online) load(device, false);
+	for (const device of [null, ...hosts.keys()]) if (device === null || hosts.get(device)?.online) load(device, true);
+}
+
+/** Re-reads one host's feed (a delta when `force` is false, a full seed when true) once the feeds are subscribed. */
+export function syncBotFeed(device: string | null, force = false): void {
+	if (!stop) return;
+	if (device === null || hosts.get(device)?.online) load(device, force);
 }
 
 /** A bot may have edited its soul without an item change. */

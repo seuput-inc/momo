@@ -37,7 +37,7 @@ import {
 	Repeat,
 	Square,
 } from "lucide-react";
-import { type ReactNode, useEffect, useMemo, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { type Bot, type BotWorker, itemsNeedingYou } from "../../../shared/bots";
 import { activityAt } from "../../../shared/item-activity";
 import type { ItemsV2Request, ListedItem } from "../../../shared/items-v2";
@@ -54,7 +54,7 @@ import { cx, formatClock, formatElapsed } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { useNowTick } from "../../lib/now-tick";
 import { openBotQuestion } from "../../stores/bot-questions";
-import { itemCounts, itemEpoch, listedBotItems, useBotsStore } from "../../stores/bots";
+import { itemCounts, itemEpoch, listedBotItems, syncBotFeed, useBotsStore } from "../../stores/bots";
 import { cachedItemQuery, queryItems } from "../../stores/item-query";
 import { useRuntimeTabId } from "../../stores/session-runtime-context";
 import { useTabsStore } from "../../stores/tabs";
@@ -812,16 +812,27 @@ export function BotInspectorHome({
 	const counts = useBotsStore(() => itemCounts(bot.device, bot.id));
 	const itemRev = useBotsStore(s => s.itemRevision(bot.device, bot.id));
 	const online = useBotsStore(s => s.hostLive(bot.device));
-	const open = items.filter(item => !item.closedAt && !isClosed(item.status));
-	const needs = itemsNeedingYou(open, null, Date.now());
-	const rest = workingFirst(open.filter(item => !needs.includes(item)));
 	const done = useDoneItems(
 		bot,
 		online,
 		items,
 		counts?.closedTotal ? JSON.stringify([bot.device, bot.id, epoch, counts.archiveRevision]) : null,
 	);
+	const doneIds = useMemo(() => new Set(done.rows.map(row => row.id)), [done.rows]);
+	const staleOpenIds = useMemo(
+		() => items.filter(item => !item.closedAt && !isClosed(item.status) && doneIds.has(item.id)).map(item => item.id),
+		[doneIds, items],
+	);
+	const open = items.filter(item => !item.closedAt && !isClosed(item.status) && !doneIds.has(item.id));
+	const needs = itemsNeedingYou(open, null, Date.now());
+	const rest = workingFirst(open.filter(item => !needs.includes(item)));
 	const [earlier, setEarlier] = useState(false);
+
+	// Re-read this host's feed when Bot Home opens so a dropped push never leaves stale open items behind (#233).
+	useEffect(() => {
+		void bot.id;
+		syncBotFeed(bot.device ?? null, false);
+	}, [bot.device, bot.id]);
 
 	const hasRunningWork =
 		(bot.workers ?? []).some(worker => worker.state === "working") ||
@@ -832,6 +843,36 @@ export function BotInspectorHome({
 		);
 	const refreshKey = `${epoch ?? ""}:${itemRev}:${(bot.workers ?? []).map(w => `${w.session}:${w.state}`).join(",")}`;
 	const home = useBotHome(bot, { online, active: !opened, hasRunningWork, refreshKey });
+
+	// If live `botHome` or `itemsPage` contradicts `itemsFeed` (closed items still listed open, or active live items
+	// absent from the open feed), force a full authoritative seed once for that mismatch (#233).
+	const lastFeedHeal = useRef<string | null>(null);
+	const feedMismatchKey = useMemo(() => {
+		const missing: string[] = [];
+		if (home.authoritative) {
+			const openIds = new Set(items.map(item => item.id));
+			for (const itemId of home.liveByItem.keys()) {
+				if (!openIds.has(itemId) && !doneIds.has(itemId)) missing.push(itemId);
+			}
+			for (const worker of home.workers) {
+				if (
+					worker.state === "working" &&
+					worker.itemId &&
+					!openIds.has(worker.itemId) &&
+					!doneIds.has(worker.itemId)
+				)
+					missing.push(worker.itemId);
+			}
+		}
+		if (staleOpenIds.length === 0 && missing.length === 0) return null;
+		const uniqueMissing = [...new Set(missing)].sort();
+		return JSON.stringify([bot.device ?? null, bot.id, itemRev, staleOpenIds, uniqueMissing]);
+	}, [bot.device, bot.id, doneIds, home.authoritative, home.liveByItem, home.workers, itemRev, items, staleOpenIds]);
+	useEffect(() => {
+		if (!feedMismatchKey || lastFeedHeal.current === feedMismatchKey) return;
+		lastFeedHeal.current = feedMismatchKey;
+		syncBotFeed(bot.device ?? null, true);
+	}, [bot.device, feedMismatchKey]);
 
 	// Active workers not linked to any known item render inside the unified Items section so nothing is lost
 	// while linked workers live solely inside their item row (never duplicated, #158).

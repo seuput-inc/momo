@@ -1265,3 +1265,158 @@ it("names an unindexed Home in the title bar and opens it directly from the Bots
 		open.mockRestore();
 	}
 });
+
+it("drops items already done in live itemsPage and reseeds when botHome/itemsPage contradicts a stale itemsFeed (#233)", async () => {
+	const staleWorking = item("item-198", 198, { status: "working", title: "Old working task" });
+	const stalePlanned = item("item-203", 203, { status: "planned", title: "Old planned task" });
+	const freshWorking = item("item-232", 232, {
+		status: "working",
+		title: "Live active task",
+		links: [{ kind: "session", ref: "/s/worker-232.jsonl" }],
+	});
+	const doneRecent = item("item-227", 227, { status: "done", closedAt: AT, title: "Recently done" });
+	const doneOld198 = { ...staleWorking, status: "done" as const, closedAt: AT };
+	const doneOld203 = { ...stalePlanned, status: "done" as const, closedAt: AT };
+
+	const feedRequests: Array<{ since?: string }> = [];
+	let feedCalls = 0;
+	window.omp.bots.itemsV2 = async (_device, request) => {
+		if (request.action === "itemsFeed") {
+			feedRequests.push({ since: request.since });
+			feedCalls++;
+			// First two calls (initial boot + mount delta) return the 6-hour-stale open list;
+			// the forced reseed triggered by live contradiction returns the authoritative host state.
+			if (feedCalls <= 2 && request.since !== undefined) {
+				return parseItemsV2Reply(request, {
+					protocol: 2,
+					kind: "delta",
+					base: request.since,
+					version: request.since,
+					set: [],
+					remove: [],
+					counts: {},
+				});
+			}
+			if (feedCalls === 1) {
+				return parseItemsV2Reply(request, {
+					protocol: 2,
+					kind: "seed",
+					version: "host.10",
+					bots: [bot],
+					open: [
+						{
+							id: staleWorking.id,
+							bot: bot.id,
+							number: staleWorking.number,
+							session: staleWorking.session,
+							title: staleWorking.title,
+							status: "working",
+							version: 1,
+							createdAt: AT,
+							updatedAt: AT,
+							touched: 1,
+							askedAt: null,
+							sessionLinks: [],
+							lastEvent: 1,
+							othersLast: 1,
+						},
+						{
+							id: stalePlanned.id,
+							bot: bot.id,
+							number: stalePlanned.number,
+							session: stalePlanned.session,
+							title: stalePlanned.title,
+							status: "planned",
+							version: 1,
+							createdAt: AT,
+							updatedAt: AT,
+							touched: 1,
+							askedAt: null,
+							sessionLinks: [],
+							lastEvent: 1,
+							othersLast: 1,
+						},
+					],
+					counts: { [bot.id]: { openCount: 2, closedTotal: 3, archiveRevision: 10 } },
+				});
+			}
+			return parseItemsV2Reply(request, {
+				protocol: 2,
+				kind: "seed",
+				version: "host.20",
+				bots: [bot],
+				open: [
+					{
+						id: freshWorking.id,
+						bot: bot.id,
+						number: freshWorking.number,
+						session: freshWorking.session,
+						title: freshWorking.title,
+						status: "working",
+						version: 2,
+						createdAt: AT,
+						updatedAt: AT,
+						touched: 2,
+						askedAt: null,
+						sessionLinks: ["/s/worker-232.jsonl"],
+						lastEvent: 2,
+						othersLast: 2,
+					},
+				],
+				counts: { [bot.id]: { openCount: 1, closedTotal: 3, archiveRevision: 20 } },
+			});
+		}
+		if (request.action === "botHome") {
+			return parseItemsV2Reply(request, {
+				protocol: 2,
+				bot: bot.id,
+				workers: [
+					{
+						session: "/s/worker-232.jsonl",
+						title: "Live worker",
+						cwd: bot.folder,
+						branch: "momo/agent/w-232",
+						since: AT,
+						state: "working",
+						tabId: "t-232",
+						itemId: freshWorking.id,
+						itemNumber: freshWorking.number,
+						itemTitle: freshWorking.title,
+					},
+				],
+				live: [{ item: freshWorking.id, tool: "Bash", detail: "bun test", elapsed: 15_000 }],
+				routines: [],
+				backgroundTasks: [],
+				identity: { specialty: null, soulExists: true, memoryExists: true },
+			});
+		}
+		if (request.action === "itemsPage") {
+			return projectLegacyItemsV2(request, {
+				version: "host.20",
+				state: { bots: [bot], items: [doneRecent, doneOld198, doneOld203] },
+			});
+		}
+		throw new Error(`unexpected ${request.action}`);
+	};
+
+	ensureBots();
+	await vi.waitFor(() => expect(useBotsStore.getState().live).toBe(true));
+
+	await act(async () =>
+		root.render(
+			<I18nProvider>
+				<BotInspectorHome bot={bot} />
+			</I18nProvider>,
+		),
+	);
+
+	await vi.waitFor(() => {
+		expect(document.querySelector('[data-inspector-open-item="item-232"]')).not.toBeNull();
+		expect(document.querySelector('[data-inspector-open-item="item-198"]')).toBeNull();
+		expect(document.querySelector('[data-inspector-open-item="item-203"]')).toBeNull();
+	});
+	// The forced seed healed the store itself too, and #232 renders as its linked item row (no unlinked duplicate).
+	expect(useBotsStore.getState().state.items.map(r => r.number)).toEqual([232]);
+	expect(document.querySelector("[data-bot-worker]")).toBeNull();
+	expect(feedRequests.at(-1)).toEqual({ since: undefined });
+});
