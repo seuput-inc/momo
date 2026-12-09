@@ -224,14 +224,15 @@ describe("resources/installer.nsh and the test seams", () => {
 
 describe("win-update-real.ps1", () => {
 	it("runs the candidate setup with the arguments electron-updater's doInstall builds for a restart without /S", () => {
-		const doInstall = read("node_modules/electron-updater/out/NsisUpdater.js");
-		// The restart path (nsis-updater.ts quitAndInstall(): isSilent=false, force-run from autoRunAppAfterInstall=true).
-		expect(doInstall).toMatch(
-			/const args = \["--updated"\];[\s\S]*isSilent\)[\s\S]*push\("\/S"\)[\s\S]*push\("--force-run"\)/,
-		);
-		expect(read("node_modules/electron-updater/out/AppUpdater.js")).toContain("this.autoRunAppAfterInstall = true;");
+		// The contract of an installed Electron build's updater (electron-updater 6.8.12, the version the repository
+		// pinned last; read from its out/NsisUpdater.js and out/AppUpdater.js before it left package.json). NsisUpdater.doInstall starts from ["--updated"],
+		// pushes "/S" only when isSilent, "--force-run" when isForceRunAfter, then "--package-file=<cached setup>".
+		// The restart path (quitAndInstall(): isSilent=false, isForceRunAfter from AppUpdater's
+		// autoRunAppAfterInstall = true) therefore runs the setup with exactly these, in this order:
+		const electronRestartArgs = ["--updated", "--force-run", "--package-file=$package"];
 		const script = read("scripts/shell-move/win-update-real.ps1");
-		expect(script).toContain("$updaterArgs = @('--updated', '--force-run', \"--package-file=$package\")");
+		const quoted = electronRestartArgs.map(arg => (arg.includes("$") ? `"${arg}"` : `'${arg}'`));
+		expect(script).toContain(`$updaterArgs = @(${quoted.join(", ")})`);
 		expect(script).toContain("momo-updater\\pending");
 		expect(script).not.toMatch(/\$updaterArgs = [^\n]*\/S/);
 		// Tauri's WinHTTP updater ignores Chromium flags; feed mode must bind HTTPS port 443 consistently
