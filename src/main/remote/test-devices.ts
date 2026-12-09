@@ -64,7 +64,6 @@ export interface HostOptions {
 	services?: LocalHostServices;
 	bots?: RemoteDevicesDeps["bots"];
 	logLink?: (event: string, details: Record<string, unknown>) => void;
-	orderStore?: { get(key: string): unknown; set(key: string, value: unknown): void };
 }
 
 export interface Computer {
@@ -76,7 +75,11 @@ export interface Computer {
 	/** Every other push to this computer's windows (the host events a device broadcasts), in order. */
 	broadcasts: { channel: string; data: unknown }[];
 	prefs: PrefsStore;
+	/** `sidebar-device-order.json`, where the core keeps the sidebar's device order (`devices/section_order.rs`). */
+	order: PrefsStore;
 	userData: string;
+	/** The window's sidebar device order, set on this computer's devices instance (`remote.devices.setOrder`). */
+	setOrder: (order: unknown) => Promise<void>;
 	/** A change the core makes on this computer's devices instance (`remote.devices.<method>`, `devices/naming.rs`). */
 	naming: (method: "setName" | "renameHost" | "renamePeer" | "dismissForgotten", arg?: unknown) => Promise<void>;
 	fake: FakeTailnet;
@@ -136,7 +139,6 @@ export class DevicesRig {
 			identity: await loadIdentity(dir),
 			appVersion: "1.0.0",
 			prefs: { get: key => prefs.get(key), set: (key, value) => prefs.set(key, value) },
-			deviceOrderStore: options.orderStore ?? new Map<string, unknown>(),
 			broadcast: (channel, data) => {
 				if (channel === "remote:state") for (const listener of [...listeners]) listener();
 				else if (channel === "remote:tailnet") tailnet.pushed = structuredClone(data as TailnetComputer[]);
@@ -176,7 +178,11 @@ export class DevicesRig {
 			tailnet,
 			broadcasts,
 			prefs,
+			order: new PrefsStore(path.join(dir, "sidebar-device-order.json")),
 			userData: dir,
+			setOrder: async order => {
+				await core().call("remote.devices.setOrder", { devices: await devices.coreInstance(), arg: order });
+			},
 			naming: async (method, arg) => {
 				await core().call(`remote.devices.${method}`, { devices: await devices.coreInstance(), arg });
 			},

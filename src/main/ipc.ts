@@ -4449,7 +4449,8 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 	// Remote devices — this computer as a host, and the hosts it is paired with.
 	// `remote:*` channels route directly from tauri-shell to momo-core (`crates/remote/src/remote/mod.rs`); `remote:list-dirs`
 	// and `remote:accounts` are answered there on the host's link, the device names and forgotten hosts are the core's
-	// (`devices/naming.rs`, answered with `getState` here), the rest ask main here.
+	// (`devices/naming.rs`, answered with `getState` here), the sidebar's device order is the core's alone
+	// (`devices/section_order.rs`), the rest ask main here.
 	// ========================================================================
 	const tailnetWatchers = new Set<number>();
 	interface RemotePortCall {
@@ -4460,7 +4461,6 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 	const argOf = (call: RemotePortCall): unknown => (call.hasArg ? call.arg : undefined);
 	bindCorePort("remote.ipcPort", {
 		getState: () => remoteDevices.state(),
-		setDeviceSectionOrder: (call: RemotePortCall) => remoteDevices.setDeviceSectionOrder(argOf(call)),
 		setHostEnabled: (call: RemotePortCall) => remoteDevices.setHostEnabled(argOf(call) === true),
 		revokePeer: (call: RemotePortCall) => remoteDevices.revokePeer(argOf(call)),
 		blockPeer: (call: RemotePortCall) => remoteDevices.blockPeer(argOf(call)),
