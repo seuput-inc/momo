@@ -2619,11 +2619,15 @@ export function useSessionTabs(): void {
 				// the old behavior — switch unconditionally).
 				const runtime = ensureTabRuntime(tab.id);
 				const currentState = await runtime.command({ type: "get_state", brief: true });
-				const currentFile =
-					currentState.success && currentState.data != null
-						? (currentState.data as RpcSessionState).sessionFile
-						: undefined;
-				if (currentFile !== sessionPath) {
+				const state =
+					currentState.success && currentState.data != null ? (currentState.data as RpcSessionState) : null;
+				const currentFile = state?.sessionFile;
+				// A Provider CLI / Direct API tab was spawned on the picked conversation's resume handle (its `sessionFile`
+				// is the native id, never the `momo-journal:` ref asked for) and has no `switch_session`: the core answers
+				// "only available on the OMP backend". It is already on its session.
+				const backend = state?.backend ?? useTabsStore.getState().tabs.find(entry => entry.id === tab.id)?.backend;
+				const nativeBackend = Boolean(backend && backend.kind !== "omp");
+				if (!nativeBackend && currentFile !== sessionPath) {
 					const response = await runtime.command({ type: "switch_session", sessionPath });
 					if (!response.success) {
 						toastError({ title: translate("sidebar.openFailed"), error: response });
