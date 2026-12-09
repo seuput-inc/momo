@@ -253,7 +253,7 @@ function register(serve = vi.fn(async () => new Response("served")), remote?: { 
 			file(id) ? `${VISUAL_SCHEME}://v${version}-${id}/index.html` : id === WEB_VISUAL ? WEB_URL : null,
 		serve,
 		list: async () => [],
-		forTab: () => [VISUAL, OTHER, WEB_VISUAL],
+		forTab: async () => [VISUAL, OTHER, WEB_VISUAL],
 		addToTab: async () => true,
 	};
 	visualPages = registerPreviewHost(
@@ -1396,7 +1396,7 @@ describe("persistent Preview profiles", () => {
 			parse: parseVisualUrl,
 			view: (id: string) => (id === WEB_VISUAL ? { version: 1 } : null),
 			url: (id: string) => (id === WEB_VISUAL ? WEB_URL : null),
-			forTab: () => [WEB_VISUAL],
+			forTab: async () => [WEB_VISUAL],
 			addToTab: async () => true,
 		};
 		registerPreviewHost(
@@ -1473,19 +1473,11 @@ describe("persistent Preview profiles", () => {
 		const viewer = { win, browserWindow: null, sender: { id: 99, once: () => {} }, connId: "c1" } as never;
 		const relayed = { win, browserWindow: win, sender: win.webContents, connId: "c1" } as never;
 		const foreign = { win, browserWindow: win, sender: new FakeContents() } as never;
+		// `preview:profiles` itself is refused for them by the core (`browsing.rs` `ipc_profiles`).
 		for (const caller of [viewer, relayed, foreign]) {
 			expect(previewProfileRefusal(caller)).toMatch("this computer's own Momo window");
-			for (const request of [
-				{ action: "list" },
-				{ action: "create", name: "x" },
-				{ action: "delete", id: WORK },
-				{ action: "pickExtension", profile: WORK },
-				{ action: "addExtension", profile: WORK, token: TOKEN, consent: true },
-				{ action: "revokeExtension", profile: WORK, key: TOKEN },
-			])
-				await expect(preview.profiles(caller, request)).rejects.toThrow("this computer's own Momo window");
+			await expect(preview.command(caller, { action: "newTab", profile: WORK })).rejects.toThrow();
 		}
-		expect(calls).toEqual([]);
 		expect(previewProfileRefusal(desktop(win))).toBeNull();
 		// A paired viewer's tab never opens in a profile either.
 		await expect(
@@ -1494,14 +1486,6 @@ describe("persistent Preview profiles", () => {
 				profile: WORK,
 			}),
 		).rejects.toThrow();
-		// A malformed request never reaches the shell.
-		for (const bad of [
-			{ action: "delete", id: "../x" },
-			{ action: "create", name: "" },
-			{ action: "addExtension", profile: WORK, token: TOKEN },
-			{ action: "list", extra: 1 },
-		])
-			await expect(preview.profiles(desktop(win), bad)).rejects.toThrow("Invalid Preview profiles request");
 		expect(calls).toEqual([]);
 	});
 
